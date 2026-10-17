@@ -1,0 +1,19 @@
+LVGL tag v9.6.0
+commit 80ca777e37a2b176770726a02e07a6fb79ef0b39
+tarball https://github.com/lvgl/lvgl/archive/refs/tags/v9.6.0.tar.gz
+sha256 b20ee3acc1bba13c62d854f9ebd62e4c51e0b443b1e0225892e86442defa84df
+vendored subset: src/, lvgl.h, lv_version.h, lvgl_private.h, LICENCE.txt
+
+Literata 3.103
+https://github.com/googlefonts/literata/releases/download/3.103/3.103.zip
+sha256 f7fb973cafb26cf785cbebaeaf51c18f87c15a3bcf4d82a7d4857564db5b056d
+static cuts used: Literata72pt-Regular (display 80, title 56), Literata36pt-Regular (title-s 44)
+
+Source Sans 3 3.052R
+https://github.com/adobe-fonts/source-sans/releases/download/3.052R/TTF-source-sans-3.052R.zip
+sha256 1b0dd1ec44b39f1dd98bbd153a1a3815f083639874ddee02c842bd601bad3d21
+static faces: Regular 400, Medium 500, Semibold 600
+
+lv_font_conv npm 1.5.3
+bpp 4, --no-compress, --no-kerning
+generated C: ui/fonts/
