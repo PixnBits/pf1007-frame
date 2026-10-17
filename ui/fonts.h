@@ -17,6 +17,7 @@ extern const lv_font_t pf_font_preview;
 extern const lv_font_t pf_font_code;
 extern const lv_font_t pf_font_code_l;
 extern const lv_font_t pf_font_room;
+extern const lv_font_t pf_font_room_2;
 
 const lv_font_t *pf_font_for_style(int style);
 

@@ -15,11 +15,11 @@ OUT_H = os.path.join(ROOT, "ui", "layout_gen.h")
 KINDS = [
     "text", "rule", "button", "icon", "hit", "disabled", "caret",
     "keyboard", "key", "key-preview", "panel", "box", "bar",
-    "progress", "photo", "touch", "holdbar",
+    "progress", "photo", "touch", "holdbar", "progressbar",
 ]
 STYLES = [
     "", "display", "title", "title-s", "lead", "body", "label", "meta",
-    "action", "key", "keymod", "preview", "code", "code-l", "room",
+    "action", "key", "keymod", "preview", "code", "code-l", "room", "room-2",
 ]
 COLORS = [
     "bg", "surface", "surface-2", "line", "text", "text-2", "text-3",
@@ -30,6 +30,7 @@ VARIANTS = ["", "primary", "hold", "char", "mod", "act"]
 ICONS = [
     "", "back", "chev", "wifi", "wifi-off", "lock", "check", "dots",
     "alert", "plus", "minus", "ring", "shift", "bksp", "nas", "album",
+    "pause", "play", "next", "prev", "wifi-x",
 ]
 ANCHORS = {"ls": 1, "ms": 2, "rs": 3}
 
@@ -127,6 +128,7 @@ def main():
                 "aux": progress,
                 "weight": int(e.get("weight") or 0),
                 "flags": flags,
+                "placeholder": {"A": 1, "B": 2, "C": 3}.get(e.get("placeholder") or "", 0),
             })
         screens.append({
             "id": sid(sid_name),
@@ -159,7 +161,8 @@ typedef enum {
     PF_EL_PROGRESS,
     PF_EL_PHOTO,
     PF_EL_TOUCH,
-    PF_EL_HOLDBAR
+    PF_EL_HOLDBAR,
+    PF_EL_PROGRESSBAR
 } pf_el_kind_t;
 
 typedef enum {
@@ -177,7 +180,8 @@ typedef enum {
     PF_STYLE_PREVIEW,
     PF_STYLE_CODE,
     PF_STYLE_CODE_L,
-    PF_STYLE_ROOM
+    PF_STYLE_ROOM,
+    PF_STYLE_ROOM_2
 } pf_style_t;
 
 typedef enum {
@@ -226,7 +230,12 @@ typedef enum {
     PF_ICON_SHIFT,
     PF_ICON_BKSP,
     PF_ICON_NAS,
-    PF_ICON_ALBUM
+    PF_ICON_ALBUM,
+    PF_ICON_PAUSE,
+    PF_ICON_PLAY,
+    PF_ICON_NEXT,
+    PF_ICON_PREV,
+    PF_ICON_WIFI_X
 } pf_icon_id_t;
 
 enum {
@@ -255,8 +264,9 @@ typedef struct {
     int16_t at_x, at_y;
     uint16_t text;
     int16_t aux;
-    uint8_t weight;
+    int16_t weight;
     uint8_t flags;
+    uint8_t placeholder; /* 0 none, 1 A, 2 B, 3 C */
 } pf_el_t;
 
 typedef struct {
@@ -290,12 +300,12 @@ const pf_layout_t *pf_layout_get(const char *id, int portrait);
             c.write("static const pf_el_t pf_els_%d[] = {\n" % i)
             for e in sc["els"]:
                 c.write(
-                    "    {%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d},\n"
+                    "    {%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d},\n"
                     % (
                         e["name"], e["kind"], e["style"], e["color"], e["anchor"],
                         e["variant"], e["icon"], e["x"], e["y"], e["w"], e["h"],
                         e["at_x"], e["at_y"], e["text"], e["aux"], e["weight"],
-                        e["flags"],
+                        e["flags"], e["placeholder"],
                     )
                 )
             c.write("};\n\n")

@@ -32,16 +32,14 @@ def diff_ratio(a, b):
     return bad / float(len(pa)), ""
 
 
-def main():
-    design = os.environ.get("DESIGN_DIR", os.path.expanduser("~/pf1007/design/first-boot"))
-    out_root = os.path.join("out", "screens")
-    lines = []
+def compare_tree(out_root, design, label, lines):
     pairs = [
         ("1280x800", False),
         ("800x1280", True),
     ]
     for folder, portrait in pairs:
         src = os.path.join(out_root, folder)
+        tag = "{}/{}".format(label, folder) if label else folder
         if not os.path.isdir(src):
             lines.append("missing {}".format(src))
             continue
@@ -52,11 +50,20 @@ def main():
             ref = os.path.join(design, ref_name)
             got = os.path.join(src, name)
             if not os.path.isfile(ref):
-                lines.append("{}/{}  no reference ({})".format(folder, name, ref_name))
+                lines.append("{}/{}  no reference ({})".format(tag, name, ref_name))
                 continue
             ratio, note = diff_ratio(Image.open(got), Image.open(ref))
             extra = " " + note if note else ""
-            lines.append("{}/{}  {:.2f}%{}".format(folder, name, ratio * 100.0, extra))
+            lines.append("{}/{}  {:.2f}%{}".format(tag, name, ratio * 100.0, extra))
+
+
+def main():
+    design = os.environ.get(
+        "DESIGN_DIR", os.path.expanduser("~/pf1007/design/first-boot-v6.2")
+    )
+    lines = []
+    compare_tree(os.path.join("out", "screens"), design, "night", lines)
+    compare_tree(os.path.join("out", "screens-day"), os.path.join(design, "day"), "day", lines)
     os.makedirs("out", exist_ok=True)
     text = "\n".join(lines) + ("\n" if lines else "")
     with open("out/diff.txt", "w", encoding="utf-8") as f:

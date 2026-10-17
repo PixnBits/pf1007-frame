@@ -7,6 +7,13 @@
 #include <string.h>
 
 static const pf_render_opts_t *g_opt;
+static lv_image_dsc_t g_photo_dsc[4];
+static int g_photo_n;
+
+static int name_is(const pf_el_t *e, const char *want) {
+    const char *s = pf_str(e->name);
+    return s && want && strcmp(s, want) == 0;
+}
 
 static lv_obj_t *make_rect(lv_obj_t *parent, int x, int y, int w, int h,
                            uint32_t bg, int bg_opa, int radius,
@@ -131,6 +138,40 @@ static void add_hit(lv_obj_t *scr, const pf_el_t *el) {
     lv_obj_add_event_cb(o, on_clicked, LV_EVENT_CLICKED, (void *)el);
 }
 
+static void draw_photo(lv_obj_t *scr, const pf_el_t *e, int portrait) {
+    pf_photo_frame_t fr;
+    lv_obj_t *img;
+    lv_image_dsc_t *dsc;
+    memset(&fr, 0, sizeof fr);
+    if (e->placeholder && g_opt && g_opt->photo_for &&
+        g_opt->photo_for(e, portrait, &fr, g_opt->photo_ud) == 0 &&
+        fr.px && fr.w > 0 && fr.h > 0 && g_photo_n < 4) {
+        dsc = &g_photo_dsc[g_photo_n++];
+        memset(dsc, 0, sizeof *dsc);
+        dsc->header.magic = LV_IMAGE_HEADER_MAGIC;
+        dsc->header.cf = LV_COLOR_FORMAT_XRGB8888;
+        dsc->header.w = (uint32_t)fr.w;
+        dsc->header.h = (uint32_t)fr.h;
+        dsc->header.stride = (uint32_t)(fr.stride > 0 ? fr.stride : fr.w * 4);
+        dsc->data_size = dsc->header.stride * dsc->header.h;
+        dsc->data = fr.px;
+        img = lv_image_create(scr);
+        lv_image_set_src(img, dsc);
+        lv_obj_set_pos(img, e->x, e->y);
+        lv_obj_remove_flag(img, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        return;
+    }
+    make_rect(scr, e->x, e->y, e->w, e->h, 0x002C3642, LV_OPA_COVER, 0, 0, 0);
+}
+
+static int letterbox(const pf_layout_t *layout) {
+    int i;
+    for (i = 0; i < layout->n; i++) {
+        if (layout->els[i].kind == PF_EL_PHOTO && layout->els[i].placeholder) return 1;
+    }
+    return 0;
+}
+
 static lv_obj_t *new_screen(int w, int h) {
     lv_obj_t *scr = lv_obj_create(NULL);
     lv_obj_set_size(scr, w, h);
@@ -159,15 +200,17 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
     if (!layout) return;
     if (opt) night = opt->night;
     g_opt = opt;
+    g_photo_n = 0;
     pf_theme_set(night);
     scr = new_screen(layout->w, layout->h);
+    if (letterbox(layout))
+        lv_obj_set_style_bg_color(scr, lv_color_hex(0x000000), 0);
     pressed = pressed_key(layout);
 
     for (i = 0; i < layout->n; i++) {
         const pf_el_t *e = &layout->els[i];
         if (e->kind == PF_EL_PHOTO) {
-            /* Flat stand-in. A decoded photo is out of scope. */
-            make_rect(scr, e->x, e->y, e->w, e->h, 0x002C3642, LV_OPA_COVER, 0, 0, 0);
+            draw_photo(scr, e, layout->portrait);
         } else if (e->kind == PF_EL_TOUCH) {
             lv_obj_t *o = make_rect(scr, e->x, e->y, e->w, e->h,
                                     0x00FFFFFF, 40, LV_RADIUS_CIRCLE,
@@ -179,6 +222,18 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
     for (i = 0; i < layout->n; i++) {
         const pf_el_t *e = &layout->els[i];
         if (e->kind != PF_EL_PANEL) continue;
+        if (name_is(e, "tap-band")) {
+            /* Full-bleed band. layout save_under and the reference PNGs put
+               10 px of bg above the panel, then a top-only 2 px line. */
+            lv_obj_t *band;
+            make_rect(scr, e->x, e->y - 10, e->w, 10,
+                      pf_theme_color(PF_C_BG), LV_OPA_COVER, 0, 0, 0);
+            band = make_rect(scr, e->x, e->y, e->w, e->h,
+                             pf_theme_color(PF_C_SURFACE), LV_OPA_COVER, 0,
+                             pf_theme_color(PF_C_LINE), 2);
+            if (band) lv_obj_set_style_border_side(band, LV_BORDER_SIDE_TOP, 0);
+            continue;
+        }
         if (e->flags & PF_F_OVERLAY) {
             make_rect(scr, e->x - 8, e->y - 8, e->w + 16, e->h + 16,
                       pf_theme_color(PF_C_BG), LV_OPA_COVER, 16, 0, 0);
@@ -223,7 +278,7 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
             perm = (e->flags & PF_F_PROGRESS) ? e->aux : 0;
             draw_fill(scr, e->x, e->y, e->w, e->h, perm,
                       pf_theme_color(PF_C_SURFACE_2), pf_theme_color(PF_C_ACCENT), 0);
-        } else if (e->kind == PF_EL_HOLDBAR) {
+        } else if (e->kind == PF_EL_HOLDBAR || e->kind == PF_EL_PROGRESSBAR) {
             perm = (e->flags & PF_F_PROGRESS) ? e->aux : 0;
             draw_fill(scr, e->x, e->y, e->w, e->h, perm,
                       pf_theme_color(PF_C_SURFACE_2), pf_theme_color(PF_C_ACCENT_2),

@@ -2,6 +2,7 @@
 #include "lvgl.h"
 #include "pngwrite.h"
 #include "render.h"
+#include "decoder.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,6 +14,45 @@ static uint8_t *g_px;
 static int g_stride;
 static lv_display_t *g_disp;
 static int g_w, g_h;
+
+static uint8_t *g_photo[3][2];
+static int g_pw[3][2], g_ph[3][2], g_ps[3][2];
+
+static void load_one(int which, int portrait, const char *path, int max_w, int max_h) {
+    uint8_t *px = NULL;
+    int w = 0, h = 0, st = 0;
+    if (pf_jpeg_decode_xrgb(path, max_w, max_h, &px, &w, &h, &st) != 0) return;
+    g_photo[which][portrait] = px;
+    g_pw[which][portrait] = w;
+    g_ph[which][portrait] = h;
+    g_ps[which][portrait] = st;
+}
+
+static void load_photos(void) {
+    const char *letter = "ABC";
+    int i;
+    for (i = 0; i < 3; i++) {
+        char path[256];
+        snprintf(path, sizeof path, "out/screen-photos/%c.land.jpg", letter[i]);
+        load_one(i, 0, path, 1280, 800);
+        snprintf(path, sizeof path, "out/screen-photos/%c.port.jpg", letter[i]);
+        load_one(i, 1, path, 800, 1280);
+    }
+}
+
+static int photo_cb(const pf_el_t *el, int portrait, pf_photo_frame_t *out, void *ud) {
+    int i;
+    (void)ud;
+    if (!el || !out) return -1;
+    i = (int)el->placeholder - 1;
+    if (i < 0 || i > 2 || !g_photo[i][portrait ? 1 : 0]) return -1;
+    portrait = portrait ? 1 : 0;
+    out->px = g_photo[i][portrait];
+    out->w = g_pw[i][portrait];
+    out->h = g_ph[i][portrait];
+    out->stride = g_ps[i][portrait];
+    return 0;
+}
 
 static uint32_t tick_cb(void) {
     struct timespec ts;
@@ -72,12 +112,18 @@ static int shoot(const char *path, int w, int h) {
     return 0;
 }
 
-int main(void) {
+static int render_theme(int night) {
     int pass, i;
-    lv_init();
-    lv_tick_set_cb(tick_cb);
-    mkdir_p("out/screens/1280x800");
-    mkdir_p("out/screens/800x1280");
+    const char *root = night ? "out/screens" : "out/screens-day";
+    pf_render_opts_t opt;
+    char dir[256];
+    memset(&opt, 0, sizeof opt);
+    opt.night = night;
+    opt.photo_for = photo_cb;
+    snprintf(dir, sizeof dir, "%s/1280x800", root);
+    mkdir_p(dir);
+    snprintf(dir, sizeof dir, "%s/800x1280", root);
+    mkdir_p(dir);
     for (pass = 0; pass < 2; pass++) {
         for (i = 0; i < pf_layout_count(); i++) {
             const pf_layout_t *L = pf_layout_at(i);
@@ -86,9 +132,9 @@ int main(void) {
             if (!L || (int)L->portrait != pass) continue;
             if (ensure(L->w, L->h) != 0) return 1;
             old = lv_screen_active();
-            pf_render_layout(L, NULL);
+            pf_render_layout(L, &opt);
             if (old && old != lv_screen_active()) lv_obj_delete(old);
-            snprintf(path, sizeof path, "out/screens/%dx%d/%s.png", L->w, L->h, pf_str(L->id));
+            snprintf(path, sizeof path, "%s/%dx%d/%s.png", root, L->w, L->h, pf_str(L->id));
             if (shoot(path, L->w, L->h) != 0) return 1;
         }
         {
@@ -100,9 +146,18 @@ int main(void) {
             old = lv_screen_active();
             pf_render_kit(w, h);
             if (old && old != lv_screen_active()) lv_obj_delete(old);
-            snprintf(path, sizeof path, "out/screens/%dx%d/kit.png", w, h);
+            snprintf(path, sizeof path, "%s/%dx%d/kit.png", root, w, h);
             if (shoot(path, w, h) != 0) return 1;
         }
     }
+    return 0;
+}
+
+int main(void) {
+    lv_init();
+    lv_tick_set_cb(tick_cb);
+    load_photos();
+    if (render_theme(1) != 0) return 1;
+    if (render_theme(0) != 0) return 1;
     return 0;
 }

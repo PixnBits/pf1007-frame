@@ -94,5 +94,7 @@ conv pf_font_preview "$MED" 60 symbols "$PREVIEW_SYM"
 conv pf_font_code    "$SEMI" 40 symbols "$CODE_SYM"
 conv pf_font_code_l  "$SEMI" 56 symbols "$CODE_SYM"
 conv pf_font_room    "$SEMI" 96 symbols "$ROOM_SYM"
+# room-2: Source Sans 3 400 at the same 96 px and the same subset (SPEC §2.5).
+conv pf_font_room_2  "$REG" 96 symbols "$ROOM_SYM"
 
 echo "fonts ok -> $OUT"

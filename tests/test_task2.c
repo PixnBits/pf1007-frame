@@ -1,0 +1,839 @@
+#define _POSIX_C_SOURCE 200809L
+#include "backlight.h"
+#include "decoder.h"
+#include "exif.h"
+#include "input.h"
+#include "mt.h"
+#include "prescale.h"
+#include "slide.h"
+#include "worker.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+static int *g_n;
+static int *g_fail;
+
+#define CHECK(cond) do { \
+    (*g_n)++; \
+    if (!(cond)) { \
+        fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #cond); \
+        (*g_fail)++; \
+    } \
+} while (0)
+
+static char *slurp(const char *path) {
+    FILE *f;
+    long n;
+    char *b;
+    f = fopen(path, "rb");
+    if (!f) return NULL;
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return NULL; }
+    n = ftell(f);
+    if (n < 0) { fclose(f); return NULL; }
+    if (fseek(f, 0, SEEK_SET) != 0) { fclose(f); return NULL; }
+    b = (char *)malloc((size_t)n + 1);
+    if (!b) { fclose(f); return NULL; }
+    if (fread(b, 1, (size_t)n, f) != (size_t)n) { free(b); fclose(f); return NULL; }
+    b[n] = 0;
+    fclose(f);
+    return b;
+}
+
+static int write_file(const char *path, const void *data, size_t n) {
+    FILE *f = fopen(path, "wb");
+    if (!f) return -1;
+    if (fwrite(data, 1, n, f) != n) { fclose(f); return -1; }
+    if (fclose(f) != 0) return -1;
+    return 0;
+}
+
+static int read_int_file(const char *path) {
+    FILE *f = fopen(path, "r");
+    int v = -1;
+    if (!f) return -1;
+    if (fscanf(f, "%d", &v) != 1) v = -1;
+    fclose(f);
+    return v;
+}
+
+static void splice_exif(const char *path, int orient, const char *dt) {
+    char *jpg = slurp(path);
+    uint8_t app[160];
+    size_t app_n = 0;
+    size_t n;
+    uint8_t *out;
+    long jn;
+    FILE *f;
+    if (!jpg) return;
+    f = fopen(path, "rb");
+    if (!f) { free(jpg); return; }
+    fseek(f, 0, SEEK_END);
+    jn = ftell(f);
+    fclose(f);
+    n = (size_t)jn;
+    if (n < 2 || pf_exif_app1(orient, dt, app, sizeof app, &app_n) != 0) {
+        free(jpg);
+        return;
+    }
+    out = (uint8_t *)malloc(n + app_n);
+    if (!out) { free(jpg); return; }
+    out[0] = 0xff;
+    out[1] = 0xd8;
+    memcpy(out + 2, app, app_n);
+    memcpy(out + 2 + app_n, (uint8_t *)jpg + 2, n - 2);
+    write_file(path, out, n + app_n);
+    free(out);
+    free(jpg);
+}
+
+static void test_zones(void) {
+    int lx, ly;
+    pf_zone_t z;
+
+    CHECK(pf_zone_at(1280, -1, 0, 0) == PF_ZONE_PREV);
+    CHECK(pf_zone_at(1280, -1, 425, 10) == PF_ZONE_PREV);
+    CHECK(pf_zone_at(1280, -1, 426, 10) == PF_ZONE_CENTRE);
+    CHECK(pf_zone_at(1280, -1, 852, 10) == PF_ZONE_CENTRE);
+    CHECK(pf_zone_at(1280, -1, 853, 10) == PF_ZONE_NEXT);
+    CHECK(pf_zone_at(1280, -1, 1279, 799) == PF_ZONE_NEXT);
+    CHECK(pf_zone_at(800, -1, 0, 0) == PF_ZONE_PREV);
+    CHECK(pf_zone_at(800, -1, 265, 10) == PF_ZONE_PREV);
+    CHECK(pf_zone_at(800, -1, 266, 10) == PF_ZONE_CENTRE);
+    CHECK(pf_zone_at(800, -1, 532, 10) == PF_ZONE_CENTRE);
+    CHECK(pf_zone_at(800, -1, 533, 10) == PF_ZONE_NEXT);
+    CHECK(pf_zone_at(1280, 558, 100, 557) == PF_ZONE_PREV);
+    CHECK(pf_zone_at(1280, 558, 100, 558) == PF_ZONE_NONE);
+    CHECK(pf_zone_at(800, 910, 100, 909) == PF_ZONE_PREV);
+    CHECK(pf_zone_at(800, 910, 100, 910) == PF_ZONE_NONE);
+
+    pf_panel_to_logical(PF_ROT_R0, 400, 10, &lx, &ly);
+    z = pf_zone_for_rot(PF_ROT_R0, 0, lx, ly);
+    CHECK(lx < 426 && z == PF_ZONE_PREV);
+    pf_panel_to_logical(PF_ROT_R0, 400, 1200, &lx, &ly);
+    z = pf_zone_for_rot(PF_ROT_R0, 0, lx, ly);
+    CHECK(lx >= 853 && z == PF_ZONE_NEXT);
+    pf_panel_to_logical(PF_ROT_R0, 400, 640, &lx, &ly);
+    CHECK(pf_zone_for_rot(PF_ROT_R0, 0, lx, ly) == PF_ZONE_CENTRE);
+    pf_panel_to_logical(PF_ROT_R0, 241, 640, &lx, &ly);
+    CHECK(ly == 558 && pf_zone_for_rot(PF_ROT_R0, 1, lx, ly) == PF_ZONE_NONE);
+    pf_panel_to_logical(PF_ROT_R0, 242, 640, &lx, &ly);
+    CHECK(ly == 557 && pf_zone_for_rot(PF_ROT_R0, 1, lx, ly) == PF_ZONE_CENTRE);
+
+    pf_panel_to_logical(PF_ROT_R180, 100, 1200, &lx, &ly);
+    CHECK(pf_zone_for_rot(PF_ROT_R180, 0, lx, ly) == PF_ZONE_PREV);
+    pf_panel_to_logical(PF_ROT_R180, 100, 20, &lx, &ly);
+    CHECK(pf_zone_for_rot(PF_ROT_R180, 0, lx, ly) == PF_ZONE_NEXT);
+
+    pf_panel_to_logical(PF_ROT_R90, 10, 100, &lx, &ly);
+    CHECK(lx == 10 && ly == 100);
+    CHECK(pf_zone_for_rot(PF_ROT_R90, 0, lx, ly) == PF_ZONE_PREV);
+    pf_panel_to_logical(PF_ROT_R90, 700, 100, &lx, &ly);
+    CHECK(pf_zone_for_rot(PF_ROT_R90, 0, lx, ly) == PF_ZONE_NEXT);
+    pf_panel_to_logical(PF_ROT_R90, 400, 910, &lx, &ly);
+    CHECK(pf_zone_for_rot(PF_ROT_R90, 1, lx, ly) == PF_ZONE_NONE);
+    pf_panel_to_logical(PF_ROT_R90, 400, 909, &lx, &ly);
+    CHECK(pf_zone_for_rot(PF_ROT_R90, 1, lx, ly) == PF_ZONE_CENTRE);
+
+    pf_panel_to_logical(PF_ROT_R270, 750, 100, &lx, &ly);
+    CHECK(pf_zone_for_rot(PF_ROT_R270, 0, lx, ly) == PF_ZONE_PREV);
+    pf_panel_to_logical(PF_ROT_R270, 20, 100, &lx, &ly);
+    CHECK(pf_zone_for_rot(PF_ROT_R270, 0, lx, ly) == PF_ZONE_NEXT);
+}
+
+static void test_slide_policy(void) {
+    pf_slide_t *s;
+    int i;
+    int64_t until;
+
+    s = pf_slide_new(5);
+    pf_slide_set_instant(s, 1);
+    pf_slide_set_captions(s, 0);
+    CHECK(pf_slide_zone_tap(s, 1000, 640, 10) == PF_TAP_BAR_SHOW);
+    CHECK(pf_slide_bar_until(s) == 9000);
+    CHECK(pf_slide_view(s, 1000) == PF_VIEW_BAR);
+    CHECK(pf_slide_screen(s, 1000) && strcmp(pf_slide_screen(s, 1000), "20t-tap-controls") == 0);
+    CHECK(pf_slide_zone_tap(s, 2000, 1000, 10) == PF_TAP_NEXT);
+    CHECK(pf_slide_shown(s) == 1);
+    CHECK(pf_slide_bar_until(s) == 10000);
+    CHECK(pf_slide_zone_tap(s, 3000, 10, 10) == PF_TAP_PREV);
+    CHECK(pf_slide_shown(s) == 0);
+    CHECK(pf_slide_bar_until(s) == 11000);
+    CHECK(pf_slide_zone_tap(s, 4000, 640, 10) == PF_TAP_BAR_HIDE);
+    CHECK(pf_slide_bar_up(s, 4000) == 0);
+    CHECK(pf_slide_zone_tap(s, 5000, 640, 10) == PF_TAP_BAR_SHOW);
+    until = pf_slide_bar_until(s);
+    CHECK(pf_slide_bar_up(s, until - 1) == 1);
+    CHECK(pf_slide_tick(s, until) == 1);
+    CHECK(pf_slide_bar_up(s, until) == 0);
+
+    pf_slide_free(s);
+    s = pf_slide_new(3);
+    pf_slide_set_instant(s, 1);
+    pf_slide_set_captions(s, 0);
+    CHECK(pf_slide_zone_tap(s, 1000, 640, 10) == PF_TAP_BAR_SHOW);
+    until = pf_slide_bar_until(s);
+    CHECK(pf_slide_zone_tap(s, 2000, 10, 10) == PF_TAP_IGNORED);
+    CHECK(pf_slide_bar_until(s) == until);
+    CHECK(pf_slide_last_zone_ms(s) == 2000);
+    CHECK(pf_slide_shown(s) == 0);
+    CHECK(pf_slide_tick(s, 9000) == 1);
+    for (i = 0; i < 2; i++) CHECK(pf_slide_go(s, 9100 + i, 1) == PF_TAP_NEXT);
+    CHECK(pf_slide_shown(s) == 2);
+    CHECK(pf_slide_zone_tap(s, 10000, 640, 400) == PF_TAP_BAR_SHOW);
+    until = pf_slide_bar_until(s);
+    CHECK(pf_slide_zone_tap(s, 10500, 1100, 10) == PF_TAP_IGNORED);
+    CHECK(pf_slide_bar_until(s) == until);
+
+    pf_slide_free(s);
+    s = pf_slide_new(4);
+    pf_slide_set_instant(s, 1);
+    CHECK(pf_slide_zone_tap(s, 1000, 640, 10) == PF_TAP_BAR_SHOW);
+    CHECK(pf_slide_zone_tap(s, 1399, 640, 10) == PF_TAP_DROPPED);
+    CHECK(pf_slide_last_zone_ms(s) == 1000);
+    CHECK(pf_slide_bar_up(s, 1399) == 1);
+    CHECK(pf_slide_zone_tap(s, 1400, 640, 10) == PF_TAP_BAR_HIDE);
+    CHECK(pf_slide_last_zone_ms(s) == 1400);
+
+    pf_slide_free(s);
+    s = pf_slide_new(4);
+    pf_slide_set_captions(s, 0);
+    CHECK(pf_slide_go(s, 0, 1) == PF_TAP_NEXT);
+    CHECK(pf_slide_pending(s) == 1);
+    CHECK(pf_slide_zone_tap(s, 100, 1000, 10) == PF_TAP_DROPPED);
+    CHECK(pf_slide_last_zone_ms(s) < 0);
+    CHECK(pf_slide_go(s, 150, -1) == PF_TAP_DROPPED);
+    CHECK(pf_slide_pending(s) == 1);
+    CHECK(pf_slide_button(s, 200, 0) == PF_TAP_PAUSE);
+    CHECK(pf_slide_paused(s) == 1);
+    CHECK(pf_slide_pending(s) == 1);
+    CHECK(pf_slide_loading(s, 299) == 0);
+    CHECK(pf_slide_view(s, 299) == PF_VIEW_PAUSED);
+    CHECK(pf_slide_loading(s, 300) == 1);
+    CHECK(pf_slide_view(s, 300) == PF_VIEW_LOADING);
+    CHECK(strcmp(pf_slide_screen(s, 300), "20l-loading") == 0);
+    pf_slide_decode_done(s, 400, 1, NULL, 20);
+    CHECK(pf_slide_pending(s) < 0);
+    CHECK(pf_slide_shown(s) == 1);
+    CHECK(pf_slide_loading(s, 400) == 0);
+    CHECK(pf_slide_view(s, 400) == PF_VIEW_PAUSED);
+
+    pf_slide_free(s);
+    s = pf_slide_new(60);
+    pf_slide_set_instant(s, 1);
+    pf_slide_set_captions(s, 0);
+    CHECK(pf_slide_prefetch_prev(s) == -1);
+    CHECK(pf_slide_prefetch_next(s) == 1);
+    for (i = 0; i < 55; i++) CHECK(pf_slide_go(s, 1000 + i, 1) == PF_TAP_NEXT);
+    CHECK(pf_slide_index(s) == 55);
+    CHECK(pf_slide_back(s) == 0);
+    CHECK(pf_slide_shown(s) == 55);
+    for (i = 0; i < 50; i++) CHECK(pf_slide_go(s, 2000 + i, -1) == PF_TAP_PREV);
+    CHECK(pf_slide_shown(s) == 5);
+    CHECK(pf_slide_index(s) == 55);
+    CHECK(pf_slide_back(s) == 50);
+    CHECK(pf_slide_go(s, 3000, -1) == PF_TAP_IGNORED);
+    CHECK(pf_slide_shown(s) == 5);
+    CHECK(pf_slide_index(s) == 55);
+    pf_slide_note_cache(s, 1, 99);
+    pf_slide_note_cache(s, -1, 98);
+    CHECK(pf_slide_cache_next(s) == 99);
+    CHECK(pf_slide_cache_prev(s) == 98);
+    pf_slide_set_portrait(s, 1);
+    CHECK(pf_slide_recode(s) == 1);
+    CHECK(pf_slide_cache_next(s) == -1);
+    CHECK(pf_slide_cache_prev(s) == -1);
+
+    pf_slide_free(s);
+    s = pf_slide_new(3);
+    pf_slide_set_instant(s, 1);
+    CHECK(pf_slide_go(s, 0, 1) == PF_TAP_NEXT);
+    CHECK(pf_slide_go(s, 1, 1) == PF_TAP_NEXT);
+    CHECK(pf_slide_prefetch_next(s) == -1);
+    CHECK(pf_slide_go(s, 2, -1) == PF_TAP_PREV);
+    CHECK(pf_slide_shown(s) == 1);
+
+    pf_slide_free(s);
+    s = pf_slide_new(10);
+    pf_slide_set_captions(s, 0);
+    CHECK(pf_slide_go(s, 0, 1) == PF_TAP_NEXT);
+    pf_slide_decode_done(s, 10, 0, "bad", 10);
+    pf_slide_decode_done(s, 20, 0, "bad", 10);
+    pf_slide_decode_done(s, 30, 0, "bad", 10);
+    CHECK(pf_slide_bad(s, 1) == 1 && pf_slide_bad(s, 2) == 1 && pf_slide_bad(s, 3) == 1);
+    CHECK(pf_slide_log_count(s) == 3);
+    CHECK(pf_slide_log_at(s, 0) && strcmp(pf_slide_log_at(s, 0)->file, "photo-1") == 0);
+    CHECK(strcmp(pf_slide_log_at(s, 0)->error, "bad") == 0);
+    CHECK(pf_slide_log_at(s, 0)->ms == 10);
+    pf_slide_decode_done(s, 40, 1, NULL, 8);
+    CHECK(pf_slide_index(s) == 4);
+    CHECK(pf_slide_shown(s) == 4);
+    CHECK(pf_slide_back(s) == 0);
+    CHECK(pf_slide_view(s, 40) == PF_VIEW_FAIL);
+    CHECK(strcmp(pf_slide_screen(s, 40), "20s-sync-problem") == 0);
+    CHECK(pf_slide_view(s, 50000) == PF_VIEW_PHOTO);
+    CHECK(pf_slide_go(s, 3600100, 1) == PF_TAP_NEXT);
+    pf_slide_decode_done(s, 3600100, 0, "bad", 4);
+    pf_slide_decode_done(s, 3600110, 0, "bad", 4);
+    pf_slide_decode_done(s, 3600120, 0, "bad", 4);
+    pf_slide_decode_done(s, 3600200, 1, NULL, 4);
+    CHECK(pf_slide_shown(s) == 8);
+    CHECK(pf_slide_view(s, 3600200) == PF_VIEW_FAIL);
+    CHECK(pf_slide_bad(s, 5) && pf_slide_bad(s, 6) && pf_slide_bad(s, 7));
+
+    pf_slide_free(s);
+    s = pf_slide_new(3);
+    pf_slide_set_instant(s, 1);
+    pf_slide_set_captions(s, 1);
+    pf_slide_set_interval(s, 60);
+    CHECK(pf_caption_ms(60, 1) == 8000);
+    CHECK(pf_caption_ms(10, 1) == 8000);
+    CHECK(pf_caption_ms(60, 0) == 0);
+    CHECK(pf_caption_ms(60, 2) == -1);
+    CHECK(pf_slide_go(s, 1000, 1) == PF_TAP_NEXT);
+    CHECK(pf_slide_view(s, 1000) == PF_VIEW_CAPTION);
+    CHECK(strcmp(pf_slide_screen(s, 1000), "20c-caption") == 0);
+    CHECK(pf_slide_view(s, 8999) == PF_VIEW_CAPTION);
+    CHECK(pf_slide_view(s, 9000) == PF_VIEW_PHOTO);
+    pf_slide_set_captions(s, 2);
+    CHECK(pf_slide_view(s, 9000) == PF_VIEW_CAPTION);
+
+    pf_slide_free(s);
+    s = pf_slide_new(3);
+    pf_slide_set_captions(s, 0);
+    pf_slide_set_link(s, 0, 1, 0);
+    CHECK(pf_slide_view(s, 119999) == PF_VIEW_PHOTO);
+    CHECK(pf_slide_view(s, 120000) == PF_VIEW_WIFI);
+    CHECK(strcmp(pf_slide_screen(s, 120000), "20w-no-wifi") == 0);
+    pf_slide_set_link(s, 1, 0, 130000);
+    CHECK(pf_slide_view(s, 130000) == PF_VIEW_SYNC);
+    pf_slide_zone_tap(s, 130000, 640, 10);
+    CHECK(pf_slide_view(s, 130000) == PF_VIEW_BAR);
+
+    pf_slide_free(s);
+    s = pf_slide_new(0);
+    CHECK(pf_slide_view(s, 0) == PF_VIEW_EMPTY);
+    CHECK(strcmp(pf_slide_screen(s, 0), "20e-no-photos-yet") == 0);
+
+    pf_slide_free(s);
+    s = pf_slide_new(4);
+    pf_slide_set_instant(s, 1);
+    pf_slide_set_captions(s, 0);
+    pf_slide_set_interval(s, 10);
+    CHECK(pf_slide_go(s, 1000, 1) == PF_TAP_NEXT);
+    CHECK(pf_slide_tick(s, 10999) == 0);
+    CHECK(pf_slide_shown(s) == 1);
+    CHECK(pf_slide_tick(s, 11000) == 1);
+    CHECK(pf_slide_shown(s) == 2);
+    pf_slide_set_paused(s, 1);
+    CHECK(pf_slide_tick(s, 21000) == 0);
+    CHECK(pf_slide_shown(s) == 2);
+    CHECK(pf_slide_view(s, 21000) == PF_VIEW_PAUSED);
+    pf_slide_free(s);
+}
+
+static void test_gesture_hold(void) {
+    pf_gesture_t g;
+    pf_hold_t *h;
+
+    pf_gesture_init(&g);
+    CHECK(pf_gesture_pointer(&g, 0, 10, 20, 1, 1) == PF_GEST_NONE);
+    CHECK(pf_gesture_pointer(&g, 499, 10, 20, 0, 1) == PF_GEST_TAP);
+    pf_gesture_init(&g);
+    CHECK(pf_gesture_pointer(&g, 0, 10, 20, 1, 1) == PF_GEST_NONE);
+    CHECK(pf_gesture_pointer(&g, 500, 10, 20, 0, 1) == PF_GEST_NONE);
+    pf_gesture_init(&g);
+    pf_gesture_pointer(&g, 0, 0, 0, 1, 1);
+    CHECK(pf_gesture_pointer(&g, 100, 23, 0, 0, 1) == PF_GEST_TAP);
+    pf_gesture_init(&g);
+    pf_gesture_pointer(&g, 0, 0, 0, 1, 1);
+    CHECK(pf_gesture_pointer(&g, 100, 24, 0, 0, 1) == PF_GEST_NONE);
+    pf_gesture_init(&g);
+    pf_gesture_pointer(&g, 0, 0, 0, 1, 1);
+    CHECK(pf_gesture_pointer(&g, 100, 20, 20, 0, 1) == PF_GEST_NONE);
+    pf_gesture_init(&g);
+    pf_gesture_pointer(&g, 0, 300, 40, 1, 1);
+    CHECK(pf_gesture_pointer(&g, 200, 100, 40, 0, 1) == PF_GEST_SWIPE_NEXT);
+    pf_gesture_init(&g);
+    pf_gesture_pointer(&g, 0, 10, 40, 1, 1);
+    CHECK(pf_gesture_pointer(&g, 200, 210, 40, 0, 1) == PF_GEST_SWIPE_PREV);
+    pf_gesture_init(&g);
+    pf_gesture_pointer(&g, 0, 0, 0, 1, 1);
+    pf_gesture_pointer(&g, 50, 10, 0, 1, 2);
+    CHECK(pf_gesture_pointer(&g, 100, 10, 0, 0, 1) == PF_GEST_CANCEL);
+    pf_gesture_init(&g);
+    pf_gesture_pointer(&g, 0, 0, 0, 1, 1);
+    CHECK(pf_gesture_pointer(&g, 100, 120, 61, 0, 1) == PF_GEST_NONE);
+    pf_gesture_init(&g);
+    pf_gesture_pointer(&g, 0, 0, 0, 1, 1);
+    CHECK(pf_gesture_pointer(&g, 800, 120, 60, 0, 1) == PF_GEST_SWIPE_PREV);
+    pf_gesture_init(&g);
+    pf_gesture_pointer(&g, 0, 100, 100, 1, 1);
+    CHECK(pf_gesture_pointer(&g, 100, 0, 0, 0, 1) == PF_GEST_NONE);
+
+    h = pf_hold_new(3000, 150, 40);
+    CHECK(pf_hold_event(h, 0, 1, 100, 100, 1) == PF_HOLD_IDLE);
+    CHECK(pf_hold_event(h, 10, 2, 180, 100, 1) == PF_HOLD_ACTIVE);
+    CHECK(pf_hold_event(h, 1000, 2, 180, 100, 0) == PF_HOLD_ACTIVE);
+    CHECK(pf_hold_event(h, 1100, 9, 190, 110, 1) == PF_HOLD_ACTIVE);
+    CHECK(pf_hold_poll(h, 3010) == PF_HOLD_DONE);
+    pf_hold_free(h);
+
+    h = pf_hold_new(3000, 150, 40);
+    pf_hold_event(h, 0, 1, 100, 100, 1);
+    pf_hold_event(h, 10, 2, 180, 100, 1);
+    pf_hold_event(h, 1000, 2, 180, 100, 0);
+    CHECK(pf_hold_event(h, 1100, 9, 400, 400, 1) == PF_HOLD_CANCEL);
+    pf_hold_free(h);
+}
+
+static struct input_event ev_abs(unsigned code, int value) {
+    struct input_event e;
+    memset(&e, 0, sizeof e);
+    e.type = EV_ABS;
+    e.code = (unsigned short)code;
+    e.value = value;
+    return e;
+}
+
+static struct input_event ev_syn(void) {
+    struct input_event e;
+    memset(&e, 0, sizeof e);
+    e.type = EV_SYN;
+    e.code = SYN_REPORT;
+    return e;
+}
+
+static void feed_hold(pf_hold_t *h, int64_t t, const pf_mt_edge_t *e, int n) {
+    int i;
+    for (i = 0; i < n; i++)
+        pf_hold_event(h, t, e[i].id, e[i].x, e[i].y, e[i].down);
+}
+
+static void test_mt(void) {
+    pf_mt_state_t s, prev;
+    pf_mt_edge_t edges[8];
+    struct input_event ev[16];
+    pf_gesture_t g;
+    pf_hold_t *h;
+    int n;
+
+    CHECK(EV_SYN == 0);
+    CHECK(EV_ABS == 3);
+    CHECK(SYN_REPORT == 0);
+    CHECK(ABS_MT_SLOT == 0x2f);
+    CHECK(ABS_MT_POSITION_X == 0x35);
+    CHECK(ABS_MT_POSITION_Y == 0x36);
+    CHECK(ABS_MT_TRACKING_ID == 0x39);
+
+    pf_mt_init(&s);
+    pf_mt_init(&prev);
+    ev[0] = ev_abs(ABS_MT_SLOT, 0);
+    ev[1] = ev_abs(ABS_MT_TRACKING_ID, 7);
+    ev[2] = ev_abs(ABS_MT_POSITION_X, 100);
+    ev[3] = ev_abs(ABS_MT_POSITION_Y, 200);
+    ev[4] = ev_syn();
+    CHECK(pf_mt_feed(&s, ev, 5) == 1);
+    CHECK(s.n_down == 1 && s.primary == 0 && s.slot[0].id == 7);
+    n = pf_mt_edges(&prev, &s, edges, 8);
+    CHECK(n == 1 && edges[0].down == 1 && edges[0].id == 7 && edges[0].x == 100);
+    pf_gesture_init(&g);
+    pf_gesture_pointer(&g, 0, edges[0].x, edges[0].y, 1, s.n_down);
+    prev = s;
+    ev[0] = ev_abs(ABS_MT_TRACKING_ID, -1);
+    ev[1] = ev_syn();
+    CHECK(pf_mt_feed(&s, ev, 2) == 1);
+    CHECK(s.n_down == 0 && s.primary == -1);
+    n = pf_mt_edges(&prev, &s, edges, 8);
+    CHECK(n == 1 && edges[0].down == 0 && edges[0].id == 7);
+    CHECK(pf_gesture_pointer(&g, 120, edges[0].x, edges[0].y, 0, 0) == PF_GEST_TAP);
+
+    pf_mt_init(&s);
+    pf_mt_init(&prev);
+    pf_gesture_init(&g);
+    ev[0] = ev_abs(ABS_MT_SLOT, 0);
+    ev[1] = ev_abs(ABS_MT_TRACKING_ID, 1);
+    ev[2] = ev_abs(ABS_MT_POSITION_X, 300);
+    ev[3] = ev_abs(ABS_MT_POSITION_Y, 40);
+    ev[4] = ev_syn();
+    pf_mt_feed(&s, ev, 5);
+    n = pf_mt_edges(&prev, &s, edges, 8);
+    pf_gesture_pointer(&g, 0, s.slot[0].x, s.slot[0].y, 1, 1);
+    prev = s;
+    ev[0] = ev_abs(ABS_MT_POSITION_X, 100);
+    ev[1] = ev_syn();
+    pf_mt_feed(&s, ev, 2);
+    n = pf_mt_edges(&prev, &s, edges, 8);
+    CHECK(n == 1 && edges[0].down == 1 && edges[0].x == 100);
+    pf_gesture_pointer(&g, 100, edges[0].x, edges[0].y, 1, 1);
+    prev = s;
+    ev[0] = ev_abs(ABS_MT_TRACKING_ID, -1);
+    ev[1] = ev_syn();
+    pf_mt_feed(&s, ev, 2);
+    n = pf_mt_edges(&prev, &s, edges, 8);
+    CHECK(n == 1 && edges[0].down == 0);
+    CHECK(pf_gesture_pointer(&g, 180, edges[0].x, edges[0].y, 0, 0) == PF_GEST_SWIPE_NEXT);
+
+    pf_mt_init(&s);
+    pf_mt_init(&prev);
+    h = pf_hold_new(3000, 150, 40);
+    ev[0] = ev_abs(ABS_MT_SLOT, 0);
+    ev[1] = ev_abs(ABS_MT_TRACKING_ID, 1);
+    ev[2] = ev_abs(ABS_MT_POSITION_X, 100);
+    ev[3] = ev_abs(ABS_MT_POSITION_Y, 100);
+    ev[4] = ev_abs(ABS_MT_SLOT, 1);
+    ev[5] = ev_abs(ABS_MT_TRACKING_ID, 2);
+    ev[6] = ev_abs(ABS_MT_POSITION_X, 180);
+    ev[7] = ev_abs(ABS_MT_POSITION_Y, 100);
+    ev[8] = ev_syn();
+    CHECK(pf_mt_feed(&s, ev, 9) == 1);
+    CHECK(s.n_down == 2 && s.primary == 0);
+    n = pf_mt_edges(&prev, &s, edges, 8);
+    CHECK(n == 2);
+    feed_hold(h, 0, edges, n);
+    CHECK(pf_hold_poll(h, 0) == PF_HOLD_ACTIVE);
+    prev = s;
+    ev[0] = ev_abs(ABS_MT_SLOT, 1);
+    ev[1] = ev_abs(ABS_MT_TRACKING_ID, -1);
+    ev[2] = ev_syn();
+    pf_mt_feed(&s, ev, 3);
+    CHECK(s.n_down == 1);
+    n = pf_mt_edges(&prev, &s, edges, 8);
+    CHECK(n == 1 && edges[0].down == 0 && edges[0].id == 2);
+    feed_hold(h, 1000, edges, n);
+    CHECK(pf_hold_poll(h, 1100) == PF_HOLD_ACTIVE);
+    prev = s;
+    ev[0] = ev_abs(ABS_MT_SLOT, 1);
+    ev[1] = ev_abs(ABS_MT_TRACKING_ID, 9);
+    ev[2] = ev_abs(ABS_MT_POSITION_X, 190);
+    ev[3] = ev_abs(ABS_MT_POSITION_Y, 110);
+    ev[4] = ev_syn();
+    pf_mt_feed(&s, ev, 5);
+    n = pf_mt_edges(&prev, &s, edges, 8);
+    CHECK(n == 1 && edges[0].down == 1 && edges[0].id == 9);
+    feed_hold(h, 1100, edges, n);
+    CHECK(pf_hold_poll(h, 3000) == PF_HOLD_DONE);
+    pf_hold_free(h);
+
+    pf_mt_init(&s);
+    pf_mt_init(&prev);
+    ev[0] = ev_abs(ABS_MT_SLOT, 0);
+    ev[1] = ev_abs(ABS_MT_TRACKING_ID, 4);
+    ev[2] = ev_abs(ABS_MT_POSITION_X, 10);
+    ev[3] = ev_abs(ABS_MT_POSITION_Y, 10);
+    ev[4] = ev_syn();
+    pf_mt_feed(&s, ev, 5);
+    prev = s;
+    ev[0] = ev_abs(ABS_MT_TRACKING_ID, -1);
+    ev[1] = ev_syn();
+    ev[2] = ev_abs(ABS_MT_TRACKING_ID, 8);
+    ev[3] = ev_abs(ABS_MT_POSITION_X, 12);
+    ev[4] = ev_abs(ABS_MT_POSITION_Y, 14);
+    ev[5] = ev_syn();
+    CHECK(pf_mt_feed(&s, ev, 6) == 2);
+    n = pf_mt_edges(&prev, &s, edges, 8);
+    CHECK(n == 2 && edges[0].down == 0 && edges[0].id == 4);
+    CHECK(edges[1].down == 1 && edges[1].id == 8 && edges[1].x == 12);
+
+    pf_mt_init(&s);
+    for (n = 0; n < 4; n++) {
+        ev[0] = ev_abs(ABS_MT_SLOT, n);
+        ev[1] = ev_abs(ABS_MT_TRACKING_ID, 10 + n);
+        ev[2] = ev_abs(ABS_MT_POSITION_X, 20 * n);
+        ev[3] = ev_abs(ABS_MT_POSITION_Y, 30);
+        ev[4] = ev_syn();
+        pf_mt_feed(&s, ev, 5);
+    }
+    CHECK(s.n_down == 4 && s.primary == 0);
+    ev[0] = ev_abs(ABS_MT_SLOT, 0);
+    ev[1] = ev_abs(ABS_MT_TRACKING_ID, -1);
+    ev[2] = ev_syn();
+    pf_mt_feed(&s, ev, 3);
+    CHECK(s.n_down == 3 && s.primary == 1);
+}
+
+static void sleep_ms(int ms) {
+    struct timespec ts;
+    ts.tv_sec = ms / 1000;
+    ts.tv_nsec = (long)(ms % 1000) * 1000000L;
+    nanosleep(&ts, NULL);
+}
+
+static int wait_take(pf_worker_t *w, int slot, pf_worker_frame_t *fr) {
+    int i;
+    for (i = 0; i < 400; i++) {
+        if (pf_worker_take(w, slot, fr)) return 1;
+        sleep_ms(5);
+    }
+    return 0;
+}
+
+static int fake_open(pf_decoder_t *d, const char *path) {
+    if (!d || !path || strstr(path, "missing")) return -1;
+    d->impl = (void *)path;
+    return 0;
+}
+
+static int fake_decode(pf_decoder_t *d, uint8_t *xrgb, int stride,
+                       int max_w, int max_h, int *out_w, int *out_h) {
+    int w = max_h > max_w ? 8 : 12;
+    int h = max_h > max_w ? 12 : 8;
+    (void)d;
+    (void)stride;
+    if (w > max_w) w = max_w;
+    if (h > max_h) h = max_h;
+    memset(xrgb, 0, (size_t)stride * (size_t)h);
+    xrgb[0] = 9;
+    xrgb[1] = 8;
+    xrgb[2] = 7;
+    xrgb[3] = 255;
+    if (out_w) *out_w = w;
+    if (out_h) *out_h = h;
+    return 0;
+}
+
+static void fake_close(pf_decoder_t *d) {
+    if (d) d->impl = NULL;
+}
+
+static const pf_decoder_ops_t fake_ops = { "fake", fake_open, fake_decode, fake_close };
+
+static void test_worker(const char *dir) {
+    pf_worker_t *w;
+    pf_worker_frame_t a, b;
+    pf_decoder_t dec;
+    uint8_t *big;
+    uint8_t *rgb;
+    char path[512];
+    int x, y;
+
+    CHECK(PF_PHOTO_FRAME_BYTES == 1280 * 800 * 4);
+    CHECK(PF_PHOTO_FRAME_BYTES == 4096000);
+    big = (uint8_t *)malloc(PF_PHOTO_FRAME_BYTES);
+    CHECK(big != NULL);
+    free(big);
+
+    CHECK(strcmp(pf_decoder_pipe_ops.name, "pipe") == 0);
+    memset(&dec, 0, sizeof dec);
+    CHECK(pf_decoder_open(&dec, &pf_decoder_pipe_ops, "no-heic") != 0);
+
+    w = pf_worker_create(&fake_ops, 1280, 800);
+    CHECK(w != NULL);
+    pf_worker_request(w, 1, "next.jpg", 0);
+    pf_worker_request(w, 2, "prev.jpg", 0);
+    CHECK(wait_take(w, 1, &a) == 1);
+    CHECK(wait_take(w, 2, &b) == 1);
+    CHECK(a.ok == 1 && a.w == 12 && a.h == 8 && a.px && a.px[2] == 7);
+    CHECK(b.ok == 1 && b.w == 12 && b.h == 8);
+    pf_worker_request(w, 1, "next.jpg", 1);
+    CHECK(wait_take(w, 1, &a) == 1);
+    CHECK(a.ok == 1 && a.w == 8 && a.h == 12);
+    pf_worker_request(w, 0, "missing.jpg", 0);
+    CHECK(wait_take(w, 0, &a) == 1);
+    CHECK(a.ok == 0);
+    pf_worker_destroy(w);
+
+    rgb = (uint8_t *)malloc(16 * 16 * 3);
+    CHECK(rgb != NULL);
+    for (y = 0; y < 16; y++) {
+        for (x = 0; x < 16; x++) {
+            rgb[(y * 16 + x) * 3 + 0] = 255;
+            rgb[(y * 16 + x) * 3 + 1] = 0;
+            rgb[(y * 16 + x) * 3 + 2] = 0;
+        }
+    }
+    snprintf(path, sizeof path, "%s/red.jpg", dir);
+    CHECK(pf_jpeg_encode_rgb(path, rgb, 16, 16, 90) == 0);
+    free(rgb);
+    w = pf_worker_create(&pf_decoder_jpeg_ops, 64, 64);
+    CHECK(w != NULL);
+    pf_worker_request(w, 0, path, 0);
+    CHECK(wait_take(w, 0, &a) == 1);
+    CHECK(a.ok == 1 && a.w == 16 && a.h == 16 && a.px != NULL);
+    CHECK(a.px[0] < 40 && a.px[2] > 200 && a.px[3] == 255);
+    pf_worker_destroy(w);
+}
+
+static void test_prescale(const char *dir) {
+    int fw = 0, fh = 0, m;
+    char src[768], out[768], js[768], land[768];
+    uint8_t *rgb;
+    uint8_t *got = NULL;
+    int w = 0, h = 0, x, y;
+    char *text;
+    int wrote = 0, failed = 0;
+    char dt[64];
+
+    m = pf_prescale_dct_m(4000, 3000, 1, 1280, 800, &fw, &fh);
+    CHECK(m == 3 && fw == 1066 && fh == 800);
+    m = pf_prescale_dct_m(4000, 3000, 1, 800, 1280, &fw, &fh);
+    CHECK(m == 2 && fw == 800 && fh == 600);
+    m = pf_prescale_dct_m(8, 4, 6, 1280, 800, &fw, &fh);
+    CHECK(m == 8 && fw == 4 && fh == 8);
+    CHECK(pf_contain_fit(100, 50, 1280, 800, &fw, &fh) == 0);
+    CHECK(fw == 100 && fh == 50);
+    CHECK(pf_exif_month_year("2024:07:04 12:00:00", dt, sizeof dt) == 0);
+    CHECK(strcmp(dt, "July 2024") == 0);
+
+    rgb = (uint8_t *)calloc(32 * 16 * 3, 1);
+    CHECK(rgb != NULL);
+    for (y = 0; y < 8; y++) {
+        for (x = 0; x < 8; x++) {
+            rgb[(y * 32 + x) * 3 + 0] = 255;
+            rgb[(y * 32 + x) * 3 + 1] = 0;
+            rgb[(y * 32 + x) * 3 + 2] = 0;
+        }
+    }
+    for (y = 0; y < 16; y++) {
+        for (x = 0; x < 32; x++) {
+            if (x < 8 && y < 8) continue;
+            rgb[(y * 32 + x) * 3 + 2] = 255;
+        }
+    }
+    snprintf(src, sizeof src, "%s/corner.jpg", dir);
+    snprintf(out, sizeof out, "%s/rend", dir);
+    CHECK(pf_jpeg_encode_rgb(src, rgb, 32, 16, 95) == 0);
+    free(rgb);
+    splice_exif(src, 6, "2024:07:04 12:00:00");
+    CHECK(pf_prescale_file(src, out, "corner", "Synology") == 0);
+    snprintf(js, sizeof js, "%s/corner.json", out);
+    text = slurp(js);
+    CHECK(text != NULL);
+    if (text) {
+        CHECK(strstr(text, "\"datetime_original\":\"2024:07:04 12:00:00\"") != NULL);
+        CHECK(strstr(text, "\"orientation\":6") != NULL);
+        CHECK(strstr(text, "\"album\":\"Synology\"") != NULL);
+        CHECK(strstr(text, "\"dct_num\":8") != NULL);
+        free(text);
+    }
+    snprintf(land, sizeof land, "%s/corner.land.jpg", out);
+    CHECK(pf_jpeg_decode_rgb(land, 8, &got, &w, &h) == 0);
+    CHECK(w == 16 && h == 32);
+    if (got && w == 16 && h == 32) {
+        const uint8_t *red = got + ((size_t)4 * 16 + 12) * 3;
+        const uint8_t *blue = got + ((size_t)20 * 16 + 0) * 3;
+        CHECK(red[0] > 180 && red[2] < 80);
+        CHECK(blue[2] > 180 && blue[0] < 80);
+    }
+    free(got);
+
+    CHECK(pf_prescale_dir("out/test-photos", out, NULL, NULL, &wrote, &failed) == 0);
+    CHECK(wrote >= 4);
+    CHECK(failed >= 1);
+    snprintf(js, sizeof js, "%s/wide.json", out);
+    text = slurp(js);
+    CHECK(text != NULL);
+    if (text) {
+        CHECK(strstr(text, "\"datetime_original\":\"2024:07:04 12:00:00\"") != NULL);
+        CHECK(strstr(text, "\"orientation\":1") != NULL);
+        CHECK(strstr(text, "\"landscape\":{\"w\":1066,\"h\":800,\"dct_num\":3,\"dct_den\":8}") != NULL);
+        CHECK(strstr(text, "\"portrait\":{\"w\":800,\"h\":600,\"dct_num\":2,\"dct_den\":8}") != NULL);
+        free(text);
+    }
+    snprintf(js, sizeof js, "%s/tall.json", out);
+    text = slurp(js);
+    CHECK(text && strstr(text, "\"orientation\":6") != NULL);
+    free(text);
+    snprintf(js, sizeof js, "%s/hd.json", out);
+    text = slurp(js);
+    CHECK(text && strstr(text, "\"orientation\":3") != NULL);
+    free(text);
+    snprintf(js, sizeof js, "%s/small.json", out);
+    text = slurp(js);
+    CHECK(text && strstr(text, "\"orientation\":8") != NULL);
+    free(text);
+    snprintf(js, sizeof js, "%s/one.json", out);
+    text = slurp(js);
+    CHECK(text && strstr(text, "\"album\":\"Lake\"") != NULL);
+    free(text);
+    snprintf(js, sizeof js, "%s/corrupt.json", out);
+    text = slurp(js);
+    CHECK(text && strstr(text, "\"error\":\"jpeg\"") != NULL);
+    free(text);
+
+    {
+        uint8_t buf[256];
+        size_t n = 0;
+        char when[32];
+        int o = 0;
+        FILE *f = fopen(src, "rb");
+        CHECK(f != NULL);
+        if (f) {
+            n = fread(buf, 1, sizeof buf, f);
+            fclose(f);
+        }
+        CHECK(pf_exif_read(buf, n, &o, when, sizeof when) == 0);
+        CHECK(o == 6);
+        CHECK(strcmp(when, "2024:07:04 12:00:00") == 0);
+    }
+}
+
+static void test_backlight(const char *dir) {
+    char base[512];
+    char path[640];
+    pf_backlight_t *b;
+    snprintf(base, sizeof base, "%s/bl", dir);
+    mkdir(base, 0755);
+    snprintf(path, sizeof path, "%s/max_brightness", base);
+    write_file(path, "10\n", 3);
+    snprintf(path, sizeof path, "%s/brightness", base);
+    write_file(path, "10\n", 3);
+    snprintf(path, sizeof path, "%s/bl_power", base);
+    write_file(path, "0\n", 2);
+
+    b = pf_backlight_sysfs(base);
+    CHECK(b != NULL);
+    CHECK(pf_backlight_max(b) == 10);
+    CHECK(pf_backlight_get_level(b) == 10);
+    CHECK(pf_backlight_set_level(b, 4) == 0);
+    snprintf(path, sizeof path, "%s/brightness", base);
+    CHECK(read_int_file(path) == 4);
+    CHECK(pf_backlight_blank(b) == 0);
+    CHECK(read_int_file(path) == 4);
+    snprintf(path, sizeof path, "%s/bl_power", base);
+    CHECK(read_int_file(path) == 4);
+    CHECK(pf_backlight_power(b) == 4);
+    write_file(path, "4\n", 2);
+    snprintf(path, sizeof path, "%s/brightness", base);
+    write_file(path, "7\n", 2);
+    CHECK(pf_backlight_get_level(b) == 7);
+    CHECK(pf_backlight_unblank(b) == 0);
+    snprintf(path, sizeof path, "%s/bl_power", base);
+    CHECK(read_int_file(path) == 0);
+    pf_backlight_free(b);
+
+    b = pf_backlight_fake(10);
+    CHECK(b != NULL);
+    CHECK(pf_backlight_max(b) == 10);
+    CHECK(pf_backlight_get_level(b) == 10);
+    CHECK(pf_backlight_set_level(b, 3) == 0);
+    CHECK(pf_backlight_get_level(b) == 3);
+    CHECK(pf_backlight_blank(b) == 0);
+    CHECK(pf_backlight_power(b) == 4);
+    CHECK(pf_backlight_get_level(b) == 3);
+    CHECK(pf_backlight_unblank(b) == 0);
+    CHECK(pf_backlight_power(b) == 0);
+    pf_backlight_free(b);
+}
+
+void test_task2(int *n, int *fail) {
+    char dir[] = "/tmp/pf1007-task2-XXXXXX";
+    g_n = n;
+    g_fail = fail;
+    if (!mkdtemp(dir)) {
+        perror("mkdtemp");
+        (*fail)++;
+        return;
+    }
+    test_zones();
+    test_slide_policy();
+    test_gesture_hold();
+    test_mt();
+    test_prescale(dir);
+    test_worker(dir);
+    test_backlight(dir);
+}

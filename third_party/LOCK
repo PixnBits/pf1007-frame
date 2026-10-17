@@ -17,3 +17,11 @@ static faces: Regular 400, Medium 500, Semibold 600
 lv_font_conv npm 1.5.3
 bpp 4, --no-compress, --no-kerning
 generated C: ui/fonts/
+
+libjpeg-turbo 3.2.0
+upstream https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.2.0/libjpeg-turbo-3.2.0.tar.gz
+sha256 6f30092cef9fb839779646608f4ee14ae3cbac989c47fa05e841b0841f09878e
+vendored tarball: third_party/libjpeg-turbo/libjpeg-turbo-3.2.0.tar.gz
+native static lib (WITH_SIMD=OFF) for tests, screenshots, prescale
+armhf static lib (WITH_SIMD=ON, -mfpu=neon -mfloat-abi=hard) for make frame
+built by tools/build_jpeg.sh; frame image is docker/frame.Dockerfile (adds cmake)

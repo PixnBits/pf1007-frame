@@ -1,0 +1,517 @@
+#include "slide.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum { PF_HIST = 50, PF_SLIDE_MAX = 256, PF_LOG_MAX = 32 };
+
+typedef struct {
+    int bad;
+    char file[96];
+    char album[64];
+    char land[160];
+    char port[160];
+} pf_photo_t;
+
+struct pf_slide {
+    int n;
+    int index;
+    int back;
+    int hist[PF_HIST];
+    int hist_n;
+    int hist_i;
+    int portrait;
+    int recode;
+    int instant;
+    int64_t bar_until;
+    int64_t last_zone_ms;
+    int pending_id;
+    int pending_dir;
+    int pending_origin;
+    int pending_back0;
+    int pending_land_back;
+    int64_t pending_since;
+    int paused;
+    int interval_s;
+    int interval_ms;
+    int64_t next_auto;
+    int captions;
+    int64_t caption_until;
+    int cache_prev;
+    int cache_next;
+    int64_t fail_t[16];
+    int nfail;
+    int chip_armed;
+    int64_t chip_shown_at;
+    int64_t chip_until;
+    int64_t wifi_lost_at;
+    int sync_ok;
+    pf_photo_t photo[PF_SLIDE_MAX];
+    pf_slide_log_t log[PF_LOG_MAX];
+    int nlog;
+};
+
+static int hist_id(const pf_slide_t *s, int back) {
+    int i;
+    if (back <= 0) return s->index;
+    i = s->hist_i - back;
+    while (i < 0) i += PF_HIST;
+    return s->hist[i % PF_HIST];
+}
+
+static void push_hist(pf_slide_t *s, int id) {
+    s->hist[s->hist_i] = id;
+    s->hist_i = (s->hist_i + 1) % PF_HIST;
+    if (s->hist_n < PF_HIST) s->hist_n++;
+}
+
+static int shown_id(const pf_slide_t *s) { return hist_id(s, s->back); }
+
+int pf_caption_ms(int interval_s, int mode) {
+    if (mode <= 0) return 0;
+    if (mode == 2) return -1;
+    if (interval_s == 10) return (interval_s - 2) * 1000;
+    return 8000;
+}
+
+pf_slide_t *pf_slide_new(int n) {
+    pf_slide_t *s;
+    int i;
+    if (n < 0) n = 0;
+    if (n > PF_SLIDE_MAX) n = PF_SLIDE_MAX;
+    s = (pf_slide_t *)calloc(1, sizeof *s);
+    if (!s) return NULL;
+    s->n = n;
+    s->pending_id = -1;
+    s->cache_prev = -1;
+    s->cache_next = -1;
+    s->last_zone_ms = -1000000000;
+    s->wifi_lost_at = -1;
+    s->chip_shown_at = -1;
+    s->sync_ok = 1;
+    s->interval_s = 60;
+    s->interval_ms = 60000;
+    s->next_auto = 60000;
+    s->captions = 1;
+    for (i = 0; i < n; i++) {
+        snprintf(s->photo[i].file, sizeof s->photo[i].file, "photo-%d", i);
+        snprintf(s->photo[i].land, sizeof s->photo[i].land, "photo-%d", i);
+        snprintf(s->photo[i].port, sizeof s->photo[i].port, "photo-%d", i);
+    }
+    return s;
+}
+
+void pf_slide_free(pf_slide_t *s) { free(s); }
+
+void pf_slide_set_instant(pf_slide_t *s, int on) {
+    if (s) s->instant = on ? 1 : 0;
+}
+
+void pf_slide_set_portrait(pf_slide_t *s, int portrait) {
+    if (!s) return;
+    s->portrait = portrait ? 1 : 0;
+    s->cache_prev = -1;
+    s->cache_next = -1;
+    s->recode = 1;
+}
+
+void pf_slide_set_interval(pf_slide_t *s, int interval_s) {
+    if (!s) return;
+    if (interval_s < 1) interval_s = 1;
+    s->interval_s = interval_s;
+    s->interval_ms = interval_s * 1000;
+}
+
+void pf_slide_set_captions(pf_slide_t *s, int mode) {
+    if (!s) return;
+    if (mode < 0) mode = 0;
+    if (mode > 2) mode = 2;
+    s->captions = mode;
+}
+
+void pf_slide_set_paused(pf_slide_t *s, int paused) {
+    if (s) s->paused = paused ? 1 : 0;
+}
+
+void pf_slide_set_link(pf_slide_t *s, int wifi_ok, int sync_ok, int64_t now) {
+    if (!s) return;
+    s->sync_ok = sync_ok ? 1 : 0;
+    if (wifi_ok) s->wifi_lost_at = -1;
+    else if (s->wifi_lost_at < 0) s->wifi_lost_at = now;
+}
+
+void pf_slide_set_meta(pf_slide_t *s, int index, const char *file, const char *album) {
+    if (!s || index < 0 || index >= s->n) return;
+    if (file) {
+        snprintf(s->photo[index].file, sizeof s->photo[index].file, "%s", file);
+        snprintf(s->photo[index].land, sizeof s->photo[index].land, "%s", file);
+        snprintf(s->photo[index].port, sizeof s->photo[index].port, "%s", file);
+    }
+    if (album) snprintf(s->photo[index].album, sizeof s->photo[index].album, "%s", album);
+}
+
+void pf_slide_note_cache(pf_slide_t *s, int dir, int id) {
+    if (!s) return;
+    if (dir > 0) s->cache_next = id;
+    else s->cache_prev = id;
+}
+
+pf_zone_t pf_zone_at(int logical_w, int zone_bottom, int x, int y) {
+    int a, rem, b;
+    if (logical_w < 3 || x < 0 || y < 0 || x >= logical_w) return PF_ZONE_NONE;
+    if (zone_bottom >= 0 && y >= zone_bottom) return PF_ZONE_NONE;
+    a = logical_w / 3;
+    rem = logical_w - a;
+    b = rem / 2;
+    if (x < a) return PF_ZONE_PREV;
+    if (x < a + b) return PF_ZONE_CENTRE;
+    return PF_ZONE_NEXT;
+}
+
+pf_zone_t pf_zone_for_rot(pf_rot_t rot, int bar_up, int lx, int ly) {
+    int portrait = (rot == PF_ROT_R90 || rot == PF_ROT_R270);
+    int w = portrait ? 800 : 1280;
+    int bottom = -1;
+    if (bar_up) bottom = portrait ? 910 : 558;
+    return pf_zone_at(w, bottom, lx, ly);
+}
+
+static int find_target(const pf_slide_t *s, int dir, int *out_id, int *land_back) {
+    int i, b;
+    if (!s || s->n <= 0) return 0;
+    if (dir > 0) {
+        if (s->back > 0) {
+            for (b = s->back - 1; b >= 0; b--) {
+                int id = hist_id(s, b);
+                if (id < 0 || id >= s->n || s->photo[id].bad) continue;
+                *out_id = id;
+                *land_back = b;
+                return 1;
+            }
+            return 0;
+        }
+        for (i = s->index + 1; i < s->n; i++) {
+            if (s->photo[i].bad) continue;
+            *out_id = i;
+            *land_back = 0;
+            return 1;
+        }
+        return 0;
+    }
+    for (b = s->back + 1; b <= s->hist_n; b++) {
+        int id = hist_id(s, b);
+        if (id < 0 || id >= s->n || s->photo[id].bad) continue;
+        *out_id = id;
+        *land_back = b;
+        return 1;
+    }
+    return 0;
+}
+
+static int is_cached(const pf_slide_t *s, int id, int dir) {
+    if (s->instant) return 1;
+    if (dir > 0 && id == s->cache_next) return 1;
+    if (dir < 0 && id == s->cache_prev) return 1;
+    return 0;
+}
+
+static void on_commit(pf_slide_t *s, int64_t now) {
+    int cap = pf_caption_ms(s->interval_s, s->captions);
+    s->next_auto = now + s->interval_ms;
+    if (s->captions == 0) s->caption_until = 0;
+    else if (cap < 0) s->caption_until = INT64_MAX;
+    else s->caption_until = now + cap;
+    if (s->chip_armed && (s->chip_shown_at < 0 || now - s->chip_shown_at >= 3600000)) {
+        s->chip_until = now + 10000;
+        s->chip_shown_at = now;
+        s->chip_armed = 0;
+    }
+}
+
+static void commit_to(pf_slide_t *s, int64_t now, int dir, int id, int land_back) {
+    if (dir > 0 && s->back == 0) {
+        push_hist(s, s->index);
+        s->index = id;
+        s->back = 0;
+    } else {
+        s->back = land_back;
+    }
+    s->cache_prev = -1;
+    s->cache_next = -1;
+    on_commit(s, now);
+}
+
+static void note_fail(pf_slide_t *s, int64_t now) {
+    int i, c = 0;
+    if (s->nfail < 16) s->fail_t[s->nfail++] = now;
+    else {
+        memmove(s->fail_t, s->fail_t + 1, 15 * sizeof(int64_t));
+        s->fail_t[15] = now;
+    }
+    for (i = 0; i < s->nfail; i++) {
+        if (now - s->fail_t[i] <= 3600000) c++;
+    }
+    if (c >= 3) s->chip_armed = 1;
+}
+
+static void log_fail(pf_slide_t *s, int id, const char *err, int ms) {
+    pf_slide_log_t *L;
+    if (s->nlog >= PF_LOG_MAX) return;
+    L = &s->log[s->nlog++];
+    memset(L, 0, sizeof *L);
+    if (id >= 0 && id < s->n) {
+        snprintf(L->file, sizeof L->file, "%s", s->photo[id].file);
+        snprintf(L->album, sizeof L->album, "%s", s->photo[id].album);
+    }
+    snprintf(L->error, sizeof L->error, "%s", err && err[0] ? err : "jpeg");
+    L->ms = ms;
+}
+
+static int chain_after_fail(pf_slide_t *s, int64_t now) {
+    int id = -1, land = 0;
+    int from = s->pending_id;
+    if (s->pending_dir > 0 && s->pending_back0 == 0) {
+        int i;
+        for (i = from + 1; i < s->n; i++) {
+            if (s->photo[i].bad) continue;
+            id = i;
+            land = 0;
+            break;
+        }
+    } else if (!find_target(s, s->pending_dir, &id, &land)) {
+        id = -1;
+    } else if (id == from) {
+        /* find_target can still see the photo we just marked if back math
+           points at it. Step once more by marking and searching again is
+           handled because bad is already set. If it returns the same id,
+           give up. */
+        id = -1;
+    }
+    if (id < 0) {
+        s->pending_id = -1;
+        return 0;
+    }
+    s->pending_id = id;
+    s->pending_land_back = land;
+    s->pending_since = now;
+    return 1;
+}
+
+static pf_tap_result_t start_move(pf_slide_t *s, int64_t now, int dir) {
+    int id = 0, land = 0;
+    if (s->pending_id >= 0) return PF_TAP_DROPPED;
+    if (!find_target(s, dir, &id, &land)) return PF_TAP_IGNORED;
+    if (is_cached(s, id, dir)) {
+        commit_to(s, now, dir, id, land);
+        return dir > 0 ? PF_TAP_NEXT : PF_TAP_PREV;
+    }
+    s->pending_id = id;
+    s->pending_dir = dir;
+    s->pending_origin = shown_id(s);
+    s->pending_back0 = s->back;
+    s->pending_land_back = land;
+    s->pending_since = now;
+    return dir > 0 ? PF_TAP_NEXT : PF_TAP_PREV;
+}
+
+pf_tap_result_t pf_slide_go(pf_slide_t *s, int64_t now, int dir) {
+    pf_tap_result_t r;
+    int up;
+    if (!s || dir == 0) return PF_TAP_IGNORED;
+    if (s->bar_until && now >= s->bar_until) s->bar_until = 0;
+    up = s->bar_until > now;
+    r = start_move(s, now, dir);
+    if (up && (r == PF_TAP_NEXT || r == PF_TAP_PREV)) s->bar_until = now + 8000;
+    return r;
+}
+
+pf_tap_result_t pf_slide_button(pf_slide_t *s, int64_t now, int which) {
+    if (!s) return PF_TAP_IGNORED;
+    if (which == 0) {
+        s->paused = !s->paused;
+        return PF_TAP_PAUSE;
+    }
+    return pf_slide_go(s, now, which);
+}
+
+pf_tap_result_t pf_slide_zone_tap(pf_slide_t *s, int64_t now, int x, int y) {
+    int w, bottom, up;
+    pf_zone_t z;
+    int dir;
+    int id = 0, land = 0;
+    if (!s) return PF_TAP_IGNORED;
+    if (s->bar_until && now >= s->bar_until) s->bar_until = 0;
+    if (s->pending_id >= 0) return PF_TAP_DROPPED;
+    up = s->bar_until > now;
+    w = s->portrait ? 800 : 1280;
+    bottom = up ? (s->portrait ? 910 : 558) : -1;
+    z = pf_zone_at(w, bottom, x, y);
+    if (z == PF_ZONE_NONE) return PF_TAP_IGNORED;
+    if (now - s->last_zone_ms < 400) return PF_TAP_DROPPED;
+    if (z == PF_ZONE_CENTRE) {
+        s->last_zone_ms = now;
+        if (up) {
+            s->bar_until = 0;
+            return PF_TAP_BAR_HIDE;
+        }
+        s->bar_until = now + 8000;
+        return PF_TAP_BAR_SHOW;
+    }
+    dir = (z == PF_ZONE_PREV) ? -1 : 1;
+    if (!find_target(s, dir, &id, &land)) {
+        s->last_zone_ms = now;
+        return PF_TAP_IGNORED;
+    }
+    s->last_zone_ms = now;
+    if (up) s->bar_until = now + 8000;
+    return start_move(s, now, dir);
+}
+
+void pf_slide_decode_done(pf_slide_t *s, int64_t now, int ok, const char *err, int ms) {
+    int id, dir, land;
+    int failed;
+    if (!s || s->pending_id < 0) return;
+    failed = !ok || ms > 5000 || (now - s->pending_since > 5000);
+    if (!failed) {
+        id = s->pending_id;
+        dir = s->pending_dir;
+        land = s->pending_land_back;
+        s->pending_id = -1;
+        commit_to(s, now, dir, id, land);
+        return;
+    }
+    id = s->pending_id;
+    if (id >= 0 && id < s->n) s->photo[id].bad = 1;
+    log_fail(s, id, err ? err : "jpeg", ms);
+    note_fail(s, now);
+    chain_after_fail(s, now);
+}
+
+int pf_slide_tick(pf_slide_t *s, int64_t now) {
+    int changed = 0;
+    if (!s) return 0;
+    if (s->bar_until && now >= s->bar_until) {
+        s->bar_until = 0;
+        changed = 1;
+    }
+    if (s->pending_id >= 0 && now - s->pending_since > 5000) {
+        pf_slide_decode_done(s, now, 0, "timeout", (int)(now - s->pending_since));
+        changed = 1;
+    }
+    if (!s->paused && s->pending_id < 0 && s->back == 0 && s->n > 0 && now >= s->next_auto) {
+        pf_tap_result_t r = pf_slide_go(s, now, 1);
+        if (r == PF_TAP_IGNORED) s->next_auto = now + s->interval_ms;
+        changed = 1;
+    }
+    return changed;
+}
+
+int pf_slide_loading(const pf_slide_t *s, int64_t now) {
+    if (!s || s->pending_id < 0) return 0;
+    return now - s->pending_since >= 300;
+}
+
+pf_slide_view_t pf_slide_view(const pf_slide_t *s, int64_t now) {
+    if (!s || s->n <= 0) return PF_VIEW_EMPTY;
+    if (s->bar_until > now) return PF_VIEW_BAR;
+    if (pf_slide_loading(s, now)) return PF_VIEW_LOADING;
+    if (s->wifi_lost_at >= 0 && now - s->wifi_lost_at >= 120000) return PF_VIEW_WIFI;
+    if (!s->sync_ok) return PF_VIEW_SYNC;
+    if (s->chip_until > now) return PF_VIEW_FAIL;
+    if (s->paused) return PF_VIEW_PAUSED;
+    if (s->captions == 2) return PF_VIEW_CAPTION;
+    if (s->captions == 1 && s->caption_until > now) return PF_VIEW_CAPTION;
+    return PF_VIEW_PHOTO;
+}
+
+const char *pf_slide_screen(const pf_slide_t *s, int64_t now) {
+    switch (pf_slide_view(s, now)) {
+    case PF_VIEW_EMPTY: return "20e-no-photos-yet";
+    case PF_VIEW_BAR: return "20t-tap-controls";
+    case PF_VIEW_LOADING: return "20l-loading";
+    case PF_VIEW_WIFI: return "20w-no-wifi";
+    case PF_VIEW_SYNC: return "20s-sync-problem";
+    case PF_VIEW_FAIL: return "20s-sync-problem";
+    case PF_VIEW_PAUSED: return "20p-paused";
+    case PF_VIEW_CAPTION: return "20c-caption";
+    default: return "20-slideshow";
+    }
+}
+
+int pf_slide_count(const pf_slide_t *s) { return s ? s->n : 0; }
+int pf_slide_index(const pf_slide_t *s) { return s ? s->index : 0; }
+int pf_slide_back(const pf_slide_t *s) { return s ? s->back : 0; }
+int pf_slide_shown(const pf_slide_t *s) { return s ? shown_id(s) : 0; }
+int pf_slide_prefetch_next(const pf_slide_t *s) {
+    int id = 0, land = 0;
+    if (!s || !find_target(s, 1, &id, &land)) return -1;
+    return id;
+}
+int pf_slide_prefetch_prev(const pf_slide_t *s) {
+    int id = 0, land = 0;
+    if (!s || !find_target(s, -1, &id, &land)) return -1;
+    return id;
+}
+int pf_slide_bar_up(const pf_slide_t *s, int64_t now) {
+    return s && s->bar_until > now;
+}
+int64_t pf_slide_bar_until(const pf_slide_t *s) { return s ? s->bar_until : 0; }
+int64_t pf_slide_last_zone_ms(const pf_slide_t *s) { return s ? s->last_zone_ms : 0; }
+int pf_slide_pending(const pf_slide_t *s) { return s ? s->pending_id : -1; }
+int pf_slide_recode(const pf_slide_t *s) { return s ? s->recode : 0; }
+int pf_slide_cache_next(const pf_slide_t *s) { return s ? s->cache_next : -1; }
+int pf_slide_cache_prev(const pf_slide_t *s) { return s ? s->cache_prev : -1; }
+int pf_slide_paused(const pf_slide_t *s) { return s ? s->paused : 0; }
+int pf_slide_bad(const pf_slide_t *s, int index) {
+    if (!s || index < 0 || index >= s->n) return 0;
+    return s->photo[index].bad;
+}
+int pf_slide_log_count(const pf_slide_t *s) { return s ? s->nlog : 0; }
+const pf_slide_log_t *pf_slide_log_at(const pf_slide_t *s, int i) {
+    if (!s || i < 0 || i >= s->nlog) return NULL;
+    return &s->log[i];
+}
+const char *pf_slide_path(const pf_slide_t *s, int index, int portrait) {
+    if (!s || index < 0 || index >= s->n) return "";
+    if (portrait && s->photo[index].port[0]) return s->photo[index].port;
+    if (s->photo[index].land[0]) return s->photo[index].land;
+    return s->photo[index].file;
+}
+
+void pf_gesture_init(pf_gesture_t *g) {
+    if (g) memset(g, 0, sizeof *g);
+}
+
+pf_gest_kind_t pf_gesture_pointer(pf_gesture_t *g, int64_t t, int x, int y, int down, int n_fingers) {
+    int dx, dy, adx, ady;
+    int64_t dt;
+    if (!g) return PF_GEST_NONE;
+    if (n_fingers >= 2) g->second = 1;
+    if (down) {
+        if (!g->tracking) {
+            g->tracking = 1;
+            g->second = n_fingers >= 2;
+            g->x0 = g->x = x;
+            g->y0 = g->y = y;
+            g->t0 = t;
+            return PF_GEST_NONE;
+        }
+        g->x = x;
+        g->y = y;
+        return PF_GEST_NONE;
+    }
+    if (!g->tracking) return PF_GEST_NONE;
+    dx = x - g->x0;
+    dy = y - g->y0;
+    dt = t - g->t0;
+    g->tracking = 0;
+    if (g->second) return PF_GEST_CANCEL;
+    adx = dx < 0 ? -dx : dx;
+    ady = dy < 0 ? -dy : dy;
+    if (dt < 500 && (long)dx * dx + (long)dy * dy < 24L * 24L) return PF_GEST_TAP;
+    if (dt <= 800 && adx >= 120 && adx >= 2 * ady) {
+        return dx < 0 ? PF_GEST_SWIPE_NEXT : PF_GEST_SWIPE_PREV;
+    }
+    return PF_GEST_NONE;
+}

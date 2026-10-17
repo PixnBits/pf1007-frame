@@ -1,0 +1,25 @@
+#ifndef PF_PRESCALE_H
+#define PF_PRESCALE_H
+
+/* Two contain-fit renditions of each JPEG: <=1280x800 and <=800x1280.
+   The UI never scales. DCT scale is the smallest M/8 whose oriented output
+   is still at least the fit size (the 4000x3000 example). SPEC prose says
+   "largest"; see docs/OPEN_QUESTIONS.md. */
+
+int pf_contain_fit(int src_w, int src_h, int box_w, int box_h, int *fit_w, int *fit_h);
+
+/* Returns M in 1..8. Writes the contain-fit size after EXIF orientation. */
+int pf_prescale_dct_m(int raw_w, int raw_h, int orient, int box_w, int box_h,
+                      int *fit_w, int *fit_h);
+
+/* One JPEG. Writes <out_dir>/<stem>.land.jpg, .port.jpg, and .json.
+   Returns 0 on a rendition pair, -1 on a bad file (an error sidecar is still written). */
+int pf_prescale_file(const char *src, const char *out_dir, const char *stem, const char *album);
+
+/* Scan src_dir (and one level of subfolders). Album is the folder name.
+   Skips names ending in .land.jpg / .port.jpg. pause() non-zero stops early.
+   Returns 0 if the directory opened, -1 if it did not. */
+int pf_prescale_dir(const char *src_dir, const char *out_dir,
+                    int (*pause)(void *ud), void *ud, int *wrote, int *failed);
+
+#endif

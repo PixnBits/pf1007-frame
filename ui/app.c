@@ -2,6 +2,11 @@
 
 #include "backend.h"
 #include "render.h"
+#include "backlight.h"
+#include "input.h"
+#include "mt.h"
+#include "slide.h"
+#include "worker.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -28,6 +33,12 @@ static int g_wait;
 static int64_t g_until;
 static int64_t g_opened;
 static char g_mask[256];
+static int g_show_slide;
+static pf_slide_t *g_slide;
+static pf_gesture_t g_gest;
+static pf_hold_t *g_hold;
+static pf_backlight_t *g_bl;
+static pf_worker_t *g_worker;
 
 static int64_t now_ms(void) {
     struct timespec ts;
@@ -120,10 +131,81 @@ static void on_key(const pf_el_t *el) {
     type_char(buf, 96, label);
 }
 
+static int settings_screen(void) {
+    return strcmp(g_screen, "30-settings") == 0 ||
+           strcmp(g_screen, "31-settings-slideshow") == 0 ||
+           strcmp(g_screen, "32-settings-about") == 0;
+}
+
+static void enter_slideshow(void) {
+    g_show_slide = 1;
+    if (g_slide) go(pf_slide_screen(g_slide, now_ms()));
+    else go("20e-no-photos-yet");
+}
+
+static void on_settings_click(const char *name) {
+    be_prefs_t p;
+    g_opened = now_ms();
+    if (strcmp(g_screen, "30-settings") == 0 && strcmp(name, "done") == 0) {
+        enter_slideshow();
+        return;
+    }
+    if (strcmp(name, "set.slideshow") == 0) { go("31-settings-slideshow"); return; }
+    if (strcmp(name, "set.about") == 0) { go("32-settings-about"); return; }
+    if (strcmp(name, "back") == 0) { go("30-settings"); return; }
+    if (strcmp(g_screen, "31-settings-slideshow") == 0) {
+        be_prefs_get(&p);
+        if (strcmp(name, "interval.minus") == 0 && p.interval_s > 15) p.interval_s -= 15;
+        else if (strcmp(name, "interval.plus") == 0 && p.interval_s < 600) p.interval_s += 15;
+        else if (strcmp(name, "shuffle[0]") == 0) p.shuffle = 1;
+        else if (strcmp(name, "shuffle[1]") == 0) p.shuffle = 0;
+        else if (strcmp(name, "captions[0]") == 0) p.captions = 0;
+        else if (strcmp(name, "captions[1]") == 0) p.captions = 1;
+        else if (strcmp(name, "captions[2]") == 0) p.captions = 2;
+        else {
+            fprintf(stderr, "pf1007: unhandled %s on %s\n", name, g_screen);
+            return;
+        }
+        be_prefs_set(&p);
+        if (g_slide) {
+            pf_slide_set_interval(g_slide, p.interval_s);
+            pf_slide_set_captions(g_slide, p.captions);
+        }
+        g_dirty = 1;
+        return;
+    }
+    if (strncmp(name, "set.", 4) == 0 || strcmp(name, "update.check") == 0) {
+        fprintf(stderr, "pf1007: %s is not a designed screen\n", name);
+        return;
+    }
+    fprintf(stderr, "pf1007: unhandled %s on %s\n", name, g_screen);
+}
+
+static void on_slide_click(const char *name) {
+    int64_t t = now_ms();
+    if (!g_slide) return;
+    if (strcmp(name, "zone.prev") == 0) pf_slide_zone_tap(g_slide, t, 10, 10);
+    else if (strcmp(name, "zone.next") == 0) pf_slide_zone_tap(g_slide, t, 1000, 10);
+    else if (strcmp(name, "zone.centre") == 0) pf_slide_zone_tap(g_slide, t, 640, 10);
+    else if (strcmp(name, "tap.prev") == 0) pf_slide_button(g_slide, t, -1);
+    else if (strcmp(name, "tap.next") == 0) pf_slide_button(g_slide, t, 1);
+    else if (strcmp(name, "tap.pause") == 0) pf_slide_button(g_slide, t, 0);
+    else fprintf(stderr, "pf1007: unhandled %s on slideshow\n", name);
+    g_dirty = 1;
+}
+
 static void on_click(const pf_el_t *el, void *ud) {
     const char *name = pf_str(el->name);
     (void)ud;
     if (g_blank) return;
+    if (settings_screen()) {
+        on_settings_click(name);
+        return;
+    }
+    if (g_show_slide) {
+        on_slide_click(name);
+        return;
+    }
     if (el->kind == PF_EL_KEY) {
         on_key(el);
         g_dirty = 1;
@@ -132,7 +214,7 @@ static void on_click(const pf_el_t *el, void *ud) {
     if (strcmp(name, "start") == 0) {
         if (strcmp(g_screen, "09-done") == 0) {
             be_setup_done();
-            fprintf(stderr, "pf1007: slideshow is not implemented\n");
+            enter_slideshow();
             return;
         }
         go("02-wifi-list");
@@ -303,6 +385,9 @@ static const char *text_for(const pf_el_t *el, const char *layout_text, void *ud
     const char *name = pf_str(el->name);
     (void)ud;
     (void)layout_text;
+    if (g_show_slide && g_slide && strcmp(name, "status.line[0]") == 0 &&
+        pf_slide_view(g_slide, now_ms()) == PF_VIEW_FAIL)
+        return "Can't show some photos";
     if (strcmp(g_screen, "03-wifi-password") == 0 && strcmp(name, "field.value") == 0)
         return g_show ? g_password : bullets((int)strlen(g_password));
     if (strcmp(g_screen, "06k-synology-keyboard") == 0 && strcmp(name, "field.value") == 0) {
@@ -318,8 +403,40 @@ static const char *text_for(const pf_el_t *el, const char *layout_text, void *ud
     return NULL;
 }
 
+void pf_app_set_backlight(pf_backlight_t *b) { g_bl = b; }
+
+void pf_app_mt_frame(int64_t t_ms, const pf_mt_edge_t *edges, int nedges,
+                     int n_down, int primary_down, int lx, int ly) {
+    int i;
+    pf_gest_kind_t kind;
+    if (!g_show_slide || g_blank || !g_slide || !g_hold) return;
+    for (i = 0; i < nedges; i++) {
+        pf_hold_state_t hs = pf_hold_event(g_hold, t_ms, edges[i].id, edges[i].x,
+                                            edges[i].y, edges[i].down);
+        if (hs == PF_HOLD_DONE) {
+            g_show_slide = 0;
+            go("30-settings");
+            return;
+        }
+    }
+    kind = pf_gesture_pointer(&g_gest, t_ms, lx, ly, primary_down, n_down);
+    if (kind == PF_GEST_TAP) pf_slide_zone_tap(g_slide, t_ms, lx, ly);
+    else if (kind == PF_GEST_SWIPE_NEXT) pf_slide_go(g_slide, t_ms, 1);
+    else if (kind == PF_GEST_SWIPE_PREV) pf_slide_go(g_slide, t_ms, -1);
+    g_dirty = 1;
+}
+
 void pf_app_init(const char *config_dir) {
+    be_prefs_t prefs;
     be_init(config_dir);
+    g_hold = pf_hold_new(3000, 150, 40);
+    g_slide = pf_slide_new(0);
+    pf_gesture_init(&g_gest);
+    g_worker = pf_worker_create(&pf_decoder_jpeg_ops, 1280, 800);
+    if (be_prefs_get(&prefs) == BE_OK && g_slide) {
+        pf_slide_set_interval(g_slide, prefs.interval_s);
+        pf_slide_set_captions(g_slide, prefs.captions);
+    }
     g_dirty = 1;
     g_opened = now_ms();
 }
@@ -332,7 +449,8 @@ void pf_app_render(void) {
         pf_render_blank(1280, 800);
         return;
     }
-    L = pf_layout_get(g_screen, 0);
+    if (g_show_slide && g_slide) L = pf_layout_get(pf_slide_screen(g_slide, now_ms()), 0);
+    else L = pf_layout_get(g_screen, 0);
     if (!L) {
         fprintf(stderr, "pf1007: missing layout %s\n", g_screen);
         return;
@@ -357,6 +475,22 @@ void pf_app_idle(void) {
     if (strcmp(g_screen, "11-recovery-confirm") == 0 && t - g_opened > 60000) {
         go("01-welcome");
     }
+    if (g_show_slide && g_slide && pf_slide_tick(g_slide, t)) g_dirty = 1;
+    if (g_worker && g_show_slide && g_slide && pf_slide_count(g_slide) > 0) {
+        static char req_next[256];
+        int id = pf_slide_prefetch_next(g_slide);
+        pf_worker_frame_t fr;
+        if (id >= 0) {
+            const char *path = pf_slide_path(g_slide, id, 0);
+            if (strcmp(req_next, path) != 0) {
+                snprintf(req_next, sizeof req_next, "%s", path);
+                pf_worker_request(g_worker, 1, path, 0);
+            }
+        }
+        if (pf_worker_take(g_worker, 1, &fr) && fr.ok && id >= 0)
+            pf_slide_note_cache(g_slide, 1, id);
+    }
+    if (settings_screen() && t - g_opened > 120000) enter_slideshow();
     if (g_dirty) pf_app_render();
 }
 
@@ -373,6 +507,10 @@ void pf_app_power(int action) {
         }
         g_blank = !g_blank;
         g_dirty = 1;
+        if (g_bl) {
+            if (g_blank) pf_backlight_blank(g_bl);
+            else pf_backlight_unblank(g_bl);
+        }
         fprintf(stderr, "pf1007: screen blank %d\n", g_blank);
     }
 }

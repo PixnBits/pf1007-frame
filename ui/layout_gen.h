@@ -20,7 +20,8 @@ typedef enum {
     PF_EL_PROGRESS,
     PF_EL_PHOTO,
     PF_EL_TOUCH,
-    PF_EL_HOLDBAR
+    PF_EL_HOLDBAR,
+    PF_EL_PROGRESSBAR
 } pf_el_kind_t;
 
 typedef enum {
@@ -38,7 +39,8 @@ typedef enum {
     PF_STYLE_PREVIEW,
     PF_STYLE_CODE,
     PF_STYLE_CODE_L,
-    PF_STYLE_ROOM
+    PF_STYLE_ROOM,
+    PF_STYLE_ROOM_2
 } pf_style_t;
 
 typedef enum {
@@ -87,7 +89,12 @@ typedef enum {
     PF_ICON_SHIFT,
     PF_ICON_BKSP,
     PF_ICON_NAS,
-    PF_ICON_ALBUM
+    PF_ICON_ALBUM,
+    PF_ICON_PAUSE,
+    PF_ICON_PLAY,
+    PF_ICON_NEXT,
+    PF_ICON_PREV,
+    PF_ICON_WIFI_X
 } pf_icon_id_t;
 
 enum {
@@ -116,8 +123,9 @@ typedef struct {
     int16_t at_x, at_y;
     uint16_t text;
     int16_t aux;
-    uint8_t weight;
+    int16_t weight;
     uint8_t flags;
+    uint8_t placeholder; /* 0 none, 1 A, 2 B, 3 C */
 } pf_el_t;
 
 typedef struct {

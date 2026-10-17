@@ -193,6 +193,8 @@ static void test_input(const char *dir) {
     CHECK(pf_power_event(&pwr, 8000, 0) == PF_PWR_NONE);
 }
 
+void test_task2(int *n, int *fail);
+
 static void test_backend(const char *dir) {
     be_wifi_t nets[8];
     be_source_t srcs[8];
@@ -263,6 +265,7 @@ int main(void) {
     snprintf(sub, sizeof sub, "%s/be", dir);
     mkdir(sub, 0755);
     test_backend(sub);
+    test_task2(&g_n, &g_fail);
     printf("%d tests, %d failures\n", g_n, g_fail);
     return g_fail ? 1 : 0;
 }

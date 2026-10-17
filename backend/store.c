@@ -16,6 +16,7 @@ static void defaults(be_prefs_t *p) {
     p->dark_off = 1;
     p->brightness = 0;
     p->theme = 0;
+    p->captions = 1;
 }
 
 static void secret_rel(char *dst, size_t n, const char *prefix, const char *id) {
@@ -139,6 +140,7 @@ int pf_store_prefs_get(be_prefs_t *prefs) {
             else if (strcmp(key, "brightness") == 0) prefs->brightness = val;
             else if (strcmp(key, "theme") == 0) prefs->theme = val;
             else if (strcmp(key, "setup_done") == 0) prefs->setup_done = val;
+            else if (strcmp(key, "captions") == 0) prefs->captions = val;
         }
         line = strtok_r(NULL, "\n", &save);
     }
@@ -152,10 +154,10 @@ int pf_store_prefs_set(const be_prefs_t *prefs) {
     n = snprintf(buf, sizeof buf,
                  "interval_s=%d\nshuffle=%d\nsleep_scheduled=%d\n"
                  "sleep_off_min=%d\nsleep_on_min=%d\ndark_off=%d\n"
-                 "brightness=%d\ntheme=%d\nsetup_done=%d\n",
+                 "brightness=%d\ntheme=%d\nsetup_done=%d\ncaptions=%d\n",
                  prefs->interval_s, prefs->shuffle, prefs->sleep_scheduled,
                  prefs->sleep_off_min, prefs->sleep_on_min, prefs->dark_off,
-                 prefs->brightness, prefs->theme, prefs->setup_done);
+                 prefs->brightness, prefs->theme, prefs->setup_done, prefs->captions);
     if (n < 0 || (size_t)n >= sizeof buf) return -1;
     return pf_config_write("prefs.txt", buf, (size_t)n, 0);
 }

@@ -277,6 +277,32 @@ pf_hold_state_t pf_hold_event(pf_hold_t *h, int64_t t_ms, int id, int x, int y, 
         return pf_hold_poll(h, t_ms);
     }
 
+    /* A new tracking id within the drop window and 40 px continues that
+       finger (SPEC §3.15). A far id while two contacts are still accounted
+       for, including a ghost in the drop window, is a third finger. */
+    {
+        int ghost = -1;
+        int ghosts = 0;
+        int limit = h->move_px * h->move_px;
+        for (i = 0; i < 4; i++) {
+            if (!h->s[i].used || h->s[i].down) continue;
+            if (t_ms - h->s[i].last_ms > h->drop_ms) continue;
+            ghosts++;
+            if (slot_dist2(h->s[i].x, h->s[i].y, x, y) <= limit) ghost = i;
+        }
+        if (ghost >= 0) {
+            h->s[ghost].id = id;
+            h->s[ghost].down = 1;
+            h->s[ghost].x = x;
+            h->s[ghost].y = y;
+            h->s[ghost].last_ms = t_ms;
+            return pf_hold_poll(h, t_ms);
+        }
+        if (count_down(h) + ghosts >= 2) {
+            do_cancel(h);
+            return PF_HOLD_CANCEL;
+        }
+    }
     if (count_down(h) >= 2) {
         do_cancel(h);
         return PF_HOLD_CANCEL;

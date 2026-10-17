@@ -17,6 +17,7 @@ const lv_font_t *pf_font_for_style(int style) {
     case PF_STYLE_CODE: return &pf_font_code;
     case PF_STYLE_CODE_L: return &pf_font_code_l;
     case PF_STYLE_ROOM: return &pf_font_room;
+    case PF_STYLE_ROOM_2: return &pf_font_room_2;
     default: return &pf_font_body;
     }
 }

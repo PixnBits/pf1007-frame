@@ -8,6 +8,8 @@ OUT_C = os.path.join(ROOT, "ui", "icons_gen.c")
 OUT_H = os.path.join(ROOT, "ui", "icons_gen.h")
 
 # id must match pf_icon_id_t in layout_gen.h (0 is none).
+# A size entry is an int (formula stroke, unchanged for existing glyphs) or
+# (size, stroke_px). Room-tier glyphs use the layout's absolute stroke.
 ICONS = [
     (1, "back", [32]),
     (2, "chev", [32]),
@@ -15,14 +17,19 @@ ICONS = [
     (4, "wifi-off", [40, 44]),
     (6, "check", [28, 32, 44]),
     (7, "dots", [28, 32]),
-    (8, "alert", [28, 44]),
+    (8, "alert", [28, 44, (96, 8)]),
     (9, "plus", [32, 40]),
     (10, "minus", [40]),
-    (11, "ring", [32, 64]),
+    (11, "ring", [32, 64, (80, 2.5)]),
     (12, "shift", [40]),
     (13, "bksp", [40]),
     (14, "nas", [44]),
     (15, "album", [44]),
+    (16, "pause", [(40, 2.5), (96, 8)]),
+    (17, "play", [(40, 2.5), (96, 8)]),
+    (18, "next", [(40, 2.5), (96, 8)]),
+    (19, "prev", [(40, 2.5), (96, 8)]),
+    (20, "wifi-x", [(96, 8)]),
 ]
 
 
@@ -30,12 +37,12 @@ def stroke(size):
     return max(2.0, round(size * 0.075 * 2) / 2)  # ~2.5–3 px at 32–44
 
 
-def draw_at(name, size):
+def draw_at(name, size, stroke_px=None):
     scale = 4
     S = size * scale
     im = Image.new("L", (S, S), 0)
     d = ImageDraw.Draw(im)
-    sw = stroke(size) * scale
+    sw = (stroke(size) if stroke_px is None else float(stroke_px)) * scale
     m = S * 0.18
 
     def line(a, b):
@@ -108,6 +115,39 @@ def draw_at(name, size):
         d.rounded_rectangle([S * 0.20, S * 0.24, S * 0.80, S * 0.76], radius=S * 0.06, outline=255, width=int(round(sw)))
         line((S * 0.30, S * 0.62), (S * 0.46, S * 0.46))
         line((S * 0.46, S * 0.46), (S * 0.70, S * 0.64))
+    elif name == "pause":
+        bw = max(sw, S * 0.12)
+        gap = S * 0.14
+        top, bot = S * 0.26, S * 0.74
+        x1 = S * 0.5 - gap * 0.5 - bw
+        x2 = S * 0.5 + gap * 0.5
+        d.rectangle([x1, top, x1 + bw, bot], fill=255)
+        d.rectangle([x2, top, x2 + bw, bot], fill=255)
+    elif name == "play":
+        d.polygon([(S * 0.34, S * 0.24), (S * 0.34, S * 0.76), (S * 0.76, S * 0.50)], fill=255)
+    elif name in ("next", "prev"):
+        # Chevron plus a bar, matching the 40 px controls. prev is the mirror.
+        bar_x = S * (0.74 if name == "next" else 0.26)
+        line((bar_x, S * 0.28), (bar_x, S * 0.72))
+        arm = S * 0.20
+        cx = S * (0.40 if name == "next" else 0.60)
+        cy = S * 0.50
+        if name == "next":
+            line((cx - arm * 0.15, cy - arm), (cx + arm * 0.55, cy))
+            line((cx + arm * 0.55, cy), (cx - arm * 0.15, cy + arm))
+        else:
+            line((cx + arm * 0.15, cy - arm), (cx - arm * 0.55, cy))
+            line((cx - arm * 0.55, cy), (cx + arm * 0.15, cy + arm))
+    elif name == "wifi-x":
+        cx, by = S * 0.50, S * 0.46
+        for w in (0.20, 0.36, 0.52):
+            r = S * w
+            box = [cx - r, by - r * 1.05, cx + r, by + r * 0.05]
+            d.arc(box, 200, 340, fill=255, width=max(1, int(round(sw * 0.85))))
+        rad = sw * 0.55
+        d.ellipse([cx - rad, by - rad * 0.2, cx + rad, by + rad * 1.2], fill=255)
+        line((S * 0.30, S * 0.62), (S * 0.70, S * 0.90))
+        line((S * 0.70, S * 0.62), (S * 0.30, S * 0.90))
     else:
         d.rectangle([m, m, S - m, S - m], outline=255, width=int(round(sw)))
 
@@ -119,8 +159,12 @@ def main():
     rows = []
     blobs = []
     for icon_id, name, sizes in ICONS:
-        for size in sizes:
-            data = draw_at(name, size)
+        for spec in sizes:
+            if isinstance(spec, tuple):
+                size, stroke_px = spec
+            else:
+                size, stroke_px = spec, None
+            data = draw_at(name, size, stroke_px)
             sym = "pf_icon_%s_%d" % (name.replace("-", "_"), size)
             blobs.append((sym, size, data))
             rows.append((icon_id, size, sym))

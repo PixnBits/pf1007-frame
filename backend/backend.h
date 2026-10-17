@@ -47,6 +47,7 @@ typedef struct {
     int brightness;
     int theme;
     int setup_done;
+    int captions; /* 0 off, 1 briefly, 2 always */
 } be_prefs_t;
 
 int be_init(const char *dir);
