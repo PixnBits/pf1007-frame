@@ -257,6 +257,10 @@ static int area_in_icon(const lv_area_t *a, const box_t *b, int n) {
     return 0;
 }
 
+static int rgb_diff(const uint8_t *a, const uint8_t *b) {
+    return a[0] != b[0] || a[1] != b[1] || a[2] != b[2];
+}
+
 static int outside_unchanged(const uint8_t *before, const box_t *b, int nb) {
     int x, y, i;
     for (y = 0; y < g_fb_h; y++) {
@@ -265,7 +269,7 @@ static int outside_unchanged(const uint8_t *before, const box_t *b, int nb) {
         for (x = 0; x < g_fb_w; x++) {
             const uint8_t *ap = ar + (size_t)x * 4u;
             const uint8_t *bp = br + (size_t)x * 4u;
-            if (ap[0] == bp[0] && ap[1] == bp[1] && ap[2] == bp[2]) continue;
+            if (!rgb_diff(ap, bp)) continue;
             for (i = 0; i < nb; i++) {
                 if (x >= b[i].x - 2 && x <= b[i].x + b[i].w + 1 &&
                     y >= b[i].y - 2 && y <= b[i].y + b[i].h + 1)
@@ -463,20 +467,75 @@ static int named_perm(const pf_el_t *el, void *ud) {
     return -1;
 }
 
-/* The hold button's track is the button, so a tick is as tall as the button.
-   Width stays <= 12. 01 and 10 use the 10 px bar and the 12x14 bound. */
+/* The button is the track. A tick flushes only the new columns, plus at most
+   2 px on each side, inside the button, at the button's height or less.
+   01 and 10 keep the 10 px bar and the 12x14 bound. */
+static int btn_strip_ok(const lv_area_t *a, int x, int y, int w, int h, int max_w) {
+    int aw = (int)(a->x2 - a->x1 + 1);
+    int ah = (int)(a->y2 - a->y1 + 1);
+    if (aw < 1 || ah < 1 || aw > max_w || ah > h) return 0;
+    if (a->x1 < x || a->y1 < y) return 0;
+    if (a->x2 > x + w - 1 || a->y2 > y + h - 1) return 0;
+    if (a->x1 == x && a->y1 == y && a->x2 == x + w - 1 && a->y2 == y + h - 1) return 0;
+    return 1;
+}
+
+static int fb_outside_areas(const uint8_t *before, const lv_area_t *logical, int n) {
+    lv_area_t pan[64];
+    int i, x, y;
+    if (n > 64) n = 64;
+    for (i = 0; i < n; i++) {
+        pan[i] = logical[i];
+        lv_display_rotate_area(g_disp, &pan[i]);
+        if (pan[i].x1 < 0) pan[i].x1 = 0;
+        if (pan[i].y1 < 0) pan[i].y1 = 0;
+        if (pan[i].x2 >= g_fb_w) pan[i].x2 = g_fb_w - 1;
+        if (pan[i].y2 >= g_fb_h) pan[i].y2 = g_fb_h - 1;
+    }
+    for (y = 0; y < g_fb_h; y++) {
+        const uint8_t *ar = before + (size_t)y * (size_t)g_fb_stride;
+        const uint8_t *br = g_fb + (size_t)y * (size_t)g_fb_stride;
+        int row_hit = 0;
+        for (i = 0; i < n; i++) {
+            if (y >= pan[i].y1 && y <= pan[i].y2) row_hit = 1;
+        }
+        if (!row_hit) {
+            if (memcmp(ar, br, (size_t)g_fb_w * 4u) != 0) return 0;
+            continue;
+        }
+        for (x = 0; x < g_fb_w; x++) {
+            const uint8_t *ap = ar + (size_t)x * 4u;
+            const uint8_t *bp = br + (size_t)x * 4u;
+            if (!rgb_diff(ap, bp)) continue;
+            for (i = 0; i < n; i++) {
+                if (x >= pan[i].x1 && x <= pan[i].x2 && y >= pan[i].y1 && y <= pan[i].y2)
+                    break;
+            }
+            if (i == n) return 0;
+        }
+    }
+    return 1;
+}
+
 static int hold_button(const char *id, const char *btn_name, int portrait, int rotated) {
     const pf_layout_t *L = pf_layout_get(id, portrait);
     const pf_el_t *btn;
     pf_render_opts_t opt;
-    int i, fw, n;
+    uint8_t *snap = NULL;
+    size_t bytes;
+    int i, fw, n, cur, tick, max_w, max_h;
     if (!L) {
         fprintf(stderr, "present hold button missing %s p%d\n", id, portrait);
         return -1;
     }
     btn = find_el(L, btn_name);
-    if (!btn || open_logical(L, rotated, 0) != 0) return -1;
+    if (!btn || btn->w < 8 || btn->h < 1 || open_logical(L, rotated, 1) != 0) return -1;
+    bytes = (size_t)g_fb_h * (size_t)g_fb_stride;
+    snap = (uint8_t *)malloc(bytes);
+    if (!snap) return -1;
     fw = (btn->w * 200 + 500) / 1000;
+    if (fw < 1) fw = 1;
+    if (fw > btn->w) fw = btn->w;
     pf_shot_opts(&opt, 1);
     opt.hold_permille = named_perm;
     opt.click_ud = (void *)btn_name;
@@ -484,27 +543,61 @@ static int hold_button(const char *id, const char *btn_name, int portrait, int r
     if (n != 1 || !is_full(&g_areas[0])) {
         fprintf(stderr, "present %s p%d r%d %s first flush %d\n",
                 id, portrait, rotated, btn_name, n);
+        free(snap);
         return -1;
     }
-    g_n = 0;
-    g_overflow = 0;
-    pf_render_btn_fill(fw + 8);
-    if (g_overflow || g_n < 1) {
-        fprintf(stderr, "present %s p%d r%d %s tick flushes %d\n",
-                id, portrait, rotated, btn_name, g_n);
+    cur = fw;
+    max_w = 0;
+    max_h = 0;
+    for (tick = 0; cur < btn->w && tick < 200; tick++) {
+        int delta = (tick == 2) ? 1 : (tick == 5) ? 24 : 8;
+        int next, limit;
+        if (delta > btn->w - cur) delta = btn->w - cur;
+        if (delta < 1) break;
+        /* A jump that wide could legally cover the button. Real ticks do not. */
+        if (delta + 4 >= btn->w) break;
+        next = cur + delta;
+        limit = delta + 4;
+        memcpy(snap, g_fb, bytes);
+        g_n = 0;
+        g_overflow = 0;
+        pf_render_btn_fill(next);
+        if (g_overflow || g_n < 1) {
+            fprintf(stderr, "present %s p%d r%d %s tick %d flushes %d delta %d\n",
+                    id, portrait, rotated, btn_name, tick, g_n, delta);
+            free(snap);
+            return -1;
+        }
+        for (i = 0; i < g_n; i++) {
+            int aw = (int)(g_areas[i].x2 - g_areas[i].x1 + 1);
+            int ah = (int)(g_areas[i].y2 - g_areas[i].y1 + 1);
+            if (aw > max_w) max_w = aw;
+            if (ah > max_h) max_h = ah;
+            if (btn_strip_ok(&g_areas[i], btn->x, btn->y, btn->w, btn->h, limit))
+                continue;
+            fprintf(stderr, "present %s p%d r%d %s tick %d strip %d,%d %dx%d btn %d,%d %dx%d delta %d\n",
+                    id, portrait, rotated, btn_name, tick,
+                    (int)g_areas[i].x1, (int)g_areas[i].y1, aw, ah,
+                    btn->x, btn->y, btn->w, btn->h, delta);
+            free(snap);
+            return -1;
+        }
+        if (!fb_outside_areas(snap, g_areas, g_n)) {
+            fprintf(stderr, "present %s p%d r%d %s tick %d changed pixels outside the flush\n",
+                    id, portrait, rotated, btn_name, tick);
+            free(snap);
+            return -1;
+        }
+        cur = next;
+    }
+    free(snap);
+    if (tick < 1 || max_w < 1 || max_h < 1) {
+        fprintf(stderr, "present %s p%d r%d %s walked no ticks\n",
+                id, portrait, rotated, btn_name);
         return -1;
     }
-    for (i = 0; i < g_n; i++) {
-        if (strip_inside(&g_areas[i], btn->x, btn->y, btn->w, btn->h, 12, btn->h + 4))
-            continue;
-        fprintf(stderr, "present %s p%d r%d %s strip %d,%d %dx%d btn %d,%d %dx%d\n",
-                id, portrait, rotated, btn_name,
-                (int)g_areas[i].x1, (int)g_areas[i].y1,
-                (int)(g_areas[i].x2 - g_areas[i].x1 + 1),
-                (int)(g_areas[i].y2 - g_areas[i].y1 + 1),
-                btn->x, btn->y, btn->w, btn->h);
-        return -1;
-    }
+    printf("present hold %s p%d r%d max %dx%d btn %dx%d ticks %d\n",
+           id, portrait, rotated, max_w, max_h, btn->w, btn->h, tick);
     return 0;
 }
 

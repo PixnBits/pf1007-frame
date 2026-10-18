@@ -664,7 +664,10 @@ static void draw_symbol_space_split(lv_obj_t *scr) {
 
 /* Grow or shrink a clip. set_width only marks layout dirty; the refresh
    would then invalidate the whole clip. Settle layout while invalidation
-   is off, then flush the columns between the old and new edges, plus 2 px. */
+   is off, then flush the columns between the old and new edges, plus at
+   most 2 px on each side. The strip stays inside the track: a hold button
+   is its own track, so a tick must not paint the whole button or anything
+   outside it. */
 static void apply_fill(lv_obj_t *clip, int track_w, int *cur, int fill_px) {
     lv_display_t *disp;
     lv_obj_t *track;
@@ -701,9 +704,12 @@ static void apply_fill(lv_obj_t *clip, int track_w, int *cur, int fill_px) {
     lv_obj_get_coords(track, &track_area);
     strip.x1 = track_area.x1 + lo - 2;
     strip.x2 = track_area.x1 + hi + 1;
+    if (strip.x1 < track_area.x1) strip.x1 = track_area.x1;
+    if (strip.x2 > track_area.x2) strip.x2 = track_area.x2;
     strip.y1 = track_area.y1;
     strip.y2 = track_area.y2;
-    lv_obj_invalidate_area(track, &strip);
+    if (strip.x1 <= strip.x2)
+        lv_obj_invalidate_area(track, &strip);
     lv_refr_now(NULL);
 }
 

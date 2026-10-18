@@ -959,29 +959,121 @@ static void test_sample_leave(void) {
     CHECK(pf_slide_count(s) == 4);
     pf_slide_free(s);
 
-    /* Both renditions: the next tick is the photo change, and the interval restarts. */
+    /* Both renditions are not a photo change. The 10 s chip may wake sooner
+       than the interval; after it ends, next_ms is the interval remainder
+       and is never 0. The interval tick is the change. */
     s = pf_slide_new(3);
     pf_slide_set_instant(s, 1);
     pf_slide_set_interval(s, 60);
     pf_slide_set_captions(s, 0);
     mark_samples(s, 3);
     CHECK(pf_slide_tick(s, 1000) == 1);
+    CHECK(pf_slide_shown(s) == 0);
+    CHECK(pf_slide_is_sample(s, 0) == 1);
     CHECK(pf_slide_add(s, "u.jpg", "Family", "/tmp/u.land.jpg", "/tmp/u.port.jpg", 0) == 3);
-    CHECK(pf_slide_next_ms(s, 1500) == 0);
-    CHECK(pf_slide_tick(s, 1500) == 1);
+    CHECK(pf_slide_next_ms(s, 1500) != 0);
+    CHECK(pf_slide_tick(s, 1500) == 0);
+    CHECK(pf_slide_shown(s) == 0);
+    CHECK(pf_slide_is_sample(s, 0) == 1);
+    CHECK(pf_slide_any_sample(s) == 1);
+    CHECK(pf_slide_count(s) == 4);
+    CHECK(pf_slide_tick(s, 11000) == 1);
+    CHECK(pf_slide_shown(s) == 0);
+    CHECK(pf_slide_is_sample(s, 0) == 1);
+    CHECK(pf_slide_next_ms(s, 11000) != 0);
+    CHECK(pf_slide_next_ms(s, 11000) >= 50000);
+    CHECK(pf_slide_next_ms(s, 12000) + 1000 == pf_slide_next_ms(s, 11000));
+    CHECK(pf_slide_tick(s, 60000) == 0);
+    CHECK(pf_slide_shown(s) == 0);
+    CHECK(pf_slide_is_sample(s, 0) == 1);
+    CHECK(pf_slide_next_ms(s, 60000) >= 1000);
+    CHECK(pf_slide_tick(s, 61000) == 1);
     CHECK(pf_slide_count(s) == 1);
     CHECK(pf_slide_shown(s) == 0);
     CHECK(pf_slide_is_sample(s, 0) == 0);
     CHECK(pf_slide_any_sample(s) == 0);
-    CHECK(pf_slide_auto_due(s, 1500) == 0);
-    CHECK(pf_slide_next_ms(s, 1500) == 60000);
+    CHECK(pf_slide_next_ms(s, 61000) == 60000);
     CHECK(pf_slide_add(s, "v.jpg", "Family", "/tmp/v.land.jpg", "/tmp/v.port.jpg", 0) == 1);
-    CHECK(pf_slide_tick(s, 1500 + 60000) == 1);
+    CHECK(pf_slide_tick(s, 121000) == 1);
     CHECK(pf_slide_shown(s) == 1);
     CHECK(pf_slide_is_sample(s, 1) == 0);
-    CHECK(pf_slide_tick(s, 1500 + 120000) == 1);
+    CHECK(pf_slide_tick(s, 181000) == 1);
     CHECK(pf_slide_shown(s) == 0);
     CHECK(pf_slide_is_sample(s, 0) == 0);
+    pf_slide_free(s);
+
+    /* Right third, left third, and a swipe, all before the interval. */
+    {
+        int z;
+        int xs[2] = {1100, 10};
+        for (z = 0; z < 2; z++) {
+            s = pf_slide_new(3);
+            pf_slide_set_instant(s, 1);
+            pf_slide_set_interval(s, 60);
+            pf_slide_set_captions(s, 0);
+            mark_samples(s, 3);
+            CHECK(pf_slide_tick(s, 1000) == 1);
+            CHECK(pf_slide_tick(s, 11000) == 1);
+            CHECK(pf_slide_add(s, "u.jpg", "Family", "/tmp/u.land.jpg", "/tmp/u.port.jpg", 0) == 3);
+            CHECK(pf_slide_is_sample(s, pf_slide_shown(s)) == 1);
+            CHECK(pf_slide_next_ms(s, 20000) != 0);
+            CHECK(pf_slide_next_ms(s, 20000) >= 41000);
+            CHECK(pf_slide_zone_tap(s, 20000, xs[z], 10) == PF_TAP_NEXT);
+            CHECK(pf_slide_count(s) == 1);
+            CHECK(pf_slide_is_sample(s, pf_slide_shown(s)) == 0);
+            CHECK(pf_slide_any_sample(s) == 0);
+            CHECK(pf_slide_next_ms(s, 20000) == 60000);
+            pf_slide_free(s);
+        }
+        for (z = 0; z < 2; z++) {
+            int dir = z == 0 ? 1 : -1;
+            s = pf_slide_new(3);
+            pf_slide_set_instant(s, 1);
+            pf_slide_set_interval(s, 60);
+            pf_slide_set_captions(s, 0);
+            mark_samples(s, 3);
+            CHECK(pf_slide_tick(s, 1000) == 1);
+            CHECK(pf_slide_tick(s, 11000) == 1);
+            CHECK(pf_slide_add(s, "u.jpg", "Family", "/tmp/u.land.jpg", "/tmp/u.port.jpg", 0) == 3);
+            CHECK(pf_slide_is_sample(s, pf_slide_shown(s)) == 1);
+            CHECK(pf_slide_go(s, 20000, dir) == PF_TAP_NEXT);
+            CHECK(pf_slide_count(s) == 1);
+            CHECK(pf_slide_is_sample(s, pf_slide_shown(s)) == 0);
+            CHECK(pf_slide_any_sample(s) == 0);
+            pf_slide_free(s);
+        }
+    }
+
+    /* Captions on: five intervals after the tap stay on user photos. */
+    s = pf_slide_new(3);
+    pf_slide_set_instant(s, 1);
+    pf_slide_set_interval(s, 60);
+    pf_slide_set_captions(s, 1);
+    mark_samples(s, 3);
+    CHECK(pf_slide_tick(s, 1000) == 1);
+    CHECK(pf_slide_tick(s, 11000) == 1);
+    CHECK(pf_slide_add(s, "u.jpg", "Family", "/tmp/uc.land.jpg", "/tmp/uc.port.jpg", 0) == 3);
+    CHECK(pf_slide_add(s, "v.jpg", "Family", "/tmp/vc.land.jpg", "/tmp/vc.port.jpg", 0) == 4);
+    CHECK(pf_slide_zone_tap(s, 20000, 1100, 10) == PF_TAP_NEXT);
+    CHECK(pf_slide_is_sample(s, pf_slide_shown(s)) == 0);
+    CHECK(strcmp(pf_slide_screen(s, 20000), "20c-caption") == 0);
+    {
+        int i;
+        int64_t when = 20000;
+        int shown = pf_slide_shown(s);
+        for (i = 0; i < 5; i++) {
+            when += 60000;
+            CHECK(pf_slide_tick(s, when) == 1);
+            CHECK(pf_slide_any_sample(s) == 0);
+            CHECK(pf_slide_is_sample(s, pf_slide_shown(s)) == 0);
+            CHECK(pf_slide_shown(s) != shown);
+            shown = pf_slide_shown(s);
+            CHECK(strcmp(pf_slide_screen(s, when), "20c-caption") == 0);
+            CHECK(pf_slide_tick(s, when + 8000) == 1);
+            CHECK(strcmp(pf_slide_screen(s, when + 8000), "20-slideshow") == 0);
+            CHECK(pf_slide_is_sample(s, pf_slide_shown(s)) == 0);
+        }
+    }
     pf_slide_free(s);
 }
 
@@ -1107,8 +1199,9 @@ static void test_wifi_looking(const char *dir) {
     be_wifi_script_set_error(0);
 }
 
-/* Running defaults, then a finished user pair. Pixels stay the user photo
-   across the caption, the bar, prefetch, and five interval steps. */
+/* Running defaults. A finished user pair does not change the photo. The
+   interval tick does, and a separate show's right-third tap does. Five
+   further intervals with captions on stay on user photos. */
 static void test_show_takeover(void) {
     char root[] = "/tmp/pf1007-s4-XXXXXX";
     char defs[256], user[256], side1[256], side2[256];
@@ -1202,31 +1295,71 @@ static void test_show_takeover(void) {
     CHECK(link(j1, uj1) == 0);
     CHECK(pf_show_offer(sh, user) == 1);
     t = 63000;
+    pf_show_pump(sh, t);
+    CHECK(settle_decode(sh, t) == 0);
+    CHECK(shown_sum(sh) == h2);
+    CHECK(pf_slide_is_sample(slide, pf_slide_shown(slide)) == 1);
+    CHECK(pf_slide_any_sample(slide) == 1);
+    CHECK(pf_show_next_ms(sh, t) != 0);
+    CHECK(pf_show_next_ms(sh, t) >= 28000);
+    CHECK(pf_show_next_ms(sh, t + 1000) + 1000 == pf_show_next_ms(sh, t));
+    pf_show_pump(sh, 90000);
+    CHECK(shown_sum(sh) == h2);
+    CHECK(pf_slide_is_sample(slide, pf_slide_shown(slide)) == 1);
+    CHECK(await_hash(sh, 91000, user1) == 0);
+    CHECK(shown_sum(sh) == user1);
+    CHECK(user1 != h0 && user1 != h1 && user1 != h2);
+    CHECK(pf_slide_any_sample(slide) == 0);
+    CHECK(pf_slide_is_sample(slide, pf_slide_shown(slide)) == 0);
+    CHECK(pf_slide_count(slide) == 1);
+    CHECK(strcmp(pf_show_screen(sh, 91000), "20c-caption") == 0);
+    CHECK(pf_slide_auto_due(slide, 91000) == 0);
+    CHECK(pf_slide_auto_due(slide, 91000 + 29999) == 0);
+    CHECK(pf_slide_auto_due(slide, 91000 + 30000) == 1);
+    pf_show_close(sh);
+
+    /* Same samples. A right-third tap before the interval shows the user photo. */
+    sh = pf_show_open(defs, NULL);
+    CHECK(sh != NULL);
+    if (!sh) return;
+    slide = pf_show_slide(sh);
+    pf_show_set_samples(sh, 1);
+    pf_slide_set_interval(slide, 30);
+    pf_slide_set_captions(slide, 1);
+    pf_show_pump(sh, 1000);
+    CHECK(pump_frame(sh, 4000) == 0);
+    h0 = shown_sum(sh);
+    CHECK(h0 != 0 && h0 != user1 && h0 != user2);
+    CHECK(strcmp(pf_show_screen(sh, 4000), "20x-sample-photos") == 0);
+    pf_show_pump(sh, 15000);
+    CHECK(shown_sum(sh) == h0);
+    CHECK(pf_slide_is_sample(slide, pf_slide_shown(slide)) == 1);
+    CHECK(pf_show_next_ms(sh, 15000) != 0);
+    CHECK(pf_show_next_ms(sh, 15000) >= 16000);
+    /* n1 is already the ready pair left by the interval show. */
+    CHECK(pf_show_offer(sh, user) == 1);
+    t = 16000;
+    pf_show_pump(sh, t);
+    CHECK(settle_decode(sh, t) == 0);
+    CHECK(shown_sum(sh) == h0);
+    CHECK(pf_slide_is_sample(slide, pf_slide_shown(slide)) == 1);
+    CHECK(pf_slide_any_sample(slide) == 1);
+    CHECK(pf_show_next_ms(sh, t) != 0);
+    CHECK(pf_show_next_ms(sh, t) >= 15000);
+    CHECK(pf_show_next_ms(sh, t + 1000) + 1000 == pf_show_next_ms(sh, t));
+    CHECK(pf_show_tap(sh, t, 1100, 10) == PF_TAP_NEXT);
     CHECK(await_hash(sh, t, user1) == 0);
     CHECK(shown_sum(sh) == user1);
     CHECK(pf_slide_any_sample(slide) == 0);
-    CHECK(pf_slide_count(slide) == 1);
-    CHECK(pf_slide_shown(slide) == 0);
+    CHECK(pf_slide_is_sample(slide, pf_slide_shown(slide)) == 0);
     CHECK(strcmp(pf_show_screen(sh, t), "20c-caption") == 0);
-    CHECK(pf_slide_auto_due(slide, t) == 0);
-    CHECK(pf_slide_auto_due(slide, t + 29999) == 0);
-    CHECK(pf_slide_auto_due(slide, t + 30000) == 1);
-    CHECK(pf_show_tap(sh, t + 1000, 640, 10) == PF_TAP_BAR_SHOW);
-    CHECK(strcmp(pf_show_screen(sh, t + 1000), "20t-tap-controls") == 0);
-    CHECK(shown_sum(sh) == user1);
-    pf_show_pump(sh, t + 8000);
-    CHECK(shown_sum(sh) == user1);
-    CHECK(strcmp(pf_show_screen(sh, t + 8000), "20t-tap-controls") == 0);
-    pf_show_pump(sh, t + 9000);
-    CHECK(shown_sum(sh) == user1);
-    CHECK(strcmp(pf_show_screen(sh, t + 9000), "20-slideshow") == 0);
 
     CHECK(link(l2, ul2) == 0);
     CHECK(link(p2, up2) == 0);
     CHECK(link(j2, uj2) == 0);
     CHECK(pf_show_offer(sh, user) == 1);
     CHECK(pf_slide_count(slide) == 2);
-    CHECK(settle_decode(sh, t + 9000) == 0);
+    CHECK(settle_decode(sh, t) == 0);
     CHECK(shown_sum(sh) == user1);
     for (i = 0; i < 5; i++) {
         uint32_t want = (i % 2 == 0) ? user2 : user1;
@@ -1235,12 +1368,13 @@ static void test_show_takeover(void) {
         CHECK(await_hash(sh, step, want) == 0);
         got = shown_sum(sh);
         if (got != want)
-            fprintf(stderr, "interval %d hash %08x want %08x samples %08x %08x %08x\n",
-                    i, got, want, h0, h1, h2);
+            fprintf(stderr, "interval %d hash %08x want %08x sample %08x\n",
+                    i, got, want, h0);
         CHECK(got == want);
-        CHECK(got != h0 && got != h1 && got != h2);
+        CHECK(got != h0);
         CHECK(pf_slide_shown(slide) == want_i);
         CHECK(pf_slide_any_sample(slide) == 0);
+        CHECK(pf_slide_is_sample(slide, pf_slide_shown(slide)) == 0);
         CHECK(strcmp(pf_show_screen(sh, step), "20c-caption") == 0);
         pf_show_pump(sh, step + 8000);
         CHECK(shown_sum(sh) == want);

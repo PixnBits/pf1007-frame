@@ -651,7 +651,9 @@ pf_tap_result_t pf_slide_zone_tap(pf_slide_t *s, int64_t now, int x, int y) {
         return PF_TAP_BAR_SHOW;
     }
     dir = (z == PF_ZONE_PREV) ? -1 : 1;
-    if (!find_target(s, dir, &id, &land)) {
+    /* Either third is the photo change off the samples. Previous with no
+       history is ignored only while the show is already on a user photo. */
+    if (!leaving_samples(s) && !find_target(s, dir, &id, &land)) {
         s->last_zone_ms = now;
         return PF_TAP_IGNORED;
     }
@@ -707,8 +709,8 @@ uint32_t pf_slide_next_ms(const pf_slide_t *s, int64_t now) {
         else w = sooner_at(w, dead, now);
         return w;
     }
-    /* First ready user photo: do not sleep out the sample interval. */
-    if (!s->paused && s->back == 0 && s->n > 0 && leaving_samples(s)) return 0;
+    /* A ready user photo is not a deadline. Samples leave on the next
+       interval, tap, or swipe. Returning 0 here spins the loop. */
     if (!s->paused && s->back == 0 && s->n > 0) {
         if (s->next_auto <= 0) return 0;
         w = sooner_at(w, s->next_auto, now);
@@ -737,13 +739,6 @@ int pf_slide_tick(pf_slide_t *s, int64_t now) {
     }
     if (s->pending_id >= 0 && now - s->pending_since > 5000) {
         pf_slide_decode_done(s, now, 0, "timeout", (int)(now - s->pending_since));
-        changed = 1;
-    }
-    /* Ready user photo while samples play: this tick is the photo change.
-       The interval restarts from the commit inside start_auto. */
-    if (!s->paused && s->pending_id < 0 && s->back == 0 && s->n > 0 && leaving_samples(s)) {
-        pf_tap_result_t r = start_auto(s, now);
-        if (r == PF_TAP_IGNORED) on_commit(s, now);
         changed = 1;
     }
     if (!s->paused && s->pending_id < 0 && s->back == 0 && s->n > 0 && s->next_auto <= 0) {
