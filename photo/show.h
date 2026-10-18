@@ -12,8 +12,17 @@
 
 typedef struct pf_show pf_show_t;
 
-/* 0 welcome, 1 slideshow, 2 empty (setup done, no renditions). */
-int pf_boot_choice(int setup_done, int nphotos);
+/* 0 welcome, 1 slideshow, 2 empty.
+   Slideshow when the user directory or the built-in defaults have renditions.
+   20e is only when setup is done and both counts are 0. */
+int pf_boot_choice(int setup_done, int nuser, int ndefaults);
+
+/* PF_DEFAULTS_DIR, or /usr/share/pf1007/defaults. */
+const char *pf_defaults_dir(void);
+/* 1 when the directory has at least one rendition. Missing is 0. */
+int pf_dir_has_photos(const char *dir);
+/* origin: 0 none, 1 user directory, 2 defaults. */
+int pf_show_pick(int setup_done, const char *user_dir, const char *defaults_dir, int *origin);
 
 /* ops NULL uses the JPEG decoder. A missing directory is an empty show, not an error.
    NULL only when memory or the worker cannot be created. */

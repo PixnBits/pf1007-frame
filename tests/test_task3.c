@@ -142,10 +142,11 @@ static void test_photo_dir(void) {
     CHECK(strcmp(out, "/tmp/from-file") == 0);
     CHECK(pf_config_resolve_photo_dir("/cli/photos", out, sizeof out) == 0);
     CHECK(strcmp(out, "/cli/photos") == 0);
-    CHECK(pf_boot_choice(0, 0) == 0);
-    CHECK(pf_boot_choice(0, 4) == 0);
-    CHECK(pf_boot_choice(1, 0) == 2);
-    CHECK(pf_boot_choice(1, 2) == 1);
+    CHECK(pf_boot_choice(0, 0, 0) == 0);
+    CHECK(pf_boot_choice(0, 4, 3) == 0);
+    CHECK(pf_boot_choice(1, 0, 0) == 2);
+    CHECK(pf_boot_choice(1, 0, 3) == 1);
+    CHECK(pf_boot_choice(1, 2, 0) == 1);
     empty = pf_show_open("/no/such/pf1007-photos", NULL);
     CHECK(empty != NULL);
     CHECK(pf_show_count(empty) == 0);

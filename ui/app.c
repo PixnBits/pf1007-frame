@@ -12,6 +12,10 @@
 #include "shot.h"
 #include "specbits.h"
 #include "config.h"
+#include "catalog.h"
+#include "boot.h"
+#include "light.h"
+#include "wifi_sched.h"
 
 #include "lvgl.h"
 #include "src/indev/lv_indev_private.h"
@@ -49,6 +53,19 @@ static int g_started;
 static pf_gesture_t g_gest;
 static pf_hold_t *g_hold;
 static pf_backlight_t *g_bl;
+static pf_splash_t *g_splash;
+static pf_wifi_sched_t *g_wifi;
+static pf_light_t *g_light;
+static int g_splashing;
+static int g_boot_began;
+static int g_boot_finished;
+static int g_boot_loaded;
+static int g_boot_ready;
+static int g_boot_recovery;
+static int g_using_defaults;
+static int g_quick_cleared;
+static int g_setup_done;
+static int64_t g_defaults_check;
 static pf_kbd_t g_kbd;
 static pf_kbd_bounce_t g_bounce;
 static pf_bksp_t g_bksp;
@@ -83,10 +100,49 @@ static const char *const g_step_lbl[] = {
     "10 s", "30 s", "1 minute", "5 minutes", "15 minutes", "1 hour", "1 day"
 };
 
-static int64_t now_ms(void) {
+static int64_t clock_ms(clockid_t clk) {
     struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
+    clock_gettime(clk, &ts);
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static int64_t now_ms(void) { return clock_ms(CLOCK_MONOTONIC); }
+
+static pf_wifi_scr_t wifi_class(const char *id) {
+    if (!id) return PF_WIFI_OTHER;
+    if (strcmp(id, "01-welcome") == 0) return PF_WIFI_01;
+    if (strcmp(id, "02-wifi-list") == 0 || strcmp(id, "02-wifi-list-scanning") == 0)
+        return PF_WIFI_02;
+    if (strcmp(id, "02e-wifi-none") == 0) return PF_WIFI_02E;
+    if (strcmp(id, "36-settings-wifi") == 0) return PF_WIFI_36;
+    if (strcmp(id, "04-wifi-connecting") == 0) return PF_WIFI_04;
+    return PF_WIFI_OTHER;
+}
+
+static void wifi_note(void) {
+    if (!g_wifi || g_pin || g_splashing) return;
+    pf_wifi_sched_set_screen(g_wifi, now_ms(), wifi_class(g_screen), g_blank);
+}
+
+static void bl_percent(int pct) {
+    if (g_bl) pf_backlight_set_percent(g_bl, pct);
+}
+
+static void apply_ready_light(int setup_like) {
+    int pct;
+    if (!g_boot_ready) {
+        if (g_bl) pf_backlight_set_cap_percent(g_bl, 40);
+        bl_percent(40);
+        return;
+    }
+    if (g_bl) pf_backlight_set_cap_percent(g_bl, 100);
+    if (setup_like) {
+        bl_percent(70);
+        return;
+    }
+    if (g_light) pf_light_set_night(g_light, g_night);
+    pct = g_light ? pf_light_percent(g_light) : (g_night ? 35 : 80);
+    bl_percent(pct);
 }
 
 static void go(const char *id) {
@@ -102,6 +158,7 @@ static void go(const char *id) {
     pf_kbd_init(&g_kbd);
     pf_bksp_up(&g_bksp);
     fprintf(stderr, "pf1007: screen %s\n", g_screen);
+    wifi_note();
 }
 
 static const char *bullets(int n) {
@@ -528,14 +585,17 @@ static void on_click(const pf_el_t *el, void *ud) {
     if (strcmp(name, "start") == 0) {
         if (strcmp(g_screen, "09-done") == 0) {
             be_setup_done();
+            g_setup_done = 1;
             enter_slideshow();
+            apply_ready_light(0);
             return;
         }
         go("02-wifi-list");
         return;
     }
     if (strcmp(name, "back") == 0) {
-        if (strcmp(g_screen, "02-wifi-list") == 0 || strcmp(g_screen, "02e-wifi-none") == 0)
+        if (strcmp(g_screen, "02-wifi-list") == 0 || strcmp(g_screen, "02-wifi-list-scanning") == 0 ||
+            strcmp(g_screen, "02e-wifi-none") == 0)
             go("01-welcome");
         else if (strcmp(g_screen, "03-wifi-password") == 0) go("02-wifi-list");
         else if (strcmp(g_screen, "04e-wifi-wrong-password") == 0) go("02-wifi-list");
@@ -561,10 +621,14 @@ static void on_click(const pf_el_t *el, void *ud) {
     if (strcmp(name, "cancel") == 0) { g_wait = 0; go("02-wifi-list"); return; }
     if (strncmp(name, "net[", 4) == 0) { go("03-wifi-password"); return; }
     if (strcmp(name, "scan") == 0 || strcmp(name, "rescan") == 0) {
-        int n = 0;
-        be_wifi_scan(NULL, 0, &n);
-        fprintf(stderr, "pf1007: scan %d\n", n);
-        go("02-wifi-list");
+        if (g_wifi) pf_wifi_sched_scan_again(g_wifi, now_ms());
+        fprintf(stderr, "pf1007: scan again\n");
+        go("02-wifi-list-scanning");
+        return;
+    }
+    if (strcmp(name, "page.next") == 0 || strcmp(name, "page.prev") == 0) {
+        if (g_wifi) pf_wifi_sched_page_change(g_wifi, now_ms());
+        g_dirty = 1;
         return;
     }
     if (strcmp(name, "type-name") == 0) {
@@ -907,6 +971,13 @@ void pf_app_mt_frame(int64_t t_ms, const pf_mt_edge_t *edges, int nedges,
     int was;
     int cancelled = 0;
     pf_gest_kind_t kind;
+    if (g_splashing && g_splash) {
+        for (i = 0; i < nedges; i++)
+            pf_splash_fingers(g_splash, t_ms, edges[i].id, edges[i].x, edges[i].y, edges[i].down);
+        g_dirty = 1;
+        return;
+    }
+    if (g_wifi) pf_wifi_sched_set_finger(g_wifi, t_ms, n_down > 0);
     if (!g_show_slide || g_blank || !g_photos || !g_hold) return;
     was = pf_hold_is_active(g_hold);
     for (i = 0; i < nedges; i++) {
@@ -945,6 +1016,9 @@ void pf_app_init(const char *config_dir, const char *photo_cli) {
     g_btn = pf_btn_hold_new(2000);
     pf_kbd_init(&g_kbd);
     pf_gesture_init(&g_gest);
+    g_wifi = pf_wifi_sched_new();
+    g_light = pf_light_fake();
+    g_splash = pf_splash_new();
     g_photo_resolved[0] = 0;
     if (photo_cli && photo_cli[0]) pf_shot_use_dir(photo_cli);
     if (pf_config_resolve_photo_dir(photo_cli, g_photo_resolved, sizeof g_photo_resolved) != 0)
@@ -955,29 +1029,104 @@ void pf_app_init(const char *config_dir, const char *photo_cli) {
     g_opened = now_ms();
 }
 
-void pf_app_start(void) {
+static void open_user_or_defaults(int setup) {
+    int origin = 0;
+    be_prefs_t prefs;
+    g_photos = pf_show_open(g_photo_resolved, NULL);
+    g_using_defaults = 0;
+    if (pf_show_pick(setup, g_photo_resolved, pf_defaults_dir(), &origin) == 1 && origin == 2) {
+        pf_show_close(g_photos);
+        g_photos = pf_show_open(pf_defaults_dir(), NULL);
+        g_using_defaults = 1;
+    }
+    g_slide = g_photos ? pf_show_slide(g_photos) : NULL;
+    if (be_prefs_get(&prefs) == BE_OK && g_slide) {
+        pf_slide_set_interval(g_slide, prefs.interval_s);
+        pf_slide_set_captions(g_slide, prefs.captions);
+    }
+}
+
+static void leave_splash(void) {
+    g_splashing = 0;
+    g_boot_ready = 1;
+    g_started = 1;
+    if (g_boot_recovery) {
+        g_show_slide = 0;
+        go("11-recovery-confirm");
+        apply_ready_light(1);
+        return;
+    }
+    if (g_setup_done && g_photos && pf_show_count(g_photos) > 0) {
+        enter_slideshow();
+        apply_ready_light(0);
+        return;
+    }
+    if (g_setup_done) {
+        g_show_slide = 1;
+        go("20e-no-photos-yet");
+        apply_ready_light(0);
+        return;
+    }
+    go("01-welcome");
+    apply_ready_light(1);
+}
+
+void pf_app_boot_begin(void) {
+    const pf_layout_t *L;
+    pf_render_opts_t opt;
+    if (g_pin || g_boot_began) return;
+    g_boot_began = 1;
+    g_splashing = 1;
+    snprintf(g_screen, sizeof g_screen, "B0-boot-image");
+    L = pf_layout_get("B0-boot-image", 0);
+    if (!L) {
+        fprintf(stderr, "pf1007: missing B0 layout\n");
+    } else {
+        memset(&opt, 0, sizeof opt);
+        opt.night = 1;
+        pf_render_layout(L, &opt);
+        g_dirty = 0;
+    }
+    if (g_bl) pf_backlight_set_cap_percent(g_bl, 40);
+    bl_percent(40);
+    if (g_splash) pf_splash_begin(g_splash, now_ms());
+    /* Orientation stays landscape while orientation.enabled is 0. */
+    if (pf_boot_quick_begin(pf_boot_upgrade_available(), clock_ms(CLOCK_REALTIME)))
+        g_boot_recovery = 1;
+}
+
+void pf_app_boot_seed(int64_t t_ms, int id, int x, int y, int down) {
+    if (g_splash) pf_splash_fingers(g_splash, t_ms, id, x, y, down);
+}
+
+void pf_app_boot_finish(void) {
     be_prefs_t prefs;
     int setup = 0;
-    int choice;
-    if (g_started || g_pin) return;
-    g_started = 1;
-    g_photos = pf_show_open(g_photo_resolved, NULL);
-    g_slide = g_photos ? pf_show_slide(g_photos) : NULL;
+    if (g_pin || g_boot_finished) return;
+    g_boot_finished = 1;
     if (be_prefs_get(&prefs) == BE_OK) {
         setup = prefs.setup_done;
-        if (g_slide) {
-            pf_slide_set_interval(g_slide, prefs.interval_s);
-            pf_slide_set_captions(g_slide, prefs.captions);
-        }
         if (prefs.theme == 1) g_night = 0;
         else if (prefs.theme == 2) g_night = 1;
     }
-    choice = pf_boot_choice(setup, pf_show_count(g_photos));
-    if (choice == 1) enter_slideshow();
-    else if (choice == 2) {
-        g_show_slide = 1;
-        go("20e-no-photos-yet");
+    g_setup_done = setup;
+    open_user_or_defaults(setup);
+    g_boot_loaded = 1;
+    if (!g_splash) {
+        leave_splash();
+        return;
     }
+    pf_splash_tick(g_splash, now_ms(), clock_ms(CLOCK_BOOTTIME), 1);
+    if (pf_splash_phase(g_splash) == PF_SPLASH_RECOVERY) g_boot_recovery = 1;
+    if (pf_splash_phase(g_splash) == PF_SPLASH_DONE ||
+        pf_splash_phase(g_splash) == PF_SPLASH_RECOVERY)
+        leave_splash();
+}
+
+void pf_app_start(void) {
+    if (g_started || g_pin) return;
+    pf_app_boot_begin();
+    pf_app_boot_finish();
 }
 
 void pf_app_jump(const char *id) {
@@ -1023,6 +1172,10 @@ uint32_t pf_app_next_ms(void) {
         w = pf_loop_wait_ms(w, pf_show_next_ms(g_photos, t));
     if (g_hold_on && pf_hold_is_active(g_hold))
         w = sooner_ms(w, t + 50, t);
+    if (g_splashing && g_splash)
+        w = pf_loop_wait_ms(w, pf_splash_next_ms(g_splash, t, clock_ms(CLOCK_BOOTTIME)));
+    if (g_using_defaults && g_boot_ready)
+        w = sooner_ms(w, (g_defaults_check ? g_defaults_check : t) + 1000, t);
     return w;
 }
 
@@ -1054,6 +1207,28 @@ void pf_app_render(void) {
     g_dirty = 0;
     if (g_blank) {
         pf_render_blank(1280, 800);
+        return;
+    }
+    if (g_splashing) {
+        int hx = 0, hy = 0, hf = 0;
+        L = pf_layout_get(g_screen, 0);
+        g_L = L;
+        if (!L) {
+            fprintf(stderr, "pf1007: missing layout %s\n", g_screen);
+            return;
+        }
+        memset(&opt, 0, sizeof opt);
+        opt.night = 1;
+        opt.dots_live = 1;
+        if (g_splash && pf_splash_hold_live(g_splash)) {
+            pf_splash_hold_geom(g_splash, now_ms(), 1280, 800, &hx, &hy, &hf);
+            opt.hold_live = 1;
+            opt.hold_x = hx;
+            opt.hold_y = hy;
+            opt.hold_fill_px = hf;
+            opt.hold_title = "Keep holding for recovery";
+        }
+        pf_render_layout(L, &opt);
         return;
     }
     if (g_pin) {
@@ -1126,8 +1301,56 @@ void pf_app_idle(void) {
     int down = 0;
     if (g_wait && strcmp(g_screen, "04-wifi-connecting") == 0 && t >= g_until) {
         g_wait = 0;
-        if (g_pending == BE_OK) go("04s-wifi-connected");
-        else go("04e-wifi-wrong-password");
+        if (g_pending == BE_OK) {
+            if (g_wifi) pf_wifi_sched_connect_ok(g_wifi);
+            go("04s-wifi-connected");
+        } else go("04e-wifi-wrong-password");
+    }
+    if (g_splashing && g_splash) {
+        int64_t boot = clock_ms(CLOCK_BOOTTIME);
+        pf_splash_phase_t ph;
+        const char *id;
+        pf_splash_tick(g_splash, t, boot, g_boot_loaded);
+        ph = pf_splash_phase(g_splash);
+        if (ph == PF_SPLASH_RECOVERY) g_boot_recovery = 1;
+        if (ph == PF_SPLASH_DONE || ph == PF_SPLASH_RECOVERY) leave_splash();
+        else {
+            id = pf_splash_screen(g_splash);
+            if (id && strcmp(g_screen, id) != 0) {
+                snprintf(g_screen, sizeof g_screen, "%s", id);
+                g_dirty = 1;
+            }
+            if (pf_splash_hold_live(g_splash)) g_dirty = 1;
+        }
+        if (!g_quick_cleared && boot >= 30000) {
+            pf_boot_quick_clear();
+            g_quick_cleared = 1;
+        }
+    }
+    if (g_wifi && !g_pin && !g_splashing) {
+        pf_wifi_sched_tick(g_wifi, t);
+        if (!g_blank && wifi_class(g_screen) == PF_WIFI_02) {
+            if (pf_wifi_sched_allow_02e(g_wifi)) go("02e-wifi-none");
+            else if (pf_wifi_sched_still_looking(g_wifi) &&
+                     strcmp(g_screen, "02-wifi-list-scanning") != 0)
+                go("02-wifi-list-scanning");
+            else if (!pf_wifi_sched_still_looking(g_wifi) &&
+                     strcmp(g_screen, "02-wifi-list-scanning") == 0 &&
+                     pf_wifi_sched_show_list(g_wifi))
+                go("02-wifi-list");
+        }
+    }
+    if (g_using_defaults && !g_pin && g_boot_ready && !g_splashing) {
+        if (g_defaults_check == 0 || t - g_defaults_check >= 1000) {
+            g_defaults_check = t;
+            if (pf_dir_has_photos(g_photo_resolved)) {
+                pf_show_close(g_photos);
+                g_photos = pf_show_open(g_photo_resolved, NULL);
+                g_slide = g_photos ? pf_show_slide(g_photos) : NULL;
+                g_using_defaults = 0;
+                if (g_show_slide) enter_slideshow();
+            }
+        }
     }
     if (strcmp(g_screen, "12-power-menu") == 0 && t - g_opened > 30000) {
         go(g_back[0] ? g_back : "01-welcome");
@@ -1184,6 +1407,7 @@ void pf_app_power(int action) {
             if (g_blank) pf_backlight_blank(g_bl);
             else pf_backlight_unblank(g_bl);
         }
+        wifi_note();
         fprintf(stderr, "pf1007: screen blank %d\n", g_blank);
     }
 }

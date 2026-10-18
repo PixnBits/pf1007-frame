@@ -27,10 +27,34 @@ struct pf_show {
     } slot[3];
 };
 
-int pf_boot_choice(int setup_done, int nphotos) {
+int pf_boot_choice(int setup_done, int nuser, int ndefaults) {
     if (!setup_done) return 0;
-    if (nphotos > 0) return 1;
+    if (nuser > 0 || ndefaults > 0) return 1;
     return 2;
+}
+
+const char *pf_defaults_dir(void) {
+    const char *e = getenv("PF_DEFAULTS_DIR");
+    if (e && e[0]) return e;
+    return "/usr/share/pf1007/defaults";
+}
+
+int pf_dir_has_photos(const char *dir) {
+    pf_cat_photo_t one;
+    int n = 0;
+    if (!dir || !dir[0]) return 0;
+    if (pf_catalog_load(dir, &one, 1, &n) != 0) return 0;
+    return n > 0;
+}
+
+int pf_show_pick(int setup_done, const char *user_dir, const char *defaults_dir, int *origin) {
+    int nuser = pf_dir_has_photos(user_dir);
+    int ndef = pf_dir_has_photos(defaults_dir);
+    int choice = pf_boot_choice(setup_done, nuser, ndef);
+    int o = 0;
+    if (choice == 1) o = nuser ? 1 : 2;
+    if (origin) *origin = o;
+    return choice;
 }
 
 static uint32_t sooner_at(uint32_t wait, int64_t when, int64_t now) {

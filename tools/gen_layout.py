@@ -18,6 +18,7 @@ KINDS = [
     "text", "rule", "button", "icon", "hit", "disabled", "caret",
     "keyboard", "key", "key-preview", "panel", "box", "bar",
     "progress", "photo", "touch", "holdbar", "progressbar",
+    "image", "status",
 ]
 STYLES = [
     "", "display", "title", "title-s", "lead", "body", "label", "meta",
@@ -37,12 +38,14 @@ ICONS = [
 ANCHORS = {"ls": 1, "ms": 2, "rs": 3}
 TARGETS = [
     "", "checkbox", "field", "icon-action", "option", "row", "text-action", "zone",
+    "gesture",
 ]
 
 F_PROGRESS = 1
 F_SELECTED = 2
 F_CHECKED = 4
 F_OVERLAY = 8
+F_STALE = 16
 
 
 def c_string(s):
@@ -112,6 +115,8 @@ def main():
                 flags |= F_CHECKED
             if e.get("tier") or e.get("placement"):
                 flags |= F_OVERLAY
+            if e.get("stale"):
+                flags |= F_STALE
             text = e.get("text")
             if text is None:
                 text = e.get("label") if kind in ("button", "hit", "disabled", "key") else None
@@ -173,7 +178,9 @@ typedef enum {
     PF_EL_PHOTO,
     PF_EL_TOUCH,
     PF_EL_HOLDBAR,
-    PF_EL_PROGRESSBAR
+    PF_EL_PROGRESSBAR,
+    PF_EL_IMAGE,
+    PF_EL_STATUS
 } pf_el_kind_t;
 
 typedef enum {
@@ -261,7 +268,8 @@ enum {
     PF_F_PROGRESS = 1,
     PF_F_SELECTED = 2,
     PF_F_CHECKED = 4,
-    PF_F_OVERLAY = 8
+    PF_F_OVERLAY = 8,
+    PF_F_STALE = 16
 };
 
 typedef struct {
@@ -280,7 +288,7 @@ typedef struct {
     uint8_t flags;
     uint8_t placeholder; /* 0 none, 1 A, 2 B, 3 C */
     uint8_t level;       /* wifi arc count 0-3; 255 means the layout omitted it */
-    uint8_t target;      /* hit target: 0 none, else checkbox/field/icon-action/option/row/text-action/zone */
+    uint8_t target;      /* hit target: 0 none, else checkbox/field/icon-action/option/row/text-action/zone/gesture */
 } pf_el_t;
 
 typedef struct {

@@ -1,6 +1,6 @@
 # pf1007-frame
 
-UI for the PF1007 photo frame. Screens follow `src/layout.json` (Editorial, Slate & sky, spec v6.3.1). Night is the default theme. Day is the same layout with the day tokens.
+UI for the PF1007 photo frame. Screens follow `src/layout.json` (Editorial, Slate & sky, spec v6.5). Night is the default theme. Day is the same layout with the day tokens. Boot screens B0, B1, and B2 stay on the night palette in both screenshot trees.
 
 First-boot Wi-Fi, QuickConnect, and Google are the scripted fake in `backend/backend_fake.c`. `backend/backend_stub.c` returns "not implemented" for network calls and is compiled by `make test` but not linked into the frame binary. Photo bytes are real JPEG: libjpeg-turbo 3.2.0, vendored as a tarball under `third_party/libjpeg-turbo/`.
 
@@ -11,24 +11,24 @@ Host tools: gcc, make, cmake, python3, Pillow. SDL2 headers are not required on 
 ```sh
 make test          # unit tests, then every --screen framebuffer against the screenshot renderer
 make screenshots   # night out/screens and day out/screens-day, both orientations
-make diff          # pixel delta vs DESIGN_DIR (default ~/pf1007/design/first-boot-v6.3.1)
+make diff          # pixel delta vs DESIGN_DIR (default ~/pf1007/design/first-boot-v6.5)
 make sim-build     # SDL2 binary; native if pkg-config sdl2, else docker/sim.Dockerfile
 make sim           # build and run the 1280x800 window
 make frame         # static armhf out/frame/pf1007-ui, then sha256sum
 make fonts         # rebuild ui/fonts from the cached zips (needs network for npx)
 ```
 
-`make test` prints `1176 tests, 0 failures`, then `match 46`.
+`make test` prints `1306 tests, 0 failures`, then `match 50`.
 
 `make diff` compares `out/screens` with the design directory and `out/screens-day` with `DESIGN_DIR/day/`. It skips `03-wifi-password-upper.png` and `03-wifi-password-caps.png` (night review renders, no design reference). Cache JPEGs are quality 90 (`pf1007-prescale --quality` overrides it) and already upright (EXIF orientation is applied at prescale; the decoder does not rotate). The photograph interior still will not match the design PNGs. See `docs/OPEN_QUESTIONS.md`.
 
-`make frame` copies the OFL texts to `out/frame/share/doc/pf1007/fonts/`. The install path is `/usr/share/doc/pf1007/fonts/`.
+`make frame` copies the OFL texts to `out/frame/share/doc/pf1007/fonts/`. The install path is `/usr/share/doc/pf1007/fonts/`. It also copies `assets/defaults/` (`*.land.jpg`, `*.port.jpg`, `*.json`) to `out/frame/share/pf1007/defaults/`. The install path is `/usr/share/pf1007/defaults/`. `tools/make_defaults.sh <originals-dir>` rebuilds those renditions at quality 90. The originals stay outside this repo. The script does not strip EXIF; whatever `pf1007-prescale` keeps is what is stored.
 
 The simulator and the frame binary accept `--list-screens`, `--screen <name>`, and `--photo-dir <dir>` before they open a display or an input device. Names are Designer's landscape ids (`03-wifi-password`, `20t-tap-controls`, `31-settings-slideshow`). `03-wifi-password-upper` and `03-wifi-password-caps` are review aliases of the password screen. `--list-screens` prints the layout names and exits 0. An unknown name exits non-zero. `--screen` draws the same night picture as `make screenshots`: layout copy, the layout's selected option, the layout pressed key and preview bubble, and the built-in placeholder photos. It does not draw touch markers. Screen 10 uses the stand-in photo in `tests/assets/`. It does not read live prefs or a photo directory unless `--photo-dir` is also set. With `--photo-dir`, screens whose layout names a placeholder letter use that catalog instead.
 
 The slideshow reads `pf1007-prescale` output (`<stem>.land.jpg`, `<stem>.port.jpg`, `<stem>.json`). The default directory is `/data/photos`. `/config` stays the small prefs and secrets store; renditions are bulk and do not sit beside mode-0600 secrets. A file named `photo_dir` in the config directory, one path on its first line, overrides the default. `--photo-dir` overrides that file. Precedence for a normal launch is CLI, then `photo_dir`, then `/data/photos`.
 
-A normal launch (no `--screen`) opens the slideshow when setup is finished and that directory has renditions, opens 20e when setup is finished and it does not, and opens 01-welcome otherwise.
+A normal launch (no `--screen`) opens 01-welcome until setup is finished. After setup, it opens the slideshow when the photo directory has renditions. When that directory has none, it plays the built-in defaults (`PF_DEFAULTS_DIR`, or `/usr/share/pf1007/defaults`). It opens 20e only when setup is finished and both directories have no renditions. While the defaults are on screen, the frame checks about once a second and switches to the photo directory as soon as that directory has renditions. It does not return to the defaults in that run. `--screen 20e-no-photos-yet` still draws Designer's layout, including "No photos yet".
 
 To run photos on a device, prescale on the desktop or on the device, copy the rendition directory, then start the frame with that directory:
 
@@ -37,7 +37,11 @@ pf1007-prescale <src-dir> <rendition-dir>
 pf1007-ui --photo-dir <rendition-dir>
 ```
 
-Or write the rendition path as the only line of `<config>/photo_dir` and start `pf1007-ui` with no photo flag. The frame binary's config directory is `/config`, or `--config-dir`, or `PF_CONFIG_DIR` when `--config-dir` is omitted. Building the prescaler on the device means compiling `photo/prescale_main.c` with the armhf toolchain against the armhf libjpeg. `make frame` does not install it.
+Or write the rendition path as the only line of `<config>/photo_dir` and start `pf1007-ui` with no photo flag. With setup finished and no renditions there, the frame plays `/usr/share/pf1007/defaults`. The frame binary's config directory is `/config`, or `--config-dir`, or `PF_CONFIG_DIR` when `--config-dir` is omitted. Building the prescaler on the device means compiling `photo/prescale_main.c` with the armhf toolchain against the armhf libjpeg. `make frame` does not install the prescaler. It does install the default renditions.
+
+On the device the first LVGL frame is B0, the night mark the splash already drew. The fbdev driver is asked not to unblank, so that buffer is not cleared. Backlight stays at 40% until the UI is ready, then 70% through setup (including screen 11), then the light-sensor stub. B1 ("Starting") is one second after the first frame. B2 ("Still starting", plus "This can take a minute after an update.") is 18 seconds of `CLOCK_BOOTTIME`. Two fingers anywhere on B0, B1, or B2 for 10 seconds, after a 150 ms debounce, open screen 11. Fingers already down at the start count. The splash stays up only while that hold runs, and never past 15 seconds. Three quick restarts also open screen 11 when `ui/upgrade_available` is missing or 0. Errors are printed to stderr. No error path writes text into the framebuffer.
+
+While 01, 02, 02e, or 36 is showing, a passive scan starts at 01's first frame (and at 02 or 36 when boot lands there) and again 10 seconds after each pass finishes. Scan again, and one confirmation before 02e, are the active scans. A cache under two minutes old is shown at once with the "Still looking for networks" row until that visit's first pass finishes. The rows on screen are still the layout sample. See `docs/OPEN_QUESTIONS.md`.
 
 The frame loop waits on the touch fd, the power-key fd, a timerfd armed to the sooner of `lv_timer_handler()`'s deadline and the app deadlines, and the photo worker's eventfd. The simulator waits on that same deadline and the worker fd. SDL stays inside `lv_timer_handler()`.
 
@@ -57,7 +61,7 @@ The simulator keeps config under `out/sim-config`. The frame binary uses `/confi
 | `backend/` | `backend.h`, scripted fake, not-implemented stub, config-backed store |
 | `config/` | Atomic replace: temp file in the same directory, fsync, rename, fsync the directory. Secrets are created with `open(O_CREAT\|O_EXCL, 0600)` |
 | `input/` | Raw touch to panel to logical, ABS_MT parser, two-finger hold, power-key classes |
-| `platform/` | Headless PNG renderer, SDL simulator, fbdev main, backlight |
+| `platform/` | Headless PNG renderer, SDL simulator, fbdev main, backlight, boot splash, light stub |
 | `third_party/lvgl` | LVGL v9.6.0, subset recorded in `third_party/LOCK` |
 | `third_party/fonts` | OFL texts and the static TTFs |
 | `third_party/libjpeg-turbo` | Vendored 3.2.0 tarball. Recorded in `third_party/LOCK` |

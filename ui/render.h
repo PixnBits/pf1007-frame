@@ -31,6 +31,8 @@ typedef struct pf_render_opts {
     int hold_live;
     int hold_x, hold_y;
     int hold_fill_px;
+    /* NULL keeps "Keep holding for Settings". */
+    const char *hold_title;
     const char *preview;
     int preview_x, preview_y, preview_w, preview_h;
     /* -1 keeps the layout value. */

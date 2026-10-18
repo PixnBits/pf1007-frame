@@ -139,7 +139,13 @@ int main(int argc, char **argv) {
     lv_init();
     lv_tick_set_cb(tick_cb);
     disp = lv_linux_fbdev_create();
-    if (!disp || lv_linux_fbdev_set_file(disp, "/dev/fb0") != LV_RESULT_OK) {
+    if (!disp) {
+        fprintf(stderr, "pf1007: /dev/fb0 unavailable\n");
+        return 1;
+    }
+    /* Splash already drew B0. Unblanking here would flash an empty frame. */
+    lv_linux_fbdev_set_skip_unblank(disp, true);
+    if (lv_linux_fbdev_set_file(disp, "/dev/fb0") != LV_RESULT_OK) {
         fprintf(stderr, "pf1007: /dev/fb0 unavailable\n");
         return 1;
     }
@@ -164,11 +170,16 @@ int main(int argc, char **argv) {
     pfd = open_named("axp20x-pek");
     pf_power_init(&power);
     pf_app_init(config, cli.photo_dir);
-    if (cli.screen) pf_app_jump(cli.screen);
-    else pf_app_start();
     bl = pf_backlight_sysfs(NULL);
     if (!bl) fprintf(stderr, "pf1007: backlight unavailable\n");
     pf_app_set_backlight(bl);
+    if (cli.screen) pf_app_jump(cli.screen);
+    else {
+        /* B0 is the first flush. Then seed contacts that are already down, then load. */
+        pf_app_boot_begin();
+        if (tfd >= 0) service_touch(tfd);
+        pf_app_boot_finish();
+    }
     timerfd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
 
     for (;;) {

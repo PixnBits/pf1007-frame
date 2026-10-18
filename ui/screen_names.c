@@ -6,6 +6,7 @@
 static const char *const pf_screen_names[] = {
     "01-welcome",
     "02-wifi-list",
+    "02-wifi-list-scanning",
     "02e-wifi-none",
     "03-wifi-password",
     "03-wifi-password-symbols",
@@ -50,26 +51,29 @@ static const char *const pf_screen_names[] = {
     "34-settings-rotation",
     "35-settings-restart-reset",
     "36-settings-wifi",
+    "B0-boot-image",
+    "B1-ui-starting",
+    "B2-still-starting",
 };
 
-int pf_screen_count(void) { return 46; }
+int pf_screen_count(void) { return 50; }
 
 const char *pf_screen_name(int i) {
-    if (i < 0 || i >= 46) return "";
+    if (i < 0 || i >= 50) return "";
     return pf_screen_names[i];
 }
 
 int pf_screen_find(const char *name) {
     int i;
     if (!name) return -1;
-    for (i = 0; i < 46; i++)
+    for (i = 0; i < 50; i++)
         if (strcmp(pf_screen_names[i], name) == 0) return i;
     return -1;
 }
 
 void pf_screen_list_print(void) {
     int i;
-    for (i = 0; i < 46; i++) puts(pf_screen_names[i]);
+    for (i = 0; i < 50; i++) puts(pf_screen_names[i]);
 }
 
 int pf_cli_parse(int argc, char **argv, pf_cli_t *o) {

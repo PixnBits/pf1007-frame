@@ -196,7 +196,7 @@ static void test_screens(void) {
     }
     fclose(f);
     CHECK(n == pf_screen_count());
-    CHECK(n == 46);
+    CHECK(n == 50);
     for (i = 0; i < n; i++) CHECK(strcmp(pf_screen_name(i), ids[i]) == 0);
     CHECK(pf_screen_find("03-wifi-password") >= 0);
     CHECK(pf_screen_find("20t-tap-controls") >= 0);

@@ -12,6 +12,33 @@ be_status_t be_wifi_scan(be_wifi_t *out, int cap, int *n) {
     return BE_NOT_IMPLEMENTED;
 }
 
+be_status_t be_wifi_caps(be_wifi_caps_t *out) {
+    if (out) out->random_mac = 0;
+    return BE_NOT_IMPLEMENTED;
+}
+
+be_status_t be_wifi_scan_start(int kind, int64_t now_ms) {
+    (void)kind; (void)now_ms;
+    return BE_NOT_IMPLEMENTED;
+}
+
+be_status_t be_wifi_scan_poll(int64_t now_ms, int *done, be_wifi_ap_t *out, int cap, int *n) {
+    (void)now_ms; (void)out; (void)cap;
+    if (done) *done = 0;
+    if (n) *n = 0;
+    return BE_NOT_IMPLEMENTED;
+}
+
+int be_wifi_scan_busy(void) { return 0; }
+int be_wifi_scan_starts(void) { return 0; }
+int be_wifi_random_mac_used(void) { return 0; }
+
+void be_wifi_script_set(const be_wifi_script_ap_t *aps, int n, int duration_ms, int random_mac) {
+    (void)aps; (void)n; (void)duration_ms; (void)random_mac;
+}
+
+void be_wifi_script_set_error(int on) { (void)on; }
+
 be_status_t be_wifi_connect(const char *ssid, const char *password) {
     (void)ssid; (void)password;
     return BE_NOT_IMPLEMENTED;

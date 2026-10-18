@@ -251,9 +251,27 @@ static uint32_t press_color(const pf_el_t *el) {
     return pf_theme_color(PF_C_SURFACE_2);
 }
 
+static void draw_boot_mark(lv_obj_t *scr, const pf_el_t *e) {
+    uint32_t oc = pf_theme_color(PF_C_TEXT_3);
+    uint32_t ic = pf_theme_color(PF_C_ACCENT);
+    int x = e->x;
+    int y = e->y;
+    /* 192 square, outer stroke 12, inner 104 stroke 8 inset 44. No anti-alias. */
+    make_rect(scr, x, y, 192, 12, oc, LV_OPA_COVER, 0, 0, 0);
+    make_rect(scr, x, y + 180, 192, 12, oc, LV_OPA_COVER, 0, 0, 0);
+    make_rect(scr, x, y + 12, 12, 168, oc, LV_OPA_COVER, 0, 0, 0);
+    make_rect(scr, x + 180, y + 12, 12, 168, oc, LV_OPA_COVER, 0, 0, 0);
+    make_rect(scr, x + 44, y + 44, 104, 8, ic, LV_OPA_COVER, 0, 0, 0);
+    make_rect(scr, x + 44, y + 140, 104, 8, ic, LV_OPA_COVER, 0, 0, 0);
+    make_rect(scr, x + 44, y + 52, 8, 88, ic, LV_OPA_COVER, 0, 0, 0);
+    make_rect(scr, x + 140, y + 52, 8, 88, ic, LV_OPA_COVER, 0, 0, 0);
+}
+
 static void add_hit(lv_obj_t *scr, const pf_el_t *el, lv_obj_t *inset) {
     lv_obj_t *o;
     int interactive;
+    /* Recovery hold is the whole screen. A press fill would cover B0. */
+    if (el->kind == PF_EL_HIT && el->target == 8) return;
     if (g_opt && g_opt->hit_off && g_opt->hit_off(el, g_opt->click_ud)) return;
     interactive = g_opt && (g_opt->on_click || g_opt->on_press);
     if (!interactive) return;
@@ -547,7 +565,9 @@ static void draw_hold_panel(lv_obj_t *scr) {
     lab.at_y = y + 72;
     lab.style = PF_STYLE_TITLE_S;
     lab.color = PF_C_TEXT;
-    draw_text(scr, &lab, "Keep holding for Settings");
+    draw_text(scr, &lab, (g_opt->hold_title && g_opt->hold_title[0])
+                             ? g_opt->hold_title
+                             : "Keep holding for Settings");
     g_hold_track_w = 536;
     fw = g_opt->hold_fill_px;
     if (fw < 0) fw = 0;
@@ -624,6 +644,11 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
     dots_stop();
     pf_type_begin();
     if (opt) night = opt->night;
+    {
+        const char *lid = pf_str(layout->id);
+        /* B0/B1/B2 are night in both screenshot themes. Day references match night. */
+        if (lid && lid[0] == 'B') night = 1;
+    }
     g_opt = opt;
     g_layout = layout;
     g_photo_n = 0;
@@ -719,6 +744,8 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
             draw_fill(scr, e->x, e->y, e->w, e->h, perm,
                       pf_theme_color(PF_C_SURFACE_2), pf_theme_color(PF_C_ACCENT_2),
                       e->h / 2);
+        } else if (e->kind == PF_EL_IMAGE) {
+            draw_boot_mark(scr, e);
         }
     }
 

@@ -2,6 +2,7 @@
 #define PF_BACKEND_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 typedef enum {
     BE_OK = 0,
@@ -29,6 +30,37 @@ typedef struct {
     char reason[64];
 } be_wifi_t;
 
+typedef enum {
+    BE_SCAN_PASSIVE = 0,
+    BE_SCAN_ACTIVE = 1
+} be_scan_kind_t;
+
+typedef struct {
+    int random_mac;
+} be_wifi_caps_t;
+
+typedef struct {
+    char ssid[64];
+    be_sec_t sec;
+    int disabled;
+    char reason[64];
+    int dbm;
+    int hidden;
+} be_wifi_ap_t;
+
+/* One scripted BSS. seen_passive / seen_active select which passes list it.
+   Hidden SSIDs are never listed. Duplicate SSIDs keep the strongest signal. */
+typedef struct {
+    char ssid[64];
+    be_sec_t sec;
+    int dbm;
+    int disabled;
+    char reason[64];
+    int seen_passive;
+    int seen_active;
+    int hidden;
+} be_wifi_script_ap_t;
+
 typedef struct {
     char id[64];
     char kind[16];
@@ -52,6 +84,18 @@ typedef struct {
 
 int be_init(const char *dir);
 be_status_t be_wifi_scan(be_wifi_t *out, int cap, int *n);
+
+/* Async scan. A new start supersedes a pass that is still running.
+   Passive is receive-only. Active sets the random-MAC flag when the driver
+   capability is on. The stub returns BE_NOT_IMPLEMENTED. */
+be_status_t be_wifi_caps(be_wifi_caps_t *out);
+be_status_t be_wifi_scan_start(int kind, int64_t now_ms);
+be_status_t be_wifi_scan_poll(int64_t now_ms, int *done, be_wifi_ap_t *out, int cap, int *n);
+int be_wifi_scan_busy(void);
+int be_wifi_scan_starts(void);
+int be_wifi_random_mac_used(void);
+void be_wifi_script_set(const be_wifi_script_ap_t *aps, int n, int duration_ms, int random_mac);
+void be_wifi_script_set_error(int on);
 be_status_t be_wifi_connect(const char *ssid, const char *password);
 be_status_t be_wifi_status(int *connected, char *ssid, size_t n);
 be_status_t be_sources_list(be_source_t *out, int cap, int *n);

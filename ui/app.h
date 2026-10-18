@@ -11,6 +11,10 @@ void pf_app_init(const char *config_dir, const char *photo_cli);
 /* Opens the photo directory and picks welcome, slideshow, or 20e.
    A --screen pin does not call this. */
 void pf_app_start(void);
+/* First flush is B0. The frame seeds touches, then finish loads. */
+void pf_app_boot_begin(void);
+void pf_app_boot_seed(int64_t t_ms, int id, int x, int y, int down);
+void pf_app_boot_finish(void);
 void pf_app_render(void);
 /* Call from the main loop. Redraws when an input asked for it. */
 void pf_app_idle(void);

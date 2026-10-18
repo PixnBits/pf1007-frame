@@ -39,13 +39,15 @@ LVGL_SRCS := $(shell find third_party/lvgl/src -name '*.c' \
 FONT_SRCS := $(wildcard ui/fonts/*.c)
 UI_SRCS := ui/fonts.c ui/layout_gen.c ui/icons_gen.c ui/theme.c ui/render.c ui/kit.c \
 	ui/kbd.c ui/screen_names.c ui/shot.c ui/type.c ui/specbits.c
-APP_SRCS := ui/app.c backend/backend_fake.c backend/store.c config/config.c
+APP_SRCS := ui/app.c backend/backend_fake.c backend/store.c config/config.c \
+	backend/wifi_sched.c platform/boot.c platform/light.c
 
 PHOTO_SRCS := photo/exif.c photo/decoder_jpeg.c photo/decoder_pipe.c photo/prescale.c \
 	photo/worker.c photo/slide.c photo/catalog.c photo/show.c
 TEST_SRCS := tests/test_main.c tests/test_task2.c tests/test_task3.c tests/test_follow.c \
-	config/config.c input/input.c input/mt.c backend/backend_fake.c backend/store.c \
-	platform/backlight.c ui/kbd.c ui/screen_names.c ui/specbits.c $(PHOTO_SRCS)
+	tests/test_task4.c config/config.c input/input.c input/mt.c backend/backend_fake.c \
+	backend/store.c backend/wifi_sched.c platform/backlight.c platform/boot.c platform/light.c \
+	ui/kbd.c ui/screen_names.c ui/specbits.c $(PHOTO_SRCS)
 SCREEN_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/pngwrite.c \
 	platform/headless.c platform/backlight.c input/input.c input/mt.c $(PHOTO_SRCS) \
 	out/gen/placeholders.c out/gen/standin_10.c
@@ -59,7 +61,7 @@ FRAME_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) input/input.c inp
 	third_party/lvgl/src/drivers/display/fb/lv_linux_fbdev.c \
 	third_party/lvgl/src/drivers/evdev/lv_evdev.c
 
-DESIGN_DIR ?= $(HOME)/pf1007/design/first-boot-v6.3.1
+DESIGN_DIR ?= $(HOME)/pf1007/design/first-boot-v6.5
 
 TEST_OBJS := $(patsubst %.c,out/obj/test/%.o,$(TEST_SRCS))
 SCREEN_OBJS := $(patsubst %.c,out/obj/screen/%.o,$(SCREEN_SRCS))
@@ -123,7 +125,7 @@ out/obj/screen/%.o: %.c | $(NATIVE_JPEG)
 	$(CC) $(CFLAGS_LV) -c $< -o $@
 
 diff: tools/visual_diff.py
-	python3 tools/visual_diff.py
+	DESIGN_DIR="$(DESIGN_DIR)" python3 tools/visual_diff.py
 
 sim-build:
 	@if pkg-config --exists sdl2; then $(MAKE) sim-native; else $(MAKE) sim-docker; fi
@@ -159,7 +161,11 @@ frame: out/gen/placeholders.c out/gen/standin_10.c
 	mkdir -p out/frame/share/doc/pf1007/fonts
 	cp -f third_party/fonts/OFL-Literata.txt third_party/fonts/OFL-SourceSans3.txt \
 		out/frame/share/doc/pf1007/fonts/
+	mkdir -p out/frame/share/pf1007/defaults
+	cp -f assets/defaults/*.land.jpg assets/defaults/*.port.jpg assets/defaults/*.json \
+		out/frame/share/pf1007/defaults/
 	@echo "OFL install path: /usr/share/doc/pf1007/fonts/"
+	@echo "defaults install path: /usr/share/pf1007/defaults/"
 
 frame-inner: out/frame/pf1007-ui
 

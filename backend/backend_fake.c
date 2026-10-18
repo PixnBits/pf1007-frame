@@ -10,6 +10,22 @@
 static int g_connected;
 static char g_ssid[64];
 
+#define BE_SCRIPT_CAP 32
+
+static be_wifi_script_ap_t g_script[BE_SCRIPT_CAP];
+static int g_script_n;
+static int g_script_dur = 5000;
+static int g_random_cap = 1;
+static int g_script_error;
+static int g_scan_on;
+static int g_scan_kind;
+static int64_t g_scan_t0;
+static int g_scan_starts;
+static int g_last_random;
+static int g_cache_valid;
+static be_wifi_ap_t g_cache[BE_SCRIPT_CAP];
+static int g_cache_n;
+
 static int atoi_line(const char *s) {
     int v = 0;
     if (!s) return 0;
@@ -41,10 +57,62 @@ static void load_wifi(void) {
     }
 }
 
+static void script_defaults(void) {
+    static const be_wifi_script_ap_t rows[] = {
+        {"Home Wi-Fi", BE_SEC_WPA2, -50, 0, "", 1, 1, 0},
+        {"Home Wi-Fi 5G", BE_SEC_WPA2, -60, 0, "", 1, 1, 0},
+        {"WPA3-Only", BE_SEC_WPA3, -65, 1, "Not supported yet", 1, 1, 0},
+        {"example-open", BE_SEC_OPEN, -80, 0, "", 1, 1, 0},
+        {"example-transition", BE_SEC_WPA2_WPA3, -70, 0, "", 1, 1, 0},
+    };
+    g_script_n = (int)(sizeof rows / sizeof rows[0]);
+    memcpy(g_script, rows, sizeof rows);
+    g_script_dur = 5000;
+    g_random_cap = 1;
+    g_script_error = 0;
+    g_scan_on = 0;
+    g_scan_starts = 0;
+    g_last_random = 0;
+    g_cache_valid = 0;
+    g_cache_n = 0;
+}
+
 int be_init(const char *dir) {
     pf_store_init(dir);
     load_wifi();
+    script_defaults();
     return 0;
+}
+
+static void collect_pass(int kind, be_wifi_ap_t *out, int cap, int *n) {
+    int i, got = 0;
+    for (i = 0; i < g_script_n; i++) {
+        const be_wifi_script_ap_t *a = &g_script[i];
+        int seen = (kind == BE_SCAN_ACTIVE) ? a->seen_active : a->seen_passive;
+        int j, found = -1;
+        if (!seen || a->hidden || !a->ssid[0]) continue;
+        for (j = 0; j < got; j++) {
+            if (strcmp(out[j].ssid, a->ssid) == 0) { found = j; break; }
+        }
+        if (found >= 0) {
+            if (a->dbm > out[found].dbm) {
+                out[found].dbm = a->dbm;
+                out[found].sec = a->sec;
+                out[found].disabled = a->disabled;
+                snprintf(out[found].reason, sizeof out[found].reason, "%s", a->reason);
+            }
+            continue;
+        }
+        if (got >= cap) continue;
+        memset(&out[got], 0, sizeof out[got]);
+        snprintf(out[got].ssid, sizeof out[got].ssid, "%s", a->ssid);
+        out[got].sec = a->sec;
+        out[got].disabled = a->disabled;
+        snprintf(out[got].reason, sizeof out[got].reason, "%s", a->reason);
+        out[got].dbm = a->dbm;
+        got++;
+    }
+    if (n) *n = got;
 }
 
 be_status_t be_wifi_scan(be_wifi_t *out, int cap, int *n) {
@@ -55,7 +123,23 @@ be_status_t be_wifi_scan(be_wifi_t *out, int cap, int *n) {
         {"example-open", BE_SEC_OPEN, 0, ""},
         {"example-transition", BE_SEC_WPA2_WPA3, 0, ""},
     };
-    int i, total = (int)(sizeof rows / sizeof rows[0]);
+    int i, total;
+    if (g_cache_valid) {
+        total = g_cache_n;
+        if (n) *n = total;
+        if (!out) return BE_OK;
+        if (cap < total) total = cap;
+        for (i = 0; i < total; i++) {
+            memset(&out[i], 0, sizeof out[i]);
+            snprintf(out[i].ssid, sizeof out[i].ssid, "%s", g_cache[i].ssid);
+            out[i].sec = g_cache[i].sec;
+            out[i].disabled = g_cache[i].disabled;
+            snprintf(out[i].reason, sizeof out[i].reason, "%s", g_cache[i].reason);
+        }
+        if (n) *n = total;
+        return BE_OK;
+    }
+    total = (int)(sizeof rows / sizeof rows[0]);
     if (n) *n = total;
     if (!out) return BE_OK;
     if (cap < total) total = cap;
@@ -63,6 +147,68 @@ be_status_t be_wifi_scan(be_wifi_t *out, int cap, int *n) {
     if (n) *n = total;
     return BE_OK;
 }
+
+be_status_t be_wifi_caps(be_wifi_caps_t *out) {
+    if (out) out->random_mac = g_random_cap;
+    return BE_OK;
+}
+
+be_status_t be_wifi_scan_start(int kind, int64_t now_ms) {
+    g_scan_on = 1;
+    g_scan_kind = kind;
+    g_scan_t0 = now_ms;
+    g_scan_starts++;
+    return BE_OK;
+}
+
+be_status_t be_wifi_scan_poll(int64_t now_ms, int *done, be_wifi_ap_t *out, int cap, int *n) {
+    int got = 0;
+    if (done) *done = 0;
+    if (n) *n = 0;
+    if (!g_scan_on) return BE_OK;
+    if (now_ms < g_scan_t0 + (int64_t)g_script_dur) return BE_OK;
+    g_scan_on = 0;
+    if (done) *done = 1;
+    if (g_script_error) return BE_ERR;
+    if (g_scan_kind == BE_SCAN_ACTIVE) g_last_random = g_random_cap ? 1 : 0;
+    if (out && cap > 0) collect_pass(g_scan_kind, out, cap, &got);
+    else collect_pass(g_scan_kind, g_cache, BE_SCRIPT_CAP, &got);
+    if (got > BE_SCRIPT_CAP) got = BE_SCRIPT_CAP;
+    if (out && cap > 0) {
+        g_cache_n = got;
+        if (g_cache_n > BE_SCRIPT_CAP) g_cache_n = BE_SCRIPT_CAP;
+        memcpy(g_cache, out, (size_t)g_cache_n * sizeof g_cache[0]);
+    } else {
+        g_cache_n = got;
+    }
+    g_cache_valid = 1;
+    if (n) *n = got;
+    return BE_OK;
+}
+
+int be_wifi_scan_busy(void) { return g_scan_on; }
+
+int be_wifi_scan_starts(void) { return g_scan_starts; }
+
+int be_wifi_random_mac_used(void) { return g_last_random; }
+
+void be_wifi_script_set(const be_wifi_script_ap_t *aps, int n, int duration_ms, int random_mac) {
+    if (n < 0) n = 0;
+    if (n > BE_SCRIPT_CAP) n = BE_SCRIPT_CAP;
+    memset(g_script, 0, sizeof g_script);
+    if (aps && n > 0) memcpy(g_script, aps, (size_t)n * sizeof g_script[0]);
+    g_script_n = n;
+    g_script_dur = duration_ms < 0 ? 5000 : duration_ms;
+    g_random_cap = random_mac ? 1 : 0;
+    g_script_error = 0;
+    g_scan_on = 0;
+    g_scan_starts = 0;
+    g_last_random = 0;
+    g_cache_valid = 0;
+    g_cache_n = 0;
+}
+
+void be_wifi_script_set_error(int on) { g_script_error = on ? 1 : 0; }
 
 be_status_t be_wifi_connect(const char *ssid, const char *password) {
     size_t len;

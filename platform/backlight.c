@@ -10,6 +10,7 @@ struct pf_backlight {
     int max;
     int level;
     int power;
+    int cap_pct;
     char base[512];
 };
 
@@ -48,6 +49,7 @@ pf_backlight_t *pf_backlight_fake(int max_brightness) {
     b->max = max_brightness > 0 ? max_brightness : 10;
     b->level = b->max;
     b->power = 0;
+    b->cap_pct = 100;
     return b;
 }
 
@@ -63,6 +65,7 @@ pf_backlight_t *pf_backlight_sysfs(const char *base) {
     snprintf(b->base, sizeof b->base, "%s", root);
     b->max = maxv;
     b->fake = 0;
+    b->cap_pct = 100;
     if (pf_backlight_get_level(b) < 0) b->level = maxv;
     if (join(path, sizeof path, root, "bl_power") == 0)
         read_int_file(path, &b->power);
@@ -73,11 +76,42 @@ void pf_backlight_free(pf_backlight_t *b) { free(b); }
 
 int pf_backlight_max(const pf_backlight_t *b) { return b ? b->max : -1; }
 
+static int cap_level(const pf_backlight_t *b) {
+    int cap;
+    if (!b || b->max < 1) return 0;
+    cap = (b->cap_pct * b->max + 50) / 100;
+    if (cap < 0) cap = 0;
+    if (cap > b->max) cap = b->max;
+    return cap;
+}
+
+void pf_backlight_set_cap_percent(pf_backlight_t *b, int percent) {
+    if (!b) return;
+    if (percent < 0) percent = 0;
+    if (percent > 100) percent = 100;
+    b->cap_pct = percent;
+    pf_backlight_set_level(b, b->level);
+}
+
+int pf_backlight_cap_percent(const pf_backlight_t *b) { return b ? b->cap_pct : -1; }
+
+int pf_backlight_set_percent(pf_backlight_t *b, int percent) {
+    int level;
+    if (!b) return -1;
+    if (percent < 0) percent = 0;
+    if (percent > 100) percent = 100;
+    level = (percent * b->max + 50) / 100;
+    return pf_backlight_set_level(b, level);
+}
+
 int pf_backlight_set_level(pf_backlight_t *b, int level) {
     char path[640];
+    int cap;
     if (!b) return -1;
     if (level < 0) level = 0;
     if (level > b->max) level = b->max;
+    cap = cap_level(b);
+    if (level > cap) level = cap;
     b->level = level;
     if (b->fake) return 0;
     if (join(path, sizeof path, b->base, "brightness") != 0) return -1;

@@ -1755,6 +1755,1294 @@
 "label": "Type a name"
 }
 ],
+"02-wifi-list-scanning@landscape": [
+{
+"name": "back.icon",
+"kind": "icon",
+"x": 84,
+"y": 32,
+"w": 32,
+"h": 32,
+"icon": "back",
+"color": "text-2",
+"stroke": 2.5
+},
+{
+"name": "back.label",
+"kind": "text",
+"x": 120,
+"y": 36,
+"w": 72,
+"h": 24,
+"text": "Back",
+"style": "action",
+"font": "sourcesans",
+"size": 34,
+"weight": 600,
+"color": "text-2",
+"on": "bg",
+"anchor": "ls",
+"at": [
+120,
+60
+]
+},
+{
+"name": "back",
+"kind": "hit",
+"x": 0,
+"y": 0,
+"w": 223,
+"h": 96,
+"target": "text-action",
+"label": "Back"
+},
+{
+"name": "step",
+"kind": "text",
+"x": 1046,
+"y": 36,
+"w": 138,
+"h": 31,
+"text": "Step 1 of 3",
+"style": "meta",
+"font": "sourcesans",
+"size": 32,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "rs",
+"at": [
+1184,
+60
+]
+},
+{
+"name": "title",
+"kind": "text",
+"x": 96,
+"y": 114,
+"w": 487,
+"h": 55,
+"text": "Choose your Wi-Fi",
+"style": "title",
+"font": "literata",
+"size": 56,
+"weight": 400,
+"color": "text",
+"on": "bg",
+"anchor": "ls",
+"at": [
+96,
+156
+]
+},
+{
+"name": "title-rule",
+"kind": "rule",
+"x": 96,
+"y": 192,
+"w": 1088,
+"h": 1,
+"color": "line",
+"weight": 1
+},
+{
+"name": "net[0].icon-off",
+"kind": "icon",
+"x": 96,
+"y": 225,
+"w": 40,
+"h": 40,
+"icon": "wifi-off",
+"color": "line",
+"stroke": 2.5,
+"level": 3
+},
+{
+"name": "net[0].icon",
+"kind": "icon",
+"x": 96,
+"y": 225,
+"w": 40,
+"h": 40,
+"icon": "wifi",
+"color": "text-2",
+"stroke": 2.5,
+"level": 3
+},
+{
+"name": "net[0].name",
+"kind": "text",
+"x": 168,
+"y": 232,
+"w": 190,
+"h": 25,
+"text": "Smith Home",
+"style": "label",
+"font": "sourcesans",
+"size": 36,
+"weight": 500,
+"color": "text",
+"on": "bg",
+"anchor": "ls",
+"at": [
+168,
+257
+]
+},
+{
+"name": "net[0].meta",
+"kind": "text",
+"x": 1027,
+"y": 233,
+"w": 109,
+"h": 23,
+"text": "Secured",
+"style": "meta",
+"font": "sourcesans",
+"size": 32,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "rs",
+"at": [
+1136,
+256
+]
+},
+{
+"name": "net[0].chev",
+"kind": "icon",
+"x": 1156,
+"y": 229,
+"w": 32,
+"h": 32,
+"icon": "chev",
+"color": "text-3",
+"stroke": 2.5
+},
+{
+"name": "net[0]",
+"kind": "hit",
+"x": 72,
+"y": 197,
+"w": 1136,
+"h": 96,
+"target": "row",
+"label": "Smith Home",
+"stale": false
+},
+{
+"name": "net[0].rule",
+"kind": "rule",
+"x": 96,
+"y": 296,
+"w": 1088,
+"h": 1,
+"color": "line",
+"weight": 1
+},
+{
+"name": "net[1].icon-off",
+"kind": "icon",
+"x": 96,
+"y": 329,
+"w": 40,
+"h": 40,
+"icon": "wifi-off",
+"color": "line",
+"stroke": 2.5,
+"level": 2
+},
+{
+"name": "net[1].icon",
+"kind": "icon",
+"x": 96,
+"y": 329,
+"w": 40,
+"h": 40,
+"icon": "wifi",
+"color": "text-2",
+"stroke": 2.5,
+"level": 2
+},
+{
+"name": "net[1].name",
+"kind": "text",
+"x": 168,
+"y": 336,
+"w": 238,
+"h": 25,
+"text": "Smith Home 5G",
+"style": "label",
+"font": "sourcesans",
+"size": 36,
+"weight": 500,
+"color": "text",
+"on": "bg",
+"anchor": "ls",
+"at": [
+168,
+361
+]
+},
+{
+"name": "net[1].meta",
+"kind": "text",
+"x": 1027,
+"y": 337,
+"w": 109,
+"h": 23,
+"text": "Secured",
+"style": "meta",
+"font": "sourcesans",
+"size": 32,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "rs",
+"at": [
+1136,
+360
+]
+},
+{
+"name": "net[1].chev",
+"kind": "icon",
+"x": 1156,
+"y": 333,
+"w": 32,
+"h": 32,
+"icon": "chev",
+"color": "text-3",
+"stroke": 2.5
+},
+{
+"name": "net[1]",
+"kind": "hit",
+"x": 72,
+"y": 301,
+"w": 1136,
+"h": 96,
+"target": "row",
+"label": "Smith Home 5G",
+"stale": false
+},
+{
+"name": "net[1].rule",
+"kind": "rule",
+"x": 96,
+"y": 400,
+"w": 1088,
+"h": 1,
+"color": "line",
+"weight": 1
+},
+{
+"name": "net[2].icon-off",
+"kind": "icon",
+"x": 96,
+"y": 433,
+"w": 40,
+"h": 40,
+"icon": "wifi-off",
+"color": "line",
+"stroke": 2.5,
+"level": 2
+},
+{
+"name": "net[2].icon",
+"kind": "icon",
+"x": 96,
+"y": 433,
+"w": 40,
+"h": 40,
+"icon": "wifi",
+"color": "text-3",
+"stroke": 2.5,
+"level": 2
+},
+{
+"name": "net[2].name",
+"kind": "text",
+"x": 168,
+"y": 441,
+"w": 213,
+"h": 31,
+"text": "Nguyen-WPA3",
+"style": "label",
+"font": "sourcesans",
+"size": 36,
+"weight": 500,
+"color": "text-3",
+"on": "bg",
+"anchor": "ls",
+"at": [
+168,
+465
+]
+},
+{
+"name": "net[2].meta",
+"kind": "text",
+"x": 943,
+"y": 441,
+"w": 241,
+"h": 30,
+"text": "Not supported yet",
+"style": "meta",
+"font": "sourcesans",
+"size": 32,
+"weight": 400,
+"color": "text-3",
+"on": "bg",
+"anchor": "rs",
+"at": [
+1184,
+464
+]
+},
+{
+"name": "net[2]",
+"kind": "disabled",
+"x": 96,
+"y": 401,
+"w": 1088,
+"h": 104,
+"label": "Nguyen-WPA3"
+},
+{
+"name": "net[2].rule",
+"kind": "rule",
+"x": 96,
+"y": 504,
+"w": 1088,
+"h": 1,
+"color": "line",
+"weight": 1
+},
+{
+"name": "scan.busy.icon",
+"kind": "icon",
+"x": 100,
+"y": 541,
+"w": 32,
+"h": 32,
+"icon": "dots",
+"color": "accent",
+"stroke": 2.5
+},
+{
+"name": "scan.label",
+"kind": "text",
+"x": 168,
+"y": 544,
+"w": 333,
+"h": 31,
+"text": "Still looking for networks",
+"style": "meta",
+"font": "sourcesans",
+"size": 32,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "ls",
+"at": [
+168,
+568
+]
+},
+{
+"name": "scan.row",
+"kind": "status",
+"x": 96,
+"y": 505,
+"w": 1088,
+"h": 104,
+"label": "still scanning"
+},
+{
+"name": "scan.label",
+"kind": "text",
+"x": 96,
+"y": 716,
+"w": 157,
+"h": 31,
+"text": "Scan again",
+"style": "action",
+"font": "sourcesans",
+"size": 34,
+"weight": 600,
+"color": "accent",
+"on": "bg",
+"anchor": "ls",
+"at": [
+96,
+740
+]
+},
+{
+"name": "scan.underline",
+"kind": "rule",
+"x": 96,
+"y": 751,
+"w": 157,
+"h": 2,
+"color": "line",
+"weight": 2
+},
+{
+"name": "scan",
+"kind": "hit",
+"x": 72,
+"y": 680,
+"w": 205,
+"h": 96,
+"target": "text-action",
+"label": "Scan again"
+},
+{
+"name": "type-name.label",
+"kind": "text",
+"x": 325,
+"y": 718,
+"w": 184,
+"h": 29,
+"text": "Type a name",
+"style": "action",
+"font": "sourcesans",
+"size": 34,
+"weight": 600,
+"color": "accent",
+"on": "bg",
+"anchor": "ls",
+"at": [
+325,
+740
+]
+},
+{
+"name": "type-name.underline",
+"kind": "rule",
+"x": 325,
+"y": 751,
+"w": 184,
+"h": 2,
+"color": "line",
+"weight": 2
+},
+{
+"name": "type-name",
+"kind": "hit",
+"x": 301,
+"y": 680,
+"w": 233,
+"h": 96,
+"target": "text-action",
+"label": "Type a name"
+},
+{
+"name": "page",
+"kind": "text",
+"x": 1028,
+"y": 716,
+"w": 71,
+"h": 24,
+"text": "1 of 2",
+"style": "meta",
+"font": "sourcesans",
+"size": 32,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "ms",
+"at": [
+1064,
+740
+]
+},
+{
+"name": "page.prev.icon",
+"kind": "icon",
+"x": 952,
+"y": 712,
+"w": 32,
+"h": 32,
+"icon": "back",
+"color": "text-3",
+"stroke": 2.5
+},
+{
+"name": "page.prev",
+"kind": "disabled",
+"x": 920,
+"y": 680,
+"w": 96,
+"h": 96
+},
+{
+"name": "page.next.icon",
+"kind": "icon",
+"x": 1144,
+"y": 712,
+"w": 32,
+"h": 32,
+"icon": "chev",
+"color": "accent",
+"stroke": 2.5
+},
+{
+"name": "page.next",
+"kind": "hit",
+"x": 1112,
+"y": 680,
+"w": 96,
+"h": 96,
+"target": "icon-action",
+"label": "Next page"
+}
+],
+"02-wifi-list-scanning@portrait": [
+{
+"name": "back.icon",
+"kind": "icon",
+"x": 44,
+"y": 32,
+"w": 32,
+"h": 32,
+"icon": "back",
+"color": "text-2",
+"stroke": 2.5
+},
+{
+"name": "back.label",
+"kind": "text",
+"x": 80,
+"y": 36,
+"w": 72,
+"h": 24,
+"text": "Back",
+"style": "action",
+"font": "sourcesans",
+"size": 34,
+"weight": 600,
+"color": "text-2",
+"on": "bg",
+"anchor": "ls",
+"at": [
+80,
+60
+]
+},
+{
+"name": "back",
+"kind": "hit",
+"x": 0,
+"y": 0,
+"w": 183,
+"h": 96,
+"target": "text-action",
+"label": "Back"
+},
+{
+"name": "step",
+"kind": "text",
+"x": 606,
+"y": 36,
+"w": 138,
+"h": 31,
+"text": "Step 1 of 3",
+"style": "meta",
+"font": "sourcesans",
+"size": 32,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "rs",
+"at": [
+744,
+60
+]
+},
+{
+"name": "title",
+"kind": "text",
+"x": 56,
+"y": 142,
+"w": 487,
+"h": 55,
+"text": "Choose your Wi-Fi",
+"style": "title",
+"font": "literata",
+"size": 56,
+"weight": 400,
+"color": "text",
+"on": "bg",
+"anchor": "ls",
+"at": [
+56,
+184
+]
+},
+{
+"name": "title-rule",
+"kind": "rule",
+"x": 56,
+"y": 224,
+"w": 688,
+"h": 1,
+"color": "line",
+"weight": 1
+},
+{
+"name": "net[0].icon-off",
+"kind": "icon",
+"x": 56,
+"y": 257,
+"w": 40,
+"h": 40,
+"icon": "wifi-off",
+"color": "line",
+"stroke": 2.5,
+"level": 3
+},
+{
+"name": "net[0].icon",
+"kind": "icon",
+"x": 56,
+"y": 257,
+"w": 40,
+"h": 40,
+"icon": "wifi",
+"color": "text-2",
+"stroke": 2.5,
+"level": 3
+},
+{
+"name": "net[0].name",
+"kind": "text",
+"x": 128,
+"y": 248,
+"w": 190,
+"h": 25,
+"text": "Smith Home",
+"style": "label",
+"font": "sourcesans",
+"size": 36,
+"weight": 500,
+"color": "text",
+"on": "bg",
+"anchor": "ls",
+"at": [
+128,
+273
+]
+},
+{
+"name": "net[0].meta",
+"kind": "text",
+"x": 128,
+"y": 288,
+"w": 109,
+"h": 23,
+"text": "Secured",
+"style": "meta",
+"font": "sourcesans",
+"size": 32,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "ls",
+"at": [
+128,
+311
+]
+},
+{
+"name": "net[0].chev",
+"kind": "icon",
+"x": 716,
+"y": 261,
+"w": 32,
+"h": 32,
+"icon": "chev",
+"color": "text-3",
+"stroke": 2.5
+},
+{
+"name": "net[0]",
+"kind": "hit",
+"x": 32,
+"y": 229,
+"w": 736,
+"h": 96,
+"target": "row",
+"label": "Smith Home",
+"stale": false
+},
+{
+"name": "net[0].rule",
+"kind": "rule",
+"x": 56,
+"y": 328,
+"w": 688,
+"h": 1,
+"color": "line",
+"weight": 1
+},
+{
+"name": "net[1].icon-off",
+"kind": "icon",
+"x": 56,
+"y": 361,
+"w": 40,
+"h": 40,
+"icon": "wifi-off",
+"color": "line",
+"stroke": 2.5,
+"level": 2
+},
+{
+"name": "net[1].icon",
+"kind": "icon",
+"x": 56,
+"y": 361,
+"w": 40,
+"h": 40,
+"icon": "wifi",
+"color": "text-2",
+"stroke": 2.5,
+"level": 2
+},
+{
+"name": "net[1].name",
+"kind": "text",
+"x": 128,
+"y": 352,
+"w": 238,
+"h": 25,
+"text": "Smith Home 5G",
+"style": "label",
+"font": "sourcesans",
+"size": 36,
+"weight": 500,
+"color": "text",
+"on": "bg",
+"anchor": "ls",
+"at": [
+128,
+377
+]
+},
+{
+"name": "net[1].meta",
+"kind": "text",
+"x": 128,
+"y": 392,
+"w": 109,
+"h": 23,
+"text": "Secured",
+"style": "meta",
+"font": "sourcesans",
+"size": 32,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "ls",
+"at": [
+128,
+415
+]
+},
+{
+"name": "net[1].chev",
+"kind": "icon",
+"x": 716,
+"y": 365,
+"w": 32,
+"h": 32,
+"icon": "chev",
+"color": "text-3",
+"stroke": 2.5
+},
+{
+"name": "net[1]",
+"kind": "hit",
+"x": 32,
+"y": 333,
+"w": 736,
+"h": 96,
+"target": "row",
+"label": "Smith Home 5G",
+"stale": false
+},
+{
+"name": "net[1].rule",
+"kind": "rule",
+"x": 56,
+"y": 432,
+"w": 688,
+"h": 1,
+"color": "line",
+"weight": 1
+},
+{
+"name": "net[2].icon-off",
+"kind": "icon",
+"x": 56,
+"y": 465,
+"w": 40,
+"h": 40,
+"icon": "wifi-off",
+"color": "line",
+"stroke": 2.5,
+"level": 2
+},
+{
+"name": "net[2].icon",
+"kind": "icon",
+"x": 56,
+"y": 465,
+"w": 40,
+"h": 40,
+"icon": "wifi",
+"color": "text-3",
+"stroke": 2.5,
+"level": 2
+},
+{
+"name": "net[2].name",
+"kind": "text",
+"x": 128,
+"y": 457,
+"w": 213,
+"h": 31,
+"text": "Nguyen-WPA3",
+"style": "label",
+"font": "sourcesans",
+"size": 36,
+"weight": 500,
+"color": "text-3",
+"on": "bg",
+"anchor": "ls",
+"at": [
+128,
+481
+]
+},
+{
+"name": "net[2].meta",
+"kind": "text",
+"x": 128,
+"y": 496,
+"w": 241,
+"h": 30,
+"text": "Not supported yet",
+"style": "meta",
+"font": "sourcesans",
+"size": 32,
+"weight": 400,
+"color": "text-3",
+"on": "bg",
+"anchor": "ls",
+"at": [
+128,
+519
+]
+},
+{
+"name": "net[2]",
+"kind": "disabled",
+"x": 56,
+"y": 433,
+"w": 688,
+"h": 104,
+"label": "Nguyen-WPA3"
+},
+{
+"name": "net[2].rule",
+"kind": "rule",
+"x": 56,
+"y": 536,
+"w": 688,
+"h": 1,
+"color": "line",
+"weight": 1
+},
+{
+"name": "net[3].icon-off",
+"kind": "icon",
+"x": 56,
+"y": 569,
+"w": 40,
+"h": 40,
+"icon": "wifi-off",
+"color": "line",
+"stroke": 2.5,
+"level": 2
+},
+{
+"name": "net[3].icon",
+"kind": "icon",
+"x": 56,
+"y": 569,
+"w": 40,
+"h": 40,
+"icon": "wifi",
+"color": "text-3",
+"stroke": 2.5,
+"level": 2
+},
+{
+"name": "net[3].name",
+"kind": "text",
+"x": 128,
+"y": 561,
+"w": 190,
+"h": 24,
+"text": "NETGEAR-42",
+"style": "label",
+"font": "sourcesans",
+"size": 36,
+"weight": 500,
+"color": "text-3",
+"on": "bg",
+"anchor": "ls",
+"at": [
+128,
+585
+]
+},
+{
+"name": "net[3].meta",
+"kind": "text",
+"x": 128,
+"y": 599,
+"w": 305,
+"h": 24,
+"text": "Not seen for a moment",
+"style": "meta",
+"font": "sourcesans",
+"size": 32,
+"weight": 400,
+"color": "text-3",
+"on": "bg",
+"anchor": "ls",
+"at": [
+128,
+623
+]
+},
+{
+"name": "net[3].chev",
+"kind": "icon",
+"x": 716,
+"y": 573,
+"w": 32,
+"h": 32,
+"icon": "chev",
+"color": "text-3",
+"stroke": 2.5
+},
+{
+"name": "net[3]",
+"kind": "hit",
+"x": 32,
+"y": 541,
+"w": 736,
+"h": 96,
+"target": "row",
+"label": "NETGEAR-42",
+"stale": true
+},
+{
+"name": "net[3].rule",
+"kind": "rule",
+"x": 56,
+"y": 640,
+"w": 688,
+"h": 1,
+"color": "line",
+"weight": 1
+},
+{
+"name": "net[4].icon-off",
+"kind": "icon",
+"x": 56,
+"y": 673,
+"w": 40,
+"h": 40,
+"icon": "wifi-off",
+"color": "line",
+"stroke": 2.5,
+"level": 1
+},
+{
+"name": "net[4].icon",
+"kind": "icon",
+"x": 56,
+"y": 673,
+"w": 40,
+"h": 40,
+"icon": "wifi",
+"color": "text-2",
+"stroke": 2.5,
+"level": 1
+},
+{
+"name": "net[4].name",
+"kind": "text",
+"x": 128,
+"y": 664,
+"w": 217,
+"h": 32,
+"text": "Garcia_Family",
+"style": "label",
+"font": "sourcesans",
+"size": 36,
+"weight": 500,
+"color": "text",
+"on": "bg",
+"anchor": "ls",
+"at": [
+128,
+689
+]
+},
+{
+"name": "net[4].meta",
+"kind": "text",
+"x": 128,
+"y": 704,
+"w": 109,
+"h": 23,
+"text": "Secured",
+"style": "meta",
+"font": "sourcesans",
+"size": 32,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "ls",
+"at": [
+128,
+727
+]
+},
+{
+"name": "net[4].chev",
+"kind": "icon",
+"x": 716,
+"y": 677,
+"w": 32,
+"h": 32,
+"icon": "chev",
+"color": "text-3",
+"stroke": 2.5
+},
+{
+"name": "net[4]",
+"kind": "hit",
+"x": 32,
+"y": 645,
+"w": 736,
+"h": 96,
+"target": "row",
+"label": "Garcia_Family",
+"stale": false
+},
+{
+"name": "net[4].rule",
+"kind": "rule",
+"x": 56,
+"y": 744,
+"w": 688,
+"h": 1,
+"color": "line",
+"weight": 1
+},
+{
+"name": "scan.busy.icon",
+"kind": "icon",
+"x": 60,
+"y": 781,
+"w": 32,
+"h": 32,
+"icon": "dots",
+"color": "accent",
+"stroke": 2.5
+},
+{
+"name": "scan.label",
+"kind": "text",
+"x": 128,
+"y": 784,
+"w": 333,
+"h": 31,
+"text": "Still looking for networks",
+"style": "meta",
+"font": "sourcesans",
+"size": 32,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "ls",
+"at": [
+128,
+808
+]
+},
+{
+"name": "scan.row",
+"kind": "status",
+"x": 56,
+"y": 745,
+"w": 688,
+"h": 104,
+"label": "still scanning"
+},
+{
+"name": "page",
+"kind": "text",
+"x": 364,
+"y": 900,
+"w": 71,
+"h": 24,
+"text": "1 of 2",
+"style": "meta",
+"font": "sourcesans",
+"size": 32,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "ms",
+"at": [
+400,
+924
+]
+},
+{
+"name": "page.prev.icon",
+"kind": "icon",
+"x": 280,
+"y": 897,
+"w": 32,
+"h": 32,
+"icon": "back",
+"color": "text-3",
+"stroke": 2.5
+},
+{
+"name": "page.prev",
+"kind": "disabled",
+"x": 248,
+"y": 865,
+"w": 96,
+"h": 96
+},
+{
+"name": "page.next.icon",
+"kind": "icon",
+"x": 488,
+"y": 897,
+"w": 32,
+"h": 32,
+"icon": "chev",
+"color": "accent",
+"stroke": 2.5
+},
+{
+"name": "page.next",
+"kind": "hit",
+"x": 456,
+"y": 865,
+"w": 96,
+"h": 96,
+"target": "icon-action",
+"label": "Next page"
+},
+{
+"name": "scan.label",
+"kind": "text",
+"x": 56,
+"y": 1196,
+"w": 157,
+"h": 31,
+"text": "Scan again",
+"style": "action",
+"font": "sourcesans",
+"size": 34,
+"weight": 600,
+"color": "accent",
+"on": "bg",
+"anchor": "ls",
+"at": [
+56,
+1220
+]
+},
+{
+"name": "scan.underline",
+"kind": "rule",
+"x": 56,
+"y": 1231,
+"w": 157,
+"h": 2,
+"color": "line",
+"weight": 2
+},
+{
+"name": "scan",
+"kind": "hit",
+"x": 32,
+"y": 1160,
+"w": 205,
+"h": 96,
+"target": "text-action",
+"label": "Scan again"
+},
+{
+"name": "type-name.label",
+"kind": "text",
+"x": 560,
+"y": 1198,
+"w": 184,
+"h": 29,
+"text": "Type a name",
+"style": "action",
+"font": "sourcesans",
+"size": 34,
+"weight": 600,
+"color": "accent",
+"on": "bg",
+"anchor": "ls",
+"at": [
+559,
+1220
+]
+},
+{
+"name": "type-name.underline",
+"kind": "rule",
+"x": 559,
+"y": 1231,
+"w": 185,
+"h": 2,
+"color": "line",
+"weight": 2
+},
+{
+"name": "type-name",
+"kind": "hit",
+"x": 536,
+"y": 1160,
+"w": 232,
+"h": 96,
+"target": "text-action",
+"label": "Type a name"
+}
+],
 "02e-wifi-none@landscape": [
 {
 "name": "back.icon",
@@ -11850,9 +13138,9 @@
 "kind": "text",
 "x": 96,
 "y": 506,
-"w": 358,
+"w": 328,
 "h": 30,
-"text": "Google album \u00b7 checking\u2026",
+"text": "Google album \u00b7 checking",
 "style": "meta",
 "font": "sourcesans",
 "size": 32,
@@ -12350,9 +13638,9 @@
 "kind": "text",
 "x": 56,
 "y": 558,
-"w": 358,
+"w": 328,
 "h": 30,
-"text": "Google album \u00b7 checking\u2026",
+"text": "Google album \u00b7 checking",
 "style": "meta",
 "font": "sourcesans",
 "size": 32,
@@ -14940,9 +16228,9 @@
 "kind": "text",
 "x": 96,
 "y": 506,
-"w": 358,
+"w": 328,
 "h": 30,
-"text": "Google album \u00b7 checking\u2026",
+"text": "Google album \u00b7 checking",
 "style": "meta",
 "font": "sourcesans",
 "size": 32,
@@ -15369,9 +16657,9 @@
 "kind": "text",
 "x": 56,
 "y": 558,
-"w": 358,
+"w": 328,
 "h": 30,
-"text": "Google album \u00b7 checking\u2026",
+"text": "Google album \u00b7 checking",
 "style": "meta",
 "font": "sourcesans",
 "size": 32,
@@ -35806,13 +37094,13 @@
 "kind": "panel",
 "x": 32,
 "y": 664,
-"w": 272,
+"w": 238,
 "h": 104,
 "tier": "arm",
 "save_under": [
 24,
 656,
-312,
+278,
 776
 ]
 },
@@ -35832,9 +37120,9 @@
 "kind": "text",
 "x": 116,
 "y": 704,
-"w": 157,
+"w": 123,
 "h": 32,
-"text": "Loading\u2026",
+"text": "Loading",
 "style": "label",
 "font": "sourcesans",
 "size": 36,
@@ -35893,13 +37181,13 @@
 "kind": "panel",
 "x": 32,
 "y": 1144,
-"w": 272,
+"w": 238,
 "h": 104,
 "tier": "arm",
 "save_under": [
 24,
 1136,
-312,
+278,
 1256
 ]
 },
@@ -35919,9 +37207,9 @@
 "kind": "text",
 "x": 116,
 "y": 1184,
-"w": 157,
+"w": 123,
 "h": 32,
-"text": "Loading\u2026",
+"text": "Loading",
 "style": "label",
 "font": "sourcesans",
 "size": 36,
@@ -36142,9 +37430,9 @@
 "kind": "text",
 "x": 144,
 "y": 709,
-"w": 138,
+"w": 107,
 "h": 30,
-"text": "Loading\u2026",
+"text": "Loading",
 "style": "meta",
 "font": "sourcesans",
 "size": 32,
@@ -36385,9 +37673,9 @@
 "kind": "text",
 "x": 104,
 "y": 1173,
-"w": 138,
+"w": 107,
 "h": 30,
-"text": "Loading\u2026",
+"text": "Loading",
 "style": "meta",
 "font": "sourcesans",
 "size": 32,
@@ -43189,6 +44477,434 @@
 "h": 96,
 "target": "text-action",
 "label": "Type a name"
+}
+],
+"B0-boot-image@landscape": [
+{
+"name": "boot.mark",
+"kind": "image",
+"x": 544,
+"y": 304,
+"w": 192,
+"h": 192,
+"asset": "boot-mark",
+"outer": {
+"rect": [
+544,
+304,
+736,
+496
+],
+"stroke": 12,
+"tok": "text-3"
+},
+"inner": {
+"rect": [
+588,
+348,
+692,
+452
+],
+"stroke": 8,
+"tok": "accent"
+},
+"bg": "bg",
+"theme": "night",
+"antialias": false
+}
+],
+"B0-boot-image@portrait": [
+{
+"name": "boot.mark",
+"kind": "image",
+"x": 304,
+"y": 544,
+"w": 192,
+"h": 192,
+"asset": "boot-mark",
+"outer": {
+"rect": [
+304,
+544,
+496,
+736
+],
+"stroke": 12,
+"tok": "text-3"
+},
+"inner": {
+"rect": [
+348,
+588,
+452,
+692
+],
+"stroke": 8,
+"tok": "accent"
+},
+"bg": "bg",
+"theme": "night",
+"antialias": false
+}
+],
+"B1-ui-starting@landscape": [
+{
+"name": "boot.mark",
+"kind": "image",
+"x": 544,
+"y": 304,
+"w": 192,
+"h": 192,
+"asset": "boot-mark",
+"outer": {
+"rect": [
+544,
+304,
+736,
+496
+],
+"stroke": 12,
+"tok": "text-3"
+},
+"inner": {
+"rect": [
+588,
+348,
+692,
+452
+],
+"stroke": 8,
+"tok": "accent"
+},
+"bg": "bg",
+"theme": "night",
+"antialias": false
+},
+{
+"name": "boot.label",
+"kind": "text",
+"x": 554,
+"y": 559,
+"w": 173,
+"h": 43,
+"text": "Starting",
+"style": "title-s",
+"font": "literata",
+"size": 44,
+"weight": 400,
+"color": "text",
+"on": "bg",
+"anchor": "ms",
+"at": [
+640,
+592
+]
+},
+{
+"name": "boot.busy.icon",
+"kind": "icon",
+"x": 624,
+"y": 632,
+"w": 32,
+"h": 32,
+"icon": "dots",
+"color": "accent",
+"stroke": 2.5
+},
+{
+"name": "boot.recovery-hold",
+"kind": "hit",
+"x": 0,
+"y": 0,
+"w": 1280,
+"h": 800,
+"target": "gesture",
+"fingers": 2,
+"hold_s": 10.0,
+"debounce_ms": 150,
+"label": "Two fingers anywhere, 10 s: recovery (11)",
+"opens": "11-recovery-confirm",
+"panel": "10-style hold panel, 'Keep holding for recovery'"
+}
+],
+"B1-ui-starting@portrait": [
+{
+"name": "boot.mark",
+"kind": "image",
+"x": 304,
+"y": 544,
+"w": 192,
+"h": 192,
+"asset": "boot-mark",
+"outer": {
+"rect": [
+304,
+544,
+496,
+736
+],
+"stroke": 12,
+"tok": "text-3"
+},
+"inner": {
+"rect": [
+348,
+588,
+452,
+692
+],
+"stroke": 8,
+"tok": "accent"
+},
+"bg": "bg",
+"theme": "night",
+"antialias": false
+},
+{
+"name": "boot.label",
+"kind": "text",
+"x": 314,
+"y": 799,
+"w": 173,
+"h": 43,
+"text": "Starting",
+"style": "title-s",
+"font": "literata",
+"size": 44,
+"weight": 400,
+"color": "text",
+"on": "bg",
+"anchor": "ms",
+"at": [
+400,
+832
+]
+},
+{
+"name": "boot.busy.icon",
+"kind": "icon",
+"x": 384,
+"y": 872,
+"w": 32,
+"h": 32,
+"icon": "dots",
+"color": "accent",
+"stroke": 2.5
+},
+{
+"name": "boot.recovery-hold",
+"kind": "hit",
+"x": 0,
+"y": 0,
+"w": 800,
+"h": 1280,
+"target": "gesture",
+"fingers": 2,
+"hold_s": 10.0,
+"debounce_ms": 150,
+"label": "Two fingers anywhere, 10 s: recovery (11)",
+"opens": "11-recovery-confirm",
+"panel": "10-style hold panel, 'Keep holding for recovery'"
+}
+],
+"B2-still-starting@landscape": [
+{
+"name": "boot.mark",
+"kind": "image",
+"x": 544,
+"y": 304,
+"w": 192,
+"h": 192,
+"asset": "boot-mark",
+"outer": {
+"rect": [
+544,
+304,
+736,
+496
+],
+"stroke": 12,
+"tok": "text-3"
+},
+"inner": {
+"rect": [
+588,
+348,
+692,
+452
+],
+"stroke": 8,
+"tok": "accent"
+},
+"bg": "bg",
+"theme": "night",
+"antialias": false
+},
+{
+"name": "boot.label",
+"kind": "text",
+"x": 509,
+"y": 559,
+"w": 262,
+"h": 43,
+"text": "Still starting",
+"style": "title-s",
+"font": "literata",
+"size": 44,
+"weight": 400,
+"color": "text",
+"on": "bg",
+"anchor": "ms",
+"at": [
+640,
+592
+]
+},
+{
+"name": "boot.sub",
+"kind": "text",
+"x": 382,
+"y": 624,
+"w": 516,
+"h": 31,
+"text": "This can take a minute after an update.",
+"style": "meta",
+"font": "sourcesans",
+"size": 32,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "ms",
+"at": [
+640,
+648
+]
+},
+{
+"name": "boot.busy.icon",
+"kind": "icon",
+"x": 624,
+"y": 688,
+"w": 32,
+"h": 32,
+"icon": "dots",
+"color": "accent",
+"stroke": 2.5
+},
+{
+"name": "boot.recovery-hold",
+"kind": "hit",
+"x": 0,
+"y": 0,
+"w": 1280,
+"h": 800,
+"target": "gesture",
+"fingers": 2,
+"hold_s": 10.0,
+"debounce_ms": 150,
+"label": "Two fingers anywhere, 10 s: recovery (11)",
+"opens": "11-recovery-confirm",
+"panel": "10-style hold panel, 'Keep holding for recovery'"
+}
+],
+"B2-still-starting@portrait": [
+{
+"name": "boot.mark",
+"kind": "image",
+"x": 304,
+"y": 544,
+"w": 192,
+"h": 192,
+"asset": "boot-mark",
+"outer": {
+"rect": [
+304,
+544,
+496,
+736
+],
+"stroke": 12,
+"tok": "text-3"
+},
+"inner": {
+"rect": [
+348,
+588,
+452,
+692
+],
+"stroke": 8,
+"tok": "accent"
+},
+"bg": "bg",
+"theme": "night",
+"antialias": false
+},
+{
+"name": "boot.label",
+"kind": "text",
+"x": 269,
+"y": 799,
+"w": 262,
+"h": 43,
+"text": "Still starting",
+"style": "title-s",
+"font": "literata",
+"size": 44,
+"weight": 400,
+"color": "text",
+"on": "bg",
+"anchor": "ms",
+"at": [
+400,
+832
+]
+},
+{
+"name": "boot.sub",
+"kind": "text",
+"x": 142,
+"y": 864,
+"w": 516,
+"h": 31,
+"text": "This can take a minute after an update.",
+"style": "meta",
+"font": "sourcesans",
+"size": 32,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "ms",
+"at": [
+400,
+888
+]
+},
+{
+"name": "boot.busy.icon",
+"kind": "icon",
+"x": 384,
+"y": 928,
+"w": 32,
+"h": 32,
+"icon": "dots",
+"color": "accent",
+"stroke": 2.5
+},
+{
+"name": "boot.recovery-hold",
+"kind": "hit",
+"x": 0,
+"y": 0,
+"w": 800,
+"h": 1280,
+"target": "gesture",
+"fingers": 2,
+"hold_s": 10.0,
+"debounce_ms": 150,
+"label": "Two fingers anywhere, 10 s: recovery (11)",
+"opens": "11-recovery-confirm",
+"panel": "10-style hold panel, 'Keep holding for recovery'"
 }
 ]
 }

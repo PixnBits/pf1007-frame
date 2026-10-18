@@ -6,6 +6,7 @@
 #include "app.h"
 #include "screen_names.h"
 #include "type.h"
+#include "boot.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -227,6 +228,56 @@ static int match_screens(void) {
     }
     if (match_alias("03-wifi-password-upper", 1, shot, live) != 0) return 1;
     if (match_alias("03-wifi-password-caps", 2, shot, live) != 0) return 1;
+    /* Portrait B0 and landscape B0 rotated 270 must match the panel raster in RGB.
+       LVGL stores 0xFF in the unused XRGB byte; the splash and pf_b0_paint store 0. */
+    {
+        uint8_t *ref = (uint8_t *)malloc(800u * 1280u * 4u);
+        const pf_layout_t *b0p = pf_layout_get("B0-boot-image", 1);
+        const pf_layout_t *b0l = pf_layout_get("B0-boot-image", 0);
+        pf_render_opts_t opt;
+        lv_obj_t *old;
+        int x, y;
+        if (!ref || !b0p || !b0l || pf_b0_paint(ref, 3200) != 0) return 1;
+        if (ensure(800, 1280) != 0) return 1;
+        old = lv_screen_active();
+        pf_shot_opts(&opt, 1);
+        pf_render_layout(b0p, &opt);
+        drop_old(old);
+        for (y = 0; y < 1280; y++) {
+            const uint8_t *a = g_px + (size_t)y * (size_t)g_stride;
+            const uint8_t *b = ref + (size_t)y * 3200u;
+            for (x = 0; x < 800; x++) {
+                const uint8_t *pa = a + (size_t)x * 4u;
+                const uint8_t *pb = b + (size_t)x * 4u;
+                if (pa[0] == pb[0] && pa[1] == pb[1] && pa[2] == pb[2]) continue;
+                fprintf(stderr, "B0 portrait RGB mismatch at %d,%d\n", x, y);
+                free(ref);
+                return 1;
+            }
+        }
+        if (ensure(1280, 800) != 0) {
+            free(ref);
+            return 1;
+        }
+        old = lv_screen_active();
+        pf_render_layout(b0l, &opt);
+        drop_old(old);
+        /* Same map as lv_draw rotate270: panel (799 - ly, lx). */
+        for (y = 0; y < 800; y++) {
+            const uint8_t *row = g_px + (size_t)y * (size_t)g_stride;
+            for (x = 0; x < 1280; x++) {
+                int px = 799 - y;
+                int py = x;
+                const uint8_t *pa = row + (size_t)x * 4u;
+                const uint8_t *pb = ref + ((size_t)py * 800u + (size_t)px) * 4u;
+                if (pa[0] == pb[0] && pa[1] == pb[1] && pa[2] == pb[2]) continue;
+                fprintf(stderr, "B0 landscape RGB mismatch at logical %d,%d\n", x, y);
+                free(ref);
+                return 1;
+            }
+        }
+        free(ref);
+    }
     printf("match %d\n", n);
     free(shot);
     free(live);
