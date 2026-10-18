@@ -35,6 +35,8 @@ typedef struct pf_render_opts {
     const char *hold_title;
     const char *preview;
     int preview_x, preview_y, preview_w, preview_h;
+    /* Pressed cell of the wide symbols space key. 0 width draws nothing. */
+    int press_x, press_y, press_w, press_h;
     /* -1 keeps the layout value. */
     int (*hold_permille)(const pf_el_t *el, void *ud);
     int (*box_checked)(const pf_el_t *el, void *ud);

@@ -178,7 +178,7 @@ static void draw_text(lv_obj_t *scr, const pf_el_t *e, const char *s) {
             pf_type_add_clip(scr, font, s, x, e->at_y - asc,
                              pf_theme_color(PF_C_TEXT), pf_theme_color(PF_C_TEXT_3),
                              clip_x, e->at_y - asc, clip_w, (int)font->line_height);
-            pf_type_add(font, "…", ul->x, e->at_y - asc,
+            pf_type_add(scr, font, "…", ul->x, e->at_y - asc,
                         pf_theme_color(PF_C_TEXT_3), pf_theme_color(PF_C_TEXT_3));
             return;
         }
@@ -189,7 +189,7 @@ static void draw_text(lv_obj_t *scr, const pf_el_t *e, const char *s) {
         color = PF_C_TEXT_3;
     rgb = col_or(color, PF_C_TEXT);
     miss = pf_theme_color(PF_C_TEXT_3);
-    pf_type_add(font, s, x, y, rgb, miss);
+    pf_type_add(scr, font, s, x, y, rgb, miss);
 }
 
 static const char *el_text(const pf_el_t *e) {
@@ -295,7 +295,9 @@ static void add_hit(lv_obj_t *scr, const pf_el_t *el, lv_obj_t *inset) {
     if (!o) return;
     lv_obj_add_flag(o, LV_OBJ_FLAG_CLICKABLE);
     if (inset) lv_obj_set_user_data(o, inset);
-    if (!(el->kind == PF_EL_KEY && el->variant == PF_VAR_ACT)) {
+    /* The wide symbols key is one hit. Its pressed fill is the zone cell. */
+    if (!(el->kind == PF_EL_KEY && el->variant == PF_VAR_ACT) &&
+        !(g_opt && g_opt->symbols && name_is(el, "key.space") && el->w > 200)) {
         lv_obj_set_style_bg_color(o, lv_color_hex(press_color(el)), LV_STATE_PRESSED);
         lv_obj_set_style_bg_opa(o, LV_OPA_COVER, LV_STATE_PRESSED);
         lv_obj_set_style_radius(o, el->kind == PF_EL_BUTTON ? 6 : 0, LV_STATE_PRESSED);
@@ -804,6 +806,10 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
             act_inset = make_rect(scr, e->x + 8, e->y + 8, e->w - 16, e->h - 16,
                                   pf_theme_color(PF_C_ACCENT), LV_OPA_COVER, 6, 0, 0);
         }
+    }
+    if (g_opt && g_opt->press_w > 0 && g_opt->press_h > 0) {
+        make_rect(scr, g_opt->press_x, g_opt->press_y, g_opt->press_w, g_opt->press_h,
+                  pf_theme_color(PF_C_SURFACE_2), LV_OPA_COVER, 0, 0, 0);
     }
 
     for (i = 0; i < layout->n; i++) {

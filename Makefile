@@ -169,6 +169,18 @@ frame: out/gen/placeholders.c out/gen/standin_10.c
 	mkdir -p out/frame/share/doc/pf1007/fonts
 	cp -f third_party/fonts/OFL-Literata.txt third_party/fonts/OFL-SourceSans3.txt \
 		out/frame/share/doc/pf1007/fonts/
+	@echo "OFL sha check"
+	@ok=1; \
+	for f in OFL-Literata.txt OFL-SourceSans3.txt; do \
+	  got=$$(sha256sum "out/frame/share/doc/pf1007/fonts/$$f" | awk '{print $$1}'); \
+	  want=$$(awk -v n="third_party/fonts/$$f" '$$0 == n {getline; if ($$1 == "sha256") {print $$2; exit}}' third_party/LOCK); \
+	  if [ -z "$$want" ] || [ "$$got" != "$$want" ]; then \
+	    echo "OFL sha mismatch $$f"; echo "got  $$got"; echo "want $$want"; \
+	    ok=0; \
+	  fi; \
+	done; \
+	test "$$ok" = 1
+	@echo "OFL sha check ok"
 	mkdir -p out/frame/share/pf1007/defaults
 	cp -f assets/defaults/*.land.jpg assets/defaults/*.port.jpg assets/defaults/*.json \
 		out/frame/share/pf1007/defaults/

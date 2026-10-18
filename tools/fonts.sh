@@ -56,8 +56,11 @@ got=$(sha_of "$FONT_DIR/OFL-SourceSans3.txt")
 
 # Base repertoire: printable ASCII plus … – · “ ” ‘ ’ •  (SPEC §2.3).
 # U+2212 is only a hit-target label, not drawn; it is not in the subset.
+# U+E000 is Literata's T_h.liga. Only the three Literata cuts request it.
 BASE_RANGE="32-126"
 BASE_SYM=$(printf '%s' '…–·“”‘’•')
+# Octal: /bin/sh printf has no \x. U+E000 is UTF-8 ee 80 80.
+LIGA=$(printf '\356\200\200')
 # Printable ASCII 32-126 so the symbols layer can preview every key face.
 PREVIEW_SYM=$(python3 -c 'import sys; sys.stdout.write("".join(chr(c) for c in range(32,127)))')
 CODE_SYM='0123456789ABCDEFabcdef '
@@ -87,7 +90,11 @@ conv() {
     mode=$4
     sym=$5
     kern=$6
+    liga=${7:-0}
     use=$font
+    if [ "$liga" = "1" ]; then
+        sym="${sym}${LIGA}"
+    fi
     echo "font $name ${size}px"
     if [ "$kern" = "1" ]; then
         chars=$(subset_chars "$mode" "$sym")
@@ -115,9 +122,9 @@ SEMI="$FONT_DIR/SourceSans3-Semibold.ttf"
 
 # kern=1 flattens a temp TTF. code, code_l and preview stay without a kern
 # table: their subsets are not the Latin text runs (acceptance: no kern_dsc).
-conv pf_font_display "$L72" 80 symbols "$DISP_SYM" 1
-conv pf_font_title   "$L36" 56 range   "$BASE_SYM" 1
-conv pf_font_title_s "$L36" 44 range   "$BASE_SYM" 1
+conv pf_font_display "$L72" 80 symbols "$DISP_SYM" 1 1
+conv pf_font_title   "$L36" 56 range   "$BASE_SYM" 1 1
+conv pf_font_title_s "$L36" 44 range   "$BASE_SYM" 1 1
 conv pf_font_lead    "$REG" 36 range   "$BASE_SYM" 1
 conv pf_font_body    "$REG" 34 range   "$BASE_SYM" 1
 conv pf_font_label   "$MED" 36 range   "$BASE_SYM" 1

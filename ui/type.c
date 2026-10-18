@@ -2,11 +2,14 @@
 
 #include "fonts.h"
 
+#include <assert.h>
 #include <stdio.h>
 #include <string.h>
 
 #define ARENA_N 65536
 #define JOB_N 192
+/* Private-use slot for Literata T_h.liga. Source Sans has no such glyph. */
+#define PF_CP_LIGA_TH 0xE000u
 
 typedef struct {
     const lv_font_t *font;
@@ -14,8 +17,15 @@ typedef struct {
     uint32_t color;
     uint32_t miss;
     int off;
-    int clip;
 } pf_job_t;
+
+typedef struct {
+    int x1, y1, x2, y2;
+    int any;
+} pf_ink_t;
+
+static void draw_job(lv_event_t *e);
+static lv_obj_t *make_layer(lv_obj_t *scr, int x, int y, int w, int h, lv_event_cb_t cb, void *ud);
 
 static char g_arena[ARENA_N];
 static int g_arena_n;
@@ -117,41 +127,88 @@ int32_t pf_type_adv_q4(const lv_font_t *font, uint32_t cp, uint32_t next) {
     return adv;
 }
 
+static void ink_add(pf_ink_t *b, int x1, int y1, int x2, int y2) {
+    if (!b || x2 < x1 || y2 < y1) return;
+    if (!b->any) {
+        b->x1 = x1;
+        b->y1 = y1;
+        b->x2 = x2;
+        b->y2 = y2;
+        b->any = 1;
+        return;
+    }
+    if (x1 < b->x1) b->x1 = x1;
+    if (y1 < b->y1) b->y1 = y1;
+    if (x2 > b->x2) b->x2 = x2;
+    if (y2 > b->y2) b->y2 = y2;
+}
+
+/* Same bitmap box lv_draw_character uses, so the object clip does not shave ink. */
+static void ink_glyph(pf_ink_t *ink, const lv_font_t *font, uint32_t cp,
+                      int x, int y, int32_t pen) {
+    lv_font_glyph_dsc_t gd;
+    int px, x1, y1;
+    if (!ink || !lv_font_get_glyph_dsc(font, &gd, cp, 0)) return;
+    if (!gd.box_w || !gd.box_h) return;
+    px = x + (int)((pen + 8) >> 4);
+    x1 = px + (int)gd.ofs_x;
+    y1 = y + (int)font->line_height - (int)font->base_line - (int)gd.box_h - (int)gd.ofs_y;
+    ink_add(ink, x1, y1, x1 + (int)gd.box_w - 1, y1 + (int)gd.box_h - 1);
+}
+
 static int32_t walk(const lv_font_t *font, const char *text, int draw,
-                    int x, int y, uint32_t color, uint32_t miss, lv_layer_t *layer) {
+                    int x, int y, uint32_t color, uint32_t miss,
+                    lv_layer_t *layer, pf_ink_t *ink) {
     const char *p = text;
     int32_t pen = 0;
     if (!font || !text) return 0;
     while (*p) {
-        const char *save = p;
         uint32_t cp = utf8_next(&p);
         uint32_t next = 0;
+        uint32_t after = 0;
         uint32_t draw_cp;
         uint32_t col;
         int32_t adv;
         int missing;
+        const char *past_h = NULL;
         lv_point_t pt;
         if (!cp) break;
         if (*p) {
             const char *q = p;
             next = utf8_next(&q);
+            past_h = q;
+            if (*q) {
+                const char *r = q;
+                after = utf8_next(&r);
+            }
         }
-        (void)save;
-        missing = gid_of(font, cp) == 0;
-        draw_cp = missing ? '?' : cp;
-        col = missing ? miss : color;
-        adv = pf_type_adv_q4(font, cp, next);
-        if (draw && layer && gid_of(font, draw_cp)) {
-            /* lv_draw_letter subtracts a rotation pivot (ascent, half advance)
-               even at angle 0. The label path does not. */
-            lv_draw_label_dsc_t dsc;
-            lv_draw_label_dsc_init(&dsc);
-            dsc.font = font;
-            dsc.color = lv_color_hex(col);
-            dsc.opa = LV_OPA_COVER;
-            pt.x = x + ((pen + 8) >> 4);
-            pt.y = y;
-            lv_draw_character(layer, &dsc, &pt, draw_cp);
+        /* T+h becomes one glyph. Do not also advance h, or the width grows
+           by h and the kern that belongs to the ligature is applied to h. */
+        if (cp == 'T' && next == 'h' && gid_of(font, PF_CP_LIGA_TH)) {
+            if (past_h) p = past_h;
+            draw_cp = PF_CP_LIGA_TH;
+            col = color;
+            adv = pf_type_adv_q4(font, PF_CP_LIGA_TH, after);
+        } else {
+            missing = gid_of(font, cp) == 0;
+            draw_cp = missing ? (uint32_t)'?' : cp;
+            col = missing ? miss : color;
+            adv = pf_type_adv_q4(font, cp, next);
+        }
+        if (gid_of(font, draw_cp)) {
+            if (draw && layer) {
+                /* lv_draw_letter subtracts a rotation pivot (ascent, half advance)
+                   even at angle 0. The label path does not. */
+                lv_draw_label_dsc_t dsc;
+                lv_draw_label_dsc_init(&dsc);
+                dsc.font = font;
+                dsc.color = lv_color_hex(col);
+                dsc.opa = LV_OPA_COVER;
+                pt.x = x + ((pen + 8) >> 4);
+                pt.y = y;
+                lv_draw_character(layer, &dsc, &pt, draw_cp);
+            }
+            if (ink) ink_glyph(ink, font, draw_cp, x, y, pen);
         }
         pen += adv;
     }
@@ -159,7 +216,7 @@ static int32_t walk(const lv_font_t *font, const char *text, int draw,
 }
 
 int32_t pf_type_width_q4(const lv_font_t *font, const char *text) {
-    return walk(font, text, 0, 0, 0, 0, 0, NULL);
+    return walk(font, text, 0, 0, 0, 0, 0, NULL, NULL);
 }
 
 int pf_type_width_px(const lv_font_t *font, const char *text) {
@@ -172,32 +229,44 @@ static int stash(const char *text) {
     size_t n;
     if (!text) text = "";
     n = strlen(text) + 1;
-    if (g_arena_n + (int)n > ARENA_N || g_job_n >= JOB_N) return -1;
+    assert(g_arena_n + (int)n <= ARENA_N);
+    assert(g_job_n < JOB_N);
     off = g_arena_n;
     memcpy(g_arena + off, text, n);
     g_arena_n += (int)n;
     return off;
 }
 
-static void queue(const lv_font_t *font, const char *text, int x, int y,
-                  uint32_t color, uint32_t miss, int clip) {
+static int queue(const lv_font_t *font, const char *text, int x, int y,
+                 uint32_t color, uint32_t miss) {
     int off = stash(text);
-    pf_job_t *j;
-    if (off < 0) return;
-    j = &g_jobs[g_job_n++];
+    pf_job_t *j = &g_jobs[g_job_n];
     j->font = font;
     j->x = x;
     j->y = y;
     j->color = color;
     j->miss = miss;
     j->off = off;
-    j->clip = clip;
+    return g_job_n++;
 }
 
-void pf_type_add(const lv_font_t *font, const char *text, int x, int y,
-                 uint32_t color, uint32_t miss_color) {
-    if (!text || !text[0] || !font) return;
-    queue(font, text, x, y, color, miss_color, 0);
+void pf_type_add(lv_obj_t *scr, const lv_font_t *font, const char *text,
+                 int x, int y, uint32_t color, uint32_t miss_color) {
+    pf_ink_t ink;
+    int idx, w, h;
+    if (!text || !text[0] || !font || !scr) return;
+    memset(&ink, 0, sizeof ink);
+    walk(font, text, 0, x, y, color, miss_color, NULL, &ink);
+    if (!ink.any) return;
+    /* One pixel of slack so the clip edge does not drop a bitmap row. */
+    ink.x1 -= 1;
+    ink.y1 -= 1;
+    ink.x2 += 1;
+    ink.y2 += 1;
+    idx = queue(font, text, x, y, color, miss_color);
+    w = ink.x2 - ink.x1 + 1;
+    h = ink.y2 - ink.y1 + 1;
+    make_layer(scr, ink.x1, ink.y1, w, h, draw_job, (void *)(intptr_t)idx);
 }
 
 static void draw_job(lv_event_t *e) {
@@ -206,18 +275,7 @@ static void draw_job(lv_event_t *e) {
     pf_job_t *j;
     if (!layer || idx < 0 || idx >= g_job_n) return;
     j = &g_jobs[idx];
-    walk(j->font, g_arena + j->off, 1, j->x, j->y, j->color, j->miss, layer);
-}
-
-static void draw_all(lv_event_t *e) {
-    lv_layer_t *layer = lv_event_get_layer(e);
-    int i;
-    if (!layer) return;
-    for (i = 0; i < g_job_n; i++) {
-        pf_job_t *j = &g_jobs[i];
-        if (j->clip) continue;
-        walk(j->font, g_arena + j->off, 1, j->x, j->y, j->color, j->miss, layer);
-    }
+    walk(j->font, g_arena + j->off, 1, j->x, j->y, j->color, j->miss, layer, NULL);
 }
 
 static lv_obj_t *make_layer(lv_obj_t *scr, int x, int y, int w, int h, lv_event_cb_t cb, void *ud) {
@@ -240,18 +298,13 @@ void pf_type_add_clip(lv_obj_t *scr, const lv_font_t *font, const char *text,
                       int cx, int cy, int cw, int ch) {
     int idx;
     if (!text || !text[0] || !font) return;
-    idx = g_job_n;
-    queue(font, text, x, y, color, miss_color, 1);
-    if (g_job_n == idx) return;
+    idx = queue(font, text, x, y, color, miss_color);
     make_layer(scr, cx, cy, cw, ch, draw_job, (void *)(intptr_t)idx);
 }
 
 void pf_type_flush(lv_obj_t *scr) {
-    int i, any = 0;
-    if (!scr) return;
-    for (i = 0; i < g_job_n; i++) if (!g_jobs[i].clip) any = 1;
-    if (!any) return;
-    make_layer(scr, 0, 0, lv_obj_get_width(scr), lv_obj_get_height(scr), draw_all, NULL);
+    /* Each line already has its object. Kept so callers stay in paint order. */
+    (void)scr;
 }
 
 int pf_type_self_test(void) {
@@ -323,6 +376,31 @@ int pf_type_self_test(void) {
     if (once == (int)per) {
         fprintf(stderr, "type: 60-char body still rounds each advance (%d)\n", once);
         fails++;
+    }
+    {
+        /* HarfBuzz title-s "The" with liga is 75.636 px. */
+        int the = pf_type_width_px(&pf_font_title_s, "The");
+        int parts = pf_type_width_px(&pf_font_title_s, "T") +
+                    pf_type_width_px(&pf_font_title_s, "h") +
+                    pf_type_width_px(&pf_font_title_s, "e");
+        if (the < 75 || the > 77) {
+            fprintf(stderr, "type: title-s The liga width %d\n", the);
+            fails++;
+        }
+        if (!(the < parts - 4)) {
+            fprintf(stderr, "type: title-s The %d is not the ligature (parts %d)\n", the, parts);
+            fails++;
+        }
+        if (!lv_font_get_glyph_dsc(&pf_font_title_s, &gd, PF_CP_LIGA_TH, 0) ||
+            !lv_font_get_glyph_dsc(&pf_font_title, &gd, PF_CP_LIGA_TH, 0) ||
+            !lv_font_get_glyph_dsc(&pf_font_display, &gd, PF_CP_LIGA_TH, 0)) {
+            fprintf(stderr, "type: Literata cut is missing U+E000\n");
+            fails++;
+        }
+        if (lv_font_get_glyph_dsc(&pf_font_body, &gd, PF_CP_LIGA_TH, 0)) {
+            fprintf(stderr, "type: body font has a Th ligature\n");
+            fails++;
+        }
     }
     (void)i;
     if (fails) fprintf(stderr, "type self-test %d failures\n", fails);

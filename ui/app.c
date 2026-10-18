@@ -1445,11 +1445,22 @@ void pf_app_render(void) {
         opt.shift_filled = pf_kbd_layer(&g_kbd) == PF_KBD_CAPS;
         opt.symbols = pf_kbd_layer(&g_kbd) == PF_KBD_SYMBOLS;
         if (g_preview[0] && g_preview_el) {
+            int cx = g_preview_el->x;
+            int cw = g_preview_el->w;
+            const char *nm = pf_str(g_preview_el->name);
             opt.preview = g_preview;
-            opt.preview_w = g_preview_el->w + 32;
-            opt.preview_h = 120;
-            opt.preview_x = g_preview_el->x - 16;
-            opt.preview_y = g_preview_el->y - 4 - 120;
+            if (opt.symbols && nm && strcmp(nm, "key.space") == 0 && g_preview_el->w > 200) {
+                int px, py;
+                pointer_xy(&px, &py);
+                pf_kbd_zone_rect(g_preview_el->x, g_preview_el->w, px, &cx, &cw);
+                opt.press_x = cx;
+                opt.press_y = g_preview_el->y;
+                opt.press_w = cw;
+                opt.press_h = g_preview_el->h;
+            }
+            pf_kbd_preview_rect(cx, g_preview_el->y, cw,
+                                &opt.preview_x, &opt.preview_y,
+                                &opt.preview_w, &opt.preview_h);
         }
     }
     pf_render_layout(L, &opt);

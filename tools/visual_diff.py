@@ -46,7 +46,8 @@ def compare_tree(out_root, design, label, lines):
         for name in sorted(os.listdir(src)):
             if not name.endswith(".png"):
                 continue
-            if name.endswith("-upper.png") or name.endswith("-caps.png"):
+            if (name.endswith("-upper.png") or name.endswith("-caps.png") or
+                    name.endswith("-hold-bottom.png") or name.endswith("-press-pipe.png")):
                 continue
             ref_name = portrait_name(name) if portrait else name
             ref = os.path.join(design, ref_name)

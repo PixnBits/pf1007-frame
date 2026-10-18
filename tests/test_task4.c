@@ -170,6 +170,40 @@ static void test_splash(void) {
     CHECK(pf_splash_phase(s) != PF_SPLASH_DONE);
     pf_splash_tick(s, 15000, 15000, 1);
     CHECK(pf_splash_phase(s) == PF_SPLASH_DONE);
+
+    /* 140 ms is inside the 150 ms drop window. The 10 s hold still completes. */
+    pf_splash_begin(s, 0);
+    pf_splash_fingers(s, 0, 1, 10, 10, 1);
+    pf_splash_fingers(s, 0, 2, 400, 400, 1);
+    pf_splash_tick(s, 0, 0, 0);
+    CHECK(pf_splash_hold_live(s) == 1);
+    pf_splash_fingers(s, 1000, 2, 400, 400, 0);
+    pf_splash_tick(s, 1140, 1140, 0);
+    CHECK(pf_splash_hold_live(s) == 1);
+    pf_splash_fingers(s, 1140, 2, 400, 400, 1);
+    pf_splash_tick(s, 10000, 10000, 0);
+    CHECK(pf_splash_phase(s) == PF_SPLASH_RECOVERY);
+
+    /* 160 ms is past the window, so the hold is cancelled and does not recover. */
+    pf_splash_begin(s, 0);
+    pf_splash_fingers(s, 0, 1, 10, 10, 1);
+    pf_splash_fingers(s, 0, 2, 400, 400, 1);
+    pf_splash_tick(s, 0, 0, 0);
+    pf_splash_fingers(s, 1000, 2, 400, 400, 0);
+    pf_splash_tick(s, 1160, 1160, 0);
+    CHECK(pf_splash_hold_live(s) == 0);
+    CHECK(pf_splash_phase(s) != PF_SPLASH_RECOVERY);
+
+    /* A third finger cancels while the first two are still down. */
+    pf_splash_begin(s, 0);
+    pf_splash_fingers(s, 0, 1, 10, 10, 1);
+    pf_splash_fingers(s, 0, 2, 400, 400, 1);
+    pf_splash_tick(s, 0, 0, 0);
+    CHECK(pf_splash_hold_live(s) == 1);
+    pf_splash_fingers(s, 500, 3, 700, 700, 1);
+    pf_splash_tick(s, 500, 500, 0);
+    CHECK(pf_splash_hold_live(s) == 0);
+    CHECK(pf_splash_phase(s) != PF_SPLASH_RECOVERY);
     pf_splash_free(s);
 }
 

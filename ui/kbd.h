@@ -38,6 +38,12 @@ void pf_kbd_letters(pf_kbd_t *k);
 pf_kbd_layer_t pf_kbd_layer(const pf_kbd_t *k);
 /* Wide space key on the symbols layer: thirds are ` / space / |. Otherwise space. */
 const char *pf_kbd_wide_space(const pf_kbd_t *k, int key_x, int key_w, int pointer_x);
+/* Zone under pointer_x. Same integer split as pf_kbd_wide_space. Zone 2 keeps
+   the remainder so 372 → 124 and 234 → 78. */
+void pf_kbd_zone_rect(int key_x, int key_w, int pointer_x, int *zx, int *zw);
+/* Preview bubble for one cell: x−16, y−4−120, w+32, h 120. */
+void pf_kbd_preview_rect(int cell_x, int key_y, int cell_w,
+                         int *px, int *py, int *pw, int *ph);
 
 /* id is the layout key name with the "key." prefix removed ("q", ".", "space").
    The returned pointer is only valid until the next face/commit call. */

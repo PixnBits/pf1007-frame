@@ -103,6 +103,26 @@ static void test_keyboard(void) {
     CHECK(strcmp(pf_kbd_wide_space(&k, 0, 372, 130), " ") == 0);
     CHECK(strcmp(pf_kbd_wide_space(&k, 0, 372, 300), "|") == 0);
     CHECK(strcmp(pf_kbd_wide_space(&k, 0, 124, 10), " ") == 0);
+    {
+        int zx, zw, px, py, pw, ph;
+        /* Landscape wide space is 392×372. Thirds are the symbols cells. */
+        pf_kbd_zone_rect(392, 372, 392, &zx, &zw);
+        CHECK(zx == 392 && zw == 124);
+        pf_kbd_zone_rect(392, 372, 516, &zx, &zw);
+        CHECK(zx == 516 && zw == 124);
+        pf_kbd_zone_rect(392, 372, 700, &zx, &zw);
+        CHECK(zx == 640 && zw == 124);
+        pf_kbd_preview_rect(zx, 656, zw, &px, &py, &pw, &ph);
+        CHECK(px == 624 && py == 532 && pw == 156 && ph == 120);
+        /* Portrait wide space is 244×234. Pipe cell is 78 px. */
+        pf_kbd_zone_rect(244, 234, 400, &zx, &zw);
+        CHECK(zx == 400 && zw == 78);
+        pf_kbd_preview_rect(zx, 1160, zw, &px, &py, &pw, &ph);
+        CHECK(px == 384 && py == 1036 && pw == 110 && ph == 120);
+        /* A normal key uses the same bubble relative to its own cell. */
+        pf_kbd_preview_rect(392, 344, 124, &px, &py, &pw, &ph);
+        CHECK(px == 376 && py == 220 && pw == 156 && ph == 120);
+    }
 
     for (i = 0; plain[i]; i++) {
         char id[2] = {plain[i], 0};
@@ -262,7 +282,9 @@ static void test_v631(void) {
     pf_caret_place(100, 40, 100, 400, &tx, &caret, &ell);
     CHECK(ell == 0 && tx == 100 && caret == 142);
     pf_caret_place(100, 500, 100, 200, &tx, &caret, &ell);
-    CHECK(ell == 1 && tx == 100 + 200 - 8 - 500 && caret == 100 + 200 - 3);
+    CHECK(ell == 1 && tx == 100 + 200 - 8 - 500);
+    CHECK(caret <= 100 + 200 - 3);
+    CHECK(caret == 100 + 200 - 3);
     h = pf_hold_new(3000, 150, 40);
     CHECK(h != NULL);
     CHECK(pf_hold_event(h, 0, 1, 640, 600, 1) == PF_HOLD_IDLE);

@@ -87,6 +87,25 @@ const char *pf_kbd_wide_space(const pf_kbd_t *k, int key_x, int key_w, int point
     return "|";
 }
 
+void pf_kbd_zone_rect(int key_x, int key_w, int pointer_x, int *zx, int *zw) {
+    int third, cell;
+    if (key_w < 1) key_w = 1;
+    third = (pointer_x - key_x) * 3 / key_w;
+    if (third < 0) third = 0;
+    if (third > 2) third = 2;
+    cell = key_w / 3;
+    if (zx) *zx = key_x + third * cell;
+    if (zw) *zw = (third == 2) ? key_w - 2 * cell : cell;
+}
+
+void pf_kbd_preview_rect(int cell_x, int key_y, int cell_w,
+                         int *px, int *py, int *pw, int *ph) {
+    if (px) *px = cell_x - 16;
+    if (py) *py = key_y - 4 - 120;
+    if (pw) *pw = cell_w + 32;
+    if (ph) *ph = 120;
+}
+
 int pf_kbd_commit(pf_kbd_t *k, const char *id, char *out, size_t n) {
     const char *face;
     if (!out || n < 2) return 0;

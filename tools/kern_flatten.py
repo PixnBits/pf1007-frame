@@ -18,6 +18,12 @@ def main():
         return 1
     src, dst, chars = sys.argv[1], sys.argv[2], sys.argv[3]
     font = TTFont(src)
+    # Literata's Th ligature. U+E000 is not a letter the UI types; walk()
+    # substitutes it for T+h. Source Sans passes no U+E000, so it is unchanged.
+    if "\ue000" in chars and "T_h.liga" in font.getGlyphOrder():
+        for table in font["cmap"].tables:
+            if table.isUnicode():
+                table.cmap[0xE000] = "T_h.liga"
     cmap = font.getBestCmap() or {}
     glyphs = {cmap[ord(c)] for c in chars if ord(c) in cmap}
     pairs = {}

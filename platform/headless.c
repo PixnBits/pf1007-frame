@@ -8,6 +8,10 @@
 #include "type.h"
 #include "boot.h"
 #include "prescale.h"
+#include "theme.h"
+#include "fonts.h"
+#include "kbd.h"
+#include "input.h"
 
 #include "src/misc/lv_timer_private.h"
 
@@ -87,6 +91,216 @@ static void drop_old(lv_obj_t *old) {
     if (old && old != lv_screen_active()) lv_obj_delete(old);
 }
 
+static const pf_el_t *el_named(const pf_layout_t *L, const char *name) {
+    int i;
+    if (!L || !name) return NULL;
+    for (i = 0; i < L->n; i++) {
+        const char *s = pf_str(L->els[i].name);
+        if (s && strcmp(s, name) == 0) return &L->els[i];
+    }
+    return NULL;
+}
+
+static int rgb_is(int x, int y, uint32_t rgb) {
+    const uint8_t *p;
+    if (x < 0 || y < 0 || x >= g_w || y >= g_h) return 0;
+    p = g_px + (size_t)y * (size_t)g_stride + (size_t)x * 4u;
+    return p[0] == (uint8_t)(rgb & 0xFFu) &&
+           p[1] == (uint8_t)((rgb >> 8) & 0xFFu) &&
+           p[2] == (uint8_t)((rgb >> 16) & 0xFFu);
+}
+
+static int count_rgb(int x, int y, int w, int h, uint32_t rgb) {
+    int i, j, n = 0;
+    for (j = 0; j < h; j++) {
+        for (i = 0; i < w; i++) {
+            if (rgb_is(x + i, y + j, rgb)) n++;
+        }
+    }
+    return n;
+}
+
+static int paint_layout(const pf_layout_t *L, const pf_render_opts_t *opt) {
+    lv_obj_t *old;
+    if (!L) return 1;
+    if (ensure(L->w, L->h) != 0) return 1;
+    old = lv_screen_active();
+    pf_render_layout(L, opt);
+    drop_old(old);
+    return 0;
+}
+
+/* The "4" label is drawn before the preview. None of its colour may remain. */
+static int check_bubble(int portrait, int night) {
+    const pf_layout_t *L = pf_layout_get("03-wifi-password", portrait);
+    const pf_el_t *prev;
+    pf_render_opts_t opt;
+    int n;
+    if (!L) return 1;
+    prev = el_named(L, "key.preview");
+    if (!prev) {
+        fprintf(stderr, "03 missing key.preview portrait %d\n", portrait);
+        return 1;
+    }
+    pf_shot_opts(&opt, night);
+    if (paint_layout(L, &opt) != 0) return 1;
+    n = count_rgb(prev->x, prev->y, prev->w, prev->h, pf_theme_color(PF_C_TEXT));
+    if (n != 0) {
+        fprintf(stderr, "03 bubble has %d text px portrait %d night %d\n", n, portrait, night);
+        return 1;
+    }
+    if (!rgb_is(prev->x + 20, prev->y + 20, pf_theme_color(PF_C_ACCENT))) {
+        fprintf(stderr, "03 bubble is not accent portrait %d night %d\n", portrait, night);
+        return 1;
+    }
+    return 0;
+}
+
+static char g_pw63[64];
+
+static const char *pw63_text(const pf_el_t *el, const char *layout, void *ud) {
+    const char *nm = pf_str(el->name);
+    (void)layout;
+    (void)ud;
+    if (nm && strcmp(nm, "field.value") == 0) return g_pw63;
+    return NULL;
+}
+
+static int check_ellipsis(void) {
+    const pf_layout_t *L = pf_layout_get("03-wifi-password", 0);
+    const pf_el_t *ul;
+    const pf_el_t *field;
+    const lv_font_t *font;
+    pf_render_opts_t opt;
+    int ew, top, n, wide;
+    if (!L) return 1;
+    ul = el_named(L, "field.underline");
+    field = el_named(L, "field.value");
+    if (!ul || !field) return 1;
+    font = pf_font_for_style(field->style);
+    if (!font) return 1;
+    memset(g_pw63, 'W', 63);
+    g_pw63[63] = 0;
+    wide = pf_type_width_px(font, g_pw63);
+    if (wide <= ul->w - 8) {
+        fprintf(stderr, "63 W is %d px, underline %d\n", wide, ul->w);
+        return 1;
+    }
+    ew = pf_type_width_px(font, "…");
+    if (ew < 1) return 1;
+    pf_shot_opts(&opt, 1);
+    opt.caret_live = 1;
+    opt.text_for = pw63_text;
+    if (paint_layout(L, &opt) != 0) return 1;
+    top = field->at_y - ((int)font->line_height - (int)font->base_line);
+    n = count_rgb(ul->x, top, ew, (int)font->line_height, pf_theme_color(PF_C_TEXT_3));
+    if (n < 1) {
+        fprintf(stderr, "no text-3 ellipsis in [%d, %d)\n", ul->x, ul->x + ew);
+        return 1;
+    }
+    return 0;
+}
+
+/* Band above the panel title. Caption or B2 sub text here means the panel
+   did not cover what was drawn earlier. */
+static int check_hold_band(const char *id, int portrait, const char *title) {
+    const pf_layout_t *L = pf_layout_get(id, portrait);
+    const lv_font_t *font;
+    pf_render_opts_t opt;
+    int hx, hy, asc, title_top, band_h, n;
+    if (!L) return 1;
+    font = pf_font_for_style(PF_STYLE_TITLE_S);
+    if (!font) return 1;
+    hx = pf_hold_panel_x(L->w);
+    hy = L->h - 24 - 152;
+    pf_shot_opts(&opt, 1);
+    opt.hold_live = 1;
+    opt.hold_x = hx;
+    opt.hold_y = hy;
+    opt.hold_fill_px = 200;
+    opt.hold_title = title;
+    if (paint_layout(L, &opt) != 0) return 1;
+    asc = (int)font->line_height - (int)font->base_line;
+    title_top = hy + 72 - asc;
+    band_h = title_top - (hy + 12) - 2;
+    if (band_h < 4) {
+        fprintf(stderr, "%s hold title overlaps the check band\n", id);
+        return 1;
+    }
+    n = count_rgb(hx + 12, hy + 12, 600 - 24, band_h, pf_theme_color(PF_C_TEXT));
+    n += count_rgb(hx + 12, hy + 12, 600 - 24, band_h, pf_theme_color(PF_C_TEXT_2));
+    if (n != 0) {
+        fprintf(stderr, "%s portrait %d hold band has %d text px\n", id, portrait, n);
+        return 1;
+    }
+    return 0;
+}
+
+static int check_pipe(int portrait) {
+    const pf_layout_t *L = pf_layout_get("03-wifi-password-symbols", portrait);
+    const pf_el_t *pipe;
+    const pf_el_t *space;
+    pf_render_opts_t opt;
+    int px, py, pw, ph;
+    if (!L) return 1;
+    pipe = el_named(L, "key.|");
+    space = el_named(L, "key.space");
+    if (!pipe || !space) return 1;
+    pf_kbd_preview_rect(pipe->x, pipe->y, pipe->w, &px, &py, &pw, &ph);
+    if (pw != pipe->w + 32 || ph != 120 || px != pipe->x - 16 || py != pipe->y - 4 - 120) {
+        fprintf(stderr, "pipe preview %d,%d %dx%d cell %d\n", px, py, pw, ph, pipe->w);
+        return 1;
+    }
+    pf_shot_opts(&opt, 1);
+    opt.live_keys = 1;
+    opt.preview = "|";
+    opt.preview_x = px;
+    opt.preview_y = py;
+    opt.preview_w = pw;
+    opt.preview_h = ph;
+    opt.press_x = pipe->x;
+    opt.press_y = pipe->y;
+    opt.press_w = pipe->w;
+    opt.press_h = pipe->h;
+    if (paint_layout(L, &opt) != 0) return 1;
+    if (!rgb_is(pipe->x + 8, pipe->y + pipe->h / 2, pf_theme_color(PF_C_SURFACE_2))) {
+        fprintf(stderr, "pipe cell not pressed portrait %d\n", portrait);
+        return 1;
+    }
+    if (!rgb_is(space->x + 8, space->y + space->h / 2, pf_theme_color(PF_C_BG))) {
+        fprintf(stderr, "space cell not resting portrait %d\n", portrait);
+        return 1;
+    }
+    if (!rgb_is(px + 8, py + 8, pf_theme_color(PF_C_ACCENT))) {
+        fprintf(stderr, "pipe preview not accent portrait %d\n", portrait);
+        return 1;
+    }
+    if (rgb_is(px - 4, py + ph / 2, pf_theme_color(PF_C_ACCENT)) ||
+        rgb_is(px + pw + 4, py + ph / 2, pf_theme_color(PF_C_ACCENT))) {
+        fprintf(stderr, "pipe preview is wider than the cell portrait %d\n", portrait);
+        return 1;
+    }
+    return 0;
+}
+
+static int zorder_checks(void) {
+    int portrait, night;
+    for (night = 1; night >= 0; night--) {
+        for (portrait = 0; portrait < 2; portrait++) {
+            if (check_bubble(portrait, night) != 0) return 1;
+        }
+    }
+    if (check_ellipsis() != 0) return 1;
+    for (portrait = 0; portrait < 2; portrait++) {
+        if (check_hold_band("20c-caption", portrait, NULL) != 0) return 1;
+        if (check_hold_band("B2-still-starting", portrait, "Keep holding for recovery") != 0)
+            return 1;
+        if (check_pipe(portrait) != 0) return 1;
+    }
+    if (ensure(1280, 800) != 0) return 1;
+    return 0;
+}
+
 static int render_theme(int night) {
     int pass, i;
     const char *root = night ? "out/screens" : "out/screens-day";
@@ -140,6 +354,41 @@ static int render_theme(int night) {
                 snprintf(path, sizeof path, "%s/%dx%d/03-wifi-password-%s.png",
                          root, base->w, base->h, review == 1 ? "upper" : "caps");
                 if (shoot(path, base->w, base->h) != 0) return 1;
+            }
+            {
+                const pf_layout_t *cap = pf_layout_get("20c-caption", pass);
+                const pf_layout_t *b2 = pf_layout_get("B2-still-starting", pass);
+                const pf_layout_t *sym = pf_layout_get("03-wifi-password-symbols", pass);
+                const pf_el_t *pipe;
+                pf_render_opts_t o;
+                char path[320];
+                int w = pass ? 800 : 1280;
+                int h = pass ? 1280 : 800;
+                if (!cap || !b2 || !sym) return 1;
+                pipe = el_named(sym, "key.|");
+                if (!pipe) return 1;
+                pf_shot_opts(&o, 1);
+                o.hold_live = 1;
+                o.hold_x = pf_hold_panel_x(w);
+                o.hold_y = h - 24 - 152;
+                o.hold_fill_px = 200;
+                snprintf(path, sizeof path, "%s/%dx%d/20c-caption-hold-bottom.png", root, w, h);
+                if (paint_layout(cap, &o) != 0 || shoot(path, w, h) != 0) return 1;
+                o.hold_title = "Keep holding for recovery";
+                snprintf(path, sizeof path, "%s/%dx%d/B2-recovery-hold-bottom.png", root, w, h);
+                if (paint_layout(b2, &o) != 0 || shoot(path, w, h) != 0) return 1;
+                pf_shot_opts(&o, 1);
+                o.live_keys = 1;
+                o.preview = "|";
+                o.press_x = pipe->x;
+                o.press_y = pipe->y;
+                o.press_w = pipe->w;
+                o.press_h = pipe->h;
+                pf_kbd_preview_rect(pipe->x, pipe->y, pipe->w,
+                                    &o.preview_x, &o.preview_y, &o.preview_w, &o.preview_h);
+                snprintf(path, sizeof path, "%s/%dx%d/03-wifi-password-symbols-press-pipe.png",
+                         root, w, h);
+                if (paint_layout(sym, &o) != 0 || shoot(path, w, h) != 0) return 1;
             }
         }
     }
@@ -449,6 +698,7 @@ static int match_screens(void) {
         }
         free(ref);
     }
+    if (zorder_checks() != 0) return 1;
     if (fit_checks() != 0) return 1;
     if (idle_checks() != 0) return 1;
     printf("match %d\n", n);
