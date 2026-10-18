@@ -50,6 +50,7 @@ struct pf_slide {
     int64_t chip_shown_at;
     int64_t chip_until;
     int sample_armed;
+    int sample_wait_present;
     int64_t sample_shown_at;
     int64_t sample_until;
     int64_t wifi_lost_at;
@@ -233,10 +234,18 @@ static int photo_is_sample(const pf_slide_t *s, int id) {
     return id >= 0 && id < s->n && s->photo[id].sample;
 }
 
+/* A user photo is in the rotation only with both renditions. A landscape
+   file alone must not take the screen off the samples. */
+static int photo_playable(const pf_slide_t *s, int id) {
+    if (id < 0 || id >= s->n || s->photo[id].bad) return 0;
+    if (!s->photo[id].sample && (!s->photo[id].land[0] || !s->photo[id].port[0])) return 0;
+    return 1;
+}
+
 static int first_user(const pf_slide_t *s) {
     int i;
     for (i = 0; i < s->n; i++) {
-        if (s->photo[i].bad || s->photo[i].sample) continue;
+        if (!photo_playable(s, i) || s->photo[i].sample) continue;
         return i;
     }
     return -1;
@@ -283,8 +292,8 @@ int pf_slide_add(pf_slide_t *s, const char *file, const char *album,
         if (port && port[0]) snprintf(ph->port, sizeof ph->port, "%s", port);
         ph->sample = sample ? 1 : 0;
     }
-    if (!s->photo[found].sample && on_sample(s) && s->pending_id >= 0 &&
-        s->pending_id < s->n && s->photo[s->pending_id].sample) {
+    if (photo_playable(s, found) && !s->photo[found].sample && on_sample(s) &&
+        s->pending_id >= 0 && s->pending_id < s->n && s->photo[s->pending_id].sample) {
         s->pending_id = found;
         s->pending_dir = 1;
         s->pending_land_back = 0;
@@ -300,14 +309,28 @@ void pf_slide_resume(pf_slide_t *s, int64_t now) {
     due = s->sample_shown_at < 0 || now - s->sample_shown_at >= 3600000;
     if (!due) {
         s->sample_armed = 0;
+        s->sample_wait_present = 0;
         return;
     }
     s->sample_armed = 1;
     if (s->next_auto > 0 && on_sample(s)) {
+        /* Already on screen. Do not wait for another copy. */
         s->sample_until = now + 10000;
         s->sample_shown_at = now;
         s->sample_armed = 0;
+        s->sample_wait_present = 0;
     }
+}
+
+void pf_slide_note_presented(pf_slide_t *s, int64_t now) {
+    if (!s || !s->sample_wait_present) return;
+    if (!photo_is_sample(s, shown_id(s))) {
+        s->sample_wait_present = 0;
+        return;
+    }
+    s->sample_until = now + 10000;
+    s->sample_shown_at = now;
+    s->sample_wait_present = 0;
 }
 
 int pf_slide_auto_due(const pf_slide_t *s, int64_t now) {
@@ -356,7 +379,7 @@ static int find_target(const pf_slide_t *s, int dir, int *out_id, int *land_back
         if (s->back > 0) {
             for (b = s->back - 1; b >= 0; b--) {
                 int id = hist_id(s, b);
-                if (id < 0 || id >= s->n || s->photo[id].bad) continue;
+                if (!photo_playable(s, id)) continue;
                 *out_id = id;
                 *land_back = b;
                 return 1;
@@ -364,7 +387,7 @@ static int find_target(const pf_slide_t *s, int dir, int *out_id, int *land_back
             return 0;
         }
         for (i = s->index + 1; i < s->n; i++) {
-            if (s->photo[i].bad) continue;
+            if (!photo_playable(s, i)) continue;
             *out_id = i;
             *land_back = 0;
             return 1;
@@ -373,7 +396,7 @@ static int find_target(const pf_slide_t *s, int dir, int *out_id, int *land_back
     }
     for (b = s->back + 1; b <= s->hist_n; b++) {
         int id = hist_id(s, b);
-        if (id < 0 || id >= s->n || s->photo[id].bad) continue;
+        if (!photo_playable(s, id)) continue;
         *out_id = id;
         *land_back = b;
         return 1;
@@ -390,7 +413,7 @@ static int find_wrap(const pf_slide_t *s, int *out_id) {
     for (i = 1; i < s->n; i++) {
         int id = cur + i;
         if (id >= s->n) id -= s->n;
-        if (s->photo[id].bad) continue;
+        if (!photo_playable(s, id)) continue;
         *out_id = id;
         return 1;
     }
@@ -427,14 +450,19 @@ static void on_commit(pf_slide_t *s, int64_t now) {
     if (!sample) {
         s->sample_until = 0;
         s->sample_armed = 0;
+        s->sample_wait_present = 0;
     } else if (s->sample_shown_at < 0 || s->sample_armed ||
                now - s->sample_shown_at >= 3600000) {
         s->sample_until = now + 10000;
         s->sample_shown_at = now;
         s->sample_armed = 0;
+        /* The show restarts this from the copied frame. Slide-only callers
+           keep the window that begins at this commit. */
+        s->sample_wait_present = 1;
     } else {
         /* A later sample change inside the hour does not keep or queue 20x. */
         s->sample_until = 0;
+        s->sample_wait_present = 0;
     }
 }
 
@@ -512,7 +540,7 @@ static int chain_after_fail(pf_slide_t *s, int64_t now) {
     if (s->pending_dir > 0 && s->pending_back0 == 0) {
         int i;
         for (i = from + 1; i < s->n; i++) {
-            if (s->photo[i].bad) continue;
+            if (!photo_playable(s, i)) continue;
             id = i;
             land = 0;
             break;
@@ -679,6 +707,8 @@ uint32_t pf_slide_next_ms(const pf_slide_t *s, int64_t now) {
         else w = sooner_at(w, dead, now);
         return w;
     }
+    /* First ready user photo: do not sleep out the sample interval. */
+    if (!s->paused && s->back == 0 && s->n > 0 && leaving_samples(s)) return 0;
     if (!s->paused && s->back == 0 && s->n > 0) {
         if (s->next_auto <= 0) return 0;
         w = sooner_at(w, s->next_auto, now);
@@ -707,6 +737,13 @@ int pf_slide_tick(pf_slide_t *s, int64_t now) {
     }
     if (s->pending_id >= 0 && now - s->pending_since > 5000) {
         pf_slide_decode_done(s, now, 0, "timeout", (int)(now - s->pending_since));
+        changed = 1;
+    }
+    /* Ready user photo while samples play: this tick is the photo change.
+       The interval restarts from the commit inside start_auto. */
+    if (!s->paused && s->pending_id < 0 && s->back == 0 && s->n > 0 && leaving_samples(s)) {
+        pf_tap_result_t r = start_auto(s, now);
+        if (r == PF_TAP_IGNORED) on_commit(s, now);
         changed = 1;
     }
     if (!s->paused && s->pending_id < 0 && s->back == 0 && s->n > 0 && s->next_auto <= 0) {

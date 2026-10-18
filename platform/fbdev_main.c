@@ -22,6 +22,7 @@
 #include <sys/timerfd.h>
 
 static lv_display_t *g_disp;
+static lv_indev_t *g_touch;
 static int g_px, g_py, g_pressed;
 static pf_mt_state_t g_mt, g_mt_prev;
 static uint8_t *g_fb;
@@ -151,6 +152,9 @@ static void service_touch(int fd) {
             pf_app_mt_frame(now_ms(), edges, n, g_mt.n_down, g_pressed, lx, ly);
         }
     }
+    /* Gestures use the evdev edges above. This read is only so a press
+       reaches LVGL widgets without a 33 ms poll. */
+    if (g_touch) lv_indev_read(g_touch);
 }
 
 int main(int argc, char **argv) {
@@ -203,6 +207,11 @@ int main(int argc, char **argv) {
         lv_indev_set_type(touch, LV_INDEV_TYPE_POINTER);
         lv_indev_set_read_cb(touch, pointer_read);
         lv_indev_set_display(touch, disp);
+        /* TIMER mode runs the pointer every LV_DEF_REFR_PERIOD (33 ms) and
+           wakes the frame between slideshow changes. EVENT mode stays paused
+           until a touch read, then only while a finger is down. */
+        lv_indev_set_mode(touch, LV_INDEV_MODE_EVENT);
+        g_touch = touch;
     }
     pf_mt_init(&g_mt);
     pf_mt_init(&g_mt_prev);

@@ -560,6 +560,29 @@ static int wait_sum_change(pf_show_t *sh, int64_t now, uint32_t prev, uint32_t *
     return -1;
 }
 
+static uint32_t hash_dir(const char *dir) {
+    pf_show_t *one;
+    uint32_t h = 0;
+    one = pf_show_open(dir, NULL);
+    if (!one) return 0;
+    pf_slide_set_captions(pf_show_slide(one), 0);
+    pf_slide_set_interval(pf_show_slide(one), 60);
+    if (pump_frame(one, 8000) == 0) h = shown_sum(one);
+    pf_show_close(one);
+    return h;
+}
+
+static int await_hash(pf_show_t *sh, int64_t now, uint32_t want) {
+    int i;
+    for (i = 0; i < 50; i++) {
+        pf_show_pump(sh, now);
+        if (shown_sum(sh) == want) return 0;
+        pf_show_drain(sh);
+        pf_show_wait(sh, 200);
+    }
+    return -1;
+}
+
 static int settle_decode(pf_show_t *sh, int64_t now) {
     int i;
     for (i = 0; i < 40; i++) {
@@ -768,6 +791,25 @@ static void test_sample_chip(void) {
     CHECK(pf_slide_view(s, 1000 + 60LL * 60 * 1000 + 10000) == PF_VIEW_PHOTO);
     pf_slide_free(s);
 
+    /* The 10 s window starts when the frame is presented, not at the tick
+       that armed it. A second note does not extend it again. */
+    s = pf_slide_new(1);
+    pf_slide_set_instant(s, 1);
+    pf_slide_set_captions(s, 0);
+    mark_samples(s, 1);
+    CHECK(pf_slide_tick(s, 1000) == 1);
+    CHECK(pf_slide_view(s, 1000) == PF_VIEW_SAMPLE);
+    pf_slide_note_presented(s, 2500);
+    CHECK(pf_slide_view(s, 12499) == PF_VIEW_SAMPLE);
+    CHECK(strcmp(pf_slide_screen(s, 12499), "20x-sample-photos") == 0);
+    CHECK(pf_slide_view(s, 12500) == PF_VIEW_PHOTO);
+    CHECK(strcmp(pf_slide_screen(s, 12500), "20-slideshow") == 0);
+    pf_slide_note_presented(s, 3000);
+    CHECK(pf_slide_view(s, 12500) == PF_VIEW_PHOTO);
+    CHECK(pf_slide_tick(s, 12500) == 1);
+    CHECK(pf_slide_view(s, 12500) == PF_VIEW_PHOTO);
+    pf_slide_free(s);
+
     s = pf_slide_new(0);
     CHECK(pf_slide_view(s, 0) == PF_VIEW_EMPTY);
     CHECK(strcmp(pf_slide_screen(s, 0), "20e-no-photos-yet") == 0);
@@ -889,6 +931,35 @@ static void test_sample_leave(void) {
         }
     }
 
+    /* A landscape path alone is not a photo change. Samples keep rotating. */
+    s = pf_slide_new(3);
+    pf_slide_set_instant(s, 1);
+    pf_slide_set_interval(s, 60);
+    pf_slide_set_captions(s, 0);
+    mark_samples(s, 3);
+    CHECK(pf_slide_tick(s, 1000) == 1);
+    CHECK(pf_slide_add(s, "half.jpg", "Family", "/tmp/half.land.jpg", NULL, 0) == 3);
+    CHECK(pf_slide_user_count(s) == 1);
+    CHECK(pf_slide_next_ms(s, 1500) != 0);
+    CHECK(pf_slide_tick(s, 1500) == 0);
+    CHECK(pf_slide_shown(s) == 0);
+    CHECK(pf_slide_is_sample(s, 0) == 1);
+    CHECK(pf_slide_tick(s, 11000) == 1);
+    CHECK(pf_slide_is_sample(s, pf_slide_shown(s)) == 1);
+    CHECK(pf_slide_count(s) == 4);
+    CHECK(pf_slide_tick(s, 61000) == 1);
+    CHECK(pf_slide_shown(s) == 1);
+    CHECK(pf_slide_is_sample(s, 1) == 1);
+    CHECK(pf_slide_tick(s, 121000) == 1);
+    CHECK(pf_slide_shown(s) == 2);
+    CHECK(pf_slide_is_sample(s, 2) == 1);
+    CHECK(pf_slide_tick(s, 181000) == 1);
+    CHECK(pf_slide_is_sample(s, pf_slide_shown(s)) == 1);
+    CHECK(pf_slide_any_sample(s) == 1);
+    CHECK(pf_slide_count(s) == 4);
+    pf_slide_free(s);
+
+    /* Both renditions: the next tick is the photo change, and the interval restarts. */
     s = pf_slide_new(3);
     pf_slide_set_instant(s, 1);
     pf_slide_set_interval(s, 60);
@@ -896,16 +967,21 @@ static void test_sample_leave(void) {
     mark_samples(s, 3);
     CHECK(pf_slide_tick(s, 1000) == 1);
     CHECK(pf_slide_add(s, "u.jpg", "Family", "/tmp/u.land.jpg", "/tmp/u.port.jpg", 0) == 3);
-    CHECK(pf_slide_tick(s, 11000) == 1);
-    CHECK(pf_slide_shown(s) == 0);
-    CHECK(pf_slide_is_sample(s, 0) == 1);
-    CHECK(pf_slide_tick(s, 1000 + 59999) == 0);
-    CHECK(pf_slide_shown(s) == 0);
-    CHECK(pf_slide_is_sample(s, 0) == 1);
-    CHECK(pf_slide_tick(s, 1000 + 60000) == 1);
+    CHECK(pf_slide_next_ms(s, 1500) == 0);
+    CHECK(pf_slide_tick(s, 1500) == 1);
     CHECK(pf_slide_count(s) == 1);
+    CHECK(pf_slide_shown(s) == 0);
     CHECK(pf_slide_is_sample(s, 0) == 0);
-    CHECK(pf_slide_auto_due(s, 1000 + 60000) == 0);
+    CHECK(pf_slide_any_sample(s) == 0);
+    CHECK(pf_slide_auto_due(s, 1500) == 0);
+    CHECK(pf_slide_next_ms(s, 1500) == 60000);
+    CHECK(pf_slide_add(s, "v.jpg", "Family", "/tmp/v.land.jpg", "/tmp/v.port.jpg", 0) == 1);
+    CHECK(pf_slide_tick(s, 1500 + 60000) == 1);
+    CHECK(pf_slide_shown(s) == 1);
+    CHECK(pf_slide_is_sample(s, 1) == 0);
+    CHECK(pf_slide_tick(s, 1500 + 120000) == 1);
+    CHECK(pf_slide_shown(s) == 0);
+    CHECK(pf_slide_is_sample(s, 0) == 0);
     pf_slide_free(s);
 }
 
@@ -1031,6 +1107,151 @@ static void test_wifi_looking(const char *dir) {
     be_wifi_script_set_error(0);
 }
 
+/* Running defaults, then a finished user pair. Pixels stay the user photo
+   across the caption, the bar, prefetch, and five interval steps. */
+static void test_show_takeover(void) {
+    char root[] = "/tmp/pf1007-s4-XXXXXX";
+    char defs[256], user[256], side1[256], side2[256];
+    char l1[320], p1[320], j1[320], l2[320], p2[320], j2[320];
+    char ul1[320], up1[320], uj1[320], ul2[320], up2[320], uj2[320];
+    pf_show_t *sh;
+    pf_slide_t *slide;
+    uint32_t user1, user2, h0 = 0, h1 = 0, h2 = 0, got;
+    int64_t t, step;
+    int i;
+    if (!mkdtemp(root)) {
+        CHECK(0);
+        return;
+    }
+    snprintf(defs, sizeof defs, "%s/defs", root);
+    snprintf(user, sizeof user, "%s/user", root);
+    snprintf(side1, sizeof side1, "%s/n1", root);
+    snprintf(side2, sizeof side2, "%s/n2", root);
+    CHECK(mkdir(defs, 0755) == 0);
+    CHECK(mkdir(user, 0755) == 0);
+    CHECK(mkdir(side1, 0755) == 0);
+    CHECK(mkdir(side2, 0755) == 0);
+    CHECK(pf_prescale_file("out/test-photos/small.jpg", defs, "barrel", "pf1007-defaults") == 0);
+    CHECK(pf_prescale_file("out/test-photos/hd.jpg", defs, "coral", "pf1007-defaults") == 0);
+    CHECK(pf_prescale_file("out/test-photos/wide.jpg", defs, "yellow", "pf1007-defaults") == 0);
+    CHECK(pf_prescale_file("out/test-photos/tall.jpg", side1, "n1", "Family") == 0);
+    CHECK(pf_prescale_file("out/test-photos/Lake/one.jpg", side2, "n2", "Family") == 0);
+    user1 = hash_dir(side1);
+    user2 = hash_dir(side2);
+    CHECK(user1 != 0 && user2 != 0 && user1 != user2);
+    snprintf(l1, sizeof l1, "%s/n1.land.jpg", side1);
+    snprintf(p1, sizeof p1, "%s/n1.port.jpg", side1);
+    snprintf(j1, sizeof j1, "%s/n1.json", side1);
+    snprintf(l2, sizeof l2, "%s/n2.land.jpg", side2);
+    snprintf(p2, sizeof p2, "%s/n2.port.jpg", side2);
+    snprintf(j2, sizeof j2, "%s/n2.json", side2);
+    snprintf(ul1, sizeof ul1, "%s/n1.land.jpg", user);
+    snprintf(up1, sizeof up1, "%s/n1.port.jpg", user);
+    snprintf(uj1, sizeof uj1, "%s/n1.json", user);
+    snprintf(ul2, sizeof ul2, "%s/n2.land.jpg", user);
+    snprintf(up2, sizeof up2, "%s/n2.port.jpg", user);
+    snprintf(uj2, sizeof uj2, "%s/n2.json", user);
+
+    sh = pf_show_open(defs, NULL);
+    CHECK(sh != NULL);
+    if (!sh) return;
+    slide = pf_show_slide(sh);
+    pf_show_set_samples(sh, 1);
+    pf_slide_set_interval(slide, 30);
+    pf_slide_set_captions(slide, 1);
+    pf_show_pump(sh, 1000);
+    CHECK(shown_sum(sh) == 0);
+    {
+        int k;
+        h0 = 0;
+        for (k = 0; k < 50 && h0 == 0; k++) {
+            pf_show_pump(sh, 4000);
+            h0 = shown_sum(sh);
+            if (h0 == 0) {
+                pf_show_drain(sh);
+                pf_show_wait(sh, 200);
+            }
+        }
+    }
+    CHECK(h0 != 0);
+    CHECK(strcmp(pf_show_screen(sh, 4000), "20x-sample-photos") == 0);
+    CHECK(strcmp(pf_show_screen(sh, 4000 + 9999), "20x-sample-photos") == 0);
+    CHECK(strcmp(pf_show_screen(sh, 4000 + 10000), "20-slideshow") == 0);
+    CHECK(user1 != h0 && user2 != h0);
+    CHECK(settle_decode(sh, 4000) == 0);
+    CHECK(wait_sum_change(sh, 31000, h0, &h1) == 0);
+    CHECK(pf_slide_is_sample(slide, pf_slide_shown(slide)) == 1);
+    CHECK(strcmp(pf_show_screen(sh, 31000), "20-slideshow") == 0);
+    CHECK(h1 != h0 && h1 != user1 && h1 != user2);
+    CHECK(settle_decode(sh, 31000) == 0);
+    CHECK(wait_sum_change(sh, 61000, h1, &h2) == 0);
+    CHECK(pf_slide_is_sample(slide, pf_slide_shown(slide)) == 1);
+    CHECK(strcmp(pf_show_screen(sh, 61000), "20-slideshow") == 0);
+    CHECK(h2 != h0 && h2 != h1 && h2 != user1 && h2 != user2);
+    CHECK(settle_decode(sh, 61000) == 0);
+
+    CHECK(link(l1, ul1) == 0);
+    CHECK(pf_dir_has_photos(user) == 0);
+    CHECK(pf_show_offer(sh, user) == 0);
+    pf_show_pump(sh, 62000);
+    CHECK(shown_sum(sh) == h2);
+    CHECK(pf_slide_any_sample(slide) == 1);
+    CHECK(pf_slide_is_sample(slide, pf_slide_shown(slide)) == 1);
+
+    CHECK(link(p1, up1) == 0);
+    CHECK(link(j1, uj1) == 0);
+    CHECK(pf_show_offer(sh, user) == 1);
+    t = 63000;
+    CHECK(await_hash(sh, t, user1) == 0);
+    CHECK(shown_sum(sh) == user1);
+    CHECK(pf_slide_any_sample(slide) == 0);
+    CHECK(pf_slide_count(slide) == 1);
+    CHECK(pf_slide_shown(slide) == 0);
+    CHECK(strcmp(pf_show_screen(sh, t), "20c-caption") == 0);
+    CHECK(pf_slide_auto_due(slide, t) == 0);
+    CHECK(pf_slide_auto_due(slide, t + 29999) == 0);
+    CHECK(pf_slide_auto_due(slide, t + 30000) == 1);
+    CHECK(pf_show_tap(sh, t + 1000, 640, 10) == PF_TAP_BAR_SHOW);
+    CHECK(strcmp(pf_show_screen(sh, t + 1000), "20t-tap-controls") == 0);
+    CHECK(shown_sum(sh) == user1);
+    pf_show_pump(sh, t + 8000);
+    CHECK(shown_sum(sh) == user1);
+    CHECK(strcmp(pf_show_screen(sh, t + 8000), "20t-tap-controls") == 0);
+    pf_show_pump(sh, t + 9000);
+    CHECK(shown_sum(sh) == user1);
+    CHECK(strcmp(pf_show_screen(sh, t + 9000), "20-slideshow") == 0);
+
+    CHECK(link(l2, ul2) == 0);
+    CHECK(link(p2, up2) == 0);
+    CHECK(link(j2, uj2) == 0);
+    CHECK(pf_show_offer(sh, user) == 1);
+    CHECK(pf_slide_count(slide) == 2);
+    CHECK(settle_decode(sh, t + 9000) == 0);
+    CHECK(shown_sum(sh) == user1);
+    for (i = 0; i < 5; i++) {
+        uint32_t want = (i % 2 == 0) ? user2 : user1;
+        int want_i = (i % 2 == 0) ? 1 : 0;
+        step = t + (int64_t)(i + 1) * 30000;
+        CHECK(await_hash(sh, step, want) == 0);
+        got = shown_sum(sh);
+        if (got != want)
+            fprintf(stderr, "interval %d hash %08x want %08x samples %08x %08x %08x\n",
+                    i, got, want, h0, h1, h2);
+        CHECK(got == want);
+        CHECK(got != h0 && got != h1 && got != h2);
+        CHECK(pf_slide_shown(slide) == want_i);
+        CHECK(pf_slide_any_sample(slide) == 0);
+        CHECK(strcmp(pf_show_screen(sh, step), "20c-caption") == 0);
+        pf_show_pump(sh, step + 8000);
+        CHECK(shown_sum(sh) == want);
+        CHECK(strcmp(pf_show_screen(sh, step + 8000), "20-slideshow") == 0);
+        CHECK(pf_slide_any_sample(slide) == 0);
+        CHECK(settle_decode(sh, step + 8000) == 0);
+        CHECK(shown_sum(sh) == want);
+    }
+    pf_show_close(sh);
+}
+
 void test_task4(int *n, int *fail) {
     char dir[] = "/tmp/pf1007-task4-XXXXXX";
     g_n = n;
@@ -1048,6 +1269,7 @@ void test_task4(int *n, int *fail) {
     test_defaults();
     test_sample_chip();
     test_sample_leave();
+    test_show_takeover();
     test_usage_counts();
     test_letterbox_place();
     test_slide_cycle();

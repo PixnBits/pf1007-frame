@@ -17,6 +17,7 @@ struct pf_show {
     int have;
     int portrait;
     int shown_id;
+    char shown_path[512];
     uint8_t *shown;
     int shown_w, shown_h, shown_stride;
     struct {
@@ -25,6 +26,7 @@ struct pf_show {
         int inflight;
         int w, h;
         const uint8_t *px;
+        char path[512];
     } slot[3];
 };
 
@@ -68,6 +70,10 @@ static uint32_t sooner_at(uint32_t wait, int64_t when, int64_t now) {
     return wait;
 }
 
+static int same_path(const char *a, const char *b) {
+    return a && b && a[0] && strcmp(a, b) == 0;
+}
+
 static void copy_slot(pf_show_t *sh, int slot) {
     int w, h, y;
     size_t row;
@@ -88,35 +94,55 @@ static void copy_slot(pf_show_t *sh, int slot) {
     sh->shown_h = h;
     sh->shown_stride = (int)row;
     sh->shown_id = sh->slot[slot].id;
+    snprintf(sh->shown_path, sizeof sh->shown_path, "%s", sh->slot[slot].path);
     sh->have = 1;
 }
 
-static int slot_holding(const pf_show_t *sh, int id) {
+/* drop_samples reuses catalog indexes. A slot is the photo whose rendition
+   path it decoded, never the index alone, or the sample left at that index
+   is copied as the user photo. */
+static int slot_for_path(pf_show_t *sh, int id, int ready_only) {
+    const char *path;
     int i;
-    if (!sh || id < 0) return -1;
+    if (!sh || !sh->slide || id < 0) return -1;
+    path = pf_slide_path(sh->slide, id, sh->portrait);
+    if (!path || !path[0]) return -1;
     for (i = 0; i < 3; i++) {
-        if (sh->slot[i].ready && sh->slot[i].id == id && sh->slot[i].px) return i;
+        if (!same_path(sh->slot[i].path, path)) continue;
+        if (ready_only) {
+            if (!sh->slot[i].ready || !sh->slot[i].px) continue;
+        } else if (!sh->slot[i].ready && !sh->slot[i].inflight) {
+            continue;
+        }
+        sh->slot[i].id = id;
+        return i;
     }
     return -1;
 }
 
 static void adopt(pf_show_t *sh) {
     int id, held;
+    const char *path;
     if (!sh || !sh->slide) return;
     id = pf_slide_shown(sh->slide);
-    if (sh->have && sh->shown_id == id) return;
-    held = slot_holding(sh, id);
+    path = pf_slide_path(sh->slide, id, sh->portrait);
+    if (sh->have && same_path(sh->shown_path, path)) {
+        sh->shown_id = id;
+        return;
+    }
+    held = slot_for_path(sh, id, 1);
     if (held >= 0) copy_slot(sh, held);
 }
 
 static void ensure_req(pf_show_t *sh, int slot, int id) {
     const char *path;
     if (!sh || !sh->worker || !sh->slide || slot < 0 || slot > 2 || id < 0) return;
-    if (sh->slot[slot].id == id && (sh->slot[slot].ready || sh->slot[slot].inflight)) return;
-    if (sh->slot[slot].ready && sh->have && sh->slot[slot].id == sh->shown_id)
-        copy_slot(sh, slot);
     path = pf_slide_path(sh->slide, id, sh->portrait);
     if (!path || !path[0]) return;
+    if (slot_for_path(sh, id, 0) >= 0) return;
+    if (sh->slot[slot].ready && sh->have && same_path(sh->slot[slot].path, sh->shown_path))
+        copy_slot(sh, slot);
+    snprintf(sh->slot[slot].path, sizeof sh->slot[slot].path, "%s", path);
     sh->slot[slot].id = id;
     sh->slot[slot].ready = 0;
     sh->slot[slot].inflight = 1;
@@ -127,10 +153,8 @@ static void ensure_req(pf_show_t *sh, int slot, int id) {
 }
 
 static void want_prefetch(pf_show_t *sh, int slot, int id, int dir) {
-    int held;
     if (id < 0) return;
-    held = slot_holding(sh, id);
-    if (held >= 0) {
+    if (slot_for_path(sh, id, 1) >= 0) {
         if (dir > 0 && pf_slide_cache_next(sh->slide) != id)
             pf_slide_note_cache(sh->slide, 1, id);
         else if (dir < 0 && pf_slide_cache_prev(sh->slide) != id)
@@ -138,15 +162,6 @@ static void want_prefetch(pf_show_t *sh, int slot, int id, int dir) {
         return;
     }
     ensure_req(sh, slot, id);
-}
-
-static int slot_for(const pf_show_t *sh, int id) {
-    int i;
-    if (!sh || id < 0) return -1;
-    for (i = 0; i < 3; i++) {
-        if (sh->slot[i].id == id && (sh->slot[i].ready || sh->slot[i].inflight)) return i;
-    }
-    return -1;
 }
 
 static void issue(pf_show_t *sh, int64_t now) {
@@ -161,11 +176,11 @@ static void issue(pf_show_t *sh, int64_t now) {
     /* The photo on screen must finish before prefetch reuses its slot.
        An early commit (cached or instant) otherwise cancels the decode
        that was going to become the current frame. */
-    if (sh->shown_id != shown) {
-        int held = slot_holding(sh, shown);
+    if (!same_path(sh->shown_path, pf_slide_path(sh->slide, shown, sh->portrait))) {
+        int held = slot_for_path(sh, shown, 1);
         if (held >= 0) copy_slot(sh, held);
         else {
-            slot = slot_for(sh, shown);
+            slot = slot_for_path(sh, shown, 0);
             if (slot < 0) slot = 0;
             ensure_req(sh, slot, shown);
             return;
@@ -178,7 +193,7 @@ static void issue(pf_show_t *sh, int64_t now) {
         p = pf_slide_prefetch_prev(sh->slide);
         if (pend == p && pend != n) slot = 2;
         else if (pend != n) slot = 0;
-        if (slot_for(sh, pend) >= 0) slot = slot_for(sh, pend);
+        if (slot_for_path(sh, pend, 0) >= 0) slot = slot_for_path(sh, pend, 0);
         ensure_req(sh, slot, pend);
         return;
     }
@@ -362,10 +377,12 @@ void pf_show_set_portrait(pf_show_t *sh, int portrait) {
         sh->slot[i].inflight = 0;
         sh->slot[i].px = NULL;
         sh->slot[i].id = -1;
+        sh->slot[i].path[0] = 0;
         sh->slot[i].w = 0;
         sh->slot[i].h = 0;
     }
     sh->have = 0;
+    sh->shown_path[0] = 0;
     sh->boot_since = -1;
 }
 
@@ -402,6 +419,11 @@ int pf_show_pump(pf_show_t *sh, int64_t now) {
     }
     issue(sh, now);
     adopt(sh);
+    if (sh->have && sh->slide) {
+        const char *path = pf_slide_path(sh->slide, pf_slide_shown(sh->slide), sh->portrait);
+        if (same_path(sh->shown_path, path))
+            pf_slide_note_presented(sh->slide, now);
+    }
     if (strcmp(before, pf_show_screen(sh, now)) != 0) changed = 1;
     if (before_id != pf_show_index(sh)) changed = 1;
     if (before_have != sh->have) changed = 1;

@@ -94,6 +94,10 @@ int pf_slide_add(pf_slide_t *s, const char *file, const char *album,
    A sample already on screen starts the 10 s window immediately.
    A second resume inside that hour does not show the chip. */
 void pf_slide_resume(pf_slide_t *s, int64_t now);
+/* Restart the 10 s chip from the moment the sample frame is on screen.
+   No effect unless this commit is still waiting for that copy, or the
+   photo on screen is no longer a sample. */
+void pf_slide_note_presented(pf_slide_t *s, int64_t now);
 /* 1 when the interval is due, including a one-photo show that would not move. */
 int pf_slide_auto_due(const pf_slide_t *s, int64_t now);
 void pf_slide_note_cache(pf_slide_t *s, int dir, int id);
