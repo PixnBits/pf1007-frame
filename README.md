@@ -11,7 +11,7 @@ Host tools: gcc, make, cmake, python3, Pillow. SDL2 headers are not required on 
 ```sh
 make test          # unit tests, then every --screen framebuffer against the screenshot renderer
 make screenshots   # night out/screens and day out/screens-day, both orientations
-make diff          # pixel delta vs DESIGN_DIR (default ~/pf1007/design/first-boot-v6.5)
+make diff          # pixel delta vs DESIGN_DIR (default ~/pf1007/design/first-boot-v6.6)
 make sim-build     # SDL2 binary; native if pkg-config sdl2, else docker/sim.Dockerfile
 make sim           # build and run the 1280x800 window
 make frame         # static armhf out/frame/pf1007-ui, then sha256sum
@@ -20,7 +20,7 @@ make fonts         # rebuild ui/fonts from the cached zips (needs network for np
 
 `make test` prints `1306 tests, 0 failures`, then `match 50`.
 
-`make diff` compares `out/screens` with the design directory and `out/screens-day` with `DESIGN_DIR/day/`. It skips `03-wifi-password-upper.png` and `03-wifi-password-caps.png` (night review renders, no design reference). Cache JPEGs are quality 90 (`pf1007-prescale --quality` overrides it) and already upright (EXIF orientation is applied at prescale; the decoder does not rotate). The photograph interior still will not match the design PNGs. See `docs/OPEN_QUESTIONS.md`.
+`make diff` compares `out/screens` with the design directory and `out/screens-day` with `DESIGN_DIR/day/`. It skips `03-wifi-password-upper.png` and `03-wifi-password-caps.png` (night review renders, no design reference). Screenshot placeholders are the lossless PNGs in `DESIGN_DIR/placeholders/fit/`, pasted at the layout photo rect. A missing file fails `make screenshots`. Cache JPEGs for the device stay quality 90 (`pf1007-prescale --quality` overrides it) and already upright (EXIF orientation is applied at prescale; the decoder does not rotate). The live photograph interior is not compared to the design PNGs. See `docs/OPEN_QUESTIONS.md`.
 
 `make frame` copies the OFL texts to `out/frame/share/doc/pf1007/fonts/`. The install path is `/usr/share/doc/pf1007/fonts/`. It also copies `assets/defaults/` (`*.land.jpg`, `*.port.jpg`, `*.json`) to `out/frame/share/pf1007/defaults/`. The install path is `/usr/share/pf1007/defaults/`. `tools/make_defaults.sh <originals-dir>` rebuilds those renditions at quality 90. The originals stay outside this repo. The script does not strip EXIF; whatever `pf1007-prescale` keeps is what is stored.
 
@@ -75,5 +75,5 @@ The simulator keeps config under `out/sim-config`. The frame binary uses `/confi
 - Slideshow taps are thirds of the logical view: left previous, centre the 8 s controls bar, right next. With the bar up, the photo area above it uses the same thirds.
 - Power key: the device named `axp20x-pek`. Short is a release under 1 s (blank / unblank). 1 s to 1.5 s is a dead band. Long fires at 1.5 s while the key is still down and opens screen 12.
 - Text is placed from the layout anchor: `label_y = at_y - (line_height - base_line)`, left / centre / right from the one-round width in `ui/type.c`. Glyphs are drawn in one pass after the widgets.
-- Screenshots are a memory display plus a tiny PNG writer (zlib stored blocks). Placeholder photos are the prescaled JPEGs embedded in the binary, so `--screen` matches on a device that has no `out/screen-photos`. They do not need SDL.
+- Screenshots are a memory display plus a tiny PNG writer (zlib stored blocks). They paste `placeholders/fit/*.png` with no JPEG step. The frame and the simulator still embed the prescaled placeholder JPEGs for `--screen` on a device that has no design tree. They do not need SDL.
 - Build and tests never open `/dev/input`, a backlight sysfs node, or a block device. The sysfs backlight tests use a temp directory.

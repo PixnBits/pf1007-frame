@@ -2,30 +2,134 @@
 
 #include "catalog.h"
 #include "decoder.h"
+#ifndef PF_SCREENSHOTS
 #include "placeholders.h"
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef PF_SCREENSHOTS
+/* Fitted photo pixels, XRGB8888, one buffer per letter and orientation. */
+static uint8_t *g_fit[3][2];
+static int g_fit_w[3][2], g_fit_h[3][2], g_fit_s[3][2];
+static int g_fit_ready;
+
+/* Contain-fit sizes from placeholders/fit/README.md. [letter][portrait]. */
+static const int k_fit_w[3][2] = {{1200, 800}, {1200, 800}, {533, 800}};
+static const int k_fit_h[3][2] = {{800, 533}, {800, 533}, {800, 1200}};
+
+static int fit_png_path(char *dst, size_t n, int which, int portrait) {
+    char design[512];
+    const char *env = getenv("DESIGN_DIR");
+    const char *home;
+    if (which < 0 || which > 2) return -1;
+    if (env && env[0]) {
+        snprintf(design, sizeof design, "%s", env);
+    } else {
+        home = getenv("HOME");
+        if (!home || !home[0]) return -1;
+        snprintf(design, sizeof design, "%s/pf1007/design/first-boot-v6.6", home);
+    }
+    snprintf(dst, n, "%s/placeholders/fit/photo-%c-%s.png", design, "ABC"[which],
+             portrait ? "port" : "land");
+    return 0;
+}
+
+static int read_u32_le(FILE *f, unsigned *out) {
+    unsigned char b[4];
+    if (fread(b, 1, 4, f) != 4) return -1;
+    *out = (unsigned)b[0] | ((unsigned)b[1] << 8) | ((unsigned)b[2] << 16) |
+           ((unsigned)b[3] << 24);
+    return 0;
+}
+
+static int load_one_fit(int which, int portrait) {
+    char png[640];
+    char raw[80];
+    FILE *pf;
+    FILE *f;
+    unsigned w = 0, h = 0;
+    size_t nbytes, got;
+    uint8_t *buf;
+    int ew, eh;
+    portrait = portrait ? 1 : 0;
+    if (fit_png_path(png, sizeof png, which, portrait) != 0) return -1;
+    pf = fopen(png, "rb");
+    if (!pf) {
+        fprintf(stderr, "pf1007-screens: missing placeholder PNG: %s\n", png);
+        return -1;
+    }
+    fclose(pf);
+    snprintf(raw, sizeof raw, "out/fit-photos/%c.%s.rgb", "ABC"[which],
+             portrait ? "port" : "land");
+    f = fopen(raw, "rb");
+    if (!f) {
+        fprintf(stderr, "pf1007-screens: missing placeholder PNG: %s\n", png);
+        fprintf(stderr, "pf1007-screens: fitted pixels were not written to %s\n", raw);
+        return -1;
+    }
+    ew = k_fit_w[which][portrait];
+    eh = k_fit_h[which][portrait];
+    if (read_u32_le(f, &w) != 0 || read_u32_le(f, &h) != 0) {
+        fprintf(stderr, "pf1007-screens: bad fitted placeholder for %s\n", png);
+        fclose(f);
+        return -1;
+    }
+    if ((int)w != ew || (int)h != eh) {
+        fprintf(stderr, "pf1007-screens: placeholder PNG %s is %ux%u, want %dx%d\n", png, w, h,
+                ew, eh);
+        fclose(f);
+        return -1;
+    }
+    nbytes = (size_t)w * (size_t)h * 4u;
+    buf = (uint8_t *)malloc(nbytes);
+    if (!buf) {
+        fclose(f);
+        return -1;
+    }
+    got = fread(buf, 1, nbytes, f);
+    fclose(f);
+    if (got != nbytes) {
+        fprintf(stderr, "pf1007-screens: short read of fitted placeholder %s\n", png);
+        free(buf);
+        return -1;
+    }
+    free(g_fit[which][portrait]);
+    g_fit[which][portrait] = buf;
+    g_fit_w[which][portrait] = (int)w;
+    g_fit_h[which][portrait] = (int)h;
+    g_fit_s[which][portrait] = (int)w * 4;
+    return 0;
+}
+
+int pf_shot_prepare(void) {
+    int which, portrait;
+    if (g_fit_ready) return 0;
+    for (which = 0; which < 3; which++) {
+        for (portrait = 0; portrait < 2; portrait++) {
+            if (load_one_fit(which, portrait) != 0) return -1;
+        }
+    }
+    g_fit_ready = 1;
+    return 0;
+}
+
+static int load_placeholder(int which, int portrait, pf_photo_frame_t *out) {
+    portrait = portrait ? 1 : 0;
+    if (!g_fit_ready || which < 0 || which > 2 || !out) return -1;
+    out->px = g_fit[which][portrait];
+    out->w = g_fit_w[which][portrait];
+    out->h = g_fit_h[which][portrait];
+    out->stride = g_fit_s[which][portrait];
+    return out->px ? 0 : -1;
+}
+#else
 static uint8_t *g_ph[3][2];
 static int g_ph_w[3][2], g_ph_h[3][2], g_ph_s[3][2];
 
-static char g_real_dir[512];
-static pf_cat_photo_t *g_cat;
-static int g_cat_n;
-static int g_cat_ready;
-
-typedef struct {
-    int used;
-    int index;
-    int portrait;
-    uint8_t *px;
-    int w, h, stride;
-} shot_cache_t;
-
-static shot_cache_t g_cache[8];
-static int g_cache_i;
+int pf_shot_prepare(void) { return 0; }
 
 static int load_placeholder(int which, int portrait, pf_photo_frame_t *out) {
     const uint8_t *jpg;
@@ -49,6 +153,23 @@ static int load_placeholder(int which, int portrait, pf_photo_frame_t *out) {
     out->stride = g_ph_s[which][portrait];
     return out->px ? 0 : -1;
 }
+#endif
+
+static char g_real_dir[512];
+static pf_cat_photo_t *g_cat;
+static int g_cat_n;
+static int g_cat_ready;
+
+typedef struct {
+    int used;
+    int index;
+    int portrait;
+    uint8_t *px;
+    int w, h, stride;
+} shot_cache_t;
+
+static shot_cache_t g_cache[8];
+static int g_cache_i;
 
 static int load_real(int index, int portrait, pf_photo_frame_t *out) {
     const char *path;

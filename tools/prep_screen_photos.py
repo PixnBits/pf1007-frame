@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Turn the design placeholders into pre-scaled JPEG renditions.
 
-The screenshot harness decodes out/screen-photos/{A,B,C}.{land,port}.jpg.
-If the design PNGs are missing, solid stand-ins of the same sizes are used.
+The frame and the simulator decode out/screen-photos/{A,B,C}.{land,port}.jpg
+for --screen. make screenshots does not use this script: it pastes
+placeholders/fit/*.png. If the design PNGs are missing, solid stand-ins of
+the same sizes are used.
 """
 
 import os
