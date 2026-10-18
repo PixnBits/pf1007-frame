@@ -30,6 +30,8 @@ struct pf_slide {
     int recode;
     int instant;
     int64_t bar_until;
+    int contact;
+    int bar_at_down;
     int64_t last_zone_ms;
     int pending_id;
     int pending_dir;
@@ -742,12 +744,66 @@ static pf_tap_result_t start_auto(pf_slide_t *s, int64_t now) {
     return PF_TAP_NEXT;
 }
 
+/* The band is on screen while its deadline is ahead, and also while a finger
+   that landed on it is still down (including a deadline the tick has not
+   painted yet). */
+static int bar_showing(const pf_slide_t *s, int64_t now) {
+    if (!s || s->bar_until == 0) return 0;
+    if (s->contact && s->bar_at_down) return 1;
+    return s->bar_until > now;
+}
+
+/* 1 when the band just hid. A finger that landed on it holds the band. */
+static int age_bar(pf_slide_t *s, int64_t now) {
+    if (!s || s->bar_until == 0) return 0;
+    if (s->contact && s->bar_at_down) {
+        if (s->bar_until <= now) s->bar_until = now + 8000;
+        return 0;
+    }
+    if (now >= s->bar_until) {
+        s->bar_until = 0;
+        return 1;
+    }
+    return 0;
+}
+
+/* A centre tap is the only action. A due interval waits for the next one. */
+static void postpone_due_auto(pf_slide_t *s, int64_t now) {
+    if (s->next_auto > 0 && now >= s->next_auto)
+        s->next_auto = now + (int64_t)s->interval_ms;
+}
+
+void pf_slide_finger(pf_slide_t *s, int64_t now, int down) {
+    if (!s) return;
+    if (down > 0) {
+        if (s->contact) return;
+        s->contact = 1;
+        if (s->bar_until != 0) {
+            s->bar_at_down = 1;
+            s->bar_until = now + 8000;
+        } else {
+            s->bar_at_down = 0;
+        }
+        return;
+    }
+    if (down < 0) {
+        s->contact = 0;
+        s->bar_at_down = 0;
+        return;
+    }
+    if (!s->contact) return;
+    if (s->bar_at_down && s->bar_until != 0)
+        s->bar_until = now + 8000;
+    s->contact = 0;
+    s->bar_at_down = 0;
+}
+
 pf_tap_result_t pf_slide_go(pf_slide_t *s, int64_t now, int dir) {
     pf_tap_result_t r;
     int up;
     if (!s || dir == 0) return PF_TAP_IGNORED;
-    if (s->bar_until && now >= s->bar_until) s->bar_until = 0;
-    up = s->bar_until > now;
+    age_bar(s, now);
+    up = bar_showing(s, now);
     r = start_move(s, now, dir);
     if (up && (r == PF_TAP_NEXT || r == PF_TAP_PREV)) s->bar_until = now + 8000;
     return r;
@@ -768,9 +824,9 @@ pf_tap_result_t pf_slide_zone_tap(pf_slide_t *s, int64_t now, int x, int y) {
     int dir;
     int id = 0, land = 0;
     if (!s) return PF_TAP_IGNORED;
-    if (s->bar_until && now >= s->bar_until) s->bar_until = 0;
+    age_bar(s, now);
     if (s->pending_id >= 0) return PF_TAP_DROPPED;
-    up = s->bar_until > now;
+    up = bar_showing(s, now);
     w = s->portrait ? 800 : 1280;
     bottom = up ? (s->portrait ? 910 : 558) : -1;
     z = pf_zone_at(w, bottom, x, y);
@@ -778,6 +834,7 @@ pf_tap_result_t pf_slide_zone_tap(pf_slide_t *s, int64_t now, int x, int y) {
     if (now - s->last_zone_ms < 400) return PF_TAP_DROPPED;
     if (z == PF_ZONE_CENTRE) {
         s->last_zone_ms = now;
+        postpone_due_auto(s, now);
         if (up) {
             s->bar_until = 0;
             return PF_TAP_BAR_HIDE;
@@ -830,7 +887,8 @@ static uint32_t sooner_at(uint32_t wait, int64_t when, int64_t now) {
 uint32_t pf_slide_next_ms(const pf_slide_t *s, int64_t now) {
     uint32_t w = UINT32_MAX;
     if (!s) return w;
-    w = sooner_at(w, s->bar_until, now);
+    if (!(s->contact && s->bar_at_down))
+        w = sooner_at(w, s->bar_until, now);
     w = sooner_at(w, s->caption_until, now);
     w = sooner_at(w, s->chip_until, now);
     w = sooner_at(w, s->sample_until, now);
@@ -846,7 +904,7 @@ uint32_t pf_slide_next_ms(const pf_slide_t *s, int64_t now) {
     }
     /* A ready user photo is not a deadline. Samples leave on the next
        interval, tap, or swipe. Returning 0 here spins the loop. */
-    if (!s->paused && s->back == 0 && s->n > 0) {
+    if (!s->contact && !s->paused && s->back == 0 && s->n > 0) {
         if (s->next_auto <= 0) return 0;
         w = sooner_at(w, s->next_auto, now);
     }
@@ -856,10 +914,7 @@ uint32_t pf_slide_next_ms(const pf_slide_t *s, int64_t now) {
 int pf_slide_tick(pf_slide_t *s, int64_t now) {
     int changed = 0;
     if (!s) return 0;
-    if (s->bar_until && now >= s->bar_until) {
-        s->bar_until = 0;
-        changed = 1;
-    }
+    if (age_bar(s, now)) changed = 1;
     if (s->caption_until > 0 && s->caption_until < INT64_MAX && now >= s->caption_until) {
         s->caption_until = 0;
         changed = 1;
@@ -876,11 +931,12 @@ int pf_slide_tick(pf_slide_t *s, int64_t now) {
         pf_slide_decode_done(s, now, 0, "timeout", (int)(now - s->pending_since));
         changed = 1;
     }
-    if (!s->paused && s->pending_id < 0 && s->back == 0 && s->n > 0 && s->next_auto <= 0) {
+    if (!s->contact && !s->paused && s->pending_id < 0 && s->back == 0 && s->n > 0 &&
+        s->next_auto <= 0) {
         on_commit(s, now);
         changed = 1;
     }
-    if (!s->paused && s->pending_id < 0 && s->back == 0 && s->n > 0 &&
+    if (!s->contact && !s->paused && s->pending_id < 0 && s->back == 0 && s->n > 0 &&
         s->next_auto > 0 && now >= s->next_auto) {
         pf_tap_result_t r = start_auto(s, now);
         if (r == PF_TAP_IGNORED) on_commit(s, now);
@@ -896,7 +952,7 @@ int pf_slide_loading(const pf_slide_t *s, int64_t now) {
 
 pf_slide_view_t pf_slide_view(const pf_slide_t *s, int64_t now) {
     if (!s || s->n <= 0) return PF_VIEW_EMPTY;
-    if (s->bar_until > now) return PF_VIEW_BAR;
+    if (bar_showing(s, now)) return PF_VIEW_BAR;
     if (pf_slide_loading(s, now)) return PF_VIEW_LOADING;
     if (s->wifi_lost_at >= 0 && now - s->wifi_lost_at >= 120000) return PF_VIEW_WIFI;
     if (!s->sync_ok) return PF_VIEW_SYNC;
@@ -949,7 +1005,7 @@ int pf_slide_prefetch_prev(const pf_slide_t *s) {
     return id;
 }
 int pf_slide_bar_up(const pf_slide_t *s, int64_t now) {
-    return s && s->bar_until > now;
+    return bar_showing(s, now);
 }
 int64_t pf_slide_bar_until(const pf_slide_t *s) { return s ? s->bar_until : 0; }
 int64_t pf_slide_last_zone_ms(const pf_slide_t *s) { return s ? s->last_zone_ms : 0; }

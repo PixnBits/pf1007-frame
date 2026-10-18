@@ -856,6 +856,54 @@ static void test_backlight(const char *dir) {
     pf_backlight_free(b);
 }
 
+static void test_bar_finger(void) {
+    pf_slide_t *s;
+    s = pf_slide_new(3);
+    pf_slide_set_instant(s, 1);
+    pf_slide_set_captions(s, 0);
+    pf_slide_set_interval(s, 30);
+    CHECK(pf_slide_tick(s, 1000) == 1);
+    CHECK(pf_slide_shown(s) == 0);
+    CHECK(pf_slide_zone_tap(s, 2000, 640, 10) == PF_TAP_BAR_SHOW);
+    CHECK(pf_slide_bar_until(s) == 10000);
+    pf_slide_finger(s, 9900, 1);
+    CHECK(pf_slide_bar_until(s) == 17900);
+    CHECK(pf_slide_bar_up(s, 18000) == 1);
+    CHECK(pf_slide_view(s, 18000) == PF_VIEW_BAR);
+    CHECK(pf_slide_tick(s, 18000) == 0);
+    CHECK(pf_slide_zone_tap(s, 18100, 1000, 10) == PF_TAP_NEXT);
+    pf_slide_finger(s, 18100, 0);
+    CHECK(pf_slide_shown(s) == 1);
+    CHECK(pf_slide_bar_up(s, 18100) == 1);
+    CHECK(pf_slide_bar_until(s) == 26100);
+
+    pf_slide_free(s);
+    s = pf_slide_new(3);
+    pf_slide_set_instant(s, 1);
+    pf_slide_set_captions(s, 0);
+    pf_slide_set_interval(s, 30);
+    CHECK(pf_slide_tick(s, 1000) == 1);
+    CHECK(pf_slide_zone_tap(s, 31000, 640, 10) == PF_TAP_BAR_SHOW);
+    CHECK(pf_slide_tick(s, 31000) == 0);
+    CHECK(pf_slide_shown(s) == 0);
+    CHECK(pf_slide_bar_up(s, 31000) == 1);
+
+    pf_slide_free(s);
+    s = pf_slide_new(2);
+    pf_slide_set_instant(s, 1);
+    pf_slide_set_captions(s, 0);
+    CHECK(pf_slide_zone_tap(s, 1000, 640, 10) == PF_TAP_BAR_SHOW);
+    pf_slide_finger(s, 1200, 1);
+    CHECK(pf_slide_zone_tap(s, 1200, 640, 10) == PF_TAP_DROPPED);
+    pf_slide_finger(s, 1200, 0);
+    CHECK(pf_slide_shown(s) == 0);
+    CHECK(pf_slide_bar_up(s, 9000) == 1);
+    CHECK(pf_slide_tick(s, 9200) == 1);
+    CHECK(pf_slide_bar_up(s, 9200) == 0);
+    CHECK(pf_slide_zone_tap(s, 9300, 640, 10) == PF_TAP_BAR_SHOW);
+    pf_slide_free(s);
+}
+
 void test_task2(int *n, int *fail) {
     char dir[] = "/tmp/pf1007-task2-XXXXXX";
     g_n = n;
@@ -867,6 +915,7 @@ void test_task2(int *n, int *fail) {
     }
     test_zones();
     test_slide_policy();
+    test_bar_finger();
     test_gesture_hold();
     test_mt();
     test_prescale(dir);

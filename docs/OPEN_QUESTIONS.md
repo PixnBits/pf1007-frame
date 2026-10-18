@@ -68,4 +68,6 @@ Numbers below are the original list. Resolved items stay numbered so older notes
 
 26. **Contacts already down.** After B0 the frame drains the touch fd once and feeds those edges to the splash hold, so a pair the driver reports on that read counts from the start. Whether `silead_ts` reports contacts that were already down before `open` is still unknown.
 
+29. **Finger-down while 20t is up.** A finger-down on the slideshow while the band is still on screen counts as a touch on the band. "Still on screen" includes a deadline that has passed but has not been repainted. The finger restarts the 8 s, and the band does not auto-hide while that finger is down. The tap or swipe is chosen from the band state at finger-down and applied once at finger-up. A finger-down that comes after the auto-hide repaint is a bare-slideshow tap: centre opens the band and leaves the photo. A centre tap that lands on a due interval postpones that advance, so the gesture is the only action. A zone tap dropped by the 400 ms debounce does not navigate or toggle; its finger-down still restarts the 8 s. A lift that is not a tap does not act, including a hold that outlasts 8 s.
+
 

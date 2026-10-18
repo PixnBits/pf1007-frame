@@ -2,6 +2,7 @@
 /* Headless slideshow touches through the frame's service_touch path.
    The fd is a socketpair. Nothing here opens a device node. */
 #include "app.h"
+#include "input.h"
 #include "touch_svc.h"
 #include "prescale.h"
 
@@ -83,6 +84,48 @@ static void service(void) {
     pf_touch_svc_fd(g_rd, g_ms);
     pf_app_idle();
     lv_timer_handler();
+}
+
+/* Device loop: touch, then lv_timer_handler, then idle. service() stays
+   the older order for the checks above this file's bar cases. */
+static void device_turn(void) {
+    pf_touch_svc_fd(g_rd, g_ms);
+    lv_timer_handler();
+    pf_app_idle();
+}
+
+/* Timer wakes while the finger stays down. No new evdev data. */
+static void hold_for(int ms) {
+    int left = ms;
+    while (left > 0) {
+        int step = left > 33 ? 33 : left;
+        g_ms += step;
+        left -= step;
+        lv_timer_handler();
+        pf_app_idle();
+    }
+}
+
+static void tap_dev(int x, int y) {
+    finger_down(x, y);
+    device_turn();
+    finger_up();
+    device_turn();
+}
+
+static void swipe_dev(int x0, int y0, int x1, int y1) {
+    int i;
+    g_ms += 500;
+    finger_down(x0, y0);
+    device_turn();
+    g_ms += 100;
+    for (i = 1; i <= 10; i++) {
+        int x = x0 + (x1 - x0) * i / 10;
+        int y = y0 + (y1 - y0) * i / 10;
+        finger_move(x, y);
+    }
+    finger_up();
+    device_turn();
 }
 
 static void tap(int x, int y) {
@@ -182,9 +225,9 @@ static int copy_file(const char *src, const char *dst) {
 
 static void wipe(const char *dir) {
     /* Only the rendition names this test writes. */
-    const char *stems[] = {"one", "two", "partial", "sample"};
+    const char *stems[] = {"one", "two", "partial", "sample", "extra"};
     int i;
-    for (i = 0; i < 4; i++) {
+    for (i = 0; i < 5; i++) {
         char path[512];
         snprintf(path, sizeof path, "%s/%s.land.jpg", dir, stems[i]);
         unlink(path);
@@ -419,6 +462,292 @@ static int left_on_samples(const char *user, const char *defs, const char *stage
     return 0;
 }
 
+static int showing_bar(void) {
+    const char *s = pf_app_test_live();
+    return s && (strcmp(s, "20t-tap-controls") == 0 ||
+                 strcmp(s, "20x-sample-photos-bar") == 0);
+}
+
+static int path_has(const char *stem) {
+    char frag[64];
+    const char *p = pf_app_test_path();
+    snprintf(frag, sizeof frag, "/%s.", stem);
+    return p && strstr(p, frag) != NULL;
+}
+
+static int live_is(const char *name) {
+    const char *s = pf_app_test_live();
+    return s && strcmp(s, name) == 0;
+}
+
+static void logical_to_raw(int lx, int ly, int *tx, int *ty) {
+    int px, py;
+    if (g_portrait) {
+        px = lx;
+        py = ly;
+    } else {
+        py = lx;
+        px = 799 - ly;
+    }
+    if (px < 0) px = 0;
+    if (py < 0) py = 0;
+    *tx = px * 640 / 800;
+    *ty = py * 960 / 1280;
+}
+
+static int bar_launch(const char *cfg, const char *photos, int *inited, int interval_s) {
+    lv_display_set_rotation(g_disp, g_portrait ? LV_DISPLAY_ROTATION_0 : LV_DISPLAY_ROTATION_270);
+    pf_app_test_set_portrait(g_portrait);
+    if (!*inited) {
+        pf_app_init(cfg, photos);
+        *inited = 1;
+    }
+    pf_app_test_launch(cfg, photos, 1, interval_s, 0);
+    if (strcmp(pf_app_test_live(), "20e-no-photos-yet") == 0) return -1;
+    if (pump() != 0) return -1;
+    return 0;
+}
+
+static void wake_only(void) {
+    lv_timer_handler();
+    pf_app_idle();
+}
+
+/* Bar open and closed, through the device touch order. samples selects
+   two built-in photos; otherwise two user photos. */
+static int bar_gestures(const char *user, const char *defs, int *inited, int samples) {
+    char cfg[] = "/tmp/pf1007-asan-bar-XXXXXX";
+    int lx, ly, cx, cy, rx, ry, sx0, sy0, sx1, sy1, px0, py0, px1, py1;
+    int ntx, nty, ptx, pty;
+    int64_t opened, acted;
+    const char *first = samples ? "extra" : "one";
+    const char *second = samples ? "sample" : "two";
+    const char *dir = samples ? defs : user;
+    if (!mkdtemp(cfg)) return -1;
+    orient_points(&lx, &ly, &cx, &cy, &rx, &ry, &sx0, &sy0, &sx1, &sy1, &px0, &py0, &px1, &py1);
+    setenv("PF_DEFAULTS_DIR", defs, 1);
+    wipe(user);
+    wipe(defs);
+    if (pf_prescale_file("out/test-photos/small.jpg", dir, first, "Album") != 0) return -1;
+    if (pf_prescale_file("out/test-photos/wide.jpg", dir, second, "Album") != 0) return -1;
+    if (bar_launch(cfg, user, inited, 3600) != 0) return -1;
+    if (samples) expire_chip_and_caption();
+    CHECK(path_has(first));
+    CHECK(live_is("20-slideshow"));
+
+    /* Centre, bar closed: open only. */
+    g_ms += 500;
+    tap_dev(cx, cy);
+    opened = g_ms;
+    CHECK(showing_bar());
+    CHECK(path_has(first));
+
+    /* Right above the band: next, bar stays, 8 s restarts from this tap. */
+    g_ms += 500;
+    tap_dev(rx, ry);
+    acted = g_ms;
+    if (pump() != 0) return -1;
+    CHECK(path_has(second));
+    CHECK(showing_bar());
+    g_ms = acted + 7999;
+    wake_only();
+    CHECK(showing_bar());
+    CHECK(path_has(second));
+    g_ms = acted + 8000;
+    wake_only();
+    CHECK(!showing_bar());
+    CHECK(path_has(second));
+
+    /* Left above the band: previous, bar stays. */
+    g_ms += 500;
+    tap_dev(cx, cy);
+    CHECK(showing_bar());
+    g_ms += 500;
+    tap_dev(lx, ly);
+    if (pump() != 0) return -1;
+    CHECK(path_has(first));
+    CHECK(showing_bar());
+
+    /* Centre, bar open: hide, photo unchanged. */
+    g_ms += 500;
+    tap_dev(cx, cy);
+    CHECK(!showing_bar());
+    CHECK(path_has(first));
+    CHECK(live_is("20-slideshow"));
+
+    /* Swipes with the bar open. */
+    g_ms += 500;
+    tap_dev(cx, cy);
+    CHECK(showing_bar());
+    swipe_dev(sx0, sy0, sx1, sy1);
+    if (pump() != 0) return -1;
+    CHECK(path_has(second));
+    CHECK(showing_bar());
+    swipe_dev(px0, py0, px1, py1);
+    if (pump() != 0) return -1;
+    CHECK(path_has(first));
+    CHECK(showing_bar());
+    g_ms += 500;
+    tap_dev(cx, cy);
+    CHECK(!showing_bar());
+    CHECK(path_has(first));
+
+    /* 400 ms debounce after opening: no navigate, no toggle.
+       Finger-down still restarts the 8 s. */
+    g_ms += 500;
+    tap_dev(cx, cy);
+    opened = g_ms;
+    CHECK(showing_bar());
+    g_ms += 200;
+    tap_dev(cx, cy);
+    acted = g_ms;
+    CHECK(showing_bar());
+    CHECK(path_has(first));
+    g_ms = opened + 8000;
+    wake_only();
+    CHECK(showing_bar());
+    CHECK(path_has(first));
+    g_ms = acted + 8000;
+    wake_only();
+    CHECK(!showing_bar());
+    CHECK(path_has(first));
+
+    /* Finger-down after the auto-hide repaint is a bare centre tap. */
+    g_ms += 500;
+    tap_dev(cx, cy);
+    opened = g_ms;
+    g_ms = opened + 8000;
+    wake_only();
+    CHECK(!showing_bar());
+    CHECK(path_has(first));
+    g_ms += 50;
+    tap_dev(cx, cy);
+    CHECK(showing_bar());
+    CHECK(path_has(first));
+    g_ms += 500;
+    tap_dev(cx, cy);
+    CHECK(!showing_bar());
+
+    /* Down at 7.9 s, up at 8.1 s: still the bar-open right tap. */
+    g_ms += 500;
+    tap_dev(cx, cy);
+    opened = g_ms;
+    CHECK(showing_bar());
+    g_ms = opened + 7900;
+    finger_down(rx, ry);
+    device_turn();
+    hold_for(200);
+    CHECK(showing_bar());
+    CHECK(path_has(first));
+    finger_up();
+    device_turn();
+    if (pump() != 0) return -1;
+    CHECK(path_has(second));
+    CHECK(showing_bar());
+
+    /* The band cannot auto-hide during a hold that outlasts 8 s.
+       One timer wake covers the whole gap; the finger stays down. */
+    g_ms += 1000;
+    finger_down(cx, cy);
+    device_turn();
+    g_ms += 9000;
+    wake_only();
+    CHECK(showing_bar());
+    CHECK(path_has(second));
+    finger_up();
+    device_turn();
+    CHECK(showing_bar());
+    CHECK(path_has(second));
+
+    /* Back to the first photo, then the band buttons. */
+    g_ms += 500;
+    tap_dev(lx, ly);
+    if (pump() != 0) return -1;
+    CHECK(path_has(first));
+    CHECK(showing_bar());
+    if (g_portrait) logical_to_raw(576, 1104, &ntx, &nty);
+    else logical_to_raw(1124, 652, &ntx, &nty);
+    g_ms += 500;
+    tap_dev(ntx, nty);
+    if (pump() != 0) return -1;
+    CHECK(path_has(second));
+    CHECK(showing_bar());
+    if (g_portrait) logical_to_raw(224, 1104, &ntx, &nty);
+    else logical_to_raw(820, 652, &ntx, &nty);
+    g_ms += 500;
+    tap_dev(ntx, nty);
+    if (pump() != 0) return -1;
+    CHECK(path_has(first));
+    CHECK(showing_bar());
+    if (g_portrait) logical_to_raw(400, 1104, &ptx, &pty);
+    else logical_to_raw(972, 652, &ptx, &pty);
+    g_ms += 500;
+    tap_dev(ptx, pty);
+    CHECK(showing_bar());
+    CHECK(path_has(first));
+    g_ms += 500;
+    tap_dev(cx, cy);
+    CHECK(live_is("20p-paused"));
+    CHECK(path_has(first));
+
+    pf_app_test_close();
+    return 0;
+}
+
+/* Centre tap on a due interval opens the bar and leaves the photo. */
+static int bar_interval(const char *user, const char *defs, int *inited) {
+    char cfg[] = "/tmp/pf1007-asan-iv-XXXXXX";
+    int lx, ly, cx, cy, rx, ry, sx0, sy0, sx1, sy1, px0, py0, px1, py1;
+    int64_t armed;
+    if (!mkdtemp(cfg)) return -1;
+    orient_points(&lx, &ly, &cx, &cy, &rx, &ry, &sx0, &sy0, &sx1, &sy1, &px0, &py0, &px1, &py1);
+    (void)lx; (void)ly; (void)rx; (void)ry;
+    (void)sx0; (void)sy0; (void)sx1; (void)sy1;
+    (void)px0; (void)py0; (void)px1; (void)py1;
+    setenv("PF_DEFAULTS_DIR", defs, 1);
+    wipe(user);
+    wipe(defs);
+    if (pf_prescale_file("out/test-photos/small.jpg", user, "one", "Album") != 0) return -1;
+    if (pf_prescale_file("out/test-photos/wide.jpg", user, "two", "Album") != 0) return -1;
+    if (bar_launch(cfg, user, inited, 30) != 0) return -1;
+    armed = g_ms;
+    CHECK(path_has("one"));
+    CHECK(live_is("20-slideshow"));
+
+    /* Down just before the tick, up after it. */
+    g_ms = armed + 29900;
+    finger_down(cx, cy);
+    device_turn();
+    CHECK(path_has("one"));
+    hold_for(200);
+    CHECK(path_has("one"));
+    CHECK(!showing_bar());
+    finger_up();
+    device_turn();
+    CHECK(showing_bar());
+    CHECK(path_has("one"));
+    device_turn();
+    CHECK(showing_bar());
+    CHECK(path_has("one"));
+
+    /* Hide, arm again by waiting out the postponed interval, tap on the tick. */
+    g_ms += 500;
+    tap_dev(cx, cy);
+    CHECK(!showing_bar());
+    CHECK(path_has("one"));
+    armed = g_ms;
+    g_ms = armed + 30000;
+    tap_dev(cx, cy);
+    CHECK(showing_bar());
+    CHECK(path_has("one"));
+    device_turn();
+    CHECK(showing_bar());
+    CHECK(path_has("one"));
+
+    pf_app_test_close();
+    return 0;
+}
+
 int main(void) {
     char user[] = "/tmp/pf1007-asan-user-XXXXXX";
     char defs[] = "/tmp/pf1007-asan-def-XXXXXX";
@@ -458,6 +787,18 @@ int main(void) {
         fprintf(stderr, "landscape left tap failed\n");
         return 1;
     }
+    if (bar_gestures(user, defs, &inited, 1) != 0) {
+        fprintf(stderr, "landscape sample bar failed\n");
+        return 1;
+    }
+    if (bar_gestures(user, defs, &inited, 0) != 0) {
+        fprintf(stderr, "landscape user bar failed\n");
+        return 1;
+    }
+    if (bar_interval(user, defs, &inited) != 0) {
+        fprintf(stderr, "landscape interval bar failed\n");
+        return 1;
+    }
 
     g_portrait = 1;
     if (scenario(user, defs, stage, &inited) != 0) {
@@ -466,6 +807,18 @@ int main(void) {
     }
     if (left_on_samples(user, defs, stage, &inited) != 0) {
         fprintf(stderr, "portrait left tap failed\n");
+        return 1;
+    }
+    if (bar_gestures(user, defs, &inited, 1) != 0) {
+        fprintf(stderr, "portrait sample bar failed\n");
+        return 1;
+    }
+    if (bar_gestures(user, defs, &inited, 0) != 0) {
+        fprintf(stderr, "portrait user bar failed\n");
+        return 1;
+    }
+    if (bar_interval(user, defs, &inited) != 0) {
+        fprintf(stderr, "portrait interval bar failed\n");
         return 1;
     }
 

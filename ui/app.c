@@ -1088,6 +1088,7 @@ void pf_app_mt_frame(int64_t t_ms, const pf_mt_edge_t *edges, int nedges,
         pf_hold_state_t hs = pf_hold_event(g_hold, t_ms, edges[i].id, edges[i].x,
                                             edges[i].y, edges[i].down);
         if (hs == PF_HOLD_DONE) {
+            if (g_slide) pf_slide_finger(g_slide, t_ms, -1);
             open_settings_from_hold();
             return;
         }
@@ -1095,6 +1096,7 @@ void pf_app_mt_frame(int64_t t_ms, const pf_mt_edge_t *edges, int nedges,
     }
     if (pf_hold_is_active(g_hold)) {
         if (!was) {
+            if (g_slide) pf_slide_finger(g_slide, t_ms, -1);
             hold_place();
             g_hold_fill = pf_hold_fill_px(536, 0, 3000);
             g_dirty = 1;
@@ -1107,23 +1109,43 @@ void pf_app_mt_frame(int64_t t_ms, const pf_mt_edge_t *edges, int nedges,
         g_hold_on = 0;
         g_dirty = 1;
     }
-    /* A new contact has not been classified yet. */
-    if (primary_down && !g_gest.tracking) g_slide_gest = 0;
-    kind = pf_gesture_pointer(&g_gest, t_ms, lx, ly, primary_down, n_down);
-    if (kind != PF_GEST_NONE) g_slide_gest = 1;
-    if (kind == PF_GEST_SWIPE_NEXT || kind == PF_GEST_SWIPE_PREV) {
-        if (!take_samples_on_nav()) pf_show_go(g_photos, t_ms, kind == PF_GEST_SWIPE_NEXT ? 1 : -1);
-    } else if (kind == PF_GEST_TAP) {
-        int w = g_portrait ? 800 : 1280;
-        int bottom = pf_slide_bar_up(g_slide, t_ms) ? (g_portrait ? 910 : 558) : -1;
-        pf_zone_t z = pf_zone_at(w, bottom, lx, ly);
-        if ((z == PF_ZONE_PREV || z == PF_ZONE_NEXT) && take_samples_on_nav()) {
-            g_dirty = 1;
-            return;
+    /* A new contact has not been classified yet. Finger-down on a band that
+       is still up restarts the 8 s and keeps it up until this finger lifts.
+       The lift applies one action from that latched state. */
+    {
+        int was_tracking = g_gest.tracking;
+        if (primary_down && !was_tracking) {
+            g_slide_gest = 0;
+            if (g_slide) pf_slide_finger(g_slide, t_ms, 1);
         }
-        pf_show_tap(g_photos, t_ms, lx, ly);
+        kind = pf_gesture_pointer(&g_gest, t_ms, lx, ly, primary_down, n_down);
+        if (!primary_down && was_tracking) {
+            int owned = 0;
+            if (kind == PF_GEST_SWIPE_NEXT || kind == PF_GEST_SWIPE_PREV) {
+                owned = 1;
+                if (!take_samples_on_nav())
+                    pf_show_go(g_photos, t_ms, kind == PF_GEST_SWIPE_NEXT ? 1 : -1);
+            } else if (kind == PF_GEST_TAP) {
+                int w = g_portrait ? 800 : 1280;
+                int bottom = (g_slide && pf_slide_bar_up(g_slide, t_ms))
+                                 ? (g_portrait ? 910 : 558) : -1;
+                pf_zone_t z = pf_zone_at(w, bottom, lx, ly);
+                /* Photo zones are this path. The band's own buttons are the
+                   widget click, once. A lift that is not a tap owns the click
+                   so a long press is not a second action. */
+                if (z == PF_ZONE_PREV || z == PF_ZONE_CENTRE || z == PF_ZONE_NEXT) {
+                    owned = 1;
+                    if (!((z == PF_ZONE_PREV || z == PF_ZONE_NEXT) && take_samples_on_nav()))
+                        pf_show_tap(g_photos, t_ms, lx, ly);
+                }
+            } else {
+                owned = 1;
+            }
+            g_slide_gest = owned;
+            if (g_slide) pf_slide_finger(g_slide, t_ms, 0);
+            g_dirty = 1;
+        }
     }
-    if (kind != PF_GEST_NONE) g_dirty = 1;
 }
 
 void pf_app_init(const char *config_dir, const char *photo_cli) {

@@ -138,6 +138,11 @@ int pf_slide_prefetch_next(const pf_slide_t *s);
 int pf_slide_prefetch_auto(const pf_slide_t *s);
 int pf_slide_prefetch_prev(const pf_slide_t *s);
 int pf_slide_bar_up(const pf_slide_t *s, int64_t now);
+/* down 1: finger landed on the slideshow. A band that has not been cleared
+   yet is latched and its 8 s restarts. down 0: finger-up. The 8 s refreshes
+   when that latched band is still up. down -1: drop the contact without a
+   new touch, when a two-finger hold takes the gesture. */
+void pf_slide_finger(pf_slide_t *s, int64_t now, int down);
 int64_t pf_slide_bar_until(const pf_slide_t *s);
 int64_t pf_slide_last_zone_ms(const pf_slide_t *s);
 int pf_slide_pending(const pf_slide_t *s);
