@@ -131,7 +131,12 @@
 
 #if defined(PF_TARGET_FRAME)
 #define LV_USE_LINUX_FBDEV 1
-#define LV_LINUX_FBDEV_RENDER_MODE LV_DISPLAY_RENDER_MODE_FULL
+/* PARTIAL so a dirty rect flushes itself. 1280 is the physical height:
+   800*1280*4 is one frame, and after ROTATION_270 a full logical frame
+   (stride 5120, 800 rows) still fits in that buffer as one flush.
+   DIRECT plus rotation would rotate the whole screen on the last flush. */
+#define LV_LINUX_FBDEV_RENDER_MODE LV_DISPLAY_RENDER_MODE_PARTIAL
+#define LV_LINUX_FBDEV_BUFFER_SIZE 1280
 #define LV_LINUX_FBDEV_BUFFER_COUNT 1
 #define LV_USE_EVDEV 1
 #else

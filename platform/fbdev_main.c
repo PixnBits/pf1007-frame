@@ -4,21 +4,61 @@
 #include "mt.h"
 #include "backlight.h"
 #include "screen_names.h"
+#include "fb_present.h"
 
 #include <fcntl.h>
 #include <poll.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
 
+#include <linux/fb.h>
 #include <linux/input.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/timerfd.h>
 
 static lv_display_t *g_disp;
 static int g_px, g_py, g_pressed;
 static pf_mt_state_t g_mt, g_mt_prev;
+static uint8_t *g_fb;
+static int g_fb_w, g_fb_h, g_fb_stride;
+
+/* Second mapping of the fb the driver already opened. Tests never call this.
+   Stock PARTIAL flush would also rotate the rect; this is the path the
+   present test checks, so the device and the test share one blit. */
+static int map_fb(void) {
+    struct fb_var_screeninfo vinfo;
+    struct fb_fix_screeninfo finfo;
+    int fd = open("/dev/fb0", O_RDWR | O_CLOEXEC);
+    void *p;
+    if (fd < 0) return -1;
+    if (ioctl(fd, FBIOGET_VSCREENINFO, &vinfo) < 0 || ioctl(fd, FBIOGET_FSCREENINFO, &finfo) < 0) {
+        close(fd);
+        return -1;
+    }
+    g_fb_w = (int)vinfo.xres;
+    g_fb_h = (int)vinfo.yres;
+    g_fb_stride = (int)finfo.line_length;
+    if (g_fb_w < 1 || g_fb_h < 1 || g_fb_stride < 4 || finfo.smem_len < (size_t)g_fb_stride) {
+        close(fd);
+        return -1;
+    }
+    p = mmap(NULL, finfo.smem_len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    close(fd);
+    if (p == MAP_FAILED) return -1;
+    g_fb = (uint8_t *)p;
+    return 0;
+}
+
+static void frame_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px) {
+    if (g_fb && area && px)
+        pf_present_area(disp, area, px, g_fb, g_fb_w, g_fb_h, g_fb_stride);
+    lv_display_flush_ready(disp);
+}
 
 static void pointer_read(lv_indev_t *indev, lv_indev_data_t *data) {
     (void)indev;
@@ -152,6 +192,10 @@ int main(int argc, char **argv) {
     /* Physical fb is 800x1280. ROTATION_270 matches SPEC §4.2 R0:
        panel(px,py) -> logical(lx=py, ly=799-px). ROTATION_90 does not. */
     lv_display_set_rotation(disp, LV_DISPLAY_ROTATION_270);
+    if (map_fb() == 0)
+        lv_display_set_flush_cb(disp, frame_flush);
+    else
+        fprintf(stderr, "pf1007: framebuffer map failed; stock flush kept\n");
     g_disp = disp;
 
     touch = lv_indev_create();

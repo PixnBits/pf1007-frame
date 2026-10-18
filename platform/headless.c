@@ -457,10 +457,13 @@ static int match_screens(void) {
     return 0;
 }
 
+extern int pf_test_present(void);
+
 int main(int argc, char **argv) {
     lv_init();
     if (pf_shot_prepare() != 0) return 1;
     if (argc > 1 && strcmp(argv[1], "--match") == 0) {
+        if (pf_test_present() != 0) return 1;
         lv_tick_set_cb(match_tick);
         return match_screens();
     }

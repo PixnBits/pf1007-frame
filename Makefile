@@ -49,14 +49,15 @@ TEST_SRCS := tests/test_main.c tests/test_task2.c tests/test_task3.c tests/test_
 	backend/store.c backend/wifi_sched.c platform/backlight.c platform/boot.c platform/light.c \
 	ui/kbd.c ui/screen_names.c ui/specbits.c $(PHOTO_SRCS)
 SCREEN_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/pngwrite.c \
-	platform/headless.c platform/backlight.c input/input.c input/mt.c $(PHOTO_SRCS) \
+	platform/headless.c platform/backlight.c platform/fb_present.c tests/test_present.c \
+	input/input.c input/mt.c $(PHOTO_SRCS) \
 	out/gen/standin_10.c
 SIM_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/sim_sdl.c \
 	platform/backlight.c input/input.c input/mt.c $(PHOTO_SRCS) out/gen/placeholders.c \
 	out/gen/standin_10.c \
 	$(wildcard third_party/lvgl/src/drivers/sdl/*.c)
 FRAME_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) input/input.c input/mt.c \
-	platform/backlight.c platform/fbdev_main.c $(PHOTO_SRCS) out/gen/placeholders.c \
+	platform/backlight.c platform/fb_present.c platform/fbdev_main.c $(PHOTO_SRCS) out/gen/placeholders.c \
 	out/gen/standin_10.c \
 	third_party/lvgl/src/drivers/display/fb/lv_linux_fbdev.c \
 	third_party/lvgl/src/drivers/evdev/lv_evdev.c

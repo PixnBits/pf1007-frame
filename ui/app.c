@@ -58,6 +58,8 @@ static pf_gesture_t g_gest;
 static pf_hold_t *g_hold;
 static pf_backlight_t *g_bl;
 static pf_splash_t *g_splash;
+static int g_splash_panel;
+static int g_splash_hx, g_splash_hy, g_splash_hf;
 static pf_wifi_sched_t *g_wifi;
 static pf_light_t *g_light;
 static int g_splashing;
@@ -342,7 +344,12 @@ static void end_hold(pf_btn_state_t st) {
         g_dirty = 1;
         return;
     }
-    if (st == PF_BTN_ACTIVE) g_dirty = 1;
+    if (st == PF_BTN_ACTIVE) {
+        /* A full redraw is already queued. Otherwise only the new columns. */
+        if (!g_dirty && g_btn)
+            pf_render_btn_fill(pf_btn_hold_fill_px(g_btn, now_ms()));
+        return;
+    }
 }
 
 static void do_action_key(const char *id) {
@@ -1056,7 +1063,7 @@ void pf_app_mt_frame(int64_t t_ms, const pf_mt_edge_t *edges, int nedges,
     if (g_splashing && g_splash) {
         for (i = 0; i < nedges; i++)
             pf_splash_fingers(g_splash, t_ms, edges[i].id, edges[i].x, edges[i].y, edges[i].down);
-        g_dirty = 1;
+        /* Idle decides a full redraw (panel appears or moves) or a fill strip. */
         return;
     }
     if (g_wifi) pf_wifi_sched_set_finger(g_wifi, t_ms, n_down > 0);
@@ -1189,6 +1196,7 @@ static int take_samples_on_nav(void) {
 
 static void leave_splash(void) {
     g_splashing = 0;
+    g_splash_panel = 0;
     g_boot_ready = 1;
     g_started = 1;
     if (g_boot_recovery) {
@@ -1378,6 +1386,10 @@ void pf_app_render(void) {
             opt.hold_title = "Keep holding for recovery";
         }
         pf_render_layout(L, &opt);
+        g_splash_panel = opt.hold_live ? 1 : 0;
+        g_splash_hx = hx;
+        g_splash_hy = hy;
+        g_splash_hf = hf;
         return;
     }
     if (g_pin) {
@@ -1444,6 +1456,32 @@ void pf_app_render(void) {
     rearm_press();
 }
 
+/* First appearance or a move is a full redraw. A fill change is the strip. */
+static void splash_hold_sync(void) {
+    int hx = 0, hy = 0, hf = 0;
+    if (!g_splashing || !g_splash) return;
+    if (!pf_splash_hold_live(g_splash)) {
+        if (g_splash_panel) {
+            g_splash_panel = 0;
+            g_dirty = 1;
+        }
+        return;
+    }
+    pf_splash_hold_geom(g_splash, now_ms(), 1280, 800, &hx, &hy, &hf);
+    if (!g_splash_panel || g_dirty || hx != g_splash_hx || hy != g_splash_hy) {
+        g_splash_hx = hx;
+        g_splash_hy = hy;
+        g_splash_hf = hf;
+        g_splash_panel = 1;
+        g_dirty = 1;
+        return;
+    }
+    if (hf != g_splash_hf) {
+        g_splash_hf = hf;
+        pf_render_hold_fill(hf);
+    }
+}
+
 void pf_app_idle(void) {
     int64_t t = now_ms();
     lv_indev_t *in;
@@ -1469,7 +1507,7 @@ void pf_app_idle(void) {
                 snprintf(g_screen, sizeof g_screen, "%s", id);
                 g_dirty = 1;
             }
-            if (pf_splash_hold_live(g_splash)) g_dirty = 1;
+            splash_hold_sync();
         }
         if (!g_quick_cleared && boot >= 30000) {
             pf_boot_quick_clear();

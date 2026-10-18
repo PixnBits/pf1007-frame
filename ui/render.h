@@ -54,5 +54,7 @@ void pf_render_blank(int w, int h);
 void pf_render_kit(int w, int h);
 /* Resize the live hold fill. No-op until a hold panel has been drawn. */
 void pf_render_hold_fill(int fill_px);
+/* Resize the live hold-button fill. No-op until that button has been drawn. */
+void pf_render_btn_fill(int fill_px);
 
 #endif

@@ -21,6 +21,10 @@ static uint8_t *g_standin_px[2];
 static lv_image_dsc_t g_standin_dsc[2];
 static lv_obj_t *g_hold_clip;
 static int g_hold_track_w;
+static int g_hold_fill_px;
+static lv_obj_t *g_btn_clip;
+static int g_btn_track_w;
+static int g_btn_fill_px;
 static lv_obj_t *g_dot_ov[8];
 static int g_dot_sz[8];
 static int g_dot_n;
@@ -62,21 +66,22 @@ static lv_obj_t *make_rect(lv_obj_t *parent, int x, int y, int w, int h,
     return o;
 }
 
-static void draw_fill(lv_obj_t *parent, int x, int y, int w, int h,
-                      int permille, uint32_t track, uint32_t fill, int radius) {
+static lv_obj_t *draw_fill(lv_obj_t *parent, int x, int y, int w, int h,
+                           int permille, uint32_t track, uint32_t fill, int radius) {
     lv_obj_t *outer;
     lv_obj_t *clip;
     int fw;
     outer = make_rect(parent, x, y, w, h, track, LV_OPA_COVER, radius, 0, 0);
-    if (!outer) return;
+    if (!outer) return NULL;
     lv_obj_set_style_clip_corner(outer, true, 0);
-    if (permille <= 0) return;
+    if (permille <= 0) return NULL;
     fw = (w * permille + 500) / 1000;
     if (fw < 1) fw = 1;
     if (fw > w) fw = w;
     clip = make_rect(outer, 0, 0, fw, h, track, LV_OPA_TRANSP, 0, 0, 0);
-    if (!clip) return;
+    if (!clip) return NULL;
     make_rect(clip, 0, 0, w, h, fill, LV_OPA_COVER, radius, 0, 0);
+    return clip;
 }
 
 static uint32_t col_or(int id, int fallback) {
@@ -522,6 +527,19 @@ static lv_obj_t *place_icon(lv_obj_t *scr, const pf_el_t *e, int icon, int size,
     return img;
 }
 
+/* Live busy-dot overlay. Explicit size so a frame change does not mark the
+   parent layout dirty, and no pad or shadow past the glyph. */
+static void pin_icon(lv_obj_t *img, int w, int h) {
+    if (!img || w < 1 || h < 1) return;
+    lv_obj_set_size(img, w, h);
+    lv_obj_set_style_pad_all(img, 0, 0);
+    lv_obj_set_style_border_width(img, 0, 0);
+    lv_obj_set_style_outline_width(img, 0, 0);
+    lv_obj_set_style_shadow_width(img, 0, 0);
+    lv_obj_set_style_bg_opa(img, LV_OPA_TRANSP, 0);
+    lv_obj_set_clickable(img, false);
+}
+
 static int icon_level_for(const pf_el_t *e) {
     if (e->icon == PF_ICON_WIFI || e->icon == PF_ICON_WIFI_OFF) {
         if (e->level > 3) return 3;
@@ -550,6 +568,11 @@ static void dots_stop(void) {
     g_dot_n = 0;
     g_dot_frame = 0;
     g_hold_clip = NULL;
+    g_hold_track_w = 0;
+    g_hold_fill_px = 0;
+    g_btn_clip = NULL;
+    g_btn_track_w = 0;
+    g_btn_fill_px = 0;
 }
 
 static void dots_cb(lv_timer_t *tm) {
@@ -561,7 +584,6 @@ static void dots_cb(lv_timer_t *tm) {
         if (!g_dot_ov[i]) continue;
         dsc = pf_icon_dsc(PF_ICON_DOTS, g_dot_sz[i], g_dot_frame);
         if (dsc) lv_image_set_src(g_dot_ov[i], dsc);
-        lv_obj_invalidate(g_dot_ov[i]);
     }
 }
 
@@ -604,6 +626,7 @@ static void draw_hold_panel(lv_obj_t *scr) {
     if (!clip) return;
     make_rect(clip, 0, 0, 536, 10, pf_theme_color(PF_C_ACCENT_2), LV_OPA_COVER, 5, 0, 0);
     g_hold_clip = clip;
+    g_hold_fill_px = fw;
 }
 
 /* 06k/06g have no symbols layout. The wide space cell splits into ` / space / |. */
@@ -637,18 +660,57 @@ static void draw_symbol_space_split(lv_obj_t *scr) {
     place_icon(scr, &icon, PF_ICON_SPACE, 40, 255, PF_C_TEXT);
 }
 
-void pf_render_hold_fill(int fill_px) {
-    if (!g_hold_clip || g_hold_track_w < 1) return;
+/* Grow or shrink a clip. set_width only marks layout dirty; the refresh
+   would then invalidate the whole clip. Settle layout while invalidation
+   is off, then flush the columns between the old and new edges, plus 2 px. */
+static void apply_fill(lv_obj_t *clip, int track_w, int *cur, int fill_px) {
+    lv_display_t *disp;
+    lv_obj_t *track;
+    lv_area_t track_area;
+    lv_area_t strip;
+    int old, lo, hi;
+    if (!clip || track_w < 1 || !cur) return;
     if (fill_px < 0) fill_px = 0;
-    if (fill_px > g_hold_track_w) fill_px = g_hold_track_w;
-    if (fill_px < 1) {
-        lv_obj_add_flag(g_hold_clip, LV_OBJ_FLAG_HIDDEN);
-    } else {
-        lv_obj_remove_flag(g_hold_clip, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_set_width(g_hold_clip, fill_px);
+    if (fill_px > track_w) fill_px = track_w;
+    old = lv_obj_is_hidden(clip) ? 0 : (int)lv_obj_get_width(clip);
+    if (fill_px == old) {
+        *cur = fill_px;
+        return;
     }
-    lv_obj_invalidate(g_hold_clip);
+    disp = lv_obj_get_display(clip);
+    if (disp) lv_display_enable_invalidation(disp, false);
+    if (fill_px < 1)
+        lv_obj_set_hidden(clip, true);
+    else {
+        lv_obj_set_hidden(clip, false);
+        lv_obj_set_width(clip, fill_px);
+    }
+    lv_obj_update_layout(clip);
+    if (disp) lv_display_enable_invalidation(disp, true);
+    *cur = fill_px;
+    track = lv_obj_get_parent(clip);
+    if (!track) {
+        lv_obj_invalidate(clip);
+        lv_refr_now(NULL);
+        return;
+    }
+    lo = old < fill_px ? old : fill_px;
+    hi = old > fill_px ? old : fill_px;
+    lv_obj_get_coords(track, &track_area);
+    strip.x1 = track_area.x1 + lo - 2;
+    strip.x2 = track_area.x1 + hi + 1;
+    strip.y1 = track_area.y1;
+    strip.y2 = track_area.y2;
+    lv_obj_invalidate_area(track, &strip);
     lv_refr_now(NULL);
+}
+
+void pf_render_hold_fill(int fill_px) {
+    apply_fill(g_hold_clip, g_hold_track_w, &g_hold_fill_px, fill_px);
+}
+
+void pf_render_btn_fill(int fill_px) {
+    apply_fill(g_btn_clip, g_btn_track_w, &g_btn_fill_px, fill_px);
 }
 
 void pf_render_blank(int w, int h) {
@@ -722,9 +784,16 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
             make_rect(scr, e->x, e->y, e->w, e->h,
                       pf_theme_color(PF_C_ACCENT), LV_OPA_COVER, 6, 0, 0);
         } else if (e->kind == PF_EL_BUTTON && e->variant == PF_VAR_HOLD) {
+            lv_obj_t *clip;
             perm = hold_perm(e);
-            draw_fill(scr, e->x, e->y, e->w, e->h, perm,
-                      pf_theme_color(PF_C_HOLD), pf_theme_color(PF_C_HOLD_2), 6);
+            clip = draw_fill(scr, e->x, e->y, e->w, e->h, perm,
+                             pf_theme_color(PF_C_HOLD), pf_theme_color(PF_C_HOLD_2), 6);
+            if (clip && g_opt && g_opt->hold_permille &&
+                g_opt->hold_permille(e, g_opt->click_ud) >= 0) {
+                g_btn_clip = clip;
+                g_btn_track_w = e->w;
+                g_btn_fill_px = lv_obj_get_width(clip);
+            }
         } else if (e->kind == PF_EL_KEY && e->variant == PF_VAR_MOD) {
             make_rect(scr, e->x, e->y, e->w, e->h,
                       pf_theme_color(PF_C_SURFACE), LV_OPA_COVER, 0, 0, 0);
@@ -803,6 +872,8 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
             place_icon(scr, e, PF_ICON_DOTS, side, 255, PF_C_TEXT_3);
             ov = place_icon(scr, e, PF_ICON_DOTS, side, g_dot_frame, PF_C_ACCENT);
             if (ov && g_dot_n < 8) {
+                const lv_image_dsc_t *dsc = pf_icon_dsc(PF_ICON_DOTS, side, g_dot_frame);
+                if (dsc) pin_icon(ov, (int)dsc->header.w, (int)dsc->header.h);
                 g_dot_ov[g_dot_n] = ov;
                 g_dot_sz[g_dot_n] = side;
                 g_dot_n++;
