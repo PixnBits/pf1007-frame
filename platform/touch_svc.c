@@ -60,6 +60,11 @@ void pf_touch_svc_init(lv_display_t *disp) {
 
 lv_indev_t *pf_touch_svc_indev(void) { return g_touch; }
 
+void pf_touch_svc_seed(int fd, int (*ioctl_fn)(int fd, unsigned long req, void *arg)) {
+    pf_mt_seed(&g_mt, fd, ioctl_fn);
+    pf_mt_seed(&g_mt_prev, fd, ioctl_fn);
+}
+
 void pf_touch_svc_fd(int fd, int64_t now_ms) {
     struct input_event ev;
     if (fd < 0) return;

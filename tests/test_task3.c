@@ -228,21 +228,44 @@ static void test_slideshow(void) {
     CHECK(pf_slide_cache_prev(slide) == 0);
     CHECK(pf_slide_pending(slide) < 0);
 
-    CHECK(pf_show_tap(sh, 2800, 1100, 10) == PF_TAP_IGNORED);
-    CHECK(pf_show_index(sh) == 1);
-    CHECK(frame_sum(sh) == sum1);
-
-    CHECK(pf_show_tap(sh, 3600, 10, 10) == PF_TAP_PREV);
+    /* Next on the last photo wraps to the first. The pump that landed on
+       photo 1 prefetched that wrap, so the tap is one cached action. */
+    CHECK(pf_show_tap(sh, 2800, 1100, 10) == PF_TAP_NEXT);
+    if (pf_slide_pending(slide) >= 0) {
+        gate_release();
+        CHECK(pf_show_wait(sh, 2000) > 0);
+        pf_show_drain(sh);
+        CHECK(pf_show_pump(sh, 2800));
+    }
     CHECK(pf_slide_pending(slide) < 0);
-    CHECK(!pf_show_loading(sh, 3600));
     CHECK(pf_show_index(sh) == 0);
     CHECK(frame_sum(sh) == sum0);
-    pf_show_pump(sh, 3900);
+    pf_show_pump(sh, 3200);
     CHECK(pf_show_index(sh) == 0);
-    CHECK(!pf_show_loading(sh, 3900));
-    CHECK(strcmp(pf_show_screen(sh, 3900), "20-slideshow") == 0);
+    CHECK(!pf_show_loading(sh, 3200));
 
-    CHECK(pf_show_tap(sh, 4300, 10, 10) == PF_TAP_IGNORED);
+    CHECK(pf_show_tap(sh, 4000, 10, 10) == PF_TAP_PREV);
+    if (pf_slide_pending(slide) >= 0) {
+        gate_release();
+        CHECK(pf_show_wait(sh, 2000) > 0);
+        pf_show_drain(sh);
+        CHECK(pf_show_pump(sh, 4000));
+    }
+    CHECK(pf_slide_pending(slide) < 0);
+    CHECK(!pf_show_loading(sh, 4000));
+    CHECK(pf_show_index(sh) == 1);
+    CHECK(frame_sum(sh) == sum1);
+    pf_show_pump(sh, 4400);
+    CHECK(strcmp(pf_show_screen(sh, 4400), "20-slideshow") == 0);
+
+    CHECK(pf_show_tap(sh, 5000, 10, 10) == PF_TAP_PREV);
+    if (pf_slide_pending(slide) >= 0) {
+        gate_release();
+        CHECK(pf_show_wait(sh, 2000) > 0);
+        pf_show_drain(sh);
+        CHECK(pf_show_pump(sh, 5000));
+    }
+    CHECK(pf_slide_pending(slide) < 0);
     CHECK(pf_show_index(sh) == 0);
     CHECK(frame_sum(sh) == sum0);
 

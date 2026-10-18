@@ -34,6 +34,10 @@ static int g_dot_sz[8];
 static int g_dot_n;
 static int g_dot_frame;
 static lv_timer_t *g_dot_timer;
+static lv_obj_t *g_pause_img;
+static lv_area_t g_pause_area;
+static int g_pause_side;
+static int g_pause_level;
 
 static int name_is(const pf_el_t *e, const char *want) {
     const char *s = pf_str(e->name);
@@ -725,6 +729,23 @@ void pf_render_btn_fill(int fill_px) {
     apply_fill(g_btn_clip, g_btn_track_w, &g_btn_fill_px, fill_px);
 }
 
+void pf_render_pause_play(int play) {
+    const lv_image_dsc_t *dsc;
+    lv_display_t *disp;
+    lv_obj_t *scr;
+    if (!g_pause_img) return;
+    dsc = pf_icon_dsc(play ? PF_ICON_PLAY : PF_ICON_PAUSE, g_pause_side, g_pause_level);
+    if (!dsc) return;
+    disp = lv_obj_get_display(g_pause_img);
+    /* set_src must not dirty the screen. The flush is the control rect. */
+    if (disp) lv_display_enable_invalidation(disp, false);
+    lv_image_set_src(g_pause_img, dsc);
+    if (disp) lv_display_enable_invalidation(disp, true);
+    scr = lv_obj_get_screen(g_pause_img);
+    if (scr) lv_obj_invalidate_area(scr, &g_pause_area);
+    lv_refr_now(NULL);
+}
+
 void pf_render_blank(int w, int h) {
     dots_stop();
     pf_theme_set(1);
@@ -755,6 +776,7 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
     g_layout = layout;
     g_photo_n = 0;
     g_live_caret_x = -1;
+    g_pause_img = NULL;
     pf_theme_set(night);
     scr = new_screen(layout->w, layout->h);
     if (letterbox(layout))
@@ -888,6 +910,26 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
         }
         side = e->w > e->h ? e->w : e->h;
         color = icon_color_for(e);
+        if (name_is(e, "tap.pause.icon")) {
+            const pf_el_t *hit = find_name("tap.pause");
+            int icon = e->icon;
+            if (g_opt && g_opt->pause_is_play) icon = PF_ICON_PLAY;
+            g_pause_side = side;
+            g_pause_level = icon_level_for(e);
+            g_pause_img = place_icon(scr, e, icon, side, g_pause_level, color);
+            if (hit) {
+                g_pause_area.x1 = hit->x;
+                g_pause_area.y1 = hit->y;
+                g_pause_area.x2 = hit->x + hit->w - 1;
+                g_pause_area.y2 = hit->y + hit->h - 1;
+            } else {
+                g_pause_area.x1 = e->x;
+                g_pause_area.y1 = e->y;
+                g_pause_area.x2 = e->x + e->w - 1;
+                g_pause_area.y2 = e->y + e->h - 1;
+            }
+            continue;
+        }
         if (e->icon == PF_ICON_DOTS && g_opt && g_opt->dots_live) {
             lv_obj_t *ov;
             place_icon(scr, e, PF_ICON_DOTS, side, 255, PF_C_TEXT_3);

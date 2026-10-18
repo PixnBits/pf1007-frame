@@ -601,6 +601,97 @@ static int hold_button(const char *id, const char *btn_name, int portrait, int r
     return 0;
 }
 
+static int flush_inside(int x, int y, int w, int h) {
+    int i;
+    if (g_overflow || g_n < 1) return 0;
+    for (i = 0; i < g_n; i++) {
+        const lv_area_t *a = &g_areas[i];
+        if (is_full(a)) return 0;
+        if (a->x1 < x - 2 || a->y1 < y - 2) return 0;
+        if (a->x2 > x + w + 1 || a->y2 > y + h + 1) return 0;
+    }
+    return 1;
+}
+
+static int fb_hit_changed(const uint8_t *before, int x, int y, int w, int h) {
+    lv_area_t a;
+    int ix, iy;
+    a.x1 = x;
+    a.y1 = y;
+    a.x2 = x + w - 1;
+    a.y2 = y + h - 1;
+    lv_display_rotate_area(g_disp, &a);
+    if (a.x1 < 0) a.x1 = 0;
+    if (a.y1 < 0) a.y1 = 0;
+    if (a.x2 >= g_fb_w) a.x2 = g_fb_w - 1;
+    if (a.y2 >= g_fb_h) a.y2 = g_fb_h - 1;
+    for (iy = a.y1; iy <= a.y2; iy++) {
+        for (ix = a.x1; ix <= a.x2; ix++) {
+            const uint8_t *ap = before + (size_t)iy * (size_t)g_fb_stride + (size_t)ix * 4u;
+            const uint8_t *bp = g_fb + (size_t)iy * (size_t)g_fb_stride + (size_t)ix * 4u;
+            if (rgb_diff(ap, bp)) return 1;
+        }
+    }
+    return 0;
+}
+
+static int pause_one(int play, int x, int y, int w, int h, uint8_t *snap, size_t bytes) {
+    memcpy(snap, g_fb, bytes);
+    g_n = 0;
+    g_overflow = 0;
+    pf_render_pause_play(play);
+    if (!flush_inside(x, y, w, h)) {
+        fprintf(stderr, "present pause play=%d flushes %d overflow %d\n", play, g_n, g_overflow);
+        if (g_n > 0)
+            fprintf(stderr, "  area %d,%d-%d,%d hit %d,%d %dx%d\n",
+                    (int)g_areas[0].x1, (int)g_areas[0].y1,
+                    (int)g_areas[0].x2, (int)g_areas[0].y2, x, y, w, h);
+        return -1;
+    }
+    if (!fb_outside_areas(snap, g_areas, g_n)) {
+        fprintf(stderr, "present pause play=%d changed pixels outside the flush\n", play);
+        return -1;
+    }
+    if (!fb_hit_changed(snap, x, y, w, h)) {
+        fprintf(stderr, "present pause play=%d changed no pixels in the control\n", play);
+        return -1;
+    }
+    return 0;
+}
+
+/* Pause and play, while 20t is up. Only the 120x112 control rect flushes. */
+static int pause_icon(int portrait, int rotated) {
+    const pf_layout_t *L = pf_layout_get("20t-tap-controls", portrait);
+    const pf_el_t *hit;
+    pf_render_opts_t opt;
+    uint8_t *snap;
+    size_t bytes;
+    int n;
+    if (!L) return -1;
+    hit = find_el(L, "tap.pause");
+    if (!hit || hit->w < 8 || hit->h < 8) return -1;
+    if (open_logical(L, rotated, 1) != 0) return -1;
+    pf_shot_opts(&opt, 1);
+    n = begin_render(L, &opt);
+    if (n != 1 || !is_full(&g_areas[0])) {
+        fprintf(stderr, "present 20t p%d r%d first flush %d\n", portrait, rotated, n);
+        return -1;
+    }
+    bytes = (size_t)g_fb_h * (size_t)g_fb_stride;
+    snap = (uint8_t *)malloc(bytes);
+    if (!snap) return -1;
+    g_n = 0;
+    g_overflow = 0;
+    if (pause_one(1, hit->x, hit->y, hit->w, hit->h, snap, bytes) != 0 ||
+        pause_one(0, hit->x, hit->y, hit->w, hit->h, snap, bytes) != 0) {
+        free(snap);
+        return -1;
+    }
+    free(snap);
+    printf("present pause p%d r%d %dx%d\n", portrait, rotated, hit->w, hit->h);
+    return 0;
+}
+
 int pf_test_present(void) {
     int i, p, rot;
     static const char *btns[][2] = {
@@ -630,6 +721,7 @@ int pf_test_present(void) {
             for (b = 0; b < 3; b++) {
                 if (hold_button(btns[b][0], btns[b][1], p, rot) != 0) goto fail;
             }
+            if (pause_icon(p, rot) != 0) goto fail;
         }
     }
     close_disp();

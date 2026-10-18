@@ -1,6 +1,10 @@
 #include "mt.h"
 
+#include <stdint.h>
 #include <string.h>
+#include <sys/ioctl.h>
+
+static void recount(pf_mt_state_t *s);
 
 void pf_mt_init(pf_mt_state_t *s) {
     int i;
@@ -8,6 +12,74 @@ void pf_mt_init(pf_mt_state_t *s) {
     memset(s, 0, sizeof *s);
     s->primary = -1;
     for (i = 0; i < PF_MT_SLOTS; i++) s->slot[i].id = -1;
+}
+
+static int do_ioctl(pf_ioctl_fn fn, int fd, unsigned long req, void *arg) {
+    if (fn) return fn(fd, req, arg);
+    return ioctl(fd, req, arg);
+}
+
+void pf_mt_seed(pf_mt_state_t *s, int fd, pf_ioctl_fn ioctl_fn) {
+    struct input_absinfo info;
+    int32_t slotv[1 + PF_MT_SLOTS];
+    int have_x = 0, have_y = 0, have_id = 0;
+    int have_mtx = 0, have_mty = 0;
+    int i, cur;
+    if (!s || fd < 0) return;
+    cur = s->cur;
+    if (cur < 0 || cur >= PF_MT_SLOTS) cur = 0;
+    if (do_ioctl(ioctl_fn, fd, EVIOCGABS(ABS_MT_SLOT), &info) == 0 &&
+        info.value >= 0 && info.value < PF_MT_SLOTS) {
+        s->cur = (int)info.value;
+        cur = s->cur;
+    }
+    slotv[0] = ABS_MT_POSITION_X;
+    if (do_ioctl(ioctl_fn, fd, EVIOCGMTSLOTS(sizeof slotv), slotv) == 0) {
+        have_x = 1;
+        for (i = 0; i < PF_MT_SLOTS; i++) s->slot[i].x = (int)slotv[1 + i];
+    }
+    slotv[0] = ABS_MT_POSITION_Y;
+    if (do_ioctl(ioctl_fn, fd, EVIOCGMTSLOTS(sizeof slotv), slotv) == 0) {
+        have_y = 1;
+        for (i = 0; i < PF_MT_SLOTS; i++) s->slot[i].y = (int)slotv[1 + i];
+    }
+    slotv[0] = ABS_MT_TRACKING_ID;
+    if (do_ioctl(ioctl_fn, fd, EVIOCGMTSLOTS(sizeof slotv), slotv) == 0) {
+        have_id = 1;
+        for (i = 0; i < PF_MT_SLOTS; i++) {
+            if (slotv[1 + i] >= 0) {
+                s->slot[i].id = (int)slotv[1 + i];
+                s->slot[i].active = 1;
+            } else {
+                s->slot[i].id = -1;
+                s->slot[i].active = 0;
+            }
+        }
+    }
+    if (!have_x && do_ioctl(ioctl_fn, fd, EVIOCGABS(ABS_MT_POSITION_X), &info) == 0) {
+        s->slot[cur].x = (int)info.value;
+        have_mtx = 1;
+    }
+    if (!have_y && do_ioctl(ioctl_fn, fd, EVIOCGABS(ABS_MT_POSITION_Y), &info) == 0) {
+        s->slot[cur].y = (int)info.value;
+        have_mty = 1;
+    }
+    if (!have_x && !have_mtx &&
+        do_ioctl(ioctl_fn, fd, EVIOCGABS(ABS_X), &info) == 0)
+        s->slot[cur].x = (int)info.value;
+    if (!have_y && !have_mty &&
+        do_ioctl(ioctl_fn, fd, EVIOCGABS(ABS_Y), &info) == 0)
+        s->slot[cur].y = (int)info.value;
+    if (!have_id && do_ioctl(ioctl_fn, fd, EVIOCGABS(ABS_MT_TRACKING_ID), &info) == 0) {
+        if (info.value >= 0) {
+            s->slot[cur].id = (int)info.value;
+            s->slot[cur].active = 1;
+        } else {
+            s->slot[cur].id = -1;
+            s->slot[cur].active = 0;
+        }
+    }
+    recount(s);
 }
 
 static void recount(pf_mt_state_t *s) {

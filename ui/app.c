@@ -618,8 +618,18 @@ static void on_slide_click(const char *name) {
         pf_show_tap(g_photos, t, g_portrait ? 400 : 640, 10);
     else if (strcmp(name, "tap.prev") == 0) pf_show_button(g_photos, t, -1);
     else if (strcmp(name, "tap.next") == 0) pf_show_button(g_photos, t, 1);
-    else if (strcmp(name, "tap.pause") == 0) pf_show_button(g_photos, t, 0);
-    else fprintf(stderr, "pf1007: unhandled %s on slideshow\n", name);
+    else if (strcmp(name, "tap.pause") == 0) {
+        const char *before = pf_show_screen(g_photos, t);
+        pf_show_button(g_photos, t, 0);
+        /* The bar stays up. Swap the glyph in the 120x112 control. A full
+           redraw would paint the layout's pause icon again. */
+        if (before && g_slide && pf_slide_bar_up(g_slide, t) &&
+            strcmp(before, pf_show_screen(g_photos, t)) == 0) {
+            pf_render_pause_play(pf_slide_paused(g_slide));
+            g_dirty = 0;
+            return;
+        }
+    } else fprintf(stderr, "pf1007: unhandled %s on slideshow\n", name);
     g_dirty = 1;
 }
 
@@ -791,6 +801,8 @@ static void on_click(const pf_el_t *el, void *ud) {
         be_prefs_get(&p);
         if (strcmp(name, "shuffle[0]") == 0) p.shuffle = 1;
         if (strcmp(name, "shuffle[1]") == 0) p.shuffle = 0;
+        if (g_slide && (strcmp(name, "shuffle[0]") == 0 || strcmp(name, "shuffle[1]") == 0))
+            pf_slide_set_shuffle(g_slide, p.shuffle);
         if (strcmp(name, "sleep.mode[0]") == 0) { p.sleep_scheduled = 1; }
         if (strcmp(name, "sleep.mode[1]") == 0) {
             p.sleep_scheduled = 0;
@@ -1190,6 +1202,7 @@ static void bind_slide_prefs(void) {
     if (be_prefs_get(&prefs) == BE_OK && g_slide) {
         pf_slide_set_interval(g_slide, prefs.interval_s);
         pf_slide_set_captions(g_slide, prefs.captions);
+        pf_slide_set_shuffle(g_slide, prefs.shuffle);
     }
 }
 
@@ -1501,6 +1514,7 @@ void pf_app_render(void) {
     opt.icon_color = icon_color_cb;
     opt.action_off = action_off_cb;
     if (g_show_slide) opt.photo_for = live_photo;
+    if (g_show_slide && g_slide && pf_slide_paused(g_slide)) opt.pause_is_play = 1;
     opt.dots_live = 1;
     if (g_hold_on && pf_hold_is_active(g_hold)) {
         opt.hold_live = 1;

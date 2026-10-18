@@ -9,6 +9,7 @@
 #include "worker.h"
 
 #include <poll.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -176,19 +177,28 @@ static void test_slide_policy(void) {
     s = pf_slide_new(3);
     pf_slide_set_instant(s, 1);
     pf_slide_set_captions(s, 0);
+    /* Previous on the first photo wraps to the last and restarts the bar.
+       Next on the last wraps to the first. A single photo still does not. */
     CHECK(pf_slide_zone_tap(s, 1000, 640, 10) == PF_TAP_BAR_SHOW);
-    until = pf_slide_bar_until(s);
-    CHECK(pf_slide_zone_tap(s, 2000, 10, 10) == PF_TAP_IGNORED);
-    CHECK(pf_slide_bar_until(s) == until);
-    CHECK(pf_slide_last_zone_ms(s) == 2000);
-    CHECK(pf_slide_shown(s) == 0);
-    CHECK(pf_slide_tick(s, 9000) == 1);
-    for (i = 0; i < 2; i++) CHECK(pf_slide_go(s, 9100 + i, 1) == PF_TAP_NEXT);
+    CHECK(pf_slide_zone_tap(s, 2000, 10, 10) == PF_TAP_PREV);
     CHECK(pf_slide_shown(s) == 2);
-    CHECK(pf_slide_zone_tap(s, 10000, 640, 400) == PF_TAP_BAR_SHOW);
+    CHECK(pf_slide_bar_until(s) == 10000);
+    CHECK(pf_slide_last_zone_ms(s) == 2000);
+    CHECK(pf_slide_tick(s, 10000) == 1);
+    CHECK(pf_slide_bar_up(s, 10000) == 0);
+    CHECK(pf_slide_shown(s) == 2);
+    CHECK(pf_slide_go(s, 10100, 1) == PF_TAP_NEXT);
+    CHECK(pf_slide_shown(s) == 0);
+    CHECK(pf_slide_go(s, 10200, 1) == PF_TAP_NEXT);
+    CHECK(pf_slide_shown(s) == 1);
+    CHECK(pf_slide_go(s, 10300, 1) == PF_TAP_NEXT);
+    CHECK(pf_slide_shown(s) == 2);
+    CHECK(pf_slide_zone_tap(s, 11000, 640, 400) == PF_TAP_BAR_SHOW);
     until = pf_slide_bar_until(s);
-    CHECK(pf_slide_zone_tap(s, 10500, 1100, 10) == PF_TAP_IGNORED);
-    CHECK(pf_slide_bar_until(s) == until);
+    CHECK(until == 19000);
+    CHECK(pf_slide_zone_tap(s, 11500, 1100, 10) == PF_TAP_NEXT);
+    CHECK(pf_slide_shown(s) == 0);
+    CHECK(pf_slide_bar_until(s) == 19500);
 
     pf_slide_free(s);
     s = pf_slide_new(4);
@@ -227,7 +237,7 @@ static void test_slide_policy(void) {
     s = pf_slide_new(60);
     pf_slide_set_instant(s, 1);
     pf_slide_set_captions(s, 0);
-    CHECK(pf_slide_prefetch_prev(s) == -1);
+    CHECK(pf_slide_prefetch_prev(s) == 59);
     CHECK(pf_slide_prefetch_next(s) == 1);
     for (i = 0; i < 55; i++) CHECK(pf_slide_go(s, 1000 + i, 1) == PF_TAP_NEXT);
     CHECK(pf_slide_index(s) == 55);
@@ -237,9 +247,12 @@ static void test_slide_policy(void) {
     CHECK(pf_slide_shown(s) == 5);
     CHECK(pf_slide_index(s) == 55);
     CHECK(pf_slide_back(s) == 50);
-    CHECK(pf_slide_go(s, 3000, -1) == PF_TAP_IGNORED);
-    CHECK(pf_slide_shown(s) == 5);
-    CHECK(pf_slide_index(s) == 55);
+    /* History cap dropped 0..4. The next Previous wraps to the last photo
+       and lands as a forward step, so a later Previous walks history. */
+    CHECK(pf_slide_go(s, 3000, -1) == PF_TAP_PREV);
+    CHECK(pf_slide_shown(s) == 59);
+    CHECK(pf_slide_index(s) == 59);
+    CHECK(pf_slide_back(s) == 0);
     pf_slide_note_cache(s, 1, 99);
     pf_slide_note_cache(s, -1, 98);
     CHECK(pf_slide_cache_next(s) == 99);
@@ -254,7 +267,7 @@ static void test_slide_policy(void) {
     pf_slide_set_instant(s, 1);
     CHECK(pf_slide_go(s, 0, 1) == PF_TAP_NEXT);
     CHECK(pf_slide_go(s, 1, 1) == PF_TAP_NEXT);
-    CHECK(pf_slide_prefetch_next(s) == -1);
+    CHECK(pf_slide_prefetch_next(s) == 0);
     CHECK(pf_slide_go(s, 2, -1) == PF_TAP_PREV);
     CHECK(pf_slide_shown(s) == 1);
 
@@ -856,6 +869,366 @@ static void test_backlight(const char *dir) {
     pf_backlight_free(b);
 }
 
+/* Centre tap racing a due tick. The bar is the only action. The deferred
+   change waits until the bar hides, then one full interval. */
+static void centre_race(int portrait, int offset) {
+    pf_slide_t *s;
+    int64_t due, tap_at, hide;
+    int cx = portrait ? 400 : 640;
+    s = pf_slide_new(4);
+    pf_slide_set_instant(s, 1);
+    pf_slide_set_captions(s, 0);
+    pf_slide_set_interval(s, 10);
+    pf_slide_set_portrait(s, portrait);
+    CHECK(pf_slide_tick(s, 1000) == 1);
+    CHECK(pf_slide_shown(s) == 0);
+    due = 11000;
+    if (offset >= 0) {
+        pf_slide_finger(s, due - 50, 1);
+        CHECK(pf_slide_tick(s, due) == 0);
+        CHECK(pf_slide_shown(s) == 0);
+        CHECK(pf_slide_bar_up(s, due) == 0);
+        CHECK(pf_slide_next_ms(s, due) != 0);
+        tap_at = due + offset;
+    } else {
+        tap_at = due + offset;
+        pf_slide_finger(s, tap_at, 1);
+    }
+    CHECK(pf_slide_zone_tap(s, tap_at, cx, 10) == PF_TAP_BAR_SHOW);
+    CHECK(pf_slide_shown(s) == 0);
+    pf_slide_finger(s, tap_at, 0);
+    CHECK(pf_slide_tick(s, tap_at) == 0);
+    CHECK(pf_slide_shown(s) == 0);
+    CHECK(pf_slide_bar_up(s, tap_at) == 1);
+    if (offset < 0) {
+        CHECK(pf_slide_tick(s, due) == 0);
+        CHECK(pf_slide_shown(s) == 0);
+        CHECK(pf_slide_bar_up(s, due) == 1);
+        CHECK(pf_slide_next_ms(s, due) != 0);
+    }
+    hide = tap_at + 1000;
+    CHECK(pf_slide_zone_tap(s, hide, cx, 10) == PF_TAP_BAR_HIDE);
+    CHECK(pf_slide_shown(s) == 0);
+    CHECK(pf_slide_bar_up(s, hide) == 0);
+    CHECK(pf_slide_next_ms(s, hide) == 10000);
+    CHECK(pf_slide_tick(s, hide + 9999) == 0);
+    CHECK(pf_slide_shown(s) == 0);
+    CHECK(pf_slide_tick(s, hide + 10000) == 1);
+    CHECK(pf_slide_shown(s) == 1);
+    CHECK(pf_slide_tick(s, hide + 10000) == 0);
+    CHECK(pf_slide_shown(s) == 1);
+    pf_slide_free(s);
+}
+
+static void test_device7(void) {
+    pf_slide_t *s;
+    int order[4];
+    int portrait, oi;
+    static const int offsets[] = {-140, -40, 0, 50};
+
+    /* Previous, then three forward intervals. Auto does not stop. */
+    s = pf_slide_new(4);
+    pf_slide_set_instant(s, 1);
+    pf_slide_set_captions(s, 0);
+    pf_slide_set_interval(s, 10);
+    CHECK(pf_slide_go(s, 1000, 1) == PF_TAP_NEXT);
+    CHECK(pf_slide_shown(s) == 1);
+    CHECK(pf_slide_go(s, 2000, 1) == PF_TAP_NEXT);
+    CHECK(pf_slide_shown(s) == 2);
+    CHECK(pf_slide_go(s, 3000, -1) == PF_TAP_PREV);
+    CHECK(pf_slide_shown(s) == 1);
+    CHECK(pf_slide_next_ms(s, 3000) == 10000);
+    CHECK(pf_slide_tick(s, 12999) == 0);
+    CHECK(pf_slide_shown(s) == 1);
+    CHECK(pf_slide_tick(s, 13000) == 1);
+    CHECK(pf_slide_shown(s) == 2);
+    CHECK(pf_slide_tick(s, 23000) == 1);
+    CHECK(pf_slide_shown(s) == 3);
+    CHECK(pf_slide_tick(s, 33000) == 1);
+    CHECK(pf_slide_shown(s) == 0);
+    CHECK(pf_slide_tick(s, 33000) == 0);
+    CHECK(pf_slide_shown(s) == 0);
+    pf_slide_free(s);
+
+    /* Next and Previous each restart the full interval. The step after
+       Previous is forward. */
+    s = pf_slide_new(4);
+    pf_slide_set_instant(s, 1);
+    pf_slide_set_captions(s, 0);
+    pf_slide_set_interval(s, 10);
+    CHECK(pf_slide_tick(s, 1000) == 1);
+    CHECK(pf_slide_go(s, 5000, 1) == PF_TAP_NEXT);
+    CHECK(pf_slide_shown(s) == 1);
+    CHECK(pf_slide_next_ms(s, 5000) == 10000);
+    CHECK(pf_slide_tick(s, 14999) == 0);
+    CHECK(pf_slide_shown(s) == 1);
+    CHECK(pf_slide_tick(s, 15000) == 1);
+    CHECK(pf_slide_shown(s) == 2);
+    CHECK(pf_slide_go(s, 16000, -1) == PF_TAP_PREV);
+    CHECK(pf_slide_shown(s) == 1);
+    CHECK(pf_slide_next_ms(s, 16000) == 10000);
+    CHECK(pf_slide_tick(s, 25999) == 0);
+    CHECK(pf_slide_shown(s) == 1);
+    CHECK(pf_slide_tick(s, 26000) == 1);
+    CHECK(pf_slide_shown(s) == 2);
+    pf_slide_free(s);
+
+    s = pf_slide_new(4);
+    pf_slide_set_instant(s, 1);
+    pf_slide_set_captions(s, 0);
+    CHECK(pf_slide_prefetch_prev(s) == 3);
+    CHECK(pf_slide_go(s, 1000, -1) == PF_TAP_PREV);
+    CHECK(pf_slide_shown(s) == 3);
+    CHECK(pf_slide_index(s) == 3);
+    CHECK(pf_slide_back(s) == 0);
+    CHECK(pf_slide_prefetch_next(s) == 0);
+    CHECK(pf_slide_go(s, 2000, 1) == PF_TAP_NEXT);
+    CHECK(pf_slide_shown(s) == 0);
+    pf_slide_free(s);
+
+    s = pf_slide_new(1);
+    pf_slide_set_instant(s, 1);
+    pf_slide_set_captions(s, 0);
+    CHECK(pf_slide_go(s, 1000, 1) == PF_TAP_IGNORED);
+    CHECK(pf_slide_go(s, 1000, -1) == PF_TAP_IGNORED);
+    CHECK(pf_slide_shown(s) == 0);
+    pf_slide_free(s);
+
+    /* Shuffle order 2,0,3,1. End of the order is 1, not catalog 3. */
+    order[0] = 2;
+    order[1] = 0;
+    order[2] = 3;
+    order[3] = 1;
+    s = pf_slide_new(4);
+    pf_slide_set_instant(s, 1);
+    pf_slide_set_captions(s, 0);
+    pf_slide_set_shuffle(s, 1);
+    pf_slide_set_order(s, order, 4);
+    CHECK(pf_slide_go(s, 1000, -1) == PF_TAP_PREV);
+    CHECK(pf_slide_shown(s) == 1);
+    CHECK(pf_slide_go(s, 2000, 1) == PF_TAP_NEXT);
+    CHECK(pf_slide_shown(s) == 2);
+    pf_slide_free(s);
+
+    s = pf_slide_new(4);
+    pf_slide_set_instant(s, 1);
+    pf_slide_set_captions(s, 0);
+    pf_slide_set_shuffle(s, 1);
+    pf_slide_set_order(s, order, 4);
+    CHECK(pf_slide_go(s, 1000, 1) == PF_TAP_NEXT);
+    CHECK(pf_slide_shown(s) == 3);
+    CHECK(pf_slide_go(s, 2000, 1) == PF_TAP_NEXT);
+    CHECK(pf_slide_shown(s) == 1);
+    CHECK(pf_slide_go(s, 3000, -1) == PF_TAP_PREV);
+    CHECK(pf_slide_shown(s) == 3);
+    CHECK(pf_slide_go(s, 4000, -1) == PF_TAP_PREV);
+    CHECK(pf_slide_shown(s) == 0);
+    CHECK(pf_slide_go(s, 5000, -1) == PF_TAP_PREV);
+    CHECK(pf_slide_shown(s) == 1);
+    CHECK(pf_slide_go(s, 6000, -1) == PF_TAP_PREV);
+    CHECK(pf_slide_shown(s) == 0);
+    pf_slide_free(s);
+
+    /* A centre tap well before the deadline does not move it on hide. */
+    s = pf_slide_new(4);
+    pf_slide_set_instant(s, 1);
+    pf_slide_set_captions(s, 0);
+    pf_slide_set_interval(s, 10);
+    CHECK(pf_slide_tick(s, 1000) == 1);
+    CHECK(pf_slide_zone_tap(s, 2000, 640, 10) == PF_TAP_BAR_SHOW);
+    CHECK(pf_slide_zone_tap(s, 3000, 640, 10) == PF_TAP_BAR_HIDE);
+    CHECK(pf_slide_next_ms(s, 3000) == 8000);
+    CHECK(pf_slide_tick(s, 10999) == 0);
+    CHECK(pf_slide_shown(s) == 0);
+    CHECK(pf_slide_tick(s, 11000) == 1);
+    CHECK(pf_slide_shown(s) == 1);
+    pf_slide_free(s);
+
+    /* No auto change while a finger is down. After the lift, one change. */
+    s = pf_slide_new(4);
+    pf_slide_set_instant(s, 1);
+    pf_slide_set_captions(s, 0);
+    pf_slide_set_interval(s, 10);
+    CHECK(pf_slide_tick(s, 1000) == 1);
+    pf_slide_finger(s, 10900, 1);
+    CHECK(pf_slide_tick(s, 11000) == 0);
+    CHECK(pf_slide_shown(s) == 0);
+    CHECK(pf_slide_bar_up(s, 11000) == 0);
+    CHECK(pf_slide_next_ms(s, 11000) != 0);
+    pf_slide_finger(s, 11600, 0);
+    CHECK(pf_slide_tick(s, 11600) == 1);
+    CHECK(pf_slide_shown(s) == 1);
+    CHECK(pf_slide_bar_up(s, 11600) == 0);
+    CHECK(pf_slide_tick(s, 11600) == 0);
+    CHECK(pf_slide_shown(s) == 1);
+    pf_slide_free(s);
+
+    /* A centre tap is not dropped because an auto decode is pending.
+       The auto is cancelled. A manual decode still lands. A side tap
+       during that pending stays dropped. */
+    s = pf_slide_new(3);
+    pf_slide_set_captions(s, 0);
+    pf_slide_set_interval(s, 10);
+    CHECK(pf_slide_tick(s, 1000) == 1);
+    CHECK(pf_slide_tick(s, 11000) == 1);
+    CHECK(pf_slide_pending(s) == 1);
+    CHECK(pf_slide_zone_tap(s, 11000, 1100, 10) == PF_TAP_DROPPED);
+    CHECK(pf_slide_pending(s) == 1);
+    CHECK(pf_slide_zone_tap(s, 11000, 640, 10) == PF_TAP_BAR_SHOW);
+    CHECK(pf_slide_pending(s) < 0);
+    CHECK(pf_slide_shown(s) == 0);
+    pf_slide_decode_done(s, 12000, 1, NULL, 20);
+    CHECK(pf_slide_shown(s) == 0);
+    CHECK(pf_slide_bar_up(s, 12000) == 1);
+    pf_slide_free(s);
+
+    s = pf_slide_new(3);
+    pf_slide_set_captions(s, 0);
+    CHECK(pf_slide_go(s, 1000, 1) == PF_TAP_NEXT);
+    CHECK(pf_slide_pending(s) == 1);
+    CHECK(pf_slide_zone_tap(s, 1100, 640, 10) == PF_TAP_BAR_SHOW);
+    CHECK(pf_slide_pending(s) == 1);
+    pf_slide_decode_done(s, 1200, 1, NULL, 20);
+    CHECK(pf_slide_shown(s) == 1);
+    CHECK(pf_slide_pending(s) < 0);
+    pf_slide_free(s);
+
+    for (portrait = 0; portrait < 2; portrait++) {
+        for (oi = 0; oi < 4; oi++) centre_race(portrait, offsets[oi]);
+    }
+}
+
+struct abs_fix {
+    int fail_slots;
+    int no_mt_abs;
+    int slot;
+    int x[PF_MT_SLOTS];
+    int y[PF_MT_SLOTS];
+    int id[PF_MT_SLOTS];
+    int mtx, mty, mtid;
+    int abs_x, abs_y;
+};
+
+static struct abs_fix g_fix;
+
+static int fix_ioctl(int fd, unsigned long req, void *arg) {
+    struct input_absinfo *info;
+    int32_t *v;
+    int32_t probe[1 + PF_MT_SLOTS];
+    int i;
+    (void)fd;
+    if (req == EVIOCGABS(ABS_MT_SLOT)) {
+        info = arg;
+        memset(info, 0, sizeof *info);
+        info->value = g_fix.slot;
+        return 0;
+    }
+    if (req == EVIOCGMTSLOTS(sizeof probe)) {
+        if (g_fix.fail_slots) return -1;
+        v = arg;
+        for (i = 0; i < PF_MT_SLOTS; i++) {
+            if (v[0] == ABS_MT_POSITION_X) v[1 + i] = g_fix.x[i];
+            else if (v[0] == ABS_MT_POSITION_Y) v[1 + i] = g_fix.y[i];
+            else if (v[0] == ABS_MT_TRACKING_ID) v[1 + i] = g_fix.id[i];
+            else return -1;
+        }
+        return 0;
+    }
+    if (req == EVIOCGABS(ABS_MT_POSITION_X) || req == EVIOCGABS(ABS_MT_POSITION_Y) ||
+        req == EVIOCGABS(ABS_MT_TRACKING_ID)) {
+        if (g_fix.no_mt_abs && req != EVIOCGABS(ABS_MT_TRACKING_ID)) return -1;
+        info = arg;
+        memset(info, 0, sizeof *info);
+        if (req == EVIOCGABS(ABS_MT_POSITION_X)) info->value = g_fix.mtx;
+        else if (req == EVIOCGABS(ABS_MT_POSITION_Y)) info->value = g_fix.mty;
+        else info->value = g_fix.mtid;
+        return 0;
+    }
+    if (req == EVIOCGABS(ABS_X) || req == EVIOCGABS(ABS_Y)) {
+        info = arg;
+        memset(info, 0, sizeof *info);
+        info->value = (req == EVIOCGABS(ABS_X)) ? g_fix.abs_x : g_fix.abs_y;
+        return 0;
+    }
+    return -1;
+}
+
+static void y_only(pf_mt_state_t *s, int id, int y) {
+    struct input_event ev[8];
+    ev[0] = ev_abs(ABS_MT_SLOT, 0);
+    ev[1] = ev_abs(ABS_MT_TRACKING_ID, id);
+    ev[2] = ev_abs(ABS_MT_POSITION_Y, y);
+    ev[3] = ev_syn();
+    CHECK(pf_mt_feed(s, ev, 4) == 1);
+}
+
+/* fd is unused. The shim stands in for ioctl on the touch fd. */
+static void test_mt_seed(void) {
+    pf_mt_state_t cur, prev;
+    pf_mt_edge_t edges[8];
+    int i, n;
+
+    memset(&g_fix, 0, sizeof g_fix);
+    for (i = 0; i < PF_MT_SLOTS; i++) g_fix.id[i] = -1;
+    pf_mt_init(&cur);
+    y_only(&cur, 4, 480);
+    CHECK(cur.slot[0].x == 0);
+    CHECK(cur.slot[0].y == 480);
+    CHECK(cur.slot[0].active == 1);
+
+    g_fix.x[0] = 320;
+    g_fix.y[0] = 200;
+    g_fix.id[0] = -1;
+    pf_mt_init(&cur);
+    pf_mt_init(&prev);
+    pf_mt_seed(&cur, 3, fix_ioctl);
+    pf_mt_seed(&prev, 3, fix_ioctl);
+    CHECK(cur.slot[0].x == 320);
+    CHECK(cur.slot[0].y == 200);
+    CHECK(cur.slot[0].active == 0);
+    CHECK(cur.n_down == 0);
+    CHECK(pf_mt_edges(&prev, &cur, edges, 8) == 0);
+    y_only(&cur, 7, 480);
+    CHECK(cur.slot[0].x == 320);
+    CHECK(cur.slot[0].y == 480);
+    CHECK(cur.slot[0].active == 1);
+    n = pf_mt_edges(&prev, &cur, edges, 8);
+    CHECK(n == 1 && edges[0].down == 1 && edges[0].x == 320 && edges[0].y == 480);
+
+    g_fix.id[0] = 9;
+    pf_mt_init(&cur);
+    pf_mt_init(&prev);
+    pf_mt_seed(&cur, 3, fix_ioctl);
+    pf_mt_seed(&prev, 3, fix_ioctl);
+    CHECK(cur.slot[0].active == 1);
+    CHECK(cur.n_down == 1);
+    CHECK(pf_mt_edges(&prev, &cur, edges, 8) == 0);
+    y_only(&cur, 9, 250);
+    n = pf_mt_edges(&prev, &cur, edges, 8);
+    CHECK(n == 1 && edges[0].down == 1 && edges[0].x == 320 && edges[0].y == 250);
+
+    memset(&g_fix, 0, sizeof g_fix);
+    g_fix.fail_slots = 1;
+    g_fix.mtx = 320;
+    g_fix.mty = 180;
+    g_fix.mtid = -1;
+    pf_mt_init(&cur);
+    pf_mt_seed(&cur, 3, fix_ioctl);
+    CHECK(cur.slot[0].x == 320);
+    CHECK(cur.slot[0].y == 180);
+    CHECK(cur.slot[0].active == 0);
+
+    g_fix.no_mt_abs = 1;
+    g_fix.abs_x = 111;
+    g_fix.abs_y = 222;
+    g_fix.mtid = -1;
+    pf_mt_init(&cur);
+    pf_mt_seed(&cur, 3, fix_ioctl);
+    CHECK(cur.slot[0].x == 111);
+    CHECK(cur.slot[0].y == 222);
+    CHECK(cur.slot[0].active == 0);
+}
+
 static void test_bar_finger(void) {
     pf_slide_t *s;
     s = pf_slide_new(3);
@@ -915,6 +1288,8 @@ void test_task2(int *n, int *fail) {
     }
     test_zones();
     test_slide_policy();
+    test_device7();
+    test_mt_seed();
     test_bar_finger();
     test_gesture_hold();
     test_mt();

@@ -444,12 +444,14 @@ static void test_slide_cycle(void) {
     CHECK(pf_slide_shown(s) == 1);
     CHECK(pf_slide_tick(s, t + 60000) == 1);
     CHECK(pf_slide_shown(s) == 2);
-    CHECK(pf_slide_prefetch_next(s) == -1);
+    CHECK(pf_slide_prefetch_next(s) == 0);
     CHECK(pf_slide_prefetch_auto(s) == 0);
-    CHECK(pf_slide_go(s, t + 60000, 1) == PF_TAP_IGNORED);
-    CHECK(pf_slide_shown(s) == 2);
-    CHECK(pf_slide_tick(s, t + 90000) == 1);
+    CHECK(pf_slide_go(s, t + 60000, 1) == PF_TAP_NEXT);
     CHECK(pf_slide_shown(s) == 0);
+    CHECK(pf_slide_tick(s, t + 89999) == 0);
+    CHECK(pf_slide_shown(s) == 0);
+    CHECK(pf_slide_tick(s, t + 90000) == 1);
+    CHECK(pf_slide_shown(s) == 1);
     pf_slide_free(s);
 
     /* A takeover is a new slide. Prefs are applied before the first tick. */

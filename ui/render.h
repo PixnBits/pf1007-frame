@@ -27,6 +27,9 @@ typedef struct pf_render_opts {
     int review_case;
     /* Live busy dots. Screenshots leave this 0 and draw the all-accent glyph. */
     int dots_live;
+    /* 20t while the show is paused draws the play glyph in tap.pause.icon.
+       Screenshots and --screen leave this 0, so the layout pause icon stays. */
+    int pause_is_play;
     /* Live two-finger Settings hold, drawn on the slideshow. Not screen 10. */
     int hold_live;
     int hold_x, hold_y;
@@ -58,5 +61,8 @@ void pf_render_kit(int w, int h);
 void pf_render_hold_fill(int fill_px);
 /* Resize the live hold-button fill. No-op until that button has been drawn. */
 void pf_render_btn_fill(int fill_px);
+/* Swap the 20t pause/play glyph and flush only the 120x112 tap.pause rect.
+   No-op until that control has been drawn. play 1 draws play, 0 draws pause. */
+void pf_render_pause_play(int play);
 
 #endif

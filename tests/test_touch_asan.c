@@ -3,6 +3,7 @@
    The fd is a socketpair. Nothing here opens a device node. */
 #include "app.h"
 #include "input.h"
+#include "mt.h"
 #include "touch_svc.h"
 #include "prescale.h"
 
@@ -11,6 +12,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -748,6 +750,322 @@ static int bar_interval(const char *user, const char *defs, int *inited) {
     return 0;
 }
 
+static void finger_down_y(int y) {
+    ev(EV_ABS, ABS_MT_SLOT, 0);
+    ev(EV_ABS, ABS_MT_TRACKING_ID, g_id++);
+    ev(EV_ABS, ABS_MT_POSITION_Y, y);
+    ev(EV_ABS, ABS_Y, y);
+    ev(EV_KEY, BTN_TOUCH, 1);
+    syn();
+}
+
+struct d7_abs {
+    int x, y, slot;
+    int fail_slots;
+};
+
+static struct d7_abs g_d7;
+
+static int d7_ioctl(int fd, unsigned long req, void *arg) {
+    struct input_absinfo *info;
+    int32_t probe[1 + PF_MT_SLOTS];
+    int32_t *v;
+    int i;
+    (void)fd;
+    if (req == EVIOCGABS(ABS_MT_SLOT)) {
+        info = arg;
+        memset(info, 0, sizeof *info);
+        info->value = g_d7.slot;
+        return 0;
+    }
+    if (req == EVIOCGMTSLOTS(sizeof probe)) {
+        if (g_d7.fail_slots) return -1;
+        v = arg;
+        for (i = 0; i < PF_MT_SLOTS; i++) {
+            if (v[0] == ABS_MT_POSITION_X) v[1 + i] = (i == g_d7.slot) ? g_d7.x : 0;
+            else if (v[0] == ABS_MT_POSITION_Y) v[1 + i] = (i == g_d7.slot) ? g_d7.y : 0;
+            else if (v[0] == ABS_MT_TRACKING_ID) v[1 + i] = -1;
+            else return -1;
+        }
+        return 0;
+    }
+    return -1;
+}
+
+static void seed_xy(int x, int y) {
+    memset(&g_d7, 0, sizeof g_d7);
+    g_d7.x = x;
+    g_d7.y = y;
+    pf_touch_svc_seed(g_rd, d7_ioctl);
+}
+
+/* acted is the commit. One full interval later the photo moves once. */
+static int stay_then_advance(const char *stay, const char *next, int64_t acted) {
+    g_ms = acted + 9999;
+    wake_only();
+    CHECK(path_has(stay));
+    CHECK(!showing_bar());
+    g_ms = acted + 10000;
+    wake_only();
+    if (pump() != 0) return -1;
+    CHECK(path_has(next));
+    CHECK(!showing_bar());
+    wake_only();
+    CHECK(path_has(next));
+    return 0;
+}
+
+static int device7_nav(const char *cfg, const char *user, int *inited) {
+    int lx, ly, cx, cy, rx, ry, sx0, sy0, sx1, sy1, px0, py0, px1, py1;
+    int64_t acted;
+    orient_points(&lx, &ly, &cx, &cy, &rx, &ry, &sx0, &sy0, &sx1, &sy1, &px0, &py0, &px1, &py1);
+    (void)cx;
+    (void)cy;
+    (void)px0;
+    (void)py0;
+    (void)px1;
+    (void)py1;
+    if (bar_launch(cfg, user, inited, 10) != 0) return -1;
+    CHECK(path_has("one"));
+    CHECK(live_is("20-slideshow"));
+    g_ms += 500;
+    tap_dev(lx, ly);
+    if (pump() != 0) return -1;
+    acted = g_ms;
+    CHECK(path_has("two"));
+    CHECK(!showing_bar());
+    if (stay_then_advance("two", "one", acted) != 0) return -1;
+    if (stay_then_advance("one", "two", g_ms) != 0) return -1;
+    if (stay_then_advance("two", "one", g_ms) != 0) return -1;
+
+    g_ms += 1000;
+    tap_dev(rx, ry);
+    if (pump() != 0) return -1;
+    acted = g_ms;
+    CHECK(path_has("two"));
+    if (stay_then_advance("two", "one", acted) != 0) return -1;
+
+    g_ms += 1000;
+    swipe_dev(sx0, sy0, sx1, sy1);
+    if (pump() != 0) return -1;
+    acted = g_ms;
+    CHECK(path_has("two"));
+    CHECK(!showing_bar());
+    if (stay_then_advance("two", "one", acted) != 0) return -1;
+
+    g_ms += 1000;
+    tap_dev(lx, ly);
+    if (pump() != 0) return -1;
+    acted = g_ms;
+    CHECK(path_has("two"));
+    if (stay_then_advance("two", "one", acted) != 0) return -1;
+
+    g_ms += 1000;
+    tap_dev(rx, ry);
+    if (pump() != 0) return -1;
+    CHECK(path_has("two"));
+    g_ms += 500;
+    tap_dev(rx, ry);
+    if (pump() != 0) return -1;
+    CHECK(path_has("one"));
+    g_ms += 500;
+    tap_dev(lx, ly);
+    if (pump() != 0) return -1;
+    CHECK(path_has("two"));
+    CHECK(!showing_bar());
+    pf_app_test_close();
+    return 0;
+}
+
+static int centre_race_touch(const char *cfg, const char *user, int *inited, int offset) {
+    int lx, ly, cx, cy, rx, ry, sx0, sy0, sx1, sy1, px0, py0, px1, py1;
+    int64_t due, tap_at, hide;
+    orient_points(&lx, &ly, &cx, &cy, &rx, &ry, &sx0, &sy0, &sx1, &sy1, &px0, &py0, &px1, &py1);
+    (void)lx;
+    (void)ly;
+    (void)rx;
+    (void)ry;
+    (void)sx0;
+    (void)sy0;
+    (void)sx1;
+    (void)sy1;
+    (void)px0;
+    (void)py0;
+    (void)px1;
+    (void)py1;
+    if (bar_launch(cfg, user, inited, 10) != 0) return -1;
+    due = g_ms + 10000;
+    CHECK(path_has("one"));
+    if (offset >= 0) {
+        g_ms = due - 50;
+        finger_down(cx, cy);
+        device_turn();
+        g_ms = due;
+        wake_only();
+        CHECK(path_has("one"));
+        CHECK(!showing_bar());
+        g_ms = due + offset;
+    } else {
+        g_ms = due + offset;
+        finger_down(cx, cy);
+        device_turn();
+        CHECK(path_has("one"));
+        CHECK(!showing_bar());
+    }
+    finger_up();
+    device_turn();
+    CHECK(showing_bar());
+    CHECK(path_has("one"));
+    if (offset < 0) {
+        g_ms = due;
+        wake_only();
+        CHECK(showing_bar());
+        CHECK(path_has("one"));
+    }
+    tap_at = due + offset;
+    g_ms = tap_at + 1000;
+    tap_dev(cx, cy);
+    CHECK(!showing_bar());
+    CHECK(path_has("one"));
+    hide = g_ms;
+    g_ms = hide + 9999;
+    wake_only();
+    CHECK(path_has("one"));
+    CHECK(!showing_bar());
+    g_ms = hide + 10000;
+    wake_only();
+    if (pump() != 0) return -1;
+    CHECK(path_has("two"));
+    CHECK(!showing_bar());
+    wake_only();
+    CHECK(path_has("two"));
+    pf_app_test_close();
+    return 0;
+}
+
+static int finger_holds_tick(const char *cfg, const char *user, int *inited) {
+    int lx, ly, cx, cy, rx, ry, sx0, sy0, sx1, sy1, px0, py0, px1, py1;
+    int64_t due;
+    orient_points(&lx, &ly, &cx, &cy, &rx, &ry, &sx0, &sy0, &sx1, &sy1, &px0, &py0, &px1, &py1);
+    (void)lx;
+    (void)ly;
+    (void)rx;
+    (void)ry;
+    (void)sx0;
+    (void)sy0;
+    (void)sx1;
+    (void)sy1;
+    (void)px0;
+    (void)py0;
+    (void)px1;
+    (void)py1;
+    if (bar_launch(cfg, user, inited, 10) != 0) return -1;
+    due = g_ms + 10000;
+    g_ms = due - 100;
+    finger_down(cx, cy);
+    device_turn();
+    g_ms = due + 200;
+    wake_only();
+    CHECK(path_has("one"));
+    CHECK(!showing_bar());
+    CHECK(!live_is("20l-loading"));
+    g_ms = due + 600;
+    finger_up();
+    device_turn();
+    CHECK(!showing_bar());
+    if (pump() != 0) return -1;
+    CHECK(path_has("two"));
+    CHECK(!showing_bar());
+    wake_only();
+    CHECK(path_has("two"));
+    pf_app_test_close();
+    return 0;
+}
+
+static int seed_touch(const char *cfg, const char *user, int *inited) {
+    int lx, ly, cx, cy, rx, ry, sx0, sy0, sx1, sy1, px0, py0, px1, py1;
+    orient_points(&lx, &ly, &cx, &cy, &rx, &ry, &sx0, &sy0, &sx1, &sy1, &px0, &py0, &px1, &py1);
+    (void)lx;
+    (void)ly;
+    (void)rx;
+    (void)ry;
+    (void)sx0;
+    (void)sy0;
+    (void)sx1;
+    (void)sy1;
+    (void)px0;
+    (void)py0;
+    (void)px1;
+    (void)py1;
+    if (bar_launch(cfg, user, inited, 10) != 0) return -1;
+    CHECK(path_has("one"));
+    if (g_portrait) {
+        g_ms += 500;
+        seed_xy(80, 480);
+        finger_down_y(480);
+        device_turn();
+        finger_up();
+        device_turn();
+        if (pump() != 0) return -1;
+        CHECK(path_has("two"));
+        CHECK(!showing_bar());
+        pf_app_test_close();
+        if (bar_launch(cfg, user, inited, 10) != 0) return -1;
+        g_ms += 500;
+        seed_xy(320, 480);
+        finger_down_y(480);
+        device_turn();
+        finger_up();
+        device_turn();
+        CHECK(showing_bar());
+        CHECK(path_has("one"));
+        pf_app_test_close();
+        return 0;
+    }
+    g_ms += 500;
+    tap_dev(cx, cy);
+    CHECK(showing_bar());
+    CHECK(path_has("one"));
+    g_ms += 500;
+    seed_xy(0, 480);
+    finger_down_y(480);
+    device_turn();
+    finger_up();
+    device_turn();
+    CHECK(showing_bar());
+    CHECK(path_has("one"));
+    g_ms += 500;
+    seed_xy(320, 480);
+    finger_down_y(480);
+    device_turn();
+    finger_up();
+    device_turn();
+    CHECK(!showing_bar());
+    CHECK(path_has("one"));
+    CHECK(live_is("20-slideshow"));
+    pf_app_test_close();
+    return 0;
+}
+
+static int device7(const char *user, const char *defs, int *inited) {
+    char cfg[] = "/tmp/pf1007-asan-d7-XXXXXX";
+    int oi;
+    static const int offsets[] = {-140, -40, 0, 50};
+    if (!mkdtemp(cfg)) return -1;
+    setenv("PF_DEFAULTS_DIR", defs, 1);
+    wipe(user);
+    wipe(defs);
+    if (pf_prescale_file("out/test-photos/small.jpg", user, "one", "Album") != 0) return -1;
+    if (pf_prescale_file("out/test-photos/wide.jpg", user, "two", "Album") != 0) return -1;
+    if (device7_nav(cfg, user, inited) != 0) return -1;
+    for (oi = 0; oi < 4; oi++) {
+        if (centre_race_touch(cfg, user, inited, offsets[oi]) != 0) return -1;
+    }
+    if (finger_holds_tick(cfg, user, inited) != 0) return -1;
+    if (seed_touch(cfg, user, inited) != 0) return -1;
+    return 0;
+}
+
 int main(void) {
     char user[] = "/tmp/pf1007-asan-user-XXXXXX";
     char defs[] = "/tmp/pf1007-asan-def-XXXXXX";
@@ -799,6 +1117,10 @@ int main(void) {
         fprintf(stderr, "landscape interval bar failed\n");
         return 1;
     }
+    if (device7(user, defs, &inited) != 0) {
+        fprintf(stderr, "landscape device7 failed\n");
+        return 1;
+    }
 
     g_portrait = 1;
     if (scenario(user, defs, stage, &inited) != 0) {
@@ -819,6 +1141,10 @@ int main(void) {
     }
     if (bar_interval(user, defs, &inited) != 0) {
         fprintf(stderr, "portrait interval bar failed\n");
+        return 1;
+    }
+    if (device7(user, defs, &inited) != 0) {
+        fprintf(stderr, "portrait device7 failed\n");
         return 1;
     }
 

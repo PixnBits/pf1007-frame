@@ -29,6 +29,7 @@ ICONS = [
     (12, "shift", [(40, None, 0), (40, None, 1)]),
     (13, "bksp", [(40, None, -1)]),
     (16, "pause", [(40, None, -1), (96, 8, -1)]),
+    (17, "play", [(40, None, -1)]),
     (18, "next", [(40, None, -1)]),
     (19, "prev", [(40, None, -1)]),
     (20, "wifi-x", [(96, 8, -1)]),
@@ -96,6 +97,8 @@ def draw_mask(kind, z, level, stroke):
     elif kind == "pause":
         d.rounded_rectangle((.24 * Z, .18 * Z, .42 * Z, .82 * Z), int(.04 * Z), fill=255)
         d.rounded_rectangle((.58 * Z, .18 * Z, .76 * Z, .82 * Z), int(.04 * Z), fill=255)
+    elif kind == "play":
+        d.polygon([(.3 * Z, .17 * Z), (.82 * Z, .5 * Z), (.3 * Z, .83 * Z)], fill=255)
     elif kind == "next":
         L([(.3, .2), (.6, .5), (.3, .8)], 2.5)
         L([(.74, .2), (.74, .8)], 2.5)

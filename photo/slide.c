@@ -8,6 +8,30 @@
 
 enum { PF_HIST = 50, PF_SLIDE_MAX = 256, PF_LOG_MAX = 32 };
 
+/* Slideshow navigation policy. One place to change a Designer ruling.
+   Device test 7. Each flag is read by the walk, the tick, and the centre
+   tap, so turning one off restores the previous rule.
+   PF_AUTO_CONTINUES: auto-advance never stops after Previous. Manual
+     Next, Previous, and swipe restart the full interval. The next auto
+     step goes forward from the photo then on screen.
+   PF_MANUAL_WRAP: Next on the last photo wraps to the first. Previous
+     with no earlier shown photo wraps to the last of the current order.
+     With a shuffle order, Previous walks the shown history first, then
+     wraps to the end of that order. A single playable photo does not move.
+   PF_AUTO_YIELDS_TO_FINGER: no automatic change while a finger is down.
+   PF_CENTRE_OWNS_DUE: a centre tap that races a due tick opens the bar
+     and does not change the photo. While the bar is up the deferred
+     change does not fire. When the bar hides, the full interval restarts
+     from that hide. A centre tap is not dropped because a decode is pending.
+   The current order is catalog 0..n-1 until shuffle is on and an order
+   has been installed. The live pref does not invent a permutation. */
+enum {
+    PF_AUTO_CONTINUES = 1,
+    PF_MANUAL_WRAP = 1,
+    PF_AUTO_YIELDS_TO_FINGER = 1,
+    PF_CENTRE_OWNS_DUE = 1
+};
+
 typedef struct {
     int bad;
     int retired;
@@ -43,6 +67,14 @@ struct pf_slide {
     int interval_s;
     int interval_ms;
     int64_t next_auto;
+    /* Due change held for a finger or for the bar. Cleared on commit and on hide. */
+    int auto_yield;
+    /* pending_id was started by the interval, so a centre tap may cancel it. */
+    int pending_auto;
+    /* Shuffle uses order[] only when both are set. Otherwise the catalog. */
+    int shuffle;
+    int order[PF_SLIDE_MAX];
+    int order_n;
     int captions;
     int64_t caption_until;
     int cache_prev;
@@ -147,6 +179,22 @@ void pf_slide_set_captions(pf_slide_t *s, int mode) {
 
 void pf_slide_set_paused(pf_slide_t *s, int paused) {
     if (s) s->paused = paused ? 1 : 0;
+}
+
+void pf_slide_set_shuffle(pf_slide_t *s, int on) {
+    if (s) s->shuffle = on ? 1 : 0;
+}
+
+void pf_slide_set_order(pf_slide_t *s, const int *ids, int n) {
+    int i;
+    if (!s) return;
+    if (!ids || n <= 0) {
+        s->order_n = 0;
+        return;
+    }
+    if (n > PF_SLIDE_MAX) n = PF_SLIDE_MAX;
+    for (i = 0; i < n; i++) s->order[i] = ids[i];
+    s->order_n = n;
 }
 
 void pf_slide_set_link(pf_slide_t *s, int wifi_ok, int sync_ok, int64_t now) {
@@ -336,8 +384,13 @@ void pf_slide_note_presented(pf_slide_t *s, int64_t now) {
     s->sample_wait_present = 0;
 }
 
+static int bar_showing(const pf_slide_t *s, int64_t now);
+
 int pf_slide_auto_due(const pf_slide_t *s, int64_t now) {
-    if (!s || s->paused || s->pending_id >= 0 || s->back != 0 || s->n <= 0) return 0;
+    if (!s || s->paused || s->pending_id >= 0 || s->n <= 0) return 0;
+    if (!PF_AUTO_CONTINUES && s->back != 0) return 0;
+    if (PF_AUTO_YIELDS_TO_FINGER && s->contact) return 0;
+    if (PF_CENTRE_OWNS_DUE && bar_showing(s, now)) return 0;
     if (s->next_auto <= 0) return 0;
     return now >= s->next_auto;
 }
@@ -368,8 +421,73 @@ pf_zone_t pf_zone_for_rot(pf_rot_t rot, int bar_up, int lx, int ly) {
     return pf_zone_at(w, bottom, lx, ly);
 }
 
+/* Shuffle order when one is installed. Otherwise catalog index order. */
+static int order_active(const pf_slide_t *s) {
+    return s->shuffle && s->order_n > 0;
+}
+
+static int order_len(const pf_slide_t *s) {
+    return order_active(s) ? s->order_n : s->n;
+}
+
+static int order_id(const pf_slide_t *s, int pos) {
+    if (pos < 0) return -1;
+    if (order_active(s)) {
+        if (pos >= s->order_n) return -1;
+        return s->order[pos];
+    }
+    if (pos >= s->n) return -1;
+    return pos;
+}
+
+static int order_pos_of(const pf_slide_t *s, int id) {
+    int i, n = order_len(s);
+    for (i = 0; i < n; i++) {
+        if (order_id(s, i) == id) return i;
+    }
+    return -1;
+}
+
+/* dir +1 walks forward from from_id. wrap 1 continues at the other end and
+   never returns from_id. A photo that is not in the order starts just
+   before the first entry (forward) or just after the last (back). */
+static int find_in_order(const pf_slide_t *s, int from_id, int dir, int wrap, int *out_id) {
+    int n, pos, step;
+    n = order_len(s);
+    if (n <= 0) return 0;
+    pos = order_pos_of(s, from_id);
+    if (pos < 0) pos = dir > 0 ? -1 : n;
+    for (step = 1; step <= n; step++) {
+        int p = pos + (dir > 0 ? step : -step);
+        int id;
+        if (wrap) {
+            if (p >= n) p -= n;
+            if (p < 0) p += n;
+        } else if (p < 0 || p >= n) {
+            break;
+        }
+        id = order_id(s, p);
+        if (id == from_id) continue;
+        if (!photo_playable(s, id)) continue;
+        *out_id = id;
+        return 1;
+    }
+    return 0;
+}
+
+static int last_playable(const pf_slide_t *s, int *out_id) {
+    int i, n = order_len(s);
+    for (i = n - 1; i >= 0; i--) {
+        int id = order_id(s, i);
+        if (!photo_playable(s, id)) continue;
+        *out_id = id;
+        return 1;
+    }
+    return 0;
+}
+
 static int find_target(const pf_slide_t *s, int dir, int *out_id, int *land_back) {
-    int i, b;
+    int b;
     if (!s || s->n <= 0) return 0;
     /* The next frame becomes the first user photo. Previous may stay a sample
        until that change. Nothing moves until start_move. */
@@ -389,9 +507,7 @@ static int find_target(const pf_slide_t *s, int dir, int *out_id, int *land_back
             }
             return 0;
         }
-        for (i = s->index + 1; i < s->n; i++) {
-            if (!photo_playable(s, i)) continue;
-            *out_id = i;
+        if (find_in_order(s, shown_id(s), 1, PF_MANUAL_WRAP, out_id)) {
             *land_back = 0;
             return 1;
         }
@@ -404,23 +520,28 @@ static int find_target(const pf_slide_t *s, int dir, int *out_id, int *land_back
         *land_back = b;
         return 1;
     }
-    return 0;
-}
-
-/* Forward from the current photo, wrapping past the end. Skips the photo
-   on screen and anything marked bad. Manual next does not use this. */
-static int find_wrap(const pf_slide_t *s, int *out_id) {
-    int i, cur;
-    if (!s || s->n <= 1 || s->back != 0) return 0;
-    cur = s->index;
-    for (i = 1; i < s->n; i++) {
-        int id = cur + i;
-        if (id >= s->n) id -= s->n;
-        if (!photo_playable(s, id)) continue;
+    if (!PF_MANUAL_WRAP) return 0;
+    /* History is exhausted. Jump to the end of the current order. land_back
+       < 0 is that jump: collapse onto the photo on screen, then step forward
+       so the next auto continues forward and a further Previous walks history
+       before wrapping again. Never land on the photo already showing. */
+    {
+        int id = -1;
+        int shown = shown_id(s);
+        if (!last_playable(s, &id)) return 0;
+        if (id == shown && !find_in_order(s, shown, -1, 0, &id)) return 0;
+        if (id == shown) return 0;
         *out_id = id;
+        *land_back = -1;
         return 1;
     }
-    return 0;
+}
+
+/* Forward from the current photo, wrapping past the end. Used when manual
+   next does not wrap. Skips the photo on screen and anything not playable. */
+static int find_wrap(const pf_slide_t *s, int *out_id) {
+    if (!s || s->back != 0) return 0;
+    return find_in_order(s, shown_id(s), 1, 1, out_id);
 }
 
 static int caption_text(const pf_slide_t *s, int id) {
@@ -447,8 +568,10 @@ static int land_listed(const char *land, const char *const *lands, int nlands) {
 }
 
 static void clear_dead_targets(pf_slide_t *s) {
-    if (s->pending_id < 0 || s->pending_id >= s->n || !photo_playable(s, s->pending_id))
+    if (s->pending_id < 0 || s->pending_id >= s->n || !photo_playable(s, s->pending_id)) {
         s->pending_id = -1;
+        s->pending_auto = 0;
+    }
     if (s->cache_next < 0 || s->cache_next >= s->n || s->photo[s->cache_next].retired)
         s->cache_next = -1;
     if (s->cache_prev < 0 || s->cache_prev >= s->n || s->photo[s->cache_prev].retired)
@@ -508,10 +631,21 @@ static void compact_kept(pf_slide_t *s, const int *drop) {
     }
     if (s->pending_id >= 0 && s->pending_id < old_n) s->pending_id = map[s->pending_id];
     else if (s->pending_id >= old_n) s->pending_id = -1;
+    if (s->pending_id < 0) s->pending_auto = 0;
     if (s->cache_next >= 0 && s->cache_next < old_n) s->cache_next = map[s->cache_next];
     else s->cache_next = -1;
     if (s->cache_prev >= 0 && s->cache_prev < old_n) s->cache_prev = map[s->cache_prev];
     else s->cache_prev = -1;
+    if (s->order_n > 0) {
+        int nw = 0;
+        for (i = 0; i < s->order_n; i++) {
+            int oid = s->order[i];
+            int nid = (oid >= 0 && oid < old_n) ? map[oid] : -1;
+            if (nid < 0) continue;
+            s->order[nw++] = nid;
+        }
+        s->order_n = nw;
+    }
 }
 
 static void drop_unshown_retired(pf_slide_t *s) {
@@ -574,7 +708,11 @@ static void on_commit(pf_slide_t *s, int64_t now) {
     int cap = pf_caption_ms(s->interval_s, s->captions);
     int id = shown_id(s);
     int sample = photo_is_sample(s, id);
+    /* A real photo change restarts the full interval and drops a deferred auto.
+       One gesture, one action. */
     s->next_auto = now + s->interval_ms;
+    s->auto_yield = 0;
+    s->pending_auto = 0;
     if (sample || s->captions == 0 || !caption_text(s, id)) s->caption_until = 0;
     else if (cap < 0) s->caption_until = INT64_MAX;
     else s->caption_until = now + cap;
@@ -605,13 +743,27 @@ static void on_commit(pf_slide_t *s, int64_t now) {
 /* Drop stock photos once a user photo is the one on screen. History indices
    would point at removed slots, so the stack is cleared. */
 static void drop_samples(pf_slide_t *s) {
-    int i, w = 0, shown = -1;
+    int map[PF_SLIDE_MAX];
+    int i, w = 0, shown = -1, old_n;
     int keep = s->index;
-    for (i = 0; i < s->n; i++) {
+    old_n = s->n;
+    for (i = 0; i < old_n; i++) map[i] = -1;
+    for (i = 0; i < old_n; i++) {
         if (s->photo[i].sample) continue;
         if (w != i) s->photo[w] = s->photo[i];
+        map[i] = w;
         if (i == keep) shown = w;
         w++;
+    }
+    if (s->order_n > 0) {
+        int nw = 0;
+        for (i = 0; i < s->order_n; i++) {
+            int oid = s->order[i];
+            int nid = (oid >= 0 && oid < old_n) ? map[oid] : -1;
+            if (nid < 0) continue;
+            s->order[nw++] = nid;
+        }
+        s->order_n = nw;
     }
     s->n = w;
     if (shown < 0) shown = 0;
@@ -624,6 +776,23 @@ static void drop_samples(pf_slide_t *s) {
     s->cache_next = -1;
 }
 
+/* Keep photos older than the one on screen, drop the undone future, and
+   make the shown photo the front. land_back < 0 uses this before stepping. */
+static void collapse_to_shown(pf_slide_t *s) {
+    int older[PF_HIST];
+    int shown, keep, i;
+    shown = hist_id(s, s->back);
+    keep = s->hist_n - s->back;
+    if (keep < 0) keep = 0;
+    if (keep > PF_HIST) keep = PF_HIST;
+    for (i = 0; i < keep; i++) older[i] = hist_id(s, s->hist_n - i);
+    s->hist_n = 0;
+    s->hist_i = 0;
+    s->back = 0;
+    s->index = shown;
+    for (i = 0; i < keep; i++) push_hist(s, older[i]);
+}
+
 static void commit_to(pf_slide_t *s, int64_t now, int dir, int id, int land_back) {
     int takeover = on_sample(s) && id >= 0 && id < s->n && !s->photo[id].sample;
     if (takeover) {
@@ -631,6 +800,13 @@ static void commit_to(pf_slide_t *s, int64_t now, int dir, int id, int land_back
         s->hist_i = 0;
         s->back = 0;
         s->index = id;
+    } else if (land_back < 0) {
+        collapse_to_shown(s);
+        if (s->index != id) {
+            push_hist(s, s->index);
+            s->index = id;
+        }
+        s->back = 0;
     } else if (dir > 0 && s->back == 0) {
         push_hist(s, s->index);
         s->index = id;
@@ -693,6 +869,7 @@ static int chain_after_fail(pf_slide_t *s, int64_t now) {
     }
     if (id < 0) {
         s->pending_id = -1;
+        s->pending_auto = 0;
         return 0;
     }
     s->pending_id = id;
@@ -712,6 +889,8 @@ static pf_tap_result_t start_move(pf_slide_t *s, int64_t now, int dir) {
     } else if (!find_target(s, dir, &id, &land)) {
         return PF_TAP_IGNORED;
     }
+    /* This gesture is the action. A deferred interval must not also fire. */
+    s->auto_yield = 0;
     if (is_cached(s, id, dir)) {
         commit_to(s, now, dir, id, land);
         return dir > 0 ? PF_TAP_NEXT : PF_TAP_PREV;
@@ -722,15 +901,23 @@ static pf_tap_result_t start_move(pf_slide_t *s, int64_t now, int dir) {
     s->pending_back0 = s->back;
     s->pending_land_back = land;
     s->pending_since = now;
+    s->pending_auto = 0;
     return dir > 0 ? PF_TAP_NEXT : PF_TAP_PREV;
 }
 
-/* Automatic advance. Wraps when forward search ends. Manual go() does not. */
+/* Automatic advance. Wraps when the forward search ends. With PF_MANUAL_WRAP,
+   find_target already wrapped and this fallback is unused. */
 static pf_tap_result_t start_auto(pf_slide_t *s, int64_t now) {
+    pf_tap_result_t r;
     int id = 0, land = 0;
     if (s->pending_id >= 0) return PF_TAP_DROPPED;
-    if (find_target(s, 1, &id, &land)) return start_move(s, now, 1);
+    if (find_target(s, 1, &id, &land)) {
+        r = start_move(s, now, 1);
+        if (s->pending_id >= 0) s->pending_auto = 1;
+        return r;
+    }
     if (!find_wrap(s, &id)) return PF_TAP_IGNORED;
+    s->auto_yield = 0;
     if (is_cached(s, id, 1)) {
         commit_to(s, now, 1, id, 0);
         return PF_TAP_NEXT;
@@ -741,6 +928,7 @@ static pf_tap_result_t start_auto(pf_slide_t *s, int64_t now) {
     s->pending_back0 = s->back;
     s->pending_land_back = 0;
     s->pending_since = now;
+    s->pending_auto = 1;
     return PF_TAP_NEXT;
 }
 
@@ -753,6 +941,18 @@ static int bar_showing(const pf_slide_t *s, int64_t now) {
     return s->bar_until > now;
 }
 
+/* The bar came down. A change that came due while it was up, or that a
+   centre tap claimed, waits out a full interval measured from this hide.
+   A deadline still in the future is left where it is. */
+static void hide_bar(pf_slide_t *s, int64_t now) {
+    s->bar_until = 0;
+    if (!PF_CENTRE_OWNS_DUE) return;
+    if (s->auto_yield || (s->next_auto > 0 && s->next_auto <= now)) {
+        s->next_auto = now + (int64_t)s->interval_ms;
+        s->auto_yield = 0;
+    }
+}
+
 /* 1 when the band just hid. A finger that landed on it holds the band. */
 static int age_bar(pf_slide_t *s, int64_t now) {
     if (!s || s->bar_until == 0) return 0;
@@ -761,16 +961,26 @@ static int age_bar(pf_slide_t *s, int64_t now) {
         return 0;
     }
     if (now >= s->bar_until) {
-        s->bar_until = 0;
+        hide_bar(s, now);
         return 1;
     }
     return 0;
 }
 
-/* A centre tap is the only action. A due interval waits for the next one. */
+/* Old centre-tap rule: arm the next interval at the tap. PF_CENTRE_OWNS_DUE
+   does not use this. The due change waits, and the hide restarts it. */
 static void postpone_due_auto(pf_slide_t *s, int64_t now) {
     if (s->next_auto > 0 && now >= s->next_auto)
         s->next_auto = now + (int64_t)s->interval_ms;
+}
+
+/* Finger down, or the bar holding a deferred change. back!=0 blocks auto
+   only when PF_AUTO_CONTINUES is off. */
+static int auto_blocked(const pf_slide_t *s, int64_t now) {
+    if (PF_AUTO_YIELDS_TO_FINGER && s->contact) return 1;
+    if (PF_CENTRE_OWNS_DUE && bar_showing(s, now)) return 1;
+    if (!PF_AUTO_CONTINUES && s->back != 0) return 1;
+    return 0;
 }
 
 void pf_slide_finger(pf_slide_t *s, int64_t now, int down) {
@@ -825,7 +1035,6 @@ pf_tap_result_t pf_slide_zone_tap(pf_slide_t *s, int64_t now, int x, int y) {
     int id = 0, land = 0;
     if (!s) return PF_TAP_IGNORED;
     age_bar(s, now);
-    if (s->pending_id >= 0) return PF_TAP_DROPPED;
     up = bar_showing(s, now);
     w = s->portrait ? 800 : 1280;
     bottom = up ? (s->portrait ? 910 : 558) : -1;
@@ -833,15 +1042,24 @@ pf_tap_result_t pf_slide_zone_tap(pf_slide_t *s, int64_t now, int x, int y) {
     if (z == PF_ZONE_NONE) return PF_TAP_IGNORED;
     if (now - s->last_zone_ms < 400) return PF_TAP_DROPPED;
     if (z == PF_ZONE_CENTRE) {
+        /* The bar is the action, even when a decode is in flight. A racing
+           auto is cancelled so the photo does not also change. A manual
+           decode still lands. The due change waits for the hide. */
         s->last_zone_ms = now;
-        postpone_due_auto(s, now);
+        if (PF_CENTRE_OWNS_DUE && s->pending_auto && s->pending_id >= 0) {
+            s->pending_id = -1;
+            s->pending_auto = 0;
+            s->auto_yield = 1;
+        }
+        if (!PF_CENTRE_OWNS_DUE) postpone_due_auto(s, now);
         if (up) {
-            s->bar_until = 0;
+            hide_bar(s, now);
             return PF_TAP_BAR_HIDE;
         }
         s->bar_until = now + 8000;
         return PF_TAP_BAR_SHOW;
     }
+    if (s->pending_id >= 0) return PF_TAP_DROPPED;
     dir = (z == PF_ZONE_PREV) ? -1 : 1;
     /* Either third is the photo change off the samples. Previous with no
        history is ignored only while the show is already on a user photo. */
@@ -903,8 +1121,10 @@ uint32_t pf_slide_next_ms(const pf_slide_t *s, int64_t now) {
         return w;
     }
     /* A ready user photo is not a deadline. Samples leave on the next
-       interval, tap, or swipe. Returning 0 here spins the loop. */
-    if (!s->contact && !s->paused && s->back == 0 && s->n > 0) {
+       interval, tap, or swipe. Returning 0 here spins the loop.
+       A finger or an open bar suppresses the auto wake. The touch fd or
+       the bar deadline brings the loop back. */
+    if (!s->paused && s->n > 0 && !auto_blocked(s, now)) {
         if (s->next_auto <= 0) return 0;
         w = sooner_at(w, s->next_auto, now);
     }
@@ -931,16 +1151,23 @@ int pf_slide_tick(pf_slide_t *s, int64_t now) {
         pf_slide_decode_done(s, now, 0, "timeout", (int)(now - s->pending_since));
         changed = 1;
     }
-    if (!s->contact && !s->paused && s->pending_id < 0 && s->back == 0 && s->n > 0 &&
-        s->next_auto <= 0) {
+    if (!s->paused && s->pending_id < 0 && s->n > 0 && s->next_auto <= 0 &&
+        !auto_blocked(s, now)) {
         on_commit(s, now);
         changed = 1;
     }
-    if (!s->contact && !s->paused && s->pending_id < 0 && s->back == 0 && s->n > 0 &&
-        s->next_auto > 0 && now >= s->next_auto) {
-        pf_tap_result_t r = start_auto(s, now);
-        if (r == PF_TAP_IGNORED) on_commit(s, now);
-        changed = 1;
+    if (!s->paused && s->pending_id < 0 && s->n > 0 && s->next_auto > 0 &&
+        now >= s->next_auto) {
+        if (auto_blocked(s, now)) {
+            /* Remember the miss. The photo stays. Hide or finger-up decides. */
+            if ((PF_AUTO_YIELDS_TO_FINGER && s->contact) ||
+                (PF_CENTRE_OWNS_DUE && bar_showing(s, now)))
+                s->auto_yield = 1;
+        } else {
+            pf_tap_result_t r = start_auto(s, now);
+            if (r == PF_TAP_IGNORED) on_commit(s, now);
+            changed = 1;
+        }
     }
     return changed;
 }

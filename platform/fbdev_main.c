@@ -152,6 +152,10 @@ int main(int argc, char **argv) {
         tfd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
     else
         fprintf(stderr, "pf1007: silead_ts not found\n");
+    /* The kernel omits ABS values that still equal the device's current
+       value. After a restart the first event can drop X or Y, and a zeroed
+       slot would read that axis as 0. Seed from this same read-only fd. */
+    if (tfd >= 0) pf_touch_svc_seed(tfd, NULL);
 
     pfd = open_named("axp20x-pek");
     pf_power_init(&power);

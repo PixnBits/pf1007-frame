@@ -71,6 +71,10 @@ void pf_slide_set_portrait(pf_slide_t *s, int portrait);
 void pf_slide_set_interval(pf_slide_t *s, int interval_s);
 void pf_slide_set_captions(pf_slide_t *s, int mode);
 void pf_slide_set_paused(pf_slide_t *s, int paused);
+/* Shuffle uses ids only when on is 1 and an order is installed.
+   Otherwise forward and wrap follow catalog order 0..n-1. n<=0 clears. */
+void pf_slide_set_shuffle(pf_slide_t *s, int on);
+void pf_slide_set_order(pf_slide_t *s, const int *ids, int n);
 void pf_slide_set_link(pf_slide_t *s, int wifi_ok, int sync_ok, int64_t now);
 void pf_slide_set_meta(pf_slide_t *s, int index, const char *file, const char *album);
 /* EXIF DateTimeOriginal, "YYYY:MM:DD HH:MM:SS". Empty omits the date line. */
@@ -133,9 +137,11 @@ int pf_slide_count(const pf_slide_t *s);
 int pf_slide_index(const pf_slide_t *s);
 int pf_slide_back(const pf_slide_t *s);
 int pf_slide_shown(const pf_slide_t *s);
+/* Next in the current order. Wraps to the first playable photo. */
 int pf_slide_prefetch_next(const pf_slide_t *s);
-/* Next automatic photo. Wraps to the first non-bad photo. Manual next does not. */
+/* Next automatic photo. Wraps. Same target as next while manual wrap is on. */
 int pf_slide_prefetch_auto(const pf_slide_t *s);
+/* Shown history, then the last playable photo of the current order. */
 int pf_slide_prefetch_prev(const pf_slide_t *s);
 int pf_slide_bar_up(const pf_slide_t *s, int64_t now);
 /* down 1: finger landed on the slideshow. A band that has not been cleared
