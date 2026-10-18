@@ -20,10 +20,14 @@
 #include "lvgl.h"
 #include "src/indev/lv_indev_private.h"
 
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
+
+#include <sys/inotify.h>
 
 static char g_screen[64] = "01-welcome";
 static char g_back[64] = "01-welcome";
@@ -66,6 +70,8 @@ static int g_using_defaults;
 static int g_quick_cleared;
 static int g_setup_done;
 static int64_t g_defaults_check;
+static int g_watch_fd = -1;
+static int g_watch_pending;
 static pf_kbd_t g_kbd;
 static pf_kbd_bounce_t g_bounce;
 static pf_bksp_t g_bksp;
@@ -125,7 +131,12 @@ static void wifi_note(void) {
 }
 
 static void bl_percent(int pct) {
-    if (g_bl) pf_backlight_set_percent(g_bl, pct);
+    int level = -1;
+    if (g_bl) {
+        pf_backlight_set_percent(g_bl, pct);
+        level = pf_backlight_get_level(g_bl);
+    }
+    fprintf(stderr, "pf1007: backlight request %d%% level %d\n", pct, level);
 }
 
 static void apply_ready_light(int setup_like) {
@@ -873,9 +884,42 @@ static int action_off_cb(const pf_el_t *el, void *ud) {
     return 0;
 }
 
+static const char *caption_text_for(const char *name) {
+    static char cap[160];
+    int line = -1;
+    int id;
+    if (!g_show_slide || !g_slide || g_pin || !name) return NULL;
+    if (strcmp(name, "caption.line[0].0") == 0 || strcmp(name, "caption.line[0]") == 0 ||
+        strcmp(name, "tap.album") == 0)
+        line = 0;
+    else if (strcmp(name, "caption.line[0].1") == 0 || strcmp(name, "caption.line[1]") == 0)
+        line = 1;
+    else if (strcmp(name, "tap.meta") == 0)
+        line = 2;
+    else
+        return NULL;
+    id = pf_slide_shown(g_slide);
+    cap[0] = 0;
+    if (line == 2) {
+        char album[96], date[64];
+        album[0] = date[0] = 0;
+        pf_slide_caption_line(g_slide, id, 0, album, sizeof album);
+        pf_slide_caption_line(g_slide, id, 1, date, sizeof date);
+        if (date[0] && album[0]) snprintf(cap, sizeof cap, "%s · %s", date, album);
+        else if (date[0]) snprintf(cap, sizeof cap, "%s", date);
+        else snprintf(cap, sizeof cap, "%s", album);
+        return cap;
+    }
+    pf_slide_caption_line(g_slide, id, line, cap, sizeof cap);
+    return cap;
+}
+
 static const char *text_for(const pf_el_t *el, const char *layout_text, void *ud) {
     const char *name = pf_str(el->name);
+    const char *cap;
     (void)ud;
+    cap = caption_text_for(name);
+    if (cap) return cap;
     if (g_show_slide && g_slide && strcmp(name, "status.line[0]") == 0 &&
         pf_slide_view(g_slide, now_ms()) == PF_VIEW_FAIL)
         return "Can't show some photos";
@@ -1029,9 +1073,34 @@ void pf_app_init(const char *config_dir, const char *photo_cli) {
     g_opened = now_ms();
 }
 
+static void watch_close(void) {
+    if (g_watch_fd >= 0) close(g_watch_fd);
+    g_watch_fd = -1;
+    g_watch_pending = 0;
+}
+
+static void watch_user_dir(void) {
+    uint32_t mask = IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE | IN_DELETE | IN_MOVED_FROM;
+    watch_close();
+    if (!g_using_defaults || !g_photo_resolved[0]) return;
+    g_watch_fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    if (g_watch_fd < 0) return;
+    if (inotify_add_watch(g_watch_fd, g_photo_resolved, mask) < 0) {
+        close(g_watch_fd);
+        g_watch_fd = -1;
+    }
+}
+
+static void bind_slide_prefs(void) {
+    be_prefs_t prefs;
+    if (be_prefs_get(&prefs) == BE_OK && g_slide) {
+        pf_slide_set_interval(g_slide, prefs.interval_s);
+        pf_slide_set_captions(g_slide, prefs.captions);
+    }
+}
+
 static void open_user_or_defaults(int setup) {
     int origin = 0;
-    be_prefs_t prefs;
     g_photos = pf_show_open(g_photo_resolved, NULL);
     g_using_defaults = 0;
     if (pf_show_pick(setup, g_photo_resolved, pf_defaults_dir(), &origin) == 1 && origin == 2) {
@@ -1040,10 +1109,9 @@ static void open_user_or_defaults(int setup) {
         g_using_defaults = 1;
     }
     g_slide = g_photos ? pf_show_slide(g_photos) : NULL;
-    if (be_prefs_get(&prefs) == BE_OK && g_slide) {
-        pf_slide_set_interval(g_slide, prefs.interval_s);
-        pf_slide_set_captions(g_slide, prefs.captions);
-    }
+    bind_slide_prefs();
+    if (g_using_defaults) watch_user_dir();
+    else watch_close();
 }
 
 static void leave_splash(void) {
@@ -1158,6 +1226,8 @@ void pf_app_jump(const char *id) {
 uint32_t pf_app_next_ms(void) {
     int64_t t = now_ms();
     uint32_t w = UINT32_MAX;
+    /* One pending redraw must not wait out the interval. Render clears it. */
+    if (g_dirty) return 0;
     if (g_wait && strcmp(g_screen, "04-wifi-connecting") == 0)
         w = sooner_ms(w, g_until, t);
     if (strcmp(g_screen, "12-power-menu") == 0)
@@ -1174,9 +1244,15 @@ uint32_t pf_app_next_ms(void) {
         w = sooner_ms(w, t + 50, t);
     if (g_splashing && g_splash)
         w = pf_loop_wait_ms(w, pf_splash_next_ms(g_splash, t, clock_ms(CLOCK_BOOTTIME)));
-    if (g_using_defaults && g_boot_ready)
-        w = sooner_ms(w, (g_defaults_check ? g_defaults_check : t) + 1000, t);
     return w;
+}
+
+int pf_app_watch_fd(void) { return g_watch_fd; }
+
+void pf_app_watch_drain(void) {
+    char buf[4096];
+    if (g_watch_fd < 0) return;
+    while (read(g_watch_fd, buf, sizeof buf) > 0) g_watch_pending = 1;
 }
 
 int pf_app_wake_fd(void) {
@@ -1341,13 +1417,22 @@ void pf_app_idle(void) {
         }
     }
     if (g_using_defaults && !g_pin && g_boot_ready && !g_splashing) {
-        if (g_defaults_check == 0 || t - g_defaults_check >= 1000) {
+        int due = 0;
+        pf_app_watch_drain();
+        /* Once at entry, on an inotify wake, or on each natural wake when
+           inotify could not be opened. No 1 s poll: that pulled next_ms
+           under the photo interval. */
+        if (g_defaults_check == 0 || g_watch_pending || g_watch_fd < 0) due = 1;
+        if (due) {
             g_defaults_check = t;
+            g_watch_pending = 0;
             if (pf_dir_has_photos(g_photo_resolved)) {
                 pf_show_close(g_photos);
                 g_photos = pf_show_open(g_photo_resolved, NULL);
                 g_slide = g_photos ? pf_show_slide(g_photos) : NULL;
                 g_using_defaults = 0;
+                watch_close();
+                bind_slide_prefs();
                 if (g_show_slide) enter_slideshow();
             }
         }
@@ -1410,4 +1495,66 @@ void pf_app_power(int action) {
         wifi_note();
         fprintf(stderr, "pf1007: screen blank %d\n", g_blank);
     }
+}
+
+void pf_app_test_launch(const char *config_dir, const char *photo_dir,
+                        int setup_done, int interval_s, int captions) {
+    be_prefs_t prefs;
+    if (g_photos) {
+        pf_show_close(g_photos);
+        g_photos = NULL;
+        g_slide = NULL;
+    }
+    watch_close();
+    be_init(config_dir);
+    memset(&prefs, 0, sizeof prefs);
+    if (be_prefs_get(&prefs) != BE_OK) memset(&prefs, 0, sizeof prefs);
+    prefs.setup_done = setup_done ? 1 : 0;
+    if (interval_s < 1) interval_s = 1;
+    prefs.interval_s = interval_s;
+    if (captions < 0) captions = 0;
+    if (captions > 2) captions = 2;
+    prefs.captions = captions;
+    be_prefs_set(&prefs);
+    g_pin = 0;
+    g_splashing = 0;
+    g_boot_ready = 1;
+    g_boot_began = 1;
+    g_boot_finished = 1;
+    g_show_slide = 0;
+    g_using_defaults = 0;
+    g_defaults_check = 0;
+    g_blank = 0;
+    g_hold_on = 0;
+    g_setup_done = prefs.setup_done;
+    if (photo_dir && photo_dir[0])
+        snprintf(g_photo_resolved, sizeof g_photo_resolved, "%s", photo_dir);
+    open_user_or_defaults(g_setup_done);
+    if (g_setup_done && g_photos && pf_show_count(g_photos) > 0) enter_slideshow();
+    else if (g_setup_done) {
+        g_show_slide = 1;
+        go("20e-no-photos-yet");
+    }
+    g_dirty = 1;
+}
+
+void pf_app_test_close(void) {
+    if (g_photos) {
+        pf_show_close(g_photos);
+        g_photos = NULL;
+        g_slide = NULL;
+    }
+    watch_close();
+    g_show_slide = 0;
+}
+
+int pf_app_test_quiet(void) {
+    const uint8_t *px;
+    int w, h, st;
+    if (g_dirty || g_pin || g_splashing || !g_show_slide || !g_photos) return 0;
+    if (pf_show_loading(g_photos, now_ms())) return 0;
+    if (pf_show_frame(g_photos, &px, &w, &h, &st) != 0) return 0;
+    if (pf_show_scratch_held(g_photos)) return 0;
+    if (pf_app_next_ms() < 1000) return 0;
+    return 1;
 }

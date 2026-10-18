@@ -15,6 +15,7 @@ struct pf_show {
     int n;
     int64_t boot_since;
     int have;
+    int portrait;
     int shown_id;
     uint8_t *shown;
     int shown_w, shown_h, shown_stride;
@@ -114,7 +115,7 @@ static void ensure_req(pf_show_t *sh, int slot, int id) {
     if (sh->slot[slot].id == id && (sh->slot[slot].ready || sh->slot[slot].inflight)) return;
     if (sh->slot[slot].ready && sh->have && sh->slot[slot].id == sh->shown_id)
         copy_slot(sh, slot);
-    path = pf_slide_path(sh->slide, id, 0);
+    path = pf_slide_path(sh->slide, id, sh->portrait);
     if (!path || !path[0]) return;
     sh->slot[slot].id = id;
     sh->slot[slot].ready = 0;
@@ -122,7 +123,7 @@ static void ensure_req(pf_show_t *sh, int slot, int id) {
     sh->slot[slot].px = NULL;
     sh->slot[slot].w = 0;
     sh->slot[slot].h = 0;
-    pf_worker_request(sh->worker, slot, path, 0);
+    pf_worker_request(sh->worker, slot, path, sh->portrait);
 }
 
 static void want_prefetch(pf_show_t *sh, int slot, int id, int dir) {
@@ -139,6 +140,15 @@ static void want_prefetch(pf_show_t *sh, int slot, int id, int dir) {
     ensure_req(sh, slot, id);
 }
 
+static int slot_for(const pf_show_t *sh, int id) {
+    int i;
+    if (!sh || id < 0) return -1;
+    for (i = 0; i < 3; i++) {
+        if (sh->slot[i].id == id && (sh->slot[i].ready || sh->slot[i].inflight)) return i;
+    }
+    return -1;
+}
+
 static void issue(pf_show_t *sh, int64_t now) {
     int shown, pend, n, p, slot;
     if (!sh || !sh->worker || !sh->slide || pf_slide_count(sh->slide) <= 0) return;
@@ -148,17 +158,31 @@ static void issue(pf_show_t *sh, int64_t now) {
         ensure_req(sh, 0, shown);
         return;
     }
+    /* The photo on screen must finish before prefetch reuses its slot.
+       An early commit (cached or instant) otherwise cancels the decode
+       that was going to become the current frame. */
+    if (sh->shown_id != shown) {
+        int held = slot_holding(sh, shown);
+        if (held >= 0) copy_slot(sh, held);
+        else {
+            slot = slot_for(sh, shown);
+            if (slot < 0) slot = 0;
+            ensure_req(sh, slot, shown);
+            return;
+        }
+    }
     pend = pf_slide_pending(sh->slide);
     if (pend >= 0) {
         slot = 1;
-        n = pf_slide_prefetch_next(sh->slide);
+        n = pf_slide_prefetch_auto(sh->slide);
         p = pf_slide_prefetch_prev(sh->slide);
         if (pend == p && pend != n) slot = 2;
         else if (pend != n) slot = 0;
+        if (slot_for(sh, pend) >= 0) slot = slot_for(sh, pend);
         ensure_req(sh, slot, pend);
         return;
     }
-    want_prefetch(sh, 1, pf_slide_prefetch_next(sh->slide), 1);
+    want_prefetch(sh, 1, pf_slide_prefetch_auto(sh->slide), 1);
     want_prefetch(sh, 2, pf_slide_prefetch_prev(sh->slide), -1);
 }
 
@@ -184,11 +208,11 @@ static void apply_frame(pf_show_t *sh, int slot, const pf_worker_frame_t *fr, in
         pf_slide_decode_done(sh->slide, now, 1, NULL, fr->ms);
         return;
     }
-    if (!sh->have && id == pf_slide_shown(sh->slide)) {
+    if (id == pf_slide_shown(sh->slide)) {
         copy_slot(sh, slot);
         return;
     }
-    if (slot == 1 && pf_slide_prefetch_next(sh->slide) == id)
+    if (slot == 1 && pf_slide_prefetch_auto(sh->slide) == id)
         pf_slide_note_cache(sh->slide, 1, id);
     else if (slot == 2 && pf_slide_prefetch_prev(sh->slide) == id)
         pf_slide_note_cache(sh->slide, -1, id);
@@ -221,6 +245,7 @@ pf_show_t *pf_show_open(const char *dir, const pf_decoder_ops_t *ops) {
     }
     for (i = 0; i < n; i++) {
         pf_slide_set_meta(sh->slide, i, items[i].file, items[i].album);
+        pf_slide_set_when(sh->slide, i, items[i].when);
         pf_slide_set_renditions(sh->slide, i, items[i].land, items[i].port);
     }
     free(items);
@@ -286,9 +311,35 @@ uint32_t pf_show_next_ms(const pf_show_t *sh, int64_t now) {
     uint32_t w = UINT32_MAX;
     if (!sh || !sh->slide) return w;
     w = pf_slide_next_ms(sh->slide, now);
-    if (!sh->have && sh->boot_since >= 0)
+    /* Wake once for the loading chip. After that the worker eventfd finishes
+       the frame. A past boot deadline must not keep the timerfd at 0. */
+    if (!sh->have && sh->boot_since >= 0 && now < sh->boot_since + 300)
         w = sooner_at(w, sh->boot_since + 300, now);
     return w;
+}
+
+void pf_show_set_portrait(pf_show_t *sh, int portrait) {
+    int i;
+    if (!sh) return;
+    portrait = portrait ? 1 : 0;
+    if (sh->portrait == portrait) return;
+    sh->portrait = portrait;
+    if (sh->slide) pf_slide_set_portrait(sh->slide, portrait);
+    for (i = 0; i < 3; i++) {
+        sh->slot[i].ready = 0;
+        sh->slot[i].inflight = 0;
+        sh->slot[i].px = NULL;
+        sh->slot[i].id = -1;
+        sh->slot[i].w = 0;
+        sh->slot[i].h = 0;
+    }
+    sh->have = 0;
+    sh->boot_since = -1;
+}
+
+int pf_show_scratch_held(pf_show_t *sh) {
+    if (!sh || !sh->worker) return 0;
+    return pf_worker_scratch_held(sh->worker);
 }
 
 int pf_show_frame(const pf_show_t *sh, const uint8_t **px, int *w, int *h, int *stride) {

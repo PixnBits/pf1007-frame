@@ -40,18 +40,34 @@ int main(int argc, char **argv) {
     else pf_app_start();
     for (;;) {
         uint32_t wait;
-        int wake;
-        struct pollfd fds;
+        int wake, watch, nfd = 0;
+        struct pollfd fds[2];
         lv_next = lv_timer_handler();
         pf_app_idle();
         wait = pf_loop_wait_ms(lv_next, pf_app_next_ms());
         wake = pf_app_wake_fd();
+        watch = pf_app_watch_fd();
         if (wake >= 0) {
-            fds.fd = wake;
-            fds.events = POLLIN;
-            fds.revents = 0;
-            if (poll(&fds, 1, poll_ms(wait)) > 0 && (fds.revents & POLLIN))
-                pf_app_wake_drain();
+            fds[nfd].fd = wake;
+            fds[nfd].events = POLLIN;
+            fds[nfd].revents = 0;
+            nfd++;
+        }
+        if (watch >= 0) {
+            fds[nfd].fd = watch;
+            fds[nfd].events = POLLIN;
+            fds[nfd].revents = 0;
+            nfd++;
+        }
+        if (nfd > 0) {
+            if (poll(fds, (nfds_t)nfd, poll_ms(wait)) > 0) {
+                int i;
+                for (i = 0; i < nfd; i++) {
+                    if (!(fds[i].revents & POLLIN)) continue;
+                    if (fds[i].fd == wake) pf_app_wake_drain();
+                    if (fds[i].fd == watch) pf_app_watch_drain();
+                }
+            }
         } else if (wait > 0 && wait != UINT32_MAX) {
             usleep(wait * 1000u);
         }

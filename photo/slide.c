@@ -1,5 +1,7 @@
 #include "slide.h"
 
+#include "exif.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,6 +12,7 @@ typedef struct {
     int bad;
     char file[96];
     char album[64];
+    char when[32];
     char land[512];
     char port[512];
 } pf_photo_t;
@@ -92,7 +95,10 @@ pf_slide_t *pf_slide_new(int n) {
     s->sync_ok = 1;
     s->interval_s = 60;
     s->interval_ms = 60000;
-    s->next_auto = 60000;
+    /* 0 is unarmed. An absolute 60000 is already past on CLOCK_MONOTONIC
+       after a minute of uptime, so the first tick would skip a photo and
+       leave a deadline of 0, which spins the timerfd. */
+    s->next_auto = 0;
     s->captions = 1;
     for (i = 0; i < n; i++) {
         snprintf(s->photo[i].file, sizeof s->photo[i].file, "photo-%d", i);
@@ -149,6 +155,39 @@ void pf_slide_set_meta(pf_slide_t *s, int index, const char *file, const char *a
         snprintf(s->photo[index].port, sizeof s->photo[index].port, "%s", file);
     }
     if (album) snprintf(s->photo[index].album, sizeof s->photo[index].album, "%s", album);
+}
+
+void pf_slide_set_when(pf_slide_t *s, int index, const char *datetime) {
+    if (!s || index < 0 || index >= s->n || !datetime) return;
+    snprintf(s->photo[index].when, sizeof s->photo[index].when, "%s", datetime);
+}
+
+const char *pf_slide_album_at(const pf_slide_t *s, int index) {
+    if (!s || index < 0 || index >= s->n) return "";
+    return s->photo[index].album;
+}
+
+const char *pf_slide_when_at(const pf_slide_t *s, int index) {
+    if (!s || index < 0 || index >= s->n) return "";
+    return s->photo[index].when;
+}
+
+int pf_slide_caption_line(const pf_slide_t *s, int index, int line, char *out, size_t n) {
+    if (out && n) out[0] = 0;
+    if (!s || !out || n == 0 || index < 0 || index >= s->n) return -1;
+    if (line == 0) {
+        if (!s->photo[index].album[0]) return -1;
+        snprintf(out, n, "%s", s->photo[index].album);
+        return 0;
+    }
+    if (line == 1) {
+        if (pf_exif_month_year(s->photo[index].when, out, n) != 0 || !out[0]) {
+            out[0] = 0;
+            return -1;
+        }
+        return 0;
+    }
+    return -1;
 }
 
 void pf_slide_set_renditions(pf_slide_t *s, int index, const char *land, const char *port) {
@@ -215,6 +254,29 @@ static int find_target(const pf_slide_t *s, int dir, int *out_id, int *land_back
     return 0;
 }
 
+/* Forward from the current photo, wrapping past the end. Skips the photo
+   on screen and anything marked bad. Manual next does not use this. */
+static int find_wrap(const pf_slide_t *s, int *out_id) {
+    int i, cur;
+    if (!s || s->n <= 1 || s->back != 0) return 0;
+    cur = s->index;
+    for (i = 1; i < s->n; i++) {
+        int id = cur + i;
+        if (id >= s->n) id -= s->n;
+        if (s->photo[id].bad) continue;
+        *out_id = id;
+        return 1;
+    }
+    return 0;
+}
+
+static int caption_text(const pf_slide_t *s, int id) {
+    if (!s || id < 0 || id >= s->n) return 0;
+    if (s->photo[id].album[0]) return 1;
+    if (s->photo[id].when[0]) return 1;
+    return 0;
+}
+
 static int is_cached(const pf_slide_t *s, int id, int dir) {
     if (s->instant) return 1;
     if (dir > 0 && id == s->cache_next) return 1;
@@ -224,8 +286,9 @@ static int is_cached(const pf_slide_t *s, int id, int dir) {
 
 static void on_commit(pf_slide_t *s, int64_t now) {
     int cap = pf_caption_ms(s->interval_s, s->captions);
+    int id = shown_id(s);
     s->next_auto = now + s->interval_ms;
-    if (s->captions == 0) s->caption_until = 0;
+    if (s->captions == 0 || !caption_text(s, id)) s->caption_until = 0;
     else if (cap < 0) s->caption_until = INT64_MAX;
     else s->caption_until = now + cap;
     if (s->chip_armed && (s->chip_shown_at < 0 || now - s->chip_shown_at >= 3600000)) {
@@ -321,6 +384,25 @@ static pf_tap_result_t start_move(pf_slide_t *s, int64_t now, int dir) {
     return dir > 0 ? PF_TAP_NEXT : PF_TAP_PREV;
 }
 
+/* Automatic advance. Wraps when forward search ends. Manual go() does not. */
+static pf_tap_result_t start_auto(pf_slide_t *s, int64_t now) {
+    int id = 0, land = 0;
+    if (s->pending_id >= 0) return PF_TAP_DROPPED;
+    if (find_target(s, 1, &id, &land)) return start_move(s, now, 1);
+    if (!find_wrap(s, &id)) return PF_TAP_IGNORED;
+    if (is_cached(s, id, 1)) {
+        commit_to(s, now, 1, id, 0);
+        return PF_TAP_NEXT;
+    }
+    s->pending_id = id;
+    s->pending_dir = 1;
+    s->pending_origin = shown_id(s);
+    s->pending_back0 = s->back;
+    s->pending_land_back = 0;
+    s->pending_since = now;
+    return PF_TAP_NEXT;
+}
+
 pf_tap_result_t pf_slide_go(pf_slide_t *s, int64_t now, int dir) {
     pf_tap_result_t r;
     int up;
@@ -407,11 +489,23 @@ static uint32_t sooner_at(uint32_t wait, int64_t when, int64_t now) {
 uint32_t pf_slide_next_ms(const pf_slide_t *s, int64_t now) {
     uint32_t w = UINT32_MAX;
     if (!s) return w;
-    if (!s->paused && s->n > 0) w = sooner_at(w, s->next_auto, now);
     w = sooner_at(w, s->bar_until, now);
     w = sooner_at(w, s->caption_until, now);
     w = sooner_at(w, s->chip_until, now);
-    if (s->pending_id >= 0) w = sooner_at(w, s->pending_since + 300, now);
+    if (s->pending_id >= 0) {
+        /* Chip at +300, then the 5 s timeout. Never stay at 0 after the chip:
+           a stuck 0 re-arms timerfd immediately and starves the decoder. */
+        int64_t chip = s->pending_since + 300;
+        int64_t dead = s->pending_since + 5001;
+        if (now >= dead) return 0;
+        if (now < chip) w = sooner_at(w, chip, now);
+        else w = sooner_at(w, dead, now);
+        return w;
+    }
+    if (!s->paused && s->back == 0 && s->n > 0) {
+        if (s->next_auto <= 0) return 0;
+        w = sooner_at(w, s->next_auto, now);
+    }
     return w;
 }
 
@@ -422,13 +516,26 @@ int pf_slide_tick(pf_slide_t *s, int64_t now) {
         s->bar_until = 0;
         changed = 1;
     }
+    if (s->caption_until > 0 && s->caption_until < INT64_MAX && now >= s->caption_until) {
+        s->caption_until = 0;
+        changed = 1;
+    }
+    if (s->chip_until && now >= s->chip_until) {
+        s->chip_until = 0;
+        changed = 1;
+    }
     if (s->pending_id >= 0 && now - s->pending_since > 5000) {
         pf_slide_decode_done(s, now, 0, "timeout", (int)(now - s->pending_since));
         changed = 1;
     }
-    if (!s->paused && s->pending_id < 0 && s->back == 0 && s->n > 0 && now >= s->next_auto) {
-        pf_tap_result_t r = pf_slide_go(s, now, 1);
-        if (r == PF_TAP_IGNORED) s->next_auto = now + s->interval_ms;
+    if (!s->paused && s->pending_id < 0 && s->back == 0 && s->n > 0 && s->next_auto <= 0) {
+        on_commit(s, now);
+        changed = 1;
+    }
+    if (!s->paused && s->pending_id < 0 && s->back == 0 && s->n > 0 &&
+        s->next_auto > 0 && now >= s->next_auto) {
+        pf_tap_result_t r = start_auto(s, now);
+        if (r == PF_TAP_IGNORED) on_commit(s, now);
         changed = 1;
     }
     return changed;
@@ -447,8 +554,10 @@ pf_slide_view_t pf_slide_view(const pf_slide_t *s, int64_t now) {
     if (!s->sync_ok) return PF_VIEW_SYNC;
     if (s->chip_until > now) return PF_VIEW_FAIL;
     if (s->paused) return PF_VIEW_PAUSED;
-    if (s->captions == 2) return PF_VIEW_CAPTION;
-    if (s->captions == 1 && s->caption_until > now) return PF_VIEW_CAPTION;
+    if (caption_text(s, shown_id(s))) {
+        if (s->captions == 2) return PF_VIEW_CAPTION;
+        if (s->captions == 1 && s->caption_until > now) return PF_VIEW_CAPTION;
+    }
     return PF_VIEW_PHOTO;
 }
 
@@ -474,6 +583,13 @@ int pf_slide_prefetch_next(const pf_slide_t *s) {
     int id = 0, land = 0;
     if (!s || !find_target(s, 1, &id, &land)) return -1;
     return id;
+}
+int pf_slide_prefetch_auto(const pf_slide_t *s) {
+    int id = 0, land = 0;
+    if (!s) return -1;
+    if (find_target(s, 1, &id, &land)) return id;
+    if (find_wrap(s, &id)) return id;
+    return -1;
 }
 int pf_slide_prefetch_prev(const pf_slide_t *s) {
     int id = 0, land = 0;

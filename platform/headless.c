@@ -7,7 +7,11 @@
 #include "screen_names.h"
 #include "type.h"
 #include "boot.h"
+#include "prescale.h"
 
+#include "src/misc/lv_timer_private.h"
+
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -186,6 +190,173 @@ static int match_alias(const char *alias, int review, uint8_t *shot, uint8_t *li
     return rows_differ(shot, live, alias);
 }
 
+static uint8_t *g_fit_px;
+static int g_fit_w, g_fit_h, g_fit_stride;
+
+static int fit_photo(const pf_el_t *el, int portrait, pf_photo_frame_t *out, void *ud) {
+    (void)portrait;
+    (void)ud;
+    if (!el || !el->placeholder || !g_fit_px) return -1;
+    out->px = g_fit_px;
+    out->w = g_fit_w;
+    out->h = g_fit_h;
+    out->stride = g_fit_stride;
+    return 0;
+}
+
+static void fill_xrgb(uint8_t *p, int w, int h, int stride, uint8_t b, uint8_t g, uint8_t r) {
+    int y, x;
+    for (y = 0; y < h; y++) {
+        uint8_t *row = p + (size_t)y * (size_t)stride;
+        for (x = 0; x < w; x++) {
+            row[x * 4 + 0] = b;
+            row[x * 4 + 1] = g;
+            row[x * 4 + 2] = r;
+            row[x * 4 + 3] = 0xff;
+        }
+    }
+}
+
+static int px_eq(int x, int y, const uint8_t want[4]) {
+    const uint8_t *p;
+    if (!g_px || x < 0 || y < 0 || x >= g_w || y >= g_h) return 0;
+    p = g_px + (size_t)y * (size_t)g_stride + (size_t)x * 4u;
+    return p[0] == want[0] && p[1] == want[1] && p[2] == want[2] && p[3] == want[3];
+}
+
+static int px_black(int x, int y) {
+    const uint8_t *p;
+    if (!g_px || x < 0 || y < 0 || x >= g_w || y >= g_h) return 0;
+    p = g_px + (size_t)y * (size_t)g_stride + (size_t)x * 4u;
+    return p[0] == 0 && p[1] == 0 && p[2] == 0;
+}
+
+static int render_fit(const char *id, int portrait, int w, int h) {
+    const pf_layout_t *L = pf_layout_get(id, portrait);
+    pf_render_opts_t opt;
+    lv_obj_t *old;
+    if (!L || ensure(L->w, L->h) != 0) return -1;
+    g_fit_w = w;
+    g_fit_h = h;
+    g_fit_stride = w * 4;
+    old = lv_screen_active();
+    memset(&opt, 0, sizeof opt);
+    opt.night = 1;
+    opt.photo_for = fit_photo;
+    pf_render_layout(L, &opt);
+    drop_old(old);
+    return 0;
+}
+
+/* Live renditions that are not the design-element size are contain-fit and centred. */
+static int fit_checks(void) {
+    uint8_t src[4];
+    uint8_t *tall;
+    g_fit_px = (uint8_t *)malloc(600u * 800u * 4u);
+    if (!g_fit_px) return 1;
+    fill_xrgb(g_fit_px, 600, 800, 600 * 4, 0x8c, 0x46, 0x1e);
+    memcpy(src, g_fit_px, 4);
+    if (render_fit("20-slideshow", 0, 600, 800) != 0) return 1;
+    if (!px_eq(340, 400, src) || !px_eq(939, 400, src) || !px_black(40, 400) || !px_black(940, 400)) {
+        fprintf(stderr, "landscape 600x800 is not centred on 1280x800\n");
+        return 1;
+    }
+    free(g_fit_px);
+    tall = (uint8_t *)malloc(800u * 1066u * 4u);
+    if (!tall) return 1;
+    g_fit_px = tall;
+    fill_xrgb(g_fit_px, 800, 1066, 800 * 4, 0x1e, 0x46, 0x8c);
+    memcpy(src, g_fit_px, 4);
+    if (render_fit("20-slideshow", 1, 800, 1066) != 0) return 1;
+    if (!px_eq(400, 107, src) || !px_eq(400, 1172, src) || !px_black(400, 0) || !px_black(400, 1173)) {
+        fprintf(stderr, "portrait 800x1066 is not centred on 800x1280\n");
+        return 1;
+    }
+    free(g_fit_px);
+    g_fit_px = NULL;
+    return 0;
+}
+
+static int g_inv_n;
+
+static void on_invalidate(lv_event_t *e) {
+    if (lv_event_get_code(e) == LV_EVENT_INVALIDATE_AREA) g_inv_n++;
+}
+
+/* Slideshow must sit still between transitions: no invalidate, no timer
+   faster than 1 s, and the main-loop deadline is the interval remainder. */
+static int idle_checks(void) {
+    char cfg[] = "/tmp/pf1007-idle-cfg-XXXXXX";
+    char photos[] = "/tmp/pf1007-idle-px-XXXXXX";
+    int i;
+    uint32_t left;
+    lv_timer_t *tm;
+    if (!mkdtemp(cfg) || !mkdtemp(photos)) return 1;
+    if (pf_prescale_file("out/test-photos/small.jpg", photos, "one", "album") != 0) {
+        fprintf(stderr, "idle prescale failed\n");
+        return 1;
+    }
+    if (ensure(1280, 800) != 0) return 1;
+    pf_app_test_launch(cfg, photos, 1, 3600, 0);
+    for (i = 0; i < 80; i++) {
+        int fd;
+        struct pollfd p;
+        pf_app_idle();
+        lv_timer_handler();
+        if (pf_app_test_quiet()) break;
+        fd = pf_app_wake_fd();
+        if (fd >= 0) {
+            /* Drain first. A stale wake would make poll return immediately
+               and this loop would not wait for the decoder. */
+            pf_app_wake_drain();
+            p.fd = fd;
+            p.events = POLLIN;
+            p.revents = 0;
+            poll(&p, 1, 100);
+        }
+    }
+    if (!pf_app_test_quiet()) {
+        fprintf(stderr, "slideshow not idle, next_ms %u\n", pf_app_next_ms());
+        pf_app_test_close();
+        return 1;
+    }
+    /* match_tick stays at 1, so a refresh timer resumed by the last
+       invalidate never runs and never pauses. lv_refr_now is the main
+       loop's next tick. A timer that is still armed after a few refreshes
+       is a real spin, not that one-shot. */
+    for (i = 0; i < 4; i++) {
+        lv_timer_t *refr = lv_display_get_refr_timer(lv_display_get_default());
+        if (!refr || lv_timer_get_paused(refr)) break;
+        lv_refr_now(NULL);
+    }
+    g_inv_n = 0;
+    lv_display_add_event_cb(lv_display_get_default(), on_invalidate, LV_EVENT_INVALIDATE_AREA, NULL);
+    pf_app_idle();
+    lv_timer_handler();
+    if (g_inv_n != 0) {
+        fprintf(stderr, "slideshow invalidated %d times while idle\n", g_inv_n);
+        pf_app_test_close();
+        return 1;
+    }
+    tm = lv_timer_get_next(NULL);
+    while (tm) {
+        if (!lv_timer_get_paused(tm) && tm->period < 1000) {
+            fprintf(stderr, "slideshow timer period %u still running\n", tm->period);
+            pf_app_test_close();
+            return 1;
+        }
+        tm = lv_timer_get_next(tm);
+    }
+    left = pf_app_next_ms();
+    if (left < 3000u * 1000u) {
+        fprintf(stderr, "slideshow next_ms %u is under the interval remainder\n", left);
+        pf_app_test_close();
+        return 1;
+    }
+    pf_app_test_close();
+    return 0;
+}
+
 /* Every landscape --screen framebuffer against the screenshot renderer. */
 static int match_screens(void) {
     char dir[] = "/tmp/pf1007-match-XXXXXX";
@@ -278,6 +449,8 @@ static int match_screens(void) {
         }
         free(ref);
     }
+    if (fit_checks() != 0) return 1;
+    if (idle_checks() != 0) return 1;
     printf("match %d\n", n);
     free(shot);
     free(live);

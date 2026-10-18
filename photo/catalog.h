@@ -6,6 +6,7 @@
 typedef struct {
     char file[96];
     char album[64];
+    char when[32];
     char land[512];
     char port[512];
 } pf_cat_photo_t;

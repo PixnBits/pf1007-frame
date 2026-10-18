@@ -34,6 +34,10 @@ int pf_show_count(const pf_show_t *sh);
 int pf_show_index(const pf_show_t *sh);
 
 int pf_show_pump(pf_show_t *sh, int64_t now);
+/* 1 landscape (1280x800 cap), or portrait renditions (800x1280 cap). Drops caches. */
+void pf_show_set_portrait(pf_show_t *sh, int portrait);
+/* 1 while the worker still holds decoder scratch. */
+int pf_show_scratch_held(pf_show_t *sh);
 /* Wait for the worker eventfd. Does not apply the result. */
 int pf_show_wait(const pf_show_t *sh, int timeout_ms);
 int pf_show_notify_fd(const pf_show_t *sh);

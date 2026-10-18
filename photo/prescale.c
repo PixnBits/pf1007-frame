@@ -32,6 +32,17 @@ int pf_contain_fit(int src_w, int src_h, int box_w, int box_h, int *fit_w, int *
     return 0;
 }
 
+int pf_letterbox_place(int box_w, int box_h, int src_w, int src_h,
+                       int *x, int *y, int *fit_w, int *fit_h) {
+    int fw = 0, fh = 0;
+    if (pf_contain_fit(src_w, src_h, box_w, box_h, &fw, &fh) != 0) return -1;
+    if (x) *x = (box_w - fw) / 2;
+    if (y) *y = (box_h - fh) / 2;
+    if (fit_w) *fit_w = fw;
+    if (fit_h) *fit_h = fh;
+    return 0;
+}
+
 static int dct_dim(int n, int m) { return (n * m + 7) / 8; }
 
 int pf_prescale_dct_m(int raw_w, int raw_h, int orient, int box_w, int box_h,

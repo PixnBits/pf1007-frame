@@ -7,6 +7,10 @@
 
 int pf_contain_fit(int src_w, int src_h, int box_w, int box_h, int *fit_w, int *fit_h);
 
+/* Contain-fit src into the box and centre it. x/y is the top-left of the fitted rect. */
+int pf_letterbox_place(int box_w, int box_h, int src_w, int src_h,
+                       int *x, int *y, int *fit_w, int *fit_h);
+
 /* Cache JPEG quality. Default 90. EXIF orientation is baked into the pixels;
    the file itself has no orientation tag. */
 int pf_prescale_jpeg_quality(void);

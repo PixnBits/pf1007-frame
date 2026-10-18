@@ -76,10 +76,17 @@ void pf_backlight_free(pf_backlight_t *b) { free(b); }
 
 int pf_backlight_max(const pf_backlight_t *b) { return b ? b->max : -1; }
 
+/* Half-down. Half-up maps both 35% and 40% of a 10-step backlight to level 4. */
+static int pct_to_level(int percent, int max) {
+    if (max < 1 || percent <= 0) return 0;
+    if (percent >= 100) return max;
+    return (percent * max) / 100;
+}
+
 static int cap_level(const pf_backlight_t *b) {
     int cap;
     if (!b || b->max < 1) return 0;
-    cap = (b->cap_pct * b->max + 50) / 100;
+    cap = pct_to_level(b->cap_pct, b->max);
     if (cap < 0) cap = 0;
     if (cap > b->max) cap = b->max;
     return cap;
@@ -100,7 +107,7 @@ int pf_backlight_set_percent(pf_backlight_t *b, int percent) {
     if (!b) return -1;
     if (percent < 0) percent = 0;
     if (percent > 100) percent = 100;
-    level = (percent * b->max + 50) / 100;
+    level = pct_to_level(percent, b->max);
     return pf_backlight_set_level(b, level);
 }
 

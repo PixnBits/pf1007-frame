@@ -31,6 +31,7 @@ struct pf_worker {
     uint8_t *buf[3];
     char last_path[512];
     int wake;
+    int scratch_held;
 };
 
 static void wake_write(pf_worker_t *w) {
@@ -49,8 +50,6 @@ static int64_t mono_ms(void) {
 
 static void *worker_main(void *arg) {
     pf_worker_t *w = (pf_worker_t *)arg;
-    uint8_t *scratch = (uint8_t *)malloc((size_t)w->bytes);
-    if (!scratch) return NULL;
     for (;;) {
         int slot = -1;
         unsigned gen = 0;
@@ -60,6 +59,7 @@ static void *worker_main(void *arg) {
         pf_decoder_t dec;
         int ow = 0, oh = 0, ms, ok;
         int64_t t0;
+        uint8_t *scratch;
         memset(&dec, 0, sizeof dec);
         pthread_mutex_lock(&w->mu);
         while (!w->stop && slot < 0) {
@@ -84,6 +84,25 @@ static void *worker_main(void *arg) {
             max_w = w->max_w;
             max_h = w->max_h;
         }
+        scratch = (uint8_t *)malloc((size_t)w->bytes);
+        if (!scratch) {
+            pthread_mutex_lock(&w->mu);
+            if (!w->stop && w->gen[slot] == gen) {
+                w->ok[slot] = 0;
+                w->fw[slot] = 0;
+                w->fh[slot] = 0;
+                snprintf(w->err[slot], sizeof w->err[slot], "jpeg");
+                w->ms[slot] = 0;
+                w->published[slot] = gen;
+                snprintf(w->last_path, sizeof w->last_path, "%s", path);
+                wake_write(w);
+            }
+            pthread_mutex_unlock(&w->mu);
+            continue;
+        }
+        pthread_mutex_lock(&w->mu);
+        w->scratch_held = 1;
+        pthread_mutex_unlock(&w->mu);
         t0 = mono_ms();
         ok = 0;
         ow = oh = 0;
@@ -117,11 +136,12 @@ static void *worker_main(void *arg) {
             w->ms[slot] = ms;
             w->published[slot] = gen;
             snprintf(w->last_path, sizeof w->last_path, "%s", path);
-            wake_write(w);
         }
+        free(scratch);
+        w->scratch_held = 0;
+        if (!w->stop && w->gen[slot] == gen) wake_write(w);
         pthread_mutex_unlock(&w->mu);
     }
-    free(scratch);
     return NULL;
 }
 
@@ -235,4 +255,13 @@ void pf_worker_drain(pf_worker_t *w) {
     if (!w || w->wake < 0) return;
     while (read(w->wake, &v, sizeof v) > 0) {
     }
+}
+
+int pf_worker_scratch_held(pf_worker_t *w) {
+    int held;
+    if (!w) return 0;
+    pthread_mutex_lock(&w->mu);
+    held = w->scratch_held;
+    pthread_mutex_unlock(&w->mu);
+    return held;
 }

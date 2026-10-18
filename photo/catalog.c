@@ -47,6 +47,7 @@ static int load_one(const char *dir, const char *stem, pf_cat_photo_t *out) {
         if (n >= sizeof out->file) return -1;
         memcpy(out->file, stem, n + 1);
         out->album[0] = 0;
+        out->when[0] = 0;
         return 0;
     }
     n = fread(buf, 1, sizeof buf - 1, f);
@@ -55,6 +56,7 @@ static int load_one(const char *dir, const char *stem, pf_cat_photo_t *out) {
     if (strstr(buf, "\"error\"")) return -1;
     json_field(buf, "file", out->file, sizeof out->file);
     json_field(buf, "album", out->album, sizeof out->album);
+    json_field(buf, "datetime_original", out->when, sizeof out->when);
     if (!out->file[0]) {
         size_t n = strlen(stem);
         if (n >= sizeof out->file) return -1;

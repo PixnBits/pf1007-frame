@@ -188,6 +188,8 @@ static void test_light_and_backlight(void) {
     pf_light_set_night(l, 1);
     pf_light_set_raw(l, 60);
     CHECK(pf_light_percent(l) == 35);
+    CHECK(pf_backlight_set_percent(b, 35) == 0);
+    CHECK(pf_backlight_get_level(b) == 3);
     CHECK(pf_backlight_set_percent(b, 40) == 0);
     CHECK(pf_backlight_get_level(b) == 4);
     pf_backlight_set_cap_percent(b, 40);
@@ -372,6 +374,248 @@ static void test_defaults(void) {
     (void)src;
 }
 
+static void test_letterbox_place(void) {
+    int x = -1, y = -1, fw = -1, fh = -1;
+    CHECK(pf_letterbox_place(1280, 800, 600, 800, &x, &y, &fw, &fh) == 0);
+    CHECK(x == 340 && y == 0 && fw == 600 && fh == 800);
+    CHECK(pf_letterbox_place(800, 1280, 800, 1066, &x, &y, &fw, &fh) == 0);
+    CHECK(x == 0 && y == 107 && fw == 800 && fh == 1066);
+    CHECK(pf_letterbox_place(1280, 800, 2000, 1000, &x, &y, &fw, &fh) == 0);
+    CHECK(x == 0 && y == 80 && fw == 1280 && fh == 640);
+    CHECK(pf_letterbox_place(800, 1280, 600, 800, &x, &y, &fw, &fh) == 0);
+    CHECK(x == 100 && y == 240 && fw == 600 && fh == 800);
+}
+
+static void test_slide_cycle(void) {
+    pf_slide_t *s;
+    char line[64];
+    int64_t t = 547000;
+
+    s = pf_slide_new(3);
+    pf_slide_set_instant(s, 1);
+    pf_slide_set_captions(s, 0);
+    pf_slide_set_interval(s, 30);
+    CHECK(pf_slide_tick(s, t) == 1);
+    CHECK(pf_slide_shown(s) == 0);
+    CHECK(pf_slide_next_ms(s, t) == 30000);
+    CHECK(pf_slide_next_ms(s, t + 1000) == 29000);
+    CHECK(pf_slide_tick(s, t + 29999) == 0);
+    CHECK(pf_slide_shown(s) == 0);
+    CHECK(pf_slide_tick(s, t + 30000) == 1);
+    CHECK(pf_slide_shown(s) == 1);
+    CHECK(pf_slide_tick(s, t + 60000) == 1);
+    CHECK(pf_slide_shown(s) == 2);
+    CHECK(pf_slide_prefetch_next(s) == -1);
+    CHECK(pf_slide_prefetch_auto(s) == 0);
+    CHECK(pf_slide_go(s, t + 60000, 1) == PF_TAP_IGNORED);
+    CHECK(pf_slide_shown(s) == 2);
+    CHECK(pf_slide_tick(s, t + 90000) == 1);
+    CHECK(pf_slide_shown(s) == 0);
+    pf_slide_free(s);
+
+    /* A takeover is a new slide. Prefs are applied before the first tick. */
+    s = pf_slide_new(3);
+    pf_slide_set_instant(s, 1);
+    pf_slide_set_captions(s, 0);
+    pf_slide_set_interval(s, 30);
+    t = 729000;
+    CHECK(pf_slide_tick(s, t) == 1);
+    CHECK(pf_slide_shown(s) == 0);
+    CHECK(pf_slide_next_ms(s, t) == 30000);
+    CHECK(pf_slide_next_ms(s, t + 1000) == 29000);
+    CHECK(pf_slide_tick(s, t + 29999) == 0);
+    CHECK(pf_slide_shown(s) == 0);
+    CHECK(pf_slide_tick(s, t + 30000) == 1);
+    CHECK(pf_slide_shown(s) == 1);
+    pf_slide_free(s);
+
+    s = pf_slide_new(2);
+    pf_slide_set_instant(s, 1);
+    pf_slide_set_captions(s, 1);
+    pf_slide_set_interval(s, 30);
+    CHECK(pf_slide_go(s, 1000, 1) == PF_TAP_NEXT);
+    CHECK(pf_slide_view(s, 1000) == PF_VIEW_PHOTO);
+    pf_slide_set_meta(s, 1, "coral-vine.jpg", "pf1007-defaults");
+    pf_slide_set_when(s, 1, "2026:10:14 11:40:47");
+    CHECK(pf_slide_go(s, 2000, -1) == PF_TAP_PREV);
+    CHECK(pf_slide_go(s, 3000, 1) == PF_TAP_NEXT);
+    CHECK(pf_slide_view(s, 3000) == PF_VIEW_CAPTION);
+    CHECK(pf_slide_caption_line(s, 1, 0, line, sizeof line) == 0);
+    CHECK(strcmp(line, "pf1007-defaults") == 0);
+    CHECK(pf_slide_caption_line(s, 1, 1, line, sizeof line) == 0);
+    CHECK(strcmp(line, "October 2026") == 0);
+    CHECK(pf_slide_tick(s, 10999) == 0);
+    CHECK(pf_slide_view(s, 10999) == PF_VIEW_CAPTION);
+    CHECK(pf_slide_tick(s, 11000) == 1);
+    CHECK(pf_slide_view(s, 11000) == PF_VIEW_PHOTO);
+    CHECK(pf_slide_next_ms(s, 11000) == 22000);
+    pf_slide_free(s);
+
+    s = pf_slide_new(3);
+    pf_slide_set_captions(s, 0);
+    CHECK(pf_slide_go(s, 1000, 1) == PF_TAP_NEXT);
+    CHECK(pf_slide_next_ms(s, 1000) == 300);
+    CHECK(pf_slide_next_ms(s, 1300) == 4701);
+    CHECK(pf_slide_next_ms(s, 6000) == 1);
+    CHECK(pf_slide_next_ms(s, 6001) == 0);
+    CHECK(pf_slide_tick(s, 6000) == 0);
+    CHECK(pf_slide_pending(s) == 1);
+    pf_slide_free(s);
+}
+
+static uint32_t fnv_bytes(const uint8_t *p, int n) {
+    uint32_t h = 2166136261u;
+    int i;
+    for (i = 0; i < n; i++) {
+        h ^= p[i];
+        h *= 16777619u;
+    }
+    return h;
+}
+
+static uint32_t shown_sum(pf_show_t *sh) {
+    const uint8_t *px;
+    int w, h, st;
+    if (pf_show_frame(sh, &px, &w, &h, &st) != 0 || !px || h < 1 || st < 1) return 0;
+    return fnv_bytes(px, h * st);
+}
+
+static long vmrss_kb(void) {
+    FILE *f = fopen("/proc/self/status", "r");
+    char line[256];
+    long kb = -1;
+    if (!f) return -1;
+    while (fgets(line, sizeof line, f)) {
+        if (sscanf(line, "VmRSS: %ld", &kb) == 1) break;
+    }
+    fclose(f);
+    return kb;
+}
+
+/* The worker eventfd stays readable until drained, so a wait without a drain
+   returns at once and the scratch check races the decode. */
+static int pump_frame(pf_show_t *sh, int64_t now) {
+    int i;
+    for (i = 0; i < 50; i++) {
+        pf_show_pump(sh, now);
+        if (shown_sum(sh) != 0) return 0;
+        pf_show_drain(sh);
+        pf_show_wait(sh, 200);
+    }
+    return -1;
+}
+
+static int wait_sum_change(pf_show_t *sh, int64_t now, uint32_t prev, uint32_t *out) {
+    int i;
+    for (i = 0; i < 50; i++) {
+        uint32_t s;
+        pf_show_pump(sh, now);
+        s = shown_sum(sh);
+        if (s != 0 && s != prev) {
+            if (out) *out = s;
+            return 0;
+        }
+        pf_show_drain(sh);
+        pf_show_wait(sh, 200);
+    }
+    return -1;
+}
+
+static int settle_decode(pf_show_t *sh, int64_t now) {
+    int i;
+    for (i = 0; i < 40; i++) {
+        pf_show_pump(sh, now);
+        pf_show_drain(sh);
+        if (pf_show_scratch_held(sh)) {
+            pf_show_wait(sh, 200);
+            continue;
+        }
+        /* A request may be queued but not yet in decode. */
+        if (pf_show_wait(sh, 40) <= 0) {
+            pf_show_pump(sh, now);
+            if (!pf_show_scratch_held(sh)) return 0;
+            continue;
+        }
+        pf_show_drain(sh);
+    }
+    pf_show_pump(sh, now);
+    return pf_show_scratch_held(sh) ? -1 : 0;
+}
+
+static void test_show_cycle_and_rss(void) {
+    char dir[] = "/tmp/pf1007-cycle-XXXXXX";
+    pf_show_t *sh;
+    pf_slide_t *slide;
+    int64_t t = 547000;
+    uint32_t sum0 = 0, sum1 = 0, sum2 = 0;
+    long before, during, after;
+    if (!mkdtemp(dir)) {
+        CHECK(0);
+        return;
+    }
+    CHECK(pf_prescale_file("out/test-photos/small.jpg", dir, "aaa", "album") == 0);
+    CHECK(pf_prescale_file("out/test-photos/hd.jpg", dir, "bbb", "album") == 0);
+    CHECK(pf_prescale_file("out/test-photos/wide.jpg", dir, "ccc", "album") == 0);
+    before = vmrss_kb();
+    sh = pf_show_open(dir, NULL);
+    CHECK(sh != NULL);
+    if (!sh) return;
+    slide = pf_show_slide(sh);
+    pf_slide_set_instant(slide, 1);
+    pf_slide_set_captions(slide, 0);
+    pf_slide_set_interval(slide, 30);
+    CHECK(pump_frame(sh, t) == 0);
+    CHECK(pf_show_index(sh) == 0);
+    CHECK(pf_show_next_ms(sh, t) == 30000);
+    sum0 = shown_sum(sh);
+    CHECK(sum0 != 0);
+    CHECK(settle_decode(sh, t) == 0);
+    pf_show_pump(sh, t + 30000);
+    CHECK(pf_show_index(sh) == 1);
+    CHECK(wait_sum_change(sh, t + 30000, sum0, &sum1) == 0);
+    pf_show_pump(sh, t + 60000);
+    CHECK(pf_show_index(sh) == 2);
+    CHECK(wait_sum_change(sh, t + 60000, sum1, &sum2) == 0);
+    CHECK(sum2 != sum0);
+    pf_show_pump(sh, t + 90000);
+    CHECK(pf_show_index(sh) == 0);
+    CHECK(wait_sum_change(sh, t + 90000, sum2, &sum0) == 0);
+    CHECK(settle_decode(sh, t + 90000) == 0);
+    during = vmrss_kb();
+    CHECK(pf_show_scratch_held(sh) == 0);
+    pf_show_close(sh);
+    after = vmrss_kb();
+    printf("pf1007: slideshow VmRSS before %ld kB, steady %ld kB, after close %ld kB\n",
+           before, during, after);
+    CHECK(before > 0 && during > 0 && after > 0);
+
+    /* Takeover: new directory, interval applied before the clock runs. */
+    {
+        char dir2[] = "/tmp/pf1007-take-XXXXXX";
+        if (!mkdtemp(dir2)) {
+            CHECK(0);
+            return;
+        }
+        CHECK(pf_prescale_file("out/test-photos/small.jpg", dir2, "one", "album") == 0);
+        CHECK(pf_prescale_file("out/test-photos/hd.jpg", dir2, "two", "album") == 0);
+        sh = pf_show_open(dir2, NULL);
+        CHECK(sh != NULL);
+        if (!sh) return;
+        slide = pf_show_slide(sh);
+        pf_slide_set_instant(slide, 1);
+        pf_slide_set_captions(slide, 0);
+        pf_slide_set_interval(slide, 30);
+        t = 729000;
+        CHECK(pump_frame(sh, t) == 0);
+        CHECK(pf_show_index(sh) == 0);
+        CHECK(pf_show_next_ms(sh, t) == 30000);
+        CHECK(pf_show_next_ms(sh, t + 1000) == 29000);
+        pf_show_pump(sh, t + 30000);
+        CHECK(pf_show_index(sh) == 1);
+        pf_show_close(sh);
+    }
+}
+
 void test_task4(int *n, int *fail) {
     char dir[] = "/tmp/pf1007-task4-XXXXXX";
     g_n = n;
@@ -386,4 +630,7 @@ void test_task4(int *n, int *fail) {
     test_light_and_backlight();
     test_wifi(dir);
     test_defaults();
+    test_letterbox_place();
+    test_slide_cycle();
+    test_show_cycle_and_rss();
 }

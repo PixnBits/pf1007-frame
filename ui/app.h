@@ -26,6 +26,16 @@ void pf_app_jump(const char *id);
 uint32_t pf_app_next_ms(void);
 int pf_app_wake_fd(void);
 void pf_app_wake_drain(void);
+/* inotify on the user photo directory while defaults are showing. -1 if unused. */
+int pf_app_watch_fd(void);
+void pf_app_watch_drain(void);
+
+/* Headless slideshow. Call after pf_app_init. Does not open a display. */
+void pf_app_test_launch(const char *config_dir, const char *photo_dir,
+                        int setup_done, int interval_s, int captions);
+/* 1 when a photo is up, scratch is freed, and the next deadline is at least 1 s. */
+int pf_app_test_quiet(void);
+void pf_app_test_close(void);
 
 struct pf_backlight;
 void pf_app_set_backlight(struct pf_backlight *b);

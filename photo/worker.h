@@ -35,4 +35,8 @@ const char *pf_worker_last_path(const pf_worker_t *w);
 int pf_worker_notify_fd(const pf_worker_t *w);
 void pf_worker_drain(pf_worker_t *w);
 
+/* 1 while a decode scratch buffer is allocated. Steady state is 0: the scratch
+   is freed into the slot before the wake, so it is not a fifth frame buffer. */
+int pf_worker_scratch_held(pf_worker_t *w);
+
 #endif

@@ -291,6 +291,8 @@ static void test_slide_policy(void) {
     pf_slide_set_instant(s, 1);
     pf_slide_set_captions(s, 1);
     pf_slide_set_interval(s, 60);
+    pf_slide_set_meta(s, 1, "coral-vine.jpg", "pf1007-defaults");
+    pf_slide_set_when(s, 1, "2026:10:14 11:40:47");
     CHECK(pf_caption_ms(60, 1) == 8000);
     CHECK(pf_caption_ms(10, 1) == 8000);
     CHECK(pf_caption_ms(60, 0) == 0);

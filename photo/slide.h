@@ -3,6 +3,7 @@
 
 #include "input.h"
 
+#include <stddef.h>
 #include <stdint.h>
 
 /* Slideshow policy: zones, the 8 s bar, debounce, prefetch, history of 50,
@@ -71,6 +72,12 @@ void pf_slide_set_captions(pf_slide_t *s, int mode);
 void pf_slide_set_paused(pf_slide_t *s, int paused);
 void pf_slide_set_link(pf_slide_t *s, int wifi_ok, int sync_ok, int64_t now);
 void pf_slide_set_meta(pf_slide_t *s, int index, const char *file, const char *album);
+/* EXIF DateTimeOriginal, "YYYY:MM:DD HH:MM:SS". Empty omits the date line. */
+void pf_slide_set_when(pf_slide_t *s, int index, const char *datetime);
+const char *pf_slide_album_at(const pf_slide_t *s, int index);
+const char *pf_slide_when_at(const pf_slide_t *s, int index);
+/* line 0 is the album, line 1 is "July 2024". 0 writes a non-empty line. -1 if empty. */
+int pf_slide_caption_line(const pf_slide_t *s, int index, int line, char *out, size_t n);
 /* Landscape and portrait rendition paths. Does not change the display name. */
 void pf_slide_set_renditions(pf_slide_t *s, int index, const char *land, const char *port);
 void pf_slide_note_cache(pf_slide_t *s, int dir, int id);
@@ -102,6 +109,8 @@ int pf_slide_index(const pf_slide_t *s);
 int pf_slide_back(const pf_slide_t *s);
 int pf_slide_shown(const pf_slide_t *s);
 int pf_slide_prefetch_next(const pf_slide_t *s);
+/* Next automatic photo. Wraps to the first non-bad photo. Manual next does not. */
+int pf_slide_prefetch_auto(const pf_slide_t *s);
 int pf_slide_prefetch_prev(const pf_slide_t *s);
 int pf_slide_bar_up(const pf_slide_t *s, int64_t now);
 int64_t pf_slide_bar_until(const pf_slide_t *s);

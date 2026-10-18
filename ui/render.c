@@ -7,6 +7,7 @@
 #include "type.h"
 
 #include "theme.h"
+#include "prescale.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -345,11 +346,24 @@ static int standin_frame(int portrait, pf_photo_frame_t *fr) {
     return 0;
 }
 
-static void blit_frame(lv_obj_t *scr, int x, int y, lv_image_dsc_t *dsc) {
+static void blit_frame(lv_obj_t *scr, int x, int y, int fw, int fh, lv_image_dsc_t *dsc) {
     lv_obj_t *img = lv_image_create(scr);
+    int iw = (int)dsc->header.w;
+    int ih = (int)dsc->header.h;
     lv_image_set_src(img, dsc);
-    lv_obj_set_pos(img, x, y);
     lv_obj_remove_flag(img, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    if (iw > 0 && ih > 0 && fw > 0 && fh > 0 && (fw != iw || fh != ih)) {
+        uint32_t sx = (uint32_t)((fw * 256 + iw / 2) / iw);
+        uint32_t sy = (uint32_t)((fh * 256 + ih / 2) / ih);
+        if (sx < 1) sx = 1;
+        if (sy < 1) sy = 1;
+        lv_image_set_pivot(img, iw / 2, ih / 2);
+        lv_image_set_scale_x(img, sx);
+        lv_image_set_scale_y(img, sy);
+        lv_obj_set_pos(img, x - (iw - fw) / 2, y - (ih - fh) / 2);
+    } else {
+        lv_obj_set_pos(img, x, y);
+    }
 }
 
 static void draw_photo(lv_obj_t *scr, const pf_el_t *e, int portrait) {
@@ -357,7 +371,7 @@ static void draw_photo(lv_obj_t *scr, const pf_el_t *e, int portrait) {
     lv_image_dsc_t *dsc;
     if (screen_is("10-settings-hold")) {
         if (standin_frame(portrait, &fr) == 0) {
-            blit_frame(scr, e->x, e->y, &g_standin_dsc[portrait ? 1 : 0]);
+            blit_frame(scr, e->x, e->y, fr.w, fr.h, &g_standin_dsc[portrait ? 1 : 0]);
             return;
         }
     }
@@ -365,6 +379,7 @@ static void draw_photo(lv_obj_t *scr, const pf_el_t *e, int portrait) {
     if (e->placeholder && g_opt && g_opt->photo_for &&
         g_opt->photo_for(e, portrait, &fr, g_opt->photo_ud) == 0 &&
         fr.px && fr.w > 0 && fr.h > 0 && g_photo_n < 4) {
+        int x = e->x, y = e->y, fw = fr.w, fh = fr.h;
         dsc = &g_photo_dsc[g_photo_n++];
         memset(dsc, 0, sizeof *dsc);
         dsc->header.magic = LV_IMAGE_HEADER_MAGIC;
@@ -374,7 +389,15 @@ static void draw_photo(lv_obj_t *scr, const pf_el_t *e, int portrait) {
         dsc->header.stride = (uint32_t)(fr.stride > 0 ? fr.stride : fr.w * 4);
         dsc->data_size = dsc->header.stride * dsc->header.h;
         dsc->data = fr.px;
-        blit_frame(scr, e->x, e->y, dsc);
+        /* Screenshot placeholders are already the element size and sit on the
+           design rect. Any other rendition is contain-fit and centred on the
+           screen, with the black letterbox behind it. */
+        if (!(fr.w == e->w && fr.h == e->h) && g_layout &&
+            pf_letterbox_place(g_layout->w, g_layout->h, fr.w, fr.h, &x, &y, &fw, &fh) == 0) {
+            blit_frame(scr, x, y, fw, fh, dsc);
+            return;
+        }
+        blit_frame(scr, e->x, e->y, fr.w, fr.h, dsc);
         return;
     }
     make_rect(scr, e->x, e->y, e->w, e->h, 0x002C3642, LV_OPA_COVER, 0, 0, 0);
