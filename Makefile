@@ -61,7 +61,7 @@ FRAME_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) input/input.c inp
 	third_party/lvgl/src/drivers/display/fb/lv_linux_fbdev.c \
 	third_party/lvgl/src/drivers/evdev/lv_evdev.c
 
-DESIGN_DIR ?= $(HOME)/pf1007/design/first-boot-v6.5
+DESIGN_DIR ?= $(HOME)/pf1007/design/first-boot-v6.6
 
 TEST_OBJS := $(patsubst %.c,out/obj/test/%.o,$(TEST_SRCS))
 SCREEN_OBJS := $(patsubst %.c,out/obj/screen/%.o,$(SCREEN_SRCS))
