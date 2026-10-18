@@ -12,6 +12,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* The caller passes opts on the stack. Event callbacks run later, from
+   lv_indev_read, so the struct itself has to outlive pf_render_layout.
+   Function pointers inside it already point at static functions. */
+static pf_render_opts_t g_opt_store;
 static const pf_render_opts_t *g_opt;
 static const pf_layout_t *g_layout;
 static lv_image_dsc_t g_photo_dsc[4];
@@ -742,7 +746,12 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
         /* B0/B1/B2 are night in both screenshot themes. Day references match night. */
         if (lid && lid[0] == 'B') night = 1;
     }
-    g_opt = opt;
+    if (opt) {
+        g_opt_store = *opt;
+        g_opt = &g_opt_store;
+    } else {
+        g_opt = NULL;
+    }
     g_layout = layout;
     g_photo_n = 0;
     g_live_caret_x = -1;

@@ -29,6 +29,11 @@ void pf_app_wake_drain(void);
 /* inotify on the user photo directory while defaults are showing. -1 if unused. */
 int pf_app_watch_fd(void);
 void pf_app_watch_drain(void);
+/* Drain inotify and offer user photos, or mark a return to samples.
+   Does not change the photo on screen. */
+void pf_app_sync_library(void);
+/* 1 while the test hook is showing the portrait slideshow. The device stays 0. */
+int pf_app_touch_portrait(void);
 
 /* Headless slideshow. Call after pf_app_init. Does not open a display. */
 void pf_app_test_launch(const char *config_dir, const char *photo_dir,
@@ -38,10 +43,18 @@ int pf_app_test_quiet(void);
 void pf_app_test_close(void);
 /* Screen id last chosen by go(). */
 const char *pf_app_test_screen(void);
+/* Slideshow view right now (chip, caption, bar). Other screens are go(). */
+const char *pf_app_test_live(void);
 /* 1 while the built-in defaults are the photos on screen. */
 int pf_app_test_on_samples(void);
 /* dir +1 next, -1 previous. The samples-return path runs before the move. */
 void pf_app_test_nav(int dir);
+/* NULL restores CLOCK_MONOTONIC. The slideshow deadlines use this clock. */
+void pf_app_test_set_clock(int64_t (*now_fn)(void));
+/* Logical portrait. Does not wire the rotation setting. */
+void pf_app_test_set_portrait(int on);
+/* Rendition path of the photo the slide says is current. Empty if none. */
+const char *pf_app_test_path(void);
 
 struct pf_backlight;
 void pf_app_set_backlight(struct pf_backlight *b);

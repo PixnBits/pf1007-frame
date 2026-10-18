@@ -57,10 +57,14 @@ SIM_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/sim_sdl.c 
 	out/gen/standin_10.c \
 	$(wildcard third_party/lvgl/src/drivers/sdl/*.c)
 FRAME_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) input/input.c input/mt.c \
-	platform/backlight.c platform/fb_present.c platform/fbdev_main.c $(PHOTO_SRCS) out/gen/placeholders.c \
+	platform/backlight.c platform/fb_present.c platform/fbdev_main.c platform/touch_svc.c \
+	$(PHOTO_SRCS) out/gen/placeholders.c \
 	out/gen/standin_10.c \
 	third_party/lvgl/src/drivers/display/fb/lv_linux_fbdev.c \
 	third_party/lvgl/src/drivers/evdev/lv_evdev.c
+ASAN_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/backlight.c \
+	platform/touch_svc.c input/input.c input/mt.c $(PHOTO_SRCS) \
+	out/gen/placeholders.c out/gen/standin_10.c tests/test_touch_asan.c
 
 DESIGN_DIR ?= $(HOME)/pf1007/design/first-boot-v6.6-full
 
@@ -68,8 +72,13 @@ TEST_OBJS := $(patsubst %.c,out/obj/test/%.o,$(TEST_SRCS))
 SCREEN_OBJS := $(patsubst %.c,out/obj/screen/%.o,$(SCREEN_SRCS))
 SIM_OBJS := $(patsubst %.c,out/obj/sim/%.o,$(SIM_SRCS))
 FRAME_OBJS := $(patsubst %.c,out/obj/frame/%.o,$(FRAME_SRCS))
+ASAN_OBJS := $(patsubst %.c,out/obj/asan/%.o,$(ASAN_SRCS))
 
-.PHONY: all test screenshots screens diff sim sim-build sim-native sim-docker sim-inner frame frame-inner fonts
+SOURCE_DATE_EPOCH := $(shell git -C $(CURDIR) log -1 --format=%ct 2>/dev/null || echo 0)
+REPRO_CFLAGS := -ffile-prefix-map=$(CURDIR)=. -fdebug-prefix-map=$(CURDIR)=.
+REPRO_LDFLAGS := -Wl,--build-id=none
+
+.PHONY: all test screenshots screens diff sim sim-build sim-native sim-docker sim-inner frame frame-inner fonts asan-test
 
 all: test
 
@@ -79,10 +88,27 @@ fonts:
 $(NATIVE_JPEG):
 	./tools/build_jpeg.sh native
 
-test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-screens out/fit-photos/A.land.rgb \
-		out/obj/stub/backend_stub.o
+test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-screens out/bin/pf1007-asan \
+		out/fit-photos/A.land.rgb out/obj/stub/backend_stub.o
 	./out/bin/pf1007-test
 	DESIGN_DIR="$(DESIGN_DIR)" ./out/bin/pf1007-screens --match
+	ASAN_OPTIONS=detect_stack_use_after_return=1:halt_on_error=1:detect_leaks=0 \
+		UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+		./out/bin/pf1007-asan
+
+asan-test: out/bin/pf1007-asan out/test-photos/wide.jpg
+	ASAN_OPTIONS=detect_stack_use_after_return=1:halt_on_error=1:detect_leaks=0 \
+		UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+		./out/bin/pf1007-asan
+
+out/bin/pf1007-asan: $(ASAN_OBJS) $(NATIVE_JPEG)
+	@mkdir -p $(dir $@)
+	$(CC) -fsanitize=address,undefined -o $@ $(ASAN_OBJS) $(NATIVE_JPEG) -lm -pthread
+
+out/obj/asan/%.o: %.c | $(NATIVE_JPEG)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_LV) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+		-MMD -MP -c $< -o $@
 
 out/test-photos/wide.jpg: tools/gen_test_photos.py
 	python3 tools/gen_test_photos.py out/test-photos
@@ -93,11 +119,11 @@ out/bin/pf1007-test: $(TEST_OBJS) $(NATIVE_JPEG)
 
 out/obj/test/%.o: %.c | $(NATIVE_JPEG)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS_TEST) -c $< -o $@
+	$(CC) $(CFLAGS_TEST) -MMD -MP -c $< -o $@
 
 out/obj/stub/backend_stub.o: backend/backend_stub.c backend/store.c
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS_TEST) -c backend/backend_stub.c -o $@
+	$(CC) $(CFLAGS_TEST) -MMD -MP -c backend/backend_stub.c -o $@
 
 screenshots: out/bin/pf1007-screens out/fit-photos/A.land.rgb
 	@mkdir -p out/screens/1280x800 out/screens/800x1280 out/screens-day/1280x800 out/screens-day/800x1280
@@ -132,7 +158,7 @@ out/bin/pf1007-screens: $(SCREEN_OBJS) $(NATIVE_JPEG)
 
 out/obj/screen/%.o: %.c | $(NATIVE_JPEG)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS_LV) -DPF_SCREENSHOTS -c $< -o $@
+	$(CC) $(CFLAGS_LV) -DPF_SCREENSHOTS -MMD -MP -c $< -o $@
 
 diff: tools/visual_diff.py
 	DESIGN_DIR="$(DESIGN_DIR)" python3 tools/visual_diff.py
@@ -148,7 +174,7 @@ out/bin/pf1007-sim: $(SIM_OBJS) $(JPEG_LIB)
 
 out/obj/sim/%.o: %.c | $(JPEG_LIB)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS_LV) -DPF_TARGET_SIM $(shell pkg-config --cflags sdl2) -c $< -o $@
+	$(CC) $(CFLAGS_LV) -DPF_TARGET_SIM $(shell pkg-config --cflags sdl2) -MMD -MP -c $< -o $@
 
 sim-docker: out/gen/placeholders.c out/gen/standin_10.c
 	docker build -t pf1007-sim:latest -f docker/sim.Dockerfile docker
@@ -165,7 +191,8 @@ sim: sim-build
 frame: out/gen/placeholders.c out/gen/standin_10.c
 	@mkdir -p out/frame out/obj/frame
 	docker build -t pf1007-frame-build:latest -f docker/frame.Dockerfile docker
-	docker run --rm -u $$(id -u):$$(id -g) -v $$PWD:/src -w /src pf1007-frame-build:latest \
+	docker run --rm -u $$(id -u):$$(id -g) -e SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) \
+		-v $$PWD:/src -w /src pf1007-frame-build:latest \
 		sh -c './tools/build_jpeg.sh armhf && make -j$$(nproc) frame-inner CC=arm-linux-gnueabihf-gcc JPEG_PREFIX=out/libjpeg/armhf'
 	sha256sum out/frame/pf1007-ui
 	mkdir -p out/frame/share/doc/pf1007/fonts
@@ -193,8 +220,10 @@ frame-inner: out/frame/pf1007-ui
 
 out/frame/pf1007-ui: $(FRAME_OBJS)
 	@mkdir -p $(dir $@)
-	$(CC) -static -o $@ $(FRAME_OBJS) $(JPEG_LIB) -lm -pthread
+	$(CC) -static $(REPRO_LDFLAGS) -o $@ $(FRAME_OBJS) $(JPEG_LIB) -lm -pthread
 
 out/obj/frame/%.o: %.c
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS_LV) -DPF_TARGET_FRAME -Os -c $< -o $@
+	$(CC) $(CFLAGS_LV) $(REPRO_CFLAGS) -DPF_TARGET_FRAME -Os -MMD -MP -c $< -o $@
+
+-include $(TEST_OBJS:.o=.d) $(SCREEN_OBJS:.o=.d) $(SIM_OBJS:.o=.d) $(FRAME_OBJS:.o=.d) $(ASAN_OBJS:.o=.d) out/obj/stub/backend_stub.d

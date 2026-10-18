@@ -55,6 +55,8 @@ static pf_show_t *g_photos;
 static char g_photo_resolved[512];
 static int g_started;
 static pf_gesture_t g_gest;
+/* Set when this contact already navigated. The LVGL click is the same lift. */
+static int g_slide_gest;
 static pf_hold_t *g_hold;
 static pf_backlight_t *g_bl;
 static pf_splash_t *g_splash;
@@ -77,6 +79,8 @@ static int g_setup_done;
 static int64_t g_defaults_check;
 static int g_watch_fd = -1;
 static int g_watch_pending;
+static int g_portrait;
+static int64_t (*g_now_override)(void);
 static pf_kbd_t g_kbd;
 static pf_kbd_bounce_t g_bounce;
 static pf_bksp_t g_bksp;
@@ -117,7 +121,10 @@ static int64_t clock_ms(clockid_t clk) {
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
-static int64_t now_ms(void) { return clock_ms(CLOCK_MONOTONIC); }
+static int64_t now_ms(void) {
+    if (g_now_override) return g_now_override();
+    return clock_ms(CLOCK_MONOTONIC);
+}
 
 static pf_wifi_scr_t wifi_class(const char *id) {
     if (!id) return PF_WIFI_OTHER;
@@ -593,14 +600,22 @@ static void on_settings_click(const char *name) {
 
 static void on_slide_click(const char *name) {
     int64_t t = now_ms();
+    /* The gesture already acted on this lift. A second zone click is the
+       press object, which is the centre when a swipe started there. */
+    if (g_slide_gest) {
+        g_slide_gest = 0;
+        return;
+    }
     if (!g_photos) return;
     if ((strcmp(name, "zone.prev") == 0 || strcmp(name, "zone.next") == 0 ||
          strcmp(name, "tap.prev") == 0 || strcmp(name, "tap.next") == 0) &&
         take_samples_on_nav())
         return;
     if (strcmp(name, "zone.prev") == 0) pf_show_tap(g_photos, t, 10, 10);
-    else if (strcmp(name, "zone.next") == 0) pf_show_tap(g_photos, t, 1000, 10);
-    else if (strcmp(name, "zone.centre") == 0) pf_show_tap(g_photos, t, 640, 10);
+    else if (strcmp(name, "zone.next") == 0)
+        pf_show_tap(g_photos, t, g_portrait ? 700 : 1000, 10);
+    else if (strcmp(name, "zone.centre") == 0)
+        pf_show_tap(g_photos, t, g_portrait ? 400 : 640, 10);
     else if (strcmp(name, "tap.prev") == 0) pf_show_button(g_photos, t, -1);
     else if (strcmp(name, "tap.next") == 0) pf_show_button(g_photos, t, 1);
     else if (strcmp(name, "tap.pause") == 0) pf_show_button(g_photos, t, 0);
@@ -1092,12 +1107,16 @@ void pf_app_mt_frame(int64_t t_ms, const pf_mt_edge_t *edges, int nedges,
         g_hold_on = 0;
         g_dirty = 1;
     }
+    /* A new contact has not been classified yet. */
+    if (primary_down && !g_gest.tracking) g_slide_gest = 0;
     kind = pf_gesture_pointer(&g_gest, t_ms, lx, ly, primary_down, n_down);
+    if (kind != PF_GEST_NONE) g_slide_gest = 1;
     if (kind == PF_GEST_SWIPE_NEXT || kind == PF_GEST_SWIPE_PREV) {
         if (!take_samples_on_nav()) pf_show_go(g_photos, t_ms, kind == PF_GEST_SWIPE_NEXT ? 1 : -1);
     } else if (kind == PF_GEST_TAP) {
-        int bottom = pf_slide_bar_up(g_slide, t_ms) ? 558 : -1;
-        pf_zone_t z = pf_zone_at(1280, bottom, lx, ly);
+        int w = g_portrait ? 800 : 1280;
+        int bottom = pf_slide_bar_up(g_slide, t_ms) ? (g_portrait ? 910 : 558) : -1;
+        pf_zone_t z = pf_zone_at(w, bottom, lx, ly);
         if ((z == PF_ZONE_PREV || z == PF_ZONE_NEXT) && take_samples_on_nav()) {
             g_dirty = 1;
             return;
@@ -1162,6 +1181,7 @@ static void open_user_or_defaults(int setup) {
         g_using_defaults = 1;
         if (g_photos) pf_show_set_samples(g_photos, 1);
     }
+    if (g_photos) pf_show_set_portrait(g_photos, g_portrait);
     g_slide = g_photos ? pf_show_slide(g_photos) : NULL;
     bind_slide_prefs();
     g_samples_return = 0;
@@ -1178,6 +1198,7 @@ static void show_samples(void) {
     g_using_defaults = 1;
     g_samples_return = 0;
     if (g_photos) pf_show_set_samples(g_photos, 1);
+    if (g_photos) pf_show_set_portrait(g_photos, g_portrait);
     g_slide = g_photos ? pf_show_slide(g_photos) : NULL;
     bind_slide_prefs();
     watch_user_dir();
@@ -1336,6 +1357,29 @@ void pf_app_watch_drain(void) {
     while (read(g_watch_fd, buf, sizeof buf) > 0) g_watch_pending = 1;
 }
 
+/* Offer or mark a return before a tap is interpreted. Same rules as idle:
+   no jump on sync, and no 1 s poll. A tap is a natural wake. */
+void pf_app_sync_library(void) {
+    int64_t t = now_ms();
+    int due = 0;
+    if (g_pin || !g_boot_ready || g_splashing || !g_photo_resolved[0]) return;
+    pf_app_watch_drain();
+    if (g_defaults_check == 0 || g_watch_pending || g_watch_fd < 0) due = 1;
+    if (!due) return;
+    g_defaults_check = t;
+    g_watch_pending = 0;
+    if (g_using_defaults && g_photos && pf_dir_has_photos(g_photo_resolved))
+        pf_show_offer(g_photos, g_photo_resolved);
+    if (!g_using_defaults && g_show_slide) {
+        if (!pf_dir_has_photos(g_photo_resolved) && pf_dir_has_photos(pf_defaults_dir()))
+            g_samples_return = 1;
+        else
+            g_samples_return = 0;
+    }
+}
+
+int pf_app_touch_portrait(void) { return g_portrait; }
+
 int pf_app_wake_fd(void) {
     return pf_show_notify_fd(g_photos);
 }
@@ -1406,7 +1450,7 @@ void pf_app_render(void) {
         return;
     }
     if (g_show_slide && g_photos)
-        L = pf_layout_get(pf_show_screen(g_photos, now_ms()), 0);
+        L = pf_layout_get(pf_show_screen(g_photos, now_ms()), g_portrait);
     else if (keyboard_screen() && pf_kbd_layer(&g_kbd) == PF_KBD_SYMBOLS &&
              strcmp(g_screen, "03-wifi-password") == 0)
         L = pf_layout_get("03-wifi-password-symbols", 0);
@@ -1532,26 +1576,11 @@ void pf_app_idle(void) {
             if (id && strcmp(g_screen, id) != 0) go(id);
         }
     }
-    if (!g_pin && g_boot_ready && !g_splashing && g_photo_resolved[0]) {
-        int due = 0;
-        pf_app_watch_drain();
-        /* Once at entry, on an inotify wake, or on each natural wake when
-           inotify could not be opened. No 1 s poll: that pulled next_ms
-           under the photo interval. */
-        if (g_defaults_check == 0 || g_watch_pending || g_watch_fd < 0) due = 1;
-        if (due) {
-            g_defaults_check = t;
-            g_watch_pending = 0;
-            if (g_using_defaults && g_photos && pf_dir_has_photos(g_photo_resolved))
-                pf_show_offer(g_photos, g_photo_resolved);
-            if (!g_using_defaults && g_show_slide) {
-                if (!pf_dir_has_photos(g_photo_resolved) && pf_dir_has_photos(pf_defaults_dir()))
-                    g_samples_return = 1;
-                else
-                    g_samples_return = 0;
-            }
-        }
-    }
+    /* Once at entry, on an inotify wake, or on each natural wake when
+       inotify could not be opened. No 1 s poll: that pulled next_ms
+       under the photo interval. A touch drains this before the gesture. */
+    if (!g_pin && g_boot_ready && !g_splashing && g_photo_resolved[0])
+        pf_app_sync_library();
     if (g_samples_return && g_show_slide && !g_pin && g_slide && pf_slide_auto_due(g_slide, t))
         show_samples();
     if (strcmp(g_screen, "12-power-menu") == 0 && t - g_opened > 30000) {
@@ -1648,6 +1677,7 @@ void pf_app_test_launch(const char *config_dir, const char *photo_dir,
     g_using_defaults = 0;
     g_samples_return = 0;
     g_defaults_check = 0;
+    pf_gesture_init(&g_gest);
     g_blank = 0;
     g_hold_on = 0;
     g_setup_done = prefs.setup_done;
@@ -1676,6 +1706,11 @@ void pf_app_test_close(void) {
 
 const char *pf_app_test_screen(void) { return g_screen; }
 
+const char *pf_app_test_live(void) {
+    if (g_show_slide && g_photos) return pf_show_screen(g_photos, now_ms());
+    return g_screen;
+}
+
 int pf_app_test_on_samples(void) { return g_using_defaults; }
 
 void pf_app_test_nav(int dir) {
@@ -1687,6 +1722,21 @@ void pf_app_test_nav(int dir) {
     }
     pf_show_go(g_photos, t, dir > 0 ? 1 : -1);
     g_dirty = 1;
+}
+
+void pf_app_test_set_clock(int64_t (*now_fn)(void)) { g_now_override = now_fn; }
+
+void pf_app_test_set_portrait(int on) {
+    g_portrait = on ? 1 : 0;
+    if (g_photos) {
+        pf_show_set_portrait(g_photos, g_portrait);
+        g_dirty = 1;
+    }
+}
+
+const char *pf_app_test_path(void) {
+    if (!g_slide) return "";
+    return pf_slide_path(g_slide, pf_slide_shown(g_slide), g_portrait);
 }
 
 int pf_app_test_quiet(void) {

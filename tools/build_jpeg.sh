@@ -10,6 +10,13 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 MODE=${1:-native}
+if [ -z "${SOURCE_DATE_EPOCH:-}" ]; then
+    SOURCE_DATE_EPOCH=$(git -C "$ROOT" log -1 --format=%ct 2>/dev/null || echo 0)
+fi
+export SOURCE_DATE_EPOCH
+export ZERO_AR_DATE=1
+BUILD_STAMP=$(date -u -d "@${SOURCE_DATE_EPOCH}" +%Y%m%d 2>/dev/null || echo 20200101)
+PREFIX_MAP="-ffile-prefix-map=${ROOT}=. -fdebug-prefix-map=${ROOT}=."
 TGZ="$ROOT/third_party/libjpeg-turbo/libjpeg-turbo-3.2.0.tar.gz"
 SHA=6f30092cef9fb839779646608f4ee14ae3cbac989c47fa05e841b0841f09878e
 PREFIX="$ROOT/out/libjpeg/$MODE"
@@ -57,7 +64,8 @@ if [ "$MODE" = "armhf" ]; then
         -DCMAKE_SYSTEM_NAME=Linux \
         -DCMAKE_SYSTEM_PROCESSOR=arm \
         -DCMAKE_C_COMPILER="$CC" \
-        -DCMAKE_C_FLAGS="-mfpu=neon -mfloat-abi=hard -O2" \
+        -DCMAKE_C_FLAGS="-mfpu=neon -mfloat-abi=hard -O2 ${PREFIX_MAP}" \
+        -DBUILD="${BUILD_STAMP}" \
         -DENABLE_SHARED=OFF \
         -DENABLE_STATIC=ON \
         -DWITH_SIMD=ON \
@@ -70,6 +78,8 @@ else
         -DCMAKE_INSTALL_PREFIX="$PREFIX" \
         -DCMAKE_INSTALL_LIBDIR=lib \
         -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_C_FLAGS="${PREFIX_MAP}" \
+        -DBUILD="${BUILD_STAMP}" \
         -DENABLE_SHARED=OFF \
         -DENABLE_STATIC=ON \
         -DWITH_SIMD=OFF \
