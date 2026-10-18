@@ -34,6 +34,7 @@ static uint8_t *g_px;
 static uint8_t *g_snap;
 static int g_portrait;
 static int g_flushes;
+static int g_full;
 static int g_stride;
 static int g_buf_w, g_buf_h;
 static size_t g_px_bytes;
@@ -256,8 +257,19 @@ static void wipe(const char *dir) {
 static void rgb_bbox(const uint8_t *a, const uint8_t *b,
                      int *x0, int *y0, int *x1, int *y1, int *npix);
 
+static int area_is_full(const lv_area_t *area) {
+    int hor, ver, w, h;
+    if (!area || !g_disp) return 0;
+    hor = (int)lv_display_get_horizontal_resolution(g_disp);
+    ver = (int)lv_display_get_vertical_resolution(g_disp);
+    w = area->x2 - area->x1 + 1;
+    h = area->y2 - area->y1 + 1;
+    return w == hor && h == ver;
+}
+
 static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px) {
     g_flushes++;
+    if (area_is_full(area)) g_full++;
     if (g_watch && px && g_snap && px == g_px) {
         int x0, y0, x1, y1, npix;
         rgb_bbox(g_snap, px, &x0, &y0, &x1, &y1, &npix);
@@ -1409,6 +1421,264 @@ static int held_replaces_tick(const char *user, int *inited) {
     return 0;
 }
 
+/* Poll the decode worker, then the fake clock. A prefetch that invalidates
+   shows up as another full flush inside this wait. */
+static int quiet_for(int rounds) {
+    int i;
+    for (i = 0; i < rounds; i++) {
+        int fd;
+        struct pollfd p;
+        pf_app_wake_drain();
+        lv_timer_handler();
+        pf_app_idle();
+        if (pf_app_test_quiet()) return 0;
+        fd = pf_app_wake_fd();
+        if (fd < 0) continue;
+        p.fd = fd;
+        p.events = POLLIN;
+        p.revents = 0;
+        poll(&p, 1, 30);
+    }
+    return pf_app_test_quiet() ? 0 : -1;
+}
+
+static void step_clock(int ms) {
+    int left = ms;
+    while (left > 0) {
+        int step = left > 200 ? 200 : left;
+        g_ms += step;
+        left -= step;
+        lv_timer_handler();
+        pf_app_idle();
+    }
+}
+
+/* Two side taps inside 400 ms are two steps. A second report inside 80 ms
+   is not. The centre keeps the 400 ms gap. A prefetched change flushes
+   once; the caption fade at 3 s is the next full flush. */
+static int side_steps_and_flush(const char *user, const char *defs, int *inited) {
+    char cfg[] = "/tmp/pf1007-asan-side-XXXXXX";
+    int lx, ly, cx, cy, rx, ry, sx0, sy0, sx1, sy1, px0, py0, px1, py1;
+    int64_t t0;
+    const char *orient;
+    if (!mkdtemp(cfg)) return -1;
+    orient = g_portrait ? "port" : "land";
+    orient_points(&lx, &ly, &cx, &cy, &rx, &ry, &sx0, &sy0, &sx1, &sy1, &px0, &py0, &px1, &py1);
+    (void)lx; (void)ly;
+    (void)sx0; (void)sy0; (void)sx1; (void)sy1;
+    (void)px0; (void)py0; (void)px1; (void)py1;
+    setenv("PF_DEFAULTS_DIR", defs, 1);
+    wipe(user);
+    wipe(defs);
+    if (pf_prescale_file("out/test-photos/small.jpg", user, "p1", "Album") != 0) return -1;
+    if (pf_prescale_file("out/test-photos/wide.jpg", user, "p2", "Album") != 0) return -1;
+    if (pf_prescale_file("out/test-photos/hd.jpg", user, "p3", "Album") != 0) return -1;
+    if (pf_prescale_file("out/test-photos/tall.jpg", user, "p4", "Album") != 0) return -1;
+    if (launch_prefs(cfg, user, inited, 3600, 0) != 0) return -1;
+    CHECK(path_has("p1"));
+    CHECK(live_is("20-slideshow"));
+
+    t0 = g_ms;
+    tap_dev(rx, ry);
+    if (pump() != 0) return -1;
+    CHECK(path_has("p2"));
+    g_ms = t0 + 200;
+    tap_dev(rx, ry);
+    if (pump() != 0) return -1;
+    CHECK(path_has("p3"));
+
+    g_ms += 500;
+    t0 = g_ms;
+    tap_dev(rx, ry);
+    if (pump() != 0) return -1;
+    CHECK(path_has("p4"));
+    g_ms = t0 + 40;
+    tap_dev(rx, ry);
+    if (pump() != 0) return -1;
+    CHECK(path_has("p4"));
+    g_ms = t0 + 200;
+    tap_dev(rx, ry);
+    if (pump() != 0) return -1;
+    CHECK(path_has("p1"));
+
+    g_ms += 500;
+    tap_dev(cx, cy);
+    CHECK(showing_bar());
+    CHECK(path_has("p1"));
+    g_ms += 200;
+    tap_dev(cx, cy);
+    CHECK(showing_bar());
+    CHECK(path_has("p1"));
+    g_ms += 500;
+    tap_dev(cx, cy);
+    CHECK(!showing_bar());
+    CHECK(live_is("20-slideshow"));
+    pf_app_test_close();
+
+    if (launch_prefs(cfg, user, inited, 5, 1) != 0) return -1;
+    if (live_is("20c-caption")) {
+        g_ms += 3000;
+        wake_only();
+    }
+    if (quiet_for(50) != 0) return -1;
+    CHECK(live_is("20-slideshow"));
+    CHECK(path_has("p1"));
+    g_full = 0;
+    g_flushes = 0;
+    t0 = g_ms;
+    tap_dev(rx, ry);
+    CHECK(path_has("p2"));
+    CHECK(live_is("20c-caption"));
+    printf("one-flush %s after tap full=%d flushes=%d\n", orient, g_full, g_flushes);
+    CHECK(g_full == 1);
+    if (quiet_for(50) != 0) return -1;
+    printf("one-flush %s after prefetch full=%d\n", orient, g_full);
+    CHECK(g_full == 1);
+    step_clock(2000);
+    printf("one-flush %s after 2s full=%d live=%s\n", orient, g_full, pf_app_test_live());
+    CHECK(g_full == 1);
+    CHECK(live_is("20c-caption"));
+    CHECK(path_has("p2"));
+    g_ms = t0 + 3000;
+    wake_only();
+    CHECK(g_full == 2);
+    CHECK(live_is("20-slideshow"));
+    CHECK(path_has("p2"));
+    pf_app_test_close();
+    return 0;
+}
+
+/* 20p shows for 10 s at pause, hides while the show stays paused, and
+   re-shows for 10 s on screen-on, a waking touch, and leaving Settings.
+   After resume it stays down. */
+static int pause_chip_wakes(const char *user, const char *defs, int *inited) {
+    char cfg[] = "/tmp/pf1007-asan-p20-XXXXXX";
+    int lx, ly, cx, cy, rx, ry, sx0, sy0, sx1, sy1, px0, py0, px1, py1;
+    int ptx, pty;
+    int64_t paused_at, wake_at;
+    if (!mkdtemp(cfg)) return -1;
+    orient_points(&lx, &ly, &cx, &cy, &rx, &ry, &sx0, &sy0, &sx1, &sy1, &px0, &py0, &px1, &py1);
+    (void)lx; (void)ly; (void)rx; (void)ry;
+    (void)sx0; (void)sy0; (void)sx1; (void)sy1;
+    (void)px0; (void)py0; (void)px1; (void)py1;
+    setenv("PF_DEFAULTS_DIR", defs, 1);
+    wipe(user);
+    wipe(defs);
+    if (pf_prescale_file("out/test-photos/small.jpg", user, "p1", "Album") != 0) return -1;
+    if (pf_prescale_file("out/test-photos/wide.jpg", user, "p2", "Album") != 0) return -1;
+    if (launch_prefs(cfg, user, inited, 3600, 0) != 0) return -1;
+    CHECK(path_has("p1"));
+    CHECK(live_is("20-slideshow"));
+
+    g_ms += 500;
+    tap_dev(cx, cy);
+    CHECK(showing_bar());
+    if (g_portrait) logical_to_raw(400, 1104, &ptx, &pty);
+    else logical_to_raw(972, 652, &ptx, &pty);
+    g_ms += 500;
+    paused_at = g_ms;
+    tap_dev(ptx, pty);
+    CHECK(showing_bar());
+    CHECK(path_has("p1"));
+    /* The click arms 20p. The bar, restarted on that finger-down, hides
+       itself at 8 s and the chip is what's left until 10 s. A tap to
+       dismiss the bar would be another wake and would restart the 10 s. */
+    g_ms = paused_at + 7999;
+    wake_only();
+    CHECK(showing_bar());
+    g_ms = paused_at + 8000;
+    wake_only();
+    CHECK(live_is("20p-paused"));
+    CHECK(path_has("p1"));
+    g_ms = paused_at + 9999;
+    wake_only();
+    CHECK(live_is("20p-paused"));
+    CHECK(path_has("p1"));
+    g_ms = paused_at + 10000;
+    wake_only();
+    CHECK(live_is("20-slideshow"));
+    CHECK(path_has("p1"));
+
+    finger_down(cx, cy);
+    device_turn();
+    CHECK(live_is("20p-paused"));
+    wake_at = g_ms;
+    finger_up();
+    device_turn();
+    /* The lift opens the bar, which covers 20p until the bar hides. */
+    CHECK(showing_bar());
+    g_ms = wake_at + 8000;
+    wake_only();
+    CHECK(live_is("20p-paused"));
+    CHECK(path_has("p1"));
+    g_ms = wake_at + 10000;
+    wake_only();
+    CHECK(live_is("20-slideshow"));
+    CHECK(path_has("p1"));
+
+    pf_app_power(1);
+    pf_app_power(1);
+    wake_only();
+    CHECK(live_is("20p-paused"));
+    wake_at = g_ms;
+    g_ms = wake_at + 9999;
+    wake_only();
+    CHECK(live_is("20p-paused"));
+    g_ms = wake_at + 10000;
+    wake_only();
+    CHECK(live_is("20-slideshow"));
+
+    pf_app_test_open_settings();
+    wake_only();
+    CHECK(strcmp(pf_app_test_screen(), "30-settings") == 0);
+    pf_app_test_settings_done();
+    wake_only();
+    CHECK(live_is("20p-paused"));
+    wake_at = g_ms;
+    g_ms = wake_at + 10000;
+    wake_only();
+    CHECK(live_is("20-slideshow"));
+    CHECK(path_has("p1"));
+
+    g_ms += 500;
+    tap_dev(cx, cy);
+    CHECK(showing_bar());
+    g_ms += 500;
+    paused_at = g_ms;
+    tap_dev(ptx, pty);
+    CHECK(showing_bar());
+    g_ms = paused_at + 8000;
+    wake_only();
+    CHECK(live_is("20-slideshow"));
+    CHECK(path_has("p1"));
+
+    g_ms += 500;
+    finger_down(cx, cy);
+    device_turn();
+    CHECK(live_is("20-slideshow"));
+    finger_up();
+    device_turn();
+    CHECK(showing_bar());
+    CHECK(!live_is("20p-paused"));
+    g_ms += 8000;
+    wake_only();
+    CHECK(live_is("20-slideshow"));
+
+    pf_app_power(1);
+    pf_app_power(1);
+    wake_only();
+    CHECK(live_is("20-slideshow"));
+
+    pf_app_test_open_settings();
+    wake_only();
+    pf_app_test_settings_done();
+    wake_only();
+    CHECK(live_is("20-slideshow"));
+    CHECK(path_has("p1"));
+    pf_app_test_close();
+    return 0;
+}
+
 static int latency_and_zones(const char *user, int *inited) {
     char cfg[] = "/tmp/pf1007-asan-lat-XXXXXX";
     int lx, ly, cx, cy, rx, ry, sx0, sy0, sx1, sy1, px0, py0, px1, py1;
@@ -1508,6 +1778,14 @@ int main(void) {
         fprintf(stderr, "landscape latency failed\n");
         return 1;
     }
+    if (side_steps_and_flush(user, defs, &inited) != 0) {
+        fprintf(stderr, "landscape side/flush failed\n");
+        return 1;
+    }
+    if (pause_chip_wakes(user, defs, &inited) != 0) {
+        fprintf(stderr, "landscape 20p failed\n");
+        return 1;
+    }
     if (queue_touch(user, &inited) != 0) {
         fprintf(stderr, "landscape queue failed\n");
         return 1;
@@ -1544,6 +1822,14 @@ int main(void) {
     }
     if (latency_and_zones(user, &inited) != 0) {
         fprintf(stderr, "portrait latency failed\n");
+        return 1;
+    }
+    if (side_steps_and_flush(user, defs, &inited) != 0) {
+        fprintf(stderr, "portrait side/flush failed\n");
+        return 1;
+    }
+    if (pause_chip_wakes(user, defs, &inited) != 0) {
+        fprintf(stderr, "portrait 20p failed\n");
         return 1;
     }
     if (queue_touch(user, &inited) != 0) {

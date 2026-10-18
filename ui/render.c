@@ -10,6 +10,8 @@
 #include "prescale.h"
 #include "trace.h"
 
+#include "src/misc/cache/instance/lv_image_cache.h"
+
 #include <stdlib.h>
 #include <string.h>
 
@@ -21,6 +23,9 @@ static const pf_render_opts_t *g_opt;
 static const pf_layout_t *g_layout;
 static lv_image_dsc_t g_photo_dsc[4];
 static int g_photo_n;
+static lv_obj_t *g_photo_img;
+static int g_photo_w, g_photo_h;
+static int g_panel_copy;
 static int g_live_caret_x = -1;
 static uint8_t *g_standin_px[2];
 static lv_image_dsc_t g_standin_dsc[2];
@@ -383,7 +388,7 @@ static int standin_frame(int portrait, pf_photo_frame_t *fr) {
     return 0;
 }
 
-static void blit_frame(lv_obj_t *scr, int x, int y, int fw, int fh, lv_image_dsc_t *dsc) {
+static lv_obj_t *blit_frame(lv_obj_t *scr, int x, int y, int fw, int fh, lv_image_dsc_t *dsc) {
     lv_obj_t *img = lv_image_create(scr);
     int iw = (int)dsc->header.w;
     int ih = (int)dsc->header.h;
@@ -401,6 +406,7 @@ static void blit_frame(lv_obj_t *scr, int x, int y, int fw, int fh, lv_image_dsc
     } else {
         lv_obj_set_pos(img, x, y);
     }
+    return img;
 }
 
 static void draw_photo(lv_obj_t *scr, const pf_el_t *e, int portrait) {
@@ -431,10 +437,12 @@ static void draw_photo(lv_obj_t *scr, const pf_el_t *e, int portrait) {
            screen, with the black letterbox behind it. */
         if (!(fr.w == e->w && fr.h == e->h) && g_layout &&
             pf_letterbox_place(g_layout->w, g_layout->h, fr.w, fr.h, &x, &y, &fw, &fh) == 0) {
-            blit_frame(scr, x, y, fw, fh, dsc);
-            return;
+            g_photo_img = blit_frame(scr, x, y, fw, fh, dsc);
+        } else {
+            g_photo_img = blit_frame(scr, e->x, e->y, fr.w, fr.h, dsc);
         }
-        blit_frame(scr, e->x, e->y, fr.w, fr.h, dsc);
+        g_photo_w = fr.w;
+        g_photo_h = fr.h;
         return;
     }
     make_rect(scr, e->x, e->y, e->w, e->h, 0x002C3642, LV_OPA_COVER, 0, 0, 0);
@@ -751,6 +759,26 @@ void pf_render_btn_fill(int fill_px) {
     apply_fill(g_btn_clip, g_btn_track_w, &g_btn_fill_px, fill_px);
 }
 
+int pf_render_panel_copy(void) { return g_panel_copy; }
+
+int pf_render_same_photo(int w, int h) {
+    const char *id = g_layout ? pf_str(g_layout->id) : NULL;
+    lv_obj_t *scr;
+    const void *src;
+    if (!id || strcmp(id, "20-slideshow") != 0) return 0;
+    if (!g_photo_img || w != g_photo_w || h != g_photo_h || w < 1 || h < 1) return 0;
+    scr = lv_screen_active();
+    if (!scr) return 0;
+    src = lv_image_get_src(g_photo_img);
+    if (src) lv_image_cache_drop(src);
+    PF_TRACE(pf_trace_transition_start());
+    lv_obj_invalidate(scr);
+    lv_refr_now(NULL);
+    PF_TRACE(pf_trace_transition_end());
+    g_panel_copy = 1;
+    return 1;
+}
+
 void pf_render_pause_play(int play) {
     const lv_image_dsc_t *dsc;
     lv_display_t *disp;
@@ -798,6 +826,10 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
     }
     g_layout = layout;
     g_photo_n = 0;
+    g_photo_img = NULL;
+    g_photo_w = 0;
+    g_photo_h = 0;
+    g_panel_copy = 0;
     g_live_caret_x = -1;
     g_pause_img = NULL;
     pf_theme_set(night);
@@ -1060,6 +1092,10 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
     draw_hold_panel(scr);
     pf_type_flush(scr);
     arm_dots();
+    {
+        const char *lid = pf_str(layout->id);
+        g_panel_copy = lid && strcmp(lid, "20-slideshow") == 0;
+    }
     lv_refr_now(NULL);
     PF_TRACE(pf_trace_transition_end());
 }

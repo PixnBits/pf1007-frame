@@ -6,6 +6,7 @@
 #include "fb_present.h"
 #include "touch_svc.h"
 #include "trace.h"
+#include "render.h"
 
 #include <fcntl.h>
 #include <poll.h>
@@ -54,18 +55,29 @@ static int map_fb(void) {
 }
 
 static void frame_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px) {
-    /* Off is one branch: no clock, no format. On, duration includes rotate and copy. */
+    /* Off is one branch: no clock, no format. On, duration includes the copy.
+       A bare slideshow copies the panel buffer. Chrome still rotates its rect. */
+    const uint8_t *panel = NULL;
+    int panel_stride = 0;
+    int panel_copy = 0;
+    int rotated = 0;
+    if (pf_render_panel_copy()) {
+        panel = pf_app_panel(&panel_stride);
+        panel_copy = panel != NULL;
+    }
     if (__builtin_expect(pf_trace_on, 0)) {
         int64_t t0 = pf_trace_now_ns();
-        int rotated = 0;
         if (g_fb && area && px)
-            pf_present_area(disp, area, px, g_fb, g_fb_w, g_fb_h, g_fb_stride);
-        if (disp && lv_display_get_rotation(disp) != LV_DISPLAY_ROTATION_0) rotated = 1;
+            pf_present_frame(disp, area, px, g_fb, g_fb_w, g_fb_h, g_fb_stride,
+                             panel, panel_stride, panel_copy);
+        if (!panel_copy && disp && lv_display_get_rotation(disp) != LV_DISPLAY_ROTATION_0)
+            rotated = 1;
         if (area)
             pf_trace_flush(pf_trace_now_ns() - t0, area->x1, area->y1,
                            area->x2 - area->x1 + 1, area->y2 - area->y1 + 1, rotated);
     } else if (g_fb && area && px) {
-        pf_present_area(disp, area, px, g_fb, g_fb_w, g_fb_h, g_fb_stride);
+        pf_present_frame(disp, area, px, g_fb, g_fb_w, g_fb_h, g_fb_stride,
+                         panel, panel_stride, panel_copy);
     }
     lv_display_flush_ready(disp);
 }

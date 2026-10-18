@@ -355,6 +355,7 @@ static void test_slide_policy(void) {
     CHECK(pf_slide_tick(s, 11000) == 1);
     CHECK(pf_slide_shown(s) == 2);
     pf_slide_set_paused(s, 1);
+    pf_slide_pause_show(s, 21000);
     CHECK(pf_slide_tick(s, 21000) == 0);
     CHECK(pf_slide_shown(s) == 2);
     CHECK(pf_slide_view(s, 21000) == PF_VIEW_PAUSED);
@@ -638,6 +639,8 @@ static void test_worker(const char *dir) {
 
     CHECK(PF_PHOTO_FRAME_BYTES == 1280 * 800 * 4);
     CHECK(PF_PHOTO_FRAME_BYTES == 4096000);
+    CHECK(PF_PHOTO_CACHE_BUDGET == 49152000);
+    CHECK(PF_PHOTO_SLOTS == 3 && PF_PHOTO_ORIS == 2 && PF_PHOTO_PLANES == 2);
     big = (uint8_t *)malloc(PF_PHOTO_FRAME_BYTES);
     CHECK(big != NULL);
     free(big);
@@ -648,11 +651,14 @@ static void test_worker(const char *dir) {
 
     w = pf_worker_create(&fake_ops, 1280, 800);
     CHECK(w != NULL);
+    CHECK(w && pf_worker_allocated(w) == PF_PHOTO_CACHE_BUDGET);
+    CHECK(w && pf_worker_allocated(w) <= PF_PHOTO_CACHE_BUDGET);
     pf_worker_request(w, 1, "next.jpg", 0);
     pf_worker_request(w, 2, "prev.jpg", 0);
     CHECK(wait_take(w, 1, &a) == 1);
     CHECK(wait_take(w, 2, &b) == 1);
     CHECK(a.ok == 1 && a.w == 12 && a.h == 8 && a.px && a.px[2] == 7);
+    CHECK(pf_worker_nice(w) == 10);
     CHECK(b.ok == 1 && b.w == 12 && b.h == 8);
     pf_worker_request(w, 1, "next.jpg", 1);
     CHECK(wait_take(w, 1, &a) == 1);
@@ -1480,15 +1486,32 @@ static void test_chip_windows(void) {
     CHECK(pf_slide_view(s, 20000) == PF_VIEW_PHOTO);
     pf_slide_free(s);
 
-    /* 20p is a mode. A photo change does not clear it and it is not a 10 s chip. */
+    /* 20p is a 10 s chip. The flag keeps auto-advance off after the chip hides.
+       A photo change does not extend it. A wake re-arms it. Resume clears it. */
     s = pf_slide_new(3);
     pf_slide_set_instant(s, 1);
     pf_slide_set_captions(s, 0);
     pf_slide_set_paused(s, 1);
+    CHECK(pf_slide_view(s, 1000) == PF_VIEW_PHOTO);
+    pf_slide_pause_show(s, 1000);
     CHECK(pf_slide_view(s, 1000) == PF_VIEW_PAUSED);
+    CHECK(strcmp(pf_slide_screen(s, 1000), "20p-paused") == 0);
     CHECK(pf_slide_go(s, 2000, 1) == PF_TAP_NEXT);
     CHECK(pf_slide_view(s, 2000) == PF_VIEW_PAUSED);
+    CHECK(pf_slide_view(s, 10999) == PF_VIEW_PAUSED);
+    CHECK(pf_slide_tick(s, 11000) == 1);
+    CHECK(pf_slide_view(s, 11000) == PF_VIEW_PHOTO);
+    CHECK(pf_slide_paused(s) == 1);
+    CHECK(pf_slide_shown(s) == 1);
+    CHECK(pf_slide_tick(s, 20000) == 0);
+    pf_slide_pause_wake(s, 20000);
     CHECK(pf_slide_view(s, 20000) == PF_VIEW_PAUSED);
+    CHECK(pf_slide_view(s, 29999) == PF_VIEW_PAUSED);
+    CHECK(pf_slide_tick(s, 30000) == 1);
+    CHECK(pf_slide_view(s, 30000) == PF_VIEW_PHOTO);
+    pf_slide_set_paused(s, 0);
+    pf_slide_pause_wake(s, 30000);
+    CHECK(pf_slide_view(s, 30000) == PF_VIEW_PHOTO);
     pf_slide_free(s);
 }
 
@@ -1590,16 +1613,47 @@ static void test_one_step_queue(void) {
     CHECK(pf_slide_pending(s) == 1);
     pf_slide_free(s);
 
-    /* The 400 ms zone gap still drops a second tap before the queue sees it. */
+    /* A different side inside 400 ms is a real step. Reverse replaces. */
     s = pf_slide_new(4);
     pf_slide_set_captions(s, 0);
     CHECK(pf_slide_go(s, 0, 1) == PF_TAP_NEXT);
     CHECK(pf_slide_zone_tap(s, 100, 1000, 10) == PF_TAP_NEXT);
     CHECK(pf_slide_queued(s) == 1);
     CHECK(pf_slide_last_zone_ms(s) == 100);
-    CHECK(pf_slide_zone_tap(s, 499, 10, 10) == PF_TAP_DROPPED);
+    CHECK(pf_slide_zone_tap(s, 499, 10, 10) == PF_TAP_PREV);
+    CHECK(pf_slide_queued(s) == -1);
+    CHECK(pf_slide_last_zone_ms(s) == 499);
+    pf_slide_free(s);
+
+    /* next-next inside 400 ms is two steps. */
+    s = pf_slide_new(4);
+    pf_slide_set_instant(s, 1);
+    pf_slide_set_captions(s, 0);
+    CHECK(pf_slide_zone_tap(s, 1000, 1000, 10) == PF_TAP_NEXT);
+    CHECK(pf_slide_shown(s) == 1);
+    CHECK(pf_slide_zone_tap(s, 1200, 1000, 10) == PF_TAP_NEXT);
+    CHECK(pf_slide_shown(s) == 2);
+    pf_slide_free(s);
+
+    /* A duplicate report inside 80 ms is one step and does not move the window. */
+    s = pf_slide_new(4);
+    pf_slide_set_captions(s, 0);
+    CHECK(pf_slide_zone_tap(s, 1000, 1000, 10) == PF_TAP_NEXT);
+    CHECK(pf_slide_pending(s) == 1);
+    CHECK(pf_slide_zone_tap(s, 1040, 1000, 10) == PF_TAP_DROPPED);
+    CHECK(pf_slide_queued(s) == 0);
+    CHECK(pf_slide_last_zone_ms(s) == 1000);
+    CHECK(pf_slide_zone_tap(s, 1080, 1000, 10) == PF_TAP_NEXT);
     CHECK(pf_slide_queued(s) == 1);
-    CHECK(pf_slide_last_zone_ms(s) == 100);
+    pf_slide_free(s);
+
+    /* Centre double-tap inside 400 ms toggles the bar once. */
+    s = pf_slide_new(3);
+    pf_slide_set_instant(s, 1);
+    pf_slide_set_captions(s, 0);
+    CHECK(pf_slide_zone_tap(s, 5000, 640, 10) == PF_TAP_BAR_SHOW);
+    CHECK(pf_slide_zone_tap(s, 5200, 640, 10) == PF_TAP_DROPPED);
+    CHECK(pf_slide_bar_up(s, 5200) == 1);
     pf_slide_free(s);
 }
 

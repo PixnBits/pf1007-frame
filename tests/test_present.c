@@ -5,6 +5,9 @@
 #include "shot.h"
 #include "boot.h"
 #include "input.h"
+#include "show.h"
+#include "panel.h"
+#include "slide.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,7 +29,7 @@ static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px) {
     if (area && g_n < 64) g_areas[g_n++] = *area;
     else g_overflow = 1;
     if (g_fb && area && px)
-        pf_present_area(disp, area, px, g_fb, g_fb_w, g_fb_h, g_fb_stride);
+        pf_present_logical(disp, area, px, g_fb, g_fb_w, g_fb_h, g_fb_stride);
     lv_display_flush_ready(disp);
 }
 
@@ -139,7 +142,7 @@ static int corners(void) {
     a.y1 = 20;
     a.x2 = 10;
     a.y2 = 20;
-    if (pf_present_area(g_disp, &a, src, panel, 800, 1280, 3200) != 0 ||
+    if (pf_present_logical(g_disp, &a, src, panel, 800, 1280, 3200) != 0 ||
         !rgb_at(panel, 3200, 779, 10, 0x11, 0x22, 0x33)) {
         fprintf(stderr, "present rot270 1x1 missed panel 779,10\n");
         free(panel);
@@ -156,7 +159,7 @@ static int corners(void) {
     a.y1 = 200;
     a.x2 = 131;
     a.y2 = 231;
-    if (pf_present_area(g_disp, &a, src, panel, 800, 1280, 3200) != 0 ||
+    if (pf_present_logical(g_disp, &a, src, panel, 800, 1280, 3200) != 0 ||
         !rgb_at(panel, 3200, 599, 100, 1, 0, 0) ||
         !rgb_at(panel, 3200, 599, 131, 2, 0, 0) ||
         !rgb_at(panel, 3200, 568, 100, 3, 0, 0) ||
@@ -783,6 +786,199 @@ static int bench_rotate(int sw, int sh, const char *tag) {
     return 0;
 }
 
+/* The copy path writes panel coordinates as given. It does not call rotate. */
+static int present_is_copy(void) {
+    uint8_t *fb;
+    uint8_t *src;
+    uint32_t stride;
+    lv_area_t a;
+    unsigned rot0, pres0;
+    fb = (uint8_t *)calloc(800u * 1280u, 4u);
+    stride = lv_draw_buf_width_to_stride(1, LV_COLOR_FORMAT_XRGB8888);
+    src = (uint8_t *)calloc((size_t)stride, 1u);
+    if (!fb || !src || !g_disp) {
+        free(fb);
+        free(src);
+        return -1;
+    }
+    src[0] = 0x10;
+    src[1] = 0x20;
+    src[2] = 0x30;
+    src[3] = 0xff;
+    a.x1 = 10;
+    a.y1 = 20;
+    a.x2 = 10;
+    a.y2 = 20;
+    rot0 = pf_rotate270_calls();
+    pres0 = pf_present_rotate_calls();
+    if (pf_present_area(g_disp, &a, src, fb, 800, 1280, 3200) != 0 ||
+        !rgb_at(fb, 3200, 10, 20, 0x10, 0x20, 0x30) ||
+        pf_rotate270_calls() != rot0 || pf_present_rotate_calls() != pres0) {
+        fprintf(stderr, "present copy moved or rotated the pixel\n");
+        free(fb);
+        free(src);
+        return -1;
+    }
+    free(fb);
+    free(src);
+    return 0;
+}
+
+static int show_quiet(pf_show_t *sh, int64_t now) {
+    int i;
+    for (i = 0; i < 80; i++) {
+        pf_show_pump(sh, now);
+        pf_show_drain(sh);
+        if (pf_show_scratch_held(sh)) {
+            pf_show_wait(sh, 100);
+            continue;
+        }
+        pf_show_pump(sh, now);
+        if (!pf_show_scratch_held(sh)) return 0;
+        pf_show_wait(sh, 100);
+    }
+    return -1;
+}
+
+static int show_cached(pf_show_t *sh, int64_t now) {
+    int i;
+    for (i = 0; i < 80; i++) {
+        pf_slide_t *s = pf_show_slide(sh);
+        if (show_quiet(sh, now) != 0) return -1;
+        if (s && pf_slide_cache_next(s) >= 0 && pf_slide_cache_prev(s) >= 0 &&
+            pf_show_panel(sh, NULL, NULL, NULL, NULL) == 0)
+            return 0;
+        pf_show_arm_prefetch(sh, now);
+        pf_show_wait(sh, 100);
+    }
+    return -1;
+}
+
+/* An orientation change drops the shown frame and decodes again. Scratch can
+   be idle both before the worker starts and after it publishes, so "quiet"
+   is not "panel ready". The place/rotate for that decode is allowed. */
+static int show_panel(pf_show_t *sh, int64_t now) {
+    int i;
+    for (i = 0; i < 80; i++) {
+        pf_show_pump(sh, now);
+        pf_show_drain(sh);
+        if (pf_show_panel(sh, NULL, NULL, NULL, NULL) == 0) return 0;
+        pf_show_wait(sh, 100);
+    }
+    return -1;
+}
+
+static int present_panel(pf_show_t *sh) {
+    const uint8_t *panel = NULL;
+    int w = 0, h = 0, st = 0;
+    unsigned rot0, place0, pres0;
+    lv_area_t a;
+    if (!g_disp || !g_fb) return -1;
+    if (pf_show_panel(sh, &panel, &w, &h, &st) != 0 || !panel) return -1;
+    rot0 = pf_rotate270_calls();
+    place0 = pf_panel_place_calls();
+    pres0 = pf_present_rotate_calls();
+    a.x1 = 0;
+    a.y1 = 0;
+    a.x2 = w - 1;
+    a.y2 = h - 1;
+    if (pf_present_area(g_disp, &a, panel, g_fb, g_fb_w, g_fb_h, g_fb_stride) != 0) return -1;
+    if (pf_rotate270_calls() != rot0 || pf_panel_place_calls() != place0 ||
+        pf_present_rotate_calls() != pres0) {
+        fprintf(stderr, "photo present rotated\n");
+        return -1;
+    }
+    if (memcmp(g_fb, panel, 64) != 0) {
+        fprintf(stderr, "photo present was not a copy of the panel buffer\n");
+        return -1;
+    }
+    return 0;
+}
+
+/* Prefetched next, previous, and auto-advance present with zero rotate calls. */
+static int photo_present_norotate(void) {
+    pf_show_t *sh;
+    pf_slide_t *s;
+    int64_t now = 500000;
+    int portrait, kind;
+    if (open_disp(800, 1280, LV_DISPLAY_ROTATION_270, 1) != 0) return -1;
+    sh = pf_show_open("assets/defaults", NULL);
+    if (!sh) {
+        fprintf(stderr, "photo present: no defaults\n");
+        return -1;
+    }
+    s = pf_show_slide(sh);
+    pf_slide_set_captions(s, 0);
+    pf_slide_set_interval(s, 60);
+    pf_show_defer_present(sh, 1);
+    if (show_quiet(sh, now) != 0) {
+        fprintf(stderr, "photo present: first frame\n");
+        pf_show_close(sh);
+        return -1;
+    }
+    pf_show_arm_prefetch(sh, now);
+    if (show_cached(sh, now) != 0) {
+        fprintf(stderr, "photo present: landscape cache\n");
+        pf_show_close(sh);
+        return -1;
+    }
+    for (portrait = 0; portrait < 2; portrait++) {
+        if (portrait) {
+            pf_show_set_portrait(sh, 1);
+            pf_show_defer_present(sh, 1);
+            if (show_panel(sh, now) != 0) {
+                fprintf(stderr, "photo present: portrait frame\n");
+                pf_show_close(sh);
+                return -1;
+            }
+            pf_show_arm_prefetch(sh, now);
+            if (show_cached(sh, now) != 0) {
+                fprintf(stderr, "photo present: portrait cache\n");
+                pf_show_close(sh);
+                return -1;
+            }
+        }
+        for (kind = 0; kind < 3; kind++) {
+            unsigned rot0 = pf_rotate270_calls();
+            unsigned place0 = pf_panel_place_calls();
+            int nx = portrait ? 700 : 1000;
+            pf_show_defer_present(sh, 1);
+            if (kind == 0) {
+                if (pf_show_tap(sh, now, nx, 10) != PF_TAP_NEXT) {
+                    fprintf(stderr, "photo present: next portrait %d\n", portrait);
+                    pf_show_close(sh);
+                    return -1;
+                }
+            } else if (kind == 1) {
+                if (pf_show_tap(sh, now, 10, 10) != PF_TAP_PREV) {
+                    fprintf(stderr, "photo present: prev portrait %d\n", portrait);
+                    pf_show_close(sh);
+                    return -1;
+                }
+            } else {
+                now += 60000;
+                pf_show_pump(sh, now);
+            }
+            if (pf_rotate270_calls() != rot0 || pf_panel_place_calls() != place0 ||
+                present_panel(sh) != 0) {
+                fprintf(stderr, "photo present: rotate on kind %d portrait %d calls %u->%u place %u->%u\n",
+                        kind, portrait, rot0, pf_rotate270_calls(), place0, pf_panel_place_calls());
+                pf_show_close(sh);
+                return -1;
+            }
+            pf_show_arm_prefetch(sh, now);
+            if (show_cached(sh, now) != 0) {
+                fprintf(stderr, "photo present: refill kind %d portrait %d\n", kind, portrait);
+                pf_show_close(sh);
+                return -1;
+            }
+            now += 1000;
+        }
+    }
+    pf_show_close(sh);
+    return 0;
+}
+
 int pf_test_present(void) {
     int i, p, rot;
     static const char *btns[][2] = {
@@ -796,7 +992,9 @@ int pf_test_present(void) {
     if (bench_rotate(427, 800, "zone") != 0) goto fail;
     if (open_disp(800, 1280, LV_DISPLAY_ROTATION_270, 1) != 0) goto fail;
     if (corners() != 0) goto fail;
+    if (present_is_copy() != 0) goto fail;
     if (b0_present() != 0) goto fail;
+    if (photo_present_norotate() != 0) goto fail;
     if (screen_change() != 0) goto fail;
     for (rot = 0; rot < 2; rot++) {
         for (p = 0; p < 2; p++) {

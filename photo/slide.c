@@ -35,6 +35,12 @@ enum { PF_HIST = 50, PF_SLIDE_MAX = 256, PF_LOG_MAX = 32 };
      restarts from that gesture, including a decode that lands later.
      A lift that is not a step does not. Off anchors the interval at the
      commit, which for a miss is the decode.
+   PF_SIDE_BOUNCE_MS: a second report of the same side zone (or the same
+     swipe direction) inside this window is a duplicate and is dropped.
+     The window does not move when the report is dropped. A later side
+     tap is a real step and follows PF_QUEUE_ONE_STEP.
+   PF_CENTRE_DEBOUNCE_MS: only the centre zone. A second centre tap
+     inside this window is not a second bar toggle.
    The current order is catalog 0..n-1 until shuffle is on and an order
    has been installed. The live pref does not invent a permutation. */
 enum {
@@ -43,7 +49,9 @@ enum {
     PF_AUTO_YIELDS_TO_FINGER = 1,
     PF_CENTRE_OWNS_DUE = 1,
     PF_QUEUE_ONE_STEP = 1,
-    PF_TAP_REPLACES_DUE = 1
+    PF_TAP_REPLACES_DUE = 1,
+    PF_SIDE_BOUNCE_MS = 80,
+    PF_CENTRE_DEBOUNCE_MS = 400
 };
 
 typedef struct {
@@ -71,6 +79,10 @@ struct pf_slide {
     int contact;
     int bar_at_down;
     int64_t last_zone_ms;
+    int64_t last_centre_ms;
+    int64_t last_side_ms;
+    int last_side_zone;
+    int64_t pause_until;
     int pending_id;
     int pending_dir;
     int pending_origin;
@@ -154,6 +166,9 @@ pf_slide_t *pf_slide_new(int n) {
     s->cache_prev = -1;
     s->cache_next = -1;
     s->last_zone_ms = -1000000000;
+    s->last_centre_ms = -1000000000;
+    s->last_side_ms = -1000000000;
+    s->last_side_zone = PF_ZONE_NONE;
     s->wifi_lost_at = -1;
     s->chip_shown_at = -1;
     s->sample_shown_at = -1;
@@ -203,7 +218,20 @@ void pf_slide_set_captions(pf_slide_t *s, int mode) {
 }
 
 void pf_slide_set_paused(pf_slide_t *s, int paused) {
-    if (s) s->paused = paused ? 1 : 0;
+    if (!s) return;
+    s->paused = paused ? 1 : 0;
+    /* Unpause clears the chip. Pausing does not arm it: the button and
+       pf_slide_pause_show do that, so a flag set with no clock stays quiet. */
+    if (!s->paused) s->pause_until = 0;
+}
+
+void pf_slide_pause_show(pf_slide_t *s, int64_t now) {
+    if (!s || !s->paused) return;
+    s->pause_until = now + 10000;
+}
+
+void pf_slide_pause_wake(pf_slide_t *s, int64_t now) {
+    pf_slide_pause_show(s, now);
 }
 
 void pf_slide_set_shuffle(pf_slide_t *s, int on) {
@@ -1104,10 +1132,34 @@ pf_tap_result_t pf_slide_button(pf_slide_t *s, int64_t now, int which) {
     if (!s) return PF_TAP_IGNORED;
     if (which == 0) {
         s->paused = !s->paused;
+        if (s->paused) s->pause_until = now + 10000;
+        else s->pause_until = 0;
         if (pf_trace_on) pf_trace_action("pause", shown_id(s));
         return PF_TAP_PAUSE;
     }
     return pf_slide_go(s, now, which);
+}
+
+static int side_zone(int dir) {
+    return dir < 0 ? PF_ZONE_PREV : PF_ZONE_NEXT;
+}
+
+int pf_slide_side_dup(const pf_slide_t *s, int64_t now, int dir) {
+    int z;
+    int64_t dt;
+    if (!s || dir == 0) return 1;
+    z = side_zone(dir);
+    /* dt == 0 is another gesture in the same evdev read. The one-step queue
+       still sees it. Bounce is a later read of the same zone inside 80 ms. */
+    dt = now - s->last_side_ms;
+    return z == s->last_side_zone && dt > 0 && dt < PF_SIDE_BOUNCE_MS;
+}
+
+void pf_slide_note_side(pf_slide_t *s, int64_t now, int dir) {
+    if (!s || dir == 0) return;
+    s->last_side_zone = side_zone(dir);
+    s->last_side_ms = now;
+    s->last_zone_ms = now;
 }
 
 pf_tap_result_t pf_slide_zone_tap(pf_slide_t *s, int64_t now, int x, int y) {
@@ -1122,11 +1174,13 @@ pf_tap_result_t pf_slide_zone_tap(pf_slide_t *s, int64_t now, int x, int y) {
     bottom = up ? (s->portrait ? 910 : 558) : -1;
     z = pf_zone_at(w, bottom, x, y);
     if (z == PF_ZONE_NONE) return PF_TAP_IGNORED;
-    if (now - s->last_zone_ms < 400) return PF_TAP_DROPPED;
     if (z == PF_ZONE_CENTRE) {
         /* The bar is the action, even when a decode is in flight. A racing
            auto is cancelled so the photo does not also change. A manual
-           decode still lands. The due change waits for the hide. */
+           decode still lands. The due change waits for the hide.
+           Only the centre keeps the 400 ms gap. */
+        if (now - s->last_centre_ms < PF_CENTRE_DEBOUNCE_MS) return PF_TAP_DROPPED;
+        s->last_centre_ms = now;
         s->last_zone_ms = now;
         clear_queue(s);
         if (PF_CENTRE_OWNS_DUE && s->pending_auto && s->pending_id >= 0) {
@@ -1144,13 +1198,15 @@ pf_tap_result_t pf_slide_zone_tap(pf_slide_t *s, int64_t now, int x, int y) {
         return PF_TAP_BAR_SHOW;
     }
     dir = (z == PF_ZONE_PREV) ? -1 : 1;
+    /* Same zone inside 80 ms is a duplicate report. Do not slide the window. */
+    if (pf_slide_side_dup(s, now, dir)) return PF_TAP_DROPPED;
     /* A decode is in flight. Hold one step. Do not resolve the target until
        that decode lands: the photo on screen is not the one this step uses.
-       The same direction adds nothing and does not move the debounce. */
+       The same direction adds nothing and does not move the bounce window. */
     if (s->pending_id >= 0) {
         pf_tap_result_t held = start_move(s, now, dir, 1);
         if (held == PF_TAP_NEXT || held == PF_TAP_PREV) {
-            s->last_zone_ms = now;
+            pf_slide_note_side(s, now, dir);
             if (up) s->bar_until = now + 8000;
         }
         return held;
@@ -1158,10 +1214,10 @@ pf_tap_result_t pf_slide_zone_tap(pf_slide_t *s, int64_t now, int x, int y) {
     /* Either third is the photo change off the samples. Previous with no
        history is ignored only while the show is already on a user photo. */
     if (!leaving_samples(s) && !find_target(s, dir, &id, &land)) {
-        s->last_zone_ms = now;
+        pf_slide_note_side(s, now, dir);
         return PF_TAP_IGNORED;
     }
-    s->last_zone_ms = now;
+    pf_slide_note_side(s, now, dir);
     if (up) s->bar_until = now + 8000;
     return start_move(s, now, dir, 1);
 }
@@ -1207,6 +1263,7 @@ uint32_t pf_slide_next_ms(const pf_slide_t *s, int64_t now) {
         w = sooner_at(w, s->bar_until, now);
     w = sooner_at(w, s->caption_until, now);
     w = sooner_at(w, s->chip_until, now);
+    w = sooner_at(w, s->pause_until, now);
     w = sooner_at(w, s->sample_until, now);
     if (s->wifi_lost_at >= 0) {
         int64_t start = s->wifi_lost_at + 120000;
@@ -1247,6 +1304,10 @@ int pf_slide_tick(pf_slide_t *s, int64_t now) {
     }
     if (s->chip_until && now >= s->chip_until) {
         s->chip_until = 0;
+        changed = 1;
+    }
+    if (s->pause_until && now >= s->pause_until) {
+        s->pause_until = 0;
         changed = 1;
     }
     if (s->sample_until && now >= s->sample_until) {
@@ -1300,7 +1361,8 @@ pf_slide_view_t pf_slide_view(const pf_slide_t *s, int64_t now) {
     if (s->sync_bad_since >= 0 && now < s->sync_bad_since + 10000) return PF_VIEW_SYNC;
     if (s->chip_until > now) return PF_VIEW_FAIL;
     if (photo_is_sample(s, shown_id(s)) && s->sample_until > now) return PF_VIEW_SAMPLE;
-    if (s->paused) return PF_VIEW_PAUSED;
+    /* 20p is a 10 s chip. The paused flag still blocks auto-advance after it hides. */
+    if (s->paused && s->pause_until > now) return PF_VIEW_PAUSED;
     if (!photo_is_sample(s, shown_id(s)) && caption_text(s, shown_id(s))) {
         if (s->captions == 2) return PF_VIEW_CAPTION;
         if (s->captions == 1 && s->caption_until > now) return PF_VIEW_CAPTION;

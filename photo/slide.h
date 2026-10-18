@@ -71,6 +71,14 @@ void pf_slide_set_portrait(pf_slide_t *s, int portrait);
 void pf_slide_set_interval(pf_slide_t *s, int interval_s);
 void pf_slide_set_captions(pf_slide_t *s, int mode);
 void pf_slide_set_paused(pf_slide_t *s, int paused);
+/* Arm the 10 s paused chip. The flag alone does not show 20p. */
+void pf_slide_pause_show(pf_slide_t *s, int64_t now);
+/* Re-arm that chip while still paused (screen on, a waking touch, leaving Settings). */
+void pf_slide_pause_wake(pf_slide_t *s, int64_t now);
+/* 1 when this side report repeats the same zone inside the bounce window. */
+int pf_slide_side_dup(const pf_slide_t *s, int64_t now, int dir);
+/* Record an accepted side step so the bounce window starts. dir +1 or -1. */
+void pf_slide_note_side(pf_slide_t *s, int64_t now, int dir);
 /* Shuffle uses ids only when on is 1 and an order is installed.
    Otherwise forward and wrap follow catalog order 0..n-1. n<=0 clears. */
 void pf_slide_set_shuffle(pf_slide_t *s, int on);

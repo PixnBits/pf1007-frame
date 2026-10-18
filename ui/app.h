@@ -53,6 +53,11 @@ void pf_app_test_nav(int dir);
 void pf_app_test_set_clock(int64_t (*now_fn)(void));
 /* Logical portrait. Does not wire the rotation setting. */
 void pf_app_test_set_portrait(int on);
+/* Live settings, not the screenshot pin. Done returns to the slideshow. */
+void pf_app_test_open_settings(void);
+void pf_app_test_settings_done(void);
+/* Panel-oriented photo, or NULL when the present must rotate the logical flush. */
+const uint8_t *pf_app_panel(int *stride);
 /* Rendition path of the photo the slide says is current. Empty if none. */
 const char *pf_app_test_path(void);
 

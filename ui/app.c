@@ -31,6 +31,8 @@
 
 #include <sys/inotify.h>
 
+static void present_now(void);
+
 static char g_screen[64] = "01-welcome";
 static char g_back[64] = "01-welcome";
 static int g_night = 1;
@@ -541,7 +543,11 @@ static int settings_screen(void) {
 
 static void enter_slideshow(void) {
     g_show_slide = 1;
-    if (g_slide) pf_slide_resume(g_slide, now_ms());
+    if (g_slide) {
+        pf_slide_resume(g_slide, now_ms());
+        /* Leaving Settings re-shows 20p for 10 s while the show stays paused. */
+        pf_slide_pause_wake(g_slide, now_ms());
+    }
     if (g_photos && pf_show_count(g_photos) > 0) go(pf_show_screen(g_photos, now_ms()));
     else go("20e-no-photos-yet");
 }
@@ -621,6 +627,7 @@ static void on_slide_click(const char *name) {
         }
     } else fprintf(stderr, "pf1007: unhandled %s on slideshow\n", name);
     g_dirty = 1;
+    present_now();
 }
 
 static void on_click(const pf_el_t *el, void *ud) {
@@ -1061,6 +1068,17 @@ static void hold_place(void) {
     g_hold_on = 1;
 }
 
+/* Render in this turn. lv_refr_now inside the layout (or the photo swap)
+   starts the flush before the loop returns to poll. Neighbour prefetch
+   starts only after that present. */
+static void present_now(void) {
+    if (!g_dirty) return;
+    if (g_photos && !g_blank) pf_show_presented(g_photos, now_ms());
+    pf_app_render();
+    if (g_photos && g_show_slide && !g_blank && !g_pin)
+        pf_show_arm_prefetch(g_photos, now_ms());
+}
+
 static void hold_tick(int64_t t_ms, int allow_partial) {
     int px;
     if (!pf_hold_is_active(g_hold)) return;
@@ -1090,6 +1108,7 @@ void pf_app_mt_frame(int64_t t_ms, const pf_mt_edge_t *edges, int nedges,
         if (hs == PF_HOLD_DONE) {
             if (g_slide) pf_slide_finger(g_slide, t_ms, -1);
             open_settings_from_hold();
+            if (g_dirty) present_now();
             return;
         }
         if (hs == PF_HOLD_CANCEL) cancelled = 1;
@@ -1103,6 +1122,7 @@ void pf_app_mt_frame(int64_t t_ms, const pf_mt_edge_t *edges, int nedges,
         } else {
             hold_tick(t_ms, 1);
         }
+        if (g_dirty) present_now();
         return;
     }
     if (cancelled || (was && !pf_hold_is_active(g_hold))) {
@@ -1120,8 +1140,14 @@ void pf_app_mt_frame(int64_t t_ms, const pf_mt_edge_t *edges, int nedges,
     {
         int was_tracking = g_gest.tracking;
         if (primary_down && !was_tracking) {
+            const char *before = NULL;
             g_slide_gest = 0;
+            if (g_photos) before = pf_show_screen(g_photos, t_ms);
+            if (g_slide && pf_slide_paused(g_slide)) pf_slide_pause_wake(g_slide, t_ms);
             if (g_slide) pf_slide_finger(g_slide, t_ms, 1);
+            /* A waking touch re-shows 20p. An ordinary press does not flush. */
+            if (before && g_photos && strcmp(before, pf_show_screen(g_photos, t_ms)) != 0)
+                g_dirty = 1;
         }
         kind = pf_gesture_pointer(&g_gest, t_ms, lx, ly, primary_down, n_down);
         if (!primary_down && was_tracking) {
@@ -1158,6 +1184,7 @@ void pf_app_mt_frame(int64_t t_ms, const pf_mt_edge_t *edges, int nedges,
             g_dirty = 1;
         }
     }
+    if (g_dirty) present_now();
 }
 
 void pf_app_init(const char *config_dir, const char *photo_cli) {
@@ -1444,6 +1471,17 @@ void pf_app_render(void) {
     const pf_layout_t *L;
     pf_render_opts_t opt;
     g_dirty = 0;
+    if (!g_blank && !g_splashing && !g_pin && g_show_slide && g_photos) {
+        const char *id = pf_show_screen(g_photos, now_ms());
+        const uint8_t *px;
+        int w, h, st;
+        /* Same slideshow, same bitmap size: the slot bytes already changed.
+           Skip the widget rebuild. Any other screen still builds the layout. */
+        if (id && strcmp(id, "20-slideshow") == 0 &&
+            pf_show_frame(g_photos, &px, &w, &h, &st) == 0 &&
+            pf_render_same_photo(w, h))
+            return;
+    }
     if (g_blank) {
         pf_render_blank(1280, 800);
         return;
@@ -1666,7 +1704,11 @@ void pf_app_idle(void) {
         }
     }
     if (settings_screen() && t - g_opened > 120000) enter_slideshow();
-    if (g_dirty) pf_app_render();
+    if (g_dirty) {
+        pf_app_render();
+        if (g_photos && g_show_slide && !g_pin)
+            pf_show_arm_prefetch(g_photos, now_ms());
+    }
 }
 
 void pf_app_power(int action) {
@@ -1686,7 +1728,10 @@ void pf_app_power(int action) {
             if (g_blank) pf_backlight_blank(g_bl);
             else pf_backlight_unblank(g_bl);
         }
-        if (!g_blank && g_show_slide && g_slide) pf_slide_resume(g_slide, now_ms());
+        if (!g_blank && g_show_slide && g_slide) {
+            pf_slide_resume(g_slide, now_ms());
+            pf_slide_pause_wake(g_slide, now_ms());
+        }
         wifi_note();
         fprintf(stderr, "pf1007: screen blank %d\n", g_blank);
     }
@@ -1768,6 +1813,27 @@ void pf_app_test_nav(int dir) {
 }
 
 void pf_app_test_set_clock(int64_t (*now_fn)(void)) { g_now_override = now_fn; }
+
+void pf_app_test_open_settings(void) {
+    g_pin = 0;
+    g_show_slide = 0;
+    g_opened = now_ms();
+    snprintf(g_screen, sizeof g_screen, "%s", "30-settings");
+    g_dirty = 1;
+}
+
+void pf_app_test_settings_done(void) {
+    enter_slideshow();
+}
+
+const uint8_t *pf_app_panel(int *stride) {
+    const uint8_t *px = NULL;
+    int w = 0, h = 0, st = 0;
+    if (!g_show_slide || !g_photos) return NULL;
+    if (pf_show_panel(g_photos, &px, &w, &h, &st) != 0) return NULL;
+    if (stride) *stride = st;
+    return px;
+}
 
 void pf_app_test_set_portrait(int on) {
     g_portrait = on ? 1 : 0;

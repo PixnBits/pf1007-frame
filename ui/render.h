@@ -64,5 +64,12 @@ void pf_render_btn_fill(int fill_px);
 /* Swap the 20t pause/play glyph and flush only the 120x112 tap.pause rect.
    No-op until that control has been drawn. play 1 draws play, 0 draws pause. */
 void pf_render_pause_play(int play);
+/* 1 when the live screen is 20-slideshow, the photo widget is already up,
+   and w/h match the bitmap just copied into that widget. Invalidates once.
+   0 means the caller must build the layout. */
+int pf_render_same_photo(int w, int h);
+/* 1 when the last layout was a bare slideshow, so the present can copy
+   the panel buffer instead of rotating the logical flush. */
+int pf_render_panel_copy(void);
 
 #endif

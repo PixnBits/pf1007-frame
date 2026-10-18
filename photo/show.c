@@ -18,11 +18,14 @@ struct pf_show {
     int have;
     int portrait;
     int defer_present;
+    int hold_prefetch;
     unsigned decodes;
     int shown_id;
     char shown_path[512];
     uint8_t *shown;
     int shown_w, shown_h, shown_stride;
+    uint8_t *panel;
+    int panel_ready;
     struct {
         int id;
         int ready;
@@ -30,6 +33,8 @@ struct pf_show {
         int failed;
         int w, h;
         const uint8_t *px;
+        const uint8_t *panel;
+        int panel_ok;
         char path[512];
     } slot[3];
 };
@@ -100,6 +105,15 @@ static void copy_slot(pf_show_t *sh, int slot) {
     sh->shown_id = sh->slot[slot].id;
     snprintf(sh->shown_path, sizeof sh->shown_path, "%s", sh->slot[slot].path);
     sh->have = 1;
+    if (sh->slot[slot].panel_ok && sh->slot[slot].panel) {
+        if (!sh->panel) sh->panel = (uint8_t *)malloc(PF_PHOTO_FRAME_BYTES);
+        if (sh->panel) {
+            memcpy(sh->panel, sh->slot[slot].panel, PF_PHOTO_FRAME_BYTES);
+            sh->panel_ready = 1;
+        }
+    } else {
+        sh->panel_ready = 0;
+    }
 }
 
 /* drop_samples reuses catalog indexes. A slot is the photo whose rendition
@@ -149,8 +163,23 @@ static int path_failed(const pf_show_t *sh, const char *path) {
     return 0;
 }
 
+static void install_cached(pf_show_t *sh, int slot, int id, const char *path,
+                           const pf_worker_frame_t *fr) {
+    snprintf(sh->slot[slot].path, sizeof sh->slot[slot].path, "%s", path);
+    sh->slot[slot].id = id;
+    sh->slot[slot].ready = 1;
+    sh->slot[slot].inflight = 0;
+    sh->slot[slot].failed = 0;
+    sh->slot[slot].px = fr->px;
+    sh->slot[slot].w = fr->w;
+    sh->slot[slot].h = fr->h;
+    sh->slot[slot].panel = fr->panel;
+    sh->slot[slot].panel_ok = fr->panel ? 1 : 0;
+}
+
 static void ensure_req(pf_show_t *sh, int slot, int id) {
     const char *path;
+    pf_worker_frame_t fr;
     if (!sh || !sh->worker || !sh->slide || slot < 0 || slot > 2 || id < 0) return;
     path = pf_slide_path(sh->slide, id, sh->portrait);
     if (!path || !path[0]) return;
@@ -158,28 +187,44 @@ static void ensure_req(pf_show_t *sh, int slot, int id) {
     if (slot_for_path(sh, id, 0) >= 0) return;
     if (sh->slot[slot].ready && sh->have && same_path(sh->slot[slot].path, sh->shown_path))
         copy_slot(sh, slot);
+    /* Orientation changes reuse the worker cache. A hit does not decode. */
+    if (pf_worker_cached(sh->worker, slot, sh->portrait, path, &fr) && fr.ok && fr.px) {
+        install_cached(sh, slot, id, path, &fr);
+        return;
+    }
     snprintf(sh->slot[slot].path, sizeof sh->slot[slot].path, "%s", path);
     sh->slot[slot].id = id;
     sh->slot[slot].ready = 0;
     sh->slot[slot].inflight = 1;
     sh->slot[slot].failed = 0;
     sh->slot[slot].px = NULL;
+    sh->slot[slot].panel = NULL;
+    sh->slot[slot].panel_ok = 0;
     sh->slot[slot].w = 0;
     sh->slot[slot].h = 0;
-    pf_worker_request(sh->worker, slot, path, sh->portrait);
+    if (pf_worker_request(sh->worker, slot, path, sh->portrait) == 0) {
+        if (pf_worker_cached(sh->worker, slot, sh->portrait, path, &fr) && fr.ok && fr.px)
+            install_cached(sh, slot, id, path, &fr);
+        return;
+    }
     sh->decodes++;
+}
+
+static void note_ready(pf_show_t *sh, int id, int dir) {
+    if (dir > 0 && pf_slide_cache_next(sh->slide) != id)
+        pf_slide_note_cache(sh->slide, 1, id);
+    else if (dir < 0 && pf_slide_cache_prev(sh->slide) != id)
+        pf_slide_note_cache(sh->slide, -1, id);
 }
 
 static void want_prefetch(pf_show_t *sh, int slot, int id, int dir) {
     if (id < 0) return;
     if (slot_for_path(sh, id, 1) >= 0) {
-        if (dir > 0 && pf_slide_cache_next(sh->slide) != id)
-            pf_slide_note_cache(sh->slide, 1, id);
-        else if (dir < 0 && pf_slide_cache_prev(sh->slide) != id)
-            pf_slide_note_cache(sh->slide, -1, id);
+        note_ready(sh, id, dir);
         return;
     }
     ensure_req(sh, slot, id);
+    if (slot_for_path(sh, id, 1) >= 0) note_ready(sh, id, dir);
 }
 
 static void issue(pf_show_t *sh, int64_t now) {
@@ -189,7 +234,8 @@ static void issue(pf_show_t *sh, int64_t now) {
     if (!sh->have) {
         if (sh->boot_since < 0) sh->boot_since = now;
         ensure_req(sh, 0, shown);
-        return;
+        if (sh->slot[0].ready) copy_slot(sh, 0);
+        if (!sh->have) return;
     }
     /* A commit clears the slide cache but leaves the pixels in a slot.
        ensure_req treats that slot as already requested and never finishes
@@ -236,13 +282,18 @@ static void issue(pf_show_t *sh, int64_t now) {
         ensure_req(sh, slot, pend);
         return;
     }
+    /* Neighbour decodes wait until the present has copied. The photo that
+       this call is showing is requested above, before this gate. */
+    if (sh->hold_prefetch) return;
     want_prefetch(sh, 1, pf_slide_prefetch_auto(sh->slide), 1);
     want_prefetch(sh, 2, pf_slide_prefetch_prev(sh->slide), -1);
 }
 
-static void apply_frame(pf_show_t *sh, int slot, const pf_worker_frame_t *fr, int64_t now) {
+/* 1 when the visible frame or the slideshow view changed. A neighbour
+   prefetch that only notes the cache returns 0, so it does not flush. */
+static int apply_frame(pf_show_t *sh, int slot, const pf_worker_frame_t *fr, int64_t now) {
     int id, bad;
-    if (!sh || !fr || slot < 0 || slot > 2) return;
+    if (!sh || !fr || slot < 0 || slot > 2) return 0;
     /* The path was cleared because the file left the catalog. A late publish
        must not refill the slot and serve the deleted photo. */
     if (!sh->slot[slot].path[0]) {
@@ -250,39 +301,48 @@ static void apply_frame(pf_show_t *sh, int slot, const pf_worker_frame_t *fr, in
         sh->slot[slot].ready = 0;
         sh->slot[slot].failed = 0;
         sh->slot[slot].px = NULL;
-        return;
+        sh->slot[slot].panel = NULL;
+        sh->slot[slot].panel_ok = 0;
+        return 0;
     }
     id = sh->slot[slot].id;
     sh->slot[slot].inflight = 0;
     sh->slot[slot].ready = 0;
     sh->slot[slot].px = NULL;
+    sh->slot[slot].panel = NULL;
+    sh->slot[slot].panel_ok = 0;
     bad = !fr->ok || fr->ms > 5000 || !fr->px;
     if (bad) {
         sh->slot[slot].failed = 1;
-        if (pf_slide_pending(sh->slide) == id)
+        if (pf_slide_pending(sh->slide) == id) {
             pf_slide_decode_done(sh->slide, now, 0, fr->error[0] ? fr->error : "jpeg", fr->ms);
-        return;
+            return 1;
+        }
+        return 0;
     }
     sh->slot[slot].failed = 0;
     sh->slot[slot].px = fr->px;
     sh->slot[slot].w = fr->w;
     sh->slot[slot].h = fr->h;
+    sh->slot[slot].panel = fr->panel;
+    sh->slot[slot].panel_ok = fr->panel ? 1 : 0;
     sh->slot[slot].ready = 1;
     if (pf_slide_pending(sh->slide) == id) {
         copy_slot(sh, slot);
         /* Miss: the decode that just finished is the one the tap asked for. */
         if (pf_trace_on) pf_trace_buffer(0, fr->ms, id);
         pf_slide_decode_done(sh->slide, now, 1, NULL, fr->ms);
-        return;
+        return 1;
     }
     if (id == pf_slide_shown(sh->slide)) {
         copy_slot(sh, slot);
-        return;
+        return 1;
     }
     if (slot == 1 && pf_slide_prefetch_auto(sh->slide) == id)
         pf_slide_note_cache(sh->slide, 1, id);
     else if (slot == 2 && pf_slide_prefetch_prev(sh->slide) == id)
         pf_slide_note_cache(sh->slide, -1, id);
+    return 0;
 }
 
 pf_show_t *pf_show_open(const char *dir, const pf_decoder_ops_t *ops) {
@@ -331,6 +391,7 @@ void pf_show_close(pf_show_t *sh) {
     pf_worker_destroy(sh->worker);
     pf_slide_free(sh->slide);
     free(sh->shown);
+    free(sh->panel);
     free(sh);
 }
 
@@ -392,6 +453,8 @@ static void clear_slot(pf_show_t *sh, int i) {
     sh->slot[i].w = 0;
     sh->slot[i].h = 0;
     sh->slot[i].path[0] = 0;
+    sh->slot[i].panel = NULL;
+    sh->slot[i].panel_ok = 0;
     sh->slot[i].inflight = inflight;
 }
 
@@ -479,10 +542,13 @@ void pf_show_set_portrait(pf_show_t *sh, int portrait) {
         sh->slot[i].id = -1;
         sh->slot[i].failed = 0;
         sh->slot[i].path[0] = 0;
+        sh->slot[i].panel = NULL;
+        sh->slot[i].panel_ok = 0;
         sh->slot[i].w = 0;
         sh->slot[i].h = 0;
     }
     sh->have = 0;
+    sh->panel_ready = 0;
     sh->shown_path[0] = 0;
     sh->boot_since = -1;
 }
@@ -501,6 +567,15 @@ int pf_show_frame(const pf_show_t *sh, const uint8_t **px, int *w, int *h, int *
     return 0;
 }
 
+int pf_show_panel(const pf_show_t *sh, const uint8_t **px, int *w, int *h, int *stride) {
+    if (!sh || !sh->panel_ready || !sh->panel) return -1;
+    if (px) *px = sh->panel;
+    if (w) *w = 800;
+    if (h) *h = 1280;
+    if (stride) *stride = 800 * 4;
+    return 0;
+}
+
 int pf_show_pump(pf_show_t *sh, int64_t now) {
     char before[64];
     int before_id, before_have, changed = 0, i;
@@ -514,8 +589,7 @@ int pf_show_pump(pf_show_t *sh, int64_t now) {
         for (i = 0; i < 3; i++) {
             pf_worker_frame_t fr;
             if (!pf_worker_take(sh->worker, i, &fr)) continue;
-            apply_frame(sh, i, &fr, now);
-            changed = 1;
+            if (apply_frame(sh, i, &fr, now)) changed = 1;
         }
     }
     issue(sh, now);
@@ -531,27 +605,46 @@ int pf_show_pump(pf_show_t *sh, int64_t now) {
     return changed;
 }
 
+static void hold_if_deferred(pf_show_t *sh) {
+    if (sh && sh->defer_present) sh->hold_prefetch = 1;
+}
+
 pf_tap_result_t pf_show_tap(pf_show_t *sh, int64_t now, int x, int y) {
     pf_tap_result_t r;
     if (!sh || !sh->slide) return PF_TAP_IGNORED;
+    hold_if_deferred(sh);
     r = pf_slide_zone_tap(sh->slide, now, x, y);
     adopt(sh);
-    /* A commit must start the next prefetch in this call, not on a later wake. */
+    /* The photo this gesture shows is requested here. Neighbour prefetch
+       waits for pf_show_arm_prefetch when the present is deferred. */
     issue(sh, now);
     return r;
 }
 
 pf_tap_result_t pf_show_go(pf_show_t *sh, int64_t now, int dir) {
     pf_tap_result_t r;
-    if (!sh || !sh->slide) return PF_TAP_IGNORED;
+    if (!sh || !sh->slide || dir == 0) return PF_TAP_IGNORED;
+    hold_if_deferred(sh);
+    /* Swipes share the side bounce. pf_slide_go itself does not, so a
+       queue of go() calls a few milliseconds apart still counts. */
+    if (pf_slide_side_dup(sh->slide, now, dir)) return PF_TAP_DROPPED;
     r = pf_slide_go(sh->slide, now, dir);
+    if (r == PF_TAP_NEXT || r == PF_TAP_PREV) pf_slide_note_side(sh->slide, now, dir);
     adopt(sh);
     issue(sh, now);
     return r;
 }
 
 void pf_show_defer_present(pf_show_t *sh, int on) {
-    if (sh) sh->defer_present = on ? 1 : 0;
+    if (!sh) return;
+    sh->defer_present = on ? 1 : 0;
+    sh->hold_prefetch = sh->defer_present;
+}
+
+void pf_show_arm_prefetch(pf_show_t *sh, int64_t now) {
+    if (!sh) return;
+    sh->hold_prefetch = 0;
+    issue(sh, now);
 }
 
 void pf_show_presented(pf_show_t *sh, int64_t now) {
@@ -569,6 +662,7 @@ unsigned pf_show_decode_requests(const pf_show_t *sh) {
 pf_tap_result_t pf_show_button(pf_show_t *sh, int64_t now, int which) {
     pf_tap_result_t r;
     if (!sh || !sh->slide) return PF_TAP_IGNORED;
+    hold_if_deferred(sh);
     r = pf_slide_button(sh->slide, now, which);
     adopt(sh);
     issue(sh, now);

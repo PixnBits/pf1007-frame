@@ -41,14 +41,18 @@ int pf_show_offer(pf_show_t *sh, const char *dir);
    A missing directory drops every user photo. */
 int pf_show_sync(pf_show_t *sh, const char *dir);
 /* When set, pump does not start the sample chip. pf_show_presented does,
-   after the frame has been flushed. */
+   after the frame has been flushed. Prefetch of the neighbour photos waits
+   until pf_show_arm_prefetch, which runs after that present. */
 void pf_show_defer_present(pf_show_t *sh, int on);
 void pf_show_presented(pf_show_t *sh, int64_t now);
+/* Start the neighbour prefetch. Call only after the present has finished. */
+void pf_show_arm_prefetch(pf_show_t *sh, int64_t now);
 unsigned pf_show_decode_requests(const pf_show_t *sh);
 int pf_show_index(const pf_show_t *sh);
 
 int pf_show_pump(pf_show_t *sh, int64_t now);
-/* 1 landscape (1280x800 cap), or portrait renditions (800x1280 cap). Drops caches. */
+/* 1 landscape (1280x800 cap), or portrait renditions (800x1280 cap).
+   Drops the show's slot metadata. The worker keeps both orientations. */
 void pf_show_set_portrait(pf_show_t *sh, int portrait);
 /* 1 while the worker still holds decoder scratch. */
 int pf_show_scratch_held(pf_show_t *sh);
@@ -67,5 +71,8 @@ uint32_t pf_show_next_ms(const pf_show_t *sh, int64_t now);
 
 /* 0 and fills the current frame. -1 when no photo is on screen yet. */
 int pf_show_frame(const pf_show_t *sh, const uint8_t **px, int *w, int *h, int *stride);
+/* 0 and fills the panel-oriented copy (800x1280). -1 when that copy is not ready.
+   The present then copies these bytes. A miss falls back to the logical rotate. */
+int pf_show_panel(const pf_show_t *sh, const uint8_t **px, int *w, int *h, int *stride);
 
 #endif

@@ -1,6 +1,6 @@
 # Tap latency
 
-Numbers below are either measured in this tree or labelled as estimates. The frame device was not run. Device inputs quoted from the task and from SPEC.md (first-boot v6.6) are marked as such.
+Numbers below are either measured in this tree or labelled as estimates. This tree was not run on the frame. Device test 8 figures are from the e548bd9 binary on one core, quoted from that report. SPEC.md (first-boot v6.6) anchors are marked as such.
 
 `PF_TRACE=1` is read once at startup. Each line is `pftrace <ms> <event> k=v` on stderr, with `CLOCK_MONOTONIC` in milliseconds and three decimals. Events: `touch_down`, `touch_up` (slot, raw and logical x/y), `gesture`, `action`, `buffer` (`HIT` or `MISS` plus decode ms), `transition_start`, `flush` (duration ms and area, and whether the present rotated), `transition_end` (ms since dispatch and since touch-up). Unset, each site is one predictable branch on `pf_trace_on`. It does not format, read the clock, or allocate. The unit test counts clock calls with the flag off.
 
@@ -8,29 +8,33 @@ Numbers below are either measured in this tree or labelled as estimates. The fra
 
 SPEC §4.2 and §15: a photo change is one full present. There is no fade. With a portrait-native back buffer, that present is a memcpy of about 24 ms (measured on the frame, 2026-10-17). The same note records pfslide's rotated blit at 51 ms, a naive per-pixel rotated blit at 233 ms, and a RAM-to-RAM copy at 32 ms. A prefetched photo presents in that one frame. A photo that is not ready keeps the current frame and may show the Loading chip at 300 ms.
 
-This tree has no multi-frame crossfade. Finger-up classifies the gesture and dispatches in the same evdev read, before `lv_timer_handler`. A prefetched tap then rebuilds the slideshow layout once and LVGL flushes the dirty area. On the device that flush is `pf_present_area`: rotate the logical rect into a side buffer, then memcpy the rows into the framebuffer. `LV_DISPLAY_ROTATION_270` is still a software rotate. The rotate used for 270 is the tiled hook in `platform/rotate270.c` (`LV_DRAW_ROTATE270_ARGB8888`). It writes the same pixels as LVGL's naive loop. Screenshots and `--screen` draw the logical canvas and do not rotate, so the hook does not change those PNGs.
+This tree has no multi-frame crossfade. Finger-up classifies the gesture and dispatches in the same evdev read, before `lv_timer_handler`. Dispatch then calls `lv_refr_now`, so the refresh starts in that turn. `LV_DEF_REFR_PERIOD` is 33 and no longer sits between a ready buffer and the redraw.
 
-The 400 ms zone debounce drops a second zone tap. It does not delay the first. Dispatch does not wait out that window or a refresh period.
+`LV_DISPLAY_ROTATION_270` is unchanged. Logical size stays 1280×800 in landscape and 800×1280 in portrait. Draw buffers, flush areas, and the touch pointer stay on those logical axes. Screenshots and `--screen` draw the logical canvas at rotation 0 and do not rotate. Pixels stay identical because the widget tree is the same tree as before this change.
+
+The flush callback is `pf_present_frame`. For bare `20-slideshow` with a ready panel buffer, earlier partial strips do nothing and the last flush is `pf_present_area`: a memcpy of the whole 800×1280 panel. That buffer was built once at decode by `pf_panel_place` (contain-fit letterbox, then one tiled `pf_rotate270` for a landscape rendition, or a straight blit for portrait). A tap, a swipe, or an auto-advance does not call rotate. An orientation change drops the shown frame and may place once. `pf_present_rotate_calls` stays 0 on that path. Every other screen, including `20c-caption` and the status chips, still uses `pf_present_logical`: the same 270 map, panel `(px, py) = (799 - ly, lx)`, then a row copy. The rotate is the tiled hook in `platform/rotate270.c` (`LV_DRAW_ROTATE270_ARGB8888`). It writes the same pixels as LVGL's naive loop. Static-screen framebuffer RGB is that rotation of the logical buffer. Compare RGB only. LVGL stores `0xFF` in the unused XRGB byte. The splash and `pf_b0_paint` store `0`.
+
+The centre zone keeps a 400 ms debounce. It does not delay the first tap. Side zones and swipes use an 80 ms same-zone bounce that drops a duplicate report (`dt > 0` and `dt < 80`). A second side tap inside 400 ms is a real step and queues under the one-step rule. Dispatch does not wait out either window.
 
 ## Host trace, prefetched tap
 
 ASan and UBSan, `-O1`, injected evdev tap, photo already decoded. The harness flush callback does not copy and does not rotate, so `flush dur_ms=0.000` is not a render time and not a rotate time. `rotated=0` because this callback is not `pf_present_area`. The refresh that precedes the callback is what `transition_to_flush` measures.
 
-After the zone-style fix and the hold-cancel fix, the `make test` ASan pass:
+After the same-turn refresh, the deferred prefetch, and the one-flush fix, the ASan pass in this run (captions off, prefetch HIT):
 
 | Stage | Landscape (ms) | Portrait (ms) |
 |---|---:|---:|
-| finger-down to finger-up | 0.044 | 0.040 |
-| finger-up to gesture | 0.007 | 0.004 |
-| gesture to action | 0.007 | 0.003 |
-| action to buffer HIT | 0.002 | 0.002 |
-| buffer to transition start | 0.483 | 0.183 |
-| transition start to flush | 1.146 | 1.058 |
-| flush to transition end | 0.003 | 0.003 |
-| finger-up to transition end | 1.648 | 1.253 |
-| action to transition end | 1.634 | 1.246 |
+| finger-down to finger-up | 0.070 | 0.051 |
+| finger-up to gesture | 0.006 | 0.005 |
+| gesture to action | 0.004 | 0.003 |
+| action to buffer HIT | 0.003 | 0.003 |
+| buffer to transition start | 0.967 | 0.369 |
+| transition start to flush | 1.355 | 1.220 |
+| flush to transition end | 0.004 | 0.003 |
+| finger-up to transition end | 2.339 | 1.603 |
+| action to transition end | 2.329 | 1.595 |
 
-Order both ways: `touch_down`, `touch_up`, `gesture kind=tap zone=next`, `action name=next`, `buffer result=HIT`, `transition_start`, one flush of the full logical screen, `transition_end`. Flushes before `transition_start`: 0. The test allows this host total under 2000 ms so an ASan run does not flake. It does not claim the device is under 100 ms.
+Order both ways: `touch_down`, `touch_up`, `gesture kind=tap zone=next`, `action name=next`, `buffer result=HIT`, `transition_start`, one flush of the full logical screen (`rotated=0`, `dur_ms=0.000`), `transition_end`. Flushes before `transition_start`: 0. With captions on and a 5 s interval, the same prefetched change is still one full flush, and none follow for 2 s while the screen stays `20c-caption`. The caption fade is the next legal flush. The test allows this host total under 2000 ms so an ASan run does not flake. It does not claim the device is under 100 ms. The harness flush does not rotate, so these milliseconds are not a device present.
 
 Before those two fixes the same tap emitted an extra full-screen flush on finger-down (`flushes_before_transition` 1). Landscape finger-up to end was 1.706 ms and portrait was 1.482 ms (`asan-inv.log`). That flush changed no RGB pixels. It was a layout rebuild: after any earlier two-finger cancel, `pf_hold_event` keeps returning cancel until `pf_hold_reset`, and the slideshow treated that as a dirty frame on every later finger-down.
 
@@ -57,7 +61,7 @@ ASan mid-flush RGB pixel counts while the finger was held, before the style was 
 
 The centre bar-down portrait line was still printing when the assertion fired; its pixel count matches the other full-height centre third.
 
-After `lv_obj_remove_style_all` on the three zones (geometry restored, not click-focusable, not scrollable) and after the hold-cancel reset, all twelve holds report `flushes=0`, `pixels=0`, `mid_pixels=0`. Press-turn cost is 0.016–0.024 ms. Nothing is flushed until the action on finger-up.
+After `lv_obj_remove_style_all` on the three zones (geometry restored, not click-focusable, not scrollable) and after the hold-cancel reset, all twelve holds report `flushes=0`, `pixels=0`, `mid_pixels=0`. Press-turn cost in the `make test` ASan pass is 0.020–0.053 ms. Nothing is flushed until the action on finger-up.
 
 ## Per-frame cost on this host, and the 816 MHz estimate
 
@@ -65,30 +69,27 @@ Split asked for: LVGL render, rotation, framebuffer copy.
 
 Measured on this host, full logical frame 1280×800 XRGB8888:
 
-- LVGL render of a prefetched slideshow swap, ASan `-O1`: 1.146 ms landscape and 1.058 ms portrait (`transition_to_flush` above). This is not a device number and it includes ASan.
-- Rotation and a RAM copy, `make test`, `gcc -O2`, best of five, copy kept live with a volatile sink: full 1280×800 naive 0.623 ms, tiled 0.362 ms, memcpy 0.075 ms. A 427×800 zone: naive 0.182 ms, tiled 0.124 ms, memcpy 0.025 ms. The hook matched the naive pixels and `lv_draw_rotate` called it (the test fails otherwise). An earlier standalone file compiled on its own reported naive 1.277 ms and tiled 0.386 ms, and its memcpy was deleted by the compiler. Those standalone figures are not the numbers used below.
+- LVGL render of a prefetched slideshow swap, ASan `-O1`, the `make test` pass: 1.355 ms landscape and 1.220 ms portrait (`transition_to_flush` above). This is not a device number and it includes ASan.
+- Rotation and a RAM copy, that same `make test` (`gcc -O2`, best of five, copy kept live with a volatile sink): full 1280×800 naive 0.477 ms, tiled 0.386 ms, memcpy 0.063 ms. A 427×800 zone: naive 0.127 ms, tiled 0.083 ms, memcpy 0.017 ms. The hook matched the naive pixels and `lv_draw_rotate` called it (the test fails otherwise). An earlier unloaded `--match` measured full-frame naive 0.622 ms, tiled 0.364 ms, memcpy 0.075 ms. The host memcpy is not scaled to the device by clock ratio.
 - The frame binary is built `-Os`, not `-O2`. The host ratio is not an ARM `-Os` measurement.
 
 Device anchors, not re-measured (SPEC blit note, one A33 core, 816 MHz): naive rotated blit 233 ms, pfslide rotated blit 51 ms, portrait-native framebuffer memcpy 24 ms, RAM-to-RAM copy 32 ms. Rendition JPEG decode on the device, from the task: 29–59 ms. Tap to a new photo on the device, from the task: 0.6–1.1 s. Takeover 0.70–0.84 s.
 
-Scaling method for the tiled rotate: multiply the device naive-blit anchor by the host tiled/naive ratio from the `-O2` bench above. 233 × (0.362 / 0.623) ≈ 135 ms. This is not an IPC model and not a clock-ratio scale. It assumes the same loop's speedup transfers, and the frame binary is `-Os` on ARM, so the ratio can move. A transpose also has a bandwidth floor near the 32 ms RAM-to-RAM copy. The present path rotates into RAM and then memcpys into the framebuffer, so a second 24 ms framebuffer write can sit on top of a RAM rotate. If the 233 ms anchor already included the framebuffer write, adding 24 ms double-counts it. The host memcpy (0.075 ms) is not scaled: this machine moves that buffer hundreds of times faster than the 32 ms device copy.
+Two present costs, labelled estimate, at 816 MHz. Neither host memcpy (0.063 ms in `make test`, 0.075 ms unloaded) is scaled.
 
-Estimate for one prefetched present on that core, after the tiled hook, labelled estimate:
+- Bare `20-slideshow`, panel buffer already oriented: SPEC's portrait-native framebuffer memcpy, about 24 ms. The 32 ms RAM-to-RAM copy is the ceiling used when the destination is ordinary RAM rather than the measured framebuffer path. This is the photo tap after the caption has ended, and any tap with captions off.
+- `20c-caption` and every other screen: still one tiled rotate of the logical buffer, then a copy. Device test 8 (e548bd9, 1 core, the previous present) measured that full-frame rotate+copy at 42–50 ms when the decode worker was not competing, and 82–99 ms when it was. The fast cluster is the anchor for this path after the prefetch was moved past the present. The old host-ratio estimate, 233 × (0.364 / 0.622) ≈ 136 ms, is kept only as the naive-to-tiled proportion. It is not the number used below. Device test 8 already ran the tiled hook.
 
-- rotate about 135 ms (proportional to the `-O2` host ratio), or as low as about 32 ms if the tiled loop is bandwidth-bound
-- plus up to 24 ms to store the frame in the framebuffer, if that store is separate
-- plus LVGL's logical redraw, which was not measured on the device
-
-The proportional figure is about 135–159 ms before the unmeasured redraw, against a 100 ms p95. The bandwidth-floor reading is about 32–56 ms and still excludes the redraw. Neither reading shows the device meeting 100 ms. The old naive blit alone (233 ms) already missed it. The 0.6–1.1 s device measurement is larger than one naive blit; the two host costs removed below (zone paint, and a full rebuild on finger-down) are part of that gap and are not a full accounting of it.
+Default captions at a 5 s interval last min(8 s, interval − 2 s) = 3 s. Device test 8's taps were 1.6–2.6 s apart, so those flushes were captioned frames on the rotate path, not the bare memcpy.
 
 ## Budget, finger-up to the final frame (prefetched)
 
 | Piece | Host, measured | Device |
 |---|---|---|
-| Debounce / classification wait | 0.003–0.011 ms from finger-up to action. The 400 ms gap does not run. | Same code path. Not re-measured. |
-| Decode | HIT, 0 ms | 0 when the prefetch finished. Otherwise 29–59 ms for a rendition, and the 300 ms chip if still waiting. |
-| Frames × per-frame cost | One flush. Render 1.146 ms landscape, 1.058 ms portrait. No rotate in the harness. | One full present. Rotate estimate about 135 ms from the host `-O2` ratio, framebuffer store up to 24 ms, LVGL redraw unmeasured. |
-| Idle / timer wake | Dispatch is inside the evdev read. No timer tick is required first. | Same. `LV_DEF_REFR_PERIOD` is 33 and does not sit in front of the action. |
+| Debounce / classification wait | 0.008–0.010 ms from finger-up to action. The centre 400 ms gap and the side 80 ms bounce do not run on the first tap. | Same code path. Not re-measured. |
+| Decode | HIT, 0 ms | 0 when the prefetch finished. Otherwise 29–59 ms for a rendition, and the 300 ms chip if still waiting. The next prefetch starts after the present. |
+| Frames × per-frame cost | One flush. Render 1.355 ms landscape, 1.220 ms portrait. No rotate in the harness. No second full flush for 2 s. | One full present. Bare slideshow about 24 ms (memcpy anchor). Captioned frame about 42–50 ms (device test 8, uncontended). LVGL render on device was 8.3 / 24.0 ms median/p95 and is kept. |
+| Idle / timer wake | Dispatch calls `lv_refr_now` in the evdev turn. Host buffer-to-transition is 0.967 ms landscape, 0.369 ms portrait. | The old 16.6 / 32.9 ms wait was the worker taking the core before the 33 ms refresh. That wait is not on this path. |
 
 ## Candidates
 
@@ -97,14 +98,16 @@ The proportional figure is about 135–159 ms before the unmeasured redraw, agai
 | Dispatch on finger-up with no extra wait | 0 in this tree. The action is already in the evdev read. Waiting out 400 ms would have cost 400 ms; that wait is not here. | No. Shortening the 400 ms inter-tap gap would. | Already the path. |
 | Drop the pressed-zone fill | Host: two flushes and 7–10 ms per press become 0 flushes. Device estimate from the host zone/full naive ratio: 233 × (0.182 / 0.623) ≈ 68 ms per flush, about 136 ms for the paint and the restore, plus the LVGL redraw of that rect (unmeasured). | No. Spec §20: the photo change is the only feedback. The rectangle was a bug. | Yes. |
 | Do not rebuild the screen on a one-finger press after a consumed hold-cancel | Host: the extra full flush on finger-down is gone (`flushes_before_transition` 1 → 0). Device: up to one full present of work on every later tap. If that present was the naive blit, about 233 ms. | No. A tap is not a cancelled two-finger hold. A hold that was actually showing still redraws when it hides. | Yes. |
-| Tiled 270 rotate, same pixels | Host `-O2`: 0.623 ms → 0.362 ms on the full frame (memcpy 0.075 ms, measured separately). Device estimate 233 ms → about 135 ms, saving about 98 ms against the naive blit, with the caveats above. | No. `memcmp` matches the naive loop. | Yes. Hooked from `lv_conf.h`. |
-| Render panel-native (800×1280) so present is a memcpy | Spec: present becomes about 24 ms. Against a 233 ms naive blit that is about 209 ms. Against the tiled estimate it is the difference between about 135 ms and a memcpy, if the redraw cost stays. | No if the pixels match. High risk of a one-pixel drift against screenshots and `--screen`, which are logical. | No. Listed only. |
+| Tiled 270 rotate, same pixels | Host `-O2` in `make test`: naive 0.477 ms, tiled 0.386 ms, memcpy 0.063 ms on the full frame. Still used when the present is `pf_present_logical`. | No. `memcmp` matches the naive loop. | Yes. Hooked from `lv_conf.h`. |
+| Present a bare slideshow as a memcpy of the decode-time panel buffer | Spec memcpy anchor about 24 ms, against device test 8's uncontended rotate+copy of 42–50 ms. The logical draw and the screenshots do not move. | No when the panel is the same letterbox and the same 270 map. | Yes, for bare `20-slideshow`. Caption and chrome still rotate in the flush. |
 | Blocked or NEON rotate beyond the 32×32 tile | Unknown. The 32 ms RAM copy is a floor for moving the frame once. | No if pixels match. | No. The tiled hook is the change that was checked. |
 | Fewer fade frames, or a shorter crossfade, or skipping it | 0. The code already presents once. The spec says no fade. | Yes, if the duration or the frame count changed. | No. Designer only. |
 | Partial flush | 0 on a photo change. The spec wants one full present. Partial flush is already what chips and busy-dots use. | No for the existing partial path. | Already present. |
 | Kernel double buffering / page flip | Would not shrink the rotate. It would change the single wipe the spec describes for one framebuffer page. | Yes. The tear and the scan-order wipe would change. Needs the device framebuffer. | No. |
 | Precomposed blend of two buffers | 0. There is no per-frame fade to skip. | Yes if it replaced the required present. | No. |
-| Prefetch in the commit turn | Removes a 29–59 ms decode from a later tap when the worker finishes inside the interval. A 5 s interval with a 60 ms decode is the test. | No. Same photo, earlier. | Yes. |
+| Prefetch after the present, worker at nice 10 | Keeps a 29–59 ms decode off the present. A 5 s interval with a 60 ms decode was ready 106 ms after the present was armed, and the non-deferred path still decodes inside the interval. | No. Same photo, after the frame is up. | Yes. |
+| `lv_refr_now` on dispatch | Removes the 16.6 / 32.9 ms device wait from buffer ready to transition start. Host gap is 0.967 ms landscape, 0.369 ms portrait. | No. | Yes. |
+| Drop the second full flush after a prefetched change | Device test 8: an extra ~42 ms full flush, 60–130 ms after `transition_end`, on the contended taps. Host: one full flush, then none for 2 s. The invalidation was a prefetch completion that only notes the cache. | No. The caption fade still flushes. | Yes. |
 | Timer wake in front of the action | 0. Not on this path. | No. | Already the path. |
 
 ## Design rules that cost time
@@ -112,17 +115,39 @@ The proportional figure is about 135–159 ms before the unmeasured redraw, agai
 Take these to Designer. Costs are estimates unless marked measured.
 
 1. Opaque press fill on a zone. Not a spec rule; it contradicted §20. Before the fix: a full-height third, twice (paint and restore). Device estimate about 68 ms of naive rotate per flush. After the fix: 0 ms, measured on the host as zero flushes.
-2. One full present for a photo change. Spec, about 24 ms if the buffer is already panel-native. This tree still software-rotates. Remaining device estimate about 135 ms rotate plus up to 24 ms framebuffer store, plus an unmeasured LVGL redraw. This is the rule most likely to miss a 100 ms p95.
+2. One full present for a photo change. Bare slideshow: about 24 ms (memcpy anchor). Captioned frame: about 42–50 ms (device test 8, uncontended rotate+copy). Both are one flush.
 3. Crossfade length. Spec: no fade, one frame, about 24 ms. Code: one frame. Cost is that one present. Cutting frames would change the feel. Not done.
-4. 400 ms zone-tap debounce. Spec. Cost on the first tap: 0 ms, measured (finger-up to action is under 0.02 ms on the host). It drops a second zone tap inside the window. Not shortened.
+4. Centre 400 ms debounce, side 80 ms bounce. Cost on the first tap: 0 ms, measured (finger-up to action is under 0.01 ms on the host). The 400 ms gap drops a second centre tap. A second side tap inside 400 ms is a step. Not shortened.
 5. 300 ms Loading chip. Spec, and only when the photo is not prefetched. Cost on a HIT: 0 ms. On a miss the chip is allowed at 300 ms while the current photo stays. Rendition decode is 29–59 ms, so a miss that finishes sooner never shows the chip.
 
 ## What was implemented
 
 - Opt-in `PF_TRACE`. Off path tested by a clock-call count.
-- Twelve interval steps, default 1 minute. Briefly captions are min(8 s, interval − 2 s). No auto-advance while the bar is up; every hide restarts the full interval. 20w, 20s, and 20x keep their 10 s windows across a photo change. 20p stays a pause mode. Prefetch starts in the commit turn.
-- Zone objects carry no drawable style. A held zone does not flush.
+- Twelve interval steps, default 1 minute. Briefly captions are min(8 s, interval − 2 s). No auto-advance while the bar is up; every hide restarts the full interval. 20w, 20s, 20x, and 20p keep a 10 s window. 20p shows on pause, hides after 10 s while still paused, and shows again for 10 s on screen-on, a waking touch, or leaving Settings. It does not show after resume.
+- The photo on screen is requested in the commit turn. Neighbour prefetch starts after the present when the frame defers it. The worker thread is nice 10.
+- Zone objects carry no drawable style. A held zone does not flush. Centre debounce is 400 ms. Side bounce is 80 ms.
 - A consumed two-finger cancel is reset, and a one-finger tap does not mark the frame dirty.
-- Rotation 270 goes through the tiled hook. Pixels match the naive loop.
+- Rotation 270 stays the logical display rotation. The tiled hook still serves `pf_present_logical`. A bare slideshow present does not call it.
+- A prefetch that only notes the cache does not invalidate. A prefetched change is one full flush until the next caption fade.
 
-Not implemented, because each one can change pixels or the feel, or needs the device: panel-native drawing, a page flip, fewer or shorter fade frames. Screenshot PNGs are compared with the tree saved before this run. Identity is `make test`'s `--screen` pass.
+Not implemented, because each one can change pixels or the feel, or needs the device: drawing chrome in panel coordinates, a page flip, fewer or shorter fade frames, and any write to cpufreq sysfs. Screenshot PNGs are compared with the tree saved before this run. Identity is `make test`'s `--screen` pass.
+
+## Decode cache
+
+`PF_PHOTO_CACHE_BUDGET` is 3 slots × 2 orientations × 2 planes × `PF_PHOTO_FRAME_BYTES` (1280×800×4 = 4096000) = 49152000 bytes. Create fails if the allocation is not exactly that. The shown logical buffer and its panel copy add 8192000 bytes. Worst case, once every plane has been written, is 57344000 bytes. The frame has about 944 MB free. The `make test` unit run measured VmRSS 9756 kB before the slideshow opened, 45220 kB with the scratch released, and 3900 kB after close. Untouched planes are not resident yet, so that steady figure is under the cap.
+
+## Expected device breakdown after these fixes
+
+Device test 8 (e548bd9, 1 core, `PF_TRACE`, 50 prefetched taps, default captions, previous present) is the before table. Stages are median / p95 in milliseconds. Finger-up to `transition_end` was 119.2 / 140.3, over the 100 ms p95 budget. The flush was bimodal: 42–50 ms on 10 back-and-forth changes, 82–99 ms on the rest, and those slow ones were followed by an extra ~42 ms full flush 60–130 ms after `transition_end`. cpufreq was schedutil. `time_in_state` was 120 MHz for 105 s, 816 MHz for 106 s, and 240–720 MHz for 136 s. The core is not pinned at 816.
+
+| Stage | Device test 8 median / p95 | Expected median / p95 | Method |
+|---|---:|---:|---|
+| input to buffer HIT | 0.1 / 0.1 | 0.1 / 0.1 | Same code. Not re-measured. |
+| buffer ready to transition start | 16.6 / 32.9 | 1 / 2 | The old gap was the worker's timeslice before the 33 ms refresh. `lv_refr_now` runs in the dispatch turn, and the neighbour decode waits until after the present. Host ASan gap is 0.369–0.967 ms. The 1 / 2 ms is an allowance, not a device sample. |
+| transition start to first flush | 8.3 / 24.0 | 8.3 / 24.0 | LVGL render of a captioned change, kept. Bare `20-slideshow` skips the widget rebuild; that saving is not subtracted, because device test 8's taps were inside the 3 s caption. |
+| full-screen flush | 89.2 / 95.0 | 45 / 50 captioned, 24 / 32 bare | Captioned: device test 8's uncontended cluster (42–50 ms), now that the decode does not share the present. Bare: SPEC memcpy 24 ms. p95 uses the 32 ms RAM-to-RAM anchor. Host memcpy is not scaled by clock. |
+| finger-up to transition end | 119.2 / 140.3 | 55 / 76 captioned, 34 / 58 bare | Sum of the rows above, plus ~0.1 ms from the last flush to `transition_end` (device test 8). |
+
+Both expected p95 figures are under 100 ms if the present runs at the clock those anchors were measured at. The second flush is gone, so it is not added after `transition_end`.
+
+A userspace cpufreq hint was not implemented, and the kernel config is unchanged. Writing `scaling_min_freq`, or a short boost at dispatch, or spinning the core through the present, would pull a cold schedutil core up from 120 MHz toward 816 MHz. At 120 MHz a 24 ms copy is several times slower and can miss 100 ms by itself. The trade-off is power, heat, and a hint that fights schedutil after the frame is up. Device test 8 already recorded a 42–50 ms flush on this governor when the worker was not competing, so moving the prefetch past the present may be enough without a sysfs write.

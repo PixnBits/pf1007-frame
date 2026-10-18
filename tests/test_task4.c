@@ -765,6 +765,7 @@ static void test_sample_chip(void) {
     CHECK(pf_slide_view(s, 210000) == PF_VIEW_PHOTO);
     CHECK(strcmp(pf_slide_screen(s, 210000), "20-slideshow") == 0);
     pf_slide_set_paused(s, 1);
+    pf_slide_pause_show(s, 210000);
     CHECK(pf_slide_view(s, 210000) == PF_VIEW_PAUSED);
     CHECK(strcmp(pf_slide_screen(s, 210000), "20p-paused") == 0);
     pf_slide_free(s);
@@ -1693,6 +1694,64 @@ static void test_prefetch_5s(void) {
     pf_show_close(sh);
 }
 
+/* The tap requests only the photo it is moving to. The neighbour prefetch
+   starts at arm_prefetch, which the app calls after the present. At a 5 s
+   interval that neighbour is decoded before the change is due. */
+static void test_prefetch_after_present(void) {
+    char dir[] = "/tmp/pf1007-prefa-XXXXXX";
+    pf_show_t *sh;
+    pf_slide_t *slide;
+    struct timespec a, b;
+    int64_t t = 200000;
+    unsigned before;
+    long long ms;
+    if (!mkdtemp(dir)) {
+        CHECK(0);
+        return;
+    }
+    CHECK(pf_prescale_file("out/test-photos/small.jpg", dir, "a", "album") == 0);
+    CHECK(pf_prescale_file("out/test-photos/wide.jpg", dir, "b", "album") == 0);
+    CHECK(pf_prescale_file("out/test-photos/hd.jpg", dir, "c", "album") == 0);
+    CHECK(pf_prescale_file("out/test-photos/tall.jpg", dir, "d", "album") == 0);
+    g_decode_sleep_ms = 60;
+    sh = pf_show_open(dir, &slow_ops);
+    CHECK(sh != NULL);
+    if (!sh) {
+        g_decode_sleep_ms = 0;
+        return;
+    }
+    slide = pf_show_slide(sh);
+    pf_slide_set_captions(slide, 0);
+    pf_slide_set_interval(slide, 5);
+    pf_show_defer_present(sh, 1);
+    CHECK(settle_decode(sh, t) == 0);
+    CHECK(pf_show_index(sh) == 0);
+    CHECK(pf_slide_cache_next(slide) < 0);
+    before = pf_show_decode_requests(sh);
+    CHECK(before >= 1);
+    CHECK(pf_show_tap(sh, t, 1000, 10) == PF_TAP_NEXT);
+    /* Not cached: the step is in flight, and only that file was requested. */
+    CHECK(pf_show_decode_requests(sh) == before + 1);
+    CHECK(pf_slide_cache_next(slide) < 0);
+    CHECK(settle_decode(sh, t) == 0);
+    CHECK(pf_show_index(sh) == 1);
+    CHECK(pf_show_decode_requests(sh) == before + 1);
+    CHECK(pf_slide_cache_next(slide) < 0);
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    pf_show_arm_prefetch(sh, t);
+    CHECK(pf_show_decode_requests(sh) > before + 1);
+    CHECK(settle_decode(sh, t) == 0);
+    clock_gettime(CLOCK_MONOTONIC, &b);
+    ms = (b.tv_sec - a.tv_sec) * 1000LL + (b.tv_nsec - a.tv_nsec) / 1000000LL;
+    printf("prefetch after present: arm-to-ready %lld ms (decode sleep 60 ms)\n", ms);
+    CHECK(ms >= 0 && ms < 5000);
+    CHECK(pf_slide_cache_next(slide) >= 0);
+    /* The fake clock did not reach the 5 s deadline. */
+    CHECK(pf_show_index(sh) == 1);
+    g_decode_sleep_ms = 0;
+    pf_show_close(sh);
+}
+
 static void test_default_catalog(void) {
     pf_cat_photo_t items[8];
     int n = -1, i;
@@ -1775,6 +1834,7 @@ void test_task4(int *n, int *fail) {
     test_remove_photos();
     test_chip_presented();
     test_prefetch_5s();
+    test_prefetch_after_present();
     test_default_catalog();
     test_usage_counts();
     test_letterbox_place();
