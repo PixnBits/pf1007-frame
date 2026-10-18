@@ -5,29 +5,95 @@ lv_font_conv 1.5.3 (opentype.js) ignores GPOS, and if GPOS is still present it
 prefers that empty result over a legacy kern table. PairPos format 1 and 2,
 including Extension (lookup type 9), become one format-0 kern subtable limited
 to the glyphs of the character subset. The pinned source TTF is never written.
+
+Ligatures come from GSUB feature 'liga', not from glyph-name literals. A
+sequence is published at a Private Use codepoint only when that codepoint is
+in CHARS and the liga table has that exact input:
+
+    T+h -> U+E000    f+f -> U+E001    f+t -> U+E002
+
+fi, fl, ffi, and fft are left as separate glyphs. An optional fourth argument
+of 0 maps those codepoints and writes no kern table (code and preview).
 """
 import sys
 
 from fontTools.ttLib import TTFont, newTable
 from fontTools.ttLib.tables._k_e_r_n import KernTable_format_0
 
+# Codepoint is requested by fonts.sh. The output glyph name is read from GSUB.
+LIGA_PUA = {"Th": 0xE000, "ff": 0xE001, "ft": 0xE002}
 
-def main():
-    if len(sys.argv) != 4:
-        sys.stderr.write("usage: kern_flatten.py SRC DST CHARS\n")
-        return 1
-    src, dst, chars = sys.argv[1], sys.argv[2], sys.argv[3]
-    font = TTFont(src)
-    # Literata's Th ligature. U+E000 is not a letter the UI types; walk()
-    # substitutes it for T+h. Source Sans passes no U+E000, so it is unchanged.
-    if "\ue000" in chars and "T_h.liga" in font.getGlyphOrder():
+
+def liga_sequences(font):
+    """First GSUB 'liga' output glyph for each unicode input sequence."""
+    if "GSUB" not in font:
+        return {}
+    gsub = font["GSUB"].table
+    rev = {}
+    for cp, name in (font.getBestCmap() or {}).items():
+        rev.setdefault(name, cp)
+    found = {}
+    seen = set()
+    for record in gsub.FeatureList.FeatureRecord:
+        if record.FeatureTag != "liga":
+            continue
+        for index in record.Feature.LookupListIndex:
+            if index in seen:
+                continue
+            seen.add(index)
+            lookup = gsub.LookupList.Lookup[index]
+            tables = []
+            if lookup.LookupType == 4:
+                tables = list(lookup.SubTable)
+            elif lookup.LookupType == 7:
+                for sub in lookup.SubTable:
+                    ext = sub.ExtSubTable
+                    if hasattr(ext, "ligatures"):
+                        tables.append(ext)
+            for sub in tables:
+                ligatures = getattr(sub, "ligatures", None)
+                if not ligatures:
+                    continue
+                for first, group in ligatures.items():
+                    for lig in group:
+                        cps = [rev.get(first)]
+                        for name in lig.Component:
+                            cps.append(rev.get(name))
+                        if any(cp is None for cp in cps):
+                            continue
+                        seq = "".join(chr(cp) for cp in cps)
+                        if seq not in found:
+                            found[seq] = lig.LigGlyph
+    return found
+
+
+def map_ligatures(font, chars):
+    """Point requested PUA slots at the liga glyphs. Returns the sequences mapped."""
+    found = liga_sequences(font)
+    mapped = []
+    for seq, cp in LIGA_PUA.items():
+        if chr(cp) not in chars or seq not in found:
+            continue
+        glyph = found[seq]
         for table in font["cmap"].tables:
             if table.isUnicode():
-                table.cmap[0xE000] = "T_h.liga"
+                table.cmap[cp] = glyph
+        mapped.append("%s=%s" % (seq, glyph))
+    return mapped
+
+
+def main():
+    if len(sys.argv) not in (4, 5):
+        sys.stderr.write("usage: kern_flatten.py SRC DST CHARS [kern]\n")
+        return 1
+    src, dst, chars = sys.argv[1], sys.argv[2], sys.argv[3]
+    kern_on = len(sys.argv) == 4 or sys.argv[4] != "0"
+    font = TTFont(src)
+    mapped = map_ligatures(font, chars)
     cmap = font.getBestCmap() or {}
     glyphs = {cmap[ord(c)] for c in chars if ord(c) in cmap}
     pairs = {}
-    if "GPOS" in font:
+    if kern_on and "GPOS" in font:
         gpos = font["GPOS"].table
         idx = set()
         for fr in gpos.FeatureList.FeatureRecord:
@@ -78,7 +144,7 @@ def main():
         table.kernTables = [sub]
         font["kern"] = table
     font.save(dst)
-    sys.stdout.write("%s pairs %d\n" % (src, len(pairs)))
+    sys.stdout.write("%s pairs %d liga %s\n" % (src, len(pairs), ",".join(mapped) or "-"))
     return 0
 
 

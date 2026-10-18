@@ -8,8 +8,12 @@
 
 #define ARENA_N 65536
 #define JOB_N 192
-/* Private-use slot for Literata T_h.liga. Source Sans has no such glyph. */
+#define CP_N 512
+/* Private-use slots filled from GSUB 'liga' by tools/kern_flatten.py.
+   Literata publishes T+h. Source Sans publishes f+f and f+t. */
 #define PF_CP_LIGA_TH 0xE000u
+#define PF_CP_LIGA_FF 0xE001u
+#define PF_CP_LIGA_FT 0xE002u
 
 typedef struct {
     const lv_font_t *font;
@@ -156,59 +160,78 @@ static void ink_glyph(pf_ink_t *ink, const lv_font_t *font, uint32_t cp,
     ink_add(ink, x1, y1, x1 + (int)gd.box_w - 1, y1 + (int)gd.box_h - 1);
 }
 
+/* Two source characters become one liga glyph when that PUA slot is in the
+   font. The caller then kerns the ligature, not the first component. */
+static int liga_take(const lv_font_t *font, uint32_t cp, uint32_t next, uint32_t *out) {
+    if (cp == 'T' && next == 'h' && gid_of(font, PF_CP_LIGA_TH)) {
+        *out = PF_CP_LIGA_TH;
+        return 2;
+    }
+    if (cp == 'f' && next == 'f' && gid_of(font, PF_CP_LIGA_FF)) {
+        *out = PF_CP_LIGA_FF;
+        return 2;
+    }
+    if (cp == 'f' && next == 't' && gid_of(font, PF_CP_LIGA_FT)) {
+        *out = PF_CP_LIGA_FT;
+        return 2;
+    }
+    *out = cp;
+    return 1;
+}
+
 static int32_t walk(const lv_font_t *font, const char *text, int draw,
                     int x, int y, uint32_t color, uint32_t miss,
                     lv_layer_t *layer, pf_ink_t *ink) {
-    const char *p = text;
+    uint32_t raw[CP_N];
+    uint32_t draw_cp[CP_N];
+    uint32_t draw_col[CP_N];
+    int n = 0;
+    int cn = 0;
+    int i;
     int32_t pen = 0;
+    const char *p;
     if (!font || !text) return 0;
+    p = text;
     while (*p) {
         uint32_t cp = utf8_next(&p);
-        uint32_t next = 0;
-        uint32_t after = 0;
-        uint32_t draw_cp;
-        uint32_t col;
-        int32_t adv;
-        int missing;
-        const char *past_h = NULL;
-        lv_point_t pt;
         if (!cp) break;
-        if (*p) {
-            const char *q = p;
-            next = utf8_next(&q);
-            past_h = q;
-            if (*q) {
-                const char *r = q;
-                after = utf8_next(&r);
-            }
-        }
-        /* T+h becomes one glyph. Do not also advance h, or the width grows
-           by h and the kern that belongs to the ligature is applied to h. */
-        if (cp == 'T' && next == 'h' && gid_of(font, PF_CP_LIGA_TH)) {
-            if (past_h) p = past_h;
-            draw_cp = PF_CP_LIGA_TH;
-            col = color;
-            adv = pf_type_adv_q4(font, PF_CP_LIGA_TH, after);
-        } else {
-            missing = gid_of(font, cp) == 0;
-            draw_cp = missing ? (uint32_t)'?' : cp;
-            col = missing ? miss : color;
-            adv = pf_type_adv_q4(font, cp, next);
-        }
-        if (gid_of(font, draw_cp)) {
+        assert(n < CP_N);
+        raw[n++] = cp;
+    }
+    /* Resolve ligatures before measuring, so the glyph before a ligature
+       kerns against the ligature and the ligature kerns against what follows. */
+    i = 0;
+    while (i < n) {
+        uint32_t cp = raw[i];
+        uint32_t next = (i + 1 < n) ? raw[i + 1] : 0;
+        uint32_t out;
+        int take = liga_take(font, cp, next, &out);
+        int missing = gid_of(font, out) == 0;
+        assert(cn < CP_N);
+        draw_cp[cn] = missing ? (uint32_t)'?' : out;
+        draw_col[cn] = missing ? miss : color;
+        cn++;
+        i += take;
+    }
+    for (i = 0; i < cn; i++) {
+        uint32_t next = (i + 1 < cn) ? draw_cp[i + 1] : 0;
+        uint32_t cp = draw_cp[i];
+        int32_t adv = pf_type_adv_q4(font, cp, next);
+        lv_point_t pt;
+        if (gid_of(font, cp)) {
             if (draw && layer) {
                 /* lv_draw_letter subtracts a rotation pivot (ascent, half advance)
                    even at angle 0. The label path does not. */
                 lv_draw_label_dsc_t dsc;
                 lv_draw_label_dsc_init(&dsc);
                 dsc.font = font;
-                dsc.color = lv_color_hex(col);
+                dsc.color = lv_color_hex(draw_col[i]);
                 dsc.opa = LV_OPA_COVER;
                 pt.x = x + ((pen + 8) >> 4);
                 pt.y = y;
-                lv_draw_character(layer, &dsc, &pt, draw_cp);
+                lv_draw_character(layer, &dsc, &pt, cp);
             }
-            if (ink) ink_glyph(ink, font, draw_cp, x, y, pen);
+            if (ink) ink_glyph(ink, font, cp, x, y, pen);
         }
         pen += adv;
     }
@@ -307,6 +330,27 @@ void pf_type_flush(lv_obj_t *scr) {
     (void)scr;
 }
 
+/* |width - HarfBuzz| <= 0.25 px. hb64 is the VF advance sum in 1/64 px. */
+static int near_hb(const char *what, int32_t q, int hb64) {
+    int d = (int)q * 4 - hb64;
+    if (d < 0) d = -d;
+    if (d > 16) {
+        fprintf(stderr, "type: %s q4 %d (%d/64 px) vs harfbuzz %d/64\n",
+                what, (int)q, (int)q * 4, hb64);
+        return 1;
+    }
+    return 0;
+}
+
+static int no_kern(const char *what, const lv_font_t *font) {
+    const lv_font_fmt_txt_dsc_t *fd = (const lv_font_fmt_txt_dsc_t *)font->dsc;
+    if (fd && fd->kern_dsc) {
+        fprintf(stderr, "type: %s font has a kern table\n", what);
+        return 1;
+    }
+    return 0;
+}
+
 int pf_type_self_test(void) {
     const lv_font_fmt_txt_dsc_t *body;
     int32_t q_av, q_a, pen, per, adv;
@@ -378,7 +422,7 @@ int pf_type_self_test(void) {
         fails++;
     }
     {
-        /* HarfBuzz title-s "The" with liga is 75.636 px. */
+        /* HarfBuzz on the Literata VF, opsz 33 wght 400, at 44 px: 75.781 px. */
         int the = pf_type_width_px(&pf_font_title_s, "The");
         int parts = pf_type_width_px(&pf_font_title_s, "T") +
                     pf_type_width_px(&pf_font_title_s, "h") +
@@ -387,6 +431,7 @@ int pf_type_self_test(void) {
             fprintf(stderr, "type: title-s The liga width %d\n", the);
             fails++;
         }
+        fails += near_hb("title-s The", pf_type_width_q4(&pf_font_title_s, "The"), 4850);
         if (!(the < parts - 4)) {
             fprintf(stderr, "type: title-s The %d is not the ligature (parts %d)\n", the, parts);
             fails++;
@@ -401,6 +446,48 @@ int pf_type_self_test(void) {
             fprintf(stderr, "type: body font has a Th ligature\n");
             fails++;
         }
+        if (lv_font_get_glyph_dsc(&pf_font_title, &gd, PF_CP_LIGA_FF, 0) ||
+            lv_font_get_glyph_dsc(&pf_font_title, &gd, PF_CP_LIGA_FT, 0)) {
+            fprintf(stderr, "type: Literata title has a Source Sans ligature\n");
+            fails++;
+        }
+        if (!lv_font_get_glyph_dsc(&pf_font_body, &gd, PF_CP_LIGA_FF, 0) ||
+            !lv_font_get_glyph_dsc(&pf_font_body, &gd, PF_CP_LIGA_FT, 0) ||
+            !lv_font_get_glyph_dsc(&pf_font_meta, &gd, PF_CP_LIGA_FT, 0) ||
+            !lv_font_get_glyph_dsc(&pf_font_label, &gd, PF_CP_LIGA_FF, 0) ||
+            !lv_font_get_glyph_dsc(&pf_font_action, &gd, PF_CP_LIGA_FF, 0)) {
+            fprintf(stderr, "type: Source Sans cut is missing f_f or f_t\n");
+            fails++;
+        }
+        /* HarfBuzz on SourceSans3 VF. after is f_t, Shuffle is f_f. */
+        fails += near_hb("meta after", pf_type_width_q4(&pf_font_meta, "after"), 3948);
+        fails += near_hb("body after", pf_type_width_q4(&pf_font_body, "after"), 4194);
+        fails += near_hb("label Shuffle", pf_type_width_q4(&pf_font_label, "Shuffle"), 6916);
+        fails += near_hb("meta off-again",
+                         pf_type_width_q4(&pf_font_meta,
+                                          "It turns off again 5 minutes after the last touch."),
+                         39660);
+        /* fi and fl are not ligatures. ffi is f_f plus i, which is what this
+           font's liga table does (it has no f_f_i). */
+        if (pf_type_width_q4(&pf_font_body, "fi") !=
+            pf_type_adv_q4(&pf_font_body, 'f', 'i') + pf_type_adv_q4(&pf_font_body, 'i', 0)) {
+            fprintf(stderr, "type: body fi was ligated\n");
+            fails++;
+        }
+        if (pf_type_width_q4(&pf_font_body, "fl") !=
+            pf_type_adv_q4(&pf_font_body, 'f', 'l') + pf_type_adv_q4(&pf_font_body, 'l', 0)) {
+            fprintf(stderr, "type: body fl was ligated\n");
+            fails++;
+        }
+        if (pf_type_width_q4(&pf_font_body, "ffi") !=
+            pf_type_adv_q4(&pf_font_body, PF_CP_LIGA_FF, 'i') +
+                pf_type_adv_q4(&pf_font_body, 'i', 0)) {
+            fprintf(stderr, "type: body ffi is not f_f + i\n");
+            fails++;
+        }
+        fails += no_kern("code", &pf_font_code);
+        fails += no_kern("code_l", &pf_font_code_l);
+        fails += no_kern("preview", &pf_font_preview);
     }
     (void)i;
     if (fails) fprintf(stderr, "type self-test %d failures\n", fails);

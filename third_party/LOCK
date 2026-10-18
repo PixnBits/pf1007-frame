@@ -4,18 +4,38 @@ tarball https://github.com/lvgl/lvgl/archive/refs/tags/v9.6.0.tar.gz
 sha256 b20ee3acc1bba13c62d854f9ebd62e4c51e0b443b1e0225892e86442defa84df
 vendored subset: src/, lvgl.h, lv_version.h, lvgl_private.h, LICENCE.txt
 
-Literata 3.103
+Literata 3.103 variable
 https://github.com/googlefonts/literata/releases/download/3.103/3.103.zip
 sha256 f7fb973cafb26cf785cbebaeaf51c18f87c15a3bcf4d82a7d4857564db5b056d
-static cuts used: Literata72pt-Regular (display 80), Literata36pt-Regular (title 56, title-s 44)
+VF fonts/variable/Literata[opsz,wght].ttf
+sha256 b41138c9373112f32abb589cc22e8674b06ed4048b0c513be922bdd26f274440
+Instances are unhinted (fontTools.varLib.instancer, no ttfautohint):
+wght 400, opsz = 0.75 × pixel size.
+display 80 → opsz 60, title 56 → opsz 42, title-s 44 → opsz 33.
+U+E000 is GSUB liga T+h.
 
-Source Sans 3 3.052R
-https://github.com/adobe-fonts/source-sans/releases/download/3.052R/TTF-source-sans-3.052R.zip
-sha256 1b0dd1ec44b39f1dd98bbd153a1a3815f083639874ddee02c842bd601bad3d21
-static faces: Regular 400, Medium 500, Semibold 600
+Source Sans 3 3.052R variable
+https://github.com/adobe-fonts/source-sans/releases/download/3.052R/VF-source-sans-3.052R.zip
+sha256 d8e2ac355e06e6a0f0e0a0b1ac0c2451afa707584d7bb9d6b11ef9e4b749904c
+VF VF/SourceSans3VF-Upright.ttf
+sha256 1147db9a3f0edd4956068de77930148acce2742dd76d57f7239b2b1c687ac63f
+Instances are unhinted: wght 400, 500, and 600. This family has no opsz axis.
+U+E001 is GSUB liga f+f. U+E002 is GSUB liga f+t.
+fi, fl, and f_f_i are not mapped.
+
+The design notes name Google Fonts copies
+Literata-VariableFont_opsz,wght.ttf sha256 9618b298304d0506… and
+SourceSans3-VariableFont_wght.ttf sha256 800f5dca8b08b343….
+Those files are not inputs. Glyph outlines and advances of the upstream
+VFs above match those copies at the instances this build uses: Literata
+wght 400 at opsz 33, 42, and 60, and Source Sans 3 wght 400, 500, and 600.
 
 lv_font_conv npm 1.5.3
-bpp 4, --no-compress, kerning on (no --no-kerning)
+bpp 4, --no-compress, --autohint-strong, kerning on (no --no-kerning).
+The instance files have no hint tables. lv_font_conv's light hinter does
+not match the design. --autohint-strong is FreeType TARGET_NORMAL, the same
+autohinter Pillow uses for these unhinted outlines. Advances stay the
+unhinted linear advance.
 generated C: ui/fonts/
 
 OFL texts (pinned; tools/fonts.sh checks these and does not download a replacement):

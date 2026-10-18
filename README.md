@@ -16,10 +16,10 @@ make diff          # pixel delta vs DESIGN_DIR (default ~/pf1007/design/first-bo
 make sim-build     # SDL2 binary; native if pkg-config sdl2, else docker/sim.Dockerfile
 make sim           # build and run the 1280x800 window
 make frame         # static armhf out/frame/pf1007-ui, then sha256sum
-make fonts         # rebuild ui/fonts from the cached zips (needs network for npx)
+make fonts         # rebuild ui/fonts from the cached zips (lv_font_conv 1.5.3, offline)
 ```
 
-`make test` prints `1388 tests, 0 failures`, then `match 50`.
+`make test` prints `1734 tests, 0 failures`, then `match 53`.
 
 `make diff` compares `out/screens` with the design directory and `out/screens-day` with `DESIGN_DIR/day/`. It lists `kit.png` and the other build-internal review renders (`-upper`, `-caps`, `-hold-bottom`, `-press-pipe`) as `skipped (review-only)`. Screenshot placeholders are the lossless PNGs in `DESIGN_DIR/placeholders/fit/`, pasted at the layout photo rect. A missing file fails `make screenshots`. Cache JPEGs for the device stay quality 90 (`pf1007-prescale --quality` overrides it) and already upright (EXIF orientation is applied at prescale; the decoder does not rotate). The live photograph interior is not compared to the design PNGs. See `docs/OPEN_QUESTIONS.md`.
 
@@ -66,14 +66,14 @@ The simulator keeps config under `out/sim-config`. The frame binary uses `/confi
 | `input/` | Raw touch to panel to logical, ABS_MT parser, two-finger hold, power-key classes |
 | `platform/` | Headless PNG renderer, SDL simulator, fbdev main, backlight, boot splash, light stub |
 | `third_party/lvgl` | LVGL v9.6.0, subset recorded in `third_party/LOCK` |
-| `third_party/fonts` | OFL texts and the static TTFs |
+| `third_party/fonts` | OFL texts. The variable fonts stay in the font cache |
 | `third_party/libjpeg-turbo` | Vendored 3.2.0 tarball. Recorded in `third_party/LOCK` |
 | `lv_conf.h` | Shared. `PF_TARGET_SIM` and `PF_TARGET_FRAME` turn drivers on |
 
 ## Decisions
 
 - Logical UI on the device is 1280×800. The panel is 800×1280 XRGB8888. `LV_DISPLAY_ROTATION_270` matches SPEC §4.2 (`lx = py`, `ly = 799 - px`). Designer confirmed that constant.
-- Title 56 px is the Literata 36 pt static cut. Display 80 px stays on the 72 pt cut. Kerning is on. `ui/type.c` keeps the advance and the kern in 1/16 px and rounds once, when the glyph is placed. LVGL is not patched.
+- Literata 3.103 and Source Sans 3 3.052R are instances of the pinned variable fonts with no hint tables (`opsz` = 0.75 × px at wght 400; Source Sans wght 400, 500, and 600). `lv_font_conv` is passed `--autohint-strong` so the raster uses FreeType's normal autohinter, the same one the design uses. Kerning is on. `ui/type.c` keeps the advance and the kern in 1/16 px and rounds once, when the glyph is placed. Literata `T`+`h` is U+E000. Source Sans `f`+`f` is U+E001 and `f`+`t` is U+E002, both taken from GSUB `liga`. LVGL is not patched.
 - The frame reads `silead_ts` itself (ABS_MT protocol B, 4 slots). LVGL's pointer is the primary contact, in panel coordinates. The gesture layer uses the spec map `tx * 800 / 640`, `ty * 1280 / 960`.
 - Slideshow taps are thirds of the logical view: left previous, centre the 8 s controls bar, right next. With the bar up, the photo area above it uses the same thirds.
 - Power key: the device named `axp20x-pek`. Short is a release under 1 s (blank / unblank). 1 s to 1.5 s is a dead band. Long fires at 1.5 s while the key is still down and opens screen 12.

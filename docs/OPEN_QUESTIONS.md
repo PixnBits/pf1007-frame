@@ -10,7 +10,7 @@ Numbers below are the original list. Resolved items stay numbered so older notes
 - **Corner radius.** LVGL's rounded-rectangle radius (6, 8, or pill `h/2`) is accepted in place of the precomputed quarter-circle masks.
 - **Rotation.** `LV_DISPLAY_ROTATION_270` is the correct match for SPEC §4.2 R0 (`px = 799 - ly`, `py = lx`; touch `lx = py`, `ly = 799 - px`). Logical `(0,0)` lands on panel `(799,0)`. Logical `(1279,799)` lands on panel `(0,1279)`.
 
-1. **Fractional pen.** `ui/type.c` reads the fmt_txt advance (8.4 fixed) and the kern class or pair value, adds them in 1/16 px, and rounds once at glyph placement. Drawing goes through `lv_draw_character` (the label path). `lv_draw_letter` is not used: it subtracts a rotation pivot even at angle 0. LVGL is not patched. Whole-pixel kerning is not used for screen text. Title 56 px stays on the Literata 36 pt static cut; display 80 px stays on the 72 pt cut; title-s 44 px stays on the 36 pt cut.
+1. **Fractional pen.** `ui/type.c` reads the fmt_txt advance (8.4 fixed) and the kern class or pair value, adds them in 1/16 px, and rounds once at glyph placement. Drawing goes through `lv_draw_character` (the label path). `lv_draw_letter` is not used: it subtracts a rotation pivot even at angle 0. LVGL is not patched. Whole-pixel kerning is not used for screen text. Literata is an instance of the 3.103 variable font with no hint tables, wght 400, `opsz` = 0.75 × the pixel size: display 80 → 60, title 56 → 42, title-s 44 → 33. Source Sans 3 is the same kind of instance at wght 400, 500, or 600. `lv_font_conv` is passed `--autohint-strong` (FreeType's normal autohinter, which is what the design raster uses).
 
 3. **Keyboard glyphs.** The symbols layer (screen `03-wifi-password-symbols`, and the live symbols state of screen 03) carries `[` `]` `` ` `` `|` on the same grid as the letters. Both `abc` keys return to letters. The symbols space is one cell and draws the 40 px open-box icon. Every printable ASCII 33–126 is reachable from letters, shift, or symbols. `03-wifi-password-upper` and `-caps` are night review aliases (both orientations); `make diff` skips them.
 
@@ -24,7 +24,7 @@ Numbers below are the original list. Resolved items stay numbered so older notes
 
 12. **Tap-band ring.** Designer confirmed the reference. The tap band is 10 px of background, then a top-only 2 px line, square corners. Other overlay panels stay at the 8 px ring, radius 16.
 
-13. **room-2.** Source Sans 3 Regular at 96 px, the same character subset as `room` plus `?`. The static Regular TTF is the accepted cut. It is not a variable `opsz` instance.
+13. **room-2.** Source Sans 3 at 96 px and wght 400, the same character subset as `room` plus `?`. It is the unhinted variable instance. Source Sans has no `opsz` axis.
 
 15. **Rendition quality.** `pf_prescale_jpeg_quality()` returns 90. `pf1007-prescale --quality N` overrides it (clamped to 1..100). Screenshot placeholders are the lossless PNGs in `DESIGN_DIR/placeholders/fit/`, pasted 1:1; `make test` still checks the pre-scaler on its own. EXIF orientation is baked in at prescale; the sidecar records the date and the original orientation; the file has no orientation tag; the decoder does not rotate. The live photograph interior is not compared to the design PNGs. The letterbox behind a placeholder photo is black.
 
@@ -41,6 +41,8 @@ Numbers below are the original list. Resolved items stay numbered so older notes
 23. **upgrade_available.** The UI reads `ui/upgrade_available` (one integer; a missing file means 0). It does not call `fw_printenv`. `ui/quick_restarts` stores `count` and `splash_ms`. The gap between splashes uses `CLOCK_REALTIME`, because `CLOCK_BOOTTIME` is 0 after each boot. A gap over 30 seconds resets the chain. The third splash inside 30 seconds opens screen 11 only when upgrade_available is 0. The chain is cleared after 30 seconds of this boot's `CLOCK_BOOTTIME`.
 
 24. **Light after ready.** `platform/light.c` is a stub. No reading is 35% at night and 80% by day. A raw value uses the day curve (at or below 26 is 50%, at or above 60 is 100%, otherwise linear) and at night is clamped to 8–35%. The 5 second median, the EMA, and the 5 minute theme hysteresis in §10.1 are not implemented. Theme stays the prefs value. Nothing in this path opens `/sys`.
+
+27. **Source Sans f_f and f_t.** `tools/kern_flatten.py` reads GSUB `liga` and maps `f`+`f` to U+E001 and `f`+`t` to U+E002 on the Source Sans cuts. `walk()` draws that glyph and kerns it against the neighbours. `fi`, `fl`, and `f_f_i` stay two or three glyphs. Literata still maps `T`+`h` to U+E000. This is not a shaper: no `calt`, no discretionary ligatures.
 
 ## Still open
 
@@ -63,7 +65,5 @@ Numbers below are the original list. Resolved items stay numbered so older notes
 19. **Native libjpeg SIMD.** The host static library is built with `WITH_SIMD=OFF` because nasm is not installed. The armhf static library is `WITH_SIMD=ON` with `-mfpu=neon -mfloat-abi=hard`. `pf1007-build:latest` has no CMake, so `make frame` builds `docker/frame.Dockerfile` (`FROM pf1007-build:latest` plus cmake) and compiles libjpeg-turbo there. The simulator image does not install libjpeg. It installs CMake and compiles the vendored tarball itself (`out/libjpeg/sim`). A host-built `libjpeg.a` can reference glibc symbols such as `__isoc23_sscanf` that Debian bookworm does not provide.
 
 26. **Contacts already down.** After B0 the frame drains the touch fd once and feeds those edges to the splash hold, so a pair the driver reports on that read counts from the start. Whether `silead_ts` reports contacts that were already down before `open` is still unknown.
-
-27. **Literata Th only.** Display, title, and title-s map U+E000 to `T_h.liga`. `walk()` draws that glyph for the pair T+h and kerns it against the next character. This is not a shaper: no `calt`, no other ligatures. Source Sans `f_f` and `f_t` stay two glyphs on purpose.
 
 28. **Sample handoff wording.** SPEC §15 says samples leave "at the next photo change (no extra repaint; the prefetched next frame is replaced)". Device test 4 showed that waiting for the interval already running left the sample up after the renditions had been decoded. This build treats the moment the first user photo becomes ready as that change. Whether Designer wants the sample to stay until the interval that was already running is still open.
