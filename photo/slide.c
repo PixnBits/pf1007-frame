@@ -1,6 +1,7 @@
 #include "slide.h"
 
 #include "exif.h"
+#include "trace.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,8 +22,9 @@ enum { PF_HIST = 50, PF_SLIDE_MAX = 256, PF_LOG_MAX = 32 };
    PF_AUTO_YIELDS_TO_FINGER: no automatic change while a finger is down.
    PF_CENTRE_OWNS_DUE: a centre tap that races a due tick opens the bar
      and does not change the photo. While the bar is up the deferred
-     change does not fire. When the bar hides, the full interval restarts
-     from that hide. A centre tap is not dropped because a decode is pending.
+     change does not fire. Every hide restarts the full interval from
+     that hide, including a centre tap that hides before the deadline.
+     A centre tap is not dropped because a decode is pending.
    The current order is catalog 0..n-1 until shuffle is on and an order
    has been installed. The live pref does not invent a permutation. */
 enum {
@@ -90,6 +92,8 @@ struct pf_slide {
     int64_t sample_until;
     int64_t wifi_lost_at;
     int sync_ok;
+    /* Set on the edge into !sync_ok. A repeat bad report does not move it. */
+    int64_t sync_bad_since;
     pf_photo_t photo[PF_SLIDE_MAX];
     pf_slide_log_t log[PF_LOG_MAX];
     int nlog;
@@ -112,10 +116,14 @@ static void push_hist(pf_slide_t *s, int id) {
 static int shown_id(const pf_slide_t *s) { return hist_id(s, s->back); }
 
 int pf_caption_ms(int interval_s, int mode) {
+    int ms;
     if (mode <= 0) return 0;
     if (mode == 2) return -1;
-    if (interval_s == 10) return (interval_s - 2) * 1000;
-    return 8000;
+    /* Briefly: min(8 s, interval - 2 s). Under 2 s there is no caption. */
+    if (interval_s < 2) return 0;
+    ms = (interval_s - 2) * 1000;
+    if (ms > 8000) ms = 8000;
+    return ms;
 }
 
 pf_slide_t *pf_slide_new(int n) {
@@ -134,6 +142,7 @@ pf_slide_t *pf_slide_new(int n) {
     s->chip_shown_at = -1;
     s->sample_shown_at = -1;
     s->sync_ok = 1;
+    s->sync_bad_since = -1;
     s->interval_s = 60;
     s->interval_ms = 60000;
     /* 0 is unarmed. An absolute 60000 is already past on CLOCK_MONOTONIC
@@ -200,6 +209,8 @@ void pf_slide_set_order(pf_slide_t *s, const int *ids, int n) {
 void pf_slide_set_link(pf_slide_t *s, int wifi_ok, int sync_ok, int64_t now) {
     if (!s) return;
     s->sync_ok = sync_ok ? 1 : 0;
+    if (sync_ok) s->sync_bad_since = -1;
+    else if (s->sync_bad_since < 0) s->sync_bad_since = now;
     if (wifi_ok) s->wifi_lost_at = -1;
     else if (s->wifi_lost_at < 0) s->wifi_lost_at = now;
 }
@@ -721,7 +732,11 @@ static void on_commit(pf_slide_t *s, int64_t now) {
         s->chip_shown_at = now;
         s->chip_armed = 0;
     }
-    if (!sample) {
+    if (s->sample_until > now) {
+        /* A photo change must not restart or cut an in-progress 20x.
+           Drop the present-restart so the next frame does not move the end. */
+        s->sample_wait_present = 0;
+    } else if (!sample) {
         s->sample_until = 0;
         s->sample_armed = 0;
         s->sample_wait_present = 0;
@@ -734,8 +749,7 @@ static void on_commit(pf_slide_t *s, int64_t now) {
            keep the window that begins at this commit. */
         s->sample_wait_present = 1;
     } else {
-        /* A later sample change inside the hour does not keep or queue 20x. */
-        s->sample_until = 0;
+        /* Inside the hour, after the window has ended, do not queue another. */
         s->sample_wait_present = 0;
     }
 }
@@ -891,6 +905,10 @@ static pf_tap_result_t start_move(pf_slide_t *s, int64_t now, int dir) {
     }
     /* This gesture is the action. A deferred interval must not also fire. */
     s->auto_yield = 0;
+    if (pf_trace_on) {
+        pf_trace_action(dir > 0 ? "next" : "prev", id);
+        if (is_cached(s, id, dir)) pf_trace_buffer(1, 0, id);
+    }
     if (is_cached(s, id, dir)) {
         commit_to(s, now, dir, id, land);
         return dir > 0 ? PF_TAP_NEXT : PF_TAP_PREV;
@@ -941,16 +959,13 @@ static int bar_showing(const pf_slide_t *s, int64_t now) {
     return s->bar_until > now;
 }
 
-/* The bar came down. A change that came due while it was up, or that a
-   centre tap claimed, waits out a full interval measured from this hide.
-   A deadline still in the future is left where it is. */
+/* The bar came down. The next automatic change is one full interval after
+   this hide, whether or not a change was already due. */
 static void hide_bar(pf_slide_t *s, int64_t now) {
     s->bar_until = 0;
     if (!PF_CENTRE_OWNS_DUE) return;
-    if (s->auto_yield || (s->next_auto > 0 && s->next_auto <= now)) {
-        s->next_auto = now + (int64_t)s->interval_ms;
-        s->auto_yield = 0;
-    }
+    s->next_auto = now + (int64_t)s->interval_ms;
+    s->auto_yield = 0;
 }
 
 /* 1 when the band just hid. A finger that landed on it holds the band. */
@@ -1023,6 +1038,7 @@ pf_tap_result_t pf_slide_button(pf_slide_t *s, int64_t now, int which) {
     if (!s) return PF_TAP_IGNORED;
     if (which == 0) {
         s->paused = !s->paused;
+        if (pf_trace_on) pf_trace_action("pause", shown_id(s));
         return PF_TAP_PAUSE;
     }
     return pf_slide_go(s, now, which);
@@ -1052,6 +1068,7 @@ pf_tap_result_t pf_slide_zone_tap(pf_slide_t *s, int64_t now, int x, int y) {
             s->auto_yield = 1;
         }
         if (!PF_CENTRE_OWNS_DUE) postpone_due_auto(s, now);
+        if (pf_trace_on) pf_trace_action(up ? "bar_hide" : "bar_show", shown_id(s));
         if (up) {
             hide_bar(s, now);
             return PF_TAP_BAR_HIDE;
@@ -1110,6 +1127,14 @@ uint32_t pf_slide_next_ms(const pf_slide_t *s, int64_t now) {
     w = sooner_at(w, s->caption_until, now);
     w = sooner_at(w, s->chip_until, now);
     w = sooner_at(w, s->sample_until, now);
+    if (s->wifi_lost_at >= 0) {
+        int64_t start = s->wifi_lost_at + 120000;
+        int64_t end = start + 10000;
+        if (now < start) w = sooner_at(w, start, now);
+        else if (now < end) w = sooner_at(w, end, now);
+    }
+    if (s->sync_bad_since >= 0 && now < s->sync_bad_since + 10000)
+        w = sooner_at(w, s->sync_bad_since + 10000, now);
     if (s->pending_id >= 0) {
         /* Chip at +300, then the 5 s timeout. Never stay at 0 after the chip:
            a stuck 0 re-arms timerfd immediately and starves the decoder. */
@@ -1181,8 +1206,11 @@ pf_slide_view_t pf_slide_view(const pf_slide_t *s, int64_t now) {
     if (!s || s->n <= 0) return PF_VIEW_EMPTY;
     if (bar_showing(s, now)) return PF_VIEW_BAR;
     if (pf_slide_loading(s, now)) return PF_VIEW_LOADING;
-    if (s->wifi_lost_at >= 0 && now - s->wifi_lost_at >= 120000) return PF_VIEW_WIFI;
-    if (!s->sync_ok) return PF_VIEW_SYNC;
+    if (s->wifi_lost_at >= 0) {
+        int64_t start = s->wifi_lost_at + 120000;
+        if (now >= start && now < start + 10000) return PF_VIEW_WIFI;
+    }
+    if (s->sync_bad_since >= 0 && now < s->sync_bad_since + 10000) return PF_VIEW_SYNC;
     if (s->chip_until > now) return PF_VIEW_FAIL;
     if (photo_is_sample(s, shown_id(s)) && s->sample_until > now) return PF_VIEW_SAMPLE;
     if (s->paused) return PF_VIEW_PAUSED;

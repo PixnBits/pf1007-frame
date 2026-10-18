@@ -5,6 +5,7 @@
 #include "screen_names.h"
 #include "fb_present.h"
 #include "touch_svc.h"
+#include "trace.h"
 
 #include <fcntl.h>
 #include <poll.h>
@@ -53,8 +54,19 @@ static int map_fb(void) {
 }
 
 static void frame_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px) {
-    if (g_fb && area && px)
+    /* Off is one branch: no clock, no format. On, duration includes rotate and copy. */
+    if (__builtin_expect(pf_trace_on, 0)) {
+        int64_t t0 = pf_trace_now_ns();
+        int rotated = 0;
+        if (g_fb && area && px)
+            pf_present_area(disp, area, px, g_fb, g_fb_w, g_fb_h, g_fb_stride);
+        if (disp && lv_display_get_rotation(disp) != LV_DISPLAY_ROTATION_0) rotated = 1;
+        if (area)
+            pf_trace_flush(pf_trace_now_ns() - t0, area->x1, area->y1,
+                           area->x2 - area->x1 + 1, area->y2 - area->y1 + 1, rotated);
+    } else if (g_fb && area && px) {
         pf_present_area(disp, area, px, g_fb, g_fb_w, g_fb_h, g_fb_stride);
+    }
     lv_display_flush_ready(disp);
 }
 
@@ -126,6 +138,7 @@ int main(int argc, char **argv) {
     config = cli.config_dir;
 
     lv_init();
+    pf_trace_init();
     lv_tick_set_cb(tick_cb);
     disp = lv_linux_fbdev_create();
     if (!disp) {

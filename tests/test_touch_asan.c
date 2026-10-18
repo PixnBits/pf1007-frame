@@ -6,6 +6,7 @@
 #include "mt.h"
 #include "touch_svc.h"
 #include "prescale.h"
+#include "trace.h"
 
 #include "lvgl.h"
 
@@ -18,6 +19,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <linux/input.h>
@@ -29,7 +31,16 @@ static int g_wr = -1;
 static int g_id = 1;
 static lv_display_t *g_disp;
 static uint8_t *g_px;
+static uint8_t *g_snap;
 static int g_portrait;
+static int g_flushes;
+static int g_stride;
+static int g_buf_w, g_buf_h;
+static size_t g_px_bytes;
+static int g_watch;
+static int g_mid_npix;
+static char g_lines[64][320];
+static int g_nlines;
 
 static int64_t fake_now(void) { return g_ms; }
 static uint32_t fake_tick(void) { return (uint32_t)g_ms; }
@@ -240,9 +251,34 @@ static void wipe(const char *dir) {
     }
 }
 
+static void rgb_bbox(const uint8_t *a, const uint8_t *b,
+                     int *x0, int *y0, int *x1, int *y1, int *npix);
+
 static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px) {
-    (void)area;
-    (void)px;
+    g_flushes++;
+    if (g_watch && px && g_snap && px == g_px) {
+        int x0, y0, x1, y1, npix;
+        rgb_bbox(g_snap, px, &x0, &y0, &x1, &y1, &npix);
+        if (npix > g_mid_npix) g_mid_npix = npix;
+        printf("zone flush %d px_eq=1 pixels=%d area=%d,%d %dx%d\n",
+               g_flushes, npix,
+               area ? area->x1 : 0, area ? area->y1 : 0,
+               area ? area->x2 - area->x1 + 1 : 0,
+               area ? area->y2 - area->y1 + 1 : 0);
+    } else if (g_watch) {
+        printf("zone flush %d px_eq=%d\n", g_flushes, px == g_px);
+    }
+    if (__builtin_expect(pf_trace_on, 0)) {
+        int64_t t0 = pf_trace_now_ns();
+        int x = 0, y = 0, w = 0, h = 0;
+        if (area) {
+            x = area->x1;
+            y = area->y1;
+            w = area->x2 - area->x1 + 1;
+            h = area->y2 - area->y1 + 1;
+        }
+        pf_trace_flush(pf_trace_now_ns() - t0, x, y, w, h, 0);
+    }
     lv_display_flush_ready(disp);
 }
 
@@ -1066,6 +1102,219 @@ static int device7(const char *user, const char *defs, int *inited) {
     return 0;
 }
 
+static int launch_prefs(const char *cfg, const char *photos, int *inited,
+                        int interval_s, int captions) {
+    lv_display_set_rotation(g_disp, g_portrait ? LV_DISPLAY_ROTATION_0 : LV_DISPLAY_ROTATION_270);
+    pf_app_test_set_portrait(g_portrait);
+    if (!*inited) {
+        pf_app_init(cfg, photos);
+        *inited = 1;
+    }
+    pf_app_test_launch(cfg, photos, 1, interval_s, captions);
+    if (strcmp(pf_app_test_live(), "20e-no-photos-yet") == 0) return -1;
+    if (pump() != 0) return -1;
+    return 0;
+}
+
+static void rgb_bbox(const uint8_t *a, const uint8_t *b,
+                     int *x0, int *y0, int *x1, int *y1, int *npix) {
+    int y, x;
+    *x0 = g_buf_w;
+    *y0 = g_buf_h;
+    *x1 = -1;
+    *y1 = -1;
+    *npix = 0;
+    for (y = 0; y < g_buf_h; y++) {
+        const uint8_t *ra = a + (size_t)y * (size_t)g_stride;
+        const uint8_t *rb = b + (size_t)y * (size_t)g_stride;
+        for (x = 0; x < g_buf_w; x++) {
+            const uint8_t *pa = ra + x * 4;
+            const uint8_t *pb = rb + x * 4;
+            if (pa[0] != pb[0] || pa[1] != pb[1] || pa[2] != pb[2]) {
+                if (x < *x0) *x0 = x;
+                if (y < *y0) *y0 = y;
+                if (x > *x1) *x1 = x;
+                if (y > *y1) *y1 = y;
+                (*npix)++;
+            }
+        }
+    }
+}
+
+/* Press and hold. The frame must not change until finger-up. */
+static void hold_zone(int x, int y, const char *which, int bar_before, int centre) {
+    struct timespec a, b;
+    int x0, y0, x1, y1, npix, flushes;
+    double ms;
+    char path_before[512];
+    const char *p = pf_app_test_path();
+    g_ms += 500;
+    CHECK(showing_bar() == bar_before);
+    snprintf(path_before, sizeof path_before, "%s", p ? p : "");
+    memcpy(g_snap, g_px, g_px_bytes);
+    g_flushes = 0;
+    g_mid_npix = 0;
+    g_watch = 1;
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    finger_down(x, y);
+    device_turn();
+    hold_for(80);
+    clock_gettime(CLOCK_MONOTONIC, &b);
+    g_watch = 0;
+    flushes = g_flushes;
+    rgb_bbox(g_snap, g_px, &x0, &y0, &x1, &y1, &npix);
+    ms = (double)(b.tv_sec - a.tv_sec) * 1000.0 + (double)(b.tv_nsec - a.tv_nsec) / 1e6;
+    if (npix == 0)
+        printf("zone hold %s orient=%s bar=%d flushes=%d pixels=0 mid_pixels=%d press_ms=%.3f\n",
+               which, g_portrait ? "port" : "land", bar_before, flushes, g_mid_npix, ms);
+    else
+        printf("zone hold %s orient=%s bar=%d flushes=%d pixels=%d mid_pixels=%d bbox=%d,%d %dx%d press_ms=%.3f\n",
+               which, g_portrait ? "port" : "land", bar_before, flushes, npix, g_mid_npix,
+               x0, y0, x1 - x0 + 1, y1 - y0 + 1, ms);
+    CHECK(flushes == 0);
+    CHECK(npix == 0);
+    CHECK(g_mid_npix == 0);
+    finger_up();
+    device_turn();
+    if (centre) {
+        CHECK(showing_bar() == !bar_before);
+    } else {
+        p = pf_app_test_path();
+        CHECK(p && strcmp(p, path_before) != 0);
+        CHECK(showing_bar() == bar_before);
+    }
+}
+
+static void lat_line(const char *line) {
+    if (g_nlines < 64) snprintf(g_lines[g_nlines++], sizeof g_lines[0], "%s", line);
+    fprintf(stderr, "%s\n", line);
+}
+
+static int ev_at(const char *name, int after) {
+    int i;
+    size_t nlen = strlen(name);
+    for (i = after + 1; i < g_nlines; i++) {
+        const char *p = g_lines[i];
+        const char *sp;
+        if (strncmp(p, "pftrace ", 8) != 0) continue;
+        sp = strchr(p + 8, ' ');
+        if (!sp) continue;
+        sp++;
+        if (strncmp(sp, name, nlen) == 0 && (sp[nlen] == ' ' || sp[nlen] == 0)) return i;
+    }
+    return -1;
+}
+
+static int stamp_of(int idx, long long *us) {
+    long long ms = 0;
+    int frac = 0;
+    if (idx < 0) return -1;
+    if (sscanf(g_lines[idx], "pftrace %lld.%d", &ms, &frac) != 2) return -1;
+    if (frac < 0 || frac > 999) return -1;
+    *us = ms * 1000LL + frac;
+    return 0;
+}
+
+static void print_stage(const char *name, long long from, long long to) {
+    if (from < 0 || to < 0) {
+        printf("latency stage %s missing\n", name);
+        return;
+    }
+    printf("latency stage %s %.3f ms\n", name, (double)(to - from) / 1000.0);
+}
+
+/* Prefetched tap through the evdev path. Host budget is loose; the device
+   budget is the 100 ms p95 and is not measured here. */
+static void latency_tap(int x, int y) {
+    int i_down, i_up, i_gest, i_act, i_buf, i_start, i_flush, i_end, i, pre = 0;
+    long long down = -1, up = -1, gest = -1, act = -1, buf = -1, start = -1, flush = -1, end = -1;
+    long long prev = -1;
+    const char *end_line;
+    double since_up = -1;
+    g_ms += 500;
+    g_nlines = 0;
+    pf_trace_test_set(1);
+    pf_trace_test_set_line(lat_line);
+    finger_down(x, y);
+    device_turn();
+    finger_up();
+    device_turn();
+    pf_trace_test_set_line(NULL);
+    pf_trace_test_set(0);
+    printf("latency trace %s %d lines\n", g_portrait ? "port" : "land", g_nlines);
+    for (i = 0; i < g_nlines; i++) printf("latency line %s\n", g_lines[i]);
+    i_down = ev_at("touch_down", -1);
+    i_up = ev_at("touch_up", i_down);
+    i_gest = ev_at("gesture", i_up);
+    i_act = ev_at("action", i_gest);
+    i_buf = ev_at("buffer", i_act);
+    i_start = ev_at("transition_start", i_buf);
+    i_flush = ev_at("flush", i_start);
+    i_end = ev_at("transition_end", i_flush);
+    stamp_of(i_down, &down);
+    stamp_of(i_up, &up);
+    stamp_of(i_gest, &gest);
+    stamp_of(i_act, &act);
+    stamp_of(i_buf, &buf);
+    stamp_of(i_start, &start);
+    stamp_of(i_flush, &flush);
+    stamp_of(i_end, &end);
+    print_stage("down_to_up", down, up);
+    print_stage("up_to_gesture", up, gest);
+    print_stage("gesture_to_action", gest, act);
+    print_stage("action_to_buffer", act, buf);
+    print_stage("buffer_to_transition", buf, start);
+    print_stage("transition_to_flush", start, flush);
+    print_stage("flush_to_end", flush, end);
+    print_stage("up_to_end", up, end);
+    print_stage("action_to_end", act, end);
+    for (i = 0; i < g_nlines; i++) {
+        long long us = 0;
+        if (i_start >= 0 && i < i_start && ev_at("flush", i - 1) == i) pre++;
+        if (stamp_of(i, &us) != 0) continue;
+        if (prev >= 0) CHECK(us >= prev);
+        prev = us;
+    }
+    printf("latency flushes_before_transition %d\n", pre);
+    CHECK(pre == 0);
+    CHECK(i_down >= 0 && i_up > i_down && i_gest > i_up && i_act > i_gest);
+    CHECK(i_buf > i_act && i_start > i_buf && i_flush > i_start && i_end > i_flush);
+    CHECK(i_buf >= 0 && strstr(g_lines[i_buf], "result=HIT") != NULL);
+    CHECK(strstr(g_lines[i_gest], "kind=tap") != NULL);
+    end_line = i_end >= 0 ? g_lines[i_end] : "";
+    if (strstr(end_line, "since_touch_up_ms="))
+        sscanf(strstr(end_line, "since_touch_up_ms="), "since_touch_up_ms=%lf", &since_up);
+    printf("latency host since_touch_up_ms=%.3f\n", since_up);
+    CHECK(since_up >= 0 && since_up < 2000.0);
+    CHECK(up >= 0 && act >= up && (act - up) < 200000);
+}
+
+static int latency_and_zones(const char *user, int *inited) {
+    char cfg[] = "/tmp/pf1007-asan-lat-XXXXXX";
+    int lx, ly, cx, cy, rx, ry, sx0, sy0, sx1, sy1, px0, py0, px1, py1;
+    if (!mkdtemp(cfg)) return -1;
+    orient_points(&lx, &ly, &cx, &cy, &rx, &ry, &sx0, &sy0, &sx1, &sy1, &px0, &py0, &px1, &py1);
+    (void)sx0;
+    (void)sy0;
+    (void)sx1;
+    (void)sy1;
+    (void)px0;
+    (void)py0;
+    (void)px1;
+    (void)py1;
+    if (launch_prefs(cfg, user, inited, 3600, 0) != 0) return -1;
+    if (!path_has("one")) return -1;
+    latency_tap(rx, ry);
+    hold_zone(rx, ry, "right", 0, 0);
+    hold_zone(lx, ly, "left", 0, 0);
+    hold_zone(cx, cy, "centre", 0, 1);
+    hold_zone(rx, ry, "right-bar", 1, 0);
+    hold_zone(lx, ly, "left-bar", 1, 0);
+    hold_zone(cx, cy, "centre-bar", 1, 1);
+    pf_app_test_close();
+    return 0;
+}
+
 int main(void) {
     char user[] = "/tmp/pf1007-asan-user-XXXXXX";
     char defs[] = "/tmp/pf1007-asan-def-XXXXXX";
@@ -1082,14 +1331,21 @@ int main(void) {
     if (fcntl(g_rd, F_SETFL, O_NONBLOCK) != 0) return 1;
 
     lv_init();
+    pf_trace_init();
     lv_tick_set_cb(fake_tick);
     g_disp = lv_display_create(w, h);
     if (!g_disp) return 1;
     lv_display_set_color_format(g_disp, LV_COLOR_FORMAT_XRGB8888);
     lv_display_set_rotation(g_disp, LV_DISPLAY_ROTATION_270);
     stride = (int)lv_draw_buf_width_to_stride((uint32_t)w, LV_COLOR_FORMAT_XRGB8888);
+    g_stride = stride;
+    g_buf_w = w;
+    g_buf_h = h;
     sz = (size_t)stride * (size_t)h;
+    g_px_bytes = sz;
     if (posix_memalign((void **)&g_px, 64, sz) != 0) return 1;
+    g_snap = (uint8_t *)malloc(sz);
+    if (!g_snap) return 1;
     memset(g_px, 0, sz);
     lv_display_set_buffers(g_disp, g_px, NULL, (uint32_t)sz, LV_DISPLAY_RENDER_MODE_FULL);
     lv_display_set_flush_cb(g_disp, flush_cb);
@@ -1121,6 +1377,10 @@ int main(void) {
         fprintf(stderr, "landscape device7 failed\n");
         return 1;
     }
+    if (latency_and_zones(user, &inited) != 0) {
+        fprintf(stderr, "landscape latency failed\n");
+        return 1;
+    }
 
     g_portrait = 1;
     if (scenario(user, defs, stage, &inited) != 0) {
@@ -1145,6 +1405,10 @@ int main(void) {
     }
     if (device7(user, defs, &inited) != 0) {
         fprintf(stderr, "portrait device7 failed\n");
+        return 1;
+    }
+    if (latency_and_zones(user, &inited) != 0) {
+        fprintf(stderr, "portrait latency failed\n");
         return 1;
     }
 

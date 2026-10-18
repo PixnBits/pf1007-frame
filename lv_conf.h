@@ -1,6 +1,12 @@
 #ifndef LV_CONF_H
 #define LV_CONF_H
 
+/* Byte-identical 270 transpose. lv_draw_utils.c calls this instead of the
+   naive loop. Screenshot canvases are not rotated, so this does not change
+   their pixels. */
+#include "rotate270.h"
+#define LV_DRAW_ROTATE270_ARGB8888 pf_rotate270_argb8888
+
 #define LV_COLOR_DEPTH 32
 #define LV_USE_OS LV_OS_NONE
 #define LV_USE_DRAW_SW 1

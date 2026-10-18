@@ -3,6 +3,7 @@
 #include "app.h"
 #include "input.h"
 #include "mt.h"
+#include "trace.h"
 
 #include <string.h>
 #include <unistd.h>
@@ -65,6 +66,26 @@ void pf_touch_svc_seed(int fd, int (*ioctl_fn)(int fd, unsigned long req, void *
     pf_mt_seed(&g_mt_prev, fd, ioctl_fn);
 }
 
+/* Down and up only. Moves stay out of the trace. Slot is the MT index. */
+static void trace_slot_edges(void) {
+    int i;
+    for (i = 0; i < PF_MT_SLOTS; i++) {
+        int was = g_mt_prev.slot[i].active;
+        int now = g_mt.slot[i].active;
+        int changed = g_mt_prev.slot[i].id != g_mt.slot[i].id;
+        if (was && (!now || changed)) {
+            int lx, ly;
+            logical_from_raw(g_mt_prev.slot[i].x, g_mt_prev.slot[i].y, &lx, &ly);
+            pf_trace_touch(0, i, g_mt_prev.slot[i].x, g_mt_prev.slot[i].y, lx, ly);
+        }
+        if (now && (!was || changed)) {
+            int lx, ly;
+            logical_from_raw(g_mt.slot[i].x, g_mt.slot[i].y, &lx, &ly);
+            pf_trace_touch(1, i, g_mt.slot[i].x, g_mt.slot[i].y, lx, ly);
+        }
+    }
+}
+
 void pf_touch_svc_fd(int fd, int64_t now_ms) {
     struct input_event ev;
     if (fd < 0) return;
@@ -74,8 +95,10 @@ void pf_touch_svc_fd(int fd, int64_t now_ms) {
         if (!pf_mt_feed(&g_mt, &ev, 1)) continue;
         {
             pf_mt_edge_t edges[8];
-            int n = pf_mt_edges(&g_mt_prev, &g_mt, edges, 8);
+            int n;
             int i;
+            PF_TRACE(trace_slot_edges());
+            n = pf_mt_edges(&g_mt_prev, &g_mt, edges, 8);
             g_mt_prev = g_mt;
             for (i = 0; i < n; i++) {
                 int x, y;

@@ -1,6 +1,7 @@
 #include "lvgl.h"
 #include "fb_present.h"
 #include "render.h"
+#include "rotate270.h"
 #include "shot.h"
 #include "boot.h"
 #include "input.h"
@@ -8,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 static lv_display_t *g_disp;
 static uint8_t *g_buf;
@@ -692,6 +694,95 @@ static int pause_icon(int portrait, int rotated) {
     return 0;
 }
 
+static volatile uint32_t g_rot_sink;
+
+static void naive270(const uint32_t *src, uint32_t *dst, int sw, int sh, int ss, int ds) {
+    int y, x;
+    for (y = 0; y < sh; y++) {
+        for (x = 0; x < sw; x++)
+            dst[x * ds + (sh - y - 1)] = src[y * ss + x];
+    }
+}
+
+static int bench_rotate(int sw, int sh, const char *tag) {
+    size_t n = (size_t)sw * (size_t)sh;
+    uint32_t *src, *naive, *tiled, *copy;
+    int i;
+    unsigned calls;
+    double naive_ms = 1e9, tiled_ms = 1e9, copy_ms = 1e9;
+    src = (uint32_t *)malloc(n * 4);
+    naive = (uint32_t *)malloc(n * 4);
+    tiled = (uint32_t *)malloc(n * 4);
+    copy = (uint32_t *)malloc(n * 4);
+    if (!src || !naive || !tiled || !copy) {
+        free(src);
+        free(naive);
+        free(tiled);
+        free(copy);
+        return -1;
+    }
+    for (i = 0; i < (int)n; i++) src[i] = (uint32_t)i * 2654435761u;
+    naive270(src, naive, sw, sh, sw, sh);
+    calls = pf_rotate270_calls();
+    if (pf_rotate270_argb8888(src, tiled, sw, sh, sw * 4, sh * 4) != 1) {
+        fprintf(stderr, "rotate hook rejected %s\n", tag);
+        free(src);
+        free(naive);
+        free(tiled);
+        free(copy);
+        return -1;
+    }
+    if (pf_rotate270_calls() != calls + 1 || memcmp(naive, tiled, n * 4) != 0) {
+        fprintf(stderr, "rotate hook pixels differ %s\n", tag);
+        free(src);
+        free(naive);
+        free(tiled);
+        free(copy);
+        return -1;
+    }
+    memset(tiled, 0, n * 4);
+    calls = pf_rotate270_calls();
+    lv_draw_rotate(src, tiled, sw, sh, sw * 4, sh * 4, LV_DISPLAY_ROTATION_270,
+                   LV_COLOR_FORMAT_XRGB8888);
+    if (pf_rotate270_calls() != calls + 1 || memcmp(naive, tiled, n * 4) != 0) {
+        fprintf(stderr, "lv_draw_rotate did not use the hook %s calls %u->%u\n",
+                tag, calls, pf_rotate270_calls());
+        free(src);
+        free(naive);
+        free(tiled);
+        free(copy);
+        return -1;
+    }
+    for (i = 0; i < 5; i++) {
+        struct timespec a, b;
+        double ms;
+        clock_gettime(CLOCK_MONOTONIC, &a);
+        naive270(src, naive, sw, sh, sw, sh);
+        clock_gettime(CLOCK_MONOTONIC, &b);
+        ms = (b.tv_sec - a.tv_sec) * 1000.0 + (b.tv_nsec - a.tv_nsec) / 1e6;
+        if (ms < naive_ms) naive_ms = ms;
+        clock_gettime(CLOCK_MONOTONIC, &a);
+        pf_rotate270_argb8888(src, tiled, sw, sh, sw * 4, sh * 4);
+        clock_gettime(CLOCK_MONOTONIC, &b);
+        ms = (b.tv_sec - a.tv_sec) * 1000.0 + (b.tv_nsec - a.tv_nsec) / 1e6;
+        if (ms < tiled_ms) tiled_ms = ms;
+        clock_gettime(CLOCK_MONOTONIC, &a);
+        memcpy(copy, src, n * 4);
+        clock_gettime(CLOCK_MONOTONIC, &b);
+        ms = (b.tv_sec - a.tv_sec) * 1000.0 + (b.tv_nsec - a.tv_nsec) / 1e6;
+        if (ms < copy_ms) copy_ms = ms;
+    }
+    /* Keep the copy live so the compiler cannot delete memcpy. */
+    g_rot_sink ^= copy[0] ^ copy[n - 1] ^ tiled[n / 2] ^ naive[n / 3];
+    printf("rotate bench %s %dx%d naive_ms=%.3f tiled_ms=%.3f memcpy_ms=%.3f\n",
+           tag, sw, sh, naive_ms, tiled_ms, copy_ms);
+    free(src);
+    free(naive);
+    free(tiled);
+    free(copy);
+    return 0;
+}
+
 int pf_test_present(void) {
     int i, p, rot;
     static const char *btns[][2] = {
@@ -701,6 +792,8 @@ int pf_test_present(void) {
     };
     lv_tick_set_cb(tick_cb);
     g_tick = 10000;
+    if (bench_rotate(1280, 800, "full") != 0) goto fail;
+    if (bench_rotate(427, 800, "zone") != 0) goto fail;
     if (open_disp(800, 1280, LV_DISPLAY_ROTATION_270, 1) != 0) goto fail;
     if (corners() != 0) goto fail;
     if (b0_present() != 0) goto fail;

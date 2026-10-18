@@ -2,6 +2,7 @@
 #include "backend.h"
 #include "boot.h"
 #include "config.h"
+#include "decoder.h"
 #include "light.h"
 #include "prescale.h"
 #include "catalog.h"
@@ -14,6 +15,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <time.h>
 #include <unistd.h>
 
 static int *g_n;
@@ -778,11 +780,17 @@ static void test_sample_chip(void) {
     CHECK(pf_slide_go(s, 2000, 1) == PF_TAP_NEXT);
     CHECK(pf_slide_shown(s) == 1);
     CHECK(pf_slide_is_sample(s, 1) == 1);
-    CHECK(pf_slide_view(s, 2000) == PF_VIEW_PHOTO);
-    /* Second resume inside the hour does not show 20x, and does not move the hour. */
-    pf_slide_resume(s, 2500);
-    CHECK(pf_slide_view(s, 2500) == PF_VIEW_PHOTO);
-    CHECK(strcmp(pf_slide_screen(s, 2500), "20-slideshow") == 0);
+    /* A photo change keeps the chip that started at 1000. It does not cut it
+       and it does not restart it at 2000. */
+    CHECK(pf_slide_view(s, 2000) == PF_VIEW_SAMPLE);
+    CHECK(pf_slide_view(s, 10999) == PF_VIEW_SAMPLE);
+    CHECK(strcmp(pf_slide_screen(s, 10999), "20x-sample-photos") == 0);
+    CHECK(pf_slide_tick(s, 11000) == 1);
+    CHECK(pf_slide_view(s, 11000) == PF_VIEW_PHOTO);
+    /* Resume inside the hour, after the window, does not start another chip. */
+    pf_slide_resume(s, 12000);
+    CHECK(pf_slide_view(s, 12000) == PF_VIEW_PHOTO);
+    CHECK(strcmp(pf_slide_screen(s, 12000), "20-slideshow") == 0);
     pf_slide_resume(s, 1000 + 59LL * 60 * 1000);
     CHECK(pf_slide_view(s, 1000 + 59LL * 60 * 1000) == PF_VIEW_PHOTO);
     CHECK(strcmp(pf_slide_screen(s, 1000 + 59LL * 60 * 1000), "20-slideshow") == 0);
@@ -1614,6 +1622,101 @@ static void test_chip_presented(void) {
     pf_show_close(sh);
 }
 
+static int g_decode_sleep_ms;
+
+static int slow_open(pf_decoder_t *d, const char *path) {
+    return pf_decoder_jpeg_ops.open(d, path);
+}
+
+static int slow_decode(pf_decoder_t *d, uint8_t *xrgb, int stride,
+                       int max_w, int max_h, int *out_w, int *out_h) {
+    if (g_decode_sleep_ms > 0) {
+        struct timespec ts;
+        ts.tv_sec = g_decode_sleep_ms / 1000;
+        ts.tv_nsec = (long)(g_decode_sleep_ms % 1000) * 1000000L;
+        nanosleep(&ts, NULL);
+    }
+    return pf_decoder_jpeg_ops.decode(d, xrgb, stride, max_w, max_h, out_w, out_h);
+}
+
+static void slow_close(pf_decoder_t *d) { pf_decoder_jpeg_ops.close(d); }
+
+static const pf_decoder_ops_t slow_ops = { "slow", slow_open, slow_decode, slow_close };
+
+/* At a 5 s interval the next photo is decoded before the change is due.
+   The prefetch starts in the tap, before the next pump. */
+static void test_prefetch_5s(void) {
+    char dir[] = "/tmp/pf1007-pref5-XXXXXX";
+    pf_show_t *sh;
+    pf_slide_t *slide;
+    struct timespec a, b;
+    int64_t t = 100000;
+    unsigned before;
+    long long ms;
+    if (!mkdtemp(dir)) {
+        CHECK(0);
+        return;
+    }
+    /* Four photos: the new next after a tap is not the previous prefetch.
+       Three would already have that frame cached as the wrap-around prev. */
+    CHECK(pf_prescale_file("out/test-photos/small.jpg", dir, "a", "album") == 0);
+    CHECK(pf_prescale_file("out/test-photos/wide.jpg", dir, "b", "album") == 0);
+    CHECK(pf_prescale_file("out/test-photos/hd.jpg", dir, "c", "album") == 0);
+    CHECK(pf_prescale_file("out/test-photos/tall.jpg", dir, "d", "album") == 0);
+    g_decode_sleep_ms = 60;
+    sh = pf_show_open(dir, &slow_ops);
+    CHECK(sh != NULL);
+    if (!sh) {
+        g_decode_sleep_ms = 0;
+        return;
+    }
+    slide = pf_show_slide(sh);
+    pf_slide_set_captions(slide, 0);
+    pf_slide_set_interval(slide, 5);
+    CHECK(settle_decode(sh, t) == 0);
+    CHECK(pf_show_index(sh) == 0);
+    CHECK(pf_slide_cache_next(slide) >= 0);
+    before = pf_show_decode_requests(sh);
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    CHECK(pf_show_tap(sh, t, 1000, 10) == PF_TAP_NEXT);
+    CHECK(pf_show_index(sh) == 1);
+    /* note_cache runs on a later pump. The request itself is already in. */
+    CHECK(pf_slide_cache_next(slide) < 0);
+    CHECK(pf_show_decode_requests(sh) > before);
+    CHECK(settle_decode(sh, t) == 0);
+    clock_gettime(CLOCK_MONOTONIC, &b);
+    ms = (b.tv_sec - a.tv_sec) * 1000LL + (b.tv_nsec - a.tv_nsec) / 1000000LL;
+    printf("prefetch 5s: tap-to-ready %lld ms (decode sleep 60 ms)\n", ms);
+    CHECK(ms >= 0 && ms < 4000);
+    CHECK(pf_slide_cache_next(slide) >= 0);
+    g_decode_sleep_ms = 0;
+    pf_show_close(sh);
+}
+
+static void test_default_catalog(void) {
+    pf_cat_photo_t items[8];
+    int n = -1, i;
+    static const char *stems[] = {
+        "barrel-cactus", "blue-kite", "coral-vine", "yellow-flower"
+    };
+    struct stat st;
+    CHECK(pf_catalog_load("assets/defaults", items, 8, &n) == 0);
+    CHECK(n == 4);
+    if (n != 4) return;
+    for (i = 0; i < 4; i++) {
+        char land[512], port[512], js[512];
+        CHECK(strstr(items[i].file, stems[i]) != NULL);
+        snprintf(land, sizeof land, "assets/defaults/%s.land.jpg", stems[i]);
+        snprintf(port, sizeof port, "assets/defaults/%s.port.jpg", stems[i]);
+        snprintf(js, sizeof js, "assets/defaults/%s.json", stems[i]);
+        CHECK(stat(land, &st) == 0 && st.st_size > 0);
+        CHECK(stat(port, &st) == 0 && st.st_size > 0);
+        CHECK(stat(js, &st) == 0 && st.st_size > 0);
+        CHECK(strstr(items[i].land, ".land.jpg") != NULL);
+        CHECK(strstr(items[i].port, ".port.jpg") != NULL);
+    }
+}
+
 void test_task4(int *n, int *fail) {
     char dir[] = "/tmp/pf1007-task4-XXXXXX";
     g_n = n;
@@ -1634,6 +1737,8 @@ void test_task4(int *n, int *fail) {
     test_show_takeover();
     test_remove_photos();
     test_chip_presented();
+    test_prefetch_5s();
+    test_default_catalog();
     test_usage_counts();
     test_letterbox_place();
     test_slide_cycle();

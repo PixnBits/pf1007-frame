@@ -2,6 +2,7 @@
 #include "app.h"
 #include "input.h"
 #include "screen_names.h"
+#include "trace.h"
 
 #include <poll.h>
 #include <stdio.h>
@@ -30,6 +31,7 @@ int main(int argc, char **argv) {
     if (cli.config_dir) config = cli.config_dir;
 
     lv_init();
+    pf_trace_init();
     if (!lv_sdl_window_create(1280, 800)) {
         fprintf(stderr, "pf1007: SDL window failed\n");
         return 1;

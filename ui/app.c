@@ -16,6 +16,8 @@
 #include "boot.h"
 #include "light.h"
 #include "wifi_sched.h"
+#include "interval_steps.h"
+#include "trace.h"
 
 #include "lvgl.h"
 #include "src/indev/lv_indev_private.h"
@@ -109,11 +111,6 @@ static struct {
     int repeats;
     int64_t next;
 } g_step;
-
-static const int g_steps[] = {10, 30, 60, 300, 900, 3600, 86400};
-static const char *const g_step_lbl[] = {
-    "10 s", "30 s", "1 minute", "5 minutes", "15 minutes", "1 hour", "1 day"
-};
 
 static int64_t clock_ms(clockid_t clk) {
     struct timespec ts;
@@ -283,27 +280,15 @@ static const char *key_id(const char *name, char *id, size_t n) {
     return id;
 }
 
-static int step_index(int seconds) {
-    int i, best = 2, best_d = 1000000000;
-    for (i = 0; i < 7; i++) {
-        int d = seconds - g_steps[i];
-        if (d < 0) d = -d;
-        if (d < best_d) {
-            best_d = d;
-            best = i;
-        }
-    }
-    return best;
-}
-
 static void step_interval(int dir) {
     be_prefs_t p;
-    int i;
+    int i, n;
     if (be_prefs_get(&p) != BE_OK) return;
-    i = step_index(p.interval_s);
+    i = pf_interval_index(p.interval_s);
+    n = pf_interval_count();
     if (dir < 0 && i > 0) i--;
-    if (dir > 0 && i < 6) i++;
-    p.interval_s = g_steps[i];
+    if (dir > 0 && i < n - 1) i++;
+    p.interval_s = pf_interval_at(i);
     be_prefs_set(&p);
     if (g_slide) pf_slide_set_interval(g_slide, p.interval_s);
     g_dirty = 1;
@@ -616,9 +601,14 @@ static void on_slide_click(const char *name) {
         pf_show_tap(g_photos, t, g_portrait ? 700 : 1000, 10);
     else if (strcmp(name, "zone.centre") == 0)
         pf_show_tap(g_photos, t, g_portrait ? 400 : 640, 10);
-    else if (strcmp(name, "tap.prev") == 0) pf_show_button(g_photos, t, -1);
-    else if (strcmp(name, "tap.next") == 0) pf_show_button(g_photos, t, 1);
-    else if (strcmp(name, "tap.pause") == 0) {
+    else if (strcmp(name, "tap.prev") == 0) {
+        PF_TRACE(pf_trace_gesture("bar", "prev"));
+        pf_show_button(g_photos, t, -1);
+    } else if (strcmp(name, "tap.next") == 0) {
+        PF_TRACE(pf_trace_gesture("bar", "next"));
+        pf_show_button(g_photos, t, 1);
+    } else if (strcmp(name, "tap.pause") == 0) {
+        PF_TRACE(pf_trace_gesture("bar", "pause"));
         const char *before = pf_show_screen(g_photos, t);
         pf_show_button(g_photos, t, 0);
         /* The bar stays up. Swap the glyph in the 120x112 control. A full
@@ -871,10 +861,8 @@ static int live_option(const char *group) {
 }
 
 static int at_step_end(int dir) {
-    int i;
     if (!g_prefs_ok) return 0;
-    i = step_index(g_prefs.interval_s);
-    return dir < 0 ? i == 0 : i == 6;
+    return pf_interval_at_end(g_prefs.interval_s, dir);
 }
 
 static int hold_permille_cb(const pf_el_t *el, void *ud) {
@@ -1024,7 +1012,7 @@ static const char *text_for(const pf_el_t *el, const char *layout_text, void *ud
             return face;
     }
     if (strcmp(name, "interval.value") == 0 && g_prefs_ok) {
-        const char *lbl = g_step_lbl[step_index(g_prefs.interval_s)];
+        const char *lbl = pf_interval_label(pf_interval_index(g_prefs.interval_s));
         if (!layout_text || strcmp(lbl, layout_text) != 0) return lbl;
     }
     if (strcmp(name, "rec.note[0]") == 0 || strcmp(name, "rec.note[1]") == 0) {
@@ -1118,8 +1106,13 @@ void pf_app_mt_frame(int64_t t_ms, const pf_mt_edge_t *edges, int nedges,
         return;
     }
     if (cancelled || (was && !pf_hold_is_active(g_hold))) {
+        /* The helper keeps cancel set, so every later tap would report
+           CANCEL and rebuild the screen on finger-down. Reset it. A tap
+           that never showed the hold panel must not repaint. */
+        int showed = g_hold_on || was;
         g_hold_on = 0;
-        g_dirty = 1;
+        pf_hold_reset(g_hold);
+        if (showed) g_dirty = 1;
     }
     /* A new contact has not been classified yet. Finger-down on a band that
        is still up restarts the 8 s and keeps it up until this finger lifts.
@@ -1135,6 +1128,8 @@ void pf_app_mt_frame(int64_t t_ms, const pf_mt_edge_t *edges, int nedges,
             int owned = 0;
             if (kind == PF_GEST_SWIPE_NEXT || kind == PF_GEST_SWIPE_PREV) {
                 owned = 1;
+                PF_TRACE(pf_trace_gesture("swipe",
+                                          kind == PF_GEST_SWIPE_NEXT ? "next" : "prev"));
                 if (!take_samples_on_nav())
                     pf_show_go(g_photos, t_ms, kind == PF_GEST_SWIPE_NEXT ? 1 : -1);
             } else if (kind == PF_GEST_TAP) {
@@ -1144,14 +1139,19 @@ void pf_app_mt_frame(int64_t t_ms, const pf_mt_edge_t *edges, int nedges,
                 pf_zone_t z = pf_zone_at(w, bottom, lx, ly);
                 /* Photo zones are this path. The band's own buttons are the
                    widget click, once. A lift that is not a tap owns the click
-                   so a long press is not a second action. */
+                   so a long press is not a second action. A tap in the band
+                   is not a zone gesture: the button click emits kind=bar. */
                 if (z == PF_ZONE_PREV || z == PF_ZONE_CENTRE || z == PF_ZONE_NEXT) {
+                    const char *zn = (z == PF_ZONE_PREV) ? "prev"
+                                     : (z == PF_ZONE_CENTRE) ? "centre" : "next";
                     owned = 1;
+                    PF_TRACE(pf_trace_gesture("tap", zn));
                     if (!((z == PF_ZONE_PREV || z == PF_ZONE_NEXT) && take_samples_on_nav()))
                         pf_show_tap(g_photos, t_ms, lx, ly);
                 }
             } else {
                 owned = 1;
+                PF_TRACE(pf_trace_gesture(kind == PF_GEST_CANCEL ? "cancel" : "none", NULL));
             }
             g_slide_gest = owned;
             if (g_slide) pf_slide_finger(g_slide, t_ms, 0);
@@ -1653,6 +1653,7 @@ void pf_app_idle(void) {
         if (hs == PF_HOLD_DONE) open_settings_from_hold();
         else if (hs == PF_HOLD_CANCEL) {
             g_hold_on = 0;
+            pf_hold_reset(g_hold);
             g_dirty = 1;
         } else hold_tick(t, 1);
     }

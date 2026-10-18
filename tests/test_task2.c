@@ -5,7 +5,9 @@
 #include "input.h"
 #include "mt.h"
 #include "prescale.h"
+#include "interval_steps.h"
 #include "slide.h"
+#include "trace.h"
 #include "worker.h"
 
 #include <poll.h>
@@ -14,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -308,6 +311,9 @@ static void test_slide_policy(void) {
     pf_slide_set_when(s, 1, "2026:10:14 11:40:47");
     CHECK(pf_caption_ms(60, 1) == 8000);
     CHECK(pf_caption_ms(10, 1) == 8000);
+    CHECK(pf_caption_ms(30, 1) == 8000);
+    CHECK(pf_caption_ms(5, 1) == 3000);
+    CHECK(pf_caption_ms(1, 1) == 0);
     CHECK(pf_caption_ms(60, 0) == 0);
     CHECK(pf_caption_ms(60, 2) == -1);
     CHECK(pf_slide_go(s, 1000, 1) == PF_TAP_NEXT);
@@ -1029,7 +1035,7 @@ static void test_device7(void) {
     CHECK(pf_slide_shown(s) == 0);
     pf_slide_free(s);
 
-    /* A centre tap well before the deadline does not move it on hide. */
+    /* Every hide restarts the full interval, including a centre tap before the deadline. */
     s = pf_slide_new(4);
     pf_slide_set_instant(s, 1);
     pf_slide_set_captions(s, 0);
@@ -1037,10 +1043,30 @@ static void test_device7(void) {
     CHECK(pf_slide_tick(s, 1000) == 1);
     CHECK(pf_slide_zone_tap(s, 2000, 640, 10) == PF_TAP_BAR_SHOW);
     CHECK(pf_slide_zone_tap(s, 3000, 640, 10) == PF_TAP_BAR_HIDE);
-    CHECK(pf_slide_next_ms(s, 3000) == 8000);
-    CHECK(pf_slide_tick(s, 10999) == 0);
+    CHECK(pf_slide_next_ms(s, 3000) == 10000);
+    CHECK(pf_slide_tick(s, 12999) == 0);
     CHECK(pf_slide_shown(s) == 0);
-    CHECK(pf_slide_tick(s, 11000) == 1);
+    CHECK(pf_slide_tick(s, 13000) == 1);
+    CHECK(pf_slide_shown(s) == 1);
+    pf_slide_free(s);
+
+    /* No auto-advance while 20t is up. The hide (here, the 8 s timeout) restarts the interval. */
+    s = pf_slide_new(3);
+    pf_slide_set_instant(s, 1);
+    pf_slide_set_captions(s, 0);
+    pf_slide_set_interval(s, 10);
+    CHECK(pf_slide_tick(s, 1000) == 1);
+    CHECK(pf_slide_zone_tap(s, 5000, 640, 10) == PF_TAP_BAR_SHOW);
+    CHECK(pf_slide_bar_up(s, 11000) == 1);
+    CHECK(pf_slide_tick(s, 11000) == 0);
+    CHECK(pf_slide_shown(s) == 0);
+    CHECK(pf_slide_next_ms(s, 11000) == 2000);
+    CHECK(pf_slide_tick(s, 13000) == 1);
+    CHECK(pf_slide_bar_up(s, 13000) == 0);
+    CHECK(pf_slide_shown(s) == 0);
+    CHECK(pf_slide_next_ms(s, 13000) == 10000);
+    CHECK(pf_slide_tick(s, 22999) == 0);
+    CHECK(pf_slide_tick(s, 23000) == 1);
     CHECK(pf_slide_shown(s) == 1);
     pf_slide_free(s);
 
@@ -1277,6 +1303,182 @@ static void test_bar_finger(void) {
     pf_slide_free(s);
 }
 
+static void clock_hook(struct timespec *ts) {
+    ts->tv_sec = 10;
+    ts->tv_nsec = 500000000;
+}
+
+static void drop_line(const char *line) { (void)line; }
+
+static int stamp_us(const char *line, long long *us) {
+    long long ms = 0;
+    int frac = 0;
+    if (sscanf(line, "pftrace %lld.%d", &ms, &frac) != 2) return -1;
+    if (frac < 0 || frac > 999) return -1;
+    *us = ms * 1000LL + (long long)frac;
+    return 0;
+}
+
+/* Fork before any init so the child still reads PF_TRACE. */
+static void test_trace_flag(void) {
+    int fds[2];
+    pid_t pid;
+    char line1[256], line2[256];
+    long long a = 0, b = 0;
+    int status = 0;
+    FILE *fp;
+    if (pipe(fds) != 0) {
+        CHECK(0);
+        return;
+    }
+    pid = fork();
+    CHECK(pid >= 0);
+    if (pid < 0) return;
+    if (pid == 0) {
+        close(fds[0]);
+        dup2(fds[1], STDERR_FILENO);
+        setenv("PF_TRACE", "1", 1);
+        pf_trace_init();
+        unsetenv("PF_TRACE");
+        pf_trace_init();
+        pf_trace_touch(1, 0, 1, 2, 3, 4);
+        pf_trace_touch(0, 0, 1, 2, 3, 4);
+        fflush(stderr);
+        _exit(0);
+    }
+    close(fds[1]);
+    fp = fdopen(fds[0], "r");
+    CHECK(fp != NULL);
+    line1[0] = line2[0] = 0;
+    if (fp) {
+        if (!fgets(line1, sizeof line1, fp)) line1[0] = 0;
+        if (!fgets(line2, sizeof line2, fp)) line2[0] = 0;
+        fclose(fp);
+    }
+    waitpid(pid, &status, 0);
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    CHECK(strstr(line1, "touch_down") != NULL);
+    CHECK(strstr(line1, "slot=0 raw_x=1 raw_y=2 x=3 y=4") != NULL);
+    CHECK(strstr(line2, "touch_up") != NULL);
+    CHECK(strstr(line2, "slot=0 raw_x=1 raw_y=2 x=3 y=4") != NULL);
+    CHECK(stamp_us(line1, &a) == 0 && stamp_us(line2, &b) == 0);
+    CHECK(b >= a);
+    unsetenv("PF_TRACE");
+    pf_trace_init();
+    CHECK(pf_trace_on == 0);
+    pf_trace_test_set_line(drop_line);
+    pf_trace_test_set_clock(clock_hook);
+    pf_trace_test_set(1);
+    pf_trace_test_reset_counts();
+    pf_trace_touch(1, 0, 1, 2, 3, 4);
+    CHECK(pf_trace_test_clock_calls() == 1);
+    pf_trace_test_set(0);
+    pf_trace_test_reset_counts();
+    PF_TRACE(pf_trace_touch(1, 0, 9, 9, 9, 9));
+    CHECK(pf_trace_test_clock_calls() == 0);
+    pf_trace_test_set_clock(NULL);
+    pf_trace_test_set_line(NULL);
+    pf_trace_test_set(0);
+}
+
+static void test_interval_steps(void) {
+    CHECK(pf_interval_count() == 12);
+    CHECK(pf_interval_at(0) == 5);
+    CHECK(pf_interval_at(1) == 10);
+    CHECK(pf_interval_at(2) == 30);
+    CHECK(pf_interval_at(3) == 60);
+    CHECK(pf_interval_at(4) == 300);
+    CHECK(pf_interval_at(5) == 900);
+    CHECK(pf_interval_at(6) == 1800);
+    CHECK(pf_interval_at(7) == 3600);
+    CHECK(pf_interval_at(8) == 10800);
+    CHECK(pf_interval_at(9) == 21600);
+    CHECK(pf_interval_at(10) == 43200);
+    CHECK(pf_interval_at(11) == 86400);
+    CHECK(strcmp(pf_interval_label(0), "5 s") == 0);
+    CHECK(strcmp(pf_interval_label(3), "1 minute") == 0);
+    CHECK(strcmp(pf_interval_label(11), "1 day") == 0);
+    CHECK(pf_interval_index(60) == 3);
+    CHECK(pf_interval_at_end(60, -1) == 0);
+    CHECK(pf_interval_at_end(60, 1) == 0);
+    CHECK(pf_interval_at_end(5, -1) == 1);
+    CHECK(pf_interval_at_end(5, 1) == 0);
+    CHECK(pf_interval_at_end(86400, 1) == 1);
+    CHECK(pf_interval_at_end(86400, -1) == 0);
+    /* 45 is equally far from 30 and 60. The earlier step wins. */
+    CHECK(pf_interval_index(45) == 2);
+}
+
+static void test_chip_windows(void) {
+    pf_slide_t *s;
+    /* Briefly at 5 s is 3 s. */
+    s = pf_slide_new(2);
+    pf_slide_set_instant(s, 1);
+    pf_slide_set_captions(s, 1);
+    pf_slide_set_interval(s, 5);
+    pf_slide_set_meta(s, 1, "coral-vine.jpg", "pf1007-defaults");
+    pf_slide_set_when(s, 1, "2026:10:14 11:40:47");
+    CHECK(pf_slide_go(s, 1000, 1) == PF_TAP_NEXT);
+    CHECK(pf_slide_view(s, 1000) == PF_VIEW_CAPTION);
+    CHECK(pf_slide_view(s, 3999) == PF_VIEW_CAPTION);
+    CHECK(pf_slide_view(s, 4000) == PF_VIEW_PHOTO);
+    pf_slide_free(s);
+
+    /* An in-progress 20s chip keeps its deadline across a later success. */
+    s = pf_slide_new(8);
+    pf_slide_set_captions(s, 0);
+    CHECK(pf_slide_go(s, 0, 1) == PF_TAP_NEXT);
+    pf_slide_decode_done(s, 10, 0, "bad", 10);
+    pf_slide_decode_done(s, 20, 0, "bad", 10);
+    pf_slide_decode_done(s, 30, 0, "bad", 10);
+    pf_slide_decode_done(s, 40, 1, NULL, 8);
+    CHECK(pf_slide_view(s, 40) == PF_VIEW_FAIL);
+    pf_slide_set_instant(s, 1);
+    CHECK(pf_slide_go(s, 5000, 1) == PF_TAP_NEXT);
+    CHECK(pf_slide_shown(s) != 4);
+    CHECK(pf_slide_view(s, 5000) == PF_VIEW_FAIL);
+    CHECK(pf_slide_view(s, 10039) == PF_VIEW_FAIL);
+    CHECK(pf_slide_view(s, 10040) == PF_VIEW_PHOTO);
+    pf_slide_free(s);
+
+    /* 20w is a 10 s window from the 2 min mark. A photo change does not move it. */
+    s = pf_slide_new(3);
+    pf_slide_set_instant(s, 1);
+    pf_slide_set_captions(s, 0);
+    pf_slide_set_link(s, 0, 1, 0);
+    CHECK(pf_slide_go(s, 1000, 1) == PF_TAP_NEXT);
+    CHECK(pf_slide_view(s, 119999) == PF_VIEW_PHOTO);
+    CHECK(pf_slide_view(s, 120000) == PF_VIEW_WIFI);
+    CHECK(pf_slide_view(s, 129999) == PF_VIEW_WIFI);
+    CHECK(pf_slide_view(s, 130000) == PF_VIEW_PHOTO);
+    pf_slide_free(s);
+
+    /* 20s is 10 s from the moment sync went bad, not from the next photo. */
+    s = pf_slide_new(3);
+    pf_slide_set_instant(s, 1);
+    pf_slide_set_captions(s, 0);
+    pf_slide_set_link(s, 1, 0, 1000);
+    CHECK(pf_slide_view(s, 1000) == PF_VIEW_SYNC);
+    CHECK(pf_slide_go(s, 2000, 1) == PF_TAP_NEXT);
+    CHECK(pf_slide_view(s, 2000) == PF_VIEW_SYNC);
+    CHECK(pf_slide_view(s, 10999) == PF_VIEW_SYNC);
+    CHECK(pf_slide_view(s, 11000) == PF_VIEW_PHOTO);
+    pf_slide_set_link(s, 1, 0, 20000);
+    CHECK(pf_slide_view(s, 20000) == PF_VIEW_PHOTO);
+    pf_slide_free(s);
+
+    /* 20p is a mode. A photo change does not clear it and it is not a 10 s chip. */
+    s = pf_slide_new(3);
+    pf_slide_set_instant(s, 1);
+    pf_slide_set_captions(s, 0);
+    pf_slide_set_paused(s, 1);
+    CHECK(pf_slide_view(s, 1000) == PF_VIEW_PAUSED);
+    CHECK(pf_slide_go(s, 2000, 1) == PF_TAP_NEXT);
+    CHECK(pf_slide_view(s, 2000) == PF_VIEW_PAUSED);
+    CHECK(pf_slide_view(s, 20000) == PF_VIEW_PAUSED);
+    pf_slide_free(s);
+}
+
 void test_task2(int *n, int *fail) {
     char dir[] = "/tmp/pf1007-task2-XXXXXX";
     g_n = n;
@@ -1286,6 +1488,9 @@ void test_task2(int *n, int *fail) {
         (*fail)++;
         return;
     }
+    test_trace_flag();
+    test_interval_steps();
+    test_chip_windows();
     test_zones();
     test_slide_policy();
     test_device7();

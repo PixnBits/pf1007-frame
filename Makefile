@@ -39,7 +39,7 @@ LVGL_SRCS := $(shell find third_party/lvgl/src -name '*.c' \
 FONT_SRCS := $(wildcard ui/fonts/*.c)
 UI_SRCS := ui/fonts.c ui/layout_gen.c ui/icons_gen.c ui/theme.c ui/render.c ui/kit.c \
 	ui/kbd.c ui/screen_names.c ui/shot.c ui/type.c ui/specbits.c
-APP_SRCS := ui/app.c backend/backend_fake.c backend/store.c config/config.c \
+APP_SRCS := ui/app.c ui/interval_steps.c backend/backend_fake.c backend/store.c config/config.c \
 	backend/wifi_sched.c platform/boot.c platform/light.c
 
 PHOTO_SRCS := photo/exif.c photo/decoder_jpeg.c photo/decoder_pipe.c photo/prescale.c \
@@ -47,24 +47,26 @@ PHOTO_SRCS := photo/exif.c photo/decoder_jpeg.c photo/decoder_pipe.c photo/presc
 TEST_SRCS := tests/test_main.c tests/test_task2.c tests/test_task3.c tests/test_follow.c \
 	tests/test_task4.c config/config.c input/input.c input/mt.c backend/backend_fake.c \
 	backend/store.c backend/wifi_sched.c platform/backlight.c platform/boot.c platform/light.c \
-	ui/kbd.c ui/screen_names.c ui/specbits.c $(PHOTO_SRCS)
+	ui/kbd.c ui/screen_names.c ui/specbits.c $(PHOTO_SRCS) platform/trace.c ui/interval_steps.c
 SCREEN_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/pngwrite.c \
 	platform/headless.c platform/backlight.c platform/fb_present.c tests/test_present.c \
 	input/input.c input/mt.c $(PHOTO_SRCS) \
-	out/gen/standin_10.c
+	out/gen/standin_10.c platform/trace.c platform/rotate270.c
 SIM_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/sim_sdl.c \
 	platform/backlight.c input/input.c input/mt.c $(PHOTO_SRCS) out/gen/placeholders.c \
-	out/gen/standin_10.c \
+	out/gen/standin_10.c platform/trace.c platform/rotate270.c \
 	$(wildcard third_party/lvgl/src/drivers/sdl/*.c)
 FRAME_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) input/input.c input/mt.c \
 	platform/backlight.c platform/fb_present.c platform/fbdev_main.c platform/touch_svc.c \
 	$(PHOTO_SRCS) out/gen/placeholders.c \
 	out/gen/standin_10.c \
 	third_party/lvgl/src/drivers/display/fb/lv_linux_fbdev.c \
-	third_party/lvgl/src/drivers/evdev/lv_evdev.c
+	third_party/lvgl/src/drivers/evdev/lv_evdev.c \
+	platform/trace.c platform/rotate270.c
 ASAN_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/backlight.c \
 	platform/touch_svc.c input/input.c input/mt.c $(PHOTO_SRCS) \
-	out/gen/placeholders.c out/gen/standin_10.c tests/test_touch_asan.c
+	out/gen/placeholders.c out/gen/standin_10.c tests/test_touch_asan.c \
+	platform/trace.c platform/rotate270.c
 
 DESIGN_DIR ?= $(HOME)/pf1007/design/first-boot-v6.6-full
 

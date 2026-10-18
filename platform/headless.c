@@ -12,6 +12,7 @@
 #include "fonts.h"
 #include "kbd.h"
 #include "input.h"
+#include "trace.h"
 
 #include "src/misc/lv_timer_private.h"
 
@@ -38,8 +39,19 @@ static uint32_t tick_cb(void) {
 static uint32_t match_tick(void) { return 1; }
 
 static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map) {
-    (void)area;
     (void)px_map;
+    /* Screenshot canvases are not rotated. Duration is this callback only. */
+    if (__builtin_expect(pf_trace_on, 0)) {
+        int64_t t0 = pf_trace_now_ns();
+        int x = 0, y = 0, w = 0, h = 0;
+        if (area) {
+            x = area->x1;
+            y = area->y1;
+            w = area->x2 - area->x1 + 1;
+            h = area->y2 - area->y1 + 1;
+        }
+        pf_trace_flush(pf_trace_now_ns() - t0, x, y, w, h, 0);
+    }
     lv_display_flush_ready(disp);
 }
 
@@ -976,6 +988,7 @@ extern int pf_test_present(void);
 
 int main(int argc, char **argv) {
     lv_init();
+    pf_trace_init();
     if (pf_shot_prepare() != 0) return 1;
     if (argc > 1 && strcmp(argv[1], "--match") == 0) {
         if (pf_test_present() != 0) return 1;

@@ -8,6 +8,7 @@
 
 #include "theme.h"
 #include "prescale.h"
+#include "trace.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -281,6 +282,12 @@ static void draw_boot_mark(lv_obj_t *scr, const pf_el_t *e) {
     make_rect(scr, x + 140, y + 52, 8, 88, ic, LV_OPA_COVER, 0, 0, 0);
 }
 
+/* Photo thirds. A pressed fill is the device's blue rectangle (spec §20). */
+static int photo_zone(const pf_el_t *el) {
+    return name_is(el, "zone.prev") || name_is(el, "zone.centre") ||
+           name_is(el, "zone.next");
+}
+
 static void add_hit(lv_obj_t *scr, const pf_el_t *el, lv_obj_t *inset) {
     lv_obj_t *o;
     int interactive;
@@ -303,6 +310,21 @@ static void add_hit(lv_obj_t *scr, const pf_el_t *el, lv_obj_t *inset) {
     if (!o) return;
     lv_obj_add_flag(o, LV_OBJ_FLAG_CLICKABLE);
     if (inset) lv_obj_set_user_data(o, inset);
+    if (photo_zone(el)) {
+        /* No drawable style in any state. PARTIAL flush would copy a
+           pressed bg over the photo. Focus and scroll must not invalidate. */
+        lv_obj_remove_style_all(o);
+        /* Width and height are styles. Put the hit rect back after the clear. */
+        lv_obj_set_pos(o, el->x, el->y);
+        lv_obj_set_size(o, el->w, el->h);
+        lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICK_FOCUSABLE);
+        lv_obj_add_flag(o, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(o, on_pressed, LV_EVENT_PRESSED, (void *)el);
+        lv_obj_add_event_cb(o, on_released, LV_EVENT_RELEASED, (void *)el);
+        lv_obj_add_event_cb(o, on_lost, LV_EVENT_PRESS_LOST, (void *)el);
+        lv_obj_add_event_cb(o, on_clicked, LV_EVENT_CLICKED, (void *)el);
+        return;
+    }
     /* The wide symbols key is one hit. Its pressed fill is the zone cell. */
     if (!(el->kind == PF_EL_KEY && el->variant == PF_VAR_ACT) &&
         !(g_opt && g_opt->symbols && name_is(el, "key.space") && el->w > 200)) {
@@ -759,6 +781,7 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
     int pressed;
     int night = 1;
     if (!layout) return;
+    PF_TRACE(pf_trace_transition_start());
     dots_stop();
     pf_type_begin();
     if (opt) night = opt->night;
@@ -1038,4 +1061,5 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
     pf_type_flush(scr);
     arm_dots();
     lv_refr_now(NULL);
+    PF_TRACE(pf_trace_transition_end());
 }

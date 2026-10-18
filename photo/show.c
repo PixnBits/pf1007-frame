@@ -2,6 +2,7 @@
 #include "show.h"
 
 #include "catalog.h"
+#include "trace.h"
 #include "worker.h"
 
 #include <poll.h>
@@ -248,6 +249,8 @@ static void apply_frame(pf_show_t *sh, int slot, const pf_worker_frame_t *fr, in
     sh->slot[slot].ready = 1;
     if (pf_slide_pending(sh->slide) == id) {
         copy_slot(sh, slot);
+        /* Miss: the decode that just finished is the one the tap asked for. */
+        if (pf_trace_on) pf_trace_buffer(0, fr->ms, id);
         pf_slide_decode_done(sh->slide, now, 1, NULL, fr->ms);
         return;
     }
@@ -512,6 +515,8 @@ pf_tap_result_t pf_show_tap(pf_show_t *sh, int64_t now, int x, int y) {
     if (!sh || !sh->slide) return PF_TAP_IGNORED;
     r = pf_slide_zone_tap(sh->slide, now, x, y);
     adopt(sh);
+    /* A commit must start the next prefetch in this call, not on a later wake. */
+    issue(sh, now);
     return r;
 }
 
@@ -520,6 +525,7 @@ pf_tap_result_t pf_show_go(pf_show_t *sh, int64_t now, int dir) {
     if (!sh || !sh->slide) return PF_TAP_IGNORED;
     r = pf_slide_go(sh->slide, now, dir);
     adopt(sh);
+    issue(sh, now);
     return r;
 }
 
@@ -544,5 +550,6 @@ pf_tap_result_t pf_show_button(pf_show_t *sh, int64_t now, int which) {
     if (!sh || !sh->slide) return PF_TAP_IGNORED;
     r = pf_slide_button(sh->slide, now, which);
     adopt(sh);
+    issue(sh, now);
     return r;
 }
