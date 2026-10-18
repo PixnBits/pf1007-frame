@@ -115,6 +115,13 @@ void pf_trace_action(const char *name, int photo) {
     emit_at(&ts, "action", kv);
 }
 
+void pf_trace_step(const char *what, int dir) {
+    char kv[64];
+    if (!what || !what[0]) what = "queued";
+    snprintf(kv, sizeof kv, "what=%s dir=%s", what, dir < 0 ? "prev" : "next");
+    emit("step", kv);
+}
+
 void pf_trace_buffer(int hit, int decode_ms, int photo) {
     char kv[96];
     if (hit)

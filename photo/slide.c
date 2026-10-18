@@ -21,17 +21,29 @@ enum { PF_HIST = 50, PF_SLIDE_MAX = 256, PF_LOG_MAX = 32 };
      wraps to the end of that order. A single playable photo does not move.
    PF_AUTO_YIELDS_TO_FINGER: no automatic change while a finger is down.
    PF_CENTRE_OWNS_DUE: a centre tap that races a due tick opens the bar
-     and does not change the photo. While the bar is up the deferred
-     change does not fire. Every hide restarts the full interval from
-     that hide, including a centre tap that hides before the deadline.
-     A centre tap is not dropped because a decode is pending.
+     and does not change the photo. It cancels only an automatic decode.
+     A manual step still lands, and the bar opens over the new photo.
+     While the bar is up the deferred change does not fire. Every hide
+     restarts the full interval from that hide, including a centre tap
+     that hides before the deadline. A centre tap is not dropped because
+     a decode is pending, and it clears a held step.
+   PF_QUEUE_ONE_STEP: a side tap or swipe during a decode is held. At
+     most one step. The same direction adds nothing. The other direction
+     replaces it. The step runs when that decode lands. Off drops the tap.
+   PF_TAP_REPLACES_DUE: a manual step that finds a photo while the
+     interval is already due is the only change. The full interval
+     restarts from that gesture, including a decode that lands later.
+     A lift that is not a step does not. Off anchors the interval at the
+     commit, which for a miss is the decode.
    The current order is catalog 0..n-1 until shuffle is on and an order
    has been installed. The live pref does not invent a permutation. */
 enum {
     PF_AUTO_CONTINUES = 1,
     PF_MANUAL_WRAP = 1,
     PF_AUTO_YIELDS_TO_FINGER = 1,
-    PF_CENTRE_OWNS_DUE = 1
+    PF_CENTRE_OWNS_DUE = 1,
+    PF_QUEUE_ONE_STEP = 1,
+    PF_TAP_REPLACES_DUE = 1
 };
 
 typedef struct {
@@ -73,6 +85,10 @@ struct pf_slide {
     int auto_yield;
     /* pending_id was started by the interval, so a centre tap may cancel it. */
     int pending_auto;
+    /* One held step while pending_id is in flight. 0 none, +1 next, -1 prev. */
+    int queued_dir;
+    /* Manual step that replaced a due tick. 0 means the commit uses now. */
+    int64_t gesture_at;
     /* Shuffle uses order[] only when both are set. Otherwise the catalog. */
     int shuffle;
     int order[PF_SLIDE_MAX];
@@ -720,8 +736,14 @@ static void on_commit(pf_slide_t *s, int64_t now) {
     int id = shown_id(s);
     int sample = photo_is_sample(s, id);
     /* A real photo change restarts the full interval and drops a deferred auto.
-       One gesture, one action. */
-    s->next_auto = now + s->interval_ms;
+       One gesture, one action. A tap that replaced a due tick keeps the
+       anchor at that gesture, so a late decode does not move it. */
+    if (PF_TAP_REPLACES_DUE && s->gesture_at > 0) {
+        s->next_auto = s->gesture_at + (int64_t)s->interval_ms;
+        s->gesture_at = 0;
+    } else {
+        s->next_auto = now + s->interval_ms;
+    }
     s->auto_yield = 0;
     s->pending_auto = 0;
     if (sample || s->captions == 0 || !caption_text(s, id)) s->caption_until = 0;
@@ -892,9 +914,43 @@ static int chain_after_fail(pf_slide_t *s, int64_t now) {
     return 1;
 }
 
-static pf_tap_result_t start_move(pf_slide_t *s, int64_t now, int dir) {
+/* One slot. The first hold is the step. The same direction adds nothing.
+   The other direction replaces it. The caller runs it after the decode. */
+static pf_tap_result_t hold_step(pf_slide_t *s, int dir) {
+    if (!PF_QUEUE_ONE_STEP || dir == 0) return PF_TAP_DROPPED;
+    if (s->queued_dir == dir) return PF_TAP_DROPPED;
+    if (s->queued_dir == 0) {
+        s->queued_dir = dir;
+        PF_TRACE(pf_trace_step("queued", dir));
+    } else {
+        s->queued_dir = dir;
+        PF_TRACE(pf_trace_step("replaced", dir));
+    }
+    return dir > 0 ? PF_TAP_NEXT : PF_TAP_PREV;
+}
+
+static void clear_queue(pf_slide_t *s) {
+    int dir;
+    if (!s || s->queued_dir == 0) return;
+    dir = s->queued_dir;
+    s->queued_dir = 0;
+    PF_TRACE(pf_trace_step("cleared", dir));
+}
+
+static pf_tap_result_t start_move(pf_slide_t *s, int64_t now, int dir, int manual);
+
+/* The held step. Cleared before the move so it cannot queue itself. */
+static void run_queued(pf_slide_t *s, int64_t now) {
+    int dir;
+    if (!PF_QUEUE_ONE_STEP || !s || s->queued_dir == 0 || s->pending_id >= 0) return;
+    dir = s->queued_dir;
+    s->queued_dir = 0;
+    start_move(s, now, dir, 0);
+}
+
+static pf_tap_result_t start_move(pf_slide_t *s, int64_t now, int dir, int manual) {
     int id = 0, land = 0;
-    if (s->pending_id >= 0) return PF_TAP_DROPPED;
+    if (s->pending_id >= 0) return hold_step(s, dir);
     /* Next, previous, and auto all land on the first user photo. */
     if (leaving_samples(s)) {
         id = first_user(s);
@@ -903,7 +959,14 @@ static pf_tap_result_t start_move(pf_slide_t *s, int64_t now, int dir) {
     } else if (!find_target(s, dir, &id, &land)) {
         return PF_TAP_IGNORED;
     }
-    /* This gesture is the action. A deferred interval must not also fire. */
+    /* This gesture is the action. A deferred interval must not also fire.
+       The anchor is the gesture, not a decode that finishes later. An
+       automatic tick does not take this path: its commit time is the tick. */
+    if (manual && PF_TAP_REPLACES_DUE && s->next_auto > 0 && now >= s->next_auto) {
+        s->gesture_at = now;
+        s->next_auto = now + (int64_t)s->interval_ms;
+        s->auto_yield = 0;
+    }
     s->auto_yield = 0;
     if (pf_trace_on) {
         pf_trace_action(dir > 0 ? "next" : "prev", id);
@@ -930,7 +993,7 @@ static pf_tap_result_t start_auto(pf_slide_t *s, int64_t now) {
     int id = 0, land = 0;
     if (s->pending_id >= 0) return PF_TAP_DROPPED;
     if (find_target(s, 1, &id, &land)) {
-        r = start_move(s, now, 1);
+        r = start_move(s, now, 1, 0);
         if (s->pending_id >= 0) s->pending_auto = 1;
         return r;
     }
@@ -966,6 +1029,9 @@ static void hide_bar(pf_slide_t *s, int64_t now) {
     if (!PF_CENTRE_OWNS_DUE) return;
     s->next_auto = now + (int64_t)s->interval_ms;
     s->auto_yield = 0;
+    /* The hide is the new anchor. A decode that lands after it must not
+       pull the interval back to the earlier gesture. */
+    s->gesture_at = 0;
 }
 
 /* 1 when the band just hid. A finger that landed on it holds the band. */
@@ -1029,7 +1095,7 @@ pf_tap_result_t pf_slide_go(pf_slide_t *s, int64_t now, int dir) {
     if (!s || dir == 0) return PF_TAP_IGNORED;
     age_bar(s, now);
     up = bar_showing(s, now);
-    r = start_move(s, now, dir);
+    r = start_move(s, now, dir, 1);
     if (up && (r == PF_TAP_NEXT || r == PF_TAP_PREV)) s->bar_until = now + 8000;
     return r;
 }
@@ -1062,6 +1128,7 @@ pf_tap_result_t pf_slide_zone_tap(pf_slide_t *s, int64_t now, int x, int y) {
            auto is cancelled so the photo does not also change. A manual
            decode still lands. The due change waits for the hide. */
         s->last_zone_ms = now;
+        clear_queue(s);
         if (PF_CENTRE_OWNS_DUE && s->pending_auto && s->pending_id >= 0) {
             s->pending_id = -1;
             s->pending_auto = 0;
@@ -1076,8 +1143,18 @@ pf_tap_result_t pf_slide_zone_tap(pf_slide_t *s, int64_t now, int x, int y) {
         s->bar_until = now + 8000;
         return PF_TAP_BAR_SHOW;
     }
-    if (s->pending_id >= 0) return PF_TAP_DROPPED;
     dir = (z == PF_ZONE_PREV) ? -1 : 1;
+    /* A decode is in flight. Hold one step. Do not resolve the target until
+       that decode lands: the photo on screen is not the one this step uses.
+       The same direction adds nothing and does not move the debounce. */
+    if (s->pending_id >= 0) {
+        pf_tap_result_t held = start_move(s, now, dir, 1);
+        if (held == PF_TAP_NEXT || held == PF_TAP_PREV) {
+            s->last_zone_ms = now;
+            if (up) s->bar_until = now + 8000;
+        }
+        return held;
+    }
     /* Either third is the photo change off the samples. Previous with no
        history is ignored only while the show is already on a user photo. */
     if (!leaving_samples(s) && !find_target(s, dir, &id, &land)) {
@@ -1086,7 +1163,7 @@ pf_tap_result_t pf_slide_zone_tap(pf_slide_t *s, int64_t now, int x, int y) {
     }
     s->last_zone_ms = now;
     if (up) s->bar_until = now + 8000;
-    return start_move(s, now, dir);
+    return start_move(s, now, dir, 1);
 }
 
 void pf_slide_decode_done(pf_slide_t *s, int64_t now, int ok, const char *err, int ms) {
@@ -1100,6 +1177,7 @@ void pf_slide_decode_done(pf_slide_t *s, int64_t now, int ok, const char *err, i
         land = s->pending_land_back;
         s->pending_id = -1;
         commit_to(s, now, dir, id, land);
+        run_queued(s, now);
         return;
     }
     id = s->pending_id;
@@ -1107,6 +1185,9 @@ void pf_slide_decode_done(pf_slide_t *s, int64_t now, int ok, const char *err, i
     log_fail(s, id, err ? err : "jpeg", ms);
     note_fail(s, now);
     chain_after_fail(s, now);
+    /* A failed decode that starts another one keeps the held step. Giving
+       up would otherwise drop the tap. */
+    if (s->pending_id < 0) run_queued(s, now);
 }
 
 static uint32_t sooner_at(uint32_t wait, int64_t when, int64_t now) {
@@ -1174,6 +1255,12 @@ int pf_slide_tick(pf_slide_t *s, int64_t now) {
     }
     if (s->pending_id >= 0 && now - s->pending_since > 5000) {
         pf_slide_decode_done(s, now, 0, "timeout", (int)(now - s->pending_since));
+        changed = 1;
+    }
+    /* A pending id cleared without a commit (a photo left the catalog)
+       still owes the held step. decode_done already ran it when it could. */
+    if (s->pending_id < 0 && s->queued_dir != 0) {
+        run_queued(s, now);
         changed = 1;
     }
     if (!s->paused && s->pending_id < 0 && s->n > 0 && s->next_auto <= 0 &&
@@ -1265,6 +1352,7 @@ int pf_slide_bar_up(const pf_slide_t *s, int64_t now) {
 int64_t pf_slide_bar_until(const pf_slide_t *s) { return s ? s->bar_until : 0; }
 int64_t pf_slide_last_zone_ms(const pf_slide_t *s) { return s ? s->last_zone_ms : 0; }
 int pf_slide_pending(const pf_slide_t *s) { return s ? s->pending_id : -1; }
+int pf_slide_queued(const pf_slide_t *s) { return s ? s->queued_dir : 0; }
 int pf_slide_recode(const pf_slide_t *s) { return s ? s->recode : 0; }
 int pf_slide_cache_next(const pf_slide_t *s) { return s ? s->cache_next : -1; }
 int pf_slide_cache_prev(const pf_slide_t *s) { return s ? s->cache_prev : -1; }

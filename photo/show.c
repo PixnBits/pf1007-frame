@@ -183,7 +183,7 @@ static void want_prefetch(pf_show_t *sh, int slot, int id, int dir) {
 }
 
 static void issue(pf_show_t *sh, int64_t now) {
-    int shown, pend, n, p, slot;
+    int shown, pend, n, p, slot, guard;
     if (!sh || !sh->worker || !sh->slide || pf_slide_count(sh->slide) <= 0) return;
     shown = pf_slide_shown(sh->slide);
     if (!sh->have) {
@@ -191,18 +191,39 @@ static void issue(pf_show_t *sh, int64_t now) {
         ensure_req(sh, 0, shown);
         return;
     }
-    /* The photo on screen must finish before prefetch reuses its slot.
-       An early commit (cached or instant) otherwise cancels the decode
-       that was going to become the current frame. */
-    if (!same_path(sh->shown_path, pf_slide_path(sh->slide, shown, sh->portrait))) {
-        int held = slot_for_path(sh, shown, 1);
-        if (held >= 0) copy_slot(sh, held);
-        else {
-            slot = slot_for_path(sh, shown, 0);
-            if (slot < 0) slot = 0;
-            ensure_req(sh, slot, shown);
-            return;
+    /* A commit clears the slide cache but leaves the pixels in a slot.
+       ensure_req treats that slot as already requested and never finishes
+       the pending id, so a held step would wait forever. Complete it here.
+       The decode may start the next held step, which may also be ready. */
+    for (guard = 0; guard < 4; guard++) {
+        shown = pf_slide_shown(sh->slide);
+        /* The photo on screen must finish before prefetch reuses its slot.
+           An early commit (cached or instant) otherwise cancels the decode
+           that was going to become the current frame. */
+        if (!same_path(sh->shown_path, pf_slide_path(sh->slide, shown, sh->portrait))) {
+            int held = slot_for_path(sh, shown, 1);
+            if (held >= 0) copy_slot(sh, held);
+            else {
+                slot = slot_for_path(sh, shown, 0);
+                if (slot < 0) slot = 0;
+                ensure_req(sh, slot, shown);
+                return;
+            }
         }
+        pend = pf_slide_pending(sh->slide);
+        if (pend < 0) break;
+        slot = slot_for_path(sh, pend, 1);
+        if (slot < 0) break;
+        copy_slot(sh, slot);
+        PF_TRACE(pf_trace_buffer(1, 0, pend));
+        pf_slide_decode_done(sh->slide, now, 1, NULL, 0);
+    }
+    shown = pf_slide_shown(sh->slide);
+    if (!same_path(sh->shown_path, pf_slide_path(sh->slide, shown, sh->portrait))) {
+        slot = slot_for_path(sh, shown, 0);
+        if (slot < 0) slot = 0;
+        ensure_req(sh, slot, shown);
+        return;
     }
     pend = pf_slide_pending(sh->slide);
     if (pend >= 0) {

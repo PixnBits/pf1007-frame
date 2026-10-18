@@ -238,9 +238,11 @@ static int copy_file(const char *src, const char *dst) {
 
 static void wipe(const char *dir) {
     /* Only the rendition names this test writes. */
-    const char *stems[] = {"one", "two", "partial", "sample", "extra"};
+    const char *stems[] = {
+        "one", "two", "partial", "sample", "extra", "p1", "p2", "p3", "p4"
+    };
     int i;
-    for (i = 0; i < 5; i++) {
+    for (i = 0; i < 9; i++) {
         char path[512];
         snprintf(path, sizeof path, "%s/%s.land.jpg", dir, stems[i]);
         unlink(path);
@@ -1289,6 +1291,124 @@ static void latency_tap(int x, int y) {
     CHECK(up >= 0 && act >= up && (act - up) < 200000);
 }
 
+/* Down, moves, and up, left in the socket for one read. */
+static void swipe_write(int x0, int y0, int x1, int y1) {
+    int i;
+    finger_down(x0, y0);
+    for (i = 1; i <= 10; i++) {
+        int x = x0 + (x1 - x0) * i / 10;
+        int y = y0 + (y1 - y0) * i / 10;
+        finger_move(x, y);
+    }
+    finger_up();
+}
+
+/* Four photos. One read holds a hit, a miss, one queued step, and a
+   same-direction repeat that must not add another. A reverse third swipe
+   replaces the step. A centre tap clears it. The manual decode still lands. */
+static int queue_touch(const char *user, int *inited) {
+    char cfg[] = "/tmp/pf1007-asan-q-XXXXXX";
+    int lx, ly, cx, cy, rx, ry, sx0, sy0, sx1, sy1, px0, py0, px1, py1;
+    if (!mkdtemp(cfg)) return -1;
+    orient_points(&lx, &ly, &cx, &cy, &rx, &ry, &sx0, &sy0, &sx1, &sy1, &px0, &py0, &px1, &py1);
+    (void)lx;
+    (void)ly;
+    (void)rx;
+    (void)ry;
+    wipe(user);
+    if (pf_prescale_file("out/test-photos/small.jpg", user, "p1", "Album") != 0) return -1;
+    if (pf_prescale_file("out/test-photos/wide.jpg", user, "p2", "Album") != 0) return -1;
+    if (pf_prescale_file("out/test-photos/tall.jpg", user, "p3", "Album") != 0) return -1;
+    if (pf_prescale_file("out/test-photos/hd.jpg", user, "p4", "Album") != 0) return -1;
+    if (bar_launch(cfg, user, inited, 3600) != 0) return -1;
+    CHECK(path_has("p1"));
+
+    swipe_write(sx0, sy0, sx1, sy1);
+    swipe_write(sx0, sy0, sx1, sy1);
+    swipe_write(sx0, sy0, sx1, sy1);
+    swipe_write(sx0, sy0, sx1, sy1);
+    device_turn();
+    if (pump() != 0) return -1;
+    CHECK(path_has("p4"));
+    pf_app_test_close();
+
+    if (bar_launch(cfg, user, inited, 3600) != 0) return -1;
+    CHECK(path_has("p1"));
+    swipe_write(sx0, sy0, sx1, sy1);
+    swipe_write(sx0, sy0, sx1, sy1);
+    swipe_write(px0, py0, px1, py1);
+    device_turn();
+    if (pump() != 0) return -1;
+    CHECK(path_has("p2"));
+    pf_app_test_close();
+
+    if (bar_launch(cfg, user, inited, 3600) != 0) return -1;
+    CHECK(path_has("p1"));
+    swipe_write(sx0, sy0, sx1, sy1);
+    swipe_write(sx0, sy0, sx1, sy1);
+    swipe_write(sx0, sy0, sx1, sy1);
+    finger_down(cx, cy);
+    finger_up();
+    device_turn();
+    if (pump() != 0) return -1;
+    CHECK(path_has("p3"));
+    CHECK(showing_bar());
+    pf_app_test_close();
+    return 0;
+}
+
+/* Left tap held across the due tick. One change, to the previous photo,
+   and the next automatic change is one full interval after finger-up. */
+static int held_replaces_tick(const char *user, int *inited) {
+    char cfg[] = "/tmp/pf1007-asan-hold-XXXXXX";
+    int lx, ly, cx, cy, rx, ry, sx0, sy0, sx1, sy1, px0, py0, px1, py1;
+    int64_t due, up;
+    if (!mkdtemp(cfg)) return -1;
+    orient_points(&lx, &ly, &cx, &cy, &rx, &ry, &sx0, &sy0, &sx1, &sy1, &px0, &py0, &px1, &py1);
+    (void)cx;
+    (void)cy;
+    (void)rx;
+    (void)ry;
+    (void)sx0;
+    (void)sy0;
+    (void)sx1;
+    (void)sy1;
+    (void)px0;
+    (void)py0;
+    (void)px1;
+    (void)py1;
+    wipe(user);
+    if (pf_prescale_file("out/test-photos/small.jpg", user, "p1", "Album") != 0) return -1;
+    if (pf_prescale_file("out/test-photos/wide.jpg", user, "p2", "Album") != 0) return -1;
+    if (pf_prescale_file("out/test-photos/tall.jpg", user, "p3", "Album") != 0) return -1;
+    if (bar_launch(cfg, user, inited, 10) != 0) return -1;
+    CHECK(path_has("p1"));
+    due = g_ms + 10000;
+    g_ms = due - 100;
+    finger_down(lx, ly);
+    device_turn();
+    g_ms = due;
+    wake_only();
+    CHECK(path_has("p1"));
+    CHECK(!showing_bar());
+    g_ms = due + 100;
+    finger_up();
+    up = g_ms;
+    device_turn();
+    if (pump() != 0) return -1;
+    CHECK(path_has("p3"));
+    CHECK(!showing_bar());
+    g_ms = up + 9999;
+    wake_only();
+    CHECK(path_has("p3"));
+    g_ms = up + 10000;
+    wake_only();
+    if (pump() != 0) return -1;
+    CHECK(path_has("p1"));
+    pf_app_test_close();
+    return 0;
+}
+
 static int latency_and_zones(const char *user, int *inited) {
     char cfg[] = "/tmp/pf1007-asan-lat-XXXXXX";
     int lx, ly, cx, cy, rx, ry, sx0, sy0, sx1, sy1, px0, py0, px1, py1;
@@ -1329,6 +1449,13 @@ int main(void) {
     g_rd = sp[0];
     g_wr = sp[1];
     if (fcntl(g_rd, F_SETFL, O_NONBLOCK) != 0) return 1;
+    /* The reader is this thread. A blocking write deadlocks when the pair
+       fills, so a burst that waits for one read needs room to land. */
+    {
+        int bufsz = 1 << 20;
+        setsockopt(g_rd, SOL_SOCKET, SO_RCVBUF, &bufsz, sizeof bufsz);
+        setsockopt(g_wr, SOL_SOCKET, SO_SNDBUF, &bufsz, sizeof bufsz);
+    }
 
     lv_init();
     pf_trace_init();
@@ -1381,6 +1508,14 @@ int main(void) {
         fprintf(stderr, "landscape latency failed\n");
         return 1;
     }
+    if (queue_touch(user, &inited) != 0) {
+        fprintf(stderr, "landscape queue failed\n");
+        return 1;
+    }
+    if (held_replaces_tick(user, &inited) != 0) {
+        fprintf(stderr, "landscape held tick failed\n");
+        return 1;
+    }
 
     g_portrait = 1;
     if (scenario(user, defs, stage, &inited) != 0) {
@@ -1409,6 +1544,14 @@ int main(void) {
     }
     if (latency_and_zones(user, &inited) != 0) {
         fprintf(stderr, "portrait latency failed\n");
+        return 1;
+    }
+    if (queue_touch(user, &inited) != 0) {
+        fprintf(stderr, "portrait queue failed\n");
+        return 1;
+    }
+    if (held_replaces_tick(user, &inited) != 0) {
+        fprintf(stderr, "portrait held tick failed\n");
         return 1;
     }
 

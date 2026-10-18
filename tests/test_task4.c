@@ -1714,6 +1714,43 @@ static void test_default_catalog(void) {
         CHECK(stat(js, &st) == 0 && st.st_size > 0);
         CHECK(strstr(items[i].land, ".land.jpg") != NULL);
         CHECK(strstr(items[i].port, ".port.jpg") != NULL);
+        CHECK(strcmp(items[i].album, "pf1007-defaults") == 0);
+    }
+    /* Sample photos and album captions use the same rule for every default.
+       The sample flag suppresses the caption. With that flag off, caption
+       mode shows the same album line on all four. */
+    {
+        pf_slide_t *s = pf_slide_new(0);
+        int sample;
+        CHECK(s != NULL);
+        if (!s) return;
+        for (sample = 1; sample >= 0; sample--) {
+            pf_slide_free(s);
+            s = pf_slide_new(0);
+            for (i = 0; i < 4; i++) {
+                char line[64];
+                CHECK(pf_slide_add(s, items[i].file, items[i].album,
+                                   items[i].land, items[i].port, sample) == i);
+                CHECK(pf_slide_is_sample(s, i) == sample);
+                CHECK(pf_slide_caption_line(s, i, 0, line, sizeof line) == 0);
+                CHECK(strcmp(line, "pf1007-defaults") == 0);
+            }
+            pf_slide_set_instant(s, 1);
+            pf_slide_set_captions(s, 2);
+            if (sample) CHECK(pf_slide_tick(s, 1000) == 1);
+            for (i = 0; i < 4; i++) {
+                const char *screen = pf_slide_screen(s, 1500);
+                if (sample) {
+                    CHECK(pf_slide_view(s, 1500) != PF_VIEW_CAPTION);
+                    CHECK(screen && strcmp(screen, "20x-sample-photos") == 0);
+                } else {
+                    CHECK(pf_slide_view(s, 1500) == PF_VIEW_CAPTION);
+                    CHECK(screen && strcmp(screen, "20c-caption") == 0);
+                }
+                if (i + 1 < 4) CHECK(pf_slide_go(s, 2000 + i, 1) == PF_TAP_NEXT);
+            }
+        }
+        pf_slide_free(s);
     }
 }
 

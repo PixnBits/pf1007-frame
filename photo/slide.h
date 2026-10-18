@@ -152,6 +152,8 @@ void pf_slide_finger(pf_slide_t *s, int64_t now, int down);
 int64_t pf_slide_bar_until(const pf_slide_t *s);
 int64_t pf_slide_last_zone_ms(const pf_slide_t *s);
 int pf_slide_pending(const pf_slide_t *s);
+/* Held step while a decode is in flight. 0 none, +1 next, -1 previous. */
+int pf_slide_queued(const pf_slide_t *s);
 int pf_slide_recode(const pf_slide_t *s);
 int pf_slide_cache_next(const pf_slide_t *s);
 int pf_slide_cache_prev(const pf_slide_t *s);

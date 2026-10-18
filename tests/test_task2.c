@@ -218,9 +218,11 @@ static void test_slide_policy(void) {
     pf_slide_set_captions(s, 0);
     CHECK(pf_slide_go(s, 0, 1) == PF_TAP_NEXT);
     CHECK(pf_slide_pending(s) == 1);
-    CHECK(pf_slide_zone_tap(s, 100, 1000, 10) == PF_TAP_DROPPED);
-    CHECK(pf_slide_last_zone_ms(s) < 0);
-    CHECK(pf_slide_go(s, 150, -1) == PF_TAP_DROPPED);
+    CHECK(pf_slide_zone_tap(s, 100, 1000, 10) == PF_TAP_NEXT);
+    CHECK(pf_slide_last_zone_ms(s) == 100);
+    CHECK(pf_slide_queued(s) == 1);
+    CHECK(pf_slide_go(s, 150, -1) == PF_TAP_PREV);
+    CHECK(pf_slide_queued(s) == -1);
     CHECK(pf_slide_pending(s) == 1);
     CHECK(pf_slide_button(s, 200, 0) == PF_TAP_PAUSE);
     CHECK(pf_slide_paused(s) == 1);
@@ -231,8 +233,9 @@ static void test_slide_policy(void) {
     CHECK(pf_slide_view(s, 300) == PF_VIEW_LOADING);
     CHECK(strcmp(pf_slide_screen(s, 300), "20l-loading") == 0);
     pf_slide_decode_done(s, 400, 1, NULL, 20);
-    CHECK(pf_slide_pending(s) < 0);
     CHECK(pf_slide_shown(s) == 1);
+    CHECK(pf_slide_queued(s) == 0);
+    CHECK(pf_slide_pending(s) == 0);
     CHECK(pf_slide_loading(s, 400) == 0);
     CHECK(pf_slide_view(s, 400) == PF_VIEW_PAUSED);
 
@@ -1090,33 +1093,43 @@ static void test_device7(void) {
     pf_slide_free(s);
 
     /* A centre tap is not dropped because an auto decode is pending.
-       The auto is cancelled. A manual decode still lands. A side tap
-       during that pending stays dropped. */
+       The auto is cancelled and a held step is cleared. A manual decode
+       still lands, with the bar open over the new photo. */
     s = pf_slide_new(3);
     pf_slide_set_captions(s, 0);
     pf_slide_set_interval(s, 10);
     CHECK(pf_slide_tick(s, 1000) == 1);
     CHECK(pf_slide_tick(s, 11000) == 1);
     CHECK(pf_slide_pending(s) == 1);
-    CHECK(pf_slide_zone_tap(s, 11000, 1100, 10) == PF_TAP_DROPPED);
+    CHECK(pf_slide_zone_tap(s, 11000, 1100, 10) == PF_TAP_NEXT);
+    CHECK(pf_slide_queued(s) == 1);
     CHECK(pf_slide_pending(s) == 1);
-    CHECK(pf_slide_zone_tap(s, 11000, 640, 10) == PF_TAP_BAR_SHOW);
+    CHECK(pf_slide_zone_tap(s, 11400, 640, 10) == PF_TAP_BAR_SHOW);
+    CHECK(pf_slide_queued(s) == 0);
     CHECK(pf_slide_pending(s) < 0);
     CHECK(pf_slide_shown(s) == 0);
     pf_slide_decode_done(s, 12000, 1, NULL, 20);
     CHECK(pf_slide_shown(s) == 0);
     CHECK(pf_slide_bar_up(s, 12000) == 1);
+    CHECK(pf_slide_tick(s, 12000) == 0);
+    CHECK(pf_slide_shown(s) == 0);
     pf_slide_free(s);
 
     s = pf_slide_new(3);
     pf_slide_set_captions(s, 0);
     CHECK(pf_slide_go(s, 1000, 1) == PF_TAP_NEXT);
     CHECK(pf_slide_pending(s) == 1);
+    CHECK(pf_slide_go(s, 1050, 1) == PF_TAP_NEXT);
+    CHECK(pf_slide_queued(s) == 1);
     CHECK(pf_slide_zone_tap(s, 1100, 640, 10) == PF_TAP_BAR_SHOW);
+    CHECK(pf_slide_queued(s) == 0);
     CHECK(pf_slide_pending(s) == 1);
     pf_slide_decode_done(s, 1200, 1, NULL, 20);
     CHECK(pf_slide_shown(s) == 1);
     CHECK(pf_slide_pending(s) < 0);
+    CHECK(pf_slide_bar_up(s, 1200) == 1);
+    CHECK(pf_slide_tick(s, 1200) == 0);
+    CHECK(pf_slide_shown(s) == 1);
     pf_slide_free(s);
 
     for (portrait = 0; portrait < 2; portrait++) {
@@ -1479,6 +1492,174 @@ static void test_chip_windows(void) {
     pf_slide_free(s);
 }
 
+static void test_one_step_queue(void) {
+    pf_slide_t *s;
+
+    /* The held step starts at the decode, with no extra wait. A repeat
+       in the same direction adds nothing, so the land is one step, not two. */
+    s = pf_slide_new(4);
+    pf_slide_set_captions(s, 0);
+    CHECK(pf_slide_go(s, 0, 1) == PF_TAP_NEXT);
+    CHECK(pf_slide_pending(s) == 1);
+    CHECK(pf_slide_queued(s) == 0);
+    CHECK(pf_slide_go(s, 10, 1) == PF_TAP_NEXT);
+    CHECK(pf_slide_queued(s) == 1);
+    CHECK(pf_slide_go(s, 20, 1) == PF_TAP_DROPPED);
+    CHECK(pf_slide_queued(s) == 1);
+    CHECK(pf_slide_pending(s) == 1);
+    pf_slide_decode_done(s, 30, 1, NULL, 20);
+    CHECK(pf_slide_shown(s) == 1);
+    CHECK(pf_slide_pending(s) == 2);
+    CHECK(pf_slide_queued(s) == 0);
+    pf_slide_free(s);
+
+    /* Instant: that held step commits in the same decode. */
+    s = pf_slide_new(4);
+    pf_slide_set_captions(s, 0);
+    CHECK(pf_slide_go(s, 0, 1) == PF_TAP_NEXT);
+    CHECK(pf_slide_go(s, 10, 1) == PF_TAP_NEXT);
+    CHECK(pf_slide_go(s, 20, 1) == PF_TAP_DROPPED);
+    pf_slide_set_instant(s, 1);
+    pf_slide_decode_done(s, 30, 1, NULL, 20);
+    CHECK(pf_slide_shown(s) == 2);
+    CHECK(pf_slide_pending(s) < 0);
+    CHECK(pf_slide_queued(s) == 0);
+    pf_slide_free(s);
+
+    /* The other direction replaces the held step. Land, then previous. */
+    s = pf_slide_new(4);
+    pf_slide_set_captions(s, 0);
+    CHECK(pf_slide_go(s, 0, 1) == PF_TAP_NEXT);
+    CHECK(pf_slide_go(s, 10, 1) == PF_TAP_NEXT);
+    CHECK(pf_slide_queued(s) == 1);
+    CHECK(pf_slide_go(s, 20, -1) == PF_TAP_PREV);
+    CHECK(pf_slide_queued(s) == -1);
+    CHECK(pf_slide_pending(s) == 1);
+    pf_slide_set_instant(s, 1);
+    pf_slide_decode_done(s, 30, 1, NULL, 20);
+    CHECK(pf_slide_shown(s) == 0);
+    CHECK(pf_slide_pending(s) < 0);
+    CHECK(pf_slide_queued(s) == 0);
+    pf_slide_free(s);
+
+    /* Centre clears the queue. The manual decode still lands under the bar. */
+    s = pf_slide_new(3);
+    pf_slide_set_captions(s, 0);
+    CHECK(pf_slide_go(s, 1000, 1) == PF_TAP_NEXT);
+    CHECK(pf_slide_go(s, 1050, 1) == PF_TAP_NEXT);
+    CHECK(pf_slide_queued(s) == 1);
+    CHECK(pf_slide_zone_tap(s, 1100, 640, 10) == PF_TAP_BAR_SHOW);
+    CHECK(pf_slide_queued(s) == 0);
+    CHECK(pf_slide_pending(s) == 1);
+    pf_slide_decode_done(s, 1200, 1, NULL, 20);
+    CHECK(pf_slide_shown(s) == 1);
+    CHECK(pf_slide_pending(s) < 0);
+    CHECK(pf_slide_bar_up(s, 1200) == 1);
+    CHECK(pf_slide_tick(s, 1200) == 0);
+    CHECK(pf_slide_shown(s) == 1);
+    pf_slide_free(s);
+
+    /* Centre cancels only the automatic decode, and clears the held step. */
+    s = pf_slide_new(3);
+    pf_slide_set_captions(s, 0);
+    pf_slide_set_interval(s, 10);
+    CHECK(pf_slide_tick(s, 1000) == 1);
+    CHECK(pf_slide_tick(s, 11000) == 1);
+    CHECK(pf_slide_pending(s) == 1);
+    CHECK(pf_slide_go(s, 11100, 1) == PF_TAP_NEXT);
+    CHECK(pf_slide_queued(s) == 1);
+    CHECK(pf_slide_zone_tap(s, 11500, 640, 10) == PF_TAP_BAR_SHOW);
+    CHECK(pf_slide_pending(s) < 0);
+    CHECK(pf_slide_queued(s) == 0);
+    CHECK(pf_slide_shown(s) == 0);
+    pf_slide_decode_done(s, 12000, 1, NULL, 20);
+    CHECK(pf_slide_shown(s) == 0);
+    CHECK(pf_slide_tick(s, 12000) == 0);
+    CHECK(pf_slide_queued(s) == 0);
+    pf_slide_free(s);
+
+    /* The interval does not enqueue behind a decode that is already in flight. */
+    s = pf_slide_new(4);
+    pf_slide_set_captions(s, 0);
+    pf_slide_set_interval(s, 10);
+    CHECK(pf_slide_tick(s, 1000) == 1);
+    CHECK(pf_slide_go(s, 10500, 1) == PF_TAP_NEXT);
+    CHECK(pf_slide_pending(s) == 1);
+    CHECK(pf_slide_tick(s, 11000) == 0);
+    CHECK(pf_slide_queued(s) == 0);
+    CHECK(pf_slide_pending(s) == 1);
+    pf_slide_free(s);
+
+    /* The 400 ms zone gap still drops a second tap before the queue sees it. */
+    s = pf_slide_new(4);
+    pf_slide_set_captions(s, 0);
+    CHECK(pf_slide_go(s, 0, 1) == PF_TAP_NEXT);
+    CHECK(pf_slide_zone_tap(s, 100, 1000, 10) == PF_TAP_NEXT);
+    CHECK(pf_slide_queued(s) == 1);
+    CHECK(pf_slide_last_zone_ms(s) == 100);
+    CHECK(pf_slide_zone_tap(s, 499, 10, 10) == PF_TAP_DROPPED);
+    CHECK(pf_slide_queued(s) == 1);
+    CHECK(pf_slide_last_zone_ms(s) == 100);
+    pf_slide_free(s);
+}
+
+/* Press held across the due tick. Previous is the discriminator:
+   tap-only wraps to the last photo, tick-only steps forward, and
+   tick-then-tap lands back on the start. App order is finger-down,
+   tick while down, tap while contact is still 1, finger-up, tick. */
+static void test_tap_replaces_due(void) {
+    pf_slide_t *s;
+
+    s = pf_slide_new(3);
+    pf_slide_set_instant(s, 1);
+    pf_slide_set_captions(s, 0);
+    pf_slide_set_interval(s, 10);
+    CHECK(pf_slide_tick(s, 1000) == 1);
+    CHECK(pf_slide_shown(s) == 0);
+    pf_slide_finger(s, 10900, 1);
+    CHECK(pf_slide_tick(s, 11000) == 0);
+    CHECK(pf_slide_shown(s) == 0);
+    CHECK(pf_slide_zone_tap(s, 11100, 10, 10) == PF_TAP_PREV);
+    CHECK(pf_slide_shown(s) == 2);
+    pf_slide_finger(s, 11100, 0);
+    CHECK(pf_slide_tick(s, 11100) == 0);
+    CHECK(pf_slide_shown(s) == 2);
+    CHECK(pf_slide_next_ms(s, 11100) == 10000);
+    CHECK(pf_slide_tick(s, 21099) == 0);
+    CHECK(pf_slide_shown(s) == 2);
+    CHECK(pf_slide_tick(s, 21100) == 1);
+    CHECK(pf_slide_shown(s) == 0);
+    pf_slide_free(s);
+
+    /* Miss: the decode lands later. One photo change, and the next
+       automatic change is one full interval after finger-up. */
+    s = pf_slide_new(3);
+    pf_slide_set_captions(s, 0);
+    pf_slide_set_interval(s, 10);
+    CHECK(pf_slide_tick(s, 1000) == 1);
+    CHECK(pf_slide_shown(s) == 0);
+    pf_slide_finger(s, 10900, 1);
+    CHECK(pf_slide_tick(s, 11000) == 0);
+    CHECK(pf_slide_shown(s) == 0);
+    CHECK(pf_slide_zone_tap(s, 11100, 10, 10) == PF_TAP_PREV);
+    CHECK(pf_slide_shown(s) == 0);
+    CHECK(pf_slide_pending(s) == 2);
+    pf_slide_finger(s, 11100, 0);
+    CHECK(pf_slide_tick(s, 11100) == 0);
+    CHECK(pf_slide_shown(s) == 0);
+    CHECK(pf_slide_pending(s) == 2);
+    pf_slide_decode_done(s, 13000, 1, NULL, 20);
+    CHECK(pf_slide_shown(s) == 2);
+    CHECK(pf_slide_pending(s) < 0);
+    CHECK(pf_slide_next_ms(s, 13000) == 8100);
+    pf_slide_set_instant(s, 1);
+    CHECK(pf_slide_tick(s, 21099) == 0);
+    CHECK(pf_slide_shown(s) == 2);
+    CHECK(pf_slide_tick(s, 21100) == 1);
+    CHECK(pf_slide_shown(s) == 0);
+    pf_slide_free(s);
+}
+
 void test_task2(int *n, int *fail) {
     char dir[] = "/tmp/pf1007-task2-XXXXXX";
     g_n = n;
@@ -1493,6 +1674,8 @@ void test_task2(int *n, int *fail) {
     test_chip_windows();
     test_zones();
     test_slide_policy();
+    test_one_step_queue();
+    test_tap_replaces_due();
     test_device7();
     test_mt_seed();
     test_bar_finger();
