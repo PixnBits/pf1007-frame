@@ -196,10 +196,13 @@ static void test_screens(void) {
     }
     fclose(f);
     CHECK(n == pf_screen_count());
-    CHECK(n == 50);
+    CHECK(n == 53);
     for (i = 0; i < n; i++) CHECK(strcmp(pf_screen_name(i), ids[i]) == 0);
     CHECK(pf_screen_find("03-wifi-password") >= 0);
     CHECK(pf_screen_find("20t-tap-controls") >= 0);
+    CHECK(pf_screen_find("20x-sample-photos") >= 0);
+    CHECK(pf_screen_find("20x-sample-photos-bar") >= 0);
+    CHECK(pf_screen_find("02-wifi-list-looking") >= 0);
     CHECK(pf_screen_find("31-settings-slideshow") >= 0);
     CHECK(pf_screen_find("missing") < 0);
 

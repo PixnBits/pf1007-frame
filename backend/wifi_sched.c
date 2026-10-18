@@ -229,6 +229,7 @@ void pf_wifi_sched_page_change(pf_wifi_sched_t *s, int64_t now) {
 void pf_wifi_sched_scan_again(pf_wifi_sched_t *s, int64_t now) {
     if (!s) return;
     s->last_now = now;
+    if (!pf_wifi_sched_scan_enabled(s)) return;
     s->scan_again = 1;
     s->confirm_inflight = 0;
     s->resort_when_active_done = 1;
@@ -278,6 +279,41 @@ int pf_wifi_sched_show_list(const pf_wifi_sched_t *s) {
     return s && fresh(s, s->last_now) && s->nrows > 0;
 }
 
+int pf_wifi_sched_allow_02e(const pf_wifi_sched_t *s) {
+    return s && !s->radio_error && !s->pass_on && s->passive_empty &&
+           s->confirm_done && s->confirm_empty;
+}
+
+int pf_wifi_sched_looking(const pf_wifi_sched_t *s) {
+    int fr;
+    if (!s || s->radio_error || pf_wifi_sched_allow_02e(s)) return 0;
+    fr = fresh(s, s->last_now);
+    if (fr && s->nrows > 0) return 0;
+    if (s->pass_on || s->confirm_inflight || s->view_pending || !fr || s->nrows == 0) return 1;
+    return 0;
+}
+
+int pf_wifi_sched_scan_enabled(const pf_wifi_sched_t *s) {
+    if (!s) return 0;
+    if (pf_wifi_sched_looking(s)) return 0;
+    return 1;
+}
+
+int pf_wifi_sched_type_name_enabled(const pf_wifi_sched_t *s) {
+    (void)s;
+    return 1;
+}
+
+const char *pf_wifi_sched_list_screen(const pf_wifi_sched_t *s) {
+    if (!s) return "02-wifi-list";
+    if (pf_wifi_sched_allow_02e(s)) return "02e-wifi-none";
+    if (pf_wifi_sched_looking(s)) return "02-wifi-list-looking";
+    if (pf_wifi_sched_still_looking(s)) return "02-wifi-list-scanning";
+    if (pf_wifi_sched_show_list(s)) return "02-wifi-list";
+    if (s->pass_on || s->view_pending) return "02-wifi-list-looking";
+    return "02-wifi-list";
+}
+
 const char *pf_wifi_sched_status(const pf_wifi_sched_t *s) {
     int waiting;
     int fr;
@@ -285,18 +321,13 @@ const char *pf_wifi_sched_status(const pf_wifi_sched_t *s) {
     fr = fresh(s, s->last_now);
     waiting = s->view_pending || s->scan_again;
     if (waiting && fr && s->nrows > 0) return "Still looking for networks";
-    if (!fr && (s->pass_on || waiting || s->nrows == 0)) return "Looking for Wi-Fi…";
+    if (pf_wifi_sched_looking(s)) return "Looking for Wi-Fi";
     return NULL;
 }
 
 int pf_wifi_sched_still_looking(const pf_wifi_sched_t *s) {
     const char *st = pf_wifi_sched_status(s);
     return st && strcmp(st, "Still looking for networks") == 0;
-}
-
-int pf_wifi_sched_allow_02e(const pf_wifi_sched_t *s) {
-    return s && !s->radio_error && !s->pass_on && s->passive_empty &&
-           s->confirm_done && s->confirm_empty;
 }
 
 int pf_wifi_sched_radio_error(const pf_wifi_sched_t *s) {

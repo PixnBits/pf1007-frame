@@ -4,6 +4,7 @@
 #include "config.h"
 #include "light.h"
 #include "prescale.h"
+#include "catalog.h"
 #include "show.h"
 #include "wifi_sched.h"
 #include "backlight.h"
@@ -12,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 
 static int *g_n;
@@ -244,7 +246,10 @@ static void test_wifi(const char *dir) {
     pf_wifi_sched_tick(s, 0);
     CHECK(pf_wifi_sched_scanning(s) == 1);
     CHECK(pf_wifi_sched_allow_02e(s) == 0);
-    CHECK(strcmp(pf_wifi_sched_status(s), "Looking for Wi-Fi…") == 0);
+    CHECK(strcmp(pf_wifi_sched_status(s), "Looking for Wi-Fi") == 0);
+    CHECK(pf_wifi_sched_looking(s) == 1);
+    CHECK(pf_wifi_sched_scan_enabled(s) == 0);
+    CHECK(pf_wifi_sched_type_name_enabled(s) == 1);
     pf_wifi_sched_tick(s, 1000);
     CHECK(pf_wifi_sched_scanning(s) == 0);
     CHECK(be_wifi_random_mac_used() == 0);
@@ -616,6 +621,280 @@ static void test_show_cycle_and_rss(void) {
     }
 }
 
+static void mark_samples(pf_slide_t *s, int n) {
+    int i;
+    for (i = 0; i < n; i++) pf_slide_set_sample(s, i, 1);
+}
+
+static void test_sample_chip(void) {
+    pf_slide_t *s;
+    s = pf_slide_new(2);
+    pf_slide_set_instant(s, 1);
+    pf_slide_set_captions(s, 1);
+    mark_samples(s, 2);
+    pf_slide_set_meta(s, 0, "coral-vine.jpg", "pf1007-defaults");
+    pf_slide_set_when(s, 0, "2024:07:04 12:00:00");
+    pf_slide_set_meta(s, 1, "other.jpg", "pf1007-defaults");
+    CHECK(pf_slide_tick(s, 200000) == 1);
+    CHECK(pf_slide_view(s, 200000) == PF_VIEW_SAMPLE);
+    CHECK(strcmp(pf_slide_screen(s, 200000), "20x-sample-photos") == 0);
+    pf_slide_set_paused(s, 1);
+    CHECK(pf_slide_view(s, 200000) == PF_VIEW_SAMPLE);
+    pf_slide_set_paused(s, 0);
+    pf_slide_set_link(s, 1, 0, 200000);
+    CHECK(pf_slide_view(s, 200000) == PF_VIEW_SYNC);
+    CHECK(strcmp(pf_slide_screen(s, 200000), "20s-sync-problem") == 0);
+    pf_slide_set_link(s, 0, 1, 80000);
+    CHECK(pf_slide_view(s, 200000) == PF_VIEW_WIFI);
+    CHECK(strcmp(pf_slide_screen(s, 200000), "20w-no-wifi") == 0);
+    pf_slide_set_link(s, 1, 1, 200000);
+    CHECK(pf_slide_view(s, 200000) == PF_VIEW_SAMPLE);
+    CHECK(pf_slide_zone_tap(s, 200500, 640, 10) == PF_TAP_BAR_SHOW);
+    CHECK(pf_slide_view(s, 200500) == PF_VIEW_BAR);
+    CHECK(strcmp(pf_slide_screen(s, 200500), "20x-sample-photos-bar") == 0);
+    CHECK(pf_slide_tick(s, 210000) == 1);
+    CHECK(pf_slide_view(s, 210000) == PF_VIEW_PHOTO);
+    CHECK(strcmp(pf_slide_screen(s, 210000), "20-slideshow") == 0);
+    pf_slide_set_paused(s, 1);
+    CHECK(pf_slide_view(s, 210000) == PF_VIEW_PAUSED);
+    CHECK(strcmp(pf_slide_screen(s, 210000), "20p-paused") == 0);
+    pf_slide_free(s);
+
+    s = pf_slide_new(2);
+    pf_slide_set_instant(s, 1);
+    pf_slide_set_captions(s, 2);
+    mark_samples(s, 2);
+    pf_slide_set_meta(s, 0, "a.jpg", "Album");
+    pf_slide_set_meta(s, 1, "b.jpg", "Album");
+    CHECK(pf_slide_tick(s, 1000) == 1);
+    CHECK(pf_slide_view(s, 1000) == PF_VIEW_SAMPLE);
+    CHECK(pf_slide_go(s, 2000, 1) == PF_TAP_NEXT);
+    CHECK(pf_slide_shown(s) == 1);
+    CHECK(pf_slide_is_sample(s, 1) == 1);
+    CHECK(pf_slide_view(s, 2000) == PF_VIEW_PHOTO);
+    pf_slide_resume(s, 2500);
+    CHECK(pf_slide_view(s, 2500) == PF_VIEW_SAMPLE);
+    CHECK(strcmp(pf_slide_screen(s, 2500), "20x-sample-photos") == 0);
+    CHECK(pf_slide_tick(s, 12500) == 1);
+    CHECK(pf_slide_view(s, 12500) == PF_VIEW_PHOTO);
+    pf_slide_free(s);
+
+    s = pf_slide_new(0);
+    CHECK(pf_slide_view(s, 0) == PF_VIEW_EMPTY);
+    CHECK(strcmp(pf_slide_screen(s, 0), "20e-no-photos-yet") == 0);
+    pf_slide_free(s);
+}
+
+static void test_sample_leave(void) {
+    pf_slide_t *s;
+    int user;
+    s = pf_slide_new(3);
+    pf_slide_set_instant(s, 1);
+    pf_slide_set_captions(s, 0);
+    pf_slide_set_interval(s, 60);
+    mark_samples(s, 3);
+    CHECK(pf_slide_tick(s, 1000) == 1);
+    CHECK(pf_slide_shown(s) == 0);
+    CHECK(pf_slide_go(s, 2000, 1) == PF_TAP_NEXT);
+    CHECK(pf_slide_shown(s) == 1);
+    CHECK(pf_slide_prefetch_prev(s) == 0);
+    CHECK(pf_slide_is_sample(s, pf_slide_prefetch_prev(s)) == 1);
+    user = pf_slide_add(s, "mine.jpg", "Family", "/tmp/mine.land.jpg", "/tmp/mine.port.jpg", 0);
+    CHECK(user == 3);
+    CHECK(pf_slide_shown(s) == 1);
+    CHECK(pf_slide_count(s) == 4);
+    CHECK(pf_slide_user_count(s) == 1);
+    CHECK(pf_slide_prefetch_next(s) == 3);
+    CHECK(pf_slide_prefetch_auto(s) == 3);
+    CHECK(pf_slide_add(s, "mine.jpg", "Family", "/tmp/mine.land.jpg", "/tmp/mine.port.jpg", 0) == 3);
+    CHECK(pf_slide_count(s) == 4);
+    CHECK(pf_slide_go(s, 3000, -1) == PF_TAP_NEXT);
+    CHECK(pf_slide_count(s) == 1);
+    CHECK(pf_slide_shown(s) == 0);
+    CHECK(pf_slide_is_sample(s, 0) == 0);
+    CHECK(pf_slide_any_sample(s) == 0);
+    CHECK(pf_slide_back(s) == 0);
+    CHECK(pf_slide_go(s, 4000, 1) == PF_TAP_IGNORED);
+    CHECK(pf_slide_go(s, 4000, -1) == PF_TAP_IGNORED);
+    CHECK(pf_slide_view(s, 4000) == PF_VIEW_PHOTO);
+    pf_slide_free(s);
+
+    s = pf_slide_new(3);
+    pf_slide_set_instant(s, 0);
+    pf_slide_set_captions(s, 0);
+    mark_samples(s, 3);
+    CHECK(pf_slide_tick(s, 1000) == 1);
+    CHECK(pf_slide_shown(s) == 0);
+    user = pf_slide_add(s, "mine.jpg", "Family", "/tmp/mine2.land.jpg", "/tmp/mine2.port.jpg", 0);
+    CHECK(user == 3);
+    CHECK(pf_slide_shown(s) == 0);
+    CHECK(pf_slide_prefetch_next(s) == 3);
+    CHECK(pf_slide_go(s, 2000, 1) == PF_TAP_NEXT);
+    CHECK(pf_slide_pending(s) == 3);
+    CHECK(pf_slide_shown(s) == 0);
+    pf_slide_decode_done(s, 2100, 1, NULL, 40);
+    CHECK(pf_slide_count(s) == 1);
+    CHECK(pf_slide_shown(s) == 0);
+    CHECK(pf_slide_is_sample(s, 0) == 0);
+    CHECK(pf_slide_back(s) == 0);
+    pf_slide_free(s);
+
+    s = pf_slide_new(2);
+    pf_slide_set_instant(s, 0);
+    mark_samples(s, 2);
+    CHECK(pf_slide_go(s, 1000, 1) == PF_TAP_NEXT);
+    CHECK(pf_slide_pending(s) == 1);
+    user = pf_slide_add(s, "later.jpg", "Family", "/tmp/later.land.jpg", NULL, 0);
+    CHECK(user == 2);
+    CHECK(pf_slide_pending(s) == 2);
+    CHECK(pf_slide_shown(s) == 0);
+    pf_slide_decode_done(s, 1200, 1, NULL, 20);
+    CHECK(pf_slide_count(s) == 1);
+    CHECK(pf_slide_is_sample(s, 0) == 0);
+    pf_slide_free(s);
+
+    s = pf_slide_new(3);
+    pf_slide_set_instant(s, 1);
+    pf_slide_set_interval(s, 60);
+    pf_slide_set_captions(s, 0);
+    mark_samples(s, 3);
+    CHECK(pf_slide_tick(s, 1000) == 1);
+    CHECK(pf_slide_add(s, "u.jpg", "Family", "/tmp/u.land.jpg", "/tmp/u.port.jpg", 0) == 3);
+    CHECK(pf_slide_tick(s, 11000) == 1);
+    CHECK(pf_slide_shown(s) == 0);
+    CHECK(pf_slide_is_sample(s, 0) == 1);
+    CHECK(pf_slide_tick(s, 1000 + 59999) == 0);
+    CHECK(pf_slide_shown(s) == 0);
+    CHECK(pf_slide_is_sample(s, 0) == 1);
+    CHECK(pf_slide_tick(s, 1000 + 60000) == 1);
+    CHECK(pf_slide_count(s) == 1);
+    CHECK(pf_slide_is_sample(s, 0) == 0);
+    CHECK(pf_slide_auto_due(s, 1000 + 60000) == 0);
+    pf_slide_free(s);
+}
+
+static void test_usage_counts(void) {
+    char root[] = "/tmp/pf1007-usage-XXXXXX";
+    char user[256], defs[256], other[256];
+    char saved[64], space[64];
+    int n = -1, sn = -1;
+    uint64_t bytes = 1, sample_b = 0, saved_b = 0, free_b = 0, total_b = 0;
+    struct statvfs sv;
+    struct stat su, sd;
+    if (!mkdtemp(root)) {
+        CHECK(0);
+        return;
+    }
+    snprintf(user, sizeof user, "%s/user", root);
+    snprintf(defs, sizeof defs, "%s/defs", root);
+    snprintf(other, sizeof other, "%s/other", root);
+    CHECK(mkdir(user, 0755) == 0);
+    CHECK(mkdir(defs, 0755) == 0);
+    CHECK(mkdir(other, 0755) == 0);
+    CHECK(pf_prescale_file("out/test-photos/small.jpg", user, "real", "album") == 0);
+    CHECK(pf_prescale_file("out/test-photos/small.jpg", defs, "sample", "defaults") == 0);
+    CHECK(pf_dir_usage(user, &n, &bytes) == 0);
+    CHECK(n == 1);
+    CHECK(bytes > 0);
+    CHECK(pf_dir_usage(defs, &sn, &sample_b) == 0);
+    CHECK(sn == 1);
+    CHECK(sample_b > 0);
+    CHECK(pf_usage_free(1000, 5000, 400) == 1400);
+    CHECK(pf_usage_free(1000, 1200, 400) == 1200);
+    CHECK(pf_about_format(1284, 3200000000ull, 5100000000ull, 7300000000ull,
+                          saved, sizeof saved, space, sizeof space) == 0);
+    CHECK(strcmp(saved, "1,284 (3.2 GB)") == 0);
+    CHECK(strcmp(space, "5.1 GB free of 7.3 GB") == 0);
+    CHECK(pf_saved_usage(user, defs, &n, &saved_b, &free_b, &total_b) == 0);
+    CHECK(n == 1);
+    CHECK(saved_b == bytes);
+    CHECK(statvfs(user, &sv) == 0);
+    CHECK(stat(user, &su) == 0 && stat(defs, &sd) == 0 && su.st_dev == sd.st_dev);
+    CHECK(free_b == pf_usage_free((uint64_t)sv.f_bavail * (uint64_t)sv.f_frsize,
+                                  (uint64_t)sv.f_blocks * (uint64_t)sv.f_frsize, sample_b));
+    CHECK(total_b == (uint64_t)sv.f_blocks * (uint64_t)sv.f_frsize);
+}
+
+static void test_wifi_looking(const char *dir) {
+    pf_wifi_sched_t *s;
+    be_wifi_script_ap_t list[2];
+    int starts;
+    pf_config_set_dir(dir);
+    CHECK(be_init(dir) == 0);
+    list[0] = ap("Alpha", -50, 1, 1);
+    list[1] = ap("Beta", -60, 1, 1);
+
+    s = pf_wifi_sched_new();
+    be_wifi_script_set(NULL, 0, 1000, 1);
+    pf_wifi_sched_set_screen(s, 0, PF_WIFI_01, 0);
+    pf_wifi_sched_set_screen(s, 0, PF_WIFI_02, 0);
+    CHECK(pf_wifi_sched_looking(s) == 1);
+    CHECK(strcmp(pf_wifi_sched_status(s), "Looking for Wi-Fi") == 0);
+    CHECK(pf_wifi_sched_scan_enabled(s) == 0);
+    CHECK(pf_wifi_sched_type_name_enabled(s) == 1);
+    CHECK(strcmp(pf_wifi_sched_list_screen(s), "02-wifi-list-looking") == 0);
+    starts = be_wifi_scan_starts();
+    pf_wifi_sched_scan_again(s, 0);
+    CHECK(be_wifi_scan_starts() == starts);
+    pf_wifi_sched_tick(s, 1000);
+    CHECK(pf_wifi_sched_looking(s) == 1);
+    CHECK(pf_wifi_sched_allow_02e(s) == 0);
+    CHECK(pf_wifi_sched_scanning(s) == 1);
+    starts = be_wifi_scan_starts();
+    pf_wifi_sched_scan_again(s, 1000);
+    CHECK(be_wifi_scan_starts() == starts);
+    pf_wifi_sched_tick(s, 2000);
+    CHECK(pf_wifi_sched_allow_02e(s) == 1);
+    CHECK(pf_wifi_sched_looking(s) == 0);
+    CHECK(pf_wifi_sched_scan_enabled(s) == 1);
+    CHECK(strcmp(pf_wifi_sched_list_screen(s), "02e-wifi-none") == 0);
+    pf_wifi_sched_free(s);
+
+    s = pf_wifi_sched_new();
+    be_wifi_script_set(list, 2, 1000, 1);
+    pf_wifi_sched_set_screen(s, 0, PF_WIFI_01, 0);
+    pf_wifi_sched_tick(s, 1000);
+    CHECK(pf_wifi_sched_looking(s) == 0);
+    CHECK(pf_wifi_sched_show_list(s) == 1);
+    pf_wifi_sched_set_screen(s, 1000, PF_WIFI_OTHER, 0);
+    pf_wifi_sched_set_screen(s, 1000 + 120000, PF_WIFI_02, 0);
+    CHECK(pf_wifi_sched_looking(s) == 1);
+    CHECK(strcmp(pf_wifi_sched_status(s), "Looking for Wi-Fi") == 0);
+    CHECK(strcmp(pf_wifi_sched_list_screen(s), "02-wifi-list-looking") == 0);
+    pf_wifi_sched_tick(s, 1000 + 121000);
+    CHECK(pf_wifi_sched_looking(s) == 0);
+    CHECK(pf_wifi_sched_status(s) == NULL);
+    CHECK(pf_wifi_sched_scan_enabled(s) == 1);
+    CHECK(strcmp(pf_wifi_sched_list_screen(s), "02-wifi-list") == 0);
+    CHECK(pf_wifi_sched_show_list(s) == 1);
+    pf_wifi_sched_free(s);
+
+    s = pf_wifi_sched_new();
+    be_wifi_script_set(list, 2, 1000, 1);
+    pf_wifi_sched_set_screen(s, 0, PF_WIFI_02, 0);
+    pf_wifi_sched_tick(s, 1000);
+    CHECK(pf_wifi_sched_still_looking(s) == 0);
+    CHECK(pf_wifi_sched_scan_enabled(s) == 1);
+    pf_wifi_sched_set_screen(s, 1000, PF_WIFI_OTHER, 0);
+    pf_wifi_sched_set_screen(s, 5000, PF_WIFI_02, 0);
+    CHECK(pf_wifi_sched_still_looking(s) == 1);
+    CHECK(pf_wifi_sched_looking(s) == 0);
+    CHECK(pf_wifi_sched_scan_enabled(s) == 1);
+    CHECK(strcmp(pf_wifi_sched_list_screen(s), "02-wifi-list-scanning") == 0);
+    pf_wifi_sched_free(s);
+
+    s = pf_wifi_sched_new();
+    be_wifi_script_set_error(1);
+    pf_wifi_sched_set_screen(s, 0, PF_WIFI_02, 0);
+    pf_wifi_sched_tick(s, 1000);
+    CHECK(pf_wifi_sched_radio_error(s) == 1);
+    CHECK(pf_wifi_sched_looking(s) == 0);
+    CHECK(pf_wifi_sched_status(s) == NULL);
+    CHECK(pf_wifi_sched_allow_02e(s) == 0);
+    pf_wifi_sched_free(s);
+    be_wifi_script_set_error(0);
+}
+
 void test_task4(int *n, int *fail) {
     char dir[] = "/tmp/pf1007-task4-XXXXXX";
     g_n = n;
@@ -629,7 +908,11 @@ void test_task4(int *n, int *fail) {
     test_splash();
     test_light_and_backlight();
     test_wifi(dir);
+    test_wifi_looking(dir);
     test_defaults();
+    test_sample_chip();
+    test_sample_leave();
+    test_usage_counts();
     test_letterbox_place();
     test_slide_cycle();
     test_show_cycle_and_rss();

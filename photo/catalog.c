@@ -2,9 +2,12 @@
 #include "catalog.h"
 
 #include <dirent.h>
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 
 static int ends_with(const char *s, const char *suf) {
@@ -88,5 +91,113 @@ int pf_catalog_load(const char *dir, pf_cat_photo_t *out, int cap, int *n) {
     }
     free(names);
     if (n) *n = got;
+    return 0;
+}
+
+static uint64_t file_size(const char *path) {
+    struct stat st;
+    if (!path || !path[0] || stat(path, &st) != 0 || !S_ISREG(st.st_mode)) return 0;
+    if (st.st_size < 0) return 0;
+    return (uint64_t)st.st_size;
+}
+
+int pf_dir_usage(const char *dir, int *n_out, uint64_t *bytes) {
+    pf_cat_photo_t *items;
+    int n = 0, i;
+    uint64_t sum = 0;
+    if (n_out) *n_out = 0;
+    if (bytes) *bytes = 0;
+    if (!dir || !dir[0]) return 0;
+    items = (pf_cat_photo_t *)calloc(256, sizeof *items);
+    if (!items) return -1;
+    if (pf_catalog_load(dir, items, 256, &n) != 0) {
+        free(items);
+        return -1;
+    }
+    for (i = 0; i < n; i++) {
+        sum += file_size(items[i].land);
+        sum += file_size(items[i].port);
+    }
+    if (n_out) *n_out = n;
+    if (bytes) *bytes = sum;
+    free(items);
+    return 0;
+}
+
+uint64_t pf_usage_free(uint64_t fs_avail, uint64_t fs_total, uint64_t sample_bytes) {
+    uint64_t sum = fs_avail + sample_bytes;
+    if (sum < fs_avail) sum = UINT64_MAX;
+    if (sum > fs_total) return fs_total;
+    return sum;
+}
+
+int pf_saved_usage(const char *user, const char *defaults, int *saved_n, uint64_t *saved_bytes,
+                   uint64_t *free_bytes, uint64_t *total_bytes) {
+    struct statvfs sv;
+    struct stat su, sd;
+    const char *fsdir;
+    int sn = 0;
+    uint64_t sample_b = 0;
+    uint64_t saved_b = 0;
+    int sn_user = 0;
+    if (saved_n) *saved_n = 0;
+    if (saved_bytes) *saved_bytes = 0;
+    if (free_bytes) *free_bytes = 0;
+    if (total_bytes) *total_bytes = 0;
+    if (user && user[0]) {
+        if (pf_dir_usage(user, &sn_user, &saved_b) != 0) return -1;
+    }
+    if (saved_n) *saved_n = sn_user;
+    if (saved_bytes) *saved_bytes = saved_b;
+    if (defaults && defaults[0] && pf_dir_usage(defaults, &sn, &sample_b) != 0) return -1;
+    fsdir = (user && user[0]) ? user : defaults;
+    if (!fsdir || !fsdir[0] || statvfs(fsdir, &sv) != 0) return -1;
+    if (total_bytes) *total_bytes = (uint64_t)sv.f_blocks * (uint64_t)sv.f_frsize;
+    if (free_bytes) {
+        uint64_t avail = (uint64_t)sv.f_bavail * (uint64_t)sv.f_frsize;
+        uint64_t total = (uint64_t)sv.f_blocks * (uint64_t)sv.f_frsize;
+        int same = 0;
+        if (sample_b && user && user[0] && defaults && defaults[0] &&
+            stat(user, &su) == 0 && stat(defaults, &sd) == 0 && su.st_dev == sd.st_dev)
+            same = 1;
+        *free_bytes = pf_usage_free(avail, total, same ? sample_b : 0);
+    }
+    return 0;
+}
+
+static void fmt_size(uint64_t b, char *out, size_t n) {
+    if (b >= 1000000000ull) {
+        uint64_t tenths = (b + 50000000ull) / 100000000ull;
+        snprintf(out, n, "%" PRIu64 ".%" PRIu64 " GB", tenths / 10, tenths % 10);
+    } else {
+        uint64_t tenths = (b + 50000ull) / 100000ull;
+        snprintf(out, n, "%" PRIu64 ".%" PRIu64 " MB", tenths / 10, tenths % 10);
+    }
+}
+
+static void fmt_commas(unsigned long n, char *out, size_t cap) {
+    char tmp[32];
+    size_t i, len, j = 0;
+    snprintf(tmp, sizeof tmp, "%lu", n);
+    len = strlen(tmp);
+    for (i = 0; i < len && j + 2 < cap; i++) {
+        if (i > 0 && (len - i) % 3 == 0) out[j++] = ',';
+        out[j++] = tmp[i];
+    }
+    if (j < cap) out[j] = 0;
+    else if (cap) out[cap - 1] = 0;
+}
+
+int pf_about_format(int saved_n, uint64_t saved_bytes, uint64_t free_bytes, uint64_t total_bytes,
+                    char *saved, size_t saved_nbuf, char *space, size_t space_nbuf) {
+    char count[32], sb[32], fb[32], tb[32];
+    if (!saved || saved_nbuf < 8 || !space || space_nbuf < 8) return -1;
+    if (saved_n < 0) saved_n = 0;
+    fmt_commas((unsigned long)saved_n, count, sizeof count);
+    fmt_size(saved_bytes, sb, sizeof sb);
+    fmt_size(free_bytes, fb, sizeof fb);
+    fmt_size(total_bytes, tb, sizeof tb);
+    snprintf(saved, saved_nbuf, "%s (%s)", count, sb);
+    snprintf(space, space_nbuf, "%s free of %s", fb, tb);
     return 0;
 }

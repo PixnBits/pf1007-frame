@@ -31,6 +31,11 @@ void pf_show_close(pf_show_t *sh);
 
 pf_slide_t *pf_show_slide(pf_show_t *sh);
 int pf_show_count(const pf_show_t *sh);
+/* Mark every photo currently in the show. Used for built-in defaults. */
+void pf_show_set_samples(pf_show_t *sh, int on);
+/* Append renditions from dir. Dedup by landscape path. Does not change the photo on screen.
+   Returns how many photos were added. */
+int pf_show_offer(pf_show_t *sh, const char *dir);
 int pf_show_index(const pf_show_t *sh);
 
 int pf_show_pump(pf_show_t *sh, int64_t now);

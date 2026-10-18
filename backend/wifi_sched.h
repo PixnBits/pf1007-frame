@@ -47,10 +47,18 @@ void pf_wifi_sched_tick(pf_wifi_sched_t *s, int64_t now);
 int pf_wifi_sched_rows(const pf_wifi_sched_t *s, pf_wifi_row_t *out, int cap);
 int pf_wifi_sched_show_list(const pf_wifi_sched_t *s);
 int pf_wifi_sched_still_looking(const pf_wifi_sched_t *s);
+/* Cache empty or at least 2 minutes old, until the pass (including confirmation) ends. */
+int pf_wifi_sched_looking(const pf_wifi_sched_t *s);
+/* 0 while looking, including the confirmation before 02e. 1 on 02e and on a fresh list. */
+int pf_wifi_sched_scan_enabled(const pf_wifi_sched_t *s);
+/* Type a name stays a hit on the looking screen. */
+int pf_wifi_sched_type_name_enabled(const pf_wifi_sched_t *s);
+/* 02e, looking, scanning, or the list. */
+const char *pf_wifi_sched_list_screen(const pf_wifi_sched_t *s);
 int pf_wifi_sched_allow_02e(const pf_wifi_sched_t *s);
 int pf_wifi_sched_radio_error(const pf_wifi_sched_t *s);
 int pf_wifi_sched_scanning(const pf_wifi_sched_t *s);
-/* "Still looking for networks", "Looking for Wi-Fi…", or NULL. */
+/* "Still looking for networks", "Looking for Wi-Fi", or NULL. */
 const char *pf_wifi_sched_status(const pf_wifi_sched_t *s);
 int pf_wifi_level(int dbm);
 

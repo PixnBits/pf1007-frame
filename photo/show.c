@@ -268,7 +268,39 @@ void pf_show_close(pf_show_t *sh) {
 }
 
 pf_slide_t *pf_show_slide(pf_show_t *sh) { return sh ? sh->slide : NULL; }
-int pf_show_count(const pf_show_t *sh) { return sh ? sh->n : 0; }
+int pf_show_count(const pf_show_t *sh) {
+    if (!sh) return 0;
+    if (sh->slide) return pf_slide_count(sh->slide);
+    return sh->n;
+}
+
+void pf_show_set_samples(pf_show_t *sh, int on) {
+    int i, n;
+    if (!sh || !sh->slide) return;
+    n = pf_slide_count(sh->slide);
+    for (i = 0; i < n; i++) pf_slide_set_sample(sh->slide, i, on);
+}
+
+int pf_show_offer(pf_show_t *sh, const char *dir) {
+    pf_cat_photo_t *items;
+    int n = 0, i, added = 0;
+    if (!sh || !sh->slide || !dir || !dir[0]) return 0;
+    items = (pf_cat_photo_t *)calloc(256, sizeof *items);
+    if (!items) return 0;
+    if (pf_catalog_load(dir, items, 256, &n) != 0) n = 0;
+    for (i = 0; i < n; i++) {
+        int before = pf_slide_count(sh->slide);
+        int id = pf_slide_add(sh->slide, items[i].file, items[i].album,
+                              items[i].land, items[i].port, 0);
+        if (id >= 0 && pf_slide_count(sh->slide) > before) {
+            pf_slide_set_when(sh->slide, id, items[i].when);
+            added++;
+        }
+    }
+    sh->n = pf_slide_count(sh->slide);
+    free(items);
+    return added;
+}
 int pf_show_index(const pf_show_t *sh) {
     return sh && sh->slide ? pf_slide_shown(sh->slide) : 0;
 }

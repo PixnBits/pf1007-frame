@@ -10,6 +10,7 @@ enum { PF_HIST = 50, PF_SLIDE_MAX = 256, PF_LOG_MAX = 32 };
 
 typedef struct {
     int bad;
+    int sample;
     char file[96];
     char album[64];
     char when[32];
@@ -48,6 +49,9 @@ struct pf_slide {
     int chip_armed;
     int64_t chip_shown_at;
     int64_t chip_until;
+    int sample_armed;
+    int64_t sample_shown_at;
+    int64_t sample_until;
     int64_t wifi_lost_at;
     int sync_ok;
     pf_photo_t photo[PF_SLIDE_MAX];
@@ -92,6 +96,7 @@ pf_slide_t *pf_slide_new(int n) {
     s->last_zone_ms = -1000000000;
     s->wifi_lost_at = -1;
     s->chip_shown_at = -1;
+    s->sample_shown_at = -1;
     s->sync_ok = 1;
     s->interval_s = 60;
     s->interval_ms = 60000;
@@ -196,6 +201,113 @@ void pf_slide_set_renditions(pf_slide_t *s, int index, const char *land, const c
     if (port) snprintf(s->photo[index].port, sizeof s->photo[index].port, "%s", port);
 }
 
+void pf_slide_set_sample(pf_slide_t *s, int index, int sample) {
+    if (!s || index < 0 || index >= s->n) return;
+    s->photo[index].sample = sample ? 1 : 0;
+}
+
+int pf_slide_is_sample(const pf_slide_t *s, int index) {
+    if (!s || index < 0 || index >= s->n) return 0;
+    return s->photo[index].sample ? 1 : 0;
+}
+
+int pf_slide_any_sample(const pf_slide_t *s) {
+    int i;
+    if (!s) return 0;
+    for (i = 0; i < s->n; i++) {
+        if (s->photo[i].sample) return 1;
+    }
+    return 0;
+}
+
+int pf_slide_user_count(const pf_slide_t *s) {
+    int i, n = 0;
+    if (!s) return 0;
+    for (i = 0; i < s->n; i++) {
+        if (!s->photo[i].sample) n++;
+    }
+    return n;
+}
+
+static int photo_is_sample(const pf_slide_t *s, int id) {
+    return id >= 0 && id < s->n && s->photo[id].sample;
+}
+
+static int first_user(const pf_slide_t *s) {
+    int i;
+    for (i = 0; i < s->n; i++) {
+        if (s->photo[i].bad || s->photo[i].sample) continue;
+        return i;
+    }
+    return -1;
+}
+
+static int on_sample(const pf_slide_t *s) {
+    return photo_is_sample(s, shown_id(s));
+}
+
+static int leaving_samples(const pf_slide_t *s) {
+    return on_sample(s) && first_user(s) >= 0;
+}
+
+int pf_slide_add(pf_slide_t *s, const char *file, const char *album,
+                 const char *land, const char *port, int sample) {
+    int i, found = -1;
+    if (!s) return -1;
+    for (i = 0; i < s->n; i++) {
+        if (land && land[0] && s->photo[i].land[0] && strcmp(s->photo[i].land, land) == 0) {
+            found = i;
+            break;
+        }
+        if ((!land || !land[0]) && file && file[0] && strcmp(s->photo[i].file, file) == 0) {
+            found = i;
+            break;
+        }
+    }
+    if (found < 0) {
+        pf_photo_t *ph;
+        if (s->n >= PF_SLIDE_MAX) return -1;
+        found = s->n++;
+        ph = &s->photo[found];
+        memset(ph, 0, sizeof *ph);
+        if (file && file[0]) snprintf(ph->file, sizeof ph->file, "%s", file);
+        else snprintf(ph->file, sizeof ph->file, "photo-%d", found);
+        if (album) snprintf(ph->album, sizeof ph->album, "%s", album);
+        if (land && land[0]) snprintf(ph->land, sizeof ph->land, "%s", land);
+        else {
+            size_t nlen = strlen(ph->file);
+            if (nlen >= sizeof ph->land) nlen = sizeof ph->land - 1;
+            memcpy(ph->land, ph->file, nlen);
+            ph->land[nlen] = 0;
+        }
+        if (port && port[0]) snprintf(ph->port, sizeof ph->port, "%s", port);
+        ph->sample = sample ? 1 : 0;
+    }
+    if (!s->photo[found].sample && on_sample(s) && s->pending_id >= 0 &&
+        s->pending_id < s->n && s->photo[s->pending_id].sample) {
+        s->pending_id = found;
+        s->pending_dir = 1;
+        s->pending_land_back = 0;
+    }
+    return found;
+}
+
+void pf_slide_resume(pf_slide_t *s, int64_t now) {
+    if (!s) return;
+    s->sample_armed = 1;
+    if (s->next_auto > 0 && on_sample(s)) {
+        s->sample_until = now + 10000;
+        s->sample_shown_at = now;
+        s->sample_armed = 0;
+    }
+}
+
+int pf_slide_auto_due(const pf_slide_t *s, int64_t now) {
+    if (!s || s->paused || s->pending_id >= 0 || s->back != 0 || s->n <= 0) return 0;
+    if (s->next_auto <= 0) return 0;
+    return now >= s->next_auto;
+}
+
 void pf_slide_note_cache(pf_slide_t *s, int dir, int id) {
     if (!s) return;
     if (dir > 0) s->cache_next = id;
@@ -225,6 +337,13 @@ pf_zone_t pf_zone_for_rot(pf_rot_t rot, int bar_up, int lx, int ly) {
 static int find_target(const pf_slide_t *s, int dir, int *out_id, int *land_back) {
     int i, b;
     if (!s || s->n <= 0) return 0;
+    /* The next frame becomes the first user photo. Previous may stay a sample
+       until that change. Nothing moves until start_move. */
+    if (dir > 0 && leaving_samples(s)) {
+        *out_id = first_user(s);
+        *land_back = 0;
+        return 1;
+    }
     if (dir > 0) {
         if (s->back > 0) {
             for (b = s->back - 1; b >= 0; b--) {
@@ -287,8 +406,9 @@ static int is_cached(const pf_slide_t *s, int id, int dir) {
 static void on_commit(pf_slide_t *s, int64_t now) {
     int cap = pf_caption_ms(s->interval_s, s->captions);
     int id = shown_id(s);
+    int sample = photo_is_sample(s, id);
     s->next_auto = now + s->interval_ms;
-    if (s->captions == 0 || !caption_text(s, id)) s->caption_until = 0;
+    if (sample || s->captions == 0 || !caption_text(s, id)) s->caption_until = 0;
     else if (cap < 0) s->caption_until = INT64_MAX;
     else s->caption_until = now + cap;
     if (s->chip_armed && (s->chip_shown_at < 0 || now - s->chip_shown_at >= 3600000)) {
@@ -296,10 +416,50 @@ static void on_commit(pf_slide_t *s, int64_t now) {
         s->chip_shown_at = now;
         s->chip_armed = 0;
     }
+    if (!sample) {
+        s->sample_until = 0;
+        s->sample_armed = 0;
+    } else if (s->sample_shown_at < 0 || s->sample_armed ||
+               now - s->sample_shown_at >= 3600000) {
+        s->sample_until = now + 10000;
+        s->sample_shown_at = now;
+        s->sample_armed = 0;
+    } else {
+        /* A later sample change inside the hour does not keep or queue 20x. */
+        s->sample_until = 0;
+    }
+}
+
+/* Drop stock photos once a user photo is the one on screen. History indices
+   would point at removed slots, so the stack is cleared. */
+static void drop_samples(pf_slide_t *s) {
+    int i, w = 0, shown = -1;
+    int keep = s->index;
+    for (i = 0; i < s->n; i++) {
+        if (s->photo[i].sample) continue;
+        if (w != i) s->photo[w] = s->photo[i];
+        if (i == keep) shown = w;
+        w++;
+    }
+    s->n = w;
+    if (shown < 0) shown = 0;
+    if (s->n > 0 && shown >= s->n) shown = s->n - 1;
+    s->index = shown;
+    s->back = 0;
+    s->hist_n = 0;
+    s->hist_i = 0;
+    s->cache_prev = -1;
+    s->cache_next = -1;
 }
 
 static void commit_to(pf_slide_t *s, int64_t now, int dir, int id, int land_back) {
-    if (dir > 0 && s->back == 0) {
+    int takeover = on_sample(s) && id >= 0 && id < s->n && !s->photo[id].sample;
+    if (takeover) {
+        s->hist_n = 0;
+        s->hist_i = 0;
+        s->back = 0;
+        s->index = id;
+    } else if (dir > 0 && s->back == 0) {
         push_hist(s, s->index);
         s->index = id;
         s->back = 0;
@@ -308,6 +468,7 @@ static void commit_to(pf_slide_t *s, int64_t now, int dir, int id, int land_back
     }
     s->cache_prev = -1;
     s->cache_next = -1;
+    if (takeover) drop_samples(s);
     on_commit(s, now);
 }
 
@@ -370,7 +531,14 @@ static int chain_after_fail(pf_slide_t *s, int64_t now) {
 static pf_tap_result_t start_move(pf_slide_t *s, int64_t now, int dir) {
     int id = 0, land = 0;
     if (s->pending_id >= 0) return PF_TAP_DROPPED;
-    if (!find_target(s, dir, &id, &land)) return PF_TAP_IGNORED;
+    /* Next, previous, and auto all land on the first user photo. */
+    if (leaving_samples(s)) {
+        id = first_user(s);
+        dir = 1;
+        land = 0;
+    } else if (!find_target(s, dir, &id, &land)) {
+        return PF_TAP_IGNORED;
+    }
     if (is_cached(s, id, dir)) {
         commit_to(s, now, dir, id, land);
         return dir > 0 ? PF_TAP_NEXT : PF_TAP_PREV;
@@ -492,6 +660,7 @@ uint32_t pf_slide_next_ms(const pf_slide_t *s, int64_t now) {
     w = sooner_at(w, s->bar_until, now);
     w = sooner_at(w, s->caption_until, now);
     w = sooner_at(w, s->chip_until, now);
+    w = sooner_at(w, s->sample_until, now);
     if (s->pending_id >= 0) {
         /* Chip at +300, then the 5 s timeout. Never stay at 0 after the chip:
            a stuck 0 re-arms timerfd immediately and starves the decoder. */
@@ -524,6 +693,10 @@ int pf_slide_tick(pf_slide_t *s, int64_t now) {
         s->chip_until = 0;
         changed = 1;
     }
+    if (s->sample_until && now >= s->sample_until) {
+        s->sample_until = 0;
+        changed = 1;
+    }
     if (s->pending_id >= 0 && now - s->pending_since > 5000) {
         pf_slide_decode_done(s, now, 0, "timeout", (int)(now - s->pending_since));
         changed = 1;
@@ -553,8 +726,9 @@ pf_slide_view_t pf_slide_view(const pf_slide_t *s, int64_t now) {
     if (s->wifi_lost_at >= 0 && now - s->wifi_lost_at >= 120000) return PF_VIEW_WIFI;
     if (!s->sync_ok) return PF_VIEW_SYNC;
     if (s->chip_until > now) return PF_VIEW_FAIL;
+    if (photo_is_sample(s, shown_id(s)) && s->sample_until > now) return PF_VIEW_SAMPLE;
     if (s->paused) return PF_VIEW_PAUSED;
-    if (caption_text(s, shown_id(s))) {
+    if (!photo_is_sample(s, shown_id(s)) && caption_text(s, shown_id(s))) {
         if (s->captions == 2) return PF_VIEW_CAPTION;
         if (s->captions == 1 && s->caption_until > now) return PF_VIEW_CAPTION;
     }
@@ -564,11 +738,14 @@ pf_slide_view_t pf_slide_view(const pf_slide_t *s, int64_t now) {
 const char *pf_slide_screen(const pf_slide_t *s, int64_t now) {
     switch (pf_slide_view(s, now)) {
     case PF_VIEW_EMPTY: return "20e-no-photos-yet";
-    case PF_VIEW_BAR: return "20t-tap-controls";
+    case PF_VIEW_BAR:
+        if (photo_is_sample(s, shown_id(s))) return "20x-sample-photos-bar";
+        return "20t-tap-controls";
     case PF_VIEW_LOADING: return "20l-loading";
     case PF_VIEW_WIFI: return "20w-no-wifi";
     case PF_VIEW_SYNC: return "20s-sync-problem";
     case PF_VIEW_FAIL: return "20s-sync-problem";
+    case PF_VIEW_SAMPLE: return "20x-sample-photos";
     case PF_VIEW_PAUSED: return "20p-paused";
     case PF_VIEW_CAPTION: return "20c-caption";
     default: return "20-slideshow";

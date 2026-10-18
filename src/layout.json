@@ -3043,6 +3043,410 @@
 "label": "Type a name"
 }
 ],
+"02-wifi-list-looking@landscape": [
+{
+"name": "back.icon",
+"kind": "icon",
+"x": 84,
+"y": 32,
+"w": 32,
+"h": 32,
+"icon": "back",
+"color": "text-2",
+"stroke": 2.5
+},
+{
+"name": "back.label",
+"kind": "text",
+"x": 120,
+"y": 36,
+"w": 72,
+"h": 24,
+"text": "Back",
+"style": "action",
+"font": "sourcesans",
+"size": 34,
+"weight": 600,
+"color": "text-2",
+"on": "bg",
+"anchor": "ls",
+"at": [
+120,
+60
+]
+},
+{
+"name": "back",
+"kind": "hit",
+"x": 0,
+"y": 0,
+"w": 223,
+"h": 96,
+"target": "text-action",
+"label": "Back"
+},
+{
+"name": "step",
+"kind": "text",
+"x": 1046,
+"y": 36,
+"w": 138,
+"h": 31,
+"text": "Step 1 of 3",
+"style": "meta",
+"font": "sourcesans",
+"size": 32,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "rs",
+"at": [
+1184,
+60
+]
+},
+{
+"name": "title",
+"kind": "text",
+"x": 96,
+"y": 114,
+"w": 487,
+"h": 55,
+"text": "Choose your Wi-Fi",
+"style": "title",
+"font": "literata",
+"size": 56,
+"weight": 400,
+"color": "text",
+"on": "bg",
+"anchor": "ls",
+"at": [
+96,
+156
+]
+},
+{
+"name": "title-rule",
+"kind": "rule",
+"x": 96,
+"y": 192,
+"w": 1088,
+"h": 1,
+"color": "line",
+"weight": 1
+},
+{
+"name": "scan.busy.icon",
+"kind": "icon",
+"x": 100,
+"y": 229,
+"w": 32,
+"h": 32,
+"icon": "dots",
+"color": "accent",
+"stroke": 2.5
+},
+{
+"name": "scan.row.label",
+"kind": "text",
+"x": 168,
+"y": 232,
+"w": 238,
+"h": 32,
+"text": "Looking for Wi-Fi",
+"style": "body",
+"font": "sourcesans",
+"size": 34,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "ls",
+"at": [
+168,
+257
+]
+},
+{
+"name": "scan.row",
+"kind": "status",
+"x": 96,
+"y": 193,
+"w": 1088,
+"h": 104,
+"label": "first scan running"
+},
+{
+"name": "scan.label",
+"kind": "text",
+"x": 96,
+"y": 716,
+"w": 157,
+"h": 31,
+"text": "Scan again",
+"style": "action",
+"font": "sourcesans",
+"size": 34,
+"weight": 600,
+"color": "text-3",
+"on": "bg",
+"anchor": "ls",
+"at": [
+96,
+740
+]
+},
+{
+"name": "scan",
+"kind": "disabled",
+"x": 72,
+"y": 680,
+"w": 205,
+"h": 96,
+"label": "Scan again"
+},
+{
+"name": "type-name.label",
+"kind": "text",
+"x": 325,
+"y": 718,
+"w": 184,
+"h": 29,
+"text": "Type a name",
+"style": "action",
+"font": "sourcesans",
+"size": 34,
+"weight": 600,
+"color": "accent",
+"on": "bg",
+"anchor": "ls",
+"at": [
+325,
+740
+]
+},
+{
+"name": "type-name.underline",
+"kind": "rule",
+"x": 325,
+"y": 751,
+"w": 184,
+"h": 2,
+"color": "line",
+"weight": 2
+},
+{
+"name": "type-name",
+"kind": "hit",
+"x": 301,
+"y": 680,
+"w": 233,
+"h": 96,
+"target": "text-action",
+"label": "Type a name"
+}
+],
+"02-wifi-list-looking@portrait": [
+{
+"name": "back.icon",
+"kind": "icon",
+"x": 44,
+"y": 32,
+"w": 32,
+"h": 32,
+"icon": "back",
+"color": "text-2",
+"stroke": 2.5
+},
+{
+"name": "back.label",
+"kind": "text",
+"x": 80,
+"y": 36,
+"w": 72,
+"h": 24,
+"text": "Back",
+"style": "action",
+"font": "sourcesans",
+"size": 34,
+"weight": 600,
+"color": "text-2",
+"on": "bg",
+"anchor": "ls",
+"at": [
+80,
+60
+]
+},
+{
+"name": "back",
+"kind": "hit",
+"x": 0,
+"y": 0,
+"w": 183,
+"h": 96,
+"target": "text-action",
+"label": "Back"
+},
+{
+"name": "step",
+"kind": "text",
+"x": 606,
+"y": 36,
+"w": 138,
+"h": 31,
+"text": "Step 1 of 3",
+"style": "meta",
+"font": "sourcesans",
+"size": 32,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "rs",
+"at": [
+744,
+60
+]
+},
+{
+"name": "title",
+"kind": "text",
+"x": 56,
+"y": 142,
+"w": 487,
+"h": 55,
+"text": "Choose your Wi-Fi",
+"style": "title",
+"font": "literata",
+"size": 56,
+"weight": 400,
+"color": "text",
+"on": "bg",
+"anchor": "ls",
+"at": [
+56,
+184
+]
+},
+{
+"name": "title-rule",
+"kind": "rule",
+"x": 56,
+"y": 224,
+"w": 688,
+"h": 1,
+"color": "line",
+"weight": 1
+},
+{
+"name": "scan.busy.icon",
+"kind": "icon",
+"x": 60,
+"y": 261,
+"w": 32,
+"h": 32,
+"icon": "dots",
+"color": "accent",
+"stroke": 2.5
+},
+{
+"name": "scan.row.label",
+"kind": "text",
+"x": 128,
+"y": 264,
+"w": 238,
+"h": 32,
+"text": "Looking for Wi-Fi",
+"style": "body",
+"font": "sourcesans",
+"size": 34,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "ls",
+"at": [
+128,
+289
+]
+},
+{
+"name": "scan.row",
+"kind": "status",
+"x": 56,
+"y": 225,
+"w": 688,
+"h": 104,
+"label": "first scan running"
+},
+{
+"name": "scan.label",
+"kind": "text",
+"x": 56,
+"y": 1196,
+"w": 157,
+"h": 31,
+"text": "Scan again",
+"style": "action",
+"font": "sourcesans",
+"size": 34,
+"weight": 600,
+"color": "text-3",
+"on": "bg",
+"anchor": "ls",
+"at": [
+56,
+1220
+]
+},
+{
+"name": "scan",
+"kind": "disabled",
+"x": 32,
+"y": 1160,
+"w": 205,
+"h": 96,
+"label": "Scan again"
+},
+{
+"name": "type-name.label",
+"kind": "text",
+"x": 560,
+"y": 1198,
+"w": 184,
+"h": 29,
+"text": "Type a name",
+"style": "action",
+"font": "sourcesans",
+"size": 34,
+"weight": 600,
+"color": "accent",
+"on": "bg",
+"anchor": "ls",
+"at": [
+559,
+1220
+]
+},
+{
+"name": "type-name.underline",
+"kind": "rule",
+"x": 559,
+"y": 1231,
+"w": 185,
+"h": 2,
+"color": "line",
+"weight": 2
+},
+{
+"name": "type-name",
+"kind": "hit",
+"x": 536,
+"y": 1160,
+"w": 232,
+"h": 96,
+"target": "text-action",
+"label": "Type a name"
+}
+],
 "02e-wifi-none@landscape": [
 {
 "name": "back.icon",
@@ -37685,6 +38089,562 @@
 "anchor": "ls",
 "at": [
 104,
+1196
+]
+},
+{
+"name": "tap.hint.settings",
+"kind": "text",
+"x": 56,
+"y": 1216,
+"w": 575,
+"h": 31,
+"text": "For Settings, hold two fingers on the screen",
+"style": "meta",
+"font": "sourcesans",
+"size": 32,
+"weight": 400,
+"color": "text-3",
+"on": "surface",
+"anchor": "ls",
+"at": [
+56,
+1240
+]
+}
+],
+"20x-sample-photos@landscape": [
+{
+"name": "photo",
+"kind": "photo",
+"x": 40,
+"y": 0,
+"w": 1200,
+"h": 800,
+"placeholder": "A"
+},
+{
+"name": "sample",
+"kind": "panel",
+"x": 32,
+"y": 588,
+"w": 711,
+"h": 180,
+"tier": "room",
+"save_under": [
+24,
+580,
+751,
+776
+]
+},
+{
+"name": "sample.line[0]",
+"kind": "text",
+"x": 80,
+"y": 631,
+"w": 616,
+"h": 86,
+"text": "Sample photos",
+"style": "room",
+"font": "sourcesans",
+"size": 96,
+"weight": 600,
+"color": "text",
+"on": "surface",
+"anchor": "ls",
+"at": [
+80,
+698
+]
+}
+],
+"20x-sample-photos@portrait": [
+{
+"name": "photo",
+"kind": "photo",
+"x": 0,
+"y": 373,
+"w": 800,
+"h": 533,
+"placeholder": "A"
+},
+{
+"name": "sample",
+"kind": "panel",
+"x": 32,
+"y": 1068,
+"w": 711,
+"h": 180,
+"tier": "room",
+"save_under": [
+24,
+1060,
+751,
+1256
+]
+},
+{
+"name": "sample.line[0]",
+"kind": "text",
+"x": 80,
+"y": 1111,
+"w": 616,
+"h": 86,
+"text": "Sample photos",
+"style": "room",
+"font": "sourcesans",
+"size": 96,
+"weight": 600,
+"color": "text",
+"on": "surface",
+"anchor": "ls",
+"at": [
+80,
+1178
+]
+}
+],
+"20x-sample-photos-bar@landscape": [
+{
+"name": "photo",
+"kind": "photo",
+"x": 40,
+"y": 0,
+"w": 1200,
+"h": 800,
+"placeholder": "A"
+},
+{
+"name": "tap-band",
+"kind": "panel",
+"x": 0,
+"y": 568,
+"w": 1280,
+"h": 232,
+"tier": "arm",
+"save_under": [
+0,
+558,
+1280,
+800
+]
+},
+{
+"name": "zone.prev",
+"kind": "hit",
+"x": 0,
+"y": 0,
+"w": 426,
+"h": 558,
+"target": "zone",
+"label": "Previous photo"
+},
+{
+"name": "zone.centre",
+"kind": "hit",
+"x": 426,
+"y": 0,
+"w": 427,
+"h": 558,
+"target": "zone",
+"label": "Show controls"
+},
+{
+"name": "zone.next",
+"kind": "hit",
+"x": 853,
+"y": 0,
+"w": 427,
+"h": 558,
+"target": "zone",
+"label": "Next photo"
+},
+{
+"name": "tap.album",
+"kind": "text",
+"x": 96,
+"y": 611,
+"w": 213,
+"h": 32,
+"text": "Sample photo",
+"style": "label",
+"font": "sourcesans",
+"size": 36,
+"weight": 500,
+"color": "text",
+"on": "surface",
+"anchor": "ls",
+"at": [
+96,
+636
+]
+},
+{
+"name": "tap.meta",
+"kind": "text",
+"x": 96,
+"y": 657,
+"w": 545,
+"h": 30,
+"text": "Built in \u00b7 add your own photos in Settings",
+"style": "meta",
+"font": "sourcesans",
+"size": 32,
+"weight": 400,
+"color": "text-2",
+"on": "surface",
+"anchor": "ls",
+"at": [
+96,
+680
+]
+},
+{
+"name": "tap.next.ring",
+"kind": "icon",
+"x": 1084,
+"y": 612,
+"w": 80,
+"h": 80,
+"icon": "ring",
+"color": "line",
+"stroke": 2.5
+},
+{
+"name": "tap.next.icon",
+"kind": "icon",
+"x": 1104,
+"y": 632,
+"w": 40,
+"h": 40,
+"icon": "next",
+"color": "text",
+"stroke": 2.5
+},
+{
+"name": "tap.next",
+"kind": "hit",
+"x": 1064,
+"y": 596,
+"w": 120,
+"h": 112,
+"target": "icon-action",
+"label": "Next photo"
+},
+{
+"name": "tap.pause.ring",
+"kind": "icon",
+"x": 932,
+"y": 612,
+"w": 80,
+"h": 80,
+"icon": "ring",
+"color": "line",
+"stroke": 2.5
+},
+{
+"name": "tap.pause.icon",
+"kind": "icon",
+"x": 952,
+"y": 632,
+"w": 40,
+"h": 40,
+"icon": "pause",
+"color": "text",
+"stroke": 2.5
+},
+{
+"name": "tap.pause",
+"kind": "hit",
+"x": 912,
+"y": 596,
+"w": 120,
+"h": 112,
+"target": "icon-action",
+"label": "Pause"
+},
+{
+"name": "tap.prev.ring",
+"kind": "icon",
+"x": 780,
+"y": 612,
+"w": 80,
+"h": 80,
+"icon": "ring",
+"color": "line",
+"stroke": 2.5
+},
+{
+"name": "tap.prev.icon",
+"kind": "icon",
+"x": 800,
+"y": 632,
+"w": 40,
+"h": 40,
+"icon": "prev",
+"color": "text",
+"stroke": 2.5
+},
+{
+"name": "tap.prev",
+"kind": "hit",
+"x": 760,
+"y": 596,
+"w": 120,
+"h": 112,
+"target": "icon-action",
+"label": "Previous photo"
+},
+{
+"name": "tap.hint.zones",
+"kind": "text",
+"x": 96,
+"y": 708,
+"w": 557,
+"h": 31,
+"text": "Tap the left or right side for another photo",
+"style": "meta",
+"font": "sourcesans",
+"size": 32,
+"weight": 400,
+"color": "text-3",
+"on": "surface",
+"anchor": "ls",
+"at": [
+96,
+732
+]
+},
+{
+"name": "tap.hint.settings",
+"kind": "text",
+"x": 96,
+"y": 752,
+"w": 575,
+"h": 31,
+"text": "For Settings, hold two fingers on the screen",
+"style": "meta",
+"font": "sourcesans",
+"size": 32,
+"weight": 400,
+"color": "text-3",
+"on": "surface",
+"anchor": "ls",
+"at": [
+96,
+776
+]
+}
+],
+"20x-sample-photos-bar@portrait": [
+{
+"name": "photo",
+"kind": "photo",
+"x": 0,
+"y": 373,
+"w": 800,
+"h": 533,
+"placeholder": "A"
+},
+{
+"name": "tap-band",
+"kind": "panel",
+"x": 0,
+"y": 920,
+"w": 800,
+"h": 360,
+"tier": "arm",
+"save_under": [
+0,
+910,
+800,
+1280
+]
+},
+{
+"name": "zone.prev",
+"kind": "hit",
+"x": 0,
+"y": 0,
+"w": 266,
+"h": 910,
+"target": "zone",
+"label": "Previous photo"
+},
+{
+"name": "zone.centre",
+"kind": "hit",
+"x": 266,
+"y": 0,
+"w": 267,
+"h": 910,
+"target": "zone",
+"label": "Show controls"
+},
+{
+"name": "zone.next",
+"kind": "hit",
+"x": 533,
+"y": 0,
+"w": 267,
+"h": 910,
+"target": "zone",
+"label": "Next photo"
+},
+{
+"name": "tap.album",
+"kind": "text",
+"x": 56,
+"y": 963,
+"w": 213,
+"h": 32,
+"text": "Sample photo",
+"style": "label",
+"font": "sourcesans",
+"size": 36,
+"weight": 500,
+"color": "text",
+"on": "surface",
+"anchor": "ls",
+"at": [
+56,
+988
+]
+},
+{
+"name": "tap.meta",
+"kind": "text",
+"x": 56,
+"y": 1009,
+"w": 545,
+"h": 30,
+"text": "Built in \u00b7 add your own photos in Settings",
+"style": "meta",
+"font": "sourcesans",
+"size": 32,
+"weight": 400,
+"color": "text-2",
+"on": "surface",
+"anchor": "ls",
+"at": [
+56,
+1032
+]
+},
+{
+"name": "tap.prev.ring",
+"kind": "icon",
+"x": 184,
+"y": 1064,
+"w": 80,
+"h": 80,
+"icon": "ring",
+"color": "line",
+"stroke": 2.5
+},
+{
+"name": "tap.prev.icon",
+"kind": "icon",
+"x": 204,
+"y": 1084,
+"w": 40,
+"h": 40,
+"icon": "prev",
+"color": "text",
+"stroke": 2.5
+},
+{
+"name": "tap.prev",
+"kind": "hit",
+"x": 164,
+"y": 1048,
+"w": 120,
+"h": 112,
+"target": "icon-action",
+"label": "Previous photo"
+},
+{
+"name": "tap.pause.ring",
+"kind": "icon",
+"x": 360,
+"y": 1064,
+"w": 80,
+"h": 80,
+"icon": "ring",
+"color": "line",
+"stroke": 2.5
+},
+{
+"name": "tap.pause.icon",
+"kind": "icon",
+"x": 380,
+"y": 1084,
+"w": 40,
+"h": 40,
+"icon": "pause",
+"color": "text",
+"stroke": 2.5
+},
+{
+"name": "tap.pause",
+"kind": "hit",
+"x": 340,
+"y": 1048,
+"w": 120,
+"h": 112,
+"target": "icon-action",
+"label": "Pause"
+},
+{
+"name": "tap.next.ring",
+"kind": "icon",
+"x": 536,
+"y": 1064,
+"w": 80,
+"h": 80,
+"icon": "ring",
+"color": "line",
+"stroke": 2.5
+},
+{
+"name": "tap.next.icon",
+"kind": "icon",
+"x": 556,
+"y": 1084,
+"w": 40,
+"h": 40,
+"icon": "next",
+"color": "text",
+"stroke": 2.5
+},
+{
+"name": "tap.next",
+"kind": "hit",
+"x": 516,
+"y": 1048,
+"w": 120,
+"h": 112,
+"target": "icon-action",
+"label": "Next photo"
+},
+{
+"name": "tap.hint.zones",
+"kind": "text",
+"x": 56,
+"y": 1172,
+"w": 557,
+"h": 31,
+"text": "Tap the left or right side for another photo",
+"style": "meta",
+"font": "sourcesans",
+"size": 32,
+"weight": 400,
+"color": "text-3",
+"on": "surface",
+"anchor": "ls",
+"at": [
+56,
 1196
 ]
 },

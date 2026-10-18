@@ -67,6 +67,9 @@ static int g_boot_loaded;
 static int g_boot_ready;
 static int g_boot_recovery;
 static int g_using_defaults;
+static int g_samples_return;
+static char g_about_space[80];
+static char g_about_saved[80];
 static int g_quick_cleared;
 static int g_setup_done;
 static int64_t g_defaults_check;
@@ -117,7 +120,8 @@ static int64_t now_ms(void) { return clock_ms(CLOCK_MONOTONIC); }
 static pf_wifi_scr_t wifi_class(const char *id) {
     if (!id) return PF_WIFI_OTHER;
     if (strcmp(id, "01-welcome") == 0) return PF_WIFI_01;
-    if (strcmp(id, "02-wifi-list") == 0 || strcmp(id, "02-wifi-list-scanning") == 0)
+    if (strcmp(id, "02-wifi-list") == 0 || strcmp(id, "02-wifi-list-scanning") == 0 ||
+        strcmp(id, "02-wifi-list-looking") == 0)
         return PF_WIFI_02;
     if (strcmp(id, "02e-wifi-none") == 0) return PF_WIFI_02E;
     if (strcmp(id, "36-settings-wifi") == 0) return PF_WIFI_36;
@@ -125,10 +129,24 @@ static pf_wifi_scr_t wifi_class(const char *id) {
     return PF_WIFI_OTHER;
 }
 
+static void go(const char *id);
+
 static void wifi_note(void) {
     if (!g_wifi || g_pin || g_splashing) return;
     pf_wifi_sched_set_screen(g_wifi, now_ms(), wifi_class(g_screen), g_blank);
 }
+
+static void open_wifi_list(void) {
+    const char *id = "02-wifi-list";
+    if (g_wifi && !g_pin) {
+        pf_wifi_sched_set_screen(g_wifi, now_ms(), PF_WIFI_02, g_blank);
+        id = pf_wifi_sched_list_screen(g_wifi);
+    }
+    go(id);
+}
+
+static void show_samples(void);
+static int take_samples_on_nav(void);
 
 static void bl_percent(int pct) {
     int level = -1;
@@ -524,6 +542,7 @@ static int settings_screen(void) {
 
 static void enter_slideshow(void) {
     g_show_slide = 1;
+    if (g_slide) pf_slide_resume(g_slide, now_ms());
     if (g_photos && pf_show_count(g_photos) > 0) go(pf_show_screen(g_photos, now_ms()));
     else go("20e-no-photos-yet");
 }
@@ -568,6 +587,10 @@ static void on_settings_click(const char *name) {
 static void on_slide_click(const char *name) {
     int64_t t = now_ms();
     if (!g_photos) return;
+    if ((strcmp(name, "zone.prev") == 0 || strcmp(name, "zone.next") == 0 ||
+         strcmp(name, "tap.prev") == 0 || strcmp(name, "tap.next") == 0) &&
+        take_samples_on_nav())
+        return;
     if (strcmp(name, "zone.prev") == 0) pf_show_tap(g_photos, t, 10, 10);
     else if (strcmp(name, "zone.next") == 0) pf_show_tap(g_photos, t, 1000, 10);
     else if (strcmp(name, "zone.centre") == 0) pf_show_tap(g_photos, t, 640, 10);
@@ -601,17 +624,18 @@ static void on_click(const pf_el_t *el, void *ud) {
             apply_ready_light(0);
             return;
         }
-        go("02-wifi-list");
+        open_wifi_list();
         return;
     }
     if (strcmp(name, "back") == 0) {
         if (strcmp(g_screen, "02-wifi-list") == 0 || strcmp(g_screen, "02-wifi-list-scanning") == 0 ||
+            strcmp(g_screen, "02-wifi-list-looking") == 0 ||
             strcmp(g_screen, "02e-wifi-none") == 0)
             go("01-welcome");
-        else if (strcmp(g_screen, "03-wifi-password") == 0) go("02-wifi-list");
-        else if (strcmp(g_screen, "04e-wifi-wrong-password") == 0) go("02-wifi-list");
+        else if (strcmp(g_screen, "03-wifi-password") == 0) open_wifi_list();
+        else if (strcmp(g_screen, "04e-wifi-wrong-password") == 0) open_wifi_list();
         else if (strcmp(g_screen, "05-sources") == 0 || strcmp(g_screen, "05b-sources-problem") == 0 ||
-                 strcmp(g_screen, "05e-sources-empty") == 0) go("02-wifi-list");
+                 strcmp(g_screen, "05e-sources-empty") == 0) open_wifi_list();
         else if (strcmp(g_screen, "05m-nas-code-mismatch") == 0) go("05-sources");
         else if (strcmp(g_screen, "05s-settings-photo-sources") == 0)
             fprintf(stderr, "pf1007: settings list is not a designed screen\n");
@@ -629,9 +653,10 @@ static void on_click(const pf_el_t *el, void *ud) {
         else if (strcmp(g_screen, "12-power-menu") == 0) go(g_back);
         return;
     }
-    if (strcmp(name, "cancel") == 0) { g_wait = 0; go("02-wifi-list"); return; }
+    if (strcmp(name, "cancel") == 0) { g_wait = 0; open_wifi_list(); return; }
     if (strncmp(name, "net[", 4) == 0) { go("03-wifi-password"); return; }
     if (strcmp(name, "scan") == 0 || strcmp(name, "rescan") == 0) {
+        if (g_wifi && !pf_wifi_sched_scan_enabled(g_wifi)) return;
         if (g_wifi) pf_wifi_sched_scan_again(g_wifi, now_ms());
         fprintf(stderr, "pf1007: scan again\n");
         go("02-wifi-list-scanning");
@@ -664,7 +689,7 @@ static void on_click(const pf_el_t *el, void *ud) {
         else go("03-wifi-password");
         return;
     }
-    if (strcmp(name, "other-net") == 0) { go("02-wifi-list"); return; }
+    if (strcmp(name, "other-net") == 0) { open_wifi_list(); return; }
     if (strncmp(name, "src[", 4) == 0) { go("07-source-detail"); return; }
     if (strcmp(name, "add") == 0) { go("06-add-source"); return; }
     if (strcmp(name, "src.synology") == 0) { go("06a-synology-form"); return; }
@@ -899,6 +924,7 @@ static const char *caption_text_for(const char *name) {
     else
         return NULL;
     id = pf_slide_shown(g_slide);
+    if (pf_slide_is_sample(g_slide, id)) return NULL;
     cap[0] = 0;
     if (line == 2) {
         char album[96], date[64];
@@ -920,6 +946,18 @@ static const char *text_for(const pf_el_t *el, const char *layout_text, void *ud
     (void)ud;
     cap = caption_text_for(name);
     if (cap) return cap;
+    if (!g_pin && strcmp(g_screen, "32-settings-about") == 0 && name &&
+        (strcmp(name, "about[3].value") == 0 || strcmp(name, "about[4].value") == 0)) {
+        int n = 0;
+        uint64_t saved_b = 0, free_b = 0, total_b = 0;
+        if (pf_saved_usage(g_photo_resolved, pf_defaults_dir(), &n, &saved_b, &free_b, &total_b) != 0)
+            return NULL;
+        if (pf_about_format(n, saved_b, free_b, total_b, g_about_saved, sizeof g_about_saved,
+                            g_about_space, sizeof g_about_space) != 0)
+            return NULL;
+        if (strcmp(name, "about[3].value") == 0) return g_about_space;
+        return g_about_saved;
+    }
     if (g_show_slide && g_slide && strcmp(name, "status.line[0]") == 0 &&
         pf_slide_view(g_slide, now_ms()) == PF_VIEW_FAIL)
         return "Can't show some photos";
@@ -1048,9 +1086,17 @@ void pf_app_mt_frame(int64_t t_ms, const pf_mt_edge_t *edges, int nedges,
         g_dirty = 1;
     }
     kind = pf_gesture_pointer(&g_gest, t_ms, lx, ly, primary_down, n_down);
-    if (kind == PF_GEST_TAP) pf_show_tap(g_photos, t_ms, lx, ly);
-    else if (kind == PF_GEST_SWIPE_NEXT) pf_show_go(g_photos, t_ms, 1);
-    else if (kind == PF_GEST_SWIPE_PREV) pf_show_go(g_photos, t_ms, -1);
+    if (kind == PF_GEST_SWIPE_NEXT || kind == PF_GEST_SWIPE_PREV) {
+        if (!take_samples_on_nav()) pf_show_go(g_photos, t_ms, kind == PF_GEST_SWIPE_NEXT ? 1 : -1);
+    } else if (kind == PF_GEST_TAP) {
+        int bottom = pf_slide_bar_up(g_slide, t_ms) ? 558 : -1;
+        pf_zone_t z = pf_zone_at(1280, bottom, lx, ly);
+        if ((z == PF_ZONE_PREV || z == PF_ZONE_NEXT) && take_samples_on_nav()) {
+            g_dirty = 1;
+            return;
+        }
+        pf_show_tap(g_photos, t_ms, lx, ly);
+    }
     if (kind != PF_GEST_NONE) g_dirty = 1;
 }
 
@@ -1082,7 +1128,7 @@ static void watch_close(void) {
 static void watch_user_dir(void) {
     uint32_t mask = IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE | IN_DELETE | IN_MOVED_FROM;
     watch_close();
-    if (!g_using_defaults || !g_photo_resolved[0]) return;
+    if (!g_photo_resolved[0]) return;
     g_watch_fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
     if (g_watch_fd < 0) return;
     if (inotify_add_watch(g_watch_fd, g_photo_resolved, mask) < 0) {
@@ -1107,11 +1153,38 @@ static void open_user_or_defaults(int setup) {
         pf_show_close(g_photos);
         g_photos = pf_show_open(pf_defaults_dir(), NULL);
         g_using_defaults = 1;
+        if (g_photos) pf_show_set_samples(g_photos, 1);
     }
     g_slide = g_photos ? pf_show_slide(g_photos) : NULL;
     bind_slide_prefs();
-    if (g_using_defaults) watch_user_dir();
-    else watch_close();
+    g_samples_return = 0;
+    watch_user_dir();
+}
+
+static void show_samples(void) {
+    if (pf_dir_has_photos(g_photo_resolved) || !pf_dir_has_photos(pf_defaults_dir())) {
+        g_samples_return = 0;
+        return;
+    }
+    if (g_photos) pf_show_close(g_photos);
+    g_photos = pf_show_open(pf_defaults_dir(), NULL);
+    g_using_defaults = 1;
+    g_samples_return = 0;
+    if (g_photos) pf_show_set_samples(g_photos, 1);
+    g_slide = g_photos ? pf_show_slide(g_photos) : NULL;
+    bind_slide_prefs();
+    watch_user_dir();
+    enter_slideshow();
+}
+
+static int take_samples_on_nav(void) {
+    if (!g_samples_return || g_pin) return 0;
+    if (pf_dir_has_photos(g_photo_resolved)) {
+        g_samples_return = 0;
+        return 0;
+    }
+    show_samples();
+    return 1;
 }
 
 static void leave_splash(void) {
@@ -1406,17 +1479,11 @@ void pf_app_idle(void) {
     if (g_wifi && !g_pin && !g_splashing) {
         pf_wifi_sched_tick(g_wifi, t);
         if (!g_blank && wifi_class(g_screen) == PF_WIFI_02) {
-            if (pf_wifi_sched_allow_02e(g_wifi)) go("02e-wifi-none");
-            else if (pf_wifi_sched_still_looking(g_wifi) &&
-                     strcmp(g_screen, "02-wifi-list-scanning") != 0)
-                go("02-wifi-list-scanning");
-            else if (!pf_wifi_sched_still_looking(g_wifi) &&
-                     strcmp(g_screen, "02-wifi-list-scanning") == 0 &&
-                     pf_wifi_sched_show_list(g_wifi))
-                go("02-wifi-list");
+            const char *id = pf_wifi_sched_list_screen(g_wifi);
+            if (id && strcmp(g_screen, id) != 0) go(id);
         }
     }
-    if (g_using_defaults && !g_pin && g_boot_ready && !g_splashing) {
+    if (!g_pin && g_boot_ready && !g_splashing && g_photo_resolved[0]) {
         int due = 0;
         pf_app_watch_drain();
         /* Once at entry, on an inotify wake, or on each natural wake when
@@ -1426,17 +1493,18 @@ void pf_app_idle(void) {
         if (due) {
             g_defaults_check = t;
             g_watch_pending = 0;
-            if (pf_dir_has_photos(g_photo_resolved)) {
-                pf_show_close(g_photos);
-                g_photos = pf_show_open(g_photo_resolved, NULL);
-                g_slide = g_photos ? pf_show_slide(g_photos) : NULL;
-                g_using_defaults = 0;
-                watch_close();
-                bind_slide_prefs();
-                if (g_show_slide) enter_slideshow();
+            if (g_using_defaults && g_photos && pf_dir_has_photos(g_photo_resolved))
+                pf_show_offer(g_photos, g_photo_resolved);
+            if (!g_using_defaults && g_show_slide) {
+                if (!pf_dir_has_photos(g_photo_resolved) && pf_dir_has_photos(pf_defaults_dir()))
+                    g_samples_return = 1;
+                else
+                    g_samples_return = 0;
             }
         }
     }
+    if (g_samples_return && g_show_slide && !g_pin && g_slide && pf_slide_auto_due(g_slide, t))
+        show_samples();
     if (strcmp(g_screen, "12-power-menu") == 0 && t - g_opened > 30000) {
         go(g_back[0] ? g_back : "01-welcome");
     }
@@ -1470,6 +1538,11 @@ void pf_app_idle(void) {
     }
     if (g_show_slide && !g_pin && g_photos) {
         if (pf_show_pump(g_photos, t)) g_dirty = 1;
+        if (g_using_defaults && g_slide && pf_slide_count(g_slide) > 0 &&
+            !pf_slide_any_sample(g_slide)) {
+            g_using_defaults = 0;
+            watch_user_dir();
+        }
     }
     if (settings_screen() && t - g_opened > 120000) enter_slideshow();
     if (g_dirty) pf_app_render();
@@ -1492,6 +1565,7 @@ void pf_app_power(int action) {
             if (g_blank) pf_backlight_blank(g_bl);
             else pf_backlight_unblank(g_bl);
         }
+        if (!g_blank && g_show_slide && g_slide) pf_slide_resume(g_slide, now_ms());
         wifi_note();
         fprintf(stderr, "pf1007: screen blank %d\n", g_blank);
     }
@@ -1523,6 +1597,7 @@ void pf_app_test_launch(const char *config_dir, const char *photo_dir,
     g_boot_finished = 1;
     g_show_slide = 0;
     g_using_defaults = 0;
+    g_samples_return = 0;
     g_defaults_check = 0;
     g_blank = 0;
     g_hold_on = 0;

@@ -37,7 +37,8 @@ typedef enum {
     PF_VIEW_FAIL,
     PF_VIEW_PAUSED,
     PF_VIEW_CAPTION,
-    PF_VIEW_EMPTY
+    PF_VIEW_EMPTY,
+    PF_VIEW_SAMPLE
 } pf_slide_view_t;
 
 typedef enum {
@@ -80,6 +81,19 @@ const char *pf_slide_when_at(const pf_slide_t *s, int index);
 int pf_slide_caption_line(const pf_slide_t *s, int index, int line, char *out, size_t n);
 /* Landscape and portrait rendition paths. Does not change the display name. */
 void pf_slide_set_renditions(pf_slide_t *s, int index, const char *land, const char *port);
+/* Built-in sample. Drives the 20x chip, the sample bar, and caption suppression. */
+void pf_slide_set_sample(pf_slide_t *s, int index, int sample);
+int pf_slide_is_sample(const pf_slide_t *s, int index);
+int pf_slide_any_sample(const pf_slide_t *s);
+int pf_slide_user_count(const pf_slide_t *s);
+/* Append. Dedup by landscape path, else by file name. -1 when full.
+   A non-sample added while a sample decode is in flight retargets that decode. */
+int pf_slide_add(pf_slide_t *s, const char *file, const char *album,
+                 const char *land, const char *port, int sample);
+/* Arm 20x. A sample already on screen starts the 10 s window immediately. */
+void pf_slide_resume(pf_slide_t *s, int64_t now);
+/* 1 when the interval is due, including a one-photo show that would not move. */
+int pf_slide_auto_due(const pf_slide_t *s, int64_t now);
 void pf_slide_note_cache(pf_slide_t *s, int dir, int id);
 
 int pf_caption_ms(int interval_s, int mode);
