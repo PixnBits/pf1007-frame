@@ -31,6 +31,12 @@ void pf_kbd_symbols(pf_kbd_t *k) {
     else k->layer = PF_KBD_SYMBOLS;
 }
 
+void pf_kbd_letters(pf_kbd_t *k) {
+    if (!k) return;
+    k->layer = PF_KBD_LOWER;
+    k->last_shift_ms = 0;
+}
+
 pf_kbd_layer_t pf_kbd_layer(const pf_kbd_t *k) {
     return k ? k->layer : PF_KBD_LOWER;
 }
@@ -62,11 +68,23 @@ const char *pf_kbd_face(const pf_kbd_t *k, const char *id) {
     c = id[0];
     layer = k->layer;
     if (layer == PF_KBD_SYMBOLS && c >= 'a' && c <= 'z') c = sym_char(c);
+    else if (layer == PF_KBD_SYMBOLS && c == '.') c = '[';
+    else if (layer == PF_KBD_SYMBOLS && c == '-') c = ']';
     else if ((layer == PF_KBD_UPPER || layer == PF_KBD_CAPS) && c >= 'a' && c <= 'z')
         c = (char)(c - 'a' + 'A');
     buf[0] = c;
     buf[1] = 0;
     return buf;
+}
+
+const char *pf_kbd_wide_space(const pf_kbd_t *k, int key_x, int key_w, int pointer_x) {
+    int third;
+    if (!k || k->layer != PF_KBD_SYMBOLS || key_w <= 200) return " ";
+    if (key_w < 1) return " ";
+    third = (pointer_x - key_x) * 3 / key_w;
+    if (third <= 0) return "`";
+    if (third == 1) return " ";
+    return "|";
 }
 
 int pf_kbd_commit(pf_kbd_t *k, const char *id, char *out, size_t n) {

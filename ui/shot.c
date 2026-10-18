@@ -127,5 +127,5 @@ void pf_shot_opts(pf_render_opts_t *opt, int night) {
     memset(opt, 0, sizeof *opt);
     opt->night = night ? 1 : 0;
     opt->photo_for = shot_photo;
-    opt->draw_touch = 1;
+    opt->draw_touch = 0;
 }

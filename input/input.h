@@ -59,6 +59,12 @@ void pf_hold_reset(pf_hold_t *h);
 pf_hold_state_t pf_hold_event(pf_hold_t *h, int64_t t_ms, int id, int x, int y, int down);
 pf_hold_state_t pf_hold_poll(pf_hold_t *h, int64_t t_ms);
 float pf_hold_progress(const pf_hold_t *h, int64_t t_ms);
+int pf_hold_is_active(const pf_hold_t *h);
+void pf_hold_centroid(const pf_hold_t *h, int *x, int *y);
+int64_t pf_hold_t0(const pf_hold_t *h);
+/* Panel 600x152. Lower half of the screen puts it at y 24; otherwise bottom. */
+int pf_hold_panel_x(int screen_w);
+int pf_hold_panel_y(int centroid_y, int screen_h);
 
 /* p(t) = 0.15 + 0.85 * min(t/T, 1). elapsed <= 0 is the touch-down jump. */
 float pf_hold_fraction(int64_t elapsed_ms, int64_t duration_ms);

@@ -17,12 +17,20 @@ typedef struct pf_render_opts {
     /* Return 0 and fill *out to draw a decoded photo. NULL keeps the flat stand-in. */
     int (*photo_for)(const pf_el_t *el, int portrait, pf_photo_frame_t *out, void *ud);
     void *photo_ud;
-    /* Screenshot and --screen set draw_touch. The live frame leaves it 0. */
+    /* Screenshot and --screen leave draw_touch at 0. The design PNGs do not paint it. */
     int draw_touch;
     int live_keys;
     int shift_filled;
     int symbols;
     int caret_live;
+    /* 1 upper review, 2 caps review. 0 is the layout layer. */
+    int review_case;
+    /* Live busy dots. Screenshots leave this 0 and draw the all-accent glyph. */
+    int dots_live;
+    /* Live two-finger Settings hold, drawn on the slideshow. Not screen 10. */
+    int hold_live;
+    int hold_x, hold_y;
+    int hold_fill_px;
     const char *preview;
     int preview_x, preview_y, preview_w, preview_h;
     /* -1 keeps the layout value. */
@@ -42,5 +50,7 @@ typedef struct pf_render_opts {
 void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt);
 void pf_render_blank(int w, int h);
 void pf_render_kit(int w, int h);
+/* Resize the live hold fill. No-op until a hold panel has been drawn. */
+void pf_render_hold_fill(int fill_px);
 
 #endif

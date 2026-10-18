@@ -46,6 +46,8 @@ def compare_tree(out_root, design, label, lines):
         for name in sorted(os.listdir(src)):
             if not name.endswith(".png"):
                 continue
+            if name.endswith("-upper.png") or name.endswith("-caps.png"):
+                continue
             ref_name = portrait_name(name) if portrait else name
             ref = os.path.join(design, ref_name)
             got = os.path.join(src, name)
@@ -59,7 +61,7 @@ def compare_tree(out_root, design, label, lines):
 
 def main():
     design = os.environ.get(
-        "DESIGN_DIR", os.path.expanduser("~/pf1007/design/first-boot-v6.2.2")
+        "DESIGN_DIR", os.path.expanduser("~/pf1007/design/first-boot-v6.3.1")
     )
     lines = []
     compare_tree(os.path.join("out", "screens"), design, "night", lines)

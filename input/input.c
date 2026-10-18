@@ -144,6 +144,7 @@ struct pf_hold {
     int done;
     int cancel;
     int64_t t0;
+    int cx, cy;
 };
 
 static int slot_dist2(int x0, int y0, int x1, int y1) {
@@ -159,7 +160,7 @@ static int count_down(const pf_hold_t *h) {
 }
 
 static void begin_hold(pf_hold_t *h, int64_t t_ms) {
-    int i;
+    int i, n = 0, sx = 0, sy = 0;
     h->active = 1;
     h->done = 0;
     h->cancel = 0;
@@ -168,6 +169,13 @@ static void begin_hold(pf_hold_t *h, int64_t t_ms) {
         if (!h->s[i].used || !h->s[i].down) continue;
         h->s[i].ox = h->s[i].x;
         h->s[i].oy = h->s[i].y;
+        sx += h->s[i].x;
+        sy += h->s[i].y;
+        n++;
+    }
+    if (n) {
+        h->cx = sx / n;
+        h->cy = sy / n;
     }
 }
 
@@ -352,6 +360,28 @@ float pf_hold_progress(const pf_hold_t *h, int64_t t_ms) {
     if (!h || !h->active || h->cancel) return 0.f;
     if (h->done) return 1.f;
     return pf_hold_fraction(t_ms - h->t0, h->duration_ms);
+}
+
+int pf_hold_is_active(const pf_hold_t *h) {
+    return h && h->active && !h->cancel && !h->done;
+}
+
+void pf_hold_centroid(const pf_hold_t *h, int *x, int *y) {
+    if (x) *x = h ? h->cx : 0;
+    if (y) *y = h ? h->cy : 0;
+}
+
+int64_t pf_hold_t0(const pf_hold_t *h) {
+    return h ? h->t0 : 0;
+}
+
+int pf_hold_panel_x(int screen_w) {
+    return (screen_w - 600) / 2;
+}
+
+int pf_hold_panel_y(int centroid_y, int screen_h) {
+    if (centroid_y >= screen_h / 2) return 24;
+    return screen_h - 24 - 152;
 }
 
 struct pf_btn_hold {

@@ -13,7 +13,7 @@ from PIL import Image
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DESIGN = os.environ.get(
-    "DESIGN_DIR", os.path.expanduser("~/pf1007/design/first-boot-v6.2.2")
+    "DESIGN_DIR", os.path.expanduser("~/pf1007/design/first-boot-v6.3.1")
 )
 
 LETTERS = {
@@ -35,7 +35,7 @@ def main():
             im = Image.open(path).convert("RGB")
         else:
             im = Image.new("RGB", size, color)
-        im.save(out, "JPEG", quality=90)
+        im.save(out, "JPEG", quality=100)
     exe = os.path.join(ROOT, "out", "bin", "pf1007-prescale")
     subprocess.check_call([exe, src, dst])
 

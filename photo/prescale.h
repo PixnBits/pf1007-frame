@@ -3,14 +3,14 @@
 
 /* Two contain-fit renditions of each JPEG: <=1280x800 and <=800x1280.
    The UI never scales. DCT scale is the smallest M/8 whose oriented output
-   is still at least the fit size (the 4000x3000 example). SPEC prose says
-   "largest"; see docs/OPEN_QUESTIONS.md. */
+   is still at least the fit size (the 4000x3000 example). */
 
 int pf_contain_fit(int src_w, int src_h, int box_w, int box_h, int *fit_w, int *fit_h);
 
-/* Cache JPEG quality. EXIF orientation is baked into the pixels; the file
-   itself has no orientation tag. */
+/* Cache JPEG quality. Default 90. EXIF orientation is baked into the pixels;
+   the file itself has no orientation tag. */
 int pf_prescale_jpeg_quality(void);
+void pf_prescale_set_quality(int quality);
 
 /* Returns M in 1..8. Writes the contain-fit size after EXIF orientation. */
 int pf_prescale_dct_m(int raw_w, int raw_h, int orient, int box_w, int box_h,

@@ -5,6 +5,7 @@
 #include "shot.h"
 #include "app.h"
 #include "screen_names.h"
+#include "type.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -116,6 +117,26 @@ static int render_theme(int night) {
             snprintf(path, sizeof path, "%s/%dx%d/kit.png", root, w, h);
             if (shoot(path, w, h) != 0) return 1;
         }
+        if (night) {
+            const pf_layout_t *base = pf_layout_get("03-wifi-password", pass);
+            int review;
+            if (!base) return 1;
+            for (review = 1; review <= 2; review++) {
+                char path[320];
+                lv_obj_t *old;
+                pf_render_opts_t case_opt;
+                if (ensure(base->w, base->h) != 0) return 1;
+                old = lv_screen_active();
+                pf_shot_opts(&case_opt, 1);
+                case_opt.review_case = review;
+                if (review == 2) case_opt.shift_filled = 1;
+                pf_render_layout(base, &case_opt);
+                drop_old(old);
+                snprintf(path, sizeof path, "%s/%dx%d/03-wifi-password-%s.png",
+                         root, base->w, base->h, review == 1 ? "upper" : "caps");
+                if (shoot(path, base->w, base->h) != 0) return 1;
+            }
+        }
     }
     return 0;
 }
@@ -142,6 +163,28 @@ static int rows_differ(const uint8_t *a, const uint8_t *b, const char *name) {
     return 0;
 }
 
+static int match_alias(const char *alias, int review, uint8_t *shot, uint8_t *live) {
+    const pf_layout_t *L = pf_layout_get("03-wifi-password", 0);
+    pf_render_opts_t opt;
+    lv_obj_t *old;
+    if (!L) return 1;
+    memset(g_px, 0, (size_t)g_stride * 800u);
+    old = lv_screen_active();
+    pf_shot_opts(&opt, 1);
+    opt.review_case = review;
+    if (review == 2) opt.shift_filled = 1;
+    pf_render_layout(L, &opt);
+    drop_old(old);
+    grab(shot);
+    memset(g_px, 0, (size_t)g_stride * 800u);
+    old = lv_screen_active();
+    pf_app_jump(alias);
+    pf_app_render();
+    drop_old(old);
+    grab(live);
+    return rows_differ(shot, live, alias);
+}
+
 /* Every landscape --screen framebuffer against the screenshot renderer. */
 static int match_screens(void) {
     char dir[] = "/tmp/pf1007-match-XXXXXX";
@@ -153,6 +196,7 @@ static int match_screens(void) {
         return 1;
     }
     if (ensure(1280, 800) != 0 || g_stride < 1280 * 4) return 1;
+    if (pf_type_self_test() != 0) return 1;
     shot = (uint8_t *)malloc(1280u * 800u * 4u);
     live = (uint8_t *)malloc(1280u * 800u * 4u);
     if (!shot || !live) return 1;
@@ -181,6 +225,8 @@ static int match_screens(void) {
         grab(live);
         if (rows_differ(shot, live, name)) return 1;
     }
+    if (match_alias("03-wifi-password-upper", 1, shot, live) != 0) return 1;
+    if (match_alias("03-wifi-password-caps", 2, shot, live) != 0) return 1;
     printf("match %d\n", n);
     free(shot);
     free(live);

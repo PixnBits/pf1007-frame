@@ -1,7 +1,7 @@
 /*******************************************************************************
  * Size: 80 px
  * Bpp: 4
- * Opts: --font /home/pixnbits/projects/pf1007-frame/third_party/fonts/Literata72pt-Regular.ttf --size 80 --bpp 4 --no-compress --format lvgl --lv-font-name pf_font_display --lv-include lvgl.h -o /home/pixnbits/projects/pf1007-frame/ui/fonts/pf_font_display.c --symbols Welcome to your photo frame
+ * Opts: --font /tmp/tmp.votYRnjQsx/k-pf_font_display.ttf --size 80 --bpp 4 --no-compress --format lvgl --lv-font-name pf_font_display --lv-include lvgl.h -o /home/pixnbits/projects/pf1007-frame/ui/fonts/pf_font_display.c --symbols Welcome to your photo frame
  ******************************************************************************/
 
 #ifdef LV_LVGL_H_INCLUDE_SIMPLE
@@ -2023,7 +2023,52 @@ static const lv_font_fmt_txt_cmap_t cmaps[] =
     }
 };
 
+/*-----------------
+ *    KERNING
+ *----------------*/
 
+
+/*Map glyph_ids to kern left classes*/
+static const uint8_t kern_left_class_mapping[] =
+{
+    0, 0, 1, 2, 3, 4, 5, 2,
+    6, 2, 4, 4, 7, 8, 9, 10
+};
+
+/*Map glyph_ids to kern right classes*/
+static const uint8_t kern_right_class_mapping[] =
+{
+    0, 0, 1, 2, 3, 3, 4, 5,
+    5, 6, 3, 6, 6, 7, 8, 9
+};
+
+/*Kern values between classes*/
+static const int8_t kern_class_values[] =
+{
+    0, -83, -70, -13, 0, -58, -32, -45,
+    -38, 0, 0, -6, 0, 0, -6, -26,
+    -26, -58, 0, 0, -6, 0, -13, 0,
+    0, -6, 0, 0, 0, 0, -6, -13,
+    -13, -19, -13, -19, 0, 19, -26, 0,
+    0, 0, 0, 0, 0, 0, -6, -13,
+    0, 0, -6, -19, -26, -19, 0, -6,
+    -13, 0, -19, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, -13, -6, 0,
+    -51, 0, -13, 0, 0, 0, -19, -13,
+    -38, 0, -26, -32, 0, -32, 0, 0,
+    0, 0
+};
+
+
+/*Collect the kern class' data in one place*/
+static const lv_font_fmt_txt_kern_classes_t kern_classes =
+{
+    .class_pair_values   = kern_class_values,
+    .left_class_mapping  = kern_left_class_mapping,
+    .right_class_mapping = kern_right_class_mapping,
+    .left_class_cnt      = 10,
+    .right_class_cnt     = 9,
+};
 
 /*--------------------
  *  ALL CUSTOM DATA
@@ -2042,11 +2087,11 @@ static lv_font_fmt_txt_dsc_t font_dsc = {
     .glyph_bitmap = glyph_bitmap,
     .glyph_dsc = glyph_dsc,
     .cmaps = cmaps,
-    .kern_dsc = NULL,
-    .kern_scale = 0,
+    .kern_dsc = &kern_classes,
+    .kern_scale = 16,
     .cmap_num = 1,
     .bpp = 4,
-    .kern_classes = 0,
+    .kern_classes = 1,
     .bitmap_format = 0,
 #if LVGL_VERSION_MAJOR == 8
     .cache = &cache

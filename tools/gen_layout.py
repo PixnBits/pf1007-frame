@@ -32,7 +32,7 @@ VARIANTS = ["", "primary", "hold", "char", "mod", "act"]
 ICONS = [
     "", "back", "chev", "wifi", "wifi-off", "lock", "check", "dots",
     "alert", "plus", "minus", "ring", "shift", "bksp", "nas", "album",
-    "pause", "play", "next", "prev", "wifi-x",
+    "pause", "play", "next", "prev", "wifi-x", "space",
 ]
 ANCHORS = {"ls": 1, "ms": 2, "rs": 3}
 TARGETS = [
@@ -246,7 +246,8 @@ typedef enum {
     PF_ICON_PLAY,
     PF_ICON_NEXT,
     PF_ICON_PREV,
-    PF_ICON_WIFI_X
+    PF_ICON_WIFI_X,
+    PF_ICON_SPACE
 } pf_icon_id_t;
 
 enum {
@@ -413,7 +414,11 @@ int pf_cli_parse(int argc, char **argv, pf_cli_t *o);
         if (strcmp(argv[i], "--screen") == 0) {
             if (i + 1 >= argc) { o->error = "missing screen name"; return 1; }
             o->screen = argv[++i];
-            if (pf_screen_find(o->screen) < 0) { o->error = "unknown screen"; return 1; }
+            if (pf_screen_find(o->screen) < 0 &&
+                strcmp(o->screen, "03-wifi-password-upper") != 0 &&
+                strcmp(o->screen, "03-wifi-password-caps") != 0) {
+                o->error = "unknown screen"; return 1;
+            }
             continue;
         }
         if (strcmp(argv[i], "--config-dir") == 0) {

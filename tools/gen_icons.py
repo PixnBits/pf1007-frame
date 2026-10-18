@@ -18,7 +18,10 @@ ICONS = [
     (3, "wifi", [(40, None, lv) for lv in (0, 1, 2, 3)]),
     (4, "wifi-off", [(40, None, lv) for lv in (0, 1, 2, 3)] + [(44, None, 0)]),
     (6, "check", [(28, None, -1), (32, None, -1), (44, None, -1)]),
-    (7, "dots", [(28, None, -1), (32, None, -1)]),
+    # level -1 is the static all-three mask (screenshots). 0/1/2 are one lit dot.
+    (7, "dots", [(28, None, -1), (32, None, -1),
+                 (28, None, 0), (28, None, 1), (28, None, 2),
+                 (32, None, 0), (32, None, 1), (32, None, 2)]),
     (8, "alert", [(28, None, -1), (44, None, -1), (96, 8, -1)]),
     (9, "plus", [(32, None, -1), (40, None, -1)]),
     (10, "minus", [(40, None, -1)]),
@@ -29,6 +32,7 @@ ICONS = [
     (18, "next", [(40, None, -1)]),
     (19, "prev", [(40, None, -1)]),
     (20, "wifi-x", [(96, 8, -1)]),
+    (21, "space", [(40, None, -1)]),
 ]
 
 
@@ -52,8 +56,13 @@ def draw_mask(kind, z, level, stroke):
     elif kind == "check":
         L([(.18, .52), (.42, .76), (.84, .26)], 3)
     elif kind == "dots":
-        for cx in (.2, .5, .8):
+        cxs = (.2, .5, .8)
+        if level in (0, 1, 2):
+            cxs = (cxs[level],)
+        for cx in cxs:
             d.ellipse(((cx - .09) * Z, .41 * Z, (cx + .09) * Z, .59 * Z), fill=255)
+    elif kind == "space":
+        L([(.16, .46), (.16, .66), (.84, .66), (.84, .46)], 2.5)
     elif kind == "alert":
         d.ellipse((.08 * Z, .08 * Z, .92 * Z, .92 * Z), outline=255, width=SW(2.5))
         L([(.5, .27), (.5, .58)], 3)
@@ -166,6 +175,8 @@ const lv_image_dsc_t *pf_icon_dsc(int icon_id, int size, int level);
         c.write("        want = level;\n")
         c.write("    } else if (icon_id == 12) {\n")
         c.write("        want = level == 1 ? 1 : 0;\n")
+        c.write("    } else if (icon_id == 7) {\n")
+        c.write("        want = (level >= 0 && level <= 2) ? level : -1;\n")
         c.write("    } else {\n")
         c.write("        want = -1;\n")
         c.write("    }\n")

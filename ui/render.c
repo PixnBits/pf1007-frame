@@ -2,9 +2,13 @@
 
 #include "fonts.h"
 #include "icons_gen.h"
+#include "specbits.h"
+#include "standin.h"
+#include "type.h"
 
 #include "theme.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 static const pf_render_opts_t *g_opt;
@@ -12,6 +16,15 @@ static const pf_layout_t *g_layout;
 static lv_image_dsc_t g_photo_dsc[4];
 static int g_photo_n;
 static int g_live_caret_x = -1;
+static uint8_t *g_standin_px[2];
+static lv_image_dsc_t g_standin_dsc[2];
+static lv_obj_t *g_hold_clip;
+static int g_hold_track_w;
+static lv_obj_t *g_dot_ov[8];
+static int g_dot_sz[8];
+static int g_dot_n;
+static int g_dot_frame;
+static lv_timer_t *g_dot_timer;
 
 static int name_is(const pf_el_t *e, const char *want) {
     const char *s = pf_str(e->name);
@@ -100,23 +113,6 @@ static int pressed_key(const pf_layout_t *L) {
     return best;
 }
 
-static uint32_t first_cp(const char *s) {
-    const unsigned char *p = (const unsigned char *)s;
-    if (!p || !p[0]) return 0;
-    if (p[0] < 0x80) return p[0];
-    if ((p[0] & 0xE0) == 0xC0 && p[1]) return ((uint32_t)(p[0] & 0x1F) << 6) | (p[1] & 0x3F);
-    if ((p[0] & 0xF0) == 0xE0 && p[1] && p[2])
-        return ((uint32_t)(p[0] & 0x0F) << 12) | ((uint32_t)(p[1] & 0x3F) << 6) | (p[2] & 0x3F);
-    return p[0];
-}
-
-static int glyph_ofs_x(const lv_font_t *font, const char *s) {
-    lv_font_glyph_dsc_t gd;
-    uint32_t cp = first_cp(s);
-    if (!cp || !lv_font_get_glyph_dsc(font, &gd, cp, 0)) return 0;
-    return gd.ofs_x;
-}
-
 static const pf_el_t *find_name(const char *name) {
     int i;
     if (!g_layout || !name) return NULL;
@@ -126,47 +122,68 @@ static const pf_el_t *find_name(const char *name) {
     return NULL;
 }
 
+static const char *review_text(const pf_el_t *e, const char *s) {
+    static char buf[2];
+    const char *nm;
+    if (!g_opt || !g_opt->review_case || !s || !s[0] || s[1]) return s;
+    if (s[0] < 'a' || s[0] > 'z') return s;
+    nm = pf_str(e->name);
+    if (!nm || strncmp(nm, "key.", 4) != 0 || !strstr(nm, ".label")) return s;
+    buf[0] = (char)(s[0] - 'a' + 'A');
+    buf[1] = 0;
+    return buf;
+}
+
 static void draw_text(lv_obj_t *scr, const pf_el_t *e, const char *s) {
     const lv_font_t *font;
-    lv_point_t sz;
-    lv_obj_t *lb;
+    int wpx;
     int x;
     int y;
     int asc;
     int color;
+    uint32_t rgb;
+    uint32_t miss;
     if (!s || !s[0]) return;
+    s = review_text(e, s);
     font = pf_font_for_style(e->style);
-    lv_text_get_size(&sz, s, font, 0, 0, 10000, LV_TEXT_FLAG_NONE);
+    if (!font) return;
+    wpx = pf_type_width_px(font, s);
     asc = (int)font->line_height - (int)font->base_line;
-    if (e->anchor == PF_ANCHOR_MS) x = e->at_x - sz.x / 2;
-    else if (e->anchor == PF_ANCHOR_RS) x = e->at_x - sz.x;
-    else if (e->anchor == PF_ANCHOR_LS) {
-        x = e->at_x;
-        /* Layout ink is e->x. LVGL's ink starts at the pen plus ofs_x.
-           Shift only field values, and only by that bearing. */
-        if (name_ends(e, ".value")) x = e->x - glyph_ofs_x(font, s);
-    } else x = e->x;
+    if (e->anchor == PF_ANCHOR_MS) x = e->at_x - wpx / 2;
+    else if (e->anchor == PF_ANCHOR_RS) x = e->at_x - wpx;
+    else if (e->anchor == PF_ANCHOR_LS) x = e->at_x;
+    else x = e->x;
     if (name_is(e, "field.value") && g_opt && g_opt->caret_live) {
         const pf_el_t *ul = find_name("field.underline");
-        g_live_caret_x = x + sz.x + 2;
-        if (ul && sz.x > ul->w - 8) {
-            x = ul->x + ul->w - 8 - sz.x;
-            g_live_caret_x = ul->x + ul->w - 3;
+        int tx = x, cx = x + wpx + 2, ell = 0;
+        if (ul) pf_caret_place(x, wpx, ul->x, ul->w, &tx, &cx, &ell);
+        else pf_caret_place(x, wpx, x, 0, &tx, &cx, &ell);
+        x = tx;
+        g_live_caret_x = cx;
+        if (ell && ul) {
+            int ew = pf_type_width_px(font, "…");
+            int clip_x, clip_w;
+            if (ew < 1) ew = 1;
+            clip_x = ul->x + ew;
+            clip_w = ul->w - ew;
+            if (clip_w < 1) { clip_x = ul->x; clip_w = ul->w; }
+            make_rect(scr, ul->x, e->at_y - asc, ew, (int)font->line_height,
+                      pf_theme_color(PF_C_BG), LV_OPA_COVER, 0, 0, 0);
+            pf_type_add_clip(scr, font, s, x, e->at_y - asc,
+                             pf_theme_color(PF_C_TEXT), pf_theme_color(PF_C_TEXT_3),
+                             clip_x, e->at_y - asc, clip_w, (int)font->line_height);
+            pf_type_add(font, "…", ul->x, e->at_y - asc,
+                        pf_theme_color(PF_C_TEXT_3), pf_theme_color(PF_C_TEXT_3));
+            return;
         }
     }
     y = e->anchor ? e->at_y - asc : e->y;
     color = (int)e->color;
     if (g_opt && g_opt->action_off && g_opt->action_off(e, g_opt->click_ud))
         color = PF_C_TEXT_3;
-    lb = lv_label_create(scr);
-    lv_label_set_text(lb, s);
-    lv_obj_set_pos(lb, x, y);
-    lv_obj_set_style_text_font(lb, font, 0);
-    lv_obj_set_style_text_color(lb, lv_color_hex(col_or(color, PF_C_TEXT)), 0);
-    lv_obj_set_style_text_opa(lb, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_opa(lb, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_pad_all(lb, 0, 0);
-    lv_obj_remove_flag(lb, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    rgb = col_or(color, PF_C_TEXT);
+    miss = pf_theme_color(PF_C_TEXT_3);
+    pf_type_add(font, s, x, y, rgb, miss);
 }
 
 static const char *el_text(const pf_el_t *e) {
@@ -271,10 +288,61 @@ static void add_hit(lv_obj_t *scr, const pf_el_t *el, lv_obj_t *inset) {
     lv_obj_add_event_cb(o, on_clicked, LV_EVENT_CLICKED, (void *)el);
 }
 
+static int screen_is(const char *id) {
+    const char *s = g_layout ? pf_str(g_layout->id) : NULL;
+    return s && id && strcmp(s, id) == 0;
+}
+
+static int standin_frame(int portrait, pf_photo_frame_t *fr) {
+    const uint8_t *rgb;
+    int w, h, i, n;
+    uint8_t *px;
+    portrait = portrait ? 1 : 0;
+    rgb = pf_standin_rgb(portrait, &w, &h);
+    if (!rgb || w < 1 || h < 1) return -1;
+    if (!g_standin_px[portrait]) {
+        px = (uint8_t *)malloc((size_t)w * (size_t)h * 4u);
+        if (!px) return -1;
+        n = w * h;
+        for (i = 0; i < n; i++) {
+            px[i * 4 + 0] = rgb[i * 3 + 2];
+            px[i * 4 + 1] = rgb[i * 3 + 1];
+            px[i * 4 + 2] = rgb[i * 3 + 0];
+            px[i * 4 + 3] = 0xff;
+        }
+        g_standin_px[portrait] = px;
+        memset(&g_standin_dsc[portrait], 0, sizeof g_standin_dsc[portrait]);
+        g_standin_dsc[portrait].header.magic = LV_IMAGE_HEADER_MAGIC;
+        g_standin_dsc[portrait].header.cf = LV_COLOR_FORMAT_XRGB8888;
+        g_standin_dsc[portrait].header.w = (uint32_t)w;
+        g_standin_dsc[portrait].header.h = (uint32_t)h;
+        g_standin_dsc[portrait].header.stride = (uint32_t)w * 4u;
+        g_standin_dsc[portrait].data_size = (uint32_t)w * (uint32_t)h * 4u;
+        g_standin_dsc[portrait].data = px;
+    }
+    fr->px = g_standin_dsc[portrait].data;
+    fr->w = w;
+    fr->h = h;
+    fr->stride = w * 4;
+    return 0;
+}
+
+static void blit_frame(lv_obj_t *scr, int x, int y, lv_image_dsc_t *dsc) {
+    lv_obj_t *img = lv_image_create(scr);
+    lv_image_set_src(img, dsc);
+    lv_obj_set_pos(img, x, y);
+    lv_obj_remove_flag(img, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+}
+
 static void draw_photo(lv_obj_t *scr, const pf_el_t *e, int portrait) {
     pf_photo_frame_t fr;
-    lv_obj_t *img;
     lv_image_dsc_t *dsc;
+    if (screen_is("10-settings-hold")) {
+        if (standin_frame(portrait, &fr) == 0) {
+            blit_frame(scr, e->x, e->y, &g_standin_dsc[portrait ? 1 : 0]);
+            return;
+        }
+    }
     memset(&fr, 0, sizeof fr);
     if (e->placeholder && g_opt && g_opt->photo_for &&
         g_opt->photo_for(e, portrait, &fr, g_opt->photo_ud) == 0 &&
@@ -288,10 +356,7 @@ static void draw_photo(lv_obj_t *scr, const pf_el_t *e, int portrait) {
         dsc->header.stride = (uint32_t)(fr.stride > 0 ? fr.stride : fr.w * 4);
         dsc->data_size = dsc->header.stride * dsc->header.h;
         dsc->data = fr.px;
-        img = lv_image_create(scr);
-        lv_image_set_src(img, dsc);
-        lv_obj_set_pos(img, e->x, e->y);
-        lv_obj_remove_flag(img, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        blit_frame(scr, e->x, e->y, dsc);
         return;
     }
     make_rect(scr, e->x, e->y, e->w, e->h, 0x002C3642, LV_OPA_COVER, 0, 0, 0);
@@ -299,10 +364,12 @@ static void draw_photo(lv_obj_t *scr, const pf_el_t *e, int portrait) {
 
 static int letterbox(const pf_layout_t *layout) {
     int i;
+    const char *id;
     for (i = 0; i < layout->n; i++) {
         if (layout->els[i].kind == PF_EL_PHOTO && layout->els[i].placeholder) return 1;
     }
-    return 0;
+    id = pf_str(layout->id);
+    return id && strcmp(id, "10-settings-hold") == 0;
 }
 
 static lv_obj_t *new_screen(int w, int h) {
@@ -338,17 +405,72 @@ static int hold_perm(const pf_el_t *e) {
     return (e->flags & PF_F_PROGRESS) ? e->aux : 0;
 }
 
-static void place_icon(lv_obj_t *scr, const pf_el_t *e, int icon, int size, int level, int color) {
+/* Design paints at int((x0+x1)/2 - size/2). layout.json stores round(). */
+static int trunc_center(int x, int w, int size) {
+    return (x * 2 + w - size) / 2;
+}
+
+static const pf_el_t *icon_parent_key(const pf_el_t *e) {
+    const char *nm = pf_str(e->name);
+    char buf[64];
+    const char *suf;
+    size_t n;
+    if (!nm || strncmp(nm, "key.", 4) != 0) return NULL;
+    suf = strstr(nm, ".icon");
+    if (!suf || suf[5] != 0) return NULL;
+    n = (size_t)(suf - nm);
+    if (n == 0 || n >= sizeof buf) return NULL;
+    memcpy(buf, nm, n);
+    buf[n] = 0;
+    return find_name(buf);
+}
+
+/* Status icon: trunc(at_x - fractional width - 40), not the rounded layout x. */
+static int status_icon_x(const pf_el_t *e, int fallback) {
+    const char *nm = pf_str(e->name);
+    char buf[80];
+    const char *suf;
+    size_t n;
+    const pf_el_t *st;
+    const char *text;
+    const lv_font_t *font;
+    int32_t q4;
+    if (!nm) return fallback;
+    suf = strstr(nm, ".status-icon");
+    if (!suf || suf[12] != 0) return fallback;
+    n = (size_t)(suf - nm);
+    if (n + 8 >= sizeof buf) return fallback;
+    memcpy(buf, nm, n);
+    memcpy(buf + n, ".status", 8);
+    st = find_name(buf);
+    if (!st || st->anchor != PF_ANCHOR_RS) return fallback;
+    text = el_text(st);
+    font = pf_font_for_style(st->style);
+    if (!text || !text[0] || !font) return fallback;
+    q4 = pf_type_width_q4(font, text);
+    return (int)((((int32_t)st->at_x - 40) * 16 - q4) / 16);
+}
+
+static lv_obj_t *place_icon(lv_obj_t *scr, const pf_el_t *e, int icon, int size, int level, int color) {
     const lv_image_dsc_t *dsc;
+    const pf_el_t *key;
     lv_obj_t *img;
-    int x, y;
+    int x, y, sx;
     dsc = pf_icon_dsc(icon, size, level);
-    if (!dsc) return;
-    x = e->x;
-    y = e->y;
-    if ((int)dsc->header.w != e->w || (int)dsc->header.h != e->h) {
-        x += (e->w - (int)dsc->header.w) / 2;
-        y += (e->h - (int)dsc->header.h) / 2;
+    if (!dsc) return NULL;
+    key = icon_parent_key(e);
+    if (key) {
+        x = trunc_center(key->x, key->w, (int)dsc->header.w);
+        y = trunc_center(key->y, key->h, (int)dsc->header.h);
+    } else {
+        x = e->x;
+        y = e->y;
+        sx = status_icon_x(e, -100000);
+        if (sx != -100000) x = sx;
+        else if ((int)dsc->header.w != e->w || (int)dsc->header.h != e->h) {
+            x += (e->w - (int)dsc->header.w) / 2;
+            y += (e->h - (int)dsc->header.h) / 2;
+        }
     }
     img = lv_image_create(scr);
     lv_image_set_src(img, dsc);
@@ -356,6 +478,7 @@ static void place_icon(lv_obj_t *scr, const pf_el_t *e, int icon, int size, int 
     lv_obj_set_style_image_recolor(img, lv_color_hex(col_or(color, PF_C_TEXT)), 0);
     lv_obj_set_style_image_recolor_opa(img, LV_OPA_COVER, 0);
     lv_obj_remove_flag(img, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    return img;
 }
 
 static int icon_level_for(const pf_el_t *e) {
@@ -364,6 +487,8 @@ static int icon_level_for(const pf_el_t *e) {
         return e->level;
     }
     if (e->icon == PF_ICON_SHIFT && g_opt && g_opt->shift_filled) return 1;
+    /* 0..2 are the single busy-dot frames. Screenshots want the all-three mask. */
+    if (e->icon == PF_ICON_DOTS) return 255;
     return 0;
 }
 
@@ -376,7 +501,115 @@ static int icon_color_for(const pf_el_t *e) {
     return e->color;
 }
 
+static void dots_stop(void) {
+    if (g_dot_timer) {
+        lv_timer_delete(g_dot_timer);
+        g_dot_timer = NULL;
+    }
+    g_dot_n = 0;
+    g_dot_frame = 0;
+    g_hold_clip = NULL;
+}
+
+static void dots_cb(lv_timer_t *tm) {
+    int i;
+    (void)tm;
+    g_dot_frame = (g_dot_frame + 1) % 3;
+    for (i = 0; i < g_dot_n; i++) {
+        const lv_image_dsc_t *dsc;
+        if (!g_dot_ov[i]) continue;
+        dsc = pf_icon_dsc(PF_ICON_DOTS, g_dot_sz[i], g_dot_frame);
+        if (dsc) lv_image_set_src(g_dot_ov[i], dsc);
+        lv_obj_invalidate(g_dot_ov[i]);
+    }
+}
+
+static void arm_dots(void) {
+    if (g_dot_n <= 0 || g_dot_timer) return;
+    g_dot_timer = lv_timer_create(dots_cb, 500, NULL);
+}
+
+/* Live two-finger panel. Screenshot 10 keeps the layout panel. */
+static void draw_hold_panel(lv_obj_t *scr) {
+    pf_el_t lab;
+    lv_obj_t *outer;
+    lv_obj_t *clip;
+    int x, y, fw;
+    if (!g_opt || !g_opt->hold_live) return;
+    x = g_opt->hold_x;
+    y = g_opt->hold_y;
+    make_rect(scr, x - 8, y - 8, 616, 168, pf_theme_color(PF_C_BG), LV_OPA_COVER, 16, 0, 0);
+    make_rect(scr, x, y, 600, 152, pf_theme_color(PF_C_SURFACE), LV_OPA_COVER, 8,
+              pf_theme_color(PF_C_LINE), 2);
+    memset(&lab, 0, sizeof lab);
+    lab.anchor = PF_ANCHOR_MS;
+    lab.at_x = x + 300;
+    lab.at_y = y + 72;
+    lab.style = PF_STYLE_TITLE_S;
+    lab.color = PF_C_TEXT;
+    draw_text(scr, &lab, "Keep holding for Settings");
+    g_hold_track_w = 536;
+    fw = g_opt->hold_fill_px;
+    if (fw < 0) fw = 0;
+    if (fw > 536) fw = 536;
+    outer = make_rect(scr, x + 32, y + 110, 536, 10, pf_theme_color(PF_C_SURFACE_2),
+                      LV_OPA_COVER, 5, 0, 0);
+    if (!outer) return;
+    lv_obj_set_style_clip_corner(outer, true, 0);
+    if (fw < 1) return;
+    clip = make_rect(outer, 0, 0, fw, 10, pf_theme_color(PF_C_SURFACE_2), LV_OPA_TRANSP, 0, 0, 0);
+    if (!clip) return;
+    make_rect(clip, 0, 0, 536, 10, pf_theme_color(PF_C_ACCENT_2), LV_OPA_COVER, 5, 0, 0);
+    g_hold_clip = clip;
+}
+
+/* 06k/06g have no symbols layout. The wide space cell splits into ` / space / |. */
+static void draw_symbol_space_split(lv_obj_t *scr) {
+    const pf_el_t *key;
+    const pf_el_t *lab_el;
+    pf_el_t lab;
+    pf_el_t icon;
+    int third, mid0, mid1;
+    if (!g_opt || !g_opt->symbols) return;
+    key = find_name("key.space");
+    if (!key || key->kind != PF_EL_KEY || key->w <= 200) return;
+    third = key->w / 3;
+    mid0 = key->x + third;
+    mid1 = key->x + 2 * third;
+    lab_el = find_name("key.space.label");
+    memset(&lab, 0, sizeof lab);
+    lab.anchor = PF_ANCHOR_MS;
+    lab.style = PF_STYLE_KEY;
+    lab.color = PF_C_TEXT;
+    lab.at_y = (lab_el && lab_el->anchor) ? lab_el->at_y : key->y + key->h / 2 + 15;
+    lab.at_x = key->x + third / 2;
+    draw_text(scr, &lab, "`");
+    lab.at_x = mid1 + (key->x + key->w - mid1) / 2;
+    draw_text(scr, &lab, "|");
+    memset(&icon, 0, sizeof icon);
+    icon.x = trunc_center(mid0, mid1 - mid0, 40);
+    icon.y = trunc_center(key->y, key->h, 40);
+    icon.w = 40;
+    icon.h = 40;
+    place_icon(scr, &icon, PF_ICON_SPACE, 40, 255, PF_C_TEXT);
+}
+
+void pf_render_hold_fill(int fill_px) {
+    if (!g_hold_clip || g_hold_track_w < 1) return;
+    if (fill_px < 0) fill_px = 0;
+    if (fill_px > g_hold_track_w) fill_px = g_hold_track_w;
+    if (fill_px < 1) {
+        lv_obj_add_flag(g_hold_clip, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_remove_flag(g_hold_clip, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_width(g_hold_clip, fill_px);
+    }
+    lv_obj_invalidate(g_hold_clip);
+    lv_refr_now(NULL);
+}
+
 void pf_render_blank(int w, int h) {
+    dots_stop();
     pf_theme_set(1);
     new_screen(w, h);
 }
@@ -388,6 +621,8 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
     int pressed;
     int night = 1;
     if (!layout) return;
+    dots_stop();
+    pf_type_begin();
     if (opt) night = opt->night;
     g_opt = opt;
     g_layout = layout;
@@ -513,6 +748,17 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
         }
         side = e->w > e->h ? e->w : e->h;
         color = icon_color_for(e);
+        if (e->icon == PF_ICON_DOTS && g_opt && g_opt->dots_live) {
+            lv_obj_t *ov;
+            place_icon(scr, e, PF_ICON_DOTS, side, 255, PF_C_TEXT_3);
+            ov = place_icon(scr, e, PF_ICON_DOTS, side, g_dot_frame, PF_C_ACCENT);
+            if (ov && g_dot_n < 8) {
+                g_dot_ov[g_dot_n] = ov;
+                g_dot_sz[g_dot_n] = side;
+                g_dot_n++;
+            }
+            continue;
+        }
         place_icon(scr, e, e->icon, side, icon_level_for(e), color);
     }
 
@@ -603,5 +849,9 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
         lab.color = PF_C_ON_ACCENT;
         draw_text(scr, &lab, g_opt->preview);
     }
+    draw_symbol_space_split(scr);
+    draw_hold_panel(scr);
+    pf_type_flush(scr);
+    arm_dots();
     lv_refr_now(NULL);
 }

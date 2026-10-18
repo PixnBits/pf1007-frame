@@ -8,6 +8,7 @@ static const char *const pf_screen_names[] = {
     "02-wifi-list",
     "02e-wifi-none",
     "03-wifi-password",
+    "03-wifi-password-symbols",
     "04-wifi-connecting",
     "04s-wifi-connected",
     "04e-wifi-wrong-password",
@@ -39,31 +40,36 @@ static const char *const pf_screen_names[] = {
     "20s-sync-problem",
     "20w-no-wifi",
     "20l-loading",
+    "20l-bar",
     "20e-no-photos-yet",
     "20d-dark-off-note",
     "30-settings",
     "31-settings-slideshow",
     "32-settings-about",
+    "33-settings-screen",
+    "34-settings-rotation",
+    "35-settings-restart-reset",
+    "36-settings-wifi",
 };
 
-int pf_screen_count(void) { return 40; }
+int pf_screen_count(void) { return 46; }
 
 const char *pf_screen_name(int i) {
-    if (i < 0 || i >= 40) return "";
+    if (i < 0 || i >= 46) return "";
     return pf_screen_names[i];
 }
 
 int pf_screen_find(const char *name) {
     int i;
     if (!name) return -1;
-    for (i = 0; i < 40; i++)
+    for (i = 0; i < 46; i++)
         if (strcmp(pf_screen_names[i], name) == 0) return i;
     return -1;
 }
 
 void pf_screen_list_print(void) {
     int i;
-    for (i = 0; i < 40; i++) puts(pf_screen_names[i]);
+    for (i = 0; i < 46; i++) puts(pf_screen_names[i]);
 }
 
 int pf_cli_parse(int argc, char **argv, pf_cli_t *o) {
@@ -82,7 +88,11 @@ int pf_cli_parse(int argc, char **argv, pf_cli_t *o) {
         if (strcmp(argv[i], "--screen") == 0) {
             if (i + 1 >= argc) { o->error = "missing screen name"; return 1; }
             o->screen = argv[++i];
-            if (pf_screen_find(o->screen) < 0) { o->error = "unknown screen"; return 1; }
+            if (pf_screen_find(o->screen) < 0 &&
+                strcmp(o->screen, "03-wifi-password-upper") != 0 &&
+                strcmp(o->screen, "03-wifi-password-caps") != 0) {
+                o->error = "unknown screen"; return 1;
+            }
             continue;
         }
         if (strcmp(argv[i], "--config-dir") == 0) {

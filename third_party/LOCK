@@ -25,8 +25,13 @@ third_party/fonts/OFL-SourceSans3.txt
 sha256 56af9b9c6715597e458284a474dc118a50a4150e9d547c70f7b4a33c3e6a9328
 The 3.052R zip has no licence file. Upstream LICENSE.md at that tag hashes to
 89ad2c4f66dd29127527493e729c31e731f111cf10faf5774c3db9275ed0c22c and is not
-the vendored text. The image build does not install either file under
-/usr/share/doc.
+the vendored text. make frame copies both files, unchanged, to
+out/frame/share/doc/pf1007/fonts/. The install path on the image is
+/usr/share/doc/pf1007/fonts/.
+
+Sub-pixel pen: ui/type.c reads the fmt_txt advance (8.4) and the kern class
+or pair value, accumulates in 1/16 px, and rounds once at glyph placement.
+LVGL itself is not patched. Whole-pixel kerning is not used for screen text.
 
 libjpeg-turbo 3.2.0
 upstream https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.2.0/libjpeg-turbo-3.2.0.tar.gz

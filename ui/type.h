@@ -1,0 +1,26 @@
+#ifndef PF_TYPE_H
+#define PF_TYPE_H
+
+#include "lvgl.h"
+
+/* Sub-pixel pen for our fmt_txt fonts. Advances and kerning stay in 1/16 px
+   and round once, at glyph placement: x + ((pen_q4 + 8) >> 4). */
+
+void pf_type_begin(void);
+int32_t pf_type_adv_q4(const lv_font_t *font, uint32_t cp, uint32_t next);
+int32_t pf_type_width_q4(const lv_font_t *font, const char *text);
+int pf_type_width_px(const lv_font_t *font, const char *text);
+
+/* Queue a string. missing glyphs draw '?' in miss_color. y is the line top. */
+void pf_type_add(const lv_font_t *font, const char *text, int x, int y,
+                 uint32_t color, uint32_t miss_color);
+/* Same, clipped to the rectangle (glyphs outside it are not painted). */
+void pf_type_add_clip(lv_obj_t *scr, const lv_font_t *font, const char *text,
+                      int x, int y, uint32_t color, uint32_t miss_color,
+                      int cx, int cy, int cw, int ch);
+void pf_type_flush(lv_obj_t *scr);
+
+/* Linked into the screenshot binary. 0 when kerning and the one-round pen hold. */
+int pf_type_self_test(void);
+
+#endif

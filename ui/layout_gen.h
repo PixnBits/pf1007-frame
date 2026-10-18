@@ -94,7 +94,8 @@ typedef enum {
     PF_ICON_PLAY,
     PF_ICON_NEXT,
     PF_ICON_PREV,
-    PF_ICON_WIFI_X
+    PF_ICON_WIFI_X,
+    PF_ICON_SPACE
 } pf_icon_id_t;
 
 enum {

@@ -174,7 +174,15 @@ static int write_json(const char *path, const char *file, const char *dt, int or
     return 0;
 }
 
-int pf_prescale_jpeg_quality(void) { return 85; }
+static int g_jpeg_quality = 90;
+
+int pf_prescale_jpeg_quality(void) { return g_jpeg_quality; }
+
+void pf_prescale_set_quality(int quality) {
+    if (quality < 1) quality = 1;
+    if (quality > 100) quality = 100;
+    g_jpeg_quality = quality;
+}
 
 static int one_rendition(const char *src, int orient, int box_w, int box_h,
                          const char *out_path, int *fw, int *fh, int *used_m) {

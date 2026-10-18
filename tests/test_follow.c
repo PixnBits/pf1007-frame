@@ -1,6 +1,7 @@
 #include "input.h"
 #include "kbd.h"
 #include "screen_names.h"
+#include "specbits.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -29,7 +30,7 @@ static void test_keyboard(void) {
     int i;
     const char *letters = "qwertyuiopasdfghjklzxcvbnm";
     const char *plain = "1234567890.-";
-    const char *missing = "[]`|";
+    const char *extra = "[]`|";
 
     memset(&b, 0, sizeof b);
     memset(&r, 0, sizeof r);
@@ -84,6 +85,24 @@ static void test_keyboard(void) {
     pf_kbd_symbols(&k);
     pf_kbd_symbols(&k);
     CHECK(pf_kbd_layer(&k) == PF_KBD_LOWER);
+    pf_kbd_symbols(&k);
+    pf_kbd_letters(&k);
+    CHECK(pf_kbd_layer(&k) == PF_KBD_LOWER);
+    pf_kbd_symbols(&k);
+    CHECK(pf_kbd_commit(&k, ".", out, sizeof out) == 1);
+    CHECK(out[0] == '[');
+    CHECK(pf_kbd_commit(&k, "-", out, sizeof out) == 1);
+    CHECK(out[0] == ']');
+    for (i = 0; extra[i]; i++) {
+        char id[2] = {extra[i], 0};
+        CHECK(pf_kbd_commit(&k, id, out, sizeof out) == 1);
+        CHECK(out[0] == extra[i]);
+        mark(have, (unsigned char)out[0]);
+    }
+    CHECK(strcmp(pf_kbd_wide_space(&k, 0, 372, 10), "`") == 0);
+    CHECK(strcmp(pf_kbd_wide_space(&k, 0, 372, 130), " ") == 0);
+    CHECK(strcmp(pf_kbd_wide_space(&k, 0, 372, 300), "|") == 0);
+    CHECK(strcmp(pf_kbd_wide_space(&k, 0, 124, 10), " ") == 0);
 
     for (i = 0; plain[i]; i++) {
         char id[2] = {plain[i], 0};
@@ -100,11 +119,8 @@ static void test_keyboard(void) {
     CHECK(pf_kbd_face(&k, "Connect") == NULL);
     CHECK(pf_kbd_face(&k, "symbols") == NULL);
 
-    for (i = 32; i < 127; i++) {
-        int miss = strchr(missing, (char)i) != NULL;
-        CHECK(have[i] != miss);
-    }
-    CHECK(have['['] == 0 && have[']'] == 0 && have['`'] == 0 && have['|'] == 0);
+    for (i = 33; i < 127; i++) CHECK(have[i] == 1);
+    CHECK(have[' '] == 1);
 
     CHECK(pf_kbd_bounce_ok(&b, "key.q", 0) == 1);
     CHECK(pf_kbd_bounce_ok(&b, "key.q", 39) == 0);
@@ -180,7 +196,7 @@ static void test_screens(void) {
     }
     fclose(f);
     CHECK(n == pf_screen_count());
-    CHECK(n == 40);
+    CHECK(n == 46);
     for (i = 0; i < n; i++) CHECK(strcmp(pf_screen_name(i), ids[i]) == 0);
     CHECK(pf_screen_find("03-wifi-password") >= 0);
     CHECK(pf_screen_find("20t-tap-controls") >= 0);
@@ -206,6 +222,52 @@ static void test_screens(void) {
         CHECK(pf_cli_parse(2, miss_photo, &o) == 1);
         CHECK(o.error && strcmp(o.error, "missing photo dir") == 0);
     }
+    {
+        char *up[] = {"pf", "--screen", "03-wifi-password-upper"};
+        char *caps[] = {"pf", "--screen", "03-wifi-password-caps"};
+        CHECK(pf_cli_parse(3, up, &o) == 0);
+        CHECK(o.screen && strcmp(o.screen, "03-wifi-password-upper") == 0);
+        CHECK(pf_cli_parse(3, caps, &o) == 0);
+        CHECK(o.screen && strcmp(o.screen, "03-wifi-password-caps") == 0);
+    }
+}
+
+static void test_v631(void) {
+    pf_hold_t *h;
+    int cx, cy, tx, caret, ell;
+    CHECK(pf_hold_fill_px(536, 0, 3000) == 80);
+    CHECK(pf_hold_fill_px(536, 1500, 3000) == 308);
+    CHECK(pf_hold_fill_px(536, 3000, 3000) == 536);
+    CHECK(pf_hold_panel_x(1280) == 340);
+    CHECK(pf_hold_panel_x(800) == 100);
+    CHECK(pf_hold_panel_y(600, 800) == 24);
+    CHECK(pf_hold_panel_y(200, 800) == 624);
+    CHECK(pf_hold_panel_y(900, 1280) == 24);
+    CHECK(pf_dots_frame(0) == 0);
+    CHECK(pf_dots_frame(499) == 0);
+    CHECK(pf_dots_frame(500) == 1);
+    CHECK(pf_dots_frame(1000) == 2);
+    CHECK(pf_dots_frame(1500) == 0);
+    CHECK(pf_dots_frame(-1) == 0);
+    CHECK(pf_erase_note(0, 0, 0) == NULL);
+    CHECK(pf_erase_note(1, 0, 1) &&
+          strcmp(pf_erase_note(1, 0, 1), "Everything is erased, including photos.") == 0);
+    CHECK(pf_erase_note(1, 1, 1) &&
+          strcmp(pf_erase_note(1, 1, 1), "Sources must be added again.") == 0);
+    CHECK(pf_erase_note(0, 0, 1) && strstr(pf_erase_note(0, 0, 1), "Sources must be added again."));
+    CHECK(pf_erase_note(0, 1, 1) && pf_erase_note(0, 1, 1)[0] == 0);
+    pf_caret_place(100, 40, 100, 400, &tx, &caret, &ell);
+    CHECK(ell == 0 && tx == 100 && caret == 142);
+    pf_caret_place(100, 500, 100, 200, &tx, &caret, &ell);
+    CHECK(ell == 1 && tx == 100 + 200 - 8 - 500 && caret == 100 + 200 - 3);
+    h = pf_hold_new(3000, 150, 40);
+    CHECK(h != NULL);
+    CHECK(pf_hold_event(h, 0, 1, 640, 600, 1) == PF_HOLD_IDLE);
+    CHECK(pf_hold_event(h, 10, 2, 640, 600, 1) == PF_HOLD_ACTIVE);
+    pf_hold_centroid(h, &cx, &cy);
+    CHECK(cx == 640 && cy == 600);
+    CHECK(pf_hold_is_active(h) == 1);
+    pf_hold_free(h);
 }
 
 static void test_btn_hold(void) {
@@ -275,4 +337,5 @@ void test_follow(int *n, int *fail) {
     test_wait();
     test_screens();
     test_btn_hold();
+    test_v631();
 }

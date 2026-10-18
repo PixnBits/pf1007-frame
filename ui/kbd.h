@@ -33,7 +33,11 @@ void pf_kbd_init(pf_kbd_t *k);
    shift cell is "abc" and returns to lower. */
 void pf_kbd_shift(pf_kbd_t *k, int64_t t_ms);
 void pf_kbd_symbols(pf_kbd_t *k);
+/* Both abc keys on the symbols layer return to lower. */
+void pf_kbd_letters(pf_kbd_t *k);
 pf_kbd_layer_t pf_kbd_layer(const pf_kbd_t *k);
+/* Wide space key on the symbols layer: thirds are ` / space / |. Otherwise space. */
+const char *pf_kbd_wide_space(const pf_kbd_t *k, int key_x, int key_w, int pointer_x);
 
 /* id is the layout key name with the "key." prefix removed ("q", ".", "space").
    The returned pointer is only valid until the next face/commit call. */

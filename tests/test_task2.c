@@ -734,7 +734,7 @@ static void test_prescale(const char *dir) {
         CHECK(blue[2] > 180 && blue[0] < 80);
     }
     free(got);
-    CHECK(pf_prescale_jpeg_quality() == 85);
+    CHECK(pf_prescale_jpeg_quality() == 90);
     {
         FILE *jf = fopen(land, "rb");
         uint8_t *jbuf = NULL;

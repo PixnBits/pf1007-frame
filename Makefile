@@ -38,26 +38,28 @@ LVGL_SRCS := $(shell find third_party/lvgl/src -name '*.c' \
 
 FONT_SRCS := $(wildcard ui/fonts/*.c)
 UI_SRCS := ui/fonts.c ui/layout_gen.c ui/icons_gen.c ui/theme.c ui/render.c ui/kit.c \
-	ui/kbd.c ui/screen_names.c ui/shot.c
+	ui/kbd.c ui/screen_names.c ui/shot.c ui/type.c ui/specbits.c
 APP_SRCS := ui/app.c backend/backend_fake.c backend/store.c config/config.c
 
 PHOTO_SRCS := photo/exif.c photo/decoder_jpeg.c photo/decoder_pipe.c photo/prescale.c \
 	photo/worker.c photo/slide.c photo/catalog.c photo/show.c
 TEST_SRCS := tests/test_main.c tests/test_task2.c tests/test_task3.c tests/test_follow.c \
 	config/config.c input/input.c input/mt.c backend/backend_fake.c backend/store.c \
-	platform/backlight.c ui/kbd.c ui/screen_names.c $(PHOTO_SRCS)
+	platform/backlight.c ui/kbd.c ui/screen_names.c ui/specbits.c $(PHOTO_SRCS)
 SCREEN_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/pngwrite.c \
 	platform/headless.c platform/backlight.c input/input.c input/mt.c $(PHOTO_SRCS) \
-	out/gen/placeholders.c
+	out/gen/placeholders.c out/gen/standin_10.c
 SIM_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/sim_sdl.c \
 	platform/backlight.c input/input.c input/mt.c $(PHOTO_SRCS) out/gen/placeholders.c \
+	out/gen/standin_10.c \
 	$(wildcard third_party/lvgl/src/drivers/sdl/*.c)
 FRAME_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) input/input.c input/mt.c \
 	platform/backlight.c platform/fbdev_main.c $(PHOTO_SRCS) out/gen/placeholders.c \
+	out/gen/standin_10.c \
 	third_party/lvgl/src/drivers/display/fb/lv_linux_fbdev.c \
 	third_party/lvgl/src/drivers/evdev/lv_evdev.c
 
-DESIGN_DIR ?= $(HOME)/pf1007/design/first-boot-v6.2.2
+DESIGN_DIR ?= $(HOME)/pf1007/design/first-boot-v6.3.1
 
 TEST_OBJS := $(patsubst %.c,out/obj/test/%.o,$(TEST_SRCS))
 SCREEN_OBJS := $(patsubst %.c,out/obj/screen/%.o,$(SCREEN_SRCS))
@@ -104,6 +106,10 @@ out/screen-photos/A.land.jpg: tools/prep_screen_photos.py out/bin/pf1007-prescal
 out/gen/placeholders.c: tools/embed_placeholders.py out/screen-photos/A.land.jpg
 	python3 tools/embed_placeholders.py
 
+out/gen/standin_10.c: tools/embed_standin.py tests/assets/stand-in-10-1280x800.png \
+		tests/assets/stand-in-10-800x500.png
+	python3 tools/embed_standin.py
+
 out/bin/pf1007-prescale: photo/prescale_main.c photo/prescale.c photo/exif.c photo/decoder_jpeg.c $(NATIVE_JPEG)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_TEST) -o $@ photo/prescale_main.c photo/prescale.c photo/exif.c photo/decoder_jpeg.c $(NATIVE_JPEG) -lm
@@ -132,7 +138,7 @@ out/obj/sim/%.o: %.c | $(JPEG_LIB)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_LV) -DPF_TARGET_SIM $(shell pkg-config --cflags sdl2) -c $< -o $@
 
-sim-docker: out/gen/placeholders.c
+sim-docker: out/gen/placeholders.c out/gen/standin_10.c
 	docker build -t pf1007-sim:latest -f docker/sim.Dockerfile docker
 	docker run --rm -u $$(id -u):$$(id -g) -v $$PWD:/src -w /src pf1007-sim:latest \
 		sh -c './tools/build_jpeg.sh sim && make -j$$(nproc) sim-inner JPEG_PREFIX=out/libjpeg/sim'
@@ -144,12 +150,16 @@ sim: sim-build
 	@if pkg-config --exists sdl2; then ./out/bin/pf1007-sim; \
 	else docker run --rm -u $$(id -u):$$(id -g) -e DISPLAY -v /tmp/.X11-unix:/tmp/.X11-unix -v $$PWD:/src -w /src pf1007-sim:latest ./out/bin/pf1007-sim; fi
 
-frame: out/gen/placeholders.c
+frame: out/gen/placeholders.c out/gen/standin_10.c
 	@mkdir -p out/frame out/obj/frame
 	docker build -t pf1007-frame-build:latest -f docker/frame.Dockerfile docker
 	docker run --rm -u $$(id -u):$$(id -g) -v $$PWD:/src -w /src pf1007-frame-build:latest \
 		sh -c './tools/build_jpeg.sh armhf && make -j$$(nproc) frame-inner CC=arm-linux-gnueabihf-gcc JPEG_PREFIX=out/libjpeg/armhf'
 	sha256sum out/frame/pf1007-ui
+	mkdir -p out/frame/share/doc/pf1007/fonts
+	cp -f third_party/fonts/OFL-Literata.txt third_party/fonts/OFL-SourceSans3.txt \
+		out/frame/share/doc/pf1007/fonts/
+	@echo "OFL install path: /usr/share/doc/pf1007/fonts/"
 
 frame-inner: out/frame/pf1007-ui
 

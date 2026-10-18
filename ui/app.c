@@ -10,6 +10,7 @@
 #include "slide.h"
 #include "show.h"
 #include "shot.h"
+#include "specbits.h"
 #include "config.h"
 
 #include "lvgl.h"
@@ -56,6 +57,11 @@ static char g_hold_name[32];
 static char g_hold_note[40];
 static int64_t g_hold_note_until;
 static int g_pin;
+static int g_review;
+static int g_hold_on;
+static int g_hold_fill;
+static int g_hold_px;
+static int g_hold_py;
 static const pf_layout_t *g_L;
 static lv_timer_t *g_ui_timer;
 static char g_last_tap[64];
@@ -89,6 +95,7 @@ static void go(const char *id) {
     g_dirty = 1;
     g_opened = now_ms();
     g_pin = 0;
+    g_review = 0;
     g_preview[0] = 0;
     g_preview_el = NULL;
     g_held_key[0] = 0;
@@ -293,6 +300,11 @@ static void on_key_down(const pf_el_t *el) {
         g_dirty = 1;
         return;
     }
+    if (strcmp(id, "letters") == 0 || strcmp(id, "letters.r4") == 0) {
+        pf_kbd_letters(&g_kbd);
+        g_dirty = 1;
+        return;
+    }
     if (strcmp(id, "backspace") == 0) {
         if (!pf_kbd_bounce_ok(&g_bounce, name, now_ms())) return;
         backspace(focus_buf());
@@ -307,7 +319,17 @@ static void on_key_down(const pf_el_t *el) {
         return;
     }
     if (!pf_kbd_bounce_ok(&g_bounce, name, now_ms())) return;
-    if (!pf_kbd_commit(&g_kbd, id, ch, sizeof ch)) return;
+    if (strcmp(id, "space") == 0 && pf_kbd_layer(&g_kbd) == PF_KBD_SYMBOLS && el->w > 200) {
+        int px, py;
+        const char *face;
+        pointer_xy(&px, &py);
+        face = pf_kbd_wide_space(&g_kbd, el->x, el->w, px);
+        if (!face || !face[0]) return;
+        ch[0] = face[0];
+        ch[1] = 0;
+    } else if (!pf_kbd_commit(&g_kbd, id, ch, sizeof ch)) {
+        return;
+    }
     put_char(focus_buf(), 140, pf_field_max_len(g_screen, g_focus), ch[0]);
     snprintf(g_preview, sizeof g_preview, "%s", ch[0] == ' ' ? "space" : ch);
     g_preview_el = el;
@@ -469,7 +491,7 @@ static void on_settings_click(const char *name) {
         return;
     }
     if (strncmp(name, "set.", 4) == 0 || strcmp(name, "update.check") == 0) {
-        fprintf(stderr, "pf1007: %s is not a designed screen\n", name);
+        fprintf(stderr, "pf1007: %s is not opened from here\n", name);
         return;
     }
     fprintf(stderr, "pf1007: unhandled %s on %s\n", name, g_screen);
@@ -757,6 +779,8 @@ static int hit_off_cb(const pf_el_t *el, void *ud) {
     if (!name) return 0;
     if (strcmp(name, "interval.minus") == 0) return at_step_end(-1);
     if (strcmp(name, "interval.plus") == 0) return at_step_end(1);
+    /* v6.3: Rotation is fixed until the tilt sensor is calibrated. */
+    if (strcmp(name, "set.rotation") == 0) return 1;
     return 0;
 }
 
@@ -806,6 +830,14 @@ static const char *text_for(const pf_el_t *el, const char *layout_text, void *ud
     if (keyboard_screen() && strncmp(name, "key.", 4) == 0 && strstr(name, ".label")) {
         char id[32];
         const char *face;
+        if (key_id(name, id, sizeof id) && strcmp(id, "space") == 0 &&
+            pf_kbd_layer(&g_kbd) == PF_KBD_SYMBOLS && g_L) {
+            int i;
+            for (i = 0; i < g_L->n; i++) {
+                if (strcmp(pf_str(g_L->els[i].name), "key.space") == 0 && g_L->els[i].w > 200)
+                    return "";
+            }
+        }
         if (key_id(name, id, sizeof id) && strcmp(id, "space") != 0 &&
             (face = pf_kbd_face(&g_kbd, id)) &&
             (!layout_text || strcmp(face, layout_text) != 0))
@@ -815,8 +847,12 @@ static const char *text_for(const pf_el_t *el, const char *layout_text, void *ud
         const char *lbl = g_step_lbl[step_index(g_prefs.interval_s)];
         if (!layout_text || strcmp(lbl, layout_text) != 0) return lbl;
     }
-    if (strcmp(name, "rec.note[0]") == 0 && g_erase)
-        return "Everything is erased, including photos. Sources must be added again.";
+    if (strcmp(name, "rec.note[0]") == 0 || strcmp(name, "rec.note[1]") == 0) {
+        int line = name[9] == '1' ? 1 : 0;
+        int portrait = g_L && g_L->portrait;
+        const char *note = pf_erase_note(portrait, line, g_erase);
+        if (note) return note;
+    }
     if (g_hold_note[0] && g_hold_note_until > now_ms() && strcmp(name, g_hold_note) == 0)
         return "Keep holding…";
     return NULL;
@@ -843,25 +879,64 @@ static uint32_t sooner_ms(uint32_t wait, int64_t when, int64_t now) {
 
 void pf_app_set_backlight(pf_backlight_t *b) { g_bl = b; }
 
+static void open_settings_from_hold(void) {
+    g_hold_on = 0;
+    g_show_slide = 0;
+    go("30-settings");
+}
+
+static void hold_place(void) {
+    int cx, cy;
+    pf_hold_centroid(g_hold, &cx, &cy);
+    g_hold_px = pf_hold_panel_x(1280);
+    g_hold_py = pf_hold_panel_y(cy, 800);
+    g_hold_on = 1;
+}
+
+static void hold_tick(int64_t t_ms, int allow_partial) {
+    int px;
+    if (!pf_hold_is_active(g_hold)) return;
+    px = pf_hold_fill_px(536, t_ms - pf_hold_t0(g_hold), 3000);
+    g_hold_fill = px;
+    if (allow_partial && !g_dirty) pf_render_hold_fill(px);
+}
+
 void pf_app_mt_frame(int64_t t_ms, const pf_mt_edge_t *edges, int nedges,
                      int n_down, int primary_down, int lx, int ly) {
     int i;
+    int was;
+    int cancelled = 0;
     pf_gest_kind_t kind;
     if (!g_show_slide || g_blank || !g_photos || !g_hold) return;
+    was = pf_hold_is_active(g_hold);
     for (i = 0; i < nedges; i++) {
         pf_hold_state_t hs = pf_hold_event(g_hold, t_ms, edges[i].id, edges[i].x,
                                             edges[i].y, edges[i].down);
         if (hs == PF_HOLD_DONE) {
-            g_show_slide = 0;
-            go("30-settings");
+            open_settings_from_hold();
             return;
         }
+        if (hs == PF_HOLD_CANCEL) cancelled = 1;
+    }
+    if (pf_hold_is_active(g_hold)) {
+        if (!was) {
+            hold_place();
+            g_hold_fill = pf_hold_fill_px(536, 0, 3000);
+            g_dirty = 1;
+        } else {
+            hold_tick(t_ms, 1);
+        }
+        return;
+    }
+    if (cancelled || (was && !pf_hold_is_active(g_hold))) {
+        g_hold_on = 0;
+        g_dirty = 1;
     }
     kind = pf_gesture_pointer(&g_gest, t_ms, lx, ly, primary_down, n_down);
     if (kind == PF_GEST_TAP) pf_show_tap(g_photos, t_ms, lx, ly);
     else if (kind == PF_GEST_SWIPE_NEXT) pf_show_go(g_photos, t_ms, 1);
     else if (kind == PF_GEST_SWIPE_PREV) pf_show_go(g_photos, t_ms, -1);
-    g_dirty = 1;
+    if (kind != PF_GEST_NONE) g_dirty = 1;
 }
 
 void pf_app_init(const char *config_dir, const char *photo_cli) {
@@ -906,8 +981,19 @@ void pf_app_start(void) {
 }
 
 void pf_app_jump(const char *id) {
-    if (!id || pf_screen_find(id) < 0) return;
-    snprintf(g_screen, sizeof g_screen, "%s", id);
+    const char *real = id;
+    int review = 0;
+    if (!id) return;
+    if (strcmp(id, "03-wifi-password-upper") == 0) {
+        real = "03-wifi-password";
+        review = 1;
+    } else if (strcmp(id, "03-wifi-password-caps") == 0) {
+        real = "03-wifi-password";
+        review = 2;
+    }
+    if (pf_screen_find(real) < 0) return;
+    snprintf(g_screen, sizeof g_screen, "%s", real);
+    g_review = review;
     g_pin = 1;
     g_show_slide = strncmp(id, "20", 2) == 0;
     g_blank = 0;
@@ -935,6 +1021,8 @@ uint32_t pf_app_next_ms(void) {
         w = sooner_ms(w, g_hold_note_until, t);
     if (g_show_slide && g_photos && !g_pin)
         w = pf_loop_wait_ms(w, pf_show_next_ms(g_photos, t));
+    if (g_hold_on && pf_hold_is_active(g_hold))
+        w = sooner_ms(w, t + 50, t);
     return w;
 }
 
@@ -976,11 +1064,16 @@ void pf_app_render(void) {
             return;
         }
         pf_shot_opts(&opt, 1);
+        opt.review_case = g_review;
+        if (g_review == 2) opt.shift_filled = 1;
         pf_render_layout(L, &opt);
         return;
     }
     if (g_show_slide && g_photos)
         L = pf_layout_get(pf_show_screen(g_photos, now_ms()), 0);
+    else if (keyboard_screen() && pf_kbd_layer(&g_kbd) == PF_KBD_SYMBOLS &&
+             strcmp(g_screen, "03-wifi-password") == 0)
+        L = pf_layout_get("03-wifi-password-symbols", 0);
     else
         L = pf_layout_get(g_screen, 0);
     g_L = L;
@@ -1003,6 +1096,13 @@ void pf_app_render(void) {
     opt.icon_color = icon_color_cb;
     opt.action_off = action_off_cb;
     if (g_show_slide) opt.photo_for = live_photo;
+    opt.dots_live = 1;
+    if (g_hold_on && pf_hold_is_active(g_hold)) {
+        opt.hold_live = 1;
+        opt.hold_x = g_hold_px;
+        opt.hold_y = g_hold_py;
+        opt.hold_fill_px = g_hold_fill;
+    }
     if (keyboard_screen()) {
         opt.live_keys = 1;
         opt.caret_live = 1;
@@ -1051,6 +1151,14 @@ void pf_app_idle(void) {
         g_held_key[0] = 0;
         pf_bksp_up(&g_bksp);
         g_dirty = 1;
+    }
+    if (g_hold_on && g_hold) {
+        pf_hold_state_t hs = pf_hold_poll(g_hold, t);
+        if (hs == PF_HOLD_DONE) open_settings_from_hold();
+        else if (hs == PF_HOLD_CANCEL) {
+            g_hold_on = 0;
+            g_dirty = 1;
+        } else hold_tick(t, 1);
     }
     if (g_show_slide && !g_pin && g_photos) {
         if (pf_show_pump(g_photos, t)) g_dirty = 1;
