@@ -17,7 +17,7 @@ typedef struct pf_render_opts {
     /* Return 0 and fill *out to draw a decoded photo. NULL keeps the flat stand-in. */
     int (*photo_for)(const pf_el_t *el, int portrait, pf_photo_frame_t *out, void *ud);
     void *photo_ud;
-    /* Screenshot path leaves these zero. Headless sets draw_touch. */
+    /* Screenshot and --screen set draw_touch. The live frame leaves it 0. */
     int draw_touch;
     int live_keys;
     int shift_filled;

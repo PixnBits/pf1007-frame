@@ -71,6 +71,8 @@ void pf_slide_set_captions(pf_slide_t *s, int mode);
 void pf_slide_set_paused(pf_slide_t *s, int paused);
 void pf_slide_set_link(pf_slide_t *s, int wifi_ok, int sync_ok, int64_t now);
 void pf_slide_set_meta(pf_slide_t *s, int index, const char *file, const char *album);
+/* Landscape and portrait rendition paths. Does not change the display name. */
+void pf_slide_set_renditions(pf_slide_t *s, int index, const char *land, const char *port);
 void pf_slide_note_cache(pf_slide_t *s, int dir, int id);
 
 int pf_caption_ms(int interval_s, int mode);

@@ -163,8 +163,9 @@ int main(int argc, char **argv) {
 
     pfd = open_named("axp20x-pek");
     pf_power_init(&power);
-    pf_app_init(config);
+    pf_app_init(config, cli.photo_dir);
     if (cli.screen) pf_app_jump(cli.screen);
+    else pf_app_start();
     bl = pf_backlight_sysfs(NULL);
     if (!bl) fprintf(stderr, "pf1007: backlight unavailable\n");
     pf_app_set_backlight(bl);

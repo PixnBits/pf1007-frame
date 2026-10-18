@@ -10,8 +10,8 @@ typedef struct {
     int bad;
     char file[96];
     char album[64];
-    char land[160];
-    char port[160];
+    char land[512];
+    char port[512];
 } pf_photo_t;
 
 struct pf_slide {
@@ -149,6 +149,12 @@ void pf_slide_set_meta(pf_slide_t *s, int index, const char *file, const char *a
         snprintf(s->photo[index].port, sizeof s->photo[index].port, "%s", file);
     }
     if (album) snprintf(s->photo[index].album, sizeof s->photo[index].album, "%s", album);
+}
+
+void pf_slide_set_renditions(pf_slide_t *s, int index, const char *land, const char *port) {
+    if (!s || index < 0 || index >= s->n) return;
+    if (land) snprintf(s->photo[index].land, sizeof s->photo[index].land, "%s", land);
+    if (port) snprintf(s->photo[index].port, sizeof s->photo[index].port, "%s", port);
 }
 
 void pf_slide_note_cache(pf_slide_t *s, int dir, int id) {

@@ -2,7 +2,9 @@
 #include "lvgl.h"
 #include "pngwrite.h"
 #include "render.h"
-#include "decoder.h"
+#include "shot.h"
+#include "app.h"
+#include "screen_names.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,50 +17,13 @@ static int g_stride;
 static lv_display_t *g_disp;
 static int g_w, g_h;
 
-static uint8_t *g_photo[3][2];
-static int g_pw[3][2], g_ph[3][2], g_ps[3][2];
-
-static void load_one(int which, int portrait, const char *path, int max_w, int max_h) {
-    uint8_t *px = NULL;
-    int w = 0, h = 0, st = 0;
-    if (pf_jpeg_decode_xrgb(path, max_w, max_h, &px, &w, &h, &st) != 0) return;
-    g_photo[which][portrait] = px;
-    g_pw[which][portrait] = w;
-    g_ph[which][portrait] = h;
-    g_ps[which][portrait] = st;
-}
-
-static void load_photos(void) {
-    const char *letter = "ABC";
-    int i;
-    for (i = 0; i < 3; i++) {
-        char path[256];
-        snprintf(path, sizeof path, "out/screen-photos/%c.land.jpg", letter[i]);
-        load_one(i, 0, path, 1280, 800);
-        snprintf(path, sizeof path, "out/screen-photos/%c.port.jpg", letter[i]);
-        load_one(i, 1, path, 800, 1280);
-    }
-}
-
-static int photo_cb(const pf_el_t *el, int portrait, pf_photo_frame_t *out, void *ud) {
-    int i;
-    (void)ud;
-    if (!el || !out) return -1;
-    i = (int)el->placeholder - 1;
-    if (i < 0 || i > 2 || !g_photo[i][portrait ? 1 : 0]) return -1;
-    portrait = portrait ? 1 : 0;
-    out->px = g_photo[i][portrait];
-    out->w = g_pw[i][portrait];
-    out->h = g_ph[i][portrait];
-    out->stride = g_ps[i][portrait];
-    return 0;
-}
-
 static uint32_t tick_cb(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint32_t)(ts.tv_sec * 1000u + (uint32_t)(ts.tv_nsec / 1000000));
 }
+
+static uint32_t match_tick(void) { return 1; }
 
 static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map) {
     (void)area;
@@ -112,15 +77,16 @@ static int shoot(const char *path, int w, int h) {
     return 0;
 }
 
+static void drop_old(lv_obj_t *old) {
+    if (old && old != lv_screen_active()) lv_obj_delete(old);
+}
+
 static int render_theme(int night) {
     int pass, i;
     const char *root = night ? "out/screens" : "out/screens-day";
     pf_render_opts_t opt;
     char dir[256];
-    memset(&opt, 0, sizeof opt);
-    opt.night = night;
-    opt.photo_for = photo_cb;
-    opt.draw_touch = 1;
+    pf_shot_opts(&opt, night);
     snprintf(dir, sizeof dir, "%s/1280x800", root);
     mkdir_p(dir);
     snprintf(dir, sizeof dir, "%s/800x1280", root);
@@ -134,7 +100,7 @@ static int render_theme(int night) {
             if (ensure(L->w, L->h) != 0) return 1;
             old = lv_screen_active();
             pf_render_layout(L, &opt);
-            if (old && old != lv_screen_active()) lv_obj_delete(old);
+            drop_old(old);
             snprintf(path, sizeof path, "%s/%dx%d/%s.png", root, L->w, L->h, pf_str(L->id));
             if (shoot(path, L->w, L->h) != 0) return 1;
         }
@@ -146,7 +112,7 @@ static int render_theme(int night) {
             if (ensure(w, h) != 0) return 1;
             old = lv_screen_active();
             pf_render_kit(w, h);
-            if (old && old != lv_screen_active()) lv_obj_delete(old);
+            drop_old(old);
             snprintf(path, sizeof path, "%s/%dx%d/kit.png", root, w, h);
             if (shoot(path, w, h) != 0) return 1;
         }
@@ -154,10 +120,80 @@ static int render_theme(int night) {
     return 0;
 }
 
-int main(void) {
+static void grab(uint8_t *dst) {
+    int y;
+    for (y = 0; y < 800; y++)
+        memcpy(dst + (size_t)y * 1280u * 4u, g_px + (size_t)y * (size_t)g_stride, 1280u * 4u);
+}
+
+static int rows_differ(const uint8_t *a, const uint8_t *b, const char *name) {
+    int y, x;
+    for (y = 0; y < 800; y++) {
+        const uint8_t *ra = a + (size_t)y * 1280u * 4u;
+        const uint8_t *rb = b + (size_t)y * 1280u * 4u;
+        if (memcmp(ra, rb, 1280u * 4u) == 0) continue;
+        for (x = 0; x < 1280 * 4; x++) {
+            if (ra[x] == rb[x]) continue;
+            fprintf(stderr, "mismatch %s pixel %d,%d byte %d shot %u screen %u\n",
+                    name, x / 4, y, x % 4, ra[x], rb[x]);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Every landscape --screen framebuffer against the screenshot renderer. */
+static int match_screens(void) {
+    char dir[] = "/tmp/pf1007-match-XXXXXX";
+    uint8_t *shot;
+    uint8_t *live;
+    int i, n;
+    if (!mkdtemp(dir)) {
+        perror("mkdtemp");
+        return 1;
+    }
+    if (ensure(1280, 800) != 0 || g_stride < 1280 * 4) return 1;
+    shot = (uint8_t *)malloc(1280u * 800u * 4u);
+    live = (uint8_t *)malloc(1280u * 800u * 4u);
+    if (!shot || !live) return 1;
+    pf_app_init(dir, NULL);
+    n = pf_screen_count();
+    for (i = 0; i < n; i++) {
+        const char *name = pf_screen_name(i);
+        const pf_layout_t *L = pf_layout_get(name, 0);
+        pf_render_opts_t opt;
+        lv_obj_t *old;
+        if (!L || L->w != 1280 || L->h != 800) {
+            fprintf(stderr, "match missing landscape %s\n", name);
+            return 1;
+        }
+        memset(g_px, 0, (size_t)g_stride * 800u);
+        old = lv_screen_active();
+        pf_shot_opts(&opt, 1);
+        pf_render_layout(L, &opt);
+        drop_old(old);
+        grab(shot);
+        memset(g_px, 0, (size_t)g_stride * 800u);
+        old = lv_screen_active();
+        pf_app_jump(name);
+        pf_app_render();
+        drop_old(old);
+        grab(live);
+        if (rows_differ(shot, live, name)) return 1;
+    }
+    printf("match %d\n", n);
+    free(shot);
+    free(live);
+    return 0;
+}
+
+int main(int argc, char **argv) {
     lv_init();
+    if (argc > 1 && strcmp(argv[1], "--match") == 0) {
+        lv_tick_set_cb(match_tick);
+        return match_screens();
+    }
     lv_tick_set_cb(tick_cb);
-    load_photos();
     if (render_theme(1) != 0) return 1;
     if (render_theme(0) != 0) return 1;
     return 0;

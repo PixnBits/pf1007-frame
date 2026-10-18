@@ -5,8 +5,12 @@
 
 #include <stdint.h>
 
-/* Landscape first-boot flow. Screenshots do not use this. */
-void pf_app_init(const char *config_dir);
+/* Landscape first-boot flow. Screenshots do not use this.
+   photo_cli is --photo-dir. NULL resolves config, then /data/photos, at start. */
+void pf_app_init(const char *config_dir, const char *photo_cli);
+/* Opens the photo directory and picks welcome, slideshow, or 20e.
+   A --screen pin does not call this. */
+void pf_app_start(void);
 void pf_app_render(void);
 /* Call from the main loop. Redraws when an input asked for it. */
 void pf_app_idle(void);

@@ -35,8 +35,9 @@ int main(int argc, char **argv) {
         return 1;
     }
     lv_sdl_mouse_create();
-    pf_app_init(config);
+    pf_app_init(config, cli.photo_dir);
     if (cli.screen) pf_app_jump(cli.screen);
+    else pf_app_start();
     for (;;) {
         uint32_t wait;
         int wake;

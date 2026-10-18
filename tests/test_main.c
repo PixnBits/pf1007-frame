@@ -200,6 +200,7 @@ static void test_input(const char *dir) {
 }
 
 void test_task2(int *n, int *fail);
+void test_task3(int *n, int *fail);
 
 static void test_backend(const char *dir) {
     be_wifi_t nets[8];
@@ -272,6 +273,7 @@ int main(void) {
     mkdir(sub, 0755);
     test_backend(sub);
     test_task2(&g_n, &g_fail);
+    test_task3(&g_n, &g_fail);
     test_follow(&g_n, &g_fail);
     printf("%d tests, %d failures\n", g_n, g_fail);
     return g_fail ? 1 : 0;

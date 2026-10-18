@@ -15,6 +15,12 @@ int pf_config_write(const char *relpath, const void *data, size_t len, int secre
 int pf_config_read(const char *relpath, char *buf, size_t cap, size_t *out_len);
 int pf_config_remove(const char *relpath);
 
+/* Bulk photo cache. Not /config: that directory holds small prefs and secrets. */
+const char *pf_photo_dir_default(void);
+/* Precedence: non-empty cli, then the photo_dir file in the config directory, then the default.
+   The file is one line, the path. A missing or blank file is skipped. */
+int pf_config_resolve_photo_dir(const char *cli, char *out, size_t n);
+
 /* Test hook: the next write fails after the temp file is fsynced, before rename. */
 void pf_config_debug_fail(int enable);
 

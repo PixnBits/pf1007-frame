@@ -360,6 +360,7 @@ const pf_layout_t *pf_layout_get(const char *id, int portrait);
 
 typedef struct {
     const char *config_dir;
+    const char *photo_dir;
     const char *screen;
     int list;
     const char *error;
@@ -400,6 +401,7 @@ int pf_cli_parse(int argc, char **argv, pf_cli_t *o);
     int i;
     if (!o) return 1;
     o->config_dir = 0;
+    o->photo_dir = 0;
     o->screen = 0;
     o->list = 0;
     o->error = 0;
@@ -417,6 +419,11 @@ int pf_cli_parse(int argc, char **argv, pf_cli_t *o);
         if (strcmp(argv[i], "--config-dir") == 0) {
             if (i + 1 >= argc) { o->error = "missing config dir"; return 1; }
             o->config_dir = argv[++i];
+            continue;
+        }
+        if (strcmp(argv[i], "--photo-dir") == 0) {
+            if (i + 1 >= argc) { o->error = "missing photo dir"; return 1; }
+            o->photo_dir = argv[++i];
             continue;
         }
         o->error = "unknown argument";

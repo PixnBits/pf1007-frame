@@ -22,9 +22,9 @@ Closest literal LVGL v9 implementations. None of the §11 single switches (R1–
 
 6. **Live two-finger hold.** The frame reads `silead_ts` (up to 4 slots) and the two-finger hold (3 s, 150 ms drop, 40 px) opens settings 30. The hold fill is not painted on a live slideshow. Screen 10 screenshots stay the layout picture. The primary contact is LVGL's single pointer.
 
-7. **Screen 10 photo.** Screen 10 has no placeholder, so the photo rect stays a flat `#2C3642` fill and the touch marks stay circles. Touch marks are drawn in screenshots only, not in the simulator or on the frame.
+7. **Screen 10 photo.** Screen 10 has no placeholder, so the photo rect stays a flat `#2C3642` fill and the touch marks stay circles. Touch marks are drawn by the screenshot renderer and by `--screen`, which uses that same picture. The live simulator and the frame, with no `--screen`, still do not draw them.
 
-8. **What the screens show.** Screenshots are the layout picture, including the sample copy. The interactive path shows live checkbox, word-option, and stepper state. "Keep downloaded photos" defaults to off. Option bars move when the live choice differs from the layout's selected index. Rows are not rebuilt from the backend list. Theme Day/Night recolors tokens; Auto stays night. The frame binary links the fake backend.
+8. **What the screens show.** `--screen` is the layout picture, including the sample copy, the layout's selected option (08n is Never), the layout pressed key and preview bubble, and touch circles. Without `--photo-dir` the 20* slides use the built-in placeholders. The interactive path (no `--screen`) shows live checkbox, word-option, and stepper state, and real renditions from `--photo-dir`, the `photo_dir` file, or `/data/photos`. "Keep downloaded photos" defaults to off. Option bars move when the live choice differs from the layout's selected index. Rows are not rebuilt from the backend list. Theme Day/Night recolors tokens; Auto stays night. The frame binary links the fake backend.
 
 9. **Code fonts.** `lv_font_conv` gave the hex-digit subsets a tight line box (`base_line` near 0). Labels are still placed from that font's own baseline (`label_y = at_y - (line_height - base_line)`).
 
@@ -42,7 +42,7 @@ Closest literal LVGL v9 implementations. None of the §11 single switches (R1–
 
 16. **Loading dots.** Screenshots draw the static dots icon. The 2 Hz animation is not painted.
 
-17. **Loading while the bar is up.** There is no separate layout for a loading line on the bar. While the bar is up the view stays 20t. 20l is the Loading… chip with the bar down. The chip appears 300 ms after a decode starts and is cleared on the same refresh as the new photo.
+17. **Loading while the bar is up.** There is no separate layout for a loading line on the bar. While the bar is up the view stays 20t. 20l is the Loading… chip with the bar down. The slideshow runner shows that chip 300 ms after a decode starts, including the first photo, and the pump that commits the frame clears the chip in that same refresh.
 
 18. **Settings past 32.** Screens 33, 34, 35 and Wi-Fi-inside-settings are not built. Those rows log and stay. 30, 31, and 32 are the layout pictures. Live 31 uses the spec stepper (10 s through 1 day), not ±15 s.
 

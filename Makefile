@@ -38,23 +38,26 @@ LVGL_SRCS := $(shell find third_party/lvgl/src -name '*.c' \
 
 FONT_SRCS := $(wildcard ui/fonts/*.c)
 UI_SRCS := ui/fonts.c ui/layout_gen.c ui/icons_gen.c ui/theme.c ui/render.c ui/kit.c \
-	ui/kbd.c ui/screen_names.c
+	ui/kbd.c ui/screen_names.c ui/shot.c
 APP_SRCS := ui/app.c backend/backend_fake.c backend/store.c config/config.c
 
 PHOTO_SRCS := photo/exif.c photo/decoder_jpeg.c photo/decoder_pipe.c photo/prescale.c \
-	photo/worker.c photo/slide.c
-TEST_SRCS := tests/test_main.c tests/test_task2.c tests/test_follow.c config/config.c \
-	input/input.c input/mt.c backend/backend_fake.c backend/store.c platform/backlight.c \
-	ui/kbd.c ui/screen_names.c $(PHOTO_SRCS)
-SCREEN_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) platform/pngwrite.c platform/headless.c \
-	photo/decoder_jpeg.c
+	photo/worker.c photo/slide.c photo/catalog.c photo/show.c
+TEST_SRCS := tests/test_main.c tests/test_task2.c tests/test_task3.c tests/test_follow.c \
+	config/config.c input/input.c input/mt.c backend/backend_fake.c backend/store.c \
+	platform/backlight.c ui/kbd.c ui/screen_names.c $(PHOTO_SRCS)
+SCREEN_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/pngwrite.c \
+	platform/headless.c platform/backlight.c input/input.c input/mt.c $(PHOTO_SRCS) \
+	out/gen/placeholders.c
 SIM_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/sim_sdl.c \
-	platform/backlight.c input/input.c input/mt.c $(PHOTO_SRCS) \
+	platform/backlight.c input/input.c input/mt.c $(PHOTO_SRCS) out/gen/placeholders.c \
 	$(wildcard third_party/lvgl/src/drivers/sdl/*.c)
 FRAME_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) input/input.c input/mt.c \
-	platform/backlight.c platform/fbdev_main.c $(PHOTO_SRCS) \
+	platform/backlight.c platform/fbdev_main.c $(PHOTO_SRCS) out/gen/placeholders.c \
 	third_party/lvgl/src/drivers/display/fb/lv_linux_fbdev.c \
 	third_party/lvgl/src/drivers/evdev/lv_evdev.c
+
+DESIGN_DIR ?= $(HOME)/pf1007/design/first-boot-v6.2.2
 
 TEST_OBJS := $(patsubst %.c,out/obj/test/%.o,$(TEST_SRCS))
 SCREEN_OBJS := $(patsubst %.c,out/obj/screen/%.o,$(SCREEN_SRCS))
@@ -71,8 +74,9 @@ fonts:
 $(NATIVE_JPEG):
 	./tools/build_jpeg.sh native
 
-test: out/test-photos/wide.jpg out/bin/pf1007-test out/obj/stub/backend_stub.o
+test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-screens out/obj/stub/backend_stub.o
 	./out/bin/pf1007-test
+	./out/bin/pf1007-screens --match
 
 out/test-photos/wide.jpg: tools/gen_test_photos.py
 	python3 tools/gen_test_photos.py out/test-photos
@@ -89,10 +93,16 @@ out/obj/stub/backend_stub.o: backend/backend_stub.c backend/store.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_TEST) -c backend/backend_stub.c -o $@
 
-screenshots: out/bin/pf1007-screens out/bin/pf1007-prescale out/test-photos/wide.jpg
-	python3 tools/prep_screen_photos.py
-	@mkdir -p out/screens/1280x800 out/screens/800x1280
+screenshots: out/bin/pf1007-screens
+	@mkdir -p out/screens/1280x800 out/screens/800x1280 out/screens-day/1280x800 out/screens-day/800x1280
 	./out/bin/pf1007-screens
+
+out/screen-photos/A.land.jpg: tools/prep_screen_photos.py out/bin/pf1007-prescale \
+		$(wildcard $(DESIGN_DIR)/placeholders/photo-*.png)
+	DESIGN_DIR="$(DESIGN_DIR)" python3 tools/prep_screen_photos.py
+
+out/gen/placeholders.c: tools/embed_placeholders.py out/screen-photos/A.land.jpg
+	python3 tools/embed_placeholders.py
 
 out/bin/pf1007-prescale: photo/prescale_main.c photo/prescale.c photo/exif.c photo/decoder_jpeg.c $(NATIVE_JPEG)
 	@mkdir -p $(dir $@)
@@ -100,7 +110,7 @@ out/bin/pf1007-prescale: photo/prescale_main.c photo/prescale.c photo/exif.c pho
 
 out/bin/pf1007-screens: $(SCREEN_OBJS) $(NATIVE_JPEG)
 	@mkdir -p $(dir $@)
-	$(CC) -o $@ $(SCREEN_OBJS) $(NATIVE_JPEG) -lm
+	$(CC) -o $@ $(SCREEN_OBJS) $(NATIVE_JPEG) -lm -pthread
 
 out/obj/screen/%.o: %.c | $(NATIVE_JPEG)
 	@mkdir -p $(dir $@)
@@ -122,7 +132,7 @@ out/obj/sim/%.o: %.c | $(JPEG_LIB)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_LV) -DPF_TARGET_SIM $(shell pkg-config --cflags sdl2) -c $< -o $@
 
-sim-docker:
+sim-docker: out/gen/placeholders.c
 	docker build -t pf1007-sim:latest -f docker/sim.Dockerfile docker
 	docker run --rm -u $$(id -u):$$(id -g) -v $$PWD:/src -w /src pf1007-sim:latest \
 		sh -c './tools/build_jpeg.sh sim && make -j$$(nproc) sim-inner JPEG_PREFIX=out/libjpeg/sim'
@@ -134,7 +144,7 @@ sim: sim-build
 	@if pkg-config --exists sdl2; then ./out/bin/pf1007-sim; \
 	else docker run --rm -u $$(id -u):$$(id -g) -e DISPLAY -v /tmp/.X11-unix:/tmp/.X11-unix -v $$PWD:/src -w /src pf1007-sim:latest ./out/bin/pf1007-sim; fi
 
-frame:
+frame: out/gen/placeholders.c
 	@mkdir -p out/frame out/obj/frame
 	docker build -t pf1007-frame-build:latest -f docker/frame.Dockerfile docker
 	docker run --rm -u $$(id -u):$$(id -g) -v $$PWD:/src -w /src pf1007-frame-build:latest \

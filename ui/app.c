@@ -8,7 +8,9 @@
 #include "input.h"
 #include "mt.h"
 #include "slide.h"
-#include "worker.h"
+#include "show.h"
+#include "shot.h"
+#include "config.h"
 
 #include "lvgl.h"
 #include "src/indev/lv_indev_private.h"
@@ -40,10 +42,12 @@ static int64_t g_opened;
 static char g_mask[256];
 static int g_show_slide;
 static pf_slide_t *g_slide;
+static pf_show_t *g_photos;
+static char g_photo_resolved[512];
+static int g_started;
 static pf_gesture_t g_gest;
 static pf_hold_t *g_hold;
 static pf_backlight_t *g_bl;
-static pf_worker_t *g_worker;
 static pf_kbd_t g_kbd;
 static pf_kbd_bounce_t g_bounce;
 static pf_bksp_t g_bksp;
@@ -430,7 +434,7 @@ static int settings_screen(void) {
 
 static void enter_slideshow(void) {
     g_show_slide = 1;
-    if (g_slide) go(pf_slide_screen(g_slide, now_ms()));
+    if (g_photos && pf_show_count(g_photos) > 0) go(pf_show_screen(g_photos, now_ms()));
     else go("20e-no-photos-yet");
 }
 
@@ -473,13 +477,13 @@ static void on_settings_click(const char *name) {
 
 static void on_slide_click(const char *name) {
     int64_t t = now_ms();
-    if (!g_slide) return;
-    if (strcmp(name, "zone.prev") == 0) pf_slide_zone_tap(g_slide, t, 10, 10);
-    else if (strcmp(name, "zone.next") == 0) pf_slide_zone_tap(g_slide, t, 1000, 10);
-    else if (strcmp(name, "zone.centre") == 0) pf_slide_zone_tap(g_slide, t, 640, 10);
-    else if (strcmp(name, "tap.prev") == 0) pf_slide_button(g_slide, t, -1);
-    else if (strcmp(name, "tap.next") == 0) pf_slide_button(g_slide, t, 1);
-    else if (strcmp(name, "tap.pause") == 0) pf_slide_button(g_slide, t, 0);
+    if (!g_photos) return;
+    if (strcmp(name, "zone.prev") == 0) pf_show_tap(g_photos, t, 10, 10);
+    else if (strcmp(name, "zone.next") == 0) pf_show_tap(g_photos, t, 1000, 10);
+    else if (strcmp(name, "zone.centre") == 0) pf_show_tap(g_photos, t, 640, 10);
+    else if (strcmp(name, "tap.prev") == 0) pf_show_button(g_photos, t, -1);
+    else if (strcmp(name, "tap.next") == 0) pf_show_button(g_photos, t, 1);
+    else if (strcmp(name, "tap.pause") == 0) pf_show_button(g_photos, t, 0);
     else fprintf(stderr, "pf1007: unhandled %s on slideshow\n", name);
     g_dirty = 1;
 }
@@ -843,7 +847,7 @@ void pf_app_mt_frame(int64_t t_ms, const pf_mt_edge_t *edges, int nedges,
                      int n_down, int primary_down, int lx, int ly) {
     int i;
     pf_gest_kind_t kind;
-    if (!g_show_slide || g_blank || !g_slide || !g_hold) return;
+    if (!g_show_slide || g_blank || !g_photos || !g_hold) return;
     for (i = 0; i < nedges; i++) {
         pf_hold_state_t hs = pf_hold_event(g_hold, t_ms, edges[i].id, edges[i].x,
                                             edges[i].y, edges[i].down);
@@ -854,31 +858,51 @@ void pf_app_mt_frame(int64_t t_ms, const pf_mt_edge_t *edges, int nedges,
         }
     }
     kind = pf_gesture_pointer(&g_gest, t_ms, lx, ly, primary_down, n_down);
-    if (kind == PF_GEST_TAP) pf_slide_zone_tap(g_slide, t_ms, lx, ly);
-    else if (kind == PF_GEST_SWIPE_NEXT) pf_slide_go(g_slide, t_ms, 1);
-    else if (kind == PF_GEST_SWIPE_PREV) pf_slide_go(g_slide, t_ms, -1);
+    if (kind == PF_GEST_TAP) pf_show_tap(g_photos, t_ms, lx, ly);
+    else if (kind == PF_GEST_SWIPE_NEXT) pf_show_go(g_photos, t_ms, 1);
+    else if (kind == PF_GEST_SWIPE_PREV) pf_show_go(g_photos, t_ms, -1);
     g_dirty = 1;
 }
 
-void pf_app_init(const char *config_dir) {
-    be_prefs_t prefs;
+void pf_app_init(const char *config_dir, const char *photo_cli) {
     be_init(config_dir);
     g_hold = pf_hold_new(3000, 150, 40);
     g_btn = pf_btn_hold_new(2000);
     pf_kbd_init(&g_kbd);
-    g_slide = pf_slide_new(0);
     pf_gesture_init(&g_gest);
-    g_worker = pf_worker_create(&pf_decoder_jpeg_ops, 1280, 800);
-    if (be_prefs_get(&prefs) == BE_OK && g_slide) {
-        pf_slide_set_interval(g_slide, prefs.interval_s);
-        pf_slide_set_captions(g_slide, prefs.captions);
-        if (prefs.theme == 1) g_night = 0;
-        else if (prefs.theme == 2) g_night = 1;
-    }
+    g_photo_resolved[0] = 0;
+    if (photo_cli && photo_cli[0]) pf_shot_use_dir(photo_cli);
+    if (pf_config_resolve_photo_dir(photo_cli, g_photo_resolved, sizeof g_photo_resolved) != 0)
+        snprintf(g_photo_resolved, sizeof g_photo_resolved, "%s", pf_photo_dir_default());
     g_ui_timer = lv_timer_create(ui_timer_cb, 50, NULL);
     if (g_ui_timer) lv_timer_pause(g_ui_timer);
     g_dirty = 1;
     g_opened = now_ms();
+}
+
+void pf_app_start(void) {
+    be_prefs_t prefs;
+    int setup = 0;
+    int choice;
+    if (g_started || g_pin) return;
+    g_started = 1;
+    g_photos = pf_show_open(g_photo_resolved, NULL);
+    g_slide = g_photos ? pf_show_slide(g_photos) : NULL;
+    if (be_prefs_get(&prefs) == BE_OK) {
+        setup = prefs.setup_done;
+        if (g_slide) {
+            pf_slide_set_interval(g_slide, prefs.interval_s);
+            pf_slide_set_captions(g_slide, prefs.captions);
+        }
+        if (prefs.theme == 1) g_night = 0;
+        else if (prefs.theme == 2) g_night = 1;
+    }
+    choice = pf_boot_choice(setup, pf_show_count(g_photos));
+    if (choice == 1) enter_slideshow();
+    else if (choice == 2) {
+        g_show_slide = 1;
+        go("20e-no-photos-yet");
+    }
 }
 
 void pf_app_jump(const char *id) {
@@ -909,17 +933,31 @@ uint32_t pf_app_next_ms(void) {
         w = sooner_ms(w, g_opened + 120000, t);
     if (g_hold_note_until > 0)
         w = sooner_ms(w, g_hold_note_until, t);
-    if (g_show_slide && g_slide)
-        w = pf_loop_wait_ms(w, pf_slide_next_ms(g_slide, t));
+    if (g_show_slide && g_photos && !g_pin)
+        w = pf_loop_wait_ms(w, pf_show_next_ms(g_photos, t));
     return w;
 }
 
 int pf_app_wake_fd(void) {
-    return g_worker ? pf_worker_notify_fd(g_worker) : -1;
+    return pf_show_notify_fd(g_photos);
 }
 
 void pf_app_wake_drain(void) {
-    if (g_worker) pf_worker_drain(g_worker);
+    pf_show_drain(g_photos);
+}
+
+static int live_photo(const pf_el_t *el, int portrait, pf_photo_frame_t *out, void *ud) {
+    const uint8_t *px;
+    int w, h, st;
+    (void)portrait;
+    (void)ud;
+    if (!el || !out || !el->placeholder) return -1;
+    if (pf_show_frame(g_photos, &px, &w, &h, &st) != 0) return -1;
+    out->px = px;
+    out->w = w;
+    out->h = h;
+    out->stride = st;
+    return 0;
 }
 
 void pf_app_render(void) {
@@ -930,8 +968,19 @@ void pf_app_render(void) {
         pf_render_blank(1280, 800);
         return;
     }
-    if (g_show_slide && g_slide && !g_pin)
-        L = pf_layout_get(pf_slide_screen(g_slide, now_ms()), 0);
+    if (g_pin) {
+        L = pf_layout_get(g_screen, 0);
+        g_L = L;
+        if (!L) {
+            fprintf(stderr, "pf1007: missing layout %s\n", g_screen);
+            return;
+        }
+        pf_shot_opts(&opt, 1);
+        pf_render_layout(L, &opt);
+        return;
+    }
+    if (g_show_slide && g_photos)
+        L = pf_layout_get(pf_show_screen(g_photos, now_ms()), 0);
     else
         L = pf_layout_get(g_screen, 0);
     g_L = L;
@@ -953,6 +1002,7 @@ void pf_app_render(void) {
     opt.hit_off = hit_off_cb;
     opt.icon_color = icon_color_cb;
     opt.action_off = action_off_cb;
+    if (g_show_slide) opt.photo_for = live_photo;
     if (keyboard_screen()) {
         opt.live_keys = 1;
         opt.caret_live = 1;
@@ -1002,20 +1052,8 @@ void pf_app_idle(void) {
         pf_bksp_up(&g_bksp);
         g_dirty = 1;
     }
-    if (g_show_slide && g_slide && pf_slide_tick(g_slide, t)) g_dirty = 1;
-    if (g_worker && g_show_slide && g_slide && pf_slide_count(g_slide) > 0) {
-        static char req_next[256];
-        int id = pf_slide_prefetch_next(g_slide);
-        pf_worker_frame_t fr;
-        if (id >= 0) {
-            const char *path = pf_slide_path(g_slide, id, 0);
-            if (strcmp(req_next, path) != 0) {
-                snprintf(req_next, sizeof req_next, "%s", path);
-                pf_worker_request(g_worker, 1, path, 0);
-            }
-        }
-        if (pf_worker_take(g_worker, 1, &fr) && fr.ok && id >= 0)
-            pf_slide_note_cache(g_slide, 1, id);
+    if (g_show_slide && !g_pin && g_photos) {
+        if (pf_show_pump(g_photos, t)) g_dirty = 1;
     }
     if (settings_screen() && t - g_opened > 120000) enter_slideshow();
     if (g_dirty) pf_app_render();

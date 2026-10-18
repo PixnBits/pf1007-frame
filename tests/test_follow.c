@@ -197,6 +197,15 @@ static void test_screens(void) {
     CHECK(o.error && strcmp(o.error, "missing screen name") == 0);
     CHECK(pf_cli_parse(2, unk_av, &o) == 1);
     CHECK(o.error && strcmp(o.error, "unknown argument") == 0);
+    {
+        char *photo_av[] = {"pf", "--photo-dir", "/tmp/pics", "--screen", "20-slideshow"};
+        char *miss_photo[] = {"pf", "--photo-dir"};
+        CHECK(pf_cli_parse(5, photo_av, &o) == 0);
+        CHECK(o.photo_dir && strcmp(o.photo_dir, "/tmp/pics") == 0);
+        CHECK(o.screen && strcmp(o.screen, "20-slideshow") == 0);
+        CHECK(pf_cli_parse(2, miss_photo, &o) == 1);
+        CHECK(o.error && strcmp(o.error, "missing photo dir") == 0);
+    }
 }
 
 static void test_btn_hold(void) {

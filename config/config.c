@@ -160,3 +160,39 @@ int pf_config_remove(const char *relpath) {
     if (unlink(full) != 0 && errno != ENOENT) return -1;
     return 0;
 }
+
+const char *pf_photo_dir_default(void) { return "/data/photos"; }
+
+static void trim_line(char *s) {
+    char *end;
+    size_t n;
+    if (!s) return;
+    while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') {
+        n = strlen(s + 1);
+        memmove(s, s + 1, n + 1);
+    }
+    end = s + strlen(s);
+    while (end > s && (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\r' || end[-1] == '\n')) {
+        *--end = 0;
+    }
+}
+
+int pf_config_resolve_photo_dir(const char *cli, char *out, size_t n) {
+    char buf[512];
+    size_t len = 0;
+    if (!out || n < 2) return -1;
+    if (cli && cli[0]) {
+        snprintf(out, n, "%s", cli);
+        return 0;
+    }
+    buf[0] = 0;
+    if (pf_config_read("photo_dir", buf, sizeof buf, &len) == 0) {
+        trim_line(buf);
+        if (buf[0]) {
+            snprintf(out, n, "%s", buf);
+            return 0;
+        }
+    }
+    snprintf(out, n, "%s", pf_photo_dir_default());
+    return 0;
+}

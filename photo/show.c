@@ -1,0 +1,326 @@
+#define _GNU_SOURCE
+#include "show.h"
+
+#include "catalog.h"
+#include "worker.h"
+
+#include <poll.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+struct pf_show {
+    pf_slide_t *slide;
+    pf_worker_t *worker;
+    int n;
+    int64_t boot_since;
+    int have;
+    int shown_id;
+    uint8_t *shown;
+    int shown_w, shown_h, shown_stride;
+    struct {
+        int id;
+        int ready;
+        int inflight;
+        int w, h;
+        const uint8_t *px;
+    } slot[3];
+};
+
+int pf_boot_choice(int setup_done, int nphotos) {
+    if (!setup_done) return 0;
+    if (nphotos > 0) return 1;
+    return 2;
+}
+
+static uint32_t sooner_at(uint32_t wait, int64_t when, int64_t now) {
+    uint32_t d;
+    if (when <= 0) return wait;
+    if (when <= now) return 0;
+    if (when - now > (int64_t)UINT32_MAX) return wait;
+    d = (uint32_t)(when - now);
+    if (wait == UINT32_MAX || d < wait) return d;
+    return wait;
+}
+
+static void copy_slot(pf_show_t *sh, int slot) {
+    int w, h, y;
+    size_t row;
+    if (!sh || slot < 0 || slot > 2) return;
+    if (!sh->slot[slot].ready || !sh->slot[slot].px) return;
+    w = sh->slot[slot].w;
+    h = sh->slot[slot].h;
+    if (w < 1 || h < 1) return;
+    row = (size_t)w * 4;
+    if (row * (size_t)h > (size_t)PF_PHOTO_FRAME_BYTES) return;
+    if (!sh->shown) {
+        sh->shown = (uint8_t *)malloc(PF_PHOTO_FRAME_BYTES);
+        if (!sh->shown) return;
+    }
+    for (y = 0; y < h; y++)
+        memcpy(sh->shown + (size_t)y * row, sh->slot[slot].px + (size_t)y * row, row);
+    sh->shown_w = w;
+    sh->shown_h = h;
+    sh->shown_stride = (int)row;
+    sh->shown_id = sh->slot[slot].id;
+    sh->have = 1;
+}
+
+static int slot_holding(const pf_show_t *sh, int id) {
+    int i;
+    if (!sh || id < 0) return -1;
+    for (i = 0; i < 3; i++) {
+        if (sh->slot[i].ready && sh->slot[i].id == id && sh->slot[i].px) return i;
+    }
+    return -1;
+}
+
+static void adopt(pf_show_t *sh) {
+    int id, held;
+    if (!sh || !sh->slide) return;
+    id = pf_slide_shown(sh->slide);
+    if (sh->have && sh->shown_id == id) return;
+    held = slot_holding(sh, id);
+    if (held >= 0) copy_slot(sh, held);
+}
+
+static void ensure_req(pf_show_t *sh, int slot, int id) {
+    const char *path;
+    if (!sh || !sh->worker || !sh->slide || slot < 0 || slot > 2 || id < 0) return;
+    if (sh->slot[slot].id == id && (sh->slot[slot].ready || sh->slot[slot].inflight)) return;
+    if (sh->slot[slot].ready && sh->have && sh->slot[slot].id == sh->shown_id)
+        copy_slot(sh, slot);
+    path = pf_slide_path(sh->slide, id, 0);
+    if (!path || !path[0]) return;
+    sh->slot[slot].id = id;
+    sh->slot[slot].ready = 0;
+    sh->slot[slot].inflight = 1;
+    sh->slot[slot].px = NULL;
+    sh->slot[slot].w = 0;
+    sh->slot[slot].h = 0;
+    pf_worker_request(sh->worker, slot, path, 0);
+}
+
+static void want_prefetch(pf_show_t *sh, int slot, int id, int dir) {
+    int held;
+    if (id < 0) return;
+    held = slot_holding(sh, id);
+    if (held >= 0) {
+        if (dir > 0 && pf_slide_cache_next(sh->slide) != id)
+            pf_slide_note_cache(sh->slide, 1, id);
+        else if (dir < 0 && pf_slide_cache_prev(sh->slide) != id)
+            pf_slide_note_cache(sh->slide, -1, id);
+        return;
+    }
+    ensure_req(sh, slot, id);
+}
+
+static void issue(pf_show_t *sh, int64_t now) {
+    int shown, pend, n, p, slot;
+    if (!sh || !sh->worker || !sh->slide || pf_slide_count(sh->slide) <= 0) return;
+    shown = pf_slide_shown(sh->slide);
+    if (!sh->have) {
+        if (sh->boot_since < 0) sh->boot_since = now;
+        ensure_req(sh, 0, shown);
+        return;
+    }
+    pend = pf_slide_pending(sh->slide);
+    if (pend >= 0) {
+        slot = 1;
+        n = pf_slide_prefetch_next(sh->slide);
+        p = pf_slide_prefetch_prev(sh->slide);
+        if (pend == p && pend != n) slot = 2;
+        else if (pend != n) slot = 0;
+        ensure_req(sh, slot, pend);
+        return;
+    }
+    want_prefetch(sh, 1, pf_slide_prefetch_next(sh->slide), 1);
+    want_prefetch(sh, 2, pf_slide_prefetch_prev(sh->slide), -1);
+}
+
+static void apply_frame(pf_show_t *sh, int slot, const pf_worker_frame_t *fr, int64_t now) {
+    int id, bad;
+    if (!sh || !fr || slot < 0 || slot > 2) return;
+    id = sh->slot[slot].id;
+    sh->slot[slot].inflight = 0;
+    sh->slot[slot].ready = 0;
+    sh->slot[slot].px = NULL;
+    bad = !fr->ok || fr->ms > 5000 || !fr->px;
+    if (bad) {
+        if (pf_slide_pending(sh->slide) == id)
+            pf_slide_decode_done(sh->slide, now, 0, fr->error[0] ? fr->error : "jpeg", fr->ms);
+        return;
+    }
+    sh->slot[slot].px = fr->px;
+    sh->slot[slot].w = fr->w;
+    sh->slot[slot].h = fr->h;
+    sh->slot[slot].ready = 1;
+    if (pf_slide_pending(sh->slide) == id) {
+        copy_slot(sh, slot);
+        pf_slide_decode_done(sh->slide, now, 1, NULL, fr->ms);
+        return;
+    }
+    if (!sh->have && id == pf_slide_shown(sh->slide)) {
+        copy_slot(sh, slot);
+        return;
+    }
+    if (slot == 1 && pf_slide_prefetch_next(sh->slide) == id)
+        pf_slide_note_cache(sh->slide, 1, id);
+    else if (slot == 2 && pf_slide_prefetch_prev(sh->slide) == id)
+        pf_slide_note_cache(sh->slide, -1, id);
+}
+
+pf_show_t *pf_show_open(const char *dir, const pf_decoder_ops_t *ops) {
+    pf_show_t *sh;
+    pf_cat_photo_t *items = NULL;
+    int n = 0, i;
+    sh = (pf_show_t *)calloc(1, sizeof *sh);
+    if (!sh) return NULL;
+    sh->boot_since = -1;
+    sh->shown_id = -1;
+    for (i = 0; i < 3; i++) sh->slot[i].id = -1;
+    if (dir && dir[0]) {
+        items = (pf_cat_photo_t *)calloc(256, sizeof *items);
+        if (!items) {
+            free(sh);
+            return NULL;
+        }
+        if (pf_catalog_load(dir, items, 256, &n) != 0) n = 0;
+    }
+    if (n < 0) n = 0;
+    sh->n = n;
+    sh->slide = pf_slide_new(n);
+    if (!sh->slide) {
+        free(items);
+        free(sh);
+        return NULL;
+    }
+    for (i = 0; i < n; i++) {
+        pf_slide_set_meta(sh->slide, i, items[i].file, items[i].album);
+        pf_slide_set_renditions(sh->slide, i, items[i].land, items[i].port);
+    }
+    free(items);
+    if (!ops) ops = &pf_decoder_jpeg_ops;
+    sh->worker = pf_worker_create(ops, 1280, 800);
+    if (!sh->worker) {
+        pf_slide_free(sh->slide);
+        free(sh);
+        return NULL;
+    }
+    return sh;
+}
+
+void pf_show_close(pf_show_t *sh) {
+    if (!sh) return;
+    pf_worker_destroy(sh->worker);
+    pf_slide_free(sh->slide);
+    free(sh->shown);
+    free(sh);
+}
+
+pf_slide_t *pf_show_slide(pf_show_t *sh) { return sh ? sh->slide : NULL; }
+int pf_show_count(const pf_show_t *sh) { return sh ? sh->n : 0; }
+int pf_show_index(const pf_show_t *sh) {
+    return sh && sh->slide ? pf_slide_shown(sh->slide) : 0;
+}
+
+int pf_show_notify_fd(const pf_show_t *sh) {
+    return sh && sh->worker ? pf_worker_notify_fd(sh->worker) : -1;
+}
+
+void pf_show_drain(pf_show_t *sh) {
+    if (sh && sh->worker) pf_worker_drain(sh->worker);
+}
+
+int pf_show_wait(const pf_show_t *sh, int timeout_ms) {
+    struct pollfd p;
+    int fd = pf_show_notify_fd(sh);
+    if (fd < 0) return -1;
+    p.fd = fd;
+    p.events = POLLIN;
+    p.revents = 0;
+    return poll(&p, 1, timeout_ms);
+}
+
+int pf_show_loading(const pf_show_t *sh, int64_t now) {
+    if (!sh || !sh->slide || pf_slide_count(sh->slide) <= 0) return 0;
+    if (pf_slide_loading(sh->slide, now)) return 1;
+    if (!sh->have && sh->boot_since >= 0 && now - sh->boot_since >= 300 &&
+        pf_slide_pending(sh->slide) < 0)
+        return 1;
+    return 0;
+}
+
+const char *pf_show_screen(const pf_show_t *sh, int64_t now) {
+    if (!sh || !sh->slide || pf_slide_count(sh->slide) <= 0) return "20e-no-photos-yet";
+    if (pf_slide_bar_up(sh->slide, now)) return pf_slide_screen(sh->slide, now);
+    if (pf_show_loading(sh, now)) return "20l-loading";
+    return pf_slide_screen(sh->slide, now);
+}
+
+uint32_t pf_show_next_ms(const pf_show_t *sh, int64_t now) {
+    uint32_t w = UINT32_MAX;
+    if (!sh || !sh->slide) return w;
+    w = pf_slide_next_ms(sh->slide, now);
+    if (!sh->have && sh->boot_since >= 0)
+        w = sooner_at(w, sh->boot_since + 300, now);
+    return w;
+}
+
+int pf_show_frame(const pf_show_t *sh, const uint8_t **px, int *w, int *h, int *stride) {
+    if (!sh || !sh->have || !sh->shown) return -1;
+    if (px) *px = sh->shown;
+    if (w) *w = sh->shown_w;
+    if (h) *h = sh->shown_h;
+    if (stride) *stride = sh->shown_stride;
+    return 0;
+}
+
+int pf_show_pump(pf_show_t *sh, int64_t now) {
+    char before[64];
+    int before_id, before_have, changed = 0, i;
+    if (!sh) return 0;
+    snprintf(before, sizeof before, "%s", pf_show_screen(sh, now));
+    before_id = pf_show_index(sh);
+    before_have = sh->have;
+    if (sh->slide && pf_slide_tick(sh->slide, now)) changed = 1;
+    adopt(sh);
+    if (sh->worker) {
+        for (i = 0; i < 3; i++) {
+            pf_worker_frame_t fr;
+            if (!pf_worker_take(sh->worker, i, &fr)) continue;
+            apply_frame(sh, i, &fr, now);
+            changed = 1;
+        }
+    }
+    issue(sh, now);
+    adopt(sh);
+    if (strcmp(before, pf_show_screen(sh, now)) != 0) changed = 1;
+    if (before_id != pf_show_index(sh)) changed = 1;
+    if (before_have != sh->have) changed = 1;
+    return changed;
+}
+
+pf_tap_result_t pf_show_tap(pf_show_t *sh, int64_t now, int x, int y) {
+    pf_tap_result_t r;
+    if (!sh || !sh->slide) return PF_TAP_IGNORED;
+    r = pf_slide_zone_tap(sh->slide, now, x, y);
+    adopt(sh);
+    return r;
+}
+
+pf_tap_result_t pf_show_go(pf_show_t *sh, int64_t now, int dir) {
+    pf_tap_result_t r;
+    if (!sh || !sh->slide) return PF_TAP_IGNORED;
+    r = pf_slide_go(sh->slide, now, dir);
+    adopt(sh);
+    return r;
+}
+
+pf_tap_result_t pf_show_button(pf_show_t *sh, int64_t now, int which) {
+    pf_tap_result_t r;
+    if (!sh || !sh->slide) return PF_TAP_IGNORED;
+    r = pf_slide_button(sh->slide, now, which);
+    adopt(sh);
+    return r;
+}

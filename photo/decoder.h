@@ -46,5 +46,8 @@ int pf_jpeg_size(const char *path, int *w, int *h);
    The result is contain-fit inside max_w x max_h. stride is width*4. */
 int pf_jpeg_decode_xrgb(const char *path, int max_w, int max_h,
                         uint8_t **out, int *w, int *h, int *stride);
+/* Same fit as pf_jpeg_decode_xrgb. bytes are the JPEG file. Caller frees *out. */
+int pf_jpeg_decode_xrgb_mem(const uint8_t *bytes, size_t len, int max_w, int max_h,
+                            uint8_t **out, int *w, int *h, int *stride);
 
 #endif

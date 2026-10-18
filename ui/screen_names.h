@@ -4,6 +4,7 @@
 
 typedef struct {
     const char *config_dir;
+    const char *photo_dir;
     const char *screen;
     int list;
     const char *error;
