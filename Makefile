@@ -37,13 +37,15 @@ LVGL_SRCS := $(shell find third_party/lvgl/src -name '*.c' \
 	! -path '*/others/*' | sort)
 
 FONT_SRCS := $(wildcard ui/fonts/*.c)
-UI_SRCS := ui/fonts.c ui/layout_gen.c ui/icons_gen.c ui/theme.c ui/render.c ui/kit.c
+UI_SRCS := ui/fonts.c ui/layout_gen.c ui/icons_gen.c ui/theme.c ui/render.c ui/kit.c \
+	ui/kbd.c ui/screen_names.c
 APP_SRCS := ui/app.c backend/backend_fake.c backend/store.c config/config.c
 
 PHOTO_SRCS := photo/exif.c photo/decoder_jpeg.c photo/decoder_pipe.c photo/prescale.c \
 	photo/worker.c photo/slide.c
-TEST_SRCS := tests/test_main.c tests/test_task2.c config/config.c input/input.c input/mt.c \
-	backend/backend_fake.c backend/store.c platform/backlight.c $(PHOTO_SRCS)
+TEST_SRCS := tests/test_main.c tests/test_task2.c tests/test_follow.c config/config.c \
+	input/input.c input/mt.c backend/backend_fake.c backend/store.c platform/backlight.c \
+	ui/kbd.c ui/screen_names.c $(PHOTO_SRCS)
 SCREEN_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) platform/pngwrite.c platform/headless.c \
 	photo/decoder_jpeg.c
 SIM_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/sim_sdl.c \

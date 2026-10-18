@@ -464,7 +464,8 @@
 "h": 40,
 "icon": "wifi-off",
 "color": "line",
-"stroke": 2.5
+"stroke": 2.5,
+"level": 3
 },
 {
 "name": "net[0].icon",
@@ -475,7 +476,8 @@
 "h": 40,
 "icon": "wifi",
 "color": "text-2",
-"stroke": 2.5
+"stroke": 2.5,
+"level": 3
 },
 {
 "name": "net[0].name",
@@ -557,7 +559,8 @@
 "h": 40,
 "icon": "wifi-off",
 "color": "line",
-"stroke": 2.5
+"stroke": 2.5,
+"level": 2
 },
 {
 "name": "net[1].icon",
@@ -568,7 +571,8 @@
 "h": 40,
 "icon": "wifi",
 "color": "text-2",
-"stroke": 2.5
+"stroke": 2.5,
+"level": 2
 },
 {
 "name": "net[1].name",
@@ -650,7 +654,8 @@
 "h": 40,
 "icon": "wifi-off",
 "color": "line",
-"stroke": 2.5
+"stroke": 2.5,
+"level": 2
 },
 {
 "name": "net[2].icon",
@@ -661,7 +666,8 @@
 "h": 40,
 "icon": "wifi",
 "color": "text-3",
-"stroke": 2.5
+"stroke": 2.5,
+"level": 2
 },
 {
 "name": "net[2].name",
@@ -731,7 +737,8 @@
 "h": 40,
 "icon": "wifi-off",
 "color": "line",
-"stroke": 2.5
+"stroke": 2.5,
+"level": 2
 },
 {
 "name": "net[3].icon",
@@ -742,7 +749,8 @@
 "h": 40,
 "icon": "wifi",
 "color": "text-2",
-"stroke": 2.5
+"stroke": 2.5,
+"level": 2
 },
 {
 "name": "net[3].name",
@@ -1057,7 +1065,8 @@
 "h": 40,
 "icon": "wifi-off",
 "color": "line",
-"stroke": 2.5
+"stroke": 2.5,
+"level": 3
 },
 {
 "name": "net[0].icon",
@@ -1068,7 +1077,8 @@
 "h": 40,
 "icon": "wifi",
 "color": "text-2",
-"stroke": 2.5
+"stroke": 2.5,
+"level": 3
 },
 {
 "name": "net[0].name",
@@ -1150,7 +1160,8 @@
 "h": 40,
 "icon": "wifi-off",
 "color": "line",
-"stroke": 2.5
+"stroke": 2.5,
+"level": 2
 },
 {
 "name": "net[1].icon",
@@ -1161,7 +1172,8 @@
 "h": 40,
 "icon": "wifi",
 "color": "text-2",
-"stroke": 2.5
+"stroke": 2.5,
+"level": 2
 },
 {
 "name": "net[1].name",
@@ -1243,7 +1255,8 @@
 "h": 40,
 "icon": "wifi-off",
 "color": "line",
-"stroke": 2.5
+"stroke": 2.5,
+"level": 2
 },
 {
 "name": "net[2].icon",
@@ -1254,7 +1267,8 @@
 "h": 40,
 "icon": "wifi",
 "color": "text-3",
-"stroke": 2.5
+"stroke": 2.5,
+"level": 2
 },
 {
 "name": "net[2].name",
@@ -1324,7 +1338,8 @@
 "h": 40,
 "icon": "wifi-off",
 "color": "line",
-"stroke": 2.5
+"stroke": 2.5,
+"level": 2
 },
 {
 "name": "net[3].icon",
@@ -1335,7 +1350,8 @@
 "h": 40,
 "icon": "wifi",
 "color": "text-2",
-"stroke": 2.5
+"stroke": 2.5,
+"level": 2
 },
 {
 "name": "net[3].name",
@@ -1417,7 +1433,8 @@
 "h": 40,
 "icon": "wifi-off",
 "color": "line",
-"stroke": 2.5
+"stroke": 2.5,
+"level": 1
 },
 {
 "name": "net[4].icon",
@@ -1428,7 +1445,8 @@
 "h": 40,
 "icon": "wifi",
 "color": "text-2",
-"stroke": 2.5
+"stroke": 2.5,
+"level": 1
 },
 {
 "name": "net[4].name",
@@ -1510,7 +1528,8 @@
 "h": 40,
 "icon": "wifi-off",
 "color": "line",
-"stroke": 2.5
+"stroke": 2.5,
+"level": 1
 },
 {
 "name": "net[5].icon",
@@ -1521,7 +1540,8 @@
 "h": 40,
 "icon": "wifi",
 "color": "text-2",
-"stroke": 2.5
+"stroke": 2.5,
+"level": 1
 },
 {
 "name": "net[5].name",
@@ -1836,7 +1856,8 @@
 "h": 44,
 "icon": "wifi-off",
 "color": "text-3",
-"stroke": 2.5
+"stroke": 2.5,
+"level": 0
 },
 {
 "name": "msg.title",
@@ -2070,7 +2091,8 @@
 "h": 44,
 "icon": "wifi-off",
 "color": "text-3",
-"stroke": 2.5
+"stroke": 2.5,
+"level": 0
 },
 {
 "name": "msg.title",
@@ -13734,17 +13756,6 @@
 "weight": 1
 },
 {
-"name": "src.synology.icon",
-"kind": "icon",
-"x": 96,
-"y": 225,
-"w": 44,
-"h": 44,
-"icon": "nas",
-"color": "accent",
-"stroke": 2.5
-},
-{
 "name": "src.synology.title",
 "kind": "text",
 "x": 168,
@@ -13814,17 +13825,6 @@
 "h": 1,
 "color": "line",
 "weight": 1
-},
-{
-"name": "src.google.icon",
-"kind": "icon",
-"x": 96,
-"y": 361,
-"w": 44,
-"h": 44,
-"icon": "album",
-"color": "accent",
-"stroke": 2.5
 },
 {
 "name": "src.google.title",
@@ -14011,17 +14011,6 @@
 "weight": 1
 },
 {
-"name": "src.synology.icon",
-"kind": "icon",
-"x": 56,
-"y": 257,
-"w": 44,
-"h": 44,
-"icon": "nas",
-"color": "accent",
-"stroke": 2.5
-},
-{
 "name": "src.synology.title",
 "kind": "text",
 "x": 128,
@@ -14111,17 +14100,6 @@
 "h": 1,
 "color": "line",
 "weight": 1
-},
-{
-"name": "src.google.icon",
-"kind": "icon",
-"x": 56,
-"y": 409,
-"w": 44,
-"h": 44,
-"icon": "album",
-"color": "accent",
-"stroke": 2.5
 },
 {
 "name": "src.google.title",

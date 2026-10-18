@@ -8,6 +8,7 @@
 #include "slide.h"
 #include "worker.h"
 
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -652,6 +653,19 @@ static void test_worker(const char *dir) {
     w = pf_worker_create(&pf_decoder_jpeg_ops, 64, 64);
     CHECK(w != NULL);
     pf_worker_request(w, 0, path, 0);
+    {
+        int fd = pf_worker_notify_fd(w);
+        struct pollfd pfd;
+        CHECK(fd >= 0);
+        pfd.fd = fd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        CHECK(poll(&pfd, 1, 2000) == 1);
+        CHECK(pfd.revents & POLLIN);
+        pf_worker_drain(w);
+        pfd.revents = 0;
+        CHECK(poll(&pfd, 1, 0) == 0);
+    }
     CHECK(wait_take(w, 0, &a) == 1);
     CHECK(a.ok == 1 && a.w == 16 && a.h == 16 && a.px != NULL);
     CHECK(a.px[0] < 40 && a.px[2] > 200 && a.px[3] == 255);
@@ -720,6 +734,26 @@ static void test_prescale(const char *dir) {
         CHECK(blue[2] > 180 && blue[0] < 80);
     }
     free(got);
+    CHECK(pf_prescale_jpeg_quality() == 85);
+    {
+        FILE *jf = fopen(land, "rb");
+        uint8_t *jbuf = NULL;
+        long jn = 0;
+        int o = 0;
+        char when[32];
+        CHECK(jf != NULL);
+        if (jf) {
+            if (fseek(jf, 0, SEEK_END) == 0) jn = ftell(jf);
+            if (jn > 0 && fseek(jf, 0, SEEK_SET) == 0) {
+                jbuf = (uint8_t *)malloc((size_t)jn);
+                if (jbuf) CHECK(fread(jbuf, 1, (size_t)jn, jf) == (size_t)jn);
+            }
+            fclose(jf);
+        }
+        CHECK(jbuf != NULL);
+        CHECK(pf_exif_read(jbuf, (size_t)jn, &o, when, sizeof when) == -1);
+        free(jbuf);
+    }
 
     CHECK(pf_prescale_dir("out/test-photos", out, NULL, NULL, &wrote, &failed) == 0);
     CHECK(wrote >= 4);

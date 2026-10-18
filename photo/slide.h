@@ -88,6 +88,8 @@ pf_tap_result_t pf_slide_button(pf_slide_t *s, int64_t now, int which);
 /* ok=0 or ms>5000 marks the photo bad and skips in the same direction. */
 void pf_slide_decode_done(pf_slide_t *s, int64_t now, int ok, const char *err, int ms);
 int pf_slide_tick(pf_slide_t *s, int64_t now);
+/* Ms until the next slideshow deadline. UINT32_MAX means none. 0 means due. */
+uint32_t pf_slide_next_ms(const pf_slide_t *s, int64_t now);
 
 int pf_slide_loading(const pf_slide_t *s, int64_t now);
 pf_slide_view_t pf_slide_view(const pf_slide_t *s, int64_t now);

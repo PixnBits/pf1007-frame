@@ -59,7 +59,7 @@ def compare_tree(out_root, design, label, lines):
 
 def main():
     design = os.environ.get(
-        "DESIGN_DIR", os.path.expanduser("~/pf1007/design/first-boot-v6.2")
+        "DESIGN_DIR", os.path.expanduser("~/pf1007/design/first-boot-v6.2.2")
     )
     lines = []
     compare_tree(os.path.join("out", "screens"), design, "night", lines)

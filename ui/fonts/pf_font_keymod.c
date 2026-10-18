@@ -1,7 +1,7 @@
 /*******************************************************************************
  * Size: 32 px
  * Bpp: 4
- * Opts: --font /home/pixnbits/projects/pf1007-frame/third_party/fonts/SourceSans3-Semibold.ttf --size 32 --bpp 4 --no-compress --no-kerning --format lvgl --lv-font-name pf_font_keymod --lv-include lvgl.h -o /home/pixnbits/projects/pf1007-frame/ui/fonts/pf_font_keymod.c --range 32-126 --symbols …–·“”‘’•
+ * Opts: --font /home/pixnbits/projects/pf1007-frame/third_party/fonts/SourceSans3-Semibold.ttf --size 32 --bpp 4 --no-compress --format lvgl --lv-font-name pf_font_keymod --lv-include lvgl.h -o /home/pixnbits/projects/pf1007-frame/ui/fonts/pf_font_keymod.c --range 32-126 --symbols …–·“”‘’•
  ******************************************************************************/
 
 #ifdef LV_LVGL_H_INCLUDE_SIMPLE

@@ -1,0 +1,143 @@
+#include "kbd.h"
+
+#include <stdio.h>
+#include <string.h>
+
+void pf_kbd_init(pf_kbd_t *k) {
+    if (!k) return;
+    k->layer = PF_KBD_LOWER;
+    k->last_shift_ms = 0;
+}
+
+void pf_kbd_shift(pf_kbd_t *k, int64_t t_ms) {
+    if (!k) return;
+    if (k->layer == PF_KBD_SYMBOLS || k->layer == PF_KBD_CAPS) {
+        k->layer = PF_KBD_LOWER;
+        k->last_shift_ms = 0;
+        return;
+    }
+    if (k->layer == PF_KBD_UPPER) {
+        if (t_ms - k->last_shift_ms <= 400) k->layer = PF_KBD_CAPS;
+        else k->layer = PF_KBD_LOWER;
+        return;
+    }
+    k->layer = PF_KBD_UPPER;
+    k->last_shift_ms = t_ms;
+}
+
+void pf_kbd_symbols(pf_kbd_t *k) {
+    if (!k) return;
+    if (k->layer == PF_KBD_SYMBOLS) k->layer = PF_KBD_LOWER;
+    else k->layer = PF_KBD_SYMBOLS;
+}
+
+pf_kbd_layer_t pf_kbd_layer(const pf_kbd_t *k) {
+    return k ? k->layer : PF_KBD_LOWER;
+}
+
+static int idx_in(const char *s, char c) {
+    const char *p = strchr(s, c);
+    return p ? (int)(p - s) : -1;
+}
+
+/* SPEC §3.8 symbols rows, mapped from the lower-case key that occupies the cell. */
+static char sym_char(char c) {
+    int i;
+    i = idx_in("qwertyuiop", c);
+    if (i >= 0) return "!@#$%^&*()"[i];
+    i = idx_in("asdfghjkl", c);
+    if (i >= 0) return "_+=/\\?:;'"[i];
+    i = idx_in("zxcvbnm", c);
+    if (i >= 0) return "\",<>{}~"[i];
+    return c;
+}
+
+const char *pf_kbd_face(const pf_kbd_t *k, const char *id) {
+    static char buf[2];
+    char c;
+    pf_kbd_layer_t layer;
+    if (!k || !id || !id[0]) return NULL;
+    if (strcmp(id, "space") == 0) return " ";
+    if (id[1] != 0) return NULL;
+    c = id[0];
+    layer = k->layer;
+    if (layer == PF_KBD_SYMBOLS && c >= 'a' && c <= 'z') c = sym_char(c);
+    else if ((layer == PF_KBD_UPPER || layer == PF_KBD_CAPS) && c >= 'a' && c <= 'z')
+        c = (char)(c - 'a' + 'A');
+    buf[0] = c;
+    buf[1] = 0;
+    return buf;
+}
+
+int pf_kbd_commit(pf_kbd_t *k, const char *id, char *out, size_t n) {
+    const char *face;
+    if (!out || n < 2) return 0;
+    face = pf_kbd_face(k, id);
+    if (!face || !face[0]) return 0;
+    out[0] = face[0];
+    out[1] = 0;
+    if (k && k->layer == PF_KBD_UPPER) k->layer = PF_KBD_LOWER;
+    return 1;
+}
+
+int pf_kbd_bounce_ok(pf_kbd_bounce_t *b, const char *name, int64_t t_ms) {
+    int i, slot = -1, oldest = 0;
+    if (!b || !name) return 0;
+    for (i = 0; i < 8; i++) {
+        if (b->name[i][0] && strcmp(b->name[i], name) == 0) {
+            if (t_ms - b->t[i] < 40) return 0;
+            b->t[i] = t_ms;
+            return 1;
+        }
+        if (!b->name[i][0] && slot < 0) slot = i;
+        if (b->t[i] < b->t[oldest]) oldest = i;
+    }
+    if (slot < 0) slot = oldest;
+    snprintf(b->name[slot], sizeof b->name[slot], "%s", name);
+    b->t[slot] = t_ms;
+    return 1;
+}
+
+int pf_bksp_down(pf_bksp_t *r, int64_t t_ms) {
+    if (!r) return 0;
+    r->down = 1;
+    r->next = t_ms + 500;
+    return 1;
+}
+
+int pf_bksp_poll(pf_bksp_t *r, int64_t t_ms) {
+    int n = 0;
+    if (!r || !r->down) return 0;
+    while (t_ms >= r->next && n < 40) {
+        n++;
+        r->next += 80;
+    }
+    return n;
+}
+
+void pf_bksp_up(pf_bksp_t *r) {
+    if (r) r->down = 0;
+}
+
+int pf_caret_x(int field_x, int advance_px) {
+    return field_x + advance_px + 2;
+}
+
+int pf_field_max_len(const char *screen, int focus) {
+    if (!screen) return 63;
+    if (strcmp(screen, "03-wifi-password") == 0) return 63;
+    if (strcmp(screen, "06g-google-link") == 0) return 32;
+    if (strcmp(screen, "06k-synology-keyboard") == 0) {
+        if (focus == 2) return 128;
+        return 64;
+    }
+    return 63;
+}
+
+int pf_action_is_off(const char *screen, int focus, const char *text) {
+    size_t n = text ? strlen(text) : 0;
+    if (!screen) return 0;
+    if (strcmp(screen, "03-wifi-password") == 0) return n < 8;
+    if (strcmp(screen, "06k-synology-keyboard") == 0 && focus == 0) return n < 1;
+    return 0;
+}

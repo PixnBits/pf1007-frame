@@ -60,6 +60,41 @@ pf_hold_state_t pf_hold_event(pf_hold_t *h, int64_t t_ms, int id, int x, int y, 
 pf_hold_state_t pf_hold_poll(pf_hold_t *h, int64_t t_ms);
 float pf_hold_progress(const pf_hold_t *h, int64_t t_ms);
 
+/* p(t) = 0.15 + 0.85 * min(t/T, 1). elapsed <= 0 is the touch-down jump. */
+float pf_hold_fraction(int64_t elapsed_ms, int64_t duration_ms);
+/* round(w * p). 320 at t=0 is 48; 672 at t=0 is 101. */
+int pf_hold_fill_px(int w, int64_t elapsed_ms, int64_t duration_ms);
+
+/* Single-finger hold button (SPEC §3.14). Drop window is 150 ms. A point more
+   than 24 px outside the button rect cancels. Release before T does not fire.
+   A gesture that ends with the finger down for under 500 ms is PF_BTN_SHORT. */
+typedef struct pf_btn_hold pf_btn_hold_t;
+
+typedef enum {
+    PF_BTN_IDLE = 0,
+    PF_BTN_ACTIVE,
+    PF_BTN_FIRED,
+    PF_BTN_DONE,
+    PF_BTN_CANCEL,
+    PF_BTN_SHORT
+} pf_btn_state_t;
+
+pf_btn_hold_t *pf_btn_hold_new(int duration_ms);
+void pf_btn_hold_free(pf_btn_hold_t *b);
+void pf_btn_hold_reset(pf_btn_hold_t *b);
+void pf_btn_hold_set_ms(pf_btn_hold_t *b, int duration_ms);
+int pf_btn_hold_active(const pf_btn_hold_t *b);
+pf_btn_state_t pf_btn_hold_down(pf_btn_hold_t *b, int64_t t_ms, int x, int y,
+                                int rx, int ry, int rw, int rh);
+pf_btn_state_t pf_btn_hold_move(pf_btn_hold_t *b, int64_t t_ms, int x, int y);
+pf_btn_state_t pf_btn_hold_up(pf_btn_hold_t *b, int64_t t_ms);
+pf_btn_state_t pf_btn_hold_poll(pf_btn_hold_t *b, int64_t t_ms);
+int pf_btn_hold_fill_px(const pf_btn_hold_t *b, int64_t t_ms);
+int pf_btn_hold_permille(const pf_btn_hold_t *b, int64_t t_ms);
+
+/* Soonest of two deadlines. 0 means due now. UINT32_MAX means no deadline. */
+uint32_t pf_loop_wait_ms(uint32_t lv_next_ms, uint32_t extra_ms);
+
 /* Power key. Short = release < 1 s. Dead band = release in [1 s, 1.5 s).
    Long fires at 1.5 s while still held; the later release returns NONE. */
 typedef enum {
@@ -78,5 +113,7 @@ typedef struct {
 void pf_power_init(pf_power_t *p);
 pf_pwr_action_t pf_power_event(pf_power_t *p, int64_t t_ms, int down);
 pf_pwr_action_t pf_power_tick(pf_power_t *p, int64_t t_ms);
+/* Ms until the long-press fires, or UINT32_MAX when the key is up. */
+uint32_t pf_power_next_ms(const pf_power_t *p, int64_t now_ms);
 
 #endif

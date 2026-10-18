@@ -1,13 +1,19 @@
 #include "app.h"
 
 #include "backend.h"
+#include "kbd.h"
 #include "render.h"
+#include "screen_names.h"
 #include "backlight.h"
 #include "input.h"
 #include "mt.h"
 #include "slide.h"
 #include "worker.h"
 
+#include "lvgl.h"
+#include "src/indev/lv_indev_private.h"
+
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -18,15 +24,14 @@ static int g_night = 1;
 static int g_blank;
 static int g_dirty = 1;
 static int g_show;
-static int g_shift;
 static char g_ssid[64] = "Smith Home";
-static char g_password[96] = "home-wifi!";
-static char g_qc[64] = "smithphotos";
-static char g_account[64] = "frame-viewer";
-static char g_nas_pw[64] = "example-pass";
-static char g_google[96] = "AbC123xyz";
+static char g_password[80] = "home-wifi!";
+static char g_qc[80] = "smithphotos";
+static char g_account[80] = "frame-viewer";
+static char g_nas_pw[140] = "example-pass";
+static char g_google[40] = "AbC123xyz";
 static int g_focus; /* 0 qc, 1 account, 2 nas password */
-static int g_keep = 1;
+static int g_keep;
 static int g_erase;
 static be_status_t g_pending;
 static int g_wait;
@@ -39,6 +44,34 @@ static pf_gesture_t g_gest;
 static pf_hold_t *g_hold;
 static pf_backlight_t *g_bl;
 static pf_worker_t *g_worker;
+static pf_kbd_t g_kbd;
+static pf_kbd_bounce_t g_bounce;
+static pf_bksp_t g_bksp;
+static pf_btn_hold_t *g_btn;
+static char g_hold_name[32];
+static char g_hold_note[40];
+static int64_t g_hold_note_until;
+static int g_pin;
+static const pf_layout_t *g_L;
+static lv_timer_t *g_ui_timer;
+static char g_last_tap[64];
+static int64_t g_last_tap_ms;
+static char g_preview[8];
+static const pf_el_t *g_preview_el;
+static char g_held_key[64];
+static be_prefs_t g_prefs;
+static int g_prefs_ok;
+static struct {
+    int active;
+    int dir;
+    int repeats;
+    int64_t next;
+} g_step;
+
+static const int g_steps[] = {10, 30, 60, 300, 900, 3600, 86400};
+static const char *const g_step_lbl[] = {
+    "10 s", "30 s", "1 minute", "5 minutes", "15 minutes", "1 hour", "1 day"
+};
 
 static int64_t now_ms(void) {
     struct timespec ts;
@@ -51,6 +84,12 @@ static void go(const char *id) {
     snprintf(g_screen, sizeof g_screen, "%s", id);
     g_dirty = 1;
     g_opened = now_ms();
+    g_pin = 0;
+    g_preview[0] = 0;
+    g_preview_el = NULL;
+    g_held_key[0] = 0;
+    pf_kbd_init(&g_kbd);
+    pf_bksp_up(&g_bksp);
     fprintf(stderr, "pf1007: screen %s\n", g_screen);
 }
 
@@ -67,12 +106,9 @@ static const char *bullets(int n) {
     return g_mask;
 }
 
-static void type_char(char *dst, size_t cap, const char *ch) {
+static void put_char(char *dst, size_t cap, int maxn, char c) {
     size_t n = strlen(dst);
-    char c = ch && ch[0] ? ch[0] : 0;
-    if (g_shift && c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
-    g_shift = 0;
-    if (!c || n + 1 >= cap) return;
+    if (!c || (int)n >= maxn || n + 1 >= cap) return;
     dst[n] = c;
     dst[n + 1] = 0;
 }
@@ -90,45 +126,300 @@ static char *focus_buf(void) {
     return g_qc;
 }
 
-static void on_key(const pf_el_t *el) {
-    const char *name = pf_str(el->name);
-    const char *label = pf_str(el->text);
-    char *buf;
-    if (strcmp(name, "key.shift") == 0) {
-        g_shift = !g_shift;
+static int keyboard_screen(void) {
+    return strcmp(g_screen, "03-wifi-password") == 0 ||
+           strcmp(g_screen, "06k-synology-keyboard") == 0 ||
+           strcmp(g_screen, "06g-google-link") == 0;
+}
+
+static int ignored(const char *name, int key) {
+    int64_t t = now_ms();
+    if (t - g_opened < 300) return 1;
+    if (!key && name && g_last_tap[0] && strcmp(name, g_last_tap) == 0 && t - g_last_tap_ms < 250)
+        return 1;
+    return 0;
+}
+
+static void note_tap(const char *name) {
+    snprintf(g_last_tap, sizeof g_last_tap, "%s", name ? name : "");
+    g_last_tap_ms = now_ms();
+}
+
+static void pointer_xy(int *x, int *y) {
+    lv_indev_t *in = lv_indev_get_next(NULL);
+    lv_point_t p;
+    p.x = 0;
+    p.y = 0;
+    if (in) lv_indev_get_point(in, &p);
+    if (x) *x = p.x;
+    if (y) *y = p.y;
+}
+
+static void arm_ui_timer(void) {
+    if (g_ui_timer) lv_timer_resume(g_ui_timer);
+}
+
+static const char *key_id(const char *name, char *id, size_t n) {
+    const char *p;
+    const char *dot;
+    size_t len;
+    if (!name || strncmp(name, "key.", 4) != 0) return NULL;
+    p = name + 4;
+    dot = strstr(p, ".label");
+    if (dot && dot[6] == 0) {
+        len = (size_t)(dot - p);
+    } else {
+        len = strlen(p);
+    }
+    if (len == 0 || len + 1 > n) return NULL;
+    memcpy(id, p, len);
+    id[len] = 0;
+    return id;
+}
+
+static int step_index(int seconds) {
+    int i, best = 2, best_d = 1000000000;
+    for (i = 0; i < 7; i++) {
+        int d = seconds - g_steps[i];
+        if (d < 0) d = -d;
+        if (d < best_d) {
+            best_d = d;
+            best = i;
+        }
+    }
+    return best;
+}
+
+static void step_interval(int dir) {
+    be_prefs_t p;
+    int i;
+    if (be_prefs_get(&p) != BE_OK) return;
+    i = step_index(p.interval_s);
+    if (dir < 0 && i > 0) i--;
+    if (dir > 0 && i < 6) i++;
+    p.interval_s = g_steps[i];
+    be_prefs_set(&p);
+    if (g_slide) pf_slide_set_interval(g_slide, p.interval_s);
+    g_dirty = 1;
+}
+
+static int hold_ms_for(const char *name) {
+    if (!name) return 0;
+    if (strcmp(name, "rec.reset") == 0) return 3000;
+    if (strcmp(name, "dlg.remove") == 0 || strcmp(name, "pm.off") == 0) return 2000;
+    return 0;
+}
+
+static void fire_hold(void) {
+    char name[32];
+    snprintf(name, sizeof name, "%s", g_hold_name);
+    pf_btn_hold_reset(g_btn);
+    g_hold_name[0] = 0;
+    if (strcmp(name, "dlg.remove") == 0) {
+        be_source_t list[8];
+        int n = 0;
+        be_source_remove("example-nas", g_keep);
+        be_sources_list(list, 8, &n);
+        go(n > 0 ? "05-sources" : "05e-sources-empty");
+    } else if (strcmp(name, "rec.reset") == 0) {
+        fprintf(stderr, "pf1007: factory reset\n");
+    } else if (strcmp(name, "pm.off") == 0) {
+        fprintf(stderr, "pf1007: power off\n");
+    }
+}
+
+static void end_hold(pf_btn_state_t st) {
+    if (st == PF_BTN_FIRED) {
+        fire_hold();
+        g_dirty = 1;
         return;
     }
-    if (strcmp(name, "key.backspace") == 0) {
-        backspace(focus_buf());
+    if (st == PF_BTN_SHORT) {
+        note_tap(g_hold_name);
+        snprintf(g_hold_note, sizeof g_hold_note, "%s.label", g_hold_name);
+        g_hold_note_until = now_ms() + 2000;
+    }
+    if (st == PF_BTN_SHORT || st == PF_BTN_CANCEL || st == PF_BTN_DONE) {
+        if (g_btn) pf_btn_hold_reset(g_btn);
+        g_hold_name[0] = 0;
+        g_dirty = 1;
         return;
     }
-    if (strcmp(name, "key.symbols") == 0) {
-        fprintf(stderr, "pf1007: symbol keyboard is not in the layout\n");
-        return;
-    }
-    if (strcmp(name, "key.Connect") == 0) {
+    if (st == PF_BTN_ACTIVE) g_dirty = 1;
+}
+
+static void do_action_key(const char *id) {
+    if (strcmp(id, "Connect") == 0) {
+        if (pf_action_is_off(g_screen, g_focus, g_password)) return;
         g_pending = be_wifi_connect(g_ssid, g_password);
         g_wait = 1;
         g_until = now_ms() + 400;
         go("04-wifi-connecting");
         return;
     }
-    if (strcmp(name, "key.Next") == 0) {
+    if (strcmp(id, "Next") == 0) {
+        if (pf_action_is_off(g_screen, g_focus, g_qc)) return;
         go("06a-synology-form");
         return;
     }
-    if (strcmp(name, "key.Add album") == 0) {
+    if (strcmp(id, "Add album") == 0) {
         be_status_t st = be_source_add_google(g_google);
         fprintf(stderr, "pf1007: google add %d\n", (int)st);
         if (st == BE_OK) go("05-sources");
+    }
+}
+
+static void on_key_down(const pf_el_t *el) {
+    char id[32];
+    char ch[4];
+    const char *name = pf_str(el->name);
+    if (!key_id(name, id, sizeof id)) return;
+    if (ignored(name, 1)) return;
+    /* A rebuild deletes the key. The next PRESSED on the same key must not
+       commit again, or the press fill never stays down. */
+    if (g_held_key[0] && strcmp(g_held_key, name) == 0) return;
+    snprintf(g_held_key, sizeof g_held_key, "%s", name);
+    if (strcmp(id, "shift") == 0) {
+        pf_kbd_shift(&g_kbd, now_ms());
+        g_dirty = 1;
         return;
     }
-    if (strcmp(name, "key.space") == 0) {
-        type_char(focus_buf(), 96, " ");
+    if (strcmp(id, "symbols") == 0) {
+        pf_kbd_symbols(&g_kbd);
+        g_dirty = 1;
         return;
     }
-    buf = focus_buf();
-    type_char(buf, 96, label);
+    if (strcmp(id, "backspace") == 0) {
+        if (!pf_kbd_bounce_ok(&g_bounce, name, now_ms())) return;
+        backspace(focus_buf());
+        pf_bksp_down(&g_bksp, now_ms());
+        arm_ui_timer();
+        g_dirty = 1;
+        return;
+    }
+    if (strcmp(id, "Connect") == 0 || strcmp(id, "Next") == 0 || strcmp(id, "Add album") == 0) {
+        if (!pf_kbd_bounce_ok(&g_bounce, name, now_ms())) return;
+        do_action_key(id);
+        return;
+    }
+    if (!pf_kbd_bounce_ok(&g_bounce, name, now_ms())) return;
+    if (!pf_kbd_commit(&g_kbd, id, ch, sizeof ch)) return;
+    put_char(focus_buf(), 140, pf_field_max_len(g_screen, g_focus), ch[0]);
+    snprintf(g_preview, sizeof g_preview, "%s", ch[0] == ' ' ? "space" : ch);
+    g_preview_el = el;
+    g_dirty = 1;
+}
+
+static void on_press(const pf_el_t *el, void *ud) {
+    const char *name = pf_str(el->name);
+    int ms;
+    int x, y;
+    (void)ud;
+    if (g_blank || !name) return;
+    if (el->kind == PF_EL_KEY) {
+        on_key_down(el);
+        return;
+    }
+    ms = hold_ms_for(name);
+    if (ms && g_btn) {
+        if (pf_btn_hold_active(g_btn) && strcmp(name, g_hold_name) == 0) return;
+        if (ignored(name, 0)) return;
+        pf_btn_hold_reset(g_btn);
+        pf_btn_hold_set_ms(g_btn, ms);
+        snprintf(g_hold_name, sizeof g_hold_name, "%s", name);
+        pointer_xy(&x, &y);
+        pf_btn_hold_down(g_btn, now_ms(), x, y, el->x, el->y, el->w, el->h);
+        arm_ui_timer();
+        g_dirty = 1;
+        return;
+    }
+    if (strcmp(name, "interval.minus") == 0 || strcmp(name, "interval.plus") == 0) {
+        if (g_step.active) return;
+        if (ignored(name, 0)) return;
+        g_step.active = 1;
+        g_step.dir = strcmp(name, "interval.minus") == 0 ? -1 : 1;
+        g_step.repeats = 0;
+        g_step.next = now_ms() + 400;
+        arm_ui_timer();
+    }
+}
+
+static void on_release(const pf_el_t *el, void *ud) {
+    const char *name = pf_str(el->name);
+    (void)ud;
+    if (!name) return;
+    if (el->kind == PF_EL_KEY) {
+        g_preview[0] = 0;
+        g_preview_el = NULL;
+        g_held_key[0] = 0;
+        pf_bksp_up(&g_bksp);
+        g_dirty = 1;
+        return;
+    }
+    if (hold_ms_for(name) && g_btn && strcmp(name, g_hold_name) == 0) {
+        pf_btn_state_t st = pf_btn_hold_up(g_btn, now_ms());
+        /* up() already returns FIRED. poll() would downgrade that to DONE. */
+        if (st != PF_BTN_FIRED) st = pf_btn_hold_poll(g_btn, now_ms());
+        end_hold(st);
+        return;
+    }
+    if (g_step.active && (strcmp(name, "interval.minus") == 0 || strcmp(name, "interval.plus") == 0)) {
+        if (g_step.repeats == 0) step_interval(g_step.dir);
+        g_step.active = 0;
+    }
+}
+
+static void on_cancel(const pf_el_t *el, void *ud) {
+    const char *name = pf_str(el->name);
+    int x, y;
+    (void)ud;
+    if (!name) return;
+    if (el->kind == PF_EL_KEY) {
+        g_preview[0] = 0;
+        g_preview_el = NULL;
+        g_held_key[0] = 0;
+        pf_bksp_up(&g_bksp);
+        g_dirty = 1;
+        return;
+    }
+    if (hold_ms_for(name) && g_btn) {
+        pointer_xy(&x, &y);
+        end_hold(pf_btn_hold_move(g_btn, now_ms(), x, y));
+        return;
+    }
+    g_step.active = 0;
+}
+
+static void ui_timer_cb(lv_timer_t *tm) {
+    int64_t t = now_ms();
+    int busy = 0;
+    int x, y;
+    (void)tm;
+    if (g_btn && pf_btn_hold_active(g_btn)) {
+        pf_btn_state_t st;
+        pointer_xy(&x, &y);
+        st = pf_btn_hold_move(g_btn, t, x, y);
+        if (st == PF_BTN_ACTIVE) st = pf_btn_hold_poll(g_btn, t);
+        end_hold(st);
+        if (pf_btn_hold_active(g_btn)) busy = 1;
+    }
+    if (g_bksp.down) {
+        int n = pf_bksp_poll(&g_bksp, t);
+        if (n > 0) {
+            while (n-- > 0) backspace(focus_buf());
+            g_dirty = 1;
+        }
+        if (g_bksp.down) busy = 1;
+    }
+    if (g_step.active) {
+        if (t >= g_step.next) {
+            step_interval(g_step.dir);
+            g_step.repeats++;
+            g_step.next = t + 150;
+        }
+        busy = 1;
+    }
+    if (!busy && g_ui_timer) lv_timer_pause(g_ui_timer);
 }
 
 static int settings_screen(void) {
@@ -154,10 +445,9 @@ static void on_settings_click(const char *name) {
     if (strcmp(name, "set.about") == 0) { go("32-settings-about"); return; }
     if (strcmp(name, "back") == 0) { go("30-settings"); return; }
     if (strcmp(g_screen, "31-settings-slideshow") == 0) {
+        if (strcmp(name, "interval.minus") == 0 || strcmp(name, "interval.plus") == 0) return;
         be_prefs_get(&p);
-        if (strcmp(name, "interval.minus") == 0 && p.interval_s > 15) p.interval_s -= 15;
-        else if (strcmp(name, "interval.plus") == 0 && p.interval_s < 600) p.interval_s += 15;
-        else if (strcmp(name, "shuffle[0]") == 0) p.shuffle = 1;
+        if (strcmp(name, "shuffle[0]") == 0) p.shuffle = 1;
         else if (strcmp(name, "shuffle[1]") == 0) p.shuffle = 0;
         else if (strcmp(name, "captions[0]") == 0) p.captions = 0;
         else if (strcmp(name, "captions[1]") == 0) p.captions = 1;
@@ -197,18 +487,16 @@ static void on_slide_click(const char *name) {
 static void on_click(const pf_el_t *el, void *ud) {
     const char *name = pf_str(el->name);
     (void)ud;
-    if (g_blank) return;
+    if (g_blank || !name) return;
+    if (el->kind == PF_EL_KEY || hold_ms_for(name)) return;
+    if (ignored(name, 0)) return;
+    note_tap(name);
     if (settings_screen()) {
         on_settings_click(name);
         return;
     }
     if (g_show_slide) {
         on_slide_click(name);
-        return;
-    }
-    if (el->kind == PF_EL_KEY) {
-        on_key(el);
-        g_dirty = 1;
         return;
     }
     if (strcmp(name, "start") == 0) {
@@ -316,18 +604,19 @@ static void on_click(const pf_el_t *el, void *ud) {
     }
     if (strcmp(name, "dlg.keep") == 0) { g_keep = !g_keep; g_dirty = 1; return; }
     if (strcmp(name, "dlg.cancel") == 0) { go("07-source-detail"); return; }
-    if (strcmp(name, "dlg.remove") == 0) {
-        be_source_remove("example-nas", g_keep);
-        go("05-sources");
-        return;
-    }
     if (strcmp(name, "skip") == 0) { go("09-done"); return; }
     if (strcmp(name, "sleep.change") == 0) {
         fprintf(stderr, "pf1007: sleep time picker is not in the layout\n");
         return;
     }
-    if (strncmp(name, "theme[", 6) == 0) {
-        g_night = name[6] != '1';
+    if (strncmp(name, "theme[", 6) == 0 && name[6] >= '0' && name[6] <= '9') {
+        int idx = name[6] - '0';
+        be_prefs_t p;
+        g_night = idx != 1;
+        if (be_prefs_get(&p) == BE_OK) {
+            p.theme = idx;
+            be_prefs_set(&p);
+        }
         g_dirty = 1;
         return;
     }
@@ -341,26 +630,17 @@ static void on_click(const pf_el_t *el, void *ud) {
         fprintf(stderr, "pf1007: restart is not implemented\n");
         return;
     }
-    if (strcmp(name, "pm.off") == 0) {
-        fprintf(stderr, "pf1007: power off is not implemented\n");
-        return;
-    }
     if (strcmp(name, "pm.cancel") == 0 || strcmp(name, "rec.cancel") == 0) {
         go(g_back[0] ? g_back : "01-welcome");
         return;
     }
     if (strcmp(name, "rec.erase") == 0) { g_erase = !g_erase; g_dirty = 1; return; }
-    if (strcmp(name, "rec.reset") == 0) {
-        fprintf(stderr, "pf1007: factory reset is not implemented (erase=%d)\n", g_erase);
-        return;
-    }
     if (strncmp(name, "interval.", 9) == 0 || strncmp(name, "shuffle[", 8) == 0 ||
         strncmp(name, "sleep.mode[", 11) == 0 || strncmp(name, "brightness[", 11) == 0 ||
         strncmp(name, "sound.", 6) == 0) {
         be_prefs_t p;
+        if (strcmp(name, "interval.minus") == 0 || strcmp(name, "interval.plus") == 0) return;
         be_prefs_get(&p);
-        if (strcmp(name, "interval.minus") == 0 && p.interval_s > 15) p.interval_s -= 15;
-        if (strcmp(name, "interval.plus") == 0 && p.interval_s < 600) p.interval_s += 15;
         if (strcmp(name, "shuffle[0]") == 0) p.shuffle = 1;
         if (strcmp(name, "shuffle[1]") == 0) p.shuffle = 0;
         if (strcmp(name, "sleep.mode[0]") == 0) { p.sleep_scheduled = 1; }
@@ -381,10 +661,129 @@ static void on_click(const pf_el_t *el, void *ud) {
     fprintf(stderr, "pf1007: unhandled %s on %s\n", name, g_screen);
 }
 
+static void load_prefs(void) {
+    g_prefs_ok = be_prefs_get(&g_prefs) == BE_OK;
+}
+
+static int group_of(const char *name, char *group, size_t n, int *idx) {
+    const char *br;
+    size_t len;
+    int v = 0;
+    if (!name || !group || !idx) return 0;
+    br = strrchr(name, '[');
+    if (!br || br == name || br[1] < '0' || br[1] > '9') return 0;
+    len = (size_t)(br - name);
+    if (len + 1 > n) return 0;
+    memcpy(group, name, len);
+    group[len] = 0;
+    br++;
+    while (*br >= '0' && *br <= '9') {
+        v = v * 10 + (*br - '0');
+        br++;
+    }
+    *idx = v;
+    return 1;
+}
+
+static int layout_selected(const char *group) {
+    int i;
+    char g[64];
+    int idx;
+    if (!g_L || !group) return -1;
+    for (i = 0; i < g_L->n; i++) {
+        const char *name;
+        if (!(g_L->els[i].flags & PF_F_SELECTED)) continue;
+        name = pf_str(g_L->els[i].name);
+        if (!group_of(name, g, sizeof g, &idx)) continue;
+        if (strcmp(g, group) == 0) return idx;
+    }
+    return -1;
+}
+
+static int live_option(const char *group) {
+    if (!g_prefs_ok || !group) return -1;
+    if (strcmp(group, "shuffle") == 0) return g_prefs.shuffle ? 0 : 1;
+    if (strcmp(group, "brightness") == 0) return g_prefs.brightness;
+    if (strcmp(group, "theme") == 0) return g_prefs.theme;
+    if (strcmp(group, "sleep.mode") == 0) return g_prefs.sleep_scheduled ? 0 : 1;
+    if (strcmp(group, "captions") == 0) return g_prefs.captions;
+    return -1;
+}
+
+static int at_step_end(int dir) {
+    int i;
+    if (!g_prefs_ok) return 0;
+    i = step_index(g_prefs.interval_s);
+    return dir < 0 ? i == 0 : i == 6;
+}
+
+static int hold_permille_cb(const pf_el_t *el, void *ud) {
+    const char *name = pf_str(el->name);
+    (void)ud;
+    if (!g_btn || !pf_btn_hold_active(g_btn) || !name || strcmp(name, g_hold_name) != 0)
+        return -1;
+    return pf_btn_hold_permille(g_btn, now_ms());
+}
+
+static int box_checked_cb(const pf_el_t *el, void *ud) {
+    const char *name = pf_str(el->name);
+    (void)ud;
+    if (!name) return -1;
+    if (strncmp(name, "dlg.keep", 8) == 0) return g_keep ? 1 : 0;
+    if (strncmp(name, "rec.erase", 9) == 0) return g_erase ? 1 : 0;
+    return -1;
+}
+
+static int option_on_cb(const pf_el_t *el, void *ud) {
+    char group[64];
+    int idx, live, lay;
+    const char *name = pf_str(el->name);
+    (void)ud;
+    if (!group_of(name, group, sizeof group, &idx)) return -1;
+    live = live_option(group);
+    if (live < 0) return -1;
+    lay = layout_selected(group);
+    if (live == lay) return -1;
+    return idx == live ? 1 : 0;
+}
+
+static int hit_off_cb(const pf_el_t *el, void *ud) {
+    const char *name = pf_str(el->name);
+    (void)ud;
+    if (!name) return 0;
+    if (strcmp(name, "interval.minus") == 0) return at_step_end(-1);
+    if (strcmp(name, "interval.plus") == 0) return at_step_end(1);
+    return 0;
+}
+
+static int icon_color_cb(const pf_el_t *el, void *ud) {
+    const char *name = pf_str(el->name);
+    (void)ud;
+    if (!name) return -1;
+    if ((strcmp(name, "interval.minus.ring") == 0 || strcmp(name, "interval.minus.icon") == 0) &&
+        at_step_end(-1))
+        return PF_C_TEXT_3;
+    if ((strcmp(name, "interval.plus.ring") == 0 || strcmp(name, "interval.plus.icon") == 0) &&
+        at_step_end(1))
+        return PF_C_TEXT_3;
+    return -1;
+}
+
+static int action_off_cb(const pf_el_t *el, void *ud) {
+    const char *name;
+    (void)ud;
+    if (!pf_action_is_off(g_screen, g_focus, focus_buf())) return 0;
+    if (el->kind == PF_EL_KEY && el->variant == PF_VAR_ACT) return 1;
+    name = pf_str(el->name);
+    if (!name) return 0;
+    if (strstr(name, "key.Connect") || strstr(name, "key.Next") || strstr(name, "key.Add album"))
+        return 1;
+    return 0;
+}
+
 static const char *text_for(const pf_el_t *el, const char *layout_text, void *ud) {
     const char *name = pf_str(el->name);
     (void)ud;
-    (void)layout_text;
     if (g_show_slide && g_slide && strcmp(name, "status.line[0]") == 0 &&
         pf_slide_view(g_slide, now_ms()) == PF_VIEW_FAIL)
         return "Can't show some photos";
@@ -400,7 +799,42 @@ static const char *text_for(const pf_el_t *el, const char *layout_text, void *ud
     if (strcmp(g_screen, "06a-synology-form") == 0 && strcmp(name, "account.value") == 0) return g_account;
     if (strcmp(g_screen, "06a-synology-form") == 0 && strcmp(name, "password.value") == 0)
         return bullets((int)strlen(g_nas_pw));
+    if (keyboard_screen() && strncmp(name, "key.", 4) == 0 && strstr(name, ".label")) {
+        char id[32];
+        const char *face;
+        if (key_id(name, id, sizeof id) && strcmp(id, "space") != 0 &&
+            (face = pf_kbd_face(&g_kbd, id)) &&
+            (!layout_text || strcmp(face, layout_text) != 0))
+            return face;
+    }
+    if (strcmp(name, "interval.value") == 0 && g_prefs_ok) {
+        const char *lbl = g_step_lbl[step_index(g_prefs.interval_s)];
+        if (!layout_text || strcmp(lbl, layout_text) != 0) return lbl;
+    }
+    if (strcmp(name, "rec.note[0]") == 0 && g_erase)
+        return "Everything is erased, including photos. Sources must be added again.";
+    if (g_hold_note[0] && g_hold_note_until > now_ms() && strcmp(name, g_hold_note) == 0)
+        return "Keep holding…";
     return NULL;
+}
+
+static void rearm_press(void) {
+    lv_indev_t *in = lv_indev_get_next(NULL);
+    while (in) {
+        if (in->wait_until_release && lv_indev_get_state(in) == LV_INDEV_STATE_PRESSED)
+            in->wait_until_release = 0;
+        in = lv_indev_get_next(in);
+    }
+}
+
+static uint32_t sooner_ms(uint32_t wait, int64_t when, int64_t now) {
+    int64_t d;
+    if (when <= 0) return wait;
+    d = when - now;
+    if (d <= 0) return 0;
+    if (d > (int64_t)UINT32_MAX) return wait;
+    if ((uint32_t)d < wait) return (uint32_t)d;
+    return wait;
 }
 
 void pf_app_set_backlight(pf_backlight_t *b) { g_bl = b; }
@@ -430,15 +864,62 @@ void pf_app_init(const char *config_dir) {
     be_prefs_t prefs;
     be_init(config_dir);
     g_hold = pf_hold_new(3000, 150, 40);
+    g_btn = pf_btn_hold_new(2000);
+    pf_kbd_init(&g_kbd);
     g_slide = pf_slide_new(0);
     pf_gesture_init(&g_gest);
     g_worker = pf_worker_create(&pf_decoder_jpeg_ops, 1280, 800);
     if (be_prefs_get(&prefs) == BE_OK && g_slide) {
         pf_slide_set_interval(g_slide, prefs.interval_s);
         pf_slide_set_captions(g_slide, prefs.captions);
+        if (prefs.theme == 1) g_night = 0;
+        else if (prefs.theme == 2) g_night = 1;
     }
+    g_ui_timer = lv_timer_create(ui_timer_cb, 50, NULL);
+    if (g_ui_timer) lv_timer_pause(g_ui_timer);
     g_dirty = 1;
     g_opened = now_ms();
+}
+
+void pf_app_jump(const char *id) {
+    if (!id || pf_screen_find(id) < 0) return;
+    snprintf(g_screen, sizeof g_screen, "%s", id);
+    g_pin = 1;
+    g_show_slide = strncmp(id, "20", 2) == 0;
+    g_blank = 0;
+    g_preview[0] = 0;
+    g_preview_el = NULL;
+    g_held_key[0] = 0;
+    pf_kbd_init(&g_kbd);
+    pf_bksp_up(&g_bksp);
+    g_dirty = 1;
+    g_opened = now_ms();
+}
+
+uint32_t pf_app_next_ms(void) {
+    int64_t t = now_ms();
+    uint32_t w = UINT32_MAX;
+    if (g_wait && strcmp(g_screen, "04-wifi-connecting") == 0)
+        w = sooner_ms(w, g_until, t);
+    if (strcmp(g_screen, "12-power-menu") == 0)
+        w = sooner_ms(w, g_opened + 30000, t);
+    if (strcmp(g_screen, "11-recovery-confirm") == 0)
+        w = sooner_ms(w, g_opened + 60000, t);
+    if (settings_screen())
+        w = sooner_ms(w, g_opened + 120000, t);
+    if (g_hold_note_until > 0)
+        w = sooner_ms(w, g_hold_note_until, t);
+    if (g_show_slide && g_slide)
+        w = pf_loop_wait_ms(w, pf_slide_next_ms(g_slide, t));
+    return w;
+}
+
+int pf_app_wake_fd(void) {
+    return g_worker ? pf_worker_notify_fd(g_worker) : -1;
+}
+
+void pf_app_wake_drain(void) {
+    if (g_worker) pf_worker_drain(g_worker);
 }
 
 void pf_app_render(void) {
@@ -449,21 +930,50 @@ void pf_app_render(void) {
         pf_render_blank(1280, 800);
         return;
     }
-    if (g_show_slide && g_slide) L = pf_layout_get(pf_slide_screen(g_slide, now_ms()), 0);
-    else L = pf_layout_get(g_screen, 0);
+    if (g_show_slide && g_slide && !g_pin)
+        L = pf_layout_get(pf_slide_screen(g_slide, now_ms()), 0);
+    else
+        L = pf_layout_get(g_screen, 0);
+    g_L = L;
     if (!L) {
         fprintf(stderr, "pf1007: missing layout %s\n", g_screen);
         return;
     }
+    load_prefs();
     memset(&opt, 0, sizeof opt);
     opt.night = g_night;
     opt.text_for = text_for;
     opt.on_click = on_click;
+    opt.on_press = on_press;
+    opt.on_release = on_release;
+    opt.on_cancel = on_cancel;
+    opt.hold_permille = hold_permille_cb;
+    opt.box_checked = box_checked_cb;
+    opt.option_on = option_on_cb;
+    opt.hit_off = hit_off_cb;
+    opt.icon_color = icon_color_cb;
+    opt.action_off = action_off_cb;
+    if (keyboard_screen()) {
+        opt.live_keys = 1;
+        opt.caret_live = 1;
+        opt.shift_filled = pf_kbd_layer(&g_kbd) == PF_KBD_CAPS;
+        opt.symbols = pf_kbd_layer(&g_kbd) == PF_KBD_SYMBOLS;
+        if (g_preview[0] && g_preview_el) {
+            opt.preview = g_preview;
+            opt.preview_w = g_preview_el->w + 32;
+            opt.preview_h = 120;
+            opt.preview_x = g_preview_el->x - 16;
+            opt.preview_y = g_preview_el->y - 4 - 120;
+        }
+    }
     pf_render_layout(L, &opt);
+    rearm_press();
 }
 
 void pf_app_idle(void) {
     int64_t t = now_ms();
+    lv_indev_t *in;
+    int down = 0;
     if (g_wait && strcmp(g_screen, "04-wifi-connecting") == 0 && t >= g_until) {
         g_wait = 0;
         if (g_pending == BE_OK) go("04s-wifi-connected");
@@ -474,6 +984,23 @@ void pf_app_idle(void) {
     }
     if (strcmp(g_screen, "11-recovery-confirm") == 0 && t - g_opened > 60000) {
         go("01-welcome");
+    }
+    if (g_hold_note_until && t >= g_hold_note_until) {
+        g_hold_note_until = 0;
+        g_hold_note[0] = 0;
+        g_dirty = 1;
+    }
+    in = lv_indev_get_next(NULL);
+    while (in) {
+        if (lv_indev_get_state(in) == LV_INDEV_STATE_PRESSED) down = 1;
+        in = lv_indev_get_next(in);
+    }
+    if (!down && (g_preview[0] || g_held_key[0])) {
+        g_preview[0] = 0;
+        g_preview_el = NULL;
+        g_held_key[0] = 0;
+        pf_bksp_up(&g_bksp);
+        g_dirty = 1;
     }
     if (g_show_slide && g_slide && pf_slide_tick(g_slide, t)) g_dirty = 1;
     if (g_worker && g_show_slide && g_slide && pf_slide_count(g_slide) > 0) {

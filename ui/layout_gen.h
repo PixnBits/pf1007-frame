@@ -126,6 +126,8 @@ typedef struct {
     int16_t weight;
     uint8_t flags;
     uint8_t placeholder; /* 0 none, 1 A, 2 B, 3 C */
+    uint8_t level;       /* wifi arc count 0-3; 255 means the layout omitted it */
+    uint8_t target;      /* hit target: 0 none, else checkbox/field/icon-action/option/row/text-action/zone */
 } pf_el_t;
 
 typedef struct {

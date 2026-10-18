@@ -120,6 +120,7 @@ static int render_theme(int night) {
     memset(&opt, 0, sizeof opt);
     opt.night = night;
     opt.photo_for = photo_cb;
+    opt.draw_touch = 1;
     snprintf(dir, sizeof dir, "%s/1280x800", root);
     mkdir_p(dir);
     snprintf(dir, sizeof dir, "%s/800x1280", root);

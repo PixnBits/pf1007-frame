@@ -1,17 +1,20 @@
-#define _POSIX_C_SOURCE 200809L
 #include "lvgl.h"
 #include "app.h"
 #include "input.h"
 #include "mt.h"
 #include "backlight.h"
+#include "screen_names.h"
 
 #include <fcntl.h>
+#include <poll.h>
 #include <stdio.h>
+#include <stdint.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
 
 #include <linux/input.h>
+#include <sys/timerfd.h>
 
 static lv_display_t *g_disp;
 static int g_px, g_py, g_pressed;
@@ -58,6 +61,30 @@ static int open_named(const char *want) {
     return open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
 }
 
+static int poll_ms(uint32_t wait) {
+    if (wait == UINT32_MAX) return -1;
+    if (wait > (uint32_t)2147483647) return 2147483647;
+    return (int)wait;
+}
+
+static void arm_timerfd(int fd, uint32_t wait) {
+    struct itimerspec its;
+    memset(&its, 0, sizeof its);
+    if (fd < 0) return;
+    if (wait > 0 && wait != UINT32_MAX) {
+        its.it_value.tv_sec = (time_t)(wait / 1000u);
+        its.it_value.tv_nsec = (long)(wait % 1000u) * 1000000L;
+    }
+    timerfd_settime(fd, 0, &its, NULL);
+}
+
+static void drain_u64(int fd) {
+    uint64_t v;
+    if (fd < 0) return;
+    while (read(fd, &v, sizeof v) == (ssize_t)sizeof v) {
+    }
+}
+
 static void service_touch(int fd) {
     struct input_event ev;
     while (read(fd, &ev, sizeof ev) == (ssize_t)sizeof ev) {
@@ -87,19 +114,27 @@ static void service_touch(int fd) {
 }
 
 int main(int argc, char **argv) {
+    pf_cli_t cli;
     const char *config = NULL;
     lv_display_t *disp;
     lv_indev_t *touch;
     int pfd;
     int tfd = -1;
+    int timerfd;
     pf_power_t power;
     pf_backlight_t *bl;
-    int i;
     char path[256];
+    uint32_t lv_next = 0;
 
-    for (i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--config-dir") == 0 && i + 1 < argc) config = argv[++i];
+    if (pf_cli_parse(argc, argv, &cli) != 0) {
+        fprintf(stderr, "pf1007: %s\n", cli.error ? cli.error : "bad arguments");
+        return 1;
     }
+    if (cli.list) {
+        pf_screen_list_print();
+        return 0;
+    }
+    config = cli.config_dir;
 
     lv_init();
     lv_tick_set_cb(tick_cb);
@@ -129,15 +164,60 @@ int main(int argc, char **argv) {
     pfd = open_named("axp20x-pek");
     pf_power_init(&power);
     pf_app_init(config);
+    if (cli.screen) pf_app_jump(cli.screen);
     bl = pf_backlight_sysfs(NULL);
     if (!bl) fprintf(stderr, "pf1007: backlight unavailable\n");
     pf_app_set_backlight(bl);
+    timerfd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
 
     for (;;) {
+        uint32_t extra = pf_loop_wait_ms(pf_app_next_ms(), pf_power_next_ms(&power, now_ms()));
+        uint32_t wait = pf_loop_wait_ms(lv_next, extra);
+        struct pollfd fds[4];
+        int np = 0;
+        int ix_touch = -1, ix_power = -1, ix_timer = -1, ix_wake = -1;
+        int wake = pf_app_wake_fd();
+        pf_pwr_action_t a;
+        arm_timerfd(timerfd, wait);
+        if (tfd >= 0) {
+            ix_touch = np;
+            fds[np].fd = tfd;
+            fds[np].events = POLLIN;
+            fds[np].revents = 0;
+            np++;
+        }
         if (pfd >= 0) {
+            ix_power = np;
+            fds[np].fd = pfd;
+            fds[np].events = POLLIN;
+            fds[np].revents = 0;
+            np++;
+        }
+        if (timerfd >= 0) {
+            ix_timer = np;
+            fds[np].fd = timerfd;
+            fds[np].events = POLLIN;
+            fds[np].revents = 0;
+            np++;
+        }
+        if (wake >= 0) {
+            ix_wake = np;
+            fds[np].fd = wake;
+            fds[np].events = POLLIN;
+            fds[np].revents = 0;
+            np++;
+        }
+        if (np == 0) {
+            if (wait == UINT32_MAX) usleep(1000000);
+            else if (wait > 0) usleep(wait * 1000u);
+        } else {
+            poll(fds, (nfds_t)np, poll_ms(wait));
+        }
+        if (ix_touch >= 0 && (fds[ix_touch].revents & (POLLIN | POLLERR | POLLHUP)))
+            service_touch(tfd);
+        if (ix_power >= 0 && (fds[ix_power].revents & (POLLIN | POLLERR | POLLHUP))) {
             struct input_event ev;
             while (read(pfd, &ev, sizeof ev) == (ssize_t)sizeof ev) {
-                pf_pwr_action_t a;
                 if (ev.type != EV_KEY || ev.code != KEY_POWER) continue;
                 if (ev.value == 1) a = pf_power_event(&power, now_ms(), 1);
                 else if (ev.value == 0) a = pf_power_event(&power, now_ms(), 0);
@@ -146,13 +226,11 @@ int main(int argc, char **argv) {
                 else if (a == PF_PWR_LONG) pf_app_power(2);
             }
         }
-        {
-            pf_pwr_action_t a = pf_power_tick(&power, now_ms());
-            if (a == PF_PWR_LONG) pf_app_power(2);
-        }
-        if (tfd >= 0) service_touch(tfd);
+        if (ix_timer >= 0 && (fds[ix_timer].revents & POLLIN)) drain_u64(timerfd);
+        if (ix_wake >= 0 && (fds[ix_wake].revents & POLLIN)) pf_app_wake_drain();
+        a = pf_power_tick(&power, now_ms());
+        if (a == PF_PWR_LONG) pf_app_power(2);
+        lv_next = lv_timer_handler();
         pf_app_idle();
-        lv_timer_handler();
-        usleep(5000);
     }
 }

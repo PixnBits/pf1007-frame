@@ -1,7 +1,7 @@
 /*******************************************************************************
  * Size: 80 px
  * Bpp: 4
- * Opts: --font /home/pixnbits/projects/pf1007-frame/third_party/fonts/Literata72pt-Regular.ttf --size 80 --bpp 4 --no-compress --no-kerning --format lvgl --lv-font-name pf_font_display --lv-include lvgl.h -o /home/pixnbits/projects/pf1007-frame/ui/fonts/pf_font_display.c --symbols Welcome to your photo frame
+ * Opts: --font /home/pixnbits/projects/pf1007-frame/third_party/fonts/Literata72pt-Regular.ttf --size 80 --bpp 4 --no-compress --format lvgl --lv-font-name pf_font_display --lv-include lvgl.h -o /home/pixnbits/projects/pf1007-frame/ui/fonts/pf_font_display.c --symbols Welcome to your photo frame
  ******************************************************************************/
 
 #ifdef LV_LVGL_H_INCLUDE_SIMPLE

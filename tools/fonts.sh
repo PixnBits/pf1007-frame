@@ -30,8 +30,8 @@ unzip -q -o "$LIT_ZIP" -d "$STAGE/lit"
 unzip -q -o "$SS_ZIP" -d "$STAGE/ss"
 
 # Static optical-size cuts. The release has 7pt / 36pt / 72pt / default Regular,
-# not a cut at every pixel size. Map each Literata style to the nearest cut
-# (opsz axis is in points, max 72): 80px and 56px -> 72pt, 44px -> 36pt.
+# not a cut at every pixel size. SPEC v6.2.2: display 80 on 72pt, title 56 and
+# title-s 44 on the 36pt cut. Kerning stays on (no --no-kerning).
 cp "$STAGE/lit/fonts/ttf/Literata72pt-Regular.ttf" "$FONT_DIR/Literata72pt-Regular.ttf"
 cp "$STAGE/lit/fonts/ttf/Literata36pt-Regular.ttf" "$FONT_DIR/Literata36pt-Regular.ttf"
 cp "$STAGE/lit/fonts/ttf/Literata-Regular.ttf" "$FONT_DIR/Literata-Regular.ttf"
@@ -40,16 +40,26 @@ cp "$STAGE/ss/TTF/SourceSans3-Regular.ttf" "$FONT_DIR/SourceSans3-Regular.ttf"
 cp "$STAGE/ss/TTF/SourceSans3-Medium.ttf" "$FONT_DIR/SourceSans3-Medium.ttf"
 cp "$STAGE/ss/TTF/SourceSans3-Semibold.ttf" "$FONT_DIR/SourceSans3-Semibold.ttf"
 
+# Pin the vendored OFL texts. The 3.052R zip has no licence file. Do not fetch
+# the moving release branch or the 3.052R LICENSE.md URL: that text hashes
+# differently from the file already recorded in third_party/LOCK.
+LIT_OFL=8742963604cd89dc81437811a850018fc03b2bfad686d7422c8235967c87614e
+SS_OFL=56af9b9c6715597e458284a474dc118a50a4150e9d547c70f7b4a33c3e6a9328
+got=$(sha_of "$FONT_DIR/OFL-Literata.txt")
+[ "$got" = "$LIT_OFL" ] || { echo "OFL-Literata sha256 mismatch: $got"; exit 1; }
 if [ ! -f "$FONT_DIR/OFL-SourceSans3.txt" ]; then
-    curl -fsSL -o "$FONT_DIR/OFL-SourceSans3.txt" \
-        https://raw.githubusercontent.com/adobe-fonts/source-sans/release/LICENSE.md
+    echo "missing $FONT_DIR/OFL-SourceSans3.txt (pinned, not downloaded)"
+    exit 1
 fi
+got=$(sha_of "$FONT_DIR/OFL-SourceSans3.txt")
+[ "$got" = "$SS_OFL" ] || { echo "OFL-SourceSans3 sha256 mismatch: $got"; exit 1; }
 
 # Base repertoire: printable ASCII plus … – · “ ” ‘ ’ •  (SPEC §2.3).
 # U+2212 is only a hit-target label, not drawn; it is not in the subset.
 BASE_RANGE="32-126"
 BASE_SYM=$(printf '%s' '…–·“”‘’•')
-PREVIEW_SYM='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 .-'
+# Printable ASCII 32-126 so the symbols layer can preview every key face.
+PREVIEW_SYM=$(python3 -c 'import sys; sys.stdout.write("".join(chr(c) for c in range(32,127)))')
 CODE_SYM='0123456789ABCDEFabcdef '
 ROOM_SYM=$(printf '%s' "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 .,:'’–-…%")
 DISP_SYM='Welcome to your photo frame'
@@ -63,12 +73,12 @@ conv() {
     echo "font $name ${size}px"
     if [ "$mode" = "range" ]; then
         npx -y lv_font_conv@1.5.3 \
-            --font "$font" --size "$size" --bpp 4 --no-compress --no-kerning \
+            --font "$font" --size "$size" --bpp 4 --no-compress \
             --format lvgl --lv-font-name "$name" --lv-include "lvgl.h" \
             -o "$OUT/$name.c" --range "$BASE_RANGE" --symbols "$sym"
     else
         npx -y lv_font_conv@1.5.3 \
-            --font "$font" --size "$size" --bpp 4 --no-compress --no-kerning \
+            --font "$font" --size "$size" --bpp 4 --no-compress \
             --format lvgl --lv-font-name "$name" --lv-include "lvgl.h" \
             -o "$OUT/$name.c" --symbols "$sym"
     fi
@@ -81,7 +91,7 @@ MED="$FONT_DIR/SourceSans3-Medium.ttf"
 SEMI="$FONT_DIR/SourceSans3-Semibold.ttf"
 
 conv pf_font_display "$L72" 80 symbols "$DISP_SYM"
-conv pf_font_title   "$L72" 56 range   "$BASE_SYM"
+conv pf_font_title   "$L36" 56 range   "$BASE_SYM"
 conv pf_font_title_s "$L36" 44 range   "$BASE_SYM"
 conv pf_font_lead    "$REG" 36 range   "$BASE_SYM"
 conv pf_font_body    "$REG" 34 range   "$BASE_SYM"

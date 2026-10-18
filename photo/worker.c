@@ -6,6 +6,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
+
+#include <sys/eventfd.h>
 
 struct pf_worker {
     const pf_decoder_ops_t *ops;
@@ -27,7 +30,16 @@ struct pf_worker {
     char err[3][32];
     uint8_t *buf[3];
     char last_path[512];
+    int wake;
 };
+
+static void wake_write(pf_worker_t *w) {
+    uint64_t one = 1;
+    if (!w || w->wake < 0) return;
+    if (write(w->wake, &one, sizeof one) < 0) {
+        /* Already pending (EAGAIN) still wakes the poller. */
+    }
+}
 
 static int64_t mono_ms(void) {
     struct timespec ts;
@@ -105,6 +117,7 @@ static void *worker_main(void *arg) {
             w->ms[slot] = ms;
             w->published[slot] = gen;
             snprintf(w->last_path, sizeof w->last_path, "%s", path);
+            wake_write(w);
         }
         pthread_mutex_unlock(&w->mu);
     }
@@ -118,6 +131,7 @@ pf_worker_t *pf_worker_create(const pf_decoder_ops_t *ops, int max_w, int max_h)
     if (!ops || max_w < 1 || max_h < 1) return NULL;
     w = (pf_worker_t *)calloc(1, sizeof *w);
     if (!w) return NULL;
+    w->wake = -1;
     w->ops = ops;
     w->max_w = max_w;
     w->max_h = max_h;
@@ -141,6 +155,7 @@ pf_worker_t *pf_worker_create(const pf_decoder_ops_t *ops, int max_w, int max_h)
         return NULL;
     }
     w->sync_ok = 1;
+    w->wake = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     if (pthread_create(&w->th, NULL, worker_main, w) != 0) {
         pf_worker_destroy(w);
         return NULL;
@@ -165,6 +180,7 @@ void pf_worker_destroy(pf_worker_t *w) {
         pthread_mutex_destroy(&w->mu);
         pthread_cond_destroy(&w->cv);
     }
+    if (w->wake >= 0) close(w->wake);
     free(w);
 }
 
@@ -208,4 +224,15 @@ int pf_worker_take(pf_worker_t *w, int slot, pf_worker_frame_t *out) {
 const char *pf_worker_last_path(const pf_worker_t *w) {
     if (!w) return "";
     return w->last_path;
+}
+
+int pf_worker_notify_fd(const pf_worker_t *w) {
+    return w ? w->wake : -1;
+}
+
+void pf_worker_drain(pf_worker_t *w) {
+    uint64_t v;
+    if (!w || w->wake < 0) return;
+    while (read(w->wake, &v, sizeof v) > 0) {
+    }
 }

@@ -2,52 +2,50 @@
 
 Closest literal LVGL v9 implementations. None of the §11 single switches (R1–R4, or the light-theme off-enter switch) are turned on.
 
-1. **Optical size.** Literata 3.103 is rendered from the static cuts in the release (`Literata72pt-Regular` for display 80 and title 56, `Literata36pt-Regular` for title-s 44), not a variable instance with `opsz` equal to the pixel size. Source Sans 3 is the static Regular / Medium / Semibold TTFs. Kerning is off (`lv_font_conv --no-kerning`).
+## Resolved
 
-2. **Hairlines.** 1 px and 2 px rules are filled rectangles. They are not a custom coverage mask. §11 R2 (`rule.weight=2`) is not applied.
+- **Hairlines.** 1 px and 2 px rules as filled rectangles are accepted. §11 R2 (`rule.weight=2`) stays off.
+- **Corner radius.** LVGL's rounded-rectangle radius (6, 8, or pill `h/2`) is accepted in place of the precomputed quarter-circle masks.
+- **Rotation.** `LV_DISPLAY_ROTATION_270` is the correct match for SPEC §4.2 R0 (`px = 799 - ly`, `py = lx`; touch `lx = py`, `ly = 799 - px`). Logical `(0,0)` lands on panel `(799,0)`. Logical `(1279,799)` lands on panel `(0,1279)`.
 
-3. **Corner masks.** Buttons, panels, keys, bars, and the preview bubble use LVGL's rounded-rectangle radius (6, 8, or pill `h/2`). They are not the spec's precomputed quarter-circle alpha masks.
+## Still open
 
-4. **Icons.** Masks in `ui/icons_gen.c` are geometric A8 images generated here, recolored with `image_recolor`. They are not the design bitmaps. The wifi mark is two stacked masks (inactive arcs in `line`, active arcs in `text-2`) at a fixed level, not one two-tone mask. There is no lock glyph in `layout.json`.
+1. **Fractional pen.** Kerning is on. Title 56 px uses the Literata 36 pt static cut; display 80 px stays on the 72 pt cut; title-s 44 px stays on the 36 pt cut. SPEC §2.3 also says to keep fractional positions until the final glyph. LVGL's fmt_txt font rounds each glyph advance after kerning (`(adv_w + kv + 8) >> 4`). That is the closest literal. A custom shaper is not in this tree.
 
-5. **Hold fill.** The hold button and the settings bar are a track plus a clipped child of width `round(w * progress)`. Screenshot states use the layout's `progress` directly (0.55 draws 55%). The 0.15 jump is only in the pure hold function, not painted again on top of a screenshot state.
+2. **Icons.** Geometry is ported from the kit `E.icon()` path (strokes, sizes, the stroke attribute), drawn at 4× and reduced. Wi-Fi levels 0–3 come from the layout `level` (level 0 lights no arcs; wifi-off level 0 draws every arc). NAS and album icons are not generated. The ring is stroke 2, including the 80 px ring, even where a layout element records 2.5. The caps-lock shift is a filled polygon of that same outline; `ed.py` does not draw a separate filled shift. There is no lock glyph in `layout.json`.
 
-6. **Key preview.** The bubble is an accent rounded rect, radius 8, drawn after the hairlines. The pressed cell is the key whose centre-x matches the bubble and whose y is greatest (`key.r` under the sample bubble, not `key.4`).
+3. **Keyboard glyphs LVGL cannot show from this layout.** The faces are the digit row, `a–z` / `A–Z`, space, `.` `-`, and the `#+=` map `!@#$%^&*()_+=/\?:;'",<>{}~`. These ASCII characters are not on any key, so they are not invented: `[` `]` `` ` `` `|`. LVGL has one pointer, so a second finger does not type. Characters commit on finger-down; the preview bubble is shown while that finger is down.
 
-7. **Keyboard behaviour that the layout does not show.** `#+=` does not open a symbol layer. Shift changes the next inserted character only; the key faces stay as laid out (lowercase). "Type a name", the settings list behind 05s Back, and the sleep-time picker are not invented screens: the click logs and stays. §6 templates are not drawn.
+4. **OFL packaging.** The vendored texts are pinned in `third_party/LOCK` (`OFL-Literata.txt`, `OFL-SourceSans3.txt`). The 3.052R zip has no licence file. Upstream `LICENSE.md` at that tag hashes to `89ad2c4f66dd29127527493e729c31e731f111cf10faf5774c3db9275ed0c22c`, which is not the vendored file, so the vendored text was not replaced. The frame image does not install either file to `/usr/share/doc/pf1007/fonts/`. Spec wants both texts there. The Dockerfile only adds CMake and builds the static binary.
 
-8. **Screen 10 photo.** Screen 10 has no placeholder, so the photo rect stays a flat `#2C3642` fill and the two touch marks stay translucent circles. Slideshow photos that name placeholder A, B, or C are JPEG renditions decoded with libjpeg-turbo. The UI does not scale the widget.
+5. **Hold fill on screenshots.** Remove, Reset, and Turn off require the timed hold (2 s, 3 s, 2 s) with the 15% jump at touch-down. A tap does not fire. Screenshot states still use the layout `progress` (07h draws 55%) because the screenshot path does not run a finger.
 
-9. **Rotation constant.** The framebuffer mapping that matches SPEC §4.2 R0 (`px = 799 - ly`, `py = lx`, touch `lx = py`, `ly = 799 - px`) is `LV_DISPLAY_ROTATION_270`, checked against `lv_draw_sw` rotate270 and `lv_display_rotate_point`. `LV_DISPLAY_ROTATION_90` matches R180 instead. LVGL's evdev calibration `v * 799 / 639` differs by at most one pixel from the spec's `tx * 800 / 640` (639 → 799 vs 798). The unit test checks the spec formula.
+6. **Live two-finger hold.** The frame reads `silead_ts` (up to 4 slots) and the two-finger hold (3 s, 150 ms drop, 40 px) opens settings 30. The hold fill is not painted on a live slideshow. Screen 10 screenshots stay the layout picture. The primary contact is LVGL's single pointer.
 
-10. **Live two-finger hold.** The frame reads `silead_ts` with a custom ABS_MT protocol B parser (up to 4 slots). The primary contact is LVGL's single pointer. The same edges feed the two-finger hold (3 s, 150 ms drop, 40 px), including a new tracking id that reappears within 150 ms and 40 px. Screen 10 screenshots are still the layout picture. The hold fill on a live slideshow is not painted; completing the hold opens settings 30.
+7. **Screen 10 photo.** Screen 10 has no placeholder, so the photo rect stays a flat `#2C3642` fill and the touch marks stay circles. Touch marks are drawn in screenshots only, not in the simulator or on the frame.
 
-11. **Power key.** Short press toggles blank through `backlight.h` (`bl_power` 4, brightness left as it is) and an in-process blank flag. The frame build uses the sysfs implementation (`/sys/class/backlight/backlight`, `max_brightness` read from sysfs). The simulator and the tests use the fake, or the sysfs implementation against a temp directory. Build and tests never open the real backlight node. Long press still opens screen 12. While 12 is open, a short press cancels it. Hold buttons in the simulator commit on click; screenshots use the layout progress.
+8. **What the screens show.** Screenshots are the layout picture, including the sample copy. The interactive path shows live checkbox, word-option, and stepper state. "Keep downloaded photos" defaults to off. Option bars move when the live choice differs from the layout's selected index. Rows are not rebuilt from the backend list. Theme Day/Night recolors tokens; Auto stays night. The frame binary links the fake backend.
 
-12. **What the screens show.** Each screen is the `layout.json` picture for that state, including the sample copy in the spec (the strings that are in the design files). The fake backend is used for the actions (scan, connect, add, remove, preferences). Rows are not rebuilt from the backend list. Option bars stay where the layout put the selected option. Theme Day/Night recolors tokens; Auto stays night. The frame build links the fake backend. `backend_stub.c` returns `BE_NOT_IMPLEMENTED` for Wi-Fi and source changes and is compiled, not linked into `pf1007-ui`.
+9. **Code fonts.** `lv_font_conv` gave the hex-digit subsets a tight line box (`base_line` near 0). Labels are still placed from that font's own baseline (`label_y = at_y - (line_height - base_line)`).
 
-13. **Source Sans licence file.** The 3.052R TTF zip has no OFL text. `third_party/fonts/OFL-SourceSans3.txt` is the upstream `LICENSE.md` (SIL OFL 1.1 plus the Adobe copyright). The font name table says © 2023 Adobe, reserved font name Source.
+10. **Accelerometer.** The frame binary always uses R0 / `LV_DISPLAY_ROTATION_270`. There is no accelerometer mapping. Portrait screenshots are a separate 800×1280 canvas.
 
-14. **Code fonts.** `lv_font_conv` gave the hex-digit subsets a tight line box (`base_line` near 0). Labels are still placed from that font's own baseline (`label_y = at_y - (line_height - base_line)`).
+11. **DCT scale wording.** §15.1 says the largest libjpeg-turbo DCT scale M/8 whose output is still at least the fit size. The 4000×3000 example is 3/8 for 1280×800 and 2/8 for 800×1280, which is the smallest M that still covers the fit. The pre-scaler follows the example. §11 R1–R4 stay off.
 
-15. **Accelerometer.** The frame binary always uses R0 / `LV_DISPLAY_ROTATION_270`. There is no accelerometer mapping. Portrait screenshots are a separate 800×1280 canvas.
+12. **Tap-band ring.** Overlay prose is an 8 px ring. The tap-band `save_under` and the reference PNGs put 10 px of background above the panel, then a top-only 2 px line, with square corners. Other overlay panels stay at the 8 px ring, radius 16.
 
-16. **DCT scale wording.** §15.1 says the largest libjpeg-turbo DCT scale M/8 whose output is still at least the fit size. The 4000×3000 example is 3/8 for 1280×800 and 2/8 for 800×1280, which is the smallest M that still covers the fit. The pre-scaler follows the example. §11 R1–R4 stay off.
+13. **room-2.** Source Sans 3 Regular at 96 px, the same character subset as `room`. It is the static Regular TTF, not a variable `opsz` instance.
 
-17. **Tap-band ring.** Overlay prose is an 8 px ring. The tap-band `save_under` and the reference PNGs put 10 px of background above the panel, then a top-only 2 px line, with square corners. Other overlay panels stay at the 8 px ring, radius 16.
+14. **HEIC pipe.** `decoder_pipe.c` is the backend interface only. `open` returns -1. Nothing spawns a child. The documented pipe record is a little-endian header (`width`, `height`, `stride`) then raw RGB.
 
-18. **room-2.** Source Sans 3 Regular at 96 px, the same character subset as `room`. It is the static Regular TTF, not a variable `opsz` instance. Same constraint as item 1.
+15. **Photo pixels.** Renditions are JPEG quality 85. EXIF orientation is baked into the pixels at prescale; the sidecar records the date and the original orientation; the file has no orientation tag; the decoder does not rotate. Screenshot diffs inside the photograph will not match the design PNGs. The letterbox behind a placeholder photo is black.
 
-19. **New icons.** `pause`, `play`, `next`, `prev`, and `wifi-x` are geometric A8 masks with the layout stroke, recolored like the other icons. They are not design bitmaps. The 80 px ring uses stroke 2.5 from the layout.
+16. **Loading dots.** Screenshots draw the static dots icon. The 2 Hz animation is not painted.
 
-20. **HEIC pipe.** `decoder_pipe.c` is the backend interface only. `open` returns -1. Nothing spawns a child. The documented pipe record is a little-endian header (`width`, `height`, `stride`) then raw RGB.
+17. **Loading while the bar is up.** There is no separate layout for a loading line on the bar. While the bar is up the view stays 20t. 20l is the Loading… chip with the bar down. The chip appears 300 ms after a decode starts and is cleared on the same refresh as the new photo.
 
-21. **Photo pixels.** Renditions are JPEG quality 90. Screenshot diffs inside the photograph will not match the design PNGs. The letterbox behind a placeholder photo is black. Chrome (bands, type, icons) is what the diff is for.
+18. **Settings past 32.** Screens 33, 34, 35 and Wi-Fi-inside-settings are not built. Those rows log and stay. 30, 31, and 32 are the layout pictures. Live 31 uses the spec stepper (10 s through 1 day), not ±15 s.
 
-22. **Loading dots.** Screenshots draw the static dots icon. The 2 Hz animation is not painted.
+19. **Native libjpeg SIMD.** The host static library is built with `WITH_SIMD=OFF` because nasm is not installed. The armhf static library is `WITH_SIMD=ON` with `-mfpu=neon -mfloat-abi=hard`. `pf1007-build:latest` has no CMake, so `make frame` builds `docker/frame.Dockerfile` (`FROM pf1007-build:latest` plus cmake) and compiles libjpeg-turbo there. The simulator image does not install libjpeg. It installs CMake and compiles the vendored tarball itself (`out/libjpeg/sim`). A host-built `libjpeg.a` can reference glibc symbols such as `__isoc23_sscanf` that Debian bookworm does not provide.
 
-23. **Loading while the bar is up.** There is no separate layout for a loading line on the bar. While the bar is up the view stays 20t. 20l is the Loading… chip with the bar down. The chip appears 300 ms after a decode starts and is cleared on the same refresh as the new photo.
-
-24. **Settings past 32.** Screens 33, 34, 35 and Wi-Fi-inside-settings are not built. Those rows log and stay. 30, 31, and 32 are the layout pictures. Live 31 clicks update interval, shuffle, and captions in the prefs file.
-
-25. **Native libjpeg SIMD.** The host static library is built with `WITH_SIMD=OFF` because nasm is not installed. The armhf static library is `WITH_SIMD=ON` with `-mfpu=neon -mfloat-abi=hard`. `pf1007-build:latest` has no CMake, so `make frame` builds `docker/frame.Dockerfile` (`FROM pf1007-build:latest` plus cmake) and compiles libjpeg-turbo there. The simulator image does not install libjpeg. It installs CMake and compiles the vendored tarball itself (`out/libjpeg/sim`). A host-built `libjpeg.a` can reference glibc symbols such as `__isoc23_sscanf` that Debian bookworm does not provide.
+20. **Evdev scale.** LVGL's calibration `v * 799 / 639` differs by at most one pixel from the spec's `tx * 800 / 640` (639 → 799 vs 798). The frame uses the spec map for gestures and the LVGL rotation for the pointer.

@@ -3,6 +3,7 @@
 
 #include <dirent.h>
 #include <fcntl.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -324,15 +325,184 @@ pf_hold_state_t pf_hold_event(pf_hold_t *h, int64_t t_ms, int id, int x, int y, 
     return finish_state(h);
 }
 
-float pf_hold_progress(const pf_hold_t *h, int64_t t_ms) {
+float pf_hold_fraction(int64_t elapsed_ms, int64_t duration_ms) {
     double u;
-    if (!h || !h->active || h->cancel) return 0.f;
-    if (h->done) return 1.f;
-    if (t_ms <= h->t0) return 0.15f;
-    u = (double)(t_ms - h->t0) / (double)h->duration_ms;
-    if (u < 0) u = 0;
+    if (duration_ms <= 0) return 1.f;
+    if (elapsed_ms <= 0) return 0.15f;
+    u = (double)elapsed_ms / (double)duration_ms;
     if (u > 1) u = 1;
     return (float)(0.15 + 0.85 * u);
+}
+
+int pf_hold_fill_px(int w, int64_t elapsed_ms, int64_t duration_ms) {
+    double u;
+    double p;
+    if (w <= 0) return 0;
+    if (duration_ms <= 0) return w;
+    if (elapsed_ms <= 0) p = 0.15;
+    else {
+        u = (double)elapsed_ms / (double)duration_ms;
+        if (u > 1) u = 1;
+        p = 0.15 + 0.85 * u;
+    }
+    return (int)lround((double)w * p);
+}
+
+float pf_hold_progress(const pf_hold_t *h, int64_t t_ms) {
+    if (!h || !h->active || h->cancel) return 0.f;
+    if (h->done) return 1.f;
+    return pf_hold_fraction(t_ms - h->t0, h->duration_ms);
+}
+
+struct pf_btn_hold {
+    int down;
+    int tracking;
+    int fired;
+    int64_t t0;
+    int64_t t_lift;
+    int rx, ry, rw, rh;
+    int duration_ms;
+};
+
+static int btn_outside(const pf_btn_hold_t *b, int x, int y) {
+    long dx = 0;
+    long dy = 0;
+    if (x < b->rx) dx = (long)b->rx - x;
+    else if (x >= b->rx + b->rw) dx = (long)x - (b->rx + b->rw);
+    if (y < b->ry) dy = (long)b->ry - y;
+    else if (y >= b->ry + b->rh) dy = (long)y - (b->ry + b->rh);
+    return dx * dx + dy * dy > 24L * 24L;
+}
+
+static pf_btn_state_t btn_finish_drop(pf_btn_hold_t *b) {
+    int64_t held = b->t_lift - b->t0;
+    b->tracking = 0;
+    b->down = 0;
+    if (held >= 0 && held < 500) return PF_BTN_SHORT;
+    return PF_BTN_CANCEL;
+}
+
+pf_btn_hold_t *pf_btn_hold_new(int duration_ms) {
+    pf_btn_hold_t *b = calloc(1, sizeof *b);
+    if (!b) return NULL;
+    b->duration_ms = duration_ms > 0 ? duration_ms : 1;
+    b->t_lift = -1;
+    return b;
+}
+
+void pf_btn_hold_free(pf_btn_hold_t *b) { free(b); }
+
+void pf_btn_hold_set_ms(pf_btn_hold_t *b, int duration_ms) {
+    if (!b || b->tracking) return;
+    b->duration_ms = duration_ms > 0 ? duration_ms : 1;
+}
+
+int pf_btn_hold_active(const pf_btn_hold_t *b) {
+    return b && b->tracking;
+}
+
+void pf_btn_hold_reset(pf_btn_hold_t *b) {
+    int dur;
+    if (!b) return;
+    dur = b->duration_ms;
+    memset(b, 0, sizeof *b);
+    b->duration_ms = dur;
+    b->t_lift = -1;
+}
+
+pf_btn_state_t pf_btn_hold_poll(pf_btn_hold_t *b, int64_t t_ms) {
+    if (!b || !b->tracking) return PF_BTN_IDLE;
+    if (b->fired) return PF_BTN_DONE;
+    if (!b->down && b->t_lift >= 0 && t_ms - b->t_lift > 150) return btn_finish_drop(b);
+    if (t_ms - b->t0 >= b->duration_ms) {
+        b->fired = 1;
+        return PF_BTN_FIRED;
+    }
+    return PF_BTN_ACTIVE;
+}
+
+pf_btn_state_t pf_btn_hold_down(pf_btn_hold_t *b, int64_t t_ms, int x, int y,
+                                int rx, int ry, int rw, int rh) {
+    if (!b) return PF_BTN_IDLE;
+    if (b->tracking && !b->down) {
+        if (btn_outside(b, x, y)) {
+            b->tracking = 0;
+            b->down = 0;
+            return PF_BTN_CANCEL;
+        }
+        if (t_ms - b->t_lift > 150) return btn_finish_drop(b);
+        b->down = 1;
+        b->t_lift = -1;
+        return pf_btn_hold_poll(b, t_ms);
+    }
+    if (b->tracking && b->down) {
+        if (btn_outside(b, x, y)) {
+            b->tracking = 0;
+            b->down = 0;
+            return PF_BTN_CANCEL;
+        }
+        return pf_btn_hold_poll(b, t_ms);
+    }
+    b->tracking = 1;
+    b->down = 1;
+    b->fired = 0;
+    b->t0 = t_ms;
+    b->t_lift = -1;
+    b->rx = rx;
+    b->ry = ry;
+    b->rw = rw;
+    b->rh = rh;
+    return PF_BTN_ACTIVE;
+}
+
+pf_btn_state_t pf_btn_hold_move(pf_btn_hold_t *b, int64_t t_ms, int x, int y) {
+    if (!b || !b->tracking || !b->down) return b && b->tracking ? PF_BTN_ACTIVE : PF_BTN_IDLE;
+    if (btn_outside(b, x, y)) {
+        b->tracking = 0;
+        b->down = 0;
+        return PF_BTN_CANCEL;
+    }
+    return pf_btn_hold_poll(b, t_ms);
+}
+
+pf_btn_state_t pf_btn_hold_up(pf_btn_hold_t *b, int64_t t_ms) {
+    if (!b || !b->tracking || !b->down) return PF_BTN_IDLE;
+    if (!b->fired && t_ms - b->t0 >= b->duration_ms) {
+        b->fired = 1;
+        b->down = 0;
+        b->t_lift = t_ms;
+        return PF_BTN_FIRED;
+    }
+    b->down = 0;
+    b->t_lift = t_ms;
+    if (b->fired) return PF_BTN_DONE;
+    return PF_BTN_ACTIVE;
+}
+
+int pf_btn_hold_fill_px(const pf_btn_hold_t *b, int64_t t_ms) {
+    if (!b || !b->tracking) return 0;
+    return pf_hold_fill_px(b->rw, t_ms - b->t0, b->duration_ms);
+}
+
+int pf_btn_hold_permille(const pf_btn_hold_t *b, int64_t t_ms) {
+    if (!b || !b->tracking) return 0;
+    return pf_hold_fill_px(1000, t_ms - b->t0, b->duration_ms);
+}
+
+uint32_t pf_loop_wait_ms(uint32_t lv_next_ms, uint32_t extra_ms) {
+    if (lv_next_ms == 0 || extra_ms == 0) return 0;
+    if (lv_next_ms == UINT32_MAX) return extra_ms;
+    if (extra_ms == UINT32_MAX) return lv_next_ms;
+    return lv_next_ms < extra_ms ? lv_next_ms : extra_ms;
+}
+
+uint32_t pf_power_next_ms(const pf_power_t *p, int64_t now_ms) {
+    int64_t due;
+    if (!p || !p->down || p->long_fired) return UINT32_MAX;
+    due = p->t_down + 1500;
+    if (due <= now_ms) return 0;
+    if (due - now_ms > (int64_t)UINT32_MAX) return UINT32_MAX;
+    return (uint32_t)(due - now_ms);
 }
 
 void pf_power_init(pf_power_t *p) {

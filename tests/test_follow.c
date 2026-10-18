@@ -1,0 +1,269 @@
+#include "input.h"
+#include "kbd.h"
+#include "screen_names.h"
+
+#include <stdio.h>
+#include <string.h>
+
+static int *g_n;
+static int *g_fail;
+
+#define CHECK(cond) do { \
+    (*g_n)++; \
+    if (!(cond)) { \
+        fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #cond); \
+        (*g_fail)++; \
+    } \
+} while (0)
+
+static void mark(int *have, unsigned char c) {
+    if (c < 128) have[c] = 1;
+}
+
+static void test_keyboard(void) {
+    pf_kbd_t k;
+    pf_kbd_bounce_t b;
+    pf_bksp_t r;
+    char out[4];
+    int have[128];
+    int i;
+    const char *letters = "qwertyuiopasdfghjklzxcvbnm";
+    const char *plain = "1234567890.-";
+    const char *missing = "[]`|";
+
+    memset(&b, 0, sizeof b);
+    memset(&r, 0, sizeof r);
+    memset(have, 0, sizeof have);
+    pf_kbd_init(&k);
+    CHECK(pf_kbd_layer(&k) == PF_KBD_LOWER);
+    for (i = 0; letters[i]; i++) {
+        char id[2] = {letters[i], 0};
+        CHECK(pf_kbd_commit(&k, id, out, sizeof out) == 1);
+        CHECK(out[0] == letters[i]);
+        mark(have, (unsigned char)out[0]);
+        CHECK(pf_kbd_layer(&k) == PF_KBD_LOWER);
+    }
+    for (i = 0; letters[i]; i++) {
+        char id[2] = {letters[i], 0};
+        pf_kbd_init(&k);
+        pf_kbd_shift(&k, 1000);
+        CHECK(pf_kbd_layer(&k) == PF_KBD_UPPER);
+        CHECK(pf_kbd_commit(&k, id, out, sizeof out) == 1);
+        CHECK(out[0] == letters[i] - 'a' + 'A');
+        mark(have, (unsigned char)out[0]);
+        CHECK(pf_kbd_layer(&k) == PF_KBD_LOWER);
+    }
+    pf_kbd_init(&k);
+    pf_kbd_shift(&k, 1000);
+    pf_kbd_shift(&k, 1200);
+    CHECK(pf_kbd_layer(&k) == PF_KBD_CAPS);
+    for (i = 0; letters[i]; i++) {
+        char id[2] = {letters[i], 0};
+        CHECK(pf_kbd_commit(&k, id, out, sizeof out) == 1);
+        CHECK(out[0] == letters[i] - 'a' + 'A');
+        CHECK(pf_kbd_layer(&k) == PF_KBD_CAPS);
+    }
+    pf_kbd_shift(&k, 1300);
+    CHECK(pf_kbd_layer(&k) == PF_KBD_LOWER);
+    pf_kbd_shift(&k, 2000);
+    CHECK(pf_kbd_layer(&k) == PF_KBD_UPPER);
+    pf_kbd_shift(&k, 2500);
+    CHECK(pf_kbd_layer(&k) == PF_KBD_LOWER);
+
+    pf_kbd_init(&k);
+    pf_kbd_symbols(&k);
+    CHECK(pf_kbd_layer(&k) == PF_KBD_SYMBOLS);
+    for (i = 0; letters[i]; i++) {
+        char id[2] = {letters[i], 0};
+        CHECK(pf_kbd_commit(&k, id, out, sizeof out) == 1);
+        mark(have, (unsigned char)out[0]);
+        CHECK(pf_kbd_layer(&k) == PF_KBD_SYMBOLS);
+    }
+    pf_kbd_shift(&k, 3000);
+    CHECK(pf_kbd_layer(&k) == PF_KBD_LOWER);
+    pf_kbd_symbols(&k);
+    pf_kbd_symbols(&k);
+    CHECK(pf_kbd_layer(&k) == PF_KBD_LOWER);
+
+    for (i = 0; plain[i]; i++) {
+        char id[2] = {plain[i], 0};
+        pf_kbd_init(&k);
+        CHECK(pf_kbd_commit(&k, id, out, sizeof out) == 1);
+        CHECK(out[0] == plain[i]);
+        mark(have, (unsigned char)out[0]);
+    }
+    pf_kbd_init(&k);
+    CHECK(pf_kbd_commit(&k, "space", out, sizeof out) == 1);
+    CHECK(out[0] == ' ');
+    mark(have, ' ');
+    CHECK(strcmp(pf_kbd_face(&k, "space"), " ") == 0);
+    CHECK(pf_kbd_face(&k, "Connect") == NULL);
+    CHECK(pf_kbd_face(&k, "symbols") == NULL);
+
+    for (i = 32; i < 127; i++) {
+        int miss = strchr(missing, (char)i) != NULL;
+        CHECK(have[i] != miss);
+    }
+    CHECK(have['['] == 0 && have[']'] == 0 && have['`'] == 0 && have['|'] == 0);
+
+    CHECK(pf_kbd_bounce_ok(&b, "key.q", 0) == 1);
+    CHECK(pf_kbd_bounce_ok(&b, "key.q", 39) == 0);
+    CHECK(pf_kbd_bounce_ok(&b, "key.q", 40) == 1);
+    CHECK(pf_kbd_bounce_ok(&b, "key.w", 40) == 1);
+
+    CHECK(pf_bksp_down(&r, 1000) == 1);
+    CHECK(pf_bksp_poll(&r, 1499) == 0);
+    CHECK(pf_bksp_poll(&r, 1500) == 1);
+    CHECK(pf_bksp_poll(&r, 1579) == 0);
+    CHECK(pf_bksp_poll(&r, 1580) == 1);
+    CHECK(pf_bksp_poll(&r, 1740) == 2);
+    pf_bksp_up(&r);
+    CHECK(pf_bksp_poll(&r, 5000) == 0);
+    CHECK(pf_caret_x(100, 40) == 142);
+    CHECK(pf_field_max_len("03-wifi-password", 0) == 63);
+    CHECK(pf_field_max_len("06g-google-link", 0) == 32);
+    CHECK(pf_field_max_len("06k-synology-keyboard", 2) == 128);
+    CHECK(pf_field_max_len("06k-synology-keyboard", 0) == 64);
+    CHECK(pf_action_is_off("03-wifi-password", 0, "short") == 1);
+    CHECK(pf_action_is_off("03-wifi-password", 0, "home-wifi!") == 0);
+    CHECK(pf_action_is_off("06k-synology-keyboard", 0, "") == 1);
+    CHECK(pf_action_is_off("06k-synology-keyboard", 1, "") == 0);
+}
+
+static void test_wait(void) {
+    pf_power_t p;
+    CHECK(pf_loop_wait_ms(0, 40) == 0);
+    CHECK(pf_loop_wait_ms(40, 0) == 0);
+    CHECK(pf_loop_wait_ms(UINT32_MAX, UINT32_MAX) == UINT32_MAX);
+    CHECK(pf_loop_wait_ms(UINT32_MAX, 12) == 12);
+    CHECK(pf_loop_wait_ms(12, UINT32_MAX) == 12);
+    CHECK(pf_loop_wait_ms(30, 12) == 12);
+    CHECK(pf_loop_wait_ms(8, 12) == 8);
+    pf_power_init(&p);
+    CHECK(pf_power_next_ms(&p, 1000) == UINT32_MAX);
+    p.down = 1;
+    p.t_down = 1000;
+    CHECK(pf_power_next_ms(&p, 1000) == 1500);
+    CHECK(pf_power_next_ms(&p, 2500) == 0);
+    p.long_fired = 1;
+    CHECK(pf_power_next_ms(&p, 1000) == UINT32_MAX);
+}
+
+static void test_screens(void) {
+    FILE *f;
+    char line[256];
+    char ids[64][64];
+    int n = 0;
+    int i;
+    pf_cli_t o;
+    char *list_av[] = {"pf", "--list-screens"};
+    char *ok_av[] = {"pf", "--screen", "03-wifi-password", "--config-dir", "out/sim-config"};
+    char *bad_av[] = {"pf", "--screen", "no-such"};
+    char *miss_av[] = {"pf", "--screen"};
+    char *unk_av[] = {"pf", "--nope"};
+
+    f = fopen("src/layout.json", "r");
+    CHECK(f != NULL);
+    if (!f) return;
+    while (fgets(line, sizeof line, f)) {
+        char *q = strchr(line, '"');
+        char *at;
+        size_t len;
+        if (!q || q != line) continue;
+        at = strstr(q, "@landscape\"");
+        if (!at) continue;
+        len = (size_t)(at - (q + 1));
+        if (len == 0 || len >= sizeof ids[0] || n >= 64) continue;
+        memcpy(ids[n], q + 1, len);
+        ids[n][len] = 0;
+        n++;
+    }
+    fclose(f);
+    CHECK(n == pf_screen_count());
+    CHECK(n == 40);
+    for (i = 0; i < n; i++) CHECK(strcmp(pf_screen_name(i), ids[i]) == 0);
+    CHECK(pf_screen_find("03-wifi-password") >= 0);
+    CHECK(pf_screen_find("20t-tap-controls") >= 0);
+    CHECK(pf_screen_find("31-settings-slideshow") >= 0);
+    CHECK(pf_screen_find("missing") < 0);
+
+    CHECK(pf_cli_parse(2, list_av, &o) == 0 && o.list == 1 && o.screen == NULL);
+    CHECK(pf_cli_parse(5, ok_av, &o) == 0);
+    CHECK(o.screen && strcmp(o.screen, "03-wifi-password") == 0);
+    CHECK(o.config_dir && strcmp(o.config_dir, "out/sim-config") == 0);
+    CHECK(pf_cli_parse(3, bad_av, &o) == 1);
+    CHECK(o.error && strcmp(o.error, "unknown screen") == 0);
+    CHECK(pf_cli_parse(2, miss_av, &o) == 1);
+    CHECK(o.error && strcmp(o.error, "missing screen name") == 0);
+    CHECK(pf_cli_parse(2, unk_av, &o) == 1);
+    CHECK(o.error && strcmp(o.error, "unknown argument") == 0);
+}
+
+static void test_btn_hold(void) {
+    pf_btn_hold_t *b = pf_btn_hold_new(2000);
+    pf_btn_state_t st;
+    CHECK(b != NULL);
+    CHECK(pf_hold_fill_px(672, 0, 2000) == 101);
+    CHECK(pf_hold_fill_px(672, 2000, 2000) == 672);
+    CHECK(pf_btn_hold_down(b, 0, 10, 10, 0, 0, 672, 96) == PF_BTN_ACTIVE);
+    CHECK(pf_btn_hold_fill_px(b, 0) == 101);
+    CHECK(pf_btn_hold_permille(b, 0) == 150);
+    CHECK(pf_btn_hold_poll(b, 1999) == PF_BTN_ACTIVE);
+    CHECK(pf_btn_hold_poll(b, 2000) == PF_BTN_FIRED);
+    CHECK(pf_btn_hold_poll(b, 2001) == PF_BTN_DONE);
+    CHECK(pf_btn_hold_poll(b, 4000) == PF_BTN_DONE);
+
+    pf_btn_hold_reset(b);
+    CHECK(pf_btn_hold_down(b, 0, 10, 10, 0, 0, 100, 96) == PF_BTN_ACTIVE);
+    CHECK(pf_btn_hold_up(b, 400) == PF_BTN_ACTIVE);
+    CHECK(pf_btn_hold_poll(b, 400) == PF_BTN_ACTIVE);
+    CHECK(pf_btn_hold_poll(b, 551) == PF_BTN_SHORT);
+    CHECK(!pf_btn_hold_active(b));
+
+    pf_btn_hold_reset(b);
+    CHECK(pf_btn_hold_down(b, 0, 10, 10, 0, 0, 100, 96) == PF_BTN_ACTIVE);
+    CHECK(pf_btn_hold_up(b, 100) == PF_BTN_ACTIVE);
+    CHECK(pf_btn_hold_down(b, 220, 10, 10, 0, 0, 100, 96) == PF_BTN_ACTIVE);
+    CHECK(pf_btn_hold_active(b));
+    CHECK(pf_btn_hold_poll(b, 2000) == PF_BTN_FIRED);
+
+    pf_btn_hold_reset(b);
+    CHECK(pf_btn_hold_down(b, 0, 10, 10, 0, 0, 100, 96) == PF_BTN_ACTIVE);
+    CHECK(pf_btn_hold_up(b, 100) == PF_BTN_ACTIVE);
+    st = pf_btn_hold_down(b, 301, 10, 10, 0, 0, 100, 96);
+    CHECK(st == PF_BTN_SHORT);
+    CHECK(!pf_btn_hold_active(b));
+
+    pf_btn_hold_reset(b);
+    CHECK(pf_btn_hold_down(b, 0, 10, 10, 0, 0, 100, 96) == PF_BTN_ACTIVE);
+    CHECK(pf_btn_hold_up(b, 600) == PF_BTN_ACTIVE);
+    st = pf_btn_hold_down(b, 801, 10, 10, 0, 0, 100, 96);
+    CHECK(st == PF_BTN_CANCEL);
+    CHECK(!pf_btn_hold_active(b));
+
+    pf_btn_hold_reset(b);
+    CHECK(pf_btn_hold_down(b, 0, 10, 10, 0, 0, 100, 96) == PF_BTN_ACTIVE);
+    CHECK(pf_btn_hold_up(b, 100) == PF_BTN_ACTIVE);
+    CHECK(pf_btn_hold_down(b, 120, 200, 0, 0, 0, 100, 96) == PF_BTN_CANCEL);
+
+    pf_btn_hold_reset(b);
+    CHECK(pf_btn_hold_down(b, 0, 10, 10, 0, 0, 100, 96) == PF_BTN_ACTIVE);
+    CHECK(pf_btn_hold_move(b, 10, 120, 0) == PF_BTN_ACTIVE);
+    CHECK(pf_btn_hold_move(b, 20, 130, 0) == PF_BTN_CANCEL);
+    CHECK(!pf_btn_hold_active(b));
+
+    pf_btn_hold_reset(b);
+    CHECK(pf_btn_hold_down(b, 0, 50, 50, 0, 0, 100, 96) == PF_BTN_ACTIVE);
+    CHECK(pf_btn_hold_up(b, 2000) == PF_BTN_FIRED);
+    CHECK(pf_btn_hold_poll(b, 2000) == PF_BTN_DONE);
+    pf_btn_hold_free(b);
+}
+
+void test_follow(int *n, int *fail) {
+    g_n = n;
+    g_fail = fail;
+    test_keyboard();
+    test_wait();
+    test_screens();
+    test_btn_hold();
+}

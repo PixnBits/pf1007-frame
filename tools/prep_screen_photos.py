@@ -13,7 +13,7 @@ from PIL import Image
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DESIGN = os.environ.get(
-    "DESIGN_DIR", os.path.expanduser("~/pf1007/design/first-boot-v6.2")
+    "DESIGN_DIR", os.path.expanduser("~/pf1007/design/first-boot-v6.2.2")
 )
 
 LETTERS = {

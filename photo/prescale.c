@@ -174,6 +174,8 @@ static int write_json(const char *path, const char *file, const char *dt, int or
     return 0;
 }
 
+int pf_prescale_jpeg_quality(void) { return 85; }
+
 static int one_rendition(const char *src, int orient, int box_w, int box_h,
                          const char *out_path, int *fw, int *fh, int *used_m) {
     int m, raw_w = 0, raw_h = 0, dw = 0, dh = 0, ow = 0, oh = 0, aw, ah;
@@ -199,7 +201,7 @@ static int one_rendition(const char *src, int orient, int box_w, int box_h,
         fit = (uint8_t *)malloc((size_t)(*fw) * (size_t)(*fh) * 3);
         if (!fit) { free(rgb); free(turned); return -1; }
         box_rgb(turned, ow, oh, fit, *fw, *fh);
-        if (pf_jpeg_encode_rgb(out_path, fit, *fw, *fh, 90) != 0) {
+        if (pf_jpeg_encode_rgb(out_path, fit, *fw, *fh, pf_prescale_jpeg_quality()) != 0) {
             free(rgb);
             free(turned);
             free(fit);

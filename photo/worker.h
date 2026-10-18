@@ -31,4 +31,8 @@ void pf_worker_request(pf_worker_t *w, int slot, const char *path, int portrait)
 int pf_worker_take(pf_worker_t *w, int slot, pf_worker_frame_t *out);
 const char *pf_worker_last_path(const pf_worker_t *w);
 
+/* eventfd written when a slot is published. -1 if it could not be created. */
+int pf_worker_notify_fd(const pf_worker_t *w);
+void pf_worker_drain(pf_worker_t *w);
+
 #endif

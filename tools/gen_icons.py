@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Geometric AA icon masks (our own drawing, box-reduced 4x). Not the designer's bitmaps."""
+"""A8 icon masks. Geometry is the design kit's E.icon() (src/ed.py), drawn at 4x
+and box-reduced. Strokes are the kit defaults, not the layout's recorded stroke,
+except where the kit passes an override (room glyphs, stroke 8)."""
 import os
 from PIL import Image, ImageDraw
 
@@ -7,178 +9,135 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT_C = os.path.join(ROOT, "ui", "icons_gen.c")
 OUT_H = os.path.join(ROOT, "ui", "icons_gen.h")
 
-# id must match pf_icon_id_t in layout_gen.h (0 is none).
-# A size entry is an int (formula stroke, unchanged for existing glyphs) or
-# (size, stroke_px). Room-tier glyphs use the layout's absolute stroke.
+# id must match pf_icon_id_t. nas (14) and album (15) stay in the enum and are
+# not drawn. level -1 means the lookup ignores level. wifi level is 0..3.
+# A size is (px, stroke or None, level).
 ICONS = [
-    (1, "back", [32]),
-    (2, "chev", [32]),
-    (3, "wifi", [40]),
-    (4, "wifi-off", [40, 44]),
-    (6, "check", [28, 32, 44]),
-    (7, "dots", [28, 32]),
-    (8, "alert", [28, 44, (96, 8)]),
-    (9, "plus", [32, 40]),
-    (10, "minus", [40]),
-    (11, "ring", [32, 64, (80, 2.5)]),
-    (12, "shift", [40]),
-    (13, "bksp", [40]),
-    (14, "nas", [44]),
-    (15, "album", [44]),
-    (16, "pause", [(40, 2.5), (96, 8)]),
-    (17, "play", [(40, 2.5), (96, 8)]),
-    (18, "next", [(40, 2.5), (96, 8)]),
-    (19, "prev", [(40, 2.5), (96, 8)]),
-    (20, "wifi-x", [(96, 8)]),
+    (1, "back", [(32, None, -1)]),
+    (2, "chev", [(32, None, -1)]),
+    (3, "wifi", [(40, None, lv) for lv in (0, 1, 2, 3)]),
+    (4, "wifi-off", [(40, None, lv) for lv in (0, 1, 2, 3)] + [(44, None, 0)]),
+    (6, "check", [(28, None, -1), (32, None, -1), (44, None, -1)]),
+    (7, "dots", [(28, None, -1), (32, None, -1)]),
+    (8, "alert", [(28, None, -1), (44, None, -1), (96, 8, -1)]),
+    (9, "plus", [(32, None, -1), (40, None, -1)]),
+    (10, "minus", [(40, None, -1)]),
+    (11, "ring", [(32, None, -1), (64, None, -1), (80, None, -1)]),
+    (12, "shift", [(40, None, 0), (40, None, 1)]),
+    (13, "bksp", [(40, None, -1)]),
+    (16, "pause", [(40, None, -1), (96, 8, -1)]),
+    (18, "next", [(40, None, -1)]),
+    (19, "prev", [(40, None, -1)]),
+    (20, "wifi-x", [(96, 8, -1)]),
 ]
 
 
-def stroke(size):
-    return max(2.0, round(size * 0.075 * 2) / 2)  # ~2.5–3 px at 32–44
-
-
-def draw_at(name, size, stroke_px=None):
-    scale = 4
-    S = size * scale
-    im = Image.new("L", (S, S), 0)
+def draw_mask(kind, z, level, stroke):
+    """Port of E.icon. stroke None uses each glyph's own default."""
+    S = 4
+    Z = z * S
+    im = Image.new("L", (Z, Z), 0)
     d = ImageDraw.Draw(im)
-    sw = (stroke(size) if stroke_px is None else float(stroke_px)) * scale
-    m = S * 0.18
 
-    def line(a, b):
-        d.line([a, b], fill=255, width=int(round(sw)))
+    def SW(w):
+        return int((stroke if stroke is not None else w) * S)
 
-    if name in ("back", "chev"):
-        cx, cy = S / 2, S / 2
-        arm = S * 0.22
-        if name == "back":
-            line((cx + arm * 0.35, cy - arm), (cx - arm * 0.55, cy))
-            line((cx - arm * 0.55, cy), (cx + arm * 0.35, cy + arm))
-        else:
-            line((cx - arm * 0.35, cy - arm), (cx + arm * 0.55, cy))
-            line((cx + arm * 0.55, cy), (cx - arm * 0.35, cy + arm))
-    elif name in ("wifi", "wifi-off"):
-        # Arcs opening upward, dot at the bottom. wifi-off is the full set of
-        # arcs (the dim layer). wifi omits the outer arc so the two masks stack.
-        cx, by = S * 0.50, S * 0.78
-        widths = [0.22, 0.40, 0.58]
-        if name == "wifi":
-            widths = widths[:2]
-        for i, w in enumerate(widths):
-            r = S * w
-            box = [cx - r, by - r * 1.15, cx + r, by + r * 0.15]
-            d.arc(box, 200, 340, fill=255, width=int(round(sw * 0.85)))
-        if name == "wifi":
-            rad = sw * 0.7
-            d.ellipse([cx - rad, by - rad, cx + rad, by + rad], fill=255)
-    elif name == "check":
-        line((S * 0.22, S * 0.52), (S * 0.42, S * 0.72))
-        line((S * 0.42, S * 0.72), (S * 0.78, S * 0.30))
-    elif name == "dots":
-        r = sw * 0.55
-        for i, fx in enumerate((0.28, 0.50, 0.72)):
-            cx, cy = S * fx, S * 0.5
-            d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=255)
-    elif name == "alert":
-        r = S * 0.36
-        d.ellipse([S / 2 - r, S / 2 - r, S / 2 + r, S / 2 + r], outline=255, width=int(round(sw)))
-        line((S / 2, S * 0.32), (S / 2, S * 0.58))
-        rad = sw * 0.45
-        d.ellipse([S / 2 - rad, S * 0.66 - rad, S / 2 + rad, S * 0.66 + rad], fill=255)
-    elif name == "plus":
-        line((S * 0.28, S / 2), (S * 0.72, S / 2))
-        line((S / 2, S * 0.28), (S / 2, S * 0.72))
-    elif name == "minus":
-        line((S * 0.28, S / 2), (S * 0.72, S / 2))
-    elif name == "ring":
-        inset = sw * 0.6 + S * 0.08
-        d.ellipse([inset, inset, S - inset, S - inset], outline=255, width=int(round(sw)))
-    elif name == "shift":
-        line((S / 2, S * 0.22), (S * 0.28, S * 0.52))
-        line((S / 2, S * 0.22), (S * 0.72, S * 0.52))
-        line((S * 0.40, S * 0.50), (S * 0.40, S * 0.76))
-        line((S * 0.60, S * 0.50), (S * 0.60, S * 0.76))
-        line((S * 0.40, S * 0.76), (S * 0.60, S * 0.76))
-    elif name == "bksp":
-        d.polygon([
-            (S * 0.38, S * 0.28), (S * 0.78, S * 0.28),
-            (S * 0.78, S * 0.72), (S * 0.38, S * 0.72), (S * 0.18, S * 0.50),
-        ], outline=255)
-        # thicken the outline by drawing again inset
-        line((S * 0.42, S * 0.40), (S * 0.66, S * 0.62))
-        line((S * 0.66, S * 0.40), (S * 0.42, S * 0.62))
-    elif name == "nas":
-        d.rounded_rectangle([S * 0.22, S * 0.22, S * 0.78, S * 0.78], radius=S * 0.08, outline=255, width=int(round(sw)))
-        line((S * 0.32, S * 0.40), (S * 0.68, S * 0.40))
-        line((S * 0.32, S * 0.55), (S * 0.68, S * 0.55))
-    elif name == "album":
-        d.rounded_rectangle([S * 0.20, S * 0.24, S * 0.80, S * 0.76], radius=S * 0.06, outline=255, width=int(round(sw)))
-        line((S * 0.30, S * 0.62), (S * 0.46, S * 0.46))
-        line((S * 0.46, S * 0.46), (S * 0.70, S * 0.64))
-    elif name == "pause":
-        bw = max(sw, S * 0.12)
-        gap = S * 0.14
-        top, bot = S * 0.26, S * 0.74
-        x1 = S * 0.5 - gap * 0.5 - bw
-        x2 = S * 0.5 + gap * 0.5
-        d.rectangle([x1, top, x1 + bw, bot], fill=255)
-        d.rectangle([x2, top, x2 + bw, bot], fill=255)
-    elif name == "play":
-        d.polygon([(S * 0.34, S * 0.24), (S * 0.34, S * 0.76), (S * 0.76, S * 0.50)], fill=255)
-    elif name in ("next", "prev"):
-        # Chevron plus a bar, matching the 40 px controls. prev is the mirror.
-        bar_x = S * (0.74 if name == "next" else 0.26)
-        line((bar_x, S * 0.28), (bar_x, S * 0.72))
-        arm = S * 0.20
-        cx = S * (0.40 if name == "next" else 0.60)
-        cy = S * 0.50
-        if name == "next":
-            line((cx - arm * 0.15, cy - arm), (cx + arm * 0.55, cy))
-            line((cx + arm * 0.55, cy), (cx - arm * 0.15, cy + arm))
-        else:
-            line((cx + arm * 0.15, cy - arm), (cx - arm * 0.55, cy))
-            line((cx - arm * 0.55, cy), (cx + arm * 0.15, cy + arm))
-    elif name == "wifi-x":
-        cx, by = S * 0.50, S * 0.46
-        for w in (0.20, 0.36, 0.52):
-            r = S * w
-            box = [cx - r, by - r * 1.05, cx + r, by + r * 0.05]
-            d.arc(box, 200, 340, fill=255, width=max(1, int(round(sw * 0.85))))
-        rad = sw * 0.55
-        d.ellipse([cx - rad, by - rad * 0.2, cx + rad, by + rad * 1.2], fill=255)
-        line((S * 0.30, S * 0.62), (S * 0.70, S * 0.90))
-        line((S * 0.70, S * 0.62), (S * 0.30, S * 0.90))
+    def L(pts, w=3):
+        d.line([(px * Z, py * Z) for px, py in pts], fill=255, width=SW(w), joint="curve")
+
+    if kind == "chev":
+        L([(.38, .2), (.68, .5), (.38, .8)], 2.5)
+    elif kind == "back":
+        L([(.62, .2), (.32, .5), (.62, .8)], 2.5)
+    elif kind == "check":
+        L([(.18, .52), (.42, .76), (.84, .26)], 3)
+    elif kind == "dots":
+        for cx in (.2, .5, .8):
+            d.ellipse(((cx - .09) * Z, .41 * Z, (cx + .09) * Z, .59 * Z), fill=255)
+    elif kind == "alert":
+        d.ellipse((.08 * Z, .08 * Z, .92 * Z, .92 * Z), outline=255, width=SW(2.5))
+        L([(.5, .27), (.5, .58)], 3)
+        d.ellipse((.44 * Z, .67 * Z, .56 * Z, .79 * Z), fill=255)
+    elif kind in ("wifi", "wifi-off"):
+        for i, rr in enumerate((.12, .27, .42)):
+            if (i < level) != (kind == "wifi"):
+                continue
+            d.arc(((.5 - rr * 1.6) * Z, (.86 - rr * 1.6) * Z,
+                   (.5 + rr * 1.6) * Z, (.86 + rr * 1.6) * Z),
+                  225, 315, fill=255, width=SW(2.5))
+        if kind == "wifi":
+            d.ellipse((.43 * Z, .79 * Z, .57 * Z, .93 * Z), fill=255)
+    elif kind == "plus":
+        L([(.5, .2), (.5, .8)], 2.5)
+        L([(.2, .5), (.8, .5)], 2.5)
+    elif kind == "minus":
+        L([(.2, .5), (.8, .5)], 2.5)
+    elif kind == "shift" and level == 1:
+        d.polygon([(.5 * Z, .2 * Z), (.18 * Z, .55 * Z), (.36 * Z, .55 * Z),
+                   (.36 * Z, .82 * Z), (.64 * Z, .82 * Z), (.64 * Z, .55 * Z),
+                   (.82 * Z, .55 * Z)], fill=255)
+    elif kind == "shift":
+        L([(.5, .2), (.18, .55), (.36, .55), (.36, .82), (.64, .82), (.64, .55), (.82, .55), (.5, .2)], 2.5)
+    elif kind == "bksp":
+        L([(.32, .25), (.88, .25), (.88, .75), (.32, .75), (.1, .5), (.32, .25)], 2.5)
+        L([(.48, .38), (.7, .62)], 2.5)
+        L([(.7, .38), (.48, .62)], 2.5)
+    elif kind == "ring":
+        d.ellipse((.04 * Z, .04 * Z, .96 * Z, .96 * Z), outline=255, width=SW(2))
+    elif kind == "pause":
+        d.rounded_rectangle((.24 * Z, .18 * Z, .42 * Z, .82 * Z), int(.04 * Z), fill=255)
+        d.rounded_rectangle((.58 * Z, .18 * Z, .76 * Z, .82 * Z), int(.04 * Z), fill=255)
+    elif kind == "next":
+        L([(.3, .2), (.6, .5), (.3, .8)], 2.5)
+        L([(.74, .2), (.74, .8)], 2.5)
+    elif kind == "prev":
+        L([(.7, .2), (.4, .5), (.7, .8)], 2.5)
+        L([(.26, .2), (.26, .8)], 2.5)
+    elif kind == "wifi-x":
+        for rr in (.12, .27, .42):
+            d.arc(((.5 - rr * 1.6) * Z, (.86 - rr * 1.6) * Z,
+                   (.5 + rr * 1.6) * Z, (.86 + rr * 1.6) * Z),
+                  225, 315, fill=255, width=SW(2.5))
+        d.ellipse((.43 * Z, .79 * Z, .57 * Z, .93 * Z), fill=255)
+        L([(.14, .1), (.86, .9)], 2.5)
     else:
-        d.rectangle([m, m, S - m, S - m], outline=255, width=int(round(sw)))
+        raise SystemExit("no geometry for %s" % kind)
+    return im.reduce(S)
 
-    im = im.resize((size, size), Image.Resampling.BOX)
-    return im.tobytes()
+
+def sym_name(kind, size, level):
+    base = "pf_icon_%s_%d" % (kind.replace("-", "_"), size)
+    if level >= 0:
+        return "%s_l%d" % (base, level)
+    return base
 
 
 def main():
-    rows = []
     blobs = []
-    for icon_id, name, sizes in ICONS:
-        for spec in sizes:
-            if isinstance(spec, tuple):
-                size, stroke_px = spec
-            else:
-                size, stroke_px = spec, None
-            data = draw_at(name, size, stroke_px)
-            sym = "pf_icon_%s_%d" % (name.replace("-", "_"), size)
-            blobs.append((sym, size, data))
-            rows.append((icon_id, size, sym))
+    rows = []
+    for icon_id, kind, sizes in ICONS:
+        for size, stroke, level in sizes:
+            data = draw_mask(kind, size, level if level >= 0 else 4, stroke)
+            if data.size != (size, size):
+                raise SystemExit("size %s" % (data.size,))
+            sym = sym_name(kind, size, level)
+            blobs.append((sym, size, data.tobytes()))
+            rows.append((icon_id, size, level, sym))
 
     with open(OUT_H, "w", encoding="utf-8") as h:
         h.write("""#ifndef PF_ICONS_GEN_H
 #define PF_ICONS_GEN_H
 #include "lvgl.h"
-const lv_image_dsc_t *pf_icon_dsc(int icon_id, int size);
+/* level is the wifi arc count (0-3). Other glyphs ignore it, except shift
+   level 1 which is the filled caps-lock arrow. Absent layout level is 255
+   and is treated as 3. nas and album return NULL. */
+const lv_image_dsc_t *pf_icon_dsc(int icon_id, int size, int level);
 #endif
 """)
     with open(OUT_C, "w", encoding="utf-8") as c:
-        c.write("/* Generated by tools/gen_icons.py. Geometric masks, not design bitmaps. */\n")
-        c.write('#include "icons_gen.h"\n\n')
+        c.write("/* Generated by tools/gen_icons.py from the design kit icon geometry. */\n")
+        c.write('#include "icons_gen.h"\n')
+        c.write("#include <stdlib.h>\n\n")
         for sym, size, data in blobs:
             c.write("static const uint8_t %s_px[] = {\n" % sym)
             for i in range(0, len(data), 16):
@@ -195,25 +154,31 @@ const lv_image_dsc_t *pf_icon_dsc(int icon_id, int size);
             c.write("    .data_size = %d,\n" % (size * size))
             c.write("    .data = %s_px,\n" % sym)
             c.write("};\n\n")
-        c.write("const lv_image_dsc_t *pf_icon_dsc(int icon_id, int size) {\n")
-        c.write("    int best = -1;\n")
-        c.write("    int best_d = 10000;\n")
-        c.write("    const lv_image_dsc_t *best_p = 0;\n")
-        c.write("    const lv_image_dsc_t *exact = 0;\n")
-        # linear search is fine
-        c.write("    struct { int id; int size; const lv_image_dsc_t *dsc; } t[] = {\n")
-        for icon_id, size, sym in rows:
-            c.write("        {%d, %d, &%s},\n" % (icon_id, size, sym))
+        c.write("const lv_image_dsc_t *pf_icon_dsc(int icon_id, int size, int level) {\n")
+        c.write("    int i, best = -1, best_d = 100000, want;\n")
+        c.write("    static const struct { int id; int size; int level; const lv_image_dsc_t *dsc; } t[] = {\n")
+        for icon_id, size, level, sym in rows:
+            c.write("        {%d, %d, %d, &%s},\n" % (icon_id, size, level, sym))
         c.write("    };\n")
-        c.write("    unsigned i;\n")
-        c.write("    for (i = 0; i < sizeof t / sizeof t[0]; i++) {\n")
-        c.write("        if (t[i].id != icon_id) continue;\n")
-        c.write("        if (t[i].size == size) return t[i].dsc;\n")
-        c.write("        int d = t[i].size - size; if (d < 0) d = -d;\n")
-        c.write("        if (d < best_d) { best_d = d; best_p = t[i].dsc; }\n")
+        c.write("    if (icon_id == 14 || icon_id == 15) return 0;\n")
+        c.write("    if (icon_id == 3 || icon_id == 4) {\n")
+        c.write("        if (level < 0 || level > 3) level = 3;\n")
+        c.write("        want = level;\n")
+        c.write("    } else if (icon_id == 12) {\n")
+        c.write("        want = level == 1 ? 1 : 0;\n")
+        c.write("    } else {\n")
+        c.write("        want = -1;\n")
         c.write("    }\n")
-        c.write("    (void)best; (void)exact;\n")
-        c.write("    return best_p;\n}\n")
+        c.write("    for (i = 0; i < (int)(sizeof t / sizeof t[0]); i++) {\n")
+        c.write("        int d;\n")
+        c.write("        if (t[i].id != icon_id) continue;\n")
+        c.write("        if (want >= 0 && t[i].level != want) continue;\n")
+        c.write("        if (t[i].size == size) return t[i].dsc;\n")
+        c.write("        d = abs(t[i].size - size);\n")
+        c.write("        if (d < best_d) { best_d = d; best = i; }\n")
+        c.write("    }\n")
+        c.write("    return best >= 0 ? t[best].dsc : 0;\n")
+        c.write("}\n")
     print("icons", len(rows), "->", OUT_C)
 
 

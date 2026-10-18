@@ -8,6 +8,10 @@
 
 int pf_contain_fit(int src_w, int src_h, int box_w, int box_h, int *fit_w, int *fit_h);
 
+/* Cache JPEG quality. EXIF orientation is baked into the pixels; the file
+   itself has no orientation tag. */
+int pf_prescale_jpeg_quality(void);
+
 /* Returns M in 1..8. Writes the contain-fit size after EXIF orientation. */
 int pf_prescale_dct_m(int raw_w, int raw_h, int orient, int box_w, int box_h,
                       int *fit_w, int *fit_h);

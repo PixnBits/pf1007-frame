@@ -1,7 +1,7 @@
 /*******************************************************************************
  * Size: 36 px
  * Bpp: 4
- * Opts: --font /home/pixnbits/projects/pf1007-frame/third_party/fonts/SourceSans3-Medium.ttf --size 36 --bpp 4 --no-compress --no-kerning --format lvgl --lv-font-name pf_font_label --lv-include lvgl.h -o /home/pixnbits/projects/pf1007-frame/ui/fonts/pf_font_label.c --range 32-126 --symbols …–·“”‘’•
+ * Opts: --font /home/pixnbits/projects/pf1007-frame/third_party/fonts/SourceSans3-Medium.ttf --size 36 --bpp 4 --no-compress --format lvgl --lv-font-name pf_font_label --lv-include lvgl.h -o /home/pixnbits/projects/pf1007-frame/ui/fonts/pf_font_label.c --range 32-126 --symbols …–·“”‘’•
  ******************************************************************************/
 
 #ifdef LV_LVGL_H_INCLUDE_SIMPLE

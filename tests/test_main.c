@@ -13,6 +13,8 @@
 static int g_n;
 static int g_fail;
 
+void test_follow(int *n, int *fail);
+
 #define CHECK(cond) do { \
     g_n++; \
     if (!(cond)) { \
@@ -122,6 +124,10 @@ static void test_input(const char *dir) {
     CHECK(px == 799 - 50 && py == 100);
     pf_lvgl_rot270_point(px, py, 800, &lx, &ly);
     CHECK(lx == 100 && ly == 50);
+    pf_lvgl_rot270_pixel(0, 0, 800, &px, &py);
+    CHECK(px == 799 && py == 0);
+    pf_lvgl_rot270_pixel(1279, 799, 800, &px, &py);
+    CHECK(px == 0 && py == 1279);
     pf_panel_to_logical(PF_ROT_R0, 5, 6, &lx, &ly);
     pf_lvgl_rot270_point(5, 6, 800, &px, &py);
     CHECK(lx == px && ly == py);
@@ -266,6 +272,7 @@ int main(void) {
     mkdir(sub, 0755);
     test_backend(sub);
     test_task2(&g_n, &g_fail);
+    test_follow(&g_n, &g_fail);
     printf("%d tests, %d failures\n", g_n, g_fail);
     return g_fail ? 1 : 0;
 }

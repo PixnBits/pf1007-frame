@@ -77,8 +77,8 @@ void pf_render_kit(int w, int h) {
     chip(scr, 48, y, (portrait ? 680 : 536) * 55 / 100, 10, pf_theme_color(PF_C_ACCENT_2), 5);
     y += 40;
     {
-        const lv_image_dsc_t *dsc = pf_icon_dsc(PF_ICON_WIFI, 40);
-        const lv_image_dsc_t *off = pf_icon_dsc(PF_ICON_WIFI_OFF, 40);
+        const lv_image_dsc_t *dsc = pf_icon_dsc(PF_ICON_WIFI, 40, 2);
+        const lv_image_dsc_t *off = pf_icon_dsc(PF_ICON_WIFI_OFF, 40, 2);
         lv_obj_t *img;
         if (off) {
             img = lv_image_create(scr);

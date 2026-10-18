@@ -12,6 +12,12 @@ void pf_app_render(void);
 void pf_app_idle(void);
 /* action: 1 short press, 2 long press (SPEC §13.1). */
 void pf_app_power(int action);
+/* Show one layout by its design name. Unknown names are ignored. */
+void pf_app_jump(const char *id);
+/* Soonest app deadline in ms. UINT32_MAX means none. 0 means due. */
+uint32_t pf_app_next_ms(void);
+int pf_app_wake_fd(void);
+void pf_app_wake_drain(void);
 
 struct pf_backlight;
 void pf_app_set_backlight(struct pf_backlight *b);

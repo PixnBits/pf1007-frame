@@ -388,6 +388,27 @@ void pf_slide_decode_done(pf_slide_t *s, int64_t now, int ok, const char *err, i
     chain_after_fail(s, now);
 }
 
+static uint32_t sooner_at(uint32_t wait, int64_t when, int64_t now) {
+    uint32_t d;
+    if (when <= 0) return wait;
+    if (when <= now) return 0;
+    if (when - now > (int64_t)UINT32_MAX) return wait;
+    d = (uint32_t)(when - now);
+    if (wait == UINT32_MAX || d < wait) return d;
+    return wait;
+}
+
+uint32_t pf_slide_next_ms(const pf_slide_t *s, int64_t now) {
+    uint32_t w = UINT32_MAX;
+    if (!s) return w;
+    if (!s->paused && s->n > 0) w = sooner_at(w, s->next_auto, now);
+    w = sooner_at(w, s->bar_until, now);
+    w = sooner_at(w, s->caption_until, now);
+    w = sooner_at(w, s->chip_until, now);
+    if (s->pending_id >= 0) w = sooner_at(w, s->pending_since + 300, now);
+    return w;
+}
+
 int pf_slide_tick(pf_slide_t *s, int64_t now) {
     int changed = 0;
     if (!s) return 0;
