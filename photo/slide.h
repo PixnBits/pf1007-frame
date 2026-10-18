@@ -90,6 +90,11 @@ int pf_slide_user_count(const pf_slide_t *s);
    A non-sample added while a sample decode is in flight retargets that decode. */
 int pf_slide_add(pf_slide_t *s, const char *file, const char *album,
                  const char *land, const char *port, int sample);
+/* Drop non-sample photos whose landscape path is not listed.
+   The photo on screen stays until the next commit and is not playable.
+   A listed path clears that hold. Returns how many were dropped or changed. */
+int pf_slide_reconcile(pf_slide_t *s, const char *const *lands, int nlands);
+int pf_slide_retired(const pf_slide_t *s, int index);
 /* Arm 20x when none has been shown, or the last one was at least an hour ago.
    A sample already on screen starts the 10 s window immediately.
    A second resume inside that hour does not show the chip. */

@@ -36,6 +36,15 @@ void pf_show_set_samples(pf_show_t *sh, int on);
 /* Append renditions from dir. Dedup by landscape path. Does not change the photo on screen.
    Returns how many photos were added. */
 int pf_show_offer(pf_show_t *sh, const char *dir);
+/* Drop user photos the directory no longer has, and invalidate decode slots
+   for those paths. The frame already on screen stays until the next change.
+   A missing directory drops every user photo. */
+int pf_show_sync(pf_show_t *sh, const char *dir);
+/* When set, pump does not start the sample chip. pf_show_presented does,
+   after the frame has been flushed. */
+void pf_show_defer_present(pf_show_t *sh, int on);
+void pf_show_presented(pf_show_t *sh, int64_t now);
+unsigned pf_show_decode_requests(const pf_show_t *sh);
 int pf_show_index(const pf_show_t *sh);
 
 int pf_show_pump(pf_show_t *sh, int64_t now);

@@ -16,6 +16,8 @@ struct pf_show {
     int64_t boot_since;
     int have;
     int portrait;
+    int defer_present;
+    unsigned decodes;
     int shown_id;
     char shown_path[512];
     uint8_t *shown;
@@ -24,6 +26,7 @@ struct pf_show {
         int id;
         int ready;
         int inflight;
+        int failed;
         int w, h;
         const uint8_t *px;
         char path[512];
@@ -134,11 +137,23 @@ static void adopt(pf_show_t *sh) {
     if (held >= 0) copy_slot(sh, held);
 }
 
+/* A failed prefetch used to be requested again on every worker wake: the
+   photo stayed playable, so this was a decode loop until the next interval. */
+static int path_failed(const pf_show_t *sh, const char *path) {
+    int i;
+    if (!path || !path[0]) return 0;
+    for (i = 0; i < 3; i++) {
+        if (sh->slot[i].failed && same_path(sh->slot[i].path, path)) return 1;
+    }
+    return 0;
+}
+
 static void ensure_req(pf_show_t *sh, int slot, int id) {
     const char *path;
     if (!sh || !sh->worker || !sh->slide || slot < 0 || slot > 2 || id < 0) return;
     path = pf_slide_path(sh->slide, id, sh->portrait);
     if (!path || !path[0]) return;
+    if (path_failed(sh, path)) return;
     if (slot_for_path(sh, id, 0) >= 0) return;
     if (sh->slot[slot].ready && sh->have && same_path(sh->slot[slot].path, sh->shown_path))
         copy_slot(sh, slot);
@@ -146,10 +161,12 @@ static void ensure_req(pf_show_t *sh, int slot, int id) {
     sh->slot[slot].id = id;
     sh->slot[slot].ready = 0;
     sh->slot[slot].inflight = 1;
+    sh->slot[slot].failed = 0;
     sh->slot[slot].px = NULL;
     sh->slot[slot].w = 0;
     sh->slot[slot].h = 0;
     pf_worker_request(sh->worker, slot, path, sh->portrait);
+    sh->decodes++;
 }
 
 static void want_prefetch(pf_show_t *sh, int slot, int id, int dir) {
@@ -204,16 +221,27 @@ static void issue(pf_show_t *sh, int64_t now) {
 static void apply_frame(pf_show_t *sh, int slot, const pf_worker_frame_t *fr, int64_t now) {
     int id, bad;
     if (!sh || !fr || slot < 0 || slot > 2) return;
+    /* The path was cleared because the file left the catalog. A late publish
+       must not refill the slot and serve the deleted photo. */
+    if (!sh->slot[slot].path[0]) {
+        sh->slot[slot].inflight = 0;
+        sh->slot[slot].ready = 0;
+        sh->slot[slot].failed = 0;
+        sh->slot[slot].px = NULL;
+        return;
+    }
     id = sh->slot[slot].id;
     sh->slot[slot].inflight = 0;
     sh->slot[slot].ready = 0;
     sh->slot[slot].px = NULL;
     bad = !fr->ok || fr->ms > 5000 || !fr->px;
     if (bad) {
+        sh->slot[slot].failed = 1;
         if (pf_slide_pending(sh->slide) == id)
             pf_slide_decode_done(sh->slide, now, 0, fr->error[0] ? fr->error : "jpeg", fr->ms);
         return;
     }
+    sh->slot[slot].failed = 0;
     sh->slot[slot].px = fr->px;
     sh->slot[slot].w = fr->w;
     sh->slot[slot].h = fr->h;
@@ -316,6 +344,54 @@ int pf_show_offer(pf_show_t *sh, const char *dir) {
     free(items);
     return added;
 }
+
+static int slot_path_live(const pf_show_t *sh, const char *path) {
+    int i, n;
+    if (!sh->slide || !path || !path[0]) return 0;
+    n = pf_slide_count(sh->slide);
+    for (i = 0; i < n; i++) {
+        const char *land, *port;
+        if (pf_slide_retired(sh->slide, i)) continue;
+        land = pf_slide_path(sh->slide, i, 0);
+        port = pf_slide_path(sh->slide, i, 1);
+        if (same_path(path, land) || same_path(path, port)) return 1;
+    }
+    return 0;
+}
+
+static void clear_slot(pf_show_t *sh, int i) {
+    int inflight = sh->slot[i].inflight;
+    sh->slot[i].ready = 0;
+    sh->slot[i].px = NULL;
+    sh->slot[i].id = -1;
+    sh->slot[i].failed = 0;
+    sh->slot[i].w = 0;
+    sh->slot[i].h = 0;
+    sh->slot[i].path[0] = 0;
+    sh->slot[i].inflight = inflight;
+}
+
+int pf_show_sync(pf_show_t *sh, const char *dir) {
+    pf_cat_photo_t *items;
+    const char *lands[256];
+    int n = 0, i, changed;
+    if (!sh || !sh->slide) return 0;
+    items = (pf_cat_photo_t *)calloc(256, sizeof *items);
+    if (!items) return 0;
+    if (dir && dir[0] && pf_catalog_load(dir, items, 256, &n) != 0) n = 0;
+    if (n < 0) n = 0;
+    if (n > 256) n = 256;
+    for (i = 0; i < n; i++) lands[i] = items[i].land;
+    changed = pf_slide_reconcile(sh->slide, lands, n);
+    for (i = 0; i < 3; i++) {
+        if (!sh->slot[i].path[0]) continue;
+        if (slot_path_live(sh, sh->slot[i].path)) continue;
+        clear_slot(sh, i);
+    }
+    sh->n = pf_slide_count(sh->slide);
+    free(items);
+    return changed;
+}
 int pf_show_index(const pf_show_t *sh) {
     return sh && sh->slide ? pf_slide_shown(sh->slide) : 0;
 }
@@ -377,6 +453,7 @@ void pf_show_set_portrait(pf_show_t *sh, int portrait) {
         sh->slot[i].inflight = 0;
         sh->slot[i].px = NULL;
         sh->slot[i].id = -1;
+        sh->slot[i].failed = 0;
         sh->slot[i].path[0] = 0;
         sh->slot[i].w = 0;
         sh->slot[i].h = 0;
@@ -419,7 +496,7 @@ int pf_show_pump(pf_show_t *sh, int64_t now) {
     }
     issue(sh, now);
     adopt(sh);
-    if (sh->have && sh->slide) {
+    if (!sh->defer_present && sh->have && sh->slide) {
         const char *path = pf_slide_path(sh->slide, pf_slide_shown(sh->slide), sh->portrait);
         if (same_path(sh->shown_path, path))
             pf_slide_note_presented(sh->slide, now);
@@ -444,6 +521,22 @@ pf_tap_result_t pf_show_go(pf_show_t *sh, int64_t now, int dir) {
     r = pf_slide_go(sh->slide, now, dir);
     adopt(sh);
     return r;
+}
+
+void pf_show_defer_present(pf_show_t *sh, int on) {
+    if (sh) sh->defer_present = on ? 1 : 0;
+}
+
+void pf_show_presented(pf_show_t *sh, int64_t now) {
+    const char *path;
+    if (!sh || !sh->slide || !sh->have) return;
+    path = pf_slide_path(sh->slide, pf_slide_shown(sh->slide), sh->portrait);
+    if (!same_path(sh->shown_path, path)) return;
+    pf_slide_note_presented(sh->slide, now);
+}
+
+unsigned pf_show_decode_requests(const pf_show_t *sh) {
+    return sh ? sh->decodes : 0;
 }
 
 pf_tap_result_t pf_show_button(pf_show_t *sh, int64_t now, int which) {

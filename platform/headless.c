@@ -819,9 +819,152 @@ static int samples_return_case(int dir, int interval_s, int autosleep) {
     return 0;
 }
 
+static int64_t g_clk;
+
+static int64_t clk_now(void) { return g_clk; }
+
+/* Deterministic clock. Remove one of two, then the last. Samples come back
+   on the next interval, not when the directory is emptied. */
+static int remove_clock_case(void) {
+    char cfg[] = "/tmp/pf1007-rmclk-cfg-XXXXXX";
+    char photos[] = "/tmp/pf1007-rmclk-px-XXXXXX";
+    char defs[] = "/tmp/pf1007-rmclk-def-XXXXXX";
+    const char *path;
+    int i, run, rc = 0;
+    if (!mkdtemp(cfg) || !mkdtemp(photos) || !mkdtemp(defs)) return 1;
+    if (pf_prescale_file("out/test-photos/small.jpg", photos, "aaa", "Family") != 0 ||
+        pf_prescale_file("out/test-photos/hd.jpg", photos, "bbb", "Family") != 0 ||
+        pf_prescale_file("out/test-photos/wide.jpg", defs, "sample", "pf1007-defaults") != 0) {
+        fprintf(stderr, "remove clock: prescale failed\n");
+        return 1;
+    }
+    if (setenv("PF_DEFAULTS_DIR", defs, 1) != 0) return 1;
+    if (ensure(1280, 800) != 0) return 1;
+    g_clk = 8000000;
+    pf_app_test_set_clock(clk_now);
+    pf_app_test_launch(cfg, photos, 1, 30, 0);
+    if (pump_quiet() != 0) {
+        fprintf(stderr, "remove clock: slideshow not idle\n");
+        rc = 1;
+        goto out;
+    }
+    path = pf_app_test_path();
+    if (!path || !strstr(path, "/aaa.")) {
+        fprintf(stderr, "remove clock: started on %s\n", path ? path : "");
+        rc = 1;
+        goto out;
+    }
+    {
+        char gone[512];
+        snprintf(gone, sizeof gone, "%s/aaa.land.jpg", photos);
+        unlink(gone);
+        snprintf(gone, sizeof gone, "%s/aaa.port.jpg", photos);
+        unlink(gone);
+        snprintf(gone, sizeof gone, "%s/aaa.json", photos);
+        unlink(gone);
+    }
+    settle_watch();
+    pf_app_idle();
+    lv_timer_handler();
+    if (pf_app_test_on_samples() || !strstr(pf_app_test_path(), "/aaa.")) {
+        fprintf(stderr, "remove clock: left aaa before the interval (%s)\n", pf_app_test_path());
+        rc = 1;
+        goto out;
+    }
+    g_clk += 30000;
+    run = 0;
+    for (i = 0; i < 80; i++) {
+        uint32_t w;
+        int fd;
+        struct pollfd p;
+        pf_app_idle();
+        lv_timer_handler();
+        w = pf_app_next_ms();
+        if (w == 0) {
+            run++;
+            if (run > 1) {
+                fprintf(stderr, "remove clock: deadline stayed 0\n");
+                rc = 1;
+                goto out;
+            }
+        } else {
+            run = 0;
+        }
+        path = pf_app_test_path();
+        if (path && strstr(path, "/bbb.") && pf_app_test_quiet()) break;
+        fd = pf_app_wake_fd();
+        if (fd >= 0) {
+            pf_app_wake_drain();
+            p.fd = fd;
+            p.events = POLLIN;
+            p.revents = 0;
+            poll(&p, 1, 100);
+        }
+    }
+    path = pf_app_test_path();
+    if (pf_app_test_on_samples() || !path || !strstr(path, "/bbb.") || strstr(path, "/aaa.")) {
+        fprintf(stderr, "remove clock: next photo is %s samples %d\n",
+                path ? path : "", pf_app_test_on_samples());
+        rc = 1;
+        goto out;
+    }
+    if (wipe_renditions(photos) < 3) {
+        fprintf(stderr, "remove clock: could not remove bbb\n");
+        rc = 1;
+        goto out;
+    }
+    settle_watch();
+    pf_app_idle();
+    lv_timer_handler();
+    if (pf_app_test_on_samples()) {
+        fprintf(stderr, "remove clock: samples returned before the next change\n");
+        rc = 1;
+        goto out;
+    }
+    g_clk += 30000;
+    run = 0;
+    for (i = 0; i < 80; i++) {
+        uint32_t w;
+        int fd;
+        struct pollfd p;
+        pf_app_idle();
+        lv_timer_handler();
+        w = pf_app_next_ms();
+        if (w == 0) {
+            run++;
+            if (run > 1) {
+                fprintf(stderr, "remove clock: deadline stayed 0 after the last photo\n");
+                rc = 1;
+                goto out;
+            }
+        } else {
+            run = 0;
+        }
+        if (pf_app_test_on_samples() && pf_app_test_quiet()) break;
+        fd = pf_app_wake_fd();
+        if (fd >= 0) {
+            pf_app_wake_drain();
+            p.fd = fd;
+            p.events = POLLIN;
+            p.revents = 0;
+            poll(&p, 1, 100);
+        }
+    }
+    if (!pf_app_test_on_samples()) {
+        fprintf(stderr, "remove clock: samples did not return (screen %s path %s)\n",
+                pf_app_test_screen(), pf_app_test_path());
+        rc = 1;
+    }
+out:
+    pf_app_test_close();
+    pf_app_test_set_clock(NULL);
+    return rc;
+}
+
 static int samples_return_checks(void) {
     int rc = 0;
-    if (samples_return_case(1, 3600, 0) != 0) rc = 1;
+    if (remove_clock_case() != 0) rc = 1;
+    else if (samples_return_case(1, 3600, 0) != 0) rc = 1;
     else if (samples_return_case(-1, 3600, 0) != 0) rc = 1;
     else if (samples_return_case(0, 5, 6) != 0) rc = 1;
     unsetenv("PF_DEFAULTS_DIR");

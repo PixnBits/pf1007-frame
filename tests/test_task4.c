@@ -1386,6 +1386,232 @@ static void test_show_takeover(void) {
     pf_show_close(sh);
 }
 
+static void unlink_stem(const char *dir, const char *stem) {
+    char path[512];
+    snprintf(path, sizeof path, "%s/%s.land.jpg", dir, stem);
+    unlink(path);
+    snprintf(path, sizeof path, "%s/%s.port.jpg", dir, stem);
+    unlink(path);
+    snprintf(path, sizeof path, "%s/%s.json", dir, stem);
+    unlink(path);
+}
+
+static const char *shown_land(pf_show_t *sh) {
+    pf_slide_t *s = pf_show_slide(sh);
+    if (!s) return "";
+    return pf_slide_path(s, pf_slide_shown(s), 0);
+}
+
+/* Pumps at a fixed clock. A removed file must not be decoded again, and the
+   wait must not stay at 0. */
+static void pump_burst(pf_show_t *sh, int64_t now, unsigned *extra, int *zero_run) {
+    int i, run = 0, worst = 0;
+    unsigned base = pf_show_decode_requests(sh);
+    for (i = 0; i < 12; i++) {
+        uint32_t w;
+        pf_show_pump(sh, now);
+        pf_show_drain(sh);
+        pf_show_wait(sh, 20);
+        w = pf_show_next_ms(sh, now);
+        if (w == 0) {
+            run++;
+            if (run > worst) worst = run;
+        } else {
+            run = 0;
+        }
+    }
+    if (extra) *extra = pf_show_decode_requests(sh) - base;
+    if (zero_run) *zero_run = worst;
+}
+
+static void test_remove_photos(void) {
+    char root[] = "/tmp/pf1007-rm-XXXXXX";
+    char user[256], defs[256], one[256];
+    pf_show_t *sh;
+    pf_slide_t *slide;
+    int64_t t = 640000;
+    uint32_t sum_a, sum_b;
+    unsigned base, extra, after;
+    int zeros;
+    const char *path;
+    if (!mkdtemp(root)) {
+        CHECK(0);
+        return;
+    }
+    snprintf(user, sizeof user, "%s/user", root);
+    snprintf(defs, sizeof defs, "%s/defs", root);
+    snprintf(one, sizeof one, "%s/one", root);
+    CHECK(mkdir(user, 0755) == 0);
+    CHECK(mkdir(defs, 0755) == 0);
+    CHECK(mkdir(one, 0755) == 0);
+
+    /* A missing prefetch is one decode, then silence. */
+    CHECK(pf_prescale_file("out/test-photos/small.jpg", one, "only", "Family") == 0);
+    sh = pf_show_open(one, NULL);
+    CHECK(sh != NULL);
+    if (!sh) return;
+    slide = pf_show_slide(sh);
+    pf_slide_set_interval(slide, 30);
+    pf_slide_set_captions(slide, 0);
+    CHECK(pump_frame(sh, t) == 0);
+    CHECK(settle_decode(sh, t) == 0);
+    base = pf_show_decode_requests(sh);
+    CHECK(pf_slide_add(slide, "gone", "Family",
+                       "/tmp/pf1007-no-such-photo.land.jpg",
+                       "/tmp/pf1007-no-such-photo.port.jpg", 0) >= 0);
+    {
+        int i, saw = 0;
+        for (i = 0; i < 40 && !saw; i++) {
+            pf_show_pump(sh, t);
+            pf_show_drain(sh);
+            pf_show_wait(sh, 50);
+            if (pf_show_decode_requests(sh) > base && !pf_show_scratch_held(sh)) saw = 1;
+        }
+        CHECK(saw == 1);
+        pf_show_pump(sh, t);
+    }
+    CHECK(pf_show_decode_requests(sh) == base + 1);
+    pump_burst(sh, t, &extra, &zeros);
+    CHECK(extra == 0);
+    CHECK(zeros <= 1);
+    CHECK(pf_show_next_ms(sh, t) != 0);
+    pf_show_close(sh);
+
+    /* Two photos. Remove the one on screen: the next change is the other. */
+    CHECK(pf_prescale_file("out/test-photos/small.jpg", user, "aaa", "Family") == 0);
+    CHECK(pf_prescale_file("out/test-photos/hd.jpg", user, "bbb", "Family") == 0);
+    sh = pf_show_open(user, NULL);
+    CHECK(sh != NULL);
+    if (!sh) return;
+    slide = pf_show_slide(sh);
+    pf_slide_set_interval(slide, 30);
+    pf_slide_set_captions(slide, 0);
+    CHECK(pump_frame(sh, t) == 0);
+    CHECK(settle_decode(sh, t) == 0);
+    path = shown_land(sh);
+    CHECK(strstr(path, "/aaa.") != NULL);
+    sum_a = shown_sum(sh);
+    CHECK(sum_a != 0);
+    base = pf_show_decode_requests(sh);
+    unlink_stem(user, "aaa");
+    CHECK(pf_show_sync(sh, user) > 0);
+    CHECK(strstr(shown_land(sh), "/aaa.") != NULL);
+    CHECK(shown_sum(sh) == sum_a);
+    CHECK(pf_slide_retired(slide, pf_slide_shown(slide)) == 1);
+    CHECK(pf_show_next_ms(sh, t) >= 1000);
+    pump_burst(sh, t, &extra, &zeros);
+    CHECK(extra == 0);
+    CHECK(zeros <= 1);
+    CHECK(shown_sum(sh) == sum_a);
+    pf_show_pump(sh, t + 30000);
+    {
+        int i;
+        for (i = 0; i < 40 && strstr(shown_land(sh), "/bbb.") == NULL; i++) {
+            pf_show_pump(sh, t + 30000);
+            pf_show_drain(sh);
+            pf_show_wait(sh, 50);
+        }
+    }
+    path = shown_land(sh);
+    CHECK(strstr(path, "/bbb.") != NULL);
+    CHECK(strstr(path, "/aaa.") == NULL);
+    sum_b = shown_sum(sh);
+    CHECK(sum_b != 0 && sum_b != sum_a);
+    after = pf_show_decode_requests(sh);
+    CHECK(after - base <= 1);
+    pump_burst(sh, t + 30000, &extra, &zeros);
+    CHECK(extra == 0);
+    CHECK(zeros <= 1);
+    CHECK(pf_show_decode_requests(sh) == after);
+    CHECK(strstr(shown_land(sh), "/aaa.") == NULL);
+
+    /* Remove the last one. It stays until the next change, then is not playable
+       and is not decoded again. Samples themselves are the app's next change. */
+    unlink_stem(user, "bbb");
+    CHECK(pf_show_sync(sh, user) > 0);
+    CHECK(strstr(shown_land(sh), "/bbb.") != NULL);
+    CHECK(shown_sum(sh) == sum_b);
+    CHECK(pf_slide_retired(slide, pf_slide_shown(slide)) == 1);
+    pump_burst(sh, t + 30000, &extra, &zeros);
+    CHECK(extra == 0);
+    CHECK(zeros <= 1);
+    CHECK(shown_sum(sh) == sum_b);
+    pf_show_pump(sh, t + 60000);
+    pump_burst(sh, t + 60000, &extra, &zeros);
+    CHECK(extra == 0);
+    CHECK(zeros <= 1);
+    CHECK(strstr(shown_land(sh), "/aaa.") == NULL);
+    CHECK(strstr(shown_land(sh), "/bbb.") != NULL);
+    CHECK(pf_slide_retired(slide, pf_slide_shown(slide)) == 1);
+    CHECK(pf_show_next_ms(sh, t + 60000) != 0);
+    pf_show_close(sh);
+
+    /* Offered while samples are up, then deleted before they are shown. */
+    CHECK(pf_prescale_file("out/test-photos/wide.jpg", defs, "barrel", "pf1007-defaults") == 0);
+    CHECK(pf_prescale_file("out/test-photos/tall.jpg", user, "ccc", "Family") == 0);
+    sh = pf_show_open(defs, NULL);
+    CHECK(sh != NULL);
+    if (!sh) return;
+    slide = pf_show_slide(sh);
+    pf_show_set_samples(sh, 1);
+    pf_slide_set_interval(slide, 30);
+    pf_slide_set_captions(slide, 0);
+    CHECK(pump_frame(sh, t) == 0);
+    CHECK(settle_decode(sh, t) == 0);
+    CHECK(pf_slide_is_sample(slide, pf_slide_shown(slide)) == 1);
+    CHECK(pf_show_offer(sh, user) == 1);
+    CHECK(pf_slide_user_count(slide) == 1);
+    CHECK(settle_decode(sh, t) == 0);
+    base = pf_show_decode_requests(sh);
+    sum_a = shown_sum(sh);
+    unlink_stem(user, "ccc");
+    CHECK(pf_show_sync(sh, user) > 0);
+    CHECK(pf_slide_user_count(slide) == 0);
+    CHECK(pf_slide_is_sample(slide, pf_slide_shown(slide)) == 1);
+    CHECK(shown_sum(sh) == sum_a);
+    pump_burst(sh, t, &extra, &zeros);
+    CHECK(extra == 0);
+    CHECK(zeros <= 1);
+    pf_show_pump(sh, t + 30000);
+    CHECK(settle_decode(sh, t + 30000) == 0);
+    CHECK(pf_slide_is_sample(slide, pf_slide_shown(slide)) == 1);
+    CHECK(pf_slide_user_count(slide) == 0);
+    CHECK(strstr(shown_land(sh), "/ccc.") == NULL);
+    pump_burst(sh, t + 30000, &extra, &zeros);
+    CHECK(extra == 0);
+    CHECK(zeros <= 1);
+    pf_show_close(sh);
+}
+
+/* The 10 s chip starts when the frame is presented, not when it is copied. */
+static void test_chip_presented(void) {
+    char dir[] = "/tmp/pf1007-chip-XXXXXX";
+    pf_show_t *sh;
+    int64_t T = 4000;
+    int64_t lag = 2500;
+    if (!mkdtemp(dir)) {
+        CHECK(0);
+        return;
+    }
+    CHECK(pf_prescale_file("out/test-photos/small.jpg", dir, "sample", "pf1007-defaults") == 0);
+    sh = pf_show_open(dir, NULL);
+    CHECK(sh != NULL);
+    if (!sh) return;
+    pf_show_set_samples(sh, 1);
+    pf_show_defer_present(sh, 1);
+    pf_slide_set_interval(pf_show_slide(sh), 60);
+    pf_slide_set_captions(pf_show_slide(sh), 0);
+    CHECK(pump_frame(sh, T) == 0);
+    CHECK(strcmp(pf_show_screen(sh, T), "20x-sample-photos") == 0);
+    CHECK(strcmp(pf_show_screen(sh, T + 9999), "20x-sample-photos") == 0);
+    pf_show_presented(sh, T + lag);
+    CHECK(strcmp(pf_show_screen(sh, T + lag + 9999), "20x-sample-photos") == 0);
+    CHECK(strcmp(pf_show_screen(sh, T + lag + 10000), "20-slideshow") == 0);
+    pf_show_presented(sh, T + lag + 500);
+    CHECK(strcmp(pf_show_screen(sh, T + lag + 10000), "20-slideshow") == 0);
+    pf_show_close(sh);
+}
+
 void test_task4(int *n, int *fail) {
     char dir[] = "/tmp/pf1007-task4-XXXXXX";
     g_n = n;
@@ -1404,6 +1630,8 @@ void test_task4(int *n, int *fail) {
     test_sample_chip();
     test_sample_leave();
     test_show_takeover();
+    test_remove_photos();
+    test_chip_presented();
     test_usage_counts();
     test_letterbox_place();
     test_slide_cycle();

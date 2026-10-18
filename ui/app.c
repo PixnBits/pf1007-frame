@@ -1182,6 +1182,7 @@ static void open_user_or_defaults(int setup) {
         if (g_photos) pf_show_set_samples(g_photos, 1);
     }
     if (g_photos) pf_show_set_portrait(g_photos, g_portrait);
+    if (g_photos) pf_show_defer_present(g_photos, 1);
     g_slide = g_photos ? pf_show_slide(g_photos) : NULL;
     bind_slide_prefs();
     g_samples_return = 0;
@@ -1199,6 +1200,7 @@ static void show_samples(void) {
     g_samples_return = 0;
     if (g_photos) pf_show_set_samples(g_photos, 1);
     if (g_photos) pf_show_set_portrait(g_photos, g_portrait);
+    if (g_photos) pf_show_defer_present(g_photos, 1);
     g_slide = g_photos ? pf_show_slide(g_photos) : NULL;
     bind_slide_prefs();
     watch_user_dir();
@@ -1368,6 +1370,7 @@ void pf_app_sync_library(void) {
     if (!due) return;
     g_defaults_check = t;
     g_watch_pending = 0;
+    if (g_photos) pf_show_sync(g_photos, g_photo_resolved);
     if (g_using_defaults && g_photos && pf_dir_has_photos(g_photo_resolved))
         pf_show_offer(g_photos, g_photo_resolved);
     if (!g_using_defaults && g_show_slide) {
@@ -1540,6 +1543,9 @@ static void splash_hold_sync(void) {
 void pf_app_idle(void) {
     int64_t t = now_ms();
     lv_indev_t *in;
+    /* The device and sim loops flush inside lv_timer_handler, then idle.
+       The 10 s sample chip starts from that present, not from the copy. */
+    if (g_photos) pf_show_presented(g_photos, t);
     int down = 0;
     if (g_wait && strcmp(g_screen, "04-wifi-connecting") == 0 && t >= g_until) {
         g_wait = 0;

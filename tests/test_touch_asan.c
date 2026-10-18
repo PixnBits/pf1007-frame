@@ -128,8 +128,27 @@ static int pump(void) {
     return 1;
 }
 
+static void settle_watch(void) {
+    int i;
+    for (i = 0; i < 40; i++) {
+        int fd = pf_app_watch_fd();
+        struct pollfd p;
+        if (fd < 0) return;
+        p.fd = fd;
+        p.events = POLLIN;
+        p.revents = 0;
+        if (poll(&p, 1, 25) > 0) {
+            pf_app_watch_drain();
+            return;
+        }
+    }
+}
+
 static void expire_chip_and_caption(void) {
-    /* Sample chip is 10 s. Caption is 8 s. Both windows are past either way. */
+    /* The flush already ran. Latch the 10 s chip from that present, then
+       step past it. Caption is 8 s and is not restarted. */
+    pf_app_idle();
+    lv_timer_handler();
     g_ms += 11000;
     pf_app_idle();
     lv_timer_handler();
@@ -321,6 +340,36 @@ static int scenario(const char *user, const char *defs, const char *stage, int *
     tap(cx, cy);
     CHECK(strcmp(pf_app_test_live(), "20t-tap-controls") == 0 ||
           strcmp(pf_app_test_live(), "20c-caption") == 0);
+
+    /* One of the two photos removed while it is up. The next tap is the other. */
+    snprintf(path, sizeof path, "%s/one.land.jpg", user);
+    unlink(path);
+    snprintf(path, sizeof path, "%s/one.port.jpg", user);
+    unlink(path);
+    snprintf(path, sizeof path, "%s/one.json", user);
+    unlink(path);
+    settle_watch();
+    CHECK(pf_app_test_on_samples() == 0);
+    tap(rx, ry);
+    if (pump() != 0) return -1;
+    shown = pf_app_test_path();
+    CHECK(shown && strstr(shown, "/two.") != NULL);
+    CHECK(shown && strstr(shown, "/one.") == NULL);
+    CHECK(pf_app_test_on_samples() == 0);
+    tap(lx, ly);
+    if (pump() != 0) return -1;
+    tap(cx, cy);
+    tap(cx, cy);
+    tap(rx, ry);
+    if (pump() != 0) return -1;
+    swipe(sx0, sy0, sx1, sy1);
+    if (pump() != 0) return -1;
+    swipe(px0, py0, px1, py1);
+    if (pump() != 0) return -1;
+    shown = pf_app_test_path();
+    CHECK(shown && strstr(shown, "/one.") == NULL);
+    CHECK(pf_app_test_on_samples() == 0);
+    expire_chip_and_caption();
 
     /* Removal: the next tap returns to the samples. No jump before that tap. */
     wipe(user);

@@ -10,6 +10,7 @@ enum { PF_HIST = 50, PF_SLIDE_MAX = 256, PF_LOG_MAX = 32 };
 
 typedef struct {
     int bad;
+    int retired;
     int sample;
     char file[96];
     char album[64];
@@ -237,7 +238,7 @@ static int photo_is_sample(const pf_slide_t *s, int id) {
 /* A user photo is in the rotation only with both renditions. A landscape
    file alone must not take the screen off the samples. */
 static int photo_playable(const pf_slide_t *s, int id) {
-    if (id < 0 || id >= s->n || s->photo[id].bad) return 0;
+    if (id < 0 || id >= s->n || s->photo[id].bad || s->photo[id].retired) return 0;
     if (!s->photo[id].sample && (!s->photo[id].land[0] || !s->photo[id].port[0])) return 0;
     return 1;
 }
@@ -434,6 +435,139 @@ static int is_cached(const pf_slide_t *s, int id, int dir) {
     return 0;
 }
 
+static int land_listed(const char *land, const char *const *lands, int nlands) {
+    int i;
+    if (!land || !land[0] || !lands || nlands <= 0) return 0;
+    for (i = 0; i < nlands; i++) {
+        if (lands[i] && strcmp(lands[i], land) == 0) return 1;
+    }
+    return 0;
+}
+
+static void clear_dead_targets(pf_slide_t *s) {
+    if (s->pending_id < 0 || s->pending_id >= s->n || !photo_playable(s, s->pending_id))
+        s->pending_id = -1;
+    if (s->cache_next < 0 || s->cache_next >= s->n || s->photo[s->cache_next].retired)
+        s->cache_next = -1;
+    if (s->cache_prev < 0 || s->cache_prev >= s->n || s->photo[s->cache_prev].retired)
+        s->cache_prev = -1;
+}
+
+/* drop[i] removes that photo. The caller keeps the photo on screen. */
+static void compact_kept(pf_slide_t *s, const int *drop) {
+    int map[PF_SLIDE_MAX];
+    int chain[PF_HIST + 1];
+    int mapped[PF_HIST + 1];
+    int old_n = s->n;
+    int old_shown = shown_id(s);
+    int i, w = 0, cn = 0, mn = 0, start, shown_pos = -1;
+
+    for (i = 0; i < old_n; i++) map[i] = -1;
+    for (i = 0; i < old_n; i++) {
+        if (drop && drop[i]) continue;
+        if (w != i) s->photo[w] = s->photo[i];
+        map[i] = w++;
+    }
+    for (i = w; i < old_n; i++) memset(&s->photo[i], 0, sizeof s->photo[i]);
+    s->n = w;
+
+    if (s->hist_n > 0) {
+        start = s->hist_i - s->hist_n;
+        while (start < 0) start += PF_HIST;
+        for (i = 0; i < s->hist_n && cn < PF_HIST; i++) {
+            int id = s->hist[(start + i) % PF_HIST];
+            if (id >= 0 && id < old_n) chain[cn++] = id;
+        }
+    }
+    if (cn < PF_HIST + 1 && s->index >= 0 && s->index < old_n) chain[cn++] = s->index;
+
+    for (i = 0; i < cn; i++) {
+        int nid = map[chain[i]];
+        if (nid < 0) continue;
+        if (mn > 0 && mapped[mn - 1] == nid) {
+            if (chain[i] == old_shown) shown_pos = mn - 1;
+            continue;
+        }
+        if (chain[i] == old_shown) shown_pos = mn;
+        mapped[mn++] = nid;
+    }
+    s->hist_n = 0;
+    s->hist_i = 0;
+    if (mn <= 0) {
+        s->index = 0;
+        s->back = 0;
+    } else {
+        if (shown_pos < 0) shown_pos = mn - 1;
+        for (i = 0; i < mn - 1; i++) push_hist(s, mapped[i]);
+        s->index = mapped[mn - 1];
+        s->back = (mn - 1) - shown_pos;
+        if (s->back < 0) s->back = 0;
+        if (s->back > s->hist_n) s->back = s->hist_n;
+    }
+    if (s->pending_id >= 0 && s->pending_id < old_n) s->pending_id = map[s->pending_id];
+    else if (s->pending_id >= old_n) s->pending_id = -1;
+    if (s->cache_next >= 0 && s->cache_next < old_n) s->cache_next = map[s->cache_next];
+    else s->cache_next = -1;
+    if (s->cache_prev >= 0 && s->cache_prev < old_n) s->cache_prev = map[s->cache_prev];
+    else s->cache_prev = -1;
+}
+
+static void drop_unshown_retired(pf_slide_t *s) {
+    int drop[PF_SLIDE_MAX];
+    int i, shown, any = 0;
+    if (!s || s->n <= 0) return;
+    shown = shown_id(s);
+    memset(drop, 0, (size_t)s->n * sizeof drop[0]);
+    for (i = 0; i < s->n; i++) {
+        if (!s->photo[i].retired || i == shown) continue;
+        drop[i] = 1;
+        any = 1;
+    }
+    if (!any) return;
+    compact_kept(s, drop);
+    clear_dead_targets(s);
+}
+
+int pf_slide_reconcile(pf_slide_t *s, const char *const *lands, int nlands) {
+    int drop[PF_SLIDE_MAX];
+    int i, shown, any = 0, nret = 0;
+    if (!s) return 0;
+    if (nlands < 0) nlands = 0;
+    shown = s->n > 0 ? shown_id(s) : -1;
+    memset(drop, 0, (size_t)s->n * sizeof drop[0]);
+    for (i = 0; i < s->n; i++) {
+        int live;
+        if (s->photo[i].sample) continue;
+        live = land_listed(s->photo[i].land, lands, nlands);
+        if (live) {
+            if (s->photo[i].retired) {
+                s->photo[i].retired = 0;
+                s->photo[i].bad = 0;
+                nret++;
+            }
+            continue;
+        }
+        if (i == shown) {
+            if (!s->photo[i].retired) {
+                s->photo[i].retired = 1;
+                nret++;
+            }
+            continue;
+        }
+        drop[i] = 1;
+        any = 1;
+        nret++;
+    }
+    if (any) compact_kept(s, drop);
+    clear_dead_targets(s);
+    return nret;
+}
+
+int pf_slide_retired(const pf_slide_t *s, int index) {
+    if (!s || index < 0 || index >= s->n) return 0;
+    return s->photo[index].retired ? 1 : 0;
+}
+
 static void on_commit(pf_slide_t *s, int64_t now) {
     int cap = pf_caption_ms(s->interval_s, s->captions);
     int id = shown_id(s);
@@ -506,6 +640,7 @@ static void commit_to(pf_slide_t *s, int64_t now, int dir, int id, int land_back
     s->cache_next = -1;
     if (takeover) drop_samples(s);
     on_commit(s, now);
+    drop_unshown_retired(s);
 }
 
 static void note_fail(pf_slide_t *s, int64_t now) {
