@@ -11,7 +11,8 @@ Host tools: gcc, make, cmake, python3, Pillow. SDL2 headers are not required on 
 ```sh
 make test          # unit tests, then every --screen framebuffer against the screenshot renderer
 make screenshots   # night out/screens and day out/screens-day, both orientations
-make diff          # pixel delta vs DESIGN_DIR (default ~/pf1007/design/first-boot-v6.6)
+make screens       # alias of screenshots
+make diff          # pixel delta vs DESIGN_DIR (default ~/pf1007/design/first-boot-v6.6-full)
 make sim-build     # SDL2 binary; native if pkg-config sdl2, else docker/sim.Dockerfile
 make sim           # build and run the 1280x800 window
 make frame         # static armhf out/frame/pf1007-ui, then sha256sum
@@ -20,7 +21,7 @@ make fonts         # rebuild ui/fonts from the cached zips (needs network for np
 
 `make test` prints `1388 tests, 0 failures`, then `match 50`.
 
-`make diff` compares `out/screens` with the design directory and `out/screens-day` with `DESIGN_DIR/day/`. It skips `03-wifi-password-upper.png` and `03-wifi-password-caps.png` (night review renders, no design reference). Screenshot placeholders are the lossless PNGs in `DESIGN_DIR/placeholders/fit/`, pasted at the layout photo rect. A missing file fails `make screenshots`. Cache JPEGs for the device stay quality 90 (`pf1007-prescale --quality` overrides it) and already upright (EXIF orientation is applied at prescale; the decoder does not rotate). The live photograph interior is not compared to the design PNGs. See `docs/OPEN_QUESTIONS.md`.
+`make diff` compares `out/screens` with the design directory and `out/screens-day` with `DESIGN_DIR/day/`. It lists `kit.png` and the other build-internal review renders (`-upper`, `-caps`, `-hold-bottom`, `-press-pipe`) as `skipped (review-only)`. Screenshot placeholders are the lossless PNGs in `DESIGN_DIR/placeholders/fit/`, pasted at the layout photo rect. A missing file fails `make screenshots`. Cache JPEGs for the device stay quality 90 (`pf1007-prescale --quality` overrides it) and already upright (EXIF orientation is applied at prescale; the decoder does not rotate). The live photograph interior is not compared to the design PNGs. See `docs/OPEN_QUESTIONS.md`.
 
 `make frame` copies the OFL texts to `out/frame/share/doc/pf1007/fonts/`. The install path is `/usr/share/doc/pf1007/fonts/`. It also copies `assets/defaults/` (`*.land.jpg`, `*.port.jpg`, `*.json`) to `out/frame/share/pf1007/defaults/`. The install path is `/usr/share/pf1007/defaults/`. `tools/make_defaults.sh <originals-dir>` rebuilds those renditions at quality 90. The originals stay outside this repo. The script does not strip EXIF; whatever `pf1007-prescale` keeps is what is stored.
 

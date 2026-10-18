@@ -13,7 +13,7 @@ from PIL import Image
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DESIGN = os.environ.get(
-    "DESIGN_DIR", os.path.expanduser("~/pf1007/design/first-boot-v6.6")
+    "DESIGN_DIR", os.path.expanduser("~/pf1007/design/first-boot-v6.6-full")
 )
 
 # letter, kind, filename, width, height. Sizes are placeholders/fit/README.md.

@@ -293,7 +293,15 @@ int pf_slide_add(pf_slide_t *s, const char *file, const char *album,
 }
 
 void pf_slide_resume(pf_slide_t *s, int64_t now) {
+    int due;
     if (!s) return;
+    /* Same hour as on_commit. A resume inside the hour does not move shown_at,
+       or the next hour would be measured from the suppressed call. */
+    due = s->sample_shown_at < 0 || now - s->sample_shown_at >= 3600000;
+    if (!due) {
+        s->sample_armed = 0;
+        return;
+    }
     s->sample_armed = 1;
     if (s->next_auto > 0 && on_sample(s)) {
         s->sample_until = now + 10000;

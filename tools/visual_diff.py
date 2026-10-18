@@ -4,7 +4,9 @@
 A pixel differs when any channel differs by more than 16.
 Landscape files are compared with NN-name.png.
 Portrait files are compared with NN-name-portrait.png.
-Missing references are skipped (kit.png has none).
+kit.png and the other build-internal review renders are listed as
+"skipped (review-only)". A design file that is missing otherwise is
+"no reference".
 """
 
 import os
@@ -14,10 +16,27 @@ from PIL import Image
 
 THRESH = 16
 
+# Emitted by the screenshot harness for review. The v6.6 package has no sheet for these.
+REVIEW_SUFFIXES = (
+    "-upper.png",
+    "-caps.png",
+    "-hold-bottom.png",
+    "-press-pipe.png",
+)
+
 
 def portrait_name(name):
     base, ext = os.path.splitext(name)
     return base + "-portrait" + ext
+
+
+def review_only(name):
+    if name == "kit.png":
+        return True
+    for suf in REVIEW_SUFFIXES:
+        if name.endswith(suf):
+            return True
+    return False
 
 
 def diff_ratio(a, b):
@@ -46,8 +65,8 @@ def compare_tree(out_root, design, label, lines):
         for name in sorted(os.listdir(src)):
             if not name.endswith(".png"):
                 continue
-            if (name.endswith("-upper.png") or name.endswith("-caps.png") or
-                    name.endswith("-hold-bottom.png") or name.endswith("-press-pipe.png")):
+            if review_only(name):
+                lines.append("{}/{}  skipped (review-only)".format(tag, name))
                 continue
             ref_name = portrait_name(name) if portrait else name
             ref = os.path.join(design, ref_name)
@@ -62,7 +81,7 @@ def compare_tree(out_root, design, label, lines):
 
 def main():
     design = os.environ.get(
-        "DESIGN_DIR", os.path.expanduser("~/pf1007/design/first-boot-v6.6")
+        "DESIGN_DIR", os.path.expanduser("~/pf1007/design/first-boot-v6.6-full")
     )
     lines = []
     compare_tree(os.path.join("out", "screens"), design, "night", lines)

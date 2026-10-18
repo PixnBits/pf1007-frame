@@ -62,14 +62,14 @@ FRAME_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) input/input.c inp
 	third_party/lvgl/src/drivers/display/fb/lv_linux_fbdev.c \
 	third_party/lvgl/src/drivers/evdev/lv_evdev.c
 
-DESIGN_DIR ?= $(HOME)/pf1007/design/first-boot-v6.6
+DESIGN_DIR ?= $(HOME)/pf1007/design/first-boot-v6.6-full
 
 TEST_OBJS := $(patsubst %.c,out/obj/test/%.o,$(TEST_SRCS))
 SCREEN_OBJS := $(patsubst %.c,out/obj/screen/%.o,$(SCREEN_SRCS))
 SIM_OBJS := $(patsubst %.c,out/obj/sim/%.o,$(SIM_SRCS))
 FRAME_OBJS := $(patsubst %.c,out/obj/frame/%.o,$(FRAME_SRCS))
 
-.PHONY: all test screenshots diff sim sim-build sim-native sim-docker sim-inner frame frame-inner fonts
+.PHONY: all test screenshots screens diff sim sim-build sim-native sim-docker sim-inner frame frame-inner fonts
 
 all: test
 
@@ -102,6 +102,8 @@ out/obj/stub/backend_stub.o: backend/backend_stub.c backend/store.c
 screenshots: out/bin/pf1007-screens out/fit-photos/A.land.rgb
 	@mkdir -p out/screens/1280x800 out/screens/800x1280 out/screens-day/1280x800 out/screens-day/800x1280
 	DESIGN_DIR="$(DESIGN_DIR)" ./out/bin/pf1007-screens
+
+screens: screenshots
 
 # Lossless fitted PNGs for screenshots. Not the JPEG pre-scale path.
 out/fit-photos/A.land.rgb: tools/fit_photos.py \

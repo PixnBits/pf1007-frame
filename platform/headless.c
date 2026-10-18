@@ -15,12 +15,14 @@
 
 #include "src/misc/lv_timer_private.h"
 
+#include <dirent.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 
 static uint8_t *g_px;
 static int g_stride;
@@ -707,6 +709,126 @@ static int match_screens(void) {
     return 0;
 }
 
+static int pump_quiet(void) {
+    int i;
+    for (i = 0; i < 80; i++) {
+        int fd;
+        struct pollfd p;
+        pf_app_idle();
+        lv_timer_handler();
+        if (pf_app_test_quiet()) return 0;
+        fd = pf_app_wake_fd();
+        if (fd >= 0) {
+            pf_app_wake_drain();
+            p.fd = fd;
+            p.events = POLLIN;
+            p.revents = 0;
+            poll(&p, 1, 100);
+        }
+    }
+    return 1;
+}
+
+static int wipe_renditions(const char *dir) {
+    DIR *d;
+    struct dirent *de;
+    int n = 0;
+    d = opendir(dir);
+    if (!d) return -1;
+    while ((de = readdir(d)) != NULL) {
+        char path[512];
+        if (de->d_name[0] == '.') continue;
+        if (!strstr(de->d_name, ".jpg") && !strstr(de->d_name, ".json")) continue;
+        snprintf(path, sizeof path, "%s/%s", dir, de->d_name);
+        if (unlink(path) == 0) n++;
+    }
+    closedir(d);
+    return n;
+}
+
+static void settle_watch(void) {
+    int i;
+    for (i = 0; i < 40; i++) {
+        int fd = pf_app_watch_fd();
+        struct pollfd p;
+        if (fd < 0) return;
+        p.fd = fd;
+        p.events = POLLIN;
+        p.revents = 0;
+        if (poll(&p, 1, 25) > 0) {
+            pf_app_watch_drain();
+            return;
+        }
+    }
+}
+
+/* dir +1 next, -1 previous. autosleep > 0 waits that many seconds, then idle. */
+static int samples_return_case(int dir, int interval_s, int autosleep) {
+    char cfg[] = "/tmp/pf1007-ret-cfg-XXXXXX";
+    char photos[] = "/tmp/pf1007-ret-px-XXXXXX";
+    char defs[] = "/tmp/pf1007-ret-def-XXXXXX";
+    const char *how = autosleep ? "auto" : (dir > 0 ? "next" : "prev");
+    if (!mkdtemp(cfg) || !mkdtemp(photos) || !mkdtemp(defs)) return 1;
+    if (pf_prescale_file("out/test-photos/small.jpg", photos, "user", "Family") != 0 ||
+        pf_prescale_file("out/test-photos/small.jpg", defs, "sample", "pf1007-defaults") != 0) {
+        fprintf(stderr, "samples return %s: prescale failed\n", how);
+        return 1;
+    }
+    if (setenv("PF_DEFAULTS_DIR", defs, 1) != 0) return 1;
+    if (ensure(1280, 800) != 0) return 1;
+    pf_app_test_launch(cfg, photos, 1, interval_s, 0);
+    if (pump_quiet() != 0) {
+        fprintf(stderr, "samples return %s: slideshow not idle\n", how);
+        pf_app_test_close();
+        return 1;
+    }
+    if (pf_app_test_on_samples()) {
+        fprintf(stderr, "samples return %s: started on defaults\n", how);
+        pf_app_test_close();
+        return 1;
+    }
+    if (wipe_renditions(photos) < 3) {
+        fprintf(stderr, "samples return %s: could not remove the user renditions\n", how);
+        pf_app_test_close();
+        return 1;
+    }
+    settle_watch();
+    pf_app_idle();
+    lv_timer_handler();
+    if (pf_app_test_on_samples()) {
+        fprintf(stderr, "samples return %s: left before the next change\n", how);
+        pf_app_test_close();
+        return 1;
+    }
+    if (autosleep) {
+        sleep((unsigned)autosleep);
+        pf_app_idle();
+        lv_timer_handler();
+    } else {
+        pf_app_test_nav(dir);
+        pf_app_idle();
+        lv_timer_handler();
+    }
+    if (!pf_app_test_on_samples()) {
+        fprintf(stderr, "samples return %s: still on user photos (screen %s)\n",
+                how, pf_app_test_screen());
+        pf_app_test_close();
+        return 1;
+    }
+    pf_app_test_close();
+    return 0;
+}
+
+static int samples_return_checks(void) {
+    int rc = 0;
+    if (samples_return_case(1, 3600, 0) != 0) rc = 1;
+    else if (samples_return_case(-1, 3600, 0) != 0) rc = 1;
+    else if (samples_return_case(0, 5, 6) != 0) rc = 1;
+    unsetenv("PF_DEFAULTS_DIR");
+    if (rc == 0) printf("samples return ok\n");
+    return rc;
+}
+
 extern int pf_test_present(void);
 
 int main(int argc, char **argv) {
@@ -715,6 +837,7 @@ int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "--match") == 0) {
         if (pf_test_present() != 0) return 1;
         lv_tick_set_cb(match_tick);
+        if (samples_return_checks() != 0) return 1;
         return match_screens();
     }
     lv_tick_set_cb(tick_cb);

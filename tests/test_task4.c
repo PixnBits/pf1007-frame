@@ -660,6 +660,54 @@ static void mark_samples(pf_slide_t *s, int n) {
     for (i = 0; i < n; i++) pf_slide_set_sample(s, i, 1);
 }
 
+static int copy_file(const char *src, const char *dst) {
+    FILE *in, *out;
+    char buf[4096];
+    size_t n;
+    unlink(dst);
+    in = fopen(src, "rb");
+    if (!in) return -1;
+    out = fopen(dst, "wb");
+    if (!out) {
+        fclose(in);
+        return -1;
+    }
+    while ((n = fread(buf, 1, sizeof buf, in)) > 0) {
+        if (fwrite(buf, 1, n, out) != n) {
+            fclose(in);
+            fclose(out);
+            return -1;
+        }
+    }
+    fclose(in);
+    return fclose(out) == 0 ? 0 : -1;
+}
+
+static int write_text(const char *path, const char *text) {
+    FILE *f = fopen(path, "w");
+    if (!f) return -1;
+    if (fputs(text, f) < 0) {
+        fclose(f);
+        return -1;
+    }
+    fclose(f);
+    return 0;
+}
+
+/* Offer only catalog-ready photos. A half pair must not enter the slide. */
+static int add_ready(pf_slide_t *s, const char *dir) {
+    pf_cat_photo_t items[4];
+    int n = 0, i, added = 0;
+    if (pf_catalog_load(dir, items, 4, &n) != 0) return -1;
+    for (i = 0; i < n; i++) {
+        int before = pf_slide_count(s);
+        int id = pf_slide_add(s, items[i].file, items[i].album,
+                              items[i].land, items[i].port, 0);
+        if (id >= 0 && pf_slide_count(s) > before) added++;
+    }
+    return added;
+}
+
 static void test_sample_chip(void) {
     pf_slide_t *s;
     s = pf_slide_new(2);
@@ -706,11 +754,18 @@ static void test_sample_chip(void) {
     CHECK(pf_slide_shown(s) == 1);
     CHECK(pf_slide_is_sample(s, 1) == 1);
     CHECK(pf_slide_view(s, 2000) == PF_VIEW_PHOTO);
+    /* Second resume inside the hour does not show 20x, and does not move the hour. */
     pf_slide_resume(s, 2500);
-    CHECK(pf_slide_view(s, 2500) == PF_VIEW_SAMPLE);
-    CHECK(strcmp(pf_slide_screen(s, 2500), "20x-sample-photos") == 0);
-    CHECK(pf_slide_tick(s, 12500) == 1);
-    CHECK(pf_slide_view(s, 12500) == PF_VIEW_PHOTO);
+    CHECK(pf_slide_view(s, 2500) == PF_VIEW_PHOTO);
+    CHECK(strcmp(pf_slide_screen(s, 2500), "20-slideshow") == 0);
+    pf_slide_resume(s, 1000 + 59LL * 60 * 1000);
+    CHECK(pf_slide_view(s, 1000 + 59LL * 60 * 1000) == PF_VIEW_PHOTO);
+    CHECK(strcmp(pf_slide_screen(s, 1000 + 59LL * 60 * 1000), "20-slideshow") == 0);
+    pf_slide_resume(s, 1000 + 60LL * 60 * 1000);
+    CHECK(pf_slide_view(s, 1000 + 60LL * 60 * 1000) == PF_VIEW_SAMPLE);
+    CHECK(strcmp(pf_slide_screen(s, 1000 + 60LL * 60 * 1000), "20x-sample-photos") == 0);
+    CHECK(pf_slide_tick(s, 1000 + 60LL * 60 * 1000 + 10000) == 1);
+    CHECK(pf_slide_view(s, 1000 + 60LL * 60 * 1000 + 10000) == PF_VIEW_PHOTO);
     pf_slide_free(s);
 
     s = pf_slide_new(0);
@@ -773,19 +828,66 @@ static void test_sample_leave(void) {
     CHECK(pf_slide_back(s) == 0);
     pf_slide_free(s);
 
-    s = pf_slide_new(2);
-    pf_slide_set_instant(s, 0);
-    mark_samples(s, 2);
-    CHECK(pf_slide_go(s, 1000, 1) == PF_TAP_NEXT);
-    CHECK(pf_slide_pending(s) == 1);
-    user = pf_slide_add(s, "later.jpg", "Family", "/tmp/later.land.jpg", NULL, 0);
-    CHECK(user == 2);
-    CHECK(pf_slide_pending(s) == 2);
-    CHECK(pf_slide_shown(s) == 0);
-    pf_slide_decode_done(s, 1200, 1, NULL, 20);
-    CHECK(pf_slide_count(s) == 1);
-    CHECK(pf_slide_is_sample(s, 0) == 0);
-    pf_slide_free(s);
+    /* Land alone keeps the samples. Port plus a clean json leaves on the next change. */
+    {
+        char root[] = "/tmp/pf1007-half-XXXXXX";
+        char side[256], userdir[256];
+        char sland[320], sport[320], sjson[320];
+        char uland[320], uport[320], ujson[320];
+        pf_cat_photo_t got;
+        int cn = -1;
+        if (!mkdtemp(root)) {
+            CHECK(0);
+        } else {
+            snprintf(side, sizeof side, "%s/side", root);
+            snprintf(userdir, sizeof userdir, "%s/user", root);
+            snprintf(sland, sizeof sland, "%s/later.land.jpg", side);
+            snprintf(sport, sizeof sport, "%s/later.port.jpg", side);
+            snprintf(sjson, sizeof sjson, "%s/later.json", side);
+            snprintf(uland, sizeof uland, "%s/later.land.jpg", userdir);
+            snprintf(uport, sizeof uport, "%s/later.port.jpg", userdir);
+            snprintf(ujson, sizeof ujson, "%s/later.json", userdir);
+            CHECK(mkdir(side, 0755) == 0);
+            CHECK(mkdir(userdir, 0755) == 0);
+            CHECK(pf_prescale_file("out/test-photos/small.jpg", side, "later", "Family") == 0);
+            CHECK(link(sland, uland) == 0);
+            s = pf_slide_new(2);
+            pf_slide_set_instant(s, 0);
+            mark_samples(s, 2);
+            CHECK(pf_slide_go(s, 1000, 1) == PF_TAP_NEXT);
+            CHECK(pf_slide_pending(s) == 1);
+            CHECK(pf_dir_has_photos(userdir) == 0);
+            CHECK(add_ready(s, userdir) == 0);
+            CHECK(pf_slide_pending(s) == 1);
+            CHECK(pf_slide_count(s) == 2);
+            CHECK(pf_slide_any_sample(s) == 1);
+            CHECK(copy_file(sjson, ujson) == 0);
+            CHECK(pf_dir_has_photos(userdir) == 0);
+            CHECK(add_ready(s, userdir) == 0);
+            CHECK(pf_slide_pending(s) == 1);
+            CHECK(link(sport, uport) == 0);
+            CHECK(write_text(ujson, "{\"file\":\"later.jpg\",\"error\":\"jpeg\"}\n") == 0);
+            CHECK(pf_catalog_load(userdir, &got, 1, &cn) == 0);
+            CHECK(cn == 0);
+            CHECK(add_ready(s, userdir) == 0);
+            CHECK(pf_slide_pending(s) == 1);
+            CHECK(copy_file(sjson, ujson) == 0);
+            CHECK(pf_catalog_load(userdir, &got, 1, &cn) == 0);
+            CHECK(cn == 1);
+            CHECK(got.land[0] != 0);
+            CHECK(got.port[0] != 0);
+            CHECK(add_ready(s, userdir) == 1);
+            CHECK(pf_slide_pending(s) == 2);
+            CHECK(pf_slide_shown(s) == 0);
+            CHECK(pf_slide_is_sample(s, 0) == 1);
+            pf_slide_decode_done(s, 1500, 1, NULL, 20);
+            CHECK(pf_slide_count(s) == 1);
+            CHECK(pf_slide_is_sample(s, 0) == 0);
+            CHECK(pf_slide_any_sample(s) == 0);
+            pf_slide_free(s);
+            s = NULL;
+        }
+    }
 
     s = pf_slide_new(3);
     pf_slide_set_instant(s, 1);

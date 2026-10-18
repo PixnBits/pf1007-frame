@@ -1670,6 +1670,23 @@ void pf_app_test_close(void) {
     }
     watch_close();
     g_show_slide = 0;
+    g_using_defaults = 0;
+    g_samples_return = 0;
+}
+
+const char *pf_app_test_screen(void) { return g_screen; }
+
+int pf_app_test_on_samples(void) { return g_using_defaults; }
+
+void pf_app_test_nav(int dir) {
+    int64_t t = now_ms();
+    if (!g_show_slide || !g_photos || dir == 0) return;
+    if (take_samples_on_nav()) {
+        g_dirty = 1;
+        return;
+    }
+    pf_show_go(g_photos, t, dir > 0 ? 1 : -1);
+    g_dirty = 1;
 }
 
 int pf_app_test_quiet(void) {

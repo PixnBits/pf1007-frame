@@ -36,6 +36,12 @@ void pf_app_test_launch(const char *config_dir, const char *photo_dir,
 /* 1 when a photo is up, scratch is freed, and the next deadline is at least 1 s. */
 int pf_app_test_quiet(void);
 void pf_app_test_close(void);
+/* Screen id last chosen by go(). */
+const char *pf_app_test_screen(void);
+/* 1 while the built-in defaults are the photos on screen. */
+int pf_app_test_on_samples(void);
+/* dir +1 next, -1 previous. The samples-return path runs before the move. */
+void pf_app_test_nav(int dir);
 
 struct pf_backlight;
 void pf_app_set_backlight(struct pf_backlight *b);

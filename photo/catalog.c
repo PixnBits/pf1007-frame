@@ -42,17 +42,10 @@ static int load_one(const char *dir, const char *stem, pf_cat_photo_t *out) {
     snprintf(out->land, sizeof out->land, "%s/%s.land.jpg", dir, stem);
     snprintf(out->port, sizeof out->port, "%s/%s.port.jpg", dir, stem);
     if (access(out->land, R_OK) != 0) return -1;
-    if (access(out->port, R_OK) != 0) out->port[0] = 0;
+    if (access(out->port, R_OK) != 0) return -1;
     snprintf(js_path, sizeof js_path, "%s/%s.json", dir, stem);
     f = fopen(js_path, "rb");
-    if (!f) {
-        size_t n = strlen(stem);
-        if (n >= sizeof out->file) return -1;
-        memcpy(out->file, stem, n + 1);
-        out->album[0] = 0;
-        out->when[0] = 0;
-        return 0;
-    }
+    if (!f) return -1;
     n = fread(buf, 1, sizeof buf - 1, f);
     fclose(f);
     buf[n] = 0;
@@ -61,9 +54,9 @@ static int load_one(const char *dir, const char *stem, pf_cat_photo_t *out) {
     json_field(buf, "album", out->album, sizeof out->album);
     json_field(buf, "datetime_original", out->when, sizeof out->when);
     if (!out->file[0]) {
-        size_t n = strlen(stem);
-        if (n >= sizeof out->file) return -1;
-        memcpy(out->file, stem, n + 1);
+        size_t len = strlen(stem);
+        if (len >= sizeof out->file) return -1;
+        memcpy(out->file, stem, len + 1);
     }
     return 0;
 }

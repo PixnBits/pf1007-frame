@@ -289,7 +289,8 @@ static const char *k_dots[] = {
     "B2-still-starting",
 };
 
-static int dot_steps(const char *id, int portrait, const box_t *boxes, int nb, int check_bytes) {
+static int dot_steps(const char *id, int portrait, int rotated, const box_t *boxes, int nb,
+                      int check_bytes) {
     int step, i;
     uint8_t *snap = NULL;
     size_t bytes = 0;
@@ -306,22 +307,23 @@ static int dot_steps(const char *id, int portrait, const box_t *boxes, int nb, i
         lv_timer_handler();
         lv_refr_now(NULL);
         if (g_overflow || g_n < 1) {
-            fprintf(stderr, "present %s p%d step %d flushes %d\n", id, portrait, step, g_n);
+            fprintf(stderr, "present %s p%d r%d step %d flushes %d\n",
+                    id, portrait, rotated, step, g_n);
             free(snap);
             return -1;
         }
         for (i = 0; i < g_n; i++) {
             if (area_in_icon(&g_areas[i], boxes, nb)) continue;
-            fprintf(stderr, "present %s p%d step %d area %d,%d %dx%d outside icon\n",
-                    id, portrait, step, (int)g_areas[i].x1, (int)g_areas[i].y1,
+            fprintf(stderr, "present %s p%d r%d step %d area %d,%d %dx%d outside icon\n",
+                    id, portrait, rotated, step, (int)g_areas[i].x1, (int)g_areas[i].y1,
                     (int)(g_areas[i].x2 - g_areas[i].x1 + 1),
                     (int)(g_areas[i].y2 - g_areas[i].y1 + 1));
             free(snap);
             return -1;
         }
         if (snap && !outside_unchanged(snap, boxes, nb)) {
-            fprintf(stderr, "present %s p%d step %d changed pixels outside the icon\n",
-                    id, portrait, step);
+            fprintf(stderr, "present %s p%d r%d step %d changed pixels outside the icon\n",
+                    id, portrait, rotated, step);
             free(snap);
             return -1;
         }
@@ -336,7 +338,6 @@ static int dots_screen(const char *id, int portrait, int rotated) {
     box_t boxes[8];
     int nb, n;
     if (!L) {
-        if (portrait && rotated) return 0;
         fprintf(stderr, "present missing %s portrait %d\n", id, portrait);
         return -1;
     }
@@ -345,8 +346,14 @@ static int dots_screen(const char *id, int portrait, int rotated) {
         fprintf(stderr, "present %s p%d has no dots\n", id, portrait);
         return -1;
     }
-    if (!rotated) {
-        if (open_disp(L->w, L->h, LV_DISPLAY_ROTATION_0, 1) != 0) return -1;
+    if (rotated) {
+        if (!g_disp || log_w() != L->w || log_h() != L->h) {
+            fprintf(stderr, "present %s p%d rotated display is %dx%d\n",
+                    id, portrait, g_disp ? log_w() : 0, g_disp ? log_h() : 0);
+            return -1;
+        }
+    } else if (open_disp(L->w, L->h, LV_DISPLAY_ROTATION_0, 1) != 0) {
+        return -1;
     }
     pf_shot_opts(&opt, 1);
     opt.dots_live = 1;
@@ -358,18 +365,65 @@ static int dots_screen(const char *id, int portrait, int rotated) {
                     (int)g_areas[0].x2, (int)g_areas[0].y2);
         return -1;
     }
-    return dot_steps(id, portrait, boxes, nb, !rotated);
+    return dot_steps(id, portrait, rotated, boxes, nb, !rotated);
 }
 
-static int hold_panel(void) {
-    const pf_layout_t *L = pf_layout_get("01-welcome", 0);
+static const pf_el_t *find_el(const pf_layout_t *L, const char *name) {
+    int i;
+    if (!L || !name) return NULL;
+    for (i = 0; i < L->n; i++) {
+        const char *s = pf_str(L->els[i].name);
+        if (s && strcmp(s, name) == 0) return &L->els[i];
+    }
+    return NULL;
+}
+
+/* Landscape logical 1280x800 is a 800x1280 panel at ROTATION_270.
+   Portrait logical 800x1280 is a 1280x800 panel at ROTATION_270. */
+static int open_logical(const pf_layout_t *L, int rotated, int with_fb) {
+    if (!L) return -1;
+    if (!rotated) return open_disp(L->w, L->h, LV_DISPLAY_ROTATION_0, with_fb);
+    return open_disp(L->h, L->w, LV_DISPLAY_ROTATION_270, with_fb);
+}
+
+static int strip_inside(const lv_area_t *a, int x, int y, int w, int h, int max_w, int max_h) {
+    int aw = (int)(a->x2 - a->x1 + 1);
+    int ah = (int)(a->y2 - a->y1 + 1);
+    if (aw < 1 || ah < 1 || aw > max_w || ah > max_h) return 0;
+    if (a->x1 < x - 2 || a->y1 < y - 2) return 0;
+    if (a->x2 > x + w + 1 || a->y2 > y + h + 1) return 0;
+    return 1;
+}
+
+/* 01 has no hold.bar. Screen 10's live panel is placed so its bar matches hold.bar.
+   The tick grows the 10 px bar by 8 px. The flush is at most 12x14 inside that bar. */
+static int hold_panel(const char *id, int portrait, int rotated) {
+    const pf_layout_t *L = pf_layout_get(id, portrait);
+    const pf_el_t *bar;
     pf_render_opts_t opt;
-    int hx, hy, bx, by, n, i;
-    hx = pf_hold_panel_x(1280);
-    hy = pf_hold_panel_y(600, 800);
-    bx = hx + 32;
-    by = hy + 110;
-    if (!L || open_disp(1280, 800, LV_DISPLAY_ROTATION_0, 0) != 0) return -1;
+    int hx, hy, bx, by, bw, bh, n, i;
+    if (!L) {
+        fprintf(stderr, "present hold panel missing %s p%d\n", id, portrait);
+        return -1;
+    }
+    bar = find_el(L, "hold.bar");
+    if (bar) {
+        bx = bar->x;
+        by = bar->y;
+        bw = bar->w;
+        bh = bar->h;
+        hx = bx - 32;
+        hy = by - 110;
+    } else {
+        int cy = L->h >= 1000 ? 900 : 600;
+        hx = pf_hold_panel_x(L->w);
+        hy = pf_hold_panel_y(cy, L->h);
+        bx = hx + 32;
+        by = hy + 110;
+        bw = 536;
+        bh = 10;
+    }
+    if (open_logical(L, rotated, 0) != 0) return -1;
     pf_shot_opts(&opt, 1);
     opt.hold_live = 1;
     opt.hold_x = hx;
@@ -377,72 +431,77 @@ static int hold_panel(void) {
     opt.hold_fill_px = 80;
     n = begin_render(L, &opt);
     if (n != 1 || !is_full(&g_areas[0])) {
-        fprintf(stderr, "present hold panel first flush %d\n", n);
+        fprintf(stderr, "present %s p%d r%d hold panel first flush %d\n",
+                id, portrait, rotated, n);
         return -1;
     }
     g_n = 0;
     g_overflow = 0;
     pf_render_hold_fill(88);
     if (g_overflow || g_n < 1) {
-        fprintf(stderr, "present hold panel tick flushes %d\n", g_n);
+        fprintf(stderr, "present %s p%d r%d hold panel tick flushes %d\n",
+                id, portrait, rotated, g_n);
         return -1;
     }
     for (i = 0; i < g_n; i++) {
-        int w = (int)(g_areas[i].x2 - g_areas[i].x1 + 1);
-        int h = (int)(g_areas[i].y2 - g_areas[i].y1 + 1);
-        if (g_areas[i].x1 >= bx - 2 && g_areas[i].y1 >= by - 2 &&
-            g_areas[i].x2 <= bx + 536 + 1 && g_areas[i].y2 <= by + 10 + 1 &&
-            w <= 12 && h <= 14)
-            continue;
-        fprintf(stderr, "present hold strip %d,%d %dx%d bar %d,%d\n",
-                (int)g_areas[i].x1, (int)g_areas[i].y1, w, h, bx, by);
+        if (strip_inside(&g_areas[i], bx, by, bw, bh, 12, 14)) continue;
+        fprintf(stderr, "present %s p%d r%d hold strip %d,%d %dx%d bar %d,%d %dx%d\n",
+                id, portrait, rotated,
+                (int)g_areas[i].x1, (int)g_areas[i].y1,
+                (int)(g_areas[i].x2 - g_areas[i].x1 + 1),
+                (int)(g_areas[i].y2 - g_areas[i].y1 + 1),
+                bx, by, bw, bh);
         return -1;
     }
     return 0;
 }
 
-static int reset_perm(const pf_el_t *el, void *ud) {
+static int named_perm(const pf_el_t *el, void *ud) {
+    const char *want = ud;
     const char *name = pf_str(el->name);
-    (void)ud;
-    if (name && strcmp(name, "rec.reset") == 0) return 200;
+    if (want && name && strcmp(name, want) == 0) return 200;
     return -1;
 }
 
-static int hold_button(void) {
-    const pf_layout_t *L = pf_layout_get("11-recovery-confirm", 0);
-    const pf_el_t *btn = NULL;
+/* The hold button's track is the button, so a tick is as tall as the button.
+   Width stays <= 12. 01 and 10 use the 10 px bar and the 12x14 bound. */
+static int hold_button(const char *id, const char *btn_name, int portrait, int rotated) {
+    const pf_layout_t *L = pf_layout_get(id, portrait);
+    const pf_el_t *btn;
     pf_render_opts_t opt;
     int i, fw, n;
-    if (!L) return -1;
-    for (i = 0; i < L->n; i++) {
-        const char *name = pf_str(L->els[i].name);
-        if (name && strcmp(name, "rec.reset") == 0) btn = &L->els[i];
+    if (!L) {
+        fprintf(stderr, "present hold button missing %s p%d\n", id, portrait);
+        return -1;
     }
-    if (!btn || open_disp(L->w, L->h, LV_DISPLAY_ROTATION_0, 0) != 0) return -1;
+    btn = find_el(L, btn_name);
+    if (!btn || open_logical(L, rotated, 0) != 0) return -1;
     fw = (btn->w * 200 + 500) / 1000;
     pf_shot_opts(&opt, 1);
-    opt.hold_permille = reset_perm;
+    opt.hold_permille = named_perm;
+    opt.click_ud = (void *)btn_name;
     n = begin_render(L, &opt);
     if (n != 1 || !is_full(&g_areas[0])) {
-        fprintf(stderr, "present reset button first flush %d\n", n);
+        fprintf(stderr, "present %s p%d r%d %s first flush %d\n",
+                id, portrait, rotated, btn_name, n);
         return -1;
     }
     g_n = 0;
     g_overflow = 0;
     pf_render_btn_fill(fw + 8);
     if (g_overflow || g_n < 1) {
-        fprintf(stderr, "present reset tick flushes %d\n", g_n);
+        fprintf(stderr, "present %s p%d r%d %s tick flushes %d\n",
+                id, portrait, rotated, btn_name, g_n);
         return -1;
     }
     for (i = 0; i < g_n; i++) {
-        int w = (int)(g_areas[i].x2 - g_areas[i].x1 + 1);
-        int h = (int)(g_areas[i].y2 - g_areas[i].y1 + 1);
-        if (g_areas[i].x1 >= btn->x - 2 && g_areas[i].y1 >= btn->y - 2 &&
-            g_areas[i].x2 <= btn->x + btn->w + 1 && g_areas[i].y2 <= btn->y + btn->h + 1 &&
-            w <= 12 && h <= btn->h + 4)
+        if (strip_inside(&g_areas[i], btn->x, btn->y, btn->w, btn->h, 12, btn->h + 4))
             continue;
-        fprintf(stderr, "present reset strip %d,%d %dx%d btn %d,%d %dx%d\n",
-                (int)g_areas[i].x1, (int)g_areas[i].y1, w, h,
+        fprintf(stderr, "present %s p%d r%d %s strip %d,%d %dx%d btn %d,%d %dx%d\n",
+                id, portrait, rotated, btn_name,
+                (int)g_areas[i].x1, (int)g_areas[i].y1,
+                (int)(g_areas[i].x2 - g_areas[i].x1 + 1),
+                (int)(g_areas[i].y2 - g_areas[i].y1 + 1),
                 btn->x, btn->y, btn->w, btn->h);
         return -1;
     }
@@ -450,19 +509,34 @@ static int hold_button(void) {
 }
 
 int pf_test_present(void) {
-    int i, p;
+    int i, p, rot;
+    static const char *btns[][2] = {
+        {"11-recovery-confirm", "rec.reset"},
+        {"07h-remove-holding", "dlg.remove"},
+        {"12-power-menu", "pm.off"},
+    };
     lv_tick_set_cb(tick_cb);
     g_tick = 10000;
     if (open_disp(800, 1280, LV_DISPLAY_ROTATION_270, 1) != 0) goto fail;
     if (corners() != 0) goto fail;
     if (b0_present() != 0) goto fail;
-    if (dots_screen("04-wifi-connecting", 0, 1) != 0) goto fail;
     if (screen_change() != 0) goto fail;
-    if (hold_panel() != 0) goto fail;
-    if (hold_button() != 0) goto fail;
-    for (p = 0; p < 2; p++) {
-        for (i = 0; i < (int)(sizeof k_dots / sizeof k_dots[0]); i++) {
-            if (dots_screen(k_dots[i], p, 0) != 0) goto fail;
+    for (rot = 0; rot < 2; rot++) {
+        for (p = 0; p < 2; p++) {
+            const pf_layout_t *L;
+            int b;
+            if (rot) {
+                L = pf_layout_get(k_dots[0], p);
+                if (!L || open_logical(L, 1, 1) != 0) goto fail;
+            }
+            for (i = 0; i < (int)(sizeof k_dots / sizeof k_dots[0]); i++) {
+                if (dots_screen(k_dots[i], p, rot) != 0) goto fail;
+            }
+            if (hold_panel("01-welcome", p, rot) != 0) goto fail;
+            if (hold_panel("10-settings-hold", p, rot) != 0) goto fail;
+            for (b = 0; b < 3; b++) {
+                if (hold_button(btns[b][0], btns[b][1], p, rot) != 0) goto fail;
+            }
         }
     }
     close_disp();

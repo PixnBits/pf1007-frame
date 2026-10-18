@@ -14,7 +14,8 @@ typedef struct {
     char port[512];
 } pf_cat_photo_t;
 
-/* Sorted by stem. Skips an error sidecar and a stem with no landscape rendition.
+/* Sorted by stem. A photo is ready only when both renditions exist and the
+   json (written last) is present and has no "error".
    Missing directory yields *n = 0 and return 0. -1 if dir is NULL or cap is invalid. */
 int pf_catalog_load(const char *dir, pf_cat_photo_t *out, int cap, int *n);
 
