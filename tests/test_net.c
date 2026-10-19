@@ -489,6 +489,15 @@ static void test_dns(pf_mock *m, const char *resolv) {
     CHECK(n >= 1 && ipv4_is(&a[0], 127, 0, 0, 1));
     CHECK(a[0].ttl == 300);
     n = 0;
+    CHECK(pf_dns_resolve(&d, "alias.example.com", a, 4, &n) == PF_DNS_FAIL);
+    n = 0;
+    CHECK(pf_dns_resolve(&d, "hidden.local", a, 4, &n) == PF_DNS_OK);
+    CHECK(n >= 1 && ipv4_is(&a[0], 10, 9, 8, 7));
+    n = 0;
+    CHECK(pf_dns_resolve(&d, "jump.local", a, 4, &n) == PF_DNS_FAIL);
+    n = 0;
+    CHECK(pf_dns_resolve(&d, "outside.example.com", a, 4, &n) == PF_DNS_FAIL);
+    n = 0;
     CHECK(pf_dns_resolve(&d, "c8.test", a, 4, &n) == PF_DNS_OK);
     CHECK(n >= 1 && ipv4_is(&a[0], 127, 0, 0, 1));
     n = 0;
@@ -783,6 +792,8 @@ void test_net(int *n, int *fail) {
     g_allow_set = 1;
     g_sets = 0;
     pf_clock_test_hooks(hook_now, hook_set);
+    pf_time_test_verify(0);
+    pf_time_restart();
     pf_log_set(on_log, NULL);
     pf_time_test_floor_path("/tmp/pf1007-net-floor-absent");
     test_share_urls();

@@ -37,9 +37,17 @@ int pf_dns_resolve(const pf_dns_cfg *cfg, const char *name,
                    pf_dns_addr *out, int cap, int *n);
 
 /* One datagram. 1 truncated, 0 usable, -1 rejected.
-   A rejected packet leaves *n and cname unchanged. */
+   A rejected packet leaves *n and cname unchanged.
+   A private or special-purpose answer is kept only when both the original
+   queried name (asked) and the owner (qname) are special-suffix names:
+   localhost, or a name ending in .local, .localhost, .test, .example, or
+   .invalid. The suffix .example matches name.example and does not match
+   example.com. asked NULL means the queried name is qname. A public queried
+   name does not keep a private answer for a special-suffix CNAME target,
+   and a special queried name does not keep a private answer whose owner
+   is public. */
 int pf_dns_parse_response(const uint8_t *pkt, size_t len, uint16_t id,
-                          const char *qname, int qtype,
+                          const char *qname, const char *asked, int qtype,
                           char *cname, size_t cname_n,
                           pf_dns_addr *out, int cap, int *n);
 

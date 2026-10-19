@@ -111,6 +111,7 @@ static void test_chains(void) {
         {"tests/fixtures/chains/global-quickconnect-chain.pem", "global.quickconnect.to"},
         {"tests/fixtures/chains/relay-us3-chain.pem", "pf1007probe.us3.quickconnect.to"},
         {"tests/fixtures/chains/qc-amazon-chain.pem", "pf1007probe.quickconnect.to"},
+        {"tests/fixtures/chains/relay-tw1-chain.pem", "pf1007probe.tw1.quickconnect.to"},
     };
     unsigned char *trust = NULL;
     size_t trust_n = 0;
@@ -124,7 +125,7 @@ static void test_chains(void) {
     CHECK(trust != NULL && trust_n > 16);
     CHECK(pf_ca_expected_count() == 121);
     if (rc == 0) {
-        for (i = 0; i < 3; i++) {
+        for (i = 0; i < (int)(sizeof ok_rows / sizeof ok_rows[0]); i++) {
             unsigned char *chain = NULL;
             size_t chain_n = 0;
             uint32_t flags = ~0u;
@@ -159,8 +160,34 @@ static void test_chains(void) {
             CHECK(pf_ca_verify_pem(chain, chain_n, trust, trust_n, ok_rows[1].host, &flags) == 0);
             free(chain);
         }
+        {
+            unsigned char *chain = NULL;
+            size_t chain_n = 0;
+            uint32_t flags = 0;
+            CHECK(read_all("tests/fixtures/chains/relay-tw1-chain.pem", &chain, &chain_n, 1) == 0);
+            CHECK(pf_ca_verify_pem(chain, chain_n, trust, trust_n, "not-the-host.example", &flags) != 0);
+            free(chain);
+        }
+        CHECK(strstr((char *)trust, "PF1007 Test Root") == NULL);
     }
     free(trust);
+    {
+        unsigned char *root = NULL, *sha1 = NULL, *sha256 = NULL;
+        size_t root_n = 0, sha1_n = 0, sha256_n = 0;
+        uint32_t flags = 0;
+        g_now = 1792368000;
+        CHECK(read_all("tests/fixtures/chains/test-root-sha256.pem", &root, &root_n, 1) == 0);
+        CHECK(read_all("tests/fixtures/chains/test-leaf-sha1sig.pem", &sha1, &sha1_n, 1) == 0);
+        CHECK(read_all("tests/fixtures/chains/test-leaf-sha256sig.pem", &sha256, &sha256_n, 1) == 0);
+        flags = 0;
+        CHECK(pf_ca_verify_pem(sha1, sha1_n, root, root_n, "sha1.test.local", &flags) != 0);
+        flags = ~0u;
+        CHECK(pf_ca_verify_pem(sha256, sha256_n, root, root_n, "sha1.test.local", &flags) == 0);
+        CHECK(flags == 0);
+        free(root);
+        free(sha1);
+        free(sha256);
+    }
 }
 
 static void test_ca_pin(void) {
@@ -259,6 +286,32 @@ static void test_ids(void) {
     CHECK(pf_synology_count_list(json, (size_t)n, &kept, &dropped) == 0);
     CHECK(kept == 1);
     CHECK(dropped == 2);
+    {
+        const char *bare = "{\"list\":";
+        const char *empty_list = "{\"list\":[]}";
+        char *raw;
+        size_t bn = strlen(bare);
+        raw = (char *)malloc(bn);
+        CHECK(raw != NULL);
+        if (raw) {
+            memcpy(raw, bare, bn);
+            kept = 7;
+            dropped = 7;
+            CHECK(pf_synology_count_list(raw, bn, &kept, &dropped) != 0);
+            free(raw);
+        }
+        bn = strlen(empty_list);
+        raw = (char *)malloc(bn);
+        CHECK(raw != NULL);
+        if (raw) {
+            memcpy(raw, empty_list, bn);
+            kept = -1;
+            dropped = -1;
+            CHECK(pf_synology_count_list(raw, bn, &kept, &dropped) == 0);
+            CHECK(kept == 0);
+            free(raw);
+        }
+    }
 }
 
 static void test_index_files(void) {
@@ -341,6 +394,23 @@ static void test_http_limits(void) {
                                 path, sizeof path) != 0);
     CHECK(pf_http_redirect_path("https://share1.quickconnect.to/a", "share1.quickconnect.to", 8443, path,
                                 sizeof path) != 0);
+    CHECK(pf_http_redirect_path("https://share1.quickconnect.to:443/a", "share1.quickconnect.to", 443,
+                                path, sizeof path) == 1);
+    CHECK(strcmp(path, "/a") == 0);
+    CHECK(pf_http_redirect_path("https://share1.quickconnect.to:443/a", "share1.quickconnect.to", 8443,
+                                path, sizeof path) != 0);
+    CHECK(pf_http_redirect_path("https://share1.quickconnect.to:443@x/a", "share1.quickconnect.to", 443,
+                                path, sizeof path) != 0);
+    CHECK(pf_http_redirect_path("https://share1.quickconnect.to:443x/a", "share1.quickconnect.to", 443,
+                                path, sizeof path) != 0);
+    CHECK(pf_http_redirect_path("https://share1.quickconnect.to:/a", "share1.quickconnect.to", 443, path,
+                                sizeof path) != 0);
+    CHECK(pf_http_redirect_path("https://share1.quickconnect.to:0/a", "share1.quickconnect.to", 443, path,
+                                sizeof path) != 0);
+    CHECK(pf_http_redirect_path("https://share1.quickconnect.to:65536/a", "share1.quickconnect.to", 443,
+                                path, sizeof path) != 0);
+    CHECK(pf_http_redirect_path("https://user:pw@share1.quickconnect.to/a", "share1.quickconnect.to", 443,
+                                path, sizeof path) != 0);
     CHECK(pf_synology_parse_share_url(
               "https://share1.quickconnect.to/mo/sharing/AbCdEf?x=1#f", qc, sizeof qc, sh, sizeof sh) ==
           PF_SHARE_URL_OK);
@@ -349,6 +419,32 @@ static void test_http_limits(void) {
                                       sh, sizeof sh) == PF_SHARE_URL_BAD);
     CHECK(pf_synology_parse_share_url(" https://share1.quickconnect.to/mo/sharing/AbCdEf", qc, sizeof qc,
                                       sh, sizeof sh) == PF_SHARE_URL_BAD);
+}
+
+static int timeset_status(char **argv) {
+    pid_t pid = fork();
+    int status = -1;
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        execv(argv[0], argv);
+        _exit(127);
+    }
+    if (waitpid(pid, &status, 0) < 0) return -1;
+    if (!WIFEXITED(status)) return -1;
+    return WEXITSTATUS(status);
+}
+
+static int read_floor_file(const char *path, time_t *out) {
+    FILE *f = fopen(path, "r");
+    long long v = 0;
+    if (!f) return -1;
+    if (fscanf(f, "%lld", &v) != 1) {
+        fclose(f);
+        return -1;
+    }
+    fclose(f);
+    if (out) *out = (time_t)v;
+    return 0;
 }
 
 static void test_time_rules(void) {
@@ -424,9 +520,99 @@ static void test_time_rules(void) {
         CHECK(pid > 0 && waitpid(pid, &status, 0) > 0);
         CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 2);
     }
+    {
+        char dir2[] = "/tmp/pf1007-floor2-XXXXXX";
+        char path2[320], path3[320], missing[360], num[32], bad[32], low[32];
+        char *step_argv[6];
+        char *floor_argv[6];
+        time_t real_now = 0, verified = 0, stored = 0, pend = 0;
+        time_t candidate;
+        struct timespec rt;
+        CHECK(mkdtemp(dir2) != NULL);
+        snprintf(path2, sizeof path2, "%s/clock.floor", dir2);
+        snprintf(path3, sizeof path3, "%s/other.floor", dir2);
+        snprintf(missing, sizeof missing, "/tmp/pf1007-missing-floor-%d/clock.floor", (int)getpid());
+        snprintf(num, sizeof num, "%lld", (long long)upper);
+        pf_time_test_floor_path(path2);
+        pf_time_test_verify(1);
+        pf_time_restart();
+        step_argv[0] = "out/bin/pf1007-timeset";
+        step_argv[1] = "dry-step";
+        step_argv[2] = num;
+        step_argv[3] = path2;
+        step_argv[4] = NULL;
+        CHECK(timeset_status(step_argv) == PF_TIMESET_STEPPED);
+        CHECK(access(path2, F_OK) != 0);
+        pf_time_pending_store(upper);
+        CHECK(pf_time_pending_get(&pend) == 0 && pend == upper);
+        pf_time_on_tls(0, upper);
+        CHECK(access(path2, F_OK) != 0);
+        CHECK(pf_time_floor_read(&got) == 0 && got == build);
+        CHECK(pf_time_policy(build + 1000, build + 1000, build, build) == PF_TIME_OK);
+        CHECK(pf_time_pending_get(&pend) == 0);
+        pf_time_restart();
+        CHECK(pf_time_pending_get(&pend) != 0);
+        step_argv[1] = "deny-step";
+        step_argv[2] = "1000";
+        CHECK(timeset_status(step_argv) == PF_TIMESET_REFUSED);
+        CHECK(clock_gettime(CLOCK_REALTIME, &rt) == 0);
+        real_now = rt.tv_sec;
+        CHECK(real_now >= build && real_now <= upper);
+        candidate = real_now;
+        if (candidate < build) candidate = build;
+        if (candidate > upper) candidate = upper;
+        snprintf(bad, sizeof bad, "%lld", (long long)candidate);
+        step_argv[2] = bad;
+        CHECK(timeset_status(step_argv) == PF_TIMESET_CLOCK_DENIED);
+        CHECK(access(path2, F_OK) != 0);
+        floor_argv[0] = "out/bin/pf1007-timeset";
+        floor_argv[1] = "floor";
+        floor_argv[2] = NULL;
+        CHECK(timeset_status(floor_argv) == PF_TIMESET_USAGE);
+        floor_argv[2] = "abc";
+        floor_argv[3] = NULL;
+        CHECK(timeset_status(floor_argv) == PF_TIMESET_USAGE);
+        floor_argv[2] = num;
+        floor_argv[3] = path2;
+        floor_argv[4] = NULL;
+        CHECK(timeset_status(floor_argv) == PF_TIMESET_REFUSED);
+        CHECK(access(path2, F_OK) != 0);
+        if (real_now >= build && real_now <= upper) {
+            verified = real_now;
+            snprintf(bad, sizeof bad, "%lld", (long long)verified);
+            floor_argv[2] = bad;
+            CHECK(timeset_status(floor_argv) == PF_TIMESET_FLOOR_WRITTEN);
+            CHECK(read_floor_file(path2, &stored) == 0);
+            CHECK(stored <= verified);
+            CHECK(stored >= build);
+            if (verified > build) {
+                snprintf(low, sizeof low, "%lld", (long long)(verified - 1));
+                floor_argv[2] = low;
+                CHECK(timeset_status(floor_argv) == PF_TIMESET_FLOOR_WRITTEN);
+                CHECK(read_floor_file(path2, &got) == 0 && got == stored);
+            }
+            unlink(path3);
+            pf_time_test_floor_path(path3);
+            pf_time_pending_store(verified);
+            pf_time_on_tls(1, verified);
+            CHECK(read_floor_file(path3, &got) == 0);
+            CHECK(got <= verified);
+            CHECK(pf_time_pending_get(&pend) != 0);
+            unlink(path3);
+            pf_time_test_verify(0);
+            pf_time_on_tls(1, verified);
+            CHECK(access(path3, F_OK) != 0);
+            pf_time_test_verify(1);
+            floor_argv[3] = missing;
+            CHECK(timeset_status(floor_argv) == PF_TIMESET_FLOOR_FAILED);
+            CHECK(read_floor_file(path2, &got) == 0 && got != upper && got <= real_now);
+        }
+        pf_time_test_floor_path(path);
+    }
     CHECK(clock_gettime(CLOCK_REALTIME, &after) == 0);
     CHECK(after.tv_sec >= before.tv_sec && after.tv_sec - before.tv_sec < 30);
     pf_time_test_helper_path(NULL);
+    pf_time_test_verify(1);
 }
 
 static int put_name(uint8_t *d, size_t cap, size_t *o, const char *name) {
@@ -487,7 +673,7 @@ static size_t dns_resp(uint8_t *d, size_t cap, uint16_t id, uint16_t flags, cons
     return o;
 }
 
-static void expect_v4(const char *name, const unsigned char addr[4], int keep) {
+static void expect_v4_asked(const char *asked, const char *name, const unsigned char addr[4], int keep) {
     uint8_t pkt[128];
     pf_dns_addr out[2];
     char cname[64];
@@ -495,12 +681,16 @@ static void expect_v4(const char *name, const unsigned char addr[4], int keep) {
     size_t len = dns_resp(pkt, sizeof pkt, 0x1234, 0x8000, name, 1, 1, addr, 4);
     cname[0] = 0;
     CHECK(len > 12);
-    CHECK(pf_dns_parse_response(pkt, len, 0x1234, name, 1, cname, sizeof cname, out, 2, &n) == 0);
+    CHECK(pf_dns_parse_response(pkt, len, 0x1234, name, asked, 1, cname, sizeof cname, out, 2, &n) == 0);
     if (keep) {
         CHECK(n == 1 && out[0].family == AF_INET && memcmp(out[0].addr, addr, 4) == 0);
     } else {
         CHECK(n == 0);
     }
+}
+
+static void expect_v4(const char *name, const unsigned char addr[4], int keep) {
+    expect_v4_asked(NULL, name, addr, keep);
 }
 
 static void test_dns(void) {
@@ -550,7 +740,7 @@ static void test_dns(void) {
             cname[0] = 0;
             len = dns_resp(pkt6, sizeof pkt6, 7, 0x8000, "example.com", 28, 1, rows[i], 16);
             CHECK(len > 12);
-            CHECK(pf_dns_parse_response(pkt6, len, 7, "example.com", 28, cname, sizeof cname, out, 2,
+            CHECK(pf_dns_parse_response(pkt6, len, 7, "example.com", NULL, 28, cname, sizeof cname, out, 2,
                                         &n) == 0);
             CHECK(n == keep[i]);
         }
@@ -558,17 +748,27 @@ static void test_dns(void) {
     n = 3;
     snprintf(cname, sizeof cname, "%s", "kept.example");
     len = dns_resp(pkt, sizeof pkt, 1, 0x8002, "example.com", 1, 1, a_doc, 4);
-    CHECK(pf_dns_parse_response(pkt, len, 1, "example.com", 1, cname, sizeof cname, out, 4, &n) == -1);
+    CHECK(pf_dns_parse_response(pkt, len, 1, "example.com", NULL, 1, cname, sizeof cname, out, 4, &n) == -1);
     CHECK(n == 3);
     CHECK(strcmp(cname, "kept.example") == 0);
     n = 0;
     len = dns_resp(pkt, sizeof pkt, 1, 0x8200, "example.com", 1, 1, a_doc, 4);
-    CHECK(pf_dns_parse_response(pkt, len, 1, "example.com", 1, cname, sizeof cname, out, 4, &n) == 1);
+    CHECK(pf_dns_parse_response(pkt, len, 1, "example.com", NULL, 1, cname, sizeof cname, out, 4, &n) == 1);
     CHECK(n == 0);
     n = 2;
     len = dns_resp(pkt, sizeof pkt, 9, 0x8000, "example.com", 1, 1, a_doc, 4);
-    CHECK(pf_dns_parse_response(pkt, len, 8, "example.com", 1, cname, sizeof cname, out, 4, &n) == -1);
+    CHECK(pf_dns_parse_response(pkt, len, 8, "example.com", NULL, 1, cname, sizeof cname, out, 4, &n) == -1);
     CHECK(n == 2);
+    {
+        unsigned char a_priv[4] = {10, 9, 8, 7};
+        expect_v4_asked("alias.example.com", "hidden.local", a_priv, 0);
+        expect_v4_asked("hidden.local", "hidden.local", a_priv, 1);
+        expect_v4_asked(NULL, "hidden.local", a_priv, 1);
+        expect_v4_asked("jump.local", "outside.example.com", a_priv, 0);
+        expect_v4_asked(NULL, "outside.example.com", a_priv, 0);
+        expect_v4_asked("name.example", "name.example", a_priv, 1);
+        expect_v4_asked("example.com", "name.example", a_priv, 0);
+    }
 }
 
 struct jpeg_err {
@@ -628,10 +828,10 @@ static int encode_gray(uint8_t **out, unsigned long *out_n, int nscans) {
     return (*out && *out_n > 4) ? 0 : -1;
 }
 
-static int patch_sof(uint8_t *buf, size_t n, unsigned h, unsigned w) {
+static int patch_sof_marker(uint8_t *buf, size_t n, unsigned marker, unsigned h, unsigned w) {
     size_t i;
     for (i = 0; i + 9 < n; i++) {
-        if (buf[i] == 0xff && buf[i + 1] == 0xc0) {
+        if (buf[i] == 0xff && buf[i + 1] == (uint8_t)marker) {
             buf[i + 5] = (uint8_t)(h >> 8);
             buf[i + 6] = (uint8_t)h;
             buf[i + 7] = (uint8_t)(w >> 8);
@@ -640,6 +840,22 @@ static int patch_sof(uint8_t *buf, size_t n, unsigned h, unsigned w) {
         }
     }
     return -1;
+}
+
+static int patch_sof(uint8_t *buf, size_t n, unsigned h, unsigned w) {
+    return patch_sof_marker(buf, n, 0xc0, h, w);
+}
+
+static long vmrss_kb(void) {
+    FILE *f = fopen("/proc/self/status", "r");
+    char line[256];
+    long kb = -1;
+    if (!f) return -1;
+    while (fgets(line, sizeof line, f)) {
+        if (sscanf(line, "VmRSS: %ld", &kb) == 1) break;
+    }
+    fclose(f);
+    return kb;
 }
 
 static int write_bytes(const char *path, const uint8_t *buf, size_t n) {
@@ -702,6 +918,7 @@ static void test_jpeg(void) {
     CHECK(pf_jpeg_size(path, &w, &h) == 0);
     CHECK(pf_jpeg_decode_rgb(path, 8, &rgb, &w, &h) != 0);
     free(buf);
+    buf = NULL;
     snprintf(path, sizeof path, "%s/trunc.jpg", dir);
     {
         uint8_t soi[2] = {0xff, 0xd8};
@@ -709,6 +926,69 @@ static void test_jpeg(void) {
     }
     CHECK(pf_jpeg_size(path, &w, &h) != 0);
     CHECK(pf_jpeg_decode_rgb(path, 8, &rgb, &w, &h) != 0);
+    CHECK(encode_gray(&buf, &n, 2) == 0);
+    snprintf(path, sizeof path, "%s/prog2.jpg", dir);
+    CHECK(write_bytes(path, buf, n) == 0);
+    CHECK(pf_jpeg_decode_rgb(path, 8, &rgb, &w, &h) == 0 && w == 1 && h == 1);
+    free(rgb);
+    rgb = NULL;
+    CHECK(patch_sof_marker(buf, n, 0xc2, 8000, 8000) == 0);
+    snprintf(path, sizeof path, "%s/prog8k.jpg", dir);
+    CHECK(write_bytes(path, buf, n) == 0);
+    w = h = 0;
+    CHECK(pf_jpeg_size(path, &w, &h) == 0 && w == 8000 && h == 8000);
+    {
+        long before = vmrss_kb();
+        long after;
+        CHECK(pf_jpeg_decode_rgb(path, 8, &rgb, &w, &h) != 0);
+        CHECK(rgb == NULL);
+        after = vmrss_kb();
+        CHECK(before > 0 && after > 0);
+        CHECK(after < before + 64L * 1024L);
+    }
+    free(buf);
+    buf = NULL;
+    {
+        const int bw = 3072, bh = 2048;
+        size_t pixels = (size_t)bw * (size_t)bh;
+        uint8_t *src = (uint8_t *)malloc(pixels * 3);
+        DIR *dd;
+        struct dirent *de;
+        CHECK(src != NULL);
+        if (src) {
+            memset(src, 128, pixels * 3);
+            snprintf(path, sizeof path, "%s/wide-base.jpg", dir);
+            CHECK(pf_jpeg_encode_rgb(path, src, bw, bh, 100) == 0);
+            CHECK(pf_jpeg_size(path, &w, &h) == 0 && w == bw && h == bh);
+            CHECK(pf_jpeg_decode_rgb(path, 8, &rgb, &w, &h) == 0 && w == bw && h == bh);
+            CHECK(rgb != NULL && memcmp(rgb, src, pixels * 3) == 0);
+            free(rgb);
+            rgb = NULL;
+            free(src);
+        }
+        dd = opendir("assets/defaults");
+        CHECK(dd != NULL);
+        if (dd) {
+            int saw = 0;
+            while ((de = readdir(dd)) != NULL) {
+                size_t ln;
+                char jpg[512];
+                int sw = 0, sh = 0, dw = 0, dh = 0;
+                if (de->d_name[0] == '.') continue;
+                ln = strlen(de->d_name);
+                if (ln < 5 || strcmp(de->d_name + ln - 4, ".jpg") != 0) continue;
+                snprintf(jpg, sizeof jpg, "assets/defaults/%s", de->d_name);
+                CHECK(pf_jpeg_size(jpg, &sw, &sh) == 0 && sw > 0 && sh > 0);
+                CHECK(pf_jpeg_decode_rgb(jpg, 8, &rgb, &dw, &dh) == 0);
+                CHECK(dw == sw && dh == sh);
+                free(rgb);
+                rgb = NULL;
+                saw++;
+            }
+            closedir(dd);
+            CHECK(saw >= 4);
+        }
+    }
 }
 
 static void test_owner_and_wipe(void) {
@@ -727,6 +1007,52 @@ static void test_owner_and_wipe(void) {
     CHECK(pf_config_file_ok(&st, 4) == 0);
     CHECK(source_has("src/net/http.c", "mbedtls_platform_zeroize"));
     CHECK(source_has("src/sources/synology.c", "mbedtls_platform_zeroize"));
+    CHECK(source_has("photo/decoder_jpeg.c", "64L * 1024L * 1024L"));
+    CHECK(!source_has("photo/decoder_jpeg.c", "512L * 1024L * 1024L"));
+    CHECK(source_has("platform/fbdev_main.c", "pf1007: ui is uid 0; fetcher not started"));
+    CHECK(source_has("platform/fbdev_main.c", "pf_synology_fetcher_allowed"));
+    CHECK(pf_synology_fetcher_allowed(0) == 0);
+    CHECK(pf_synology_fetcher_allowed(1000) == 1);
+}
+
+static void test_ca_hash_doc(void) {
+    unsigned char *lockb = NULL, *docb = NULL;
+    size_t ln = 0, dn = 0;
+    const char *file_line = "third_party/certs/ca-certificates-20260601.crt";
+    char *lock;
+    char *hit;
+    char hex[65];
+    int i;
+    CHECK(read_all("third_party/LOCK", &lockb, &ln, 1) == 0);
+    CHECK(read_all("docs/NETWORK.md", &docb, &dn, 1) == 0);
+    if (!lockb || !docb) {
+        free(lockb);
+        free(docb);
+        return;
+    }
+    lock = (char *)lockb;
+    hit = strstr(lock, file_line);
+    CHECK(hit != NULL);
+    if (hit) {
+        hit = strchr(hit, '\n');
+        CHECK(hit != NULL);
+    }
+    if (hit) {
+        hit++;
+        CHECK(strncmp(hit, "sha256 ", 7) == 0);
+        hit += 7;
+        for (i = 0; i < 64; i++) {
+            char c = hit[i];
+            int ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+            if (!ok) break;
+            hex[i] = c;
+        }
+        hex[i] = 0;
+        CHECK(i == 64);
+        CHECK(strstr((char *)docb, hex) != NULL);
+    }
+    free(lockb);
+    free(docb);
 }
 
 static int replay_dir(const char *dir, int (*fn)(const uint8_t *, size_t), int nul) {
@@ -778,11 +1104,14 @@ static void test_storage_constants(void) {
 void test_sec(int *n, int *fail) {
     g_n = n;
     g_fail = fail;
+    pf_time_test_verify(1);
+    pf_time_restart();
     pf_time_test_floor_path("/tmp/pf1007-sec-floor-absent");
     pf_clock_test_hooks(sec_now, sec_deny);
     g_now = 1792368000;
     test_chains();
     test_ca_pin();
+    test_ca_hash_doc();
     test_ids();
     test_index_files();
     test_http_limits();

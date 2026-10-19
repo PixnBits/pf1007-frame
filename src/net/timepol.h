@@ -42,12 +42,39 @@ int pf_time_cluster(const time_t *samples, int n, time_t *median);
    ntp_sec is the 32-bit transmit seconds field. */
 int pf_ntp_unix(uint32_t ntp_sec, time_t floor, time_t *out);
 
+/* Helper process status. The step verb returns STEPPED, REFUSED, USAGE,
+   or CLOCK_DENIED. The floor verb returns REFUSED, USAGE, FLOOR_FAILED,
+   or FLOOR_WRITTEN. A step does not write the floor file. */
+enum {
+    PF_TIMESET_STEPPED = 0,
+    PF_TIMESET_REFUSED = 1,
+    PF_TIMESET_USAGE = 2,
+    PF_TIMESET_CLOCK_DENIED = 3,
+    PF_TIMESET_FLOOR_FAILED = 4,
+    PF_TIMESET_FLOOR_WRITTEN = 5
+};
+
 /* Run pf1007-timeset. The helper applies the policy and is the only
-   clock_settime caller. Returns -1 when the helper refuses. */
+   clock_settime caller. Returns -1 when the helper does not exit
+   PF_TIMESET_STEPPED. Does not write the floor file. */
 int pf_time_exec(time_t proposed);
 
-/* Host tests. NULL restores the production path. Ignored on the frame. */
+/* NTP result kept in this process until a verified handshake. Not written
+   to disk. pf_time_restart drops it (a new process starts empty). */
+void pf_time_pending_store(time_t t);
+int pf_time_pending_get(time_t *out);
+void pf_time_restart(void);
+
+/* ok non-zero: ask the helper to raise the floor to `when` (at most that
+   time; the helper also refuses a time above the current clock). ok zero
+   does not write. A floor-write failure is ignored by the caller. */
+void pf_time_on_tls(int ok, time_t when);
+
+/* Host tests. NULL restores the production path. Ignored on the frame.
+   pf_time_test_verify(0) skips the floor helper inside pf_time_on_tls.
+   The frame image always asks the helper. */
 void pf_time_test_floor_path(const char *path);
 void pf_time_test_helper_path(const char *path);
+void pf_time_test_verify(int enabled);
 
 #endif

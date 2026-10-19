@@ -310,7 +310,7 @@ frame: out/gen/placeholders.c out/gen/standin_10.c
 	@echo "OFL install path: /usr/share/doc/pf1007/fonts/"
 	@echo "defaults install path: /usr/share/pf1007/defaults/"
 	@echo "CA install path: /usr/share/pf1007/pf1007-ca.pem"
-	@echo "timeset install path: /usr/lib/pf1007/pf1007-timeset"
+	@echo "timeset install path: /usr/lib/pf1007/pf1007-timeset mode 0750 group pf1007"
 
 frame-inner: out/frame/pf1007-ui out/frame/lib/pf1007/pf1007-timeset
 
@@ -319,6 +319,8 @@ out/frame/lib/pf1007/pf1007-timeset: src/net/timeset_main.c src/net/timepol.c sr
 	$(CC) -static $(REPRO_CFLAGS) $(REPRO_LDFLAGS) $(FRAME_TIME_CFLAGS) -std=c11 -Wall -Wextra -Os \
 		-D_GNU_SOURCE -DPF_TARGET_FRAME -DPF_SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) \
 		-o $@ src/net/timeset_main.c src/net/timepol.c
+	chmod 0750 $@
+	chgrp pf1007 $@ || true
 
 out/frame/pf1007-ui: $(FRAME_OBJS) $(MBEDTLS_ARM)
 	@mkdir -p $(dir $@)

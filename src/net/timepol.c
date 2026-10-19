@@ -14,9 +14,13 @@
 
 _Static_assert(sizeof(time_t) >= 8, "time_t is 64-bit");
 
+static time_t g_pending;
+static int g_have_pending;
+
 #if !defined(PF_TARGET_FRAME)
 static const char *g_floor_path;
 static const char *g_helper_path;
+static int g_verify = 1;
 #endif
 
 void pf_time_test_floor_path(const char *path) {
@@ -33,6 +37,30 @@ void pf_time_test_helper_path(const char *path) {
 #else
     g_helper_path = (path && path[0]) ? path : NULL;
 #endif
+}
+
+void pf_time_test_verify(int enabled) {
+#if defined(PF_TARGET_FRAME)
+    (void)enabled;
+#else
+    g_verify = enabled ? 1 : 0;
+#endif
+}
+
+void pf_time_pending_store(time_t t) {
+    g_pending = t;
+    g_have_pending = 1;
+}
+
+int pf_time_pending_get(time_t *out) {
+    if (!g_have_pending) return -1;
+    if (out) *out = g_pending;
+    return 0;
+}
+
+void pf_time_restart(void) {
+    g_have_pending = 0;
+    g_pending = 0;
 }
 
 static const char *floor_path(void) {
@@ -198,6 +226,35 @@ int pf_time_exec(time_t proposed) {
         _exit(127);
     }
     if (waitpid(pid, &status, 0) < 0) return -1;
-    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) return -1;
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != PF_TIMESET_STEPPED) return -1;
     return 0;
+}
+
+static int floor_raise(time_t verified) {
+    char num[32];
+    pid_t pid;
+    int status;
+    const char *helper = helper_path();
+    const char *floor = floor_path();
+    if (snprintf(num, sizeof num, "%lld", (long long)verified) >= (int)sizeof num) return -1;
+    pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        execl(helper, "pf1007-timeset", "floor", num, floor, (char *)NULL);
+        _exit(127);
+    }
+    if (waitpid(pid, &status, 0) < 0) return -1;
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != PF_TIMESET_FLOOR_WRITTEN) return -1;
+    return 0;
+}
+
+void pf_time_on_tls(int ok, time_t when) {
+    if (!ok) return;
+#if !defined(PF_TARGET_FRAME)
+    if (!g_verify) return;
+#endif
+    if (floor_raise(when) == 0) {
+        g_have_pending = 0;
+        g_pending = 0;
+    }
 }

@@ -4,6 +4,7 @@
 #include "ca.h"
 #include "clock.h"
 #include "log.h"
+#include "timepol.h"
 #include "tls.h"
 
 #include <stdint.h>
@@ -178,6 +179,7 @@ static int dial(pf_https *c) {
         if (hs == 0) {
             c->fd = fd;
             c->alive = 1;
+            if (c->cfg.note_verified_time) pf_time_on_tls(1, pf_clock_now());
             free(ca);
             return PF_HTTP_OK;
         }
@@ -189,6 +191,7 @@ static int dial(pf_https *c) {
         }
     }
     free(ca);
+    if (c->cfg.note_verified_time) pf_time_on_tls(0, 0);
     pf_logf("tls connect failed");
     return PF_HTTP_TLS;
 }
@@ -398,17 +401,31 @@ int pf_http_redirect_path(const char *loc, const char *host, int port, char *pat
     p = loc + 8;
     slash = strchr(p, '/');
     if (!slash) slash = p + strlen(p);
+    if (memchr(p, '@', (size_t)(slash - p))) return -1;
     colon = NULL;
     if (*p != '[') {
         const char *c;
         for (c = p; c < slash; c++) {
-            if (*c == ':') colon = c;
+            if (*c == ':') {
+                colon = c;
+                break;
+            }
         }
     }
     if (colon) {
+        const char *d;
+        unsigned portv = 0;
+        int digits = 0;
         hlen = (size_t)(colon - p);
-        lport = atoi(colon + 1);
-        if (lport <= 0 || lport > 65535) return -1;
+        for (d = colon + 1; d < slash; d++) {
+            if (*d < '0' || *d > '9') return -1;
+            digits++;
+            if (digits > 5) return -1;
+            portv = portv * 10u + (unsigned)(*d - '0');
+            if (portv > 65535u) return -1;
+        }
+        if (digits < 1 || portv < 1u || portv > 65535u) return -1;
+        lport = (int)portv;
     } else {
         hlen = (size_t)(slash - p);
         lport = 443;

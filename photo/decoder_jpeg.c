@@ -81,7 +81,10 @@ static void jpeg_arm_limits(j_decompress_ptr cinfo, struct pf_jpeg_prog *prog) {
     prog->pub.total_passes = 0;
     prog->limit = PF_JPEG_MAX_SCANS;
     cinfo->progress = &prog->pub;
-    if (cinfo->mem) cinfo->mem->max_memory_to_use = 512L * 1024L * 1024L;
+    /* 64 MiB pool. A progressive coefficient array that does not fit
+       fails in jpeg_start_decompress. Baseline images under the pixel
+       cap still decode. */
+    if (cinfo->mem) cinfo->mem->max_memory_to_use = 64L * 1024L * 1024L;
 }
 
 static int jpeg_dims_ok(const struct jpeg_decompress_struct *cinfo) {

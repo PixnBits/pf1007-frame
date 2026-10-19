@@ -171,7 +171,8 @@ static int ends_ci(const char *s, const char *suf) {
     return 1;
 }
 
-/* Public names drop special answers. Test and local names do not. */
+/* 1 when the name is not a special-suffix name. An empty name is public.
+   ".example" matches a name ending in that label, not example.com. */
 static int name_is_public(const char *name) {
     char buf[256];
     size_t n;
@@ -213,8 +214,10 @@ static int v6_special(const unsigned char a[16]) {
     return 0;
 }
 
-static int addr_kept(const char *qname, int family, const unsigned char *addr) {
-    if (!name_is_public(qname)) return 1;
+/* Exemption only when the queried name and the owner are both special. */
+static int addr_kept(const char *asked, const char *qname, int family, const unsigned char *addr) {
+    const char *queried = (asked && asked[0]) ? asked : qname;
+    if (!name_is_public(queried) && !name_is_public(qname)) return 1;
     if (family == AF_INET) return !v4_special(addr);
     if (family == AF_INET6) return !v6_special(addr);
     return 0;
@@ -223,7 +226,7 @@ static int addr_kept(const char *qname, int family, const unsigned char *addr) {
 /* Parse one response. Returns 1 if TC, 0 if usable, -1 if rejected.
    On rejection *n and cname are restored. */
 int pf_dns_parse_response(const uint8_t *pkt, size_t len, uint16_t id,
-                          const char *qname, int qtype,
+                          const char *qname, const char *asked, int qtype,
                           char *cname, size_t cname_n,
                           pf_dns_addr *out, int cap, int *n) {
     uint16_t flags, qd, an;
@@ -271,7 +274,7 @@ int pf_dns_parse_response(const uint8_t *pkt, size_t len, uint16_t id,
         if (off + rdlen > len) goto reject;
         if (class == CLASS_IN && name_eq(owner, qname)) {
             if (typ == QTYPE_A && rdlen == 4 && out && n && *n < cap &&
-                addr_kept(qname, AF_INET, pkt + off)) {
+                addr_kept(asked, qname, AF_INET, pkt + off)) {
                 memset(&out[*n], 0, sizeof out[*n]);
                 out[*n].family = AF_INET;
                 memcpy(out[*n].addr, pkt + off, 4);
@@ -279,7 +282,7 @@ int pf_dns_parse_response(const uint8_t *pkt, size_t len, uint16_t id,
                 out[*n].ttl = ttl;
                 (*n)++;
             } else if (typ == QTYPE_AAAA && rdlen == 16 && out && n && *n < cap &&
-                       addr_kept(qname, AF_INET6, pkt + off)) {
+                       addr_kept(asked, qname, AF_INET6, pkt + off)) {
                 memset(&out[*n], 0, sizeof out[*n]);
                 out[*n].family = AF_INET6;
                 memcpy(out[*n].addr, pkt + off, 16);
@@ -354,7 +357,7 @@ static int fcntl_nonblock(int fd) {
 }
 
 static int recv_match(int fd, uint8_t *buf, size_t cap, size_t *out_n,
-                      uint16_t id, const char *qname, int qtype,
+                      uint16_t id, const char *qname, const char *asked, int qtype,
                       char *cname, size_t cname_n,
                       pf_dns_addr *out, int cap_n, int *n,
                       int timeout_ms, int *tc) {
@@ -380,7 +383,7 @@ static int recv_match(int fd, uint8_t *buf, size_t cap, size_t *out_n,
         if (got < 12) continue;
         rid = rd16(buf);
         if (rid != id) continue; /* mismatch: ignore, do not accept */
-        parsed = pf_dns_parse_response(buf, (size_t)got, id, qname, qtype, cname, cname_n, out, cap_n, n);
+        parsed = pf_dns_parse_response(buf, (size_t)got, id, qname, asked, qtype, cname, cname_n, out, cap_n, n);
         if (parsed == 1) {
             *tc = 1;
             *out_n = (size_t)got;
@@ -395,7 +398,7 @@ static int recv_match(int fd, uint8_t *buf, size_t cap, size_t *out_n,
 }
 
 static int query_udp(const ns_t *ns, const uint8_t *q, int qlen, uint16_t id,
-                     const char *qname, int qtype, char *cname, size_t cname_n,
+                     const char *qname, const char *asked, int qtype, char *cname, size_t cname_n,
                      pf_dns_addr *out, int cap, int *n, int timeout_ms, int *tc) {
     struct sockaddr_storage ss;
     socklen_t sl;
@@ -422,7 +425,7 @@ static int query_udp(const ns_t *ns, const uint8_t *q, int qlen, uint16_t id,
         close(fd);
         return -1;
     }
-    rc = recv_match(fd, buf, sizeof buf, &got, id, qname, qtype, cname, cname_n,
+    rc = recv_match(fd, buf, sizeof buf, &got, id, qname, asked, qtype, cname, cname_n,
                     out, cap, n, timeout_ms, tc);
     close(fd);
     return rc;
@@ -452,7 +455,7 @@ static int read_full(int fd, uint8_t *buf, size_t n, int timeout_ms) {
 }
 
 static int query_tcp(const ns_t *ns, const uint8_t *q, int qlen, uint16_t id,
-                     const char *qname, int qtype, char *cname, size_t cname_n,
+                     const char *qname, const char *asked, int qtype, char *cname, size_t cname_n,
                      pf_dns_addr *out, int cap, int *n, int timeout_ms) {
     int fd, rc;
     uint8_t hdr[2];
@@ -492,7 +495,7 @@ static int query_tcp(const ns_t *ns, const uint8_t *q, int qlen, uint16_t id,
         free(buf);
         return -1;
     }
-    rc = pf_dns_parse_response(buf, blen, id, qname, qtype, cname, cname_n, out, cap, n);
+    rc = pf_dns_parse_response(buf, blen, id, qname, asked, qtype, cname, cname_n, out, cap, n);
     free(buf);
     if (rc != 0) return -1;
     (void)tc;
@@ -582,7 +585,7 @@ static int load_resolvers(const pf_dns_cfg *cfg, ns_t *ns, int cap, int *n) {
 }
 
 static int resolve_once(const pf_dns_cfg *cfg, const ns_t *ns, int ns_n,
-                        const char *name, int qtype,
+                        const char *name, const char *asked, int qtype,
                         pf_dns_addr *out, int cap, int *n, char *cname, size_t cname_n) {
     int timeout = (cfg && cfg->timeout_ms > 0) ? cfg->timeout_ms : 2000;
     int retries = (cfg && cfg->retries > 0) ? cfg->retries : 2;
@@ -598,13 +601,13 @@ static int resolve_once(const pf_dns_cfg *cfg, const ns_t *ns, int ns_n,
             if (pf_random(&id, sizeof id) != 0) return PF_DNS_FAIL;
             qlen = build_query(q, sizeof q, id, name, qtype);
             if (qlen < 0) return PF_DNS_BAD;
-            rc = query_udp(&ns[s], q, qlen, id, name, qtype, cname, cname_n, out, cap, n, timeout, &tc);
+            rc = query_udp(&ns[s], q, qlen, id, name, asked, qtype, cname, cname_n, out, cap, n, timeout, &tc);
             if (rc == 0 && tc) {
                 uint16_t id2 = 0;
                 if (pf_random(&id2, sizeof id2) != 0) return PF_DNS_FAIL;
                 qlen = build_query(q, sizeof q, id2, name, qtype);
                 if (qlen < 0) return PF_DNS_BAD;
-                if (query_tcp(&ns[s], q, qlen, id2, name, qtype, cname, cname_n, out, cap, n, timeout) == 0)
+                if (query_tcp(&ns[s], q, qlen, id2, name, asked, qtype, cname, cname_n, out, cap, n, timeout) == 0)
                     return PF_DNS_OK;
                 saw_timeout = 1;
                 continue;
@@ -631,14 +634,14 @@ int pf_dns_resolve(const pf_dns_cfg *cfg, const char *name,
         int got = 0;
         int before = *n;
         cname[0] = 0;
-        st = resolve_once(cfg, ns, ns_n, cur, QTYPE_A, out, cap, n, cname, sizeof cname);
+        st = resolve_once(cfg, ns, ns_n, cur, name, QTYPE_A, out, cap, n, cname, sizeof cname);
         if (st == PF_DNS_OK) got = 1;
         else if (st == PF_DNS_NO_RESOLVER) return st;
         {
             char cname6[256];
             int n6 = *n;
             cname6[0] = 0;
-            st = resolve_once(cfg, ns, ns_n, cur, QTYPE_AAAA, out, cap, &n6, cname6, sizeof cname6);
+            st = resolve_once(cfg, ns, ns_n, cur, name, QTYPE_AAAA, out, cap, &n6, cname6, sizeof cname6);
             if (st == PF_DNS_OK) {
                 *n = n6;
                 got = 1;

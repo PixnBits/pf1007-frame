@@ -89,6 +89,10 @@ int pf_synology_sync_once(pf_sy_cfg *cfg);
 void pf_synology_service_start(const char *config_dir, const char *photo_dir);
 void pf_synology_service_stop(void);
 
+/* 1 when uid is not 0. pf1007-ui is required to run as a non-root uid.
+   The frame main uses this before starting the fetcher thread. */
+int pf_synology_fetcher_allowed(uid_t uid);
+
 const char *pf_synology_state_name(int st);
 
 /* 0 when s is 1..max_len of [A-Za-z0-9_-]. max_len is at most 128. */

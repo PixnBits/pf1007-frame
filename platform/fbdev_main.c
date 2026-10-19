@@ -205,7 +205,11 @@ int main(int argc, char **argv) {
         sigaction(SIGINT, &sa, NULL);
         if (pf_config_resolve_photo_dir(cli.photo_dir, photo, sizeof photo) != 0)
             snprintf(photo, sizeof photo, "%s", pf_photo_dir_default());
-        pf_synology_service_start(pf_config_dir(), photo);
+        /* CAP_SYS_TIME on the helper applies only when this process is not root. */
+        if (!pf_synology_fetcher_allowed(getuid()))
+            fprintf(stderr, "pf1007: ui is uid 0; fetcher not started\n");
+        else
+            pf_synology_service_start(pf_config_dir(), photo);
     }
     bl = pf_backlight_sysfs(NULL);
     if (!bl) fprintf(stderr, "pf1007: backlight unavailable\n");

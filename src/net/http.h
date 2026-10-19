@@ -9,10 +9,12 @@
    does not take a bundle path. POST redirects are refused. A GET may follow
    at most three redirects, and only to the same host and the same port.
    An absolute URL that omits the port means port 443, so it does not match
-   another port. Relative redirects keep the current host and port.
-   Location must be printable ASCII, an absolute path, or a same-host https
-   URL. http:// is refused. A 1xx status is not the final response.
-   Set-Cookie is parsed only for the name sharing_sid. */
+   another port. A port is digits only, from 1 to 65535, and ends at the
+   path. Userinfo (an @ in the authority) is refused. Relative redirects
+   keep the current host and port. Location must be printable ASCII, an
+   absolute path, or a same-host https URL. http:// is refused. A 1xx
+   status is not the final response. Set-Cookie is parsed only for the
+   name sharing_sid. */
 
 enum {
     PF_HTTP_OK = 0,
@@ -38,6 +40,10 @@ typedef struct {
     int connect_ms; /* 0 -> 10000 */
     int read_ms;    /* 0 -> 20000 */
     int total_ms;   /* 0 -> 60000 */
+    /* 1 for global.quickconnect.to and the relay. After a verified
+       handshake the client asks to raise the clock floor. Other callers
+       leave this 0. */
+    int note_verified_time;
 } pf_https_cfg;
 
 typedef struct {
@@ -72,7 +78,8 @@ void pf_https_close(pf_https *c);
 int pf_http_parse_content_length(const char *val, size_t *out);
 
 /* 0 relative absolute-path. 1 absolute https, same host and port. -1 refuse.
-   The whole Location value must be printable ASCII (0x21–0x7E). */
+   The whole Location value must be printable ASCII (0x21–0x7E).
+   The port, when present, is digits only in 1..65535 and stops at the path. */
 int pf_http_redirect_path(const char *loc, const char *host, int port,
                           char *path, size_t path_n);
 

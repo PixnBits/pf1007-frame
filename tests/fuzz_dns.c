@@ -14,10 +14,10 @@ int pf_fuzz_dns(const uint8_t *data, size_t size) {
     if (size >= 2) id = (uint16_t)(((uint16_t)data[0] << 8) | data[1]);
     cname[0] = 'x';
     cname[1] = 0;
-    pf_dns_parse_response(data, size, id, "example.com", 1, cname, sizeof cname, out, 4, &n);
+    pf_dns_parse_response(data, size, id, "example.com", NULL, 1, cname, sizeof cname, out, 4, &n);
     n = 1;
     snprintf(cname, sizeof cname, "%s", "kept.example");
-    pf_dns_parse_response(data, size, 0, "name.example", 28, cname, sizeof cname, out, 4, &n);
+    pf_dns_parse_response(data, size, 0, "name.example", NULL, 28, cname, sizeof cname, out, 4, &n);
     return 0;
 }
 

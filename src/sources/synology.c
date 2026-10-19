@@ -636,6 +636,8 @@ static int open_https(const pf_sy_cfg *cfg, const char *host, pf_https **out) {
     hc.port = cfg->https_port;
     hc.dns = &dns;
     hc.cancel = cfg->cancel;
+    /* QuickConnect and the relay. A verified handshake may raise the floor. */
+    hc.note_verified_time = 1;
     return pf_https_open(out, &hc);
 }
 
@@ -706,7 +708,7 @@ static int parse_items(const char *s, size_t n, item_t *items, int cap, int *out
     const char *p = json_value(s, end, "list");
     *out_n = 0;
     if (dropped) *dropped = 0;
-    if (!p || *p != '[') return -1;
+    if (!p || p >= end || *p != '[') return -1;
     p++;
     while (p < end) {
         const char *obj;
@@ -2010,6 +2012,10 @@ static void *svc_main(void *arg) {
         sleep_ms(wait_s * 1000 + (int)(jitter % 61) * 1000);
     }
     return NULL;
+}
+
+int pf_synology_fetcher_allowed(uid_t uid) {
+    return uid != 0;
 }
 
 void pf_synology_service_start(const char *config_dir, const char *photo_dir) {

@@ -224,6 +224,34 @@ static int dns_answer(const uint8_t *q, int qlen, uint8_t *out, int cap, int *tc
             return nlen;
         }
     }
+    if (strcmp(name, "alias.example.com") == 0 || strcmp(name, "jump.local") == 0) {
+        const char *target = (name[0] == 'a') ? "hidden.local" : "outside.example.com";
+        int tn;
+        if (nlen + 12 + 64 > cap) return -1;
+        wr16(out + nlen, 0xC00C);
+        wr16(out + nlen + 2, 5);
+        wr16(out + nlen + 4, 1);
+        wr32(out + nlen + 6, 60);
+        tn = put_name(out + nlen + 12, cap - (nlen + 12), target);
+        if (tn < 0) return -1;
+        wr16(out + nlen + 10, (unsigned)tn);
+        wr16(out + 6, 1);
+        return nlen + 12 + tn;
+    }
+    if (strcmp(name, "hidden.local") == 0 || strcmp(name, "outside.example.com") == 0) {
+        if (nlen + 16 > cap) return -1;
+        wr16(out + nlen, 0xC00C);
+        wr16(out + nlen + 2, 1);
+        wr16(out + nlen + 4, 1);
+        wr32(out + nlen + 6, 60);
+        wr16(out + nlen + 10, 4);
+        out[nlen + 12] = 10;
+        out[nlen + 13] = 9;
+        out[nlen + 14] = 8;
+        out[nlen + 15] = 7;
+        wr16(out + 6, 1);
+        return nlen + 16;
+    }
     if (nlen + 16 > cap) return -1;
     wr16(out + nlen, 0xC00C);
     wr16(out + nlen + 2, 1);

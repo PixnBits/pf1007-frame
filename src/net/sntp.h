@@ -30,7 +30,9 @@ typedef struct {
 /* Validate mode 4, stratum 1-15, originate echo, non-zero transmit.
    Step only when at least two samples agree, the step passes the floor
    and the horizon, and the skew is more than one second. The step goes
-   through pf1007-timeset. A denied step leaves the clock where it was. */
+   through pf1007-timeset and stays pending until a verified HTTPS
+   exchange raises the saved floor. An unchanged clock is not pending.
+   A denied step leaves the clock where it was. */
 int pf_sntp_sync(const pf_sntp_cfg *cfg, time_t *stepped_to);
 
 #endif
