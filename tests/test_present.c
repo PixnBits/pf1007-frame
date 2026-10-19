@@ -288,8 +288,6 @@ static int outside_unchanged(const uint8_t *before, const box_t *b, int nb) {
 
 static const char *k_dots[] = {
     "04-wifi-connecting",
-    "05-sources",
-    "05s-settings-photo-sources",
     "20l-loading",
     "20l-bar",
     "02-wifi-list-scanning",

@@ -163,7 +163,6 @@ int pf_caret_x(int field_x, int advance_px) {
 int pf_field_max_len(const char *screen, int focus) {
     if (!screen) return 63;
     if (strcmp(screen, "03-wifi-password") == 0) return 63;
-    if (strcmp(screen, "06g-google-link") == 0) return 32;
     if (strcmp(screen, "06k-synology-keyboard") == 0) {
         if (focus == 2) return 128;
         return 64;

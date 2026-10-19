@@ -3,10 +3,12 @@
 #
 # The originals are not copied into this repo. This writes only the
 # pf1007-prescale renditions (<stem>.land.jpg, <stem>.port.jpg) and the
-# JSON sidecars. pf1007-prescale re-encodes the RGB pixels and does not
-# copy APP1, so the rendition JPEGs have no EXIF and no GPS. The sidecar
-# keeps datetime_original, orientation, and the source-directory album
-# name. Quality is 90.
+# JSON sidecars. pf1007-prescale re-encodes the RGB pixels. --keep-exif
+# copies the original APP1 (GPS IFD, DateTimeOriginal, orientation 1,
+# rendition pixel size; the IFD1 thumbnail is dropped). Without that
+# flag a rendition has no EXIF. The sidecar keeps datetime_original,
+# orientation, and the source-directory album name. It does not store
+# GPS. Quality is 90. The album is the source directory's basename.
 #
 # Usage: tools/make_defaults.sh <originals-dir>
 # The frame image installs those files at /usr/share/pf1007/defaults
@@ -19,7 +21,6 @@ fi
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 OUT="$ROOT/assets/defaults"
 mkdir -p "$OUT" "$ROOT/out/bin"
-if [ ! -x "$ROOT/out/bin/pf1007-prescale" ]; then
-    make -C "$ROOT" out/bin/pf1007-prescale
-fi
-"$ROOT/out/bin/pf1007-prescale" --quality 90 "$1" "$OUT"
+make -C "$ROOT" out/bin/pf1007-prescale
+rm -f "$OUT"/*.land.jpg "$OUT"/*.port.jpg "$OUT"/*.json
+"$ROOT/out/bin/pf1007-prescale" --keep-exif --quality 90 "$1" "$OUT"

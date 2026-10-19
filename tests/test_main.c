@@ -234,8 +234,6 @@ static void test_backend(const char *dir) {
     CHECK(be_source_add_synology("selfsigned", "viewer", "example-pass", NULL) == BE_SELFSIGNED);
     CHECK(be_source_add_synology("example-nas", "viewer", "bad-login", NULL) == BE_AUTH);
     CHECK(be_source_add_synology("example-extra", "viewer", "example-pass", "192.0.2.10") == BE_OK);
-    CHECK(be_source_add_google("bad") == BE_BAD_INPUT);
-    CHECK(be_source_add_google("album-example") == BE_OK);
 
     CHECK(be_source_remove("example-extra", 1) == BE_OK);
     CHECK(be_sources_list(srcs, 8, &n) == BE_OK);
@@ -243,8 +241,33 @@ static void test_backend(const char *dir) {
     for (i = 0; i < n; i++) if (strcmp(srcs[i].id, "example-extra") == 0) found = srcs[i];
     CHECK(strcmp(found.id, "example-extra") == 0 && found.keep_photos == 1);
 
-    CHECK(be_source_remove("album-example", 0) == BE_OK);
-    CHECK(be_source_check("album-example") == BE_NOT_FOUND);
+    /* A stored Google kind loads as no source, including a mixed-case kind.
+       A file that is only that kind loads as an empty list. */
+    {
+        FILE *sf;
+        char path[512];
+        snprintf(path, sizeof path, "%s/sources.txt", dir);
+        sf = fopen(path, "w");
+        CHECK(sf != NULL);
+        if (sf) {
+            fputs("kept-nas\tsynology\tkept-nas\tnas.local\t0\n", sf);
+            fputs("old-album\tgoogle\tFamily album\t\t0\n", sf);
+            fputs("old-album-2\tGoogle\tOther\t\t1\n", sf);
+            fclose(sf);
+        }
+        CHECK(be_sources_list(srcs, 8, &n) == BE_OK);
+        CHECK(n == 1);
+        CHECK(strcmp(srcs[0].id, "kept-nas") == 0);
+        CHECK(strcmp(srcs[0].kind, "synology") == 0);
+        sf = fopen(path, "w");
+        CHECK(sf != NULL);
+        if (sf) {
+            fputs("only-album\tgoogle\tFamily album\t\t0\n", sf);
+            fclose(sf);
+        }
+        CHECK(be_sources_list(srcs, 8, &n) == BE_OK);
+        CHECK(n == 0);
+    }
 
     CHECK(be_prefs_get(&prefs) == BE_OK);
     prefs.interval_s = 45;

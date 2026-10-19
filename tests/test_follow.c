@@ -157,7 +157,6 @@ static void test_keyboard(void) {
     CHECK(pf_bksp_poll(&r, 5000) == 0);
     CHECK(pf_caret_x(100, 40) == 142);
     CHECK(pf_field_max_len("03-wifi-password", 0) == 63);
-    CHECK(pf_field_max_len("06g-google-link", 0) == 32);
     CHECK(pf_field_max_len("06k-synology-keyboard", 2) == 128);
     CHECK(pf_field_max_len("06k-synology-keyboard", 0) == 64);
     CHECK(pf_action_is_off("03-wifi-password", 0, "short") == 1);
@@ -216,7 +215,7 @@ static void test_screens(void) {
     }
     fclose(f);
     CHECK(n == pf_screen_count());
-    CHECK(n == 53);
+    CHECK(n == 52);
     for (i = 0; i < n; i++) CHECK(strcmp(pf_screen_name(i), ids[i]) == 0);
     CHECK(pf_screen_find("03-wifi-password") >= 0);
     CHECK(pf_screen_find("20t-tap-controls") >= 0);
@@ -225,6 +224,7 @@ static void test_screens(void) {
     CHECK(pf_screen_find("02-wifi-list-looking") >= 0);
     CHECK(pf_screen_find("31-settings-slideshow") >= 0);
     CHECK(pf_screen_find("missing") < 0);
+    CHECK(pf_screen_find("06g-google-link") < 0);
 
     CHECK(pf_cli_parse(2, list_av, &o) == 0 && o.list == 1 && o.screen == NULL);
     CHECK(pf_cli_parse(5, ok_av, &o) == 0);

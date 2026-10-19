@@ -101,7 +101,6 @@ be_status_t be_wifi_status(int *connected, char *ssid, size_t n);
 be_status_t be_sources_list(be_source_t *out, int cap, int *n);
 be_status_t be_source_add_synology(const char *qc_id, const char *account,
                                    const char *password, const char *host);
-be_status_t be_source_add_google(const char *code);
 be_status_t be_source_check(const char *id);
 be_status_t be_source_remove(const char *id, int keep_photos);
 be_status_t be_prefs_get(be_prefs_t *prefs);

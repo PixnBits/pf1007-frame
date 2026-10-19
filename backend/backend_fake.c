@@ -258,19 +258,6 @@ be_status_t be_source_add_synology(const char *qc_id, const char *account,
     return BE_OK;
 }
 
-be_status_t be_source_add_google(const char *code) {
-    be_source_t s;
-    if (!code || !code[0] || strcmp(code, "empty") == 0 || strcmp(code, "bad") == 0)
-        return BE_BAD_INPUT;
-    memset(&s, 0, sizeof s);
-    snprintf(s.id, sizeof s.id, "%s", code);
-    snprintf(s.kind, sizeof s.kind, "google");
-    snprintf(s.title, sizeof s.title, "example-album");
-    if (pf_store_source_upsert(&s) != 0) return BE_ERR;
-    pf_store_secret_put("src", code, code);
-    return BE_OK;
-}
-
 be_status_t be_source_check(const char *id) {
     if (!id || !id[0]) return BE_BAD_INPUT;
     if (pf_store_source_find(id, NULL) != 0) return BE_NOT_FOUND;

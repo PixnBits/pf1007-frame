@@ -11,10 +11,14 @@ int pf_contain_fit(int src_w, int src_h, int box_w, int box_h, int *fit_w, int *
 int pf_letterbox_place(int box_w, int box_h, int src_w, int src_h,
                        int *x, int *y, int *fit_w, int *fit_h);
 
-/* Cache JPEG quality. Default 90. EXIF orientation is baked into the pixels;
-   the file itself has no orientation tag. */
+/* Cache JPEG quality. Default 90. EXIF orientation is baked into the pixels.
+   Unless keep-exif is on, the file itself has no orientation tag. */
 int pf_prescale_jpeg_quality(void);
 void pf_prescale_set_quality(int quality);
+
+/* Default 0. When on, a rendition keeps a patched copy of the source APP1
+   Exif. User photos stay off unless a caller sets this. */
+void pf_prescale_set_keep_exif(int on);
 
 /* Returns M in 1..8. Writes the contain-fit size after EXIF orientation. */
 int pf_prescale_dct_m(int raw_w, int raw_h, int orient, int box_w, int box_h,

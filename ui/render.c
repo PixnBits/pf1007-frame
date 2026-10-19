@@ -676,7 +676,7 @@ static void draw_hold_panel(lv_obj_t *scr) {
     g_hold_fill_px = fw;
 }
 
-/* 06k/06g have no symbols layout. The wide space cell splits into ` / space / |. */
+/* 06k has no symbols layout. The wide space cell splits into ` / space / |. */
 static void draw_symbol_space_split(lv_obj_t *scr) {
     const pf_el_t *key;
     const pf_el_t *lab_el;

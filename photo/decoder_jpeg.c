@@ -149,10 +149,17 @@ int pf_jpeg_decode_rgb(const char *path, int scale_m, uint8_t **rgb, int *w, int
 }
 
 int pf_jpeg_encode_rgb(const char *path, const uint8_t *rgb, int w, int h, int quality) {
+    return pf_jpeg_encode_rgb_app1(path, rgb, w, h, quality, NULL, 0);
+}
+
+int pf_jpeg_encode_rgb_app1(const char *path, const uint8_t *rgb, int w, int h, int quality,
+                            const uint8_t *app1, size_t app1_n) {
     struct jpeg_compress_struct cinfo;
     struct pf_jpeg_err err;
     FILE *f;
     if (!path || !rgb || w < 1 || h < 1) return -1;
+    if (app1_n > 0 && !app1) return -1;
+    if (app1_n > 65533) return -1;
     if (quality < 1) quality = 1;
     if (quality > 100) quality = 100;
     f = fopen(path, "wb");
@@ -176,6 +183,8 @@ int pf_jpeg_encode_rgb(const char *path, const uint8_t *rgb, int w, int h, int q
     jpeg_set_defaults(&cinfo);
     jpeg_set_quality(&cinfo, quality, TRUE);
     jpeg_start_compress(&cinfo, TRUE);
+    if (app1 && app1_n)
+        jpeg_write_marker(&cinfo, JPEG_APP0 + 1, app1, (unsigned int)app1_n);
     while (cinfo.next_scanline < cinfo.image_height) {
         JSAMPROW row = (JSAMPROW)(rgb + (size_t)cinfo.next_scanline * (size_t)w * 3);
         jpeg_write_scanlines(&cinfo, &row, 1);
@@ -183,6 +192,55 @@ int pf_jpeg_encode_rgb(const char *path, const uint8_t *rgb, int w, int h, int q
     jpeg_finish_compress(&cinfo);
     jpeg_destroy_compress(&cinfo);
     if (fclose(f) != 0) return -1;
+    return 0;
+}
+
+int pf_jpeg_copy_exif(const uint8_t *buf, size_t n, uint8_t **out, size_t *out_n) {
+    struct jpeg_decompress_struct cinfo;
+    struct pf_jpeg_err err;
+    jpeg_saved_marker_ptr mk;
+    uint8_t *volatile copy = NULL;
+    volatile size_t copy_n = 0;
+    if (out) *out = NULL;
+    if (out_n) *out_n = 0;
+    if (!buf || n == 0 || !out) return -1;
+    cinfo.err = jpeg_std_error(&err.pub);
+    err.pub.error_exit = jpeg_err_exit;
+    err.pub.output_message = jpeg_err_silent;
+    err.pub.emit_message = jpeg_err_emit;
+    if (setjmp(err.jb)) {
+        jpeg_destroy_decompress(&cinfo);
+        free((void *)copy);
+        return -1;
+    }
+    jpeg_create_decompress(&cinfo);
+    jpeg_mem_src(&cinfo, buf, (unsigned long)n);
+    jpeg_save_markers(&cinfo, JPEG_APP0 + 1, 0xFFFF);
+    if (jpeg_read_header(&cinfo, TRUE) != JPEG_HEADER_OK) {
+        jpeg_destroy_decompress(&cinfo);
+        return -1;
+    }
+    for (mk = cinfo.marker_list; mk; mk = mk->next) {
+        if (mk->marker != JPEG_APP0 + 1) continue;
+        if (mk->data_length < 6 || !mk->data) continue;
+        if (memcmp(mk->data, "Exif\0\0", 6) != 0) continue;
+        if (mk->data_length != mk->original_length || mk->data_length > 65533) {
+            jpeg_destroy_decompress(&cinfo);
+            return -1;
+        }
+        copy = (uint8_t *)malloc(mk->data_length);
+        if (!copy) {
+            jpeg_destroy_decompress(&cinfo);
+            return -1;
+        }
+        memcpy((void *)copy, mk->data, mk->data_length);
+        copy_n = mk->data_length;
+        break;
+    }
+    jpeg_destroy_decompress(&cinfo);
+    if (!copy) return 1;
+    *out = (uint8_t *)copy;
+    if (out_n) *out_n = copy_n;
     return 0;
 }
 

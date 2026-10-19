@@ -44,7 +44,6 @@ static char g_password[80] = "home-wifi!";
 static char g_qc[80] = "smithphotos";
 static char g_account[80] = "frame-viewer";
 static char g_nas_pw[140] = "example-pass";
-static char g_google[40] = "AbC123xyz";
 static int g_focus; /* 0 qc, 1 account, 2 nas password */
 static int g_keep;
 static int g_erase;
@@ -242,7 +241,6 @@ static void backspace(char *dst) {
 
 static char *focus_buf(void) {
     if (strcmp(g_screen, "03-wifi-password") == 0) return g_password;
-    if (strcmp(g_screen, "06g-google-link") == 0) return g_google;
     if (g_focus == 1) return g_account;
     if (g_focus == 2) return g_nas_pw;
     return g_qc;
@@ -250,8 +248,7 @@ static char *focus_buf(void) {
 
 static int keyboard_screen(void) {
     return strcmp(g_screen, "03-wifi-password") == 0 ||
-           strcmp(g_screen, "06k-synology-keyboard") == 0 ||
-           strcmp(g_screen, "06g-google-link") == 0;
+           strcmp(g_screen, "06k-synology-keyboard") == 0;
 }
 
 static int ignored(const char *name, int key) {
@@ -377,11 +374,6 @@ static void do_action_key(const char *id) {
         go("06a-synology-form");
         return;
     }
-    if (strcmp(id, "Add album") == 0) {
-        be_status_t st = be_source_add_google(g_google);
-        fprintf(stderr, "pf1007: google add %d\n", (int)st);
-        if (st == BE_OK) go("05-sources");
-    }
 }
 
 static void on_key_down(const pf_el_t *el) {
@@ -417,7 +409,7 @@ static void on_key_down(const pf_el_t *el) {
         g_dirty = 1;
         return;
     }
-    if (strcmp(id, "Connect") == 0 || strcmp(id, "Next") == 0 || strcmp(id, "Add album") == 0) {
+    if (strcmp(id, "Connect") == 0 || strcmp(id, "Next") == 0) {
         if (!pf_kbd_bounce_ok(&g_bounce, name, now_ms())) return;
         do_action_key(id);
         return;
@@ -736,7 +728,7 @@ static void on_click(const pf_el_t *el, void *ud) {
         else if (strcmp(g_screen, "05s-settings-photo-sources") == 0)
             fprintf(stderr, "pf1007: settings list is not a designed screen\n");
         else if (strcmp(g_screen, "06-add-source") == 0) go("05-sources");
-        else if (strcmp(g_screen, "06a-synology-form") == 0 || strcmp(g_screen, "06g-google-link") == 0)
+        else if (strcmp(g_screen, "06a-synology-form") == 0)
             go("06-add-source");
         else if (strcmp(g_screen, "06k-synology-keyboard") == 0 ||
                  strcmp(g_screen, "06t-synology-trust") == 0 ||
@@ -789,7 +781,6 @@ static void on_click(const pf_el_t *el, void *ud) {
     if (strncmp(name, "src[", 4) == 0) { go("07-source-detail"); return; }
     if (strcmp(name, "add") == 0) { go("06-add-source"); return; }
     if (strcmp(name, "src.synology") == 0) { go("06a-synology-form"); return; }
-    if (strcmp(name, "src.google") == 0) { go("06g-google-link"); return; }
     if (strcmp(name, "qc-id") == 0) { g_focus = 0; go("06k-synology-keyboard"); return; }
     if (strcmp(name, "account") == 0) { g_focus = 1; go("06k-synology-keyboard"); return; }
     if (strcmp(name, "password") == 0) { g_focus = 2; go("06k-synology-keyboard"); return; }
@@ -1001,7 +992,7 @@ static int action_off_cb(const pf_el_t *el, void *ud) {
     if (el->kind == PF_EL_KEY && el->variant == PF_VAR_ACT) return 1;
     name = pf_str(el->name);
     if (!name) return 0;
-    if (strstr(name, "key.Connect") || strstr(name, "key.Next") || strstr(name, "key.Add album"))
+    if (strstr(name, "key.Connect") || strstr(name, "key.Next"))
         return 1;
     return 0;
 }
@@ -1064,8 +1055,6 @@ static const char *text_for(const pf_el_t *el, const char *layout_text, void *ud
         if (g_focus == 2) return bullets((int)strlen(g_nas_pw));
         return focus_buf();
     }
-    if (strcmp(g_screen, "06g-google-link") == 0 && strcmp(name, "field.value") == 0)
-        return g_google;
     if (strcmp(g_screen, "06a-synology-form") == 0 && strcmp(name, "qc-id.value") == 0) return g_qc;
     if (strcmp(g_screen, "06a-synology-form") == 0 && strcmp(name, "account.value") == 0) return g_account;
     if (strcmp(g_screen, "06a-synology-form") == 0 && strcmp(name, "password.value") == 0)

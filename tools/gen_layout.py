@@ -5,6 +5,7 @@ layout.json is authoritative for coordinates (SPEC tables are generated from it)
 """
 import json
 import os
+import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -74,9 +75,86 @@ def idx(table, value, what):
     return table.index(value)
 
 
+_ROW_PREFIX = re.compile(r"^(src\[\d+\]|conn\[\d+\])")
+
+
+def _mentions_google(value):
+    return isinstance(value, str) and "google" in value.lower()
+
+
+def _element_mentions_google(el):
+    if not isinstance(el, dict):
+        return False
+    for key in ("name", "text", "label"):
+        if _mentions_google(el.get(key)):
+            return True
+    return False
+
+
+def _row_prefix(name):
+    if not isinstance(name, str) or not name:
+        return None
+    if name == "src.google" or name.startswith("src.google."):
+        return "src.google"
+    match = _ROW_PREFIX.match(name)
+    if match:
+        return match.group(1)
+    return None
+
+
+def strip_google(data):
+    """Drop Google Photos screens and elements. Idempotent.
+
+    A row prefix (src.google, src[N], conn[N]) is removed whole when any
+    element of that prefix names Google. Other Google phrases lose only
+    the clause " or a Google shared album". An element that still says
+    Google after that is dropped. Coordinates of what remains are kept.
+    """
+    for key in list(data):
+        screen = key.split("@", 1)[0]
+        if screen == "06g-google-link" or screen.startswith("06g"):
+            del data[key]
+    for key, els in list(data.items()):
+        if not isinstance(els, list):
+            continue
+        doomed = set()
+        for el in els:
+            if not _element_mentions_google(el):
+                continue
+            prefix = _row_prefix(el.get("name"))
+            if prefix:
+                doomed.add(prefix)
+        kept = []
+        for el in els:
+            if not isinstance(el, dict):
+                kept.append(el)
+                continue
+            name = el.get("name") if isinstance(el.get("name"), str) else ""
+            if any(name == prefix or name.startswith(prefix + ".") for prefix in doomed):
+                continue
+            if _mentions_google(name):
+                continue
+            drop = False
+            for field in ("text", "label"):
+                value = el.get(field)
+                if not _mentions_google(value):
+                    continue
+                updated = value.replace(" or a Google shared album", "")
+                if _mentions_google(updated):
+                    drop = True
+                    break
+                el[field] = updated
+            if drop:
+                continue
+            kept.append(el)
+        data[key] = kept
+    return data
+
+
 def main():
     with open(SRC, encoding="utf-8") as f:
         data = json.load(f)
+    strip_google(data)
 
     strings = [""]
     smap = {"": 0}

@@ -30,6 +30,10 @@ def portrait_name(name):
     return base + "-portrait" + ext
 
 
+# Google Photos was removed. The design package still has this sheet.
+REMOVED = ("06g-google-link.png",)
+
+
 def review_only(name):
     if name == "kit.png":
         return True
@@ -37,6 +41,10 @@ def review_only(name):
         if name.endswith(suf):
             return True
     return False
+
+
+def removed_screen(name):
+    return name in REMOVED
 
 
 def diff_ratio(a, b):
@@ -68,6 +76,9 @@ def compare_tree(out_root, design, label, lines):
             if review_only(name):
                 lines.append("{}/{}  skipped (review-only)".format(tag, name))
                 continue
+            if removed_screen(name):
+                lines.append("{}/{}  skipped (removed)".format(tag, name))
+                continue
             ref_name = portrait_name(name) if portrait else name
             ref = os.path.join(design, ref_name)
             got = os.path.join(src, name)
@@ -86,6 +97,17 @@ def main():
     lines = []
     compare_tree(os.path.join("out", "screens"), design, "night", lines)
     compare_tree(os.path.join("out", "screens-day"), os.path.join(design, "day"), "day", lines)
+    # Say so even when the screenshot harness no longer emits the file.
+    for label, folder in (
+        ("night", "1280x800"),
+        ("night", "800x1280"),
+        ("day", "1280x800"),
+        ("day", "800x1280"),
+    ):
+        for name in REMOVED:
+            note = "{}/{}/{}  skipped (removed)".format(label, folder, name)
+            if note not in lines:
+                lines.append(note)
     os.makedirs("out", exist_ok=True)
     text = "\n".join(lines) + ("\n" if lines else "")
     with open("out/diff.txt", "w", encoding="utf-8") as f:

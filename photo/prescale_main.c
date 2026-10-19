@@ -15,11 +15,16 @@ int main(int argc, char **argv) {
             i++;
             continue;
         }
-        fprintf(stderr, "usage: pf1007-prescale [--quality N] <src_dir> <out_dir>\n");
+        if (strcmp(argv[i], "--keep-exif") == 0) {
+            pf_prescale_set_keep_exif(1);
+            i++;
+            continue;
+        }
+        fprintf(stderr, "usage: pf1007-prescale [--quality N] [--keep-exif] <src_dir> <out_dir>\n");
         return 1;
     }
     if (argc - i != 2) {
-        fprintf(stderr, "usage: pf1007-prescale [--quality N] <src_dir> <out_dir>\n");
+        fprintf(stderr, "usage: pf1007-prescale [--quality N] [--keep-exif] <src_dir> <out_dir>\n");
         return 1;
     }
     if (nice(19) < 0) { /* best-effort */ }

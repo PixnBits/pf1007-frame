@@ -27,7 +27,6 @@ static const char *const pf_screen_names[] = {
     "06k-synology-keyboard",
     "06t-synology-trust",
     "06e-source-unreachable",
-    "06g-google-link",
     "08-preferences",
     "08n-preferences-never",
     "08a-preferences-sounds",
@@ -59,24 +58,24 @@ static const char *const pf_screen_names[] = {
     "B2-still-starting",
 };
 
-int pf_screen_count(void) { return 53; }
+int pf_screen_count(void) { return 52; }
 
 const char *pf_screen_name(int i) {
-    if (i < 0 || i >= 53) return "";
+    if (i < 0 || i >= 52) return "";
     return pf_screen_names[i];
 }
 
 int pf_screen_find(const char *name) {
     int i;
     if (!name) return -1;
-    for (i = 0; i < 53; i++)
+    for (i = 0; i < 52; i++)
         if (strcmp(pf_screen_names[i], name) == 0) return i;
     return -1;
 }
 
 void pf_screen_list_print(void) {
     int i;
-    for (i = 0; i < 53; i++) puts(pf_screen_names[i]);
+    for (i = 0; i < 52; i++) puts(pf_screen_names[i]);
 }
 
 int pf_cli_parse(int argc, char **argv, pf_cli_t *o) {

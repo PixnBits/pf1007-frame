@@ -61,11 +61,6 @@ be_status_t be_source_add_synology(const char *qc_id, const char *account,
     return BE_NOT_IMPLEMENTED;
 }
 
-be_status_t be_source_add_google(const char *code) {
-    (void)code;
-    return BE_NOT_IMPLEMENTED;
-}
-
 be_status_t be_source_check(const char *id) {
     (void)id;
     return BE_NOT_IMPLEMENTED;
