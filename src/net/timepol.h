@@ -1,0 +1,53 @@
+#ifndef PF_NET_TIMEPOL_H
+#define PF_NET_TIMEPOL_H
+
+#include <stdint.h>
+#include <time.h>
+
+/* Wall-clock step policy. The UI and the fetcher do not call clock_settime.
+   pf1007-timeset is the only caller. */
+
+#define PF_TIME_FLOOR_PATH "/var/lib/pf1007/clock.floor"
+#define PF_TIMESET_PATH "/usr/lib/pf1007/pf1007-timeset"
+
+/* Refuse a step more than this far behind the current clock. */
+#define PF_TIME_SLACK 300
+/* Refuse a step later than the build instant plus this many seconds (20*365 days). */
+#define PF_TIME_HORIZON (20 * 365 * 24 * 3600)
+/* Two samples agree when they differ by at most this many seconds. */
+#define PF_TIME_AGREE_SEC 2
+
+enum {
+    PF_TIME_OK = 0,
+    PF_TIME_BELOW_FLOOR = 1,
+    PF_TIME_BACKWARD = 2,
+    PF_TIME_ABOVE = 3
+};
+
+/* floor is the saved last-good time, or the build instant when no file exists.
+   proposed == build + PF_TIME_HORIZON is accepted. A larger value is not. */
+int pf_time_policy(time_t now, time_t proposed, time_t floor, time_t build);
+
+/* Missing file yields the build instant. The stored value is raised to the
+   build instant when it is older than that. */
+int pf_time_floor_read(time_t *out);
+/* Write t when it is newer than the stored floor. Atomic replace. */
+int pf_time_floor_write(time_t t);
+
+/* Largest cluster within PF_TIME_AGREE_SEC. Median of that cluster.
+   -1 when fewer than two samples agree. n is at most 3. */
+int pf_time_cluster(const time_t *samples, int n, time_t *median);
+
+/* Smallest NTP era whose unix time is >= floor and < floor + 2^32.
+   ntp_sec is the 32-bit transmit seconds field. */
+int pf_ntp_unix(uint32_t ntp_sec, time_t floor, time_t *out);
+
+/* Run pf1007-timeset. The helper applies the policy and is the only
+   clock_settime caller. Returns -1 when the helper refuses. */
+int pf_time_exec(time_t proposed);
+
+/* Host tests. NULL restores the production path. Ignored on the frame. */
+void pf_time_test_floor_path(const char *path);
+void pf_time_test_helper_path(const char *path);
+
+#endif

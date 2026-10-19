@@ -48,10 +48,12 @@ APP_SRCS := ui/app.c ui/interval_steps.c backend/backend_fake.c backend/store.c 
 PHOTO_SRCS := photo/exif.c photo/decoder_jpeg.c photo/decoder_pipe.c photo/prescale.c \
 	photo/panel.c photo/worker.c photo/slide.c photo/catalog.c photo/show.c
 NET_SRCS := src/net/log.c src/net/clock.c src/net/udp_ephemeral.c src/net/dns.c \
-	src/net/sntp.c src/net/tls.c src/net/http.c \
+	src/net/sntp.c src/net/tls.c src/net/http.c src/net/ca.c src/net/timepol.c \
 	src/sources/synology.c src/sources/png_jpeg.c
 TEST_SRCS := tests/test_main.c tests/test_task2.c tests/test_task3.c tests/test_follow.c \
-	tests/test_task4.c tests/test_net.c tests/mock_net.c config/config.c input/input.c input/mt.c \
+	tests/test_task4.c tests/test_net.c tests/test_sec.c tests/mock_net.c \
+	tests/fuzz_dns.c tests/fuzz_json.c tests/fuzz_url.c \
+	config/config.c input/input.c input/mt.c \
 	backend/backend_fake.c backend/store.c backend/wifi_sched.c platform/backlight.c \
 	platform/boot.c platform/light.c ui/kbd.c ui/screen_names.c ui/specbits.c $(PHOTO_SRCS) \
 	platform/trace.c platform/rotate270.c ui/interval_steps.c $(NET_SRCS)
@@ -73,7 +75,9 @@ FRAME_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) input/input.c inp
 ASAN_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/backlight.c \
 	platform/touch_svc.c input/input.c input/mt.c $(PHOTO_SRCS) \
 	out/gen/placeholders.c out/gen/standin_10.c tests/test_touch_asan.c \
-	platform/trace.c platform/rotate270.c
+	platform/trace.c platform/rotate270.c $(NET_SRCS) \
+	tests/test_net.c tests/test_sec.c tests/mock_net.c \
+	tests/fuzz_dns.c tests/fuzz_json.c tests/fuzz_url.c
 
 DESIGN_DIR ?= $(HOME)/pf1007/design/first-boot-v6.6-full
 
@@ -92,6 +96,9 @@ MBEDTLS_ARM_LIBS := out/mbedtls/armhf/lib/libmbedtls.a \
 	out/mbedtls/armhf/lib/libmbedx509.a out/mbedtls/armhf/lib/libmbedcrypto.a
 REPRO_CFLAGS := -ffile-prefix-map=$(CURDIR)=. -fdebug-prefix-map=$(CURDIR)=.
 REPRO_LDFLAGS := -Wl,--build-id=none
+# armhf glibc is 32-bit time_t unless both of these are set. Host time_t is
+# already 64-bit; defining _TIME_BITS=64 there fails the build.
+FRAME_TIME_CFLAGS := -D_TIME_BITS=64 -D_FILE_OFFSET_BITS=64
 
 .PHONY: all test screenshots screens diff sim sim-build sim-native sim-docker sim-inner frame frame-inner fonts asan-test
 
@@ -103,7 +110,7 @@ fonts:
 $(NATIVE_JPEG):
 	./tools/build_jpeg.sh native
 
-test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-screens out/bin/pf1007-asan \
+test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-timeset out/bin/pf1007-screens out/bin/pf1007-asan \
 		out/fit-photos/A.land.rgb out/obj/stub/backend_stub.o out/obj/mbedtls-client-check.o
 	./out/bin/pf1007-test
 	DESIGN_DIR="$(DESIGN_DIR)" ./out/bin/pf1007-screens --match
@@ -111,14 +118,61 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-screens out/bi
 		UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
 		./out/bin/pf1007-asan
 
-asan-test: out/bin/pf1007-asan out/test-photos/wide.jpg
+asan-test: out/bin/pf1007-asan out/bin/pf1007-timeset out/test-photos/wide.jpg
 	ASAN_OPTIONS=detect_stack_use_after_return=1:halt_on_error=1:detect_leaks=0 \
 		UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
 		./out/bin/pf1007-asan
 
-out/bin/pf1007-asan: $(ASAN_OBJS) $(NATIVE_JPEG)
+out/bin/pf1007-asan: $(ASAN_OBJS) $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
 	@mkdir -p $(dir $@)
-	$(CC) -fsanitize=address,undefined -o $@ $(ASAN_OBJS) $(NATIVE_JPEG) -lm -pthread
+	$(CC) -fsanitize=address,undefined -o $@ $(ASAN_OBJS) $(NATIVE_JPEG) \
+		-Wl,--start-group $(MBEDTLS_TESTSRV_LIBS) -Wl,--end-group -lm -pthread
+
+out/bin/pf1007-timeset: src/net/timeset_main.c src/net/timepol.c src/net/timepol.h src/net/clock.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_TEST) -o $@ src/net/timeset_main.c src/net/timepol.c
+
+# Network objects need the test mbedtls config and the build epoch.
+# The UI objects stay on CFLAGS_LV. A shorter stem wins over out/obj/asan/%.o.
+out/obj/asan/src/net/%.o: src/net/%.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_TEST) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+		-MMD -MP -c $< -o $@
+
+out/obj/asan/src/sources/%.o: src/sources/%.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_TEST) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+		-MMD -MP -c $< -o $@
+
+out/obj/asan/tests/test_net.o: tests/test_net.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_TEST) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+		-MMD -MP -c $< -o $@
+
+out/obj/asan/tests/test_sec.o: tests/test_sec.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_TEST) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+		-MMD -MP -c $< -o $@
+
+out/obj/asan/tests/mock_net.o: tests/mock_net.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_TEST) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+		-MMD -MP -c $< -o $@
+
+out/obj/asan/tests/fuzz_dns.o: tests/fuzz_dns.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_TEST) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+		-MMD -MP -c $< -o $@
+
+out/obj/asan/tests/fuzz_json.o: tests/fuzz_json.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_TEST) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+		-MMD -MP -c $< -o $@
+
+out/obj/asan/tests/fuzz_url.o: tests/fuzz_url.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_TEST) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+		-MMD -MP -c $< -o $@
 
 out/obj/asan/%.o: %.c | $(NATIVE_JPEG)
 	@mkdir -p $(dir $@)
@@ -235,16 +289,15 @@ frame: out/gen/placeholders.c out/gen/standin_10.c
 	done; \
 	test "$$ok" = 1
 	@echo "OFL sha check ok"
-	mkdir -p out/frame/share/pf1007/defaults out/frame/etc/ssl/certs
+	mkdir -p out/frame/share/pf1007/defaults
 	cp -f assets/defaults/*.land.jpg assets/defaults/*.port.jpg assets/defaults/*.json \
 		out/frame/share/pf1007/defaults/
-	cp -f third_party/certs/ca-certificates-20260601.crt out/frame/etc/ssl/certs/pf1007-ca.pem
 	cp -f third_party/certs/ca-certificates-20260601.crt out/frame/share/pf1007/pf1007-ca.pem
 	cp -f tools/frame/udhcpc.script out/frame/share/pf1007/udhcpc.script
 	chmod 0755 out/frame/share/pf1007/udhcpc.script
 	@echo "CA sha check"
 	@ok=1; \
-	for f in out/frame/etc/ssl/certs/pf1007-ca.pem out/frame/share/pf1007/pf1007-ca.pem; do \
+	for f in out/frame/share/pf1007/pf1007-ca.pem; do \
 	  got=$$(sha256sum "$$f" | awk '{print $$1}'); \
 	  want=$$(awk '$$0 == "third_party/certs/ca-certificates-20260601.crt" {getline; if ($$1 == "sha256") {print $$2; exit}}' third_party/LOCK); \
 	  if [ -z "$$want" ] || [ "$$got" != "$$want" ]; then \
@@ -256,8 +309,16 @@ frame: out/gen/placeholders.c out/gen/standin_10.c
 	@echo "CA sha check ok"
 	@echo "OFL install path: /usr/share/doc/pf1007/fonts/"
 	@echo "defaults install path: /usr/share/pf1007/defaults/"
+	@echo "CA install path: /usr/share/pf1007/pf1007-ca.pem"
+	@echo "timeset install path: /usr/lib/pf1007/pf1007-timeset"
 
-frame-inner: out/frame/pf1007-ui
+frame-inner: out/frame/pf1007-ui out/frame/lib/pf1007/pf1007-timeset
+
+out/frame/lib/pf1007/pf1007-timeset: src/net/timeset_main.c src/net/timepol.c src/net/timepol.h src/net/clock.h
+	@mkdir -p $(dir $@)
+	$(CC) -static $(REPRO_CFLAGS) $(REPRO_LDFLAGS) $(FRAME_TIME_CFLAGS) -std=c11 -Wall -Wextra -Os \
+		-D_GNU_SOURCE -DPF_TARGET_FRAME -DPF_SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) \
+		-o $@ src/net/timeset_main.c src/net/timepol.c
 
 out/frame/pf1007-ui: $(FRAME_OBJS) $(MBEDTLS_ARM)
 	@mkdir -p $(dir $@)
@@ -269,7 +330,7 @@ $(MBEDTLS_ARM): tools/build_mbedtls.sh third_party/mbedtls/mbedtls-3.6.7.tar.bz2
 
 out/obj/frame/src/%.o: src/%.c | $(MBEDTLS_ARM)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS_LV) $(REPRO_CFLAGS) -DPF_TARGET_FRAME -Os \
+	$(CC) $(CFLAGS_LV) $(REPRO_CFLAGS) $(FRAME_TIME_CFLAGS) -DPF_TARGET_FRAME -Os \
 		-DPF_SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) \
 		-DMBEDTLS_CONFIG_FILE=\"$(CURDIR)/src/net/pf_mbedtls_config.h\" \
 		-I$(CURDIR)/out/mbedtls/armhf/include \
@@ -277,6 +338,6 @@ out/obj/frame/src/%.o: src/%.c | $(MBEDTLS_ARM)
 
 out/obj/frame/%.o: %.c
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS_LV) $(REPRO_CFLAGS) -DPF_TARGET_FRAME -Os -MMD -MP -c $< -o $@
+	$(CC) $(CFLAGS_LV) $(REPRO_CFLAGS) $(FRAME_TIME_CFLAGS) -DPF_TARGET_FRAME -Os -MMD -MP -c $< -o $@
 
 -include $(TEST_OBJS:.o=.d) $(SCREEN_OBJS:.o=.d) $(SIM_OBJS:.o=.d) $(FRAME_OBJS:.o=.d) $(ASAN_OBJS:.o=.d) out/obj/stub/backend_stub.d

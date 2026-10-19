@@ -12,6 +12,7 @@
 #define MBEDTLS_HAVE_TIME
 #define MBEDTLS_HAVE_TIME_DATE
 #define MBEDTLS_PLATFORM_C
+#define MBEDTLS_PLATFORM_TIME_ALT
 #define MBEDTLS_THREADING_C
 #define MBEDTLS_THREADING_PTHREAD
 
@@ -26,6 +27,11 @@
 
 #define MBEDTLS_SHA256_C
 #define MBEDTLS_SHA512_C
+/* SHA-384 signatures (ECDSA P-384 and RSA-SHA384) are in the SHA-512 module. */
+#define MBEDTLS_SHA384_C
+/* Parse SHA-1 signed roots that are still in the bundle. The verify profile
+   does not trust SHA-1. */
+#define MBEDTLS_SHA1_C
 #define MBEDTLS_MD_C
 #define MBEDTLS_HKDF_C
 
@@ -45,6 +51,7 @@
 #define MBEDTLS_ECDSA_C
 #define MBEDTLS_ECP_DP_SECP256R1_ENABLED
 #define MBEDTLS_ECP_DP_SECP384R1_ENABLED
+#define MBEDTLS_ECP_DP_SECP521R1_ENABLED
 #define MBEDTLS_ECP_DP_CURVE25519_ENABLED
 #define MBEDTLS_ECP_NIST_OPTIM
 

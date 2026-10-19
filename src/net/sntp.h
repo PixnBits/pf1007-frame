@@ -15,7 +15,8 @@ enum {
 };
 
 typedef struct {
-    /* Empty host means pool.ntp.org. Up to 3 names, tried in order. */
+    /* Empty list uses 0.pool.ntp.org, 1.pool.ntp.org, 2.pool.ntp.org.
+       At least two samples must agree before the clock is stepped. */
     const char *hosts[3];
     int n_hosts;
     int port; /* 0 -> 123 */
@@ -27,9 +28,9 @@ typedef struct {
 } pf_sntp_cfg;
 
 /* Validate mode 4, stratum 1-15, originate echo, non-zero transmit.
-   Step the clock only when the skew is more than one second and the
-   sample is at or after PF_SOURCE_DATE_EPOCH. A denied clock_settime
-   leaves the clock where it was. */
+   Step only when at least two samples agree, the step passes the floor
+   and the horizon, and the skew is more than one second. The step goes
+   through pf1007-timeset. A denied step leaves the clock where it was. */
 int pf_sntp_sync(const pf_sntp_cfg *cfg, time_t *stepped_to);
 
 #endif

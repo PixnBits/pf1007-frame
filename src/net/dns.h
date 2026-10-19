@@ -36,4 +36,11 @@ typedef struct {
 int pf_dns_resolve(const pf_dns_cfg *cfg, const char *name,
                    pf_dns_addr *out, int cap, int *n);
 
+/* One datagram. 1 truncated, 0 usable, -1 rejected.
+   A rejected packet leaves *n and cname unchanged. */
+int pf_dns_parse_response(const uint8_t *pkt, size_t len, uint16_t id,
+                          const char *qname, int qtype,
+                          char *cname, size_t cname_n,
+                          pf_dns_addr *out, int cap, int *n);
+
 #endif

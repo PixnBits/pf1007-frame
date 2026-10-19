@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "tls.h"
 
+#include "ca.h"
 #include "clock.h"
 #include "log.h"
 
@@ -104,11 +105,6 @@ static int bio_recv(void *ctx, unsigned char *buf, size_t len) {
     return (int)n;
 }
 
-static int ca_usable(const mbedtls_x509_crt *crt, int rc) {
-    if (rc < 0) return 0;
-    return crt->raw.p != NULL;
-}
-
 int pf_tls_handshake(pf_tls **out, const pf_tls_opts *opt) {
     pf_tls *t;
     int rc, ret;
@@ -121,6 +117,7 @@ int pf_tls_handshake(pf_tls **out, const pf_tls_opts *opt) {
         pf_logf("tls clock gate closed");
         return -1;
     }
+    pf_ca_install_time();
     if (ensure_rng() != 0) return -1;
     t = (pf_tls *)calloc(1, sizeof *t);
     if (!t) return -1;
@@ -131,12 +128,11 @@ int pf_tls_handshake(pf_tls **out, const pf_tls_opts *opt) {
     mbedtls_ssl_config_init(&t->conf);
     mbedtls_x509_crt_init(&t->ca);
     rc = mbedtls_x509_crt_parse(&t->ca, opt->ca_pem, opt->ca_pem_len);
-    if (!ca_usable(&t->ca, rc)) {
-        pf_logf("tls ca parse failed");
+    if (pf_ca_chain_ok(&t->ca, rc) != 0) {
+        pf_logf("tls ca bundle rejected");
         pf_tls_free(t);
         return -1;
     }
-    if (rc > 0) pf_logf("tls ca skipped %d unparsed certificates", rc);
     if (mbedtls_ssl_config_defaults(&t->conf, MBEDTLS_SSL_IS_CLIENT,
                                     MBEDTLS_SSL_TRANSPORT_STREAM,
                                     MBEDTLS_SSL_PRESET_DEFAULT) != 0) {
@@ -146,6 +142,7 @@ int pf_tls_handshake(pf_tls **out, const pf_tls_opts *opt) {
     mbedtls_ssl_conf_min_tls_version(&t->conf, MBEDTLS_SSL_VERSION_TLS1_2);
     mbedtls_ssl_conf_max_tls_version(&t->conf, MBEDTLS_SSL_VERSION_TLS1_3);
     mbedtls_ssl_conf_authmode(&t->conf, MBEDTLS_SSL_VERIFY_REQUIRED);
+    mbedtls_ssl_conf_cert_profile(&t->conf, pf_ca_profile());
     mbedtls_ssl_conf_ca_chain(&t->conf, &t->ca, NULL);
     mbedtls_ssl_conf_rng(&t->conf, mbedtls_ctr_drbg_random, &g_drbg);
     if (mbedtls_ssl_setup(&t->ssl, &t->conf) != 0) {

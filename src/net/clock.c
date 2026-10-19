@@ -1,6 +1,8 @@
 #define _GNU_SOURCE
 #include "clock.h"
 
+#include "timepol.h"
+
 #include <errno.h>
 #include <string.h>
 #include <sys/random.h>
@@ -21,12 +23,8 @@ time_t pf_clock_now(void) {
 }
 
 int pf_clock_set(time_t t) {
-    struct timespec ts;
     if (g_set) return g_set(t);
-    memset(&ts, 0, sizeof ts);
-    ts.tv_sec = t;
-    if (clock_settime(CLOCK_REALTIME, &ts) != 0) return -1;
-    return 0;
+    return pf_time_exec(t);
 }
 
 int pf_clock_ready(void) {

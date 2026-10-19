@@ -17,7 +17,9 @@ int pf_clock_ready(void);
 int64_t pf_mono_ms(void);
 int pf_random(void *buf, size_t n);
 
-/* Test hooks. NULL restores clock_gettime / clock_settime. The frame does not call this. */
+/* Test hooks. NULL now restores clock_gettime. NULL set restores the helper
+   (pf1007-timeset). This file does not call clock_settime. The frame does not
+   call this. */
 void pf_clock_test_hooks(time_t (*now_fn)(void), int (*set_fn)(time_t t));
 
 #endif

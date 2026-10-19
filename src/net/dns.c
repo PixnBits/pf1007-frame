@@ -157,8 +157,72 @@ static uint32_t cap_ttl(uint32_t ttl) {
     return ttl;
 }
 
-/* Parse one response. Returns 1 if TC, 0 if usable, -1 if rejected. */
-static int parse_response(const uint8_t *pkt, size_t len, uint16_t id,
+static int ends_ci(const char *s, const char *suf) {
+    size_t n = strlen(s), m = strlen(suf);
+    size_t i;
+    if (n < m) return 0;
+    for (i = 0; i < m; i++) {
+        unsigned char a = (unsigned char)s[n - m + i];
+        unsigned char b = (unsigned char)suf[i];
+        if (a >= 'A' && a <= 'Z') a = (unsigned char)(a - 'A' + 'a');
+        if (b >= 'A' && b <= 'Z') b = (unsigned char)(b - 'A' + 'a');
+        if (a != b) return 0;
+    }
+    return 1;
+}
+
+/* Public names drop special answers. Test and local names do not. */
+static int name_is_public(const char *name) {
+    char buf[256];
+    size_t n;
+    if (!name || !name[0]) return 1;
+    n = strlen(name);
+    if (n >= sizeof buf) return 1;
+    memcpy(buf, name, n + 1);
+    if (n && buf[n - 1] == '.') buf[--n] = 0;
+    if (n == 9 && ends_ci(buf, "localhost")) return 0;
+    if (ends_ci(buf, ".local") || ends_ci(buf, ".localhost") ||
+        ends_ci(buf, ".test") || ends_ci(buf, ".example") ||
+        ends_ci(buf, ".invalid"))
+        return 0;
+    return 1;
+}
+
+static int v4_special(const unsigned char a[4]) {
+    if (a[0] == 10) return 1;
+    if (a[0] == 172 && a[1] >= 16 && a[1] <= 31) return 1;
+    if (a[0] == 192 && a[1] == 168) return 1;
+    if (a[0] == 127) return 1;
+    if (a[0] == 169 && a[1] == 254) return 1;
+    if (a[0] == 0 && a[1] == 0 && a[2] == 0 && a[3] == 0) return 1;
+    if (a[0] >= 224 && a[0] <= 239) return 1;
+    return 0;
+}
+
+static int v6_special(const unsigned char a[16]) {
+    int i, any = 0;
+    for (i = 0; i < 16; i++) if (a[i]) any = 1;
+    if (!any) return 1;
+    for (i = 0; i < 15; i++) if (a[i]) break;
+    if (i == 15 && a[15] == 1) return 1;
+    if (a[0] == 0xfe && (a[1] & 0xc0) == 0x80) return 1;
+    if (a[0] == 0xff) return 1;
+    if ((a[0] & 0xfe) == 0xfc) return 1;
+    for (i = 0; i < 10; i++) if (a[i]) break;
+    if (i == 10 && a[10] == 0xff && a[11] == 0xff) return v4_special(a + 12);
+    return 0;
+}
+
+static int addr_kept(const char *qname, int family, const unsigned char *addr) {
+    if (!name_is_public(qname)) return 1;
+    if (family == AF_INET) return !v4_special(addr);
+    if (family == AF_INET6) return !v6_special(addr);
+    return 0;
+}
+
+/* Parse one response. Returns 1 if TC, 0 if usable, -1 if rejected.
+   On rejection *n and cname are restored. */
+int pf_dns_parse_response(const uint8_t *pkt, size_t len, uint16_t id,
                           const char *qname, int qtype,
                           char *cname, size_t cname_n,
                           pf_dns_addr *out, int cap, int *n) {
@@ -167,21 +231,28 @@ static int parse_response(const uint8_t *pkt, size_t len, uint16_t id,
     int i;
     char got[256];
     size_t consumed = 0;
-    if (len < 12) return -1;
-    if (rd16(pkt) != id) return -1;
+    int n_snap = (n ? *n : 0);
+    char cname_snap[256];
+    int have_cname_snap = 0;
+    if (cname && cname_n) {
+        snprintf(cname_snap, sizeof cname_snap, "%s", cname);
+        have_cname_snap = 1;
+    }
+    if (len < 12 || !qname) goto reject;
+    if (rd16(pkt) != id) goto reject;
     flags = rd16(pkt + 2);
-    if ((flags & 0x8000) == 0) return -1; /* QR */
-    if ((flags & 0x0200) != 0) return 1;  /* TC */
-    if ((flags & 0x000F) != 0) return -1; /* rcode */
+    if ((flags & 0x8000) == 0) goto reject; /* QR */
+    if ((flags & 0x0200) != 0) return 1;    /* TC, no answers consumed */
+    if ((flags & 0x000F) != 0) goto reject; /* rcode */
     qd = rd16(pkt + 4);
     an = rd16(pkt + 6);
-    if (qd != 1) return -1;
-    if (decode_name(pkt, len, 12, got, sizeof got, &consumed) != 0) return -1;
-    if (!name_eq(got, qname)) return -1;
+    if (qd != 1) goto reject;
+    if (decode_name(pkt, len, 12, got, sizeof got, &consumed) != 0) goto reject;
+    if (!name_eq(got, qname)) goto reject;
     off = 12 + consumed;
-    if (off + 4 > len) return -1;
-    if (rd16(pkt + off) != (uint16_t)qtype) return -1;
-    if (rd16(pkt + off + 2) != CLASS_IN) return -1;
+    if (off + 4 > len) goto reject;
+    if (rd16(pkt + off) != (uint16_t)qtype) goto reject;
+    if (rd16(pkt + off + 2) != CLASS_IN) goto reject;
     off += 4;
     if (cname && cname_n) cname[0] = 0;
     for (i = 0; i < an; i++) {
@@ -189,24 +260,26 @@ static int parse_response(const uint8_t *pkt, size_t len, uint16_t id,
         size_t used = 0;
         uint16_t typ, class, rdlen;
         uint32_t ttl;
-        if (decode_name(pkt, len, off, owner, sizeof owner, &used) != 0) return -1;
+        if (decode_name(pkt, len, off, owner, sizeof owner, &used) != 0) goto reject;
         off += used;
-        if (off + 10 > len) return -1;
+        if (off + 10 > len) goto reject;
         typ = rd16(pkt + off);
         class = rd16(pkt + off + 2);
         ttl = cap_ttl(rd32(pkt + off + 4));
         rdlen = rd16(pkt + off + 8);
         off += 10;
-        if (off + rdlen > len) return -1;
+        if (off + rdlen > len) goto reject;
         if (class == CLASS_IN && name_eq(owner, qname)) {
-            if (typ == QTYPE_A && rdlen == 4 && out && *n < cap) {
+            if (typ == QTYPE_A && rdlen == 4 && out && n && *n < cap &&
+                addr_kept(qname, AF_INET, pkt + off)) {
                 memset(&out[*n], 0, sizeof out[*n]);
                 out[*n].family = AF_INET;
                 memcpy(out[*n].addr, pkt + off, 4);
                 out[*n].addr_len = 4;
                 out[*n].ttl = ttl;
                 (*n)++;
-            } else if (typ == QTYPE_AAAA && rdlen == 16 && out && *n < cap) {
+            } else if (typ == QTYPE_AAAA && rdlen == 16 && out && n && *n < cap &&
+                       addr_kept(qname, AF_INET6, pkt + off)) {
                 memset(&out[*n], 0, sizeof out[*n]);
                 out[*n].family = AF_INET6;
                 memcpy(out[*n].addr, pkt + off, 16);
@@ -215,13 +288,18 @@ static int parse_response(const uint8_t *pkt, size_t len, uint16_t id,
                 (*n)++;
             } else if (typ == QTYPE_CNAME && cname && cname[0] == 0) {
                 size_t dummy = 0;
-                if (decode_name(pkt, len, off, cname, cname_n, &dummy) != 0) return -1;
+                if (decode_name(pkt, len, off, cname, cname_n, &dummy) != 0) goto reject;
             }
         }
         off += rdlen;
     }
     (void)skip_name;
     return 0;
+reject:
+    if (n) *n = n_snap;
+    if (have_cname_snap && cname && cname_n)
+        snprintf(cname, cname_n, "%s", cname_snap);
+    return -1;
 }
 
 static int tcp_connect_ns(const ns_t *ns, int timeout_ms) {
@@ -302,7 +380,7 @@ static int recv_match(int fd, uint8_t *buf, size_t cap, size_t *out_n,
         if (got < 12) continue;
         rid = rd16(buf);
         if (rid != id) continue; /* mismatch: ignore, do not accept */
-        parsed = parse_response(buf, (size_t)got, id, qname, qtype, cname, cname_n, out, cap_n, n);
+        parsed = pf_dns_parse_response(buf, (size_t)got, id, qname, qtype, cname, cname_n, out, cap_n, n);
         if (parsed == 1) {
             *tc = 1;
             *out_n = (size_t)got;
@@ -414,7 +492,7 @@ static int query_tcp(const ns_t *ns, const uint8_t *q, int qlen, uint16_t id,
         free(buf);
         return -1;
     }
-    rc = parse_response(buf, blen, id, qname, qtype, cname, cname_n, out, cap, n);
+    rc = pf_dns_parse_response(buf, blen, id, qname, qtype, cname, cname_n, out, cap, n);
     free(buf);
     if (rc != 0) return -1;
     (void)tc;

@@ -5,10 +5,13 @@
 
 #include <stdio.h>
 
-/* HTTP/1.1 over TLS. POST redirects are refused. A GET may follow at most
-   three redirects, and only to the same host and the same port. An absolute
-   URL that omits the port means port 443, so it does not match another port.
-   Relative redirects keep the current host and port. http:// is refused.
+/* HTTP/1.1 over TLS. The CA bundle is the pinned path in ca.h; this client
+   does not take a bundle path. POST redirects are refused. A GET may follow
+   at most three redirects, and only to the same host and the same port.
+   An absolute URL that omits the port means port 443, so it does not match
+   another port. Relative redirects keep the current host and port.
+   Location must be printable ASCII, an absolute path, or a same-host https
+   URL. http:// is refused. A 1xx status is not the final response.
    Set-Cookie is parsed only for the name sharing_sid. */
 
 enum {
@@ -30,7 +33,6 @@ typedef struct pf_https pf_https;
 typedef struct {
     const char *host;
     int port; /* 0 -> 443 */
-    const char *ca_path;
     const pf_dns_cfg *dns;
     int (*cancel)(void);
     int connect_ms; /* 0 -> 10000 */
@@ -65,5 +67,13 @@ typedef struct {
 int pf_https_open(pf_https **out, const pf_https_cfg *cfg);
 int pf_https_request(pf_https *c, const pf_http_req *req, pf_http_resp *resp);
 void pf_https_close(pf_https *c);
+
+/* 0 when val is digits only and fits in size_t. Trailing junk is refused. */
+int pf_http_parse_content_length(const char *val, size_t *out);
+
+/* 0 relative absolute-path. 1 absolute https, same host and port. -1 refuse.
+   The whole Location value must be printable ASCII (0x21–0x7E). */
+int pf_http_redirect_path(const char *loc, const char *host, int port,
+                          char *path, size_t path_n);
 
 #endif

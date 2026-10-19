@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "decoder.h"
 
+#include <stdint.h>
 #include <stdio.h>
 #include <setjmp.h>
 #include <stdlib.h>
@@ -53,9 +54,49 @@ static int clamp_scale(int scale_m) {
     return scale_m;
 }
 
+/* 64 megapixels. Equal is allowed. A product above this is refused. */
+enum { PF_JPEG_MAX_PIXELS = 64000000, PF_JPEG_MAX_SCANS = 32 };
+
+struct pf_jpeg_prog {
+    struct jpeg_progress_mgr pub;
+    int limit;
+};
+
+static void jpeg_on_progress(j_common_ptr cinfo) {
+    struct pf_jpeg_prog *prog = (struct pf_jpeg_prog *)cinfo->progress;
+    if (!cinfo->is_decompressor || !prog) return;
+    if (((j_decompress_ptr)cinfo)->input_scan_number > prog->limit)
+        cinfo->err->error_exit(cinfo);
+}
+
+/* A successive-approximation script is about ten scans, and spectral
+   selection tops out near one DC scan plus one scan per AC coefficient.
+   32 is three times that headroom. The monitor runs at the start of each
+   multi-scan pass, which is libjpeg-turbo's documented hook. */
+static void jpeg_arm_limits(j_decompress_ptr cinfo, struct pf_jpeg_prog *prog) {
+    prog->pub.progress_monitor = jpeg_on_progress;
+    prog->pub.pass_counter = 0;
+    prog->pub.pass_limit = 0;
+    prog->pub.completed_passes = 0;
+    prog->pub.total_passes = 0;
+    prog->limit = PF_JPEG_MAX_SCANS;
+    cinfo->progress = &prog->pub;
+    if (cinfo->mem) cinfo->mem->max_memory_to_use = 512L * 1024L * 1024L;
+}
+
+static int jpeg_dims_ok(const struct jpeg_decompress_struct *cinfo) {
+    uint64_t w = cinfo->image_width;
+    uint64_t h = cinfo->image_height;
+    if (w == 0 || h == 0) return 0;
+    if (w > (uint64_t)PF_JPEG_MAX_PIXELS || h > (uint64_t)PF_JPEG_MAX_PIXELS) return 0;
+    if (w * h > (uint64_t)PF_JPEG_MAX_PIXELS) return 0;
+    return 1;
+}
+
 static int jpeg_size_mem(const uint8_t *buf, size_t n, int *w, int *h) {
     struct jpeg_decompress_struct cinfo;
     struct pf_jpeg_err err;
+    struct pf_jpeg_prog prog;
     if (!buf || n == 0) return -1;
     cinfo.err = jpeg_std_error(&err.pub);
     err.pub.error_exit = jpeg_err_exit;
@@ -66,8 +107,13 @@ static int jpeg_size_mem(const uint8_t *buf, size_t n, int *w, int *h) {
         return -1;
     }
     jpeg_create_decompress(&cinfo);
+    jpeg_arm_limits(&cinfo, &prog);
     jpeg_mem_src(&cinfo, buf, (unsigned long)n);
     if (jpeg_read_header(&cinfo, TRUE) != JPEG_HEADER_OK) {
+        jpeg_destroy_decompress(&cinfo);
+        return -1;
+    }
+    if (!jpeg_dims_ok(&cinfo) || cinfo.input_scan_number > PF_JPEG_MAX_SCANS) {
         jpeg_destroy_decompress(&cinfo);
         return -1;
     }
@@ -81,6 +127,7 @@ static int jpeg_decode_rgb_mem(const uint8_t *buf, size_t n, int scale_m,
                                uint8_t **rgb, int *w, int *h) {
     struct jpeg_decompress_struct cinfo;
     struct pf_jpeg_err err;
+    struct pf_jpeg_prog prog;
     uint8_t *volatile pixels = NULL;
     int ow = 0;
     int oh = 0;
@@ -97,12 +144,21 @@ static int jpeg_decode_rgb_mem(const uint8_t *buf, size_t n, int scale_m,
         return -1;
     }
     jpeg_create_decompress(&cinfo);
+    jpeg_arm_limits(&cinfo, &prog);
     jpeg_mem_src(&cinfo, buf, (unsigned long)n);
     jpeg_read_header(&cinfo, TRUE);
+    if (!jpeg_dims_ok(&cinfo)) {
+        jpeg_destroy_decompress(&cinfo);
+        return -1;
+    }
     cinfo.scale_num = (unsigned)scale_m;
     cinfo.scale_denom = 8;
     cinfo.out_color_space = JCS_RGB;
     jpeg_start_decompress(&cinfo);
+    if (cinfo.input_scan_number > PF_JPEG_MAX_SCANS) {
+        jpeg_destroy_decompress(&cinfo);
+        return -1;
+    }
     ow = (int)cinfo.output_width;
     oh = (int)cinfo.output_height;
     if (ow < 1 || oh < 1 || ow > 20000 || oh > 20000) {

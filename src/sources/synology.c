@@ -17,11 +17,15 @@
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
+
+#include "mbedtls/platform_util.h"
 
 enum { INDEX_CAP = 4096, PAGE_CAP = 100, JSON_CAP = 1024 * 1024, BACKOFF_CAP = 900 };
 
@@ -30,7 +34,7 @@ enum { SY_ITEM_SKIP = 32 };
 
 typedef struct {
     char id[64];
-    char cache_key[96];
+    char cache_key[129];
     char stem[80];
     int seen;
     int fails;
@@ -38,7 +42,7 @@ typedef struct {
 
 typedef struct {
     char id[64];
-    char cache_key[96];
+    char cache_key[129];
     char type[24];
 } item_t;
 
@@ -58,8 +62,23 @@ const char *pf_synology_state_name(int st) {
     case PF_SY_CANCELLED: return "cancelled";
     case PF_SY_NOT_SUPPORTED: return "not_supported";
     case PF_SY_GOFILE: return "gofile";
+    case PF_SY_STORAGE_FULL: return "storage_full";
     default: return "fail";
     }
+}
+
+int pf_synology_id_token(const char *s, size_t max_len) {
+    size_t i, n;
+    if (!s || max_len < 1 || max_len > 128) return -1;
+    n = strlen(s);
+    if (n < 1 || n > max_len) return -1;
+    for (i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '_' || c == '-'))
+            return -1;
+    }
+    return 0;
 }
 
 static int host_ok(const char *s) {
@@ -85,17 +104,7 @@ static int host_ok(const char *s) {
 }
 
 static int id_ok(const char *s) {
-    size_t i, n;
-    if (!s) return 0;
-    n = strlen(s);
-    if (n < 1 || n > 63) return 0;
-    for (i = 0; i < n; i++) {
-        unsigned char c = (unsigned char)s[i];
-        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-              (c >= '0' && c <= '9') || c == '_' || c == '-'))
-            return 0;
-    }
-    return 1;
+    return pf_synology_id_token(s, 63) == 0;
 }
 
 static int sid_ok(const char *s) {
@@ -133,27 +142,55 @@ static const char *json_value(const char *s, const char *end, const char *key) {
     return NULL;
 }
 
+static int hex_nibble(unsigned char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+/* Decode one JSON string. \\uXXXX is accepted only for printable ASCII.
+   A failure zeroes out[0]. Controls, NUL, and non-ASCII are refused. */
 static int json_str(const char *v, const char *end, char *out, size_t n) {
     size_t i = 0;
-    if (!v || v >= end || *v != '"' || n == 0) return -1;
+    if (n == 0) return -1;
+    out[0] = 0;
+    if (!v || v >= end || *v != '"') return -1;
     v++;
     while (v < end) {
         unsigned char c = (unsigned char)*v++;
+        if (c == 0) goto fail;
         if (c == '"') {
             out[i] = 0;
             return 0;
         }
         if (c == '\\') {
-            if (v >= end) return -1;
+            int k, cp, h;
+            if (v >= end) goto fail;
             c = (unsigned char)*v++;
-            if (c == 'n') c = '\n';
-            else if (c == 't') c = '\t';
-            else if (c != '"' && c != '\\' && c != '/') return -1;
+            if (c == 'u') {
+                if ((size_t)(end - v) < 4) goto fail;
+                cp = 0;
+                for (k = 0; k < 4; k++) {
+                    h = hex_nibble((unsigned char)v[k]);
+                    if (h < 0) goto fail;
+                    cp = (cp << 4) | h;
+                }
+                v += 4;
+                if (cp < 0x20 || cp > 0x7e) goto fail;
+                c = (unsigned char)cp;
+            } else if (c == '"' || c == '\\' || c == '/') {
+                /* keep c */
+            } else {
+                goto fail;
+            }
         }
-        if (c == '\r' || c == '\n') return -1;
-        if (i + 1 >= n) return -1;
+        if (c < 0x20 || c > 0x7e) goto fail;
+        if (i + 1 >= n) goto fail;
         out[i++] = (char)c;
     }
+fail:
+    out[0] = 0;
     return -1;
 }
 
@@ -387,14 +424,13 @@ int pf_synology_parse_share_url(const char *url, char *qc_id, size_t qc_n,
     if (sharing_id && sharing_n > 0) sharing_id[0] = 0;
     if (!url || !qc_id || qc_n < 64 || !sharing_id || sharing_n < 65) return PF_SHARE_URL_BAD;
 
-    while (*url == ' ' || *url == '\t') url++;
+    /* The whole link is printable ASCII. Spaces and controls are bad_config,
+       including on a gofile host. Query and fragment are still ignored. */
     n = strlen(url);
-    while (n > 0 && (url[n - 1] == ' ' || url[n - 1] == '\t' || url[n - 1] == '\r' || url[n - 1] == '\n'))
-        n--;
     if (n == 0 || n > 256) return PF_SHARE_URL_BAD;
     for (i = 0; i < n; i++) {
         unsigned char c = (unsigned char)url[i];
-        if (c < 0x20 || c == 0x7f) return PF_SHARE_URL_BAD;
+        if (c < 0x21 || c > 0x7e) return PF_SHARE_URL_BAD;
     }
     memcpy(buf, url, n);
     buf[n] = 0;
@@ -574,23 +610,6 @@ static int fill_dns(const pf_sy_cfg *cfg, pf_dns_cfg *d) {
     return 0;
 }
 
-static int resolve_ca(const pf_sy_cfg *cfg, char *out, size_t n) {
-    if (cfg->ca_path[0]) {
-        snprintf(out, n, "%s", cfg->ca_path);
-        return 0;
-    }
-    if (access("/etc/ssl/certs/pf1007-ca.pem", R_OK) == 0) {
-        snprintf(out, n, "/etc/ssl/certs/pf1007-ca.pem");
-        return 0;
-    }
-    if (access("/usr/share/pf1007/pf1007-ca.pem", R_OK) == 0) {
-        snprintf(out, n, "/usr/share/pf1007/pf1007-ca.pem");
-        return 0;
-    }
-    pf_logf("synology ca bundle missing");
-    return -1;
-}
-
 static int https_post(pf_https *h, const char *path, const char *ctype, const char *body,
                       const char *extra, char *mem, size_t cap, pf_http_resp *resp) {
     pf_http_req req;
@@ -608,17 +627,22 @@ static int https_post(pf_https *h, const char *path, const char *ctype, const ch
     return pf_https_request(h, &req, resp);
 }
 
-static int open_https(const pf_sy_cfg *cfg, const char *host, const char *ca, pf_https **out) {
+static int open_https(const pf_sy_cfg *cfg, const char *host, pf_https **out) {
     pf_https_cfg hc;
     pf_dns_cfg dns;
     memset(&hc, 0, sizeof hc);
     fill_dns(cfg, &dns);
     hc.host = host;
     hc.port = cfg->https_port;
-    hc.ca_path = ca;
     hc.dns = &dns;
     hc.cancel = cfg->cancel;
     return pf_https_open(out, &hc);
+}
+
+static void free_secret(char *mem, size_t n) {
+    if (!mem) return;
+    mbedtls_platform_zeroize(mem, n);
+    free(mem);
 }
 
 static int do_login(const pf_sy_cfg *cfg, pf_https *h, char *sid, size_t sid_n) {
@@ -633,11 +657,11 @@ static int do_login(const pf_sy_cfg *cfg, pf_https *h, char *sid, size_t sid_n) 
        Sharing.Login is what issues sharing_sid, so login is not skipped. */
     if (json_quote(cfg->sharing_id, quoted_id, sizeof quoted_id) != 0 ||
         json_quote(cfg->password, quoted_pw, sizeof quoted_pw) != 0) {
-        free(mem);
+        free_secret(mem, 8192);
         return PF_SY_FAIL;
     }
     if (urlenc(quoted_id, qid, sizeof qid) != 0 || urlenc(quoted_pw, qpw, sizeof qpw) != 0) {
-        free(mem);
+        free_secret(mem, 8192);
         return PF_SY_FAIL;
     }
     snprintf(body, sizeof body,
@@ -649,33 +673,39 @@ static int do_login(const pf_sy_cfg *cfg, pf_https *h, char *sid, size_t sid_n) 
     pf_wipe(qpw, sizeof qpw);
     pf_wipe(quoted_pw, sizeof quoted_pw);
     if (r != PF_HTTP_OK) {
-        free(mem);
+        free_secret(mem, 8192);
         return map_http(r);
     }
     if (resp.status != 200) {
-        free(mem);
+        free_secret(mem, 8192);
         return PF_SY_UNREACHABLE;
     }
     mem[resp.body_len < 8191 ? resp.body_len : 8191] = 0;
     if (json_code(mem, strlen(mem), &code) && code == 1001) {
-        free(mem);
+        free_secret(mem, 8192);
         return PF_SY_WRONG_PASSWORD;
     }
     if (json_code(mem, strlen(mem), &code) && code != 0) {
-        free(mem);
+        free_secret(mem, 8192);
         return PF_SY_AUTH_FAILED;
     }
-    free(mem);
+    free_secret(mem, 8192);
     if (!resp.have_sid || !sid_ok(resp.sharing_sid)) return PF_SY_AUTH_FAILED;
     snprintf(sid, sid_n, "%s", resp.sharing_sid);
     pf_wipe(resp.sharing_sid, sizeof resp.sharing_sid);
     return PF_SY_OK;
 }
 
-static int parse_items(const char *s, size_t n, item_t *items, int cap, int *out_n) {
+static int keep_item(item_t *it) {
+    if (!id_ok(it->id) || pf_synology_id_token(it->cache_key, 128) != 0) return 0;
+    return 1;
+}
+
+static int parse_items(const char *s, size_t n, item_t *items, int cap, int *out_n, int *dropped) {
     const char *end = s + n;
     const char *p = json_value(s, end, "list");
     *out_n = 0;
+    if (dropped) *dropped = 0;
     if (!p || *p != '[') return -1;
     p++;
     while (p < end) {
@@ -704,22 +734,36 @@ static int parse_items(const char *s, size_t n, item_t *items, int cap, int *out
             }
         }
         if (depth != 0) return -1;
-        if (*out_n < cap) {
-            item_t *it = &items[*out_n];
+        {
+            item_t tmp;
             const char *v;
-            memset(it, 0, sizeof *it);
+            int over = 0;
+            memset(&tmp, 0, sizeof tmp);
             v = json_value(obj, p, "type");
-            if (v) json_str(v, p, it->type, sizeof it->type);
+            if (v) json_str(v, p, tmp.type, sizeof tmp.type);
             v = json_value(obj, p, "id");
-            if (v && *v == '"') json_str(v, p, it->id, sizeof it->id);
+            if (v && *v == '"') json_str(v, p, tmp.id, sizeof tmp.id);
             else if (v && isdigit((unsigned char)*v)) {
                 size_t i = 0;
-                while (v < p && isdigit((unsigned char)*v) && i + 1 < sizeof it->id) it->id[i++] = *v++;
-                it->id[i] = 0;
+                while (v < p && isdigit((unsigned char)*v)) {
+                    if (i + 1 >= sizeof tmp.id) {
+                        over = 1;
+                        break;
+                    }
+                    tmp.id[i++] = *v++;
+                }
+                tmp.id[i] = 0;
+                if (v < p && isdigit((unsigned char)*v)) over = 1;
             }
             v = json_value(obj, p, "cache_key");
-            if (v) json_str(v, p, it->cache_key, sizeof it->cache_key);
-            (*out_n)++;
+            if (v) json_str(v, p, tmp.cache_key, sizeof tmp.cache_key);
+            if (over || !keep_item(&tmp)) {
+                if (dropped) (*dropped)++;
+                pf_logf("synology skip item");
+            } else if (*out_n < cap) {
+                items[*out_n] = tmp;
+                (*out_n)++;
+            }
         }
         p = skip_ws(p, end);
         if (p < end && *p == ',') p++;
@@ -727,111 +771,330 @@ static int parse_items(const char *s, size_t n, item_t *items, int cap, int *out
     return -1;
 }
 
-static void stem_of(const char *id, char *out, size_t n) {
-    size_t j;
-    snprintf(out, n, "sy-%s", id);
-    for (j = 0; out[j]; j++) {
-        unsigned char c = (unsigned char)out[j];
+static int stem_of(const char *id, char *out, size_t n) {
+    int w;
+    if (pf_synology_id_token(id, 63) != 0 || !out || n < 8) return -1;
+    w = snprintf(out, n, "sy-%s", id);
+    if (w < 0 || (size_t)w >= n) return -1;
+    return 0;
+}
+
+int pf_synology_stem_from_id(const char *id, char *out, size_t n) {
+    return stem_of(id, out, n);
+}
+
+/* One path component. Not "." or "..", no slash, 1..96 of [A-Za-z0-9._-]. */
+static int component_ok(const char *name) {
+    size_t i, n;
+    if (!name) return 0;
+    n = strlen(name);
+    if (n < 1 || n > 96) return 0;
+    if (name[0] == '.' && (name[1] == 0 || (name[1] == '.' && name[2] == 0))) return 0;
+    for (i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)name[i];
         if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
               (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-'))
-            out[j] = '_';
+            return 0;
     }
+    return 1;
+}
+
+static int open_photo_dir(const char *dir) {
+    if (!dir || !dir[0]) return -1;
+    return open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+}
+
+/* The open file must be dir/name and nothing else. */
+static int final_check(int dirfd, int fd, const char *name) {
+    char proc[64], got[512], base[512], expect[640];
+    ssize_t ng, nb;
+    size_t nl;
+    if (dirfd < 0 || fd < 0 || !name) return 0;
+    snprintf(proc, sizeof proc, "/proc/self/fd/%d", fd);
+    ng = readlink(proc, got, sizeof got - 1);
+    if (ng < 0) return 0;
+    got[ng] = 0;
+    snprintf(proc, sizeof proc, "/proc/self/fd/%d", dirfd);
+    nb = readlink(proc, base, sizeof base - 1);
+    if (nb < 0) return 0;
+    base[nb] = 0;
+    nl = strlen(name);
+    if ((size_t)nb + 1 + nl >= sizeof expect) return 0;
+    memcpy(expect, base, (size_t)nb);
+    expect[nb] = '/';
+    memcpy(expect + nb + 1, name, nl + 1);
+    return strcmp(got, expect) == 0;
+}
+
+/* ENOENT is success. A symlink is removed as itself. Other names must
+   pass the final path check before unlink. */
+static int unlink_component(int dirfd, const char *name) {
+    struct stat st;
+    int fd;
+    if (dirfd < 0 || !component_ok(name)) return -1;
+    if (fstatat(dirfd, name, &st, AT_SYMLINK_NOFOLLOW) != 0)
+        return errno == ENOENT ? 0 : -1;
+    if (S_ISLNK(st.st_mode))
+        return unlinkat(dirfd, name, 0) == 0 || errno == ENOENT ? 0 : -1;
+    if (S_ISDIR(st.st_mode)) {
+        fd = openat(dirfd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (fd < 0) return -1;
+        if (!final_check(dirfd, fd, name)) {
+            close(fd);
+            return -1;
+        }
+        close(fd);
+        return unlinkat(dirfd, name, AT_REMOVEDIR) == 0 || errno == ENOENT ? 0 : -1;
+    }
+    if (!S_ISREG(st.st_mode)) return -1;
+    fd = openat(dirfd, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return -1;
+    if (!final_check(dirfd, fd, name)) {
+        close(fd);
+        return -1;
+    }
+    close(fd);
+    return unlinkat(dirfd, name, 0) == 0 || errno == ENOENT ? 0 : -1;
+}
+
+static int unlink_stem_fd(int dirfd, const char *stem) {
+    static const char *suf[3] = {".land.jpg", ".port.jpg", ".json"};
+    int i, rc = 0;
+    if (!component_ok(stem)) return -1;
+    for (i = 0; i < 3; i++) {
+        char name[128];
+        int n = snprintf(name, sizeof name, "%s%s", stem, suf[i]);
+        if (n < 0 || (size_t)n >= sizeof name || !component_ok(name)) return -1;
+        if (unlink_component(dirfd, name) != 0) rc = -1;
+    }
+    return rc;
+}
+
+int pf_synology_unlink_stem(const char *dir, const char *id) {
+    char stem[80];
+    int dfd, rc;
+    if (stem_of(id, stem, sizeof stem) != 0) return -1;
+    dfd = open_photo_dir(dir);
+    if (dfd < 0) return -1;
+    rc = unlink_stem_fd(dfd, stem);
+    close(dfd);
+    return rc;
+}
+
+static int read_component(int dirfd, const char *name, char *buf, size_t cap, size_t *n_out) {
+    int fd;
+    ssize_t n;
+    if (!component_ok(name) || !buf || cap < 2) return -1;
+    fd = openat(dirfd, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return -1;
+    if (!final_check(dirfd, fd, name)) {
+        close(fd);
+        return -1;
+    }
+    n = read(fd, buf, cap - 1);
+    close(fd);
+    if (n < 0) return -1;
+    buf[n] = 0;
+    if (n_out) *n_out = (size_t)n;
+    return 0;
 }
 
 static int rendition_ready(const char *dir, const char *stem) {
-    char land[512], port[512], js[512], buf[2048];
-    FILE *f;
-    size_t n;
-    snprintf(land, sizeof land, "%s/%s.land.jpg", dir, stem);
-    snprintf(port, sizeof port, "%s/%s.port.jpg", dir, stem);
-    snprintf(js, sizeof js, "%s/%s.json", dir, stem);
-    if (access(land, R_OK) != 0 || access(port, R_OK) != 0) return 0;
-    f = fopen(js, "rb");
-    if (!f) return 0;
-    n = fread(buf, 1, sizeof buf - 1, f);
-    fclose(f);
-    buf[n] = 0;
-    if (n == 0 || strstr(buf, "\"error\"")) return 0;
+    char land[96], port[96], js[96], buf[2048];
+    int dfd, n;
+    size_t got = 0;
+    if (!component_ok(stem)) return 0;
+    n = snprintf(land, sizeof land, "%s.land.jpg", stem);
+    if (n < 0 || (size_t)n >= sizeof land || !component_ok(land)) return 0;
+    n = snprintf(port, sizeof port, "%s.port.jpg", stem);
+    if (n < 0 || (size_t)n >= sizeof port || !component_ok(port)) return 0;
+    n = snprintf(js, sizeof js, "%s.json", stem);
+    if (n < 0 || (size_t)n >= sizeof js || !component_ok(js)) return 0;
+    dfd = open_photo_dir(dir);
+    if (dfd < 0) return 0;
+    {
+        struct stat st;
+        if (fstatat(dfd, land, &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISREG(st.st_mode) ||
+            fstatat(dfd, port, &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISREG(st.st_mode)) {
+            close(dfd);
+            return 0;
+        }
+    }
+    if (read_component(dfd, js, buf, sizeof buf, &got) != 0) {
+        close(dfd);
+        return 0;
+    }
+    close(dfd);
+    if (got == 0 || strstr(buf, "\"error\"")) return 0;
     return 1;
 }
 
 static void unlink_rendition(const char *dir, const char *stem) {
-    char p[512];
-    snprintf(p, sizeof p, "%s/%s.land.jpg", dir, stem);
-    unlink(p);
-    snprintf(p, sizeof p, "%s/%s.port.jpg", dir, stem);
-    unlink(p);
-    snprintf(p, sizeof p, "%s/%s.json", dir, stem);
-    unlink(p);
+    int dfd = open_photo_dir(dir);
+    if (dfd < 0) return;
+    unlink_stem_fd(dfd, stem);
+    close(dfd);
 }
 
-static int index_load(const char *dir, row_t *rows, int cap, int *n) {
-    char path[512], line[256];
+static int index_load(const char *dir, row_t *rows, int cap, int *n, int *dropped) {
+    char line[512];
+    int dfd, fd;
     FILE *f;
     *n = 0;
-    snprintf(path, sizeof path, "%s/synology.index", dir);
-    f = fopen(path, "rb");
-    if (!f) return 0;
+    if (dropped) *dropped = 0;
+    dfd = open_photo_dir(dir);
+    if (dfd < 0) return 0;
+    fd = openat(dfd, "synology.index", O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) {
+        int e = errno;
+        close(dfd);
+        return e == ELOOP ? -1 : 0;
+    }
+    if (!final_check(dfd, fd, "synology.index")) {
+        close(fd);
+        close(dfd);
+        return -1;
+    }
+    f = fdopen(fd, "rb");
+    if (!f) {
+        close(fd);
+        close(dfd);
+        return -1;
+    }
     while (fgets(line, sizeof line, f)) {
-        char *tab1, *tab2, *nl;
-        row_t *r;
-        if (*n >= cap) break;
-        nl = strchr(line, '\n');
-        if (nl) *nl = 0;
+        char *tab1, *tab2, *tab3;
+        size_t len = strlen(line);
+        row_t scratch;
+        if (len && line[len - 1] != '\n' && !feof(f)) {
+            int ch;
+            while ((ch = fgetc(f)) != EOF && ch != '\n') {}
+            if (dropped) (*dropped)++;
+            continue;
+        }
+        if (len && line[len - 1] == '\n') line[--len] = 0;
+        if (len && line[len - 1] == '\r') line[--len] = 0;
         tab1 = strchr(line, '\t');
-        if (!tab1) continue;
+        if (!tab1) {
+            if (dropped) (*dropped)++;
+            continue;
+        }
         *tab1 = 0;
         tab2 = strchr(tab1 + 1, '\t');
-        if (!tab2) continue;
-        *tab2 = 0;
-        {
-            char *tab3 = strchr(tab2 + 1, '\t');
-            if (tab3) *tab3 = 0;
-            r = &rows[*n];
-            memset(r, 0, sizeof *r);
-            snprintf(r->id, sizeof r->id, "%s", line);
-            snprintf(r->cache_key, sizeof r->cache_key, "%s", tab1 + 1);
-            snprintf(r->stem, sizeof r->stem, "%s", tab2 + 1);
-            if (tab3) {
-                r->fails = atoi(tab3 + 1);
-                if (r->fails < 0) r->fails = 0;
-                if (r->fails > 100) r->fails = 100;
-            }
+        if (!tab2) {
+            if (dropped) (*dropped)++;
+            continue;
         }
-        if (!id_ok(r->id)) continue;
+        *tab2 = 0;
+        tab3 = strchr(tab2 + 1, '\t');
+        if (tab3) *tab3 = 0;
+        memset(&scratch, 0, sizeof scratch);
+        if (strlen(line) >= sizeof scratch.id || strlen(tab1 + 1) >= sizeof scratch.cache_key) {
+            if (dropped) (*dropped)++;
+            continue;
+        }
+        memcpy(scratch.id, line, strlen(line) + 1);
+        memcpy(scratch.cache_key, tab1 + 1, strlen(tab1 + 1) + 1);
+        /* Column 3 is ignored. The stem is rebuilt from the checked id. */
+        if (!id_ok(scratch.id) || pf_synology_id_token(scratch.cache_key, 128) != 0 ||
+            stem_of(scratch.id, scratch.stem, sizeof scratch.stem) != 0) {
+            if (dropped) (*dropped)++;
+            continue;
+        }
+        if (tab3) {
+            scratch.fails = atoi(tab3 + 1);
+            if (scratch.fails < 0) scratch.fails = 0;
+            if (scratch.fails > 100) scratch.fails = 100;
+        }
+        if (*n >= cap) break;
+        rows[*n] = scratch;
         (*n)++;
     }
     fclose(f);
+    close(dfd);
     return 0;
 }
 
 static int index_write(const char *dir, const row_t *rows, int n) {
-    char path[512], tmp[512];
+    int dfd, fd, i;
     FILE *f;
-    int i, fd;
-    snprintf(path, sizeof path, "%s/synology.index", dir);
-    snprintf(tmp, sizeof tmp, "%s/synology.index.tmp", dir);
-    f = fopen(tmp, "wb");
-    if (!f) return -1;
+    dfd = open_photo_dir(dir);
+    if (dfd < 0) return -1;
+    if (unlink_component(dfd, "synology.index.tmp") != 0) {
+        close(dfd);
+        return -1;
+    }
+    fd = openat(dfd, "synology.index.tmp",
+                O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
+    if (fd < 0) {
+        close(dfd);
+        return -1;
+    }
+    f = fdopen(fd, "wb");
+    if (!f) {
+        close(fd);
+        unlinkat(dfd, "synology.index.tmp", 0);
+        close(dfd);
+        return -1;
+    }
     for (i = 0; i < n; i++) {
-        if (fprintf(f, "%s\t%s\t%s\t%d\n", rows[i].id, rows[i].cache_key, rows[i].stem, rows[i].fails) < 0) {
+        if (!id_ok(rows[i].id) || !component_ok(rows[i].stem)) {
             fclose(f);
-            unlink(tmp);
+            unlinkat(dfd, "synology.index.tmp", 0);
+            close(dfd);
+            return -1;
+        }
+        if (fprintf(f, "%s\t%s\t%s\t%d\n", rows[i].id, rows[i].cache_key, rows[i].stem,
+                    rows[i].fails) < 0) {
+            fclose(f);
+            unlinkat(dfd, "synology.index.tmp", 0);
+            close(dfd);
             return -1;
         }
     }
-    fflush(f);
-    fd = fileno(f);
-    if (fd >= 0) fsync(fd);
-    if (fclose(f) != 0) {
-        unlink(tmp);
+    if (fflush(f) != 0 || fsync(fileno(f)) != 0 || fclose(f) != 0) {
+        unlinkat(dfd, "synology.index.tmp", 0);
+        close(dfd);
         return -1;
     }
-    if (rename(tmp, path) != 0) {
-        unlink(tmp);
+    if (renameat(dfd, "synology.index.tmp", dfd, "synology.index") != 0) {
+        unlinkat(dfd, "synology.index.tmp", 0);
+        close(dfd);
         return -1;
     }
+    fsync(dfd);
+    close(dfd);
     return 0;
+}
+
+int pf_synology_forget_index(const char *dir) {
+    row_t *rows;
+    int n = 0, drops = 0, i, dfd, rc;
+    rows = (row_t *)calloc((size_t)INDEX_CAP, sizeof *rows);
+    if (!rows) return -1;
+    rc = index_load(dir, rows, INDEX_CAP, &n, &drops);
+    if (rc != 0) {
+        free(rows);
+        return -1;
+    }
+    dfd = open_photo_dir(dir);
+    if (dfd < 0) {
+        free(rows);
+        return -1;
+    }
+    for (i = 0; i < n; i++) unlink_stem_fd(dfd, rows[i].stem);
+    close(dfd);
+    free(rows);
+    return drops;
+}
+
+int pf_synology_count_list(const char *json, size_t n, int *kept, int *dropped) {
+    item_t items[64];
+    int kn = 0, dr = 0, rc;
+    if (!json) return -1;
+    rc = parse_items(json, n, items, 64, &kn, &dr);
+    if (kept) *kept = rc == 0 ? kn : 0;
+    if (dropped) *dropped = dr;
+    return rc;
 }
 
 static row_t *find_row(row_t *rows, int n, const char *id) {
@@ -842,72 +1105,135 @@ static row_t *find_row(row_t *rows, int n, const char *id) {
     return NULL;
 }
 
-static int file_kind(const char *path) {
-    FILE *f;
+static int file_kind_fd(int fd) {
     unsigned char b[8];
-    size_t n;
-    f = fopen(path, "rb");
-    if (!f) return 0;
-    n = fread(b, 1, sizeof b, f);
-    fclose(f);
+    ssize_t n;
+    if (fd < 0) return 0;
+    n = pread(fd, b, sizeof b, 0);
     if (n >= 2 && b[0] == 0xFF && b[1] == 0xD8) return 1;
     if (n >= 4 && b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G') return 2;
     return 0;
 }
 
-static void clear_stage(const char *stage) {
-    DIR *d = opendir(stage);
+static void clear_stage_fd(int parent, const char *stage_name) {
+    int fd;
+    DIR *d;
     struct dirent *de;
-    if (!d) return;
+    if (parent < 0 || !component_ok(stage_name)) return;
+    fd = openat(parent, stage_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return;
+    if (!final_check(parent, fd, stage_name)) {
+        close(fd);
+        return;
+    }
+    d = fdopendir(fd);
+    if (!d) {
+        close(fd);
+        return;
+    }
     while ((de = readdir(d)) != NULL) {
-        char p[512];
-        if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
-        snprintf(p, sizeof p, "%s/%s", stage, de->d_name);
-        unlink(p);
+        if (!component_ok(de->d_name)) continue;
+        unlinkat(dirfd(d), de->d_name, 0);
     }
     closedir(d);
-    rmdir(stage);
+    unlinkat(parent, stage_name, AT_REMOVEDIR);
 }
 
-static int publish(const char *stage, const char *photo, const char *stem) {
-    const char *suf[3] = {".land.jpg", ".port.jpg", ".json"};
-    int i;
-    for (i = 0; i < 3; i++) {
-        char a[512], b[512];
-        snprintf(a, sizeof a, "%s/%s%s", stage, stem, suf[i]);
-        snprintf(b, sizeof b, "%s/%s%s", photo, stem, suf[i]);
-        if (rename(a, b) != 0) return -1;
+static int publish_fd(int parent, const char *stage_name, const char *stem) {
+    static const char *suf[3] = {".land.jpg", ".port.jpg", ".json"};
+    int sfd, i;
+    if (parent < 0 || !component_ok(stage_name) || !component_ok(stem)) return -1;
+    sfd = openat(parent, stage_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (sfd < 0) return -1;
+    if (!final_check(parent, sfd, stage_name)) {
+        close(sfd);
+        return -1;
     }
+    for (i = 0; i < 3; i++) {
+        char name[128];
+        int n = snprintf(name, sizeof name, "%s%s", stem, suf[i]);
+        if (n < 0 || (size_t)n >= sizeof name || !component_ok(name)) {
+            close(sfd);
+            return -1;
+        }
+        if (renameat(sfd, name, parent, name) != 0) {
+            close(sfd);
+            return -1;
+        }
+    }
+    close(sfd);
+    return 0;
+}
+
+static int path_join(char *out, size_t n, const char *a, const char *b) {
+    int w = snprintf(out, n, "%s/%s", a, b);
+    if (w < 0 || (size_t)w >= n) return -1;
     return 0;
 }
 
 static int download_one(pf_sy_cfg *cfg, pf_https *h, const char *sid, const item_t *it,
                         const char *stem) {
-    char qid[192], qkey[320], qshare[192];
+    char qid[192], qkey[400], qshare[192];
     char quoted[80];
-    char path[1024];
-    char stage[512], src[512], jpg[512], extra[512];
+    char path[1200];
+    char stage_name[96], bin_name[96], jpg_name[96];
+    char stage_path[512], bin_path[512], jpg_path[512], extra[512];
     pf_http_req req;
     pf_http_resp resp;
     FILE *f;
-    int r, kind;
-    snprintf(stage, sizeof stage, "%s/.sy-stage-%s", cfg->photo_dir, stem);
-    clear_stage(stage);
-    if (mkdir(stage, 0700) != 0 && errno != EEXIST) return PF_SY_FAIL;
-    if (urlenc(it->id, qid, sizeof qid) != 0 || urlenc(it->cache_key, qkey, sizeof qkey) != 0)
+    int r, kind, dfd = -1, sfd = -1, bfd = -1, nw;
+    if (!component_ok(stem)) return PF_SY_FAIL;
+    nw = snprintf(stage_name, sizeof stage_name, ".sy-stage-%s", stem);
+    if (nw < 0 || (size_t)nw >= sizeof stage_name || !component_ok(stage_name)) return PF_SY_FAIL;
+    nw = snprintf(bin_name, sizeof bin_name, "%s.bin", stem);
+    if (nw < 0 || (size_t)nw >= sizeof bin_name || !component_ok(bin_name)) return PF_SY_FAIL;
+    nw = snprintf(jpg_name, sizeof jpg_name, "%s.jpg", stem);
+    if (nw < 0 || (size_t)nw >= sizeof jpg_name || !component_ok(jpg_name)) return PF_SY_FAIL;
+    if (path_join(stage_path, sizeof stage_path, cfg->photo_dir, stage_name) != 0) return PF_SY_FAIL;
+    if (path_join(bin_path, sizeof bin_path, stage_path, bin_name) != 0) return PF_SY_FAIL;
+    if (path_join(jpg_path, sizeof jpg_path, stage_path, jpg_name) != 0) return PF_SY_FAIL;
+    dfd = open_photo_dir(cfg->photo_dir);
+    if (dfd < 0) return PF_SY_FAIL;
+    clear_stage_fd(dfd, stage_name);
+    if (mkdirat(dfd, stage_name, 0700) != 0 && errno != EEXIST) {
+        close(dfd);
         return PF_SY_FAIL;
-    if (json_quote(cfg->sharing_id, quoted, sizeof quoted) != 0) return PF_SY_FAIL;
-    if (urlenc(quoted, qshare, sizeof qshare) != 0) return PF_SY_FAIL;
+    }
+    sfd = openat(dfd, stage_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (sfd < 0 || !final_check(dfd, sfd, stage_name)) {
+        if (sfd >= 0) close(sfd);
+        close(dfd);
+        return PF_SY_FAIL;
+    }
+    if (urlenc(it->id, qid, sizeof qid) != 0 || urlenc(it->cache_key, qkey, sizeof qkey) != 0 ||
+        json_quote(cfg->sharing_id, quoted, sizeof quoted) != 0 ||
+        urlenc(quoted, qshare, sizeof qshare) != 0) {
+        close(sfd);
+        close(dfd);
+        return PF_SY_FAIL;
+    }
     snprintf(path, sizeof path,
              "/webapi/entry.cgi?api=SYNO.Foto.Thumbnail&method=get&version=2"
              "&id=%s&cache_key=%s&type=unit&size=xl&_sharing_id=%s",
              qid, qkey, qshare);
     snprintf(extra, sizeof extra, "X-SYNO-SHARING: %s\r\nCookie: sharing_sid=%s\r\n",
              cfg->sharing_id, sid);
-    snprintf(src, sizeof src, "%s/%s.bin", stage, stem);
-    f = fopen(src, "wb");
-    if (!f) {
+    bfd = openat(sfd, bin_name, O_RDWR | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (bfd < 0 || !final_check(sfd, bfd, bin_name)) {
+        if (bfd >= 0) close(bfd);
         pf_wipe(extra, sizeof extra);
+        close(sfd);
+        clear_stage_fd(dfd, stage_name);
+        close(dfd);
+        return PF_SY_FAIL;
+    }
+    f = fdopen(bfd, "wb");
+    if (!f) {
+        close(bfd);
+        pf_wipe(extra, sizeof extra);
+        close(sfd);
+        clear_stage_fd(dfd, stage_name);
+        close(dfd);
         return PF_SY_FAIL;
     }
     memset(&req, 0, sizeof req);
@@ -920,74 +1246,93 @@ static int download_one(pf_sy_cfg *cfg, pf_https *h, const char *sid, const item
     fclose(f);
     pf_wipe(extra, sizeof extra);
     if (r != PF_HTTP_OK || resp.status != 200) {
-        unlink(src);
+        unlinkat(sfd, bin_name, 0);
+        close(sfd);
+        clear_stage_fd(dfd, stage_name);
+        close(dfd);
         if (r != PF_HTTP_OK) return map_http(r);
         return PF_SY_FAIL;
     }
-    snprintf(jpg, sizeof jpg, "%s/%s.jpg", stage, stem);
-    kind = file_kind(src);
+    bfd = openat(sfd, bin_name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    kind = (bfd >= 0 && final_check(sfd, bfd, bin_name)) ? file_kind_fd(bfd) : 0;
     /* JPEG SOI is accepted whatever Content-Type says and whatever the item
        was named. A real non-JPEG body is a format skip, not a sync failure.
        API JSON errors stay failures and are not counted as skips. */
     if (kind != 1) {
         int png_body = (kind == 2);
-        if (kind == 0) {
+        if (kind == 0 && bfd >= 0) {
             char errb[2048];
-            FILE *ef = fopen(src, "rb");
-            size_t n = 0;
+            ssize_t n = pread(bfd, errb, sizeof errb - 1, 0);
             int code = 0;
-            if (ef) {
-                n = fread(errb, 1, sizeof errb - 1, ef);
-                fclose(ef);
-            }
+            if (n < 0) n = 0;
             errb[n] = 0;
-            if (json_code(errb, n, &code) && code == 101) {
-                unlink(src);
-                clear_stage(stage);
+            if (json_code(errb, (size_t)n, &code) && code == 101) {
+                close(bfd);
+                unlinkat(sfd, bin_name, 0);
+                close(sfd);
+                clear_stage_fd(dfd, stage_name);
+                close(dfd);
                 return 101;
             }
-            if (json_code(errb, n, &code) && code != 0) {
-                unlink(src);
-                clear_stage(stage);
+            if (json_code(errb, (size_t)n, &code) && code != 0) {
+                close(bfd);
+                unlinkat(sfd, bin_name, 0);
+                close(sfd);
+                clear_stage_fd(dfd, stage_name);
+                close(dfd);
                 return PF_SY_FAIL;
             }
         }
-        if (png_body) (void)pf_png_file_to_jpeg(src, jpg);
+        if (bfd >= 0) close(bfd);
+        if (png_body) (void)pf_png_file_to_jpeg(bin_path, jpg_path);
         if (png_body || strcmp(resp.content_type, "image/png") == 0)
             pf_logf("synology png skipped; no pinned png decoder");
         else
             pf_logf("synology skip non-jpeg body");
-        unlink(src);
-        clear_stage(stage);
+        unlinkat(sfd, bin_name, 0);
+        close(sfd);
+        clear_stage_fd(dfd, stage_name);
+        close(dfd);
         return SY_ITEM_SKIP;
     }
-    if (rename(src, jpg) != 0) {
-        unlink(src);
+    if (bfd >= 0) close(bfd);
+    if (renameat(sfd, bin_name, sfd, jpg_name) != 0) {
+        unlinkat(sfd, bin_name, 0);
+        close(sfd);
+        clear_stage_fd(dfd, stage_name);
+        close(dfd);
         return PF_SY_FAIL;
     }
-    if (pf_prescale_file(jpg, stage, stem, "synology") != 0 ||
-        !rendition_ready(stage, stem)) {
+    if (pf_prescale_file(jpg_path, stage_path, stem, "synology") != 0 ||
+        !rendition_ready(stage_path, stem)) {
         pf_logf("synology prescale failed");
-        clear_stage(stage);
+        close(sfd);
+        clear_stage_fd(dfd, stage_name);
+        close(dfd);
         return PF_SY_FAIL;
     }
-    unlink(jpg);
-    if (publish(stage, cfg->photo_dir, stem) != 0) {
-        clear_stage(stage);
+    unlinkat(sfd, jpg_name, 0);
+    close(sfd);
+    sfd = -1;
+    if (publish_fd(dfd, stage_name, stem) != 0) {
+        clear_stage_fd(dfd, stage_name);
+        close(dfd);
         return PF_SY_FAIL;
     }
-    clear_stage(stage);
+    clear_stage_fd(dfd, stage_name);
+    close(dfd);
     return PF_SY_OK;
 }
 
 static int list_page(pf_sy_cfg *cfg, pf_https *h, const char *sid, int offset,
-                     item_t *items, int *n_items) {
+                     item_t *items, int *n_items, int *dropped) {
     char add[128], body[512], extra[512];
     char *mem;
     pf_http_resp resp;
     int r, code = 0;
     const char *raw = "[\"thumbnail\",\"resolution\",\"orientation\"]";
     *n_items = 0;
+    if (dropped) *dropped = 0;
     if (urlenc(raw, add, sizeof add) != 0) return PF_SY_FAIL;
     snprintf(body, sizeof body,
              "api=SYNO.Foto.Browse.Item&method=list&version=1&offset=%d&limit=100"
@@ -1017,7 +1362,8 @@ static int list_page(pf_sy_cfg *cfg, pf_https *h, const char *sid, int offset,
         free(mem);
         return PF_SY_FAIL;
     }
-    if (resp.status != 200 || parse_items(mem, resp.body_len, items, PAGE_CAP, n_items) != 0) {
+    if (resp.status != 200 ||
+        parse_items(mem, resp.body_len, items, PAGE_CAP, n_items, dropped) != 0) {
         free(mem);
         return PF_SY_FAIL;
     }
@@ -1043,8 +1389,85 @@ static int note_wrong_password(void) {
     return PF_SY_WRONG_PASSWORD;
 }
 
+#if !defined(PF_TARGET_FRAME)
+static int g_storage_hook;
+static uint64_t g_storage_avail;
+static uint64_t g_storage_used;
+#endif
+
+void pf_synology_storage_test_hook(int enabled, uint64_t avail, uint64_t used) {
+#if defined(PF_TARGET_FRAME)
+    (void)enabled;
+    (void)avail;
+    (void)used;
+#else
+    g_storage_hook = enabled ? 1 : 0;
+    g_storage_avail = avail;
+    g_storage_used = used;
+#endif
+}
+
+static uint64_t usage_fd(int dfd, int depth) {
+    int fd;
+    DIR *d;
+    struct dirent *de;
+    uint64_t sum = 0;
+    if (dfd < 0 || depth > 1) return 0;
+    fd = dup(dfd);
+    if (fd < 0) return 0;
+    d = fdopendir(fd);
+    if (!d) {
+        close(fd);
+        return 0;
+    }
+    while ((de = readdir(d)) != NULL) {
+        struct stat st;
+        if (!component_ok(de->d_name)) continue;
+        if (fstatat(dirfd(d), de->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) continue;
+        if (S_ISREG(st.st_mode)) sum += (uint64_t)st.st_size;
+        else if (S_ISDIR(st.st_mode) && depth < 1) {
+            int sub = openat(dirfd(d), de->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+            if (sub >= 0) {
+                if (final_check(dirfd(d), sub, de->d_name)) sum += usage_fd(sub, depth + 1);
+                close(sub);
+            }
+        }
+    }
+    closedir(d);
+    return sum;
+}
+
+static int storage_room(const char *dir) {
+    uint64_t avail, used;
+    int dfd;
+#if !defined(PF_TARGET_FRAME)
+    if (g_storage_hook) {
+        avail = g_storage_avail;
+        used = g_storage_used;
+        goto check;
+    }
+#endif
+    {
+        struct statvfs sv;
+        if (!dir || statvfs(dir, &sv) != 0 || sv.f_frsize <= 0) return 0;
+        avail = (uint64_t)sv.f_bavail * (uint64_t)sv.f_frsize;
+    }
+    dfd = open_photo_dir(dir);
+    if (dfd < 0) return 0;
+    used = usage_fd(dfd, 0);
+    close(dfd);
+#if !defined(PF_TARGET_FRAME)
+check:
+#endif
+    if (avail < (uint64_t)PF_STORAGE_RESERVE_BYTES + (uint64_t)PF_STORAGE_ITEM_BUDGET) return 0;
+    if (used > (uint64_t)PF_STORAGE_QUOTA_BYTES ||
+        (uint64_t)PF_STORAGE_QUOTA_BYTES - used < (uint64_t)PF_STORAGE_ITEM_BUDGET)
+        return 0;
+    return 1;
+}
+
 static int sync_inner(pf_sy_cfg *cfg) {
-    char ca[512], qc[256], region[64], relay[256], sid[128];
+    char qc[256], region[64], relay[256], sid[128];
     char *mem = NULL;
     pf_https *qc_h = NULL, *relay_h = NULL;
     pf_dns_cfg dns;
@@ -1069,7 +1492,7 @@ static int sync_inner(pf_sy_cfg *cfg) {
         return PF_SY_WRONG_PASSWORD;
     }
     fill_dns(cfg, &dns);
-    ntp_host = (cfg->n_ntp > 0 && cfg->ntp[0][0]) ? cfg->ntp[0] : "pool.ntp.org";
+    ntp_host = (cfg->n_ntp > 0 && cfg->ntp[0][0]) ? cfg->ntp[0] : "0.pool.ntp.org";
     {
         pf_dns_addr throwaway[1];
         int tn = 0;
@@ -1100,13 +1523,9 @@ static int sync_inner(pf_sy_cfg *cfg) {
         else pf_logf("synology clock gate closed");
         return PF_SY_CLOCK_CLOSED;
     }
-    if (resolve_ca(cfg, ca, sizeof ca) != 0) {
-        write_state(PF_SY_TLS_FAILED, 0, fails);
-        return PF_SY_TLS_FAILED;
-    }
     snprintf(qc, sizeof qc, "%s", cfg->qc_host[0] ? cfg->qc_host : "global.quickconnect.to");
     if (!host_ok(qc)) return PF_SY_BAD_CONFIG;
-    st = open_https(cfg, qc, ca, &qc_h);
+    st = open_https(cfg, qc, &qc_h);
     if (st != PF_HTTP_OK) {
         st = map_http(st);
         write_state(st, 0, fails);
@@ -1153,12 +1572,13 @@ static int sync_inner(pf_sy_cfg *cfg) {
     }
     pf_https_close(qc_h);
     qc_h = NULL;
-    snprintf(relay, sizeof relay, "%s.%s.quickconnect.to", cfg->qc_id, region);
+    if (cfg->relay_host[0]) snprintf(relay, sizeof relay, "%s", cfg->relay_host);
+    else snprintf(relay, sizeof relay, "%s.%s.quickconnect.to", cfg->qc_id, region);
     if (!host_ok(relay)) {
         st = PF_SY_FAIL;
         goto done;
     }
-    st = open_https(cfg, relay, ca, &relay_h);
+    st = open_https(cfg, relay, &relay_h);
     if (st != PF_HTTP_OK) {
         st = map_http(st);
         goto done;
@@ -1175,11 +1595,15 @@ static int sync_inner(pf_sy_cfg *cfg) {
         st = PF_SY_FAIL;
         goto done;
     }
-    index_load(cfg->photo_dir, rows, INDEX_CAP, &nrows);
     mkdir(cfg->photo_dir, 0755);
+    if (index_load(cfg->photo_dir, rows, INDEX_CAP, &nrows, NULL) != 0) {
+        st = PF_SY_FAIL;
+        goto done;
+    }
     while (offset < INDEX_CAP) {
-        int n_items = 0, i, lr;
-        lr = list_page(cfg, relay_h, sid, offset, page, &n_items);
+        int n_items = 0, i, lr, page_drops = 0;
+        lr = list_page(cfg, relay_h, sid, offset, page, &n_items, &page_drops);
+        if (page_drops > 0) pass_skips += page_drops;
         if (lr == 101 && !relogin) {
             pf_logf("synology session expired; re-login once");
             relogin = 1;
@@ -1207,7 +1631,8 @@ static int sync_inner(pf_sy_cfg *cfg) {
                 pf_logf("synology skip non-photo");
                 continue;
             }
-            if (!id_ok(page[i].id) || !page[i].cache_key[0]) {
+            if (stem_of(page[i].id, stem, sizeof stem) != 0) {
+                pass_skips++;
                 pf_logf("synology skip item");
                 continue;
             }
@@ -1215,7 +1640,6 @@ static int sync_inner(pf_sy_cfg *cfg) {
                 complete = 0;
                 break;
             }
-            stem_of(page[i].id, stem, sizeof stem);
             row = find_row(rows, nrows, page[i].id);
             if (row && strcmp(row->cache_key, page[i].cache_key) == 0 && row->fails >= 3) {
                 row->seen = 1;
@@ -1228,6 +1652,12 @@ static int sync_inner(pf_sy_cfg *cfg) {
                 row->seen = 1;
                 row->fails = 0;
                 continue;
+            }
+            if (!storage_room(cfg->photo_dir)) {
+                pf_logf("synology storage full");
+                st = PF_SY_STORAGE_FULL;
+                complete = 0;
+                break;
             }
             dr = download_one(cfg, relay_h, sid, &page[i], stem);
             if (dr == 101 && !relogin) {
@@ -1348,6 +1778,11 @@ int pf_synology_load_file(const char *path, pf_sy_cfg *cfg) {
     if ((st.st_mode & 077) != 0) {
         close(fd);
         pf_logf("synology config is group or world accessible");
+        return PF_SY_BAD_CONFIG;
+    }
+    if (st.st_uid != geteuid()) {
+        close(fd);
+        pf_logf("synology config owner mismatch");
         return PF_SY_BAD_CONFIG;
     }
     if (st.st_size < 0 || st.st_size > 4096) {
@@ -1544,6 +1979,12 @@ static void *svc_main(void *arg) {
             sleep_ms(5000);
             continue;
         }
+        if (st.st_uid != geteuid()) {
+            write_state(PF_SY_BAD_CONFIG, 0, 0);
+            pf_logf("synology config owner mismatch");
+            sleep_ms(5000);
+            continue;
+        }
         {
             pf_sy_cfg cfg;
             int rc = pf_synology_load_file(path, &cfg);
@@ -1583,6 +2024,13 @@ void pf_synology_service_start(const char *config_dir, const char *photo_dir) {
         return;
     }
     g_on = 1;
+}
+
+int pf_config_file_ok(const struct stat *st, uid_t uid) {
+    if (!st || !S_ISREG(st->st_mode)) return 0;
+    if ((st->st_mode & 077) != 0) return 0;
+    if (st->st_uid != uid) return 0;
+    return 1;
 }
 
 void pf_synology_service_stop(void) {

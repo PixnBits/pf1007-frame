@@ -2078,7 +2078,11 @@ static int queue_taps(const char *user, int *inited) {
     return 0;
 }
 
+void test_net(int *n, int *fail);
+void test_sec(int *n, int *fail);
+
 int main(void) {
+    int sec_n = 0, sec_fail = 0;
     char user[] = "/tmp/pf1007-asan-user-XXXXXX";
     char defs[] = "/tmp/pf1007-asan-def-XXXXXX";
     char stage[] = "/tmp/pf1007-asan-stage-XXXXXX";
@@ -2102,6 +2106,12 @@ int main(void) {
         setsockopt(g_wr, SOL_SOCKET, SO_SNDBUF, &bufsz, sizeof bufsz);
     }
 
+    test_net(&sec_n, &sec_fail);
+    test_sec(&sec_n, &sec_fail);
+    if (sec_fail) {
+        fprintf(stderr, "asan net %d tests, %d failures\n", sec_n, sec_fail);
+        return 1;
+    }
     lv_init();
     pf_trace_init();
     lv_tick_set_cb(fake_tick);

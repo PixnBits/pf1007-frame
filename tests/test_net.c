@@ -1,11 +1,13 @@
 #define _GNU_SOURCE
 #include "config.h"
 #include "decoder.h"
+#include "src/net/ca.h"
 #include "src/net/clock.h"
 #include "src/net/dns.h"
 #include "src/net/http.h"
 #include "src/net/log.h"
 #include "src/net/sntp.h"
+#include "src/net/timepol.h"
 #include "src/sources/synology.h"
 #include "tests/mock_net.h"
 
@@ -105,7 +107,9 @@ static int write_secret(const char *dir, mode_t mode) {
     char path[512];
     char body[512];
     int n = snprintf(body, sizeof body,
-                     "share_url=%s\npassword=%s\nrefresh_s=900\nntp=ntp.test.local\n", k_url, k_pw);
+                     "share_url=%s\npassword=%s\nrefresh_s=900\n"
+                     "ntp=ntp1.test.local\nntp=ntp2.test.local\nntp=ntp3.test.local\n",
+                     k_url, k_pw);
     snprintf(path, sizeof path, "%s/secrets", dir);
     mkdir(path, 0700);
     snprintf(path, sizeof path, "%s/secrets/synology.conf", dir);
@@ -181,14 +185,58 @@ static void opt_reset(pf_mock_opt *o) {
     o->sntp_unix = g_now;
 }
 
+static int sha_file(const char *path, unsigned char dig[32]) {
+    FILE *f = fopen(path, "rb");
+    unsigned char *buf;
+    long sz;
+    size_t n;
+    if (!f) return -1;
+    if (fseek(f, 0, SEEK_END) != 0) {
+        fclose(f);
+        return -1;
+    }
+    sz = ftell(f);
+    if (sz <= 0 || sz > 1024 * 1024) {
+        fclose(f);
+        return -1;
+    }
+    if (fseek(f, 0, SEEK_SET) != 0) {
+        fclose(f);
+        return -1;
+    }
+    buf = (unsigned char *)malloc((size_t)sz);
+    if (!buf) {
+        fclose(f);
+        return -1;
+    }
+    n = fread(buf, 1, (size_t)sz, f);
+    fclose(f);
+    if (n != (size_t)sz || mbedtls_sha256(buf, n, dig, 0) != 0) {
+        free(buf);
+        return -1;
+    }
+    free(buf);
+    return 0;
+}
+
+static void arm_ca(const char *path) {
+    unsigned char dig[32];
+    if (sha_file(path, dig) != 0) {
+        pf_ca_test_hook(NULL, NULL, 0);
+        return;
+    }
+    pf_ca_test_hook(path, dig, 1);
+}
+
 static void point_cfg(pf_sy_cfg *c, pf_mock *m, const char *photo, const char *resolv) {
     snprintf(c->qc_host, sizeof c->qc_host, "qc.test.local");
+    snprintf(c->relay_host, sizeof c->relay_host, "relay.test.local");
     c->https_port = pf_mock_https_port(m);
     c->ntp_port = pf_mock_sntp_port(m);
-    snprintf(c->ca_path, sizeof c->ca_path, "%s", pf_mock_ca_path(m));
     snprintf(c->resolv_path, sizeof c->resolv_path, "%s", resolv);
     snprintf(c->photo_dir, sizeof c->photo_dir, "%s", photo);
     mkdir(photo, 0755);
+    arm_ca(pf_mock_ca_path(m));
 }
 
 static int sync_keep(pf_mock *m, const char *conf, const char *photo, const char *resolv) {
@@ -386,9 +434,17 @@ static void test_ca_pin(void) {
         return;
     }
     sz = ftell(f);
-    rewind(f);
-    CHECK(sz > 0 && sz < 1024 * 1024);
-    buf = (unsigned char *)malloc((size_t)sz);
+    if (sz <= 0 || sz >= 1024 * 1024) {
+        fclose(f);
+        CHECK(0);
+        return;
+    }
+    if (fseek(f, 0, SEEK_SET) != 0) {
+        fclose(f);
+        CHECK(0);
+        return;
+    }
+    buf = (unsigned char *)malloc((size_t)sz + 1);
     CHECK(buf != NULL);
     if (!buf || fread(buf, 1, (size_t)sz, f) != (size_t)sz) {
         free(buf);
@@ -397,6 +453,7 @@ static void test_ca_pin(void) {
         return;
     }
     fclose(f);
+    buf[sz] = 0;
     CHECK(mbedtls_sha256(buf, (size_t)sz, dig, 0) == 0);
     for (i = 0; i < 32; i++) {
         hex[i * 2] = hd[dig[i] >> 4];
@@ -481,8 +538,10 @@ static void test_sntp(pf_mock *m, const char *resolv) {
     time_t stepped = 0;
     int sets;
     memset(&c, 0, sizeof c);
-    c.hosts[0] = "ntp.test.local";
-    c.n_hosts = 1;
+    c.hosts[0] = "ntp1.test.local";
+    c.hosts[1] = "ntp2.test.local";
+    c.hosts[2] = "ntp3.test.local";
+    c.n_hosts = 3;
     c.port = pf_mock_sntp_port(m);
     c.resolv_path = resolv;
     c.timeout_ms = 1000;
@@ -547,8 +606,8 @@ static void test_redirects(pf_mock *m, const char *resolv) {
     memset(&hc, 0, sizeof hc);
     hc.host = "qc.test.local";
     hc.port = pf_mock_https_port(m);
-    hc.ca_path = pf_mock_ca_path(m);
     hc.dns = &d;
+    arm_ca(pf_mock_ca_path(m));
     CHECK(pf_https_open(&h, &hc) == PF_HTTP_OK);
     memset(&req, 0, sizeof req);
     req.method = "GET";
@@ -580,6 +639,22 @@ static void test_redirects(pf_mock *m, const char *resolv) {
     CHECK(pf_https_request(h, &req, &resp) == PF_HTTP_REDIRECT);
     pf_mock_copy_stats(m, &st);
     CHECK(st.hit_omit == 1 && st.hit_done == 1);
+    req.path = "/redir-space";
+    CHECK(pf_https_request(h, &req, &resp) == PF_HTTP_REDIRECT);
+    pf_mock_copy_stats(m, &st);
+    CHECK(st.hit_done == 1);
+    req.path = "/cl-junk";
+    CHECK(pf_https_request(h, &req, &resp) == PF_HTTP_PROTO);
+    req.path = "/cl-dup";
+    CHECK(pf_https_request(h, &req, &resp) == PF_HTTP_PROTO);
+    req.path = "/cl-conflict";
+    CHECK(pf_https_request(h, &req, &resp) == PF_HTTP_PROTO);
+    req.path = "/cont-body";
+    CHECK(pf_https_request(h, &req, &resp) == PF_HTTP_PROTO);
+    req.path = "/cont-100";
+    memset(body, 0, sizeof body);
+    CHECK(pf_https_request(h, &req, &resp) == PF_HTTP_OK);
+    CHECK(resp.status == 200 && resp.body_len == 2 && memcmp(body, "OK", 2) == 0);
     pf_https_close(h);
 }
 
@@ -618,7 +693,8 @@ static void test_share_urls(void) {
     expect_url("https://share1.quickconnect.to/mo/sharing/AbCdEf/a.jpg",
                PF_SHARE_URL_OK, "share1", "AbCdEf");
     expect_url("  https://share1.quickconnect.to/mo/sharing/AbCdEf  ",
-               PF_SHARE_URL_OK, "share1", "AbCdEf");
+               PF_SHARE_URL_BAD, NULL, NULL);
+    expect_url("https://gofile.me/d/Ab CdEf", PF_SHARE_URL_BAD, NULL, NULL);
     expect_url("HTTPS://share1.quickconnect.to/mo/sharing/Abcdef",
                PF_SHARE_URL_OK, "share1", "Abcdef");
     expect_url("http://share1.quickconnect.to/mo/sharing/AbCdEf", PF_SHARE_URL_BAD, NULL, NULL);
@@ -708,8 +784,10 @@ void test_net(int *n, int *fail) {
     g_sets = 0;
     pf_clock_test_hooks(hook_now, hook_set);
     pf_log_set(on_log, NULL);
+    pf_time_test_floor_path("/tmp/pf1007-net-floor-absent");
     test_share_urls();
     CHECK(system("sh tests/check_sockets.sh") == 0);
+    CHECK(system("sh tests/check_clock.sh") == 0);
     test_udhcpc();
     test_ca_pin();
     if (!mkdtemp(root)) {
@@ -914,7 +992,7 @@ void test_net(int *n, int *fail) {
         pf_config_remove("synology.state");
         CHECK(pf_synology_load_file(conf, &c2) == PF_SY_OK);
         point_cfg(&c2, mock, photo, resolv);
-        snprintf(c2.ca_path, sizeof c2.ca_path, "%s", pf_mock_wrong_ca_path(mock));
+        arm_ca(pf_mock_wrong_ca_path(mock));
         pf_mock_reset_stats(mock);
         CHECK(pf_synology_sync_once(&c2) == PF_SY_TLS_FAILED);
         pf_mock_copy_stats(mock, &st);
@@ -1136,6 +1214,29 @@ void test_net(int *n, int *fail) {
 
     CHECK(secrets_absent());
     {
+        char full[256];
+        pf_mock_reset_stats(mock);
+        snprintf(full, sizeof full, "%s/ph-full", root);
+        pf_synology_storage_test_hook(1, 1000, 0);
+        rc = run_sync(mock, conf, full, resolv, NULL);
+        CHECK(rc == PF_SY_STORAGE_FULL);
+        CHECK(state_has("state=storage_full"));
+        CHECK(!ready_stem(full, "sy-1"));
+        pf_synology_storage_test_hook(1, (uint64_t)PF_STORAGE_RESERVE_BYTES + (uint64_t)PF_STORAGE_ITEM_BUDGET,
+                                      (uint64_t)PF_STORAGE_QUOTA_BYTES);
+        snprintf(full, sizeof full, "%s/ph-quota", root);
+        rc = run_sync(mock, conf, full, resolv, NULL);
+        CHECK(rc == PF_SY_STORAGE_FULL);
+        CHECK(!ready_stem(full, "sy-1"));
+        pf_synology_storage_test_hook(1,
+            (uint64_t)PF_STORAGE_RESERVE_BYTES + (uint64_t)PF_STORAGE_ITEM_BUDGET, 0);
+        snprintf(full, sizeof full, "%s/ph-room", root);
+        rc = run_sync(mock, conf, full, resolv, NULL);
+        CHECK(rc == PF_SY_OK);
+        CHECK(ready_stem(full, "sy-1"));
+        pf_synology_storage_test_hook(0, 0, 0);
+    }
+    {
         int tids[8];
         unsigned long inodes[8];
         int nt = pf_mock_tids(mock, tids, 8);
@@ -1147,7 +1248,6 @@ void test_net(int *n, int *fail) {
     pf_mock_stop(mock);
     free(g_jpeg);
     g_jpeg = NULL;
-
     {
         char svc[] = "/tmp/pf1007-svc-XXXXXX";
         char sphoto[256];
@@ -1173,6 +1273,9 @@ void test_net(int *n, int *fail) {
         }
     }
     CHECK(secrets_absent());
+    pf_synology_storage_test_hook(0, 0, 0);
+    pf_ca_test_hook(NULL, NULL, 0);
+    pf_time_test_floor_path(NULL);
     pf_clock_test_hooks(NULL, NULL);
     pf_log_set(NULL, NULL);
 }

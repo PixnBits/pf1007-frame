@@ -2,6 +2,10 @@
 #define PF_SYNOLOGY_H
 
 #include <stddef.h>
+#include <stdint.h>
+#include <sys/types.h>
+
+struct stat;
 
 /* Relay-only Synology Photos share-link fetcher.
    The password is read from a mode-0600 file and wiped after each sync.
@@ -21,8 +25,16 @@ enum {
     PF_SY_CANCELLED = 9,
     PF_SY_FAIL = 10,
     PF_SY_NOT_SUPPORTED = 11,
-    PF_SY_GOFILE = 12
+    PF_SY_GOFILE = 12,
+    PF_SY_STORAGE_FULL = 13
 };
+
+/* Free space kept back on the photo volume, and the photo store budget.
+   A new rendition pair needs PF_STORAGE_ITEM_BUDGET under both limits.
+   Nothing already stored is deleted to make room. */
+#define PF_STORAGE_RESERVE_BYTES (200u * 1024u * 1024u)
+#define PF_STORAGE_QUOTA_BYTES (1024u * 1024u * 1024u)
+#define PF_STORAGE_ITEM_BUDGET (8u * 1024u * 1024u)
 
 /* Parser results for a share link. Not written to synology.state as these
    numbers; load_file maps them onto the PF_SY_* states. */
@@ -44,9 +56,11 @@ typedef struct {
     char resolver[128];
     /* Test and deploy overrides. Empty means the production default. */
     char qc_host[256];
+    /* Test dial override. Empty builds <qc id>.<region>.quickconnect.to.
+       Not a config-file key. */
+    char relay_host[256];
     int https_port; /* 0 -> 443 */
     int ntp_port;   /* 0 -> 123 */
-    char ca_path[512];
     char resolv_path[512];
     char photo_dir[512];
     int (*cancel)(void);
@@ -76,5 +90,32 @@ void pf_synology_service_start(const char *config_dir, const char *photo_dir);
 void pf_synology_service_stop(void);
 
 const char *pf_synology_state_name(int st);
+
+/* 0 when s is 1..max_len of [A-Za-z0-9_-]. max_len is at most 128. */
+int pf_synology_id_token(const char *s, size_t max_len);
+
+/* Stem is "sy-" plus the id. The id must already be a token. */
+int pf_synology_stem_from_id(const char *id, char *out, size_t n);
+
+/* Unlink the three rendition names for id inside dir. Refuses any id that
+   is not a token, and any name that is not a single component. */
+int pf_synology_unlink_stem(const char *dir, const char *id);
+
+/* Load synology.index. Rows whose id or cache key is not a token are
+   counted and not used. Renditions of the kept rows are unlinked by the
+   stem rebuilt from the id. Returns the drop count, or -1 if dir cannot
+   be opened. */
+int pf_synology_forget_index(const char *dir);
+
+/* Parse a list object. kept is how many items passed the id checks.
+   dropped counts items whose id or cache key did not. */
+int pf_synology_count_list(const char *json, size_t n, int *kept, int *dropped);
+
+/* 1 when st is a regular 0600 file owned by uid. */
+int pf_config_file_ok(const struct stat *st, uid_t uid);
+
+/* Host tests. enabled 0 clears the hook. Ignored in the frame image.
+   avail is free bytes and used is bytes already in the photo store. */
+void pf_synology_storage_test_hook(int enabled, uint64_t avail, uint64_t used);
 
 #endif

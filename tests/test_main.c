@@ -259,6 +259,8 @@ static void test_backend(const char *dir) {
     CHECK(prefs.interval_s == 45 && prefs.shuffle == 0 && prefs.theme == 2 && prefs.setup_done == 1);
 }
 
+void test_sec(int *n, int *fail);
+
 int main(void) {
     char dir[] = "/tmp/pf1007-test-XXXXXX";
     char sub[256];
@@ -279,6 +281,7 @@ int main(void) {
     test_follow(&g_n, &g_fail);
     test_task4(&g_n, &g_fail);
     test_net(&g_n, &g_fail);
+    test_sec(&g_n, &g_fail);
     printf("%d tests, %d failures\n", g_n, g_fail);
     return g_fail ? 1 : 0;
 }

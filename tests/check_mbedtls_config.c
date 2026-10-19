@@ -17,6 +17,27 @@
 #ifndef MBEDTLS_SSL_SERVER_NAME_INDICATION
 #error "frame mbedtls config must send SNI"
 #endif
+#ifndef MBEDTLS_SHA384_C
+#error "frame mbedtls config must verify SHA-384 signatures"
+#endif
+#ifndef MBEDTLS_SHA512_C
+#error "frame mbedtls config must verify SHA-512 signatures"
+#endif
+#ifndef MBEDTLS_SHA1_C
+#error "frame mbedtls config must parse SHA-1 signed roots"
+#endif
+#ifndef MBEDTLS_ECDSA_C
+#error "frame mbedtls config must verify ECDSA certificates"
+#endif
+#ifndef MBEDTLS_ECP_DP_SECP384R1_ENABLED
+#error "frame mbedtls config must include secp384r1"
+#endif
+#ifndef MBEDTLS_ECP_DP_SECP521R1_ENABLED
+#error "frame mbedtls config must include secp521r1"
+#endif
+#ifndef MBEDTLS_PLATFORM_TIME_ALT
+#error "frame mbedtls config must use the pf clock for certificate time"
+#endif
 #ifdef MBEDTLS_SSL_SRV_C
 #error "frame mbedtls config must not include the TLS server"
 #endif

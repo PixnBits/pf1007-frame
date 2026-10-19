@@ -46,10 +46,16 @@ if [ "$got" != "$SHA" ]; then
 fi
 
 cfg_sha=$(sha256sum "$CONFIG" | awk '{print $1}')
+client_sha=$(sha256sum "$ROOT/src/net/pf_mbedtls_config.h" | awk '{print $1}')
+abi=""
+if [ "$MODE" = "armhf" ]; then
+    abi=" time64-offset64"
+fi
+stamp_body="$cfg_sha $client_sha $SHA $SOURCE_DATE_EPOCH$abi"
 stamp="$PREFIX/stamp"
 if [ -f "$PREFIX/lib/libmbedtls.a" ] && [ -f "$PREFIX/lib/libmbedx509.a" ] && \
    [ -f "$PREFIX/lib/libmbedcrypto.a" ] && [ -f "$stamp" ] && \
-   [ "$(cat "$stamp")" = "$cfg_sha $SHA $SOURCE_DATE_EPOCH" ]; then
+   [ "$(cat "$stamp")" = "$stamp_body" ]; then
     exit 0
 fi
 
@@ -73,7 +79,7 @@ if [ "$MODE" = "armhf" ]; then
         -DCMAKE_SYSTEM_NAME=Linux \
         -DCMAKE_SYSTEM_PROCESSOR=arm \
         -DCMAKE_C_COMPILER="$CC" \
-        -DCMAKE_C_FLAGS="-O2 -mfpu=neon -mfloat-abi=hard ${PREFIX_MAP}" \
+        -DCMAKE_C_FLAGS="-O2 -mfpu=neon -mfloat-abi=hard -D_TIME_BITS=64 -D_FILE_OFFSET_BITS=64 ${PREFIX_MAP}" \
         -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
         -DMBEDTLS_CONFIG_FILE="$CONFIG" \
         -DENABLE_PROGRAMS=OFF \
@@ -100,5 +106,5 @@ cmake --install "$BUILD"
 test -f "$PREFIX/lib/libmbedtls.a"
 test -f "$PREFIX/lib/libmbedx509.a"
 test -f "$PREFIX/lib/libmbedcrypto.a"
-printf '%s\n' "$cfg_sha $SHA $SOURCE_DATE_EPOCH" > "$stamp"
+printf '%s\n' "$stamp_body" > "$stamp"
 echo "mbedtls $MODE -> $PREFIX/lib/libmbedtls.a"

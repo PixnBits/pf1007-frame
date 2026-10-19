@@ -534,6 +534,28 @@ static int handle_request(pf_mock *m, mbedtls_ssl_context *ssl, const char *meth
     pthread_mutex_lock(&m->mu);
     opt = m->opt;
     pthread_mutex_unlock(&m->mu);
+    if (strcmp(path, "/cl-junk") == 0) {
+        const char *s = "HTTP/1.1 200 x\r\nContent-Length: 1abc\r\n\r\nZ";
+        return ssl_write_full(ssl, s, strlen(s));
+    }
+    if (strcmp(path, "/cl-dup") == 0) {
+        const char *s = "HTTP/1.1 200 x\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\nOK";
+        return ssl_write_full(ssl, s, strlen(s));
+    }
+    if (strcmp(path, "/cl-conflict") == 0) {
+        const char *s = "HTTP/1.1 200 x\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nAB";
+        return ssl_write_full(ssl, s, strlen(s));
+    }
+    if (strcmp(path, "/cont-100") == 0) {
+        const char *s = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 x\r\nContent-Length: 2\r\n\r\nOK";
+        return ssl_write_full(ssl, s, strlen(s));
+    }
+    if (strcmp(path, "/cont-body") == 0) {
+        const char *s = "HTTP/1.1 100 Continue\r\nContent-Length: 1\r\n\r\nX";
+        return ssl_write_full(ssl, s, strlen(s));
+    }
+    if (strcmp(path, "/redir-space") == 0)
+        return reply(ssl, 302, "Location: /a b\r\n", "", 0, "text/plain");
     if (strcmp(path, "/redir-cross") == 0) {
         pthread_mutex_lock(&m->mu);
         m->stats.hit_cross++;
@@ -855,13 +877,13 @@ static int make_certs(pf_mock *m) {
         "-addext basicConstraints=critical,CA:TRUE -out other.crt\n"
         "openssl ecparam -name prime256v1 -genkey -noout -out good.key\n"
         "openssl req -new -key good.key -subj /CN=qc.test.local "
-        "-addext subjectAltName=DNS:qc.test.local,DNS:share1.box.quickconnect.to,DNS:global.quickconnect.to "
+        "-addext subjectAltName=DNS:qc.test.local,DNS:relay.test.local,DNS:share1.box.quickconnect.to,DNS:global.quickconnect.to "
         "-addext keyUsage=digitalSignature -addext extendedKeyUsage=serverAuth -out good.csr\n"
         "openssl x509 -req -in good.csr -CA ca.crt -CAkey ca.key -CAcreateserial -sha256 "
         "-not_before 20200101000000Z -not_after 20350101000000Z -copy_extensions copy -out good.crt\n"
         "openssl ecparam -name prime256v1 -genkey -noout -out exp.key\n"
         "openssl req -new -key exp.key -subj /CN=qc.test.local "
-        "-addext subjectAltName=DNS:qc.test.local,DNS:share1.box.quickconnect.to,DNS:global.quickconnect.to "
+        "-addext subjectAltName=DNS:qc.test.local,DNS:relay.test.local,DNS:share1.box.quickconnect.to,DNS:global.quickconnect.to "
         "-addext keyUsage=digitalSignature -addext extendedKeyUsage=serverAuth -out exp.csr\n"
         "openssl x509 -req -in exp.csr -CA ca.crt -CAkey ca.key -CAcreateserial -sha256 "
         "-not_before 20190101000000Z -not_after 20200102000000Z -copy_extensions copy -out exp.crt\n"
