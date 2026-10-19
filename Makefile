@@ -55,7 +55,7 @@ TEST_SRCS := tests/test_main.c tests/test_task2.c tests/test_task3.c tests/test_
 	backend/backend_fake.c backend/share_secret.c backend/share_link.c backend/source_flow.c \
 	backend/store.c backend/wifi_sched.c platform/backlight.c platform/boot.c platform/light.c \
 	ui/kbd.c ui/screen_names.c ui/specbits.c $(PHOTO_SRCS) platform/trace.c \
-	platform/rotate270.c platform/ready.c ui/interval_steps.c \
+	platform/rotate270.c platform/ready.c platform/supervise.c ui/interval_steps.c \
 	backend/wpa_ctrl.c backend/network.c tests/test_wpa.c
 SCREEN_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/pngwrite.c \
 	platform/headless.c platform/backlight.c platform/fb_present.c tests/test_present.c \
@@ -67,7 +67,7 @@ SIM_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/sim_sdl.c 
 	$(wildcard third_party/lvgl/src/drivers/sdl/*.c)
 FRAME_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(FRAME_APP_SRCS) input/input.c input/mt.c \
 	platform/backlight.c platform/fb_present.c platform/fbdev_main.c platform/touch_svc.c \
-	platform/ready.c \
+	platform/ready.c platform/supervise.c \
 	$(PHOTO_SRCS) out/gen/placeholders.c \
 	out/gen/standin_10.c \
 	third_party/lvgl/src/drivers/display/fb/lv_linux_fbdev.c \

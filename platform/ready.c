@@ -17,6 +17,7 @@
 static char g_dir[512];
 static int g_dir_set;
 static int g_dev_only;
+static int g_servicing;
 static int g_wrote;
 static int g_logged;
 
@@ -30,6 +31,10 @@ void pf_ready_set_dir(const char *dir) {
 
 void pf_ready_set_dev_only(int on) { g_dev_only = on ? 1 : 0; }
 
+void pf_ready_set_servicing(int on) { g_servicing = on ? 1 : 0; }
+
+int pf_ready_is_up(void) { return g_wrote; }
+
 static const char *run_dir(void) {
     const char *env;
     if (g_dir_set) return g_dir;
@@ -37,6 +42,8 @@ static const char *run_dir(void) {
     if (env && env[0]) return env;
     return "/run/pf1007";
 }
+
+const char *pf_ready_dir(void) { return run_dir(); }
 
 static int ready_path(char *out, size_t n) {
     int w = snprintf(out, n, "%s/pf1007-ui.ready", run_dir());
@@ -77,7 +84,7 @@ int pf_ready_on_present(int past_handoff) {
     (void)past_handoff;
     return 0;
 #else
-    if (g_dev_only || !past_handoff) return 0;
+    if (g_dev_only || !past_handoff || !g_servicing) return 0;
     if (g_wrote) return 0;
     if (ready_path(path, sizeof path) != 0) {
         log_once();

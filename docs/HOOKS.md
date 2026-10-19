@@ -95,7 +95,7 @@ On `CTRL-EVENT-DISCONNECTED`, the action script releases the lease. The script h
 
 | out path | image path | mode | what |
 |---|---|---|---|
-| `out/frame/pf1007-ui` | `/usr/bin/pf1007-ui` | 0755 (link default; `make frame` does not chmod) | UI. `platform/fbdev_main.c` `main`. Includes `platform/ready.c`. |
+| `out/frame/pf1007-ui` | `/usr/bin/pf1007-ui` | 0755 (link default; `make frame` does not chmod) | UI. `platform/fbdev_main.c` `main`. Includes `platform/ready.c` and `platform/supervise.c`. |
 | `out/frame/share/pf1007/defaults/` | `/usr/share/pf1007/defaults/` | 0664 (source mode, `cp -f`) | `assets/defaults/*.{land.jpg,port.jpg,json}`. `pf_defaults_dir` in `photo/show.c`. |
 | `out/frame/share/doc/pf1007/fonts/OFL-Literata.txt` | `/usr/share/doc/pf1007/fonts/` | 0644 | OFL text. |
 | `out/frame/share/doc/pf1007/fonts/OFL-SourceSans3.txt` | `/usr/share/doc/pf1007/fonts/` | 0664 | OFL text. |
@@ -155,14 +155,16 @@ Frame creates the directories. The UI does not create `/run/pf1007`, `/var/lib/p
 | `/config/ui/upgrade_available` | same | 0644 | not written by this tree | Missing reads as 0 (`pf_boot_upgrade_available`). Non-zero does not increment the quick-restart count. |
 | `/data/photos` | survives reboot | UI uid | later fetcher; not this tree | Renditions. Default photo dir. |
 | `/var/lib/pf1007` | must survive reboot, on `/data` | 0770, group `pf1007` | PR #2 helper | `clock.floor`. If this path is RAM, the floor resets to the build instant each boot. |
-| `/run/pf1007` | RAM, init creates it | 0750, owner UI uid | UI writes files inside | Ready file, `wpa-reapply`, private wpa client dir. |
+| `/run/pf1007` | RAM, init creates it | 0750, owner UI uid | UI writes files inside | Ready file, heartbeat, healthy, `wpa-reapply`, private wpa client dir. |
 | `/run/pf1007/pf1007-ui.ready` | RAM | 0644 before umask | `pf_ready_on_present` | See Ready signal. |
+| `/run/pf1007/pf1007-ui.heartbeat` | RAM | 0644 before umask | `pf_supervise_pump` | See Heartbeat. Rewritten about every 5 s. |
+| `/run/pf1007/pf1007-ui.healthy` | RAM | 0644 before umask | `pf_supervise_pump` | See Healthy. Written once. Clean exit leaves it. The next UI start removes it. |
 | `/run/pf1007/wpa/` | RAM | 0750 | `ensure_client_dir` in `backend/wpa_ctrl.c` | Private directory for the wpa client socket. Created only when `/run/pf1007` already exists. |
 | `/etc/resolv.conf` | RAM | script | PR #2 udhcpc script only | Nameservers. |
 | `/run/pf1007/wpa-reapply` | RAM | touch | `touch_reapply` in `backend/wpa_ctrl.c`, after the creds rename | Reapply trigger. Contents ignored. |
 | `/run/wpa_supplicant/wlan0` | RAM | group `pf1007` | wpa_supplicant, Frame | Control socket. The UI connects from `backend/wpa_ctrl.c`. It does not create this socket. |
 
-Atomic write (`pf_config_write`): temp in the same directory, `O_CREAT|O_EXCL|O_WRONLY`, mode 0600 when `secret` is non-zero and 0644 otherwise, fsync the file, `rename`, fsync the directory. No `chmod` after create. A crashed temp name is abandoned and a second name is tried. The ready file uses the same shape in `pf_ready_on_present`.
+Atomic write (`pf_config_write`): temp in the same directory, `O_CREAT|O_EXCL|O_WRONLY`, mode 0600 when `secret` is non-zero and 0644 otherwise, fsync the file, `rename`, fsync the directory. No `chmod` after create. A crashed temp name is abandoned and a second name is tried. The ready file uses the same shape in `pf_ready_on_present`. The heartbeat and healthy files use the same shape in `write_atomic` in `platform/supervise.c` (mode 0644, `O_CLOEXEC`). A missing run directory does not create it and does not exit: the in-memory heartbeat stamp still advances.
 
 Umask applies. The shipped unit should use umask 022 so 0644 and 0600 stay as passed. 0600 and 0700 are unchanged by umask 022.
 
@@ -202,12 +204,12 @@ Backlight is a direct sysfs write by the UI (`pf_backlight_sysfs` in `platform/b
 
 ## Device nodes
 
-Discovery is by name, except the framebuffer and the backlight, which are fixed paths. A missing input or backlight logs and the UI continues. A missing framebuffer exits 1.
+Discovery is by name, except the framebuffer and the backlight, which are fixed paths. A missing power key or backlight logs one line and the UI continues. A missing framebuffer exits 3. A missing touch exits 4. Those lines go to stderr. Nothing is written to `/dev/fb0` as an error.
 
 | device | how | if missing |
 |---|---|---|
-| `/dev/fb0` | fixed path. `lv_linux_fbdev_set_file` then `map_fb` (`open` `O_RDWR`) in `platform/fbdev_main.c` | `pf1007: /dev/fb0 unavailable`, exit 1, ready file left as it was. If `set_file` works and `map_fb` fails: `pf1007: framebuffer map failed; stock flush kept`, and the ready file is still written after handoff. |
-| touch | `pf_input_scan_dir("/dev/input", "silead_ts", pf_evdev_read_name, ...)` in `input/input.c`. Only `event` plus digits. `EVIOCGNAME` must match exactly. Then `O_RDONLY\|O_CLOEXEC\|O_NONBLOCK`. | `pf1007: silead_ts not found`. UI runs without touch. |
+| `/dev/fb0` | fixed path. `lv_linux_fbdev_set_file` then `map_fb` (`open` `O_RDWR`) in `platform/fbdev_main.c` | `pf1007: /dev/fb0 unavailable`, exit 3. Ready file left as it was. If `set_file` works and `map_fb` fails: `pf1007: framebuffer map failed; stock flush kept`, and the ready file is still written after handoff once the main loop is servicing. |
+| touch | `open_touch_fd` in `platform/fbdev_main.c`. Same name scan as `pf_input_scan_dir("/dev/input", "silead_ts", ...)`, then `O_RDONLY\|O_CLOEXEC\|O_NONBLOCK`. The scan itself logs nothing. | `pf1007: touch open failed`, exit 4. One line. The same line and code if a later reopen in the loop fails. |
 | power key | `open_named("axp20x-pek")`, same scan. `EV_KEY` / `KEY_POWER`. | `pf1007: input axp20x-pek not found`. |
 | backlight | `pf_backlight_sysfs(NULL)` → `/sys/class/backlight/backlight`. Reads `max_brightness`. Writes `brightness` and `bl_power` (blank 4, unblank 0). | `pf1007: backlight unavailable`. |
 | light | not opened. `pf_app_init` calls `pf_light_fake` (`platform/light.c`). No `/sys` node. | no failure. Night with no reading is 35%. Day curve is in `pf_light_percent`. |
@@ -219,42 +221,45 @@ Power key (`pf_power_event`, `pf_power_tick` in `input/input.c`): release before
 
 ## Exit codes and signals
 
-`platform/fbdev_main.c` `main`:
+`platform/fbdev_main.c` `main`. Every fatal path logs one stderr line, then exits with that code. Usage prints the parser error. Codes 2, 3, and 4 use `pf_exit_line` in `platform/supervise.c`. Code 5 uses the watchdog's own line when it has one, and `pf_exit_line` otherwise. Nothing is drawn to `/dev/fb0`. There is no reboot-requested code. Reboot, poweroff, and factory reset are NOT YET (item 5).
 
-| code | when | supervisor |
-|---:|---|---|
-| 0 | `--list-screens` | Not a failure. Does not touch the ready file. |
-| 0 | `SIGTERM` or `SIGINT`. `pf_ready_on_exit`, then `return 0`. | Not a failure. `Restart=on-failure` must not count exit 0. |
-| 1 | `pf_cli_parse` failed. stderr `pf1007: <error>`. | Failure. Ready file not removed (the process never took the fb). |
-| 1 | `lv_linux_fbdev_create` or `set_file("/dev/fb0")` failed. | Failure. Ready file not removed. |
+| code | when | stderr | supervisor |
+|---:|---|---|---|
+| 0 | `--list-screens` | none | Not a failure. Does not touch the ready file. |
+| 0 | `SIGTERM` or `SIGINT`. Stop the watchdog, `pf_app_shutdown` joins the photo worker, `pf_supervise_shutdown` drops the heartbeat file, `pf_ready_on_exit`, then `return 0`. | none | Not a failure. `Restart=on-failure` must not count exit 0. |
+| 1 | `pf_cli_parse` failed. | `pf1007: <error>` | Failure. Ready file not removed (the process never took the fb). |
+| 2 | Config directory exists but cannot be opened (`EACCES`, `EIO`, `ENOTDIR`, or `pf_config_debug_unreadable`). A missing directory is first boot (SPEC T5, screen 01), not this code. | `pf1007: config unreadable` | Failure. |
+| 3 | `lv_linux_fbdev_create` or `set_file("/dev/fb0")` failed, or `PF_FAULT_DISPLAY`. | `pf1007: /dev/fb0 unavailable` | Failure. Ready file not removed. |
+| 4 | Touch node missing at start, or a later reopen fails, or `PF_FAULT_TOUCH`. | `pf1007: touch open failed` | Failure. |
+| 5 | Fatal internal. Watchdog: main-loop stamp or a worker stamp older than 10 s, or a UI lock that waited 1 s. Also `PF_FAULT_INTERNAL`, or the supervise object failed to start. | one of the lines below | Failure. The watchdog thread `fflush`es and `_exit(5)` so the code is the process status. |
 
-No other UI exit code. The loop does not return on its own.
+Code 5 lines, one each: `pf1007: main loop heartbeat stale`, `pf1007: worker heartbeat stale`, `pf1007: worker lock timed out`, and `pf1007: fatal internal error` when no more specific line applies.
 
-`SIGTERM` and `SIGINT` use `sigaction` without `SA_RESTART` (`on_quit` sets `g_quit`). `poll` returns and the loop unlinks the ready file. A signal during `pf_app_boot_begin` / `pf_app_boot_finish` is noticed at the `while (!g_quit)` test. Boot itself does not poll. If handoff already wrote the file, the exit unlinks it.
+`SIGTERM` and `SIGINT` use `sigaction` without `SA_RESTART` (`on_quit` sets `g_quit` and returns). The handler does no other work. `poll` and `usleep` on the main thread use a timeout of at most `PF_POLL_CAP_MS` (1000). A signal during `pf_app_boot_begin` / `pf_app_boot_finish` is noticed at the `while (!g_quit)` test. Boot itself does not poll. After the flag is seen the main thread finishes any atomic write already in progress (`EINTR` retries the write), stops the watchdog, joins the photo worker, unlinks the heartbeat file, unlinks the ready file, and returns 0. That stop is within 1 s: the wait is capped at 1 s and is interrupted, and the worker is signaled rather than left in `pthread_cond_wait`.
 
-`SIGHUP` is not caught. The default kills the process, the ready file can remain, and the supervisor counts a failure. The next start that opens `/dev/fb0` unlinks that file (`pf_ready_on_exit` after a successful `set_file`), including a `--screen` run.
+`SIGHUP` is not caught. The default kills the process, the ready file can remain, and the supervisor counts a failure. The next start that opens `/dev/fb0` unlinks that file (`pf_ready_on_exit` after a successful `set_file`), including a `--screen` run. The same start unlinks a stale heartbeat and a stale healthy file (`pf_supervise_clear_files`).
 
-`SIGKILL` and a crash leave the file. It is stale until the next successful fb open. The supervisor should treat a ready file whose `pid=` is not the live `pf1007-ui` as stale, and should not treat "file missing" during B0/B1/B2 as unhealthy. The file is written only after handoff.
+`SIGKILL` and a crash leave the ready file. It is stale until the next successful fb open. The supervisor should treat a ready file whose `pid=` is not the live `pf1007-ui` as stale, and should not treat "file missing" during B0/B1/B2 as unhealthy. The file is written only after handoff, and only once the main loop is servicing input.
 
-Simulator (`platform/sim_sdl.c`): 1 on bad arguments or if the SDL window fails, 0 on `--list-screens`, otherwise an infinite loop. No signal handler. No ready file.
+Simulator (`platform/sim_sdl.c`): 1 on bad arguments or if the SDL window fails, 0 on `--list-screens`, otherwise an infinite loop. No signal handler. No ready file, no heartbeat, no watchdog. Its poll timeout is still capped at 1 s (`pf_poll_bound_ms`).
 
 Prescaler: see Binaries. Not supervised.
 
 PR #2 timeset codes are in Clock. The fetcher thread has no exit code of its own.
 
-Quick restarts are a different counter from the supervisor. `<config>/ui/quick_restarts` is written by `pf_boot_quick_begin` at splash start (`platform/boot.c`). `pf_quick_step` starts a new chain when `splash_ms` is missing, when `CLOCK_REALTIME` went backward, or when the gap is greater than 30000 ms. Otherwise it increments. Count `>= 3` opens screen 11 (`leave_splash` when `g_boot_recovery`). `pf_boot_quick_clear` runs from `pf_app_idle` only while the splash is still up and `CLOCK_BOOTTIME >= 30000`. A handoff before 30 s does not clear the file. This is not U-Boot bootcount and not `fw_printenv`.
+Quick restarts are a different counter from the supervisor. `<config>/ui/quick_restarts` is written by `pf_boot_quick_begin` at splash start (`platform/boot.c`). `pf_quick_step` starts a new chain when `splash_ms` is missing, when `CLOCK_REALTIME` went backward, or when the gap is greater than 30000 ms. Otherwise it increments. `upgrade_available` non-zero does not increment and does not arm the clear. Count `>= 3` makes the splash land on screen 11 (`pf_boot_landing` from `leave_splash` when `g_boot_recovery`). `pf_boot_quick_clear` runs from `pf_app_idle` once `CLOCK_BOOTTIME >= 30000`, including after handoff, and only when this process armed the counter (`g_quick_armed`, set in `pf_app_boot_begin` when `upgrade_available` is 0). `pf_app_test_launch` does not arm it, so screenshots and asan do not write the file. This is not U-Boot bootcount and not `fw_printenv`.
 
-Supervisor, SPEC §17.8 and §17.11 item 6: `Restart=on-failure`, `RestartSec=1`, `StartLimitBurst=3`, `StartLimitIntervalSec=60`, `StartLimitAction=reboot`. Exit 0 must not increment that counter.
+Supervisor, SPEC §17.8 and §17.11 item 6, owned by PF1007 Frame. This repo does not install the unit. The unit should be `Restart=on-failure`, `RestartSec=1`, `StartLimitBurst=3`, `StartLimitIntervalSec=60`, `StartLimitAction=reboot`. Exit 0 must not increment that counter. Exits 2, 3, 4, and 5 must. A worker that dies or stops stamping is fatal (exit 5). This process does not replace that worker in place.
 
 ## Ready signal
 
-The one health signal is the ready file. There is no heartbeat file and no sd_notify.
+The ready file is the signal that the first real frame is on screen and the main loop is servicing input. Heartbeat and healthy are separate files, below. There is no sd_notify.
 
 | | |
 |---|---|
 | path | `$PF_RUN_DIR/pf1007-ui.ready`, or `/run/pf1007/pf1007-ui.ready` |
 | writer | `pf_ready_on_present` in `platform/ready.c`, called from `frame_flush` after `lv_display_flush_ready` |
-| when | once, on the first present after handoff. `pf_app_past_splash` (`ui/app.c`) is `g_boot_ready && !g_splashing`. `leave_splash` clears the splash and sets `g_boot_ready` before `go`, so the first flush of 01, 11, 20, or 20e writes it. B0, B1, and B2 do not. |
+| when | once, on the first present after handoff, and only after `pf_ready_set_servicing(1)`. The frame main loop sets that at the start of the input loop, then calls `pf_ready_on_present`. `set_servicing` itself does not write. A present during `pf_app_boot_finish`, before that loop, does not write. `pf_app_past_splash` (`ui/app.c`) is `g_boot_ready && !g_splashing`. `leave_splash` clears the splash and sets `g_boot_ready` before `go`, so the first servicing present of 01, 11, 20, or 20e writes it. B0, B1, and B2 do not. |
 | bytes | `pid=<pid>\nmono_ms=<CLOCK_MONOTONIC ms>\nbuild=<git sha>\n` |
 | build | `-DPF_BUILD_SHA=` from `git rev-parse HEAD` (`Makefile` `PF_BUILD_SHA`). `unknown` if git is missing. Passed into the frame docker build with `-e`. |
 | atomic | temp `.<name>.tmp.<pid>` in the same directory, mode 0644, fsync, rename, fsync the directory. The UI does not create the directory. A missing directory logs `pf1007: ready file not written` once and the next present retries. |
@@ -262,12 +267,51 @@ The one health signal is the ready file. There is no heartbeat file and no sd_no
 | clean exit | `pf_ready_on_exit` unlinks it. A missing file is success. |
 | `--screen` | `pf_ready_set_dev_only(1)`. Never written. A stale file is still removed after `/dev/fb0` opens. |
 | screenshots, sim, asan | `platform/ready.c` is not in `SCREEN_SRCS`, `SIM_SRCS`, or `ASAN_SRCS`. `#ifdef PF_SCREENSHOTS` in `pf_ready_on_present` returns 0 if that file is ever compiled into a screenshot. |
-| stock flush | if `map_fb` fails, `frame_flush` is not installed. `platform/fbdev_main.c` calls `pf_ready_on_present` after `pf_app_boot_finish` and after each `pf_app_idle`. |
+| stock flush | if `map_fb` fails, `frame_flush` is not installed. `platform/fbdev_main.c` calls `pf_ready_on_present` after `pf_app_boot_finish` (servicing still 0, so that call does not write) and from the input loop. |
 | `$NOTIFY_SOCKET` | not supported |
 
-Tests in `test_ready` (`tests/test_main.c`): dev-only writes nothing; `past_handoff` 0 writes nothing; the first 1 writes once with this pid, a `mono_ms`, the build sha, and mode 0644; the second call keeps the same bytes, inode, and mtime; exit removes the file; a failed write retries; `platform/headless.c` and `platform/sim_sdl.c` do not mention `pf_ready`; the screenshot and asan binaries do not contain `pf1007-ui.ready`.
+Tests in `test_ready` (`tests/test_main.c`): dev-only writes nothing; `past_handoff` 0 writes nothing; servicing 0 writes nothing; the first present with servicing 1 writes once with this pid, a `mono_ms`, the build sha, and mode 0644; the second call keeps the same bytes, inode, and mtime; exit removes the file; a failed write retries; `platform/headless.c` and `platform/sim_sdl.c` do not mention `pf_ready`; the screenshot and asan binaries do not contain `pf1007-ui.ready` or `pf1007-ui.heartbeat`.
 
 No fetcher ready file. The fetcher is not in this tree. On `cfcbbdd` the thread's status is `synology.state`, not a ready file.
+
+## Heartbeat
+
+The main loop is the only writer. `pf_supervise_pump` in `platform/supervise.c` runs at the start of each input-loop turn and again after `pf_app_idle`.
+
+| | |
+|---|---|
+| path | `$PF_RUN_DIR/pf1007-ui.heartbeat`, or `/run/pf1007/pf1007-ui.heartbeat` |
+| period | `PF_HEARTBEAT_MS` (5000). The file is rewritten when the monotonic stamp has moved at least that far, and on the first pump. |
+| bytes | `beat=<counter>\nmono_ms=<CLOCK_MONOTONIC ms of this rewrite>\n` |
+| memory stamp | every pump, including pumps that do not rewrite the file. `CLOCK_MONOTONIC`. The watchdog reads this, not the file. |
+| block hook | `pf_supervise_test_block` freezes the pump. The file and the memory stamp both stop. Production does not set it. |
+| clean exit | `pf_supervise_shutdown` unlinks the file. A missing file is success. |
+| next start | `pf_supervise_clear_files` unlinks it before the loop. |
+| `--screen` | the loop still heartbeats. Ready and healthy stay unwritten. |
+| missing directory | the memory stamp still advances. The process does not exit. |
+
+## Healthy
+
+Frame's 2-minute boot commit reads this file. This repo does not set `upgrade_available=0` and does not reset bootcount. Those stay on the commit script.
+
+| | |
+|---|---|
+| path | `$PF_RUN_DIR/pf1007-ui.healthy`, or `/run/pf1007/pf1007-ui.healthy` |
+| when | once, when the ready file is already up and pumps have continued for `PF_HEALTHY_MS` (120000) of `CLOCK_BOOTTIME` measured from the boot time of the pump that first saw ready, and no watchdog trip has been recorded. A monotonic gap greater than `PF_WATCH_STALE_MS` (10000) records a trip. After a trip this process does not write the file. |
+| bytes | `boot_ms=<CLOCK_BOOTTIME ms>\nbeat=<counter>\n` |
+| clean exit | the file is left in place. The heartbeat file is removed. |
+| next start | `pf_supervise_clear_files` removes it. A new 120 s window starts with the new process. |
+| before ready | not written. B0, B1, and B2 do not create it. `--screen` does not create it. |
+
+## Watchdog
+
+One thread, started from `platform/fbdev_main.c` after the framebuffer and the touch node are open and after boot has finished. Tick `PF_WATCH_TICK_MS` (200), on a `CLOCK_MONOTONIC` condition wait so the thread itself is bounded.
+
+The stale limit is `PF_WATCH_STALE_MS` (10000), strictly greater-than. It sits well above the worst legitimate main-thread stall in `docs/LATENCY.md`: a naive rotated blit at 233 ms, a device rotate-and-copy at 82–99 ms, and a rendition decode (off the main thread) at 29–59 ms. 10 s is about 40 times the 233 ms anchor. The main loop's poll and `usleep` are capped at 1 s. UI-side worker locks use `pthread_mutex_timedlock` of 1 s (`CLOCK_REALTIME`); a timeout sets the wedged flag and the watchdog exits 5 with `pf1007: worker lock timed out`. The photo worker stamps liveness on entry, after a decode, and every 2 s while idle (`pthread_cond_timedwait` on `CLOCK_MONOTONIC`). A dead or hung worker is exit 5 (`pf1007: worker heartbeat stale`). It is not restarted in this process.
+
+A memory stamp that was never written (`last_mono < 0`) is not stale: the watchdog does not fire before the first pump. `request_stop` is checked before `_exit`, so a `SIGTERM` that wins the race is exit 0 rather than exit 5. The main thread calls `pf_supervise_request_stop` before `pf_app_shutdown` joins the photo worker, then `pf_supervise_shutdown` joins the watchdog.
+
+`platform/supervise.c` is linked into `pf1007-ui` and `pf1007-test` only. Screenshots, the simulator, and asan do not link it. Tests: `test_exit_codes`, `test_sigterm_join`, `test_ready`, `test_heartbeat`, `test_watchdog`, `test_healthy`, `test_quick`.
 
 ## Privileged requests
 
@@ -372,7 +416,8 @@ Item 8, decision N: no USB root console in the shipped image. A USB serial root 
 | `--screen`, `--list-screens` | compiled in (`pf_cli_parse` is in `UI_SRCS`) | the unit must not pass `--screen`. There is no `#ifdef` that strips the flag. |
 | `PF_TRACE` | compiled in, off unless the variable is exactly `1` | leave it unset |
 | `pf_config_debug_fail`, `pf_trace_test_set` | linked, because `config/config.c` and `platform/trace.c` are in the frame link | `platform/fbdev_main.c` never calls them |
-| ready file | written after handoff | `--screen` and the screenshot binary do not write it |
+| ready file | written after handoff, once the main loop is servicing | `--screen` and the screenshot binary do not write it. `platform/ready.c` is not in `SCREEN_SRCS`, `SIM_SRCS`, or `ASAN_SRCS`. |
+| heartbeat, healthy, watchdog | frame binary, main loop and one thread | `platform/supervise.c` is not in screenshots, sim, or asan. `--screen` heartbeats and does not write healthy. |
 | `pf1007-screens`, `pf1007-sim`, `pf1007-test`, `pf1007-asan`, `pf1007-prescale` | not copied by `make frame` | host / dev only |
 | USB serial root shell | not in this repo | dev and test images only |
 
@@ -386,7 +431,7 @@ Same shape as SPEC §17.11. These are the hook items. SPEC §17.11 items 1–5 a
 2. [ ] Create the non-root UI uid and group `pf1007`. Members are that uid only. Device nodes as in Users and privileges.
 3. [ ] `/data` on the SD ext4. Bind `/config` from `/data/config`. Put `/var/lib/pf1007` on `/data`. Create `/run/pf1007` mode 0750, owned by the UI uid. `/etc` stays RAM.
 4. [ ] Start `pf1007-ui` as that uid after `/dev/fb0` is up. Do not pass `--screen`. Do not set `PF_TRACE`. Umask 022. `SIGTERM` is a clean stop (exit 0).
-5. [ ] Supervisor: `Restart=on-failure`, `RestartSec=1`. Three failures in 60 s reboot. Exit 0 is not a failure. Ready means `/run/pf1007/pf1007-ui.ready` exists and `pid=` is this process, after handoff, not during B0.
+5. [ ] Supervisor: `Restart=on-failure`, `RestartSec=1`, `StartLimitBurst=3`, `StartLimitIntervalSec=60`, `StartLimitAction=reboot`. Exit 0 is not a failure. Exits 2, 3, 4, and 5 are. Ready means `/run/pf1007/pf1007-ui.ready` exists and `pid=` is this process, after the first presented frame once the main loop is servicing, not during B0. Heartbeat is `/run/pf1007/pf1007-ui.heartbeat` about every 5 s. Healthy is `/run/pf1007/pf1007-ui.healthy` once, after 120 s continuous from ready. The boot-commit script reads healthy. This repo does not clear bootcount and does not write `upgrade_available=0`.
 6. [ ] `wpa_supplicant` without `update_config`. Control socket group `pf1007`. RAM config generated from `/config/secrets/wifi.conf` when that file exists. inotify on `/run/pf1007/wpa-reapply`. The writer is `backend/wpa_ctrl.c` (rename, then touch).
 7. [ ] Root `wpa_cli -a` runs the udhcpc command in DHCP hook on connect, and releases on disconnect. No UI verb for DHCP.
 8. [ ] When PR #2 is merged: `pf1007-timeset` from the initrd, `setcap cap_sys_time=ep` at boot on tmpfs, UI without `CAP_SYS_TIME`. A root SNTP fallback keeps the Clock policy. `getrandom` must not block.
@@ -407,7 +452,7 @@ F1–F12, with Frame's answers of 2026-10-19. Each row is what Frame supplies.
 | F6 | Root `wpa_cli -a` action script. On `CONNECTED`: `udhcpc -i wlan0 -s /usr/share/pf1007/udhcpc.script -q -n -t 5`. Release on `DISCONNECTED`. No privileged UI request for DHCP. | `/usr/share/pf1007/udhcpc.script` | Every association, once PR #2 has installed the script |
 | F7 | `/etc` is RAM. Only the udhcpc script writes `/etc/resolv.conf`. The PR #2 fetcher reads up to 3 nameservers. | `/etc/resolv.conf` | After DHCP |
 | F8 | Outbound only: UDP 53, UDP 123, TCP 443. No listening socket in our processes. The wpa client socket is a connected datagram endpoint. Photo-dir inotify is not a service. | firewall; no inbound | Runtime |
-| F9 | Start `/usr/bin/pf1007-ui` as the UI uid after the fb is up. Args may be omitted: config `/config` (`PF_CONFIG_DIR` or `--config-dir`), photos `/data/photos` (`--photo-dir`, else `<config>/photo_dir`, else the default). `SIGTERM` exits 0 and removes the ready file. Do not pass `--screen`. Ready is `/run/pf1007/pf1007-ui.ready` after the first frame past B0. Supervisor as in Exit codes. | `pf1007-ui`, `/run/pf1007/pf1007-ui.ready` | Every boot |
+| F9 | Start `/usr/bin/pf1007-ui` as the UI uid after the fb is up. Args may be omitted: config `/config` (`PF_CONFIG_DIR` or `--config-dir`), photos `/data/photos` (`--photo-dir`, else `<config>/photo_dir`, else the default). `SIGTERM` exits 0 within 1 s, joins workers, and removes the ready file and the heartbeat file. Do not pass `--screen`. Ready is `/run/pf1007/pf1007-ui.ready` after the first servicing frame past B0. Heartbeat and healthy are the files in Heartbeat and Healthy. Supervisor as in Exit codes. The 2-minute commit reads healthy; bootcount and `upgrade_available=0` stay on that script. | `pf1007-ui`, `/run/pf1007/pf1007-ui.ready`, `/run/pf1007/pf1007-ui.heartbeat`, `/run/pf1007/pf1007-ui.healthy` | Every boot |
 | F10 | `getrandom` must not block. This tree does not call it. PR #2's TLS and DNS do. | kernel CRNG | Before the first fetch |
 | F11 | stderr to the journal or serial, never `/dev/fb0`. No passwords, session ids, or share links in the log. | journal | Runtime |
 | F12 | USB serial root shell in dev and test images only. None on the shipped image (item 8). The fake setup UI writes `/config/secrets/synology.conf` on success. The frame binary does not, until the fetcher merges; until then N places the file by hand, mode 0600, owner the UI uid. | `/config/secrets/synology.conf` | Dev images; hand-placed until the fetcher is linked into the frame binary |

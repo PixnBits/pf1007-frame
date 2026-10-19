@@ -3,6 +3,7 @@
 
 #include "panel.h"
 
+#include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -58,6 +59,10 @@ static int g_aff_calls;
 static int g_aff_logged;
 static cpu_set_t g_aff_mask;
 static int g_aff_nset;
+static int g_live_on;
+static int64_t g_live_ms;
+static int g_wedged;
+static int g_cond_mono;
 
 _Static_assert(PF_PHOTO_CACHE_BUDGET == 24576000, "photo cache budget");
 _Static_assert(PF_PHOTO_CACHE_BUDGET <= PF_PHOTO_PIXEL_MAX, "photo pixels over 32 MB");
@@ -119,6 +124,38 @@ static void pin_off_ui(pf_worker_t *w) {
     }
 }
 
+static void live_touch(void) {
+    struct timespec ts;
+    int64_t ms;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    ms = (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+    __atomic_store_n(&g_live_ms, ms, __ATOMIC_RELAXED);
+}
+
+static void cond_abs(struct timespec *ts, int ms) {
+    clockid_t clk = g_cond_mono ? CLOCK_MONOTONIC : CLOCK_REALTIME;
+    clock_gettime(clk, ts);
+    ts->tv_sec += ms / 1000;
+    ts->tv_nsec += (long)(ms % 1000) * 1000000L;
+    if (ts->tv_nsec >= 1000000000L) {
+        ts->tv_sec++;
+        ts->tv_nsec -= 1000000000L;
+    }
+}
+
+/* UI-thread lock. 1 s bound. A timeout marks the worker wedged. */
+static int lock_ui(pthread_mutex_t *mu) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_REALTIME, &ts) != 0) {
+        pthread_mutex_lock(mu);
+        return 0;
+    }
+    ts.tv_sec += 1;
+    if (pthread_mutex_timedlock(mu, &ts) == 0) return 0;
+    __atomic_store_n(&g_wedged, 1, __ATOMIC_RELAXED);
+    return -1;
+}
+
 static void wait_stall(void) {
     pthread_mutex_lock(&g_stall_mu);
     while (g_stall) pthread_cond_wait(&g_stall_cv, &g_stall_mu);
@@ -162,6 +199,7 @@ static void *worker_main(void *arg) {
     pthread_mutex_lock(&w->mu);
     w->pin_done = 1;
     pthread_mutex_unlock(&w->mu);
+    live_touch();
     for (;;) {
         int slot = -1;
         unsigned gen = 0;
@@ -176,18 +214,24 @@ static void *worker_main(void *arg) {
         memset(&dec, 0, sizeof dec);
         pthread_mutex_lock(&w->mu);
         while (!w->stop && slot < 0) {
+            struct timespec ts;
             if (find_job(w, &slot, &gen)) {
                 portrait = w->ori[slot];
                 snprintf(path, sizeof path, "%s", w->path[slot]);
                 break;
             }
-            pthread_cond_wait(&w->cv, &w->mu);
+            /* Wake on a job, on stop, or every 2 s so an idle thread stays live. */
+            cond_abs(&ts, 2000);
+            pthread_cond_timedwait(&w->cv, &w->mu, &ts);
+            live_touch();
         }
         pthread_mutex_unlock(&w->mu);
         if (w->stop && slot < 0) break;
         if (slot < 0) continue;
         /* Before any pixel write, so a test can hold the miss across taps. */
+        live_touch();
         wait_stall();
+        live_touch();
         pthread_mutex_lock(&w->mu);
         if (w->stop || w->gen[slot] != gen) {
             pthread_mutex_unlock(&w->mu);
@@ -231,6 +275,7 @@ static void *worker_main(void *arg) {
         if (ok && pf_panel_place(dst, ow, oh, ow * 4, portrait, w->panel[slot], 800 * 4))
             panel_ok = 1;
         ms = (int)(mono_ms() - t0);
+        live_touch();
         pthread_mutex_lock(&w->mu);
         if (!w->stop && w->gen[slot] == gen) {
             if (ok) {
@@ -291,15 +336,25 @@ pf_worker_t *pf_worker_create(const pf_decoder_ops_t *ops, int max_w, int max_h)
         pf_worker_destroy(w);
         return NULL;
     }
-    if (pthread_cond_init(&w->cv, NULL) != 0) {
-        pthread_mutex_destroy(&w->mu);
-        pf_worker_destroy(w);
-        return NULL;
+    {
+        pthread_condattr_t attr;
+        pthread_condattr_init(&attr);
+        if (pthread_condattr_setclock(&attr, CLOCK_MONOTONIC) == 0) g_cond_mono = 1;
+        if (pthread_cond_init(&w->cv, &attr) != 0) {
+            pthread_condattr_destroy(&attr);
+            pthread_mutex_destroy(&w->mu);
+            pf_worker_destroy(w);
+            return NULL;
+        }
+        pthread_condattr_destroy(&attr);
     }
     w->sync_ok = 1;
     w->ui_cpu = g_ui_cpu_override >= 0 ? g_ui_cpu_override : sched_getcpu();
     w->wake = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    live_touch();
+    __atomic_store_n(&g_live_on, 1, __ATOMIC_RELAXED);
     if (pthread_create(&w->th, NULL, worker_main, w) != 0) {
+        __atomic_store_n(&g_live_on, 0, __ATOMIC_RELAXED);
         pf_worker_destroy(w);
         return NULL;
     }
@@ -310,6 +365,8 @@ pf_worker_t *pf_worker_create(const pf_decoder_ops_t *ops, int max_w, int max_h)
 void pf_worker_destroy(pf_worker_t *w) {
     int slot;
     if (!w) return;
+    /* Drop liveness before join so a stopping thread is not a hung worker. */
+    __atomic_store_n(&g_live_on, 0, __ATOMIC_RELAXED);
     /* A stalled decode must not block join. */
     pf_worker_test_stall(0);
     if (w->started) {
@@ -336,7 +393,7 @@ int pf_worker_request(pf_worker_t *w, int slot, const char *path, int portrait) 
     int queued = 0;
     if (!w || slot < 0 || slot > 2) return 0;
     portrait = portrait ? 1 : 0;
-    pthread_mutex_lock(&w->mu);
+    if (lock_ui(&w->mu) != 0) return 0;
     if (!path || !path[0]) {
         w->path[slot][0] = 0;
         w->ok[slot] = 0;
@@ -363,7 +420,7 @@ int pf_worker_request(pf_worker_t *w, int slot, const char *path, int portrait) 
 int pf_worker_take(pf_worker_t *w, int slot, pf_worker_frame_t *out) {
     if (!w || !out || slot < 0 || slot > 2) return 0;
     memset(out, 0, sizeof *out);
-    pthread_mutex_lock(&w->mu);
+    if (lock_ui(&w->mu) != 0) return 0;
     /* A newer request supersedes an unread frame. Do not hand that frame out. */
     if (w->published[slot] == 0 || w->published[slot] != w->gen[slot] ||
         w->published[slot] == w->taken[slot]) {
@@ -380,7 +437,7 @@ int pf_worker_cached(pf_worker_t *w, int slot, int portrait, const char *path,
                      pf_worker_frame_t *out) {
     if (!w || !out || !path || !path[0] || slot < 0 || slot > 2) return 0;
     portrait = portrait ? 1 : 0;
-    pthread_mutex_lock(&w->mu);
+    if (lock_ui(&w->mu) != 0) return 0;
     if (!w->ok[slot] || w->published[slot] != w->gen[slot] ||
         w->stored_ori[slot] != portrait || strcmp(w->path[slot], path) != 0) {
         pthread_mutex_unlock(&w->mu);
@@ -412,7 +469,7 @@ void pf_worker_drain(pf_worker_t *w) {
 int pf_worker_scratch_held(pf_worker_t *w) {
     int held;
     if (!w) return 0;
-    pthread_mutex_lock(&w->mu);
+    if (lock_ui(&w->mu) != 0) return 0;
     held = w->scratch_held;
     pthread_mutex_unlock(&w->mu);
     return held;
@@ -425,7 +482,7 @@ size_t pf_worker_allocated(const pf_worker_t *w) {
 int pf_worker_nice(const pf_worker_t *w) {
     int n;
     if (!w) return -1;
-    pthread_mutex_lock((pthread_mutex_t *)&w->mu);
+    if (lock_ui((pthread_mutex_t *)&w->mu) != 0) return -1;
     n = w->nice;
     pthread_mutex_unlock((pthread_mutex_t *)&w->mu);
     return n;
@@ -453,10 +510,29 @@ int pf_worker_test_affinity_nset(void) { return g_aff_nset; }
 int pf_worker_test_pin_done(const pf_worker_t *w) {
     int done;
     if (!w) return 0;
-    pthread_mutex_lock((pthread_mutex_t *)&w->mu);
+    if (lock_ui((pthread_mutex_t *)&w->mu) != 0) return 0;
     done = w->pin_done;
     pthread_mutex_unlock((pthread_mutex_t *)&w->mu);
     return done;
+}
+
+int pf_worker_live_stale(int64_t now_ms, int64_t limit_ms) {
+    int64_t ms;
+    if (!__atomic_load_n(&g_live_on, __ATOMIC_RELAXED)) return 0;
+    ms = __atomic_load_n(&g_live_ms, __ATOMIC_RELAXED);
+    if (ms <= 0 || limit_ms < 0 || now_ms <= ms) return 0;
+    return (now_ms - ms) > limit_ms;
+}
+
+int pf_worker_wedged(void) { return __atomic_load_n(&g_wedged, __ATOMIC_RELAXED) ? 1 : 0; }
+
+void pf_worker_test_set_live(int64_t ms, int on) {
+    __atomic_store_n(&g_live_ms, ms, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_live_on, on ? 1 : 0, __ATOMIC_RELAXED);
+}
+
+void pf_worker_test_wedge(int on) {
+    __atomic_store_n(&g_wedged, on ? 1 : 0, __ATOMIC_RELAXED);
 }
 
 void pf_worker_test_stall(int on) {

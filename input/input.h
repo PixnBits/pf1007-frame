@@ -101,6 +101,11 @@ int pf_btn_hold_permille(const pf_btn_hold_t *b, int64_t t_ms);
 /* Soonest of two deadlines. 0 means due now. UINT32_MAX means no deadline. */
 uint32_t pf_loop_wait_ms(uint32_t lv_next_ms, uint32_t extra_ms);
 
+/* Main-thread poll cap. Under the 10 s watchdog, so an idle loop still beats.
+   UINT32_MAX becomes this cap. Never an unbounded poll. */
+enum { PF_POLL_CAP_MS = 1000 };
+uint32_t pf_poll_bound_ms(uint32_t wait_ms);
+
 /* Power key. Short = release < 1 s. Dead band = release in [1 s, 1.5 s).
    Long fires at 1.5 s while still held; the later release returns NONE. */
 typedef enum {

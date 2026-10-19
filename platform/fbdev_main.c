@@ -8,6 +8,8 @@
 #include "trace.h"
 #include "render.h"
 #include "ready.h"
+#include "supervise.h"
+#include "config.h"
 
 #include <fcntl.h>
 #include <poll.h>
@@ -99,11 +101,13 @@ static uint32_t tick_cb(void) {
     return (uint32_t)(ts.tv_sec * 1000u + (uint32_t)(ts.tv_nsec / 1000000));
 }
 
-static int64_t now_ms(void) {
+static int64_t clock_ms(clockid_t clk) {
     struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
+    clock_gettime(clk, &ts);
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
+
+static int64_t now_ms(void) { return clock_ms(CLOCK_MONOTONIC); }
 
 static int open_named(const char *want) {
     char path[256];
@@ -114,17 +118,25 @@ static int open_named(const char *want) {
     return open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
 }
 
-/* ENODEV or a short read leaves the old fd stuck. Close and open again. */
-static int open_touch(void) {
-    int fd = open_named("silead_ts");
+/* One log line lives at the exit. This open stays quiet. */
+static int open_touch_fd(void) {
+    char path[256];
+    int fd;
+    if (pf_input_scan_dir("/dev/input", "silead_ts", pf_evdev_read_name, NULL, path, sizeof path) != 0)
+        return -1;
+    fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
     if (fd >= 0) pf_touch_svc_seed(fd, NULL);
     return fd;
 }
 
+static int fail_line(int code) {
+    fprintf(stderr, "%s\n", pf_exit_line(code));
+    return code;
+}
+
 static int poll_ms(uint32_t wait) {
-    if (wait == UINT32_MAX) return -1;
-    if (wait > (uint32_t)2147483647) return 2147483647;
-    return (int)wait;
+    /* Never -1. A capped wait still returns on SIGTERM because SA_RESTART is off. */
+    return (int)pf_poll_bound_ms(wait);
 }
 
 static void arm_timerfd(int fd, uint32_t wait) {
@@ -158,30 +170,28 @@ int main(int argc, char **argv) {
 
     if (pf_cli_parse(argc, argv, &cli) != 0) {
         fprintf(stderr, "pf1007: %s\n", cli.error ? cli.error : "bad arguments");
-        return 1;
+        return PF_EXIT_USAGE;
     }
     if (cli.list) {
         pf_screen_list_print();
-        return 0;
+        return PF_EXIT_OK;
     }
     /* --screen is a dev pin. It must not publish ready. */
     if (cli.screen) pf_ready_set_dev_only(1);
     config = cli.config_dir;
+    if (config) pf_config_set_dir(config);
+    if (pf_startup_status(pf_config_readable(), 1, 1, 1) != 0)
+        return fail_line(PF_EXIT_CONFIG);
 
     lv_init();
     pf_trace_init();
     lv_tick_set_cb(tick_cb);
-    disp = lv_linux_fbdev_create();
-    if (!disp) {
-        fprintf(stderr, "pf1007: /dev/fb0 unavailable\n");
-        return 1;
-    }
+    disp = NULL;
+    if (pf_fault_get() != PF_FAULT_DISPLAY) disp = lv_linux_fbdev_create();
+    if (pf_startup_status(1, disp != NULL, 1, 1) != 0) return fail_line(PF_EXIT_DISPLAY);
     /* Splash already drew B0. Unblanking here would flash an empty frame. */
     lv_linux_fbdev_set_skip_unblank(disp, true);
-    if (lv_linux_fbdev_set_file(disp, "/dev/fb0") != LV_RESULT_OK) {
-        fprintf(stderr, "pf1007: /dev/fb0 unavailable\n");
-        return 1;
-    }
+    if (lv_linux_fbdev_set_file(disp, "/dev/fb0") != LV_RESULT_OK) return fail_line(PF_EXIT_DISPLAY);
     /* Drop a ready file left by a crash before this process presents. */
     pf_ready_on_exit();
     /* Physical fb is 800x1280. ROTATION_270 matches SPEC §4.2 R0:
@@ -199,7 +209,9 @@ int main(int argc, char **argv) {
     /* The kernel omits ABS values that still equal the device's current
        value. After a restart the first event can drop X or Y, and a zeroed
        slot would read that axis as 0. Seed from this same read-only fd. */
-    tfd = open_touch();
+    tfd = -1;
+    if (pf_fault_get() != PF_FAULT_TOUCH) tfd = open_touch_fd();
+    if (pf_startup_status(1, 1, tfd >= 0, 1) != 0) return fail_line(PF_EXIT_TOUCH);
 
     pfd = open_named("axp20x-pek");
     pf_power_init(&power);
@@ -226,10 +238,24 @@ int main(int argc, char **argv) {
     /* Stock flush has no hook. The handoff present already ran inside boot. */
     if (!g_own_flush) pf_ready_on_present(pf_app_past_splash());
     timerfd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
+    {
+        pf_supervise_t *sup = pf_supervise_new();
+        int exit_code = PF_EXIT_OK;
+        if (pf_startup_status(1, 1, 1, 1) != 0) {
+            pf_app_shutdown();
+            pf_supervise_free(sup);
+            return fail_line(PF_EXIT_FATAL);
+        }
+        pf_supervise_clear_files();
+        if (!sup || pf_supervise_start(sup) != 0) {
+            pf_app_shutdown();
+            pf_supervise_free(sup);
+            return fail_line(PF_EXIT_FATAL);
+        }
 
-    while (!g_quit) {
+    while (!g_quit && exit_code == PF_EXIT_OK) {
         uint32_t extra = pf_loop_wait_ms(pf_app_next_ms(), pf_power_next_ms(&power, now_ms()));
-        uint32_t wait = pf_loop_wait_ms(lv_next, extra);
+        uint32_t wait = pf_poll_bound_ms(pf_loop_wait_ms(lv_next, extra));
         struct pollfd fds[6];
         int np = 0;
         int ix_touch = -1, ix_power = -1, ix_timer = -1, ix_wake = -1, ix_watch = -1;
@@ -238,6 +264,9 @@ int main(int argc, char **argv) {
         int watch = pf_app_watch_fd();
         int wpa = pf_app_wpa_fd();
         pf_pwr_action_t a;
+        pf_ready_set_servicing(1);
+        pf_ready_on_present(pf_app_past_splash());
+        pf_supervise_pump(sup, now_ms(), clock_ms(CLOCK_BOOTTIME), pf_ready_is_up());
         arm_timerfd(timerfd, wait);
         if (tfd >= 0) {
             ix_touch = np;
@@ -282,15 +311,19 @@ int main(int argc, char **argv) {
             np++;
         }
         if (np == 0) {
-            if (wait == UINT32_MAX) usleep(1000000);
-            else if (wait > 0) usleep(wait * 1000u);
+            if (wait > 0) usleep(wait * 1000u);
         } else {
             poll(fds, (nfds_t)np, poll_ms(wait));
         }
+        if (g_quit) break;
         if (ix_touch >= 0 && (fds[ix_touch].revents & (POLLIN | POLLERR | POLLHUP))) {
             if (pf_touch_svc_fd(tfd, now_ms()) != 0) {
                 close(tfd);
-                tfd = open_touch();
+                tfd = open_touch_fd();
+                if (tfd < 0) {
+                    exit_code = fail_line(PF_EXIT_TOUCH);
+                    break;
+                }
             }
         }
         if (ix_power >= 0 && (fds[ix_power].revents & (POLLIN | POLLERR | POLLHUP))) {
@@ -313,8 +346,14 @@ int main(int argc, char **argv) {
         if (a == PF_PWR_LONG) pf_app_power(2);
         lv_next = lv_timer_handler();
         pf_app_idle();
-        if (!g_own_flush) pf_ready_on_present(pf_app_past_splash());
+        pf_ready_on_present(pf_app_past_splash());
+        pf_supervise_pump(sup, now_ms(), clock_ms(CLOCK_BOOTTIME), pf_ready_is_up());
     }
+    pf_supervise_request_stop(sup);
+    pf_app_shutdown();
+    pf_supervise_shutdown(sup);
+    pf_supervise_free(sup);
     pf_ready_on_exit();
-    return 0;
+    return exit_code;
+    }
 }

@@ -10,9 +10,7 @@
 #include <unistd.h>
 
 static int poll_ms(uint32_t wait) {
-    if (wait == UINT32_MAX) return -1;
-    if (wait > (uint32_t)2147483647) return 2147483647;
-    return (int)wait;
+    return (int)pf_poll_bound_ms(wait);
 }
 
 int main(int argc, char **argv) {
@@ -46,7 +44,7 @@ int main(int argc, char **argv) {
         struct pollfd fds[3];
         lv_next = lv_timer_handler();
         pf_app_idle();
-        wait = pf_loop_wait_ms(lv_next, pf_app_next_ms());
+        wait = pf_poll_bound_ms(pf_loop_wait_ms(lv_next, pf_app_next_ms()));
         wake = pf_app_wake_fd();
         watch = pf_app_watch_fd();
         wpa = pf_app_wpa_fd();
@@ -78,7 +76,7 @@ int main(int argc, char **argv) {
                     if (fds[i].fd == wpa) pf_app_wpa_drain();
                 }
             }
-        } else if (wait > 0 && wait != UINT32_MAX) {
+        } else if (wait > 0) {
             usleep(wait * 1000u);
         }
     }

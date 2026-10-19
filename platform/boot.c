@@ -107,6 +107,17 @@ int pf_boot_quick_begin(int upgrade_available, int64_t now_ms) {
 
 void pf_boot_quick_clear(void) { write_quick(0, -1); }
 
+int pf_boot_quick_clear_due(int armed, int already_cleared, int64_t boot_ms) {
+    return armed && !already_cleared && boot_ms >= 30000;
+}
+
+const char *pf_boot_landing(int recovery, int setup_done, int have_photos) {
+    if (recovery) return "11-recovery-confirm";
+    if (setup_done && have_photos) return "20-slideshow";
+    if (setup_done) return "20e-no-photos-yet";
+    return "01-welcome";
+}
+
 struct pf_splash {
     int64_t t0;
     int began;

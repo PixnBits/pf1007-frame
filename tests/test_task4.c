@@ -123,6 +123,8 @@ static void test_quick(const char *dir) {
     CHECK(strstr(buf, "count=1") != NULL);
     CHECK(pf_boot_quick_begin(0, 10000) == 0);
     CHECK(pf_boot_quick_begin(0, 20000) == 1);
+    CHECK(strcmp(pf_boot_landing(1, 1, 1), "11-recovery-confirm") == 0);
+    CHECK(strcmp(pf_boot_landing(1, 0, 0), "11-recovery-confirm") == 0);
     pf_boot_quick_clear();
     CHECK(pf_boot_quick_begin(0, 90000) == 0);
     CHECK(pf_config_write("ui/upgrade_available", "1\n", 2, 0) == 0);
@@ -130,6 +132,13 @@ static void test_quick(const char *dir) {
     CHECK(pf_boot_quick_begin(1, 91000) == 0);
     CHECK(pf_config_read("ui/quick_restarts", buf, sizeof buf, NULL) == 0);
     CHECK(strstr(buf, "count=1") != NULL);
+    CHECK(strcmp(pf_boot_landing(0, 1, 1), "20-slideshow") == 0);
+    CHECK(strcmp(pf_boot_landing(0, 1, 0), "20e-no-photos-yet") == 0);
+    CHECK(strcmp(pf_boot_landing(0, 0, 1), "01-welcome") == 0);
+    CHECK(pf_boot_quick_clear_due(1, 0, 29999) == 0);
+    CHECK(pf_boot_quick_clear_due(1, 0, 30000) == 1);
+    CHECK(pf_boot_quick_clear_due(0, 0, 60000) == 0);
+    CHECK(pf_boot_quick_clear_due(1, 1, 60000) == 0);
 }
 
 static void test_splash(void) {
