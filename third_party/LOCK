@@ -60,3 +60,22 @@ vendored tarball: third_party/libjpeg-turbo/libjpeg-turbo-3.2.0.tar.gz
 native static lib (WITH_SIMD=OFF) for tests, screenshots, prescale
 armhf static lib (WITH_SIMD=ON, -mfpu=neon -mfloat-abi=hard) for make frame
 built by tools/build_jpeg.sh; frame image is docker/frame.Dockerfile (adds cmake)
+
+mbedtls 3.6.7 LTS
+upstream https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.7/mbedtls-3.6.7.tar.bz2
+sha256 a7e8bcbec0e6f761b4af24f25677626b35f762f68eef79c08677a363212d11f6
+licence Apache-2.0
+vendored tarball: third_party/mbedtls/mbedtls-3.6.7.tar.bz2
+client config src/net/pf_mbedtls_config.h (no server, no DTLS, no PSK, no renegotiation)
+built by tools/build_mbedtls.sh (native, testsrv, armhf). testsrv adds MBEDTLS_SSL_SRV_C
+for the host test mock only and is not linked into the frame image.
+
+Mozilla CA bundle from host ca-certificates 20260601 (121 certificates).
+QuickConnect's certificate chains through Sectigo DV R36 and Sectigo Root R46 to
+USERTrust RSA Certification Authority. ISRG Root X1 and X2 do not complete that
+chain, so they are not vendored on their own; both are already inside this bundle.
+The fetcher reads cfg ca_path, else /etc/ssl/certs/pf1007-ca.pem, else
+/usr/share/pf1007/pf1007-ca.pem. /etc on the frame is RAM, so make frame installs
+both copies. Certificate expiry checks stay on.
+third_party/certs/ca-certificates-20260601.crt
+sha256 80eedd808e4cbd6fd42e125da2ea225fd1365d8e29edef8bcc45ff8bc7044ce2

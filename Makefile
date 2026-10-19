@@ -6,7 +6,10 @@ JPEG_LIB := $(JPEG_PREFIX)/lib/libjpeg.a
 NATIVE_JPEG := out/libjpeg/native/lib/libjpeg.a
 
 CFLAGS_COMMON := -std=c11 -Wall -Wextra -Wno-unused-parameter -I. -Iui -Iplatform -Ibackend -Iconfig -Iinput -Iphoto
-CFLAGS_TEST := $(CFLAGS_COMMON) -O2 $(JPEG_INC) -pthread
+CFLAGS_TEST = $(CFLAGS_COMMON) -O2 $(JPEG_INC) -pthread \
+	-DPF_SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) \
+	-DMBEDTLS_CONFIG_FILE=\"$(CURDIR)/tests/pf_mbedtls_srv_config.h\" \
+	-I$(CURDIR)/out/mbedtls/testsrv/include
 CFLAGS_LV := $(CFLAGS_COMMON) -O2 -D_GNU_SOURCE -DLV_CONF_INCLUDE_SIMPLE -Ithird_party/lvgl $(JPEG_INC) -pthread
 
 LVGL_SRCS := $(shell find third_party/lvgl/src -name '*.c' \
@@ -44,11 +47,14 @@ APP_SRCS := ui/app.c ui/interval_steps.c backend/backend_fake.c backend/store.c 
 
 PHOTO_SRCS := photo/exif.c photo/decoder_jpeg.c photo/decoder_pipe.c photo/prescale.c \
 	photo/panel.c photo/worker.c photo/slide.c photo/catalog.c photo/show.c
+NET_SRCS := src/net/log.c src/net/clock.c src/net/udp_ephemeral.c src/net/dns.c \
+	src/net/sntp.c src/net/tls.c src/net/http.c \
+	src/sources/synology.c src/sources/png_jpeg.c
 TEST_SRCS := tests/test_main.c tests/test_task2.c tests/test_task3.c tests/test_follow.c \
-	tests/test_task4.c config/config.c input/input.c input/mt.c backend/backend_fake.c \
-	backend/store.c backend/wifi_sched.c platform/backlight.c platform/boot.c platform/light.c \
-	ui/kbd.c ui/screen_names.c ui/specbits.c $(PHOTO_SRCS) platform/trace.c \
-	platform/rotate270.c ui/interval_steps.c
+	tests/test_task4.c tests/test_net.c tests/mock_net.c config/config.c input/input.c input/mt.c \
+	backend/backend_fake.c backend/store.c backend/wifi_sched.c platform/backlight.c \
+	platform/boot.c platform/light.c ui/kbd.c ui/screen_names.c ui/specbits.c $(PHOTO_SRCS) \
+	platform/trace.c platform/rotate270.c ui/interval_steps.c $(NET_SRCS)
 SCREEN_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/pngwrite.c \
 	platform/headless.c platform/backlight.c platform/fb_present.c tests/test_present.c \
 	input/input.c input/mt.c $(PHOTO_SRCS) \
@@ -63,7 +69,7 @@ FRAME_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) input/input.c inp
 	out/gen/standin_10.c \
 	third_party/lvgl/src/drivers/display/fb/lv_linux_fbdev.c \
 	third_party/lvgl/src/drivers/evdev/lv_evdev.c \
-	platform/trace.c platform/rotate270.c
+	platform/trace.c platform/rotate270.c $(NET_SRCS)
 ASAN_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/backlight.c \
 	platform/touch_svc.c input/input.c input/mt.c $(PHOTO_SRCS) \
 	out/gen/placeholders.c out/gen/standin_10.c tests/test_touch_asan.c \
@@ -78,6 +84,12 @@ FRAME_OBJS := $(patsubst %.c,out/obj/frame/%.o,$(FRAME_SRCS))
 ASAN_OBJS := $(patsubst %.c,out/obj/asan/%.o,$(ASAN_SRCS))
 
 SOURCE_DATE_EPOCH := $(shell git -C $(CURDIR) log -1 --format=%ct 2>/dev/null || echo 0)
+MBEDTLS_TESTSRV := out/mbedtls/testsrv/lib/libmbedtls.a
+MBEDTLS_TESTSRV_LIBS := out/mbedtls/testsrv/lib/libmbedtls.a \
+	out/mbedtls/testsrv/lib/libmbedx509.a out/mbedtls/testsrv/lib/libmbedcrypto.a
+MBEDTLS_ARM := out/mbedtls/armhf/lib/libmbedtls.a
+MBEDTLS_ARM_LIBS := out/mbedtls/armhf/lib/libmbedtls.a \
+	out/mbedtls/armhf/lib/libmbedx509.a out/mbedtls/armhf/lib/libmbedcrypto.a
 REPRO_CFLAGS := -ffile-prefix-map=$(CURDIR)=. -fdebug-prefix-map=$(CURDIR)=.
 REPRO_LDFLAGS := -Wl,--build-id=none
 
@@ -92,7 +104,7 @@ $(NATIVE_JPEG):
 	./tools/build_jpeg.sh native
 
 test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-screens out/bin/pf1007-asan \
-		out/fit-photos/A.land.rgb out/obj/stub/backend_stub.o
+		out/fit-photos/A.land.rgb out/obj/stub/backend_stub.o out/obj/mbedtls-client-check.o
 	./out/bin/pf1007-test
 	DESIGN_DIR="$(DESIGN_DIR)" ./out/bin/pf1007-screens --match
 	ASAN_OPTIONS=detect_stack_use_after_return=1:halt_on_error=1:detect_leaks=0 \
@@ -116,11 +128,21 @@ out/obj/asan/%.o: %.c | $(NATIVE_JPEG)
 out/test-photos/wide.jpg: tools/gen_test_photos.py
 	python3 tools/gen_test_photos.py out/test-photos
 
-out/bin/pf1007-test: $(TEST_OBJS) $(NATIVE_JPEG)
+out/bin/pf1007-test: $(TEST_OBJS) $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
 	@mkdir -p $(dir $@)
-	$(CC) -o $@ $(TEST_OBJS) $(NATIVE_JPEG) -lm -pthread
+	$(CC) -o $@ $(TEST_OBJS) $(NATIVE_JPEG) -Wl,--start-group $(MBEDTLS_TESTSRV_LIBS) -Wl,--end-group -lm -pthread
 
-out/obj/test/%.o: %.c | $(NATIVE_JPEG)
+$(MBEDTLS_TESTSRV): tools/build_mbedtls.sh third_party/mbedtls/mbedtls-3.6.7.tar.bz2 \
+		src/net/pf_mbedtls_config.h tests/pf_mbedtls_srv_config.h
+	./tools/build_mbedtls.sh testsrv
+
+out/obj/mbedtls-client-check.o: tests/check_mbedtls_config.c src/net/pf_mbedtls_config.h | $(MBEDTLS_TESTSRV)
+	$(CC) -std=c11 -Wall -Wextra -Werror \
+		-DMBEDTLS_CONFIG_FILE=\"$(CURDIR)/src/net/pf_mbedtls_config.h\" \
+		-I$(CURDIR)/out/mbedtls/testsrv/include \
+		-c tests/check_mbedtls_config.c -o $@
+
+out/obj/test/%.o: %.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_TEST) -MMD -MP -c $< -o $@
 
@@ -196,7 +218,7 @@ frame: out/gen/placeholders.c out/gen/standin_10.c
 	docker build -t pf1007-frame-build:latest -f docker/frame.Dockerfile docker
 	docker run --rm -u $$(id -u):$$(id -g) -e SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) \
 		-v $$PWD:/src -w /src pf1007-frame-build:latest \
-		sh -c './tools/build_jpeg.sh armhf && make -j$$(nproc) frame-inner CC=arm-linux-gnueabihf-gcc JPEG_PREFIX=out/libjpeg/armhf'
+		sh -c './tools/build_jpeg.sh armhf && ./tools/build_mbedtls.sh armhf && make -j$$(nproc) frame-inner CC=arm-linux-gnueabihf-gcc JPEG_PREFIX=out/libjpeg/armhf'
 	sha256sum out/frame/pf1007-ui
 	mkdir -p out/frame/share/doc/pf1007/fonts
 	cp -f third_party/fonts/OFL-Literata.txt third_party/fonts/OFL-SourceSans3.txt \
@@ -213,17 +235,45 @@ frame: out/gen/placeholders.c out/gen/standin_10.c
 	done; \
 	test "$$ok" = 1
 	@echo "OFL sha check ok"
-	mkdir -p out/frame/share/pf1007/defaults
+	mkdir -p out/frame/share/pf1007/defaults out/frame/etc/ssl/certs
 	cp -f assets/defaults/*.land.jpg assets/defaults/*.port.jpg assets/defaults/*.json \
 		out/frame/share/pf1007/defaults/
+	cp -f third_party/certs/ca-certificates-20260601.crt out/frame/etc/ssl/certs/pf1007-ca.pem
+	cp -f third_party/certs/ca-certificates-20260601.crt out/frame/share/pf1007/pf1007-ca.pem
+	cp -f tools/frame/udhcpc.script out/frame/share/pf1007/udhcpc.script
+	chmod 0755 out/frame/share/pf1007/udhcpc.script
+	@echo "CA sha check"
+	@ok=1; \
+	for f in out/frame/etc/ssl/certs/pf1007-ca.pem out/frame/share/pf1007/pf1007-ca.pem; do \
+	  got=$$(sha256sum "$$f" | awk '{print $$1}'); \
+	  want=$$(awk '$$0 == "third_party/certs/ca-certificates-20260601.crt" {getline; if ($$1 == "sha256") {print $$2; exit}}' third_party/LOCK); \
+	  if [ -z "$$want" ] || [ "$$got" != "$$want" ]; then \
+	    echo "CA sha mismatch $$f"; echo "got  $$got"; echo "want $$want"; \
+	    ok=0; \
+	  fi; \
+	done; \
+	test "$$ok" = 1
+	@echo "CA sha check ok"
 	@echo "OFL install path: /usr/share/doc/pf1007/fonts/"
 	@echo "defaults install path: /usr/share/pf1007/defaults/"
 
 frame-inner: out/frame/pf1007-ui
 
-out/frame/pf1007-ui: $(FRAME_OBJS)
+out/frame/pf1007-ui: $(FRAME_OBJS) $(MBEDTLS_ARM)
 	@mkdir -p $(dir $@)
-	$(CC) -static $(REPRO_LDFLAGS) -o $@ $(FRAME_OBJS) $(JPEG_LIB) -lm -pthread
+	$(CC) -static $(REPRO_LDFLAGS) -o $@ $(FRAME_OBJS) $(JPEG_LIB) \
+		-Wl,--start-group $(MBEDTLS_ARM_LIBS) -Wl,--end-group -lm -pthread
+
+$(MBEDTLS_ARM): tools/build_mbedtls.sh third_party/mbedtls/mbedtls-3.6.7.tar.bz2 src/net/pf_mbedtls_config.h
+	./tools/build_mbedtls.sh armhf
+
+out/obj/frame/src/%.o: src/%.c | $(MBEDTLS_ARM)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_LV) $(REPRO_CFLAGS) -DPF_TARGET_FRAME -Os \
+		-DPF_SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) \
+		-DMBEDTLS_CONFIG_FILE=\"$(CURDIR)/src/net/pf_mbedtls_config.h\" \
+		-I$(CURDIR)/out/mbedtls/armhf/include \
+		-MMD -MP -c $< -o $@
 
 out/obj/frame/%.o: %.c
 	@mkdir -p $(dir $@)

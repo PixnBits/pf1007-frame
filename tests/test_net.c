@@ -1,0 +1,924 @@
+#define _GNU_SOURCE
+#include "config.h"
+#include "decoder.h"
+#include "src/net/clock.h"
+#include "src/net/dns.h"
+#include "src/net/http.h"
+#include "src/net/log.h"
+#include "src/net/sntp.h"
+#include "src/sources/synology.h"
+#include "tests/mock_net.h"
+
+#include <arpa/inet.h>
+#include <dirent.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "mbedtls/sha256.h"
+
+static int *g_n;
+static int *g_fail;
+
+#define CHECK(cond) do { \
+    (*g_n)++; \
+    if (!(cond)) { \
+        fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #cond); \
+        (*g_fail)++; \
+    } \
+} while (0)
+
+static time_t g_now;
+static int g_sets;
+static int g_allow_set;
+
+static char g_log[256 * 1024];
+static size_t g_log_n;
+
+static unsigned char *g_jpeg;
+static size_t g_jpeg_len;
+
+static const unsigned char g_png[] = {
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 2, 0, 0, 0, 2, 8, 2, 0, 0, 0,
+    253, 212, 154, 115, 0, 0, 0, 16, 73, 68, 65, 84, 120, 156, 99, 248, 207, 192, 0, 68, 12, 16, 10, 0, 31,
+    238, 3, 253, 139, 95, 20, 212, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130
+};
+
+static const char *k_pw = "pw-ZZ-do-not-log";
+static const char *k_sid = "sid-ZZ-do-not-log";
+
+static time_t hook_now(void) { return g_now; }
+
+static int hook_set(time_t t) {
+    g_sets++;
+    if (!g_allow_set) return -1;
+    g_now = t;
+    return 0;
+}
+
+static void on_log(const char *line, void *ud) {
+    size_t n;
+    (void)ud;
+    if (!line) return;
+    n = strlen(line);
+    if (g_log_n + n + 2 >= sizeof g_log) return;
+    memcpy(g_log + g_log_n, line, n);
+    g_log_n += n;
+    g_log[g_log_n++] = '\n';
+    g_log[g_log_n] = 0;
+}
+
+static int count_log(const char *s) {
+    int c = 0;
+    const char *p = g_log;
+    size_t n = strlen(s);
+    if (!s[0]) return 0;
+    while ((p = strstr(p, s)) != NULL) {
+        c++;
+        p += n;
+    }
+    return c;
+}
+
+static int secrets_absent(void) {
+    return strstr(g_log, k_pw) == NULL && strstr(g_log, k_sid) == NULL;
+}
+
+static int write_file(const char *path, const void *data, size_t n, mode_t mode) {
+    int fd = open(path, O_CREAT | O_TRUNC | O_WRONLY | O_CLOEXEC, mode);
+    if (fd < 0) return -1;
+    if (n && write(fd, data, n) != (ssize_t)n) {
+        close(fd);
+        return -1;
+    }
+    close(fd);
+    return 0;
+}
+
+static int write_secret(const char *dir, mode_t mode) {
+    char path[512];
+    char body[256];
+    int n = snprintf(body, sizeof body,
+                     "sharing_id=share1\npassword=%s\nrefresh_s=900\nntp=ntp.test.local\n", k_pw);
+    snprintf(path, sizeof path, "%s/secrets", dir);
+    mkdir(path, 0700);
+    snprintf(path, sizeof path, "%s/secrets/synology.conf", dir);
+    unlink(path);
+    if (n < 0 || (size_t)n >= sizeof body) return -1;
+    return write_file(path, body, (size_t)n, mode);
+}
+
+static void write_resolv(const char *path, int port) {
+    char body[64];
+    int n = snprintf(body, sizeof body, "nameserver 127.0.0.1:%d\n", port);
+    if (n > 0) write_file(path, body, (size_t)n, 0644);
+}
+
+static int state_has(const char *s) {
+    char buf[512];
+    size_t n = 0;
+    if (pf_config_read("synology.state", buf, sizeof buf, &n) != 0) return 0;
+    if (n >= sizeof buf) n = sizeof buf - 1;
+    buf[n] = 0;
+    return strstr(buf, s) != NULL;
+}
+
+static int ready_stem(const char *dir, const char *stem) {
+    char p[512];
+    char buf[2048];
+    FILE *f;
+    size_t n;
+    snprintf(p, sizeof p, "%s/%s.land.jpg", dir, stem);
+    if (access(p, R_OK) != 0) return 0;
+    snprintf(p, sizeof p, "%s/%s.port.jpg", dir, stem);
+    if (access(p, R_OK) != 0) return 0;
+    snprintf(p, sizeof p, "%s/%s.json", dir, stem);
+    f = fopen(p, "rb");
+    if (!f) return 0;
+    n = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    buf[n] = 0;
+    if (n == 0 || strstr(buf, "\"error\"")) return 0;
+    return strstr(buf, "synology") != NULL;
+}
+
+static int index_has(const char *dir, const char *id, const char *key) {
+    char path[512], line[256];
+    FILE *f;
+    size_t idn = strlen(id);
+    snprintf(path, sizeof path, "%s/synology.index", dir);
+    f = fopen(path, "r");
+    if (!f) return 0;
+    while (fgets(line, sizeof line, f)) {
+        if (strncmp(line, id, idn) == 0 && line[idn] == '\t' && (!key || strstr(line, key))) {
+            fclose(f);
+            return 1;
+        }
+    }
+    fclose(f);
+    return 0;
+}
+
+static void opt_reset(pf_mock_opt *o) {
+    memset(o, 0, sizeof *o);
+    o->sharing_id = "share1";
+    o->password = k_pw;
+    o->sid = k_sid;
+    o->n_items = 1;
+    o->fail_list_offset = -1;
+    o->jpeg = g_jpeg;
+    o->jpeg_len = g_jpeg_len;
+    o->png = g_png;
+    o->png_len = sizeof g_png;
+    o->sntp_mode = 4;
+    o->sntp_stratum = 1;
+    o->sntp_unix = g_now;
+}
+
+static void point_cfg(pf_sy_cfg *c, pf_mock *m, const char *photo, const char *resolv) {
+    snprintf(c->qc_host, sizeof c->qc_host, "qc.test.local");
+    c->https_port = pf_mock_https_port(m);
+    c->ntp_port = pf_mock_sntp_port(m);
+    snprintf(c->ca_path, sizeof c->ca_path, "%s", pf_mock_ca_path(m));
+    snprintf(c->resolv_path, sizeof c->resolv_path, "%s", resolv);
+    snprintf(c->photo_dir, sizeof c->photo_dir, "%s", photo);
+    mkdir(photo, 0755);
+}
+
+static int run_sync(pf_mock *m, const char *conf, const char *photo, const char *resolv, pf_sy_cfg *out) {
+    pf_sy_cfg cfg;
+    int rc;
+    pf_config_remove("synology.state");
+    rc = pf_synology_load_file(conf, &cfg);
+    if (rc != PF_SY_OK) return rc;
+    point_cfg(&cfg, m, photo, resolv);
+    rc = pf_synology_sync_once(&cfg);
+    if (out) *out = cfg;
+    return rc;
+}
+
+static int ipv4_is(const pf_dns_addr *a, unsigned char b0, unsigned char b1, unsigned char b2, unsigned char b3) {
+    return a->family == AF_INET && a->addr_len == 4 &&
+           a->addr[0] == b0 && a->addr[1] == b1 && a->addr[2] == b2 && a->addr[3] == b3;
+}
+
+/* /proc/self/net lists every socket in the netns. A row is ours only when
+   its inode is in /proc/self/fd. LISTEN (tcp 0A) or unconnected UDP (07,
+   local port nonzero) that we own fails, except the mock's own inodes.
+   pthreads share one file table, so a tid cannot isolate the harness
+   listener; pf_mock_socket_inodes is that allow-list. inode 0 is TIME_WAIT. */
+static int collect_our_inodes(unsigned long *out, int cap) {
+    DIR *d = opendir("/proc/self/fd");
+    struct dirent *de;
+    int n = 0;
+    if (!d) return 0;
+    while ((de = readdir(d)) != NULL) {
+        char path[64], link[80];
+        ssize_t nr;
+        unsigned long ino;
+        if (de->d_name[0] < '0' || de->d_name[0] > '9') continue;
+        snprintf(path, sizeof path, "/proc/self/fd/%.12s", de->d_name);
+        nr = readlink(path, link, sizeof link - 1);
+        if (nr < 0) continue;
+        link[nr] = 0;
+        if (strncmp(link, "socket:[", 8) != 0) continue;
+        ino = strtoul(link + 8, NULL, 10);
+        if (ino == 0 || n >= cap) continue;
+        out[n++] = ino;
+    }
+    closedir(d);
+    return n;
+}
+
+static int listening_owned_by_us(const unsigned long *allow, int nallow) {
+    static const char *paths[] = {
+        "/proc/self/net/tcp", "/proc/self/net/tcp6",
+        "/proc/self/net/udp", "/proc/self/net/udp6"
+    };
+    unsigned long ours[64];
+    int nours, i, bad = 0;
+    nours = collect_our_inodes(ours, 64);
+    for (i = 0; i < 4; i++) {
+        FILE *f = fopen(paths[i], "r");
+        char line[512];
+        int udp = i >= 2;
+        if (!f) continue;
+        if (!fgets(line, sizeof line, f)) {
+            fclose(f);
+            continue;
+        }
+        while (fgets(line, sizeof line, f)) {
+            unsigned lp = 0, st = 0;
+            unsigned long inode = 0;
+            int k, owned = 0, allowed = 0;
+            if (sscanf(line, "%*d: %*[^:]:%x %*[^:]:%*x %x %*x:%*x %*x:%*x %*x %*u %*d %lu",
+                       &lp, &st, &inode) != 3)
+                continue;
+            if (inode == 0) continue;
+            if (!(st == 0x0A || (udp && st == 0x07 && lp != 0))) continue;
+            for (k = 0; k < nours; k++) if (ours[k] == inode) owned = 1;
+            if (!owned) continue;
+            for (k = 0; k < nallow; k++) if (allow && allow[k] == inode) allowed = 1;
+            if (!allowed) {
+                fprintf(stderr, "owned socket %s state %02x port %u inode %lu\n",
+                        paths[i], st, lp, inode);
+                bad++;
+            }
+        }
+        fclose(f);
+    }
+    return bad;
+}
+
+static void test_udhcpc(void) {
+    char dir[] = "/tmp/pf1007-udhcp-XXXXXX";
+    char ipcmd[256], log[256], resolv[256], script[512];
+    char cmd[1600];
+    char body[4096];
+    FILE *f;
+    const char *fake =
+        "#!/bin/sh\n"
+        "printf '%s\\n' \"$*\" >> \"$PF_IP_LOG\"\n"
+        "exit 0\n";
+    if (!mkdtemp(dir)) {
+        CHECK(0);
+        return;
+    }
+    snprintf(ipcmd, sizeof ipcmd, "%s/ip", dir);
+    snprintf(log, sizeof log, "%s/log", dir);
+    snprintf(resolv, sizeof resolv, "%s/resolv.conf", dir);
+    CHECK(write_file(ipcmd, fake, strlen(fake), 0755) == 0);
+    chmod(ipcmd, 0755);
+    snprintf(cmd, sizeof cmd, "PF_UDHCP_TEST=1 PF_IP_CMD= sh tools/frame/udhcpc.script bound");
+    CHECK(system(cmd) != 0);
+    snprintf(cmd, sizeof cmd,
+             "interface=wlan0 ip=192.0.2.10 subnet=255.255.255.0 "
+             "router='192.0.2.1 192.0.2.9' dns='192.0.2.53 192.0.2.54' "
+             "PF_UDHCP_TEST=1 PF_IP_CMD='%s' PF_IP_LOG='%s' PF_RESOLV_PATH='%s' "
+             "sh tools/frame/udhcpc.script bound",
+             ipcmd, log, resolv);
+    CHECK(system(cmd) == 0);
+    f = fopen(log, "r");
+    CHECK(f != NULL);
+    if (f) {
+        size_t n = fread(body, 1, sizeof body - 1, f);
+        fclose(f);
+        body[n] = 0;
+        CHECK(strstr(body, "addr flush dev wlan0") != NULL);
+        CHECK(strstr(body, "addr add 192.0.2.10/24 dev wlan0") != NULL);
+        CHECK(strstr(body, "route replace default via 192.0.2.1 dev wlan0") != NULL);
+        CHECK(strstr(body, "192.0.2.9") == NULL);
+    }
+    f = fopen(resolv, "r");
+    CHECK(f != NULL);
+    if (f) {
+        size_t n = fread(body, 1, sizeof body - 1, f);
+        fclose(f);
+        body[n] = 0;
+        CHECK(strstr(body, "nameserver 192.0.2.53\n") != NULL);
+        CHECK(strstr(body, "nameserver 192.0.2.54\n") != NULL);
+    }
+    unlink(log);
+    snprintf(cmd, sizeof cmd,
+             "interface=wlan0 PF_UDHCP_TEST=1 PF_IP_CMD='%s' PF_IP_LOG='%s' "
+             "sh tools/frame/udhcpc.script leasefail",
+             ipcmd, log);
+    CHECK(system(cmd) == 0);
+    CHECK(access(log, F_OK) != 0);
+    snprintf(cmd, sizeof cmd,
+             "interface=wlan0 PF_UDHCP_TEST=1 PF_IP_CMD='%s' PF_IP_LOG='%s' "
+             "sh tools/frame/udhcpc.script deconfig",
+             ipcmd, log);
+    CHECK(system(cmd) == 0);
+    f = fopen(log, "r");
+    CHECK(f != NULL);
+    if (f) {
+        size_t n = fread(body, 1, sizeof body - 1, f);
+        fclose(f);
+        body[n] = 0;
+        CHECK(strstr(body, "addr flush dev wlan0") != NULL);
+        CHECK(strstr(body, "route del default dev wlan0") != NULL);
+        CHECK(strstr(body, "hostname") == NULL);
+    }
+    f = fopen("tools/frame/udhcpc.script", "r");
+    CHECK(f != NULL);
+    if (f) {
+        size_t n = fread(body, 1, sizeof body - 1, f);
+        fclose(f);
+        body[n] = 0;
+        CHECK(strstr(body, "hostname") == NULL);
+        CHECK(strstr(body, "ntp") == NULL);
+    }
+    if (access("/home/pixnbits/.local/bin/shellcheck", X_OK) == 0) {
+        snprintf(script, sizeof script, "/home/pixnbits/.local/bin/shellcheck tools/frame/udhcpc.script");
+        CHECK(system(script) == 0);
+    }
+}
+
+static void test_ca_pin(void) {
+    const char *path = "third_party/certs/ca-certificates-20260601.crt";
+    const char *want = "80eedd808e4cbd6fd42e125da2ea225fd1365d8e29edef8bcc45ff8bc7044ce2";
+    FILE *f = fopen(path, "rb");
+    unsigned char *buf = NULL, dig[32], hex[65];
+    long sz;
+    size_t i, begin = 0;
+    const char *p;
+    static const char *hd = "0123456789abcdef";
+    CHECK(f != NULL);
+    if (!f) return;
+    if (fseek(f, 0, SEEK_END) != 0) {
+        fclose(f);
+        CHECK(0);
+        return;
+    }
+    sz = ftell(f);
+    rewind(f);
+    CHECK(sz > 0 && sz < 1024 * 1024);
+    buf = (unsigned char *)malloc((size_t)sz);
+    CHECK(buf != NULL);
+    if (!buf || fread(buf, 1, (size_t)sz, f) != (size_t)sz) {
+        free(buf);
+        fclose(f);
+        CHECK(0);
+        return;
+    }
+    fclose(f);
+    CHECK(mbedtls_sha256(buf, (size_t)sz, dig, 0) == 0);
+    for (i = 0; i < 32; i++) {
+        hex[i * 2] = hd[dig[i] >> 4];
+        hex[i * 2 + 1] = hd[dig[i] & 15];
+    }
+    hex[64] = 0;
+    CHECK(strcmp((char *)hex, want) == 0);
+    p = (const char *)buf;
+    while ((p = strstr(p, "BEGIN CERTIFICATE")) != NULL) {
+        begin++;
+        p += 16;
+    }
+    CHECK(begin == 121);
+    free(buf);
+}
+
+static void dns_cfg(pf_dns_cfg *d, const char *path, int timeout, int retries) {
+    memset(d, 0, sizeof *d);
+    d->resolv_path = path;
+    d->timeout_ms = timeout;
+    d->retries = retries;
+}
+
+static void test_dns(pf_mock *m, const char *resolv) {
+    pf_dns_cfg d;
+    pf_dns_addr a[4];
+    int n = 0;
+    char missing[] = "/tmp/pf1007-no-such-resolv";
+    char empty[256];
+    int before;
+    dns_cfg(&d, resolv, 1000, 1);
+    CHECK(pf_dns_resolve(&d, "photo.test", a, 4, &n) == PF_DNS_OK);
+    CHECK(n >= 1 && ipv4_is(&a[0], 127, 0, 0, 1));
+    CHECK(a[0].ttl == 300);
+    n = 0;
+    CHECK(pf_dns_resolve(&d, "c8.test", a, 4, &n) == PF_DNS_OK);
+    CHECK(n >= 1 && ipv4_is(&a[0], 127, 0, 0, 1));
+    n = 0;
+    CHECK(pf_dns_resolve(&d, "c9.test", a, 4, &n) == PF_DNS_FAIL);
+    before = 0;
+    pf_mock_reset_stats(m);
+    n = 0;
+    CHECK(pf_dns_resolve(&d, "tc.test", a, 4, &n) == PF_DNS_OK);
+    CHECK(n >= 1 && ipv4_is(&a[0], 127, 0, 0, 1));
+    {
+        pf_mock_stats st;
+        pf_mock_copy_stats(m, &st);
+        CHECK(st.dns_tcp >= 1);
+    }
+    dns_cfg(&d, resolv, 200, 1);
+    n = 0;
+    CHECK(pf_dns_resolve(&d, "badid.test", a, 4, &n) == PF_DNS_TIMEOUT);
+    n = 0;
+    CHECK(pf_dns_resolve(&d, "drop.test", a, 4, &n) == PF_DNS_TIMEOUT);
+    dns_cfg(&d, missing, 200, 1);
+    n = 0;
+    CHECK(pf_dns_resolve(&d, "photo.test", a, 4, &n) == PF_DNS_NO_RESOLVER);
+    snprintf(empty, sizeof empty, "%s.empty", resolv);
+    write_file(empty, "", 0, 0644);
+    dns_cfg(&d, empty, 200, 1);
+    CHECK(pf_dns_resolve(&d, "photo.test", a, 4, &n) == PF_DNS_NO_RESOLVER);
+    before = count_log("dns explicit resolver enabled by config");
+    d.allow_explicit = 0;
+    d.explicit_ns = "127.0.0.1:9";
+    CHECK(pf_dns_resolve(&d, "photo.test", a, 4, &n) == PF_DNS_NO_RESOLVER);
+    CHECK(count_log("dns explicit resolver enabled by config") == before);
+    d.allow_explicit = 1;
+    {
+        char ns[64];
+        snprintf(ns, sizeof ns, "127.0.0.1:%d", pf_mock_dns_port(m));
+        d.explicit_ns = ns;
+        d.resolv_path = missing;
+        n = 0;
+        CHECK(pf_dns_resolve(&d, "photo.test", a, 4, &n) == PF_DNS_OK);
+        CHECK(count_log("dns explicit resolver enabled by config") == before + 1);
+    }
+}
+
+static void test_sntp(pf_mock *m, const char *resolv) {
+    pf_sntp_cfg c;
+    pf_mock_opt o;
+    time_t stepped = 0;
+    int sets;
+    memset(&c, 0, sizeof c);
+    c.hosts[0] = "ntp.test.local";
+    c.n_hosts = 1;
+    c.port = pf_mock_sntp_port(m);
+    c.resolv_path = resolv;
+    c.timeout_ms = 1000;
+    opt_reset(&o);
+    pf_mock_update(m, &o);
+    CHECK(pf_sntp_sync(&c, &stepped) == PF_SNTP_UNCHANGED);
+    CHECK(g_sets == 0);
+    o.sntp_mode = 3;
+    pf_mock_update(m, &o);
+    CHECK(pf_sntp_sync(&c, NULL) == PF_SNTP_FAIL);
+    o.sntp_mode = 4;
+    o.sntp_stratum = 0;
+    pf_mock_update(m, &o);
+    CHECK(pf_sntp_sync(&c, NULL) == PF_SNTP_FAIL);
+    o.sntp_stratum = 16;
+    pf_mock_update(m, &o);
+    CHECK(pf_sntp_sync(&c, NULL) == PF_SNTP_FAIL);
+    o.sntp_stratum = 1;
+    o.sntp_bad_origin = 1;
+    pf_mock_update(m, &o);
+    CHECK(pf_sntp_sync(&c, NULL) == PF_SNTP_FAIL);
+    o.sntp_bad_origin = 0;
+    o.sntp_zero_tx = 1;
+    pf_mock_update(m, &o);
+    CHECK(pf_sntp_sync(&c, NULL) == PF_SNTP_FAIL);
+    o.sntp_zero_tx = 0;
+    o.sntp_unix = 1600000000;
+    pf_mock_update(m, &o);
+    CHECK(pf_sntp_sync(&c, NULL) == PF_SNTP_IMPLAUSIBLE);
+    CHECK(g_sets == 0);
+    sets = g_sets;
+    g_now = (time_t)PF_SOURCE_DATE_EPOCH + 10;
+    o.sntp_unix = (time_t)PF_SOURCE_DATE_EPOCH + 5000;
+    pf_mock_update(m, &o);
+    CHECK(pf_sntp_sync(&c, &stepped) == PF_SNTP_OK);
+    CHECK(g_sets == sets + 1);
+    CHECK(g_now == o.sntp_unix && stepped == o.sntp_unix);
+    g_now = (time_t)PF_SOURCE_DATE_EPOCH - 50;
+    g_allow_set = 0;
+    sets = g_sets;
+    o.sntp_unix = (time_t)PF_SOURCE_DATE_EPOCH + 80;
+    pf_mock_update(m, &o);
+    CHECK(pf_sntp_sync(&c, NULL) == PF_SNTP_DENIED);
+    CHECK(g_sets == sets + 1);
+    CHECK(g_now == (time_t)PF_SOURCE_DATE_EPOCH - 50);
+    CHECK(!pf_clock_ready());
+    g_allow_set = 1;
+    g_now = (time_t)PF_SOURCE_DATE_EPOCH + 100000;
+    opt_reset(&o);
+    pf_mock_update(m, &o);
+}
+
+static void test_redirects(pf_mock *m, const char *resolv) {
+    pf_https *h = NULL;
+    pf_https_cfg hc;
+    pf_dns_cfg d;
+    pf_http_req req;
+    pf_http_resp resp;
+    char body[64];
+    pf_mock_stats st;
+    dns_cfg(&d, resolv, 1000, 1);
+    memset(&hc, 0, sizeof hc);
+    hc.host = "qc.test.local";
+    hc.port = pf_mock_https_port(m);
+    hc.ca_path = pf_mock_ca_path(m);
+    hc.dns = &d;
+    CHECK(pf_https_open(&h, &hc) == PF_HTTP_OK);
+    memset(&req, 0, sizeof req);
+    req.method = "GET";
+    req.path = "/redir-cross";
+    req.out_mem = body;
+    req.out_cap = sizeof body;
+    pf_mock_reset_stats(m);
+    CHECK(pf_https_request(h, &req, &resp) == PF_HTTP_REDIRECT);
+    pf_mock_copy_stats(m, &st);
+    CHECK(st.hit_cross == 1 && st.hit_done == 0);
+    req.path = "/redir-ok";
+    memset(body, 0, sizeof body);
+    CHECK(pf_https_request(h, &req, &resp) == PF_HTTP_OK);
+    CHECK(resp.status == 200 && resp.body_len == 6 && memcmp(body, "landed", 6) == 0);
+    pf_mock_copy_stats(m, &st);
+    CHECK(st.hit_done == 1);
+    req.method = "POST";
+    req.path = "/redir-post";
+    req.body = "a=1";
+    req.body_len = 3;
+    req.content_type = "application/x-www-form-urlencoded";
+    CHECK(pf_https_request(h, &req, &resp) == PF_HTTP_REDIRECT);
+    pf_mock_copy_stats(m, &st);
+    CHECK(st.hit_post == 1 && st.hit_done == 1);
+    req.method = "GET";
+    req.path = "/redir-omit-port";
+    req.body = NULL;
+    req.body_len = 0;
+    CHECK(pf_https_request(h, &req, &resp) == PF_HTTP_REDIRECT);
+    pf_mock_copy_stats(m, &st);
+    CHECK(st.hit_omit == 1 && st.hit_done == 1);
+    pf_https_close(h);
+}
+
+static void sets_clock_closed(pf_mock *m, const char *conf, const char *root, const char *resolv);
+
+static void seed_kept(const char *photo) {
+    char p[512];
+    const char *js = "{\"album\":\"synology\"}\n";
+    mkdir(photo, 0755);
+    snprintf(p, sizeof p, "%s/sy-999.land.jpg", photo);
+    write_file(p, "x", 1, 0644);
+    snprintf(p, sizeof p, "%s/sy-999.port.jpg", photo);
+    write_file(p, "x", 1, 0644);
+    snprintf(p, sizeof p, "%s/sy-999.json", photo);
+    write_file(p, js, strlen(js), 0644);
+    snprintf(p, sizeof p, "%s/synology.index", photo);
+    write_file(p, "999\tck-999-g0\tsy-999\n", 22, 0644);
+}
+
+void test_net(int *n, int *fail) {
+    char root[] = "/tmp/pf1007-net-XXXXXX";
+    char cfgdir[256], resolv[256], photo[256], conf[300];
+    char jpeg_path[256];
+    uint8_t rgb[12] = {255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255};
+    pf_mock *mock = NULL;
+    pf_mock_opt opt;
+    pf_mock_stats st;
+    pf_sy_cfg cfg;
+    int rc;
+    FILE *jf;
+    g_n = n;
+    g_fail = fail;
+    g_now = (time_t)PF_SOURCE_DATE_EPOCH + 100000;
+    g_allow_set = 1;
+    g_sets = 0;
+    pf_clock_test_hooks(hook_now, hook_set);
+    pf_log_set(on_log, NULL);
+    CHECK(system("sh tests/check_sockets.sh") == 0);
+    test_udhcpc();
+    test_ca_pin();
+    if (!mkdtemp(root)) {
+        CHECK(0);
+        pf_clock_test_hooks(NULL, NULL);
+        pf_log_set(NULL, NULL);
+        return;
+    }
+    snprintf(cfgdir, sizeof cfgdir, "%s/cfg", root);
+    snprintf(resolv, sizeof resolv, "%s/resolv.conf", root);
+    snprintf(jpeg_path, sizeof jpeg_path, "%s/tiny.jpg", root);
+    mkdir(cfgdir, 0755);
+    pf_config_set_dir(cfgdir);
+    CHECK(write_secret(cfgdir, 0600) == 0);
+    snprintf(conf, sizeof conf, "%s/secrets/synology.conf", cfgdir);
+    CHECK(pf_jpeg_encode_rgb(jpeg_path, rgb, 2, 2, 90) == 0);
+    jf = fopen(jpeg_path, "rb");
+    CHECK(jf != NULL);
+    if (!jf) return;
+    fseek(jf, 0, SEEK_END);
+    g_jpeg_len = (size_t)ftell(jf);
+    rewind(jf);
+    g_jpeg = (unsigned char *)malloc(g_jpeg_len);
+    CHECK(g_jpeg != NULL && fread(g_jpeg, 1, g_jpeg_len, jf) == g_jpeg_len);
+    fclose(jf);
+    opt_reset(&opt);
+    if (pf_mock_start(&mock, root, &opt) != 0) {
+        fprintf(stderr, "mock start failed; see /tmp/pf1007-mock-openssl.log\n");
+        CHECK(0);
+        free(g_jpeg);
+        pf_clock_test_hooks(NULL, NULL);
+        pf_log_set(NULL, NULL);
+        return;
+    }
+    write_resolv(resolv, pf_mock_dns_port(mock));
+    test_dns(mock, resolv);
+    test_sntp(mock, resolv);
+    test_redirects(mock, resolv);
+
+    snprintf(photo, sizeof photo, "%s/ph-ok", root);
+    pf_mock_reset_stats(mock);
+    rc = run_sync(mock, conf, photo, resolv, &cfg);
+    CHECK(rc == PF_SY_OK);
+    CHECK(cfg.password[0] == 0);
+    CHECK(state_has("state=ok"));
+    CHECK(ready_stem(photo, "sy-1"));
+    pf_mock_copy_stats(mock, &st);
+    CHECK(st.password_ok == 1 && st.logins == 1 && st.lists == 1 && st.thumbs == 1);
+
+    opt_reset(&opt);
+    opt.login_code = 1001;
+    pf_mock_update(mock, &opt);
+    pf_mock_reset_stats(mock);
+    snprintf(photo, sizeof photo, "%s/ph-1001", root);
+    rc = run_sync(mock, conf, photo, resolv, &cfg);
+    CHECK(rc == PF_SY_WRONG_PASSWORD);
+    CHECK(state_has("state=wrong_password"));
+    pf_mock_copy_stats(mock, &st);
+    CHECK(st.logins == 1 && st.password_ok == 1 && st.lists == 0 && st.thumbs == 0);
+    pf_mock_reset_stats(mock);
+    rc = run_sync(mock, conf, photo, resolv, NULL);
+    /* run_sync clears the state file, so backoff must be checked without that. */
+    (void)rc;
+    pf_config_remove("synology.state");
+    {
+        pf_sy_cfg c2;
+        CHECK(pf_synology_load_file(conf, &c2) == PF_SY_OK);
+        point_cfg(&c2, mock, photo, resolv);
+        CHECK(pf_synology_sync_once(&c2) == PF_SY_WRONG_PASSWORD);
+        pf_mock_reset_stats(mock);
+        CHECK(pf_synology_load_file(conf, &c2) == PF_SY_OK);
+        point_cfg(&c2, mock, photo, resolv);
+        CHECK(pf_synology_sync_once(&c2) == PF_SY_WRONG_PASSWORD);
+        pf_mock_copy_stats(mock, &st);
+        CHECK(st.logins == 0 && st.lists == 0);
+    }
+
+    opt_reset(&opt);
+    opt.list_101 = 1;
+    pf_mock_update(mock, &opt);
+    pf_mock_reset_stats(mock);
+    snprintf(photo, sizeof photo, "%s/ph-101", root);
+    rc = run_sync(mock, conf, photo, resolv, NULL);
+    CHECK(rc == PF_SY_OK);
+    CHECK(ready_stem(photo, "sy-1"));
+    pf_mock_copy_stats(mock, &st);
+    CHECK(st.logins == 2 && st.lists >= 2 && st.thumbs == 1);
+
+    opt_reset(&opt);
+    opt.list_101 = 2;
+    pf_mock_update(mock, &opt);
+    pf_mock_reset_stats(mock);
+    snprintf(photo, sizeof photo, "%s/ph-101b", root);
+    rc = run_sync(mock, conf, photo, resolv, NULL);
+    CHECK(rc == PF_SY_AUTH_FAILED);
+    CHECK(state_has("state=auth_failed"));
+    pf_mock_copy_stats(mock, &st);
+    CHECK(st.logins == 2 && st.thumbs == 0);
+
+    opt_reset(&opt);
+    opt.n_items = 3;
+    opt.video_last = 1;
+    opt.png_id = 2;
+    pf_mock_update(mock, &opt);
+    pf_mock_reset_stats(mock);
+    snprintf(photo, sizeof photo, "%s/ph-png", root);
+    rc = run_sync(mock, conf, photo, resolv, NULL);
+    CHECK(rc == PF_SY_OK);
+    CHECK(ready_stem(photo, "sy-1"));
+    CHECK(!ready_stem(photo, "sy-2"));
+    CHECK(!ready_stem(photo, "sy-3"));
+    CHECK(count_log("synology png skipped; no pinned png decoder") >= 1);
+    CHECK(count_log("synology skip non-photo") >= 1);
+    pf_mock_copy_stats(mock, &st);
+    CHECK(st.thumbs == 2 && st.thumb_count[1] == 1 && st.thumb_count[2] == 1 && st.thumb_count[3] == 0);
+
+    opt_reset(&opt);
+    opt.n_items = 250;
+    pf_mock_update(mock, &opt);
+    pf_mock_reset_stats(mock);
+    snprintf(photo, sizeof photo, "%s/ph-250", root);
+    rc = run_sync(mock, conf, photo, resolv, NULL);
+    CHECK(rc == PF_SY_OK);
+    CHECK(ready_stem(photo, "sy-1") && ready_stem(photo, "sy-100") && ready_stem(photo, "sy-250"));
+    CHECK(!ready_stem(photo, "sy-251"));
+    pf_mock_copy_stats(mock, &st);
+    CHECK(st.lists == 3 && st.thumbs == 250);
+    CHECK(st.n_offsets == 3 && st.offsets[0] == 0 && st.offsets[1] == 100 && st.offsets[2] == 200);
+    pf_mock_reset_stats(mock);
+    rc = run_sync(mock, conf, photo, resolv, NULL);
+    CHECK(rc == PF_SY_OK);
+    pf_mock_copy_stats(mock, &st);
+    CHECK(st.lists == 3 && st.thumbs == 0);
+    opt_reset(&opt);
+    opt.n_items = 250;
+    opt.changed_id = 42;
+    opt.cache_gen = 3;
+    pf_mock_update(mock, &opt);
+    pf_mock_reset_stats(mock);
+    rc = run_sync(mock, conf, photo, resolv, NULL);
+    CHECK(rc == PF_SY_OK);
+    pf_mock_copy_stats(mock, &st);
+    CHECK(st.thumbs == 1 && st.thumb_count[42] == 1);
+    CHECK(index_has(photo, "42", "ck-42-g3"));
+    opt_reset(&opt);
+    opt.n_items = 250;
+    opt.omit_id = 42;
+    pf_mock_update(mock, &opt);
+    pf_mock_reset_stats(mock);
+    rc = run_sync(mock, conf, photo, resolv, NULL);
+    CHECK(rc == PF_SY_OK);
+    CHECK(ready_stem(photo, "sy-1"));
+    CHECK(!ready_stem(photo, "sy-42"));
+    CHECK(!index_has(photo, "42", NULL));
+    CHECK(count_log("synology removed item") >= 1);
+
+    opt_reset(&opt);
+    opt.n_items = 1;
+    opt.fail_list_offset = 0;
+    pf_mock_update(mock, &opt);
+    snprintf(photo, sizeof photo, "%s/ph-keep", root);
+    seed_kept(photo);
+    rc = run_sync(mock, conf, photo, resolv, NULL);
+    CHECK(rc == PF_SY_FAIL);
+    CHECK(state_has("state=fail"));
+    CHECK(access(photo, R_OK) == 0);
+    {
+        char kept[512];
+        snprintf(kept, sizeof kept, "%s/sy-999.json", photo);
+        CHECK(access(kept, R_OK) == 0);
+        CHECK(index_has(photo, "999", "ck-999-g0"));
+        CHECK(count_log("synology list incomplete; keeping local items") >= 1);
+    }
+
+    opt_reset(&opt);
+    pf_mock_update(mock, &opt);
+    pf_mock_use_cert(mock, 1);
+    pf_mock_reset_stats(mock);
+    snprintf(photo, sizeof photo, "%s/ph-exp", root);
+    rc = run_sync(mock, conf, photo, resolv, NULL);
+    CHECK(rc == PF_SY_TLS_FAILED);
+    CHECK(state_has("state=tls_failed"));
+    pf_mock_copy_stats(mock, &st);
+    CHECK(st.logins == 0);
+    pf_mock_use_cert(mock, 2);
+    pf_mock_reset_stats(mock);
+    snprintf(photo, sizeof photo, "%s/ph-name", root);
+    rc = run_sync(mock, conf, photo, resolv, NULL);
+    CHECK(rc == PF_SY_TLS_FAILED);
+    pf_mock_copy_stats(mock, &st);
+    CHECK(st.logins == 0);
+    pf_mock_use_cert(mock, 0);
+    {
+        pf_sy_cfg c2;
+        pf_config_remove("synology.state");
+        CHECK(pf_synology_load_file(conf, &c2) == PF_SY_OK);
+        point_cfg(&c2, mock, photo, resolv);
+        snprintf(c2.ca_path, sizeof c2.ca_path, "%s", pf_mock_wrong_ca_path(mock));
+        pf_mock_reset_stats(mock);
+        CHECK(pf_synology_sync_once(&c2) == PF_SY_TLS_FAILED);
+        pf_mock_copy_stats(mock, &st);
+        CHECK(st.logins == 0);
+    }
+
+    g_now = (time_t)PF_SOURCE_DATE_EPOCH - 100;
+    g_sets = 0;
+    opt_reset(&opt);
+    opt.sntp_unix = 1600000000;
+    pf_mock_update(mock, &opt);
+    pf_mock_reset_stats(mock);
+    sets_clock_closed(mock, conf, root, resolv);
+    g_allow_set = 0;
+    g_sets = 0;
+    g_now = (time_t)PF_SOURCE_DATE_EPOCH - 20;
+    opt_reset(&opt);
+    opt.sntp_unix = (time_t)PF_SOURCE_DATE_EPOCH + 1000;
+    pf_mock_update(mock, &opt);
+    pf_mock_reset_stats(mock);
+    snprintf(photo, sizeof photo, "%s/ph-denied", root);
+    rc = run_sync(mock, conf, photo, resolv, NULL);
+    CHECK(rc == PF_SY_CLOCK_CLOSED);
+    CHECK(!pf_clock_ready());
+    CHECK(g_sets >= 1);
+    pf_mock_copy_stats(mock, &st);
+    CHECK(st.accepts == 0 && st.logins == 0);
+    g_allow_set = 1;
+    g_now = (time_t)PF_SOURCE_DATE_EPOCH + 100000;
+    opt_reset(&opt);
+    pf_mock_update(mock, &opt);
+
+    {
+        pf_sy_cfg bad;
+        struct stat mode;
+        CHECK(write_secret(cfgdir, 0644) == 0);
+        CHECK(stat(conf, &mode) == 0);
+        CHECK((mode.st_mode & 0777) == 0644);
+        CHECK(pf_synology_load_file(conf, &bad) == PF_SY_BAD_CONFIG);
+        CHECK(bad.password[0] == 0);
+        CHECK(count_log("synology config is group or world accessible") >= 1);
+        CHECK(write_secret(cfgdir, 0600) == 0);
+        CHECK(stat(conf, &mode) == 0);
+        CHECK((mode.st_mode & 0777) == 0600);
+    }
+    {
+        char empty[256];
+        int accepts;
+        snprintf(empty, sizeof empty, "%s/empty-resolv", root);
+        write_file(empty, "", 0, 0644);
+        pf_mock_reset_stats(mock);
+        snprintf(photo, sizeof photo, "%s/ph-nores", root);
+        rc = run_sync(mock, conf, photo, empty, NULL);
+        CHECK(rc == PF_SY_NO_RESOLVER);
+        CHECK(state_has("state=no_resolver"));
+        pf_mock_copy_stats(mock, &st);
+        accepts = st.accepts;
+        CHECK(accepts == 0 && st.logins == 0);
+    }
+
+    CHECK(secrets_absent());
+    {
+        int tids[8];
+        unsigned long inodes[8];
+        int nt = pf_mock_tids(mock, tids, 8);
+        int ni = pf_mock_socket_inodes(mock, inodes, 8);
+        CHECK(nt >= 2);
+        CHECK(ni >= 4);
+        CHECK(listening_owned_by_us(inodes, ni) == 0);
+    }
+    pf_mock_stop(mock);
+    free(g_jpeg);
+    g_jpeg = NULL;
+
+    {
+        char svc[] = "/tmp/pf1007-svc-XXXXXX";
+        char sphoto[256];
+        int i, saw = 0;
+        if (!mkdtemp(svc)) {
+            CHECK(0);
+        } else {
+            snprintf(sphoto, sizeof sphoto, "%s/photos", svc);
+            mkdir(sphoto, 0755);
+            pf_synology_service_start(svc, sphoto);
+            for (i = 0; i < 30 && !saw; i++) {
+                char buf[256];
+                size_t nread = 0;
+                poll(NULL, 0, 50);
+                if (pf_config_read("synology.state", buf, sizeof buf, &nread) == 0) {
+                    buf[nread < sizeof buf ? nread : sizeof buf - 1] = 0;
+                    if (strstr(buf, "need_config")) saw = 1;
+                }
+            }
+            CHECK(saw);
+            CHECK(listening_owned_by_us(NULL, 0) == 0);
+            pf_synology_service_stop();
+        }
+    }
+    CHECK(secrets_absent());
+    pf_clock_test_hooks(NULL, NULL);
+    pf_log_set(NULL, NULL);
+}
+
+/* Clock stays closed when SNTP cannot move it to the build date. */
+static void sets_clock_closed(pf_mock *m, const char *conf, const char *root, const char *resolv) {
+    char photo[256];
+    pf_mock_stats st;
+    int rc;
+    snprintf(photo, sizeof photo, "%s/ph-clock", root);
+    rc = run_sync(m, conf, photo, resolv, NULL);
+    CHECK(rc == PF_SY_CLOCK_CLOSED);
+    CHECK(state_has("state=clock_closed"));
+    CHECK(g_sets == 0);
+    pf_mock_copy_stats(m, &st);
+    CHECK(st.accepts == 0 && st.logins == 0);
+}

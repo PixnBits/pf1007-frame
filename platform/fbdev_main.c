@@ -7,9 +7,12 @@
 #include "touch_svc.h"
 #include "trace.h"
 #include "render.h"
+#include "config.h"
+#include "src/sources/synology.h"
 
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdint.h>
@@ -24,6 +27,12 @@
 #include <sys/timerfd.h>
 
 static lv_display_t *g_disp;
+static volatile sig_atomic_t g_quit;
+
+static void on_quit(int sig) {
+    (void)sig;
+    g_quit = 1;
+}
 static uint8_t *g_fb;
 static int g_fb_w, g_fb_h, g_fb_stride;
 
@@ -185,6 +194,19 @@ int main(int argc, char **argv) {
     pfd = open_named("axp20x-pek");
     pf_power_init(&power);
     pf_app_init(config, cli.photo_dir);
+    {
+        struct sigaction sa;
+        char photo[512];
+        memset(&sa, 0, sizeof sa);
+        sa.sa_handler = on_quit;
+        sigemptyset(&sa.sa_mask);
+        /* No SA_RESTART: poll must return so shutdown can join the fetcher. */
+        sigaction(SIGTERM, &sa, NULL);
+        sigaction(SIGINT, &sa, NULL);
+        if (pf_config_resolve_photo_dir(cli.photo_dir, photo, sizeof photo) != 0)
+            snprintf(photo, sizeof photo, "%s", pf_photo_dir_default());
+        pf_synology_service_start(pf_config_dir(), photo);
+    }
     bl = pf_backlight_sysfs(NULL);
     if (!bl) fprintf(stderr, "pf1007: backlight unavailable\n");
     pf_app_set_backlight(bl);
@@ -248,6 +270,7 @@ int main(int argc, char **argv) {
         } else {
             poll(fds, (nfds_t)np, poll_ms(wait));
         }
+        if (g_quit) break;
         if (ix_touch >= 0 && (fds[ix_touch].revents & (POLLIN | POLLERR | POLLHUP)))
             pf_touch_svc_fd(tfd, now_ms());
         if (ix_power >= 0 && (fds[ix_power].revents & (POLLIN | POLLERR | POLLHUP))) {
@@ -269,4 +292,6 @@ int main(int argc, char **argv) {
         lv_next = lv_timer_handler();
         pf_app_idle();
     }
+    pf_synology_service_stop();
+    return 0;
 }

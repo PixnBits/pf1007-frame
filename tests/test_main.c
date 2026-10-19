@@ -15,6 +15,7 @@ static int g_fail;
 
 void test_follow(int *n, int *fail);
 void test_task4(int *n, int *fail);
+void test_net(int *n, int *fail);
 
 #define CHECK(cond) do { \
     g_n++; \
@@ -277,6 +278,7 @@ int main(void) {
     test_task3(&g_n, &g_fail);
     test_follow(&g_n, &g_fail);
     test_task4(&g_n, &g_fail);
+    test_net(&g_n, &g_fail);
     printf("%d tests, %d failures\n", g_n, g_fail);
     return g_fail ? 1 : 0;
 }
