@@ -114,6 +114,13 @@ static int open_named(const char *want) {
     return open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
 }
 
+/* ENODEV or a short read leaves the old fd stuck. Close and open again. */
+static int open_touch(void) {
+    int fd = open_named("silead_ts");
+    if (fd >= 0) pf_touch_svc_seed(fd, NULL);
+    return fd;
+}
+
 static int poll_ms(uint32_t wait) {
     if (wait == UINT32_MAX) return -1;
     if (wait > (uint32_t)2147483647) return 2147483647;
@@ -147,7 +154,6 @@ int main(int argc, char **argv) {
     int timerfd;
     pf_power_t power;
     pf_backlight_t *bl;
-    char path[256];
     uint32_t lv_next = 0;
 
     if (pf_cli_parse(argc, argv, &cli) != 0) {
@@ -190,14 +196,10 @@ int main(int argc, char **argv) {
     g_disp = disp;
     pf_touch_svc_init(disp);
 
-    if (pf_input_scan_dir("/dev/input", "silead_ts", pf_evdev_read_name, NULL, path, sizeof path) == 0)
-        tfd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
-    else
-        fprintf(stderr, "pf1007: silead_ts not found\n");
     /* The kernel omits ABS values that still equal the device's current
        value. After a restart the first event can drop X or Y, and a zeroed
        slot would read that axis as 0. Seed from this same read-only fd. */
-    if (tfd >= 0) pf_touch_svc_seed(tfd, NULL);
+    tfd = open_touch();
 
     pfd = open_named("axp20x-pek");
     pf_power_init(&power);
@@ -285,8 +287,12 @@ int main(int argc, char **argv) {
         } else {
             poll(fds, (nfds_t)np, poll_ms(wait));
         }
-        if (ix_touch >= 0 && (fds[ix_touch].revents & (POLLIN | POLLERR | POLLHUP)))
-            pf_touch_svc_fd(tfd, now_ms());
+        if (ix_touch >= 0 && (fds[ix_touch].revents & (POLLIN | POLLERR | POLLHUP))) {
+            if (pf_touch_svc_fd(tfd, now_ms()) != 0) {
+                close(tfd);
+                tfd = open_touch();
+            }
+        }
         if (ix_power >= 0 && (fds[ix_power].revents & (POLLIN | POLLERR | POLLHUP))) {
             struct input_event ev;
             while (read(pfd, &ev, sizeof ev) == (ssize_t)sizeof ev) {

@@ -48,6 +48,7 @@ static char g_password[80] = "home-wifi!";
 static pf_wifi_row_t g_rows[32];
 static int g_nrows;
 static int g_page;
+static int g_set_page;
 static int g_from_settings;
 static int g_open_warn;
 static be_status_t g_fail_st;
@@ -888,6 +889,7 @@ static void return_to_slideshow(int consume_contact) {
     if (need_samples && g_using_defaults && g_slide && !pf_slide_paused(g_slide))
         pf_slide_tick(g_slide, now_ms());
     g_gest_ignore = 1;
+    g_set_page = 0;
 }
 
 static void on_settings_click(const char *name) {
@@ -896,6 +898,21 @@ static void on_settings_click(const char *name) {
     if (strcmp(g_screen, "30-settings") == 0 && strcmp(name, "done") == 0) {
         return_to_slideshow(0);
         return;
+    }
+    if (strcmp(g_screen, "30-settings") == 0 &&
+        (strcmp(name, "page.next") == 0 || strcmp(name, "page.prev") == 0)) {
+        if (strcmp(name, "page.next") == 0 && g_set_page < 1) g_set_page++;
+        if (strcmp(name, "page.prev") == 0 && g_set_page > 0) g_set_page--;
+        g_dirty = 1;
+        return;
+    }
+    /* Landscape page 2 reuses the first two row widgets. Portrait has no pager. */
+    if (strcmp(g_screen, "30-settings") == 0 && g_set_page > 0) {
+        if (strcmp(name, "set.sources") == 0) { go("32-settings-about"); return; }
+        if (strcmp(name, "set.wifi") == 0) {
+            fprintf(stderr, "pf1007: set.power is not opened from here\n");
+            return;
+        }
     }
     if (strcmp(name, "set.slideshow") == 0) { go("31-settings-slideshow"); return; }
     if (strcmp(name, "set.about") == 0) { go("32-settings-about"); return; }
@@ -989,10 +1006,12 @@ static void on_click(const pf_el_t *el, void *ud) {
     const char *name = pf_str(el->name);
     (void)ud;
     if (g_blank || !name) return;
-    if (strcmp(g_screen, "36-settings-wifi") == 0) g_opened = now_ms();
     g_clicks++;
     if (el->kind == PF_EL_KEY || hold_ms_for(name)) return;
     if (ignored(name, 0)) return;
+    /* 36 is not a settings_screen(), so the 2 min clock refreshes here.
+       Doing it before ignored() made every click fall inside the open window. */
+    if (strcmp(g_screen, "36-settings-wifi") == 0) g_opened = now_ms();
     note_tap(name);
     if (settings_screen()) {
         on_settings_click(name);
@@ -1405,6 +1424,10 @@ static int hit_off_cb(const pf_el_t *el, void *ud) {
     if (strcmp(g_screen, "02e-wifi-none") == 0 && strcmp(name, "type-name") == 0 &&
         g_wifi && pf_wifi_sched_radio_error(g_wifi))
         return 1;
+    if (strcmp(g_screen, "30-settings") == 0) {
+        if (strcmp(name, "page.prev") == 0 && g_set_page <= 0) return 1;
+        if (strcmp(name, "page.next") == 0 && g_set_page >= 1) return 1;
+    }
     return 0;
 }
 
@@ -1430,6 +1453,11 @@ static int hide_cb(const pf_el_t *el, void *ud) {
         if (g_sources_settings && strcmp(g_screen, "05e-sources-empty") == 0 &&
             (strcmp(name, "continue") == 0 || strncmp(name, "continue.", 9) == 0))
             return 1;
+    }
+    if (strcmp(g_screen, "30-settings") == 0 && g_set_page > 0) {
+        if (strncmp(name, "set.slideshow", 13) == 0) return 1;
+        if (strncmp(name, "set.screen", 10) == 0) return 1;
+        if (strncmp(name, "set.rotation", 12) == 0) return 1;
     }
     if (!wifi_list_live()) return 0;
     slot = net_slot(name);
@@ -1526,6 +1554,12 @@ static int icon_color_cb(const pf_el_t *el, void *ud) {
             if (idx == phase) return PF_C_ACCENT;
             return PF_C_TEXT_3;
         }
+    }
+    if (strcmp(g_screen, "30-settings") == 0) {
+        if (strcmp(name, "page.prev.icon") == 0)
+            return g_set_page > 0 ? PF_C_ACCENT : PF_C_TEXT_3;
+        if (strcmp(name, "page.next.icon") == 0)
+            return g_set_page >= 1 ? PF_C_TEXT_3 : PF_C_ACCENT;
     }
     return -1;
 }
@@ -1811,13 +1845,45 @@ static const char *source_copy(const char *name) {
     return NULL;
 }
 
+/* Landscape Settings is two pages of the same five slots. Page 2 borrows
+   the first two. The screenshot path never calls text_for. */
+static const char *settings_live_text(const char *name) {
+    static char page[16];
+    static char slide[96];
+    const char *lbl;
+    if (!name || strcmp(g_screen, "30-settings") != 0) return NULL;
+    if (strcmp(name, "page") == 0) {
+        snprintf(page, sizeof page, "%d of 2", g_set_page + 1);
+        return page;
+    }
+    if (g_set_page > 0) {
+        if (strcmp(name, "set.sources.label") == 0) return "About & updates";
+        if (strcmp(name, "set.sources.value") == 0) return "Version 1.4.2";
+        if (strcmp(name, "set.wifi.label") == 0) return "Restart or reset";
+        if (strcmp(name, "set.wifi.value") == 0) return "";
+    }
+    if (strcmp(name, "set.slideshow.value") == 0 && g_prefs_ok) {
+        lbl = pf_interval_label(pf_interval_index(g_prefs.interval_s));
+        if (strncmp(lbl, "1 ", 2) == 0) lbl += 2;
+        if (g_prefs.shuffle)
+            snprintf(slide, sizeof slide, "Every %s, shuffled", lbl);
+        else
+            snprintf(slide, sizeof slide, "Every %s", lbl);
+        return slide;
+    }
+    return NULL;
+}
+
 static const char *text_for(const pf_el_t *el, const char *layout_text, void *ud) {
     const char *name = pf_str(el->name);
     const char *cap;
+    const char *set;
     const char *wifi;
     (void)ud;
     cap = caption_text_for(name);
     if (cap) return cap;
+    set = settings_live_text(name);
+    if (set) return set;
     wifi = wifi_text(name, layout_text);
     if (wifi) return wifi;
     if (!g_pin && strcmp(g_screen, "32-settings-about") == 0 && name &&
@@ -1942,6 +2008,7 @@ static void open_settings_from_hold(void) {
     g_slide_gest = 0;
     g_show_slide = 0;
     g_swallow = 1;
+    g_set_page = 0;
     go("30-settings");
     /* Before the next indev read. g_swallow's synthetic release is otherwise
        the zone click, and rearm_press would clear the drop on the rebuild. */
@@ -2666,19 +2733,23 @@ void pf_app_idle(void) {
             (wc == PF_WIFI_01 || wc == PF_WIFI_02 || wc == PF_WIFI_02E || wc == PF_WIFI_36))
             pf_wifi_sched_scan_again(g_wifi, t);
         g_radio_was = radio;
-        if (!g_blank && (wc == PF_WIFI_02 || wc == PF_WIFI_02E)) {
-            if (pf_wifi_sched_radio_error(g_wifi)) {
-                if (strcmp(g_screen, "02e-wifi-none") != 0) go("02e-wifi-none");
-            } else {
-                const char *id = pf_wifi_sched_list_screen(g_wifi);
-                if (id && strcmp(g_screen, id) != 0) go(id);
+        /* A scan that lands between press and release must not replace the
+           object LVGL will click. The list is applied on the idle after lift. */
+        if (!finger_down_now()) {
+            if (!g_blank && (wc == PF_WIFI_02 || wc == PF_WIFI_02E)) {
+                if (pf_wifi_sched_radio_error(g_wifi)) {
+                    if (strcmp(g_screen, "02e-wifi-none") != 0) go("02e-wifi-none");
+                } else {
+                    const char *id = pf_wifi_sched_list_screen(g_wifi);
+                    if (id && strcmp(g_screen, id) != 0) go(id);
+                }
             }
-        }
-        if (wc == PF_WIFI_02 || wc == PF_WIFI_36) {
-            unsigned stamp = wifi_stamp();
-            if (stamp != g_row_stamp) {
-                g_row_stamp = stamp;
-                g_dirty = 1;
+            if (wc == PF_WIFI_02 || wc == PF_WIFI_36) {
+                unsigned stamp = wifi_stamp();
+                if (stamp != g_row_stamp) {
+                    g_row_stamp = stamp;
+                    g_dirty = 1;
+                }
             }
         }
         if (be_wifi_drives_link() && g_slide) {
@@ -2856,9 +2927,32 @@ void pf_app_test_set_clock(int64_t (*now_fn)(void)) { g_now_override = now_fn; }
 void pf_app_test_open_settings(void) {
     g_pin = 0;
     g_show_slide = 0;
+    g_set_page = 0;
     g_opened = now_ms();
     snprintf(g_screen, sizeof g_screen, "%s", "30-settings");
     g_dirty = 1;
+}
+
+void pf_app_test_open_wifi(void) {
+    g_pin = 0;
+    g_show_slide = 0;
+    g_from_settings = 0;
+    open_wifi_list();
+}
+
+const char *pf_app_test_text(const char *name) {
+    int i;
+    if (!g_L || !name) return NULL;
+    for (i = 0; i < g_L->n; i++) {
+        const char *n = pf_str(g_L->els[i].name);
+        const char *layout_text;
+        const char *live;
+        if (!n || strcmp(n, name) != 0) continue;
+        layout_text = pf_str(g_L->els[i].text);
+        live = text_for(&g_L->els[i], layout_text, NULL);
+        return live ? live : layout_text;
+    }
+    return NULL;
 }
 
 void pf_app_test_settings_done(void) {

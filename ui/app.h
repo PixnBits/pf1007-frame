@@ -61,6 +61,10 @@ void pf_app_test_set_portrait(int on);
 /* Live settings, not the screenshot pin. Done returns to the slideshow. */
 void pf_app_test_open_settings(void);
 void pf_app_test_settings_done(void);
+/* First-boot Wi-Fi list. Clears the slideshow so the list is the screen. */
+void pf_app_test_open_wifi(void);
+/* Live label for a widget on the current screen, or the layout string. */
+const char *pf_app_test_text(const char *name);
 /* 1 when the worker holds exactly the cache budget, scratch is free, and
    both neighbour slots have a panel plane in the active orientation. */
 /* 1 when the worker holds exactly the cache budget, scratch is free, and

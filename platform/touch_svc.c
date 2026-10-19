@@ -5,6 +5,7 @@
 #include "mt.h"
 #include "trace.h"
 
+#include <errno.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -86,12 +87,20 @@ static void trace_slot_edges(void) {
     }
 }
 
-void pf_touch_svc_fd(int fd, int64_t now_ms) {
+int pf_touch_svc_fd(int fd, int64_t now_ms) {
     struct input_event ev;
-    if (fd < 0) return;
+    int bad = 0;
+    if (fd < 0) return -1;
     /* A tap in the same wake as the completing inotify must see the photo. */
     pf_app_sync_library();
-    while (read(fd, &ev, sizeof ev) == (ssize_t)sizeof ev) {
+    for (;;) {
+        ssize_t n = read(fd, &ev, sizeof ev);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
+        if (n != (ssize_t)sizeof ev) {
+            bad = 1;
+            break;
+        }
         if (!pf_mt_feed(&g_mt, &ev, 1)) continue;
         {
             pf_mt_edge_t edges[8];
@@ -126,4 +135,5 @@ void pf_touch_svc_fd(int fd, int64_t now_ms) {
     /* Gestures use the evdev edges above. This read is only so a press
        reaches LVGL widgets without a 33 ms poll. */
     if (g_touch) lv_indev_read(g_touch);
+    return bad ? -1 : 0;
 }

@@ -192,11 +192,27 @@ static void on_pass(pf_wifi_sched_t *s, int64_t now, be_status_t st,
     if (s->view_pending && !s->pass_on) s->view_pending = 0;
 }
 
+/* Poll a pass that is still marked running. A finished pass is merged.
+   A backend that is no longer scanning and has no result (a replaced
+   script, or a scan that vanished) must not block the next one.
+   Busy alone is not enough: the result can be waiting in the poll. */
+static void settle_pass(pf_wifi_sched_t *s, int64_t now) {
+    be_wifi_ap_t aps[PF_WIFI_CAP];
+    int n = 0;
+    int done = 0;
+    be_status_t st;
+    if (!s || !s->pass_on) return;
+    st = be_wifi_scan_poll(now, &done, aps, PF_WIFI_CAP, &n);
+    if (done) on_pass(s, now, st, aps, n);
+    else if (!be_wifi_scan_busy()) s->pass_on = 0;
+}
+
 void pf_wifi_sched_set_screen(pf_wifi_sched_t *s, int64_t now, pf_wifi_scr_t scr, int screen_off) {
     int was;
     if (!s) return;
     s->last_now = now;
     if (s->scr == scr && s->screen_off == (screen_off ? 1 : 0)) return;
+    settle_pass(s, now);
     was = may_scan(s);
     s->scr = scr;
     s->screen_off = screen_off ? 1 : 0;
@@ -247,13 +263,7 @@ void pf_wifi_sched_connect_ok(pf_wifi_sched_t *s) {
 void pf_wifi_sched_tick(pf_wifi_sched_t *s, int64_t now) {
     if (!s) return;
     s->last_now = now;
-    if (s->pass_on) {
-        be_wifi_ap_t aps[PF_WIFI_CAP];
-        int n = 0;
-        int done = 0;
-        be_status_t st = be_wifi_scan_poll(now, &done, aps, PF_WIFI_CAP, &n);
-        if (done) on_pass(s, now, st, aps, n);
-    }
+    settle_pass(s, now);
     if (!s->pass_on && s->next_at > 0 && now >= s->next_at && may_scan(s)) {
         s->next_at = 0;
         start_scan(s, now, BE_SCAN_PASSIVE);

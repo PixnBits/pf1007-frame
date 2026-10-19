@@ -2,6 +2,7 @@
 /* Headless slideshow touches through the frame's service_touch path.
    The fd is a socketpair. Nothing here opens a device node. */
 #include "app.h"
+#include "backend.h"
 #include "input.h"
 #include "layout_gen.h"
 #include "mt.h"
@@ -2602,6 +2603,269 @@ static int hold_lift(const char *user, int *inited) {
     return 0;
 }
 
+static int touch_read_error(void) {
+    int sp[2];
+    int rc;
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sp) != 0) return -1;
+    if (fcntl(sp[0], F_SETFL, O_NONBLOCK) != 0) {
+        close(sp[0]);
+        close(sp[1]);
+        return -1;
+    }
+    /* Peer is gone. A stuck fd must report the error instead of reading forever. */
+    close(sp[1]);
+    rc = pf_touch_svc_fd(sp[0], g_ms);
+    close(sp[0]);
+    if (rc == 0) {
+        fprintf(stderr, "touch fd read error was ignored\n");
+        return -1;
+    }
+    return 0;
+}
+
+static int set_prefs(int interval_s, int shuffle) {
+    be_prefs_t p;
+    if (be_prefs_get(&p) != BE_OK) return -1;
+    p.interval_s = interval_s;
+    p.shuffle = shuffle ? 1 : 0;
+    if (be_prefs_set(&p) != BE_OK) return -1;
+    return 0;
+}
+
+static int show_settings(void) {
+    pf_app_test_open_settings();
+    g_ms += 400;
+    pf_app_idle();
+    return strcmp(pf_app_test_screen(), "30-settings") == 0 ? 0 : -1;
+}
+
+static int expect_text(const char *el, const char *want) {
+    char got[160];
+    const char *s = pf_app_test_text(el);
+    snprintf(got, sizeof got, "%s", s ? s : "(null)");
+    if (want && strcmp(got, want) == 0) return 0;
+    fprintf(stderr, "text %s want \"%s\" got \"%s\" on %s\n",
+            el, want ? want : "(null)", got, pf_app_test_screen());
+    g_fail++;
+    return -1;
+}
+
+static int tap_named(const char *screen, const char *name) {
+    int lx, ly;
+    if (hit_center(screen, name, &lx, &ly) != 0) {
+        fprintf(stderr, "no hit %s on %s\n", name, screen);
+        g_fail++;
+        return -1;
+    }
+    tap_hit(lx, ly);
+    return 0;
+}
+
+static void fill_aps(be_wifi_script_ap_t *rows) {
+    static const char *names[] = {
+        "Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot"
+    };
+    int i;
+    memset(rows, 0, 6 * sizeof rows[0]);
+    for (i = 0; i < 6; i++) {
+        snprintf(rows[i].ssid, sizeof rows[i].ssid, "%s", names[i]);
+        rows[i].sec = BE_SEC_WPA2;
+        rows[i].dbm = -40 - i * 10;
+        rows[i].seen_passive = 1;
+        rows[i].seen_active = 1;
+    }
+}
+
+static int text_is(const char *el, const char *want) {
+    char got[160];
+    const char *s = pf_app_test_text(el);
+    snprintf(got, sizeof got, "%s", s ? s : "");
+    return want && strcmp(got, want) == 0;
+}
+
+static int wait_page(const char *screen, const char *page, int budget_ms) {
+    int left = budget_ms;
+    while (left > 0) {
+        int step = left > 200 ? 200 : left;
+        g_ms += step;
+        left -= step;
+        pf_app_idle();
+        lv_timer_handler();
+        if (strcmp(pf_app_test_screen(), screen) == 0 && text_is("page", page))
+            return 0;
+    }
+    fprintf(stderr, "list %s did not reach %s (screen %s page %s busy %d starts %d)\n",
+            screen, page, pf_app_test_screen(),
+            pf_app_test_text("page") ? pf_app_test_text("page") : "(null)",
+            be_wifi_scan_busy(), be_wifi_scan_starts());
+    return -1;
+}
+
+/* Let a running pass finish. script_set while a pass is on never completes. */
+static int wait_scan_idle(void) {
+    int i;
+    for (i = 0; i < 40; i++) {
+        if (!be_wifi_scan_busy()) return 0;
+        g_ms += 200;
+        pf_app_idle();
+        lv_timer_handler();
+    }
+    return -1;
+}
+
+/* Walk to the next scan and stop while it is still running. */
+static int start_pending_scan(void) {
+    int i;
+    for (i = 0; i < 40; i++) {
+        if (be_wifi_scan_busy()) return 0;
+        g_ms += 500;
+        pf_app_idle();
+        lv_timer_handler();
+    }
+    return -1;
+}
+
+/* Press, let a scan finish while the finger is down, then release. */
+static int press_through_scan(be_wifi_script_ap_t *rows, int n, int lx, int ly) {
+    int tx, ty;
+    rows[0].dbm += 1;
+    if (wait_scan_idle() != 0) return -1;
+    be_wifi_script_set(rows, n, 2000, 1);
+    if (start_pending_scan() != 0) return -1;
+    logical_to_raw(lx, ly, &tx, &ty);
+    finger_down(tx, ty);
+    device_turn();
+    g_ms += 2500;
+    lv_timer_handler();
+    pf_app_idle();
+    finger_up();
+    device_turn();
+    return 0;
+}
+
+static int gesture(be_wifi_script_ap_t *rows, const char *screen, const char *name,
+                   const char *log) {
+    int lx, ly;
+    char err[8192];
+    int rc;
+    if (hit_center(screen, name, &lx, &ly) != 0) {
+        fprintf(stderr, "no hit %s on %s\n", name, screen);
+        return -1;
+    }
+    if (capture_begin() != 0) return -1;
+    rc = press_through_scan(rows, 6, lx, ly);
+    capture_end(err, sizeof err);
+    if (rc != 0) {
+        fprintf(stderr, "scan did not run for %s\n%s\n", name, err);
+        return -1;
+    }
+    if (log && !strstr(err, log)) {
+        fprintf(stderr, "missing \"%s\" for %s\n%s\n", log, name, err);
+        g_fail++;
+        return -1;
+    }
+    return 0;
+}
+
+/* Settings label, Settings pager, and Wi-Fi taps whose scan lands mid-press. */
+static int list_taps(const char *user, int *inited) {
+    char cfg[] = "/tmp/pf1007-asan-tap-XXXXXX";
+    be_wifi_script_ap_t rows[6];
+    int u0;
+    if (!mkdtemp(cfg)) return -1;
+    wipe(user);
+    if (pf_prescale_file("out/test-photos/small.jpg", user, "one", "Album") != 0)
+        return -1;
+    if (launch_prefs(cfg, user, inited, 30, 1) != 0) return -1;
+    u0 = pf_app_test_unhandled();
+
+    if (set_prefs(30, 0) != 0) return -1;
+    if (show_settings() != 0) return -1;
+    if (expect_text("set.slideshow.value", "Every 30 s") != 0) return -1;
+    if (set_prefs(60, 1) != 0) return -1;
+    if (show_settings() != 0) return -1;
+    if (expect_text("set.slideshow.value", "Every minute, shuffled") != 0) return -1;
+    if (set_prefs(300, 1) != 0) return -1;
+    if (show_settings() != 0) return -1;
+    if (expect_text("set.slideshow.value", "Every 5 minutes, shuffled") != 0) return -1;
+    if (set_prefs(3600, 0) != 0) return -1;
+    if (show_settings() != 0) return -1;
+    if (expect_text("set.slideshow.value", "Every hour") != 0) return -1;
+    if (set_prefs(86400, 1) != 0) return -1;
+    if (show_settings() != 0) return -1;
+    if (expect_text("set.slideshow.value", "Every day, shuffled") != 0) return -1;
+
+    if (set_prefs(60, 1) != 0) return -1;
+    if (show_settings() != 0) return -1;
+    if (expect_text("set.slideshow.value", "Every minute, shuffled") != 0) return -1;
+    if (tap_named("30-settings", "set.slideshow") != 0) return -1;
+    if (strcmp(pf_app_test_screen(), "31-settings-slideshow") != 0) return -1;
+    if (tap_named("31-settings-slideshow", "shuffle[1]") != 0) return -1;
+    if (tap_named("31-settings-slideshow", "interval.minus") != 0) return -1;
+    if (tap_named("31-settings-slideshow", "back") != 0) return -1;
+    if (strcmp(pf_app_test_screen(), "30-settings") != 0) return -1;
+    if (expect_text("set.slideshow.value", "Every 30 s") != 0) return -1;
+
+    if (tap_named("30-settings", "page.next") != 0) return -1;
+    if (expect_text("page", "2 of 2") != 0) return -1;
+    if (expect_text("set.sources.label", "About & updates") != 0) return -1;
+    if (tap_named("30-settings", "set.sources") != 0) return -1;
+    if (strcmp(pf_app_test_screen(), "32-settings-about") != 0) return -1;
+    if (tap_named("32-settings-about", "back") != 0) return -1;
+    if (strcmp(pf_app_test_screen(), "30-settings") != 0) return -1;
+    if (expect_text("page", "2 of 2") != 0) return -1;
+    if (tap_named("30-settings", "page.prev") != 0) return -1;
+    if (expect_text("page", "1 of 2") != 0) return -1;
+    if (expect_text("set.slideshow.value", "Every 30 s") != 0) return -1;
+
+    fill_aps(rows);
+    be_wifi_script_set(rows, 6, 300, 1);
+    if (tap_named("30-settings", "set.wifi") != 0) return -1;
+    if (wait_page("36-settings-wifi", "1 of 2", 4000) != 0) return -1;
+
+    if (gesture(rows, "36-settings-wifi", "type-name", "network-name keyboard") != 0)
+        return -1;
+    if (strcmp(pf_app_test_screen(), "36-settings-wifi") != 0) return -1;
+    if (gesture(rows, "36-settings-wifi", "scan", "scan again") != 0) return -1;
+    if (strcmp(pf_app_test_screen(), "36-settings-wifi") != 0) return -1;
+    if (gesture(rows, "36-settings-wifi", "page.next", NULL) != 0) return -1;
+    if (expect_text("page", "2 of 2") != 0) return -1;
+    if (expect_text("net[0].name", "Echo") != 0) return -1;
+    if (gesture(rows, "36-settings-wifi", "net[0]", NULL) != 0) return -1;
+    if (strcmp(pf_app_test_screen(), "03-wifi-password") != 0) return -1;
+    {
+        char title[160];
+        const char *s = pf_app_test_text("title");
+        snprintf(title, sizeof title, "%s", s ? s : "");
+        if (!strstr(title, "Echo")) {
+            fprintf(stderr, "row opened \"%s\"\n", title);
+            g_fail++;
+            return -1;
+        }
+    }
+    if (tap_named("03-wifi-password", "back") != 0) return -1;
+    if (strcmp(pf_app_test_screen(), "36-settings-wifi") != 0) return -1;
+    if (gesture(rows, "36-settings-wifi", "back", NULL) != 0) return -1;
+    if (strcmp(pf_app_test_screen(), "30-settings") != 0) return -1;
+
+    fill_aps(rows);
+    be_wifi_script_set(rows, 6, 300, 1);
+    pf_app_test_open_wifi();
+    if (wait_page("02-wifi-list", "1 of 2", 4000) != 0) return -1;
+    if (gesture(rows, "02-wifi-list", "page.next", NULL) != 0) return -1;
+    if (expect_text("page", "2 of 2") != 0) return -1;
+    if (expect_text("net[0].name", "Echo") != 0) return -1;
+
+    if (pf_app_test_unhandled() != u0) {
+        fprintf(stderr, "list taps unhandled %d\n", pf_app_test_unhandled() - u0);
+        g_fail++;
+        return -1;
+    }
+    pf_app_test_close();
+    printf("list taps ok\n");
+    return 0;
+}
+
 int main(void) {
     char user[] = "/tmp/pf1007-asan-user-XXXXXX";
     char defs[] = "/tmp/pf1007-asan-def-XXXXXX";
@@ -2647,6 +2911,10 @@ int main(void) {
     lv_display_set_flush_cb(g_disp, flush_cb);
     pf_touch_svc_init(g_disp);
     pf_app_test_set_clock(fake_now);
+    if (touch_read_error() != 0) {
+        fprintf(stderr, "touch read error failed\n");
+        return 1;
+    }
     stress_touch_socket();
 
     g_portrait = 0;
@@ -2712,6 +2980,10 @@ int main(void) {
     }
     if (queue_taps(user, &inited) != 0) {
         fprintf(stderr, "landscape queue taps failed\n");
+        return 1;
+    }
+    if (list_taps(user, &inited) != 0) {
+        fprintf(stderr, "landscape list taps failed\n");
         return 1;
     }
 

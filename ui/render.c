@@ -371,11 +371,16 @@ static int screen_is(const char *id) {
 static int promote_disabled(const pf_el_t *e) {
     const char *name;
     if (!e || e->kind != PF_EL_DISABLED || !g_opt || !g_opt->hit_off) return 0;
+    name = pf_str(e->name);
+    if (!name) return 0;
+    /* page.prev is a disabled sample on page 1. Page 2 makes it a hit. */
+    if (screen_is("30-settings")) {
+        if (strcmp(name, "page.prev") != 0 && strcmp(name, "page.next") != 0) return 0;
+        return g_opt->hit_off(e, g_opt->click_ud) ? 0 : 1;
+    }
     if (!screen_is("02-wifi-list") && !screen_is("02-wifi-list-scanning") &&
         !screen_is("36-settings-wifi"))
         return 0;
-    name = pf_str(e->name);
-    if (!name) return 0;
     if (strncmp(name, "net[", 4) != 0 && strcmp(name, "page.prev") != 0 &&
         strcmp(name, "page.next") != 0)
         return 0;
