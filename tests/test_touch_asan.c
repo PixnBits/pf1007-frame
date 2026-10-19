@@ -3,6 +3,7 @@
    The fd is a socketpair. Nothing here opens a device node. */
 #include "app.h"
 #include "input.h"
+#include "layout_gen.h"
 #include "mt.h"
 #include "touch_svc.h"
 #include "prescale.h"
@@ -260,10 +261,12 @@ static int copy_file(const char *src, const char *dst) {
 static void wipe(const char *dir) {
     /* Only the rendition names this test writes. */
     const char *stems[] = {
-        "one", "two", "partial", "sample", "extra", "p1", "p2", "p3", "p4"
+        "one", "two", "partial", "sample", "extra", "p1", "p2", "p3", "p4",
+        "a1", "a2", "a3", "a4", "a5", "aaa", "bbb", "ccc", "ddd",
+        "solo", "s1", "s2", "s3"
     };
-    int i;
-    for (i = 0; i < 9; i++) {
+    int i, n = (int)(sizeof stems / sizeof stems[0]);
+    for (i = 0; i < n; i++) {
         char path[512];
         snprintf(path, sizeof path, "%s/%s.land.jpg", dir, stems[i]);
         unlink(path);
@@ -2011,6 +2014,39 @@ static int long_release(const char *user, int *inited) {
     CHECK(g_full == 0);
     CHECK(path_has("one"));
     CHECK(!showing_bar());
+
+    /* Both lifts landed inside the 150 ms drop window, so the hold is still
+       active until idle runs after that window. A clock jump with no idle
+       would let the next press meet that stale hold. */
+    g_ms += 200;
+    device_turn();
+
+    /* The hold that opens Settings is still down. The lift is not a tap
+       and does not paint. The next centre tap is an ordinary bar open. */
+    g_ms += 500;
+    slot_down(0, cx, cy);
+    device_turn();
+    slot_down(1, cx, cy);
+    device_turn();
+    hold_for(3200);
+    CHECK(strcmp(pf_app_test_screen(), "30-settings") == 0);
+    g_flushes = 0;
+    g_full = 0;
+    slot_up(1);
+    slot_up(0);
+    device_turn();
+    CHECK(g_flushes == 0);
+    CHECK(g_full == 0);
+    CHECK(strcmp(pf_app_test_screen(), "30-settings") == 0);
+    CHECK(path_has("one"));
+    tap_hit(100, 48);
+    CHECK(live_is("20-slideshow"));
+    CHECK(!showing_bar());
+    CHECK(path_has("one"));
+    g_ms += 500;
+    tap_dev(cx, cy);
+    CHECK(showing_bar());
+    CHECK(path_has("one"));
     pf_app_test_close();
     return 0;
 }
@@ -2076,6 +2112,310 @@ static int queue_taps(const char *user, int *inited) {
     CHECK(showing_bar());
     pf_app_test_close();
     return 0;
+}
+
+/* Settings is drawn from the landscape layout in both orientations. The
+   interval stepper sits at x >= 800, which portrait's 800-wide logical
+   screen clamps off. Rotate for that one press, then put the display back. */
+static void land_raw(int lx, int ly, int *tx, int *ty) {
+    int px = 799 - ly;
+    int py = lx;
+    if (px < 0) px = 0;
+    if (py < 0) py = 0;
+    if (px > 799) px = 799;
+    if (py > 1279) py = 1279;
+    *tx = px * 640 / 800;
+    *ty = py * 960 / 1280;
+}
+
+static int hit_center(const char *screen, const char *name, int *lx, int *ly) {
+    const pf_layout_t *L = pf_layout_get(screen, 0);
+    int i;
+    if (!L) return -1;
+    for (i = 0; i < L->n; i++) {
+        const char *n = pf_str(L->els[i].name);
+        if (!n || strcmp(n, name) != 0) continue;
+        *lx = (int)L->els[i].x + (int)L->els[i].w / 2;
+        *ly = (int)L->els[i].y + (int)L->els[i].h / 2;
+        return 0;
+    }
+    return -1;
+}
+
+static int tap_interval_minus(void) {
+    int lx, ly, tx, ty;
+    lv_display_rotation_t saved;
+    if (hit_center("31-settings-slideshow", "interval.minus", &lx, &ly) != 0)
+        return -1;
+    saved = lv_display_get_rotation(g_disp);
+    if (g_portrait) {
+        lv_display_set_rotation(g_disp, LV_DISPLAY_ROTATION_270);
+        lv_timer_handler();
+    }
+    land_raw(lx, ly, &tx, &ty);
+    g_ms += 500;
+    tap_dev(tx, ty);
+    if (g_portrait) {
+        lv_display_set_rotation(g_disp, saved);
+        lv_timer_handler();
+    }
+    return 0;
+}
+
+static int enter_interval(int cx, int cy) {
+    g_ms += 500;
+    two_finger_hold(cx, cy);
+    if (strcmp(pf_app_test_screen(), "30-settings") != 0) return -1;
+    tap_hit(640, 433);
+    if (strcmp(pf_app_test_screen(), "31-settings-slideshow") != 0) return -1;
+    if (tap_interval_minus() != 0) return -1;
+    return 0;
+}
+
+static int leave_done(void) {
+    tap_hit(110, 48);
+    if (strcmp(pf_app_test_screen(), "30-settings") != 0) return -1;
+    tap_hit(100, 48);
+    return 0;
+}
+
+/* Finish a decode the tick just started. A deadline under 1 s keeps
+   pf_app_test_quiet false, so this watches the worker fd instead. */
+static int drain_decode(void) {
+    int i;
+    for (i = 0; i < 40; i++) {
+        int fd = pf_app_wake_fd();
+        struct pollfd p;
+        pf_app_idle();
+        lv_timer_handler();
+        if (fd < 0) return 0;
+        p.fd = fd;
+        p.events = POLLIN;
+        p.revents = 0;
+        if (poll(&p, 1, 100) <= 0) return 0;
+        pf_app_wake_drain();
+    }
+    return -1;
+}
+
+static void settle_library(void) {
+    int i;
+    for (i = 0; i < 6; i++) {
+        int fd = pf_app_watch_fd();
+        if (fd >= 0) {
+            struct pollfd p;
+            p.fd = fd;
+            p.events = POLLIN;
+            p.revents = 0;
+            if (poll(&p, 1, 100) > 0) pf_app_watch_drain();
+        }
+        pf_app_idle();
+        lv_timer_handler();
+    }
+}
+
+static void unlink_stem(const char *dir, const char *stem) {
+    char path[512];
+    snprintf(path, sizeof path, "%s/%s.land.jpg", dir, stem);
+    unlink(path);
+    snprintf(path, sizeof path, "%s/%s.port.jpg", dir, stem);
+    unlink(path);
+    snprintf(path, sizeof path, "%s/%s.json", dir, stem);
+    unlink(path);
+}
+
+static int seed_stems(const char *dir, const char *const *stems, int n) {
+    static const char *src[] = {
+        "out/test-photos/small.jpg",
+        "out/test-photos/wide.jpg",
+        "out/test-photos/tall.jpg",
+        "out/test-photos/hd.jpg",
+        "out/test-photos/small.jpg"
+    };
+    int i;
+    for (i = 0; i < n; i++) {
+        if (pf_prescale_file(src[i % 5], dir, stems[i], "Album") != 0) return -1;
+    }
+    return 0;
+}
+
+static void want_path(const char *stem) {
+    if (path_has(stem)) return;
+    fprintf(stderr, "FAIL path want /%s. have %s live %s\n",
+            stem, pf_app_test_path(), pf_app_test_live() ? pf_app_test_live() : "");
+    g_fail++;
+}
+
+static int hold_then_step(const char *stay, const char *next, int64_t back, int ms) {
+    g_ms = back + ms - 1;
+    wake_only();
+    if (drain_decode() != 0) return -1;
+    want_path(stay);
+    g_ms = back + ms;
+    wake_only();
+    if (drain_decode() != 0) return -1;
+    want_path(next);
+    return 0;
+}
+
+/* Done and the 2 min timeout arm one full current interval on the photo
+   that was up. Five photos: 20 s is 4 steps of 5 s and 2 steps of 10 s,
+   and 120 s is 24 and 12. None of those counts wraps back to a1. */
+static int settings_interval(const char *user, const char *defs, int *inited) {
+    char cfg[] = "/tmp/pf1007-asan-iv-XXXXXX";
+    int lx, ly, cx, cy, rx, ry, sx0, sy0, sx1, sy1, px0, py0, px1, py1;
+    int64_t back;
+    static const char *five[] = {"a1", "a2", "a3", "a4", "a5"};
+    static const char *three[] = {"a1", "a2", "a3"};
+    static const char *removed[] = {"aaa", "bbb", "ccc", "ddd"};
+    static const char *samples[] = {"s1", "s2", "s3"};
+    static const char *solo[] = {"solo"};
+    if (!mkdtemp(cfg)) return -1;
+    orient_points(&lx, &ly, &cx, &cy, &rx, &ry, &sx0, &sy0, &sx1, &sy1, &px0, &py0, &px1, &py1);
+    (void)rx; (void)ry; (void)sx0; (void)sy0; (void)sx1; (void)sy1;
+    (void)px0; (void)py0; (void)px1; (void)py1;
+    setenv("PF_DEFAULTS_DIR", defs, 1);
+
+    wipe(user);
+    wipe(defs);
+    if (seed_stems(user, five, 5) != 0) return -1;
+    if (launch_prefs(cfg, user, inited, 10, 0) != 0) goto fail;
+    want_path("a1");
+    if (enter_interval(cx, cy) != 0) goto fail;
+    g_ms += 20000;
+    if (leave_done() != 0) goto fail;
+    if (pump() != 0) goto fail;
+    back = g_ms;
+    CHECK(live_is("20-slideshow"));
+    CHECK(!showing_bar());
+    want_path("a1");
+    if (hold_then_step("a1", "a2", back, 5000) != 0) goto fail;
+
+    wipe(user);
+    if (seed_stems(user, five, 5) != 0) goto fail;
+    if (launch_prefs(cfg, user, inited, 10, 0) != 0) goto fail;
+    want_path("a1");
+    if (enter_interval(cx, cy) != 0) goto fail;
+    g_ms += 120001;
+    wake_only();
+    if (pump() != 0) goto fail;
+    back = g_ms;
+    CHECK(live_is("20-slideshow"));
+    CHECK(!showing_bar());
+    want_path("a1");
+    if (hold_then_step("a1", "a2", back, 5000) != 0) goto fail;
+
+    wipe(user);
+    if (seed_stems(user, three, 3) != 0) goto fail;
+    if (launch_prefs(cfg, user, inited, 10, 0) != 0) goto fail;
+    want_path("a1");
+    g_ms += 500;
+    tap_dev(cx, cy);
+    CHECK(showing_bar());
+    if (g_portrait) logical_to_raw(400, 1104, &lx, &ly);
+    else logical_to_raw(972, 652, &lx, &ly);
+    g_ms += 500;
+    tap_dev(lx, ly);
+    CHECK(showing_bar());
+    g_ms += 8000;
+    wake_only();
+    CHECK(live_is("20p-paused"));
+    want_path("a1");
+    if (enter_interval(cx, cy) != 0) goto fail;
+    g_ms += 25000;
+    if (leave_done() != 0) goto fail;
+    if (pump() != 0) goto fail;
+    back = g_ms;
+    CHECK(live_is("20p-paused"));
+    want_path("a1");
+    g_ms = back + 9999;
+    wake_only();
+    CHECK(live_is("20p-paused"));
+    want_path("a1");
+    g_ms = back + 10000;
+    wake_only();
+    CHECK(live_is("20-slideshow"));
+    want_path("a1");
+    g_ms = back + 25000;
+    wake_only();
+    if (drain_decode() != 0) goto fail;
+    want_path("a1");
+    CHECK(!live_is("20p-paused"));
+    g_ms += 500;
+    tap_dev(cx, cy);
+    CHECK(showing_bar());
+    want_path("a1");
+    g_ms += 8000;
+    wake_only();
+    CHECK(live_is("20p-paused"));
+    want_path("a1");
+
+    wipe(user);
+    if (seed_stems(user, removed, 4) != 0) goto fail;
+    if (launch_prefs(cfg, user, inited, 10, 0) != 0) goto fail;
+    want_path("aaa");
+    if (enter_interval(cx, cy) != 0) goto fail;
+    unlink_stem(user, "aaa");
+    g_ms += 25000;
+    settle_library();
+    if (leave_done() != 0) goto fail;
+    if (pump() != 0) goto fail;
+    back = g_ms;
+    CHECK(live_is("20-slideshow"));
+    want_path("bbb");
+    if (hold_then_step("bbb", "ccc", back, 5000) != 0) goto fail;
+
+    wipe(user);
+    wipe(defs);
+    if (seed_stems(user, solo, 1) != 0) goto fail;
+    if (seed_stems(defs, samples, 3) != 0) goto fail;
+    if (launch_prefs(cfg, user, inited, 10, 0) != 0) goto fail;
+    want_path("solo");
+    CHECK(pf_app_test_on_samples() == 0);
+    if (enter_interval(cx, cy) != 0) goto fail;
+    unlink_stem(user, "solo");
+    g_ms += 25000;
+    settle_library();
+    if (leave_done() != 0) goto fail;
+    if (pump() != 0) goto fail;
+    back = g_ms;
+    CHECK(pf_app_test_on_samples() == 1);
+    want_path("s1");
+    if (hold_then_step("s1", "s2", back, 5000) != 0) goto fail;
+    CHECK(pf_app_test_on_samples() == 1);
+
+    wipe(user);
+    wipe(defs);
+    if (seed_stems(user, three, 3) != 0) goto fail;
+    if (launch_prefs(cfg, user, inited, 10, 1) != 0) goto fail;
+    want_path("a1");
+    if (enter_interval(cx, cy) != 0) goto fail;
+    g_ms += 20000;
+    if (leave_done() != 0) goto fail;
+    if (pump() != 0) goto fail;
+    back = g_ms;
+    CHECK(live_is("20c-caption"));
+    want_path("a1");
+    g_ms = back + 2999;
+    wake_only();
+    CHECK(live_is("20c-caption"));
+    want_path("a1");
+    g_ms = back + 3000;
+    wake_only();
+    CHECK(live_is("20-slideshow"));
+    want_path("a1");
+    if (hold_then_step("a1", "a2", back, 5000) != 0) goto fail;
+    CHECK(live_is("20c-caption"));
+
+    wipe(user);
+    wipe(defs);
+    pf_app_test_close();
+    return 0;
+fail:
+    wipe(user);
+    wipe(defs);
+    pf_app_test_close();
+    return -1;
 }
 
 int main(void) {
@@ -2174,6 +2514,10 @@ int main(void) {
         fprintf(stderr, "landscape settings return failed\n");
         return 1;
     }
+    if (settings_interval(user, defs, &inited) != 0) {
+        fprintf(stderr, "landscape settings interval failed\n");
+        return 1;
+    }
     if (long_release(user, &inited) != 0) {
         fprintf(stderr, "landscape long release failed\n");
         return 1;
@@ -2230,6 +2574,10 @@ int main(void) {
     }
     if (settings_return(user, defs, &inited) != 0) {
         fprintf(stderr, "portrait settings return failed\n");
+        return 1;
+    }
+    if (settings_interval(user, defs, &inited) != 0) {
+        fprintf(stderr, "portrait settings interval failed\n");
         return 1;
     }
     if (long_release(user, &inited) != 0) {

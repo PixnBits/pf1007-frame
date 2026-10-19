@@ -582,14 +582,24 @@ static void enter_slideshow(void) {
    consume_contact is the timeout while a finger is still down. Done's
    release was already delivered before this click. */
 static void return_to_slideshow(int consume_contact) {
+    int need_samples = 0;
+    int64_t now;
     if (g_hold) pf_hold_reset(g_hold);
     g_hold_on = 0;
     g_hold_owns = 0;
     pf_gesture_init(&g_gest);
     g_slide_gest = 0;
     g_need_release = consume_contact ? 1 : 0;
-    if (g_slide) pf_slide_return_clean(g_slide, now_ms());
-    enter_slideshow();
+    now = now_ms();
+    /* Interval, caption, and a removed photo are decided here, with the
+       runN2 reset. First launch does not come through this function. */
+    if (g_slide) need_samples = pf_slide_return_clean(g_slide, now);
+    if (need_samples) show_samples();
+    if (!g_show_slide) enter_slideshow();
+    /* A fresh sample show arms its interval from this return, not from a
+       later catch-up tick. show_samples already entered the slideshow. */
+    if (need_samples && g_using_defaults && g_slide && !pf_slide_paused(g_slide))
+        pf_slide_tick(g_slide, now_ms());
     g_gest_ignore = 1;
 }
 
@@ -1576,10 +1586,19 @@ void pf_app_render(void) {
         int w, h, st;
         /* Same slideshow, same bitmap size. The source may be another slot.
            Retarget and invalidate once. Any other screen builds the layout. */
-        if (id && strcmp(id, "20-slideshow") == 0 &&
-            pf_show_frame(g_photos, &px, &w, &h, &st) == 0 &&
-            pf_render_same_photo(px, w, h, st))
-            return;
+        if (pf_show_frame(g_photos, &px, &w, &h, &st) == 0) {
+            const pf_layout_t *chip;
+            if (id && strcmp(id, "20-slideshow") == 0 &&
+                pf_render_same_photo(px, w, h, st))
+                return;
+            chip = id ? pf_layout_get(id, g_portrait) : NULL;
+            /* A two-finger hold paints its own panel. The chip shortcut
+               would leave that panel up, or skip drawing it. */
+            if (!g_hold_on && chip && pf_render_room_chip(chip, px, w, h)) {
+                g_L = chip;
+                return;
+            }
+        }
     }
     if (g_blank) {
         pf_render_blank(1280, 800);

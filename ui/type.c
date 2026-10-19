@@ -273,14 +273,14 @@ static int queue(const lv_font_t *font, const char *text, int x, int y,
     return g_job_n++;
 }
 
-void pf_type_add(lv_obj_t *scr, const lv_font_t *font, const char *text,
-                 int x, int y, uint32_t color, uint32_t miss_color) {
+lv_obj_t *pf_type_add(lv_obj_t *scr, const lv_font_t *font, const char *text,
+                      int x, int y, uint32_t color, uint32_t miss_color) {
     pf_ink_t ink;
     int idx, w, h;
-    if (!text || !text[0] || !font || !scr) return;
+    if (!text || !text[0] || !font || !scr) return NULL;
     memset(&ink, 0, sizeof ink);
     walk(font, text, 0, x, y, color, miss_color, NULL, &ink);
-    if (!ink.any) return;
+    if (!ink.any) return NULL;
     /* One pixel of slack so the clip edge does not drop a bitmap row. */
     ink.x1 -= 1;
     ink.y1 -= 1;
@@ -289,7 +289,7 @@ void pf_type_add(lv_obj_t *scr, const lv_font_t *font, const char *text,
     idx = queue(font, text, x, y, color, miss_color);
     w = ink.x2 - ink.x1 + 1;
     h = ink.y2 - ink.y1 + 1;
-    make_layer(scr, ink.x1, ink.y1, w, h, draw_job, (void *)(intptr_t)idx);
+    return make_layer(scr, ink.x1, ink.y1, w, h, draw_job, (void *)(intptr_t)idx);
 }
 
 static void draw_job(lv_event_t *e) {

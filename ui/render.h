@@ -68,6 +68,11 @@ void pf_render_pause_play(int play);
    and w/h match. Retargets the widget at px when the slot changed, then
    invalidates once. 0 means the caller must build the layout. */
 int pf_render_same_photo(const uint8_t *px, int w, int h, int stride);
+/* 1 when the live screen is already a bare slideshow or a room chip and only
+   the chip changed. The flush is the union of the old and new save-under
+   rects (the layout panel plus the 8 px bg ring). px NULL skips the bitmap
+   check. 0 means the caller rebuilds the layout. */
+int pf_render_room_chip(const pf_layout_t *layout, const uint8_t *px, int w, int h);
 /* 1 when the last layout was a bare slideshow, so the present can copy
    the panel buffer instead of rotating the logical flush. */
 int pf_render_panel_copy(void);

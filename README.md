@@ -12,7 +12,7 @@ Host tools: gcc, make, cmake, python3, Pillow. SDL2 headers are not required on 
 make test          # unit tests, then every --screen framebuffer against the screenshot renderer
 make screenshots   # night out/screens and day out/screens-day, both orientations
 make screens       # alias of screenshots
-make diff          # pixel delta vs DESIGN_DIR (default ~/pf1007/design/first-boot-v6.6-full)
+make diff          # pixel delta vs DESIGN_DIR (default ~/pf1007/design/first-boot-v6.8-full)
 make sim-build     # SDL2 binary; native if pkg-config sdl2, else docker/sim.Dockerfile
 make sim           # build and run the 1280x800 window
 make frame         # static armhf out/frame/pf1007-ui, then sha256sum

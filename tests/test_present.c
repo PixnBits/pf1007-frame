@@ -979,6 +979,130 @@ static int photo_present_norotate(void) {
     return 0;
 }
 
+static const pf_el_t *overlay_panel(const pf_layout_t *L) {
+    int i;
+    if (!L) return NULL;
+    for (i = 0; i < L->n; i++) {
+        if (L->els[i].kind == PF_EL_PANEL && (L->els[i].flags & PF_F_OVERLAY))
+            return &L->els[i];
+    }
+    return NULL;
+}
+
+/* 20 then a room chip, then back. The flush is the layout panel plus the
+   8 px ring. The panel numbers are the v6.8 spec rects. */
+static int room_one(const char *id, int portrait, int rotated,
+                    int ex, int ey, int ew, int eh) {
+    const pf_layout_t *base = pf_layout_get("20-slideshow", portrait);
+    const pf_layout_t *chip = pf_layout_get(id, portrait);
+    const pf_el_t *panel;
+    const pf_el_t *photo;
+    pf_render_opts_t opt;
+    uint8_t *snap;
+    size_t bytes;
+    int n, sx, sy, sw, sh;
+    if (!base || !chip) return -1;
+    panel = overlay_panel(chip);
+    photo = find_el(base, "photo");
+    if (!panel || !photo) return -1;
+    if (panel->x != ex || panel->y != ey || panel->w != ew || panel->h != eh) {
+        fprintf(stderr, "present chip %s p%d panel %d,%d %dx%d want %d,%d %dx%d\n",
+                id, portrait, panel->x, panel->y, panel->w, panel->h, ex, ey, ew, eh);
+        return -1;
+    }
+    if (open_logical(chip, rotated, 1) != 0) return -1;
+    pf_shot_opts(&opt, 1);
+    n = begin_render(base, &opt);
+    if (n != 1 || !is_full(&g_areas[0])) {
+        fprintf(stderr, "present chip %s p%d r%d base flush %d\n", id, portrait, rotated, n);
+        return -1;
+    }
+    bytes = (size_t)g_fb_h * (size_t)g_fb_stride;
+    snap = (uint8_t *)malloc(bytes);
+    if (!snap) return -1;
+    sx = panel->x - 8;
+    sy = panel->y - 8;
+    sw = panel->w + 16;
+    sh = panel->h + 16;
+    memcpy(snap, g_fb, bytes);
+    g_n = 0;
+    g_overflow = 0;
+    if (!pf_render_room_chip(chip, NULL, photo->w, photo->h)) {
+        fprintf(stderr, "present chip %s p%d r%d partial refused photo %dx%d\n",
+                id, portrait, rotated, photo->w, photo->h);
+        free(snap);
+        return -1;
+    }
+    if (!flush_inside(sx, sy, sw, sh)) {
+        fprintf(stderr, "present chip %s p%d r%d flushes %d overflow %d save %d,%d %dx%d\n",
+                id, portrait, rotated, g_n, g_overflow, sx, sy, sw, sh);
+        {
+            int ai;
+            for (ai = 0; ai < g_n && ai < 8; ai++)
+                fprintf(stderr, "  area %d,%d-%d,%d\n",
+                        (int)g_areas[ai].x1, (int)g_areas[ai].y1,
+                        (int)g_areas[ai].x2, (int)g_areas[ai].y2);
+        }
+        free(snap);
+        return -1;
+    }
+    if (!fb_outside_areas(snap, g_areas, g_n)) {
+        fprintf(stderr, "present chip %s p%d r%d pixels outside the flush\n",
+                id, portrait, rotated);
+        free(snap);
+        return -1;
+    }
+    g_n = 0;
+    g_overflow = 0;
+    if (!pf_render_room_chip(chip, NULL, photo->w, photo->h) || g_n != 0) {
+        fprintf(stderr, "present chip %s p%d r%d same layout flushed %d\n",
+                id, portrait, rotated, g_n);
+        free(snap);
+        return -1;
+    }
+    memcpy(snap, g_fb, bytes);
+    g_n = 0;
+    g_overflow = 0;
+    if (!pf_render_room_chip(base, NULL, photo->w, photo->h)) {
+        fprintf(stderr, "present chip %s p%d r%d hide refused\n", id, portrait, rotated);
+        free(snap);
+        return -1;
+    }
+    if (!flush_inside(sx, sy, sw, sh) || !fb_outside_areas(snap, g_areas, g_n)) {
+        fprintf(stderr, "present chip %s p%d r%d hide flushes %d save %d,%d %dx%d\n",
+                id, portrait, rotated, g_n, sx, sy, sw, sh);
+        free(snap);
+        return -1;
+    }
+    free(snap);
+    printf("present chip %s p%d r%d %dx%d save %dx%d\n",
+           id, portrait, rotated, panel->w, panel->h, sw, sh);
+    return 0;
+}
+
+static int room_chips(int portrait, int rotated) {
+    static const struct {
+        const char *id;
+        int lx, ly, lw, lh;
+        int px, py, pw, ph;
+    } chips[] = {
+        {"20p-paused", 32, 652, 451, 116, 32, 1132, 451, 116},
+        {"20c-caption", 32, 629, 946, 139, 32, 1005, 528, 243},
+        {"20s-sync-problem", 32, 632, 1021, 136, 32, 1008, 619, 240},
+        {"20w-no-wifi", 32, 652, 494, 116, 32, 1132, 494, 116},
+        {"20x-sample-photos", 32, 634, 680, 134, 32, 1114, 680, 134},
+    };
+    int i;
+    for (i = 0; i < (int)(sizeof chips / sizeof chips[0]); i++) {
+        int x = portrait ? chips[i].px : chips[i].lx;
+        int y = portrait ? chips[i].py : chips[i].ly;
+        int w = portrait ? chips[i].pw : chips[i].lw;
+        int h = portrait ? chips[i].ph : chips[i].lh;
+        if (room_one(chips[i].id, portrait, rotated, x, y, w, h) != 0) return -1;
+    }
+    return 0;
+}
+
 int pf_test_present(void) {
     int i, p, rot;
     static const char *btns[][2] = {
@@ -1013,6 +1137,7 @@ int pf_test_present(void) {
                 if (hold_button(btns[b][0], btns[b][1], p, rot) != 0) goto fail;
             }
             if (pause_icon(p, rot) != 0) goto fail;
+            if (room_chips(p, rot) != 0) goto fail;
         }
     }
     close_disp();

@@ -69,7 +69,7 @@ ASAN_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/backlight
 	out/gen/placeholders.c out/gen/standin_10.c tests/test_touch_asan.c \
 	platform/trace.c platform/rotate270.c
 
-DESIGN_DIR ?= $(HOME)/pf1007/design/first-boot-v6.6-full
+DESIGN_DIR ?= $(HOME)/pf1007/design/first-boot-v6.8-full
 
 TEST_OBJS := $(patsubst %.c,out/obj/test/%.o,$(TEST_SRCS))
 SCREEN_OBJS := $(patsubst %.c,out/obj/screen/%.o,$(SCREEN_SRCS))

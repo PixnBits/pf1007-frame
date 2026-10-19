@@ -13,8 +13,9 @@ int pf_type_width_px(const lv_font_t *font, const char *text);
 
 /* Draw one line now, on its own object, so later widgets cover it.
    Missing glyphs draw '?' in miss_color. y is the line top. */
-void pf_type_add(lv_obj_t *scr, const lv_font_t *font, const char *text,
-                 int x, int y, uint32_t color, uint32_t miss_color);
+/* The line's object, or NULL when there is nothing to draw. */
+lv_obj_t *pf_type_add(lv_obj_t *scr, const lv_font_t *font, const char *text,
+                      int x, int y, uint32_t color, uint32_t miss_color);
 /* Same, clipped to the rectangle (glyphs outside it are not painted). */
 void pf_type_add_clip(lv_obj_t *scr, const lv_font_t *font, const char *text,
                       int x, int y, uint32_t color, uint32_t miss_color,

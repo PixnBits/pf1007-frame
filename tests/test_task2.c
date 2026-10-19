@@ -685,6 +685,8 @@ static void test_worker(const char *dir) {
     CHECK(PF_PHOTO_FRAME_BYTES == 4096000);
     CHECK(PF_PHOTO_CACHE_BUDGET == 24576000);
     CHECK(PF_PHOTO_CACHE_BUDGET <= PF_PHOTO_PIXEL_MAX);
+    /* Steady cache plus the one transient frame a landscape place may hold. */
+    CHECK(PF_PHOTO_CACHE_BUDGET + PF_PHOTO_FRAME_BYTES <= PF_PHOTO_PIXEL_MAX);
     CHECK(PF_PHOTO_PIXEL_MAX == 32000000);
     CHECK(PF_PHOTO_SLOTS == 3 && PF_PHOTO_ORIS == 1 && PF_PHOTO_PLANES == 2);
     CHECK(PF_PHOTO_CACHE_BUDGET ==

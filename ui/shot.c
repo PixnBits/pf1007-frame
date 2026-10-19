@@ -30,7 +30,7 @@ static int fit_png_path(char *dst, size_t n, int which, int portrait) {
     } else {
         home = getenv("HOME");
         if (!home || !home[0]) return -1;
-        snprintf(design, sizeof design, "%s/pf1007/design/first-boot-v6.6-full", home);
+        snprintf(design, sizeof design, "%s/pf1007/design/first-boot-v6.8-full", home);
     }
     snprintf(dst, n, "%s/placeholders/fit/photo-%c-%s.png", design, "ABC"[which],
              portrait ? "port" : "land");
