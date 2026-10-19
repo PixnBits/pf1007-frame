@@ -1856,8 +1856,8 @@ static void test_default_catalog(void) {
     int n = -1, i;
     enum { NDEF = 7 };
     static const char *stems[] = {
-        "barrel-cactus", "coral-vine", "desert-butte", "green-valley",
-        "lake-reeds", "mountain-clouds", "yellow-flower"
+        "barrel-cactus", "coral-vine", "green-valley", "lake-reeds",
+        "mountain-clouds", "oliver-knoll", "yellow-flower"
     };
     struct stat st;
     CHECK(pf_catalog_load("assets/defaults", items, 8, &n) == 0);
@@ -1917,8 +1917,8 @@ static void test_default_catalog(void) {
 static void test_default_exif(void) {
     enum { NDEF = 7 };
     static const char *stems[] = {
-        "barrel-cactus", "coral-vine", "desert-butte", "green-valley",
-        "lake-reeds", "mountain-clouds", "yellow-flower"
+        "barrel-cactus", "coral-vine", "green-valley", "lake-reeds",
+        "mountain-clouds", "oliver-knoll", "yellow-flower"
     };
     const char *home = getenv("HOME");
     char srcdir[512];
@@ -1936,7 +1936,9 @@ static void test_default_exif(void) {
         uint8_t *orig = NULL;
         size_t on = 0;
         int lat;
-        snprintf(orig_path, sizeof orig_path, "%s/%s.jpg", srcdir, stems[i]);
+        /* oliver-knoll was renamed from the original desert-butte.jpg (tools/make_defaults.sh). */
+        snprintf(orig_path, sizeof orig_path, "%s/%s.jpg", srcdir,
+                 strcmp(stems[i], "oliver-knoll") == 0 ? "desert-butte" : stems[i]);
         snprintf(land, sizeof land, "assets/defaults/%s.land.jpg", stems[i]);
         snprintf(port, sizeof port, "assets/defaults/%s.port.jpg", stems[i]);
         snprintf(plain_land, sizeof plain_land, "%s/%s.land.jpg", tmp, stems[i]);
@@ -1950,7 +1952,7 @@ static void test_default_exif(void) {
         if (lat == 0) saw_no_lat = 1;
         free(orig);
     }
-    /* desert-butte keeps a GPS IFD and does not gain a latitude tag. */
+    /* oliver-knoll (original desert-butte.jpg) keeps a GPS IFD and does not gain a latitude tag. */
     CHECK(saw_no_lat == 1);
     pf_prescale_set_keep_exif(0);
     pf_prescale_set_quality(90);

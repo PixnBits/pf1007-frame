@@ -208,6 +208,10 @@ static lv_obj_t *draw_text(lv_obj_t *scr, const pf_el_t *e, const char *s) {
     color = (int)e->color;
     if (g_opt && g_opt->action_off && g_opt->action_off(e, g_opt->click_ud))
         color = PF_C_TEXT_3;
+    if (g_opt && g_opt->text_color) {
+        int tc = g_opt->text_color(e, g_opt->click_ud);
+        if (tc >= 0) color = tc;
+    }
     rgb = col_or(color, PF_C_TEXT);
     miss = pf_theme_color(PF_C_TEXT_3);
     return pf_type_add(scr, font, s, x, y, rgb, miss);
@@ -359,6 +363,23 @@ static void add_hit(lv_obj_t *scr, const pf_el_t *el, lv_obj_t *inset) {
 static int screen_is(const char *id) {
     const char *s = g_layout ? pf_str(g_layout->id) : NULL;
     return s && id && strcmp(s, id) == 0;
+}
+
+/* Sample slot 2 (and 36's current row) is a disabled element, not a hit.
+   A live row in that slot is tappable when hit_off says so. Screenshot opts
+   leave hit_off NULL, so those elements stay non-targets. */
+static int promote_disabled(const pf_el_t *e) {
+    const char *name;
+    if (!e || e->kind != PF_EL_DISABLED || !g_opt || !g_opt->hit_off) return 0;
+    if (!screen_is("02-wifi-list") && !screen_is("02-wifi-list-scanning") &&
+        !screen_is("36-settings-wifi"))
+        return 0;
+    name = pf_str(e->name);
+    if (!name) return 0;
+    if (strncmp(name, "net[", 4) != 0 && strcmp(name, "page.prev") != 0 &&
+        strcmp(name, "page.next") != 0)
+        return 0;
+    return g_opt->hit_off(e, g_opt->click_ud) ? 0 : 1;
 }
 
 static int standin_frame(int portrait, pf_photo_frame_t *fr) {
@@ -587,7 +608,28 @@ static void pin_icon(lv_obj_t *img, int w, int h) {
     lv_obj_set_clickable(img, false);
 }
 
+static int el_hidden(const pf_el_t *e) {
+    if (!g_opt || !g_opt->hide_el || !e) return 0;
+    return g_opt->hide_el(e, g_opt->click_ud) ? 1 : 0;
+}
+
+static int icon_id_for(const pf_el_t *e) {
+    int v;
+    if (g_opt && g_opt->icon_id) {
+        v = g_opt->icon_id(e, g_opt->click_ud);
+        if (v >= 0) return v;
+    }
+    return e->icon;
+}
+
 static int icon_level_for(const pf_el_t *e) {
+    if (g_opt && g_opt->icon_level) {
+        int v = g_opt->icon_level(e, g_opt->click_ud);
+        if (v >= 0) {
+            if ((e->icon == PF_ICON_WIFI || e->icon == PF_ICON_WIFI_OFF) && v > 3) return 3;
+            return v;
+        }
+    }
     if (e->icon == PF_ICON_WIFI || e->icon == PF_ICON_WIFI_OFF) {
         if (e->level > 3) return 3;
         return e->level;
@@ -1032,6 +1074,7 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
 
     for (i = 0; i < layout->n; i++) {
         const pf_el_t *e = &layout->els[i];
+        if (el_hidden(e)) continue;
         if (e->kind == PF_EL_PHOTO) {
             draw_photo(scr, e, layout->portrait);
         } else if (e->kind == PF_EL_TOUCH && opt && opt->draw_touch) {
@@ -1042,6 +1085,7 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
 
     for (i = 0; i < layout->n; i++) {
         const pf_el_t *e = &layout->els[i];
+        if (el_hidden(e)) continue;
         if (e->kind != PF_EL_PANEL) continue;
         if (chip_member(layout, e)) continue;
         if (name_is(e, "tap-band")) {
@@ -1065,6 +1109,7 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
 
     for (i = 0; i < layout->n; i++) {
         const pf_el_t *e = &layout->els[i];
+        if (el_hidden(e)) continue;
         int perm;
         int off = g_opt && g_opt->action_off && g_opt->action_off(e, g_opt->click_ud);
         if (e->kind == PF_EL_BUTTON && e->variant == PF_VAR_PRIMARY) {
@@ -1099,6 +1144,7 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
 
     for (i = 0; i < layout->n; i++) {
         const pf_el_t *e = &layout->els[i];
+        if (el_hidden(e)) continue;
         int perm;
         int skip_bar = 0;
         if (e->kind == PF_EL_BAR) {
@@ -1135,16 +1181,21 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
     /* Hits sit under glyphs so a press fill does not cover the label. */
     for (i = 0; i < layout->n; i++) {
         const pf_el_t *e = &layout->els[i];
+        if (el_hidden(e)) continue;
         lv_obj_t *inset = NULL;
-        if (e->kind != PF_EL_HIT && e->kind != PF_EL_BUTTON && e->kind != PF_EL_KEY) continue;
+        if (e->kind != PF_EL_HIT && e->kind != PF_EL_BUTTON && e->kind != PF_EL_KEY &&
+            !promote_disabled(e))
+            continue;
         if (e->kind == PF_EL_KEY && e->variant == PF_VAR_ACT) inset = act_inset;
         add_hit(scr, e, inset);
     }
 
     for (i = 0; i < layout->n; i++) {
         const pf_el_t *e = &layout->els[i];
+        if (el_hidden(e)) continue;
         int side;
         int color;
+        int icon;
         if (e->kind != PF_EL_ICON || e->icon == PF_ICON_NONE) continue;
         if (chip_member(layout, e)) continue;
         if (g_opt && g_opt->symbols && name_is(e, "key.shift.icon")) {
@@ -1159,9 +1210,9 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
         }
         side = e->w > e->h ? e->w : e->h;
         color = icon_color_for(e);
+        icon = icon_id_for(e);
         if (name_is(e, "tap.pause.icon")) {
             const pf_el_t *hit = find_name("tap.pause");
-            int icon = e->icon;
             if (g_opt && g_opt->pause_is_play) icon = PF_ICON_PLAY;
             g_pause_side = side;
             g_pause_level = icon_level_for(e);
@@ -1179,7 +1230,7 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
             }
             continue;
         }
-        if (e->icon == PF_ICON_DOTS && g_opt && g_opt->dots_live) {
+        if (icon == PF_ICON_DOTS && g_opt && g_opt->dots_live) {
             lv_obj_t *ov;
             place_icon(scr, e, PF_ICON_DOTS, side, 255, PF_C_TEXT_3);
             ov = place_icon(scr, e, PF_ICON_DOTS, side, g_dot_frame, PF_C_ACCENT);
@@ -1192,11 +1243,12 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
             }
             continue;
         }
-        place_icon(scr, e, e->icon, side, icon_level_for(e), color);
+        place_icon(scr, e, icon, side, icon_level_for(e), color);
     }
 
     for (i = 0; i < layout->n; i++) {
         const pf_el_t *e = &layout->els[i];
+        if (el_hidden(e)) continue;
         pf_el_t tmp;
         int on;
         if (e->kind == PF_EL_BOX && box_is_checked(e)) {
@@ -1226,6 +1278,8 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
     if (g_opt && g_opt->option_on) {
         for (i = 0; i < layout->n; i++) {
             const pf_el_t *e = &layout->els[i];
+            if (el_hidden(e)) continue;
+        if (el_hidden(e)) continue;
             const char *nm;
             const char *br;
             int j, have = 0;
@@ -1253,6 +1307,7 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
 
     for (i = 0; i < layout->n; i++) {
         const pf_el_t *e = &layout->els[i];
+        if (el_hidden(e)) continue;
         int x;
         if (e->kind != PF_EL_CARET) continue;
         x = (g_live_caret_x >= 0) ? g_live_caret_x : e->x;
@@ -1262,12 +1317,16 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
     if (!(g_opt && g_opt->live_keys)) {
         for (i = 0; i < layout->n; i++) {
             const pf_el_t *e = &layout->els[i];
+            if (el_hidden(e)) continue;
+        if (el_hidden(e)) continue;
             if (e->kind != PF_EL_KEY_PREVIEW) continue;
             make_rect(scr, e->x, e->y, e->w, e->h,
                       pf_theme_color(PF_C_ACCENT), LV_OPA_COVER, 8, 0, 0);
         }
         for (i = 0; i < layout->n; i++) {
             const pf_el_t *e = &layout->els[i];
+            if (el_hidden(e)) continue;
+        if (el_hidden(e)) continue;
             if (e->kind != PF_EL_TEXT || e->style != PF_STYLE_PREVIEW) continue;
             draw_text(scr, e, el_text(e));
         }

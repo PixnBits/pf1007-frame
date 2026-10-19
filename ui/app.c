@@ -41,6 +41,18 @@ static int g_dirty = 1;
 static int g_show;
 static char g_ssid[64] = "Smith Home";
 static char g_password[80] = "home-wifi!";
+static pf_wifi_row_t g_rows[32];
+static int g_nrows;
+static int g_page;
+static int g_from_settings;
+static int g_open_warn;
+static be_status_t g_fail_st;
+static int64_t g_show_until;
+static int g_link_sent = -1;
+static int g_radio_was;
+static int g_phase_seen = -1;
+static unsigned g_row_stamp;
+static char g_wifi_line[192];
 static char g_qc[80] = "smithphotos";
 static char g_account[80] = "frame-viewer";
 static char g_nas_pw[140] = "example-pass";
@@ -157,13 +169,100 @@ static void wifi_note(void) {
     pf_wifi_sched_set_screen(g_wifi, now_ms(), wifi_class(g_screen), g_blank);
 }
 
+static int wifi_list_live(void) {
+    pf_wifi_scr_t c;
+    if (g_pin) return 0;
+    c = wifi_class(g_screen);
+    return c == PF_WIFI_02 || c == PF_WIFI_36;
+}
+
+static void wifi_rows_load(void) {
+    int pages;
+    g_nrows = 0;
+    if (!g_wifi || g_pin) return;
+    g_nrows = pf_wifi_sched_rows(g_wifi, g_rows, 32);
+    if (g_nrows < 0) g_nrows = 0;
+    if (g_nrows > 32) g_nrows = 32;
+    if (g_page < 0) g_page = 0;
+    pages = g_nrows > 0 ? (g_nrows + 3) / 4 : 1;
+    if (g_page >= pages) g_page = pages - 1;
+}
+
+static int wifi_pages(void) {
+    if (g_nrows <= 0) return 1;
+    return (g_nrows + 3) / 4;
+}
+
+static const pf_wifi_row_t *row_at(int slot) {
+    int i;
+    if (slot < 0) return NULL;
+    i = g_page * 4 + slot;
+    if (i < 0 || i >= g_nrows) return NULL;
+    return &g_rows[i];
+}
+
+/* net[N] or net[N].suffix. -1 when it is not a row name. */
+static int net_slot(const char *name) {
+    if (!name || strncmp(name, "net[", 4) != 0) return -1;
+    if (name[4] < '0' || name[4] > '9' || name[5] != ']') return -1;
+    return name[4] - '0';
+}
+
+static int row_connected(const pf_wifi_row_t *r) {
+    int on = 0;
+    char ssid[64];
+    if (!r) return 0;
+    ssid[0] = 0;
+    if (be_wifi_status(&on, ssid, sizeof ssid) != BE_OK || !on) return 0;
+    return strcmp(ssid, r->ssid) == 0;
+}
+
+static unsigned wifi_stamp(void) {
+    pf_wifi_row_t rows[32];
+    int n, i;
+    unsigned h;
+    if (!g_wifi) return 0;
+    n = pf_wifi_sched_rows(g_wifi, rows, 32);
+    if (n < 0) n = 0;
+    if (n > 32) n = 32;
+    h = (unsigned)n * 131u + (unsigned)g_page;
+    for (i = 0; i < n; i++) {
+        h = h * 33u + (unsigned)rows[i].dbm + (unsigned)rows[i].level * 17u +
+            (unsigned)rows[i].stale * 3u + (unsigned)rows[i].disabled * 5u +
+            (unsigned)(unsigned char)rows[i].ssid[0];
+    }
+    return h;
+}
+
 static void open_wifi_list(void) {
     const char *id = "02-wifi-list";
+    g_page = 0;
+    g_open_warn = 0;
     if (g_wifi && !g_pin) {
         pf_wifi_sched_set_screen(g_wifi, now_ms(), PF_WIFI_02, g_blank);
-        id = pf_wifi_sched_list_screen(g_wifi);
+        if (pf_wifi_sched_radio_error(g_wifi)) id = "02e-wifi-none";
+        else id = pf_wifi_sched_list_screen(g_wifi);
     }
     go(id);
+}
+
+static void begin_connect(const char *password) {
+    int64_t now = now_ms();
+    be_wifi_pump(now);
+    g_pending = be_wifi_connect(g_ssid, password ? password : "");
+    g_wait = 1;
+    g_open_warn = 0;
+    if (be_wifi_connect_busy()) g_until = now + 70000;
+    else g_until = now + 400;
+    g_phase_seen = be_wifi_connect_phase();
+    go("04-wifi-connecting");
+}
+
+static void back_wifi(void) {
+    g_open_warn = 0;
+    g_wait = 0;
+    if (g_from_settings) go("36-settings-wifi");
+    else open_wifi_list();
 }
 
 static void show_samples(void);
@@ -363,10 +462,7 @@ static void end_hold(pf_btn_state_t st) {
 static void do_action_key(const char *id) {
     if (strcmp(id, "Connect") == 0) {
         if (pf_action_is_off(g_screen, g_focus, g_password)) return;
-        g_pending = be_wifi_connect(g_ssid, g_password);
-        g_wait = 1;
-        g_until = now_ms() + 400;
-        go("04-wifi-connecting");
+        begin_connect(g_password);
         return;
     }
     if (strcmp(id, "Next") == 0) {
@@ -614,6 +710,13 @@ static void on_settings_click(const char *name) {
     }
     if (strcmp(name, "set.slideshow") == 0) { go("31-settings-slideshow"); return; }
     if (strcmp(name, "set.about") == 0) { go("32-settings-about"); return; }
+    if (strcmp(name, "set.wifi") == 0) {
+        g_from_settings = 1;
+        g_page = 0;
+        g_open_warn = 0;
+        go("36-settings-wifi");
+        return;
+    }
     if (strcmp(name, "back") == 0) { go("30-settings"); return; }
     if (strcmp(g_screen, "31-settings-slideshow") == 0) {
         if (strcmp(name, "interval.minus") == 0 || strcmp(name, "interval.plus") == 0) return;
@@ -692,6 +795,7 @@ static void on_click(const pf_el_t *el, void *ud) {
     const char *name = pf_str(el->name);
     (void)ud;
     if (g_blank || !name) return;
+    if (strcmp(g_screen, "36-settings-wifi") == 0) g_opened = now_ms();
     g_clicks++;
     if (el->kind == PF_EL_KEY || hold_ms_for(name)) return;
     if (ignored(name, 0)) return;
@@ -712,16 +816,20 @@ static void on_click(const pf_el_t *el, void *ud) {
             apply_ready_light(0);
             return;
         }
+        g_from_settings = 0;
         open_wifi_list();
         return;
     }
     if (strcmp(name, "back") == 0) {
-        if (strcmp(g_screen, "02-wifi-list") == 0 || strcmp(g_screen, "02-wifi-list-scanning") == 0 ||
+        if (strcmp(g_screen, "36-settings-wifi") == 0) {
+            g_from_settings = 0;
+            go("30-settings");
+        } else if (strcmp(g_screen, "02-wifi-list") == 0 || strcmp(g_screen, "02-wifi-list-scanning") == 0 ||
             strcmp(g_screen, "02-wifi-list-looking") == 0 ||
             strcmp(g_screen, "02e-wifi-none") == 0)
             go("01-welcome");
-        else if (strcmp(g_screen, "03-wifi-password") == 0) open_wifi_list();
-        else if (strcmp(g_screen, "04e-wifi-wrong-password") == 0) open_wifi_list();
+        else if (strcmp(g_screen, "03-wifi-password") == 0) back_wifi();
+        else if (strcmp(g_screen, "04e-wifi-wrong-password") == 0) back_wifi();
         else if (strcmp(g_screen, "05-sources") == 0 || strcmp(g_screen, "05b-sources-problem") == 0 ||
                  strcmp(g_screen, "05e-sources-empty") == 0) open_wifi_list();
         else if (strcmp(g_screen, "05m-nas-code-mismatch") == 0) go("05-sources");
@@ -741,17 +849,49 @@ static void on_click(const pf_el_t *el, void *ud) {
         else if (strcmp(g_screen, "12-power-menu") == 0) go(g_back);
         return;
     }
-    if (strcmp(name, "cancel") == 0) { g_wait = 0; open_wifi_list(); return; }
-    if (strncmp(name, "net[", 4) == 0) { go("03-wifi-password"); return; }
+    if (strcmp(name, "cancel") == 0) {
+        be_wifi_pump(now_ms());
+        be_wifi_cancel();
+        back_wifi();
+        return;
+    }
+    if (strncmp(name, "net[", 4) == 0) {
+        int slot = net_slot(name);
+        const pf_wifi_row_t *r;
+        if (slot < 0 || name[6] != 0) return;
+        r = row_at(slot);
+        if (!r || r->disabled) return;
+        if (strcmp(g_screen, "36-settings-wifi") == 0 && row_connected(r)) return;
+        g_fail_st = BE_OK;
+        g_show = 0;
+        g_show_until = 0;
+        g_password[0] = 0;
+        snprintf(g_ssid, sizeof g_ssid, "%s", r->ssid);
+        if (r->sec == BE_SEC_OPEN) {
+            g_open_warn = 1;
+            go("04e-wifi-wrong-password");
+            return;
+        }
+        g_open_warn = 0;
+        go("03-wifi-password");
+        return;
+    }
     if (strcmp(name, "scan") == 0 || strcmp(name, "rescan") == 0) {
         if (g_wifi && !pf_wifi_sched_scan_enabled(g_wifi)) return;
         if (g_wifi) pf_wifi_sched_scan_again(g_wifi, now_ms());
         fprintf(stderr, "pf1007: scan again\n");
+        g_page = 0;
+        if (strcmp(g_screen, "36-settings-wifi") == 0) {
+            g_dirty = 1;
+            return;
+        }
         go("02-wifi-list-scanning");
         return;
     }
     if (strcmp(name, "page.next") == 0 || strcmp(name, "page.prev") == 0) {
         if (g_wifi) pf_wifi_sched_page_change(g_wifi, now_ms());
+        if (strcmp(name, "page.next") == 0 && g_page + 1 < wifi_pages()) g_page++;
+        if (strcmp(name, "page.prev") == 0 && g_page > 0) g_page--;
         g_dirty = 1;
         return;
     }
@@ -759,9 +899,17 @@ static void on_click(const pf_el_t *el, void *ud) {
         fprintf(stderr, "pf1007: network-name keyboard is not in the layout\n");
         return;
     }
-    if (strcmp(name, "show") == 0) { g_show = !g_show; g_dirty = 1; return; }
+    if (strcmp(name, "show") == 0) {
+        g_show = !g_show;
+        g_show_until = g_show ? now_ms() + 5000 : 0;
+        g_dirty = 1;
+        return;
+    }
     if (strcmp(name, "continue") == 0) {
-        if (strcmp(g_screen, "04s-wifi-connected") == 0) go("05-sources");
+        if (strcmp(g_screen, "04s-wifi-connected") == 0) {
+            if (g_from_settings) go("36-settings-wifi");
+            else go("05-sources");
+        }
         else if (strncmp(g_screen, "05", 2) == 0) go("08-preferences");
         else {
             be_prefs_t p;
@@ -774,10 +922,12 @@ static void on_click(const pf_el_t *el, void *ud) {
     }
     if (strcmp(name, "retry") == 0) {
         if (strcmp(g_screen, "06e-source-unreachable") == 0) go("06a-synology-form");
+        else if (strcmp(g_screen, "04e-wifi-wrong-password") == 0 && g_open_warn)
+            begin_connect("");
         else go("03-wifi-password");
         return;
     }
-    if (strcmp(name, "other-net") == 0) { open_wifi_list(); return; }
+    if (strcmp(name, "other-net") == 0) { back_wifi(); return; }
     if (strncmp(name, "src[", 4) == 0) { go("07-source-detail"); return; }
     if (strcmp(name, "add") == 0) { go("06-add-source"); return; }
     if (strcmp(name, "src.synology") == 0) { go("06a-synology-form"); return; }
@@ -969,7 +1119,93 @@ static int hit_off_cb(const pf_el_t *el, void *ud) {
     if (strcmp(name, "interval.plus") == 0) return at_step_end(1);
     /* v6.3: Rotation is fixed until the tilt sensor is calibrated. */
     if (strcmp(name, "set.rotation") == 0) return 1;
+    if (wifi_list_live()) {
+        int slot = net_slot(name);
+        if (slot >= 0 && name[6] == 0) {
+            const pf_wifi_row_t *r = row_at(slot);
+            if (!r || r->disabled) return 1;
+            if (strcmp(g_screen, "36-settings-wifi") == 0 && row_connected(r)) return 1;
+        }
+        if (strcmp(name, "page.prev") == 0 && g_page <= 0) return 1;
+        if (strcmp(name, "page.next") == 0 && g_page + 1 >= wifi_pages()) return 1;
+        if (strcmp(name, "type-name") == 0 && g_wifi && pf_wifi_sched_radio_error(g_wifi))
+            return 1;
+    }
+    if (strcmp(g_screen, "02e-wifi-none") == 0 && strcmp(name, "type-name") == 0 &&
+        g_wifi && pf_wifi_sched_radio_error(g_wifi))
+        return 1;
     return 0;
+}
+
+static int hide_cb(const pf_el_t *el, void *ud) {
+    const char *name = pf_str(el->name);
+    int slot;
+    const pf_wifi_row_t *r;
+    (void)ud;
+    if (g_pin || !name) return 0;
+    if (strcmp(g_screen, "02e-wifi-none") == 0 && g_wifi && pf_wifi_sched_radio_error(g_wifi)) {
+        if (strcmp(name, "type-name") == 0 || strncmp(name, "type-name.", 10) == 0) return 1;
+    }
+    if (!wifi_list_live()) return 0;
+    slot = net_slot(name);
+    if (slot < 0) return 0;
+    r = row_at(slot);
+    if (!r) return 1;
+    if (strstr(name, ".chev") &&
+        (r->disabled || (strcmp(g_screen, "36-settings-wifi") == 0 && row_connected(r))))
+        return 1;
+    if (strstr(name, ".check") &&
+        !(strcmp(g_screen, "36-settings-wifi") == 0 && row_connected(r)))
+        return 1;
+    return 0;
+}
+
+static int icon_level_cb(const pf_el_t *el, void *ud) {
+    const char *name = pf_str(el->name);
+    int slot;
+    const pf_wifi_row_t *r;
+    (void)ud;
+    if (!name || !wifi_list_live()) return -1;
+    slot = net_slot(name);
+    if (slot < 0 || !strstr(name, ".icon")) return -1;
+    r = row_at(slot);
+    if (!r) return -1;
+    if (r->level < 0) return 0;
+    if (r->level > 3) return 3;
+    return r->level;
+}
+
+static int icon_id_cb(const pf_el_t *el, void *ud) {
+    const char *name = pf_str(el->name);
+    int phase, idx;
+    (void)ud;
+    if (g_pin || strcmp(g_screen, "04-wifi-connecting") != 0 || !name) return -1;
+    phase = be_wifi_connect_phase();
+    if (phase < 0) return -1;
+    if (strncmp(name, "steps[", 6) != 0 || !strstr(name, ".icon")) return -1;
+    if (name[6] < '0' || name[6] > '2') return -1;
+    idx = name[6] - '0';
+    if (idx < phase) return PF_ICON_CHECK;
+    if (idx == phase) return PF_ICON_DOTS;
+    return PF_ICON_RING;
+}
+
+static int text_color_cb(const pf_el_t *el, void *ud) {
+    const char *name = pf_str(el->name);
+    int slot;
+    const pf_wifi_row_t *r;
+    (void)ud;
+    if (!name || !wifi_list_live()) return -1;
+    slot = net_slot(name);
+    if (slot < 0) return -1;
+    if (!strstr(name, ".name") && !strstr(name, ".meta")) return -1;
+    r = row_at(slot);
+    if (!r) return -1;
+    if (r->disabled || r->stale) return PF_C_TEXT_3;
+    if (strstr(name, ".meta") && r->sec == BE_SEC_OPEN &&
+        !(strcmp(g_screen, "36-settings-wifi") == 0 && row_connected(r)))
+        return PF_C_ERR;
+    return -1;
 }
 
 static int icon_color_cb(const pf_el_t *el, void *ud) {
@@ -982,6 +1218,30 @@ static int icon_color_cb(const pf_el_t *el, void *ud) {
     if ((strcmp(name, "interval.plus.ring") == 0 || strcmp(name, "interval.plus.icon") == 0) &&
         at_step_end(1))
         return PF_C_TEXT_3;
+    if (wifi_list_live()) {
+        int slot;
+        if (strcmp(name, "page.prev.icon") == 0)
+            return g_page > 0 ? PF_C_ACCENT : PF_C_TEXT_3;
+        if (strcmp(name, "page.next.icon") == 0)
+            return (g_page + 1 >= wifi_pages()) ? PF_C_TEXT_3 : PF_C_ACCENT;
+        slot = net_slot(name);
+        if (slot >= 0 &&
+            (strstr(name, ".icon") || strstr(name, ".chev") || strstr(name, ".check"))) {
+            const pf_wifi_row_t *r = row_at(slot);
+            if (r && (r->disabled || r->stale)) return PF_C_TEXT_3;
+        }
+    }
+    if (!g_pin && strcmp(g_screen, "04-wifi-connecting") == 0 &&
+        strncmp(name, "steps[", 6) == 0 && strstr(name, ".icon")) {
+        int phase = be_wifi_connect_phase();
+        int idx;
+        if (phase >= 0 && name[6] >= '0' && name[6] <= '2') {
+            idx = name[6] - '0';
+            if (idx < phase) return PF_C_OK;
+            if (idx == phase) return PF_C_ACCENT;
+            return PF_C_TEXT_3;
+        }
+    }
     return -1;
 }
 
@@ -1028,12 +1288,137 @@ static const char *caption_text_for(const char *name) {
     return cap;
 }
 
+static const char *swap_home(const char *layout_text) {
+    const char *p;
+    size_t head, tail, ns, cap;
+    if (!layout_text) return NULL;
+    p = strstr(layout_text, "Smith Home");
+    if (!p) return NULL;
+    head = (size_t)(p - layout_text);
+    tail = strlen(p + 10);
+    ns = strlen(g_ssid);
+    cap = sizeof g_wifi_line - 1;
+    if (head > cap) head = cap;
+    memcpy(g_wifi_line, layout_text, head);
+    if (head + ns > cap) ns = cap - head;
+    memcpy(g_wifi_line + head, g_ssid, ns);
+    if (head + ns + tail > cap) tail = cap - (head + ns);
+    memcpy(g_wifi_line + head + ns, p + 10, tail);
+    g_wifi_line[head + ns + tail] = 0;
+    return g_wifi_line;
+}
+
+static const char *fail_body(int line) {
+    if (g_open_warn) {
+        if (line == 0) return "This network has no password. Anyone nearby could see what";
+        if (line == 1) return "the frame downloads. Photos are still sent encrypted.";
+        return "";
+    }
+    if (g_fail_st == BE_NOT_FOUND) {
+        if (line == 0) return "The frame can't see that network anymore.";
+        if (line == 1) return "Move closer, or choose another one.";
+        return "";
+    }
+    if (g_fail_st == BE_ERR) {
+        if (line == 0) return "The frame couldn't finish joining that network.";
+        if (line == 1) return "Check the signal, then try again.";
+        return "";
+    }
+    if (g_fail_st == BE_UNREACHABLE) {
+        if (line == 0) return "The router didn't give the frame an address.";
+        if (line == 1) return "Restart the router, then try again.";
+        return "";
+    }
+    return NULL;
+}
+
+static const char *wifi_text(const char *name, const char *layout_text) {
+    int slot;
+    const pf_wifi_row_t *r;
+    const char *body;
+    if (g_pin || !name) return NULL;
+    if (strcmp(g_screen, "30-settings") == 0 && strcmp(name, "set.wifi.value") == 0) {
+        int on = 0;
+        char ssid[64];
+        ssid[0] = 0;
+        if (be_wifi_status(&on, ssid, sizeof ssid) == BE_OK && on && ssid[0])
+            snprintf(g_wifi_line, sizeof g_wifi_line, "%s", ssid);
+        else
+            snprintf(g_wifi_line, sizeof g_wifi_line, "Not connected");
+        return g_wifi_line;
+    }
+    if (strcmp(g_screen, "02e-wifi-none") == 0 && g_wifi && pf_wifi_sched_radio_error(g_wifi)) {
+        if (strcmp(name, "msg.title") == 0) return "Wi-Fi isn't working";
+        if (strcmp(name, "msg.body[0]") == 0)
+            return "Try unplugging the frame for 10 seconds and plugging it back in.";
+        if (strcmp(name, "msg.body[1]") == 0)
+            return "If this keeps happening, call your helper.";
+        if (strcmp(name, "msg.body[2]") == 0) return "";
+    }
+    if (wifi_list_live()) {
+        slot = net_slot(name);
+        if (slot >= 0 && strstr(name, ".name")) {
+            r = row_at(slot);
+            return r ? r->ssid : "";
+        }
+        if (slot >= 0 && strstr(name, ".meta")) {
+            r = row_at(slot);
+            if (!r) return "";
+            if (r->disabled) {
+                if (r->reason[0]) return r->reason;
+                if (r->sec == BE_SEC_WPA3) return "Not supported yet";
+                return "Not supported";
+            }
+            if (strcmp(g_screen, "36-settings-wifi") == 0 && row_connected(r)) return "Connected";
+            if (r->sec == BE_SEC_OPEN) return "Open: not private";
+            return "Secured";
+        }
+        if (strcmp(name, "page") == 0) {
+            snprintf(g_wifi_line, sizeof g_wifi_line, "%d of %d", g_page + 1, wifi_pages());
+            return g_wifi_line;
+        }
+    }
+    if (strcmp(g_screen, "04e-wifi-wrong-password") == 0) {
+        if (g_open_warn && strcmp(name, "title") == 0) return "No password on this network";
+        if (g_open_warn && strcmp(name, "msg.title") == 0) return "";
+        if (g_open_warn && strcmp(name, "retry.label") == 0) return "Use it anyway";
+        if (g_fail_st == BE_UNREACHABLE && strcmp(name, "title") == 0)
+            return "Connected, but no address";
+        if (g_fail_st == BE_UNREACHABLE && strcmp(name, "msg.title") == 0) return "";
+        if (g_fail_st == BE_NOT_FOUND && strcmp(name, "msg.title") == 0)
+            return "That network isn't here";
+        if (g_fail_st == BE_ERR && strcmp(name, "msg.title") == 0)
+            return "The network didn't answer";
+        if (strcmp(name, "msg.body[0]") == 0) {
+            body = fail_body(0);
+            if (body) return body;
+        }
+        if (strcmp(name, "msg.body[1]") == 0) {
+            body = fail_body(1);
+            if (body) return body;
+        }
+        if (strcmp(name, "msg.body[2]") == 0) {
+            body = fail_body(2);
+            if (body) return body;
+        }
+    }
+    if (strcmp(g_screen, "03-wifi-password") == 0 ||
+        strcmp(g_screen, "04-wifi-connecting") == 0 ||
+        strcmp(g_screen, "04s-wifi-connected") == 0 ||
+        strcmp(g_screen, "04e-wifi-wrong-password") == 0)
+        return swap_home(layout_text);
+    return NULL;
+}
+
 static const char *text_for(const pf_el_t *el, const char *layout_text, void *ud) {
     const char *name = pf_str(el->name);
     const char *cap;
+    const char *wifi;
     (void)ud;
     cap = caption_text_for(name);
     if (cap) return cap;
+    wifi = wifi_text(name, layout_text);
+    if (wifi) return wifi;
     if (!g_pin && strcmp(g_screen, "32-settings-about") == 0 && name &&
         (strcmp(name, "about[3].value") == 0 || strcmp(name, "about[4].value") == 0)) {
         int n = 0;
@@ -1347,6 +1732,8 @@ void pf_app_init(const char *config_dir, const char *photo_cli) {
     if (g_ui_timer) lv_timer_pause(g_ui_timer);
     g_dirty = 1;
     g_opened = now_ms();
+    /* Welcome is already showing. go() is what normally arms the passive scan. */
+    wifi_note();
 }
 
 static void watch_close(void) {
@@ -1547,8 +1934,16 @@ uint32_t pf_app_next_ms(void) {
         w = sooner_ms(w, g_opened + 30000, t);
     if (strcmp(g_screen, "11-recovery-confirm") == 0)
         w = sooner_ms(w, g_opened + 60000, t);
-    if (settings_screen())
+    if (settings_screen() || strcmp(g_screen, "36-settings-wifi") == 0)
         w = sooner_ms(w, g_opened + 120000, t);
+    if (g_show_until > 0)
+        w = sooner_ms(w, g_show_until, t);
+    if (!g_pin && g_wifi) {
+        pf_wifi_scr_t c = wifi_class(g_screen);
+        if (c == PF_WIFI_01 || c == PF_WIFI_02 || c == PF_WIFI_02E || c == PF_WIFI_36)
+            w = sooner_ms(w, t + 1000, t);
+        w = pf_loop_wait_ms(w, be_wifi_next_ms(t));
+    }
     if (g_hold_note_until > 0)
         w = sooner_ms(w, g_hold_note_until, t);
     if (g_show_slide && g_photos && !g_pin)
@@ -1599,6 +1994,10 @@ int pf_app_wake_fd(void) {
 void pf_app_wake_drain(void) {
     pf_show_drain(g_photos);
 }
+
+int pf_app_wpa_fd(void) { return be_wifi_fd(); }
+
+void pf_app_wpa_drain(void) { be_wifi_pump(now_ms()); }
 
 static int live_photo(const pf_el_t *el, int portrait, pf_photo_frame_t *out, void *ud) {
     const uint8_t *px;
@@ -1694,6 +2093,7 @@ void pf_app_render(void) {
         return;
     }
     load_prefs();
+    if (wifi_list_live()) wifi_rows_load();
     memset(&opt, 0, sizeof opt);
     opt.night = g_night;
     opt.text_for = text_for;
@@ -1707,6 +2107,10 @@ void pf_app_render(void) {
     opt.hit_off = hit_off_cb;
     opt.icon_color = icon_color_cb;
     opt.action_off = action_off_cb;
+    opt.hide_el = hide_cb;
+    opt.icon_level = icon_level_cb;
+    opt.icon_id = icon_id_cb;
+    opt.text_color = text_color_cb;
     if (g_show_slide) opt.photo_for = live_photo;
     if (g_show_slide && g_slide && pf_slide_paused(g_slide)) opt.pause_is_play = 1;
     opt.dots_live = 1;
@@ -1777,12 +2181,45 @@ void pf_app_idle(void) {
        The 10 s sample chip starts from that present, not from the copy. */
     if (g_photos) pf_show_presented(g_photos, t);
     int down = 0;
-    if (g_wait && strcmp(g_screen, "04-wifi-connecting") == 0 && t >= g_until) {
-        g_wait = 0;
-        if (g_pending == BE_OK) {
-            if (g_wifi) pf_wifi_sched_connect_ok(g_wifi);
-            go("04s-wifi-connected");
-        } else go("04e-wifi-wrong-password");
+    if (!g_pin) be_wifi_pump(t);
+    if (!g_pin && g_wait && strcmp(g_screen, "04-wifi-connecting") == 0) {
+        be_status_t st = BE_ERR;
+        int phase = be_wifi_connect_phase();
+        if (phase != g_phase_seen) {
+            g_phase_seen = phase;
+            g_dirty = 1;
+        }
+        if (be_wifi_connect_take(&st)) {
+            g_wait = 0;
+            if (st == BE_OK) {
+                if (g_wifi) pf_wifi_sched_connect_ok(g_wifi);
+                go("04s-wifi-connected");
+            } else {
+                g_fail_st = st;
+                go("04e-wifi-wrong-password");
+            }
+        } else if (be_wifi_connect_busy()) {
+            if (t >= g_until) {
+                be_wifi_cancel();
+                g_wait = 0;
+                g_fail_st = BE_ERR;
+                go("04e-wifi-wrong-password");
+            }
+        } else if (t >= g_until) {
+            g_wait = 0;
+            if (g_pending == BE_OK) {
+                if (g_wifi) pf_wifi_sched_connect_ok(g_wifi);
+                go("04s-wifi-connected");
+            } else {
+                g_fail_st = g_pending;
+                go("04e-wifi-wrong-password");
+            }
+        }
+    }
+    if (g_show && g_show_until && t >= g_show_until) {
+        g_show = 0;
+        g_show_until = 0;
+        g_dirty = 1;
     }
     if (g_splashing && g_splash) {
         int64_t boot = clock_ms(CLOCK_BOOTTIME);
@@ -1806,10 +2243,34 @@ void pf_app_idle(void) {
         }
     }
     if (g_wifi && !g_pin && !g_splashing) {
+        int radio = be_wifi_radio_down();
+        pf_wifi_scr_t wc = wifi_class(g_screen);
         pf_wifi_sched_tick(g_wifi, t);
-        if (!g_blank && wifi_class(g_screen) == PF_WIFI_02) {
-            const char *id = pf_wifi_sched_list_screen(g_wifi);
-            if (id && strcmp(g_screen, id) != 0) go(id);
+        if (g_radio_was && !radio &&
+            (wc == PF_WIFI_01 || wc == PF_WIFI_02 || wc == PF_WIFI_02E || wc == PF_WIFI_36))
+            pf_wifi_sched_scan_again(g_wifi, t);
+        g_radio_was = radio;
+        if (!g_blank && (wc == PF_WIFI_02 || wc == PF_WIFI_02E)) {
+            if (pf_wifi_sched_radio_error(g_wifi)) {
+                if (strcmp(g_screen, "02e-wifi-none") != 0) go("02e-wifi-none");
+            } else {
+                const char *id = pf_wifi_sched_list_screen(g_wifi);
+                if (id && strcmp(g_screen, id) != 0) go(id);
+            }
+        }
+        if (wc == PF_WIFI_02 || wc == PF_WIFI_36) {
+            unsigned stamp = wifi_stamp();
+            if (stamp != g_row_stamp) {
+                g_row_stamp = stamp;
+                g_dirty = 1;
+            }
+        }
+        if (be_wifi_drives_link() && g_slide) {
+            int up = be_wifi_link_up() ? 1 : 0;
+            if (g_link_sent != up) {
+                pf_slide_set_link(g_slide, up, 1, t);
+                g_link_sent = up;
+            }
         }
     }
     /* Once at entry, on an inotify wake, or on each natural wake when
@@ -1859,7 +2320,8 @@ void pf_app_idle(void) {
             watch_user_dir();
         }
     }
-    if (settings_screen() && t - g_opened > 120000)
+    if ((settings_screen() || strcmp(g_screen, "36-settings-wifi") == 0) &&
+        t - g_opened > 120000)
         return_to_slideshow(finger_down_now());
     if (g_dirty) {
         pf_app_render();

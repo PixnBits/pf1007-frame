@@ -98,6 +98,24 @@ void be_wifi_script_set(const be_wifi_script_ap_t *aps, int n, int duration_ms, 
 void be_wifi_script_set_error(int on);
 be_status_t be_wifi_connect(const char *ssid, const char *password);
 be_status_t be_wifi_status(int *connected, char *ssid, size_t n);
+
+/* Live wpa client. The fake returns a closed fd, busy 0, and drives_link 0.
+   connect_take returns 1 when an async attempt has a final status.
+   connect_phase is 0 joining, 1 address, 2 clock, or -1.
+   forget rewrites the creds file. The fake only clears its own session.
+   radio_down is 1 when the control socket is not open.
+   next_ms is the soonest client deadline. UINT32_MAX means none. */
+int be_wifi_fd(void);
+void be_wifi_pump(int64_t now_ms);
+int be_wifi_connect_busy(void);
+int be_wifi_connect_phase(void);
+int be_wifi_connect_take(be_status_t *st);
+be_status_t be_wifi_forget(const char *ssid);
+int be_wifi_link_up(void);
+void be_wifi_cancel(void);
+int be_wifi_drives_link(void);
+int be_wifi_radio_down(void);
+uint32_t be_wifi_next_ms(int64_t now_ms);
 be_status_t be_sources_list(be_source_t *out, int cap, int *n);
 be_status_t be_source_add_synology(const char *qc_id, const char *account,
                                    const char *password, const char *host);

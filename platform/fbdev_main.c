@@ -228,11 +228,13 @@ int main(int argc, char **argv) {
     while (!g_quit) {
         uint32_t extra = pf_loop_wait_ms(pf_app_next_ms(), pf_power_next_ms(&power, now_ms()));
         uint32_t wait = pf_loop_wait_ms(lv_next, extra);
-        struct pollfd fds[5];
+        struct pollfd fds[6];
         int np = 0;
         int ix_touch = -1, ix_power = -1, ix_timer = -1, ix_wake = -1, ix_watch = -1;
+        int ix_wpa = -1;
         int wake = pf_app_wake_fd();
         int watch = pf_app_watch_fd();
+        int wpa = pf_app_wpa_fd();
         pf_pwr_action_t a;
         arm_timerfd(timerfd, wait);
         if (tfd >= 0) {
@@ -270,6 +272,13 @@ int main(int argc, char **argv) {
             fds[np].revents = 0;
             np++;
         }
+        if (wpa >= 0) {
+            ix_wpa = np;
+            fds[np].fd = wpa;
+            fds[np].events = POLLIN;
+            fds[np].revents = 0;
+            np++;
+        }
         if (np == 0) {
             if (wait == UINT32_MAX) usleep(1000000);
             else if (wait > 0) usleep(wait * 1000u);
@@ -292,6 +301,8 @@ int main(int argc, char **argv) {
         if (ix_timer >= 0 && (fds[ix_timer].revents & POLLIN)) drain_u64(timerfd);
         if (ix_wake >= 0 && (fds[ix_wake].revents & POLLIN)) pf_app_wake_drain();
         if (ix_watch >= 0 && (fds[ix_watch].revents & POLLIN)) pf_app_watch_drain();
+        if (ix_wpa >= 0 && (fds[ix_wpa].revents & (POLLIN | POLLERR | POLLHUP)))
+            pf_app_wpa_drain();
         a = pf_power_tick(&power, now_ms());
         if (a == PF_PWR_LONG) pf_app_power(2);
         lv_next = lv_timer_handler();

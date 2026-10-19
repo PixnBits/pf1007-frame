@@ -298,3 +298,28 @@ be_status_t be_setup_done(void) {
     if (pf_store_prefs_set(&p) != 0) return BE_ERR;
     return BE_OK;
 }
+
+int be_wifi_fd(void) { return -1; }
+void be_wifi_pump(int64_t now_ms) { (void)now_ms; }
+int be_wifi_connect_busy(void) { return 0; }
+int be_wifi_connect_phase(void) { return -1; }
+int be_wifi_connect_take(be_status_t *st) {
+    if (st) *st = BE_OK;
+    return 0;
+}
+be_status_t be_wifi_forget(const char *ssid) {
+    if (ssid && g_ssid[0] && strcmp(ssid, g_ssid) == 0) {
+        g_connected = 0;
+        g_ssid[0] = 0;
+        remember_wifi();
+    }
+    return BE_OK;
+}
+int be_wifi_link_up(void) { return g_connected; }
+void be_wifi_cancel(void) {}
+int be_wifi_drives_link(void) { return 0; }
+int be_wifi_radio_down(void) { return 0; }
+uint32_t be_wifi_next_ms(int64_t now_ms) {
+    (void)now_ms;
+    return UINT32_MAX;
+}

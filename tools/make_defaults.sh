@@ -24,3 +24,13 @@ mkdir -p "$OUT" "$ROOT/out/bin"
 make -C "$ROOT" out/bin/pf1007-prescale
 rm -f "$OUT"/*.land.jpg "$OUT"/*.port.jpg "$OUT"/*.json
 "$ROOT/out/bin/pf1007-prescale" --keep-exif --quality 90 "$1" "$OUT"
+# Installed names that differ from the original file name (stem and the
+# sidecar "file" field). The original stays desert-butte.jpg in SHA256SUMS.
+for pair in desert-butte:oliver-knoll; do
+    from=${pair%%:*}; to=${pair#*:}
+    [ -f "$OUT/$from.json" ] || continue
+    mv "$OUT/$from.land.jpg" "$OUT/$to.land.jpg"
+    mv "$OUT/$from.port.jpg" "$OUT/$to.port.jpg"
+    sed "s/\"file\":\"$from.jpg\"/\"file\":\"$to.jpg\"/" "$OUT/$from.json" > "$OUT/$to.json"
+    rm -f "$OUT/$from.json"
+done

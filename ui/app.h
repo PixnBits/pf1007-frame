@@ -28,6 +28,9 @@ void pf_app_jump(const char *id);
 uint32_t pf_app_next_ms(void);
 int pf_app_wake_fd(void);
 void pf_app_wake_drain(void);
+/* wpa control datagram. -1 when the fake backend is linked or the socket is down. */
+int pf_app_wpa_fd(void);
+void pf_app_wpa_drain(void);
 /* inotify on the user photo directory while defaults are showing. -1 if unused. */
 int pf_app_watch_fd(void);
 void pf_app_watch_drain(void);

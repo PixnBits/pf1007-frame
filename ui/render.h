@@ -48,6 +48,12 @@ typedef struct pf_render_opts {
     int (*hit_off)(const pf_el_t *el, void *ud);
     int (*icon_color)(const pf_el_t *el, void *ud);
     int (*action_off)(const pf_el_t *el, void *ud);
+    /* 1 skips the element. NULL draws the layout. Screenshot opts leave these NULL. */
+    int (*hide_el)(const pf_el_t *el, void *ud);
+    /* -1 keeps the layout level, icon, or color. */
+    int (*icon_level)(const pf_el_t *el, void *ud);
+    int (*icon_id)(const pf_el_t *el, void *ud);
+    int (*text_color)(const pf_el_t *el, void *ud);
     void (*on_press)(const pf_el_t *el, void *ud);
     void (*on_release)(const pf_el_t *el, void *ud);
     void (*on_cancel)(const pf_el_t *el, void *ud);

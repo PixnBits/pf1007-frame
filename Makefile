@@ -41,6 +41,9 @@ UI_SRCS := ui/fonts.c ui/layout_gen.c ui/icons_gen.c ui/theme.c ui/render.c ui/k
 	ui/kbd.c ui/screen_names.c ui/shot.c ui/type.c ui/specbits.c
 APP_SRCS := ui/app.c ui/interval_steps.c backend/backend_fake.c backend/store.c config/config.c \
 	backend/wifi_sched.c platform/boot.c platform/light.c
+# Frame talks to wpa_supplicant. Screenshots, sim, asan, and tests keep the fake.
+FRAME_APP_SRCS := $(filter-out backend/backend_fake.c,$(APP_SRCS)) \
+	backend/wpa_ctrl.c backend/wifi_wpa.c backend/network.c
 
 PHOTO_SRCS := photo/exif.c photo/decoder_jpeg.c photo/decoder_pipe.c photo/prescale.c \
 	photo/panel.c photo/worker.c photo/slide.c photo/catalog.c photo/show.c
@@ -48,7 +51,8 @@ TEST_SRCS := tests/test_main.c tests/test_task2.c tests/test_task3.c tests/test_
 	tests/test_task4.c config/config.c input/input.c input/mt.c backend/backend_fake.c \
 	backend/store.c backend/wifi_sched.c platform/backlight.c platform/boot.c platform/light.c \
 	ui/kbd.c ui/screen_names.c ui/specbits.c $(PHOTO_SRCS) platform/trace.c \
-	platform/rotate270.c platform/ready.c ui/interval_steps.c
+	platform/rotate270.c platform/ready.c ui/interval_steps.c \
+	backend/wpa_ctrl.c backend/network.c tests/test_wpa.c
 SCREEN_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/pngwrite.c \
 	platform/headless.c platform/backlight.c platform/fb_present.c tests/test_present.c \
 	input/input.c input/mt.c $(PHOTO_SRCS) \
@@ -57,7 +61,7 @@ SIM_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/sim_sdl.c 
 	platform/backlight.c input/input.c input/mt.c $(PHOTO_SRCS) out/gen/placeholders.c \
 	out/gen/standin_10.c platform/trace.c platform/rotate270.c \
 	$(wildcard third_party/lvgl/src/drivers/sdl/*.c)
-FRAME_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) input/input.c input/mt.c \
+FRAME_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(FRAME_APP_SRCS) input/input.c input/mt.c \
 	platform/backlight.c platform/fb_present.c platform/fbdev_main.c platform/touch_svc.c \
 	platform/ready.c \
 	$(PHOTO_SRCS) out/gen/placeholders.c \

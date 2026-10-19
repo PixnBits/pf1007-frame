@@ -150,16 +150,17 @@ Frame creates the directories. The UI does not create `/run/pf1007`, `/var/lib/p
 | `/config/photo_dir` | same | 0644 | the operator, or a later writer | One path. |
 | `/config/wifi.txt` | same | 0644 | `remember_wifi` in `backend/backend_fake.c` | `connected=` and `ssid=`. The fake backend. Not `wifi.conf`. |
 | `/config/secrets/wifi-<id>` | same | 0600 | `pf_store_secret_put("wifi", ...)` from `be_wifi_connect` | Today's fake password file. Sanitized id (`secret_rel`). Not the item 2 file. |
-| `/config/secrets/wifi.conf` | same | 0600 | NOT YET (item 2) | Contract under wpa_supplicant. |
+| `/config/secrets/wifi.conf` | same | 0600, owner UI uid | `store_saved` in `backend/wpa_ctrl.c` via `pf_config_write(..., secret=1)` | `v=1` and `network` blocks. Frame build only. The fake still uses `wifi.txt`. |
 | `/config/ui/quick_restarts` | same | 0644 | `write_quick` in `platform/boot.c` | `count=` and `splash_ms=` (`splash_ms` is `CLOCK_REALTIME`). |
 | `/config/ui/upgrade_available` | same | 0644 | not written by this tree | Missing reads as 0 (`pf_boot_upgrade_available`). Non-zero does not increment the quick-restart count. |
 | `/data/photos` | survives reboot | UI uid | later fetcher; not this tree | Renditions. Default photo dir. |
 | `/var/lib/pf1007` | must survive reboot, on `/data` | 0770, group `pf1007` | PR #2 helper | `clock.floor`. If this path is RAM, the floor resets to the build instant each boot. |
 | `/run/pf1007` | RAM, init creates it | 0750, owner UI uid | UI writes files inside | Ready file, `wpa-reapply`, private wpa client dir. |
 | `/run/pf1007/pf1007-ui.ready` | RAM | 0644 before umask | `pf_ready_on_present` | See Ready signal. |
-| `/run/pf1007/wpa-reapply` | RAM | touch | NOT YET (item 2) | Reapply trigger. Contents ignored. |
+| `/run/pf1007/wpa/` | RAM | 0750 | `ensure_client_dir` in `backend/wpa_ctrl.c` | Private directory for the wpa client socket. Created only when `/run/pf1007` already exists. |
 | `/etc/resolv.conf` | RAM | script | PR #2 udhcpc script only | Nameservers. |
-| `/run/wpa_supplicant/wlan0` | RAM | group `pf1007` | wpa_supplicant, Frame | Control socket. NOT YET (item 2) for the client. |
+| `/run/pf1007/wpa-reapply` | RAM | touch | `touch_reapply` in `backend/wpa_ctrl.c`, after the creds rename | Reapply trigger. Contents ignored. |
+| `/run/wpa_supplicant/wlan0` | RAM | group `pf1007` | wpa_supplicant, Frame | Control socket. The UI connects from `backend/wpa_ctrl.c`. It does not create this socket. |
 
 Atomic write (`pf_config_write`): temp in the same directory, `O_CREAT|O_EXCL|O_WRONLY`, mode 0600 when `secret` is non-zero and 0644 otherwise, fsync the file, `rename`, fsync the directory. No `chmod` after create. A crashed temp name is abandoned and a second name is tried. The ready file uses the same shape in `pf_ready_on_present`.
 
@@ -178,7 +179,7 @@ This tree does not create users or groups. Frame does.
 | `pf1007-timeset` | executed by the UI uid, or by a root SNTP service | file group `pf1007`, mode 0750 | `cap_sys_time=ep` when the caller is not root. As root, no file cap, same policy. |
 | `pf1007-fetch` (Follow-up 6) | its own uid | `pf1007`, so it can exec the helper | no `CAP_SYS_TIME`. NOT YET. |
 | udhcpc action script | root | | DHCP only. Not the UI. |
-| wpa reapply daemon | root | | inotify on `/run/pf1007/wpa-reapply`. NOT YET (item 2) on our side. |
+| wpa reapply daemon | root | | inotify on `/run/pf1007/wpa-reapply`. The UI writes that file. The daemon is Frame's. |
 
 Group `pf1007` members: the UI uid only, today. Follow-up 6 adds the fetch uid. Root does not need to be a member.
 
@@ -192,7 +193,7 @@ Device and sysfs access for that uid:
 | `/sys/class/backlight/backlight/max_brightness` | read |
 | `/sys/class/backlight/backlight/brightness` | write |
 | `/sys/class/backlight/backlight/bl_power` | write |
-| `/run/wpa_supplicant/wlan0` | group `pf1007` (item 2; the socket does not exist for this binary) |
+| `/run/wpa_supplicant/wlan0` | group `pf1007`. wpa_supplicant creates it. The UI only connects. |
 | `/run/pf1007` | owner UI uid, mode 0750 |
 | `/config`, `/data/photos` | owner UI uid |
 | `/var/lib/pf1007` | group `pf1007`, mode 0770, on `/data` |
@@ -280,33 +281,34 @@ Nothing in this tree asks a root helper to reboot, power off, or factory-reset.
 | restart (`pm.restart`, screen 35) | logs `pf1007: restart is not implemented` | NOT YET (item 5) |
 | factory reset (`rec.reset` hold, SPEC §13.2) | logs `pf1007: factory reset` | NOT YET (item 5) |
 | set time | no `clock_settime` here | PR #2: exec `pf1007-timeset`. Not a request file. |
-| Wi-Fi creds | fake file under `secrets/wifi-<id>` | NOT YET (item 2): `wifi.conf` then touch `wpa-reapply`. Not a privileged verb. |
+| Wi-Fi creds | frame: `secrets/wifi.conf` then touch `wpa-reapply` (`backend/wpa_ctrl.c`). Fake: `secrets/wifi-<id>` and `wifi.txt`. | Not a privileged verb. Never `SAVE_CONFIG`. |
 | DHCP | none | root `wpa_cli -a`. No UI request. |
 | backlight | sysfs | stays direct |
 
 NOT YET (item 5). Proposed, not implemented: one line in `/run/pf1007/priv-request`, watched by a Frame root daemon. Verbs are `reboot`, `poweroff`, and `factory-reset`. No other verbs. The UI does not listen. No UNIX socket for this. DHCP is not a verb. Do not add this file until item 5.
 
-This tree listens on nothing. `tests` do not open `/dev`. The photo-directory `inotify` fd is not a service socket.
+This tree listens on nothing. The frame build's wpa client is a connected `SOCK_DGRAM` (`SO_ACCEPTCONN` is 0), bound at `/run/pf1007/wpa/<pid>-<seq>`. That is the wpa client protocol, not a service. `tests` do not open `/dev`. The photo-directory `inotify` fd is not a service socket. Screenshots, the simulator, and `pf1007-test` link `backend/backend_fake.c`, whose `be_wifi_fd` is -1.
 
 ## wpa_supplicant
 
-NOT YET (item 2). `Makefile` `FRAME_SRCS` links `backend/backend_fake.c`. `backend/backend_stub.c` returns `BE_NOT_IMPLEMENTED` and is compiled by `make test` (`out/obj/stub/backend_stub.o`). It is not linked into `pf1007-ui`. The UI does not open a wpa socket today.
+Implemented for the frame build. `Makefile` `FRAME_APP_SRCS` drops `backend/backend_fake.c` and links `backend/wpa_ctrl.c`, `backend/wifi_wpa.c`, and `backend/network.c`. Screenshots, the simulator, asan, and `pf1007-test` keep the fake. `backend/backend_stub.c` is still compiled by `make test` and is not linked.
 
 Frame's side, binding 2026-10-19:
 
-- `wpa_supplicant` runs without `update_config`. Never `SAVE_CONFIG`.
+- `wpa_supplicant` runs without `update_config`. The client refuses `SAVE_CONFIG` (`q_push` in `backend/wpa_ctrl.c`).
 - At start, init generates the RAM wpa config from `/config/secrets/wifi.conf`.
-- Control socket directory: `ctrl_interface=DIR=/run/wpa_supplicant GROUP=pf1007`. Socket path `/run/wpa_supplicant/wlan0`.
-- The UI's client socket, when item 2 exists, binds a unique path in a private directory under `/run/pf1007`. That is the wpa client datagram socket, not a listening service.
+- Control socket: `ctrl_interface=DIR=/run/wpa_supplicant GROUP=pf1007`. Default path `/run/wpa_supplicant/wlan0`. Override with `PF_WPA_CTRL`.
+- The UI binds a connected datagram in `/run/pf1007/wpa/<pid>-<seq>` (`PF_RUN_DIR` overrides `/run/pf1007`). Mode of that directory is 0750. The socket is not listening. `pf_app_wpa_fd` is in the frame and simulator poll sets (`platform/fbdev_main.c`, `platform/sim_sdl.c`). The fake returns -1, so those builds add no fd.
+- If `/run/pf1007` is missing, the client stays down and retries every 2 s. The UI does not create `/run/pf1007` or `/config`.
 
-`wifi.conf` contract (item 2 writes it; this tree does not):
+`wifi.conf` (the frame build writes it; the fake does not):
 
-- Path `/config/secrets/wifi.conf`. Mode 0600. Owner is the UI uid. Directory mode 0700.
-- Write with `pf_config_write(..., secret=1)`: temp, fsync, rename, fsync the directory.
-- Then touch `/run/pf1007/wpa-reapply` (create or update mtime). Order is write, then touch. Never the reverse. The touch file's bytes are ignored. Frame's root daemon watches that path with `IN_CREATE` and `IN_ATTRIB`, regenerates the RAM config, and reconfigures wpa.
-- If the touch fails, the creds are still saved and the next boot loads them. The running `wpa_supplicant` stays stale until then.
+- Path `/config/secrets/wifi.conf` (`PF_CONFIG_DIR` or `/config`). Mode 0600. Owner is the UI uid. Directory mode 0700.
+- `psk` is the typed passphrase, not a derived 64-hex PSK. `SET_NETWORK psk` sends that passphrase as a quoted string. The log line is `pf1007: wpa <verb>` and never the argument.
+- Write with `pf_config_write(..., secret=1)`: temp, fsync, rename, fsync the directory. Then touch `/run/pf1007/wpa-reapply` (create or update mtime). Order is rename, then touch. The touch file's bytes are ignored. Frame's root daemon watches that path with `IN_CREATE` and `IN_ATTRIB`, regenerates the RAM config, and reconfigures wpa.
+- If the touch fails, the creds stay saved and the next boot loads them. The UI logs `pf1007: wpa-reapply not touched` once and still reports the link up.
 
-File format, version line first. One `network` block per saved network. Empty file, or no block, means no networks.
+File format, version line first. One `network` block per saved network. Empty file, or no block, means no networks. A later success replaces the block with the same `ssid_hex`. Forget rewrites the file without that block.
 
 ```
 v=1
@@ -316,15 +318,21 @@ key_mgmt=WPA-PSK
 psk=<the typed passphrase>
 ```
 
-`ssid_hex` is two hex digits per octet so spaces and non-UTF-8 survive. `key_mgmt=NONE` omits `psk` (open network). `psk` is the passphrase, not the 64-hex derived PSK: that is what the user typed and what `SET_NETWORK psk` accepts as a quoted string. Do not derive it.
+`ssid_hex` is two hex digits per octet so spaces and non-UTF-8 survive. `key_mgmt=NONE` omits `psk` (open network).
 
-Item 2 commands on the control socket, during setup, before the file is written: `SCAN`, `SCAN_RESULTS`, `ATTACH`, `ADD_NETWORK`, `SET_NETWORK`, `SELECT_NETWORK` (or `ENABLE_NETWORK`), `REMOVE_NETWORK`, `STATUS`. Events: `CTRL-EVENT-SCAN-RESULTS`, `CTRL-EVENT-CONNECTED`, `CTRL-EVENT-DISCONNECTED`, `CTRL-EVENT-SSID-TEMP-DISABLED`, `CTRL-EVENT-NETWORK-NOT-FOUND`. Trial-connect over the socket first. Write `wifi.conf` only after a successful connect (screen 04s) or when the user forgets a network (screen 36). Then touch `wpa-reapply`. Then read `STATUS` again.
+Commands the client sends: `ATTACH`, `SCAN`, `SCAN passive=1`, `SCAN_RESULTS`, `STATUS`, `ADD_NETWORK`, `SET_NETWORK` (`ssid` as lowercase hex, `key_mgmt` `WPA-PSK` or `NONE`, `psk` quoted), `SELECT_NETWORK`, `REMOVE_NETWORK`, `ENABLE_NETWORK` (restore a saved id after a failed trial). Events it reads: `CTRL-EVENT-SCAN-RESULTS`, `CTRL-EVENT-CONNECTED`, `CTRL-EVENT-DISCONNECTED`, `CTRL-EVENT-SSID-TEMP-DISABLED`, `CTRL-EVENT-NETWORK-NOT-FOUND`.
 
-Today's fake store (`secrets/wifi-<sanitized ssid>` and `wifi.txt`) is not this file and does not touch `wpa-reapply`. Frame must not expect `wifi.conf` from the current binary. Before item 2, N can place the file by hand in this format, or wait.
+Trial connect happens before the file is written, so screens 04 and 04e work with nothing saved. The file is written only after `wpa_state=COMPLETED` and `/etc/resolv.conf` (`PF_RESOLV_CONF`) appears or changes. `pf_sntp_gate` (`backend/network.c`) then runs; it returns 1 because the clock step is not in this tree. Then the file, then the touch, then `pf_network_up` once. A wrong password, a missing network, a timeout, or a cancel does not write the file. After a reapply, or when the control socket goes away and comes back, the client reads `STATUS` again.
+
+Reply timeout is 2 s. A scan reply waits up to 15 s, association up to 20 s, resolv.conf up to 20 s. The pump does not block the UI thread. The UI does not run udhcpc. DHCP stays the root `wpa_cli -a` script.
+
+SAE-only networks are listed disabled ("Not supported yet") and are not tappable. A network that offers both PSK and SAE is connected as WPA-PSK. The client does not ask the running `wpa_supplicant` whether SAE is compiled in.
+
+The fake store (`secrets/wifi-<sanitized ssid>` and `wifi.txt`) is not `wifi.conf` and does not touch `wpa-reapply`. N can still place `wifi.conf` by hand in this format before the first boot. The frame binary is the writer after a successful connect.
 
 ## Fetcher
 
-Not in this tree. No thread, no separate process, no status file, no fetch at startup. `pf_slide_set_link` (`photo/slide.c`) is the only producer of `PF_VIEW_WIFI` (`20w-no-wifi`) and `PF_VIEW_SYNC` (`20s-sync-problem`). Callers are tests (`tests/test_task2.c`, `tests/test_task4.c`). The live UI never calls it. Layouts exist. The UI does not read `synology.state`. NOT YET (item 4).
+Not in this tree. No thread, no separate process, no status file, no fetch at startup. `pf_slide_set_link` (`photo/slide.c`) is the only producer of `PF_VIEW_WIFI` (`20w-no-wifi`) and `PF_VIEW_SYNC` (`20s-sync-problem`). The frame UI calls it when `be_wifi_drives_link` is 1, with `sync_ok` 1, so 20w can appear and 20s does not. The fake returns 0, so screenshots, the simulator, and tests do not drive 20w from Wi-Fi. Tests still call it directly (`tests/test_task2.c`, `tests/test_task4.c`). `PF_VIEW_SYNC` has no live caller. The UI does not read `synology.state`. NOT YET (item 4).
 
 Arrives with PR #2, as a thread inside `pf1007-ui` (`pf_synology_service_start`, `svc_main` in `cfcbbdd:src/sources/synology.c`). Not a separate process (Follow-up 6).
 
@@ -353,7 +361,7 @@ photo_problem=%d
 
 Secret file `<config>/secrets/synology.conf`, mode 0600, owner the UI uid. Keys `share_url` (required, at most 256 characters) and `password` (optional, at most 64, one line). Also `refresh_s`, `ntp`, `allow_public_resolver`, `resolver`. For the early build, N places this file by hand.
 
-Network-up hook: NOT YET (item 2). There is no such function in this tree. The name to add, and not to invent a second one, is `pf_network_up`. No socket. PR #2's `svc_main` does not call it; the loop is the trigger. Item 2 may call `pf_network_up` once `STATUS` shows an address so a later fetcher can wake early.
+Network-up hook: `pf_network_up` in `backend/network.c`. No socket. The frame client calls it from `note_link` once `STATUS` is `COMPLETED`, resolv.conf has appeared or changed, `pf_sntp_gate` has returned, the creds file has been renamed, and `wpa-reapply` has been touched (a failed touch still calls it). The fake backend does not call it. PR #2's `svc_main` does not call it yet; a later fetcher should. `pf_network_up_count` is for tests.
 
 ## Shipped and dev builds
 
@@ -379,7 +387,7 @@ Same shape as SPEC §17.11. These are the hook items. SPEC §17.11 items 1–5 a
 3. [ ] `/data` on the SD ext4. Bind `/config` from `/data/config`. Put `/var/lib/pf1007` on `/data`. Create `/run/pf1007` mode 0750, owned by the UI uid. `/etc` stays RAM.
 4. [ ] Start `pf1007-ui` as that uid after `/dev/fb0` is up. Do not pass `--screen`. Do not set `PF_TRACE`. Umask 022. `SIGTERM` is a clean stop (exit 0).
 5. [ ] Supervisor: `Restart=on-failure`, `RestartSec=1`. Three failures in 60 s reboot. Exit 0 is not a failure. Ready means `/run/pf1007/pf1007-ui.ready` exists and `pid=` is this process, after handoff, not during B0.
-6. [ ] `wpa_supplicant` without `update_config`. Control socket group `pf1007`. RAM config generated from `/config/secrets/wifi.conf` when that file exists. inotify on `/run/pf1007/wpa-reapply`. The writer is NOT YET (item 2).
+6. [ ] `wpa_supplicant` without `update_config`. Control socket group `pf1007`. RAM config generated from `/config/secrets/wifi.conf` when that file exists. inotify on `/run/pf1007/wpa-reapply`. The writer is `backend/wpa_ctrl.c` (rename, then touch).
 7. [ ] Root `wpa_cli -a` runs the udhcpc command in DHCP hook on connect, and releases on disconnect. No UI verb for DHCP.
 8. [ ] When PR #2 is merged: `pf1007-timeset` from the initrd, `setcap cap_sys_time=ep` at boot on tmpfs, UI without `CAP_SYS_TIME`. A root SNTP fallback keeps the Clock policy. `getrandom` must not block.
 9. [ ] No USB root console on the shipped image. Dev and test images only.
@@ -395,7 +403,7 @@ F1–F12, with Frame's answers of 2026-10-19. Each row is what Frame supplies.
 | F2 | Non-root uid in group `pf1007`. That uid owns `/config`, `/config/secrets` (0700), `/data/photos`, and `/run/pf1007` (0750). Group owns `/var/lib/pf1007` (0770) on `/data`. Device nodes in Users and privileges. uid 0: the PR #2 fetcher refuses to start. | group `pf1007`; `/dev/fb0`; input event nodes named `silead_ts` and `axp20x-pek`; backlight sysfs; wpa socket group | Image build |
 | F3 | Persistent store is the SD card's ext4 `/data`. `/config` is a bind from `/data/config`. `/var/lib/pf1007` is a bind or a symlink onto `/data`. `/run/pf1007` and `/etc` are RAM. If `/var/lib/pf1007` is not persistent, `clock.floor` resets to the build instant (safe, weaker). | `/data`, `/data/config`, `/data` path for `/var/lib/pf1007` | Before first UI start |
 | F4 | `pf1007-timeset` ships in the initrd. Init runs `setcap cap_sys_time=ep` at boot on tmpfs. The UI must not hold `CAP_SYS_TIME`. The same binary run as root with no file cap must keep the Clock policy. A replacement root SNTP helper must keep that policy too. | `/usr/lib/pf1007/pf1007-timeset` | Image build, and every boot |
-| F5 | `wpa_supplicant` on `wlan0`, no `update_config`. `ctrl_interface=DIR=/run/wpa_supplicant GROUP=pf1007`. Init builds the RAM config from `/config/secrets/wifi.conf`. Reapply: UI writes that file, then touches `/run/pf1007/wpa-reapply`; a root daemon watches with inotify. The writer is NOT YET (item 2). The UI retries if the socket is absent. | `/run/wpa_supplicant/wlan0`, `/config/secrets/wifi.conf`, `/run/pf1007/wpa-reapply` | wpa before the UI; the creds file when item 2 (or a hand-placed file) exists |
+| F5 | `wpa_supplicant` on `wlan0`, no `update_config`. `ctrl_interface=DIR=/run/wpa_supplicant GROUP=pf1007`. Init builds the RAM config from `/config/secrets/wifi.conf`. Reapply: the UI writes that file, then touches `/run/pf1007/wpa-reapply`; a root daemon watches with inotify. The writer is `backend/wpa_ctrl.c`. The UI retries if the socket is absent. | `/run/wpa_supplicant/wlan0`, `/config/secrets/wifi.conf`, `/run/pf1007/wpa-reapply`, client dir `/run/pf1007/wpa` | wpa before the UI; the creds file after a successful connect, or a hand-placed file |
 | F6 | Root `wpa_cli -a` action script. On `CONNECTED`: `udhcpc -i wlan0 -s /usr/share/pf1007/udhcpc.script -q -n -t 5`. Release on `DISCONNECTED`. No privileged UI request for DHCP. | `/usr/share/pf1007/udhcpc.script` | Every association, once PR #2 has installed the script |
 | F7 | `/etc` is RAM. Only the udhcpc script writes `/etc/resolv.conf`. The PR #2 fetcher reads up to 3 nameservers. | `/etc/resolv.conf` | After DHCP |
 | F8 | Outbound only: UDP 53, UDP 123, TCP 443. No listening socket in our processes. The wpa client socket is a connected datagram endpoint. Photo-dir inotify is not a service. | firewall; no inbound | Runtime |
@@ -411,4 +419,4 @@ share_url=<QuickConnect share URL>
 password=<share password or empty>
 ```
 
-Out of scope for this contract, and not built here: SPEC §19 gaps (including the time-zone and sleep-time pickers), accelerometer auto-rotation, button corner radius, the separate fetcher process (Follow-up 6), status chips fed by `synology.state` (item 4), reboot / poweroff / factory reset (item 5), and the real wpa client (item 2).
+Out of scope for this contract, and not built here: SPEC §19 gaps (including the time-zone and sleep-time pickers), accelerometer auto-rotation, button corner radius, the separate fetcher process (Follow-up 6), status chips fed by `synology.state` (item 4), and reboot / poweroff / factory reset (item 5). The wpa client is the frame build (`backend/wpa_ctrl.c`).
