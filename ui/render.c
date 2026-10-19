@@ -1114,7 +1114,7 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
         int off = g_opt && g_opt->action_off && g_opt->action_off(e, g_opt->click_ud);
         if (e->kind == PF_EL_BUTTON && e->variant == PF_VAR_PRIMARY) {
             make_rect(scr, e->x, e->y, e->w, e->h,
-                      pf_theme_color(PF_C_ACCENT), LV_OPA_COVER, 6, 0, 0);
+                      pf_theme_color(off ? PF_C_SURFACE_2 : PF_C_ACCENT), LV_OPA_COVER, 6, 0, 0);
         } else if (e->kind == PF_EL_BUTTON && e->variant == PF_VAR_HOLD) {
             lv_obj_t *clip;
             perm = hold_perm(e);

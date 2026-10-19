@@ -17,6 +17,7 @@ static int g_fail;
 void test_follow(int *n, int *fail);
 void test_task4(int *n, int *fail);
 void test_wpa(int *n, int *fail);
+void test_source(int *n, int *fail, const char *dir);
 
 #define CHECK(cond) do { \
     g_n++; \
@@ -441,6 +442,9 @@ int main(void) {
     mkdir(sub, 0755);
     test_ready(sub);
     test_wpa(&g_n, &g_fail);
+    snprintf(sub, sizeof sub, "%s/srcui", dir);
+    mkdir(sub, 0755);
+    test_source(&g_n, &g_fail, sub);
     printf("%d tests, %d failures\n", g_n, g_fail);
     return g_fail ? 1 : 0;
 }

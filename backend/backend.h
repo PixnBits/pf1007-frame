@@ -120,9 +120,57 @@ be_status_t be_sources_list(be_source_t *out, int cap, int *n);
 be_status_t be_source_add_synology(const char *qc_id, const char *account,
                                    const char *password, const char *host);
 be_status_t be_source_check(const char *id);
+/* keep_photos leaves the old-API row in place. Share-link removal is be_source_drop. */
 be_status_t be_source_remove(const char *id, int keep_photos);
 be_status_t be_prefs_get(be_prefs_t *prefs);
 be_status_t be_prefs_set(const be_prefs_t *prefs);
 be_status_t be_setup_done(void);
+
+/* Share-link check. Does not write the secret. NONE means the fake uses patterns. */
+typedef enum {
+    BE_LINK_NONE = 0,
+    BE_LINK_OK,
+    BE_LINK_NOT_SHARE,
+    BE_LINK_UNSUPPORTED,
+    BE_LINK_BAD_PASSWORD,
+    BE_LINK_INVALID,
+    BE_LINK_RELAY,
+    BE_LINK_CERT,
+    BE_LINK_NO_WIFI,
+    BE_LINK_UNREACHABLE,
+    BE_LINK_SELFSIGNED
+} be_link_result_t;
+
+typedef enum {
+    BE_SYNC_READY = 0,
+    BE_SYNC_CHECKING,
+    BE_SYNC_SYNCING,
+    BE_SYNC_PROBLEM,
+    BE_SYNC_FULL
+} be_sync_t;
+
+typedef struct {
+    be_sync_t sync;
+    int has_password;
+    char cert[48];
+    char status_line[80];
+    char subtitle[96];
+    char link_tail[96];
+} be_source_status_t;
+
+be_status_t be_source_check_link(const char *url, const char *password);
+/* 1 when the check has a result. Does not write the secret. */
+int be_source_check_poll(int64_t now_ms, be_link_result_t *result);
+void be_source_check_cancel(void);
+/* Writes the secret only after OK or SELFSIGNED for this same url and password. */
+be_status_t be_source_add(const char *url, const char *password);
+/* Always deletes the source row and its share secret. keep_photos rewrites the cache marker. */
+be_status_t be_source_drop(const char *id, int keep_photos);
+be_status_t be_source_status(const char *id, be_source_status_t *out);
+
+void be_source_script_result(be_link_result_t forced);
+void be_source_script_delay(int ms);
+void be_source_script_wifi(int up);
+void be_source_script_sync(const char *id, be_sync_t state);
 
 #endif

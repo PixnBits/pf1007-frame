@@ -16,6 +16,7 @@ typedef enum {
 typedef struct {
     pf_kbd_layer_t layer;
     int64_t last_shift_ms;
+    int url; /* 06k: one-shot shift, no space, '.' and '-' stay themselves */
 } pf_kbd_t;
 
 typedef struct {
@@ -29,6 +30,8 @@ typedef struct {
 } pf_bksp_t;
 
 void pf_kbd_init(pf_kbd_t *k);
+/* URL layer: shift does not lock caps, space does not commit. */
+void pf_kbd_set_url(pf_kbd_t *k, int on);
 /* Double-tap within 400 ms from one-shot upper locks caps. From symbols, the
    shift cell is "abc" and returns to lower. */
 void pf_kbd_shift(pf_kbd_t *k, int64_t t_ms);
@@ -51,6 +54,10 @@ const char *pf_kbd_face(const pf_kbd_t *k, const char *id);
 /* Writes one ASCII character. One-shot upper returns to lower. 0 if id is not
    a character key. */
 int pf_kbd_commit(pf_kbd_t *k, const char *id, char *out, size_t n);
+/* Byte count written. ".com" is all four bytes or nothing. 0 if refused. */
+int pf_kbd_commit_text(pf_kbd_t *k, const char *id, char *out, size_t n);
+/* Insert s only when the whole string fits in maxn and cap. */
+int pf_field_put(char *dst, size_t cap, int maxn, const char *s);
 
 /* 1 if this key may commit. A repeat inside 40 ms on the same key is dropped. */
 int pf_kbd_bounce_ok(pf_kbd_bounce_t *b, const char *name, int64_t t_ms);

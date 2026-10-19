@@ -22,7 +22,6 @@ static const char *const pf_screen_names[] = {
     "07-source-detail",
     "07c-remove-confirm",
     "07h-remove-holding",
-    "06-add-source",
     "06a-synology-form",
     "06k-synology-keyboard",
     "06t-synology-trust",
@@ -56,26 +55,39 @@ static const char *const pf_screen_names[] = {
     "B0-boot-image",
     "B1-ui-starting",
     "B2-still-starting",
+    "06kp-synology-password",
+    "06av-synology-link-invalid",
+    "06aw-synology-wrong-password",
+    "06c-synology-checking",
+    "06s-synology-added",
+    "06x-link-expired",
+    "06r-relay-down",
+    "06f-certificate-invalid",
+    "06w-no-wifi",
+    "05y-settings-sources-syncing",
+    "07y-source-detail-syncing",
+    "07z-source-storage-full",
+    "07l-remove-last-source",
 };
 
-int pf_screen_count(void) { return 52; }
+int pf_screen_count(void) { return 64; }
 
 const char *pf_screen_name(int i) {
-    if (i < 0 || i >= 52) return "";
+    if (i < 0 || i >= 64) return "";
     return pf_screen_names[i];
 }
 
 int pf_screen_find(const char *name) {
     int i;
     if (!name) return -1;
-    for (i = 0; i < 52; i++)
+    for (i = 0; i < 64; i++)
         if (strcmp(pf_screen_names[i], name) == 0) return i;
     return -1;
 }
 
 void pf_screen_list_print(void) {
     int i;
-    for (i = 0; i < 52; i++) puts(pf_screen_names[i]);
+    for (i = 0; i < 64; i++) puts(pf_screen_names[i]);
 }
 
 int pf_cli_parse(int argc, char **argv, pf_cli_t *o) {

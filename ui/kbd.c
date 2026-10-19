@@ -7,11 +7,26 @@ void pf_kbd_init(pf_kbd_t *k) {
     if (!k) return;
     k->layer = PF_KBD_LOWER;
     k->last_shift_ms = 0;
+    k->url = 0;
+}
+
+void pf_kbd_set_url(pf_kbd_t *k, int on) {
+    if (!k) return;
+    k->url = on ? 1 : 0;
+    if (k->url && k->layer == PF_KBD_CAPS) {
+        k->layer = PF_KBD_LOWER;
+        k->last_shift_ms = 0;
+    }
 }
 
 void pf_kbd_shift(pf_kbd_t *k, int64_t t_ms) {
     if (!k) return;
     if (k->layer == PF_KBD_SYMBOLS || k->layer == PF_KBD_CAPS) {
+        k->layer = PF_KBD_LOWER;
+        k->last_shift_ms = 0;
+        return;
+    }
+    if (k->url && k->layer == PF_KBD_UPPER) {
         k->layer = PF_KBD_LOWER;
         k->last_shift_ms = 0;
         return;
@@ -59,17 +74,18 @@ static char sym_char(char c) {
 }
 
 const char *pf_kbd_face(const pf_kbd_t *k, const char *id) {
-    static char buf[2];
+    static char buf[8];
     char c;
     pf_kbd_layer_t layer;
     if (!k || !id || !id[0]) return NULL;
     if (strcmp(id, "space") == 0) return " ";
+    if (strcmp(id, "dotcom") == 0) return k->url ? ".com" : NULL;
     if (id[1] != 0) return NULL;
     c = id[0];
     layer = k->layer;
     if (layer == PF_KBD_SYMBOLS && c >= 'a' && c <= 'z') c = sym_char(c);
-    else if (layer == PF_KBD_SYMBOLS && c == '.') c = '[';
-    else if (layer == PF_KBD_SYMBOLS && c == '-') c = ']';
+    else if (layer == PF_KBD_SYMBOLS && c == '.' && !k->url) c = '[';
+    else if (layer == PF_KBD_SYMBOLS && c == '-' && !k->url) c = ']';
     else if ((layer == PF_KBD_UPPER || layer == PF_KBD_CAPS) && c >= 'a' && c <= 'z')
         c = (char)(c - 'a' + 'A');
     buf[0] = c;
@@ -109,12 +125,37 @@ void pf_kbd_preview_rect(int cell_x, int key_y, int cell_w,
 int pf_kbd_commit(pf_kbd_t *k, const char *id, char *out, size_t n) {
     const char *face;
     if (!out || n < 2) return 0;
+    if (k && k->url && id && strcmp(id, "space") == 0) return 0;
+    if (id && strcmp(id, "dotcom") == 0) return 0;
     face = pf_kbd_face(k, id);
     if (!face || !face[0]) return 0;
     out[0] = face[0];
     out[1] = 0;
     if (k && k->layer == PF_KBD_UPPER) k->layer = PF_KBD_LOWER;
     return 1;
+}
+
+int pf_kbd_commit_text(pf_kbd_t *k, const char *id, char *out, size_t n) {
+    if (!out || n < 2) return 0;
+    if (k && k->url && id && strcmp(id, "dotcom") == 0) {
+        if (n < 5) return 0;
+        memcpy(out, ".com", 5);
+        if (k->layer == PF_KBD_UPPER) k->layer = PF_KBD_LOWER;
+        return 4;
+    }
+    if (!pf_kbd_commit(k, id, out, n)) return 0;
+    return 1;
+}
+
+int pf_field_put(char *dst, size_t cap, int maxn, const char *s) {
+    size_t have, add;
+    if (!dst || !s || cap == 0 || maxn < 0) return 0;
+    have = strlen(dst);
+    add = strlen(s);
+    if (add == 0) return 0;
+    if (have + add > (size_t)maxn || have + add + 1 > cap) return 0;
+    memcpy(dst + have, s, add + 1);
+    return (int)add;
 }
 
 int pf_kbd_bounce_ok(pf_kbd_bounce_t *b, const char *name, int64_t t_ms) {
@@ -160,20 +201,35 @@ int pf_caret_x(int field_x, int advance_px) {
     return field_x + advance_px + 2;
 }
 
+static int link_blank(const char *text) {
+    const char *p = text ? text : "";
+    const char *end;
+    while (*p == ' ' || *p == '\t') p++;
+    end = p + strlen(p);
+    while (end > p && (end[-1] == ' ' || end[-1] == '\t')) end--;
+    if ((size_t)(end - p) == 0) return 1;
+    if ((size_t)(end - p) == 8 && memcmp(p, "https://", 8) == 0) return 1;
+    return 0;
+}
+
 int pf_field_max_len(const char *screen, int focus) {
+    (void)focus;
     if (!screen) return 63;
     if (strcmp(screen, "03-wifi-password") == 0) return 63;
-    if (strcmp(screen, "06k-synology-keyboard") == 0) {
-        if (focus == 2) return 128;
-        return 64;
-    }
+    if (strcmp(screen, "06k-synology-keyboard") == 0) return 256;
+    if (strcmp(screen, "06kp-synology-password") == 0) return 64;
     return 63;
 }
 
 int pf_action_is_off(const char *screen, int focus, const char *text) {
     size_t n = text ? strlen(text) : 0;
+    (void)focus;
     if (!screen) return 0;
     if (strcmp(screen, "03-wifi-password") == 0) return n < 8;
-    if (strcmp(screen, "06k-synology-keyboard") == 0 && focus == 0) return n < 1;
+    if (strcmp(screen, "06k-synology-keyboard") == 0) return link_blank(text);
+    if (strcmp(screen, "06a-synology-form") == 0 ||
+        strcmp(screen, "06av-synology-link-invalid") == 0 ||
+        strcmp(screen, "06aw-synology-wrong-password") == 0)
+        return link_blank(text);
     return 0;
 }

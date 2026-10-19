@@ -359,7 +359,7 @@ photo_problem=%d
 
 `state` is one of `need_config`, `bad_config`, `no_resolver`, `clock_closed`, `wrong_password`, `auth_failed`, `tls_failed`, `unreachable`, `ok`, `cancelled`, `fail`, `not_supported`, `gofile`, `storage_full` (`pf_synology_state_name`). `fail_count` is the password backoff only. `no_resolver` is the DNS-config failure. `unreachable` is the no-route / connect failure. There is no separate "no network" string. `photo_problem=1` is the hook for the 20s chip. The chip is not wired. NOT YET (item 4).
 
-Secret file `<config>/secrets/synology.conf`, mode 0600, owner the UI uid. Keys `share_url` (required, at most 256 characters) and `password` (optional, at most 64, one line). Also `refresh_s`, `ntp`, `allow_public_resolver`, `resolver`. For the early build, N places this file by hand.
+Secret file `<config>/secrets/synology.conf`, mode 0600, owner the UI uid. Keys `share_url` (required, at most 256 characters) and `password` (optional, at most 64, one line). Also `refresh_s`, `ntp`, `allow_public_resolver`, `resolver`. The setup UI on the fake writes this file when the link check succeeds or a self-signed certificate is trusted, and removes it when that source is removed. The frame binary's source calls stay unimplemented until the fetcher merges, so a hand-placed file is still how the device gets the secret before that merge.
 
 Network-up hook: `pf_network_up` in `backend/network.c`. No socket. The frame client calls it from `note_link` once `STATUS` is `COMPLETED`, resolv.conf has appeared or changed, `pf_sntp_gate` has returned, the creds file has been renamed, and `wpa-reapply` has been touched (a failed touch still calls it). The fake backend does not call it. PR #2's `svc_main` does not call it yet; a later fetcher should. `pf_network_up_count` is for tests.
 
@@ -376,7 +376,7 @@ Item 8, decision N: no USB root console in the shipped image. A USB serial root 
 | `pf1007-screens`, `pf1007-sim`, `pf1007-test`, `pf1007-asan`, `pf1007-prescale` | not copied by `make frame` | host / dev only |
 | USB serial root shell | not in this repo | dev and test images only |
 
-stderr lines are prefixed `pf1007:`. They must go to the journal or the serial console, never to `/dev/fb0`. Logs must not contain a password, a session id, or a share link. PR #2's fetcher already avoids those (`cfcbbdd:docs/NETWORK.md`). This tree's fake backend logs `pf1007: factory reset` and `pf1007: power off` with no secret.
+stderr lines are prefixed `pf1007:`. They must go to the journal or the serial console, never to `/dev/fb0`. Logs must not contain a password, a session id, or a share link. A source check logs `pf1007: source result=<name> host=<host>` and nothing else from the link. PR #2's fetcher already avoids those (`cfcbbdd:docs/NETWORK.md`). This tree's fake backend logs `pf1007: factory reset` and `pf1007: power off` with no secret.
 
 ## Checklist for PF1007 Frame
 
@@ -410,7 +410,7 @@ F1–F12, with Frame's answers of 2026-10-19. Each row is what Frame supplies.
 | F9 | Start `/usr/bin/pf1007-ui` as the UI uid after the fb is up. Args may be omitted: config `/config` (`PF_CONFIG_DIR` or `--config-dir`), photos `/data/photos` (`--photo-dir`, else `<config>/photo_dir`, else the default). `SIGTERM` exits 0 and removes the ready file. Do not pass `--screen`. Ready is `/run/pf1007/pf1007-ui.ready` after the first frame past B0. Supervisor as in Exit codes. | `pf1007-ui`, `/run/pf1007/pf1007-ui.ready` | Every boot |
 | F10 | `getrandom` must not block. This tree does not call it. PR #2's TLS and DNS do. | kernel CRNG | Before the first fetch |
 | F11 | stderr to the journal or serial, never `/dev/fb0`. No passwords, session ids, or share links in the log. | journal | Runtime |
-| F12 | USB serial root shell in dev and test images only. None on the shipped image (item 8). For the early build, N places `/config/secrets/synology.conf` by hand, mode 0600, owner the UI uid. | `/config/secrets/synology.conf` | Dev images; the file before the first fetch if the setup UI is not in yet |
+| F12 | USB serial root shell in dev and test images only. None on the shipped image (item 8). The fake setup UI writes `/config/secrets/synology.conf` on success. The frame binary does not, until the fetcher merges; until then N places the file by hand, mode 0600, owner the UI uid. | `/config/secrets/synology.conf` | Dev images; hand-placed until the fetcher is linked into the frame binary |
 
 `synology.conf` for that hand placement:
 

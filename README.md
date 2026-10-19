@@ -1,8 +1,8 @@
 # pf1007-frame
 
-UI for the PF1007 photo frame. Screens follow `src/layout.json` (Editorial, Slate & sky, spec v6.5). Night is the default theme. Day is the same layout with the day tokens. Boot screens B0, B1, and B2 stay on the night palette in both screenshot trees.
+UI for the PF1007 photo frame. Screens follow `src/layout.json` (Editorial, Slate & sky, spec v6.8). Night is the default theme. Day is the same layout with the day tokens. Boot screens B0, B1, and B2 stay on the night palette in both screenshot trees.
 
-First-boot Wi-Fi and QuickConnect are the scripted fake in `backend/backend_fake.c`. Google Photos is not a source (https://github.com/PixnBits/pf1007-frame/issues/1). `backend/backend_stub.c` returns "not implemented" for network calls and is compiled by `make test` but not linked into the frame binary. Photo bytes are real JPEG: libjpeg-turbo 3.2.0, vendored as a tarball under `third_party/libjpeg-turbo/`.
+First-boot Wi-Fi and the Synology share-link check are the scripted fake in `backend/backend_fake.c`. The local format check is `backend/share_link.c` (relay-only QuickConnect hosts; unify it with the fetcher parser when that branch merges). The frame binary does not run that check until the merge. Google Photos is not a source (https://github.com/PixnBits/pf1007-frame/issues/1). `backend/backend_stub.c` returns "not implemented" for network calls and is compiled by `make test` but not linked into the frame binary. Photo bytes are real JPEG: libjpeg-turbo 3.2.0, vendored as a tarball under `third_party/libjpeg-turbo/`.
 
 ## Build
 
@@ -20,7 +20,7 @@ make asan-test     # headless slideshow touches under ASan and UBSan
 make fonts         # rebuild ui/fonts from the cached zips (lv_font_conv 1.5.3, offline)
 ```
 
-`make test` prints `3054 tests, 0 failures`, then `match 52`.
+`make test` prints `3446 tests, 0 failures`, then `match 64`.
 
 `make diff` compares `out/screens` with the design directory and `out/screens-day` with `DESIGN_DIR/day/`. It lists `kit.png` and the other build-internal review renders (`-upper`, `-caps`, `-hold-bottom`, `-press-pipe`) as `skipped (review-only)`. `06g-google-link` is `skipped (removed)` in both orientations, night and day. Screenshot placeholders are the lossless PNGs in `DESIGN_DIR/placeholders/fit/`, pasted at the layout photo rect. A missing file fails `make screenshots`. Cache JPEGs for the device stay quality 90 (`pf1007-prescale --quality` overrides it) and already upright (EXIF orientation is applied at prescale; the decoder does not rotate). The live photograph interior is not compared to the design PNGs. See `docs/OPEN_QUESTIONS.md`.
 
