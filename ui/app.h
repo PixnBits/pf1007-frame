@@ -68,6 +68,10 @@ int pf_app_consume_pointer(void);
 const uint8_t *pf_app_panel(int *stride);
 /* Rendition path of the photo the slide says is current. Empty if none. */
 const char *pf_app_test_path(void);
+/* Widget clicks that reached on_click, including ones ignored() then drops. */
+int pf_app_test_clicks(void);
+/* 'pf1007: unhandled …' logs while the slideshow or Settings is showing. */
+int pf_app_test_unhandled(void);
 
 struct pf_backlight;
 void pf_app_set_backlight(struct pf_backlight *b);

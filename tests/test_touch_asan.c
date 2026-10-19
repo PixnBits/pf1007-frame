@@ -45,6 +45,8 @@ static int g_mid_npix;
 static char g_lines[64][320];
 static int g_nlines;
 static int g_drains;
+static int g_cap_fd = -1;
+static int g_err_fd = -1;
 
 static int64_t fake_now(void) { return g_ms; }
 static uint32_t fake_tick(void) { return (uint32_t)g_ms; }
@@ -2418,6 +2420,188 @@ fail:
     return -1;
 }
 
+/* stderr while a hold is in progress. A file, not a pipe: the same
+   process writes the log and would block on a full pipe. */
+static int capture_begin(void) {
+    char path[] = "/tmp/pf1007-holdlift-XXXXXX";
+    int fd;
+    fflush(stderr);
+    fd = mkstemp(path);
+    if (fd < 0) return -1;
+    unlink(path);
+    g_err_fd = dup(STDERR_FILENO);
+    if (g_err_fd < 0) {
+        close(fd);
+        return -1;
+    }
+    if (dup2(fd, STDERR_FILENO) < 0) {
+        close(fd);
+        close(g_err_fd);
+        g_err_fd = -1;
+        return -1;
+    }
+    close(fd);
+    g_cap_fd = dup(STDERR_FILENO);
+    if (g_cap_fd < 0) {
+        dup2(g_err_fd, STDERR_FILENO);
+        close(g_err_fd);
+        g_err_fd = -1;
+        return -1;
+    }
+    return 0;
+}
+
+static int capture_end(char *buf, size_t cap) {
+    char tmp[65536];
+    ssize_t n = 0;
+    int hit = 0;
+    fflush(stderr);
+    if (g_err_fd >= 0) {
+        dup2(g_err_fd, STDERR_FILENO);
+        close(g_err_fd);
+        g_err_fd = -1;
+    }
+    if (g_cap_fd >= 0) {
+        if (lseek(g_cap_fd, 0, SEEK_SET) >= 0) {
+            n = read(g_cap_fd, tmp, sizeof tmp - 1);
+            if (n < 0) n = 0;
+        }
+        tmp[n] = 0;
+        hit = strstr(tmp, "unhandled") != NULL;
+        if (buf && cap) {
+            size_t c = (size_t)n;
+            if (c >= cap) c = cap - 1;
+            memcpy(buf, tmp, c);
+            buf[c] = 0;
+        }
+        close(g_cap_fd);
+        g_cap_fd = -1;
+    } else if (buf && cap) {
+        buf[0] = 0;
+    }
+    return hit;
+}
+
+/* 0: the other finger lifts first. 1: the primary (slot 0) lifts first.
+   2: both tracking ids go up before the next read. */
+static int hold_then_lift(int x, int y, int style) {
+    if (style == 0) {
+        slot_up(1);
+        device_turn();
+        slot_up(0);
+        device_turn();
+    } else if (style == 1) {
+        slot_up(0);
+        device_turn();
+        slot_up(1);
+        device_turn();
+    } else {
+        slot_up(1);
+        slot_up(0);
+        device_turn();
+    }
+    return 0;
+}
+
+/* Two-finger hold opens Settings. The lift is not a zone click on 30,
+   in any order, on any third. Done then a centre tap opens the bar. */
+static int hold_lift(const char *user, int *inited) {
+    char cfg[] = "/tmp/pf1007-asan-hl-XXXXXX";
+    int lx, ly, cx, cy, rx, ry, sx0, sy0, sx1, sy1, px0, py0, px1, py1;
+    int xs[3], ys[3], zi, style, u_enter;
+    const char *zone_name[3] = {"prev", "centre", "next"};
+    const char *style_name[3] = {"other-first", "primary-first", "together"};
+    if (!mkdtemp(cfg)) return -1;
+    orient_points(&lx, &ly, &cx, &cy, &rx, &ry, &sx0, &sy0, &sx1, &sy1, &px0, &py0, &px1, &py1);
+    (void)sx0; (void)sy0; (void)sx1; (void)sy1;
+    (void)px0; (void)py0; (void)px1; (void)py1;
+    xs[0] = lx; ys[0] = ly;
+    xs[1] = cx; ys[1] = cy;
+    xs[2] = rx; ys[2] = ry;
+    wipe(user);
+    if (pf_prescale_file("out/test-photos/small.jpg", user, "one", "Album") != 0) return -1;
+    if (pf_prescale_file("out/test-photos/wide.jpg", user, "two", "Album") != 0) return -1;
+    if (bar_launch(cfg, user, inited, 3600) != 0) return -1;
+    CHECK(path_has("one"));
+    CHECK(live_is("20-slideshow"));
+    u_enter = pf_app_test_unhandled();
+    for (zi = 0; zi < 3; zi++) {
+        for (style = 0; style < 3; style++) {
+            char saved[512];
+            char err[4096];
+            int c0, u0, hit, fails;
+            const char *path;
+            printf("hold lift %s %s %s\n", g_portrait ? "portrait" : "landscape",
+                   zone_name[zi], style_name[style]);
+            if (showing_bar()) {
+                g_ms += 500;
+                tap_dev(cx, cy);
+            }
+            CHECK(!showing_bar());
+            CHECK(live_is("20-slideshow"));
+            path = pf_app_test_path();
+            snprintf(saved, sizeof saved, "%s", path ? path : "");
+            c0 = pf_app_test_clicks();
+            u0 = pf_app_test_unhandled();
+            fails = g_fail;
+            if (capture_begin() != 0) return -1;
+            g_ms += 500;
+            slot_down(0, xs[zi], ys[zi]);
+            device_turn();
+            slot_down(1, xs[zi], ys[zi]);
+            device_turn();
+            hold_for(3200);
+            /* Past the 300 ms screen-change ignore, as on the device. */
+            g_ms += 400;
+            lv_timer_handler();
+            pf_app_idle();
+            hold_then_lift(xs[zi], ys[zi], style);
+            hit = capture_end(err, sizeof err);
+            if (strcmp(pf_app_test_screen(), "30-settings") != 0) {
+                fprintf(stderr, "hold lift: screen %s after %s %s\n",
+                        pf_app_test_screen(), zone_name[zi], style_name[style]);
+                if (err[0]) fprintf(stderr, "%s", err);
+                return -1;
+            }
+            if (hit || pf_app_test_clicks() != c0 || pf_app_test_unhandled() != u0 ||
+                strcmp(pf_app_test_path(), saved) != 0) {
+                fprintf(stderr,
+                        "hold lift leaked %s %s clicks %d unhandled %d path %s\n",
+                        zone_name[zi], style_name[style],
+                        pf_app_test_clicks() - c0, pf_app_test_unhandled() - u0,
+                        pf_app_test_path());
+                if (err[0]) fprintf(stderr, "%s", err);
+                g_fail++;
+                return -1;
+            }
+            if (g_fail != fails) return -1;
+            tap_hit(100, 48);
+            CHECK(live_is("20-slideshow"));
+            CHECK(!showing_bar());
+            CHECK(strcmp(pf_app_test_screen(), "30-settings") != 0);
+            CHECK(strcmp(pf_app_test_path(), saved) == 0);
+            CHECK(pf_app_test_clicks() > c0);
+            CHECK(pf_app_test_unhandled() == u0);
+            g_ms += 500;
+            tap_dev(cx, cy);
+            CHECK(showing_bar());
+            CHECK(strcmp(pf_app_test_screen(), "30-settings") != 0);
+            CHECK(!live_is("20p-paused"));
+            CHECK(strcmp(pf_app_test_path(), saved) == 0);
+            g_ms += 500;
+            tap_dev(cx, cy);
+            CHECK(!showing_bar());
+            CHECK(live_is("20-slideshow"));
+            CHECK(strcmp(pf_app_test_path(), saved) == 0);
+            if (g_fail != fails) return -1;
+        }
+    }
+    CHECK(pf_app_test_unhandled() == u_enter);
+    pf_app_test_close();
+    printf("hold lift %s ok\n", g_portrait ? "portrait" : "landscape");
+    return 0;
+}
+
 int main(void) {
     char user[] = "/tmp/pf1007-asan-user-XXXXXX";
     char defs[] = "/tmp/pf1007-asan-def-XXXXXX";
@@ -2522,6 +2706,10 @@ int main(void) {
         fprintf(stderr, "landscape long release failed\n");
         return 1;
     }
+    if (hold_lift(user, &inited) != 0) {
+        fprintf(stderr, "landscape hold lift failed\n");
+        return 1;
+    }
     if (queue_taps(user, &inited) != 0) {
         fprintf(stderr, "landscape queue taps failed\n");
         return 1;
@@ -2584,12 +2772,21 @@ int main(void) {
         fprintf(stderr, "portrait long release failed\n");
         return 1;
     }
+    if (hold_lift(user, &inited) != 0) {
+        fprintf(stderr, "portrait hold lift failed\n");
+        return 1;
+    }
     if (queue_taps(user, &inited) != 0) {
         fprintf(stderr, "portrait queue taps failed\n");
         return 1;
     }
 
     pf_app_test_set_clock(NULL);
+    if (pf_app_test_unhandled() != 0) {
+        fprintf(stderr, "unhandled slideshow/settings logs: %d\n",
+                pf_app_test_unhandled());
+        g_fail++;
+    }
     if (g_fail) {
         fprintf(stderr, "asan touch %d failures\n", g_fail);
         return 1;

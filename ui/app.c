@@ -102,8 +102,9 @@ static int g_need_release;
    ignore still covers widget clicks through ignored(). */
 static int g_gest_ignore;
 /* The two-finger hold is still down when Settings opens. Its lift must not
-   click the row under those fingers. 1 while the contact remains, 2 on the
-   all-up frame, which is also consumed. */
+   click the row under those fingers, or the slideshow zone that is still
+   press-locked. 1 while the contact remains, 2 on the all-up frame, which
+   is also consumed. drop_leaving_press makes that release not a click. */
 static int g_swallow;
 /* Set when a two-finger hold starts. The lift, including the finger that
    stays down through the 150 ms drop window, is not a zone tap. */
@@ -557,6 +558,15 @@ static int settings_screen(void) {
            strcmp(g_screen, "32-settings-about") == 0;
 }
 
+/* Touches that reach a handler the screen does not own. The slideshow and
+   Settings tests fail if this moves, so a leftover zone click cannot hide. */
+static int g_unhandled;
+static int g_clicks;
+
+static void note_unhandled(void) {
+    if (g_show_slide || settings_screen()) g_unhandled++;
+}
+
 static int finger_down_now(void) {
     lv_indev_t *in = lv_indev_get_next(NULL);
     while (in) {
@@ -623,6 +633,7 @@ static void on_settings_click(const char *name) {
         else if (strcmp(name, "captions[2]") == 0) p.captions = 2;
         else {
             fprintf(stderr, "pf1007: unhandled %s on %s\n", name, g_screen);
+            note_unhandled();
             return;
         }
         be_prefs_set(&p);
@@ -638,6 +649,7 @@ static void on_settings_click(const char *name) {
         return;
     }
     fprintf(stderr, "pf1007: unhandled %s on %s\n", name, g_screen);
+    note_unhandled();
 }
 
 static void on_slide_click(const char *name) {
@@ -676,7 +688,10 @@ static void on_slide_click(const char *name) {
             g_dirty = 0;
             return;
         }
-    } else fprintf(stderr, "pf1007: unhandled %s on slideshow\n", name);
+    } else {
+        fprintf(stderr, "pf1007: unhandled %s on slideshow\n", name);
+        note_unhandled();
+    }
     g_dirty = 1;
     present_now();
 }
@@ -685,6 +700,7 @@ static void on_click(const pf_el_t *el, void *ud) {
     const char *name = pf_str(el->name);
     (void)ud;
     if (g_blank || !name) return;
+    g_clicks++;
     if (el->kind == PF_EL_KEY || hold_ms_for(name)) return;
     if (ignored(name, 0)) return;
     note_tap(name);
@@ -867,6 +883,7 @@ static void on_click(const pf_el_t *el, void *ud) {
         return;
     }
     fprintf(stderr, "pf1007: unhandled %s on %s\n", name, g_screen);
+    note_unhandled();
 }
 
 static void load_prefs(void) {
@@ -1084,8 +1101,33 @@ static const char *text_for(const pf_el_t *el, const char *layout_text, void *ud
     return NULL;
 }
 
-static void rearm_press(void) {
+/* lv_screen_load does not delete the previous screen, so the slideshow
+   zone stays press-locked. The lift would be CLICKED on that zone and
+   dispatched under the new screen name. Drop the press. wait_until_release
+   keeps the fingers that are still down from pressing a Settings row. */
+static void drop_leaving_press(void) {
     lv_indev_t *in = lv_indev_get_next(NULL);
+    while (in) {
+        if (in->type == LV_INDEV_TYPE_POINTER) {
+            in->wait_until_release = 1;
+            in->pointer.act_obj = NULL;
+            in->pointer.last_pressed = NULL;
+            in->pointer.last_hovered = NULL;
+            in->pointer.pressed = 0;
+            in->pointer.scroll_obj = NULL;
+        }
+        in = lv_indev_get_next(in);
+    }
+}
+
+static void rearm_press(void) {
+    lv_indev_t *in;
+    /* A rebuild while this contact is still down must not arm a new press. */
+    if (g_swallow) {
+        drop_leaving_press();
+        return;
+    }
+    in = lv_indev_get_next(NULL);
     while (in) {
         if (in->wait_until_release && lv_indev_get_state(in) == LV_INDEV_STATE_PRESSED)
             in->wait_until_release = 0;
@@ -1116,6 +1158,9 @@ static void open_settings_from_hold(void) {
     g_show_slide = 0;
     g_swallow = 1;
     go("30-settings");
+    /* Before the next indev read. g_swallow's synthetic release is otherwise
+       the zone click, and rearm_press would clear the drop on the rebuild. */
+    drop_leaving_press();
 }
 
 int pf_app_consume_pointer(void) {
@@ -1974,6 +2019,10 @@ const char *pf_app_test_path(void) {
     if (!g_slide) return "";
     return pf_slide_path(g_slide, pf_slide_shown(g_slide), g_portrait);
 }
+
+int pf_app_test_clicks(void) { return g_clicks; }
+
+int pf_app_test_unhandled(void) { return g_unhandled; }
 
 int pf_app_test_quiet(void) {
     const uint8_t *px;
