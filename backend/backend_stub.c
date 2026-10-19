@@ -61,11 +61,6 @@ be_status_t be_source_add_synology(const char *qc_id, const char *account,
     return BE_NOT_IMPLEMENTED;
 }
 
-be_status_t be_source_add_google(const char *code) {
-    (void)code;
-    return BE_NOT_IMPLEMENTED;
-}
-
 be_status_t be_source_check(const char *id) {
     (void)id;
     return BE_NOT_IMPLEMENTED;
@@ -91,4 +86,44 @@ be_status_t be_setup_done(void) {
     if (pf_store_prefs_get(&p) != 0) return BE_ERR;
     p.setup_done = 1;
     return pf_store_prefs_set(&p) == 0 ? BE_OK : BE_ERR;
+}
+
+be_status_t be_source_check_link(const char *url, const char *password) {
+    (void)url;
+    (void)password;
+    return BE_NOT_IMPLEMENTED;
+}
+
+int be_source_check_poll(int64_t now_ms, be_link_result_t *result) {
+    (void)now_ms;
+    if (result) *result = BE_LINK_NONE;
+    return 0;
+}
+
+void be_source_check_cancel(void) {}
+
+be_status_t be_source_add(const char *url, const char *password) {
+    (void)url;
+    (void)password;
+    return BE_NOT_IMPLEMENTED;
+}
+
+be_status_t be_source_drop(const char *id, int keep_photos) {
+    (void)id;
+    (void)keep_photos;
+    return BE_NOT_IMPLEMENTED;
+}
+
+be_status_t be_source_status(const char *id, be_source_status_t *out) {
+    (void)id;
+    if (out) memset(out, 0, sizeof *out);
+    return BE_NOT_IMPLEMENTED;
+}
+
+void be_source_script_result(be_link_result_t forced) { (void)forced; }
+void be_source_script_delay(int ms) { (void)ms; }
+void be_source_script_wifi(int up) { (void)up; }
+void be_source_script_sync(const char *id, be_sync_t state) {
+    (void)id;
+    (void)state;
 }

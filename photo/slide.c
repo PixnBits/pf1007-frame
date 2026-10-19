@@ -83,6 +83,10 @@ struct pf_slide {
     int64_t last_side_ms;
     int last_side_zone;
     int64_t pause_until;
+    /* Pause was pressed while the bar was up. The 10 s chip starts when
+       the bar hides, not at the click. pause_show clears it so a wake
+       is not extended by the later hide. */
+    int pause_from_hide;
     int pending_id;
     int pending_dir;
     int pending_origin;
@@ -222,12 +226,16 @@ void pf_slide_set_paused(pf_slide_t *s, int paused) {
     s->paused = paused ? 1 : 0;
     /* Unpause clears the chip. Pausing does not arm it: the button and
        pf_slide_pause_show do that, so a flag set with no clock stays quiet. */
-    if (!s->paused) s->pause_until = 0;
+    if (!s->paused) {
+        s->pause_until = 0;
+        s->pause_from_hide = 0;
+    }
 }
 
 void pf_slide_pause_show(pf_slide_t *s, int64_t now) {
     if (!s || !s->paused) return;
     s->pause_until = now + 10000;
+    s->pause_from_hide = 0;
 }
 
 void pf_slide_pause_wake(pf_slide_t *s, int64_t now) {
@@ -967,13 +975,48 @@ static void clear_queue(pf_slide_t *s) {
 
 static void hide_bar(pf_slide_t *s, int64_t now);
 
-/* Settings has no bar. Hide one that would still be up, and do not move the
-   interval when the bar was already down. The queued step and the zone
-   timestamps belong to the visit that opened Settings. */
-void pf_slide_return_clean(pf_slide_t *s, int64_t now) {
-    if (!s) return;
-    if (s->bar_until > now) hide_bar(s, now);
-    else s->bar_until = 0;
+/* Next playable user photo after from, in catalog index order, wrapping.
+   Samples are not a stand-in here: an empty user catalog is the caller's. */
+static int find_next_catalog(const pf_slide_t *s, int from, int *out_id) {
+    int i;
+    if (!s || s->n <= 0 || !out_id) return 0;
+    for (i = 1; i <= s->n; i++) {
+        int id = from + i;
+        if (id >= s->n) id -= s->n;
+        if (id < 0) id += s->n;
+        if (id == from || id < 0 || id >= s->n) continue;
+        if (!photo_playable(s, id) || s->photo[id].sample) continue;
+        *out_id = id;
+        return 1;
+    }
+    return 0;
+}
+
+/* The photo stayed. One full interval from this moment, and the caption a
+   fresh photo would show. Pause keeps the chip and schedules no interval. */
+static void arm_return(pf_slide_t *s, int64_t now) {
+    int id = shown_id(s);
+    int cap = pf_caption_ms(s->interval_s, s->captions);
+    s->gesture_at = 0;
+    s->auto_yield = 0;
+    if (s->paused) s->next_auto = 0;
+    else s->next_auto = now + (int64_t)s->interval_ms;
+    if (photo_is_sample(s, id) || s->captions == 0 || !caption_text(s, id) || cap == 0)
+        s->caption_until = 0;
+    else if (cap < 0)
+        s->caption_until = INT64_MAX;
+    else
+        s->caption_until = now + cap;
+}
+
+/* Settings has no bar. Hide one without the centre-tap interval restart.
+   The queued step, the zone timestamps, and a decode that was in flight
+   belong to the visit that opened Settings. */
+int pf_slide_return_clean(pf_slide_t *s, int64_t now) {
+    int shown, id;
+    if (!s) return 0;
+    s->bar_until = 0;
+    s->pause_from_hide = 0;
     s->contact = 0;
     s->bar_at_down = 0;
     clear_queue(s);
@@ -981,6 +1024,38 @@ void pf_slide_return_clean(pf_slide_t *s, int64_t now) {
     s->last_centre_ms = -1000000000;
     s->last_side_ms = -1000000000;
     s->last_side_zone = PF_ZONE_NONE;
+    s->gesture_at = 0;
+    s->auto_yield = 0;
+    s->pending_id = -1;
+    s->pending_auto = 0;
+    if (s->n <= 0) return 1;
+    shown = shown_id(s);
+    if (photo_playable(s, shown)) {
+        arm_return(s, now);
+        return 0;
+    }
+    if (!find_next_catalog(s, shown, &id)) {
+        arm_return(s, now);
+        return 1;
+    }
+    /* The land anchors the interval at this return, including a decode that
+       finishes later. land_back < 0 commits onto that photo in catalog order. */
+    s->gesture_at = now;
+    if (is_cached(s, id, 1)) {
+        commit_to(s, now, 1, id, -1);
+        if (s->paused) s->next_auto = 0;
+        return 0;
+    }
+    s->pending_id = id;
+    s->pending_dir = 1;
+    s->pending_origin = shown;
+    s->pending_back0 = 0;
+    s->pending_land_back = -1;
+    s->pending_since = now;
+    s->pending_auto = 0;
+    if (s->paused) s->next_auto = 0;
+    else s->next_auto = now + (int64_t)s->interval_ms;
+    return 0;
 }
 
 static pf_tap_result_t start_move(pf_slide_t *s, int64_t now, int dir, int manual);
@@ -1072,6 +1147,11 @@ static int bar_showing(const pf_slide_t *s, int64_t now) {
    this hide, whether or not a change was already due. */
 static void hide_bar(pf_slide_t *s, int64_t now) {
     s->bar_until = 0;
+    /* The 10 s paused chip starts at this hide, not at the Pause click. */
+    if (s->paused && s->pause_from_hide) {
+        s->pause_until = now + 10000;
+        s->pause_from_hide = 0;
+    }
     if (!PF_CENTRE_OWNS_DUE) return;
     s->next_auto = now + (int64_t)s->interval_ms;
     s->auto_yield = 0;
@@ -1150,8 +1230,18 @@ pf_tap_result_t pf_slide_button(pf_slide_t *s, int64_t now, int which) {
     if (!s) return PF_TAP_IGNORED;
     if (which == 0) {
         s->paused = !s->paused;
-        if (s->paused) s->pause_until = now + 10000;
-        else s->pause_until = 0;
+        if (s->paused) {
+            if (bar_showing(s, now)) {
+                s->pause_from_hide = 1;
+                s->pause_until = 0;
+            } else {
+                s->pause_from_hide = 0;
+                s->pause_until = now + 10000;
+            }
+        } else {
+            s->pause_until = 0;
+            s->pause_from_hide = 0;
+        }
         if (pf_trace_on) pf_trace_action("pause", shown_id(s));
         return PF_TAP_PAUSE;
     }
@@ -1392,6 +1482,8 @@ const char *pf_slide_screen(const pf_slide_t *s, int64_t now) {
     switch (pf_slide_view(s, now)) {
     case PF_VIEW_EMPTY: return "20e-no-photos-yet";
     case PF_VIEW_BAR:
+        if (pf_slide_loading(s, now) && !photo_is_sample(s, shown_id(s)))
+            return "20l-bar";
         if (photo_is_sample(s, shown_id(s))) return "20x-sample-photos-bar";
         return "20t-tap-controls";
     case PF_VIEW_LOADING: return "20l-loading";

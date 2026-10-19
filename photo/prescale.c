@@ -186,6 +186,7 @@ static int write_json(const char *path, const char *file, const char *dt, int or
 }
 
 static int g_jpeg_quality = 90;
+static int g_keep_exif;
 
 int pf_prescale_jpeg_quality(void) { return g_jpeg_quality; }
 
@@ -195,8 +196,11 @@ void pf_prescale_set_quality(int quality) {
     g_jpeg_quality = quality;
 }
 
+void pf_prescale_set_keep_exif(int on) { g_keep_exif = on ? 1 : 0; }
+
 static int one_rendition(const char *src, int orient, int box_w, int box_h,
-                         const char *out_path, int *fw, int *fh, int *used_m) {
+                         const char *out_path, int *fw, int *fh, int *used_m,
+                         const uint8_t *app1, size_t app1_n) {
     int m, raw_w = 0, raw_h = 0, dw = 0, dh = 0, ow = 0, oh = 0, aw, ah;
     uint8_t *rgb = NULL;
     uint8_t *turned = NULL;
@@ -220,11 +224,41 @@ static int one_rendition(const char *src, int orient, int box_w, int box_h,
         fit = (uint8_t *)malloc((size_t)(*fw) * (size_t)(*fh) * 3);
         if (!fit) { free(rgb); free(turned); return -1; }
         box_rgb(turned, ow, oh, fit, *fw, *fh);
-        if (pf_jpeg_encode_rgb(out_path, fit, *fw, *fh, pf_prescale_jpeg_quality()) != 0) {
-            free(rgb);
-            free(turned);
-            free(fit);
-            return -1;
+        {
+            uint8_t *marked = NULL;
+            size_t marked_n = 0;
+            if (app1 && app1_n) {
+                int er;
+                marked = (uint8_t *)malloc(app1_n);
+                if (!marked) {
+                    free(rgb);
+                    free(turned);
+                    free(fit);
+                    return -1;
+                }
+                er = pf_exif_rendition_app1(app1, app1_n, *fw, *fh, marked, app1_n, &marked_n);
+                if (er < 0) {
+                    free(marked);
+                    free(rgb);
+                    free(turned);
+                    free(fit);
+                    return -1;
+                }
+                if (er > 0) {
+                    free(marked);
+                    marked = NULL;
+                    marked_n = 0;
+                }
+            }
+            if (pf_jpeg_encode_rgb_app1(out_path, fit, *fw, *fh, pf_prescale_jpeg_quality(),
+                                        marked, marked_n) != 0) {
+                free(marked);
+                free(rgb);
+                free(turned);
+                free(fit);
+                return -1;
+            }
+            free(marked);
         }
         free(rgb);
         free(turned);
@@ -241,6 +275,8 @@ static int one_rendition(const char *src, int orient, int box_w, int box_h,
 int pf_prescale_file(const char *src, const char *out_dir, const char *stem, const char *album) {
     char land[512], port[512], js[512], base[256];
     uint8_t *file = NULL;
+    uint8_t *app1 = NULL;
+    size_t app1_n = 0;
     size_t n = 0;
     int orient = 1;
     char dt[64];
@@ -274,13 +310,23 @@ int pf_prescale_file(const char *src, const char *out_dir, const char *stem, con
         return -1;
     }
     pf_exif_read(file, n, &orient, dt, sizeof dt);
+    if (g_keep_exif) {
+        int rc = pf_jpeg_copy_exif(file, n, &app1, &app1_n);
+        if (rc < 0) {
+            free(file);
+            write_error_json(js, base);
+            return -1;
+        }
+    }
     free(file);
     if (orient < 1 || orient > 8) orient = 1;
-    if (one_rendition(src, orient, 1280, 800, land, &lw, &lh, &lm) != 0 ||
-        one_rendition(src, orient, 800, 1280, port, &pw, &ph, &pm) != 0) {
+    if (one_rendition(src, orient, 1280, 800, land, &lw, &lh, &lm, app1, app1_n) != 0 ||
+        one_rendition(src, orient, 800, 1280, port, &pw, &ph, &pm, app1, app1_n) != 0) {
+        free(app1);
         write_error_json(js, base);
         return -1;
     }
+    free(app1);
     if (write_json(js, base, dt, orient, album ? album : "", lw, lh, lm, pw, ph, pm) != 0)
         return -1;
     return 0;

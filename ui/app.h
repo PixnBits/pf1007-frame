@@ -15,6 +15,8 @@ void pf_app_start(void);
 void pf_app_boot_begin(void);
 void pf_app_boot_seed(int64_t t_ms, int id, int x, int y, int down);
 void pf_app_boot_finish(void);
+/* 1 after leave_splash (01, 11, 20, or 20e). 0 during B0, B1, and B2. */
+int pf_app_past_splash(void);
 void pf_app_render(void);
 /* Call from the main loop. Redraws when an input asked for it. */
 void pf_app_idle(void);
@@ -26,6 +28,9 @@ void pf_app_jump(const char *id);
 uint32_t pf_app_next_ms(void);
 int pf_app_wake_fd(void);
 void pf_app_wake_drain(void);
+/* wpa control datagram. -1 when the fake backend is linked or the socket is down. */
+int pf_app_wpa_fd(void);
+void pf_app_wpa_drain(void);
 /* inotify on the user photo directory while defaults are showing. -1 if unused. */
 int pf_app_watch_fd(void);
 void pf_app_watch_drain(void);
@@ -38,6 +43,8 @@ int pf_app_touch_portrait(void);
 /* Headless slideshow. Call after pf_app_init. Does not open a display. */
 void pf_app_test_launch(const char *config_dir, const char *photo_dir,
                         int setup_done, int interval_s, int captions);
+/* Jump to a layout by name with the slideshow pump off. Test hook. */
+void pf_app_test_open(const char *id);
 /* 1 when a photo is up, scratch is freed, and the next deadline is at least 1 s. */
 int pf_app_test_quiet(void);
 void pf_app_test_close(void);
@@ -56,6 +63,10 @@ void pf_app_test_set_portrait(int on);
 /* Live settings, not the screenshot pin. Done returns to the slideshow. */
 void pf_app_test_open_settings(void);
 void pf_app_test_settings_done(void);
+/* First-boot Wi-Fi list. Clears the slideshow so the list is the screen. */
+void pf_app_test_open_wifi(void);
+/* Live label for a widget on the current screen, or the layout string. */
+const char *pf_app_test_text(const char *name);
 /* 1 when the worker holds exactly the cache budget, scratch is free, and
    both neighbour slots have a panel plane in the active orientation. */
 /* 1 when the worker holds exactly the cache budget, scratch is free, and
@@ -68,6 +79,10 @@ int pf_app_consume_pointer(void);
 const uint8_t *pf_app_panel(int *stride);
 /* Rendition path of the photo the slide says is current. Empty if none. */
 const char *pf_app_test_path(void);
+/* Widget clicks that reached on_click, including ones ignored() then drops. */
+int pf_app_test_clicks(void);
+/* 'pf1007: unhandled …' logs while the slideshow or Settings is showing. */
+int pf_app_test_unhandled(void);
 
 struct pf_backlight;
 void pf_app_set_backlight(struct pf_backlight *b);

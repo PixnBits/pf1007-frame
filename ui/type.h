@@ -11,10 +11,25 @@ int32_t pf_type_adv_q4(const lv_font_t *font, uint32_t cp, uint32_t next);
 int32_t pf_type_width_q4(const lv_font_t *font, const char *text);
 int pf_type_width_px(const lv_font_t *font, const char *text);
 
+/* Ink relative to the baseline. top is negative above it. bottom is the
+   exclusive edge below it (0 when the line has no descender). advance is
+   the one-round pen, the same value as pf_type_width_px. right is the
+   exclusive bitmap edge. valid is 0 when there is no font or no text. */
+typedef struct {
+    int valid;
+    int top;
+    int bottom;
+    int right;
+    int advance;
+} pf_type_metrics_t;
+
+void pf_type_metrics(const lv_font_t *font, const char *text, pf_type_metrics_t *out);
+
 /* Draw one line now, on its own object, so later widgets cover it.
    Missing glyphs draw '?' in miss_color. y is the line top. */
-void pf_type_add(lv_obj_t *scr, const lv_font_t *font, const char *text,
-                 int x, int y, uint32_t color, uint32_t miss_color);
+/* The line's object, or NULL when there is nothing to draw. */
+lv_obj_t *pf_type_add(lv_obj_t *scr, const lv_font_t *font, const char *text,
+                      int x, int y, uint32_t color, uint32_t miss_color);
 /* Same, clipped to the rectangle (glyphs outside it are not painted). */
 void pf_type_add_clip(lv_obj_t *scr, const lv_font_t *font, const char *text,
                       int x, int y, uint32_t color, uint32_t miss_color,

@@ -1,0 +1,1048 @@
+#define _POSIX_C_SOURCE 200809L
+#include "wpa_ctrl.h"
+
+#include "config.h"
+#include "network.h"
+
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include <fcntl.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+#define PF_WPA_Q 8
+#define PF_WPA_CMD 384
+#define PF_WPA_AP 32
+#define PF_WPA_SAVED 8
+#define PF_WPA_REPLY 8192
+#define PF_CMD_MS 2000
+#define PF_SCAN_MS 15000
+#define PF_JOIN_MS 20000
+#define PF_RESOLV_MS 20000
+#define PF_RETRY_MS 2000
+
+struct pf_wpa {
+    int fd;
+    char ctrl[108];
+    char run[108];
+    char resolv[108];
+    char client[108];
+    int seq;
+    int attached;
+    int radio_down;
+    int64_t retry_at;
+
+    char q[PF_WPA_Q][PF_WPA_CMD];
+    int qh, qn;
+    int waiting;
+    int64_t sent_at;
+    char inflight[PF_WPA_CMD];
+
+    int scan_on;
+    int scan_done;
+    int scan_starts;
+    int fell_back;
+    be_status_t scan_st;
+    int64_t scan_deadline;
+    be_wifi_ap_t aps[PF_WPA_AP];
+    int nap;
+    int cache_valid;
+
+    int conn_on;
+    int conn_phase;
+    int conn_ready;
+    int conn_prelude;
+    int saw_completed;
+    be_status_t conn_result;
+    int trial_id;
+    int saved_id;
+    char conn_ssid[64];
+    int conn_ssid_len;
+    char conn_psk[68];
+    int conn_open;
+    int64_t phase_deadline;
+    int resolv_existed;
+    time_t resolv_mtime;
+    long resolv_nsec;
+    off_t resolv_size;
+    unsigned resolv_hash;
+
+    int link_up;
+    char link_ssid[64];
+    int net_announced;
+};
+
+static const char *env_or(const char *key, const char *def) {
+    const char *e = getenv(key);
+    if (e && e[0]) return e;
+    return def;
+}
+
+static void copy_path(char *dst, size_t n, const char *src) {
+    if (!src) src = "";
+    snprintf(dst, n, "%s", src);
+}
+
+pf_wpa_t *pf_wpa_new(void) {
+    pf_wpa_t *w = calloc(1, sizeof *w);
+    if (!w) return NULL;
+    w->fd = -1;
+    w->radio_down = 1;
+    w->trial_id = -1;
+    w->saved_id = -1;
+    w->conn_phase = -1;
+    pf_wpa_set_paths(w, NULL, NULL, NULL);
+    return w;
+}
+
+static void clear_secret(pf_wpa_t *w) {
+    memset(w->conn_psk, 0, sizeof w->conn_psk);
+    memset(w->inflight, 0, sizeof w->inflight);
+}
+
+static void drop_socket(pf_wpa_t *w, int64_t now) {
+    if (w->fd >= 0) close(w->fd);
+    w->fd = -1;
+    if (w->client[0]) unlink(w->client);
+    w->client[0] = 0;
+    w->attached = 0;
+    w->waiting = 0;
+    w->qn = 0;
+    w->qh = 0;
+    w->link_up = 0;
+    w->radio_down = 1;
+    w->retry_at = now + PF_RETRY_MS;
+    clear_secret(w);
+    if (w->conn_on) {
+        w->conn_on = 0;
+        w->conn_phase = -1;
+        w->conn_result = BE_ERR;
+        w->conn_ready = 1;
+        w->conn_prelude = 0;
+        w->trial_id = -1;
+    }
+}
+
+void pf_wpa_free(pf_wpa_t *w) {
+    if (!w) return;
+    if (w->fd >= 0) close(w->fd);
+    if (w->client[0]) unlink(w->client);
+    clear_secret(w);
+    free(w);
+}
+
+void pf_wpa_set_paths(pf_wpa_t *w, const char *ctrl, const char *run, const char *resolv) {
+    if (!w) return;
+    copy_path(w->ctrl, sizeof w->ctrl, ctrl ? ctrl : env_or("PF_WPA_CTRL", "/run/wpa_supplicant/wlan0"));
+    copy_path(w->run, sizeof w->run, run ? run : env_or("PF_RUN_DIR", "/run/pf1007"));
+    copy_path(w->resolv, sizeof w->resolv, resolv ? resolv : env_or("PF_RESOLV_CONF", "/etc/resolv.conf"));
+}
+
+int pf_wpa_fd(const pf_wpa_t *w) { return w ? w->fd : -1; }
+int pf_wpa_scan_busy(const pf_wpa_t *w) { return w && w->scan_on; }
+int pf_wpa_scan_starts(const pf_wpa_t *w) { return w ? w->scan_starts : 0; }
+int pf_wpa_connect_busy(const pf_wpa_t *w) { return w && w->conn_on; }
+int pf_wpa_connect_phase(const pf_wpa_t *w) { return w ? w->conn_phase : -1; }
+int pf_wpa_link_up(const pf_wpa_t *w) { return w && w->link_up; }
+int pf_wpa_radio_down(const pf_wpa_t *w) { return !w || w->radio_down; }
+const char *pf_wpa_client_path(const pf_wpa_t *w) { return w ? w->client : ""; }
+
+static uint32_t delta_ms(int64_t when, int64_t now) {
+    if (when <= now) return 0;
+    if (when - now > (int64_t)UINT32_MAX) return UINT32_MAX;
+    return (uint32_t)(when - now);
+}
+
+static uint32_t sooner(uint32_t w, int64_t when, int64_t now) {
+    uint32_t d;
+    if (when <= 0) return w;
+    d = delta_ms(when, now);
+    if (d < w) return d;
+    return w;
+}
+
+uint32_t pf_wpa_next_ms(const pf_wpa_t *w, int64_t now) {
+    uint32_t ms = UINT32_MAX;
+    if (!w) return ms;
+    if (w->radio_down) ms = sooner(ms, w->retry_at, now);
+    if (w->waiting) ms = sooner(ms, w->sent_at + PF_CMD_MS, now);
+    if (w->scan_on) ms = sooner(ms, w->scan_deadline, now);
+    if (w->conn_on) ms = sooner(ms, w->phase_deadline, now);
+    return ms;
+}
+
+static int q_push(pf_wpa_t *w, const char *cmd) {
+    int at;
+    if (!cmd || !cmd[0]) return -1;
+    if (strncmp(cmd, "SAVE_CONFIG", 11) == 0) {
+        fprintf(stderr, "pf1007: refused SAVE_CONFIG\n");
+        return -1;
+    }
+    if (w->qn >= PF_WPA_Q) return -1;
+    at = (w->qh + w->qn) % PF_WPA_Q;
+    snprintf(w->q[at], PF_WPA_CMD, "%s", cmd);
+    w->qn++;
+    return 0;
+}
+
+static void log_verb(const char *cmd) {
+    char verb[32];
+    int i = 0;
+    if (!cmd) return;
+    while (cmd[i] && cmd[i] != ' ' && i < (int)sizeof verb - 1) {
+        verb[i] = cmd[i];
+        i++;
+    }
+    verb[i] = 0;
+    fprintf(stderr, "pf1007: wpa %s\n", verb);
+}
+
+static int ensure_client_dir(pf_wpa_t *w) {
+    char path[160];
+    struct stat st;
+    if (stat(w->run, &st) != 0) return -1;
+    snprintf(path, sizeof path, "%s/wpa", w->run);
+    if (mkdir(path, 0750) != 0 && errno != EEXIST) return -1;
+    return 0;
+}
+
+static int try_open(pf_wpa_t *w, int64_t now) {
+    struct sockaddr_un local, remote;
+    int fd;
+    if (w->fd >= 0) return 0;
+    if (ensure_client_dir(w) != 0) {
+        w->radio_down = 1;
+        w->retry_at = now + PF_RETRY_MS;
+        return -1;
+    }
+    fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (fd < 0) {
+        w->retry_at = now + PF_RETRY_MS;
+        return -1;
+    }
+    memset(&local, 0, sizeof local);
+    local.sun_family = AF_UNIX;
+    {
+        char path[180];
+        int nw = snprintf(path, sizeof path, "%s/wpa/%ld-%d", w->run, (long)getpid(), w->seq++);
+        if (nw < 1 || nw >= (int)sizeof local.sun_path) {
+            close(fd);
+            w->retry_at = now + PF_RETRY_MS;
+            return -1;
+        }
+        memcpy(w->client, path, (size_t)nw + 1);
+        memcpy(local.sun_path, path, (size_t)nw + 1);
+    }
+    unlink(w->client);
+    if (bind(fd, (struct sockaddr *)&local, sizeof local) != 0) {
+        close(fd);
+        w->client[0] = 0;
+        w->retry_at = now + PF_RETRY_MS;
+        return -1;
+    }
+    memset(&remote, 0, sizeof remote);
+    remote.sun_family = AF_UNIX;
+    snprintf(remote.sun_path, sizeof remote.sun_path, "%s", w->ctrl);
+    if (connect(fd, (struct sockaddr *)&remote, sizeof remote) != 0) {
+        close(fd);
+        unlink(w->client);
+        w->client[0] = 0;
+        w->radio_down = 1;
+        w->retry_at = now + PF_RETRY_MS;
+        return -1;
+    }
+    w->fd = fd;
+    w->radio_down = 0;
+    w->attached = 0;
+    w->waiting = 0;
+    w->qn = 0;
+    w->qh = 0;
+    q_push(w, "ATTACH");
+    return 0;
+}
+
+static int hexval(int c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static void to_hex(char *dst, const unsigned char *s, int n) {
+    static const char *h = "0123456789abcdef";
+    int i;
+    for (i = 0; i < n; i++) {
+        dst[i * 2] = h[s[i] >> 4];
+        dst[i * 2 + 1] = h[s[i] & 15];
+    }
+    dst[n * 2] = 0;
+}
+
+static void classify(const char *flags, pf_wpa_bss_t *b) {
+    int sae = flags && strstr(flags, "SAE");
+    int psk = flags && strstr(flags, "PSK");
+    int eap = flags && (strstr(flags, "EAP") || strstr(flags, "IEEE8021X"));
+    int wep = flags && strstr(flags, "WEP");
+    b->disabled = 0;
+    b->reason[0] = 0;
+    if (sae && !psk) {
+        b->sec = BE_SEC_WPA3;
+        b->disabled = 1;
+        snprintf(b->reason, sizeof b->reason, "Not supported yet");
+        return;
+    }
+    if (sae && psk) {
+        b->sec = BE_SEC_WPA2_WPA3;
+        return;
+    }
+    if ((eap || wep) && !psk) {
+        b->sec = BE_SEC_WPA2;
+        b->disabled = 1;
+        snprintf(b->reason, sizeof b->reason, "Not supported");
+        return;
+    }
+    if (psk) {
+        b->sec = BE_SEC_WPA2;
+        return;
+    }
+    b->sec = BE_SEC_OPEN;
+}
+
+int pf_wpa_parse_bss_line(const char *line, pf_wpa_bss_t *out) {
+    const char *f[5];
+    int fl[5];
+    int field = 0;
+    const char *s;
+    int i;
+    unsigned char raw[33];
+    int nraw;
+    if (!line || !out) return -1;
+    if (strncmp(line, "bssid", 5) == 0) return -1;
+    memset(out, 0, sizeof *out);
+    f[0] = line;
+    for (s = line; *s && field < 4; s++) {
+        if (*s == '\t') {
+            fl[field] = (int)(s - f[field]);
+            field++;
+            f[field] = s + 1;
+        }
+    }
+    if (field < 4) return -1;
+    fl[4] = (int)strlen(f[4]);
+    while (fl[4] > 0 && (f[4][fl[4] - 1] == '\r')) fl[4]--;
+    if (fl[0] <= 0 || fl[0] >= (int)sizeof out->bssid) return -1;
+    memcpy(out->bssid, f[0], (size_t)fl[0]);
+    out->bssid[fl[0]] = 0;
+    out->freq = atoi(f[1]);
+    out->dbm = atoi(f[2]);
+    if (fl[3] >= (int)sizeof out->flags) fl[3] = (int)sizeof out->flags - 1;
+    memcpy(out->flags, f[3], (size_t)fl[3]);
+    out->flags[fl[3]] = 0;
+    nraw = 0;
+    s = f[4];
+    for (i = 0; i < fl[4];) {
+        unsigned char c;
+        if (s[i] != '\\') {
+            c = (unsigned char)s[i++];
+        } else {
+            i++;
+            if (i >= fl[4]) break;
+            if (s[i] == '\\' || s[i] == '"') c = (unsigned char)s[i++];
+            else if (s[i] == 'n') { c = '\n'; i++; }
+            else if (s[i] == 'r') { c = '\r'; i++; }
+            else if (s[i] == 't') { c = '\t'; i++; }
+            else if (s[i] == 'e') { c = 033; i++; }
+            else if (s[i] == 'x' && i + 2 < fl[4]) {
+                int a = hexval(s[i + 1]);
+                int b = hexval(s[i + 2]);
+                if (a < 0 || b < 0) return -1;
+                c = (unsigned char)((a << 4) | b);
+                i += 3;
+            } else {
+                c = (unsigned char)s[i++];
+            }
+        }
+        if (nraw >= 32) return -1;
+        raw[nraw++] = c;
+    }
+    out->ssid_len = nraw;
+    if (nraw == 0) out->hidden = 1;
+    memcpy(out->ssid, raw, (size_t)nraw);
+    classify(out->flags, out);
+    return 0;
+}
+
+static void bss_to_ap(const pf_wpa_bss_t *b, be_wifi_ap_t *a) {
+    int i, n;
+    memset(a, 0, sizeof *a);
+    n = b->ssid_len;
+    if (n > 63) n = 63;
+    for (i = 0; i < n; i++) {
+        if (b->ssid[i] == 0) break;
+        a->ssid[i] = (char)b->ssid[i];
+    }
+    a->ssid[i] = 0;
+    a->sec = b->sec;
+    a->disabled = b->disabled;
+    a->dbm = b->dbm;
+    a->hidden = b->hidden;
+    snprintf(a->reason, sizeof a->reason, "%s", b->reason);
+}
+
+static void finish_scan(pf_wpa_t *w, be_status_t st) {
+    w->scan_on = 0;
+    w->scan_done = 1;
+    w->scan_st = st;
+    if (st == BE_OK) w->cache_valid = 1;
+    else w->nap = 0;
+}
+
+static int same_ssid(const be_wifi_ap_t *a, const pf_wpa_bss_t *b) {
+    size_t n = strlen(a->ssid);
+    if ((int)n != b->ssid_len) return 0;
+    return memcmp(a->ssid, b->ssid, n) == 0;
+}
+
+static void add_bss(pf_wpa_t *w, const pf_wpa_bss_t *b) {
+    int i;
+    if (b->hidden || b->ssid_len <= 0) return;
+    for (i = 0; i < w->nap; i++) {
+        if (!same_ssid(&w->aps[i], b)) continue;
+        if (b->dbm > w->aps[i].dbm) bss_to_ap(b, &w->aps[i]);
+        return;
+    }
+    if (w->nap >= PF_WPA_AP) return;
+    bss_to_ap(b, &w->aps[w->nap]);
+    w->nap++;
+}
+
+static void parse_results(pf_wpa_t *w, const char *msg) {
+    char line[512];
+    const char *p = msg ? msg : "";
+    w->nap = 0;
+    while (*p) {
+        int n = 0;
+        pf_wpa_bss_t b;
+        while (*p && *p != '\n' && n < (int)sizeof line - 1) line[n++] = *p++;
+        line[n] = 0;
+        if (*p == '\n') p++;
+        if (pf_wpa_parse_bss_line(line, &b) != 0) continue;
+        add_bss(w, &b);
+    }
+    finish_scan(w, BE_OK);
+}
+
+typedef struct {
+    char ssid_hex[68];
+    char key_mgmt[16];
+    char psk[68];
+    int open;
+} saved_net_t;
+
+static int load_saved(saved_net_t *nets, int cap) {
+    char buf[4096];
+    char *save = NULL;
+    char *line;
+    int n = 0;
+    saved_net_t cur;
+    int in = 0;
+    size_t len = 0;
+    if (pf_config_read("secrets/wifi.conf", buf, sizeof buf, &len) != 0) return 0;
+    if (len + 1 < sizeof buf) buf[len] = 0;
+    memset(&cur, 0, sizeof cur);
+    line = strtok_r(buf, "\n", &save);
+    while (line) {
+        if (strcmp(line, "network") == 0) {
+            if (in && cur.ssid_hex[0] && n < cap) nets[n++] = cur;
+            memset(&cur, 0, sizeof cur);
+            in = 1;
+        } else if (in && strncmp(line, "ssid_hex=", 9) == 0) {
+            snprintf(cur.ssid_hex, sizeof cur.ssid_hex, "%s", line + 9);
+        } else if (in && strncmp(line, "key_mgmt=", 9) == 0) {
+            snprintf(cur.key_mgmt, sizeof cur.key_mgmt, "%s", line + 9);
+            cur.open = strcmp(line + 9, "NONE") == 0;
+        } else if (in && strncmp(line, "psk=", 4) == 0) {
+            snprintf(cur.psk, sizeof cur.psk, "%s", line + 4);
+        }
+        line = strtok_r(NULL, "\n", &save);
+    }
+    if (in && cur.ssid_hex[0] && n < cap) nets[n++] = cur;
+    return n;
+}
+
+static int store_saved(saved_net_t *nets, int n) {
+    char buf[4096];
+    int o = 0;
+    int i;
+    o = snprintf(buf, sizeof buf, "v=1\n");
+    if (o < 0) return -1;
+    for (i = 0; i < n; i++) {
+        int k = snprintf(buf + o, sizeof buf - (size_t)o,
+                         "network\nssid_hex=%s\nkey_mgmt=%s\n%s%s%s",
+                         nets[i].ssid_hex,
+                         nets[i].open ? "NONE" : "WPA-PSK",
+                         nets[i].open ? "" : "psk=",
+                         nets[i].open ? "" : nets[i].psk,
+                         nets[i].open ? "" : "\n");
+        if (k < 0 || o + k >= (int)sizeof buf) return -1;
+        o += k;
+    }
+    return pf_config_write("secrets/wifi.conf", buf, (size_t)o, 1);
+}
+
+static int touch_reapply(pf_wpa_t *w) {
+    char path[160];
+    int fd;
+    snprintf(path, sizeof path, "%s/wpa-reapply", w->run);
+    fd = open(path, O_CREAT | O_WRONLY | O_CLOEXEC, 0644);
+    if (fd < 0) return -1;
+    if (futimens(fd, NULL) != 0) {
+        close(fd);
+        return -1;
+    }
+    if (close(fd) != 0) return -1;
+    return 0;
+}
+
+static void note_link(pf_wpa_t *w) {
+    if (w->link_up) return;
+    w->link_up = 1;
+    snprintf(w->link_ssid, sizeof w->link_ssid, "%s", w->conn_ssid[0] ? w->conn_ssid : w->link_ssid);
+    if (!w->net_announced) {
+        pf_network_up();
+        w->net_announced = 1;
+    }
+}
+
+static int write_current(pf_wpa_t *w) {
+    saved_net_t nets[PF_WPA_SAVED];
+    int n, i, found = -1;
+    char hex[68];
+    n = load_saved(nets, PF_WPA_SAVED);
+    to_hex(hex, (const unsigned char *)w->conn_ssid, w->conn_ssid_len);
+    for (i = 0; i < n; i++) {
+        if (strcmp(nets[i].ssid_hex, hex) == 0) found = i;
+    }
+    if (found < 0) {
+        if (n >= PF_WPA_SAVED) return -1;
+        found = n++;
+        memset(&nets[found], 0, sizeof nets[found]);
+    }
+    snprintf(nets[found].ssid_hex, sizeof nets[found].ssid_hex, "%s", hex);
+    nets[found].open = w->conn_open;
+    if (w->conn_open) {
+        nets[found].psk[0] = 0;
+    } else {
+        snprintf(nets[found].psk, sizeof nets[found].psk, "%s", w->conn_psk);
+    }
+    if (store_saved(nets, n) != 0) return -1;
+    if (touch_reapply(w) != 0)
+        fprintf(stderr, "pf1007: wpa-reapply not touched\n");
+    return 0;
+}
+
+static void finish_fail(pf_wpa_t *w, be_status_t st) {
+    char cmd[64];
+    if (w->trial_id >= 0 && w->fd >= 0) {
+        snprintf(cmd, sizeof cmd, "REMOVE_NETWORK %d", w->trial_id);
+        q_push(w, cmd);
+        if (w->saved_id >= 0 && w->saved_id != w->trial_id) {
+            snprintf(cmd, sizeof cmd, "ENABLE_NETWORK %d", w->saved_id);
+            q_push(w, cmd);
+        }
+    }
+    w->trial_id = -1;
+    w->conn_on = 0;
+    w->conn_phase = -1;
+    w->conn_prelude = 0;
+    w->saw_completed = 0;
+    w->conn_result = st;
+    w->conn_ready = 1;
+    clear_secret(w);
+}
+
+static void finish_ok(pf_wpa_t *w) {
+    if (write_current(w) != 0) {
+        finish_fail(w, BE_ERR);
+        return;
+    }
+    w->trial_id = -1;
+    w->conn_on = 0;
+    w->conn_phase = 2;
+    w->conn_result = BE_OK;
+    w->conn_ready = 1;
+    w->saw_completed = 0;
+    snprintf(w->link_ssid, sizeof w->link_ssid, "%s", w->conn_ssid);
+    note_link(w);
+    clear_secret(w);
+}
+
+static unsigned hash_mem(const char *p, size_t n) {
+    unsigned h = 2166136261u;
+    size_t i;
+    for (i = 0; i < n; i++) {
+        h ^= (unsigned char)p[i];
+        h *= 16777619u;
+    }
+    return h;
+}
+
+static void resolv_snap(pf_wpa_t *w) {
+    struct stat st;
+    char buf[1024];
+    int fd;
+    ssize_t n = 0;
+    w->resolv_existed = 0;
+    w->resolv_mtime = 0;
+    w->resolv_nsec = 0;
+    w->resolv_size = 0;
+    w->resolv_hash = 0;
+    if (stat(w->resolv, &st) != 0) return;
+    w->resolv_existed = 1;
+    w->resolv_mtime = st.st_mtime;
+    w->resolv_nsec = st.st_mtim.tv_nsec;
+    w->resolv_size = st.st_size;
+    fd = open(w->resolv, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return;
+    n = read(fd, buf, sizeof buf);
+    close(fd);
+    if (n > 0) w->resolv_hash = hash_mem(buf, (size_t)n);
+}
+
+static int resolv_changed(pf_wpa_t *w) {
+    struct stat st;
+    char buf[1024];
+    int fd;
+    ssize_t n = 0;
+    unsigned h = 0;
+    if (stat(w->resolv, &st) != 0) return 0;
+    if (!w->resolv_existed) return 1;
+    if (st.st_mtime != w->resolv_mtime || st.st_mtim.tv_nsec != w->resolv_nsec ||
+        st.st_size != w->resolv_size)
+        return 1;
+    fd = open(w->resolv, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    n = read(fd, buf, sizeof buf);
+    close(fd);
+    if (n > 0) h = hash_mem(buf, (size_t)n);
+    return h != w->resolv_hash;
+}
+
+static int resolv_present(pf_wpa_t *w) {
+    struct stat st;
+    return stat(w->resolv, &st) == 0 && st.st_size > 0;
+}
+
+static void queue_network(pf_wpa_t *w) {
+    char cmd[PF_WPA_CMD];
+    char hex[68];
+    char quoted[160];
+    size_t o = 0;
+    const char *p;
+    to_hex(hex, (const unsigned char *)w->conn_ssid, w->conn_ssid_len);
+    snprintf(cmd, sizeof cmd, "SET_NETWORK %d ssid %s", w->trial_id, hex);
+    q_push(w, cmd);
+    if (w->conn_open) {
+        snprintf(cmd, sizeof cmd, "SET_NETWORK %d key_mgmt NONE", w->trial_id);
+        q_push(w, cmd);
+    } else {
+        snprintf(cmd, sizeof cmd, "SET_NETWORK %d key_mgmt WPA-PSK", w->trial_id);
+        q_push(w, cmd);
+        quoted[o++] = '"';
+        for (p = w->conn_psk; *p && o + 2 < sizeof quoted; p++) {
+            if (*p == '\\' || *p == '"') quoted[o++] = '\\';
+            quoted[o++] = *p;
+        }
+        quoted[o++] = '"';
+        quoted[o] = 0;
+        snprintf(cmd, sizeof cmd, "SET_NETWORK %d psk %s", w->trial_id, quoted);
+        q_push(w, cmd);
+        memset(quoted, 0, sizeof quoted);
+    }
+    snprintf(cmd, sizeof cmd, "SELECT_NETWORK %d", w->trial_id);
+    q_push(w, cmd);
+    memset(cmd, 0, sizeof cmd);
+}
+
+static const char *line_key(const char *msg, const char *key) {
+    size_t k;
+    const char *p;
+    if (!msg || !key) return NULL;
+    k = strlen(key);
+    if (strncmp(msg, key, k) == 0) return msg + k;
+    p = msg;
+    while ((p = strchr(p, '\n')) != NULL) {
+        p++;
+        if (strncmp(p, key, k) == 0) return p + k;
+    }
+    return NULL;
+}
+
+static void on_status(pf_wpa_t *w, const char *msg) {
+    const char *p;
+    int id = -1;
+    int completed = 0;
+    char ssid[64];
+    ssid[0] = 0;
+    if (!msg) return;
+    p = line_key(msg, "wpa_state=");
+    if (p && strncmp(p, "COMPLETED", 9) == 0) completed = 1;
+    p = line_key(msg, "id=");
+    if (p) id = atoi(p);
+    p = line_key(msg, "ssid=");
+    if (p) {
+        int n = 0;
+        while (*p && *p != '\n' && n < 63) ssid[n++] = *p++;
+        ssid[n] = 0;
+    }
+    if (w->conn_prelude) {
+        w->conn_prelude = 0;
+        if (id >= 0) w->saved_id = id;
+        q_push(w, "ADD_NETWORK");
+        return;
+    }
+    if (w->conn_on) {
+        if (w->conn_phase >= 1 && completed) w->saw_completed = 1;
+        return;
+    }
+    if (completed && resolv_present(w)) {
+        if (ssid[0]) snprintf(w->link_ssid, sizeof w->link_ssid, "%s", ssid);
+        note_link(w);
+    } else {
+        w->link_up = 0;
+    }
+}
+
+static void on_reply(pf_wpa_t *w, const char *msg, int64_t now) {
+    const char *cmd = w->inflight;
+    (void)now;
+    w->waiting = 0;
+    if (strncmp(cmd, "ATTACH", 6) == 0) {
+        if (strncmp(msg, "OK", 2) == 0) {
+            w->attached = 1;
+            q_push(w, "STATUS");
+        } else {
+            drop_socket(w, now);
+        }
+        return;
+    }
+    if (strncmp(cmd, "SCAN_RESULTS", 12) == 0) {
+        parse_results(w, msg);
+        return;
+    }
+    if (strncmp(cmd, "SCAN", 4) == 0) {
+        if (strncmp(msg, "FAIL", 4) == 0) {
+            if (strstr(cmd, "passive") && !w->fell_back) {
+                w->fell_back = 1;
+                fprintf(stderr, "pf1007: passive scan not accepted\n");
+                q_push(w, "SCAN");
+            } else {
+                finish_scan(w, BE_ERR);
+            }
+        }
+        return;
+    }
+    if (strncmp(cmd, "STATUS", 6) == 0) {
+        on_status(w, msg);
+        return;
+    }
+    if (strncmp(cmd, "ADD_NETWORK", 11) == 0) {
+        if (strncmp(msg, "FAIL", 4) == 0) {
+            finish_fail(w, BE_ERR);
+            return;
+        }
+        w->trial_id = atoi(msg);
+        queue_network(w);
+        return;
+    }
+    if (strncmp(cmd, "SET_NETWORK", 11) == 0) {
+        if (strncmp(msg, "FAIL", 4) == 0) finish_fail(w, BE_ERR);
+        return;
+    }
+    if (strncmp(cmd, "SELECT_NETWORK", 14) == 0) {
+        if (strncmp(msg, "FAIL", 4) == 0) finish_fail(w, BE_ERR);
+        else w->phase_deadline = now + PF_JOIN_MS;
+        return;
+    }
+    if (strncmp(cmd, "REMOVE_NETWORK", 14) == 0 || strncmp(cmd, "ENABLE_NETWORK", 14) == 0)
+        return;
+}
+
+static void on_event(pf_wpa_t *w, const char *msg, int64_t now) {
+    const char *ev = msg;
+    if (!ev) return;
+    if (ev[0] == '<') {
+        ev = strchr(ev, '>');
+        if (!ev) return;
+        ev++;
+    }
+    if (strncmp(ev, "CTRL-EVENT-SCAN-RESULTS", 23) == 0) {
+        if (w->scan_on) q_push(w, "SCAN_RESULTS");
+        return;
+    }
+    if (strncmp(ev, "CTRL-EVENT-CONNECTED", 20) == 0) {
+        if (w->conn_on && w->conn_phase < 1) {
+            w->conn_phase = 1;
+            w->saw_completed = 0;
+            w->phase_deadline = now + PF_RESOLV_MS;
+            resolv_snap(w);
+            q_push(w, "STATUS");
+        }
+        return;
+    }
+    if (strncmp(ev, "CTRL-EVENT-DISCONNECTED", 23) == 0) {
+        w->link_up = 0;
+        w->net_announced = 0;
+        return;
+    }
+    if (strncmp(ev, "CTRL-EVENT-SSID-TEMP-DISABLED", 29) == 0) {
+        if (!w->conn_on) return;
+        if (strstr(ev, "WRONG_KEY") || strstr(ev, "AUTH"))
+            finish_fail(w, BE_WRONG_PASSWORD);
+        else
+            finish_fail(w, BE_ERR);
+        return;
+    }
+    if (strncmp(ev, "CTRL-EVENT-NETWORK-NOT-FOUND", 28) == 0) {
+        if (w->conn_on) finish_fail(w, BE_NOT_FOUND);
+        return;
+    }
+}
+
+static void check_connect(pf_wpa_t *w, int64_t now) {
+    if (!w->conn_on) return;
+    if (w->conn_phase == 0 && w->phase_deadline > 0 && now >= w->phase_deadline) {
+        finish_fail(w, BE_ERR);
+        return;
+    }
+    if (w->conn_phase == 1) {
+        if (w->saw_completed && resolv_changed(w)) {
+            w->conn_phase = 2;
+            w->phase_deadline = now + PF_RESOLV_MS;
+        } else if (now >= w->phase_deadline) {
+            finish_fail(w, BE_UNREACHABLE);
+            return;
+        }
+    }
+    if (w->conn_phase == 2 && w->conn_on) {
+        if (pf_sntp_gate()) finish_ok(w);
+        else if (now >= w->phase_deadline) finish_fail(w, BE_UNREACHABLE);
+    }
+}
+
+static void check_timeouts(pf_wpa_t *w, int64_t now) {
+    if (w->waiting && now - w->sent_at >= PF_CMD_MS) {
+        char cmd[PF_WPA_CMD];
+        snprintf(cmd, sizeof cmd, "%s", w->inflight);
+        w->waiting = 0;
+        memset(w->inflight, 0, sizeof w->inflight);
+        fprintf(stderr, "pf1007: wpa timeout\n");
+        if (strncmp(cmd, "ATTACH", 6) == 0) {
+            w->attached = 0;
+            if (!w->conn_on) q_push(w, "ATTACH");
+        } else if (strncmp(cmd, "SCAN_RESULTS", 12) == 0 || strncmp(cmd, "SCAN", 4) == 0)
+            finish_scan(w, BE_ERR);
+        else if (w->conn_on && strncmp(cmd, "STATUS", 6) == 0 && w->conn_phase >= 1)
+            q_push(w, "STATUS");
+        else if (w->conn_on)
+            finish_fail(w, BE_ERR);
+        memset(cmd, 0, sizeof cmd);
+    }
+    if (w->scan_on && now >= w->scan_deadline) finish_scan(w, BE_ERR);
+}
+
+static void send_next(pf_wpa_t *w, int64_t now) {
+    char *cmd;
+    ssize_t n;
+    if (w->fd < 0 || w->waiting || w->qn <= 0) return;
+    cmd = w->q[w->qh];
+    log_verb(cmd);
+    n = send(w->fd, cmd, strlen(cmd), 0);
+    if (n < 0) {
+        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) return;
+        drop_socket(w, now);
+        return;
+    }
+    snprintf(w->inflight, sizeof w->inflight, "%s", cmd);
+    memset(cmd, 0, PF_WPA_CMD);
+    w->qh = (w->qh + 1) % PF_WPA_Q;
+    w->qn--;
+    w->waiting = 1;
+    w->sent_at = now;
+}
+
+static void drain(pf_wpa_t *w, int64_t now) {
+    int i;
+    if (w->fd < 0) return;
+    for (i = 0; i < 32; i++) {
+        char buf[PF_WPA_REPLY];
+        ssize_t n = recv(w->fd, buf, sizeof buf - 1, 0);
+        if (n < 0) {
+            if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) return;
+            drop_socket(w, now);
+            return;
+        }
+        if (n == 0) continue;
+        buf[n] = 0;
+        if (buf[0] == '<') on_event(w, buf, now);
+        else if (w->waiting) on_reply(w, buf, now);
+        else on_event(w, buf, now);
+    }
+}
+
+void pf_wpa_pump(pf_wpa_t *w, int64_t now_ms) {
+    if (!w) return;
+    if (w->fd < 0 && now_ms >= w->retry_at) try_open(w, now_ms);
+    drain(w, now_ms);
+    check_timeouts(w, now_ms);
+    check_connect(w, now_ms);
+    send_next(w, now_ms);
+}
+
+be_status_t pf_wpa_scan_start(pf_wpa_t *w, int kind, int64_t now_ms) {
+    if (!w) return BE_ERR;
+    if (w->fd < 0 && try_open(w, now_ms) != 0) return BE_ERR;
+    w->scan_on = 1;
+    w->scan_done = 0;
+    w->fell_back = 0;
+    w->nap = 0;
+    w->scan_st = BE_OK;
+    w->scan_deadline = now_ms + PF_SCAN_MS;
+    w->scan_starts++;
+    if (kind == BE_SCAN_ACTIVE) q_push(w, "SCAN");
+    else q_push(w, "SCAN passive=1");
+    return BE_OK;
+}
+
+be_status_t pf_wpa_scan_poll(pf_wpa_t *w, int64_t now_ms, int *done,
+                             be_wifi_ap_t *out, int cap, int *n) {
+    int got;
+    if (done) *done = 0;
+    if (n) *n = 0;
+    if (!w) return BE_ERR;
+    if (w->scan_on && now_ms >= w->scan_deadline) finish_scan(w, BE_ERR);
+    if (w->scan_on) return BE_OK;
+    if (!w->scan_done) return BE_OK;
+    if (done) *done = 1;
+    got = w->nap;
+    if (out && cap >= 0 && got > cap) got = cap;
+    if (out && cap > 0 && got > 0) memcpy(out, w->aps, (size_t)got * sizeof out[0]);
+    if (n) *n = got;
+    w->scan_done = 0;
+    return w->scan_st;
+}
+
+be_status_t pf_wpa_scan_cache(const pf_wpa_t *w, be_wifi_t *out, int cap, int *n) {
+    int i, got;
+    if (!w || !w->cache_valid) {
+        if (n) *n = 0;
+        return BE_OK;
+    }
+    got = w->nap;
+    if (n) *n = got;
+    if (!out) return BE_OK;
+    if (got > cap) got = cap;
+    for (i = 0; i < got; i++) {
+        memset(&out[i], 0, sizeof out[i]);
+        snprintf(out[i].ssid, sizeof out[i].ssid, "%s", w->aps[i].ssid);
+        out[i].sec = w->aps[i].sec;
+        out[i].disabled = w->aps[i].disabled;
+        snprintf(out[i].reason, sizeof out[i].reason, "%s", w->aps[i].reason);
+    }
+    if (n) *n = got;
+    return BE_OK;
+}
+
+static int quote_ok(const char *password) {
+    const char *p;
+    if (!password) return 0;
+    for (p = password; *p; p++) {
+        if (*p == '\n' || *p == '\r') return 0;
+    }
+    return 1;
+}
+
+be_status_t pf_wpa_connect(pf_wpa_t *w, const char *ssid, const char *password, int64_t now_ms) {
+    size_t slen, plen;
+    if (!w || !ssid || !password) return BE_BAD_INPUT;
+    slen = strlen(ssid);
+    plen = strlen(password);
+    if (slen < 1 || slen > 32) return BE_BAD_INPUT;
+    if (!quote_ok(password)) return BE_BAD_INPUT;
+    if (plen == 0) {
+        /* open network */
+    } else if (plen < 8 || plen > 63) {
+        return BE_BAD_INPUT;
+    }
+    if (w->fd < 0 && try_open(w, now_ms) != 0) return BE_ERR;
+    memset(w->conn_psk, 0, sizeof w->conn_psk);
+    snprintf(w->conn_ssid, sizeof w->conn_ssid, "%s", ssid);
+    w->conn_ssid_len = (int)slen;
+    if (plen) snprintf(w->conn_psk, sizeof w->conn_psk, "%s", password);
+    w->conn_open = plen == 0;
+    w->conn_on = 1;
+    w->conn_phase = 0;
+    w->conn_ready = 0;
+    w->conn_prelude = 1;
+    w->saw_completed = 0;
+    w->trial_id = -1;
+    w->saved_id = -1;
+    w->phase_deadline = now_ms + PF_JOIN_MS;
+    q_push(w, "STATUS");
+    return BE_OK;
+}
+
+int pf_wpa_connect_take(pf_wpa_t *w, be_status_t *st) {
+    if (!w || !w->conn_ready) return 0;
+    if (st) *st = w->conn_result;
+    w->conn_ready = 0;
+    if (w->conn_phase == 2 && w->conn_result == BE_OK) w->conn_phase = -1;
+    return 1;
+}
+
+void pf_wpa_connect_cancel(pf_wpa_t *w, int64_t now_ms) {
+    (void)now_ms;
+    if (!w) return;
+    if (!w->conn_on && !w->conn_ready) return;
+    if (w->conn_on) finish_fail(w, BE_ERR);
+    w->conn_ready = 0;
+    clear_secret(w);
+}
+
+be_status_t pf_wpa_status(const pf_wpa_t *w, int *connected, char *ssid, size_t n) {
+    if (connected) *connected = w && w->link_up;
+    if (ssid && n) snprintf(ssid, n, "%s", (w && w->link_up) ? w->link_ssid : "");
+    return BE_OK;
+}
+
+be_status_t pf_wpa_forget(pf_wpa_t *w, const char *ssid) {
+    saved_net_t nets[PF_WPA_SAVED];
+    char hex[68];
+    int n, i, wri = 0;
+    int len;
+    if (!w || !ssid || !ssid[0]) return BE_BAD_INPUT;
+    len = (int)strlen(ssid);
+    if (len > 32) return BE_BAD_INPUT;
+    n = load_saved(nets, PF_WPA_SAVED);
+    to_hex(hex, (const unsigned char *)ssid, len);
+    for (i = 0; i < n; i++) {
+        if (strcmp(nets[i].ssid_hex, hex) == 0) continue;
+        if (wri != i) nets[wri] = nets[i];
+        wri++;
+    }
+    if (store_saved(nets, wri) != 0) return BE_ERR;
+    if (touch_reapply(w) != 0)
+        fprintf(stderr, "pf1007: wpa-reapply not touched\n");
+    if (w->link_up && strcmp(w->link_ssid, ssid) == 0) {
+        w->link_up = 0;
+        w->link_ssid[0] = 0;
+        w->net_announced = 0;
+    }
+    return BE_OK;
+}

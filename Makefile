@@ -5,12 +5,16 @@ JPEG_INC := -I$(JPEG_PREFIX)/include
 JPEG_LIB := $(JPEG_PREFIX)/lib/libjpeg.a
 NATIVE_JPEG := out/libjpeg/native/lib/libjpeg.a
 
+PF_BUILD_SHA ?= $(shell git -C $(CURDIR) rev-parse HEAD 2>/dev/null || echo unknown)
 CFLAGS_COMMON := -std=c11 -Wall -Wextra -Wno-unused-parameter -I. -Iui -Iplatform -Ibackend -Iconfig -Iinput -Iphoto
+# Recursive so SOURCE_DATE_EPOCH, set below, is expanded at use.
+# PF_TIMESET_TEST is the host helper only. The frame helper rule does not use this.
 CFLAGS_TEST = $(CFLAGS_COMMON) -O2 $(JPEG_INC) -pthread \
 	-DPF_SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) -DPF_TIMESET_TEST \
+	-DPF_BUILD_SHA=\"$(PF_BUILD_SHA)\" \
 	-DMBEDTLS_CONFIG_FILE=\"$(CURDIR)/tests/pf_mbedtls_srv_config.h\" \
 	-I$(CURDIR)/out/mbedtls/testsrv/include
-CFLAGS_LV := $(CFLAGS_COMMON) -O2 -D_GNU_SOURCE -DLV_CONF_INCLUDE_SIMPLE -Ithird_party/lvgl $(JPEG_INC) -pthread
+CFLAGS_LV := $(CFLAGS_COMMON) -O2 -D_GNU_SOURCE -DLV_CONF_INCLUDE_SIMPLE -Ithird_party/lvgl $(JPEG_INC) -pthread -DPF_BUILD_SHA=\"$(PF_BUILD_SHA)\"
 
 LVGL_SRCS := $(shell find third_party/lvgl/src -name '*.c' \
 	! -path '*/drivers/*' \
@@ -41,9 +45,14 @@ LVGL_SRCS := $(shell find third_party/lvgl/src -name '*.c' \
 
 FONT_SRCS := $(wildcard ui/fonts/*.c)
 UI_SRCS := ui/fonts.c ui/layout_gen.c ui/icons_gen.c ui/theme.c ui/render.c ui/kit.c \
-	ui/kbd.c ui/screen_names.c ui/shot.c ui/type.c ui/specbits.c
-APP_SRCS := ui/app.c ui/interval_steps.c backend/backend_fake.c backend/store.c config/config.c \
+	ui/kbd.c ui/screen_names.c ui/shot.c ui/type.c ui/room_chip.c ui/specbits.c
+APP_SRCS := ui/app.c ui/interval_steps.c backend/backend_fake.c backend/share_secret.c \
+	backend/share_link.c backend/source_flow.c backend/store.c config/config.c \
 	backend/wifi_sched.c platform/boot.c platform/light.c
+# Frame talks to wpa_supplicant. Screenshots, sim, asan, and tests keep the fake.
+# share_secret.c is the fake's writer. The frame stubs do not link it.
+FRAME_APP_SRCS := $(filter-out backend/backend_fake.c backend/share_secret.c,$(APP_SRCS)) \
+	backend/wpa_ctrl.c backend/wifi_wpa.c backend/network.c
 
 PHOTO_SRCS := photo/exif.c photo/decoder_jpeg.c photo/decoder_pipe.c photo/prescale.c \
 	photo/panel.c photo/worker.c photo/slide.c photo/catalog.c photo/show.c
@@ -52,10 +61,12 @@ NET_SRCS := src/net/log.c src/net/clock.c src/net/udp_ephemeral.c src/net/dns.c 
 	src/sources/synology.c src/sources/png_jpeg.c
 TEST_SRCS := tests/test_main.c tests/test_task2.c tests/test_task3.c tests/test_follow.c \
 	tests/test_task4.c tests/test_net.c tests/test_sec.c tests/mock_net.c \
-	tests/fuzz_dns.c tests/fuzz_json.c tests/fuzz_url.c \
-	config/config.c input/input.c input/mt.c \
-	backend/backend_fake.c backend/store.c backend/wifi_sched.c platform/backlight.c \
-	platform/boot.c platform/light.c ui/kbd.c ui/screen_names.c ui/specbits.c $(PHOTO_SRCS) \
+	tests/fuzz_dns.c tests/fuzz_json.c tests/fuzz_url.c tests/test_source.c \
+	tests/test_wpa.c config/config.c input/input.c input/mt.c \
+	backend/backend_fake.c backend/share_secret.c backend/share_link.c backend/source_flow.c \
+	backend/store.c backend/wifi_sched.c backend/wpa_ctrl.c backend/network.c \
+	platform/backlight.c platform/boot.c platform/light.c platform/ready.c \
+	ui/kbd.c ui/screen_names.c ui/specbits.c $(PHOTO_SRCS) \
 	platform/trace.c platform/rotate270.c ui/interval_steps.c $(NET_SRCS)
 SCREEN_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/pngwrite.c \
 	platform/headless.c platform/backlight.c platform/fb_present.c tests/test_present.c \
@@ -65,8 +76,9 @@ SIM_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/sim_sdl.c 
 	platform/backlight.c input/input.c input/mt.c $(PHOTO_SRCS) out/gen/placeholders.c \
 	out/gen/standin_10.c platform/trace.c platform/rotate270.c \
 	$(wildcard third_party/lvgl/src/drivers/sdl/*.c)
-FRAME_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) input/input.c input/mt.c \
+FRAME_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(FRAME_APP_SRCS) input/input.c input/mt.c \
 	platform/backlight.c platform/fb_present.c platform/fbdev_main.c platform/touch_svc.c \
+	platform/ready.c \
 	$(PHOTO_SRCS) out/gen/placeholders.c \
 	out/gen/standin_10.c \
 	third_party/lvgl/src/drivers/display/fb/lv_linux_fbdev.c \
@@ -79,7 +91,7 @@ ASAN_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/backlight
 	tests/test_net.c tests/test_sec.c tests/mock_net.c \
 	tests/fuzz_dns.c tests/fuzz_json.c tests/fuzz_url.c
 
-DESIGN_DIR ?= $(HOME)/pf1007/design/first-boot-v6.6-full
+DESIGN_DIR ?= $(HOME)/pf1007/design/first-boot-v6.8-full
 
 TEST_OBJS := $(patsubst %.c,out/obj/test/%.o,$(TEST_SRCS))
 SCREEN_OBJS := $(patsubst %.c,out/obj/screen/%.o,$(SCREEN_SRCS))
@@ -299,6 +311,7 @@ frame: out/gen/placeholders.c out/gen/standin_10.c
 	fi
 	docker run --rm --network=none $(FRAME_IMAGE) sh -c 'echo "toolchain gcc $$(arm-linux-gnueabihf-gcc -dumpfullversion 2>/dev/null || arm-linux-gnueabihf-gcc -dumpversion)"; arm-linux-gnueabihf-gcc --version | head -1; arm-linux-gnueabihf-ld --version | head -1; dpkg-query -W gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf libc6-dev-armhf-cross cmake'
 	docker run --rm --network=none -u $$(id -u):$$(id -g) -e SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) \
+		-e PF_BUILD_SHA=$(PF_BUILD_SHA) \
 		-v $$PWD:/src -w /src $(FRAME_IMAGE) \
 		sh -c './tools/build_jpeg.sh armhf && ./tools/build_mbedtls.sh armhf && make -j$$(nproc) frame-inner CC=arm-linux-gnueabihf-gcc JPEG_PREFIX=out/libjpeg/armhf'
 	sha256sum out/frame/pf1007-ui
@@ -376,5 +389,14 @@ out/obj/frame/src/%.o: src/%.c | $(MBEDTLS_ARM)
 out/obj/frame/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_LV) $(REPRO_CFLAGS) $(FRAME_TIME_CFLAGS) -DPF_TARGET_FRAME -Os -MMD -MP -c $< -o $@
+
+out/obj/frame/platform/ready.o: platform/ready.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_LV) $(REPRO_CFLAGS) $(FRAME_TIME_CFLAGS) -DPF_TARGET_FRAME -Os \
+		-DPF_BUILD_SHA=\"$(PF_BUILD_SHA)\" -MMD -MP -c $< -o $@
+
+out/obj/test/platform/ready.o: platform/ready.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_TEST) -DPF_BUILD_SHA=\"$(PF_BUILD_SHA)\" -MMD -MP -c $< -o $@
 
 -include $(TEST_OBJS:.o=.d) $(SCREEN_OBJS:.o=.d) $(SIM_OBJS:.o=.d) $(FRAME_OBJS:.o=.d) $(ASAN_OBJS:.o=.d) out/obj/stub/backend_stub.d

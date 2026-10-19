@@ -48,6 +48,12 @@ typedef struct pf_render_opts {
     int (*hit_off)(const pf_el_t *el, void *ud);
     int (*icon_color)(const pf_el_t *el, void *ud);
     int (*action_off)(const pf_el_t *el, void *ud);
+    /* 1 skips the element. NULL draws the layout. Screenshot opts leave these NULL. */
+    int (*hide_el)(const pf_el_t *el, void *ud);
+    /* -1 keeps the layout level, icon, or color. */
+    int (*icon_level)(const pf_el_t *el, void *ud);
+    int (*icon_id)(const pf_el_t *el, void *ud);
+    int (*text_color)(const pf_el_t *el, void *ud);
     void (*on_press)(const pf_el_t *el, void *ud);
     void (*on_release)(const pf_el_t *el, void *ud);
     void (*on_cancel)(const pf_el_t *el, void *ud);
@@ -68,6 +74,11 @@ void pf_render_pause_play(int play);
    and w/h match. Retargets the widget at px when the slot changed, then
    invalidates once. 0 means the caller must build the layout. */
 int pf_render_same_photo(const uint8_t *px, int w, int h, int stride);
+/* 1 when the live screen is already a bare slideshow or a room chip and only
+   the chip changed. The flush is the union of the old and new save-under
+   rects (the layout panel plus the 8 px bg ring). px NULL skips the bitmap
+   check. 0 means the caller rebuilds the layout. */
+int pf_render_room_chip(const pf_layout_t *layout, const uint8_t *px, int w, int h);
 /* 1 when the last layout was a bare slideshow, so the present can copy
    the panel buffer instead of rotating the logical flush. */
 int pf_render_panel_copy(void);

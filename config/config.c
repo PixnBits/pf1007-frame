@@ -127,29 +127,57 @@ out:
     return rc;
 }
 
-int pf_config_read(const char *relpath, char *buf, size_t cap, size_t *out_len) {
-    char full[768];
-    int fd;
+static int read_fd(int fd, char *buf, size_t cap, size_t *out_len) {
     size_t off = 0;
-    if (!relpath || !buf || cap == 0) return -1;
-    ensure_dir();
-    snprintf(full, sizeof full, "%s/%s", g_dir, relpath);
-    fd = open(full, O_RDONLY);
-    if (fd < 0) return -1;
     while (off + 1 < cap) {
         ssize_t r = read(fd, buf + off, cap - 1 - off);
         if (r < 0) {
             if (errno == EINTR) continue;
-            close(fd);
             return -1;
         }
         if (r == 0) break;
         off += (size_t)r;
     }
-    close(fd);
     buf[off] = 0;
     if (out_len) *out_len = off;
     return 0;
+}
+
+int pf_config_read(const char *relpath, char *buf, size_t cap, size_t *out_len) {
+    char full[768];
+    int fd;
+    int rc;
+    if (!relpath || !buf || cap == 0) return -1;
+    ensure_dir();
+    snprintf(full, sizeof full, "%s/%s", g_dir, relpath);
+    fd = open(full, O_RDONLY);
+    if (fd < 0) return -1;
+    rc = read_fd(fd, buf, cap, out_len);
+    close(fd);
+    return rc;
+}
+
+int pf_config_read_private(const char *relpath, char *buf, size_t cap, size_t *out_len) {
+    char full[768];
+    struct stat st;
+    int fd;
+    int rc;
+    if (!relpath || !buf || cap == 0) return -1;
+    ensure_dir();
+    snprintf(full, sizeof full, "%s/%s", g_dir, relpath);
+    fd = open(full, O_RDONLY);
+    if (fd < 0) return -1;
+    if (fstat(fd, &st) != 0) {
+        close(fd);
+        return -1;
+    }
+    if (!S_ISREG(st.st_mode) || (st.st_mode & 077) != 0 || st.st_uid != geteuid()) {
+        close(fd);
+        return -2;
+    }
+    rc = read_fd(fd, buf, cap, out_len);
+    close(fd);
+    return rc;
 }
 
 int pf_config_remove(const char *relpath) {

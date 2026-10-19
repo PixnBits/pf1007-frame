@@ -685,6 +685,8 @@ static void test_worker(const char *dir) {
     CHECK(PF_PHOTO_FRAME_BYTES == 4096000);
     CHECK(PF_PHOTO_CACHE_BUDGET == 24576000);
     CHECK(PF_PHOTO_CACHE_BUDGET <= PF_PHOTO_PIXEL_MAX);
+    /* Steady cache plus the one transient frame a landscape place may hold. */
+    CHECK(PF_PHOTO_CACHE_BUDGET + PF_PHOTO_FRAME_BYTES <= PF_PHOTO_PIXEL_MAX);
     CHECK(PF_PHOTO_PIXEL_MAX == 32000000);
     CHECK(PF_PHOTO_SLOTS == 3 && PF_PHOTO_ORIS == 1 && PF_PHOTO_PLANES == 2);
     CHECK(PF_PHOTO_CACHE_BUDGET ==
@@ -1778,6 +1780,104 @@ static void test_tap_replaces_due(void) {
     pf_slide_free(s);
 }
 
+static void test_overlay_windows(const char *dir) {
+    char path[512];
+    uint8_t *px = NULL;
+    uint8_t *buf = NULL;
+    size_t n = 0;
+    int w = 0, h = 0, st = 0;
+    int i;
+    pf_slide_t *s;
+    FILE *f;
+    FILE *src;
+    unsigned char junk[64];
+
+    snprintf(path, sizeof path, "%s/soi-random.jpg", dir);
+    f = fopen(path, "wb");
+    CHECK(f != NULL);
+    if (f) {
+        unsigned char soi[2] = {0xff, 0xd8};
+        for (i = 0; i < 64; i++) junk[i] = (unsigned char)(i * 17 + 3);
+        fwrite(soi, 1, 2, f);
+        fwrite(junk, 1, sizeof junk, f);
+        fclose(f);
+        px = NULL;
+        CHECK(pf_jpeg_decode_xrgb(path, 64, 64, &px, &w, &h, &st) != 0);
+        free(px);
+    }
+
+    /* An unknown JFIF revision is a libjpeg warning. Decode fails it.
+       A trailing byte is not read after EOI, so it does not warn. */
+    src = fopen("out/test-photos/small.jpg", "rb");
+    CHECK(src != NULL);
+    if (src) {
+        size_t k;
+        int patched = 0;
+        fseek(src, 0, SEEK_END);
+        n = (size_t)ftell(src);
+        fseek(src, 0, SEEK_SET);
+        buf = (uint8_t *)malloc(n);
+        CHECK(buf != NULL);
+        if (buf && fread(buf, 1, n, src) == n) {
+            for (k = 0; k + 6 < n; k++) {
+                if (buf[k] == 'J' && buf[k + 1] == 'F' && buf[k + 2] == 'I' &&
+                    buf[k + 3] == 'F' && buf[k + 4] == 0) {
+                    buf[k + 5] = 2;
+                    patched = 1;
+                    break;
+                }
+            }
+            CHECK(patched);
+            px = NULL;
+            CHECK(pf_jpeg_decode_xrgb_mem(buf, n, 64, 64, &px, &w, &h, &st) != 0);
+            free(px);
+            px = NULL;
+            CHECK(pf_jpeg_size("out/test-photos/small.jpg", &w, &h) == 0);
+        }
+        free(buf);
+        fclose(src);
+    }
+
+    /* Three failures inside an hour arm the chip. The next landed photo shows it. */
+    s = pf_slide_new(5);
+    pf_slide_set_captions(s, 0);
+    CHECK(pf_slide_go(s, 0, 1) == PF_TAP_NEXT);
+    pf_slide_decode_done(s, 10, 0, "jpeg", 1);
+    pf_slide_decode_done(s, 20, 0, "jpeg", 1);
+    pf_slide_decode_done(s, 30, 0, "jpeg", 1);
+    pf_slide_decode_done(s, 40, 1, NULL, 1);
+    CHECK(pf_slide_view(s, 40) == PF_VIEW_FAIL);
+    CHECK(strcmp(pf_slide_screen(s, 40), "20s-sync-problem") == 0);
+    pf_slide_free(s);
+
+    /* Pause from the bar: the chip starts when the bar hides, for 10 s. */
+    s = pf_slide_new(2);
+    pf_slide_set_instant(s, 1);
+    pf_slide_set_captions(s, 0);
+    CHECK(pf_slide_zone_tap(s, 0, 640, 10) == PF_TAP_BAR_SHOW);
+    CHECK(pf_slide_button(s, 0, 0) == PF_TAP_PAUSE);
+    CHECK(pf_slide_view(s, 0) == PF_VIEW_BAR);
+    CHECK(pf_slide_view(s, 7999) == PF_VIEW_BAR);
+    CHECK(pf_slide_tick(s, 8000) == 1);
+    CHECK(pf_slide_view(s, 8000) == PF_VIEW_PAUSED);
+    CHECK(pf_slide_view(s, 17999) == PF_VIEW_PAUSED);
+    CHECK(pf_slide_tick(s, 18000) == 1);
+    CHECK(pf_slide_view(s, 18000) == PF_VIEW_PHOTO);
+    pf_slide_free(s);
+
+    /* Bar up and a decode pending at least 300 ms is 20l-bar. */
+    s = pf_slide_new(3);
+    pf_slide_set_captions(s, 0);
+    CHECK(pf_slide_zone_tap(s, 1000, 640, 10) == PF_TAP_BAR_SHOW);
+    CHECK(pf_slide_go(s, 1100, 1) == PF_TAP_NEXT);
+    CHECK(pf_slide_view(s, 1399) == PF_VIEW_BAR);
+    CHECK(strcmp(pf_slide_screen(s, 1399), "20t-tap-controls") == 0);
+    CHECK(pf_slide_loading(s, 1400) == 1);
+    CHECK(pf_slide_view(s, 1400) == PF_VIEW_BAR);
+    CHECK(strcmp(pf_slide_screen(s, 1400), "20l-bar") == 0);
+    pf_slide_free(s);
+}
+
 void test_task2(int *n, int *fail) {
     char dir[] = "/tmp/pf1007-task2-XXXXXX";
     g_n = n;
@@ -1794,6 +1894,7 @@ void test_task2(int *n, int *fail) {
     test_slide_policy();
     test_one_step_queue();
     test_tap_replaces_due();
+    test_overlay_windows(dir);
     test_device7();
     test_mt_seed();
     test_bar_finger();

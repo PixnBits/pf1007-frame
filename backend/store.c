@@ -34,6 +34,18 @@ static void secret_rel(char *dst, size_t n, const char *prefix, const char *id) 
     dst[i] = 0;
 }
 
+static int kind_is_google(const char *kind) {
+    static const char want[] = "google";
+    int i;
+    if (!kind) return 0;
+    for (i = 0; want[i]; i++) {
+        char c = kind[i];
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        if (c != want[i]) return 0;
+    }
+    return kind[i] == 0;
+}
+
 static int save_sources(const be_source_t *list, int n) {
     char buf[4096];
     size_t used = 0;
@@ -84,8 +96,11 @@ static int load_sources(be_source_t *out, int cap, int *n) {
                 for (p = fields[4]; *p >= '0' && *p <= '9'; p++)
                     keep = keep * 10 + (*p - '0');
                 s.keep_photos = keep;
-                if (out && count < cap) out[count] = s;
-                count++;
+                /* A stored Google source is not a source. The next rewrite drops it. */
+                if (!kind_is_google(s.kind)) {
+                    if (out && count < cap) out[count] = s;
+                    count++;
+                }
             }
         }
         line = strtok_r(NULL, "\n", &save);
@@ -104,16 +119,13 @@ int pf_store_init(const char *dir) {
         pf_store_prefs_set(&prefs);
     }
     if (pf_config_read("sources.txt", buf, sizeof buf, NULL) != 0) {
-        be_source_t seed[2];
-        memset(seed, 0, sizeof seed);
-        snprintf(seed[0].id, sizeof seed[0].id, "example-nas");
-        snprintf(seed[0].kind, sizeof seed[0].kind, "synology");
-        snprintf(seed[0].title, sizeof seed[0].title, "example-nas");
-        snprintf(seed[0].host, sizeof seed[0].host, "example-nas.local");
-        snprintf(seed[1].id, sizeof seed[1].id, "example-album");
-        snprintf(seed[1].kind, sizeof seed[1].kind, "google");
-        snprintf(seed[1].title, sizeof seed[1].title, "example-album");
-        save_sources(seed, 2);
+        be_source_t seed;
+        memset(&seed, 0, sizeof seed);
+        snprintf(seed.id, sizeof seed.id, "example-nas");
+        snprintf(seed.kind, sizeof seed.kind, "synology");
+        snprintf(seed.title, sizeof seed.title, "example-nas");
+        snprintf(seed.host, sizeof seed.host, "example-nas.local");
+        save_sources(&seed, 1);
     }
     return 0;
 }

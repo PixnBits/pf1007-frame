@@ -2,6 +2,8 @@
 
 #include "backend.h"
 #include "kbd.h"
+#include "share_link.h"
+#include "source_flow.h"
 #include "render.h"
 #include "screen_names.h"
 #include "backlight.h"
@@ -10,6 +12,8 @@
 #include "slide.h"
 #include "show.h"
 #include "shot.h"
+#include "fonts.h"
+#include "type.h"
 #include "specbits.h"
 #include "config.h"
 #include "catalog.h"
@@ -41,12 +45,34 @@ static int g_dirty = 1;
 static int g_show;
 static char g_ssid[64] = "Smith Home";
 static char g_password[80] = "home-wifi!";
-static char g_qc[80] = "smithphotos";
-static char g_account[80] = "frame-viewer";
-static char g_nas_pw[140] = "example-pass";
-static char g_google[40] = "AbC123xyz";
-static int g_focus; /* 0 qc, 1 account, 2 nas password */
+static pf_wifi_row_t g_rows[32];
+static int g_nrows;
+static int g_page;
+static int g_set_page;
+static int g_from_settings;
+static int g_open_warn;
+static be_status_t g_fail_st;
+static int64_t g_show_until;
+static int g_link_sent = -1;
+static int g_sync_sent = -1;
+static int64_t g_menu_deadline;
+static int g_menu_from_slide;
+static int g_radio_was;
+static int g_phase_seen = -1;
+static unsigned g_row_stamp;
+static char g_wifi_line[192];
+static char g_link[257] = "https://";
+static char g_share_pw[65];
+static char g_src_id[64];
+static char g_check_label[64];
+#define SRC_UI_CAP 8
+static be_source_t g_src_rows[SRC_UI_CAP];
+static be_source_status_t g_src_st[SRC_UI_CAP];
+static int g_src_n;
+static int g_focus; /* 0 share link, 1 share password */
 static int g_keep;
+static int g_sources_settings;
+static int g_detail_sync;
 static int g_erase;
 static be_status_t g_pending;
 static int g_wait;
@@ -102,8 +128,9 @@ static int g_need_release;
    ignore still covers widget clicks through ignored(). */
 static int g_gest_ignore;
 /* The two-finger hold is still down when Settings opens. Its lift must not
-   click the row under those fingers. 1 while the contact remains, 2 on the
-   all-up frame, which is also consumed. */
+   click the row under those fingers, or the slideshow zone that is still
+   press-locked. 1 while the contact remains, 2 on the all-up frame, which
+   is also consumed. drop_leaving_press makes that release not a click. */
 static int g_swallow;
 /* Set when a two-finger hold starts. The lift, including the finger that
    stays down through the 150 ms drop window, is not a zone tap. */
@@ -157,13 +184,100 @@ static void wifi_note(void) {
     pf_wifi_sched_set_screen(g_wifi, now_ms(), wifi_class(g_screen), g_blank);
 }
 
+static int wifi_list_live(void) {
+    pf_wifi_scr_t c;
+    if (g_pin) return 0;
+    c = wifi_class(g_screen);
+    return c == PF_WIFI_02 || c == PF_WIFI_36;
+}
+
+static void wifi_rows_load(void) {
+    int pages;
+    g_nrows = 0;
+    if (!g_wifi || g_pin) return;
+    g_nrows = pf_wifi_sched_rows(g_wifi, g_rows, 32);
+    if (g_nrows < 0) g_nrows = 0;
+    if (g_nrows > 32) g_nrows = 32;
+    if (g_page < 0) g_page = 0;
+    pages = g_nrows > 0 ? (g_nrows + 3) / 4 : 1;
+    if (g_page >= pages) g_page = pages - 1;
+}
+
+static int wifi_pages(void) {
+    if (g_nrows <= 0) return 1;
+    return (g_nrows + 3) / 4;
+}
+
+static const pf_wifi_row_t *row_at(int slot) {
+    int i;
+    if (slot < 0) return NULL;
+    i = g_page * 4 + slot;
+    if (i < 0 || i >= g_nrows) return NULL;
+    return &g_rows[i];
+}
+
+/* net[N] or net[N].suffix. -1 when it is not a row name. */
+static int net_slot(const char *name) {
+    if (!name || strncmp(name, "net[", 4) != 0) return -1;
+    if (name[4] < '0' || name[4] > '9' || name[5] != ']') return -1;
+    return name[4] - '0';
+}
+
+static int row_connected(const pf_wifi_row_t *r) {
+    int on = 0;
+    char ssid[64];
+    if (!r) return 0;
+    ssid[0] = 0;
+    if (be_wifi_status(&on, ssid, sizeof ssid) != BE_OK || !on) return 0;
+    return strcmp(ssid, r->ssid) == 0;
+}
+
+static unsigned wifi_stamp(void) {
+    pf_wifi_row_t rows[32];
+    int n, i;
+    unsigned h;
+    if (!g_wifi) return 0;
+    n = pf_wifi_sched_rows(g_wifi, rows, 32);
+    if (n < 0) n = 0;
+    if (n > 32) n = 32;
+    h = (unsigned)n * 131u + (unsigned)g_page;
+    for (i = 0; i < n; i++) {
+        h = h * 33u + (unsigned)rows[i].dbm + (unsigned)rows[i].level * 17u +
+            (unsigned)rows[i].stale * 3u + (unsigned)rows[i].disabled * 5u +
+            (unsigned)(unsigned char)rows[i].ssid[0];
+    }
+    return h;
+}
+
 static void open_wifi_list(void) {
     const char *id = "02-wifi-list";
+    g_page = 0;
+    g_open_warn = 0;
     if (g_wifi && !g_pin) {
         pf_wifi_sched_set_screen(g_wifi, now_ms(), PF_WIFI_02, g_blank);
-        id = pf_wifi_sched_list_screen(g_wifi);
+        if (pf_wifi_sched_radio_error(g_wifi)) id = "02e-wifi-none";
+        else id = pf_wifi_sched_list_screen(g_wifi);
     }
     go(id);
+}
+
+static void begin_connect(const char *password) {
+    int64_t now = now_ms();
+    be_wifi_pump(now);
+    g_pending = be_wifi_connect(g_ssid, password ? password : "");
+    g_wait = 1;
+    g_open_warn = 0;
+    if (be_wifi_connect_busy()) g_until = now + 70000;
+    else g_until = now + 400;
+    g_phase_seen = be_wifi_connect_phase();
+    go("04-wifi-connecting");
+}
+
+static void back_wifi(void) {
+    g_open_warn = 0;
+    g_wait = 0;
+    if (g_from_settings) go("36-settings-wifi");
+    else open_wifi_list();
 }
 
 static void show_samples(void);
@@ -196,8 +310,12 @@ static void apply_ready_light(int setup_like) {
 }
 
 static void go(const char *id) {
+    char next[64];
+    /* Cancel and the power-menu close pass g_back. Copy it before the
+       back-screen update, or the destination becomes the screen we are on. */
+    snprintf(next, sizeof next, "%s", id ? id : "");
     snprintf(g_back, sizeof g_back, "%s", g_screen);
-    snprintf(g_screen, sizeof g_screen, "%s", id);
+    snprintf(g_screen, sizeof g_screen, "%s", next[0] ? next : "01-welcome");
     g_dirty = 1;
     g_opened = now_ms();
     /* A later screen change is not the Settings return. return_to_slideshow
@@ -208,6 +326,10 @@ static void go(const char *id) {
     g_preview[0] = 0;
     g_preview_el = NULL;
     g_held_key[0] = 0;
+    if (strcmp(id, "06a-synology-form") == 0 ||
+        strcmp(id, "06av-synology-link-invalid") == 0 ||
+        strcmp(id, "06aw-synology-wrong-password") == 0)
+        g_focus = 0;
     pf_kbd_init(&g_kbd);
     pf_bksp_up(&g_bksp);
     fprintf(stderr, "pf1007: screen %s\n", g_screen);
@@ -227,30 +349,181 @@ static const char *bullets(int n) {
     return g_mask;
 }
 
-static void put_char(char *dst, size_t cap, int maxn, char c) {
-    size_t n = strlen(dst);
-    if (!c || (int)n >= maxn || n + 1 >= cap) return;
-    dst[n] = c;
-    dst[n + 1] = 0;
-}
-
 static void backspace(char *dst) {
     size_t n = strlen(dst);
     if (n) dst[n - 1] = 0;
 }
 
+static int form_screen(void) {
+    return strcmp(g_screen, "06a-synology-form") == 0 ||
+           strcmp(g_screen, "06av-synology-link-invalid") == 0 ||
+           strcmp(g_screen, "06aw-synology-wrong-password") == 0;
+}
+
 static char *focus_buf(void) {
     if (strcmp(g_screen, "03-wifi-password") == 0) return g_password;
-    if (strcmp(g_screen, "06g-google-link") == 0) return g_google;
-    if (g_focus == 1) return g_account;
-    if (g_focus == 2) return g_nas_pw;
-    return g_qc;
+    if (strcmp(g_screen, "06kp-synology-password") == 0) return g_share_pw;
+    if (strcmp(g_screen, "06k-synology-keyboard") == 0) return g_link;
+    if (g_focus == 1) return g_share_pw;
+    return g_link;
+}
+
+static size_t focus_cap(void) {
+    if (strcmp(g_screen, "03-wifi-password") == 0) return sizeof g_password;
+    if (strcmp(g_screen, "06kp-synology-password") == 0) return sizeof g_share_pw;
+    return sizeof g_link;
 }
 
 static int keyboard_screen(void) {
     return strcmp(g_screen, "03-wifi-password") == 0 ||
            strcmp(g_screen, "06k-synology-keyboard") == 0 ||
-           strcmp(g_screen, "06g-google-link") == 0;
+           strcmp(g_screen, "06kp-synology-password") == 0;
+}
+
+static int source_rows_screen(void) {
+    return strcmp(g_screen, "05-sources") == 0 ||
+           strcmp(g_screen, "05b-sources-problem") == 0 ||
+           strcmp(g_screen, "05s-settings-photo-sources") == 0 ||
+           strcmp(g_screen, "05y-settings-sources-syncing") == 0;
+}
+
+static int source_live_screen(void) {
+    if (source_rows_screen()) return 1;
+    if (strncmp(g_screen, "07", 2) == 0) return 1;
+    if (strcmp(g_screen, "09-done") == 0) return 1;
+    if (strcmp(g_screen, "30-settings") == 0) return 1;
+    if (strcmp(g_screen, "05e-sources-empty") == 0) return 1;
+    return 0;
+}
+
+static void load_sources_ui(void) {
+    int i;
+    int n = 0;
+    if (be_sources_list(g_src_rows, SRC_UI_CAP, &n) != BE_OK) n = 0;
+    if (n < 0) n = 0;
+    if (n > SRC_UI_CAP) n = SRC_UI_CAP;
+    g_src_n = n;
+    for (i = 0; i < g_src_n; i++) {
+        if (be_source_status(g_src_rows[i].id, &g_src_st[i]) != BE_OK)
+            memset(&g_src_st[i], 0, sizeof g_src_st[i]);
+    }
+}
+
+static int src_index(const char *name, int *idx) {
+    int v = 0;
+    const char *p;
+    if (!name || strncmp(name, "src[", 4) != 0) return 0;
+    p = name + 4;
+    if (*p < '0' || *p > '9') return 0;
+    while (*p >= '0' && *p <= '9') {
+        v = v * 10 + (*p - '0');
+        p++;
+    }
+    if (*p != ']') return 0;
+    if (idx) *idx = v;
+    return 1;
+}
+
+static int any_syncing(void) {
+    be_source_t list[8];
+    int n = 0, i;
+    if (be_sources_list(list, 8, &n) != BE_OK) return 0;
+    for (i = 0; i < n; i++) {
+        be_source_status_t st;
+        if (be_source_status(list[i].id, &st) == BE_OK && st.sync == BE_SYNC_SYNCING) return 1;
+    }
+    return 0;
+}
+
+static const char *sources_home(void) {
+    int n = 0;
+    be_sources_list(NULL, 0, &n);
+    if (n <= 0) return "05e-sources-empty";
+    return pf_source_list_screen(g_sources_settings, any_syncing());
+}
+
+static void wipe_pw(void) {
+    volatile unsigned char *v = (volatile unsigned char *)g_share_pw;
+    size_t n = sizeof g_share_pw;
+    while (n--) *v++ = 0;
+}
+
+static void reset_link_draft(void) {
+    snprintf(g_link, sizeof g_link, "https://");
+    wipe_pw();
+    g_focus = 0;
+    g_show = 0;
+    g_show_until = 0;
+    g_check_label[0] = 0;
+}
+
+static void open_link_keyboard(void) {
+    g_focus = 0;
+    g_show = 0;
+    g_show_until = 0;
+    go("06k-synology-keyboard");
+    pf_kbd_set_url(&g_kbd, 1);
+}
+
+static void open_pw_keyboard(void) {
+    g_focus = 1;
+    g_show = 0;
+    g_show_until = 0;
+    go("06kp-synology-password");
+}
+
+static void open_detail(void) {
+    be_source_status_t st;
+    g_detail_sync = BE_SYNC_READY;
+    if (g_src_id[0] && be_source_status(g_src_id, &st) == BE_OK) g_detail_sync = (int)st.sync;
+    go(pf_source_detail_screen(g_detail_sync));
+}
+
+static void note_link_reject(pf_link_status_t fmt) {
+    const char *name = "not_share_link";
+    if (fmt == PF_LINK_GOFILE) name = "gofile";
+    else if (fmt == PF_LINK_NOT_SUPPORTED) name = "not_supported";
+    fprintf(stderr, "pf1007: source result=%s host=-\n", name);
+}
+
+static void finish_link_check(be_link_result_t result) {
+    g_wait = 0;
+    if (result == BE_LINK_OK) {
+        if (be_source_add(g_link, g_share_pw) == BE_OK) {
+            wipe_pw();
+            go("06s-synology-added");
+        } else {
+            go("06e-source-unreachable");
+        }
+        return;
+    }
+    if (result == BE_LINK_SELFSIGNED) {
+        go("06t-synology-trust");
+        return;
+    }
+    go(pf_source_outcome_screen((int)result));
+}
+
+static void start_link_check(void) {
+    pf_share_link_t link;
+    pf_link_status_t fmt;
+    be_status_t st;
+    if (pf_action_is_off(g_screen, 0, g_link)) return;
+    fmt = pf_share_link_normalize(g_link, &link);
+    if (fmt != PF_LINK_OK) {
+        note_link_reject(fmt);
+        go("06av-synology-link-invalid");
+        return;
+    }
+    snprintf(g_check_label, sizeof g_check_label, "%s", link.qc_id);
+    st = be_source_check_link(g_link, g_share_pw);
+    if (st != BE_OK) {
+        go("06e-source-unreachable");
+        return;
+    }
+    g_wait = 1;
+    g_until = now_ms();
+    go("06c-synology-checking");
 }
 
 static int ignored(const char *name, int key) {
@@ -326,10 +599,18 @@ static void fire_hold(void) {
     g_hold_name[0] = 0;
     if (strcmp(name, "dlg.remove") == 0) {
         be_source_t list[8];
+        char id[64];
         int n = 0;
-        be_source_remove("example-nas", g_keep);
-        be_sources_list(list, 8, &n);
-        go(n > 0 ? "05-sources" : "05e-sources-empty");
+        id[0] = 0;
+        if (g_src_id[0]) snprintf(id, sizeof id, "%s", g_src_id);
+        else if (be_sources_list(list, 8, &n) == BE_OK && n > 0)
+            snprintf(id, sizeof id, "%s", list[0].id);
+        if (id[0]) be_source_drop(id, g_keep);
+        g_src_id[0] = 0;
+        g_keep = 0;
+        n = 0;
+        be_sources_list(NULL, 0, &n);
+        go(pf_source_after_remove(n, g_sources_settings));
     } else if (strcmp(name, "rec.reset") == 0) {
         fprintf(stderr, "pf1007: factory reset\n");
     } else if (strcmp(name, "pm.off") == 0) {
@@ -365,27 +646,31 @@ static void end_hold(pf_btn_state_t st) {
 static void do_action_key(const char *id) {
     if (strcmp(id, "Connect") == 0) {
         if (pf_action_is_off(g_screen, g_focus, g_password)) return;
-        g_pending = be_wifi_connect(g_ssid, g_password);
-        g_wait = 1;
-        g_until = now_ms() + 400;
-        go("04-wifi-connecting");
+        begin_connect(g_password);
         return;
     }
     if (strcmp(id, "Next") == 0) {
-        if (pf_action_is_off(g_screen, g_focus, g_qc)) return;
-        go("06a-synology-form");
+        pf_share_link_t link;
+        pf_link_status_t fmt;
+        if (pf_action_is_off(g_screen, 0, g_link)) return;
+        fmt = pf_share_link_normalize(g_link, &link);
+        if (fmt != PF_LINK_OK) {
+            note_link_reject(fmt);
+            go("06av-synology-link-invalid");
+        } else {
+            go("06a-synology-form");
+        }
         return;
     }
-    if (strcmp(id, "Add album") == 0) {
-        be_status_t st = be_source_add_google(g_google);
-        fprintf(stderr, "pf1007: google add %d\n", (int)st);
-        if (st == BE_OK) go("05-sources");
+    if (strcmp(id, "Done") == 0) {
+        go("06a-synology-form");
+        return;
     }
 }
 
 static void on_key_down(const pf_el_t *el) {
     char id[32];
-    char ch[4];
+    char ch[8];
     const char *name = pf_str(el->name);
     if (!key_id(name, id, sizeof id)) return;
     if (ignored(name, 1)) return;
@@ -416,7 +701,7 @@ static void on_key_down(const pf_el_t *el) {
         g_dirty = 1;
         return;
     }
-    if (strcmp(id, "Connect") == 0 || strcmp(id, "Next") == 0 || strcmp(id, "Add album") == 0) {
+    if (strcmp(id, "Connect") == 0 || strcmp(id, "Next") == 0 || strcmp(id, "Done") == 0) {
         if (!pf_kbd_bounce_ok(&g_bounce, name, now_ms())) return;
         do_action_key(id);
         return;
@@ -430,11 +715,12 @@ static void on_key_down(const pf_el_t *el) {
         if (!face || !face[0]) return;
         ch[0] = face[0];
         ch[1] = 0;
-    } else if (!pf_kbd_commit(&g_kbd, id, ch, sizeof ch)) {
+    } else if (!pf_kbd_commit_text(&g_kbd, id, ch, sizeof ch)) {
         return;
     }
-    put_char(focus_buf(), 140, pf_field_max_len(g_screen, g_focus), ch[0]);
-    snprintf(g_preview, sizeof g_preview, "%s", ch[0] == ' ' ? "space" : ch);
+    if (pf_field_put(focus_buf(), focus_cap(), pf_field_max_len(g_screen, g_focus), ch) <= 0)
+        return;
+    snprintf(g_preview, sizeof g_preview, "%s", ch[0] == ' ' && ch[1] == 0 ? "space" : ch);
     g_preview_el = el;
     g_dirty = 1;
 }
@@ -557,6 +843,39 @@ static int settings_screen(void) {
            strcmp(g_screen, "32-settings-about") == 0;
 }
 
+/* 33, 34, and 35 reuse 08's option names. They stay out of settings_screen()
+   so those clicks are not swallowed here. The 2 min clock still covers them. */
+static int settings_tree(void) {
+    if (settings_screen()) return 1;
+    if (g_sources_settings) return 1;
+    return strcmp(g_screen, "33-settings-screen") == 0 ||
+           strcmp(g_screen, "34-settings-rotation") == 0 ||
+           strcmp(g_screen, "35-settings-restart-reset") == 0 ||
+           strcmp(g_screen, "36-settings-wifi") == 0;
+}
+
+static int sources_sync_ok(void) {
+    be_source_t list[8];
+    int n = 0, i;
+    if (be_sources_list(list, 8, &n) != BE_OK) return 1;
+    if (n > 8) n = 8;
+    for (i = 0; i < n; i++) {
+        be_source_status_t st;
+        if (be_source_status(list[i].id, &st) == BE_OK && st.sync == BE_SYNC_PROBLEM)
+            return 0;
+    }
+    return 1;
+}
+
+/* Touches that reach a handler the screen does not own. The slideshow and
+   Settings tests fail if this moves, so a leftover zone click cannot hide. */
+static int g_unhandled;
+static int g_clicks;
+
+static void note_unhandled(void) {
+    if (g_show_slide || settings_screen()) g_unhandled++;
+}
+
 static int finger_down_now(void) {
     lv_indev_t *in = lv_indev_get_next(NULL);
     while (in) {
@@ -582,15 +901,39 @@ static void enter_slideshow(void) {
    consume_contact is the timeout while a finger is still down. Done's
    release was already delivered before this click. */
 static void return_to_slideshow(int consume_contact) {
+    int need_samples = 0;
+    int64_t now;
     if (g_hold) pf_hold_reset(g_hold);
     g_hold_on = 0;
     g_hold_owns = 0;
     pf_gesture_init(&g_gest);
     g_slide_gest = 0;
     g_need_release = consume_contact ? 1 : 0;
-    if (g_slide) pf_slide_return_clean(g_slide, now_ms());
-    enter_slideshow();
+    now = now_ms();
+    /* Interval, caption, and a removed photo are decided here, with the
+       runN2 reset. First launch does not come through this function. */
+    if (g_slide) need_samples = pf_slide_return_clean(g_slide, now);
+    if (need_samples) show_samples();
+    if (!g_show_slide) enter_slideshow();
+    /* A fresh sample show arms its interval from this return, not from a
+       later catch-up tick. show_samples already entered the slideshow. */
+    if (need_samples && g_using_defaults && g_slide && !pf_slide_paused(g_slide))
+        pf_slide_tick(g_slide, now_ms());
     g_gest_ignore = 1;
+    g_set_page = 0;
+}
+
+/* Cancel, short press, Back, and the 30 s deadline. A slideshow visit
+   returns through §15. Any other screen uses the screen that opened 12. */
+static void close_power_menu(void) {
+    int from_slide = g_menu_from_slide;
+    g_menu_deadline = 0;
+    g_menu_from_slide = 0;
+    if (from_slide) {
+        return_to_slideshow(0);
+        return;
+    }
+    go(g_back[0] ? g_back : "01-welcome");
 }
 
 static void on_settings_click(const char *name) {
@@ -600,8 +943,35 @@ static void on_settings_click(const char *name) {
         return_to_slideshow(0);
         return;
     }
+    if (strcmp(g_screen, "30-settings") == 0 &&
+        (strcmp(name, "page.next") == 0 || strcmp(name, "page.prev") == 0)) {
+        if (strcmp(name, "page.next") == 0 && g_set_page < 1) g_set_page++;
+        if (strcmp(name, "page.prev") == 0 && g_set_page > 0) g_set_page--;
+        g_dirty = 1;
+        return;
+    }
+    /* Landscape page 2 reuses the first two row widgets. Portrait has no pager. */
+    if (strcmp(g_screen, "30-settings") == 0 && g_set_page > 0) {
+        if (strcmp(name, "set.sources") == 0) { go("32-settings-about"); return; }
+        if (strcmp(name, "set.wifi") == 0) { go("35-settings-restart-reset"); return; }
+    }
     if (strcmp(name, "set.slideshow") == 0) { go("31-settings-slideshow"); return; }
     if (strcmp(name, "set.about") == 0) { go("32-settings-about"); return; }
+    if (strcmp(name, "set.screen") == 0) { go("33-settings-screen"); return; }
+    if (strcmp(name, "set.rotation") == 0) { go("34-settings-rotation"); return; }
+    if (strcmp(name, "set.power") == 0) { go("35-settings-restart-reset"); return; }
+    if (strcmp(name, "set.wifi") == 0) {
+        g_from_settings = 1;
+        g_page = 0;
+        g_open_warn = 0;
+        go("36-settings-wifi");
+        return;
+    }
+    if (strcmp(name, "set.sources") == 0) {
+        g_sources_settings = 1;
+        go(sources_home());
+        return;
+    }
     if (strcmp(name, "back") == 0) { go("30-settings"); return; }
     if (strcmp(g_screen, "31-settings-slideshow") == 0) {
         if (strcmp(name, "interval.minus") == 0 || strcmp(name, "interval.plus") == 0) return;
@@ -613,6 +983,7 @@ static void on_settings_click(const char *name) {
         else if (strcmp(name, "captions[2]") == 0) p.captions = 2;
         else {
             fprintf(stderr, "pf1007: unhandled %s on %s\n", name, g_screen);
+            note_unhandled();
             return;
         }
         be_prefs_set(&p);
@@ -628,6 +999,7 @@ static void on_settings_click(const char *name) {
         return;
     }
     fprintf(stderr, "pf1007: unhandled %s on %s\n", name, g_screen);
+    note_unhandled();
 }
 
 static void on_slide_click(const char *name) {
@@ -666,7 +1038,10 @@ static void on_slide_click(const char *name) {
             g_dirty = 0;
             return;
         }
-    } else fprintf(stderr, "pf1007: unhandled %s on slideshow\n", name);
+    } else {
+        fprintf(stderr, "pf1007: unhandled %s on slideshow\n", name);
+        note_unhandled();
+    }
     g_dirty = 1;
     present_now();
 }
@@ -675,8 +1050,11 @@ static void on_click(const pf_el_t *el, void *ud) {
     const char *name = pf_str(el->name);
     (void)ud;
     if (g_blank || !name) return;
+    g_clicks++;
     if (el->kind == PF_EL_KEY || hold_ms_for(name)) return;
     if (ignored(name, 0)) return;
+    /* Doing it before ignored() made every click fall inside the open window. */
+    if (settings_tree()) g_opened = now_ms();
     note_tap(name);
     if (settings_screen()) {
         on_settings_click(name);
@@ -694,46 +1072,114 @@ static void on_click(const pf_el_t *el, void *ud) {
             apply_ready_light(0);
             return;
         }
+        g_from_settings = 0;
         open_wifi_list();
         return;
     }
     if (strcmp(name, "back") == 0) {
-        if (strcmp(g_screen, "02-wifi-list") == 0 || strcmp(g_screen, "02-wifi-list-scanning") == 0 ||
+        if (strcmp(g_screen, "36-settings-wifi") == 0) {
+            g_from_settings = 0;
+            go("30-settings");
+        } else if (strcmp(g_screen, "02-wifi-list") == 0 || strcmp(g_screen, "02-wifi-list-scanning") == 0 ||
             strcmp(g_screen, "02-wifi-list-looking") == 0 ||
             strcmp(g_screen, "02e-wifi-none") == 0)
             go("01-welcome");
-        else if (strcmp(g_screen, "03-wifi-password") == 0) open_wifi_list();
-        else if (strcmp(g_screen, "04e-wifi-wrong-password") == 0) open_wifi_list();
+        else if (strcmp(g_screen, "03-wifi-password") == 0) back_wifi();
+        else if (strcmp(g_screen, "04e-wifi-wrong-password") == 0) back_wifi();
         else if (strcmp(g_screen, "05-sources") == 0 || strcmp(g_screen, "05b-sources-problem") == 0 ||
-                 strcmp(g_screen, "05e-sources-empty") == 0) open_wifi_list();
-        else if (strcmp(g_screen, "05m-nas-code-mismatch") == 0) go("05-sources");
-        else if (strcmp(g_screen, "05s-settings-photo-sources") == 0)
-            fprintf(stderr, "pf1007: settings list is not a designed screen\n");
-        else if (strcmp(g_screen, "06-add-source") == 0) go("05-sources");
-        else if (strcmp(g_screen, "06a-synology-form") == 0 || strcmp(g_screen, "06g-google-link") == 0)
-            go("06-add-source");
+                 strcmp(g_screen, "05e-sources-empty") == 0) {
+            if (g_sources_settings) {
+                g_sources_settings = 0;
+                go("30-settings");
+            } else {
+                open_wifi_list();
+            }
+        }
+        else if (strcmp(g_screen, "05m-nas-code-mismatch") == 0) go(sources_home());
+        else if (strcmp(g_screen, "05s-settings-photo-sources") == 0 ||
+                 strcmp(g_screen, "05y-settings-sources-syncing") == 0) {
+            g_sources_settings = 0;
+            go("30-settings");
+        }
+        else if (form_screen()) go(sources_home());
         else if (strcmp(g_screen, "06k-synology-keyboard") == 0 ||
-                 strcmp(g_screen, "06t-synology-trust") == 0 ||
-                 strcmp(g_screen, "06e-source-unreachable") == 0) go("06a-synology-form");
-        else if (strcmp(g_screen, "07-source-detail") == 0) go("05-sources");
-        else if (strcmp(g_screen, "07c-remove-confirm") == 0 || strcmp(g_screen, "07h-remove-holding") == 0)
-            go("07-source-detail");
+                 strcmp(g_screen, "06kp-synology-password") == 0)
+            go("06a-synology-form");
+        else if (strcmp(g_screen, "06t-synology-trust") == 0) {
+            be_source_check_cancel();
+            go("06a-synology-form");
+        } else if (strcmp(g_screen, "06e-source-unreachable") == 0 ||
+                   strcmp(g_screen, "06x-link-expired") == 0 ||
+                   strcmp(g_screen, "06r-relay-down") == 0 ||
+                   strcmp(g_screen, "06w-no-wifi") == 0)
+            go("06a-synology-form");
+        else if (strcmp(g_screen, "06f-certificate-invalid") == 0) go(sources_home());
+        else if (strcmp(g_screen, "07-source-detail") == 0 ||
+                 strcmp(g_screen, "07y-source-detail-syncing") == 0 ||
+                 strcmp(g_screen, "07z-source-storage-full") == 0)
+            go(sources_home());
+        else if (strcmp(g_screen, "07c-remove-confirm") == 0 ||
+                 strcmp(g_screen, "07h-remove-holding") == 0 ||
+                 strcmp(g_screen, "07l-remove-last-source") == 0)
+            open_detail();
         else if (strncmp(g_screen, "08", 2) == 0) go("05-sources");
         else if (strcmp(g_screen, "09-done") == 0) go("08-preferences");
-        else if (strcmp(g_screen, "12-power-menu") == 0) go(g_back);
+        else if (strcmp(g_screen, "12-power-menu") == 0) close_power_menu();
+        else if (strcmp(g_screen, "33-settings-screen") == 0 ||
+                 strcmp(g_screen, "34-settings-rotation") == 0 ||
+                 strcmp(g_screen, "35-settings-restart-reset") == 0)
+            go("30-settings");
         return;
     }
-    if (strcmp(name, "cancel") == 0) { g_wait = 0; open_wifi_list(); return; }
-    if (strncmp(name, "net[", 4) == 0) { go("03-wifi-password"); return; }
+    if (strcmp(name, "cancel") == 0) {
+        if (strcmp(g_screen, "06c-synology-checking") == 0) {
+            be_source_check_cancel();
+            g_wait = 0;
+            go("06a-synology-form");
+            return;
+        }
+        be_wifi_pump(now_ms());
+        be_wifi_cancel();
+        back_wifi();
+        return;
+    }
+    if (strncmp(name, "net[", 4) == 0) {
+        int slot = net_slot(name);
+        const pf_wifi_row_t *r;
+        if (slot < 0 || name[6] != 0) return;
+        r = row_at(slot);
+        if (!r || r->disabled) return;
+        if (strcmp(g_screen, "36-settings-wifi") == 0 && row_connected(r)) return;
+        g_fail_st = BE_OK;
+        g_show = 0;
+        g_show_until = 0;
+        g_password[0] = 0;
+        snprintf(g_ssid, sizeof g_ssid, "%s", r->ssid);
+        if (r->sec == BE_SEC_OPEN) {
+            g_open_warn = 1;
+            go("04e-wifi-wrong-password");
+            return;
+        }
+        g_open_warn = 0;
+        go("03-wifi-password");
+        return;
+    }
     if (strcmp(name, "scan") == 0 || strcmp(name, "rescan") == 0) {
         if (g_wifi && !pf_wifi_sched_scan_enabled(g_wifi)) return;
         if (g_wifi) pf_wifi_sched_scan_again(g_wifi, now_ms());
         fprintf(stderr, "pf1007: scan again\n");
+        g_page = 0;
+        if (strcmp(g_screen, "36-settings-wifi") == 0) {
+            g_dirty = 1;
+            return;
+        }
         go("02-wifi-list-scanning");
         return;
     }
     if (strcmp(name, "page.next") == 0 || strcmp(name, "page.prev") == 0) {
         if (g_wifi) pf_wifi_sched_page_change(g_wifi, now_ms());
+        if (strcmp(name, "page.next") == 0 && g_page + 1 < wifi_pages()) g_page++;
+        if (strcmp(name, "page.prev") == 0 && g_page > 0) g_page--;
         g_dirty = 1;
         return;
     }
@@ -741,10 +1187,24 @@ static void on_click(const pf_el_t *el, void *ud) {
         fprintf(stderr, "pf1007: network-name keyboard is not in the layout\n");
         return;
     }
-    if (strcmp(name, "show") == 0) { g_show = !g_show; g_dirty = 1; return; }
+    if (strcmp(name, "show") == 0) {
+        g_show = !g_show;
+        g_show_until = g_show ? now_ms() + 5000 : 0;
+        g_dirty = 1;
+        return;
+    }
     if (strcmp(name, "continue") == 0) {
-        if (strcmp(g_screen, "04s-wifi-connected") == 0) go("05-sources");
-        else if (strncmp(g_screen, "05", 2) == 0) go("08-preferences");
+        if (strcmp(g_screen, "04s-wifi-connected") == 0) {
+            if (g_from_settings) go("36-settings-wifi");
+            else {
+                g_sources_settings = 0;
+                go("05-sources");
+            }
+        }
+        else if (strcmp(g_screen, "06s-synology-added") == 0) go(sources_home());
+        else if (strncmp(g_screen, "05", 2) == 0) {
+            if (!g_sources_settings) go("08-preferences");
+        }
         else {
             be_prefs_t p;
             be_prefs_get(&p);
@@ -756,50 +1216,90 @@ static void on_click(const pf_el_t *el, void *ud) {
     }
     if (strcmp(name, "retry") == 0) {
         if (strcmp(g_screen, "06e-source-unreachable") == 0) go("06a-synology-form");
+        else if (strcmp(g_screen, "06r-relay-down") == 0 ||
+                 strcmp(g_screen, "06f-certificate-invalid") == 0 ||
+                 strcmp(g_screen, "06w-no-wifi") == 0) {
+            start_link_check();
+        }
+        else if (strcmp(g_screen, "04e-wifi-wrong-password") == 0 && g_open_warn)
+            begin_connect("");
         else go("03-wifi-password");
         return;
     }
-    if (strcmp(name, "other-net") == 0) { open_wifi_list(); return; }
-    if (strncmp(name, "src[", 4) == 0) { go("07-source-detail"); return; }
-    if (strcmp(name, "add") == 0) { go("06-add-source"); return; }
-    if (strcmp(name, "src.synology") == 0) { go("06a-synology-form"); return; }
-    if (strcmp(name, "src.google") == 0) { go("06g-google-link"); return; }
-    if (strcmp(name, "qc-id") == 0) { g_focus = 0; go("06k-synology-keyboard"); return; }
-    if (strcmp(name, "account") == 0) { g_focus = 1; go("06k-synology-keyboard"); return; }
-    if (strcmp(name, "password") == 0) { g_focus = 2; go("06k-synology-keyboard"); return; }
-    if (strcmp(name, "connect") == 0) {
-        const char *host = strcmp(g_qc, "unreachable") == 0 ? "unreachable" : "example-nas.local";
-        be_status_t st = be_source_add_synology(g_qc, g_account, g_nas_pw, host);
-        fprintf(stderr, "pf1007: synology %d\n", (int)st);
-        if (st == BE_UNREACHABLE) go("06e-source-unreachable");
-        else if (st == BE_SELFSIGNED) go("06t-synology-trust");
-        else if (st == BE_ERR) go("05m-nas-code-mismatch");
-        else if (st == BE_OK) go("05-sources");
+    if (strcmp(name, "other-net") == 0) { back_wifi(); return; }
+    if (strncmp(name, "src[", 4) == 0 && name[strlen(name) - 1] == ']') {
+        be_source_t list[8];
+        int n = 0;
+        int slot = -1;
+        if (!src_index(name, &slot)) return;
+        if (be_sources_list(list, 8, &n) != BE_OK || slot >= n) return;
+        snprintf(g_src_id, sizeof g_src_id, "%s", list[slot].id);
+        open_detail();
+        return;
+    }
+    if (strcmp(name, "add") == 0) {
+        reset_link_draft();
+        go(pf_source_add_screen());
+        return;
+    }
+    if (strcmp(name, "link") == 0 && (form_screen() || strcmp(g_screen, "06k-synology-keyboard") == 0)) {
+        open_link_keyboard();
+        return;
+    }
+    if (strcmp(name, "password") == 0 && form_screen()) {
+        open_pw_keyboard();
+        return;
+    }
+    if (strcmp(name, "connect") == 0 && form_screen()) {
+        start_link_check();
         return;
     }
     if (strcmp(name, "trust") == 0) {
-        be_source_add_synology("example-nas", g_account, g_nas_pw, "example-nas.local");
-        go("05-sources");
+        if (be_source_add(g_link, g_share_pw) == BE_OK) {
+            wipe_pw();
+            go("06s-synology-added");
+        } else {
+            go("06e-source-unreachable");
+        }
         return;
     }
-    if (strcmp(name, "no-match") == 0) { go("05m-nas-code-mismatch"); return; }
+    if (strcmp(name, "no-match") == 0) {
+        be_source_check_cancel();
+        go("06a-synology-form");
+        return;
+    }
     if (strcmp(name, "edit") == 0) { go("06a-synology-form"); return; }
-    if (strcmp(name, "skip") == 0 && strcmp(g_screen, "06e-source-unreachable") == 0) {
-        go("05-sources");
+    if (strcmp(name, "skip") == 0 && strncmp(g_screen, "06", 2) == 0) {
+        be_source_check_cancel();
+        go(sources_home());
+        return;
+    }
+    if (strcmp(name, "wifi") == 0 && strcmp(g_screen, "06w-no-wifi") == 0) {
+        if (g_sources_settings || g_from_settings) go("36-settings-wifi");
+        else open_wifi_list();
         return;
     }
     if (strcmp(name, "back-sources") == 0 || strcmp(name, "helper-changed") == 0) {
-        go("05-sources");
+        go(sources_home());
         return;
     }
-    if (strcmp(name, "done") == 0 && strncmp(g_screen, "07", 2) == 0) { go("05-sources"); return; }
-    if (strcmp(name, "remove") == 0) { go("07c-remove-confirm"); return; }
+    if (strcmp(name, "done") == 0 && strncmp(g_screen, "07", 2) == 0) {
+        go(sources_home());
+        return;
+    }
+    if (strcmp(name, "remove") == 0) {
+        int n = 0;
+        g_keep = 0;
+        be_sources_list(NULL, 0, &n);
+        go(pf_source_remove_screen(n));
+        return;
+    }
     if (strcmp(name, "check") == 0) {
-        fprintf(stderr, "pf1007: check %d\n", (int)be_source_check("example-nas"));
+        fprintf(stderr, "pf1007: check %d\n", (int)be_source_check(g_src_id));
         return;
     }
     if (strcmp(name, "dlg.keep") == 0) { g_keep = !g_keep; g_dirty = 1; return; }
-    if (strcmp(name, "dlg.cancel") == 0) { go("07-source-detail"); return; }
+    if (strcmp(name, "dlg.cancel") == 0) { open_detail(); return; }
     if (strcmp(name, "skip") == 0) { go("09-done"); return; }
     if (strcmp(name, "sleep.change") == 0) {
         fprintf(stderr, "pf1007: sleep time picker is not in the layout\n");
@@ -821,12 +1321,20 @@ static void on_click(const pf_el_t *el, void *ud) {
         fprintf(stderr, "pf1007: sound test is not implemented\n");
         return;
     }
-    if (strcmp(name, "pm.settings") == 0) { go("05s-settings-photo-sources"); return; }
+    if (strcmp(name, "pm.settings") == 0) {
+        g_sources_settings = 1;
+        go(sources_home());
+        return;
+    }
     if (strcmp(name, "pm.restart") == 0) {
         fprintf(stderr, "pf1007: restart is not implemented\n");
         return;
     }
-    if (strcmp(name, "pm.cancel") == 0 || strcmp(name, "rec.cancel") == 0) {
+    if (strcmp(name, "pm.cancel") == 0) {
+        close_power_menu();
+        return;
+    }
+    if (strcmp(name, "rec.cancel") == 0) {
         go(g_back[0] ? g_back : "01-welcome");
         return;
     }
@@ -841,11 +1349,18 @@ static void on_click(const pf_el_t *el, void *ud) {
         if (strcmp(name, "shuffle[1]") == 0) p.shuffle = 0;
         if (g_slide && (strcmp(name, "shuffle[0]") == 0 || strcmp(name, "shuffle[1]") == 0))
             pf_slide_set_shuffle(g_slide, p.shuffle);
-        if (strcmp(name, "sleep.mode[0]") == 0) { p.sleep_scheduled = 1; }
+        if (strcmp(name, "sleep.mode[0]") == 0) {
+            p.sleep_scheduled = 1;
+            be_prefs_set(&p);
+            g_dirty = 1;
+            if (strcmp(g_screen, "08n-preferences-never") == 0) go("08-preferences");
+            return;
+        }
         if (strcmp(name, "sleep.mode[1]") == 0) {
             p.sleep_scheduled = 0;
             be_prefs_set(&p);
-            go("08n-preferences-never");
+            g_dirty = 1;
+            if (strncmp(g_screen, "08", 2) == 0) go("08n-preferences-never");
             return;
         }
         if (strcmp(name, "brightness[0]") == 0) p.brightness = 0;
@@ -857,6 +1372,7 @@ static void on_click(const pf_el_t *el, void *ud) {
         return;
     }
     fprintf(stderr, "pf1007: unhandled %s on %s\n", name, g_screen);
+    note_unhandled();
 }
 
 static void load_prefs(void) {
@@ -949,9 +1465,116 @@ static int hit_off_cb(const pf_el_t *el, void *ud) {
     if (!name) return 0;
     if (strcmp(name, "interval.minus") == 0) return at_step_end(-1);
     if (strcmp(name, "interval.plus") == 0) return at_step_end(1);
-    /* v6.3: Rotation is fixed until the tilt sensor is calibrated. */
-    if (strcmp(name, "set.rotation") == 0) return 1;
+    if (wifi_list_live()) {
+        int slot = net_slot(name);
+        if (slot >= 0 && name[6] == 0) {
+            const pf_wifi_row_t *r = row_at(slot);
+            if (!r || r->disabled) return 1;
+            if (strcmp(g_screen, "36-settings-wifi") == 0 && row_connected(r)) return 1;
+        }
+        if (strcmp(name, "page.prev") == 0 && g_page <= 0) return 1;
+        if (strcmp(name, "page.next") == 0 && g_page + 1 >= wifi_pages()) return 1;
+        if (strcmp(name, "type-name") == 0 && g_wifi && pf_wifi_sched_radio_error(g_wifi))
+            return 1;
+    }
+    if (strcmp(g_screen, "02e-wifi-none") == 0 && strcmp(name, "type-name") == 0 &&
+        g_wifi && pf_wifi_sched_radio_error(g_wifi))
+        return 1;
+    if (strcmp(g_screen, "30-settings") == 0) {
+        if (strcmp(name, "page.prev") == 0 && g_set_page <= 0) return 1;
+        if (strcmp(name, "page.next") == 0 && g_set_page >= 1) return 1;
+    }
     return 0;
+}
+
+static int hide_cb(const pf_el_t *el, void *ud) {
+    const char *name = pf_str(el->name);
+    int slot;
+    const pf_wifi_row_t *r;
+    (void)ud;
+    if (g_pin || !name) return 0;
+    if (strcmp(g_screen, "02e-wifi-none") == 0 && g_wifi && pf_wifi_sched_radio_error(g_wifi)) {
+        if (strcmp(name, "type-name") == 0 || strncmp(name, "type-name.", 10) == 0) return 1;
+    }
+    if (source_rows_screen() || strcmp(g_screen, "09-done") == 0 ||
+        (g_sources_settings && strcmp(g_screen, "05e-sources-empty") == 0)) {
+        int slot = -1;
+        if (src_index(name, &slot) && slot >= g_src_n) return 1;
+        if (strcmp(g_screen, "09-done") == 0 && strncmp(name, "conn[", 5) == 0 &&
+            name[5] >= '0' && name[5] <= '9' && name[6] == ']') {
+            int c = name[5] - '0';
+            if (c == 1 && g_src_n < 1) return 1;
+            if (c == 2 && g_src_n < 2) return 1;
+        }
+        if (g_sources_settings && strcmp(g_screen, "05e-sources-empty") == 0 &&
+            (strcmp(name, "continue") == 0 || strncmp(name, "continue.", 9) == 0))
+            return 1;
+    }
+    if (strcmp(g_screen, "30-settings") == 0 && g_set_page > 0) {
+        if (strncmp(name, "set.slideshow", 13) == 0) return 1;
+        if (strncmp(name, "set.screen", 10) == 0) return 1;
+        if (strncmp(name, "set.rotation", 12) == 0) return 1;
+    }
+    if (!wifi_list_live()) return 0;
+    slot = net_slot(name);
+    if (slot < 0) return 0;
+    r = row_at(slot);
+    if (!r) return 1;
+    if (strstr(name, ".chev") &&
+        (r->disabled || (strcmp(g_screen, "36-settings-wifi") == 0 && row_connected(r))))
+        return 1;
+    if (strstr(name, ".check") &&
+        !(strcmp(g_screen, "36-settings-wifi") == 0 && row_connected(r)))
+        return 1;
+    return 0;
+}
+
+static int icon_level_cb(const pf_el_t *el, void *ud) {
+    const char *name = pf_str(el->name);
+    int slot;
+    const pf_wifi_row_t *r;
+    (void)ud;
+    if (!name || !wifi_list_live()) return -1;
+    slot = net_slot(name);
+    if (slot < 0 || !strstr(name, ".icon")) return -1;
+    r = row_at(slot);
+    if (!r) return -1;
+    if (r->level < 0) return 0;
+    if (r->level > 3) return 3;
+    return r->level;
+}
+
+static int icon_id_cb(const pf_el_t *el, void *ud) {
+    const char *name = pf_str(el->name);
+    int phase, idx;
+    (void)ud;
+    if (g_pin || strcmp(g_screen, "04-wifi-connecting") != 0 || !name) return -1;
+    phase = be_wifi_connect_phase();
+    if (phase < 0) return -1;
+    if (strncmp(name, "steps[", 6) != 0 || !strstr(name, ".icon")) return -1;
+    if (name[6] < '0' || name[6] > '2') return -1;
+    idx = name[6] - '0';
+    if (idx < phase) return PF_ICON_CHECK;
+    if (idx == phase) return PF_ICON_DOTS;
+    return PF_ICON_RING;
+}
+
+static int text_color_cb(const pf_el_t *el, void *ud) {
+    const char *name = pf_str(el->name);
+    int slot;
+    const pf_wifi_row_t *r;
+    (void)ud;
+    if (!name || !wifi_list_live()) return -1;
+    slot = net_slot(name);
+    if (slot < 0) return -1;
+    if (!strstr(name, ".name") && !strstr(name, ".meta")) return -1;
+    r = row_at(slot);
+    if (!r) return -1;
+    if (r->disabled || r->stale) return PF_C_TEXT_3;
+    if (strstr(name, ".meta") && r->sec == BE_SEC_OPEN &&
+        !(strcmp(g_screen, "36-settings-wifi") == 0 && row_connected(r)))
+        return PF_C_ERR;
+    return -1;
 }
 
 static int icon_color_cb(const pf_el_t *el, void *ud) {
@@ -964,18 +1587,50 @@ static int icon_color_cb(const pf_el_t *el, void *ud) {
     if ((strcmp(name, "interval.plus.ring") == 0 || strcmp(name, "interval.plus.icon") == 0) &&
         at_step_end(1))
         return PF_C_TEXT_3;
+    if (wifi_list_live()) {
+        int slot;
+        if (strcmp(name, "page.prev.icon") == 0)
+            return g_page > 0 ? PF_C_ACCENT : PF_C_TEXT_3;
+        if (strcmp(name, "page.next.icon") == 0)
+            return (g_page + 1 >= wifi_pages()) ? PF_C_TEXT_3 : PF_C_ACCENT;
+        slot = net_slot(name);
+        if (slot >= 0 &&
+            (strstr(name, ".icon") || strstr(name, ".chev") || strstr(name, ".check"))) {
+            const pf_wifi_row_t *r = row_at(slot);
+            if (r && (r->disabled || r->stale)) return PF_C_TEXT_3;
+        }
+    }
+    if (!g_pin && strcmp(g_screen, "04-wifi-connecting") == 0 &&
+        strncmp(name, "steps[", 6) == 0 && strstr(name, ".icon")) {
+        int phase = be_wifi_connect_phase();
+        int idx;
+        if (phase >= 0 && name[6] >= '0' && name[6] <= '2') {
+            idx = name[6] - '0';
+            if (idx < phase) return PF_C_OK;
+            if (idx == phase) return PF_C_ACCENT;
+            return PF_C_TEXT_3;
+        }
+    }
+    if (strcmp(g_screen, "30-settings") == 0) {
+        if (strcmp(name, "page.prev.icon") == 0)
+            return g_set_page > 0 ? PF_C_ACCENT : PF_C_TEXT_3;
+        if (strcmp(name, "page.next.icon") == 0)
+            return g_set_page >= 1 ? PF_C_TEXT_3 : PF_C_ACCENT;
+    }
     return -1;
 }
 
 static int action_off_cb(const pf_el_t *el, void *ud) {
     const char *name;
+    const char *text;
     (void)ud;
-    if (!pf_action_is_off(g_screen, g_focus, focus_buf())) return 0;
+    text = form_screen() ? g_link : focus_buf();
+    if (!pf_action_is_off(g_screen, form_screen() ? 0 : g_focus, text)) return 0;
     if (el->kind == PF_EL_KEY && el->variant == PF_VAR_ACT) return 1;
     name = pf_str(el->name);
     if (!name) return 0;
-    if (strstr(name, "key.Connect") || strstr(name, "key.Next") || strstr(name, "key.Add album"))
-        return 1;
+    if (strstr(name, "key.Connect") || strstr(name, "key.Next")) return 1;
+    if (strcmp(name, "connect") == 0 || strncmp(name, "connect.", 8) == 0) return 1;
     return 0;
 }
 
@@ -997,25 +1652,353 @@ static const char *caption_text_for(const char *name) {
     if (pf_slide_is_sample(g_slide, id)) return NULL;
     cap[0] = 0;
     if (line == 2) {
-        char album[96], date[64];
-        album[0] = date[0] = 0;
-        pf_slide_caption_line(g_slide, id, 0, album, sizeof album);
+        char date[64];
+        date[0] = 0;
         pf_slide_caption_line(g_slide, id, 1, date, sizeof date);
-        if (date[0] && album[0]) snprintf(cap, sizeof cap, "%s · %s", date, album);
-        else if (date[0]) snprintf(cap, sizeof cap, "%s", date);
-        else snprintf(cap, sizeof cap, "%s", album);
+        if (date[0]) snprintf(cap, sizeof cap, "%s · Synology NAS", date);
+        else snprintf(cap, sizeof cap, "Synology NAS");
         return cap;
     }
     pf_slide_caption_line(g_slide, id, line, cap, sizeof cap);
     return cap;
 }
 
+static const char *swap_home(const char *layout_text) {
+    const char *p;
+    size_t head, tail, ns, cap;
+    if (!layout_text) return NULL;
+    p = strstr(layout_text, "Smith Home");
+    if (!p) return NULL;
+    head = (size_t)(p - layout_text);
+    tail = strlen(p + 10);
+    ns = strlen(g_ssid);
+    cap = sizeof g_wifi_line - 1;
+    if (head > cap) head = cap;
+    memcpy(g_wifi_line, layout_text, head);
+    if (head + ns > cap) ns = cap - head;
+    memcpy(g_wifi_line + head, g_ssid, ns);
+    if (head + ns + tail > cap) tail = cap - (head + ns);
+    memcpy(g_wifi_line + head + ns, p + 10, tail);
+    g_wifi_line[head + ns + tail] = 0;
+    return g_wifi_line;
+}
+
+static const char *fail_body(int line) {
+    if (g_open_warn) {
+        if (line == 0) return "This network has no password. Anyone nearby could see what";
+        if (line == 1) return "the frame downloads. Photos are still sent encrypted.";
+        return "";
+    }
+    if (g_fail_st == BE_NOT_FOUND) {
+        if (line == 0) return "The frame can't see that network anymore.";
+        if (line == 1) return "Move closer, or choose another one.";
+        return "";
+    }
+    if (g_fail_st == BE_ERR) {
+        if (line == 0) return "The frame couldn't finish joining that network.";
+        if (line == 1) return "Check the signal, then try again.";
+        return "";
+    }
+    if (g_fail_st == BE_UNREACHABLE) {
+        if (line == 0) return "The router didn't give the frame an address.";
+        if (line == 1) return "Restart the router, then try again.";
+        return "";
+    }
+    return NULL;
+}
+
+static const char *wifi_text(const char *name, const char *layout_text) {
+    int slot;
+    const pf_wifi_row_t *r;
+    const char *body;
+    if (g_pin || !name) return NULL;
+    if (strcmp(g_screen, "30-settings") == 0 && strcmp(name, "set.wifi.value") == 0) {
+        int on = 0;
+        char ssid[64];
+        ssid[0] = 0;
+        if (be_wifi_status(&on, ssid, sizeof ssid) == BE_OK && on && ssid[0])
+            snprintf(g_wifi_line, sizeof g_wifi_line, "%s", ssid);
+        else
+            snprintf(g_wifi_line, sizeof g_wifi_line, "Not connected");
+        return g_wifi_line;
+    }
+    if (strcmp(g_screen, "02e-wifi-none") == 0 && g_wifi && pf_wifi_sched_radio_error(g_wifi)) {
+        if (strcmp(name, "msg.title") == 0) return "Wi-Fi isn't working";
+        if (strcmp(name, "msg.body[0]") == 0)
+            return "Try unplugging the frame for 10 seconds and plugging it back in.";
+        if (strcmp(name, "msg.body[1]") == 0)
+            return "If this keeps happening, call your helper.";
+        if (strcmp(name, "msg.body[2]") == 0) return "";
+    }
+    if (wifi_list_live()) {
+        slot = net_slot(name);
+        if (slot >= 0 && strstr(name, ".name")) {
+            r = row_at(slot);
+            return r ? r->ssid : "";
+        }
+        if (slot >= 0 && strstr(name, ".meta")) {
+            r = row_at(slot);
+            if (!r) return "";
+            if (r->disabled) {
+                if (r->reason[0]) return r->reason;
+                if (r->sec == BE_SEC_WPA3) return "Not supported yet";
+                return "Not supported";
+            }
+            if (strcmp(g_screen, "36-settings-wifi") == 0 && row_connected(r)) return "Connected";
+            if (r->sec == BE_SEC_OPEN) return "Open: not private";
+            return "Secured";
+        }
+        if (strcmp(name, "page") == 0) {
+            snprintf(g_wifi_line, sizeof g_wifi_line, "%d of %d", g_page + 1, wifi_pages());
+            return g_wifi_line;
+        }
+    }
+    if (strcmp(g_screen, "04e-wifi-wrong-password") == 0) {
+        if (g_open_warn && strcmp(name, "title") == 0) return "No password on this network";
+        if (g_open_warn && strcmp(name, "msg.title") == 0) return "";
+        if (g_open_warn && strcmp(name, "retry.label") == 0) return "Use it anyway";
+        if (g_fail_st == BE_UNREACHABLE && strcmp(name, "title") == 0)
+            return "Connected, but no address";
+        if (g_fail_st == BE_UNREACHABLE && strcmp(name, "msg.title") == 0) return "";
+        if (g_fail_st == BE_NOT_FOUND && strcmp(name, "msg.title") == 0)
+            return "That network isn't here";
+        if (g_fail_st == BE_ERR && strcmp(name, "msg.title") == 0)
+            return "The network didn't answer";
+        if (strcmp(name, "msg.body[0]") == 0) {
+            body = fail_body(0);
+            if (body) return body;
+        }
+        if (strcmp(name, "msg.body[1]") == 0) {
+            body = fail_body(1);
+            if (body) return body;
+        }
+        if (strcmp(name, "msg.body[2]") == 0) {
+            body = fail_body(2);
+            if (body) return body;
+        }
+    }
+    if (strcmp(g_screen, "03-wifi-password") == 0 ||
+        strcmp(g_screen, "04-wifi-connecting") == 0 ||
+        strcmp(g_screen, "04s-wifi-connected") == 0 ||
+        strcmp(g_screen, "04e-wifi-wrong-password") == 0)
+        return swap_home(layout_text);
+    return NULL;
+}
+
+/* Right-ellipsis so a long share link keeps the code visible. */
+static const char *fit_end(const char *s, int maxw, int style) {
+    static char buf[384];
+    const lv_font_t *font;
+    int n, lo, hi, best;
+    if (!s) s = "";
+    font = pf_font_for_style(style);
+    if (!font || maxw < 1) return s;
+    if (pf_type_width_px(font, s) <= maxw) return s;
+    n = (int)strlen(s);
+    lo = 0;
+    hi = n;
+    best = n;
+    while (lo <= hi) {
+        int mid = lo + (hi - lo) / 2;
+        int w;
+        size_t tail = (size_t)(n - mid);
+        if (tail + 4 >= sizeof buf) {
+            lo = mid + 1;
+            continue;
+        }
+        buf[0] = (char)0xE2;
+        buf[1] = (char)0x80;
+        buf[2] = (char)0xA6;
+        memcpy(buf + 3, s + mid, tail + 1);
+        w = pf_type_width_px(font, buf);
+        if (w <= maxw) {
+            best = mid;
+            hi = mid - 1;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    buf[0] = (char)0xE2;
+    buf[1] = (char)0x80;
+    buf[2] = (char)0xA6;
+    if (best > n) best = n;
+    memcpy(buf + 3, s + best, (size_t)(n - best) + 1);
+    return buf;
+}
+
+static const char *link_shown(const pf_el_t *el) {
+    const char *s = g_link;
+    if (strncmp(s, "https://", 8) == 0) s += 8;
+    if (!s[0]) return "";
+    return fit_end(s, el->w, (int)el->style);
+}
+
+static int detail_index(void) {
+    int i;
+    for (i = 0; i < g_src_n; i++) {
+        if (g_src_id[0] && strcmp(g_src_rows[i].id, g_src_id) == 0) return i;
+    }
+    return g_src_n > 0 ? 0 : -1;
+}
+
+static const char *pw_line(const be_source_status_t *st) {
+    return (st && st->has_password) ? "Saved (hidden)" : "None";
+}
+
+static const char *source_copy(const char *name) {
+    static char line[160];
+    int idx;
+    int slot;
+    if (!name || !source_live_screen()) return NULL;
+    if (source_rows_screen()) {
+        slot = -1;
+        if (src_index(name, &slot) && slot >= 0 && slot < g_src_n) {
+            if (strstr(name, ".name")) return g_src_rows[slot].title;
+            if (strstr(name, ".sub")) return g_src_st[slot].subtitle;
+            if (strstr(name, ".status") && !strstr(name, "icon"))
+                return g_src_st[slot].status_line;
+        }
+    }
+    if (strcmp(g_screen, "09-done") == 0) {
+        if (strcmp(name, "conn[1].value") == 0 && g_src_n >= 1) return g_src_rows[0].host;
+        if (strcmp(name, "conn[2].value") == 0 && g_src_n >= 2) return g_src_rows[1].host;
+    }
+    if (strcmp(g_screen, "30-settings") == 0 && strcmp(name, "set.sources.value") == 0) {
+        snprintf(line, sizeof line, "%d source%s", g_src_n, g_src_n == 1 ? "" : "s");
+        return line;
+    }
+    if (strncmp(g_screen, "07", 2) != 0) return NULL;
+    idx = detail_index();
+    if (strcmp(name, "title") == 0 && idx >= 0) return g_src_rows[idx].title;
+    if ((strcmp(g_screen, "07c-remove-confirm") == 0 ||
+         strcmp(g_screen, "07h-remove-holding") == 0 ||
+         strcmp(g_screen, "07l-remove-last-source") == 0) &&
+        strcmp(name, "dlg.title") == 0) {
+        const char *title = idx >= 0 ? g_src_rows[idx].title : "";
+        snprintf(line, sizeof line, "Remove \xe2\x80\x9c%s\xe2\x80\x9d?", title);
+        return line;
+    }
+    if (idx < 0) return NULL;
+    if (strcmp(g_screen, "07z-source-storage-full") == 0) {
+        if (strcmp(name, "info[0].value") == 0) return "Synology shared album";
+        if (strcmp(name, "info[1].value") == 0) return g_src_st[idx].link_tail;
+        if (strcmp(name, "info[3].value") == 0) return g_src_st[idx].status_line;
+        return NULL;
+    }
+    if (strcmp(g_screen, "07-source-detail") == 0 ||
+        strcmp(g_screen, "07y-source-detail-syncing") == 0) {
+        int syncing = strcmp(g_screen, "07y-source-detail-syncing") == 0;
+        if (strcmp(name, "info[0].value") == 0) return "Synology shared album";
+        if (strcmp(name, "info[1].value") == 0) return g_src_st[idx].link_tail;
+        if (strcmp(name, "info[2].value") == 0) return pw_line(&g_src_st[idx]);
+        if (strcmp(name, "info[3].value") == 0) return g_src_st[idx].cert;
+        if (syncing && strcmp(name, "info[4].value") == 0) return "First copy still running";
+        if (syncing && strcmp(name, "info[5].value") == 0) return g_src_st[idx].status_line;
+        if (!syncing && strcmp(name, "info[4].value") == 0) return g_src_st[idx].status_line;
+    }
+    return NULL;
+}
+
+static void clock_hm(int mins, char *buf, size_t n) {
+    int h, m;
+    const char *ap;
+    if (mins < 0) mins = 0;
+    mins %= 24 * 60;
+    h = mins / 60;
+    m = mins % 60;
+    ap = h >= 12 ? "PM" : "AM";
+    h %= 12;
+    if (h == 0) h = 12;
+    snprintf(buf, n, "%d:%02d %s", h, m, ap);
+}
+
+static const char *sleep_window_text(const be_prefs_t *p) {
+    static char buf[64];
+    char a[24], b[24];
+    int off = 22 * 60;
+    int on = 7 * 60;
+    if (p) {
+        off = p->sleep_off_min;
+        on = p->sleep_on_min;
+    }
+    clock_hm(off, a, sizeof a);
+    clock_hm(on, b, sizeof b);
+    snprintf(buf, sizeof buf, "%s \xe2\x80\x93 %s", a, b);
+    return buf;
+}
+
+#ifndef PF_BUILD_SHA
+#define PF_BUILD_SHA "unknown"
+#endif
+
+static const char *version_line(void) {
+    static char ver[48];
+    /* The ready-file writer stays out of the screenshot and asan binaries. */
+    snprintf(ver, sizeof ver, "Version %.12s", PF_BUILD_SHA);
+    return ver;
+}
+
+static const char *screen_value_text(void) {
+    static char buf[64];
+    const char *theme = "Auto";
+    be_prefs_t p;
+    if (be_prefs_get(&p) != BE_OK) return NULL;
+    if (p.theme == 1) theme = "Day";
+    else if (p.theme == 2) theme = "Night";
+    if (p.dark_off) snprintf(buf, sizeof buf, "%s, off at night", theme);
+    else snprintf(buf, sizeof buf, "%s", theme);
+    return buf;
+}
+
+/* Landscape Settings is two pages of the same five slots. Page 2 borrows
+   the first two. The screenshot path never calls text_for. */
+static const char *settings_live_text(const char *name) {
+    static char page[16];
+    static char slide[96];
+    const char *lbl;
+    const char *screen;
+    if (!name || strcmp(g_screen, "30-settings") != 0) return NULL;
+    if (strcmp(name, "page") == 0) {
+        snprintf(page, sizeof page, "%d of 2", g_set_page + 1);
+        return page;
+    }
+    if (strcmp(name, "set.about.value") == 0) return version_line();
+    if (g_set_page > 0) {
+        if (strcmp(name, "set.sources.label") == 0) return "About & updates";
+        if (strcmp(name, "set.sources.value") == 0) return version_line();
+        if (strcmp(name, "set.wifi.label") == 0) return "Restart or reset";
+        if (strcmp(name, "set.wifi.value") == 0) return "";
+    }
+    if (g_set_page == 0 && strcmp(name, "set.screen.value") == 0) {
+        screen = screen_value_text();
+        if (screen) return screen;
+    }
+    if (g_set_page == 0 && strcmp(name, "set.rotation.value") == 0)
+        return "Landscape";
+    if (strcmp(name, "set.slideshow.value") == 0 && g_prefs_ok) {
+        lbl = pf_interval_label(pf_interval_index(g_prefs.interval_s));
+        if (strncmp(lbl, "1 ", 2) == 0) lbl += 2;
+        if (g_prefs.shuffle)
+            snprintf(slide, sizeof slide, "Every %s, shuffled", lbl);
+        else
+            snprintf(slide, sizeof slide, "Every %s", lbl);
+        return slide;
+    }
+    return NULL;
+}
+
 static const char *text_for(const pf_el_t *el, const char *layout_text, void *ud) {
     const char *name = pf_str(el->name);
     const char *cap;
+    const char *set;
+    const char *wifi;
     (void)ud;
     cap = caption_text_for(name);
     if (cap) return cap;
+    set = settings_live_text(name);
+    if (set) return set;
+    wifi = wifi_text(name, layout_text);
+    if (wifi) return wifi;
     if (!g_pin && strcmp(g_screen, "32-settings-about") == 0 && name &&
         (strcmp(name, "about[3].value") == 0 || strcmp(name, "about[4].value") == 0)) {
         int n = 0;
@@ -1031,18 +2014,26 @@ static const char *text_for(const pf_el_t *el, const char *layout_text, void *ud
     if (g_show_slide && g_slide && strcmp(name, "status.line[0]") == 0 &&
         pf_slide_view(g_slide, now_ms()) == PF_VIEW_FAIL)
         return "Can't show some photos";
-    if (strcmp(g_screen, "03-wifi-password") == 0 && strcmp(name, "field.value") == 0)
+    if (name && strcmp(g_screen, "03-wifi-password") == 0 && strcmp(name, "field.value") == 0)
         return g_show ? g_password : bullets((int)strlen(g_password));
-    if (strcmp(g_screen, "06k-synology-keyboard") == 0 && strcmp(name, "field.value") == 0) {
-        if (g_focus == 2) return bullets((int)strlen(g_nas_pw));
-        return focus_buf();
+    if (name && strcmp(g_screen, "06k-synology-keyboard") == 0 && strcmp(name, "field.value") == 0)
+        return g_link;
+    if (name && strcmp(g_screen, "06kp-synology-password") == 0 && strcmp(name, "field.value") == 0)
+        return g_show ? g_share_pw : bullets((int)strlen(g_share_pw));
+    if (name && form_screen() && strcmp(name, "link.value") == 0)
+        return link_shown(el);
+    if (name && form_screen() && strcmp(name, "password.value") == 0)
+        return bullets((int)strlen(g_share_pw));
+    if (name && strcmp(g_screen, "06c-synology-checking") == 0 &&
+        strcmp(name, "msg.title") == 0 && g_check_label[0]) {
+        static char contacting[96];
+        snprintf(contacting, sizeof contacting, "Contacting \xe2\x80\x9c%s\xe2\x80\x9d", g_check_label);
+        return contacting;
     }
-    if (strcmp(g_screen, "06g-google-link") == 0 && strcmp(name, "field.value") == 0)
-        return g_google;
-    if (strcmp(g_screen, "06a-synology-form") == 0 && strcmp(name, "qc-id.value") == 0) return g_qc;
-    if (strcmp(g_screen, "06a-synology-form") == 0 && strcmp(name, "account.value") == 0) return g_account;
-    if (strcmp(g_screen, "06a-synology-form") == 0 && strcmp(name, "password.value") == 0)
-        return bullets((int)strlen(g_nas_pw));
+    if (name) {
+        const char *live = source_copy(name);
+        if (live) return live;
+    }
     if (keyboard_screen() && strncmp(name, "key.", 4) == 0 && strstr(name, ".label")) {
         char id[32];
         const char *face;
@@ -1059,6 +2050,11 @@ static const char *text_for(const pf_el_t *el, const char *layout_text, void *ud
             (!layout_text || strcmp(face, layout_text) != 0))
             return face;
     }
+    if (name && strcmp(name, "sleep.value") == 0 &&
+        strcmp(g_screen, "08-preferences") == 0 && g_L && !g_L->portrait) {
+        be_prefs_t p;
+        if (be_prefs_get(&p) == BE_OK && p.sleep_scheduled) return sleep_window_text(&p);
+    }
     if (strcmp(name, "interval.value") == 0 && g_prefs_ok) {
         const char *lbl = pf_interval_label(pf_interval_index(g_prefs.interval_s));
         if (!layout_text || strcmp(lbl, layout_text) != 0) return lbl;
@@ -1074,8 +2070,33 @@ static const char *text_for(const pf_el_t *el, const char *layout_text, void *ud
     return NULL;
 }
 
-static void rearm_press(void) {
+/* lv_screen_load does not delete the previous screen, so the slideshow
+   zone stays press-locked. The lift would be CLICKED on that zone and
+   dispatched under the new screen name. Drop the press. wait_until_release
+   keeps the fingers that are still down from pressing a Settings row. */
+static void drop_leaving_press(void) {
     lv_indev_t *in = lv_indev_get_next(NULL);
+    while (in) {
+        if (in->type == LV_INDEV_TYPE_POINTER) {
+            in->wait_until_release = 1;
+            in->pointer.act_obj = NULL;
+            in->pointer.last_pressed = NULL;
+            in->pointer.last_hovered = NULL;
+            in->pointer.pressed = 0;
+            in->pointer.scroll_obj = NULL;
+        }
+        in = lv_indev_get_next(in);
+    }
+}
+
+static void rearm_press(void) {
+    lv_indev_t *in;
+    /* A rebuild while this contact is still down must not arm a new press. */
+    if (g_swallow) {
+        drop_leaving_press();
+        return;
+    }
+    in = lv_indev_get_next(NULL);
     while (in) {
         if (in->wait_until_release && lv_indev_get_state(in) == LV_INDEV_STATE_PRESSED)
             in->wait_until_release = 0;
@@ -1105,7 +2126,11 @@ static void open_settings_from_hold(void) {
     g_slide_gest = 0;
     g_show_slide = 0;
     g_swallow = 1;
+    g_set_page = 0;
     go("30-settings");
+    /* Before the next indev read. g_swallow's synthetic release is otherwise
+       the zone click, and rearm_press would clear the drop on the rebuild. */
+    drop_leaving_press();
 }
 
 int pf_app_consume_pointer(void) {
@@ -1303,6 +2328,8 @@ void pf_app_init(const char *config_dir, const char *photo_cli) {
     if (g_ui_timer) lv_timer_pause(g_ui_timer);
     g_dirty = 1;
     g_opened = now_ms();
+    /* Welcome is already showing. go() is what normally arms the passive scan. */
+    wifi_note();
 }
 
 static void watch_close(void) {
@@ -1345,6 +2372,8 @@ static void open_user_or_defaults(int setup) {
     if (g_photos) pf_show_set_portrait(g_photos, g_portrait);
     if (g_photos) pf_show_defer_present(g_photos, 1);
     g_slide = g_photos ? pf_show_slide(g_photos) : NULL;
+    g_link_sent = -1;
+    g_sync_sent = -1;
     bind_slide_prefs();
     g_samples_return = 0;
     watch_user_dir();
@@ -1363,6 +2392,8 @@ static void show_samples(void) {
     if (g_photos) pf_show_set_portrait(g_photos, g_portrait);
     if (g_photos) pf_show_defer_present(g_photos, 1);
     g_slide = g_photos ? pf_show_slide(g_photos) : NULL;
+    g_link_sent = -1;
+    g_sync_sent = -1;
     bind_slide_prefs();
     watch_user_dir();
     enter_slideshow();
@@ -1402,6 +2433,10 @@ static void leave_splash(void) {
     }
     go("01-welcome");
     apply_ready_light(1);
+}
+
+int pf_app_past_splash(void) {
+    return g_boot_ready && !g_splashing;
 }
 
 void pf_app_boot_begin(void) {
@@ -1495,12 +2530,20 @@ uint32_t pf_app_next_ms(void) {
     if (g_dirty) return 0;
     if (g_wait && strcmp(g_screen, "04-wifi-connecting") == 0)
         w = sooner_ms(w, g_until, t);
-    if (strcmp(g_screen, "12-power-menu") == 0)
-        w = sooner_ms(w, g_opened + 30000, t);
+    if (strcmp(g_screen, "12-power-menu") == 0 && g_menu_deadline > 0)
+        w = sooner_ms(w, g_menu_deadline, t);
     if (strcmp(g_screen, "11-recovery-confirm") == 0)
         w = sooner_ms(w, g_opened + 60000, t);
-    if (settings_screen())
+    if (settings_tree())
         w = sooner_ms(w, g_opened + 120000, t);
+    if (g_show_until > 0)
+        w = sooner_ms(w, g_show_until, t);
+    if (!g_pin && g_wifi) {
+        pf_wifi_scr_t c = wifi_class(g_screen);
+        if (c == PF_WIFI_01 || c == PF_WIFI_02 || c == PF_WIFI_02E || c == PF_WIFI_36)
+            w = sooner_ms(w, t + 1000, t);
+        w = pf_loop_wait_ms(w, be_wifi_next_ms(t));
+    }
     if (g_hold_note_until > 0)
         w = sooner_ms(w, g_hold_note_until, t);
     if (g_show_slide && g_photos && !g_pin)
@@ -1552,6 +2595,10 @@ void pf_app_wake_drain(void) {
     pf_show_drain(g_photos);
 }
 
+int pf_app_wpa_fd(void) { return be_wifi_fd(); }
+
+void pf_app_wpa_drain(void) { be_wifi_pump(now_ms()); }
+
 static int live_photo(const pf_el_t *el, int portrait, pf_photo_frame_t *out, void *ud) {
     const uint8_t *px;
     int w, h, st;
@@ -1576,10 +2623,19 @@ void pf_app_render(void) {
         int w, h, st;
         /* Same slideshow, same bitmap size. The source may be another slot.
            Retarget and invalidate once. Any other screen builds the layout. */
-        if (id && strcmp(id, "20-slideshow") == 0 &&
-            pf_show_frame(g_photos, &px, &w, &h, &st) == 0 &&
-            pf_render_same_photo(px, w, h, st))
-            return;
+        if (pf_show_frame(g_photos, &px, &w, &h, &st) == 0) {
+            const pf_layout_t *chip;
+            if (id && strcmp(id, "20-slideshow") == 0 &&
+                pf_render_same_photo(px, w, h, st))
+                return;
+            chip = id ? pf_layout_get(id, g_portrait) : NULL;
+            /* A two-finger hold paints its own panel. The chip shortcut
+               would leave that panel up, or skip drawing it. */
+            if (!g_hold_on && chip && pf_render_room_chip(chip, px, w, h)) {
+                g_L = chip;
+                return;
+            }
+        }
     }
     if (g_blank) {
         pf_render_blank(1280, 800);
@@ -1637,6 +2693,8 @@ void pf_app_render(void) {
         return;
     }
     load_prefs();
+    if (wifi_list_live()) wifi_rows_load();
+    if (source_live_screen()) load_sources_ui();
     memset(&opt, 0, sizeof opt);
     opt.night = g_night;
     opt.text_for = text_for;
@@ -1650,6 +2708,10 @@ void pf_app_render(void) {
     opt.hit_off = hit_off_cb;
     opt.icon_color = icon_color_cb;
     opt.action_off = action_off_cb;
+    opt.hide_el = hide_cb;
+    opt.icon_level = icon_level_cb;
+    opt.icon_id = icon_id_cb;
+    opt.text_color = text_color_cb;
     if (g_show_slide) opt.photo_for = live_photo;
     if (g_show_slide && g_slide && pf_slide_paused(g_slide)) opt.pause_is_play = 1;
     opt.dots_live = 1;
@@ -1720,12 +2782,49 @@ void pf_app_idle(void) {
        The 10 s sample chip starts from that present, not from the copy. */
     if (g_photos) pf_show_presented(g_photos, t);
     int down = 0;
-    if (g_wait && strcmp(g_screen, "04-wifi-connecting") == 0 && t >= g_until) {
-        g_wait = 0;
-        if (g_pending == BE_OK) {
-            if (g_wifi) pf_wifi_sched_connect_ok(g_wifi);
-            go("04s-wifi-connected");
-        } else go("04e-wifi-wrong-password");
+    if (!g_pin) be_wifi_pump(t);
+    if (!g_pin && g_wait && strcmp(g_screen, "04-wifi-connecting") == 0) {
+        be_status_t st = BE_ERR;
+        int phase = be_wifi_connect_phase();
+        if (phase != g_phase_seen) {
+            g_phase_seen = phase;
+            g_dirty = 1;
+        }
+        if (be_wifi_connect_take(&st)) {
+            g_wait = 0;
+            if (st == BE_OK) {
+                if (g_wifi) pf_wifi_sched_connect_ok(g_wifi);
+                go("04s-wifi-connected");
+            } else {
+                g_fail_st = st;
+                go("04e-wifi-wrong-password");
+            }
+        } else if (be_wifi_connect_busy()) {
+            if (t >= g_until) {
+                be_wifi_cancel();
+                g_wait = 0;
+                g_fail_st = BE_ERR;
+                go("04e-wifi-wrong-password");
+            }
+        } else if (t >= g_until) {
+            g_wait = 0;
+            if (g_pending == BE_OK) {
+                if (g_wifi) pf_wifi_sched_connect_ok(g_wifi);
+                go("04s-wifi-connected");
+            } else {
+                g_fail_st = g_pending;
+                go("04e-wifi-wrong-password");
+            }
+        }
+    }
+    if (!g_pin && g_wait && strcmp(g_screen, "06c-synology-checking") == 0) {
+        be_link_result_t result = BE_LINK_NONE;
+        if (be_source_check_poll(t, &result)) finish_link_check(result);
+    }
+    if (g_show && g_show_until && t >= g_show_until) {
+        g_show = 0;
+        g_show_until = 0;
+        g_dirty = 1;
     }
     if (g_splashing && g_splash) {
         int64_t boot = clock_ms(CLOCK_BOOTTIME);
@@ -1749,10 +2848,40 @@ void pf_app_idle(void) {
         }
     }
     if (g_wifi && !g_pin && !g_splashing) {
+        int radio = be_wifi_radio_down();
+        pf_wifi_scr_t wc = wifi_class(g_screen);
         pf_wifi_sched_tick(g_wifi, t);
-        if (!g_blank && wifi_class(g_screen) == PF_WIFI_02) {
-            const char *id = pf_wifi_sched_list_screen(g_wifi);
-            if (id && strcmp(g_screen, id) != 0) go(id);
+        if (g_radio_was && !radio &&
+            (wc == PF_WIFI_01 || wc == PF_WIFI_02 || wc == PF_WIFI_02E || wc == PF_WIFI_36))
+            pf_wifi_sched_scan_again(g_wifi, t);
+        g_radio_was = radio;
+        /* A scan that lands between press and release must not replace the
+           object LVGL will click. The list is applied on the idle after lift. */
+        if (!finger_down_now()) {
+            if (!g_blank && (wc == PF_WIFI_02 || wc == PF_WIFI_02E)) {
+                if (pf_wifi_sched_radio_error(g_wifi)) {
+                    if (strcmp(g_screen, "02e-wifi-none") != 0) go("02e-wifi-none");
+                } else {
+                    const char *id = pf_wifi_sched_list_screen(g_wifi);
+                    if (id && strcmp(g_screen, id) != 0) go(id);
+                }
+            }
+            if (wc == PF_WIFI_02 || wc == PF_WIFI_36) {
+                unsigned stamp = wifi_stamp();
+                if (stamp != g_row_stamp) {
+                    g_row_stamp = stamp;
+                    g_dirty = 1;
+                }
+            }
+        }
+        if (be_wifi_drives_link() && g_slide) {
+            int up = be_wifi_link_up() ? 1 : 0;
+            int sync_ok = sources_sync_ok();
+            if (g_link_sent != up || g_sync_sent != sync_ok) {
+                pf_slide_set_link(g_slide, up, sync_ok, t);
+                g_link_sent = up;
+                g_sync_sent = sync_ok;
+            }
         }
     }
     /* Once at entry, on an inotify wake, or on each natural wake when
@@ -1762,9 +2891,8 @@ void pf_app_idle(void) {
         pf_app_sync_library();
     if (g_samples_return && g_show_slide && !g_pin && g_slide && pf_slide_auto_due(g_slide, t))
         show_samples();
-    if (strcmp(g_screen, "12-power-menu") == 0 && t - g_opened > 30000) {
-        go(g_back[0] ? g_back : "01-welcome");
-    }
+    if (strcmp(g_screen, "12-power-menu") == 0 && g_menu_deadline > 0 && t >= g_menu_deadline)
+        close_power_menu();
     if (strcmp(g_screen, "11-recovery-confirm") == 0 && t - g_opened > 60000) {
         go("01-welcome");
     }
@@ -1802,7 +2930,7 @@ void pf_app_idle(void) {
             watch_user_dir();
         }
     }
-    if (settings_screen() && t - g_opened > 120000)
+    if (settings_tree() && t - g_opened > 120000)
         return_to_slideshow(finger_down_now());
     if (g_dirty) {
         pf_app_render();
@@ -1813,13 +2941,20 @@ void pf_app_idle(void) {
 
 void pf_app_power(int action) {
     if (action == 2) {
-        if (strcmp(g_screen, "12-power-menu") != 0) go("12-power-menu");
-        else fprintf(stderr, "pf1007: power menu already open\n");
+        if (strcmp(g_screen, "12-power-menu") != 0) {
+            int from_slide = g_show_slide;
+            g_show_slide = 0;
+            go("12-power-menu");
+            g_menu_from_slide = from_slide;
+            g_menu_deadline = now_ms() + 30000;
+        } else {
+            fprintf(stderr, "pf1007: power menu already open\n");
+        }
         return;
     }
     if (action == 1) {
         if (strcmp(g_screen, "12-power-menu") == 0) {
-            go(g_back[0] ? g_back : "01-welcome");
+            close_power_menu();
             return;
         }
         g_blank = !g_blank;
@@ -1876,7 +3011,12 @@ void pf_app_test_launch(const char *config_dir, const char *photo_dir,
     else if (g_setup_done) {
         g_show_slide = 1;
         go("20e-no-photos-yet");
+    } else {
+        g_show_slide = 0;
+        go("01-welcome");
     }
+    g_menu_deadline = 0;
+    g_menu_from_slide = 0;
     g_dirty = 1;
 }
 
@@ -1918,12 +3058,43 @@ void pf_app_test_nav(int dir) {
 
 void pf_app_test_set_clock(int64_t (*now_fn)(void)) { g_now_override = now_fn; }
 
+void pf_app_test_open(const char *id) {
+    if (!id || pf_screen_find(id) < 0) return;
+    g_pin = 0;
+    g_show_slide = 0;
+    g_blank = 0;
+    go(id);
+}
+
 void pf_app_test_open_settings(void) {
     g_pin = 0;
     g_show_slide = 0;
+    g_set_page = 0;
     g_opened = now_ms();
     snprintf(g_screen, sizeof g_screen, "%s", "30-settings");
     g_dirty = 1;
+}
+
+void pf_app_test_open_wifi(void) {
+    g_pin = 0;
+    g_show_slide = 0;
+    g_from_settings = 0;
+    open_wifi_list();
+}
+
+const char *pf_app_test_text(const char *name) {
+    int i;
+    if (!g_L || !name) return NULL;
+    for (i = 0; i < g_L->n; i++) {
+        const char *n = pf_str(g_L->els[i].name);
+        const char *layout_text;
+        const char *live;
+        if (!n || strcmp(n, name) != 0) continue;
+        layout_text = pf_str(g_L->els[i].text);
+        live = text_for(&g_L->els[i], layout_text, NULL);
+        return live ? live : layout_text;
+    }
+    return NULL;
 }
 
 void pf_app_test_settings_done(void) {
@@ -1955,6 +3126,10 @@ const char *pf_app_test_path(void) {
     if (!g_slide) return "";
     return pf_slide_path(g_slide, pf_slide_shown(g_slide), g_portrait);
 }
+
+int pf_app_test_clicks(void) { return g_clicks; }
+
+int pf_app_test_unhandled(void) { return g_unhandled; }
 
 int pf_app_test_quiet(void) {
     const uint8_t *px;

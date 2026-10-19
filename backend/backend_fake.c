@@ -1,11 +1,15 @@
 #define _POSIX_C_SOURCE 200809L
 #include "backend.h"
 #include "store.h"
+#include "share_link.h"
+#include "share_secret.h"
 
 #include "config.h"
 
 #include <stdio.h>
 #include <string.h>
+
+static void source_script_reset(void);
 
 static int g_connected;
 static char g_ssid[64];
@@ -81,6 +85,7 @@ int be_init(const char *dir) {
     pf_store_init(dir);
     load_wifi();
     script_defaults();
+    source_script_reset();
     return 0;
 }
 
@@ -258,19 +263,6 @@ be_status_t be_source_add_synology(const char *qc_id, const char *account,
     return BE_OK;
 }
 
-be_status_t be_source_add_google(const char *code) {
-    be_source_t s;
-    if (!code || !code[0] || strcmp(code, "empty") == 0 || strcmp(code, "bad") == 0)
-        return BE_BAD_INPUT;
-    memset(&s, 0, sizeof s);
-    snprintf(s.id, sizeof s.id, "%s", code);
-    snprintf(s.kind, sizeof s.kind, "google");
-    snprintf(s.title, sizeof s.title, "example-album");
-    if (pf_store_source_upsert(&s) != 0) return BE_ERR;
-    pf_store_secret_put("src", code, code);
-    return BE_OK;
-}
-
 be_status_t be_source_check(const char *id) {
     if (!id || !id[0]) return BE_BAD_INPUT;
     if (pf_store_source_find(id, NULL) != 0) return BE_NOT_FOUND;
@@ -292,6 +284,433 @@ be_status_t be_source_remove(const char *id, int keep_photos) {
     return BE_OK;
 }
 
+#define SRC_CAP 32
+
+static be_link_result_t g_forced = BE_LINK_NONE;
+static int g_src_delay;
+static int g_src_wifi = 1;
+static int g_check_on;
+static int g_check_done;
+static int g_logged;
+static int64_t g_deadline;
+static be_link_result_t g_result = BE_LINK_NONE;
+static char g_pend_url[257];
+static char g_pend_pw[65];
+static char g_pend_id[64];
+static char g_pend_host[254];
+
+typedef struct {
+    char id[64];
+    int used;
+    int selfsigned;
+    be_sync_t sync;
+} src_meta_t;
+
+static src_meta_t g_meta[SRC_CAP];
+
+static void wipe_mem(void *p, size_t n) {
+    volatile unsigned char *v = p;
+    while (n--) *v++ = 0;
+}
+
+static void source_script_reset(void) {
+    g_forced = BE_LINK_NONE;
+    g_src_delay = 0;
+    g_src_wifi = 1;
+    g_check_on = 0;
+    g_check_done = 0;
+    g_logged = 0;
+    g_deadline = 0;
+    g_result = BE_LINK_NONE;
+    wipe_mem(g_pend_url, sizeof g_pend_url);
+    wipe_mem(g_pend_pw, sizeof g_pend_pw);
+    g_pend_id[0] = 0;
+    g_pend_host[0] = 0;
+    memset(g_meta, 0, sizeof g_meta);
+}
+
+static int eq_ci(const char *a, const char *b) {
+    if (!a || !b) return 0;
+    while (*a && *b) {
+        unsigned char ca = (unsigned char)*a++;
+        unsigned char cb = (unsigned char)*b++;
+        if (ca >= 'A' && ca <= 'Z') ca = (unsigned char)(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z') cb = (unsigned char)(cb - 'A' + 'a');
+        if (ca != cb) return 0;
+    }
+    return *a == 0 && *b == 0;
+}
+
+static const char *result_name(be_link_result_t r) {
+    switch (r) {
+    case BE_LINK_OK: return "ok";
+    case BE_LINK_NOT_SHARE: return "not_share_link";
+    case BE_LINK_UNSUPPORTED: return "unsupported";
+    case BE_LINK_BAD_PASSWORD: return "bad_password";
+    case BE_LINK_INVALID: return "link_invalid_or_expired";
+    case BE_LINK_RELAY: return "relay_unavailable";
+    case BE_LINK_CERT: return "cert_invalid";
+    case BE_LINK_NO_WIFI: return "no_wifi";
+    case BE_LINK_UNREACHABLE: return "unreachable";
+    case BE_LINK_SELFSIGNED: return "selfsigned";
+    default: return "none";
+    }
+}
+
+static void log_result(be_link_result_t r, const char *host) {
+    if (g_logged) return;
+    g_logged = 1;
+    fprintf(stderr, "pf1007: source result=%s host=%s\n", result_name(r),
+            host && host[0] ? host : "-");
+}
+
+static be_link_result_t classify_link(const pf_share_link_t *link, const char *pw) {
+    if (!g_src_wifi) return BE_LINK_NO_WIFI;
+    if (g_forced != BE_LINK_NONE) return g_forced;
+    if (pw && strcmp(pw, "bad-password") == 0) return BE_LINK_BAD_PASSWORD;
+    if (eq_ci(link->qc_id, "needpw") && (!pw || !pw[0])) return BE_LINK_BAD_PASSWORD;
+    if (eq_ci(link->qc_id, "relaydown")) return BE_LINK_RELAY;
+    if (eq_ci(link->qc_id, "badcert")) return BE_LINK_CERT;
+    if (eq_ci(link->qc_id, "expired")) return BE_LINK_INVALID;
+    if (eq_ci(link->qc_id, "offline")) return BE_LINK_UNREACHABLE;
+    if (eq_ci(link->qc_id, "selfsign")) return BE_LINK_SELFSIGNED;
+    if (eq_ci(link->qc_id, "notphoto")) return BE_LINK_NOT_SHARE;
+    return BE_LINK_OK;
+}
+
+static src_meta_t *meta_slot(const char *id, int create) {
+    int i, free_i = -1;
+    if (!id || !id[0]) return NULL;
+    for (i = 0; i < SRC_CAP; i++) {
+        if (g_meta[i].used && strcmp(g_meta[i].id, id) == 0) return &g_meta[i];
+        if (!g_meta[i].used && free_i < 0) free_i = i;
+    }
+    if (!create || free_i < 0) return NULL;
+    memset(&g_meta[free_i], 0, sizeof g_meta[free_i]);
+    snprintf(g_meta[free_i].id, sizeof g_meta[free_i].id, "%s", id);
+    g_meta[free_i].used = 1;
+    g_meta[free_i].sync = BE_SYNC_READY;
+    return &g_meta[free_i];
+}
+
+static void id_file(char *dst, size_t n, const char *id) {
+    char safe[64];
+    size_t i = 0;
+    const char *p = id ? id : "";
+    for (; *p && i + 1 < sizeof safe; p++) {
+        char c = *p;
+        int ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                 (c >= '0' && c <= '9') || c == '-' || c == '_';
+        safe[i++] = ok ? c : '_';
+    }
+    safe[i] = 0;
+    snprintf(dst, n, "secrets/synology-%s.conf", safe);
+}
+
+static int primary_id(char *id, size_t n) {
+    char buf[512];
+    char *line;
+    char *nl;
+    pf_share_link_t link;
+    size_t len = 0;
+    int rc = pf_share_secret_read("secrets/synology.conf", buf, sizeof buf, &len);
+    if (rc != 0) return rc;
+    line = strstr(buf, "share_url=");
+    if (!line) {
+        wipe_mem(buf, sizeof buf);
+        return -1;
+    }
+    line += 10;
+    nl = strchr(line, '\n');
+    if (nl) *nl = 0;
+    if (pf_share_link_normalize(line, &link) != PF_LINK_OK) {
+        wipe_mem(buf, sizeof buf);
+        return -1;
+    }
+    snprintf(id, n, "%s", link.qc_id);
+    wipe_mem(buf, sizeof buf);
+    return 0;
+}
+
+static void fill_tail(const char *url, char *dst, size_t n) {
+    const char *s = url ? url : "";
+    size_t len;
+    if (strncmp(s, "https://", 8) == 0) s += 8;
+    len = strlen(s);
+    if (n == 0) return;
+    if (len + 1 <= n) {
+        snprintf(dst, n, "%s", s);
+        return;
+    }
+    if (n < 4) {
+        dst[0] = 0;
+        return;
+    }
+    snprintf(dst, n, "…%s", s + (len - (n - 4)));
+}
+
+static void read_link_file(const char *rel, int *has_pw, char *tail, size_t tail_n) {
+    char buf[512];
+    char *u;
+    char *p;
+    char *nl;
+    size_t len = 0;
+    *has_pw = 0;
+    if (tail && tail_n) tail[0] = 0;
+    if (pf_share_secret_read(rel, buf, sizeof buf, &len) != 0) return;
+    u = strstr(buf, "share_url=");
+    p = strstr(buf, "\npassword=");
+    if (!p) p = strstr(buf, "password=");
+    if (u && tail && tail_n) {
+        u += 10;
+        nl = strchr(u, '\n');
+        if (nl) *nl = 0;
+        fill_tail(u, tail, tail_n);
+    }
+    if (p) {
+        if (*p == '\n') p++;
+        if (strncmp(p, "password=", 9) == 0) p += 9;
+        nl = strchr(p, '\n');
+        if (nl) *nl = 0;
+        *has_pw = p[0] ? 1 : 0;
+    }
+    wipe_mem(buf, sizeof buf);
+}
+
+be_status_t be_source_check_link(const char *url, const char *password) {
+    pf_share_link_t link;
+    pf_link_status_t fmt;
+    size_t pw_n;
+    if (!url) return BE_BAD_INPUT;
+    if (!password) password = "";
+    pw_n = strlen(password);
+    if (pw_n > 64) return BE_BAD_INPUT;
+    wipe_mem(g_pend_pw, sizeof g_pend_pw);
+    g_check_on = 0;
+    g_check_done = 0;
+    g_logged = 0;
+    g_deadline = 0;
+    g_pend_url[0] = 0;
+    g_pend_id[0] = 0;
+    g_pend_host[0] = 0;
+    fmt = pf_share_link_normalize(url, &link);
+    if (fmt != PF_LINK_OK) {
+        g_result = (fmt == PF_LINK_NOT_SUPPORTED) ? BE_LINK_UNSUPPORTED : BE_LINK_NOT_SHARE;
+        g_check_done = 1;
+        log_result(g_result, "-");
+        return BE_OK;
+    }
+    g_result = classify_link(&link, password);
+    snprintf(g_pend_url, sizeof g_pend_url, "%s", link.url);
+    memcpy(g_pend_pw, password, pw_n + 1);
+    snprintf(g_pend_id, sizeof g_pend_id, "%s", link.qc_id);
+    snprintf(g_pend_host, sizeof g_pend_host, "%s", link.host);
+    if (g_src_delay <= 0) {
+        g_check_done = 1;
+        log_result(g_result, g_pend_host);
+    } else {
+        g_check_on = 1;
+    }
+    return BE_OK;
+}
+
+int be_source_check_poll(int64_t now_ms, be_link_result_t *result) {
+    if (!g_check_done) {
+        if (!g_check_on) return 0;
+        if (g_deadline == 0) g_deadline = now_ms + (int64_t)g_src_delay;
+        if (now_ms < g_deadline) return 0;
+        g_check_done = 1;
+        g_check_on = 0;
+        log_result(g_result, g_pend_host);
+    }
+    if (result) *result = g_result;
+    return 1;
+}
+
+void be_source_check_cancel(void) {
+    g_check_on = 0;
+    g_check_done = 0;
+    g_result = BE_LINK_NONE;
+    g_deadline = 0;
+    wipe_mem(g_pend_url, sizeof g_pend_url);
+    wipe_mem(g_pend_pw, sizeof g_pend_pw);
+    g_pend_id[0] = 0;
+    g_pend_host[0] = 0;
+}
+
+be_status_t be_source_add(const char *url, const char *password) {
+    pf_share_link_t link;
+    char rel[192];
+    char extra[192];
+    char pid[64];
+    int primary;
+    int rc;
+    be_source_t row;
+    src_meta_t *m;
+    if (!url) return BE_ERR;
+    if (!password) password = "";
+    if (!g_check_done) return BE_ERR;
+    if (g_result != BE_LINK_OK && g_result != BE_LINK_SELFSIGNED) return BE_ERR;
+    if (pf_share_link_normalize(url, &link) != PF_LINK_OK) return BE_ERR;
+    if (strcmp(link.url, g_pend_url) != 0 || strcmp(password, g_pend_pw) != 0) return BE_ERR;
+    rc = primary_id(pid, sizeof pid);
+    if (rc == -2) {
+        fprintf(stderr, "pf1007: source secret refused\n");
+        return BE_ERR;
+    }
+    primary = (rc != 0) || strcmp(pid, link.qc_id) == 0;
+    if (primary) snprintf(rel, sizeof rel, "secrets/synology.conf");
+    else id_file(rel, sizeof rel, link.qc_id);
+    if (pf_share_secret_write(rel, link.url, password) != 0) return BE_ERR;
+    if (primary) {
+        id_file(extra, sizeof extra, link.qc_id);
+        pf_config_remove(extra);
+    }
+    memset(&row, 0, sizeof row);
+    snprintf(row.id, sizeof row.id, "%s", link.qc_id);
+    snprintf(row.kind, sizeof row.kind, "synology");
+    snprintf(row.title, sizeof row.title, "%s", link.qc_id);
+    {
+        size_t hn = strlen(link.host);
+        if (hn >= sizeof row.host) hn = sizeof row.host - 1;
+        memcpy(row.host, link.host, hn);
+        row.host[hn] = 0;
+    }
+    if (pf_store_source_upsert(&row) != 0) {
+        pf_config_remove(rel);
+        return BE_ERR;
+    }
+    if (pf_share_cache_write(link.qc_id, "source\n") != 0) return BE_ERR;
+    m = meta_slot(link.qc_id, 1);
+    if (m) m->selfsigned = (g_result == BE_LINK_SELFSIGNED);
+    wipe_mem(g_pend_pw, sizeof g_pend_pw);
+    return BE_OK;
+}
+
+static int promote_next(void) {
+    be_source_t list[32];
+    char rel[192];
+    char buf[512];
+    size_t len = 0;
+    int n = 0;
+    int rc;
+    if (pf_store_sources(list, 32, &n) != 0 || n < 1) return 0;
+    id_file(rel, sizeof rel, list[0].id);
+    rc = pf_share_secret_read(rel, buf, sizeof buf, &len);
+    if (rc == -2) {
+        fprintf(stderr, "pf1007: source secret refused\n");
+        return -1;
+    }
+    if (rc != 0) return 0;
+    if (pf_config_write("secrets/synology.conf", buf, len, 1) != 0) {
+        wipe_mem(buf, sizeof buf);
+        return -1;
+    }
+    wipe_mem(buf, sizeof buf);
+    pf_config_remove(rel);
+    return 0;
+}
+
+be_status_t be_source_drop(const char *id, int keep_photos) {
+    char pid[64];
+    char rel[192];
+    char crel[128];
+    char safe[64];
+    size_t i = 0;
+    const char *p;
+    int owns = 0;
+    int wiped = 0;
+    int rc;
+    if (!id || !id[0]) return BE_BAD_INPUT;
+    if (pf_store_source_find(id, NULL) != 0) return BE_NOT_FOUND;
+    rc = primary_id(pid, sizeof pid);
+    if (rc == -2) {
+        fprintf(stderr, "pf1007: source secret refused\n");
+        pf_config_remove("secrets/synology.conf");
+        wiped = 1;
+        rc = -1;
+    }
+    if (rc == 0 && strcmp(pid, id) == 0) owns = 1;
+    if (pf_store_source_remove(id) != 0) return BE_ERR;
+    if (owns) pf_config_remove("secrets/synology.conf");
+    id_file(rel, sizeof rel, id);
+    pf_config_remove(rel);
+    pf_store_secret_del("src", id);
+    {
+        int s;
+        for (s = 0; s < SRC_CAP; s++) {
+            if (g_meta[s].used && strcmp(g_meta[s].id, id) == 0)
+                memset(&g_meta[s], 0, sizeof g_meta[s]);
+        }
+    }
+    if (owns || wiped) promote_next();
+    p = id;
+    for (; *p && i + 1 < sizeof safe; p++) {
+        char c = *p;
+        int ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                 (c >= '0' && c <= '9') || c == '-' || c == '_';
+        safe[i++] = ok ? c : '_';
+    }
+    safe[i] = 0;
+    snprintf(crel, sizeof crel, "cache/%s", safe);
+    if (keep_photos) pf_share_cache_write(id, "kept\n");
+    else pf_config_remove(crel);
+    return BE_OK;
+}
+
+be_status_t be_source_status(const char *id, be_source_status_t *out) {
+    be_source_t row;
+    src_meta_t *m;
+    char rel[192];
+    char pid[64];
+    int has_pw = 0;
+    be_sync_t sync = BE_SYNC_READY;
+    int selfsigned = 0;
+    if (!id || !id[0] || !out) return BE_BAD_INPUT;
+    memset(out, 0, sizeof *out);
+    if (pf_store_source_find(id, &row) != 0) return BE_NOT_FOUND;
+    m = meta_slot(id, 0);
+    if (m) {
+        sync = m->sync;
+        selfsigned = m->selfsigned;
+    }
+    if (primary_id(pid, sizeof pid) == 0 && strcmp(pid, id) == 0)
+        snprintf(rel, sizeof rel, "secrets/synology.conf");
+    else
+        id_file(rel, sizeof rel, id);
+    read_link_file(rel, &has_pw, out->link_tail, sizeof out->link_tail);
+    out->sync = sync;
+    out->has_password = has_pw;
+    snprintf(out->cert, sizeof out->cert, "%s",
+             selfsigned ? "Own certificate" : "Valid · name matches");
+    if (sync == BE_SYNC_CHECKING) snprintf(out->status_line, sizeof out->status_line, "Checking");
+    else if (sync == BE_SYNC_SYNCING) snprintf(out->status_line, sizeof out->status_line, "Syncing");
+    else if (sync == BE_SYNC_PROBLEM || sync == BE_SYNC_FULL)
+        snprintf(out->status_line, sizeof out->status_line, "Problem");
+    else snprintf(out->status_line, sizeof out->status_line, "Ready");
+    if (sync == BE_SYNC_CHECKING)
+        snprintf(out->subtitle, sizeof out->subtitle, "Synology NAS · checking");
+    else if (sync == BE_SYNC_SYNCING)
+        snprintf(out->subtitle, sizeof out->subtitle, "Copying photos");
+    else if (sync == BE_SYNC_FULL)
+        snprintf(out->subtitle, sizeof out->subtitle, "The frame is full");
+    else if (sync == BE_SYNC_PROBLEM)
+        snprintf(out->subtitle, sizeof out->subtitle, "Problem");
+    else
+        snprintf(out->subtitle, sizeof out->subtitle, "Synology NAS");
+    (void)row;
+    return BE_OK;
+}
+
+void be_source_script_result(be_link_result_t forced) { g_forced = forced; }
+void be_source_script_delay(int ms) { g_src_delay = ms < 0 ? 0 : ms; }
+void be_source_script_wifi(int up) { g_src_wifi = up ? 1 : 0; }
+
+void be_source_script_sync(const char *id, be_sync_t state) {
+    src_meta_t *m = meta_slot(id, 1);
+    if (m) m->sync = state;
+}
+
 be_status_t be_prefs_get(be_prefs_t *prefs) {
     if (!prefs) return BE_BAD_INPUT;
     if (pf_store_prefs_get(prefs) != 0) return BE_ERR;
@@ -310,4 +729,29 @@ be_status_t be_setup_done(void) {
     p.setup_done = 1;
     if (pf_store_prefs_set(&p) != 0) return BE_ERR;
     return BE_OK;
+}
+
+int be_wifi_fd(void) { return -1; }
+void be_wifi_pump(int64_t now_ms) { (void)now_ms; }
+int be_wifi_connect_busy(void) { return 0; }
+int be_wifi_connect_phase(void) { return -1; }
+int be_wifi_connect_take(be_status_t *st) {
+    if (st) *st = BE_OK;
+    return 0;
+}
+be_status_t be_wifi_forget(const char *ssid) {
+    if (ssid && g_ssid[0] && strcmp(ssid, g_ssid) == 0) {
+        g_connected = 0;
+        g_ssid[0] = 0;
+        remember_wifi();
+    }
+    return BE_OK;
+}
+int be_wifi_link_up(void) { return g_connected; }
+void be_wifi_cancel(void) {}
+int be_wifi_drives_link(void) { return 0; }
+int be_wifi_radio_down(void) { return 0; }
+uint32_t be_wifi_next_ms(int64_t now_ms) {
+    (void)now_ms;
+    return UINT32_MAX;
 }

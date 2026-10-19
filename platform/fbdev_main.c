@@ -7,6 +7,7 @@
 #include "touch_svc.h"
 #include "trace.h"
 #include "render.h"
+#include "ready.h"
 #include "config.h"
 #include "src/sources/synology.h"
 
@@ -27,14 +28,15 @@
 #include <sys/timerfd.h>
 
 static lv_display_t *g_disp;
+static uint8_t *g_fb;
+static int g_fb_w, g_fb_h, g_fb_stride;
 static volatile sig_atomic_t g_quit;
+static int g_own_flush;
 
 static void on_quit(int sig) {
     (void)sig;
     g_quit = 1;
 }
-static uint8_t *g_fb;
-static int g_fb_w, g_fb_h, g_fb_stride;
 
 /* Second mapping of the fb the driver already opened. Tests never call this.
    Stock PARTIAL flush would also rotate the rect; this is the path the
@@ -89,6 +91,8 @@ static void frame_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px) 
                          panel, panel_stride, panel_copy);
     }
     lv_display_flush_ready(disp);
+    /* After the pixels. B0/B1/B2 stay quiet; the first later frame writes once. */
+    pf_ready_on_present(pf_app_past_splash());
 }
 
 static uint32_t tick_cb(void) {
@@ -110,6 +114,13 @@ static int open_named(const char *want) {
         return -1;
     }
     return open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+}
+
+/* ENODEV or a short read leaves the old fd stuck. Close and open again. */
+static int open_touch(void) {
+    int fd = open_named("silead_ts");
+    if (fd >= 0) pf_touch_svc_seed(fd, NULL);
+    return fd;
 }
 
 static int poll_ms(uint32_t wait) {
@@ -145,7 +156,6 @@ int main(int argc, char **argv) {
     int timerfd;
     pf_power_t power;
     pf_backlight_t *bl;
-    char path[256];
     uint32_t lv_next = 0;
 
     if (pf_cli_parse(argc, argv, &cli) != 0) {
@@ -156,6 +166,8 @@ int main(int argc, char **argv) {
         pf_screen_list_print();
         return 0;
     }
+    /* --screen is a dev pin. It must not publish ready. */
+    if (cli.screen) pf_ready_set_dev_only(1);
     config = cli.config_dir;
 
     lv_init();
@@ -172,35 +184,39 @@ int main(int argc, char **argv) {
         fprintf(stderr, "pf1007: /dev/fb0 unavailable\n");
         return 1;
     }
+    /* Drop a ready file left by a crash before this process presents. */
+    pf_ready_on_exit();
     /* Physical fb is 800x1280. ROTATION_270 matches SPEC §4.2 R0:
        panel(px,py) -> logical(lx=py, ly=799-px). ROTATION_90 does not. */
     lv_display_set_rotation(disp, LV_DISPLAY_ROTATION_270);
-    if (map_fb() == 0)
+    if (map_fb() == 0) {
         lv_display_set_flush_cb(disp, frame_flush);
-    else
+        g_own_flush = 1;
+    } else {
         fprintf(stderr, "pf1007: framebuffer map failed; stock flush kept\n");
+    }
     g_disp = disp;
     pf_touch_svc_init(disp);
 
-    if (pf_input_scan_dir("/dev/input", "silead_ts", pf_evdev_read_name, NULL, path, sizeof path) == 0)
-        tfd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
-    else
-        fprintf(stderr, "pf1007: silead_ts not found\n");
     /* The kernel omits ABS values that still equal the device's current
        value. After a restart the first event can drop X or Y, and a zeroed
        slot would read that axis as 0. Seed from this same read-only fd. */
-    if (tfd >= 0) pf_touch_svc_seed(tfd, NULL);
+    tfd = open_touch();
 
     pfd = open_named("axp20x-pek");
     pf_power_init(&power);
     pf_app_init(config, cli.photo_dir);
+    bl = pf_backlight_sysfs(NULL);
+    if (!bl) fprintf(stderr, "pf1007: backlight unavailable\n");
+    pf_app_set_backlight(bl);
     {
         struct sigaction sa;
         char photo[512];
         memset(&sa, 0, sizeof sa);
         sa.sa_handler = on_quit;
         sigemptyset(&sa.sa_mask);
-        /* No SA_RESTART: poll must return so shutdown can join the fetcher. */
+        /* No SA_RESTART: poll returns so the loop can unlink the ready file
+           and join the fetcher. */
         sigaction(SIGTERM, &sa, NULL);
         sigaction(SIGINT, &sa, NULL);
         if (pf_config_resolve_photo_dir(cli.photo_dir, photo, sizeof photo) != 0)
@@ -211,9 +227,6 @@ int main(int argc, char **argv) {
         else
             pf_synology_service_start(pf_config_dir(), photo);
     }
-    bl = pf_backlight_sysfs(NULL);
-    if (!bl) fprintf(stderr, "pf1007: backlight unavailable\n");
-    pf_app_set_backlight(bl);
     if (cli.screen) pf_app_jump(cli.screen);
     else {
         /* B0 is the first flush. Then seed contacts that are already down, then load. */
@@ -221,16 +234,20 @@ int main(int argc, char **argv) {
         if (tfd >= 0) pf_touch_svc_fd(tfd, now_ms());
         pf_app_boot_finish();
     }
+    /* Stock flush has no hook. The handoff present already ran inside boot. */
+    if (!g_own_flush) pf_ready_on_present(pf_app_past_splash());
     timerfd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
 
-    for (;;) {
+    while (!g_quit) {
         uint32_t extra = pf_loop_wait_ms(pf_app_next_ms(), pf_power_next_ms(&power, now_ms()));
         uint32_t wait = pf_loop_wait_ms(lv_next, extra);
-        struct pollfd fds[5];
+        struct pollfd fds[6];
         int np = 0;
         int ix_touch = -1, ix_power = -1, ix_timer = -1, ix_wake = -1, ix_watch = -1;
+        int ix_wpa = -1;
         int wake = pf_app_wake_fd();
         int watch = pf_app_watch_fd();
+        int wpa = pf_app_wpa_fd();
         pf_pwr_action_t a;
         arm_timerfd(timerfd, wait);
         if (tfd >= 0) {
@@ -268,6 +285,13 @@ int main(int argc, char **argv) {
             fds[np].revents = 0;
             np++;
         }
+        if (wpa >= 0) {
+            ix_wpa = np;
+            fds[np].fd = wpa;
+            fds[np].events = POLLIN;
+            fds[np].revents = 0;
+            np++;
+        }
         if (np == 0) {
             if (wait == UINT32_MAX) usleep(1000000);
             else if (wait > 0) usleep(wait * 1000u);
@@ -275,8 +299,12 @@ int main(int argc, char **argv) {
             poll(fds, (nfds_t)np, poll_ms(wait));
         }
         if (g_quit) break;
-        if (ix_touch >= 0 && (fds[ix_touch].revents & (POLLIN | POLLERR | POLLHUP)))
-            pf_touch_svc_fd(tfd, now_ms());
+        if (ix_touch >= 0 && (fds[ix_touch].revents & (POLLIN | POLLERR | POLLHUP))) {
+            if (pf_touch_svc_fd(tfd, now_ms()) != 0) {
+                close(tfd);
+                tfd = open_touch();
+            }
+        }
         if (ix_power >= 0 && (fds[ix_power].revents & (POLLIN | POLLERR | POLLHUP))) {
             struct input_event ev;
             while (read(pfd, &ev, sizeof ev) == (ssize_t)sizeof ev) {
@@ -291,11 +319,15 @@ int main(int argc, char **argv) {
         if (ix_timer >= 0 && (fds[ix_timer].revents & POLLIN)) drain_u64(timerfd);
         if (ix_wake >= 0 && (fds[ix_wake].revents & POLLIN)) pf_app_wake_drain();
         if (ix_watch >= 0 && (fds[ix_watch].revents & POLLIN)) pf_app_watch_drain();
+        if (ix_wpa >= 0 && (fds[ix_wpa].revents & (POLLIN | POLLERR | POLLHUP)))
+            pf_app_wpa_drain();
         a = pf_power_tick(&power, now_ms());
         if (a == PF_PWR_LONG) pf_app_power(2);
         lv_next = lv_timer_handler();
         pf_app_idle();
+        if (!g_own_flush) pf_ready_on_present(pf_app_past_splash());
     }
+    pf_ready_on_exit();
     pf_synology_service_stop();
     return 0;
 }

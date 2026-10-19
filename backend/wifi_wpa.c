@@ -1,0 +1,166 @@
+#include "backend.h"
+#include "store.h"
+#include "wpa_ctrl.h"
+
+#include <string.h>
+
+static pf_wpa_t *g_wpa;
+static int64_t g_now;
+
+static pf_wpa_t *wpa(void) {
+    if (!g_wpa) g_wpa = pf_wpa_new();
+    return g_wpa;
+}
+
+int be_init(const char *dir) {
+    pf_store_init(dir);
+    wpa();
+    pf_wpa_set_paths(g_wpa, NULL, NULL, NULL);
+    return g_wpa ? 0 : -1;
+}
+
+be_status_t be_wifi_scan(be_wifi_t *out, int cap, int *n) {
+    return pf_wpa_scan_cache(wpa(), out, cap, n);
+}
+
+be_status_t be_wifi_caps(be_wifi_caps_t *out) {
+    if (out) out->random_mac = 0;
+    return BE_OK;
+}
+
+be_status_t be_wifi_scan_start(int kind, int64_t now_ms) {
+    g_now = now_ms;
+    return pf_wpa_scan_start(wpa(), kind, now_ms);
+}
+
+be_status_t be_wifi_scan_poll(int64_t now_ms, int *done, be_wifi_ap_t *out, int cap, int *n) {
+    g_now = now_ms;
+    pf_wpa_pump(wpa(), now_ms);
+    return pf_wpa_scan_poll(wpa(), now_ms, done, out, cap, n);
+}
+
+int be_wifi_scan_busy(void) { return pf_wpa_scan_busy(wpa()); }
+int be_wifi_scan_starts(void) { return pf_wpa_scan_starts(wpa()); }
+int be_wifi_random_mac_used(void) { return 0; }
+
+void be_wifi_script_set(const be_wifi_script_ap_t *aps, int n, int duration_ms, int random_mac) {
+    (void)aps;
+    (void)n;
+    (void)duration_ms;
+    (void)random_mac;
+}
+
+void be_wifi_script_set_error(int on) { (void)on; }
+
+be_status_t be_wifi_connect(const char *ssid, const char *password) {
+    return pf_wpa_connect(wpa(), ssid, password, g_now);
+}
+
+be_status_t be_wifi_status(int *connected, char *ssid, size_t n) {
+    return pf_wpa_status(wpa(), connected, ssid, n);
+}
+
+int be_wifi_fd(void) { return pf_wpa_fd(wpa()); }
+
+void be_wifi_pump(int64_t now_ms) {
+    g_now = now_ms;
+    pf_wpa_pump(wpa(), now_ms);
+}
+
+int be_wifi_connect_busy(void) { return pf_wpa_connect_busy(wpa()); }
+int be_wifi_connect_phase(void) { return pf_wpa_connect_phase(wpa()); }
+
+int be_wifi_connect_take(be_status_t *st) { return pf_wpa_connect_take(wpa(), st); }
+
+be_status_t be_wifi_forget(const char *ssid) { return pf_wpa_forget(wpa(), ssid); }
+
+int be_wifi_link_up(void) { return pf_wpa_link_up(wpa()); }
+
+void be_wifi_cancel(void) { pf_wpa_connect_cancel(wpa(), g_now); }
+
+int be_wifi_drives_link(void) { return 1; }
+int be_wifi_radio_down(void) { return pf_wpa_radio_down(wpa()); }
+
+uint32_t be_wifi_next_ms(int64_t now_ms) { return pf_wpa_next_ms(wpa(), now_ms); }
+
+be_status_t be_sources_list(be_source_t *out, int cap, int *n) {
+    if (pf_store_sources(out, cap, n) != 0) return BE_ERR;
+    return BE_OK;
+}
+
+be_status_t be_source_add_synology(const char *qc_id, const char *account,
+                                   const char *password, const char *host) {
+    (void)qc_id;
+    (void)account;
+    (void)password;
+    (void)host;
+    return BE_NOT_IMPLEMENTED;
+}
+
+be_status_t be_source_check(const char *id) {
+    (void)id;
+    return BE_NOT_IMPLEMENTED;
+}
+
+be_status_t be_source_remove(const char *id, int keep_photos) {
+    (void)id;
+    (void)keep_photos;
+    return BE_NOT_IMPLEMENTED;
+}
+
+be_status_t be_prefs_get(be_prefs_t *prefs) {
+    if (!prefs) return BE_BAD_INPUT;
+    return pf_store_prefs_get(prefs) == 0 ? BE_OK : BE_ERR;
+}
+
+be_status_t be_prefs_set(const be_prefs_t *prefs) {
+    if (!prefs) return BE_BAD_INPUT;
+    return pf_store_prefs_set(prefs) == 0 ? BE_OK : BE_ERR;
+}
+
+be_status_t be_setup_done(void) {
+    be_prefs_t p;
+    if (pf_store_prefs_get(&p) != 0) return BE_ERR;
+    p.setup_done = 1;
+    return pf_store_prefs_set(&p) == 0 ? BE_OK : BE_ERR;
+}
+
+be_status_t be_source_check_link(const char *url, const char *password) {
+    (void)url;
+    (void)password;
+    return BE_NOT_IMPLEMENTED;
+}
+
+int be_source_check_poll(int64_t now_ms, be_link_result_t *result) {
+    (void)now_ms;
+    if (result) *result = BE_LINK_NONE;
+    return 0;
+}
+
+void be_source_check_cancel(void) {}
+
+be_status_t be_source_add(const char *url, const char *password) {
+    (void)url;
+    (void)password;
+    return BE_NOT_IMPLEMENTED;
+}
+
+be_status_t be_source_drop(const char *id, int keep_photos) {
+    (void)id;
+    (void)keep_photos;
+    return BE_NOT_IMPLEMENTED;
+}
+
+be_status_t be_source_status(const char *id, be_source_status_t *out) {
+    (void)id;
+    if (out) memset(out, 0, sizeof *out);
+    return BE_NOT_IMPLEMENTED;
+}
+
+void be_source_script_result(be_link_result_t forced) { (void)forced; }
+void be_source_script_delay(int ms) { (void)ms; }
+void be_source_script_wifi(int up) { (void)up; }
+void be_source_script_sync(const char *id, be_sync_t state) {
+    (void)id;
+    (void)state;
+}

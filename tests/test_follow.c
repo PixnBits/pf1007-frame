@@ -157,13 +157,13 @@ static void test_keyboard(void) {
     CHECK(pf_bksp_poll(&r, 5000) == 0);
     CHECK(pf_caret_x(100, 40) == 142);
     CHECK(pf_field_max_len("03-wifi-password", 0) == 63);
-    CHECK(pf_field_max_len("06g-google-link", 0) == 32);
-    CHECK(pf_field_max_len("06k-synology-keyboard", 2) == 128);
-    CHECK(pf_field_max_len("06k-synology-keyboard", 0) == 64);
+    CHECK(pf_field_max_len("06k-synology-keyboard", 0) == 256);
+    CHECK(pf_field_max_len("06kp-synology-password", 0) == 64);
     CHECK(pf_action_is_off("03-wifi-password", 0, "short") == 1);
     CHECK(pf_action_is_off("03-wifi-password", 0, "home-wifi!") == 0);
     CHECK(pf_action_is_off("06k-synology-keyboard", 0, "") == 1);
-    CHECK(pf_action_is_off("06k-synology-keyboard", 1, "") == 0);
+    CHECK(pf_action_is_off("06k-synology-keyboard", 0, "https://") == 1);
+    CHECK(pf_action_is_off("06k-synology-keyboard", 0, "https://share1") == 0);
 }
 
 static void test_wait(void) {
@@ -209,14 +209,18 @@ static void test_screens(void) {
         at = strstr(q, "@landscape\"");
         if (!at) continue;
         len = (size_t)(at - (q + 1));
-        if (len == 0 || len >= sizeof ids[0] || n >= 64) continue;
+        if (len == 0 || len >= sizeof ids[0]) continue;
+        if (n >= 64) {
+            n = 65;
+            break;
+        }
         memcpy(ids[n], q + 1, len);
         ids[n][len] = 0;
         n++;
     }
     fclose(f);
     CHECK(n == pf_screen_count());
-    CHECK(n == 53);
+    CHECK(n == 64);
     for (i = 0; i < n; i++) CHECK(strcmp(pf_screen_name(i), ids[i]) == 0);
     CHECK(pf_screen_find("03-wifi-password") >= 0);
     CHECK(pf_screen_find("20t-tap-controls") >= 0);
@@ -225,6 +229,10 @@ static void test_screens(void) {
     CHECK(pf_screen_find("02-wifi-list-looking") >= 0);
     CHECK(pf_screen_find("31-settings-slideshow") >= 0);
     CHECK(pf_screen_find("missing") < 0);
+    CHECK(pf_screen_find("06g-google-link") < 0);
+    CHECK(pf_screen_find("06-add-source") < 0);
+    CHECK(pf_screen_find("06a-synology-form") >= 0);
+    CHECK(pf_screen_find("06kp-synology-password") >= 0);
 
     CHECK(pf_cli_parse(2, list_av, &o) == 0 && o.list == 1 && o.screen == NULL);
     CHECK(pf_cli_parse(5, ok_av, &o) == 0);

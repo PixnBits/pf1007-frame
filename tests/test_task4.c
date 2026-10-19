@@ -3,6 +3,7 @@
 #include "boot.h"
 #include "config.h"
 #include "decoder.h"
+#include "exif.h"
 #include "light.h"
 #include "prescale.h"
 #include "catalog.h"
@@ -1767,17 +1768,102 @@ static void test_prefetch_after_present(void) {
     pf_show_close(sh);
 }
 
+static int read_file_bytes(const char *path, uint8_t **out, size_t *n_out) {
+    FILE *f;
+    long sz;
+    uint8_t *buf;
+    size_t n;
+    if (!path || !out) return -1;
+    f = fopen(path, "rb");
+    if (!f) return -1;
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return -1; }
+    sz = ftell(f);
+    if (sz < 0 || sz > 64L * 1024L * 1024L) { fclose(f); return -1; }
+    if (fseek(f, 0, SEEK_SET) != 0) { fclose(f); return -1; }
+    buf = (uint8_t *)malloc((size_t)sz ? (size_t)sz : 1);
+    if (!buf) { fclose(f); return -1; }
+    n = fread(buf, 1, (size_t)sz, f);
+    fclose(f);
+    if (n != (size_t)sz) { free(buf); return -1; }
+    *out = buf;
+    if (n_out) *n_out = n;
+    return 0;
+}
+
+static void check_rendition_exif(const uint8_t *orig, size_t on, const char *rend_path,
+                                 const char *plain_path) {
+    uint8_t *rend = NULL;
+    uint8_t *ga = NULL;
+    uint8_t *gb = NULL;
+    uint8_t *pa = NULL;
+    uint8_t *pb = NULL;
+    size_t rn = 0;
+    size_t gan = 0;
+    size_t gbn = 0;
+    size_t so = 0;
+    size_t sr = 0;
+    char dto[64];
+    char dtr[64];
+    int oo = 0;
+    int orr = 0;
+    int lat_o, lat_r, lon_o, lon_r;
+    int ho, hr, ox = 0, oy = 0, rx = 0, ry = 0;
+    int aw = 0, ah = 0, bw = 0, bh = 0, jw = 0, jh = 0;
+    CHECK(read_file_bytes(rend_path, &rend, &rn) == 0);
+    if (!rend) return;
+    ga = (uint8_t *)malloc(65536);
+    gb = (uint8_t *)malloc(65536);
+    CHECK(ga != NULL && gb != NULL);
+    if (ga && gb) {
+        CHECK(pf_exif_gps_blob(orig, on, ga, 65536, &gan) == 0);
+        CHECK(pf_exif_gps_blob(rend, rn, gb, 65536, &gbn) == 0);
+        CHECK(gan == gbn && gan > 0 && memcmp(ga, gb, gan) == 0);
+    }
+    lat_o = pf_exif_gps_has(orig, on, 0x0002);
+    lat_r = pf_exif_gps_has(rend, rn, 0x0002);
+    lon_o = pf_exif_gps_has(orig, on, 0x0004);
+    lon_r = pf_exif_gps_has(rend, rn, 0x0004);
+    CHECK(lat_o == lat_r && lon_o == lon_r);
+    CHECK(lat_o == 0 || lat_o == 1);
+    CHECK(lon_o == 0 || lon_o == 1);
+    dto[0] = dtr[0] = 0;
+    CHECK(pf_exif_read(orig, on, &oo, dto, sizeof dto) == 0);
+    CHECK(pf_exif_read(rend, rn, &orr, dtr, sizeof dtr) == 0);
+    CHECK(orr == 1);
+    CHECK(dto[0] != 0 && strcmp(dto, dtr) == 0);
+    ho = pf_exif_pixel_size(orig, on, &ox, &oy);
+    hr = pf_exif_pixel_size(rend, rn, &rx, &ry);
+    CHECK(ho == 0 && hr == 0);
+    CHECK(pf_jpeg_size(rend_path, &jw, &jh) == 0);
+    CHECK(rx == jw && ry == jh);
+    CHECK(pf_exif_app1_size(orig, on, &so) == 0);
+    CHECK(pf_exif_app1_size(rend, rn, &sr) == 0);
+    CHECK(sr > 0 && sr < so);
+    CHECK(pf_jpeg_decode_rgb(rend_path, 8, &pa, &aw, &ah) == 0);
+    CHECK(pf_jpeg_decode_rgb(plain_path, 8, &pb, &bw, &bh) == 0);
+    CHECK(pa && pb && aw == bw && ah == bh && aw > 0 && ah > 0);
+    if (pa && pb && aw == bw && ah == bh && aw > 0 && ah > 0)
+        CHECK(memcmp(pa, pb, (size_t)aw * (size_t)ah * 3) == 0);
+    free(pa);
+    free(pb);
+    free(ga);
+    free(gb);
+    free(rend);
+}
+
 static void test_default_catalog(void) {
     pf_cat_photo_t items[8];
     int n = -1, i;
+    enum { NDEF = 7 };
     static const char *stems[] = {
-        "barrel-cactus", "blue-kite", "coral-vine", "yellow-flower"
+        "barrel-cactus", "coral-vine", "green-valley", "lake-reeds",
+        "mountain-clouds", "oliver-knoll", "yellow-flower"
     };
     struct stat st;
     CHECK(pf_catalog_load("assets/defaults", items, 8, &n) == 0);
-    CHECK(n == 4);
-    if (n != 4) return;
-    for (i = 0; i < 4; i++) {
+    CHECK(n == NDEF);
+    if (n != NDEF) return;
+    for (i = 0; i < NDEF; i++) {
         char land[512], port[512], js[512];
         CHECK(strstr(items[i].file, stems[i]) != NULL);
         snprintf(land, sizeof land, "assets/defaults/%s.land.jpg", stems[i]);
@@ -1792,7 +1878,7 @@ static void test_default_catalog(void) {
     }
     /* Sample photos and album captions use the same rule for every default.
        The sample flag suppresses the caption. With that flag off, caption
-       mode shows the same album line on all four. */
+       mode shows the same album line on all seven. */
     {
         pf_slide_t *s = pf_slide_new(0);
         int sample;
@@ -1801,7 +1887,7 @@ static void test_default_catalog(void) {
         for (sample = 1; sample >= 0; sample--) {
             pf_slide_free(s);
             s = pf_slide_new(0);
-            for (i = 0; i < 4; i++) {
+            for (i = 0; i < NDEF; i++) {
                 char line[64];
                 CHECK(pf_slide_add(s, items[i].file, items[i].album,
                                    items[i].land, items[i].port, sample) == i);
@@ -1812,7 +1898,7 @@ static void test_default_catalog(void) {
             pf_slide_set_instant(s, 1);
             pf_slide_set_captions(s, 2);
             if (sample) CHECK(pf_slide_tick(s, 1000) == 1);
-            for (i = 0; i < 4; i++) {
+            for (i = 0; i < NDEF; i++) {
                 const char *screen = pf_slide_screen(s, 1500);
                 if (sample) {
                     CHECK(pf_slide_view(s, 1500) != PF_VIEW_CAPTION);
@@ -1821,11 +1907,55 @@ static void test_default_catalog(void) {
                     CHECK(pf_slide_view(s, 1500) == PF_VIEW_CAPTION);
                     CHECK(screen && strcmp(screen, "20c-caption") == 0);
                 }
-                if (i + 1 < 4) CHECK(pf_slide_go(s, 2000 + i, 1) == PF_TAP_NEXT);
+                if (i + 1 < NDEF) CHECK(pf_slide_go(s, 2000 + i, 1) == PF_TAP_NEXT);
             }
         }
         pf_slide_free(s);
     }
+}
+
+static void test_default_exif(void) {
+    enum { NDEF = 7 };
+    static const char *stems[] = {
+        "barrel-cactus", "coral-vine", "green-valley", "lake-reeds",
+        "mountain-clouds", "oliver-knoll", "yellow-flower"
+    };
+    const char *home = getenv("HOME");
+    char srcdir[512];
+    char tmp[] = "/tmp/pf1007-nox-XXXXXX";
+    int i;
+    int saw_no_lat = 0;
+    CHECK(home != NULL && home[0] != 0);
+    if (!home || !home[0]) return;
+    snprintf(srcdir, sizeof srcdir, "%s/pf1007/defaults-src/pf1007-defaults-v2", home);
+    CHECK(mkdtemp(tmp) != NULL);
+    pf_prescale_set_keep_exif(0);
+    pf_prescale_set_quality(90);
+    for (i = 0; i < NDEF; i++) {
+        char orig_path[512], land[512], port[512], plain_land[512], plain_port[512];
+        uint8_t *orig = NULL;
+        size_t on = 0;
+        int lat;
+        /* oliver-knoll was renamed from the original desert-butte.jpg (tools/make_defaults.sh). */
+        snprintf(orig_path, sizeof orig_path, "%s/%s.jpg", srcdir,
+                 strcmp(stems[i], "oliver-knoll") == 0 ? "desert-butte" : stems[i]);
+        snprintf(land, sizeof land, "assets/defaults/%s.land.jpg", stems[i]);
+        snprintf(port, sizeof port, "assets/defaults/%s.port.jpg", stems[i]);
+        snprintf(plain_land, sizeof plain_land, "%s/%s.land.jpg", tmp, stems[i]);
+        snprintf(plain_port, sizeof plain_port, "%s/%s.port.jpg", tmp, stems[i]);
+        CHECK(read_file_bytes(orig_path, &orig, &on) == 0);
+        if (!orig) continue;
+        CHECK(pf_prescale_file(orig_path, tmp, stems[i], "pf1007-defaults") == 0);
+        check_rendition_exif(orig, on, land, plain_land);
+        check_rendition_exif(orig, on, port, plain_port);
+        lat = pf_exif_gps_has(orig, on, 0x0002);
+        if (lat == 0) saw_no_lat = 1;
+        free(orig);
+    }
+    /* oliver-knoll (original desert-butte.jpg) keeps a GPS IFD and does not gain a latitude tag. */
+    CHECK(saw_no_lat == 1);
+    pf_prescale_set_keep_exif(0);
+    pf_prescale_set_quality(90);
 }
 
 void test_task4(int *n, int *fail) {
@@ -1851,6 +1981,7 @@ void test_task4(int *n, int *fail) {
     test_prefetch_5s();
     test_prefetch_after_present();
     test_default_catalog();
+    test_default_exif();
     test_usage_counts();
     test_letterbox_place();
     test_slide_cycle();

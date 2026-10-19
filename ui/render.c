@@ -2,6 +2,7 @@
 
 #include "fonts.h"
 #include "icons_gen.h"
+#include "room_chip.h"
 #include "specbits.h"
 #include "standin.h"
 #include "type.h"
@@ -12,6 +13,7 @@
 
 #include "src/misc/cache/instance/lv_image_cache.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -44,6 +46,13 @@ static lv_obj_t *g_pause_img;
 static lv_area_t g_pause_area;
 static int g_pause_side;
 static int g_pause_level;
+/* Room chips (20c, 20p, 20s, 20w, 20x). The halo is the layout panel plus
+   this ring. Save-under and the partial flush use that rect, not a tuned size. */
+#define PF_ROOM_RING 8
+static lv_obj_t *g_chip_obj[16];
+static int g_chip_n;
+static lv_area_t g_chip_area;
+static int g_room_base;
 
 static int name_is(const pf_el_t *e, const char *want) {
     const char *s = pf_str(e->name);
@@ -154,7 +163,7 @@ static const char *review_text(const pf_el_t *e, const char *s) {
     return buf;
 }
 
-static void draw_text(lv_obj_t *scr, const pf_el_t *e, const char *s) {
+static lv_obj_t *draw_text(lv_obj_t *scr, const pf_el_t *e, const char *s) {
     const lv_font_t *font;
     int wpx;
     int x;
@@ -163,10 +172,10 @@ static void draw_text(lv_obj_t *scr, const pf_el_t *e, const char *s) {
     int color;
     uint32_t rgb;
     uint32_t miss;
-    if (!s || !s[0]) return;
+    if (!s || !s[0]) return NULL;
     s = review_text(e, s);
     font = pf_font_for_style(e->style);
-    if (!font) return;
+    if (!font) return NULL;
     wpx = pf_type_width_px(font, s);
     asc = (int)font->line_height - (int)font->base_line;
     if (e->anchor == PF_ANCHOR_MS) x = e->at_x - wpx / 2;
@@ -194,16 +203,20 @@ static void draw_text(lv_obj_t *scr, const pf_el_t *e, const char *s) {
                              clip_x, e->at_y - asc, clip_w, (int)font->line_height);
             pf_type_add(scr, font, "…", ul->x, e->at_y - asc,
                         pf_theme_color(PF_C_TEXT_3), pf_theme_color(PF_C_TEXT_3));
-            return;
+            return NULL;
         }
     }
     y = e->anchor ? e->at_y - asc : e->y;
     color = (int)e->color;
     if (g_opt && g_opt->action_off && g_opt->action_off(e, g_opt->click_ud))
         color = PF_C_TEXT_3;
+    if (g_opt && g_opt->text_color) {
+        int tc = g_opt->text_color(e, g_opt->click_ud);
+        if (tc >= 0) color = tc;
+    }
     rgb = col_or(color, PF_C_TEXT);
     miss = pf_theme_color(PF_C_TEXT_3);
-    pf_type_add(scr, font, s, x, y, rgb, miss);
+    return pf_type_add(scr, font, s, x, y, rgb, miss);
 }
 
 static const char *el_text(const pf_el_t *e) {
@@ -352,6 +365,28 @@ static void add_hit(lv_obj_t *scr, const pf_el_t *el, lv_obj_t *inset) {
 static int screen_is(const char *id) {
     const char *s = g_layout ? pf_str(g_layout->id) : NULL;
     return s && id && strcmp(s, id) == 0;
+}
+
+/* Sample slot 2 (and 36's current row) is a disabled element, not a hit.
+   A live row in that slot is tappable when hit_off says so. Screenshot opts
+   leave hit_off NULL, so those elements stay non-targets. */
+static int promote_disabled(const pf_el_t *e) {
+    const char *name;
+    if (!e || e->kind != PF_EL_DISABLED || !g_opt || !g_opt->hit_off) return 0;
+    name = pf_str(e->name);
+    if (!name) return 0;
+    /* page.prev is a disabled sample on page 1. Page 2 makes it a hit. */
+    if (screen_is("30-settings")) {
+        if (strcmp(name, "page.prev") != 0 && strcmp(name, "page.next") != 0) return 0;
+        return g_opt->hit_off(e, g_opt->click_ud) ? 0 : 1;
+    }
+    if (!screen_is("02-wifi-list") && !screen_is("02-wifi-list-scanning") &&
+        !screen_is("36-settings-wifi"))
+        return 0;
+    if (strncmp(name, "net[", 4) != 0 && strcmp(name, "page.prev") != 0 &&
+        strcmp(name, "page.next") != 0)
+        return 0;
+    return g_opt->hit_off(e, g_opt->click_ud) ? 0 : 1;
 }
 
 static int standin_frame(int portrait, pf_photo_frame_t *fr) {
@@ -580,7 +615,28 @@ static void pin_icon(lv_obj_t *img, int w, int h) {
     lv_obj_set_clickable(img, false);
 }
 
+static int el_hidden(const pf_el_t *e) {
+    if (!g_opt || !g_opt->hide_el || !e) return 0;
+    return g_opt->hide_el(e, g_opt->click_ud) ? 1 : 0;
+}
+
+static int icon_id_for(const pf_el_t *e) {
+    int v;
+    if (g_opt && g_opt->icon_id) {
+        v = g_opt->icon_id(e, g_opt->click_ud);
+        if (v >= 0) return v;
+    }
+    return e->icon;
+}
+
 static int icon_level_for(const pf_el_t *e) {
+    if (g_opt && g_opt->icon_level) {
+        int v = g_opt->icon_level(e, g_opt->click_ud);
+        if (v >= 0) {
+            if ((e->icon == PF_ICON_WIFI || e->icon == PF_ICON_WIFI_OFF) && v > 3) return 3;
+            return v;
+        }
+    }
     if (e->icon == PF_ICON_WIFI || e->icon == PF_ICON_WIFI_OFF) {
         if (e->level > 3) return 3;
         return e->level;
@@ -669,7 +725,7 @@ static void draw_hold_panel(lv_obj_t *scr) {
     g_hold_fill_px = fw;
 }
 
-/* 06k/06g have no symbols layout. The wide space cell splits into ` / space / |. */
+/* 06k has no symbols layout. The wide space cell splits into ` / space / |. */
 static void draw_symbol_space_split(lv_obj_t *scr) {
     const pf_el_t *key;
     const pf_el_t *lab_el;
@@ -812,6 +868,285 @@ void pf_render_blank(int w, int h) {
     new_screen(w, h);
 }
 
+static int room_chip_id(const char *id) {
+    return id && (strcmp(id, "20c-caption") == 0 ||
+                  strcmp(id, "20p-paused") == 0 ||
+                  strcmp(id, "20s-sync-problem") == 0 ||
+                  strcmp(id, "20w-no-wifi") == 0 ||
+                  strcmp(id, "20x-sample-photos") == 0);
+}
+
+static int bare_slide_id(const char *id) {
+    return id && strcmp(id, "20-slideshow") == 0;
+}
+
+static int room_family_id(const char *id) {
+    return bare_slide_id(id) || room_chip_id(id);
+}
+
+/* The first overlay panel on a room-chip screen. Other screens keep the
+   generic panel loop, including the tap band. */
+static const pf_el_t *room_chip_panel(const pf_layout_t *L) {
+    int i;
+    const char *id;
+    if (!L) return NULL;
+    id = pf_str(L->id);
+    if (!room_chip_id(id)) return NULL;
+    for (i = 0; i < L->n; i++) {
+        if (L->els[i].kind == PF_EL_PANEL && (L->els[i].flags & PF_F_OVERLAY))
+            return &L->els[i];
+    }
+    return NULL;
+}
+
+/* Panel, and every icon and text on that screen. These screens have no
+   other icons or text, so one builder owns the whole chip. */
+static int chip_member(const pf_layout_t *L, const pf_el_t *e) {
+    if (!e || !room_chip_panel(L)) return 0;
+    if (e->kind == PF_EL_PANEL && (e->flags & PF_F_OVERLAY)) return 1;
+    if (e->kind == PF_EL_ICON || e->kind == PF_EL_TEXT) return 1;
+    return 0;
+}
+
+static void keep_chip(lv_obj_t *o) {
+    if (!o || g_chip_n >= (int)(sizeof g_chip_obj / sizeof g_chip_obj[0])) return;
+    g_chip_obj[g_chip_n++] = o;
+}
+
+static int area_live(const lv_area_t *a) {
+    return a && a->x2 >= a->x1 && a->y2 >= a->y1;
+}
+
+static void area_union(lv_area_t *d, const lv_area_t *a, const lv_area_t *b) {
+    int ao = area_live(a);
+    int bo = area_live(b);
+    if (!ao && !bo) {
+        d->x1 = 0;
+        d->y1 = 0;
+        d->x2 = -1;
+        d->y2 = -1;
+        return;
+    }
+    if (!ao) {
+        *d = *b;
+        return;
+    }
+    if (!bo) {
+        *d = *a;
+        return;
+    }
+    d->x1 = a->x1 < b->x1 ? a->x1 : b->x1;
+    d->y1 = a->y1 < b->y1 ? a->y1 : b->y1;
+    d->x2 = a->x2 > b->x2 ? a->x2 : b->x2;
+    d->y2 = a->y2 > b->y2 ? a->y2 : b->y2;
+}
+
+static int chip_text_live(const pf_layout_t *L) {
+    const char *id = L ? pf_str(L->id) : NULL;
+    if (!g_opt || !g_opt->text_for || !id) return 0;
+    return strcmp(id, "20c-caption") == 0 ||
+           strcmp(id, "20s-sync-problem") == 0 ||
+           strcmp(id, "20w-no-wifi") == 0 ||
+           strcmp(id, "20x-sample-photos") == 0;
+}
+
+/* Live strings. text_for often returns one static buffer, so each line is
+   copied before the next lookup. Screenshots leave text_for NULL and stay
+   on the layout panel below. */
+static int draw_fitted_chip(lv_obj_t *scr, const pf_layout_t *L, const pf_el_t *panel) {
+    const pf_el_t *bits[16];
+    char stash[PF_ROOM_LINES][PF_ROOM_SEGS][PF_ROOM_TEXT];
+    pf_room_line_t lines[PF_ROOM_LINES];
+    pf_room_geom_t g;
+    const pf_el_t *icon = NULL;
+    const char *id;
+    int n = 0, i, j, nlines = 0, last_y = 0, have = 0;
+    int cap, reserve;
+    if (!chip_text_live(L) || !panel) return 0;
+    for (i = 0; i < L->n && n < 16; i++) {
+        const pf_el_t *e = &L->els[i];
+        if (e->kind == PF_EL_ICON && e->icon != PF_ICON_NONE) {
+            if (!icon) icon = e;
+            continue;
+        }
+        if (e->kind != PF_EL_TEXT || e->style == PF_STYLE_PREVIEW) continue;
+        bits[n++] = e;
+    }
+    for (i = 1; i < n; i++) {
+        const pf_el_t *key = bits[i];
+        j = i;
+        while (j > 0) {
+            const pf_el_t *p = bits[j - 1];
+            int below = (int)key->at_y > (int)p->at_y + 16;
+            int same = (int)key->at_y >= (int)p->at_y - 16 &&
+                       (int)key->at_y <= (int)p->at_y + 16;
+            if (below || (same && key->at_x >= p->at_x)) break;
+            bits[j] = bits[j - 1];
+            j--;
+        }
+        bits[j] = key;
+    }
+    memset(lines, 0, sizeof lines);
+    for (i = 0; i < n; i++) {
+        const char *t = el_text(bits[i]);
+        pf_room_seg_t *seg;
+        int li;
+        if (!t || !t[0]) continue;
+        if (!have || (int)bits[i]->at_y - last_y > 16 || last_y - (int)bits[i]->at_y > 16) {
+            if (nlines >= PF_ROOM_LINES) break;
+            nlines++;
+            last_y = bits[i]->at_y;
+            have = 1;
+        }
+        li = nlines - 1;
+        if (lines[li].n >= PF_ROOM_SEGS) continue;
+        seg = &lines[li].seg[lines[li].n];
+        snprintf(stash[li][lines[li].n], PF_ROOM_TEXT, "%s", t);
+        seg->text = stash[li][lines[li].n];
+        seg->style = (int)bits[i]->style;
+        lines[li].n++;
+    }
+    if (nlines < 1) return 0;
+    id = pf_str(L->id);
+    reserve = id && strcmp(id, "20c-caption") == 0;
+    cap = L->w >= 1280 ? 1216 : L->w - 64;
+    if (cap < 64) cap = 64;
+    if (pf_room_chip_fit(panel->x, panel->y + panel->h, cap, icon != NULL, reserve,
+                         lines, nlines, &g) != 0)
+        return 0;
+    keep_chip(make_rect(scr, g.x - PF_ROOM_RING, g.y - PF_ROOM_RING,
+                        g.w + PF_ROOM_RING * 2, g.h + PF_ROOM_RING * 2,
+                        pf_theme_color(PF_C_BG), LV_OPA_COVER, 16, 0, 0));
+    keep_chip(make_rect(scr, g.x, g.y, g.w, g.h,
+                        pf_theme_color(PF_C_SURFACE), LV_OPA_COVER, 8,
+                        pf_theme_color(PF_C_LINE), 2));
+    if (icon && g.has_icon) {
+        pf_el_t ic = *icon;
+        int side = 64;
+        ic.x = (int16_t)g.icon_x;
+        ic.y = (int16_t)g.icon_y;
+        ic.w = 64;
+        ic.h = 64;
+        keep_chip(place_icon(scr, &ic, icon->icon, side, icon_level_for(icon),
+                             icon_color_for(icon)));
+    }
+    for (i = 0; i < g.nlines; i++) {
+        for (j = 0; j < g.nseg[i]; j++) {
+            pf_el_t tmp;
+            memset(&tmp, 0, sizeof tmp);
+            tmp.kind = PF_EL_TEXT;
+            tmp.style = (uint8_t)g.style[i][j];
+            tmp.color = PF_C_TEXT;
+            tmp.anchor = PF_ANCHOR_LS;
+            tmp.at_x = (int16_t)g.seg_x[i][j];
+            tmp.at_y = (int16_t)g.baseline[i];
+            keep_chip(draw_text(scr, &tmp, g.text[i][j]));
+        }
+    }
+    g_chip_area.x1 = g.x - PF_ROOM_RING;
+    g_chip_area.y1 = g.y - PF_ROOM_RING;
+    g_chip_area.x2 = g.x + g.w - 1 + PF_ROOM_RING;
+    g_chip_area.y2 = g.y + g.h - 1 + PF_ROOM_RING;
+    return 1;
+}
+
+/* Halo, surface, glyphs, and lines. Absolute layout coordinates, same paint
+   as the generic loops, so a full screenshot stays on the design pixels. */
+static void draw_room_chip(lv_obj_t *scr, const pf_layout_t *L) {
+    const pf_el_t *p;
+    int i;
+    g_chip_n = 0;
+    g_chip_area.x1 = 0;
+    g_chip_area.y1 = 0;
+    g_chip_area.x2 = -1;
+    g_chip_area.y2 = -1;
+    p = room_chip_panel(L);
+    if (!p) return;
+    if (draw_fitted_chip(scr, L, p)) return;
+    keep_chip(make_rect(scr, p->x - PF_ROOM_RING, p->y - PF_ROOM_RING,
+                        p->w + PF_ROOM_RING * 2, p->h + PF_ROOM_RING * 2,
+                        pf_theme_color(PF_C_BG), LV_OPA_COVER, 16, 0, 0));
+    keep_chip(make_rect(scr, p->x, p->y, p->w, p->h,
+                        pf_theme_color(PF_C_SURFACE), LV_OPA_COVER, 8,
+                        pf_theme_color(PF_C_LINE), 2));
+    for (i = 0; i < L->n; i++) {
+        const pf_el_t *e = &L->els[i];
+        int side;
+        if (e->kind != PF_EL_ICON || e->icon == PF_ICON_NONE) continue;
+        side = e->w > e->h ? e->w : e->h;
+        keep_chip(place_icon(scr, e, e->icon, side, icon_level_for(e), icon_color_for(e)));
+    }
+    for (i = 0; i < L->n; i++) {
+        const pf_el_t *e = &L->els[i];
+        pf_el_t tmp;
+        int on;
+        if (e->kind != PF_EL_TEXT || e->style == PF_STYLE_PREVIEW) continue;
+        on = option_state(e);
+        tmp = *e;
+        if (on == 1) {
+            tmp.style = PF_STYLE_ACTION;
+            tmp.color = PF_C_TEXT;
+        } else if (on == 0) {
+            tmp.style = PF_STYLE_BODY;
+            tmp.color = PF_C_TEXT_2;
+        }
+        keep_chip(draw_text(scr, &tmp, el_text(&tmp)));
+    }
+    g_chip_area.x1 = p->x - PF_ROOM_RING;
+    g_chip_area.y1 = p->y - PF_ROOM_RING;
+    g_chip_area.x2 = p->x + p->w - 1 + PF_ROOM_RING;
+    g_chip_area.y2 = p->y + p->h - 1 + PF_ROOM_RING;
+}
+
+int pf_render_room_chip(const pf_layout_t *layout, const uint8_t *px, int w, int h) {
+    const char *id;
+    lv_obj_t *scr;
+    lv_display_t *disp;
+    lv_area_t old, uni;
+    int i;
+    if (!g_room_base || !layout || !g_photo_img) return 0;
+    if (w != g_photo_w || h != g_photo_h || w < 1 || h < 1) return 0;
+    id = pf_str(layout->id);
+    if (!room_family_id(id)) return 0;
+    /* Hold copy uses the type arena. A chip rebuild would drop those jobs. */
+    if (g_opt && g_opt->hold_live) return 0;
+    scr = lv_screen_active();
+    if (!scr) return 0;
+    if (px) {
+        const void *src = lv_image_get_src(g_photo_img);
+        const lv_image_dsc_t *dsc;
+        if (!src) return 0;
+        dsc = (const lv_image_dsc_t *)src;
+        if (dsc->data != px) return 0;
+    }
+    if (layout == g_layout) return 1;
+    old = g_chip_area;
+    disp = lv_obj_get_display(scr);
+    /* Creating a rect invalidates its default 0,0 box before the layout
+       position sticks. That would flush the photo corner. Build the chip
+       quietly, then invalidate only the old and new save-under. */
+    if (disp) lv_display_enable_invalidation(disp, false);
+    for (i = 0; i < g_chip_n; i++) {
+        if (g_chip_obj[i]) lv_obj_delete(g_chip_obj[i]);
+        g_chip_obj[i] = NULL;
+    }
+    g_chip_n = 0;
+    g_layout = layout;
+    /* Chip-family screens have no other text, so the job arena can restart. */
+    pf_type_begin();
+    draw_room_chip(scr, layout);
+    /* set_pos only marks layout dirty. The refresh would then invalidate the
+       widgets' old box as well as the chip. Settle while invalidation is off. */
+    lv_obj_update_layout(scr);
+    if (disp) lv_display_enable_invalidation(disp, true);
+    area_union(&uni, &old, &g_chip_area);
+    if (area_live(&uni)) lv_obj_invalidate_area(scr, &uni);
+    g_panel_copy = bare_slide_id(id) ? 1 : 0;
+    g_room_base = 1;
+    lv_refr_now(NULL);
+    return 1;
+}
+
 void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
     lv_obj_t *scr;
     lv_obj_t *act_inset = NULL;
@@ -842,6 +1177,12 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
     g_panel_copy = 0;
     g_live_caret_x = -1;
     g_pause_img = NULL;
+    g_chip_n = 0;
+    g_room_base = 0;
+    g_chip_area.x1 = 0;
+    g_chip_area.y1 = 0;
+    g_chip_area.x2 = -1;
+    g_chip_area.y2 = -1;
     pf_theme_set(night);
     scr = new_screen(layout->w, layout->h);
     if (letterbox(layout))
@@ -850,6 +1191,7 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
 
     for (i = 0; i < layout->n; i++) {
         const pf_el_t *e = &layout->els[i];
+        if (el_hidden(e)) continue;
         if (e->kind == PF_EL_PHOTO) {
             draw_photo(scr, e, layout->portrait);
         } else if (e->kind == PF_EL_TOUCH && opt && opt->draw_touch) {
@@ -860,7 +1202,9 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
 
     for (i = 0; i < layout->n; i++) {
         const pf_el_t *e = &layout->els[i];
+        if (el_hidden(e)) continue;
         if (e->kind != PF_EL_PANEL) continue;
+        if (chip_member(layout, e)) continue;
         if (name_is(e, "tap-band")) {
             lv_obj_t *band;
             make_rect(scr, e->x, e->y - 10, e->w, 10,
@@ -882,11 +1226,12 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
 
     for (i = 0; i < layout->n; i++) {
         const pf_el_t *e = &layout->els[i];
+        if (el_hidden(e)) continue;
         int perm;
         int off = g_opt && g_opt->action_off && g_opt->action_off(e, g_opt->click_ud);
         if (e->kind == PF_EL_BUTTON && e->variant == PF_VAR_PRIMARY) {
             make_rect(scr, e->x, e->y, e->w, e->h,
-                      pf_theme_color(PF_C_ACCENT), LV_OPA_COVER, 6, 0, 0);
+                      pf_theme_color(off ? PF_C_SURFACE_2 : PF_C_ACCENT), LV_OPA_COVER, 6, 0, 0);
         } else if (e->kind == PF_EL_BUTTON && e->variant == PF_VAR_HOLD) {
             lv_obj_t *clip;
             perm = hold_perm(e);
@@ -916,6 +1261,7 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
 
     for (i = 0; i < layout->n; i++) {
         const pf_el_t *e = &layout->els[i];
+        if (el_hidden(e)) continue;
         int perm;
         int skip_bar = 0;
         if (e->kind == PF_EL_BAR) {
@@ -952,17 +1298,23 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
     /* Hits sit under glyphs so a press fill does not cover the label. */
     for (i = 0; i < layout->n; i++) {
         const pf_el_t *e = &layout->els[i];
+        if (el_hidden(e)) continue;
         lv_obj_t *inset = NULL;
-        if (e->kind != PF_EL_HIT && e->kind != PF_EL_BUTTON && e->kind != PF_EL_KEY) continue;
+        if (e->kind != PF_EL_HIT && e->kind != PF_EL_BUTTON && e->kind != PF_EL_KEY &&
+            !promote_disabled(e))
+            continue;
         if (e->kind == PF_EL_KEY && e->variant == PF_VAR_ACT) inset = act_inset;
         add_hit(scr, e, inset);
     }
 
     for (i = 0; i < layout->n; i++) {
         const pf_el_t *e = &layout->els[i];
+        if (el_hidden(e)) continue;
         int side;
         int color;
+        int icon;
         if (e->kind != PF_EL_ICON || e->icon == PF_ICON_NONE) continue;
+        if (chip_member(layout, e)) continue;
         if (g_opt && g_opt->symbols && name_is(e, "key.shift.icon")) {
             pf_el_t lab = *e;
             lab.anchor = PF_ANCHOR_MS;
@@ -975,9 +1327,9 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
         }
         side = e->w > e->h ? e->w : e->h;
         color = icon_color_for(e);
+        icon = icon_id_for(e);
         if (name_is(e, "tap.pause.icon")) {
             const pf_el_t *hit = find_name("tap.pause");
-            int icon = e->icon;
             if (g_opt && g_opt->pause_is_play) icon = PF_ICON_PLAY;
             g_pause_side = side;
             g_pause_level = icon_level_for(e);
@@ -995,7 +1347,7 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
             }
             continue;
         }
-        if (e->icon == PF_ICON_DOTS && g_opt && g_opt->dots_live) {
+        if (icon == PF_ICON_DOTS && g_opt && g_opt->dots_live) {
             lv_obj_t *ov;
             place_icon(scr, e, PF_ICON_DOTS, side, 255, PF_C_TEXT_3);
             ov = place_icon(scr, e, PF_ICON_DOTS, side, g_dot_frame, PF_C_ACCENT);
@@ -1008,11 +1360,12 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
             }
             continue;
         }
-        place_icon(scr, e, e->icon, side, icon_level_for(e), color);
+        place_icon(scr, e, icon, side, icon_level_for(e), color);
     }
 
     for (i = 0; i < layout->n; i++) {
         const pf_el_t *e = &layout->els[i];
+        if (el_hidden(e)) continue;
         pf_el_t tmp;
         int on;
         if (e->kind == PF_EL_BOX && box_is_checked(e)) {
@@ -1025,6 +1378,7 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
             place_icon(scr, &mark, PF_ICON_CHECK, 32, 0, PF_C_ON_ACCENT);
         }
         if (e->kind != PF_EL_TEXT || e->style == PF_STYLE_PREVIEW) continue;
+        if (chip_member(layout, e)) continue;
         on = option_state(e);
         tmp = *e;
         if (on == 1) {
@@ -1041,6 +1395,8 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
     if (g_opt && g_opt->option_on) {
         for (i = 0; i < layout->n; i++) {
             const pf_el_t *e = &layout->els[i];
+            if (el_hidden(e)) continue;
+        if (el_hidden(e)) continue;
             const char *nm;
             const char *br;
             int j, have = 0;
@@ -1068,6 +1424,7 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
 
     for (i = 0; i < layout->n; i++) {
         const pf_el_t *e = &layout->els[i];
+        if (el_hidden(e)) continue;
         int x;
         if (e->kind != PF_EL_CARET) continue;
         x = (g_live_caret_x >= 0) ? g_live_caret_x : e->x;
@@ -1077,12 +1434,16 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
     if (!(g_opt && g_opt->live_keys)) {
         for (i = 0; i < layout->n; i++) {
             const pf_el_t *e = &layout->els[i];
+            if (el_hidden(e)) continue;
+        if (el_hidden(e)) continue;
             if (e->kind != PF_EL_KEY_PREVIEW) continue;
             make_rect(scr, e->x, e->y, e->w, e->h,
                       pf_theme_color(PF_C_ACCENT), LV_OPA_COVER, 8, 0, 0);
         }
         for (i = 0; i < layout->n; i++) {
             const pf_el_t *e = &layout->els[i];
+            if (el_hidden(e)) continue;
+        if (el_hidden(e)) continue;
             if (e->kind != PF_EL_TEXT || e->style != PF_STYLE_PREVIEW) continue;
             draw_text(scr, e, el_text(e));
         }
@@ -1099,11 +1460,13 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
         draw_text(scr, &lab, g_opt->preview);
     }
     draw_symbol_space_split(scr);
+    draw_room_chip(scr, layout);
     draw_hold_panel(scr);
     pf_type_flush(scr);
     arm_dots();
     {
         const char *lid = pf_str(layout->id);
+        g_room_base = room_family_id(lid);
         g_panel_copy = lid && strcmp(lid, "20-slideshow") == 0;
     }
     lv_refr_now(NULL);

@@ -1,0 +1,64 @@
+#ifndef PF_WPA_CTRL_H
+#define PF_WPA_CTRL_H
+
+#include "backend.h"
+
+#include <stddef.h>
+#include <stdint.h>
+
+/* wpa_supplicant control client. Not a listening socket.
+   One outstanding command. The UI thread only calls pump(). */
+
+typedef struct pf_wpa pf_wpa_t;
+
+typedef struct {
+    unsigned char ssid[33];
+    int ssid_len;
+    int hidden;
+    int freq;
+    int dbm;
+    char flags[160];
+    char bssid[20];
+    be_sec_t sec;
+    int disabled;
+    char reason[64];
+} pf_wpa_bss_t;
+
+pf_wpa_t *pf_wpa_new(void);
+void pf_wpa_free(pf_wpa_t *w);
+/* NULL on a path keeps $PF_WPA_CTRL / $PF_RUN_DIR / $PF_RESOLV_CONF or the default. */
+void pf_wpa_set_paths(pf_wpa_t *w, const char *ctrl, const char *run, const char *resolv);
+
+int pf_wpa_fd(const pf_wpa_t *w);
+void pf_wpa_pump(pf_wpa_t *w, int64_t now_ms);
+uint32_t pf_wpa_next_ms(const pf_wpa_t *w, int64_t now_ms);
+
+be_status_t pf_wpa_scan_start(pf_wpa_t *w, int kind, int64_t now_ms);
+be_status_t pf_wpa_scan_poll(pf_wpa_t *w, int64_t now_ms, int *done,
+                             be_wifi_ap_t *out, int cap, int *n);
+be_status_t pf_wpa_scan_cache(const pf_wpa_t *w, be_wifi_t *out, int cap, int *n);
+int pf_wpa_scan_busy(const pf_wpa_t *w);
+int pf_wpa_scan_starts(const pf_wpa_t *w);
+
+/* Queues a trial connect. BE_OK means the attempt started, not that it joined.
+   The passphrase is kept only until the attempt ends. It is not logged. */
+be_status_t pf_wpa_connect(pf_wpa_t *w, const char *ssid, const char *password, int64_t now_ms);
+int pf_wpa_connect_busy(const pf_wpa_t *w);
+/* 0 joining, 1 address, 2 clock, -1 idle. */
+int pf_wpa_connect_phase(const pf_wpa_t *w);
+/* 1 when the attempt finished. Does not clear the result until called. */
+int pf_wpa_connect_take(pf_wpa_t *w, be_status_t *st);
+void pf_wpa_connect_cancel(pf_wpa_t *w, int64_t now_ms);
+
+be_status_t pf_wpa_status(const pf_wpa_t *w, int *connected, char *ssid, size_t n);
+/* Rewrites wifi.conf without this SSID, then touches wpa-reapply. */
+be_status_t pf_wpa_forget(pf_wpa_t *w, const char *ssid);
+int pf_wpa_link_up(const pf_wpa_t *w);
+int pf_wpa_radio_down(const pf_wpa_t *w);
+const char *pf_wpa_client_path(const pf_wpa_t *w);
+
+/* 0 parsed a BSS. -1 header, short line, or SSID longer than 32 bytes.
+   Hidden (empty SSID) still returns 0 with hidden=1. */
+int pf_wpa_parse_bss_line(const char *line, pf_wpa_bss_t *out);
+
+#endif

@@ -40,6 +40,12 @@ extern const pf_decoder_ops_t pf_decoder_pipe_ops;
 /* RGB888 helpers used by the pre-scaler. Caller frees *rgb with free. */
 int pf_jpeg_decode_rgb(const char *path, int scale_m, uint8_t **rgb, int *w, int *h);
 int pf_jpeg_encode_rgb(const char *path, const uint8_t *rgb, int w, int h, int quality);
+/* Same encode. app1, when non-NULL, is written as an APP1 marker after JFIF
+   and before the scan. app1_n counts payload bytes only (no marker, no length). */
+int pf_jpeg_encode_rgb_app1(const char *path, const uint8_t *rgb, int w, int h, int quality,
+                            const uint8_t *app1, size_t app1_n);
+/* First Exif APP1 payload ("Exif\0\0"...). 0 copied (malloc), 1 absent, -1 error. */
+int pf_jpeg_copy_exif(const uint8_t *buf, size_t n, uint8_t **out, size_t *out_n);
 int pf_jpeg_size(const char *path, int *w, int *h);
 
 /* Decode to a newly allocated XRGB8888 buffer (byte0 blue). Caller frees *out.

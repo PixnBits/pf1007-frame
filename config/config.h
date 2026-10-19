@@ -13,6 +13,9 @@ const char *pf_config_dir(void);
    On failure the previous file is left in place and the temp file is removed. */
 int pf_config_write(const char *relpath, const void *data, size_t len, int secret);
 int pf_config_read(const char *relpath, char *buf, size_t cap, size_t *out_len);
+/* Like read, but refuses before copying bytes when the file is group/other
+   accessible or owned by someone else. Returns -2 and leaves buf untouched. */
+int pf_config_read_private(const char *relpath, char *buf, size_t cap, size_t *out_len);
 int pf_config_remove(const char *relpath);
 
 /* Bulk photo cache. Not /config: that directory holds small prefs and secrets. */

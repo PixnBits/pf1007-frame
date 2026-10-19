@@ -2,7 +2,9 @@
 /* Headless slideshow touches through the frame's service_touch path.
    The fd is a socketpair. Nothing here opens a device node. */
 #include "app.h"
+#include "backend.h"
 #include "input.h"
+#include "layout_gen.h"
 #include "mt.h"
 #include "touch_svc.h"
 #include "prescale.h"
@@ -44,6 +46,8 @@ static int g_mid_npix;
 static char g_lines[64][320];
 static int g_nlines;
 static int g_drains;
+static int g_cap_fd = -1;
+static int g_err_fd = -1;
 
 static int64_t fake_now(void) { return g_ms; }
 static uint32_t fake_tick(void) { return (uint32_t)g_ms; }
@@ -260,10 +264,12 @@ static int copy_file(const char *src, const char *dst) {
 static void wipe(const char *dir) {
     /* Only the rendition names this test writes. */
     const char *stems[] = {
-        "one", "two", "partial", "sample", "extra", "p1", "p2", "p3", "p4"
+        "one", "two", "partial", "sample", "extra", "p1", "p2", "p3", "p4",
+        "a1", "a2", "a3", "a4", "a5", "aaa", "bbb", "ccc", "ddd",
+        "solo", "s1", "s2", "s3"
     };
-    int i;
-    for (i = 0; i < 9; i++) {
+    int i, n = (int)(sizeof stems / sizeof stems[0]);
+    for (i = 0; i < n; i++) {
         char path[512];
         snprintf(path, sizeof path, "%s/%s.land.jpg", dir, stems[i]);
         unlink(path);
@@ -537,7 +543,8 @@ static int left_on_samples(const char *user, const char *defs, const char *stage
 static int showing_bar(void) {
     const char *s = pf_app_test_live();
     return s && (strcmp(s, "20t-tap-controls") == 0 ||
-                 strcmp(s, "20x-sample-photos-bar") == 0);
+                 strcmp(s, "20x-sample-photos-bar") == 0 ||
+                 strcmp(s, "20l-bar") == 0);
 }
 
 static int path_has(const char *stem) {
@@ -1600,9 +1607,8 @@ static int pause_chip_wakes(const char *user, const char *defs, int *inited) {
     tap_dev(ptx, pty);
     CHECK(showing_bar());
     CHECK(path_has("p1"));
-    /* The click arms 20p. The bar, restarted on that finger-down, hides
-       itself at 8 s and the chip is what's left until 10 s. A tap to
-       dismiss the bar would be another wake and would restart the 10 s. */
+    /* Pause while the bar is up. The bar, restarted on that finger-down,
+       hides at 8 s. The 10 s chip starts at that hide and lasts until 18 s. */
     g_ms = paused_at + 7999;
     wake_only();
     CHECK(showing_bar());
@@ -1610,11 +1616,11 @@ static int pause_chip_wakes(const char *user, const char *defs, int *inited) {
     wake_only();
     CHECK(live_is("20p-paused"));
     CHECK(path_has("p1"));
-    g_ms = paused_at + 9999;
+    g_ms = paused_at + 17999;
     wake_only();
     CHECK(live_is("20p-paused"));
     CHECK(path_has("p1"));
-    g_ms = paused_at + 10000;
+    g_ms = paused_at + 18000;
     wake_only();
     CHECK(live_is("20-slideshow"));
     CHECK(path_has("p1"));
@@ -2011,6 +2017,39 @@ static int long_release(const char *user, int *inited) {
     CHECK(g_full == 0);
     CHECK(path_has("one"));
     CHECK(!showing_bar());
+
+    /* Both lifts landed inside the 150 ms drop window, so the hold is still
+       active until idle runs after that window. A clock jump with no idle
+       would let the next press meet that stale hold. */
+    g_ms += 200;
+    device_turn();
+
+    /* The hold that opens Settings is still down. The lift is not a tap
+       and does not paint. The next centre tap is an ordinary bar open. */
+    g_ms += 500;
+    slot_down(0, cx, cy);
+    device_turn();
+    slot_down(1, cx, cy);
+    device_turn();
+    hold_for(3200);
+    CHECK(strcmp(pf_app_test_screen(), "30-settings") == 0);
+    g_flushes = 0;
+    g_full = 0;
+    slot_up(1);
+    slot_up(0);
+    device_turn();
+    CHECK(g_flushes == 0);
+    CHECK(g_full == 0);
+    CHECK(strcmp(pf_app_test_screen(), "30-settings") == 0);
+    CHECK(path_has("one"));
+    tap_hit(100, 48);
+    CHECK(live_is("20-slideshow"));
+    CHECK(!showing_bar());
+    CHECK(path_has("one"));
+    g_ms += 500;
+    tap_dev(cx, cy);
+    CHECK(showing_bar());
+    CHECK(path_has("one"));
     pf_app_test_close();
     return 0;
 }
@@ -2078,6 +2117,954 @@ static int queue_taps(const char *user, int *inited) {
     return 0;
 }
 
+/* Settings is drawn from the landscape layout in both orientations. The
+   interval stepper sits at x >= 800, which portrait's 800-wide logical
+   screen clamps off. Rotate for that one press, then put the display back. */
+static void land_raw(int lx, int ly, int *tx, int *ty) {
+    int px = 799 - ly;
+    int py = lx;
+    if (px < 0) px = 0;
+    if (py < 0) py = 0;
+    if (px > 799) px = 799;
+    if (py > 1279) py = 1279;
+    *tx = px * 640 / 800;
+    *ty = py * 960 / 1280;
+}
+
+static int hit_center(const char *screen, const char *name, int *lx, int *ly) {
+    const pf_layout_t *L = pf_layout_get(screen, 0);
+    int i;
+    if (!L) return -1;
+    for (i = 0; i < L->n; i++) {
+        const char *n = pf_str(L->els[i].name);
+        if (!n || strcmp(n, name) != 0) continue;
+        *lx = (int)L->els[i].x + (int)L->els[i].w / 2;
+        *ly = (int)L->els[i].y + (int)L->els[i].h / 2;
+        return 0;
+    }
+    return -1;
+}
+
+static int tap_interval_minus(void) {
+    int lx, ly, tx, ty;
+    lv_display_rotation_t saved;
+    if (hit_center("31-settings-slideshow", "interval.minus", &lx, &ly) != 0)
+        return -1;
+    saved = lv_display_get_rotation(g_disp);
+    if (g_portrait) {
+        lv_display_set_rotation(g_disp, LV_DISPLAY_ROTATION_270);
+        lv_timer_handler();
+    }
+    land_raw(lx, ly, &tx, &ty);
+    g_ms += 500;
+    tap_dev(tx, ty);
+    if (g_portrait) {
+        lv_display_set_rotation(g_disp, saved);
+        lv_timer_handler();
+    }
+    return 0;
+}
+
+static int enter_interval(int cx, int cy) {
+    g_ms += 500;
+    two_finger_hold(cx, cy);
+    if (strcmp(pf_app_test_screen(), "30-settings") != 0) return -1;
+    tap_hit(640, 433);
+    if (strcmp(pf_app_test_screen(), "31-settings-slideshow") != 0) return -1;
+    if (tap_interval_minus() != 0) return -1;
+    return 0;
+}
+
+static int leave_done(void) {
+    tap_hit(110, 48);
+    if (strcmp(pf_app_test_screen(), "30-settings") != 0) return -1;
+    tap_hit(100, 48);
+    return 0;
+}
+
+/* Finish a decode the tick just started. A deadline under 1 s keeps
+   pf_app_test_quiet false, so this watches the worker fd instead. */
+static int drain_decode(void) {
+    int i;
+    for (i = 0; i < 40; i++) {
+        int fd = pf_app_wake_fd();
+        struct pollfd p;
+        pf_app_idle();
+        lv_timer_handler();
+        if (fd < 0) return 0;
+        p.fd = fd;
+        p.events = POLLIN;
+        p.revents = 0;
+        if (poll(&p, 1, 100) <= 0) return 0;
+        pf_app_wake_drain();
+    }
+    return -1;
+}
+
+static void settle_library(void) {
+    int i;
+    for (i = 0; i < 6; i++) {
+        int fd = pf_app_watch_fd();
+        if (fd >= 0) {
+            struct pollfd p;
+            p.fd = fd;
+            p.events = POLLIN;
+            p.revents = 0;
+            if (poll(&p, 1, 100) > 0) pf_app_watch_drain();
+        }
+        pf_app_idle();
+        lv_timer_handler();
+    }
+}
+
+static void unlink_stem(const char *dir, const char *stem) {
+    char path[512];
+    snprintf(path, sizeof path, "%s/%s.land.jpg", dir, stem);
+    unlink(path);
+    snprintf(path, sizeof path, "%s/%s.port.jpg", dir, stem);
+    unlink(path);
+    snprintf(path, sizeof path, "%s/%s.json", dir, stem);
+    unlink(path);
+}
+
+static int seed_stems(const char *dir, const char *const *stems, int n) {
+    static const char *src[] = {
+        "out/test-photos/small.jpg",
+        "out/test-photos/wide.jpg",
+        "out/test-photos/tall.jpg",
+        "out/test-photos/hd.jpg",
+        "out/test-photos/small.jpg"
+    };
+    int i;
+    for (i = 0; i < n; i++) {
+        if (pf_prescale_file(src[i % 5], dir, stems[i], "Album") != 0) return -1;
+    }
+    return 0;
+}
+
+static void want_path(const char *stem) {
+    if (path_has(stem)) return;
+    fprintf(stderr, "FAIL path want /%s. have %s live %s\n",
+            stem, pf_app_test_path(), pf_app_test_live() ? pf_app_test_live() : "");
+    g_fail++;
+}
+
+static int hold_then_step(const char *stay, const char *next, int64_t back, int ms) {
+    g_ms = back + ms - 1;
+    wake_only();
+    if (drain_decode() != 0) return -1;
+    want_path(stay);
+    g_ms = back + ms;
+    wake_only();
+    if (drain_decode() != 0) return -1;
+    want_path(next);
+    return 0;
+}
+
+/* Done and the 2 min timeout arm one full current interval on the photo
+   that was up. Five photos: 20 s is 4 steps of 5 s and 2 steps of 10 s,
+   and 120 s is 24 and 12. None of those counts wraps back to a1. */
+static int settings_interval(const char *user, const char *defs, int *inited) {
+    char cfg[] = "/tmp/pf1007-asan-iv-XXXXXX";
+    int lx, ly, cx, cy, rx, ry, sx0, sy0, sx1, sy1, px0, py0, px1, py1;
+    int64_t back;
+    static const char *five[] = {"a1", "a2", "a3", "a4", "a5"};
+    static const char *three[] = {"a1", "a2", "a3"};
+    static const char *removed[] = {"aaa", "bbb", "ccc", "ddd"};
+    static const char *samples[] = {"s1", "s2", "s3"};
+    static const char *solo[] = {"solo"};
+    if (!mkdtemp(cfg)) return -1;
+    orient_points(&lx, &ly, &cx, &cy, &rx, &ry, &sx0, &sy0, &sx1, &sy1, &px0, &py0, &px1, &py1);
+    (void)rx; (void)ry; (void)sx0; (void)sy0; (void)sx1; (void)sy1;
+    (void)px0; (void)py0; (void)px1; (void)py1;
+    setenv("PF_DEFAULTS_DIR", defs, 1);
+
+    wipe(user);
+    wipe(defs);
+    if (seed_stems(user, five, 5) != 0) return -1;
+    if (launch_prefs(cfg, user, inited, 10, 0) != 0) goto fail;
+    want_path("a1");
+    if (enter_interval(cx, cy) != 0) goto fail;
+    g_ms += 20000;
+    if (leave_done() != 0) goto fail;
+    if (pump() != 0) goto fail;
+    back = g_ms;
+    CHECK(live_is("20-slideshow"));
+    CHECK(!showing_bar());
+    want_path("a1");
+    if (hold_then_step("a1", "a2", back, 5000) != 0) goto fail;
+
+    wipe(user);
+    if (seed_stems(user, five, 5) != 0) goto fail;
+    if (launch_prefs(cfg, user, inited, 10, 0) != 0) goto fail;
+    want_path("a1");
+    if (enter_interval(cx, cy) != 0) goto fail;
+    g_ms += 120001;
+    wake_only();
+    if (pump() != 0) goto fail;
+    back = g_ms;
+    CHECK(live_is("20-slideshow"));
+    CHECK(!showing_bar());
+    want_path("a1");
+    if (hold_then_step("a1", "a2", back, 5000) != 0) goto fail;
+
+    wipe(user);
+    if (seed_stems(user, three, 3) != 0) goto fail;
+    if (launch_prefs(cfg, user, inited, 10, 0) != 0) goto fail;
+    want_path("a1");
+    g_ms += 500;
+    tap_dev(cx, cy);
+    CHECK(showing_bar());
+    if (g_portrait) logical_to_raw(400, 1104, &lx, &ly);
+    else logical_to_raw(972, 652, &lx, &ly);
+    g_ms += 500;
+    tap_dev(lx, ly);
+    CHECK(showing_bar());
+    g_ms += 8000;
+    wake_only();
+    CHECK(live_is("20p-paused"));
+    want_path("a1");
+    if (enter_interval(cx, cy) != 0) goto fail;
+    g_ms += 25000;
+    if (leave_done() != 0) goto fail;
+    if (pump() != 0) goto fail;
+    back = g_ms;
+    CHECK(live_is("20p-paused"));
+    want_path("a1");
+    g_ms = back + 9999;
+    wake_only();
+    CHECK(live_is("20p-paused"));
+    want_path("a1");
+    g_ms = back + 10000;
+    wake_only();
+    CHECK(live_is("20-slideshow"));
+    want_path("a1");
+    g_ms = back + 25000;
+    wake_only();
+    if (drain_decode() != 0) goto fail;
+    want_path("a1");
+    CHECK(!live_is("20p-paused"));
+    g_ms += 500;
+    tap_dev(cx, cy);
+    CHECK(showing_bar());
+    want_path("a1");
+    g_ms += 8000;
+    wake_only();
+    CHECK(live_is("20p-paused"));
+    want_path("a1");
+
+    wipe(user);
+    if (seed_stems(user, removed, 4) != 0) goto fail;
+    if (launch_prefs(cfg, user, inited, 10, 0) != 0) goto fail;
+    want_path("aaa");
+    if (enter_interval(cx, cy) != 0) goto fail;
+    unlink_stem(user, "aaa");
+    g_ms += 25000;
+    settle_library();
+    if (leave_done() != 0) goto fail;
+    if (pump() != 0) goto fail;
+    back = g_ms;
+    CHECK(live_is("20-slideshow"));
+    want_path("bbb");
+    if (hold_then_step("bbb", "ccc", back, 5000) != 0) goto fail;
+
+    wipe(user);
+    wipe(defs);
+    if (seed_stems(user, solo, 1) != 0) goto fail;
+    if (seed_stems(defs, samples, 3) != 0) goto fail;
+    if (launch_prefs(cfg, user, inited, 10, 0) != 0) goto fail;
+    want_path("solo");
+    CHECK(pf_app_test_on_samples() == 0);
+    if (enter_interval(cx, cy) != 0) goto fail;
+    unlink_stem(user, "solo");
+    g_ms += 25000;
+    settle_library();
+    if (leave_done() != 0) goto fail;
+    if (pump() != 0) goto fail;
+    back = g_ms;
+    CHECK(pf_app_test_on_samples() == 1);
+    want_path("s1");
+    if (hold_then_step("s1", "s2", back, 5000) != 0) goto fail;
+    CHECK(pf_app_test_on_samples() == 1);
+
+    wipe(user);
+    wipe(defs);
+    if (seed_stems(user, three, 3) != 0) goto fail;
+    if (launch_prefs(cfg, user, inited, 10, 1) != 0) goto fail;
+    want_path("a1");
+    if (enter_interval(cx, cy) != 0) goto fail;
+    g_ms += 20000;
+    if (leave_done() != 0) goto fail;
+    if (pump() != 0) goto fail;
+    back = g_ms;
+    CHECK(live_is("20c-caption"));
+    want_path("a1");
+    g_ms = back + 2999;
+    wake_only();
+    CHECK(live_is("20c-caption"));
+    want_path("a1");
+    g_ms = back + 3000;
+    wake_only();
+    CHECK(live_is("20-slideshow"));
+    want_path("a1");
+    if (hold_then_step("a1", "a2", back, 5000) != 0) goto fail;
+    CHECK(live_is("20c-caption"));
+
+    wipe(user);
+    wipe(defs);
+    pf_app_test_close();
+    return 0;
+fail:
+    wipe(user);
+    wipe(defs);
+    pf_app_test_close();
+    return -1;
+}
+
+/* stderr while a hold is in progress. A file, not a pipe: the same
+   process writes the log and would block on a full pipe. */
+static int capture_begin(void) {
+    char path[] = "/tmp/pf1007-holdlift-XXXXXX";
+    int fd;
+    fflush(stderr);
+    fd = mkstemp(path);
+    if (fd < 0) return -1;
+    unlink(path);
+    g_err_fd = dup(STDERR_FILENO);
+    if (g_err_fd < 0) {
+        close(fd);
+        return -1;
+    }
+    if (dup2(fd, STDERR_FILENO) < 0) {
+        close(fd);
+        close(g_err_fd);
+        g_err_fd = -1;
+        return -1;
+    }
+    close(fd);
+    g_cap_fd = dup(STDERR_FILENO);
+    if (g_cap_fd < 0) {
+        dup2(g_err_fd, STDERR_FILENO);
+        close(g_err_fd);
+        g_err_fd = -1;
+        return -1;
+    }
+    return 0;
+}
+
+static int capture_end(char *buf, size_t cap) {
+    char tmp[65536];
+    ssize_t n = 0;
+    int hit = 0;
+    fflush(stderr);
+    if (g_err_fd >= 0) {
+        dup2(g_err_fd, STDERR_FILENO);
+        close(g_err_fd);
+        g_err_fd = -1;
+    }
+    if (g_cap_fd >= 0) {
+        if (lseek(g_cap_fd, 0, SEEK_SET) >= 0) {
+            n = read(g_cap_fd, tmp, sizeof tmp - 1);
+            if (n < 0) n = 0;
+        }
+        tmp[n] = 0;
+        hit = strstr(tmp, "unhandled") != NULL;
+        if (buf && cap) {
+            size_t c = (size_t)n;
+            if (c >= cap) c = cap - 1;
+            memcpy(buf, tmp, c);
+            buf[c] = 0;
+        }
+        close(g_cap_fd);
+        g_cap_fd = -1;
+    } else if (buf && cap) {
+        buf[0] = 0;
+    }
+    return hit;
+}
+
+/* 0: the other finger lifts first. 1: the primary (slot 0) lifts first.
+   2: both tracking ids go up before the next read. */
+static int hold_then_lift(int x, int y, int style) {
+    if (style == 0) {
+        slot_up(1);
+        device_turn();
+        slot_up(0);
+        device_turn();
+    } else if (style == 1) {
+        slot_up(0);
+        device_turn();
+        slot_up(1);
+        device_turn();
+    } else {
+        slot_up(1);
+        slot_up(0);
+        device_turn();
+    }
+    return 0;
+}
+
+/* Two-finger hold opens Settings. The lift is not a zone click on 30,
+   in any order, on any third. Done then a centre tap opens the bar. */
+static int hold_lift(const char *user, int *inited) {
+    char cfg[] = "/tmp/pf1007-asan-hl-XXXXXX";
+    int lx, ly, cx, cy, rx, ry, sx0, sy0, sx1, sy1, px0, py0, px1, py1;
+    int xs[3], ys[3], zi, style, u_enter;
+    const char *zone_name[3] = {"prev", "centre", "next"};
+    const char *style_name[3] = {"other-first", "primary-first", "together"};
+    if (!mkdtemp(cfg)) return -1;
+    orient_points(&lx, &ly, &cx, &cy, &rx, &ry, &sx0, &sy0, &sx1, &sy1, &px0, &py0, &px1, &py1);
+    (void)sx0; (void)sy0; (void)sx1; (void)sy1;
+    (void)px0; (void)py0; (void)px1; (void)py1;
+    xs[0] = lx; ys[0] = ly;
+    xs[1] = cx; ys[1] = cy;
+    xs[2] = rx; ys[2] = ry;
+    wipe(user);
+    if (pf_prescale_file("out/test-photos/small.jpg", user, "one", "Album") != 0) return -1;
+    if (pf_prescale_file("out/test-photos/wide.jpg", user, "two", "Album") != 0) return -1;
+    if (bar_launch(cfg, user, inited, 3600) != 0) return -1;
+    CHECK(path_has("one"));
+    CHECK(live_is("20-slideshow"));
+    u_enter = pf_app_test_unhandled();
+    for (zi = 0; zi < 3; zi++) {
+        for (style = 0; style < 3; style++) {
+            char saved[512];
+            char err[4096];
+            int c0, u0, hit, fails;
+            const char *path;
+            printf("hold lift %s %s %s\n", g_portrait ? "portrait" : "landscape",
+                   zone_name[zi], style_name[style]);
+            if (showing_bar()) {
+                g_ms += 500;
+                tap_dev(cx, cy);
+            }
+            CHECK(!showing_bar());
+            CHECK(live_is("20-slideshow"));
+            path = pf_app_test_path();
+            snprintf(saved, sizeof saved, "%s", path ? path : "");
+            c0 = pf_app_test_clicks();
+            u0 = pf_app_test_unhandled();
+            fails = g_fail;
+            if (capture_begin() != 0) return -1;
+            g_ms += 500;
+            slot_down(0, xs[zi], ys[zi]);
+            device_turn();
+            slot_down(1, xs[zi], ys[zi]);
+            device_turn();
+            hold_for(3200);
+            /* Past the 300 ms screen-change ignore, as on the device. */
+            g_ms += 400;
+            lv_timer_handler();
+            pf_app_idle();
+            hold_then_lift(xs[zi], ys[zi], style);
+            hit = capture_end(err, sizeof err);
+            if (strcmp(pf_app_test_screen(), "30-settings") != 0) {
+                fprintf(stderr, "hold lift: screen %s after %s %s\n",
+                        pf_app_test_screen(), zone_name[zi], style_name[style]);
+                if (err[0]) fprintf(stderr, "%s", err);
+                return -1;
+            }
+            if (hit || pf_app_test_clicks() != c0 || pf_app_test_unhandled() != u0 ||
+                strcmp(pf_app_test_path(), saved) != 0) {
+                fprintf(stderr,
+                        "hold lift leaked %s %s clicks %d unhandled %d path %s\n",
+                        zone_name[zi], style_name[style],
+                        pf_app_test_clicks() - c0, pf_app_test_unhandled() - u0,
+                        pf_app_test_path());
+                if (err[0]) fprintf(stderr, "%s", err);
+                g_fail++;
+                return -1;
+            }
+            if (g_fail != fails) return -1;
+            tap_hit(100, 48);
+            CHECK(live_is("20-slideshow"));
+            CHECK(!showing_bar());
+            CHECK(strcmp(pf_app_test_screen(), "30-settings") != 0);
+            CHECK(strcmp(pf_app_test_path(), saved) == 0);
+            CHECK(pf_app_test_clicks() > c0);
+            CHECK(pf_app_test_unhandled() == u0);
+            g_ms += 500;
+            tap_dev(cx, cy);
+            CHECK(showing_bar());
+            CHECK(strcmp(pf_app_test_screen(), "30-settings") != 0);
+            CHECK(!live_is("20p-paused"));
+            CHECK(strcmp(pf_app_test_path(), saved) == 0);
+            g_ms += 500;
+            tap_dev(cx, cy);
+            CHECK(!showing_bar());
+            CHECK(live_is("20-slideshow"));
+            CHECK(strcmp(pf_app_test_path(), saved) == 0);
+            if (g_fail != fails) return -1;
+        }
+    }
+    CHECK(pf_app_test_unhandled() == u_enter);
+    pf_app_test_close();
+    printf("hold lift %s ok\n", g_portrait ? "portrait" : "landscape");
+    return 0;
+}
+
+static int touch_read_error(void) {
+    int sp[2];
+    int rc;
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sp) != 0) return -1;
+    if (fcntl(sp[0], F_SETFL, O_NONBLOCK) != 0) {
+        close(sp[0]);
+        close(sp[1]);
+        return -1;
+    }
+    /* Peer is gone. A stuck fd must report the error instead of reading forever. */
+    close(sp[1]);
+    rc = pf_touch_svc_fd(sp[0], g_ms);
+    close(sp[0]);
+    if (rc == 0) {
+        fprintf(stderr, "touch fd read error was ignored\n");
+        return -1;
+    }
+    return 0;
+}
+
+static int set_prefs(int interval_s, int shuffle) {
+    be_prefs_t p;
+    if (be_prefs_get(&p) != BE_OK) return -1;
+    p.interval_s = interval_s;
+    p.shuffle = shuffle ? 1 : 0;
+    if (be_prefs_set(&p) != BE_OK) return -1;
+    return 0;
+}
+
+static int show_settings(void) {
+    pf_app_test_open_settings();
+    g_ms += 400;
+    pf_app_idle();
+    return strcmp(pf_app_test_screen(), "30-settings") == 0 ? 0 : -1;
+}
+
+static int expect_text(const char *el, const char *want) {
+    char got[160];
+    const char *s = pf_app_test_text(el);
+    snprintf(got, sizeof got, "%s", s ? s : "(null)");
+    if (want && strcmp(got, want) == 0) return 0;
+    fprintf(stderr, "text %s want \"%s\" got \"%s\" on %s\n",
+            el, want ? want : "(null)", got, pf_app_test_screen());
+    g_fail++;
+    return -1;
+}
+
+static int tap_named(const char *screen, const char *name) {
+    int lx, ly;
+    if (hit_center(screen, name, &lx, &ly) != 0) {
+        fprintf(stderr, "no hit %s on %s\n", name, screen);
+        g_fail++;
+        return -1;
+    }
+    tap_hit(lx, ly);
+    return 0;
+}
+
+static int render_now(void) {
+    pf_app_idle();
+    lv_timer_handler();
+    return 0;
+}
+
+/* A Settings row opens its screen. Back returns to 30 and keeps the page. */
+static int open_back(const char *row, const char *screen) {
+    if (tap_named("30-settings", row) != 0) return -1;
+    if (strcmp(pf_app_test_screen(), screen) != 0) {
+        fprintf(stderr, "%s opened %s\n", row, pf_app_test_screen());
+        g_fail++;
+        return -1;
+    }
+    if (tap_named(screen, "back") != 0) return -1;
+    if (strcmp(pf_app_test_screen(), "30-settings") != 0) {
+        fprintf(stderr, "back from %s landed on %s\n", screen, pf_app_test_screen());
+        g_fail++;
+        return -1;
+    }
+    return 0;
+}
+
+static int expect_version(const char *el) {
+    const char *s = pf_app_test_text(el);
+    if (!s || strncmp(s, "Version ", 8) != 0 || s[8] == 0 ||
+        strcmp(s, "Version 1.4.2") == 0) {
+        fprintf(stderr, "version %s got \"%s\"\n", el, s ? s : "(null)");
+        g_fail++;
+        return -1;
+    }
+    return 0;
+}
+
+static int set_theme(int theme) {
+    be_prefs_t p;
+    if (be_prefs_get(&p) != BE_OK) return -1;
+    p.theme = theme;
+    if (be_prefs_set(&p) != BE_OK) return -1;
+    return 0;
+}
+
+/* Long press opens 12 with the slide timer paused. Cancel, a short press,
+   and the 30 s deadline return through the slideshow rules. From 01 the
+   same deadline returns to welcome. */
+static int power_menu_closes(const char *user, const char *defs, int *inited) {
+    char cfg[] = "/tmp/pf1007-asan-pm-XXXXXX";
+    char err[8192];
+    int64_t opened;
+    if (!mkdtemp(cfg)) return -1;
+    setenv("PF_DEFAULTS_DIR", defs, 1);
+    wipe(user);
+    wipe(defs);
+    if (pf_prescale_file("out/test-photos/small.jpg", user, "one", "Album") != 0)
+        return -1;
+    if (launch_prefs(cfg, user, inited, 3600, 0) != 0) return -1;
+    CHECK(live_is("20-slideshow"));
+    CHECK(!showing_bar());
+
+    pf_app_power(2);
+    opened = g_ms;
+    render_now();
+    if (strcmp(pf_app_test_screen(), "12-power-menu") != 0 ||
+        strcmp(pf_app_test_live(), "12-power-menu") != 0) {
+        fprintf(stderr, "power opened %s live %s\n",
+                pf_app_test_screen(), pf_app_test_live());
+        g_fail++;
+        return -1;
+    }
+    if (capture_begin() != 0) return -1;
+    if (tap_named("12-power-menu", "pm.restart") != 0) {
+        capture_end(err, sizeof err);
+        return -1;
+    }
+    capture_end(err, sizeof err);
+    if (!strstr(err, "restart is not implemented")) {
+        fprintf(stderr, "power menu tap missed\n%s\n", err);
+        g_fail++;
+        return -1;
+    }
+    if (strcmp(pf_app_test_screen(), "12-power-menu") != 0) {
+        fprintf(stderr, "restart left %s\n", pf_app_test_screen());
+        g_fail++;
+        return -1;
+    }
+    g_ms = opened + 29999;
+    pf_app_idle();
+    if (strcmp(pf_app_test_screen(), "12-power-menu") != 0) {
+        fprintf(stderr, "menu closed early on %s\n", pf_app_test_screen());
+        g_fail++;
+        return -1;
+    }
+    g_ms = opened + 30000;
+    pf_app_idle();
+    if (!live_is("20-slideshow") || showing_bar()) {
+        fprintf(stderr, "menu timeout landed %s bar %d\n",
+                pf_app_test_live(), showing_bar());
+        g_fail++;
+        return -1;
+    }
+
+    pf_app_power(2);
+    render_now();
+    if (tap_named("12-power-menu", "pm.cancel") != 0) return -1;
+    if (!live_is("20-slideshow") || showing_bar()) {
+        fprintf(stderr, "cancel landed %s bar %d\n", pf_app_test_live(), showing_bar());
+        g_fail++;
+        return -1;
+    }
+
+    pf_app_power(2);
+    render_now();
+    pf_app_power(1);
+    pf_app_idle();
+    if (!live_is("20-slideshow") || showing_bar()) {
+        fprintf(stderr, "short press landed %s bar %d\n",
+                pf_app_test_live(), showing_bar());
+        g_fail++;
+        return -1;
+    }
+
+    pf_app_test_launch(cfg, user, 0, 3600, 0);
+    render_now();
+    if (strcmp(pf_app_test_screen(), "01-welcome") != 0) {
+        fprintf(stderr, "welcome opened %s\n", pf_app_test_screen());
+        g_fail++;
+        return -1;
+    }
+    pf_app_power(2);
+    opened = g_ms;
+    render_now();
+    if (strcmp(pf_app_test_screen(), "12-power-menu") != 0) {
+        fprintf(stderr, "welcome power opened %s\n", pf_app_test_screen());
+        g_fail++;
+        return -1;
+    }
+    if (capture_begin() != 0) return -1;
+    if (tap_named("12-power-menu", "pm.restart") != 0) {
+        capture_end(err, sizeof err);
+        return -1;
+    }
+    capture_end(err, sizeof err);
+    if (!strstr(err, "restart is not implemented")) {
+        fprintf(stderr, "welcome menu tap missed\n%s\n", err);
+        g_fail++;
+        return -1;
+    }
+    g_ms = opened + 29999;
+    pf_app_idle();
+    if (strcmp(pf_app_test_screen(), "12-power-menu") != 0) {
+        fprintf(stderr, "welcome menu closed early on %s\n", pf_app_test_screen());
+        g_fail++;
+        return -1;
+    }
+    g_ms = opened + 30000;
+    pf_app_idle();
+    if (strcmp(pf_app_test_screen(), "01-welcome") != 0) {
+        fprintf(stderr, "welcome menu timeout landed %s\n", pf_app_test_screen());
+        g_fail++;
+        return -1;
+    }
+
+    pf_app_test_close();
+    printf("power menu ok\n");
+    return 0;
+}
+
+static void fill_aps(be_wifi_script_ap_t *rows) {
+    static const char *names[] = {
+        "Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot"
+    };
+    int i;
+    memset(rows, 0, 6 * sizeof rows[0]);
+    for (i = 0; i < 6; i++) {
+        snprintf(rows[i].ssid, sizeof rows[i].ssid, "%s", names[i]);
+        rows[i].sec = BE_SEC_WPA2;
+        rows[i].dbm = -40 - i * 10;
+        rows[i].seen_passive = 1;
+        rows[i].seen_active = 1;
+    }
+}
+
+static int text_is(const char *el, const char *want) {
+    char got[160];
+    const char *s = pf_app_test_text(el);
+    snprintf(got, sizeof got, "%s", s ? s : "");
+    return want && strcmp(got, want) == 0;
+}
+
+static int wait_page(const char *screen, const char *page, int budget_ms) {
+    int left = budget_ms;
+    while (left > 0) {
+        int step = left > 200 ? 200 : left;
+        g_ms += step;
+        left -= step;
+        pf_app_idle();
+        lv_timer_handler();
+        if (strcmp(pf_app_test_screen(), screen) == 0 && text_is("page", page))
+            return 0;
+    }
+    fprintf(stderr, "list %s did not reach %s (screen %s page %s busy %d starts %d)\n",
+            screen, page, pf_app_test_screen(),
+            pf_app_test_text("page") ? pf_app_test_text("page") : "(null)",
+            be_wifi_scan_busy(), be_wifi_scan_starts());
+    return -1;
+}
+
+/* Let a running pass finish. script_set while a pass is on never completes. */
+static int wait_scan_idle(void) {
+    int i;
+    for (i = 0; i < 40; i++) {
+        if (!be_wifi_scan_busy()) return 0;
+        g_ms += 200;
+        pf_app_idle();
+        lv_timer_handler();
+    }
+    return -1;
+}
+
+/* Walk to the next scan and stop while it is still running. */
+static int start_pending_scan(void) {
+    int i;
+    for (i = 0; i < 40; i++) {
+        if (be_wifi_scan_busy()) return 0;
+        g_ms += 500;
+        pf_app_idle();
+        lv_timer_handler();
+    }
+    return -1;
+}
+
+/* Press, let a scan finish while the finger is down, then release. */
+static int press_through_scan(be_wifi_script_ap_t *rows, int n, int lx, int ly) {
+    int tx, ty;
+    rows[0].dbm += 1;
+    if (wait_scan_idle() != 0) return -1;
+    be_wifi_script_set(rows, n, 2000, 1);
+    if (start_pending_scan() != 0) return -1;
+    logical_to_raw(lx, ly, &tx, &ty);
+    finger_down(tx, ty);
+    device_turn();
+    g_ms += 2500;
+    lv_timer_handler();
+    pf_app_idle();
+    finger_up();
+    device_turn();
+    return 0;
+}
+
+static int gesture(be_wifi_script_ap_t *rows, const char *screen, const char *name,
+                   const char *log) {
+    int lx, ly;
+    char err[8192];
+    int rc;
+    if (hit_center(screen, name, &lx, &ly) != 0) {
+        fprintf(stderr, "no hit %s on %s\n", name, screen);
+        return -1;
+    }
+    if (capture_begin() != 0) return -1;
+    rc = press_through_scan(rows, 6, lx, ly);
+    capture_end(err, sizeof err);
+    if (rc != 0) {
+        fprintf(stderr, "scan did not run for %s\n%s\n", name, err);
+        return -1;
+    }
+    if (log && !strstr(err, log)) {
+        fprintf(stderr, "missing \"%s\" for %s\n%s\n", log, name, err);
+        g_fail++;
+        return -1;
+    }
+    return 0;
+}
+
+/* Settings label, Settings pager, and Wi-Fi taps whose scan lands mid-press. */
+static int list_taps(const char *user, int *inited) {
+    char cfg[] = "/tmp/pf1007-asan-tap-XXXXXX";
+    be_wifi_script_ap_t rows[6];
+    int u0;
+    if (!mkdtemp(cfg)) return -1;
+    wipe(user);
+    if (pf_prescale_file("out/test-photos/small.jpg", user, "one", "Album") != 0)
+        return -1;
+    if (launch_prefs(cfg, user, inited, 30, 1) != 0) return -1;
+    u0 = pf_app_test_unhandled();
+
+    if (set_prefs(30, 0) != 0) return -1;
+    if (show_settings() != 0) return -1;
+    if (expect_text("set.slideshow.value", "Every 30 s") != 0) return -1;
+    if (set_prefs(60, 1) != 0) return -1;
+    if (show_settings() != 0) return -1;
+    if (expect_text("set.slideshow.value", "Every minute, shuffled") != 0) return -1;
+    if (set_prefs(300, 1) != 0) return -1;
+    if (show_settings() != 0) return -1;
+    if (expect_text("set.slideshow.value", "Every 5 minutes, shuffled") != 0) return -1;
+    if (set_prefs(3600, 0) != 0) return -1;
+    if (show_settings() != 0) return -1;
+    if (expect_text("set.slideshow.value", "Every hour") != 0) return -1;
+    if (set_prefs(86400, 1) != 0) return -1;
+    if (show_settings() != 0) return -1;
+    if (expect_text("set.slideshow.value", "Every day, shuffled") != 0) return -1;
+
+    if (set_prefs(60, 1) != 0) return -1;
+    if (show_settings() != 0) return -1;
+    if (expect_text("set.slideshow.value", "Every minute, shuffled") != 0) return -1;
+    if (tap_named("30-settings", "set.slideshow") != 0) return -1;
+    if (strcmp(pf_app_test_screen(), "31-settings-slideshow") != 0) return -1;
+    if (tap_named("31-settings-slideshow", "shuffle[1]") != 0) return -1;
+    if (tap_named("31-settings-slideshow", "interval.minus") != 0) return -1;
+    if (tap_named("31-settings-slideshow", "back") != 0) return -1;
+    if (strcmp(pf_app_test_screen(), "30-settings") != 0) return -1;
+    if (expect_text("set.slideshow.value", "Every 30 s") != 0) return -1;
+
+    if (be_source_add_synology("example-album", "viewer", "example-pass", NULL) != BE_OK)
+        return -1;
+    if (open_back("set.sources", "05s-settings-photo-sources") != 0) return -1;
+    if (expect_text("page", "1 of 2") != 0) return -1;
+    if (open_back("set.screen", "33-settings-screen") != 0) return -1;
+    if (expect_text("page", "1 of 2") != 0) return -1;
+    if (open_back("set.rotation", "34-settings-rotation") != 0) return -1;
+    if (expect_text("page", "1 of 2") != 0) return -1;
+    if (set_theme(1) != 0) return -1;
+    if (expect_text("set.screen.value", "Day, off at night") != 0) return -1;
+    if (set_theme(0) != 0) return -1;
+    if (expect_text("set.screen.value", "Auto, off at night") != 0) return -1;
+
+    if (tap_named("30-settings", "page.next") != 0) return -1;
+    if (expect_text("page", "2 of 2") != 0) return -1;
+    if (expect_text("set.sources.label", "About & updates") != 0) return -1;
+    if (tap_named("30-settings", "set.sources") != 0) return -1;
+    if (strcmp(pf_app_test_screen(), "32-settings-about") != 0) return -1;
+    if (tap_named("32-settings-about", "back") != 0) return -1;
+    if (strcmp(pf_app_test_screen(), "30-settings") != 0) return -1;
+    if (expect_text("page", "2 of 2") != 0) return -1;
+    if (expect_version("set.sources.value") != 0) return -1;
+    if (open_back("set.wifi", "35-settings-restart-reset") != 0) return -1;
+    if (expect_text("page", "2 of 2") != 0) return -1;
+    if (tap_named("30-settings", "page.next") != 0) return -1;
+    if (expect_text("page", "2 of 2") != 0) return -1;
+    if (tap_named("30-settings", "page.prev") != 0) return -1;
+    if (expect_text("page", "1 of 2") != 0) return -1;
+    if (expect_text("set.slideshow.value", "Every 30 s") != 0) return -1;
+
+    fill_aps(rows);
+    be_wifi_script_set(rows, 6, 300, 1);
+    if (tap_named("30-settings", "set.wifi") != 0) return -1;
+    if (wait_page("36-settings-wifi", "1 of 2", 4000) != 0) return -1;
+
+    if (gesture(rows, "36-settings-wifi", "type-name", "network-name keyboard") != 0)
+        return -1;
+    if (strcmp(pf_app_test_screen(), "36-settings-wifi") != 0) return -1;
+    if (gesture(rows, "36-settings-wifi", "scan", "scan again") != 0) return -1;
+    if (strcmp(pf_app_test_screen(), "36-settings-wifi") != 0) return -1;
+    if (gesture(rows, "36-settings-wifi", "page.next", NULL) != 0) return -1;
+    if (expect_text("page", "2 of 2") != 0) return -1;
+    if (expect_text("net[0].name", "Echo") != 0) return -1;
+    if (expect_text("net[1].name", "Foxtrot") != 0) return -1;
+    if (gesture(rows, "36-settings-wifi", "net[0]", NULL) != 0) return -1;
+    if (strcmp(pf_app_test_screen(), "03-wifi-password") != 0) return -1;
+    {
+        char title[160];
+        const char *s = pf_app_test_text("title");
+        snprintf(title, sizeof title, "%s", s ? s : "");
+        if (!strstr(title, "Echo")) {
+            fprintf(stderr, "row opened \"%s\"\n", title);
+            g_fail++;
+            return -1;
+        }
+    }
+    if (tap_named("03-wifi-password", "back") != 0) return -1;
+    if (strcmp(pf_app_test_screen(), "36-settings-wifi") != 0) return -1;
+    if (gesture(rows, "36-settings-wifi", "back", NULL) != 0) return -1;
+    if (strcmp(pf_app_test_screen(), "30-settings") != 0) return -1;
+
+    fill_aps(rows);
+    be_wifi_script_set(rows, 6, 300, 1);
+    pf_app_test_open_wifi();
+    if (wait_page("02-wifi-list", "1 of 2", 4000) != 0) return -1;
+    if (gesture(rows, "02-wifi-list", "page.next", NULL) != 0) return -1;
+    if (expect_text("page", "2 of 2") != 0) return -1;
+    if (expect_text("net[0].name", "Echo") != 0) return -1;
+    if (expect_text("net[1].name", "Foxtrot") != 0) return -1;
+
+    pf_app_test_open("08n-preferences-never");
+    g_ms += 400;
+    render_now();
+    if (strcmp(pf_app_test_screen(), "08n-preferences-never") != 0) return -1;
+    if (tap_named("08n-preferences-never", "sleep.mode[0]") != 0) return -1;
+    if (strcmp(pf_app_test_screen(), "08-preferences") != 0) {
+        fprintf(stderr, "scheduled landed %s\n", pf_app_test_screen());
+        g_fail++;
+        return -1;
+    }
+    if (expect_text("sleep.value", "10:00 PM \xe2\x80\x93 7:00 AM") != 0) return -1;
+
+    if (pf_app_test_unhandled() != u0) {
+        fprintf(stderr, "list taps unhandled %d\n", pf_app_test_unhandled() - u0);
+        g_fail++;
+        return -1;
+    }
+    pf_app_test_close();
+    printf("list taps ok\n");
+    return 0;
+}
+
 void test_net(int *n, int *fail);
 void test_sec(int *n, int *fail);
 
@@ -2133,6 +3120,10 @@ int main(void) {
     lv_display_set_flush_cb(g_disp, flush_cb);
     pf_touch_svc_init(g_disp);
     pf_app_test_set_clock(fake_now);
+    if (touch_read_error() != 0) {
+        fprintf(stderr, "touch read error failed\n");
+        return 1;
+    }
     stress_touch_socket();
 
     g_portrait = 0;
@@ -2184,12 +3175,28 @@ int main(void) {
         fprintf(stderr, "landscape settings return failed\n");
         return 1;
     }
+    if (settings_interval(user, defs, &inited) != 0) {
+        fprintf(stderr, "landscape settings interval failed\n");
+        return 1;
+    }
     if (long_release(user, &inited) != 0) {
         fprintf(stderr, "landscape long release failed\n");
         return 1;
     }
+    if (hold_lift(user, &inited) != 0) {
+        fprintf(stderr, "landscape hold lift failed\n");
+        return 1;
+    }
     if (queue_taps(user, &inited) != 0) {
         fprintf(stderr, "landscape queue taps failed\n");
+        return 1;
+    }
+    if (list_taps(user, &inited) != 0) {
+        fprintf(stderr, "landscape list taps failed\n");
+        return 1;
+    }
+    if (power_menu_closes(user, defs, &inited) != 0) {
+        fprintf(stderr, "landscape power menu failed\n");
         return 1;
     }
 
@@ -2242,8 +3249,16 @@ int main(void) {
         fprintf(stderr, "portrait settings return failed\n");
         return 1;
     }
+    if (settings_interval(user, defs, &inited) != 0) {
+        fprintf(stderr, "portrait settings interval failed\n");
+        return 1;
+    }
     if (long_release(user, &inited) != 0) {
         fprintf(stderr, "portrait long release failed\n");
+        return 1;
+    }
+    if (hold_lift(user, &inited) != 0) {
+        fprintf(stderr, "portrait hold lift failed\n");
         return 1;
     }
     if (queue_taps(user, &inited) != 0) {
@@ -2252,6 +3267,11 @@ int main(void) {
     }
 
     pf_app_test_set_clock(NULL);
+    if (pf_app_test_unhandled() != 0) {
+        fprintf(stderr, "unhandled slideshow/settings logs: %d\n",
+                pf_app_test_unhandled());
+        g_fail++;
+    }
     if (g_fail) {
         fprintf(stderr, "asan touch %d failures\n", g_fail);
         return 1;
