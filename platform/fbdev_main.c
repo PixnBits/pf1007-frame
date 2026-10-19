@@ -7,9 +7,11 @@
 #include "touch_svc.h"
 #include "trace.h"
 #include "render.h"
+#include "ready.h"
 
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdint.h>
@@ -26,6 +28,13 @@
 static lv_display_t *g_disp;
 static uint8_t *g_fb;
 static int g_fb_w, g_fb_h, g_fb_stride;
+static volatile sig_atomic_t g_quit;
+static int g_own_flush;
+
+static void on_quit(int sig) {
+    (void)sig;
+    g_quit = 1;
+}
 
 /* Second mapping of the fb the driver already opened. Tests never call this.
    Stock PARTIAL flush would also rotate the rect; this is the path the
@@ -80,6 +89,8 @@ static void frame_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px) 
                          panel, panel_stride, panel_copy);
     }
     lv_display_flush_ready(disp);
+    /* After the pixels. B0/B1/B2 stay quiet; the first later frame writes once. */
+    pf_ready_on_present(pf_app_past_splash());
 }
 
 static uint32_t tick_cb(void) {
@@ -147,6 +158,8 @@ int main(int argc, char **argv) {
         pf_screen_list_print();
         return 0;
     }
+    /* --screen is a dev pin. It must not publish ready. */
+    if (cli.screen) pf_ready_set_dev_only(1);
     config = cli.config_dir;
 
     lv_init();
@@ -163,13 +176,17 @@ int main(int argc, char **argv) {
         fprintf(stderr, "pf1007: /dev/fb0 unavailable\n");
         return 1;
     }
+    /* Drop a ready file left by a crash before this process presents. */
+    pf_ready_on_exit();
     /* Physical fb is 800x1280. ROTATION_270 matches SPEC §4.2 R0:
        panel(px,py) -> logical(lx=py, ly=799-px). ROTATION_90 does not. */
     lv_display_set_rotation(disp, LV_DISPLAY_ROTATION_270);
-    if (map_fb() == 0)
+    if (map_fb() == 0) {
         lv_display_set_flush_cb(disp, frame_flush);
-    else
+        g_own_flush = 1;
+    } else {
         fprintf(stderr, "pf1007: framebuffer map failed; stock flush kept\n");
+    }
     g_disp = disp;
     pf_touch_svc_init(disp);
 
@@ -188,6 +205,15 @@ int main(int argc, char **argv) {
     bl = pf_backlight_sysfs(NULL);
     if (!bl) fprintf(stderr, "pf1007: backlight unavailable\n");
     pf_app_set_backlight(bl);
+    {
+        struct sigaction sa;
+        memset(&sa, 0, sizeof sa);
+        sa.sa_handler = on_quit;
+        sigemptyset(&sa.sa_mask);
+        /* No SA_RESTART: poll returns so the loop can unlink the ready file. */
+        sigaction(SIGTERM, &sa, NULL);
+        sigaction(SIGINT, &sa, NULL);
+    }
     if (cli.screen) pf_app_jump(cli.screen);
     else {
         /* B0 is the first flush. Then seed contacts that are already down, then load. */
@@ -195,9 +221,11 @@ int main(int argc, char **argv) {
         if (tfd >= 0) pf_touch_svc_fd(tfd, now_ms());
         pf_app_boot_finish();
     }
+    /* Stock flush has no hook. The handoff present already ran inside boot. */
+    if (!g_own_flush) pf_ready_on_present(pf_app_past_splash());
     timerfd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
 
-    for (;;) {
+    while (!g_quit) {
         uint32_t extra = pf_loop_wait_ms(pf_app_next_ms(), pf_power_next_ms(&power, now_ms()));
         uint32_t wait = pf_loop_wait_ms(lv_next, extra);
         struct pollfd fds[5];
@@ -268,5 +296,8 @@ int main(int argc, char **argv) {
         if (a == PF_PWR_LONG) pf_app_power(2);
         lv_next = lv_timer_handler();
         pf_app_idle();
+        if (!g_own_flush) pf_ready_on_present(pf_app_past_splash());
     }
+    pf_ready_on_exit();
+    return 0;
 }

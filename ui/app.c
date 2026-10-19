@@ -1448,6 +1448,10 @@ static void leave_splash(void) {
     apply_ready_light(1);
 }
 
+int pf_app_past_splash(void) {
+    return g_boot_ready && !g_splashing;
+}
+
 void pf_app_boot_begin(void) {
     const pf_layout_t *L;
     pf_render_opts_t opt;

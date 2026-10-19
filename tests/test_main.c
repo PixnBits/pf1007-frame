@@ -2,6 +2,7 @@
 #include "backend.h"
 #include "config.h"
 #include "input.h"
+#include "ready.h"
 
 #include <dirent.h>
 #include <stdio.h>
@@ -281,6 +282,141 @@ static void test_backend(const char *dir) {
     CHECK(prefs.interval_s == 45 && prefs.shuffle == 0 && prefs.theme == 2 && prefs.setup_done == 1);
 }
 
+/* Search a file for an exact byte string. Overlap covers a needle split
+   across two reads. Missing file is a failure so a screenshot build that
+   forgot to run still fails this check. */
+static int file_contains(const char *path, const char *needle) {
+    FILE *f;
+    char buf[4096 + 128];
+    size_t keep = 0;
+    size_t nlen;
+    if (!path || !needle || !needle[0]) return 0;
+    nlen = strlen(needle);
+    if (nlen > 128) return 0;
+    f = fopen(path, "rb");
+    if (!f) return -1;
+    for (;;) {
+        size_t n = fread(buf + keep, 1, 4096, f);
+        size_t tot = keep + n;
+        size_t i;
+        if (tot >= nlen) {
+            for (i = 0; i + nlen <= tot; i++) {
+                if (memcmp(buf + i, needle, nlen) == 0) {
+                    fclose(f);
+                    return 1;
+                }
+            }
+        }
+        if (n == 0) break;
+        keep = nlen - 1;
+        if (keep > tot) keep = tot;
+        memmove(buf, buf + tot - keep, keep);
+    }
+    fclose(f);
+    return 0;
+}
+
+static int count_tmp(const char *dir) {
+    DIR *d = opendir(dir);
+    struct dirent *de;
+    int temps = 0;
+    if (!d) return -1;
+    while ((de = readdir(d)) != NULL) {
+        if (strstr(de->d_name, ".tmp.")) temps++;
+    }
+    closedir(d);
+    return temps;
+}
+
+static void test_ready(const char *dir) {
+    char path[512];
+    char buf[256];
+    char again[256];
+    struct stat st;
+    struct stat st2;
+    FILE *fp;
+    long pid = 0;
+    long long mono = -1;
+    char build[128];
+    size_t nread;
+    int saw;
+
+    snprintf(path, sizeof path, "%s/pf1007-ui.ready", dir);
+    pf_ready_set_dir(dir);
+    pf_ready_on_exit();
+    CHECK(stat(path, &st) != 0);
+
+    /* --screen sets this. The screenshot binary does not link ready.c. */
+    pf_ready_set_dev_only(1);
+    CHECK(pf_ready_on_present(1) == 0);
+    CHECK(stat(path, &st) != 0);
+
+    pf_ready_set_dev_only(0);
+    CHECK(pf_ready_on_present(0) == 0);
+    CHECK(stat(path, &st) != 0);
+
+    CHECK(pf_ready_on_present(1) == 1);
+    CHECK(stat(path, &st) == 0);
+    CHECK((st.st_mode & 0777) == 0644);
+    CHECK(count_tmp(dir) == 0);
+    fp = fopen(path, "r");
+    CHECK(fp != NULL);
+    nread = 0;
+    buf[0] = 0;
+    if (fp) {
+        nread = fread(buf, 1, sizeof buf - 1, fp);
+        buf[nread] = 0;
+        fclose(fp);
+    }
+    build[0] = 0;
+    CHECK(sscanf(buf, "pid=%ld\nmono_ms=%lld\nbuild=%127s\n", &pid, &mono, build) == 3);
+    CHECK(pid == (long)getpid());
+    CHECK(mono >= 0);
+    CHECK(strcmp(build, pf_ready_build_sha()) == 0);
+    CHECK(strcmp(pf_ready_build_sha(), "") != 0);
+
+    CHECK(pf_ready_on_present(1) == 0);
+    CHECK(stat(path, &st2) == 0);
+    CHECK(st.st_ino == st2.st_ino);
+    CHECK(st.st_size == st2.st_size);
+    CHECK(st.st_mtim.tv_sec == st2.st_mtim.tv_sec);
+    CHECK(st.st_mtim.tv_nsec == st2.st_mtim.tv_nsec);
+    fp = fopen(path, "r");
+    CHECK(fp != NULL);
+    again[0] = 0;
+    if (fp) {
+        nread = fread(again, 1, sizeof again - 1, fp);
+        again[nread] = 0;
+        fclose(fp);
+    }
+    CHECK(strcmp(buf, again) == 0);
+
+    pf_ready_on_exit();
+    CHECK(stat(path, &st) != 0);
+    CHECK(count_tmp(dir) == 0);
+
+    /* A failed write must not stick; the next present retries. */
+    pf_ready_set_dir("/tmp/pf1007-ready-missing-dir");
+    CHECK(pf_ready_on_present(1) == -1);
+    CHECK(stat("/tmp/pf1007-ready-missing-dir/pf1007-ui.ready", &st) != 0);
+    pf_ready_set_dir(dir);
+    CHECK(pf_ready_on_present(1) == 1);
+    CHECK(stat(path, &st) == 0);
+    pf_ready_on_exit();
+    CHECK(stat(path, &st) != 0);
+
+    saw = file_contains("platform/fbdev_main.c", "pf_ready_set_dev_only");
+    CHECK(saw == 1);
+    saw = file_contains("platform/headless.c", "pf_ready");
+    CHECK(saw == 0);
+    saw = file_contains("platform/sim_sdl.c", "pf_ready");
+    CHECK(saw == 0);
+    saw = file_contains("out/bin/pf1007-screens", "pf1007-ui.ready");
+    CHECK(saw == 0);
+    saw = file_contains("out/bin/pf1007-asan", "pf1007-ui.ready");
+    CHECK(saw == 0);
+}
+
 int main(void) {
     char dir[] = "/tmp/pf1007-test-XXXXXX";
     char sub[256];
@@ -300,6 +436,9 @@ int main(void) {
     test_task3(&g_n, &g_fail);
     test_follow(&g_n, &g_fail);
     test_task4(&g_n, &g_fail);
+    snprintf(sub, sizeof sub, "%s/ready", dir);
+    mkdir(sub, 0755);
+    test_ready(sub);
     printf("%d tests, %d failures\n", g_n, g_fail);
     return g_fail ? 1 : 0;
 }
