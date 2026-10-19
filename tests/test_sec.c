@@ -5,13 +5,17 @@
 #include "src/net/dns.h"
 #include "src/net/http.h"
 #include "src/net/timepol.h"
+#include "src/net/tls.h"
 #include "src/sources/synology.h"
 #include "tests/mock_net.h"
 
 #include "mbedtls/sha256.h"
+#include "mbedtls/x509_crt.h"
 
 #include <arpa/inet.h>
 #include <dirent.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <setjmp.h>
@@ -1301,6 +1305,241 @@ static void test_floor_chain(void) {
     g_now = 1792368000;
 }
 
+static int pem_der_sha256(const char *path, unsigned char out[32]) {
+    unsigned char *buf = NULL;
+    size_t n = 0;
+    mbedtls_x509_crt crt;
+    int rc;
+    if (read_all(path, &buf, &n, 1) != 0) return -1;
+    mbedtls_x509_crt_init(&crt);
+    rc = mbedtls_x509_crt_parse(&crt, buf, n);
+    free(buf);
+    if (rc != 0 || !crt.raw.p || crt.raw.len == 0) {
+        mbedtls_x509_crt_free(&crt);
+        return -1;
+    }
+    rc = mbedtls_sha256(crt.raw.p, crt.raw.len, out, 0);
+    mbedtls_x509_crt_free(&crt);
+    return rc == 0 ? 0 : -1;
+}
+
+static int dig_is(unsigned char digs[][32], int n, const unsigned char want[32]) {
+    int i;
+    for (i = 0; i < n; i++) {
+        if (memcmp(digs[i], want, 32) == 0) return 1;
+    }
+    return 0;
+}
+
+static int tcp_loopback(int port) {
+    int fd;
+    struct sockaddr_in in;
+    fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
+    memset(&in, 0, sizeof in);
+    in.sin_family = AF_INET;
+    in.sin_port = htons((unsigned short)port);
+    in.sin_addr.s_addr = htonl(0x7f000001);
+    if (connect(fd, (struct sockaddr *)&in, sizeof in) != 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+/* The recorded set is the verified chain without the trust anchor.
+   An unrelated certificate the server also sends is not in that set. */
+static void test_recorded_excludes_anchor(void) {
+    char dir[] = "/tmp/pf1007-rec-XXXXXX";
+    char leaf_path[320], mid_path[320], ca_path[320], extra_path[320];
+    unsigned char leaf[32], mid[32], anchor[32], extra[32];
+    unsigned char digs[8][32];
+    unsigned char *ca = NULL;
+    size_t ca_n = 0;
+    pf_mock_opt opt;
+    pf_mock *m = NULL;
+    pf_tls *tls = NULL;
+    pf_tls_opts to;
+    struct timespec rt;
+    time_t t0 = 0, build, nb = 0;
+    const time_t day = 86400;
+    int64_t deadline;
+    int fd = -1, nrec = -1;
+    build = (time_t)PF_SOURCE_DATE_EPOCH;
+    CHECK(clock_gettime(CLOCK_REALTIME, &rt) == 0);
+    t0 = rt.tv_sec;
+    CHECK(t0 > build);
+    CHECK(t0 + 170 * day > t0);
+    pf_clock_test_hooks(sec_now, sec_step);
+    g_now = t0 + 180 * day;
+    CHECK(mkdtemp(dir) != NULL);
+    memset(&opt, 0, sizeof opt);
+    opt.sharing_id = "AbCdEf";
+    opt.password = "x";
+    opt.sid = "sid";
+    opt.fail_list_offset = -1;
+    opt.leaf_not_before = build;
+    opt.mid_not_before = t0;
+    opt.extra_not_before = t0 + 170 * day;
+    CHECK(pf_mock_start(&m, dir, &opt) == 0);
+    if (!m) {
+        pf_clock_test_hooks(sec_now, sec_deny);
+        g_now = 1792368000;
+        return;
+    }
+    snprintf(leaf_path, sizeof leaf_path, "%s/good.crt", dir);
+    snprintf(mid_path, sizeof mid_path, "%s/mid.crt", dir);
+    snprintf(ca_path, sizeof ca_path, "%s/ca.crt", dir);
+    snprintf(extra_path, sizeof extra_path, "%s/extra.crt", dir);
+    CHECK(pem_der_sha256(leaf_path, leaf) == 0);
+    CHECK(pem_der_sha256(mid_path, mid) == 0);
+    CHECK(pem_der_sha256(ca_path, anchor) == 0);
+    CHECK(pem_der_sha256(extra_path, extra) == 0);
+    CHECK(arm_test_ca(pf_mock_ca_path(m)) == 0);
+    CHECK(read_all(pf_mock_ca_path(m), &ca, &ca_n, 1) == 0);
+    fd = tcp_loopback(pf_mock_https_port(m));
+    CHECK(fd >= 0);
+    if (fd >= 0 && ca) {
+        memset(&to, 0, sizeof to);
+        deadline = pf_mono_ms() + 8000;
+        to.fd = fd;
+        to.hostname = "qc.test.local";
+        to.ca_pem = ca;
+        to.ca_pem_len = ca_n;
+        to.deadline_ms = &deadline;
+        CHECK(pf_tls_handshake(&tls, &to) == 0);
+        if (tls) {
+            nrec = pf_tls_recorded_sha256(tls, digs, 8);
+            CHECK(nrec == 2);
+            if (nrec == 2) {
+                CHECK(dig_is(digs, nrec, leaf));
+                CHECK(dig_is(digs, nrec, mid));
+                CHECK(!dig_is(digs, nrec, anchor));
+                CHECK(!dig_is(digs, nrec, extra));
+            }
+            CHECK(pf_tls_chain_not_before(tls, &nb) == 0);
+            CHECK(nb == t0);
+            CHECK(nb != t0 + 170 * day);
+            pf_tls_free(tls);
+        }
+    }
+    if (fd >= 0) close(fd);
+    free(ca);
+    pf_mock_stop(m);
+    pf_ca_test_hook(NULL, NULL, 0);
+    pf_clock_test_hooks(sec_now, sec_deny);
+    g_now = 1792368000;
+}
+
+/* Pending step is now+180d. The server adds an unrelated certificate at
+   now+170d. The floor stays the verified chain, and real time is accepted. */
+static void test_floor_extra_not_before(void) {
+    char dir[] = "/tmp/pf1007-extra-XXXXXX";
+    char floordir[] = "/tmp/pf1007-extrafloor-XXXXXX";
+    char path[320], resolv[320], num[32];
+    pf_mock_opt opt;
+    pf_mock *m = NULL;
+    struct timespec rt;
+    time_t t0 = 0, build, upper, jumped, extra_nb, stored = 0, pend = 0;
+    const time_t day = 86400;
+    char *step_argv[5];
+    int rc;
+    build = (time_t)PF_SOURCE_DATE_EPOCH;
+    upper = build + (time_t)PF_TIME_HORIZON;
+    CHECK(clock_gettime(CLOCK_REALTIME, &rt) == 0);
+    t0 = rt.tv_sec;
+    jumped = t0 + 180 * day;
+    extra_nb = t0 + 170 * day;
+    CHECK(t0 > build && jumped > extra_nb && jumped <= upper && extra_nb > t0);
+    CHECK(mkdtemp(floordir) != NULL);
+    snprintf(path, sizeof path, "%s/clock.floor", floordir);
+    pf_clock_test_hooks(sec_now, sec_step);
+    g_now = jumped;
+    pf_time_test_helper_path("out/bin/pf1007-timeset");
+    pf_time_test_floor_path(path);
+    pf_time_test_verify(1);
+    pf_time_restart();
+    pf_time_pending_store(jumped);
+    CHECK(pf_time_pending_get(&pend) == 0 && pend == jumped);
+    CHECK(access(path, F_OK) != 0);
+    CHECK(mkdtemp(dir) != NULL);
+    memset(&opt, 0, sizeof opt);
+    opt.sharing_id = "AbCdEf";
+    opt.password = "x";
+    opt.sid = "sid";
+    opt.fail_list_offset = -1;
+    opt.leaf_not_before = build;
+    opt.mid_not_before = t0;
+    opt.extra_not_before = extra_nb;
+    CHECK(pf_mock_start(&m, dir, &opt) == 0);
+    if (m) {
+        FILE *rf;
+        CHECK(arm_test_ca(pf_mock_ca_path(m)) == 0);
+        snprintf(resolv, sizeof resolv, "%s/resolv", dir);
+        rf = fopen(resolv, "w");
+        CHECK(rf != NULL);
+        if (rf) {
+            fprintf(rf, "nameserver 127.0.0.1:%d\n", pf_mock_dns_port(m));
+            fclose(rf);
+        }
+        rc = floor_probe(m, resolv);
+        CHECK(rc == PF_HTTP_OK);
+        CHECK(read_floor_file(path, &stored) == 0);
+        CHECK(stored == t0);
+        CHECK(stored != extra_nb && stored != jumped);
+        CHECK(pf_time_pending_get(&pend) != 0);
+        pf_mock_stop(m);
+    }
+    snprintf(num, sizeof num, "%lld", (long long)t0);
+    step_argv[0] = "out/bin/pf1007-timeset";
+    step_argv[1] = "dry-step";
+    step_argv[2] = num;
+    step_argv[3] = path;
+    step_argv[4] = NULL;
+    CHECK(timeset_status(step_argv) == PF_TIMESET_STEPPED);
+    pf_ca_test_hook(NULL, NULL, 0);
+    pf_time_restart();
+    pf_time_test_floor_path("/tmp/pf1007-sec-floor-absent");
+    pf_time_test_helper_path(NULL);
+    pf_time_test_verify(1);
+    pf_clock_test_hooks(sec_now, sec_deny);
+    g_now = 1792368000;
+}
+
+static void test_timeset_prod_rejects_path(void) {
+    char *argv[5];
+    char path[] = "/tmp/pf1007-prod-floor-reject";
+    unlink(path);
+    argv[0] = "out/bin/pf1007-timeset-prod";
+    argv[1] = NULL;
+    CHECK(timeset_status(argv) == PF_TIMESET_USAGE);
+    argv[1] = "floor";
+    argv[2] = NULL;
+    CHECK(timeset_status(argv) == PF_TIMESET_USAGE);
+    argv[2] = "1";
+    argv[3] = path;
+    argv[4] = NULL;
+    CHECK(timeset_status(argv) == PF_TIMESET_USAGE);
+    CHECK(access(path, F_OK) != 0);
+    argv[1] = "1";
+    argv[2] = path;
+    argv[3] = NULL;
+    CHECK(timeset_status(argv) == PF_TIMESET_USAGE);
+    CHECK(access(path, F_OK) != 0);
+    argv[1] = "dry-step";
+    argv[2] = "1";
+    argv[3] = NULL;
+    CHECK(timeset_status(argv) == PF_TIMESET_USAGE);
+    CHECK(source_has("src/net/timeset_main.c", "PF_TIMESET_TEST"));
+    CHECK(source_has("src/net/tls.c", "mbedtls_ssl_conf_verify"));
+    CHECK(!source_has("src/net/tls.c", "mbedtls_ssl_get_peer_cert"));
+    CHECK(source_has("Makefile", "docker image inspect"));
+    CHECK(!source_has("Makefile", "--pull"));
+    CHECK(!source_has("docs/NETWORK.md", "does not apt-get"));
+    CHECK(!source_has("docs/OPEN_QUESTIONS.md", "pf1007-build:latest"));
+    CHECK(source_has("docs/NETWORK.md", "docker/snapshot.sources"));
+}
+
 static void test_published_hashes(void) {
     const char *docs[] = {"README.md", "docs/HOOKS.md", "docs/NETWORK.md"};
     const char *stale[] = {
@@ -1314,9 +1553,12 @@ static void test_published_hashes(void) {
     size_t nread;
     CHECK(!source_has("Makefile", "chgrp pf1007"));
     CHECK(source_has("Makefile", "install.manifest"));
+    CHECK(source_has("tools/frame/install.manifest", "/usr/lib/pf1007 0755 root root"));
     CHECK(source_has("tools/frame/install.manifest",
                      "/usr/lib/pf1007/pf1007-timeset 0750 root pf1007"));
     CHECK(source_has("tools/frame/install.manifest", "/var/lib/pf1007 0770 root pf1007"));
+    CHECK(source_has("tools/frame/install-timeset.sh", "-m 0755 /usr/lib/pf1007"));
+    CHECK(source_has("docs/HOOKS.md", "/usr/lib/pf1007 0755 root root"));
     CHECK(source_has("docs/HOOKS.md", "group pf1007 is missing"));
     CHECK(source_has("tools/frame/install-timeset.sh", "group pf1007 is missing"));
     for (i = 0; i < 3; i++) {
@@ -1374,6 +1616,9 @@ void test_sec(int *n, int *fail) {
     test_http_limits();
     test_time_rules();
     test_floor_chain();
+    test_recorded_excludes_anchor();
+    test_floor_extra_not_before();
+    test_timeset_prod_rejects_path();
     test_published_hashes();
     test_dns();
     test_jpeg();

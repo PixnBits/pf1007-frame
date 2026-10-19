@@ -9,7 +9,9 @@ Frame-side setup for the binaries this tree builds. Nothing here opens a device.
 - A step is one decimal unix time. The helper checks the saved floor, the 300-second backward slack, and the upper bound (build instant plus 20 years) before it changes the clock. A step does not write the floor file. An NTP result is only a pending time in the fetcher process. Nothing is written for it. Pending state is process memory only, and a restart drops it.
 - `floor <unix time>` raises `/var/lib/pf1007/clock.floor` and does not call `clock_settime`. The value is a certificate notBefore. The helper never lowers the file. A value below the stored floor leaves the file unchanged and returns 6. The helper refuses a value above the current clock and a value outside the build instant and the upper bound (those return 1). A value equal to the stored floor is rewritten and returns 5.
 
-A step is confirmed only by a verified handshake (certificate verify flags are 0) whose latest notBefore, across the leaf and the intermediates in the peer chain, is at or before the current clock and inside the build instant and the build instant plus 20 years. That handshake clears the pending step and then passes that notBefore to `floor`. The floor file is not written while the step is still pending. The clock and the NTP sample are not the floor value. A notBefore after the current clock, or outside those bounds, is not used: the pending step stays, and the floor file is not written. A failed verify does not clear the pending step and does not write the floor. The trust anchor is not part of that notBefore. The floor only rises: the helper keeps the later of the stored floor and the notBefore.
+A step is confirmed only by a verified handshake (certificate verify flags are 0) whose latest notBefore, across the leaf and the intermediates in the verified chain, is at or before the current clock and inside the build instant and the build instant plus 20 years. That notBefore is taken from the chain the verify callback walked. A certificate the server sent that is not in that chain does not move the floor. That handshake clears the pending step and then passes that notBefore to `floor`. The floor file is not written while the step is still pending. The clock and the NTP sample are not the floor value. A notBefore after the current clock, or outside those bounds, is not used: the pending step stays, and the floor file is not written. A failed verify does not clear the pending step and does not write the floor. The trust anchor is not part of that notBefore. The floor only rises: the helper keeps the later of the stored floor and the notBefore.
+
+The frame helper reads only `/var/lib/pf1007/clock.floor`. Its arguments are a step `<unix time>` or `floor <unix time>`. An extra argument, including a path, returns 2. A test build defines `PF_TIMESET_TEST` and may pass the floor-file path. `make frame` does not define that.
 
 The fetcher asks for that update only after a TLS handshake to `global.quickconnect.to` or the relay returns with verify flags clear (`pf_tls_handshake`). The helper cannot see the certificate check. Any process in group `pf1007` that can execute the helper can request a raise. That group is the trust boundary: it should contain only the uid that runs `pf1007-ui` (the fetcher thread today; follow-up 6 is a later process split).
 
@@ -44,6 +46,7 @@ setcap cap_sys_time=ep /usr/lib/pf1007/pf1007-timeset
 `make frame` writes the helper to `out/frame/lib/pf1007/pf1007-timeset` and sets mode 0750. It does not create group `pf1007` and it does not change the helper's group. It copies `tools/frame/install.manifest` to `out/frame/share/pf1007/install.manifest`:
 
 ```
+/usr/lib/pf1007 0755 root root
 /usr/lib/pf1007/pf1007-timeset 0750 root pf1007
 /var/lib/pf1007 0770 root pf1007
 ```
@@ -62,6 +65,7 @@ A new download needs 8 MiB free under both a 200 MiB reserve (`statvfs` availabl
 
 ## Early-build pieces
 
+- `/usr/lib/pf1007`, mode 0755, owner root, group root.
 - `/usr/lib/pf1007/pf1007-timeset`, mode 0750, group `pf1007`, with `cap_sys_time=ep` when the UI uid is not root (F1 install, F4 setcap).
 - `/var/lib/pf1007`, mode 0770, group `pf1007`, on persistent eMMC. Holds `clock.floor`.
 - `/usr/share/pf1007/pf1007-ca.pem`, the pinned bundle.

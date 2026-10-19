@@ -217,12 +217,15 @@ int pf_time_exec(time_t proposed) {
     pid_t pid;
     int status;
     const char *helper = helper_path();
-    const char *floor = floor_path();
     if (snprintf(num, sizeof num, "%lld", (long long)proposed) >= (int)sizeof num) return -1;
     pid = fork();
     if (pid < 0) return -1;
     if (pid == 0) {
-        execl(helper, "pf1007-timeset", num, floor, (char *)NULL);
+#if defined(PF_TIMESET_TEST)
+        execl(helper, "pf1007-timeset", num, floor_path(), (char *)NULL);
+#else
+        execl(helper, "pf1007-timeset", num, (char *)NULL);
+#endif
         _exit(127);
     }
     if (waitpid(pid, &status, 0) < 0) return -1;
@@ -247,12 +250,15 @@ static int floor_raise(time_t verified) {
     pid_t pid;
     int status, code;
     const char *helper = helper_path();
-    const char *floor = floor_path();
     if (snprintf(num, sizeof num, "%lld", (long long)verified) >= (int)sizeof num) return -1;
     pid = fork();
     if (pid < 0) return -1;
     if (pid == 0) {
-        execl(helper, "pf1007-timeset", "floor", num, floor, (char *)NULL);
+#if defined(PF_TIMESET_TEST)
+        execl(helper, "pf1007-timeset", "floor", num, floor_path(), (char *)NULL);
+#else
+        execl(helper, "pf1007-timeset", "floor", num, (char *)NULL);
+#endif
         _exit(127);
     }
     if (waitpid(pid, &status, 0) < 0) return -1;

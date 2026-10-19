@@ -18,9 +18,14 @@
 
 #include "mbedtls/ctr_drbg.h"
 #include "mbedtls/entropy.h"
+#include "mbedtls/sha256.h"
 #include "mbedtls/ssl.h"
 #include "mbedtls/x509_crt.h"
 #include "psa/crypto.h"
+
+/* One slot per certificate in a verify pass. mbedtls's chain cap is
+   MBEDTLS_X509_MAX_INTERMEDIATE_CA + 2. */
+#define PF_TLS_RECORDED_MAX 10
 
 struct pf_tls {
     mbedtls_ssl_context ssl;
@@ -30,6 +35,13 @@ struct pf_tls {
     int (*cancel)(void);
     const int64_t *deadline_ms;
     int handshake_ok;
+    unsigned char rec_sha[PF_TLS_RECORDED_MAX][32];
+    time_t rec_nb[PF_TLS_RECORDED_MAX];
+    int rec_depth[PF_TLS_RECORDED_MAX];
+    unsigned char rec_in_ca[PF_TLS_RECORDED_MAX];
+    int nrec;
+    int rec_overflow;
+    int vrfy_depth;
 };
 
 static mbedtls_entropy_context g_entropy;
@@ -59,6 +71,8 @@ static int ensure_rng(void) {
     pthread_once(&g_once, tls_init_once);
     return g_rng_ok ? 0 : -1;
 }
+
+static int tls_verify_cb(void *ctx, mbedtls_x509_crt *crt, int depth, uint32_t *flags);
 
 static int bio_wait(const pf_tls *t, short ev) {
     for (;;) {
@@ -147,6 +161,10 @@ int pf_tls_handshake(pf_tls **out, const pf_tls_opts *opt) {
     mbedtls_ssl_conf_cert_profile(&t->conf, pf_ca_profile());
     mbedtls_ssl_conf_ca_chain(&t->conf, &t->ca, NULL);
     mbedtls_ssl_conf_rng(&t->conf, mbedtls_ctr_drbg_random, &g_drbg);
+    t->nrec = 0;
+    t->rec_overflow = 0;
+    t->vrfy_depth = -1;
+    mbedtls_ssl_conf_verify(&t->conf, tls_verify_cb, t);
     if (mbedtls_ssl_setup(&t->ssl, &t->conf) != 0) {
         pf_tls_free(t);
         return -1;
@@ -208,26 +226,98 @@ static int x509_unix(const mbedtls_x509_time *tm, time_t *out) {
     return 0;
 }
 
-int pf_tls_chain_not_before(const pf_tls *t, time_t *out) {
-    const mbedtls_x509_crt *crt;
-    time_t latest = 0;
-    int n = 0;
-    int any = 0;
+/* True when crt is one of the configured CA certificates. */
+static int crt_in_ca(const mbedtls_x509_crt *ca, const mbedtls_x509_crt *crt) {
+    const mbedtls_x509_crt *c;
+    if (!ca || !crt || !crt->raw.p || crt->raw.len == 0) return 0;
+    for (c = ca; c != NULL; c = c->next) {
+        if (!c->raw.p || c->raw.len != crt->raw.len) continue;
+        if (memcmp(c->raw.p, crt->raw.p, crt->raw.len) == 0) return 1;
+    }
+    return 0;
+}
+
+/* mbedtls calls this once per certificate in the chain it built, from the
+   trust anchor at the top depth down to the leaf. A pass whose depth does
+   not decrease replaces the record. *flags is left unchanged. */
+static int tls_verify_cb(void *ctx, mbedtls_x509_crt *crt, int depth, uint32_t *flags) {
+    pf_tls *t = (pf_tls *)ctx;
+    unsigned char dig[32];
+    time_t nb = 0;
+    int fresh;
+    (void)flags;
+    if (!t || !crt || depth < 0) return 0;
+    fresh = (t->vrfy_depth < 0 || depth >= t->vrfy_depth);
+    if (fresh) {
+        t->nrec = 0;
+        t->rec_overflow = 0;
+        memset(t->rec_sha, 0, sizeof t->rec_sha);
+        memset(t->rec_nb, 0, sizeof t->rec_nb);
+        memset(t->rec_depth, 0, sizeof t->rec_depth);
+        memset(t->rec_in_ca, 0, sizeof t->rec_in_ca);
+    }
+    t->vrfy_depth = depth;
+    if (t->rec_overflow) return 0;
+    if (t->nrec >= PF_TLS_RECORDED_MAX || !crt->raw.p || crt->raw.len == 0 ||
+        mbedtls_sha256(crt->raw.p, crt->raw.len, dig, 0) != 0 ||
+        x509_unix(&crt->valid_from, &nb) != 0) {
+        t->rec_overflow = 1;
+        return 0;
+    }
+    memcpy(t->rec_sha[t->nrec], dig, 32);
+    t->rec_nb[t->nrec] = nb;
+    t->rec_depth[t->nrec] = depth;
+    t->rec_in_ca[t->nrec] = crt_in_ca(&t->ca, crt) ? 1 : 0;
+    t->nrec++;
+    return 0;
+}
+
+/* Indexes of recorded certificates that are not the top depth and not in
+   the CA chain. The top depth is the trust anchor slot. */
+static int recorded_used(const pf_tls *t, int *idx, int cap) {
+    int max_d, i, n;
     uint32_t flags;
-    if (!t || !out || !t->handshake_ok) return -1;
+    if (!t || !t->handshake_ok || t->rec_overflow || t->nrec < 1 || !idx || cap < 1) return -1;
     flags = mbedtls_ssl_get_verify_result(&t->ssl);
     if (flags != 0) return -1;
-    crt = mbedtls_ssl_get_peer_cert(&t->ssl);
-    if (!crt) return -1;
-    for (; crt && n < 16; crt = crt->next, n++) {
-        time_t nb = 0;
-        if (x509_unix(&crt->valid_from, &nb) != 0) return -1;
-        if (!any || nb > latest) latest = nb;
-        any = 1;
+    max_d = t->rec_depth[0];
+    for (i = 1; i < t->nrec; i++) {
+        if (t->rec_depth[i] > max_d) max_d = t->rec_depth[i];
     }
-    if (!any || crt) return -1;
+    n = 0;
+    for (i = 0; i < t->nrec; i++) {
+        if (t->rec_depth[i] == max_d) continue;
+        if (t->rec_in_ca[i]) continue;
+        if (n >= cap) return -1;
+        idx[n++] = i;
+    }
+    if (n < 1) return -1;
+    return n;
+}
+
+int pf_tls_chain_not_before(const pf_tls *t, time_t *out) {
+    int idx[PF_TLS_RECORDED_MAX];
+    int n, i;
+    time_t latest;
+    if (!t || !out) return -1;
+    n = recorded_used(t, idx, PF_TLS_RECORDED_MAX);
+    if (n < 1) return -1;
+    latest = t->rec_nb[idx[0]];
+    for (i = 1; i < n; i++) {
+        if (t->rec_nb[idx[i]] > latest) latest = t->rec_nb[idx[i]];
+    }
     *out = latest;
     return 0;
+}
+
+int pf_tls_recorded_sha256(const pf_tls *t, unsigned char digs[][32], int cap) {
+    int idx[PF_TLS_RECORDED_MAX];
+    int n, i;
+    if (!t || !digs || cap < 1) return -1;
+    n = recorded_used(t, idx, PF_TLS_RECORDED_MAX);
+    if (n < 1 || cap < n) return -1;
+    for (i = 0; i < n; i++) memcpy(digs[i], t->rec_sha[idx[i]], 32);
+    return n;
 }
 
 int pf_tls_read(pf_tls *t, void *buf, size_t n, size_t *got) {

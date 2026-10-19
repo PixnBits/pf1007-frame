@@ -22,10 +22,15 @@ typedef struct {
 
 int pf_tls_handshake(pf_tls **out, const pf_tls_opts *opt);
 /* After pf_tls_handshake returned 0. *out is the latest notBefore across
-   the leaf and the intermediates in the peer chain. The trust anchor is
-   not included. Verify flags are checked again and must be 0. Returns 0,
-   or -1 when the chain cannot be read. Call this before any further SSL use. */
+   the leaf and the intermediates mbedtls verified. The trust anchor is
+   not included, and a certificate that was sent but is not in that chain
+   is not included. Verify flags are checked again and must be 0. Returns
+   0, or -1 when that set is empty. */
 int pf_tls_chain_not_before(const pf_tls *t, time_t *out);
+/* After pf_tls_handshake returned 0. Copies the SHA-256 of each recorded
+   non-anchor certificate. Returns the count, or -1 when that set is empty
+   or cap is too small. */
+int pf_tls_recorded_sha256(const pf_tls *t, unsigned char digs[][32], int cap);
 /* 0 and *got > 0: bytes. 0 and *got == 0: peer closed. -1 error. -2 timeout or cancel. */
 int pf_tls_read(pf_tls *t, void *buf, size_t n, size_t *got);
 int pf_tls_write(pf_tls *t, const void *buf, size_t n);

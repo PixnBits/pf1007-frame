@@ -41,8 +41,9 @@ typedef struct {
     int read_ms;    /* 0 -> 20000 */
     int total_ms;   /* 0 -> 60000 */
     /* 1 for global.quickconnect.to and the relay. After a verified
-       handshake the client passes the chain's latest notBefore to the
-       floor helper. The clock is not that value. Other callers leave this 0. */
+       handshake the client passes the verified chain's latest notBefore
+       to the floor helper. The clock is not that value. Other callers
+       leave this 0. */
     int note_verified_time;
 } pf_https_cfg;
 

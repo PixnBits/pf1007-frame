@@ -7,7 +7,7 @@ NATIVE_JPEG := out/libjpeg/native/lib/libjpeg.a
 
 CFLAGS_COMMON := -std=c11 -Wall -Wextra -Wno-unused-parameter -I. -Iui -Iplatform -Ibackend -Iconfig -Iinput -Iphoto
 CFLAGS_TEST = $(CFLAGS_COMMON) -O2 $(JPEG_INC) -pthread \
-	-DPF_SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) \
+	-DPF_SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) -DPF_TIMESET_TEST \
 	-DMBEDTLS_CONFIG_FILE=\"$(CURDIR)/tests/pf_mbedtls_srv_config.h\" \
 	-I$(CURDIR)/out/mbedtls/testsrv/include
 CFLAGS_LV := $(CFLAGS_COMMON) -O2 -D_GNU_SOURCE -DLV_CONF_INCLUDE_SIMPLE -Ithird_party/lvgl $(JPEG_INC) -pthread
@@ -124,7 +124,8 @@ fonts:
 $(NATIVE_JPEG):
 	./tools/build_jpeg.sh native
 
-test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-timeset out/bin/pf1007-screens out/bin/pf1007-asan \
+test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-timeset out/bin/pf1007-timeset-prod \
+		out/bin/pf1007-screens out/bin/pf1007-asan \
 		out/fit-photos/A.land.rgb out/obj/stub/backend_stub.o out/obj/mbedtls-client-check.o
 	./out/bin/pf1007-test
 	DESIGN_DIR="$(DESIGN_DIR)" ./out/bin/pf1007-screens --match
@@ -132,7 +133,7 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-timeset out/bi
 		UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
 		./out/bin/pf1007-asan
 
-asan-test: out/bin/pf1007-asan out/bin/pf1007-timeset out/test-photos/wide.jpg
+asan-test: out/bin/pf1007-asan out/bin/pf1007-timeset out/bin/pf1007-timeset-prod out/test-photos/wide.jpg
 	ASAN_OPTIONS=detect_stack_use_after_return=1:halt_on_error=1:detect_leaks=0 \
 		UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
 		./out/bin/pf1007-asan
@@ -145,6 +146,14 @@ out/bin/pf1007-asan: $(ASAN_OBJS) $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
 out/bin/pf1007-timeset: src/net/timeset_main.c src/net/timepol.c src/net/timepol.h src/net/clock.h src/net/clock.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_TEST) -o $@ src/net/timeset_main.c src/net/timepol.c src/net/clock.c
+
+# Same defines as the frame helper: no PF_TIMESET_TEST, so a floor-file
+# path argument is usage. Host time_t is already 64-bit.
+out/bin/pf1007-timeset-prod: src/net/timeset_main.c src/net/timepol.c src/net/timepol.h src/net/clock.h
+	@mkdir -p $(dir $@)
+	$(CC) -std=c11 -Wall -Wextra -O2 -DPF_TARGET_FRAME \
+		-DPF_SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) \
+		-o $@ src/net/timeset_main.c src/net/timepol.c
 
 # Network objects need the test mbedtls config and the build epoch.
 # The UI objects stay on CFLAGS_LV. A shorter stem wins over out/obj/asan/%.o.
@@ -270,7 +279,9 @@ out/obj/sim/%.o: %.c | $(JPEG_LIB)
 	$(CC) $(CFLAGS_LV) -DPF_TARGET_SIM $(shell pkg-config --cflags sdl2) -MMD -MP -c $< -o $@
 
 sim-docker: out/gen/placeholders.c out/gen/standin_10.c
-	docker build -t $(SIM_IMAGE) -f $(SIM_DOCKERFILE) docker
+	@if ! docker image inspect '$(SIM_IMAGE)' >/dev/null 2>&1; then \
+		docker build -t '$(SIM_IMAGE)' -f $(SIM_DOCKERFILE) docker; \
+	fi
 	docker run --rm --network=none -u $$(id -u):$$(id -g) -v $$PWD:/src -w /src $(SIM_IMAGE) \
 		sh -c './tools/build_jpeg.sh sim && make -j$$(nproc) sim-inner JPEG_PREFIX=out/libjpeg/sim'
 
@@ -283,7 +294,9 @@ sim: sim-build
 
 frame: out/gen/placeholders.c out/gen/standin_10.c
 	@mkdir -p out/frame out/obj/frame
-	docker build -t $(FRAME_IMAGE) -f $(FRAME_DOCKERFILE) docker
+	@if ! docker image inspect '$(FRAME_IMAGE)' >/dev/null 2>&1; then \
+		docker build -t '$(FRAME_IMAGE)' -f $(FRAME_DOCKERFILE) docker; \
+	fi
 	docker run --rm --network=none $(FRAME_IMAGE) sh -c 'echo "toolchain gcc $$(arm-linux-gnueabihf-gcc -dumpfullversion 2>/dev/null || arm-linux-gnueabihf-gcc -dumpversion)"; arm-linux-gnueabihf-gcc --version | head -1; arm-linux-gnueabihf-ld --version | head -1; dpkg-query -W gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf libc6-dev-armhf-cross cmake'
 	docker run --rm --network=none -u $$(id -u):$$(id -g) -e SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) \
 		-v $$PWD:/src -w /src $(FRAME_IMAGE) \
@@ -325,7 +338,7 @@ frame: out/gen/placeholders.c out/gen/standin_10.c
 	@echo "OFL install path: /usr/share/doc/pf1007/fonts/"
 	@echo "defaults install path: /usr/share/pf1007/defaults/"
 	@echo "CA install path: /usr/share/pf1007/pf1007-ca.pem"
-	@echo "timeset install path: /usr/lib/pf1007/pf1007-timeset mode 0750 group pf1007"
+	@echo "timeset install path: /usr/lib/pf1007 mode 0755 root:root; /usr/lib/pf1007/pf1007-timeset mode 0750 group pf1007"
 	mkdir -p out/frame/share/pf1007
 	cp -f tools/frame/install.manifest out/frame/share/pf1007/install.manifest
 	@echo "install manifest"
@@ -336,6 +349,7 @@ frame-repro:
 
 frame-inner: out/frame/pf1007-ui out/frame/lib/pf1007/pf1007-timeset
 
+# No PF_TIMESET_TEST: a floor-file path argument is usage.
 out/frame/lib/pf1007/pf1007-timeset: src/net/timeset_main.c src/net/timepol.c src/net/timepol.h src/net/clock.h
 	@mkdir -p $(dir $@)
 	$(CC) -static $(REPRO_CFLAGS) $(REPRO_LDFLAGS) $(FRAME_TIME_CFLAGS) -std=c11 -Wall -Wextra -Os \

@@ -14,8 +14,10 @@
    clock_settime. The value is a certificate notBefore. It raises the
    floor file only, never above the current clock, and never above the
    upper bound. A value below the stored floor returns unchanged and
-   does not write. A test build may pass the floor-file path. Host tests
-   also accept dry-step and deny-step; the frame image does not. */
+   does not write. The floor file is /var/lib/pf1007/clock.floor.
+   PF_TIMESET_TEST may pass that path as one extra argument. The frame
+   helper does not accept it. Host tests also accept dry-step and
+   deny-step; the frame image does not. */
 
 static int parse_proposed(const char *s, time_t *out) {
     const char *p;
@@ -40,7 +42,6 @@ static int parse_proposed(const char *s, time_t *out) {
 int main(int argc, char **argv) {
     time_t proposed, now, floor, build, upper;
     struct timespec ts;
-    const char *floor_path;
     int argi = 1;
     int mode = 0; /* 0 step, 1 floor, 2 dry-step, 3 deny-step */
     if (argc < 2) return PF_TIMESET_USAGE;
@@ -59,9 +60,15 @@ int main(int argc, char **argv) {
 #endif
     if (argi >= argc) return PF_TIMESET_USAGE;
     if (parse_proposed(argv[argi], &proposed) != 0) return PF_TIMESET_USAGE;
+#if defined(PF_TIMESET_TEST)
     if (argc > argi + 2) return PF_TIMESET_USAGE;
-    floor_path = (argc == argi + 2) ? argv[argi + 1] : NULL;
-    if (floor_path && floor_path[0]) pf_time_test_floor_path(floor_path);
+    {
+        const char *floor_path = (argc == argi + 2) ? argv[argi + 1] : NULL;
+        if (floor_path && floor_path[0]) pf_time_test_floor_path(floor_path);
+    }
+#else
+    if (argc != argi + 1) return PF_TIMESET_USAGE;
+#endif
     build = (time_t)PF_SOURCE_DATE_EPOCH;
     upper = build + (time_t)PF_TIME_HORIZON;
     if (pf_time_floor_read(&floor) != 0) return PF_TIMESET_USAGE;

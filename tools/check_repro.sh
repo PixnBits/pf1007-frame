@@ -17,7 +17,10 @@ IMAGE="pf1007-frame-build:$TAG"
 echo "frame image $IMAGE"
 echo "SOURCE_DATE_EPOCH $EPOCH"
 # Public inputs only (debian:bookworm by digest, snapshot.debian.org apt).
-docker build -t "$IMAGE" -f "$DF" "$ROOT/docker"
+# Reuse the hash-tagged image when it is already local.
+if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
+    docker build -t "$IMAGE" -f "$DF" "$ROOT/docker"
+fi
 docker run --rm --network=none "$IMAGE" sh -c '
 echo "gcc $(arm-linux-gnueabihf-gcc -dumpfullversion 2>/dev/null || arm-linux-gnueabihf-gcc -dumpversion)"
 arm-linux-gnueabihf-gcc --version | head -1

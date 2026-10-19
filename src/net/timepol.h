@@ -71,7 +71,7 @@ int pf_time_pending_get(time_t *out);
 void pf_time_restart(void);
 
 /* A pending step is confirmed only when ok is non-zero and not_before is
-   the latest notBefore of a verified peer chain, at or before pf_clock_now,
+   the latest notBefore of the verified chain, at or before pf_clock_now,
    and inside the build instant and the build instant plus 20 years. That
    call clears the pending step first, then asks the helper to raise the
    floor to not_before. The floor file is not written while the step is
@@ -84,7 +84,9 @@ void pf_time_on_tls(int ok, time_t not_before);
 
 /* Host tests. NULL restores the production path. Ignored on the frame.
    pf_time_test_verify(0) skips the floor helper inside pf_time_on_tls.
-   The frame image always asks the helper. */
+   The frame image always asks the helper. The test helper is built with
+   PF_TIMESET_TEST and may take a floor-file path argument. The frame
+   helper does not, and the frame caller does not pass one. */
 void pf_time_test_floor_path(const char *path);
 void pf_time_test_helper_path(const char *path);
 void pf_time_test_verify(int enabled);

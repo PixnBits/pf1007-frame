@@ -42,6 +42,9 @@ typedef struct {
     time_t leaf_not_before;
     time_t leaf_not_after;
     time_t mid_not_before;
+    /* Non-zero appends an unrelated self-signed certificate with this
+       notBefore onto the good chain. The test CA does not sign it. */
+    time_t extra_not_before;
 } pf_mock_opt;
 
 typedef struct {

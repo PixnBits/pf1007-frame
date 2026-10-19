@@ -941,6 +941,17 @@ static int write_custom_certs(FILE *f, const pf_mock *m) {
                        "-not_before %s -not_after %s -copy_extensions copy -out good.crt\n",
                        leaf_nb, leaf_na) < 0)
         return -1;
+    if (m->opt.extra_not_before) {
+        char extra_nb[16];
+        if (fmt_utc(m->opt.extra_not_before, extra_nb, sizeof extra_nb) != 0) return -1;
+        if (fprintf(f,
+                    "openssl ecparam -name prime256v1 -genkey -noout -out extra.key\n"
+                    "openssl req -new -key extra.key -subj /CN=pf1007-extra-unrelated -out extra.csr\n"
+                    "openssl x509 -req -in extra.csr -signkey extra.key -sha256 "
+                    "-not_before %s -not_after 20350101000000Z -out extra.crt\n",
+                    extra_nb) < 0)
+            return -1;
+    }
     if (fputs(
             "openssl ecparam -name prime256v1 -genkey -noout -out exp.key\n"
             "openssl req -new -key exp.key -subj /CN=qc.test.local "
@@ -962,7 +973,8 @@ static int write_custom_certs(FILE *f, const pf_mock *m) {
 static int make_certs(pf_mock *m) {
     char script[640];
     char cmd[700];
-    int custom = m->opt.leaf_not_before || m->opt.leaf_not_after || m->opt.mid_not_before;
+    int custom = m->opt.leaf_not_before || m->opt.leaf_not_after || m->opt.mid_not_before ||
+                 m->opt.extra_not_before;
     const char *sh =
         "set -eu\n"
         "openssl ecparam -name prime256v1 -genkey -noout -out ca.key\n"
@@ -1059,6 +1071,18 @@ static int load_identity(pf_mock *m, int i, const char *crt, const char *key) {
     return 0;
 }
 
+static int append_cert(pf_mock *m, int i, const char *crt) {
+    unsigned char *cb = NULL;
+    size_t cn = 0;
+    char cp[640];
+    int rc;
+    snprintf(cp, sizeof cp, "%s/%s", m->dir, crt);
+    if (load_pem(cp, &cb, &cn) != 0) return -1;
+    rc = mbedtls_x509_crt_parse(&m->crt[i], cb, cn);
+    free(cb);
+    return rc == 0 ? 0 : -1;
+}
+
 int pf_mock_start(pf_mock **out, const char *dir, const pf_mock_opt *opt) {
     pf_mock *m;
     const unsigned char pers[] = "pf1007-mock";
@@ -1084,7 +1108,8 @@ int pf_mock_start(pf_mock **out, const char *dir, const pf_mock_opt *opt) {
     }
     if (load_identity(m, 0, m->opt.mid_not_before ? "chain.crt" : "good.crt", "good.key") != 0 ||
         load_identity(m, 1, "exp.crt", "exp.key") != 0 ||
-        load_identity(m, 2, "wrong.crt", "wrong.key") != 0) {
+        load_identity(m, 2, "wrong.crt", "wrong.key") != 0 ||
+        (m->opt.extra_not_before && append_cert(m, 0, "extra.crt") != 0)) {
         pf_mock_stop(m);
         return -1;
     }
