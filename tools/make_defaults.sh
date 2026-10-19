@@ -7,8 +7,9 @@
 # copies the original APP1 (GPS IFD, DateTimeOriginal, orientation 1,
 # rendition pixel size; the IFD1 thumbnail is dropped). Without that
 # flag a rendition has no EXIF. The sidecar keeps datetime_original,
-# orientation, and the source-directory album name. It does not store
-# GPS. Quality is 90. The album is the source directory's basename.
+# orientation, and the album name. It does not store GPS. Quality is 90.
+# The album is always pf1007-defaults, whatever the originals directory
+# is called (e.g. pf1007-defaults-v2).
 #
 # Usage: tools/make_defaults.sh <originals-dir>
 # The frame image installs those files at /usr/share/pf1007/defaults
@@ -33,4 +34,8 @@ for pair in desert-butte:oliver-knoll; do
     mv "$OUT/$from.port.jpg" "$OUT/$to.port.jpg"
     sed "s/\"file\":\"$from.jpg\"/\"file\":\"$to.jpg\"/" "$OUT/$from.json" > "$OUT/$to.json"
     rm -f "$OUT/$from.json"
+done
+# Album is fixed; prescale writes the source directory's basename.
+for j in "$OUT"/*.json; do
+    sed 's/"album":"[^"]*"/"album":"pf1007-defaults"/' "$j" > "$j.tmp" && mv "$j.tmp" "$j"
 done
