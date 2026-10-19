@@ -7,6 +7,7 @@
 #include "prescale.h"
 #include "catalog.h"
 #include "show.h"
+#include "worker.h"
 #include "wifi_sched.h"
 #include "backlight.h"
 
@@ -523,17 +524,21 @@ static uint32_t shown_sum(pf_show_t *sh) {
     return fnv_bytes(px, h * st);
 }
 
-static long vmrss_kb(void) {
+static long vm_kb(const char *key) {
     FILE *f = fopen("/proc/self/status", "r");
     char line[256];
     long kb = -1;
-    if (!f) return -1;
+    size_t n;
+    if (!f || !key) return -1;
+    n = strlen(key);
     while (fgets(line, sizeof line, f)) {
-        if (sscanf(line, "VmRSS: %ld", &kb) == 1) break;
+        if (strncmp(line, key, n) == 0 && sscanf(line + n, " %ld", &kb) == 1) break;
     }
     fclose(f);
     return kb;
 }
+
+static long vmrss_kb(void) { return vm_kb("VmRSS:"); }
 
 /* The worker eventfd stays readable until drained, so a wait without a drain
    returns at once and the scratch check races the decode. */
@@ -614,7 +619,7 @@ static void test_show_cycle_and_rss(void) {
     pf_slide_t *slide;
     int64_t t = 547000;
     uint32_t sum0 = 0, sum1 = 0, sum2 = 0;
-    long before, during, after;
+    long before, during, after, peak, hwm, hwm_before;
     if (!mkdtemp(dir)) {
         CHECK(0);
         return;
@@ -623,6 +628,8 @@ static void test_show_cycle_and_rss(void) {
     CHECK(pf_prescale_file("out/test-photos/hd.jpg", dir, "bbb", "album") == 0);
     CHECK(pf_prescale_file("out/test-photos/wide.jpg", dir, "ccc", "album") == 0);
     before = vmrss_kb();
+    hwm_before = vm_kb("VmHWM:");
+    peak = before;
     sh = pf_show_open(dir, NULL);
     CHECK(sh != NULL);
     if (!sh) return;
@@ -636,6 +643,10 @@ static void test_show_cycle_and_rss(void) {
     sum0 = shown_sum(sh);
     CHECK(sum0 != 0);
     CHECK(settle_decode(sh, t) == 0);
+    {
+        long r = vmrss_kb();
+        if (r > peak) peak = r;
+    }
     pf_show_pump(sh, t + 30000);
     CHECK(pf_show_index(sh) == 1);
     CHECK(wait_sum_change(sh, t + 30000, sum0, &sum1) == 0);
@@ -648,12 +659,16 @@ static void test_show_cycle_and_rss(void) {
     CHECK(wait_sum_change(sh, t + 90000, sum2, &sum0) == 0);
     CHECK(settle_decode(sh, t + 90000) == 0);
     during = vmrss_kb();
+    if (during > peak) peak = during;
+    hwm = vm_kb("VmHWM:");
     CHECK(pf_show_scratch_held(sh) == 0);
+    CHECK(pf_show_pixel_bytes(sh) == (size_t)PF_PHOTO_CACHE_BUDGET);
+    CHECK(pf_show_pixel_bytes(sh) <= (size_t)PF_PHOTO_PIXEL_MAX);
     pf_show_close(sh);
     after = vmrss_kb();
-    printf("pf1007: slideshow VmRSS before %ld kB, steady %ld kB, after close %ld kB\n",
-           before, during, after);
-    CHECK(before > 0 && during > 0 && after > 0);
+    printf("pf1007: slideshow VmRSS before %ld kB, steady %ld kB, peak %ld kB, hwm %ld kB (hwm before %ld kB), after close %ld kB\n",
+           before, during, peak, hwm, hwm_before, after);
+    CHECK(before > 0 && during > 0 && after > 0 && peak > 0 && hwm > 0);
 
     /* Takeover: new directory, interval applied before the clock runs. */
     {

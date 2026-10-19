@@ -8,13 +8,19 @@
 /* 1280*800*4 == 800*1280*4. One plane. */
 enum { PF_PHOTO_FRAME_BYTES = 1280 * 800 * 4 };
 
-/* 3 slots (current, next, prev) × 2 orientations × 2 planes
-   (logical rendition and the panel-oriented frame). */
+/* 3 slots (shown, next, prev) × the current orientation only × 2 planes
+   (logical rendition and the panel-oriented frame). The other orientation
+   is decoded into those same planes when the frame rotates. The shown
+   logical buffer and its panel are the current slot, not a second copy.
+   Standing pixel bytes are the budget. A landscape place may calloc one
+   more frame and free it before the UI wakes. Both totals stay at or
+   under PF_PHOTO_PIXEL_MAX. */
 enum {
     PF_PHOTO_SLOTS = 3,
-    PF_PHOTO_ORIS = 2,
+    PF_PHOTO_ORIS = 1,
     PF_PHOTO_PLANES = 2,
-    PF_PHOTO_CACHE_BUDGET = PF_PHOTO_SLOTS * PF_PHOTO_ORIS * PF_PHOTO_PLANES * PF_PHOTO_FRAME_BYTES
+    PF_PHOTO_CACHE_BUDGET = PF_PHOTO_SLOTS * PF_PHOTO_ORIS * PF_PHOTO_PLANES * PF_PHOTO_FRAME_BYTES,
+    PF_PHOTO_PIXEL_MAX = 32000000
 };
 
 typedef struct pf_worker pf_worker_t;
@@ -43,9 +49,9 @@ typedef struct {
 pf_worker_t *pf_worker_create(const pf_decoder_ops_t *ops, int max_w, int max_h);
 void pf_worker_destroy(pf_worker_t *w);
 
-/* slot 0 current, 1 next, 2 prev. path NULL clears that orientation's slot.
-   portrait selects the decode cap: 800x1280 or 1280x800. The other
-   orientation's cache for this slot is left in place. A request whose
+/* slot 0, 1, or 2. path NULL clears the slot. portrait selects the decode
+   cap: 800x1280 or 1280x800. Each slot holds one orientation. A request for
+   the other orientation decodes into the same planes. A request whose
    pixels are already cached does not decode again. */
 /* 1 when a decode was queued. 0 when the slot already holds path, or the
    arguments are unusable. A hit does not rotate or decode again. */

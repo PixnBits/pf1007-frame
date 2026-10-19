@@ -683,13 +683,19 @@ static void test_worker(const char *dir) {
 
     CHECK(PF_PHOTO_FRAME_BYTES == 1280 * 800 * 4);
     CHECK(PF_PHOTO_FRAME_BYTES == 4096000);
-    CHECK(PF_PHOTO_CACHE_BUDGET == 49152000);
-    CHECK(PF_PHOTO_SLOTS == 3 && PF_PHOTO_ORIS == 2 && PF_PHOTO_PLANES == 2);
-    /* One plane 4096000. One slot, one orientation, two planes: 8192000.
-       Three slots times two orientations: 49152000. No scratch on top. */
-    printf("cache plane %d slot-ori %d budget %d\n",
+    CHECK(PF_PHOTO_CACHE_BUDGET == 24576000);
+    CHECK(PF_PHOTO_CACHE_BUDGET <= PF_PHOTO_PIXEL_MAX);
+    CHECK(PF_PHOTO_PIXEL_MAX == 32000000);
+    CHECK(PF_PHOTO_SLOTS == 3 && PF_PHOTO_ORIS == 1 && PF_PHOTO_PLANES == 2);
+    CHECK(PF_PHOTO_CACHE_BUDGET ==
+          PF_PHOTO_SLOTS * PF_PHOTO_ORIS * PF_PHOTO_PLANES * PF_PHOTO_FRAME_BYTES);
+    /* One plane 4096000. One slot, two planes: 8192000.
+       Three slots, current orientation only: 24576000.
+       The shown logical buffer and panel are that current slot.
+       A separate copy would be 32768000 and fails the 32000000 bound. */
+    printf("cache plane %d slot %d budget %d max %d\n",
            PF_PHOTO_FRAME_BYTES, PF_PHOTO_FRAME_BYTES * PF_PHOTO_PLANES,
-           PF_PHOTO_CACHE_BUDGET);
+           PF_PHOTO_CACHE_BUDGET, PF_PHOTO_PIXEL_MAX);
     test_affinity();
     big = (uint8_t *)malloc(PF_PHOTO_FRAME_BYTES);
     CHECK(big != NULL);
@@ -716,6 +722,11 @@ static void test_worker(const char *dir) {
     pf_worker_request(w, 1, "next.jpg", 1);
     CHECK(wait_take(w, 1, &a) == 1);
     CHECK(a.ok == 1 && a.w == 8 && a.h == 12);
+    /* The other orientation is not a second plane. It was replaced. */
+    CHECK(pf_worker_cached(w, 1, 0, "next.jpg", &b) == 0);
+    CHECK(pf_worker_cached(w, 1, 1, "next.jpg", &a) == 1);
+    CHECK(pf_worker_allocated(w) == (size_t)PF_PHOTO_CACHE_BUDGET);
+    CHECK(pf_worker_allocated(w) <= (size_t)PF_PHOTO_PIXEL_MAX);
     pf_worker_request(w, 0, "missing.jpg", 0);
     CHECK(wait_take(w, 0, &a) == 1);
     CHECK(a.ok == 0);

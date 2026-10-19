@@ -1574,11 +1574,11 @@ void pf_app_render(void) {
         const char *id = pf_show_screen(g_photos, now_ms());
         const uint8_t *px;
         int w, h, st;
-        /* Same slideshow, same bitmap size: the slot bytes already changed.
-           Skip the widget rebuild. Any other screen still builds the layout. */
+        /* Same slideshow, same bitmap size. The source may be another slot.
+           Retarget and invalidate once. Any other screen builds the layout. */
         if (id && strcmp(id, "20-slideshow") == 0 &&
             pf_show_frame(g_photos, &px, &w, &h, &st) == 0 &&
-            pf_render_same_photo(w, h))
+            pf_render_same_photo(px, w, h, st))
             return;
     }
     if (g_blank) {

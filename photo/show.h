@@ -52,8 +52,13 @@ int pf_show_index(const pf_show_t *sh);
 
 int pf_show_pump(pf_show_t *sh, int64_t now);
 /* 1 landscape (1280x800 cap), or portrait renditions (800x1280 cap).
-   Drops the show's slot metadata. The worker keeps both orientations. */
+   Drops the show's slot metadata. The other orientation is not cached;
+   the next pump decodes it once. */
 void pf_show_set_portrait(pf_show_t *sh, int portrait);
+/* Cache planes plus any show-owned copy of the shown frame. The shown
+   logical buffer and panel alias the current slot, so this is the budget
+   once the worker exists. Above PF_PHOTO_PIXEL_MAX is a failure. */
+size_t pf_show_pixel_bytes(const pf_show_t *sh);
 /* 1 while a decode is in progress. The slot is the only buffer. */
 int pf_show_scratch_held(pf_show_t *sh);
 /* 1 when the cache is exactly PF_PHOTO_CACHE_BUDGET, no decode is in

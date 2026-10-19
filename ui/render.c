@@ -761,16 +761,26 @@ void pf_render_btn_fill(int fill_px) {
 
 int pf_render_panel_copy(void) { return g_panel_copy; }
 
-int pf_render_same_photo(int w, int h) {
+int pf_render_same_photo(const uint8_t *px, int w, int h, int stride) {
     const char *id = g_layout ? pf_str(g_layout->id) : NULL;
     lv_obj_t *scr;
     const void *src;
     if (!id || strcmp(id, "20-slideshow") != 0) return 0;
-    if (!g_photo_img || w != g_photo_w || h != g_photo_h || w < 1 || h < 1) return 0;
+    if (!g_photo_img || !px || w != g_photo_w || h != g_photo_h || w < 1 || h < 1) return 0;
     scr = lv_screen_active();
     if (!scr) return 0;
     src = lv_image_get_src(g_photo_img);
-    if (src) lv_image_cache_drop(src);
+    if (src) {
+        lv_image_dsc_t *dsc = (lv_image_dsc_t *)src;
+        if (dsc->data != px) {
+            dsc->data = px;
+            dsc->header.w = (uint32_t)w;
+            dsc->header.h = (uint32_t)h;
+            dsc->header.stride = (uint32_t)(stride > 0 ? stride : w * 4);
+            dsc->data_size = dsc->header.stride * dsc->header.h;
+        }
+        lv_image_cache_drop(src);
+    }
     PF_TRACE(pf_trace_transition_start());
     lv_obj_invalidate(scr);
     lv_refr_now(NULL);

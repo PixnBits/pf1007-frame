@@ -21,7 +21,9 @@ struct pf_show {
     int hold_prefetch;
     unsigned decodes;
     int shown_id;
+    int shown_slot;
     char shown_path[512];
+    /* Aliases the current slot. Not a second allocation. */
     uint8_t *shown;
     int shown_w, shown_h, shown_stride;
     uint8_t *panel;
@@ -83,8 +85,13 @@ static int same_path(const char *a, const char *b) {
     return a && b && a[0] && strcmp(a, b) == 0;
 }
 
+/* The screen points at this slot's planes. A later decode must not use it. */
+static int slot_is_shown(const pf_show_t *sh, int slot) {
+    return sh && slot >= 0 && slot < 3 && sh->shown_slot == slot;
+}
+
 static void copy_slot(pf_show_t *sh, int slot) {
-    int w, h, y;
+    int w, h;
     size_t row;
     if (!sh || slot < 0 || slot > 2) return;
     if (!sh->slot[slot].ready || !sh->slot[slot].px) return;
@@ -93,27 +100,57 @@ static void copy_slot(pf_show_t *sh, int slot) {
     if (w < 1 || h < 1) return;
     row = (size_t)w * 4;
     if (row * (size_t)h > (size_t)PF_PHOTO_FRAME_BYTES) return;
-    if (!sh->shown) {
-        sh->shown = (uint8_t *)malloc(PF_PHOTO_FRAME_BYTES);
-        if (!sh->shown) return;
-    }
-    for (y = 0; y < h; y++)
-        memcpy(sh->shown + (size_t)y * row, sh->slot[slot].px + (size_t)y * row, row);
+    /* Same bytes the decoder wrote. No second frame, no rotate. */
+    sh->shown = (uint8_t *)sh->slot[slot].px;
     sh->shown_w = w;
     sh->shown_h = h;
     sh->shown_stride = (int)row;
     sh->shown_id = sh->slot[slot].id;
+    sh->shown_slot = slot;
     snprintf(sh->shown_path, sizeof sh->shown_path, "%s", sh->slot[slot].path);
     sh->have = 1;
     if (sh->slot[slot].panel_ok && sh->slot[slot].panel) {
-        if (!sh->panel) sh->panel = (uint8_t *)malloc(PF_PHOTO_FRAME_BYTES);
-        if (sh->panel) {
-            memcpy(sh->panel, sh->slot[slot].panel, PF_PHOTO_FRAME_BYTES);
-            sh->panel_ready = 1;
-        }
+        sh->panel = (uint8_t *)sh->slot[slot].panel;
+        sh->panel_ready = 1;
     } else {
+        sh->panel = NULL;
         sh->panel_ready = 0;
     }
+}
+
+/* prefer is used when it is free. Never the slot on screen, and never a
+   slot that already holds the other neighbour or an in-flight decode. */
+static int pick_slot(pf_show_t *sh, int prefer, const char *path) {
+    int i, n, p;
+    const char *keep_next = NULL;
+    const char *keep_prev = NULL;
+    if (!sh) return -1;
+    for (i = 0; i < 3; i++) {
+        if ((sh->slot[i].ready || sh->slot[i].inflight) && same_path(sh->slot[i].path, path))
+            return i;
+    }
+    if (sh->slide) {
+        n = pf_slide_prefetch_auto(sh->slide);
+        p = pf_slide_prefetch_prev(sh->slide);
+        if (n >= 0) keep_next = pf_slide_path(sh->slide, n, sh->portrait);
+        if (p >= 0) keep_prev = pf_slide_path(sh->slide, p, sh->portrait);
+    }
+    if (prefer >= 0 && prefer < 3 && !slot_is_shown(sh, prefer) &&
+        !sh->slot[prefer].inflight &&
+        !(sh->slot[prefer].ready && sh->slot[prefer].path[0] &&
+          !same_path(sh->slot[prefer].path, path)))
+        return prefer;
+    for (i = 0; i < 3; i++) {
+        if (slot_is_shown(sh, i) || sh->slot[i].inflight) continue;
+        if (same_path(sh->slot[i].path, keep_next) || same_path(sh->slot[i].path, keep_prev))
+            continue;
+        return i;
+    }
+    for (i = 0; i < 3; i++) {
+        if (slot_is_shown(sh, i) || sh->slot[i].inflight) continue;
+        return i;
+    }
+    return -1;
 }
 
 /* drop_samples reuses catalog indexes. A slot is the photo whose rendition
@@ -185,9 +222,11 @@ static void ensure_req(pf_show_t *sh, int slot, int id) {
     if (!path || !path[0]) return;
     if (path_failed(sh, path)) return;
     if (slot_for_path(sh, id, 0) >= 0) return;
-    if (sh->slot[slot].ready && sh->have && same_path(sh->slot[slot].path, sh->shown_path))
-        copy_slot(sh, slot);
-    /* Orientation changes reuse the worker cache. A hit does not decode. */
+    /* The shown slot stays put so a tap can point at it. A neighbour decode
+       lands in another slot and does not write the pixels on screen. */
+    slot = pick_slot(sh, slot, path);
+    if (slot < 0 || slot_is_shown(sh, slot)) return;
+    /* A hit for this orientation does not decode. The other orientation misses. */
     if (pf_worker_cached(sh->worker, slot, sh->portrait, path, &fr) && fr.ok && fr.px) {
         install_cached(sh, slot, id, path, &fr);
         return;
@@ -232,9 +271,13 @@ static void issue(pf_show_t *sh, int64_t now) {
     if (!sh || !sh->worker || !sh->slide || pf_slide_count(sh->slide) <= 0) return;
     shown = pf_slide_shown(sh->slide);
     if (!sh->have) {
+        int held;
         if (sh->boot_since < 0) sh->boot_since = now;
         ensure_req(sh, 0, shown);
-        if (sh->slot[0].ready) copy_slot(sh, 0);
+        /* The shown slot stays pinned across an orientation change, so the
+           new decode lands in another slot. Copy whichever one is ready. */
+        held = slot_for_path(sh, shown, 1);
+        if (held >= 0) copy_slot(sh, held);
         if (!sh->have) return;
     }
     /* A commit clears the slide cache but leaves the pixels in a slot.
@@ -338,9 +381,10 @@ static int apply_frame(pf_show_t *sh, int slot, const pf_worker_frame_t *fr, int
         copy_slot(sh, slot);
         return 1;
     }
-    if (slot == 1 && pf_slide_prefetch_auto(sh->slide) == id)
+    /* The photo may sit in any free slot. Note whichever neighbour it is. */
+    if (pf_slide_prefetch_auto(sh->slide) == id)
         pf_slide_note_cache(sh->slide, 1, id);
-    else if (slot == 2 && pf_slide_prefetch_prev(sh->slide) == id)
+    if (pf_slide_prefetch_prev(sh->slide) == id)
         pf_slide_note_cache(sh->slide, -1, id);
     return 0;
 }
@@ -353,6 +397,7 @@ pf_show_t *pf_show_open(const char *dir, const pf_decoder_ops_t *ops) {
     if (!sh) return NULL;
     sh->boot_since = -1;
     sh->shown_id = -1;
+    sh->shown_slot = -1;
     for (i = 0; i < 3; i++) sh->slot[i].id = -1;
     if (dir && dir[0]) {
         items = (pf_cat_photo_t *)calloc(256, sizeof *items);
@@ -390,8 +435,7 @@ void pf_show_close(pf_show_t *sh) {
     if (!sh) return;
     pf_worker_destroy(sh->worker);
     pf_slide_free(sh->slide);
-    free(sh->shown);
-    free(sh->panel);
+    /* shown and panel alias worker slots. The worker freed them. */
     free(sh);
 }
 
@@ -549,6 +593,8 @@ void pf_show_set_portrait(pf_show_t *sh, int portrait) {
     }
     sh->have = 0;
     sh->panel_ready = 0;
+    /* Keep shown_slot pinned so the in-flight orientation decode writes a
+       different slot. The widget may still point at the old planes. */
     sh->shown_path[0] = 0;
     sh->boot_since = -1;
 }
@@ -564,10 +610,34 @@ static int neighbour_panel(const pf_show_t *sh, int id) {
     return 0;
 }
 
+size_t pf_show_pixel_bytes(const pf_show_t *sh) {
+    size_t n;
+    int i, shown_extra, panel_extra;
+    if (!sh) return 0;
+    n = sh->worker ? pf_worker_allocated(sh->worker) : 0;
+    shown_extra = sh->shown ? 1 : 0;
+    panel_extra = sh->panel ? 1 : 0;
+    for (i = 0; i < 3; i++) {
+        if (sh->shown && sh->slot[i].px == sh->shown) shown_extra = 0;
+        if (sh->panel && sh->slot[i].panel == sh->panel) panel_extra = 0;
+    }
+    /* A cleared shown slot still aliases the worker plane. */
+    if (sh->shown_slot >= 0 && sh->shown_slot < 3) {
+        shown_extra = 0;
+        if (sh->panel) panel_extra = 0;
+    }
+    if (shown_extra) n += (size_t)PF_PHOTO_FRAME_BYTES;
+    if (panel_extra) n += (size_t)PF_PHOTO_FRAME_BYTES;
+    return n;
+}
+
 int pf_show_cache_bound(pf_show_t *sh) {
     int next, prev;
+    size_t pixels;
     if (!sh || !sh->worker || !sh->slide) return 0;
     if (pf_worker_allocated(sh->worker) != (size_t)PF_PHOTO_CACHE_BUDGET) return 0;
+    pixels = pf_show_pixel_bytes(sh);
+    if (pixels != (size_t)PF_PHOTO_CACHE_BUDGET || pixels > (size_t)PF_PHOTO_PIXEL_MAX) return 0;
     if (pf_worker_scratch_held(sh->worker)) return 0;
     next = pf_slide_prefetch_auto(sh->slide);
     prev = pf_slide_prefetch_prev(sh->slide);

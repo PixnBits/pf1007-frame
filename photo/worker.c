@@ -27,19 +27,20 @@ struct pf_worker {
     int started;
     int stop;
     int nice;
-    char path[PF_PHOTO_ORIS][PF_PHOTO_SLOTS][512];
-    int active[PF_PHOTO_SLOTS];
-    unsigned gen[PF_PHOTO_ORIS][PF_PHOTO_SLOTS];
-    unsigned published[PF_PHOTO_ORIS][PF_PHOTO_SLOTS];
-    unsigned taken[PF_PHOTO_ORIS][PF_PHOTO_SLOTS];
-    int ok[PF_PHOTO_ORIS][PF_PHOTO_SLOTS];
-    int panel_ok[PF_PHOTO_ORIS][PF_PHOTO_SLOTS];
-    int fw[PF_PHOTO_ORIS][PF_PHOTO_SLOTS];
-    int fh[PF_PHOTO_ORIS][PF_PHOTO_SLOTS];
-    int ms[PF_PHOTO_ORIS][PF_PHOTO_SLOTS];
-    char err[PF_PHOTO_ORIS][PF_PHOTO_SLOTS][32];
-    uint8_t *buf[PF_PHOTO_ORIS][PF_PHOTO_SLOTS];
-    uint8_t *panel[PF_PHOTO_ORIS][PF_PHOTO_SLOTS];
+    char path[PF_PHOTO_SLOTS][512];
+    int ori[PF_PHOTO_SLOTS];
+    int stored_ori[PF_PHOTO_SLOTS];
+    unsigned gen[PF_PHOTO_SLOTS];
+    unsigned published[PF_PHOTO_SLOTS];
+    unsigned taken[PF_PHOTO_SLOTS];
+    int ok[PF_PHOTO_SLOTS];
+    int panel_ok[PF_PHOTO_SLOTS];
+    int fw[PF_PHOTO_SLOTS];
+    int fh[PF_PHOTO_SLOTS];
+    int ms[PF_PHOTO_SLOTS];
+    char err[PF_PHOTO_SLOTS][32];
+    uint8_t *buf[PF_PHOTO_SLOTS];
+    uint8_t *panel[PF_PHOTO_SLOTS];
     char last_path[512];
     int wake;
     int scratch_held;
@@ -58,8 +59,12 @@ static int g_aff_logged;
 static cpu_set_t g_aff_mask;
 static int g_aff_nset;
 
-_Static_assert(PF_PHOTO_CACHE_BUDGET == 49152000, "photo cache budget");
+_Static_assert(PF_PHOTO_CACHE_BUDGET == 24576000, "photo cache budget");
+_Static_assert(PF_PHOTO_CACHE_BUDGET <= PF_PHOTO_PIXEL_MAX, "photo pixels over 32 MB");
+_Static_assert(PF_PHOTO_CACHE_BUDGET + PF_PHOTO_FRAME_BYTES <= PF_PHOTO_PIXEL_MAX,
+               "landscape place temporary over 32 MB");
 _Static_assert(PF_PHOTO_FRAME_BYTES == 800 * 1280 * 4, "panel plane matches the logical plane");
+_Static_assert(PF_PHOTO_ORIS == 1, "cache keeps the current orientation only");
 
 static void wake_write(pf_worker_t *w) {
     uint64_t one = 1;
@@ -120,37 +125,34 @@ static void wait_stall(void) {
     pthread_mutex_unlock(&g_stall_mu);
 }
 
-static int find_job(pf_worker_t *w, int *ori_out, int *slot_out, unsigned *gen_out) {
-    int ori, slot;
-    for (ori = 0; ori < PF_PHOTO_ORIS; ori++) {
-        for (slot = 0; slot < PF_PHOTO_SLOTS; slot++) {
-            if (w->path[ori][slot][0] && w->gen[ori][slot] != w->published[ori][slot]) {
-                *ori_out = ori;
-                *slot_out = slot;
-                *gen_out = w->gen[ori][slot];
-                return 1;
-            }
+static int find_job(pf_worker_t *w, int *slot_out, unsigned *gen_out) {
+    int slot;
+    for (slot = 0; slot < PF_PHOTO_SLOTS; slot++) {
+        if (w->path[slot][0] && w->gen[slot] != w->published[slot]) {
+            *slot_out = slot;
+            *gen_out = w->gen[slot];
+            return 1;
         }
     }
     return 0;
 }
 
-static void fill_out(const pf_worker_t *w, int ori, int slot, pf_worker_frame_t *out) {
+static void fill_out(const pf_worker_t *w, int slot, pf_worker_frame_t *out) {
     memset(out, 0, sizeof *out);
     out->ready = 1;
-    out->ok = w->ok[ori][slot];
-    out->w = w->fw[ori][slot];
-    out->h = w->fh[ori][slot];
-    out->stride = w->fw[ori][slot] * 4;
-    out->ms = w->ms[ori][slot];
-    out->px = w->ok[ori][slot] ? w->buf[ori][slot] : NULL;
-    if (w->panel_ok[ori][slot]) {
-        out->panel = w->panel[ori][slot];
+    out->ok = w->ok[slot];
+    out->w = w->fw[slot];
+    out->h = w->fh[slot];
+    out->stride = w->fw[slot] * 4;
+    out->ms = w->ms[slot];
+    out->px = w->ok[slot] ? w->buf[slot] : NULL;
+    if (w->panel_ok[slot]) {
+        out->panel = w->panel[slot];
         out->panel_w = 800;
         out->panel_h = 1280;
         out->panel_stride = 800 * 4;
     }
-    snprintf(out->error, sizeof out->error, "%s", w->err[ori][slot]);
+    snprintf(out->error, sizeof out->error, "%s", w->err[slot]);
 }
 
 static void *worker_main(void *arg) {
@@ -162,7 +164,6 @@ static void *worker_main(void *arg) {
     pthread_mutex_unlock(&w->mu);
     for (;;) {
         int slot = -1;
-        int ori = 0;
         unsigned gen = 0;
         int portrait = 0;
         char path[512];
@@ -175,9 +176,9 @@ static void *worker_main(void *arg) {
         memset(&dec, 0, sizeof dec);
         pthread_mutex_lock(&w->mu);
         while (!w->stop && slot < 0) {
-            if (find_job(w, &ori, &slot, &gen)) {
-                portrait = ori;
-                snprintf(path, sizeof path, "%s", w->path[ori][slot]);
+            if (find_job(w, &slot, &gen)) {
+                portrait = w->ori[slot];
+                snprintf(path, sizeof path, "%s", w->path[slot]);
                 break;
             }
             pthread_cond_wait(&w->cv, &w->mu);
@@ -188,11 +189,12 @@ static void *worker_main(void *arg) {
         /* Before any pixel write, so a test can hold the miss across taps. */
         wait_stall();
         pthread_mutex_lock(&w->mu);
-        if (w->stop || w->gen[ori][slot] != gen) {
+        if (w->stop || w->gen[slot] != gen) {
             pthread_mutex_unlock(&w->mu);
             continue;
         }
-        dst = w->buf[ori][slot];
+        dst = w->buf[slot];
+        portrait = w->ori[slot];
         w->scratch_held = 1;
         pthread_mutex_unlock(&w->mu);
         max_w = portrait ? 800 : 1280;
@@ -223,29 +225,31 @@ static void *worker_main(void *arg) {
         }
         if (ok) {
             pthread_mutex_lock(&w->mu);
-            if (w->stop || w->gen[ori][slot] != gen) ok = 0;
+            if (w->stop || w->gen[slot] != gen) ok = 0;
             pthread_mutex_unlock(&w->mu);
         }
-        if (ok && pf_panel_place(dst, ow, oh, ow * 4, portrait, w->panel[ori][slot], 800 * 4))
+        if (ok && pf_panel_place(dst, ow, oh, ow * 4, portrait, w->panel[slot], 800 * 4))
             panel_ok = 1;
         ms = (int)(mono_ms() - t0);
         pthread_mutex_lock(&w->mu);
-        if (!w->stop && w->gen[ori][slot] == gen) {
+        if (!w->stop && w->gen[slot] == gen) {
             if (ok) {
-                w->fw[ori][slot] = ow;
-                w->fh[ori][slot] = oh;
-                w->ok[ori][slot] = 1;
-                w->panel_ok[ori][slot] = panel_ok;
-                w->err[ori][slot][0] = 0;
+                w->fw[slot] = ow;
+                w->fh[slot] = oh;
+                w->ok[slot] = 1;
+                w->panel_ok[slot] = panel_ok;
+                w->stored_ori[slot] = portrait;
+                w->err[slot][0] = 0;
             } else {
-                w->ok[ori][slot] = 0;
-                w->panel_ok[ori][slot] = 0;
-                w->fw[ori][slot] = 0;
-                w->fh[ori][slot] = 0;
-                snprintf(w->err[ori][slot], sizeof w->err[ori][slot], "jpeg");
+                w->ok[slot] = 0;
+                w->panel_ok[slot] = 0;
+                w->stored_ori[slot] = -1;
+                w->fw[slot] = 0;
+                w->fh[slot] = 0;
+                snprintf(w->err[slot], sizeof w->err[slot], "jpeg");
             }
-            w->ms[ori][slot] = ms;
-            w->published[ori][slot] = gen;
+            w->ms[slot] = ms;
+            w->published[slot] = gen;
             snprintf(w->last_path, sizeof w->last_path, "%s", path);
             wake_write(w);
         }
@@ -257,7 +261,7 @@ static void *worker_main(void *arg) {
 
 pf_worker_t *pf_worker_create(const pf_decoder_ops_t *ops, int max_w, int max_h) {
     pf_worker_t *w;
-    int ori, slot;
+    int slot;
     if (!ops || max_w < 1 || max_h < 1) return NULL;
     w = (pf_worker_t *)calloc(1, sizeof *w);
     if (!w) return NULL;
@@ -268,18 +272,18 @@ pf_worker_t *pf_worker_create(const pf_decoder_ops_t *ops, int max_w, int max_h)
     w->max_h = max_h;
     w->bytes = max_w * max_h * 4;
     if (w->bytes < PF_PHOTO_FRAME_BYTES) w->bytes = PF_PHOTO_FRAME_BYTES;
-    for (ori = 0; ori < PF_PHOTO_ORIS; ori++) {
-        for (slot = 0; slot < PF_PHOTO_SLOTS; slot++) {
-            w->buf[ori][slot] = (uint8_t *)malloc((size_t)w->bytes);
-            w->panel[ori][slot] = (uint8_t *)malloc(PF_PHOTO_FRAME_BYTES);
-            if (!w->buf[ori][slot] || !w->panel[ori][slot]) {
-                pf_worker_destroy(w);
-                return NULL;
-            }
-            w->allocated += (size_t)w->bytes + (size_t)PF_PHOTO_FRAME_BYTES;
+    for (slot = 0; slot < PF_PHOTO_SLOTS; slot++) {
+        w->stored_ori[slot] = -1;
+        w->buf[slot] = (uint8_t *)malloc((size_t)w->bytes);
+        w->panel[slot] = (uint8_t *)malloc(PF_PHOTO_FRAME_BYTES);
+        if (!w->buf[slot] || !w->panel[slot]) {
+            pf_worker_destroy(w);
+            return NULL;
         }
+        w->allocated += (size_t)w->bytes + (size_t)PF_PHOTO_FRAME_BYTES;
     }
-    if (w->allocated > PF_PHOTO_CACHE_BUDGET) {
+    if (w->allocated > (size_t)PF_PHOTO_CACHE_BUDGET ||
+        w->allocated > (size_t)PF_PHOTO_PIXEL_MAX) {
         pf_worker_destroy(w);
         return NULL;
     }
@@ -304,7 +308,7 @@ pf_worker_t *pf_worker_create(const pf_decoder_ops_t *ops, int max_w, int max_h)
 }
 
 void pf_worker_destroy(pf_worker_t *w) {
-    int ori, slot;
+    int slot;
     if (!w) return;
     /* A stalled decode must not block join. */
     pf_worker_test_stall(0);
@@ -316,11 +320,9 @@ void pf_worker_destroy(pf_worker_t *w) {
         pthread_join(w->th, NULL);
         w->started = 0;
     }
-    for (ori = 0; ori < PF_PHOTO_ORIS; ori++) {
-        for (slot = 0; slot < PF_PHOTO_SLOTS; slot++) {
-            free(w->buf[ori][slot]);
-            free(w->panel[ori][slot]);
-        }
+    for (slot = 0; slot < PF_PHOTO_SLOTS; slot++) {
+        free(w->buf[slot]);
+        free(w->panel[slot]);
     }
     if (w->sync_ok) {
         pthread_mutex_destroy(&w->mu);
@@ -331,23 +333,26 @@ void pf_worker_destroy(pf_worker_t *w) {
 }
 
 int pf_worker_request(pf_worker_t *w, int slot, const char *path, int portrait) {
-    int ori, queued = 0;
+    int queued = 0;
     if (!w || slot < 0 || slot > 2) return 0;
-    ori = portrait ? 1 : 0;
+    portrait = portrait ? 1 : 0;
     pthread_mutex_lock(&w->mu);
-    w->active[slot] = ori;
     if (!path || !path[0]) {
-        w->path[ori][slot][0] = 0;
-        w->ok[ori][slot] = 0;
-        w->panel_ok[ori][slot] = 0;
-        w->published[ori][slot] = w->gen[ori][slot];
-    } else if (w->ok[ori][slot] && w->published[ori][slot] == w->gen[ori][slot] &&
-               strcmp(w->path[ori][slot], path) == 0) {
+        w->path[slot][0] = 0;
+        w->ok[slot] = 0;
+        w->panel_ok[slot] = 0;
+        w->stored_ori[slot] = -1;
+        w->published[slot] = w->gen[slot];
+    } else if (w->ok[slot] && w->published[slot] == w->gen[slot] &&
+               w->stored_ori[slot] == portrait &&
+               strcmp(w->path[slot], path) == 0) {
         /* Already decoded for this orientation. Do not rotate again. */
+        w->ori[slot] = portrait;
     } else {
-        snprintf(w->path[ori][slot], sizeof w->path[ori][slot], "%s", path);
-        w->gen[ori][slot]++;
-        if (w->gen[ori][slot] == w->published[ori][slot]) w->gen[ori][slot]++;
+        snprintf(w->path[slot], sizeof w->path[slot], "%s", path);
+        w->ori[slot] = portrait;
+        w->gen[slot]++;
+        if (w->gen[slot] == w->published[slot]) w->gen[slot]++;
         pthread_cond_signal(&w->cv);
         queued = 1;
     }
@@ -356,35 +361,34 @@ int pf_worker_request(pf_worker_t *w, int slot, const char *path, int portrait) 
 }
 
 int pf_worker_take(pf_worker_t *w, int slot, pf_worker_frame_t *out) {
-    int ori;
     if (!w || !out || slot < 0 || slot > 2) return 0;
     memset(out, 0, sizeof *out);
     pthread_mutex_lock(&w->mu);
-    ori = w->active[slot];
-    if (w->published[ori][slot] == 0 || w->published[ori][slot] == w->taken[ori][slot]) {
+    /* A newer request supersedes an unread frame. Do not hand that frame out. */
+    if (w->published[slot] == 0 || w->published[slot] != w->gen[slot] ||
+        w->published[slot] == w->taken[slot]) {
         pthread_mutex_unlock(&w->mu);
         return 0;
     }
-    w->taken[ori][slot] = w->published[ori][slot];
-    fill_out(w, ori, slot, out);
+    w->taken[slot] = w->published[slot];
+    fill_out(w, slot, out);
     pthread_mutex_unlock(&w->mu);
     return 1;
 }
 
 int pf_worker_cached(pf_worker_t *w, int slot, int portrait, const char *path,
                      pf_worker_frame_t *out) {
-    int ori;
     if (!w || !out || !path || !path[0] || slot < 0 || slot > 2) return 0;
-    ori = portrait ? 1 : 0;
+    portrait = portrait ? 1 : 0;
     pthread_mutex_lock(&w->mu);
-    if (!w->ok[ori][slot] || w->published[ori][slot] != w->gen[ori][slot] ||
-        strcmp(w->path[ori][slot], path) != 0) {
+    if (!w->ok[slot] || w->published[slot] != w->gen[slot] ||
+        w->stored_ori[slot] != portrait || strcmp(w->path[slot], path) != 0) {
         pthread_mutex_unlock(&w->mu);
         return 0;
     }
-    w->active[slot] = ori;
-    w->taken[ori][slot] = w->published[ori][slot];
-    fill_out(w, ori, slot, out);
+    w->ori[slot] = portrait;
+    w->taken[slot] = w->published[slot];
+    fill_out(w, slot, out);
     pthread_mutex_unlock(&w->mu);
     return 1;
 }
