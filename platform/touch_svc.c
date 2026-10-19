@@ -120,6 +120,9 @@ void pf_touch_svc_fd(int fd, int64_t now_ms) {
             pf_app_mt_frame(now_ms, edges, n, g_mt.n_down, g_pressed, g_lx, g_ly);
         }
     }
+    /* The hold that opened Settings is still down. A click here would hit
+       whatever row is under those fingers. */
+    if (pf_app_consume_pointer()) g_pressed = 0;
     /* Gestures use the evdev edges above. This read is only so a press
        reaches LVGL widgets without a 33 ms poll. */
     if (g_touch) lv_indev_read(g_touch);

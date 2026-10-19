@@ -95,6 +95,19 @@ static int64_t g_hold_note_until;
 static int g_pin;
 static int g_review;
 static int g_hold_on;
+/* A finger that was still down when Settings timed out. Its lift is not a tap. */
+static int g_need_release;
+/* Armed only by a Settings return. go() also runs for first launch, and a
+   gesture in that same millisecond is a real tap. The 300 ms screen-change
+   ignore still covers widget clicks through ignored(). */
+static int g_gest_ignore;
+/* The two-finger hold is still down when Settings opens. Its lift must not
+   click the row under those fingers. 1 while the contact remains, 2 on the
+   all-up frame, which is also consumed. */
+static int g_swallow;
+/* Set when a two-finger hold starts. The lift, including the finger that
+   stays down through the 150 ms drop window, is not a zone tap. */
+static int g_hold_owns;
 static int g_hold_fill;
 static int g_hold_px;
 static int g_hold_py;
@@ -187,6 +200,9 @@ static void go(const char *id) {
     snprintf(g_screen, sizeof g_screen, "%s", id);
     g_dirty = 1;
     g_opened = now_ms();
+    /* A later screen change is not the Settings return. return_to_slideshow
+       arms the gesture ignore again after this go(). */
+    g_gest_ignore = 0;
     g_pin = 0;
     g_review = 0;
     g_preview[0] = 0;
@@ -541,6 +557,15 @@ static int settings_screen(void) {
            strcmp(g_screen, "32-settings-about") == 0;
 }
 
+static int finger_down_now(void) {
+    lv_indev_t *in = lv_indev_get_next(NULL);
+    while (in) {
+        if (lv_indev_get_state(in) == LV_INDEV_STATE_PRESSED) return 1;
+        in = lv_indev_get_next(in);
+    }
+    return 0;
+}
+
 static void enter_slideshow(void) {
     g_show_slide = 1;
     if (g_slide) {
@@ -552,11 +577,27 @@ static void enter_slideshow(void) {
     else go("20e-no-photos-yet");
 }
 
+/* Every path back from Settings. First launch and setup-done stay on
+   enter_slideshow: they have no hold, no bar, and no queued step to drop.
+   consume_contact is the timeout while a finger is still down. Done's
+   release was already delivered before this click. */
+static void return_to_slideshow(int consume_contact) {
+    if (g_hold) pf_hold_reset(g_hold);
+    g_hold_on = 0;
+    g_hold_owns = 0;
+    pf_gesture_init(&g_gest);
+    g_slide_gest = 0;
+    g_need_release = consume_contact ? 1 : 0;
+    if (g_slide) pf_slide_return_clean(g_slide, now_ms());
+    enter_slideshow();
+    g_gest_ignore = 1;
+}
+
 static void on_settings_click(const char *name) {
     be_prefs_t p;
     g_opened = now_ms();
     if (strcmp(g_screen, "30-settings") == 0 && strcmp(name, "done") == 0) {
-        enter_slideshow();
+        return_to_slideshow(0);
         return;
     }
     if (strcmp(name, "set.slideshow") == 0) { go("31-settings-slideshow"); return; }
@@ -1055,9 +1096,22 @@ static uint32_t sooner_ms(uint32_t wait, int64_t when, int64_t now) {
 void pf_app_set_backlight(pf_backlight_t *b) { g_bl = b; }
 
 static void open_settings_from_hold(void) {
+    /* DONE stays set until reset, same as a consumed cancel. The next
+       finger-down would open Settings again for the rest of the process. */
     g_hold_on = 0;
+    g_hold_owns = 0;
+    if (g_hold) pf_hold_reset(g_hold);
+    pf_gesture_init(&g_gest);
+    g_slide_gest = 0;
     g_show_slide = 0;
+    g_swallow = 1;
     go("30-settings");
+}
+
+int pf_app_consume_pointer(void) {
+    int on = g_swallow != 0;
+    if (g_swallow == 2) g_swallow = 0;
+    return on;
 }
 
 static void hold_place(void) {
@@ -1100,7 +1154,29 @@ void pf_app_mt_frame(int64_t t_ms, const pf_mt_edge_t *edges, int nedges,
         return;
     }
     if (g_wifi) pf_wifi_sched_set_finger(g_wifi, t_ms, n_down > 0);
+    if (g_swallow && n_down == 0 && !primary_down) g_swallow = 2;
     if (!g_show_slide || g_blank || !g_photos || !g_hold) return;
+    /* The touch that left Settings is not a slideshow gesture. A contact
+       that is still down (the 2 min timeout) is consumed through its lift.
+       go() armed the usual 300 ms screen-change ignore. */
+    if (g_need_release) {
+        if (n_down > 0 || primary_down) return;
+        g_need_release = 0;
+        return;
+    }
+    /* After Settings only. A tap in the same millisecond as first launch
+       is still a tap. Widget clicks keep ignored()'s 300 ms on every go(). */
+    if (g_gest_ignore) {
+        if (t_ms - g_opened < 300) return;
+        g_gest_ignore = 0;
+    }
+    /* The hold still accounts for a finger inside the drop window, so this
+       lift never reaches the gesture tracker. LVGL would click the zone. */
+    if (g_hold_owns && n_down == 0 && !primary_down) {
+        g_hold_owns = 0;
+        g_slide_gest = 1;
+        pf_gesture_init(&g_gest);
+    }
     was = pf_hold_is_active(g_hold);
     for (i = 0; i < nedges; i++) {
         pf_hold_state_t hs = pf_hold_event(g_hold, t_ms, edges[i].id, edges[i].x,
@@ -1119,6 +1195,9 @@ void pf_app_mt_frame(int64_t t_ms, const pf_mt_edge_t *edges, int nedges,
             hold_place();
             g_hold_fill = pf_hold_fill_px(536, 0, 3000);
             g_dirty = 1;
+            /* This contact belongs to the hold. A later lift is not a tap. */
+            g_hold_owns = 1;
+            pf_gesture_init(&g_gest);
         } else {
             hold_tick(t_ms, 1);
         }
@@ -1151,7 +1230,13 @@ void pf_app_mt_frame(int64_t t_ms, const pf_mt_edge_t *edges, int nedges,
         }
         kind = pf_gesture_pointer(&g_gest, t_ms, lx, ly, primary_down, n_down);
         if (!primary_down && was_tracking) {
+            const char *before_scr = pf_show_screen(g_photos, t_ms);
+            char before_path[512];
+            int before_shown = g_slide ? pf_slide_shown(g_slide) : -1;
+            const char *bp = (g_slide && before_shown >= 0)
+                                 ? pf_slide_path(g_slide, before_shown, g_portrait) : "";
             int owned = 0;
+            snprintf(before_path, sizeof before_path, "%s", bp ? bp : "");
             if (kind == PF_GEST_SWIPE_NEXT || kind == PF_GEST_SWIPE_PREV) {
                 owned = 1;
                 PF_TRACE(pf_trace_gesture("swipe",
@@ -1181,7 +1266,21 @@ void pf_app_mt_frame(int64_t t_ms, const pf_mt_edge_t *edges, int nedges,
             }
             g_slide_gest = owned;
             if (g_slide) pf_slide_finger(g_slide, t_ms, 0);
-            g_dirty = 1;
+            /* A long press, a cancelled second finger, or a dropped tap
+               does not change pixels. The release must not flush. A hold
+               panel that just hid already set g_dirty. */
+            {
+                const char *after = pf_show_screen(g_photos, t_ms);
+                const char *ap = "";
+                int shown = g_slide ? pf_slide_shown(g_slide) : -1;
+                int changed = 0;
+                if (!before_scr || !after || strcmp(before_scr, after) != 0) changed = 1;
+                if (shown != before_shown) changed = 1;
+                if (g_slide && shown >= 0) ap = pf_slide_path(g_slide, shown, g_portrait);
+                if (!ap) ap = "";
+                if (strcmp(before_path, ap) != 0) changed = 1;
+                if (changed) g_dirty = 1;
+            }
         }
     }
     if (g_dirty) present_now();
@@ -1703,7 +1802,8 @@ void pf_app_idle(void) {
             watch_user_dir();
         }
     }
-    if (settings_screen() && t - g_opened > 120000) enter_slideshow();
+    if (settings_screen() && t - g_opened > 120000)
+        return_to_slideshow(finger_down_now());
     if (g_dirty) {
         pf_app_render();
         if (g_photos && g_show_slide && !g_pin)
@@ -1790,6 +1890,10 @@ void pf_app_test_close(void) {
     g_show_slide = 0;
     g_using_defaults = 0;
     g_samples_return = 0;
+    g_hold_owns = 0;
+    g_swallow = 0;
+    g_need_release = 0;
+    g_gest_ignore = 0;
 }
 
 const char *pf_app_test_screen(void) { return g_screen; }
@@ -1823,7 +1927,11 @@ void pf_app_test_open_settings(void) {
 }
 
 void pf_app_test_settings_done(void) {
-    enter_slideshow();
+    return_to_slideshow(0);
+}
+
+int pf_app_test_cache_bound(void) {
+    return pf_show_cache_bound(g_photos);
 }
 
 const uint8_t *pf_app_panel(int *stride) {

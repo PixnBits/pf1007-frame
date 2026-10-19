@@ -628,6 +628,50 @@ static void fake_close(pf_decoder_t *d) {
 
 static const pf_decoder_ops_t fake_ops = { "fake", fake_open, fake_decode, fake_close };
 
+static int aff_hook(int pid, size_t sz, const void *mask) {
+    (void)pid;
+    (void)sz;
+    (void)mask;
+    return 0;
+}
+
+static void wait_pin(pf_worker_t *w) {
+    int i;
+    for (i = 0; i < 200; i++) {
+        if (pf_worker_test_pin_done(w)) return;
+        sleep_ms(5);
+    }
+}
+
+/* ncpu 1 does not call. ncpu 4 excludes the UI cpu and keeps the other three.
+   The hook stands in for sched_setaffinity. The UI thread is not pinned. */
+static void test_affinity(void) {
+    pf_worker_t *w;
+    pf_worker_test_set_affinity(1, 0, aff_hook);
+    w = pf_worker_create(&fake_ops, 32, 32);
+    CHECK(w != NULL);
+    if (w) {
+        wait_pin(w);
+        CHECK(pf_worker_test_pin_done(w) == 1);
+        CHECK(pf_worker_test_affinity_calls() == 0);
+        pf_worker_destroy(w);
+    }
+    pf_worker_test_set_affinity(4, 2, aff_hook);
+    w = pf_worker_create(&fake_ops, 32, 32);
+    CHECK(w != NULL);
+    if (w) {
+        wait_pin(w);
+        CHECK(pf_worker_test_affinity_calls() == 1);
+        CHECK(pf_worker_test_affinity_has(2) == 0);
+        CHECK(pf_worker_test_affinity_has(0) == 1);
+        CHECK(pf_worker_test_affinity_has(1) == 1);
+        CHECK(pf_worker_test_affinity_has(3) == 1);
+        CHECK(pf_worker_test_affinity_nset() == 3);
+        pf_worker_destroy(w);
+    }
+    pf_worker_test_set_affinity(0, -1, NULL);
+}
+
 static void test_worker(const char *dir) {
     pf_worker_t *w;
     pf_worker_frame_t a, b;
@@ -641,6 +685,12 @@ static void test_worker(const char *dir) {
     CHECK(PF_PHOTO_FRAME_BYTES == 4096000);
     CHECK(PF_PHOTO_CACHE_BUDGET == 49152000);
     CHECK(PF_PHOTO_SLOTS == 3 && PF_PHOTO_ORIS == 2 && PF_PHOTO_PLANES == 2);
+    /* One plane 4096000. One slot, one orientation, two planes: 8192000.
+       Three slots times two orientations: 49152000. No scratch on top. */
+    printf("cache plane %d slot-ori %d budget %d\n",
+           PF_PHOTO_FRAME_BYTES, PF_PHOTO_FRAME_BYTES * PF_PHOTO_PLANES,
+           PF_PHOTO_CACHE_BUDGET);
+    test_affinity();
     big = (uint8_t *)malloc(PF_PHOTO_FRAME_BYTES);
     CHECK(big != NULL);
     free(big);
@@ -658,8 +708,11 @@ static void test_worker(const char *dir) {
     CHECK(wait_take(w, 1, &a) == 1);
     CHECK(wait_take(w, 2, &b) == 1);
     CHECK(a.ok == 1 && a.w == 12 && a.h == 8 && a.px && a.px[2] == 7);
+    CHECK(a.panel != NULL && a.panel_w == 800 && a.panel_h == 1280);
     CHECK(pf_worker_nice(w) == 10);
-    CHECK(b.ok == 1 && b.w == 12 && b.h == 8);
+    CHECK(b.ok == 1 && b.w == 12 && b.h == 8 && b.panel != NULL);
+    CHECK(pf_worker_scratch_held(w) == 0);
+    CHECK(pf_worker_allocated(w) == PF_PHOTO_CACHE_BUDGET);
     pf_worker_request(w, 1, "next.jpg", 1);
     CHECK(wait_take(w, 1, &a) == 1);
     CHECK(a.ok == 1 && a.w == 8 && a.h == 12);

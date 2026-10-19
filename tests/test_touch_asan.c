@@ -7,6 +7,7 @@
 #include "touch_svc.h"
 #include "prescale.h"
 #include "trace.h"
+#include "worker.h"
 
 #include "lvgl.h"
 
@@ -42,6 +43,7 @@ static int g_watch;
 static int g_mid_npix;
 static char g_lines[64][320];
 static int g_nlines;
+static int g_drains;
 
 static int64_t fake_now(void) { return g_ms; }
 static uint32_t fake_tick(void) { return (uint32_t)g_ms; }
@@ -53,16 +55,34 @@ static uint32_t fake_tick(void) { return (uint32_t)g_ms; }
     } \
 } while (0)
 
+/* The reader is this thread. A blocking write of a full socket deadlocks
+   it. Drain whole events, then retry. SOCK_SEQPACKET keeps each write one
+   event, so a drain cannot split a struct. */
+static void drain_touch(void) {
+    g_drains++;
+    if (g_rd >= 0) pf_touch_svc_fd(g_rd, g_ms);
+}
+
 static void ev(unsigned short type, unsigned short code, int value) {
     struct input_event e;
+    int spins = 0;
     memset(&e, 0, sizeof e);
     e.type = type;
     e.code = code;
     e.value = value;
-    if (write(g_wr, &e, sizeof e) != (ssize_t)sizeof e) {
-        fprintf(stderr, "event write failed\n");
-        g_fail++;
+    for (;;) {
+        ssize_t n = write(g_wr, &e, sizeof e);
+        if (n == (ssize_t)sizeof e) return;
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            if (++spins > 100000) break;
+            drain_touch();
+            continue;
+        }
+        break;
     }
+    fprintf(stderr, "event write failed\n");
+    g_fail++;
 }
 
 static void syn(void) { ev(EV_SYN, SYN_REPORT, 0); }
@@ -1705,6 +1725,359 @@ static int latency_and_zones(const char *user, int *inited) {
     return 0;
 }
 
+static void slot_down(int slot, int x, int y) {
+    ev(EV_ABS, ABS_MT_SLOT, slot);
+    ev(EV_ABS, ABS_MT_TRACKING_ID, g_id++);
+    ev(EV_ABS, ABS_MT_POSITION_X, x);
+    ev(EV_ABS, ABS_MT_POSITION_Y, y);
+    if (slot == 0) {
+        ev(EV_KEY, BTN_TOUCH, 1);
+        ev(EV_ABS, ABS_X, x);
+        ev(EV_ABS, ABS_Y, y);
+    }
+    syn();
+}
+
+static void slot_up(int slot) {
+    ev(EV_ABS, ABS_MT_SLOT, slot);
+    ev(EV_ABS, ABS_MT_TRACKING_ID, -1);
+    if (slot == 0) ev(EV_KEY, BTN_TOUCH, 0);
+    syn();
+}
+
+/* Shrink the socket, write more events than it holds, and prove the
+   non-blocking drain ran. Restore the large buffer for the gesture bursts. */
+static void stress_touch_socket(void) {
+    int want = 1024;
+    int snd = 0;
+    socklen_t sl = sizeof snd;
+    int before, i, n;
+    setsockopt(g_wr, SOL_SOCKET, SO_SNDBUF, &want, sizeof want);
+    setsockopt(g_rd, SOL_SOCKET, SO_RCVBUF, &want, sizeof want);
+    if (getsockopt(g_wr, SOL_SOCKET, SO_SNDBUF, &snd, &sl) != 0 ||
+        snd < (int)sizeof(struct input_event))
+        snd = 4096;
+    n = snd / (int)sizeof(struct input_event) + 64;
+    before = g_drains;
+    for (i = 0; i < n; i++) ev(EV_SYN, SYN_REPORT, 0);
+    CHECK(g_drains > before);
+    drain_touch();
+    want = 1 << 20;
+    setsockopt(g_wr, SOL_SOCKET, SO_SNDBUF, &want, sizeof want);
+    setsockopt(g_rd, SOL_SOCKET, SO_RCVBUF, &want, sizeof want);
+    printf("touch socket stress drains=%d buf=%d events=%d\n", g_drains - before, snd, n);
+}
+
+static int wait_bound(void) {
+    int i;
+    for (i = 0; i < 40; i++) {
+        int fd;
+        struct pollfd p;
+        pf_app_idle();
+        lv_timer_handler();
+        if (pf_app_test_cache_bound()) return 0;
+        fd = pf_app_wake_fd();
+        if (fd < 0) continue;
+        pf_app_wake_drain();
+        p.fd = fd;
+        p.events = POLLIN;
+        p.revents = 0;
+        poll(&p, 1, 50);
+    }
+    return pf_app_test_cache_bound() ? 0 : -1;
+}
+
+static void two_finger_hold(int x, int y) {
+    slot_down(0, x, y);
+    device_turn();
+    slot_down(1, x, y);
+    device_turn();
+    hold_for(3200);
+    slot_up(1);
+    slot_up(0);
+    device_turn();
+}
+
+static void tap_hit(int lx, int ly) {
+    int tx, ty;
+    logical_to_raw(lx, ly, &tx, &ty);
+    g_ms += 500;
+    tap_dev(tx, ty);
+}
+
+/* Hold opens Settings. Done, the 2 min timeout, and Back-to-30 then Done
+   all land on the slideshow with the bar down. The next centre tap opens
+   the bar. A side tap steps once. A new hold is required for Settings. */
+static int settings_return(const char *user, const char *defs, int *inited) {
+    char cfg[] = "/tmp/pf1007-asan-set-XXXXXX";
+    int lx, ly, cx, cy, rx, ry, sx0, sy0, sx1, sy1, px0, py0, px1, py1;
+    int64_t opened;
+    if (!mkdtemp(cfg)) return -1;
+    orient_points(&lx, &ly, &cx, &cy, &rx, &ry, &sx0, &sy0, &sx1, &sy1, &px0, &py0, &px1, &py1);
+    (void)sx0; (void)sy0; (void)sx1; (void)sy1;
+    (void)px0; (void)py0; (void)px1; (void)py1;
+    setenv("PF_DEFAULTS_DIR", defs, 1);
+    wipe(user);
+    wipe(defs);
+    if (pf_prescale_file("out/test-photos/small.jpg", user, "one", "Album") != 0) return -1;
+    if (pf_prescale_file("out/test-photos/wide.jpg", user, "two", "Album") != 0) return -1;
+    if (launch_prefs(cfg, user, inited, 3600, 0) != 0) return -1;
+    CHECK(path_has("one"));
+    CHECK(live_is("20-slideshow"));
+    if (wait_bound() != 0) return -1;
+    CHECK(pf_app_test_cache_bound() == 1);
+
+    /* Centre tap shows the bar and does not pause. The interval still runs. */
+    g_ms += 500;
+    tap_dev(cx, cy);
+    CHECK(showing_bar());
+    CHECK(!live_is("20p-paused"));
+    CHECK(path_has("one"));
+    g_ms += 500;
+    tap_dev(cx, cy);
+    CHECK(live_is("20-slideshow"));
+    CHECK(path_has("one"));
+    g_ms += 3600000;
+    wake_only();
+    if (pump() != 0) return -1;
+    CHECK(path_has("two"));
+    CHECK(!showing_bar());
+
+    g_ms += 500;
+    two_finger_hold(cx, cy);
+    CHECK(strcmp(pf_app_test_screen(), "30-settings") == 0);
+    tap_hit(100, 48);
+    CHECK(live_is("20-slideshow"));
+    CHECK(!showing_bar());
+    CHECK(path_has("two"));
+    g_ms += 500;
+    tap_dev(cx, cy);
+    CHECK(showing_bar());
+    CHECK(strcmp(pf_app_test_screen(), "30-settings") != 0);
+    CHECK(!live_is("20p-paused"));
+    CHECK(path_has("two"));
+    g_ms += 500;
+    tap_dev(cx, cy);
+    CHECK(!showing_bar());
+
+    g_ms += 500;
+    two_finger_hold(cx, cy);
+    CHECK(strcmp(pf_app_test_screen(), "30-settings") == 0);
+    opened = g_ms;
+    g_ms = opened + 120001;
+    wake_only();
+    CHECK(live_is("20-slideshow"));
+    CHECK(!showing_bar());
+    CHECK(path_has("two"));
+    g_ms += 500;
+    tap_dev(cx, cy);
+    CHECK(showing_bar());
+    CHECK(path_has("two"));
+    g_ms += 500;
+    tap_dev(cx, cy);
+
+    /* Sub-page Back stays on Settings. Done in the back slot leaves. */
+    g_ms += 500;
+    two_finger_hold(cx, cy);
+    CHECK(strcmp(pf_app_test_screen(), "30-settings") == 0);
+    tap_hit(640, 433);
+    CHECK(strcmp(pf_app_test_screen(), "31-settings-slideshow") == 0);
+    tap_hit(110, 48);
+    CHECK(strcmp(pf_app_test_screen(), "30-settings") == 0);
+    tap_hit(100, 48);
+    CHECK(live_is("20-slideshow"));
+    CHECK(!showing_bar());
+    CHECK(path_has("two"));
+    g_ms += 500;
+    tap_dev(cx, cy);
+    CHECK(showing_bar());
+    g_ms += 500;
+    tap_dev(cx, cy);
+
+    /* The leaving touch did not step. The next side tap steps once. */
+    g_ms += 500;
+    two_finger_hold(rx, ry);
+    CHECK(strcmp(pf_app_test_screen(), "30-settings") == 0);
+    CHECK(path_has("two"));
+    tap_hit(100, 48);
+    CHECK(path_has("two"));
+    CHECK(!showing_bar());
+    CHECK(live_is("20-slideshow"));
+    g_ms += 500;
+    tap_dev(rx, ry);
+    if (pump() != 0) return -1;
+    CHECK(path_has("one"));
+    CHECK(!showing_bar());
+
+    /* A new 3 s hold still opens Settings. */
+    g_ms += 500;
+    two_finger_hold(cx, cy);
+    CHECK(strcmp(pf_app_test_screen(), "30-settings") == 0);
+    tap_hit(100, 48);
+    CHECK(live_is("20-slideshow"));
+
+    /* Paused, then Settings, then Done: 20p, and a centre tap does not resume. */
+    g_ms += 500;
+    tap_dev(cx, cy);
+    CHECK(showing_bar());
+    if (g_portrait) logical_to_raw(400, 1104, &lx, &ly);
+    else logical_to_raw(972, 652, &lx, &ly);
+    g_ms += 500;
+    tap_dev(lx, ly);
+    CHECK(showing_bar());
+    g_ms += 8000;
+    wake_only();
+    CHECK(live_is("20p-paused"));
+    two_finger_hold(cx, cy);
+    CHECK(strcmp(pf_app_test_screen(), "30-settings") == 0);
+    tap_hit(100, 48);
+    CHECK(live_is("20p-paused"));
+    CHECK(path_has("one"));
+    g_ms += 500;
+    tap_dev(cx, cy);
+    CHECK(showing_bar());
+    CHECK(!live_is("20-slideshow") || showing_bar());
+    g_ms += 8000;
+    wake_only();
+    CHECK(live_is("20p-paused"));
+    CHECK(path_has("one"));
+
+    pf_app_test_close();
+    return 0;
+}
+
+/* A press that is not a tap or a swipe, and the last finger after a hold
+   ends, flush nothing when the picture did not change. */
+static int long_release(const char *user, int *inited) {
+    char cfg[] = "/tmp/pf1007-asan-long-XXXXXX";
+    int lx, ly, cx, cy, rx, ry, sx0, sy0, sx1, sy1, px0, py0, px1, py1;
+    int i;
+    if (!mkdtemp(cfg)) return -1;
+    orient_points(&lx, &ly, &cx, &cy, &rx, &ry, &sx0, &sy0, &sx1, &sy1, &px0, &py0, &px1, &py1);
+    (void)sx0; (void)sy0; (void)sx1; (void)sy1;
+    (void)px0; (void)py0; (void)px1; (void)py1;
+    wipe(user);
+    if (pf_prescale_file("out/test-photos/small.jpg", user, "one", "Album") != 0) return -1;
+    if (pf_prescale_file("out/test-photos/wide.jpg", user, "two", "Album") != 0) return -1;
+    if (bar_launch(cfg, user, inited, 3600) != 0) return -1;
+    CHECK(path_has("one"));
+    for (i = 0; i < 2; i++) {
+        int x = (i == 0) ? cx : rx;
+        int y = (i == 0) ? cy : ry;
+        int bar;
+        for (bar = 0; bar < 2; bar++) {
+            const char *live;
+            if (showing_bar() != bar) {
+                g_ms += 500;
+                tap_dev(cx, cy);
+            }
+            CHECK(showing_bar() == bar);
+            CHECK(path_has("one"));
+            live = pf_app_test_live();
+            g_ms += 500;
+            finger_down(x, y);
+            device_turn();
+            hold_for(600);
+            g_flushes = 0;
+            g_full = 0;
+            finger_up();
+            device_turn();
+            CHECK(g_flushes == 0);
+            CHECK(g_full == 0);
+            CHECK(showing_bar() == bar);
+            CHECK(path_has("one"));
+            CHECK(live && strcmp(pf_app_test_live(), live) == 0);
+        }
+    }
+    (void)lx; (void)ly;
+    if (showing_bar()) {
+        g_ms += 500;
+        tap_dev(cx, cy);
+    }
+    CHECK(!showing_bar());
+    g_ms += 500;
+    slot_down(0, cx, cy);
+    device_turn();
+    slot_down(1, cx, cy);
+    device_turn();
+    hold_for(600);
+    slot_up(1);
+    device_turn();
+    g_flushes = 0;
+    g_full = 0;
+    slot_up(0);
+    device_turn();
+    CHECK(g_flushes == 0);
+    CHECK(g_full == 0);
+    CHECK(path_has("one"));
+    CHECK(!showing_bar());
+    pf_app_test_close();
+    return 0;
+}
+
+/* Side taps inside 400 ms, with the prefetch held so the second tap is a
+   miss. The reverse tap replaces the queued step. A centre tap clears it. */
+static int queue_taps(const char *user, int *inited) {
+    char cfg[] = "/tmp/pf1007-asan-qt-XXXXXX";
+    int lx, ly, cx, cy, rx, ry, sx0, sy0, sx1, sy1, px0, py0, px1, py1;
+    if (!mkdtemp(cfg)) return -1;
+    orient_points(&lx, &ly, &cx, &cy, &rx, &ry, &sx0, &sy0, &sx1, &sy1, &px0, &py0, &px1, &py1);
+    (void)sx0; (void)sy0; (void)sx1; (void)sy1;
+    (void)px0; (void)py0; (void)px1; (void)py1;
+    wipe(user);
+    if (pf_prescale_file("out/test-photos/small.jpg", user, "p1", "Album") != 0) return -1;
+    if (pf_prescale_file("out/test-photos/wide.jpg", user, "p2", "Album") != 0) return -1;
+    if (pf_prescale_file("out/test-photos/tall.jpg", user, "p3", "Album") != 0) return -1;
+    if (pf_prescale_file("out/test-photos/hd.jpg", user, "p4", "Album") != 0) return -1;
+    if (bar_launch(cfg, user, inited, 3600) != 0) return -1;
+    CHECK(path_has("p1"));
+    if (wait_bound() != 0) {
+        pf_worker_test_stall(0);
+        return -1;
+    }
+
+    pf_worker_test_stall(1);
+    g_ms += 500;
+    tap_dev(rx, ry);
+    CHECK(path_has("p2"));
+    g_ms += 200;
+    tap_dev(rx, ry);
+    CHECK(path_has("p2"));
+    g_ms += 200;
+    tap_dev(rx, ry);
+    g_ms += 200;
+    tap_dev(lx, ly);
+    CHECK(path_has("p2"));
+    pf_worker_test_stall(0);
+    if (pump() != 0) return -1;
+    CHECK(path_has("p2"));
+    CHECK(!showing_bar());
+
+    if (wait_bound() != 0) {
+        pf_worker_test_stall(0);
+        return -1;
+    }
+    pf_worker_test_stall(1);
+    g_ms += 500;
+    tap_dev(rx, ry);
+    CHECK(path_has("p3"));
+    g_ms += 200;
+    tap_dev(rx, ry);
+    CHECK(path_has("p3"));
+    g_ms += 200;
+    tap_dev(rx, ry);
+    g_ms += 200;
+    tap_dev(cx, cy);
+    CHECK(showing_bar());
+    CHECK(path_has("p3"));
+    pf_worker_test_stall(0);
+    if (pump() != 0) return -1;
+    CHECK(path_has("p4"));
+    CHECK(showing_bar());
+    pf_app_test_close();
+    return 0;
+}
+
 int main(void) {
     char user[] = "/tmp/pf1007-asan-user-XXXXXX";
     char defs[] = "/tmp/pf1007-asan-def-XXXXXX";
@@ -1715,12 +2088,14 @@ int main(void) {
     size_t sz;
 
     if (!mkdtemp(user) || !mkdtemp(defs) || !mkdtemp(stage)) return 1;
-    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sp) != 0) return 1;
+    /* One datagram per event. A full socket returns EAGAIN for the whole
+       event, and the writer can drain without tearing a read. */
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sp) != 0) return 1;
     g_rd = sp[0];
     g_wr = sp[1];
     if (fcntl(g_rd, F_SETFL, O_NONBLOCK) != 0) return 1;
-    /* The reader is this thread. A blocking write deadlocks when the pair
-       fills, so a burst that waits for one read needs room to land. */
+    if (fcntl(g_wr, F_SETFL, O_NONBLOCK) != 0) return 1;
+    /* Normal bursts still fit in one write. The stress case shrinks this. */
     {
         int bufsz = 1 << 20;
         setsockopt(g_rd, SOL_SOCKET, SO_RCVBUF, &bufsz, sizeof bufsz);
@@ -1748,6 +2123,7 @@ int main(void) {
     lv_display_set_flush_cb(g_disp, flush_cb);
     pf_touch_svc_init(g_disp);
     pf_app_test_set_clock(fake_now);
+    stress_touch_socket();
 
     g_portrait = 0;
     if (scenario(user, defs, stage, &inited) != 0) {
@@ -1794,6 +2170,18 @@ int main(void) {
         fprintf(stderr, "landscape held tick failed\n");
         return 1;
     }
+    if (settings_return(user, defs, &inited) != 0) {
+        fprintf(stderr, "landscape settings return failed\n");
+        return 1;
+    }
+    if (long_release(user, &inited) != 0) {
+        fprintf(stderr, "landscape long release failed\n");
+        return 1;
+    }
+    if (queue_taps(user, &inited) != 0) {
+        fprintf(stderr, "landscape queue taps failed\n");
+        return 1;
+    }
 
     g_portrait = 1;
     if (scenario(user, defs, stage, &inited) != 0) {
@@ -1838,6 +2226,18 @@ int main(void) {
     }
     if (held_replaces_tick(user, &inited) != 0) {
         fprintf(stderr, "portrait held tick failed\n");
+        return 1;
+    }
+    if (settings_return(user, defs, &inited) != 0) {
+        fprintf(stderr, "portrait settings return failed\n");
+        return 1;
+    }
+    if (long_release(user, &inited) != 0) {
+        fprintf(stderr, "portrait long release failed\n");
+        return 1;
+    }
+    if (queue_taps(user, &inited) != 0) {
+        fprintf(stderr, "portrait queue taps failed\n");
         return 1;
     }
 

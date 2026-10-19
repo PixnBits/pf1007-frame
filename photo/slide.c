@@ -965,6 +965,24 @@ static void clear_queue(pf_slide_t *s) {
     PF_TRACE(pf_trace_step("cleared", dir));
 }
 
+static void hide_bar(pf_slide_t *s, int64_t now);
+
+/* Settings has no bar. Hide one that would still be up, and do not move the
+   interval when the bar was already down. The queued step and the zone
+   timestamps belong to the visit that opened Settings. */
+void pf_slide_return_clean(pf_slide_t *s, int64_t now) {
+    if (!s) return;
+    if (s->bar_until > now) hide_bar(s, now);
+    else s->bar_until = 0;
+    s->contact = 0;
+    s->bar_at_down = 0;
+    clear_queue(s);
+    s->last_zone_ms = -1000000000;
+    s->last_centre_ms = -1000000000;
+    s->last_side_ms = -1000000000;
+    s->last_side_zone = PF_ZONE_NONE;
+}
+
 static pf_tap_result_t start_move(pf_slide_t *s, int64_t now, int dir, int manual);
 
 /* The held step. Cleared before the move so it cannot queue itself. */

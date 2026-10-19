@@ -111,6 +111,11 @@ int pf_slide_retired(const pf_slide_t *s, int index);
    A sample already on screen starts the 10 s window immediately.
    A second resume inside that hour does not show the chip. */
 void pf_slide_resume(pf_slide_t *s, int64_t now);
+/* Slideshow after Settings. Bar hidden. A bar that was still up restarts the
+   interval the way a centre-tap hide does. An already-hidden bar does not.
+   Drops the finger latch, the queued step, and zone-tap debounce.
+   An in-flight decode (pending_id) is left to land. */
+void pf_slide_return_clean(pf_slide_t *s, int64_t now);
 /* Restart the 10 s chip from the moment the sample frame is on screen.
    No effect unless this commit is still waiting for that copy, or the
    photo on screen is no longer a sample. */

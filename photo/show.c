@@ -553,6 +553,30 @@ void pf_show_set_portrait(pf_show_t *sh, int portrait) {
     sh->boot_since = -1;
 }
 
+/* A step reuses slots, so the previous photo may still sit in slot 0. */
+static int neighbour_panel(const pf_show_t *sh, int id) {
+    int i;
+    if (id < 0) return 0;
+    for (i = 0; i < 3; i++) {
+        if (sh->slot[i].id != id) continue;
+        if (sh->slot[i].ready && sh->slot[i].panel_ok && sh->slot[i].panel) return 1;
+    }
+    return 0;
+}
+
+int pf_show_cache_bound(pf_show_t *sh) {
+    int next, prev;
+    if (!sh || !sh->worker || !sh->slide) return 0;
+    if (pf_worker_allocated(sh->worker) != (size_t)PF_PHOTO_CACHE_BUDGET) return 0;
+    if (pf_worker_scratch_held(sh->worker)) return 0;
+    next = pf_slide_prefetch_auto(sh->slide);
+    prev = pf_slide_prefetch_prev(sh->slide);
+    /* Two photos make next and previous the same file. It is stored once. */
+    if (next < 0 || !neighbour_panel(sh, next)) return 0;
+    if (prev >= 0 && prev != next && !neighbour_panel(sh, prev)) return 0;
+    return 1;
+}
+
 int pf_show_scratch_held(pf_show_t *sh) {
     if (!sh || !sh->worker) return 0;
     return pf_worker_scratch_held(sh->worker);

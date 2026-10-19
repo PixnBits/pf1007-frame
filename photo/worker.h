@@ -32,8 +32,14 @@ typedef struct {
 
 /* ops decode on a pthread, never the LVGL thread. max_w/max_h size each
    logical buffer; production passes 1280 and 800 (4 MB). NULL on alloc failure.
-   The worker thread lowers itself to nice 10. Steady state is
-   PF_PHOTO_CACHE_BUDGET bytes, not a scratch buffer. */
+   The worker thread lowers itself to nice 10. Decode writes the slot
+   directly: there is no scratch allocation. Steady state is
+   PF_PHOTO_CACHE_BUDGET bytes.
+   The UI thread is not pinned. When more than one CPU is online the worker
+   excludes the CPU sched_getcpu reported on the creating thread. One CPU
+   is a no-op. sched_getcpu and sched_setaffinity failures are logged once
+   and ignored. A UI thread that later migrates can share a core. No /sys
+   write. */
 pf_worker_t *pf_worker_create(const pf_decoder_ops_t *ops, int max_w, int max_h);
 void pf_worker_destroy(pf_worker_t *w);
 
@@ -59,8 +65,8 @@ const char *pf_worker_last_path(const pf_worker_t *w);
 int pf_worker_notify_fd(const pf_worker_t *w);
 void pf_worker_drain(pf_worker_t *w);
 
-/* 1 while a decode scratch buffer is allocated. Steady state is 0: the scratch
-   is freed into the slot before the wake, so it is not an extra frame buffer. */
+/* 1 while a decode is in progress. Pixels land in the slot. Steady state is
+   0, and the value is not an extra frame buffer. */
 int pf_worker_scratch_held(pf_worker_t *w);
 
 /* Bytes held by the slot cache. Never above PF_PHOTO_CACHE_BUDGET. */
@@ -68,5 +74,20 @@ size_t pf_worker_allocated(const pf_worker_t *w);
 
 /* Nice value applied to the worker thread. 10 after a successful setpriority. */
 int pf_worker_nice(const pf_worker_t *w);
+
+/* ncpu > 0 fakes _SC_NPROCESSORS_ONLN. ui_cpu >= 0 fakes the creating
+   thread's CPU. fn replaces sched_setaffinity; NULL calls the real one.
+   ncpu 0 and ui_cpu < 0 and fn NULL is the device path. */
+void pf_worker_test_set_affinity(int ncpu, int ui_cpu,
+                                 int (*fn)(int pid, size_t cpusetsize, const void *mask));
+int pf_worker_test_affinity_calls(void);
+/* 1 when the last mask includes cpu. */
+int pf_worker_test_affinity_has(int cpu);
+/* How many CPUs the last mask contained. */
+int pf_worker_test_affinity_nset(void);
+int pf_worker_test_pin_done(const pf_worker_t *w);
+/* Hold the worker after it takes a job and before it writes the slot.
+   0 releases it. Destroy releases it so join cannot block. */
+void pf_worker_test_stall(int on);
 
 #endif

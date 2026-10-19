@@ -288,14 +288,19 @@ pf_hold_state_t pf_hold_event(pf_hold_t *h, int64_t t_ms, int id, int x, int y, 
 
     /* A new tracking id within the drop window and 40 px continues that
        finger (SPEC §3.15). A far id while two contacts are still accounted
-       for, including a ghost in the drop window, is a third finger. */
+       for, including a ghost in the drop window, is a third finger.
+       A lift older than the drop window is not a contact: reuse the slot.
+       Leaving it used made the fifth finger a cancel for the rest of the run. */
     {
         int ghost = -1;
         int ghosts = 0;
         int limit = h->move_px * h->move_px;
         for (i = 0; i < 4; i++) {
             if (!h->s[i].used || h->s[i].down) continue;
-            if (t_ms - h->s[i].last_ms > h->drop_ms) continue;
+            if (t_ms - h->s[i].last_ms > h->drop_ms) {
+                h->s[i].used = 0;
+                continue;
+            }
             ghosts++;
             if (slot_dist2(h->s[i].x, h->s[i].y, x, y) <= limit) ghost = i;
         }

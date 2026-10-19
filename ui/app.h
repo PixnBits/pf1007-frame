@@ -56,6 +56,14 @@ void pf_app_test_set_portrait(int on);
 /* Live settings, not the screenshot pin. Done returns to the slideshow. */
 void pf_app_test_open_settings(void);
 void pf_app_test_settings_done(void);
+/* 1 when the worker holds exactly the cache budget, scratch is free, and
+   both neighbour slots have a panel plane in the active orientation. */
+/* 1 when the worker holds exactly the cache budget, scratch is free, and
+   each distinct neighbour has a panel plane in some slot. */
+int pf_app_test_cache_bound(void);
+/* 1 while the contact that opened Settings must not reach LVGL, including
+   the frame where the last finger lifts. */
+int pf_app_consume_pointer(void);
 /* Panel-oriented photo, or NULL when the present must rotate the logical flush. */
 const uint8_t *pf_app_panel(int *stride);
 /* Rendition path of the photo the slide says is current. Empty if none. */
