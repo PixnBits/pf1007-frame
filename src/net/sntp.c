@@ -167,7 +167,8 @@ int pf_sntp_sync(const pf_sntp_cfg *cfg, time_t *stepped_to) {
         pf_logf("sntp step denied");
         return PF_SNTP_DENIED;
     }
-    /* Pending only. The floor file moves after a verified handshake. */
+    /* Pending only. A later verified handshake clears this and passes
+       the chain notBefore to the floor helper. This sample is not the floor. */
     pf_time_pending_store(target);
     pf_logf("sntp clock stepped");
     if (stepped_to) *stepped_to = target;

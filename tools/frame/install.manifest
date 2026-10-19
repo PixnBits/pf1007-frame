@@ -1,0 +1,6 @@
+# PF1007 Frame install manifest.
+# make frame copies this file and does not create group pf1007 and does not chgrp.
+# Device install is tools/frame/install-timeset.sh. That script exits 1 when the group is missing.
+# path mode owner group
+/usr/lib/pf1007/pf1007-timeset 0750 root pf1007
+/var/lib/pf1007 0770 root pf1007

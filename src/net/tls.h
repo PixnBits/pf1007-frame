@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <time.h>
 
 /* HTTPS client. Verify is always required. The peer name is sent as SNI
    and checked against the certificate. There is no verify-off switch. */
@@ -20,6 +21,11 @@ typedef struct {
 } pf_tls_opts;
 
 int pf_tls_handshake(pf_tls **out, const pf_tls_opts *opt);
+/* After pf_tls_handshake returned 0. *out is the latest notBefore across
+   the leaf and the intermediates in the peer chain. The trust anchor is
+   not included. Verify flags are checked again and must be 0. Returns 0,
+   or -1 when the chain cannot be read. Call this before any further SSL use. */
+int pf_tls_chain_not_before(const pf_tls *t, time_t *out);
 /* 0 and *got > 0: bytes. 0 and *got == 0: peer closed. -1 error. -2 timeout or cancel. */
 int pf_tls_read(pf_tls *t, void *buf, size_t n, size_t *got);
 int pf_tls_write(pf_tls *t, const void *buf, size_t n);

@@ -11,10 +11,11 @@
    backward slack, and the upper bound (build instant plus 20 years).
    Validation finishes before clock_settime. A step does not write the
    floor file. Floor: "floor <unix time>". That verb does not call
-   clock_settime. It raises the floor file only, never above the current
-   clock, and never above the upper bound. A test build may pass the
-   floor-file path. Host tests also accept dry-step and deny-step; the
-   frame image does not. */
+   clock_settime. The value is a certificate notBefore. It raises the
+   floor file only, never above the current clock, and never above the
+   upper bound. A value below the stored floor returns unchanged and
+   does not write. A test build may pass the floor-file path. Host tests
+   also accept dry-step and deny-step; the frame image does not. */
 
 static int parse_proposed(const char *s, time_t *out) {
     const char *p;
@@ -68,8 +69,11 @@ int main(int argc, char **argv) {
     if (clock_gettime(CLOCK_REALTIME, &ts) != 0) return PF_TIMESET_USAGE;
     now = ts.tv_sec;
     if (mode == 1) {
+        int wr;
         if (proposed < build || proposed > upper || proposed > now) return PF_TIMESET_REFUSED;
-        if (pf_time_floor_write(proposed) != 0) return PF_TIMESET_FLOOR_FAILED;
+        wr = pf_time_floor_write(proposed);
+        if (wr == 1) return PF_TIMESET_FLOOR_UNCHANGED;
+        if (wr != 0) return PF_TIMESET_FLOOR_FAILED;
         return PF_TIMESET_FLOOR_WRITTEN;
     }
     if (pf_time_policy(now, proposed, floor, build) != PF_TIME_OK) return PF_TIMESET_REFUSED;

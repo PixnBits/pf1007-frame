@@ -31,7 +31,9 @@ int pf_time_policy(time_t now, time_t proposed, time_t floor, time_t build);
 /* Missing file yields the build instant. The stored value is raised to the
    build instant when it is older than that. */
 int pf_time_floor_read(time_t *out);
-/* Write t when it is newer than the stored floor. Atomic replace. */
+/* 0 when t is written (a value equal to the stored floor is rewritten).
+   1 when t is below the stored floor: the file is not written.
+   -1 on error. Atomic replace. */
 int pf_time_floor_write(time_t t);
 
 /* Largest cluster within PF_TIME_AGREE_SEC. Median of that cluster.
@@ -44,14 +46,17 @@ int pf_ntp_unix(uint32_t ntp_sec, time_t floor, time_t *out);
 
 /* Helper process status. The step verb returns STEPPED, REFUSED, USAGE,
    or CLOCK_DENIED. The floor verb returns REFUSED, USAGE, FLOOR_FAILED,
-   or FLOOR_WRITTEN. A step does not write the floor file. */
+   FLOOR_WRITTEN, or FLOOR_UNCHANGED. A step does not write the floor file.
+   FLOOR_UNCHANGED means the value was below the stored floor, so nothing
+   was written. */
 enum {
     PF_TIMESET_STEPPED = 0,
     PF_TIMESET_REFUSED = 1,
     PF_TIMESET_USAGE = 2,
     PF_TIMESET_CLOCK_DENIED = 3,
     PF_TIMESET_FLOOR_FAILED = 4,
-    PF_TIMESET_FLOOR_WRITTEN = 5
+    PF_TIMESET_FLOOR_WRITTEN = 5,
+    PF_TIMESET_FLOOR_UNCHANGED = 6
 };
 
 /* Run pf1007-timeset. The helper applies the policy and is the only
@@ -59,16 +64,23 @@ enum {
    PF_TIMESET_STEPPED. Does not write the floor file. */
 int pf_time_exec(time_t proposed);
 
-/* NTP result kept in this process until a verified handshake. Not written
-   to disk. pf_time_restart drops it (a new process starts empty). */
+/* NTP result kept in this process until a verified handshake confirms it.
+   Not written to disk. pf_time_restart drops it (a new process starts empty). */
 void pf_time_pending_store(time_t t);
 int pf_time_pending_get(time_t *out);
 void pf_time_restart(void);
 
-/* ok non-zero: ask the helper to raise the floor to `when` (at most that
-   time; the helper also refuses a time above the current clock). ok zero
-   does not write. A floor-write failure is ignored by the caller. */
-void pf_time_on_tls(int ok, time_t when);
+/* A pending step is confirmed only when ok is non-zero and not_before is
+   the latest notBefore of a verified peer chain, at or before pf_clock_now,
+   and inside the build instant and the build instant plus 20 years. That
+   call clears the pending step first, then asks the helper to raise the
+   floor to not_before. The floor file is not written while the step is
+   still pending. The clock and an NTP sample are not accepted here.
+   A not_before after the clock or outside those bounds does not confirm:
+   the pending step stays and the floor file is not written. ok zero does
+   not confirm and does not write. A helper status of floor written (5) or
+   floor unchanged (6) both count as a completed raise. */
+void pf_time_on_tls(int ok, time_t not_before);
 
 /* Host tests. NULL restores the production path. Ignored on the frame.
    pf_time_test_verify(0) skips the floor helper inside pf_time_on_tls.

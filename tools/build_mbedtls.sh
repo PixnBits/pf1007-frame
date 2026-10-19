@@ -62,11 +62,19 @@ fi
 mkdir -p "$ROOT/out/mbedtls"
 if [ ! -f "$SRC/CMakeLists.txt" ]; then
     rm -rf "$SRC"
-    tar -xjf "$TGZ" -C "$ROOT/out/mbedtls"
+    python3 - "$TGZ" "$ROOT/out/mbedtls" <<'PY'
+import bz2, sys, tarfile
+src, dest = sys.argv[1], sys.argv[2]
+with bz2.open(src, "rb") as raw, tarfile.open(fileobj=raw, mode="r:") as tf:
+    if hasattr(tarfile, "data_filter"):
+        tf.extractall(dest, filter="data")
+    else:
+        tf.extractall(dest)
+PY
     mv "$ROOT/out/mbedtls/mbedtls-3.6.7" "$SRC"
 fi
 
-PREFIX_MAP="-ffile-prefix-map=${ROOT}=. -fdebug-prefix-map=${ROOT}=. -ffile-prefix-map=${SRC}=mbedtls -fdebug-prefix-map=${SRC}=mbedtls"
+PREFIX_MAP="-ffile-prefix-map=${ROOT}=. -fdebug-prefix-map=${ROOT}=. -ffile-prefix-map=${SRC}=mbedtls -fdebug-prefix-map=${SRC}=mbedtls -fno-record-gcc-switches"
 rm -rf "$BUILD"
 mkdir -p "$BUILD"
 

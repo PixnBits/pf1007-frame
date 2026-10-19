@@ -892,9 +892,77 @@ static int write_text(const char *path, const char *s) {
     return 0;
 }
 
+static int fmt_utc(time_t t, char *out, size_t n) {
+    struct tm tm;
+    if (!out || n < 16 || !gmtime_r(&t, &tm)) return -1;
+    if (strftime(out, n, "%Y%m%d%H%M%SZ", &tm) != 15) return -1;
+    return 0;
+}
+
+static int write_custom_certs(FILE *f, const pf_mock *m) {
+    char leaf_nb[16], leaf_na_buf[16], mid_nb[16];
+    const char *leaf_na = "20350101000000Z";
+    time_t nb = m->opt.leaf_not_before ? m->opt.leaf_not_before : (time_t)1577836800LL;
+    if (fmt_utc(nb, leaf_nb, sizeof leaf_nb) != 0) return -1;
+    if (m->opt.leaf_not_after) {
+        if (fmt_utc(m->opt.leaf_not_after, leaf_na_buf, sizeof leaf_na_buf) != 0) return -1;
+        leaf_na = leaf_na_buf;
+    }
+    if (fputs(
+            "set -eu\n"
+            "openssl ecparam -name prime256v1 -genkey -noout -out ca.key\n"
+            "openssl req -new -x509 -key ca.key -sha256 -days 3650 -subj /CN=pf1007-test-ca "
+            "-addext basicConstraints=critical,CA:TRUE -out ca.crt\n"
+            "openssl ecparam -name prime256v1 -genkey -noout -out other.key\n"
+            "openssl req -new -x509 -key other.key -sha256 -days 3650 -subj /CN=pf1007-other-ca "
+            "-addext basicConstraints=critical,CA:TRUE -out other.crt\n"
+            "openssl ecparam -name prime256v1 -genkey -noout -out good.key\n"
+            "openssl req -new -key good.key -subj /CN=qc.test.local "
+            "-addext subjectAltName=DNS:qc.test.local,DNS:relay.test.local,DNS:share1.box.quickconnect.to,DNS:global.quickconnect.to "
+            "-addext keyUsage=digitalSignature -addext extendedKeyUsage=serverAuth -out good.csr\n",
+            f) < 0)
+        return -1;
+    if (m->opt.mid_not_before) {
+        if (fmt_utc(m->opt.mid_not_before, mid_nb, sizeof mid_nb) != 0) return -1;
+        if (fprintf(f,
+                    "openssl ecparam -name prime256v1 -genkey -noout -out mid.key\n"
+                    "openssl req -new -key mid.key -subj /CN=pf1007-test-mid "
+                    "-addext basicConstraints=critical,CA:TRUE "
+                    "-addext keyUsage=critical,keyCertSign,cRLSign -out mid.csr\n"
+                    "openssl x509 -req -in mid.csr -CA ca.crt -CAkey ca.key -CAcreateserial -sha256 "
+                    "-not_before %s -not_after %s -copy_extensions copy -out mid.crt\n"
+                    "openssl x509 -req -in good.csr -CA mid.crt -CAkey mid.key -CAcreateserial -sha256 "
+                    "-not_before %s -not_after %s -copy_extensions copy -out good.crt\n"
+                    "cat good.crt mid.crt > chain.crt\n",
+                    mid_nb, leaf_na, leaf_nb, leaf_na) < 0)
+            return -1;
+    } else if (fprintf(f,
+                       "openssl x509 -req -in good.csr -CA ca.crt -CAkey ca.key -CAcreateserial -sha256 "
+                       "-not_before %s -not_after %s -copy_extensions copy -out good.crt\n",
+                       leaf_nb, leaf_na) < 0)
+        return -1;
+    if (fputs(
+            "openssl ecparam -name prime256v1 -genkey -noout -out exp.key\n"
+            "openssl req -new -key exp.key -subj /CN=qc.test.local "
+            "-addext subjectAltName=DNS:qc.test.local,DNS:relay.test.local,DNS:share1.box.quickconnect.to,DNS:global.quickconnect.to "
+            "-addext keyUsage=digitalSignature -addext extendedKeyUsage=serverAuth -out exp.csr\n"
+            "openssl x509 -req -in exp.csr -CA ca.crt -CAkey ca.key -CAcreateserial -sha256 "
+            "-not_before 20190101000000Z -not_after 20200102000000Z -copy_extensions copy -out exp.crt\n"
+            "openssl ecparam -name prime256v1 -genkey -noout -out wrong.key\n"
+            "openssl req -new -key wrong.key -subj /CN=wrong.example "
+            "-addext subjectAltName=DNS:wrong.example -addext keyUsage=digitalSignature "
+            "-addext extendedKeyUsage=serverAuth -out wrong.csr\n"
+            "openssl x509 -req -in wrong.csr -CA ca.crt -CAkey ca.key -CAcreateserial -sha256 "
+            "-not_before 20200101000000Z -not_after 20350101000000Z -copy_extensions copy -out wrong.crt\n",
+            f) < 0)
+        return -1;
+    return 0;
+}
+
 static int make_certs(pf_mock *m) {
     char script[640];
     char cmd[700];
+    int custom = m->opt.leaf_not_before || m->opt.leaf_not_after || m->opt.mid_not_before;
     const char *sh =
         "set -eu\n"
         "openssl ecparam -name prime256v1 -genkey -noout -out ca.key\n"
@@ -922,7 +990,17 @@ static int make_certs(pf_mock *m) {
         "openssl x509 -req -in wrong.csr -CA ca.crt -CAkey ca.key -CAcreateserial -sha256 "
         "-not_before 20200101000000Z -not_after 20350101000000Z -copy_extensions copy -out wrong.crt\n";
     snprintf(script, sizeof script, "%s/mkcert.sh", m->dir);
-    if (write_text(script, sh) != 0) return -1;
+    if (!custom) {
+        if (write_text(script, sh) != 0) return -1;
+    } else {
+        FILE *cf = fopen(script, "wb");
+        if (!cf) return -1;
+        if (write_custom_certs(cf, m) != 0) {
+            fclose(cf);
+            return -1;
+        }
+        if (fclose(cf) != 0) return -1;
+    }
     snprintf(cmd, sizeof cmd, "cd '%s' && sh mkcert.sh >/tmp/pf1007-mock-openssl.log 2>&1", m->dir);
     if (system(cmd) != 0) return -1;
     snprintf(m->ca_path, sizeof m->ca_path, "%s/ca.crt", m->dir);
@@ -1004,7 +1082,7 @@ int pf_mock_start(pf_mock **out, const char *dir, const pf_mock_opt *opt) {
         pf_mock_stop(m);
         return -1;
     }
-    if (load_identity(m, 0, "good.crt", "good.key") != 0 ||
+    if (load_identity(m, 0, m->opt.mid_not_before ? "chain.crt" : "good.crt", "good.key") != 0 ||
         load_identity(m, 1, "exp.crt", "exp.key") != 0 ||
         load_identity(m, 2, "wrong.crt", "wrong.key") != 0) {
         pf_mock_stop(m);

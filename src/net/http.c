@@ -177,9 +177,12 @@ static int dial(pf_https *c) {
         bump(c);
         hs = pf_tls_handshake(&c->tls, &opt);
         if (hs == 0) {
+            time_t nb = 0;
             c->fd = fd;
             c->alive = 1;
-            if (c->cfg.note_verified_time) pf_time_on_tls(1, pf_clock_now());
+            /* Floor value is the chain notBefore. There is no clock fallback. */
+            if (c->cfg.note_verified_time && pf_tls_chain_not_before(c->tls, &nb) == 0)
+                pf_time_on_tls(1, nb);
             free(ca);
             return PF_HTTP_OK;
         }

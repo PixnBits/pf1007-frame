@@ -6,6 +6,9 @@
 #include "src/net/http.h"
 #include "src/net/timepol.h"
 #include "src/sources/synology.h"
+#include "tests/mock_net.h"
+
+#include "mbedtls/sha256.h"
 
 #include <arpa/inet.h>
 #include <dirent.h>
@@ -42,6 +45,11 @@ static time_t sec_now(void) { return g_now; }
 static int sec_deny(time_t t) {
     (void)t;
     return -1;
+}
+/* In-process clock only. Does not call clock_settime. */
+static int sec_step(time_t t) {
+    g_now = t;
+    return 0;
 }
 
 static int read_all(const char *path, unsigned char **out, size_t *n_out, int nul) {
@@ -465,7 +473,7 @@ static void test_time_rules(void) {
     CHECK(got == build);
     CHECK(pf_time_floor_write(build + 1000) == 0);
     CHECK(pf_time_floor_read(&got) == 0 && got == build + 1000);
-    CHECK(pf_time_floor_write(build + 10) == 0);
+    CHECK(pf_time_floor_write(build + 10) == 1);
     CHECK(pf_time_floor_read(&got) == 0 && got == build + 1000);
     CHECK(pf_time_floor_write(build + 5000) == 0);
     CHECK(pf_time_floor_read(&got) == 0 && got == build + 5000);
@@ -578,18 +586,24 @@ static void test_time_rules(void) {
         CHECK(timeset_status(floor_argv) == PF_TIMESET_REFUSED);
         CHECK(access(path2, F_OK) != 0);
         if (real_now >= build && real_now <= upper) {
+            time_t saved_now = g_now;
             verified = real_now;
+            /* The in-process clock must be at least the notBefore the helper stores. */
+            g_now = verified;
             snprintf(bad, sizeof bad, "%lld", (long long)verified);
             floor_argv[2] = bad;
             CHECK(timeset_status(floor_argv) == PF_TIMESET_FLOOR_WRITTEN);
             CHECK(read_floor_file(path2, &stored) == 0);
             CHECK(stored <= verified);
             CHECK(stored >= build);
+            CHECK(timeset_status(floor_argv) == PF_TIMESET_FLOOR_WRITTEN);
+            CHECK(read_floor_file(path2, &got) == 0 && got == stored);
             if (verified > build) {
                 snprintf(low, sizeof low, "%lld", (long long)(verified - 1));
                 floor_argv[2] = low;
-                CHECK(timeset_status(floor_argv) == PF_TIMESET_FLOOR_WRITTEN);
+                CHECK(timeset_status(floor_argv) == PF_TIMESET_FLOOR_UNCHANGED);
                 CHECK(read_floor_file(path2, &got) == 0 && got == stored);
+                floor_argv[2] = bad;
             }
             unlink(path3);
             pf_time_test_floor_path(path3);
@@ -606,6 +620,7 @@ static void test_time_rules(void) {
             floor_argv[3] = missing;
             CHECK(timeset_status(floor_argv) == PF_TIMESET_FLOOR_FAILED);
             CHECK(read_floor_file(path2, &got) == 0 && got != upper && got <= real_now);
+            g_now = saved_now;
         }
         pf_time_test_floor_path(path);
     }
@@ -1101,6 +1116,248 @@ static void test_storage_constants(void) {
     CHECK(strcmp(pf_synology_state_name(PF_SY_STORAGE_FULL), "storage_full") == 0);
 }
 
+static int has_hex64(const char *s) {
+    int run = 0;
+    if (!s) return 0;
+    for (; *s; s++) {
+        char c = *s;
+        int hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+        if (hex) {
+            run++;
+        } else {
+            if (run == 64) return 1;
+            run = 0;
+        }
+    }
+    return run == 64;
+}
+
+static int arm_test_ca(const char *path) {
+    unsigned char *buf = NULL;
+    size_t n = 0;
+    unsigned char dig[32];
+    if (read_all(path, &buf, &n, 0) != 0) return -1;
+    if (mbedtls_sha256(buf, n, dig, 0) != 0) {
+        free(buf);
+        return -1;
+    }
+    free(buf);
+    pf_ca_test_hook(path, dig, 1);
+    return 0;
+}
+
+static int floor_probe(pf_mock *m, const char *resolv) {
+    pf_https *h = NULL;
+    pf_https_cfg hc;
+    pf_dns_cfg d;
+    pf_http_req req;
+    pf_http_resp resp;
+    char body[32];
+    int rc;
+    memset(&d, 0, sizeof d);
+    d.resolv_path = resolv;
+    d.timeout_ms = 1000;
+    d.retries = 1;
+    memset(&hc, 0, sizeof hc);
+    hc.host = "qc.test.local";
+    hc.port = pf_mock_https_port(m);
+    hc.dns = &d;
+    hc.connect_ms = 2000;
+    hc.read_ms = 2000;
+    hc.total_ms = 8000;
+    hc.note_verified_time = 1;
+    if (pf_https_open(&h, &hc) != PF_HTTP_OK) return -1;
+    memset(&req, 0, sizeof req);
+    memset(&resp, 0, sizeof resp);
+    req.method = "GET";
+    req.path = "/floor-probe";
+    req.out_mem = body;
+    req.out_cap = sizeof body;
+    rc = pf_https_request(h, &req, &resp);
+    pf_https_close(h);
+    return rc;
+}
+
+/* CISO PoC: an unauthenticated +180 day step must not become the floor.
+   The floor is the chain's latest notBefore. */
+static void test_floor_chain(void) {
+    char dir[] = "/tmp/pf1007-nb-XXXXXX";
+    char dirf[] = "/tmp/pf1007-nbf-XXXXXX";
+    char floordir[] = "/tmp/pf1007-nbfloor-XXXXXX";
+    char path[320], resolv[320], resolv2[320];
+    pf_mock_opt opt;
+    pf_mock *m = NULL;
+    pf_mock *mf = NULL;
+    struct timespec rt;
+    time_t t0 = 0, build, upper, jumped, stored = 0, pend = 0;
+    const time_t day = 86400;
+    char num[32];
+    char *step_argv[5];
+    int rc;
+    build = (time_t)PF_SOURCE_DATE_EPOCH;
+    upper = build + (time_t)PF_TIME_HORIZON;
+    CHECK(clock_gettime(CLOCK_REALTIME, &rt) == 0);
+    t0 = rt.tv_sec;
+    CHECK(t0 > build && t0 <= upper);
+    jumped = t0 + 180 * day;
+    CHECK(jumped > t0 && jumped < (time_t)2051222400LL && jumped <= upper);
+    CHECK(mkdtemp(floordir) != NULL);
+    snprintf(path, sizeof path, "%s/clock.floor", floordir);
+    pf_clock_test_hooks(sec_now, sec_step);
+    g_now = t0;
+    pf_time_test_helper_path("out/bin/pf1007-timeset");
+    pf_time_test_floor_path(path);
+    pf_time_test_verify(1);
+    pf_time_restart();
+    CHECK(pf_clock_set(jumped) == 0 && g_now == jumped);
+    pf_time_pending_store(jumped);
+    CHECK(pf_time_pending_get(&pend) == 0 && pend == jumped);
+    CHECK(access(path, F_OK) != 0);
+    CHECK(mkdtemp(dir) != NULL);
+    memset(&opt, 0, sizeof opt);
+    opt.sharing_id = "AbCdEf";
+    opt.password = "x";
+    opt.sid = "sid";
+    opt.fail_list_offset = -1;
+    opt.leaf_not_before = build;
+    opt.mid_not_before = t0;
+    CHECK(pf_mock_start(&m, dir, &opt) == 0);
+    if (m) {
+        FILE *rf;
+        CHECK(arm_test_ca(pf_mock_ca_path(m)) == 0);
+        snprintf(resolv, sizeof resolv, "%s/resolv", dir);
+        rf = fopen(resolv, "w");
+        CHECK(rf != NULL);
+        if (rf) {
+            fprintf(rf, "nameserver 127.0.0.1:%d\n", pf_mock_dns_port(m));
+            fclose(rf);
+        }
+        pf_mock_use_cert(m, 2);
+        rc = floor_probe(m, resolv);
+        CHECK(rc == PF_HTTP_TLS);
+        CHECK(access(path, F_OK) != 0);
+        CHECK(pf_time_pending_get(&pend) == 0 && pend == jumped);
+        pf_time_on_tls(1, jumped + 10 * day);
+        CHECK(access(path, F_OK) != 0);
+        CHECK(pf_time_pending_get(&pend) == 0 && pend == jumped);
+        pf_mock_use_cert(m, 0);
+        rc = floor_probe(m, resolv);
+        CHECK(rc == PF_HTTP_OK);
+        CHECK(read_floor_file(path, &stored) == 0);
+        CHECK(stored == t0);
+        CHECK(stored != jumped && stored <= t0);
+        CHECK(pf_time_pending_get(&pend) != 0);
+        pf_time_pending_store(jumped);
+        pf_time_on_tls(1, build);
+        CHECK(read_floor_file(path, &stored) == 0 && stored == t0);
+        CHECK(pf_time_pending_get(&pend) != 0);
+        pf_mock_stop(m);
+    }
+    g_now = t0;
+    pf_time_pending_store(jumped);
+    pf_time_on_tls(1, t0 + 10 * day);
+    CHECK(read_floor_file(path, &stored) == 0 && stored == t0);
+    CHECK(pf_time_pending_get(&pend) == 0 && pend == jumped);
+    CHECK(mkdtemp(dirf) != NULL);
+    memset(&opt, 0, sizeof opt);
+    opt.sharing_id = "AbCdEf";
+    opt.password = "x";
+    opt.sid = "sid";
+    opt.fail_list_offset = -1;
+    opt.leaf_not_before = t0 + 10 * day;
+    CHECK(pf_mock_start(&mf, dirf, &opt) == 0);
+    if (mf) {
+        FILE *rf;
+        CHECK(arm_test_ca(pf_mock_ca_path(mf)) == 0);
+        snprintf(resolv2, sizeof resolv2, "%s/resolv", dirf);
+        rf = fopen(resolv2, "w");
+        CHECK(rf != NULL);
+        if (rf) {
+            fprintf(rf, "nameserver 127.0.0.1:%d\n", pf_mock_dns_port(mf));
+            fclose(rf);
+        }
+        rc = floor_probe(mf, resolv2);
+        CHECK(rc == PF_HTTP_TLS);
+        CHECK(read_floor_file(path, &stored) == 0 && stored == t0);
+        CHECK(pf_time_pending_get(&pend) == 0 && pend == jumped);
+        pf_mock_stop(mf);
+    }
+    snprintf(num, sizeof num, "%lld", (long long)t0);
+    step_argv[0] = "out/bin/pf1007-timeset";
+    step_argv[1] = "dry-step";
+    step_argv[2] = num;
+    step_argv[3] = path;
+    step_argv[4] = NULL;
+    CHECK(timeset_status(step_argv) == PF_TIMESET_STEPPED);
+    CHECK(pf_time_policy(t0, t0, stored, build) == PF_TIME_OK);
+    CHECK(!source_has("src/net/http.c", "pf_time_on_tls(1, pf_clock_now())"));
+    CHECK(source_has("src/net/http.c", "pf_tls_chain_not_before"));
+    pf_ca_test_hook(NULL, NULL, 0);
+    pf_time_restart();
+    pf_time_test_floor_path("/tmp/pf1007-sec-floor-absent");
+    pf_time_test_helper_path(NULL);
+    pf_time_test_verify(1);
+    pf_clock_test_hooks(sec_now, sec_deny);
+    g_now = 1792368000;
+}
+
+static void test_published_hashes(void) {
+    const char *docs[] = {"README.md", "docs/HOOKS.md", "docs/NETWORK.md"};
+    const char *stale[] = {
+        "7026c0c21a7cc9f0e82edec435ace4f7b8cf8644bc5f01f8c8ed541bff0fad2e",
+        "8c9ac915db03c6e0d423120ca08ad269cca8c0f2e9371dd764748610b2102198"};
+    const char *sentence =
+        "The sha256 of the current pf1007-ui and pf1007-timeset binaries is not published.";
+    int i, j, st, missing;
+    FILE *ef;
+    char err[512];
+    size_t nread;
+    CHECK(!source_has("Makefile", "chgrp pf1007"));
+    CHECK(source_has("Makefile", "install.manifest"));
+    CHECK(source_has("tools/frame/install.manifest",
+                     "/usr/lib/pf1007/pf1007-timeset 0750 root pf1007"));
+    CHECK(source_has("tools/frame/install.manifest", "/var/lib/pf1007 0770 root pf1007"));
+    CHECK(source_has("docs/HOOKS.md", "group pf1007 is missing"));
+    CHECK(source_has("tools/frame/install-timeset.sh", "group pf1007 is missing"));
+    for (i = 0; i < 3; i++) {
+        unsigned char *buf = NULL;
+        size_t n = 0;
+        char *p;
+        int bad_line = 0;
+        CHECK(read_all(docs[i], &buf, &n, 1) == 0);
+        if (!buf) continue;
+        for (j = 0; j < 2; j++) CHECK(strstr((char *)buf, stale[j]) == NULL);
+        CHECK(strstr((char *)buf, sentence) != NULL);
+        p = (char *)buf;
+        while (*p) {
+            char *nl = strchr(p, '\n');
+            if (nl) *nl = 0;
+            if (strstr(p, "this tree") && has_hex64(p)) bad_line = 1;
+            if (!nl) break;
+            p = nl + 1;
+        }
+        CHECK(!bad_line);
+        free(buf);
+    }
+    missing = system("getent group pf1007 >/dev/null 2>&1");
+    st = system(
+        "sh tools/frame/install-timeset.sh --check >/tmp/pf1007-install-check.out 2>/tmp/pf1007-install-check.err");
+    CHECK(WIFEXITED(st));
+    if (WIFEXITED(missing) && WEXITSTATUS(missing) != 0) {
+        CHECK(WEXITSTATUS(st) == 1);
+        ef = fopen("/tmp/pf1007-install-check.err", "r");
+        CHECK(ef != NULL);
+        if (ef) {
+            nread = fread(err, 1, sizeof err - 1, ef);
+            fclose(ef);
+            err[nread] = 0;
+            CHECK(strstr(err, "group pf1007 is missing") != NULL);
+        }
+    } else {
+        CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    }
+}
+
 void test_sec(int *n, int *fail) {
     g_n = n;
     g_fail = fail;
@@ -1116,6 +1373,8 @@ void test_sec(int *n, int *fail) {
     test_index_files();
     test_http_limits();
     test_time_rules();
+    test_floor_chain();
+    test_published_hashes();
     test_dns();
     test_jpeg();
     test_owner_and_wipe();

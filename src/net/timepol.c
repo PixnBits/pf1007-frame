@@ -135,7 +135,7 @@ int pf_time_floor_write(time_t t) {
     time_t cur = 0;
     int fd, dfd, n;
     if (pf_time_floor_read(&cur) != 0) return -1;
-    if (t < cur) return 0;
+    if (t < cur) return 1;
     n = snprintf(body, sizeof body, "%lld\n", (long long)t);
     if (n < 0 || (size_t)n >= sizeof body) return -1;
     if (snprintf(tmp, sizeof tmp, "%s.tmp", path) >= (int)sizeof tmp) return -1;
@@ -230,10 +230,22 @@ int pf_time_exec(time_t proposed) {
     return 0;
 }
 
+/* The helper links this file without clock.c. Host tests use the clock hook.
+   The frame image reads CLOCK_REALTIME here; production has no hook. */
+static time_t policy_now(void) {
+#if defined(PF_TARGET_FRAME)
+    struct timespec ts;
+    if (clock_gettime(CLOCK_REALTIME, &ts) != 0) return 0;
+    return ts.tv_sec;
+#else
+    return pf_clock_now();
+#endif
+}
+
 static int floor_raise(time_t verified) {
     char num[32];
     pid_t pid;
-    int status;
+    int status, code;
     const char *helper = helper_path();
     const char *floor = floor_path();
     if (snprintf(num, sizeof num, "%lld", (long long)verified) >= (int)sizeof num) return -1;
@@ -244,17 +256,27 @@ static int floor_raise(time_t verified) {
         _exit(127);
     }
     if (waitpid(pid, &status, 0) < 0) return -1;
-    if (!WIFEXITED(status) || WEXITSTATUS(status) != PF_TIMESET_FLOOR_WRITTEN) return -1;
+    if (!WIFEXITED(status)) return -1;
+    code = WEXITSTATUS(status);
+    if (code != PF_TIMESET_FLOOR_WRITTEN && code != PF_TIMESET_FLOOR_UNCHANGED) return -1;
     return 0;
 }
 
-void pf_time_on_tls(int ok, time_t when) {
+void pf_time_on_tls(int ok, time_t not_before) {
+    time_t build, upper, now;
     if (!ok) return;
 #if !defined(PF_TARGET_FRAME)
     if (!g_verify) return;
 #endif
-    if (floor_raise(when) == 0) {
-        g_have_pending = 0;
-        g_pending = 0;
-    }
+    build = (time_t)PF_SOURCE_DATE_EPOCH;
+    upper = build + (time_t)PF_TIME_HORIZON;
+    now = policy_now();
+    /* Not confirmed. Leave the pending step, and do not write the floor. */
+    if (not_before < build || not_before > upper || not_before > now) return;
+    /* Confirmed. Clear the pending step before the helper runs so the
+       floor file is not written while that step is still pending.
+       The value is not_before, never the clock. */
+    g_have_pending = 0;
+    g_pending = 0;
+    (void)floor_raise(not_before);
 }

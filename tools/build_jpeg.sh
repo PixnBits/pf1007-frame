@@ -16,7 +16,7 @@ fi
 export SOURCE_DATE_EPOCH
 export ZERO_AR_DATE=1
 BUILD_STAMP=$(date -u -d "@${SOURCE_DATE_EPOCH}" +%Y%m%d 2>/dev/null || echo 20200101)
-PREFIX_MAP="-ffile-prefix-map=${ROOT}=. -fdebug-prefix-map=${ROOT}=."
+PREFIX_MAP="-ffile-prefix-map=${ROOT}=. -fdebug-prefix-map=${ROOT}=. -fno-record-gcc-switches"
 TGZ="$ROOT/third_party/libjpeg-turbo/libjpeg-turbo-3.2.0.tar.gz"
 SHA=6f30092cef9fb839779646608f4ee14ae3cbac989c47fa05e841b0841f09878e
 PREFIX="$ROOT/out/libjpeg/$MODE"

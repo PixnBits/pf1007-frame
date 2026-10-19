@@ -7,9 +7,11 @@
 
 #include <errno.h>
 #include <poll.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <pthread.h>
@@ -174,6 +176,57 @@ int pf_tls_handshake(pf_tls **out, const pf_tls_opts *opt) {
     }
     t->handshake_ok = 1;
     *out = t;
+    return 0;
+}
+
+/* Howard Hinnant civil_from_days inverse: days since 1970-01-01. */
+static int civil_days(int year, unsigned m, unsigned d, int64_t *out) {
+    int64_t y, era, yoe, doy, doe, month;
+    if (m < 1 || m > 12 || d < 1 || d > 31) return -1;
+    y = year;
+    month = (int64_t)m;
+    y -= (month <= 2);
+    era = (y >= 0 ? y : y - 399) / 400;
+    yoe = y - era * 400;
+    doy = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + (int64_t)d - 1;
+    doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    *out = era * 146097 + doe - 719468;
+    return 0;
+}
+
+static int x509_unix(const mbedtls_x509_time *tm, time_t *out) {
+    int64_t days, sec;
+    if (!tm || !out) return -1;
+    if (tm->year < 1970 || tm->mon < 1 || tm->mon > 12) return -1;
+    if (tm->day < 1 || tm->day > 31 || tm->hour < 0 || tm->hour > 23) return -1;
+    if (tm->min < 0 || tm->min > 59 || tm->sec < 0 || tm->sec > 60) return -1;
+    if (civil_days(tm->year, (unsigned)tm->mon, (unsigned)tm->day, &days) != 0) return -1;
+    sec = days * 86400 + (int64_t)tm->hour * 3600 + (int64_t)tm->min * 60 + (int64_t)tm->sec;
+    if (sec < 0) return -1;
+    *out = (time_t)sec;
+    if ((int64_t)*out != sec) return -1;
+    return 0;
+}
+
+int pf_tls_chain_not_before(const pf_tls *t, time_t *out) {
+    const mbedtls_x509_crt *crt;
+    time_t latest = 0;
+    int n = 0;
+    int any = 0;
+    uint32_t flags;
+    if (!t || !out || !t->handshake_ok) return -1;
+    flags = mbedtls_ssl_get_verify_result(&t->ssl);
+    if (flags != 0) return -1;
+    crt = mbedtls_ssl_get_peer_cert(&t->ssl);
+    if (!crt) return -1;
+    for (; crt && n < 16; crt = crt->next, n++) {
+        time_t nb = 0;
+        if (x509_unix(&crt->valid_from, &nb) != 0) return -1;
+        if (!any || nb > latest) latest = nb;
+        any = 1;
+    }
+    if (!any || crt) return -1;
+    *out = latest;
     return 0;
 }
 

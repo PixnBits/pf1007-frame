@@ -87,20 +87,33 @@ SIM_OBJS := $(patsubst %.c,out/obj/sim/%.o,$(SIM_SRCS))
 FRAME_OBJS := $(patsubst %.c,out/obj/frame/%.o,$(FRAME_SRCS))
 ASAN_OBJS := $(patsubst %.c,out/obj/asan/%.o,$(ASAN_SRCS))
 
+# A value already in the environment or on the command line wins. Two
+# directory copies with no .git still match when the caller passes the
+# commit time. An unset value is that commit time, or 0 when git is absent.
+ifndef SOURCE_DATE_EPOCH
 SOURCE_DATE_EPOCH := $(shell git -C $(CURDIR) log -1 --format=%ct 2>/dev/null || echo 0)
+endif
+export SOURCE_DATE_EPOCH
 MBEDTLS_TESTSRV := out/mbedtls/testsrv/lib/libmbedtls.a
 MBEDTLS_TESTSRV_LIBS := out/mbedtls/testsrv/lib/libmbedtls.a \
 	out/mbedtls/testsrv/lib/libmbedx509.a out/mbedtls/testsrv/lib/libmbedcrypto.a
 MBEDTLS_ARM := out/mbedtls/armhf/lib/libmbedtls.a
 MBEDTLS_ARM_LIBS := out/mbedtls/armhf/lib/libmbedtls.a \
 	out/mbedtls/armhf/lib/libmbedx509.a out/mbedtls/armhf/lib/libmbedcrypto.a
-REPRO_CFLAGS := -ffile-prefix-map=$(CURDIR)=. -fdebug-prefix-map=$(CURDIR)=.
+REPRO_CFLAGS := -ffile-prefix-map=$(CURDIR)=. -fdebug-prefix-map=$(CURDIR)=. -fno-record-gcc-switches
 REPRO_LDFLAGS := -Wl,--build-id=none
+FRAME_DOCKERFILE := docker/frame.Dockerfile
+FRAME_IMAGE := pf1007-frame-build:$(shell sha256sum $(FRAME_DOCKERFILE) | awk '{print $$1}')
+FRAME_BASE_ID := sha256:8b71d0ceb2d0301aec151513abaa3965c78cc64db55d7cb0673177cca1c4258d
+FRAME_BASE_TAG := pf1007-frame-base:8b71d0ceb2d0301aec151513abaa3965c78cc64db55d7cb0673177cca1c4258d
+# Local simulator image. make sim-build does not apt-get and does not retag pf1007-sim:latest.
+# docker build --network=none does not reuse this image's apt layer.
+SIM_IMAGE_ID := sha256:e021d32b7c52b48b7153d1a6b4f3f13b10f336029936cd17a956ccc3701def14
 # armhf glibc is 32-bit time_t unless both of these are set. Host time_t is
 # already 64-bit; defining _TIME_BITS=64 there fails the build.
 FRAME_TIME_CFLAGS := -D_TIME_BITS=64 -D_FILE_OFFSET_BITS=64
 
-.PHONY: all test screenshots screens diff sim sim-build sim-native sim-docker sim-inner frame frame-inner fonts asan-test
+.PHONY: all test screenshots screens diff sim sim-build sim-native sim-docker sim-inner frame frame-inner frame-repro fonts asan-test
 
 all: test
 
@@ -128,9 +141,9 @@ out/bin/pf1007-asan: $(ASAN_OBJS) $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
 	$(CC) -fsanitize=address,undefined -o $@ $(ASAN_OBJS) $(NATIVE_JPEG) \
 		-Wl,--start-group $(MBEDTLS_TESTSRV_LIBS) -Wl,--end-group -lm -pthread
 
-out/bin/pf1007-timeset: src/net/timeset_main.c src/net/timepol.c src/net/timepol.h src/net/clock.h
+out/bin/pf1007-timeset: src/net/timeset_main.c src/net/timepol.c src/net/timepol.h src/net/clock.h src/net/clock.c
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS_TEST) -o $@ src/net/timeset_main.c src/net/timepol.c
+	$(CC) $(CFLAGS_TEST) -o $@ src/net/timeset_main.c src/net/timepol.c src/net/clock.c
 
 # Network objects need the test mbedtls config and the build epoch.
 # The UI objects stay on CFLAGS_LV. A shorter stem wins over out/obj/asan/%.o.
@@ -256,8 +269,8 @@ out/obj/sim/%.o: %.c | $(JPEG_LIB)
 	$(CC) $(CFLAGS_LV) -DPF_TARGET_SIM $(shell pkg-config --cflags sdl2) -MMD -MP -c $< -o $@
 
 sim-docker: out/gen/placeholders.c out/gen/standin_10.c
-	docker build -t pf1007-sim:latest -f docker/sim.Dockerfile docker
-	docker run --rm -u $$(id -u):$$(id -g) -v $$PWD:/src -w /src pf1007-sim:latest \
+	@test "$$(docker image inspect $(SIM_IMAGE_ID) --format '{{.Id}}')" = "$(SIM_IMAGE_ID)"
+	docker run --rm --network=none -u $$(id -u):$$(id -g) -v $$PWD:/src -w /src $(SIM_IMAGE_ID) \
 		sh -c './tools/build_jpeg.sh sim && make -j$$(nproc) sim-inner JPEG_PREFIX=out/libjpeg/sim'
 
 sim-inner:
@@ -265,13 +278,16 @@ sim-inner:
 
 sim: sim-build
 	@if pkg-config --exists sdl2; then ./out/bin/pf1007-sim; \
-	else docker run --rm -u $$(id -u):$$(id -g) -e DISPLAY -v /tmp/.X11-unix:/tmp/.X11-unix -v $$PWD:/src -w /src pf1007-sim:latest ./out/bin/pf1007-sim; fi
+	else docker run --rm --network=none -u $$(id -u):$$(id -g) -e DISPLAY -v /tmp/.X11-unix:/tmp/.X11-unix -v $$PWD:/src -w /src $(SIM_IMAGE_ID) ./out/bin/pf1007-sim; fi
 
 frame: out/gen/placeholders.c out/gen/standin_10.c
 	@mkdir -p out/frame out/obj/frame
-	docker build -t pf1007-frame-build:latest -f docker/frame.Dockerfile docker
-	docker run --rm -u $$(id -u):$$(id -g) -e SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) \
-		-v $$PWD:/src -w /src pf1007-frame-build:latest \
+	docker tag $(FRAME_BASE_ID) $(FRAME_BASE_TAG)
+	@test "$$(docker image inspect $(FRAME_BASE_TAG) --format '{{.Id}}')" = "$(FRAME_BASE_ID)"
+	docker build --network=none -t $(FRAME_IMAGE) -f $(FRAME_DOCKERFILE) docker
+	docker run --rm --network=none $(FRAME_IMAGE) sh -c 'echo "toolchain gcc $$(arm-linux-gnueabihf-gcc -dumpfullversion 2>/dev/null || arm-linux-gnueabihf-gcc -dumpversion)"; arm-linux-gnueabihf-gcc --version | head -1; arm-linux-gnueabihf-ld --version | head -1; dpkg-query -W gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf libc6-dev-armhf-cross cmake'
+	docker run --rm --network=none -u $$(id -u):$$(id -g) -e SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) \
+		-v $$PWD:/src -w /src $(FRAME_IMAGE) \
 		sh -c './tools/build_jpeg.sh armhf && ./tools/build_mbedtls.sh armhf && make -j$$(nproc) frame-inner CC=arm-linux-gnueabihf-gcc JPEG_PREFIX=out/libjpeg/armhf'
 	sha256sum out/frame/pf1007-ui
 	mkdir -p out/frame/share/doc/pf1007/fonts
@@ -311,6 +327,13 @@ frame: out/gen/placeholders.c out/gen/standin_10.c
 	@echo "defaults install path: /usr/share/pf1007/defaults/"
 	@echo "CA install path: /usr/share/pf1007/pf1007-ca.pem"
 	@echo "timeset install path: /usr/lib/pf1007/pf1007-timeset mode 0750 group pf1007"
+	mkdir -p out/frame/share/pf1007
+	cp -f tools/frame/install.manifest out/frame/share/pf1007/install.manifest
+	@echo "install manifest"
+	@cat out/frame/share/pf1007/install.manifest
+
+frame-repro:
+	./tools/check_repro.sh
 
 frame-inner: out/frame/pf1007-ui out/frame/lib/pf1007/pf1007-timeset
 
@@ -320,7 +343,6 @@ out/frame/lib/pf1007/pf1007-timeset: src/net/timeset_main.c src/net/timepol.c sr
 		-D_GNU_SOURCE -DPF_TARGET_FRAME -DPF_SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) \
 		-o $@ src/net/timeset_main.c src/net/timepol.c
 	chmod 0750 $@
-	chgrp pf1007 $@ || true
 
 out/frame/pf1007-ui: $(FRAME_OBJS) $(MBEDTLS_ARM)
 	@mkdir -p $(dir $@)
@@ -334,7 +356,7 @@ out/obj/frame/src/%.o: src/%.c | $(MBEDTLS_ARM)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_LV) $(REPRO_CFLAGS) $(FRAME_TIME_CFLAGS) -DPF_TARGET_FRAME -Os \
 		-DPF_SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) \
-		-DMBEDTLS_CONFIG_FILE=\"$(CURDIR)/src/net/pf_mbedtls_config.h\" \
+		-DMBEDTLS_CONFIG_FILE=\"src/net/pf_mbedtls_config.h\" \
 		-I$(CURDIR)/out/mbedtls/armhf/include \
 		-MMD -MP -c $< -o $@
 

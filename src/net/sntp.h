@@ -31,7 +31,8 @@ typedef struct {
    Step only when at least two samples agree, the step passes the floor
    and the horizon, and the skew is more than one second. The step goes
    through pf1007-timeset and stays pending until a verified HTTPS
-   exchange raises the saved floor. An unchanged clock is not pending.
+   handshake confirms it. The saved floor is that chain's notBefore,
+   not this sample. An unchanged clock is not pending.
    A denied step leaves the clock where it was. */
 int pf_sntp_sync(const pf_sntp_cfg *cfg, time_t *stepped_to);
 
