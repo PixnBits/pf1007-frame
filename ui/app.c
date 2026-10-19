@@ -54,6 +54,9 @@ static int g_open_warn;
 static be_status_t g_fail_st;
 static int64_t g_show_until;
 static int g_link_sent = -1;
+static int g_sync_sent = -1;
+static int64_t g_menu_deadline;
+static int g_menu_from_slide;
 static int g_radio_was;
 static int g_phase_seen = -1;
 static unsigned g_row_stamp;
@@ -307,8 +310,12 @@ static void apply_ready_light(int setup_like) {
 }
 
 static void go(const char *id) {
+    char next[64];
+    /* Cancel and the power-menu close pass g_back. Copy it before the
+       back-screen update, or the destination becomes the screen we are on. */
+    snprintf(next, sizeof next, "%s", id ? id : "");
     snprintf(g_back, sizeof g_back, "%s", g_screen);
-    snprintf(g_screen, sizeof g_screen, "%s", id);
+    snprintf(g_screen, sizeof g_screen, "%s", next[0] ? next : "01-welcome");
     g_dirty = 1;
     g_opened = now_ms();
     /* A later screen change is not the Settings return. return_to_slideshow
@@ -836,6 +843,30 @@ static int settings_screen(void) {
            strcmp(g_screen, "32-settings-about") == 0;
 }
 
+/* 33, 34, and 35 reuse 08's option names. They stay out of settings_screen()
+   so those clicks are not swallowed here. The 2 min clock still covers them. */
+static int settings_tree(void) {
+    if (settings_screen()) return 1;
+    if (g_sources_settings) return 1;
+    return strcmp(g_screen, "33-settings-screen") == 0 ||
+           strcmp(g_screen, "34-settings-rotation") == 0 ||
+           strcmp(g_screen, "35-settings-restart-reset") == 0 ||
+           strcmp(g_screen, "36-settings-wifi") == 0;
+}
+
+static int sources_sync_ok(void) {
+    be_source_t list[8];
+    int n = 0, i;
+    if (be_sources_list(list, 8, &n) != BE_OK) return 1;
+    if (n > 8) n = 8;
+    for (i = 0; i < n; i++) {
+        be_source_status_t st;
+        if (be_source_status(list[i].id, &st) == BE_OK && st.sync == BE_SYNC_PROBLEM)
+            return 0;
+    }
+    return 1;
+}
+
 /* Touches that reach a handler the screen does not own. The slideshow and
    Settings tests fail if this moves, so a leftover zone click cannot hide. */
 static int g_unhandled;
@@ -892,6 +923,19 @@ static void return_to_slideshow(int consume_contact) {
     g_set_page = 0;
 }
 
+/* Cancel, short press, Back, and the 30 s deadline. A slideshow visit
+   returns through §15. Any other screen uses the screen that opened 12. */
+static void close_power_menu(void) {
+    int from_slide = g_menu_from_slide;
+    g_menu_deadline = 0;
+    g_menu_from_slide = 0;
+    if (from_slide) {
+        return_to_slideshow(0);
+        return;
+    }
+    go(g_back[0] ? g_back : "01-welcome");
+}
+
 static void on_settings_click(const char *name) {
     be_prefs_t p;
     g_opened = now_ms();
@@ -909,13 +953,13 @@ static void on_settings_click(const char *name) {
     /* Landscape page 2 reuses the first two row widgets. Portrait has no pager. */
     if (strcmp(g_screen, "30-settings") == 0 && g_set_page > 0) {
         if (strcmp(name, "set.sources") == 0) { go("32-settings-about"); return; }
-        if (strcmp(name, "set.wifi") == 0) {
-            fprintf(stderr, "pf1007: set.power is not opened from here\n");
-            return;
-        }
+        if (strcmp(name, "set.wifi") == 0) { go("35-settings-restart-reset"); return; }
     }
     if (strcmp(name, "set.slideshow") == 0) { go("31-settings-slideshow"); return; }
     if (strcmp(name, "set.about") == 0) { go("32-settings-about"); return; }
+    if (strcmp(name, "set.screen") == 0) { go("33-settings-screen"); return; }
+    if (strcmp(name, "set.rotation") == 0) { go("34-settings-rotation"); return; }
+    if (strcmp(name, "set.power") == 0) { go("35-settings-restart-reset"); return; }
     if (strcmp(name, "set.wifi") == 0) {
         g_from_settings = 1;
         g_page = 0;
@@ -1009,9 +1053,8 @@ static void on_click(const pf_el_t *el, void *ud) {
     g_clicks++;
     if (el->kind == PF_EL_KEY || hold_ms_for(name)) return;
     if (ignored(name, 0)) return;
-    /* 36 is not a settings_screen(), so the 2 min clock refreshes here.
-       Doing it before ignored() made every click fall inside the open window. */
-    if (strcmp(g_screen, "36-settings-wifi") == 0) g_opened = now_ms();
+    /* Doing it before ignored() made every click fall inside the open window. */
+    if (settings_tree()) g_opened = now_ms();
     note_tap(name);
     if (settings_screen()) {
         on_settings_click(name);
@@ -1081,7 +1124,11 @@ static void on_click(const pf_el_t *el, void *ud) {
             open_detail();
         else if (strncmp(g_screen, "08", 2) == 0) go("05-sources");
         else if (strcmp(g_screen, "09-done") == 0) go("08-preferences");
-        else if (strcmp(g_screen, "12-power-menu") == 0) go(g_back);
+        else if (strcmp(g_screen, "12-power-menu") == 0) close_power_menu();
+        else if (strcmp(g_screen, "33-settings-screen") == 0 ||
+                 strcmp(g_screen, "34-settings-rotation") == 0 ||
+                 strcmp(g_screen, "35-settings-restart-reset") == 0)
+            go("30-settings");
         return;
     }
     if (strcmp(name, "cancel") == 0) {
@@ -1283,7 +1330,11 @@ static void on_click(const pf_el_t *el, void *ud) {
         fprintf(stderr, "pf1007: restart is not implemented\n");
         return;
     }
-    if (strcmp(name, "pm.cancel") == 0 || strcmp(name, "rec.cancel") == 0) {
+    if (strcmp(name, "pm.cancel") == 0) {
+        close_power_menu();
+        return;
+    }
+    if (strcmp(name, "rec.cancel") == 0) {
         go(g_back[0] ? g_back : "01-welcome");
         return;
     }
@@ -1298,11 +1349,18 @@ static void on_click(const pf_el_t *el, void *ud) {
         if (strcmp(name, "shuffle[1]") == 0) p.shuffle = 0;
         if (g_slide && (strcmp(name, "shuffle[0]") == 0 || strcmp(name, "shuffle[1]") == 0))
             pf_slide_set_shuffle(g_slide, p.shuffle);
-        if (strcmp(name, "sleep.mode[0]") == 0) { p.sleep_scheduled = 1; }
+        if (strcmp(name, "sleep.mode[0]") == 0) {
+            p.sleep_scheduled = 1;
+            be_prefs_set(&p);
+            g_dirty = 1;
+            if (strcmp(g_screen, "08n-preferences-never") == 0) go("08-preferences");
+            return;
+        }
         if (strcmp(name, "sleep.mode[1]") == 0) {
             p.sleep_scheduled = 0;
             be_prefs_set(&p);
-            go("08n-preferences-never");
+            g_dirty = 1;
+            if (strncmp(g_screen, "08", 2) == 0) go("08n-preferences-never");
             return;
         }
         if (strcmp(name, "brightness[0]") == 0) p.brightness = 0;
@@ -1407,8 +1465,6 @@ static int hit_off_cb(const pf_el_t *el, void *ud) {
     if (!name) return 0;
     if (strcmp(name, "interval.minus") == 0) return at_step_end(-1);
     if (strcmp(name, "interval.plus") == 0) return at_step_end(1);
-    /* v6.3: Rotation is fixed until the tilt sensor is calibrated. */
-    if (strcmp(name, "set.rotation") == 0) return 1;
     if (wifi_list_live()) {
         int slot = net_slot(name);
         if (slot >= 0 && name[6] == 0) {
@@ -1596,13 +1652,11 @@ static const char *caption_text_for(const char *name) {
     if (pf_slide_is_sample(g_slide, id)) return NULL;
     cap[0] = 0;
     if (line == 2) {
-        char album[96], date[64];
-        album[0] = date[0] = 0;
-        pf_slide_caption_line(g_slide, id, 0, album, sizeof album);
+        char date[64];
+        date[0] = 0;
         pf_slide_caption_line(g_slide, id, 1, date, sizeof date);
-        if (date[0] && album[0]) snprintf(cap, sizeof cap, "%s · %s", date, album);
-        else if (date[0]) snprintf(cap, sizeof cap, "%s", date);
-        else snprintf(cap, sizeof cap, "%s", album);
+        if (date[0]) snprintf(cap, sizeof cap, "%s · Synology NAS", date);
+        else snprintf(cap, sizeof cap, "Synology NAS");
         return cap;
     }
     pf_slide_caption_line(g_slide, id, line, cap, sizeof cap);
@@ -1845,23 +1899,82 @@ static const char *source_copy(const char *name) {
     return NULL;
 }
 
+static void clock_hm(int mins, char *buf, size_t n) {
+    int h, m;
+    const char *ap;
+    if (mins < 0) mins = 0;
+    mins %= 24 * 60;
+    h = mins / 60;
+    m = mins % 60;
+    ap = h >= 12 ? "PM" : "AM";
+    h %= 12;
+    if (h == 0) h = 12;
+    snprintf(buf, n, "%d:%02d %s", h, m, ap);
+}
+
+static const char *sleep_window_text(const be_prefs_t *p) {
+    static char buf[64];
+    char a[24], b[24];
+    int off = 22 * 60;
+    int on = 7 * 60;
+    if (p) {
+        off = p->sleep_off_min;
+        on = p->sleep_on_min;
+    }
+    clock_hm(off, a, sizeof a);
+    clock_hm(on, b, sizeof b);
+    snprintf(buf, sizeof buf, "%s \xe2\x80\x93 %s", a, b);
+    return buf;
+}
+
+#ifndef PF_BUILD_SHA
+#define PF_BUILD_SHA "unknown"
+#endif
+
+static const char *version_line(void) {
+    static char ver[48];
+    /* The ready-file writer stays out of the screenshot and asan binaries. */
+    snprintf(ver, sizeof ver, "Version %.12s", PF_BUILD_SHA);
+    return ver;
+}
+
+static const char *screen_value_text(void) {
+    static char buf[64];
+    const char *theme = "Auto";
+    be_prefs_t p;
+    if (be_prefs_get(&p) != BE_OK) return NULL;
+    if (p.theme == 1) theme = "Day";
+    else if (p.theme == 2) theme = "Night";
+    if (p.dark_off) snprintf(buf, sizeof buf, "%s, off at night", theme);
+    else snprintf(buf, sizeof buf, "%s", theme);
+    return buf;
+}
+
 /* Landscape Settings is two pages of the same five slots. Page 2 borrows
    the first two. The screenshot path never calls text_for. */
 static const char *settings_live_text(const char *name) {
     static char page[16];
     static char slide[96];
     const char *lbl;
+    const char *screen;
     if (!name || strcmp(g_screen, "30-settings") != 0) return NULL;
     if (strcmp(name, "page") == 0) {
         snprintf(page, sizeof page, "%d of 2", g_set_page + 1);
         return page;
     }
+    if (strcmp(name, "set.about.value") == 0) return version_line();
     if (g_set_page > 0) {
         if (strcmp(name, "set.sources.label") == 0) return "About & updates";
-        if (strcmp(name, "set.sources.value") == 0) return "Version 1.4.2";
+        if (strcmp(name, "set.sources.value") == 0) return version_line();
         if (strcmp(name, "set.wifi.label") == 0) return "Restart or reset";
         if (strcmp(name, "set.wifi.value") == 0) return "";
     }
+    if (g_set_page == 0 && strcmp(name, "set.screen.value") == 0) {
+        screen = screen_value_text();
+        if (screen) return screen;
+    }
+    if (g_set_page == 0 && strcmp(name, "set.rotation.value") == 0)
+        return "Landscape";
     if (strcmp(name, "set.slideshow.value") == 0 && g_prefs_ok) {
         lbl = pf_interval_label(pf_interval_index(g_prefs.interval_s));
         if (strncmp(lbl, "1 ", 2) == 0) lbl += 2;
@@ -1936,6 +2049,11 @@ static const char *text_for(const pf_el_t *el, const char *layout_text, void *ud
             (face = pf_kbd_face(&g_kbd, id)) &&
             (!layout_text || strcmp(face, layout_text) != 0))
             return face;
+    }
+    if (name && strcmp(name, "sleep.value") == 0 &&
+        strcmp(g_screen, "08-preferences") == 0 && g_L && !g_L->portrait) {
+        be_prefs_t p;
+        if (be_prefs_get(&p) == BE_OK && p.sleep_scheduled) return sleep_window_text(&p);
     }
     if (strcmp(name, "interval.value") == 0 && g_prefs_ok) {
         const char *lbl = pf_interval_label(pf_interval_index(g_prefs.interval_s));
@@ -2254,6 +2372,8 @@ static void open_user_or_defaults(int setup) {
     if (g_photos) pf_show_set_portrait(g_photos, g_portrait);
     if (g_photos) pf_show_defer_present(g_photos, 1);
     g_slide = g_photos ? pf_show_slide(g_photos) : NULL;
+    g_link_sent = -1;
+    g_sync_sent = -1;
     bind_slide_prefs();
     g_samples_return = 0;
     watch_user_dir();
@@ -2272,6 +2392,8 @@ static void show_samples(void) {
     if (g_photos) pf_show_set_portrait(g_photos, g_portrait);
     if (g_photos) pf_show_defer_present(g_photos, 1);
     g_slide = g_photos ? pf_show_slide(g_photos) : NULL;
+    g_link_sent = -1;
+    g_sync_sent = -1;
     bind_slide_prefs();
     watch_user_dir();
     enter_slideshow();
@@ -2408,11 +2530,11 @@ uint32_t pf_app_next_ms(void) {
     if (g_dirty) return 0;
     if (g_wait && strcmp(g_screen, "04-wifi-connecting") == 0)
         w = sooner_ms(w, g_until, t);
-    if (strcmp(g_screen, "12-power-menu") == 0)
-        w = sooner_ms(w, g_opened + 30000, t);
+    if (strcmp(g_screen, "12-power-menu") == 0 && g_menu_deadline > 0)
+        w = sooner_ms(w, g_menu_deadline, t);
     if (strcmp(g_screen, "11-recovery-confirm") == 0)
         w = sooner_ms(w, g_opened + 60000, t);
-    if (settings_screen() || strcmp(g_screen, "36-settings-wifi") == 0)
+    if (settings_tree())
         w = sooner_ms(w, g_opened + 120000, t);
     if (g_show_until > 0)
         w = sooner_ms(w, g_show_until, t);
@@ -2754,9 +2876,11 @@ void pf_app_idle(void) {
         }
         if (be_wifi_drives_link() && g_slide) {
             int up = be_wifi_link_up() ? 1 : 0;
-            if (g_link_sent != up) {
-                pf_slide_set_link(g_slide, up, 1, t);
+            int sync_ok = sources_sync_ok();
+            if (g_link_sent != up || g_sync_sent != sync_ok) {
+                pf_slide_set_link(g_slide, up, sync_ok, t);
                 g_link_sent = up;
+                g_sync_sent = sync_ok;
             }
         }
     }
@@ -2767,9 +2891,8 @@ void pf_app_idle(void) {
         pf_app_sync_library();
     if (g_samples_return && g_show_slide && !g_pin && g_slide && pf_slide_auto_due(g_slide, t))
         show_samples();
-    if (strcmp(g_screen, "12-power-menu") == 0 && t - g_opened > 30000) {
-        go(g_back[0] ? g_back : "01-welcome");
-    }
+    if (strcmp(g_screen, "12-power-menu") == 0 && g_menu_deadline > 0 && t >= g_menu_deadline)
+        close_power_menu();
     if (strcmp(g_screen, "11-recovery-confirm") == 0 && t - g_opened > 60000) {
         go("01-welcome");
     }
@@ -2807,8 +2930,7 @@ void pf_app_idle(void) {
             watch_user_dir();
         }
     }
-    if ((settings_screen() || strcmp(g_screen, "36-settings-wifi") == 0) &&
-        t - g_opened > 120000)
+    if (settings_tree() && t - g_opened > 120000)
         return_to_slideshow(finger_down_now());
     if (g_dirty) {
         pf_app_render();
@@ -2819,13 +2941,20 @@ void pf_app_idle(void) {
 
 void pf_app_power(int action) {
     if (action == 2) {
-        if (strcmp(g_screen, "12-power-menu") != 0) go("12-power-menu");
-        else fprintf(stderr, "pf1007: power menu already open\n");
+        if (strcmp(g_screen, "12-power-menu") != 0) {
+            int from_slide = g_show_slide;
+            g_show_slide = 0;
+            go("12-power-menu");
+            g_menu_from_slide = from_slide;
+            g_menu_deadline = now_ms() + 30000;
+        } else {
+            fprintf(stderr, "pf1007: power menu already open\n");
+        }
         return;
     }
     if (action == 1) {
         if (strcmp(g_screen, "12-power-menu") == 0) {
-            go(g_back[0] ? g_back : "01-welcome");
+            close_power_menu();
             return;
         }
         g_blank = !g_blank;
@@ -2882,7 +3011,12 @@ void pf_app_test_launch(const char *config_dir, const char *photo_dir,
     else if (g_setup_done) {
         g_show_slide = 1;
         go("20e-no-photos-yet");
+    } else {
+        g_show_slide = 0;
+        go("01-welcome");
     }
+    g_menu_deadline = 0;
+    g_menu_from_slide = 0;
     g_dirty = 1;
 }
 
@@ -2923,6 +3057,14 @@ void pf_app_test_nav(int dir) {
 }
 
 void pf_app_test_set_clock(int64_t (*now_fn)(void)) { g_now_override = now_fn; }
+
+void pf_app_test_open(const char *id) {
+    if (!id || pf_screen_find(id) < 0) return;
+    g_pin = 0;
+    g_show_slide = 0;
+    g_blank = 0;
+    go(id);
+}
 
 void pf_app_test_open_settings(void) {
     g_pin = 0;

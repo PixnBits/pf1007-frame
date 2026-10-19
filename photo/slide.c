@@ -83,6 +83,10 @@ struct pf_slide {
     int64_t last_side_ms;
     int last_side_zone;
     int64_t pause_until;
+    /* Pause was pressed while the bar was up. The 10 s chip starts when
+       the bar hides, not at the click. pause_show clears it so a wake
+       is not extended by the later hide. */
+    int pause_from_hide;
     int pending_id;
     int pending_dir;
     int pending_origin;
@@ -222,12 +226,16 @@ void pf_slide_set_paused(pf_slide_t *s, int paused) {
     s->paused = paused ? 1 : 0;
     /* Unpause clears the chip. Pausing does not arm it: the button and
        pf_slide_pause_show do that, so a flag set with no clock stays quiet. */
-    if (!s->paused) s->pause_until = 0;
+    if (!s->paused) {
+        s->pause_until = 0;
+        s->pause_from_hide = 0;
+    }
 }
 
 void pf_slide_pause_show(pf_slide_t *s, int64_t now) {
     if (!s || !s->paused) return;
     s->pause_until = now + 10000;
+    s->pause_from_hide = 0;
 }
 
 void pf_slide_pause_wake(pf_slide_t *s, int64_t now) {
@@ -1008,6 +1016,7 @@ int pf_slide_return_clean(pf_slide_t *s, int64_t now) {
     int shown, id;
     if (!s) return 0;
     s->bar_until = 0;
+    s->pause_from_hide = 0;
     s->contact = 0;
     s->bar_at_down = 0;
     clear_queue(s);
@@ -1138,6 +1147,11 @@ static int bar_showing(const pf_slide_t *s, int64_t now) {
    this hide, whether or not a change was already due. */
 static void hide_bar(pf_slide_t *s, int64_t now) {
     s->bar_until = 0;
+    /* The 10 s paused chip starts at this hide, not at the Pause click. */
+    if (s->paused && s->pause_from_hide) {
+        s->pause_until = now + 10000;
+        s->pause_from_hide = 0;
+    }
     if (!PF_CENTRE_OWNS_DUE) return;
     s->next_auto = now + (int64_t)s->interval_ms;
     s->auto_yield = 0;
@@ -1216,8 +1230,18 @@ pf_tap_result_t pf_slide_button(pf_slide_t *s, int64_t now, int which) {
     if (!s) return PF_TAP_IGNORED;
     if (which == 0) {
         s->paused = !s->paused;
-        if (s->paused) s->pause_until = now + 10000;
-        else s->pause_until = 0;
+        if (s->paused) {
+            if (bar_showing(s, now)) {
+                s->pause_from_hide = 1;
+                s->pause_until = 0;
+            } else {
+                s->pause_from_hide = 0;
+                s->pause_until = now + 10000;
+            }
+        } else {
+            s->pause_until = 0;
+            s->pause_from_hide = 0;
+        }
         if (pf_trace_on) pf_trace_action("pause", shown_id(s));
         return PF_TAP_PAUSE;
     }
@@ -1458,6 +1482,8 @@ const char *pf_slide_screen(const pf_slide_t *s, int64_t now) {
     switch (pf_slide_view(s, now)) {
     case PF_VIEW_EMPTY: return "20e-no-photos-yet";
     case PF_VIEW_BAR:
+        if (pf_slide_loading(s, now) && !photo_is_sample(s, shown_id(s)))
+            return "20l-bar";
         if (photo_is_sample(s, shown_id(s))) return "20x-sample-photos-bar";
         return "20t-tap-controls";
     case PF_VIEW_LOADING: return "20l-loading";

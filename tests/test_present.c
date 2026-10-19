@@ -8,6 +8,9 @@
 #include "show.h"
 #include "panel.h"
 #include "slide.h"
+#include "room_chip.h"
+#include "fonts.h"
+#include "type.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -1101,6 +1104,51 @@ static int room_chips(int portrait, int rotated) {
     return 0;
 }
 
+static int room_fit_numbers(void) {
+    pf_room_line_t line;
+    pf_room_geom_t g;
+    int album;
+    memset(&line, 0, sizeof line);
+    line.n = 2;
+    line.seg[0].text = "Lake Tahoe";
+    line.seg[0].style = PF_STYLE_ROOM;
+    line.seg[1].text = "July 2024";
+    line.seg[1].style = PF_STYLE_ROOM_2;
+    if (pf_room_chip_fit(32, 768, 1216, 0, 1, &line, 1, &g) != 0) return -1;
+    if (g.x != 32 || g.y != 629 || g.w != 946 || g.h != 139 ||
+        g.nseg[0] != 2 || g.seg_x[0][0] != 64 || g.seg_x[0][1] != 568 ||
+        g.baseline[0] != 722) {
+        fprintf(stderr, "lake chip %d,%d %dx%d segs %d x %d %d base %d\n",
+                g.x, g.y, g.w, g.h, g.nseg[0], g.seg_x[0][0], g.seg_x[0][1],
+                g.baseline[0]);
+        return -1;
+    }
+    album = pf_type_width_px(pf_font_for_style(PF_STYLE_ROOM), "Lake Tahoe");
+    if (g.seg_x[0][0] + album > g.seg_x[0][1]) {
+        fprintf(stderr, "lake segments overlap\n");
+        return -1;
+    }
+    line.seg[0].text = "pf1007-defaults";
+    line.seg[1].text = "October 2026";
+    if (pf_room_chip_fit(32, 768, 1216, 0, 1, &line, 1, &g) != 0) return -1;
+    if (g.w > 1216 || g.nseg[0] != 1 || strcmp(g.text[0][0], "pf1007-defaults") != 0) {
+        fprintf(stderr, "defaults chip w %d segs %d text %s\n",
+                g.w, g.nseg[0], g.text[0][0]);
+        return -1;
+    }
+    memset(&line, 0, sizeof line);
+    line.n = 1;
+    line.seg[0].text = "Can't show some photos";
+    line.seg[0].style = PF_STYLE_ROOM;
+    if (pf_room_chip_fit(32, 768, 1216, 1, 0, &line, 1, &g) != 0) return -1;
+    if (g.w != 1157) {
+        fprintf(stderr, "fail chip w %d\n", g.w);
+        return -1;
+    }
+    printf("room chip fit ok\n");
+    return 0;
+}
+
 int pf_test_present(void) {
     int i, p, rot;
     static const char *btns[][2] = {
@@ -1108,6 +1156,7 @@ int pf_test_present(void) {
         {"07h-remove-holding", "dlg.remove"},
         {"12-power-menu", "pm.off"},
     };
+    if (room_fit_numbers() != 0) return 1;
     lv_tick_set_cb(tick_cb);
     g_tick = 10000;
     if (bench_rotate(1280, 800, "full") != 0) goto fail;

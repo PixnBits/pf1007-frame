@@ -11,6 +11,8 @@
 struct pf_jpeg_err {
     struct jpeg_error_mgr pub;
     jmp_buf jb;
+    int warned;
+    int fail_on_warn;
 };
 
 static void jpeg_err_exit(j_common_ptr cinfo) {
@@ -21,8 +23,23 @@ static void jpeg_err_exit(j_common_ptr cinfo) {
 static void jpeg_err_silent(j_common_ptr cinfo) { (void)cinfo; }
 
 static void jpeg_err_emit(j_common_ptr cinfo, int level) {
-    (void)cinfo;
-    (void)level;
+    struct pf_jpeg_err *e = (struct pf_jpeg_err *)cinfo->err;
+    /* libjpeg warnings are level < 0. Replacing emit_message skips its
+       num_warnings bump, so the flag is the only record. */
+    if (level < 0) e->warned = 1;
+}
+
+static void jpeg_err_prepare(j_common_ptr cinfo, struct pf_jpeg_err *err, int fail_on_warn) {
+    cinfo->err = jpeg_std_error(&err->pub);
+    err->pub.error_exit = jpeg_err_exit;
+    err->pub.output_message = jpeg_err_silent;
+    err->pub.emit_message = jpeg_err_emit;
+    err->warned = 0;
+    err->fail_on_warn = fail_on_warn;
+}
+
+static int jpeg_warn_failed(const struct pf_jpeg_err *err) {
+    return err->fail_on_warn && err->warned;
 }
 
 static int read_all(const char *path, uint8_t **out, size_t *n_out) {
@@ -57,17 +74,14 @@ static int jpeg_size_mem(const uint8_t *buf, size_t n, int *w, int *h) {
     struct jpeg_decompress_struct cinfo;
     struct pf_jpeg_err err;
     if (!buf || n == 0) return -1;
-    cinfo.err = jpeg_std_error(&err.pub);
-    err.pub.error_exit = jpeg_err_exit;
-    err.pub.output_message = jpeg_err_silent;
-    err.pub.emit_message = jpeg_err_emit;
+    jpeg_err_prepare((j_common_ptr)&cinfo, &err, 1);
     if (setjmp(err.jb)) {
         jpeg_destroy_decompress(&cinfo);
         return -1;
     }
     jpeg_create_decompress(&cinfo);
     jpeg_mem_src(&cinfo, buf, (unsigned long)n);
-    if (jpeg_read_header(&cinfo, TRUE) != JPEG_HEADER_OK) {
+    if (jpeg_read_header(&cinfo, TRUE) != JPEG_HEADER_OK || jpeg_warn_failed(&err)) {
         jpeg_destroy_decompress(&cinfo);
         return -1;
     }
@@ -87,10 +101,7 @@ static int jpeg_decode_rgb_mem(const uint8_t *buf, size_t n, int scale_m,
     scale_m = clamp_scale(scale_m);
     if (!rgb || !buf || n == 0) return -1;
     *rgb = NULL;
-    cinfo.err = jpeg_std_error(&err.pub);
-    err.pub.error_exit = jpeg_err_exit;
-    err.pub.output_message = jpeg_err_silent;
-    err.pub.emit_message = jpeg_err_emit;
+    jpeg_err_prepare((j_common_ptr)&cinfo, &err, 1);
     if (setjmp(err.jb)) {
         jpeg_destroy_decompress(&cinfo);
         free((void *)pixels);
@@ -119,6 +130,11 @@ static int jpeg_decode_rgb_mem(const uint8_t *buf, size_t n, int scale_m,
         jpeg_read_scanlines(&cinfo, &row, 1);
     }
     jpeg_finish_decompress(&cinfo);
+    if (jpeg_warn_failed(&err)) {
+        jpeg_destroy_decompress(&cinfo);
+        free((void *)pixels);
+        return -1;
+    }
     jpeg_destroy_decompress(&cinfo);
     *rgb = (uint8_t *)pixels;
     if (w) *w = ow;
@@ -164,10 +180,7 @@ int pf_jpeg_encode_rgb_app1(const char *path, const uint8_t *rgb, int w, int h, 
     if (quality > 100) quality = 100;
     f = fopen(path, "wb");
     if (!f) return -1;
-    cinfo.err = jpeg_std_error(&err.pub);
-    err.pub.error_exit = jpeg_err_exit;
-    err.pub.output_message = jpeg_err_silent;
-    err.pub.emit_message = jpeg_err_emit;
+    jpeg_err_prepare((j_common_ptr)&cinfo, &err, 0);
     if (setjmp(err.jb)) {
         jpeg_destroy_compress(&cinfo);
         fclose(f);
@@ -204,10 +217,7 @@ int pf_jpeg_copy_exif(const uint8_t *buf, size_t n, uint8_t **out, size_t *out_n
     if (out) *out = NULL;
     if (out_n) *out_n = 0;
     if (!buf || n == 0 || !out) return -1;
-    cinfo.err = jpeg_std_error(&err.pub);
-    err.pub.error_exit = jpeg_err_exit;
-    err.pub.output_message = jpeg_err_silent;
-    err.pub.emit_message = jpeg_err_emit;
+    jpeg_err_prepare((j_common_ptr)&cinfo, &err, 1);
     if (setjmp(err.jb)) {
         jpeg_destroy_decompress(&cinfo);
         free((void *)copy);
@@ -216,7 +226,7 @@ int pf_jpeg_copy_exif(const uint8_t *buf, size_t n, uint8_t **out, size_t *out_n
     jpeg_create_decompress(&cinfo);
     jpeg_mem_src(&cinfo, buf, (unsigned long)n);
     jpeg_save_markers(&cinfo, JPEG_APP0 + 1, 0xFFFF);
-    if (jpeg_read_header(&cinfo, TRUE) != JPEG_HEADER_OK) {
+    if (jpeg_read_header(&cinfo, TRUE) != JPEG_HEADER_OK || jpeg_warn_failed(&err)) {
         jpeg_destroy_decompress(&cinfo);
         return -1;
     }

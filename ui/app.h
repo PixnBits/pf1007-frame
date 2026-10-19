@@ -43,6 +43,8 @@ int pf_app_touch_portrait(void);
 /* Headless slideshow. Call after pf_app_init. Does not open a display. */
 void pf_app_test_launch(const char *config_dir, const char *photo_dir,
                         int setup_done, int interval_s, int captions);
+/* Jump to a layout by name with the slideshow pump off. Test hook. */
+void pf_app_test_open(const char *id);
 /* 1 when a photo is up, scratch is freed, and the next deadline is at least 1 s. */
 int pf_app_test_quiet(void);
 void pf_app_test_close(void);

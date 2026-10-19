@@ -543,7 +543,8 @@ static int left_on_samples(const char *user, const char *defs, const char *stage
 static int showing_bar(void) {
     const char *s = pf_app_test_live();
     return s && (strcmp(s, "20t-tap-controls") == 0 ||
-                 strcmp(s, "20x-sample-photos-bar") == 0);
+                 strcmp(s, "20x-sample-photos-bar") == 0 ||
+                 strcmp(s, "20l-bar") == 0);
 }
 
 static int path_has(const char *stem) {
@@ -1606,9 +1607,8 @@ static int pause_chip_wakes(const char *user, const char *defs, int *inited) {
     tap_dev(ptx, pty);
     CHECK(showing_bar());
     CHECK(path_has("p1"));
-    /* The click arms 20p. The bar, restarted on that finger-down, hides
-       itself at 8 s and the chip is what's left until 10 s. A tap to
-       dismiss the bar would be another wake and would restart the 10 s. */
+    /* Pause while the bar is up. The bar, restarted on that finger-down,
+       hides at 8 s. The 10 s chip starts at that hide and lasts until 18 s. */
     g_ms = paused_at + 7999;
     wake_only();
     CHECK(showing_bar());
@@ -1616,11 +1616,11 @@ static int pause_chip_wakes(const char *user, const char *defs, int *inited) {
     wake_only();
     CHECK(live_is("20p-paused"));
     CHECK(path_has("p1"));
-    g_ms = paused_at + 9999;
+    g_ms = paused_at + 17999;
     wake_only();
     CHECK(live_is("20p-paused"));
     CHECK(path_has("p1"));
-    g_ms = paused_at + 10000;
+    g_ms = paused_at + 18000;
     wake_only();
     CHECK(live_is("20-slideshow"));
     CHECK(path_has("p1"));
@@ -2661,6 +2661,173 @@ static int tap_named(const char *screen, const char *name) {
     return 0;
 }
 
+static int render_now(void) {
+    pf_app_idle();
+    lv_timer_handler();
+    return 0;
+}
+
+/* A Settings row opens its screen. Back returns to 30 and keeps the page. */
+static int open_back(const char *row, const char *screen) {
+    if (tap_named("30-settings", row) != 0) return -1;
+    if (strcmp(pf_app_test_screen(), screen) != 0) {
+        fprintf(stderr, "%s opened %s\n", row, pf_app_test_screen());
+        g_fail++;
+        return -1;
+    }
+    if (tap_named(screen, "back") != 0) return -1;
+    if (strcmp(pf_app_test_screen(), "30-settings") != 0) {
+        fprintf(stderr, "back from %s landed on %s\n", screen, pf_app_test_screen());
+        g_fail++;
+        return -1;
+    }
+    return 0;
+}
+
+static int expect_version(const char *el) {
+    const char *s = pf_app_test_text(el);
+    if (!s || strncmp(s, "Version ", 8) != 0 || s[8] == 0 ||
+        strcmp(s, "Version 1.4.2") == 0) {
+        fprintf(stderr, "version %s got \"%s\"\n", el, s ? s : "(null)");
+        g_fail++;
+        return -1;
+    }
+    return 0;
+}
+
+static int set_theme(int theme) {
+    be_prefs_t p;
+    if (be_prefs_get(&p) != BE_OK) return -1;
+    p.theme = theme;
+    if (be_prefs_set(&p) != BE_OK) return -1;
+    return 0;
+}
+
+/* Long press opens 12 with the slide timer paused. Cancel, a short press,
+   and the 30 s deadline return through the slideshow rules. From 01 the
+   same deadline returns to welcome. */
+static int power_menu_closes(const char *user, const char *defs, int *inited) {
+    char cfg[] = "/tmp/pf1007-asan-pm-XXXXXX";
+    char err[8192];
+    int64_t opened;
+    if (!mkdtemp(cfg)) return -1;
+    setenv("PF_DEFAULTS_DIR", defs, 1);
+    wipe(user);
+    wipe(defs);
+    if (pf_prescale_file("out/test-photos/small.jpg", user, "one", "Album") != 0)
+        return -1;
+    if (launch_prefs(cfg, user, inited, 3600, 0) != 0) return -1;
+    CHECK(live_is("20-slideshow"));
+    CHECK(!showing_bar());
+
+    pf_app_power(2);
+    opened = g_ms;
+    render_now();
+    if (strcmp(pf_app_test_screen(), "12-power-menu") != 0 ||
+        strcmp(pf_app_test_live(), "12-power-menu") != 0) {
+        fprintf(stderr, "power opened %s live %s\n",
+                pf_app_test_screen(), pf_app_test_live());
+        g_fail++;
+        return -1;
+    }
+    if (capture_begin() != 0) return -1;
+    if (tap_named("12-power-menu", "pm.restart") != 0) {
+        capture_end(err, sizeof err);
+        return -1;
+    }
+    capture_end(err, sizeof err);
+    if (!strstr(err, "restart is not implemented")) {
+        fprintf(stderr, "power menu tap missed\n%s\n", err);
+        g_fail++;
+        return -1;
+    }
+    if (strcmp(pf_app_test_screen(), "12-power-menu") != 0) {
+        fprintf(stderr, "restart left %s\n", pf_app_test_screen());
+        g_fail++;
+        return -1;
+    }
+    g_ms = opened + 29999;
+    pf_app_idle();
+    if (strcmp(pf_app_test_screen(), "12-power-menu") != 0) {
+        fprintf(stderr, "menu closed early on %s\n", pf_app_test_screen());
+        g_fail++;
+        return -1;
+    }
+    g_ms = opened + 30000;
+    pf_app_idle();
+    if (!live_is("20-slideshow") || showing_bar()) {
+        fprintf(stderr, "menu timeout landed %s bar %d\n",
+                pf_app_test_live(), showing_bar());
+        g_fail++;
+        return -1;
+    }
+
+    pf_app_power(2);
+    render_now();
+    if (tap_named("12-power-menu", "pm.cancel") != 0) return -1;
+    if (!live_is("20-slideshow") || showing_bar()) {
+        fprintf(stderr, "cancel landed %s bar %d\n", pf_app_test_live(), showing_bar());
+        g_fail++;
+        return -1;
+    }
+
+    pf_app_power(2);
+    render_now();
+    pf_app_power(1);
+    pf_app_idle();
+    if (!live_is("20-slideshow") || showing_bar()) {
+        fprintf(stderr, "short press landed %s bar %d\n",
+                pf_app_test_live(), showing_bar());
+        g_fail++;
+        return -1;
+    }
+
+    pf_app_test_launch(cfg, user, 0, 3600, 0);
+    render_now();
+    if (strcmp(pf_app_test_screen(), "01-welcome") != 0) {
+        fprintf(stderr, "welcome opened %s\n", pf_app_test_screen());
+        g_fail++;
+        return -1;
+    }
+    pf_app_power(2);
+    opened = g_ms;
+    render_now();
+    if (strcmp(pf_app_test_screen(), "12-power-menu") != 0) {
+        fprintf(stderr, "welcome power opened %s\n", pf_app_test_screen());
+        g_fail++;
+        return -1;
+    }
+    if (capture_begin() != 0) return -1;
+    if (tap_named("12-power-menu", "pm.restart") != 0) {
+        capture_end(err, sizeof err);
+        return -1;
+    }
+    capture_end(err, sizeof err);
+    if (!strstr(err, "restart is not implemented")) {
+        fprintf(stderr, "welcome menu tap missed\n%s\n", err);
+        g_fail++;
+        return -1;
+    }
+    g_ms = opened + 29999;
+    pf_app_idle();
+    if (strcmp(pf_app_test_screen(), "12-power-menu") != 0) {
+        fprintf(stderr, "welcome menu closed early on %s\n", pf_app_test_screen());
+        g_fail++;
+        return -1;
+    }
+    g_ms = opened + 30000;
+    pf_app_idle();
+    if (strcmp(pf_app_test_screen(), "01-welcome") != 0) {
+        fprintf(stderr, "welcome menu timeout landed %s\n", pf_app_test_screen());
+        g_fail++;
+        return -1;
+    }
+
+    pf_app_test_close();
+    printf("power menu ok\n");
+    return 0;
+}
+
 static void fill_aps(be_wifi_script_ap_t *rows) {
     static const char *names[] = {
         "Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot"
@@ -2806,6 +2973,19 @@ static int list_taps(const char *user, int *inited) {
     if (strcmp(pf_app_test_screen(), "30-settings") != 0) return -1;
     if (expect_text("set.slideshow.value", "Every 30 s") != 0) return -1;
 
+    if (be_source_add_synology("example-album", "viewer", "example-pass", NULL) != BE_OK)
+        return -1;
+    if (open_back("set.sources", "05s-settings-photo-sources") != 0) return -1;
+    if (expect_text("page", "1 of 2") != 0) return -1;
+    if (open_back("set.screen", "33-settings-screen") != 0) return -1;
+    if (expect_text("page", "1 of 2") != 0) return -1;
+    if (open_back("set.rotation", "34-settings-rotation") != 0) return -1;
+    if (expect_text("page", "1 of 2") != 0) return -1;
+    if (set_theme(1) != 0) return -1;
+    if (expect_text("set.screen.value", "Day, off at night") != 0) return -1;
+    if (set_theme(0) != 0) return -1;
+    if (expect_text("set.screen.value", "Auto, off at night") != 0) return -1;
+
     if (tap_named("30-settings", "page.next") != 0) return -1;
     if (expect_text("page", "2 of 2") != 0) return -1;
     if (expect_text("set.sources.label", "About & updates") != 0) return -1;
@@ -2813,6 +2993,11 @@ static int list_taps(const char *user, int *inited) {
     if (strcmp(pf_app_test_screen(), "32-settings-about") != 0) return -1;
     if (tap_named("32-settings-about", "back") != 0) return -1;
     if (strcmp(pf_app_test_screen(), "30-settings") != 0) return -1;
+    if (expect_text("page", "2 of 2") != 0) return -1;
+    if (expect_version("set.sources.value") != 0) return -1;
+    if (open_back("set.wifi", "35-settings-restart-reset") != 0) return -1;
+    if (expect_text("page", "2 of 2") != 0) return -1;
+    if (tap_named("30-settings", "page.next") != 0) return -1;
     if (expect_text("page", "2 of 2") != 0) return -1;
     if (tap_named("30-settings", "page.prev") != 0) return -1;
     if (expect_text("page", "1 of 2") != 0) return -1;
@@ -2831,6 +3016,7 @@ static int list_taps(const char *user, int *inited) {
     if (gesture(rows, "36-settings-wifi", "page.next", NULL) != 0) return -1;
     if (expect_text("page", "2 of 2") != 0) return -1;
     if (expect_text("net[0].name", "Echo") != 0) return -1;
+    if (expect_text("net[1].name", "Foxtrot") != 0) return -1;
     if (gesture(rows, "36-settings-wifi", "net[0]", NULL) != 0) return -1;
     if (strcmp(pf_app_test_screen(), "03-wifi-password") != 0) return -1;
     {
@@ -2855,6 +3041,19 @@ static int list_taps(const char *user, int *inited) {
     if (gesture(rows, "02-wifi-list", "page.next", NULL) != 0) return -1;
     if (expect_text("page", "2 of 2") != 0) return -1;
     if (expect_text("net[0].name", "Echo") != 0) return -1;
+    if (expect_text("net[1].name", "Foxtrot") != 0) return -1;
+
+    pf_app_test_open("08n-preferences-never");
+    g_ms += 400;
+    render_now();
+    if (strcmp(pf_app_test_screen(), "08n-preferences-never") != 0) return -1;
+    if (tap_named("08n-preferences-never", "sleep.mode[0]") != 0) return -1;
+    if (strcmp(pf_app_test_screen(), "08-preferences") != 0) {
+        fprintf(stderr, "scheduled landed %s\n", pf_app_test_screen());
+        g_fail++;
+        return -1;
+    }
+    if (expect_text("sleep.value", "10:00 PM \xe2\x80\x93 7:00 AM") != 0) return -1;
 
     if (pf_app_test_unhandled() != u0) {
         fprintf(stderr, "list taps unhandled %d\n", pf_app_test_unhandled() - u0);
@@ -2984,6 +3183,10 @@ int main(void) {
     }
     if (list_taps(user, &inited) != 0) {
         fprintf(stderr, "landscape list taps failed\n");
+        return 1;
+    }
+    if (power_menu_closes(user, defs, &inited) != 0) {
+        fprintf(stderr, "landscape power menu failed\n");
         return 1;
     }
 

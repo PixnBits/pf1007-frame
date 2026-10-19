@@ -2,6 +2,7 @@
 
 #include "fonts.h"
 #include "icons_gen.h"
+#include "room_chip.h"
 #include "specbits.h"
 #include "standin.h"
 #include "type.h"
@@ -12,6 +13,7 @@
 
 #include "src/misc/cache/instance/lv_image_cache.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -939,6 +941,115 @@ static void area_union(lv_area_t *d, const lv_area_t *a, const lv_area_t *b) {
     d->y2 = a->y2 > b->y2 ? a->y2 : b->y2;
 }
 
+static int chip_text_live(const pf_layout_t *L) {
+    const char *id = L ? pf_str(L->id) : NULL;
+    if (!g_opt || !g_opt->text_for || !id) return 0;
+    return strcmp(id, "20c-caption") == 0 ||
+           strcmp(id, "20s-sync-problem") == 0 ||
+           strcmp(id, "20w-no-wifi") == 0 ||
+           strcmp(id, "20x-sample-photos") == 0;
+}
+
+/* Live strings. text_for often returns one static buffer, so each line is
+   copied before the next lookup. Screenshots leave text_for NULL and stay
+   on the layout panel below. */
+static int draw_fitted_chip(lv_obj_t *scr, const pf_layout_t *L, const pf_el_t *panel) {
+    const pf_el_t *bits[16];
+    char stash[PF_ROOM_LINES][PF_ROOM_SEGS][PF_ROOM_TEXT];
+    pf_room_line_t lines[PF_ROOM_LINES];
+    pf_room_geom_t g;
+    const pf_el_t *icon = NULL;
+    const char *id;
+    int n = 0, i, j, nlines = 0, last_y = 0, have = 0;
+    int cap, reserve;
+    if (!chip_text_live(L) || !panel) return 0;
+    for (i = 0; i < L->n && n < 16; i++) {
+        const pf_el_t *e = &L->els[i];
+        if (e->kind == PF_EL_ICON && e->icon != PF_ICON_NONE) {
+            if (!icon) icon = e;
+            continue;
+        }
+        if (e->kind != PF_EL_TEXT || e->style == PF_STYLE_PREVIEW) continue;
+        bits[n++] = e;
+    }
+    for (i = 1; i < n; i++) {
+        const pf_el_t *key = bits[i];
+        j = i;
+        while (j > 0) {
+            const pf_el_t *p = bits[j - 1];
+            int below = (int)key->at_y > (int)p->at_y + 16;
+            int same = (int)key->at_y >= (int)p->at_y - 16 &&
+                       (int)key->at_y <= (int)p->at_y + 16;
+            if (below || (same && key->at_x >= p->at_x)) break;
+            bits[j] = bits[j - 1];
+            j--;
+        }
+        bits[j] = key;
+    }
+    memset(lines, 0, sizeof lines);
+    for (i = 0; i < n; i++) {
+        const char *t = el_text(bits[i]);
+        pf_room_seg_t *seg;
+        int li;
+        if (!t || !t[0]) continue;
+        if (!have || (int)bits[i]->at_y - last_y > 16 || last_y - (int)bits[i]->at_y > 16) {
+            if (nlines >= PF_ROOM_LINES) break;
+            nlines++;
+            last_y = bits[i]->at_y;
+            have = 1;
+        }
+        li = nlines - 1;
+        if (lines[li].n >= PF_ROOM_SEGS) continue;
+        seg = &lines[li].seg[lines[li].n];
+        snprintf(stash[li][lines[li].n], PF_ROOM_TEXT, "%s", t);
+        seg->text = stash[li][lines[li].n];
+        seg->style = (int)bits[i]->style;
+        lines[li].n++;
+    }
+    if (nlines < 1) return 0;
+    id = pf_str(L->id);
+    reserve = id && strcmp(id, "20c-caption") == 0;
+    cap = L->w >= 1280 ? 1216 : L->w - 64;
+    if (cap < 64) cap = 64;
+    if (pf_room_chip_fit(panel->x, panel->y + panel->h, cap, icon != NULL, reserve,
+                         lines, nlines, &g) != 0)
+        return 0;
+    keep_chip(make_rect(scr, g.x - PF_ROOM_RING, g.y - PF_ROOM_RING,
+                        g.w + PF_ROOM_RING * 2, g.h + PF_ROOM_RING * 2,
+                        pf_theme_color(PF_C_BG), LV_OPA_COVER, 16, 0, 0));
+    keep_chip(make_rect(scr, g.x, g.y, g.w, g.h,
+                        pf_theme_color(PF_C_SURFACE), LV_OPA_COVER, 8,
+                        pf_theme_color(PF_C_LINE), 2));
+    if (icon && g.has_icon) {
+        pf_el_t ic = *icon;
+        int side = 64;
+        ic.x = (int16_t)g.icon_x;
+        ic.y = (int16_t)g.icon_y;
+        ic.w = 64;
+        ic.h = 64;
+        keep_chip(place_icon(scr, &ic, icon->icon, side, icon_level_for(icon),
+                             icon_color_for(icon)));
+    }
+    for (i = 0; i < g.nlines; i++) {
+        for (j = 0; j < g.nseg[i]; j++) {
+            pf_el_t tmp;
+            memset(&tmp, 0, sizeof tmp);
+            tmp.kind = PF_EL_TEXT;
+            tmp.style = (uint8_t)g.style[i][j];
+            tmp.color = PF_C_TEXT;
+            tmp.anchor = PF_ANCHOR_LS;
+            tmp.at_x = (int16_t)g.seg_x[i][j];
+            tmp.at_y = (int16_t)g.baseline[i];
+            keep_chip(draw_text(scr, &tmp, g.text[i][j]));
+        }
+    }
+    g_chip_area.x1 = g.x - PF_ROOM_RING;
+    g_chip_area.y1 = g.y - PF_ROOM_RING;
+    g_chip_area.x2 = g.x + g.w - 1 + PF_ROOM_RING;
+    g_chip_area.y2 = g.y + g.h - 1 + PF_ROOM_RING;
+    return 1;
+}
+
 /* Halo, surface, glyphs, and lines. Absolute layout coordinates, same paint
    as the generic loops, so a full screenshot stays on the design pixels. */
 static void draw_room_chip(lv_obj_t *scr, const pf_layout_t *L) {
@@ -951,6 +1062,7 @@ static void draw_room_chip(lv_obj_t *scr, const pf_layout_t *L) {
     g_chip_area.y2 = -1;
     p = room_chip_panel(L);
     if (!p) return;
+    if (draw_fitted_chip(scr, L, p)) return;
     keep_chip(make_rect(scr, p->x - PF_ROOM_RING, p->y - PF_ROOM_RING,
                         p->w + PF_ROOM_RING * 2, p->h + PF_ROOM_RING * 2,
                         pf_theme_color(PF_C_BG), LV_OPA_COVER, 16, 0, 0));

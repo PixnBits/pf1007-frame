@@ -247,6 +247,29 @@ int pf_type_width_px(const lv_font_t *font, const char *text) {
     return (int)((q + 8) >> 4);
 }
 
+void pf_type_metrics(const lv_font_t *font, const char *text, pf_type_metrics_t *out) {
+    pf_ink_t ink;
+    int asc;
+    int32_t q;
+    if (!out) return;
+    memset(out, 0, sizeof *out);
+    if (!font || !text || !text[0]) return;
+    /* y = -(line_height - base_line) puts the bitmap box on the baseline:
+       top = -(box_h + ofs_y), exclusive bottom = -ofs_y. */
+    asc = (int)font->line_height - (int)font->base_line;
+    memset(&ink, 0, sizeof ink);
+    q = walk(font, text, 0, 0, -asc, 0, 0, NULL, &ink);
+    out->valid = 1;
+    out->advance = (int)((q + 8) >> 4);
+    if (!ink.any) {
+        out->right = out->advance;
+        return;
+    }
+    out->top = ink.y1;
+    out->bottom = ink.y2 + 1;
+    out->right = ink.x2 + 1;
+}
+
 static int stash(const char *text) {
     int off;
     size_t n;
