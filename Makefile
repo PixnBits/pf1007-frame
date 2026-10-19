@@ -103,12 +103,13 @@ MBEDTLS_ARM_LIBS := out/mbedtls/armhf/lib/libmbedtls.a \
 REPRO_CFLAGS := -ffile-prefix-map=$(CURDIR)=. -fdebug-prefix-map=$(CURDIR)=. -fno-record-gcc-switches
 REPRO_LDFLAGS := -Wl,--build-id=none
 FRAME_DOCKERFILE := docker/frame.Dockerfile
-FRAME_IMAGE := pf1007-frame-build:$(shell sha256sum $(FRAME_DOCKERFILE) | awk '{print $$1}')
-FRAME_BASE_ID := sha256:8b71d0ceb2d0301aec151513abaa3965c78cc64db55d7cb0673177cca1c4258d
-FRAME_BASE_TAG := pf1007-frame-base:8b71d0ceb2d0301aec151513abaa3965c78cc64db55d7cb0673177cca1c4258d
-# Local simulator image. make sim-build does not apt-get and does not retag pf1007-sim:latest.
-# docker build --network=none does not reuse this image's apt layer.
-SIM_IMAGE_ID := sha256:e021d32b7c52b48b7153d1a6b4f3f13b10f336029936cd17a956ccc3701def14
+SIM_DOCKERFILE := docker/sim.Dockerfile
+# Both images build from public inputs only: debian:bookworm pinned by digest
+# and apt from the snapshot.debian.org instant in docker/snapshot.sources, with
+# exact package versions in each Dockerfile. Tags come from the inputs' hash, so
+# a retag of :latest or another branch's image is never used.
+FRAME_IMAGE := pf1007-frame-build:$(shell cat $(FRAME_DOCKERFILE) docker/snapshot.sources | sha256sum | awk '{print $$1}')
+SIM_IMAGE := pf1007-sim:$(shell cat $(SIM_DOCKERFILE) docker/snapshot.sources | sha256sum | awk '{print $$1}')
 # armhf glibc is 32-bit time_t unless both of these are set. Host time_t is
 # already 64-bit; defining _TIME_BITS=64 there fails the build.
 FRAME_TIME_CFLAGS := -D_TIME_BITS=64 -D_FILE_OFFSET_BITS=64
@@ -269,8 +270,8 @@ out/obj/sim/%.o: %.c | $(JPEG_LIB)
 	$(CC) $(CFLAGS_LV) -DPF_TARGET_SIM $(shell pkg-config --cflags sdl2) -MMD -MP -c $< -o $@
 
 sim-docker: out/gen/placeholders.c out/gen/standin_10.c
-	@test "$$(docker image inspect $(SIM_IMAGE_ID) --format '{{.Id}}')" = "$(SIM_IMAGE_ID)"
-	docker run --rm --network=none -u $$(id -u):$$(id -g) -v $$PWD:/src -w /src $(SIM_IMAGE_ID) \
+	docker build -t $(SIM_IMAGE) -f $(SIM_DOCKERFILE) docker
+	docker run --rm --network=none -u $$(id -u):$$(id -g) -v $$PWD:/src -w /src $(SIM_IMAGE) \
 		sh -c './tools/build_jpeg.sh sim && make -j$$(nproc) sim-inner JPEG_PREFIX=out/libjpeg/sim'
 
 sim-inner:
@@ -278,13 +279,11 @@ sim-inner:
 
 sim: sim-build
 	@if pkg-config --exists sdl2; then ./out/bin/pf1007-sim; \
-	else docker run --rm --network=none -u $$(id -u):$$(id -g) -e DISPLAY -v /tmp/.X11-unix:/tmp/.X11-unix -v $$PWD:/src -w /src $(SIM_IMAGE_ID) ./out/bin/pf1007-sim; fi
+	else docker run --rm --network=none -u $$(id -u):$$(id -g) -e DISPLAY -v /tmp/.X11-unix:/tmp/.X11-unix -v $$PWD:/src -w /src $(SIM_IMAGE) ./out/bin/pf1007-sim; fi
 
 frame: out/gen/placeholders.c out/gen/standin_10.c
 	@mkdir -p out/frame out/obj/frame
-	docker tag $(FRAME_BASE_ID) $(FRAME_BASE_TAG)
-	@test "$$(docker image inspect $(FRAME_BASE_TAG) --format '{{.Id}}')" = "$(FRAME_BASE_ID)"
-	docker build --network=none -t $(FRAME_IMAGE) -f $(FRAME_DOCKERFILE) docker
+	docker build -t $(FRAME_IMAGE) -f $(FRAME_DOCKERFILE) docker
 	docker run --rm --network=none $(FRAME_IMAGE) sh -c 'echo "toolchain gcc $$(arm-linux-gnueabihf-gcc -dumpfullversion 2>/dev/null || arm-linux-gnueabihf-gcc -dumpversion)"; arm-linux-gnueabihf-gcc --version | head -1; arm-linux-gnueabihf-ld --version | head -1; dpkg-query -W gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf libc6-dev-armhf-cross cmake'
 	docker run --rm --network=none -u $$(id -u):$$(id -g) -e SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) \
 		-v $$PWD:/src -w /src $(FRAME_IMAGE) \

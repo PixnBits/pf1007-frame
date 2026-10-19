@@ -6,14 +6,14 @@ First-boot Wi-Fi, QuickConnect, and Google screens are the scripted fake in `bac
 
 ## Build
 
-Host tools: gcc, make, cmake, python3, Pillow. SDL2 headers are not required on the host. nasm is not required (the native libjpeg build leaves SIMD off). Docker is used for the simulator image and for the armhf frame build. `make frame` builds `docker/frame.Dockerfile` and tags it `pf1007-frame-build:` plus the sha256 of that file. It does not use the tag `pf1007-frame-build:latest`. The Dockerfile's base is the local image `pf1007-frame-base:8b71d0ceb2d0301aec151513abaa3965c78cc64db55d7cb0673177cca1c4258d`, and the build checks that tag's image id. The file does not run apt-get. Recorded packages in that image: gcc-arm-linux-gnueabihf 4:12.2.0-3 (Debian 12.2.0-14), binutils-arm-linux-gnueabihf 2.40-2, libc6-dev-armhf-cross 2.36-8cross1, cmake 3.25.1-1. `tools/build_mbedtls.sh` extracts the vendored `.tar.bz2` with python3's bz2 module. When the host has no SDL2, `make sim-build` runs the local image `sha256:e021d32b7c52b48b7153d1a6b4f3f13b10f336029936cd17a956ccc3701def14`. It does not apt-get and it does not retag `pf1007-sim:latest`. A rebuild of `docker/sim.Dockerfile` with `--network=none` does not reuse that image's apt layer. The simulator image does not install libjpeg. It builds the vendored tarball with that image's gcc into `out/libjpeg/sim`, then links that library. The host `out/libjpeg/native` library stays for tests and screenshots.
+Host tools: gcc, make, cmake, python3, Pillow. SDL2 headers are not required on the host. nasm is not required (the native libjpeg build leaves SIMD off). Docker is used for the simulator image and for the armhf frame build. Both images are rebuilt from public inputs only: the official `debian:bookworm` image pinned by digest (`sha256:6ebd97fa83deb272194a2cf015b3d26a4d538e9ad3a7a79d544c8af5b0a01443`) and apt from the snapshot.debian.org instant in `docker/snapshot.sources` (20261016T000000Z), with exact package versions in `docker/frame.Dockerfile` (gcc-arm-linux-gnueabihf 4:12.2.0-3 / gcc 12.2.0-14cross1, binutils 2.40-2, libc6-dev-armhf-cross 2.36-8cross1, cmake 3.25.1-1) and `docker/sim.Dockerfile`. Image tags are the sha256 of the Dockerfile plus the sources file, so no other image is reused. Building the images needs network access to Docker Hub and snapshot.debian.org; the builds inside them run with `--network=none`.
 
 ```sh
 make test          # unit tests, then every --screen framebuffer against the screenshot renderer
 make screenshots   # night out/screens and day out/screens-day, both orientations
 make screens       # alias of screenshots
 make diff          # pixel delta vs DESIGN_DIR (default ~/pf1007/design/first-boot-v6.6-full)
-make sim-build     # SDL2 binary; native if pkg-config sdl2, else the local simulator image
+make sim-build     # SDL2 binary; native if pkg-config sdl2, else the pinned simulator image (docker/sim.Dockerfile)
 make sim           # build and run the 1280x800 window
 make frame         # static armhf out/frame/pf1007-ui, then sha256sum
 make frame-repro   # two directory paths; both binaries must match

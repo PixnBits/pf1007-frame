@@ -12,19 +12,12 @@ else
     EPOCH=$(git -C "$ROOT" log -1 --format=%ct 2>/dev/null || echo 0)
 fi
 DF="$ROOT/docker/frame.Dockerfile"
-TAG=$(sha256sum "$DF" | awk '{print $1}')
+TAG=$(cat "$DF" "$ROOT/docker/snapshot.sources" | sha256sum | awk '{print $1}')
 IMAGE="pf1007-frame-build:$TAG"
-BASE_ID=sha256:8b71d0ceb2d0301aec151513abaa3965c78cc64db55d7cb0673177cca1c4258d
-BASE_TAG=pf1007-frame-base:8b71d0ceb2d0301aec151513abaa3965c78cc64db55d7cb0673177cca1c4258d
 echo "frame image $IMAGE"
 echo "SOURCE_DATE_EPOCH $EPOCH"
-docker tag "$BASE_ID" "$BASE_TAG"
-got=$(docker image inspect "$BASE_TAG" --format '{{.Id}}')
-if [ "$got" != "$BASE_ID" ]; then
-    echo "base image id is $got"
-    exit 1
-fi
-docker build --network=none -t "$IMAGE" -f "$DF" "$ROOT/docker"
+# Public inputs only (debian:bookworm by digest, snapshot.debian.org apt).
+docker build -t "$IMAGE" -f "$DF" "$ROOT/docker"
 docker run --rm --network=none "$IMAGE" sh -c '
 echo "gcc $(arm-linux-gnueabihf-gcc -dumpfullversion 2>/dev/null || arm-linux-gnueabihf-gcc -dumpversion)"
 arm-linux-gnueabihf-gcc --version | head -1
