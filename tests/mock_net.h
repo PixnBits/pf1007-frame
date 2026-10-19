@@ -19,7 +19,9 @@ typedef struct {
     int list_101;         /* 0 off, 1 once, 2 always */
     int n_items;
     int video_last;
-    int png_id;           /* 0 off */
+    int png_id;           /* 0 off; this id returns a PNG body */
+    int png_name_id;      /* 0 off; PNG filename, JPEG body, image/png type */
+    int png_all;          /* every thumbnail is a PNG body */
     int omit_id;          /* 0 off */
     int changed_id;       /* 0 off */
     int cache_gen;
@@ -49,6 +51,12 @@ typedef struct {
     int hit_done;
     int hit_post;
     int hit_omit;
+    /* Copied from the requests. Empty until that request is seen. */
+    char seen_server_id[80];
+    char seen_server_qc[80];
+    char seen_login_sharing[80];
+    char seen_hdr_sharing[80];
+    char seen_query_sharing[80];
 } pf_mock_stats;
 
 int pf_mock_start(pf_mock **out, const char *dir, const pf_mock_opt *opt);

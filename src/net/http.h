@@ -57,6 +57,9 @@ typedef struct {
     char sharing_sid[128];
     int have_sid;
     size_t body_len;
+    /* Media type only, lowercased, cut at ';'. Stored for the body check.
+       Not logged. */
+    char content_type[64];
 } pf_http_resp;
 
 int pf_https_open(pf_https **out, const pf_https_cfg *cfg);

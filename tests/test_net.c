@@ -50,6 +50,7 @@ static const unsigned char g_png[] = {
 
 static const char *k_pw = "pw-ZZ-do-not-log";
 static const char *k_sid = "sid-ZZ-do-not-log";
+static const char *k_url = "https://share1.quickconnect.to/mo/sharing/AbCdEf";
 
 static time_t hook_now(void) { return g_now; }
 
@@ -85,7 +86,8 @@ static int count_log(const char *s) {
 }
 
 static int secrets_absent(void) {
-    return strstr(g_log, k_pw) == NULL && strstr(g_log, k_sid) == NULL;
+    return strstr(g_log, k_pw) == NULL && strstr(g_log, k_sid) == NULL &&
+           strstr(g_log, "AbCdEf") == NULL;
 }
 
 static int write_file(const char *path, const void *data, size_t n, mode_t mode) {
@@ -101,9 +103,9 @@ static int write_file(const char *path, const void *data, size_t n, mode_t mode)
 
 static int write_secret(const char *dir, mode_t mode) {
     char path[512];
-    char body[256];
+    char body[512];
     int n = snprintf(body, sizeof body,
-                     "sharing_id=share1\npassword=%s\nrefresh_s=900\nntp=ntp.test.local\n", k_pw);
+                     "share_url=%s\npassword=%s\nrefresh_s=900\nntp=ntp.test.local\n", k_url, k_pw);
     snprintf(path, sizeof path, "%s/secrets", dir);
     mkdir(path, 0700);
     snprintf(path, sizeof path, "%s/secrets/synology.conf", dir);
@@ -165,7 +167,7 @@ static int index_has(const char *dir, const char *id, const char *key) {
 
 static void opt_reset(pf_mock_opt *o) {
     memset(o, 0, sizeof *o);
-    o->sharing_id = "share1";
+    o->sharing_id = "AbCdEf";
     o->password = k_pw;
     o->sid = k_sid;
     o->n_items = 1;
@@ -187,6 +189,14 @@ static void point_cfg(pf_sy_cfg *c, pf_mock *m, const char *photo, const char *r
     snprintf(c->resolv_path, sizeof c->resolv_path, "%s", resolv);
     snprintf(c->photo_dir, sizeof c->photo_dir, "%s", photo);
     mkdir(photo, 0755);
+}
+
+static int sync_keep(pf_mock *m, const char *conf, const char *photo, const char *resolv) {
+    pf_sy_cfg cfg;
+    int rc = pf_synology_load_file(conf, &cfg);
+    if (rc != PF_SY_OK) return rc;
+    point_cfg(&cfg, m, photo, resolv);
+    return pf_synology_sync_once(&cfg);
 }
 
 static int run_sync(pf_mock *m, const char *conf, const char *photo, const char *resolv, pf_sy_cfg *out) {
@@ -575,6 +585,97 @@ static void test_redirects(pf_mock *m, const char *resolv) {
 
 static void sets_clock_closed(pf_mock *m, const char *conf, const char *root, const char *resolv);
 
+static void expect_url(const char *url, int want, const char *qc, const char *share) {
+    char q[64], s[65];
+    int rc;
+    q[0] = 'Z';
+    s[0] = 'Z';
+    rc = pf_synology_parse_share_url(url, q, sizeof q, s, sizeof s);
+    CHECK(rc == want);
+    if (want == PF_SHARE_URL_OK) {
+        CHECK(strcmp(q, qc) == 0);
+        CHECK(strcmp(s, share) == 0);
+    } else {
+        CHECK(q[0] == 0 && s[0] == 0);
+    }
+}
+
+static void test_share_urls(void) {
+    char url[400], code[80], q[64], s[65];
+    CHECK(strcmp(pf_synology_state_name(PF_SY_NOT_SUPPORTED), "not_supported") == 0);
+    CHECK(strcmp(pf_synology_state_name(PF_SY_GOFILE), "gofile") == 0);
+    expect_url(k_url, PF_SHARE_URL_OK, "share1", "AbCdEf");
+    expect_url("https://share1.eu-1.quickconnect.to/photo/mo/sharing/AbCdEf",
+               PF_SHARE_URL_OK, "share1", "AbCdEf");
+    expect_url("https://share1.eu-1.quickconnect.to/photo/mo/sharing/AbCdEf?x=1#y",
+               PF_SHARE_URL_OK, "share1", "AbCdEf");
+    expect_url("https://Share1.QuickConnect.To/mo/sharing/AbCdEf",
+               PF_SHARE_URL_OK, "Share1", "AbCdEf");
+    expect_url("https://share1.quickconnect.to:443/mo/sharing/AbCdEf",
+               PF_SHARE_URL_OK, "share1", "AbCdEf");
+    expect_url("https://share1.quickconnect.to/mo/sharing/AbCdEf/album",
+               PF_SHARE_URL_OK, "share1", "AbCdEf");
+    expect_url("https://share1.quickconnect.to/mo/sharing/AbCdEf/a.jpg",
+               PF_SHARE_URL_OK, "share1", "AbCdEf");
+    expect_url("  https://share1.quickconnect.to/mo/sharing/AbCdEf  ",
+               PF_SHARE_URL_OK, "share1", "AbCdEf");
+    expect_url("HTTPS://share1.quickconnect.to/mo/sharing/Abcdef",
+               PF_SHARE_URL_OK, "share1", "Abcdef");
+    expect_url("http://share1.quickconnect.to/mo/sharing/AbCdEf", PF_SHARE_URL_BAD, NULL, NULL);
+    expect_url("https://192.0.2.10/mo/sharing/AbCdEf", PF_SHARE_URL_BAD, NULL, NULL);
+    expect_url("https://[2001:db8::1]/mo/sharing/AbCdEf", PF_SHARE_URL_BAD, NULL, NULL);
+    expect_url("https://share1.quickconnect.to:8443/mo/sharing/AbCdEf", PF_SHARE_URL_BAD, NULL, NULL);
+    expect_url("https://user:pw@share1.quickconnect.to/mo/sharing/AbCdEf", PF_SHARE_URL_BAD, NULL, NULL);
+    expect_url("https://share1.quickconnect.to/sharing/AbCdEf", PF_SHARE_URL_BAD, NULL, NULL);
+    expect_url("https://share1.quickconnect.to/mo/sharing/Abcde", PF_SHARE_URL_BAD, NULL, NULL);
+    expect_url("https://share1.quickconnect.to/mo/sharing/Ab-CdE", PF_SHARE_URL_BAD, NULL, NULL);
+    expect_url("https://share_1.quickconnect.to/mo/sharing/AbCdEf", PF_SHARE_URL_BAD, NULL, NULL);
+    expect_url("https://-ab.quickconnect.to/mo/sharing/AbCdEf", PF_SHARE_URL_BAD, NULL, NULL);
+    expect_url("https://share1.quickconnect.to/mo/sharing/AbCdEf.txt", PF_SHARE_URL_BAD, NULL, NULL);
+    expect_url("https://share1.quickconnect.to/mo/sharing/AbCdEf/../x", PF_SHARE_URL_BAD, NULL, NULL);
+    expect_url("https://share1.quickconnect.to.example/mo/sharing/AbCdEf", PF_SHARE_URL_BAD, NULL, NULL);
+    expect_url("https://share1.quickconnect.to", PF_SHARE_URL_BAD, NULL, NULL);
+    expect_url("https://gofile.me/d/AbCdEf", PF_SHARE_URL_GOFILE, NULL, NULL);
+    expect_url("http://gofile.me/d/AbCdEf", PF_SHARE_URL_GOFILE, NULL, NULL);
+    expect_url("https://eu.gofile.me/d/AbCdEf", PF_SHARE_URL_GOFILE, NULL, NULL);
+    expect_url("https://user:pw@gofile.me/d/AbCdEf", PF_SHARE_URL_GOFILE, NULL, NULL);
+    expect_url("https://nas.synology.me/mo/sharing/AbCdEf", PF_SHARE_URL_NOT_SUPPORTED, NULL, NULL);
+    expect_url("https://example.com/mo/sharing/AbCdEf", PF_SHARE_URL_NOT_SUPPORTED, NULL, NULL);
+    memset(code, 'a', 64);
+    code[64] = 0;
+    snprintf(url, sizeof url, "https://share1.quickconnect.to/mo/sharing/%s", code);
+    expect_url(url, PF_SHARE_URL_OK, "share1", code);
+    memset(code, 'b', 65);
+    code[65] = 0;
+    snprintf(url, sizeof url, "https://share1.quickconnect.to/mo/sharing/%s", code);
+    expect_url(url, PF_SHARE_URL_BAD, NULL, NULL);
+    strcpy(url, "https://ab.quickconnect.to/mo/sharing/");
+    memset(code, 'c', 64);
+    code[64] = 0;
+    strcat(url, code);
+    strcat(url, "/");
+    while (strlen(url) < 256) strcat(url, "d");
+    CHECK(strlen(url) == 256);
+    expect_url(url, PF_SHARE_URL_OK, "ab", code);
+    url[256] = 'e';
+    url[257] = 0;
+    expect_url(url, PF_SHARE_URL_BAD, NULL, NULL);
+    q[0] = 'Z';
+    s[0] = 'Y';
+    CHECK(pf_synology_parse_share_url(k_url, q, 63, s, sizeof s) == PF_SHARE_URL_BAD);
+    CHECK(q[0] == 0);
+    CHECK(s[0] == 0);
+}
+
+static int write_conf(const char *dir, const char *leaf, const char *body) {
+    char path[512];
+    snprintf(path, sizeof path, "%s/secrets", dir);
+    mkdir(path, 0700);
+    snprintf(path, sizeof path, "%s/secrets/%s", dir, leaf);
+    unlink(path);
+    return write_file(path, body, strlen(body), 0600);
+}
+
 static void seed_kept(const char *photo) {
     char p[512];
     const char *js = "{\"album\":\"synology\"}\n";
@@ -607,6 +708,7 @@ void test_net(int *n, int *fail) {
     g_sets = 0;
     pf_clock_test_hooks(hook_now, hook_set);
     pf_log_set(on_log, NULL);
+    test_share_urls();
     CHECK(system("sh tests/check_sockets.sh") == 0);
     test_udhcpc();
     test_ca_pin();
@@ -652,10 +754,17 @@ void test_net(int *n, int *fail) {
     rc = run_sync(mock, conf, photo, resolv, &cfg);
     CHECK(rc == PF_SY_OK);
     CHECK(cfg.password[0] == 0);
+    CHECK(strcmp(cfg.qc_id, "share1") == 0);
+    CHECK(strcmp(cfg.sharing_id, "AbCdEf") == 0);
     CHECK(state_has("state=ok"));
     CHECK(ready_stem(photo, "sy-1"));
     pf_mock_copy_stats(mock, &st);
     CHECK(st.password_ok == 1 && st.logins == 1 && st.lists == 1 && st.thumbs == 1);
+    CHECK(strcmp(st.seen_server_id, "share1") == 0);
+    CHECK(strcmp(st.seen_server_qc, "share1") == 0);
+    CHECK(strcmp(st.seen_login_sharing, "\"AbCdEf\"") == 0);
+    CHECK(strcmp(st.seen_hdr_sharing, "AbCdEf") == 0);
+    CHECK(strcmp(st.seen_query_sharing, "\"AbCdEf\"") == 0);
 
     opt_reset(&opt);
     opt.login_code = 1001;
@@ -850,6 +959,165 @@ void test_net(int *n, int *fail) {
         CHECK(write_secret(cfgdir, 0600) == 0);
         CHECK(stat(conf, &mode) == 0);
         CHECK((mode.st_mode & 0777) == 0600);
+    }
+    {
+        char body[512], path[512], pw[80];
+        pf_sy_cfg loaded;
+        int before;
+        snprintf(body, sizeof body, "share_url=%s\npassword=\nrefresh_s=900\nntp=ntp.test.local\n", k_url);
+        CHECK(write_conf(cfgdir, "empty.conf", body) == 0);
+        snprintf(path, sizeof path, "%s/secrets/empty.conf", cfgdir);
+        opt_reset(&opt);
+        opt.password = "";
+        pf_mock_update(mock, &opt);
+        pf_mock_reset_stats(mock);
+        snprintf(photo, sizeof photo, "%s/ph-empty", root);
+        rc = run_sync(mock, path, photo, resolv, &loaded);
+        CHECK(rc == PF_SY_OK);
+        CHECK(loaded.password[0] == 0);
+        CHECK(ready_stem(photo, "sy-1"));
+        pf_mock_copy_stats(mock, &st);
+        CHECK(st.password_ok == 1 && st.logins == 1);
+        opt_reset(&opt);
+        pf_mock_update(mock, &opt);
+
+        snprintf(body, sizeof body, "share_url=%s\nrefresh_s=900\nntp=ntp.test.local\n", k_url);
+        CHECK(write_conf(cfgdir, "omit.conf", body) == 0);
+        snprintf(path, sizeof path, "%s/secrets/omit.conf", cfgdir);
+        CHECK(pf_synology_load_file(path, &loaded) == PF_SY_OK);
+        CHECK(loaded.password[0] == 0);
+        CHECK(strcmp(loaded.qc_id, "share1") == 0);
+        CHECK(strcmp(loaded.sharing_id, "AbCdEf") == 0);
+
+        snprintf(body, sizeof body,
+                 "qc_id=share1\nsharing_id=AbCdEf\npassword=%s\nrefresh_s=900\nntp=ntp.test.local\n", k_pw);
+        CHECK(write_conf(cfgdir, "pair.conf", body) == 0);
+        snprintf(path, sizeof path, "%s/secrets/pair.conf", cfgdir);
+        pf_mock_reset_stats(mock);
+        snprintf(photo, sizeof photo, "%s/ph-pair", root);
+        rc = run_sync(mock, path, photo, resolv, &loaded);
+        CHECK(rc == PF_SY_OK);
+        CHECK(strcmp(loaded.qc_id, "share1") == 0);
+        CHECK(strcmp(loaded.sharing_id, "AbCdEf") == 0);
+        pf_mock_copy_stats(mock, &st);
+        CHECK(strcmp(st.seen_server_id, "share1") == 0);
+        CHECK(strcmp(st.seen_login_sharing, "\"AbCdEf\"") == 0);
+        CHECK(strcmp(st.seen_hdr_sharing, "AbCdEf") == 0);
+
+        snprintf(body, sizeof body,
+                 "share_url=%s\nqc_id=otherid\nsharing_id=ZZZZZZ\npassword=%s\n", k_url, k_pw);
+        CHECK(write_conf(cfgdir, "wins.conf", body) == 0);
+        snprintf(path, sizeof path, "%s/secrets/wins.conf", cfgdir);
+        CHECK(pf_synology_load_file(path, &loaded) == PF_SY_OK);
+        CHECK(strcmp(loaded.qc_id, "share1") == 0);
+        CHECK(strcmp(loaded.sharing_id, "AbCdEf") == 0);
+
+        memset(pw, 'p', 65);
+        pw[65] = 0;
+        snprintf(body, sizeof body, "share_url=%s\npassword=%s\n", k_url, pw);
+        CHECK(write_conf(cfgdir, "longpw.conf", body) == 0);
+        snprintf(path, sizeof path, "%s/secrets/longpw.conf", cfgdir);
+        CHECK(pf_synology_load_file(path, &loaded) == PF_SY_BAD_CONFIG);
+        CHECK(loaded.password[0] == 0);
+
+        CHECK(write_conf(cfgdir, "noid.conf", "sharing_id=AbCdEf\npassword=x\n") == 0);
+        snprintf(path, sizeof path, "%s/secrets/noid.conf", cfgdir);
+        CHECK(pf_synology_load_file(path, &loaded) == PF_SY_BAD_CONFIG);
+        CHECK(count_log("synology sharing_id requires qc_id") >= 1);
+        CHECK(loaded.password[0] == 0);
+
+        CHECK(write_conf(cfgdir, "nourl.conf", "password=x\n") == 0);
+        snprintf(path, sizeof path, "%s/secrets/nourl.conf", cfgdir);
+        CHECK(pf_synology_load_file(path, &loaded) == PF_SY_BAD_CONFIG);
+        CHECK(count_log("synology config missing share url") >= 1);
+
+        before = count_log("synology gofile.me link rejected");
+        CHECK(write_conf(cfgdir, "gofile.conf", "share_url=https://gofile.me/d/AbCdEf\npassword=x\n") == 0);
+        snprintf(path, sizeof path, "%s/secrets/gofile.conf", cfgdir);
+        CHECK(pf_synology_load_file(path, &loaded) == PF_SY_GOFILE);
+        CHECK(count_log("synology gofile.me link rejected") == before + 1);
+        CHECK(loaded.password[0] == 0);
+
+        before = count_log("synology host not supported yet");
+        CHECK(write_conf(cfgdir, "ddns.conf",
+                         "share_url=https://nas.synology.me/mo/sharing/AbCdEf\npassword=x\n") == 0);
+        snprintf(path, sizeof path, "%s/secrets/ddns.conf", cfgdir);
+        pf_mock_reset_stats(mock);
+        CHECK(pf_synology_load_file(path, &loaded) == PF_SY_NOT_SUPPORTED);
+        CHECK(count_log("synology host not supported yet") == before + 1);
+        CHECK(strstr(g_log, "nas.synology.me") == NULL);
+        pf_mock_copy_stats(mock, &st);
+        CHECK(st.accepts == 0);
+        CHECK(loaded.password[0] == 0);
+
+        before = count_log("synology share url rejected");
+        CHECK(write_conf(cfgdir, "http.conf",
+                         "share_url=http://share1.quickconnect.to/mo/sharing/AbCdEf\n") == 0);
+        snprintf(path, sizeof path, "%s/secrets/http.conf", cfgdir);
+        CHECK(pf_synology_load_file(path, &loaded) == PF_SY_BAD_CONFIG);
+        CHECK(count_log("synology share url rejected") == before + 1);
+
+        opt_reset(&opt);
+        opt.n_items = 2;
+        opt.png_name_id = 1;
+        opt.png_id = 2;
+        pf_mock_update(mock, &opt);
+        pf_mock_reset_stats(mock);
+        snprintf(photo, sizeof photo, "%s/ph-pngjpg", root);
+        rc = run_sync(mock, conf, photo, resolv, NULL);
+        CHECK(rc == PF_SY_OK);
+        CHECK(ready_stem(photo, "sy-1"));
+        CHECK(!ready_stem(photo, "sy-2"));
+        CHECK(state_has("skip_n=1\n"));
+        CHECK(state_has("photo_problem=0\n"));
+        pf_mock_copy_stats(mock, &st);
+        CHECK(st.thumbs == 2 && st.thumb_count[1] == 1 && st.thumb_count[2] == 1);
+
+        opt_reset(&opt);
+        opt.n_items = 3;
+        opt.png_all = 1;
+        pf_mock_update(mock, &opt);
+        pf_mock_reset_stats(mock);
+        snprintf(photo, sizeof photo, "%s/ph-prob", root);
+        rc = run_sync(mock, conf, photo, resolv, NULL);
+        CHECK(rc == PF_SY_OK);
+        CHECK(!ready_stem(photo, "sy-1") && !ready_stem(photo, "sy-2") && !ready_stem(photo, "sy-3"));
+        CHECK(state_has("state=ok"));
+        CHECK(state_has("skip_n=3\n"));
+        CHECK(state_has("photo_problem=1\n"));
+        pf_mock_copy_stats(mock, &st);
+        CHECK(st.thumbs == 3);
+
+        opt_reset(&opt);
+        opt.n_items = 1;
+        opt.png_id = 1;
+        pf_mock_update(mock, &opt);
+        pf_mock_reset_stats(mock);
+        snprintf(photo, sizeof photo, "%s/ph-left", root);
+        rc = run_sync(mock, conf, photo, resolv, NULL);
+        CHECK(rc == PF_SY_OK);
+        CHECK(state_has("skip_n=1\n"));
+        CHECK(state_has("photo_problem=0\n"));
+        pf_mock_copy_stats(mock, &st);
+        CHECK(st.thumbs == 1);
+        pf_mock_reset_stats(mock);
+        CHECK(sync_keep(mock, conf, photo, resolv) == PF_SY_OK);
+        CHECK(state_has("skip_n=2\n"));
+        pf_mock_reset_stats(mock);
+        CHECK(sync_keep(mock, conf, photo, resolv) == PF_SY_OK);
+        CHECK(state_has("skip_n=3\n"));
+        CHECK(state_has("photo_problem=1\n"));
+        pf_mock_copy_stats(mock, &st);
+        CHECK(st.thumbs == 1);
+        pf_mock_reset_stats(mock);
+        CHECK(sync_keep(mock, conf, photo, resolv) == PF_SY_OK);
+        pf_mock_copy_stats(mock, &st);
+        CHECK(st.thumbs == 0 && st.lists == 1);
+        CHECK(count_log("synology item left out") >= 1);
+        CHECK(state_has("photo_problem=0\n"));
+        CHECK(state_has("skip_n=0\n"));
+        opt_reset(&opt);
+        pf_mock_update(mock, &opt);
     }
     {
         char empty[256];

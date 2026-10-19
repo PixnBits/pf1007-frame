@@ -452,25 +452,68 @@ static void urldec(char *s) {
     *w = 0;
 }
 
-static int form_eq(const char *body, const char *key, const char *expect) {
+static int form_copy(const char *body, const char *key, char *out, size_t n) {
     size_t klen = strlen(key);
     const char *p = body;
+    if (!out || n == 0) return -1;
+    out[0] = 0;
     while (p && *p) {
         if (strncmp(p, key, klen) == 0 && p[klen] == '=') {
             char tmp[512];
             const char *v = p + klen + 1;
             const char *amp = strchr(v, '&');
-            size_t n = amp ? (size_t)(amp - v) : strlen(v);
-            if (n >= sizeof tmp) n = sizeof tmp - 1;
-            memcpy(tmp, v, n);
-            tmp[n] = 0;
+            size_t vn = amp ? (size_t)(amp - v) : strlen(v);
+            if (vn >= sizeof tmp) vn = sizeof tmp - 1;
+            memcpy(tmp, v, vn);
+            tmp[vn] = 0;
             urldec(tmp);
-            return strcmp(tmp, expect) == 0;
+            snprintf(out, n, "%s", tmp);
+            return 0;
         }
         p = strchr(p, '&');
         if (p) p++;
     }
-    return 0;
+    return -1;
+}
+
+static int form_eq(const char *body, const char *key, const char *expect) {
+    char tmp[512];
+    if (form_copy(body, key, tmp, sizeof tmp) != 0) return 0;
+    return strcmp(tmp, expect) == 0;
+}
+
+/* JSON string value of a key. "id" does not match inside "serverID". */
+static int json_key_str(const char *body, const char *key, char *out, size_t n) {
+    char pat[80];
+    const char *p;
+    size_t klen;
+    if (!body || !key || !out || n == 0) return -1;
+    out[0] = 0;
+    snprintf(pat, sizeof pat, "\"%s\"", key);
+    klen = strlen(pat);
+    p = body;
+    while ((p = strstr(p, pat)) != NULL) {
+        const char *v = p + klen;
+        while (*v == ' ' || *v == '\t') v++;
+        if (*v != ':') {
+            p += klen;
+            continue;
+        }
+        v++;
+        while (*v == ' ' || *v == '\t') v++;
+        if (*v != '"') {
+            p += klen;
+            continue;
+        }
+        v++;
+        {
+            size_t i = 0;
+            while (*v && *v != '"' && i + 1 < n) out[i++] = *v++;
+            out[i] = 0;
+            return *v == '"' ? 0 : -1;
+        }
+    }
+    return -1;
 }
 
 static int reply(mbedtls_ssl_context *ssl, int status, const char *extra, const void *body, size_t n, const char *ctype) {
@@ -519,24 +562,44 @@ static int handle_request(pf_mock *m, mbedtls_ssl_context *ssl, const char *meth
     }
     if (strcmp(method, "POST") == 0 && strcmp(path, "/Serv.php") == 0) {
         const char *js = "{\"errno\":0,\"command\":\"get_server_info\",\"server\":{\"relay_region\":\"box\"}}";
+        char got_id[80], got_server[80];
+        got_id[0] = 0;
+        got_server[0] = 0;
+        if (body) {
+            json_key_str(body, "serverID", got_server, sizeof got_server);
+            json_key_str(body, "id", got_id, sizeof got_id);
+        }
+        pthread_mutex_lock(&m->mu);
+        if (got_server[0]) snprintf(m->stats.seen_server_id, sizeof m->stats.seen_server_id, "%s", got_server);
+        if (got_id[0]) snprintf(m->stats.seen_server_qc, sizeof m->stats.seen_server_qc, "%s", got_id);
+        pthread_mutex_unlock(&m->mu);
         return reply(ssl, 200, NULL, js, strlen(js), "application/json");
     }
     cookie[0] = 0;
     sharing[0] = 0;
     hdr_value(hdr, "Cookie", cookie, sizeof cookie);
     hdr_value(hdr, "X-SYNO-SHARING", sharing, sizeof sharing);
+    if (sharing[0]) {
+        pthread_mutex_lock(&m->mu);
+        snprintf(m->stats.seen_hdr_sharing, sizeof m->stats.seen_hdr_sharing, "%s", sharing);
+        pthread_mutex_unlock(&m->mu);
+    }
     if (strcmp(method, "POST") == 0 && strcmp(path, "/webapi/entry.cgi") == 0 && body && strstr(body, "method=login")) {
         int ok_pw, ok_id;
         char sidhdr[256];
+        char got_share[80];
         const char *bad = "{\"success\":false,\"error\":{\"code\":1001}}";
         const char *ok = "{\"success\":true}";
+        got_share[0] = 0;
         snprintf(expect_pw, sizeof expect_pw, "\"%s\"", opt.password ? opt.password : "");
         snprintf(expect_id, sizeof expect_id, "\"%s\"", opt.sharing_id ? opt.sharing_id : "");
         ok_pw = form_eq(body, "password", expect_pw);
         ok_id = form_eq(body, "sharing_id", expect_id);
+        form_copy(body, "sharing_id", got_share, sizeof got_share);
         pthread_mutex_lock(&m->mu);
         m->stats.logins++;
         if (ok_pw && ok_id) m->stats.password_ok++;
+        if (got_share[0]) snprintf(m->stats.seen_login_sharing, sizeof m->stats.seen_login_sharing, "%s", got_share);
         pthread_mutex_unlock(&m->mu);
         if (!ok_pw || !ok_id || opt.login_code == 1001)
             return reply(ssl, 200, NULL, bad, strlen(bad), "application/json");
@@ -570,12 +633,13 @@ static int handle_request(pf_mock *m, mbedtls_ssl_context *ssl, const char *meth
         for (id = 1; id <= opt.n_items && emitted < 100; id++) {
             int gen = (opt.changed_id == id) ? opt.cache_gen : 0;
             const char *type = (opt.video_last && id == opt.n_items) ? "video" : "photo";
+            const char *fname = (opt.png_name_id && id == opt.png_name_id) ? ",\"filename\":\"pic.png\"" : "";
             int piece;
             if (opt.omit_id && id == opt.omit_id) continue;
             if (produced++ < offset) continue;
             piece = snprintf(json + used, 256 * 1024 - used,
-                             "%s{\"id\":%d,\"type\":\"%s\",\"additional\":{\"thumbnail\":{\"cache_key\":\"ck-%d-g%d\"}}}",
-                             emitted ? "," : "", id, type, id, gen);
+                             "%s{\"id\":%d,\"type\":\"%s\"%s,\"additional\":{\"thumbnail\":{\"cache_key\":\"ck-%d-g%d\"}}}",
+                             emitted ? "," : "", id, type, fname, id, gen);
             if (piece < 0 || used + (size_t)piece >= 256 * 1024) break;
             used += (size_t)piece;
             emitted++;
@@ -597,14 +661,31 @@ static int handle_request(pf_mock *m, mbedtls_ssl_context *ssl, const char *meth
         if (!opt.sharing_id || strcmp(sharing, opt.sharing_id) != 0 || !opt.sid || !strstr(cookie, opt.sid))
             return reply(ssl, 400, NULL, "no", 2, "text/plain");
         if (!strstr(path, "_sharing_id=")) return reply(ssl, 400, NULL, "no", 2, "text/plain");
+        {
+            const char *q = strstr(path, "_sharing_id=");
+            char tmp[80];
+            size_t qi = 0;
+            const char *v = q + 12;
+            while (*v && *v != '&' && qi + 1 < sizeof tmp) tmp[qi++] = *v++;
+            tmp[qi] = 0;
+            urldec(tmp);
+            pthread_mutex_lock(&m->mu);
+            snprintf(m->stats.seen_query_sharing, sizeof m->stats.seen_query_sharing, "%s", tmp);
+            pthread_mutex_unlock(&m->mu);
+        }
         if (idp) id = atoi(idp + 3);
         pthread_mutex_lock(&m->mu);
         m->stats.thumbs++;
         if (id > 0 && id < 512) m->stats.thumb_count[id]++;
         pthread_mutex_unlock(&m->mu);
-        if (opt.png_id && id == opt.png_id) {
+        if (opt.png_all || (opt.png_id && id == opt.png_id)) {
             bytes = opt.png;
             blen = opt.png_len;
+            ctype = "image/png";
+        } else if (opt.png_name_id && id == opt.png_name_id) {
+            /* JPEG rendition of a PNG original. The type does not decide. */
+            bytes = opt.jpeg;
+            blen = opt.jpeg_len;
             ctype = "image/png";
         } else {
             bytes = opt.jpeg;

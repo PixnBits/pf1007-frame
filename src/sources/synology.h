@@ -1,6 +1,8 @@
 #ifndef PF_SYNOLOGY_H
 #define PF_SYNOLOGY_H
 
+#include <stddef.h>
+
 /* Relay-only Synology Photos share-link fetcher.
    The password is read from a mode-0600 file and wiped after each sync.
    States are written to synology.state for a later UI. This module does
@@ -17,12 +19,24 @@ enum {
     PF_SY_TLS_FAILED = 7,
     PF_SY_UNREACHABLE = 8,
     PF_SY_CANCELLED = 9,
-    PF_SY_FAIL = 10
+    PF_SY_FAIL = 10,
+    PF_SY_NOT_SUPPORTED = 11,
+    PF_SY_GOFILE = 12
+};
+
+/* Parser results for a share link. Not written to synology.state as these
+   numbers; load_file maps them onto the PF_SY_* states. */
+enum {
+    PF_SHARE_URL_OK = 0,
+    PF_SHARE_URL_BAD = 1,
+    PF_SHARE_URL_NOT_SUPPORTED = 2,
+    PF_SHARE_URL_GOFILE = 3
 };
 
 typedef struct {
-    char sharing_id[64];
-    char password[256];
+    char qc_id[64];       /* QuickConnect ID from the share-link host, 1–63 */
+    char sharing_id[65];  /* share code from /mo/sharing/, 6–64 */
+    char password[65];    /* optional, at most 64; empty is a real password */
     int refresh_s; /* 0 -> 900 */
     char ntp[3][128];
     int n_ntp;
@@ -39,8 +53,18 @@ typedef struct {
 } pf_sy_cfg;
 
 /* Zeroes cfg, then reads the file. Refuses without reading the bytes when
-   the file is not mode 0600. Returns PF_SY_OK or an error state. */
+   the file is not mode 0600. The production keys are share_url and an
+   optional password. Returns PF_SY_OK or an error state. */
 int pf_synology_load_file(const char *path, pf_sy_cfg *cfg);
+
+/* Split a Synology Photos share URL into the QuickConnect ID and the share
+   code. https only. The host is <id>.quickconnect.to or
+   <id>.<region>.quickconnect.to. The path contains /mo/sharing/<code> or
+   /photo/mo/sharing/<code>. Query and fragment are ignored. Zeroes both
+   outputs on failure and does not log the URL. qc_n must be at least 64
+   and sharing_n at least 65. */
+int pf_synology_parse_share_url(const char *url, char *qc_id, size_t qc_n,
+                                char *sharing_id, size_t sharing_n);
 
 /* One pass. Wipes cfg->password before returning. Does not retry a
    wrong password. Error 101 re-logins once. */

@@ -76,5 +76,9 @@ Numbers below are the original list. Resolved items stay numbered so older notes
 
 26. **Contacts already down.** After B0 the frame drains the touch fd once and feeds those edges to the splash hold, so a pair the driver reports on that read counts from the start. Whether `silead_ts` reports contacts that were already down before `open` is still unknown.
 
+27. **SPEC Q3b, v1 relay only.** SPEC v6.8 still asks whether a share link may use QuickConnect or also DDNS and a direct host. v1 accepts only `https://<QuickConnect ID>.quickconnect.to/...` and `https://<QuickConnect ID>.<region>.quickconnect.to/...`, with `/mo/sharing/<code>` or `/photo/mo/sharing/<code>`. The code is 6–64 letters or digits. The password is optional and at most 64 characters. An empty password still calls `SYNO.Core.Sharing.Login` with JSON `""` (no live note described a skip-login path that still returns `sharing_sid`). DDNS and direct hosts return `not_supported` and open no socket. Whether those hosts belong in a later version is still open.
+
+28. **gofile.me short links.** File Station links on `gofile.me`, including a subdomain, are rejected with state `gofile`. The fetcher does not follow a redirect off that host. The setup UI can ask for the full QuickConnect share link. Whether a later version should expand a short link is still open.
+
 
 

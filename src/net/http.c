@@ -298,6 +298,23 @@ static void take_sid(pf_http_resp *resp, const char *line) {
     }
 }
 
+static void take_content_type(pf_http_resp *resp, const char *val) {
+    size_t n = 0, i;
+    if (!resp) return;
+    resp->content_type[0] = 0;
+    if (!val) return;
+    while (*val == ' ' || *val == '\t') val++;
+    while (val[n] && val[n] != ';' && val[n] != ' ' && val[n] != '\t' &&
+           val[n] != '\r' && n + 1 < sizeof resp->content_type)
+        n++;
+    for (i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)val[i];
+        if (c >= 'A' && c <= 'Z') c = (unsigned char)(c - 'A' + 'a');
+        resp->content_type[i] = (char)c;
+    }
+    resp->content_type[n] = 0;
+}
+
 static int header_is(const char *line, const char *name, const char **val) {
     size_t n = strlen(name);
     size_t i;
@@ -485,6 +502,7 @@ static int exchange_once2(pf_https *c, const pf_http_req *req, pf_http_resp *res
             if (got_hdr > HDR_CAP) return PF_HTTP_PROTO;
             if (line[0] == 0) break;
             if (header_is(line, "Set-Cookie", &val)) take_sid(resp, val);
+            else if (header_is(line, "Content-Type", &val)) take_content_type(resp, val);
             else if (header_is(line, "Content-Length", &val)) {
                 char *end = NULL;
                 content_len = strtoul(val, &end, 10);
@@ -534,6 +552,7 @@ int pf_https_request(pf_https *c, const pf_http_req *req, pf_http_resp *resp) {
         }
         resp->body_len = 0;
         resp->status = 0;
+        resp->content_type[0] = 0;
         location[0] = 0;
         r = exchange_once2(c, &one, resp, &close_after, location, sizeof location);
         if (r != PF_HTTP_OK) {
