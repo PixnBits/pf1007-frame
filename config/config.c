@@ -25,8 +25,11 @@ static void ensure_dir(void) {
 }
 
 void pf_config_set_dir(const char *dir) {
+    char tmp[512];
     if (!dir || !dir[0]) return;
-    snprintf(g_dir, sizeof g_dir, "%s", dir);
+    /* dir may be g_dir. snprintf does not allow that overlap. */
+    snprintf(tmp, sizeof tmp, "%s", dir);
+    snprintf(g_dir, sizeof g_dir, "%s", tmp);
     g_ready = 1;
 }
 

@@ -71,6 +71,8 @@ void pf_app_test_settings_done(void);
 void pf_app_test_open_wifi(void);
 /* Live label for a widget on the current screen, or the layout string. */
 const char *pf_app_test_text(const char *name);
+/* 1 when the live screen hides this element. Screenshot pins do not hide it. */
+int pf_app_test_hidden(const char *name);
 /* Live Wi-Fi row on the current page. 0 filled, -1 when that slot is empty. */
 typedef struct {
     char meta[64];

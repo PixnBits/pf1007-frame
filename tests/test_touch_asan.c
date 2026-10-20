@@ -3,7 +3,10 @@
    The fd is a socketpair. Nothing here opens a device node. */
 #include "app.h"
 #include "backend.h"
+#include "config.h"
+#include "priv.h"
 #include "source_flow.h"
+#include "store.h"
 #include "source_live.h"
 #include "mock_net.h"
 #include "decoder.h"
@@ -2726,7 +2729,6 @@ static int set_theme(int theme) {
    same deadline returns to welcome. */
 static int power_menu_closes(const char *user, const char *defs, int *inited) {
     char cfg[] = "/tmp/pf1007-asan-pm-XXXXXX";
-    char err[8192];
     int64_t opened;
     if (!mkdtemp(cfg)) return -1;
     setenv("PF_DEFAULTS_DIR", defs, 1);
@@ -2745,22 +2747,6 @@ static int power_menu_closes(const char *user, const char *defs, int *inited) {
         strcmp(pf_app_test_live(), "12-power-menu") != 0) {
         fprintf(stderr, "power opened %s live %s\n",
                 pf_app_test_screen(), pf_app_test_live());
-        g_fail++;
-        return -1;
-    }
-    if (capture_begin() != 0) return -1;
-    if (tap_named("12-power-menu", "pm.restart") != 0) {
-        capture_end(err, sizeof err);
-        return -1;
-    }
-    capture_end(err, sizeof err);
-    if (!strstr(err, "restart is not implemented")) {
-        fprintf(stderr, "power menu tap missed\n%s\n", err);
-        g_fail++;
-        return -1;
-    }
-    if (strcmp(pf_app_test_screen(), "12-power-menu") != 0) {
-        fprintf(stderr, "restart left %s\n", pf_app_test_screen());
         g_fail++;
         return -1;
     }
@@ -2812,17 +2798,6 @@ static int power_menu_closes(const char *user, const char *defs, int *inited) {
     render_now();
     if (strcmp(pf_app_test_screen(), "12-power-menu") != 0) {
         fprintf(stderr, "welcome power opened %s\n", pf_app_test_screen());
-        g_fail++;
-        return -1;
-    }
-    if (capture_begin() != 0) return -1;
-    if (tap_named("12-power-menu", "pm.restart") != 0) {
-        capture_end(err, sizeof err);
-        return -1;
-    }
-    capture_end(err, sizeof err);
-    if (!strstr(err, "restart is not implemented")) {
-        fprintf(stderr, "welcome menu tap missed\n%s\n", err);
         g_fail++;
         return -1;
     }
@@ -2917,6 +2892,427 @@ static int power_hold_frame(const char *user, const char *defs, int *inited) {
     pf_app_test_close();
     printf("power hold ok\n");
     return 0;
+}
+
+static char g_pa_run[512];
+static int g_pa_ack;
+static char g_pa_seen[80];
+
+static void pa_write_ack(unsigned id) {
+    char tmp[640];
+    char dst[640];
+    char body[64];
+    int fd, n;
+    size_t off = 0;
+    n = snprintf(body, sizeof body, "id=%u\nresult=ok\n", id);
+    if (n < 0 || (size_t)n >= sizeof body) return;
+    snprintf(tmp, sizeof tmp, "%s/.ack.%ld", g_pa_run, (long)getpid());
+    snprintf(dst, sizeof dst, "%s/priv-ack", g_pa_run);
+    fd = open(tmp, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0644);
+    if (fd < 0) return;
+    while (off < (size_t)n) {
+        ssize_t w = write(fd, body + off, (size_t)n - off);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            unlink(tmp);
+            return;
+        }
+        off += (size_t)w;
+    }
+    if (fsync(fd) != 0 || close(fd) != 0) {
+        unlink(tmp);
+        return;
+    }
+    if (rename(tmp, dst) != 0) unlink(tmp);
+}
+
+static void pa_hook(unsigned id, const char *verb, const char *slot, void *ud) {
+    const char *t = pf_app_test_text("title");
+    (void)verb;
+    (void)slot;
+    (void)ud;
+    snprintf(g_pa_seen, sizeof g_pa_seen, "%s", t ? t : "");
+    if (g_pa_ack) pa_write_ack(id);
+}
+
+static int pa_request(const char *verb, const char *slot) {
+    char path[640];
+    char buf[256];
+    char line[64];
+    int fd;
+    size_t off = 0;
+    snprintf(path, sizeof path, "%s/priv-request", g_pa_run);
+    fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    while (off + 1 < sizeof buf) {
+        ssize_t r = read(fd, buf + off, sizeof buf - 1 - off);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            return -1;
+        }
+        if (r == 0) break;
+        off += (size_t)r;
+    }
+    close(fd);
+    buf[off] = 0;
+    snprintf(line, sizeof line, "verb=%s\n", verb);
+    if (!strstr(buf, line)) return -1;
+    if (!slot) return strstr(buf, "slot=") ? -1 : 0;
+    snprintf(line, sizeof line, "slot=%s\n", slot);
+    return strstr(buf, line) ? 0 : -1;
+}
+
+static int finger_on(const char *screen, const char *name) {
+    int lx, ly, tx, ty;
+    if (hit_center(screen, name, &lx, &ly) != 0) {
+        fprintf(stderr, "no hit %s on %s\n", name, screen);
+        g_fail++;
+        return -1;
+    }
+    logical_to_raw(lx, ly, &tx, &ty);
+    g_ms += 500;
+    finger_down(tx, ty);
+    device_turn();
+    return 0;
+}
+
+static void finger_off(void) {
+    finger_up();
+    device_turn();
+    g_ms += 200;
+    lv_timer_handler();
+    pf_app_idle();
+}
+
+static int file_there(const char *path) {
+    struct stat st;
+    return lstat(path, &st) == 0;
+}
+
+/* Settings from 12, restart and power-off requests, the 60 s reset cancel,
+   the 3 s reset hold, and rollback only when the other slot is valid. */
+static int power_actions(const char *user, const char *defs, int *inited) {
+    char cfg[] = "/tmp/pf1007-asan-pa-XXXXXX";
+    char photo[512];
+    char slotfile[512];
+    unsigned id;
+    int64_t opened;
+    be_prefs_t prefs;
+    if (!mkdtemp(cfg)) return -1;
+    snprintf(g_pa_run, sizeof g_pa_run, "%s/run", cfg);
+    if (mkdir(g_pa_run, 0755) != 0) return -1;
+    pf_priv_set_dir(g_pa_run);
+    pf_priv_set_timeout_ms(80);
+    pf_priv_test_hook(pa_hook, NULL);
+    g_pa_ack = 0;
+    g_pa_seen[0] = 0;
+    setenv("PF_DEFAULTS_DIR", defs, 1);
+    wipe(user);
+    wipe(defs);
+    if (pf_prescale_file("out/test-photos/small.jpg", user, "one", "Album") != 0)
+        goto fail;
+    snprintf(photo, sizeof photo, "%s/one.land.jpg", user);
+    if (launch_prefs(cfg, user, inited, 3600, 0) != 0) goto fail;
+
+    pf_app_power(2);
+    render_now();
+    if (tap_named("12-power-menu", "pm.settings") != 0) goto fail;
+    if (strcmp(pf_app_test_screen(), "30-settings") != 0) {
+        fprintf(stderr, "power settings opened %s\n", pf_app_test_screen());
+        g_fail++;
+        goto fail;
+    }
+    pf_app_test_settings_done();
+    render_now();
+    if (!live_is("20-slideshow")) {
+        fprintf(stderr, "settings done landed %s\n", pf_app_test_live());
+        g_fail++;
+        goto fail;
+    }
+
+    pf_app_power(1);
+    pf_app_power(2);
+    render_now();
+    if (strcmp(pf_app_test_screen(), "12-power-menu") != 0) {
+        fprintf(stderr, "blanked long press opened %s\n", pf_app_test_screen());
+        g_fail++;
+        goto fail;
+    }
+    if (tap_named("12-power-menu", "pm.cancel") != 0) goto fail;
+
+    pf_app_power(2);
+    render_now();
+    id = pf_priv_last_id();
+    g_pa_seen[0] = 0;
+    if (tap_named("12-power-menu", "pm.restart") != 0) goto fail;
+    if (expect_text("title", "Couldn't restart") != 0) goto fail;
+    if (expect_text("pm.note[0]", "Nothing was changed.") != 0) goto fail;
+    if (strcmp(g_pa_seen, "Restarting\xe2\x80\xa6") != 0) {
+        fprintf(stderr, "restart busy title \"%s\"\n", g_pa_seen);
+        g_fail++;
+        goto fail;
+    }
+    if (pf_priv_last_id() != id + 1 || pa_request("reboot", NULL) != 0) {
+        fprintf(stderr, "restart request id %u verb missing\n", pf_priv_last_id());
+        g_fail++;
+        goto fail;
+    }
+    if (strcmp(pf_app_test_screen(), "12-power-menu") != 0) goto fail;
+    if (tap_named("12-power-menu", "pm.cancel") != 0) goto fail;
+    if (!live_is("20-slideshow")) goto fail;
+
+    pf_app_power(2);
+    render_now();
+    id = pf_priv_last_id();
+    if (finger_on("12-power-menu", "pm.off") != 0) goto fail;
+    hold_for(400);
+    finger_off();
+    if (expect_text("pm.off.label", "Keep holding\xe2\x80\xa6") != 0) goto fail;
+    if (pf_priv_last_id() != id) {
+        fprintf(stderr, "early power off sent a request\n");
+        g_fail++;
+        goto fail;
+    }
+    if (strcmp(pf_app_test_screen(), "12-power-menu") != 0) goto fail;
+
+    g_pa_ack = 1;
+    g_pa_seen[0] = 0;
+    if (finger_on("12-power-menu", "pm.off") != 0) goto fail;
+    hold_for(2100);
+    if (expect_text("title", "Turning off\xe2\x80\xa6") != 0) goto fail;
+    if (pa_request("poweroff", NULL) != 0) {
+        g_fail++;
+        goto fail;
+    }
+    finger_off();
+    g_pa_ack = 0;
+    if (launch_prefs(cfg, user, inited, 3600, 0) != 0) goto fail;
+
+    if (show_settings() != 0) goto fail;
+    g_pa_ack = 1;
+    g_pa_seen[0] = 0;
+    if (tap_named("30-settings", "page.next") != 0) goto fail;
+    if (tap_named("30-settings", "set.wifi") != 0) goto fail;
+    if (strcmp(pf_app_test_screen(), "35-settings-restart-reset") != 0) goto fail;
+    if (tap_named("35-settings-restart-reset", "rr.restart") != 0) goto fail;
+    if (expect_text("title", "Restarting\xe2\x80\xa6") != 0) goto fail;
+    if (pa_request("reboot", NULL) != 0) goto fail;
+    g_pa_ack = 0;
+    if (launch_prefs(cfg, user, inited, 3600, 0) != 0) goto fail;
+
+    if (show_settings() != 0) goto fail;
+    if (tap_named("30-settings", "page.next") != 0) goto fail;
+    if (tap_named("30-settings", "set.wifi") != 0) goto fail;
+    if (tap_named("35-settings-restart-reset", "rr.reset") != 0) goto fail;
+    if (strcmp(pf_app_test_screen(), "11-recovery-confirm") != 0) goto fail;
+    opened = g_ms;
+    g_ms = opened + 59999;
+    pf_app_idle();
+    if (strcmp(pf_app_test_screen(), "11-recovery-confirm") != 0) {
+        fprintf(stderr, "recovery closed early on %s\n", pf_app_test_screen());
+        g_fail++;
+        goto fail;
+    }
+    g_ms = opened + 60000;
+    pf_app_idle();
+    if (strcmp(pf_app_test_screen(), "35-settings-restart-reset") != 0) {
+        fprintf(stderr, "recovery timeout landed %s\n", pf_app_test_screen());
+        g_fail++;
+        goto fail;
+    }
+
+    if (tap_named("35-settings-restart-reset", "rr.reset") != 0) goto fail;
+    id = pf_priv_last_id();
+    if (finger_on("11-recovery-confirm", "rec.reset") != 0) goto fail;
+    hold_for(1000);
+    finger_off();
+    if (pf_priv_last_id() != id) {
+        fprintf(stderr, "early reset sent a request\n");
+        g_fail++;
+        goto fail;
+    }
+    if (be_prefs_get(&prefs) != BE_OK || prefs.setup_done != 1) {
+        fprintf(stderr, "early reset changed setup\n");
+        g_fail++;
+        goto fail;
+    }
+    if (expect_text("title", "Reset this frame?") != 0) goto fail;
+    if (strcmp(pf_app_test_screen(), "11-recovery-confirm") != 0) goto fail;
+    if (pf_app_test_hidden("rec.prev") != 1) {
+        fprintf(stderr, "previous version shown with no slot file\n");
+        g_fail++;
+        goto fail;
+    }
+    pf_app_jump("11-recovery-confirm");
+    pf_app_idle();
+    if (pf_app_test_hidden("rec.prev") != 0) {
+        fprintf(stderr, "pinned recovery hid the previous-version line\n");
+        g_fail++;
+        goto fail;
+    }
+    if (launch_prefs(cfg, user, inited, 3600, 0) != 0) goto fail;
+
+    snprintf(slotfile, sizeof slotfile, "%s/ui/other_slot", cfg);
+    {
+        char body[] = "valid=1\nslot=b\n";
+        if (pf_config_write("ui/other_slot", body, sizeof body - 1, 0) != 0) goto fail;
+    }
+    if (be_prefs_get(&prefs) != BE_OK) goto fail;
+    if (show_settings() != 0) goto fail;
+    if (tap_named("30-settings", "page.next") != 0) goto fail;
+    if (tap_named("30-settings", "set.wifi") != 0) goto fail;
+    if (tap_named("35-settings-restart-reset", "rr.reset") != 0) goto fail;
+    if (pf_app_test_hidden("rec.prev") != 0) {
+        fprintf(stderr, "previous version hidden while the other slot is valid\n");
+        g_fail++;
+        goto fail;
+    }
+    if (tap_named("11-recovery-confirm", "rec.prev") != 0) goto fail;
+    if (expect_text("title", "Go back to the previous version?") != 0) goto fail;
+    if (expect_text("rec.reset.label", "Hold to go back") != 0) goto fail;
+    g_pa_seen[0] = 0;
+    if (finger_on("11-recovery-confirm", "rec.reset") != 0) goto fail;
+    hold_for(2100);
+    if (expect_text("title", "Couldn't go back") != 0) goto fail;
+    if (expect_text("rec.body[0]", "Nothing was changed.") != 0) goto fail;
+    if (pa_request("rollback", "b") != 0) {
+        g_fail++;
+        goto fail;
+    }
+    finger_off();
+    if (be_prefs_get(&prefs) != BE_OK || prefs.setup_done != 1 || prefs.interval_s != 3600) {
+        fprintf(stderr, "rollback changed prefs\n");
+        g_fail++;
+        goto fail;
+    }
+    if (!file_there(slotfile)) goto fail;
+    if (tap_named("11-recovery-confirm", "rec.cancel") != 0) goto fail;
+    if (expect_text("title", "Reset this frame?") != 0) goto fail;
+    if (tap_named("11-recovery-confirm", "rec.prev") != 0) goto fail;
+    g_pa_ack = 1;
+    g_pa_seen[0] = 0;
+    if (finger_on("11-recovery-confirm", "rec.reset") != 0) goto fail;
+    hold_for(2100);
+    if (strcmp(g_pa_seen, "Restarting\xe2\x80\xa6") != 0) {
+        fprintf(stderr, "rollback busy title \"%s\"\n", g_pa_seen);
+        g_fail++;
+        goto fail;
+    }
+    if (expect_text("title", "Restarting\xe2\x80\xa6") != 0) goto fail;
+    if (pa_request("rollback", "b") != 0) goto fail;
+    if (be_prefs_get(&prefs) != BE_OK || prefs.setup_done != 1) goto fail;
+    if (!file_there(slotfile)) goto fail;
+    finger_off();
+    g_pa_ack = 0;
+    if (launch_prefs(cfg, user, inited, 3600, 0) != 0) goto fail;
+
+    if (pf_store_secret_put("wifi", "home", "secret-wifi") != 0) goto fail;
+    if (pf_store_secret_put("pin", "home", "1234") != 0) goto fail;
+    {
+        const char *sources = "home\tsynology\tHome\tnas.local\t1\n";
+        const char *orient = "enabled=1\nfixed=R90\n";
+        if (pf_config_write("sources.txt", sources, strlen(sources), 0) != 0) goto fail;
+        if (pf_config_write("orientation.txt", orient, strlen(orient), 0) != 0) goto fail;
+    }
+    prefs.brightness = 3;
+    prefs.theme = 2;
+    if (be_prefs_set(&prefs) != BE_OK) goto fail;
+    if (show_settings() != 0) goto fail;
+    if (tap_named("30-settings", "page.next") != 0) goto fail;
+    if (tap_named("30-settings", "set.wifi") != 0) goto fail;
+    if (tap_named("35-settings-restart-reset", "rr.reset") != 0) goto fail;
+    id = pf_priv_last_id();
+    g_pa_seen[0] = 0;
+    if (finger_on("11-recovery-confirm", "rec.reset") != 0) goto fail;
+    hold_for(3200);
+    if (strcmp(g_pa_seen, "Resetting\xe2\x80\xa6") != 0) {
+        fprintf(stderr, "reset busy title \"%s\"\n", g_pa_seen);
+        g_fail++;
+        goto fail;
+    }
+    if (expect_text("title", "Couldn't reset") != 0) goto fail;
+    if (expect_text("rec.body[0]", "The reset is saved. The frame did not restart.") != 0)
+        goto fail;
+    if (pf_priv_last_id() != id + 1 || pa_request("reboot", NULL) != 0) {
+        g_fail++;
+        goto fail;
+    }
+    if (!file_there(photo)) {
+        fprintf(stderr, "keep-sources reset removed a photo\n");
+        g_fail++;
+        goto fail;
+    }
+    {
+        char path[512];
+        char buf[128];
+        snprintf(path, sizeof path, "%s/secrets/wifi-home", cfg);
+        if (file_there(path)) {
+            fprintf(stderr, "keep-sources left the wifi secret\n");
+            g_fail++;
+            goto fail;
+        }
+        snprintf(path, sizeof path, "%s/secrets/pin-home", cfg);
+        if (!file_there(path)) {
+            fprintf(stderr, "keep-sources removed the pin\n");
+            g_fail++;
+            goto fail;
+        }
+        if (pf_config_read("sources.txt", buf, sizeof buf, NULL) != 0 ||
+            strstr(buf, "home\t") == NULL) {
+            fprintf(stderr, "keep-sources removed the source\n");
+            g_fail++;
+            goto fail;
+        }
+        if (pf_config_read("orientation.txt", buf, sizeof buf, NULL) != 0 ||
+            strcmp(buf, "enabled=0\nfixed=R0\n") != 0) {
+            fprintf(stderr, "keep-sources left the old orientation\n");
+            g_fail++;
+            goto fail;
+        }
+        if (!file_there(slotfile)) {
+            fprintf(stderr, "keep-sources removed the other slot\n");
+            g_fail++;
+            goto fail;
+        }
+        if (be_prefs_get(&prefs) != BE_OK || prefs.setup_done != 0 || prefs.brightness != 0 ||
+            prefs.theme != 0) {
+            fprintf(stderr, "keep-sources left old prefs\n");
+            g_fail++;
+            goto fail;
+        }
+    }
+    finger_off();
+    if (expect_text("rec.reset.label", "Hold to restart") != 0) goto fail;
+    id = pf_priv_last_id();
+    g_pa_seen[0] = 0;
+    if (finger_on("11-recovery-confirm", "rec.reset") != 0) goto fail;
+    hold_for(2100);
+    if (expect_text("title", "Couldn't reset") != 0) goto fail;
+    if (expect_text("rec.body[0]", "The reset is saved. The frame did not restart.") != 0)
+        goto fail;
+    if (pf_priv_last_id() != id + 1 || pa_request("reboot", NULL) != 0) goto fail;
+    finger_off();
+    if (tap_named("11-recovery-confirm", "rec.cancel") != 0) goto fail;
+    if (strcmp(pf_app_test_screen(), "01-welcome") != 0) {
+        fprintf(stderr, "saved reset cancel landed %s\n", pf_app_test_screen());
+        g_fail++;
+        goto fail;
+    }
+
+    pf_priv_test_hook(NULL, NULL);
+    pf_priv_set_timeout_ms(-1);
+    pf_priv_set_dir(NULL);
+    pf_app_test_close();
+    printf("power actions ok\n");
+    return 0;
+fail:
+    pf_priv_test_hook(NULL, NULL);
+    pf_priv_set_timeout_ms(-1);
+    pf_priv_set_dir(NULL);
+    pf_app_test_close();
+    return -1;
 }
 
 static void fill_aps(be_wifi_script_ap_t *rows) {
@@ -3864,6 +4260,10 @@ int main(void) {
     }
     if (power_hold_frame(user, defs, &inited) != 0) {
         fprintf(stderr, "landscape power hold failed\n");
+        return 1;
+    }
+    if (power_actions(user, defs, &inited) != 0) {
+        fprintf(stderr, "landscape power actions failed\n");
         return 1;
     }
     if (wifi_row_states(user, &inited) != 0) {

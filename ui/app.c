@@ -19,6 +19,8 @@
 #include "catalog.h"
 #include "boot.h"
 #include "light.h"
+#include "priv.h"
+#include "reset.h"
 #include "wifi_sched.h"
 #include "interval_steps.h"
 #include "trace.h"
@@ -75,6 +77,15 @@ static int g_keep;
 static int g_sources_settings;
 static int g_detail_sync;
 static int g_erase;
+enum { ACT_NONE = 0, ACT_BUSY = 1, ACT_FAIL = 2 };
+enum { KIND_NONE = 0, KIND_RESTART = 1, KIND_OFF = 2, KIND_RESET = 3, KIND_ROLLBACK = 4 };
+static int g_act;
+static int g_kind;
+static int g_rollback;
+static int g_reset_saved;
+static int64_t g_idle_at;
+static char g_fail_title[64];
+static char g_fail_body[160];
 static be_status_t g_pending;
 static int g_wait;
 static int64_t g_until;
@@ -180,6 +191,12 @@ static pf_wifi_scr_t wifi_class(const char *id) {
 }
 
 static void go(const char *id);
+static void enter_slideshow(void);
+static void cancel_recovery(void);
+static void do_restart(void);
+static void do_poweroff(void);
+static void do_reset(void);
+static void do_rollback(void);
 
 static void wifi_note(void) {
     if (!g_wifi || g_pin || g_splashing) return;
@@ -367,6 +384,14 @@ static void go(const char *id) {
         g_sources_settings = 0;
     fprintf(stderr, "pf1007: screen %s\n", g_screen);
     wifi_note();
+    g_act = ACT_NONE;
+    g_kind = KIND_NONE;
+    g_rollback = 0;
+    g_reset_saved = 0;
+    g_fail_title[0] = 0;
+    g_fail_body[0] = 0;
+    g_idle_at = g_opened;
+    if (strcmp(g_screen, "11-recovery-confirm") == 0) g_erase = 0;
 }
 
 static const char *bullets(int n) {
@@ -620,8 +645,13 @@ static void step_interval(int dir) {
 
 static int hold_ms_for(const char *name) {
     if (!name) return 0;
-    if (strcmp(name, "rec.reset") == 0) return 3000;
-    if (strcmp(name, "dlg.remove") == 0 || strcmp(name, "pm.off") == 0) return 2000;
+    if (strcmp(name, "rec.reset") == 0) {
+        if (g_rollback || (g_act == ACT_FAIL && g_reset_saved)) return 2000;
+        return 3000;
+    }
+    if (strcmp(name, "dlg.remove") == 0 || strcmp(name, "pm.off") == 0 ||
+        strcmp(name, "rr.off") == 0)
+        return 2000;
     return 0;
 }
 
@@ -645,9 +675,10 @@ static void fire_hold(void) {
         be_sources_list(NULL, 0, &n);
         go(pf_source_after_remove(n, g_sources_settings));
     } else if (strcmp(name, "rec.reset") == 0) {
-        fprintf(stderr, "pf1007: factory reset\n");
-    } else if (strcmp(name, "pm.off") == 0) {
-        fprintf(stderr, "pf1007: power off\n");
+        if (g_rollback) do_rollback();
+        else do_reset();
+    } else if (strcmp(name, "pm.off") == 0 || strcmp(name, "rr.off") == 0) {
+        do_poweroff();
     }
 }
 
@@ -763,7 +794,8 @@ static void on_press(const pf_el_t *el, void *ud) {
     int ms;
     int x, y;
     (void)ud;
-    if (g_blank || !name) return;
+    if (g_blank || !name || g_act == ACT_BUSY) return;
+    if (strcmp(g_screen, "11-recovery-confirm") == 0) g_idle_at = now_ms();
     if (el->kind == PF_EL_KEY) {
         on_key_down(el);
         return;
@@ -1082,10 +1114,146 @@ static void on_slide_click(const char *name) {
     present_now();
 }
 
+static const char *busy_title(void) {
+    if (g_kind == KIND_OFF) return "Turning off\xe2\x80\xa6";
+    if (g_kind == KIND_RESET) return "Resetting\xe2\x80\xa6";
+    return "Restarting\xe2\x80\xa6";
+}
+
+static void show_busy(int kind) {
+    g_kind = kind;
+    g_act = ACT_BUSY;
+    g_fail_title[0] = 0;
+    g_fail_body[0] = 0;
+    g_dirty = 1;
+    present_now();
+}
+
+static void show_fail(const char *title, const char *body) {
+    snprintf(g_fail_title, sizeof g_fail_title, "%s", title ? title : "");
+    snprintf(g_fail_body, sizeof g_fail_body, "%s", body ? body : "");
+    g_act = ACT_FAIL;
+    g_idle_at = now_ms();
+    g_dirty = 1;
+    present_now();
+}
+
+static void do_restart(void) {
+    if (g_act == ACT_BUSY) return;
+    show_busy(KIND_RESTART);
+    fprintf(stderr, "pf1007: restart\n");
+    sync();
+    if (pf_priv_request(PF_PRIV_REBOOT, NULL) != 0) {
+        fprintf(stderr, "pf1007: reboot failed\n");
+        show_fail("Couldn't restart", "Nothing was changed.");
+    }
+}
+
+static void do_poweroff(void) {
+    if (g_act == ACT_BUSY) return;
+    show_busy(KIND_OFF);
+    fprintf(stderr, "pf1007: power off\n");
+    sync();
+    if (pf_priv_request(PF_PRIV_POWEROFF, NULL) != 0) {
+        fprintf(stderr, "pf1007: poweroff failed\n");
+        show_fail("Couldn't turn off", "Nothing was changed.");
+    }
+}
+
+static void do_reset(void) {
+    int rc;
+    if (g_act == ACT_BUSY) return;
+    if (g_reset_saved) {
+        show_busy(KIND_RESTART);
+        fprintf(stderr, "pf1007: restart\n");
+        sync();
+        if (pf_priv_request(PF_PRIV_REBOOT, NULL) != 0) {
+            fprintf(stderr, "pf1007: reboot failed\n");
+            show_fail("Couldn't reset", "The reset is saved. The frame did not restart.");
+        }
+        return;
+    }
+    show_busy(KIND_RESET);
+    fprintf(stderr, "pf1007: factory reset\n");
+    rc = pf_reset_run(g_erase);
+    if (rc != 0 && !pf_reset_config_saved()) {
+        fprintf(stderr, "pf1007: factory reset failed\n");
+        show_fail("Couldn't reset", "Nothing was changed.");
+        return;
+    }
+    g_reset_saved = 1;
+    g_setup_done = 0;
+    sync();
+    if (pf_priv_request(PF_PRIV_REBOOT, NULL) != 0) {
+        fprintf(stderr, "pf1007: reboot failed\n");
+        show_fail("Couldn't reset", "The reset is saved. The frame did not restart.");
+    }
+}
+
+static void do_rollback(void) {
+    char slot[8];
+    if (g_act == ACT_BUSY) return;
+    if (!pf_reset_other_slot(slot, sizeof slot)) {
+        fprintf(stderr, "pf1007: rollback failed\n");
+        show_fail("Couldn't go back", "Nothing was changed.");
+        return;
+    }
+    show_busy(KIND_ROLLBACK);
+    fprintf(stderr, "pf1007: rollback\n");
+    if (pf_priv_request(PF_PRIV_ROLLBACK, slot) != 0) {
+        fprintf(stderr, "pf1007: rollback failed\n");
+        show_fail("Couldn't go back", "Nothing was changed.");
+    }
+}
+
+/* Cancel on 11. A rollback confirm returns to the reset form. A splash
+   opening continues a normal boot. Settings returns to the screen that
+   opened 11. After the new config is durable, the landing is first boot. */
+static void cancel_recovery(void) {
+    int saved = g_reset_saved;
+    int splash;
+    const char *dest;
+    if (g_rollback) {
+        g_rollback = 0;
+        g_act = ACT_NONE;
+        g_fail_title[0] = 0;
+        g_fail_body[0] = 0;
+        g_idle_at = now_ms();
+        g_dirty = 1;
+        return;
+    }
+    g_rollback = 0;
+    if (saved) {
+        g_setup_done = 0;
+        g_show_slide = 0;
+        go("01-welcome");
+        return;
+    }
+    splash = strncmp(g_back, "B0", 2) == 0 || strncmp(g_back, "B1", 2) == 0 ||
+             strncmp(g_back, "B2", 2) == 0 || !g_back[0];
+    if (splash) {
+        int photos = g_photos && pf_show_count(g_photos) > 0;
+        dest = pf_boot_landing(0, g_setup_done, photos);
+        if (g_setup_done && photos) {
+            enter_slideshow();
+            return;
+        }
+        if (g_setup_done) {
+            g_show_slide = 1;
+            go("20e-no-photos-yet");
+            return;
+        }
+        go(dest);
+        return;
+    }
+    go(g_back[0] ? g_back : "01-welcome");
+}
+
 static void on_click(const pf_el_t *el, void *ud) {
     const char *name = pf_str(el->name);
     (void)ud;
-    if (g_blank || !name) return;
+    if (g_blank || !name || g_act == ACT_BUSY) return;
+    if (strcmp(g_screen, "11-recovery-confirm") == 0) g_idle_at = now_ms();
     g_clicks++;
     if (el->kind == PF_EL_KEY || hold_ms_for(name)) return;
     if (ignored(name, 0)) return;
@@ -1357,23 +1525,47 @@ static void on_click(const pf_el_t *el, void *ud) {
         return;
     }
     if (strcmp(name, "pm.settings") == 0) {
-        g_sources_settings = 1;
-        go(sources_home());
+        g_menu_deadline = 0;
+        g_menu_from_slide = 0;
+        g_sources_settings = 0;
+        g_set_page = 0;
+        g_show_slide = 0;
+        go("30-settings");
         return;
     }
-    if (strcmp(name, "pm.restart") == 0) {
-        fprintf(stderr, "pf1007: restart is not implemented\n");
+    if (strcmp(name, "pm.restart") == 0 || strcmp(name, "rr.restart") == 0) {
+        do_restart();
         return;
     }
     if (strcmp(name, "pm.cancel") == 0) {
         close_power_menu();
         return;
     }
-    if (strcmp(name, "rec.cancel") == 0) {
-        go(g_back[0] ? g_back : "01-welcome");
+    if (strcmp(name, "rr.reset") == 0) {
+        g_show_slide = 0;
+        go("11-recovery-confirm");
         return;
     }
-    if (strcmp(name, "rec.erase") == 0) { g_erase = !g_erase; g_dirty = 1; return; }
+    if (strcmp(name, "rec.cancel") == 0) {
+        cancel_recovery();
+        return;
+    }
+    if (strcmp(name, "rec.prev") == 0) {
+        char slot[8];
+        if (strcmp(g_screen, "11-recovery-confirm") != 0) return;
+        if (g_rollback) return;
+        if (!pf_reset_other_slot(slot, sizeof slot)) return;
+        g_rollback = 1;
+        g_idle_at = now_ms();
+        g_dirty = 1;
+        return;
+    }
+    if (strcmp(name, "rec.erase") == 0) {
+        if (g_rollback) return;
+        g_erase = !g_erase;
+        g_dirty = 1;
+        return;
+    }
     if (strncmp(name, "interval.", 9) == 0 || strncmp(name, "shuffle[", 8) == 0 ||
         strncmp(name, "sleep.mode[", 11) == 0 || strncmp(name, "brightness[", 11) == 0 ||
         strncmp(name, "sound.", 6) == 0) {
@@ -1521,12 +1713,45 @@ static int hit_off_cb(const pf_el_t *el, void *ud) {
     return 0;
 }
 
+static int named_prefix(const char *name, const char *prefix) {
+    size_t n = strlen(prefix);
+    return strncmp(name, prefix, n) == 0;
+}
+
+static int power_hide(const char *name) {
+    int on11 = strcmp(g_screen, "11-recovery-confirm") == 0;
+    int on12 = strcmp(g_screen, "12-power-menu") == 0;
+    int on35 = strcmp(g_screen, "35-settings-restart-reset") == 0;
+    if (g_rollback && on11) {
+        if (named_prefix(name, "rec.erase")) return 1;
+        if (named_prefix(name, "rec.note")) return 1;
+        if (named_prefix(name, "rec.prev")) return 1;
+        if (named_prefix(name, "rec.timeout")) return 1;
+    } else if (on11) {
+        char slot[8];
+        if (!pf_reset_other_slot(slot, sizeof slot) && named_prefix(name, "rec.prev"))
+            return 1;
+    }
+    if (g_act == ACT_NONE || (!on11 && !on12 && !on35)) return 0;
+    if (strcmp(name, "title") == 0 || strcmp(name, "step") == 0 || strcmp(name, "title-rule") == 0)
+        return 0;
+    if (g_act == ACT_BUSY) return 1;
+    if (strcmp(name, "pm.note[0]") == 0 || strcmp(name, "rec.body[0]") == 0 ||
+        strcmp(name, "rr.note[0]") == 0)
+        return 0;
+    if (named_prefix(name, "pm.cancel") || named_prefix(name, "rec.cancel")) return 0;
+    if (on35 && (strcmp(name, "back") == 0 || named_prefix(name, "back."))) return 0;
+    if (g_reset_saved && named_prefix(name, "rec.reset")) return 0;
+    return 1;
+}
+
 static int hide_cb(const pf_el_t *el, void *ud) {
     const char *name = pf_str(el->name);
     int slot;
     const pf_wifi_row_t *r;
     (void)ud;
     if (g_pin || !name) return 0;
+    if (power_hide(name)) return 1;
     if (strcmp(g_screen, "02e-wifi-none") == 0 && g_wifi && pf_wifi_sched_radio_error(g_wifi)) {
         if (strcmp(name, "type-name") == 0 || strncmp(name, "type-name.", 10) == 0) return 1;
     }
@@ -2114,6 +2339,25 @@ static const char *text_for(const pf_el_t *el, const char *layout_text, void *ud
         const char *lbl = pf_interval_label(pf_interval_index(g_prefs.interval_s));
         if (!layout_text || strcmp(lbl, layout_text) != 0) return lbl;
     }
+    if (!g_pin && g_rollback && g_act == ACT_NONE &&
+        strcmp(g_screen, "11-recovery-confirm") == 0) {
+        if (strcmp(name, "title") == 0) return "Go back to the previous version?";
+        if (strcmp(name, "rec.body[0]") == 0)
+            return "Use this if the frame stopped working after an update. Your photos, sources and settings stay.";
+        if (strcmp(name, "rec.body[1]") == 0) return "";
+        if (strcmp(name, "rec.reset.label") == 0) return "Hold to go back";
+    }
+    if (!g_pin && g_act == ACT_BUSY && strcmp(name, "title") == 0) return busy_title();
+    if (!g_pin && g_act == ACT_FAIL) {
+        if (strcmp(name, "title") == 0) return g_fail_title;
+        if (strcmp(name, "pm.note[0]") == 0 || strcmp(name, "rec.body[0]") == 0 ||
+            strcmp(name, "rr.note[0]") == 0)
+            return g_fail_body;
+        if (strcmp(name, "pm.note[1]") == 0 || strcmp(name, "rec.body[1]") == 0 ||
+            strcmp(name, "rr.note[1]") == 0)
+            return "";
+        if (g_reset_saved && strcmp(name, "rec.reset.label") == 0) return "Hold to restart";
+    }
     if (strcmp(name, "rec.note[0]") == 0 || strcmp(name, "rec.note[1]") == 0) {
         int line = name[9] == '1' ? 1 : 0;
         int portrait = g_L && g_L->portrait;
@@ -2379,6 +2623,7 @@ void pf_app_init(const char *config_dir, const char *photo_cli) {
     if (photo_cli && photo_cli[0]) pf_shot_use_dir(photo_cli);
     if (pf_config_resolve_photo_dir(photo_cli, g_photo_resolved, sizeof g_photo_resolved) != 0)
         snprintf(g_photo_resolved, sizeof g_photo_resolved, "%s", pf_photo_dir_default());
+    pf_reset_set_photo_dir(g_photo_resolved);
     g_ui_timer = lv_timer_create(ui_timer_cb, 50, NULL);
     if (g_ui_timer) lv_timer_pause(g_ui_timer);
     g_dirty = 1;
@@ -2529,6 +2774,9 @@ void pf_app_boot_finish(void) {
     int setup = 0;
     if (g_pin || g_boot_finished) return;
     g_boot_finished = 1;
+    /* A power cut during erase leaves the marker. Finish before setup_done is read.
+       Resume logs its own failure. A missing marker is not a failure. */
+    pf_reset_resume();
     if (be_prefs_get(&prefs) == BE_OK) {
         setup = prefs.setup_done;
         if (prefs.theme == 1) g_night = 0;
@@ -2587,10 +2835,10 @@ uint32_t pf_app_next_ms(void) {
     if (g_dirty) return 0;
     if (g_wait && strcmp(g_screen, "04-wifi-connecting") == 0)
         w = sooner_ms(w, g_until, t);
-    if (strcmp(g_screen, "12-power-menu") == 0 && g_menu_deadline > 0)
+    if (g_act != ACT_BUSY && strcmp(g_screen, "12-power-menu") == 0 && g_menu_deadline > 0)
         w = sooner_ms(w, g_menu_deadline, t);
-    if (strcmp(g_screen, "11-recovery-confirm") == 0)
-        w = sooner_ms(w, g_opened + 60000, t);
+    if (strcmp(g_screen, "11-recovery-confirm") == 0 && g_act != ACT_BUSY)
+        w = sooner_ms(w, g_idle_at + 60000, t);
     if (settings_tree())
         w = sooner_ms(w, g_opened + 120000, t);
     if (g_show_until > 0)
@@ -3063,11 +3311,12 @@ void pf_app_idle(void) {
         pf_app_sync_library();
     if (g_samples_return && g_show_slide && !g_pin && g_slide && pf_slide_auto_due(g_slide, t))
         show_samples();
-    if (strcmp(g_screen, "12-power-menu") == 0 && g_menu_deadline > 0 && t >= g_menu_deadline)
+    if (g_act != ACT_BUSY && strcmp(g_screen, "12-power-menu") == 0 &&
+        g_menu_deadline > 0 && t >= g_menu_deadline)
         close_power_menu();
-    if (strcmp(g_screen, "11-recovery-confirm") == 0 && t - g_opened > 60000) {
-        go("01-welcome");
-    }
+    if (g_act != ACT_BUSY && strcmp(g_screen, "11-recovery-confirm") == 0 &&
+        g_idle_at > 0 && t - g_idle_at >= 60000)
+        cancel_recovery();
     if (g_hold_note_until && t >= g_hold_note_until) {
         g_hold_note_until = 0;
         g_hold_note[0] = 0;
@@ -3112,7 +3361,14 @@ void pf_app_idle(void) {
 }
 
 void pf_app_power(int action) {
+    if (g_act == ACT_BUSY) return;
     if (action == 2) {
+        if (g_blank) {
+            g_blank = 0;
+            g_dirty = 1;
+            if (g_bl) pf_backlight_unblank(g_bl);
+            fprintf(stderr, "pf1007: screen blank 0\n");
+        }
         if (strcmp(g_screen, "12-power-menu") != 0) {
             int from_slide = g_show_slide;
             g_show_slide = 0;
@@ -3181,6 +3437,7 @@ void pf_app_test_launch(const char *config_dir, const char *photo_dir,
     g_setup_done = prefs.setup_done;
     if (photo_dir && photo_dir[0])
         snprintf(g_photo_resolved, sizeof g_photo_resolved, "%s", photo_dir);
+    pf_reset_set_photo_dir(g_photo_resolved);
     open_user_or_defaults(g_setup_done);
     if (g_setup_done && g_photos && pf_show_count(g_photos) > 0) enter_slideshow();
     else if (g_setup_done) {
@@ -3310,6 +3567,17 @@ int pf_app_test_source_row(int slot, pf_app_source_row_t *out) {
     if (sync == BE_SYNC_CHECKING || sync == BE_SYNC_SYNCING) out->icon = PF_ICON_DOTS;
     else if (sync == BE_SYNC_READY) out->icon = PF_ICON_CHECK;
     else out->icon = -1;
+    return 0;
+}
+
+int pf_app_test_hidden(const char *name) {
+    int i;
+    if (!g_L || !name) return 0;
+    for (i = 0; i < g_L->n; i++) {
+        const char *n = pf_str(g_L->els[i].name);
+        if (!n || strcmp(n, name) != 0) continue;
+        return hide_cb(&g_L->els[i], NULL) ? 1 : 0;
+    }
     return 0;
 }
 

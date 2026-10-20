@@ -6,7 +6,8 @@
 #include <stdio.h>
 #include <string.h>
 
-static void defaults(be_prefs_t *p) {
+void pf_store_prefs_defaults(be_prefs_t *p) {
+    if (!p) return;
     memset(p, 0, sizeof *p);
     p->interval_s = 60;
     p->shuffle = 1;
@@ -115,7 +116,7 @@ int pf_store_init(const char *dir) {
     be_prefs_t prefs;
     if (dir && dir[0]) pf_config_set_dir(dir);
     if (pf_config_read("prefs.txt", buf, sizeof buf, NULL) != 0) {
-        defaults(&prefs);
+        pf_store_prefs_defaults(&prefs);
         pf_store_prefs_set(&prefs);
     }
     if (pf_config_read("sources.txt", buf, sizeof buf, NULL) != 0) {
@@ -136,7 +137,7 @@ int pf_store_prefs_get(be_prefs_t *prefs) {
     char *line;
     char *save = NULL;
     if (!prefs) return -1;
-    defaults(prefs);
+    pf_store_prefs_defaults(prefs);
     if (pf_config_read("prefs.txt", buf, sizeof buf, &len) != 0) return 0;
     line = strtok_r(buf, "\n", &save);
     while (line) {

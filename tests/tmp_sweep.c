@@ -11,10 +11,14 @@
 #include <string.h>
 #include <unistd.h>
 
-enum { PF_TMP_CAP = 512, PF_TMP_NAME = 256 };
+/* The snapshot has to hold every name already in /tmp. A short cap made
+   readdir stop early and the exit sweep delete a directory this process
+   did not create. */
+enum { PF_TMP_CAP = 4096, PF_TMP_NEW = 512, PF_TMP_NAME = 256 };
 
 static char g_before[PF_TMP_CAP][PF_TMP_NAME];
 static int g_nbefore;
+static int g_overflow;
 
 static int known(const char *name) {
     int i;
@@ -30,7 +34,10 @@ static void snap(void) {
     if (!d) return;
     while ((de = readdir(d)) != NULL) {
         if (strncmp(de->d_name, "pf1007-", 7) != 0) continue;
-        if (g_nbefore >= PF_TMP_CAP) break;
+        if (g_nbefore >= PF_TMP_CAP) {
+            g_overflow = 1;
+            break;
+        }
         snprintf(g_before[g_nbefore], PF_TMP_NAME, "%s", de->d_name);
         g_nbefore++;
     }
@@ -49,13 +56,16 @@ static int rm_cb(const char *path, const struct stat *st, int type, struct FTW *
 }
 
 static void sweep(void) {
-    char names[PF_TMP_CAP][PF_TMP_NAME];
+    char names[PF_TMP_NEW][PF_TMP_NAME];
     int n = 0;
     int i;
-    DIR *d = opendir("/tmp");
+    DIR *d;
     struct dirent *de;
+    /* An incomplete snapshot cannot tell a new name from an old one. */
+    if (g_overflow) return;
+    d = opendir("/tmp");
     if (!d) return;
-    while ((de = readdir(d)) != NULL && n < PF_TMP_CAP) {
+    while ((de = readdir(d)) != NULL && n < PF_TMP_NEW) {
         if (strncmp(de->d_name, "pf1007-", 7) != 0) continue;
         if (known(de->d_name)) continue;
         snprintf(names[n], PF_TMP_NAME, "%s", de->d_name);
