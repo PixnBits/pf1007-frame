@@ -212,6 +212,10 @@ static void test_input(const char *dir) {
     CHECK(pf_power_tick(&pwr, 7500) == PF_PWR_LONG);
     CHECK(pf_power_tick(&pwr, 7600) == PF_PWR_NONE);
     CHECK(pf_power_event(&pwr, 8000, 0) == PF_PWR_NONE);
+    CHECK(pf_power_event(&pwr, 9000, 1) == PF_PWR_NONE);
+    CHECK(pf_power_event(&pwr, 10500, 0) == PF_PWR_LONG);
+    CHECK(pf_power_event(&pwr, 11000, 1) == PF_PWR_NONE);
+    CHECK(pf_power_event(&pwr, 13200, 0) == PF_PWR_LONG);
 }
 
 void test_task2(int *n, int *fail);

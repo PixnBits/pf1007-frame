@@ -40,14 +40,15 @@ int main(int argc, char **argv) {
     else pf_app_start();
     for (;;) {
         uint32_t wait;
-        int wake, watch, wpa, nfd = 0;
-        struct pollfd fds[3];
+        int wake, watch, wpa, mon, nfd = 0;
+        struct pollfd fds[4];
         lv_next = lv_timer_handler();
         pf_app_idle();
         wait = pf_poll_bound_ms(pf_loop_wait_ms(lv_next, pf_app_next_ms()));
         wake = pf_app_wake_fd();
         watch = pf_app_watch_fd();
         wpa = pf_app_wpa_fd();
+        mon = pf_app_wpa_mon_fd();
         if (wake >= 0) {
             fds[nfd].fd = wake;
             fds[nfd].events = POLLIN;
@@ -66,6 +67,12 @@ int main(int argc, char **argv) {
             fds[nfd].revents = 0;
             nfd++;
         }
+        if (mon >= 0 && mon != wpa) {
+            fds[nfd].fd = mon;
+            fds[nfd].events = POLLIN;
+            fds[nfd].revents = 0;
+            nfd++;
+        }
         if (nfd > 0) {
             if (poll(fds, (nfds_t)nfd, poll_ms(wait)) > 0) {
                 int i;
@@ -73,7 +80,7 @@ int main(int argc, char **argv) {
                     if (!(fds[i].revents & (POLLIN | POLLERR | POLLHUP))) continue;
                     if (fds[i].fd == wake) pf_app_wake_drain();
                     if (fds[i].fd == watch) pf_app_watch_drain();
-                    if (fds[i].fd == wpa) pf_app_wpa_drain();
+                    if (fds[i].fd == wpa || fds[i].fd == mon) pf_app_wpa_drain();
                 }
             }
         } else if (wait > 0) {

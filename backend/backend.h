@@ -106,6 +106,8 @@ be_status_t be_wifi_status(int *connected, char *ssid, size_t n);
    radio_down is 1 when the control socket is not open.
    next_ms is the soonest client deadline. UINT32_MAX means none. */
 int be_wifi_fd(void);
+/* Event socket. -1 on the fake. The frame polls it beside be_wifi_fd. */
+int be_wifi_mon_fd(void);
 void be_wifi_pump(int64_t now_ms);
 int be_wifi_connect_busy(void);
 int be_wifi_connect_phase(void);
@@ -172,5 +174,10 @@ void be_source_script_result(be_link_result_t forced);
 void be_source_script_delay(int ms);
 void be_source_script_wifi(int up);
 void be_source_script_sync(const char *id, be_sync_t state);
+/* Fake ready-row photo count. The frame counts the index instead. */
+void be_source_script_photos(const char *id, int n);
+/* Test builds. The frame and the stub ignore this. The fake delegates to
+   the fetcher only when that object is built with PF_SOURCE_LIVE and this is on. */
+void be_source_test_use_live(int on);
 
 #endif

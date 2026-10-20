@@ -26,6 +26,23 @@
 /* One slot per certificate in a verify pass. mbedtls's chain cap is
    MBEDTLS_X509_MAX_INTERMEDIATE_CA + 2. */
 #define PF_TLS_RECORDED_MAX 10
+_Static_assert(PF_TLS_RECORDED_MAX >= MBEDTLS_X509_MAX_VERIFY_CHAIN_SIZE,
+               "recorded slots cover mbedtls's verify chain");
+
+/* Last handshake on this thread. Cleared at the start of each handshake
+   and again when that handshake verifies. A failed verify keeps the flags. */
+static _Thread_local uint32_t g_vrfy_flags;
+static _Thread_local int g_vrfy_set;
+
+static void vrfy_note(uint32_t flags) {
+    if (flags == 0) {
+        g_vrfy_flags = 0;
+        g_vrfy_set = 0;
+        return;
+    }
+    g_vrfy_flags = flags;
+    g_vrfy_set = 1;
+}
 
 struct pf_tls {
     mbedtls_ssl_context ssl;
@@ -121,10 +138,20 @@ static int bio_recv(void *ctx, unsigned char *buf, size_t len) {
     return (int)n;
 }
 
+int pf_tls_verify_was_selfsigned(void) {
+    const uint32_t other = MBEDTLS_X509_BADCERT_EXPIRED | MBEDTLS_X509_BADCERT_FUTURE |
+                           MBEDTLS_X509_BADCERT_CN_MISMATCH;
+    if (!g_vrfy_set) return 0;
+    if ((g_vrfy_flags & MBEDTLS_X509_BADCERT_NOT_TRUSTED) == 0) return 0;
+    if (g_vrfy_flags & other) return 0;
+    return 1;
+}
+
 int pf_tls_handshake(pf_tls **out, const pf_tls_opts *opt) {
     pf_tls *t;
     int rc, ret;
     uint32_t flags;
+    vrfy_note(0);
     if (out) *out = NULL;
     if (!out || !opt || opt->fd < 0 || !opt->hostname || !opt->hostname[0] ||
         !opt->ca_pem || opt->ca_pem_len < 16)
@@ -177,6 +204,8 @@ int pf_tls_handshake(pf_tls **out, const pf_tls_opts *opt) {
     mbedtls_ssl_set_bio(&t->ssl, t, bio_send, bio_recv, NULL);
     while ((ret = mbedtls_ssl_handshake(&t->ssl)) != 0) {
         if (ret == MBEDTLS_ERR_SSL_WANT_READ || ret == MBEDTLS_ERR_SSL_WANT_WRITE) continue;
+        flags = mbedtls_ssl_get_verify_result(&t->ssl);
+        if (flags != 0) vrfy_note(flags);
         if (ret == MBEDTLS_ERR_SSL_TIMEOUT) {
             pf_logf("tls handshake timeout");
             pf_tls_free(t);
@@ -188,10 +217,12 @@ int pf_tls_handshake(pf_tls **out, const pf_tls_opts *opt) {
     }
     flags = mbedtls_ssl_get_verify_result(&t->ssl);
     if (flags != 0) {
+        vrfy_note(flags);
         pf_logf("tls verify failed flags %u", (unsigned)flags);
         pf_tls_free(t);
         return -1;
     }
+    vrfy_note(0);
     t->handshake_ok = 1;
     *out = t;
     return 0;
@@ -237,9 +268,11 @@ static int crt_in_ca(const mbedtls_x509_crt *ca, const mbedtls_x509_crt *crt) {
     return 0;
 }
 
-/* mbedtls calls this once per certificate in the chain it built, from the
-   trust anchor at the top depth down to the leaf. A pass whose depth does
-   not decrease replaces the record. *flags is left unchanged. */
+/* One verify pass per handshake. mbedtls calls this once per certificate
+   in the chain it built, from the trust anchor at the top depth down to
+   the leaf. The record resets at each handshake (vrfy_depth is set to -1
+   before the handshake) and again when a pass's depth does not decrease.
+   *flags is left unchanged. */
 static int tls_verify_cb(void *ctx, mbedtls_x509_crt *crt, int depth, uint32_t *flags) {
     pf_tls *t = (pf_tls *)ctx;
     unsigned char dig[32];

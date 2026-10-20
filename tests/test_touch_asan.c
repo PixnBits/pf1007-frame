@@ -3,6 +3,10 @@
    The fd is a socketpair. Nothing here opens a device node. */
 #include "app.h"
 #include "backend.h"
+#include "source_flow.h"
+#include "source_live.h"
+#include "mock_net.h"
+#include "decoder.h"
 #include "input.h"
 #include "layout_gen.h"
 #include "mt.h"
@@ -10,6 +14,8 @@
 #include "prescale.h"
 #include "trace.h"
 #include "worker.h"
+#include "src/net/ca.h"
+#include "src/net/timepol.h"
 
 #include "lvgl.h"
 
@@ -51,6 +57,16 @@ static int g_err_fd = -1;
 
 static int64_t fake_now(void) { return g_ms; }
 static uint32_t fake_tick(void) { return (uint32_t)g_ms; }
+
+/* The fetcher clock. Not the UI clock. Declared here so this file does not
+   include clock.h, which requires PF_SOURCE_DATE_EPOCH. */
+void pf_clock_test_hooks(time_t (*now_fn)(void), int (*set_fn)(time_t t));
+static time_t g_live_now = 1893456000;
+static time_t live_now(void) { return g_live_now; }
+static int live_set(time_t t) {
+    g_live_now = t;
+    return 0;
+}
 
 #define CHECK(cond) do { \
     if (!(cond)) { \
@@ -1825,8 +1841,10 @@ static int settings_return(const char *user, const char *defs, int *inited) {
     setenv("PF_DEFAULTS_DIR", defs, 1);
     wipe(user);
     wipe(defs);
-    if (pf_prescale_file("out/test-photos/small.jpg", user, "one", "Album") != 0) return -1;
-    if (pf_prescale_file("out/test-photos/wide.jpg", user, "two", "Album") != 0) return -1;
+    if (pf_prescale_file("out/test-photos/small.jpg", user, "one", "Album") != 0)
+        return -1;
+    if (pf_prescale_file("out/test-photos/wide.jpg", user, "two", "Album") != 0)
+        return -1;
     if (launch_prefs(cfg, user, inited, 3600, 0) != 0) return -1;
     CHECK(path_has("one"));
     CHECK(live_is("20-slideshow"));
@@ -2828,6 +2846,79 @@ static int power_menu_closes(const char *user, const char *defs, int *inited) {
     return 0;
 }
 
+/* Hold crosses 1500 ms and 12 is up in that same call. It closes 30 s
+   after it was shown. A release whose timestamps already span the hold
+   opens 12 even when no tick ran while the key was down. */
+static int power_hold_frame(const char *user, const char *defs, int *inited) {
+    char cfg[] = "/tmp/pf1007-asan-ph-XXXXXX";
+    pf_power_t pwr;
+    int64_t shown;
+    if (!mkdtemp(cfg)) return -1;
+    setenv("PF_DEFAULTS_DIR", defs, 1);
+    wipe(user);
+    wipe(defs);
+    if (pf_prescale_file("out/test-photos/small.jpg", user, "one", "Album") != 0)
+        return -1;
+    if (launch_prefs(cfg, user, inited, 3600, 0) != 0) return -1;
+    if (!live_is("20-slideshow")) {
+        fprintf(stderr, "hold start %s\n", pf_app_test_live());
+        g_fail++;
+        return -1;
+    }
+    pf_power_init(&pwr);
+    g_ms = 5000000;
+    if (pf_power_event(&pwr, g_ms, 1) != PF_PWR_NONE) {
+        g_fail++;
+        return -1;
+    }
+    g_ms += 1500;
+    if (pf_power_tick(&pwr, g_ms) != PF_PWR_LONG) {
+        fprintf(stderr, "hold tick missed the threshold\n");
+        g_fail++;
+        return -1;
+    }
+    pf_app_power(2);
+    shown = g_ms;
+    if (strcmp(pf_app_test_screen(), "12-power-menu") != 0 ||
+        strcmp(pf_app_test_live(), "12-power-menu") != 0) {
+        fprintf(stderr, "hold frame opened %s live %s\n",
+                pf_app_test_screen(), pf_app_test_live());
+        g_fail++;
+        return -1;
+    }
+    g_ms = shown + 29999;
+    pf_app_idle();
+    if (strcmp(pf_app_test_screen(), "12-power-menu") != 0) {
+        fprintf(stderr, "hold menu closed early\n");
+        g_fail++;
+        return -1;
+    }
+    g_ms = shown + 30000;
+    pf_app_idle();
+    if (!live_is("20-slideshow")) {
+        fprintf(stderr, "hold menu timeout landed %s\n", pf_app_test_live());
+        g_fail++;
+        return -1;
+    }
+    pf_power_init(&pwr);
+    if (pf_power_event(&pwr, g_ms, 1) != PF_PWR_NONE ||
+        pf_power_event(&pwr, g_ms + 2200, 0) != PF_PWR_LONG) {
+        fprintf(stderr, "late release was not a long press\n");
+        g_fail++;
+        return -1;
+    }
+    g_ms += 2200;
+    pf_app_power(2);
+    if (strcmp(pf_app_test_screen(), "12-power-menu") != 0) {
+        fprintf(stderr, "late release opened %s\n", pf_app_test_screen());
+        g_fail++;
+        return -1;
+    }
+    pf_app_test_close();
+    printf("power hold ok\n");
+    return 0;
+}
+
 static void fill_aps(be_wifi_script_ap_t *rows) {
     static const char *names[] = {
         "Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot"
@@ -3065,6 +3156,578 @@ static int list_taps(const char *user, int *inited) {
     return 0;
 }
 
+static int expect_row(int slot, const char *meta, int name_c, int meta_c,
+                      int tap, int arrow, int check) {
+    pf_app_wifi_row_t v;
+    if (pf_app_test_wifi_row(slot, &v) != 0) {
+        fprintf(stderr, "empty wifi row %d on %s\n", slot, pf_app_test_screen());
+        g_fail++;
+        return -1;
+    }
+    if (strcmp(v.meta, meta) != 0 || v.name_color != name_c || v.meta_color != meta_c ||
+        v.tappable != tap || v.arrow != arrow || v.check != check) {
+        fprintf(stderr,
+                "row %d on %s page %s: meta \"%s\" want \"%s\" name %d/%d meta %d/%d tap %d/%d arrow %d/%d check %d/%d\n",
+                slot, pf_app_test_screen(),
+                pf_app_test_text("page") ? pf_app_test_text("page") : "?",
+                v.meta, meta, v.name_color, name_c, v.meta_color, meta_c,
+                v.tappable, tap, v.arrow, arrow, v.check, check);
+        g_fail++;
+        return -1;
+    }
+    return 0;
+}
+
+static void fill_mixed(be_wifi_script_ap_t *rows) {
+    static const char *names[] = {
+        "Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot", "Golf", "Hotel"
+    };
+    static const be_sec_t sec[] = {
+        BE_SEC_WPA2, BE_SEC_OPEN, BE_SEC_WPA2, BE_SEC_WPA3,
+        BE_SEC_WPA2, BE_SEC_OPEN, BE_SEC_WPA2, BE_SEC_WPA3
+    };
+    int i;
+    memset(rows, 0, 8 * sizeof rows[0]);
+    for (i = 0; i < 8; i++) {
+        snprintf(rows[i].ssid, sizeof rows[i].ssid, "%s", names[i]);
+        rows[i].sec = sec[i];
+        rows[i].dbm = -30 - i;
+        rows[i].seen_passive = 1;
+        rows[i].seen_active = 1;
+        if (sec[i] == BE_SEC_WPA3) {
+            rows[i].disabled = 1;
+            snprintf(rows[i].reason, sizeof rows[i].reason, "Not supported yet");
+        }
+    }
+}
+
+/* A page change rebuilds the list: networks unseen for a minute drop, then
+   signal order (settings pins the connected SSID first). */
+static int settle_list(const char *screen) {
+    int i;
+    for (i = 0; i < 30; i++) {
+        g_ms += 200;
+        pf_app_idle();
+        lv_timer_handler();
+        if (strcmp(pf_app_test_screen(), screen) == 0 && !be_wifi_scan_busy()) break;
+    }
+    if (strcmp(pf_app_test_screen(), screen) != 0 || be_wifi_scan_busy()) {
+        fprintf(stderr, "list %s not idle (screen %s busy %d page %s)\n",
+                screen, pf_app_test_screen(), be_wifi_scan_busy(),
+                pf_app_test_text("page") ? pf_app_test_text("page") : "?");
+        g_fail++;
+        return -1;
+    }
+    /* go() marks the list open at the same instant the scan finishes.
+       Clicks in the next 300 ms are ignored, so the page change that
+       drops networks unseen for a minute never runs. Step past that. */
+    g_ms += 400;
+    pf_app_idle();
+    lv_timer_handler();
+    if (tap_named(screen, "page.next") != 0) return -1;
+    if (tap_named(screen, "page.prev") != 0) return -1;
+    /* The page label reads the row count from the last present. */
+    render_now();
+    return strcmp(pf_app_test_screen(), screen) == 0 ? 0 : -1;
+}
+
+/* Screen 02 keeps signal order, so the connected SSID can sit on page 2.
+   Screen 36 pins that SSID first. Slot 0 of the other page must not look connected. */
+static int wifi_row_states(const char *user, int *inited) {
+    char cfg[] = "/tmp/pf1007-asan-rows-XXXXXX";
+    be_wifi_script_ap_t rows[8];
+    if (!mkdtemp(cfg)) return -1;
+    wipe(user);
+    if (pf_prescale_file("out/test-photos/small.jpg", user, "one", "Album") != 0)
+        return -1;
+    if (launch_prefs(cfg, user, inited, 30, 1) != 0) return -1;
+    /* power_hold_frame assigns g_ms backward. Rows scanned after that
+       point have last_seen ahead of now until rebuild drops them. Step
+       past the one-minute age window for everything scanned before it. */
+    g_ms += 120000;
+    fill_mixed(rows);
+    be_wifi_script_set(rows, 8, 300, 1);
+    if (be_wifi_connect("Echo", "correct-password") != BE_OK) return -1;
+    pf_app_test_open_wifi();
+    if (settle_list("02-wifi-list") != 0) return -1;
+    if (expect_text("page", "1 of 2") != 0) return -1;
+    if (!text_is("net[0].name", "Alpha")) {
+        fprintf(stderr, "02 page 1 slot 0 is %s\n",
+                pf_app_test_text("net[0].name") ? pf_app_test_text("net[0].name") : "(null)");
+        g_fail++;
+        return -1;
+    }
+    if (expect_row(0, "Secured", PF_C_TEXT, PF_C_TEXT_2, 1, 1, 0) != 0) return -1;
+    if (expect_row(1, "Open: not private", PF_C_TEXT, PF_C_ERR, 1, 1, 0) != 0) return -1;
+    if (expect_row(2, "Secured", PF_C_TEXT, PF_C_TEXT_2, 1, 1, 0) != 0) return -1;
+    if (expect_row(3, "Not supported yet", PF_C_TEXT_3, PF_C_TEXT_3, 0, 0, 0) != 0) return -1;
+    if (tap_named("02-wifi-list", "net[2]") != 0) return -1;
+    if (strcmp(pf_app_test_screen(), "03-wifi-password") != 0) {
+        fprintf(stderr, "02 slot 2 opened %s\n", pf_app_test_screen());
+        g_fail++;
+        return -1;
+    }
+    if (tap_named("03-wifi-password", "back") != 0) return -1;
+    if (settle_list("02-wifi-list") != 0) return -1;
+    if (tap_named("02-wifi-list", "page.next") != 0) return -1;
+    if (expect_text("page", "2 of 2") != 0) return -1;
+    if (expect_text("net[0].name", "Echo") != 0) return -1;
+    if (expect_row(0, "Connected", PF_C_TEXT, PF_C_OK, 0, 0, 1) != 0) return -1;
+    if (expect_row(1, "Open: not private", PF_C_TEXT, PF_C_ERR, 1, 1, 0) != 0) return -1;
+    if (expect_row(2, "Secured", PF_C_TEXT, PF_C_TEXT_2, 1, 1, 0) != 0) return -1;
+    if (expect_row(3, "Not supported yet", PF_C_TEXT_3, PF_C_TEXT_3, 0, 0, 0) != 0) return -1;
+    if (tap_named("02-wifi-list", "net[0]") != 0) return -1;
+    if (strcmp(pf_app_test_screen(), "02-wifi-list") != 0) {
+        fprintf(stderr, "connected row opened %s\n", pf_app_test_screen());
+        g_fail++;
+        return -1;
+    }
+    if (tap_named("02-wifi-list", "net[3]") != 0) return -1;
+    if (strcmp(pf_app_test_screen(), "02-wifi-list") != 0) {
+        fprintf(stderr, "wpa3 row opened %s\n", pf_app_test_screen());
+        g_fail++;
+        return -1;
+    }
+    if (tap_named("02-wifi-list", "net[1]") != 0) return -1;
+    if (strcmp(pf_app_test_screen(), "04e-wifi-wrong-password") != 0) {
+        fprintf(stderr, "open row opened %s\n", pf_app_test_screen());
+        g_fail++;
+        return -1;
+    }
+    if (tap_named("04e-wifi-wrong-password", "back") != 0) return -1;
+
+    if (show_settings() != 0) return -1;
+    if (expect_text("set.wifi.value", "Echo") != 0) return -1;
+    if (tap_named("30-settings", "set.wifi") != 0) return -1;
+    if (settle_list("36-settings-wifi") != 0) return -1;
+    if (expect_text("page", "1 of 2") != 0) return -1;
+    if (!text_is("net[0].name", "Echo")) {
+        fprintf(stderr, "36 page 1 slot 0 is %s\n",
+                pf_app_test_text("net[0].name") ? pf_app_test_text("net[0].name") : "(null)");
+        g_fail++;
+        return -1;
+    }
+    if (expect_row(0, "Connected", PF_C_TEXT, PF_C_OK, 0, 0, 1) != 0) return -1;
+    if (expect_row(1, "Secured", PF_C_TEXT, PF_C_TEXT_2, 1, 1, 0) != 0) return -1;
+    if (expect_row(2, "Open: not private", PF_C_TEXT, PF_C_ERR, 1, 1, 0) != 0) return -1;
+    if (expect_row(3, "Secured", PF_C_TEXT, PF_C_TEXT_2, 1, 1, 0) != 0) return -1;
+    if (tap_named("36-settings-wifi", "net[0]") != 0) return -1;
+    if (strcmp(pf_app_test_screen(), "36-settings-wifi") != 0) {
+        fprintf(stderr, "36 connected row opened %s\n", pf_app_test_screen());
+        g_fail++;
+        return -1;
+    }
+    if (tap_named("36-settings-wifi", "net[1]") != 0) return -1;
+    if (strcmp(pf_app_test_screen(), "03-wifi-password") != 0) {
+        fprintf(stderr, "36 secured row opened %s\n", pf_app_test_screen());
+        g_fail++;
+        return -1;
+    }
+    if (tap_named("03-wifi-password", "back") != 0) return -1;
+    if (strcmp(pf_app_test_screen(), "36-settings-wifi") != 0) return -1;
+    if (tap_named("36-settings-wifi", "page.next") != 0) return -1;
+    if (expect_text("page", "2 of 2") != 0) return -1;
+    if (expect_text("net[0].name", "Delta") != 0) return -1;
+    if (expect_row(0, "Not supported yet", PF_C_TEXT_3, PF_C_TEXT_3, 0, 0, 0) != 0) return -1;
+    if (expect_row(1, "Open: not private", PF_C_TEXT, PF_C_ERR, 1, 1, 0) != 0) return -1;
+    if (expect_row(2, "Secured", PF_C_TEXT, PF_C_TEXT_2, 1, 1, 0) != 0) return -1;
+    if (expect_row(3, "Not supported yet", PF_C_TEXT_3, PF_C_TEXT_3, 0, 0, 0) != 0) return -1;
+    if (tap_named("36-settings-wifi", "net[0]") != 0) return -1;
+    if (strcmp(pf_app_test_screen(), "36-settings-wifi") != 0 ||
+        !text_is("page", "2 of 2")) {
+        fprintf(stderr, "36 page 2 slot 0 left the list (%s %s)\n",
+                pf_app_test_screen(),
+                pf_app_test_text("page") ? pf_app_test_text("page") : "?");
+        g_fail++;
+        return -1;
+    }
+    if (tap_named("36-settings-wifi", "net[2]") != 0) return -1;
+    if (strcmp(pf_app_test_screen(), "03-wifi-password") != 0) {
+        fprintf(stderr, "36 page 2 slot 2 opened %s\n", pf_app_test_screen());
+        g_fail++;
+        return -1;
+    }
+    pf_app_test_close();
+    printf("wifi rows ok\n");
+    return 0;
+}
+
+static int source_ready_row(const char *user, int *inited) {
+    char cfg[] = "/tmp/pf1007-asan-src-XXXXXX";
+    pf_app_source_row_t row;
+    if (!mkdtemp(cfg)) return -1;
+    wipe(user);
+    if (pf_prescale_file("out/test-photos/small.jpg", user, "one", "Album") != 0)
+        return -1;
+    if (launch_prefs(cfg, user, inited, 30, 1) != 0) return -1;
+    if (be_source_add_synology("example-album", "viewer", "example-pass", NULL) != BE_OK)
+        return -1;
+    be_source_script_photos("example-album", 12);
+    be_source_script_sync("example-album", BE_SYNC_READY);
+    if (show_settings() != 0) return -1;
+    if (tap_named("30-settings", "set.sources") != 0) return -1;
+    if (strcmp(pf_app_test_screen(), "05s-settings-photo-sources") != 0) {
+        fprintf(stderr, "sources opened %s\n", pf_app_test_screen());
+        g_fail++;
+        return -1;
+    }
+    render_now();
+    {
+        be_source_t list[8];
+        int nsrc = 0, album = -1, nas = -1, i;
+        char stname[32], subname[32];
+        if (be_sources_list(list, 8, &nsrc) != BE_OK) return -1;
+        for (i = 0; i < nsrc; i++) {
+            if (strcmp(list[i].id, "example-album") == 0) album = i;
+            if (strcmp(list[i].id, "example-nas") == 0) nas = i;
+        }
+        if (album < 0) {
+            fprintf(stderr, "example-album missing from %d sources\n", nsrc);
+            g_fail++;
+            return -1;
+        }
+        /* The seeded source stays Ready with no photos. The count follows
+           the source, not the row slot. */
+        if (nas >= 0) {
+            if (pf_app_test_source_row(nas, &row) != 0) return -1;
+            if (strcmp(row.status, "Ready") != 0 ||
+                strcmp(row.subtitle, "Synology NAS · 0 photos") != 0 ||
+                row.status_color != PF_C_OK || row.icon != PF_ICON_CHECK) {
+                fprintf(stderr, "seed row \"%s\" / \"%s\" color %d icon %d\n",
+                        row.status, row.subtitle, row.status_color, row.icon);
+                g_fail++;
+                return -1;
+            }
+        }
+        if (pf_app_test_source_row(album, &row) != 0) return -1;
+        if (strcmp(row.status, "Ready") != 0 ||
+            strcmp(row.subtitle, "Synology NAS · 12 photos") != 0 ||
+            row.status_color != PF_C_OK || row.icon != PF_ICON_CHECK) {
+            fprintf(stderr, "ready row \"%s\" / \"%s\" color %d icon %d\n",
+                    row.status, row.subtitle, row.status_color, row.icon);
+            g_fail++;
+            return -1;
+        }
+        snprintf(stname, sizeof stname, "src[%d].status", album);
+        snprintf(subname, sizeof subname, "src[%d].sub", album);
+        if (expect_text(stname, "Ready") != 0) return -1;
+        if (expect_text(subname, "Synology NAS · 12 photos") != 0) return -1;
+        be_source_script_sync("example-album", BE_SYNC_CHECKING);
+        render_now();
+        if (pf_app_test_source_row(album, &row) != 0) return -1;
+        if (strcmp(row.status, "Checking") != 0 ||
+            strcmp(row.subtitle, "Synology NAS · checking") != 0 ||
+            row.status_color != PF_C_ACCENT || row.icon != PF_ICON_DOTS) {
+            fprintf(stderr, "checking row \"%s\" / \"%s\" color %d icon %d\n",
+                    row.status, row.subtitle, row.status_color, row.icon);
+            g_fail++;
+            return -1;
+        }
+        if (expect_text(stname, "Checking") != 0) return -1;
+        if (expect_text(subname, "Synology NAS · checking") != 0) return -1;
+        if (nas >= 0) {
+            if (pf_app_test_source_row(nas, &row) != 0) return -1;
+            if (strcmp(row.status, "Ready") != 0 ||
+                strcmp(row.subtitle, "Synology NAS · 0 photos") != 0) {
+                fprintf(stderr, "seed row changed \"%s\" / \"%s\"\n",
+                        row.status, row.subtitle);
+                g_fail++;
+                return -1;
+            }
+        }
+    }
+    pf_app_test_close();
+    printf("source ready ok\n");
+    return 0;
+}
+
+static int secret_exact(const char *path, const char *url, const char *pw) {
+    char buf[512];
+    char expect[512];
+    struct stat st;
+    FILE *f;
+    size_t n;
+    if (stat(path, &st) != 0 || (st.st_mode & 0777) != 0600) return -1;
+    f = fopen(path, "rb");
+    if (!f) return -1;
+    n = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    buf[n] = 0;
+    snprintf(expect, sizeof expect, "share_url=%s\npassword=%s\n", url, pw);
+    return strcmp(buf, expect) == 0 ? 0 : -1;
+}
+
+static int index_has_tab(const char *dir) {
+    char path[192];
+    char line[256];
+    FILE *f;
+    snprintf(path, sizeof path, "%s/synology.index", dir);
+    f = fopen(path, "r");
+    if (!f) return 0;
+    while (fgets(line, sizeof line, f)) {
+        if (strchr(line, '\t')) {
+            fclose(f);
+            return 1;
+        }
+    }
+    fclose(f);
+    return 0;
+}
+
+static int wait_screen(const char *want) {
+    int i;
+    for (i = 0; i < 400; i++) {
+        if (strcmp(pf_app_test_screen(), "06c-synology-checking") != 0) break;
+        pf_app_idle();
+        lv_timer_handler();
+        poll(NULL, 0, 50);
+    }
+    if (strcmp(pf_app_test_screen(), want) != 0) {
+        fprintf(stderr, "link screen %s want %s\n", pf_app_test_screen(), want);
+        g_fail++;
+        return -1;
+    }
+    return 0;
+}
+
+static int write_state_name(const char *cfg, const char *state) {
+    char path[192];
+    FILE *f;
+    snprintf(path, sizeof path, "%s/synology.state", cfg);
+    f = fopen(path, "w");
+    if (!f) return -1;
+    fprintf(f, "state=%s\n", state);
+    fclose(f);
+    return 0;
+}
+
+/* Add a share link through the UI, against the local mock. Wrong password
+   and an expired link must not rewrite the secret. Remove wipes it. */
+static int share_link_e2e(const char *user, int *inited) {
+    char cfg[] = "/tmp/pf1007-asan-sy-XXXXXX";
+    char photo[160], resolv[160], jpeg_path[160], secret[192], extra[192], stem[192];
+    char floor[160], rowname[16];
+    uint8_t rgb[12] = {255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255};
+    unsigned char *jpeg = NULL;
+    size_t jpeg_len = 0;
+    pf_mock *mock = NULL;
+    pf_mock_opt opt;
+    pf_sy_cfg point;
+    be_source_status_t st;
+    be_source_t list[8];
+    pf_app_source_row_t row;
+    memset(&st, 0, sizeof st);
+    memset(&row, 0, sizeof row);
+    FILE *jf = NULL;
+    FILE *rf = NULL;
+    int rc = -1;
+    int launched = 0;
+    int nsrc = 0;
+    int slot = -1;
+    int i;
+    const char *url = "https://share1.quickconnect.to/mo/sharing/AbCdEf";
+    const char *pw = "pw-ZZ-do-not-log";
+    const char *badpw = "not-the-password";
+
+    if (!mkdtemp(cfg)) return -1;
+    snprintf(photo, sizeof photo, "%s/ph", cfg);
+    snprintf(resolv, sizeof resolv, "%s/resolv.conf", cfg);
+    snprintf(jpeg_path, sizeof jpeg_path, "%s/tiny.jpg", cfg);
+    snprintf(secret, sizeof secret, "%s/secrets/synology.conf", cfg);
+    snprintf(extra, sizeof extra, "%s/secrets/synology-share1.conf", cfg);
+    snprintf(floor, sizeof floor, "%s/floor", cfg);
+    if (mkdir(photo, 0755) != 0) goto out;
+    if (pf_jpeg_encode_rgb(jpeg_path, rgb, 2, 2, 90) != 0) goto out;
+    jf = fopen(jpeg_path, "rb");
+    if (!jf) goto out;
+    if (fseek(jf, 0, SEEK_END) != 0) goto out;
+    jpeg_len = (size_t)ftell(jf);
+    if (jpeg_len == 0 || jpeg_len > 1024 * 1024) goto out;
+    rewind(jf);
+    jpeg = (unsigned char *)malloc(jpeg_len);
+    if (!jpeg || fread(jpeg, 1, jpeg_len, jf) != jpeg_len) goto out;
+    fclose(jf);
+    jf = NULL;
+
+    memset(&opt, 0, sizeof opt);
+    opt.sharing_id = "AbCdEf";
+    opt.password = pw;
+    opt.sid = "sid-ZZ-do-not-log";
+    opt.n_items = 1;
+    opt.fail_list_offset = -1;
+    opt.jpeg = jpeg;
+    opt.jpeg_len = jpeg_len;
+    opt.sntp_mode = 4;
+    opt.sntp_stratum = 1;
+    g_live_now = 1893456000;
+    opt.sntp_unix = g_live_now;
+    pf_clock_test_hooks(live_now, live_set);
+    pf_time_test_verify(0);
+    pf_time_restart();
+    pf_time_test_floor_path(floor);
+    if (pf_mock_start(&mock, cfg, &opt) != 0) {
+        fprintf(stderr, "share mock start failed\n");
+        g_fail++;
+        goto out;
+    }
+    rf = fopen(resolv, "w");
+    if (!rf) goto out;
+    fprintf(rf, "nameserver 127.0.0.1:%d\n", pf_mock_dns_port(mock));
+    fclose(rf);
+    rf = NULL;
+    if (pf_mock_arm_ca(mock) != 0) {
+        fprintf(stderr, "share ca arm failed\n");
+        g_fail++;
+        goto out;
+    }
+    memset(&point, 0, sizeof point);
+    snprintf(point.qc_host, sizeof point.qc_host, "qc.test.local");
+    snprintf(point.relay_host, sizeof point.relay_host, "relay.test.local");
+    point.https_port = pf_mock_https_port(mock);
+    point.ntp_port = pf_mock_sntp_port(mock);
+    snprintf(point.resolv_path, sizeof point.resolv_path, "%s", resolv);
+    snprintf(point.photo_dir, sizeof point.photo_dir, "%s", photo);
+
+    wipe(user);
+    if (pf_prescale_file("out/test-photos/small.jpg", user, "one", "Album") != 0) goto out;
+    if (launch_prefs(cfg, user, inited, 30, 1) != 0) goto out;
+    launched = 1;
+    pf_source_live_test_point(&point);
+    be_source_test_use_live(1);
+
+    pf_app_test_submit_link(url, pw);
+    if (wait_screen("06s-synology-added") != 0) goto out;
+    if (secret_exact(secret, url, pw) != 0) {
+        fprintf(stderr, "secret missing or not mode 0600 after add\n");
+        g_fail++;
+        goto out;
+    }
+    if (access(extra, F_OK) == 0) {
+        fprintf(stderr, "per-id secret was written\n");
+        g_fail++;
+        goto out;
+    }
+    snprintf(stem, sizeof stem, "%s/sy-1.land.jpg", photo);
+    if (!index_has_tab(photo) || access(stem, R_OK) != 0) {
+        fprintf(stderr, "fetcher did not list a photo\n");
+        g_fail++;
+        goto out;
+    }
+    if (be_source_status("share1", &st) != BE_OK || st.sync != BE_SYNC_READY ||
+        strcmp(st.status_line, "Ready") != 0 ||
+        strcmp(st.subtitle, "Synology NAS · 1 photo") != 0) {
+        fprintf(stderr, "ready status \"%s\" / \"%s\" sync %d\n",
+                st.status_line, st.subtitle, (int)st.sync);
+        g_fail++;
+        goto out;
+    }
+    if (strcmp(pf_source_list_screen(0, 0), "05-sources") != 0 ||
+        strcmp(pf_source_list_screen(1, 0), "05s-settings-photo-sources") != 0 ||
+        strcmp(pf_source_detail_screen((int)st.sync), "07-source-detail") != 0) {
+        fprintf(stderr, "ready screens drifted\n");
+        g_fail++;
+        goto out;
+    }
+    if (show_settings() != 0) goto out;
+    if (tap_named("30-settings", "set.sources") != 0) goto out;
+    if (strcmp(pf_app_test_screen(), "05s-settings-photo-sources") != 0) {
+        fprintf(stderr, "sources opened %s\n", pf_app_test_screen());
+        g_fail++;
+        goto out;
+    }
+    render_now();
+    if (be_sources_list(list, 8, &nsrc) != BE_OK) goto out;
+    for (i = 0; i < nsrc; i++) {
+        if (strcmp(list[i].id, "share1") == 0) slot = i;
+    }
+    if (slot < 0 || pf_app_test_source_row(slot, &row) != 0 ||
+        strcmp(row.status, "Ready") != 0 ||
+        strcmp(row.subtitle, "Synology NAS · 1 photo") != 0 ||
+        row.status_color != PF_C_OK || row.icon != PF_ICON_CHECK) {
+        fprintf(stderr, "05s row slot %d \"%s\" / \"%s\"\n", slot, row.status, row.subtitle);
+        g_fail++;
+        goto out;
+    }
+    snprintf(rowname, sizeof rowname, "src[%d]", slot);
+    if (tap_named("05s-settings-photo-sources", rowname) != 0) goto out;
+    if (strcmp(pf_app_test_screen(), "07-source-detail") != 0) {
+        fprintf(stderr, "detail opened %s\n", pf_app_test_screen());
+        g_fail++;
+        goto out;
+    }
+    if (write_state_name(cfg, "storage_full") != 0) goto out;
+    if (tap_named("07-source-detail", "back") != 0) goto out;
+    if (strcmp(pf_app_test_screen(), "05s-settings-photo-sources") != 0) {
+        fprintf(stderr, "back from detail opened %s\n", pf_app_test_screen());
+        g_fail++;
+        goto out;
+    }
+    if (tap_named("05s-settings-photo-sources", rowname) != 0) goto out;
+    if (be_source_status("share1", &st) != BE_OK || st.sync != BE_SYNC_FULL ||
+        strcmp(pf_app_test_screen(), "07z-source-storage-full") != 0 ||
+        strcmp(pf_source_detail_screen((int)st.sync), "07z-source-storage-full") != 0) {
+        fprintf(stderr, "full screen %s sync %d\n", pf_app_test_screen(), (int)st.sync);
+        g_fail++;
+        goto out;
+    }
+    pf_synology_test_busy(1);
+    if (tap_named("07z-source-storage-full", "back") != 0) goto out;
+    if (be_source_status("share1", &st) != BE_OK || st.sync != BE_SYNC_SYNCING ||
+        strcmp(pf_app_test_screen(), "05y-settings-sources-syncing") != 0 ||
+        strcmp(pf_source_list_screen(1, 1), "05y-settings-sources-syncing") != 0 ||
+        strcmp(pf_source_detail_screen((int)st.sync), "07y-source-detail-syncing") != 0) {
+        fprintf(stderr, "syncing screen %s sync %d\n", pf_app_test_screen(), (int)st.sync);
+        g_fail++;
+        goto out;
+    }
+    if (tap_named("05y-settings-sources-syncing", rowname) != 0) goto out;
+    if (strcmp(pf_app_test_screen(), "07y-source-detail-syncing") != 0) {
+        fprintf(stderr, "syncing detail opened %s\n", pf_app_test_screen());
+        g_fail++;
+        goto out;
+    }
+    pf_synology_test_busy(0);
+
+    pf_app_test_submit_link(url, badpw);
+    if (wait_screen("06aw-synology-wrong-password") != 0) goto out;
+    if (secret_exact(secret, url, pw) != 0) {
+        fprintf(stderr, "wrong password rewrote the secret\n");
+        g_fail++;
+        goto out;
+    }
+    opt.login_code = 404;
+    pf_mock_update(mock, &opt);
+    pf_app_test_submit_link(url, pw);
+    if (wait_screen("06x-link-expired") != 0) goto out;
+    if (secret_exact(secret, url, pw) != 0) {
+        fprintf(stderr, "expired link rewrote the secret\n");
+        g_fail++;
+        goto out;
+    }
+    if (be_source_drop("share1", 0) != BE_OK || access(secret, F_OK) == 0) {
+        fprintf(stderr, "remove left the secret\n");
+        g_fail++;
+        goto out;
+    }
+    printf("share link ok\n");
+    rc = 0;
+out:
+    be_source_check_cancel();
+    pf_synology_test_busy(0);
+    be_source_test_use_live(0);
+    pf_source_live_test_point(NULL);
+    if (mock) pf_mock_stop(mock);
+    if (jf) fclose(jf);
+    if (rf) fclose(rf);
+    free(jpeg);
+    pf_ca_test_hook(NULL, NULL, 0);
+    pf_clock_test_hooks(NULL, NULL);
+    pf_time_test_verify(1);
+    pf_time_test_floor_path("/tmp/pf1007-sec-floor-absent");
+    if (launched) pf_app_test_close();
+    return rc;
+}
+
 void test_net(int *n, int *fail);
 void test_sec(int *n, int *fail);
 
@@ -3197,6 +3860,22 @@ int main(void) {
     }
     if (power_menu_closes(user, defs, &inited) != 0) {
         fprintf(stderr, "landscape power menu failed\n");
+        return 1;
+    }
+    if (power_hold_frame(user, defs, &inited) != 0) {
+        fprintf(stderr, "landscape power hold failed\n");
+        return 1;
+    }
+    if (wifi_row_states(user, &inited) != 0) {
+        fprintf(stderr, "landscape wifi rows failed\n");
+        return 1;
+    }
+    if (source_ready_row(user, &inited) != 0) {
+        fprintf(stderr, "landscape source row failed\n");
+        return 1;
+    }
+    if (share_link_e2e(user, &inited) != 0) {
+        fprintf(stderr, "landscape share link failed\n");
         return 1;
     }
 

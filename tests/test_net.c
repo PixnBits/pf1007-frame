@@ -688,6 +688,7 @@ static void test_share_urls(void) {
     char url[400], code[80], q[64], s[65];
     CHECK(strcmp(pf_synology_state_name(PF_SY_NOT_SUPPORTED), "not_supported") == 0);
     CHECK(strcmp(pf_synology_state_name(PF_SY_GOFILE), "gofile") == 0);
+    CHECK(strcmp(pf_synology_state_name(PF_SY_RELAY), "relay_down") == 0);
     expect_url(k_url, PF_SHARE_URL_OK, "share1", "AbCdEf");
     expect_url("https://share1.eu-1.quickconnect.to/photo/mo/sharing/AbCdEf",
                PF_SHARE_URL_OK, "share1", "AbCdEf");

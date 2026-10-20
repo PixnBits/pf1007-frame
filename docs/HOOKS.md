@@ -166,8 +166,8 @@ Frame creates the directories. The UI does not create `/run/pf1007`, `/var/lib/p
 | `/config/wifi.txt` | same | 0644 | `remember_wifi` in `backend/backend_fake.c` | `connected=` and `ssid=`. The fake backend. Not `wifi.conf`. |
 | `/config/secrets/wifi-<id>` | same | 0600 | `pf_store_secret_put("wifi", ...)` from the fake `be_wifi_connect` | Fake password file. Sanitized id (`secret_rel`). Not the frame file. |
 | `/config/secrets/wifi.conf` | same | 0600, owner UI uid | `store_saved` in `backend/wpa_ctrl.c` via `pf_config_write(..., secret=1)` | `v=1` and `network` blocks. Frame build only. The fake still uses `wifi.txt`. |
-| `/config/secrets/synology.conf` | same | 0600, owner UI uid | fake source check, or a hand-placed file | `share_url` and optional `password`. The fetcher reads this file. The frame `be_source_check_link` does not write it. |
-| `/config/synology.state` | same | 0644 | fetcher `write_state` | Status. The UI does not read it. NOT YET (item 4). |
+| `/config/secrets/synology.conf` | same | 0600, owner UI uid | frame and fake source add, or a hand-placed file | `share_url` and optional `password`. The fetcher reads this file. Add writes it only after the check is ok or a self-signed certificate is trusted. A group- or other-readable file is refused. |
+| `/config/synology.state` | same | 0644 | fetcher `write_state` | Status. Source screens read it for Ready, Problem, and storage full. The slideshow chip does not. NOT YET (item 4). |
 | `/config/ui/quick_restarts` | same | 0644 | `write_quick` in `platform/boot.c` | `count=` and `splash_ms=` (`splash_ms` is `CLOCK_REALTIME`). |
 | `/config/ui/upgrade_available` | same | 0644 | not written by this tree | Missing reads as 0 (`pf_boot_upgrade_available`). Non-zero does not increment the quick-restart count. |
 | `/data/photos` | survives reboot | UI uid | fetcher, and the operator | Renditions. Default photo dir. |
@@ -346,24 +346,24 @@ Nothing in this tree asks a root helper to reboot, power off, or factory-reset. 
 
 NOT YET (item 5). Proposed, not implemented: one line in `/run/pf1007/priv-request`, watched by a Frame root daemon. Verbs are `reboot`, `poweroff`, and `factory-reset`. No other verbs. The UI does not listen. No UNIX socket for this. DHCP is not a verb. Do not add this file until item 5.
 
-This tree listens on nothing. The frame build's wpa client is a connected `SOCK_DGRAM` (`SO_ACCEPTCONN` is 0), bound at `/run/pf1007/wpa/<pid>-<seq>`. That is the wpa client protocol, not a service. The fetcher opens outbound sockets only. `tests` do not open `/dev`. The photo-directory `inotify` fd is not a service socket. Screenshots, the simulator, and `pf1007-test` link `backend/backend_fake.c`, whose `be_wifi_fd` is -1. The frame binary links `backend/wifi_wpa.c` instead.
+This tree listens on nothing. The frame build's wpa client is two connected `SOCK_DGRAM` sockets (`SO_ACCEPTCONN` is 0). The command socket is bound at `/run/pf1007/wpa/<pid>-<seq>` and is used only for a request and its reply. The monitor socket is a second datagram and is the only one that sends `ATTACH`. Unsolicited `<N>` lines on the command socket are discarded. That is the wpa client protocol, not a service. The fetcher opens outbound sockets only. `tests` do not open `/dev`. The photo-directory `inotify` fd is not a service socket. Screenshots, the simulator, and `pf1007-test` link `backend/backend_fake.c`, whose `be_wifi_fd` and `be_wifi_mon_fd` are -1. The frame binary links `backend/wifi_wpa.c` instead.
 
 ## wpa_supplicant
 
-Implemented for the frame build. `Makefile` `FRAME_APP_SRCS` drops `backend/backend_fake.c` and `backend/share_secret.c` and links `backend/wpa_ctrl.c`, `backend/wifi_wpa.c`, and `backend/network.c`. Screenshots, the simulator, asan, and `pf1007-test` keep the fake. `backend/backend_stub.c` is still compiled by `make test` and is not linked.
+Implemented for the frame build. `Makefile` `FRAME_APP_SRCS` drops `backend/backend_fake.c` and links `backend/share_secret.c`, `backend/source_live.c`, `backend/wpa_ctrl.c`, `backend/wifi_wpa.c`, and `backend/network.c`. Screenshots and the simulator keep the fake. `pf1007-test` and asan keep the fake unless `be_source_test_use_live` is on. `backend/backend_stub.c` is still compiled by `make test` and is not linked.
 
 Frame's side, binding 2026-10-19:
 
 - `wpa_supplicant` runs without `update_config`. The client refuses `SAVE_CONFIG` (`q_push` in `backend/wpa_ctrl.c`).
 - At start, init generates the RAM wpa config from `/config/secrets/wifi.conf`.
 - Control socket: `ctrl_interface=DIR=/run/wpa_supplicant GROUP=pf1007`. Default path `/run/wpa_supplicant/wlan0`. Override with `PF_WPA_CTRL`.
-- The UI binds a connected datagram in `/run/pf1007/wpa/<pid>-<seq>` (`PF_RUN_DIR` overrides `/run/pf1007`). Mode of that directory is 0750. The socket is not listening. `pf_app_wpa_fd` is in the frame and simulator poll sets (`platform/fbdev_main.c`, `platform/sim_sdl.c`). The fake returns -1, so those builds add no fd.
+- The UI binds two connected datagrams under `/run/pf1007/wpa/` (`PF_RUN_DIR` overrides `/run/pf1007`). Mode of that directory is 0750. Neither socket is listening. The command socket answers only the matching request. The monitor socket sends `ATTACH` and receives events. `pf_app_wpa_fd` and `pf_app_wpa_mon_fd` are in the frame and simulator poll sets (`platform/fbdev_main.c`, `platform/sim_sdl.c`). The fake returns -1 for both, so those builds add no fd.
 - If `/run/pf1007` is missing, the client stays down and retries every 2 s. The UI does not create `/run/pf1007` or `/config`.
 
 `wifi.conf` (the frame build writes it; the fake does not):
 
 - Path `/config/secrets/wifi.conf` (`PF_CONFIG_DIR` or `/config`). Mode 0600. Owner is the UI uid. Directory mode 0700.
-- `psk` is the typed passphrase, not a derived 64-hex PSK. `SET_NETWORK psk` sends that passphrase as a quoted string. The log line is `pf1007: wpa <verb>` and never the argument.
+- `psk` in `wifi.conf` is the typed passphrase. `SET_NETWORK ssid` is always lowercase hex. `SET_NETWORK psk` is a quoted passphrase when it is 8–63 printable ASCII (`"` and `\` escaped), a 64-hex PSK when the typed value already is one, or a 64-hex PSK from PBKDF2-HMAC-SHA1(passphrase, ssid, 4096) otherwise. An unescaped `"` or `\` is never sent. Each command is logged as `pf1007: wpa <command>` with the psk argument replaced by `<redacted>`, then the reply as `pf1007: wpa OK`, `FAIL`, or `value`.
 - Write with `pf_config_write(..., secret=1)`: temp, fsync, rename, fsync the directory. Then touch `/run/pf1007/wpa-reapply` (create or update mtime). Order is rename, then touch. The touch file's bytes are ignored. Frame's root daemon watches that path with `IN_CREATE` and `IN_ATTRIB`, regenerates the RAM config, and reconfigures wpa.
 - If the touch fails, the creds stay saved and the next boot loads them. The UI logs `pf1007: wpa-reapply not touched` once and still reports the link up.
 
@@ -379,21 +379,21 @@ psk=<the typed passphrase>
 
 `ssid_hex` is two hex digits per octet so spaces and non-UTF-8 survive. `key_mgmt=NONE` omits `psk` (open network).
 
-Commands the client sends: `ATTACH`, `SCAN`, `SCAN passive=1`, `SCAN_RESULTS`, `STATUS`, `ADD_NETWORK`, `SET_NETWORK` (`ssid` as lowercase hex, `key_mgmt` `WPA-PSK` or `NONE`, `psk` quoted), `SELECT_NETWORK`, `REMOVE_NETWORK`, `ENABLE_NETWORK` (restore a saved id after a failed trial). Events it reads: `CTRL-EVENT-SCAN-RESULTS`, `CTRL-EVENT-CONNECTED`, `CTRL-EVENT-DISCONNECTED`, `CTRL-EVENT-SSID-TEMP-DISABLED`, `CTRL-EVENT-NETWORK-NOT-FOUND`.
+Commands the client sends: `ATTACH` (monitor socket only), `SCAN`, `SCAN passive=1`, `SCAN_RESULTS`, `STATUS`, `GET_CAPABILITY key_mgmt`, `ADD_NETWORK`, `SET_NETWORK` (`ssid` hex, `psk` as above, `key_mgmt` `NONE` or `WPA-PSK`, or `WPA-PSK WPA-PSK-SHA256` when the scan advertises PSK-SHA256 or SAE, plus `SAE` only when the capability reply lists it, and `ieee80211w 1` when PSK-SHA256 or SAE is advertised), `SELECT_NETWORK`, `REMOVE_NETWORK`, `ENABLE_NETWORK` (restore a saved id after a failed trial). `SELECT_NETWORK` returning OK does not finish the attempt. The client waits for `CTRL-EVENT-CONNECTED`, `CTRL-EVENT-SSID-TEMP-DISABLED`, or the 20 s join deadline before 04e. Events it reads: `CTRL-EVENT-SCAN-RESULTS`, `CTRL-EVENT-CONNECTED`, `CTRL-EVENT-DISCONNECTED`, `CTRL-EVENT-SSID-TEMP-DISABLED`, `CTRL-EVENT-NETWORK-NOT-FOUND`.
 
 Trial connect happens before the file is written, so screens 04 and 04e work with nothing saved. The file is written only after `wpa_state=COMPLETED` and `/etc/resolv.conf` (`PF_RESOLV_CONF`) appears or changes. `pf_sntp_gate` (`backend/network.c`) then runs; it returns 1. That join path does not step the clock. The fetcher's clock path is `pf1007-timeset` (Clock). Then the file, then the touch, then `pf_network_up` once. A wrong password, a missing network, a timeout, or a cancel does not write the file. After a reapply, or when the control socket goes away and comes back, the client reads `STATUS` again.
 
 Reply timeout is 2 s. A scan reply waits up to 15 s, association up to 20 s, resolv.conf up to 20 s. The pump does not block the UI thread. The UI does not run udhcpc. DHCP stays the root `wpa_cli -a` script.
 
-SAE-only networks are listed disabled ("Not supported yet") and are not tappable. A network that offers both PSK and SAE is connected as WPA-PSK. The client does not ask the running `wpa_supplicant` whether SAE is compiled in.
+SAE-only networks are listed disabled ("Not supported yet") and are not tappable. A network that advertises PSK-SHA256 or SAE is configured as `WPA-PSK WPA-PSK-SHA256`, with `SAE` added only when `GET_CAPABILITY key_mgmt` lists SAE as its own token, and with `ieee80211w 1`. A plain WPA2-PSK network stays `key_mgmt WPA-PSK`. 04e is used only after a real failure (a `FAIL` reply, `CTRL-EVENT-SSID-TEMP-DISABLED`, or the join deadline), not after `SELECT_NETWORK` returns OK.
 
 The fake store (`secrets/wifi-<sanitized ssid>` and `wifi.txt`) is not `wifi.conf` and does not touch `wpa-reapply`. N can still place `wifi.conf` by hand in this format before the first boot. The frame binary is the writer after a successful connect.
 
 ## Fetcher
 
-A thread inside `pf1007-ui` (`pf_synology_service_start`, `svc_main` in `src/sources/synology.c`). Not a separate process (Follow-up 6). Screenshots, the simulator, and tests do not start it. The source UI is not wired to it: `be_source_check_link` in `backend/wifi_wpa.c` returns not implemented. The fake used by screenshots, the simulator, and tests does write `secrets/synology.conf`.
+A thread inside `pf1007-ui` (`pf_synology_service_start`, `svc_main` in `src/sources/synology.c`). Not a separate process (Follow-up 6). Screenshots, the simulator, and tests do not start it. The frame build's `be_source_check_link` runs one `pf_synology_sync_once` on a worker thread (`backend/source_live.c`) and does not write the secret. Add writes `secrets/synology.conf` after that check returns ok or the operator trusts a self-signed certificate. Screenshots and the simulator stay on the fake. Tests stay on the fake unless `be_source_test_use_live` is on.
 
-`pf_slide_set_link` (`photo/slide.c`) is the producer of `PF_VIEW_WIFI` (`20w-no-wifi`) and `PF_VIEW_SYNC` (`20s-sync-problem`) that the UI calls. The frame UI calls it when `be_wifi_drives_link` is 1, with `sync_ok` 1, so 20w can appear and 20s does not. The fake returns 0, so screenshots, the simulator, and tests do not drive 20w from Wi-Fi. Tests still call it directly (`tests/test_task2.c`, `tests/test_task4.c`). The UI does not read `synology.state`. `photo_problem` in that file is the hook for the 20s chip. The chip is not wired from the file. NOT YET (item 4).
+`pf_slide_set_link` (`photo/slide.c`) is the producer of `PF_VIEW_WIFI` (`20w-no-wifi`) and `PF_VIEW_SYNC` (`20s-sync-problem`) that the UI calls. The frame UI calls it when `be_wifi_drives_link` is 1, with `sync_ok` 1, so 20w can appear and 20s does not. The fake returns 0, so screenshots, the simulator, and tests do not drive 20w from Wi-Fi. Tests still call it directly (`tests/test_task2.c`, `tests/test_task4.c`). Source list and detail screens read `synology.state` for Ready, Problem, and storage full. The slideshow does not. `photo_problem` in that file is the hook for the 20s chip. The chip is not wired from the file. NOT YET (item 4).
 
 | trigger | what that thread does |
 |---|---|
@@ -416,9 +416,9 @@ skip_since=%ld
 photo_problem=%d
 ```
 
-`state` is one of `need_config`, `bad_config`, `no_resolver`, `clock_closed`, `wrong_password`, `auth_failed`, `tls_failed`, `unreachable`, `ok`, `cancelled`, `fail`, `not_supported`, `gofile`, `storage_full` (`pf_synology_state_name`). `fail_count` is the password backoff only. `no_resolver` is the DNS-config failure. `unreachable` is the no-route / connect failure. There is no separate "no network" string.
+`state` is one of `need_config`, `bad_config`, `no_resolver`, `clock_closed`, `wrong_password`, `auth_failed`, `tls_failed`, `unreachable`, `ok`, `cancelled`, `fail`, `not_supported`, `gofile`, `storage_full`, `relay_down` (`pf_synology_state_name`). `fail_count` is the password backoff only. `no_resolver` is the DNS-config failure. `unreachable` is the no-route / connect failure. `relay_down` is a missing relay region or a non-zero `Serv.php` errno. There is no separate "no network" string.
 
-Secret file `<config>/secrets/synology.conf`, mode 0600, owner the UI uid. Keys `share_url` (required, at most 256 characters) and `password` (optional, at most 64, one line). Also `refresh_s`, `ntp`, `allow_public_resolver`, `resolver`. The setup UI on the fake writes this file when the link check succeeds or a self-signed certificate is trusted, and removes it when that source is removed. On the frame binary a hand-placed file is how the device gets the secret until the source UI is wired to the fetcher.
+Secret file `<config>/secrets/synology.conf`, mode 0600, owner the UI uid. Keys `share_url` (required, at most 256 characters) and `password` (optional, at most 64, one line). Also `refresh_s`, `ntp`, `allow_public_resolver`, `resolver`. The frame and the fake write this one file when the link check succeeds or a self-signed certificate is trusted, and remove it when that source is removed. `secrets/synology-<id>.conf` is not written. A hand-placed file in this shape still works. A group- or other-readable file is refused before the bytes are read.
 
 Network-up hook: `pf_network_up` in `backend/network.c`. No socket. The frame client calls it from `note_link` once `STATUS` is `COMPLETED`, resolv.conf has appeared or changed, `pf_sntp_gate` has returned, the creds file has been renamed, and `wpa-reapply` has been touched (a failed touch still calls it). The fake backend does not call it. `svc_main` does not call it. `pf_network_up_count` is for tests.
 
@@ -467,11 +467,11 @@ F1–F12, with Frame's answers of 2026-10-19. Each row is what Frame supplies.
 | F5 | `wpa_supplicant` on `wlan0`, no `update_config`. `ctrl_interface=DIR=/run/wpa_supplicant GROUP=pf1007`. Init builds the RAM config from `/config/secrets/wifi.conf`. Reapply: the UI writes that file, then touches `/run/pf1007/wpa-reapply`; a root daemon watches with inotify. The writer is `backend/wpa_ctrl.c`. The UI retries if the socket is absent. | `/run/wpa_supplicant/wlan0`, `/config/secrets/wifi.conf`, `/run/pf1007/wpa-reapply`, client dir `/run/pf1007/wpa` | wpa before the UI; the creds file after a successful connect, or a hand-placed file |
 | F6 | Root `wpa_cli -a` action script. On `CONNECTED`: `udhcpc -i wlan0 -s /usr/share/pf1007/udhcpc.script -q -n -t 5`. Release on `DISCONNECTED`. No privileged UI request for DHCP. | `/usr/share/pf1007/udhcpc.script` | Every association |
 | F7 | `/etc` is RAM. Only the udhcpc script writes `/etc/resolv.conf`. The fetcher reads up to 3 nameservers. | `/etc/resolv.conf` | After DHCP |
-| F8 | Outbound only: UDP 53, UDP 123, TCP 443. No listening socket in our processes. The wpa client socket is a connected datagram endpoint. Photo-dir inotify is not a service. | firewall; no inbound | Runtime |
+| F8 | Outbound only: UDP 53, UDP 123, TCP 443. No listening socket in our processes. The wpa client uses two connected datagram endpoints (commands and events). Photo-dir inotify is not a service. | firewall; no inbound | Runtime |
 | F9 | Start `/usr/bin/pf1007-ui` as the UI uid after the fb is up. Args may be omitted: config `/config` (`PF_CONFIG_DIR` or `--config-dir`), photos `/data/photos` (`--photo-dir`, else `<config>/photo_dir`, else the default). `SIGTERM` exits 0 within 1 s, joins the photo worker and the fetcher, and removes the ready file and the heartbeat file. Do not pass `--screen`. Ready is `/run/pf1007/pf1007-ui.ready` after the first servicing frame past B0. Heartbeat and healthy are the files in Heartbeat and Healthy. Supervisor as in Exit codes. The 2-minute commit reads healthy; bootcount and `upgrade_available=0` stay on that script. The fetcher thread starts with the UI when uid is not 0. | `pf1007-ui`, `/run/pf1007/pf1007-ui.ready`, `/run/pf1007/pf1007-ui.heartbeat`, `/run/pf1007/pf1007-ui.healthy` | Every boot |
 | F10 | `getrandom` must not block. TLS and DNS call it. | kernel CRNG | Before the first fetch |
 | F11 | stderr to the journal or serial, never `/dev/fb0`. No passwords, session ids, or share links in the log. | journal | Runtime |
-| F12 | USB serial root shell in dev and test images only. None on the shipped image (item 8). The fake setup UI writes `/config/secrets/synology.conf` on success. The frame binary's source check does not; until that call is wired, N places the file by hand, mode 0600, owner the UI uid. The fetcher thread reads that file. | `/config/secrets/synology.conf` | Dev images; hand-placed on the frame until the source UI is wired |
+| F12 | USB serial root shell in dev and test images only. None on the shipped image (item 8). The frame and the fake write `/config/secrets/synology.conf` when a share link is added, mode 0600, owner the UI uid. The fetcher thread reads that file. A hand-placed file in the same shape still works. | `/config/secrets/synology.conf` | Dev images; also written by the source UI |
 
 `synology.conf` for that hand placement:
 
@@ -480,4 +480,4 @@ share_url=<QuickConnect share URL>
 password=<share password or empty>
 ```
 
-Out of scope for this contract, and not built here: SPEC §19 gaps (including the time-zone and sleep-time pickers), accelerometer auto-rotation, button corner radius, the separate fetcher process (Follow-up 6), status chips fed by `synology.state` (item 4), reboot / poweroff / factory reset (item 5), and wiring `be_source_check_link` to the fetcher. The wpa client is the frame build (`backend/wpa_ctrl.c`).
+Out of scope for this contract, and not built here: SPEC §19 gaps (including the time-zone and sleep-time pickers), accelerometer auto-rotation, button corner radius, the separate fetcher process (Follow-up 6), status chips fed by `synology.state` (item 4), and reboot / poweroff / factory reset (item 5). The wpa client and the share-link check are the frame build (`backend/wpa_ctrl.c`, `backend/source_live.c`).

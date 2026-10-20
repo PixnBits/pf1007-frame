@@ -1363,6 +1363,26 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
         place_icon(scr, e, icon, side, icon_level_for(e), color);
     }
 
+    if (g_opt && g_opt->wifi_mark_n > 0) {
+        int m;
+        int nmark = g_opt->wifi_mark_n;
+        if (nmark > 8) nmark = 8;
+        for (m = 0; m < nmark; m++) {
+            pf_el_t mark;
+            int side;
+            memset(&mark, 0, sizeof mark);
+            mark.kind = PF_EL_ICON;
+            mark.x = g_opt->wifi_mark[m].x;
+            mark.y = g_opt->wifi_mark[m].y;
+            mark.w = g_opt->wifi_mark[m].w > 0 ? g_opt->wifi_mark[m].w : 32;
+            mark.h = g_opt->wifi_mark[m].h > 0 ? g_opt->wifi_mark[m].h : 32;
+            mark.icon = g_opt->wifi_mark[m].icon;
+            mark.color = g_opt->wifi_mark[m].color;
+            side = mark.w > mark.h ? mark.w : mark.h;
+            place_icon(scr, &mark, mark.icon, side, 0, mark.color);
+        }
+    }
+
     for (i = 0; i < layout->n; i++) {
         const pf_el_t *e = &layout->els[i];
         if (el_hidden(e)) continue;

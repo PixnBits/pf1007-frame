@@ -63,6 +63,7 @@ const char *pf_synology_state_name(int st) {
     case PF_SY_NOT_SUPPORTED: return "not_supported";
     case PF_SY_GOFILE: return "gofile";
     case PF_SY_STORAGE_FULL: return "storage_full";
+    case PF_SY_RELAY: return "relay_down";
     default: return "fail";
     }
 }
@@ -251,28 +252,6 @@ static int json_quote(const char *s, char *out, size_t n) {
     return 0;
 }
 
-static int lower_eq(const char *s, size_t n, const char *lit) {
-    size_t i;
-    for (i = 0; lit[i]; i++) {
-        unsigned char c;
-        if (i >= n) return 0;
-        c = (unsigned char)s[i];
-        if (c >= 'A' && c <= 'Z') c = (unsigned char)(c - 'A' + 'a');
-        if (c != (unsigned char)lit[i]) return 0;
-    }
-    return i == n;
-}
-
-static int contains_ci(const char *s, size_t n, const char *lit) {
-    size_t ln = strlen(lit);
-    size_t i;
-    if (ln == 0 || n < ln) return 0;
-    for (i = 0; i + ln <= n; i++) {
-        if (lower_eq(s + i, ln, lit)) return 1;
-    }
-    return 0;
-}
-
 static int is_alnum_c(unsigned char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
 }
@@ -305,218 +284,11 @@ static int share_code_ok(const char *s) {
     return 1;
 }
 
-static int is_ipv4(const char *s, size_t n) {
-    int parts = 0;
-    size_t i = 0;
-    if (n == 0 || n > 15) return 0;
-    while (i < n && parts < 4) {
-        unsigned int v = 0;
-        int digits = 0;
-        if (s[i] < '0' || s[i] > '9') return 0;
-        while (i < n && s[i] >= '0' && s[i] <= '9') {
-            v = v * 10u + (unsigned)(s[i] - '0');
-            if (v > 255) return 0;
-            i++;
-            digits++;
-            if (digits > 3) return 0;
-        }
-        parts++;
-        if (parts == 4) return i == n;
-        if (i >= n || s[i] != '.') return 0;
-        i++;
-    }
-    return 0;
-}
-
-static int host_is_gofile(const char *host, size_t n) {
-    /* gofile.me is 9 characters. A subdomain ends with ".gofile.me". */
-    if (lower_eq(host, n, "gofile.me")) return 1;
-    if (n >= 11 && host[n - 10] == '.' && lower_eq(host + (n - 9), 9, "gofile.me")) return 1;
-    return 0;
-}
-
-/* 0 when the host is not an exact QuickConnect form. Writes the ID on success. */
-static int qc_host_id(const char *host, size_t n, char *qc_id, size_t qc_n) {
-    const char *lab[5];
-    size_t ln[5];
-    int count = 0;
-    size_t i = 0;
-    const char *id;
-    size_t idn;
-    if (n == 0 || host[n - 1] == '.') return 0;
-    while (i < n) {
-        size_t start = i;
-        if (count >= 5) return 0;
-        while (i < n && host[i] != '.') i++;
-        if (i == start) return 0;
-        lab[count] = host + start;
-        ln[count] = i - start;
-        count++;
-        if (i < n && host[i] == '.') i++;
-    }
-    if (count == 3 && lower_eq(lab[1], ln[1], "quickconnect") && lower_eq(lab[2], ln[2], "to")) {
-        id = lab[0];
-        idn = ln[0];
-    } else if (count == 4 && lower_eq(lab[2], ln[2], "quickconnect") && lower_eq(lab[3], ln[3], "to") &&
-               label_ok(lab[1], ln[1])) {
-        id = lab[0];
-        idn = ln[0];
-    } else {
-        return 0;
-    }
-    if (!label_ok(id, idn) || idn + 1 > qc_n) return 0;
-    memcpy(qc_id, id, idn);
-    qc_id[idn] = 0;
-    return 1;
-}
-
-/* Extra path after the share code: safe segments only. Stops at ? or #. */
-static int extra_path_ok(const char *p) {
-    if (*p == 0 || *p == '?' || *p == '#') return 1;
-    if (*p != '/') return 0;
-    while (*p && *p != '?' && *p != '#') {
-        const char *seg;
-        size_t sl;
-        if (*p != '/') return 0;
-        p++;
-        seg = p;
-        while (*p && *p != '/' && *p != '?' && *p != '#') {
-            unsigned char c = (unsigned char)*p;
-            if (c == '\\' || c == ' ' || c == '@' || c == '%' || c < 0x20 || c == 0x7f) return 0;
-            p++;
-        }
-        sl = (size_t)(p - seg);
-        if (sl == 0) return 0;
-        if (sl == 1 && seg[0] == '.') return 0;
-        if (sl == 2 && seg[0] == '.' && seg[1] == '.') return 0;
-    }
-    return 1;
-}
-
-static int path_share_code(const char *path, char *sharing, size_t sharing_n) {
-    const char *code;
-    size_t cn = 0, i;
-    if (!path || path[0] != '/') return 0;
-    if (strncmp(path, "/photo/mo/sharing/", 18) == 0) code = path + 18;
-    else if (strncmp(path, "/mo/sharing/", 12) == 0) code = path + 12;
-    else return 0;
-    while (code[cn] && code[cn] != '/' && code[cn] != '?' && code[cn] != '#') cn++;
-    if (cn < 6 || cn > 64 || cn + 1 > sharing_n) return 0;
-    for (i = 0; i < cn; i++) {
-        if (!is_alnum_c((unsigned char)code[i])) return 0;
-    }
-    if (!extra_path_ok(code + cn)) return 0;
-    memcpy(sharing, code, cn);
-    sharing[cn] = 0;
-    return 1;
-}
-
 int pf_synology_parse_share_url(const char *url, char *qc_id, size_t qc_n,
                                 char *sharing_id, size_t sharing_n) {
-    char buf[257];
-    const char *auth, *auth_end, *hostport, *path, *host;
-    size_t n, i, host_n;
-    int has_user = 0, has_scheme = 0, https = 0, saw_port = 0;
-    char portbuf[8];
-    char qc[64], share[65];
-
-    if (qc_id && qc_n > 0) qc_id[0] = 0;
-    if (sharing_id && sharing_n > 0) sharing_id[0] = 0;
-    if (!url || !qc_id || qc_n < 64 || !sharing_id || sharing_n < 65) return PF_SHARE_URL_BAD;
-
-    /* The whole link is printable ASCII. Spaces and controls are bad_config,
-       including on a gofile host. Query and fragment are still ignored. */
-    n = strlen(url);
-    if (n == 0 || n > 256) return PF_SHARE_URL_BAD;
-    for (i = 0; i < n; i++) {
-        unsigned char c = (unsigned char)url[i];
-        if (c < 0x21 || c > 0x7e) return PF_SHARE_URL_BAD;
-    }
-    memcpy(buf, url, n);
-    buf[n] = 0;
-
-    {
-        const char *sep = strstr(buf, "://");
-        if (sep) {
-            has_scheme = 1;
-            https = lower_eq(buf, (size_t)(sep - buf), "https");
-            auth = sep + 3;
-        } else {
-            auth = buf;
-        }
-    }
-    if (!auth[0]) return PF_SHARE_URL_BAD;
-
-    auth_end = auth;
-    while (*auth_end && *auth_end != '/' && *auth_end != '?' && *auth_end != '#') auth_end++;
-    path = (*auth_end == '/') ? auth_end : NULL;
-
-    {
-        const char *at = NULL;
-        const char *q;
-        for (q = auth; q < auth_end; q++) {
-            if (*q == '@') at = q;
-        }
-        if (at) {
-            has_user = 1;
-            hostport = at + 1;
-        } else {
-            hostport = auth;
-        }
-    }
-    if (hostport >= auth_end) return PF_SHARE_URL_BAD;
-    if (hostport[0] == '[') return PF_SHARE_URL_BAD;
-
-    {
-        int colons = 0;
-        const char *c;
-        const char *colon = NULL;
-        for (c = hostport; c < auth_end; c++) {
-            if (*c == ':') {
-                colons++;
-                colon = c;
-            }
-        }
-        if (colons > 1) return PF_SHARE_URL_BAD;
-        if (colons == 1) {
-            size_t pn;
-            host = hostport;
-            host_n = (size_t)(colon - hostport);
-            saw_port = 1;
-            pn = (size_t)(auth_end - colon - 1);
-            if (pn == 0 || pn >= sizeof portbuf) return PF_SHARE_URL_BAD;
-            memcpy(portbuf, colon + 1, pn);
-            portbuf[pn] = 0;
-        } else {
-            host = hostport;
-            host_n = (size_t)(auth_end - hostport);
-        }
-    }
-    if (host_n == 0 || host_n > 253) return PF_SHARE_URL_BAD;
-
-    /* gofile.me is rejected before scheme, userinfo, and port, and is never fetched. */
-    if (host_is_gofile(host, host_n)) return PF_SHARE_URL_GOFILE;
-    if (has_user) return PF_SHARE_URL_BAD;
-    if (!has_scheme || !https) return PF_SHARE_URL_BAD;
-    if (saw_port && strcmp(portbuf, "443") != 0) return PF_SHARE_URL_BAD;
-    if (is_ipv4(host, host_n)) return PF_SHARE_URL_BAD;
-
-    if (qc_host_id(host, host_n, qc, sizeof qc)) {
-        if (!path || !path_share_code(path, share, sizeof share)) return PF_SHARE_URL_BAD;
-        memcpy(qc_id, qc, strlen(qc) + 1);
-        memcpy(sharing_id, share, strlen(share) + 1);
-        return PF_SHARE_URL_OK;
-    }
-    if (contains_ci(host, host_n, "quickconnect")) return PF_SHARE_URL_BAD;
-    {
-        char htmp[254];
-        if (host_n >= sizeof htmp) return PF_SHARE_URL_BAD;
-        memcpy(htmp, host, host_n);
-        htmp[host_n] = 0;
-        if (host_ok(htmp)) return PF_SHARE_URL_NOT_SUPPORTED;
-    }
-    return PF_SHARE_URL_BAD;
+    return pf_share_url_classify(url, qc_id, qc_n, sharing_id, sharing_n, NULL, 0);
 }
+
 
 /* Format skips in the current hour. fail_count stays the password backoff. */
 static int g_skip_n;
@@ -1559,7 +1331,7 @@ static int sync_inner(pf_sy_cfg *cfg) {
         {
             const char *ev = json_value(mem, mem + strlen(mem), "errno");
             if (ev && atoi(ev) != 0) {
-                st = PF_SY_UNREACHABLE;
+                st = PF_SY_RELAY;
                 goto done;
             }
         }
@@ -1567,7 +1339,7 @@ static int sync_inner(pf_sy_cfg *cfg) {
             const char *v = json_value(mem, mem + strlen(mem), "relay_region");
             if (!v || json_str(v, mem + strlen(mem), region, sizeof region) != 0 || !id_ok(region)) {
                 pf_logf("synology relay region missing");
-                st = PF_SY_UNREACHABLE;
+                st = PF_SY_RELAY;
                 goto done;
             }
         }
@@ -1935,16 +1707,33 @@ int pf_synology_load_file(const char *path, pf_sy_cfg *cfg) {
     return PF_SY_OK;
 }
 
+static volatile sig_atomic_t g_pass_busy;
+
+int pf_synology_pass_busy(void) { return g_pass_busy != 0; }
+
+void pf_synology_test_busy(int on) { g_pass_busy = on ? 1 : 0; }
+
 int pf_synology_sync_once(pf_sy_cfg *cfg) {
     int st;
     if (!cfg) return PF_SY_FAIL;
+    g_pass_busy = 1;
     st = sync_inner(cfg);
+    g_pass_busy = 0;
     pf_wipe(cfg->password, sizeof cfg->password);
     return st;
 }
 
 static char g_cfgdir[512];
 static char g_photodir[512];
+
+int pf_synology_copy_photo_dir(char *out, size_t n) {
+    if (!out || n == 0) return -1;
+    out[0] = 0;
+    if (!g_photodir[0]) return -1;
+    snprintf(out, n, "%s", g_photodir);
+    return 0;
+}
+
 static pthread_t g_th;
 static int g_on;
 static volatile sig_atomic_t g_stop;

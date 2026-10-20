@@ -1,5 +1,8 @@
 #define _POSIX_C_SOURCE 200809L
 #include "backend.h"
+#ifdef PF_SOURCE_LIVE
+#include "source_live.h"
+#endif
 #include "store.h"
 #include "share_link.h"
 #include "share_secret.h"
@@ -286,6 +289,10 @@ be_status_t be_source_remove(const char *id, int keep_photos) {
 
 #define SRC_CAP 32
 
+#ifdef PF_SOURCE_LIVE
+static int g_use_live;
+#endif
+
 static be_link_result_t g_forced = BE_LINK_NONE;
 static int g_src_delay;
 static int g_src_wifi = 1;
@@ -303,6 +310,7 @@ typedef struct {
     char id[64];
     int used;
     int selfsigned;
+    int photos;
     be_sync_t sync;
 } src_meta_t;
 
@@ -477,7 +485,18 @@ static void read_link_file(const char *rel, int *has_pw, char *tail, size_t tail
     wipe_mem(buf, sizeof buf);
 }
 
+void be_source_test_use_live(int on) {
+#ifdef PF_SOURCE_LIVE
+    g_use_live = on ? 1 : 0;
+#else
+    (void)on;
+#endif
+}
+
 be_status_t be_source_check_link(const char *url, const char *password) {
+#ifdef PF_SOURCE_LIVE
+    if (g_use_live) return pf_source_live_check_link(url, password);
+#endif
     pf_share_link_t link;
     pf_link_status_t fmt;
     size_t pw_n;
@@ -515,6 +534,9 @@ be_status_t be_source_check_link(const char *url, const char *password) {
 }
 
 int be_source_check_poll(int64_t now_ms, be_link_result_t *result) {
+#ifdef PF_SOURCE_LIVE
+    if (g_use_live) return pf_source_live_check_poll(now_ms, result);
+#endif
     if (!g_check_done) {
         if (!g_check_on) return 0;
         if (g_deadline == 0) g_deadline = now_ms + (int64_t)g_src_delay;
@@ -528,6 +550,12 @@ int be_source_check_poll(int64_t now_ms, be_link_result_t *result) {
 }
 
 void be_source_check_cancel(void) {
+#ifdef PF_SOURCE_LIVE
+    if (g_use_live) {
+        pf_source_live_check_cancel();
+        return;
+    }
+#endif
     g_check_on = 0;
     g_check_done = 0;
     g_result = BE_LINK_NONE;
@@ -539,11 +567,13 @@ void be_source_check_cancel(void) {
 }
 
 be_status_t be_source_add(const char *url, const char *password) {
+#ifdef PF_SOURCE_LIVE
+    if (g_use_live) return pf_source_live_add(url, password);
+#endif
     pf_share_link_t link;
     char rel[192];
     char extra[192];
     char pid[64];
-    int primary;
     int rc;
     be_source_t row;
     src_meta_t *m;
@@ -558,14 +588,11 @@ be_status_t be_source_add(const char *url, const char *password) {
         fprintf(stderr, "pf1007: source secret refused\n");
         return BE_ERR;
     }
-    primary = (rc != 0) || strcmp(pid, link.qc_id) == 0;
-    if (primary) snprintf(rel, sizeof rel, "secrets/synology.conf");
-    else id_file(rel, sizeof rel, link.qc_id);
+    (void)pid;
+    snprintf(rel, sizeof rel, "secrets/synology.conf");
     if (pf_share_secret_write(rel, link.url, password) != 0) return BE_ERR;
-    if (primary) {
-        id_file(extra, sizeof extra, link.qc_id);
-        pf_config_remove(extra);
-    }
+    id_file(extra, sizeof extra, link.qc_id);
+    pf_config_remove(extra);
     memset(&row, 0, sizeof row);
     snprintf(row.id, sizeof row.id, "%s", link.qc_id);
     snprintf(row.kind, sizeof row.kind, "synology");
@@ -612,6 +639,9 @@ static int promote_next(void) {
 }
 
 be_status_t be_source_drop(const char *id, int keep_photos) {
+#ifdef PF_SOURCE_LIVE
+    if (g_use_live) return pf_source_live_drop(id, keep_photos);
+#endif
     char pid[64];
     char rel[192];
     char crel[128];
@@ -659,6 +689,9 @@ be_status_t be_source_drop(const char *id, int keep_photos) {
 }
 
 be_status_t be_source_status(const char *id, be_source_status_t *out) {
+#ifdef PF_SOURCE_LIVE
+    if (g_use_live) return pf_source_live_status(id, out);
+#endif
     be_source_t row;
     src_meta_t *m;
     char rel[192];
@@ -696,8 +729,12 @@ be_status_t be_source_status(const char *id, be_source_status_t *out) {
         snprintf(out->subtitle, sizeof out->subtitle, "The frame is full");
     else if (sync == BE_SYNC_PROBLEM)
         snprintf(out->subtitle, sizeof out->subtitle, "Problem");
-    else
-        snprintf(out->subtitle, sizeof out->subtitle, "Synology NAS");
+    else {
+        int n = m ? m->photos : 0;
+        if (n < 0) n = 0;
+        snprintf(out->subtitle, sizeof out->subtitle, "Synology NAS · %d photo%s",
+                 n, n == 1 ? "" : "s");
+    }
     (void)row;
     return BE_OK;
 }
@@ -709,6 +746,11 @@ void be_source_script_wifi(int up) { g_src_wifi = up ? 1 : 0; }
 void be_source_script_sync(const char *id, be_sync_t state) {
     src_meta_t *m = meta_slot(id, 1);
     if (m) m->sync = state;
+}
+
+void be_source_script_photos(const char *id, int n) {
+    src_meta_t *m = meta_slot(id, 1);
+    if (m) m->photos = n < 0 ? 0 : n;
 }
 
 be_status_t be_prefs_get(be_prefs_t *prefs) {
@@ -732,6 +774,7 @@ be_status_t be_setup_done(void) {
 }
 
 int be_wifi_fd(void) { return -1; }
+int be_wifi_mon_fd(void) { return -1; }
 void be_wifi_pump(int64_t now_ms) { (void)now_ms; }
 int be_wifi_connect_busy(void) { return 0; }
 int be_wifi_connect_phase(void) { return -1; }

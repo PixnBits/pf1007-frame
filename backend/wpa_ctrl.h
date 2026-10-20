@@ -30,6 +30,8 @@ void pf_wpa_free(pf_wpa_t *w);
 void pf_wpa_set_paths(pf_wpa_t *w, const char *ctrl, const char *run, const char *resolv);
 
 int pf_wpa_fd(const pf_wpa_t *w);
+/* Event socket. ATTACH lives here. -1 until the control path is open. */
+int pf_wpa_mon_fd(const pf_wpa_t *w);
 void pf_wpa_pump(pf_wpa_t *w, int64_t now_ms);
 uint32_t pf_wpa_next_ms(const pf_wpa_t *w, int64_t now_ms);
 

@@ -30,8 +30,10 @@ void pf_app_jump(const char *id);
 uint32_t pf_app_next_ms(void);
 int pf_app_wake_fd(void);
 void pf_app_wake_drain(void);
-/* wpa control datagram. -1 when the fake backend is linked or the socket is down. */
+/* wpa control datagrams. -1 when the fake backend is linked or the socket is down.
+   The monitor fd is the ATTACH socket. Commands use pf_app_wpa_fd. */
 int pf_app_wpa_fd(void);
+int pf_app_wpa_mon_fd(void);
 void pf_app_wpa_drain(void);
 /* inotify on the user photo directory while defaults are showing. -1 if unused. */
 int pf_app_watch_fd(void);
@@ -69,6 +71,26 @@ void pf_app_test_settings_done(void);
 void pf_app_test_open_wifi(void);
 /* Live label for a widget on the current screen, or the layout string. */
 const char *pf_app_test_text(const char *name);
+/* Live Wi-Fi row on the current page. 0 filled, -1 when that slot is empty. */
+typedef struct {
+    char meta[64];
+    int name_color;
+    int meta_color;
+    int tappable;
+    int arrow;
+    int check;
+} pf_app_wifi_row_t;
+int pf_app_test_wifi_row(int slot, pf_app_wifi_row_t *out);
+/* Live photo-source row. 0 filled, -1 when that slot is empty. */
+typedef struct {
+    char status[80];
+    char subtitle[96];
+    int status_color;
+    int icon;
+} pf_app_source_row_t;
+int pf_app_test_source_row(int slot, pf_app_source_row_t *out);
+/* Sets the link and password, opens 06a, and starts the check. */
+void pf_app_test_submit_link(const char *url, const char *password);
 /* 1 when the worker holds exactly the cache budget, scratch is free, and
    both neighbour slots have a panel plane in the active orientation. */
 /* 1 when the worker holds exactly the cache budget, scratch is free, and

@@ -4,6 +4,8 @@
 #include "config.h"
 #include "network.h"
 
+#include "mbedtls/md.h"
+
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,7 +18,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-#define PF_WPA_Q 8
+#define PF_WPA_Q 16
 #define PF_WPA_CMD 384
 #define PF_WPA_AP 32
 #define PF_WPA_SAVED 8
@@ -29,12 +31,18 @@
 
 struct pf_wpa {
     int fd;
+    int mon_fd;
     char ctrl[108];
     char run[108];
     char resolv[108];
     char client[108];
+    char client_mon[108];
     int seq;
     int attached;
+    int mon_waiting;
+    int64_t mon_sent_at;
+    int cap_known;
+    int cap_sae;
     int radio_down;
     int64_t retry_at;
 
@@ -51,6 +59,7 @@ struct pf_wpa {
     be_status_t scan_st;
     int64_t scan_deadline;
     be_wifi_ap_t aps[PF_WPA_AP];
+    char ap_flags[PF_WPA_AP][160];
     int nap;
     int cache_valid;
 
@@ -93,6 +102,7 @@ pf_wpa_t *pf_wpa_new(void) {
     pf_wpa_t *w = calloc(1, sizeof *w);
     if (!w) return NULL;
     w->fd = -1;
+    w->mon_fd = -1;
     w->radio_down = 1;
     w->trial_id = -1;
     w->saved_id = -1;
@@ -108,10 +118,17 @@ static void clear_secret(pf_wpa_t *w) {
 
 static void drop_socket(pf_wpa_t *w, int64_t now) {
     if (w->fd >= 0) close(w->fd);
+    if (w->mon_fd >= 0) close(w->mon_fd);
     w->fd = -1;
+    w->mon_fd = -1;
     if (w->client[0]) unlink(w->client);
+    if (w->client_mon[0]) unlink(w->client_mon);
     w->client[0] = 0;
+    w->client_mon[0] = 0;
     w->attached = 0;
+    w->mon_waiting = 0;
+    w->cap_known = 0;
+    w->cap_sae = 0;
     w->waiting = 0;
     w->qn = 0;
     w->qh = 0;
@@ -132,7 +149,9 @@ static void drop_socket(pf_wpa_t *w, int64_t now) {
 void pf_wpa_free(pf_wpa_t *w) {
     if (!w) return;
     if (w->fd >= 0) close(w->fd);
+    if (w->mon_fd >= 0) close(w->mon_fd);
     if (w->client[0]) unlink(w->client);
+    if (w->client_mon[0]) unlink(w->client_mon);
     clear_secret(w);
     free(w);
 }
@@ -145,6 +164,7 @@ void pf_wpa_set_paths(pf_wpa_t *w, const char *ctrl, const char *run, const char
 }
 
 int pf_wpa_fd(const pf_wpa_t *w) { return w ? w->fd : -1; }
+int pf_wpa_mon_fd(const pf_wpa_t *w) { return w ? w->mon_fd : -1; }
 int pf_wpa_scan_busy(const pf_wpa_t *w) { return w && w->scan_on; }
 int pf_wpa_scan_starts(const pf_wpa_t *w) { return w ? w->scan_starts : 0; }
 int pf_wpa_connect_busy(const pf_wpa_t *w) { return w && w->conn_on; }
@@ -172,6 +192,7 @@ uint32_t pf_wpa_next_ms(const pf_wpa_t *w, int64_t now) {
     if (!w) return ms;
     if (w->radio_down) ms = sooner(ms, w->retry_at, now);
     if (w->waiting) ms = sooner(ms, w->sent_at + PF_CMD_MS, now);
+    if (w->mon_waiting) ms = sooner(ms, w->mon_sent_at + PF_CMD_MS, now);
     if (w->scan_on) ms = sooner(ms, w->scan_deadline, now);
     if (w->conn_on) ms = sooner(ms, w->phase_deadline, now);
     return ms;
@@ -191,16 +212,37 @@ static int q_push(pf_wpa_t *w, const char *cmd) {
     return 0;
 }
 
-static void log_verb(const char *cmd) {
-    char verb[32];
-    int i = 0;
+/* Command text with the psk argument replaced. Reply class is OK, FAIL, or value. */
+static void redact_cmd(char *dst, size_t n, const char *cmd) {
+    const char *p;
+    size_t keep;
+    if (!dst || n == 0) return;
+    dst[0] = 0;
     if (!cmd) return;
-    while (cmd[i] && cmd[i] != ' ' && i < (int)sizeof verb - 1) {
-        verb[i] = cmd[i];
-        i++;
+    p = strstr(cmd, " psk ");
+    if (!p) {
+        snprintf(dst, n, "%s", cmd);
+        return;
     }
-    verb[i] = 0;
-    fprintf(stderr, "pf1007: wpa %s\n", verb);
+    keep = (size_t)(p - cmd) + 5;
+    if (keep >= n) keep = n - 1;
+    memcpy(dst, cmd, keep);
+    dst[keep] = 0;
+    snprintf(dst + keep, n - keep, "<redacted>");
+}
+
+static void log_cmd(const char *cmd) {
+    char line[PF_WPA_CMD];
+    redact_cmd(line, sizeof line, cmd);
+    fprintf(stderr, "pf1007: wpa %s\n", line);
+    memset(line, 0, sizeof line);
+}
+
+static void log_reply(const char *msg) {
+    const char *kind = "value";
+    if (msg && strncmp(msg, "OK", 2) == 0) kind = "OK";
+    else if (msg && strncmp(msg, "FAIL", 4) == 0) kind = "FAIL";
+    fprintf(stderr, "pf1007: wpa %s\n", kind);
 }
 
 static int ensure_client_dir(pf_wpa_t *w) {
@@ -212,38 +254,30 @@ static int ensure_client_dir(pf_wpa_t *w) {
     return 0;
 }
 
-static int try_open(pf_wpa_t *w, int64_t now) {
+/* The one pathname bind. Command and event sockets both use it. */
+static int bind_client(int fd, const struct sockaddr_un *local) {
+    return bind(fd, (const struct sockaddr *)local, sizeof *local);
+}
+
+static int open_dgram(pf_wpa_t *w, int *out_fd, char *path, size_t path_n) {
     struct sockaddr_un local, remote;
-    int fd;
-    if (w->fd >= 0) return 0;
-    if (ensure_client_dir(w) != 0) {
-        w->radio_down = 1;
-        w->retry_at = now + PF_RETRY_MS;
-        return -1;
-    }
+    char tmp[180];
+    int fd, nw;
     fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
-    if (fd < 0) {
-        w->retry_at = now + PF_RETRY_MS;
-        return -1;
-    }
+    if (fd < 0) return -1;
     memset(&local, 0, sizeof local);
     local.sun_family = AF_UNIX;
-    {
-        char path[180];
-        int nw = snprintf(path, sizeof path, "%s/wpa/%ld-%d", w->run, (long)getpid(), w->seq++);
-        if (nw < 1 || nw >= (int)sizeof local.sun_path) {
-            close(fd);
-            w->retry_at = now + PF_RETRY_MS;
-            return -1;
-        }
-        memcpy(w->client, path, (size_t)nw + 1);
-        memcpy(local.sun_path, path, (size_t)nw + 1);
-    }
-    unlink(w->client);
-    if (bind(fd, (struct sockaddr *)&local, sizeof local) != 0) {
+    nw = snprintf(tmp, sizeof tmp, "%s/wpa/%ld-%d", w->run, (long)getpid(), w->seq++);
+    if (nw < 1 || nw >= (int)sizeof local.sun_path || (size_t)nw >= path_n) {
         close(fd);
-        w->client[0] = 0;
-        w->retry_at = now + PF_RETRY_MS;
+        return -1;
+    }
+    memcpy(path, tmp, (size_t)nw + 1);
+    memcpy(local.sun_path, tmp, (size_t)nw + 1);
+    unlink(path);
+    if (bind_client(fd, &local) != 0) {
+        close(fd);
+        path[0] = 0;
         return -1;
     }
     memset(&remote, 0, sizeof remote);
@@ -251,19 +285,48 @@ static int try_open(pf_wpa_t *w, int64_t now) {
     snprintf(remote.sun_path, sizeof remote.sun_path, "%s", w->ctrl);
     if (connect(fd, (struct sockaddr *)&remote, sizeof remote) != 0) {
         close(fd);
-        unlink(w->client);
-        w->client[0] = 0;
+        unlink(path);
+        path[0] = 0;
+        return -1;
+    }
+    *out_fd = fd;
+    return 0;
+}
+
+static void send_attach(pf_wpa_t *w, int64_t now) {
+    ssize_t n;
+    if (w->mon_fd < 0 || w->attached || w->mon_waiting) return;
+    log_cmd("ATTACH");
+    n = send(w->mon_fd, "ATTACH", 6, 0);
+    if (n < 0) {
+        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) return;
+        drop_socket(w, now);
+        return;
+    }
+    w->mon_waiting = 1;
+    w->mon_sent_at = now;
+}
+
+static int try_open(pf_wpa_t *w, int64_t now) {
+    if (w->fd >= 0 && w->mon_fd >= 0) return 0;
+    if (ensure_client_dir(w) != 0) {
         w->radio_down = 1;
         w->retry_at = now + PF_RETRY_MS;
         return -1;
     }
-    w->fd = fd;
+    if (w->fd < 0 && open_dgram(w, &w->fd, w->client, sizeof w->client) != 0) {
+        w->radio_down = 1;
+        w->retry_at = now + PF_RETRY_MS;
+        return -1;
+    }
+    if (w->mon_fd < 0 && open_dgram(w, &w->mon_fd, w->client_mon, sizeof w->client_mon) != 0) {
+        drop_socket(w, now);
+        return -1;
+    }
     w->radio_down = 0;
     w->attached = 0;
-    w->waiting = 0;
-    w->qn = 0;
-    w->qh = 0;
-    q_push(w, "ATTACH");
+    w->mon_waiting = 0;
+    send_attach(w, now);
     return 0;
 }
 
@@ -414,11 +477,15 @@ static void add_bss(pf_wpa_t *w, const pf_wpa_bss_t *b) {
     if (b->hidden || b->ssid_len <= 0) return;
     for (i = 0; i < w->nap; i++) {
         if (!same_ssid(&w->aps[i], b)) continue;
-        if (b->dbm > w->aps[i].dbm) bss_to_ap(b, &w->aps[i]);
+        if (b->dbm > w->aps[i].dbm) {
+            bss_to_ap(b, &w->aps[i]);
+            snprintf(w->ap_flags[i], sizeof w->ap_flags[i], "%s", b->flags);
+        }
         return;
     }
     if (w->nap >= PF_WPA_AP) return;
     bss_to_ap(b, &w->aps[w->nap]);
+    snprintf(w->ap_flags[w->nap], sizeof w->ap_flags[w->nap], "%s", b->flags);
     w->nap++;
 }
 
@@ -547,8 +614,29 @@ static int write_current(pf_wpa_t *w) {
     return 0;
 }
 
+static void q_clear(pf_wpa_t *w) {
+    int i;
+    for (i = 0; i < PF_WPA_Q; i++) memset(w->q[i], 0, PF_WPA_CMD);
+    w->qh = 0;
+    w->qn = 0;
+}
+
+static int q_has(const pf_wpa_t *w, const char *prefix) {
+    int i;
+    size_t n;
+    if (!prefix) return 0;
+    n = strlen(prefix);
+    for (i = 0; i < w->qn; i++) {
+        const char *cmd = w->q[(w->qh + i) % PF_WPA_Q];
+        if (strncmp(cmd, prefix, n) == 0) return 1;
+    }
+    return w->waiting && strncmp(w->inflight, prefix, n) == 0;
+}
+
 static void finish_fail(pf_wpa_t *w, be_status_t st) {
     char cmd[64];
+    /* A failed SET must not be followed by the SELECT already queued behind it. */
+    q_clear(w);
     if (w->trial_id >= 0 && w->fd >= 0) {
         snprintf(cmd, sizeof cmd, "REMOVE_NETWORK %d", w->trial_id);
         q_push(w, cmd);
@@ -639,35 +727,152 @@ static int resolv_present(pf_wpa_t *w) {
     return stat(w->resolv, &st) == 0 && st.st_size > 0;
 }
 
+static int printable_ascii(const char *s, size_t n) {
+    size_t i;
+    for (i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c < 0x20 || c > 0x7e) return 0;
+    }
+    return 1;
+}
+
+static int is_hex64(const char *s) {
+    size_t i;
+    if (!s || strlen(s) != 64) return 0;
+    for (i = 0; i < 64; i++) if (hexval((unsigned char)s[i]) < 0) return 0;
+    return 1;
+}
+
+/* PBKDF2-HMAC-SHA1, dkLen 32. Uses mbedtls SHA-1 already built for the CA bundle. */
+static int pbkdf2_sha1(const unsigned char *pw, size_t pw_len,
+                       const unsigned char *salt, size_t salt_len,
+                       unsigned char out[32]) {
+    const mbedtls_md_info_t *md = mbedtls_md_info_from_type(MBEDTLS_MD_SHA1);
+    unsigned char u[20], t[20], block[40];
+    size_t off = 0;
+    unsigned bi;
+    if (!md || salt_len > 32) return -1;
+    for (bi = 1; off < 32; bi++) {
+        size_t i, take;
+        memcpy(block, salt, salt_len);
+        block[salt_len] = (unsigned char)(bi >> 24);
+        block[salt_len + 1] = (unsigned char)(bi >> 16);
+        block[salt_len + 2] = (unsigned char)(bi >> 8);
+        block[salt_len + 3] = (unsigned char)bi;
+        if (mbedtls_md_hmac(md, pw, pw_len, block, salt_len + 4, u) != 0) return -1;
+        memcpy(t, u, 20);
+        for (i = 1; i < 4096; i++) {
+            size_t j;
+            if (mbedtls_md_hmac(md, pw, pw_len, u, 20, u) != 0) return -1;
+            for (j = 0; j < 20; j++) t[j] ^= u[j];
+        }
+        take = 32 - off;
+        if (take > 20) take = 20;
+        memcpy(out + off, t, take);
+        off += take;
+    }
+    memset(u, 0, sizeof u);
+    memset(t, 0, sizeof t);
+    memset(block, 0, sizeof block);
+    return 0;
+}
+
+static const char *flags_for_conn(const pf_wpa_t *w) {
+    int i;
+    for (i = 0; i < w->nap; i++) {
+        if (strcmp(w->aps[i].ssid, w->conn_ssid) == 0) return w->ap_flags[i];
+    }
+    return NULL;
+}
+
+static int cap_token(const char *msg, const char *tok) {
+    size_t n;
+    const char *p;
+    if (!msg || !tok) return 0;
+    n = strlen(tok);
+    p = msg;
+    while ((p = strstr(p, tok)) != NULL) {
+        char before = (p == msg) ? ' ' : p[-1];
+        char after = p[n];
+        int edge_b = before == ' ' || before == '\n' || before == '\t' || before == '\r';
+        int edge_a = after == ' ' || after == '\n' || after == '\t' || after == '\r' || after == 0;
+        if (edge_b && edge_a) return 1;
+        p += n;
+    }
+    return 0;
+}
+
 static void queue_network(pf_wpa_t *w) {
     char cmd[PF_WPA_CMD];
-    char hex[68];
+    char hex[80];
     char quoted[160];
-    size_t o = 0;
-    const char *p;
+    const char *flags;
+    int pmf = 0;
+    int sha = 0;
+    int sae = 0;
+    size_t plen;
     to_hex(hex, (const unsigned char *)w->conn_ssid, w->conn_ssid_len);
     snprintf(cmd, sizeof cmd, "SET_NETWORK %d ssid %s", w->trial_id, hex);
     q_push(w, cmd);
+    flags = flags_for_conn(w);
+    if (flags) {
+        sha = strstr(flags, "PSK-SHA256") != NULL;
+        sae = strstr(flags, "SAE") != NULL;
+        pmf = sha || sae;
+    }
     if (w->conn_open) {
         snprintf(cmd, sizeof cmd, "SET_NETWORK %d key_mgmt NONE", w->trial_id);
         q_push(w, cmd);
     } else {
-        snprintf(cmd, sizeof cmd, "SET_NETWORK %d key_mgmt WPA-PSK", w->trial_id);
-        q_push(w, cmd);
-        quoted[o++] = '"';
-        for (p = w->conn_psk; *p && o + 2 < sizeof quoted; p++) {
-            if (*p == '\\' || *p == '"') quoted[o++] = '\\';
-            quoted[o++] = *p;
+        if (sha || sae) {
+            if (sae && w->cap_sae)
+                snprintf(cmd, sizeof cmd, "SET_NETWORK %d key_mgmt WPA-PSK WPA-PSK-SHA256 SAE", w->trial_id);
+            else
+                snprintf(cmd, sizeof cmd, "SET_NETWORK %d key_mgmt WPA-PSK WPA-PSK-SHA256", w->trial_id);
+        } else {
+            snprintf(cmd, sizeof cmd, "SET_NETWORK %d key_mgmt WPA-PSK", w->trial_id);
         }
-        quoted[o++] = '"';
-        quoted[o] = 0;
-        snprintf(cmd, sizeof cmd, "SET_NETWORK %d psk %s", w->trial_id, quoted);
         q_push(w, cmd);
-        memset(quoted, 0, sizeof quoted);
+        if (pmf) {
+            snprintf(cmd, sizeof cmd, "SET_NETWORK %d ieee80211w 1", w->trial_id);
+            q_push(w, cmd);
+        }
+        plen = strlen(w->conn_psk);
+        if (is_hex64(w->conn_psk)) {
+            snprintf(cmd, sizeof cmd, "SET_NETWORK %d psk %s", w->trial_id, w->conn_psk);
+            q_push(w, cmd);
+        } else if (plen >= 8 && plen <= 63 && printable_ascii(w->conn_psk, plen)) {
+            size_t o = 0;
+            const unsigned char *p;
+            quoted[o++] = '"';
+            for (p = (const unsigned char *)w->conn_psk; *p && o + 3 < sizeof quoted; p++) {
+                if (*p == '\\' || *p == '"') quoted[o++] = '\\';
+                quoted[o++] = (char)*p;
+            }
+            quoted[o++] = '"';
+            quoted[o] = 0;
+            snprintf(cmd, sizeof cmd, "SET_NETWORK %d psk %s", w->trial_id, quoted);
+            q_push(w, cmd);
+            memset(quoted, 0, sizeof quoted);
+        } else {
+            unsigned char dk[32];
+            if (pbkdf2_sha1((const unsigned char *)w->conn_psk, plen,
+                            (const unsigned char *)w->conn_ssid, (size_t)w->conn_ssid_len, dk) != 0) {
+                memset(dk, 0, sizeof dk);
+                memset(cmd, 0, sizeof cmd);
+                finish_fail(w, BE_ERR);
+                return;
+            }
+            to_hex(hex, dk, 32);
+            memset(dk, 0, sizeof dk);
+            snprintf(cmd, sizeof cmd, "SET_NETWORK %d psk %s", w->trial_id, hex);
+            q_push(w, cmd);
+        }
     }
     snprintf(cmd, sizeof cmd, "SELECT_NETWORK %d", w->trial_id);
     q_push(w, cmd);
     memset(cmd, 0, sizeof cmd);
+    memset(hex, 0, sizeof hex);
 }
 
 static const char *line_key(const char *msg, const char *key) {
@@ -723,13 +928,11 @@ static void on_reply(pf_wpa_t *w, const char *msg, int64_t now) {
     const char *cmd = w->inflight;
     (void)now;
     w->waiting = 0;
-    if (strncmp(cmd, "ATTACH", 6) == 0) {
-        if (strncmp(msg, "OK", 2) == 0) {
-            w->attached = 1;
-            q_push(w, "STATUS");
-        } else {
-            drop_socket(w, now);
-        }
+    log_reply(msg);
+    if (strncmp(cmd, "GET_CAPABILITY", 14) == 0) {
+        w->cap_known = 1;
+        w->cap_sae = cap_token(msg, "SAE");
+        if (!w->conn_prelude && !q_has(w, "STATUS")) q_push(w, "STATUS");
         return;
     }
     if (strncmp(cmd, "SCAN_RESULTS", 12) == 0) {
@@ -762,12 +965,13 @@ static void on_reply(pf_wpa_t *w, const char *msg, int64_t now) {
         return;
     }
     if (strncmp(cmd, "SET_NETWORK", 11) == 0) {
-        if (strncmp(msg, "FAIL", 4) == 0) finish_fail(w, BE_ERR);
+        if (strncmp(msg, "OK", 2) != 0) finish_fail(w, BE_ERR);
         return;
     }
     if (strncmp(cmd, "SELECT_NETWORK", 14) == 0) {
-        if (strncmp(msg, "FAIL", 4) == 0) finish_fail(w, BE_ERR);
-        else w->phase_deadline = now + PF_JOIN_MS;
+        /* OK only arms the join wait. Connected, wrong key, or the deadline ends it. */
+        if (strncmp(msg, "OK", 2) != 0) finish_fail(w, BE_ERR);
+        else if (w->conn_on && w->conn_phase < 1) w->phase_deadline = now + PF_JOIN_MS;
         return;
     }
     if (strncmp(cmd, "REMOVE_NETWORK", 14) == 0 || strncmp(cmd, "ENABLE_NETWORK", 14) == 0)
@@ -837,16 +1041,19 @@ static void check_connect(pf_wpa_t *w, int64_t now) {
 }
 
 static void check_timeouts(pf_wpa_t *w, int64_t now) {
+    if (w->mon_waiting && now - w->mon_sent_at >= PF_CMD_MS) {
+        w->mon_waiting = 0;
+        fprintf(stderr, "pf1007: wpa timeout\n");
+        if (w->conn_on) finish_fail(w, BE_ERR);
+        else send_attach(w, now);
+    }
     if (w->waiting && now - w->sent_at >= PF_CMD_MS) {
         char cmd[PF_WPA_CMD];
         snprintf(cmd, sizeof cmd, "%s", w->inflight);
         w->waiting = 0;
         memset(w->inflight, 0, sizeof w->inflight);
         fprintf(stderr, "pf1007: wpa timeout\n");
-        if (strncmp(cmd, "ATTACH", 6) == 0) {
-            w->attached = 0;
-            if (!w->conn_on) q_push(w, "ATTACH");
-        } else if (strncmp(cmd, "SCAN_RESULTS", 12) == 0 || strncmp(cmd, "SCAN", 4) == 0)
+        if (strncmp(cmd, "SCAN_RESULTS", 12) == 0 || strncmp(cmd, "SCAN", 4) == 0)
             finish_scan(w, BE_ERR);
         else if (w->conn_on && strncmp(cmd, "STATUS", 6) == 0 && w->conn_phase >= 1)
             q_push(w, "STATUS");
@@ -862,7 +1069,7 @@ static void send_next(pf_wpa_t *w, int64_t now) {
     ssize_t n;
     if (w->fd < 0 || w->waiting || w->qn <= 0) return;
     cmd = w->q[w->qh];
-    log_verb(cmd);
+    log_cmd(cmd);
     n = send(w->fd, cmd, strlen(cmd), 0);
     if (n < 0) {
         if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) return;
@@ -877,12 +1084,12 @@ static void send_next(pf_wpa_t *w, int64_t now) {
     w->sent_at = now;
 }
 
-static void drain(pf_wpa_t *w, int64_t now) {
+static void drain_fd(pf_wpa_t *w, int fd, int monitor, int64_t now) {
     int i;
-    if (w->fd < 0) return;
+    if (fd < 0) return;
     for (i = 0; i < 32; i++) {
         char buf[PF_WPA_REPLY];
-        ssize_t n = recv(w->fd, buf, sizeof buf - 1, 0);
+        ssize_t n = recv(fd, buf, sizeof buf - 1, 0);
         if (n < 0) {
             if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) return;
             drop_socket(w, now);
@@ -890,15 +1097,41 @@ static void drain(pf_wpa_t *w, int64_t now) {
         }
         if (n == 0) continue;
         buf[n] = 0;
-        if (buf[0] == '<') on_event(w, buf, now);
-        else if (w->waiting) on_reply(w, buf, now);
-        else on_event(w, buf, now);
+        if (monitor) {
+            if (w->mon_waiting && buf[0] != '<') {
+                log_reply(buf);
+                w->mon_waiting = 0;
+                if (strncmp(buf, "OK", 2) == 0) {
+                    w->attached = 1;
+                    if (!w->cap_known && !q_has(w, "GET_CAPABILITY"))
+                        q_push(w, "GET_CAPABILITY key_mgmt");
+                } else {
+                    drop_socket(w, now);
+                    return;
+                }
+            } else {
+                on_event(w, buf, now);
+            }
+            continue;
+        }
+        /* Command socket: a '<N>' line is unsolicited, not the reply. */
+        if (buf[0] == '<') {
+            fprintf(stderr, "pf1007: wpa unsolicited\n");
+            continue;
+        }
+        if (w->waiting) on_reply(w, buf, now);
     }
+}
+
+static void drain(pf_wpa_t *w, int64_t now) {
+    drain_fd(w, w->mon_fd, 1, now);
+    if (w->fd >= 0) drain_fd(w, w->fd, 0, now);
 }
 
 void pf_wpa_pump(pf_wpa_t *w, int64_t now_ms) {
     if (!w) return;
-    if (w->fd < 0 && now_ms >= w->retry_at) try_open(w, now_ms);
+    if ((w->fd < 0 || w->mon_fd < 0) && now_ms >= w->retry_at) try_open(w, now_ms);
+    else if (w->mon_fd >= 0 && !w->attached && !w->mon_waiting) send_attach(w, now_ms);
     drain(w, now_ms);
     check_timeouts(w, now_ms);
     check_connect(w, now_ms);
@@ -907,7 +1140,7 @@ void pf_wpa_pump(pf_wpa_t *w, int64_t now_ms) {
 
 be_status_t pf_wpa_scan_start(pf_wpa_t *w, int kind, int64_t now_ms) {
     if (!w) return BE_ERR;
-    if (w->fd < 0 && try_open(w, now_ms) != 0) return BE_ERR;
+    if ((w->fd < 0 || w->mon_fd < 0) && try_open(w, now_ms) != 0) return BE_ERR;
     w->scan_on = 1;
     w->scan_done = 0;
     w->fell_back = 0;
@@ -977,10 +1210,12 @@ be_status_t pf_wpa_connect(pf_wpa_t *w, const char *ssid, const char *password, 
     if (!quote_ok(password)) return BE_BAD_INPUT;
     if (plen == 0) {
         /* open network */
+    } else if (is_hex64(password)) {
+        /* 64 hex digits are a raw PSK, not a passphrase. */
     } else if (plen < 8 || plen > 63) {
         return BE_BAD_INPUT;
     }
-    if (w->fd < 0 && try_open(w, now_ms) != 0) return BE_ERR;
+    if ((w->fd < 0 || w->mon_fd < 0) && try_open(w, now_ms) != 0) return BE_ERR;
     memset(w->conn_psk, 0, sizeof w->conn_psk);
     snprintf(w->conn_ssid, sizeof w->conn_ssid, "%s", ssid);
     w->conn_ssid_len = (int)slen;
@@ -994,6 +1229,7 @@ be_status_t pf_wpa_connect(pf_wpa_t *w, const char *ssid, const char *password, 
     w->trial_id = -1;
     w->saved_id = -1;
     w->phase_deadline = now_ms + PF_JOIN_MS;
+    if (!w->cap_known && !q_has(w, "GET_CAPABILITY")) q_push(w, "GET_CAPABILITY key_mgmt");
     q_push(w, "STATUS");
     return BE_OK;
 }

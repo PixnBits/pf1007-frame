@@ -57,6 +57,13 @@ typedef struct pf_render_opts {
     void (*on_press)(const pf_el_t *el, void *ud);
     void (*on_release)(const pf_el_t *el, void *ud);
     void (*on_cancel)(const pf_el_t *el, void *ud);
+    /* Live Wi-Fi glyphs a slot's layout does not contain. Screenshots leave n at 0. */
+    struct {
+        int16_t x, y, w, h;
+        uint8_t icon;
+        uint8_t color;
+    } wifi_mark[8];
+    int wifi_mark_n;
 } pf_render_opts_t;
 
 /* Replace the active screen with this layout. opts NULL means night, no input. */

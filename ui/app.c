@@ -36,6 +36,7 @@
 #include <sys/inotify.h>
 
 static void present_now(void);
+static void fill_wifi_marks(const pf_layout_t *L, pf_render_opts_t *opt);
 
 static char g_screen[64] = "01-welcome";
 static char g_back[64] = "01-welcome";
@@ -233,6 +234,32 @@ static int row_connected(const pf_wifi_row_t *r) {
     return strcmp(ssid, r->ssid) == 0;
 }
 
+/* Connected follows the SSID. Grey is WPA3-only (and any other disabled row). */
+static const char *row_meta_text(const pf_wifi_row_t *r) {
+    if (!r) return "";
+    if (row_connected(r)) return "Connected";
+    if (r->disabled) {
+        if (r->reason[0]) return r->reason;
+        if (r->sec == BE_SEC_WPA3) return "Not supported yet";
+        return "Not supported";
+    }
+    if (r->sec == BE_SEC_OPEN) return "Open: not private";
+    return "Secured";
+}
+
+static void row_colors(const pf_wifi_row_t *r, int *name_c, int *meta_c) {
+    if (!r || r->disabled || r->stale) {
+        if (name_c) *name_c = PF_C_TEXT_3;
+        if (meta_c) *meta_c = PF_C_TEXT_3;
+        return;
+    }
+    if (name_c) *name_c = PF_C_TEXT;
+    if (!meta_c) return;
+    if (row_connected(r)) *meta_c = PF_C_OK;
+    else if (r->sec == BE_SEC_OPEN) *meta_c = PF_C_ERR;
+    else *meta_c = PF_C_TEXT_2;
+}
+
 static unsigned wifi_stamp(void) {
     pf_wifi_row_t rows[32];
     int n, i;
@@ -333,6 +360,11 @@ static void go(const char *id) {
         g_focus = 0;
     pf_kbd_init(&g_kbd);
     pf_bksp_up(&g_bksp);
+    /* Photo screens are not the Settings sources visit. A stale flag kept
+       the 2-minute clock on the slideshow, and a past deadline made
+       next_ms stay 0 so the UI thread spun. */
+    if (strncmp(g_screen, "20", 2) == 0)
+        g_sources_settings = 0;
     fprintf(stderr, "pf1007: screen %s\n", g_screen);
     wifi_note();
 }
@@ -904,6 +936,9 @@ static void enter_slideshow(void) {
 static void return_to_slideshow(int consume_contact) {
     int need_samples = 0;
     int64_t now;
+    /* Already on the slideshow this does not go() again. Clear the sources
+       visit here too, or the timeout keeps firing on a deadline in the past. */
+    g_sources_settings = 0;
     if (g_hold) pf_hold_reset(g_hold);
     g_hold_on = 0;
     g_hold_owns = 0;
@@ -1149,8 +1184,7 @@ static void on_click(const pf_el_t *el, void *ud) {
         const pf_wifi_row_t *r;
         if (slot < 0 || name[6] != 0) return;
         r = row_at(slot);
-        if (!r || r->disabled) return;
-        if (strcmp(g_screen, "36-settings-wifi") == 0 && row_connected(r)) return;
+        if (!r || r->disabled || row_connected(r)) return;
         g_fail_st = BE_OK;
         g_show = 0;
         g_show_until = 0;
@@ -1470,8 +1504,7 @@ static int hit_off_cb(const pf_el_t *el, void *ud) {
         int slot = net_slot(name);
         if (slot >= 0 && name[6] == 0) {
             const pf_wifi_row_t *r = row_at(slot);
-            if (!r || r->disabled) return 1;
-            if (strcmp(g_screen, "36-settings-wifi") == 0 && row_connected(r)) return 1;
+            if (!r || r->disabled || row_connected(r)) return 1;
         }
         if (strcmp(name, "page.prev") == 0 && g_page <= 0) return 1;
         if (strcmp(name, "page.next") == 0 && g_page + 1 >= wifi_pages()) return 1;
@@ -1521,12 +1554,8 @@ static int hide_cb(const pf_el_t *el, void *ud) {
     if (slot < 0) return 0;
     r = row_at(slot);
     if (!r) return 1;
-    if (strstr(name, ".chev") &&
-        (r->disabled || (strcmp(g_screen, "36-settings-wifi") == 0 && row_connected(r))))
-        return 1;
-    if (strstr(name, ".check") &&
-        !(strcmp(g_screen, "36-settings-wifi") == 0 && row_connected(r)))
-        return 1;
+    if (strstr(name, ".chev") && (r->disabled || row_connected(r))) return 1;
+    if (strstr(name, ".check") && !row_connected(r)) return 1;
     return 0;
 }
 
@@ -1545,11 +1574,26 @@ static int icon_level_cb(const pf_el_t *el, void *ud) {
     return r->level;
 }
 
+static int source_sync_color(be_sync_t sync) {
+    if (sync == BE_SYNC_CHECKING || sync == BE_SYNC_SYNCING) return PF_C_ACCENT;
+    if (sync == BE_SYNC_PROBLEM || sync == BE_SYNC_FULL) return PF_C_ERR;
+    return PF_C_OK;
+}
+
 static int icon_id_cb(const pf_el_t *el, void *ud) {
     const char *name = pf_str(el->name);
     int phase, idx;
     (void)ud;
-    if (g_pin || strcmp(g_screen, "04-wifi-connecting") != 0 || !name) return -1;
+    if (g_pin || !name) return -1;
+    if (source_rows_screen() && strstr(name, ".status-icon")) {
+        int slot = -1;
+        if (src_index(name, &slot) && slot >= 0 && slot < g_src_n) {
+            be_sync_t sync = g_src_st[slot].sync;
+            if (sync == BE_SYNC_CHECKING || sync == BE_SYNC_SYNCING) return PF_ICON_DOTS;
+            if (sync == BE_SYNC_READY) return PF_ICON_CHECK;
+        }
+    }
+    if (strcmp(g_screen, "04-wifi-connecting") != 0) return -1;
     phase = be_wifi_connect_phase();
     if (phase < 0) return -1;
     if (strncmp(name, "steps[", 6) != 0 || !strstr(name, ".icon")) return -1;
@@ -1564,18 +1608,22 @@ static int text_color_cb(const pf_el_t *el, void *ud) {
     const char *name = pf_str(el->name);
     int slot;
     const pf_wifi_row_t *r;
+    int name_c, meta_c;
     (void)ud;
-    if (!name || !wifi_list_live()) return -1;
+    if (!name || g_pin) return -1;
+    if (source_rows_screen() && strstr(name, ".status") && !strstr(name, "icon")) {
+        slot = -1;
+        if (src_index(name, &slot) && slot >= 0 && slot < g_src_n)
+            return source_sync_color(g_src_st[slot].sync);
+    }
+    if (!wifi_list_live()) return -1;
     slot = net_slot(name);
     if (slot < 0) return -1;
     if (!strstr(name, ".name") && !strstr(name, ".meta")) return -1;
     r = row_at(slot);
     if (!r) return -1;
-    if (r->disabled || r->stale) return PF_C_TEXT_3;
-    if (strstr(name, ".meta") && r->sec == BE_SEC_OPEN &&
-        !(strcmp(g_screen, "36-settings-wifi") == 0 && row_connected(r)))
-        return PF_C_ERR;
-    return -1;
+    row_colors(r, &name_c, &meta_c);
+    return strstr(name, ".name") ? name_c : meta_c;
 }
 
 static int icon_color_cb(const pf_el_t *el, void *ud) {
@@ -1588,6 +1636,11 @@ static int icon_color_cb(const pf_el_t *el, void *ud) {
     if ((strcmp(name, "interval.plus.ring") == 0 || strcmp(name, "interval.plus.icon") == 0) &&
         at_step_end(1))
         return PF_C_TEXT_3;
+    if (!g_pin && source_rows_screen() && strstr(name, ".status-icon")) {
+        int slot = -1;
+        if (src_index(name, &slot) && slot >= 0 && slot < g_src_n)
+            return source_sync_color(g_src_st[slot].sync);
+    }
     if (wifi_list_live()) {
         int slot;
         if (strcmp(name, "page.prev.icon") == 0)
@@ -1595,10 +1648,18 @@ static int icon_color_cb(const pf_el_t *el, void *ud) {
         if (strcmp(name, "page.next.icon") == 0)
             return (g_page + 1 >= wifi_pages()) ? PF_C_TEXT_3 : PF_C_ACCENT;
         slot = net_slot(name);
-        if (slot >= 0 &&
-            (strstr(name, ".icon") || strstr(name, ".chev") || strstr(name, ".check"))) {
+        if (slot >= 0) {
             const pf_wifi_row_t *r = row_at(slot);
-            if (r && (r->disabled || r->stale)) return PF_C_TEXT_3;
+            int off = strstr(name, ".icon-off") != NULL;
+            int is_icon = !off && strstr(name, ".icon") != NULL;
+            int is_chev = strstr(name, ".chev") != NULL;
+            int is_check = strstr(name, ".check") != NULL;
+            if (off || is_icon || is_chev || is_check) {
+                if (!r || r->disabled || r->stale) return PF_C_TEXT_3;
+                if (is_check && row_connected(r)) return PF_C_OK;
+                if (is_icon) return PF_C_TEXT_2;
+                return PF_C_TEXT_3;
+            }
         }
     }
     if (!g_pin && strcmp(g_screen, "04-wifi-connecting") == 0 &&
@@ -1740,14 +1801,7 @@ static const char *wifi_text(const char *name, const char *layout_text) {
         if (slot >= 0 && strstr(name, ".meta")) {
             r = row_at(slot);
             if (!r) return "";
-            if (r->disabled) {
-                if (r->reason[0]) return r->reason;
-                if (r->sec == BE_SEC_WPA3) return "Not supported yet";
-                return "Not supported";
-            }
-            if (strcmp(g_screen, "36-settings-wifi") == 0 && row_connected(r)) return "Connected";
-            if (r->sec == BE_SEC_OPEN) return "Open: not private";
-            return "Secured";
+            return row_meta_text(r);
         }
         if (strcmp(name, "page") == 0) {
             snprintf(g_wifi_line, sizeof g_wifi_line, "%d of %d", g_page + 1, wifi_pages());
@@ -2599,6 +2653,7 @@ void pf_app_wake_drain(void) {
 }
 
 int pf_app_wpa_fd(void) { return be_wifi_fd(); }
+int pf_app_wpa_mon_fd(void) { return be_wifi_mon_fd(); }
 
 void pf_app_wpa_drain(void) { be_wifi_pump(now_ms()); }
 
@@ -2748,8 +2803,119 @@ void pf_app_render(void) {
                                 &opt.preview_w, &opt.preview_h);
         }
     }
+    if (wifi_list_live()) fill_wifi_marks(L, &opt);
     pf_render_layout(L, &opt);
     rearm_press();
+}
+
+static const pf_el_t *layout_named(const pf_layout_t *L, const char *name) {
+    int i;
+    if (!L || !name) return NULL;
+    for (i = 0; i < L->n; i++) {
+        const char *n = pf_str(L->els[i].name);
+        if (n && strcmp(n, name) == 0) return &L->els[i];
+    }
+    return NULL;
+}
+
+/* A live row needs a chevron or a check even when that slot's sample omitted it.
+   Pitch comes from two chevrons in the layout (104 px on both orientations). */
+static void fill_wifi_marks(const pf_layout_t *L, pf_render_opts_t *opt) {
+    int i;
+    int chev_slot = -1, check_slot = -1;
+    int chev_x = 0, chev_y = 0, chev_w = 32, chev_h = 32;
+    int check_x = 0, check_y = 0, check_w = 32, check_h = 32;
+    int pitch = 104;
+    int pitched = 0;
+    if (!opt) return;
+    opt->wifi_mark_n = 0;
+    if (!L) return;
+    for (i = 0; i < L->n; i++) {
+        const char *n = pf_str(L->els[i].name);
+        int slot;
+        if (!n) continue;
+        slot = net_slot(n);
+        if (slot < 0) continue;
+        if (strstr(n, ".chev")) {
+            if (chev_slot < 0) {
+                chev_slot = slot;
+                chev_x = L->els[i].x;
+                chev_y = L->els[i].y;
+                chev_w = L->els[i].w;
+                chev_h = L->els[i].h;
+            } else if (!pitched && slot != chev_slot) {
+                int dy = L->els[i].y - chev_y;
+                int ds = slot - chev_slot;
+                if (ds != 0 && dy / ds > 0) {
+                    pitch = dy / ds;
+                    pitched = 1;
+                }
+            }
+        } else if (strstr(n, ".check") && check_slot < 0) {
+            check_slot = slot;
+            check_x = L->els[i].x;
+            check_y = L->els[i].y;
+            check_w = L->els[i].w;
+            check_h = L->els[i].h;
+        }
+    }
+    if (chev_slot < 0 && check_slot < 0) return;
+    for (i = 0; i < 8 && opt->wifi_mark_n < 8; i++) {
+        const pf_wifi_row_t *r = row_at(i);
+        int want_check, want_chev;
+        char buf[32];
+        int x, y, w, h, icon, color;
+        const pf_el_t *have;
+        if (!r) continue;
+        want_check = row_connected(r);
+        want_chev = !r->disabled && !want_check;
+        snprintf(buf, sizeof buf, "net[%d].chev", i);
+        have = layout_named(L, buf);
+        if (want_chev && !have) {
+            if (chev_slot >= 0) {
+                x = chev_x;
+                y = chev_y + (i - chev_slot) * pitch;
+                w = chev_w;
+                h = chev_h;
+            } else {
+                x = check_x + 4;
+                y = check_y + (i - check_slot) * pitch;
+                w = check_w;
+                h = check_h;
+            }
+            icon = PF_ICON_CHEV;
+            color = PF_C_TEXT_3;
+        } else if (want_check) {
+            snprintf(buf, sizeof buf, "net[%d].check", i);
+            if (layout_named(L, buf)) continue;
+            if (check_slot >= 0) {
+                x = check_x;
+                y = check_y + (i - check_slot) * pitch;
+                w = check_w;
+                h = check_h;
+            } else if (chev_slot >= 0) {
+                x = chev_x - 4;
+                y = chev_y + (i - chev_slot) * pitch;
+                w = chev_w;
+                h = chev_h;
+            } else {
+                continue;
+            }
+            icon = PF_ICON_CHECK;
+            color = PF_C_OK;
+        } else {
+            continue;
+        }
+        {
+            int k = opt->wifi_mark_n++;
+            opt->wifi_mark[k].x = (int16_t)x;
+            opt->wifi_mark[k].y = (int16_t)y;
+            opt->wifi_mark[k].w = (int16_t)w;
+            opt->wifi_mark[k].h = (int16_t)h;
+            opt->wifi_mark[k].icon = (uint8_t)icon;
+            opt->wifi_mark[k].color = (uint8_t)color;
+        }
+    }
 }
 
 /* First appearance or a move is a full redraw. A fill change is the strip. */
@@ -2952,6 +3118,9 @@ void pf_app_power(int action) {
             g_show_slide = 0;
             go("12-power-menu");
             g_menu_from_slide = from_slide;
+            /* Paint before catalog sync or the next timer. The 30 s starts
+               when 12 is shown, not when the hold was noticed. */
+            present_now();
             g_menu_deadline = now_ms() + 30000;
         } else {
             fprintf(stderr, "pf1007: power menu already open\n");
@@ -3081,6 +3250,17 @@ void pf_app_test_open(const char *id) {
     go(id);
 }
 
+void pf_app_test_submit_link(const char *url, const char *password) {
+    if (!url) url = "";
+    if (!password) password = "";
+    snprintf(g_link, sizeof g_link, "%s", url);
+    snprintf(g_share_pw, sizeof g_share_pw, "%s", password);
+    g_pin = 0;
+    g_show_slide = 0;
+    go("06a-synology-form");
+    start_link_check();
+}
+
 void pf_app_test_open_settings(void) {
     g_pin = 0;
     g_show_slide = 0;
@@ -3095,6 +3275,42 @@ void pf_app_test_open_wifi(void) {
     g_show_slide = 0;
     g_from_settings = 0;
     open_wifi_list();
+}
+
+int pf_app_test_wifi_row(int slot, pf_app_wifi_row_t *out) {
+    const pf_wifi_row_t *r;
+    int name_c = 0, meta_c = 0;
+    if (!out) return -1;
+    memset(out, 0, sizeof *out);
+    if (!wifi_list_live()) return -1;
+    wifi_rows_load();
+    r = row_at(slot);
+    if (!r) return -1;
+    snprintf(out->meta, sizeof out->meta, "%s", row_meta_text(r));
+    row_colors(r, &name_c, &meta_c);
+    out->name_color = name_c;
+    out->meta_color = meta_c;
+    out->tappable = (r->disabled || row_connected(r)) ? 0 : 1;
+    out->check = row_connected(r) ? 1 : 0;
+    out->arrow = (!r->disabled && !row_connected(r)) ? 1 : 0;
+    return 0;
+}
+
+int pf_app_test_source_row(int slot, pf_app_source_row_t *out) {
+    be_sync_t sync;
+    if (!out) return -1;
+    memset(out, 0, sizeof *out);
+    if (!source_rows_screen()) return -1;
+    load_sources_ui();
+    if (slot < 0 || slot >= g_src_n) return -1;
+    sync = g_src_st[slot].sync;
+    snprintf(out->status, sizeof out->status, "%s", g_src_st[slot].status_line);
+    snprintf(out->subtitle, sizeof out->subtitle, "%s", g_src_st[slot].subtitle);
+    out->status_color = source_sync_color(sync);
+    if (sync == BE_SYNC_CHECKING || sync == BE_SYNC_SYNCING) out->icon = PF_ICON_DOTS;
+    else if (sync == BE_SYNC_READY) out->icon = PF_ICON_CHECK;
+    else out->icon = -1;
+    return 0;
 }
 
 const char *pf_app_test_text(const char *name) {
