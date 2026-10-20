@@ -47,6 +47,7 @@ static const char *result_name(be_link_result_t r) {
     case BE_LINK_NO_WIFI: return "no_wifi";
     case BE_LINK_UNREACHABLE: return "unreachable";
     case BE_LINK_SELFSIGNED: return "selfsigned";
+    case BE_LINK_CLOCK: return "clock_closed";
     default: return "none";
     }
 }
@@ -68,6 +69,7 @@ static be_link_result_t map_sy(int st) {
     if (st == PF_SY_NOT_SUPPORTED) return BE_LINK_UNSUPPORTED;
     if (st == PF_SY_GOFILE || st == PF_SY_BAD_CONFIG) return BE_LINK_NOT_SHARE;
     if (st == PF_SY_RELAY) return BE_LINK_RELAY;
+    if (st == PF_SY_CLOCK_CLOSED) return BE_LINK_CLOCK;
     return BE_LINK_UNREACHABLE;
 }
 

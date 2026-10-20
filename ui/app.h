@@ -22,6 +22,10 @@ void pf_app_render(void);
 void pf_app_idle(void);
 /* Stop the photo worker and the photo-directory watch. Joins the worker. */
 void pf_app_shutdown(void);
+/* prctl(PR_SET_DUMPABLE, 0). Called from pf_app_init. */
+void pf_app_harden(void);
+/* Volatile wipe of in-RAM secrets. Safe from a signal handler. */
+void pf_app_wipe_secrets(void);
 /* action: 1 short press, 2 long press (SPEC §13.1). */
 void pf_app_power(int action);
 /* Show one layout by its design name. Unknown names are ignored. */
@@ -109,6 +113,19 @@ const char *pf_app_test_path(void);
 int pf_app_test_clicks(void);
 /* 'pf1007: unhandled …' logs while the slideshow or Settings is showing. */
 int pf_app_test_unhandled(void);
+/* 1 when the in-RAM share password matches. Does not log the password. */
+int pf_app_test_share_pw_is(const char *want);
+/* 1 when every byte of the in-RAM share password is zero. */
+int pf_app_test_share_pw_clear(void);
+/* Re-open the splash on B0 with load not done, so idle assigns B0/B1/B2. */
+void pf_app_test_arm_splash(void);
+void pf_app_test_disarm_splash(void);
+/* Fill share password, Wi-Fi password, and link, including the tails. */
+void pf_app_test_plant_secrets(void);
+/* 1 when every byte of those three buffers is zero. */
+int pf_app_test_secrets_clear(void);
+int pf_app_test_wifi_pw_is(const char *want);
+void pf_app_test_restore_wifi_pw(void);
 
 struct pf_backlight;
 void pf_app_set_backlight(struct pf_backlight *b);
