@@ -171,7 +171,7 @@ Frame creates the directories. The UI does not create `/run/pf1007`, `/var/lib/p
 | `/config/secrets/wifi-<id>` | same | 0600 | `pf_store_secret_put("wifi", ...)` from the fake `be_wifi_connect` | Fake password file. Sanitized id (`secret_rel`). Not the frame file. |
 | `/config/secrets/wifi.conf` | same | 0600, owner UI uid | `store_saved` in `backend/wpa_ctrl.c` via `pf_config_write(..., secret=1)` | `v=1` and `network` blocks. Frame build only. The fake still uses `wifi.txt`. |
 | `/config/secrets/synology.conf` | same | 0600, owner UI uid | frame and fake source add, or a hand-placed file | `share_url` and optional `password`. The fetcher reads this file. Add writes it only after the check is ok. A failed certificate check, including a self-signed certificate, does not write it. A group- or other-readable file is refused. |
-| `/config/synology.state` | same | 0644 | fetcher `write_state` | Status. Source screens and the 20s chip read it. The UI does not write it. |
+| `/config/synology.state` | same | 0600 | fetcher `write_state` | Status. Source screens and the 20s chip read it. The UI does not write it. |
 | `/config/ui/quick_restarts` | same | 0644 | `write_quick` in `platform/boot.c` | `count=` and `splash_ms=` (`splash_ms` is `CLOCK_REALTIME`). |
 | `/config/ui/upgrade_available` | same | 0644 | not written by this tree | Missing reads as 0 (`pf_boot_upgrade_available`). Non-zero does not increment the quick-restart count. |
 | `/data/photos` | survives reboot | UI uid | fetcher, and the operator | Renditions. Default photo dir. |
@@ -441,7 +441,7 @@ A thread inside `pf1007-ui` (`pf_synology_service_start`, `svc_main` in `src/sou
 | wrong password | state `wrong_password`. Delay starts at 2 s and doubles, cap 900 s. `backoff_until` and `fail_count` record it. |
 | Wi-Fi up | no extra kick. The thread is already looping. `pf_network_up` does not start it. |
 
-Status file `<config>/synology.state`, mode 0644 (`pf_config_write` with `secret=0`). Format from `write_state`:
+Status file `<config>/synology.state`, mode 0600 (`pf_config_write` with `secret=1`). Format from `write_state`:
 
 ```
 state=%s

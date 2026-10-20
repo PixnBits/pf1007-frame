@@ -5,6 +5,7 @@
 
 #include <ctype.h>
 #include <dirent.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -58,6 +59,7 @@ int pf_sync_file_parse(const char *text, size_t n, time_t now, pf_sync_file_t *o
     int have_state = 0, have_back = 0, have_fail = 0, have_skip = 0;
     int have_since = 0, have_photo = 0;
     int saw_last = 0, saw_prog = 0, saw_total = 0;
+    long prog_raw = -1;
     size_t i = 0;
     if (!out) return -1;
     zero_file(out);
@@ -229,11 +231,11 @@ int pf_sync_file_parse(const char *text, size_t n, time_t now, pf_sync_file_t *o
             }
             memcpy(tmp, val, vlen);
             tmp[vlen] = 0;
-            if (parse_i(tmp, &v) != 0 || v < -1 || v > 1000000) {
+            if (parse_i(tmp, &v) != 0) {
                 out->kind = PF_STATUS_CORRUPT;
                 return 0;
             }
-            out->in_progress = (int)v;
+            prog_raw = v;
             saw_prog = 1;
         } else if (klen == 5 && memcmp(key, "total", 5) == 0) {
             long v = 0;
@@ -308,8 +310,18 @@ int pf_sync_file_parse(const char *text, size_t n, time_t now, pf_sync_file_t *o
             out->unsupported = (int)v;
         }
         (void)saw_last;
-        (void)saw_prog;
         (void)saw_total;
+    }
+    if (saw_prog) {
+        /* A supplied count is only bounded once total is known. Absent stays -1. */
+        if (out->total >= 0) {
+            if (prog_raw < 0) prog_raw = 0;
+            if (prog_raw > out->total) prog_raw = out->total;
+        } else if (prog_raw < -1 || prog_raw > 1000000) {
+            out->kind = PF_STATUS_CORRUPT;
+            return 0;
+        }
+        out->in_progress = (int)prog_raw;
     }
     if (!have_state || !have_back || !have_fail || !have_skip || !have_since || !have_photo) {
         out->kind = PF_STATUS_PARTIAL;
@@ -327,18 +339,26 @@ int pf_sync_file_load(const char *path, time_t now, pf_sync_file_t *out) {
     char buf[4096];
     size_t n = 0;
     struct stat st;
+    int fd;
     if (!out) return -1;
     zero_file(out);
     if (!path || !path[0]) {
         out->kind = PF_STATUS_MISSING;
         return 0;
     }
-    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
+    fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) {
         out->kind = PF_STATUS_MISSING;
         return 0;
     }
-    f = fopen(path, "rb");
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        close(fd);
+        out->kind = PF_STATUS_MISSING;
+        return 0;
+    }
+    f = fdopen(fd, "rb");
     if (!f) {
+        close(fd);
         out->kind = PF_STATUS_MISSING;
         return 0;
     }

@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 /* Status file, storage threshold, 20s chip, and prescaler job. */
 #include "catalog.h"
+#include "config.h"
 #include "prescale.h"
 #include "prescale_run.h"
 #include "slide.h"
@@ -10,6 +11,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <ftw.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -251,6 +253,83 @@ static void test_status_load_mtime_stale(void) {
     CHECK(utimensat(AT_FDCWD, path, ts, 0) == 0);
     CHECK(pf_sync_file_load(path, now, &f) == 0);
     CHECK(f.kind == PF_STATUS_OK);
+    rm_tree(dir);
+}
+
+static void test_status_load_symlink(void) {
+    pf_sync_file_t f;
+    char dir[] = "/tmp/pf1007-stlink-XXXXXX";
+    char real[256], path[256];
+    if (!mkdtemp(dir)) {
+        CHECK(0);
+        return;
+    }
+    snprintf(real, sizeof real, "%s/real.state", dir);
+    snprintf(path, sizeof path, "%s/synology.state", dir);
+    CHECK(write_all(real, k_six) == 0);
+    CHECK(symlink("real.state", path) == 0);
+    CHECK(pf_sync_file_load(path, 1000, &f) == 0);
+    CHECK(f.kind == PF_STATUS_MISSING);
+    CHECK(pf_sync_file_load(real, 1000, &f) == 0);
+    CHECK(f.kind == PF_STATUS_OK);
+    CHECK(strcmp(f.state, "ok") == 0);
+    rm_tree(dir);
+}
+
+static void test_status_clamp_progress(void) {
+    pf_sync_file_t f;
+    char text[512];
+    snprintf(text, sizeof text, "%sin_progress=20\ntotal=5\n", k_six);
+    CHECK(pf_sync_file_parse(text, strlen(text), 1000, &f) == 0);
+    CHECK(f.kind == PF_STATUS_OK);
+    CHECK(f.total == 5);
+    CHECK(f.in_progress == 5);
+    snprintf(text, sizeof text, "%stotal=5\nin_progress=-4\n", k_six);
+    CHECK(pf_sync_file_parse(text, strlen(text), 1000, &f) == 0);
+    CHECK(f.kind == PF_STATUS_OK);
+    CHECK(f.total == 5);
+    CHECK(f.in_progress == 0);
+    snprintf(text, sizeof text, "%sin_progress=-1\ntotal=5\n", k_six);
+    CHECK(pf_sync_file_parse(text, strlen(text), 1000, &f) == 0);
+    CHECK(f.kind == PF_STATUS_OK);
+    CHECK(f.in_progress == 0);
+    snprintf(text, sizeof text, "%sin_progress=-1\n", k_six);
+    CHECK(pf_sync_file_parse(text, strlen(text), 1000, &f) == 0);
+    CHECK(f.kind == PF_STATUS_OK);
+    CHECK(f.in_progress == -1);
+    CHECK(f.total == -1);
+}
+
+static void test_synology_state_mode(void) {
+    char dir[] = "/tmp/pf1007-stmode-XXXXXX";
+    char photo[320], path[320], saved[512];
+    struct stat st;
+    pf_sync_file_t f;
+    const char *prev;
+    int i, saw = 0;
+    prev = pf_config_dir();
+    snprintf(saved, sizeof saved, "%s", prev ? prev : "");
+    if (!mkdtemp(dir)) {
+        CHECK(0);
+        return;
+    }
+    snprintf(photo, sizeof photo, "%s/photos", dir);
+    snprintf(path, sizeof path, "%s/synology.state", dir);
+    CHECK(mkdir(photo, 0700) == 0);
+    pf_synology_service_start(dir, photo);
+    for (i = 0; i < 40 && !saw; i++) {
+        if (access(path, F_OK) == 0) saw = 1;
+        else poll(NULL, 0, 50);
+    }
+    pf_synology_service_stop();
+    CHECK(saw);
+    CHECK(stat(path, &st) == 0);
+    CHECK(S_ISREG(st.st_mode));
+    CHECK((st.st_mode & 0777) == 0600);
+    CHECK(pf_sync_file_load(path, 1000, &f) == 0);
+    CHECK(f.kind == PF_STATUS_OK);
+    CHECK(strcmp(f.state, "need_config") == 0);
+    if (saved[0]) pf_config_set_dir(saved);
     rm_tree(dir);
 }
 
@@ -737,6 +816,9 @@ void test_status(int *n, int *fail) {
     test_status_parse_ok_optional();
     test_status_parse_stale();
     test_status_load_mtime_stale();
+    test_status_load_symlink();
+    test_status_clamp_progress();
+    test_synology_state_mode();
     test_status_space_threshold();
     test_status_chip_rules();
     test_status_lines();

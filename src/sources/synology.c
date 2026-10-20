@@ -307,10 +307,19 @@ static long g_bad_since;
 static int g_sync_fails;
 static int g_unsupported;
 
+/* total < 0 means the count is not known yet. */
+static void clamp_progress(void) {
+    if (g_total < 0) return;
+    if (g_in_progress < 0) g_in_progress = 0;
+    if (g_in_progress > g_total) g_in_progress = g_total;
+}
+
 static void write_named(const char *name, time_t until, int fails) {
     char buf[768];
     const char *stname = (name && name[0]) ? name : "fail";
-    int n = snprintf(buf, sizeof buf,
+    int n;
+    clamp_progress();
+    n = snprintf(buf, sizeof buf,
                      "state=%s\nbackoff_until=%ld\nfail_count=%d\n"
                      "skip_n=%d\nskip_since=%ld\nphoto_problem=%d\n"
                      "last_ok=%ld\nin_progress=%d\ntotal=%d\n"
@@ -319,7 +328,7 @@ static void write_named(const char *name, time_t until, int fails) {
                      g_last_ok, g_in_progress, g_total, g_syncing, g_bad_since, g_sync_fails,
                      g_unsupported);
     if (n < 0 || (size_t)n >= sizeof buf) return;
-    if (pf_config_write(state_file, buf, (size_t)n, 0) != 0)
+    if (pf_config_write(state_file, buf, (size_t)n, 1) != 0)
         pf_logf("synology state write failed");
 }
 
@@ -395,6 +404,7 @@ static void load_skip_window(void) {
     g_last_ok = f.last_ok;
     g_in_progress = f.in_progress;
     g_total = f.total;
+    clamp_progress();
     g_syncing = f.syncing ? 1 : 0;
     g_bad_since = f.bad_since;
     g_sync_fails = f.sync_fails;
