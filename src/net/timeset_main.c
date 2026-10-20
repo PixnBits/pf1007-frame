@@ -1,6 +1,9 @@
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include "timepol.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,7 +20,12 @@
    does not write. The floor file is /var/lib/pf1007/clock.floor.
    PF_TIMESET_TEST may pass that path as one extra argument. The frame
    helper does not accept it. Host tests also accept dry-step and
-   deny-step; the frame image does not. */
+   deny-step; the frame image does not.
+   --selftest prints the capability state after startup hardening and
+   exits. It does not call clock_settime and does not write the floor.
+   The helper stays euid 0 when it is setuid root. The floor file has
+   to be created owned by root, so dropping to the real uid for every
+   call except clock_settime does not fit. docs/HOOKS.md. */
 
 static int parse_proposed(const char *s, time_t *out) {
     const char *p;
@@ -39,11 +47,60 @@ static int parse_proposed(const char *s, time_t *out) {
     return 0;
 }
 
+static int selftest(void) {
+    FILE *f;
+    DIR *d;
+    struct dirent *de;
+    char line[256];
+    unsigned long long cap_inh = 0, cap_prm = 0, cap_eff = 0, cap_bnd = 0, cap_amb = 0;
+    int nnp = -1, extra = 0, dfd;
+    int saw_inh = 0, saw_prm = 0, saw_eff = 0, saw_bnd = 0, saw_amb = 0, saw_nnp = 0;
+    f = fopen("/proc/self/status", "r");
+    if (!f) return PF_TIMESET_USAGE;
+    while (fgets(line, sizeof line, f)) {
+        if (sscanf(line, "CapInh: %llx", &cap_inh) == 1) saw_inh = 1;
+        else if (sscanf(line, "CapPrm: %llx", &cap_prm) == 1) saw_prm = 1;
+        else if (sscanf(line, "CapEff: %llx", &cap_eff) == 1) saw_eff = 1;
+        else if (sscanf(line, "CapBnd: %llx", &cap_bnd) == 1) saw_bnd = 1;
+        else if (sscanf(line, "CapAmb: %llx", &cap_amb) == 1) saw_amb = 1;
+        else if (sscanf(line, "NoNewPrivs: %d", &nnp) == 1) saw_nnp = 1;
+    }
+    fclose(f);
+    if (!saw_inh || !saw_prm || !saw_eff || !saw_bnd || !saw_amb || !saw_nnp)
+        return PF_TIMESET_USAGE;
+    d = opendir("/proc/self/fd");
+    if (!d) return PF_TIMESET_USAGE;
+    dfd = dirfd(d);
+    while ((de = readdir(d)) != NULL) {
+        char *end = NULL;
+        long n = strtol(de->d_name, &end, 10);
+        if (end == de->d_name || (end && *end)) continue;
+        if (n > 2 && n != dfd) extra++;
+    }
+    closedir(d);
+    printf("CapInh: %016llx\n", cap_inh);
+    printf("CapPrm: %016llx\n", cap_prm);
+    printf("CapEff: %016llx\n", cap_eff);
+    printf("CapBnd: %016llx\n", cap_bnd);
+    printf("CapAmb: %016llx\n", cap_amb);
+    printf("NoNewPrivs: %d\n", nnp);
+    printf("ExtraFds: %d\n", extra);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     time_t proposed, now, floor, build, upper;
     struct timespec ts;
     int argi = 1;
     int mode = 0; /* 0 step, 1 floor, 2 dry-step, 3 deny-step */
+    /* Cap drop while euid is 0, no_new_privs, or reopening fd 0-2 failed.
+       Exit 2 is the existing status for a request the helper cannot start.
+       Exit 5 is a written floor, so it is not an internal-error status. */
+    if (pf_time_harden() != 0) return PF_TIMESET_USAGE;
+    if (argc >= 2 && strcmp(argv[1], "--selftest") == 0) {
+        if (argc != 2) return PF_TIMESET_USAGE;
+        return selftest();
+    }
     if (argc < 2) return PF_TIMESET_USAGE;
     if (strcmp(argv[1], "floor") == 0) {
         mode = 1;
