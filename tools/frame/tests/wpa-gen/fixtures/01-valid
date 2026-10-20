@@ -4,5 +4,5 @@ ssid_hex=746573742d6e6574
 key_mgmt=WPA-PSK
 psk=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 network
-ssid_hex=6f70656e
+ssid_hex=746573742d6f70656e
 key_mgmt=NONE

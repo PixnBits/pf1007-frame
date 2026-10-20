@@ -1,29 +1,63 @@
 #!/bin/sh
-# wpa-gen.sh <wifi.conf> <out.conf>: build the RAM wpa_supplicant config (no update_config) from the UI's 0600 creds file
-# (format: line 1 "v=1", then blocks "network" / ssid_hex= / key_mgmt= / psk=). Every block is validated; a block is
-# emitted only if: ssid_hex ^([0-9a-f]{2}){1,32}$, key_mgmt NONE (no psk) or WPA-PSK (psk ^[0-9a-f]{64}$), no other,
-# unknown, duplicate or malformed line (any '}', '{', quote, control char fails the anchored checks). Anything else is
-# skipped. Only the validated hex fields are written; input values are never printed. Output 0600 root, atomic.
-IN=$1; OUT=$2; T=$OUT.tmp.$$; umask 077
-{ echo "ctrl_interface=DIR=/run/wpa_supplicant GROUP=pf1007"; echo "country=US"; echo "ap_scan=1"
-  if [ -f "$IN" ]; then LC_ALL=C awk '
-    function reset() { have = 0; bad = 0; ssid = ""; km = ""; psk = ""; ns = 0; nk = 0; np = 0 }
+# wpa-gen.sh <wifi.conf> <out.conf>: build the RAM wpa_supplicant config from the UI's creds file (line 1 "v=1", then
+# blocks "network" / ssid_hex= / key_mgmt= / psk=). Root only. Never prints an input value.
+# Input: must not be a symlink; opened once on fd 3 and checked on that fd: regular file, uid 1007, mode 0600, <= 8 KiB,
+#   and the opened path must be the given path itself. At most 8 KiB is read.
+# Blocks: emitted only if ssid_hex ^([0-9a-f]{2}){1,32}$, key_mgmt NONE (no psk) or WPA-PSK with psk ^[0-9a-f]{64}$,
+#   and no other/unknown/duplicate line. Skips are logged as "wpa-gen skip block <n> <reason>" (reason words only).
+# Output: dir must be a real dir owned by root with no group/other write; written via mktemp, chmod 600, sync, mv.
+# Exit: 0 written; 1 input refused (header-only config written); 2 output refused or write failed; 3 written, some blocks skipped.
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin; export PATH; umask 077; LC_ALL=C; export LC_ALL
+WANT_UID=1007; DIR_UID=0; MAX=8192
+[ "$#" -eq 2 ] || { echo "wpa-gen: usage" >&2; exit 2; }
+IN=$1; OUT=$2; D=$(dirname -- "$OUT"); TMP=""
+cleanup() { [ -n "$TMP" ] && rm -f -- "$TMP"; return 0; }; trap cleanup EXIT
+[ -d "$D" ] && [ ! -L "$D" ] || { echo "wpa-gen: output dir refused (missing or symlink)" >&2; exit 2; }
+st=$(stat -c '%u %a' -- "$D") || exit 2; set -- $st; dm=$(( 0$2 ))
+[ "$1" = "$DIR_UID" ] && [ $(( dm & 022 )) -eq 0 ] || { echo "wpa-gen: output dir refused (owner/mode)" >&2; exit 2; }
+# header; country=US: regulatory domain for the US-sold frame (channels 1-11, US power limits). Must match "iw reg set US".
+header() { printf '%s\n' "ctrl_interface=DIR=/run/wpa_supplicant GROUP=pf1007" "update_config=0" "country=US" "ap_scan=1"; }
+TMP=$(mktemp "$OUT.XXXXXX") || { echo "wpa-gen: mktemp failed" >&2; exit 2; }
+publish() { chmod 600 -- "$TMP" && sync && mv -f -- "$TMP" "$OUT" || { echo "wpa-gen: write failed" >&2; exit 2; }; TMP=""; }
+refuse() { echo "wpa-gen: input refused ($1); header-only config" >&2; header > "$TMP" || exit 2; publish; exit 1; }
+if [ ! -e "$IN" ] && [ ! -L "$IN" ]; then header > "$TMP" || exit 2; publish; echo "wpa-gen: 0 network(s), no creds file"; exit 0; fi
+[ ! -L "$IN" ] || refuse symlink
+command exec 3< "$IN" || refuse open
+real=$(readlink /proc/self/fd/3) || refuse fdpath
+wd=$(realpath "$(dirname -- "$IN")") || refuse path; want="$wd/$(basename -- "$IN")"
+[ "$real" = "$want" ] || refuse path-changed
+st=$(stat -L -c '%f %u %a %s' /proc/self/fd/3) || refuse stat; set -- $st; [ "$#" -eq 4 ] || refuse stat
+[ $(( 0x$1 & 0xF000 )) -eq $(( 0x8000 )) ] || refuse not-regular
+[ "$2" = "$WANT_UID" ] || refuse owner
+[ "$3" = "600" ] || refuse mode
+[ "$4" -le "$MAX" ] || refuse size
+rc=0
+{ header; head -c "$MAX" <&3 | awk '
+    function reset() { have = 0; bad = ""; ssid = ""; km = ""; psk = ""; ns = 0; nk = 0; np = 0 }
+    function skipb(r) { skip++; print "wpa-gen skip block " n " " r > "/dev/stderr"; reset() }
     function flush() {
       if (!have) return
-      ok = !bad && ns == 1 && nk == 1 && ssid ~ /^([0-9a-f][0-9a-f])+$/ && length(ssid) >= 2 && length(ssid) <= 64
-      if (ok && km == "NONE") ok = (np == 0)
-      else if (ok && km == "WPA-PSK") ok = (np == 1 && psk ~ /^[0-9a-f]+$/ && length(psk) == 64)
-      else ok = 0
-      if (!ok) { skip++; reset(); return }
+      if (bad != "") { skipb(bad); return }
+      if (ns != 1 || nk != 1 || np > 1) { skipb("duplicate or missing key"); return }
+      if (ssid !~ /^([0-9a-f][0-9a-f])+$/ || length(ssid) > 64) { skipb("bad ssid_hex"); return }
+      if (km == "NONE") { if (np) { skipb("psk with NONE"); return } }
+      else if (km == "WPA-PSK") { if (np != 1 || psk !~ /^[0-9a-f]+$/ || length(psk) != 64) { skipb("psk not 64 lowercase hex"); return } }
+      else { skipb("bad key_mgmt"); return }
       print "network={"; print "\tssid=" ssid; print "\tkey_mgmt=" km; if (km == "WPA-PSK") print "\tpsk=" psk; print "}"
       good++; reset() }
-    BEGIN { reset(); skip = 0; good = 0; hdr = 0 }
-    NR == 1 { if ($0 == "v=1") { hdr = 1; next } else exit }
-    $0 == "network" { flush(); have = 1; next }
+    BEGIN { reset(); skip = 0; good = 0; n = 0 }
+    NR == 1 { if ($0 == "v=1") next; print "wpa-gen skip block 0 bad header" > "/dev/stderr"; skip++; exit }
+    $0 == "network" { flush(); n++; have = 1; next }
     !have { next }
     /^ssid_hex=/ { ns++; ssid = substr($0, 10); next }
     /^key_mgmt=/ { nk++; km = substr($0, 10); next }
     /^psk=/ { np++; psk = substr($0, 5); next }
-    { bad = 1 }
-    END { flush(); print "# skipped " skip }' "$IN"; fi; } > $T && chmod 600 $T && mv -f $T $OUT
-echo "wpa-gen: $(grep -c '^network=' $OUT) network(s), $(sed -n 's/^# skipped //p' $OUT | head -1 | grep . || echo 0) skipped from ${IN}"
+    { if (bad == "") bad = "unknown or malformed line" }
+    END { flush(); print "#wpa-gen " good " " skip }'; } > "$TMP" || { echo "wpa-gen: generate failed" >&2; exit 2; }
+publish
+exec 3<&-
+set -- $(sed -n 's/^#wpa-gen //p' "$OUT")
+echo "wpa-gen: ${1:-0} network(s), ${2:-0} skipped"
+[ "${2:-0}" -eq 0 ] || rc=3
+exit "$rc"

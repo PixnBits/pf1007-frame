@@ -1,33 +1,34 @@
-h01-valid-psk 1
-h02-valid-none 1
-h03-brace-in-psk 0
-h04-newline-injection 0
-h05-embedded-quote 0
-h06-quoted-psk 0
-h07-extra-scan_ssid 0
-h08-extra-priority 0
-h09-dup-psk 0
-h10-dup-ssid 0
-h11-dup-keymgmt 0
-h12-upper-ssid 0
-h13-upper-psk 0
-h14-psk-63 0
-h15-psk-65 0
-h16-ssid-odd 0
-h17-ssid-33 0
-h17b-ssid-32 1
-h18-ssid-empty 0
-h19-sae 0
-h20-eap 0
-h21-wpapsk-extra 0
-h22-passphrase 0
-h23-quoted-passphrase 0
-h24-psk-missing 0
-h25-none-with-psk 0
-h26-bad-then-good 1
-h27-stray-update_config 1
-h28-update_config-in-block 0
-h29-hash-in-value 0
-h30-space-in-value 0
-h31-no-v1-header 0
-h32-no-file 0
+# name|exit|networks|skip log ("-" = none expected)
+h01-valid-psk|0|1|-
+h02-valid-none|0|1|-
+h03-brace-in-psk|3|0|wpa-gen skip block 1 psk not 64 lowercase hex
+h04-newline-injection|3|0|wpa-gen skip block 1 unknown or malformed line
+h05-embedded-quote|3|0|wpa-gen skip block 1 bad ssid_hex
+h06-quoted-psk|3|0|wpa-gen skip block 1 psk not 64 lowercase hex
+h07-extra-scan_ssid|3|0|wpa-gen skip block 1 unknown or malformed line
+h08-extra-priority|3|0|wpa-gen skip block 1 unknown or malformed line
+h09-dup-psk|3|0|wpa-gen skip block 1 duplicate or missing key
+h10-dup-ssid|3|0|wpa-gen skip block 1 duplicate or missing key
+h11-dup-keymgmt|3|0|wpa-gen skip block 1 duplicate or missing key
+h12-upper-ssid|3|0|wpa-gen skip block 1 bad ssid_hex
+h13-upper-psk|3|0|wpa-gen skip block 1 psk not 64 lowercase hex
+h14-psk-63|3|0|wpa-gen skip block 1 psk not 64 lowercase hex
+h15-psk-65|3|0|wpa-gen skip block 1 psk not 64 lowercase hex
+h16-ssid-odd|3|0|wpa-gen skip block 1 bad ssid_hex
+h17-ssid-33|3|0|wpa-gen skip block 1 bad ssid_hex
+h17b-ssid-32|0|1|-
+h18-ssid-empty|3|0|wpa-gen skip block 1 bad ssid_hex
+h19-sae|3|0|wpa-gen skip block 1 bad key_mgmt
+h20-eap|3|0|wpa-gen skip block 1 bad key_mgmt
+h21-wpapsk-extra|3|0|wpa-gen skip block 1 bad key_mgmt
+h22-passphrase|3|0|wpa-gen skip block 1 psk not 64 lowercase hex
+h23-quoted-passphrase|3|0|wpa-gen skip block 1 psk not 64 lowercase hex
+h24-psk-missing|3|0|wpa-gen skip block 1 psk not 64 lowercase hex
+h25-none-with-psk|3|0|wpa-gen skip block 1 psk with NONE
+h26-bad-then-good|3|1|wpa-gen skip block 1 psk not 64 lowercase hex
+h27-stray-update_config|0|1|-
+h28-update_config-in-block|3|0|wpa-gen skip block 1 unknown or malformed line
+h29-hash-in-value|3|0|wpa-gen skip block 1 bad ssid_hex
+h30-space-in-value|3|0|wpa-gen skip block 1 bad ssid_hex
+h31-no-v1-header|3|0|wpa-gen skip block 0 bad header
+h32-no-file|0|0|-

@@ -204,7 +204,7 @@ This tree does not create users or groups. Frame does.
 | `pf1007-timeset` | executed by the UI uid, or by a root SNTP service | file group `pf1007`, mode 0750 | `cap_sys_time=ep` when the caller is not root. As root, no file cap, same policy. |
 | `pf1007-fetch` (Follow-up 6) | its own uid | `pf1007`, so it can exec the helper | no `CAP_SYS_TIME`. NOT YET. |
 | udhcpc action script | root | | DHCP only. Not the UI. |
-| wpa reapply daemon | root | | inotify on `/run/pf1007/wpa-reapply`. The UI writes that file. The daemon is Frame's. |
+| wpa reapply daemon | root | | Watch `/run/pf1007/wpa-reapply` (mtime poll). The UI writes that file. The daemon is Frame's. |
 
 Group `pf1007` members: the UI uid only, today. Follow-up 6 adds the fetch uid. Root does not need to be a member.
 
@@ -391,7 +391,7 @@ Implemented for the frame build. `Makefile` `FRAME_APP_SRCS` drops `backend/back
 Frame's side, binding 2026-10-19:
 
 - `wpa_supplicant` runs without `update_config`. The client refuses `SAVE_CONFIG` (`q_push` in `backend/wpa_ctrl.c`).
-- At start, init generates the RAM wpa config from `/config/secrets/wifi.conf`. The boot config builder is `wpa-gen` (PF1007 Frame init, not in this repo). It validates every network block and emits only blocks that pass. A failing block is logged and skipped. A passphrase is rejected and is never copied.
+- At start, init generates the RAM wpa config from `/config/secrets/wifi.conf`. The boot config builder is `wpa-gen` (PF1007 Frame init; a byte-for-byte copy is in `tools/frame/wpa-gen.sh`). It validates every network block and emits only blocks that pass. A failing block is logged and skipped. A passphrase is rejected and is never copied.
 - Control socket: `ctrl_interface=DIR=/run/wpa_supplicant GROUP=pf1007`. Default path `/run/wpa_supplicant/wlan0`. Override with `PF_WPA_CTRL`.
 - The UI binds two connected datagrams under `/run/pf1007/wpa/` (`PF_RUN_DIR` overrides `/run/pf1007`). Mode of that directory is 0750. If it already exists, the client opens it with `O_DIRECTORY|O_NOFOLLOW`, checks the owner is this process, and `fchmod`s it to 0750. A symlink or another owner leaves the client down. Neither socket is listening. The command socket answers only the matching request. The monitor socket sends `ATTACH` and receives events. `pf_app_wpa_fd` and `pf_app_wpa_mon_fd` are in the frame and simulator poll sets (`platform/fbdev_main.c`, `platform/sim_sdl.c`). The fake returns -1 for both, so those builds add no fd.
 - If `/run/pf1007` is missing, the client stays down and retries every 2 s. The UI does not create `/run/pf1007` or `/config`.
@@ -400,7 +400,7 @@ Frame's side, binding 2026-10-19:
 
 - Path `/config/secrets/wifi.conf` (`PF_CONFIG_DIR` or `/config`). Mode 0600. Owner is the UI uid. Directory mode 0700.
 - `psk` in `wifi.conf` is 64 hex digits. It is the same value `SET_NETWORK psk` sends. A 64-hex entry is stored unchanged. An 8–63 printable ASCII passphrase is stored as PBKDF2-HMAC-SHA1(passphrase, raw SSID bytes, 4096, 32). `SET_NETWORK ssid` is always lowercase hex. `SET_NETWORK psk` is those 64 hex digits, unquoted. Anything else is rejected before a command is sent. The in-flight command buffer is wiped with `mbedtls_platform_zeroize` after each `SET_NETWORK` reply and on timeout. Passphrase and derived-key buffers used to build the saved `psk` are wiped the same way after the write. Each command is logged as `pf1007: wpa <command>` with the `psk` or `sae_password` argument replaced by `<redacted>`, then the reply as `pf1007: wpa OK`, `FAIL`, or `value`.
-- Write with `pf_config_write(..., secret=1)`: temp, fsync, rename, fsync the directory. Mode 0600. Then touch `/run/pf1007/wpa-reapply` (create or update mtime). Order is rename, then touch. The touch file's bytes are ignored. Frame's root daemon watches that path with `IN_CREATE` and `IN_ATTRIB`, regenerates the RAM config with `wpa-gen`, and reconfigures wpa. That daemon is outside this repo. `wpa-gen` validates every block and emits only the hex fields below. A passphrase is rejected and is never copied. This supplicant has no ASCII-passphrase support, so a passphrase in the RAM config is rejected and the frame does not rejoin after reboot.
+- Write with `pf_config_write(..., secret=1)`: temp, fsync, rename, fsync the directory. Mode 0600. Then touch `/run/pf1007/wpa-reapply` (create or update mtime). Order is rename, then touch. The touch file's bytes are ignored. Frame's root watcher polls that path's mtime once a second (this busybox has no `inotifyd`), at most one reapply per 5 s, regenerates the RAM config with `wpa-gen`, logs its exit code, and reconfigures wpa (or keeps the live config when no usable network remains). That watcher is Frame init; a copy is in `tools/frame/pf-standalone-reapply.sh`. `wpa-gen` validates every block and emits only the hex fields below. A passphrase is rejected and is never copied. This supplicant has no ASCII-passphrase support, so a passphrase in the RAM config is rejected and the frame does not rejoin after reboot.
 - If the touch fails, the creds stay saved and the next boot loads them. The UI logs `pf1007: wpa-reapply not touched` once and still reports the link up.
 
 File format, version line first. One `network` block per saved network. Empty file, or no block, means no networks. A later success replaces the block with the same `ssid_hex`. Forget rewrites the file without that block.
@@ -415,9 +415,18 @@ psk=<64 hex digits>
 
 `ssid_hex` is two hex digits per octet so spaces and non-UTF-8 survive. `key_mgmt=NONE` omits `psk` (open network).
 
-The UI writes exactly this format and nothing else. The first line is exactly `v=1`. Each block is the `network` tag, then exactly `ssid_hex`, then `key_mgmt` (`NONE` or `WPA-PSK`), then, for `WPA-PSK` only, `psk` (64 lowercase hex), in that order. There are no other keys, comments, quotes, or blank lines. PF1007 Frame's device `wpa-gen` (2026-10-20) accepts only this shape and skips any other block. `frame_format_ok()` in `tests/test_wpa.c` checks every file the UI writes against it.
+The UI writes exactly this format and nothing else. The first line is exactly `v=1`. Each block is the `network` tag, then exactly `ssid_hex`, then `key_mgmt` (`NONE` or `WPA-PSK`), then, for `WPA-PSK` only, `psk` (64 lowercase hex), in that order. There are no other keys, comments, quotes, or blank lines. PF1007 Frame's device `wpa-gen` (2026-10-20) accepts only these keys and skips any other block. `frame_format_ok()` in `tests/test_wpa.c` checks every file the UI writes against it.
 
-`wpa-gen` is the root boot-config builder. It is PF1007 Frame init. This repo has no `wpa-gen` binary, script, or fixture under `tools/`, `tools/frame/`, `tests/`, or `tests/fixtures/`. The same rules apply when the root daemon regenerates the RAM config after `/run/pf1007/wpa-reapply`.
+`wpa-gen` is the root boot-config builder. It is PF1007 Frame init. The repo carries byte-for-byte copies for review: `tools/frame/wpa-gen.sh`, the reapply watcher section of Frame's `pf-standalone.sh` (`tools/frame/pf-standalone-reapply.sh`), and Frame's tests in `tools/frame/tests/wpa-gen/`. `make test` runs them (`tools/frame/tests/wpa-gen/hooks-run.sh`). Source hashes are in `tools/frame/WPA-GEN.md`. These copies are not installed by this repo. The same rules apply when the root daemon regenerates the RAM config after `/run/pf1007/wpa-reapply`. Usage: `wpa-gen.sh <wifi.conf> <out.conf>`; on the frame the output is `/run/wpa/wpa.conf` in `/run/wpa` (0700 root).
+
+Input checks, before any block is parsed. A refused input writes a header-only config and exits 1:
+
+- `wifi.conf` must not be a symlink. It is opened once on fd 3, and every check uses that fd: the opened path must be the given path, a regular file, owner uid 1007 (the UI), mode exactly 0600, size at most 8 KiB. At most 8 KiB is read.
+- A missing `wifi.conf` is not an error: header-only config, exit 0.
+
+Output checks: the output directory must be a real directory (not a symlink) owned by root with no group or other write. The config is written to a `mktemp` file in that directory, `chmod 600`, `sync`, then renamed over the output path. A symlink at the output or temp path is replaced, never followed.
+
+Exit codes: 0 written (no block skipped); 1 input refused (header-only config written); 2 output refused or write failed (output not changed); 3 written with at least one block skipped. The reapply watcher logs `wpa-gen rc=<n>` after each run.
 
 For each `network` block, in order:
 
@@ -430,44 +439,58 @@ For each `network` block, in order:
 - A value that contains `"`, `}`, `#`, or whitespace fails the block. Do not strip quotes and do not interpret escapes.
 - A line inside the block that is not `ssid_hex=`, `key_mgmt=`, or `psk=` fails the block.
 
-A failing block is not emitted. The builder logs `wpa-gen skip block <n> <reason>` and continues. `<n>` is the 1-based block index. `<reason>` is one of `psk`, `ssid_hex`, `key_mgmt`, `extra`, `duplicate`. The log line does not include field bytes. A later valid block is still emitted.
+A failing block is not emitted. The builder logs `wpa-gen skip block <n> <reason>` on stderr and continues. `<n>` is the 1-based block index; a first line other than `v=1` logs `wpa-gen skip block 0 bad header` and nothing is emitted. `<reason>` is one of `bad ssid_hex`, `bad key_mgmt`, `psk not 64 lowercase hex`, `psk with NONE`, `duplicate or missing key`, `unknown or malformed line` (an extra key such as `scan_ssid`, `priority`, or `update_config`, or any other line). The log line does not include field bytes. A later valid block is still emitted. Stdout gets one summary line, `wpa-gen: <good> network(s), <skipped> skipped`.
 
-Lines outside a block are not copied. `v=1`, a blank line, and the `network` tag are the only ones the parser keeps. A stray `update_config=1` must not be copied. `ctrl_interface=DIR=/run/wpa_supplicant GROUP=pf1007` and `update_config=0` are constants the builder writes itself.
+Lines outside a block are not copied. Before the first `network` tag only `v=1` matters; other lines there are ignored. Inside a block a blank line is a malformed line. A stray `update_config=1` is never copied. The builder writes this header itself, exactly:
+
+```
+ctrl_interface=DIR=/run/wpa_supplicant GROUP=pf1007
+update_config=0
+country=US
+ap_scan=1
+```
+
+`country=US` is the regulatory domain for the US-sold frame (channels 1–11, US power limits) and must match `iw reg set US`. The last line of the file is `#wpa-gen <good> <skipped>`.
 
 Emitted blocks contain only the validated fields, written by the builder, never by splicing the source line. A `}` in a field cannot close the block because the value is not copied through. A newline cannot sit inside a line-oriented value. The builder must not splice raw text, so a newline cannot inject a later `network={` line.
 
-For `WPA-PSK` the block is:
+For `WPA-PSK` the block is, as written (tab-indented, this order):
 
 ```
 network={
-ssid=<ssid_hex unquoted>
-psk=<64 lowercase hex unquoted>
-key_mgmt=WPA-PSK
+	ssid=<ssid_hex unquoted>
+	key_mgmt=WPA-PSK
+	psk=<64 lowercase hex unquoted>
 }
 ```
 
-For `NONE` the block is `ssid` and `key_mgmt=NONE` and no `psk` line.
+For `NONE` the block is `ssid` then `key_mgmt=NONE` and no `psk` line.
 
-Fixture list. No builder ships in this repo. An implementation must accept the two valid blocks and skip every other case. The sample `psk` is `0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef`.
+Fixture list (`tools/frame/tests/wpa-gen/hooks-cases/`, expectations in `hooks-expect.txt`). An implementation must accept the two valid blocks and skip every other case. The sample `psk` is `0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef`.
 
 - Valid 64-hex `WPA-PSK`: emit only `ssid`, `psk`, and `key_mgmt`.
 - Valid `NONE` with no `psk`: emit `ssid` and `key_mgmt=NONE`.
 - `}` in a field: skip.
 - A newline in a field: skip. Do not emit an injected `network={` line.
 - A quote, a quoted `psk`, or an embedded `"`: skip.
-- An extra key (`scan_ssid` or `priority`): skip, reason `extra`.
-- A duplicate `psk`, `ssid_hex`, or `key_mgmt`: skip, reason `duplicate`.
+- An extra key (`scan_ssid` or `priority`): skip, reason `unknown or malformed line`.
+- A duplicate `psk`, `ssid_hex`, or `key_mgmt`: skip, reason `duplicate or missing key`.
 - Uppercase hex in `psk` or `ssid_hex`: skip.
-- `psk` length 63 and `psk` length 65: skip, reason `psk`.
-- `ssid_hex=abc` (odd length): skip, reason `ssid_hex`.
-- `ssid_hex` of 33 octets (66 hex digits): skip, reason `ssid_hex`.
-- Empty `ssid_hex`: skip, reason `ssid_hex`.
-- `key_mgmt` `SAE`, `WPA-EAP`, and `WPA-PSK extra`: skip, reason `key_mgmt`.
-- An 8–63 character passphrase: skip, reason `psk`, and do not copy it.
-- A quoted passphrase: skip, reason `psk`, and do not copy it.
-- `WPA-PSK` with no `psk`: skip, reason `psk`.
-- `NONE` that also has a `psk` line: skip. Do not emit the `psk`.
-- One bad block followed by one good block: emit only the good block.
+- `psk` length 63 and `psk` length 65: skip, reason `psk not 64 lowercase hex`.
+- `ssid_hex=abc` (odd length): skip, reason `bad ssid_hex`.
+- `ssid_hex` of 33 octets (66 hex digits): skip, reason `bad ssid_hex`.
+- Empty `ssid_hex`: skip, reason `bad ssid_hex`.
+- `key_mgmt` `SAE`, `WPA-EAP`, and `WPA-PSK extra`: skip, reason `bad key_mgmt`.
+- An 8–63 character passphrase: skip, reason `psk not 64 lowercase hex`, and do not copy it.
+- A quoted passphrase: skip, reason `psk not 64 lowercase hex`, and do not copy it.
+- `WPA-PSK` with no `psk`: skip, reason `psk not 64 lowercase hex`.
+- `NONE` that also has a `psk` line: skip, reason `psk with NONE`. Do not emit the `psk`.
+- One bad block followed by one good block: emit only the good block, exit 3.
+- First line not `v=1`: nothing emitted, `wpa-gen skip block 0 bad header`, exit 3.
+- Missing `wifi.conf`: header-only config, exit 0.
+- Symlinked `wifi.conf`, owner not uid 1007, mode not 0600, or larger than 8 KiB: header-only config, exit 1.
+- A symlink planted at the output or temp path: not followed; the output is a new regular file.
+- Output directory group- or other-writable: refused, exit 2.
 
 A successful join rewrites the file. The joined network's `psk` is the 64 hex digits just sent. Every other secured block whose `psk` is still a passphrase is converted in that same rewrite. One surrounding pair of double quotes is removed when the stored value has them. The bytes inside are the passphrase. Backslashes stay as passphrase bytes. PBKDF2 then uses that passphrase and the raw SSID decoded from `ssid_hex`. Those other passphrases are not in RAM. Deriving them from the file is what makes the whole file hex-only in one rename. A block that is neither 64 hex nor an 8–63 character printable ASCII passphrase, or whose `ssid_hex` does not decode to 1–32 octets, stops the rewrite. The previous file stays byte for byte. A failed join, a timeout, a cancel, or a wrong password does not rewrite the file. Forget removes a block and does not derive. Open networks stay `key_mgmt=NONE` with no `psk` line. `wpa-gen` does not run this conversion. A passphrase left in the file is skipped and is not copied, including before the next successful join.
 
@@ -549,7 +572,7 @@ Same shape as SPEC §17.11. These are the hook items. SPEC §17.11 items 1–5 a
 3. [ ] `/data` on the SD ext4. Bind `/config` from `/data/config`. Put `/var/lib/pf1007` on `/data`. Create `/run/pf1007` mode 0750, owned by the UI uid. `/etc` stays RAM.
 4. [ ] Start `pf1007-ui` as that uid after `/dev/fb0` is up. Do not pass `--screen`. Do not set `PF_TRACE`. Umask 022. The UI calls `prctl(PR_SET_DUMPABLE, 0)` at startup. `SIGTERM` volatile-wipes in-RAM secrets (the share password, the Wi-Fi password, the share link, and the wpa connect buffers), sets a flag, joins the photo worker and the fetcher, removes the ready file and the heartbeat file, then `_exit` 0 within 1 s. The handler does not walk the fetcher thread's stack. That password is wiped when the pass returns.
 5. [ ] Supervisor: `Restart=on-failure`, `RestartSec=1`, `StartLimitBurst=3`, `StartLimitIntervalSec=60`, `StartLimitAction=reboot`. Exit 0 is not a failure. Exits 2, 3, 4, and 5 are. Ready means `/run/pf1007/pf1007-ui.ready` exists and `pid=` is this process, after the first presented frame once the main loop is servicing, not during B0. Heartbeat is `/run/pf1007/pf1007-ui.heartbeat` about every 5 s. Healthy is `/run/pf1007/pf1007-ui.healthy` once, after 120 s continuous from ready. The boot-commit script reads healthy. This repo does not clear bootcount and does not write `upgrade_available=0`.
-6. [ ] `wpa_supplicant` without `update_config`. Control socket group `pf1007`. RAM config generated by `wpa-gen` from `/config/secrets/wifi.conf` when that file exists. Validate every network block: `psk` matches `^[0-9a-f]{64}$`, `ssid_hex` matches `^([0-9a-f]{2}){1,32}$`, and `key_mgmt` is exactly `NONE` or exactly `WPA-PSK`. Skip a block that fails (`wpa-gen skip block <n> <reason>`, then continue). Emit only those hex fields. A passphrase is rejected and is never copied. inotify on `/run/pf1007/wpa-reapply`. The writer of `wifi.conf` is `backend/wpa_ctrl.c` (rename, then touch). `wpa-gen` is PF1007 Frame init and is not in this repo.
+6. [ ] `wpa_supplicant` without `update_config`. Control socket group `pf1007`. RAM config generated by `wpa-gen` from `/config/secrets/wifi.conf` when that file exists. Validate every network block: `psk` matches `^[0-9a-f]{64}$`, `ssid_hex` matches `^([0-9a-f]{2}){1,32}$`, and `key_mgmt` is exactly `NONE` or exactly `WPA-PSK`. Skip a block that fails (`wpa-gen skip block <n> <reason>`, then continue). Emit only those hex fields. A passphrase is rejected and is never copied. Watch `/run/pf1007/wpa-reapply` (mtime poll). The writer of `wifi.conf` is `backend/wpa_ctrl.c` (rename, then touch). `wpa-gen` is PF1007 Frame init; a reviewed copy is in `tools/frame/wpa-gen.sh` (not installed by this repo).
 7. [ ] Root `wpa_cli -a` runs the udhcpc command in DHCP hook on connect, and releases on disconnect. No UI verb for DHCP.
 8. [ ] `pf1007-timeset` from the initrd, `setcap cap_sys_time=ep` at boot on tmpfs, UI without `CAP_SYS_TIME`. A root SNTP fallback keeps the Clock policy. `getrandom` must not block.
 9. [ ] No USB root console on the shipped image. Dev and test images only.
@@ -565,7 +588,7 @@ F1–F12, with Frame's answers of 2026-10-19. Each row is what Frame supplies.
 | F2 | Non-root uid in group `pf1007`. That uid owns `/config`, `/config/secrets` (0700), `/data/photos`, and `/run/pf1007` (0750). Group owns `/var/lib/pf1007` (0770) on `/data`. Device nodes in Users and privileges. uid 0: the fetcher refuses to start. | group `pf1007`; `/dev/fb0`; input event nodes named `silead_ts` and `axp20x-pek`; backlight sysfs; wpa socket group | Image build |
 | F3 | Persistent store is the SD card's ext4 `/data`. `/config` is a bind from `/data/config`. `/var/lib/pf1007` is a bind or a symlink onto `/data`. `/run/pf1007` and `/etc` are RAM. If `/var/lib/pf1007` is not persistent, `clock.floor` resets to the build instant (safe, weaker). | `/data`, `/data/config`, `/data` path for `/var/lib/pf1007` | Before first UI start |
 | F4 | `pf1007-timeset` ships in the initrd. Init runs `setcap cap_sys_time=ep` at boot on tmpfs. The UI must not hold `CAP_SYS_TIME`. The same binary run as root with no file cap must keep the Clock policy. A replacement root SNTP helper must keep that policy too. | `/usr/lib/pf1007/pf1007-timeset` | Image build, and every boot |
-| F5 | `wpa_supplicant` on `wlan0`, no `update_config`. `ctrl_interface=DIR=/run/wpa_supplicant GROUP=pf1007`. `wpa-gen` builds the RAM config from `/config/secrets/wifi.conf`. Validate every block (`psk` `^[0-9a-f]{64}$`, `ssid_hex` `^([0-9a-f]{2}){1,32}$`, `key_mgmt` exactly `NONE` or `WPA-PSK`). Skip a failing block (`wpa-gen skip block <n> <reason>`). Emit only those hex fields. A passphrase is rejected and is never copied. Reapply: the UI writes that file, then touches `/run/pf1007/wpa-reapply`; a root daemon watches with inotify. The writer of `wifi.conf` is `backend/wpa_ctrl.c`. The UI retries if the socket is absent. `wpa-gen` is not in this repo. | `/run/wpa_supplicant/wlan0`, `/config/secrets/wifi.conf`, `/run/pf1007/wpa-reapply`, client dir `/run/pf1007/wpa` | wpa before the UI; the creds file after a successful connect, or a hand-placed file that already passes the checks |
+| F5 | `wpa_supplicant` on `wlan0`, no `update_config`. `ctrl_interface=DIR=/run/wpa_supplicant GROUP=pf1007`. `wpa-gen` builds the RAM config from `/config/secrets/wifi.conf`. Validate every block (`psk` `^[0-9a-f]{64}$`, `ssid_hex` `^([0-9a-f]{2}){1,32}$`, `key_mgmt` exactly `NONE` or `WPA-PSK`). Skip a failing block (`wpa-gen skip block <n> <reason>`). Emit only those hex fields. A passphrase is rejected and is never copied. Reapply: the UI writes that file, then touches `/run/pf1007/wpa-reapply`; a root watcher polls its mtime. The writer of `wifi.conf` is `backend/wpa_ctrl.c`. The UI retries if the socket is absent. `wpa-gen` is PF1007 Frame init; copy in `tools/frame/wpa-gen.sh`. | `/run/wpa_supplicant/wlan0`, `/config/secrets/wifi.conf`, `/run/pf1007/wpa-reapply`, client dir `/run/pf1007/wpa` | wpa before the UI; the creds file after a successful connect, or a hand-placed file that already passes the checks |
 | F6 | Root `wpa_cli -a` action script. On `CONNECTED`: `udhcpc -i wlan0 -s /usr/share/pf1007/udhcpc.script -q -n -t 5`. Release on `DISCONNECTED`. No privileged UI request for DHCP. | `/usr/share/pf1007/udhcpc.script` | Every association |
 | F7 | `/etc` is RAM. Only the udhcpc script writes `/etc/resolv.conf`. The fetcher reads up to 3 nameservers. | `/etc/resolv.conf` | After DHCP |
 | F8 | Outbound only: UDP 53, UDP 123, TCP 443. No listening socket in our processes. The wpa client uses two connected datagram endpoints (commands and events). Photo-dir inotify is not a service. | firewall; no inbound | Runtime |
