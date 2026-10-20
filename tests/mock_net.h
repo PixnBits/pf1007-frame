@@ -1,0 +1,88 @@
+#ifndef PF_MOCK_NET_H
+#define PF_MOCK_NET_H
+
+#include <stddef.h>
+#include <time.h>
+
+/* In-process DNS, SNTP, and HTTPS stand-in for tests. It listens on
+   127.0.0.1 only. The frame image does not compile this file.
+   pthreads share one file table, so the socket test ignores the inodes
+   from pf_mock_socket_inodes rather than a thread id. */
+
+typedef struct pf_mock pf_mock;
+
+typedef struct {
+    const char *sharing_id;
+    const char *password;
+    const char *sid;
+    int login_code;       /* 1001 or 0 */
+    int list_101;         /* 0 off, 1 once, 2 always */
+    int n_items;
+    int video_last;
+    int png_id;           /* 0 off; this id returns a PNG body */
+    int png_name_id;      /* 0 off; PNG filename, JPEG body, image/png type */
+    int png_all;          /* every thumbnail is a PNG body */
+    int omit_id;          /* 0 off */
+    int changed_id;       /* 0 off */
+    int cache_gen;
+    int fail_list_offset; /* -1 off; HTTP 500 when offset >= this */
+    const unsigned char *jpeg;
+    size_t jpeg_len;
+    const unsigned char *png;
+    size_t png_len;
+    int sntp_mode;
+    int sntp_stratum;
+    int sntp_bad_origin;
+    int sntp_zero_tx;
+    time_t sntp_unix;
+    /* 0 keeps the fixed test dates (leaf notBefore 2020-01-01, notAfter 2035-01-01).
+       leaf_not_before / leaf_not_after override those dates.
+       mid_not_before non-zero adds an intermediate with that notBefore and
+       sends leaf plus intermediate. The trust anchor stays the test root. */
+    time_t leaf_not_before;
+    time_t leaf_not_after;
+    time_t mid_not_before;
+    /* Non-zero appends an unrelated self-signed certificate with this
+       notBefore onto the good chain. The test CA does not sign it. */
+    time_t extra_not_before;
+} pf_mock_opt;
+
+typedef struct {
+    int accepts;
+    int logins;
+    int password_ok;
+    int lists;
+    int thumbs;
+    int offsets[8];
+    int n_offsets;
+    int thumb_count[512];
+    int dns_tcp;
+    int hit_cross;
+    int hit_done;
+    int hit_post;
+    int hit_omit;
+    /* Copied from the requests. Empty until that request is seen. */
+    char seen_server_id[80];
+    char seen_server_qc[80];
+    char seen_login_sharing[80];
+    char seen_hdr_sharing[80];
+    char seen_query_sharing[80];
+} pf_mock_stats;
+
+int pf_mock_start(pf_mock **out, const char *dir, const pf_mock_opt *opt);
+void pf_mock_update(pf_mock *m, const pf_mock_opt *opt);
+void pf_mock_reset_stats(pf_mock *m);
+void pf_mock_copy_stats(pf_mock *m, pf_mock_stats *out);
+void pf_mock_use_cert(pf_mock *m, int which); /* 0 good, 1 expired, 2 wrong name */
+int pf_mock_https_port(const pf_mock *m);
+int pf_mock_dns_port(const pf_mock *m);
+int pf_mock_sntp_port(const pf_mock *m);
+const char *pf_mock_ca_path(const pf_mock *m);
+const char *pf_mock_wrong_ca_path(const pf_mock *m);
+int pf_mock_tids(const pf_mock *m, int *out, int cap);
+/* Inodes of the harness listen/UDP sockets. Threads share one fd table,
+   so a tid check cannot isolate them. The socket test ignores these. */
+int pf_mock_socket_inodes(const pf_mock *m, unsigned long *out, int cap);
+void pf_mock_stop(pf_mock *m);
+
+#endif

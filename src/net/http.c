@@ -1,0 +1,690 @@
+#define _GNU_SOURCE
+#include "http.h"
+
+#include "ca.h"
+#include "clock.h"
+#include "log.h"
+#include "timepol.h"
+#include "tls.h"
+
+#include <stdint.h>
+#include <arpa/inet.h>
+#include <ctype.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include "mbedtls/platform_util.h"
+
+enum { HDR_CAP = 8192, JSON_CAP = 1024 * 1024, FILE_CAP = 16 * 1024 * 1024, INTERIM_CAP = 8 };
+
+struct pf_https {
+    pf_https_cfg cfg;
+    pf_dns_cfg dns;
+    char host[256];
+    int fd;
+    pf_tls *tls;
+    int64_t deadline;
+    int64_t total_end;
+    int alive;
+};
+
+static int set_nonblock(int fd) {
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl < 0) return -1;
+    return fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+}
+
+static void close_conn(pf_https *c) {
+    if (c->tls) {
+        pf_tls_free(c->tls);
+        c->tls = NULL;
+    }
+    if (c->fd >= 0) {
+        close(c->fd);
+        c->fd = -1;
+    }
+    c->alive = 0;
+}
+
+static void bump(pf_https *c) {
+    int64_t idle = pf_mono_ms() + (c->cfg.read_ms > 0 ? c->cfg.read_ms : 20000);
+    c->deadline = idle < c->total_end ? idle : c->total_end;
+}
+
+static int tcp_connect(const pf_dns_addr *a, int port, int timeout_ms, int (*cancel)(void)) {
+    struct sockaddr_storage ss;
+    socklen_t sl;
+    int fd, r, err = 0;
+    socklen_t el = sizeof err;
+    int64_t end;
+    memset(&ss, 0, sizeof ss);
+    if (a->family == AF_INET) {
+        struct sockaddr_in *in = (struct sockaddr_in *)&ss;
+        in->sin_family = AF_INET;
+        in->sin_port = htons((uint16_t)port);
+        memcpy(&in->sin_addr, a->addr, 4);
+        sl = sizeof *in;
+    } else if (a->family == AF_INET6) {
+        struct sockaddr_in6 *in6 = (struct sockaddr_in6 *)&ss;
+        in6->sin6_family = AF_INET6;
+        in6->sin6_port = htons((uint16_t)port);
+        memcpy(&in6->sin6_addr, a->addr, 16);
+        sl = sizeof *in6;
+    } else {
+        return -1;
+    }
+    /* Connected client only. The kernel picks the source port. No bind, no listen. */
+    fd = socket(a->family, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
+    if (set_nonblock(fd) != 0) {
+        close(fd);
+        return -1;
+    }
+    r = connect(fd, (struct sockaddr *)&ss, sl);
+    if (r < 0 && errno != EINPROGRESS) {
+        close(fd);
+        return -1;
+    }
+    end = pf_mono_ms() + (timeout_ms > 0 ? timeout_ms : 10000);
+    while (r < 0) {
+        struct pollfd p;
+        int64_t left = end - pf_mono_ms();
+        int slice, pr;
+        if (cancel && cancel()) {
+            close(fd);
+            return -2;
+        }
+        if (left <= 0) {
+            close(fd);
+            return -2;
+        }
+        slice = left > 200 ? 200 : (int)left;
+        p.fd = fd;
+        p.events = POLLOUT;
+        pr = poll(&p, 1, slice);
+        if (pr < 0 && errno == EINTR) continue;
+        if (pr < 0) {
+            close(fd);
+            return -1;
+        }
+        if (pr == 0) continue;
+        if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &el) != 0 || err) {
+            close(fd);
+            return -1;
+        }
+        break;
+    }
+    return fd;
+}
+
+int pf_http_parse_content_length(const char *val, size_t *out) {
+    uint64_t v = 0;
+    size_t i;
+    if (!val || !val[0] || !out) return -1;
+    for (i = 0; val[i]; i++) {
+        unsigned char c = (unsigned char)val[i];
+        if (c < '0' || c > '9') return -1;
+        if (i >= 10) return -1;
+        v = v * 10u + (uint64_t)(c - '0');
+    }
+    if (v > (uint64_t)SIZE_MAX) return -1;
+    *out = (size_t)v;
+    return 0;
+}
+
+static int dial(pf_https *c) {
+    pf_dns_addr addrs[4];
+    int n = 0, i, st, port;
+    unsigned char *ca = NULL;
+    size_t ca_n = 0;
+    if (!pf_clock_ready()) return PF_HTTP_CLOCK;
+    if (c->cfg.cancel && c->cfg.cancel()) return PF_HTTP_CANCEL;
+    if (pf_ca_read(&ca, &ca_n) != 0) return PF_HTTP_TLS;
+    st = pf_dns_resolve(&c->dns, c->host, addrs, 4, &n);
+    if (st == PF_DNS_NO_RESOLVER) {
+        free(ca);
+        return PF_HTTP_NO_RESOLVER;
+    }
+    if (st != PF_DNS_OK || n < 1) {
+        free(ca);
+        return PF_HTTP_DNS;
+    }
+    port = c->cfg.port > 0 ? c->cfg.port : 443;
+    c->total_end = pf_mono_ms() + (c->cfg.total_ms > 0 ? c->cfg.total_ms : 60000);
+    bump(c);
+    for (i = 0; i < n && i < 4; i++) {
+        pf_tls_opts opt;
+        int fd = tcp_connect(&addrs[i], port, c->cfg.connect_ms, c->cfg.cancel);
+        int hs;
+        if (fd == -2) {
+            free(ca);
+            return PF_HTTP_CANCEL;
+        }
+        if (fd < 0) continue;
+        memset(&opt, 0, sizeof opt);
+        opt.fd = fd;
+        opt.hostname = c->host;
+        opt.ca_pem = ca;
+        opt.ca_pem_len = ca_n;
+        opt.cancel = c->cfg.cancel;
+        opt.deadline_ms = &c->deadline;
+        bump(c);
+        hs = pf_tls_handshake(&c->tls, &opt);
+        if (hs == 0) {
+            time_t nb = 0;
+            c->fd = fd;
+            c->alive = 1;
+            /* Floor value is the chain notBefore. There is no clock fallback. */
+            if (c->cfg.note_verified_time && pf_tls_chain_not_before(c->tls, &nb) == 0)
+                pf_time_on_tls(1, nb);
+            free(ca);
+            return PF_HTTP_OK;
+        }
+        close(fd);
+        c->tls = NULL;
+        if (hs == -2) {
+            free(ca);
+            return c->cfg.cancel && c->cfg.cancel() ? PF_HTTP_CANCEL : PF_HTTP_TIMEOUT;
+        }
+    }
+    free(ca);
+    if (c->cfg.note_verified_time) pf_time_on_tls(0, 0);
+    pf_logf("tls connect failed");
+    return PF_HTTP_TLS;
+}
+
+int pf_https_open(pf_https **out, const pf_https_cfg *cfg) {
+    pf_https *c;
+    if (out) *out = NULL;
+    if (!out || !cfg || !cfg->host || !cfg->host[0]) return PF_HTTP_PROTO;
+    if (!pf_clock_ready()) return PF_HTTP_CLOCK;
+    c = (pf_https *)calloc(1, sizeof *c);
+    if (!c) return PF_HTTP_IO;
+    c->cfg = *cfg;
+    c->fd = -1;
+    snprintf(c->host, sizeof c->host, "%s", cfg->host);
+    c->cfg.host = c->host;
+    if (cfg->dns) c->dns = *cfg->dns;
+    c->cfg.dns = &c->dns;
+    c->cfg.cancel = cfg->cancel;
+    *out = c;
+    return PF_HTTP_OK;
+}
+
+static int io_map(int r) {
+    if (r == -2) return PF_HTTP_TIMEOUT;
+    return PF_HTTP_IO;
+}
+
+static int read_some(pf_https *c, void *buf, size_t n, size_t *got) {
+    int r;
+    bump(c);
+    r = pf_tls_read(c->tls, buf, n, got);
+    if (r == 0 && *got == 0) return 1; /* eof */
+    if (r != 0) return io_map(r);
+    return PF_HTTP_OK;
+}
+
+static int read_full(pf_https *c, void *buf, size_t n) {
+    unsigned char *p = (unsigned char *)buf;
+    size_t off = 0;
+    while (off < n) {
+        size_t got = 0;
+        int r = read_some(c, p + off, n - off, &got);
+        if (r != PF_HTTP_OK) return r;
+        off += got;
+    }
+    return PF_HTTP_OK;
+}
+
+static int read_line(pf_https *c, char *buf, size_t n) {
+    size_t i = 0;
+    while (i + 1 < n) {
+        char ch;
+        size_t got = 0;
+        int r = read_some(c, &ch, 1, &got);
+        if (r != PF_HTTP_OK) return r;
+        if (ch == '\n') {
+            if (i > 0 && buf[i - 1] == '\r') i--;
+            buf[i] = 0;
+            return PF_HTTP_OK;
+        }
+        buf[i++] = ch;
+    }
+    return PF_HTTP_PROTO;
+}
+
+static void take_sid(pf_http_resp *resp, const char *line) {
+    const char *p = line;
+    while (*p == ' ' || *p == '\t') p++;
+    for (;;) {
+        const char *sc;
+        if (strncmp(p, "sharing_sid=", 12) == 0) {
+            const char *v = p + 12;
+            size_t i = 0;
+            while (v[i] && v[i] != ';' && v[i] != ' ' && v[i] != '\t' && i + 1 < sizeof resp->sharing_sid) {
+                resp->sharing_sid[i] = v[i];
+                i++;
+            }
+            resp->sharing_sid[i] = 0;
+            if (i > 0) resp->have_sid = 1;
+            return;
+        }
+        sc = strchr(p, ';');
+        if (!sc) break;
+        p = sc + 1;
+        while (*p == ' ' || *p == '\t') p++;
+    }
+}
+
+static void take_content_type(pf_http_resp *resp, const char *val) {
+    size_t n = 0, i;
+    if (!resp) return;
+    resp->content_type[0] = 0;
+    if (!val) return;
+    while (*val == ' ' || *val == '\t') val++;
+    while (val[n] && val[n] != ';' && val[n] != ' ' && val[n] != '\t' &&
+           val[n] != '\r' && n + 1 < sizeof resp->content_type)
+        n++;
+    for (i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)val[i];
+        if (c >= 'A' && c <= 'Z') c = (unsigned char)(c - 'A' + 'a');
+        resp->content_type[i] = (char)c;
+    }
+    resp->content_type[n] = 0;
+}
+
+static int header_is(const char *line, const char *name, const char **val) {
+    size_t n = strlen(name);
+    size_t i;
+    for (i = 0; i < n; i++) {
+        if (tolower((unsigned char)line[i]) != tolower((unsigned char)name[i])) return 0;
+    }
+    if (line[n] != ':') return 0;
+    *val = line + n + 1;
+    while (**val == ' ' || **val == '\t') (*val)++;
+    return 1;
+}
+
+static int sink_bytes(pf_https *c, const pf_http_req *req, pf_http_resp *resp, size_t n, size_t cap) {
+    while (n) {
+        unsigned char buf[4096];
+        size_t chunk = n > sizeof buf ? sizeof buf : n;
+        int r;
+        if (resp->body_len + chunk > cap) return PF_HTTP_TOO_LARGE;
+        r = read_full(c, buf, chunk);
+        if (r != PF_HTTP_OK) return r;
+        if (req->out_file) {
+            if (fwrite(buf, 1, chunk, req->out_file) != chunk) return PF_HTTP_IO;
+        } else if (req->out_mem) {
+            if (resp->body_len + chunk > req->out_cap) return PF_HTTP_TOO_LARGE;
+            memcpy(req->out_mem + resp->body_len, buf, chunk);
+        }
+        resp->body_len += chunk;
+        n -= chunk;
+    }
+    return PF_HTTP_OK;
+}
+
+static int read_chunked(pf_https *c, const pf_http_req *req, pf_http_resp *resp, size_t cap) {
+    for (;;) {
+        char line[64];
+        char *end = NULL;
+        unsigned long sz;
+        int r = read_line(c, line, sizeof line);
+        if (r != PF_HTTP_OK) return r;
+        sz = strtoul(line, &end, 16);
+        if (end == line) return PF_HTTP_PROTO;
+        if (sz == 0) {
+            /* Trailer lines until a blank line. */
+            for (;;) {
+                r = read_line(c, line, sizeof line);
+                if (r != PF_HTTP_OK) return r;
+                if (line[0] == 0) return PF_HTTP_OK;
+            }
+        }
+        if (sz > cap || resp->body_len + sz > cap) return PF_HTTP_TOO_LARGE;
+        r = sink_bytes(c, req, resp, (size_t)sz, cap);
+        if (r != PF_HTTP_OK) return r;
+        r = read_line(c, line, sizeof line);
+        if (r != PF_HTTP_OK) return r;
+        if (line[0] != 0) return PF_HTTP_PROTO;
+    }
+}
+
+static int read_until_close(pf_https *c, const pf_http_req *req, pf_http_resp *resp, size_t cap) {
+    for (;;) {
+        unsigned char buf[4096];
+        size_t got = 0;
+        int r = read_some(c, buf, sizeof buf, &got);
+        if (r == 1) return PF_HTTP_OK;
+        if (r != PF_HTTP_OK) return r;
+        if (resp->body_len + got > cap) return PF_HTTP_TOO_LARGE;
+        if (req->out_file) {
+            if (fwrite(buf, 1, got, req->out_file) != got) return PF_HTTP_IO;
+        } else if (req->out_mem) {
+            if (resp->body_len + got > req->out_cap) return PF_HTTP_TOO_LARGE;
+            memcpy(req->out_mem + resp->body_len, buf, got);
+        }
+        resp->body_len += got;
+    }
+}
+
+static int printable_ascii(const char *s) {
+    size_t i;
+    if (!s || !s[0]) return 0;
+    for (i = 0; s[i]; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c < 0x21 || c > 0x7e) return 0;
+    }
+    return 1;
+}
+
+/* 0 keep path (relative). 1 absolute same host. -1 refuse. */
+int pf_http_redirect_path(const char *loc, const char *host, int port, char *path, size_t path_n) {
+    const char *p, *slash, *colon, *pathpart;
+    char hbuf[256];
+    int lport = 443;
+    size_t hlen, plen;
+    if (!loc || !path || path_n < 2 || !host || !host[0]) return -1;
+    if (!printable_ascii(loc)) return -1;
+    if (loc[0] == '/') {
+        if (loc[1] == '/') return -1;
+        if (strlen(loc) + 1 > path_n) return -1;
+        memcpy(path, loc, strlen(loc) + 1);
+        return 0;
+    }
+    if (strncmp(loc, "https://", 8) != 0) return -1;
+    p = loc + 8;
+    slash = strchr(p, '/');
+    if (!slash) slash = p + strlen(p);
+    if (memchr(p, '@', (size_t)(slash - p))) return -1;
+    colon = NULL;
+    if (*p != '[') {
+        const char *c;
+        for (c = p; c < slash; c++) {
+            if (*c == ':') {
+                colon = c;
+                break;
+            }
+        }
+    }
+    if (colon) {
+        const char *d;
+        unsigned portv = 0;
+        int digits = 0;
+        hlen = (size_t)(colon - p);
+        for (d = colon + 1; d < slash; d++) {
+            if (*d < '0' || *d > '9') return -1;
+            digits++;
+            if (digits > 5) return -1;
+            portv = portv * 10u + (unsigned)(*d - '0');
+            if (portv > 65535u) return -1;
+        }
+        if (digits < 1 || portv < 1u || portv > 65535u) return -1;
+        lport = (int)portv;
+    } else {
+        hlen = (size_t)(slash - p);
+        lport = 443;
+    }
+    if (hlen == 0 || hlen >= sizeof hbuf) return -1;
+    memcpy(hbuf, p, hlen);
+    hbuf[hlen] = 0;
+    if (strcmp(hbuf, host) != 0 || lport != port) return -1;
+    pathpart = (*slash == '/') ? slash : "/";
+    plen = strlen(pathpart);
+    if (plen + 1 > path_n) return -1;
+    memcpy(path, pathpart, plen + 1);
+    return 1;
+}
+
+static int exchange_once2(pf_https *c, const pf_http_req *req, pf_http_resp *resp,
+                          int *close_after, char *location, size_t location_n) {
+    char hdr[HDR_CAP];
+    char line[1024];
+    int n, r, status = 0, interim, rc;
+    int have_len = 0, chunked = 0, bad_loc = 0;
+    size_t content_len = 0;
+    size_t cap;
+    char hostbuf[320];
+    int port = c->cfg.port > 0 ? c->cfg.port : 443;
+    size_t hdr_used = 0;
+    *close_after = 0;
+    if (location && location_n) location[0] = 0;
+    if (port == 443) snprintf(hostbuf, sizeof hostbuf, "%s", c->host);
+    else snprintf(hostbuf, sizeof hostbuf, "%s:%d", c->host, port);
+    n = snprintf(hdr, sizeof hdr,
+                 "%s %s HTTP/1.1\r\n"
+                 "Host: %s\r\n"
+                 "User-Agent: pf1007\r\n"
+                 "Accept: */*\r\n"
+                 "Connection: keep-alive\r\n",
+                 req->method, req->path, hostbuf);
+    if (n < 0 || (size_t)n >= sizeof hdr) {
+        rc = PF_HTTP_PROTO;
+        goto out;
+    }
+    hdr_used = (size_t)n;
+    if (req->body && req->body_len) {
+        int m = snprintf(hdr + hdr_used, sizeof hdr - hdr_used,
+                         "Content-Type: %s\r\nContent-Length: %zu\r\n",
+                         req->content_type ? req->content_type : "application/octet-stream",
+                         req->body_len);
+        if (m < 0 || (size_t)m >= sizeof hdr - hdr_used) {
+            rc = PF_HTTP_PROTO;
+            goto out;
+        }
+        hdr_used += (size_t)m;
+    }
+    if (req->extra_headers) {
+        size_t el = strlen(req->extra_headers);
+        if (hdr_used + el + 3 >= sizeof hdr) {
+            rc = PF_HTTP_PROTO;
+            goto out;
+        }
+        memcpy(hdr + hdr_used, req->extra_headers, el);
+        hdr_used += el;
+    }
+    if (hdr_used + 2 >= sizeof hdr) {
+        rc = PF_HTTP_PROTO;
+        goto out;
+    }
+    memcpy(hdr + hdr_used, "\r\n", 2);
+    hdr_used += 2;
+    bump(c);
+    r = pf_tls_write(c->tls, hdr, hdr_used);
+    if (r != 0) {
+        rc = io_map(r);
+        goto out;
+    }
+    if (req->body && req->body_len) {
+        r = pf_tls_write(c->tls, req->body, req->body_len);
+        if (r != 0) {
+            rc = io_map(r);
+            goto out;
+        }
+    }
+    /* Header block is capped at HDR_CAP bytes, status line included.
+       1xx is interim: it is not the response, and it carries no body. */
+    for (interim = 0; interim < INTERIM_CAP; interim++) {
+        size_t got_hdr = 0;
+        have_len = 0;
+        chunked = 0;
+        content_len = 0;
+        bad_loc = 0;
+        status = 0;
+        r = read_line(c, line, sizeof line);
+        if (r != PF_HTTP_OK) {
+            rc = r;
+            goto out;
+        }
+        got_hdr += strlen(line) + 2;
+        if (got_hdr > HDR_CAP) {
+            rc = PF_HTTP_PROTO;
+            goto out;
+        }
+        if (strncmp(line, "HTTP/1.", 7) != 0) {
+            rc = PF_HTTP_PROTO;
+            goto out;
+        }
+        {
+            const char *sp = strchr(line, ' ');
+            if (!sp) {
+                rc = PF_HTTP_PROTO;
+                goto out;
+            }
+            status = atoi(sp + 1);
+        }
+        if (status < 100 || status > 599) {
+            rc = PF_HTTP_PROTO;
+            goto out;
+        }
+        resp->status = status;
+        for (;;) {
+            const char *val = NULL;
+            r = read_line(c, line, sizeof line);
+            if (r != PF_HTTP_OK) {
+                rc = r;
+                goto out;
+            }
+            got_hdr += strlen(line) + 2;
+            if (got_hdr > HDR_CAP) {
+                rc = PF_HTTP_PROTO;
+                goto out;
+            }
+            if (line[0] == 0) break;
+            if (header_is(line, "Set-Cookie", &val)) take_sid(resp, val);
+            else if (header_is(line, "Content-Type", &val)) take_content_type(resp, val);
+            else if (header_is(line, "Content-Length", &val)) {
+                size_t parsed = 0;
+                if (have_len || pf_http_parse_content_length(val, &parsed) != 0) {
+                    rc = PF_HTTP_PROTO;
+                    goto out;
+                }
+                content_len = parsed;
+                have_len = 1;
+            } else if (header_is(line, "Transfer-Encoding", &val)) {
+                if (strcasestr(val, "chunked")) chunked = 1;
+            } else if (header_is(line, "Connection", &val)) {
+                if (strcasestr(val, "close")) *close_after = 1;
+            } else if (header_is(line, "Location", &val) && location && location_n) {
+                size_t ln = strlen(val);
+                if (ln + 1 > location_n || !printable_ascii(val)) bad_loc = 1;
+                else memcpy(location, val, ln + 1);
+            }
+        }
+        if (status >= 100 && status <= 199) {
+            if (chunked || (have_len && content_len > 0)) {
+                rc = PF_HTTP_PROTO;
+                goto out;
+            }
+            if (location && location_n) location[0] = 0;
+            resp->status = 0;
+            resp->content_type[0] = 0;
+            continue;
+        }
+        break;
+    }
+    if (status >= 100 && status <= 199) {
+        rc = PF_HTTP_PROTO;
+        goto out;
+    }
+    if (bad_loc && location && location_n) location[0] = 0;
+    cap = req->max_body;
+    if (cap == 0) cap = req->out_file ? (size_t)FILE_CAP : (size_t)JSON_CAP;
+    if (have_len && chunked) {
+        rc = PF_HTTP_PROTO;
+        goto out;
+    }
+    if (status == 204 || status == 304) {
+        rc = PF_HTTP_OK;
+        goto out;
+    }
+    if (chunked) {
+        rc = read_chunked(c, req, resp, cap);
+        goto out;
+    }
+    if (have_len) {
+        if (content_len > cap) {
+            rc = PF_HTTP_TOO_LARGE;
+            goto out;
+        }
+        rc = sink_bytes(c, req, resp, content_len, cap);
+        goto out;
+    }
+    *close_after = 1;
+    rc = read_until_close(c, req, resp, cap);
+out:
+    mbedtls_platform_zeroize(hdr, sizeof hdr);
+    mbedtls_platform_zeroize(line, sizeof line);
+    return rc;
+}
+
+int pf_https_request(pf_https *c, const pf_http_req *req, pf_http_resp *resp) {
+    char path[1024];
+    char location[1024];
+    int hop, port;
+    if (!c || !req || !resp || !req->method || !req->path || req->path[0] != '/') return PF_HTTP_PROTO;
+    memset(resp, 0, sizeof *resp);
+    if (!pf_clock_ready()) return PF_HTTP_CLOCK;
+    if (c->cfg.cancel && c->cfg.cancel()) return PF_HTTP_CANCEL;
+    snprintf(path, sizeof path, "%s", req->path);
+    port = c->cfg.port > 0 ? c->cfg.port : 443;
+    c->total_end = pf_mono_ms() + (c->cfg.total_ms > 0 ? c->cfg.total_ms : 60000);
+    for (hop = 0; hop < 4; hop++) {
+        pf_http_req one = *req;
+        int close_after = 0;
+        int r;
+        one.path = path;
+        if (!c->alive) {
+            r = dial(c);
+            if (r != PF_HTTP_OK) return r;
+        }
+        resp->body_len = 0;
+        resp->status = 0;
+        resp->content_type[0] = 0;
+        location[0] = 0;
+        r = exchange_once2(c, &one, resp, &close_after, location, sizeof location);
+        if (r != PF_HTTP_OK) {
+            close_conn(c);
+            return r;
+        }
+        if (close_after) close_conn(c);
+        if (resp->status < 300 || resp->status > 399) return PF_HTTP_OK;
+        if (strcmp(req->method, "GET") != 0) {
+            pf_logf("http redirect refused for %s", req->method);
+            close_conn(c);
+            return PF_HTTP_REDIRECT;
+        }
+        if (hop == 3) {
+            pf_logf("http redirect cap");
+            close_conn(c);
+            return PF_HTTP_REDIRECT;
+        }
+        if (pf_http_redirect_path(location, c->host, port, path, sizeof path) < 0) {
+            pf_logf("http redirect refused");
+            close_conn(c);
+            return PF_HTTP_REDIRECT;
+        }
+        /* A redirect drops any previous body. The caller sees the final response. */
+        resp->body_len = 0;
+        if (req->out_file) {
+            rewind(req->out_file);
+            if (ftruncate(fileno(req->out_file), 0) != 0) return PF_HTTP_IO;
+        }
+    }
+    return PF_HTTP_REDIRECT;
+}
+
+void pf_https_close(pf_https *c) {
+    if (!c) return;
+    close_conn(c);
+    pf_wipe(c->host, sizeof c->host);
+    free(c);
+}

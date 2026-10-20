@@ -26,6 +26,7 @@ static int g_fail;
 
 void test_follow(int *n, int *fail);
 void test_task4(int *n, int *fail);
+void test_net(int *n, int *fail);
 void test_wpa(int *n, int *fail);
 void test_source(int *n, int *fail, const char *dir);
 
@@ -294,6 +295,7 @@ static void test_backend(const char *dir) {
     CHECK(prefs.interval_s == 45 && prefs.shuffle == 0 && prefs.theme == 2 && prefs.setup_done == 1);
 }
 
+void test_sec(int *n, int *fail);
 /* Search a file for an exact byte string. Overlap covers a needle split
    across two reads. Missing file is a failure so a screenshot build that
    forgot to run still fails this check. */
@@ -973,6 +975,8 @@ int main(void) {
     test_task3(&g_n, &g_fail);
     test_follow(&g_n, &g_fail);
     test_task4(&g_n, &g_fail);
+    test_net(&g_n, &g_fail);
+    test_sec(&g_n, &g_fail);
     snprintf(sub, sizeof sub, "%s/ready", dir);
     mkdir(sub, 0755);
     test_ready(sub);
