@@ -5,6 +5,7 @@
 #include "network.h"
 
 #include "mbedtls/md.h"
+#include "mbedtls/platform_util.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -111,9 +112,23 @@ pf_wpa_t *pf_wpa_new(void) {
     return w;
 }
 
+static int g_set_wipes;
+
+static void wipe_bytes(void *p, size_t n) {
+    if (p && n) mbedtls_platform_zeroize(p, n);
+}
+
+int pf_wpa_test_set_wipes(void) { return g_set_wipes; }
+
 static void clear_secret(pf_wpa_t *w) {
-    memset(w->conn_psk, 0, sizeof w->conn_psk);
-    memset(w->inflight, 0, sizeof w->inflight);
+    wipe_bytes(w->conn_psk, sizeof w->conn_psk);
+    wipe_bytes(w->inflight, sizeof w->inflight);
+}
+
+/* SET_NETWORK carries the psk. Wipe it on every reply and on timeout. */
+static void note_set_wipe(pf_wpa_t *w) {
+    if (w->inflight[0]) g_set_wipes++;
+    wipe_bytes(w->inflight, sizeof w->inflight);
 }
 
 static void drop_socket(pf_wpa_t *w, int64_t now) {
@@ -219,12 +234,17 @@ static void redact_cmd(char *dst, size_t n, const char *cmd) {
     if (!dst || n == 0) return;
     dst[0] = 0;
     if (!cmd) return;
-    p = strstr(cmd, " psk ");
-    if (!p) {
-        snprintf(dst, n, "%s", cmd);
-        return;
+    p = strstr(cmd, " sae_password ");
+    if (p) {
+        keep = (size_t)(p - cmd) + strlen(" sae_password ");
+    } else {
+        p = strstr(cmd, " psk ");
+        if (!p) {
+            snprintf(dst, n, "%s", cmd);
+            return;
+        }
+        keep = (size_t)(p - cmd) + 5;
     }
-    keep = (size_t)(p - cmd) + 5;
     if (keep >= n) keep = n - 1;
     memcpy(dst, cmd, keep);
     dst[keep] = 0;
@@ -248,9 +268,21 @@ static void log_reply(const char *msg) {
 static int ensure_client_dir(pf_wpa_t *w) {
     char path[160];
     struct stat st;
+    int fd;
     if (stat(w->run, &st) != 0) return -1;
     snprintf(path, sizeof path, "%s/wpa", w->run);
     if (mkdir(path, 0750) != 0 && errno != EEXIST) return -1;
+    fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return -1;
+    if (fstat(fd, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != (uid_t)geteuid()) {
+        close(fd);
+        return -1;
+    }
+    if (fchmod(fd, 0750) != 0) {
+        close(fd);
+        return -1;
+    }
+    close(fd);
     return 0;
 }
 
@@ -472,15 +504,28 @@ static int same_ssid(const be_wifi_ap_t *a, const pf_wpa_bss_t *b) {
     return memcmp(a->ssid, b->ssid, n) == 0;
 }
 
+/* PSK-SHA256 and SAE are kept from any BSS of this SSID, not only the loudest. */
+static int flag_score(const char *flags) {
+    int n = 0;
+    if (flags && strstr(flags, "PSK-SHA256")) n++;
+    if (flags && strstr(flags, "SAE")) n++;
+    return n;
+}
+
 static void add_bss(pf_wpa_t *w, const pf_wpa_bss_t *b) {
     int i;
     if (b->hidden || b->ssid_len <= 0) return;
     for (i = 0; i < w->nap; i++) {
+        int louder;
+        int neu;
+        int old;
         if (!same_ssid(&w->aps[i], b)) continue;
-        if (b->dbm > w->aps[i].dbm) {
-            bss_to_ap(b, &w->aps[i]);
+        louder = b->dbm > w->aps[i].dbm;
+        neu = flag_score(b->flags);
+        old = flag_score(w->ap_flags[i]);
+        if (louder) bss_to_ap(b, &w->aps[i]);
+        if (neu > old || (neu == old && louder))
             snprintf(w->ap_flags[i], sizeof w->ap_flags[i], "%s", b->flags);
-        }
         return;
     }
     if (w->nap >= PF_WPA_AP) return;
@@ -616,7 +661,7 @@ static int write_current(pf_wpa_t *w) {
 
 static void q_clear(pf_wpa_t *w) {
     int i;
-    for (i = 0; i < PF_WPA_Q; i++) memset(w->q[i], 0, PF_WPA_CMD);
+    for (i = 0; i < PF_WPA_Q; i++) wipe_bytes(w->q[i], PF_WPA_CMD);
     w->qh = 0;
     w->qn = 0;
 }
@@ -759,11 +804,21 @@ static int pbkdf2_sha1(const unsigned char *pw, size_t pw_len,
         block[salt_len + 1] = (unsigned char)(bi >> 16);
         block[salt_len + 2] = (unsigned char)(bi >> 8);
         block[salt_len + 3] = (unsigned char)bi;
-        if (mbedtls_md_hmac(md, pw, pw_len, block, salt_len + 4, u) != 0) return -1;
+        if (mbedtls_md_hmac(md, pw, pw_len, block, salt_len + 4, u) != 0) {
+            wipe_bytes(u, sizeof u);
+            wipe_bytes(t, sizeof t);
+            wipe_bytes(block, sizeof block);
+            return -1;
+        }
         memcpy(t, u, 20);
         for (i = 1; i < 4096; i++) {
             size_t j;
-            if (mbedtls_md_hmac(md, pw, pw_len, u, 20, u) != 0) return -1;
+            if (mbedtls_md_hmac(md, pw, pw_len, u, 20, u) != 0) {
+                wipe_bytes(u, sizeof u);
+                wipe_bytes(t, sizeof t);
+                wipe_bytes(block, sizeof block);
+                return -1;
+            }
             for (j = 0; j < 20; j++) t[j] ^= u[j];
         }
         take = 32 - off;
@@ -771,9 +826,9 @@ static int pbkdf2_sha1(const unsigned char *pw, size_t pw_len,
         memcpy(out + off, t, take);
         off += take;
     }
-    memset(u, 0, sizeof u);
-    memset(t, 0, sizeof t);
-    memset(block, 0, sizeof block);
+    wipe_bytes(u, sizeof u);
+    wipe_bytes(t, sizeof t);
+    wipe_bytes(block, sizeof block);
     return 0;
 }
 
@@ -810,22 +865,29 @@ static void queue_network(pf_wpa_t *w) {
     int pmf = 0;
     int sha = 0;
     int sae = 0;
+    int use_sae = 0;
+    int pass_ok;
     size_t plen;
     to_hex(hex, (const unsigned char *)w->conn_ssid, w->conn_ssid_len);
     snprintf(cmd, sizeof cmd, "SET_NETWORK %d ssid %s", w->trial_id, hex);
     q_push(w, cmd);
     flags = flags_for_conn(w);
+    plen = strlen(w->conn_psk);
+    /* SAE uses sae_password, which needs the passphrase. A 64-hex PSK cannot. */
+    pass_ok = !w->conn_open && !is_hex64(w->conn_psk) && plen >= 8 && plen <= 63 &&
+              printable_ascii(w->conn_psk, plen);
     if (flags) {
         sha = strstr(flags, "PSK-SHA256") != NULL;
         sae = strstr(flags, "SAE") != NULL;
         pmf = sha || sae;
     }
+    use_sae = sae && w->cap_sae && pass_ok;
     if (w->conn_open) {
         snprintf(cmd, sizeof cmd, "SET_NETWORK %d key_mgmt NONE", w->trial_id);
         q_push(w, cmd);
     } else {
         if (sha || sae) {
-            if (sae && w->cap_sae)
+            if (use_sae)
                 snprintf(cmd, sizeof cmd, "SET_NETWORK %d key_mgmt WPA-PSK WPA-PSK-SHA256 SAE", w->trial_id);
             else
                 snprintf(cmd, sizeof cmd, "SET_NETWORK %d key_mgmt WPA-PSK WPA-PSK-SHA256", w->trial_id);
@@ -837,42 +899,48 @@ static void queue_network(pf_wpa_t *w) {
             snprintf(cmd, sizeof cmd, "SET_NETWORK %d ieee80211w 1", w->trial_id);
             q_push(w, cmd);
         }
-        plen = strlen(w->conn_psk);
         if (is_hex64(w->conn_psk)) {
             snprintf(cmd, sizeof cmd, "SET_NETWORK %d psk %s", w->trial_id, w->conn_psk);
             q_push(w, cmd);
-        } else if (plen >= 8 && plen <= 63 && printable_ascii(w->conn_psk, plen)) {
+        } else if (pass_ok) {
+            unsigned char dk[32];
             size_t o = 0;
             const unsigned char *p;
-            quoted[o++] = '"';
-            for (p = (const unsigned char *)w->conn_psk; *p && o + 3 < sizeof quoted; p++) {
-                if (*p == '\\' || *p == '"') quoted[o++] = '\\';
-                quoted[o++] = (char)*p;
-            }
-            quoted[o++] = '"';
-            quoted[o] = 0;
-            snprintf(cmd, sizeof cmd, "SET_NETWORK %d psk %s", w->trial_id, quoted);
-            q_push(w, cmd);
-            memset(quoted, 0, sizeof quoted);
-        } else {
-            unsigned char dk[32];
             if (pbkdf2_sha1((const unsigned char *)w->conn_psk, plen,
                             (const unsigned char *)w->conn_ssid, (size_t)w->conn_ssid_len, dk) != 0) {
-                memset(dk, 0, sizeof dk);
-                memset(cmd, 0, sizeof cmd);
+                wipe_bytes(dk, sizeof dk);
+                wipe_bytes(cmd, sizeof cmd);
+                wipe_bytes(hex, sizeof hex);
                 finish_fail(w, BE_ERR);
                 return;
             }
             to_hex(hex, dk, 32);
-            memset(dk, 0, sizeof dk);
+            wipe_bytes(dk, sizeof dk);
             snprintf(cmd, sizeof cmd, "SET_NETWORK %d psk %s", w->trial_id, hex);
             q_push(w, cmd);
+            if (use_sae) {
+                quoted[o++] = '"';
+                for (p = (const unsigned char *)w->conn_psk; *p && o + 3 < sizeof quoted; p++) {
+                    if (*p == '\\' || *p == '"') quoted[o++] = '\\';
+                    quoted[o++] = (char)*p;
+                }
+                quoted[o++] = '"';
+                quoted[o] = 0;
+                snprintf(cmd, sizeof cmd, "SET_NETWORK %d sae_password %s", w->trial_id, quoted);
+                q_push(w, cmd);
+                wipe_bytes(quoted, sizeof quoted);
+            }
+        } else {
+            wipe_bytes(cmd, sizeof cmd);
+            wipe_bytes(hex, sizeof hex);
+            finish_fail(w, BE_BAD_INPUT);
+            return;
         }
     }
     snprintf(cmd, sizeof cmd, "SELECT_NETWORK %d", w->trial_id);
     q_push(w, cmd);
-    memset(cmd, 0, sizeof cmd);
-    memset(hex, 0, sizeof hex);
+    wipe_bytes(cmd, sizeof cmd);
+    wipe_bytes(hex, sizeof hex);
 }
 
 static const char *line_key(const char *msg, const char *key) {
@@ -957,7 +1025,7 @@ static void on_reply(pf_wpa_t *w, const char *msg, int64_t now) {
     }
     if (strncmp(cmd, "ADD_NETWORK", 11) == 0) {
         if (strncmp(msg, "FAIL", 4) == 0) {
-            finish_fail(w, BE_ERR);
+            finish_fail(w, BE_SETUP);
             return;
         }
         w->trial_id = atoi(msg);
@@ -965,12 +1033,29 @@ static void on_reply(pf_wpa_t *w, const char *msg, int64_t now) {
         return;
     }
     if (strncmp(cmd, "SET_NETWORK", 11) == 0) {
-        if (strncmp(msg, "OK", 2) != 0) finish_fail(w, BE_ERR);
+        int sae_pw = strstr(cmd, " sae_password ") != NULL;
+        int ok = strncmp(msg, "OK", 2) == 0;
+        note_set_wipe(w);
+        if (!ok) {
+            /* sae_password is optional. A FAIL drops SAE and keeps the PSK. */
+            if (sae_pw && w->conn_on && w->trial_id >= 0) {
+                char fix[PF_WPA_CMD];
+                q_clear(w);
+                snprintf(fix, sizeof fix,
+                         "SET_NETWORK %d key_mgmt WPA-PSK WPA-PSK-SHA256", w->trial_id);
+                q_push(w, fix);
+                snprintf(fix, sizeof fix, "SELECT_NETWORK %d", w->trial_id);
+                q_push(w, fix);
+                wipe_bytes(fix, sizeof fix);
+                return;
+            }
+            finish_fail(w, BE_SETUP);
+        }
         return;
     }
     if (strncmp(cmd, "SELECT_NETWORK", 14) == 0) {
         /* OK only arms the join wait. Connected, wrong key, or the deadline ends it. */
-        if (strncmp(msg, "OK", 2) != 0) finish_fail(w, BE_ERR);
+        if (strncmp(msg, "OK", 2) != 0) finish_fail(w, BE_SETUP);
         else if (w->conn_on && w->conn_phase < 1) w->phase_deadline = now + PF_JOIN_MS;
         return;
     }
@@ -1003,6 +1088,10 @@ static void on_event(pf_wpa_t *w, const char *msg, int64_t now) {
     if (strncmp(ev, "CTRL-EVENT-DISCONNECTED", 23) == 0) {
         w->link_up = 0;
         w->net_announced = 0;
+        return;
+    }
+    if (strstr(ev, "4-Way Handshake failed")) {
+        if (w->conn_on) finish_fail(w, BE_WRONG_PASSWORD);
         return;
     }
     if (strncmp(ev, "CTRL-EVENT-SSID-TEMP-DISABLED", 29) == 0) {
@@ -1049,9 +1138,11 @@ static void check_timeouts(pf_wpa_t *w, int64_t now) {
     }
     if (w->waiting && now - w->sent_at >= PF_CMD_MS) {
         char cmd[PF_WPA_CMD];
+        int set_cmd = w->inflight[0] && strncmp(w->inflight, "SET_NETWORK", 11) == 0;
         snprintf(cmd, sizeof cmd, "%s", w->inflight);
         w->waiting = 0;
-        memset(w->inflight, 0, sizeof w->inflight);
+        if (set_cmd) g_set_wipes++;
+        wipe_bytes(w->inflight, sizeof w->inflight);
         fprintf(stderr, "pf1007: wpa timeout\n");
         if (strncmp(cmd, "SCAN_RESULTS", 12) == 0 || strncmp(cmd, "SCAN", 4) == 0)
             finish_scan(w, BE_ERR);
@@ -1059,7 +1150,7 @@ static void check_timeouts(pf_wpa_t *w, int64_t now) {
             q_push(w, "STATUS");
         else if (w->conn_on)
             finish_fail(w, BE_ERR);
-        memset(cmd, 0, sizeof cmd);
+        wipe_bytes(cmd, sizeof cmd);
     }
     if (w->scan_on && now >= w->scan_deadline) finish_scan(w, BE_ERR);
 }
@@ -1077,7 +1168,7 @@ static void send_next(pf_wpa_t *w, int64_t now) {
         return;
     }
     snprintf(w->inflight, sizeof w->inflight, "%s", cmd);
-    memset(cmd, 0, PF_WPA_CMD);
+    wipe_bytes(cmd, PF_WPA_CMD);
     w->qh = (w->qh + 1) % PF_WPA_Q;
     w->qn--;
     w->waiting = 1;
@@ -1144,7 +1235,7 @@ be_status_t pf_wpa_scan_start(pf_wpa_t *w, int kind, int64_t now_ms) {
     w->scan_on = 1;
     w->scan_done = 0;
     w->fell_back = 0;
-    w->nap = 0;
+    /* Keep the previous flags until SCAN_RESULTS replaces them. */
     w->scan_st = BE_OK;
     w->scan_deadline = now_ms + PF_SCAN_MS;
     w->scan_starts++;
@@ -1192,27 +1283,17 @@ be_status_t pf_wpa_scan_cache(const pf_wpa_t *w, be_wifi_t *out, int cap, int *n
     return BE_OK;
 }
 
-static int quote_ok(const char *password) {
-    const char *p;
-    if (!password) return 0;
-    for (p = password; *p; p++) {
-        if (*p == '\n' || *p == '\r') return 0;
-    }
-    return 1;
-}
-
 be_status_t pf_wpa_connect(pf_wpa_t *w, const char *ssid, const char *password, int64_t now_ms) {
     size_t slen, plen;
     if (!w || !ssid || !password) return BE_BAD_INPUT;
     slen = strlen(ssid);
     plen = strlen(password);
     if (slen < 1 || slen > 32) return BE_BAD_INPUT;
-    if (!quote_ok(password)) return BE_BAD_INPUT;
     if (plen == 0) {
         /* open network */
     } else if (is_hex64(password)) {
-        /* 64 hex digits are a raw PSK, not a passphrase. */
-    } else if (plen < 8 || plen > 63) {
+        /* 64 hex digits are a raw PSK, passed through. */
+    } else if (plen < 8 || plen > 63 || !printable_ascii(password, plen)) {
         return BE_BAD_INPUT;
     }
     if ((w->fd < 0 || w->mon_fd < 0) && try_open(w, now_ms) != 0) return BE_ERR;

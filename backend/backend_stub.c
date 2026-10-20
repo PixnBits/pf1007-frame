@@ -137,3 +137,5 @@ void be_source_script_photos(const char *id, int n) {
 }
 
 void be_source_test_use_live(int on) { (void)on; }
+
+int be_source_test_pw_clear(void) { return 1; }

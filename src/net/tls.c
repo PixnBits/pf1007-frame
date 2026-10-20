@@ -138,13 +138,13 @@ static int bio_recv(void *ctx, unsigned char *buf, size_t len) {
     return (int)n;
 }
 
+int pf_tls_verify_flags_selfsigned(uint32_t flags) {
+    return flags == MBEDTLS_X509_BADCERT_NOT_TRUSTED;
+}
+
 int pf_tls_verify_was_selfsigned(void) {
-    const uint32_t other = MBEDTLS_X509_BADCERT_EXPIRED | MBEDTLS_X509_BADCERT_FUTURE |
-                           MBEDTLS_X509_BADCERT_CN_MISMATCH;
     if (!g_vrfy_set) return 0;
-    if ((g_vrfy_flags & MBEDTLS_X509_BADCERT_NOT_TRUSTED) == 0) return 0;
-    if (g_vrfy_flags & other) return 0;
-    return 1;
+    return pf_tls_verify_flags_selfsigned(g_vrfy_flags);
 }
 
 int pf_tls_handshake(pf_tls **out, const pf_tls_opts *opt) {
