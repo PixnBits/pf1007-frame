@@ -2,6 +2,7 @@
 #define PF_NET_TIMEPOL_H
 
 #include <stdint.h>
+#include <sys/types.h>
 #include <time.h>
 
 /* Wall-clock step policy. The UI and the fetcher do not call clock_settime.
@@ -33,8 +34,52 @@ int pf_time_policy(time_t now, time_t proposed, time_t floor, time_t build);
 int pf_time_floor_read(time_t *out);
 /* 0 when t is written (a value equal to the stored floor is rewritten).
    1 when t is below the stored floor: the file is not written.
-   -1 on error. Atomic replace. */
+   -1 on error. Atomic replace. The temp name is "<path>.tmp" in the same
+   directory, opened O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC mode 0644.
+   A symlink at that name or at the target is an error and is not followed.
+   When euid is 0 the directory must be owned by uid 0. A group- or
+   other-writable directory is an error unless it has the sticky bit. */
 int pf_time_floor_write(time_t t);
+
+/* 1 when the floor directory may be written. euid 0 requires dir_uid 0.
+   Group or other write (mode bits 020 or 002) requires the sticky bit. */
+int pf_time_floor_dir_ok(uid_t euid, uid_t dir_uid, unsigned mode);
+
+/* Version-3 capability words passed to capset. Index 0 is caps 0..31.
+   CAP_SYS_TIME is bit 25, so word 0 bit 0x02000000. */
+typedef struct pf_time_capset {
+    uint32_t effective[2];
+    uint32_t permitted[2];
+    uint32_t inheritable[2];
+} pf_time_capset;
+
+/* Permitted and effective hold only CAP_SYS_TIME. Inheritable is empty. */
+void pf_time_cap_keep_sys_time(pf_time_capset *out);
+
+/* Every cap in 0..last_cap except CAP_SYS_TIME. Returns the count, or -1
+   if out is too small or last_cap is out of range. */
+int pf_time_cap_bset_drops(int last_cap, int *out, int out_n);
+
+/* Startup drops. NULL ops or a missing callback returns -1.
+   prctl returns 0 or -1 and sets errno, the same as prctl(2).
+   close_range returns 0 or -1 with errno (ENOSYS means try the fallback).
+   bset drops that fail with the capability already absent are ignored
+   when euid is not 0. The same failure with euid 0 returns -1.
+   no_new_privs failure and a failed reopen of fd 0..2 return -1 for every uid. */
+struct pf_time_harden_ops {
+    uid_t (*euid)(void);
+    int (*capset)(const pf_time_capset *caps);
+    int (*prctl)(int op, unsigned long a2, unsigned long a3, unsigned long a4, unsigned long a5);
+    int (*close_range)(unsigned int first, unsigned int last, int flags);
+    int (*close_fallback)(void);
+    int (*fd_is_open)(int fd);
+    int (*open_devnull)(int fd);
+    int (*last_cap)(int *out);
+};
+
+int pf_time_harden_with(const struct pf_time_harden_ops *ops);
+/* Real capset, prctl, and close. 0, or -1 when the failure is fatal. */
+int pf_time_harden(void);
 
 /* Largest cluster within PF_TIME_AGREE_SEC. Median of that cluster.
    -1 when fewer than two samples agree. n is at most 3. */

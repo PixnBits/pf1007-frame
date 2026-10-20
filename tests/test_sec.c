@@ -22,6 +22,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -1621,6 +1622,450 @@ static void test_verify_selfsigned_flags(void) {
     CHECK(source_has("backend/wpa_ctrl.c", "note_set_wipe"));
 }
 
+enum { HS_PR = 64, HS_CAP = 2 };
+
+static struct {
+    uid_t euid;
+    int last;
+    int have_last;
+    int capset_fail_keep;
+    int capset_n;
+    pf_time_capset capset[HS_CAP];
+    int pr_n;
+    int pr_op[HS_PR];
+    unsigned long pr_a2[HS_PR];
+    unsigned long pr_a3[HS_PR];
+    unsigned long pr_a4[HS_PR];
+    unsigned long pr_a5[HS_PR];
+    int nnp_fail;
+    int close_n;
+    unsigned close_first, close_last;
+    int close_flags;
+    int close_enosys;
+    int fallback_n;
+    int fd_open[3];
+    int devnull_n[3];
+    int devnull_fail;
+    int einval_above;
+    int drop_eperm;
+} hs;
+
+static void hs_reset(void) {
+    memset(&hs, 0, sizeof hs);
+    hs.euid = 0;
+    hs.have_last = 1;
+    hs.last = 40;
+    hs.fd_open[0] = hs.fd_open[1] = hs.fd_open[2] = 1;
+    hs.einval_above = -1;
+}
+
+static uid_t hs_euid(void) { return hs.euid; }
+
+static int hs_capset(const pf_time_capset *caps) {
+    if (hs.capset_n < HS_CAP) hs.capset[hs.capset_n] = *caps;
+    hs.capset_n++;
+    if (hs.capset_fail_keep && caps->permitted[0] != 0) {
+        errno = EPERM;
+        return -1;
+    }
+    return 0;
+}
+
+static int hs_prctl(int op, unsigned long a2, unsigned long a3, unsigned long a4, unsigned long a5) {
+    if (hs.pr_n < HS_PR) {
+        hs.pr_op[hs.pr_n] = op;
+        hs.pr_a2[hs.pr_n] = a2;
+        hs.pr_a3[hs.pr_n] = a3;
+        hs.pr_a4[hs.pr_n] = a4;
+        hs.pr_a5[hs.pr_n] = a5;
+    }
+    hs.pr_n++;
+    if (op == PR_CAPBSET_DROP) {
+        if (hs.drop_eperm) {
+            errno = EPERM;
+            return -1;
+        }
+        if (hs.einval_above >= 0 && (int)a2 > hs.einval_above) {
+            errno = EINVAL;
+            return -1;
+        }
+        return 0;
+    }
+    if (op == PR_SET_NO_NEW_PRIVS) {
+        if (hs.nnp_fail) {
+            errno = EPERM;
+            return -1;
+        }
+        return 0;
+    }
+    if (op == PR_CAP_AMBIENT && a2 == PR_CAP_AMBIENT_CLEAR_ALL && a3 == 0 && a4 == 0 && a5 == 0)
+        return 0;
+    errno = EINVAL;
+    return -1;
+}
+
+static int hs_close_range(unsigned int first, unsigned int last, int flags) {
+    hs.close_n++;
+    hs.close_first = first;
+    hs.close_last = last;
+    hs.close_flags = flags;
+    if (hs.close_enosys) {
+        errno = ENOSYS;
+        return -1;
+    }
+    return 0;
+}
+
+static int hs_fallback(void) {
+    hs.fallback_n++;
+    return 0;
+}
+
+static int hs_fd_open(int fd) {
+    if (fd < 0 || fd > 2) return 0;
+    return hs.fd_open[fd];
+}
+
+static int hs_devnull(int fd) {
+    if (fd >= 0 && fd <= 2) hs.devnull_n[fd]++;
+    if (hs.devnull_fail) return -1;
+    return 0;
+}
+
+static int hs_last(int *out) {
+    if (!hs.have_last) return -1;
+    if (out) *out = hs.last;
+    return 0;
+}
+
+static void hs_ops(struct pf_time_harden_ops *ops) {
+    memset(ops, 0, sizeof *ops);
+    ops->euid = hs_euid;
+    ops->capset = hs_capset;
+    ops->prctl = hs_prctl;
+    ops->close_range = hs_close_range;
+    ops->close_fallback = hs_fallback;
+    ops->fd_is_open = hs_fd_open;
+    ops->open_devnull = hs_devnull;
+    ops->last_cap = hs_last;
+}
+
+static int drops_match(const int *drops, int n) {
+    int i, di = 0;
+    if (hs.pr_n <= 0 || hs.pr_n > HS_PR) return 0;
+    if (hs.pr_op[0] != PR_CAP_AMBIENT || hs.pr_a2[0] != PR_CAP_AMBIENT_CLEAR_ALL) return 0;
+    if (hs.pr_a3[0] != 0 || hs.pr_a4[0] != 0 || hs.pr_a5[0] != 0) return 0;
+    if (hs.pr_op[hs.pr_n - 1] != PR_SET_NO_NEW_PRIVS || hs.pr_a2[hs.pr_n - 1] != 1) return 0;
+    if (hs.pr_a3[hs.pr_n - 1] != 0 || hs.pr_a4[hs.pr_n - 1] != 0 || hs.pr_a5[hs.pr_n - 1] != 0)
+        return 0;
+    for (i = 0; i < hs.pr_n; i++) {
+        if (hs.pr_op[i] != PR_CAPBSET_DROP) continue;
+        if (di >= n || (int)hs.pr_a2[i] != drops[di] || hs.pr_a2[i] == 25) return 0;
+        if (hs.pr_a3[i] != 0 || hs.pr_a4[i] != 0 || hs.pr_a5[i] != 0) return 0;
+        di++;
+    }
+    return di == n;
+}
+
+static int run_selftest(const char *bin, char *out, size_t cap, int *code) {
+    int sp[2];
+    pid_t pid;
+    size_t got = 0;
+    int status = -1;
+    if (pipe(sp) != 0) return -1;
+    pid = fork();
+    if (pid < 0) {
+        close(sp[0]);
+        close(sp[1]);
+        return -1;
+    }
+    if (pid == 0) {
+        int extra[2];
+        if (dup2(sp[1], STDOUT_FILENO) < 0) _exit(127);
+        close(sp[0]);
+        close(sp[1]);
+        if (pipe(extra) != 0) _exit(127);
+        if (extra[0] != 7 && extra[1] != 7 && dup2(extra[0], 7) < 0) _exit(127);
+        execl(bin, bin, "--selftest", (char *)NULL);
+        _exit(127);
+    }
+    close(sp[1]);
+    while (got + 1 < cap) {
+        ssize_t n = read(sp[0], out + got, cap - 1 - got);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (n == 0) break;
+        got += (size_t)n;
+    }
+    out[got] = 0;
+    close(sp[0]);
+    if (waitpid(pid, &status, 0) < 0) return -1;
+    if (code) *code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    return 0;
+}
+
+static int field_ull(const char *text, const char *key, unsigned long long *out) {
+    char label[32];
+    const char *p;
+    snprintf(label, sizeof label, "%s: ", key);
+    p = strstr(text, label);
+    if (!p || sscanf(p + strlen(label), "%llx", out) != 1) return -1;
+    return 0;
+}
+
+static int field_int(const char *text, const char *key, int *out) {
+    char label[32];
+    const char *p;
+    snprintf(label, sizeof label, "%s: ", key);
+    p = strstr(text, label);
+    if (!p || sscanf(p + strlen(label), "%d", out) != 1) return -1;
+    return 0;
+}
+
+static void expect_cap_line(const char *text) {
+    unsigned long long eff = 0, bnd = 0;
+    int nnp = -1;
+    CHECK(field_ull(text, "CapEff", &eff) == 0);
+    CHECK(field_ull(text, "CapBnd", &bnd) == 0);
+    CHECK(field_int(text, "NoNewPrivs", &nnp) == 0);
+    CHECK(eff == 0x0000000002000000ULL);
+    CHECK(bnd == 0x0000000002000000ULL);
+    CHECK(nnp == 1);
+}
+
+static int file_is(const char *path, const char *text) {
+    char buf[64];
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    ssize_t n;
+    size_t want;
+    if (fd < 0) return 0;
+    want = strlen(text);
+    n = read(fd, buf, sizeof buf);
+    close(fd);
+    return n == (ssize_t)want && memcmp(buf, text, want) == 0;
+}
+
+static void test_timeset_harden(void) {
+    struct pf_time_harden_ops ops;
+    pf_time_capset keep;
+    int drops[64];
+    int seen[41];
+    int n, i, bad, code = -1, code_prod = -1;
+    char host[1024], prod[1024];
+    char *argv[4];
+    struct timespec before, after;
+    memset(seen, 0, sizeof seen);
+    pf_time_cap_keep_sys_time(NULL);
+    pf_time_cap_keep_sys_time(&keep);
+    CHECK(keep.effective[0] == 0x02000000u && keep.effective[1] == 0);
+    CHECK(keep.permitted[0] == 0x02000000u && keep.permitted[1] == 0);
+    CHECK(keep.inheritable[0] == 0 && keep.inheritable[1] == 0);
+    n = pf_time_cap_bset_drops(40, drops, 64);
+    CHECK(n == 40);
+    bad = 0;
+    for (i = 0; i < n; i++) {
+        if (drops[i] < 0 || drops[i] > 40 || drops[i] == 25) bad = 1;
+        else seen[drops[i]]++;
+    }
+    for (i = 0; i <= 40; i++) {
+        if (i == 25) continue;
+        if (seen[i] != 1) bad = 1;
+    }
+    CHECK(!bad);
+    CHECK(pf_time_cap_bset_drops(40, drops, 1) == -1);
+    CHECK(pf_time_cap_bset_drops(-1, drops, 64) == -1);
+    CHECK(pf_time_harden_with(NULL) == -1);
+
+    hs_reset();
+    hs_ops(&ops);
+    CHECK(pf_time_harden_with(&ops) == 0);
+    CHECK(hs.capset_n == 1 && memcmp(&hs.capset[0], &keep, sizeof keep) == 0);
+    CHECK(hs.pr_n == 42 && drops_match(drops, n));
+    CHECK(hs.close_n == 1 && hs.close_first == 3 && hs.close_last == ~0U && hs.close_flags == 0);
+    CHECK(hs.fallback_n == 0 && hs.devnull_n[0] == 0 && hs.devnull_n[1] == 0 && hs.devnull_n[2] == 0);
+
+    hs_reset();
+    hs.close_enosys = 1;
+    hs_ops(&ops);
+    CHECK(pf_time_harden_with(&ops) == 0);
+    CHECK(hs.close_n == 1 && hs.fallback_n == 1);
+
+    hs_reset();
+    hs.fd_open[1] = 0;
+    hs_ops(&ops);
+    CHECK(pf_time_harden_with(&ops) == 0);
+    CHECK(hs.devnull_n[0] == 0 && hs.devnull_n[1] == 1 && hs.devnull_n[2] == 0);
+
+    hs_reset();
+    hs.fd_open[0] = 0;
+    hs.devnull_fail = 1;
+    hs_ops(&ops);
+    CHECK(pf_time_harden_with(&ops) == -1);
+
+    hs_reset();
+    hs.euid = 1000;
+    hs.nnp_fail = 1;
+    hs_ops(&ops);
+    CHECK(pf_time_harden_with(&ops) == -1);
+    CHECK(hs.close_n == 0);
+
+    hs_reset();
+    hs.drop_eperm = 1;
+    hs_ops(&ops);
+    CHECK(pf_time_harden_with(&ops) == -1);
+    CHECK(hs.capset_n == 0 && hs.close_n == 0);
+
+    hs_reset();
+    hs.euid = 1000;
+    hs.drop_eperm = 1;
+    hs.capset_fail_keep = 1;
+    hs_ops(&ops);
+    CHECK(pf_time_harden_with(&ops) == 0);
+    CHECK(hs.capset_n == 2 && memcmp(&hs.capset[0], &keep, sizeof keep) == 0);
+    CHECK(hs.capset[1].effective[0] == 0 && hs.capset[1].effective[1] == 0);
+    CHECK(hs.capset[1].permitted[0] == 0 && hs.capset[1].permitted[1] == 0);
+    CHECK(hs.capset[1].inheritable[0] == 0 && hs.capset[1].inheritable[1] == 0);
+    CHECK(hs.close_n == 1 && hs.pr_op[hs.pr_n - 1] == PR_SET_NO_NEW_PRIVS);
+
+    hs_reset();
+    hs.have_last = 0;
+    hs.einval_above = 5;
+    hs_ops(&ops);
+    CHECK(pf_time_harden_with(&ops) == 0);
+    /* Ambient, drops 0..5, the EINVAL probe at 6, then no_new_privs. */
+    CHECK(hs.pr_n == 9);
+    bad = 0;
+    for (i = 0; i < hs.pr_n; i++) {
+        if (hs.pr_op[i] == PR_CAPBSET_DROP && (hs.pr_a2[i] > 6 || hs.pr_a2[i] == 25)) bad = 1;
+    }
+    CHECK(!bad && hs.pr_a2[1] == 0 && hs.pr_a2[6] == 5 && hs.pr_a2[7] == 6);
+    CHECK(hs.pr_op[8] == PR_SET_NO_NEW_PRIVS);
+
+    CHECK(clock_gettime(CLOCK_REALTIME, &before) == 0);
+    CHECK(run_selftest("out/bin/pf1007-timeset", host, sizeof host, &code) == 0);
+    CHECK(run_selftest("out/bin/pf1007-timeset-prod", prod, sizeof prod, &code_prod) == 0);
+    CHECK(clock_gettime(CLOCK_REALTIME, &after) == 0);
+    CHECK(after.tv_sec >= before.tv_sec && after.tv_sec - before.tv_sec < 30);
+    CHECK(code == 0 && code_prod == 0);
+    CHECK(strstr(host, "CapEff: ") && strstr(host, "CapBnd: ") && strstr(host, "NoNewPrivs: "));
+    CHECK(strstr(host, "ExtraFds: 0\n") && strstr(prod, "ExtraFds: 0\n"));
+    argv[0] = "out/bin/pf1007-timeset-prod";
+    argv[1] = "--selftest";
+    argv[2] = "1";
+    argv[3] = NULL;
+    CHECK(timeset_status(argv) == PF_TIMESET_USAGE);
+    if (geteuid() != 0) {
+        printf("skipped: needs root\n");
+        fflush(stdout);
+    } else {
+        expect_cap_line(host);
+        expect_cap_line(prod);
+    }
+    CHECK(source_has("docs/HOOKS.md", "4750"));
+    CHECK(source_has("docs/HOOKS.md", "--selftest"));
+    CHECK(!source_has("docs/HOOKS.md", "setcap cap_sys_time=ep"));
+    CHECK(source_has("src/net/timepol.c", "O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC"));
+    CHECK(source_has("src/net/timeset_main.c", "pf_time_harden"));
+}
+
+static void test_floor_temp_path(void) {
+    char dir[] = "/tmp/pf1007-floor-tmp-XXXXXX";
+    char path[320], tmp[340], victim[320], num[32];
+    char *argv[6];
+    struct stat st;
+    struct timespec rt;
+    time_t build = (time_t)PF_SOURCE_DATE_EPOCH;
+    time_t now;
+    int fd;
+    const char *safe = "SAFE\n";
+    CHECK(mkdtemp(dir) != NULL);
+    snprintf(path, sizeof path, "%s/clock.floor", dir);
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    snprintf(victim, sizeof victim, "%s/victim", dir);
+    fd = open(victim, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0644);
+    CHECK(fd >= 0);
+    if (fd >= 0) {
+        CHECK(write(fd, safe, 5) == 5);
+        close(fd);
+    }
+    pf_time_test_floor_path(path);
+    CHECK(symlink(victim, tmp) == 0);
+    CHECK(pf_time_floor_write(build + 1000) != 0);
+    CHECK(lstat(tmp, &st) == 0 && S_ISLNK(st.st_mode));
+    CHECK(file_is(victim, safe));
+    CHECK(access(path, F_OK) != 0);
+    unlink(tmp);
+    CHECK(symlink(victim, path) == 0);
+    CHECK(pf_time_floor_write(build + 1000) != 0);
+    CHECK(lstat(path, &st) == 0 && S_ISLNK(st.st_mode));
+    CHECK(file_is(victim, safe));
+    unlink(path);
+
+    CHECK(clock_gettime(CLOCK_REALTIME, &rt) == 0);
+    now = rt.tv_sec;
+    CHECK(now >= build && now <= build + (time_t)PF_TIME_HORIZON);
+    snprintf(num, sizeof num, "%lld", (long long)now);
+    argv[0] = "out/bin/pf1007-timeset";
+    argv[1] = "floor";
+    argv[2] = num;
+    argv[3] = path;
+    argv[4] = NULL;
+    CHECK(symlink(victim, tmp) == 0);
+    CHECK(timeset_status(argv) == PF_TIMESET_FLOOR_FAILED);
+    CHECK(lstat(tmp, &st) == 0 && S_ISLNK(st.st_mode));
+    CHECK(file_is(victim, safe));
+    CHECK(access(path, F_OK) != 0);
+    unlink(tmp);
+    CHECK(symlink(victim, path) == 0);
+    CHECK(timeset_status(argv) == PF_TIMESET_FLOOR_FAILED);
+    CHECK(lstat(path, &st) == 0 && S_ISLNK(st.st_mode));
+    CHECK(file_is(victim, safe));
+    unlink(path);
+
+    CHECK(pf_time_floor_write(build + 1000) == 0);
+    CHECK(lstat(path, &st) == 0 && S_ISREG(st.st_mode));
+    CHECK((st.st_mode & 0777) == 0644);
+    CHECK(st.st_uid == geteuid());
+    CHECK(access(tmp, F_OK) != 0);
+    unlink(path);
+    fd = open(path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
+    CHECK(fd >= 0);
+    if (fd >= 0) close(fd);
+    CHECK(pf_time_floor_write(build + 2000) == 0);
+    CHECK(lstat(path, &st) == 0 && S_ISREG(st.st_mode) && (st.st_mode & 0777) == 0644);
+    unlink(path);
+    CHECK(chmod(dir, 0770) == 0);
+    CHECK(pf_time_floor_write(now) != 0);
+    CHECK(access(path, F_OK) != 0);
+    CHECK(chmod(dir, 01770) == 0);
+    CHECK(pf_time_floor_write(now) == 0);
+    CHECK(lstat(path, &st) == 0 && S_ISREG(st.st_mode) && (st.st_mode & 0777) == 0644);
+    CHECK(timeset_status(argv) == PF_TIMESET_FLOOR_WRITTEN);
+    CHECK(lstat(path, &st) == 0 && S_ISREG(st.st_mode) && (st.st_mode & 0777) == 0644);
+    CHECK(chmod(dir, 0700) == 0);
+    unlink(path);
+    unlink(victim);
+    rmdir(dir);
+    pf_time_test_floor_path("/tmp/pf1007-sec-floor-absent");
+
+    CHECK(pf_time_floor_dir_ok(0, 0, 0755) == 1);
+    CHECK(pf_time_floor_dir_ok(0, 0, 0750) == 1);
+    CHECK(pf_time_floor_dir_ok(0, 0, 0700) == 1);
+    CHECK(pf_time_floor_dir_ok(0, 0, 0770) == 0);
+    CHECK(pf_time_floor_dir_ok(0, 0, 0777) == 0);
+    CHECK(pf_time_floor_dir_ok(0, 0, 01770) == 1);
+    CHECK(pf_time_floor_dir_ok(0, 0, 01777) == 1);
+    CHECK(pf_time_floor_dir_ok(0, 1000, 0755) == 0);
+    CHECK(pf_time_floor_dir_ok(0, 1000, 01770) == 0);
+    CHECK(pf_time_floor_dir_ok(1000, 1000, 0700) == 1);
+    CHECK(pf_time_floor_dir_ok(1000, 0, 0755) == 1);
+    CHECK(pf_time_floor_dir_ok(1000, 1000, 0777) == 0);
+    CHECK(pf_time_floor_dir_ok(1000, 1000, 01777) == 1);
+    CHECK(pf_time_floor_dir_ok(1000, 1000, 0770) == 0);
+}
+
 void test_sec(int *n, int *fail) {
     g_n = n;
     g_fail = fail;
@@ -1647,6 +2092,8 @@ void test_sec(int *n, int *fail) {
     test_owner_and_wipe();
     test_corpus();
     test_storage_constants();
+    test_timeset_harden();
+    test_floor_temp_path();
     pf_ca_test_hook(NULL, NULL, 0);
     pf_time_test_floor_path(NULL);
     pf_time_test_helper_path(NULL);
