@@ -2,7 +2,7 @@
 
 Frame-side setup for the binaries this tree builds. Nothing here opens a device.
 
-The clock policy, the CA check, the fetcher, and the install modes below are what this tree builds. Persistent storage is the SD card's ext4 `/data` (Frame, 2026-10-19). The earlier sentence that `/var/lib/pf1007` lives on eMMC is withdrawn. The helper still uses the path `/var/lib/pf1007`; Frame bind-mounts or symlinks that directory onto `/data`.
+The clock policy, the CA check, the fetcher, and the install modes below are what this tree builds. Persistent storage is the SD card's ext4 `/data` (Frame, 2026-10-19). The earlier sentence that `/var/lib/pf1007` lives on eMMC is withdrawn. The helper still uses the path `/var/lib/pf1007`; Frame bind-mounts that directory onto `/data`. The helper does not follow a symlink on that path.
 
 ## Clock
 
@@ -15,7 +15,7 @@ A step is confirmed only by a verified handshake (certificate verify flags are 0
 
 Agreement for a step that comes from SNTP is 2 of 3 samples within `PF_TIME_AGREE_SEC` (2 seconds), median of that cluster (`pf_time_cluster`). A Frame-side root SNTP helper that replaces `pf1007-timeset` must keep the same policy: nothing persisted until a verified TLS exchange, 2 of 3 agreement, the bounds above, and the backward slack.
 
-The frame helper reads only `/var/lib/pf1007/clock.floor`. Its arguments are a step `<unix time>` or `floor <unix time>`. An extra argument, including a path, returns 2. A test build defines `PF_TIMESET_TEST` and may pass the floor-file path. `make frame` does not define that.
+The frame helper reads only `/var/lib/pf1007/clock.floor`. Its arguments are a step `<unix time>`, `floor <unix time>`, or `--selftest`. An extra argument, including a path on a step or a floor, returns 2. `--selftest` takes no other argument. It prints the capability state and exits 0. It does not call `clock_settime` and does not write the floor. A test build defines `PF_TIMESET_TEST` and may pass the floor-file path. `make frame` does not define that. `--selftest` is on the frame helper.
 
 The fetcher asks for that update only after a TLS handshake to `global.quickconnect.to` or the relay returns with verify flags clear (`pf_tls_handshake`). The helper cannot see the certificate check. Any process in group `pf1007` that can execute the helper can request a raise. That group is the trust boundary: it should contain only the uid that runs `pf1007-ui` (the fetcher thread today; Follow-up 6 is a later process split).
 
@@ -25,39 +25,45 @@ Exit codes (`src/net/timepol.h`):
 |---:|---|
 | 0 | clock stepped (`PF_TIMESET_STEPPED`) |
 | 1 | refused by policy (`PF_TIMESET_REFUSED`) |
-| 2 | usage (`PF_TIMESET_USAGE`) |
+| 2 | usage, or startup hardening failed (`PF_TIMESET_USAGE`) |
 | 3 | `clock_settime` denied (`PF_TIMESET_CLOCK_DENIED`) |
 | 4 | floor write failed (`PF_TIMESET_FLOOR_FAILED`) |
 | 5 | floor written (`PF_TIMESET_FLOOR_WRITTEN`) |
 | 6 | floor unchanged (`PF_TIMESET_FLOOR_UNCHANGED`): the value was below the stored floor; the file was not written |
 
-A step reports 0, 1, 2, or 3. It does not report a floor result, and a failed floor file is not how a step fails. The floor verb reports 1, 2, 4, 5, or 6.
+A step reports 0, 1, 2, or 3. It does not report a floor result, and a failed floor file is not how a step fails. The floor verb reports 1, 2, 4, 5, or 6. Startup hardening failure is 2, before either verb. Exit 5 is a written floor, so it is not a startup-failure status.
 
-`pf1007-ui` is required to run as a non-root uid in group `pf1007`. `CAP_SYS_TIME` on the helper matters only in that case. A root process already holds every capability, so the capability on the helper does not describe the UI. On the frame build, uid 0 logs `pf1007: ui is uid 0; fetcher not started` and does not start the fetcher (`pf_synology_fetcher_allowed` in `src/sources/synology.c`, called from `platform/fbdev_main.c`). The rest of the UI still runs.
+`pf1007-ui` is required to run as a non-root uid in group `pf1007`. On the frame build, uid 0 logs `pf1007: ui is uid 0; fetcher not started` and does not start the fetcher (`pf_synology_fetcher_allowed` in `src/sources/synology.c`, called from `platform/fbdev_main.c`). The rest of the UI still runs.
 
-The helper must behave the same when run as root with no file capabilities. It ships in the initrd. Init runs `setcap` at boot on tmpfs, because the rootfs may not keep xattrs. Installing the helper is Frame-side. F1 is `tools/frame/install-timeset.sh`. The script exits 1 when group pf1007 is missing and prints `group pf1007 is missing`. It does not create the group, and it does not continue after that failure. `--check` exits 0 only when the group exists, and exits 1 with the same message when it does not.
+Install the helper setuid-root: mode 4750, owner root, group pf1007. `make frame` writes `out/frame/lib/pf1007/pf1007-timeset` mode 0750 and does not set the setuid bit. It does not create group `pf1007` and it does not change the helper's group. File capabilities are not the install.
+
+At startup, before it reads arguments, the helper keeps only `CAP_SYS_TIME`. It clears the ambient set with `prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0)`. It drops every other capability from the bounding set with `PR_CAPBSET_DROP`, from cap 0 through `/proc/sys/kernel/cap_last_cap`, or until that prctl returns `EINVAL` when the file cannot be read. It then calls `capset` with a version-3 header so the permitted and effective sets are only bit 25 (`0x0000000002000000`) and the inheritable set is empty. Bounding-set drops run before `capset`, while `CAP_SETPCAP` is still effective. It then calls `prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)` and closes every inherited fd above 2 (`close_range(3, ~0U, 0)`, otherwise a scan of `/proc/self/fd`, otherwise `sysconf(_SC_OPEN_MAX)`). A closed fd 0, 1, or 2 is reopened on `/dev/null`.
+
+A host run that is not root ignores a drop that fails because the capability is already absent. The same `capset` or bounding-set `prctl` failure while the effective uid is 0 is fatal. `no_new_privs` failure is fatal for every uid. Failure to reopen fd 0, 1, or 2 is fatal for every uid. Those exits are 2 (`PF_TIMESET_USAGE`), the status the helper already returns when it cannot start a request (`clock_gettime` failure uses it too).
+
+The helper does not drop to the real uid. `clock.floor` is created owned by root when the helper is setuid root, so the floor verb cannot run as the caller. `clock_settime` needs `CAP_SYS_TIME` in the effective set. Switching the effective uid only around that call would leave the floor path as root and would not be a smaller rule. The process does one verb and exits. `no_new_privs` and a permitted set of only `CAP_SYS_TIME` are the bound. The caller must not already have `no_new_privs` set, or the kernel ignores the setuid bit and a step fails with 3.
+
+`--selftest` prints `CapInh`, `CapPrm`, `CapEff`, `CapBnd`, `CapAmb`, `NoNewPrivs`, and `ExtraFds`, then exits 0. It does not change the clock. On the device, run `/usr/lib/pf1007/pf1007-timeset --selftest` and expect `CapEff: 0000000002000000`, `CapBnd: 0000000002000000`, and `NoNewPrivs: 1`. The same fields are in `/proc/<pid>/status` (`grep Cap /proc/<pid>/status`) if the process is caught another way. A host test runs the helper under `unshare -r`. In that user namespace the capability sets start full, and `--selftest` drops to `CAP_SYS_TIME` only. The test requires `CapEff`, `CapPrm`, and `CapBnd` to be `0000000002000000`, `CapInh` and `CapAmb` to be 0, `NoNewPrivs` to be 1, and `ExtraFds` to be 0. A skip is a failure. It also checks the mask passed to `capset`, the bounding-set drop list, and the `no_new_privs` and close calls through a test seam.
+
+Installing the helper is Frame-side. F1 is `tools/frame/install-timeset.sh`. The script exits 1 when group pf1007 is missing and prints `group pf1007 is missing`. It does not create the group, and it does not continue after that failure. `--check` exits 0 only when the group exists, and exits 1 with the same message when it does not. The script creates `/var/lib/pf1007` mode 0750, owner root, group pf1007, and installs the helper mode 4750, owner root, group pf1007. `make frame` still writes the build-tree helper mode 0750 and does not set the setuid bit. The manifest lists that build-tree mode for the helper and lists `/var/lib/pf1007` as 0750 root pf1007.
 
 ```sh
 tools/frame/install-timeset.sh out/frame/lib/pf1007/pf1007-timeset
 ```
 
-F4, and only while `pf1007-ui` is not root:
-
-```sh
-setcap cap_sys_time=ep /usr/lib/pf1007/pf1007-timeset
-```
-
-`make frame` writes the helper to `out/frame/lib/pf1007/pf1007-timeset` and sets mode 0750. It does not create group `pf1007` and it does not change the helper's group. It copies `tools/frame/install.manifest` to `out/frame/share/pf1007/install.manifest`:
+`make frame` copies `tools/frame/install.manifest` to `out/frame/share/pf1007/install.manifest`:
 
 ```
 /usr/lib/pf1007 0755 root root
-/usr/lib/pf1007/pf1007-timeset 0750 root pf1007
-/var/lib/pf1007 0770 root pf1007
+/usr/lib/pf1007/pf1007-timeset 4750 root pf1007
+/var/lib/pf1007 0750 root pf1007
 ```
 
 The helper is not linked into `pf1007-ui`. The sha256 of the current pf1007-ui and pf1007-timeset binaries is not published. The sha256 of the current pf1007-prescale binary is not published either. Sizes are in `docs/NETWORK.md`. The security follow-up at b4cba3d had a helper of 466620 bytes, sha256 `9a2f6eed7b953aba6bcb9e06a6771d413bc3d2ccca2e3be7ef444ed7cbaf0d89`, and `pf1007-ui` of 7156780 bytes, sha256 `433efb7264683b7f2b9f46b428a23c2500026a7cdf0ff51fd4adcc7b5238f392`.
 
-`/var/lib/pf1007` must persist across reboot. Frame places it on `/data` (bind mount or symlink). The floor file is created mode 0600. The directory must already exist and be writable by the `pf1007` group; the helper does not create it. `/run` is RAM and is not used for the floor or for a pending time. If `/var/lib/pf1007` does not survive a reboot, `clock.floor` is missing and the floor falls back to the build instant (`PF_SOURCE_DATE_EPOCH`). That fallback is safe: it does not keep a future time. It is weaker, because the floor starts over every boot.
+`/var/lib/pf1007` must persist across reboot. Frame places it on `/data` with a bind mount. The helper does not follow a symlink at any component of that path. It opens the directory with an openat walk, `O_NOFOLLOW|O_DIRECTORY` on each component, and checks that each directory is owned by uid 0 and is not writable by group or other. A test build also accepts a directory owned by the expected uid. The floor file is created mode 0644, owned by the effective uid, so a setuid-root run owns it as root. `open` uses mode 0644 and `fchmod` pins 0644 against the caller's umask. The temp name is `clock.floor.tmp` in that directory. The helper removes a stale temp with `unlinkat`, which does not follow a symlink, then creates the file with `O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC`, writes, `fsync`s, and `rename`s over `clock.floor`. A symlink at `clock.floor` is refused and is not followed. A directory `fsync` failure returns an error (the floor verb exits 4) and leaves the renamed file in place. The directory must already exist. The helper does not create it. A stored floor that is not a strict decimal integer, or that is later than the build instant plus 20 years, is not accepted. The floor then stays the build instant.
+
+Every directory in the walk must pass that owner and mode check. Mode `0770` and mode `01770` are refused: the sticky bit does not allow group or other write. Mode `0750` root:pf1007 is the install. The floor file is mode 0644, so group `pf1007` can read it when the directory is searchable by that group. `/run` is RAM and is not used for the floor or for a pending time. If `/var/lib/pf1007` does not survive a reboot, `clock.floor` is missing and the floor falls back to the build instant (`PF_SOURCE_DATE_EPOCH`). That fallback is safe: it does not keep a future time. It is weaker, because the floor starts over every boot.
 
 ## CA bundle
 
@@ -70,8 +76,8 @@ A new download needs 8 MiB free (`PF_STORAGE_ITEM_BUDGET`) under both a 200 MiB 
 ## Early-build pieces
 
 - `/usr/lib/pf1007`, mode 0755, owner root, group root.
-- `/usr/lib/pf1007/pf1007-timeset`, mode 0750, group `pf1007`, with `cap_sys_time=ep` when the UI uid is not root. Ships in the initrd; setcap at boot on tmpfs (F1 install, F4 setcap).
-- `/var/lib/pf1007`, mode 0770, group `pf1007`, on `/data` (bind or symlink). Holds `clock.floor`.
+- `/usr/lib/pf1007/pf1007-timeset`, mode 4750, owner root, group `pf1007`. The helper keeps only `CAP_SYS_TIME`, sets `no_new_privs`, and closes inherited fds at startup. `make frame` writes mode 0750. Frame's install sets 4750.
+- `/var/lib/pf1007` on `/data` (bind mount). Holds `clock.floor`. Root-owned `0750`, group `pf1007`. The helper refuses group or other write, including mode `01770`. The manifest lists `0750`.
 - `/usr/share/pf1007/pf1007-ca.pem`, the pinned bundle. No `/etc` copy.
 - `pf1007-ui` started as a non-root uid in group `pf1007`.
 
@@ -107,7 +113,7 @@ On `CTRL-EVENT-DISCONNECTED`, the action script releases the lease. The script h
 |---|---|---|---|
 | `out/frame/pf1007-ui` | `/usr/bin/pf1007-ui` | 0755 (link default; `make frame` does not chmod) | UI. `platform/fbdev_main.c` `main`. Includes `platform/ready.c`, `platform/supervise.c`, `platform/priv.c`, `platform/reset.c`, and the fetcher thread. |
 | `out/frame/pf1007-prescale` | `/usr/bin/pf1007-prescale` | 0755 | Static armhf prescaler. The fetcher runs it for `<stem>.land.jpg`, `<stem>.port.jpg`, and `<stem>.json`. |
-| `out/frame/lib/pf1007/pf1007-timeset` | `/usr/lib/pf1007/pf1007-timeset` | 0750, group `pf1007`. Directory `/usr/lib/pf1007` is 0755 root:root | Only `clock_settime` caller. See Clock. |
+| `out/frame/lib/pf1007/pf1007-timeset` | `/usr/lib/pf1007/pf1007-timeset` | `make frame` writes 0750. Device install 4750 root:pf1007. Directory `/usr/lib/pf1007` is 0755 root:root | Only `clock_settime` caller. See Clock. |
 | `out/frame/share/pf1007/defaults/` | `/usr/share/pf1007/defaults/` | 0664 (source mode, `cp -f`) | `assets/defaults/*.{land.jpg,port.jpg,json}`. `pf_defaults_dir` in `photo/show.c`. |
 | `out/frame/share/pf1007/pf1007-ca.pem` | `/usr/share/pf1007/pf1007-ca.pem` | source mode, `cp -f` | Pinned CA bundle. |
 | `out/frame/share/pf1007/udhcpc.script` | `/usr/share/pf1007/udhcpc.script` | 0755 | DHCP hook. |
@@ -175,7 +181,7 @@ Frame creates the directories. The UI does not create `/run/pf1007`, `/var/lib/p
 | `/config/ui/quick_restarts` | same | 0644 | `write_quick` in `platform/boot.c` | `count=` and `splash_ms=` (`splash_ms` is `CLOCK_REALTIME`). |
 | `/config/ui/upgrade_available` | same | 0644 | not written by this tree | Missing reads as 0 (`pf_boot_upgrade_available`). Non-zero does not increment the quick-restart count. |
 | `/data/photos` | survives reboot | UI uid | fetcher, and the operator | Renditions. Default photo dir. |
-| `/var/lib/pf1007` | must survive reboot, on `/data` | 0770, group `pf1007` | `pf1007-timeset` | `clock.floor`. If this path is RAM, the floor resets to the build instant each boot. |
+| `/var/lib/pf1007` | must survive reboot, on `/data` | manifest 0750 root:pf1007. The helper refuses group or other write on every directory in the path, including mode `01770`, and requires each directory to be owned by uid 0 | `pf1007-timeset` | `clock.floor`, mode 0644. If this path is RAM, the floor resets to the build instant each boot. |
 | `/run/pf1007` | RAM, init creates it | 0750, owner UI uid | UI writes files inside | Ready file, heartbeat, healthy, `priv-request`, `wpa-reapply`, private wpa client dir. The UI does not create this directory. |
 | `/run/pf1007/pf1007-ui.ready` | RAM | 0644 before umask | `pf_ready_on_present` | See Ready signal. |
 | `/run/pf1007/pf1007-ui.heartbeat` | RAM | 0644 before umask | `pf_supervise_pump` | See Heartbeat. Rewritten about every 5 s. |
@@ -201,7 +207,7 @@ This tree does not create users or groups. Frame does.
 |---|---|---|---|
 | `pf1007-ui` | non-root | `pf1007` | none. Must not hold `CAP_SYS_TIME`. |
 | fetcher thread | same uid as the UI | same | Refuses to start when uid is 0. |
-| `pf1007-timeset` | executed by the UI uid, or by a root SNTP service | file group `pf1007`, mode 0750 | `cap_sys_time=ep` when the caller is not root. As root, no file cap, same policy. |
+| `pf1007-timeset` | setuid root (euid 0); the real uid is the caller. Also a root SNTP service | file group `pf1007`, mode 4750 | Keeps only `CAP_SYS_TIME` in permitted, effective, and the bounding set. Sets `no_new_privs`. Closes inherited fds. Does not drop to the real uid. |
 | `pf1007-fetch` (Follow-up 6) | its own uid | `pf1007`, so it can exec the helper | no `CAP_SYS_TIME`. NOT YET. |
 | udhcpc action script | root | | DHCP only. Not the UI. |
 | wpa reapply daemon | root | | inotify on `/run/pf1007/wpa-reapply`. The UI writes that file. The daemon is Frame's. |
@@ -221,7 +227,7 @@ Device and sysfs access for that uid:
 | `/run/wpa_supplicant/wlan0` | group `pf1007`. wpa_supplicant creates it. The UI only connects. |
 | `/run/pf1007` | owner UI uid, mode 0750 |
 | `/config`, `/data/photos` | owner UI uid |
-| `/var/lib/pf1007` | group `pf1007`, mode 0770, on `/data` |
+| `/var/lib/pf1007` | group `pf1007`, mode 0750, on `/data` |
 
 Backlight is a direct sysfs write by the UI (`pf_backlight_sysfs` in `platform/backlight.c`). It is not a privileged request. Time set is `exec` of `pf1007-timeset`, not a socket.
 
@@ -336,7 +342,7 @@ A memory stamp that was never written (`last_mono < 0`) is not stale: the watchd
 
 ## Privileged requests
 
-The UI stays unprivileged. It never calls `reboot(2)`, never calls `setuid`, never execs a helper as root, and never writes the U-Boot environment. The only root-capability helper is `pf1007-timeset`, and its only capability is `CAP_SYS_TIME`. Reboot, power off, and switching to the previous slot go through one file the Frame root daemon watches. There is no listening socket and no UNIX socket for this. Factory reset is not a daemon verb: the UI erases its own files, then sends `reboot`.
+The UI stays unprivileged. It never calls `reboot(2)` and never calls `setuid`. It execs `pf1007-timeset` for the clock. That binary is setuid-root and keeps only `CAP_SYS_TIME`. The UI never writes the U-Boot environment. The only root-capability helper is `pf1007-timeset`, and its only capability is `CAP_SYS_TIME`. Reboot, power off, and switching to the previous slot go through one file the Frame root daemon watches. There is no listening socket and no UNIX socket for this. Factory reset is not a daemon verb: the UI erases its own files, then sends `reboot`.
 
 `pf_priv_request` in `platform/priv.c` writes `$PF_RUN_DIR/priv-request` (default `/run/pf1007`, override `pf_priv_set_dir`). A missing directory is an immediate failure. The UI does not create it. The write is a temp file in that directory (`O_CREAT|O_EXCL|O_WRONLY|O_CLOEXEC`, mode 0644), fsync, rename, fsync of the directory. The body is:
 
@@ -544,14 +550,14 @@ stderr lines are prefixed `pf1007:`. They must go to the journal or the serial c
 
 Same shape as SPEC §17.11. These are the hook items. SPEC §17.11 items 1–5 and 7–8 (panel, pfsplash, `pf.diag`) stay Frame's boot checklist and are not re-specified here.
 
-1. [ ] Install `out/frame/pf1007-ui` at `/usr/bin/pf1007-ui`. Install `out/frame/pf1007-prescale` at `/usr/bin/pf1007-prescale`, mode 0755. Install defaults and OFL texts at the paths in Binaries. Install `pf1007-timeset`, `pf1007-ca.pem`, and `udhcpc.script` at the paths in Clock, CA bundle, and DHCP hook. `/usr/lib/pf1007` is mode 0755 root:root. The helper is mode 0750 group `pf1007`.
+1. [ ] Install `out/frame/pf1007-ui` at `/usr/bin/pf1007-ui`. Install `out/frame/pf1007-prescale` at `/usr/bin/pf1007-prescale`, mode 0755. Install defaults and OFL texts at the paths in Binaries. Install `pf1007-timeset`, `pf1007-ca.pem`, and `udhcpc.script` at the paths in Clock, CA bundle, and DHCP hook. `/usr/lib/pf1007` is mode 0755 root:root. The helper is mode 4750, owner root, group `pf1007`.
 2. [ ] Create the non-root UI uid and group `pf1007`. Members are that uid only. Device nodes as in Users and privileges.
 3. [ ] `/data` on the SD ext4. Bind `/config` from `/data/config`. Put `/var/lib/pf1007` on `/data`. Create `/run/pf1007` mode 0750, owned by the UI uid. `/etc` stays RAM.
 4. [ ] Start `pf1007-ui` as that uid after `/dev/fb0` is up. Do not pass `--screen`. Do not set `PF_TRACE`. Umask 022. The UI calls `prctl(PR_SET_DUMPABLE, 0)` at startup. `SIGTERM` volatile-wipes in-RAM secrets (the share password, the Wi-Fi password, the share link, and the wpa connect buffers), sets a flag, joins the photo worker and the fetcher, removes the ready file and the heartbeat file, then `_exit` 0 within 1 s. The handler does not walk the fetcher thread's stack. That password is wiped when the pass returns.
 5. [ ] Supervisor: `Restart=on-failure`, `RestartSec=1`, `StartLimitBurst=3`, `StartLimitIntervalSec=60`, `StartLimitAction=reboot`. Exit 0 is not a failure. Exits 2, 3, 4, and 5 are. Ready means `/run/pf1007/pf1007-ui.ready` exists and `pid=` is this process, after the first presented frame once the main loop is servicing, not during B0. Heartbeat is `/run/pf1007/pf1007-ui.heartbeat` about every 5 s. Healthy is `/run/pf1007/pf1007-ui.healthy` once, after 120 s continuous from ready. The boot-commit script reads healthy. This repo does not clear bootcount and does not write `upgrade_available=0`.
 6. [ ] `wpa_supplicant` without `update_config`. Control socket group `pf1007`. RAM config generated by `wpa-gen` from `/config/secrets/wifi.conf` when that file exists. Validate every network block: `psk` matches `^[0-9a-f]{64}$`, `ssid_hex` matches `^([0-9a-f]{2}){1,32}$`, and `key_mgmt` is exactly `NONE` or exactly `WPA-PSK`. Skip a block that fails (`wpa-gen skip block <n> <reason>`, then continue). Emit only those hex fields. A passphrase is rejected and is never copied. inotify on `/run/pf1007/wpa-reapply`. The writer of `wifi.conf` is `backend/wpa_ctrl.c` (rename, then touch). `wpa-gen` is PF1007 Frame init and is not in this repo.
 7. [ ] Root `wpa_cli -a` runs the udhcpc command in DHCP hook on connect, and releases on disconnect. No UI verb for DHCP.
-8. [ ] `pf1007-timeset` from the initrd, `setcap cap_sys_time=ep` at boot on tmpfs, UI without `CAP_SYS_TIME`. A root SNTP fallback keeps the Clock policy. `getrandom` must not block.
+8. [ ] `pf1007-timeset` from the initrd, installed 4750 root:pf1007. The helper keeps only `CAP_SYS_TIME`, sets `no_new_privs`, and closes inherited fds at startup. UI without `CAP_SYS_TIME`. A root SNTP fallback keeps the Clock policy. `getrandom` must not block. Prove it with `/usr/lib/pf1007/pf1007-timeset --selftest` (`CapEff: 0000000002000000`, `CapBnd: 0000000002000000`, `NoNewPrivs: 1`) or `grep Cap /proc/<pid>/status` while the helper runs.
 9. [ ] No USB root console on the shipped image. Dev and test images only.
 10. [ ] No listening socket in `pf1007-ui`. Watch `/run/pf1007/priv-request` and write `/run/pf1007/priv-ack` (Privileged requests). Verbs are `reboot`, `poweroff`, and `rollback`. Perform `rollback` by setting the other boot slot, then reboot. Perform `poweroff` by stopping the fetcher, unmounting, and turning the PMIC off. `reboot` does not erase. Factory reset is the UI's own files, then `reboot`. Do not expect the UI to call reboot, setuid, or to write the U-Boot environment. Create `/run/pf1007` before the UI starts. Write `ui/other_slot` when the other slot is bootable.
 
@@ -561,10 +567,10 @@ F1–F12, with Frame's answers of 2026-10-19. Each row is what Frame supplies.
 
 | # | Frame supplies | File / interface | When |
 |---|---|---|---|
-| F1 | Install layout from `make frame`. | `/usr/bin/pf1007-ui` from `out/frame/pf1007-ui`. `/usr/bin/pf1007-prescale` from `out/frame/pf1007-prescale`, mode 0755. `/usr/share/pf1007/defaults/`. `/usr/share/doc/pf1007/fonts/`. `/usr/lib/pf1007` mode 0755 root:root. `/usr/lib/pf1007/pf1007-timeset` mode 0750 group `pf1007`. `/usr/share/pf1007/pf1007-ca.pem`. `/usr/share/pf1007/udhcpc.script` mode 0755. | Image build |
-| F2 | Non-root uid in group `pf1007`. That uid owns `/config`, `/config/secrets` (0700), `/data/photos`, and `/run/pf1007` (0750). Group owns `/var/lib/pf1007` (0770) on `/data`. Device nodes in Users and privileges. uid 0: the fetcher refuses to start. | group `pf1007`; `/dev/fb0`; input event nodes named `silead_ts` and `axp20x-pek`; backlight sysfs; wpa socket group | Image build |
-| F3 | Persistent store is the SD card's ext4 `/data`. `/config` is a bind from `/data/config`. `/var/lib/pf1007` is a bind or a symlink onto `/data`. `/run/pf1007` and `/etc` are RAM. If `/var/lib/pf1007` is not persistent, `clock.floor` resets to the build instant (safe, weaker). | `/data`, `/data/config`, `/data` path for `/var/lib/pf1007` | Before first UI start |
-| F4 | `pf1007-timeset` ships in the initrd. Init runs `setcap cap_sys_time=ep` at boot on tmpfs. The UI must not hold `CAP_SYS_TIME`. The same binary run as root with no file cap must keep the Clock policy. A replacement root SNTP helper must keep that policy too. | `/usr/lib/pf1007/pf1007-timeset` | Image build, and every boot |
+| F1 | Install layout from `make frame`. | `/usr/bin/pf1007-ui` from `out/frame/pf1007-ui`. `/usr/bin/pf1007-prescale` from `out/frame/pf1007-prescale`, mode 0755. `/usr/share/pf1007/defaults/`. `/usr/share/doc/pf1007/fonts/`. `/usr/lib/pf1007` mode 0755 root:root. `/usr/lib/pf1007/pf1007-timeset` mode 4750 root:pf1007 (the manifest lists 4750 root pf1007; `make frame` stages the build file 0750 because a non-root build cannot set setuid; `tools/frame/install-timeset.sh` installs mode 4750 root:pf1007 and creates `/var/lib/pf1007` mode 0750 root:pf1007). `/usr/share/pf1007/pf1007-ca.pem`. `/usr/share/pf1007/udhcpc.script` mode 0755. | Image build |
+| F2 | Non-root uid in group `pf1007`. That uid owns `/config`, `/config/secrets` (0700), `/data/photos`, and `/run/pf1007` (0750). `/var/lib/pf1007` is on `/data`, owned by uid 0, mode `0750` root:pf1007. The helper refuses group or other write, including mode `01770`. Device nodes in Users and privileges. uid 0: the fetcher refuses to start. | group `pf1007`; `/dev/fb0`; input event nodes named `silead_ts` and `axp20x-pek`; backlight sysfs; wpa socket group | Image build |
+| F3 | Persistent store is the SD card's ext4 `/data`. `/config` is a bind from `/data/config`. `/var/lib/pf1007` is a bind onto `/data`. A symlink is not followed. `/run/pf1007` and `/etc` are RAM. If `/var/lib/pf1007` is not persistent, `clock.floor` resets to the build instant (safe, weaker). | `/data`, `/data/config`, `/data` path for `/var/lib/pf1007` | Before first UI start |
+| F4 | `pf1007-timeset` ships in the initrd. Install it mode 4750, owner root, group `pf1007`. The helper keeps only `CAP_SYS_TIME`, sets `no_new_privs`, and closes inherited fds at startup. The UI must not hold `CAP_SYS_TIME`. A replacement root SNTP helper must keep the Clock policy. | `/usr/lib/pf1007/pf1007-timeset` | Image build |
 | F5 | `wpa_supplicant` on `wlan0`, no `update_config`. `ctrl_interface=DIR=/run/wpa_supplicant GROUP=pf1007`. `wpa-gen` builds the RAM config from `/config/secrets/wifi.conf`. Validate every block (`psk` `^[0-9a-f]{64}$`, `ssid_hex` `^([0-9a-f]{2}){1,32}$`, `key_mgmt` exactly `NONE` or `WPA-PSK`). Skip a failing block (`wpa-gen skip block <n> <reason>`). Emit only those hex fields. A passphrase is rejected and is never copied. Reapply: the UI writes that file, then touches `/run/pf1007/wpa-reapply`; a root daemon watches with inotify. The writer of `wifi.conf` is `backend/wpa_ctrl.c`. The UI retries if the socket is absent. `wpa-gen` is not in this repo. | `/run/wpa_supplicant/wlan0`, `/config/secrets/wifi.conf`, `/run/pf1007/wpa-reapply`, client dir `/run/pf1007/wpa` | wpa before the UI; the creds file after a successful connect, or a hand-placed file that already passes the checks |
 | F6 | Root `wpa_cli -a` action script. On `CONNECTED`: `udhcpc -i wlan0 -s /usr/share/pf1007/udhcpc.script -q -n -t 5`. Release on `DISCONNECTED`. No privileged UI request for DHCP. | `/usr/share/pf1007/udhcpc.script` | Every association |
 | F7 | `/etc` is RAM. Only the udhcpc script writes `/etc/resolv.conf`. The fetcher reads up to 3 nameservers. | `/etc/resolv.conf` | After DHCP |
