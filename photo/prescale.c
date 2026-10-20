@@ -11,6 +11,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 int pf_contain_fit(int src_w, int src_h, int box_w, int box_h, int *fit_w, int *fit_h) {
     int fw, fh;
@@ -162,8 +163,27 @@ static int write_error_json(const char *path, const char *file) {
     f = fopen(path, "w");
     if (!f) return -1;
     fprintf(f, "{\"file\":\"%s\",\"error\":\"jpeg\"}\n", esc);
-    fclose(f);
+    if (fclose(f) != 0) return -1;
     return 0;
+}
+
+static int rename_over(const char *tmp, const char *dst) {
+    if (rename(tmp, dst) != 0) {
+        unlink(tmp);
+        return -1;
+    }
+    return 0;
+}
+
+static int write_error_atomic(const char *path, const char *file) {
+    char tmp[560];
+    int n = snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    if (n < 0 || (size_t)n >= sizeof tmp) return -1;
+    if (write_error_json(tmp, file) != 0) {
+        unlink(tmp);
+        return -1;
+    }
+    return rename_over(tmp, path);
 }
 
 static int write_json(const char *path, const char *file, const char *dt, int orient,
@@ -181,7 +201,7 @@ static int write_json(const char *path, const char *file, const char *dt, int or
             "\"landscape\":{\"w\":%d,\"h\":%d,\"dct_num\":%d,\"dct_den\":8},"
             "\"portrait\":{\"w\":%d,\"h\":%d,\"dct_num\":%d,\"dct_den\":8}}\n",
             ef, ed, orient, ea, lw, lh, lm, pw, ph, pm);
-    fclose(f);
+    if (fclose(f) != 0) return -1;
     return 0;
 }
 
@@ -272,8 +292,18 @@ static int one_rendition(const char *src, int orient, int box_w, int box_h,
     return -1;
 }
 
+static void unlink_pair(const char *land, const char *port, const char *ltmp, const char *ptmp,
+                        const char *jtmp) {
+    unlink(ltmp);
+    unlink(ptmp);
+    if (jtmp) unlink(jtmp);
+    unlink(land);
+    unlink(port);
+}
+
 int pf_prescale_file(const char *src, const char *out_dir, const char *stem, const char *album) {
-    char land[512], port[512], js[512], base[256];
+    char land[540], port[540], js[540], base[256];
+    char ltmp[560], ptmp[560], jtmp[560];
     uint8_t *file = NULL;
     uint8_t *app1 = NULL;
     size_t app1_n = 0;
@@ -287,13 +317,16 @@ int pf_prescale_file(const char *src, const char *out_dir, const char *stem, con
     snprintf(land, sizeof land, "%s/%s.land.jpg", out_dir, stem);
     snprintf(port, sizeof port, "%s/%s.port.jpg", out_dir, stem);
     snprintf(js, sizeof js, "%s/%s.json", out_dir, stem);
+    snprintf(ltmp, sizeof ltmp, "%s.tmp", land);
+    snprintf(ptmp, sizeof ptmp, "%s.tmp", port);
+    snprintf(jtmp, sizeof jtmp, "%s.tmp", js);
     mkdir(out_dir, 0755);
     slash = strrchr(src, '/');
     snprintf(base, sizeof base, "%s", slash ? slash + 1 : src);
     dt[0] = 0;
     f = fopen(src, "rb");
     if (!f) {
-        write_error_json(js, base);
+        write_error_atomic(js, base);
         return -1;
     }
     if (fseek(f, 0, SEEK_END) == 0) {
@@ -306,7 +339,7 @@ int pf_prescale_file(const char *src, const char *out_dir, const char *stem, con
     fclose(f);
     if (!file || n < 4 || file[0] != 0xFF || file[1] != 0xD8) {
         free(file);
-        write_error_json(js, base);
+        write_error_atomic(js, base);
         return -1;
     }
     pf_exif_read(file, n, &orient, dt, sizeof dt);
@@ -314,21 +347,53 @@ int pf_prescale_file(const char *src, const char *out_dir, const char *stem, con
         int rc = pf_jpeg_copy_exif(file, n, &app1, &app1_n);
         if (rc < 0) {
             free(file);
-            write_error_json(js, base);
+            write_error_atomic(js, base);
             return -1;
         }
     }
     free(file);
     if (orient < 1 || orient > 8) orient = 1;
-    if (one_rendition(src, orient, 1280, 800, land, &lw, &lh, &lm, app1, app1_n) != 0 ||
-        one_rendition(src, orient, 800, 1280, port, &pw, &ph, &pm, app1, app1_n) != 0) {
+    if (one_rendition(src, orient, 1280, 800, ltmp, &lw, &lh, &lm, app1, app1_n) != 0 ||
+        rename_over(ltmp, land) != 0 ||
+        one_rendition(src, orient, 800, 1280, ptmp, &pw, &ph, &pm, app1, app1_n) != 0 ||
+        rename_over(ptmp, port) != 0) {
         free(app1);
-        write_error_json(js, base);
+        unlink_pair(land, port, ltmp, ptmp, NULL);
+        write_error_atomic(js, base);
         return -1;
     }
     free(app1);
-    if (write_json(js, base, dt, orient, album ? album : "", lw, lh, lm, pw, ph, pm) != 0)
+    if (write_json(jtmp, base, dt, orient, album ? album : "", lw, lh, lm, pw, ph, pm) != 0 ||
+        rename_over(jtmp, js) != 0) {
+        unlink_pair(land, port, ltmp, ptmp, jtmp);
+        write_error_atomic(js, base);
         return -1;
+    }
+    return 0;
+}
+
+int pf_prescale_mark_failed(const char *out_dir, const char *stem, const char *file) {
+    char js[540];
+    struct stat st;
+    const char *base;
+    if (!out_dir || !out_dir[0] || !stem || !stem[0]) return -1;
+    snprintf(js, sizeof js, "%s/%s.json", out_dir, stem);
+    if (stat(js, &st) == 0 && S_ISREG(st.st_mode)) return 0;
+    base = (file && file[0]) ? file : stem;
+    mkdir(out_dir, 0755);
+    return write_error_atomic(js, base);
+}
+
+static int g_heic_n;
+
+int pf_prescale_unsupported(void) { return g_heic_n; }
+
+static int is_heic_name(const char *name) {
+    size_t n;
+    if (!name) return 0;
+    n = strlen(name);
+    if (n >= 5 && strcasecmp(name + n - 5, ".heic") == 0) return 1;
+    if (n >= 5 && strcasecmp(name + n - 5, ".heif") == 0) return 1;
     return 0;
 }
 
@@ -365,6 +430,10 @@ static int scan_folder(const char *dir, const char *album, const char *out_dir,
         char path[512];
         char stem[256];
         if (de->d_name[0] == '.') continue;
+        if (is_heic_name(de->d_name)) {
+            g_heic_n++;
+            continue;
+        }
         if (!is_jpeg_name(de->d_name)) continue;
         if (pause && pause(ud)) break;
         snprintf(path, sizeof path, "%s/%s", dir, de->d_name);
@@ -385,6 +454,7 @@ int pf_prescale_dir(const char *src_dir, const char *out_dir,
     const char *slash;
     if (wrote) *wrote = 0;
     if (failed) *failed = 0;
+    g_heic_n = 0;
     if (!src_dir || !out_dir) return -1;
     d = opendir(src_dir);
     if (!d) return -1;

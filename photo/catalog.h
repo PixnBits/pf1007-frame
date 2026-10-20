@@ -27,6 +27,9 @@ uint64_t pf_usage_free(uint64_t fs_avail, uint64_t fs_total, uint64_t sample_byt
    only when both directories are on the same device. -1 when statvfs fails. */
 int pf_saved_usage(const char *user, const char *defaults, int *saved_n, uint64_t *saved_bytes,
                    uint64_t *free_bytes, uint64_t *total_bytes);
+/* Host tests. Ignored in the frame binary. on=0 uses the directories again. */
+void pf_saved_usage_test_hook(int on, int saved_n, uint64_t saved_bytes, uint64_t free_bytes,
+                              uint64_t total_bytes);
 /* "1,284 (3.2 GB)" and "5.1 GB free of 7.3 GB". Decimal units, tenths. MB under 1 GB. */
 int pf_about_format(int saved_n, uint64_t saved_bytes, uint64_t free_bytes, uint64_t total_bytes,
                     char *saved, size_t saved_nbuf, char *space, size_t space_nbuf);

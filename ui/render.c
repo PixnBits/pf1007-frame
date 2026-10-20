@@ -526,6 +526,17 @@ static int hold_perm(const pf_el_t *e) {
     return (e->flags & PF_F_PROGRESS) ? e->aux : 0;
 }
 
+static int progress_perm(const pf_el_t *e) {
+    int v;
+    if (g_opt && g_opt->progress_override) {
+        v = g_opt->progress_permille;
+        if (v < 0) v = 0;
+        if (v > 1000) v = 1000;
+        return v;
+    }
+    return (e->flags & PF_F_PROGRESS) ? e->aux : 0;
+}
+
 /* Design paints at int((x0+x1)/2 - size/2). layout.json stores round(). */
 static int trunc_center(int x, int w, int size) {
     return (x * 2 + w - size) / 2;
@@ -1282,7 +1293,7 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
                           pf_theme_color(PF_C_TEXT_2), 2);
             }
         } else if (e->kind == PF_EL_PROGRESS) {
-            perm = (e->flags & PF_F_PROGRESS) ? e->aux : 0;
+            perm = progress_perm(e);
             draw_fill(scr, e->x, e->y, e->w, e->h, perm,
                       pf_theme_color(PF_C_SURFACE_2), pf_theme_color(PF_C_ACCENT), 0);
         } else if (e->kind == PF_EL_HOLDBAR || e->kind == PF_EL_PROGRESSBAR) {
