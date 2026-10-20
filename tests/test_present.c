@@ -1188,8 +1188,10 @@ typedef struct {
     int x, y, w, h;
 } budg_t;
 
-static const budg_t k_budg_a = {0, 0, 0, 0, 0};
-static const budg_t k_budg_b = {0, 0, 0, 0, 0};
+/* Measured 4,138 244x310 after perf/partial-redraw; 8 px margin, clipped at x=0. */
+static const budg_t k_budg_a = {1, 0, 130, 256, 326};
+/* Measured 709,481 217x96 after perf/partial-redraw; 8 px margin. */
+static const budg_t k_budg_b = {1, 701, 473, 233, 112};
 /* Row (c) only. Measured union 0,0 1280x800. Rows (a) and (b) are full
    screen and stay unlocked. */
 static const budg_t k_budg_c = {1, 0, 0, 1280, 800};
@@ -1348,11 +1350,7 @@ static int row_finish(const char *id, double host_ms, const uint8_t *before, con
                 id, ch.outside);
         return -1;
     }
-    if (!budg->locked) {
-        if (full && id && (id[0] == 'a' || id[0] == 'b'))
-            printf("STOP for human decision: u1 %s flushes the full logical screen\n", id);
-        return 0;
-    }
+    if (!budg->locked) return 0;
     if (!g_have_union || ux < budg->x || uy < budg->y ||
         ux + uw > budg->x + budg->w || uy + uh > budg->y + budg->h) {
         fprintf(stderr, "u1 %s: flush union %d,%d %dx%d exceeds frozen %d,%d %dx%d\n",

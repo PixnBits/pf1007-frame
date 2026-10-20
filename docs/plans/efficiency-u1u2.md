@@ -41,14 +41,22 @@ Filled from `DESIGN_DIR=$HOME/pf1007/design/first-boot-v6.8-full ./out/bin/pf100
 | b brightness[1] | 0,0 1280×800 | 1024000 | 1674 | 710,519 186×39 | 1 | 0.613 | no |
 | c slideshow nav | 0,0 1280×800 | 1024000 | 921600 | 0,40 1280×720 | 1 | 0.313 | yes |
 
+After perf/partial-redraw (merged into this branch), measured on 2026-10-20:
+
+| Row | union x,y w×h | area_px | changed_px | changed_box x,y w×h | full | host_ms | flushes | locked |
+|---|---|---|---|---|---|---|---|---|
+| a key.q | 4,138 244×310 | 75640 | 359 | 232,138 16×48 | 0 | 0.151 | 7 | yes |
+| b brightness[1] | 709,481 217×96 | 20832 | 1674 | 710,519 186×39 | 0 | 0.115 | 6 | yes |
+| c slideshow nav | 0,0 1280×800 | 1024000 | 921600 | 0,40 1280×720 | 1 | 0.527 | 1 | yes |
+
 ### Frozen rects
 
 Copied from the measured union of each locked row only, after the table above is filled. An unlocked row has no frozen rect.
 
 | Row | frozen x,y w×h | reason |
 |---|---|---|
-| a | none | STOP for human decision. The measured union is the full logical screen. Not locked. |
-| b | none | STOP for human decision. The measured union is the full logical screen. Not locked. |
+| a | 0,130 256×326 | Measured union 4,138 244×310 after perf/partial-redraw, plus an 8 px margin on each side, clipped at x=0. |
+| b | 701,473 233×112 | Measured union 709,481 217×96 after perf/partial-redraw, plus an 8 px margin on each side. |
 | c | 0,0 1280×800 | Measured union. A full logical flush is allowed for this row. |
 
 ## U2 predicate
@@ -76,7 +84,7 @@ Update the wpa section so it states: control `psk` is always 64 hex and never a 
 ## Stop conditions
 
 - A locked row's flush union is not contained in its frozen rect, or a pixel outside the union changed: the row fails. Do not change `ui/app.c`, `ui/render.c`, `g_dirty`, or `pf_app_render` to make it pass.
-- Row (a) or (b) measured union is the full logical screen: do not lock it. Write that in the frozen-rect table. The report says `STOP for human decision` for that row. Finish the other rows and U2.
+- (Resolved) Rows (a) and (b) first measured as the full logical screen; Nick approved a separate runtime change (perf/partial-redraw, docs/plans/partial-redraw.md, PR 1). After it, both rows are local and are locked below.
 - A task needs a security-file edit, a `wpa_ctrl.c` / `queue_network` edit, a new test runner, per-screen goldens, a host-time limit, a third LVGL binary, or `pf1007-frame-host`: stop that part and report it.
 - U2 does not run on a frame host. Say so in the report.
 
