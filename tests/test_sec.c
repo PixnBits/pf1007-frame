@@ -1678,6 +1678,36 @@ static void test_published_hashes(void) {
     }
 }
 
+static void test_ciso_spec(void) {
+    CHECK(source_has("docs/HOOKS.md", "wpa-gen"));
+    CHECK(source_has("docs/HOOKS.md", "^[0-9a-f]{64}$"));
+    CHECK(source_has("docs/HOOKS.md", "^([0-9a-f]{2}){1,32}$"));
+    CHECK(source_has("docs/HOOKS.md", "wpa-gen skip block"));
+    CHECK(source_has("docs/HOOKS.md", "ssid_hex=abc"));
+    CHECK(source_has("docs/HOOKS.md", "WPA-PSK extra"));
+    CHECK(source_has("docs/HOOKS.md", "33 octets"));
+    CHECK(source_has("docs/HOOKS.md", "One bad block"));
+    CHECK(!source_has("docs/HOOKS.md", "rewritten to 64 hex on the next successful join"));
+    CHECK(source_has("docs/HOOKS.md", "A closed clock does not write `synology.state`."));
+    CHECK(source_has("docs/NETWORK.md", "A closed clock does not write `synology.state`."));
+    CHECK(source_has("platform/fbdev_main.c", "pf_app_wipe_secrets"));
+    CHECK(source_has("platform/fbdev_main.c", "_exit(PF_EXIT_OK)"));
+    CHECK(source_has("platform/sim_sdl.c", "pf_app_wipe_secrets"));
+    CHECK(source_has("platform/sim_sdl.c", "_exit(0)"));
+    CHECK(source_has("ui/app.c", "PR_SET_DUMPABLE"));
+    CHECK(source_has("ui/app.c", "set_screen(real)"));
+    CHECK(source_has("ui/app.c", "set_screen(id)"));
+    CHECK(source_has("ui/app.c", "set_screen(\"B0-boot-image\")"));
+    CHECK(source_has("ui/app.c", "set_screen(\"30-settings\")"));
+    CHECK(source_has("ui/app.c", "volatile unsigned char"));
+    CHECK(source_has("backend/wpa_ctrl.c", "volatile unsigned char"));
+    CHECK(source_has("backend/wpa_ctrl.c", "wipe_bytes(w->conn_psk, sizeof w->conn_psk)"));
+    CHECK(!source_has("backend/wpa_ctrl.c", "memset(w->conn_psk"));
+    CHECK(source_has("backend/wifi_wpa.c", "pf_wpa_wipe_secrets"));
+    CHECK(source_has("src/sources/synology.c", "synology clock gate closed"));
+    CHECK(!source_has("src/sources/synology.c", "commit_state(PF_SY_CLOCK_CLOSED"));
+}
+
 static void test_verify_selfsigned_flags(void) {
     CHECK(pf_tls_verify_flags_selfsigned(MBEDTLS_X509_BADCERT_NOT_TRUSTED) == 1);
     CHECK(pf_tls_verify_flags_selfsigned(0) == 0);
@@ -2292,6 +2322,7 @@ static void test_floor_defenses(void) {
 void test_sec(int *n, int *fail) {
     g_n = n;
     g_fail = fail;
+    test_ciso_spec();
     test_verify_selfsigned_flags();
     pf_time_test_verify(1);
     pf_time_restart();

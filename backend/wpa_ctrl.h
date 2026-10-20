@@ -66,4 +66,11 @@ int pf_wpa_parse_bss_line(const char *line, pf_wpa_bss_t *out);
 /* How many SET_NETWORK command buffers have been wiped. Tests only. */
 int pf_wpa_test_set_wipes(void);
 
+/* Async-signal-safe. Volatile stores only. NULL is a no-op. */
+void pf_wpa_wipe_secrets(pf_wpa_t *w);
+/* Fill conn_psk, the in-flight command, and the queue with non-zero bytes. */
+void pf_wpa_test_plant_secrets(pf_wpa_t *w);
+/* 1 when every byte of those buffers is zero. */
+int pf_wpa_test_secrets_clear(const pf_wpa_t *w);
+
 #endif

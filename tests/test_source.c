@@ -350,6 +350,10 @@ static void test_outcomes(const char *dir) {
     one_outcome(dir, pat_url("badcert"), "", BE_LINK_CERT, "06f-certificate-invalid");
     one_outcome(dir, pat_url("expired"), "", BE_LINK_INVALID, "06x-link-expired");
     one_outcome(dir, pat_url("offline"), "", BE_LINK_UNREACHABLE, "06e-source-unreachable");
+    be_source_script_result(BE_LINK_CLOCK);
+    one_outcome(dir, pat_url("share1"), "album-pw", BE_LINK_CLOCK, "06tm-clock-closed");
+    CHECK(strcmp(pf_source_outcome_screen(BE_LINK_CLOCK), "06e-source-unreachable") != 0);
+    be_source_script_result(BE_LINK_NONE);
     one_outcome(dir, pat_url("notphoto"), "", BE_LINK_NOT_SHARE, "06av-synology-link-invalid");
     one_outcome(dir, "https://gofile.me/d/AbCdEf", "", BE_LINK_NOT_SHARE, "06av-synology-link-invalid");
     one_outcome(dir, "https://nas.synology.me/mo/sharing/AbCdEf", "", BE_LINK_UNSUPPORTED,
