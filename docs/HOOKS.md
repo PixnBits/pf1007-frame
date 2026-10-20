@@ -55,7 +55,7 @@ tools/frame/install-timeset.sh out/frame/lib/pf1007/pf1007-timeset
 
 ```
 /usr/lib/pf1007 0755 root root
-/usr/lib/pf1007/pf1007-timeset 0750 root pf1007
+/usr/lib/pf1007/pf1007-timeset 4750 root pf1007
 /var/lib/pf1007 0750 root pf1007
 ```
 
@@ -567,7 +567,7 @@ F1–F12, with Frame's answers of 2026-10-19. Each row is what Frame supplies.
 
 | # | Frame supplies | File / interface | When |
 |---|---|---|---|
-| F1 | Install layout from `make frame`. | `/usr/bin/pf1007-ui` from `out/frame/pf1007-ui`. `/usr/bin/pf1007-prescale` from `out/frame/pf1007-prescale`, mode 0755. `/usr/share/pf1007/defaults/`. `/usr/share/doc/pf1007/fonts/`. `/usr/lib/pf1007` mode 0755 root:root. `/usr/lib/pf1007/pf1007-timeset` mode 4750 root:pf1007 (`make frame` writes 0750 and the manifest lists 0750 for the helper; `tools/frame/install-timeset.sh` installs mode 4750 and creates `/var/lib/pf1007` mode 0750 root:pf1007). `/usr/share/pf1007/pf1007-ca.pem`. `/usr/share/pf1007/udhcpc.script` mode 0755. | Image build |
+| F1 | Install layout from `make frame`. | `/usr/bin/pf1007-ui` from `out/frame/pf1007-ui`. `/usr/bin/pf1007-prescale` from `out/frame/pf1007-prescale`, mode 0755. `/usr/share/pf1007/defaults/`. `/usr/share/doc/pf1007/fonts/`. `/usr/lib/pf1007` mode 0755 root:root. `/usr/lib/pf1007/pf1007-timeset` mode 4750 root:pf1007 (the manifest lists 4750 root pf1007; `make frame` stages the build file 0750 because a non-root build cannot set setuid; `tools/frame/install-timeset.sh` installs mode 4750 root:pf1007 and creates `/var/lib/pf1007` mode 0750 root:pf1007). `/usr/share/pf1007/pf1007-ca.pem`. `/usr/share/pf1007/udhcpc.script` mode 0755. | Image build |
 | F2 | Non-root uid in group `pf1007`. That uid owns `/config`, `/config/secrets` (0700), `/data/photos`, and `/run/pf1007` (0750). `/var/lib/pf1007` is on `/data`, owned by uid 0, mode `0750` root:pf1007. The helper refuses group or other write, including mode `01770`. Device nodes in Users and privileges. uid 0: the fetcher refuses to start. | group `pf1007`; `/dev/fb0`; input event nodes named `silead_ts` and `axp20x-pek`; backlight sysfs; wpa socket group | Image build |
 | F3 | Persistent store is the SD card's ext4 `/data`. `/config` is a bind from `/data/config`. `/var/lib/pf1007` is a bind onto `/data`. A symlink is not followed. `/run/pf1007` and `/etc` are RAM. If `/var/lib/pf1007` is not persistent, `clock.floor` resets to the build instant (safe, weaker). | `/data`, `/data/config`, `/data` path for `/var/lib/pf1007` | Before first UI start |
 | F4 | `pf1007-timeset` ships in the initrd. Install it mode 4750, owner root, group `pf1007`. The helper keeps only `CAP_SYS_TIME`, sets `no_new_privs`, and closes inherited fds at startup. The UI must not hold `CAP_SYS_TIME`. A replacement root SNTP helper must keep the Clock policy. | `/usr/lib/pf1007/pf1007-timeset` | Image build |

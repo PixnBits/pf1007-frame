@@ -1627,7 +1627,11 @@ static void test_published_hashes(void) {
     CHECK(source_has("Makefile", "install.manifest"));
     CHECK(source_has("tools/frame/install.manifest", "/usr/lib/pf1007 0755 root root"));
     CHECK(source_has("tools/frame/install.manifest",
-                     "/usr/lib/pf1007/pf1007-timeset 0750 root pf1007"));
+                     "/usr/lib/pf1007/pf1007-timeset 4750 root pf1007"));
+    CHECK(!source_has("tools/frame/install.manifest",
+                      "/usr/lib/pf1007/pf1007-timeset 0750"));
+    CHECK(source_has("Makefile", "pf1007-timeset mode 4750 root:pf1007"));
+    CHECK(source_has("docs/HOOKS.md", "/usr/lib/pf1007/pf1007-timeset 4750 root pf1007"));
     CHECK(source_has("tools/frame/install.manifest", "/var/lib/pf1007 0750 root pf1007"));
     CHECK(!source_has("tools/frame/install.manifest", "0770"));
     CHECK(!source_has("tools/frame/install.manifest", "01770"));

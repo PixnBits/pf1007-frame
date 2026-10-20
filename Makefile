@@ -376,7 +376,7 @@ frame: out/gen/placeholders.c out/gen/standin_10.c
 	@echo "OFL install path: /usr/share/doc/pf1007/fonts/"
 	@echo "defaults install path: /usr/share/pf1007/defaults/"
 	@echo "CA install path: /usr/share/pf1007/pf1007-ca.pem"
-	@echo "timeset install path: /usr/lib/pf1007 mode 0755 root:root; /usr/lib/pf1007/pf1007-timeset mode 0750 group pf1007"
+	@echo "timeset install path: /usr/lib/pf1007 mode 0755 root:root; /usr/lib/pf1007/pf1007-timeset mode 4750 root:pf1007 (installed by tools/frame/install-timeset.sh)"
 	mkdir -p out/frame/share/pf1007
 	cp -f tools/frame/install.manifest out/frame/share/pf1007/install.manifest
 	@echo "install manifest"
