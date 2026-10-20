@@ -149,6 +149,7 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-timeset out/bi
 	@mkdir -p out
 	@find /tmp -maxdepth 1 -name 'pf1007-*' -printf '%f\n' | sort > out/tmp-before.txt
 	./out/bin/pf1007-test
+	T=$$(mktemp -d /tmp/wpagen-run.XXXXXX) && TMPDIR=$$T sh tools/frame/tests/wpa-gen/hooks-run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
 	DESIGN_DIR="$(DESIGN_DIR)" ./out/bin/pf1007-screens --match
 	ASAN_OPTIONS=detect_stack_use_after_return=1:halt_on_error=1:detect_leaks=0 \
 		UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
