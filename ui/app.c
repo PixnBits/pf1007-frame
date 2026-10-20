@@ -55,6 +55,7 @@ static int g_set_page;
 static int g_from_settings;
 static int g_open_warn;
 static be_status_t g_fail_st;
+static int g_cert_untrusted;
 static int64_t g_show_until;
 static int g_link_sent = -1;
 static int g_sync_sent = -1;
@@ -546,19 +547,19 @@ static void note_link_reject(pf_link_status_t fmt) {
 
 static void finish_link_check(be_link_result_t result) {
     g_wait = 0;
+    g_cert_untrusted = 0;
     if (result == BE_LINK_OK) {
         if (be_source_add(g_link, g_share_pw) == BE_OK) {
             wipe_pw();
             go("06s-synology-added");
         } else {
+            wipe_pw();
             go("06e-source-unreachable");
         }
         return;
     }
-    if (result == BE_LINK_SELFSIGNED) {
-        go("06t-synology-trust");
-        return;
-    }
+    if (result == BE_LINK_SELFSIGNED) g_cert_untrusted = 1;
+    wipe_pw();
     go(pf_source_outcome_screen((int)result));
 }
 
@@ -1311,6 +1312,7 @@ static void on_click(const pf_el_t *el, void *ud) {
             go("06a-synology-form");
         else if (strcmp(g_screen, "06t-synology-trust") == 0) {
             be_source_check_cancel();
+            wipe_pw();
             go("06a-synology-form");
         } else if (strcmp(g_screen, "06e-source-unreachable") == 0 ||
                    strcmp(g_screen, "06x-link-expired") == 0 ||
@@ -1339,6 +1341,7 @@ static void on_click(const pf_el_t *el, void *ud) {
         if (strcmp(g_screen, "06c-synology-checking") == 0) {
             be_source_check_cancel();
             g_wait = 0;
+            wipe_pw();
             go("06a-synology-form");
             return;
         }
@@ -1457,15 +1460,7 @@ static void on_click(const pf_el_t *el, void *ud) {
         start_link_check();
         return;
     }
-    if (strcmp(name, "trust") == 0) {
-        if (be_source_add(g_link, g_share_pw) == BE_OK) {
-            wipe_pw();
-            go("06s-synology-added");
-        } else {
-            go("06e-source-unreachable");
-        }
-        return;
-    }
+    if (strcmp(name, "trust") == 0) return;
     if (strcmp(name, "no-match") == 0) {
         be_source_check_cancel();
         go("06a-synology-form");
@@ -1991,6 +1986,11 @@ static const char *fail_body(int line) {
         if (line == 1) return "Restart the router, then try again.";
         return "";
     }
+    if (g_fail_st == BE_SETUP) {
+        if (line == 0) return "The frame couldn't finish setting up Wi-Fi.";
+        if (line == 1) return "Try again in a moment.";
+        return "";
+    }
     return NULL;
 }
 
@@ -2044,6 +2044,9 @@ static const char *wifi_text(const char *name, const char *layout_text) {
             return "That network isn't here";
         if (g_fail_st == BE_ERR && strcmp(name, "msg.title") == 0)
             return "The network didn't answer";
+        if (g_fail_st == BE_SETUP && strcmp(name, "title") == 0)
+            return "Couldn’t set up Wi-Fi";
+        if (g_fail_st == BE_SETUP && strcmp(name, "msg.title") == 0) return "";
         if (strcmp(name, "msg.body[0]") == 0) {
             body = fail_body(0);
             if (body) return body;
@@ -2304,6 +2307,13 @@ static const char *text_for(const pf_el_t *el, const char *layout_text, void *ud
         return link_shown(el);
     if (name && form_screen() && strcmp(name, "password.value") == 0)
         return bullets((int)strlen(g_share_pw));
+    if (name && g_cert_untrusted && strcmp(g_screen, "06f-certificate-invalid") == 0) {
+        if (strcmp(name, "msg.title") == 0) return "This certificate is not trusted";
+        if (strcmp(name, "msg.body[0]") == 0) return "Nothing was saved.";
+        if (strcmp(name, "msg.body[1]") == 0 || strcmp(name, "msg.body[2]") == 0 ||
+            strcmp(name, "msg.body[3]") == 0)
+            return "";
+    }
     if (name && strcmp(g_screen, "06c-synology-checking") == 0 &&
         strcmp(name, "msg.title") == 0 && g_check_label[0]) {
         static char contacting[96];

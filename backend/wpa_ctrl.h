@@ -63,4 +63,7 @@ const char *pf_wpa_client_path(const pf_wpa_t *w);
    Hidden (empty SSID) still returns 0 with hidden=1. */
 int pf_wpa_parse_bss_line(const char *line, pf_wpa_bss_t *out);
 
+/* How many SET_NETWORK command buffers have been wiped. Tests only. */
+int pf_wpa_test_set_wipes(void);
+
 #endif
