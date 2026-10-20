@@ -1600,9 +1600,31 @@ static void test_published_hashes(void) {
     }
 }
 
+static void test_verify_selfsigned_flags(void) {
+    CHECK(pf_tls_verify_flags_selfsigned(MBEDTLS_X509_BADCERT_NOT_TRUSTED) == 1);
+    CHECK(pf_tls_verify_flags_selfsigned(0) == 0);
+    CHECK(pf_tls_verify_flags_selfsigned(MBEDTLS_X509_BADCERT_NOT_TRUSTED |
+                                         MBEDTLS_X509_BADCERT_EXPIRED) == 0);
+    CHECK(pf_tls_verify_flags_selfsigned(MBEDTLS_X509_BADCERT_NOT_TRUSTED |
+                                         MBEDTLS_X509_BADCERT_FUTURE) == 0);
+    CHECK(pf_tls_verify_flags_selfsigned(MBEDTLS_X509_BADCERT_NOT_TRUSTED |
+                                         MBEDTLS_X509_BADCERT_CN_MISMATCH) == 0);
+    CHECK(pf_tls_verify_flags_selfsigned(MBEDTLS_X509_BADCERT_NOT_TRUSTED |
+                                         MBEDTLS_X509_BADCERT_BAD_KEY) == 0);
+    CHECK(pf_tls_verify_flags_selfsigned(MBEDTLS_X509_BADCERT_NOT_TRUSTED |
+                                         MBEDTLS_X509_BADCERT_BAD_MD) == 0);
+    CHECK(pf_tls_verify_flags_selfsigned(MBEDTLS_X509_BADCERT_NOT_TRUSTED |
+                                         MBEDTLS_X509_BADCRL_NOT_TRUSTED) == 0);
+    CHECK(pf_tls_verify_flags_selfsigned(MBEDTLS_X509_BADCERT_EXPIRED) == 0);
+    CHECK(pf_tls_verify_was_selfsigned() == 0);
+    CHECK(source_has("backend/wpa_ctrl.c", "mbedtls_platform_zeroize"));
+    CHECK(source_has("backend/wpa_ctrl.c", "note_set_wipe"));
+}
+
 void test_sec(int *n, int *fail) {
     g_n = n;
     g_fail = fail;
+    test_verify_selfsigned_flags();
     pf_time_test_verify(1);
     pf_time_restart();
     pf_time_test_floor_path("/tmp/pf1007-sec-floor-absent");

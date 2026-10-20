@@ -151,6 +151,8 @@ be_status_t be_source_status(const char *id, be_source_status_t *out) {
 
 void be_source_test_use_live(int on) { (void)on; }
 
+int be_source_test_pw_clear(void) { return pf_source_live_test_pw_clear(); }
+
 void be_source_script_result(be_link_result_t forced) { (void)forced; }
 void be_source_script_delay(int ms) { (void)ms; }
 void be_source_script_wifi(int up) { (void)up; }

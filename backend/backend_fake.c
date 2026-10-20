@@ -546,6 +546,18 @@ int be_source_check_poll(int64_t now_ms, be_link_result_t *result) {
         log_result(g_result, g_pend_host);
     }
     if (result) *result = g_result;
+    if (g_result != BE_LINK_OK) wipe_mem(g_pend_pw, sizeof g_pend_pw);
+    return 1;
+}
+
+int be_source_test_pw_clear(void) {
+    size_t i;
+#ifdef PF_SOURCE_LIVE
+    if (g_use_live) return pf_source_live_test_pw_clear();
+#endif
+    for (i = 0; i < sizeof g_pend_pw; i++) {
+        if (g_pend_pw[i]) return 0;
+    }
     return 1;
 }
 
@@ -580,7 +592,7 @@ be_status_t be_source_add(const char *url, const char *password) {
     if (!url) return BE_ERR;
     if (!password) password = "";
     if (!g_check_done) return BE_ERR;
-    if (g_result != BE_LINK_OK && g_result != BE_LINK_SELFSIGNED) return BE_ERR;
+    if (g_result != BE_LINK_OK) return BE_ERR;
     if (pf_share_link_normalize(url, &link) != PF_LINK_OK) return BE_ERR;
     if (strcmp(link.url, g_pend_url) != 0 || strcmp(password, g_pend_pw) != 0) return BE_ERR;
     rc = primary_id(pid, sizeof pid);
@@ -609,7 +621,7 @@ be_status_t be_source_add(const char *url, const char *password) {
     }
     if (pf_share_cache_write(link.qc_id, "source\n") != 0) return BE_ERR;
     m = meta_slot(link.qc_id, 1);
-    if (m) m->selfsigned = (g_result == BE_LINK_SELFSIGNED);
+    if (m) m->selfsigned = 0;
     wipe_mem(g_pend_pw, sizeof g_pend_pw);
     return BE_OK;
 }

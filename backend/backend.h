@@ -13,7 +13,8 @@ typedef enum {
     BE_AUTH = 5,
     BE_BAD_INPUT = 6,
     BE_NOT_IMPLEMENTED = 7,
-    BE_NOT_FOUND = 8
+    BE_NOT_FOUND = 8,
+    BE_SETUP = 9
 } be_status_t;
 
 typedef enum {
@@ -164,8 +165,10 @@ be_status_t be_source_check_link(const char *url, const char *password);
 /* 1 when the check has a result. Does not write the secret. */
 int be_source_check_poll(int64_t now_ms, be_link_result_t *result);
 void be_source_check_cancel(void);
-/* Writes the secret only after OK or SELFSIGNED for this same url and password. */
+/* Writes the secret only after OK for this same url and password. */
 be_status_t be_source_add(const char *url, const char *password);
+/* 1 when the backend copy of the share password is all zeros. */
+int be_source_test_pw_clear(void);
 /* Always deletes the source row and its share secret. keep_photos rewrites the cache marker. */
 be_status_t be_source_drop(const char *id, int keep_photos);
 be_status_t be_source_status(const char *id, be_source_status_t *out);
