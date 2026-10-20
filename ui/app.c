@@ -100,6 +100,7 @@ static int g_boot_finished;
 static int g_boot_loaded;
 static int g_boot_ready;
 static int g_boot_recovery;
+static int g_quick_armed;
 static int g_using_defaults;
 static int g_samples_return;
 static char g_about_space[80];
@@ -2416,7 +2417,7 @@ static void leave_splash(void) {
     g_started = 1;
     if (g_boot_recovery) {
         g_show_slide = 0;
-        go("11-recovery-confirm");
+        go(pf_boot_landing(1, g_setup_done, g_photos && pf_show_count(g_photos) > 0));
         apply_ready_light(1);
         return;
     }
@@ -2461,6 +2462,8 @@ void pf_app_boot_begin(void) {
     /* Orientation stays landscape while orientation.enabled is 0. */
     if (pf_boot_quick_begin(pf_boot_upgrade_available(), clock_ms(CLOCK_REALTIME)))
         g_boot_recovery = 1;
+    /* upgrade_available=1 does not increment, so it must not clear either. */
+    if (!pf_boot_upgrade_available()) g_quick_armed = 1;
 }
 
 void pf_app_boot_seed(int64_t t_ms, int id, int x, int y, int down) {
@@ -2842,7 +2845,10 @@ void pf_app_idle(void) {
             }
             splash_hold_sync();
         }
-        if (!g_quick_cleared && boot >= 30000) {
+    }
+    {
+        int64_t boot_up = clock_ms(CLOCK_BOOTTIME);
+        if (pf_boot_quick_clear_due(g_quick_armed, g_quick_cleared, boot_up)) {
             pf_boot_quick_clear();
             g_quick_cleared = 1;
         }
@@ -3018,6 +3024,15 @@ void pf_app_test_launch(const char *config_dir, const char *photo_dir,
     g_menu_deadline = 0;
     g_menu_from_slide = 0;
     g_dirty = 1;
+}
+
+void pf_app_shutdown(void) {
+    if (g_photos) {
+        pf_show_close(g_photos);
+        g_photos = NULL;
+        g_slide = NULL;
+    }
+    watch_close();
 }
 
 void pf_app_test_close(void) {

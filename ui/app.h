@@ -20,6 +20,8 @@ int pf_app_past_splash(void);
 void pf_app_render(void);
 /* Call from the main loop. Redraws when an input asked for it. */
 void pf_app_idle(void);
+/* Stop the photo worker and the photo-directory watch. Joins the worker. */
+void pf_app_shutdown(void);
 /* action: 1 short press, 2 long press (SPEC §13.1). */
 void pf_app_power(int action);
 /* Show one layout by its design name. Unknown names are ignored. */

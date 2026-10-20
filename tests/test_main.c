@@ -3,12 +3,22 @@
 #include "config.h"
 #include "input.h"
 #include "ready.h"
+#include "supervise.h"
+#include "worker.h"
+#include "decoder.h"
 
 #include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 static int g_n;
@@ -347,11 +357,13 @@ static void test_ready(const char *dir) {
 
     snprintf(path, sizeof path, "%s/pf1007-ui.ready", dir);
     pf_ready_set_dir(dir);
+    pf_ready_set_servicing(0);
     pf_ready_on_exit();
     CHECK(stat(path, &st) != 0);
 
     /* --screen sets this. The screenshot binary does not link ready.c. */
     pf_ready_set_dev_only(1);
+    pf_ready_set_servicing(1);
     CHECK(pf_ready_on_present(1) == 0);
     CHECK(stat(path, &st) != 0);
 
@@ -359,6 +371,11 @@ static void test_ready(const char *dir) {
     CHECK(pf_ready_on_present(0) == 0);
     CHECK(stat(path, &st) != 0);
 
+    /* A present before the main loop is servicing does not publish ready. */
+    pf_ready_set_servicing(0);
+    CHECK(pf_ready_on_present(1) == 0);
+    CHECK(stat(path, &st) != 0);
+    pf_ready_set_servicing(1);
     CHECK(pf_ready_on_present(1) == 1);
     CHECK(stat(path, &st) == 0);
     CHECK((st.st_mode & 0777) == 0644);
@@ -419,6 +436,524 @@ static void test_ready(const char *dir) {
     CHECK(saw == 0);
     saw = file_contains("out/bin/pf1007-asan", "pf1007-ui.ready");
     CHECK(saw == 0);
+    saw = file_contains("platform/fbdev_main.c", "pf_ready_set_servicing");
+    CHECK(saw == 1);
+    saw = file_contains("platform/fbdev_main.c", "pf_app_shutdown");
+    CHECK(saw == 1);
+    saw = file_contains("platform/fbdev_main.c", "pf_poll_bound_ms");
+    CHECK(saw == 1);
+    saw = file_contains("platform/fbdev_main.c", "pf_startup_status");
+    CHECK(saw == 1);
+    saw = file_contains("platform/fbdev_main.c", "PF_EXIT_TOUCH");
+    CHECK(saw == 1);
+    saw = file_contains("ui/app.c", "pf_boot_quick_clear_due");
+    CHECK(saw == 1);
+    saw = file_contains("ui/app.c", "pf_boot_landing");
+    CHECK(saw == 1);
+    saw = file_contains("platform/sim_sdl.c", "pf_poll_bound_ms");
+    CHECK(saw == 1);
+    saw = file_contains("platform/sim_sdl.c", "pf_supervise");
+    CHECK(saw == 0);
+    saw = file_contains("platform/headless.c", "pf_supervise");
+    CHECK(saw == 0);
+    saw = file_contains("out/bin/pf1007-screens", "pf1007-ui.heartbeat");
+    CHECK(saw == 0);
+    saw = file_contains("out/bin/pf1007-screens", "pf1007-ui.healthy");
+    CHECK(saw == 0);
+    saw = file_contains("out/bin/pf1007-asan", "pf1007-ui.heartbeat");
+    CHECK(saw == 0);
+}
+
+static int capture_exit(int fault, int config_ok, int display_ok, int touch_ok, int internal_ok,
+                        int *code, char *err, size_t err_n) {
+    int sp[2];
+    pid_t pid;
+    ssize_t n = 0;
+    int st = 0;
+    if (pipe(sp) != 0) return -1;
+    pid = fork();
+    if (pid < 0) {
+        close(sp[0]);
+        close(sp[1]);
+        return -1;
+    }
+    if (pid == 0) {
+        int c;
+        if (dup2(sp[1], STDERR_FILENO) < 0) _exit(127);
+        close(sp[0]);
+        close(sp[1]);
+        pf_fault_set(fault);
+        c = pf_startup_status(config_ok, display_ok, touch_ok, internal_ok);
+        fprintf(stderr, "%s\n", pf_exit_line(c));
+        fflush(stderr);
+        _exit(c);
+    }
+    close(sp[1]);
+    if (err && err_n) err[0] = 0;
+    while (err && n < (ssize_t)err_n - 1) {
+        ssize_t r = read(sp[0], err + n, err_n - 1 - (size_t)n);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (r == 0) break;
+        n += r;
+    }
+    if (err && err_n) err[n] = 0;
+    close(sp[0]);
+    if (waitpid(pid, &st, 0) < 0) return -1;
+    if (!WIFEXITED(st)) return -1;
+    if (code) *code = WEXITSTATUS(st);
+    return 0;
+}
+
+static void expect_exit(int fault, int config_ok, int display_ok, int touch_ok, int internal_ok,
+                        int want) {
+    int code = -1;
+    char err[256];
+    char expect[160];
+    int rc = capture_exit(fault, config_ok, display_ok, touch_ok, internal_ok, &code, err, sizeof err);
+    CHECK(rc == 0);
+    if (rc != 0) return;
+    snprintf(expect, sizeof expect, "%s\n", pf_exit_line(want));
+    CHECK(code == want);
+    CHECK(strcmp(err, expect) == 0);
+}
+
+static void test_exit_codes(const char *dir) {
+    char file[512];
+    int fd;
+    pf_fault_set(PF_FAULT_NONE);
+    pf_config_debug_unreadable(0);
+    pf_config_set_dir(dir);
+    CHECK(pf_config_readable() == 1);
+    pf_config_debug_unreadable(1);
+    CHECK(pf_config_readable() == 0);
+    pf_config_debug_unreadable(0);
+    CHECK(pf_config_readable() == 1);
+    snprintf(file, sizeof file, "%s/missing-config-dir", dir);
+    pf_config_set_dir(file);
+    CHECK(pf_config_readable() == 1);
+    snprintf(file, sizeof file, "%s/not-a-dir", dir);
+    fd = open(file, O_CREAT | O_WRONLY | O_CLOEXEC, 0644);
+    CHECK(fd >= 0);
+    if (fd >= 0) close(fd);
+    pf_config_set_dir(file);
+    CHECK(pf_config_readable() == 0);
+    pf_config_set_dir(dir);
+
+    CHECK(pf_startup_status(1, 1, 1, 1) == PF_EXIT_OK);
+    pf_fault_set(PF_FAULT_DISPLAY);
+    CHECK(pf_startup_status(0, 1, 1, 1) == PF_EXIT_CONFIG);
+    pf_fault_set(PF_FAULT_NONE);
+
+    expect_exit(PF_FAULT_CONFIG, 1, 1, 1, 1, PF_EXIT_CONFIG);
+    expect_exit(PF_FAULT_NONE, 0, 1, 1, 1, PF_EXIT_CONFIG);
+    expect_exit(PF_FAULT_DISPLAY, 1, 1, 1, 1, PF_EXIT_DISPLAY);
+    expect_exit(PF_FAULT_NONE, 1, 0, 1, 1, PF_EXIT_DISPLAY);
+    expect_exit(PF_FAULT_TOUCH, 1, 1, 1, 1, PF_EXIT_TOUCH);
+    expect_exit(PF_FAULT_NONE, 1, 1, 0, 1, PF_EXIT_TOUCH);
+    expect_exit(PF_FAULT_INTERNAL, 1, 1, 1, 1, PF_EXIT_FATAL);
+    expect_exit(PF_FAULT_NONE, 1, 1, 1, 0, PF_EXIT_FATAL);
+    pf_fault_set(PF_FAULT_NONE);
+    CHECK(strcmp(pf_exit_line(PF_EXIT_CONFIG), "pf1007: config unreadable") == 0);
+    CHECK(strcmp(pf_exit_line(PF_EXIT_DISPLAY), "pf1007: /dev/fb0 unavailable") == 0);
+    CHECK(strcmp(pf_exit_line(PF_EXIT_TOUCH), "pf1007: touch open failed") == 0);
+    CHECK(strcmp(pf_exit_line(PF_EXIT_FATAL), "pf1007: fatal internal error") == 0);
+}
+
+static int read_text(const char *path, char *buf, size_t n) {
+    FILE *f;
+    size_t k;
+    if (!buf || n == 0) return -1;
+    buf[0] = 0;
+    f = fopen(path, "r");
+    if (!f) return -1;
+    k = fread(buf, 1, n - 1, f);
+    buf[k] = 0;
+    fclose(f);
+    return (int)k;
+}
+
+static int exists_file(const char *path) {
+    struct stat st;
+    return stat(path, &st) == 0;
+}
+
+static void test_heartbeat(const char *dir) {
+    char path[512];
+    char buf[128];
+    pf_supervise_t *s;
+    pf_supervise_test_reset();
+    pf_worker_test_wedge(0);
+    pf_worker_test_set_live(0, 0);
+    pf_ready_set_dir(dir);
+    pf_supervise_clear_files();
+    snprintf(path, sizeof path, "%s/pf1007-ui.heartbeat", dir);
+
+    CHECK(pf_poll_bound_ms(0) == 0);
+    CHECK(pf_poll_bound_ms(1000) == 1000);
+    CHECK(pf_poll_bound_ms(1001) == 1000);
+    CHECK(pf_poll_bound_ms(0xffffffffu) == 1000);
+
+    s = pf_supervise_new();
+    CHECK(s != NULL);
+    if (!s) return;
+    CHECK(pf_supervise_check(s, 100000) == 0);
+    CHECK(pf_supervise_pump(s, 0, 0, 0) == 0);
+    CHECK(pf_supervise_beat_count(s) == 1);
+    CHECK(pf_supervise_pump(s, 4999, 4999, 0) == 0);
+    CHECK(pf_supervise_beat_count(s) == 1);
+    CHECK(pf_supervise_pump(s, 5000, 5000, 0) == 0);
+    CHECK(pf_supervise_beat_count(s) == 2);
+    CHECK(read_text(path, buf, sizeof buf) > 0);
+    CHECK(strstr(buf, "beat=2\n") == buf);
+    CHECK(strstr(buf, "mono_ms=5000\n") != NULL);
+    CHECK(count_tmp(dir) == 0);
+    pf_supervise_test_block(1);
+    CHECK(pf_supervise_pump(s, 20000, 20000, 0) == 0);
+    CHECK(pf_supervise_beat_count(s) == 2);
+    CHECK(read_text(path, buf, sizeof buf) > 0);
+    CHECK(strstr(buf, "beat=2\n") == buf);
+    pf_supervise_test_block(0);
+    CHECK(pf_supervise_check(s, 5000 + 10000) == 0);
+    CHECK(pf_supervise_check(s, 5000 + 10001) == PF_EXIT_FATAL);
+    CHECK(strstr(pf_supervise_fault_line(s), "main loop heartbeat stale") != NULL);
+    pf_supervise_free(s);
+
+    pf_ready_set_dir("/tmp/pf1007-run-missing-xyz");
+    s = pf_supervise_new();
+    CHECK(s != NULL);
+    if (s) {
+        CHECK(pf_supervise_pump(s, 0, 0, 1) == 0);
+        CHECK(pf_supervise_beat_count(s) == 1);
+        CHECK(!exists_file("/tmp/pf1007-run-missing-xyz/pf1007-ui.heartbeat"));
+        pf_supervise_free(s);
+    }
+    pf_ready_set_dir(dir);
+
+    pf_worker_test_wedge(1);
+    s = pf_supervise_new();
+    CHECK(s != NULL);
+    if (s) {
+        CHECK(pf_supervise_check(s, 0) == PF_EXIT_FATAL);
+        CHECK(strstr(pf_supervise_fault_line(s), "worker lock") != NULL);
+        pf_supervise_free(s);
+    }
+    pf_worker_test_wedge(0);
+    pf_worker_test_set_live(0, 1);
+    s = pf_supervise_new();
+    CHECK(s != NULL);
+    if (s) {
+        CHECK(pf_supervise_check(s, 10001) == 0);
+        pf_supervise_free(s);
+    }
+    pf_worker_test_set_live(1000, 1);
+    s = pf_supervise_new();
+    CHECK(s != NULL);
+    if (s) {
+        CHECK(pf_supervise_check(s, 1000 + 10000) == 0);
+        CHECK(pf_supervise_check(s, 1000 + 10001) == PF_EXIT_FATAL);
+        CHECK(strstr(pf_supervise_fault_line(s), "worker heartbeat") != NULL);
+        pf_supervise_free(s);
+    }
+    pf_worker_test_set_live(0, 0);
+    pf_supervise_test_reset();
+}
+
+static void test_healthy(const char *dir) {
+    char healthy[512];
+    char beat[512];
+    pf_supervise_t *s;
+    int64_t t;
+    int early = 0;
+    struct stat st;
+    pf_supervise_test_reset();
+    pf_worker_test_wedge(0);
+    pf_worker_test_set_live(0, 0);
+    pf_ready_set_dir(dir);
+    pf_supervise_clear_files();
+    snprintf(healthy, sizeof healthy, "%s/pf1007-ui.healthy", dir);
+    snprintf(beat, sizeof beat, "%s/pf1007-ui.heartbeat", dir);
+
+    s = pf_supervise_new();
+    CHECK(s != NULL);
+    if (!s) return;
+    for (t = 0; t <= 120000; t += 5000) {
+        if (pf_supervise_pump(s, t, t, 0)) early = 1;
+    }
+    CHECK(early == 0);
+    CHECK(!exists_file(healthy));
+    CHECK(pf_supervise_healthy(s) == 0);
+    pf_supervise_free(s);
+    pf_supervise_clear_files();
+
+    s = pf_supervise_new();
+    CHECK(s != NULL);
+    if (!s) return;
+    early = 0;
+    for (t = 0; t <= 115000; t += 5000) {
+        if (pf_supervise_pump(s, t, t, 1)) early = 1;
+    }
+    CHECK(early == 0);
+    CHECK(!exists_file(healthy));
+    CHECK(pf_supervise_pump(s, 119999, 119999, 1) == 0);
+    CHECK(!exists_file(healthy));
+    CHECK(pf_supervise_pump(s, 120000, 120000, 1) == 1);
+    CHECK(exists_file(healthy));
+    CHECK(pf_supervise_healthy(s) == 1);
+    CHECK(stat(healthy, &st) == 0);
+    CHECK((st.st_mode & 0777) == 0644);
+    {
+        char buf[128];
+        CHECK(read_text(healthy, buf, sizeof buf) > 0);
+        CHECK(strstr(buf, "boot_ms=120000\n") == buf);
+        CHECK(strstr(buf, "beat=") != NULL);
+    }
+    CHECK(exists_file(beat));
+    pf_supervise_shutdown(s);
+    CHECK(!exists_file(beat));
+    CHECK(exists_file(healthy));
+    pf_supervise_clear_files();
+    CHECK(!exists_file(healthy));
+    pf_supervise_free(s);
+
+    s = pf_supervise_new();
+    CHECK(s != NULL);
+    if (!s) return;
+    CHECK(pf_supervise_pump(s, 0, 0, 1) == 0);
+    CHECK(pf_supervise_pump(s, 120000, 120000, 1) == 0);
+    CHECK(pf_supervise_tripped(s) == 1);
+    CHECK(!exists_file(healthy));
+    pf_supervise_free(s);
+
+    pf_supervise_clear_files();
+    s = pf_supervise_new();
+    CHECK(s != NULL);
+    if (!s) return;
+    CHECK(pf_supervise_pump(s, 0, 0, 1) == 0);
+    CHECK(pf_supervise_check(s, 10001) == PF_EXIT_FATAL);
+    CHECK(pf_supervise_pump(s, 120000, 120000, 1) == 0);
+    CHECK(!exists_file(healthy));
+    CHECK(pf_supervise_tripped(s) == 1);
+    pf_supervise_free(s);
+    pf_supervise_test_reset();
+}
+
+static int64_t g_fake_mono;
+static volatile sig_atomic_t g_abort_n;
+static volatile sig_atomic_t g_abort_code;
+
+static int64_t fake_mono_ms(void) {
+    return __atomic_load_n(&g_fake_mono, __ATOMIC_SEQ_CST);
+}
+
+static void on_abort(int code) {
+    g_abort_code = code;
+    g_abort_n++;
+}
+
+static void test_watchdog(const char *dir) {
+    pf_supervise_t *s;
+    int i;
+    int saved = -1;
+    int rd = -1;
+    int sp[2];
+    char err[256];
+    pf_supervise_test_reset();
+    pf_worker_test_wedge(0);
+    pf_worker_test_set_live(0, 0);
+    pf_ready_set_dir(dir);
+    pf_supervise_clear_files();
+    __atomic_store_n(&g_fake_mono, (int64_t)0, __ATOMIC_SEQ_CST);
+    g_abort_n = 0;
+    g_abort_code = 0;
+    s = pf_supervise_new();
+    CHECK(s != NULL);
+    if (!s) return;
+    CHECK(pf_supervise_pump(s, 0, 0, 1) == 0);
+    pf_supervise_test_set_mono(fake_mono_ms);
+    pf_supervise_test_on_abort(on_abort);
+    CHECK(pipe(sp) == 0);
+    fflush(stderr);
+    saved = dup(STDERR_FILENO);
+    CHECK(saved >= 0);
+    if (saved >= 0) dup2(sp[1], STDERR_FILENO);
+    close(sp[1]);
+    rd = sp[0];
+    CHECK(pf_supervise_start(s) == 0);
+    __atomic_store_n(&g_fake_mono, (int64_t)10001, __ATOMIC_SEQ_CST);
+    for (i = 0; i < 20 && g_abort_n == 0; i++) usleep(100000);
+    pf_supervise_shutdown(s);
+    fflush(stderr);
+    if (saved >= 0) {
+        dup2(saved, STDERR_FILENO);
+        close(saved);
+    }
+    err[0] = 0;
+    if (rd >= 0) {
+        ssize_t n = 0;
+        while (n < (ssize_t)sizeof err - 1) {
+            ssize_t r = read(rd, err + n, sizeof err - 1 - (size_t)n);
+            if (r < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            if (r == 0) break;
+            n += r;
+        }
+        err[n] = 0;
+        close(rd);
+    }
+    CHECK(g_abort_n == 1);
+    CHECK(g_abort_code == PF_EXIT_FATAL);
+    CHECK(pf_supervise_watch_joined(s) == 1);
+    CHECK(strcmp(err, "pf1007: main loop heartbeat stale\n") == 0);
+    pf_supervise_free(s);
+    pf_supervise_test_reset();
+    pf_worker_test_set_live(0, 0);
+    pf_worker_test_wedge(0);
+}
+
+static volatile sig_atomic_t g_term_hits;
+
+static void on_sigterm(int sig) {
+    (void)sig;
+    g_term_hits = 1;
+}
+
+static int nop_open(pf_decoder_t *d, const char *path) {
+    (void)d;
+    (void)path;
+    return 0;
+}
+
+static int nop_decode(pf_decoder_t *d, uint8_t *xrgb, int stride, int max_w, int max_h,
+                      int *out_w, int *out_h) {
+    (void)d;
+    (void)xrgb;
+    (void)stride;
+    (void)max_w;
+    (void)max_h;
+    if (out_w) *out_w = 1;
+    if (out_h) *out_h = 1;
+    return 0;
+}
+
+static void nop_close(pf_decoder_t *d) { (void)d; }
+
+static const pf_decoder_ops_t nop_ops = { "nop", nop_open, nop_decode, nop_close };
+
+static void *kick_term(void *arg) {
+    sigset_t set;
+    int delay = arg ? *(int *)arg : 30;
+    sigemptyset(&set);
+    sigaddset(&set, SIGTERM);
+    pthread_sigmask(SIG_BLOCK, &set, NULL);
+    usleep((useconds_t)delay * 1000u);
+    kill(getpid(), SIGTERM);
+    return NULL;
+}
+
+static int64_t wall_mono(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static void test_sigterm_join(const char *dir) {
+    struct sigaction sa, oldsa;
+    sigset_t block, oldmask;
+    pthread_t kick;
+    pf_worker_t *w = NULL;
+    pf_supervise_t *s = NULL;
+    int sp[2] = { -1, -1 };
+    int have_mask = 0;
+    int have_sa = 0;
+    int kick_started = 0;
+    int delay = 30;
+    int ready = 1;
+    int waited = 0;
+    int pr = 0;
+    int saved_errno = 0;
+    int64_t t0 = 0;
+    int64_t t1 = 0;
+
+    g_term_hits = 0;
+    g_abort_n = 0;
+    pf_supervise_test_reset();
+    pf_worker_test_wedge(0);
+    pf_worker_test_set_live(0, 0);
+    pf_ready_set_dir(dir);
+    pf_supervise_clear_files();
+
+    sigemptyset(&block);
+    sigaddset(&block, SIGTERM);
+    if (pthread_sigmask(SIG_BLOCK, &block, &oldmask) != 0) ready = 0;
+    else have_mask = 1;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_sigterm;
+    sigemptyset(&sa.sa_mask);
+    if (ready && sigaction(SIGTERM, &sa, &oldsa) != 0) ready = 0;
+    else if (ready) have_sa = 1;
+
+    if (ready) {
+        w = pf_worker_create(&nop_ops, 8, 8);
+        s = pf_supervise_new();
+        if (!w || !s) ready = 0;
+    }
+    if (ready) {
+        pf_supervise_test_on_abort(on_abort);
+        if (pf_supervise_start(s) != 0) ready = 0;
+        else pf_supervise_pump(s, wall_mono(), 0, 0);
+    }
+    if (ready && pipe(sp) != 0) ready = 0;
+    if (ready && pthread_create(&kick, NULL, kick_term, &delay) != 0) ready = 0;
+    else if (ready) kick_started = 1;
+
+    if (ready) {
+        struct pollfd pfd;
+        struct timespec ts;
+        pfd.fd = sp[0];
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        ts.tv_sec = 2;
+        ts.tv_nsec = 0;
+        t0 = wall_mono();
+        pr = ppoll(&pfd, 1, &ts, &oldmask);
+        saved_errno = errno;
+        waited = 1;
+        pf_supervise_pump(s, wall_mono(), 0, 0);
+    }
+
+    if (w) {
+        pf_worker_destroy(w);
+        w = NULL;
+    }
+    if (s) {
+        pf_supervise_request_stop(s);
+        pf_supervise_shutdown(s);
+    }
+    if (kick_started) pthread_join(kick, NULL);
+    if (waited) t1 = wall_mono();
+    if (have_sa) sigaction(SIGTERM, &oldsa, NULL);
+    if (have_mask) pthread_sigmask(SIG_SETMASK, &oldmask, NULL);
+    if (sp[0] >= 0) close(sp[0]);
+    if (sp[1] >= 0) close(sp[1]);
+
+    CHECK(ready);
+    if (ready) {
+        CHECK(g_term_hits == 1);
+        CHECK(pr < 0 && saved_errno == EINTR);
+        CHECK(t1 - t0 < 1000);
+        CHECK(s && pf_supervise_watch_joined(s) == 1);
+        CHECK(g_abort_n == 0);
+        CHECK(count_tmp(dir) == 0);
+    }
+    if (s) pf_supervise_free(s);
+    pf_worker_test_set_live(0, 0);
+    pf_worker_test_wedge(0);
+    pf_supervise_test_reset();
 }
 
 int main(void) {
@@ -445,6 +980,13 @@ int main(void) {
     snprintf(sub, sizeof sub, "%s/ready", dir);
     mkdir(sub, 0755);
     test_ready(sub);
+    snprintf(sub, sizeof sub, "%s/sup", dir);
+    mkdir(sub, 0755);
+    test_exit_codes(sub);
+    test_heartbeat(sub);
+    test_healthy(sub);
+    test_watchdog(sub);
+    test_sigterm_join(sub);
     test_wpa(&g_n, &g_fail);
     snprintf(sub, sizeof sub, "%s/srcui", dir);
     mkdir(sub, 0755);

@@ -96,4 +96,14 @@ int pf_worker_test_pin_done(const pf_worker_t *w);
    0 releases it. Destroy releases it so join cannot block. */
 void pf_worker_test_stall(int on);
 
+/* 1 when a running worker has not stamped liveness within limit_ms.
+   No worker is not stale. The idle thread stamps every 2 s. A decode
+   stamps at entry and exit. Longer than the limit is fatal: the process
+   restarts, the worker is not replaced in place. */
+int pf_worker_live_stale(int64_t now_ms, int64_t limit_ms);
+/* 1 after a UI-thread lock waited a full second. */
+int pf_worker_wedged(void);
+void pf_worker_test_set_live(int64_t ms, int on);
+void pf_worker_test_wedge(int on);
+
 #endif

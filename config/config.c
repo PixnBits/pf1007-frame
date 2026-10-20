@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "config.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -12,6 +13,7 @@
 static char g_dir[512];
 static int g_ready;
 static int g_fail;
+static int g_unreadable;
 
 static void ensure_dir(void) {
     const char *env;
@@ -35,6 +37,21 @@ const char *pf_config_dir(void) {
 
 void pf_config_debug_fail(int enable) {
     g_fail = enable ? 1 : 0;
+}
+
+void pf_config_debug_unreadable(int enable) { g_unreadable = enable ? 1 : 0; }
+
+int pf_config_readable(void) {
+    DIR *d;
+    if (g_unreadable) return 0;
+    ensure_dir();
+    d = opendir(g_dir);
+    if (d) {
+        closedir(d);
+        return 1;
+    }
+    if (errno == ENOENT) return 1;
+    return 0;
 }
 
 static int mkdir_one(const char *path, mode_t mode) {

@@ -20,6 +20,12 @@ int pf_quick_step(int upgrade_available, int prev_count, int64_t prev_ms,
 int pf_boot_upgrade_available(void);
 int pf_boot_quick_begin(int upgrade_available, int64_t now_ms);
 void pf_boot_quick_clear(void);
+/* 1 when this process incremented the counter, has not cleared it, and
+   CLOCK_BOOTTIME is at least 30 s. A splash that already ended still clears. */
+int pf_boot_quick_clear_due(int armed, int already_cleared, int64_t boot_ms);
+/* Screen after the splash. recovery wins, and only when upgrade did not
+   suppress the counter. Otherwise 20, 20e, or 01. */
+const char *pf_boot_landing(int recovery, int setup_done, int have_photos);
 
 /* Splash session. mono is CLOCK_MONOTONIC. boot is CLOCK_BOOTTIME.
    B1 at first frame + 1 s if not ready. B2 when boot >= 18 s.

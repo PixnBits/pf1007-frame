@@ -27,4 +27,10 @@ int pf_config_resolve_photo_dir(const char *cli, char *out, size_t n);
 /* Test hook: the next write fails after the temp file is fsynced, before rename. */
 void pf_config_debug_fail(int enable);
 
+/* 1 when the config directory is missing (first boot) or can be opened.
+   0 when it exists but cannot be read, or the unreadable hook is set.
+   Missing is not a failure: SPEC T5 goes to screen 01. */
+int pf_config_readable(void);
+void pf_config_debug_unreadable(int enable);
+
 #endif

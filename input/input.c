@@ -524,6 +524,11 @@ int pf_btn_hold_permille(const pf_btn_hold_t *b, int64_t t_ms) {
     return pf_hold_fill_px(1000, t_ms - b->t0, b->duration_ms);
 }
 
+uint32_t pf_poll_bound_ms(uint32_t wait_ms) {
+    if (wait_ms > (uint32_t)PF_POLL_CAP_MS) return (uint32_t)PF_POLL_CAP_MS;
+    return wait_ms;
+}
+
 uint32_t pf_loop_wait_ms(uint32_t lv_next_ms, uint32_t extra_ms) {
     if (lv_next_ms == 0 || extra_ms == 0) return 0;
     if (lv_next_ms == UINT32_MAX) return extra_ms;
