@@ -1,3 +1,5 @@
+#define _POSIX_C_SOURCE 200809L
+
 #include "lvgl.h"
 #include "fb_present.h"
 #include "render.h"
@@ -11,11 +13,20 @@
 #include "room_chip.h"
 #include "fonts.h"
 #include "type.h"
+#include "app.h"
+#include "prescale.h"
 
+#include "src/misc/lv_timer_private.h"
+
+#include <dirent.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+
+#include <sys/stat.h>
+#include <unistd.h>
 
 static lv_display_t *g_disp;
 static uint8_t *g_buf;
@@ -25,10 +36,31 @@ static uint32_t g_tick = 10000;
 static lv_area_t g_areas[64];
 static int g_n;
 static int g_overflow;
+/* U1 only. Existing rows leave this off, so their flush list is unchanged. */
+static int g_track;
+static int g_have_union;
+static int g_ux1, g_uy1, g_ux2, g_uy2;
 
 static uint32_t tick_cb(void) { return g_tick; }
 
+static void union_add(const lv_area_t *a) {
+    if (!g_track || !a) return;
+    if (!g_have_union) {
+        g_ux1 = a->x1;
+        g_uy1 = a->y1;
+        g_ux2 = a->x2;
+        g_uy2 = a->y2;
+        g_have_union = 1;
+        return;
+    }
+    if (a->x1 < g_ux1) g_ux1 = a->x1;
+    if (a->y1 < g_uy1) g_uy1 = a->y1;
+    if (a->x2 > g_ux2) g_ux2 = a->x2;
+    if (a->y2 > g_uy2) g_uy2 = a->y2;
+}
+
 static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px) {
+    union_add(area);
     if (area && g_n < 64) g_areas[g_n++] = *area;
     else g_overflow = 1;
     if (g_fb && area && px)
@@ -1149,6 +1181,393 @@ static int room_fit_numbers(void) {
     return 0;
 }
 
+/* Locked only after docs/plans/efficiency-u1u2.md has the measured union.
+   A zero lock prints the union and does not enforce a rect. */
+typedef struct {
+    int locked;
+    int x, y, w, h;
+} budg_t;
+
+static const budg_t k_budg_a = {0, 0, 0, 0, 0};
+static const budg_t k_budg_b = {0, 0, 0, 0, 0};
+/* Row (c) only. Measured union 0,0 1280x800. Rows (a) and (b) are full
+   screen and stay unlocked. */
+static const budg_t k_budg_c = {1, 0, 0, 1280, 800};
+
+static int g_in_x, g_in_y, g_in_down;
+static int64_t g_app_now;
+
+static int64_t app_now_cb(void) { return g_app_now; }
+
+static void indev_read(lv_indev_t *indev, lv_indev_data_t *data) {
+    (void)indev;
+    memset(data, 0, sizeof *data);
+    data->point.x = g_in_x;
+    data->point.y = g_in_y;
+    data->state = g_in_down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+}
+
+static void union_reset(void) {
+    g_n = 0;
+    g_overflow = 0;
+    g_have_union = 0;
+    g_ux1 = g_uy1 = g_ux2 = g_uy2 = 0;
+    g_track = 1;
+}
+
+static void pump_timers(int n) {
+    int i;
+    for (i = 0; i < n; i++) {
+        g_tick += 30;
+        lv_timer_handler();
+    }
+}
+
+static void paint_settled(void) {
+    int i;
+    g_track = 0;
+    g_in_down = 0;
+    for (i = 0; i < 3; i++) {
+        pf_app_idle();
+        g_tick += 30;
+        lv_timer_handler();
+    }
+    g_n = 0;
+    g_overflow = 0;
+    g_have_union = 0;
+}
+
+static void tap_at(int x, int y) {
+    g_in_x = x;
+    g_in_y = y;
+    g_in_down = 1;
+    pump_timers(4);
+    pf_app_idle();
+    g_in_down = 0;
+    pump_timers(4);
+    pf_app_idle();
+}
+
+static double mono_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1.0e6;
+}
+
+static uint8_t *fb_snap(void) {
+    size_t n;
+    uint8_t *p;
+    if (!g_fb || g_fb_h < 1 || g_fb_stride < 1) return NULL;
+    n = (size_t)g_fb_h * (size_t)g_fb_stride;
+    p = (uint8_t *)malloc(n);
+    if (!p) return NULL;
+    memcpy(p, g_fb, n);
+    return p;
+}
+
+static int rm_rf(const char *path) {
+    DIR *d;
+    struct dirent *de;
+    struct stat st;
+    if (!path || !path[0]) return 0;
+    if (lstat(path, &st) != 0) return 0;
+    if (!S_ISDIR(st.st_mode)) return unlink(path);
+    d = opendir(path);
+    if (!d) return -1;
+    while ((de = readdir(d)) != NULL) {
+        char child[768];
+        int nw;
+        if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
+        nw = snprintf(child, sizeof child, "%s/%s", path, de->d_name);
+        if (nw < 0 || nw >= (int)sizeof child || rm_rf(child) != 0) {
+            closedir(d);
+            return -1;
+        }
+    }
+    closedir(d);
+    return rmdir(path);
+}
+
+typedef struct {
+    int changed;
+    int outside;
+    int have;
+    int x1, y1, x2, y2;
+} chg_t;
+
+static void count_changed(const uint8_t *before, chg_t *c) {
+    int x, y;
+    memset(c, 0, sizeof *c);
+    if (!before || !g_fb) return;
+    for (y = 0; y < g_fb_h; y++) {
+        for (x = 0; x < g_fb_w; x++) {
+            const uint8_t *a = g_fb + (size_t)y * (size_t)g_fb_stride + (size_t)x * 4u;
+            const uint8_t *b = before + (size_t)y * (size_t)g_fb_stride + (size_t)x * 4u;
+            int inside;
+            if (!rgb_diff(a, b)) continue;
+            c->changed++;
+            if (!c->have) {
+                c->x1 = c->x2 = x;
+                c->y1 = c->y2 = y;
+                c->have = 1;
+            } else {
+                if (x < c->x1) c->x1 = x;
+                if (y < c->y1) c->y1 = y;
+                if (x > c->x2) c->x2 = x;
+                if (y > c->y2) c->y2 = y;
+            }
+            inside = g_have_union && x >= g_ux1 && x <= g_ux2 && y >= g_uy1 && y <= g_uy2;
+            if (!inside) c->outside++;
+        }
+    }
+}
+
+/* 0 passes, including an unlocked full-screen row (a) or (b). -1 fails. */
+static int row_finish(const char *id, double host_ms, const uint8_t *before, const budg_t *budg) {
+    chg_t ch;
+    int ux = 0, uy = 0, uw = 0, uh = 0, full, bw, bh;
+    count_changed(before, &ch);
+    if (g_have_union && g_ux2 >= g_ux1 && g_uy2 >= g_uy1) {
+        ux = g_ux1;
+        uy = g_uy1;
+        uw = g_ux2 - g_ux1 + 1;
+        uh = g_uy2 - g_uy1 + 1;
+    }
+    full = g_have_union && g_ux1 <= 0 && g_uy1 <= 0 &&
+           g_ux2 >= log_w() - 1 && g_uy2 >= log_h() - 1;
+    bw = ch.have ? ch.x2 - ch.x1 + 1 : 0;
+    bh = ch.have ? ch.y2 - ch.y1 + 1 : 0;
+    printf("u1 %s host_ms %.3f union %d,%d %dx%d area_px %d changed_px %d "
+           "changed_box %d,%d %dx%d outside %d full %d flushes %d overflow %d\n",
+           id, host_ms, ux, uy, uw, uh, uw * uh, ch.changed,
+           ch.have ? ch.x1 : 0, ch.have ? ch.y1 : 0, bw, bh,
+           ch.outside, full, g_n, g_overflow);
+    fflush(stdout);
+    if (ch.outside > 0) {
+        fprintf(stderr, "u1 %s: pixel changed outside the flush union (%d pixels)\n",
+                id, ch.outside);
+        return -1;
+    }
+    if (!budg->locked) {
+        if (full && id && (id[0] == 'a' || id[0] == 'b'))
+            printf("STOP for human decision: u1 %s flushes the full logical screen\n", id);
+        return 0;
+    }
+    if (!g_have_union || ux < budg->x || uy < budg->y ||
+        ux + uw > budg->x + budg->w || uy + uh > budg->y + budg->h) {
+        fprintf(stderr, "u1 %s: flush union %d,%d %dx%d exceeds frozen %d,%d %dx%d\n",
+                id, ux, uy, uw, uh, budg->x, budg->y, budg->w, budg->h);
+        return -1;
+    }
+    return 0;
+}
+
+static int row_key(void) {
+    const pf_layout_t *L = pf_layout_get("03-wifi-password", 0);
+    const pf_el_t *el = find_el(L, "key.q");
+    const char *text;
+    uint8_t *snap;
+    double t0, t1;
+    int rc, before_n;
+    if (!L || !el) {
+        fprintf(stderr, "u1 a-key.q: missing key.q\n");
+        return -1;
+    }
+    g_app_now = 100000;
+    pf_app_test_open("03-wifi-password");
+    g_app_now += 500;
+    paint_settled();
+    if (strcmp(pf_app_test_screen(), "03-wifi-password") != 0) {
+        fprintf(stderr, "u1 a-key.q: screen is %s\n", pf_app_test_screen());
+        return -1;
+    }
+    /* g_password starts as the built-in "home-wifi!". One letter adds one
+       bullet (3 bytes). The field is not cleared here. */
+    text = pf_app_test_text("field.value");
+    before_n = text ? (int)strlen(text) : -1;
+    snap = fb_snap();
+    if (!snap) return -1;
+    union_reset();
+    t0 = mono_ms();
+    tap_at(el->x + el->w / 2, el->y + el->h / 2);
+    t1 = mono_ms();
+    rc = row_finish("a-key.q", t1 - t0, snap, &k_budg_a);
+    free(snap);
+    text = pf_app_test_text("field.value");
+    if (!text || before_n < 0 || (int)strlen(text) != before_n + 3) {
+        fprintf(stderr, "u1 a-key.q: field.value is \"%s\" (was %d bytes) after one letter (hit %d,%d %dx%d)\n",
+                text ? text : "(null)", before_n, el->x, el->y, el->w, el->h);
+        return -1;
+    }
+    return rc;
+}
+
+static int row_bright(void) {
+    const pf_layout_t *L = pf_layout_get("08-preferences", 0);
+    const pf_el_t *el = find_el(L, "brightness[1]");
+    uint8_t *snap;
+    double t0, t1;
+    int before, rc;
+    if (!L || !el) {
+        fprintf(stderr, "u1 b-brightness[1]: missing brightness[1]\n");
+        return -1;
+    }
+    pf_app_test_open("08-preferences");
+    g_app_now += 500;
+    paint_settled();
+    if (strcmp(pf_app_test_screen(), "08-preferences") != 0) {
+        fprintf(stderr, "u1 b-brightness[1]: screen is %s\n", pf_app_test_screen());
+        return -1;
+    }
+    snap = fb_snap();
+    if (!snap) return -1;
+    before = pf_app_test_clicks();
+    union_reset();
+    t0 = mono_ms();
+    tap_at(el->x + el->w / 2, el->y + el->h / 2);
+    t1 = mono_ms();
+    rc = row_finish("b-brightness[1]", t1 - t0, snap, &k_budg_b);
+    free(snap);
+    if (pf_app_test_clicks() != before + 1) {
+        fprintf(stderr, "u1 b-brightness[1]: clicks %d -> %d (hit %d,%d %dx%d)\n",
+                before, pf_app_test_clicks(), el->x, el->y, el->w, el->h);
+        return -1;
+    }
+    return rc;
+}
+
+static int show_ready(const char *prev) {
+    const char *path = pf_app_test_path();
+    if (!path || !path[0] || !pf_app_test_quiet()) return 0;
+    if (prev && strcmp(path, prev) == 0) return 0;
+    return 1;
+}
+
+static int pump_show(int rounds, const char *prev) {
+    int i;
+    for (i = 0; i < rounds; i++) {
+        int fd;
+        struct pollfd pfd;
+        pf_app_idle();
+        g_tick += 20;
+        lv_timer_handler();
+        if (show_ready(prev)) return 0;
+        fd = pf_app_wake_fd();
+        if (fd >= 0) {
+            pf_app_wake_drain();
+            pfd.fd = fd;
+            pfd.events = POLLIN;
+            pfd.revents = 0;
+            poll(&pfd, 1, 50);
+        } else {
+            struct timespec ts;
+            ts.tv_sec = 0;
+            ts.tv_nsec = 50L * 1000L * 1000L;
+            nanosleep(&ts, NULL);
+        }
+    }
+    return -1;
+}
+
+static int row_slide(const char *cfg, const char *photos) {
+    char before[512];
+    const char *path;
+    uint8_t *snap;
+    double t0, t1;
+    int rc;
+    if (pf_prescale_file("out/test-photos/small.jpg", photos, "aaa", "album") != 0 ||
+        pf_prescale_file("out/test-photos/hd.jpg", photos, "bbb", "album") != 0) {
+        fprintf(stderr, "u1 c-slideshow: prescale failed\n");
+        return -1;
+    }
+    g_app_now = 200000;
+    g_track = 0;
+    pf_app_test_launch(cfg, photos, 1, 3600, 0);
+    if (pump_show(80, NULL) != 0) {
+        fprintf(stderr, "u1 c-slideshow: first photo did not settle (path %s quiet %d screen %s)\n",
+                pf_app_test_path(), pf_app_test_quiet(), pf_app_test_screen());
+        return -1;
+    }
+    path = pf_app_test_path();
+    snprintf(before, sizeof before, "%s", path ? path : "");
+    snap = fb_snap();
+    if (!snap) return -1;
+    union_reset();
+    g_app_now += 500;
+    t0 = mono_ms();
+    pf_app_test_nav(1);
+    if (pump_show(80, before) != 0) {
+        t1 = mono_ms();
+        row_finish("c-slideshow", t1 - t0, snap, &k_budg_c);
+        fprintf(stderr, "u1 c-slideshow: path stayed %s\n", pf_app_test_path());
+        free(snap);
+        return -1;
+    }
+    t1 = mono_ms();
+    rc = row_finish("c-slideshow", t1 - t0, snap, &k_budg_c);
+    free(snap);
+    return rc;
+}
+
+static void pause_fast_timers(void) {
+    lv_timer_t *tm = lv_timer_get_next(NULL);
+    while (tm) {
+        lv_timer_t *next = lv_timer_get_next(tm);
+        /* The ui timer pf_app_init leaves behind must not stay under 1 s.
+           The display timer goes away with close_disp. */
+        if (!lv_timer_get_paused(tm) && tm->period > 0 && tm->period < 1000)
+            lv_timer_pause(tm);
+        tm = next;
+    }
+}
+
+static int local_work_rows(void) {
+    char cfg[] = "/tmp/pf1007-u1-cfg-XXXXXX";
+    char photos[] = "/tmp/pf1007-u1-px-XXXXXX";
+    lv_indev_t *in = NULL;
+    int rc = -1;
+    int cfg_ok = 0, px_ok = 0;
+    if (!mkdtemp(cfg)) {
+        fprintf(stderr, "u1 mkdtemp cfg failed\n");
+        goto out;
+    }
+    cfg_ok = 1;
+    if (!mkdtemp(photos)) {
+        fprintf(stderr, "u1 mkdtemp photos failed\n");
+        goto out;
+    }
+    px_ok = 1;
+    if (open_disp(1280, 800, LV_DISPLAY_ROTATION_0, 1) != 0) {
+        fprintf(stderr, "u1 display failed\n");
+        goto out;
+    }
+    in = lv_indev_create();
+    if (!in) {
+        fprintf(stderr, "u1 indev failed\n");
+        goto out;
+    }
+    lv_indev_set_type(in, LV_INDEV_TYPE_POINTER);
+    lv_indev_set_read_cb(in, indev_read);
+    g_in_down = 0;
+    pf_app_init(cfg, NULL);
+    pf_app_test_set_clock(app_now_cb);
+    if (row_key() != 0) goto out;
+    if (row_bright() != 0) goto out;
+    if (row_slide(cfg, photos) != 0) goto out;
+    rc = 0;
+out:
+    g_track = 0;
+    g_in_down = 0;
+    pf_app_test_set_clock(NULL);
+    pf_app_test_close();
+    pf_app_shutdown();
+    if (in) lv_indev_delete(in);
+    pause_fast_timers();
+    if (px_ok) rm_rf(photos);
+    if (cfg_ok) rm_rf(cfg);
+    return rc;
+}
+
 int pf_test_present(void) {
     int i, p, rot;
     static const char *btns[][2] = {
@@ -1187,6 +1606,7 @@ int pf_test_present(void) {
             if (room_chips(p, rot) != 0) goto fail;
         }
     }
+    if (local_work_rows() != 0) goto fail;
     close_disp();
     printf("present ok\n");
     return 0;
