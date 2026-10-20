@@ -109,6 +109,10 @@ const char *pf_app_test_path(void);
 int pf_app_test_clicks(void);
 /* 'pf1007: unhandled …' logs while the slideshow or Settings is showing. */
 int pf_app_test_unhandled(void);
+/* 1 when the in-RAM share password matches. Does not log the password. */
+int pf_app_test_share_pw_is(const char *want);
+/* 1 when every byte of the in-RAM share password is zero. */
+int pf_app_test_share_pw_clear(void);
 
 struct pf_backlight;
 void pf_app_set_backlight(struct pf_backlight *b);

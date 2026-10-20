@@ -9,6 +9,8 @@
 #include "src/net/sntp.h"
 #include "src/net/timepol.h"
 #include "src/sources/synology.h"
+#include "source_flow.h"
+#include "source_live.h"
 #include "tests/mock_net.h"
 
 #include <arpa/inet.h>
@@ -668,6 +670,8 @@ static void test_redirects(pf_mock *m, const char *resolv) {
 }
 
 static void sets_clock_closed(pf_mock *m, const char *conf, const char *root, const char *resolv);
+static void live_link_outcome(pf_mock *m, const char *conf, const char *photo, const char *resolv,
+                              int https_port, be_link_result_t expect, const char *screen);
 
 static void expect_url(const char *url, int want, const char *qc, const char *share) {
     char q[64], s[65];
@@ -1036,6 +1040,12 @@ void test_net(int *n, int *fail) {
     g_now = (time_t)PF_SOURCE_DATE_EPOCH + 100000;
     opt_reset(&opt);
     pf_mock_update(mock, &opt);
+    {
+        char down[256];
+        snprintf(down, sizeof down, "%s/ph-down", root);
+        live_link_outcome(mock, conf, down, resolv, 1, BE_LINK_UNREACHABLE,
+                          "06e-source-unreachable");
+    }
 
     {
         pf_sy_cfg bad;
@@ -1292,6 +1302,47 @@ void test_net(int *n, int *fail) {
     pf_log_set(NULL, NULL);
 }
 
+static int poll_live_link(be_link_result_t *got) {
+    int i;
+    for (i = 0; i < 400; i++) {
+        if (pf_source_live_check_poll(0, got)) return 1;
+        poll(NULL, 0, 50);
+    }
+    return 0;
+}
+
+/* The check result, not the fetcher return alone. https_port > 0 replaces the mock port. */
+static void live_link_outcome(pf_mock *m, const char *conf, const char *photo, const char *resolv,
+                              int https_port, be_link_result_t expect, const char *screen) {
+    pf_sy_cfg point;
+    be_link_result_t got = BE_LINK_NONE;
+    struct stat before, after;
+    int have = stat(conf, &before) == 0;
+    memset(&point, 0, sizeof point);
+    point_cfg(&point, m, photo, resolv);
+    if (https_port > 0) point.https_port = https_port;
+    pf_source_live_test_point(&point);
+    CHECK(pf_source_live_check_link(k_url, k_pw) == BE_OK);
+    if (!poll_live_link(&got)) {
+        pf_source_live_check_cancel();
+        pf_source_live_test_point(NULL);
+        CHECK(0);
+        return;
+    }
+    CHECK(got == expect);
+    CHECK(strcmp(pf_source_outcome_screen((int)got), screen) == 0);
+    if (expect == BE_LINK_CLOCK)
+        CHECK(strcmp(screen, "06e-source-unreachable") != 0);
+    CHECK(pf_source_live_test_pw_clear() == 1);
+    if (have) {
+        CHECK(stat(conf, &after) == 0);
+        CHECK(before.st_size == after.st_size);
+        CHECK(before.st_mtime == after.st_mtime && before.st_mtim.tv_nsec == after.st_mtim.tv_nsec);
+    }
+    pf_source_live_check_cancel();
+    pf_source_live_test_point(NULL);
+}
+
 /* Clock stays closed when SNTP cannot move it to the build date. */
 static void sets_clock_closed(pf_mock *m, const char *conf, const char *root, const char *resolv) {
     char photo[256];
@@ -1304,4 +1355,6 @@ static void sets_clock_closed(pf_mock *m, const char *conf, const char *root, co
     CHECK(g_sets == 0);
     pf_mock_copy_stats(m, &st);
     CHECK(st.accepts == 0 && st.logins == 0);
+    live_link_outcome(m, conf, photo, resolv, 0, BE_LINK_CLOCK, "06tm-clock-closed");
+    CHECK(state_has("state=clock_closed"));
 }

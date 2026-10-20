@@ -40,6 +40,8 @@
 
 static void present_now(void);
 static void fill_wifi_marks(const pf_layout_t *L, pf_render_opts_t *opt);
+static void wipe_pw(void);
+static int share_flow_screen(const char *id);
 
 static char g_screen[64] = "01-welcome";
 static char g_back[64] = "01-welcome";
@@ -361,6 +363,10 @@ static void go(const char *id) {
     /* Cancel and the power-menu close pass g_back. Copy it before the
        back-screen update, or the destination becomes the screen we are on. */
     snprintf(next, sizeof next, "%s", id ? id : "");
+    /* The share password stays in RAM while the setup flow is on screen.
+       Leaving that set wipes it. Cancel wipes first, because 06a is in the set. */
+    if (share_flow_screen(g_screen) && !share_flow_screen(next[0] ? next : "01-welcome"))
+        wipe_pw();
     snprintf(g_back, sizeof g_back, "%s", g_screen);
     snprintf(g_screen, sizeof g_screen, "%s", next[0] ? next : "01-welcome");
     g_dirty = 1;
@@ -504,10 +510,24 @@ static const char *sources_home(void) {
     return pf_source_list_screen(g_sources_settings, any_syncing());
 }
 
+static int share_flow_screen(const char *id) {
+    if (!id) return 0;
+    return strcmp(id, "06a-synology-form") == 0 ||
+           strcmp(id, "06k-synology-keyboard") == 0 ||
+           strcmp(id, "06kp-synology-password") == 0 ||
+           strcmp(id, "06c-synology-checking") == 0 ||
+           strcmp(id, "06e-source-unreachable") == 0 ||
+           strcmp(id, "06x-link-expired") == 0 ||
+           strcmp(id, "06r-relay-down") == 0 ||
+           strcmp(id, "06f-certificate-invalid") == 0 ||
+           strcmp(id, "06w-no-wifi") == 0 ||
+           strcmp(id, "06av-synology-link-invalid") == 0 ||
+           strcmp(id, "06aw-synology-wrong-password") == 0 ||
+           strcmp(id, "06tm-clock-closed") == 0;
+}
+
 static void wipe_pw(void) {
-    volatile unsigned char *v = (volatile unsigned char *)g_share_pw;
-    size_t n = sizeof g_share_pw;
-    while (n--) *v++ = 0;
+    explicit_bzero(g_share_pw, sizeof g_share_pw);
 }
 
 static void reset_link_draft(void) {
@@ -553,16 +573,15 @@ static void finish_link_check(be_link_result_t result) {
     g_cert_untrusted = 0;
     if (result == BE_LINK_OK) {
         if (be_source_add(g_link, g_share_pw) == BE_OK) {
-            wipe_pw();
+            /* 06s is outside the share flow, so go() wipes after the write. */
             go("06s-synology-added");
         } else {
-            wipe_pw();
             go("06e-source-unreachable");
         }
         return;
     }
     if (result == BE_LINK_SELFSIGNED) g_cert_untrusted = 1;
-    wipe_pw();
+    /* A failed check stays in the flow. Edit details still has the password. */
     go(pf_source_outcome_screen((int)result));
 }
 
@@ -1327,7 +1346,8 @@ static void on_click(const pf_el_t *el, void *ud) {
         } else if (strcmp(g_screen, "06e-source-unreachable") == 0 ||
                    strcmp(g_screen, "06x-link-expired") == 0 ||
                    strcmp(g_screen, "06r-relay-down") == 0 ||
-                   strcmp(g_screen, "06w-no-wifi") == 0)
+                   strcmp(g_screen, "06w-no-wifi") == 0 ||
+                   strcmp(g_screen, "06tm-clock-closed") == 0)
             go("06a-synology-form");
         else if (strcmp(g_screen, "06f-certificate-invalid") == 0) go(sources_home());
         else if (strcmp(g_screen, "07-source-detail") == 0 ||
@@ -1432,6 +1452,7 @@ static void on_click(const pf_el_t *el, void *ud) {
     }
     if (strcmp(name, "retry") == 0) {
         if (strcmp(g_screen, "06e-source-unreachable") == 0) go("06a-synology-form");
+        else if (strcmp(g_screen, "06tm-clock-closed") == 0) start_link_check();
         else if (strcmp(g_screen, "06r-relay-down") == 0 ||
                  strcmp(g_screen, "06f-certificate-invalid") == 0 ||
                  strcmp(g_screen, "06w-no-wifi") == 0) {
@@ -1603,6 +1624,11 @@ static void on_click(const pf_el_t *el, void *ud) {
         g_dirty = 1;
         return;
     }
+    /* The URL and password fields are hits. A tap means the field is already
+       the one being typed. It is not a key, and it does not rebuild the screen. */
+    if (strcmp(name, "field") == 0 &&
+        (keyboard_screen() || strcmp(g_screen, "03-wifi-password-symbols") == 0))
+        return;
     fprintf(stderr, "pf1007: unhandled %s on %s\n", name, g_screen);
     note_unhandled();
 }
@@ -3679,6 +3705,19 @@ const char *pf_app_test_path(void) {
 int pf_app_test_clicks(void) { return g_clicks; }
 
 int pf_app_test_unhandled(void) { return g_unhandled; }
+
+int pf_app_test_share_pw_is(const char *want) {
+    if (!want) return 0;
+    return strcmp(g_share_pw, want) == 0;
+}
+
+int pf_app_test_share_pw_clear(void) {
+    size_t i;
+    for (i = 0; i < sizeof g_share_pw; i++) {
+        if (g_share_pw[i]) return 0;
+    }
+    return 1;
+}
 
 int pf_app_test_quiet(void) {
     const uint8_t *px;

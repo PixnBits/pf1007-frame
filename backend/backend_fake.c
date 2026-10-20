@@ -361,6 +361,7 @@ static const char *result_name(be_link_result_t r) {
     case BE_LINK_NO_WIFI: return "no_wifi";
     case BE_LINK_UNREACHABLE: return "unreachable";
     case BE_LINK_SELFSIGNED: return "selfsigned";
+    case BE_LINK_CLOCK: return "clock_closed";
     default: return "none";
     }
 }

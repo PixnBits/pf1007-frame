@@ -23,6 +23,7 @@
 
 #include "lvgl.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -4133,6 +4134,477 @@ out:
     return rc;
 }
 
+static int bytes_has(const unsigned char *buf, size_t n, const char *needle) {
+    size_t m = strlen(needle);
+    size_t i;
+    if (!buf || m == 0 || n < m) return 0;
+    for (i = 0; i + m <= n; i++) {
+        if (memcmp(buf + i, needle, m) == 0) return 1;
+    }
+    return 0;
+}
+
+static int read_file_bytes(const char *path, unsigned char *buf, size_t cap, size_t *n) {
+    FILE *f = fopen(path, "rb");
+    size_t got;
+    if (!f) return -1;
+    got = fread(buf, 1, cap, f);
+    fclose(f);
+    *n = got;
+    return 0;
+}
+
+static int grab_begin(char *path, int *saved) {
+    int fd = mkstemp(path);
+    if (fd < 0) return -1;
+    *saved = dup(STDERR_FILENO);
+    if (*saved < 0 || dup2(fd, STDERR_FILENO) < 0) {
+        close(fd);
+        unlink(path);
+        return -1;
+    }
+    close(fd);
+    return 0;
+}
+
+static void grab_end(int saved) {
+    fflush(stderr);
+    if (saved >= 0) {
+        dup2(saved, STDERR_FILENO);
+        close(saved);
+    }
+}
+
+/* Names, sizes, and a byte sum. A failure must not create or rewrite a file. */
+static int stamp_tree(const char *dir, char *out, size_t cap) {
+    char lines[64][160];
+    int n = 0;
+    size_t used = 0;
+    DIR *d;
+    struct dirent *de;
+    int i, j;
+    out[0] = 0;
+    d = opendir(dir);
+    if (!d) return 0;
+    while ((de = readdir(d)) != NULL) {
+        char path[512], sub[512];
+        struct stat st;
+        unsigned sum = 0;
+        if (de->d_name[0] == '.') continue;
+        snprintf(path, sizeof path, "%s/%s", dir, de->d_name);
+        if (stat(path, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) {
+            DIR *sd = opendir(path);
+            struct dirent *se;
+            if (n >= 64) {
+                closedir(d);
+                return -1;
+            }
+            snprintf(lines[n], sizeof lines[n], "%s/\n", de->d_name);
+            n++;
+            if (!sd) continue;
+            while ((se = readdir(sd)) != NULL) {
+                unsigned char chunk[4096];
+                size_t got = 0;
+                FILE *f;
+                if (se->d_name[0] == '.') continue;
+                snprintf(sub, sizeof sub, "%s/%s", path, se->d_name);
+                if (stat(sub, &st) != 0 || S_ISDIR(st.st_mode)) continue;
+                f = fopen(sub, "rb");
+                sum = 0;
+                if (f) {
+                    while ((got = fread(chunk, 1, sizeof chunk, f)) > 0) {
+                        size_t k;
+                        for (k = 0; k < got; k++) sum += chunk[k];
+                    }
+                    fclose(f);
+                }
+                if (n >= 64) {
+                    closedir(sd);
+                    closedir(d);
+                    return -1;
+                }
+                snprintf(lines[n], sizeof lines[n], "%s/%s %ld %u\n", de->d_name, se->d_name,
+                         (long)st.st_size, sum);
+                n++;
+            }
+            closedir(sd);
+            continue;
+        }
+        {
+            unsigned char chunk[4096];
+            size_t got;
+            FILE *f = fopen(path, "rb");
+            sum = 0;
+            if (f) {
+                while ((got = fread(chunk, 1, sizeof chunk, f)) > 0) {
+                    size_t k;
+                    for (k = 0; k < got; k++) sum += chunk[k];
+                }
+                fclose(f);
+            }
+        }
+        if (n >= 64) {
+            closedir(d);
+            return -1;
+        }
+        snprintf(lines[n], sizeof lines[n], "%s %ld %u\n", de->d_name, (long)st.st_size, sum);
+        n++;
+    }
+    closedir(d);
+    for (i = 0; i < n; i++) {
+        for (j = i + 1; j < n; j++) {
+            if (strcmp(lines[j], lines[i]) < 0) {
+                char tmp[160];
+                memcpy(tmp, lines[i], sizeof tmp);
+                memcpy(lines[i], lines[j], sizeof tmp);
+                memcpy(lines[j], tmp, sizeof tmp);
+            }
+        }
+    }
+    for (i = 0; i < n; i++) {
+        size_t add = strlen(lines[i]);
+        if (used + add + 1 >= cap) return -1;
+        memcpy(out + used, lines[i], add + 1);
+        used += add;
+    }
+    return 0;
+}
+
+static int tree_has_pw(const char *dir, const char *pw) {
+    DIR *d = opendir(dir);
+    struct dirent *de;
+    unsigned char buf[8192];
+    if (!d) return 0;
+    while ((de = readdir(d)) != NULL) {
+        char path[512];
+        struct stat st;
+        size_t n = 0;
+        if (de->d_name[0] == '.') continue;
+        if (strcmp(de->d_name, "ui.log") == 0) {
+            fprintf(stderr, "ui.log appeared under %s\n", dir);
+            closedir(d);
+            return 1;
+        }
+        snprintf(path, sizeof path, "%s/%s", dir, de->d_name);
+        if (stat(path, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) {
+            if (tree_has_pw(path, pw)) {
+                closedir(d);
+                return 1;
+            }
+            continue;
+        }
+        if (read_file_bytes(path, buf, sizeof buf - 1, &n) != 0) continue;
+        if (bytes_has(buf, n, pw)) {
+            fprintf(stderr, "password bytes in %s\n", path);
+            closedir(d);
+            return 1;
+        }
+    }
+    closedir(d);
+    return 0;
+}
+
+static const char *k_share_pw = "pw-keep-7";
+static const char *k_share_off = "https://offline.quickconnect.to/mo/sharing/AbCdEf";
+static const char *k_share_ok = "https://share1.quickconnect.to/mo/sharing/AbCdEf";
+
+static void script_plain(void) {
+    be_source_test_use_live(0);
+    be_source_script_result(BE_LINK_NONE);
+    be_source_script_delay(0);
+    be_source_script_wifi(1);
+}
+
+static int link_shows_code(void) {
+    const char *s;
+    render_now();
+    s = pf_app_test_text("link.value");
+    return s && strstr(s, "AbCdEf") != NULL;
+}
+
+/* Fail, then Edit details. The link and the password are still filled. */
+static int share_pw_retained_on_edit(void) {
+    const char *shown;
+    script_plain();
+    pf_app_test_submit_link(k_share_off, k_share_pw);
+    if (wait_screen("06e-source-unreachable") != 0) return -1;
+    if (!pf_app_test_share_pw_is(k_share_pw)) {
+        fprintf(stderr, "unreachable cleared the password\n");
+        g_fail++;
+        return -1;
+    }
+    if (tap_named("06e-source-unreachable", "edit") != 0) return -1;
+    if (strcmp(pf_app_test_screen(), "06a-synology-form") != 0) {
+        fprintf(stderr, "edit details opened %s\n", pf_app_test_screen());
+        g_fail++;
+        return -1;
+    }
+    render_now();
+    shown = pf_app_test_text("password.value");
+    if (!pf_app_test_share_pw_is(k_share_pw) || !link_shows_code() ||
+        !shown || strstr(shown, k_share_pw) || strlen(shown) != strlen(k_share_pw) * 3) {
+        fprintf(stderr, "edit details did not keep the link and password\n");
+        g_fail++;
+        return -1;
+    }
+    be_source_script_result(BE_LINK_CLOCK);
+    pf_app_test_submit_link(k_share_ok, k_share_pw);
+    if (wait_screen("06tm-clock-closed") != 0) return -1;
+    if (strcmp(pf_app_test_screen(), "06e-source-unreachable") == 0 ||
+        !pf_app_test_share_pw_is(k_share_pw)) {
+        fprintf(stderr, "clock gate opened %s\n", pf_app_test_screen());
+        g_fail++;
+        return -1;
+    }
+    if (tap_named("06tm-clock-closed", "edit") != 0) return -1;
+    render_now();
+    if (strcmp(pf_app_test_screen(), "06a-synology-form") != 0 ||
+        !pf_app_test_share_pw_is(k_share_pw) || !link_shows_code()) {
+        fprintf(stderr, "clock edit details lost the draft\n");
+        g_fail++;
+        return -1;
+    }
+    script_plain();
+    return 0;
+}
+
+/* A failed check must not write the password, a secret, or a log. */
+static int share_pw_never_persisted_on_failure(const char *cfg) {
+    char before[4096], after[4096];
+    char log[] = "/tmp/pf1007-pwlog-XXXXXX";
+    unsigned char buf[8192];
+    size_t n = 0;
+    int saved = -1;
+    int rc;
+    script_plain();
+    if (stamp_tree(cfg, before, sizeof before) != 0) return -1;
+    if (grab_begin(log, &saved) != 0) return -1;
+    pf_app_test_submit_link(k_share_off, k_share_pw);
+    rc = wait_screen("06e-source-unreachable");
+    grab_end(saved);
+    if (rc != 0) {
+        unlink(log);
+        return -1;
+    }
+    if (stamp_tree(cfg, after, sizeof after) != 0 || strcmp(before, after) != 0) {
+        fprintf(stderr, "failure changed config files\n");
+        g_fail++;
+        unlink(log);
+        return -1;
+    }
+    if (tree_has_pw(cfg, k_share_pw)) {
+        g_fail++;
+        unlink(log);
+        return -1;
+    }
+    if (read_file_bytes(log, buf, sizeof buf, &n) == 0 && bytes_has(buf, n, k_share_pw)) {
+        fprintf(stderr, "password bytes in stderr after failure\n");
+        g_fail++;
+        unlink(log);
+        return -1;
+    }
+    unlink(log);
+    if (!pf_app_test_share_pw_is(k_share_pw)) {
+        fprintf(stderr, "failure wipe removed the in-RAM password\n");
+        g_fail++;
+        return -1;
+    }
+    return 0;
+}
+
+static int pw_is_clear(const char *why) {
+    if (pf_app_test_share_pw_clear()) return 0;
+    fprintf(stderr, "password still in RAM after %s\n", why);
+    g_fail++;
+    return -1;
+}
+
+/* Success, cancel, back, skip, and the settings timeout each zero the buffer. */
+static int share_pw_wiped_on_exit(const char *cfg) {
+    char secret[512];
+    unsigned char buf[512];
+    size_t n = 0;
+    struct stat st;
+    script_plain();
+    be_source_script_delay(60000);
+    pf_app_test_submit_link(k_share_ok, k_share_pw);
+    if (strcmp(pf_app_test_screen(), "06c-synology-checking") != 0) {
+        fprintf(stderr, "cancel setup opened %s\n", pf_app_test_screen());
+        g_fail++;
+        be_source_script_delay(0);
+        return -1;
+    }
+    if (!pf_app_test_share_pw_is(k_share_pw)) {
+        fprintf(stderr, "check started with an empty password\n");
+        g_fail++;
+        be_source_script_delay(0);
+        return -1;
+    }
+    /* go() only marks the screen dirty. A tap before the paint hits the
+       previous screen, and the release is not a click on Cancel. */
+    render_now();
+    if (tap_named("06c-synology-checking", "cancel") != 0) return -1;
+    be_source_script_delay(0);
+    if (strcmp(pf_app_test_screen(), "06a-synology-form") != 0) {
+        fprintf(stderr, "cancel opened %s\n", pf_app_test_screen());
+        g_fail++;
+        return -1;
+    }
+    if (pw_is_clear("cancel") != 0) return -1;
+
+    script_plain();
+    pf_app_test_submit_link(k_share_off, k_share_pw);
+    if (wait_screen("06e-source-unreachable") != 0) return -1;
+    if (tap_named("06e-source-unreachable", "edit") != 0) return -1;
+    if (!pf_app_test_share_pw_is(k_share_pw)) {
+        fprintf(stderr, "back path lost the password before leaving\n");
+        g_fail++;
+        return -1;
+    }
+    if (tap_named("06a-synology-form", "back") != 0) return -1;
+    if (strncmp(pf_app_test_screen(), "06", 2) == 0) {
+        fprintf(stderr, "back stayed on %s\n", pf_app_test_screen());
+        g_fail++;
+        return -1;
+    }
+    if (pw_is_clear("back") != 0) return -1;
+
+    pf_app_test_submit_link(k_share_off, k_share_pw);
+    if (wait_screen("06e-source-unreachable") != 0) return -1;
+    if (tap_named("06e-source-unreachable", "skip") != 0) return -1;
+    if (strncmp(pf_app_test_screen(), "06", 2) == 0) {
+        fprintf(stderr, "skip stayed on %s\n", pf_app_test_screen());
+        g_fail++;
+        return -1;
+    }
+    if (pw_is_clear("skip") != 0) return -1;
+
+    be_source_script_result(BE_LINK_OK);
+    pf_app_test_submit_link(k_share_ok, k_share_pw);
+    if (wait_screen("06s-synology-added") != 0) return -1;
+    snprintf(secret, sizeof secret, "%s/secrets/synology.conf", cfg);
+    if (stat(secret, &st) != 0 || (st.st_mode & 0777) != 0600 ||
+        read_file_bytes(secret, buf, sizeof buf - 1, &n) != 0 ||
+        !bytes_has(buf, n, k_share_pw)) {
+        fprintf(stderr, "success did not write the secret before the wipe\n");
+        g_fail++;
+        return -1;
+    }
+    if (pw_is_clear("success") != 0) return -1;
+    if (be_source_drop("share1", 0) != BE_OK) {
+        fprintf(stderr, "drop after success failed\n");
+        g_fail++;
+        return -1;
+    }
+    script_plain();
+
+    if (show_settings() != 0) return -1;
+    if (tap_named("30-settings", "set.sources") != 0) return -1;
+    pf_app_test_submit_link(k_share_off, k_share_pw);
+    if (wait_screen("06e-source-unreachable") != 0) return -1;
+    if (!pf_app_test_share_pw_is(k_share_pw)) {
+        fprintf(stderr, "settings path lost the password before the timeout\n");
+        g_fail++;
+        return -1;
+    }
+    g_ms += 130000;
+    pf_app_idle();
+    if (strncmp(pf_app_test_screen(), "20", 2) != 0) {
+        fprintf(stderr, "settings timeout opened %s\n", pf_app_test_screen());
+        g_fail++;
+        return -1;
+    }
+    if (pw_is_clear("settings timeout") != 0) return -1;
+    script_plain();
+    return 0;
+}
+
+static int open_share_keyboard(void) {
+    pf_app_test_open("06a-synology-form");
+    /* The open marks the screen dirty. Paint it before the link tap. */
+    render_now();
+    if (tap_named("06a-synology-form", "link") != 0) return -1;
+    if (strcmp(pf_app_test_screen(), "06k-synology-keyboard") != 0) {
+        fprintf(stderr, "share keyboard opened %s\n", pf_app_test_screen());
+        g_fail++;
+        return -1;
+    }
+    return 0;
+}
+
+/* Every 06k key id, and the field, is handled. None log "unhandled". */
+static int kbd_06k_every_key(void) {
+    char log[] = "/tmp/pf1007-klog-XXXXXX";
+    unsigned char buf[65536];
+    size_t n = 0;
+    int saved = -1;
+    int nkeys = 0;
+    int i;
+    int saw_slash = 0, saw_dotcom = 0, saw_dot = 0, saw_dash = 0, saw_next = 0;
+    const pf_layout_t *L = pf_layout_get("06k-synology-keyboard", 0);
+    if (!L) return -1;
+    if (open_share_keyboard() != 0) return -1;
+    if (grab_begin(log, &saved) != 0) return -1;
+    if (tap_named("06k-synology-keyboard", "field") != 0) {
+        grab_end(saved);
+        unlink(log);
+        return -1;
+    }
+    for (i = 0; i < L->n; i++) {
+        const char *name = pf_str(L->els[i].name);
+        if (L->els[i].kind != PF_EL_KEY || !name) continue;
+        if (strcmp(pf_app_test_screen(), "06k-synology-keyboard") != 0 &&
+            open_share_keyboard() != 0) {
+            grab_end(saved);
+            unlink(log);
+            return -1;
+        }
+        if (tap_named("06k-synology-keyboard", name) != 0) {
+            grab_end(saved);
+            unlink(log);
+            return -1;
+        }
+        if (strcmp(name, "key./") == 0) saw_slash = 1;
+        if (strcmp(name, "key.dotcom") == 0) saw_dotcom = 1;
+        if (strcmp(name, "key..") == 0) saw_dot = 1;
+        if (strcmp(name, "key.-") == 0) saw_dash = 1;
+        if (strcmp(name, "key.Next") == 0) saw_next = 1;
+        nkeys++;
+    }
+    grab_end(saved);
+    if (read_file_bytes(log, buf, sizeof buf - 1, &n) == 0 && bytes_has(buf, n, "unhandled")) {
+        fprintf(stderr, "06k logged unhandled\n");
+        g_fail++;
+        unlink(log);
+        return -1;
+    }
+    unlink(log);
+    if (nkeys < 40 || !saw_slash || !saw_dotcom || !saw_dot || !saw_dash || !saw_next) {
+        fprintf(stderr, "06k keys %d slash %d dotcom %d dot %d dash %d next %d\n",
+                nkeys, saw_slash, saw_dotcom, saw_dot, saw_dash, saw_next);
+        g_fail++;
+        return -1;
+    }
+    printf("06k keys %d\n", nkeys);
+    return 0;
+}
+
+static int share_flow_cases(const char *user, int *inited) {
+    char cfg[] = "/tmp/pf1007-asan-pw-XXXXXX";
+    if (!mkdtemp(cfg)) return -1;
+    wipe(user);
+    if (pf_prescale_file("out/test-photos/small.jpg", user, "one", "Album") != 0) return -1;
+    if (launch_prefs(cfg, user, inited, 30, 1) != 0) return -1;
+    if (share_pw_never_persisted_on_failure(cfg) != 0) return -1;
+    if (share_pw_retained_on_edit() != 0) return -1;
+    if (share_pw_wiped_on_exit(cfg) != 0) return -1;
+    if (kbd_06k_every_key() != 0) return -1;
+    printf("share flow ok\n");
+    return 0;
+}
+
 void test_net(int *n, int *fail);
 void test_sec(int *n, int *fail);
 
@@ -4285,6 +4757,10 @@ int main(void) {
     }
     if (share_link_e2e(user, &inited) != 0) {
         fprintf(stderr, "landscape share link failed\n");
+        return 1;
+    }
+    if (share_flow_cases(user, &inited) != 0) {
+        fprintf(stderr, "landscape share flow failed\n");
         return 1;
     }
 

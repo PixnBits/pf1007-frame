@@ -18,6 +18,8 @@ const char *pf_source_outcome_screen(int result) {
         return "06x-link-expired";
     case BE_LINK_UNREACHABLE:
         return "06e-source-unreachable";
+    case BE_LINK_CLOCK:
+        return "06tm-clock-closed";
     case BE_LINK_RELAY:
         return "06r-relay-down";
     case BE_LINK_CERT:

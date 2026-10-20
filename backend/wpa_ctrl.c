@@ -379,6 +379,22 @@ static void to_hex(char *dst, const unsigned char *s, int n) {
     dst[n * 2] = 0;
 }
 
+/* Even-length hex. out_len is octets. Rejects odd length and non-hex. */
+static int from_hex(const char *hex, unsigned char *out, int cap, int *out_len) {
+    size_t n, i;
+    if (!hex || !out || cap < 0) return -1;
+    n = strlen(hex);
+    if (n == 0 || (n & 1) || (int)(n / 2) > cap) return -1;
+    for (i = 0; i < n; i += 2) {
+        int a = hexval((unsigned char)hex[i]);
+        int b = hexval((unsigned char)hex[i + 1]);
+        if (a < 0 || b < 0) return -1;
+        out[i / 2] = (unsigned char)((a << 4) | b);
+    }
+    if (out_len) *out_len = (int)(n / 2);
+    return 0;
+}
+
 static void classify(const char *flags, pf_wpa_bss_t *b) {
     int sae = flags && strstr(flags, "SAE");
     int psk = flags && strstr(flags, "PSK");
@@ -572,7 +588,7 @@ static int load_saved(saved_net_t *nets, int cap) {
     while (line) {
         if (strcmp(line, "network") == 0) {
             if (in && cur.ssid_hex[0] && n < cap) nets[n++] = cur;
-            memset(&cur, 0, sizeof cur);
+            wipe_bytes(&cur, sizeof cur);
             in = 1;
         } else if (in && strncmp(line, "ssid_hex=", 9) == 0) {
             snprintf(cur.ssid_hex, sizeof cur.ssid_hex, "%s", line + 9);
@@ -585,6 +601,8 @@ static int load_saved(saved_net_t *nets, int cap) {
         line = strtok_r(NULL, "\n", &save);
     }
     if (in && cur.ssid_hex[0] && n < cap) nets[n++] = cur;
+    wipe_bytes(&cur, sizeof cur);
+    wipe_bytes(buf, sizeof buf);
     return n;
 }
 
@@ -592,8 +610,12 @@ static int store_saved(saved_net_t *nets, int n) {
     char buf[4096];
     int o = 0;
     int i;
+    int rc;
     o = snprintf(buf, sizeof buf, "v=1\n");
-    if (o < 0) return -1;
+    if (o < 0) {
+        wipe_bytes(buf, sizeof buf);
+        return -1;
+    }
     for (i = 0; i < n; i++) {
         int k = snprintf(buf + o, sizeof buf - (size_t)o,
                          "network\nssid_hex=%s\nkey_mgmt=%s\n%s%s%s",
@@ -602,10 +624,15 @@ static int store_saved(saved_net_t *nets, int n) {
                          nets[i].open ? "" : "psk=",
                          nets[i].open ? "" : nets[i].psk,
                          nets[i].open ? "" : "\n");
-        if (k < 0 || o + k >= (int)sizeof buf) return -1;
+        if (k < 0 || o + k >= (int)sizeof buf) {
+            wipe_bytes(buf, sizeof buf);
+            return -1;
+        }
         o += k;
     }
-    return pf_config_write("secrets/wifi.conf", buf, (size_t)o, 1);
+    rc = pf_config_write("secrets/wifi.conf", buf, (size_t)o, 1);
+    wipe_bytes(buf, sizeof buf);
+    return rc;
 }
 
 static int touch_reapply(pf_wpa_t *w) {
@@ -632,31 +659,61 @@ static void note_link(pf_wpa_t *w) {
     }
 }
 
+/* Defined below, after PBKDF2. The joined network and every other block share it. */
+static int fill_psk_hex(char *dst, size_t dst_n,
+                        const unsigned char *ssid, size_t ssid_len,
+                        const char *material);
+static int normalize_saved(saved_net_t *net);
+
 static int write_current(pf_wpa_t *w) {
     saved_net_t nets[PF_WPA_SAVED];
     int n, i, found = -1;
     char hex[68];
+    char live[68];
+    int rc = -1;
+    memset(nets, 0, sizeof nets);
+    memset(live, 0, sizeof live);
     n = load_saved(nets, PF_WPA_SAVED);
     to_hex(hex, (const unsigned char *)w->conn_ssid, w->conn_ssid_len);
     for (i = 0; i < n; i++) {
         if (strcmp(nets[i].ssid_hex, hex) == 0) found = i;
     }
     if (found < 0) {
-        if (n >= PF_WPA_SAVED) return -1;
+        if (n >= PF_WPA_SAVED) goto out;
         found = n++;
         memset(&nets[found], 0, sizeof nets[found]);
     }
     snprintf(nets[found].ssid_hex, sizeof nets[found].ssid_hex, "%s", hex);
     nets[found].open = w->conn_open;
+    /* Same 64 hex digits SET_NETWORK psk sends. A hex entry is copied unchanged. */
     if (w->conn_open) {
-        nets[found].psk[0] = 0;
+        wipe_bytes(nets[found].psk, sizeof nets[found].psk);
+    } else if (fill_psk_hex(live, sizeof live,
+                            (const unsigned char *)w->conn_ssid, (size_t)w->conn_ssid_len,
+                            w->conn_psk) != 0) {
+        goto out;
     } else {
-        snprintf(nets[found].psk, sizeof nets[found].psk, "%s", w->conn_psk);
+        wipe_bytes(nets[found].psk, sizeof nets[found].psk);
+        memcpy(nets[found].psk, live, 65);
     }
-    if (store_saved(nets, n) != 0) return -1;
+    /* Other SSIDs have no passphrase in RAM. Derive from the passphrase still
+       stored in the file and the raw SSID in ssid_hex, in this same rewrite,
+       so the file is hex-only. A block that cannot be derived skips the write. */
+    for (i = 0; i < n; i++) {
+        if (i == found) continue;
+        if (normalize_saved(&nets[i]) != 0) goto out;
+    }
+    if (store_saved(nets, n) != 0) goto out;
     if (touch_reapply(w) != 0)
         fprintf(stderr, "pf1007: wpa-reapply not touched\n");
-    return 0;
+    rc = 0;
+out:
+    /* The passphrase was only needed to derive the stored key. */
+    wipe_bytes(w->conn_psk, sizeof w->conn_psk);
+    wipe_bytes(nets, sizeof nets);
+    wipe_bytes(hex, sizeof hex);
+    wipe_bytes(live, sizeof live);
+    return rc;
 }
 
 static void q_clear(pf_wpa_t *w) {
@@ -832,6 +889,80 @@ static int pbkdf2_sha1(const unsigned char *pw, size_t pw_len,
     return 0;
 }
 
+/* 64 hex digits in dst. A 64-hex entry is copied unchanged. A passphrase is
+   PBKDF2-HMAC-SHA1(material, raw SSID, 4096, 32). Wipes the derived key. */
+static int fill_psk_hex(char *dst, size_t dst_n,
+                        const unsigned char *ssid, size_t ssid_len,
+                        const char *material) {
+    unsigned char dk[32];
+    size_t plen;
+    if (!dst || dst_n < 65 || !material) return -1;
+    if (is_hex64(material)) {
+        memcpy(dst, material, 64);
+        dst[64] = 0;
+        return 0;
+    }
+    plen = strlen(material);
+    if (!ssid || ssid_len < 1 || ssid_len > 32) return -1;
+    if (plen < 8 || plen > 63 || !printable_ascii(material, plen)) return -1;
+    if (pbkdf2_sha1((const unsigned char *)material, plen, ssid, ssid_len, dk) != 0) {
+        wipe_bytes(dk, sizeof dk);
+        return -1;
+    }
+    to_hex(dst, dk, 32);
+    wipe_bytes(dk, sizeof dk);
+    return 0;
+}
+
+/* Drop one surrounding pair of double quotes. The bytes inside are the
+   passphrase. Backslashes are passphrase bytes. */
+static int stored_material(const char *field, char *out, size_t out_n) {
+    const char *s = field ? field : "";
+    size_t n = strlen(s);
+    if (n >= 2 && s[0] == '"' && s[n - 1] == '"') {
+        s++;
+        n -= 2;
+    }
+    if (n >= out_n) return -1;
+    memcpy(out, s, n);
+    out[n] = 0;
+    return 0;
+}
+
+static int normalize_saved(saved_net_t *net) {
+    char material[68];
+    unsigned char ssid[32];
+    char hex[68];
+    int ssid_len = 0;
+    int rc = -1;
+    if (!net) return -1;
+    memset(material, 0, sizeof material);
+    memset(ssid, 0, sizeof ssid);
+    memset(hex, 0, sizeof hex);
+    if (net->open) {
+        wipe_bytes(net->psk, sizeof net->psk);
+        rc = 0;
+        goto out;
+    }
+    if (stored_material(net->psk, material, sizeof material) != 0) goto out;
+    if (is_hex64(material)) {
+        wipe_bytes(net->psk, sizeof net->psk);
+        memcpy(net->psk, material, 65);
+        rc = 0;
+        goto out;
+    }
+    if (from_hex(net->ssid_hex, ssid, 32, &ssid_len) != 0 || ssid_len < 1) goto out;
+    if (fill_psk_hex(hex, sizeof hex, ssid, (size_t)ssid_len, material) != 0) goto out;
+    wipe_bytes(net->psk, sizeof net->psk);
+    memcpy(net->psk, hex, 65);
+    rc = 0;
+out:
+    wipe_bytes(material, sizeof material);
+    wipe_bytes(ssid, sizeof ssid);
+    wipe_bytes(hex, sizeof hex);
+    return rc;
+}
+
 static const char *flags_for_conn(const pf_wpa_t *w) {
     int i;
     for (i = 0; i < w->nap; i++) {
@@ -899,26 +1030,20 @@ static void queue_network(pf_wpa_t *w) {
             snprintf(cmd, sizeof cmd, "SET_NETWORK %d ieee80211w 1", w->trial_id);
             q_push(w, cmd);
         }
-        if (is_hex64(w->conn_psk)) {
-            snprintf(cmd, sizeof cmd, "SET_NETWORK %d psk %s", w->trial_id, w->conn_psk);
-            q_push(w, cmd);
-        } else if (pass_ok) {
-            unsigned char dk[32];
-            size_t o = 0;
-            const unsigned char *p;
-            if (pbkdf2_sha1((const unsigned char *)w->conn_psk, plen,
-                            (const unsigned char *)w->conn_ssid, (size_t)w->conn_ssid_len, dk) != 0) {
-                wipe_bytes(dk, sizeof dk);
+        if (is_hex64(w->conn_psk) || pass_ok) {
+            if (fill_psk_hex(hex, sizeof hex,
+                             (const unsigned char *)w->conn_ssid, (size_t)w->conn_ssid_len,
+                             w->conn_psk) != 0) {
                 wipe_bytes(cmd, sizeof cmd);
                 wipe_bytes(hex, sizeof hex);
                 finish_fail(w, BE_ERR);
                 return;
             }
-            to_hex(hex, dk, 32);
-            wipe_bytes(dk, sizeof dk);
             snprintf(cmd, sizeof cmd, "SET_NETWORK %d psk %s", w->trial_id, hex);
             q_push(w, cmd);
             if (use_sae) {
+                size_t o = 0;
+                const unsigned char *p;
                 quoted[o++] = '"';
                 for (p = (const unsigned char *)w->conn_psk; *p && o + 3 < sizeof quoted; p++) {
                     if (*p == '\\' || *p == '"') quoted[o++] = '\\';
@@ -1353,7 +1478,11 @@ be_status_t pf_wpa_forget(pf_wpa_t *w, const char *ssid) {
         if (wri != i) nets[wri] = nets[i];
         wri++;
     }
-    if (store_saved(nets, wri) != 0) return BE_ERR;
+    if (store_saved(nets, wri) != 0) {
+        wipe_bytes(nets, sizeof nets);
+        wipe_bytes(hex, sizeof hex);
+        return BE_ERR;
+    }
     if (touch_reapply(w) != 0)
         fprintf(stderr, "pf1007: wpa-reapply not touched\n");
     if (w->link_up && strcmp(w->link_ssid, ssid) == 0) {
@@ -1361,5 +1490,7 @@ be_status_t pf_wpa_forget(pf_wpa_t *w, const char *ssid) {
         w->link_ssid[0] = 0;
         w->net_announced = 0;
     }
+    wipe_bytes(nets, sizeof nets);
+    wipe_bytes(hex, sizeof hex);
     return BE_OK;
 }

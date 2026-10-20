@@ -300,6 +300,55 @@ static int read_creds(const char *cfg, char *buf, size_t cap) {
     return 0;
 }
 
+/* Count of psk lines when every value is 64 hex digits. -1 if any is not. */
+static int each_psk_is_hex64(const char *body) {
+    const char *p = body ? body : "";
+    int n = 0;
+    while (*p) {
+        const char *eol = strchr(p, '\n');
+        size_t len = eol ? (size_t)(eol - p) : strlen(p);
+        if (len >= 4 && strncmp(p, "psk=", 4) == 0) {
+            size_t i;
+            if (len != 68) return -1;
+            for (i = 0; i < 64; i++) {
+                char c = p[4 + i];
+                int ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+                if (!ok) return -1;
+            }
+            n++;
+        }
+        if (!eol) break;
+        p = eol + 1;
+    }
+    return n;
+}
+
+static int creds_mode(const char *cfg) {
+    char path[512];
+    struct stat st;
+    snprintf(path, sizeof path, "%s/secrets/wifi.conf", cfg);
+    if (stat(path, &st) != 0) return -1;
+    return (int)(st.st_mode & 0777);
+}
+
+static int plant_creds(const char *cfg, const char *body) {
+    char dir[512];
+    char path[512];
+    int fd;
+    size_t n;
+    ssize_t w;
+    snprintf(dir, sizeof dir, "%s/secrets", cfg);
+    snprintf(path, sizeof path, "%s/secrets/wifi.conf", cfg);
+    if (mkdir(cfg, 0755) != 0 && errno != EEXIST) return -1;
+    if (mkdir(dir, 0700) != 0 && errno != EEXIST) return -1;
+    n = strlen(body);
+    fd = open(path, O_CREAT | O_TRUNC | O_WRONLY | O_CLOEXEC, 0600);
+    if (fd < 0) return -1;
+    w = write(fd, body, n);
+    if (close(fd) != 0) return -1;
+    return w == (ssize_t)n ? 0 : -1;
+}
+
 static void write_resolv(const char *path, const char *body) {
     int fd = open(path, O_CREAT | O_TRUNC | O_WRONLY, 0644);
     if (fd < 0) return;
@@ -377,7 +426,6 @@ static void test_scan_and_connect(const char *root) {
     char log[4096];
     ssize_t ln;
     int leaked = 0;
-    int has_secret = 0;
     struct timespec oldts[2];
     int acc = 0;
     socklen_t alen = sizeof acc;
@@ -457,8 +505,14 @@ static void test_scan_and_connect(const char *root) {
     CHECK(strstr(body, "v=1\n") == body);
     CHECK(strstr(body, expect) != NULL);
     CHECK(strstr(body, "key_mgmt=WPA-PSK") != NULL);
-    has_secret = strstr(body, k_secret) != NULL;
-    CHECK(has_secret == 1);
+    CHECK(strstr(body, k_secret) == NULL);
+    CHECK(strchr(body, '"') == NULL);
+    {
+        const char *live = strrchr(mock.last_psk, ' ');
+        CHECK(live != NULL && strlen(live + 1) == 64);
+        CHECK(live && strstr(body, live + 1) != NULL);
+        CHECK(each_psk_is_hex64(body) == 1);
+    }
     snprintf(sec, sizeof sec, "%s/secrets/wifi.conf", cfg);
     CHECK(stat(sec, &stf) == 0);
     CHECK((stf.st_mode & 0777) == 0600);
@@ -1214,6 +1268,176 @@ static void test_client_dir_mode(const char *root) {
     mock_close(&mock);
 }
 
+/* Saved wifi.conf boundary. The U2 predicate that checks this file lives on
+   test/efficiency-u1u2 (PR #7) and is not on this branch. These checks are
+   that predicate for the saved file: every psk is 64 hex, no quoted
+   passphrase, mode 0600. */
+static void test_saved_psk_hex(const char *root) {
+    const char *kat =
+        "f42c6fc52df0ebef9ebb4b90b38a5f902e83fe1b135a70e23aed762e9710a12e";
+    const char *other_psk =
+        "e608b7be425bcb50e73f5cfada2d2bbbedb0ec83c7a8b1813b1f620d1eab6645";
+    const char *live_psk =
+        "1fccef41c5ae56d69acbd7281bfa5913d78621ed752259181713427ef4380352";
+    const char *raw_psk =
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const char *quoted_file =
+        "v=1\n"
+        "network\n"
+        "ssid_hex=49454545\n"
+        "key_mgmt=WPA-PSK\n"
+        "psk=\"password\"\n"
+        "network\n"
+        "ssid_hex=6f746865726e6574\n"
+        "key_mgmt=WPA-PSK\n"
+        "psk=otherpass\n"
+        "network\n"
+        "ssid_hex=4775657374\n"
+        "key_mgmt=NONE\n";
+    char cfg[160], run[160], ctrl[180], resolv[180];
+    char body[2048];
+    char before[2048];
+    char expect[2048];
+    char ssid_hex[80];
+    mock_t mock;
+    pf_wpa_t *w;
+    int64_t now = 1500000;
+    size_t nbefore = 0;
+    int i;
+    be_status_t st = BE_OK;
+
+    /* Passphrase join stores the IEEE 802.11i KAT, not the passphrase. */
+    snprintf(cfg, sizeof cfg, "%s/hex-kat", root);
+    snprintf(run, sizeof run, "%s/hex-kat-run", root);
+    snprintf(ctrl, sizeof ctrl, "%s/hex-kat.sock", root);
+    snprintf(resolv, sizeof resolv, "%s/hex-kat.resolv", root);
+    mkdir(cfg, 0755);
+    mkdir(run, 0750);
+    pf_config_set_dir(cfg);
+    CHECK(mock_bind(&mock, ctrl) == 0);
+    w = pf_wpa_new();
+    pf_wpa_set_paths(w, ctrl, run, resolv);
+    CHECK(pf_wpa_connect(w, "IEEE", "password", now) == BE_OK);
+    CHECK(connect_until(w, &mock, now, 40, 1));
+    write_resolv(resolv, "nameserver 192.0.2.1\n");
+    for (i = 0; i < 20 && pf_wpa_connect_busy(w); i++) {
+        mock_serve(&mock);
+        pf_wpa_pump(w, now);
+    }
+    CHECK(pf_wpa_connect_take(w, &st) == 1 && st == BE_OK);
+    CHECK(read_creds(cfg, body, sizeof body) == 0);
+    snprintf(expect, sizeof expect,
+             "v=1\nnetwork\nssid_hex=49454545\nkey_mgmt=WPA-PSK\npsk=%s\n", kat);
+    CHECK(strcmp(body, expect) == 0);
+    CHECK(strstr(body, "password") == NULL);
+    CHECK(strchr(body, '"') == NULL);
+    CHECK(each_psk_is_hex64(body) == 1);
+    CHECK(creds_mode(cfg) == 0600);
+    CHECK(strstr(mock.last_psk, kat) != NULL);
+    pf_wpa_free(w);
+    mock_close(&mock);
+
+    /* A 64-hex entry is stored unchanged. */
+    snprintf(cfg, sizeof cfg, "%s/hex-raw", root);
+    snprintf(run, sizeof run, "%s/hex-raw-run", root);
+    snprintf(ctrl, sizeof ctrl, "%s/hex-raw.sock", root);
+    snprintf(resolv, sizeof resolv, "%s/hex-raw.resolv", root);
+    mkdir(cfg, 0755);
+    mkdir(run, 0750);
+    pf_config_set_dir(cfg);
+    CHECK(mock_bind(&mock, ctrl) == 0);
+    w = pf_wpa_new();
+    pf_wpa_set_paths(w, ctrl, run, resolv);
+    CHECK(pf_wpa_connect(w, "rawnet", raw_psk, now) == BE_OK);
+    CHECK(connect_until(w, &mock, now, 40, 1));
+    write_resolv(resolv, "nameserver 192.0.2.1\n");
+    for (i = 0; i < 20 && pf_wpa_connect_busy(w); i++) {
+        mock_serve(&mock);
+        pf_wpa_pump(w, now);
+    }
+    CHECK(pf_wpa_connect_take(w, &st) == 1 && st == BE_OK);
+    CHECK(read_creds(cfg, body, sizeof body) == 0);
+    snprintf(expect, sizeof expect,
+             "v=1\nnetwork\nssid_hex=7261776e6574\nkey_mgmt=WPA-PSK\npsk=%s\n", raw_psk);
+    CHECK(strcmp(body, expect) == 0);
+    CHECK(each_psk_is_hex64(body) == 1);
+    CHECK(strchr(body, '"') == NULL);
+    CHECK(creds_mode(cfg) == 0600);
+    pf_wpa_free(w);
+    mock_close(&mock);
+
+    /* Successful join rewrites a quoted passphrase and every other stored
+       passphrase. The joined passphrase is not the one in the old IEEE block,
+       so that KAT comes from the file. The open block stays without a psk. */
+    snprintf(cfg, sizeof cfg, "%s/hex-mig", root);
+    snprintf(run, sizeof run, "%s/hex-mig-run", root);
+    snprintf(ctrl, sizeof ctrl, "%s/hex-mig.sock", root);
+    snprintf(resolv, sizeof resolv, "%s/hex-mig.resolv", root);
+    mkdir(cfg, 0755);
+    mkdir(run, 0750);
+    pf_config_set_dir(cfg);
+    CHECK(plant_creds(cfg, quoted_file) == 0);
+    CHECK(creds_mode(cfg) == 0600);
+    CHECK(mock_bind(&mock, ctrl) == 0);
+    w = pf_wpa_new();
+    pf_wpa_set_paths(w, ctrl, run, resolv);
+    CHECK(pf_wpa_connect(w, k_ssid, k_secret, now) == BE_OK);
+    CHECK(connect_until(w, &mock, now, 40, 1));
+    write_resolv(resolv, "nameserver 192.0.2.1\n");
+    for (i = 0; i < 20 && pf_wpa_connect_busy(w); i++) {
+        mock_serve(&mock);
+        pf_wpa_pump(w, now);
+    }
+    CHECK(pf_wpa_connect_take(w, &st) == 1 && st == BE_OK);
+    CHECK(read_creds(cfg, body, sizeof body) == 0);
+    hex_of(ssid_hex, k_ssid);
+    snprintf(expect, sizeof expect,
+             "v=1\n"
+             "network\nssid_hex=49454545\nkey_mgmt=WPA-PSK\npsk=%s\n"
+             "network\nssid_hex=6f746865726e6574\nkey_mgmt=WPA-PSK\npsk=%s\n"
+             "network\nssid_hex=4775657374\nkey_mgmt=NONE\n"
+             "network\nssid_hex=%s\nkey_mgmt=WPA-PSK\npsk=%s\n",
+             kat, other_psk, ssid_hex, live_psk);
+    CHECK(strcmp(body, expect) == 0);
+    CHECK(strstr(body, "password") == NULL);
+    CHECK(strstr(body, "otherpass") == NULL);
+    CHECK(strstr(body, k_secret) == NULL);
+    CHECK(strchr(body, '"') == NULL);
+    CHECK(each_psk_is_hex64(body) == 3);
+    CHECK(creds_mode(cfg) == 0600);
+    pf_wpa_free(w);
+    mock_close(&mock);
+
+    /* A failed join does not rewrite. The quoted file stays byte-identical. */
+    snprintf(cfg, sizeof cfg, "%s/hex-fail", root);
+    snprintf(run, sizeof run, "%s/hex-fail-run", root);
+    snprintf(ctrl, sizeof ctrl, "%s/hex-fail.sock", root);
+    snprintf(resolv, sizeof resolv, "%s/hex-fail.resolv", root);
+    mkdir(cfg, 0755);
+    mkdir(run, 0750);
+    pf_config_set_dir(cfg);
+    CHECK(plant_creds(cfg, quoted_file) == 0);
+    CHECK(read_creds(cfg, before, sizeof before) == 0);
+    nbefore = strlen(before);
+    CHECK(mock_bind(&mock, ctrl) == 0);
+    mock.mode = M_WRONG;
+    w = pf_wpa_new();
+    pf_wpa_set_paths(w, ctrl, run, resolv);
+    CHECK(pf_wpa_connect(w, "IEEE", "password", now) == BE_OK);
+    for (i = 0; i < 30 && pf_wpa_connect_busy(w); i++) {
+        mock_serve(&mock);
+        pf_wpa_pump(w, now);
+    }
+    CHECK(pf_wpa_connect_take(w, &st) == 1 && st == BE_WRONG_PASSWORD);
+    CHECK(read_creds(cfg, body, sizeof body) == 0);
+    CHECK(strlen(body) == nbefore && memcmp(body, before, nbefore) == 0);
+    CHECK(strcmp(body, quoted_file) == 0);
+    CHECK(strstr(body, "psk=\"password\"") != NULL);
+    CHECK(creds_mode(cfg) == 0600);
+    pf_wpa_free(w);
+    mock_close(&mock);
+}
+
 void test_wpa(int *n, int *fail) {
     char root[] = "/tmp/pf1007-wpa-XXXXXX";
     g_n = n;
@@ -1230,6 +1454,7 @@ void test_wpa(int *n, int *fail) {
     test_absent_and_timeout(root);
     test_ctrl_hardening(root);
     test_psk_pbkdf2_kat(root);
+    test_saved_psk_hex(root);
     test_setup_not_wrong_password(root);
     test_key_mgmt_flags(root);
     test_client_dir_mode(root);

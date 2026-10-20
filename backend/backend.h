@@ -141,7 +141,9 @@ typedef enum {
     BE_LINK_CERT,
     BE_LINK_NO_WIFI,
     BE_LINK_UNREACHABLE,
-    BE_LINK_SELFSIGNED
+    BE_LINK_SELFSIGNED,
+    /* Clock is not trustworthy yet. Not the same outcome as unreachable. */
+    BE_LINK_CLOCK
 } be_link_result_t;
 
 typedef enum {

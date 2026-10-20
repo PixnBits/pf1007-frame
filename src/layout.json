@@ -51870,5 +51870,593 @@
 "target": "text-action",
 "label": "Cancel"
 }
+],
+"06tm-clock-closed@landscape": [
+{
+"name": "back.icon",
+"kind": "icon",
+"x": 84,
+"y": 32,
+"w": 32,
+"h": 32,
+"icon": "back",
+"color": "text-2",
+"stroke": 2.5
+},
+{
+"name": "back.label",
+"kind": "text",
+"x": 120,
+"y": 36,
+"w": 72,
+"h": 24,
+"text": "Back",
+"style": "action",
+"font": "sourcesans",
+"size": 34,
+"weight": 600,
+"color": "text-2",
+"on": "bg",
+"anchor": "ls",
+"at": [
+120,
+60
+]
+},
+{
+"name": "back",
+"kind": "hit",
+"x": 0,
+"y": 0,
+"w": 223,
+"h": 96,
+"target": "text-action",
+"label": "Back"
+},
+{
+"name": "step",
+"kind": "text",
+"x": 1046,
+"y": 36,
+"w": 138,
+"h": 31,
+"text": "Step 2 of 3",
+"style": "meta",
+"font": "sourcesans",
+"size": 32,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "rs",
+"at": [
+1184,
+60
+]
+},
+{
+"name": "title",
+"kind": "text",
+"x": 96,
+"y": 114,
+"w": 559,
+"h": 55,
+"text": "Waiting for the correct time",
+"style": "title",
+"font": "literata",
+"size": 56,
+"weight": 400,
+"color": "text",
+"on": "bg",
+"anchor": "ls",
+"at": [
+96,
+156
+]
+},
+{
+"name": "title-rule",
+"kind": "rule",
+"x": 96,
+"y": 192,
+"w": 1088,
+"h": 1,
+"color": "line",
+"weight": 1
+},
+{
+"name": "msg.icon",
+"kind": "icon",
+"x": 96,
+"y": 225,
+"w": 44,
+"h": 44,
+"icon": "alert",
+"color": "err",
+"stroke": 2.5
+},
+{
+"name": "msg.title",
+"kind": "text",
+"x": 160,
+"y": 231,
+"w": 599,
+"h": 43,
+"text": "The clock isn\u2019t set yet",
+"style": "title-s",
+"font": "literata",
+"size": 44,
+"weight": 400,
+"color": "text",
+"on": "bg",
+"anchor": "ls",
+"at": [
+160,
+265
+]
+},
+{
+"name": "msg.body[0]",
+"kind": "text",
+"x": 96,
+"y": 313,
+"w": 828,
+"h": 31,
+"text": "The frame\u2019s clock isn\u2019t set yet. It sets itself after",
+"style": "body",
+"font": "sourcesans",
+"size": 34,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "ls",
+"at": [
+96,
+337
+]
+},
+{
+"name": "msg.body[1]",
+"kind": "text",
+"x": 96,
+"y": 360,
+"w": 818,
+"h": 32,
+"text": "Wi-Fi connects; try again in a minute.",
+"style": "body",
+"font": "sourcesans",
+"size": 34,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "ls",
+"at": [
+96,
+385
+]
+},
+{
+"name": "msg.body[2]",
+"kind": "text",
+"x": 96,
+"y": 409,
+"w": 275,
+"h": 31,
+"text": "",
+"style": "body",
+"font": "sourcesans",
+"size": 34,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "ls",
+"at": [
+96,
+433
+]
+},
+{
+"name": "retry.label",
+"kind": "text",
+"x": 977,
+"y": 716,
+"w": 134,
+"h": 31,
+"text": "Try again",
+"style": "action",
+"font": "sourcesans",
+"size": 34,
+"weight": 600,
+"color": "on-accent",
+"on": "accent",
+"anchor": "ms",
+"at": [
+1044,
+740
+]
+},
+{
+"name": "retry",
+"kind": "button",
+"x": 904,
+"y": 680,
+"w": 280,
+"h": 96,
+"label": "Try again",
+"variant": "primary"
+},
+{
+"name": "edit.label",
+"kind": "text",
+"x": 96,
+"y": 716,
+"w": 163,
+"h": 24,
+"text": "Edit details",
+"style": "action",
+"font": "sourcesans",
+"size": 34,
+"weight": 600,
+"color": "accent",
+"on": "bg",
+"anchor": "ls",
+"at": [
+96,
+740
+]
+},
+{
+"name": "edit.underline",
+"kind": "rule",
+"x": 96,
+"y": 751,
+"w": 163,
+"h": 2,
+"color": "line",
+"weight": 2
+},
+{
+"name": "edit",
+"kind": "hit",
+"x": 72,
+"y": 680,
+"w": 211,
+"h": 96,
+"target": "text-action",
+"label": "Edit details"
+},
+{
+"name": "skip.label",
+"kind": "text",
+"x": 331,
+"y": 716,
+"w": 171,
+"h": 24,
+"text": "Don\u2019t add it",
+"style": "action",
+"font": "sourcesans",
+"size": 34,
+"weight": 600,
+"color": "text-2",
+"on": "bg",
+"anchor": "ls",
+"at": [
+331,
+740
+]
+},
+{
+"name": "skip.underline",
+"kind": "rule",
+"x": 331,
+"y": 751,
+"w": 170,
+"h": 2,
+"color": "line",
+"weight": 2
+},
+{
+"name": "skip",
+"kind": "hit",
+"x": 307,
+"y": 680,
+"w": 219,
+"h": 96,
+"target": "text-action",
+"label": "Don\u2019t add it"
+}
+],
+"06tm-clock-closed@portrait": [
+{
+"name": "back.icon",
+"kind": "icon",
+"x": 44,
+"y": 32,
+"w": 32,
+"h": 32,
+"icon": "back",
+"color": "text-2",
+"stroke": 2.5
+},
+{
+"name": "back.label",
+"kind": "text",
+"x": 80,
+"y": 36,
+"w": 72,
+"h": 24,
+"text": "Back",
+"style": "action",
+"font": "sourcesans",
+"size": 34,
+"weight": 600,
+"color": "text-2",
+"on": "bg",
+"anchor": "ls",
+"at": [
+80,
+60
+]
+},
+{
+"name": "back",
+"kind": "hit",
+"x": 0,
+"y": 0,
+"w": 183,
+"h": 96,
+"target": "text-action",
+"label": "Back"
+},
+{
+"name": "step",
+"kind": "text",
+"x": 606,
+"y": 36,
+"w": 138,
+"h": 31,
+"text": "Step 2 of 3",
+"style": "meta",
+"font": "sourcesans",
+"size": 32,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "rs",
+"at": [
+744,
+60
+]
+},
+{
+"name": "title",
+"kind": "text",
+"x": 56,
+"y": 142,
+"w": 559,
+"h": 55,
+"text": "Waiting for the correct time",
+"style": "title",
+"font": "literata",
+"size": 48,
+"weight": 400,
+"color": "text",
+"on": "bg",
+"anchor": "ls",
+"at": [
+56,
+184
+]
+},
+{
+"name": "title-rule",
+"kind": "rule",
+"x": 56,
+"y": 224,
+"w": 688,
+"h": 1,
+"color": "line",
+"weight": 1
+},
+{
+"name": "msg.icon",
+"kind": "icon",
+"x": 56,
+"y": 305,
+"w": 44,
+"h": 44,
+"icon": "alert",
+"color": "err",
+"stroke": 2.5
+},
+{
+"name": "msg.title",
+"kind": "text",
+"x": 120,
+"y": 311,
+"w": 599,
+"h": 43,
+"text": "The clock isn\u2019t set yet",
+"style": "title-s",
+"font": "literata",
+"size": 44,
+"weight": 400,
+"color": "text",
+"on": "bg",
+"anchor": "ls",
+"at": [
+120,
+345
+]
+},
+{
+"name": "msg.body[0]",
+"kind": "text",
+"x": 56,
+"y": 393,
+"w": 558,
+"h": 31,
+"text": "The frame\u2019s clock isn\u2019t set yet.",
+"style": "body",
+"font": "sourcesans",
+"size": 34,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "ls",
+"at": [
+56,
+417
+]
+},
+{
+"name": "msg.body[1]",
+"kind": "text",
+"x": 56,
+"y": 440,
+"w": 678,
+"h": 32,
+"text": "It sets itself after Wi-Fi connects;",
+"style": "body",
+"font": "sourcesans",
+"size": 34,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "ls",
+"at": [
+56,
+465
+]
+},
+{
+"name": "msg.body[2]",
+"kind": "text",
+"x": 56,
+"y": 489,
+"w": 684,
+"h": 31,
+"text": "try again in a minute.",
+"style": "body",
+"font": "sourcesans",
+"size": 34,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "ls",
+"at": [
+56,
+513
+]
+},
+{
+"name": "retry.label",
+"kind": "text",
+"x": 333,
+"y": 1196,
+"w": 134,
+"h": 31,
+"text": "Try again",
+"style": "action",
+"font": "sourcesans",
+"size": 34,
+"weight": 600,
+"color": "on-accent",
+"on": "accent",
+"anchor": "ms",
+"at": [
+400,
+1220
+]
+},
+{
+"name": "retry",
+"kind": "button",
+"x": 56,
+"y": 1160,
+"w": 688,
+"h": 96,
+"label": "Try again",
+"variant": "primary"
+},
+{
+"name": "edit.label",
+"kind": "text",
+"x": 56,
+"y": 1076,
+"w": 163,
+"h": 24,
+"text": "Edit details",
+"style": "action",
+"font": "sourcesans",
+"size": 34,
+"weight": 600,
+"color": "accent",
+"on": "bg",
+"anchor": "ls",
+"at": [
+56,
+1100
+]
+},
+{
+"name": "edit.underline",
+"kind": "rule",
+"x": 56,
+"y": 1111,
+"w": 163,
+"h": 2,
+"color": "line",
+"weight": 2
+},
+{
+"name": "edit",
+"kind": "hit",
+"x": 32,
+"y": 1040,
+"w": 211,
+"h": 96,
+"target": "text-action",
+"label": "Edit details"
+},
+{
+"name": "skip.label",
+"kind": "text",
+"x": 573,
+"y": 1076,
+"w": 171,
+"h": 24,
+"text": "Don\u2019t add it",
+"style": "action",
+"font": "sourcesans",
+"size": 34,
+"weight": 600,
+"color": "text-2",
+"on": "bg",
+"anchor": "ls",
+"at": [
+573,
+1100
+]
+},
+{
+"name": "skip.underline",
+"kind": "rule",
+"x": 573,
+"y": 1111,
+"w": 171,
+"h": 2,
+"color": "line",
+"weight": 2
+},
+{
+"name": "skip",
+"kind": "hit",
+"x": 549,
+"y": 1040,
+"w": 219,
+"h": 96,
+"target": "text-action",
+"label": "Don\u2019t add it"
+}
 ]
 }
