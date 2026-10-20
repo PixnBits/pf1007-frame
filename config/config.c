@@ -107,10 +107,10 @@ int pf_config_write(const char *relpath, const void *data, size_t len, int secre
 
     snprintf(tmp, sizeof tmp, "%s/.%s.tmp.%d", parent, slash + 1, (int)getpid());
     /* A crashed writer may have left this name. Pick another if so. */
-    fd = open(tmp, O_CREAT | O_EXCL | O_WRONLY, mode);
+    fd = open(tmp, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, mode);
     if (fd < 0) {
         snprintf(tmp, sizeof tmp, "%s/.%s.tmp.%d.%d", parent, slash + 1, (int)getpid(), (int)len);
-        fd = open(tmp, O_CREAT | O_EXCL | O_WRONLY, mode);
+        fd = open(tmp, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, mode);
         if (fd < 0) return -1;
     }
 

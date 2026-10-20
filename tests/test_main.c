@@ -29,6 +29,7 @@ void test_task4(int *n, int *fail);
 void test_net(int *n, int *fail);
 void test_wpa(int *n, int *fail);
 void test_source(int *n, int *fail, const char *dir);
+void test_status(int *n, int *fail);
 
 #define CHECK(cond) do { \
     g_n++; \
@@ -100,6 +101,81 @@ static int fake_name(const char *path, char *buf, size_t n, void *ud) {
         return 0;
     }
     return -1;
+}
+
+static int temp_opens_guarded(void) {
+    FILE *f = fopen("config/config.c", "r");
+    char line[1024];
+    int n = 0;
+    if (!f) return 0;
+    while (fgets(line, sizeof line, f)) {
+        if (!strstr(line, "open(tmp,")) continue;
+        if (!strstr(line, "O_NOFOLLOW") || !strstr(line, "O_CLOEXEC")) {
+            fclose(f);
+            return 0;
+        }
+        n++;
+    }
+    fclose(f);
+    return n == 2;
+}
+
+static int read_exact(const char *path, char *buf, size_t n) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    ssize_t r;
+    if (fd < 0 || n == 0) {
+        if (fd >= 0) close(fd);
+        return -1;
+    }
+    r = read(fd, buf, n);
+    close(fd);
+    return (int)r;
+}
+
+/* Both temp names are symlinks, so neither open may follow one. */
+static void test_config_temp_nofollow(void) {
+    char dir[] = "/tmp/pf1007-cfg-nf-XXXXXX";
+    char sentinel[512], link1[512], link2[512], dest[512], saved[512];
+    char got[8];
+    const char *prev;
+    int fd;
+    const char *body = "safe";
+    prev = pf_config_dir();
+    snprintf(saved, sizeof saved, "%s", prev ? prev : "");
+    CHECK(temp_opens_guarded());
+    if (!mkdtemp(dir)) {
+        CHECK(0);
+        return;
+    }
+    snprintf(sentinel, sizeof sentinel, "%s/sentinel", dir);
+    snprintf(link1, sizeof link1, "%s/.nofollow.txt.tmp.%d", dir, (int)getpid());
+    snprintf(link2, sizeof link2, "%s/.nofollow.txt.tmp.%d.%d", dir, (int)getpid(),
+             (int)strlen(body));
+    snprintf(dest, sizeof dest, "%s/nofollow.txt", dir);
+    fd = open(sentinel, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
+    CHECK(fd >= 0);
+    if (fd >= 0) {
+        CHECK(write(fd, "KEEP", 4) == 4);
+        close(fd);
+    }
+    CHECK(symlink(sentinel, link1) == 0);
+    CHECK(symlink(sentinel, link2) == 0);
+    pf_config_set_dir(dir);
+    CHECK(pf_config_write("nofollow.txt", body, strlen(body), 0) != 0);
+    CHECK(read_exact(sentinel, got, sizeof got) == 4);
+    CHECK(memcmp(got, "KEEP", 4) == 0);
+    CHECK(access(dest, F_OK) != 0);
+    CHECK(unlink(link2) == 0);
+    CHECK(pf_config_write("nofollow.txt", body, strlen(body), 0) == 0);
+    CHECK(read_exact(sentinel, got, sizeof got) == 4);
+    CHECK(memcmp(got, "KEEP", 4) == 0);
+    CHECK(read_exact(dest, got, sizeof got) == 4);
+    CHECK(memcmp(got, "safe", 4) == 0);
+    unlink(link1);
+    unlink(dest);
+    unlink(sentinel);
+    rmdir(dir);
+    if (saved[0]) pf_config_set_dir(saved);
 }
 
 static void test_input(const char *dir) {
@@ -972,6 +1048,7 @@ int main(void) {
     snprintf(sub, sizeof sub, "%s/cfg", dir);
     mkdir(sub, 0755);
     test_config(sub);
+    test_config_temp_nofollow();
     test_input(dir);
     snprintf(sub, sizeof sub, "%s/be", dir);
     mkdir(sub, 0755);
@@ -997,6 +1074,7 @@ int main(void) {
     snprintf(sub, sizeof sub, "%s/srcui", dir);
     mkdir(sub, 0755);
     test_source(&g_n, &g_fail, sub);
+    test_status(&g_n, &g_fail);
     printf("%d tests, %d failures\n", g_n, g_fail);
     return g_fail ? 1 : 0;
 }

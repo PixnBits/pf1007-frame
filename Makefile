@@ -47,7 +47,8 @@ FONT_SRCS := $(wildcard ui/fonts/*.c)
 UI_SRCS := ui/fonts.c ui/layout_gen.c ui/icons_gen.c ui/theme.c ui/render.c ui/kit.c \
 	ui/kbd.c ui/screen_names.c ui/shot.c ui/type.c ui/room_chip.c ui/specbits.c
 APP_SRCS := ui/app.c ui/interval_steps.c backend/backend_fake.c backend/share_secret.c \
-	backend/share_link.c backend/source_flow.c backend/store.c config/config.c \
+	backend/share_link.c backend/source_flow.c backend/store.c backend/status.c \
+	config/config.c \
 	backend/wifi_sched.c platform/boot.c platform/light.c \
 	platform/priv.c platform/reset.c
 # Frame talks to wpa_supplicant and the share-link fetcher. Screenshots and
@@ -56,17 +57,18 @@ FRAME_APP_SRCS := $(filter-out backend/backend_fake.c,$(APP_SRCS)) \
 	backend/wpa_ctrl.c backend/wifi_wpa.c backend/network.c backend/source_live.c
 
 PHOTO_SRCS := photo/exif.c photo/decoder_jpeg.c photo/decoder_pipe.c photo/prescale.c \
-	photo/panel.c photo/worker.c photo/slide.c photo/catalog.c photo/show.c
+	photo/prescale_run.c photo/panel.c photo/worker.c photo/slide.c photo/catalog.c photo/show.c
 NET_SRCS := src/net/log.c src/net/clock.c src/net/udp_ephemeral.c src/net/dns.c \
 	src/net/sntp.c src/net/tls.c src/net/http.c src/net/ca.c src/net/timepol.c \
 	src/sources/synology.c src/sources/png_jpeg.c
 TEST_SRCS := tests/test_main.c tests/test_task2.c tests/test_task3.c tests/test_follow.c \
-	tests/test_task4.c tests/test_task5.c tests/test_net.c tests/test_sec.c tests/mock_net.c \
+	tests/test_task4.c tests/test_task5.c tests/test_net.c tests/test_sec.c tests/test_status.c \
+	tests/mock_net.c \
 	tests/fuzz_dns.c tests/fuzz_json.c tests/fuzz_url.c tests/test_source.c \
 	tests/test_wpa.c config/config.c input/input.c input/mt.c \
 	backend/backend_fake.c backend/share_secret.c backend/share_link.c backend/source_flow.c \
 	backend/store.c backend/wifi_sched.c backend/wpa_ctrl.c backend/network.c \
-	backend/source_live.c \
+	backend/source_live.c backend/status.c \
 	platform/backlight.c platform/boot.c platform/light.c platform/ready.c \
 	platform/supervise.c platform/priv.c platform/reset.c \
 	ui/kbd.c ui/screen_names.c ui/specbits.c $(PHOTO_SRCS) \
@@ -224,6 +226,13 @@ out/obj/asan/backend/backend_fake.o: backend/backend_fake.c | $(NATIVE_JPEG)
 	$(CC) $(CFLAGS_LV) -DPF_SOURCE_LIVE -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
 		-MMD -MP -c $< -o $@
 
+# source_live.c includes clock.h, which refuses to compile without this.
+out/obj/asan/backend/source_live.o: backend/source_live.c | $(NATIVE_JPEG)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_LV) -DPF_SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) -O1 -g \
+		-fsanitize=address,undefined -fno-omit-frame-pointer \
+		-MMD -MP -c $< -o $@
+
 out/obj/asan/%.o: %.c | $(NATIVE_JPEG)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_LV) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
@@ -329,7 +338,8 @@ frame: out/gen/placeholders.c out/gen/standin_10.c
 		-e PF_BUILD_SHA=$(PF_BUILD_SHA) \
 		-v $$PWD:/src -w /src $(FRAME_IMAGE) \
 		sh -c './tools/build_jpeg.sh armhf && ./tools/build_mbedtls.sh armhf && make -j$$(nproc) frame-inner CC=arm-linux-gnueabihf-gcc JPEG_PREFIX=out/libjpeg/armhf'
-	sha256sum out/frame/pf1007-ui
+	sha256sum out/frame/pf1007-ui out/frame/pf1007-prescale
+	@echo "pf1007-prescale bytes $$(wc -c < out/frame/pf1007-prescale)"
 	mkdir -p out/frame/share/doc/pf1007/fonts
 	cp -f third_party/fonts/OFL-Literata.txt third_party/fonts/OFL-SourceSans3.txt \
 		out/frame/share/doc/pf1007/fonts/
@@ -375,7 +385,17 @@ frame: out/gen/placeholders.c out/gen/standin_10.c
 frame-repro:
 	./tools/check_repro.sh
 
-frame-inner: out/frame/pf1007-ui out/frame/lib/pf1007/pf1007-timeset
+frame-inner: out/frame/pf1007-ui out/frame/lib/pf1007/pf1007-timeset out/frame/pf1007-prescale
+
+# Static armhf prescaler. No PF_BUILD_SHA and no SOURCE_DATE_EPOCH: those would
+# change the hash. The parent sets the address cap, nice, and affinity.
+out/frame/pf1007-prescale: photo/prescale_main.c photo/prescale.c photo/exif.c photo/decoder_jpeg.c $(JPEG_LIB)
+	@mkdir -p $(dir $@)
+	$(CC) -static $(REPRO_CFLAGS) $(REPRO_LDFLAGS) $(FRAME_TIME_CFLAGS) -std=c11 -Wall -Wextra -Os \
+		-D_GNU_SOURCE -DPF_TARGET_FRAME -I. -Iphoto $(JPEG_INC) \
+		-o $@ photo/prescale_main.c photo/prescale.c photo/exif.c photo/decoder_jpeg.c \
+		$(JPEG_LIB) -lm
+	chmod 0755 $@
 
 # No PF_TIMESET_TEST: a floor-file path argument is usage.
 out/frame/lib/pf1007/pf1007-timeset: src/net/timeset_main.c src/net/timepol.c src/net/timepol.h src/net/clock.h
@@ -404,6 +424,15 @@ out/obj/frame/src/%.o: src/%.c | $(MBEDTLS_ARM)
 out/obj/frame/backend/wpa_ctrl.o: backend/wpa_ctrl.c | $(MBEDTLS_ARM)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_LV) $(REPRO_CFLAGS) $(FRAME_TIME_CFLAGS) -DPF_TARGET_FRAME -Os \
+		-DMBEDTLS_CONFIG_FILE=\"src/net/pf_mbedtls_config.h\" \
+		-I$(CURDIR)/out/mbedtls/armhf/include \
+		-MMD -MP -c $< -o $@
+
+# source_live.c includes clock.h. The src/ rule carries the epoch; this one did not.
+out/obj/frame/backend/source_live.o: backend/source_live.c | $(MBEDTLS_ARM)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_LV) $(REPRO_CFLAGS) $(FRAME_TIME_CFLAGS) -DPF_TARGET_FRAME -Os \
+		-DPF_SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) \
 		-DMBEDTLS_CONFIG_FILE=\"src/net/pf_mbedtls_config.h\" \
 		-I$(CURDIR)/out/mbedtls/armhf/include \
 		-MMD -MP -c $< -o $@

@@ -126,6 +126,10 @@ struct pf_slide {
     int sync_ok;
     /* Set on the edge into !sync_ok. A repeat bad report does not move it. */
     int64_t sync_bad_since;
+    /* File-backed 20s. Armed on the next photo change, 10 s, once an hour. */
+    int sync_problem;
+    int64_t sync_chip_at;
+    int64_t sync_chip_shown_at;
     pf_photo_t photo[PF_SLIDE_MAX];
     pf_slide_log_t log[PF_LOG_MAX];
     int nlog;
@@ -178,6 +182,8 @@ pf_slide_t *pf_slide_new(int n) {
     s->sample_shown_at = -1;
     s->sync_ok = 1;
     s->sync_bad_since = -1;
+    s->sync_chip_at = -1;
+    s->sync_chip_shown_at = -1;
     s->interval_s = 60;
     s->interval_ms = 60000;
     /* 0 is unarmed. An absolute 60000 is already past on CLOCK_MONOTONIC
@@ -265,6 +271,13 @@ void pf_slide_set_link(pf_slide_t *s, int wifi_ok, int sync_ok, int64_t now) {
     else if (s->sync_bad_since < 0) s->sync_bad_since = now;
     if (wifi_ok) s->wifi_lost_at = -1;
     else if (s->wifi_lost_at < 0) s->wifi_lost_at = now;
+}
+
+void pf_slide_sync_problem(pf_slide_t *s, int problem, int64_t now) {
+    (void)now;
+    if (!s) return;
+    s->sync_problem = problem ? 1 : 0;
+    if (!s->sync_problem) s->sync_chip_at = -1;
 }
 
 void pf_slide_set_meta(pf_slide_t *s, int index, const char *file, const char *album) {
@@ -789,6 +802,14 @@ static void on_commit(pf_slide_t *s, int64_t now) {
         s->chip_until = now + 10000;
         s->chip_shown_at = now;
         s->chip_armed = 0;
+    }
+    if (s->sync_problem) {
+        int in_window = s->sync_chip_at >= 0 && now < s->sync_chip_at + 10000;
+        int due = s->sync_chip_shown_at < 0 || now - s->sync_chip_shown_at >= 3600000;
+        if (!in_window && due) {
+            s->sync_chip_at = now;
+            s->sync_chip_shown_at = now;
+        }
     }
     if (s->sample_until > now) {
         /* A photo change must not restart or cut an in-progress 20x.
@@ -1381,6 +1402,8 @@ uint32_t pf_slide_next_ms(const pf_slide_t *s, int64_t now) {
     }
     if (s->sync_bad_since >= 0 && now < s->sync_bad_since + 10000)
         w = sooner_at(w, s->sync_bad_since + 10000, now);
+    if (s->sync_chip_at >= 0 && now < s->sync_chip_at + 10000)
+        w = sooner_at(w, s->sync_chip_at + 10000, now);
     if (s->pending_id >= 0) {
         /* Chip at +300, then the 5 s timeout. Never stay at 0 after the chip:
            a stuck 0 re-arms timerfd immediately and starves the decoder. */
@@ -1467,6 +1490,7 @@ pf_slide_view_t pf_slide_view(const pf_slide_t *s, int64_t now) {
         if (now >= start && now < start + 10000) return PF_VIEW_WIFI;
     }
     if (s->sync_bad_since >= 0 && now < s->sync_bad_since + 10000) return PF_VIEW_SYNC;
+    if (s->sync_chip_at >= 0 && now < s->sync_chip_at + 10000) return PF_VIEW_SYNC;
     if (s->chip_until > now) return PF_VIEW_FAIL;
     if (photo_is_sample(s, shown_id(s)) && s->sample_until > now) return PF_VIEW_SAMPLE;
     /* 20p is a 10 s chip. The paused flag still blocks auto-advance after it hides. */

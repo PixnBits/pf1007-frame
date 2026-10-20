@@ -4,7 +4,9 @@
 #include "config.h"
 #include "share_link.h"
 #include "share_secret.h"
+#include "src/net/clock.h"
 #include "src/net/tls.h"
+#include "status.h"
 #include "store.h"
 
 #include <pthread.h>
@@ -395,34 +397,16 @@ static int count_photos(const char *dir) {
     return n;
 }
 
-static int state_eq(const char *name) {
-    char buf[512];
-    char key[80];
-    size_t n = 0;
-    size_t kn;
-    if (pf_config_read("synology.state", buf, sizeof buf, &n) != 0) return 0;
-    if (n >= sizeof buf) n = sizeof buf - 1;
-    buf[n] = 0;
-    snprintf(key, sizeof key, "state=%s", name);
-    kn = strlen(key);
-    return strncmp(buf, key, kn) == 0 && (buf[kn] == '\n' || buf[kn] == '\0');
-}
-
-static int state_present(void) {
-    char buf[64];
-    size_t n = 0;
-    return pf_config_read("synology.state", buf, sizeof buf, &n) == 0;
-}
-
-static int state_problem_photos(void) {
-    char buf[512];
-    size_t n = 0;
-    char *p;
-    if (pf_config_read("synology.state", buf, sizeof buf, &n) != 0) return 0;
-    if (n >= sizeof buf) n = sizeof buf - 1;
-    buf[n] = 0;
-    p = strstr(buf, "photo_problem=");
-    return p && atoi(p + 14) != 0;
+static void load_sync_file(pf_sync_file_t *f) {
+    char path[700];
+    const char *dir = pf_config_dir();
+    memset(f, 0, sizeof *f);
+    f->in_progress = -1;
+    f->total = -1;
+    f->kind = PF_STATUS_MISSING;
+    if (!dir || !dir[0]) return;
+    snprintf(path, sizeof path, "%s/synology.state", dir);
+    pf_sync_file_load(path, pf_clock_now(), f);
 }
 
 static void read_link_tail(int *has_pw, char *tail, size_t tail_n) {
@@ -455,26 +439,43 @@ static void read_link_tail(int *has_pw, char *tail, size_t tail_n) {
 
 be_status_t pf_source_live_status(const char *id, be_source_status_t *out) {
     be_source_t row;
+    pf_sync_file_t file;
     char pid[64];
     int has_pw = 0;
     int owns = 0;
     int checking;
     int photos = 0;
+    int on_frame = 0;
+    int known = 0;
     be_sync_t sync = BE_SYNC_READY;
     if (!id || !id[0] || !out) return BE_BAD_INPUT;
     memset(out, 0, sizeof *out);
+    out->progress_permille = -1;
     if (pf_store_source_find(id, &row) != 0) return BE_NOT_FOUND;
     if (secret_qc(pid, sizeof pid) == 0 && strcmp(pid, id) == 0) owns = 1;
+    memset(&file, 0, sizeof file);
+    file.in_progress = -1;
+    file.total = -1;
+    file.kind = PF_STATUS_MISSING;
+    if (owns) load_sync_file(&file);
     checking = g_have_th && !atomic_load(&g_done) && strcmp(id, g_pend_id) == 0;
+    known = file.kind != PF_STATUS_MISSING && file.kind != PF_STATUS_CORRUPT;
     if (checking) sync = BE_SYNC_CHECKING;
-    else if (owns && pf_synology_pass_busy()) sync = BE_SYNC_SYNCING;
-    else if (owns && state_eq("storage_full")) sync = BE_SYNC_FULL;
-    else if (owns && state_eq("ok") && state_problem_photos()) sync = BE_SYNC_PROBLEM;
-    else if (owns && state_present() && !state_eq("ok")) sync = BE_SYNC_PROBLEM;
+    else if (owns && (pf_synology_pass_busy() || (known && file.syncing))) sync = BE_SYNC_SYNCING;
+    else if (owns && known && strcmp(file.state, "storage_full") == 0) sync = BE_SYNC_FULL;
+    else if (owns && known && strcmp(file.state, "ok") == 0 && file.photo_problem)
+        sync = BE_SYNC_PROBLEM;
+    else if (owns && file.kind == PF_STATUS_CORRUPT) sync = BE_SYNC_PROBLEM;
+    else if (owns && known && strcmp(file.state, "ok") != 0 && file.state[0]) sync = BE_SYNC_PROBLEM;
     else sync = BE_SYNC_READY;
     if (owns) read_link_tail(&has_pw, out->link_tail, sizeof out->link_tail);
-    if (owns && (sync == BE_SYNC_READY || sync == BE_SYNC_FULL || sync == BE_SYNC_PROBLEM))
-        photos = count_photos(g_photo[0] ? g_photo : NULL);
+    if (owns && g_photo[0] &&
+        (sync == BE_SYNC_READY || sync == BE_SYNC_FULL || sync == BE_SYNC_PROBLEM ||
+         sync == BE_SYNC_SYNCING)) {
+        pf_lib_counts_t counts;
+        photos = count_photos(g_photo);
+        if (pf_lib_counts(g_photo, &counts) == 0) on_frame = counts.ready;
+    }
     out->sync = sync;
     out->has_password = has_pw;
     snprintf(out->cert, sizeof out->cert, "%s",
@@ -485,17 +486,42 @@ be_status_t pf_source_live_status(const char *id, be_source_status_t *out) {
     else if (sync == BE_SYNC_PROBLEM || sync == BE_SYNC_FULL)
         snprintf(out->status_line, sizeof out->status_line, "Problem");
     else snprintf(out->status_line, sizeof out->status_line, "Ready");
-    if (sync == BE_SYNC_CHECKING)
+    if (sync == BE_SYNC_CHECKING) {
         snprintf(out->subtitle, sizeof out->subtitle, "Synology NAS · checking");
-    else if (sync == BE_SYNC_SYNCING)
-        snprintf(out->subtitle, sizeof out->subtitle, "Copying photos");
-    else if (sync == BE_SYNC_FULL)
-        snprintf(out->subtitle, sizeof out->subtitle, "The frame is full");
-    else if (sync == BE_SYNC_PROBLEM)
-        snprintf(out->subtitle, sizeof out->subtitle, "Problem");
-    else
-        snprintf(out->subtitle, sizeof out->subtitle, "Synology NAS · %d photo%s",
-                 photos, photos == 1 ? "" : "s");
+    } else if (sync == BE_SYNC_SYNCING) {
+        pf_status_syncing_line(file.in_progress, file.total, out->subtitle, sizeof out->subtitle);
+        snprintf(out->copy_line, sizeof out->copy_line, "%s", out->subtitle);
+        if (file.in_progress >= 0 && file.total > 0) {
+            pf_status_progress_count(file.in_progress, file.total, out->progress_count,
+                                     sizeof out->progress_count);
+            out->progress_permille = pf_status_progress_permille(file.in_progress, file.total);
+        }
+    } else if (sync == BE_SYNC_FULL) {
+        pf_status_full_status(out->detail, sizeof out->detail);
+        if (file.total > 0) {
+            char mid[64];
+            int shown = on_frame > 0 ? on_frame : photos;
+            pf_status_full_photos_line(shown, file.total, out->photos_line, sizeof out->photos_line);
+            pf_status_progress_count(shown, file.total, mid, sizeof mid);
+            if (mid[0])
+                snprintf(out->subtitle, sizeof out->subtitle, "Frame is full \xc2\xb7 %s", mid);
+            else
+                snprintf(out->subtitle, sizeof out->subtitle, "The frame is full");
+        } else {
+            snprintf(out->subtitle, sizeof out->subtitle, "The frame is full");
+        }
+    } else if (sync == BE_SYNC_PROBLEM) {
+        if (file.photo_problem && file.last_ok > 0 && file.skip_n > 0)
+            pf_status_ready_line(photos, (time_t)file.last_ok, pf_clock_now(), file.skip_n,
+                                 out->subtitle, sizeof out->subtitle);
+        else
+            snprintf(out->subtitle, sizeof out->subtitle, "Problem");
+    } else if (file.last_ok > 0) {
+        pf_status_ready_line(photos, (time_t)file.last_ok, pf_clock_now(), 0, out->subtitle,
+                             sizeof out->subtitle);
+    } else {
+        pf_status_ready_line(photos, 0, 0, 0, out->subtitle, sizeof out->subtitle);
+    }
     (void)row;
     return BE_OK;
 }

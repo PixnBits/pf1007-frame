@@ -159,6 +159,12 @@ typedef struct {
     char status_line[80];
     char subtitle[96];
     char link_tail[96];
+    /* Empty means the layout string stays. progress_permille is -1 when unknown. */
+    char copy_line[96];
+    char photos_line[96];
+    char detail[96];
+    char progress_count[32];
+    int progress_permille;
 } be_source_status_t;
 
 be_status_t be_source_check_link(const char *url, const char *password);

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build the frame from two directory paths and compare pf1007-ui and pf1007-timeset.
+# Build the frame from two directory paths and compare pf1007-ui, pf1007-prescale, and pf1007-timeset.
 # SOURCE_DATE_EPOCH is the source tree's last commit time, passed into both builds.
 # A different commit time is a different binary. Two paths of one commit match.
 # Prints the cross toolchain packages from the content-addressed image.
@@ -39,11 +39,15 @@ ui_a=$(sha256sum "$BASE/a/out/frame/pf1007-ui" | awk '{print $1}')
 ui_b=$(sha256sum "$BASE/b/out/frame/pf1007-ui" | awk '{print $1}')
 ts_a=$(sha256sum "$BASE/a/out/frame/lib/pf1007/pf1007-timeset" | awk '{print $1}')
 ts_b=$(sha256sum "$BASE/b/out/frame/lib/pf1007/pf1007-timeset" | awk '{print $1}')
+ps_a=$(sha256sum "$BASE/a/out/frame/pf1007-prescale" | awk '{print $1}')
+ps_b=$(sha256sum "$BASE/b/out/frame/pf1007-prescale" | awk '{print $1}')
 echo "pf1007-ui $ui_a"
 echo "pf1007-ui $ui_b"
+echo "pf1007-prescale $ps_a"
+echo "pf1007-prescale $ps_b"
 echo "pf1007-timeset $ts_a"
 echo "pf1007-timeset $ts_b"
-if [ "$ui_a" != "$ui_b" ] || [ "$ts_a" != "$ts_b" ]; then
+if [ "$ui_a" != "$ui_b" ] || [ "$ts_a" != "$ts_b" ] || [ "$ps_a" != "$ps_b" ]; then
     echo "repro mismatch"
     exit 1
 fi

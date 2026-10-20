@@ -713,6 +713,7 @@ be_status_t be_source_status(const char *id, be_source_status_t *out) {
     int selfsigned = 0;
     if (!id || !id[0] || !out) return BE_BAD_INPUT;
     memset(out, 0, sizeof *out);
+    out->progress_permille = -1;
     if (pf_store_source_find(id, &row) != 0) return BE_NOT_FOUND;
     m = meta_slot(id, 0);
     if (m) {
