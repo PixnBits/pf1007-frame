@@ -11,13 +11,15 @@ const char *pf_source_outcome_screen(int result) {
     case BE_LINK_OK:
         return "06s-synology-added";
     case BE_LINK_SELFSIGNED:
-        return "06t-synology-trust";
+        return "06f-certificate-invalid";
     case BE_LINK_BAD_PASSWORD:
         return "06aw-synology-wrong-password";
     case BE_LINK_INVALID:
         return "06x-link-expired";
     case BE_LINK_UNREACHABLE:
         return "06e-source-unreachable";
+    case BE_LINK_CLOCK:
+        return "06tm-clock-closed";
     case BE_LINK_RELAY:
         return "06r-relay-down";
     case BE_LINK_CERT:

@@ -8,6 +8,7 @@
 #include "screen_names.h"
 
 #include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -278,19 +279,83 @@ static int secret_exists(const char *dir) {
     return stat(path, &st) == 0;
 }
 
+static void snap_secrets(const char *dir, char *out, size_t cap) {
+    char path[512];
+    char lines[16][160];
+    DIR *d;
+    struct dirent *de;
+    int n = 0;
+    int i, j;
+    if (!out || cap == 0) return;
+    out[0] = 0;
+    snprintf(path, sizeof path, "%s/secrets", dir);
+    d = opendir(path);
+    if (!d) return;
+    while ((de = readdir(d)) != NULL && n < 16) {
+        char file[512];
+        struct stat st;
+        if (de->d_name[0] == '.') continue;
+        snprintf(file, sizeof file, "%s/%s", path, de->d_name);
+        if (stat(file, &st) != 0) continue;
+        snprintf(lines[n], sizeof lines[n], "%s %ld %ld %ld\n", de->d_name,
+                 (long)st.st_mtime, (long)st.st_mtim.tv_nsec, (long)st.st_size);
+        n++;
+    }
+    closedir(d);
+    for (i = 0; i < n; i++) {
+        for (j = i + 1; j < n; j++) {
+            if (strcmp(lines[j], lines[i]) < 0) {
+                char tmp[160];
+                memcpy(tmp, lines[i], sizeof tmp);
+                memcpy(lines[i], lines[j], sizeof tmp);
+                memcpy(lines[j], tmp, sizeof tmp);
+            }
+        }
+    }
+    for (i = 0; i < n; i++) {
+        size_t used = strlen(out);
+        size_t add = strlen(lines[i]);
+        if (used + add + 1 >= cap) break;
+        memcpy(out + used, lines[i], add + 1);
+    }
+}
+
 static void one_outcome(const char *dir, const char *url, const char *pw, be_link_result_t expect,
                         const char *screen) {
     be_link_result_t got = BE_LINK_NONE;
+    char before[1024];
+    char after[1024];
+    snap_secrets(dir, before, sizeof before);
     CHECK(be_source_check_link(url, pw) == BE_OK);
     CHECK(be_source_check_poll(0, &got) == 1);
     CHECK(got == expect);
     CHECK(strcmp(pf_source_outcome_screen((int)got), screen) == 0);
+    CHECK(strcmp(screen, "06t-synology-trust") != 0);
     CHECK(!secret_exists(dir));
-    if (expect != BE_LINK_OK && expect != BE_LINK_SELFSIGNED)
+    if (expect != BE_LINK_OK) {
         CHECK(be_source_add(url, pw) != BE_OK);
+        CHECK(be_source_test_pw_clear() == 1);
+    }
+    snap_secrets(dir, after, sizeof after);
+    CHECK(strcmp(before, after) == 0);
+}
+
+static void plant_sentinel(const char *dir) {
+    char path[512];
+    int fd;
+    snprintf(path, sizeof path, "%s/secrets", dir);
+    CHECK(mkdir(path, 0700) == 0 || errno == EEXIST);
+    snprintf(path, sizeof path, "%s/secrets/sentinel", dir);
+    fd = open(path, O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, 0600);
+    CHECK(fd >= 0);
+    if (fd >= 0) {
+        CHECK(write(fd, "keep\n", 5) == 5);
+        close(fd);
+    }
 }
 
 static void test_outcomes(const char *dir) {
+    plant_sentinel(dir);
     be_source_script_wifi(0);
     one_outcome(dir, pat_url("share1"), "", BE_LINK_NO_WIFI, "06w-no-wifi");
     be_source_script_wifi(1);
@@ -301,15 +366,17 @@ static void test_outcomes(const char *dir) {
     one_outcome(dir, pat_url("badcert"), "", BE_LINK_CERT, "06f-certificate-invalid");
     one_outcome(dir, pat_url("expired"), "", BE_LINK_INVALID, "06x-link-expired");
     one_outcome(dir, pat_url("offline"), "", BE_LINK_UNREACHABLE, "06e-source-unreachable");
+    be_source_script_result(BE_LINK_CLOCK);
+    one_outcome(dir, pat_url("share1"), "album-pw", BE_LINK_CLOCK, "06tm-clock-closed");
+    CHECK(strcmp(pf_source_outcome_screen(BE_LINK_CLOCK), "06e-source-unreachable") != 0);
+    be_source_script_result(BE_LINK_NONE);
     one_outcome(dir, pat_url("notphoto"), "", BE_LINK_NOT_SHARE, "06av-synology-link-invalid");
     one_outcome(dir, "https://gofile.me/d/AbCdEf", "", BE_LINK_NOT_SHARE, "06av-synology-link-invalid");
     one_outcome(dir, "https://nas.synology.me/mo/sharing/AbCdEf", "", BE_LINK_UNSUPPORTED,
                 "06av-synology-link-invalid");
-    one_outcome(dir, pat_url("selfsign"), "album-pw", BE_LINK_SELFSIGNED, "06t-synology-trust");
-    CHECK(!secret_exists(dir));
-    CHECK(be_source_add(pat_url("selfsign"), "album-pw") == BE_OK);
-    CHECK(secret_exists(dir));
-    CHECK(be_source_drop("selfsign", 0) == BE_OK);
+    one_outcome(dir, pat_url("selfsign"), "album-pw", BE_LINK_SELFSIGNED, "06f-certificate-invalid");
+    CHECK(strcmp(pf_source_outcome_screen(BE_LINK_SELFSIGNED), "06f-certificate-invalid") == 0);
+    CHECK(strcmp(pf_source_outcome_screen(BE_LINK_SELFSIGNED), "06t-synology-trust") != 0);
     CHECK(!secret_exists(dir));
     one_outcome(dir, pat_url("share1"), "", BE_LINK_OK, "06s-synology-added");
     CHECK(!secret_exists(dir));
@@ -453,6 +520,50 @@ static void test_secrets(const char *dir) {
     pf_config_debug_fail(0);
 }
 
+static void test_pw_wiped(void) {
+    be_link_result_t got = BE_LINK_NONE;
+    const char *pw = "album-pw";
+    const char *ids[] = {"badcert", "expired", "offline", "relaydown", "selfsign", "notphoto", NULL};
+    int i;
+    be_source_script_wifi(1);
+    be_source_script_delay(0);
+    for (i = 0; ids[i]; i++) {
+        CHECK(be_source_check_link(pat_url(ids[i]), pw) == BE_OK);
+        CHECK(be_source_check_poll(0, &got) == 1);
+        CHECK(got != BE_LINK_OK);
+        CHECK(be_source_test_pw_clear() == 1);
+        CHECK(be_source_add(pat_url(ids[i]), pw) != BE_OK);
+    }
+    be_source_script_wifi(0);
+    CHECK(be_source_check_link(pat_url("share1"), pw) == BE_OK);
+    CHECK(be_source_check_poll(0, &got) == 1);
+    CHECK(got == BE_LINK_NO_WIFI);
+    CHECK(be_source_test_pw_clear() == 1);
+    CHECK(be_source_add(pat_url("share1"), pw) != BE_OK);
+    be_source_script_wifi(1);
+    CHECK(be_source_check_link(pat_url("share1"), "bad-password") == BE_OK);
+    CHECK(be_source_check_poll(0, &got) == 1 && got == BE_LINK_BAD_PASSWORD);
+    CHECK(be_source_test_pw_clear() == 1);
+    CHECK(be_source_check_link("https://gofile.me/d/AbCdEf", pw) == BE_OK);
+    CHECK(be_source_check_poll(0, &got) == 1 && got != BE_LINK_OK);
+    CHECK(be_source_test_pw_clear() == 1);
+
+    be_source_script_delay(5000);
+    CHECK(be_source_check_link(pat_url("share1"), pw) == BE_OK);
+    CHECK(be_source_check_poll(0, &got) == 0);
+    CHECK(be_source_test_pw_clear() == 0);
+    be_source_check_cancel();
+    CHECK(be_source_test_pw_clear() == 1);
+    be_source_script_delay(0);
+
+    CHECK(be_source_check_link(pat_url("share1"), pw) == BE_OK);
+    CHECK(be_source_check_poll(0, &got) == 1 && got == BE_LINK_OK);
+    CHECK(be_source_test_pw_clear() == 0);
+    CHECK(be_source_add(pat_url("share1"), pw) == BE_OK);
+    CHECK(be_source_test_pw_clear() == 1);
+    CHECK(be_source_drop("share1", 0) == BE_OK);
+}
+
 void test_source(int *n, int *fail, const char *dir) {
     g_n = n;
     g_fail = fail;
@@ -462,4 +573,5 @@ void test_source(int *n, int *fail, const char *dir) {
     CHECK(be_init(dir) == 0);
     test_outcomes(dir);
     test_secrets(dir);
+    test_pw_wiped();
 }

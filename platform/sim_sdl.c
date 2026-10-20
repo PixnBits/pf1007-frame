@@ -5,9 +5,18 @@
 #include "trace.h"
 
 #include <poll.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdint.h>
+#include <string.h>
 #include <unistd.h>
+
+/* No ready-file contract in the simulator. Wipe, then leave. */
+static void on_quit(int sig) {
+    (void)sig;
+    pf_app_wipe_secrets();
+    _exit(0);
+}
 
 static int poll_ms(uint32_t wait) {
     return (int)pf_poll_bound_ms(wait);
@@ -36,18 +45,26 @@ int main(int argc, char **argv) {
     }
     lv_sdl_mouse_create();
     pf_app_init(config, cli.photo_dir);
+    {
+        struct sigaction sa;
+        memset(&sa, 0, sizeof sa);
+        sa.sa_handler = on_quit;
+        sigemptyset(&sa.sa_mask);
+        sigaction(SIGTERM, &sa, NULL);
+    }
     if (cli.screen) pf_app_jump(cli.screen);
     else pf_app_start();
     for (;;) {
         uint32_t wait;
-        int wake, watch, wpa, nfd = 0;
-        struct pollfd fds[3];
+        int wake, watch, wpa, mon, nfd = 0;
+        struct pollfd fds[4];
         lv_next = lv_timer_handler();
         pf_app_idle();
         wait = pf_poll_bound_ms(pf_loop_wait_ms(lv_next, pf_app_next_ms()));
         wake = pf_app_wake_fd();
         watch = pf_app_watch_fd();
         wpa = pf_app_wpa_fd();
+        mon = pf_app_wpa_mon_fd();
         if (wake >= 0) {
             fds[nfd].fd = wake;
             fds[nfd].events = POLLIN;
@@ -66,6 +83,12 @@ int main(int argc, char **argv) {
             fds[nfd].revents = 0;
             nfd++;
         }
+        if (mon >= 0 && mon != wpa) {
+            fds[nfd].fd = mon;
+            fds[nfd].events = POLLIN;
+            fds[nfd].revents = 0;
+            nfd++;
+        }
         if (nfd > 0) {
             if (poll(fds, (nfds_t)nfd, poll_ms(wait)) > 0) {
                 int i;
@@ -73,7 +96,7 @@ int main(int argc, char **argv) {
                     if (!(fds[i].revents & (POLLIN | POLLERR | POLLHUP))) continue;
                     if (fds[i].fd == wake) pf_app_wake_drain();
                     if (fds[i].fd == watch) pf_app_watch_drain();
-                    if (fds[i].fd == wpa) pf_app_wpa_drain();
+                    if (fds[i].fd == wpa || fds[i].fd == mon) pf_app_wpa_drain();
                 }
             }
         } else if (wait > 0) {

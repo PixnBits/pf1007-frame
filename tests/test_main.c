@@ -31,6 +31,7 @@ void test_task4(int *n, int *fail);
 void test_net(int *n, int *fail);
 void test_wpa(int *n, int *fail);
 void test_source(int *n, int *fail, const char *dir);
+void test_status(int *n, int *fail);
 
 #define CHECK(cond) do { \
     g_n++; \
@@ -102,6 +103,81 @@ static int fake_name(const char *path, char *buf, size_t n, void *ud) {
         return 0;
     }
     return -1;
+}
+
+static int temp_opens_guarded(void) {
+    FILE *f = fopen("config/config.c", "r");
+    char line[1024];
+    int n = 0;
+    if (!f) return 0;
+    while (fgets(line, sizeof line, f)) {
+        if (!strstr(line, "open(tmp,")) continue;
+        if (!strstr(line, "O_NOFOLLOW") || !strstr(line, "O_CLOEXEC")) {
+            fclose(f);
+            return 0;
+        }
+        n++;
+    }
+    fclose(f);
+    return n == 2;
+}
+
+static int read_exact(const char *path, char *buf, size_t n) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    ssize_t r;
+    if (fd < 0 || n == 0) {
+        if (fd >= 0) close(fd);
+        return -1;
+    }
+    r = read(fd, buf, n);
+    close(fd);
+    return (int)r;
+}
+
+/* Both temp names are symlinks, so neither open may follow one. */
+static void test_config_temp_nofollow(void) {
+    char dir[] = "/tmp/pf1007-cfg-nf-XXXXXX";
+    char sentinel[512], link1[512], link2[512], dest[512], saved[512];
+    char got[8];
+    const char *prev;
+    int fd;
+    const char *body = "safe";
+    prev = pf_config_dir();
+    snprintf(saved, sizeof saved, "%s", prev ? prev : "");
+    CHECK(temp_opens_guarded());
+    if (!mkdtemp(dir)) {
+        CHECK(0);
+        return;
+    }
+    snprintf(sentinel, sizeof sentinel, "%s/sentinel", dir);
+    snprintf(link1, sizeof link1, "%s/.nofollow.txt.tmp.%d", dir, (int)getpid());
+    snprintf(link2, sizeof link2, "%s/.nofollow.txt.tmp.%d.%d", dir, (int)getpid(),
+             (int)strlen(body));
+    snprintf(dest, sizeof dest, "%s/nofollow.txt", dir);
+    fd = open(sentinel, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
+    CHECK(fd >= 0);
+    if (fd >= 0) {
+        CHECK(write(fd, "KEEP", 4) == 4);
+        close(fd);
+    }
+    CHECK(symlink(sentinel, link1) == 0);
+    CHECK(symlink(sentinel, link2) == 0);
+    pf_config_set_dir(dir);
+    CHECK(pf_config_write("nofollow.txt", body, strlen(body), 0) != 0);
+    CHECK(read_exact(sentinel, got, sizeof got) == 4);
+    CHECK(memcmp(got, "KEEP", 4) == 0);
+    CHECK(access(dest, F_OK) != 0);
+    CHECK(unlink(link2) == 0);
+    CHECK(pf_config_write("nofollow.txt", body, strlen(body), 0) == 0);
+    CHECK(read_exact(sentinel, got, sizeof got) == 4);
+    CHECK(memcmp(got, "KEEP", 4) == 0);
+    CHECK(read_exact(dest, got, sizeof got) == 4);
+    CHECK(memcmp(got, "safe", 4) == 0);
+    unlink(link1);
+    unlink(dest);
+    unlink(sentinel);
+    rmdir(dir);
+    if (saved[0]) pf_config_set_dir(saved);
 }
 
 static void test_input(const char *dir) {
@@ -214,10 +290,15 @@ static void test_input(const char *dir) {
     CHECK(pf_power_tick(&pwr, 7500) == PF_PWR_LONG);
     CHECK(pf_power_tick(&pwr, 7600) == PF_PWR_NONE);
     CHECK(pf_power_event(&pwr, 8000, 0) == PF_PWR_NONE);
+    CHECK(pf_power_event(&pwr, 9000, 1) == PF_PWR_NONE);
+    CHECK(pf_power_event(&pwr, 10500, 0) == PF_PWR_LONG);
+    CHECK(pf_power_event(&pwr, 11000, 1) == PF_PWR_NONE);
+    CHECK(pf_power_event(&pwr, 13200, 0) == PF_PWR_LONG);
 }
 
 void test_task2(int *n, int *fail);
 void test_task3(int *n, int *fail);
+void test_task5(int *n, int *fail);
 
 static void test_backend(const char *dir) {
     be_wifi_t nets[8];
@@ -1046,6 +1127,27 @@ static void test_frame_wait(void) {
         CHECK(np == 1);
         CHECK(ix_touch == -1 && ix_power == 0);
         CHECK(ix_timer == -1 && ix_wake == -1 && ix_watch == -1 && ix_wpa == -1);
+        {
+            /* wpa monitor socket: slot after wpa, skipped when it is the command fd. */
+            struct pollfd f7[7];
+            int ix_mon = 7, pw[2];
+            CHECK(pipe(pw) == 0);
+            write(pw[1], "x", 1);
+            pr = pf_frame_wait_ex(pipes[0][0], pipes[1][0], tfd, pipes[2][0], pipes[3][0],
+                                  pipes[4][0], pw[0], 0, f7, 7, &np, &ix_touch, &ix_power,
+                                  &ix_timer, &ix_wake, &ix_watch, &ix_wpa, &ix_mon);
+            CHECK(np == 7 && ix_wpa == 5 && ix_mon == 6);
+            CHECK(pr >= 1 && (f7[ix_mon].revents & POLLIN));
+            pr = pf_frame_wait_ex(-1, -1, -1, -1, -1, pipes[4][0], pipes[4][0], 0, f7, 7, &np,
+                                  &ix_touch, &ix_power, &ix_timer, &ix_wake, &ix_watch,
+                                  &ix_wpa, &ix_mon);
+            CHECK(np == 1 && ix_wpa == 0 && ix_mon == -1);
+            pr = pf_frame_wait_ex(-1, -1, -1, -1, -1, -1, -1, 0, f7, 7, &np, &ix_touch,
+                                  &ix_power, &ix_timer, &ix_wake, &ix_watch, &ix_wpa, &ix_mon);
+            CHECK(np == 0 && ix_mon == -1);
+            close(pw[0]);
+            close(pw[1]);
+        }
         for (attempt = 0; attempt < 4 && !caught; attempt++)
             caught = sigterm_during_wait(tfd);
         CHECK(caught);
@@ -1069,6 +1171,7 @@ int main(void) {
     snprintf(sub, sizeof sub, "%s/cfg", dir);
     mkdir(sub, 0755);
     test_config(sub);
+    test_config_temp_nofollow();
     test_input(dir);
     snprintf(sub, sizeof sub, "%s/be", dir);
     mkdir(sub, 0755);
@@ -1077,6 +1180,7 @@ int main(void) {
     test_task3(&g_n, &g_fail);
     test_follow(&g_n, &g_fail);
     test_task4(&g_n, &g_fail);
+    test_task5(&g_n, &g_fail);
     test_net(&g_n, &g_fail);
     test_sec(&g_n, &g_fail);
     snprintf(sub, sizeof sub, "%s/ready", dir);
@@ -1094,6 +1198,7 @@ int main(void) {
     snprintf(sub, sizeof sub, "%s/srcui", dir);
     mkdir(sub, 0755);
     test_source(&g_n, &g_fail, sub);
+    test_status(&g_n, &g_fail);
     printf("%d tests, %d failures\n", g_n, g_fail);
     return g_fail ? 1 : 0;
 }

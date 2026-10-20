@@ -8,6 +8,8 @@
 #include "type.h"
 #include "boot.h"
 #include "prescale.h"
+#include "status.h"
+#include "catalog.h"
 #include "theme.h"
 #include "fonts.h"
 #include "kbd.h"
@@ -620,6 +622,149 @@ static int idle_checks(void) {
     return 0;
 }
 
+static char g_fix_sync[96];
+static char g_fix_ready[96];
+static char g_fix_full[96];
+static char g_fix_problem[96];
+static char g_fix_count[32];
+static char g_fix_space[64];
+static char g_fix_saved[64];
+
+/* Same bytes as the layout when the provider is fed the design numbers. */
+static const char *fix_text(const pf_el_t *el, const char *layout_text, void *ud) {
+    const char *id = ud;
+    const char *name = pf_str(el->name);
+    (void)layout_text;
+    if (!id || !name) return NULL;
+    if (strcmp(id, "05y-settings-sources-syncing") == 0) {
+        if (strcmp(name, "src[0].sub") == 0) return g_fix_sync;
+        if (strcmp(name, "src[1].sub") == 0) return g_fix_ready;
+    } else if (strcmp(id, "07y-source-detail-syncing") == 0) {
+        if (strcmp(name, "info[5].value") == 0) return g_fix_sync;
+    } else if (strcmp(id, "07z-source-storage-full") == 0) {
+        if (strcmp(name, "info[2].value") == 0) return g_fix_full;
+        if (strcmp(name, "info[3].value") == 0) return g_fix_problem;
+    } else if (strcmp(id, "09-done") == 0) {
+        if (strcmp(name, "progress.count") == 0) return g_fix_count;
+    } else if (strcmp(id, "32-settings-about") == 0) {
+        if (strcmp(name, "about[3].value") == 0) return g_fix_space;
+        if (strcmp(name, "about[4].value") == 0) return g_fix_saved;
+    }
+    return NULL;
+}
+
+static const char *el_by_name(const pf_layout_t *L, const char *name) {
+    int i;
+    for (i = 0; i < L->n; i++) {
+        if (strcmp(pf_str(L->els[i].name), name) == 0) return pf_str(L->els[i].text);
+    }
+    return NULL;
+}
+
+static int text_eq(const pf_layout_t *L, const char *name, const char *want) {
+    const char *got = el_by_name(L, name);
+    if (!got || strcmp(got, want) != 0) {
+        fprintf(stderr, "fixture %s %s got \"%s\" want \"%s\"\n",
+                pf_str(L->id), name, got ? got : "(missing)", want);
+        return 1;
+    }
+    return 0;
+}
+
+static int progress_is_250(const pf_layout_t *L) {
+    int i, saw = 0;
+    for (i = 0; i < L->n; i++) {
+        const pf_el_t *e = &L->els[i];
+        int v;
+        if (e->kind != PF_EL_PROGRESS) continue;
+        saw = 1;
+        v = (e->flags & PF_F_PROGRESS) ? e->aux : 0;
+        if (v != 250) return 1;
+    }
+    return saw ? 0 : 1;
+}
+
+static int paint_same(const char *id, int progress, uint8_t *shot, uint8_t *live) {
+    const pf_layout_t *L = pf_layout_get(id, 0);
+    pf_render_opts_t opt;
+    lv_obj_t *old;
+    if (!L || ensure(1280, 800) != 0) return 1;
+    memset(g_px, 0, (size_t)g_stride * 800u);
+    old = lv_screen_active();
+    pf_shot_opts(&opt, 1);
+    pf_render_layout(L, &opt);
+    drop_old(old);
+    grab(shot);
+    memset(g_px, 0, (size_t)g_stride * 800u);
+    old = lv_screen_active();
+    pf_shot_opts(&opt, 1);
+    opt.text_for = fix_text;
+    opt.text_ud = (void *)id;
+    if (progress) {
+        opt.progress_override = 1;
+        opt.progress_permille = 250;
+    }
+    pf_render_layout(L, &opt);
+    drop_old(old);
+    grab(live);
+    return rows_differ(shot, live, id);
+}
+
+static int status_fixtures(uint8_t *shot, uint8_t *live) {
+    const pf_layout_t *y, *detail, *full, *done, *about;
+    struct tm tm;
+    time_t now, tonight;
+    char saved[64], space[64];
+    if (ensure(1280, 800) != 0) return 1;
+    now = time(NULL);
+    localtime_r(&now, &tm);
+    tm.tm_hour = 22;
+    tm.tm_min = 41;
+    tm.tm_sec = 0;
+    tm.tm_isdst = -1;
+    tonight = mktime(&tm);
+    pf_status_syncing_line(340, 1284, g_fix_sync, sizeof g_fix_sync);
+    pf_status_ready_line(212, tonight, now, 0, g_fix_ready, sizeof g_fix_ready);
+    pf_status_full_photos_line(1180, 1284, g_fix_full, sizeof g_fix_full);
+    pf_status_full_status(g_fix_problem, sizeof g_fix_problem);
+    pf_status_progress_count(12, 48, g_fix_count, sizeof g_fix_count);
+    if (pf_status_progress_permille(12, 48) != 250) return 1;
+    if (pf_about_format(1284, 3150000000ull, 5050000000ull, 7250000000ull,
+                        saved, sizeof saved, space, sizeof space) != 0)
+        return 1;
+    snprintf(g_fix_saved, sizeof g_fix_saved, "%s", saved);
+    snprintf(g_fix_space, sizeof g_fix_space, "%s", space);
+    y = pf_layout_get("05y-settings-sources-syncing", 0);
+    detail = pf_layout_get("07y-source-detail-syncing", 0);
+    full = pf_layout_get("07z-source-storage-full", 0);
+    done = pf_layout_get("09-done", 0);
+    about = pf_layout_get("32-settings-about", 0);
+    if (!y || !detail || !full || !done || !about) return 1;
+    if (text_eq(y, "src[0].sub", g_fix_sync) || text_eq(y, "src[1].sub", g_fix_ready) ||
+        text_eq(y, "src[0].status", "Syncing") || text_eq(y, "src[1].status", "Ready") ||
+        text_eq(detail, "info[5].value", g_fix_sync) ||
+        text_eq(detail, "info[4].value", "First copy still running") ||
+        text_eq(full, "info[2].value", g_fix_full) ||
+        text_eq(full, "info[3].value", g_fix_problem) ||
+        text_eq(done, "progress.count", g_fix_count) || progress_is_250(done) ||
+        text_eq(about, "about[3].value", g_fix_space) ||
+        text_eq(about, "about[4].value", g_fix_saved) ||
+        text_eq(about, "about[5].value", "Today, 9:12 AM"))
+        return 1;
+    pf_saved_usage_test_hook(1, 1284, 3150000000ull, 5050000000ull, 7250000000ull);
+    if (paint_same("05y-settings-sources-syncing", 0, shot, live) ||
+        paint_same("07y-source-detail-syncing", 0, shot, live) ||
+        paint_same("07z-source-storage-full", 0, shot, live) ||
+        paint_same("09-done", 1, shot, live) ||
+        paint_same("32-settings-about", 0, shot, live)) {
+        pf_saved_usage_test_hook(0, 0, 0, 0, 0);
+        return 1;
+    }
+    pf_saved_usage_test_hook(0, 0, 0, 0, 0);
+    printf("status fixtures ok\n");
+    return 0;
+}
+
 /* Every landscape --screen framebuffer against the screenshot renderer. */
 static int match_screens(void) {
     char dir[] = "/tmp/pf1007-match-XXXXXX";
@@ -715,6 +860,7 @@ static int match_screens(void) {
     if (zorder_checks() != 0) return 1;
     if (fit_checks() != 0) return 1;
     if (idle_checks() != 0) return 1;
+    if (status_fixtures(shot, live) != 0) return 1;
     printf("match %d\n", n);
     free(shot);
     free(live);

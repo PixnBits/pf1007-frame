@@ -21,9 +21,12 @@
 #include "mbedtls/ctr_drbg.h"
 #include "mbedtls/entropy.h"
 #include "mbedtls/pk.h"
+#include "mbedtls/sha256.h"
 #include "mbedtls/ssl.h"
 #include "mbedtls/x509_crt.h"
 #include "psa/crypto.h"
+
+#include "src/net/ca.h"
 
 struct pf_mock {
     pf_mock_opt opt;
@@ -677,8 +680,18 @@ static int handle_request(pf_mock *m, mbedtls_ssl_context *ssl, const char *meth
         if (ok_pw && ok_id) m->stats.password_ok++;
         if (got_share[0]) snprintf(m->stats.seen_login_sharing, sizeof m->stats.seen_login_sharing, "%s", got_share);
         pthread_mutex_unlock(&m->mu);
-        if (!ok_pw || !ok_id || opt.login_code == 1001)
+        if (!ok_pw || opt.login_code == 1001)
             return reply(ssl, 200, NULL, bad, strlen(bad), "application/json");
+        if (!ok_id || opt.login_code != 0) {
+            char denied[96];
+            int code = opt.login_code;
+            int dn;
+            if (!ok_id && code == 0) code = 404;
+            dn = snprintf(denied, sizeof denied,
+                          "{\"success\":false,\"error\":{\"code\":%d}}", code);
+            if (dn < 0 || (size_t)dn >= sizeof denied) dn = 0;
+            return reply(ssl, 200, NULL, denied, (size_t)dn, "application/json");
+        }
         snprintf(sidhdr, sizeof sidhdr, "Set-Cookie: sharing_sid=%s; Path=/; HttpOnly\r\n", opt.sid ? opt.sid : "");
         return reply(ssl, 200, sidhdr, ok, strlen(ok), "application/json");
     }
@@ -1215,6 +1228,51 @@ int pf_mock_https_port(const pf_mock *m) { return m ? m->https_port : 0; }
 int pf_mock_dns_port(const pf_mock *m) { return m ? m->dns_port : 0; }
 int pf_mock_sntp_port(const pf_mock *m) { return m ? m->sntp_port : 0; }
 const char *pf_mock_ca_path(const pf_mock *m) { return m ? m->ca_path : ""; }
+
+int pf_mock_arm_ca(const pf_mock *m) {
+    const char *path = pf_mock_ca_path(m);
+    FILE *f;
+    unsigned char *buf = NULL;
+    unsigned char dig[32];
+    long sz;
+    size_t n;
+    if (!path || !path[0]) {
+        pf_ca_test_hook(NULL, NULL, 0);
+        return -1;
+    }
+    f = fopen(path, "rb");
+    if (!f) {
+        pf_ca_test_hook(NULL, NULL, 0);
+        return -1;
+    }
+    if (fseek(f, 0, SEEK_END) != 0) {
+        fclose(f);
+        pf_ca_test_hook(NULL, NULL, 0);
+        return -1;
+    }
+    sz = ftell(f);
+    if (sz <= 0 || sz > 1024 * 1024 || fseek(f, 0, SEEK_SET) != 0) {
+        fclose(f);
+        pf_ca_test_hook(NULL, NULL, 0);
+        return -1;
+    }
+    buf = (unsigned char *)malloc((size_t)sz);
+    if (!buf) {
+        fclose(f);
+        pf_ca_test_hook(NULL, NULL, 0);
+        return -1;
+    }
+    n = fread(buf, 1, (size_t)sz, f);
+    fclose(f);
+    if (n != (size_t)sz || mbedtls_sha256(buf, n, dig, 0) != 0) {
+        free(buf);
+        pf_ca_test_hook(NULL, NULL, 0);
+        return -1;
+    }
+    free(buf);
+    pf_ca_test_hook(path, dig, 1);
+    return 0;
+}
 const char *pf_mock_wrong_ca_path(const pf_mock *m) { return m ? m->wrong_ca : ""; }
 
 int pf_mock_socket_inodes(const pf_mock *m, unsigned long *out, int cap) {

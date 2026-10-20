@@ -15,7 +15,7 @@ typedef struct {
     const char *sharing_id;
     const char *password;
     const char *sid;
-    int login_code;       /* 1001 or 0 */
+    int login_code;       /* 0 ok, 1001 wrong password, any other code when the password and id match */
     int list_101;         /* 0 off, 1 once, 2 always */
     int n_items;
     int video_last;
@@ -78,6 +78,8 @@ int pf_mock_https_port(const pf_mock *m);
 int pf_mock_dns_port(const pf_mock *m);
 int pf_mock_sntp_port(const pf_mock *m);
 const char *pf_mock_ca_path(const pf_mock *m);
+/* Points the CA hook at this mock's CA and its sha256. 0 armed, -1 failed. */
+int pf_mock_arm_ca(const pf_mock *m);
 const char *pf_mock_wrong_ca_path(const pf_mock *m);
 int pf_mock_tids(const pf_mock *m, int *out, int cap);
 /* Inodes of the harness listen/UDP sockets. Threads share one fd table,

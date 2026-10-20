@@ -560,7 +560,9 @@ static pf_pwr_action_t classify_release(pf_power_t *p, int64_t t_ms) {
     if (p->long_fired) return PF_PWR_NONE;
     if (dt < 1000) return PF_PWR_SHORT;
     if (dt < 1500) return PF_PWR_DEAD;
-    return PF_PWR_NONE;
+    /* The hold already crossed 1500 ms. A late read must not swallow it. */
+    p->long_fired = 1;
+    return PF_PWR_LONG;
 }
 
 pf_pwr_action_t pf_power_tick(pf_power_t *p, int64_t t_ms) {

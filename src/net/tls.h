@@ -21,6 +21,13 @@ typedef struct {
 } pf_tls_opts;
 
 int pf_tls_handshake(pf_tls **out, const pf_tls_opts *opt);
+/* 1 only when flags is exactly MBEDTLS_X509_BADCERT_NOT_TRUSTED.
+   Any other bit, including combined with NOT_TRUSTED, is 0. */
+int pf_tls_verify_flags_selfsigned(uint32_t flags);
+/* 1 when this thread's last handshake failed verify with only NOT_TRUSTED.
+   A timeout or a handshake that never reached verify returns 0. Does not
+   change the handshake result. */
+int pf_tls_verify_was_selfsigned(void);
 /* After pf_tls_handshake returned 0. *out is the latest notBefore across
    the leaf and the intermediates mbedtls verified. The trust anchor is
    not included, and a certificate that was sent but is not in that chain

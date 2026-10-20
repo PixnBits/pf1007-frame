@@ -116,7 +116,10 @@ be_status_t be_source_drop(const char *id, int keep_photos) {
 
 be_status_t be_source_status(const char *id, be_source_status_t *out) {
     (void)id;
-    if (out) memset(out, 0, sizeof *out);
+    if (out) {
+        memset(out, 0, sizeof *out);
+        out->progress_permille = -1;
+    }
     return BE_NOT_IMPLEMENTED;
 }
 
@@ -127,3 +130,12 @@ void be_source_script_sync(const char *id, be_sync_t state) {
     (void)id;
     (void)state;
 }
+
+void be_source_script_photos(const char *id, int n) {
+    (void)id;
+    (void)n;
+}
+
+void be_source_test_use_live(int on) { (void)on; }
+
+int be_source_test_pw_clear(void) { return 1; }

@@ -4,6 +4,7 @@
 #include "backend.h"
 
 int pf_store_init(const char *dir);
+void pf_store_prefs_defaults(be_prefs_t *prefs);
 int pf_store_prefs_get(be_prefs_t *prefs);
 int pf_store_prefs_set(const be_prefs_t *prefs);
 int pf_store_sources(be_source_t *out, int cap, int *n);

@@ -188,7 +188,7 @@ static void test_wait(void) {
 static void test_screens(void) {
     FILE *f;
     char line[256];
-    char ids[64][64];
+    char ids[80][64];
     int n = 0;
     int i;
     pf_cli_t o;
@@ -210,8 +210,8 @@ static void test_screens(void) {
         if (!at) continue;
         len = (size_t)(at - (q + 1));
         if (len == 0 || len >= sizeof ids[0]) continue;
-        if (n >= 64) {
-            n = 65;
+        if (n >= 80) {
+            n = 81;
             break;
         }
         memcpy(ids[n], q + 1, len);
@@ -220,7 +220,7 @@ static void test_screens(void) {
     }
     fclose(f);
     CHECK(n == pf_screen_count());
-    CHECK(n == 64);
+    CHECK(n == 65);
     for (i = 0; i < n; i++) CHECK(strcmp(pf_screen_name(i), ids[i]) == 0);
     CHECK(pf_screen_find("03-wifi-password") >= 0);
     CHECK(pf_screen_find("20t-tap-controls") >= 0);
@@ -233,6 +233,7 @@ static void test_screens(void) {
     CHECK(pf_screen_find("06-add-source") < 0);
     CHECK(pf_screen_find("06a-synology-form") >= 0);
     CHECK(pf_screen_find("06kp-synology-password") >= 0);
+    CHECK(pf_screen_find("06tm-clock-closed") >= 0);
 
     CHECK(pf_cli_parse(2, list_av, &o) == 0 && o.list == 1 && o.screen == NULL);
     CHECK(pf_cli_parse(5, ok_av, &o) == 0);

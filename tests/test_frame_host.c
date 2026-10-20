@@ -10,6 +10,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <ftw.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -164,6 +165,19 @@ static void drive_connect(mock_t *m) {
     }
 }
 
+static int rm_cb(const char *path, const struct stat *st, int type, struct FTW *ft) {
+    (void)st;
+    (void)ft;
+    if (type == FTW_DP || type == FTW_D) rmdir(path);
+    else unlink(path);
+    return 0;
+}
+
+static int finish(const char *root, int rc) {
+    if (root && root[0]) nftw(root, rm_cb, 16, FTW_DEPTH | FTW_PHYS);
+    return rc;
+}
+
 int main(void) {
     char root[] = "/tmp/pf1007-fh-XXXXXX";
     char cfg[160], photos[160], defs[160], ctrl[180], resolv[180];
@@ -181,7 +195,8 @@ int main(void) {
     snprintf(defs, sizeof defs, "%s/defs", root);
     snprintf(ctrl, sizeof ctrl, "%s/ctrl", root);
     snprintf(resolv, sizeof resolv, "%s/resolv.conf", root);
-    if (mkdir(cfg, 0755) != 0 || mkdir(photos, 0755) != 0 || mkdir(defs, 0755) != 0) return 1;
+    if (mkdir(cfg, 0755) != 0 || mkdir(photos, 0755) != 0 || mkdir(defs, 0755) != 0)
+        return finish(root, 1);
     {
         int fd = open(resolv, O_CREAT | O_WRONLY, 0644);
         if (fd >= 0) close(fd);
@@ -192,13 +207,30 @@ int main(void) {
     setenv("PF_RESOLV_CONF", resolv, 1);
     setenv("PF_DEFAULTS_DIR", defs, 1);
     unsetenv("PF_TRACE");
-    if (open_disp() != 0) return 1;
+    if (open_disp() != 0) return finish(root, 1);
     pf_app_test_set_clock(fake_now);
     pf_app_init(cfg, photos);
 
     CHECK(be_wifi_drives_link() == 1);
-    CHECK(be_source_check_link("https://share1.quickconnect.to/mo/sharing/AbCdEf", "secret") ==
-          BE_NOT_IMPLEMENTED);
+    /* Link is down, so the live fetcher finishes immediately and does not
+       write the share secret or keep the password. */
+    CHECK(be_wifi_link_up() == 0);
+    {
+        be_link_result_t got = BE_LINK_NONE;
+        char secret[200];
+        struct stat st;
+        int ready;
+        CHECK(be_source_check_link("https://share1.quickconnect.to/mo/sharing/AbCdEf", "secret") ==
+              BE_OK);
+        ready = be_source_check_poll(g_ms, &got);
+        if (!ready) be_source_check_cancel();
+        CHECK(ready == 1);
+        CHECK(got == BE_LINK_NO_WIFI);
+        CHECK(be_source_add("https://share1.quickconnect.to/mo/sharing/AbCdEf", "secret") == BE_ERR);
+        CHECK(be_source_test_pw_clear() == 1);
+        snprintf(secret, sizeof secret, "%s/secrets/synology.conf", cfg);
+        CHECK(stat(secret, &st) != 0);
+    }
 
     pf_app_test_open_wifi();
     pf_app_idle();
@@ -217,11 +249,11 @@ int main(void) {
 
     if (pf_prescale_file("out/test-photos/small.jpg", photos, "one", "Album") != 0) {
         fprintf(stderr, "prescale failed\n");
-        return 1;
+        return finish(root, 1);
     }
     t0 = g_ms;
     pf_app_test_launch(cfg, photos, 1, 3600, 0);
-    if (pump_show() != 0) return 1;
+    if (pump_show() != 0) return finish(root, 1);
     CHECK(strcmp(pf_app_test_live(), "20-slideshow") == 0);
     g_ms = t0 + 120000;
     pf_app_idle();
@@ -234,8 +266,8 @@ int main(void) {
     pf_app_shutdown();
     if (g_fail) {
         fprintf(stderr, "frame host %d failures\n", g_fail);
-        return 1;
+        return finish(root, 1);
     }
     printf("frame host ok\n");
-    return 0;
+    return finish(root, 0);
 }

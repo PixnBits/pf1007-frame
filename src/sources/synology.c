@@ -9,6 +9,8 @@
 
 #include "config.h"
 #include "prescale.h"
+#include "prescale_run.h"
+#include "status.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -29,8 +31,9 @@
 
 enum { INDEX_CAP = 4096, PAGE_CAP = 100, JSON_CAP = 1024 * 1024, BACKOFF_CAP = 900 };
 
-/* Per-item body skip. Not a PF_SY_* state and not the API code 101. */
-enum { SY_ITEM_SKIP = 32 };
+/* Per-item body skip. Not a PF_SY_* state and not the API code 101.
+   UNSUPPORTED is HEIC: not a failure and not a skip. */
+enum { SY_ITEM_SKIP = 32, SY_ITEM_UNSUPPORTED = 33 };
 
 typedef struct {
     char id[64];
@@ -63,6 +66,7 @@ const char *pf_synology_state_name(int st) {
     case PF_SY_NOT_SUPPORTED: return "not_supported";
     case PF_SY_GOFILE: return "gofile";
     case PF_SY_STORAGE_FULL: return "storage_full";
+    case PF_SY_RELAY: return "relay_down";
     default: return "fail";
     }
 }
@@ -251,28 +255,6 @@ static int json_quote(const char *s, char *out, size_t n) {
     return 0;
 }
 
-static int lower_eq(const char *s, size_t n, const char *lit) {
-    size_t i;
-    for (i = 0; lit[i]; i++) {
-        unsigned char c;
-        if (i >= n) return 0;
-        c = (unsigned char)s[i];
-        if (c >= 'A' && c <= 'Z') c = (unsigned char)(c - 'A' + 'a');
-        if (c != (unsigned char)lit[i]) return 0;
-    }
-    return i == n;
-}
-
-static int contains_ci(const char *s, size_t n, const char *lit) {
-    size_t ln = strlen(lit);
-    size_t i;
-    if (ln == 0 || n < ln) return 0;
-    for (i = 0; i + ln <= n; i++) {
-        if (lower_eq(s + i, ln, lit)) return 1;
-    }
-    return 0;
-}
-
 static int is_alnum_c(unsigned char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
 }
@@ -305,234 +287,81 @@ static int share_code_ok(const char *s) {
     return 1;
 }
 
-static int is_ipv4(const char *s, size_t n) {
-    int parts = 0;
-    size_t i = 0;
-    if (n == 0 || n > 15) return 0;
-    while (i < n && parts < 4) {
-        unsigned int v = 0;
-        int digits = 0;
-        if (s[i] < '0' || s[i] > '9') return 0;
-        while (i < n && s[i] >= '0' && s[i] <= '9') {
-            v = v * 10u + (unsigned)(s[i] - '0');
-            if (v > 255) return 0;
-            i++;
-            digits++;
-            if (digits > 3) return 0;
-        }
-        parts++;
-        if (parts == 4) return i == n;
-        if (i >= n || s[i] != '.') return 0;
-        i++;
-    }
-    return 0;
-}
-
-static int host_is_gofile(const char *host, size_t n) {
-    /* gofile.me is 9 characters. A subdomain ends with ".gofile.me". */
-    if (lower_eq(host, n, "gofile.me")) return 1;
-    if (n >= 11 && host[n - 10] == '.' && lower_eq(host + (n - 9), 9, "gofile.me")) return 1;
-    return 0;
-}
-
-/* 0 when the host is not an exact QuickConnect form. Writes the ID on success. */
-static int qc_host_id(const char *host, size_t n, char *qc_id, size_t qc_n) {
-    const char *lab[5];
-    size_t ln[5];
-    int count = 0;
-    size_t i = 0;
-    const char *id;
-    size_t idn;
-    if (n == 0 || host[n - 1] == '.') return 0;
-    while (i < n) {
-        size_t start = i;
-        if (count >= 5) return 0;
-        while (i < n && host[i] != '.') i++;
-        if (i == start) return 0;
-        lab[count] = host + start;
-        ln[count] = i - start;
-        count++;
-        if (i < n && host[i] == '.') i++;
-    }
-    if (count == 3 && lower_eq(lab[1], ln[1], "quickconnect") && lower_eq(lab[2], ln[2], "to")) {
-        id = lab[0];
-        idn = ln[0];
-    } else if (count == 4 && lower_eq(lab[2], ln[2], "quickconnect") && lower_eq(lab[3], ln[3], "to") &&
-               label_ok(lab[1], ln[1])) {
-        id = lab[0];
-        idn = ln[0];
-    } else {
-        return 0;
-    }
-    if (!label_ok(id, idn) || idn + 1 > qc_n) return 0;
-    memcpy(qc_id, id, idn);
-    qc_id[idn] = 0;
-    return 1;
-}
-
-/* Extra path after the share code: safe segments only. Stops at ? or #. */
-static int extra_path_ok(const char *p) {
-    if (*p == 0 || *p == '?' || *p == '#') return 1;
-    if (*p != '/') return 0;
-    while (*p && *p != '?' && *p != '#') {
-        const char *seg;
-        size_t sl;
-        if (*p != '/') return 0;
-        p++;
-        seg = p;
-        while (*p && *p != '/' && *p != '?' && *p != '#') {
-            unsigned char c = (unsigned char)*p;
-            if (c == '\\' || c == ' ' || c == '@' || c == '%' || c < 0x20 || c == 0x7f) return 0;
-            p++;
-        }
-        sl = (size_t)(p - seg);
-        if (sl == 0) return 0;
-        if (sl == 1 && seg[0] == '.') return 0;
-        if (sl == 2 && seg[0] == '.' && seg[1] == '.') return 0;
-    }
-    return 1;
-}
-
-static int path_share_code(const char *path, char *sharing, size_t sharing_n) {
-    const char *code;
-    size_t cn = 0, i;
-    if (!path || path[0] != '/') return 0;
-    if (strncmp(path, "/photo/mo/sharing/", 18) == 0) code = path + 18;
-    else if (strncmp(path, "/mo/sharing/", 12) == 0) code = path + 12;
-    else return 0;
-    while (code[cn] && code[cn] != '/' && code[cn] != '?' && code[cn] != '#') cn++;
-    if (cn < 6 || cn > 64 || cn + 1 > sharing_n) return 0;
-    for (i = 0; i < cn; i++) {
-        if (!is_alnum_c((unsigned char)code[i])) return 0;
-    }
-    if (!extra_path_ok(code + cn)) return 0;
-    memcpy(sharing, code, cn);
-    sharing[cn] = 0;
-    return 1;
-}
-
 int pf_synology_parse_share_url(const char *url, char *qc_id, size_t qc_n,
                                 char *sharing_id, size_t sharing_n) {
-    char buf[257];
-    const char *auth, *auth_end, *hostport, *path, *host;
-    size_t n, i, host_n;
-    int has_user = 0, has_scheme = 0, https = 0, saw_port = 0;
-    char portbuf[8];
-    char qc[64], share[65];
-
-    if (qc_id && qc_n > 0) qc_id[0] = 0;
-    if (sharing_id && sharing_n > 0) sharing_id[0] = 0;
-    if (!url || !qc_id || qc_n < 64 || !sharing_id || sharing_n < 65) return PF_SHARE_URL_BAD;
-
-    /* The whole link is printable ASCII. Spaces and controls are bad_config,
-       including on a gofile host. Query and fragment are still ignored. */
-    n = strlen(url);
-    if (n == 0 || n > 256) return PF_SHARE_URL_BAD;
-    for (i = 0; i < n; i++) {
-        unsigned char c = (unsigned char)url[i];
-        if (c < 0x21 || c > 0x7e) return PF_SHARE_URL_BAD;
-    }
-    memcpy(buf, url, n);
-    buf[n] = 0;
-
-    {
-        const char *sep = strstr(buf, "://");
-        if (sep) {
-            has_scheme = 1;
-            https = lower_eq(buf, (size_t)(sep - buf), "https");
-            auth = sep + 3;
-        } else {
-            auth = buf;
-        }
-    }
-    if (!auth[0]) return PF_SHARE_URL_BAD;
-
-    auth_end = auth;
-    while (*auth_end && *auth_end != '/' && *auth_end != '?' && *auth_end != '#') auth_end++;
-    path = (*auth_end == '/') ? auth_end : NULL;
-
-    {
-        const char *at = NULL;
-        const char *q;
-        for (q = auth; q < auth_end; q++) {
-            if (*q == '@') at = q;
-        }
-        if (at) {
-            has_user = 1;
-            hostport = at + 1;
-        } else {
-            hostport = auth;
-        }
-    }
-    if (hostport >= auth_end) return PF_SHARE_URL_BAD;
-    if (hostport[0] == '[') return PF_SHARE_URL_BAD;
-
-    {
-        int colons = 0;
-        const char *c;
-        const char *colon = NULL;
-        for (c = hostport; c < auth_end; c++) {
-            if (*c == ':') {
-                colons++;
-                colon = c;
-            }
-        }
-        if (colons > 1) return PF_SHARE_URL_BAD;
-        if (colons == 1) {
-            size_t pn;
-            host = hostport;
-            host_n = (size_t)(colon - hostport);
-            saw_port = 1;
-            pn = (size_t)(auth_end - colon - 1);
-            if (pn == 0 || pn >= sizeof portbuf) return PF_SHARE_URL_BAD;
-            memcpy(portbuf, colon + 1, pn);
-            portbuf[pn] = 0;
-        } else {
-            host = hostport;
-            host_n = (size_t)(auth_end - hostport);
-        }
-    }
-    if (host_n == 0 || host_n > 253) return PF_SHARE_URL_BAD;
-
-    /* gofile.me is rejected before scheme, userinfo, and port, and is never fetched. */
-    if (host_is_gofile(host, host_n)) return PF_SHARE_URL_GOFILE;
-    if (has_user) return PF_SHARE_URL_BAD;
-    if (!has_scheme || !https) return PF_SHARE_URL_BAD;
-    if (saw_port && strcmp(portbuf, "443") != 0) return PF_SHARE_URL_BAD;
-    if (is_ipv4(host, host_n)) return PF_SHARE_URL_BAD;
-
-    if (qc_host_id(host, host_n, qc, sizeof qc)) {
-        if (!path || !path_share_code(path, share, sizeof share)) return PF_SHARE_URL_BAD;
-        memcpy(qc_id, qc, strlen(qc) + 1);
-        memcpy(sharing_id, share, strlen(share) + 1);
-        return PF_SHARE_URL_OK;
-    }
-    if (contains_ci(host, host_n, "quickconnect")) return PF_SHARE_URL_BAD;
-    {
-        char htmp[254];
-        if (host_n >= sizeof htmp) return PF_SHARE_URL_BAD;
-        memcpy(htmp, host, host_n);
-        htmp[host_n] = 0;
-        if (host_ok(htmp)) return PF_SHARE_URL_NOT_SUPPORTED;
-    }
-    return PF_SHARE_URL_BAD;
+    return pf_share_url_classify(url, qc_id, qc_n, sharing_id, sharing_n, NULL, 0);
 }
 
-/* Format skips in the current hour. fail_count stays the password backoff. */
+
+/* Format skips in the current hour. fail_count stays the password backoff.
+   Optional keys follow photo_problem so a six-key reader still matches. */
 static int g_skip_n;
 static time_t g_skip_since;
 static int g_photo_problem;
+static char g_hold_state[32];
+static long g_last_ok;
+static int g_in_progress = -1;
+static int g_total = -1;
+static int g_syncing;
+static long g_bad_since;
+static int g_sync_fails;
+static int g_unsupported;
+
+/* total < 0 means the count is not known yet. */
+static void clamp_progress(void) {
+    if (g_total < 0) return;
+    if (g_in_progress < 0) g_in_progress = 0;
+    if (g_in_progress > g_total) g_in_progress = g_total;
+}
+
+static void write_named(const char *name, time_t until, int fails) {
+    char buf[768];
+    const char *stname = (name && name[0]) ? name : "fail";
+    int n;
+    clamp_progress();
+    n = snprintf(buf, sizeof buf,
+                     "state=%s\nbackoff_until=%ld\nfail_count=%d\n"
+                     "skip_n=%d\nskip_since=%ld\nphoto_problem=%d\n"
+                     "last_ok=%ld\nin_progress=%d\ntotal=%d\n"
+                     "syncing=%d\nbad_since=%ld\nsync_fails=%d\nunsupported=%d\n",
+                     stname, (long)until, fails, g_skip_n, (long)g_skip_since, g_photo_problem,
+                     g_last_ok, g_in_progress, g_total, g_syncing, g_bad_since, g_sync_fails,
+                     g_unsupported);
+    if (n < 0 || (size_t)n >= sizeof buf) return;
+    if (pf_config_write(state_file, buf, (size_t)n, 1) != 0)
+        pf_logf("synology state write failed");
+}
 
 static void write_state(int st, time_t until, int fails) {
-    char buf[512];
-    int n = snprintf(buf, sizeof buf,
-                     "state=%s\nbackoff_until=%ld\nfail_count=%d\n"
-                     "skip_n=%d\nskip_since=%ld\nphoto_problem=%d\n",
-                     pf_synology_state_name(st), (long)until, fails,
-                     g_skip_n, (long)g_skip_since, g_photo_problem);
-    if (n < 0 || (size_t)n >= sizeof buf) return;
-    if (pf_config_write(state_file, buf, (size_t)n, 0) != 0)
-        pf_logf("synology state write failed");
+    const char *name = pf_synology_state_name(st);
+    snprintf(g_hold_state, sizeof g_hold_state, "%s", name);
+    write_named(name, until, fails);
+}
+
+static void write_progress(time_t until, int fails) {
+    write_named(g_hold_state[0] ? g_hold_state : "ok", until, fails);
+}
+
+static void mark_problem(int st) {
+    if (st == PF_SY_OK || st == PF_SY_STORAGE_FULL || st == PF_SY_CANCELLED ||
+        st == PF_SY_NEED_CONFIG)
+        return;
+    if (g_bad_since == 0) g_bad_since = (long)pf_clock_now();
+    if (g_sync_fails < 1000000) g_sync_fails++;
+}
+
+/* tally 1 counts a real failure toward 20s. A refresh of an existing
+   backoff passes 0 so one wrong password does not arm the chip twice. */
+static void commit_state(int st, time_t until, int fails, int tally) {
+    g_syncing = 0;
+    if (st == PF_SY_OK) {
+        g_last_ok = (long)pf_clock_now();
+        g_bad_since = 0;
+        g_sync_fails = 0;
+    } else if (tally) {
+        mark_problem(st);
+    }
+    write_state(st, until, fails);
 }
 
 static void read_backoff(time_t *until, int *fails) {
@@ -551,21 +380,36 @@ static void read_backoff(time_t *until, int *fails) {
 }
 
 static void load_skip_window(void) {
-    char buf[512];
-    size_t n = 0;
-    char *p;
+    pf_sync_file_t f;
+    char path[700];
+    const char *dir = pf_config_dir();
     g_skip_n = 0;
     g_skip_since = 0;
     g_photo_problem = 0;
-    if (pf_config_read(state_file, buf, sizeof buf, &n) != 0) return;
-    if (n >= sizeof buf) n = sizeof buf - 1;
-    buf[n] = 0;
-    p = strstr(buf, "skip_n=");
-    if (p) g_skip_n = atoi(p + 7);
-    p = strstr(buf, "skip_since=");
-    if (p) g_skip_since = (time_t)strtol(p + 11, NULL, 10);
-    p = strstr(buf, "photo_problem=");
-    if (p) g_photo_problem = atoi(p + 14) ? 1 : 0;
+    g_hold_state[0] = 0;
+    g_last_ok = 0;
+    g_in_progress = -1;
+    g_total = -1;
+    g_syncing = 0;
+    g_bad_since = 0;
+    g_sync_fails = 0;
+    g_unsupported = 0;
+    if (!dir || !dir[0]) return;
+    snprintf(path, sizeof path, "%s/%s", dir, state_file);
+    if (pf_sync_file_load(path, pf_clock_now(), &f) != 0) return;
+    if (f.kind == PF_STATUS_MISSING || f.kind == PF_STATUS_CORRUPT) return;
+    g_skip_n = f.skip_n;
+    g_skip_since = (time_t)f.skip_since;
+    g_photo_problem = f.photo_problem ? 1 : 0;
+    g_last_ok = f.last_ok;
+    g_in_progress = f.in_progress;
+    g_total = f.total;
+    clamp_progress();
+    g_syncing = f.syncing ? 1 : 0;
+    g_bad_since = f.bad_since;
+    g_sync_fails = f.sync_fails;
+    g_unsupported = f.unsupported;
+    snprintf(g_hold_state, sizeof g_hold_state, "%s", f.state);
     if (g_skip_n < 0) g_skip_n = 0;
     if (g_skip_n > 100000) g_skip_n = 100000;
 }
@@ -1108,13 +952,45 @@ static row_t *find_row(row_t *rows, int n, const char *id) {
 }
 
 static int file_kind_fd(int fd) {
-    unsigned char b[8];
+    unsigned char b[12];
     ssize_t n;
     if (fd < 0) return 0;
     n = pread(fd, b, sizeof b, 0);
     if (n >= 2 && b[0] == 0xFF && b[1] == 0xD8) return 1;
     if (n >= 4 && b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G') return 2;
+    /* ISO BMFF: size, 'ftyp', brand. HEIC is unsupported, not a failed photo. */
+    if (n >= 12 && memcmp(b + 4, "ftyp", 4) == 0 &&
+        (memcmp(b + 8, "hei", 3) == 0 || memcmp(b + 8, "mif", 3) == 0 ||
+         memcmp(b + 8, "msf", 3) == 0))
+        return 3;
     return 0;
+}
+
+static int publish_json_only(int sfd, int parent, const char *stem) {
+    char name[128];
+    int n = snprintf(name, sizeof name, "%s.json", stem);
+    if (n < 0 || (size_t)n >= sizeof name || !component_ok(name)) return -1;
+    if (renameat(sfd, name, parent, name) != 0) return -1;
+    return 0;
+}
+
+static int run_prescale(const char *src, const char *out_dir, const char *stem) {
+#ifdef PF_TARGET_FRAME
+    pf_prescale_job_t job;
+    pf_prescale_job_result_t res;
+    memset(&job, 0, sizeof job);
+    memset(&res, 0, sizeof res);
+    job.src = src;
+    job.out_dir = out_dir;
+    job.stem = stem;
+    job.album = "synology";
+    if (pf_prescale_job(&job, &res) != 0) return -1;
+    if (res.unsupported) return 2;
+    if (res.failed || res.timed_out) return -1;
+    return 0;
+#else
+    return pf_prescale_file(src, out_dir, stem, "synology");
+#endif
 }
 
 static void clear_stage_fd(int parent, const char *stage_name) {
@@ -1260,6 +1136,15 @@ static int download_one(pf_sy_cfg *cfg, pf_https *h, const char *sid, const item
     /* JPEG SOI is accepted whatever Content-Type says and whatever the item
        was named. A real non-JPEG body is a format skip, not a sync failure.
        API JSON errors stay failures and are not counted as skips. */
+    if (kind == 3) {
+        if (bfd >= 0) close(bfd);
+        pf_logf("synology heic unsupported");
+        unlinkat(sfd, bin_name, 0);
+        close(sfd);
+        clear_stage_fd(dfd, stage_name);
+        close(dfd);
+        return SY_ITEM_UNSUPPORTED;
+    }
     if (kind != 1) {
         int png_body = (kind == 2);
         if (kind == 0 && bfd >= 0) {
@@ -1305,13 +1190,14 @@ static int download_one(pf_sy_cfg *cfg, pf_https *h, const char *sid, const item
         close(dfd);
         return PF_SY_FAIL;
     }
-    if (pf_prescale_file(jpg_path, stage_path, stem, "synology") != 0 ||
-        !rendition_ready(stage_path, stem)) {
+    if (run_prescale(jpg_path, stage_path, stem) != 0 || !rendition_ready(stage_path, stem)) {
         pf_logf("synology prescale failed");
+        if (publish_json_only(sfd, dfd, stem) != 0)
+            pf_prescale_mark_failed(cfg->photo_dir, stem, stem);
         close(sfd);
         clear_stage_fd(dfd, stage_name);
         close(dfd);
-        return PF_SY_FAIL;
+        return SY_ITEM_SKIP;
     }
     unlinkat(sfd, jpg_name, 0);
     close(sfd);
@@ -1386,7 +1272,7 @@ static int note_wrong_password(void) {
     }
     now = pf_clock_now();
     until = now + (time_t)delay;
-    write_state(PF_SY_WRONG_PASSWORD, until, fails);
+    commit_state(PF_SY_WRONG_PASSWORD, until, fails, 1);
     pf_logf("synology wrong password; backing off %ld s", delay);
     return PF_SY_WRONG_PASSWORD;
 }
@@ -1489,7 +1375,7 @@ static int sync_inner(pf_sy_cfg *cfg) {
     load_skip_window();
     read_backoff(&backoff_until, &fails);
     if (backoff_until > pf_clock_now()) {
-        write_state(PF_SY_WRONG_PASSWORD, backoff_until, fails);
+        commit_state(PF_SY_WRONG_PASSWORD, backoff_until, fails, 0);
         pf_logf("synology wrong password; still backing off");
         return PF_SY_WRONG_PASSWORD;
     }
@@ -1500,7 +1386,7 @@ static int sync_inner(pf_sy_cfg *cfg) {
         int tn = 0;
         int ds = pf_dns_resolve(&dns, ntp_host, throwaway, 1, &tn);
         if (ds == PF_DNS_NO_RESOLVER) {
-            write_state(PF_SY_NO_RESOLVER, 0, fails);
+            commit_state(PF_SY_NO_RESOLVER, 0, fails, 1);
             pf_logf("synology no resolver");
             return PF_SY_NO_RESOLVER;
         }
@@ -1520,7 +1406,8 @@ static int sync_inner(pf_sy_cfg *cfg) {
     st = pf_sntp_sync(&sntp, NULL);
     if (cfg->cancel && cfg->cancel()) return PF_SY_CANCELLED;
     if (!pf_clock_ready()) {
-        write_state(PF_SY_CLOCK_CLOSED, 0, fails);
+        /* Status only. commit_state would stamp bad_since from an untrusted clock.
+           The caller already gets PF_SY_CLOCK_CLOSED. The previous file stays. */
         if (st == PF_SNTP_DENIED) pf_logf("synology clock gate closed; settime denied");
         else pf_logf("synology clock gate closed");
         return PF_SY_CLOCK_CLOSED;
@@ -1530,7 +1417,7 @@ static int sync_inner(pf_sy_cfg *cfg) {
     st = open_https(cfg, qc, &qc_h);
     if (st != PF_HTTP_OK) {
         st = map_http(st);
-        write_state(st, 0, fails);
+        commit_state(st, 0, fails, 1);
         return st;
     }
     mem = (char *)malloc(8192);
@@ -1559,7 +1446,7 @@ static int sync_inner(pf_sy_cfg *cfg) {
         {
             const char *ev = json_value(mem, mem + strlen(mem), "errno");
             if (ev && atoi(ev) != 0) {
-                st = PF_SY_UNREACHABLE;
+                st = PF_SY_RELAY;
                 goto done;
             }
         }
@@ -1567,7 +1454,7 @@ static int sync_inner(pf_sy_cfg *cfg) {
             const char *v = json_value(mem, mem + strlen(mem), "relay_region");
             if (!v || json_str(v, mem + strlen(mem), region, sizeof region) != 0 || !id_ok(region)) {
                 pf_logf("synology relay region missing");
-                st = PF_SY_UNREACHABLE;
+                st = PF_SY_RELAY;
                 goto done;
             }
         }
@@ -1602,6 +1489,11 @@ static int sync_inner(pf_sy_cfg *cfg) {
         st = PF_SY_FAIL;
         goto done;
     }
+    g_syncing = 1;
+    g_in_progress = 0;
+    g_unsupported = 0;
+    g_total = -1;
+    write_progress(backoff_until, fails);
     while (offset < INDEX_CAP) {
         int n_items = 0, i, lr, page_drops = 0;
         lr = list_page(cfg, relay_h, sid, offset, page, &n_items, &page_drops);
@@ -1625,6 +1517,7 @@ static int sync_inner(pf_sy_cfg *cfg) {
             break;
         }
         saw_list = 1;
+        if (n_items < PAGE_CAP) g_total = offset + n_items;
         for (i = 0; i < n_items; i++) {
             row_t *row;
             char stem[80];
@@ -1653,6 +1546,7 @@ static int sync_inner(pf_sy_cfg *cfg) {
                 rendition_ready(cfg->photo_dir, row->stem)) {
                 row->seen = 1;
                 row->fails = 0;
+                if (g_in_progress < 1000000) g_in_progress++;
                 continue;
             }
             if (!storage_room(cfg->photo_dir)) {
@@ -1674,6 +1568,10 @@ static int sync_inner(pf_sy_cfg *cfg) {
             if (dr == 101) {
                 st = PF_SY_AUTH_FAILED;
                 goto done;
+            }
+            if (dr == SY_ITEM_UNSUPPORTED) {
+                if (g_unsupported < 1000000) g_unsupported++;
+                continue;
             }
             if (dr == SY_ITEM_SKIP) {
                 pass_skips++;
@@ -1717,7 +1615,9 @@ static int sync_inner(pf_sy_cfg *cfg) {
             snprintf(row->stem, sizeof row->stem, "%s", stem);
             row->seen = 1;
             row->fails = 0;
+            if (g_in_progress < 1000000) g_in_progress++;
         }
+        write_progress(backoff_until, fails);
         if (!complete) break;
         if (n_items < PAGE_CAP) break;
         offset += PAGE_CAP;
@@ -1745,9 +1645,11 @@ static int sync_inner(pf_sy_cfg *cfg) {
     if (pass_skips > 0) add_skips(pass_skips);
     else if (saw_list && st == PF_SY_OK) clear_skips();
     if (st != PF_SY_OK) goto done;
-    write_state(PF_SY_OK, 0, 0);
 done:
-    if (st != PF_SY_OK && st != PF_SY_WRONG_PASSWORD) write_state(st, 0, fails);
+    if (st == PF_SY_OK) commit_state(PF_SY_OK, 0, 0, 0);
+    else if (st == PF_SY_STORAGE_FULL) commit_state(st, 0, fails, 0);
+    else if (st != PF_SY_WRONG_PASSWORD && st != PF_SY_CLOCK_CLOSED)
+        commit_state(st, 0, fails, 1);
     pf_https_close(qc_h);
     pf_https_close(relay_h);
     free(mem);
@@ -1935,16 +1837,33 @@ int pf_synology_load_file(const char *path, pf_sy_cfg *cfg) {
     return PF_SY_OK;
 }
 
+static volatile sig_atomic_t g_pass_busy;
+
+int pf_synology_pass_busy(void) { return g_pass_busy != 0; }
+
+void pf_synology_test_busy(int on) { g_pass_busy = on ? 1 : 0; }
+
 int pf_synology_sync_once(pf_sy_cfg *cfg) {
     int st;
     if (!cfg) return PF_SY_FAIL;
+    g_pass_busy = 1;
     st = sync_inner(cfg);
+    g_pass_busy = 0;
     pf_wipe(cfg->password, sizeof cfg->password);
     return st;
 }
 
 static char g_cfgdir[512];
 static char g_photodir[512];
+
+int pf_synology_copy_photo_dir(char *out, size_t n) {
+    if (!out || n == 0) return -1;
+    out[0] = 0;
+    if (!g_photodir[0]) return -1;
+    snprintf(out, n, "%s", g_photodir);
+    return 0;
+}
+
 static pthread_t g_th;
 static int g_on;
 static volatile sig_atomic_t g_stop;
@@ -1971,17 +1890,20 @@ static void *svc_main(void *arg) {
         load_skip_window();
         snprintf(path, sizeof path, "%s/secrets/synology.conf", g_cfgdir);
         if (stat(path, &st) != 0) {
+            g_syncing = 0;
             write_state(PF_SY_NEED_CONFIG, 0, 0);
             sleep_ms(5000);
             continue;
         }
         if (!S_ISREG(st.st_mode) || (st.st_mode & 077) != 0) {
+            g_syncing = 0;
             write_state(PF_SY_BAD_CONFIG, 0, 0);
             pf_logf("synology config is group or world accessible");
             sleep_ms(5000);
             continue;
         }
         if (st.st_uid != geteuid()) {
+            g_syncing = 0;
             write_state(PF_SY_BAD_CONFIG, 0, 0);
             pf_logf("synology config owner mismatch");
             sleep_ms(5000);
@@ -1991,6 +1913,7 @@ static void *svc_main(void *arg) {
             pf_sy_cfg cfg;
             int rc = pf_synology_load_file(path, &cfg);
             if (rc != PF_SY_OK) {
+                g_syncing = 0;
                 write_state(rc, 0, 0);
                 sleep_ms(5000);
                 continue;

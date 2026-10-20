@@ -25,8 +25,11 @@ static void ensure_dir(void) {
 }
 
 void pf_config_set_dir(const char *dir) {
+    char tmp[512];
     if (!dir || !dir[0]) return;
-    snprintf(g_dir, sizeof g_dir, "%s", dir);
+    /* dir may be g_dir. snprintf does not allow that overlap. */
+    snprintf(tmp, sizeof tmp, "%s", dir);
+    snprintf(g_dir, sizeof g_dir, "%s", tmp);
     g_ready = 1;
 }
 
@@ -104,10 +107,10 @@ int pf_config_write(const char *relpath, const void *data, size_t len, int secre
 
     snprintf(tmp, sizeof tmp, "%s/.%s.tmp.%d", parent, slash + 1, (int)getpid());
     /* A crashed writer may have left this name. Pick another if so. */
-    fd = open(tmp, O_CREAT | O_EXCL | O_WRONLY, mode);
+    fd = open(tmp, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, mode);
     if (fd < 0) {
         snprintf(tmp, sizeof tmp, "%s/.%s.tmp.%d.%d", parent, slash + 1, (int)getpid(), (int)len);
-        fd = open(tmp, O_CREAT | O_EXCL | O_WRONLY, mode);
+        fd = open(tmp, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, mode);
         if (fd < 0) return -1;
     }
 

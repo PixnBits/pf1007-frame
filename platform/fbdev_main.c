@@ -37,6 +37,9 @@ static int g_own_flush;
 
 static void on_quit(int sig) {
     (void)sig;
+    /* Volatile stores only. The flag lets the loop join and unlink, then _exit.
+       _exit here would skip the ready file and the heartbeat file. */
+    pf_app_wipe_secrets();
     g_quit = 1;
 }
 
@@ -253,19 +256,21 @@ int main(int argc, char **argv) {
     while (!g_quit && exit_code == PF_EXIT_OK) {
         uint32_t extra = pf_loop_wait_ms(pf_app_next_ms(), pf_power_next_ms(&power, now_ms()));
         uint32_t wait = pf_poll_bound_ms(pf_loop_wait_ms(lv_next, extra));
-        struct pollfd fds[6];
+        struct pollfd fds[7];
         int np = 0;
         int ix_touch = -1, ix_power = -1, ix_timer = -1, ix_wake = -1, ix_watch = -1;
-        int ix_wpa = -1;
+        int ix_wpa = -1, ix_mon = -1;
         int wake = pf_app_wake_fd();
         int watch = pf_app_watch_fd();
         int wpa = pf_app_wpa_fd();
+        int mon = pf_app_wpa_mon_fd();
         pf_pwr_action_t a;
         pf_ready_set_servicing(1);
         pf_ready_on_present(pf_app_past_splash());
         pf_supervise_pump(sup, now_ms(), clock_ms(CLOCK_BOOTTIME), pf_ready_is_up());
-        pf_frame_wait(tfd, pfd, timerfd, wake, watch, wpa, wait, fds, 6, &np,
-                      &ix_touch, &ix_power, &ix_timer, &ix_wake, &ix_watch, &ix_wpa);
+        pf_frame_wait_ex(tfd, pfd, timerfd, wake, watch, wpa, mon, wait, fds, 7, &np,
+                         &ix_touch, &ix_power, &ix_timer, &ix_wake, &ix_watch, &ix_wpa,
+                         &ix_mon);
         if (np == 0) {
             if (wait > 0) usleep(wait * 1000u);
         }
@@ -283,10 +288,27 @@ int main(int argc, char **argv) {
         if (ix_power >= 0 && (fds[ix_power].revents & (POLLIN | POLLERR | POLLHUP))) {
             struct input_event ev;
             while (read(pfd, &ev, sizeof ev) == (ssize_t)sizeof ev) {
+                int64_t t = now_ms();
+                int64_t sec, usec, ms;
                 if (ev.type != EV_KEY || ev.code != KEY_POWER) continue;
-                if (ev.value == 1) a = pf_power_event(&power, now_ms(), 1);
-                else if (ev.value == 0) a = pf_power_event(&power, now_ms(), 0);
-                else a = pf_power_tick(&power, now_ms());
+                /* Kernel time, so a hold that completed while the loop was
+                   busy is still 1500 ms when the events are read.
+                   _TIME_BITS=64 on armhf names the stamp __sec/__usec.
+                   input_event_sec is time.tv_sec where that field exists. */
+#ifdef input_event_sec
+                sec = (int64_t)ev.input_event_sec;
+                usec = (int64_t)ev.input_event_usec;
+#else
+                sec = (int64_t)ev.time.tv_sec;
+                usec = (int64_t)ev.time.tv_usec;
+#endif
+                if (sec > 0 || usec > 0) {
+                    ms = sec * 1000 + usec / 1000;
+                    if (ms > 0) t = ms;
+                }
+                if (ev.value == 1) a = pf_power_event(&power, t, 1);
+                else if (ev.value == 0) a = pf_power_event(&power, t, 0);
+                else a = pf_power_tick(&power, t);
                 if (a == PF_PWR_SHORT) pf_app_power(1);
                 else if (a == PF_PWR_LONG) pf_app_power(2);
             }
@@ -294,7 +316,8 @@ int main(int argc, char **argv) {
         if (ix_timer >= 0 && (fds[ix_timer].revents & POLLIN)) drain_u64(timerfd);
         if (ix_wake >= 0 && (fds[ix_wake].revents & POLLIN)) pf_app_wake_drain();
         if (ix_watch >= 0 && (fds[ix_watch].revents & POLLIN)) pf_app_watch_drain();
-        if (ix_wpa >= 0 && (fds[ix_wpa].revents & (POLLIN | POLLERR | POLLHUP)))
+        if ((ix_wpa >= 0 && (fds[ix_wpa].revents & (POLLIN | POLLERR | POLLHUP))) ||
+            (ix_mon >= 0 && (fds[ix_mon].revents & (POLLIN | POLLERR | POLLHUP))))
             pf_app_wpa_drain();
         a = pf_power_tick(&power, now_ms());
         if (a == PF_PWR_LONG) pf_app_power(2);
@@ -309,6 +332,7 @@ int main(int argc, char **argv) {
     pf_supervise_shutdown(sup);
     pf_supervise_free(sup);
     pf_ready_on_exit();
+    if (g_quit) _exit(PF_EXIT_OK);
     return exit_code;
     }
 }

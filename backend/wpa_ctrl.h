@@ -30,6 +30,8 @@ void pf_wpa_free(pf_wpa_t *w);
 void pf_wpa_set_paths(pf_wpa_t *w, const char *ctrl, const char *run, const char *resolv);
 
 int pf_wpa_fd(const pf_wpa_t *w);
+/* Event socket. ATTACH lives here. -1 until the control path is open. */
+int pf_wpa_mon_fd(const pf_wpa_t *w);
 void pf_wpa_pump(pf_wpa_t *w, int64_t now_ms);
 uint32_t pf_wpa_next_ms(const pf_wpa_t *w, int64_t now_ms);
 
@@ -60,5 +62,15 @@ const char *pf_wpa_client_path(const pf_wpa_t *w);
 /* 0 parsed a BSS. -1 header, short line, or SSID longer than 32 bytes.
    Hidden (empty SSID) still returns 0 with hidden=1. */
 int pf_wpa_parse_bss_line(const char *line, pf_wpa_bss_t *out);
+
+/* How many SET_NETWORK command buffers have been wiped. Tests only. */
+int pf_wpa_test_set_wipes(void);
+
+/* Async-signal-safe. Volatile stores only. NULL is a no-op. */
+void pf_wpa_wipe_secrets(pf_wpa_t *w);
+/* Fill conn_psk, the in-flight command, and the queue with non-zero bytes. */
+void pf_wpa_test_plant_secrets(pf_wpa_t *w);
+/* 1 when every byte of those buffers is zero. */
+int pf_wpa_test_secrets_clear(const pf_wpa_t *w);
 
 #endif

@@ -31,10 +31,10 @@ static int add_fd(struct pollfd *fds, int cap, int *np, int fd) {
     return ix;
 }
 
-int pf_frame_wait(int touch, int power, int timerfd, int wake, int watch, int wpa,
-                  uint32_t wait_ms, struct pollfd *fds, int fds_cap, int *np,
-                  int *ix_touch, int *ix_power, int *ix_timer, int *ix_wake,
-                  int *ix_watch, int *ix_wpa) {
+int pf_frame_wait_ex(int touch, int power, int timerfd, int wake, int watch, int wpa,
+                     int mon, uint32_t wait_ms, struct pollfd *fds, int fds_cap, int *np,
+                     int *ix_touch, int *ix_power, int *ix_timer, int *ix_wake,
+                     int *ix_watch, int *ix_wpa, int *ix_mon) {
     int n = 0;
     if (!fds || !np || fds_cap < 1) return -1;
     if (ix_touch) *ix_touch = -1;
@@ -43,6 +43,7 @@ int pf_frame_wait(int touch, int power, int timerfd, int wake, int watch, int wp
     if (ix_wake) *ix_wake = -1;
     if (ix_watch) *ix_watch = -1;
     if (ix_wpa) *ix_wpa = -1;
+    if (ix_mon) *ix_mon = -1;
     pf_arm_timerfd(timerfd, wait_ms);
     if (ix_touch) *ix_touch = add_fd(fds, fds_cap, &n, touch);
     if (ix_power) *ix_power = add_fd(fds, fds_cap, &n, power);
@@ -50,7 +51,18 @@ int pf_frame_wait(int touch, int power, int timerfd, int wake, int watch, int wp
     if (ix_wake) *ix_wake = add_fd(fds, fds_cap, &n, wake);
     if (ix_watch) *ix_watch = add_fd(fds, fds_cap, &n, watch);
     if (ix_wpa) *ix_wpa = add_fd(fds, fds_cap, &n, wpa);
+    /* Monitor socket (wpa events). Left out when it is the command socket. */
+    if (ix_mon && mon != wpa) *ix_mon = add_fd(fds, fds_cap, &n, mon);
     *np = n;
     if (n == 0) return 0;
     return poll(fds, (nfds_t)n, (int)pf_poll_bound_ms(wait_ms));
+}
+
+int pf_frame_wait(int touch, int power, int timerfd, int wake, int watch, int wpa,
+                  uint32_t wait_ms, struct pollfd *fds, int fds_cap, int *np,
+                  int *ix_touch, int *ix_power, int *ix_timer, int *ix_wake,
+                  int *ix_watch, int *ix_wpa) {
+    return pf_frame_wait_ex(touch, power, timerfd, wake, watch, wpa, -1, wait_ms, fds,
+                            fds_cap, np, ix_touch, ix_power, ix_timer, ix_wake,
+                            ix_watch, ix_wpa, NULL);
 }

@@ -1,6 +1,8 @@
 #ifndef PF_SYNOLOGY_H
 #define PF_SYNOLOGY_H
 
+#include "share_link.h"
+
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/types.h>
@@ -9,8 +11,9 @@ struct stat;
 
 /* Relay-only Synology Photos share-link fetcher.
    The password is read from a mode-0600 file and wiped after each sync.
-   States are written to synology.state for a later UI. This module does
-   not draw that UI. */
+   States other than a closed clock are written to synology.state.
+   PF_SY_CLOCK_CLOSED is returned and logged. It does not write the file.
+   This module does not draw the UI. */
 
 enum {
     PF_SY_OK = 0,
@@ -26,7 +29,8 @@ enum {
     PF_SY_FAIL = 10,
     PF_SY_NOT_SUPPORTED = 11,
     PF_SY_GOFILE = 12,
-    PF_SY_STORAGE_FULL = 13
+    PF_SY_STORAGE_FULL = 13,
+    PF_SY_RELAY = 14
 };
 
 /* Free space kept back on the photo volume, and the photo store budget.
@@ -36,14 +40,8 @@ enum {
 #define PF_STORAGE_QUOTA_BYTES (1024u * 1024u * 1024u)
 #define PF_STORAGE_ITEM_BUDGET (8u * 1024u * 1024u)
 
-/* Parser results for a share link. Not written to synology.state as these
-   numbers; load_file maps them onto the PF_SY_* states. */
-enum {
-    PF_SHARE_URL_OK = 0,
-    PF_SHARE_URL_BAD = 1,
-    PF_SHARE_URL_NOT_SUPPORTED = 2,
-    PF_SHARE_URL_GOFILE = 3
-};
+/* Parser results live in share_link.h (PF_SHARE_URL_*). Not written to
+   synology.state as these numbers; load_file maps them onto the PF_SY_* states. */
 
 typedef struct {
     char qc_id[64];       /* QuickConnect ID from the share-link host, 1–63 */
@@ -121,5 +119,13 @@ int pf_config_file_ok(const struct stat *st, uid_t uid);
 /* Host tests. enabled 0 clears the hook. Ignored in the frame image.
    avail is free bytes and used is bytes already in the photo store. */
 void pf_synology_storage_test_hook(int enabled, uint64_t avail, uint64_t used);
+
+/* 1 while pf_synology_sync_once is inside a pass. */
+int pf_synology_pass_busy(void);
+/* Test hook. The frame never calls it. 0 clears the flag. */
+void pf_synology_test_busy(int on);
+
+/* Photo directory the service thread was given. -1 when it was not started. */
+int pf_synology_copy_photo_dir(char *out, size_t n);
 
 #endif

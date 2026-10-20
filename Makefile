@@ -10,7 +10,7 @@ CFLAGS_COMMON := -std=c11 -Wall -Wextra -Wno-unused-parameter -I. -Iui -Iplatfor
 # Recursive so SOURCE_DATE_EPOCH, set below, is expanded at use.
 # PF_TIMESET_TEST is the host helper only. The frame helper rule does not use this.
 CFLAGS_TEST = $(CFLAGS_COMMON) -O2 $(JPEG_INC) -pthread \
-	-DPF_SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) -DPF_TIMESET_TEST \
+	-DPF_SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) -DPF_TIMESET_TEST -DPF_SOURCE_LIVE \
 	-DPF_BUILD_SHA=\"$(PF_BUILD_SHA)\" \
 	-DMBEDTLS_CONFIG_FILE=\"$(CURDIR)/tests/pf_mbedtls_srv_config.h\" \
 	-I$(CURDIR)/out/mbedtls/testsrv/include
@@ -47,32 +47,37 @@ FONT_SRCS := $(wildcard ui/fonts/*.c)
 UI_SRCS := ui/fonts.c ui/layout_gen.c ui/icons_gen.c ui/theme.c ui/render.c ui/kit.c \
 	ui/kbd.c ui/screen_names.c ui/shot.c ui/type.c ui/room_chip.c ui/specbits.c
 APP_SRCS := ui/app.c ui/interval_steps.c backend/backend_fake.c backend/share_secret.c \
-	backend/share_link.c backend/source_flow.c backend/store.c config/config.c \
-	backend/wifi_sched.c platform/boot.c platform/light.c
-# Frame talks to wpa_supplicant. Screenshots, sim, asan, and tests keep the fake.
-# share_secret.c is the fake's writer. The frame stubs do not link it.
-FRAME_APP_SRCS := $(filter-out backend/backend_fake.c backend/share_secret.c,$(APP_SRCS)) \
-	backend/wpa_ctrl.c backend/wifi_wpa.c backend/network.c
+	backend/share_link.c backend/source_flow.c backend/store.c backend/status.c \
+	config/config.c \
+	backend/wifi_sched.c platform/boot.c platform/light.c \
+	platform/priv.c platform/reset.c
+# Frame talks to wpa_supplicant and the share-link fetcher. Screenshots and
+# sim keep the fake. Tests keep the fake unless be_source_test_use_live is on.
+FRAME_APP_SRCS := $(filter-out backend/backend_fake.c,$(APP_SRCS)) \
+	backend/wpa_ctrl.c backend/wifi_wpa.c backend/network.c backend/source_live.c
 
 PHOTO_SRCS := photo/exif.c photo/decoder_jpeg.c photo/decoder_pipe.c photo/prescale.c \
-	photo/panel.c photo/worker.c photo/slide.c photo/catalog.c photo/show.c
+	photo/prescale_run.c photo/panel.c photo/worker.c photo/slide.c photo/catalog.c photo/show.c
 NET_SRCS := src/net/log.c src/net/clock.c src/net/udp_ephemeral.c src/net/dns.c \
 	src/net/sntp.c src/net/tls.c src/net/http.c src/net/ca.c src/net/timepol.c \
 	src/sources/synology.c src/sources/png_jpeg.c
 TEST_SRCS := tests/test_main.c tests/test_task2.c tests/test_task3.c tests/test_follow.c \
-	tests/test_task4.c tests/test_net.c tests/test_sec.c tests/mock_net.c \
+	tests/test_task4.c tests/test_task5.c tests/test_net.c tests/test_sec.c tests/test_status.c \
+	tests/mock_net.c \
 	tests/fuzz_dns.c tests/fuzz_json.c tests/fuzz_url.c tests/test_source.c \
 	tests/test_wpa.c config/config.c input/input.c input/mt.c \
 	backend/backend_fake.c backend/share_secret.c backend/share_link.c backend/source_flow.c \
 	backend/store.c backend/wifi_sched.c backend/wpa_ctrl.c backend/network.c \
+	backend/source_live.c backend/status.c \
 	platform/backlight.c platform/boot.c platform/light.c platform/ready.c \
-	platform/supervise.c platform/frame_wait.c \
+	platform/supervise.c platform/priv.c platform/reset.c platform/frame_wait.c \
 	ui/kbd.c ui/screen_names.c ui/specbits.c $(PHOTO_SRCS) \
-	platform/trace.c platform/rotate270.c ui/interval_steps.c $(NET_SRCS)
+	platform/trace.c platform/rotate270.c ui/interval_steps.c $(NET_SRCS) \
+	tests/tmp_sweep.c
 SCREEN_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/pngwrite.c \
 	platform/headless.c platform/backlight.c platform/fb_present.c tests/test_present.c \
 	input/input.c input/mt.c $(PHOTO_SRCS) \
-	out/gen/standin_10.c platform/trace.c platform/rotate270.c
+	out/gen/standin_10.c platform/trace.c platform/rotate270.c tests/tmp_sweep.c
 SIM_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/sim_sdl.c \
 	platform/backlight.c input/input.c input/mt.c $(PHOTO_SRCS) out/gen/placeholders.c \
 	out/gen/standin_10.c platform/trace.c platform/rotate270.c \
@@ -90,7 +95,8 @@ ASAN_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/backlight
 	out/gen/placeholders.c out/gen/standin_10.c tests/test_touch_asan.c \
 	platform/trace.c platform/rotate270.c $(NET_SRCS) \
 	tests/test_net.c tests/test_sec.c tests/mock_net.c \
-	tests/fuzz_dns.c tests/fuzz_json.c tests/fuzz_url.c
+	tests/fuzz_dns.c tests/fuzz_json.c tests/fuzz_url.c \
+	backend/source_live.c tests/tmp_sweep.c
 
 DESIGN_DIR ?= $(HOME)/pf1007/design/first-boot-v6.8-full
 
@@ -101,7 +107,8 @@ FRAME_OBJS := $(patsubst %.c,out/obj/frame/%.o,$(FRAME_SRCS))
 ASAN_OBJS := $(patsubst %.c,out/obj/asan/%.o,$(ASAN_SRCS))
 FRAME_HOST_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(FRAME_APP_SRCS) \
 	platform/backlight.c input/input.c input/mt.c $(PHOTO_SRCS) \
-	platform/trace.c platform/rotate270.c out/gen/standin_10.c tests/test_frame_host.c
+	platform/trace.c platform/rotate270.c out/gen/standin_10.c tests/test_frame_host.c \
+	$(NET_SRCS)
 FRAME_HOST_OBJS := $(patsubst %.c,out/obj/framehost/%.o,$(FRAME_HOST_SRCS))
 ASAN_UNIT_OBJS := $(patsubst %.c,out/obj/asan-unit/%.o,$(TEST_SRCS))
 TSAN_OBJS := $(patsubst %.c,out/obj/tsan/%.o,$(TEST_SRCS))
@@ -147,6 +154,8 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 		out/bin/pf1007-frame-host out/bin/pf1007-timeset out/bin/pf1007-timeset-prod \
 		out/bin/pf1007-screens out/bin/pf1007-asan \
 		out/fit-photos/A.land.rgb out/obj/stub/backend_stub.o out/obj/mbedtls-client-check.o
+	@mkdir -p out
+	@find /tmp -maxdepth 1 -name 'pf1007-*' -printf '%f\n' | sort > out/tmp-before.txt
 	./out/bin/pf1007-test
 	ASAN_OPTIONS=detect_stack_use_after_return=1:halt_on_error=1:detect_leaks=1 \
 		UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
@@ -158,6 +167,9 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	ASAN_OPTIONS=detect_stack_use_after_return=1:halt_on_error=1:detect_leaks=0 \
 		UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
 		./out/bin/pf1007-asan
+	@find /tmp -maxdepth 1 -name 'pf1007-*' -printf '%f\n' | sort > out/tmp-after.txt
+	@comm -13 out/tmp-before.txt out/tmp-after.txt > out/tmp-new.txt
+	@if [ -s out/tmp-new.txt ]; then echo "new /tmp/pf1007-* after make test:"; cat out/tmp-new.txt; exit 1; fi
 
 asan-test: out/bin/pf1007-asan out/bin/pf1007-timeset out/bin/pf1007-timeset-prod out/test-photos/wide.jpg
 	ASAN_OPTIONS=detect_stack_use_after_return=1:halt_on_error=1:detect_leaks=0 \
@@ -223,6 +235,18 @@ out/obj/asan/tests/fuzz_url.o: tests/fuzz_url.c | $(NATIVE_JPEG) $(MBEDTLS_TESTS
 	$(CC) $(CFLAGS_TEST) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
 		-MMD -MP -c $< -o $@
 
+out/obj/asan/backend/backend_fake.o: backend/backend_fake.c | $(NATIVE_JPEG)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_LV) -DPF_SOURCE_LIVE -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+		-MMD -MP -c $< -o $@
+
+# source_live.c includes clock.h, which refuses to compile without this.
+out/obj/asan/backend/source_live.o: backend/source_live.c | $(NATIVE_JPEG)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_LV) -DPF_SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) -O1 -g \
+		-fsanitize=address,undefined -fno-omit-frame-pointer \
+		-MMD -MP -c $< -o $@
+
 out/obj/asan/%.o: %.c | $(NATIVE_JPEG)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_LV) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
@@ -248,9 +272,34 @@ out/obj/tsan/%.o: %.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
 	$(CC) $(CFLAGS_TEST) -O1 -g -fsanitize=thread -fno-omit-frame-pointer \
 		-MMD -MP -c $< -o $@
 
-out/bin/pf1007-frame-host: $(FRAME_HOST_OBJS) $(NATIVE_JPEG)
+out/bin/pf1007-frame-host: $(FRAME_HOST_OBJS) $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
 	@mkdir -p $(dir $@)
-	$(CC) -o $@ $(FRAME_HOST_OBJS) $(NATIVE_JPEG) -lm -pthread
+	$(CC) -o $@ $(FRAME_HOST_OBJS) $(NATIVE_JPEG) \
+		-Wl,--start-group $(MBEDTLS_TESTSRV_LIBS) -Wl,--end-group -lm -pthread
+
+# source_live.c includes clock.h, which refuses to compile without this.
+out/obj/framehost/backend/source_live.o: backend/source_live.c | $(NATIVE_JPEG)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_LV) -DPF_SCREENSHOTS -DPF_SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) \
+		-MMD -MP -c $< -o $@
+
+# wpa_ctrl.c derives the PSK with mbedtls PBKDF2 (PR #9); build it against the host mbedtls.
+out/obj/framehost/backend/wpa_ctrl.o: backend/wpa_ctrl.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_LV) -DPF_SCREENSHOTS \
+		-DMBEDTLS_CONFIG_FILE=\"$(CURDIR)/tests/pf_mbedtls_srv_config.h\" \
+		-I$(CURDIR)/out/mbedtls/testsrv/include -MMD -MP -c $< -o $@
+
+# source_live.c calls the synology fetcher. Same defines as the test objects:
+# epoch and the host mbedtls config, not PF_TARGET_FRAME. A shorter stem wins
+# over out/obj/framehost/%.o.
+out/obj/framehost/src/net/%.o: src/net/%.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_TEST) -MMD -MP -c $< -o $@
+
+out/obj/framehost/src/sources/%.o: src/sources/%.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_TEST) -MMD -MP -c $< -o $@
 
 out/obj/framehost/%.o: %.c | $(NATIVE_JPEG)
 	@mkdir -p $(dir $@)
@@ -363,7 +412,8 @@ frame: out/gen/placeholders.c out/gen/standin_10.c
 		-e PF_BUILD_SHA=$(PF_BUILD_SHA) \
 		-v $$PWD:/src -w /src $(FRAME_IMAGE) \
 		sh -c './tools/build_jpeg.sh armhf && ./tools/build_mbedtls.sh armhf && make -j$$(nproc) frame-inner CC=arm-linux-gnueabihf-gcc JPEG_PREFIX=out/libjpeg/armhf'
-	sha256sum out/frame/pf1007-ui
+	sha256sum out/frame/pf1007-ui out/frame/pf1007-prescale
+	@echo "pf1007-prescale bytes $$(wc -c < out/frame/pf1007-prescale)"
 	mkdir -p out/frame/share/doc/pf1007/fonts
 	cp -f third_party/fonts/OFL-Literata.txt third_party/fonts/OFL-SourceSans3.txt \
 		out/frame/share/doc/pf1007/fonts/
@@ -409,7 +459,17 @@ frame: out/gen/placeholders.c out/gen/standin_10.c
 frame-repro:
 	./tools/check_repro.sh
 
-frame-inner: out/frame/pf1007-ui out/frame/lib/pf1007/pf1007-timeset
+frame-inner: out/frame/pf1007-ui out/frame/lib/pf1007/pf1007-timeset out/frame/pf1007-prescale
+
+# Static armhf prescaler. No PF_BUILD_SHA and no SOURCE_DATE_EPOCH: those would
+# change the hash. The parent sets the address cap, nice, and affinity.
+out/frame/pf1007-prescale: photo/prescale_main.c photo/prescale.c photo/exif.c photo/decoder_jpeg.c $(JPEG_LIB)
+	@mkdir -p $(dir $@)
+	$(CC) -static $(REPRO_CFLAGS) $(REPRO_LDFLAGS) $(FRAME_TIME_CFLAGS) -std=c11 -Wall -Wextra -Os \
+		-D_GNU_SOURCE -DPF_TARGET_FRAME -I. -Iphoto $(JPEG_INC) \
+		-o $@ photo/prescale_main.c photo/prescale.c photo/exif.c photo/decoder_jpeg.c \
+		$(JPEG_LIB) -lm
+	chmod 0755 $@
 
 # No PF_TIMESET_TEST: a floor-file path argument is usage.
 out/frame/lib/pf1007/pf1007-timeset: src/net/timeset_main.c src/net/timepol.c src/net/timepol.h src/net/clock.h
@@ -428,6 +488,22 @@ $(MBEDTLS_ARM): tools/build_mbedtls.sh third_party/mbedtls/mbedtls-3.6.7.tar.bz2
 	./tools/build_mbedtls.sh armhf
 
 out/obj/frame/src/%.o: src/%.c | $(MBEDTLS_ARM)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_LV) $(REPRO_CFLAGS) $(FRAME_TIME_CFLAGS) -DPF_TARGET_FRAME -Os \
+		-DPF_SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) \
+		-DMBEDTLS_CONFIG_FILE=\"src/net/pf_mbedtls_config.h\" \
+		-I$(CURDIR)/out/mbedtls/armhf/include \
+		-MMD -MP -c $< -o $@
+
+out/obj/frame/backend/wpa_ctrl.o: backend/wpa_ctrl.c | $(MBEDTLS_ARM)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_LV) $(REPRO_CFLAGS) $(FRAME_TIME_CFLAGS) -DPF_TARGET_FRAME -Os \
+		-DMBEDTLS_CONFIG_FILE=\"src/net/pf_mbedtls_config.h\" \
+		-I$(CURDIR)/out/mbedtls/armhf/include \
+		-MMD -MP -c $< -o $@
+
+# source_live.c includes clock.h. The src/ rule carries the epoch; this one did not.
+out/obj/frame/backend/source_live.o: backend/source_live.c | $(MBEDTLS_ARM)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_LV) $(REPRO_CFLAGS) $(FRAME_TIME_CFLAGS) -DPF_TARGET_FRAME -Os \
 		-DPF_SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) \

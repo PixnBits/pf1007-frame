@@ -41,6 +41,14 @@ void pf_type_begin(void) {
     g_job_n = 0;
 }
 
+int pf_type_can_add(int jobs, int bytes) {
+    if (jobs < 0 || bytes < 0) return 0;
+    if (jobs > JOB_N || bytes > ARENA_N) return 0;
+    if (g_job_n > JOB_N - jobs) return 0;
+    if (g_arena_n > ARENA_N - bytes) return 0;
+    return 1;
+}
+
 static uint32_t utf8_next(const char **ps) {
     const unsigned char *p = (const unsigned char *)*ps;
     uint32_t cp;

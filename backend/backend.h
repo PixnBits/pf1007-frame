@@ -13,7 +13,8 @@ typedef enum {
     BE_AUTH = 5,
     BE_BAD_INPUT = 6,
     BE_NOT_IMPLEMENTED = 7,
-    BE_NOT_FOUND = 8
+    BE_NOT_FOUND = 8,
+    BE_SETUP = 9
 } be_status_t;
 
 typedef enum {
@@ -106,6 +107,8 @@ be_status_t be_wifi_status(int *connected, char *ssid, size_t n);
    radio_down is 1 when the control socket is not open.
    next_ms is the soonest client deadline. UINT32_MAX means none. */
 int be_wifi_fd(void);
+/* Event socket. -1 on the fake. The frame polls it beside be_wifi_fd. */
+int be_wifi_mon_fd(void);
 void be_wifi_pump(int64_t now_ms);
 int be_wifi_connect_busy(void);
 int be_wifi_connect_phase(void);
@@ -115,6 +118,8 @@ int be_wifi_link_up(void);
 void be_wifi_cancel(void);
 int be_wifi_drives_link(void);
 int be_wifi_radio_down(void);
+/* Volatile wipe of connect buffers. Safe from a signal handler. */
+void be_wifi_wipe_secrets(void);
 uint32_t be_wifi_next_ms(int64_t now_ms);
 be_status_t be_sources_list(be_source_t *out, int cap, int *n);
 be_status_t be_source_add_synology(const char *qc_id, const char *account,
@@ -138,7 +143,9 @@ typedef enum {
     BE_LINK_CERT,
     BE_LINK_NO_WIFI,
     BE_LINK_UNREACHABLE,
-    BE_LINK_SELFSIGNED
+    BE_LINK_SELFSIGNED,
+    /* Clock is not trustworthy yet. Not the same outcome as unreachable. */
+    BE_LINK_CLOCK
 } be_link_result_t;
 
 typedef enum {
@@ -156,14 +163,22 @@ typedef struct {
     char status_line[80];
     char subtitle[96];
     char link_tail[96];
+    /* Empty means the layout string stays. progress_permille is -1 when unknown. */
+    char copy_line[96];
+    char photos_line[96];
+    char detail[96];
+    char progress_count[32];
+    int progress_permille;
 } be_source_status_t;
 
 be_status_t be_source_check_link(const char *url, const char *password);
 /* 1 when the check has a result. Does not write the secret. */
 int be_source_check_poll(int64_t now_ms, be_link_result_t *result);
 void be_source_check_cancel(void);
-/* Writes the secret only after OK or SELFSIGNED for this same url and password. */
+/* Writes the secret only after OK for this same url and password. */
 be_status_t be_source_add(const char *url, const char *password);
+/* 1 when the backend copy of the share password is all zeros. */
+int be_source_test_pw_clear(void);
 /* Always deletes the source row and its share secret. keep_photos rewrites the cache marker. */
 be_status_t be_source_drop(const char *id, int keep_photos);
 be_status_t be_source_status(const char *id, be_source_status_t *out);
@@ -172,5 +187,10 @@ void be_source_script_result(be_link_result_t forced);
 void be_source_script_delay(int ms);
 void be_source_script_wifi(int up);
 void be_source_script_sync(const char *id, be_sync_t state);
+/* Fake ready-row photo count. The frame counts the index instead. */
+void be_source_script_photos(const char *id, int n);
+/* Test builds. The frame and the stub ignore this. The fake delegates to
+   the fetcher only when that object is built with PF_SOURCE_LIVE and this is on. */
+void be_source_test_use_live(int on);
 
 #endif

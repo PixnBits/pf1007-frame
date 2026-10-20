@@ -126,7 +126,9 @@ static void rebuild(pf_wifi_sched_t *s, int64_t now) {
     }
     for (i = 0; i < s->nrows; i++) {
         int64_t age = now - s->rows[i].last_seen;
-        if (age >= 60000) continue;
+        /* last_seen ahead of now is not a fresh scan. A backwards test
+           clock used to keep those rows forever (age < 0). */
+        if (age < 0 || age >= 60000) continue;
         if (w != i) s->rows[w] = s->rows[i];
         w++;
     }

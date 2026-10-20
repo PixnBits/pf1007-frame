@@ -1,4 +1,5 @@
 #include "backend.h"
+#include "source_live.h"
 #include "store.h"
 #include "wpa_ctrl.h"
 
@@ -61,6 +62,7 @@ be_status_t be_wifi_status(int *connected, char *ssid, size_t n) {
 }
 
 int be_wifi_fd(void) { return pf_wpa_fd(wpa()); }
+int be_wifi_mon_fd(void) { return pf_wpa_mon_fd(wpa()); }
 
 void be_wifi_pump(int64_t now_ms) {
     g_now = now_ms;
@@ -80,6 +82,8 @@ void be_wifi_cancel(void) { pf_wpa_connect_cancel(wpa(), g_now); }
 
 int be_wifi_drives_link(void) { return 1; }
 int be_wifi_radio_down(void) { return pf_wpa_radio_down(wpa()); }
+
+void be_wifi_wipe_secrets(void) { pf_wpa_wipe_secrets(g_wpa); }
 
 uint32_t be_wifi_next_ms(int64_t now_ms) { return pf_wpa_next_ms(wpa(), now_ms); }
 
@@ -126,36 +130,30 @@ be_status_t be_setup_done(void) {
 }
 
 be_status_t be_source_check_link(const char *url, const char *password) {
-    (void)url;
-    (void)password;
-    return BE_NOT_IMPLEMENTED;
+    return pf_source_live_check_link(url, password);
 }
 
 int be_source_check_poll(int64_t now_ms, be_link_result_t *result) {
-    (void)now_ms;
-    if (result) *result = BE_LINK_NONE;
-    return 0;
+    return pf_source_live_check_poll(now_ms, result);
 }
 
-void be_source_check_cancel(void) {}
+void be_source_check_cancel(void) { pf_source_live_check_cancel(); }
 
 be_status_t be_source_add(const char *url, const char *password) {
-    (void)url;
-    (void)password;
-    return BE_NOT_IMPLEMENTED;
+    return pf_source_live_add(url, password);
 }
 
 be_status_t be_source_drop(const char *id, int keep_photos) {
-    (void)id;
-    (void)keep_photos;
-    return BE_NOT_IMPLEMENTED;
+    return pf_source_live_drop(id, keep_photos);
 }
 
 be_status_t be_source_status(const char *id, be_source_status_t *out) {
-    (void)id;
-    if (out) memset(out, 0, sizeof *out);
-    return BE_NOT_IMPLEMENTED;
+    return pf_source_live_status(id, out);
 }
+
+void be_source_test_use_live(int on) { (void)on; }
+
+int be_source_test_pw_clear(void) { return pf_source_live_test_pw_clear(); }
 
 void be_source_script_result(be_link_result_t forced) { (void)forced; }
 void be_source_script_delay(int ms) { (void)ms; }
@@ -163,4 +161,9 @@ void be_source_script_wifi(int up) { (void)up; }
 void be_source_script_sync(const char *id, be_sync_t state) {
     (void)id;
     (void)state;
+}
+
+void be_source_script_photos(const char *id, int n) {
+    (void)id;
+    (void)n;
 }

@@ -18,4 +18,11 @@ int pf_frame_wait(int touch, int power, int timerfd, int wake, int watch, int wp
                   int *ix_touch, int *ix_power, int *ix_timer, int *ix_wake,
                   int *ix_watch, int *ix_wpa);
 
+/* Same, plus the wpa monitor socket after wpa (skipped when mon == wpa or
+   mon < 0). *np is at most 7. The frame loop uses this one. */
+int pf_frame_wait_ex(int touch, int power, int timerfd, int wake, int watch, int wpa,
+                     int mon, uint32_t wait_ms, struct pollfd *fds, int fds_cap, int *np,
+                     int *ix_touch, int *ix_power, int *ix_timer, int *ix_wake,
+                     int *ix_watch, int *ix_wpa, int *ix_mon);
+
 #endif

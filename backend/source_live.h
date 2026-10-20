@@ -1,0 +1,24 @@
+#ifndef PF_SOURCE_LIVE_H
+#define PF_SOURCE_LIVE_H
+
+#include "backend.h"
+#include "src/sources/synology.h"
+
+/* Frame share-link backend. The check runs pf_synology_sync_once off the UI
+   thread. The secret file is written only by add, after OK.
+   Screenshots and the simulator do not link this file. */
+
+be_status_t pf_source_live_check_link(const char *url, const char *password);
+int pf_source_live_check_poll(int64_t now_ms, be_link_result_t *result);
+void pf_source_live_check_cancel(void);
+be_status_t pf_source_live_add(const char *url, const char *password);
+be_status_t pf_source_live_drop(const char *id, int keep_photos);
+be_status_t pf_source_live_status(const char *id, be_source_status_t *out);
+
+/* Test dial overrides: qc_host, relay_host, https_port, ntp_port,
+   resolv_path, photo_dir. NULL clears them. A password in over is ignored. */
+void pf_source_live_test_point(const pf_sy_cfg *over);
+/* 1 when the pending share password is all zeros. */
+int pf_source_live_test_pw_clear(void);
+
+#endif

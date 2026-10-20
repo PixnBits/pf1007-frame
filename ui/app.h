@@ -22,6 +22,10 @@ void pf_app_render(void);
 void pf_app_idle(void);
 /* Stop the photo worker and the photo-directory watch. Joins the worker. */
 void pf_app_shutdown(void);
+/* prctl(PR_SET_DUMPABLE, 0). Called from pf_app_init. */
+void pf_app_harden(void);
+/* Volatile wipe of in-RAM secrets. Safe from a signal handler. */
+void pf_app_wipe_secrets(void);
 /* action: 1 short press, 2 long press (SPEC §13.1). */
 void pf_app_power(int action);
 /* Show one layout by its design name. Unknown names are ignored. */
@@ -30,8 +34,10 @@ void pf_app_jump(const char *id);
 uint32_t pf_app_next_ms(void);
 int pf_app_wake_fd(void);
 void pf_app_wake_drain(void);
-/* wpa control datagram. -1 when the fake backend is linked or the socket is down. */
+/* wpa control datagrams. -1 when the fake backend is linked or the socket is down.
+   The monitor fd is the ATTACH socket. Commands use pf_app_wpa_fd. */
 int pf_app_wpa_fd(void);
+int pf_app_wpa_mon_fd(void);
 void pf_app_wpa_drain(void);
 /* inotify on the user photo directory while defaults are showing. -1 if unused. */
 int pf_app_watch_fd(void);
@@ -69,6 +75,28 @@ void pf_app_test_settings_done(void);
 void pf_app_test_open_wifi(void);
 /* Live label for a widget on the current screen, or the layout string. */
 const char *pf_app_test_text(const char *name);
+/* 1 when the live screen hides this element. Screenshot pins do not hide it. */
+int pf_app_test_hidden(const char *name);
+/* Live Wi-Fi row on the current page. 0 filled, -1 when that slot is empty. */
+typedef struct {
+    char meta[64];
+    int name_color;
+    int meta_color;
+    int tappable;
+    int arrow;
+    int check;
+} pf_app_wifi_row_t;
+int pf_app_test_wifi_row(int slot, pf_app_wifi_row_t *out);
+/* Live photo-source row. 0 filled, -1 when that slot is empty. */
+typedef struct {
+    char status[80];
+    char subtitle[96];
+    int status_color;
+    int icon;
+} pf_app_source_row_t;
+int pf_app_test_source_row(int slot, pf_app_source_row_t *out);
+/* Sets the link and password, opens 06a, and starts the check. */
+void pf_app_test_submit_link(const char *url, const char *password);
 /* 1 when the worker holds exactly the cache budget, scratch is free, and
    both neighbour slots have a panel plane in the active orientation. */
 /* 1 when the worker holds exactly the cache budget, scratch is free, and
@@ -85,6 +113,19 @@ const char *pf_app_test_path(void);
 int pf_app_test_clicks(void);
 /* 'pf1007: unhandled …' logs while the slideshow or Settings is showing. */
 int pf_app_test_unhandled(void);
+/* 1 when the in-RAM share password matches. Does not log the password. */
+int pf_app_test_share_pw_is(const char *want);
+/* 1 when every byte of the in-RAM share password is zero. */
+int pf_app_test_share_pw_clear(void);
+/* Re-open the splash on B0 with load not done, so idle assigns B0/B1/B2. */
+void pf_app_test_arm_splash(void);
+void pf_app_test_disarm_splash(void);
+/* Fill share password, Wi-Fi password, and link, including the tails. */
+void pf_app_test_plant_secrets(void);
+/* 1 when every byte of those three buffers is zero. */
+int pf_app_test_secrets_clear(void);
+int pf_app_test_wifi_pw_is(const char *want);
+void pf_app_test_restore_wifi_pw(void);
 
 struct pf_backlight;
 void pf_app_set_backlight(struct pf_backlight *b);
