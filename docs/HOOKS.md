@@ -446,11 +446,10 @@ For each `network` block, in order:
 
 A failing block is not emitted. The builder logs `wpa-gen skip block <n> <reason>` on stderr and continues. `<n>` is the 1-based block index; a first line other than `v=1` logs `wpa-gen skip block 0 bad header` and nothing is emitted. `<reason>` is one of `bad ssid_hex`, `bad key_mgmt`, `psk not 64 lowercase hex`, `psk with NONE`, `duplicate or missing key`, `unknown or malformed line` (an extra key such as `scan_ssid`, `priority`, or `update_config`, or any other line). The log line does not include field bytes. A later valid block is still emitted. Stdout gets one summary line, `wpa-gen: <good> network(s), <skipped> skipped`.
 
-Lines outside a block are not copied. Before the first `network` tag only `v=1` matters; other lines there are ignored. Inside a block a blank line is a malformed line. A stray `update_config=1` is never copied. The builder writes this header itself, exactly:
+Lines outside a block are not copied. Before the first `network` tag only `v=1` matters; other lines there are ignored. Inside a block a blank line is a malformed line. A stray `update_config=1` is never copied. The builder writes this header itself, exactly (update_config omitted; the build has no config-write support):
 
 ```
 ctrl_interface=DIR=/run/wpa_supplicant GROUP=pf1007
-update_config=0
 country=US
 ap_scan=1
 ```

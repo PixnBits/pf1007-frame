@@ -4,8 +4,8 @@ Copied byte for byte; do not edit here. `make test` runs `tools/frame/tests/wpa-
 
 | repo file (tools/frame/) | source (~/pf1007/) | sha256 |
 |---|---|---|
-| wpa-gen.sh | sdboot/stage2/wpa-gen.sh | `f1a5a06ceae8a978cf053a16458b406d3c266308710478ab3c5d36332341b7af` |
-| tests/wpa-gen/run.sh | tests/wpa-gen/run.sh | `b2a279da30958f5636ac7a1322dcfc10276a33bdae40495384b7df33d884d591` |
+| wpa-gen.sh | sdboot/stage2/wpa-gen.sh | `64d9e0eee4bb781ce6380ef7ffef3c15d2a4a6085d560a5442893989d7f9a1a1` |
+| tests/wpa-gen/run.sh | tests/wpa-gen/run-proposed.sh | `c1214145e59fab24b9becd92d5de8f8f4558a8dedc3068987a31c52b95360ee4` |
 | tests/wpa-gen/check.sh | tests/wpa-gen/check.sh | `010d5b57cc2184f3ed75d3c922a137461ba9f1063f148b6167bbb7b7b42d2da2` |
 | tests/wpa-gen/fixtures/01-valid | tests/wpa-gen/fixtures/01-valid | `a830e77bdfbe5bffa56d08b976056297aca068d8f79560a60ee79f5ee6cf698f` |
 | tests/wpa-gen/fixtures/02-quoted-psk | tests/wpa-gen/fixtures/02-quoted-psk | `b51105cfba72868778b0c2acc71a80d4655276866f5725c6291f820c1653bd44` |

@@ -11,7 +11,7 @@ printf 'root:x:0:0::/:/bin/sh\npf1007:x:1007:1007::/:/bin/false\n' > "$T/out/pas
 printf 'root:x:0:0::/:/bin/sh\n' > "$T/out/passwd-nouser"; printf 'pf1007:x:10x7:1007::/:/bin/false\n' > "$T/out/passwd-bad"
 mk "$T/out/passwd-me" "$T/out/wg-test.sh"; mk "$T/out/passwd-1007" "$T/out/wg-owner.sh"
 mk "$T/out/passwd-nouser" "$T/out/wg-nouser.sh"; mk "$T/out/passwd-bad" "$T/out/wg-baduid.sh"
-WL='^(ctrl_interface=DIR=/run/wpa_supplicant GROUP=pf1007|update_config=0|country=US|ap_scan=1|network=\{|\}|	ssid=([0-9a-f]{2}){1,32}|	key_mgmt=(NONE|WPA-PSK)|	psk=[0-9a-f]{64}|#wpa-gen [0-9]+ [0-9]+)$'
+WL='^(ctrl_interface=DIR=/run/wpa_supplicant GROUP=pf1007|country=US|ap_scan=1|network=\{|\}|	ssid=([0-9a-f]{2}){1,32}|	key_mgmt=(NONE|WPA-PSK)|	psk=[0-9a-f]{64}|#wpa-gen [0-9]+ [0-9]+)$'
 P=0; F=0; R=$T/results.txt; echo "wpa-gen.sh $(sha256sum "$SRC" | cut -c1-64) busybox $(busybox | head -1 | cut -d' ' -f2) $(date)" > "$R"
 chk() { # name script input expect_rc expect_networks [extra-check-cmd]
   n=$1; o=$(mktemp -d "$T/out/d.XXXXXX"); chmod 700 "$o"; c="$o/wpa.conf"; e=${6:-true}
@@ -24,7 +24,7 @@ X=$T/fixtures; W=$T/out/wg-test.sh
 chk 01-valid "$W" "$X/01-valid" 0 2
 for f in 02-quoted-psk 03-injected-brace 04-extra-key 05-uppercase-hex 06-psk-31 08-duplicate-key 09-control-char 10-bad-keymgmt; do chk $f "$W" "$X/$f" 3 0; done
 chk 07-empty "$W" "$X/07-empty" 0 0
-ln -sf "$X/01-valid" "$T/out/link.conf"; chk 11-symlink "$W" "$T/out/link.conf" 1 0 '[ "$(grep -c "^update_config=0" "$c")" = 1 ]'
+ln -sf "$X/01-valid" "$T/out/link.conf"; chk 11-symlink "$W" "$T/out/link.conf" 1 0 '[ "$(grep -c "^ctrl_interface=" "$c")" = 1 ]'
 chk 12-wrong-owner "$T/out/wg-owner.sh" "$X/01-valid" 1 0
 cp "$X/01-valid" "$T/out/m644"; chmod 644 "$T/out/m644"; chk 14-mode-0644 "$W" "$T/out/m644" 1 0
 chk 13-oversize "$W" "$X/13-oversize" 1 0

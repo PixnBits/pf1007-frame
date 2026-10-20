@@ -4,7 +4,7 @@
 # never edited: (1) Frame's own run.sh is run unchanged from a scratch copy under $TMPDIR (fixtures chmod 600 there,
 # since git does not keep 0600); (2) the docs/HOOKS.md cases in hooks-cases/ + hooks-expect.txt are run against a
 # test copy of wpa-gen.sh with WANT_UID/DIR_UID set to this uid (same substitution Frame's run.sh uses).
-# Per case: exit code, network count, whitelist, exact 4-line header (incl. update_config=0, country=US), exact
+# Per case: exit code, network count, whitelist, exact 3-line header (country=US; no update_config line), exact
 # block layout, per-block skip log line, no input values in logs/output. Exit non-zero on any failure.
 set -u
 H=$(cd "$(dirname "$0")" && pwd); GEN=$H/../../wpa-gen.sh; ME=$(id -u)
@@ -22,10 +22,9 @@ printf 'root:x:0:0::/:/bin/sh\npf1007:x:%s:%s::/:/bin/false\n' "$ME" "$ME" > "$T
 printf 'pf1007:x:abc:1007::/:/bin/false\n' > "$T/passwd-bad"
 mkwg "$T/passwd-me" "$T/wg.sh"; mkwg "$T/passwd-bad" "$T/wg-bad.sh"
 HDR='ctrl_interface=DIR=/run/wpa_supplicant GROUP=pf1007
-update_config=0
 country=US
 ap_scan=1'
-WL='^(ctrl_interface=DIR=/run/wpa_supplicant GROUP=pf1007|update_config=0|country=US|ap_scan=1|network=\{|\}|	ssid=([0-9a-f]{2}){1,32}|	key_mgmt=(NONE|WPA-PSK)|	psk=[0-9a-f]{64}|#wpa-gen [0-9]+ [0-9]+)$'
+WL='^(ctrl_interface=DIR=/run/wpa_supplicant GROUP=pf1007|country=US|ap_scan=1|network=\{|\}|	ssid=([0-9a-f]{2}){1,32}|	key_mgmt=(NONE|WPA-PSK)|	psk=[0-9a-f]{64}|#wpa-gen [0-9]+ [0-9]+)$'
 P=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef; S=746573742d6e6574
 while IFS='|' read -r n rc nets lg; do
   case $n in ''|'#'*) continue;; esac
@@ -36,8 +35,8 @@ while IFS='|' read -r n rc nets lg; do
   if [ -f "$out" ]; then
     k=$(grep -c '^network={' "$out"); [ "$k" = "$nets" ] || why="$why networks=$k/want$nets"
     LC_ALL=C grep -qvE "$WL" "$out" && why="$why whitelist"
-    [ "$(head -4 "$out")" = "$HDR" ] || why="$why header"
-    [ "$(grep -c update_config "$out")" = 1 ] || why="$why update_config"
+    [ "$(head -3 "$out")" = "$HDR" ] || why="$why header"
+    grep -q update_config "$out" && why="$why update_config"
   else why="$why no-output"; fi
   if [ "$lg" = - ]; then grep -q 'skip block' "$d/log" && why="$why unexpected-skip-log"
   else grep -qxF "$lg" "$d/log" || why="$why skip-log"; fi
@@ -49,8 +48,8 @@ while IFS='|' read -r n rc nets lg; do
     done
   fi
   case $n in # exact block layout as written
-    h01-valid-psk) [ "$(sed -n '5,9p' "$out")" = "$(printf 'network={\n\tssid=%s\n\tkey_mgmt=WPA-PSK\n\tpsk=%s\n}' $S $P)" ] || why="$why layout";;
-    h02-valid-none) [ "$(sed -n '5,8p' "$out")" = "$(printf 'network={\n\tssid=6f70656e\n\tkey_mgmt=NONE\n}')" ] || why="$why layout";;
+    h01-valid-psk) [ "$(sed -n '4,8p' "$out")" = "$(printf 'network={\n\tssid=%s\n\tkey_mgmt=WPA-PSK\n\tpsk=%s\n}' $S $P)" ] || why="$why layout";;
+    h02-valid-none) [ "$(sed -n '4,7p' "$out")" = "$(printf 'network={\n\tssid=6f70656e\n\tkey_mgmt=NONE\n}')" ] || why="$why layout";;
     h32-no-file) [ "$(cat "$out")" = "$HDR" ] || why="$why not-header-only";;
   esac
   if [ -z "$why" ]; then pass=$((pass+1)); echo "ok   $n exit=$r"; else fail=$((fail+1)); echo "FAIL $n:$why"; fi
@@ -75,6 +74,12 @@ xc "x3-usage-exit2-keeps-previous (rc=$r)" '[ "$r" = 2 ] && [ "$(cat "$d/wpa.con
 d=$(mktemp -d "$T/x.XXXXXX"); chmod 700 "$d"; cp "$P1" "$d/wifi.conf"; chmod 600 "$d/wifi.conf"
 timeout 5 sh "$T/wg-bad.sh" "$d/wifi.conf" "$d/wpa.conf" > "$d/log" 2>&1; r=$?
 xc "x4-non-numeric-uid-refused (rc=$r)" '[ "$r" = 1 ] && [ "$(cat "$d/wpa.conf")" = "$HDR" ] && grep -q "uid-lookup" "$d/log"'
+# Output check self-test: any update_config line (0 or 1) in a generated config is rejected by the whitelist,
+# and the valid cases above produced none (checked per case).
+for u in update_config=0 update_config=1; do
+  printf '%s\n%s\n' "$HDR" "$u" > "$T/uc.conf"
+  xc "x5-output-check-rejects-$u" 'LC_ALL=C grep -qvE "$WL" "$T/uc.conf"'
+done
 # Static: watcher skips reconfigure on wpa-gen exit 2.
 # shellcheck disable=SC2016
 xc watcher-skips-reconfigure-on-2 'grep -qF "if [ \"\$GR\" = 2 ]; then echo \"reapply: wpa-gen rc=2, previous config kept; no reconfigure\"" "$H/../../pf-standalone-reapply.sh"'

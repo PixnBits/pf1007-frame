@@ -19,8 +19,8 @@ cleanup() { [ -n "$TMP" ] && rm -f -- "$TMP"; return 0; }; trap cleanup EXIT; tr
 [ -d "$D" ] && [ ! -L "$D" ] || { echo "wpa-gen: output dir refused (missing or symlink)" >&2; exit 2; }
 st=$(stat -c '%u %a' -- "$D") || exit 2; set -- $st; dm=$(( 0$2 ))
 [ "$1" = "$DIR_UID" ] && [ $(( dm & 022 )) -eq 0 ] || { echo "wpa-gen: output dir refused (owner/mode)" >&2; exit 2; }
-# header; country=US: regulatory domain for the US-sold frame (channels 1-11, US power limits). Must match "iw reg set US".
-header() { printf '%s\n' "ctrl_interface=DIR=/run/wpa_supplicant GROUP=pf1007" "update_config=0" "country=US" "ap_scan=1"; }
+# header (no update_config line: this wpa_supplicant is built without config write and rejects that key, so it never rewrites the file); country=US: regulatory domain for the US-sold frame (channels 1-11, US power limits). Must match "iw reg set US".
+header() { printf '%s\n' "ctrl_interface=DIR=/run/wpa_supplicant GROUP=pf1007" "country=US" "ap_scan=1"; }
 TMP=$(mktemp "$OUT.XXXXXX") || { echo "wpa-gen: mktemp failed" >&2; exit 2; }
 publish() { chmod 600 -- "$TMP" && sync && mv -f -- "$TMP" "$OUT" || { echo "wpa-gen: write failed" >&2; exit 2; }; TMP=""; }
 refuse() { echo "wpa-gen: input refused ($1); header-only config" >&2; header > "$TMP" || exit 2; publish; exit 1; }
