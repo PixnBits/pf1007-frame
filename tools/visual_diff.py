@@ -7,9 +7,14 @@ Portrait files are compared with NN-name-portrait.png.
 kit.png and the other build-internal review renders are listed as
 "skipped (review-only)". A design file that is missing otherwise is
 "no reference".
+
+The process exits 1 when a screenshot directory is missing, a sheet has
+no reference, any compared percentage is above 0, or nothing was compared.
+Review-only and removed sheets stay successes.
 """
 
 import os
+import re
 import sys
 
 from PIL import Image
@@ -90,6 +95,27 @@ def compare_tree(out_root, design, label, lines):
             lines.append("{}/{}  {:.2f}%{}".format(tag, name, ratio * 100.0, extra))
 
 
+_PCT = re.compile(r"([0-9]+(?:\.[0-9]+)?)%")
+
+
+def gate(lines):
+    compared = 0
+    for line in lines:
+        if line.startswith("missing ") or " no reference " in line:
+            return 1
+        if " skipped (" in line:
+            continue
+        match = _PCT.search(line)
+        if not match:
+            continue
+        compared += 1
+        if float(match.group(1)) > 0:
+            return 1
+    if compared == 0:
+        return 1
+    return 0
+
+
 def main():
     design = os.environ.get(
         "DESIGN_DIR", os.path.expanduser("~/pf1007/design/first-boot-v6.8-full")
@@ -113,7 +139,7 @@ def main():
     with open("out/diff.txt", "w", encoding="utf-8") as f:
         f.write(text)
     sys.stdout.write(text)
-    return 0
+    return gate(lines)
 
 
 if __name__ == "__main__":

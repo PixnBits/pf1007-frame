@@ -9,10 +9,11 @@ First-boot Wi-Fi and the Synology share-link check are the scripted fake in `bac
 Host tools: gcc, make, cmake, python3, Pillow. SDL2 headers are not required on the host. nasm is not required (the native libjpeg build leaves SIMD off). Docker is used for the simulator image and for the armhf frame build. `pf1007-build:latest` has no CMake, so `make frame` builds `docker/frame.Dockerfile` on top of it and compiles the NEON static library inside that image. The simulator image does not install libjpeg. It installs CMake and builds the vendored tarball with that image's gcc into `out/libjpeg/sim`, then links that library. The host `out/libjpeg/native` library stays for tests and screenshots.
 
 ```sh
-make test          # unit tests, then every --screen framebuffer against the screenshot renderer
+make test          # unit tests, that binary under ASan/UBSan and TSan, the frame backend on the host, every --screen framebuffer against the screenshot renderer, then the slideshow under ASan
 make screenshots   # night out/screens and day out/screens-day, both orientations
 make screens       # alias of screenshots
-make diff          # pixel delta vs DESIGN_DIR (default ~/pf1007/design/first-boot-v6.8-full)
+make diff          # pixel delta vs DESIGN_DIR; exits non-zero on a miss
+make jpeg-neon-check  # host vs armhf NEON decode of one JPEG; not part of make test
 make sim-build     # SDL2 binary; native if pkg-config sdl2, else docker/sim.Dockerfile
 make sim           # build and run the 1280x800 window
 make frame         # static armhf out/frame/pf1007-ui, then sha256sum
@@ -20,9 +21,11 @@ make asan-test     # headless slideshow touches under ASan and UBSan
 make fonts         # rebuild ui/fonts from the cached zips (lv_font_conv 1.5.3, offline)
 ```
 
-`make test` prints `3446 tests, 0 failures`, then `match 64`.
+`make test` prints the unit-test summary (`N tests, 0 failures`) three times, once plain and once each under ASan/UBSan and TSan, then `frame host ok`, then `match 64`. The slideshow binary keeps leak detection off. `make test` does not run `make diff` or `make jpeg-neon-check`.
 
-`make diff` compares `out/screens` with the design directory and `out/screens-day` with `DESIGN_DIR/day/`. It lists `kit.png` and the other build-internal review renders (`-upper`, `-caps`, `-hold-bottom`, `-press-pipe`) as `skipped (review-only)`. `06g-google-link` is `skipped (removed)` in both orientations, night and day. Screenshot placeholders are the lossless PNGs in `DESIGN_DIR/placeholders/fit/`, pasted at the layout photo rect. A missing file fails `make screenshots`. Cache JPEGs for the device stay quality 90 (`pf1007-prescale --quality` overrides it) and already upright (EXIF orientation is applied at prescale; the decoder does not rotate). The live photograph interior is not compared to the design PNGs. See `docs/OPEN_QUESTIONS.md`.
+`make diff` compares `out/screens` with the design directory and `out/screens-day` with `DESIGN_DIR/day/`. It lists `kit.png` and the other build-internal review renders (`-upper`, `-caps`, `-hold-bottom`, `-press-pipe`) as `skipped (review-only)`. `06g-google-link` is `skipped (removed)` in both orientations, night and day. A missing screenshot directory, a sheet with no reference, or any channel off by more than 16 fails the command. Day and portrait sheets stay on `make screenshots` and `make diff`. Screenshot placeholders are the lossless PNGs in `DESIGN_DIR/placeholders/fit/`, pasted at the layout photo rect. A missing file fails `make screenshots`. Cache JPEGs for the device stay quality 90 (`pf1007-prescale --quality` overrides it) and already upright (EXIF orientation is applied at prescale; the decoder does not rotate). The live photograph interior is not compared to the design PNGs. See `docs/OPEN_QUESTIONS.md`.
+
+`make jpeg-neon-check` decodes `out/test-photos/small.jpg` with the host library (SIMD off) and the armhf NEON library and compares the raw pixels. It needs `out/libjpeg/armhf` from `make frame`, a cross compiler or the `pf1007-frame-build` image, and `qemu-arm` or `qemu-arm-static`.
 
 A release hash is the sha256 of `out/frame/pf1007-ui` from `rm -rf out && make frame` only. A rebuild that keeps `out/` can link a stale object: the Makefile records header dependencies (`-MMD -MP`) after the first compile, and a published hash still has to come from a clean tree. `SOURCE_DATE_EPOCH` (the last commit time) fixes the libjpeg-turbo build stamp, and the link uses `--build-id=none` plus `-ffile-prefix-map` so two clean builds, including one from another directory, match.
 

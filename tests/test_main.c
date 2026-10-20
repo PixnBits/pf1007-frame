@@ -6,6 +6,7 @@
 #include "supervise.h"
 #include "worker.h"
 #include "decoder.h"
+#include "frame_wait.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -17,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/timerfd.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -438,7 +440,9 @@ static void test_ready(const char *dir) {
     CHECK(saw == 1);
     saw = file_contains("platform/fbdev_main.c", "pf_app_shutdown");
     CHECK(saw == 1);
-    saw = file_contains("platform/fbdev_main.c", "pf_poll_bound_ms");
+    saw = file_contains("platform/fbdev_main.c", "pf_frame_wait");
+    CHECK(saw == 1);
+    saw = file_contains("platform/frame_wait.c", "pf_poll_bound_ms");
     CHECK(saw == 1);
     saw = file_contains("platform/fbdev_main.c", "pf_startup_status");
     CHECK(saw == 1);
@@ -747,8 +751,8 @@ static int64_t fake_mono_ms(void) {
 }
 
 static void on_abort(int code) {
-    g_abort_code = code;
-    g_abort_n++;
+    __atomic_store_n(&g_abort_code, code, __ATOMIC_SEQ_CST);
+    __atomic_fetch_add(&g_abort_n, 1, __ATOMIC_SEQ_CST);
 }
 
 static void test_watchdog(const char *dir) {
@@ -764,8 +768,8 @@ static void test_watchdog(const char *dir) {
     pf_ready_set_dir(dir);
     pf_supervise_clear_files();
     __atomic_store_n(&g_fake_mono, (int64_t)0, __ATOMIC_SEQ_CST);
-    g_abort_n = 0;
-    g_abort_code = 0;
+    __atomic_store_n(&g_abort_n, 0, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&g_abort_code, 0, __ATOMIC_SEQ_CST);
     s = pf_supervise_new();
     CHECK(s != NULL);
     if (!s) return;
@@ -781,7 +785,7 @@ static void test_watchdog(const char *dir) {
     rd = sp[0];
     CHECK(pf_supervise_start(s) == 0);
     __atomic_store_n(&g_fake_mono, (int64_t)10001, __ATOMIC_SEQ_CST);
-    for (i = 0; i < 20 && g_abort_n == 0; i++) usleep(100000);
+    for (i = 0; i < 20 && __atomic_load_n(&g_abort_n, __ATOMIC_SEQ_CST) == 0; i++) usleep(100000);
     pf_supervise_shutdown(s);
     fflush(stderr);
     if (saved >= 0) {
@@ -803,8 +807,8 @@ static void test_watchdog(const char *dir) {
         err[n] = 0;
         close(rd);
     }
-    CHECK(g_abort_n == 1);
-    CHECK(g_abort_code == PF_EXIT_FATAL);
+    CHECK(__atomic_load_n(&g_abort_n, __ATOMIC_SEQ_CST) == 1);
+    CHECK(__atomic_load_n(&g_abort_code, __ATOMIC_SEQ_CST) == PF_EXIT_FATAL);
     CHECK(pf_supervise_watch_joined(s) == 1);
     CHECK(strcmp(err, "pf1007: main loop heartbeat stale\n") == 0);
     pf_supervise_free(s);
@@ -878,7 +882,7 @@ static void test_sigterm_join(const char *dir) {
     int64_t t1 = 0;
 
     g_term_hits = 0;
-    g_abort_n = 0;
+    __atomic_store_n(&g_abort_n, 0, __ATOMIC_SEQ_CST);
     pf_supervise_test_reset();
     pf_worker_test_wedge(0);
     pf_worker_test_set_live(0, 0);
@@ -945,13 +949,111 @@ static void test_sigterm_join(const char *dir) {
         CHECK(pr < 0 && saved_errno == EINTR);
         CHECK(t1 - t0 < 1000);
         CHECK(s && pf_supervise_watch_joined(s) == 1);
-        CHECK(g_abort_n == 0);
+        CHECK(__atomic_load_n(&g_abort_n, __ATOMIC_SEQ_CST) == 0);
         CHECK(count_tmp(dir) == 0);
     }
     if (s) pf_supervise_free(s);
     pf_worker_test_set_live(0, 0);
     pf_worker_test_wedge(0);
     pf_supervise_test_reset();
+}
+
+/* SIGTERM is blocked in the kicker. A delivery that lands before poll is
+   consumed by the handler and this try returns 0 so the caller can repeat. */
+static int sigterm_during_wait(int timerfd) {
+    struct sigaction sa, oldsa;
+    sigset_t block, oldmask;
+    struct pollfd fds[6];
+    pthread_t kick;
+    int delay = 80;
+    int np = 0;
+    int ix_touch, ix_power, ix_timer, ix_wake, ix_watch, ix_wpa;
+    int pr;
+    int err;
+    int started = 0;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_sigterm;
+    sigemptyset(&sa.sa_mask);
+    if (sigaction(SIGTERM, &sa, &oldsa) != 0) return 0;
+    sigemptyset(&block);
+    sigaddset(&block, SIGTERM);
+    if (pthread_sigmask(SIG_BLOCK, &block, &oldmask) != 0) {
+        sigaction(SIGTERM, &oldsa, NULL);
+        return 0;
+    }
+    g_term_hits = 0;
+    if (pthread_create(&kick, NULL, kick_term, &delay) == 0) started = 1;
+    if (started) pthread_sigmask(SIG_SETMASK, &oldmask, NULL);
+    pr = pf_frame_wait(-1, -1, timerfd, -1, -1, -1, 5000, fds, 6, &np,
+                       &ix_touch, &ix_power, &ix_timer, &ix_wake, &ix_watch, &ix_wpa);
+    err = errno;
+    pthread_sigmask(SIG_BLOCK, &block, NULL);
+    if (started) pthread_join(kick, NULL);
+    pthread_sigmask(SIG_SETMASK, &oldmask, NULL);
+    sigaction(SIGTERM, &oldsa, NULL);
+    return started && pr < 0 && err == EINTR && g_term_hits == 1;
+}
+
+static void test_frame_wait(void) {
+    int tfd;
+    struct itimerspec its;
+    struct pollfd fds[6];
+    int pipes[5][2];
+    int np = 0;
+    int ix_touch, ix_power, ix_timer, ix_wake, ix_watch, ix_wpa;
+    int i;
+    int opened = 0;
+    int caught = 0;
+    int attempt;
+    tfd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
+    CHECK(tfd >= 0);
+    if (tfd < 0) return;
+    pf_arm_timerfd(tfd, 0);
+    memset(&its, 0, sizeof its);
+    CHECK(timerfd_gettime(tfd, &its) == 0);
+    CHECK(its.it_value.tv_sec == 0 && its.it_value.tv_nsec == 0);
+    pf_arm_timerfd(tfd, UINT32_MAX);
+    CHECK(timerfd_gettime(tfd, &its) == 0);
+    CHECK(its.it_value.tv_sec == 0 && its.it_value.tv_nsec == 0);
+    pf_arm_timerfd(tfd, 2500);
+    CHECK(timerfd_gettime(tfd, &its) == 0);
+    {
+        int64_t left = (int64_t)its.it_value.tv_sec * 1000000000LL + its.it_value.tv_nsec;
+        CHECK(left > 2000000000LL && left <= 2500000000LL);
+    }
+    pf_arm_timerfd(tfd, 0);
+    CHECK(timerfd_gettime(tfd, &its) == 0);
+    CHECK(its.it_value.tv_sec == 0 && its.it_value.tv_nsec == 0);
+
+    for (i = 0; i < 5; i++) {
+        if (pipe(pipes[i]) != 0) break;
+        opened++;
+    }
+    CHECK(opened == 5);
+    if (opened == 5) {
+        int pr = pf_frame_wait(pipes[0][0], pipes[1][0], tfd, pipes[2][0], pipes[3][0],
+                               pipes[4][0], 0, fds, 6, &np, &ix_touch, &ix_power, &ix_timer,
+                               &ix_wake, &ix_watch, &ix_wpa);
+        CHECK(pr >= 0);
+        CHECK(np == 6);
+        CHECK(ix_touch == 0 && ix_power == 1 && ix_timer == 2);
+        CHECK(ix_wake == 3 && ix_watch == 4 && ix_wpa == 5);
+        pr = pf_frame_wait(-1, pipes[1][0], -1, -1, -1, -1, 0, fds, 6, &np,
+                           &ix_touch, &ix_power, &ix_timer, &ix_wake, &ix_watch, &ix_wpa);
+        CHECK(pr >= 0);
+        CHECK(np == 1);
+        CHECK(ix_touch == -1 && ix_power == 0);
+        CHECK(ix_timer == -1 && ix_wake == -1 && ix_watch == -1 && ix_wpa == -1);
+        for (attempt = 0; attempt < 4 && !caught; attempt++)
+            caught = sigterm_during_wait(tfd);
+        CHECK(caught);
+    }
+    for (i = 0; i < opened; i++) {
+        close(pipes[i][0]);
+        close(pipes[i][1]);
+    }
+    close(tfd);
+    g_term_hits = 0;
 }
 
 int main(void) {
@@ -983,6 +1085,7 @@ int main(void) {
     test_healthy(sub);
     test_watchdog(sub);
     test_sigterm_join(sub);
+    test_frame_wait();
     test_wpa(&g_n, &g_fail);
     snprintf(sub, sizeof sub, "%s/srcui", dir);
     mkdir(sub, 0755);

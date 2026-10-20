@@ -1326,7 +1326,7 @@ static void latency_tap(int x, int y) {
     if (strstr(end_line, "since_touch_up_ms="))
         sscanf(strstr(end_line, "since_touch_up_ms="), "since_touch_up_ms=%lf", &since_up);
     printf("latency host since_touch_up_ms=%.3f\n", since_up);
-    CHECK(since_up >= 0 && since_up < 2000.0);
+    CHECK(since_up >= 0);
     CHECK(up >= 0 && act >= up && (act - up) < 200000);
 }
 

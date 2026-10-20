@@ -55,7 +55,8 @@ TEST_SRCS := tests/test_main.c tests/test_task2.c tests/test_task3.c tests/test_
 	backend/backend_fake.c backend/share_secret.c backend/share_link.c backend/source_flow.c \
 	backend/store.c backend/wifi_sched.c platform/backlight.c platform/boot.c platform/light.c \
 	ui/kbd.c ui/screen_names.c ui/specbits.c $(PHOTO_SRCS) platform/trace.c \
-	platform/rotate270.c platform/ready.c platform/supervise.c ui/interval_steps.c \
+	platform/rotate270.c platform/ready.c platform/supervise.c platform/frame_wait.c \
+	ui/interval_steps.c \
 	backend/wpa_ctrl.c backend/network.c tests/test_wpa.c
 SCREEN_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/pngwrite.c \
 	platform/headless.c platform/backlight.c platform/fb_present.c tests/test_present.c \
@@ -67,7 +68,7 @@ SIM_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/sim_sdl.c 
 	$(wildcard third_party/lvgl/src/drivers/sdl/*.c)
 FRAME_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(FRAME_APP_SRCS) input/input.c input/mt.c \
 	platform/backlight.c platform/fb_present.c platform/fbdev_main.c platform/touch_svc.c \
-	platform/ready.c platform/supervise.c \
+	platform/ready.c platform/supervise.c platform/frame_wait.c \
 	$(PHOTO_SRCS) out/gen/placeholders.c \
 	out/gen/standin_10.c \
 	third_party/lvgl/src/drivers/display/fb/lv_linux_fbdev.c \
@@ -85,12 +86,18 @@ SCREEN_OBJS := $(patsubst %.c,out/obj/screen/%.o,$(SCREEN_SRCS))
 SIM_OBJS := $(patsubst %.c,out/obj/sim/%.o,$(SIM_SRCS))
 FRAME_OBJS := $(patsubst %.c,out/obj/frame/%.o,$(FRAME_SRCS))
 ASAN_OBJS := $(patsubst %.c,out/obj/asan/%.o,$(ASAN_SRCS))
+FRAME_HOST_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(FRAME_APP_SRCS) \
+	platform/backlight.c input/input.c input/mt.c $(PHOTO_SRCS) \
+	platform/trace.c platform/rotate270.c out/gen/standin_10.c tests/test_frame_host.c
+FRAME_HOST_OBJS := $(patsubst %.c,out/obj/framehost/%.o,$(FRAME_HOST_SRCS))
+ASAN_UNIT_OBJS := $(patsubst %.c,out/obj/asan-unit/%.o,$(TEST_SRCS))
+TSAN_OBJS := $(patsubst %.c,out/obj/tsan/%.o,$(TEST_SRCS))
 
 SOURCE_DATE_EPOCH := $(shell git -C $(CURDIR) log -1 --format=%ct 2>/dev/null || echo 0)
 REPRO_CFLAGS := -ffile-prefix-map=$(CURDIR)=. -fdebug-prefix-map=$(CURDIR)=.
 REPRO_LDFLAGS := -Wl,--build-id=none
 
-.PHONY: all test screenshots screens diff sim sim-build sim-native sim-docker sim-inner frame frame-inner fonts asan-test
+.PHONY: all test screenshots screens diff sim sim-build sim-native sim-docker sim-inner frame frame-inner fonts asan-test jpeg-neon-check
 
 all: test
 
@@ -100,9 +107,16 @@ fonts:
 $(NATIVE_JPEG):
 	./tools/build_jpeg.sh native
 
-test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-screens out/bin/pf1007-asan \
+test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/bin/pf1007-tsan \
+		out/bin/pf1007-frame-host out/bin/pf1007-screens out/bin/pf1007-asan \
 		out/fit-photos/A.land.rgb out/obj/stub/backend_stub.o
 	./out/bin/pf1007-test
+	ASAN_OPTIONS=detect_stack_use_after_return=1:halt_on_error=1:detect_leaks=1 \
+		UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+		./out/bin/pf1007-asan-unit
+	TSAN_OPTIONS=halt_on_error=1 \
+		./out/bin/pf1007-tsan
+	./out/bin/pf1007-frame-host
 	DESIGN_DIR="$(DESIGN_DIR)" ./out/bin/pf1007-screens --match
 	ASAN_OPTIONS=detect_stack_use_after_return=1:halt_on_error=1:detect_leaks=0 \
 		UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
@@ -121,6 +135,39 @@ out/obj/asan/%.o: %.c | $(NATIVE_JPEG)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_LV) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
 		-MMD -MP -c $< -o $@
+
+out/bin/pf1007-asan-unit: $(ASAN_UNIT_OBJS) $(NATIVE_JPEG)
+	@mkdir -p $(dir $@)
+	$(CC) -fsanitize=address,undefined -o $@ $(ASAN_UNIT_OBJS) $(NATIVE_JPEG) -lm -pthread
+
+out/obj/asan-unit/%.o: %.c | $(NATIVE_JPEG)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_TEST) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+		-MMD -MP -c $< -o $@
+
+out/bin/pf1007-tsan: $(TSAN_OBJS) $(NATIVE_JPEG)
+	@mkdir -p $(dir $@)
+	$(CC) -fsanitize=thread -o $@ $(TSAN_OBJS) $(NATIVE_JPEG) -lm -pthread
+
+out/obj/tsan/%.o: %.c | $(NATIVE_JPEG)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_TEST) -O1 -g -fsanitize=thread -fno-omit-frame-pointer \
+		-MMD -MP -c $< -o $@
+
+out/bin/pf1007-frame-host: $(FRAME_HOST_OBJS) $(NATIVE_JPEG)
+	@mkdir -p $(dir $@)
+	$(CC) -o $@ $(FRAME_HOST_OBJS) $(NATIVE_JPEG) -lm -pthread
+
+out/obj/framehost/%.o: %.c | $(NATIVE_JPEG)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_LV) -DPF_SCREENSHOTS -MMD -MP -c $< -o $@
+
+out/bin/pf1007-jpeg-pixels: tools/jpeg_pixels.c photo/decoder_jpeg.c photo/exif.c $(NATIVE_JPEG)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_TEST) -o $@ tools/jpeg_pixels.c photo/decoder_jpeg.c photo/exif.c $(NATIVE_JPEG) -lm
+
+jpeg-neon-check: out/bin/pf1007-jpeg-pixels out/test-photos/wide.jpg
+	./tools/jpeg_neon_check.sh
 
 out/test-photos/wide.jpg: tools/gen_test_photos.py
 	python3 tools/gen_test_photos.py out/test-photos
@@ -248,4 +295,5 @@ out/obj/test/platform/ready.o: platform/ready.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_TEST) -DPF_BUILD_SHA=\"$(PF_BUILD_SHA)\" -MMD -MP -c $< -o $@
 
--include $(TEST_OBJS:.o=.d) $(SCREEN_OBJS:.o=.d) $(SIM_OBJS:.o=.d) $(FRAME_OBJS:.o=.d) $(ASAN_OBJS:.o=.d) out/obj/stub/backend_stub.d
+-include $(TEST_OBJS:.o=.d) $(SCREEN_OBJS:.o=.d) $(SIM_OBJS:.o=.d) $(FRAME_OBJS:.o=.d) $(ASAN_OBJS:.o=.d) \
+	$(FRAME_HOST_OBJS:.o=.d) $(ASAN_UNIT_OBJS:.o=.d) $(TSAN_OBJS:.o=.d) out/obj/stub/backend_stub.d

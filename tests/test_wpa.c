@@ -241,6 +241,16 @@ static void test_parser(void) {
     CHECK(b.disabled && strcmp(b.reason, "Not supported") == 0);
     CHECK(pf_wpa_parse_bss_line("11:11:11:11:11:11\t2412\t-40\t[ESS]\ta\\x00b", &b) == 0);
     CHECK(b.ssid_len == 3 && b.ssid[0] == 'a' && b.ssid[1] == 0 && b.ssid[2] == 'b');
+    {
+        int byte;
+        for (byte = 0; byte < 256; byte += 17) {
+            snprintf(line, sizeof line,
+                     "11:11:11:11:11:11\t2412\t-40\t[ESS]\t\\x%02x", byte);
+            CHECK(pf_wpa_parse_bss_line(line, &b) == 0);
+            CHECK(b.ssid_len == 1);
+            CHECK(b.ssid[0] == (unsigned char)byte);
+        }
+    }
 }
 
 static int no_listener(void) {

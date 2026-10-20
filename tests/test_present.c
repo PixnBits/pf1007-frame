@@ -177,6 +177,34 @@ static int corners(void) {
     return 0;
 }
 
+static int partial_rot_pixel(void) {
+    uint8_t *src;
+    uint32_t stride;
+    lv_area_t a;
+    if (!g_disp || !g_fb) return -1;
+    stride = lv_draw_buf_width_to_stride(2, LV_COLOR_FORMAT_XRGB8888);
+    src = (uint8_t *)calloc((size_t)stride, 2u);
+    if (!src) return -1;
+    put_px(src, stride, 0, 0, 1, 2, 3);
+    put_px(src, stride, 1, 1, 4, 5, 6);
+    memset(g_fb, 0x5a, (size_t)g_fb_h * (size_t)g_fb_stride);
+    a.x1 = 10;
+    a.y1 = 20;
+    a.x2 = 11;
+    a.y2 = 21;
+    if (pf_present_logical(g_disp, &a, src, g_fb, g_fb_w, g_fb_h, g_fb_stride) != 0 ||
+        !rgb_at(g_fb, g_fb_stride, 779, 10, 1, 2, 3) ||
+        !rgb_at(g_fb, g_fb_stride, 778, 11, 4, 5, 6) ||
+        g_fb[0] != 0x5a) {
+        fprintf(stderr, "partial rot 2x2 missed\n");
+        free(src);
+        return -1;
+    }
+    free(src);
+    printf("partial rot ok\n");
+    return 0;
+}
+
 static int b0_present(void) {
     const pf_layout_t *L = pf_layout_get("B0-boot-image", 0);
     pf_render_opts_t opt;
@@ -1163,6 +1191,7 @@ int pf_test_present(void) {
     if (bench_rotate(427, 800, "zone") != 0) goto fail;
     if (open_disp(800, 1280, LV_DISPLAY_ROTATION_270, 1) != 0) goto fail;
     if (corners() != 0) goto fail;
+    if (partial_rot_pixel() != 0) goto fail;
     if (present_is_copy() != 0) goto fail;
     if (b0_present() != 0) goto fail;
     if (photo_present_norotate() != 0) goto fail;
