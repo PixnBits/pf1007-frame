@@ -29,6 +29,7 @@ void test_task4(int *n, int *fail);
 void test_net(int *n, int *fail);
 void test_wpa(int *n, int *fail);
 void test_source(int *n, int *fail, const char *dir);
+void test_status(int *n, int *fail);
 
 #define CHECK(cond) do { \
     g_n++; \
@@ -997,6 +998,7 @@ int main(void) {
     snprintf(sub, sizeof sub, "%s/srcui", dir);
     mkdir(sub, 0755);
     test_source(&g_n, &g_fail, sub);
+    test_status(&g_n, &g_fail);
     printf("%d tests, %d failures\n", g_n, g_fail);
     return g_fail ? 1 : 0;
 }

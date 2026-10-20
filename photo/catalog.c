@@ -124,9 +124,41 @@ uint64_t pf_usage_free(uint64_t fs_avail, uint64_t fs_total, uint64_t sample_byt
     return sum;
 }
 
+#if !defined(PF_TARGET_FRAME)
+static int g_usage_hook;
+static int g_usage_n;
+static uint64_t g_usage_saved, g_usage_free, g_usage_total;
+#endif
+
+void pf_saved_usage_test_hook(int on, int saved_n, uint64_t saved_bytes, uint64_t free_bytes,
+                              uint64_t total_bytes) {
+#if defined(PF_TARGET_FRAME)
+    (void)on;
+    (void)saved_n;
+    (void)saved_bytes;
+    (void)free_bytes;
+    (void)total_bytes;
+#else
+    g_usage_hook = on ? 1 : 0;
+    g_usage_n = saved_n;
+    g_usage_saved = saved_bytes;
+    g_usage_free = free_bytes;
+    g_usage_total = total_bytes;
+#endif
+}
+
 int pf_saved_usage(const char *user, const char *defaults, int *saved_n, uint64_t *saved_bytes,
                    uint64_t *free_bytes, uint64_t *total_bytes) {
     struct statvfs sv;
+#if !defined(PF_TARGET_FRAME)
+    if (g_usage_hook) {
+        if (saved_n) *saved_n = g_usage_n;
+        if (saved_bytes) *saved_bytes = g_usage_saved;
+        if (free_bytes) *free_bytes = g_usage_free;
+        if (total_bytes) *total_bytes = g_usage_total;
+        return 0;
+    }
+#endif
     struct stat su, sd;
     const char *fsdir;
     int sn = 0;

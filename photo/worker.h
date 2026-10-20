@@ -81,6 +81,9 @@ size_t pf_worker_allocated(const pf_worker_t *w);
 /* Nice value applied to the worker thread. 10 after a successful setpriority. */
 int pf_worker_nice(const pf_worker_t *w);
 
+/* CPU the creating thread reported. -1 until a worker has been created. */
+int pf_worker_ui_cpu(void);
+
 /* ncpu > 0 fakes _SC_NPROCESSORS_ONLN. ui_cpu >= 0 fakes the creating
    thread's CPU. fn replaces sched_setaffinity; NULL calls the real one.
    ncpu 0 and ui_cpu < 0 and fn NULL is the device path. */

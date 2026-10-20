@@ -64,6 +64,9 @@ typedef struct pf_render_opts {
         uint8_t color;
     } wifi_mark[8];
     int wifi_mark_n;
+    /* 0 keeps the layout progress aux. 1 draws progress_permille on 09. */
+    int progress_override;
+    int progress_permille;
 } pf_render_opts_t;
 
 /* Replace the active screen with this layout. opts NULL means night, no input. */

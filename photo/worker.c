@@ -54,6 +54,7 @@ static pthread_cond_t g_stall_cv = PTHREAD_COND_INITIALIZER;
 static int g_stall;
 static int g_ncpu_override;
 static int g_ui_cpu_override = -1;
+static int g_recorded_ui_cpu = -1;
 static int (*g_aff_fn)(int pid, size_t cpusetsize, const void *mask);
 static int g_aff_calls;
 static int g_aff_logged;
@@ -350,6 +351,7 @@ pf_worker_t *pf_worker_create(const pf_decoder_ops_t *ops, int max_w, int max_h)
     }
     w->sync_ok = 1;
     w->ui_cpu = g_ui_cpu_override >= 0 ? g_ui_cpu_override : sched_getcpu();
+    g_recorded_ui_cpu = w->ui_cpu;
     w->wake = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     live_touch();
     __atomic_store_n(&g_live_on, 1, __ATOMIC_RELAXED);
@@ -478,6 +480,8 @@ int pf_worker_scratch_held(pf_worker_t *w) {
 size_t pf_worker_allocated(const pf_worker_t *w) {
     return w ? w->allocated : 0;
 }
+
+int pf_worker_ui_cpu(void) { return g_recorded_ui_cpu; }
 
 int pf_worker_nice(const pf_worker_t *w) {
     int n;

@@ -17,6 +17,7 @@
 #include "specbits.h"
 #include "config.h"
 #include "catalog.h"
+#include "status.h"
 #include "boot.h"
 #include "light.h"
 #include "priv.h"
@@ -462,8 +463,10 @@ static void load_sources_ui(void) {
     if (n > SRC_UI_CAP) n = SRC_UI_CAP;
     g_src_n = n;
     for (i = 0; i < g_src_n; i++) {
-        if (be_source_status(g_src_rows[i].id, &g_src_st[i]) != BE_OK)
+        if (be_source_status(g_src_rows[i].id, &g_src_st[i]) != BE_OK) {
             memset(&g_src_st[i], 0, sizeof g_src_st[i]);
+            g_src_st[i].progress_permille = -1;
+        }
     }
 }
 
@@ -919,17 +922,24 @@ static int settings_tree(void) {
            strcmp(g_screen, "36-settings-wifi") == 0;
 }
 
-static int sources_sync_ok(void) {
-    be_source_t list[8];
-    int n = 0, i;
-    if (be_sources_list(list, 8, &n) != BE_OK) return 1;
-    if (n > 8) n = 8;
-    for (i = 0; i < n; i++) {
-        be_source_status_t st;
-        if (be_source_status(list[i].id, &st) == BE_OK && st.sync == BE_SYNC_PROBLEM)
-            return 0;
-    }
-    return 1;
+/* Screenshots and the simulator do not link src/net/clock.c. The frame
+   and asan binaries do, and that strong pf_clock_now wins, including
+   the test hook. Both read CLOCK_REALTIME when the hook is off. */
+__attribute__((weak)) time_t pf_clock_now(void) {
+    return time(NULL);
+}
+
+/* 20s from synology.state. Wi-Fi stays on pf_slide_set_link with sync_ok 1. */
+static int live_sync_chip(void) {
+    pf_sync_file_t f;
+    char path[512];
+    const char *dir = pf_config_dir();
+    time_t now;
+    if (!dir || !dir[0]) return 0;
+    snprintf(path, sizeof path, "%s/synology.state", dir);
+    now = pf_clock_now();
+    if (pf_sync_file_load(path, now, &f) != 0) return 0;
+    return pf_status_chip_problem(&f, 0, now);
 }
 
 /* Touches that reach a handler the screen does not own. The slideshow and
@@ -2140,8 +2150,14 @@ static const char *source_copy(const char *name) {
         }
     }
     if (strcmp(g_screen, "09-done") == 0) {
+        int i;
         if (strcmp(name, "conn[1].value") == 0 && g_src_n >= 1) return g_src_rows[0].host;
         if (strcmp(name, "conn[2].value") == 0 && g_src_n >= 2) return g_src_rows[1].host;
+        if (strcmp(name, "progress.count") == 0) {
+            for (i = 0; i < g_src_n; i++) {
+                if (g_src_st[i].progress_count[0]) return g_src_st[i].progress_count;
+            }
+        }
     }
     if (strcmp(g_screen, "30-settings") == 0 && strcmp(name, "set.sources.value") == 0) {
         snprintf(line, sizeof line, "%d source%s", g_src_n, g_src_n == 1 ? "" : "s");
@@ -2162,7 +2178,15 @@ static const char *source_copy(const char *name) {
     if (strcmp(g_screen, "07z-source-storage-full") == 0) {
         if (strcmp(name, "info[0].value") == 0) return "Synology shared album";
         if (strcmp(name, "info[1].value") == 0) return g_src_st[idx].link_tail;
-        if (strcmp(name, "info[3].value") == 0) return g_src_st[idx].status_line;
+        if (strcmp(name, "info[2].value") == 0) {
+            if (g_src_st[idx].photos_line[0]) return g_src_st[idx].photos_line;
+            if (g_src_st[idx].sync == BE_SYNC_FULL) return "The frame is full";
+            return NULL;
+        }
+        if (strcmp(name, "info[3].value") == 0) {
+            if (g_src_st[idx].detail[0]) return g_src_st[idx].detail;
+            return g_src_st[idx].status_line;
+        }
         return NULL;
     }
     if (strcmp(g_screen, "07-source-detail") == 0 ||
@@ -2173,7 +2197,10 @@ static const char *source_copy(const char *name) {
         if (strcmp(name, "info[2].value") == 0) return pw_line(&g_src_st[idx]);
         if (strcmp(name, "info[3].value") == 0) return g_src_st[idx].cert;
         if (syncing && strcmp(name, "info[4].value") == 0) return "First copy still running";
-        if (syncing && strcmp(name, "info[5].value") == 0) return g_src_st[idx].status_line;
+        if (syncing && strcmp(name, "info[5].value") == 0) {
+            if (g_src_st[idx].copy_line[0]) return g_src_st[idx].copy_line;
+            return g_src_st[idx].status_line;
+        }
         if (!syncing && strcmp(name, "info[4].value") == 0) return g_src_st[idx].status_line;
     }
     return NULL;
@@ -3052,6 +3079,16 @@ void pf_app_render(void) {
         }
     }
     if (wifi_list_live()) fill_wifi_marks(L, &opt);
+    if (strcmp(g_screen, "09-done") == 0) {
+        int si;
+        for (si = 0; si < g_src_n; si++) {
+            if (g_src_st[si].progress_permille >= 0) {
+                opt.progress_override = 1;
+                opt.progress_permille = g_src_st[si].progress_permille;
+                break;
+            }
+        }
+    }
     pf_render_layout(L, &opt);
     rearm_press();
 }
@@ -3296,11 +3333,14 @@ void pf_app_idle(void) {
         }
         if (be_wifi_drives_link() && g_slide) {
             int up = be_wifi_link_up() ? 1 : 0;
-            int sync_ok = sources_sync_ok();
-            if (g_link_sent != up || g_sync_sent != sync_ok) {
-                pf_slide_set_link(g_slide, up, sync_ok, t);
+            int problem = live_sync_chip();
+            if (g_link_sent != up) {
+                pf_slide_set_link(g_slide, up, 1, t);
                 g_link_sent = up;
-                g_sync_sent = sync_ok;
+            }
+            if (g_sync_sent != problem) {
+                pf_slide_sync_problem(g_slide, problem, t);
+                g_sync_sent = problem;
             }
         }
     }

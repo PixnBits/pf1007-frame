@@ -84,6 +84,10 @@ void pf_slide_note_side(pf_slide_t *s, int64_t now, int dir);
 void pf_slide_set_shuffle(pf_slide_t *s, int on);
 void pf_slide_set_order(pf_slide_t *s, const int *ids, int n);
 void pf_slide_set_link(pf_slide_t *s, int wifi_ok, int sync_ok, int64_t now);
+/* 20s from the status file. problem 1 waits for the next photo change, shows
+   for 10 s, and will not show again for an hour. problem 0 hides it now.
+   Wi-Fi from pf_slide_set_link still wins. This does not move that window. */
+void pf_slide_sync_problem(pf_slide_t *s, int problem, int64_t now);
 void pf_slide_set_meta(pf_slide_t *s, int index, const char *file, const char *album);
 /* EXIF DateTimeOriginal, "YYYY:MM:DD HH:MM:SS". Empty omits the date line. */
 void pf_slide_set_when(pf_slide_t *s, int index, const char *datetime);

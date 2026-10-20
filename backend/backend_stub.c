@@ -116,7 +116,10 @@ be_status_t be_source_drop(const char *id, int keep_photos) {
 
 be_status_t be_source_status(const char *id, be_source_status_t *out) {
     (void)id;
-    if (out) memset(out, 0, sizeof *out);
+    if (out) {
+        memset(out, 0, sizeof *out);
+        out->progress_permille = -1;
+    }
     return BE_NOT_IMPLEMENTED;
 }
 

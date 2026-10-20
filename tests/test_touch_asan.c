@@ -15,6 +15,7 @@
 #include "mt.h"
 #include "touch_svc.h"
 #include "prescale.h"
+#include "status.h"
 #include "trace.h"
 #include "worker.h"
 #include "src/net/ca.h"
@@ -4009,13 +4010,17 @@ static int share_link_e2e(const char *user, int *inited) {
         g_fail++;
         goto out;
     }
-    if (be_source_status("share1", &st) != BE_OK || st.sync != BE_SYNC_READY ||
-        strcmp(st.status_line, "Ready") != 0 ||
-        strcmp(st.subtitle, "Synology NAS · 1 photo") != 0) {
-        fprintf(stderr, "ready status \"%s\" / \"%s\" sync %d\n",
-                st.status_line, st.subtitle, (int)st.sync);
-        g_fail++;
-        goto out;
+    {
+        char expect[96];
+        pf_status_ready_line(1, 1893456000, 1893456000, 0, expect, sizeof expect);
+        if (be_source_status("share1", &st) != BE_OK || st.sync != BE_SYNC_READY ||
+            strcmp(st.status_line, "Ready") != 0 ||
+            strcmp(st.subtitle, expect) != 0) {
+            fprintf(stderr, "ready status \"%s\" / \"%s\" sync %d\n",
+                    st.status_line, st.subtitle, (int)st.sync);
+            g_fail++;
+            goto out;
+        }
     }
     if (strcmp(pf_source_list_screen(0, 0), "05-sources") != 0 ||
         strcmp(pf_source_list_screen(1, 0), "05s-settings-photo-sources") != 0 ||
@@ -4036,13 +4041,17 @@ static int share_link_e2e(const char *user, int *inited) {
     for (i = 0; i < nsrc; i++) {
         if (strcmp(list[i].id, "share1") == 0) slot = i;
     }
-    if (slot < 0 || pf_app_test_source_row(slot, &row) != 0 ||
-        strcmp(row.status, "Ready") != 0 ||
-        strcmp(row.subtitle, "Synology NAS · 1 photo") != 0 ||
-        row.status_color != PF_C_OK || row.icon != PF_ICON_CHECK) {
-        fprintf(stderr, "05s row slot %d \"%s\" / \"%s\"\n", slot, row.status, row.subtitle);
-        g_fail++;
-        goto out;
+    {
+        char expect[96];
+        pf_status_ready_line(1, 1893456000, 1893456000, 0, expect, sizeof expect);
+        if (slot < 0 || pf_app_test_source_row(slot, &row) != 0 ||
+            strcmp(row.status, "Ready") != 0 ||
+            strcmp(row.subtitle, expect) != 0 ||
+            row.status_color != PF_C_OK || row.icon != PF_ICON_CHECK) {
+            fprintf(stderr, "05s row slot %d \"%s\" / \"%s\"\n", slot, row.status, row.subtitle);
+            g_fail++;
+            goto out;
+        }
     }
     snprintf(rowname, sizeof rowname, "src[%d]", slot);
     if (tap_named("05s-settings-photo-sources", rowname) != 0) goto out;

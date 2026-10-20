@@ -28,6 +28,12 @@ int pf_prescale_dct_m(int raw_w, int raw_h, int orient, int box_w, int box_h,
    Returns 0 on a rendition pair, -1 on a bad file (an error sidecar is still written). */
 int pf_prescale_file(const char *src, const char *out_dir, const char *stem, const char *album);
 
+/* Error json, temp then rename. No-op when the json is already there. */
+int pf_prescale_mark_failed(const char *out_dir, const char *stem, const char *file);
+
+/* .heic / .heif names seen by the last pf_prescale_dir. Not failed photos. */
+int pf_prescale_unsupported(void);
+
 /* Scan src_dir (and one level of subfolders). Album is the folder name.
    Skips names ending in .land.jpg / .port.jpg. pause() non-zero stops early.
    Returns 0 if the directory opened, -1 if it did not. */
