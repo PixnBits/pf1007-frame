@@ -31,6 +31,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -4591,6 +4592,85 @@ static int kbd_06k_every_key(void) {
     return 0;
 }
 
+/* Jump and the splash idle both leave the share flow without go().
+   The Wi-Fi password is a different buffer and stays. */
+static int share_pw_jump_splash_and_signal(void) {
+    const char *scr;
+    int rc = -1;
+    script_plain();
+    /* Earlier Wi-Fi cases clear the field. Put the screenshot default back,
+       then leave a non-share screen. That jump must not wipe it. */
+    pf_app_test_restore_wifi_pw();
+    pf_app_test_open("01-welcome");
+    pf_app_jump("03-wifi-password");
+    if (strcmp(pf_app_test_screen(), "03-wifi-password") != 0 ||
+        !pf_app_test_wifi_pw_is("home-wifi!")) {
+        fprintf(stderr, "wifi password screen wiped or missed %s\n", pf_app_test_screen());
+        g_fail++;
+        goto done;
+    }
+    be_source_script_delay(60000);
+    pf_app_test_submit_link(k_share_ok, k_share_pw);
+    if (strcmp(pf_app_test_screen(), "06c-synology-checking") != 0 ||
+        !pf_app_test_share_pw_is(k_share_pw)) {
+        fprintf(stderr, "jump setup opened %s\n", pf_app_test_screen());
+        g_fail++;
+        goto done;
+    }
+    pf_app_jump("06a-synology-form");
+    if (strcmp(pf_app_test_screen(), "06a-synology-form") != 0 ||
+        !pf_app_test_share_pw_is(k_share_pw)) {
+        fprintf(stderr, "jump inside the share flow wiped\n");
+        g_fail++;
+        goto done;
+    }
+    pf_app_jump("01-welcome");
+    if (strcmp(pf_app_test_screen(), "01-welcome") != 0) {
+        fprintf(stderr, "jump away opened %s\n", pf_app_test_screen());
+        g_fail++;
+        goto done;
+    }
+    if (pw_is_clear("jump") != 0) goto done;
+    be_source_script_delay(60000);
+    pf_app_test_submit_link(k_share_ok, k_share_pw);
+    if (strcmp(pf_app_test_screen(), "06c-synology-checking") != 0 ||
+        !pf_app_test_share_pw_is(k_share_pw)) {
+        fprintf(stderr, "splash setup opened %s\n", pf_app_test_screen());
+        g_fail++;
+        goto done;
+    }
+    pf_app_test_arm_splash();
+    pf_app_idle();
+    scr = pf_app_test_screen();
+    if (strcmp(scr, "B0-boot-image") != 0 && strcmp(scr, "B1-ui-starting") != 0 &&
+        strcmp(scr, "B2-still-starting") != 0) {
+        fprintf(stderr, "splash idle opened %s\n", scr);
+        g_fail++;
+        goto done;
+    }
+    if (pw_is_clear("splash") != 0) goto done;
+    pf_app_test_plant_secrets();
+    if (pf_app_test_secrets_clear()) {
+        fprintf(stderr, "planted secrets were already clear\n");
+        g_fail++;
+        goto done;
+    }
+    pf_app_wipe_secrets();
+    if (!pf_app_test_secrets_clear()) {
+        fprintf(stderr, "wipe left a secret byte\n");
+        g_fail++;
+        goto done;
+    }
+    rc = 0;
+done:
+    pf_app_test_disarm_splash();
+    pf_app_test_restore_wifi_pw();
+    be_source_script_delay(0);
+    pf_app_test_open("01-welcome");
+    script_plain();
+    return rc;
+}
+
 static int share_flow_cases(const char *user, int *inited) {
     char cfg[] = "/tmp/pf1007-asan-pw-XXXXXX";
     if (!mkdtemp(cfg)) return -1;
@@ -4600,6 +4680,7 @@ static int share_flow_cases(const char *user, int *inited) {
     if (share_pw_never_persisted_on_failure(cfg) != 0) return -1;
     if (share_pw_retained_on_edit() != 0) return -1;
     if (share_pw_wiped_on_exit(cfg) != 0) return -1;
+    if (share_pw_jump_splash_and_signal() != 0) return -1;
     if (kbd_06k_every_key() != 0) return -1;
     printf("share flow ok\n");
     return 0;
@@ -4607,6 +4688,20 @@ static int share_flow_cases(const char *user, int *inited) {
 
 void test_net(int *n, int *fail);
 void test_sec(int *n, int *fail);
+
+static int dumpable_off(void) {
+    int before = prctl(PR_GET_DUMPABLE);
+    if (before != 1) {
+        fprintf(stderr, "dumpable started at %d\n", before);
+        return 1;
+    }
+    pf_app_harden();
+    if (prctl(PR_GET_DUMPABLE) != 0) {
+        fprintf(stderr, "dumpable stayed %d\n", prctl(PR_GET_DUMPABLE));
+        return 1;
+    }
+    return 0;
+}
 
 int main(void) {
     int sec_n = 0, sec_fail = 0;
@@ -4618,6 +4713,7 @@ int main(void) {
     int stride, w = 800, h = 1280;
     size_t sz;
 
+    if (dumpable_off() != 0) return 1;
     if (!mkdtemp(user) || !mkdtemp(defs) || !mkdtemp(stage)) return 1;
     /* One datagram per event. A full socket returns EAGAIN for the whole
        event, and the writer can drain without tearing a read. */

@@ -1406,7 +1406,8 @@ static int sync_inner(pf_sy_cfg *cfg) {
     st = pf_sntp_sync(&sntp, NULL);
     if (cfg->cancel && cfg->cancel()) return PF_SY_CANCELLED;
     if (!pf_clock_ready()) {
-        commit_state(PF_SY_CLOCK_CLOSED, 0, fails, 1);
+        /* Status only. commit_state would stamp bad_since from an untrusted clock.
+           The caller already gets PF_SY_CLOCK_CLOSED. The previous file stays. */
         if (st == PF_SNTP_DENIED) pf_logf("synology clock gate closed; settime denied");
         else pf_logf("synology clock gate closed");
         return PF_SY_CLOCK_CLOSED;
@@ -1647,7 +1648,8 @@ static int sync_inner(pf_sy_cfg *cfg) {
 done:
     if (st == PF_SY_OK) commit_state(PF_SY_OK, 0, 0, 0);
     else if (st == PF_SY_STORAGE_FULL) commit_state(st, 0, fails, 0);
-    else if (st != PF_SY_WRONG_PASSWORD) commit_state(st, 0, fails, 1);
+    else if (st != PF_SY_WRONG_PASSWORD && st != PF_SY_CLOCK_CLOSED)
+        commit_state(st, 0, fails, 1);
     pf_https_close(qc_h);
     pf_https_close(relay_h);
     free(mem);

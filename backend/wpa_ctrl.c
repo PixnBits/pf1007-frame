@@ -118,6 +118,52 @@ static void wipe_bytes(void *p, size_t n) {
     if (p && n) mbedtls_platform_zeroize(p, n);
 }
 
+/* Signal handlers may call this. No malloc, locks, stdio, or mbedtls. */
+static void volatile_wipe(void *p, size_t n) {
+    volatile unsigned char *b = (volatile unsigned char *)p;
+    size_t i;
+    if (!b) return;
+    for (i = 0; i < n; i++) b[i] = 0;
+}
+
+void pf_wpa_wipe_secrets(pf_wpa_t *w) {
+    int i;
+    if (!w) return;
+    volatile_wipe(w->conn_psk, sizeof w->conn_psk);
+    volatile_wipe(w->inflight, sizeof w->inflight);
+    for (i = 0; i < PF_WPA_Q; i++)
+        volatile_wipe(w->q[i], sizeof w->q[i]);
+}
+
+static void fill_bytes(void *p, size_t n, unsigned char c) {
+    unsigned char *b = p;
+    size_t i;
+    if (!b) return;
+    for (i = 0; i < n; i++) b[i] = c;
+}
+
+void pf_wpa_test_plant_secrets(pf_wpa_t *w) {
+    int i;
+    if (!w) return;
+    fill_bytes(w->conn_psk, sizeof w->conn_psk, 'P');
+    fill_bytes(w->inflight, sizeof w->inflight, 'I');
+    for (i = 0; i < PF_WPA_Q; i++)
+        fill_bytes(w->q[i], sizeof w->q[i], 'Q');
+}
+
+int pf_wpa_test_secrets_clear(const pf_wpa_t *w) {
+    int i, j;
+    if (!w) return 0;
+    for (i = 0; i < (int)sizeof w->conn_psk; i++)
+        if ((unsigned char)w->conn_psk[i] != 0) return 0;
+    for (i = 0; i < (int)sizeof w->inflight; i++)
+        if ((unsigned char)w->inflight[i] != 0) return 0;
+    for (i = 0; i < PF_WPA_Q; i++)
+        for (j = 0; j < PF_WPA_CMD; j++)
+            if ((unsigned char)w->q[i][j] != 0) return 0;
+    return 1;
+}
+
 int pf_wpa_test_set_wipes(void) { return g_set_wipes; }
 
 static void clear_secret(pf_wpa_t *w) {
@@ -1422,7 +1468,7 @@ be_status_t pf_wpa_connect(pf_wpa_t *w, const char *ssid, const char *password, 
         return BE_BAD_INPUT;
     }
     if ((w->fd < 0 || w->mon_fd < 0) && try_open(w, now_ms) != 0) return BE_ERR;
-    memset(w->conn_psk, 0, sizeof w->conn_psk);
+    wipe_bytes(w->conn_psk, sizeof w->conn_psk);
     snprintf(w->conn_ssid, sizeof w->conn_ssid, "%s", ssid);
     w->conn_ssid_len = (int)slen;
     if (plen) snprintf(w->conn_psk, sizeof w->conn_psk, "%s", password);

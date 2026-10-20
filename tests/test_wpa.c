@@ -1268,6 +1268,67 @@ static void test_client_dir_mode(const char *root) {
     mock_close(&mock);
 }
 
+/* PF1007 Frame wpa-gen acceptance (device, 2026-10-20): first line exactly
+   v=1; each block is the network tag then exactly ssid_hex, key_mgmt
+   (NONE or WPA-PSK), and for WPA-PSK psk (64 lowercase hex), in that order.
+   Returns the number of blocks, or -1 if anything else is present. */
+static int frame_format_ok(const char *b) {
+    const char *nl;
+    char ln[160];
+    int blocks = 0, st = 0, open = 0;
+    size_t i, n;
+    if (strncmp(b, "v=1\n", 4) != 0) return -1;
+    b += 4;
+    while (*b) {
+        nl = strchr(b, '\n');
+        if (!nl) return -1;
+        n = (size_t)(nl - b);
+        if (n >= sizeof ln) return -1;
+        memcpy(ln, b, n);
+        ln[n] = 0;
+        b = nl + 1;
+        if (strcmp(ln, "network") == 0) {
+            if (st == 1 || st == 2 && !open) return -1;
+            st = 1;
+            blocks++;
+        } else if (st == 1 && strncmp(ln, "ssid_hex=", 9) == 0) {
+            const char *v = ln + 9;
+            size_t L = strlen(v);
+            if (L == 0 || L % 2 || L > 64) return -1;
+            for (i = 0; i < L; i++)
+                if (!strchr("0123456789abcdef", v[i])) return -1;
+            st = 2;
+            open = -1;
+        } else if (st == 2 && open == -1 && strncmp(ln, "key_mgmt=", 9) == 0) {
+            if (strcmp(ln + 9, "NONE") == 0) open = 1;
+            else if (strcmp(ln + 9, "WPA-PSK") == 0) open = 0;
+            else return -1;
+        } else if (st == 2 && open == 0 && strncmp(ln, "psk=", 4) == 0) {
+            if (strlen(ln + 4) != 64) return -1;
+            for (i = 4; ln[i]; i++)
+                if (!strchr("0123456789abcdef", ln[i])) return -1;
+            st = 3;
+        } else {
+            return -1;
+        }
+        if (st == 3) st = 4;
+    }
+    if (st == 1 || (st == 2 && open != 1)) return -1;
+    return blocks;
+}
+
+static void test_frame_format_checker(void) {
+    CHECK(frame_format_ok("v=1\n") == 0);
+    CHECK(frame_format_ok("v=1\nnetwork\nssid_hex=4775657374\nkey_mgmt=NONE\n") == 1);
+    CHECK(frame_format_ok("network\nssid_hex=41\nkey_mgmt=NONE\n") == -1);
+    CHECK(frame_format_ok("v=2\nnetwork\nssid_hex=41\nkey_mgmt=NONE\n") == -1);
+    CHECK(frame_format_ok("v=1\nnetwork\nssid_hex=41\nkey_mgmt=WPA-PSK\npsk=\"password\"\n") == -1);
+    CHECK(frame_format_ok("v=1\nnetwork\nssid_hex=41\nkey_mgmt=WPA-PSK\n") == -1);
+    CHECK(frame_format_ok("v=1\nnetwork\nssid_hex=41\nkey_mgmt=SAE\n") == -1);
+    CHECK(frame_format_ok("v=1\nnetwork\nssid_hex=41\nkey_mgmt=NONE\npriority=1\n") == -1);
+    CHECK(frame_format_ok("v=1\nnetwork\nssid_hex=41\nkey_mgmt=NONE\nscan_ssid=1\n") == -1);
+}
+
 /* Saved wifi.conf boundary. The U2 predicate that checks this file lives on
    test/efficiency-u1u2 (PR #7) and is not on this branch. These checks are
    that predicate for the saved file: every psk is 64 hex, no quoted
@@ -1332,6 +1393,7 @@ static void test_saved_psk_hex(const char *root) {
     CHECK(strstr(body, "password") == NULL);
     CHECK(strchr(body, '"') == NULL);
     CHECK(each_psk_is_hex64(body) == 1);
+    CHECK(frame_format_ok(body) == 1);
     CHECK(creds_mode(cfg) == 0600);
     CHECK(strstr(mock.last_psk, kat) != NULL);
     pf_wpa_free(w);
@@ -1361,6 +1423,7 @@ static void test_saved_psk_hex(const char *root) {
              "v=1\nnetwork\nssid_hex=7261776e6574\nkey_mgmt=WPA-PSK\npsk=%s\n", raw_psk);
     CHECK(strcmp(body, expect) == 0);
     CHECK(each_psk_is_hex64(body) == 1);
+    CHECK(frame_format_ok(body) == 1);
     CHECK(strchr(body, '"') == NULL);
     CHECK(creds_mode(cfg) == 0600);
     pf_wpa_free(w);
@@ -1404,6 +1467,7 @@ static void test_saved_psk_hex(const char *root) {
     CHECK(strstr(body, k_secret) == NULL);
     CHECK(strchr(body, '"') == NULL);
     CHECK(each_psk_is_hex64(body) == 3);
+    CHECK(frame_format_ok(body) == 4);
     CHECK(creds_mode(cfg) == 0600);
     pf_wpa_free(w);
     mock_close(&mock);
@@ -1432,10 +1496,22 @@ static void test_saved_psk_hex(const char *root) {
     CHECK(read_creds(cfg, body, sizeof body) == 0);
     CHECK(strlen(body) == nbefore && memcmp(body, before, nbefore) == 0);
     CHECK(strcmp(body, quoted_file) == 0);
+    CHECK(frame_format_ok(body) == -1); /* planted legacy file, untouched */
     CHECK(strstr(body, "psk=\"password\"") != NULL);
     CHECK(creds_mode(cfg) == 0600);
     pf_wpa_free(w);
     mock_close(&mock);
+}
+
+static void test_wipe_secrets(void) {
+    pf_wpa_t *w = pf_wpa_new();
+    CHECK(w != NULL);
+    if (!w) return;
+    pf_wpa_test_plant_secrets(w);
+    CHECK(pf_wpa_test_secrets_clear(w) == 0);
+    pf_wpa_wipe_secrets(w);
+    CHECK(pf_wpa_test_secrets_clear(w) == 1);
+    pf_wpa_free(w);
 }
 
 void test_wpa(int *n, int *fail) {
@@ -1454,8 +1530,10 @@ void test_wpa(int *n, int *fail) {
     test_absent_and_timeout(root);
     test_ctrl_hardening(root);
     test_psk_pbkdf2_kat(root);
+    test_frame_format_checker();
     test_saved_psk_hex(root);
     test_setup_not_wrong_password(root);
     test_key_mgmt_flags(root);
     test_client_dir_mode(root);
+    test_wipe_secrets();
 }

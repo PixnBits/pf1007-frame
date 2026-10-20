@@ -135,6 +135,12 @@ static int state_has(const char *s) {
     return strstr(buf, s) != NULL;
 }
 
+static int state_exists(void) {
+    char path[512];
+    snprintf(path, sizeof path, "%s/synology.state", pf_config_dir());
+    return access(path, F_OK) == 0;
+}
+
 static int ready_stem(const char *dir, const char *stem) {
     char p[512];
     char buf[2048];
@@ -1346,15 +1352,40 @@ static void live_link_outcome(pf_mock *m, const char *conf, const char *photo, c
 /* Clock stays closed when SNTP cannot move it to the build date. */
 static void sets_clock_closed(pf_mock *m, const char *conf, const char *root, const char *resolv) {
     char photo[256];
+    char path[512];
+    char buf[512];
+    const char *seed = "state=ok\nfail_count=0\n";
     pf_mock_stats st;
+    struct stat before, after;
+    pf_sy_cfg cfg;
+    size_t n = 0;
     int rc;
+    int logs;
     snprintf(photo, sizeof photo, "%s/ph-clock", root);
+    snprintf(path, sizeof path, "%s/synology.state", pf_config_dir());
+    CHECK(pf_config_write("synology.state", seed, strlen(seed), 1) == 0);
+    CHECK(stat(path, &before) == 0);
+    logs = count_log("synology clock gate closed");
+    CHECK(pf_synology_load_file(conf, &cfg) == PF_SY_OK);
+    point_cfg(&cfg, m, photo, resolv);
+    rc = pf_synology_sync_once(&cfg);
+    CHECK(rc == PF_SY_CLOCK_CLOSED);
+    CHECK(count_log("synology clock gate closed") == logs + 1);
+    CHECK(stat(path, &after) == 0);
+    CHECK(before.st_ino == after.st_ino);
+    CHECK(before.st_size == after.st_size);
+    CHECK(pf_config_read("synology.state", buf, sizeof buf, &n) == 0);
+    if (n >= sizeof buf) n = sizeof buf - 1;
+    buf[n] = 0;
+    CHECK(strcmp(buf, seed) == 0);
+    CHECK(!state_has("state=clock_closed"));
+    CHECK(g_sets == 0);
     rc = run_sync(m, conf, photo, resolv, NULL);
     CHECK(rc == PF_SY_CLOCK_CLOSED);
-    CHECK(state_has("state=clock_closed"));
+    CHECK(!state_exists());
     CHECK(g_sets == 0);
     pf_mock_copy_stats(m, &st);
     CHECK(st.accepts == 0 && st.logins == 0);
     live_link_outcome(m, conf, photo, resolv, 0, BE_LINK_CLOCK, "06tm-clock-closed");
-    CHECK(state_has("state=clock_closed"));
+    CHECK(!state_exists());
 }

@@ -808,6 +808,8 @@ int be_wifi_link_up(void) { return g_connected; }
 void be_wifi_cancel(void) {}
 int be_wifi_drives_link(void) { return 0; }
 int be_wifi_radio_down(void) { return 0; }
+
+void be_wifi_wipe_secrets(void) {}
 uint32_t be_wifi_next_ms(int64_t now_ms) {
     (void)now_ms;
     return UINT32_MAX;
