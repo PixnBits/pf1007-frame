@@ -13,6 +13,7 @@
 
 #include "src/misc/cache/instance/lv_image_cache.h"
 
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -53,6 +54,76 @@ static lv_obj_t *g_chip_obj[16];
 static int g_chip_n;
 static lv_area_t g_chip_area;
 static int g_room_base;
+
+/* In-place updates. Slots are filled by pf_render_layout and cleared when
+   that tree, or the type arena, is no longer the live screen. */
+#define PF_SLOT_N 192
+#define PF_TEXT_CAP 224
+#define PF_INV_N 48
+typedef struct {
+    int kind; /* 0 nothing, 1 draw, 2 ellipsis, 3 too long to track */
+    const lv_font_t *font;
+    const char *s;
+    const pf_el_t *ul;
+    int x, y, asc;
+    uint32_t rgb, miss;
+    int len;
+    char buf[PF_TEXT_CAP];
+} pf_text_id;
+static lv_obj_t *g_slot_obj[PF_SLOT_N];
+static char g_slot_str[PF_SLOT_N][PF_TEXT_CAP];
+static const lv_font_t *g_slot_font[PF_SLOT_N];
+static int g_slot_x[PF_SLOT_N];
+static int g_slot_y[PF_SLOT_N];
+static uint32_t g_slot_rgb[PF_SLOT_N];
+static uint32_t g_slot_miss[PF_SLOT_N];
+static lv_obj_t *g_bar_obj[PF_SLOT_N];
+static uint8_t g_bar_on[PF_SLOT_N];
+static lv_obj_t *g_synth_obj[PF_SLOT_N];
+static lv_obj_t *g_caret_obj;
+static int g_caret_x;
+static int g_caret_n;
+static lv_obj_t *g_prev_bg;
+static lv_obj_t *g_prev_tx;
+static char g_prev_str[64];
+static int g_prev_x, g_prev_y, g_prev_w, g_prev_h;
+static int g_track_i = -1;
+static int g_text_complex;
+static int g_patch_ok;
+static lv_obj_t *g_patch_scr;
+static uint64_t g_struct_sig;
+static void patch_reset(void);
+static uint64_t struct_sig(const pf_layout_t *L, const pf_render_opts_t *opt);
+
+static void note_clear(int idx) {
+    if (idx < 0 || idx >= PF_SLOT_N) return;
+    g_slot_obj[idx] = NULL;
+    g_slot_font[idx] = NULL;
+    g_slot_x[idx] = 0;
+    g_slot_y[idx] = 0;
+    g_slot_rgb[idx] = 0;
+    g_slot_miss[idx] = 0;
+    g_slot_str[idx][0] = 0;
+}
+
+static void note_text(int idx, lv_obj_t *obj, const pf_text_id *id) {
+    if (idx < 0 || idx >= PF_SLOT_N || !id || id->kind != 1 || !obj || !id->s) {
+        note_clear(idx);
+        return;
+    }
+    if (id->len < 0 || id->len >= PF_TEXT_CAP) {
+        g_text_complex = 1;
+        note_clear(idx);
+        return;
+    }
+    g_slot_obj[idx] = obj;
+    g_slot_font[idx] = id->font;
+    g_slot_x[idx] = id->x;
+    g_slot_y[idx] = id->y;
+    g_slot_rgb[idx] = id->rgb;
+    g_slot_miss[idx] = id->miss;
+    memcpy(g_slot_str[idx], id->s, (size_t)id->len + 1);
+}
 
 static int name_is(const pf_el_t *e, const char *want) {
     const char *s = pf_str(e->name);
@@ -163,25 +234,26 @@ static const char *review_text(const pf_el_t *e, const char *s) {
     return buf;
 }
 
-static lv_obj_t *draw_text(lv_obj_t *scr, const pf_el_t *e, const char *s) {
+/* Geometry shared with the in-place patch. Kind 2 is the field ellipsis,
+   which creates objects draw_text does not track. */
+static int plan_ink(const pf_el_t *e, const char *s, pf_text_id *id) {
     const lv_font_t *font;
-    int wpx;
-    int x;
-    int y;
-    int asc;
-    int color;
-    uint32_t rgb;
-    uint32_t miss;
-    if (!s || !s[0]) return NULL;
+    int wpx, x, asc, color;
+    pf_type_metrics_t met;
+    memset(id, 0, sizeof *id);
+    if (!e || !s || !s[0]) return 0;
     s = review_text(e, s);
     font = pf_font_for_style(e->style);
-    if (!font) return NULL;
+    if (!font || !s || !s[0]) return 0;
     wpx = pf_type_width_px(font, s);
     asc = (int)font->line_height - (int)font->base_line;
     if (e->anchor == PF_ANCHOR_MS) x = e->at_x - wpx / 2;
     else if (e->anchor == PF_ANCHOR_RS) x = e->at_x - wpx;
     else if (e->anchor == PF_ANCHOR_LS) x = e->at_x;
     else x = e->x;
+    id->font = font;
+    id->asc = asc;
+    id->s = s;
     if (name_is(e, "field.value") && g_opt && g_opt->caret_live) {
         const pf_el_t *ul = find_name("field.underline");
         int tx = x, cx = x + wpx + 2, ell = 0;
@@ -189,24 +261,19 @@ static lv_obj_t *draw_text(lv_obj_t *scr, const pf_el_t *e, const char *s) {
         else pf_caret_place(x, wpx, x, 0, &tx, &cx, &ell);
         x = tx;
         g_live_caret_x = cx;
+        id->ul = ul;
         if (ell && ul) {
-            int ew = pf_type_width_px(font, "…");
-            int clip_x, clip_w;
-            if (ew < 1) ew = 1;
-            clip_x = ul->x + ew;
-            clip_w = ul->w - ew;
-            if (clip_w < 1) { clip_x = ul->x; clip_w = ul->w; }
-            make_rect(scr, ul->x, e->at_y - asc, ew, (int)font->line_height,
-                      pf_theme_color(PF_C_BG), LV_OPA_COVER, 0, 0, 0);
-            pf_type_add_clip(scr, font, s, x, e->at_y - asc,
-                             pf_theme_color(PF_C_TEXT), pf_theme_color(PF_C_TEXT_3),
-                             clip_x, e->at_y - asc, clip_w, (int)font->line_height);
-            pf_type_add(scr, font, "…", ul->x, e->at_y - asc,
-                        pf_theme_color(PF_C_TEXT_3), pf_theme_color(PF_C_TEXT_3));
-            return NULL;
+            id->kind = 2;
+            id->x = x;
+            return 2;
         }
     }
-    y = e->anchor ? e->at_y - asc : e->y;
+    memset(&met, 0, sizeof met);
+    pf_type_metrics(font, s, &met);
+    /* No bitmap: pf_type_add would return NULL and paint nothing. */
+    if (!met.valid || (met.top == 0 && met.bottom == 0)) return 0;
+    id->x = x;
+    id->y = e->anchor ? e->at_y - asc : e->y;
     color = (int)e->color;
     if (g_opt && g_opt->action_off && g_opt->action_off(e, g_opt->click_ud))
         color = PF_C_TEXT_3;
@@ -214,9 +281,57 @@ static lv_obj_t *draw_text(lv_obj_t *scr, const pf_el_t *e, const char *s) {
         int tc = g_opt->text_color(e, g_opt->click_ud);
         if (tc >= 0) color = tc;
     }
-    rgb = col_or(color, PF_C_TEXT);
-    miss = pf_theme_color(PF_C_TEXT_3);
-    return pf_type_add(scr, font, s, x, y, rgb, miss);
+    id->rgb = col_or(color, PF_C_TEXT);
+    id->miss = pf_theme_color(PF_C_TEXT_3);
+    id->len = (int)strlen(s);
+    if (id->len >= PF_TEXT_CAP) {
+        id->kind = 3;
+        return 3;
+    }
+    memcpy(id->buf, s, (size_t)id->len + 1);
+    id->s = id->buf;
+    id->kind = 1;
+    return 1;
+}
+
+static lv_obj_t *draw_field_ellipsis(lv_obj_t *scr, const pf_el_t *e, const pf_text_id *id) {
+    int ew, clip_x, clip_w;
+    const pf_el_t *ul = id->ul;
+    g_text_complex = 1;
+    if (g_track_i >= 0) note_clear(g_track_i);
+    if (!ul || !id->font || !id->s) return NULL;
+    ew = pf_type_width_px(id->font, "…");
+    if (ew < 1) ew = 1;
+    clip_x = ul->x + ew;
+    clip_w = ul->w - ew;
+    if (clip_w < 1) { clip_x = ul->x; clip_w = ul->w; }
+    make_rect(scr, ul->x, e->at_y - id->asc, ew, (int)id->font->line_height,
+              pf_theme_color(PF_C_BG), LV_OPA_COVER, 0, 0, 0);
+    pf_type_add_clip(scr, id->font, id->s, id->x, e->at_y - id->asc,
+                     pf_theme_color(PF_C_TEXT), pf_theme_color(PF_C_TEXT_3),
+                     clip_x, e->at_y - id->asc, clip_w, (int)id->font->line_height);
+    pf_type_add(scr, id->font, "…", ul->x, e->at_y - id->asc,
+                pf_theme_color(PF_C_TEXT_3), pf_theme_color(PF_C_TEXT_3));
+    return NULL;
+}
+
+static lv_obj_t *draw_text(lv_obj_t *scr, const pf_el_t *e, const char *s) {
+    pf_text_id id;
+    lv_obj_t *o;
+    int kind = plan_ink(e, s, &id);
+    if (kind == 0) {
+        if (g_track_i >= 0) note_clear(g_track_i);
+        return NULL;
+    }
+    if (kind == 2) return draw_field_ellipsis(scr, e, &id);
+    o = pf_type_add(scr, id.font, id.s, id.x, id.y, id.rgb, id.miss);
+    if (kind == 3) {
+        g_text_complex = 1;
+        if (g_track_i >= 0) note_clear(g_track_i);
+        return o;
+    }
+    if (g_track_i >= 0) note_text(g_track_i, o, &id);
+    return o;
 }
 
 static const char *el_text(const pf_el_t *e) {
@@ -874,6 +989,7 @@ void pf_render_pause_play(int play) {
 }
 
 void pf_render_blank(int w, int h) {
+    patch_reset();
     dots_stop();
     pf_theme_set(1);
     new_screen(w, h);
@@ -1143,7 +1259,9 @@ int pf_render_room_chip(const pf_layout_t *layout, const uint8_t *px, int w, int
     }
     g_chip_n = 0;
     g_layout = layout;
-    /* Chip-family screens have no other text, so the job arena can restart. */
+    /* Chip-family screens have no other text, so the job arena can restart.
+       Tracked text jobs from the previous tree are no longer valid. */
+    patch_reset();
     pf_type_begin();
     draw_room_chip(scr, layout);
     /* set_pos only marks layout dirty. The refresh would then invalidate the
@@ -1166,6 +1284,7 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
     int night = 1;
     if (!layout) return;
     PF_TRACE(pf_trace_transition_start());
+    patch_reset();
     dots_stop();
     pf_type_begin();
     if (opt) night = opt->night;
@@ -1283,7 +1402,12 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
         if (e->kind == PF_EL_CARET) continue;
         if (e->kind == PF_EL_RULE || e->kind == PF_EL_BAR) {
             int c = e->kind == PF_EL_RULE ? PF_C_LINE : PF_C_ACCENT;
-            make_rect(scr, e->x, e->y, e->w, e->h, col_or(e->color, c), LV_OPA_COVER, 0, 0, 0);
+            lv_obj_t *bar = make_rect(scr, e->x, e->y, e->w, e->h,
+                                     col_or(e->color, c), LV_OPA_COVER, 0, 0, 0);
+            if (e->kind == PF_EL_BAR && i < PF_SLOT_N) {
+                g_bar_obj[i] = bar;
+                g_bar_on[i] = bar ? 1 : 0;
+            }
         } else if (e->kind == PF_EL_BOX) {
             if (box_is_checked(e)) {
                 make_rect(scr, e->x, e->y, e->w, e->h,
@@ -1419,7 +1543,9 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
             tmp.style = PF_STYLE_BODY;
             tmp.color = PF_C_TEXT_2;
         }
+        g_track_i = i;
         draw_text(scr, &tmp, el_text(&tmp));
+        g_track_i = -1;
     }
 
     /* A live selection that the layout did not mark still needs its bar. */
@@ -1448,8 +1574,11 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
                 if (option_state(&layout->els[j]) == 1) have = 1;
             }
             if (have) continue;
-            make_rect(scr, e->x, e->at_y + 14, e->w, 3,
-                      pf_theme_color(PF_C_ACCENT), LV_OPA_COVER, 0, 0, 0);
+            {
+                lv_obj_t *bar = make_rect(scr, e->x, e->at_y + 14, e->w, 3,
+                                          pf_theme_color(PF_C_ACCENT), LV_OPA_COVER, 0, 0, 0);
+                if (i < PF_SLOT_N) g_synth_obj[i] = bar;
+            }
         }
     }
 
@@ -1459,7 +1588,11 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
         int x;
         if (e->kind != PF_EL_CARET) continue;
         x = (g_live_caret_x >= 0) ? g_live_caret_x : e->x;
-        make_rect(scr, x, e->y, e->w, e->h, col_or(e->color, PF_C_ACCENT), LV_OPA_COVER, 0, 0, 0);
+        g_caret_n++;
+        g_caret_obj = make_rect(scr, x, e->y, e->w, e->h,
+                                col_or(e->color, PF_C_ACCENT), LV_OPA_COVER, 0, 0, 0);
+        g_caret_x = x;
+        if (g_caret_n > 1) g_text_complex = 1;
     }
 
     if (!(g_opt && g_opt->live_keys)) {
@@ -1481,14 +1614,25 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
     } else if (g_opt->preview && g_opt->preview[0] && g_opt->preview_w > 0) {
         pf_el_t lab;
         memset(&lab, 0, sizeof lab);
-        make_rect(scr, g_opt->preview_x, g_opt->preview_y, g_opt->preview_w, g_opt->preview_h,
-                  pf_theme_color(PF_C_ACCENT), LV_OPA_COVER, 8, 0, 0);
         lab.anchor = PF_ANCHOR_MS;
         lab.at_x = g_opt->preview_x + g_opt->preview_w / 2;
         lab.at_y = g_opt->preview_y + g_opt->preview_h / 2 + 18;
         lab.style = PF_STYLE_PREVIEW;
         lab.color = PF_C_ON_ACCENT;
-        draw_text(scr, &lab, g_opt->preview);
+        g_prev_bg = make_rect(scr, g_opt->preview_x, g_opt->preview_y,
+                              g_opt->preview_w, g_opt->preview_h,
+                              pf_theme_color(PF_C_ACCENT), LV_OPA_COVER, 8, 0, 0);
+        g_prev_tx = draw_text(scr, &lab, g_opt->preview);
+        g_prev_x = g_opt->preview_x;
+        g_prev_y = g_opt->preview_y;
+        g_prev_w = g_opt->preview_w;
+        g_prev_h = g_opt->preview_h;
+        if (g_opt->preview) {
+            size_t n = strlen(g_opt->preview);
+            if (n >= sizeof g_prev_str) n = sizeof g_prev_str - 1;
+            memcpy(g_prev_str, g_opt->preview, n);
+            g_prev_str[n] = 0;
+        }
     }
     draw_symbol_space_split(scr);
     draw_room_chip(scr, layout);
@@ -1500,6 +1644,406 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
         g_room_base = room_family_id(lid);
         g_panel_copy = lid && strcmp(lid, "20-slideshow") == 0;
     }
+    g_patch_scr = scr;
+    g_struct_sig = struct_sig(layout, g_opt);
+    g_patch_ok = (!g_text_complex && layout->n > 0 && layout->n <= PF_SLOT_N) ? 1 : 0;
     lv_refr_now(NULL);
     PF_TRACE(pf_trace_transition_end());
+}
+
+static void patch_reset(void) {
+    memset(g_slot_obj, 0, sizeof g_slot_obj);
+    memset(g_slot_str, 0, sizeof g_slot_str);
+    memset(g_slot_font, 0, sizeof g_slot_font);
+    memset(g_slot_x, 0, sizeof g_slot_x);
+    memset(g_slot_y, 0, sizeof g_slot_y);
+    memset(g_slot_rgb, 0, sizeof g_slot_rgb);
+    memset(g_slot_miss, 0, sizeof g_slot_miss);
+    memset(g_bar_obj, 0, sizeof g_bar_obj);
+    memset(g_bar_on, 0, sizeof g_bar_on);
+    memset(g_synth_obj, 0, sizeof g_synth_obj);
+    g_caret_obj = NULL;
+    g_caret_x = 0;
+    g_caret_n = 0;
+    g_prev_bg = NULL;
+    g_prev_tx = NULL;
+    g_prev_str[0] = 0;
+    g_prev_x = g_prev_y = g_prev_w = g_prev_h = 0;
+    g_track_i = -1;
+    g_text_complex = 0;
+    g_patch_ok = 0;
+    g_patch_scr = NULL;
+    g_struct_sig = 0;
+}
+
+static uint64_t fnv_byte(uint64_t h, unsigned char c) {
+    h ^= c;
+    h *= 1099511628211ull;
+    return h;
+}
+
+static uint64_t fnv_u64(uint64_t h, uint64_t v) {
+    int i;
+    for (i = 0; i < 8; i++) h = fnv_byte(h, (unsigned char)(v >> (i * 8)));
+    return h;
+}
+
+static uint64_t fnv_str(uint64_t h, const char *s) {
+    if (!s) return fnv_byte(h, 0);
+    while (*s) h = fnv_byte(h, (unsigned char)*s++);
+    return fnv_byte(h, 0);
+}
+
+static int forced_night(const pf_layout_t *L, const pf_render_opts_t *opt) {
+    int night = opt ? opt->night : 1;
+    const char *lid = L ? pf_str(L->id) : NULL;
+    if (lid && lid[0] == 'B') night = 1;
+    return night ? 1 : 0;
+}
+
+static uint64_t struct_sig(const pf_layout_t *L, const pf_render_opts_t *opt) {
+    uint64_t h = 14695981039346656037ull;
+    int i;
+    h = fnv_u64(h, (uint64_t)(uintptr_t)L);
+    if (!L) return h;
+    h = fnv_u64(h, (uint64_t)L->w);
+    h = fnv_u64(h, (uint64_t)L->h);
+    h = fnv_u64(h, (uint64_t)L->portrait);
+    h = fnv_u64(h, (uint64_t)L->n);
+    h = fnv_u64(h, (uint64_t)forced_night(L, opt));
+    if (!opt) return h;
+    h = fnv_u64(h, (uint64_t)opt->draw_touch);
+    h = fnv_u64(h, (uint64_t)opt->live_keys);
+    h = fnv_u64(h, (uint64_t)opt->shift_filled);
+    h = fnv_u64(h, (uint64_t)opt->symbols);
+    h = fnv_u64(h, (uint64_t)opt->caret_live);
+    h = fnv_u64(h, (uint64_t)opt->review_case);
+    h = fnv_u64(h, (uint64_t)opt->dots_live);
+    h = fnv_u64(h, (uint64_t)opt->pause_is_play);
+    h = fnv_u64(h, (uint64_t)opt->hold_live);
+    h = fnv_u64(h, (uint64_t)opt->hold_x);
+    h = fnv_u64(h, (uint64_t)opt->hold_y);
+    h = fnv_u64(h, (uint64_t)opt->hold_fill_px);
+    h = fnv_str(h, opt->hold_title);
+    h = fnv_u64(h, (uint64_t)opt->press_x);
+    h = fnv_u64(h, (uint64_t)opt->press_y);
+    h = fnv_u64(h, (uint64_t)opt->press_w);
+    h = fnv_u64(h, (uint64_t)opt->press_h);
+    h = fnv_u64(h, (uint64_t)opt->progress_override);
+    h = fnv_u64(h, (uint64_t)opt->progress_permille);
+    h = fnv_u64(h, (uint64_t)opt->wifi_mark_n);
+    {
+        int n = opt->wifi_mark_n;
+        if (n > 8) n = 8;
+        if (n < 0) n = 0;
+        for (i = 0; i < n; i++) {
+            h = fnv_u64(h, (uint64_t)opt->wifi_mark[i].x);
+            h = fnv_u64(h, (uint64_t)opt->wifi_mark[i].y);
+            h = fnv_u64(h, (uint64_t)opt->wifi_mark[i].w);
+            h = fnv_u64(h, (uint64_t)opt->wifi_mark[i].h);
+            h = fnv_u64(h, opt->wifi_mark[i].icon);
+            h = fnv_u64(h, opt->wifi_mark[i].color);
+        }
+    }
+    for (i = 0; i < L->n && i < PF_SLOT_N; i++) {
+        const pf_el_t *e = &L->els[i];
+        h = fnv_u64(h, (uint64_t)el_hidden(e));
+        if (e->kind == PF_EL_ICON) {
+            h = fnv_u64(h, (uint64_t)icon_id_for(e));
+            h = fnv_u64(h, (uint64_t)icon_level_for(e));
+            h = fnv_u64(h, (uint64_t)icon_color_for(e));
+        }
+        if (e->kind == PF_EL_BOX) h = fnv_u64(h, (uint64_t)box_is_checked(e));
+        if (g_opt && g_opt->action_off)
+            h = fnv_u64(h, (uint64_t)g_opt->action_off(e, g_opt->click_ud));
+        if (e->kind == PF_EL_BUTTON && e->variant == PF_VAR_HOLD)
+            h = fnv_u64(h, (uint64_t)hold_perm(e));
+        if (e->kind == PF_EL_HIT || e->kind == PF_EL_BUTTON || e->kind == PF_EL_KEY) {
+            int off = g_opt && g_opt->hit_off && g_opt->hit_off(e, g_opt->click_ud);
+            h = fnv_u64(h, (uint64_t)(off ? 1 : 0));
+        }
+        if (e->kind == PF_EL_PROGRESS || e->kind == PF_EL_HOLDBAR ||
+            e->kind == PF_EL_PROGRESSBAR)
+            h = fnv_u64(h, (uint64_t)progress_perm(e));
+    }
+    return h;
+}
+
+static int text_same(int idx, const pf_text_id *id) {
+    if (idx < 0 || idx >= PF_SLOT_N || !id) return 0;
+    if (id->kind == 0)
+        return g_slot_obj[idx] == NULL && g_slot_str[idx][0] == 0;
+    if (id->kind != 1 || !g_slot_obj[idx] || !id->s) return 0;
+    if (g_slot_font[idx] != id->font) return 0;
+    if (g_slot_x[idx] != id->x || g_slot_y[idx] != id->y) return 0;
+    if (g_slot_rgb[idx] != id->rgb || g_slot_miss[idx] != id->miss) return 0;
+    return strcmp(g_slot_str[idx], id->s) == 0;
+}
+
+static void style_option(const pf_el_t *e, pf_el_t *tmp) {
+    int on = option_state(e);
+    *tmp = *e;
+    if (on == 1) {
+        tmp->style = PF_STYLE_ACTION;
+        tmp->color = PF_C_TEXT;
+    } else if (on == 0) {
+        tmp->style = PF_STYLE_BODY;
+        tmp->color = PF_C_TEXT_2;
+    }
+}
+
+static int bar_kept(const pf_el_t *e) {
+    if (!e || e->kind != PF_EL_BAR || el_hidden(e)) return 0;
+    return option_state(e) != 0;
+}
+
+static int synth_needed(const pf_layout_t *L, int i) {
+    const pf_el_t *e;
+    const char *nm, *br;
+    size_t glen;
+    int j;
+    if (!L || i < 0 || i >= L->n) return 0;
+    e = &L->els[i];
+    if (el_hidden(e) || e->kind != PF_EL_TEXT || !name_ends(e, ".label")) return 0;
+    if (option_state(e) != 1) return 0;
+    nm = pf_str(e->name);
+    br = nm ? strchr(nm, '[') : NULL;
+    if (!br || br == nm) return 0;
+    glen = (size_t)(br - nm);
+    for (j = 0; j < L->n; j++) {
+        const char *bn, *bb;
+        if (L->els[j].kind != PF_EL_BAR) continue;
+        bn = pf_str(L->els[j].name);
+        bb = bn ? strchr(bn, '[') : NULL;
+        if (!bb || (size_t)(bb - bn) != glen || strncmp(bn, nm, glen) != 0) continue;
+        if (option_state(&L->els[j]) == 1) return 0;
+    }
+    return 1;
+}
+
+static int layout_caret_x(const pf_layout_t *L) {
+    int i;
+    if (!L) return g_caret_x;
+    for (i = 0; i < L->n; i++) {
+        if (L->els[i].kind == PF_EL_CARET && !el_hidden(&L->els[i]))
+            return L->els[i].x;
+    }
+    return g_caret_x;
+}
+
+static int push_area(lv_area_t *areas, int *n, lv_obj_t *obj) {
+    lv_area_t a;
+    if (!obj) return 1;
+    if (*n >= PF_INV_N) return 0;
+    lv_obj_get_coords(obj, &a);
+    areas[*n] = a;
+    *n += 1;
+    return 1;
+}
+
+int pf_render_patch(const pf_layout_t *layout, const pf_render_opts_t *opt) {
+    lv_obj_t *scr;
+    lv_display_t *disp;
+    int i, nchg = 0, jobs = 0, bytes = 0, areas = 0;
+    int caret_move = 0, caret_want = 0, prev_move = 0;
+    int chg[PF_SLOT_N];
+    const char *np = "";
+    int px = 0, py = 0, pw = 0, ph = 0;
+    if (!g_patch_ok || !layout || !opt || !g_patch_scr) return 0;
+    if (layout != g_layout || opt->photo_for) return 0;
+    scr = lv_screen_active();
+    if (scr != g_patch_scr) return 0;
+    if (struct_sig(layout, opt) != g_struct_sig) return 0;
+    for (i = 0; i < layout->n; i++) {
+        const pf_el_t *e = &layout->els[i];
+        pf_el_t tmp;
+        pf_text_id id;
+        const char *raw;
+        int kind;
+        if (el_hidden(e) || e->kind != PF_EL_TEXT || e->style == PF_STYLE_PREVIEW)
+            continue;
+        if (chip_member(layout, e)) continue;
+        style_option(e, &tmp);
+        raw = el_text(&tmp);
+        if (name_is(e, "field.value") && g_opt && g_opt->caret_live && (!raw || !raw[0]))
+            g_live_caret_x = -1;
+        kind = plan_ink(&tmp, raw, &id);
+        if (kind == 2 || kind == 3) return 0;
+        if (text_same(i, &id)) continue;
+        if (kind == 1 && !g_slot_obj[i]) return 0;
+        if (kind == 1) {
+            jobs++;
+            bytes += id.len + 1;
+            areas += 2;
+        } else if (g_slot_obj[i]) {
+            areas += 1;
+        } else {
+            continue;
+        }
+        if (nchg >= PF_SLOT_N) return 0;
+        chg[nchg++] = i;
+    }
+    for (i = 0; i < layout->n; i++) {
+        const pf_el_t *e = &layout->els[i];
+        int want, shown;
+        if (e->kind != PF_EL_BAR || el_hidden(e)) continue;
+        want = bar_kept(e);
+        shown = g_bar_obj[i] && g_bar_on[i];
+        if (want && !g_bar_obj[i]) return 0;
+        if (want == shown) continue;
+        areas += 1;
+    }
+    for (i = 0; i < layout->n; i++) {
+        int need = synth_needed(layout, i);
+        int have = g_synth_obj[i] != NULL;
+        if (need == have) continue;
+        areas += 1;
+    }
+    if (g_caret_obj) {
+        caret_want = g_live_caret_x >= 0 ? g_live_caret_x : layout_caret_x(layout);
+        if (caret_want != g_caret_x) {
+            caret_move = 1;
+            areas += 2;
+        }
+    }
+    if (opt->live_keys && opt->preview && opt->preview[0] && opt->preview_w > 0) {
+        np = opt->preview;
+        px = opt->preview_x;
+        py = opt->preview_y;
+        pw = opt->preview_w;
+        ph = opt->preview_h;
+    }
+    if (np[0] && strlen(np) >= sizeof g_prev_str) return 0;
+    prev_move = strcmp(g_prev_str, np) != 0 || g_prev_x != px || g_prev_y != py ||
+                g_prev_w != pw || g_prev_h != ph;
+    if (prev_move) {
+        if (np[0]) {
+            jobs++;
+            bytes += (int)strlen(np) + 1;
+            areas += 2;
+        }
+        if (g_prev_bg) areas += 1;
+        if (g_prev_tx) areas += 1;
+    }
+    if (areas > PF_INV_N || !pf_type_can_add(jobs, bytes)) return 0;
+    g_opt_store = *opt;
+    g_opt = &g_opt_store;
+    if (nchg == 0 && !caret_move && !prev_move && areas == 0) return 1;
+    disp = lv_obj_get_display(scr);
+    if (!disp) return 0;
+    {
+        lv_area_t olda[PF_INV_N];
+        lv_obj_t *newer[PF_INV_N];
+        int nold = 0, nnew = 0, overflow = 0;
+        lv_display_enable_invalidation(disp, false);
+        for (i = 0; i < nchg; i++) {
+            int idx = chg[i];
+            const pf_el_t *e = &layout->els[idx];
+            pf_el_t tmp;
+            lv_obj_t *old = g_slot_obj[idx];
+            lv_obj_t *o;
+            int at = -1;
+            style_option(e, &tmp);
+            if (old) {
+                at = (int)lv_obj_get_index(old);
+                if (!push_area(olda, &nold, old)) overflow = 1;
+                lv_obj_delete(old);
+                g_slot_obj[idx] = NULL;
+            }
+            g_track_i = idx;
+            o = draw_text(scr, &tmp, el_text(&tmp));
+            g_track_i = -1;
+            if (o && at >= 0) lv_obj_move_to_index(o, at);
+            if (o) {
+                if (nnew < PF_INV_N) newer[nnew++] = o;
+                else overflow = 1;
+            }
+        }
+        for (i = 0; i < layout->n; i++) {
+            const pf_el_t *e = &layout->els[i];
+            int want, shown;
+            if (e->kind != PF_EL_BAR || el_hidden(e) || !g_bar_obj[i]) continue;
+            want = bar_kept(e);
+            shown = g_bar_on[i] ? 1 : 0;
+            if (want == shown) continue;
+            if (!push_area(olda, &nold, g_bar_obj[i])) overflow = 1;
+            lv_obj_set_hidden(g_bar_obj[i], want ? false : true);
+            g_bar_on[i] = want ? 1 : 0;
+            if (want && nnew < PF_INV_N) newer[nnew++] = g_bar_obj[i];
+        }
+        for (i = 0; i < layout->n; i++) {
+            const pf_el_t *e = &layout->els[i];
+            int need = synth_needed(layout, i);
+            if (need && !g_synth_obj[i]) {
+                lv_obj_t *bar = make_rect(scr, e->x, e->at_y + 14, e->w, 3,
+                                          pf_theme_color(PF_C_ACCENT), LV_OPA_COVER, 0, 0, 0);
+                if (g_caret_obj && bar)
+                    lv_obj_move_to_index(bar, lv_obj_get_index(g_caret_obj));
+                g_synth_obj[i] = bar;
+                if (bar && nnew < PF_INV_N) newer[nnew++] = bar;
+                else if (!bar) overflow = 1;
+            } else if (!need && g_synth_obj[i]) {
+                if (!push_area(olda, &nold, g_synth_obj[i])) overflow = 1;
+                lv_obj_delete(g_synth_obj[i]);
+                g_synth_obj[i] = NULL;
+            }
+        }
+        if (caret_move && g_caret_obj) {
+            if (!push_area(olda, &nold, g_caret_obj)) overflow = 1;
+            lv_obj_set_x(g_caret_obj, caret_want);
+            g_caret_x = caret_want;
+            if (nnew < PF_INV_N) newer[nnew++] = g_caret_obj;
+        }
+        if (prev_move) {
+            int at = -1;
+            pf_el_t lab;
+            if (g_prev_bg) {
+                at = (int)lv_obj_get_index(g_prev_bg);
+                if (!push_area(olda, &nold, g_prev_bg)) overflow = 1;
+            }
+            if (g_prev_tx && !push_area(olda, &nold, g_prev_tx)) overflow = 1;
+            if (g_prev_tx) lv_obj_delete(g_prev_tx);
+            if (g_prev_bg) lv_obj_delete(g_prev_bg);
+            g_prev_bg = NULL;
+            g_prev_tx = NULL;
+            g_prev_str[0] = 0;
+            g_prev_x = g_prev_y = g_prev_w = g_prev_h = 0;
+            if (np[0]) {
+                memset(&lab, 0, sizeof lab);
+                lab.anchor = PF_ANCHOR_MS;
+                lab.at_x = px + pw / 2;
+                lab.at_y = py + ph / 2 + 18;
+                lab.style = PF_STYLE_PREVIEW;
+                lab.color = PF_C_ON_ACCENT;
+                g_prev_bg = make_rect(scr, px, py, pw, ph,
+                                      pf_theme_color(PF_C_ACCENT), LV_OPA_COVER, 8, 0, 0);
+                g_prev_tx = draw_text(scr, &lab, np);
+                if (at >= 0 && g_prev_bg) lv_obj_move_to_index(g_prev_bg, at);
+                if (at >= 0 && g_prev_tx) lv_obj_move_to_index(g_prev_tx, at + 1);
+                memcpy(g_prev_str, np, strlen(np) + 1);
+                g_prev_x = px;
+                g_prev_y = py;
+                g_prev_w = pw;
+                g_prev_h = ph;
+                if (g_prev_bg && nnew < PF_INV_N) newer[nnew++] = g_prev_bg;
+                if (g_prev_tx && nnew < PF_INV_N) newer[nnew++] = g_prev_tx;
+            }
+        }
+        lv_obj_update_layout(scr);
+        lv_display_enable_invalidation(disp, true);
+        if (overflow) {
+            lv_obj_invalidate(scr);
+        } else {
+            for (i = 0; i < nold; i++) lv_obj_invalidate_area(scr, &olda[i]);
+            for (i = 0; i < nnew; i++) {
+                lv_area_t a;
+                if (!newer[i]) continue;
+                lv_obj_get_coords(newer[i], &a);
+                lv_obj_invalidate_area(scr, &a);
+            }
+        }
+        lv_refr_now(NULL);
+    }
+    if (g_text_complex) g_patch_ok = 0;
+    return 1;
 }

@@ -30,6 +30,9 @@ void pf_type_metrics(const lv_font_t *font, const char *text, pf_type_metrics_t 
 /* The line's object, or NULL when there is nothing to draw. */
 lv_obj_t *pf_type_add(lv_obj_t *scr, const lv_font_t *font, const char *text,
                       int x, int y, uint32_t color, uint32_t miss_color);
+/* 1 when queue() can take this many more jobs and string bytes (each byte
+   count includes the trailing NUL). 0 leaves the arena untouched. */
+int pf_type_can_add(int jobs, int bytes);
 /* Same, clipped to the rectangle (glyphs outside it are not painted). */
 void pf_type_add_clip(lv_obj_t *scr, const lv_font_t *font, const char *text,
                       int x, int y, uint32_t color, uint32_t miss_color,

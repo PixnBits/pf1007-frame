@@ -182,7 +182,7 @@ Frame creates the directories. The UI does not create `/run/pf1007`, `/var/lib/p
 | `/run/pf1007/pf1007-ui.healthy` | RAM | 0644 before umask | `pf_supervise_pump` | See Healthy. Written once. Clean exit leaves it. The next UI start removes it. |
 | `/run/pf1007/wpa/` | RAM | 0750 | `ensure_client_dir` in `backend/wpa_ctrl.c` | Private directory for the wpa client socket. Created only when `/run/pf1007` already exists. |
 | `/etc/resolv.conf` | RAM | script | udhcpc script only | Nameservers. |
-| `/run/pf1007/wpa-reapply` | RAM | touch | `touch_reapply` in `backend/wpa_ctrl.c`, after the creds rename | Reapply trigger. Contents ignored. |
+| `/run/pf1007/wpa-reapply` | RAM | 0644 | `touch_reapply` in `backend/wpa_ctrl.c`, after the creds rename | Reapply trigger. Empty. Not the passphrase or the PSK. |
 | `/run/pf1007/priv-request` | RAM, replaced by the next request | 0644 | `pf_priv_request` in `platform/priv.c` | `id=<unsigned>`, `verb=reboot` or `poweroff` or `rollback`, and `slot=a` or `slot=b` only for rollback. Atomic temp, fsync, rename, fsync of the directory. One request at a time. |
 | `/run/pf1007/priv-ack` | RAM | 0644 | the Frame root daemon | `id=` of that request and `result=ok`, or `result=` anything else to reject it. The UI polls the file. It does not listen. |
 | `/run/wpa_supplicant/wlan0` | RAM | group `pf1007` | wpa_supplicant, Frame | Control socket. The UI connects from `backend/wpa_ctrl.c`. It does not create this socket. |
@@ -400,7 +400,7 @@ Frame's side, binding 2026-10-19:
 
 - Path `/config/secrets/wifi.conf` (`PF_CONFIG_DIR` or `/config`). Mode 0600. Owner is the UI uid. Directory mode 0700.
 - `psk` in `wifi.conf` is 64 hex digits. It is the same value `SET_NETWORK psk` sends. A 64-hex entry is stored unchanged. An 8–63 printable ASCII passphrase is stored as PBKDF2-HMAC-SHA1(passphrase, raw SSID bytes, 4096, 32). `SET_NETWORK ssid` is always lowercase hex. `SET_NETWORK psk` is those 64 hex digits, unquoted. Anything else is rejected before a command is sent. The in-flight command buffer is wiped with `mbedtls_platform_zeroize` after each `SET_NETWORK` reply and on timeout. Passphrase and derived-key buffers used to build the saved `psk` are wiped the same way after the write. Each command is logged as `pf1007: wpa <command>` with the `psk` or `sae_password` argument replaced by `<redacted>`, then the reply as `pf1007: wpa OK`, `FAIL`, or `value`.
-- Write with `pf_config_write(..., secret=1)`: temp, fsync, rename, fsync the directory. Mode 0600. Then touch `/run/pf1007/wpa-reapply` (create or update mtime). Order is rename, then touch. The touch file's bytes are ignored. Frame's root watcher polls that path's mtime once a second (this busybox has no `inotifyd`), at most one reapply per 5 s, regenerates the RAM config with `wpa-gen`, logs its exit code, and reconfigures wpa (or keeps the live config when no usable network remains). That watcher is Frame init; a copy is in `tools/frame/pf-standalone-reapply.sh`. `wpa-gen` validates every block and emits only the hex fields below. A passphrase is rejected and is never copied. This supplicant has no ASCII-passphrase support, so a passphrase in the RAM config is rejected and the frame does not rejoin after reboot.
+- Write with `pf_config_write(..., secret=1)`: temp, fsync, rename, fsync the directory. Mode 0600. Then touch `/run/pf1007/wpa-reapply` (create or update mtime). Order is rename, then touch. The touch file is created mode 0644, its bytes are empty and ignored, and it does not hold the passphrase or the PSK. Frame's root watcher polls that path's mtime once a second (this busybox has no `inotifyd`), at most one reapply per 5 s, regenerates the RAM config with `wpa-gen`, logs its exit code, and reconfigures wpa. On exit 2 it does not reconfigure (the previous config is still in place); when no usable network remains it keeps the live config. That watcher is Frame init; a copy is in `tools/frame/pf-standalone-reapply.sh`. `wpa-gen` validates every block and emits only the hex fields below. A passphrase is rejected and is never copied. This supplicant has no ASCII-passphrase support, so a passphrase in the RAM config is rejected and the frame does not rejoin after reboot.
 - If the touch fails, the creds stay saved and the next boot loads them. The UI logs `pf1007: wpa-reapply not touched` once and still reports the link up.
 
 File format, version line first. One `network` block per saved network. Empty file, or no block, means no networks. A later success replaces the block with the same `ssid_hex`. Forget rewrites the file without that block.
@@ -421,12 +421,17 @@ The UI writes exactly this format and nothing else. The first line is exactly `v
 
 Input checks, before any block is parsed. A refused input writes a header-only config and exits 1:
 
-- `wifi.conf` must not be a symlink. It is opened once on fd 3, and every check uses that fd: the opened path must be the given path, a regular file, owner uid 1007 (the UI), mode exactly 0600, size at most 8 KiB. At most 8 KiB is read.
+- Owner uid: `WANT_UID` is the `pf1007` user's uid from `/etc/passwd`. If there is no such entry, 1007 is used. A non-numeric uid in that entry is refused (`uid-lookup`).
+- Precheck on the path: `[ -f ]` and `[ ! -L ]`. A symlink, FIFO, directory, or device is refused here without opening it.
+- Then the file is opened once, read-write, on fd 3 (`exec 3<>`). Opening a FIFO read-write never blocks, so a FIFO swapped in after the precheck cannot hang the builder; the fd checks refuse it before any read.
+- Every remaining check uses that fd: `/proc/self/fd/3` must resolve to the given path, a regular file (`stat -L`), owner `WANT_UID`, mode exactly 0600, size at most 8 KiB. At most 8 KiB is read (`head -c`).
 - A missing `wifi.conf` is not an error: header-only config, exit 0.
 
-Output checks: the output directory must be a real directory (not a symlink) owned by root with no group or other write. The config is written to a `mktemp` file in that directory, `chmod 600`, `sync`, then renamed over the output path. A symlink at the output or temp path is replaced, never followed.
+Output checks: the output directory must be a real directory (not a symlink) owned by root with no group or other write. The config is written to a `mktemp` file in that directory, `chmod 600`, `sync`, then renamed over the output path. A symlink at the output or temp path is replaced, never followed. An `EXIT` trap removes the temp file; `HUP`, `INT`, and `TERM` exit 2.
 
-Exit codes: 0 written (no block skipped); 1 input refused (header-only config written); 2 output refused or write failed (output not changed); 3 written with at least one block skipped. The reapply watcher logs `wpa-gen rc=<n>` after each run.
+Exit codes: 0 written (no block skipped); 1 input refused (header-only config written); 2 usage, output refused, or write failed: the output path is never touched, so the previous config stays in place; 3 written with at least one block skipped. The reapply watcher logs `wpa-gen rc=<n>` after each run and, on exit 2, logs `previous config kept` and does not reconfigure.
+
+There is one config file, `/run/wpa/wpa.conf`. If `wpa_supplicant` exits on it (for example a block it rejects), init rewrites that same file to its header lines only (no networks) and starts `wpa_supplicant` on it again, so a later reapply or reconfigure reloads the file `wpa-gen` writes.
 
 For each `network` block, in order:
 
@@ -491,6 +496,9 @@ Fixture list (`tools/frame/tests/wpa-gen/hooks-cases/`, expectations in `hooks-e
 - Symlinked `wifi.conf`, owner not uid 1007, mode not 0600, or larger than 8 KiB: header-only config, exit 1.
 - A symlink planted at the output or temp path: not followed; the output is a new regular file.
 - Output directory group- or other-writable: refused, exit 2.
+- A FIFO at the `wifi.conf` path, or swapped in after the precheck: refused at once (exit 1), never blocks.
+- Exit 2 (output refused, usage): the previous output file is unchanged.
+- Non-numeric `pf1007` uid in `/etc/passwd`: refused, exit 1. No `pf1007` entry: uid 1007 is required.
 
 A successful join rewrites the file. The joined network's `psk` is the 64 hex digits just sent. Every other secured block whose `psk` is still a passphrase is converted in that same rewrite. One surrounding pair of double quotes is removed when the stored value has them. The bytes inside are the passphrase. Backslashes stay as passphrase bytes. PBKDF2 then uses that passphrase and the raw SSID decoded from `ssid_hex`. Those other passphrases are not in RAM. Deriving them from the file is what makes the whole file hex-only in one rename. A block that is neither 64 hex nor an 8–63 character printable ASCII passphrase, or whose `ssid_hex` does not decode to 1–32 octets, stops the rewrite. The previous file stays byte for byte. A failed join, a timeout, a cancel, or a wrong password does not rewrite the file. Forget removes a block and does not derive. Open networks stay `key_mgmt=NONE` with no `psk` line. `wpa-gen` does not run this conversion. A passphrase left in the file is skipped and is not copied, including before the next successful join.
 

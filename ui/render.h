@@ -71,6 +71,9 @@ typedef struct pf_render_opts {
 
 /* Replace the active screen with this layout. opts NULL means night, no input. */
 void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt);
+/* 1 when the live screen was updated in place and only the changed widgets
+   were invalidated. 0 means the caller must pf_render_layout. */
+int pf_render_patch(const pf_layout_t *layout, const pf_render_opts_t *opt);
 void pf_render_blank(int w, int h);
 void pf_render_kit(int w, int h);
 /* Resize the live hold fill. No-op until a hold panel has been drawn. */
