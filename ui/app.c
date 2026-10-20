@@ -3099,7 +3099,10 @@ void pf_app_render(void) {
             }
         }
     }
-    pf_render_layout(L, &opt);
+    /* Unchanged chrome: retarget the text, bars, caret, and preview.
+       A new screen, theme, or photo still builds the layout. */
+    if (!pf_render_patch(L, &opt))
+        pf_render_layout(L, &opt);
     rearm_press();
 }
 
