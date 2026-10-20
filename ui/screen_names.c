@@ -68,26 +68,27 @@ static const char *const pf_screen_names[] = {
     "07y-source-detail-syncing",
     "07z-source-storage-full",
     "07l-remove-last-source",
+    "06tm-clock-closed",
 };
 
-int pf_screen_count(void) { return 64; }
+int pf_screen_count(void) { return 65; }
 
 const char *pf_screen_name(int i) {
-    if (i < 0 || i >= 64) return "";
+    if (i < 0 || i >= 65) return "";
     return pf_screen_names[i];
 }
 
 int pf_screen_find(const char *name) {
     int i;
     if (!name) return -1;
-    for (i = 0; i < 64; i++)
+    for (i = 0; i < 65; i++)
         if (strcmp(pf_screen_names[i], name) == 0) return i;
     return -1;
 }
 
 void pf_screen_list_print(void) {
     int i;
-    for (i = 0; i < 64; i++) puts(pf_screen_names[i]);
+    for (i = 0; i < 65; i++) puts(pf_screen_names[i]);
 }
 
 int pf_cli_parse(int argc, char **argv, pf_cli_t *o) {

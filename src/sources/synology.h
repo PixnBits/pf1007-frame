@@ -11,8 +11,9 @@ struct stat;
 
 /* Relay-only Synology Photos share-link fetcher.
    The password is read from a mode-0600 file and wiped after each sync.
-   States are written to synology.state for a later UI. This module does
-   not draw that UI. */
+   States other than a closed clock are written to synology.state.
+   PF_SY_CLOCK_CLOSED is returned and logged. It does not write the file.
+   This module does not draw the UI. */
 
 enum {
     PF_SY_OK = 0,

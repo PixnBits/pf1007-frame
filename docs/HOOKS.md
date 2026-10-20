@@ -391,7 +391,7 @@ Implemented for the frame build. `Makefile` `FRAME_APP_SRCS` drops `backend/back
 Frame's side, binding 2026-10-19:
 
 - `wpa_supplicant` runs without `update_config`. The client refuses `SAVE_CONFIG` (`q_push` in `backend/wpa_ctrl.c`).
-- At start, init generates the RAM wpa config from `/config/secrets/wifi.conf`.
+- At start, init generates the RAM wpa config from `/config/secrets/wifi.conf`. The boot config builder is `wpa-gen` (PF1007 Frame init, not in this repo). It validates every network block and emits only blocks that pass. A failing block is logged and skipped. A passphrase is rejected and is never copied.
 - Control socket: `ctrl_interface=DIR=/run/wpa_supplicant GROUP=pf1007`. Default path `/run/wpa_supplicant/wlan0`. Override with `PF_WPA_CTRL`.
 - The UI binds two connected datagrams under `/run/pf1007/wpa/` (`PF_RUN_DIR` overrides `/run/pf1007`). Mode of that directory is 0750. If it already exists, the client opens it with `O_DIRECTORY|O_NOFOLLOW`, checks the owner is this process, and `fchmod`s it to 0750. A symlink or another owner leaves the client down. Neither socket is listening. The command socket answers only the matching request. The monitor socket sends `ATTACH` and receives events. `pf_app_wpa_fd` and `pf_app_wpa_mon_fd` are in the frame and simulator poll sets (`platform/fbdev_main.c`, `platform/sim_sdl.c`). The fake returns -1 for both, so those builds add no fd.
 - If `/run/pf1007` is missing, the client stays down and retries every 2 s. The UI does not create `/run/pf1007` or `/config`.
@@ -399,8 +399,8 @@ Frame's side, binding 2026-10-19:
 `wifi.conf` (the frame build writes it; the fake does not):
 
 - Path `/config/secrets/wifi.conf` (`PF_CONFIG_DIR` or `/config`). Mode 0600. Owner is the UI uid. Directory mode 0700.
-- `psk` in `wifi.conf` is the typed passphrase. `SET_NETWORK ssid` is always lowercase hex. `SET_NETWORK psk` is always 64 hex digits and never quoted: a 64-hex entry is passed through, and an 8–63 printable ASCII passphrase is PBKDF2-HMAC-SHA1(passphrase, raw SSID bytes, 4096, 32). Anything else is rejected before a command is sent. The in-flight command buffer is wiped with `mbedtls_platform_zeroize` after each `SET_NETWORK` reply and on timeout. Each command is logged as `pf1007: wpa <command>` with the `psk` or `sae_password` argument replaced by `<redacted>`, then the reply as `pf1007: wpa OK`, `FAIL`, or `value`.
-- Write with `pf_config_write(..., secret=1)`: temp, fsync, rename, fsync the directory. Then touch `/run/pf1007/wpa-reapply` (create or update mtime). Order is rename, then touch. The touch file's bytes are ignored. Frame's root daemon watches that path with `IN_CREATE` and `IN_ATTRIB`, regenerates the RAM config, and reconfigures wpa. That daemon is outside this repo. It must write a 64-hex `psk`, not a quoted passphrase, because this supplicant is built without ASCII passphrase support.
+- `psk` in `wifi.conf` is 64 hex digits. It is the same value `SET_NETWORK psk` sends. A 64-hex entry is stored unchanged. An 8–63 printable ASCII passphrase is stored as PBKDF2-HMAC-SHA1(passphrase, raw SSID bytes, 4096, 32). `SET_NETWORK ssid` is always lowercase hex. `SET_NETWORK psk` is those 64 hex digits, unquoted. Anything else is rejected before a command is sent. The in-flight command buffer is wiped with `mbedtls_platform_zeroize` after each `SET_NETWORK` reply and on timeout. Passphrase and derived-key buffers used to build the saved `psk` are wiped the same way after the write. Each command is logged as `pf1007: wpa <command>` with the `psk` or `sae_password` argument replaced by `<redacted>`, then the reply as `pf1007: wpa OK`, `FAIL`, or `value`.
+- Write with `pf_config_write(..., secret=1)`: temp, fsync, rename, fsync the directory. Mode 0600. Then touch `/run/pf1007/wpa-reapply` (create or update mtime). Order is rename, then touch. The touch file's bytes are ignored. Frame's root daemon watches that path with `IN_CREATE` and `IN_ATTRIB`, regenerates the RAM config with `wpa-gen`, and reconfigures wpa. That daemon is outside this repo. `wpa-gen` validates every block and emits only the hex fields below. A passphrase is rejected and is never copied. This supplicant has no ASCII-passphrase support, so a passphrase in the RAM config is rejected and the frame does not rejoin after reboot.
 - If the touch fails, the creds stay saved and the next boot loads them. The UI logs `pf1007: wpa-reapply not touched` once and still reports the link up.
 
 File format, version line first. One `network` block per saved network. Empty file, or no block, means no networks. A later success replaces the block with the same `ssid_hex`. Forget rewrites the file without that block.
@@ -410,10 +410,66 @@ v=1
 network
 ssid_hex=<lowercase hex of the SSID octets>
 key_mgmt=WPA-PSK
-psk=<the typed passphrase>
+psk=<64 hex digits>
 ```
 
 `ssid_hex` is two hex digits per octet so spaces and non-UTF-8 survive. `key_mgmt=NONE` omits `psk` (open network).
+
+The UI writes exactly this format and nothing else. The first line is exactly `v=1`. Each block is the `network` tag, then exactly `ssid_hex`, then `key_mgmt` (`NONE` or `WPA-PSK`), then, for `WPA-PSK` only, `psk` (64 lowercase hex), in that order. There are no other keys, comments, quotes, or blank lines. PF1007 Frame's device `wpa-gen` (2026-10-20) accepts only this shape and skips any other block. `frame_format_ok()` in `tests/test_wpa.c` checks every file the UI writes against it.
+
+`wpa-gen` is the root boot-config builder. It is PF1007 Frame init. This repo has no `wpa-gen` binary, script, or fixture under `tools/`, `tools/frame/`, `tests/`, or `tests/fixtures/`. The same rules apply when the root daemon regenerates the RAM config after `/run/pf1007/wpa-reapply`.
+
+For each `network` block, in order:
+
+- `ssid_hex` matches `^([0-9a-f]{2}){1,32}$`. Empty, odd length, uppercase, and more than 32 octets fail.
+- `key_mgmt` is exactly `NONE` or exactly `WPA-PSK`. `SAE`, `WPA-EAP`, and `WPA-PSK extra` fail.
+- `WPA-PSK` has exactly one `psk`, and that `psk` matches `^[0-9a-f]{64}$`. Length 63 or 65, uppercase, a passphrase (8–63 printable ASCII, quoted or not), and a missing `psk` fail.
+- `NONE` has no `psk` line. A `psk` line on `NONE` fails the block. Do not emit that `psk`.
+- A duplicate `ssid_hex`, `key_mgmt`, or `psk` fails the block.
+- Any other key (`scan_ssid`, `priority`, `update_config`, and the rest) fails the block.
+- A value that contains `"`, `}`, `#`, or whitespace fails the block. Do not strip quotes and do not interpret escapes.
+- A line inside the block that is not `ssid_hex=`, `key_mgmt=`, or `psk=` fails the block.
+
+A failing block is not emitted. The builder logs `wpa-gen skip block <n> <reason>` and continues. `<n>` is the 1-based block index. `<reason>` is one of `psk`, `ssid_hex`, `key_mgmt`, `extra`, `duplicate`. The log line does not include field bytes. A later valid block is still emitted.
+
+Lines outside a block are not copied. `v=1`, a blank line, and the `network` tag are the only ones the parser keeps. A stray `update_config=1` must not be copied. `ctrl_interface=DIR=/run/wpa_supplicant GROUP=pf1007` and `update_config=0` are constants the builder writes itself.
+
+Emitted blocks contain only the validated fields, written by the builder, never by splicing the source line. A `}` in a field cannot close the block because the value is not copied through. A newline cannot sit inside a line-oriented value. The builder must not splice raw text, so a newline cannot inject a later `network={` line.
+
+For `WPA-PSK` the block is:
+
+```
+network={
+ssid=<ssid_hex unquoted>
+psk=<64 lowercase hex unquoted>
+key_mgmt=WPA-PSK
+}
+```
+
+For `NONE` the block is `ssid` and `key_mgmt=NONE` and no `psk` line.
+
+Fixture list. No builder ships in this repo. An implementation must accept the two valid blocks and skip every other case. The sample `psk` is `0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef`.
+
+- Valid 64-hex `WPA-PSK`: emit only `ssid`, `psk`, and `key_mgmt`.
+- Valid `NONE` with no `psk`: emit `ssid` and `key_mgmt=NONE`.
+- `}` in a field: skip.
+- A newline in a field: skip. Do not emit an injected `network={` line.
+- A quote, a quoted `psk`, or an embedded `"`: skip.
+- An extra key (`scan_ssid` or `priority`): skip, reason `extra`.
+- A duplicate `psk`, `ssid_hex`, or `key_mgmt`: skip, reason `duplicate`.
+- Uppercase hex in `psk` or `ssid_hex`: skip.
+- `psk` length 63 and `psk` length 65: skip, reason `psk`.
+- `ssid_hex=abc` (odd length): skip, reason `ssid_hex`.
+- `ssid_hex` of 33 octets (66 hex digits): skip, reason `ssid_hex`.
+- Empty `ssid_hex`: skip, reason `ssid_hex`.
+- `key_mgmt` `SAE`, `WPA-EAP`, and `WPA-PSK extra`: skip, reason `key_mgmt`.
+- An 8–63 character passphrase: skip, reason `psk`, and do not copy it.
+- A quoted passphrase: skip, reason `psk`, and do not copy it.
+- `WPA-PSK` with no `psk`: skip, reason `psk`.
+- `NONE` that also has a `psk` line: skip. Do not emit the `psk`.
+- One bad block followed by one good block: emit only the good block.
+
+A successful join rewrites the file. The joined network's `psk` is the 64 hex digits just sent. Every other secured block whose `psk` is still a passphrase is converted in that same rewrite. One surrounding pair of double quotes is removed when the stored value has them. The bytes inside are the passphrase. Backslashes stay as passphrase bytes. PBKDF2 then uses that passphrase and the raw SSID decoded from `ssid_hex`. Those other passphrases are not in RAM. Deriving them from the file is what makes the whole file hex-only in one rename. A block that is neither 64 hex nor an 8–63 character printable ASCII passphrase, or whose `ssid_hex` does not decode to 1–32 octets, stops the rewrite. The previous file stays byte for byte. A failed join, a timeout, a cancel, or a wrong password does not rewrite the file. Forget removes a block and does not derive. Open networks stay `key_mgmt=NONE` with no `psk` line. `wpa-gen` does not run this conversion. A passphrase left in the file is skipped and is not copied, including before the next successful join.
 
 Commands the client sends: `ATTACH` (monitor socket only), `SCAN`, `SCAN passive=1`, `SCAN_RESULTS`, `STATUS`, `GET_CAPABILITY key_mgmt`, `ADD_NETWORK`, `SET_NETWORK` (`ssid` hex, `psk` 64 hex, `key_mgmt` `NONE` or `WPA-PSK`, or `WPA-PSK WPA-PSK-SHA256` when the scan advertises PSK-SHA256 or SAE, plus `SAE` only when that reply lists `SAE` as its own token and the entry is a passphrase, `sae_password` quoted only in that case, and `ieee80211w 1` when PSK-SHA256 or SAE is advertised), `SELECT_NETWORK`, `REMOVE_NETWORK`, `ENABLE_NETWORK` (restore a saved id after a failed trial). `GET_CAPABILITY key_mgmt` on this build looks like `NONE WPA-PSK WPA-EAP SAE` and does not list `WPA-PSK-SHA256`; that bit comes from the scan flags. A 64-hex PSK omits `SAE` and `sae_password`. If `sae_password` returns `FAIL`, the client sets `key_mgmt` again without `SAE` and still selects. `SELECT_NETWORK` returning OK does not finish the attempt. The client waits for `CTRL-EVENT-CONNECTED`, `CTRL-EVENT-SSID-TEMP-DISABLED`, a 4-way handshake failure, or the 20 s join deadline. Events it reads: `CTRL-EVENT-SCAN-RESULTS`, `CTRL-EVENT-CONNECTED`, `CTRL-EVENT-DISCONNECTED`, `CTRL-EVENT-SSID-TEMP-DISABLED`, `CTRL-EVENT-NETWORK-NOT-FOUND`.
 
@@ -423,7 +479,7 @@ Reply timeout is 2 s. A scan reply waits up to 15 s, association up to 20 s, res
 
 SAE-only networks are listed disabled ("Not supported yet") and are not tappable. A network that advertises PSK-SHA256 or SAE is configured as `WPA-PSK WPA-PSK-SHA256`, with `SAE` and `sae_password` added only when `GET_CAPABILITY key_mgmt` lists SAE as its own token and the user typed a passphrase. A plain WPA2-PSK network stays `key_mgmt WPA-PSK`. Flags from a quieter BSS are kept when they carry PSK-SHA256 or SAE and the louder BSS does not. A previous scan's flags stay until the next `SCAN_RESULTS`. A `FAIL` from `ADD_NETWORK`, `SET_NETWORK` (`ssid`, `key_mgmt`, `ieee80211w`, or `psk`), or `SELECT_NETWORK` is a setup error: the same 04e layout with the title "Couldn't set up Wi-Fi", not the wrong-password sentence. `CTRL-EVENT-SSID-TEMP-DISABLED` with `WRONG_KEY`, or a 4-way handshake failure, is the wrong-password sentence. A command timeout or the join deadline stays "The network didn't answer". `SELECT_NETWORK` returning OK does not finish the attempt.
 
-The fake store (`secrets/wifi-<sanitized ssid>` and `wifi.txt`) is not `wifi.conf` and does not touch `wpa-reapply`. N can still place `wifi.conf` by hand in this format before the first boot. The frame binary is the writer after a successful connect.
+The fake store (`secrets/wifi-<sanitized ssid>` and `wifi.txt`) is not `wifi.conf` and does not touch `wpa-reapply`. N can still place `wifi.conf` by hand before the first boot. A hand-placed block is emitted only when it passes the `wpa-gen` checks above. A hand-placed passphrase is skipped and is never copied. The frame binary is the writer after a successful connect.
 
 ## Fetcher
 
@@ -461,7 +517,7 @@ unsupported=%d
 
 The first six keys are the contract. Optional keys are appended after `photo_problem`. A file that only has the six still parses. A missing optional key leaves `last_ok` and `bad_since` at 0, `in_progress` and `total` at -1, and the other counters at 0. Unknown `key=value` lines are ignored. `last_ok` is the unix time of the last finished pass with state `ok`, or 0 when there has not been one. `in_progress` and `total` are the copy counts while `syncing=1`. `bad_since` is the unix time of the first counted failure in the current run of problems. `sync_fails` counts those failures. `unsupported` counts HEIC and HEIF bodies skipped in the pass. A complete file is stale when `last_ok` is at least 6 hours before the read, or when `last_ok` is absent and the file mtime is at least 6 hours old. The UI reads this file and does not write it.
 
-`state` is one of `need_config`, `bad_config`, `no_resolver`, `clock_closed`, `wrong_password`, `auth_failed`, `tls_failed`, `unreachable`, `ok`, `cancelled`, `fail`, `not_supported`, `gofile`, `storage_full`, `relay_down` (`pf_synology_state_name`). `fail_count` is the password backoff only. `no_resolver` is the DNS-config failure. `unreachable` is the no-route / connect failure. `relay_down` is a missing relay region or a non-zero `Serv.php` errno. There is no separate "no network" string.
+`state` is one of `need_config`, `bad_config`, `no_resolver`, `clock_closed`, `wrong_password`, `auth_failed`, `tls_failed`, `unreachable`, `ok`, `cancelled`, `fail`, `not_supported`, `gofile`, `storage_full`, `relay_down` (`pf_synology_state_name`). `fail_count` is the password backoff only. `no_resolver` is the DNS-config failure. `unreachable` is the no-route / connect failure. `relay_down` is a missing relay region or a non-zero `Serv.php` errno. There is no separate "no network" string. A closed clock does not write `synology.state`. The check returns the status and logs `synology clock gate closed`. `bad_since` is not stamped from an untrusted clock. The previous file is left unchanged.
 
 Secret file `<config>/secrets/synology.conf`, mode 0600, owner the UI uid. Keys `share_url` (required, at most 256 characters) and `password` (optional, at most 64, one line). Also `refresh_s`, `ntp`, `allow_public_resolver`, `resolver`. The frame and the fake write this one file when the link check succeeds, and remove it when that source is removed. A failed verification does not create or modify it. `secrets/synology-<id>.conf` is not written. A hand-placed file in this shape still works. A group- or other-readable file is refused before the bytes are read.
 
@@ -491,9 +547,9 @@ Same shape as SPEC §17.11. These are the hook items. SPEC §17.11 items 1–5 a
 1. [ ] Install `out/frame/pf1007-ui` at `/usr/bin/pf1007-ui`. Install `out/frame/pf1007-prescale` at `/usr/bin/pf1007-prescale`, mode 0755. Install defaults and OFL texts at the paths in Binaries. Install `pf1007-timeset`, `pf1007-ca.pem`, and `udhcpc.script` at the paths in Clock, CA bundle, and DHCP hook. `/usr/lib/pf1007` is mode 0755 root:root. The helper is mode 0750 group `pf1007`.
 2. [ ] Create the non-root UI uid and group `pf1007`. Members are that uid only. Device nodes as in Users and privileges.
 3. [ ] `/data` on the SD ext4. Bind `/config` from `/data/config`. Put `/var/lib/pf1007` on `/data`. Create `/run/pf1007` mode 0750, owned by the UI uid. `/etc` stays RAM.
-4. [ ] Start `pf1007-ui` as that uid after `/dev/fb0` is up. Do not pass `--screen`. Do not set `PF_TRACE`. Umask 022. `SIGTERM` is a clean stop (exit 0) within 1 s. It joins the photo worker and the fetcher and removes the ready file and the heartbeat file.
+4. [ ] Start `pf1007-ui` as that uid after `/dev/fb0` is up. Do not pass `--screen`. Do not set `PF_TRACE`. Umask 022. The UI calls `prctl(PR_SET_DUMPABLE, 0)` at startup. `SIGTERM` volatile-wipes in-RAM secrets (the share password, the Wi-Fi password, the share link, and the wpa connect buffers), sets a flag, joins the photo worker and the fetcher, removes the ready file and the heartbeat file, then `_exit` 0 within 1 s. The handler does not walk the fetcher thread's stack. That password is wiped when the pass returns.
 5. [ ] Supervisor: `Restart=on-failure`, `RestartSec=1`, `StartLimitBurst=3`, `StartLimitIntervalSec=60`, `StartLimitAction=reboot`. Exit 0 is not a failure. Exits 2, 3, 4, and 5 are. Ready means `/run/pf1007/pf1007-ui.ready` exists and `pid=` is this process, after the first presented frame once the main loop is servicing, not during B0. Heartbeat is `/run/pf1007/pf1007-ui.heartbeat` about every 5 s. Healthy is `/run/pf1007/pf1007-ui.healthy` once, after 120 s continuous from ready. The boot-commit script reads healthy. This repo does not clear bootcount and does not write `upgrade_available=0`.
-6. [ ] `wpa_supplicant` without `update_config`. Control socket group `pf1007`. RAM config generated from `/config/secrets/wifi.conf` when that file exists. inotify on `/run/pf1007/wpa-reapply`. The writer is `backend/wpa_ctrl.c` (rename, then touch).
+6. [ ] `wpa_supplicant` without `update_config`. Control socket group `pf1007`. RAM config generated by `wpa-gen` from `/config/secrets/wifi.conf` when that file exists. Validate every network block: `psk` matches `^[0-9a-f]{64}$`, `ssid_hex` matches `^([0-9a-f]{2}){1,32}$`, and `key_mgmt` is exactly `NONE` or exactly `WPA-PSK`. Skip a block that fails (`wpa-gen skip block <n> <reason>`, then continue). Emit only those hex fields. A passphrase is rejected and is never copied. inotify on `/run/pf1007/wpa-reapply`. The writer of `wifi.conf` is `backend/wpa_ctrl.c` (rename, then touch). `wpa-gen` is PF1007 Frame init and is not in this repo.
 7. [ ] Root `wpa_cli -a` runs the udhcpc command in DHCP hook on connect, and releases on disconnect. No UI verb for DHCP.
 8. [ ] `pf1007-timeset` from the initrd, `setcap cap_sys_time=ep` at boot on tmpfs, UI without `CAP_SYS_TIME`. A root SNTP fallback keeps the Clock policy. `getrandom` must not block.
 9. [ ] No USB root console on the shipped image. Dev and test images only.
@@ -509,11 +565,11 @@ F1–F12, with Frame's answers of 2026-10-19. Each row is what Frame supplies.
 | F2 | Non-root uid in group `pf1007`. That uid owns `/config`, `/config/secrets` (0700), `/data/photos`, and `/run/pf1007` (0750). Group owns `/var/lib/pf1007` (0770) on `/data`. Device nodes in Users and privileges. uid 0: the fetcher refuses to start. | group `pf1007`; `/dev/fb0`; input event nodes named `silead_ts` and `axp20x-pek`; backlight sysfs; wpa socket group | Image build |
 | F3 | Persistent store is the SD card's ext4 `/data`. `/config` is a bind from `/data/config`. `/var/lib/pf1007` is a bind or a symlink onto `/data`. `/run/pf1007` and `/etc` are RAM. If `/var/lib/pf1007` is not persistent, `clock.floor` resets to the build instant (safe, weaker). | `/data`, `/data/config`, `/data` path for `/var/lib/pf1007` | Before first UI start |
 | F4 | `pf1007-timeset` ships in the initrd. Init runs `setcap cap_sys_time=ep` at boot on tmpfs. The UI must not hold `CAP_SYS_TIME`. The same binary run as root with no file cap must keep the Clock policy. A replacement root SNTP helper must keep that policy too. | `/usr/lib/pf1007/pf1007-timeset` | Image build, and every boot |
-| F5 | `wpa_supplicant` on `wlan0`, no `update_config`. `ctrl_interface=DIR=/run/wpa_supplicant GROUP=pf1007`. Init builds the RAM config from `/config/secrets/wifi.conf`. Reapply: the UI writes that file, then touches `/run/pf1007/wpa-reapply`; a root daemon watches with inotify. The writer is `backend/wpa_ctrl.c`. The UI retries if the socket is absent. | `/run/wpa_supplicant/wlan0`, `/config/secrets/wifi.conf`, `/run/pf1007/wpa-reapply`, client dir `/run/pf1007/wpa` | wpa before the UI; the creds file after a successful connect, or a hand-placed file |
+| F5 | `wpa_supplicant` on `wlan0`, no `update_config`. `ctrl_interface=DIR=/run/wpa_supplicant GROUP=pf1007`. `wpa-gen` builds the RAM config from `/config/secrets/wifi.conf`. Validate every block (`psk` `^[0-9a-f]{64}$`, `ssid_hex` `^([0-9a-f]{2}){1,32}$`, `key_mgmt` exactly `NONE` or `WPA-PSK`). Skip a failing block (`wpa-gen skip block <n> <reason>`). Emit only those hex fields. A passphrase is rejected and is never copied. Reapply: the UI writes that file, then touches `/run/pf1007/wpa-reapply`; a root daemon watches with inotify. The writer of `wifi.conf` is `backend/wpa_ctrl.c`. The UI retries if the socket is absent. `wpa-gen` is not in this repo. | `/run/wpa_supplicant/wlan0`, `/config/secrets/wifi.conf`, `/run/pf1007/wpa-reapply`, client dir `/run/pf1007/wpa` | wpa before the UI; the creds file after a successful connect, or a hand-placed file that already passes the checks |
 | F6 | Root `wpa_cli -a` action script. On `CONNECTED`: `udhcpc -i wlan0 -s /usr/share/pf1007/udhcpc.script -q -n -t 5`. Release on `DISCONNECTED`. No privileged UI request for DHCP. | `/usr/share/pf1007/udhcpc.script` | Every association |
 | F7 | `/etc` is RAM. Only the udhcpc script writes `/etc/resolv.conf`. The fetcher reads up to 3 nameservers. | `/etc/resolv.conf` | After DHCP |
 | F8 | Outbound only: UDP 53, UDP 123, TCP 443. No listening socket in our processes. The wpa client uses two connected datagram endpoints (commands and events). Photo-dir inotify is not a service. | firewall; no inbound | Runtime |
-| F9 | Start `/usr/bin/pf1007-ui` as the UI uid after the fb is up. Args may be omitted: config `/config` (`PF_CONFIG_DIR` or `--config-dir`), photos `/data/photos` (`--photo-dir`, else `<config>/photo_dir`, else the default). `SIGTERM` exits 0 within 1 s, joins the photo worker and the fetcher, and removes the ready file and the heartbeat file. Do not pass `--screen`. Ready is `/run/pf1007/pf1007-ui.ready` after the first servicing frame past B0. Heartbeat and healthy are the files in Heartbeat and Healthy. Supervisor as in Exit codes. The 2-minute commit reads healthy; bootcount and `upgrade_available=0` stay on that script. The fetcher thread starts with the UI when uid is not 0. | `pf1007-ui`, `/run/pf1007/pf1007-ui.ready`, `/run/pf1007/pf1007-ui.heartbeat`, `/run/pf1007/pf1007-ui.healthy` | Every boot |
+| F9 | Start `/usr/bin/pf1007-ui` as the UI uid after the fb is up. Args may be omitted: config `/config` (`PF_CONFIG_DIR` or `--config-dir`), photos `/data/photos` (`--photo-dir`, else `<config>/photo_dir`, else the default). `SIGTERM` volatile-wipes in-RAM secrets, sets a flag, joins the photo worker and the fetcher, removes the ready file and the heartbeat file, then `_exit` 0 within 1 s. Do not pass `--screen`. Ready is `/run/pf1007/pf1007-ui.ready` after the first servicing frame past B0. Heartbeat and healthy are the files in Heartbeat and Healthy. Supervisor as in Exit codes. The 2-minute commit reads healthy; bootcount and `upgrade_available=0` stay on that script. The fetcher thread starts with the UI when uid is not 0. | `pf1007-ui`, `/run/pf1007/pf1007-ui.ready`, `/run/pf1007/pf1007-ui.heartbeat`, `/run/pf1007/pf1007-ui.healthy` | Every boot |
 | F10 | `getrandom` must not block. TLS and DNS call it. | kernel CRNG | Before the first fetch |
 | F11 | stderr to the journal or serial, never `/dev/fb0`. No passwords, session ids, or share links in the log. | journal | Runtime |
 | F12 | USB serial root shell in dev and test images only. None on the shipped image (item 8). The frame and the fake write `/config/secrets/synology.conf` when a share link is added, mode 0600, owner the UI uid. The fetcher thread reads that file. A hand-placed file in the same shape still works. | `/config/secrets/synology.conf` | Dev images; also written by the source UI |

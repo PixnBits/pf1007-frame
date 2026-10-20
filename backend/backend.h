@@ -118,6 +118,8 @@ int be_wifi_link_up(void);
 void be_wifi_cancel(void);
 int be_wifi_drives_link(void);
 int be_wifi_radio_down(void);
+/* Volatile wipe of connect buffers. Safe from a signal handler. */
+void be_wifi_wipe_secrets(void);
 uint32_t be_wifi_next_ms(int64_t now_ms);
 be_status_t be_sources_list(be_source_t *out, int cap, int *n);
 be_status_t be_source_add_synology(const char *qc_id, const char *account,
@@ -141,7 +143,9 @@ typedef enum {
     BE_LINK_CERT,
     BE_LINK_NO_WIFI,
     BE_LINK_UNREACHABLE,
-    BE_LINK_SELFSIGNED
+    BE_LINK_SELFSIGNED,
+    /* Clock is not trustworthy yet. Not the same outcome as unreachable. */
+    BE_LINK_CLOCK
 } be_link_result_t;
 
 typedef enum {
