@@ -17,5 +17,5 @@ if [ ! -f "$helper" ]; then
     exit 1
 fi
 install -d -o root -g root -m 0755 /usr/lib/pf1007
-install -d -o root -g pf1007 -m 0770 /var/lib/pf1007
-install -o root -g pf1007 -m 0750 "$helper" /usr/lib/pf1007/pf1007-timeset
+install -d -o root -g pf1007 -m 0750 /var/lib/pf1007
+install -o root -g pf1007 -m 4750 "$helper" /usr/lib/pf1007/pf1007-timeset

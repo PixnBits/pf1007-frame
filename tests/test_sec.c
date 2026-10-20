@@ -18,6 +18,7 @@
 #include <sys/socket.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <ftw.h>
 #include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -460,9 +461,71 @@ static int read_floor_file(const char *path, time_t *out) {
     return 0;
 }
 
+/* /tmp is 1777. The floor walk refuses a group- or other-writable parent,
+   so a floor directory has to sit under $HOME (mode 0750, owned by this uid
+   on the machines this suite runs on). */
+static int rm_tree_cb(const char *path, const struct stat *st, int type, struct FTW *ft) {
+    (void)st;
+    (void)ft;
+    if (type == FTW_DP || type == FTW_D || type == FTW_DNR) rmdir(path);
+    else unlink(path);
+    return 0;
+}
+
+static void rm_tree(const char *path) {
+    const char *home = getenv("HOME");
+    size_t hlen;
+    if (!path || path[0] != '/' || !home || home[0] != '/') return;
+    hlen = strlen(home);
+    if (strncmp(path, home, hlen) != 0 || path[hlen] != '/') return;
+    if (!strstr(path, "/pf1007-floor-")) return;
+    nftw(path, rm_tree_cb, 8, FTW_DEPTH | FTW_PHYS);
+}
+
+static int safe_floor_dir(char *dir, size_t n) {
+    const char *home;
+    struct stat st;
+    int wr;
+    if (!dir || n < 32) return -1;
+    dir[0] = 0;
+    home = getenv("HOME");
+    if (!home || home[0] != '/') return -1;
+    if (lstat(home, &st) != 0 || !S_ISDIR(st.st_mode)) return -1;
+    if ((st.st_mode & (S_IWGRP | S_IWOTH)) != 0) return -1;
+    if (st.st_uid != 0 && st.st_uid != geteuid()) return -1;
+    wr = snprintf(dir, n, "%s/pf1007-floor-XXXXXX", home);
+    if (wr < 0 || (size_t)wr >= n) {
+        dir[0] = 0;
+        return -1;
+    }
+    if (!mkdtemp(dir)) {
+        dir[0] = 0;
+        return -1;
+    }
+    return 0;
+}
+
+static int write_raw(const char *path, const char *text) {
+    int fd = open(path, O_CREAT | O_TRUNC | O_WRONLY | O_CLOEXEC, 0644);
+    size_t n, off = 0;
+    if (fd < 0 || !text) return -1;
+    n = strlen(text);
+    while (off < n) {
+        ssize_t w = write(fd, text + off, n - off);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            return -1;
+        }
+        off += (size_t)w;
+    }
+    if (close(fd) != 0) return -1;
+    return 0;
+}
+
 static void test_time_rules(void) {
-    char dir[] = "/tmp/pf1007-floor-XXXXXX";
-    char path[320];
+    char dir[512];
+    char path[640];
     time_t build = (time_t)PF_SOURCE_DATE_EPOCH;
     time_t got = 0, med = 0;
     time_t samples[3];
@@ -471,7 +534,8 @@ static void test_time_rules(void) {
     struct timespec before, after;
     const uint32_t ntp_era0_end = 0xFFFFFFFFu;
     const uint32_t ntp_year_2036 = 14021504u; /* era 1 -> unix 2100000000 */
-    CHECK(mkdtemp(dir) != NULL);
+    dir[0] = 0;
+    CHECK(safe_floor_dir(dir, sizeof dir) == 0);
     snprintf(path, sizeof path, "%s/clock.floor", dir);
     pf_time_test_floor_path(path);
     CHECK(pf_time_floor_read(&got) == 0);
@@ -534,14 +598,15 @@ static void test_time_rules(void) {
         CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 2);
     }
     {
-        char dir2[] = "/tmp/pf1007-floor2-XXXXXX";
-        char path2[320], path3[320], missing[360], num[32], bad[32], low[32];
+        char dir2[512];
+        char path2[640], path3[640], missing[360], num[32], bad[32], low[32];
         char *step_argv[6];
         char *floor_argv[6];
         time_t real_now = 0, verified = 0, stored = 0, pend = 0;
         time_t candidate;
         struct timespec rt;
-        CHECK(mkdtemp(dir2) != NULL);
+        dir2[0] = 0;
+        CHECK(safe_floor_dir(dir2, sizeof dir2) == 0);
         snprintf(path2, sizeof path2, "%s/clock.floor", dir2);
         snprintf(path3, sizeof path3, "%s/other.floor", dir2);
         snprintf(missing, sizeof missing, "/tmp/pf1007-missing-floor-%d/clock.floor", (int)getpid());
@@ -627,8 +692,10 @@ static void test_time_rules(void) {
             CHECK(read_floor_file(path2, &got) == 0 && got != upper && got <= real_now);
             g_now = saved_now;
         }
+        rm_tree(dir2);
         pf_time_test_floor_path(path);
     }
+    rm_tree(dir);
     CHECK(clock_gettime(CLOCK_REALTIME, &after) == 0);
     CHECK(after.tv_sec >= before.tv_sec && after.tv_sec - before.tv_sec < 30);
     pf_time_test_helper_path(NULL);
@@ -1188,8 +1255,8 @@ static int floor_probe(pf_mock *m, const char *resolv) {
 static void test_floor_chain(void) {
     char dir[] = "/tmp/pf1007-nb-XXXXXX";
     char dirf[] = "/tmp/pf1007-nbf-XXXXXX";
-    char floordir[] = "/tmp/pf1007-nbfloor-XXXXXX";
-    char path[320], resolv[320], resolv2[320];
+    char floordir[512];
+    char path[640], resolv[320], resolv2[320];
     pf_mock_opt opt;
     pf_mock *m = NULL;
     pf_mock *mf = NULL;
@@ -1206,7 +1273,8 @@ static void test_floor_chain(void) {
     CHECK(t0 > build && t0 <= upper);
     jumped = t0 + 180 * day;
     CHECK(jumped > t0 && jumped < (time_t)2051222400LL && jumped <= upper);
-    CHECK(mkdtemp(floordir) != NULL);
+    floordir[0] = 0;
+    CHECK(safe_floor_dir(floordir, sizeof floordir) == 0);
     snprintf(path, sizeof path, "%s/clock.floor", floordir);
     pf_clock_test_hooks(sec_now, sec_step);
     g_now = t0;
@@ -1304,6 +1372,7 @@ static void test_floor_chain(void) {
     pf_time_test_verify(1);
     pf_clock_test_hooks(sec_now, sec_deny);
     g_now = 1792368000;
+    rm_tree(floordir);
 }
 
 static int pem_der_sha256(const char *path, unsigned char out[32]) {
@@ -1436,8 +1505,8 @@ static void test_recorded_excludes_anchor(void) {
    now+170d. The floor stays the verified chain, and real time is accepted. */
 static void test_floor_extra_not_before(void) {
     char dir[] = "/tmp/pf1007-extra-XXXXXX";
-    char floordir[] = "/tmp/pf1007-extrafloor-XXXXXX";
-    char path[320], resolv[320], num[32];
+    char floordir[512];
+    char path[640], resolv[320], num[32];
     pf_mock_opt opt;
     pf_mock *m = NULL;
     struct timespec rt;
@@ -1452,7 +1521,8 @@ static void test_floor_extra_not_before(void) {
     jumped = t0 + 180 * day;
     extra_nb = t0 + 170 * day;
     CHECK(t0 > build && jumped > extra_nb && jumped <= upper && extra_nb > t0);
-    CHECK(mkdtemp(floordir) != NULL);
+    floordir[0] = 0;
+    CHECK(safe_floor_dir(floordir, sizeof floordir) == 0);
     snprintf(path, sizeof path, "%s/clock.floor", floordir);
     pf_clock_test_hooks(sec_now, sec_step);
     g_now = jumped;
@@ -1505,6 +1575,7 @@ static void test_floor_extra_not_before(void) {
     pf_time_test_verify(1);
     pf_clock_test_hooks(sec_now, sec_deny);
     g_now = 1792368000;
+    rm_tree(floordir);
 }
 
 static void test_timeset_prod_rejects_path(void) {
@@ -1557,7 +1628,13 @@ static void test_published_hashes(void) {
     CHECK(source_has("tools/frame/install.manifest", "/usr/lib/pf1007 0755 root root"));
     CHECK(source_has("tools/frame/install.manifest",
                      "/usr/lib/pf1007/pf1007-timeset 0750 root pf1007"));
-    CHECK(source_has("tools/frame/install.manifest", "/var/lib/pf1007 0770 root pf1007"));
+    CHECK(source_has("tools/frame/install.manifest", "/var/lib/pf1007 0750 root pf1007"));
+    CHECK(!source_has("tools/frame/install.manifest", "0770"));
+    CHECK(!source_has("tools/frame/install.manifest", "01770"));
+    CHECK(source_has("tools/frame/install-timeset.sh", "-m 0750 /var/lib/pf1007"));
+    CHECK(source_has("tools/frame/install-timeset.sh", "-o root -g pf1007 -m 4750"));
+    CHECK(!source_has("tools/frame/install-timeset.sh", "0770"));
+    CHECK(!source_has("tools/frame/install-timeset.sh", "01770"));
     CHECK(source_has("tools/frame/install-timeset.sh", "-m 0755 /usr/lib/pf1007"));
     CHECK(source_has("docs/HOOKS.md", "/usr/lib/pf1007 0755 root root"));
     CHECK(source_has("docs/HOOKS.md", "group pf1007 is missing"));
@@ -1786,7 +1863,9 @@ static int run_selftest(const char *bin, char *out, size_t cap, int *code) {
         close(sp[1]);
         if (pipe(extra) != 0) _exit(127);
         if (extra[0] != 7 && extra[1] != 7 && dup2(extra[0], 7) < 0) _exit(127);
-        execl(bin, bin, "--selftest", (char *)NULL);
+        /* User namespace: euid 0 and a full capability set, then the helper
+           drops to CAP_SYS_TIME. A missing unshare is exit 127, a failure. */
+        execlp("unshare", "unshare", "-r", "--", bin, "--selftest", (char *)NULL);
         _exit(127);
     }
     close(sp[1]);
@@ -1825,14 +1904,23 @@ static int field_int(const char *text, const char *key, int *out) {
 }
 
 static void expect_cap_line(const char *text) {
-    unsigned long long eff = 0, bnd = 0;
-    int nnp = -1;
+    unsigned long long inh = 1, prm = 0, eff = 0, bnd = 0, amb = 1;
+    int nnp = -1, extra = -1;
+    CHECK(strstr(text, "skipped:") == NULL);
+    CHECK(field_ull(text, "CapInh", &inh) == 0);
+    CHECK(field_ull(text, "CapPrm", &prm) == 0);
     CHECK(field_ull(text, "CapEff", &eff) == 0);
     CHECK(field_ull(text, "CapBnd", &bnd) == 0);
+    CHECK(field_ull(text, "CapAmb", &amb) == 0);
     CHECK(field_int(text, "NoNewPrivs", &nnp) == 0);
+    CHECK(field_int(text, "ExtraFds", &extra) == 0);
+    CHECK(inh == 0);
+    CHECK(prm == 0x0000000002000000ULL);
     CHECK(eff == 0x0000000002000000ULL);
     CHECK(bnd == 0x0000000002000000ULL);
+    CHECK(amb == 0);
     CHECK(nnp == 1);
+    CHECK(extra == 0);
 }
 
 static int file_is(const char *path, const char *text) {
@@ -1949,30 +2037,28 @@ static void test_timeset_harden(void) {
     CHECK(clock_gettime(CLOCK_REALTIME, &after) == 0);
     CHECK(after.tv_sec >= before.tv_sec && after.tv_sec - before.tv_sec < 30);
     CHECK(code == 0 && code_prod == 0);
-    CHECK(strstr(host, "CapEff: ") && strstr(host, "CapBnd: ") && strstr(host, "NoNewPrivs: "));
-    CHECK(strstr(host, "ExtraFds: 0\n") && strstr(prod, "ExtraFds: 0\n"));
+    printf("capeff-selftest host exit %d\n%s", code, host);
+    printf("capeff-selftest prod exit %d\n%s", code_prod, prod);
+    fflush(stdout);
+    expect_cap_line(host);
+    expect_cap_line(prod);
     argv[0] = "out/bin/pf1007-timeset-prod";
     argv[1] = "--selftest";
     argv[2] = "1";
     argv[3] = NULL;
     CHECK(timeset_status(argv) == PF_TIMESET_USAGE);
-    if (geteuid() != 0) {
-        printf("skipped: needs root\n");
-        fflush(stdout);
-    } else {
-        expect_cap_line(host);
-        expect_cap_line(prod);
-    }
     CHECK(source_has("docs/HOOKS.md", "4750"));
     CHECK(source_has("docs/HOOKS.md", "--selftest"));
+    CHECK(source_has("docs/HOOKS.md", "unshare -r"));
+    CHECK(!source_has("docs/HOOKS.md", "skipped: needs root"));
     CHECK(!source_has("docs/HOOKS.md", "setcap cap_sys_time=ep"));
     CHECK(source_has("src/net/timepol.c", "O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC"));
     CHECK(source_has("src/net/timeset_main.c", "pf_time_harden"));
 }
 
 static void test_floor_temp_path(void) {
-    char dir[] = "/tmp/pf1007-floor-tmp-XXXXXX";
-    char path[320], tmp[340], victim[320], num[32];
+    char dir[512];
+    char path[640], tmp[660], victim[640], num[32];
     char *argv[6];
     struct stat st;
     struct timespec rt;
@@ -1980,7 +2066,8 @@ static void test_floor_temp_path(void) {
     time_t now;
     int fd;
     const char *safe = "SAFE\n";
-    CHECK(mkdtemp(dir) != NULL);
+    dir[0] = 0;
+    CHECK(safe_floor_dir(dir, sizeof dir) == 0);
     snprintf(path, sizeof path, "%s/clock.floor", dir);
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
     snprintf(victim, sizeof victim, "%s/victim", dir);
@@ -1991,12 +2078,13 @@ static void test_floor_temp_path(void) {
         close(fd);
     }
     pf_time_test_floor_path(path);
+    /* A symlink temp is unlinked and not followed. The victim stays. */
     CHECK(symlink(victim, tmp) == 0);
-    CHECK(pf_time_floor_write(build + 1000) != 0);
-    CHECK(lstat(tmp, &st) == 0 && S_ISLNK(st.st_mode));
+    CHECK(pf_time_floor_write(build + 1000) == 0);
+    CHECK(lstat(tmp, &st) != 0);
     CHECK(file_is(victim, safe));
-    CHECK(access(path, F_OK) != 0);
-    unlink(tmp);
+    CHECK(lstat(path, &st) == 0 && S_ISREG(st.st_mode));
+    unlink(path);
     CHECK(symlink(victim, path) == 0);
     CHECK(pf_time_floor_write(build + 1000) != 0);
     CHECK(lstat(path, &st) == 0 && S_ISLNK(st.st_mode));
@@ -2013,11 +2101,11 @@ static void test_floor_temp_path(void) {
     argv[3] = path;
     argv[4] = NULL;
     CHECK(symlink(victim, tmp) == 0);
-    CHECK(timeset_status(argv) == PF_TIMESET_FLOOR_FAILED);
-    CHECK(lstat(tmp, &st) == 0 && S_ISLNK(st.st_mode));
+    CHECK(timeset_status(argv) == PF_TIMESET_FLOOR_WRITTEN);
+    CHECK(lstat(tmp, &st) != 0);
     CHECK(file_is(victim, safe));
-    CHECK(access(path, F_OK) != 0);
-    unlink(tmp);
+    CHECK(lstat(path, &st) == 0 && S_ISREG(st.st_mode));
+    unlink(path);
     CHECK(symlink(victim, path) == 0);
     CHECK(timeset_status(argv) == PF_TIMESET_FLOOR_FAILED);
     CHECK(lstat(path, &st) == 0 && S_ISLNK(st.st_mode));
@@ -2040,6 +2128,9 @@ static void test_floor_temp_path(void) {
     CHECK(pf_time_floor_write(now) != 0);
     CHECK(access(path, F_OK) != 0);
     CHECK(chmod(dir, 01770) == 0);
+    CHECK(pf_time_floor_write(now) != 0);
+    CHECK(access(path, F_OK) != 0);
+    CHECK(chmod(dir, 0750) == 0);
     CHECK(pf_time_floor_write(now) == 0);
     CHECK(lstat(path, &st) == 0 && S_ISREG(st.st_mode) && (st.st_mode & 0777) == 0644);
     CHECK(timeset_status(argv) == PF_TIMESET_FLOOR_WRITTEN);
@@ -2047,7 +2138,7 @@ static void test_floor_temp_path(void) {
     CHECK(chmod(dir, 0700) == 0);
     unlink(path);
     unlink(victim);
-    rmdir(dir);
+    rm_tree(dir);
     pf_time_test_floor_path("/tmp/pf1007-sec-floor-absent");
 
     CHECK(pf_time_floor_dir_ok(0, 0, 0755) == 1);
@@ -2064,6 +2155,138 @@ static void test_floor_temp_path(void) {
     CHECK(pf_time_floor_dir_ok(1000, 1000, 0777) == 0);
     CHECK(pf_time_floor_dir_ok(1000, 1000, 01777) == 1);
     CHECK(pf_time_floor_dir_ok(1000, 1000, 0770) == 0);
+}
+
+static void test_floor_defenses(void) {
+    char dir[512], path[640], tmp[660], body[80];
+    char real[640], linkpath[640], marker[768], mid[640], leaf[768], nested[1024];
+    char dotdot[1024], base[256], tmpdir[] = "/tmp/pf1007-floor-reject-XXXXXX";
+    struct stat st;
+    time_t build = (time_t)PF_SOURCE_DATE_EPOCH;
+    time_t upper = build + (time_t)PF_TIME_HORIZON;
+    time_t got = 0;
+    const char *slash;
+    int fd;
+    dir[0] = 0;
+    pf_time_test_fail_dir_fsync(0);
+    pf_time_test_floor_owner((uid_t)-1);
+    CHECK(safe_floor_dir(dir, sizeof dir) == 0);
+    snprintf(path, sizeof path, "%s/clock.floor", dir);
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    pf_time_test_floor_path(path);
+
+    CHECK(write_raw(tmp, "STALE\n") == 0);
+    CHECK(pf_time_floor_write(build + 90) == 0);
+    CHECK(access(tmp, F_OK) != 0);
+    CHECK(pf_time_floor_read(&got) == 0 && got == build + 90);
+    unlink(path);
+    CHECK(mkdir(tmp, 0700) == 0);
+    CHECK(pf_time_floor_write(build + 90) != 0);
+    CHECK(lstat(tmp, &st) == 0 && S_ISDIR(st.st_mode));
+    CHECK(access(path, F_OK) != 0);
+    CHECK(rmdir(tmp) == 0);
+
+    snprintf(real, sizeof real, "%s/real", dir);
+    snprintf(linkpath, sizeof linkpath, "%s/link", dir);
+    snprintf(marker, sizeof marker, "%s/marker", real);
+    CHECK(mkdir(real, 0700) == 0);
+    fd = open(marker, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0644);
+    CHECK(fd >= 0);
+    if (fd >= 0) {
+        CHECK(write(fd, "NO\n", 3) == 3);
+        close(fd);
+    }
+    CHECK(symlink(real, linkpath) == 0);
+    snprintf(nested, sizeof nested, "%s/clock.floor", linkpath);
+    pf_time_test_floor_path(nested);
+    CHECK(pf_time_floor_write(build + 40) != 0);
+    CHECK(lstat(linkpath, &st) == 0 && S_ISLNK(st.st_mode));
+    CHECK(file_is(marker, "NO\n"));
+    CHECK(access(nested, F_OK) != 0);
+
+    snprintf(mid, sizeof mid, "%s/mid", dir);
+    snprintf(leaf, sizeof leaf, "%s/leaf", mid);
+    CHECK(mkdir(mid, 0700) == 0);
+    CHECK(mkdir(leaf, 0700) == 0);
+    snprintf(nested, sizeof nested, "%s/clock.floor", leaf);
+    pf_time_test_floor_path(nested);
+    CHECK(chmod(mid, 0770) == 0);
+    CHECK(pf_time_floor_write(build + 40) != 0);
+    CHECK(access(nested, F_OK) != 0);
+    CHECK(chmod(mid, 01770) == 0);
+    CHECK(pf_time_floor_write(build + 40) != 0);
+    CHECK(access(nested, F_OK) != 0);
+    CHECK(chmod(mid, 0750) == 0);
+    CHECK(pf_time_floor_write(build + 40) == 0);
+    CHECK(pf_time_floor_read(&got) == 0 && got == build + 40);
+    unlink(nested);
+
+    slash = strrchr(dir, '/');
+    CHECK(slash && slash[1]);
+    snprintf(base, sizeof base, "%s", slash ? slash + 1 : "");
+    snprintf(dotdot, sizeof dotdot, "%s/../%s/clock.floor", dir, base);
+    pf_time_test_floor_path(dotdot);
+    CHECK(pf_time_floor_write(build + 40) != 0);
+
+    CHECK(mkdtemp(tmpdir) != NULL);
+    snprintf(nested, sizeof nested, "%s/clock.floor", tmpdir);
+    pf_time_test_floor_path(nested);
+    CHECK(pf_time_floor_write(build + 40) != 0);
+    CHECK(access(nested, F_OK) != 0);
+    rmdir(tmpdir);
+
+    pf_time_test_floor_path(path);
+    pf_time_test_floor_owner(1);
+    CHECK(pf_time_floor_write(build + 40) != 0);
+    CHECK(access(path, F_OK) != 0);
+    pf_time_test_floor_owner((uid_t)-1);
+    CHECK(pf_time_floor_write(build + 40) == 0);
+    unlink(path);
+
+    CHECK(write_raw(path, "") == 0);
+    CHECK(pf_time_floor_read(&got) == 0 && got == build);
+    CHECK(write_raw(path, "\n") == 0);
+    CHECK(pf_time_floor_read(&got) == 0 && got == build);
+    snprintf(body, sizeof body, "%lldxyz\n", (long long)(build + 1000));
+    CHECK(write_raw(path, body) == 0);
+    CHECK(pf_time_floor_read(&got) == 0 && got == build);
+    CHECK(write_raw(path, "+5\n") == 0);
+    CHECK(pf_time_floor_read(&got) == 0 && got == build);
+    CHECK(write_raw(path, "-1\n") == 0);
+    CHECK(pf_time_floor_read(&got) == 0 && got == build);
+    CHECK(write_raw(path, " 10\n") == 0);
+    CHECK(pf_time_floor_read(&got) == 0 && got == build);
+    CHECK(write_raw(path, "10 \n") == 0);
+    CHECK(pf_time_floor_read(&got) == 0 && got == build);
+    CHECK(write_raw(path, "10\n\n") == 0);
+    CHECK(pf_time_floor_read(&got) == 0 && got == build);
+    CHECK(write_raw(path, "99999999999999999999\n") == 0);
+    CHECK(pf_time_floor_read(&got) == 0 && got == build);
+    snprintf(body, sizeof body, "%lld\n", (long long)upper + 1);
+    CHECK(write_raw(path, body) == 0);
+    CHECK(pf_time_floor_read(&got) == 0 && got == build);
+    snprintf(body, sizeof body, "%lld\n", (long long)upper);
+    CHECK(write_raw(path, body) == 0);
+    CHECK(pf_time_floor_read(&got) == 0 && got == upper);
+    CHECK(write_raw(path, "1\n") == 0);
+    CHECK(pf_time_floor_read(&got) == 0 && got == build);
+    snprintf(body, sizeof body, "%lld\n", (long long)build + 50);
+    CHECK(write_raw(path, body) == 0);
+    CHECK(pf_time_floor_read(&got) == 0 && got == build + 50);
+
+    pf_time_test_fail_dir_fsync(1);
+    CHECK(pf_time_floor_write(build + 80) == -1);
+    CHECK(pf_time_floor_read(&got) == 0 && got == build + 80);
+    pf_time_test_fail_dir_fsync(0);
+    CHECK(pf_time_floor_write(build + 80) == 0);
+    CHECK(pf_time_floor_read(&got) == 0 && got == build + 80);
+
+    CHECK(source_has("src/net/timepol.c", "O_RDONLY | O_NOFOLLOW | O_DIRECTORY | O_CLOEXEC"));
+    CHECK(source_has("src/net/timepol.c", "unlinkat"));
+    pf_time_test_floor_path("/tmp/pf1007-sec-floor-absent");
+    pf_time_test_fail_dir_fsync(0);
+    pf_time_test_floor_owner((uid_t)-1);
+    rm_tree(dir);
 }
 
 void test_sec(int *n, int *fail) {
@@ -2094,6 +2317,7 @@ void test_sec(int *n, int *fail) {
     test_storage_constants();
     test_timeset_harden();
     test_floor_temp_path();
+    test_floor_defenses();
     pf_ca_test_hook(NULL, NULL, 0);
     pf_time_test_floor_path(NULL);
     pf_time_test_helper_path(NULL);

@@ -4,4 +4,4 @@
 # path mode owner group
 /usr/lib/pf1007 0755 root root
 /usr/lib/pf1007/pf1007-timeset 0750 root pf1007
-/var/lib/pf1007 0770 root pf1007
+/var/lib/pf1007 0750 root pf1007

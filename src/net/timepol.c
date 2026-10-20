@@ -8,6 +8,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <linux/capability.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,6 +30,10 @@ static int g_have_pending;
 static const char *g_floor_path;
 static const char *g_helper_path;
 static int g_verify = 1;
+static int g_fail_dir_fsync;
+#endif
+#if defined(PF_TIMESET_TEST)
+static uid_t g_expect_owner = (uid_t)-1;
 #endif
 
 void pf_time_test_floor_path(const char *path) {
@@ -52,6 +57,22 @@ void pf_time_test_verify(int enabled) {
     (void)enabled;
 #else
     g_verify = enabled ? 1 : 0;
+#endif
+}
+
+void pf_time_test_floor_owner(uid_t uid) {
+#if defined(PF_TIMESET_TEST)
+    g_expect_owner = uid;
+#else
+    (void)uid;
+#endif
+}
+
+void pf_time_test_fail_dir_fsync(int enable) {
+#if defined(PF_TARGET_FRAME)
+    (void)enable;
+#else
+    g_fail_dir_fsync = enable ? 1 : 0;
 #endif
 }
 
@@ -113,37 +134,163 @@ static void parent_dir(const char *path, char *out, size_t n) {
     out[len] = 0;
 }
 
+/* Strict decimal. One optional trailing newline. No sign, no whitespace,
+   no trailing garbage. A value above the build instant plus 20 years is
+   not accepted. Returns 0 and writes *out, or -1 when the text is rejected. */
+static int parse_floor_text(const char *buf, time_t build, time_t *out) {
+    const unsigned char *p;
+    unsigned long long v = 0;
+    int digits = 0;
+    time_t upper;
+    if (!buf || !out) return -1;
+    p = (const unsigned char *)buf;
+    if (*p == '+' || *p == '-' || *p == 0 || *p == '\n') return -1;
+    while (*p && *p != '\n') {
+        unsigned int d;
+        if (*p < '0' || *p > '9') return -1;
+        if (digits >= 19) return -1;
+        d = (unsigned int)(*p - '0');
+        if (v > (unsigned long long)LLONG_MAX / 10ULL) return -1;
+        v *= 10ULL;
+        if (v > (unsigned long long)LLONG_MAX - d) return -1;
+        v += d;
+        digits++;
+        p++;
+    }
+    if (digits < 1) return -1;
+    if (*p == '\n') p++;
+    if (*p != 0) return -1;
+    upper = build + (time_t)PF_TIME_HORIZON;
+    if (upper < build) return -1;
+    if (v > (unsigned long long)upper) return -1;
+    if (v < (unsigned long long)build) v = (unsigned long long)build;
+    *out = (time_t)v;
+    return 0;
+}
+
+/* 0 when *out is the accepted floor (or the build instant when the bytes
+   are empty or rejected). -1 on a read error. */
+static int read_floor_fd(int fd, time_t build, time_t *out) {
+    char buf[64];
+    size_t off = 0;
+    *out = build;
+    while (off + 1 < sizeof buf) {
+        ssize_t n = read(fd, buf + off, sizeof buf - 1 - off);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (n == 0) break;
+        off += (size_t)n;
+        if (off > 32) {
+            *out = build;
+            return 0;
+        }
+    }
+    if (off == 0) return 0;
+    buf[off] = 0;
+    if (parse_floor_text(buf, build, out) != 0) *out = build;
+    return 0;
+}
+
 int pf_time_floor_read(time_t *out) {
     const char *path = floor_path();
-    char buf[64];
-    char *end = NULL;
-    long long v;
-    int fd;
-    ssize_t n;
     time_t build = (time_t)PF_SOURCE_DATE_EPOCH;
+    int fd, rc;
     if (out) *out = build;
     if (!out) return -1;
     fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     if (fd < 0) return 0;
-    n = read(fd, buf, sizeof buf - 1);
+    rc = read_floor_fd(fd, build, out);
     close(fd);
-    if (n <= 0) return 0;
-    buf[n] = 0;
-    errno = 0;
-    v = strtoll(buf, &end, 10);
-    if (end == buf || errno || v < 0) return 0;
-    if (v < (long long)build) v = (long long)build;
-    *out = (time_t)v;
-    return 0;
+    return rc;
 }
 
 int pf_time_floor_dir_ok(uid_t euid, uid_t dir_uid, unsigned mode) {
     /* Sticky (01000): only the file owner or the directory owner can unlink
        or rename a name. Without it, a group or other writer can swap the
-       temp name for a symlink between create and rename. */
+       temp name for a symlink between create and rename.
+       The write path does not call this to allow that exception. */
     if (euid == 0 && dir_uid != 0) return 0;
     if ((mode & (S_IWGRP | S_IWOTH)) != 0 && (mode & S_ISVTX) == 0) return 0;
     return 1;
+}
+
+static int floor_owner_ok(uid_t uid) {
+#if defined(PF_TIMESET_TEST)
+    uid_t expect = g_expect_owner == (uid_t)-1 ? geteuid() : g_expect_owner;
+    return uid == 0 || uid == expect;
+#else
+    return uid == 0;
+#endif
+}
+
+static int floor_component_ok(const struct stat *st) {
+    if (!S_ISDIR(st->st_mode)) return 0;
+    if ((st->st_mode & (S_IWGRP | S_IWOTH)) != 0) return 0;
+    if (!floor_owner_ok(st->st_uid)) return 0;
+    return 1;
+}
+
+/* Directory fd for an absolute path. O_NOFOLLOW|O_DIRECTORY on each
+   component, including the root. A symlink is not opened. */
+static int floor_open_dir(const char *dir) {
+    int dfd, next;
+    const char *p;
+    struct stat st;
+    if (!dir || dir[0] != '/') return -1;
+    dfd = open("/", O_RDONLY | O_NOFOLLOW | O_DIRECTORY | O_CLOEXEC);
+    if (dfd < 0) return -1;
+    if (fstat(dfd, &st) != 0 || !floor_component_ok(&st)) {
+        close(dfd);
+        return -1;
+    }
+    p = dir;
+    while (*p == '/') p++;
+    while (*p) {
+        char comp[256];
+        size_t nlen = 0;
+        while (*p && *p != '/') {
+            if (nlen + 1 >= sizeof comp) {
+                close(dfd);
+                return -1;
+            }
+            comp[nlen++] = *p++;
+        }
+        while (*p == '/') p++;
+        comp[nlen] = 0;
+        if (nlen == 0 || strcmp(comp, ".") == 0 || strcmp(comp, "..") == 0) {
+            close(dfd);
+            return -1;
+        }
+        if (fstatat(dfd, comp, &st, AT_SYMLINK_NOFOLLOW) != 0 || !floor_component_ok(&st)) {
+            close(dfd);
+            return -1;
+        }
+        next = openat(dfd, comp, O_RDONLY | O_NOFOLLOW | O_DIRECTORY | O_CLOEXEC);
+        if (next < 0) {
+            close(dfd);
+            return -1;
+        }
+        if (fstat(next, &st) != 0 || !floor_component_ok(&st)) {
+            close(next);
+            close(dfd);
+            return -1;
+        }
+        close(dfd);
+        dfd = next;
+    }
+    return dfd;
+}
+
+static int floor_dir_fsync(int dfd) {
+#if !defined(PF_TARGET_FRAME)
+    if (g_fail_dir_fsync) {
+        errno = EIO;
+        return -1;
+    }
+#endif
+    return fsync(dfd);
 }
 
 /* 1 if base is a symlink, 0 if it is absent or a regular file, -1 otherwise. */
@@ -163,30 +310,57 @@ int pf_time_floor_write(time_t t) {
     const char *base;
     char dir[512], tmpname[256], body[64];
     time_t cur = 0;
+    time_t build = (time_t)PF_SOURCE_DATE_EPOCH;
     struct stat st, stfd, after;
     mode_t old_umask;
-    int fd = -1, dfd = -1, n, kind, created = 0;
+    int fd = -1, dfd = -1, n, kind, created = 0, rc;
     size_t off;
-    if (pf_time_floor_read(&cur) != 0) return -1;
-    if (t < cur) return 1;
-    n = snprintf(body, sizeof body, "%lld\n", (long long)t);
-    if (n < 0 || (size_t)n >= sizeof body) return -1;
     parent_dir(path, dir, sizeof dir);
     if (!dir[0]) return -1;
     base = strrchr(path, '/');
     base = (base && base[1]) ? base + 1 : path;
     if (snprintf(tmpname, sizeof tmpname, "%s.tmp", base) >= (int)sizeof tmpname) return -1;
-    /* Follow a final symlink. /var/lib/pf1007 may be one. The checks below
-       apply to the directory that open returns. */
-    dfd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    /* Do not follow a symlink at any component. The checks apply to each
+       directory the walk opens, not to a directory a symlink points at. */
+    dfd = floor_open_dir(dir);
     if (dfd < 0) return -1;
     if (fstat(dfd, &st) != 0 || !S_ISDIR(st.st_mode) ||
         !pf_time_floor_dir_ok(geteuid(), st.st_uid, st.st_mode)) {
         close(dfd);
         return -1;
     }
+    fd = openat(dfd, base, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) {
+        if (errno != ENOENT) {
+            close(dfd);
+            return -1;
+        }
+        cur = build;
+    } else {
+        rc = read_floor_fd(fd, build, &cur);
+        close(fd);
+        fd = -1;
+        if (rc != 0) {
+            close(dfd);
+            return -1;
+        }
+    }
     kind = floor_target_kind(dfd, base);
     if (kind != 0) {
+        close(dfd);
+        return -1;
+    }
+    if (t < cur) {
+        close(dfd);
+        return 1;
+    }
+    /* Stale temp. unlinkat removes a symlink and does not follow it. */
+    if (unlinkat(dfd, tmpname, 0) != 0 && errno != ENOENT) {
+        close(dfd);
+        return -1;
+    }
+    n = snprintf(body, sizeof body, "%lld\n", (long long)t);
+    if (n < 0 || (size_t)n >= sizeof body) {
         close(dfd);
         return -1;
     }
@@ -225,10 +399,10 @@ int pf_time_floor_write(time_t t) {
         close(dfd);
         return -1;
     }
-    /* Directory fsync failure leaves the renamed file in place. */
-    if (fsync(dfd) != 0) {
+    /* The renamed file stays. A directory fsync failure is still an error. */
+    if (floor_dir_fsync(dfd) != 0) {
         close(dfd);
-        return 0;
+        return -1;
     }
     close(dfd);
     return 0;
