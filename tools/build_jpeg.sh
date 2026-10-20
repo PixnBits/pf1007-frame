@@ -16,7 +16,7 @@ fi
 export SOURCE_DATE_EPOCH
 export ZERO_AR_DATE=1
 BUILD_STAMP=$(date -u -d "@${SOURCE_DATE_EPOCH}" +%Y%m%d 2>/dev/null || echo 20200101)
-PREFIX_MAP="-ffile-prefix-map=${ROOT}=. -fdebug-prefix-map=${ROOT}=."
+PREFIX_MAP="-ffile-prefix-map=${ROOT}=. -fdebug-prefix-map=${ROOT}=. -fno-record-gcc-switches"
 TGZ="$ROOT/third_party/libjpeg-turbo/libjpeg-turbo-3.2.0.tar.gz"
 SHA=6f30092cef9fb839779646608f4ee14ae3cbac989c47fa05e841b0841f09878e
 PREFIX="$ROOT/out/libjpeg/$MODE"
@@ -33,7 +33,14 @@ if [ "$got" != "$SHA" ]; then
     exit 1
 fi
 
-if [ -f "$PREFIX/lib/libjpeg.a" ]; then
+if [ "$MODE" = "armhf" ]; then
+    # FILE and time ABIs must match the frame objects. A missing stamp rebuilds.
+    stamp="$PREFIX/flagstamp"
+    if [ -f "$PREFIX/lib/libjpeg.a" ] && [ -f "$stamp" ] && \
+       [ "$(cat "$stamp")" = "time64-offset64" ]; then
+        exit 0
+    fi
+elif [ -f "$PREFIX/lib/libjpeg.a" ]; then
     if [ "$MODE" != "sim" ]; then
         exit 0
     fi
@@ -64,7 +71,7 @@ if [ "$MODE" = "armhf" ]; then
         -DCMAKE_SYSTEM_NAME=Linux \
         -DCMAKE_SYSTEM_PROCESSOR=arm \
         -DCMAKE_C_COMPILER="$CC" \
-        -DCMAKE_C_FLAGS="-mfpu=neon -mfloat-abi=hard -O2 ${PREFIX_MAP}" \
+        -DCMAKE_C_FLAGS="-mfpu=neon -mfloat-abi=hard -O2 -D_TIME_BITS=64 -D_FILE_OFFSET_BITS=64 ${PREFIX_MAP}" \
         -DBUILD="${BUILD_STAMP}" \
         -DENABLE_SHARED=OFF \
         -DENABLE_STATIC=ON \
@@ -93,5 +100,8 @@ cmake --install .
 test -f "$PREFIX/lib/libjpeg.a"
 if [ "$MODE" = "sim" ]; then
     ldd --version 2>/dev/null | head -1 > "$PREFIX/built-with-libc" || true
+fi
+if [ "$MODE" = "armhf" ]; then
+    printf '%s\n' "time64-offset64" > "$PREFIX/flagstamp"
 fi
 echo "jpeg $MODE -> $PREFIX/lib/libjpeg.a"

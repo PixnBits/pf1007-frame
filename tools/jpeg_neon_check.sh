@@ -23,16 +23,17 @@ fi
 "$host_bin" "$src" out/jpeg-check/host.raw
 
 cc_arm=""
+frame_image="pf1007-frame-build:$(cat docker/frame.Dockerfile docker/snapshot.sources | sha256sum | awk '{print $1}')"
 if command -v arm-linux-gnueabihf-gcc >/dev/null 2>&1; then
     cc_arm="arm-linux-gnueabihf-gcc"
-elif docker image inspect pf1007-frame-build:latest >/dev/null 2>&1; then
-    docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/src" -w /src pf1007-frame-build:latest \
+elif docker image inspect "$frame_image" >/dev/null 2>&1; then
+    docker run --rm --network=none -u "$(id -u):$(id -g)" -v "$PWD:/src" -w /src "$frame_image" \
         arm-linux-gnueabihf-gcc -std=c11 -O2 -I. -Iphoto -Iout/libjpeg/armhf/include \
         -o "$arm_bin" tools/jpeg_pixels.c photo/decoder_jpeg.c photo/exif.c \
         "$arm_lib" -lm -static
     cc_arm="docker"
 else
-    echo "no arm-linux-gnueabihf-gcc and no pf1007-frame-build image" >&2
+    echo "no arm-linux-gnueabihf-gcc and no $frame_image; run make frame once" >&2
     exit 1
 fi
 if [ "$cc_arm" != "docker" ]; then

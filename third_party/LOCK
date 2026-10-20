@@ -60,3 +60,26 @@ vendored tarball: third_party/libjpeg-turbo/libjpeg-turbo-3.2.0.tar.gz
 native static lib (WITH_SIMD=OFF) for tests, screenshots, prescale
 armhf static lib (WITH_SIMD=ON, -mfpu=neon -mfloat-abi=hard) for make frame
 built by tools/build_jpeg.sh; frame image is docker/frame.Dockerfile (adds cmake)
+
+mbedtls 3.6.7 LTS
+upstream https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.7/mbedtls-3.6.7.tar.bz2
+sha256 a7e8bcbec0e6f761b4af24f25677626b35f762f68eef79c08677a363212d11f6
+licence Apache-2.0
+vendored tarball: third_party/mbedtls/mbedtls-3.6.7.tar.bz2
+client config src/net/pf_mbedtls_config.h (no server, no DTLS, no PSK, no renegotiation)
+built by tools/build_mbedtls.sh (native, testsrv, armhf). testsrv adds MBEDTLS_SSL_SRV_C
+for the host test mock only and is not linked into the frame image.
+Plan the move to mbedtls 4.1 LTS before March 2027, when 3.6 LTS support ends.
+Do not add another TLS library in the meantime.
+
+Mozilla CA bundle from host ca-certificates 20260601 (121 certificates).
+The fetcher loads this whole bundle. QuickConnect global chains through Sectigo
+to USERTrust, the relay chain needs an ISRG root, and another QuickConnect chain
+needs Amazon Root CA 1. A smaller pin set breaks the next CA rotation.
+The runtime path is only /usr/share/pf1007/pf1007-ca.pem. The binary checks the
+sha256 below before it parses the file. There is no cfg ca_path and no /etc copy.
+A load that does not yield 121 certificates does not fetch. Certificate expiry
+checks stay on. SHA-1 is parsed so those roots load; the verify profile does not
+trust SHA-1.
+third_party/certs/ca-certificates-20260601.crt
+sha256 80eedd808e4cbd6fd42e125da2ea225fd1365d8e29edef8bcc45ff8bc7044ce2

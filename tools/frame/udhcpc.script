@@ -1,0 +1,94 @@
+#!/bin/sh
+# busybox udhcpc -s handler for the frame.
+# Sets the interface address, the default route, and /etc/resolv.conf.
+# It does not set a host name, start time sync, or add any other route.
+#
+# PF_IP_CMD replaces the ip binary (tests). PF_RESOLV_PATH replaces the
+# resolv.conf path. PF_UDHCP_TEST=1 refuses to run unless PF_IP_CMD is set,
+# so a test cannot touch the host network.
+
+interface=${interface:-}
+ip=${ip:-}
+subnet=${subnet:-}
+mask=${mask:-}
+router=${router:-}
+dns=${dns:-}
+
+if [ "${PF_UDHCP_TEST:-}" = "1" ] && [ -z "${PF_IP_CMD:-}" ]; then
+    echo "udhcpc: test mode requires PF_IP_CMD" >&2
+    exit 1
+fi
+
+IP=${PF_IP_CMD:-ip}
+RESOLV=${PF_RESOLV_PATH:-/etc/resolv.conf}
+
+mask_to_prefix() {
+    rest=$1
+    bits=0
+    while [ -n "$rest" ]; do
+        case $rest in
+            *.*) oct=${rest%%.*}; rest=${rest#*.} ;;
+            *) oct=$rest; rest= ;;
+        esac
+        b=128
+        while [ "$b" -ge 1 ]; do
+            if [ $((oct & b)) -eq "$b" ]; then
+                bits=$((bits + 1))
+            else
+                printf '%s\n' "$bits"
+                return
+            fi
+            b=$((b / 2))
+        done
+    done
+    printf '%s\n' "$bits"
+}
+
+prefix_for() {
+    if [ -n "$mask" ] && [ "${mask#*[!0-9]}" = "$mask" ]; then
+        printf '%s\n' "$mask"
+        return
+    fi
+    if [ -n "$subnet" ]; then
+        mask_to_prefix "$subnet"
+        return
+    fi
+    printf '%s\n' 32
+}
+
+case ${1:-} in
+deconfig)
+    if [ -z "$interface" ]; then
+        exit 0
+    fi
+    "$IP" addr flush dev "$interface" || true
+    "$IP" route del default dev "$interface" || true
+    ;;
+bound|renew)
+    if [ -z "$interface" ] || [ -z "$ip" ]; then
+        echo "udhcpc: missing interface or address" >&2
+        exit 1
+    fi
+    pre=$(prefix_for)
+    "$IP" addr flush dev "$interface"
+    "$IP" addr add "$ip/$pre" dev "$interface"
+    if [ -n "$router" ]; then
+        first=${router%% *}
+        "$IP" route replace default via "$first" dev "$interface"
+    fi
+    dir=$(dirname "$RESOLV")
+    tmp="$dir/resolv.conf.tmp.$$"
+    : > "$tmp"
+    # Word-splitting is how udhcpc passes several servers in one variable.
+    # shellcheck disable=SC2086
+    for ns in $dns; do
+        printf 'nameserver %s\n' "$ns" >> "$tmp"
+    done
+    mv -f "$tmp" "$RESOLV"
+    ;;
+leasefail|nak)
+    ;;
+*)
+    ;;
+esac
+exit 0

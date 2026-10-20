@@ -1,0 +1,87 @@
+#ifndef PF_NET_HTTP_H
+#define PF_NET_HTTP_H
+
+#include "dns.h"
+
+#include <stdio.h>
+
+/* HTTP/1.1 over TLS. The CA bundle is the pinned path in ca.h; this client
+   does not take a bundle path. POST redirects are refused. A GET may follow
+   at most three redirects, and only to the same host and the same port.
+   An absolute URL that omits the port means port 443, so it does not match
+   another port. A port is digits only, from 1 to 65535, and ends at the
+   path. Userinfo (an @ in the authority) is refused. Relative redirects
+   keep the current host and port. Location must be printable ASCII, an
+   absolute path, or a same-host https URL. http:// is refused. A 1xx
+   status is not the final response. Set-Cookie is parsed only for the
+   name sharing_sid. */
+
+enum {
+    PF_HTTP_OK = 0,
+    PF_HTTP_CLOCK = 1,
+    PF_HTTP_NO_RESOLVER = 2,
+    PF_HTTP_DNS = 3,
+    PF_HTTP_TLS = 4,
+    PF_HTTP_TIMEOUT = 5,
+    PF_HTTP_PROTO = 6,
+    PF_HTTP_REDIRECT = 7,
+    PF_HTTP_CANCEL = 8,
+    PF_HTTP_IO = 9,
+    PF_HTTP_TOO_LARGE = 10
+};
+
+typedef struct pf_https pf_https;
+
+typedef struct {
+    const char *host;
+    int port; /* 0 -> 443 */
+    const pf_dns_cfg *dns;
+    int (*cancel)(void);
+    int connect_ms; /* 0 -> 10000 */
+    int read_ms;    /* 0 -> 20000 */
+    int total_ms;   /* 0 -> 60000 */
+    /* 1 for global.quickconnect.to and the relay. After a verified
+       handshake the client passes the verified chain's latest notBefore
+       to the floor helper. The clock is not that value. Other callers
+       leave this 0. */
+    int note_verified_time;
+} pf_https_cfg;
+
+typedef struct {
+    const char *method; /* "GET" or "POST" */
+    const char *path;   /* begins with / */
+    const char *content_type;
+    const char *body;
+    size_t body_len;
+    /* Each line already ends with CRLF. Not logged. */
+    const char *extra_headers;
+    FILE *out_file;     /* body streamed here when non-NULL */
+    char *out_mem;      /* used when out_file is NULL */
+    size_t out_cap;
+    size_t max_body;    /* 0 -> 1 MiB for memory, 16 MiB for a file */
+} pf_http_req;
+
+typedef struct {
+    int status;
+    char sharing_sid[128];
+    int have_sid;
+    size_t body_len;
+    /* Media type only, lowercased, cut at ';'. Stored for the body check.
+       Not logged. */
+    char content_type[64];
+} pf_http_resp;
+
+int pf_https_open(pf_https **out, const pf_https_cfg *cfg);
+int pf_https_request(pf_https *c, const pf_http_req *req, pf_http_resp *resp);
+void pf_https_close(pf_https *c);
+
+/* 0 when val is digits only and fits in size_t. Trailing junk is refused. */
+int pf_http_parse_content_length(const char *val, size_t *out);
+
+/* 0 relative absolute-path. 1 absolute https, same host and port. -1 refuse.
+   The whole Location value must be printable ASCII (0x21–0x7E).
+   The port, when present, is digits only in 1..65535 and stops at the path. */
+int pf_http_redirect_path(const char *loc, const char *host, int port,
+                          char *path, size_t path_n);
+
+#endif

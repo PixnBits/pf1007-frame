@@ -1,0 +1,15 @@
+# Debian snapshot archive pinned to one instant, so apt resolves the same
+# package set on every rebuild (pf1007 frame and sim images).
+Types: deb
+URIs: http://snapshot.debian.org/archive/debian/20261016T000000Z
+Suites: bookworm bookworm-updates
+Components: main
+Check-Valid-Until: no
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+
+Types: deb
+URIs: http://snapshot.debian.org/archive/debian-security/20261016T000000Z
+Suites: bookworm-security
+Components: main
+Check-Valid-Until: no
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
