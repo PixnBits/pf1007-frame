@@ -5,9 +5,18 @@
 #include "trace.h"
 
 #include <poll.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdint.h>
+#include <string.h>
 #include <unistd.h>
+
+/* No ready-file contract in the simulator. Wipe, then leave. */
+static void on_quit(int sig) {
+    (void)sig;
+    pf_app_wipe_secrets();
+    _exit(0);
+}
 
 static int poll_ms(uint32_t wait) {
     return (int)pf_poll_bound_ms(wait);
@@ -36,6 +45,13 @@ int main(int argc, char **argv) {
     }
     lv_sdl_mouse_create();
     pf_app_init(config, cli.photo_dir);
+    {
+        struct sigaction sa;
+        memset(&sa, 0, sizeof sa);
+        sa.sa_handler = on_quit;
+        sigemptyset(&sa.sa_mask);
+        sigaction(SIGTERM, &sa, NULL);
+    }
     if (cli.screen) pf_app_jump(cli.screen);
     else pf_app_start();
     for (;;) {

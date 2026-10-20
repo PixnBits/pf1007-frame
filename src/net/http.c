@@ -140,7 +140,7 @@ int pf_http_parse_content_length(const char *val, size_t *out) {
 
 static int dial(pf_https *c) {
     pf_dns_addr addrs[4];
-    int n = 0, i, st, port;
+    int n = 0, i, st, port, saw_tcp = 0;
     unsigned char *ca = NULL;
     size_t ca_n = 0;
     if (!pf_clock_ready()) return PF_HTTP_CLOCK;
@@ -158,6 +158,7 @@ static int dial(pf_https *c) {
     port = c->cfg.port > 0 ? c->cfg.port : 443;
     c->total_end = pf_mono_ms() + (c->cfg.total_ms > 0 ? c->cfg.total_ms : 60000);
     bump(c);
+    /* No TCP connection is unreachable. A handshake that ran and failed stays TLS. */
     for (i = 0; i < n && i < 4; i++) {
         pf_tls_opts opt;
         int fd = tcp_connect(&addrs[i], port, c->cfg.connect_ms, c->cfg.cancel);
@@ -167,6 +168,7 @@ static int dial(pf_https *c) {
             return PF_HTTP_CANCEL;
         }
         if (fd < 0) continue;
+        saw_tcp = 1;
         memset(&opt, 0, sizeof opt);
         opt.fd = fd;
         opt.hostname = c->host;
@@ -194,6 +196,11 @@ static int dial(pf_https *c) {
         }
     }
     free(ca);
+    if (!saw_tcp) {
+        pf_logf("tcp connect failed");
+        return PF_HTTP_IO;
+    }
+    /* Handshake ran and failed. ok=0 does not move the floor. */
     if (c->cfg.note_verified_time) pf_time_on_tls(0, 0);
     pf_logf("tls connect failed");
     return PF_HTTP_TLS;

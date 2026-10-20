@@ -83,6 +83,8 @@ void be_wifi_cancel(void) { pf_wpa_connect_cancel(wpa(), g_now); }
 int be_wifi_drives_link(void) { return 1; }
 int be_wifi_radio_down(void) { return pf_wpa_radio_down(wpa()); }
 
+void be_wifi_wipe_secrets(void) { pf_wpa_wipe_secrets(g_wpa); }
+
 uint32_t be_wifi_next_ms(int64_t now_ms) { return pf_wpa_next_ms(wpa(), now_ms); }
 
 be_status_t be_sources_list(be_source_t *out, int cap, int *n) {

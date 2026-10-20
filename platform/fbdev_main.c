@@ -36,6 +36,9 @@ static int g_own_flush;
 
 static void on_quit(int sig) {
     (void)sig;
+    /* Volatile stores only. The flag lets the loop join and unlink, then _exit.
+       _exit here would skip the ready file and the heartbeat file. */
+    pf_app_wipe_secrets();
     g_quit = 1;
 }
 
@@ -393,6 +396,7 @@ int main(int argc, char **argv) {
     pf_supervise_shutdown(sup);
     pf_supervise_free(sup);
     pf_ready_on_exit();
+    if (g_quit) _exit(PF_EXIT_OK);
     return exit_code;
     }
 }
