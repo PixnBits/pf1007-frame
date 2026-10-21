@@ -231,6 +231,18 @@ static void test_input(const char *dir) {
     pf_lvgl_rot270_point(5, 6, 800, &px, &py);
     CHECK(lx == px && ly == py);
 
+    /* tap X Y is the current orientation's layout, not a raw panel pixel.
+       Landscape rotation 270 stores the inverse. Portrait stores the point. */
+    pf_hook_layout_point(100, 50, 0, 1, 800, &px, &py);
+    pf_lvgl_rot270_point(px, py, 800, &lx, &ly);
+    CHECK(lx == 100 && ly == 50);
+    pf_hook_layout_point(100, 50, 1, 0, 800, &px, &py);
+    CHECK(px == 100 && py == 50);
+    pf_hook_layout_point(120, 340, 0, 0, 800, &px, &py);
+    CHECK(px == 120 && py == 340);
+    pf_hook_layout_point(10, 20, 1, 1, 800, &px, &py);
+    CHECK(px == 10 && py == 20);
+
     devs[0].path = "/dev/input/event1";
     devs[0].name = "axp20x-pek";
     devs[1].path = "/dev/input/event2";

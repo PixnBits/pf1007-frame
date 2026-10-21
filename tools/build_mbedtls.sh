@@ -15,6 +15,8 @@ if [ -z "${SOURCE_DATE_EPOCH:-}" ]; then
 fi
 export SOURCE_DATE_EPOCH
 export ZERO_AR_DATE=1
+export LC_ALL=C
+umask 022
 
 TGZ="$ROOT/third_party/mbedtls/mbedtls-3.6.7.tar.bz2"
 SHA=a7e8bcbec0e6f761b4af24f25677626b35f762f68eef79c08677a363212d11f6
@@ -74,7 +76,7 @@ PY
     mv "$ROOT/out/mbedtls/mbedtls-3.6.7" "$SRC"
 fi
 
-PREFIX_MAP="-ffile-prefix-map=${ROOT}=. -fdebug-prefix-map=${ROOT}=. -ffile-prefix-map=${SRC}=mbedtls -fdebug-prefix-map=${SRC}=mbedtls -fno-record-gcc-switches"
+PREFIX_MAP="-ffile-prefix-map=${ROOT}=. -fdebug-prefix-map=${ROOT}=. -ffile-prefix-map=${SRC}=mbedtls -fdebug-prefix-map=${SRC}=mbedtls -fno-record-gcc-switches -frandom-seed=pf1007"
 rm -rf "$BUILD"
 mkdir -p "$BUILD"
 
@@ -114,5 +116,35 @@ cmake --install "$BUILD"
 test -f "$PREFIX/lib/libmbedtls.a"
 test -f "$PREFIX/lib/libmbedx509.a"
 test -f "$PREFIX/lib/libmbedcrypto.a"
+# Parallel cmake appends archive members as objects finish. Repack in a
+# fixed order with deterministic metadata so two clean builds match.
+repack_archive() {
+    ar_bin=$1
+    lib=$2
+    tmp=$(mktemp -d)
+    dups=$("$ar_bin" t "$lib" | LC_ALL=C sort | LC_ALL=C uniq -d || true)
+    if [ -n "$dups" ]; then
+        echo "archive has duplicate members: $lib" >&2
+        printf '%s\n' "$dups" >&2
+        rm -rf "$tmp"
+        exit 1
+    fi
+    (
+        cd "$tmp"
+        "$ar_bin" x "$lib"
+        # shellcheck disable=SC2046
+        "$ar_bin" rcsD new.a $(LC_ALL=C ls -1 | LC_ALL=C sort)
+    )
+    mv "$tmp/new.a" "$lib"
+    rm -rf "$tmp"
+}
+if [ "$MODE" = "armhf" ]; then
+    AR_BIN=${AR:-arm-linux-gnueabihf-ar}
+else
+    AR_BIN=${AR:-ar}
+fi
+repack_archive "$AR_BIN" "$PREFIX/lib/libmbedtls.a"
+repack_archive "$AR_BIN" "$PREFIX/lib/libmbedx509.a"
+repack_archive "$AR_BIN" "$PREFIX/lib/libmbedcrypto.a"
 printf '%s\n' "$stamp_body" > "$stamp"
 echo "mbedtls $MODE -> $PREFIX/lib/libmbedtls.a"

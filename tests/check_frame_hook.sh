@@ -1,6 +1,8 @@
 #!/bin/sh
 # out/frame/pf1007-ui has no dev hook. out/frame-dev/pf1007-ui has the socket.
-# Both binaries must already exist. A binary nm cannot read is a failure.
+# Missing binaries are built here. Do not call `make frame-hook-check` from
+# this script: that target already builds both, then runs this file.
+# A binary nm cannot read is a failure.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -17,11 +19,13 @@ fi
 ship=out/frame/pf1007-ui
 dev=out/frame-dev/pf1007-ui
 if [ ! -f "$ship" ]; then
-    echo "missing $ship"
-    exit 1
+    make frame
 fi
 if [ ! -f "$dev" ]; then
-    echo "missing $dev"
+    make frame-dev
+fi
+if [ ! -f "$ship" ] || [ ! -f "$dev" ]; then
+    echo "missing $ship or $dev"
     exit 1
 fi
 

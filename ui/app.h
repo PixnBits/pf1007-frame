@@ -60,13 +60,20 @@ void pf_app_test_close(void);
 const char *pf_app_test_screen(void);
 /* Slideshow view right now (chip, caption, bar). Other screens are go(). */
 const char *pf_app_test_live(void);
+/* Hook query: live overlay, "10" while the settings hold is up, else go(). */
+const char *pf_app_hook_screen(void);
+/* Night touch. g_screen stays on the slideshow; live becomes 20d. */
+void pf_app_test_night_touch(void);
+/* Start a Wi-Fi join as if the password screen had tapped Connect. */
+void pf_app_test_join(const char *ssid, const char *password);
 /* 1 while the built-in defaults are the photos on screen. */
 int pf_app_test_on_samples(void);
 /* dir +1 next, -1 previous. The samples-return path runs before the move. */
 void pf_app_test_nav(int dir);
 /* NULL restores CLOCK_MONOTONIC. The slideshow deadlines use this clock. */
 void pf_app_test_set_clock(int64_t (*now_fn)(void));
-/* Logical portrait. Does not wire the rotation setting. */
+/* Logical portrait. Sets LVGL rotation 0 so layout pixels match the panel.
+   Does not write the rotation preference. */
 void pf_app_test_set_portrait(int on);
 /* Live settings, not the screenshot pin. Done returns to the slideshow. */
 void pf_app_test_open_settings(void);

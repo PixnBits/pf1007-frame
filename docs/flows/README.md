@@ -2,6 +2,8 @@
 
 `make test` runs `out/bin/pf1007-flow`, which reads `docs/flows/FLOWS.md` and drives F01–F28. A cell or end_state line that contains `TBD-spec`, a `[v6.9]` title or step, or a screen this tree does not render (`30p2`, `37`, `38` and their legend suffixes) is pending. Pending is not a failure. The runner does not invent an expectation for those cells.
 
+`tap X Y` on the dev hook is a layout point of the current orientation: 1280×800 in landscape and 800×1280 in portrait. It is not a raw panel pixel. Landscape (LVGL rotation 270) stores `pf_lvgl_rot270_pixel` of that point. Portrait (rotation 0) stores the point as given. `query` reports the live screen, including `10` while the settings-hold panel is up and `20d` while the night note is up. Details are in `docs/HOOKS.md`.
+
 ## Known-failing (Nick, 2026-10-20)
 
 `tests/flows/known-failing.txt` lists flows the product does not implement. One entry per line:

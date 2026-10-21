@@ -17,12 +17,25 @@ static int g_sym;
 
 void pf_dev_input_set_pixel(int (*pixel)(int x, int y)) { g_pixel = pixel; }
 
-static const pf_el_t *find_on(const char *screen, const char *id) {
-    const pf_layout_t *L;
+/* 02o, 03n, and 06z borrow a shipped layout. Their spec ids are not in it. */
+static const char *layout_screen(const char *id) {
+    if (!id) return id;
+    if (strcmp(id, "02o-open-network") == 0) return "04e-wifi-wrong-password";
+    if (strcmp(id, "03n-network-name") == 0) return "03-wifi-password";
+    if (strcmp(id, "06z-clock-unset") == 0) return "06tm-clock-closed";
+    return id;
+}
+
+static const char *alias_hit(const char *id) {
+    if (!id) return id;
+    if (strcmp(id, "open.use") == 0) return "retry";
+    if (strcmp(id, "open.back") == 0) return "back";
+    return id;
+}
+
+static const pf_el_t *find_in(const pf_layout_t *L, const char *id) {
     int i;
-    if (!screen || !id) return NULL;
-    L = pf_layout_get(screen, 0);
-    if (!L) return NULL;
+    if (!L || !id) return NULL;
     for (i = 0; i < L->n; i++) {
         const char *nm = pf_str(L->els[i].name);
         if (nm && strcmp(nm, id) == 0) return &L->els[i];
@@ -30,12 +43,29 @@ static const pf_el_t *find_on(const char *screen, const char *id) {
     return NULL;
 }
 
+static const pf_el_t *find_on(const char *screen, const char *id, int portrait) {
+    const char *sid;
+    const char *wid;
+    const pf_layout_t *L;
+    const pf_el_t *e;
+    if (!screen || !id) return NULL;
+    sid = layout_screen(screen);
+    wid = alias_hit(id);
+    L = pf_layout_get(sid, portrait ? 1 : 0);
+    e = find_in(L, wid);
+    /* A portrait layout can omit a control that the landscape one still has. */
+    if (!e && portrait) e = find_in(pf_layout_get(sid, 0), wid);
+    return e;
+}
+
 int pf_dev_input_xy(const char *id, int *x, int *y) {
     const char *screens[6];
     int n = 0;
     int i;
     const pf_el_t *e = NULL;
+    int portrait;
     if (!id || !x || !y) return -1;
+    portrait = pf_app_touch_portrait();
     screens[n++] = pf_app_test_screen();
     screens[n++] = pf_app_test_live();
     screens[n++] = "03-wifi-password";
@@ -43,7 +73,7 @@ int pf_dev_input_xy(const char *id, int *x, int *y) {
     screens[n++] = "06k-synology-keyboard";
     screens[n++] = "06kp-synology-password";
     for (i = 0; i < n; i++) {
-        e = find_on(screens[i], id);
+        e = find_on(screens[i], id, portrait);
         if (e) break;
     }
     if (!e) return -1;

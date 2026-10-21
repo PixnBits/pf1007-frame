@@ -29,21 +29,19 @@ static void hook_read(lv_indev_t *indev, lv_indev_data_t *data) {
     data->state = g_hdown ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
 }
 
-/* tap x y is logical 1280x800. Rotation 0 (the simulator) is that point.
-   ROTATION_270 (the frame) makes LVGL rotate whatever this callback stored,
-   so store the panel point. pf_lvgl_rot270_pixel is that inverse; test_main
-   round-trips it through pf_lvgl_rot270_point. */
+/* tap x y is a layout point of the current orientation (1280x800 landscape,
+   800x1280 portrait), not a raw panel pixel. Landscape rotation 270 stores
+   pf_lvgl_rot270_pixel. Portrait (rotation 0) stores the point as given. */
 static void hook_point(int x, int y) {
+    int portrait = pf_app_touch_portrait();
+    int rot270 = 0;
+    int hor = 800;
 #ifdef PF_TARGET_FRAME
     lv_display_t *disp = lv_display_get_default();
-    if (disp && lv_display_get_rotation(disp) == LV_DISPLAY_ROTATION_270) {
-        int hor = (int)lv_display_get_original_horizontal_resolution(disp);
-        pf_lvgl_rot270_pixel(x, y, hor, &g_hx, &g_hy);
-        return;
-    }
+    if (disp && lv_display_get_rotation(disp) == LV_DISPLAY_ROTATION_270) rot270 = 1;
+    if (disp) hor = (int)lv_display_get_original_horizontal_resolution(disp);
 #endif
-    g_hx = x;
-    g_hy = y;
+    pf_hook_layout_point(x, y, portrait, rot270, hor, &g_hx, &g_hy);
 }
 
 static int hook_pixel(int x, int y) {
@@ -131,7 +129,7 @@ int pf_dev_hook_ui_open(const char *dir) {
     pf_dev_hook_set_tap(hook_pixel_void);
     pf_dev_hook_set_key(hook_key);
     pf_dev_hook_set_hold(hook_hold);
-    pf_dev_hook_set_screen(pf_app_test_screen);
+    pf_dev_hook_set_screen(pf_app_hook_screen);
     if (pf_dev_hook_start(dir) != 0) return -1;
     pf_dev_hook_apply_env_seed();
     return 0;

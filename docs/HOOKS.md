@@ -565,7 +565,7 @@ A local unix stream socket that drives the UI through the same tap, text, and po
 
 `platform/dev_hook.c`, `platform/dev_input.c`, and `platform/dev_hook_ui.c` are not in `FRAME_SRCS`. Each of those files stops the compile with `#error` unless `-DPF_DEV_HOOK` is set. The frame compile line does not pass that define. `tests/check_dev_hook.sh` checks the source list. When `out/frame/pf1007-ui` exists it checks that `nm -a` has no `pf_dev_hook` symbol and `strings` has no `pf1007-dev-hook`. When `out/bin/pf1007-flow` exists it checks that the symbol and the string are present. `make test` passes `--require-dev`, so a missing dev binary fails. A missing frame binary does not fail `make test`. A frame binary `nm` cannot read fails the check.
 
-`tests/check_frame_hook.sh` (`make frame-hook-check`) needs both binaries. `out/frame/pf1007-ui` must have no `pf_dev_hook` symbol and no `dev-hook.sock` or `pf1007-dev-hook` string. `out/frame-dev/pf1007-ui` must have the symbol and `dev-hook.sock`. A hook object under `out/obj/frame` fails the check.
+`tests/check_frame_hook.sh` (`make frame-hook-check`) builds `make frame` and `make frame-dev` when those binaries are missing, then checks them. `out/frame/pf1007-ui` must have no `pf_dev_hook` symbol and no `dev-hook.sock` or `pf1007-dev-hook` string. `out/frame-dev/pf1007-ui` must have the symbol and `dev-hook.sock`. A hook object under `out/obj/frame` fails the check.
 
 Build a dev image with the hook:
 
@@ -595,7 +595,7 @@ Socket: `$PF_RUN_DIR/dev-hook.sock`, mode 0600, one line in and one line out. Th
 | `hold2` while one hold is active | `err busy` |
 | anything else | `err` |
 
-`tap` is logical pixels (the 1280×800 layout, not the raw panel). `query` reports the current screen id. `key` is `up` until a power command, then `short` or `long`.
+`tap X Y` is a layout point of the current orientation, not a raw panel pixel. Landscape is 1280×800. Portrait is 800×1280. `query` reports the live screen: `10` while the settings-hold panel is up, `20d-dark-off-note` while the night note is up, otherwise the live id (`20t` over the slideshow, and so on). `key` is `up` until a power command, then `short` or `long`.
 
 `text` is the rest of the line. The reply is `ok` as soon as the bytes are queued. The main loop does not sleep. One byte is injected per hook pump, through the on-screen keys. Upper case takes two ticks: `key.shift`, then the letter. A character that is not on the current layer taps `key.symbols` on one tick and retries on the next. The queue holds 256 bytes. A `text` line that does not fit, including what is already queued, replies `err overflow` and leaves the queue unchanged. A bare `text` queues nothing and replies `ok`. Bytes are injected as typed, including UTF-8 bytes. The host flow harness drains the queue before `type_text` returns, so the next tap still follows the typed text. Stopping the hook drops a queue that has not been injected. It does not clear a fault.
 
@@ -605,9 +605,9 @@ Socket: `$PF_RUN_DIR/dev-hook.sock`, mode 0600, one line in and one line out. Th
 
 `fault syno <state>` uses the `pf_synology_state_name` tokens: `ok`, `need_config`, `bad_config`, `no_resolver`, `clock_closed`, `wrong_password`, `auth_failed`, `tls_failed`, `unreachable`, `cancelled`, `fail`, `not_supported`, `gofile`, `storage_full`, `relay_down`. Aliases: `cert_invalid` (tls failure), `self_signed` and `selfsigned` (self-signed result, state file `tls_failed`), `link_expired`, `link_invalid`, and `expired` (auth failure), `no_wifi` (`no_resolver`), `not_set` (clock closed). The link result follows the live mapper: `storage_full` still counts as a successful link and writes `storage_full`; a closed clock returns the clock result and does not write `synology.state`. Any other syno fault writes `synology.state` when the config directory exists. A clock-closed fault wins over a syno fault while it is set. An unknown token replies `err`.
 
-`fault wifi <state>`: `down`, `no_wifi`, and `link_down` force link down; `radio` and `radio_down` fail scan start and report the radio down; `empty`, `none`, and `no_networks` finish a scan with no rows; `open` injects one open AP named `example-open`; `hidden` injects one hidden AP; `no_dhcp` and `no_address` replace a delivered connect result with unreachable (the fake backend's connect call returns that status); `no_ntp` is stored and does not change the connect result. The product has no "Can't set the clock" screen for `no_ntp`.
+`fault wifi <state>`: `down`, `no_wifi`, and `link_down` force link down; `radio` and `radio_down` fail scan start and report the radio down; `empty`, `none`, and `no_networks` finish a scan with no rows; `open` injects one open AP named `example-open`; `hidden` injects one hidden AP; `no_dhcp` and `no_address` replace a delivered connect result with unreachable (the fake backend's connect call returns that status); `no_ntp` is stored. On the frame it does not by itself change the connect result. The host flow blocks SNTP with `pf_sntp_block`, and a join that ends unreachable while that block is set shows "Can't set the clock".
 
-`fault clock <state>`: `not_set`, `closed`, and `clock_closed` make the next link check return clock-closed without replacing the process clock hooks. `night` is stored. The product does not select `20d-dark-off-note` from that flag.
+`fault clock <state>`: `not_set`, `closed`, and `clock_closed` make the next link check return clock-closed without replacing the process clock hooks. `night` is stored. On frame-dev a centre tap while that fault is set shows `20d-dark-off-note` and does not open the day bar. The host flow harness calls `pf_app_test_night_touch` for the same note.
 
 `seed firstboot` sets `setup_done` to 0. `seed source none` writes an empty `sources.txt`, so a later init does not plant `example-nas`. `seed source synology` writes one Smith Photos row (`smithphotos`, host `smithphotos.quickconnect.to`). `seed source <token>` writes one row whose id, kind, and title are that token. The token is 1–32 characters from `[A-Za-z0-9_-]`. `err` when the config directory is missing or the write fails.
 
@@ -634,7 +634,7 @@ printf 'text Smith\n' | nc -U /tmp/pf1007-run/dev-hook.sock
 printf 'key POWER short\n' | nc -U /tmp/pf1007-run/dev-hook.sock
 ```
 
-`tap` is still logical pixels. The frame display is `LV_DISPLAY_ROTATION_270`, and LVGL rotates the point the pointer callback returns, so the frame opener stores `pf_lvgl_rot270_pixel` of that point. The simulator's rotation is 0, so it stores the logical point. This repo does not copy the binary onto the device and does not put it in `tools/frame/install.manifest`.
+`tap X Y` is still a layout point of the current orientation. The frame's landscape display is `LV_DISPLAY_ROTATION_270`, and LVGL rotates the point the pointer callback returns, so a landscape tap stores `pf_lvgl_rot270_pixel` of that point (unrotated framebuffer width 800). Portrait sets LVGL rotation to 0 and stores the 800×1280 layout point as given. The simulator's rotation is 0, so it stores the layout point. This repo does not copy the binary onto the device and does not put it in `tools/frame/install.manifest`.
 
 The flow harness calls the same parser in-process (`pf_dev_hook_exec`) so `make test` does not depend on socket timing. One unit test in `pf1007-test` speaks the socket.
 

@@ -124,7 +124,8 @@ MBEDTLS_TESTSRV_LIBS := out/mbedtls/testsrv/lib/libmbedtls.a \
 MBEDTLS_ARM := out/mbedtls/armhf/lib/libmbedtls.a
 MBEDTLS_ARM_LIBS := out/mbedtls/armhf/lib/libmbedtls.a \
 	out/mbedtls/armhf/lib/libmbedx509.a out/mbedtls/armhf/lib/libmbedcrypto.a
-REPRO_CFLAGS := -ffile-prefix-map=$(CURDIR)=. -fdebug-prefix-map=$(CURDIR)=. -fno-record-gcc-switches
+REPRO_CFLAGS := -ffile-prefix-map=$(CURDIR)=. -fdebug-prefix-map=$(CURDIR)=. -fno-record-gcc-switches \
+	-frandom-seed=pf1007 -DNDEBUG
 REPRO_LDFLAGS := -Wl,--build-id=none
 FRAME_DOCKERFILE := docker/frame.Dockerfile
 SIM_DOCKERFILE := docker/sim.Dockerfile
@@ -360,9 +361,9 @@ frame: out/gen/placeholders.c out/gen/standin_10.c
 	fi
 	docker run --rm --network=none $(FRAME_IMAGE) sh -c 'echo "toolchain gcc $$(arm-linux-gnueabihf-gcc -dumpfullversion 2>/dev/null || arm-linux-gnueabihf-gcc -dumpversion)"; arm-linux-gnueabihf-gcc --version | head -1; arm-linux-gnueabihf-ld --version | head -1; dpkg-query -W gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf libc6-dev-armhf-cross cmake'
 	docker run --rm --network=none -u $$(id -u):$$(id -g) -e SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) \
-		-e PF_BUILD_SHA=$(PF_BUILD_SHA) \
+		-e PF_BUILD_SHA=$(PF_BUILD_SHA) -e LC_ALL=C -e TZ=UTC \
 		-v $$PWD:/src -w /src $(FRAME_IMAGE) \
-		sh -c './tools/build_jpeg.sh armhf && ./tools/build_mbedtls.sh armhf && make -j$$(nproc) frame-inner CC=arm-linux-gnueabihf-gcc JPEG_PREFIX=out/libjpeg/armhf'
+		sh -c 'umask 022; ./tools/build_jpeg.sh armhf && ./tools/build_mbedtls.sh armhf && make -j$$(nproc) frame-inner CC=arm-linux-gnueabihf-gcc JPEG_PREFIX=out/libjpeg/armhf'
 	sha256sum out/frame/pf1007-ui out/frame/pf1007-prescale
 	@echo "pf1007-prescale bytes $$(wc -c < out/frame/pf1007-prescale)"
 	mkdir -p out/frame/share/doc/pf1007/fonts
@@ -416,12 +417,14 @@ frame-dev: out/gen/placeholders.c out/gen/standin_10.c
 	fi
 	docker run --rm --network=none $(FRAME_IMAGE) sh -c 'echo "toolchain gcc $$(arm-linux-gnueabihf-gcc -dumpfullversion 2>/dev/null || arm-linux-gnueabihf-gcc -dumpversion)"; arm-linux-gnueabihf-gcc --version | head -1; arm-linux-gnueabihf-ld --version | head -1; dpkg-query -W gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf libc6-dev-armhf-cross cmake'
 	docker run --rm --network=none -u $$(id -u):$$(id -g) -e SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) \
-		-e PF_BUILD_SHA=$(PF_BUILD_SHA) \
+		-e PF_BUILD_SHA=$(PF_BUILD_SHA) -e LC_ALL=C -e TZ=UTC \
 		-v $$PWD:/src -w /src $(FRAME_IMAGE) \
-		sh -c './tools/build_jpeg.sh armhf && ./tools/build_mbedtls.sh armhf && make -j$$(nproc) frame-dev-inner CC=arm-linux-gnueabihf-gcc JPEG_PREFIX=out/libjpeg/armhf'
+		sh -c 'umask 022; ./tools/build_jpeg.sh armhf && ./tools/build_mbedtls.sh armhf && make -j$$(nproc) frame-dev-inner CC=arm-linux-gnueabihf-gcc JPEG_PREFIX=out/libjpeg/armhf'
 	sha256sum out/frame-dev/pf1007-ui
 
 frame-hook-check:
+	$(MAKE) frame
+	$(MAKE) frame-dev
 	./tests/check_frame_hook.sh
 
 print-frame-srcs:

@@ -15,8 +15,10 @@ if [ -z "${SOURCE_DATE_EPOCH:-}" ]; then
 fi
 export SOURCE_DATE_EPOCH
 export ZERO_AR_DATE=1
+export LC_ALL=C
+umask 022
 BUILD_STAMP=$(date -u -d "@${SOURCE_DATE_EPOCH}" +%Y%m%d 2>/dev/null || echo 20200101)
-PREFIX_MAP="-ffile-prefix-map=${ROOT}=. -fdebug-prefix-map=${ROOT}=. -fno-record-gcc-switches"
+PREFIX_MAP="-ffile-prefix-map=${ROOT}=. -fdebug-prefix-map=${ROOT}=. -fno-record-gcc-switches -frandom-seed=pf1007"
 TGZ="$ROOT/third_party/libjpeg-turbo/libjpeg-turbo-3.2.0.tar.gz"
 SHA=6f30092cef9fb839779646608f4ee14ae3cbac989c47fa05e841b0841f09878e
 PREFIX="$ROOT/out/libjpeg/$MODE"
@@ -98,6 +100,33 @@ fi
 cmake --build . --parallel
 cmake --install .
 test -f "$PREFIX/lib/libjpeg.a"
+# Parallel cmake appends archive members as objects finish. Repack in a
+# fixed order with deterministic metadata so two clean builds match.
+repack_archive() {
+    ar_bin=$1
+    lib=$2
+    tmp=$(mktemp -d)
+    dups=$("$ar_bin" t "$lib" | LC_ALL=C sort | LC_ALL=C uniq -d || true)
+    if [ -n "$dups" ]; then
+        echo "archive has duplicate members: $lib" >&2
+        printf '%s\n' "$dups" >&2
+        rm -rf "$tmp"
+        exit 1
+    fi
+    (
+        cd "$tmp"
+        "$ar_bin" x "$lib"
+        # shellcheck disable=SC2046
+        "$ar_bin" rcsD new.a $(LC_ALL=C ls -1 | LC_ALL=C sort)
+    )
+    mv "$tmp/new.a" "$lib"
+    rm -rf "$tmp"
+}
+if [ "$MODE" = "armhf" ]; then
+    repack_archive "${AR:-arm-linux-gnueabihf-ar}" "$PREFIX/lib/libjpeg.a"
+else
+    repack_archive "${AR:-ar}" "$PREFIX/lib/libjpeg.a"
+fi
 if [ "$MODE" = "sim" ]; then
     ldd --version 2>/dev/null | head -1 > "$PREFIX/built-with-libc" || true
 fi

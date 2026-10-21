@@ -83,7 +83,8 @@ void test_flow_parse(int *n, int *fail) {
             }
             if (strcmp(flows[i].id, "F08") == 0 && strstr(st->input, "NTP never")) {
                 saw_f08_never = 1;
-                CHECK(st->expected_tbd == 1);
+                /* R2 resolved this cell to 06z. It is asserted, not TBD-spec. */
+                CHECK(st->expected_tbd == 0);
             }
             if (strstr(st->expected, "TBD-spec")) CHECK(st->expected_tbd == 1);
         }

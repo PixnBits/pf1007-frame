@@ -231,6 +231,10 @@ int main(int argc, char **argv) {
     pfd = open_named("axp20x-pek");
     pf_power_init(&power);
     pf_app_init(config, cli.photo_dir);
+#ifdef PF_DEV_HOOK
+    /* Boot reads setup_done. A seed applied after boot_begin never reaches 01. */
+    pf_dev_hook_apply_env_seed();
+#endif
     bl = pf_backlight_sysfs(NULL);
     if (!bl) fprintf(stderr, "pf1007: backlight unavailable\n");
     pf_app_set_backlight(bl);
