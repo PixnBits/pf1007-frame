@@ -863,7 +863,11 @@ static int prepare(const flow_t *f, const flow_step_t *first, int single) {
     const char *full;
     int slideshow = (n == 3 || n == 10 || n == 11 || n == 12 || n == 22 || n == 27 ||
                      n == 16 || n == 17 || n == 20);
-    if (n == 8) arm_clock_unset();
+    if (n == 8) {
+        char reply[32];
+        /* Wi-Fi join still has to finish. SNTP stays open until the check. */
+        pf_dev_hook_exec("fault clock not_set", reply, sizeof reply);
+    }
     /* F23 step 1 starts on 02 and only then injects an empty scan. */
     if (n == 1) seed_sources();
     if (n == 25) seed_sources_n(2);

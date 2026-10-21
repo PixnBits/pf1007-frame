@@ -708,10 +708,21 @@ static void note_tap(const char *name) {
 
 static void pointer_xy(int *x, int *y) {
     lv_indev_t *in = lv_indev_get_next(NULL);
+    lv_indev_t *pick = in;
     lv_point_t p;
+    /* The hook indev is created after the touch indev and is therefore
+       first. A button hold must follow the pointer that is still down. */
+    while (in) {
+        if (in->type == LV_INDEV_TYPE_POINTER &&
+            lv_indev_get_state(in) == LV_INDEV_STATE_PRESSED) {
+            pick = in;
+            break;
+        }
+        in = lv_indev_get_next(in);
+    }
     p.x = 0;
     p.y = 0;
-    if (in) lv_indev_get_point(in, &p);
+    if (pick) lv_indev_get_point(pick, &p);
     if (x) *x = p.x;
     if (y) *y = p.y;
 }
