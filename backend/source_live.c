@@ -2,6 +2,9 @@
 #include "source_live.h"
 
 #include "config.h"
+#ifdef PF_DEV_HOOK
+#include "dev_hook.h"
+#endif
 #include "share_link.h"
 #include "share_secret.h"
 #include "src/net/clock.h"
@@ -222,6 +225,17 @@ be_status_t pf_source_live_check_link(const char *url, const char *password) {
     apply_point(cfg);
     choose_photo(cfg);
     snprintf(g_photo, sizeof g_photo, "%s", cfg->photo_dir);
+#ifdef PF_DEV_HOOK
+    {
+        int link = 0;
+        if (pf_dev_fault_take_link(&link)) {
+            wipe_mem(cfg->password, sizeof cfg->password);
+            free(cfg);
+            finish_immediate((be_link_result_t)link, g_pend_host);
+            return BE_OK;
+        }
+    }
+#endif
     if (pthread_create(&g_th, NULL, worker, cfg) != 0) {
         wipe_mem(cfg->password, sizeof cfg->password);
         free(cfg);

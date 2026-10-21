@@ -1,8 +1,12 @@
 #include "backend.h"
+#ifdef PF_DEV_HOOK
+#include "dev_hook.h"
+#endif
 #include "source_live.h"
 #include "store.h"
 #include "wpa_ctrl.h"
 
+#include <stdio.h>
 #include <string.h>
 
 static pf_wpa_t *g_wpa;
@@ -31,12 +35,34 @@ be_status_t be_wifi_caps(be_wifi_caps_t *out) {
 
 be_status_t be_wifi_scan_start(int kind, int64_t now_ms) {
     g_now = now_ms;
+#ifdef PF_DEV_HOOK
+    if (pf_dev_fault_wifi() == PF_DEV_WIFI_RADIO) return BE_ERR;
+#endif
     return pf_wpa_scan_start(wpa(), kind, now_ms);
 }
 
 be_status_t be_wifi_scan_poll(int64_t now_ms, int *done, be_wifi_ap_t *out, int cap, int *n) {
     g_now = now_ms;
     pf_wpa_pump(wpa(), now_ms);
+#ifdef PF_DEV_HOOK
+    {
+        char ssid[64];
+        int sec = 0, hidden = 0, rows = 0;
+        if (pf_dev_fault_wifi_scan(ssid, sizeof ssid, &sec, &hidden, &rows)) {
+            (void)pf_wpa_scan_poll(wpa(), now_ms, done, out, cap, n);
+            if (done) *done = 1;
+            if (n) *n = 0;
+            if (rows > 0 && out && cap > 0) {
+                memset(&out[0], 0, sizeof out[0]);
+                snprintf(out[0].ssid, sizeof out[0].ssid, "%s", ssid);
+                out[0].sec = (be_sec_t)sec;
+                out[0].hidden = hidden;
+                if (n) *n = 1;
+            }
+            return BE_OK;
+        }
+    }
+#endif
     return pf_wpa_scan_poll(wpa(), now_ms, done, out, cap, n);
 }
 
@@ -72,16 +98,32 @@ void be_wifi_pump(int64_t now_ms) {
 int be_wifi_connect_busy(void) { return pf_wpa_connect_busy(wpa()); }
 int be_wifi_connect_phase(void) { return pf_wpa_connect_phase(wpa()); }
 
-int be_wifi_connect_take(be_status_t *st) { return pf_wpa_connect_take(wpa(), st); }
+int be_wifi_connect_take(be_status_t *st) {
+    int r = pf_wpa_connect_take(wpa(), st);
+#ifdef PF_DEV_HOOK
+    if (r && pf_dev_fault_wifi() == PF_DEV_WIFI_NO_DHCP && st) *st = BE_UNREACHABLE;
+#endif
+    return r;
+}
 
 be_status_t be_wifi_forget(const char *ssid) { return pf_wpa_forget(wpa(), ssid); }
 
-int be_wifi_link_up(void) { return pf_wpa_link_up(wpa()); }
+int be_wifi_link_up(void) {
+#ifdef PF_DEV_HOOK
+    if (pf_dev_fault_wifi() == PF_DEV_WIFI_DOWN) return 0;
+#endif
+    return pf_wpa_link_up(wpa());
+}
 
 void be_wifi_cancel(void) { pf_wpa_connect_cancel(wpa(), g_now); }
 
 int be_wifi_drives_link(void) { return 1; }
-int be_wifi_radio_down(void) { return pf_wpa_radio_down(wpa()); }
+int be_wifi_radio_down(void) {
+#ifdef PF_DEV_HOOK
+    if (pf_dev_fault_wifi() == PF_DEV_WIFI_RADIO) return 1;
+#endif
+    return pf_wpa_radio_down(wpa());
+}
 
 void be_wifi_wipe_secrets(void) { pf_wpa_wipe_secrets(g_wpa); }
 
