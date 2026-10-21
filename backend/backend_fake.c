@@ -8,6 +8,7 @@
 #include "share_secret.h"
 
 #include "config.h"
+#include "wifi_saved.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -16,6 +17,7 @@ static void source_script_reset(void);
 
 static int g_connected;
 static char g_ssid[64];
+static int g_connects;
 
 #define BE_SCRIPT_CAP 32
 
@@ -220,6 +222,7 @@ void be_wifi_script_set_error(int on) { g_script_error = on ? 1 : 0; }
 
 be_status_t be_wifi_connect(const char *ssid, const char *password) {
     size_t len;
+    g_connects++;
     if (!ssid || !ssid[0] || !password) return BE_BAD_INPUT;
     len = strlen(password);
     if (strcmp(password, "wrong-password") == 0 || len < 8) {
@@ -236,10 +239,36 @@ be_status_t be_wifi_connect(const char *ssid, const char *password) {
 }
 
 be_status_t be_wifi_status(int *connected, char *ssid, size_t n) {
-    if (connected) *connected = g_connected;
-    if (ssid && n) snprintf(ssid, n, "%s", g_connected ? g_ssid : "");
+    char saved[64];
+    saved[0] = 0;
+    if (g_connected && g_ssid[0]) {
+        if (connected) *connected = 1;
+        if (ssid && n) snprintf(ssid, n, "%s", g_ssid);
+        return BE_OK;
+    }
+    if (pf_wifi_conf_first_ssid(saved, sizeof saved) == 0 && saved[0]) {
+        if (connected) *connected = 1;
+        if (ssid && n) snprintf(ssid, n, "%s", saved);
+        return BE_OK;
+    }
+    if (connected) *connected = 0;
+    if (ssid && n) ssid[0] = 0;
     return BE_OK;
 }
+
+int be_wifi_joined(const char *ssid) {
+    int on = 0;
+    char cur[64];
+    if (!ssid || !ssid[0]) return 0;
+    cur[0] = 0;
+    if (be_wifi_status(&on, cur, sizeof cur) == BE_OK && on && strcmp(cur, ssid) == 0)
+        return 1;
+    return pf_wifi_conf_has_ssid(ssid);
+}
+
+void be_wifi_refresh(void) {}
+
+int be_wifi_test_connects(void) { return g_connects; }
 
 be_status_t be_sources_list(be_source_t *out, int cap, int *n) {
     if (pf_store_sources(out, cap, n) != 0) return BE_ERR;

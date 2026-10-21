@@ -99,6 +99,10 @@ void be_wifi_script_set(const be_wifi_script_ap_t *aps, int n, int duration_ms, 
 void be_wifi_script_set_error(int on);
 be_status_t be_wifi_connect(const char *ssid, const char *password);
 be_status_t be_wifi_status(int *connected, char *ssid, size_t n);
+/* 1 when this SSID is already associated or saved. The password screen stays closed. */
+int be_wifi_joined(const char *ssid);
+/* Ask the supplicant for STATUS once. The fake does nothing. */
+void be_wifi_refresh(void);
 
 /* Live wpa client. The fake returns a closed fd, busy 0, and drives_link 0.
    connect_take returns 1 when an async attempt has a final status.

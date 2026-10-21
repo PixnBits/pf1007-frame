@@ -249,12 +249,8 @@ static int net_slot(const char *name) {
 }
 
 static int row_connected(const pf_wifi_row_t *r) {
-    int on = 0;
-    char ssid[64];
-    if (!r) return 0;
-    ssid[0] = 0;
-    if (be_wifi_status(&on, ssid, sizeof ssid) != BE_OK || !on) return 0;
-    return strcmp(ssid, r->ssid) == 0;
+    if (!r || !r->ssid[0]) return 0;
+    return be_wifi_joined(r->ssid);
 }
 
 /* Connected follows the SSID. Grey is WPA3-only (and any other disabled row). */
@@ -297,13 +293,23 @@ static unsigned wifi_stamp(void) {
             (unsigned)rows[i].stale * 3u + (unsigned)rows[i].disabled * 5u +
             (unsigned)(unsigned char)rows[i].ssid[0];
     }
+    {
+        int on = 0;
+        char ssid[64];
+        ssid[0] = 0;
+        if (be_wifi_status(&on, ssid, sizeof ssid) == BE_OK)
+            h = h * 33u + (unsigned)on * 9u + (unsigned)ssid[0] + (unsigned)strlen(ssid);
+    }
     return h;
 }
+
+static void back_wifi(void);
 
 static void open_wifi_list(void) {
     const char *id = "02-wifi-list";
     g_page = 0;
     g_open_warn = 0;
+    be_wifi_refresh();
     if (g_wifi && !g_pin) {
         pf_wifi_sched_set_screen(g_wifi, now_ms(), PF_WIFI_02, g_blank);
         if (pf_wifi_sched_radio_error(g_wifi)) id = "02e-wifi-none";
@@ -314,6 +320,12 @@ static void open_wifi_list(void) {
 
 static void begin_connect(const char *password) {
     int64_t now = now_ms();
+    if (g_ssid[0] && be_wifi_joined(g_ssid)) {
+        g_open_warn = 0;
+        g_wait = 0;
+        back_wifi();
+        return;
+    }
     be_wifi_pump(now);
     g_pending = be_wifi_connect(g_ssid, password ? password : "");
     g_wait = 1;
@@ -1072,6 +1084,7 @@ static void on_settings_click(const char *name) {
         g_from_settings = 1;
         g_page = 0;
         g_open_warn = 0;
+        be_wifi_refresh();
         go("36-settings-wifi");
         return;
     }
@@ -1441,7 +1454,10 @@ static void on_click(const pf_el_t *el, void *ud) {
     }
     if (strcmp(name, "continue") == 0) {
         if (strcmp(g_screen, "04s-wifi-connected") == 0) {
-            if (g_from_settings) go("36-settings-wifi");
+            if (g_from_settings) {
+                be_wifi_refresh();
+                go("36-settings-wifi");
+            }
             else {
                 g_sources_settings = 0;
                 go("05-sources");
@@ -1514,8 +1530,10 @@ static void on_click(const pf_el_t *el, void *ud) {
         return;
     }
     if (strcmp(name, "wifi") == 0 && strcmp(g_screen, "06w-no-wifi") == 0) {
-        if (g_sources_settings || g_from_settings) go("36-settings-wifi");
-        else open_wifi_list();
+        if (g_sources_settings || g_from_settings) {
+            be_wifi_refresh();
+            go("36-settings-wifi");
+        } else open_wifi_list();
         return;
     }
     if (strcmp(name, "back-sources") == 0 || strcmp(name, "helper-changed") == 0) {

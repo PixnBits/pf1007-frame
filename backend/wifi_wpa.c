@@ -61,6 +61,14 @@ be_status_t be_wifi_status(int *connected, char *ssid, size_t n) {
     return pf_wpa_status(wpa(), connected, ssid, n);
 }
 
+int be_wifi_joined(const char *ssid) {
+    return pf_wpa_already(wpa(), ssid);
+}
+
+void be_wifi_refresh(void) {
+    pf_wpa_refresh(wpa());
+}
+
 int be_wifi_fd(void) { return pf_wpa_fd(wpa()); }
 int be_wifi_mon_fd(void) { return pf_wpa_mon_fd(wpa()); }
 

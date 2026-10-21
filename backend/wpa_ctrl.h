@@ -63,8 +63,17 @@ const char *pf_wpa_client_path(const pf_wpa_t *w);
    Hidden (empty SSID) still returns 0 with hidden=1. */
 int pf_wpa_parse_bss_line(const char *line, pf_wpa_bss_t *out);
 
-/* How many SET_NETWORK command buffers have been wiped. Tests only. */
+/* How many saved-key buffers have been wiped after a hex write. Tests only. */
 int pf_wpa_test_set_wipes(void);
+/* Successful wifi.conf + reapply touches. A rollback touch is not counted. */
+int pf_wpa_test_applies(void);
+
+/* Control socket path after set_paths. Default is /run/wpa_supplicant/wlan0. */
+const char *pf_wpa_ctrl_path(const pf_wpa_t *w);
+/* 1 when this SSID is associated, STATUS is COMPLETED for it, or wifi.conf has it. */
+int pf_wpa_already(const pf_wpa_t *w, const char *ssid);
+/* Queue one STATUS when the command socket is open. */
+void pf_wpa_refresh(pf_wpa_t *w);
 
 /* Async-signal-safe. Volatile stores only. NULL is a no-op. */
 void pf_wpa_wipe_secrets(pf_wpa_t *w);
