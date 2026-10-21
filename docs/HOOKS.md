@@ -563,14 +563,17 @@ Network-up hook: `pf_network_up` in `backend/network.c`. No socket. The frame cl
 
 A local unix stream socket that drives the UI through the same tap, text, and power paths as the panel. It is a dev and host tool. `make frame` does not compile it.
 
-`platform/dev_hook.c` and `platform/dev_input.c` are not in `FRAME_SRCS`. Both files stop the compile with `#error` unless `-DPF_DEV_HOOK` is set. The frame compile line does not pass that define. `tests/check_dev_hook.sh` checks the source list. When `out/frame/pf1007-ui` exists it checks that `nm -a` has no `pf_dev_hook` symbol and `strings` has no `pf1007-dev-hook`. When `out/bin/pf1007-flow` exists it checks that the symbol and the string are present. `make test` passes `--require-dev`, so a missing dev binary fails. A missing frame binary does not fail `make test`. A frame binary `nm` cannot read fails the check.
+`platform/dev_hook.c`, `platform/dev_input.c`, and `platform/dev_hook_ui.c` are not in `FRAME_SRCS`. Each of those files stops the compile with `#error` unless `-DPF_DEV_HOOK` is set. The frame compile line does not pass that define. `tests/check_dev_hook.sh` checks the source list. When `out/frame/pf1007-ui` exists it checks that `nm -a` has no `pf_dev_hook` symbol and `strings` has no `pf1007-dev-hook`. When `out/bin/pf1007-flow` exists it checks that the symbol and the string are present. `make test` passes `--require-dev`, so a missing dev binary fails. A missing frame binary does not fail `make test`. A frame binary `nm` cannot read fails the check.
+
+`tests/check_frame_hook.sh` (`make frame-hook-check`) needs both binaries. `out/frame/pf1007-ui` must have no `pf_dev_hook` symbol and no `dev-hook.sock` or `pf1007-dev-hook` string. `out/frame-dev/pf1007-ui` must have the symbol and `dev-hook.sock`. A hook object under `out/obj/frame` fails the check.
 
 Build a dev image with the hook:
 
 - `make dev` builds `out/bin/pf1007-flow` with `-DPF_DEV_HOOK`. That path is stable. The binary is the host harness. It is not installed on the device.
-- `make sim` compiles the simulator, `platform/dev_hook.c`, and `platform/dev_input.c` with the same define. The simulator binary is `out/bin/pf1007-sim` and needs SDL.
+- `make sim` compiles the simulator, `platform/dev_hook.c`, `platform/dev_input.c`, and `platform/dev_hook_ui.c` with the same define. The simulator binary is `out/bin/pf1007-sim` and needs SDL. `platform/sim_sdl.c` still creates `out/sim-run` and calls `pf_dev_hook_ui_open`.
+- `make frame-dev` builds `out/frame-dev/pf1007-ui` with the frame docker image and the armhf static toolchain. Objects are `out/frame-dev/obj/`. The install manifest does not list it. `make frame` does not build it.
 - `make test` builds the same `out/bin/pf1007-flow`.
-- Do not pass `-DPF_DEV_HOOK` to `make frame`.
+- `make frame` has no `-DPF_DEV_HOOK`.
 
 Socket: `$PF_RUN_DIR/dev-hook.sock`, mode 0600, one line in and one line out. The simulator creates `out/sim-run` (mode 0700) and sets `PF_RUN_DIR` to that directory when the variable is unset. It does not create `/run/pf1007`. The flow harness sets `PF_RUN_DIR` inside its own `/tmp/pf1007-flow-*` run directory.
 
@@ -595,6 +598,18 @@ python3 -c 'import socket; s=socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); 
 
 `make dev` then the same socket under whatever `PF_RUN_DIR` that process uses. The flow harness sets `PF_RUN_DIR` inside its own `/tmp/pf1007-flow-*` run directory and removes it on exit, so drive `out/bin/pf1007-flow` only while that directory still exists. The simulator keeps `out/sim-run`.
 
+`make frame-dev` is the same UI as `make frame` (real framebuffer, touch, and wpa) with the hook compiled in. Copy `out/frame-dev/pf1007-ui` onto the frame and run it after `/dev/fb0` is up and the shipped UI has released the framebuffer. Run it as the non-root UI user. With `PF_RUN_DIR` unset, the process creates `/tmp/pf1007-run` (mode 0700) and sets `PF_RUN_DIR` to that path. Ready, heartbeat, healthy, priv requests, the wpa client directory, and the hook socket all use it. A `PF_RUN_DIR` you set is created the same way when the directory is missing. The socket is `/tmp/pf1007-run/dev-hook.sock` (mode 0600) unless you set the variable. The loop pumps the socket about once a second, the same cap as the simulator.
+
+```
+/path/to/pf1007-ui
+printf 'query\n' | nc -U /tmp/pf1007-run/dev-hook.sock
+printf 'tap 640 400\n' | nc -U /tmp/pf1007-run/dev-hook.sock
+printf 'text Smith\n' | nc -U /tmp/pf1007-run/dev-hook.sock
+printf 'key POWER short\n' | nc -U /tmp/pf1007-run/dev-hook.sock
+```
+
+`tap` is still logical pixels. The frame display is `LV_DISPLAY_ROTATION_270`, and LVGL rotates the point the pointer callback returns, so the frame opener stores `pf_lvgl_rot270_pixel` of that point. The simulator's rotation is 0, so it stores the logical point. This repo does not copy the binary onto the device and does not put it in `tools/frame/install.manifest`.
+
 The flow harness calls the same parser in-process (`pf_dev_hook_exec`) so `make test` does not depend on socket timing. One unit test in `pf1007-test` speaks the socket.
 
 A flow the product does not implement is listed in `tests/flows/known-failing.txt`. The rule, the summary line, and the growth check are in `docs/flows/README.md`.
@@ -612,7 +627,7 @@ Item 8, decision N: no USB root console in the shipped image. A USB serial root 
 | ready file | written after handoff, once the main loop is servicing | `--screen` and the screenshot binary do not write it. `platform/ready.c` is not in `SCREEN_SRCS`, `SIM_SRCS`, or `ASAN_SRCS`. |
 | heartbeat, healthy, watchdog | frame binary, main loop and one thread | `platform/supervise.c` is not in screenshots, sim, or asan. `--screen` heartbeats and does not write healthy. |
 | `pf1007-screens`, `pf1007-sim`, `pf1007-test`, `pf1007-asan`, `pf1007-flow`, host `out/bin/pf1007-prescale` | not copied by `make frame` | host / dev only. The device prescaler is `out/frame/pf1007-prescale`. |
-| dev input hook (`pf_dev_hook_start`, string `pf1007-dev-hook`) | absent | not in `FRAME_SRCS`. The frame compile has no `-DPF_DEV_HOOK`. `tests/check_dev_hook.sh` checks the source list and, when the binary exists, `nm` and `strings`. |
+| dev input hook (`pf_dev_hook_start`, string `pf1007-dev-hook`, socket `dev-hook.sock`) | absent from `out/frame/pf1007-ui` | not in `FRAME_SRCS`. The frame compile has no `-DPF_DEV_HOOK`. `tests/check_dev_hook.sh` checks the source list and, when the binary exists, `nm` and `strings`. `make frame-dev` writes `out/frame-dev/pf1007-ui`, which has the hook. `make frame-hook-check` checks both binaries. |
 | USB serial root shell | not in this repo | dev and test images only |
 
 stderr lines are prefixed `pf1007:`. They must go to the journal or the serial console, never to `/dev/fb0`. Logs must not contain a password, a session id, or a share link. A source check logs `pf1007: source result=<name> host=<host>` and nothing else from the link. The fetcher does not log the share link or the password (`docs/NETWORK.md`). Restart logs `pf1007: restart`. Power-off logs `pf1007: power off`. Factory reset logs `pf1007: factory reset`. Rollback logs `pf1007: rollback`. A missed acknowledgement logs `pf1007: reboot failed`, `pf1007: poweroff failed`, `pf1007: factory reset failed`, or `pf1007: rollback failed`. A resumed erase logs `pf1007: reset resume`. None of those lines include a secret.

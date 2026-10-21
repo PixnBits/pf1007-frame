@@ -82,7 +82,7 @@ SCREEN_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/pngwrit
 SIM_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/sim_sdl.c \
 	platform/backlight.c input/input.c input/mt.c $(PHOTO_SRCS) out/gen/placeholders.c \
 	out/gen/standin_10.c platform/trace.c platform/rotate270.c \
-	platform/dev_hook.c platform/dev_input.c \
+	platform/dev_hook.c platform/dev_input.c platform/dev_hook_ui.c \
 	$(wildcard third_party/lvgl/src/drivers/sdl/*.c)
 FRAME_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(FRAME_APP_SRCS) input/input.c input/mt.c \
 	platform/backlight.c platform/fb_present.c platform/fbdev_main.c platform/touch_svc.c \
@@ -92,6 +92,8 @@ FRAME_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(FRAME_APP_SRCS) input/input
 	third_party/lvgl/src/drivers/display/fb/lv_linux_fbdev.c \
 	third_party/lvgl/src/drivers/evdev/lv_evdev.c \
 	platform/trace.c platform/rotate270.c $(NET_SRCS)
+# Real fb/touch/wpa UI plus the dev hook. Not in FRAME_SRCS, the image, or the manifest.
+FRAME_DEV_SRCS := $(FRAME_SRCS) platform/dev_hook.c platform/dev_input.c platform/dev_hook_ui.c
 ASAN_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/backlight.c \
 	platform/touch_svc.c input/input.c input/mt.c $(PHOTO_SRCS) \
 	out/gen/placeholders.c out/gen/standin_10.c tests/test_touch_asan.c \
@@ -106,6 +108,7 @@ TEST_OBJS := $(patsubst %.c,out/obj/test/%.o,$(TEST_SRCS))
 SCREEN_OBJS := $(patsubst %.c,out/obj/screen/%.o,$(SCREEN_SRCS))
 SIM_OBJS := $(patsubst %.c,out/obj/sim/%.o,$(SIM_SRCS))
 FRAME_OBJS := $(patsubst %.c,out/obj/frame/%.o,$(FRAME_SRCS))
+FRAME_DEV_OBJS := $(patsubst %.c,out/frame-dev/obj/%.o,$(FRAME_DEV_SRCS))
 ASAN_OBJS := $(patsubst %.c,out/obj/asan/%.o,$(ASAN_SRCS))
 
 # A value already in the environment or on the command line wins. Two
@@ -139,7 +142,7 @@ TMP_WRAP := -Wl,--wrap=mkdtemp -Wl,--wrap=mkstemp -Wl,--wrap=mkostemp \
 	-Wl,--wrap=mkstemps -Wl,--wrap=mkostemps -Wl,--wrap=fopen \
 	-Wl,--wrap=mkdir -Wl,--wrap=creat
 
-.PHONY: all test screenshots screens diff sim sim-build sim-native sim-docker sim-inner frame frame-inner frame-repro fonts asan-test print-frame-srcs dev
+.PHONY: all test screenshots screens diff sim sim-build sim-native sim-docker sim-inner frame frame-inner frame-repro frame-dev frame-dev-inner frame-hook-check fonts asan-test print-frame-srcs dev
 
 # Host binary with the dev input hook. Not installed by `make frame`.
 dev: out/bin/pf1007-flow
@@ -405,6 +408,22 @@ frame: out/gen/placeholders.c out/gen/standin_10.c
 	@cat out/frame/share/pf1007/install.manifest
 	./tests/check_dev_hook.sh
 
+# Same image and toolchain as `frame`. Output is only out/frame-dev/.
+frame-dev: out/gen/placeholders.c out/gen/standin_10.c
+	@mkdir -p out/frame-dev/obj
+	@if ! docker image inspect '$(FRAME_IMAGE)' >/dev/null 2>&1; then \
+		docker build -t '$(FRAME_IMAGE)' -f $(FRAME_DOCKERFILE) docker; \
+	fi
+	docker run --rm --network=none $(FRAME_IMAGE) sh -c 'echo "toolchain gcc $$(arm-linux-gnueabihf-gcc -dumpfullversion 2>/dev/null || arm-linux-gnueabihf-gcc -dumpversion)"; arm-linux-gnueabihf-gcc --version | head -1; arm-linux-gnueabihf-ld --version | head -1; dpkg-query -W gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf libc6-dev-armhf-cross cmake'
+	docker run --rm --network=none -u $$(id -u):$$(id -g) -e SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) \
+		-e PF_BUILD_SHA=$(PF_BUILD_SHA) \
+		-v $$PWD:/src -w /src $(FRAME_IMAGE) \
+		sh -c './tools/build_jpeg.sh armhf && ./tools/build_mbedtls.sh armhf && make -j$$(nproc) frame-dev-inner CC=arm-linux-gnueabihf-gcc JPEG_PREFIX=out/libjpeg/armhf'
+	sha256sum out/frame-dev/pf1007-ui
+
+frame-hook-check:
+	./tests/check_frame_hook.sh
+
 print-frame-srcs:
 	@echo $(FRAME_SRCS) | tr ' ' '\n'
 
@@ -497,5 +516,44 @@ out/obj/test/platform/ready.o: platform/ready.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_TEST) -DPF_BUILD_SHA=\"$(PF_BUILD_SHA)\" -MMD -MP -c $< -o $@
 
+frame-dev-inner: out/frame-dev/pf1007-ui
+
+out/frame-dev/pf1007-ui: $(FRAME_DEV_OBJS) $(MBEDTLS_ARM)
+	@mkdir -p $(dir $@)
+	$(CC) -static $(REPRO_LDFLAGS) -o $@ $(FRAME_DEV_OBJS) $(JPEG_LIB) \
+		-Wl,--start-group $(MBEDTLS_ARM_LIBS) -Wl,--end-group -lm -pthread
+
+out/frame-dev/obj/src/%.o: src/%.c | $(MBEDTLS_ARM)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_LV) $(REPRO_CFLAGS) $(FRAME_TIME_CFLAGS) -DPF_TARGET_FRAME -DPF_DEV_HOOK -Os \
+		-DPF_SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) \
+		-DMBEDTLS_CONFIG_FILE=\"src/net/pf_mbedtls_config.h\" \
+		-I$(CURDIR)/out/mbedtls/armhf/include \
+		-MMD -MP -c $< -o $@
+
+out/frame-dev/obj/backend/wpa_ctrl.o: backend/wpa_ctrl.c | $(MBEDTLS_ARM)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_LV) $(REPRO_CFLAGS) $(FRAME_TIME_CFLAGS) -DPF_TARGET_FRAME -DPF_DEV_HOOK -Os \
+		-DMBEDTLS_CONFIG_FILE=\"src/net/pf_mbedtls_config.h\" \
+		-I$(CURDIR)/out/mbedtls/armhf/include \
+		-MMD -MP -c $< -o $@
+
+out/frame-dev/obj/backend/source_live.o: backend/source_live.c | $(MBEDTLS_ARM)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_LV) $(REPRO_CFLAGS) $(FRAME_TIME_CFLAGS) -DPF_TARGET_FRAME -DPF_DEV_HOOK -Os \
+		-DPF_SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) \
+		-DMBEDTLS_CONFIG_FILE=\"src/net/pf_mbedtls_config.h\" \
+		-I$(CURDIR)/out/mbedtls/armhf/include \
+		-MMD -MP -c $< -o $@
+
+out/frame-dev/obj/platform/ready.o: platform/ready.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_LV) $(REPRO_CFLAGS) $(FRAME_TIME_CFLAGS) -DPF_TARGET_FRAME -DPF_DEV_HOOK -Os \
+		-DPF_BUILD_SHA=\"$(PF_BUILD_SHA)\" -MMD -MP -c $< -o $@
+
+out/frame-dev/obj/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_LV) $(REPRO_CFLAGS) $(FRAME_TIME_CFLAGS) -DPF_TARGET_FRAME -DPF_DEV_HOOK -Os -MMD -MP -c $< -o $@
+
 -include $(TEST_OBJS:.o=.d) $(SCREEN_OBJS:.o=.d) $(SIM_OBJS:.o=.d) $(FRAME_OBJS:.o=.d) $(ASAN_OBJS:.o=.d) \
-	$(FLOW_EXTRA_OBJS:.o=.d) out/obj/stub/backend_stub.d out/obj/test/platform/dev_hook.d
+	$(FLOW_EXTRA_OBJS:.o=.d) $(FRAME_DEV_OBJS:.o=.d) out/obj/stub/backend_stub.d out/obj/test/platform/dev_hook.d

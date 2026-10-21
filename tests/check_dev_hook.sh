@@ -5,7 +5,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 
-if make -s print-frame-srcs | grep -E '(^|/)dev_hook\.c$|(^|/)dev_input\.c$' >/dev/null; then
+if make -s print-frame-srcs | grep -E '(^|/)dev_hook.*\.c$|(^|/)dev_input\.c$' >/dev/null; then
     echo "dev hook source is in FRAME_SRCS"
     exit 1
 fi

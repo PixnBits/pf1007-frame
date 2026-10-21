@@ -13,59 +13,10 @@
 #include <unistd.h>
 
 #ifdef PF_DEV_HOOK
-#include "dev_hook.h"
-#include "dev_input.h"
+#include "dev_hook_ui.h"
 
 #include <stdlib.h>
 #include <sys/stat.h>
-#include <time.h>
-
-static int g_hx, g_hy, g_hdown;
-static lv_indev_t *g_hook_in;
-
-static void hook_read(lv_indev_t *indev, lv_indev_data_t *data) {
-    (void)indev;
-    data->point.x = g_hx;
-    data->point.y = g_hy;
-    data->state = g_hdown ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
-}
-
-static int sim_pixel(int x, int y) {
-    g_hx = x;
-    g_hy = y;
-    g_hdown = 1;
-    lv_timer_handler();
-    pf_app_idle();
-    usleep(350000);
-    g_hdown = 0;
-    lv_timer_handler();
-    pf_app_idle();
-    return 0;
-}
-
-static void sim_pixel_void(int x, int y) { (void)sim_pixel(x, y); }
-
-static void sim_key(const char *how) {
-    pf_power_t pwr;
-    pf_pwr_action_t a;
-    struct timespec ts;
-    int64_t t;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    t = (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
-    pf_power_init(&pwr);
-    pf_power_event(&pwr, t, 1);
-    if (how && strcmp(how, "long") == 0) {
-        t += 1500;
-        a = pf_power_tick(&pwr, t);
-        if (a == PF_PWR_LONG) pf_app_power(2);
-        t += 50;
-        pf_power_event(&pwr, t, 0);
-    } else {
-        t += 200;
-        a = pf_power_event(&pwr, t, 0);
-        if (a == PF_PWR_SHORT) pf_app_power(1);
-    }
-}
 
 static int sim_hook_up(void) {
     const char *run = getenv("PF_RUN_DIR");
@@ -75,16 +26,7 @@ static int sim_hook_up(void) {
         if (setenv("PF_RUN_DIR", "out/sim-run", 1) != 0) return -1;
         run = "out/sim-run";
     }
-    g_hook_in = lv_indev_create();
-    if (!g_hook_in) return -1;
-    lv_indev_set_type(g_hook_in, LV_INDEV_TYPE_POINTER);
-    lv_indev_set_read_cb(g_hook_in, hook_read);
-    pf_dev_input_set_pixel(sim_pixel);
-    pf_dev_hook_set_tap(sim_pixel_void);
-    pf_dev_hook_set_text(pf_dev_input_text);
-    pf_dev_hook_set_key(sim_key);
-    pf_dev_hook_set_screen(pf_app_test_screen);
-    return pf_dev_hook_start(run);
+    return pf_dev_hook_ui_open(run);
 }
 #endif
 
@@ -144,7 +86,7 @@ int main(int argc, char **argv) {
         lv_next = lv_timer_handler();
         pf_app_idle();
 #ifdef PF_DEV_HOOK
-        pf_dev_hook_pump();
+        pf_dev_hook_ui_pump();
 #endif
         wait = pf_poll_bound_ms(pf_loop_wait_ms(lv_next, pf_app_next_ms()));
         wake = pf_app_wake_fd();

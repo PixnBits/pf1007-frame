@@ -16,6 +16,8 @@ make diff          # pixel delta vs DESIGN_DIR (default ~/pf1007/design/first-bo
 make sim-build     # SDL2 binary; native if pkg-config sdl2, else the pinned simulator image (docker/sim.Dockerfile)
 make sim           # build and run the 1280x800 window
 make frame         # static armhf out/frame/pf1007-ui, then sha256sum
+make frame-dev     # same toolchain, real fb/touch/wpa, dev-hook socket, out/frame-dev/pf1007-ui
+make frame-hook-check  # shipped binary has no hook; frame-dev binary has dev-hook.sock
 make frame-repro   # two directory paths; both binaries must match
 make asan-test     # headless slideshow touches under ASan and UBSan
 make fonts         # rebuild ui/fonts from the cached zips (lv_font_conv 1.5.3, offline)
@@ -43,6 +45,8 @@ pf1007-ui --photo-dir <rendition-dir>
 ```
 
 Or write the rendition path as the only line of `<config>/photo_dir` and start `pf1007-ui` with no photo flag. With setup finished and no renditions there, the frame plays `/usr/share/pf1007/defaults`. The frame binary's config directory is `/config`, or `--config-dir`, or `PF_CONFIG_DIR` when `--config-dir` is omitted. Building the prescaler on the device means compiling `photo/prescale_main.c` with the armhf toolchain against the armhf libjpeg. `make frame` does not install the prescaler. It does install the default renditions.
+
+`make frame-dev` writes `out/frame-dev/pf1007-ui` and its objects under `out/frame-dev/obj/`. It is the frame UI with the dev-hook socket (`docs/HOOKS.md`). Copy that file onto the frame yourself and run it in place of the shipped UI, after `/dev/fb0` is up and the running UI has released it. With `PF_RUN_DIR` unset it creates `/tmp/pf1007-run` (mode 0700) and listens on `/tmp/pf1007-run/dev-hook.sock`. Ready, heartbeat, and the wpa client directory use that same directory. This repo does not copy the binary to the device.
 
 On the device the first LVGL frame is B0, the night mark the splash already drew. The fbdev driver is asked not to unblank, so that buffer is not cleared. Backlight stays at 40% until the UI is ready, then 70% through setup (including screen 11), then the light-sensor stub. A percent becomes a sysfs level by truncating (`percent * max / 100`). On a 10-step backlight, 40% is level 4 and the night stub's 35% is level 3. Each change logs `pf1007: backlight request <pct>% level <n>`. B1 ("Starting") is one second after the first frame. B2 ("Still starting", plus "This can take a minute after an update.") is 18 seconds of `CLOCK_BOOTTIME`. Two fingers anywhere on B0, B1, or B2 for 10 seconds, after a 150 ms debounce, open screen 11. Fingers already down at the start count. The splash stays up only while that hold runs, and never past 15 seconds. Three quick restarts also open screen 11 when `ui/upgrade_available` is missing or 0. Errors are printed to stderr. No error path writes text into the framebuffer.
 

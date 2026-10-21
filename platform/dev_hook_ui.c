@@ -1,0 +1,133 @@
+#ifndef PF_DEV_HOOK
+#error "platform/dev_hook_ui.c is dev-build only (-DPF_DEV_HOOK). It is not part of make frame."
+#endif
+
+#include "dev_hook_ui.h"
+
+#include "app.h"
+#include "dev_hook.h"
+#include "dev_input.h"
+#include "input.h"
+#include "lvgl.h"
+
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+static const char g_default_run[] = "/tmp/pf1007-run";
+
+static int g_hx, g_hy, g_hdown;
+static lv_indev_t *g_hook_in;
+
+static void hook_read(lv_indev_t *indev, lv_indev_data_t *data) {
+    (void)indev;
+    data->point.x = g_hx;
+    data->point.y = g_hy;
+    data->state = g_hdown ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+}
+
+/* tap x y is logical 1280x800. Rotation 0 (the simulator) is that point.
+   ROTATION_270 (the frame) makes LVGL rotate whatever this callback stored,
+   so store the panel point. pf_lvgl_rot270_pixel is that inverse; test_main
+   round-trips it through pf_lvgl_rot270_point. */
+static void hook_point(int x, int y) {
+#ifdef PF_TARGET_FRAME
+    lv_display_t *disp = lv_display_get_default();
+    if (disp && lv_display_get_rotation(disp) == LV_DISPLAY_ROTATION_270) {
+        int hor = (int)lv_display_get_original_horizontal_resolution(disp);
+        pf_lvgl_rot270_pixel(x, y, hor, &g_hx, &g_hy);
+        return;
+    }
+#endif
+    g_hx = x;
+    g_hy = y;
+}
+
+static int hook_pixel(int x, int y) {
+    hook_point(x, y);
+    g_hdown = 1;
+#ifdef PF_TARGET_FRAME
+    if (g_hook_in) lv_indev_read(g_hook_in);
+#endif
+    lv_timer_handler();
+    pf_app_idle();
+    usleep(350000);
+    g_hdown = 0;
+#ifdef PF_TARGET_FRAME
+    if (g_hook_in) lv_indev_read(g_hook_in);
+#endif
+    lv_timer_handler();
+    pf_app_idle();
+    return 0;
+}
+
+static void hook_pixel_void(int x, int y) { (void)hook_pixel(x, y); }
+
+static void hook_key(const char *how) {
+    pf_power_t pwr;
+    pf_pwr_action_t a;
+    struct timespec ts;
+    int64_t t;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    t = (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+    pf_power_init(&pwr);
+    pf_power_event(&pwr, t, 1);
+    if (how && strcmp(how, "long") == 0) {
+        t += 1500;
+        a = pf_power_tick(&pwr, t);
+        if (a == PF_PWR_LONG) pf_app_power(2);
+        t += 50;
+        pf_power_event(&pwr, t, 0);
+    } else {
+        t += 200;
+        a = pf_power_event(&pwr, t, 0);
+        if (a == PF_PWR_SHORT) pf_app_power(1);
+    }
+}
+
+static int ensure_dir(const char *dir) {
+    if (!dir || !dir[0]) return -1;
+    if (mkdir(dir, 0700) != 0 && errno != EEXIST) return -1;
+    return 0;
+}
+
+int pf_dev_hook_ui_prepare(void) {
+    const char *run = getenv("PF_RUN_DIR");
+    if (!run || !run[0]) {
+        if (ensure_dir(g_default_run) != 0) return -1;
+        if (setenv("PF_RUN_DIR", g_default_run, 1) != 0) return -1;
+        return 0;
+    }
+    return ensure_dir(run);
+}
+
+int pf_dev_hook_ui_open(const char *dir) {
+    if (!dir || !dir[0]) return -1;
+    g_hook_in = lv_indev_create();
+    if (!g_hook_in) return -1;
+    lv_indev_set_type(g_hook_in, LV_INDEV_TYPE_POINTER);
+    lv_indev_set_read_cb(g_hook_in, hook_read);
+#ifdef PF_TARGET_FRAME
+    /* TIMER mode would wake the frame every 33 ms. EVENT mode waits for a read. */
+    lv_indev_set_mode(g_hook_in, LV_INDEV_MODE_EVENT);
+#endif
+    pf_dev_input_set_pixel(hook_pixel);
+    pf_dev_hook_set_tap(hook_pixel_void);
+    pf_dev_hook_set_text(pf_dev_input_text);
+    pf_dev_hook_set_key(hook_key);
+    pf_dev_hook_set_screen(pf_app_test_screen);
+    return pf_dev_hook_start(dir);
+}
+
+int pf_dev_hook_ui_open_prepared(void) {
+    const char *run = getenv("PF_RUN_DIR");
+    if (!run || !run[0]) return -1;
+    return pf_dev_hook_ui_open(run);
+}
+
+void pf_dev_hook_ui_pump(void) { pf_dev_hook_pump(); }
+
+void pf_dev_hook_ui_close(void) { pf_dev_hook_stop(); }
