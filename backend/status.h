@@ -20,16 +20,18 @@ enum {
 typedef struct {
     int kind;
     char state[32];
-    long backoff_until;
+    /* Unix seconds. time_t stays 64-bit on the frame (-D_TIME_BITS=64).
+       ILP32 long wraps these in 2038. */
+    time_t backoff_until;
     int fail_count;
     int skip_n;
-    long skip_since;
+    time_t skip_since;
     int photo_problem;
-    long last_ok;     /* 0 when absent */
+    time_t last_ok;   /* 0 when absent */
     int in_progress;  /* -1 when absent */
     int total;        /* -1 when absent */
     int syncing;
-    long bad_since;   /* 0 when absent */
+    time_t bad_since; /* 0 when absent */
     int sync_fails;
     int unsupported;
 } pf_sync_file_t;

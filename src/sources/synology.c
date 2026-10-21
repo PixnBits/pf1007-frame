@@ -299,11 +299,11 @@ static int g_skip_n;
 static time_t g_skip_since;
 static int g_photo_problem;
 static char g_hold_state[32];
-static long g_last_ok;
+static time_t g_last_ok;
 static int g_in_progress = -1;
 static int g_total = -1;
 static int g_syncing;
-static long g_bad_since;
+static time_t g_bad_since;
 static int g_sync_fails;
 static int g_unsupported;
 
@@ -320,13 +320,13 @@ static void write_named(const char *name, time_t until, int fails) {
     int n;
     clamp_progress();
     n = snprintf(buf, sizeof buf,
-                     "state=%s\nbackoff_until=%ld\nfail_count=%d\n"
-                     "skip_n=%d\nskip_since=%ld\nphoto_problem=%d\n"
-                     "last_ok=%ld\nin_progress=%d\ntotal=%d\n"
-                     "syncing=%d\nbad_since=%ld\nsync_fails=%d\nunsupported=%d\n",
-                     stname, (long)until, fails, g_skip_n, (long)g_skip_since, g_photo_problem,
-                     g_last_ok, g_in_progress, g_total, g_syncing, g_bad_since, g_sync_fails,
-                     g_unsupported);
+                     "state=%s\nbackoff_until=%lld\nfail_count=%d\n"
+                     "skip_n=%d\nskip_since=%lld\nphoto_problem=%d\n"
+                     "last_ok=%lld\nin_progress=%d\ntotal=%d\n"
+                     "syncing=%d\nbad_since=%lld\nsync_fails=%d\nunsupported=%d\n",
+                     stname, (long long)until, fails, g_skip_n, (long long)g_skip_since,
+                     g_photo_problem, (long long)g_last_ok, g_in_progress, g_total, g_syncing,
+                     (long long)g_bad_since, g_sync_fails, g_unsupported);
     if (n < 0 || (size_t)n >= sizeof buf) return;
     if (pf_config_write(state_file, buf, (size_t)n, 1) != 0)
         pf_logf("synology state write failed");
@@ -346,7 +346,7 @@ static void mark_problem(int st) {
     if (st == PF_SY_OK || st == PF_SY_STORAGE_FULL || st == PF_SY_CANCELLED ||
         st == PF_SY_NEED_CONFIG)
         return;
-    if (g_bad_since == 0) g_bad_since = (long)pf_clock_now();
+    if (g_bad_since == 0) g_bad_since = pf_clock_now();
     if (g_sync_fails < 1000000) g_sync_fails++;
 }
 
@@ -355,7 +355,7 @@ static void mark_problem(int st) {
 static void commit_state(int st, time_t until, int fails, int tally) {
     g_syncing = 0;
     if (st == PF_SY_OK) {
-        g_last_ok = (long)pf_clock_now();
+        g_last_ok = pf_clock_now();
         g_bad_since = 0;
         g_sync_fails = 0;
     } else if (tally) {
@@ -373,7 +373,15 @@ static void read_backoff(time_t *until, int *fails) {
     if (pf_config_read(state_file, buf, sizeof buf, &n) != 0) return;
     buf[n < sizeof buf ? n : sizeof buf - 1] = 0;
     p = strstr(buf, "backoff_until=");
-    if (p) *until = (time_t)strtol(p + 14, NULL, 10);
+    if (p) {
+        char *end = NULL;
+        long long v;
+        const char *num = p + 14;
+        errno = 0;
+        v = strtoll(num, &end, 10);
+        if (end && end != num && errno == 0 && (long long)(time_t)v == v)
+            *until = (time_t)v;
+    }
     p = strstr(buf, "fail_count=");
     if (p) *fails = atoi(p + 11);
     if (*fails < 0) *fails = 0;
@@ -399,7 +407,7 @@ static void load_skip_window(void) {
     if (pf_sync_file_load(path, pf_clock_now(), &f) != 0) return;
     if (f.kind == PF_STATUS_MISSING || f.kind == PF_STATUS_CORRUPT) return;
     g_skip_n = f.skip_n;
-    g_skip_since = (time_t)f.skip_since;
+    g_skip_since = f.skip_since;
     g_photo_problem = f.photo_problem ? 1 : 0;
     g_last_ok = f.last_ok;
     g_in_progress = f.in_progress;
