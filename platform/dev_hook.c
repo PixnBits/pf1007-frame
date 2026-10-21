@@ -278,11 +278,18 @@ static int seed_source(const char *kind) {
     int n;
     const char *row;
     if (!config_ready()) return -1;
-    if (strcmp(kind, "none") == 0)
+    if (strcmp(kind, "none") == 0) {
+        pf_config_remove("secrets/synology.conf");
         return pf_config_write("sources.txt", "", 0, 0);
+    }
     if (strcmp(kind, "synology") == 0) {
+        static const char secret[] =
+            "share_url=https://smithphotos.quickconnect.to/mo/sharing/Xk4pR2mQe\n"
+            "password=example-share-pw\n";
         row = "smithphotos\tsynology\tSmith Photos\tsmithphotos.quickconnect.to\t1\n";
-        return pf_config_write("sources.txt", row, strlen(row), 0);
+        if (pf_config_write("sources.txt", row, strlen(row), 0) != 0) return -1;
+        /* Live status is PROBLEM only when this source owns the share secret. */
+        return pf_config_write("secrets/synology.conf", secret, sizeof secret - 1, 1);
     }
     if (!token_ok(kind)) return -1;
     n = snprintf(buf, sizeof buf, "%s\t%s\t%s\t\t1\n", kind, kind, kind);
@@ -483,16 +490,53 @@ static int seed_split(const char *s) {
 }
 
 static int seed_file(const char *path) {
+    struct stat st;
     FILE *f;
     char line[192];
+    int fd;
     int rc = 0;
-    f = fopen(path, "r");
-    if (!f) return -1;
+    if (!path || !path[0]) return -1;
+    fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return -1;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != geteuid() ||
+        (st.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
+        close(fd);
+        return -1;
+    }
+    f = fdopen(fd, "r");
+    if (!f) {
+        close(fd);
+        return -1;
+    }
     while (fgets(line, sizeof line, f)) {
         if (seed_exec_body(line) != 0) rc = -1;
     }
     fclose(f);
     return rc;
+}
+
+static int run_dir_ok(const char *dir) {
+    struct stat st;
+    if (!dir || !dir[0]) return 0;
+    if (lstat(dir, &st) != 0) return 0;
+    if (S_ISLNK(st.st_mode) || !S_ISDIR(st.st_mode)) return 0;
+    if (st.st_uid != geteuid()) return 0;
+    if ((st.st_mode & 0777) != 0700) return 0;
+    return 1;
+}
+
+int pf_dev_hook_prepare_run(void) {
+    const char *run = getenv("PF_RUN_DIR");
+    char tmpl[] = "/tmp/pf1007-run-XXXXXX";
+    if (!run || !run[0]) {
+        if (!mkdtemp(tmpl)) return -1;
+        if (setenv("PF_RUN_DIR", tmpl, 1) != 0) {
+            rmdir(tmpl);
+            return -1;
+        }
+        return 0;
+    }
+    return run_dir_ok(run) ? 0 : -1;
 }
 
 int pf_dev_hook_apply_env_seed(void) {
@@ -541,9 +585,14 @@ int pf_dev_hook_start(const char *dir) {
     memset(&addr, 0, sizeof addr);
     addr.sun_family = AF_UNIX;
     snprintf(addr.sun_path, sizeof addr.sun_path, "%s", g_path);
-    if (bind(fd, (struct sockaddr *)&addr, sizeof addr) != 0) {
-        close(fd);
-        return -1;
+    {
+        mode_t prev = umask(077);
+        int bound = bind(fd, (struct sockaddr *)&addr, sizeof addr);
+        umask(prev);
+        if (bound != 0) {
+            close(fd);
+            return -1;
+        }
     }
     chmod(g_path, 0600);
     if (listen(fd, 1) != 0) {
@@ -553,6 +602,7 @@ int pf_dev_hook_start(const char *dir) {
     }
     g_listen = fd;
     snprintf(g_key, sizeof g_key, "up");
+    fprintf(stderr, "pf1007: dev hook listening on %s\n", g_path);
     return 0;
 }
 

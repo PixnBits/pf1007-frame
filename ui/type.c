@@ -2,8 +2,8 @@
 
 #include "fonts.h"
 
-#include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define ARENA_N 65536
@@ -200,22 +200,20 @@ static int32_t walk(const lv_font_t *font, const char *text, int draw,
     const char *p;
     if (!font || !text) return 0;
     p = text;
-    while (*p) {
+    while (*p && n < CP_N) {
         uint32_t cp = utf8_next(&p);
         if (!cp) break;
-        assert(n < CP_N);
         raw[n++] = cp;
     }
     /* Resolve ligatures before measuring, so the glyph before a ligature
        kerns against the ligature and the ligature kerns against what follows. */
     i = 0;
-    while (i < n) {
+    while (i < n && cn < CP_N) {
         uint32_t cp = raw[i];
         uint32_t next = (i + 1 < n) ? raw[i + 1] : 0;
         uint32_t out;
         int take = liga_take(font, cp, next, &out);
         int missing = gid_of(font, out) == 0;
-        assert(cn < CP_N);
         draw_cp[cn] = missing ? (uint32_t)'?' : out;
         draw_col[cn] = missing ? miss : color;
         cn++;
@@ -278,13 +276,16 @@ void pf_type_metrics(const lv_font_t *font, const char *text, pf_type_metrics_t 
     out->right = ink.x2 + 1;
 }
 
+/* -1 and no write when the arena or the job table cannot take this string.
+   n stays size_t so a long string cannot wrap an int add. */
 static int stash(const char *text) {
     int off;
     size_t n;
     if (!text) text = "";
     n = strlen(text) + 1;
-    assert(g_arena_n + (int)n <= ARENA_N);
-    assert(g_job_n < JOB_N);
+    if (g_job_n < 0 || g_job_n >= JOB_N) return -1;
+    if (g_arena_n < 0 || (size_t)g_arena_n > (size_t)ARENA_N) return -1;
+    if (n > (size_t)ARENA_N - (size_t)g_arena_n) return -1;
     off = g_arena_n;
     memcpy(g_arena + off, text, n);
     g_arena_n += (int)n;
@@ -293,8 +294,12 @@ static int stash(const char *text) {
 
 static int queue(const lv_font_t *font, const char *text, int x, int y,
                  uint32_t color, uint32_t miss) {
-    int off = stash(text);
-    pf_job_t *j = &g_jobs[g_job_n];
+    int off;
+    pf_job_t *j;
+    if (g_job_n < 0 || g_job_n >= JOB_N) return -1;
+    off = stash(text);
+    if (off < 0) return -1;
+    j = &g_jobs[g_job_n];
     j->font = font;
     j->x = x;
     j->y = y;
@@ -318,6 +323,7 @@ lv_obj_t *pf_type_add(lv_obj_t *scr, const lv_font_t *font, const char *text,
     ink.x2 += 1;
     ink.y2 += 1;
     idx = queue(font, text, x, y, color, miss_color);
+    if (idx < 0) return NULL;
     w = ink.x2 - ink.x1 + 1;
     h = ink.y2 - ink.y1 + 1;
     return make_layer(scr, ink.x1, ink.y1, w, h, draw_job, (void *)(intptr_t)idx);
@@ -353,12 +359,91 @@ void pf_type_add_clip(lv_obj_t *scr, const lv_font_t *font, const char *text,
     int idx;
     if (!text || !text[0] || !font) return;
     idx = queue(font, text, x, y, color, miss_color);
+    if (idx < 0) return;
     make_layer(scr, cx, cy, cw, ch, draw_job, (void *)(intptr_t)idx);
 }
 
 void pf_type_flush(lv_obj_t *scr) {
     /* Each line already has its object. Kept so callers stay in paint order. */
     (void)scr;
+}
+
+int pf_type_bounds_test(void) {
+    char exact[CP_N + 1];
+    char longer[CP_N + 65];
+    char *big;
+    char *over;
+    const lv_font_t *font = &pf_font_code;
+    int32_t w_full, w_over, w_short;
+    int arena, jobs, i, fails = 0;
+
+    memset(exact, 'A', CP_N);
+    exact[CP_N] = 0;
+    memset(longer, 'A', sizeof longer - 1);
+    longer[sizeof longer - 1] = 0;
+    w_full = pf_type_width_q4(font, exact);
+    w_over = pf_type_width_q4(font, longer);
+    exact[CP_N - 1] = 0;
+    w_short = pf_type_width_q4(font, exact);
+    if (!(w_full > 0 && w_full > w_short && w_over == w_full)) {
+        fprintf(stderr, "type: codepoint clamp full %d short %d over %d\n",
+                (int)w_full, (int)w_short, (int)w_over);
+        fails++;
+    }
+
+    pf_type_begin();
+    big = (char *)malloc((size_t)ARENA_N);
+    if (!big) {
+        fprintf(stderr, "type: bounds arena alloc\n");
+        return 1;
+    }
+    memset(big, 'B', (size_t)ARENA_N - 1);
+    big[ARENA_N - 1] = 0;
+    if (queue(font, big, 0, 0, 0, 0) < 0 || g_arena_n != ARENA_N || g_job_n != 1) {
+        fprintf(stderr, "type: arena fill arena %d jobs %d\n", g_arena_n, g_job_n);
+        fails++;
+    }
+    arena = g_arena_n;
+    jobs = g_job_n;
+    if (queue(font, "Z", 0, 0, 0, 0) >= 0 || g_arena_n != arena || g_job_n != jobs) {
+        fprintf(stderr, "type: arena overflow wrote arena %d jobs %d\n", g_arena_n, g_job_n);
+        fails++;
+    }
+    free(big);
+
+    pf_type_begin();
+    over = (char *)malloc((size_t)ARENA_N + 8);
+    if (!over) {
+        fprintf(stderr, "type: bounds oversize alloc\n");
+        pf_type_begin();
+        return 1;
+    }
+    memset(over, 'C', (size_t)ARENA_N + 7);
+    over[ARENA_N + 7] = 0;
+    if (queue(font, over, 0, 0, 0, 0) >= 0 || g_arena_n != 0 || g_job_n != 0) {
+        fprintf(stderr, "type: oversize string wrote arena %d jobs %d\n", g_arena_n, g_job_n);
+        fails++;
+    }
+    free(over);
+
+    pf_type_begin();
+    for (i = 0; i < JOB_N; i++) {
+        if (queue(font, "j", 0, 0, 0, 0) < 0) fails++;
+    }
+    if (g_job_n != JOB_N) {
+        fprintf(stderr, "type: job fill %d\n", g_job_n);
+        fails++;
+    }
+    arena = g_arena_n;
+    if (queue(font, "j", 0, 0, 0, 0) >= 0 || g_job_n != JOB_N || g_arena_n != arena) {
+        fprintf(stderr, "type: job overflow wrote arena %d jobs %d\n", g_arena_n, g_job_n);
+        fails++;
+    }
+
+    pf_type_begin();
+    if (fails) fprintf(stderr, "type bounds %d failures\n", fails);
+    else printf("type bounds ok\n");
+    return fails ? 1 : 0;
 }
 
 /* |width - HarfBuzz| <= 0.25 px. hb64 is the VF advance sum in 1/64 px. */
@@ -520,6 +605,7 @@ int pf_type_self_test(void) {
         fails += no_kern("code_l", &pf_font_code_l);
         fails += no_kern("preview", &pf_font_preview);
     }
+    if (pf_type_bounds_test() != 0) fails++;
     (void)i;
     if (fails) fprintf(stderr, "type self-test %d failures\n", fails);
     else printf("type ok\n");

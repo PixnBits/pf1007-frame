@@ -5,6 +5,7 @@
 #include "boot.h"
 #include "config.h"
 #include "dev_hook.h"
+#include "dev_hook_ui.h"
 #include "dev_input.h"
 #include "fake_wpa.h"
 #include "input.h"
@@ -264,6 +265,9 @@ static void turn(void) {
     fake_wpa_serve(g_wpa);
     pf_app_wpa_drain();
     pf_touch_svc_fd(g_rd, g_ms);
+    /* fbdev_main: hook pump, then timers, then idle. The hook and the app
+       share g_ms, so hold2 completes on the same deadlines as the frame. */
+    pf_dev_hook_ui_pump();
     lv_timer_handler();
     pf_app_idle();
     /* The device loop drains the photo worker. Sim time alone leaves 20l up. */
@@ -276,10 +280,9 @@ static void turn(void) {
         write_resolv();
         /* The product gate does not step the clock. Flows that reach
            sources need a wall at or after the build instant. F08 keeps
-           the gate closed via g_hold_clock. */
+           the certificate check waiting via `fault clock not_set`. */
         if (!g_hold_clock) g_wall = (time_t)PF_SOURCE_DATE_EPOCH + 86400;
     }
-    pf_dev_hook_pump();
 }
 
 static void pump_ms(int ms) {
@@ -343,37 +346,15 @@ static void wait_photo(void) {
     }
 }
 
-static int pixel(int x, int y) {
-    int tx, ty;
-    logical_to_raw(x, y, &tx, &ty);
+/* Layout point, same hook_pixel as the frame. The 300 ms ignore starts at
+   go(); a tap in the same instant is dropped. The frame clock is not moved
+   inside the hook. */
+static int host_pixel(int x, int y) {
     g_ms += 350;
-    finger_down_raw(0, tx, ty);
-    turn();
-    finger_up_raw(0);
-    turn();
-    return 0;
+    return pf_dev_hook_ui_pixel(x, y);
 }
 
-static void pixel_void(int x, int y) { (void)pixel(x, y); }
-
-static void on_hook_key(const char *how) {
-    pf_pwr_action_t a;
-    pf_power_init(&g_pwr);
-    g_ms += 350;
-    pf_power_event(&g_pwr, g_ms, 1);
-    if (how && strcmp(how, "long") == 0) {
-        g_ms += 1500;
-        a = pf_power_tick(&g_pwr, g_ms);
-        if (a == PF_PWR_LONG) pf_app_power(2);
-        g_ms += 50;
-        pf_power_event(&g_pwr, g_ms, 0);
-    } else {
-        g_ms += 200;
-        a = pf_power_event(&g_pwr, g_ms, 0);
-        if (a == PF_PWR_SHORT) pf_app_power(1);
-    }
-    turn();
-}
+static void host_tap(int x, int y) { (void)host_pixel(x, y); }
 
 static int tap_id(const char *id) {
     int x, y;
@@ -687,8 +668,6 @@ static void priv_ack(unsigned id, const char *verb, const char *slot, void *ud) 
     fclose(f);
 }
 
-static void on_hold_points(int n, const int *xs, const int *ys, int down, int64_t now_ms);
-
 static int world_open(const flow_t *f) {
     char root[] = "/tmp/pf1007-flow-XXXXXX";
     int sp[2];
@@ -743,12 +722,11 @@ static int world_open(const flow_t *f) {
     lv_display_set_flush_cb(g_disp, flush_cb);
     pf_touch_svc_init(g_disp);
     pf_app_test_set_clock(fake_now);
-    pf_dev_input_set_pixel(pixel);
-    pf_dev_hook_set_tap(pixel_void);
-    pf_dev_hook_set_key(on_hook_key);
-    pf_dev_hook_set_hold(on_hold_points);
-    pf_dev_hook_set_screen(cur_screen);
-    if (pf_dev_hook_start(g_run) != 0) return -1;
+    /* Same indev, key, hold, and screen callback as fbdev_main. Taps still
+       wait out ignored()'s 300 ms, which the frame clock does not do. */
+    if (pf_dev_hook_ui_open(g_run) != 0) return -1;
+    pf_dev_input_set_pixel(host_pixel);
+    pf_dev_hook_set_tap(host_tap);
     g_world = 1;
     return 0;
 }
@@ -775,15 +753,25 @@ static void write_share_secret(void) {
     pf_config_write("secrets/synology.conf", body, sizeof body - 1, 1);
 }
 
-static void write_problem_state(void) {
-    static const char body[] =
-        "state=tls_failed\n"
-        "backoff_until=0\n"
-        "fail_count=2\n"
-        "skip_n=0\n"
-        "skip_since=0\n"
-        "photo_problem=0\n";
-    pf_config_write("synology.state", body, sizeof body - 1, 0);
+/* `fault clock not_set` with the wall already past the epoch. The frame
+   clock is set; zeroing g_wall made the host take a different branch. */
+static void arm_clock_unset(void) {
+    char reply[32];
+    g_deny = 0;
+    g_hold_clock = 0;
+    if (g_wall < (time_t)PF_SOURCE_DATE_EPOCH)
+        g_wall = (time_t)PF_SOURCE_DATE_EPOCH + 86400;
+    pf_dev_hook_exec("fault clock not_set", reply, sizeof reply);
+    pf_sntp_block(1);
+}
+
+static void clear_clock_fault(void) {
+    char reply[32];
+    g_deny = 0;
+    g_hold_clock = 0;
+    g_wall = (time_t)PF_SOURCE_DATE_EPOCH + 86400;
+    pf_sntp_block(0);
+    pf_dev_hook_exec("fault clear", reply, sizeof reply);
 }
 
 static int join_smith(void) {
@@ -875,10 +863,7 @@ static int prepare(const flow_t *f, const flow_step_t *first, int single) {
     const char *full;
     int slideshow = (n == 3 || n == 10 || n == 11 || n == 12 || n == 22 || n == 27 ||
                      n == 16 || n == 17 || n == 20);
-    if (n == 8) {
-        g_hold_clock = 1;
-        g_deny = 1;
-    }
+    if (n == 8) arm_clock_unset();
     /* F23 step 1 starts on 02 and only then injects an empty scan. */
     if (n == 1) seed_sources();
     if (n == 25) seed_sources_n(2);
@@ -1024,22 +1009,27 @@ static void apply_fake(const char *text) {
     pf_mock_opt opt;
     if (!text) return;
     if (strstr(text, "no NTP") || strstr(text, "NTP never")) {
-        g_deny = 1;
-        g_hold_clock = 1;
-        pf_sntp_block(1);
+        /* 04x is the Wi-Fi join gate. The Synology check is the clock fault. */
+        if (strncmp(cur_screen(), "04", 2) == 0) {
+            g_deny = 1;
+            g_hold_clock = 1;
+            g_wall = 0;
+            pf_sntp_block(1);
+            return;
+        }
+        arm_clock_unset();
         return;
     }
     if (strstr(text, "NTP answers") || strstr(text, "NTP arrives")) {
-        g_deny = 0;
-        g_hold_clock = 0;
-        g_wall = (time_t)PF_SOURCE_DATE_EPOCH + 86400;
-        pf_sntp_block(0);
+        clear_clock_fault();
         return;
     }
     if (strstr(text, "cert invalid") || strstr(text, "ca cert")) {
+        char reply[32];
         write_share_secret();
-        write_problem_state();
+        pf_dev_hook_exec("fault syno cert_invalid", reply, sizeof reply);
         pump_ms(400);
+        /* "CA cert expired" does not match. That row stays on the mock. */
         if (strncmp(cur_screen(), "05", 2) == 0) return;
     }
     if (strstr(text, "no DHCP") || strstr(text, "no address")) {
@@ -1183,25 +1173,6 @@ static void fingers_up(void) {
     turn();
 }
 
-static void on_hold_points(int n, const int *xs, const int *ys, int down, int64_t now_ms) {
-    int i;
-    (void)now_ms;
-    if (!down) {
-        fingers_up();
-        return;
-    }
-    if (n > 2) n = 2;
-    for (i = 0; i < n; i++) {
-        int tx, ty;
-        if (i > 0) g_ms += 30;
-        logical_to_raw(xs[i], ys[i], &tx, &ty);
-        finger_down_raw(i, tx, ty);
-        press_turn();
-    }
-    g_fingers = n;
-    g_finger_t0 = g_ms;
-}
-
 static int do_hold(const char *piece) {
     char id[64];
     int tx, ty, x, y;
@@ -1243,21 +1214,18 @@ static int do_hold(const char *piece) {
     /* A leftover contact from "lift one finger" would be a third finger. */
     if (two && g_fingers > 0) fingers_up();
     if (two) {
-        int tx0, ty0;
-        /* A lift is still a contact for 150 ms. A new finger in that window
-           cancels the hold. Close it, then repeat the device-test order:
-           both contacts, idle across the 3 s, then lift. */
+        char line[80];
+        char reply[32];
+        /* Frame harness: hold2, then the hook services it on the app clock.
+           The hook pointer is never pressed, so the Done tap is a click. */
         pump_ms(200);
-        g_ms += 350;
-        logical_to_raw(x, y, &tx0, &ty0);
-        finger_down_raw(0, tx0, ty0);
-        press_turn();
-        finger_down_raw(1, tx0, ty0);
-        g_fingers = 2;
-        g_finger_t0 = g_ms;
-        press_turn();
-        hold_pump(ms, 1);
-        fingers_up();
+        snprintf(line, sizeof line, "hold2 %d %d %d %d %d", x, y, x + 60, y + 20, ms);
+        if (pf_dev_hook_exec(line, reply, sizeof reply) != 0) {
+            snprintf(g_act_err, sizeof g_act_err, "hold2 %s", reply[0] ? reply : "err");
+            return -1;
+        }
+        pump_ms(ms + 400);
+        g_fingers = 0;
         return 0;
     }
     g_ms += 350;
@@ -1296,7 +1264,12 @@ static int do_power_phrase(const char *piece) {
     }
     if (both) longp = g_step_expected && strstr(g_step_expected, "12") != NULL;
     else if (strstr(piece, "long") || strstr(piece, "1.5")) longp = 1;
-    return pf_dev_hook_exec(longp ? "key POWER long" : "key POWER short", reply, sizeof reply);
+    /* hook_key stamps the press from pf_app_now_ms and does not pump. */
+    g_ms += 350;
+    if (pf_dev_hook_exec(longp ? "key POWER long" : "key POWER short", reply, sizeof reply) != 0)
+        return -1;
+    pump_ms(200);
+    return 0;
 }
 
 static int do_piece(const char *piece) {
@@ -1318,15 +1291,16 @@ static int do_piece(const char *piece) {
         return 0;
     }
     if (strstr(piece, "NTP never")) {
-        g_deny = 1;
-        g_hold_clock = 1;
-        g_wall = 0;
-        pf_sntp_block(1);
+        arm_clock_unset();
         pump_ms(31000);
         return 0;
     }
     if (strstr(piece, "touch at night")) {
-        pf_app_test_night_touch();
+        char reply[32];
+        if (pf_dev_hook_exec("fault clock night", reply, sizeof reply) != 0) return -1;
+        if (tap_id("zone.centre") != 0 &&
+            pf_dev_hook_exec("tap 640 400", reply, sizeof reply) != 0)
+            return -1;
         pump_ms(200);
         return 0;
     }
@@ -1853,10 +1827,7 @@ static int align_screen(const flow_t *f, const flow_step_t *s) {
     }
     /* F08 rows after a success or a 06z need a clock-closed check on 06c. */
     if (n == 8 && strcmp(tok, "06c") == 0) {
-        g_deny = 1;
-        g_hold_clock = 1;
-        g_wall = 0;
-        pf_sntp_block(1);
+        arm_clock_unset();
         pf_app_test_submit_link(
             "https://smithphotos.quickconnect.to/mo/sharing/Xk4pR2mQe",
             "example-share-pw");

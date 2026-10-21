@@ -1497,7 +1497,8 @@ const char *pf_slide_screen(const pf_slide_t *s, int64_t now) {
     case PF_VIEW_BAR:
         if (pf_slide_loading(s, now) && !photo_is_sample(s, shown_id(s)))
             return "20l-bar";
-        if (photo_is_sample(s, shown_id(s))) return "20x-sample-photos-bar";
+        /* Centre tap shows the 20t controls band, including on a sample.
+           20x-sample-photos-bar remains the screenshot layout. */
         return "20t-tap-controls";
     case PF_VIEW_LOADING: return "20l-loading";
     case PF_VIEW_WIFI: return "20w-no-wifi";

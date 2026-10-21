@@ -72,6 +72,8 @@ int pf_app_test_on_samples(void);
 void pf_app_test_nav(int dir);
 /* NULL restores CLOCK_MONOTONIC. The slideshow deadlines use this clock. */
 void pf_app_test_set_clock(int64_t (*now_fn)(void));
+/* Same clock pf_app_idle uses. Monotonic unless the test override is set. */
+int64_t pf_app_now_ms(void);
 /* Logical portrait. Sets LVGL rotation 0 so layout pixels match the panel.
    Does not write the rotation preference. */
 void pf_app_test_set_portrait(int on);

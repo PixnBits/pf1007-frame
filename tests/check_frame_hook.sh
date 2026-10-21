@@ -43,6 +43,11 @@ lacks() {
         rm -f out/frame-hook-nm.txt out/frame-hook-nm.err
         exit 1
     fi
+    if grep -q pf_dev_ out/frame-hook-nm.txt; then
+        echo "pf_dev_ symbol in $bin"
+        rm -f out/frame-hook-nm.txt out/frame-hook-nm.err
+        exit 1
+    fi
     rm -f out/frame-hook-nm.txt out/frame-hook-nm.err
     if strings "$bin" | grep -q 'dev-hook.sock'; then
         echo "dev-hook.sock in $bin"
@@ -50,6 +55,14 @@ lacks() {
     fi
     if strings "$bin" | grep -q pf1007-dev-hook; then
         echo "pf1007-dev-hook in $bin"
+        exit 1
+    fi
+    if strings "$bin" | grep -q pf_dev_; then
+        echo "pf_dev_ string in $bin"
+        exit 1
+    fi
+    if strings "$bin" | grep -q PF_DEV_SEED; then
+        echo "PF_DEV_SEED in $bin"
         exit 1
     fi
 }

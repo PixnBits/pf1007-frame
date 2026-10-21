@@ -42,4 +42,7 @@ void pf_type_flush(lv_obj_t *scr);
 /* Linked into the screenshot binary. 0 when kerning and the one-round pen hold. */
 int pf_type_self_test(void);
 
+/* 0 when a codepoint run clamps at CP_N and a full arena or job table is dropped. */
+int pf_type_bounds_test(void);
+
 #endif

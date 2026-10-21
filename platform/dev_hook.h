@@ -10,6 +10,12 @@
 
 int pf_dev_hook_start(const char *dir);
 void pf_dev_hook_stop(void);
+
+/* Unset PF_RUN_DIR: mkdtemp a private directory (mode 0700) and set
+   PF_RUN_DIR to it. A set PF_RUN_DIR must already exist, be a directory
+   owned by the euid, mode 0700, and not a symlink (lstat). It is not created.
+   0 on success, -1 on refusal. */
+int pf_dev_hook_prepare_run(void);
 /* Read any client line and reply. Does not inject queued keys or a hold. */
 void pf_dev_hook_pump(void);
 
@@ -61,8 +67,11 @@ int pf_dev_fault_take_link(int *link);
 int pf_dev_fault_clock_closed(void);
 int pf_dev_fault_clock_night(void);
 
-/* Apply PF_DEV_SEED. 0 when unset or every line applied. -1 when a line failed.
-   Does not create a missing config directory and does not abort the process. */
+/* Apply PF_DEV_SEED. 0 when unset or every line applied. -1 when a line failed
+   or a seed file is refused. A seed file is opened with O_NOFOLLOW. fstat of
+   that fd refuses a non-regular file, a file not owned by the euid, or a
+   group- or world-writable file. Does not create a missing config directory
+   and does not abort the process. */
 int pf_dev_hook_apply_env_seed(void);
 
 #endif

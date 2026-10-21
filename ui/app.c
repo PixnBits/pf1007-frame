@@ -195,6 +195,8 @@ static int64_t now_ms(void) {
     return clock_ms(CLOCK_MONOTONIC);
 }
 
+int64_t pf_app_now_ms(void) { return now_ms(); }
+
 static pf_wifi_scr_t wifi_class(const char *id) {
     if (!id) return PF_WIFI_OTHER;
     if (strcmp(id, "01-welcome") == 0) return PF_WIFI_01;
@@ -549,7 +551,8 @@ static const char *sources_home(void) {
     int n = 0;
     be_sources_list(NULL, 0, &n);
     if (n <= 0) return "05e-sources-empty";
-    if (!g_sources_settings && any_problem_source()) return "05b-sources-problem";
+    /* Settings used to stay on 05s. A problem row is 05b from either entry. */
+    if (any_problem_source()) return "05b-sources-problem";
     return pf_source_list_screen(g_sources_settings, any_syncing());
 }
 
@@ -619,6 +622,15 @@ static void open_detail(void) {
 
 int pf_clock_ready(void);
 
+/* `fault clock not_set` means NTP has not answered. The frame wall clock is
+   already past the epoch, so pf_clock_ready() alone would open 06tm. */
+static int clock_blocked(void) {
+#ifdef PF_DEV_HOOK
+    if (pf_dev_fault_clock_closed()) return 1;
+#endif
+    return !pf_clock_ready();
+}
+
 static void note_link_reject(pf_link_status_t fmt) {
     const char *name = "not_share_link";
     if (fmt == PF_LINK_GOFILE) name = "gofile";
@@ -630,7 +642,7 @@ static void finish_link_check(be_link_result_t result) {
     /* Clock still unset: stay on 06c. A sticky poll must not re-enter here
        or the 30 s wait never ends. Outcome 06tm stays for a clock that is
        already set; the unit tests call that path directly. */
-    if (result == BE_LINK_CLOCK && !pf_clock_ready()) {
+    if (result == BE_LINK_CLOCK && clock_blocked()) {
         g_wait = 0;
         g_cert_untrusted = 0;
         if (!g_clock_hold) {
@@ -2543,14 +2555,27 @@ static const char *text_for(const pf_el_t *el, const char *layout_text, void *ud
     return NULL;
 }
 
+static int pointer_is_down(void) {
+    lv_indev_t *in = lv_indev_get_next(NULL);
+    while (in) {
+        if (in->type == LV_INDEV_TYPE_POINTER &&
+            lv_indev_get_state(in) == LV_INDEV_STATE_PRESSED)
+            return 1;
+        in = lv_indev_get_next(in);
+    }
+    return 0;
+}
+
 /* lv_screen_load does not delete the previous screen, so the slideshow
    zone stays press-locked. The lift would be CLICKED on that zone and
-   dispatched under the new screen name. Drop the press. wait_until_release
-   keeps the fingers that are still down from pressing a Settings row. */
+   dispatched under the new screen name. Drop only a pointer that is still
+   down. The hook hold never presses the hook indev. Arming every pointer
+   makes the next tap's press a no-op and its release only clears the flag. */
 static void drop_leaving_press(void) {
     lv_indev_t *in = lv_indev_get_next(NULL);
     while (in) {
-        if (in->type == LV_INDEV_TYPE_POINTER) {
+        if (in->type == LV_INDEV_TYPE_POINTER &&
+            lv_indev_get_state(in) == LV_INDEV_STATE_PRESSED) {
             in->wait_until_release = 1;
             in->pointer.act_obj = NULL;
             in->pointer.last_pressed = NULL;
@@ -2598,12 +2623,14 @@ static void open_settings_from_hold(void) {
     pf_gesture_init(&g_gest);
     g_slide_gest = 0;
     g_show_slide = 0;
-    g_swallow = 1;
+    /* A finger still on the glass must not click the row it lands on.
+       A hook hold is already up: swallowing the next tap eats Done. */
+    g_swallow = pointer_is_down() ? 1 : 0;
     g_set_page = 0;
     go("30-settings");
     /* Before the next indev read. g_swallow's synthetic release is otherwise
        the zone click, and rearm_press would clear the drop on the rebuild. */
-    drop_leaving_press();
+    if (g_swallow) drop_leaving_press();
 }
 
 int pf_app_consume_pointer(void) {
@@ -2653,6 +2680,15 @@ void pf_app_mt_frame(int64_t t_ms, const pf_mt_edge_t *edges, int nedges,
     }
     if (g_wifi) pf_wifi_sched_set_finger(g_wifi, t_ms, n_down > 0);
     if (g_swallow && n_down == 0 && !primary_down) g_swallow = 2;
+#ifdef PF_DEV_HOOK
+    /* fault clock night: a touch shows 20d and does not open the day bar. */
+    if (pf_dev_fault_clock_night() && g_show_slide && !g_blank) {
+        g_night_note = 1;
+        g_dirty = 1;
+        present_now();
+        return;
+    }
+#endif
     if (!g_show_slide || g_blank || !g_photos || !g_hold) return;
     /* The touch that left Settings is not a slideshow gesture. A contact
        that is still down (the 2 min timeout) is consumed through its lift.
@@ -3450,7 +3486,7 @@ void pf_app_idle(void) {
         if (be_source_check_poll(t, &result)) finish_link_check(result);
     }
     if (g_clock_hold && strcmp(g_screen, "06c-synology-checking") == 0) {
-        if (pf_clock_ready()) {
+        if (!clock_blocked()) {
             g_clock_hold = 0;
             start_link_check();
         } else if (t - g_clock_from >= 30000) {
@@ -3458,7 +3494,9 @@ void pf_app_idle(void) {
             go("06z-clock-unset");
         }
     }
-    if (!g_pin && !g_splashing && strcmp(g_screen, "05-sources") == 0 && any_problem_source())
+    if (!g_pin && !g_splashing && any_problem_source() &&
+        (strcmp(g_screen, "05-sources") == 0 ||
+         strcmp(g_screen, "05s-settings-photo-sources") == 0))
         go("05b-sources-problem");
     if (g_show && g_show_until && t >= g_show_until) {
         g_show = 0;

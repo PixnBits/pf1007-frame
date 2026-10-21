@@ -10,14 +10,8 @@
 #include "input.h"
 #include "lvgl.h"
 
-#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
-#include <time.h>
-#include <unistd.h>
-
-static const char g_default_run[] = "/tmp/pf1007-run";
 
 static int g_hx, g_hy, g_hdown;
 static lv_indev_t *g_hook_in;
@@ -36,26 +30,35 @@ static void hook_point(int x, int y) {
     int portrait = pf_app_touch_portrait();
     int rot270 = 0;
     int hor = 800;
-#ifdef PF_TARGET_FRAME
     lv_display_t *disp = lv_display_get_default();
+    /* Same transform on the frame and on a host display that is rotated 270.
+       A rotation-0 window (the simulator) stores the layout point as given. */
     if (disp && lv_display_get_rotation(disp) == LV_DISPLAY_ROTATION_270) rot270 = 1;
     if (disp) hor = (int)lv_display_get_original_horizontal_resolution(disp);
-#endif
     pf_hook_layout_point(x, y, portrait, rot270, hor, &g_hx, &g_hy);
+}
+
+/* Layout point, same as a finger: gesture first, then the LVGL read.
+   20x has no zone widget, so an LVGL click alone never opens the bar. */
+static void hook_contact(int x, int y, int down) {
+    pf_mt_edge_t edge;
+    edge.id = 0;
+    edge.x = x;
+    edge.y = y;
+    edge.down = down ? 1 : 0;
+    pf_app_mt_frame(pf_app_now_ms(), &edge, 1, down ? 1 : 0, down ? 1 : 0, x, y);
 }
 
 static int hook_pixel(int x, int y) {
     hook_point(x, y);
     g_hdown = 1;
-#ifdef PF_TARGET_FRAME
+    hook_contact(x, y, 1);
     if (g_hook_in) lv_indev_read(g_hook_in);
-#endif
     lv_timer_handler();
     pf_app_idle();
     g_hdown = 0;
-#ifdef PF_TARGET_FRAME
+    hook_contact(x, y, 0);
     if (g_hook_in) lv_indev_read(g_hook_in);
-#endif
     lv_timer_handler();
     pf_app_idle();
     return 0;
@@ -80,10 +83,7 @@ static void hook_hold(int n, const int *xs, const int *ys, int down, int64_t now
 static void hook_key(const char *how) {
     pf_power_t pwr;
     pf_pwr_action_t a;
-    struct timespec ts;
-    int64_t t;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    t = (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+    int64_t t = pf_app_now_ms();
     pf_power_init(&pwr);
     pf_power_event(&pwr, t, 1);
     if (how && strcmp(how, "long") == 0) {
@@ -99,21 +99,7 @@ static void hook_key(const char *how) {
     }
 }
 
-static int ensure_dir(const char *dir) {
-    if (!dir || !dir[0]) return -1;
-    if (mkdir(dir, 0700) != 0 && errno != EEXIST) return -1;
-    return 0;
-}
-
-int pf_dev_hook_ui_prepare(void) {
-    const char *run = getenv("PF_RUN_DIR");
-    if (!run || !run[0]) {
-        if (ensure_dir(g_default_run) != 0) return -1;
-        if (setenv("PF_RUN_DIR", g_default_run, 1) != 0) return -1;
-        return 0;
-    }
-    return ensure_dir(run);
-}
+int pf_dev_hook_ui_prepare(void) { return pf_dev_hook_prepare_run(); }
 
 int pf_dev_hook_ui_open(const char *dir) {
     if (!dir || !dir[0]) return -1;
@@ -121,10 +107,9 @@ int pf_dev_hook_ui_open(const char *dir) {
     if (!g_hook_in) return -1;
     lv_indev_set_type(g_hook_in, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(g_hook_in, hook_read);
-#ifdef PF_TARGET_FRAME
-    /* TIMER mode would wake the frame every 33 ms. EVENT mode waits for a read. */
+    /* TIMER mode would wake the frame every 33 ms and would also read this
+       pointer from lv_timer_handler, on top of the explicit read. */
     lv_indev_set_mode(g_hook_in, LV_INDEV_MODE_EVENT);
-#endif
     pf_dev_input_set_pixel(hook_pixel);
     pf_dev_hook_set_tap(hook_pixel_void);
     pf_dev_hook_set_key(hook_key);
@@ -142,13 +127,13 @@ int pf_dev_hook_ui_open_prepared(void) {
 }
 
 void pf_dev_hook_ui_pump(void) {
-    struct timespec ts;
-    int64_t now;
     pf_dev_hook_pump();
     pf_dev_input_step();
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    now = (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
-    pf_dev_hook_hold_service(now);
+    /* Same clock as pf_app_idle. The frame is monotonic. A host override
+       advances both together, so a hold2 completes on the app's deadlines. */
+    pf_dev_hook_hold_service(pf_app_now_ms());
 }
+
+int pf_dev_hook_ui_pixel(int x, int y) { return hook_pixel(x, y); }
 
 void pf_dev_hook_ui_close(void) { pf_dev_hook_stop(); }

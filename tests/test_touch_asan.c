@@ -17,6 +17,7 @@
 #include "prescale.h"
 #include "status.h"
 #include "trace.h"
+#include "type.h"
 #include "worker.h"
 #include "src/net/ca.h"
 #include "src/net/timepol.h"
@@ -414,7 +415,7 @@ static int scenario(const char *user, const char *defs, const char *stage, int *
     expire_chip_and_caption();
     CHECK(strcmp(pf_app_test_live(), "20-slideshow") == 0);
     tap(cx, cy);
-    CHECK(strcmp(pf_app_test_live(), "20x-sample-photos-bar") == 0);
+    CHECK(strcmp(pf_app_test_live(), "20t-tap-controls") == 0);
     tap(cx, cy);
     CHECK(strcmp(pf_app_test_live(), "20-slideshow") == 0);
     swipe(sx0, sy0, sx1, sy1);
@@ -4722,6 +4723,7 @@ int main(void) {
     int stride, w = 800, h = 1280;
     size_t sz;
 
+    if (pf_type_bounds_test() != 0) return 1;
     if (dumpable_off() != 0) return 1;
     if (!mkdtemp(user) || !mkdtemp(defs) || !mkdtemp(stage)) return 1;
     /* One datagram per event. A full socket returns EAGAIN for the whole

@@ -103,6 +103,12 @@ void test_dev_hook(int *n, int *fail) {
     pf_dev_hook_set_key(on_key);
     pf_dev_hook_set_hold(on_hold);
     CHECK(pf_dev_hook_start(dir) == 0);
+    {
+        struct stat sst;
+        CHECK(stat(path, &sst) == 0);
+        CHECK(S_ISSOCK(sst.st_mode));
+        CHECK((sst.st_mode & 0777) == 0600);
+    }
     CHECK(roundtrip(path, "query\n", buf, sizeof buf) == 0);
     CHECK(strcmp(buf, "{\"screen\":\"01-welcome\",\"key\":\"up\"}\n") == 0);
     CHECK(roundtrip(path, "tap 12 34\n", buf, sizeof buf) == 0);
@@ -245,6 +251,7 @@ void test_dev_hook(int *n, int *fail) {
     CHECK(nsrc == 0);
     {
         char seedp[160];
+        char linkp[180];
         FILE *sf;
         snprintf(seedp, sizeof seedp, "%s/seed.txt", cfg);
         sf = fopen(seedp, "w");
@@ -254,25 +261,125 @@ void test_dev_hook(int *n, int *fail) {
             fclose(sf);
         }
         CHECK(setenv("PF_DEV_SEED", seedp, 1) == 0);
+        CHECK(chmod(seedp, 0644) == 0);
         CHECK(pf_dev_hook_apply_env_seed() == 0);
         nsrc = 0;
         CHECK(pf_store_sources(&src, 1, &nsrc) == 0);
         CHECK(nsrc == 1 && strcmp(src.kind, "synology") == 0);
+        sf = fopen(seedp, "w");
+        CHECK(sf != NULL);
+        if (sf) {
+            fputs("seed source none\n", sf);
+            fclose(sf);
+        }
+        CHECK(chmod(seedp, 0666) == 0);
+        CHECK(pf_dev_hook_apply_env_seed() != 0);
+        nsrc = 0;
+        CHECK(pf_store_sources(&src, 1, &nsrc) == 0);
+        CHECK(nsrc == 1 && strcmp(src.kind, "synology") == 0);
+        CHECK(chmod(seedp, 0620) == 0);
+        CHECK(pf_dev_hook_apply_env_seed() != 0);
+        nsrc = 0;
+        CHECK(pf_store_sources(NULL, 0, &nsrc) == 0);
+        CHECK(nsrc == 1);
+        CHECK(chmod(seedp, 0602) == 0);
+        CHECK(pf_dev_hook_apply_env_seed() != 0);
+        nsrc = 0;
+        CHECK(pf_store_sources(NULL, 0, &nsrc) == 0);
+        CHECK(nsrc == 1);
+        CHECK(setenv("PF_DEV_SEED", cfg, 1) == 0);
+        CHECK(pf_dev_hook_apply_env_seed() != 0);
+        nsrc = 0;
+        CHECK(pf_store_sources(NULL, 0, &nsrc) == 0);
+        CHECK(nsrc == 1);
+        CHECK(chmod(seedp, 0600) == 0);
+        snprintf(linkp, sizeof linkp, "%s/seed.link", cfg);
+        CHECK(symlink(seedp, linkp) == 0);
+        CHECK(setenv("PF_DEV_SEED", linkp, 1) == 0);
+        CHECK(pf_dev_hook_apply_env_seed() != 0);
+        nsrc = 0;
+        CHECK(pf_store_sources(NULL, 0, &nsrc) == 0);
+        CHECK(nsrc == 1);
+        CHECK(setenv("PF_DEV_SEED", seedp, 1) == 0);
+        CHECK(pf_dev_hook_apply_env_seed() == 0);
+        nsrc = 99;
+        CHECK(pf_store_sources(NULL, 0, &nsrc) == 0);
+        CHECK(nsrc == 0);
     }
     unsetenv("PF_DEV_SEED");
     exec_line("fault clear", buf, sizeof buf);
     {
         char junk[200];
-        const char *names[] = {"sources.txt", "prefs.txt", "synology.state", "seed.txt"};
+        const char *names[] = {"sources.txt", "prefs.txt", "synology.state", "seed.txt",
+                                "seed.link", "secrets/synology.conf"};
         size_t i;
         for (i = 0; i < sizeof names / sizeof names[0]; i++) {
             snprintf(junk, sizeof junk, "%s/%s", cfg, names[i]);
             unlink(junk);
         }
+        snprintf(junk, sizeof junk, "%s/secrets", cfg);
+        rmdir(junk);
         rmdir(cfg);
     }
     if (saved[0]) pf_config_set_dir(saved);
     pf_dev_hook_stop();
     rmdir(dir);
+    {
+        char saved_run[512];
+        char priv1[256];
+        char priv2[256];
+        char good[] = "/tmp/pf1007-runok-XXXXXX";
+        char link[300];
+        char file[300];
+        const char *env;
+        const char *old = getenv("PF_RUN_DIR");
+        struct stat st;
+        FILE *nf;
+        saved_run[0] = 0;
+        if (old) snprintf(saved_run, sizeof saved_run, "%s", old ? old : "");
+        unsetenv("PF_RUN_DIR");
+        CHECK(pf_dev_hook_prepare_run() == 0);
+        env = getenv("PF_RUN_DIR");
+        CHECK(env != NULL && strcmp(env, "/tmp/pf1007-run") != 0);
+        CHECK(env != NULL && strncmp(env, "/tmp/pf1007-run-", 16) == 0);
+        snprintf(priv1, sizeof priv1, "%s", env ? env : "");
+        CHECK(lstat(priv1, &st) == 0);
+        CHECK(S_ISDIR(st.st_mode) && !S_ISLNK(st.st_mode));
+        CHECK(st.st_uid == geteuid());
+        CHECK((st.st_mode & 0777) == 0700);
+        unsetenv("PF_RUN_DIR");
+        CHECK(pf_dev_hook_prepare_run() == 0);
+        env = getenv("PF_RUN_DIR");
+        snprintf(priv2, sizeof priv2, "%s", env ? env : "");
+        CHECK(priv2[0] && strcmp(priv1, priv2) != 0);
+        rmdir(priv1);
+        rmdir(priv2);
+        CHECK(mkdtemp(good) != NULL);
+        CHECK(chmod(good, 0755) == 0);
+        CHECK(setenv("PF_RUN_DIR", good, 1) == 0);
+        CHECK(pf_dev_hook_prepare_run() != 0);
+        CHECK(chmod(good, 0700) == 0);
+        CHECK(pf_dev_hook_prepare_run() == 0);
+        CHECK(strcmp(getenv("PF_RUN_DIR"), good) == 0);
+        snprintf(link, sizeof link, "%s/link", good);
+        CHECK(symlink(good, link) == 0);
+        CHECK(setenv("PF_RUN_DIR", link, 1) == 0);
+        CHECK(pf_dev_hook_prepare_run() != 0);
+        unlink(link);
+        snprintf(file, sizeof file, "%s/notdir", good);
+        nf = fopen(file, "w");
+        CHECK(nf != NULL);
+        if (nf) fclose(nf);
+        CHECK(chmod(file, 0700) == 0);
+        CHECK(setenv("PF_RUN_DIR", file, 1) == 0);
+        CHECK(pf_dev_hook_prepare_run() != 0);
+        unlink(file);
+        CHECK(setenv("PF_RUN_DIR", "/tmp/pf1007-run-missing-no-such", 1) == 0);
+        CHECK(pf_dev_hook_prepare_run() != 0);
+        CHECK(lstat("/tmp/pf1007-run-missing-no-such", &st) != 0);
+        rmdir(good);
+        if (saved_run[0]) CHECK(setenv("PF_RUN_DIR", saved_run, 1) == 0);
+        else unsetenv("PF_RUN_DIR");
+    }
 #undef CHECK
 }

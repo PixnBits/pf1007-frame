@@ -124,8 +124,10 @@ MBEDTLS_TESTSRV_LIBS := out/mbedtls/testsrv/lib/libmbedtls.a \
 MBEDTLS_ARM := out/mbedtls/armhf/lib/libmbedtls.a
 MBEDTLS_ARM_LIBS := out/mbedtls/armhf/lib/libmbedtls.a \
 	out/mbedtls/armhf/lib/libmbedx509.a out/mbedtls/armhf/lib/libmbedcrypto.a
+# No -DNDEBUG. Bounds checks in ui/type.c must stay compiled in.
+# Repro is the prefix maps, -frandom-seed, and --build-id=none.
 REPRO_CFLAGS := -ffile-prefix-map=$(CURDIR)=. -fdebug-prefix-map=$(CURDIR)=. -fno-record-gcc-switches \
-	-frandom-seed=pf1007 -DNDEBUG
+	-frandom-seed=pf1007
 REPRO_LDFLAGS := -Wl,--build-id=none
 FRAME_DOCKERFILE := docker/frame.Dockerfile
 SIM_DOCKERFILE := docker/sim.Dockerfile
@@ -430,11 +432,14 @@ frame-hook-check:
 print-frame-srcs:
 	@echo $(FRAME_SRCS) | tr ' ' '\n'
 
-FLOW_DROP := platform/headless.c tests/test_present.c backend/backend_fake.c
+# ui/app.c is dropped from the screenshot objects: the flow binary must see
+# PF_DEV_HOOK (clock fault, night touch). Screenshot objects stay hook-free.
+FLOW_DROP := platform/headless.c tests/test_present.c backend/backend_fake.c ui/app.c
 FLOW_BASE := $(filter-out $(FLOW_DROP),$(SCREEN_SRCS))
 FLOW_EXTRA := backend/wifi_wpa.c backend/wpa_ctrl.c backend/network.c backend/source_live.c \
 	$(NET_SRCS) tests/mock_net.c tests/fake_wpa.c tests/flow_parse.c tests/flow_run.c \
-	tests/flow_main.c platform/touch_svc.c platform/dev_hook.c platform/dev_input.c
+	tests/flow_main.c platform/touch_svc.c platform/dev_hook.c platform/dev_input.c \
+	platform/dev_hook_ui.c ui/app.c
 FLOW_BASE_OBJS := $(patsubst %.c,out/obj/screen/%.o,$(FLOW_BASE))
 FLOW_EXTRA_OBJS := $(patsubst %.c,out/obj/flow/%.o,$(FLOW_EXTRA))
 CFLAGS_FLOW := $(CFLAGS_LV) -DPF_SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) -DPF_DEV_HOOK \

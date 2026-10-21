@@ -26,6 +26,10 @@ static int sim_hook_up(void) {
         if (mkdir("out/sim-run", 0700) != 0 && errno != EEXIST) return -1;
         if (setenv("PF_RUN_DIR", "out/sim-run", 1) != 0) return -1;
         run = "out/sim-run";
+    } else if (pf_dev_hook_prepare_run() != 0) {
+        return -1;
+    } else {
+        run = getenv("PF_RUN_DIR");
     }
     return pf_dev_hook_ui_open(run);
 }
