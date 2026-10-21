@@ -29,6 +29,7 @@
 #include <sys/timerfd.h>
 
 #ifdef PF_DEV_HOOK
+#include "dev_hook.h"
 #include "dev_hook_ui.h"
 #endif
 
@@ -291,6 +292,9 @@ int main(int argc, char **argv) {
     while (!g_quit && exit_code == PF_EXIT_OK) {
         uint32_t extra = pf_loop_wait_ms(pf_app_next_ms(), pf_power_next_ms(&power, now_ms()));
         uint32_t wait = pf_poll_bound_ms(pf_loop_wait_ms(lv_next, extra));
+#ifdef PF_DEV_HOOK
+        if (wait > pf_dev_hook_poll_ms()) wait = pf_dev_hook_poll_ms();
+#endif
         struct pollfd fds[7];
         int np = 0;
         int ix_touch = -1, ix_power = -1, ix_timer = -1, ix_wake = -1, ix_watch = -1;

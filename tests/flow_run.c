@@ -384,10 +384,15 @@ static int tap_id(const char *id) {
 
 static int type_text(const char *utf8) {
     char line[700];
-    char reply[16];
+    char reply[32];
+    int guard = 0;
     if (!utf8) return -1;
     snprintf(line, sizeof line, "text %s", utf8);
-    return pf_dev_hook_exec(line, reply, sizeof reply) == 0 ? 0 : -1;
+    if (pf_dev_hook_exec(line, reply, sizeof reply) != 0) return -1;
+    while (pf_dev_hook_text_pending() && guard++ < 2000) {
+        if (pf_dev_input_step() == 0) break;
+    }
+    return pf_dev_hook_text_pending() ? -1 : 0;
 }
 
 static const char *cur_screen(void) { return pf_app_test_screen(); }
@@ -670,6 +675,8 @@ static void priv_ack(unsigned id, const char *verb, const char *slot, void *ud) 
     fclose(f);
 }
 
+static void on_hold_points(int n, const int *xs, const int *ys, int down, int64_t now_ms);
+
 static int world_open(const flow_t *f) {
     char root[] = "/tmp/pf1007-flow-XXXXXX";
     int sp[2];
@@ -726,8 +733,8 @@ static int world_open(const flow_t *f) {
     pf_app_test_set_clock(fake_now);
     pf_dev_input_set_pixel(pixel);
     pf_dev_hook_set_tap(pixel_void);
-    pf_dev_hook_set_text(pf_dev_input_text);
     pf_dev_hook_set_key(on_hook_key);
+    pf_dev_hook_set_hold(on_hold_points);
     pf_dev_hook_set_screen(cur_screen);
     if (pf_dev_hook_start(g_run) != 0) return -1;
     g_world = 1;
@@ -805,6 +812,7 @@ static void snap_wifi(void) {
 static void boot_ui(void) {
     pf_app_init(g_cfg, g_photos);
     pump_ms(200);
+    pf_dev_hook_apply_env_seed();
 }
 
 static int go_wifi_list(int want_looking) {
@@ -1098,6 +1106,25 @@ static void fingers_up(void) {
     turn();
 }
 
+static void on_hold_points(int n, const int *xs, const int *ys, int down, int64_t now_ms) {
+    int i;
+    (void)now_ms;
+    if (!down) {
+        fingers_up();
+        return;
+    }
+    if (n > 2) n = 2;
+    for (i = 0; i < n; i++) {
+        int tx, ty;
+        if (i > 0) g_ms += 30;
+        logical_to_raw(xs[i], ys[i], &tx, &ty);
+        finger_down_raw(i, tx, ty);
+        press_turn();
+    }
+    g_fingers = n;
+    g_finger_t0 = g_ms;
+}
+
 static int do_hold(const char *piece) {
     char id[64];
     int tx, ty, x, y;
@@ -1134,35 +1161,43 @@ static int do_hold(const char *piece) {
     if (!strstr(piece, "<")) ms += 200;
     /* A leftover contact from "lift one finger" would be a third finger. */
     if (two && g_fingers > 0) fingers_up();
+    if (two) {
+        char line[80];
+        char reply[32];
+        int guard = 0;
+        snprintf(line, sizeof line, "hold2 640 399 640 399 %d", ms);
+        if (pf_dev_hook_exec(line, reply, sizeof reply) != 0) {
+            snprintf(g_act_err, sizeof g_act_err, "hold2 %s", reply[0] ? reply : "err");
+            return -1;
+        }
+        g_ms += 350;
+        while (pf_dev_hook_hold_pending()) {
+            pf_dev_hook_hold_service(g_ms);
+            if (!pf_dev_hook_hold_pending()) break;
+            if (++guard > 4000) {
+                snprintf(g_act_err, sizeof g_act_err, "hold2 stuck");
+                return -1;
+            }
+            g_ms += 33;
+            lv_timer_handler();
+            pf_app_idle();
+        }
+        return 0;
+    }
     g_ms += 350;
     g_finger_t0 = g_ms;
     /* A short hold stays tracking for 150 ms after the lift. A new press
        of the same button is ignored until that drop is polled. */
     lv_timer_handler();
-    if (two) {
-        /* tests/test_touch_asan.c two_finger_hold uses raw centre 320,480.
-           One turn per finger, then the clock advances with both down. */
-        tx = 320;
-        ty = 480;
-        finger_down_raw(0, tx, ty);
-        press_turn();
-        g_ms += 30;
-        finger_down_raw(1, tx, ty);
-        g_fingers = 2;
-        press_turn();
-    } else {
-        logical_to_raw(x, y, &tx, &ty);
-        finger_down_raw(0, tx, ty);
-        g_fingers = 1;
-        press_turn();
-    }
-    hold_pump(ms, two);
+    logical_to_raw(x, y, &tx, &ty);
+    finger_down_raw(0, tx, ty);
+    g_fingers = 1;
+    press_turn();
+    hold_pump(ms, 0);
     fingers_up();
-    if (!two) {
-        /* Deliver the short-hold note before the step checks the screen. */
-        g_ms += 200;
-        turn();
-    }
+    /* Deliver the short-hold note before the step checks the screen. */
+    g_ms += 200;
+    turn();
     return 0;
 }
 
@@ -1192,6 +1227,15 @@ static int do_piece(const char *piece) {
     char id[64];
     char quoted[600];
     if (!piece || !piece[0]) return 0;
+    if (strncmp(piece, "fault ", 6) == 0 || strcmp(piece, "fault clear") == 0 ||
+        strncmp(piece, "seed ", 5) == 0) {
+        char reply[64];
+        if (pf_dev_hook_exec(piece, reply, sizeof reply) != 0) {
+            snprintf(g_act_err, sizeof g_act_err, "hook %s", reply[0] ? reply : "err");
+            return -1;
+        }
+        return 0;
+    }
     if (strstr(piece, "power on")) {
         pf_app_start();
         pump_ms(400);

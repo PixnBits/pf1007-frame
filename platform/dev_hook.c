@@ -5,9 +5,14 @@
 #define _GNU_SOURCE
 #include "dev_hook.h"
 
+#include "backend.h"
+#include "config.h"
+#include "store.h"
+
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -18,6 +23,8 @@
    so strings(1) would miss the dev-build marker. */
 static const char g_mark[] __attribute__((used)) = "pf1007-dev-hook";
 
+enum { TEXT_CAP = 256, HOLD_MS_MAX = 300000, COORD_LIM = 10000 };
+
 static int g_listen = -1;
 static int g_client = -1;
 static char g_buf[1024];
@@ -25,9 +32,25 @@ static int g_len;
 static char g_path[108];
 static char g_key[8] = "up";
 static void (*g_tap)(int x, int y);
-static void (*g_text)(const char *utf8);
 static void (*g_keyfn)(const char *how);
 static const char *(*g_screen)(void);
+
+static char g_q[TEXT_CAP];
+static int g_q_len;
+static int g_q_pos;
+
+static pf_dev_hook_hold_fn g_hold_fn;
+static int g_hold_on;
+static int g_hold_sent;
+static int g_x1, g_y1, g_x2, g_y2;
+static int g_hold_ms;
+static int64_t g_hold_t0;
+
+static int g_syno_on;
+static int g_syno_link;
+static char g_syno_file[32];
+static int g_wifi;
+static int g_clock; /* 0 none, 1 closed, 2 night */
 
 static void reply_line(int fd, const char *s) {
     char line[512];
@@ -38,6 +61,328 @@ static void reply_line(int fd, const char *s) {
         ssize_t w = write(fd, line, (size_t)n);
         (void)w;
     }
+}
+
+static void text_compact(void) {
+    int n;
+    if (g_q_pos <= 0) return;
+    n = g_q_len - g_q_pos;
+    if (n > 0) memmove(g_q, g_q + g_q_pos, (size_t)n);
+    g_q_len = n > 0 ? n : 0;
+    g_q_pos = 0;
+}
+
+static int text_enqueue(const char *s) {
+    size_t n;
+    text_compact();
+    n = s ? strlen(s) : 0;
+    if (n > TEXT_CAP || (size_t)g_q_len + n > TEXT_CAP) return -1;
+    if (n) memcpy(g_q + g_q_len, s, n);
+    g_q_len += (int)n;
+    return 0;
+}
+
+int pf_dev_hook_text_pending(void) { return g_q_pos < g_q_len; }
+
+int pf_dev_hook_text_peek(unsigned char *c) {
+    if (g_q_pos >= g_q_len) return 0;
+    if (c) *c = (unsigned char)g_q[g_q_pos];
+    return 1;
+}
+
+void pf_dev_hook_text_pop(void) {
+    if (g_q_pos >= g_q_len) return;
+    g_q_pos++;
+    if (g_q_pos >= g_q_len) {
+        g_q_len = 0;
+        g_q_pos = 0;
+    }
+}
+
+uint32_t pf_dev_hook_poll_ms(void) {
+    if (pf_dev_hook_text_pending() || g_hold_on) return 50;
+    return 80;
+}
+
+static int config_ready(void) {
+    const char *d = pf_config_dir();
+    struct stat st;
+    if (!d || !d[0]) return 0;
+    if (stat(d, &st) != 0 || !S_ISDIR(st.st_mode)) return 0;
+    return 1;
+}
+
+static int write_syno_file(const char *name) {
+    char buf[384];
+    int n;
+    if (!name || !name[0] || !config_ready()) return -1;
+    n = snprintf(buf, sizeof buf,
+                 "state=%s\nbackoff_until=0\nfail_count=0\n"
+                 "skip_n=0\nskip_since=0\nphoto_problem=0\n"
+                 "last_ok=0\nin_progress=-1\ntotal=-1\n"
+                 "syncing=0\nbad_since=0\nsync_fails=0\nunsupported=0\n",
+                 name);
+    if (n < 0 || (size_t)n >= sizeof buf) return -1;
+    return pf_config_write("synology.state", buf, (size_t)n, 1);
+}
+
+static void drop_syno_file(void) {
+    if (!config_ready()) return;
+    pf_config_remove("synology.state");
+}
+
+static int coord_ok(int v) { return v >= -COORD_LIM && v <= COORD_LIM; }
+
+static const struct {
+    const char *tok;
+    int link;
+    const char *file;
+} g_syno_tab[] = {
+    {"ok", BE_LINK_OK, "ok"},
+    {"need_config", BE_LINK_UNREACHABLE, "need_config"},
+    {"bad_config", BE_LINK_NOT_SHARE, "bad_config"},
+    {"no_resolver", BE_LINK_NO_WIFI, "no_resolver"},
+    {"clock_closed", BE_LINK_CLOCK, NULL},
+    {"wrong_password", BE_LINK_BAD_PASSWORD, "wrong_password"},
+    {"auth_failed", BE_LINK_INVALID, "auth_failed"},
+    {"tls_failed", BE_LINK_CERT, "tls_failed"},
+    {"unreachable", BE_LINK_UNREACHABLE, "unreachable"},
+    {"cancelled", BE_LINK_UNREACHABLE, "cancelled"},
+    {"fail", BE_LINK_UNREACHABLE, "fail"},
+    {"not_supported", BE_LINK_UNSUPPORTED, "not_supported"},
+    {"gofile", BE_LINK_NOT_SHARE, "gofile"},
+    {"storage_full", BE_LINK_OK, "storage_full"},
+    {"relay_down", BE_LINK_RELAY, "relay_down"},
+    {"cert_invalid", BE_LINK_CERT, "tls_failed"},
+    {"self_signed", BE_LINK_SELFSIGNED, "tls_failed"},
+    {"selfsigned", BE_LINK_SELFSIGNED, "tls_failed"},
+    {"link_expired", BE_LINK_INVALID, "auth_failed"},
+    {"link_invalid", BE_LINK_INVALID, "auth_failed"},
+    {"expired", BE_LINK_INVALID, "auth_failed"},
+    {"no_wifi", BE_LINK_NO_WIFI, "no_resolver"},
+    {"not_set", BE_LINK_CLOCK, NULL},
+};
+
+static int arm_syno(const char *tok) {
+    size_t i;
+    for (i = 0; i < sizeof g_syno_tab / sizeof g_syno_tab[0]; i++) {
+        if (strcmp(g_syno_tab[i].tok, tok) != 0) continue;
+        g_syno_on = 1;
+        g_syno_link = g_syno_tab[i].link;
+        if (g_syno_tab[i].file) {
+            snprintf(g_syno_file, sizeof g_syno_file, "%s", g_syno_tab[i].file);
+            write_syno_file(g_syno_file);
+        } else {
+            g_syno_file[0] = 0;
+            drop_syno_file();
+        }
+        return 0;
+    }
+    return -1;
+}
+
+static int arm_wifi(const char *tok) {
+    if (strcmp(tok, "down") == 0 || strcmp(tok, "no_wifi") == 0 ||
+        strcmp(tok, "link_down") == 0)
+        g_wifi = PF_DEV_WIFI_DOWN;
+    else if (strcmp(tok, "radio") == 0 || strcmp(tok, "radio_down") == 0)
+        g_wifi = PF_DEV_WIFI_RADIO;
+    else if (strcmp(tok, "empty") == 0 || strcmp(tok, "none") == 0 ||
+             strcmp(tok, "no_networks") == 0)
+        g_wifi = PF_DEV_WIFI_EMPTY;
+    else if (strcmp(tok, "open") == 0)
+        g_wifi = PF_DEV_WIFI_OPEN;
+    else if (strcmp(tok, "hidden") == 0)
+        g_wifi = PF_DEV_WIFI_HIDDEN;
+    else if (strcmp(tok, "no_dhcp") == 0 || strcmp(tok, "no_address") == 0)
+        g_wifi = PF_DEV_WIFI_NO_DHCP;
+    else if (strcmp(tok, "no_ntp") == 0)
+        g_wifi = PF_DEV_WIFI_NO_NTP;
+    else
+        return -1;
+    return 0;
+}
+
+static int arm_clock(const char *tok) {
+    if (strcmp(tok, "not_set") == 0 || strcmp(tok, "closed") == 0 ||
+        strcmp(tok, "clock_closed") == 0)
+        g_clock = 1;
+    else if (strcmp(tok, "night") == 0)
+        g_clock = 2;
+    else
+        return -1;
+    return 0;
+}
+
+static void fault_clear(void) {
+    g_syno_on = 0;
+    g_syno_link = 0;
+    g_syno_file[0] = 0;
+    g_wifi = PF_DEV_WIFI_NONE;
+    g_clock = 0;
+    drop_syno_file();
+}
+
+int pf_dev_fault_wifi(void) { return g_wifi; }
+
+int pf_dev_fault_clock_closed(void) { return g_clock == 1; }
+
+int pf_dev_fault_clock_night(void) { return g_clock == 2; }
+
+int pf_dev_fault_wifi_scan(char *ssid, size_t cap, int *sec, int *hidden, int *n) {
+    if (g_wifi != PF_DEV_WIFI_EMPTY && g_wifi != PF_DEV_WIFI_OPEN &&
+        g_wifi != PF_DEV_WIFI_HIDDEN)
+        return 0;
+    if (n) *n = 0;
+    if (hidden) *hidden = 0;
+    if (sec) *sec = BE_SEC_OPEN;
+    if (g_wifi == PF_DEV_WIFI_EMPTY) return 1;
+    if (g_wifi == PF_DEV_WIFI_HIDDEN) {
+        if (hidden) *hidden = 1;
+        if (sec) *sec = BE_SEC_WPA2;
+        if (ssid && cap) snprintf(ssid, cap, "hidden");
+    } else if (ssid && cap) {
+        snprintf(ssid, cap, "example-open");
+    }
+    if (n) *n = 1;
+    return 1;
+}
+
+int pf_dev_fault_take_link(int *link) {
+    if (g_clock == 1) {
+        if (link) *link = BE_LINK_CLOCK;
+        drop_syno_file();
+        return 1;
+    }
+    if (!g_syno_on) return 0;
+    if (link) *link = g_syno_link;
+    if (g_syno_file[0]) write_syno_file(g_syno_file);
+    else drop_syno_file();
+    return 1;
+}
+
+static int token_ok(const char *s) {
+    size_t n = 0;
+    if (!s || !s[0]) return 0;
+    for (; s[n]; n++) {
+        char c = s[n];
+        int ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                 (c >= '0' && c <= '9') || c == '-' || c == '_';
+        if (!ok || n >= 32) return 0;
+    }
+    return 1;
+}
+
+static int seed_source(const char *kind) {
+    char buf[160];
+    int n;
+    const char *row;
+    if (!config_ready()) return -1;
+    if (strcmp(kind, "none") == 0)
+        return pf_config_write("sources.txt", "", 0, 0);
+    if (strcmp(kind, "synology") == 0) {
+        row = "smithphotos\tsynology\tSmith Photos\tsmithphotos.quickconnect.to\t1\n";
+        return pf_config_write("sources.txt", row, strlen(row), 0);
+    }
+    if (!token_ok(kind)) return -1;
+    n = snprintf(buf, sizeof buf, "%s\t%s\t%s\t\t1\n", kind, kind, kind);
+    if (n < 0 || (size_t)n >= sizeof buf) return -1;
+    return pf_config_write("sources.txt", buf, (size_t)n, 0);
+}
+
+static int seed_firstboot(void) {
+    be_prefs_t p;
+    if (!config_ready()) return -1;
+    if (pf_store_prefs_get(&p) != 0) pf_store_prefs_defaults(&p);
+    p.setup_done = 0;
+    return pf_store_prefs_set(&p);
+}
+
+static int cmd_hold2(const char *p, char *reply, size_t cap) {
+    int x1, y1, x2, y2, ms;
+    if (sscanf(p, "%d %d %d %d %d", &x1, &y1, &x2, &y2, &ms) != 5) {
+        snprintf(reply, cap, "err");
+        return -1;
+    }
+    if (!coord_ok(x1) || !coord_ok(y1) || !coord_ok(x2) || !coord_ok(y2) ||
+        ms < 0 || ms > HOLD_MS_MAX) {
+        snprintf(reply, cap, "err");
+        return -1;
+    }
+    if (g_hold_on) {
+        snprintf(reply, cap, "err busy");
+        return -1;
+    }
+    g_x1 = x1;
+    g_y1 = y1;
+    g_x2 = x2;
+    g_y2 = y2;
+    g_hold_ms = ms;
+    g_hold_sent = 0;
+    g_hold_on = 1;
+    snprintf(reply, cap, "ok");
+    return 0;
+}
+
+static int cmd_fault(const char *p, char *reply, size_t cap) {
+    char kind[16];
+    char state[32];
+    while (*p == ' ' || *p == '\t') p++;
+    if (strcmp(p, "clear") == 0) {
+        fault_clear();
+        snprintf(reply, cap, "ok");
+        return 0;
+    }
+    if (sscanf(p, "%15s %31s", kind, state) != 2) {
+        snprintf(reply, cap, "err");
+        return -1;
+    }
+    if (strcmp(kind, "syno") == 0) {
+        if (arm_syno(state) != 0) {
+            snprintf(reply, cap, "err");
+            return -1;
+        }
+    } else if (strcmp(kind, "wifi") == 0) {
+        if (arm_wifi(state) != 0) {
+            snprintf(reply, cap, "err");
+            return -1;
+        }
+    } else if (strcmp(kind, "clock") == 0) {
+        if (arm_clock(state) != 0) {
+            snprintf(reply, cap, "err");
+            return -1;
+        }
+    } else {
+        snprintf(reply, cap, "err");
+        return -1;
+    }
+    snprintf(reply, cap, "ok");
+    return 0;
+}
+
+static int cmd_seed(const char *p, char *reply, size_t cap) {
+    char kind[40];
+    while (*p == ' ' || *p == '\t') p++;
+    if (strcmp(p, "firstboot") == 0) {
+        if (seed_firstboot() != 0) {
+            snprintf(reply, cap, "err");
+            return -1;
+        }
+        snprintf(reply, cap, "ok");
+        return 0;
+    }
+    if (strncmp(p, "source", 6) != 0 || (p[6] != ' ' && p[6] != '\t' && p[6] != 0)) {
+        snprintf(reply, cap, "err");
+        return -1;
+    }
+    p += 6;
+    while (*p == ' ' || *p == '\t') p++;
+    if (sscanf(p, "%39s", kind) != 1 || seed_source(kind) != 0) {
+        snprintf(reply, cap, "err");
+        return -1;
+    }
+    snprintf(reply, cap, "ok");
+    return 0;
 }
 
 int pf_dev_hook_exec(const char *line, char *reply, size_t cap) {
@@ -60,8 +405,11 @@ int pf_dev_hook_exec(const char *line, char *reply, size_t cap) {
         return 0;
     }
     if (strncmp(line, "text ", 5) == 0 || strcmp(line, "text") == 0) {
-        p = line[4] == ' ' ? line + 5 : "";
-        if (g_text) g_text(p);
+        p = (line[4] == ' ') ? line + 5 : "";
+        if (text_enqueue(p) != 0) {
+            snprintf(reply, cap, "err overflow");
+            return -1;
+        }
         snprintf(reply, cap, "ok");
         return 0;
     }
@@ -87,8 +435,74 @@ int pf_dev_hook_exec(const char *line, char *reply, size_t cap) {
         snprintf(reply, cap, "{\"screen\":\"%s\",\"key\":\"%s\"}", screen, g_key);
         return 0;
     }
+    if (strncmp(line, "hold2 ", 6) == 0 || strcmp(line, "hold2") == 0) {
+        p = (line[5] == ' ') ? line + 6 : "";
+        return cmd_hold2(p, reply, cap);
+    }
+    if (strncmp(line, "fault", 5) == 0 && (line[5] == 0 || line[5] == ' ' || line[5] == '\t'))
+        return cmd_fault(line + 5, reply, cap);
+    if (strncmp(line, "seed", 4) == 0 && (line[4] == 0 || line[4] == ' ' || line[4] == '\t'))
+        return cmd_seed(line + 4, reply, cap);
     snprintf(reply, cap, "err");
     return -1;
+}
+
+static int seed_exec_body(const char *body) {
+    char line[192];
+    char reply[32];
+    size_t n;
+    while (*body == ' ' || *body == '\t') body++;
+    if (!*body || *body == '#') return 0;
+    if (strncmp(body, "seed ", 5) == 0 || strncmp(body, "seed\t", 5) == 0) body += 5;
+    while (*body == ' ' || *body == '\t') body++;
+    if (!*body) return -1;
+    snprintf(line, sizeof line, "seed %s", body);
+    n = strlen(line);
+    while (n && (line[n - 1] == '\r' || line[n - 1] == '\n' || line[n - 1] == ' ' ||
+                 line[n - 1] == '\t'))
+        line[--n] = 0;
+    return pf_dev_hook_exec(line, reply, sizeof reply) == 0 ? 0 : -1;
+}
+
+static int seed_split(const char *s) {
+    char buf[512];
+    char *p;
+    int rc = 0;
+    snprintf(buf, sizeof buf, "%s", s);
+    p = buf;
+    while (p && *p) {
+        char *sep = p;
+        char *next;
+        while (*sep && *sep != ',' && *sep != ';') sep++;
+        next = *sep ? sep + 1 : sep;
+        *sep = 0;
+        if (seed_exec_body(p) != 0) rc = -1;
+        p = next;
+    }
+    return rc;
+}
+
+static int seed_file(const char *path) {
+    FILE *f;
+    char line[192];
+    int rc = 0;
+    f = fopen(path, "r");
+    if (!f) return -1;
+    while (fgets(line, sizeof line, f)) {
+        if (seed_exec_body(line) != 0) rc = -1;
+    }
+    fclose(f);
+    return rc;
+}
+
+int pf_dev_hook_apply_env_seed(void) {
+    const char *env = getenv("PF_DEV_SEED");
+    struct stat st;
+    if (!env || !env[0]) return 0;
+    if (strchr(env, '/') ||
+        (!strchr(env, ',') && !strchr(env, ';') && stat(env, &st) == 0 && S_ISREG(st.st_mode)))
+        return seed_file(env);
+    return seed_split(env);
 }
 
 static void take_lines(void) {
@@ -178,6 +592,27 @@ void pf_dev_hook_pump(void) {
     }
 }
 
+void pf_dev_hook_hold_service(int64_t now_ms) {
+    int xs[2];
+    int ys[2];
+    if (!g_hold_on) return;
+    xs[0] = g_x1;
+    ys[0] = g_y1;
+    xs[1] = g_x2;
+    ys[1] = g_y2;
+    if (!g_hold_sent) {
+        g_hold_t0 = now_ms;
+        g_hold_sent = 1;
+        if (g_hold_fn) g_hold_fn(2, xs, ys, 1, now_ms);
+        return;
+    }
+    if (now_ms - g_hold_t0 >= (int64_t)g_hold_ms) {
+        if (g_hold_fn) g_hold_fn(2, xs, ys, 0, now_ms);
+        g_hold_on = 0;
+        g_hold_sent = 0;
+    }
+}
+
 void pf_dev_hook_stop(void) {
     if (g_client >= 0) close(g_client);
     if (g_listen >= 0) close(g_listen);
@@ -186,9 +621,15 @@ void pf_dev_hook_stop(void) {
     g_len = 0;
     if (g_path[0]) unlink(g_path);
     g_path[0] = 0;
+    g_q_len = 0;
+    g_q_pos = 0;
+    g_hold_on = 0;
+    g_hold_sent = 0;
 }
 
 void pf_dev_hook_set_tap(void (*fn)(int x, int y)) { g_tap = fn; }
-void pf_dev_hook_set_text(void (*fn)(const char *utf8)) { g_text = fn; }
+void pf_dev_hook_set_text(void (*fn)(const char *utf8)) { (void)fn; }
 void pf_dev_hook_set_key(void (*fn)(const char *how)) { g_keyfn = fn; }
 void pf_dev_hook_set_screen(const char *(*fn)(void)) { g_screen = fn; }
+void pf_dev_hook_set_hold(pf_dev_hook_hold_fn fn) { g_hold_fn = fn; }
+int pf_dev_hook_hold_pending(void) { return g_hold_on; }

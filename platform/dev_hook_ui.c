@@ -54,7 +54,6 @@ static int hook_pixel(int x, int y) {
 #endif
     lv_timer_handler();
     pf_app_idle();
-    usleep(350000);
     g_hdown = 0;
 #ifdef PF_TARGET_FRAME
     if (g_hook_in) lv_indev_read(g_hook_in);
@@ -65,6 +64,20 @@ static int hook_pixel(int x, int y) {
 }
 
 static void hook_pixel_void(int x, int y) { (void)hook_pixel(x, y); }
+
+static void hook_hold(int n, const int *xs, const int *ys, int down, int64_t now_ms) {
+    pf_mt_edge_t edges[2];
+    int i;
+    if (n > 2) n = 2;
+    if (n < 1 || !xs || !ys) return;
+    for (i = 0; i < n; i++) {
+        edges[i].id = i;
+        edges[i].x = xs[i];
+        edges[i].y = ys[i];
+        edges[i].down = down ? 1 : 0;
+    }
+    pf_app_mt_frame(now_ms, edges, n, down ? n : 0, down ? 1 : 0, xs[0], ys[0]);
+}
 
 static void hook_key(const char *how) {
     pf_power_t pwr;
@@ -116,10 +129,12 @@ int pf_dev_hook_ui_open(const char *dir) {
 #endif
     pf_dev_input_set_pixel(hook_pixel);
     pf_dev_hook_set_tap(hook_pixel_void);
-    pf_dev_hook_set_text(pf_dev_input_text);
     pf_dev_hook_set_key(hook_key);
+    pf_dev_hook_set_hold(hook_hold);
     pf_dev_hook_set_screen(pf_app_test_screen);
-    return pf_dev_hook_start(dir);
+    if (pf_dev_hook_start(dir) != 0) return -1;
+    pf_dev_hook_apply_env_seed();
+    return 0;
 }
 
 int pf_dev_hook_ui_open_prepared(void) {
@@ -128,6 +143,14 @@ int pf_dev_hook_ui_open_prepared(void) {
     return pf_dev_hook_ui_open(run);
 }
 
-void pf_dev_hook_ui_pump(void) { pf_dev_hook_pump(); }
+void pf_dev_hook_ui_pump(void) {
+    struct timespec ts;
+    int64_t now;
+    pf_dev_hook_pump();
+    pf_dev_input_step();
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    now = (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+    pf_dev_hook_hold_service(now);
+}
 
 void pf_dev_hook_ui_close(void) { pf_dev_hook_stop(); }

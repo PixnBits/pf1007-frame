@@ -5,12 +5,15 @@
 #include "dev_input.h"
 
 #include "app.h"
+#include "dev_hook.h"
 #include "layout_gen.h"
 
 #include <stdio.h>
 #include <string.h>
 
 static int (*g_pixel)(int x, int y);
+static int g_phase;
+static int g_sym;
 
 void pf_dev_input_set_pixel(int (*pixel)(int x, int y)) { g_pixel = pixel; }
 
@@ -88,6 +91,44 @@ static int tap_key(const char *name) {
     if (strcmp(name, "key.symbols") == 0) return -1;
     if (pf_dev_input_tap_id("key.symbols") != 0) return -1;
     return pf_dev_input_tap_id(name);
+}
+
+int pf_dev_input_step(void) {
+    unsigned char c = 0;
+    char name[32];
+    if (!pf_dev_hook_text_peek(&c)) {
+        g_phase = 0;
+        g_sym = 0;
+        return 0;
+    }
+    if (g_phase == 1) {
+        pf_dev_input_key_name(name, sizeof name, c);
+        (void)pf_dev_input_tap_id(name);
+        pf_dev_hook_text_pop();
+        g_phase = 0;
+        g_sym = 0;
+        return 1;
+    }
+    if (g_phase == 0 && c >= 'A' && c <= 'Z') {
+        (void)pf_dev_input_tap_id("key.shift");
+        g_phase = 1;
+        return 1;
+    }
+    if (pf_dev_input_key_name(name, sizeof name, c) == 0 && pf_dev_input_tap_id(name) == 0) {
+        pf_dev_hook_text_pop();
+        g_phase = 0;
+        g_sym = 0;
+        return 1;
+    }
+    if (!g_sym && pf_dev_input_tap_id("key.symbols") == 0) {
+        g_sym = 1;
+        g_phase = 2;
+        return 1;
+    }
+    pf_dev_hook_text_pop();
+    g_phase = 0;
+    g_sym = 0;
+    return 1;
 }
 
 void pf_dev_input_text(const char *utf8) {

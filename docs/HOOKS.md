@@ -584,8 +584,34 @@ Socket: `$PF_RUN_DIR/dev-hook.sock`, mode 0600, one line in and one line out. Th
 | `key POWER short` | `ok` |
 | `key POWER long` | `ok` |
 | `query` | `{"screen":"01-welcome","key":"up"}` |
+| `hold2 640 399 700 420 3000` | `ok` |
+| `fault syno unreachable` | `ok` |
+| `fault wifi open` | `ok` |
+| `fault clock not_set` | `ok` |
+| `fault clear` | `ok` |
+| `seed firstboot` | `ok` |
+| `seed source synology` | `ok` |
+| `text` plus more than the queue can hold | `err overflow` |
+| `hold2` while one hold is active | `err busy` |
+| anything else | `err` |
 
-`tap` is logical pixels (the 1280×800 layout, not the raw panel). `text` is the rest of the line, typed through the on-screen keys. `query` reports the current screen id. `key` is `up` until a power command, then `short` or `long`.
+`tap` is logical pixels (the 1280×800 layout, not the raw panel). `query` reports the current screen id. `key` is `up` until a power command, then `short` or `long`.
+
+`text` is the rest of the line. The reply is `ok` as soon as the bytes are queued. The main loop does not sleep. One byte is injected per hook pump, through the on-screen keys. Upper case takes two ticks: `key.shift`, then the letter. A character that is not on the current layer taps `key.symbols` on one tick and retries on the next. The queue holds 256 bytes. A `text` line that does not fit, including what is already queued, replies `err overflow` and leaves the queue unchanged. A bare `text` queues nothing and replies `ok`. Bytes are injected as typed, including UTF-8 bytes. The host flow harness drains the queue before `type_text` returns, so the next tap still follows the typed text. Stopping the hook drops a queue that has not been injected. It does not clear a fault.
+
+`hold2 X1 Y1 X2 Y2 MS` presses two logical points and holds them for `MS` milliseconds. The reply is `ok` immediately. Later ticks inject the press, keep the contacts down, and release them when the caller's clock has advanced by `MS`. `MS` 0 releases on the following tick. Each coordinate must be in -10000..10000. `MS` must be in 0..300000. A bad number replies `err`. A second `hold2` before the release replies `err busy`. The frame feeds `pf_app_mt_frame` (the same multi-touch path as the panel). The flow harness writes its touch socket and passes sim time. This does not sleep on the main loop.
+
+`fault` overrides the source and Wi-Fi boundary in dev builds only. With no fault set, those paths are unchanged. `fault clear` clears the syno, wifi, and clock overrides and removes `synology.state` when the config directory already exists. The commands do not create a missing config directory. They do not edit `synology.c`.
+
+`fault syno <state>` uses the `pf_synology_state_name` tokens: `ok`, `need_config`, `bad_config`, `no_resolver`, `clock_closed`, `wrong_password`, `auth_failed`, `tls_failed`, `unreachable`, `cancelled`, `fail`, `not_supported`, `gofile`, `storage_full`, `relay_down`. Aliases: `cert_invalid` (tls failure), `self_signed` and `selfsigned` (self-signed result, state file `tls_failed`), `link_expired`, `link_invalid`, and `expired` (auth failure), `no_wifi` (`no_resolver`), `not_set` (clock closed). The link result follows the live mapper: `storage_full` still counts as a successful link and writes `storage_full`; a closed clock returns the clock result and does not write `synology.state`. Any other syno fault writes `synology.state` when the config directory exists. A clock-closed fault wins over a syno fault while it is set. An unknown token replies `err`.
+
+`fault wifi <state>`: `down`, `no_wifi`, and `link_down` force link down; `radio` and `radio_down` fail scan start and report the radio down; `empty`, `none`, and `no_networks` finish a scan with no rows; `open` injects one open AP named `example-open`; `hidden` injects one hidden AP; `no_dhcp` and `no_address` replace a delivered connect result with unreachable (the fake backend's connect call returns that status); `no_ntp` is stored and does not change the connect result. The product has no "Can't set the clock" screen for `no_ntp`.
+
+`fault clock <state>`: `not_set`, `closed`, and `clock_closed` make the next link check return clock-closed without replacing the process clock hooks. `night` is stored. The product does not select `20d-dark-off-note` from that flag.
+
+`seed firstboot` sets `setup_done` to 0. `seed source none` writes an empty `sources.txt`, so a later init does not plant `example-nas`. `seed source synology` writes one Smith Photos row (`smithphotos`, host `smithphotos.quickconnect.to`). `seed source <token>` writes one row whose id, kind, and title are that token. The token is 1–32 characters from `[A-Za-z0-9_-]`. `err` when the config directory is missing or the write fails.
+
+`PF_DEV_SEED` is the same seed without a socket. The simulator, frame-dev, and the flow harness apply it after the config directory exists. Unset does nothing. A value that contains a slash, or names an existing file and has no comma or semicolon, is a file of lines. Each line is `seed ...`, or `firstboot`, or `source <token>`. Otherwise the value is split on commas and semicolons (`firstboot,source none`). A line that cannot be applied does not stop the process. Stopping the hook does not undo a seed.
 
 ```
 PF_RUN_DIR=out/sim-run ./out/bin/pf1007-sim
@@ -598,7 +624,7 @@ python3 -c 'import socket; s=socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); 
 
 `make dev` then the same socket under whatever `PF_RUN_DIR` that process uses. The flow harness sets `PF_RUN_DIR` inside its own `/tmp/pf1007-flow-*` run directory and removes it on exit, so drive `out/bin/pf1007-flow` only while that directory still exists. The simulator keeps `out/sim-run`.
 
-`make frame-dev` is the same UI as `make frame` (real framebuffer, touch, and wpa) with the hook compiled in. Copy `out/frame-dev/pf1007-ui` onto the frame and run it after `/dev/fb0` is up and the shipped UI has released the framebuffer. Run it as the non-root UI user. With `PF_RUN_DIR` unset, the process creates `/tmp/pf1007-run` (mode 0700) and sets `PF_RUN_DIR` to that path. Ready, heartbeat, healthy, priv requests, the wpa client directory, and the hook socket all use it. A `PF_RUN_DIR` you set is created the same way when the directory is missing. The socket is `/tmp/pf1007-run/dev-hook.sock` (mode 0600) unless you set the variable. The loop pumps the socket about once a second, the same cap as the simulator.
+`make frame-dev` is the same UI as `make frame` (real framebuffer, touch, and wpa) with the hook compiled in. Copy `out/frame-dev/pf1007-ui` onto the frame and run it after `/dev/fb0` is up and the shipped UI has released the framebuffer. Run it as the non-root UI user. With `PF_RUN_DIR` unset, the process creates `/tmp/pf1007-run` (mode 0700) and sets `PF_RUN_DIR` to that path. Ready, heartbeat, healthy, priv requests, the wpa client directory, and the hook socket all use it. A `PF_RUN_DIR` you set is created the same way when the directory is missing. The socket is `/tmp/pf1007-run/dev-hook.sock` (mode 0600) unless you set the variable. The loop pumps the socket on every iteration. The wait is capped at 80 ms, or 50 ms while a text queue or a `hold2` is outstanding, on both frame-dev and the simulator. The shipped frame keeps its 1000 ms cap and does not compile this socket.
 
 ```
 /path/to/pf1007-ui

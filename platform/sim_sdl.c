@@ -13,6 +13,7 @@
 #include <unistd.h>
 
 #ifdef PF_DEV_HOOK
+#include "dev_hook.h"
 #include "dev_hook_ui.h"
 
 #include <stdlib.h>
@@ -89,6 +90,9 @@ int main(int argc, char **argv) {
         pf_dev_hook_ui_pump();
 #endif
         wait = pf_poll_bound_ms(pf_loop_wait_ms(lv_next, pf_app_next_ms()));
+#ifdef PF_DEV_HOOK
+        if (wait > pf_dev_hook_poll_ms()) wait = pf_dev_hook_poll_ms();
+#endif
         wake = pf_app_wake_fd();
         watch = pf_app_watch_fd();
         wpa = pf_app_wpa_fd();

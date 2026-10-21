@@ -2,13 +2,15 @@
 #define PF_DEV_HOOK_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 /* Dev-build input socket. The frame image does not compile this.
-   Socket: $PF_RUN_DIR/dev-hook.sock (the directory passed to start). */
+   Socket: $PF_RUN_DIR/dev-hook.sock (the directory passed to start).
+   text is a queue. hold2, fault, and seed are dev-hook commands. */
 
 int pf_dev_hook_start(const char *dir);
 void pf_dev_hook_stop(void);
-/* Read any client line and reply. Safe to call when no client is waiting. */
+/* Read any client line and reply. Does not inject queued keys or a hold. */
 void pf_dev_hook_pump(void);
 
 /* Same parser the socket uses. reply is one line without a newline.
@@ -16,8 +18,51 @@ void pf_dev_hook_pump(void);
 int pf_dev_hook_exec(const char *line, char *reply, size_t cap);
 
 void pf_dev_hook_set_tap(void (*fn)(int x, int y));
+/* Accepted and ignored. text is queued; it is not delivered here. */
 void pf_dev_hook_set_text(void (*fn)(const char *utf8));
 void pf_dev_hook_set_key(void (*fn)(const char *how));
 void pf_dev_hook_set_screen(const char *(*fn)(void));
+
+/* Queued text bytes. peek does not remove the byte. */
+int pf_dev_hook_text_pending(void);
+int pf_dev_hook_text_peek(unsigned char *c);
+void pf_dev_hook_text_pop(void);
+
+/* 50 ms while text or hold2 is outstanding, otherwise 80 ms. */
+uint32_t pf_dev_hook_poll_ms(void);
+
+/* n is 2. down 1 presses both points, down 0 releases them.
+   xs/ys are logical pixels. now_ms is the clock the caller is using. */
+typedef void (*pf_dev_hook_hold_fn)(int n, const int *xs, const int *ys,
+                                    int down, int64_t now_ms);
+void pf_dev_hook_set_hold(pf_dev_hook_hold_fn fn);
+int pf_dev_hook_hold_pending(void);
+void pf_dev_hook_hold_service(int64_t now_ms);
+
+enum {
+    PF_DEV_WIFI_NONE = 0,
+    PF_DEV_WIFI_DOWN = 1,
+    PF_DEV_WIFI_RADIO = 2,
+    PF_DEV_WIFI_EMPTY = 3,
+    PF_DEV_WIFI_OPEN = 4,
+    PF_DEV_WIFI_HIDDEN = 5,
+    PF_DEV_WIFI_NO_DHCP = 6,
+    PF_DEV_WIFI_NO_NTP = 7
+};
+
+int pf_dev_fault_wifi(void);
+/* 1 when a scan fault replaces the result. *n is 0 or 1.
+   *sec is a be_sec_t value. */
+int pf_dev_fault_wifi_scan(char *ssid, size_t cap, int *sec, int *hidden, int *n);
+/* 1 when a syno or clock-closed fault replaces the link result.
+   *link is a be_link_result_t value. Writes or removes synology.state
+   when the config directory already exists. */
+int pf_dev_fault_take_link(int *link);
+int pf_dev_fault_clock_closed(void);
+int pf_dev_fault_clock_night(void);
+
+/* Apply PF_DEV_SEED. 0 when unset or every line applied. -1 when a line failed.
+   Does not create a missing config directory and does not abort the process. */
+int pf_dev_hook_apply_env_seed(void);
 
 #endif
