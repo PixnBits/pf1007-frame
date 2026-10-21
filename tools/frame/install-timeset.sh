@@ -19,3 +19,6 @@ fi
 install -d -o root -g root -m 0755 /usr/lib/pf1007
 install -d -o root -g pf1007 -m 0750 /var/lib/pf1007
 install -o root -g pf1007 -m 4750 "$helper" /usr/lib/pf1007/pf1007-timeset
+chown root:pf1007 /usr/lib/pf1007/pf1007-timeset
+chmod 4750 /usr/lib/pf1007/pf1007-timeset
+[ -u /usr/lib/pf1007/pf1007-timeset ] || exit 1

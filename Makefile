@@ -162,6 +162,7 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-timeset out/bi
 	./tests/check_known_failing.sh --self-test
 	./tests/check_dev_hook.sh --require-dev
 	./out/bin/pf1007-flow
+	T=$$(mktemp -d /tmp/wpagen-run.XXXXXX) && TMPDIR=$$T sh tools/frame/tests/wpa-gen/hooks-run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
 	DESIGN_DIR="$(DESIGN_DIR)" ./out/bin/pf1007-screens --match
 	ASAN_OPTIONS=detect_stack_use_after_return=1:halt_on_error=1:detect_leaks=0 \
 		UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \

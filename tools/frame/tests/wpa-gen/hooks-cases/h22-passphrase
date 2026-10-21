@@ -1,0 +1,5 @@
+v=1
+network
+ssid_hex=746573742d6e6574
+key_mgmt=WPA-PSK
+psk=hunter2hunter2

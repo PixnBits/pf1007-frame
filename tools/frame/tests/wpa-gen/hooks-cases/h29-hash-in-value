@@ -1,0 +1,4 @@
+v=1
+network
+ssid_hex=74#65
+key_mgmt=NONE
