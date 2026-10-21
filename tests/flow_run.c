@@ -837,6 +837,83 @@ static void boot_ui(void) {
     pf_dev_hook_apply_env_seed();
 }
 
+/* A settled non-ok synology.state. syncing=1 is still the pass in flight. */
+static int syno_state_settled(char *name, size_t cap) {
+    char path[320];
+    char buf[768];
+    FILE *f;
+    char *p;
+    char *nl;
+    size_t n;
+    if (name && cap) name[0] = 0;
+    snprintf(path, sizeof path, "%s/synology.state", g_cfg);
+    f = fopen(path, "rb");
+    if (!f) return 0;
+    n = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    if (n == 0) return 0;
+    buf[n] = 0;
+    if (strstr(buf, "syncing=1")) return 0;
+    p = strstr(buf, "state=");
+    if (!p) return 0;
+    p += 6;
+    nl = strchr(p, '\n');
+    if (nl) *nl = 0;
+    if (!p[0] || strcmp(p, "ok") == 0) return 0;
+    if (name && cap) snprintf(name, cap, "%s", p);
+    return 1;
+}
+
+/* One fresh fetcher failure: state is not ok, so the owning source is 05b.
+   sync_fails is 1 and bad_since is now, so the 20s chip stays down. */
+static void plant_fresh_failure(void) {
+    char body[384];
+    int n = snprintf(body, sizeof body,
+                     "state=unreachable\n"
+                     "backoff_until=0\n"
+                     "fail_count=0\n"
+                     "skip_n=0\n"
+                     "skip_since=0\n"
+                     "photo_problem=0\n"
+                     "last_ok=0\n"
+                     "in_progress=-1\n"
+                     "total=-1\n"
+                     "syncing=0\n"
+                     "bad_since=%lld\n"
+                     "sync_fails=1\n"
+                     "unsupported=0\n",
+                     (long long)g_wall);
+    if (n < 0 || (size_t)n >= sizeof body) return;
+    pf_config_write("synology.state", body, (size_t)n, 0);
+}
+
+/* Frame F13: seed the share, then the fetcher syncs it and fails. */
+static int seed_f13_like_frame(void) {
+    char reply[32];
+    char state[64];
+    int64_t t0;
+    int i;
+    g_wall = (time_t)PF_SOURCE_DATE_EPOCH + 86400;
+    if (pf_dev_hook_exec("seed source synology", reply, sizeof reply) != 0) {
+        fprintf(stderr, "F13 repro: seed failed\n");
+        return -1;
+    }
+    pf_synology_service_start(g_cfg, g_photos);
+    t0 = mono_ms();
+    for (i = 0; i < 250; i++) {
+        if (syno_state_settled(state, sizeof state)) {
+            fprintf(stderr, "F13 repro: service wrote state=%s after %lld ms\n",
+                    state, (long long)(mono_ms() - t0));
+            return 0;
+        }
+        poll(NULL, 0, 100);
+    }
+    plant_fresh_failure();
+    fprintf(stderr,
+            "F13 repro: service wrote no settled state in 25s; planted fresh unreachable\n");
+    return 0;
+}
+
 static int go_wifi_list(int want_looking) {
     int i;
     const char *s;
@@ -886,6 +963,7 @@ static int prepare(const flow_t *f, const flow_step_t *first, int single) {
             return -1;
     }
     boot_ui();
+    if (n == 13 && seed_f13_like_frame() != 0) return -1;
     if (n == 25) write_share_secret();
     if (n == 28) {
         be_prefs_t prefs;
@@ -958,26 +1036,7 @@ static int on_slideshow(void) {
     return 0;
 }
 
-/* The fetcher is not linked into this binary. synology.state with a
-   repeated failure makes idle raise 20s for as long as that file stays bad.
-   20w, while the link is down, is drawn in front of it. */
-static void arm_room_sync(void) {
-    static const char body[] =
-        "state=unreachable\n"
-        "backoff_until=0\n"
-        "fail_count=2\n"
-        "skip_n=0\n"
-        "skip_since=0\n"
-        "photo_problem=0\n";
-    if (pf_config_write("synology.state", body, sizeof body - 1, 0) != 0) return;
-    /* 20w covers the first 10 s after the 120 s mark. Leave that window,
-       let idle copy the file, then change photos. One photo cannot. */
-    g_ms += 15000;
-    pump_ms(200);
-    wait_photo();
-    pf_app_test_nav(1);
-    wait_photo();
-}
+
 
 /* join_smith writes wifi.conf. F27's end check wants the snapshot unchanged. */
 static void reconnect_keep_wifi(void) {
@@ -1092,9 +1151,13 @@ static void apply_fake(const char *text) {
         /* The check already copied its port. Stop accepting so that
            connect times out instead of changing a future config. */
         pf_mock_https_hold(g_mock, 1);
+        /* Same command as the frame. 20w, while the link is down, is drawn
+           in front of 20s, so the association has to be back first. */
         if (strstr(text, "unreachable") && on_slideshow()) {
+            char reply[32];
             reconnect_keep_wifi();
-            arm_room_sync();
+            pf_dev_hook_exec("fault syno unreachable", reply, sizeof reply);
+            pump_ms(400);
         }
     } else {
         pf_mock_https_hold(g_mock, 0);
@@ -1318,8 +1381,8 @@ static int do_piece(const char *piece) {
            settle here walks past the 10 s the chip stays up. */
         int wifi_chip = strstr(piece, "Wi-Fi lost") || strstr(piece, "Wi-Fi down") ||
                         strstr(piece, "no Wi-Fi");
-        /* A slideshow "unreachable" is the 10 s room chip, already armed.
-           A wall settle here walks past that window. */
+        /* Slideshow unreachable is the armed syno fault. A wall settle here
+           is the check-worker timeout, not the chip. */
         int room_sync = strstr(piece, "unreachable") && on_slideshow();
         int net = !wifi_chip && !room_sync &&
                   (strstr(piece, "password") || strstr(piece, "answer") ||
