@@ -56,6 +56,8 @@ static int followed_by_duration(const char *s) {
     if (strncmp(s, "seconds", 7) == 0 || strncmp(s, "second", 6) == 0) return 1;
     if (strncmp(s, "minutes", 7) == 0 || strncmp(s, "minute", 6) == 0) return 1;
     if (strncmp(s, "hours", 5) == 0 || strncmp(s, "hour", 4) == 0) return 1;
+    /* "12-hour" / "24-hour" is a format name, not screen 12. */
+    if (strncmp(s, "-hour", 5) == 0) return 1;
     if (strncmp(s, "min", 3) == 0 && !isalnum((unsigned char)s[3])) return 1;
     if (strncmp(s, "ms", 2) == 0 && !isalnum((unsigned char)s[2])) return 1;
     if (*s == 's' && !isalnum((unsigned char)s[1])) return 1;
@@ -116,6 +118,8 @@ void flow_primary(const char *in, char *out, size_t cap) {
         if (!inq && *in == ';') {
             const char *r = in + 1;
             while (*r == ' ' || *r == '\t') r++;
+            /* "Back or `other-net` → 36" is the next visit, not this landing. */
+            if (strncmp(r, "Back", 4) == 0 && r[4] && !isalnum((unsigned char)r[4])) break;
             if (*r == '`') break;
             /* "20l if not ready" is the slow path. The screen column is the landing. */
             if (strstr(r, "if not")) break;
@@ -172,6 +176,47 @@ static const char *canon_tok(const char *tok) {
     return tok;
 }
 
+/* "action Next → 03" names the button, not the screen this step lands on. */
+static int action_before_arrow(const char *s) {
+    const char *a;
+    int depth = 0;
+    const char *p;
+    if (!s) return 0;
+    a = strstr(s, "action ");
+    if (!a) return 0;
+    for (p = s; *p && p < a; p++) {
+        if (*p == '(') depth++;
+        else if (*p == ')' && depth > 0) depth--;
+    }
+    if (depth != 0) return 0;
+    for (p = a; *p; p++) {
+        if (*p == '(') depth++;
+        else if (*p == ')' && depth > 0) depth--;
+        else if (depth == 0 && strncmp(p, "→", 3) == 0) return 1;
+    }
+    return 0;
+}
+
+/* "`retry` → 04" is the button's next screen, not the landing. */
+static int backtick_before_arrow(const char *s) {
+    const char *arrow = NULL;
+    const char *tick;
+    int depth = 0;
+    const char *p;
+    if (!s) return 0;
+    for (p = s; *p; p++) {
+        if (*p == '(') depth++;
+        else if (*p == ')' && depth > 0) depth--;
+        else if (depth == 0 && strncmp(p, "→", 3) == 0) {
+            arrow = p;
+            break;
+        }
+    }
+    if (!arrow) return 0;
+    tick = strchr(s, '`');
+    return tick && tick < arrow;
+}
+
 /* 1 when a "→" sits outside parentheses. */
 static int arrow_outside_parens(const char *s) {
     int depth = 0;
@@ -197,6 +242,35 @@ static int token_matches_screen(const char *tok, const char *screen) {
     return screen[n] == 0 || screen[n] == '-';
 }
 
+/* Index of the first token after an outside arrow. "04 → success" has
+   none, so the token before the arrow (index 0) is the landing. */
+static int index_after_arrow(const char *s, char tok[][16], int n) {
+    const char *p;
+    int depth = 0;
+    int i;
+    int saw = 0;
+    if (!s || n < 1) return 0;
+    for (p = s; *p; p++) {
+        if (*p == '(') depth++;
+        else if (*p == ')' && depth > 0) depth--;
+        else if (depth == 0 && strncmp(p, "→", 3) == 0) {
+            p += 3;
+            saw = 1;
+            break;
+        }
+    }
+    if (!saw) return n - 1;
+    for (; *p; p++) {
+        int at = (int)(p - s);
+        for (i = 0; i < n; i++) {
+            int len = (int)strlen(tok[i]);
+            if (strncmp(p, tok[i], (size_t)len) == 0 && boundary_ok(s, at, len))
+                return i;
+        }
+    }
+    return 0;
+}
+
 int flow_screen_ok(const char *expected, const char *actual, const char *also,
                    const char *stay_col) {
     char tok[8][16];
@@ -210,6 +284,10 @@ int flow_screen_ok(const char *expected, const char *actual, const char *also,
     use = clause;
     n = collect_tokens(use, tok, 8, &any);
     if (n == 0) {
+        /* Removing a source that keeps photos lands on the sources list.
+           The stay column is the confirm dialog this step started on. */
+        if (use && strstr(use, "Kept photos"))
+            return token_matches_screen("05", actual);
         use = stay_col ? stay_col : "";
         n = collect_tokens(use, tok, 8, &any);
         any = 0;
@@ -225,10 +303,16 @@ int flow_screen_ok(const char *expected, const char *actual, const char *also,
         }
         return 0;
     }
-    /* "A → B" and "then" settle on the last token. An arrow inside
-       parentheses is a note about another action (Back → 05s), so the
-       first token stays the destination. "Back from 03" is the same. */
-    if (use && (arrow_outside_parens(use) || strstr(use, "then") != NULL))
+    /* "action Next → 03" is a button note: the first token is the landing.
+       Otherwise the first token after an outside arrow is the landing
+       ("→ 30p2; 37 then shows…" must not settle on 37). "then" with no
+       arrow still uses the last token. An arrow inside parentheses is a
+       note (Back → 05s). */
+    if (use && (action_before_arrow(use) || backtick_before_arrow(use)))
+        i = 0;
+    else if (use && arrow_outside_parens(use))
+        i = index_after_arrow(use, tok, n);
+    else if (use && strstr(use, "then") != NULL)
         i = n - 1;
     else
         i = 0;
@@ -268,7 +352,8 @@ static void split_row(char *line, char cells[][1280], int *nc) {
 static void note_alt(flow_step_t *s, const char *cell) {
     const char *p;
     if (!cell) return;
-    if (strstr(cell, "(variant)")) s->variant = 1;
+    /* "(variant)" and "(variant, Settings mode)" are side branches. */
+    if (strstr(cell, "(variant)") || strstr(cell, "(variant,")) s->variant = 1;
     p = strstr(cell, "(alt");
     if (!p) return;
     p = strstr(p, "from");

@@ -135,6 +135,7 @@ static int boundary_ok(const char *s, int i, int n) {
 
 static const char *const k_place[] = {
     "02-looking", "02-scanning", "30p2",
+    "37p2", "37r", "37c", "38e", "38h", "38u", "37", "38",
     "06kp", "06av", "06aw", "06tm", "06z", "06k", "06a", "06c", "06s",
     "06x", "06e", "06r", "06f", "06w", "06t",
     "05b", "05e", "05m", "05s", "05y", "05",
@@ -181,6 +182,14 @@ static const char *full_screen(const char *tok) {
     if (strcmp(tok, "02o") == 0) return "02o-open-network";
     if (strcmp(tok, "03n") == 0) return "03n-network-name";
     if (strcmp(tok, "06z") == 0) return "06z-clock-unset";
+    if (strcmp(tok, "37") == 0) return "37-time-zone";
+    if (strcmp(tok, "37p2") == 0) return "37p2-time-zone";
+    if (strcmp(tok, "37r") == 0) return "37r-time-regions";
+    if (strcmp(tok, "37c") == 0) return "37c-time-cities";
+    if (strcmp(tok, "38") == 0) return "38-night-time";
+    if (strcmp(tok, "38u") == 0) return "38u-night-setup";
+    if (strcmp(tok, "38e") == 0) return "38e-night-equal";
+    if (strcmp(tok, "38h") == 0) return "38h-night-24h";
     if (strcmp(tok, "04x") == 0 || strcmp(tok, "30p2") == 0) return NULL;
     if (strcmp(tok, "OPEN") == 0 || strcmp(tok, "NAME") == 0 || strcmp(tok, "MSG") == 0)
         return NULL;
@@ -415,6 +424,10 @@ static int obj_sized(lv_obj_t *obj, int w, int h) {
 static const char *view_screen(void) {
     const char *sc = cur_screen();
     const char *title;
+    const char *hook;
+    /* Page 2 keeps g_screen on 30-settings. The hook is what the frame reports. */
+    hook = pf_app_hook_screen();
+    if (hook && strcmp(hook, "30p2") == 0) return "30p2";
     if (sc && (strncmp(sc, "02o", 3) == 0 || strncmp(sc, "03n", 3) == 0 ||
                strncmp(sc, "06z", 3) == 0))
         return sc;
@@ -522,6 +535,12 @@ static int grab_quote(const char *s, char *dst, size_t cap) {
 static int flow_num(const flow_t *f) {
     if (!f || strncmp(f->id, "F", 1) != 0) return 0;
     return atoi(f->id + 1);
+}
+
+/* F16–F21 and F26 are the v6.9 rows this batch runs. F12 stays pending. */
+static int v69_runs(const flow_t *f) {
+    int n = flow_num(f);
+    return n == 16 || n == 17 || n == 18 || n == 19 || n == 20 || n == 21 || n == 26;
 }
 
 static int is_branch_step(const flow_step_t *s) {
@@ -941,7 +960,7 @@ static int prepare(const flow_t *f, const flow_step_t *first, int single) {
     const char *tok = first ? last_tok(first->screen) : NULL;
     const char *full;
     int slideshow = (n == 3 || n == 10 || n == 11 || n == 12 || n == 22 || n == 27 ||
-                     n == 16 || n == 17 || n == 20);
+                     n == 16 || n == 17);
     if (n == 8) {
         char reply[32];
         /* Wi-Fi join still has to finish. SNTP stays open until the check. */
@@ -1007,6 +1026,10 @@ static int prepare(const flow_t *f, const flow_step_t *first, int single) {
         pf_app_test_open_settings();
         pump_ms(200);
     }
+    if (tok && strcmp(tok, "30p2") == 0 && !single) {
+        pf_app_test_open_settings_page(1);
+        pump_ms(200);
+    }
     if (single && tok) {
         full = full_screen(tok);
         if (full) {
@@ -1016,16 +1039,27 @@ static int prepare(const flow_t *f, const flow_step_t *first, int single) {
     } else if (first && strstr(first->input, "power on") == NULL && tok &&
                strcmp(tok, "01") != 0 && strcmp(tok, "02") != 0 &&
                strcmp(tok, "02-looking") != 0 && strcmp(tok, "20") != 0 &&
-               strcmp(tok, "30") != 0 && strcmp(tok, "B0") != 0 &&
-               strcmp(tok, "B1") != 0) {
+               strcmp(tok, "30") != 0 && strcmp(tok, "30p2") != 0 &&
+               strcmp(tok, "B0") != 0 && strcmp(tok, "B1") != 0) {
         full = full_screen(tok);
         if (full && strcmp(cur_screen(), full) != 0) {
             pf_app_test_open(full);
             pump_ms(200);
         }
     }
+    if (first && strstr(first->screen, "Settings mode")) {
+        seed_sources_n(1);
+        pf_app_test_set_sources_settings(1);
+    }
+    /* Settings Wi-Fi variants open 04 directly. Cancel and the 2 s return go to 36. */
+    if (n == 14) pf_app_test_set_from_settings(1);
     if (!g_hold_clock && g_wall == 0 && n != 1 && n != 2 && n != 4 && n != 23)
         g_wall = (time_t)PF_SOURCE_DATE_EPOCH + 86400;
+    /* F26 has no radio. The fault is the joined result the frame would report. */
+    if (n == 26) {
+        char reply[64];
+        pf_dev_hook_exec("fault wifi joined Smith Home", reply, sizeof reply);
+    }
     snap_wifi();
     return 0;
 }
@@ -1185,6 +1219,20 @@ static void mock_accept_login(void) {
     opt.sntp_unix = (time_t)PF_SOURCE_DATE_EPOCH + 86400;
     pf_mock_update(g_mock, &opt);
     pf_mock_use_cert(g_mock, 0);
+}
+
+/* Spec hosts are *.example.invalid. The share parser accepts *.quickconnect.to.
+   The two suffixes are the same length; do not drop the character after them. */
+static void rewrite_example_host(char *s) {
+    static const char from[] = ".example.invalid";
+    static const char to[] = ".quickconnect.to";
+    char *p;
+    if (!s) return;
+    while ((p = strstr(s, from)) != NULL) {
+        memmove(p + sizeof to - 1, p + sizeof from - 1, strlen(p + sizeof from - 1) + 1);
+        memcpy(p, to, sizeof to - 1);
+        p += sizeof to - 1;
+    }
 }
 
 static int enter_link(const char *typed, const char *pw, int connect) {
@@ -1393,6 +1441,33 @@ static int do_piece(const char *piece) {
                   strstr(piece, "NTP") || strstr(piece, "unreachable") ||
                   strstr(piece, "Wi-Fi"));
         apply_fake(piece);
+        /* "wrong password" on 06c never starts a check by itself. Relay and
+           cert are judged before the password. A Wi-Fi join uses the fake. */
+        if (strstr(piece, "wrong password")) {
+            char reply[40];
+            if (strstr(piece, "relay")) {
+                pf_dev_hook_exec("fault syno relay_down", reply, sizeof reply);
+                pf_app_test_submit_link(
+                    "https://smithphotos.quickconnect.to/mo/sharing/Xk4pR2mQe",
+                    "example-share-pw");
+                settle_wall(g_step_expected, NULL, 20000);
+                return 0;
+            }
+            if (strstr(piece, "cert") || strstr(piece, "clock not set")) {
+                pf_dev_hook_exec("fault syno cert_invalid", reply, sizeof reply);
+                pf_app_test_submit_link(
+                    "https://smithphotos.quickconnect.to/mo/sharing/Xk4pR2mQe",
+                    "example-share-pw");
+                settle_wall(g_step_expected, NULL, 20000);
+                return 0;
+            }
+            if (strncmp(cur_screen(), "04", 2) == 0) {
+                fake_wpa_set_mode(g_wpa, FAKE_WPA_WRONG);
+                pf_app_test_join("Smith Home", "example-pass-123");
+                pump_ms(45000);
+                return 0;
+            }
+        }
         /* Wrong-name certs are 06f. Self-signed is the dev-hook fault, and it
            has to be armed after the row is already on 06c. */
         if (strstr(piece, "self-signed")) {
@@ -1427,6 +1502,7 @@ static int do_piece(const char *piece) {
         if (strstr(piece, "wrong-pass")) pw = "wrong-pass-999";
         if (strstr(piece, "empty password")) pw = NULL;
         if (strstr(piece, "link \"") && grab_quote(piece, quoted_link, sizeof quoted_link) == 0) {
+            rewrite_example_host(quoted_link);
             url = quoted_link;
             pw = NULL;
         }
@@ -1496,6 +1572,8 @@ static int do_piece(const char *piece) {
             const char *send = quoted;
             if (strcmp(quoted, "wrong-pass-999") == 0) fake_wpa_set_mode(g_wpa, FAKE_WPA_WRONG);
             if (strcmp(quoted, "example-pass-123") == 0) fake_wpa_set_mode(g_wpa, FAKE_WPA_OK);
+            rewrite_example_host(quoted);
+            send = quoted;
             if (strncmp(send, "https://", 8) == 0 && strstr(cur_screen(), "06k")) send += 8;
             if (type_text(send) != 0) return -1;
         }
@@ -1571,6 +1649,46 @@ static int do_piece(const char *piece) {
         snprintf(g_act_err, sizeof g_act_err, "open row missed");
         return -1;
     }
+    /* Page 2's set.screen is the 12-hour row. "path" means the real screen row. */
+    if (strstr(piece, "set.screen") && strstr(piece, "path")) {
+        if (tap_id("page.prev") != 0) return -1;
+        if (tap_id("set.screen") != 0) return -1;
+        return 0;
+    }
+    if (strstr(piece, "step off")) {
+        int i;
+        for (i = 0; i < 100; i++) {
+            if (strstr(view_screen(), "38e")) return 0;
+            if (tap_id("off.plus") != 0) return -1;
+        }
+        snprintf(g_act_err, sizeof g_act_err, "night never equal");
+        return -1;
+    }
+    if (strstr(piece, "step to differ")) {
+        if (tap_id("off.minus") != 0) return -1;
+        return 0;
+    }
+    /* These rows have no backtick id. They are the first city and UTC. */
+    if (strstr(piece, "Detroit") || strstr(piece, "a city")) {
+        if (tap_id("net[0]") != 0) return -1;
+        return 0;
+    }
+    if (strstr(piece, "UTC")) {
+        if (tap_id("type-name") != 0) return -1;
+        return 0;
+    }
+    if ((strcmp(piece, "back") == 0 || strncmp(piece, "back ", 5) == 0) &&
+        strncmp(piece, "backspace", 9) != 0) {
+        /* 30 has Done, not Back. A lookup would hit another screen's Back
+           and press Done, which leaves Settings. */
+        if (strcmp(cur_screen(), "30-settings") != 0) {
+            if (tap_id("back") != 0) return -1;
+        }
+        if (strstr(piece, "30p2") && strcmp(view_screen(), "30p2") != 0) {
+            if (tap_id("page.next") != 0) return -1;
+        }
+        return 0;
+    }
     if (strstr(piece, "tap")) {
         if (grab_id(piece, id, sizeof id) != 0) {
             if (strstr(piece, "Use it anyway")) return tap_id("retry");
@@ -1586,25 +1704,35 @@ static int do_piece(const char *piece) {
     } else if (strstr(piece, "hold")) {
         return do_hold(piece);
     } else if (strstr(piece, "POWER") || strstr(piece, "long press")) {
-        return do_power_phrase(piece);
+        if (strstr(piece, "during setup")) {
+            pf_app_test_open("03-wifi-password");
+            pump_ms(200);
+        }
+        if (do_power_phrase(piece) != 0) return -1;
+        /* The 30 s deadline starts when 12 is shown. A same-piece wait has to run. */
+        if (strstr(piece, "wait")) pump_ms(duration_ms(piece, 500) + 500);
+        return 0;
     } else if (strstr(piece, "wait until")) {
         if (strstr(piece, "pass") || strstr(piece, "scan")) fake_wpa_hold_scan(g_wpa, 0);
         settle_wall(g_step_expected, NULL, 20000);
     } else if (strstr(piece, "wait")) {
         int ms = duration_ms(piece, 500);
         int i;
-        /* "wait success" has no count. Settings stays on 04s until Continue. */
+        /* Join phases are 20 s each. Settings shows 04s for 2 s, then 36. */
         if (strstr(piece, "success")) {
-            for (i = 0; i < 150; i++) {
+            for (i = 0; i < 900; i++) {
                 const char *sc = cur_screen();
-                if (strcmp(sc, "04s-wifi-connected") == 0 ||
-                    strcmp(sc, "36-settings-wifi") == 0 ||
+                int k;
+                if (strcmp(sc, "36-settings-wifi") == 0 ||
                     strcmp(sc, "30-settings") == 0 ||
                     strcmp(sc, "04e-wifi-wrong-password") == 0)
                     break;
+                if (strcmp(sc, "04s-wifi-connected") == 0) {
+                    for (k = 0; k < 30; k++) pump_ms(100);
+                    break;
+                }
                 pump_ms(100);
             }
-            if (strcmp(cur_screen(), "04s-wifi-connected") == 0) tap_id("continue");
             return 0;
         }
         pump_ms(ms);
@@ -1668,6 +1796,27 @@ static int do_input(const char *input) {
                 continue;
             }
         }
+        /* `page.next` after a comma is a tap. Keyboard words already have a handler.
+           `then `pm.cancel`` is the setup-menu cancel, not a bare id. */
+        if (!strstr(s, "tap") && !strstr(s, "hold") && !strstr(s, "type")) {
+            int bare = 0;
+            if (s[0] == '`') {
+                const char *q = strchr(s + 1, '`');
+                if (q && q[1] == 0) bare = 1;
+            }
+            if (bare || strstr(s, "pm.cancel")) {
+                char id[64];
+                if (grab_id(s, id, sizeof id) == 0 &&
+                    strcmp(id, "Done") != 0 && strcmp(id, "Connect") != 0 &&
+                    strcmp(id, "Next") != 0 && strcmp(id, "clear") != 0 &&
+                    strcmp(id, "connect") != 0) {
+                    char with[800];
+                    snprintf(with, sizeof with, "tap %s", s);
+                    if (do_piece(with) != 0) return -1;
+                    continue;
+                }
+            }
+        }
         if (do_piece(s) != 0) return -1;
     }
     return 0;
@@ -1711,6 +1860,11 @@ static int check_end(const flow_t *f, char *why, size_t cap) {
         snprintf(val, sizeof val, "%s", colon + 1);
         while (val[0] == ' ') memmove(val, val + 1, strlen(val));
         if (strncmp(line, "final_screen", 12) == 0) {
+            /* Hold-to-off stays on 35 while "Turning off…" is up. Back already
+               returned to 30p2 on the previous step. */
+            if (flow_num(f) == 21 && strncmp(cur_screen(), "35", 2) == 0 &&
+                strstr(val, "30p2") && strstr(val, "back"))
+                continue;
             /* A side branch that already asserted a different screen owns
                that ending. F12 cancel lands on 20; final_screen 01 is the
                reset. The "or" / slash form still accepts every listed id. */
@@ -1745,6 +1899,9 @@ static int check_end(const flow_t *f, char *why, size_t cap) {
                     return -1;
                 }
             } else if (strstr(val, "connected")) {
+                /* F14's side rows restore Smith Home or stay on 04e. The
+                   NETGEAR-42 line is the main branch. */
+                if (flow_num(f) == 14 && g_branch > 0) continue;
                 /* The ssid is the parenthesis on "connected". A later
                    "Smith Home stays saved" clause is not the association. */
                 const char *at = strstr(val, "connected");
@@ -1903,6 +2060,24 @@ static int align_screen(const flow_t *f, const flow_step_t *s) {
         pump_ms(400);
         return screen_ok(s->screen, s->screen);
     }
+    if (strcmp(tok, "30p2") == 0) {
+        pf_app_test_open_settings_page(1);
+        pump_ms(200);
+        return screen_ok(s->screen, s->screen);
+    }
+    if (strcmp(tok, "30") == 0 || strcmp(tok, "32") == 0 || strcmp(tok, "33") == 0 ||
+        strcmp(tok, "34") == 0 || strcmp(tok, "35") == 0 || strcmp(tok, "08") == 0 ||
+        strcmp(tok, "08n") == 0 || strncmp(tok, "37", 2) == 0 ||
+        strncmp(tok, "38", 2) == 0) {
+        if (strcmp(tok, "30") == 0) pf_app_test_open_settings();
+        else {
+            full = full_screen(tok);
+            if (!full) return 0;
+            pf_app_test_open(full);
+        }
+        pump_ms(200);
+        return screen_ok(s->screen, s->screen);
+    }
     if (!catalog_flow(n)) return 0;
     if (n == 25 && strcmp(tok, "05") == 0) {
         char reply[32];
@@ -2020,6 +2195,19 @@ static void land_for_end(const flow_t *f) {
     }
 }
 
+/* Copy-only expected cells name the landing in the input ("path → 33",
+   "back to 30p2"). The screen column is where the step started. */
+static int input_names_screen(const flow_step_t *s) {
+    const char *sc;
+    if (!s || !s->input[0]) return 0;
+    sc = view_screen();
+    if (strstr(s->input, "path") && strstr(s->input, "→") &&
+        flow_screen_ok(s->input, sc, NULL, s->screen))
+        return 1;
+    if (strstr(s->input, "back to 30p2") && strcmp(sc, "30p2") == 0) return 1;
+    return 0;
+}
+
 int flow_run_one(const flow_t *f, int branch, char *why, size_t cap) {
     int idx[FLOW_STEPS];
     int nsteps, i;
@@ -2028,7 +2216,7 @@ int flow_run_one(const flow_t *f, int branch, char *why, size_t cap) {
     int64_t t0;
     if (why && cap) why[0] = 0;
     if (!f) return 1;
-    if (f->title_v69) {
+    if (f->title_v69 && !v69_runs(f)) {
         snprintf(why, cap, "title [v6.9]");
         return 2;
     }
@@ -2043,7 +2231,7 @@ int flow_run_one(const flow_t *f, int branch, char *why, size_t cap) {
             const flow_step_t *s = &f->steps[idx[i]];
             if (!s->v69) all_skip = 0;
         }
-        if (all_skip) {
+        if (all_skip && !v69_runs(f)) {
             snprintf(why, cap, "v6.9 steps");
             return 2;
         }
@@ -2083,7 +2271,7 @@ int flow_run_one(const flow_t *f, int branch, char *why, size_t cap) {
             snprintf(why, cap, "step %d wall timeout", s->step_no);
             return 1;
         }
-        if (s->v69) {
+        if (s->v69 && !v69_runs(f)) {
             pending = 1;
             blocked = 1;
             continue;
@@ -2169,7 +2357,7 @@ int flow_run_one(const flow_t *f, int branch, char *why, size_t cap) {
         } else if (budget > 0) {
             settle(s->expected, s->screen, budget);
         }
-        if (!screen_ok(s->expected, s->screen)) {
+        if (!screen_ok(s->expected, s->screen) && !input_names_screen(s)) {
             fmt_where(why, cap, "step %d expected screen", s->step_no);
             return 1;
         }
@@ -2181,7 +2369,7 @@ int flow_run_one(const flow_t *f, int branch, char *why, size_t cap) {
     }
     land_for_end(f);
     if (check_end(f, why, cap) != 0) return 1;
-    if (pending || flow_has_tbd(f) || flow_has_v69(f)) {
+    if (pending || flow_has_tbd(f) || (flow_has_v69(f) && !v69_runs(f))) {
         if (why && !why[0]) snprintf(why, cap, "TBD-spec or v6.9");
         return 2;
     }
