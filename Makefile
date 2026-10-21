@@ -179,6 +179,7 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-timeset out/bi
 	@if [ -s out/tmp-new.txt ]; then echo "new /tmp/pf1007-* after make test:"; cat out/tmp-new.txt; exit 1; fi
 	./tests/check_dev_hook.sh
 	./tests/check_known_failing.sh
+	$(MAKE) frame-hook-check
 
 asan-test: out/bin/pf1007-asan out/bin/pf1007-timeset out/bin/pf1007-timeset-prod out/test-photos/wide.jpg
 	ASAN_OPTIONS=detect_stack_use_after_return=1:halt_on_error=1:detect_leaks=0 \

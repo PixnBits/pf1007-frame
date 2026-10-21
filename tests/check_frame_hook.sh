@@ -61,6 +61,14 @@ lacks() {
         echo "pf_dev_ string in $bin"
         exit 1
     fi
+    if nm -a "$bin" 2>/dev/null | grep -q pf_type_bounds_test; then
+        echo "pf_type_bounds_test symbol in $bin"
+        exit 1
+    fi
+    if strings "$bin" | grep -q pf_type_bounds_test; then
+        echo "pf_type_bounds_test string in $bin"
+        exit 1
+    fi
     if strings "$bin" | grep -q PF_DEV_SEED; then
         echo "PF_DEV_SEED in $bin"
         exit 1

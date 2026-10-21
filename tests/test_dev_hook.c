@@ -252,6 +252,14 @@ void test_dev_hook(int *n, int *fail) {
     CHECK(nsrc == 1);
     CHECK(strcmp(src.id, "smithphotos") == 0);
     CHECK(strcmp(src.kind, "synology") == 0);
+    /* Header contract: healthy only while no syno fault is armed. */
+    CHECK(pf_dev_seed_healthy() == 1);
+    CHECK(exec_line("fault syno unreachable", buf, sizeof buf) == 0);
+    CHECK(pf_dev_seed_healthy() == 0);
+    CHECK(exec_line("fault syno ok", buf, sizeof buf) == 0);
+    CHECK(pf_dev_seed_healthy() == 0);
+    CHECK(exec_line("fault clear", buf, sizeof buf) == 0);
+    CHECK(pf_dev_seed_healthy() == 1);
     CHECK(exec_line("seed source nope!", buf, sizeof buf) != 0);
     CHECK(exec_line("seed source", buf, sizeof buf) != 0);
 
