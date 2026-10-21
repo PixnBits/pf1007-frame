@@ -11,7 +11,7 @@ CFLAGS_COMMON := -std=c11 -Wall -Wextra -Wno-unused-parameter -I. -Iui -Iplatfor
 # PF_TIMESET_TEST is the host helper only. The frame helper rule does not use this.
 CFLAGS_TEST = $(CFLAGS_COMMON) -O2 $(JPEG_INC) -pthread \
 	-DPF_SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) -DPF_TIMESET_TEST -DPF_SOURCE_LIVE \
-	-DPF_BUILD_SHA=\"$(PF_BUILD_SHA)\" \
+	-DPF_TEST -DPF_BUILD_SHA=\"$(PF_BUILD_SHA)\" \
 	-DMBEDTLS_CONFIG_FILE=\"$(CURDIR)/tests/pf_mbedtls_srv_config.h\" \
 	-I$(CURDIR)/out/mbedtls/testsrv/include
 CFLAGS_LV := $(CFLAGS_COMMON) -O2 -D_GNU_SOURCE -DLV_CONF_INCLUDE_SIMPLE -Ithird_party/lvgl $(JPEG_INC) -pthread -DPF_BUILD_SHA=\"$(PF_BUILD_SHA)\"
@@ -258,7 +258,7 @@ out/obj/asan/backend/source_live.o: backend/source_live.c | $(NATIVE_JPEG)
 
 out/obj/asan/%.o: %.c | $(NATIVE_JPEG)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS_LV) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+	$(CC) $(CFLAGS_LV) -DPF_TEST -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
 		-MMD -MP -c $< -o $@
 
 out/test-photos/wide.jpg: tools/gen_test_photos.py
@@ -324,7 +324,7 @@ out/bin/pf1007-screens: $(SCREEN_OBJS) $(NATIVE_JPEG)
 
 out/obj/screen/%.o: %.c | $(NATIVE_JPEG)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS_LV) -DPF_SCREENSHOTS -MMD -MP -c $< -o $@
+	$(CC) $(CFLAGS_LV) -DPF_SCREENSHOTS -DPF_TEST -MMD -MP -c $< -o $@
 
 diff: tools/visual_diff.py
 	DESIGN_DIR="$(DESIGN_DIR)" python3 tools/visual_diff.py
@@ -442,7 +442,7 @@ FLOW_EXTRA := backend/wifi_wpa.c backend/wpa_ctrl.c backend/network.c backend/so
 	platform/dev_hook_ui.c ui/app.c
 FLOW_BASE_OBJS := $(patsubst %.c,out/obj/screen/%.o,$(FLOW_BASE))
 FLOW_EXTRA_OBJS := $(patsubst %.c,out/obj/flow/%.o,$(FLOW_EXTRA))
-CFLAGS_FLOW := $(CFLAGS_LV) -DPF_SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) -DPF_DEV_HOOK \
+CFLAGS_FLOW := $(CFLAGS_LV) -DPF_SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) -DPF_DEV_HOOK -DPF_TEST \
 	-DMBEDTLS_CONFIG_FILE=\"$(CURDIR)/tests/pf_mbedtls_srv_config.h\" \
 	-I$(CURDIR)/out/mbedtls/testsrv/include
 

@@ -64,6 +64,12 @@ int pf_dev_fault_wifi_scan(char *ssid, size_t cap, int *sec, int *hidden, int *n
    *link is a be_link_result_t value. Writes or removes synology.state
    when the config directory already exists. */
 int pf_dev_fault_take_link(int *link);
+/* 1 when a seeded source has no explicit syno fault. The state file may
+   still say the fetcher failed. Production builds do not compile this. */
+int pf_dev_seed_healthy(void);
+/* 1 force the sync chip, 0 force it down, -1 read synology.state.
+   An armed non-ok fault is 1 even when fail_count is 0. */
+int pf_dev_fault_sync_problem(void);
 int pf_dev_fault_clock_closed(void);
 int pf_dev_fault_clock_night(void);
 

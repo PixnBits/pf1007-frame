@@ -25,12 +25,11 @@ static int sim_hook_up(void) {
         if (mkdir("out", 0755) != 0 && errno != EEXIST) return -1;
         if (mkdir("out/sim-run", 0700) != 0 && errno != EEXIST) return -1;
         if (setenv("PF_RUN_DIR", "out/sim-run", 1) != 0) return -1;
-        run = "out/sim-run";
-    } else if (pf_dev_hook_prepare_run() != 0) {
-        return -1;
-    } else {
-        run = getenv("PF_RUN_DIR");
     }
+    /* Same owner, mode 0700, and not-a-symlink check as an explicit run dir.
+       A bad existing directory is refused. It is not chmodded into compliance. */
+    if (pf_dev_hook_prepare_run() != 0) return -1;
+    run = getenv("PF_RUN_DIR");
     return pf_dev_hook_ui_open(run);
 }
 #endif

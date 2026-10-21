@@ -368,6 +368,7 @@ void pf_type_flush(lv_obj_t *scr) {
     (void)scr;
 }
 
+#ifdef PF_TEST
 int pf_type_bounds_test(void) {
     char exact[CP_N + 1];
     char longer[CP_N + 65];
@@ -445,6 +446,7 @@ int pf_type_bounds_test(void) {
     else printf("type bounds ok\n");
     return fails ? 1 : 0;
 }
+#endif
 
 /* |width - HarfBuzz| <= 0.25 px. hb64 is the VF advance sum in 1/64 px. */
 static int near_hb(const char *what, int32_t q, int hb64) {
@@ -605,7 +607,9 @@ int pf_type_self_test(void) {
         fails += no_kern("code_l", &pf_font_code_l);
         fails += no_kern("preview", &pf_font_preview);
     }
+#ifdef PF_TEST
     if (pf_type_bounds_test() != 0) fails++;
+#endif
     (void)i;
     if (fails) fprintf(stderr, "type self-test %d failures\n", fails);
     else printf("type ok\n");

@@ -484,6 +484,12 @@ be_status_t pf_source_live_status(const char *id, be_source_status_t *out) {
     else if (owns && file.kind == PF_STATUS_CORRUPT) sync = BE_SYNC_PROBLEM;
     else if (owns && known && strcmp(file.state, "ok") != 0 && file.state[0]) sync = BE_SYNC_PROBLEM;
     else sync = BE_SYNC_READY;
+#ifdef PF_DEV_HOOK
+    /* A seeded source with no fault stays Ready. An armed failure stays a
+       problem even when the fetcher rewrites the file. */
+    if (owns && pf_dev_seed_healthy()) sync = BE_SYNC_READY;
+    else if (owns && pf_dev_fault_sync_problem() == 1) sync = BE_SYNC_PROBLEM;
+#endif
     if (owns) read_link_tail(&has_pw, out->link_tail, sizeof out->link_tail);
     if (owns && g_photo[0] &&
         (sync == BE_SYNC_READY || sync == BE_SYNC_FULL || sync == BE_SYNC_PROBLEM ||

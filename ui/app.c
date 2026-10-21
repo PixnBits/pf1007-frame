@@ -1056,6 +1056,12 @@ static int live_sync_chip(void) {
     char path[512];
     const char *dir = pf_config_dir();
     time_t now;
+#ifdef PF_DEV_HOOK
+    {
+        int forced = pf_dev_fault_sync_problem();
+        if (forced >= 0) return forced;
+    }
+#endif
     if (!dir || !dir[0]) return 0;
     snprintf(path, sizeof path, "%s/synology.state", dir);
     now = pf_clock_now();

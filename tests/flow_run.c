@@ -904,11 +904,13 @@ static int seed_f13_like_frame(void) {
         if (syno_state_settled(state, sizeof state)) {
             fprintf(stderr, "F13 repro: service wrote state=%s after %lld ms\n",
                     state, (long long)(mono_ms() - t0));
+            pf_synology_service_stop();
             return 0;
         }
         poll(NULL, 0, 100);
     }
     plant_fresh_failure();
+    pf_synology_service_stop();
     fprintf(stderr,
             "F13 repro: service wrote no settled state in 25s; planted fresh unreachable\n");
     return 0;
@@ -1903,6 +1905,10 @@ static int align_screen(const flow_t *f, const flow_step_t *s) {
     }
     if (!catalog_flow(n)) return 0;
     if (n == 25 && strcmp(tok, "05") == 0) {
+        char reply[32];
+        /* The cert fault stays armed after the state file is removed.
+           This row is a new scenario and starts from a healthy list. */
+        pf_dev_hook_exec("fault clear", reply, sizeof reply);
         pf_config_remove("synology.state");
         seed_sources_n(2);
         write_share_secret();

@@ -49,6 +49,8 @@ static int64_t g_hold_t0;
 static int g_syno_on;
 static int g_syno_link;
 static char g_syno_file[32];
+/* Seeded share, no explicit syno fault. The fetcher may still fail the file. */
+static int g_seed_ok;
 static int g_wifi;
 static int g_clock; /* 0 none, 1 closed, 2 night */
 
@@ -220,7 +222,18 @@ static void fault_clear(void) {
     g_syno_file[0] = 0;
     g_wifi = PF_DEV_WIFI_NONE;
     g_clock = 0;
+    /* A cleared fault is "no fault". A seeded source stays healthy. */
     drop_syno_file();
+}
+
+int pf_dev_seed_healthy(void) { return g_seed_ok && !g_syno_on; }
+
+/* 1 force the 20s chip, 0 force it down, -1 leave it to synology.state.
+   ok and storage_full are successful links and must not raise 20s. */
+int pf_dev_fault_sync_problem(void) {
+    if (g_syno_on) return g_syno_link == BE_LINK_OK ? 0 : 1;
+    if (g_seed_ok) return 0;
+    return -1;
 }
 
 int pf_dev_fault_wifi(void) { return g_wifi; }
@@ -254,7 +267,12 @@ int pf_dev_fault_take_link(int *link) {
         drop_syno_file();
         return 1;
     }
-    if (!g_syno_on) return 0;
+    if (!g_syno_on) {
+        if (!g_seed_ok) return 0;
+        if (link) *link = BE_LINK_OK;
+        write_syno_file("ok");
+        return 1;
+    }
     if (link) *link = g_syno_link;
     if (g_syno_file[0]) write_syno_file(g_syno_file);
     else drop_syno_file();
@@ -279,6 +297,7 @@ static int seed_source(const char *kind) {
     const char *row;
     if (!config_ready()) return -1;
     if (strcmp(kind, "none") == 0) {
+        g_seed_ok = 0;
         pf_config_remove("secrets/synology.conf");
         return pf_config_write("sources.txt", "", 0, 0);
     }
@@ -289,9 +308,14 @@ static int seed_source(const char *kind) {
         row = "smithphotos\tsynology\tSmith Photos\tsmithphotos.quickconnect.to\t1\n";
         if (pf_config_write("sources.txt", row, strlen(row), 0) != 0) return -1;
         /* Live status is PROBLEM only when this source owns the share secret. */
-        return pf_config_write("secrets/synology.conf", secret, sizeof secret - 1, 1);
+        if (pf_config_write("secrets/synology.conf", secret, sizeof secret - 1, 1) != 0)
+            return -1;
+        g_seed_ok = 1;
+        write_syno_file("ok");
+        return 0;
     }
     if (!token_ok(kind)) return -1;
+    g_seed_ok = 0;
     n = snprintf(buf, sizeof buf, "%s\t%s\t%s\t\t1\n", kind, kind, kind);
     if (n < 0 || (size_t)n >= sizeof buf) return -1;
     return pf_config_write("sources.txt", buf, (size_t)n, 0);
