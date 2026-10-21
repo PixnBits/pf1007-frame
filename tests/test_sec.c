@@ -1640,6 +1640,32 @@ static void test_published_hashes(void) {
     CHECK(!source_has("tools/frame/install-timeset.sh", "0770"));
     CHECK(!source_has("tools/frame/install-timeset.sh", "01770"));
     CHECK(source_has("tools/frame/install-timeset.sh", "-m 0755 /usr/lib/pf1007"));
+    {
+        /* CISO deploy condition: after the install line, chown, chmod 4750,
+           then fail unless the setuid bit is set, in that order. */
+        const char *seq[] = {
+            "install -o root -g pf1007 -m 4750 \"$helper\" /usr/lib/pf1007/pf1007-timeset\n",
+            "chown root:pf1007 /usr/lib/pf1007/pf1007-timeset\n",
+            "chmod 4750 /usr/lib/pf1007/pf1007-timeset\n",
+            "[ -u /usr/lib/pf1007/pf1007-timeset ] || exit 1\n",
+        };
+        FILE *sf = fopen("tools/frame/install-timeset.sh", "r");
+        static char sbuf[8192];
+        size_t sn = 0;
+        const char *at;
+        unsigned k;
+        CHECK(sf != NULL);
+        if (sf) { sn = fread(sbuf, 1, sizeof sbuf - 1, sf); fclose(sf); }
+        sbuf[sn] = 0;
+        at = sbuf;
+        for (k = 0; k < sizeof seq / sizeof seq[0]; k++) {
+            const char *hit = strstr(at, seq[k]);
+            CHECK(hit != NULL && (k == 0 || hit == at));
+            at = hit ? hit + strlen(seq[k]) : at;
+        }
+    }
+    CHECK(source_has("docs/HOOKS.md", "lists the installed mode for the helper, 4750 root pf1007"));
+    CHECK(!source_has("docs/HOOKS.md", "lists that build-tree mode"));
     CHECK(source_has("docs/HOOKS.md", "/usr/lib/pf1007 0755 root root"));
     CHECK(source_has("docs/HOOKS.md", "group pf1007 is missing"));
     CHECK(source_has("tools/frame/install-timeset.sh", "group pf1007 is missing"));
