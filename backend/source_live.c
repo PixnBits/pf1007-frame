@@ -514,12 +514,12 @@ be_status_t pf_source_live_status(const char *id, be_source_status_t *out) {
         }
     } else if (sync == BE_SYNC_PROBLEM) {
         if (file.photo_problem && file.last_ok > 0 && file.skip_n > 0)
-            pf_status_ready_line(photos, (time_t)file.last_ok, pf_clock_now(), file.skip_n,
+            pf_status_ready_line(photos, file.last_ok, pf_clock_now(), file.skip_n,
                                  out->subtitle, sizeof out->subtitle);
         else
             snprintf(out->subtitle, sizeof out->subtitle, "Problem");
     } else if (file.last_ok > 0) {
-        pf_status_ready_line(photos, (time_t)file.last_ok, pf_clock_now(), 0, out->subtitle,
+        pf_status_ready_line(photos, file.last_ok, pf_clock_now(), 0, out->subtitle,
                              sizeof out->subtitle);
     } else {
         pf_status_ready_line(photos, 0, 0, 0, out->subtitle, sizeof out->subtitle);

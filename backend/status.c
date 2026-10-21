@@ -5,6 +5,7 @@
 
 #include <ctype.h>
 #include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,15 +31,25 @@ static int state_char(unsigned char c) {
     return key_char(c);
 }
 
-static int parse_i(const char *s, long *out) {
+static int parse_i(const char *s, long long *out) {
     char *end = NULL;
-    long v;
-    if (!s || !s[0]) return -1;
+    long long v;
+    if (!s || !s[0] || !out) return -1;
     if (s[0] == '-' && !isdigit((unsigned char)s[1])) return -1;
     if (s[0] != '-' && !isdigit((unsigned char)s[0])) return -1;
-    v = strtol(s, &end, 10);
-    if (!end || *end) return -1;
+    errno = 0;
+    v = strtoll(s, &end, 10);
+    if (!end || end == s || *end || errno) return -1;
     *out = v;
+    return 0;
+}
+
+/* 0 when v fits in time_t. Negatives are rejected unless allow_neg. */
+static int time_ok(long long v, int allow_neg, time_t *out) {
+    if (!out) return -1;
+    if (!allow_neg && v < 0) return -1;
+    if ((long long)(time_t)v != v) return -1;
+    *out = (time_t)v;
     return 0;
 }
 
@@ -59,7 +70,7 @@ int pf_sync_file_parse(const char *text, size_t n, time_t now, pf_sync_file_t *o
     int have_state = 0, have_back = 0, have_fail = 0, have_skip = 0;
     int have_since = 0, have_photo = 0;
     int saw_last = 0, saw_prog = 0, saw_total = 0;
-    long prog_raw = -1;
+    long long prog_raw = -1;
     size_t i = 0;
     if (!out) return -1;
     zero_file(out);
@@ -133,7 +144,7 @@ int pf_sync_file_parse(const char *text, size_t n, time_t now, pf_sync_file_t *o
             out->state[vlen] = 0;
             have_state = 1;
         } else if (klen == 13 && memcmp(key, "backoff_until", 13) == 0) {
-            long v = 0;
+            long long v = 0;
             char tmp[48];
             if (vlen >= sizeof tmp) {
                 out->kind = PF_STATUS_CORRUPT;
@@ -141,14 +152,13 @@ int pf_sync_file_parse(const char *text, size_t n, time_t now, pf_sync_file_t *o
             }
             memcpy(tmp, val, vlen);
             tmp[vlen] = 0;
-            if (parse_i(tmp, &v) != 0) {
+            if (parse_i(tmp, &v) != 0 || time_ok(v, 1, &out->backoff_until) != 0) {
                 out->kind = PF_STATUS_CORRUPT;
                 return 0;
             }
-            out->backoff_until = v;
             have_back = 1;
         } else if (klen == 10 && memcmp(key, "fail_count", 10) == 0) {
-            long v = 0;
+            long long v = 0;
             char tmp[32];
             if (vlen >= sizeof tmp) {
                 out->kind = PF_STATUS_CORRUPT;
@@ -163,7 +173,7 @@ int pf_sync_file_parse(const char *text, size_t n, time_t now, pf_sync_file_t *o
             out->fail_count = (int)v;
             have_fail = 1;
         } else if (klen == 6 && memcmp(key, "skip_n", 6) == 0) {
-            long v = 0;
+            long long v = 0;
             char tmp[32];
             if (vlen >= sizeof tmp) {
                 out->kind = PF_STATUS_CORRUPT;
@@ -178,7 +188,7 @@ int pf_sync_file_parse(const char *text, size_t n, time_t now, pf_sync_file_t *o
             out->skip_n = (int)v;
             have_skip = 1;
         } else if (klen == 10 && memcmp(key, "skip_since", 10) == 0) {
-            long v = 0;
+            long long v = 0;
             char tmp[48];
             if (vlen >= sizeof tmp) {
                 out->kind = PF_STATUS_CORRUPT;
@@ -186,14 +196,13 @@ int pf_sync_file_parse(const char *text, size_t n, time_t now, pf_sync_file_t *o
             }
             memcpy(tmp, val, vlen);
             tmp[vlen] = 0;
-            if (parse_i(tmp, &v) != 0) {
+            if (parse_i(tmp, &v) != 0 || time_ok(v, 1, &out->skip_since) != 0) {
                 out->kind = PF_STATUS_CORRUPT;
                 return 0;
             }
-            out->skip_since = v;
             have_since = 1;
         } else if (klen == 13 && memcmp(key, "photo_problem", 13) == 0) {
-            long v = 0;
+            long long v = 0;
             char tmp[16];
             if (vlen >= sizeof tmp) {
                 out->kind = PF_STATUS_CORRUPT;
@@ -208,7 +217,7 @@ int pf_sync_file_parse(const char *text, size_t n, time_t now, pf_sync_file_t *o
             out->photo_problem = (int)v;
             have_photo = 1;
         } else if (klen == 7 && memcmp(key, "last_ok", 7) == 0) {
-            long v = 0;
+            long long v = 0;
             char tmp[48];
             if (vlen >= sizeof tmp) {
                 out->kind = PF_STATUS_CORRUPT;
@@ -216,14 +225,13 @@ int pf_sync_file_parse(const char *text, size_t n, time_t now, pf_sync_file_t *o
             }
             memcpy(tmp, val, vlen);
             tmp[vlen] = 0;
-            if (parse_i(tmp, &v) != 0 || v < 0) {
+            if (parse_i(tmp, &v) != 0 || time_ok(v, 0, &out->last_ok) != 0) {
                 out->kind = PF_STATUS_CORRUPT;
                 return 0;
             }
-            out->last_ok = v;
             saw_last = 1;
         } else if (klen == 11 && memcmp(key, "in_progress", 11) == 0) {
-            long v = 0;
+            long long v = 0;
             char tmp[32];
             if (vlen >= sizeof tmp) {
                 out->kind = PF_STATUS_CORRUPT;
@@ -238,7 +246,7 @@ int pf_sync_file_parse(const char *text, size_t n, time_t now, pf_sync_file_t *o
             prog_raw = v;
             saw_prog = 1;
         } else if (klen == 5 && memcmp(key, "total", 5) == 0) {
-            long v = 0;
+            long long v = 0;
             char tmp[32];
             if (vlen >= sizeof tmp) {
                 out->kind = PF_STATUS_CORRUPT;
@@ -253,7 +261,7 @@ int pf_sync_file_parse(const char *text, size_t n, time_t now, pf_sync_file_t *o
             out->total = (int)v;
             saw_total = 1;
         } else if (klen == 7 && memcmp(key, "syncing", 7) == 0) {
-            long v = 0;
+            long long v = 0;
             char tmp[16];
             if (vlen >= sizeof tmp) {
                 out->kind = PF_STATUS_CORRUPT;
@@ -267,7 +275,7 @@ int pf_sync_file_parse(const char *text, size_t n, time_t now, pf_sync_file_t *o
             }
             out->syncing = (int)v;
         } else if (klen == 9 && memcmp(key, "bad_since", 9) == 0) {
-            long v = 0;
+            long long v = 0;
             char tmp[48];
             if (vlen >= sizeof tmp) {
                 out->kind = PF_STATUS_CORRUPT;
@@ -275,13 +283,12 @@ int pf_sync_file_parse(const char *text, size_t n, time_t now, pf_sync_file_t *o
             }
             memcpy(tmp, val, vlen);
             tmp[vlen] = 0;
-            if (parse_i(tmp, &v) != 0 || v < 0) {
+            if (parse_i(tmp, &v) != 0 || time_ok(v, 0, &out->bad_since) != 0) {
                 out->kind = PF_STATUS_CORRUPT;
                 return 0;
             }
-            out->bad_since = v;
         } else if (klen == 10 && memcmp(key, "sync_fails", 10) == 0) {
-            long v = 0;
+            long long v = 0;
             char tmp[32];
             if (vlen >= sizeof tmp) {
                 out->kind = PF_STATUS_CORRUPT;
@@ -295,7 +302,7 @@ int pf_sync_file_parse(const char *text, size_t n, time_t now, pf_sync_file_t *o
             }
             out->sync_fails = (int)v;
         } else if (klen == 11 && memcmp(key, "unsupported", 11) == 0) {
-            long v = 0;
+            long long v = 0;
             char tmp[32];
             if (vlen >= sizeof tmp) {
                 out->kind = PF_STATUS_CORRUPT;
@@ -328,8 +335,8 @@ int pf_sync_file_parse(const char *text, size_t n, time_t now, pf_sync_file_t *o
         return 0;
     }
     out->kind = PF_STATUS_OK;
-    if (out->last_ok > 0 && now > 0 && (long)now >= out->last_ok &&
-        (long)now - out->last_ok >= PF_STATUS_STALE_S)
+    if (out->last_ok > 0 && now > 0 && now >= out->last_ok &&
+        now - out->last_ok >= PF_STATUS_STALE_S)
         out->kind = PF_STATUS_STALE;
     return 0;
 }
@@ -383,8 +390,8 @@ int pf_status_chip_problem(const pf_sync_file_t *f, int recent_fails, time_t now
     if (recent_fails >= 3) return 1;
     if (!known_failure(f->state)) return 0;
     if (f->fail_count >= 2 || f->sync_fails >= 2) return 1;
-    if (f->bad_since > 0 && now >= (time_t)f->bad_since &&
-        now - (time_t)f->bad_since >= PF_STATUS_BAD_S)
+    if (f->bad_since > 0 && now >= f->bad_since &&
+        now - f->bad_since >= PF_STATUS_BAD_S)
         return 1;
     return 0;
 }

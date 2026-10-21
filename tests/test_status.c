@@ -6,6 +6,7 @@
 #include "prescale_run.h"
 #include "slide.h"
 #include "status.h"
+#include "src/net/clock.h"
 #include "src/sources/synology.h"
 
 #include <errno.h>
@@ -218,11 +219,11 @@ static void test_status_parse_stale(void) {
     pf_sync_file_t f;
     char text[256];
     time_t now = 1700000000;
-    snprintf(text, sizeof text, "%slast_ok=%ld\n", k_six, (long)(now - 21600));
+    snprintf(text, sizeof text, "%slast_ok=%lld\n", k_six, (long long)(now - 21600));
     CHECK(pf_sync_file_parse(text, strlen(text), now, &f) == 0);
     CHECK(f.kind == PF_STATUS_STALE);
-    CHECK(f.last_ok == (long)(now - 21600));
-    snprintf(text, sizeof text, "%slast_ok=%ld\n", k_six, (long)(now - 21599));
+    CHECK(f.last_ok == now - 21600);
+    snprintf(text, sizeof text, "%slast_ok=%lld\n", k_six, (long long)(now - 21599));
     CHECK(pf_sync_file_parse(text, strlen(text), now, &f) == 0);
     CHECK(f.kind == PF_STATUS_OK);
     CHECK(pf_status_chip_problem(&f, 0, now) == 0);
@@ -400,9 +401,9 @@ static void test_status_chip_rules(void) {
     f.sync_fails = 2;
     CHECK(pf_status_chip_problem(&f, 0, now) == 1);
     f.sync_fails = 0;
-    f.bad_since = (long)(now - 1800);
+    f.bad_since = now - 1800;
     CHECK(pf_status_chip_problem(&f, 0, now) == 1);
-    f.bad_since = (long)(now - 1799);
+    f.bad_since = now - 1799;
     CHECK(pf_status_chip_problem(&f, 0, now) == 0);
     fill_ok(&f);
     snprintf(f.state, sizeof f.state, "need_config");
@@ -807,6 +808,557 @@ static void test_prescale_limits(void) {
     rm_tree(dir);
 }
 
+/* Unix seconds past signed 32-bit time, used by the Y2038 cases. */
+static time_t g_y2038_now;
+
+static time_t y2038_now(void) { return g_y2038_now; }
+
+static char *slurp(const char *path) {
+    FILE *f = fopen(path, "rb");
+    long sz;
+    char *buf;
+    size_t n;
+    if (!f) return NULL;
+    if (fseek(f, 0, SEEK_END) != 0) {
+        fclose(f);
+        return NULL;
+    }
+    sz = ftell(f);
+    if (sz < 0 || sz > 2 * 1024 * 1024) {
+        fclose(f);
+        return NULL;
+    }
+    if (fseek(f, 0, SEEK_SET) != 0) {
+        fclose(f);
+        return NULL;
+    }
+    buf = (char *)malloc((size_t)sz + 1);
+    if (!buf) {
+        fclose(f);
+        return NULL;
+    }
+    n = fread(buf, 1, (size_t)sz, f);
+    fclose(f);
+    if (n != (size_t)sz) {
+        free(buf);
+        return NULL;
+    }
+    buf[sz] = 0;
+    return buf;
+}
+
+static int key_is_lld(const char *buf, const char *key) {
+    char want[64];
+    char bare[64];
+    const char *p;
+    size_t bare_n;
+    snprintf(want, sizeof want, "%s=%%lld", key);
+    if (!strstr(buf, want)) return 0;
+    snprintf(bare, sizeof bare, "%s=%%ld", key);
+    bare_n = strlen(bare);
+    p = buf;
+    while ((p = strstr(p, bare)) != NULL) {
+        if (p[bare_n] != 'l') return 0;
+        p += bare_n;
+    }
+    return 1;
+}
+
+static int has_bare_strtol(const char *buf) {
+    const char *p = buf;
+    while ((p = strstr(p, "strtol")) != NULL) {
+        if (strncmp(p, "strtoll", 7) != 0 && strncmp(p, "strtoul", 7) != 0 &&
+            strncmp(p, "strtoull", 8) != 0)
+            return 1;
+        p += 6;
+    }
+    return 0;
+}
+
+static void test_y2038_parse(void) {
+    pf_sync_file_t f;
+    char text[640];
+    char neg[256];
+    const time_t back = (time_t)2208988800LL;
+    const time_t skip = (time_t)2300000000LL;
+    const time_t last = (time_t)2423259324LL;
+    const time_t bad = (time_t)2210000000LL;
+    const char *old =
+        "state=ok\n"
+        "backoff_until=2147483647\n"
+        "fail_count=1\n"
+        "skip_n=2\n"
+        "skip_since=1699996400\n"
+        "photo_problem=0\n"
+        "last_ok=1699990000\n"
+        "in_progress=3\n"
+        "total=10\n"
+        "syncing=0\n"
+        "bad_since=1690000000\n"
+        "sync_fails=1\n"
+        "unsupported=0\n";
+    const char *overflow =
+        "state=wrong_password\n"
+        "backoff_until=99999999999999999999\n"
+        "fail_count=1\n"
+        "skip_n=0\n"
+        "skip_since=0\n"
+        "photo_problem=0\n";
+    snprintf(text, sizeof text,
+             "state=wrong_password\n"
+             "backoff_until=%lld\n"
+             "fail_count=2\n"
+             "skip_n=4\n"
+             "skip_since=%lld\n"
+             "photo_problem=1\n"
+             "last_ok=%lld\n"
+             "in_progress=3\n"
+             "total=9\n"
+             "syncing=0\n"
+             "bad_since=%lld\n"
+             "sync_fails=2\n"
+             "unsupported=1\n",
+             (long long)back, (long long)skip, (long long)last, (long long)bad);
+    CHECK(pf_sync_file_parse(text, strlen(text), last, &f) == 0);
+    CHECK(f.kind == PF_STATUS_OK);
+    CHECK(f.backoff_until == back);
+    CHECK(f.skip_since == skip);
+    CHECK(f.last_ok == last);
+    CHECK(f.bad_since == bad);
+    CHECK(f.fail_count == 2);
+    CHECK(f.skip_n == 4);
+    CHECK(f.photo_problem == 1);
+    CHECK(strcmp(f.state, "wrong_password") == 0);
+    snprintf(text, sizeof text, "%slast_ok=%lld\n", k_six, (long long)(last - 21600));
+    CHECK(pf_sync_file_parse(text, strlen(text), last, &f) == 0);
+    CHECK(f.kind == PF_STATUS_STALE);
+    CHECK(f.last_ok == last - 21600);
+    snprintf(text, sizeof text, "%slast_ok=%lld\n", k_six, (long long)(last - 21599));
+    CHECK(pf_sync_file_parse(text, strlen(text), last, &f) == 0);
+    CHECK(f.kind == PF_STATUS_OK);
+    CHECK(f.last_ok == last - 21599);
+    snprintf(text, sizeof text, "%slast_ok=%lld\n", k_six, (long long)back);
+    CHECK(pf_sync_file_parse(text, strlen(text), back + 21600, &f) == 0);
+    CHECK(f.kind == PF_STATUS_STALE);
+    CHECK(f.last_ok == back);
+    CHECK(pf_sync_file_parse(text, strlen(text), back + 21599, &f) == 0);
+    CHECK(f.kind == PF_STATUS_OK);
+    CHECK(f.last_ok == back);
+    snprintf(text, sizeof text, "%slast_ok=2147483648\n", k_six);
+    CHECK(pf_sync_file_parse(text, strlen(text), (time_t)2147483648LL, &f) == 0);
+    CHECK(f.kind == PF_STATUS_OK);
+    CHECK(f.last_ok == (time_t)2147483648LL);
+    fill_ok(&f);
+    snprintf(f.state, sizeof f.state, "wrong_password");
+    f.bad_since = last - 1800;
+    CHECK(pf_status_chip_problem(&f, 0, last) == 1);
+    f.bad_since = last - 1799;
+    CHECK(pf_status_chip_problem(&f, 0, last) == 0);
+    CHECK(pf_sync_file_parse(old, strlen(old), (time_t)1700001000LL, &f) == 0);
+    CHECK(f.kind == PF_STATUS_OK);
+    CHECK(f.backoff_until == (time_t)2147483647LL);
+    CHECK(f.fail_count == 1);
+    CHECK(f.skip_n == 2);
+    CHECK(f.skip_since == (time_t)1699996400LL);
+    CHECK(f.photo_problem == 0);
+    CHECK(f.last_ok == (time_t)1699990000LL);
+    CHECK(f.in_progress == 3);
+    CHECK(f.total == 10);
+    CHECK(f.syncing == 0);
+    CHECK(f.bad_since == (time_t)1690000000LL);
+    CHECK(f.sync_fails == 1);
+    CHECK(f.unsupported == 0);
+    CHECK(strcmp(f.state, "ok") == 0);
+    CHECK(pf_sync_file_parse(overflow, strlen(overflow), 1000, &f) == 0);
+    CHECK(f.kind == PF_STATUS_CORRUPT);
+    snprintf(neg, sizeof neg, "%slast_ok=-1\n", k_six);
+    CHECK(pf_sync_file_parse(neg, strlen(neg), 1000, &f) == 0);
+    CHECK(f.kind == PF_STATUS_CORRUPT);
+}
+
+static void test_y2038_source_formats(void) {
+    char *sy = slurp("src/sources/synology.c");
+    char *st = slurp("backend/status.c");
+    CHECK(sy != NULL && st != NULL);
+    if (!sy || !st) {
+        free(sy);
+        free(st);
+        return;
+    }
+    CHECK(key_is_lld(sy, "backoff_until"));
+    CHECK(key_is_lld(sy, "skip_since"));
+    CHECK(key_is_lld(sy, "last_ok"));
+    CHECK(key_is_lld(sy, "bad_since"));
+    CHECK(strstr(sy, "strtoll") != NULL);
+    CHECK(strstr(sy, "(long)pf_clock_now") == NULL);
+    CHECK(strstr(st, "strtoll") != NULL);
+    CHECK(!has_bare_strtol(st));
+    CHECK(strstr(st, "(long)now") == NULL);
+    free(sy);
+    free(st);
+}
+
+static void test_y2038_roundtrip(void) {
+    char dir[] = "/tmp/pf1007-y2038-XXXXXX";
+    char photo[320], resolv[320], path[320], body[1024], got[1024], saved[512];
+    const char *prev;
+    pf_sy_cfg cfg;
+    pf_sync_file_t f;
+    int rc;
+    const time_t back = (time_t)2208988800LL;
+    const time_t skip = (time_t)2300000000LL;
+    const time_t last = (time_t)2423259324LL;
+    const time_t bad = (time_t)2210000000LL;
+    prev = pf_config_dir();
+    snprintf(saved, sizeof saved, "%s", prev ? prev : "");
+    if (!mkdtemp(dir)) {
+        CHECK(0);
+        return;
+    }
+    snprintf(photo, sizeof photo, "%s/photos", dir);
+    snprintf(resolv, sizeof resolv, "%s/resolv.conf", dir);
+    snprintf(path, sizeof path, "%s/synology.state", dir);
+    CHECK(mkdir(photo, 0700) == 0);
+    CHECK(write_all(resolv, "# no nameserver\n") == 0);
+    snprintf(body, sizeof body,
+             "state=seeded\n"
+             "backoff_until=%lld\n"
+             "fail_count=2\n"
+             "skip_n=4\n"
+             "skip_since=%lld\n"
+             "photo_problem=1\n"
+             "last_ok=%lld\n"
+             "in_progress=3\n"
+             "total=9\n"
+             "syncing=0\n"
+             "bad_since=%lld\n"
+             "sync_fails=2\n"
+             "unsupported=1\n",
+             (long long)back, (long long)skip, (long long)last, (long long)bad);
+    CHECK(write_all(path, body) == 0);
+    pf_config_set_dir(dir);
+    g_y2038_now = back - 1;
+    pf_clock_test_hooks(y2038_now, NULL);
+    memset(&cfg, 0, sizeof cfg);
+    snprintf(cfg.qc_id, sizeof cfg.qc_id, "share1");
+    snprintf(cfg.sharing_id, sizeof cfg.sharing_id, "AbCdEf");
+    snprintf(cfg.password, sizeof cfg.password, "secret");
+    snprintf(cfg.photo_dir, sizeof cfg.photo_dir, "%s", photo);
+    snprintf(cfg.resolv_path, sizeof cfg.resolv_path, "%s", resolv);
+    rc = pf_synology_sync_once(&cfg);
+    CHECK(rc == PF_SY_WRONG_PASSWORD);
+    CHECK(read_all(path, got, sizeof got) > 0);
+    CHECK(strstr(got, "backoff_until=2208988800\n") != NULL);
+    CHECK(strstr(got, "skip_since=2300000000\n") != NULL);
+    CHECK(strstr(got, "last_ok=2423259324\n") != NULL);
+    CHECK(strstr(got, "bad_since=2210000000\n") != NULL);
+    CHECK(pf_sync_file_load(path, g_y2038_now, &f) == 0);
+    CHECK(f.kind == PF_STATUS_OK);
+    CHECK(f.backoff_until == back);
+    CHECK(f.skip_since == skip);
+    CHECK(f.last_ok == last);
+    CHECK(f.bad_since == bad);
+    CHECK(f.fail_count == 2);
+    CHECK(strcmp(f.state, "wrong_password") == 0);
+    g_y2038_now = back + 1;
+    snprintf(cfg.password, sizeof cfg.password, "secret");
+    rc = pf_synology_sync_once(&cfg);
+    CHECK(rc == PF_SY_NO_RESOLVER);
+    CHECK(pf_sync_file_load(path, g_y2038_now, &f) == 0);
+    CHECK(f.backoff_until == 0);
+    CHECK(f.last_ok == last);
+    CHECK(f.skip_since == skip);
+    CHECK(f.bad_since == bad);
+    CHECK(strcmp(f.state, "no_resolver") == 0);
+    snprintf(body, sizeof body,
+             "state=wrong_password\n"
+             "backoff_until=99999999999999999999\n"
+             "fail_count=1\n"
+             "skip_n=0\n"
+             "skip_since=0\n"
+             "photo_problem=0\n");
+    CHECK(write_all(path, body) == 0);
+    snprintf(cfg.password, sizeof cfg.password, "secret");
+    g_y2038_now = back;
+    rc = pf_synology_sync_once(&cfg);
+    CHECK(rc == PF_SY_NO_RESOLVER);
+    CHECK(pf_sync_file_load(path, g_y2038_now, &f) == 0);
+    CHECK(f.backoff_until == 0);
+    CHECK(strcmp(f.state, "no_resolver") == 0);
+    pf_clock_test_hooks(NULL, NULL);
+    if (saved[0]) pf_config_set_dir(saved);
+    rm_tree(dir);
+}
+
+enum { PF_BUILD_LINE = 16384, PF_BUILD_RECIPE = 16384 };
+
+typedef struct {
+    int obj_rules;
+    int bin_rules;
+    int bad;
+    int arm_lines;
+    int have_def;
+    char bad_name[192];
+} frame_scan_t;
+
+static int next_logical(const char **pp, char *out, size_t cap) {
+    const char *p = *pp;
+    size_t n = 0;
+    if (!p || !*p) return 0;
+    while (*p) {
+        if (*p == '\\' && p[1] == '\n') {
+            if (n + 1 >= cap) return -1;
+            out[n++] = ' ';
+            p += 2;
+            continue;
+        }
+        if (*p == '\\' && p[1] == '\r' && p[2] == '\n') {
+            if (n + 1 >= cap) return -1;
+            out[n++] = ' ';
+            p += 3;
+            continue;
+        }
+        if (*p == '\n') {
+            p++;
+            break;
+        }
+        if (*p != '\r') {
+            if (n + 1 >= cap) return -1;
+            out[n++] = *p;
+        }
+        p++;
+    }
+    out[n] = 0;
+    *pp = p;
+    return 1;
+}
+
+static int append_text(char *dst, size_t *n, size_t cap, const char *src) {
+    size_t k = strlen(src);
+    if (*n + k + 2 >= cap) return -1;
+    if (*n) dst[(*n)++] = '\n';
+    memcpy(dst + *n, src, k);
+    *n += k;
+    dst[*n] = 0;
+    return 0;
+}
+
+static int has_flag_c(const char *s) {
+    const char *p = s;
+    while ((p = strstr(p, "-c")) != NULL) {
+        char prev = (p == s) ? ' ' : p[-1];
+        char next = p[2];
+        if ((prev == ' ' || prev == '\t') &&
+            (next == ' ' || next == '\t' || next == 0 || next == '\n'))
+            return 1;
+        p += 2;
+    }
+    return 0;
+}
+
+static int has_c_source(const char *s) {
+    const char *p = s;
+    while ((p = strstr(p, ".c")) != NULL) {
+        char prev = (p == s) ? ' ' : p[-1];
+        char next = p[2];
+        if (prev != '.' && (next == ' ' || next == '\t' || next == 0 || next == '\n' || next == '\\'))
+            return 1;
+        p += 2;
+    }
+    return 0;
+}
+
+static int recipe_compiles_c(const char *s) {
+    int cc;
+    if (!s) return 0;
+    cc = strstr(s, "$(CC)") || strstr(s, "gcc") || strstr(s, "clang");
+    if (!cc) return 0;
+    return has_flag_c(s) || has_c_source(s);
+}
+
+static int recipe_has_time(const char *s) {
+    return s && (strstr(s, "$(FRAME_TIME_CFLAGS)") || strstr(s, "-D_TIME_BITS=64"));
+}
+
+static int is_frame_obj(const char *w, size_t n) {
+    static const char pfx[] = "out/obj/frame/";
+    if (n < sizeof pfx - 1 + 2) return 0;
+    if (memcmp(w, pfx, sizeof pfx - 1) != 0) return 0;
+    return w[n - 2] == '.' && w[n - 1] == 'o';
+}
+
+static int is_frame_bin(const char *w, size_t n) {
+    static const char pfx[] = "out/frame/";
+    if (n <= sizeof pfx - 1) return 0;
+    if (memcmp(w, pfx, sizeof pfx - 1) != 0) return 0;
+    return w[n - 1] != '/';
+}
+
+static void note_bad(frame_scan_t *sc, const char *name) {
+    sc->bad++;
+    if (!sc->bad_name[0]) snprintf(sc->bad_name, sizeof sc->bad_name, "%s", name ? name : "?");
+}
+
+static void consider_target_word(frame_scan_t *sc, const char *w, size_t n, const char *recipe) {
+    char name[192];
+    int obj = is_frame_obj(w, n);
+    int bin = !obj && is_frame_bin(w, n);
+    if (!obj && !bin) return;
+    if (!recipe_compiles_c(recipe)) return;
+    if (n >= sizeof name) n = sizeof name - 1;
+    memcpy(name, w, n);
+    name[n] = 0;
+    if (!recipe_has_time(recipe)) {
+        note_bad(sc, name);
+        return;
+    }
+    if (obj) sc->obj_rules++;
+    else sc->bin_rules++;
+}
+
+static void consider_rule(frame_scan_t *sc, const char *target, const char *recipe) {
+    const char *p = target;
+    if (!target) return;
+    while (*p) {
+        const char *w;
+        size_t n;
+        while (*p == ' ' || *p == '\t') p++;
+        if (!*p) break;
+        w = p;
+        while (*p && *p != ' ' && *p != '\t') p++;
+        n = (size_t)(p - w);
+        consider_target_word(sc, w, n, recipe);
+    }
+}
+
+static int copy_target(const char *s, char *left, size_t left_n) {
+    const char *p = s;
+    const char *colon = NULL;
+    const char *start;
+    const char *end;
+    size_t n;
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p == '#' || *p == 0) return 0;
+    start = p;
+    for (; *p && *p != '#'; p++) {
+        if (*p == '=') return 0;
+        if (*p == ':' && p[1] == '=') return 0;
+        if (*p == ':') {
+            colon = p;
+            break;
+        }
+    }
+    if (!colon) return 0;
+    end = colon;
+    while (end > start && (end[-1] == ' ' || end[-1] == '\t')) end--;
+    n = (size_t)(end - start);
+    if (n == 0 || n + 1 > left_n) return 0;
+    memcpy(left, start, n);
+    left[n] = 0;
+    return 1;
+}
+
+static int is_frame_time_def(const char *s) {
+    const char *p = s;
+    while (*p == ' ' || *p == '\t') p++;
+    if (strncmp(p, "FRAME_TIME_CFLAGS", 17) != 0) return 0;
+    p += 17;
+    while (*p == ' ' || *p == '\t') p++;
+    return *p == ':' || *p == '=' || *p == '?';
+}
+
+static int is_arm_cflags(const char *s) {
+    if (!strstr(s, "CMAKE_C_FLAGS")) return 0;
+    return strstr(s, "CMAKE_SYSTEM_PROCESSOR=arm") || strstr(s, "mfpu=neon") ||
+           strstr(s, "gnueabihf");
+}
+
+static int shell_writes_frame_c(const char *s) {
+    int path = strstr(s, "out/obj/frame/") || strstr(s, "out/frame/");
+    int cc = strstr(s, "$(CC)") || strstr(s, "gcc") || strstr(s, "CMAKE_C_FLAGS");
+    if (!path || !cc) return 0;
+    return recipe_compiles_c(s) || strstr(s, ".c") || strstr(s, "CMAKE_C_FLAGS");
+}
+
+static int scan_build_file(const char *path, frame_scan_t *sc, int make_rules) {
+    char *text = slurp(path);
+    const char *p;
+    char line[PF_BUILD_LINE];
+    char target[1024];
+    char recipe[PF_BUILD_RECIPE];
+    size_t recipe_n = 0;
+    int have = 0;
+    int rc;
+    if (!text) return -1;
+    p = text;
+    target[0] = 0;
+    recipe[0] = 0;
+    while ((rc = next_logical(&p, line, sizeof line)) != 0) {
+        if (rc < 0) {
+            free(text);
+            return -1;
+        }
+        if (make_rules && line[0] == '\t') {
+            if (have && append_text(recipe, &recipe_n, sizeof recipe, line) != 0) {
+                free(text);
+                return -1;
+            }
+            continue;
+        }
+        if (make_rules && have) {
+            consider_rule(sc, target, recipe);
+            have = 0;
+            recipe_n = 0;
+            recipe[0] = 0;
+            target[0] = 0;
+        }
+        if (is_frame_time_def(line)) {
+            sc->have_def = 1;
+            if (!strstr(line, "-D_TIME_BITS=64 -D_FILE_OFFSET_BITS=64")) note_bad(sc, "FRAME_TIME_CFLAGS");
+        }
+        if (!make_rules && is_arm_cflags(line)) {
+            if (!strstr(line, "-D_TIME_BITS=64") || !strstr(line, "-D_FILE_OFFSET_BITS=64"))
+                note_bad(sc, "armhf CMAKE_C_FLAGS");
+            else
+                sc->arm_lines++;
+        }
+        if (!make_rules && shell_writes_frame_c(line) && !recipe_has_time(line))
+            note_bad(sc, "shell frame compile");
+        if (make_rules && copy_target(line, target, sizeof target)) {
+            have = 1;
+            recipe_n = 0;
+            recipe[0] = 0;
+        }
+    }
+    if (make_rules && have) consider_rule(sc, target, recipe);
+    free(text);
+    return 0;
+}
+
+static void test_frame_time_bits(void) {
+    frame_scan_t sc;
+    frame_scan_t arm;
+    memset(&sc, 0, sizeof sc);
+    CHECK(scan_build_file("Makefile", &sc, 1) == 0);
+    if (sc.bad) fprintf(stderr, "frame time flag missing: %s\n", sc.bad_name);
+    if (sc.obj_rules < 5 || sc.bin_rules < 2)
+        fprintf(stderr, "frame C rules: obj %d bin %d\n", sc.obj_rules, sc.bin_rules);
+    CHECK(sc.have_def == 1);
+    CHECK(sc.bad == 0);
+    CHECK(sc.obj_rules >= 5);
+    CHECK(sc.bin_rules >= 2);
+    memset(&arm, 0, sizeof arm);
+    CHECK(scan_build_file("tools/build_mbedtls.sh", &arm, 0) == 0);
+    if (arm.bad) fprintf(stderr, "mbedtls time flag missing: %s\n", arm.bad_name);
+    CHECK(arm.bad == 0);
+    CHECK(arm.arm_lines >= 1);
+    memset(&arm, 0, sizeof arm);
+    CHECK(scan_build_file("tools/build_jpeg.sh", &arm, 0) == 0);
+    if (arm.bad) fprintf(stderr, "jpeg time flag missing: %s\n", arm.bad_name);
+    CHECK(arm.bad == 0);
+    CHECK(arm.arm_lines >= 1);
+}
+
 void test_status(int *n, int *fail) {
     g_n = n;
     g_fail = fail;
@@ -831,5 +1383,9 @@ void test_status(int *n, int *fail) {
     test_prescale_job_timeout();
     test_prescale_job_fail();
     test_prescale_limits();
+    test_y2038_parse();
+    test_y2038_source_formats();
+    test_y2038_roundtrip();
+    test_frame_time_bits();
     pf_space_test_hook(0, 0, 0, 0);
 }
