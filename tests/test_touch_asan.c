@@ -3753,8 +3753,8 @@ static int wifi_row_states(const char *user, int *inited) {
 
 int be_wifi_test_connects(void);
 
-/* Saved wifi.conf is already connected: Settings -> Wi-Fi does not ask again. */
-static int wifi_open_while_connected_no_disconnect(const char *user, int *inited) {
+/* Saved wifi.conf while the link is down: the row says Saved, not Connected. */
+static int wifi_saved_disconnected(const char *user, int *inited) {
     char cfg[] = "/tmp/pf1007-asan-joined-XXXXXX";
     be_wifi_script_ap_t rows[8];
     const char *body =
@@ -3779,14 +3779,16 @@ static int wifi_open_while_connected_no_disconnect(const char *user, int *inited
     fill_mixed(rows);
     be_wifi_script_set(rows, 8, 300, 1);
     if (show_settings() != 0) return -1;
-    if (expect_text("set.wifi.value", "Echo") != 0) return -1;
+    if (expect_text("set.wifi.value", "Not connected") != 0) return -1;
     if (tap_named("30-settings", "set.wifi") != 0) return -1;
     if (settle_list("36-settings-wifi") != 0) return -1;
+    if (tap_named("36-settings-wifi", "page.next") != 0) return -1;
+    if (expect_text("page", "2 of 2") != 0) return -1;
     if (expect_text("net[0].name", "Echo") != 0) return -1;
-    if (expect_row(0, "Connected", PF_C_TEXT, PF_C_OK, 0, 0, 1) != 0) return -1;
+    if (expect_row(0, "Saved", PF_C_TEXT, PF_C_TEXT_2, 0, 0, 0) != 0) return -1;
     if (tap_named("36-settings-wifi", "net[0]") != 0) return -1;
     if (strcmp(pf_app_test_screen(), "36-settings-wifi") != 0) {
-        fprintf(stderr, "saved network opened %s\n", pf_app_test_screen());
+        fprintf(stderr, "saved_disconnected opened %s\n", pf_app_test_screen());
         g_fail++;
         return -1;
     }
@@ -3804,7 +3806,7 @@ static int wifi_open_while_connected_no_disconnect(const char *user, int *inited
         return -1;
     }
     pf_app_test_close();
-    printf("open wifi while connected, no disconnect ok\n");
+    printf("saved_disconnected ok\n");
     return 0;
 }
 
@@ -4904,8 +4906,8 @@ int main(void) {
         fprintf(stderr, "landscape wifi rows failed\n");
         return 1;
     }
-    if (wifi_open_while_connected_no_disconnect(user, &inited) != 0) {
-        fprintf(stderr, "landscape open wifi while connected failed\n");
+    if (wifi_saved_disconnected(user, &inited) != 0) {
+        fprintf(stderr, "landscape saved_disconnected failed\n");
         return 1;
     }
     if (source_ready_row(user, &inited) != 0) {

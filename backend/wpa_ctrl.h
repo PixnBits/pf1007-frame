@@ -70,8 +70,11 @@ int pf_wpa_test_applies(void);
 
 /* Control socket path after set_paths. Default is /run/wpa_supplicant/wlan0. */
 const char *pf_wpa_ctrl_path(const pf_wpa_t *w);
-/* 1 when this SSID is associated, STATUS is COMPLETED for it, or wifi.conf has it. */
+/* 1 when the link names this SSID, or the last STATUS query is
+   wpa_state=COMPLETED and its ssid line equals this SSID. Not merely saved. */
 int pf_wpa_already(const pf_wpa_t *w, const char *ssid);
+/* 1 when wifi.conf has this SSID. */
+int pf_wpa_saved(const pf_wpa_t *w, const char *ssid);
 /* Queue one STATUS when the command socket is open. */
 void pf_wpa_refresh(pf_wpa_t *w);
 

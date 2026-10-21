@@ -253,10 +253,19 @@ static int row_connected(const pf_wifi_row_t *r) {
     return be_wifi_joined(r->ssid);
 }
 
-/* Connected follows the SSID. Grey is WPA3-only (and any other disabled row). */
+/* Saved in wifi.conf and not associated. The password screen stays closed. */
+static int row_saved(const pf_wifi_row_t *r) {
+    if (!r || !r->ssid[0]) return 0;
+    if (row_connected(r)) return 0;
+    return be_wifi_saved(r->ssid);
+}
+
+/* Connected follows the association. Saved is the file, not the link.
+   Grey is WPA3-only (and any other disabled row). */
 static const char *row_meta_text(const pf_wifi_row_t *r) {
     if (!r) return "";
     if (row_connected(r)) return "Connected";
+    if (row_saved(r)) return "Saved";
     if (r->disabled) {
         if (r->reason[0]) return r->reason;
         if (r->sec == BE_SEC_WPA3) return "Not supported yet";
@@ -320,7 +329,7 @@ static void open_wifi_list(void) {
 
 static void begin_connect(const char *password) {
     int64_t now = now_ms();
-    if (g_ssid[0] && be_wifi_joined(g_ssid)) {
+    if (g_ssid[0] && (be_wifi_joined(g_ssid) || be_wifi_saved(g_ssid))) {
         g_open_warn = 0;
         g_wait = 0;
         back_wifi();
@@ -1408,7 +1417,7 @@ static void on_click(const pf_el_t *el, void *ud) {
         const pf_wifi_row_t *r;
         if (slot < 0 || name[6] != 0) return;
         r = row_at(slot);
-        if (!r || r->disabled || row_connected(r)) return;
+        if (!r || r->disabled || row_connected(r) || row_saved(r)) return;
         g_fail_st = BE_OK;
         g_show = 0;
         g_show_until = 0;
@@ -1755,7 +1764,7 @@ static int hit_off_cb(const pf_el_t *el, void *ud) {
         int slot = net_slot(name);
         if (slot >= 0 && name[6] == 0) {
             const pf_wifi_row_t *r = row_at(slot);
-            if (!r || r->disabled || row_connected(r)) return 1;
+            if (!r || r->disabled || row_connected(r) || row_saved(r)) return 1;
         }
         if (strcmp(name, "page.prev") == 0 && g_page <= 0) return 1;
         if (strcmp(name, "page.next") == 0 && g_page + 1 >= wifi_pages()) return 1;
@@ -1838,7 +1847,7 @@ static int hide_cb(const pf_el_t *el, void *ud) {
     if (slot < 0) return 0;
     r = row_at(slot);
     if (!r) return 1;
-    if (strstr(name, ".chev") && (r->disabled || row_connected(r))) return 1;
+    if (strstr(name, ".chev") && (r->disabled || row_connected(r) || row_saved(r))) return 1;
     if (strstr(name, ".check") && !row_connected(r)) return 1;
     return 0;
 }
@@ -3239,7 +3248,7 @@ static void fill_wifi_marks(const pf_layout_t *L, pf_render_opts_t *opt) {
         const pf_el_t *have;
         if (!r) continue;
         want_check = row_connected(r);
-        want_chev = !r->disabled && !want_check;
+        want_chev = !r->disabled && !want_check && !row_saved(r);
         snprintf(buf, sizeof buf, "net[%d].chev", i);
         have = layout_named(L, buf);
         if (want_chev && !have) {
@@ -3673,9 +3682,9 @@ int pf_app_test_wifi_row(int slot, pf_app_wifi_row_t *out) {
     row_colors(r, &name_c, &meta_c);
     out->name_color = name_c;
     out->meta_color = meta_c;
-    out->tappable = (r->disabled || row_connected(r)) ? 0 : 1;
+    out->tappable = (r->disabled || row_connected(r) || row_saved(r)) ? 0 : 1;
     out->check = row_connected(r) ? 1 : 0;
-    out->arrow = (!r->disabled && !row_connected(r)) ? 1 : 0;
+    out->arrow = (!r->disabled && !row_connected(r) && !row_saved(r)) ? 1 : 0;
     return 0;
 }
 

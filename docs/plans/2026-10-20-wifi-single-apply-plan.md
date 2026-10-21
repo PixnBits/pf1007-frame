@@ -14,7 +14,7 @@ An explicit connect writes the hex-only file, then touches reapply, then waits f
 
 ## Already connected
 
-Choosing an SSID that `STATUS` shows as `COMPLETED`, or that is already a block in `wifi.conf`, shows Connected and does not open the password screen and does not apply. An explicit `pf_wpa_connect` (a new join) still applies, so repeated joins do not grow a net id only because no `ADD_NETWORK` is sent.
+Choosing an SSID that `STATUS` shows as `COMPLETED` shows Connected. A block in `wifi.conf` that is not associated shows Saved (see `docs/plans/2026-10-20-saved-not-connected-plan.md`). Either way the password screen stays closed and the list does not apply. An explicit `pf_wpa_connect` (a new join) still applies, so repeated joins do not grow a net id only because no `ADD_NETWORK` is sent.
 
 ## Tests
 

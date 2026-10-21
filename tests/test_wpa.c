@@ -2009,6 +2009,52 @@ static void test_open_wifi_while_connected_no_disconnect(const char *root) {
     mock_close(&mock);
 }
 
+/* Saved wifi.conf plus a fresh STATUS of DISCONNECTED is not connected. */
+static void test_saved_disconnected(const char *root) {
+    char cfg[160], run[160], ctrl[180], resolv[180];
+    char plant[512], hex[80];
+    mock_t mock;
+    pf_wpa_t *w;
+    int64_t now = 1900000;
+    int on = 1, i, saved = 0;
+    char ssid[64];
+    snprintf(cfg, sizeof cfg, "%s/saved-disconnected", root);
+    snprintf(run, sizeof run, "%s/saved-disconnected-run", root);
+    snprintf(ctrl, sizeof ctrl, "%s/saved-disconnected.sock", root);
+    snprintf(resolv, sizeof resolv, "%s/saved-disconnected.resolv", root);
+    mkdir(cfg, 0755);
+    mkdir(run, 0750);
+    config_dir(cfg);
+    hex_of(hex, k_ssid);
+    snprintf(plant, sizeof plant,
+             "v=1\nnetwork\nssid_hex=%s\nkey_mgmt=WPA-PSK\npsk=%s\n", hex, k_psk);
+    CHECK(plant_creds(cfg, plant) == 0);
+    CHECK(mock_bind(&mock, ctrl) == 0);
+    mock.idle_completed = 0;
+    snprintf(g_join_ssid, sizeof g_join_ssid, "%s", k_ssid);
+    w = pf_wpa_new();
+    wpa_paths(w, ctrl, run, resolv);
+    mock.transcript[0] = 0;
+    CHECK(pf_wpa_scan_start(w, BE_SCAN_PASSIVE, now) == BE_OK);
+    drive(w, &mock, now, 6);
+    pf_wpa_refresh(w);
+    for (i = 0; i < 8; i++) {
+        mock_serve(&mock);
+        pump_checked(w, now);
+    }
+    snprintf(ssid, sizeof ssid, "stale");
+    CHECK(strstr(mock.transcript, "STATUS") != NULL);
+    CHECK(pf_wpa_status(w, &on, ssid, sizeof ssid) == BE_OK);
+    CHECK(on == 0);
+    CHECK(ssid[0] == 0);
+    CHECK(pf_wpa_link_up(w) == 0);
+    CHECK(pf_wpa_already(w, k_ssid) == 0);
+    saved = pf_wpa_saved(w, k_ssid);
+    CHECK(saved == 1);
+    pf_wpa_free(w);
+    mock_close(&mock);
+}
+
 static void test_wipe_secrets(void) {
     pf_wpa_t *w = pf_wpa_new();
     CHECK(w != NULL);
@@ -2049,5 +2095,6 @@ void test_wpa(int *n, int *fail) {
     test_ctrl_path();
     test_source_guard();
     test_open_wifi_while_connected_no_disconnect(root);
+    test_saved_disconnected(root);
     test_wipe_secrets();
 }

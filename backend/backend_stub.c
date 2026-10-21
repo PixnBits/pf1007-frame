@@ -55,6 +55,11 @@ int be_wifi_joined(const char *ssid) {
     return 0;
 }
 
+int be_wifi_saved(const char *ssid) {
+    (void)ssid;
+    return 0;
+}
+
 void be_wifi_refresh(void) {}
 
 be_status_t be_sources_list(be_source_t *out, int cap, int *n) {

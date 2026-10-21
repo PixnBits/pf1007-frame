@@ -690,9 +690,14 @@ static int store_saved(saved_net_t *nets, int n) {
 static int touch_reapply(pf_wpa_t *w) {
     char path[160];
     int fd;
+    struct stat st;
     snprintf(path, sizeof path, "%s/wpa-reapply", w->run);
-    fd = open(path, O_CREAT | O_WRONLY | O_CLOEXEC, 0644);
+    fd = open(path, O_CREAT | O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0644);
     if (fd < 0) return -1;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        close(fd);
+        return -1;
+    }
     if (futimens(fd, NULL) != 0) {
         close(fd);
         return -1;
@@ -1114,7 +1119,9 @@ static void on_status(pf_wpa_t *w, const char *msg) {
     ssid[0] = 0;
     if (!msg) return;
     p = line_key(msg, "wpa_state=");
-    if (p && strncmp(p, "COMPLETED", 9) == 0) completed = 1;
+    if (p && strncmp(p, "COMPLETED", 9) == 0 &&
+        (p[9] == '\0' || p[9] == '\n' || p[9] == '\r'))
+        completed = 1;
     p = line_key(msg, "ssid=");
     if (p) {
         int n = 0;
@@ -1453,20 +1460,18 @@ void pf_wpa_connect_cancel(pf_wpa_t *w, int64_t now_ms) {
     clear_secret(w);
 }
 
+/* Connected is the live link, or the last STATUS reply when wpa_state is
+   exactly COMPLETED and that reply's ssid line is non-empty. wifi.conf is not
+   a connection. */
 be_status_t pf_wpa_status(const pf_wpa_t *w, int *connected, char *ssid, size_t n) {
-    char saved[64];
     int on = 0;
     const char *name = "";
-    saved[0] = 0;
     if (w && w->link_up && w->link_ssid[0]) {
         on = 1;
         name = w->link_ssid;
     } else if (w && w->sta_completed && w->sta_ssid[0]) {
         on = 1;
         name = w->sta_ssid;
-    } else if (pf_wifi_conf_first_ssid(saved, sizeof saved) == 0 && saved[0]) {
-        on = 1;
-        name = saved;
     }
     if (connected) *connected = on;
     if (ssid && n) snprintf(ssid, n, "%s", on ? name : "");
@@ -1481,6 +1486,11 @@ int pf_wpa_already(const pf_wpa_t *w, const char *ssid) {
     if (!w || !ssid || !ssid[0]) return 0;
     if (w->link_up && strcmp(w->link_ssid, ssid) == 0) return 1;
     if (w->sta_completed && strcmp(w->sta_ssid, ssid) == 0) return 1;
+    return 0;
+}
+
+int pf_wpa_saved(const pf_wpa_t *w, const char *ssid) {
+    (void)w;
     return pf_wifi_conf_has_ssid(ssid);
 }
 

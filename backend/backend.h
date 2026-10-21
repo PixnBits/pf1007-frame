@@ -99,8 +99,11 @@ void be_wifi_script_set(const be_wifi_script_ap_t *aps, int n, int duration_ms, 
 void be_wifi_script_set_error(int on);
 be_status_t be_wifi_connect(const char *ssid, const char *password);
 be_status_t be_wifi_status(int *connected, char *ssid, size_t n);
-/* 1 when this SSID is already associated or saved. The password screen stays closed. */
+/* 1 when this SSID is associated: the link is up, or STATUS reported
+   wpa_state=COMPLETED and the ssid line equals this SSID. Saved is not joined. */
 int be_wifi_joined(const char *ssid);
+/* 1 when secrets/wifi.conf has this SSID. Independent of joined. */
+int be_wifi_saved(const char *ssid);
 /* Ask the supplicant for STATUS once. The fake does nothing. */
 void be_wifi_refresh(void);
 

@@ -65,6 +65,10 @@ int be_wifi_joined(const char *ssid) {
     return pf_wpa_already(wpa(), ssid);
 }
 
+int be_wifi_saved(const char *ssid) {
+    return pf_wpa_saved(wpa(), ssid);
+}
+
 void be_wifi_refresh(void) {
     pf_wpa_refresh(wpa());
 }
