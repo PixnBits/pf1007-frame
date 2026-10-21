@@ -4,6 +4,7 @@
 F02  after the first passive scan the scheduler clears view_pending, so the list is 02-wifi-list rather than 02-wifi-list-scanning
 F07  retry on 06e opens 06a-synology-form; spec says 06c
 F08  clock-closed check goes to 06tm-clock-closed; spec says 06c stays busy
+# F08 also covers the Synology HIL add stall: certificate check hangs because the frame clock reads 1970 with no time floor before TLS.
 F22  two-finger panel is not drawn while the same slideshow photo stays up
 F23  type-name stays on the Wi-Fi list; the network-name keyboard is not in the layout
 F24  self-signed cert lands on 06f-certificate-invalid; spec asks for 06t trust
