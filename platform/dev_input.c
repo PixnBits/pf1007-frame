@@ -17,13 +17,41 @@ static int g_sym;
 
 void pf_dev_input_set_pixel(int (*pixel)(int x, int y)) { g_pixel = pixel; }
 
-/* 02o, 03n, and 06z borrow a shipped layout. Their spec ids are not in it. */
+/* Placeholder screens (mockups pending, R13): 02o, 03n, 06z, and 11v borrow
+   the nearest shipped layout. 37 borrows the Wi-Fi list. 38 borrows
+   preferences. The screen id passed in stays the spec id. */
 static const char *layout_screen(const char *id) {
     if (!id) return id;
     if (strcmp(id, "02o-open-network") == 0) return "04e-wifi-wrong-password";
     if (strcmp(id, "03n-network-name") == 0) return "03-wifi-password";
     if (strcmp(id, "06z-clock-unset") == 0) return "06tm-clock-closed";
+    /* Placeholder: previous-version confirm uses 11's footer. */
+    if (strcmp(id, "11v-previous-version") == 0) return "11-recovery-confirm";
+    if (strncmp(id, "37", 2) == 0) return "02-wifi-list";
+    if (strncmp(id, "38", 2) == 0) return "08-preferences";
     return id;
+}
+
+/* Used only when the spec id is absent on this layout. A real widget of the
+   same name wins, so portrait 30's set.about is not sent to set.sources.
+   done maps to continue only on the night screens (07 and 30 have done). */
+static const char *fallback_id(const char *screen, const char *id) {
+    if (!id) return NULL;
+    if (strcmp(id, "set.about") == 0) return "set.sources";
+    if (strcmp(id, "set.power") == 0) return "set.wifi";
+    if (strcmp(id, "set.timezone") == 0) return "set.slideshow";
+    if (strcmp(id, "timefmt[0]") == 0) return "set.screen";
+    if (strcmp(id, "timefmt[1]") == 0) return "set.rotation";
+    if (strcmp(id, "tz[4]") == 0) return "net[0]";
+    if (strcmp(id, "tz.other") == 0) return "type-name";
+    if (strcmp(id, "region[0]") == 0 || strcmp(id, "region[i]") == 0) return "net[0]";
+    if (strcmp(id, "off.plus") == 0) return "interval.plus";
+    if (strcmp(id, "off.minus") == 0) return "interval.minus";
+    if (strcmp(id, "dark[1]") == 0) return "brightness[1]";
+    if (strcmp(id, "prev.hold") == 0) return "rec.reset";
+    if (strcmp(id, "done") == 0 && screen && strncmp(screen, "38", 2) == 0)
+        return "continue";
+    return NULL;
 }
 
 static const char *alias_hit(const char *id) {
@@ -55,6 +83,13 @@ static const pf_el_t *find_on(const char *screen, const char *id, int portrait) 
     e = find_in(L, wid);
     /* A portrait layout can omit a control that the landscape one still has. */
     if (!e && portrait) e = find_in(pf_layout_get(sid, 0), wid);
+    if (!e) {
+        const char *fb = fallback_id(screen, id);
+        if (fb) {
+            e = find_in(L, fb);
+            if (!e && portrait) e = find_in(pf_layout_get(sid, 0), fb);
+        }
+    }
     return e;
 }
 
