@@ -16,6 +16,7 @@ typedef struct {
     const char *password;
     const char *sid;
     int login_code;       /* 0 ok, 1001 wrong password, any other code when the password and id match */
+    int serv_errno;       /* non-zero: Serv.php errno, which the client treats as relay down */
     int list_101;         /* 0 off, 1 once, 2 always */
     int n_items;
     int video_last;
@@ -74,6 +75,8 @@ void pf_mock_update(pf_mock *m, const pf_mock_opt *opt);
 void pf_mock_reset_stats(pf_mock *m);
 void pf_mock_copy_stats(pf_mock *m, pf_mock_stats *out);
 void pf_mock_use_cert(pf_mock *m, int which); /* 0 good, 1 expired, 2 wrong name */
+/* 1: the HTTPS thread accepts nothing. An in-flight client times out. */
+void pf_mock_https_hold(pf_mock *m, int hold);
 int pf_mock_https_port(const pf_mock *m);
 int pf_mock_dns_port(const pf_mock *m);
 int pf_mock_sntp_port(const pf_mock *m);

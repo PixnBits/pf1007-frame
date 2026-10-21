@@ -1,0 +1,107 @@
+#ifndef PF_DEV_HOOK
+#error "platform/dev_input.c is dev-build only (-DPF_DEV_HOOK). It is not part of make frame."
+#endif
+
+#include "dev_input.h"
+
+#include "app.h"
+#include "layout_gen.h"
+
+#include <stdio.h>
+#include <string.h>
+
+static int (*g_pixel)(int x, int y);
+
+void pf_dev_input_set_pixel(int (*pixel)(int x, int y)) { g_pixel = pixel; }
+
+static const pf_el_t *find_on(const char *screen, const char *id) {
+    const pf_layout_t *L;
+    int i;
+    if (!screen || !id) return NULL;
+    L = pf_layout_get(screen, 0);
+    if (!L) return NULL;
+    for (i = 0; i < L->n; i++) {
+        const char *nm = pf_str(L->els[i].name);
+        if (nm && strcmp(nm, id) == 0) return &L->els[i];
+    }
+    return NULL;
+}
+
+int pf_dev_input_xy(const char *id, int *x, int *y) {
+    const char *screens[6];
+    int n = 0;
+    int i;
+    const pf_el_t *e = NULL;
+    if (!id || !x || !y) return -1;
+    screens[n++] = pf_app_test_screen();
+    screens[n++] = pf_app_test_live();
+    screens[n++] = "03-wifi-password";
+    screens[n++] = "03-wifi-password-symbols";
+    screens[n++] = "06k-synology-keyboard";
+    screens[n++] = "06kp-synology-password";
+    for (i = 0; i < n; i++) {
+        e = find_on(screens[i], id);
+        if (e) break;
+    }
+    if (!e) return -1;
+    *x = (int)e->x + (int)e->w / 2;
+    *y = (int)e->y + (int)e->h / 2;
+    return 0;
+}
+
+int pf_dev_input_tap_id(const char *id) {
+    int x, y;
+    if (pf_dev_input_xy(id, &x, &y) != 0) return -1;
+    if (!g_pixel) return -1;
+    return g_pixel(x, y);
+}
+
+int pf_dev_input_key_name(char *dst, size_t cap, unsigned char c) {
+    if (!dst || cap < 8) return -1;
+    if (c == ' ') {
+        snprintf(dst, cap, "key.space");
+        return 0;
+    }
+    if (c == '.') {
+        snprintf(dst, cap, "key..");
+        return 0;
+    }
+    if (c == '-') {
+        snprintf(dst, cap, "key.-");
+        return 0;
+    }
+    if (c == '/') {
+        snprintf(dst, cap, "key./");
+        return 0;
+    }
+    if (c >= 'A' && c <= 'Z') c = (unsigned char)(c - 'A' + 'a');
+    if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+        snprintf(dst, cap, "key.%c", c);
+        return 0;
+    }
+    snprintf(dst, cap, "key.%c", c);
+    return 0;
+}
+
+static int tap_key(const char *name) {
+    if (pf_dev_input_tap_id(name) == 0) return 0;
+    if (strcmp(name, "key.symbols") == 0) return -1;
+    if (pf_dev_input_tap_id("key.symbols") != 0) return -1;
+    return pf_dev_input_tap_id(name);
+}
+
+void pf_dev_input_text(const char *utf8) {
+    const unsigned char *p;
+    if (!utf8) return;
+    for (p = (const unsigned char *)utf8; *p; p++) {
+        char name[32];
+        unsigned char c = *p;
+        if (c >= 'A' && c <= 'Z') {
+            pf_dev_input_tap_id("key.shift");
+            pf_dev_input_key_name(name, sizeof name, c);
+            tap_key(name);
+            continue;
+        }
+        if (pf_dev_input_key_name(name, sizeof name, c) == 0) tap_key(name);
+    }
+}

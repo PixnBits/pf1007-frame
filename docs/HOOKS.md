@@ -529,6 +529,46 @@ Secret file `<config>/secrets/synology.conf`, mode 0600, owner the UI uid. Keys 
 
 Network-up hook: `pf_network_up` in `backend/network.c`. No socket. The frame client calls it from `note_link` once `STATUS` is `COMPLETED`, resolv.conf has appeared or changed, `pf_sntp_gate` has returned, the creds file has been renamed, and `wpa-reapply` has been touched (a failed touch still calls it). The fake backend does not call it. `svc_main` does not call it. `pf_network_up_count` is for tests.
 
+## Dev input hook
+
+A local unix stream socket that drives the UI through the same tap, text, and power paths as the panel. It is a dev and host tool. `make frame` does not compile it.
+
+`platform/dev_hook.c` and `platform/dev_input.c` are not in `FRAME_SRCS`. Both files stop the compile with `#error` unless `-DPF_DEV_HOOK` is set. The frame compile line does not pass that define. `tests/check_dev_hook.sh` checks the source list. When `out/frame/pf1007-ui` exists it checks that `nm -a` has no `pf_dev_hook` symbol and `strings` has no `pf1007-dev-hook`. When `out/bin/pf1007-flow` exists it checks that the symbol and the string are present. `make test` passes `--require-dev`, so a missing dev binary fails. A missing frame binary does not fail `make test`. A frame binary `nm` cannot read fails the check.
+
+Build a dev image with the hook:
+
+- `make dev` builds `out/bin/pf1007-flow` with `-DPF_DEV_HOOK`. That path is stable. The binary is the host harness. It is not installed on the device.
+- `make sim` compiles the simulator, `platform/dev_hook.c`, and `platform/dev_input.c` with the same define. The simulator binary is `out/bin/pf1007-sim` and needs SDL.
+- `make test` builds the same `out/bin/pf1007-flow`.
+- Do not pass `-DPF_DEV_HOOK` to `make frame`.
+
+Socket: `$PF_RUN_DIR/dev-hook.sock`, mode 0600, one line in and one line out. The simulator creates `out/sim-run` (mode 0700) and sets `PF_RUN_DIR` to that directory when the variable is unset. It does not create `/run/pf1007`. The flow harness sets `PF_RUN_DIR` inside its own `/tmp/pf1007-flow-*` run directory.
+
+| command | reply |
+|---|---|
+| `tap 640 400` | `ok` |
+| `text example-pass-123` | `ok` |
+| `key POWER short` | `ok` |
+| `key POWER long` | `ok` |
+| `query` | `{"screen":"01-welcome","key":"up"}` |
+
+`tap` is logical pixels (the 1280×800 layout, not the raw panel). `text` is the rest of the line, typed through the on-screen keys. `query` reports the current screen id. `key` is `up` until a power command, then `short` or `long`.
+
+```
+PF_RUN_DIR=out/sim-run ./out/bin/pf1007-sim
+printf 'query\n' | nc -U "$PF_RUN_DIR/dev-hook.sock"
+printf 'tap 640 400\n' | socat - UNIX-CONNECT:"$PF_RUN_DIR/dev-hook.sock"
+printf 'text Smith\n' | nc -U "$PF_RUN_DIR/dev-hook.sock"
+printf 'key POWER long\n' | nc -U "$PF_RUN_DIR/dev-hook.sock"
+python3 -c 'import socket; s=socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.connect("out/sim-run/dev-hook.sock"); s.sendall(b"query\n"); print(s.recv(256).decode())'
+```
+
+`make dev` then the same socket under whatever `PF_RUN_DIR` that process uses. The flow harness sets `PF_RUN_DIR` inside its own `/tmp/pf1007-flow-*` run directory and removes it on exit, so drive `out/bin/pf1007-flow` only while that directory still exists. The simulator keeps `out/sim-run`.
+
+The flow harness calls the same parser in-process (`pf_dev_hook_exec`) so `make test` does not depend on socket timing. One unit test in `pf1007-test` speaks the socket.
+
+A flow the product does not implement is listed in `tests/flows/known-failing.txt`. The rule, the summary line, and the growth check are in `docs/flows/README.md`.
+
 ## Shipped and dev builds
 
 Item 8, decision N: no USB root console in the shipped image. A USB serial root shell exists only in dev and test images. This repo does not compile that shell in or out. Frame owns the image difference.
@@ -541,7 +581,8 @@ Item 8, decision N: no USB root console in the shipped image. A USB serial root 
 | `PF_TIMESET_TEST` | not defined on the frame helper or the UI | host `out/bin/pf1007-timeset` only. `pf1007-timeset-prod` and the frame helper omit it. |
 | ready file | written after handoff, once the main loop is servicing | `--screen` and the screenshot binary do not write it. `platform/ready.c` is not in `SCREEN_SRCS`, `SIM_SRCS`, or `ASAN_SRCS`. |
 | heartbeat, healthy, watchdog | frame binary, main loop and one thread | `platform/supervise.c` is not in screenshots, sim, or asan. `--screen` heartbeats and does not write healthy. |
-| `pf1007-screens`, `pf1007-sim`, `pf1007-test`, `pf1007-asan`, host `out/bin/pf1007-prescale` | not copied by `make frame` | host / dev only. The device prescaler is `out/frame/pf1007-prescale`. |
+| `pf1007-screens`, `pf1007-sim`, `pf1007-test`, `pf1007-asan`, `pf1007-flow`, host `out/bin/pf1007-prescale` | not copied by `make frame` | host / dev only. The device prescaler is `out/frame/pf1007-prescale`. |
+| dev input hook (`pf_dev_hook_start`, string `pf1007-dev-hook`) | absent | not in `FRAME_SRCS`. The frame compile has no `-DPF_DEV_HOOK`. `tests/check_dev_hook.sh` checks the source list and, when the binary exists, `nm` and `strings`. |
 | USB serial root shell | not in this repo | dev and test images only |
 
 stderr lines are prefixed `pf1007:`. They must go to the journal or the serial console, never to `/dev/fb0`. Logs must not contain a password, a session id, or a share link. A source check logs `pf1007: source result=<name> host=<host>` and nothing else from the link. The fetcher does not log the share link or the password (`docs/NETWORK.md`). Restart logs `pf1007: restart`. Power-off logs `pf1007: power off`. Factory reset logs `pf1007: factory reset`. Rollback logs `pf1007: rollback`. A missed acknowledgement logs `pf1007: reboot failed`, `pf1007: poweroff failed`, `pf1007: factory reset failed`, or `pf1007: rollback failed`. A resumed erase logs `pf1007: reset resume`. None of those lines include a secret.

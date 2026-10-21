@@ -1,0 +1,31 @@
+# Flow harness
+
+`make test` runs `out/bin/pf1007-flow`, which reads `docs/flows/FLOWS.md` and drives F01–F28. A cell or end_state line that contains `TBD-spec`, a `[v6.9]` title or step, or a screen this tree does not render (`30p2`, `37`, `38` and their legend suffixes) is pending. Pending is not a failure. The runner does not invent an expectation for those cells.
+
+## Known-failing (Nick, 2026-10-20)
+
+`tests/flows/known-failing.txt` lists flows the product does not implement. One entry per line:
+
+```
+F08  clock-closed check goes to 06tm-clock-closed; spec says 06c stays busy
+```
+
+`#` comments and blank lines are allowed. The parser rejects a malformed line, an unknown flow id, and a duplicate. That rejection fails the run.
+
+A run passes when every flow that is not on the list passes. Pending stays pending, including a listed flow that is still pending. A listed flow that fails is reported as `known-failing` and does not fail the run. A listed flow that passes is not silent. The runner prints this on stderr and again in the summary:
+
+```
+!!! KNOWN-FAILING FLOW NOW PASSES: F08 -- remove it from tests/flows/known-failing.txt !!!
+```
+
+That unexpected pass does not fail the run. Remove the line.
+
+The summary line is:
+
+```
+flows: N pass, M pending, K known-failing, U unexpected-pass, F fail
+```
+
+`N + M + K + U + F` is 28. `make test` exits non-zero when `F > 0` or a list check fails.
+
+`tests/check_known_failing.sh` compares the working tree to the file at `git merge-base HEAD origin/main`. A missing file there is an empty list. If the list gains an entry, the check fails unless some commit message from that base to `HEAD` contains the exact text `known-failing: approved by Nick`. Shrinking or staying equal is fine. If git or `origin/main` is unavailable, the script prints `WARNING SKIP` and does not fail. There is no environment variable that skips the check. `make test` runs `--self-test` in a throwaway git repository: growth without the marker fails, growth with the marker passes, and shrinking passes.

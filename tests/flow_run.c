@@ -1,0 +1,1930 @@
+#include "flow_run.h"
+
+#include "app.h"
+#include "backend.h"
+#include "boot.h"
+#include "config.h"
+#include "dev_hook.h"
+#include "dev_input.h"
+#include "fake_wpa.h"
+#include "input.h"
+#include "lvgl.h"
+#include "mock_net.h"
+#include "prescale.h"
+#include "priv.h"
+#include "screen_names.h"
+#include "source_live.h"
+#include "decoder.h"
+#include "touch_svc.h"
+#include "tmp_sweep.h"
+#include "trace.h"
+
+#include "src/net/clock.h"
+#include "src/net/timepol.h"
+#include "src/sources/synology.h"
+
+#include <ctype.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include <linux/input.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static int64_t g_ms;
+static int g_fingers;
+static int64_t g_finger_t0;
+static int g_branch;
+static int g_rd = -1;
+static int g_wr = -1;
+static int g_tid = 1;
+static fake_wpa_t *g_wpa;
+static time_t g_wall;
+static int g_deny;
+static int g_hold_clock;
+static int g_resolv_written;
+static int g_dns_port;
+static pf_mock *g_mock;
+static unsigned char *g_jpeg;
+static size_t g_jpeg_len;
+static pf_power_t g_pwr;
+static lv_display_t *g_disp;
+static uint8_t *g_px;
+static char g_run[256];
+static char g_cfg[256];
+static char g_photos[256];
+static char g_resolv[300];
+static char g_ctrl[300];
+static char g_conf[300];
+static char g_re[300];
+static int g_snap_on;
+static char g_snap_ssid[64];
+static int g_world;
+static char g_act_err[160];
+static const char *g_step_expected;
+
+static uint32_t fake_tick(void) { return (uint32_t)g_ms; }
+static int64_t fake_now(void) { return g_ms; }
+
+/* Splash B2 is CLOCK_BOOTTIME >= 18 s. The host's uptime is not the
+   frame's. The flow binary alone wraps this clock onto g_ms. */
+int __real_clock_gettime(clockid_t clk_id, struct timespec *tp);
+int __wrap_clock_gettime(clockid_t clk_id, struct timespec *tp) {
+    int64_t ms;
+    if (clk_id != CLOCK_BOOTTIME || !tp) return __real_clock_gettime(clk_id, tp);
+    ms = g_ms;
+    if (ms < 0) ms = 0;
+    tp->tv_sec = (time_t)(ms / 1000);
+    tp->tv_nsec = (long)((ms % 1000) * 1000000L);
+    return 0;
+}
+static time_t clock_now(void) { return g_wall; }
+static int clock_set(time_t t) {
+    if (g_deny) return -1;
+    g_wall = t;
+    return 0;
+}
+
+static int64_t mono_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static int followed_by_duration(const char *s) {
+    while (*s == ' ') s++;
+    if (strncmp(s, "seconds", 7) == 0 || strncmp(s, "second", 6) == 0) return 1;
+    if (strncmp(s, "minutes", 7) == 0 || strncmp(s, "minute", 6) == 0) return 1;
+    if (strncmp(s, "hours", 5) == 0 || strncmp(s, "hour", 4) == 0) return 1;
+    if (strncmp(s, "min", 3) == 0 && !isalnum((unsigned char)s[3])) return 1;
+    if (strncmp(s, "ms", 2) == 0 && !isalnum((unsigned char)s[2])) return 1;
+    if (*s == 's' && !isalnum((unsigned char)s[1])) return 1;
+    if (*s == '%') return 1;
+    return 0;
+}
+
+static int boundary_ok(const char *s, int i, int n) {
+    unsigned char next;
+    int k;
+    int digits;
+    if (i > 0 && isalnum((unsigned char)s[i - 1])) return 0;
+    next = (unsigned char)s[i + n];
+    if (isalnum(next)) return 0;
+    /* 10:00 is a clock. 06av: and 36: are screen labels. */
+    if (next == ':') {
+        unsigned char after = (unsigned char)s[i + n + 1];
+        if (isdigit(after)) return 0;
+    }
+    digits = n > 0;
+    for (k = 0; k < n; k++) {
+        if (!isdigit((unsigned char)s[i + k])) digits = 0;
+    }
+    if (digits && followed_by_duration(s + i + n)) return 0;
+    return 1;
+}
+
+static const char *const k_place[] = {
+    "02-looking", "02-scanning", "30p2",
+    "06kp", "06av", "06aw", "06tm", "06k", "06a", "06c", "06s",
+    "06x", "06e", "06r", "06f", "06w", "06t",
+    "05b", "05e", "05m", "05s", "05y", "05",
+    "07y", "07z", "07c", "07h", "07l", "07",
+    "08n", "08a", "08",
+    "02e", "04s", "04e", "04x", "04",
+    "20t", "20c", "20p", "20s", "20w", "20x", "20e", "20l", "20d", "20",
+    "B0", "B1", "B2",
+    "01", "02", "03", "09", "10", "11", "12",
+    "30", "31", "32", "33", "34", "35", "36",
+    NULL
+};
+
+static const char *last_tok(const char *cell) {
+    const char *found = NULL;
+    int at = -1;
+    int bestlen = 0;
+    int t, i;
+    if (!cell) return NULL;
+    for (t = 0; k_place[t]; t++) {
+        int len = (int)strlen(k_place[t]);
+        for (i = 0; cell[i]; i++) {
+            if (strncmp(cell + i, k_place[t], (size_t)len) != 0) continue;
+            if (!boundary_ok(cell, i, len)) continue;
+            /* Rightmost token. At the same index the longer legend id wins,
+               so 02-looking is not replaced by 02. */
+            if (i > at || (i == at && len > bestlen)) {
+                at = i;
+                bestlen = len;
+                found = k_place[t];
+            }
+        }
+    }
+    return found;
+}
+
+static const char *full_screen(const char *tok) {
+    const char *best = NULL;
+    size_t bl = 0;
+    int i;
+    if (!tok) return NULL;
+    if (strcmp(tok, "02-looking") == 0) return "02-wifi-list-looking";
+    if (strcmp(tok, "02-scanning") == 0) return "02-wifi-list-scanning";
+    if (strcmp(tok, "04x") == 0 || strcmp(tok, "30p2") == 0) return NULL;
+    if (strcmp(tok, "OPEN") == 0 || strcmp(tok, "NAME") == 0 || strcmp(tok, "MSG") == 0)
+        return NULL;
+    for (i = 0; i < pf_screen_count(); i++) {
+        const char *s = pf_screen_name(i);
+        size_t n = strlen(tok);
+        size_t sl;
+        if (strncmp(s, tok, n) != 0) continue;
+        if (s[n] != 0 && s[n] != '-') continue;
+        sl = strlen(s);
+        if (!best || sl < bl) {
+            best = s;
+            bl = sl;
+        }
+    }
+    return best;
+}
+
+static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px) {
+    (void)area;
+    (void)px;
+    lv_display_flush_ready(disp);
+}
+
+static void logical_to_raw(int lx, int ly, int *tx, int *ty) {
+    int px = 799 - ly;
+    int py = lx;
+    if (px < 0) px = 0;
+    if (py < 0) py = 0;
+    *tx = px * 640 / 800;
+    *ty = py * 960 / 1280;
+}
+
+static void ev(unsigned short type, unsigned short code, int value) {
+    struct input_event e;
+    memset(&e, 0, sizeof e);
+    e.type = type;
+    e.code = code;
+    e.value = value;
+    if (write(g_wr, &e, sizeof e) != (ssize_t)sizeof e) {
+        /* One retry after the reader drains. */
+        pf_touch_svc_fd(g_rd, g_ms);
+        if (write(g_wr, &e, sizeof e) != (ssize_t)sizeof e) return;
+    }
+}
+
+static void syn(void) { ev(EV_SYN, SYN_REPORT, 0); }
+
+static void finger_down_raw(int slot, int x, int y) {
+    ev(EV_ABS, ABS_MT_SLOT, slot);
+    ev(EV_ABS, ABS_MT_TRACKING_ID, g_tid++);
+    ev(EV_ABS, ABS_MT_POSITION_X, x);
+    ev(EV_ABS, ABS_MT_POSITION_Y, y);
+    if (slot == 0) {
+        ev(EV_KEY, BTN_TOUCH, 1);
+        ev(EV_ABS, ABS_X, x);
+        ev(EV_ABS, ABS_Y, y);
+    }
+    syn();
+}
+
+static void finger_up_raw(int slot) {
+    ev(EV_ABS, ABS_MT_SLOT, slot);
+    ev(EV_ABS, ABS_MT_TRACKING_ID, -1);
+    if (slot == 0) ev(EV_KEY, BTN_TOUCH, 0);
+    syn();
+}
+
+static void write_resolv(void) {
+    FILE *f;
+    /* A second join snaps the existing file and waits for it to change. */
+    if (!g_wpa || fake_wpa_mode(g_wpa) == FAKE_WPA_NO_DHCP) return;
+    f = fopen(g_resolv, "w");
+    if (!f) return;
+    if (g_dns_port > 0) fprintf(f, "nameserver 127.0.0.1:%d\n", g_dns_port);
+    else fputs("nameserver 127.0.0.1\n", f);
+    fclose(f);
+    g_resolv_written = 1;
+}
+
+static void turn(void) {
+    fake_wpa_serve(g_wpa);
+    pf_app_wpa_drain();
+    pf_touch_svc_fd(g_rd, g_ms);
+    lv_timer_handler();
+    pf_app_idle();
+    /* The device loop drains the photo worker. Sim time alone leaves 20l up. */
+    pf_app_wake_drain();
+    fake_wpa_serve(g_wpa);
+    pf_app_wpa_drain();
+    if (fake_wpa_take_connected(g_wpa)) {
+        /* The client snapped the absent file inside the drain above. */
+        pf_app_wpa_drain();
+        write_resolv();
+        /* The product gate does not step the clock. Flows that reach
+           sources need a wall at or after the build instant. F08 keeps
+           the gate closed via g_hold_clock. */
+        if (!g_hold_clock) g_wall = (time_t)PF_SOURCE_DATE_EPOCH + 86400;
+    }
+    pf_dev_hook_pump();
+}
+
+static void pump_ms(int ms) {
+    int left = ms;
+    if (left < 1) left = 1;
+    while (left > 0) {
+        int step = left > 200 ? 200 : left;
+        g_ms += step;
+        left -= step;
+        turn();
+        if (mono_ms() > 0 && 0) break;
+    }
+}
+
+/* Device-test order: read the finger, then timers, then idle. A full turn()
+   drains the photo worker and rebuilds the screen under the finger. */
+static void press_turn(void) {
+    pf_touch_svc_fd(g_rd, g_ms);
+    lv_timer_handler();
+    pf_app_idle();
+}
+
+/* A button hold is one press. Re-reading the touch socket, or idling,
+   rebuilds the screen under the finger and the 2 s count starts over.
+   The button fires from its LVGL timer. The two-finger Settings hold is
+   polled from pf_app_idle, so only that path idles. */
+static void hold_pump(int ms, int idle) {
+    int left = ms;
+    while (left > 0) {
+        int step = left > 33 ? 33 : left;
+        g_ms += step;
+        left -= step;
+        lv_timer_handler();
+        if (idle) pf_app_idle();
+    }
+}
+
+/* The loading chip appears 300 ms after a request, and a decode dies at 5 s
+   of sim time. Wait on the worker's real clock and do not move g_ms. */
+static void wait_photo(void) {
+    int i;
+    for (i = 0; i < 80; i++) {
+        int fd;
+        struct pollfd p;
+        struct timespec ts;
+        if (pf_app_test_quiet()) return;
+        turn();
+        if (pf_app_test_quiet()) return;
+        fd = pf_app_wake_fd();
+        if (fd < 0) {
+            ts.tv_sec = 0;
+            ts.tv_nsec = 20L * 1000L * 1000L;
+            nanosleep(&ts, NULL);
+            continue;
+        }
+        p.fd = fd;
+        p.events = POLLIN;
+        p.revents = 0;
+        poll(&p, 1, 50);
+        pf_app_wake_drain();
+    }
+}
+
+static int pixel(int x, int y) {
+    int tx, ty;
+    logical_to_raw(x, y, &tx, &ty);
+    g_ms += 350;
+    finger_down_raw(0, tx, ty);
+    turn();
+    finger_up_raw(0);
+    turn();
+    return 0;
+}
+
+static void pixel_void(int x, int y) { (void)pixel(x, y); }
+
+static void on_hook_key(const char *how) {
+    pf_pwr_action_t a;
+    pf_power_init(&g_pwr);
+    g_ms += 350;
+    pf_power_event(&g_pwr, g_ms, 1);
+    if (how && strcmp(how, "long") == 0) {
+        g_ms += 1500;
+        a = pf_power_tick(&g_pwr, g_ms);
+        if (a == PF_PWR_LONG) pf_app_power(2);
+        g_ms += 50;
+        pf_power_event(&g_pwr, g_ms, 0);
+    } else {
+        g_ms += 200;
+        a = pf_power_event(&g_pwr, g_ms, 0);
+        if (a == PF_PWR_SHORT) pf_app_power(1);
+    }
+    turn();
+}
+
+static int tap_id(const char *id) {
+    int x, y;
+    char line[64];
+    char reply[16];
+    if (!id || !id[0]) return -1;
+    if (pf_dev_input_xy(id, &x, &y) != 0) return -1;
+    snprintf(line, sizeof line, "tap %d %d", x, y);
+    if (pf_dev_hook_exec(line, reply, sizeof reply) != 0) return -1;
+    return 0;
+}
+
+static int type_text(const char *utf8) {
+    char line[700];
+    char reply[16];
+    if (!utf8) return -1;
+    snprintf(line, sizeof line, "text %s", utf8);
+    return pf_dev_hook_exec(line, reply, sizeof reply) == 0 ? 0 : -1;
+}
+
+static const char *cur_screen(void) { return pf_app_test_screen(); }
+static const char *cur_live(void) { return pf_app_test_live(); }
+
+/* Screenshot 10 is an overlay. g_screen stays on the slideshow. The
+   panel text is drawn ink, not an lv_label. The live panel is a 600x152
+   rect (render.c draw_hold_panel). The recovery panel on B1 is the same
+   size, so only a slideshow base counts as screen 10. */
+static int label_has(lv_obj_t *obj, const char *needle) {
+    uint32_t i, n;
+    if (!obj || !needle) return 0;
+    if (lv_obj_check_type(obj, &lv_label_class)) {
+        const char *t = lv_label_get_text(obj);
+        if (t && strstr(t, needle)) return 1;
+    }
+    n = lv_obj_get_child_count(obj);
+    for (i = 0; i < n; i++) {
+        if (label_has(lv_obj_get_child(obj, (int32_t)i), needle)) return 1;
+    }
+    return 0;
+}
+
+static int obj_sized(lv_obj_t *obj, int w, int h) {
+    uint32_t i, n;
+    if (!obj) return 0;
+    if ((int)lv_obj_get_width(obj) == w && (int)lv_obj_get_height(obj) == h) return 1;
+    n = lv_obj_get_child_count(obj);
+    for (i = 0; i < n; i++) {
+        if (obj_sized(lv_obj_get_child(obj, (int32_t)i), w, h)) return 1;
+    }
+    return 0;
+}
+
+static const char *view_screen(void) {
+    const char *sc = cur_screen();
+    const char *title;
+    if (sc && strncmp(sc, "20", 2) == 0 &&
+        (label_has(lv_screen_active(), "Keep holding for Settings") ||
+         obj_sized(lv_screen_active(), 600, 152)))
+        return "10";
+    /* OPEN and 04x reuse 04e's layout. The title is the spec screen. */
+    title = pf_app_test_text("title");
+    if (title && strstr(title, "No password")) return "OPEN";
+    if (title && strstr(title, "no address")) return "04x";
+    return sc ? sc : "";
+}
+
+/* 1 restart, 2 power off, 3 factory reset. The screen id stays put. */
+static int busy_kind(void) {
+    const char *t = pf_app_test_text("title");
+    if (!t) return 0;
+    if (strstr(t, "Resetting")) return 3;
+    if (strstr(t, "Turning off")) return 2;
+    if (strstr(t, "Restarting")) return 1;
+    return 0;
+}
+
+static int screen_ok(const char *expected, const char *stay) {
+    const char *sc = view_screen();
+    if (flow_screen_ok(expected, sc, cur_live(), stay)) return 1;
+    if (busy_kind()) return flow_screen_ok(expected, "MSG", NULL, stay);
+    return 0;
+}
+
+/* g_screen stays on the base screen while a live overlay (20t, 20p) is up. */
+static void fmt_where(char *why, size_t cap, const char *prefix, int step_no) {
+    const char *sc = view_screen();
+    const char *lv = cur_live();
+    const char *base = cur_screen();
+    char head[80];
+    if (!sc || !sc[0]) sc = "?";
+    snprintf(head, sizeof head, prefix, step_no);
+    if (busy_kind() && strcmp(sc, "10") != 0)
+        snprintf(why, cap, "%s got %s busy", head, base ? base : sc);
+    else if (lv && base && strcmp(lv, base) != 0 && strcmp(sc, lv) != 0)
+        snprintf(why, cap, "%s got %s live %s", head, sc, lv);
+    else
+        snprintf(why, cap, "%s got %s", head, sc);
+}
+
+static void settle(const char *expected, const char *stay, int budget_ms) {
+    int left = budget_ms;
+    while (left > 0) {
+        if (screen_ok(expected, stay)) return;
+        pump_ms(100);
+        left -= 100;
+    }
+}
+
+/* DNS, SNTP, and HTTPS block on real sockets. Sim time does not finish them. */
+static void settle_wall(const char *expected, const char *stay, int budget_ms) {
+    int left = budget_ms;
+    if (left > 50000) left = 50000;
+    while (left > 0) {
+        struct timespec ts;
+        if (screen_ok(expected, stay)) return;
+        pump_ms(50);
+        ts.tv_sec = 0;
+        ts.tv_nsec = 50L * 1000L * 1000L;
+        nanosleep(&ts, NULL);
+        left -= 50;
+    }
+}
+
+static int grab_id(const char *s, char *dst, size_t cap) {
+    const char *a = strchr(s, '`');
+    const char *b;
+    size_t n;
+    if (!a) return -1;
+    b = strchr(a + 1, '`');
+    if (!b) return -1;
+    n = (size_t)(b - a - 1);
+    if (n + 1 > cap || n == 0) return -1;
+    memcpy(dst, a + 1, n);
+    dst[n] = 0;
+    return 0;
+}
+
+static int grab_quote(const char *s, char *dst, size_t cap) {
+    const char *a = strchr(s, '"');
+    const char *b;
+    size_t n;
+    if (!a) return -1;
+    b = strchr(a + 1, '"');
+    if (!b) return -1;
+    n = (size_t)(b - a - 1);
+    if (n + 1 > cap) return -1;
+    memcpy(dst, a + 1, n);
+    dst[n] = 0;
+    return 0;
+}
+
+static int flow_num(const flow_t *f) {
+    if (!f || strncmp(f->id, "F", 1) != 0) return 0;
+    return atoi(f->id + 1);
+}
+
+static int is_branch_step(const flow_step_t *s) {
+    return s->alt_from || s->variant;
+}
+
+static int explicit_from(const flow_step_t *s) {
+    if (strstr(s->screen, "from")) return 1;
+    if (strstr(s->input, "from")) return 1;
+    return 0;
+}
+
+int flow_branch_count(const flow_t *f) {
+    int i, n = 1;
+    if (!f) return 0;
+    for (i = 0; i < f->nsteps; i++) if (is_branch_step(&f->steps[i])) n++;
+    return n;
+}
+
+static int branch_steps(const flow_t *f, int branch, int *idx, int cap) {
+    int i, b = 0, n = 0;
+    if (branch <= 0) {
+        for (i = 0; i < f->nsteps; i++) {
+            if (is_branch_step(&f->steps[i])) continue;
+            if (n < cap) idx[n++] = i;
+        }
+        return n;
+    }
+    for (i = 0; i < f->nsteps; i++) {
+        const flow_step_t *s;
+        if (!is_branch_step(&f->steps[i])) continue;
+        b++;
+        if (b != branch) continue;
+        s = &f->steps[i];
+        if (s->variant || !explicit_from(s)) {
+            if (n < cap) idx[n++] = i;
+            return n;
+        }
+        {
+            int j;
+            for (j = 0; j < f->nsteps; j++) {
+                if (is_branch_step(&f->steps[j])) continue;
+                if (f->steps[j].step_no <= s->alt_from && n < cap) idx[n++] = j;
+            }
+            if (n < cap) idx[n++] = i;
+        }
+        return n;
+    }
+    return 0;
+}
+
+static void point_mock(void) {
+    pf_sy_cfg point;
+    if (!g_mock) return;
+    memset(&point, 0, sizeof point);
+    snprintf(point.qc_host, sizeof point.qc_host, "qc.test.local");
+    snprintf(point.relay_host, sizeof point.relay_host, "relay.test.local");
+    point.https_port = pf_mock_https_port(g_mock);
+    point.ntp_port = pf_mock_sntp_port(g_mock);
+    snprintf(point.resolv_path, sizeof point.resolv_path, "%s", g_resolv);
+    snprintf(point.photo_dir, sizeof point.photo_dir, "%s", g_photos);
+    pf_source_live_test_point(&point);
+}
+
+static int start_mock(void) {
+    char jpeg_path[300];
+    uint8_t rgb[12] = {40, 80, 120, 120, 40, 80, 80, 120, 40, 200, 200, 200};
+    unsigned char *jpeg = NULL;
+    size_t jpeg_len = 0;
+    FILE *jf;
+    pf_mock_opt opt;
+    char floor[300];
+    if (g_mock) return 0;
+    snprintf(jpeg_path, sizeof jpeg_path, "%s/tiny.jpg", g_cfg);
+    if (pf_jpeg_encode_rgb(jpeg_path, rgb, 2, 2, 90) != 0) return -1;
+    jf = fopen(jpeg_path, "rb");
+    if (!jf) return -1;
+    if (fseek(jf, 0, SEEK_END) == 0) jpeg_len = (size_t)ftell(jf);
+    rewind(jf);
+    if (jpeg_len > 0 && jpeg_len < 1024 * 1024) {
+        jpeg = malloc(jpeg_len);
+        if (!jpeg || fread(jpeg, 1, jpeg_len, jf) != jpeg_len) {
+            free(jpeg);
+            jpeg = NULL;
+        }
+    }
+    fclose(jf);
+    if (!jpeg) return -1;
+    memset(&opt, 0, sizeof opt);
+    opt.sharing_id = "Xk4pR2mQe";
+    opt.password = "example-share-pw";
+    opt.sid = "sid-flow";
+    opt.n_items = 1;
+    opt.fail_list_offset = -1;
+    opt.jpeg = jpeg;
+    opt.jpeg_len = jpeg_len;
+    opt.sntp_mode = 4;
+    opt.sntp_stratum = 1;
+    opt.sntp_unix = (time_t)PF_SOURCE_DATE_EPOCH + 86400;
+    if (pf_mock_start(&g_mock, g_cfg, &opt) != 0) {
+        free(jpeg);
+        return -1;
+    }
+    /* The https thread keeps opt.jpeg. Freeing it here is a use after free. */
+    g_jpeg = jpeg;
+    g_jpeg_len = jpeg_len;
+    if (!g_jpeg) return -1;
+    g_dns_port = pf_mock_dns_port(g_mock);
+    if (pf_mock_arm_ca(g_mock) != 0) return -1;
+    snprintf(floor, sizeof floor, "%s/floor", g_run);
+    pf_time_test_verify(0);
+    pf_time_test_floor_path(floor);
+    pf_time_restart();
+    point_mock();
+    return 0;
+}
+
+static int needs_mock(const flow_t *f) {
+    int i;
+    int n = flow_num(f);
+    if (n == 1 || (n >= 5 && n <= 9) || n == 24 || n == 25) return 1;
+    for (i = 0; i < f->nsteps; i++) {
+        const char *sc = f->steps[i].screen;
+        const char *in = f->steps[i].input;
+        if (strstr(sc, "06") || strstr(sc, "05") || strstr(in, "link") ||
+            strstr(in, "source"))
+            return 1;
+    }
+    return 0;
+}
+
+/* The UI waits up to 5 s for priv-ack. A missing ack shows "Couldn't …"
+   and stays on the menu. The device daemon is not in this process. */
+static void priv_ack(unsigned id, const char *verb, const char *slot, void *ud) {
+    char path[320];
+    FILE *f;
+    (void)verb;
+    (void)slot;
+    (void)ud;
+    snprintf(path, sizeof path, "%s/priv-ack", g_run);
+    f = fopen(path, "w");
+    if (!f) return;
+    fprintf(f, "id=%u\nresult=ok\n", id);
+    fclose(f);
+}
+
+static int world_open(const flow_t *f) {
+    char root[] = "/tmp/pf1007-flow-XXXXXX";
+    int sp[2];
+    int stride;
+    unsigned w = 800, h = 1280;
+    size_t sz;
+    if (g_world) return 0;
+    if (!mkdtemp(root)) return -1;
+    snprintf(g_run, sizeof g_run, "%s/run", root);
+    snprintf(g_cfg, sizeof g_cfg, "%s/cfg", root);
+    snprintf(g_photos, sizeof g_photos, "%s/photos", root);
+    if (mkdir(g_run, 0750) != 0 || mkdir(g_cfg, 0750) != 0 || mkdir(g_photos, 0755) != 0)
+        return -1;
+    snprintf(g_ctrl, sizeof g_ctrl, "%s/wlan0", g_run);
+    snprintf(g_conf, sizeof g_conf, "%s/wifi.conf", g_cfg);
+    snprintf(g_re, sizeof g_re, "%s/wpa-reapply", g_run);
+    snprintf(g_resolv, sizeof g_resolv, "%s/resolv.conf", g_run);
+    if (setenv("PF_RUN_DIR", g_run, 1) != 0) return -1;
+    pf_priv_set_dir(g_run);
+    pf_priv_test_hook(priv_ack, NULL);
+    if (setenv("PF_WPA_CTRL", g_ctrl, 1) != 0) return -1;
+    if (setenv("PF_RESOLV_CONF", g_resolv, 1) != 0) return -1;
+    unsetenv("PF_DEFAULTS_DIR");
+    g_wall = 0;
+    g_deny = 0;
+    pf_clock_test_hooks(clock_now, clock_set);
+    g_wpa = fake_wpa_open(g_ctrl, g_conf, g_re);
+    if (!g_wpa) return -1;
+    if (needs_mock(f) && start_mock() != 0) return -1;
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sp) != 0) return -1;
+    g_rd = sp[0];
+    g_wr = sp[1];
+    fcntl(g_rd, F_SETFL, O_NONBLOCK);
+    fcntl(g_wr, F_SETFL, O_NONBLOCK);
+    {
+        int bufsz = 1 << 20;
+        setsockopt(g_rd, SOL_SOCKET, SO_RCVBUF, &bufsz, sizeof bufsz);
+        setsockopt(g_wr, SOL_SOCKET, SO_SNDBUF, &bufsz, sizeof bufsz);
+    }
+    lv_init();
+    pf_trace_init();
+    lv_tick_set_cb(fake_tick);
+    g_disp = lv_display_create((int32_t)w, (int32_t)h);
+    if (!g_disp) return -1;
+    lv_display_set_color_format(g_disp, LV_COLOR_FORMAT_XRGB8888);
+    lv_display_set_rotation(g_disp, LV_DISPLAY_ROTATION_270);
+    stride = (int)lv_draw_buf_width_to_stride(w, LV_COLOR_FORMAT_XRGB8888);
+    sz = (size_t)stride * (size_t)h;
+    if (posix_memalign((void **)&g_px, 64, sz) != 0) return -1;
+    memset(g_px, 0, sz);
+    lv_display_set_buffers(g_disp, g_px, NULL, (uint32_t)sz, LV_DISPLAY_RENDER_MODE_FULL);
+    lv_display_set_flush_cb(g_disp, flush_cb);
+    pf_touch_svc_init(g_disp);
+    pf_app_test_set_clock(fake_now);
+    pf_dev_input_set_pixel(pixel);
+    pf_dev_hook_set_tap(pixel_void);
+    pf_dev_hook_set_text(pf_dev_input_text);
+    pf_dev_hook_set_key(on_hook_key);
+    pf_dev_hook_set_screen(cur_screen);
+    if (pf_dev_hook_start(g_run) != 0) return -1;
+    g_world = 1;
+    return 0;
+}
+
+static void seed_sources(void) {
+    char path[300];
+    FILE *f;
+    snprintf(path, sizeof path, "%s/sources.txt", g_cfg);
+    f = fopen(path, "w");
+    if (!f) return;
+    fputs("smithphotos\tsynology\tSmith Photos\tsmithphotos.quickconnect.to\t1\n", f);
+    fputs("smithcabin\tsynology\tSmith Cabin\tsmithcabin.quickconnect.to\t1\n", f);
+    fclose(f);
+}
+
+static int join_smith(void) {
+    int i;
+    int on = 0;
+    char ssid[64];
+    fake_wpa_set_mode(g_wpa, FAKE_WPA_OK);
+    if (be_wifi_connect("Smith Home", "example-pass-123") != BE_OK) return -1;
+    for (i = 0; i < 80; i++) {
+        be_status_t st = BE_ERR;
+        pump_ms(50);
+        if (be_wifi_connect_take(&st) && st == BE_OK) break;
+        if (be_wifi_status(&on, ssid, sizeof ssid) == BE_OK && on) break;
+    }
+    if (!g_hold_clock) g_wall = (time_t)PF_SOURCE_DATE_EPOCH + 86400;
+    be_wifi_status(&on, ssid, sizeof ssid);
+    return on ? 0 : -1;
+}
+
+/* A date or an album name is a 20c caption. These flows assert plain 20. */
+static void blank_caption_date(const char *dir) {
+    char path[512];
+    char buf[4096];
+    FILE *f;
+    size_t n;
+    char *p;
+    char *q;
+    snprintf(path, sizeof path, "%s/one.json", dir);
+    f = fopen(path, "rb");
+    if (!f) return;
+    n = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    if (n == 0) return;
+    buf[n] = 0;
+    p = strstr(buf, "\"datetime_original\":\"");
+    if (!p) return;
+    p += strlen("\"datetime_original\":\"");
+    q = strchr(p, '"');
+    if (!q || q == p) return;
+    memmove(p, q, strlen(q) + 1);
+    f = fopen(path, "wb");
+    if (!f) return;
+    fputs(buf, f);
+    fclose(f);
+}
+
+static int prescale_one(void) {
+    if (pf_prescale_file("out/test-photos/wide.jpg", g_photos, "one", "") != 0)
+        return -1;
+    blank_caption_date(g_photos);
+    return 0;
+}
+
+static void snap_wifi(void) {
+    g_snap_ssid[0] = 0;
+    g_snap_on = 0;
+    be_wifi_status(&g_snap_on, g_snap_ssid, sizeof g_snap_ssid);
+}
+
+static void boot_ui(void) {
+    pf_app_init(g_cfg, g_photos);
+    pump_ms(200);
+}
+
+static int go_wifi_list(int want_looking) {
+    int i;
+    const char *s;
+    /* prepare() already called boot_ui(). A second pf_app_init is not safe. */
+    pf_app_start();
+    pump_ms(300);
+    if (strcmp(cur_screen(), "01-welcome") == 0) {
+        if (tap_id("start") != 0) return -1;
+    }
+    for (i = 0; i < 80; i++) {
+        s = cur_screen();
+        if (want_looking && strstr(s, "looking")) return 0;
+        if (!want_looking && strcmp(s, "02-wifi-list") == 0) return 0;
+        if (!want_looking && strcmp(s, "02e-wifi-none") == 0) return 0;
+        pump_ms(100);
+    }
+    snprintf(g_act_err, sizeof g_act_err, "wifi list got %s", cur_screen());
+    return -1;
+}
+
+static int prepare(const flow_t *f, const flow_step_t *first, int single) {
+    int n = flow_num(f);
+    const char *tok = first ? last_tok(first->screen) : NULL;
+    const char *full;
+    int slideshow = (n == 3 || n == 10 || n == 11 || n == 12 || n == 22 || n == 27 ||
+                     n == 16 || n == 17 || n == 20);
+    if (n == 8) {
+        g_hold_clock = 1;
+        g_deny = 1;
+    }
+    /* F23 step 1 starts on 02 and only then injects an empty scan. */
+    if (n == 1) seed_sources();
+    /* The host binary does not run the photo fetcher. A jpeg already in the
+       directory is what show-open catalogs. Later files are not adopted. */
+    if (n == 1 || n == 28) {
+        if (prescale_one() != 0) return -1;
+    }
+    if (tok && strcmp(tok, "02-looking") == 0) fake_wpa_hold_scan(g_wpa, 1);
+    if (slideshow || n == 10) {
+        if (prescale_one() != 0) return -1;
+    }
+    /* 20s is stamped on a photo change. One photo has no next frame. */
+    if (n == 27) {
+        if (pf_prescale_file("out/test-photos/tall.jpg", g_photos, "two", "Synology NAS") != 0)
+            return -1;
+    }
+    boot_ui();
+    if (n == 28) {
+        be_prefs_t prefs;
+        memset(&prefs, 0, sizeof prefs);
+        if (be_prefs_get(&prefs) != BE_OK) memset(&prefs, 0, sizeof prefs);
+        prefs.setup_done = 1;
+        if (prefs.interval_s < 1) prefs.interval_s = 60;
+        if (prefs.captions < 1) prefs.captions = 1;
+        be_prefs_set(&prefs);
+        pf_config_write("ui/other_slot", "valid=1\nslot=b\n", 15, 0);
+    }
+    if (n == 3 || n == 5 || n == 6 || n == 7 || n == 8 || n == 9 || n == 10 ||
+        n == 14 || n == 22 || n == 24 || n == 25 || n == 27) {
+        if (join_smith() != 0) {
+            snprintf(g_act_err, sizeof g_act_err, "join Smith Home failed");
+            return -1;
+        }
+    }
+    if (slideshow) {
+        pf_app_test_launch(g_cfg, g_photos, 1, 60, 1);
+        /* Sim time past 300 ms paints 20l, and 5 s fails the decode, before
+           the worker has published the frame. */
+        wait_photo();
+    } else if (n == 1) {
+        /* Step 1 is power on. Leave the UI unstarted. */
+    } else if (tok && (strcmp(tok, "02") == 0 || strcmp(tok, "02-looking") == 0 ||
+                       strcmp(tok, "02e") == 0 || strcmp(tok, "02-scanning") == 0)) {
+        if (go_wifi_list(strcmp(tok, "02-looking") == 0) != 0) return -1;
+    } else if (!single && tok && (strcmp(tok, "B0") == 0 || strcmp(tok, "B1") == 0)) {
+        /* Real splash, not a painted screen id. Boot time is g_ms, so a
+           long host uptime does not skip B1 for B2. */
+        pf_app_boot_begin();
+        if (strcmp(tok, "B1") == 0) pump_ms(1200);
+    } else if (!single && tok && strcmp(tok, "B0") != 0 && strcmp(tok, "B1") != 0) {
+        pf_app_start();
+        pump_ms(200);
+    }
+    if (tok && strcmp(tok, "30") == 0 && !single) {
+        pf_app_test_open_settings();
+        pump_ms(200);
+    }
+    if (single && tok) {
+        full = full_screen(tok);
+        if (full) {
+            pf_app_test_open(full);
+            pump_ms(200);
+        }
+    } else if (first && strstr(first->input, "power on") == NULL && tok &&
+               strcmp(tok, "01") != 0 && strcmp(tok, "02") != 0 &&
+               strcmp(tok, "02-looking") != 0 && strcmp(tok, "20") != 0 &&
+               strcmp(tok, "30") != 0 && strcmp(tok, "B0") != 0 &&
+               strcmp(tok, "B1") != 0) {
+        full = full_screen(tok);
+        if (full && strcmp(cur_screen(), full) != 0) {
+            pf_app_test_open(full);
+            pump_ms(200);
+        }
+    }
+    if (!g_hold_clock && g_wall == 0 && n != 1 && n != 2 && n != 4 && n != 23)
+        g_wall = (time_t)PF_SOURCE_DATE_EPOCH + 86400;
+    snap_wifi();
+    return 0;
+}
+
+static int on_slideshow(void) {
+    const char *sc = cur_screen();
+    const char *lv = cur_live();
+    if (sc && strncmp(sc, "20", 2) == 0) return 1;
+    if (lv && strncmp(lv, "20", 2) == 0) return 1;
+    return 0;
+}
+
+/* The fetcher is not linked into this binary. It writes synology.state;
+   idle copies a repeated failure into the slide; the 20s chip is stamped
+   on the next photo change and lasts 10 s. 20w is drawn in front of it. */
+static void arm_room_sync(void) {
+    static const char body[] =
+        "state=unreachable\n"
+        "backoff_until=0\n"
+        "fail_count=2\n"
+        "skip_n=0\n"
+        "skip_since=0\n"
+        "photo_problem=0\n";
+    if (pf_config_write("synology.state", body, sizeof body - 1, 0) != 0) return;
+    /* 20w covers the first 10 s after the 120 s mark. Leave that window,
+       let idle copy the file, then change photos. One photo cannot. */
+    g_ms += 15000;
+    pump_ms(200);
+    wait_photo();
+    pf_app_test_nav(1);
+    wait_photo();
+}
+
+static void apply_fake(const char *text) {
+    pf_mock_opt opt;
+    if (!text) return;
+    if (strstr(text, "no NTP") || strstr(text, "NTP never")) {
+        g_deny = 1;
+        g_hold_clock = 1;
+        return;
+    }
+    if (strstr(text, "NTP answers") || strstr(text, "NTP arrives")) {
+        g_deny = 0;
+        g_hold_clock = 0;
+        g_wall = (time_t)PF_SOURCE_DATE_EPOCH + 86400;
+        return;
+    }
+    if (strstr(text, "no DHCP") || strstr(text, "no address")) {
+        fake_wpa_set_mode(g_wpa, FAKE_WPA_NO_DHCP);
+        return;
+    }
+    if (strstr(text, "radio")) {
+        fake_wpa_set_mode(g_wpa, FAKE_WPA_RADIO);
+        pump_ms(12000);
+        return;
+    }
+    if (strstr(text, "return 0") || strstr(text, "empty") || strstr(text, "no networks")) {
+        fake_wpa_set_mode(g_wpa, FAKE_WPA_EMPTY);
+        /* The list pass already finished. The next cadence pass must see
+           the empty result. Cadence is 10 s of sim time. */
+        pump_ms(12000);
+        return;
+    }
+    if (strstr(text, "Wi-Fi lost") || strstr(text, "Wi-Fi down") || strstr(text, "no Wi-Fi")) {
+        int i;
+        fake_wpa_disconnect(g_wpa);
+        /* Stamp wifi_lost_at at this g_ms. The step then jumps 121 s into
+           the chip window. A jump before the client sees the drop stamps
+           the loss in the future and the chip is not up yet. */
+        for (i = 0; i < 40 && be_wifi_link_up(); i++) pump_ms(100);
+        /* 06w is the result of starting a check with no link, not a live watcher. */
+        if (strncmp(cur_screen(), "06", 2) == 0) {
+            pf_app_test_submit_link(
+                "https://smithphotos.quickconnect.to/mo/sharing/Xk4pR2mQe",
+                "example-share-pw");
+            pump_ms(400);
+        }
+        return;
+    }
+    if (!g_mock) return;
+    memset(&opt, 0, sizeof opt);
+    opt.sharing_id = "Xk4pR2mQe";
+    opt.password = "example-share-pw";
+    opt.n_items = 1;
+    opt.fail_list_offset = -1;
+    opt.sid = "sid-flow";
+    opt.jpeg = g_jpeg;
+    opt.jpeg_len = g_jpeg_len;
+    opt.sntp_mode = 4;
+    opt.sntp_stratum = 1;
+    opt.sntp_unix = (time_t)PF_SOURCE_DATE_EPOCH + 86400;
+    if (strstr(text, "password")) opt.login_code = 1001;
+    /* 1001 is the wrong-password code. Any other code is an unknown share. */
+    if (strstr(text, "expired") || strstr(text, "unknown")) opt.login_code = 404;
+    if (strstr(text, "relay")) opt.serv_errno = 4;
+    if (strstr(text, "self-signed") || strstr(text, "cert")) pf_mock_use_cert(g_mock, 2);
+    if (strstr(text, "expired") && strstr(text, "cert")) pf_mock_use_cert(g_mock, 1);
+    pf_mock_update(g_mock, &opt);
+    if (strstr(text, "doesn't answer") || strstr(text, "does not answer") ||
+        strstr(text, "unreachable")) {
+        /* The check already copied its port. Stop accepting so that
+           connect times out instead of changing a future config. */
+        pf_mock_https_hold(g_mock, 1);
+        if (strstr(text, "unreachable") && on_slideshow()) arm_room_sync();
+    } else {
+        pf_mock_https_hold(g_mock, 0);
+    }
+}
+
+/* A previous fake: may have left login_code 1001. A new attempt uses the
+   typed password. The hold flag stays: the next step may already have
+   armed "NAS doesn't answer" before this connect. */
+static void mock_accept_login(void) {
+    pf_mock_opt opt;
+    if (!g_mock) return;
+    memset(&opt, 0, sizeof opt);
+    opt.sharing_id = "Xk4pR2mQe";
+    opt.password = "example-share-pw";
+    opt.n_items = 1;
+    opt.fail_list_offset = -1;
+    opt.sid = "sid-flow";
+    opt.jpeg = g_jpeg;
+    opt.jpeg_len = g_jpeg_len;
+    opt.sntp_mode = 4;
+    opt.sntp_stratum = 1;
+    opt.sntp_unix = (time_t)PF_SOURCE_DATE_EPOCH + 86400;
+    pf_mock_update(g_mock, &opt);
+    pf_mock_use_cert(g_mock, 0);
+}
+
+static int enter_link(const char *typed, const char *pw, int connect) {
+    const char *path = typed;
+    mock_accept_login();
+    if (strstr(cur_screen(), "06a") || strcmp(cur_screen(), "06av-synology-link-invalid") == 0 ||
+        strcmp(cur_screen(), "06aw-synology-wrong-password") == 0) {
+        if (tap_id("link") != 0) return -1;
+    }
+    if (path && strncmp(path, "https://", 8) == 0) path += 8;
+    if (path && path[0] && type_text(path) != 0) return -1;
+    if (tap_id("key.Next") != 0) return -1;
+    if (pw) {
+        if (tap_id("password") != 0) return -1;
+        if (pw[0] && type_text(pw) != 0) return -1;
+        if (tap_id("key.Done") != 0) return -1;
+    }
+    if (connect && tap_id("connect") != 0) return -1;
+    return 0;
+}
+
+/* First number in the phrase, in milliseconds. "< N" stays under N.
+   "min" is two minutes. A bare wait with no number uses fallback. */
+static int duration_ms(const char *s, int fallback) {
+    const char *p;
+    int under;
+    int v;
+    if (!s) return fallback;
+    under = strstr(s, "<") != NULL;
+    if (strstr(s, "min")) return under ? 30000 : 120000;
+    p = s;
+    while (*p && !isdigit((unsigned char)*p)) p++;
+    if (!*p) return fallback;
+    if (p[0] == '0' && p[1] == '.' && p[2] == '5') v = 500;
+    else {
+        v = 0;
+        while (isdigit((unsigned char)*p)) {
+            v = v * 10 + (*p - '0');
+            p++;
+            if (v > 600) return fallback;
+        }
+        v *= 1000;
+    }
+    if (under) {
+        v /= 2;
+        if (v < 50) v = 50;
+    }
+    return v > 0 ? v : fallback;
+}
+
+static void fingers_up(void) {
+    if (g_fingers > 1) finger_up_raw(1);
+    if (g_fingers > 0) finger_up_raw(0);
+    g_fingers = 0;
+    turn();
+}
+
+static int do_hold(const char *piece) {
+    char id[64];
+    int tx, ty, x, y;
+    int ms;
+    int two = 0;
+    const char *p = strstr(piece, "hold");
+    if (!p) return -1;
+    /* A previous "two fingers down" is still on the glass. Keep those
+       contacts and only advance the clock. A new pair would be a third finger. */
+    if (g_fingers >= 2) {
+        int elapsed = (int)(g_ms - g_finger_t0);
+        ms = duration_ms(piece, 1000);
+        if (!strstr(piece, "<")) ms += 200;
+        if (elapsed < ms) hold_pump(ms - elapsed, 1);
+        fingers_up();
+        return 0;
+    }
+    if (grab_id(piece, id, sizeof id) != 0) {
+        /* "hold 2 s" on the rollback confirm is rec.reset, not a second finger. */
+        if (strcmp(cur_screen(), "11-recovery-confirm") == 0) {
+            snprintf(id, sizeof id, "%s", "rec.reset");
+        } else {
+            two = 1;
+            x = 640;
+            y = 400;
+        }
+    }
+    if (!two && pf_dev_input_xy(id, &x, &y) != 0) {
+        snprintf(g_act_err, sizeof g_act_err, "hold %s missed", id);
+        return -1;
+    }
+    ms = duration_ms(piece, 1000);
+    /* The button fires at its threshold. An exact count can miss the sample. */
+    if (!strstr(piece, "<")) ms += 200;
+    /* A leftover contact from "lift one finger" would be a third finger. */
+    if (two && g_fingers > 0) fingers_up();
+    g_ms += 350;
+    g_finger_t0 = g_ms;
+    /* A short hold stays tracking for 150 ms after the lift. A new press
+       of the same button is ignored until that drop is polled. */
+    lv_timer_handler();
+    if (two) {
+        /* tests/test_touch_asan.c two_finger_hold uses raw centre 320,480.
+           One turn per finger, then the clock advances with both down. */
+        tx = 320;
+        ty = 480;
+        finger_down_raw(0, tx, ty);
+        press_turn();
+        g_ms += 30;
+        finger_down_raw(1, tx, ty);
+        g_fingers = 2;
+        press_turn();
+    } else {
+        logical_to_raw(x, y, &tx, &ty);
+        finger_down_raw(0, tx, ty);
+        g_fingers = 1;
+        press_turn();
+    }
+    hold_pump(ms, two);
+    fingers_up();
+    if (!two) {
+        /* Deliver the short-hold note before the step checks the screen. */
+        g_ms += 200;
+        turn();
+    }
+    return 0;
+}
+
+static int do_power_phrase(const char *piece) {
+    char reply[16];
+    int dead = strstr(piece, "1.0") != NULL || strstr(piece, "dead") != NULL;
+    int both = strstr(piece, "short|long") != NULL ||
+               (strstr(piece, "short") && strstr(piece, "long"));
+    int longp = 0;
+    if (dead) {
+        pf_pwr_action_t a;
+        pf_power_init(&g_pwr);
+        g_ms += 350;
+        pf_power_event(&g_pwr, g_ms, 1);
+        g_ms += 1200;
+        a = pf_power_event(&g_pwr, g_ms, 0);
+        (void)a;
+        turn();
+        return 0;
+    }
+    if (both) longp = g_step_expected && strstr(g_step_expected, "12") != NULL;
+    else if (strstr(piece, "long") || strstr(piece, "1.5")) longp = 1;
+    return pf_dev_hook_exec(longp ? "key POWER long" : "key POWER short", reply, sizeof reply);
+}
+
+static int do_piece(const char *piece) {
+    char id[64];
+    char quoted[600];
+    if (!piece || !piece[0]) return 0;
+    if (strstr(piece, "power on")) {
+        pf_app_start();
+        pump_ms(400);
+        return 0;
+    }
+    if (strstr(piece, "fake:")) {
+        /* "Wi-Fi lost" is a sim-time chip, not a socket wait. A wall
+           settle here walks past the 10 s the chip stays up. */
+        int wifi_chip = strstr(piece, "Wi-Fi lost") || strstr(piece, "Wi-Fi down") ||
+                        strstr(piece, "no Wi-Fi");
+        /* A slideshow "unreachable" is the 10 s room chip, already armed.
+           A wall settle here walks past that window. */
+        int room_sync = strstr(piece, "unreachable") && on_slideshow();
+        int net = !wifi_chip && !room_sync &&
+                  (strstr(piece, "password") || strstr(piece, "answer") ||
+                  strstr(piece, "cert") || strstr(piece, "relay") ||
+                  strstr(piece, "expired") || strstr(piece, "self-signed") ||
+                  strstr(piece, "NTP") || strstr(piece, "unreachable") ||
+                  strstr(piece, "Wi-Fi"));
+        apply_fake(piece);
+        /* The source worker blocks on real sockets. Sim time does not finish it. */
+        if (net) settle_wall(g_step_expected, NULL, 35000);
+        else pump_ms(300);
+        return 0;
+    }
+    if (strstr(piece, "valid link") || strstr(piece, "enter link") ||
+        strstr(piece, "link \"") || strstr(piece, "protected link")) {
+        const char *pw = "example-share-pw";
+        /* The share host contains the letters "connect". Only the action key counts. */
+        int connect = strstr(piece, "`connect`") != NULL;
+        char quoted_link[600];
+        const char *url = "smithphotos.quickconnect.to/mo/sharing/Xk4pR2mQe";
+        if (strstr(piece, "wrong-pass")) pw = "wrong-pass-999";
+        if (strstr(piece, "empty password")) pw = NULL;
+        if (strstr(piece, "link \"") && grab_quote(piece, quoted_link, sizeof quoted_link) == 0) {
+            url = quoted_link;
+            pw = NULL;
+        }
+        return enter_link(url, pw, connect);
+    }
+    if (strcmp(piece, "`connect`") == 0 || strcmp(piece, "connect") == 0) {
+        /* Drop a login_code left by an earlier fake: so this attempt is the typed password. */
+        mock_accept_login();
+        return tap_id("connect");
+    }
+    /* "password \"wrong-pass-999\"" replaces the field. "tap `password`" does not. */
+    if (strncmp(piece, "tap", 3) != 0 && strstr(piece, "password") && strchr(piece, '"')) {
+        char pw[600];
+        int bi;
+        if (grab_quote(piece, pw, sizeof pw) != 0) return -1;
+        if (!strstr(cur_screen(), "06kp") && tap_id("password") != 0) return -1;
+        for (bi = 0; bi < 40; bi++) {
+            if (tap_id("key.backspace") != 0) break;
+        }
+        if (pw[0] && type_text(pw) != 0) return -1;
+        if (tap_id("key.Done") != 0) return -1;
+        return 0;
+    }
+    {
+        /* A piece that is only the action key. "tap `connect`" stays a tap. */
+        char word[24];
+        const char *p = piece;
+        const char *e;
+        size_t wn;
+        while (*p == ' ' || *p == '\t' || *p == '`') p++;
+        e = p + strlen(p);
+        while (e > p && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '`')) e--;
+        wn = (size_t)(e - p);
+        if (wn > 0 && wn < sizeof word) {
+            int i;
+            memcpy(word, p, wn);
+            word[wn] = 0;
+            if (strcmp(word, "Connect") == 0) return tap_id("key.Connect");
+            if (strcmp(word, "Done") == 0) return tap_id("key.Done");
+            if (strcmp(word, "Next") == 0) return tap_id("key.Next");
+            if (strcmp(word, "clear") == 0) {
+                for (i = 0; i < 40; i++) {
+                    if (tap_id("key.backspace") != 0) break;
+                }
+                return 0;
+            }
+        }
+    }
+    if (strstr(piece, "backspace")) {
+        int n = 1;
+        int i;
+        const char *p = piece;
+        while (*p && !isdigit((unsigned char)*p)) p++;
+        if (*p) n = atoi(p);
+        if (n < 1) n = 1;
+        if (n > 64) n = 64;
+        for (i = 0; i < n; i++) {
+            if (tap_id("key.backspace") != 0) {
+                snprintf(g_act_err, sizeof g_act_err, "backspace missed");
+                return -1;
+            }
+        }
+    }
+    /* "tap `type-name`" is not the type verb. The verb is type "...". */
+    if (strstr(piece, "type \"")) {
+        if (grab_quote(piece, quoted, sizeof quoted) == 0) {
+            const char *send = quoted;
+            if (strcmp(quoted, "wrong-pass-999") == 0) fake_wpa_set_mode(g_wpa, FAKE_WPA_WRONG);
+            if (strcmp(quoted, "example-pass-123") == 0) fake_wpa_set_mode(g_wpa, FAKE_WPA_OK);
+            if (strncmp(send, "https://", 8) == 0 && strstr(cur_screen(), "06k")) send += 8;
+            if (type_text(send) != 0) return -1;
+        }
+    }
+    if (strstr(piece, "lift") && strstr(piece, "finger")) {
+        pump_ms(duration_ms(piece, 1000));
+        if (g_fingers > 1) {
+            finger_up_raw(1);
+            g_fingers = 1;
+        }
+        turn();
+        return 0;
+    }
+    if ((strstr(piece, "two finger") || strstr(piece, "two-finger")) && !strstr(piece, "hold")) {
+        /* Same raw centre as two_finger_hold. The panel is the 600x152 rect. */
+        if (g_fingers > 0) fingers_up();
+        g_ms += 350;
+        g_finger_t0 = g_ms;
+        /* tests/test_touch_asan.c two_finger_hold: one turn per finger,
+           same raw centre, no clock gap between the contacts. */
+        finger_down_raw(0, 320, 480);
+        press_turn();
+        finger_down_raw(1, 320, 480);
+        g_fingers = 2;
+        press_turn();
+        return 0;
+    }
+    if (strstr(piece, "checked") && strstr(piece, "hold")) {
+        if (tap_id("rec.erase") != 0) return -1;
+        return do_hold("hold `rec.reset` 3 s");
+    }
+    if (strstr(piece, "restart") && strstr(piece, "3")) {
+        struct timespec ts;
+        int k;
+        int rec = 0;
+        int64_t t;
+        /* ui/quick_restarts is stamped with CLOCK_REALTIME. A sim stamp of
+           5000 is older than that file, so each call resets the count. */
+        if (clock_gettime(CLOCK_REALTIME, &ts) != 0) t = 100000;
+        else t = (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+        for (k = 0; k < 3; k++) {
+            rec = pf_boot_quick_begin(0, t);
+            t += 5000;
+        }
+        if (rec) {
+            /* Splash is still armed. The next idle would paint B1 over 11. */
+            pf_app_test_disarm_splash();
+            pf_app_test_open("11-recovery-confirm");
+            pump_ms(200);
+        }
+        return 0;
+    }
+    if (strstr(piece, "open row")) {
+        int page;
+        for (page = 0; page < 3; page++) {
+            int slot;
+            for (slot = 0; slot < 4; slot++) {
+                pf_app_wifi_row_t row;
+                char nid[16];
+                if (pf_app_test_wifi_row(slot, &row) != 0) continue;
+                if (!strstr(row.meta, "Open")) continue;
+                snprintf(nid, sizeof nid, "net[%d]", slot);
+                return tap_id(nid);
+            }
+            if (tap_id("page.next") != 0) break;
+            pump_ms(200);
+        }
+        snprintf(g_act_err, sizeof g_act_err, "open row missed");
+        return -1;
+    }
+    if (strstr(piece, "tap")) {
+        if (grab_id(piece, id, sizeof id) != 0) {
+            if (strstr(piece, "Use it anyway")) return tap_id("retry");
+            snprintf(g_act_err, sizeof g_act_err, "tap has no target");
+            return -1;
+        }
+        /* "tap `connect`" is the usual form. A fake: may have left login_code set. */
+        if (strcmp(id, "connect") == 0) mock_accept_login();
+        if (tap_id(id) != 0) {
+            snprintf(g_act_err, sizeof g_act_err, "tap %s missed on %s", id, cur_screen());
+            return -1;
+        }
+    } else if (strstr(piece, "hold")) {
+        return do_hold(piece);
+    } else if (strstr(piece, "POWER") || strstr(piece, "long press")) {
+        return do_power_phrase(piece);
+    } else if (strstr(piece, "wait until")) {
+        if (strstr(piece, "pass") || strstr(piece, "scan")) fake_wpa_hold_scan(g_wpa, 0);
+        settle_wall(g_step_expected, NULL, 20000);
+    } else if (strstr(piece, "wait")) {
+        int ms = duration_ms(piece, 500);
+        int i;
+        /* "wait success" has no count. Settings stays on 04s until Continue. */
+        if (strstr(piece, "success")) {
+            for (i = 0; i < 150; i++) {
+                const char *sc = cur_screen();
+                if (strcmp(sc, "04s-wifi-connected") == 0 ||
+                    strcmp(sc, "36-settings-wifi") == 0 ||
+                    strcmp(sc, "30-settings") == 0 ||
+                    strcmp(sc, "04e-wifi-wrong-password") == 0)
+                    break;
+                pump_ms(100);
+            }
+            if (strcmp(cur_screen(), "04s-wifi-connected") == 0) tap_id("continue");
+            return 0;
+        }
+        pump_ms(ms);
+    }
+    return 0;
+}
+
+static int do_input(const char *input) {
+    char buf[768];
+    char *p;
+    if (!input) return 0;
+    snprintf(buf, sizeof buf, "%s", input);
+    p = buf;
+    while (*p) {
+        char *comma;
+        int inq = 0;
+        char *s;
+        while (*p == ' ') p++;
+        /* "fake: address found, NAS doesn't answer" is one condition.
+           A comma inside it is not the next action. */
+        if (strncmp(p, "fake:", 5) == 0) {
+            if (do_piece(p) != 0) return -1;
+            break;
+        }
+        for (comma = p; *comma; comma++) {
+            if (*comma == '"') inq = !inq;
+            if (*comma == ',' && !inq) break;
+        }
+        if (*comma) {
+            *comma = 0;
+            s = p;
+            p = comma + 1;
+        } else {
+            s = p;
+            p += strlen(p);
+        }
+        while (*s == ' ') s++;
+        {
+            char *orv = strstr(s, " or ");
+            if (orv && !strchr(s, '"')) *orv = 0;
+        }
+        {
+            char *slash = strstr(s, " / ");
+            if (slash && !strchr(s, '"')) {
+                char right[768];
+                *slash = 0;
+                snprintf(right, sizeof right, "%s", slash + 3);
+                if (do_piece(s) != 0) return -1;
+                /* "tap `page.next` / `page.prev`" keeps the verb on the second id. */
+                if (strstr(s, "tap") && !strstr(right, "tap") && !strstr(right, "hold")) {
+                    char with[800];
+                    snprintf(with, sizeof with, "tap %s", right);
+                    if (do_piece(with) != 0) return -1;
+                } else if (do_piece(right) != 0) return -1;
+                continue;
+            }
+        }
+        if (do_piece(s) != 0) return -1;
+    }
+    return 0;
+}
+
+static int file_same(const char *path, const struct timespec *mt, off_t sz, int exists) {
+    struct stat st;
+    int now = stat(path, &st) == 0;
+    if (now != exists) return 0;
+    if (!now) return 1;
+    if (st.st_size != sz) return 0;
+    if (st.st_mtim.tv_sec != mt->tv_sec || st.st_mtim.tv_nsec != mt->tv_nsec) return 0;
+    return 1;
+}
+
+static void file_snap(const char *path, struct timespec *mt, off_t *sz, int *exists) {
+    struct stat st;
+    *exists = stat(path, &st) == 0;
+    *sz = *exists ? st.st_size : 0;
+    if (*exists) *mt = st.st_mtim;
+    else memset(mt, 0, sizeof *mt);
+}
+
+static struct timespec g_wifi_mt, g_sy_mt;
+static off_t g_wifi_sz, g_sy_sz;
+static int g_wifi_ex, g_sy_ex;
+
+static int check_end(const flow_t *f, char *why, size_t cap) {
+    int i;
+    char wifi_path[320], sy_path[320];
+    snprintf(wifi_path, sizeof wifi_path, "%s/secrets/wifi.conf", g_cfg);
+    snprintf(sy_path, sizeof sy_path, "%s/secrets/synology.conf", g_cfg);
+    /* g_wifi_* / g_sy_* are the snapshot from snap_files(), taken after prepare. */
+    for (i = 0; i < f->nend; i++) {
+        const char *line = f->end_line[i];
+        const char *colon;
+        char val[400];
+        if (f->end_tbd[i]) continue;
+        colon = strchr(line, ':');
+        if (!colon) continue;
+        snprintf(val, sizeof val, "%s", colon + 1);
+        while (val[0] == ' ') memmove(val, val + 1, strlen(val));
+        if (strncmp(line, "final_screen", 12) == 0) {
+            /* A side branch that already asserted a different screen owns
+               that ending. F12 cancel lands on 20; final_screen 01 is the
+               reset. The "or" / slash form still accepts every listed id. */
+            if (g_branch > 0 && !screen_ok(val, val)) continue;
+            if (!screen_ok(val, val)) {
+                snprintf(why, cap, "end final_screen got %s", cur_screen());
+                return -1;
+            }
+        } else if (strncmp(line, "wifi", 4) == 0) {
+            int on = 0;
+            char ssid[64];
+            int alt_both;
+            ssid[0] = 0;
+            be_wifi_status(&on, ssid, sizeof ssid);
+            /* "connected after step 5; not connected on alt paths" is both. */
+            alt_both = strstr(val, "alt") && strstr(val, "not connected") &&
+                       strstr(val, "connected");
+            if (strstr(val, "unchanged")) {
+                if (on != g_snap_on || strcmp(ssid, g_snap_ssid) != 0) {
+                    snprintf(why, cap, "end wifi changed");
+                    return -1;
+                }
+            } else if (alt_both) {
+                int want_on = g_branch == 0;
+                if (on != want_on) {
+                    snprintf(why, cap, "%s", on ? "end wifi still connected" : "end wifi not connected");
+                    return -1;
+                }
+            } else if (strstr(val, "not connected")) {
+                if (on) {
+                    snprintf(why, cap, "end wifi still connected");
+                    return -1;
+                }
+            } else if (strstr(val, "connected")) {
+                /* The ssid is the parenthesis on "connected". A later
+                   "Smith Home stays saved" clause is not the association. */
+                const char *at = strstr(val, "connected");
+                const char *lp = at ? strchr(at, '(') : NULL;
+                const char *rp = lp ? strchr(lp, ')') : NULL;
+                char want[64];
+                want[0] = 0;
+                if (lp && rp && rp > lp + 1) {
+                    size_t nlen = (size_t)(rp - lp - 1);
+                    if (nlen >= sizeof want) nlen = sizeof want - 1;
+                    memcpy(want, lp + 1, nlen);
+                    want[nlen] = 0;
+                }
+                if (!on || (want[0] && strcmp(ssid, want) != 0)) {
+                    snprintf(why, cap, "end wifi ssid %s", ssid[0] ? ssid : "-");
+                    return -1;
+                }
+            }
+        } else if (strncmp(line, "files_saved", 11) == 0) {
+            if (strcmp(val, "none") == 0) {
+                if (!file_same(wifi_path, &g_wifi_mt, g_wifi_sz, g_wifi_ex) ||
+                    !file_same(sy_path, &g_sy_mt, g_sy_sz, g_sy_ex)) {
+                    snprintf(why, cap, "end files_saved changed");
+                    return -1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+static void snap_files(void) {
+    char wifi_path[320], sy_path[320];
+    snprintf(wifi_path, sizeof wifi_path, "%s/secrets/wifi.conf", g_cfg);
+    snprintf(sy_path, sizeof sy_path, "%s/secrets/synology.conf", g_cfg);
+    file_snap(wifi_path, &g_wifi_mt, &g_wifi_sz, &g_wifi_ex);
+    file_snap(sy_path, &g_sy_mt, &g_sy_sz, &g_sy_ex);
+}
+
+static void on_alarm(int sig) {
+    (void)sig;
+    pf_tmp_sweep_run();
+    _exit(1);
+}
+
+static void wait_live_20(void) {
+    wait_photo();
+}
+
+/* setup_done < 0 keeps the prefs already on disk. A reboot is a new process.
+   pf_app_boot_begin will not run twice, so the launch is that process. */
+static void land_after_boot(int setup_done) {
+    be_prefs_t prefs;
+    int interval = 60;
+    int captions = 1;
+    int setup = setup_done;
+    /* Factory reset boots with setup_done cleared. A new wpa process
+       loads wifi.conf; no file means the link is down. A restart keeps
+       the association this process already has. */
+    if (setup_done == 0) fake_wpa_reboot(g_wpa);
+    memset(&prefs, 0, sizeof prefs);
+    if (be_prefs_get(&prefs) == BE_OK) {
+        if (prefs.interval_s > 0) interval = prefs.interval_s;
+        if (prefs.captions >= 0 && prefs.captions <= 2) captions = prefs.captions;
+        if (setup_done < 0) setup = prefs.setup_done ? 1 : 0;
+    } else if (setup_done < 0) {
+        setup = 0;
+    }
+    pf_app_test_disarm_splash();
+    pf_app_test_launch(g_cfg, g_photos, setup, interval, captions);
+    pump_ms(300);
+    if (setup) wait_live_20();
+}
+
+static void arm_boot_splash(int want_b1) {
+    pf_app_test_arm_splash();
+    pump_ms(200);
+    if (want_b1) pump_ms(1200);
+}
+
+static int catalog_flow(int n) {
+    return n == 23 || n == 24 || n == 25;
+}
+
+/* The screen column is where the row starts. Catalog rows are separate
+   scenarios. A 06c row needs a check already running. */
+static int align_screen(const flow_t *f, const flow_step_t *s) {
+    const char *tok = last_tok(s->screen);
+    const char *full;
+    int n = flow_num(f);
+    if (!tok || screen_ok(s->screen, s->screen)) return 1;
+    if ((strcmp(tok, "B0") == 0 || strcmp(tok, "B1") == 0) &&
+        (busy_kind() || strstr(s->input, "restart"))) {
+        arm_boot_splash(strcmp(tok, "B1") == 0);
+        return screen_ok(s->screen, s->screen);
+    }
+    if (strcmp(tok, "01") == 0 && busy_kind() == 3) {
+        land_after_boot(0);
+        return screen_ok(s->screen, s->screen);
+    }
+    if (strcmp(tok, "20") == 0 &&
+        (busy_kind() || n == 10 || strncmp(cur_screen(), "B0", 2) == 0 ||
+         strncmp(cur_screen(), "B1", 2) == 0)) {
+        land_after_boot(-1);
+        return screen_ok(s->screen, s->screen);
+    }
+    /* The first passive pass is held on 02-looking so step 1 can see it.
+       Release it before a 02-scanning row. The scheduler clears the
+       still-looking flag when that pass ends, so this often lands on 02. */
+    if (strcmp(tok, "02-scanning") == 0) {
+        int i;
+        fake_wpa_hold_scan(g_wpa, 0);
+        for (i = 0; i < 80; i++) {
+            if (screen_ok(s->screen, s->screen)) return 1;
+            if (strcmp(cur_screen(), "02-wifi-list") == 0) return 0;
+            pump_ms(100);
+        }
+        return screen_ok(s->screen, s->screen);
+    }
+    if ((n == 10 || n == 11) && (strcmp(tok, "12") == 0 || strcmp(tok, "35") == 0)) {
+        full = full_screen(tok);
+        if (full && strcmp(tok, "12") == 0) {
+            /* test_open paints 12 without the menu deadline. The power
+               path is what the device test holds. */
+            pf_app_power(2);
+            pump_ms(200);
+        } else if (full) {
+            pf_app_test_open(full);
+            pump_ms(200);
+        }
+        return screen_ok(s->screen, s->screen);
+    }
+    if (n == 22 && strcmp(tok, "30") == 0) {
+        pf_app_test_open_settings();
+        pump_ms(200);
+        return screen_ok(s->screen, s->screen);
+    }
+    if (!catalog_flow(n)) return 0;
+    if (strcmp(tok, "06c") == 0) {
+        /* Wi-Fi down is the step's action. Land on the form first. */
+        if (strstr(s->input, "Wi-Fi down") || strstr(s->input, "no Wi-Fi")) {
+            pf_app_test_open("06a-synology-form");
+            pump_ms(200);
+            return screen_ok(s->screen, s->screen);
+        }
+        /* A previous row may have dropped the link. A check that is not
+           the Wi-Fi-down row needs the association back first. */
+        if (!be_wifi_link_up() && join_smith() != 0) return 0;
+        if (strstr(s->input, "fake:")) apply_fake(s->input);
+        pf_app_test_submit_link(
+            "https://smithphotos.quickconnect.to/mo/sharing/Xk4pR2mQe",
+            "example-share-pw");
+        pump_ms(300);
+        return screen_ok(s->screen, s->screen);
+    }
+    if (strcmp(tok, "02e") == 0) {
+        fake_wpa_set_mode(g_wpa, FAKE_WPA_EMPTY);
+        pf_app_test_open_wifi();
+        pump_ms(12000);
+        return screen_ok(s->screen, s->screen);
+    }
+    if (strcmp(tok, "02") == 0) {
+        int i;
+        fake_wpa_hold_scan(g_wpa, 0);
+        fake_wpa_set_mode(g_wpa, FAKE_WPA_OK);
+        /* Radio-error stays on 02e until Scan again. Opening the list
+           does not start a pass, so the error flag never clears. */
+        if (strcmp(cur_screen(), "02e-wifi-none") == 0) {
+            if (tap_id("rescan") != 0) tap_id("scan");
+        } else {
+            pf_app_test_open_wifi();
+        }
+        for (i = 0; i < 40; i++) {
+            const char *sc = cur_screen();
+            /* "02" also matches the scanning screen, which has no type-name. */
+            if (strcmp(sc, "02-wifi-list") == 0 || strcmp(sc, "36-settings-wifi") == 0)
+                return 1;
+            pump_ms(200);
+        }
+        return 0;
+    }
+    full = full_screen(tok);
+    if (!full) return 0;
+    if (strcmp(tok, "06a") == 0 || strcmp(tok, "05") == 0 || strcmp(tok, "04") == 0 ||
+        strcmp(tok, "07") == 0) {
+        pf_app_test_open(full);
+        pump_ms(200);
+        return screen_ok(s->screen, s->screen);
+    }
+    return 0;
+}
+
+static void land_if_expected(const flow_step_t *s) {
+    char clause[1280];
+    const char *dest;
+    int kind = busy_kind();
+    if (!kind || !s || s->expected_tbd) return;
+    /* "reboot → 01; setup later reaches 05e" lands on 01. The tail is
+       the next visit, not this step. */
+    flow_primary(s->expected, clause, sizeof clause);
+    dest = last_tok(clause);
+    if (!dest) return;
+    if (strcmp(dest, "01") == 0) land_after_boot(kind == 3 ? 0 : -1);
+    else if (strcmp(dest, "20") == 0) land_after_boot(-1);
+    else if (strcmp(dest, "B0") == 0 || strcmp(dest, "B1") == 0)
+        arm_boot_splash(strcmp(dest, "B1") == 0);
+}
+
+static void land_for_end(const flow_t *f) {
+    int i;
+    int kind = busy_kind();
+    if (!f || !kind) return;
+    for (i = 0; i < f->nend; i++) {
+        const char *line = f->end_line[i];
+        const char *tok;
+        if (f->end_tbd[i] || strncmp(line, "final_screen", 12) != 0) continue;
+        if (strstr(line, "20") && kind == 1) {
+            land_after_boot(-1);
+            return;
+        }
+        tok = last_tok(line);
+        if (tok && strcmp(tok, "01") == 0) land_after_boot(kind == 3 ? 0 : -1);
+        else if (tok && strcmp(tok, "20") == 0) land_after_boot(-1);
+        return;
+    }
+}
+
+int flow_run_one(const flow_t *f, int branch, char *why, size_t cap) {
+    int idx[FLOW_STEPS];
+    int nsteps, i;
+    int pending = 0;
+    int blocked = 0;
+    int64_t t0;
+    if (why && cap) why[0] = 0;
+    if (!f) return 1;
+    if (f->title_v69) {
+        snprintf(why, cap, "title [v6.9]");
+        return 2;
+    }
+    nsteps = branch_steps(f, branch, idx, FLOW_STEPS);
+    if (nsteps == 0) {
+        snprintf(why, cap, "no steps");
+        return 2;
+    }
+    {
+        int all_skip = 1;
+        for (i = 0; i < nsteps; i++) {
+            const flow_step_t *s = &f->steps[idx[i]];
+            if (!s->v69) all_skip = 0;
+        }
+        if (all_skip) {
+            snprintf(why, cap, "v6.9 steps");
+            return 2;
+        }
+    }
+    g_branch = branch;
+    g_fingers = 0;
+    t0 = mono_ms();
+    /* SIGALRM skips atexit. Sweep first so a timed-out child does not leave
+       its /tmp/pf1007-flow-* directory for the make test leftover scan. */
+    {
+        struct sigaction sa;
+        memset(&sa, 0, sizeof sa);
+        sa.sa_handler = on_alarm;
+        sigaction(SIGALRM, &sa, NULL);
+    }
+    alarm(180);
+    if (world_open(f) != 0) {
+        snprintf(why, cap, "world setup failed");
+        return 1;
+    }
+    {
+        int single = 0;
+        if (branch > 0) {
+            const flow_step_t *alt = &f->steps[idx[nsteps - 1]];
+            if (alt->variant || !explicit_from(alt)) single = 1;
+        }
+        if (prepare(f, &f->steps[idx[0]], single) != 0) {
+            snprintf(why, cap, "%s", g_act_err[0] ? g_act_err : "prepare failed");
+            return 1;
+        }
+    }
+    snap_files();
+    for (i = 0; i < nsteps; i++) {
+        const flow_step_t *s = &f->steps[idx[i]];
+        int budget;
+        if (mono_ms() - t0 > 170000) {
+            snprintf(why, cap, "step %d wall timeout", s->step_no);
+            return 1;
+        }
+        if (s->v69) {
+            pending = 1;
+            blocked = 1;
+            continue;
+        }
+        if (blocked && !screen_ok(s->screen, s->screen)) {
+            pending = 1;
+            snprintf(why, cap, "skipped v6.9 before step %d", s->step_no);
+            break;
+        }
+        blocked = 0;
+        if (!s->input_tbd && !s->screen_tbd && !strstr(s->screen, "→") &&
+            !screen_ok(s->screen, s->screen)) {
+            align_screen(f, s);
+        }
+        if (!s->input_tbd && !s->screen_tbd && !strstr(s->screen, "→") &&
+            !screen_ok(s->screen, s->screen)) {
+            fmt_where(why, cap, "step %d before", s->step_no);
+            return 1;
+        }
+        g_step_expected = s->expected;
+        g_act_err[0] = 0;
+        /* The check starts on connect. Arm "doesn't answer" first, or the
+           mock accepts before the next step's fake: runs. */
+        if (g_mock && i + 1 < nsteps) {
+            const char *nxt = f->steps[idx[i + 1]].input;
+            if (strstr(nxt, "doesn't answer") || strstr(nxt, "does not answer"))
+                pf_mock_https_hold(g_mock, 1);
+        }
+        if (s->input_tbd) {
+            pending = 1;
+        } else if (do_input(s->input) != 0) {
+            snprintf(why, cap, "step %d %s", s->step_no, g_act_err[0] ? g_act_err : "input failed");
+            return 1;
+        }
+        if (s->expected_tbd) {
+            pending = 1;
+            continue;
+        }
+        land_if_expected(s);
+        budget = 8000;
+        if (strstr(s->input, "wait until")) budget = 0;
+        else if (strstr(s->input, "wait")) budget = 500;
+        if (strstr(s->expected, "stays busy")) {
+            int ticks;
+            /* Do not return early: the point is that the screen is still
+               the busy one after the worker has had wall time to fail. */
+            for (ticks = 0; ticks < 40; ticks++) {
+                struct timespec ts;
+                pump_ms(100);
+                ts.tv_sec = 0;
+                ts.tv_nsec = 100L * 1000L * 1000L;
+                nanosleep(&ts, NULL);
+            }
+            budget = 0;
+        }
+        /* Fingers still down. An 8 s settle would finish a 3 s hold. */
+        if (g_fingers > 0 && budget > 400) budget = 400;
+        /* The 20t band hides at 8 s. The pause chip starts at that hide.
+           A 200 ms pump leaves a decode chip in front of 20p. One tick,
+           as the device test does, ages the band and the 5 s decode cap. */
+        if (g_fingers == 0 && strstr(s->expected, "8 s") &&
+            strstr(s->expected, "20p")) {
+            g_ms += 8000;
+            turn();
+            budget = 400;
+        } else if (g_fingers == 0 && strstr(s->expected, "20w")) {
+            /* The chip starts 120 s after the link drops, then shows for 10 s. */
+            g_ms += 121000;
+            turn();
+            budget = 500;
+        } else if (g_fingers == 0 && strstr(s->expected, "8 s") && budget > 0 &&
+                   budget < 9000)
+            budget = 9000;
+        if (budget > 0 && !screen_ok(s->expected, s->screen) &&
+            (strcmp(cur_screen(), "06c-synology-checking") == 0 ||
+             strcmp(cur_screen(), "20l-loading") == 0)) {
+            /* 06c waits on a 20 s TLS deadline. 20l waits on the photo worker,
+               which uses the real clock, not sim time. */
+            /* 20l is the photo worker (real clock). A caption chip then
+               holds the live id for 8 s before plain 20. */
+            int wall = strcmp(cur_screen(), "20l-loading") == 0 ? 40000 : 45000;
+            settle_wall(s->expected, s->screen, wall);
+        } else if (budget > 0) {
+            settle(s->expected, s->screen, budget);
+        }
+        if (!screen_ok(s->expected, s->screen)) {
+            fmt_where(why, cap, "step %d expected screen", s->step_no);
+            return 1;
+        }
+    }
+    /* A v6.9 tail was not executed. end_state belongs to that tail. */
+    if (pending && blocked) {
+        if (why && !why[0]) snprintf(why, cap, "skipped v6.9");
+        return 2;
+    }
+    land_for_end(f);
+    if (check_end(f, why, cap) != 0) return 1;
+    if (pending || flow_has_tbd(f) || flow_has_v69(f)) {
+        if (why && !why[0]) snprintf(why, cap, "TBD-spec or v6.9");
+        return 2;
+    }
+    return 0;
+}
