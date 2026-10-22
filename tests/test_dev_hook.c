@@ -358,7 +358,17 @@ void test_dev_hook(int *n, int *fail) {
     CHECK(pf_store_sources(&src, 1, &nsrc) == 0);
     CHECK(nsrc == 1);
     CHECK(strcmp(src.id, "smithphotos") == 0);
+    CHECK(strcmp(src.host, "photos.example.invalid") == 0);
     CHECK(strcmp(src.kind, "synology") == 0);
+    {
+        char sec[256];
+        size_t sn = 0;
+        CHECK(pf_config_read("secrets/synology.conf", sec, sizeof sec, &sn) == 0);
+        if (sn < sizeof sec) sec[sn] = 0;
+        else sec[sizeof sec - 1] = 0;
+        CHECK(strstr(sec, "https://photos.quickconnect.to/mo/sharing/Xk4pR2mQe") != NULL);
+        CHECK(strstr(sec, "example.invalid") == NULL);
+    }
     /* Header contract: healthy only while no syno fault is armed. */
     CHECK(pf_dev_seed_healthy() == 1);
     CHECK(exec_line("fault syno unreachable", buf, sizeof buf) == 0);

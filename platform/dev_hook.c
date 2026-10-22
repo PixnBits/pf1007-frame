@@ -336,8 +336,23 @@ static int token_ok(const char *s) {
     return 1;
 }
 
+/* The display host is *.example.invalid. The parser accepts *.quickconnect.to.
+   The suffixes are the same length. */
+static void rewrite_example_host(char *s) {
+    static const char from[] = ".example.invalid";
+    static const char to[] = ".quickconnect.to";
+    char *p;
+    if (!s) return;
+    while ((p = strstr(s, from)) != NULL) {
+        memmove(p + sizeof to - 1, p + sizeof from - 1, strlen(p + sizeof from - 1) + 1);
+        memcpy(p, to, sizeof to - 1);
+        p += sizeof to - 1;
+    }
+}
+
 static int seed_source(const char *kind) {
     char buf[160];
+    char secret[192];
     int n;
     const char *row;
     if (!config_ready()) return -1;
@@ -347,13 +362,16 @@ static int seed_source(const char *kind) {
         return pf_config_write("sources.txt", "", 0, 0);
     }
     if (strcmp(kind, "synology") == 0) {
-        static const char secret[] =
-            "share_url=https://smithphotos.quickconnect.to/mo/sharing/Xk4pR2mQe\n"
-            "password=example-share-pw\n";
-        row = "smithphotos\tsynology\tSmith Photos\tsmithphotos.quickconnect.to\t1\n";
+        row = "smithphotos\tsynology\tSmith Photos\tphotos.example.invalid\t1\n";
+        n = snprintf(secret, sizeof secret,
+                     "share_url=https://photos.example.invalid/mo/sharing/Xk4pR2mQe\n"
+                     "password=example-share-pw\n");
+        if (n < 0 || (size_t)n >= sizeof secret) return -1;
+        rewrite_example_host(secret);
         if (pf_config_write("sources.txt", row, strlen(row), 0) != 0) return -1;
-        /* Live status is PROBLEM only when this source owns the share secret. */
-        if (pf_config_write("secrets/synology.conf", secret, sizeof secret - 1, 1) != 0)
+        /* Live status is PROBLEM only when this source owns the share secret.
+           The secret host is the parser form; the row host is the example. */
+        if (pf_config_write("secrets/synology.conf", secret, (size_t)n, 1) != 0)
             return -1;
         g_seed_ok = 1;
         write_syno_file("ok");
