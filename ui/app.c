@@ -3629,16 +3629,14 @@ void pf_app_render(void) {
         pf_shot_opts(&opt, 1);
         opt.review_case = g_review;
         if (g_review == 2) opt.shift_filled = 1;
-        /* A pinned 08 still accepts taps. Other pinned screens stay inert. */
+        /* A pinned 08 still accepts taps. Leave the layout paint alone:
+           --match compares this render to the screenshot, which has no live
+           strings. Other pinned screens stay inert. */
         if (strncmp(g_screen, "08", 2) == 0) {
-            opt.text_for = text_for;
             opt.on_click = on_click;
             opt.on_press = on_press;
             opt.on_release = on_release;
             opt.on_cancel = on_cancel;
-            opt.option_on = option_on_cb;
-            opt.hit_off = hit_off_cb;
-            opt.action_off = action_off_cb;
         }
         pf_render_layout(L, &opt);
         return;
