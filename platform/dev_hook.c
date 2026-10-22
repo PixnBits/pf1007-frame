@@ -42,6 +42,7 @@ static int g_q_pos;
 static pf_dev_hook_hold_fn g_hold_fn;
 static int g_hold_on;
 static int g_hold_sent;
+static int g_hold_n;
 static int g_x1, g_y1, g_x2, g_y2;
 static int g_hold_ms;
 static int64_t g_hold_t0;
@@ -52,6 +53,8 @@ static char g_syno_file[32];
 /* Seeded share, no explicit syno fault. The fetcher may still fail the file. */
 static int g_seed_ok;
 static int g_wifi;
+static int g_conn;
+static int g_boot_hold;
 static char g_joined_ssid[33];
 static int g_clock; /* 0 none, 1 closed, 2 night */
 
@@ -211,7 +214,7 @@ static int arm_wifi(const char *tok) {
 static int joined_ssid_ok(const char *s) {
     size_t n = 0;
     if (!s || !s[0]) return 0;
-    while (s[n] == ' ' || s[n] == '\t') return 0;
+    if (s[n] == ' ' || s[n] == '\t') return 0;
     for (; s[n]; n++) {
         char c = s[n];
         int ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
@@ -246,6 +249,7 @@ static void fault_clear(void) {
     g_syno_link = 0;
     g_syno_file[0] = 0;
     g_wifi = PF_DEV_WIFI_NONE;
+    g_conn = PF_DEV_CONN_OFF;
     g_joined_ssid[0] = 0;
     g_clock = 0;
     /* A cleared fault is "no fault". A seeded source stays healthy. */
@@ -263,6 +267,10 @@ int pf_dev_fault_sync_problem(void) {
 }
 
 int pf_dev_fault_wifi(void) { return g_wifi; }
+
+int pf_dev_fault_wifi_connect(void) { return g_conn; }
+
+int pf_dev_boot_hold(void) { return g_boot_hold; }
 
 int pf_dev_fault_wifi_joined(char *ssid, size_t cap) {
     if (g_wifi != PF_DEV_WIFI_JOINED || !g_joined_ssid[0]) return 0;
@@ -361,14 +369,9 @@ static int seed_firstboot(void) {
     return pf_store_prefs_set(&p);
 }
 
-static int cmd_hold2(const char *p, char *reply, size_t cap) {
-    int x1, y1, x2, y2, ms;
-    if (sscanf(p, "%d %d %d %d %d", &x1, &y1, &x2, &y2, &ms) != 5) {
-        snprintf(reply, cap, "err");
-        return -1;
-    }
-    if (!coord_ok(x1) || !coord_ok(y1) || !coord_ok(x2) || !coord_ok(y2) ||
-        ms < 0 || ms > HOLD_MS_MAX) {
+static int arm_hold(int n, int x1, int y1, int x2, int y2, int ms, char *reply, size_t cap) {
+    if ((n != 1 && n != 2) || !coord_ok(x1) || !coord_ok(y1) || !coord_ok(x2) ||
+        !coord_ok(y2) || ms < 0 || ms > HOLD_MS_MAX) {
         snprintf(reply, cap, "err");
         return -1;
     }
@@ -376,6 +379,7 @@ static int cmd_hold2(const char *p, char *reply, size_t cap) {
         snprintf(reply, cap, "err busy");
         return -1;
     }
+    g_hold_n = n;
     g_x1 = x1;
     g_y1 = y1;
     g_x2 = x2;
@@ -385,6 +389,24 @@ static int cmd_hold2(const char *p, char *reply, size_t cap) {
     g_hold_on = 1;
     snprintf(reply, cap, "ok");
     return 0;
+}
+
+static int cmd_hold(const char *p, char *reply, size_t cap) {
+    int x, y, ms;
+    if (sscanf(p, "%d %d %d", &x, &y, &ms) != 3) {
+        snprintf(reply, cap, "err");
+        return -1;
+    }
+    return arm_hold(1, x, y, x, y, ms, reply, cap);
+}
+
+static int cmd_hold2(const char *p, char *reply, size_t cap) {
+    int x1, y1, x2, y2, ms;
+    if (sscanf(p, "%d %d %d %d %d", &x1, &y1, &x2, &y2, &ms) != 5) {
+        snprintf(reply, cap, "err");
+        return -1;
+    }
+    return arm_hold(2, x1, y1, x2, y2, ms, reply, cap);
 }
 
 static int cmd_fault(const char *p, char *reply, size_t cap) {
@@ -401,6 +423,21 @@ static int cmd_fault(const char *p, char *reply, size_t cap) {
         const char *ssid = p + 11;
         while (*ssid == ' ' || *ssid == '\t') ssid++;
         if (arm_wifi_joined(ssid) != 0) {
+            snprintf(reply, cap, "err");
+            return -1;
+        }
+        snprintf(reply, cap, "ok");
+        return 0;
+    }
+    /* "wifi connect ok" is its own mode. It does not clear scan or joined. */
+    if (strncmp(p, "wifi connect", 12) == 0 &&
+        (p[12] == 0 || p[12] == ' ' || p[12] == '\t')) {
+        const char *mode = p + 12;
+        while (*mode == ' ' || *mode == '\t') mode++;
+        if (strcmp(mode, "ok") == 0) g_conn = PF_DEV_CONN_OK;
+        else if (strcmp(mode, "wrong") == 0) g_conn = PF_DEV_CONN_WRONG;
+        else if (strcmp(mode, "unreachable") == 0) g_conn = PF_DEV_CONN_UNREACHABLE;
+        else {
             snprintf(reply, cap, "err");
             return -1;
         }
@@ -442,6 +479,11 @@ static int cmd_seed(const char *p, char *reply, size_t cap) {
             snprintf(reply, cap, "err");
             return -1;
         }
+        snprintf(reply, cap, "ok");
+        return 0;
+    }
+    if (strcmp(p, "boothold") == 0) {
+        g_boot_hold = 1;
         snprintf(reply, cap, "ok");
         return 0;
     }
@@ -509,9 +551,18 @@ int pf_dev_hook_exec(const char *line, char *reply, size_t cap) {
         snprintf(reply, cap, "{\"screen\":\"%s\",\"key\":\"%s\"}", screen, g_key);
         return 0;
     }
+    if (strcmp(line, "release") == 0) {
+        g_boot_hold = 0;
+        snprintf(reply, cap, "ok");
+        return 0;
+    }
     if (strncmp(line, "hold2 ", 6) == 0 || strcmp(line, "hold2") == 0) {
         p = (line[5] == ' ') ? line + 6 : "";
         return cmd_hold2(p, reply, cap);
+    }
+    if (strncmp(line, "hold ", 5) == 0 || strcmp(line, "hold") == 0) {
+        p = (line[4] == ' ') ? line + 5 : "";
+        return cmd_hold(p, reply, cap);
     }
     if (strncmp(line, "fault", 5) == 0 && (line[5] == 0 || line[5] == ' ' || line[5] == '\t'))
         return cmd_fault(line + 5, reply, cap);
@@ -720,11 +771,11 @@ void pf_dev_hook_hold_service(int64_t now_ms) {
     if (!g_hold_sent) {
         g_hold_t0 = now_ms;
         g_hold_sent = 1;
-        if (g_hold_fn) g_hold_fn(2, xs, ys, 1, now_ms);
+        if (g_hold_fn) g_hold_fn(g_hold_n == 1 ? 1 : 2, xs, ys, 1, now_ms);
         return;
     }
     if (now_ms - g_hold_t0 >= (int64_t)g_hold_ms) {
-        if (g_hold_fn) g_hold_fn(2, xs, ys, 0, now_ms);
+        if (g_hold_fn) g_hold_fn(g_hold_n == 1 ? 1 : 2, xs, ys, 0, now_ms);
         g_hold_on = 0;
         g_hold_sent = 0;
     }

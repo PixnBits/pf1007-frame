@@ -369,6 +369,17 @@ void pf_type_flush(lv_obj_t *scr) {
 }
 
 #ifdef PF_TEST
+int pf_type_has(const char *needle) {
+    int i;
+    if (!needle || !needle[0] || g_job_n < 1) return 0;
+    for (i = 0; i < g_job_n && i < JOB_N; i++) {
+        int off = g_jobs[i].off;
+        if (off < 0 || off >= g_arena_n || off >= ARENA_N) continue;
+        if (strstr(g_arena + off, needle)) return 1;
+    }
+    return 0;
+}
+
 int pf_type_bounds_test(void) {
     char exact[CP_N + 1];
     char longer[CP_N + 65];

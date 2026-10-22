@@ -20,6 +20,7 @@
 #include "touch_svc.h"
 #include "tmp_sweep.h"
 #include "trace.h"
+#include "type.h"
 
 #include "src/net/clock.h"
 #include "src/net/timepol.h"
@@ -45,6 +46,7 @@ static int64_t g_ms;
 static int g_fingers;
 static int64_t g_finger_t0;
 static int g_branch;
+static int g_wifi_join_fault;
 static int g_rd = -1;
 static int g_wr = -1;
 static int g_tid = 1;
@@ -454,6 +456,37 @@ static int busy_kind(void) {
     return 0;
 }
 
+/* A drawn line is either an lv_label or a type-ink job. */
+static int visible_has(const char *needle) {
+    if (label_has(lv_screen_active(), needle)) return 1;
+    return pf_type_has(needle);
+}
+
+/* Settings and time rows. Other quoted copy stays unchecked. */
+static int quote_visible(const char *s) {
+    const char *p;
+    if (!s) return 0;
+    p = s;
+    while ((p = strchr(p, '"')) != NULL) {
+        const char *e = strchr(p + 1, '"');
+        char q[160];
+        size_t n;
+        int pair;
+        int named;
+        if (!e) break;
+        n = (size_t)(e - (p + 1));
+        if (n >= sizeof q) n = sizeof q - 1;
+        memcpy(q, p + 1, n);
+        q[n] = 0;
+        named = strcmp(q, "24-hour") == 0 || strcmp(q, "12-hour") == 0;
+        pair = strstr(q, "22:00") && strstr(q, "07:00");
+        if (named && !visible_has(q)) return -1;
+        if (pair && (!visible_has("22:00") || !visible_has("07:00"))) return -1;
+        p = e + 1;
+    }
+    return 0;
+}
+
 static int screen_ok(const char *expected, const char *stay) {
     const char *sc = view_screen();
     /* cur_live stays on the slideshow under the hold panel. A "20" check
@@ -793,6 +826,13 @@ static void clear_clock_fault(void) {
     pf_dev_hook_exec("fault clear", reply, sizeof reply);
 }
 
+static void arm_connect_fault(const char *mode) {
+    char line[64];
+    char reply[32];
+    snprintf(line, sizeof line, "fault wifi connect %s", mode);
+    pf_dev_hook_exec(line, reply, sizeof reply);
+}
+
 static int join_smith(void) {
     int i;
     int on = 0;
@@ -961,6 +1001,7 @@ static int prepare(const flow_t *f, const flow_step_t *first, int single) {
     const char *full;
     int slideshow = (n == 3 || n == 10 || n == 11 || n == 12 || n == 22 || n == 27 ||
                      n == 16 || n == 17);
+    g_wifi_join_fault = (n == 1 || n == 3 || n == 4 || n == 14 || n == 26);
     if (n == 8) {
         char reply[32];
         /* Wi-Fi join still has to finish. SNTP stays open until the check. */
@@ -998,6 +1039,7 @@ static int prepare(const flow_t *f, const flow_step_t *first, int single) {
     }
     if (n == 3 || n == 5 || n == 6 || n == 7 || n == 8 || n == 9 || n == 10 ||
         n == 14 || n == 22 || n == 24 || n == 25 || n == 27) {
+        if ((n == 3 || n == 14) && g_wifi_join_fault) arm_connect_fault("ok");
         if (join_smith() != 0) {
             snprintf(g_act_err, sizeof g_act_err, "join Smith Home failed");
             return -1;
@@ -1014,9 +1056,13 @@ static int prepare(const flow_t *f, const flow_step_t *first, int single) {
                        strcmp(tok, "02e") == 0 || strcmp(tok, "02-scanning") == 0)) {
         if (go_wifi_list(strcmp(tok, "02-looking") == 0) != 0) return -1;
     } else if (!single && tok && (strcmp(tok, "B0") == 0 || strcmp(tok, "B1") == 0)) {
+        char reply[32];
         /* Real splash, not a painted screen id. Boot time is g_ms, so a
-           long host uptime does not skip B1 for B2. */
+           long host uptime does not skip B1 for B2. F28 holds B1 until
+           release, including after boot_finish. */
+        if (n == 28) pf_dev_hook_exec("seed boothold", reply, sizeof reply);
         pf_app_boot_begin();
+        if (n == 28) pf_app_boot_finish();
         if (strcmp(tok, "B1") == 0) pump_ms(1200);
     } else if (!single && tok && strcmp(tok, "B0") != 0 && strcmp(tok, "B1") != 0) {
         pf_app_start();
@@ -1059,6 +1105,7 @@ static int prepare(const flow_t *f, const flow_step_t *first, int single) {
     if (n == 26) {
         char reply[64];
         pf_dev_hook_exec("fault wifi joined Smith Home", reply, sizeof reply);
+        pf_dev_hook_exec("fault wifi connect ok", reply, sizeof reply);
     }
     snap_wifi();
     return 0;
@@ -1292,7 +1339,7 @@ static void fingers_up(void) {
 
 static int do_hold(const char *piece) {
     char id[64];
-    int tx, ty, x, y;
+    int x, y;
     int ms;
     int two = 0;
     const char *p = strstr(piece, "hold");
@@ -1343,23 +1390,27 @@ static int do_hold(const char *piece) {
         }
         pump_ms(ms + 400);
         g_fingers = 0;
+        if (pf_dev_boot_hold()) pf_dev_hook_exec("release", reply, sizeof reply);
         return 0;
     }
-    g_ms += 350;
-    g_finger_t0 = g_ms;
-    /* A short hold stays tracking for 150 ms after the lift. A new press
-       of the same button is ignored until that drop is polled. */
-    lv_timer_handler();
-    logical_to_raw(x, y, &tx, &ty);
-    finger_down_raw(0, tx, ty);
-    g_fingers = 1;
-    press_turn();
-    hold_pump(ms, 0);
-    fingers_up();
-    /* Deliver the short-hold note before the step checks the screen. */
-    g_ms += 200;
-    turn();
-    return 0;
+    {
+        char line[80];
+        char reply[32];
+        /* One contact through the same hook the frame pumps. The ignored
+           window is ~300 ms. The button then counts on the app clock. */
+        pump_ms(350);
+        snprintf(line, sizeof line, "hold %d %d %d", x, y, ms);
+        if (pf_dev_hook_exec(line, reply, sizeof reply) != 0) {
+            snprintf(g_act_err, sizeof g_act_err, "hold %s", reply[0] ? reply : "err");
+            return -1;
+        }
+        pump_ms(ms + 400);
+        g_fingers = 0;
+        /* The short-hold note is delivered 150 ms after the lift. */
+        g_ms += 200;
+        turn();
+        return 0;
+    }
 }
 
 static int do_power_phrase(const char *piece) {
@@ -1462,6 +1513,7 @@ static int do_piece(const char *piece) {
                 return 0;
             }
             if (strncmp(cur_screen(), "04", 2) == 0) {
+                if (g_wifi_join_fault) arm_connect_fault("wrong");
                 fake_wpa_set_mode(g_wpa, FAKE_WPA_WRONG);
                 pf_app_test_join("Smith Home", "example-pass-123");
                 pump_ms(45000);
@@ -1570,8 +1622,14 @@ static int do_piece(const char *piece) {
     if (strstr(piece, "type \"")) {
         if (grab_quote(piece, quoted, sizeof quoted) == 0) {
             const char *send = quoted;
-            if (strcmp(quoted, "wrong-pass-999") == 0) fake_wpa_set_mode(g_wpa, FAKE_WPA_WRONG);
-            if (strcmp(quoted, "example-pass-123") == 0) fake_wpa_set_mode(g_wpa, FAKE_WPA_OK);
+            if (strcmp(quoted, "wrong-pass-999") == 0) {
+                fake_wpa_set_mode(g_wpa, FAKE_WPA_WRONG);
+                if (g_wifi_join_fault) arm_connect_fault("wrong");
+            }
+            if (strcmp(quoted, "example-pass-123") == 0) {
+                fake_wpa_set_mode(g_wpa, FAKE_WPA_OK);
+                if (g_wifi_join_fault) arm_connect_fault("ok");
+            }
             rewrite_example_host(quoted);
             send = quoted;
             if (strncmp(send, "https://", 8) == 0 && strstr(cur_screen(), "06k")) send += 8;
@@ -2359,6 +2417,10 @@ int flow_run_one(const flow_t *f, int branch, char *why, size_t cap) {
         }
         if (!screen_ok(s->expected, s->screen) && !input_names_screen(s)) {
             fmt_where(why, cap, "step %d expected screen", s->step_no);
+            return 1;
+        }
+        if (quote_visible(s->expected) != 0 || quote_visible(s->input) != 0) {
+            snprintf(why, cap, "step %d missing visible text", s->step_no);
             return 1;
         }
     }

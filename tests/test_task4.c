@@ -217,6 +217,27 @@ static void test_splash(void) {
     pf_splash_tick(s, 500, 500, 0);
     CHECK(pf_splash_hold_live(s) == 0);
     CHECK(pf_splash_phase(s) != PF_SPLASH_RECOVERY);
+
+    /* begin() clears the flag. Load finished still stays on B1. */
+    pf_splash_begin(s, 0);
+    pf_splash_set_boothold(s, 1);
+    pf_splash_tick(s, 0, 0, 1);
+    CHECK(pf_splash_phase(s) != PF_SPLASH_DONE);
+    pf_splash_tick(s, 1000, 1000, 1);
+    CHECK(pf_splash_phase(s) == PF_SPLASH_B1);
+    pf_splash_tick(s, 20000, 20000, 1);
+    CHECK(pf_splash_phase(s) == PF_SPLASH_B1);
+    pf_splash_set_boothold(s, 0);
+    pf_splash_tick(s, 20000, 20000, 1);
+    CHECK(pf_splash_phase(s) == PF_SPLASH_DONE);
+
+    /* A two-finger recovery hold still leaves while the flag is set. */
+    pf_splash_begin(s, 0);
+    pf_splash_set_boothold(s, 1);
+    pf_splash_fingers(s, 0, 1, 10, 10, 1);
+    pf_splash_fingers(s, 0, 2, 400, 400, 1);
+    pf_splash_tick(s, 10000, 10000, 1);
+    CHECK(pf_splash_phase(s) == PF_SPLASH_RECOVERY);
     pf_splash_free(s);
 }
 

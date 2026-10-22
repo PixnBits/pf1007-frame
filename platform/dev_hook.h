@@ -6,7 +6,7 @@
 
 /* Dev-build input socket. The frame image does not compile this.
    Socket: $PF_RUN_DIR/dev-hook.sock (the directory passed to start).
-   text is a queue. hold2, fault, and seed are dev-hook commands. */
+   text is a queue. hold, hold2, fault, seed, and release are dev-hook commands. */
 
 int pf_dev_hook_start(const char *dir);
 void pf_dev_hook_stop(void);
@@ -34,10 +34,10 @@ int pf_dev_hook_text_pending(void);
 int pf_dev_hook_text_peek(unsigned char *c);
 void pf_dev_hook_text_pop(void);
 
-/* 50 ms while text or hold2 is outstanding, otherwise 80 ms. */
+/* 50 ms while text or a hold is outstanding, otherwise 80 ms. */
 uint32_t pf_dev_hook_poll_ms(void);
 
-/* n is 2. down 1 presses both points, down 0 releases them.
+/* n is 1 (hold) or 2 (hold2). down 1 presses, down 0 releases.
    xs/ys are logical pixels. now_ms is the clock the caller is using. */
 typedef void (*pf_dev_hook_hold_fn)(int n, const int *xs, const int *ys,
                                     int down, int64_t now_ms);
@@ -59,6 +59,19 @@ enum {
 };
 
 int pf_dev_fault_wifi(void);
+
+enum {
+    PF_DEV_CONN_OFF = 0,
+    PF_DEV_CONN_OK = 1,
+    PF_DEV_CONN_WRONG = 2,
+    PF_DEV_CONN_UNREACHABLE = 3
+};
+
+/* `fault wifi connect ok|wrong|unreachable`. OFF when that mode is clear.
+   It is independent of the scan and joined faults. */
+int pf_dev_fault_wifi_connect(void);
+/* 1 while `seed boothold` is held. `release` clears it. */
+int pf_dev_boot_hold(void);
 /* 1 when `fault wifi joined` is armed. Copies the SSID when ssid is set. */
 int pf_dev_fault_wifi_joined(char *ssid, size_t cap);
 /* 1 when a scan fault replaces the result. *n is 0 or 1.

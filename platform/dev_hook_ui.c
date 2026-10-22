@@ -78,6 +78,13 @@ static void hook_hold(int n, const int *xs, const int *ys, int down, int64_t now
         edges[i].down = down ? 1 : 0;
     }
     pf_app_mt_frame(now_ms, edges, n, down ? n : 0, down ? 1 : 0, xs[0], ys[0]);
+    /* One contact also presses the hook pointer so a button long-press runs.
+       Two contacts stay on the multi-touch path and do not press that pointer. */
+    if (n == 1) {
+        hook_point(xs[0], ys[0]);
+        g_hdown = down ? 1 : 0;
+        if (g_hook_in) lv_indev_read(g_hook_in);
+    }
 }
 
 static void hook_key(const char *how) {

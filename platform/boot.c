@@ -122,6 +122,7 @@ struct pf_splash {
     int64_t t0;
     int began;
     int load_done;
+    int boothold;
     pf_splash_phase_t phase;
     pf_hold_t *hold;
 };
@@ -147,8 +148,14 @@ void pf_splash_begin(pf_splash_t *s, int64_t t_mono) {
     s->t0 = t_mono;
     s->began = 1;
     s->load_done = 0;
+    s->boothold = 0;
     s->phase = PF_SPLASH_B0;
     if (s->hold) pf_hold_reset(s->hold);
+}
+
+void pf_splash_set_boothold(pf_splash_t *s, int on) {
+    if (!s) return;
+    s->boothold = on ? 1 : 0;
 }
 
 void pf_splash_fingers(pf_splash_t *s, int64_t t_mono, int id, int x, int y, int down) {
@@ -177,6 +184,12 @@ void pf_splash_tick(pf_splash_t *s, int64_t t_mono, int64_t t_boot, int load_don
     }
     if (s->hold && pf_hold_is_active(s->hold)) {
         s->phase = face(s, t_mono, t_boot);
+        return;
+    }
+    /* Past the logo second, stay on B1 even when boot time would show B2. */
+    if (s->boothold) {
+        s->phase = face(s, t_mono, t_boot);
+        if (t_mono >= s->t0 + 1000) s->phase = PF_SPLASH_B1;
         return;
     }
     if (s->load_done) {
@@ -215,6 +228,10 @@ uint32_t pf_splash_next_ms(const pf_splash_t *s, int64_t t_mono, int64_t t_boot)
         w = splash_sooner(w, s->t0 + 15000, t_mono);
         w = splash_sooner(w, pf_hold_t0(s->hold) + 10000, t_mono);
         if (w > 50) w = 50;
+        return w;
+    }
+    if (s->boothold) {
+        if (t_mono < s->t0 + 1000) w = splash_sooner(w, s->t0 + 1000, t_mono);
         return w;
     }
     if (!s->load_done) {

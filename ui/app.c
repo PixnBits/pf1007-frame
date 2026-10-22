@@ -157,6 +157,7 @@ static char g_hold_name[32];
 static char g_hold_note[40];
 static int64_t g_hold_note_until;
 static int g_pin;
+static int g_mt_down;
 static int g_review;
 static int g_hold_on;
 /* Slideshow drew the live hold panel. The same-photo shortcut must not
@@ -774,6 +775,21 @@ static int tz_screen(void) {
     return strncmp(g_screen, "37", 2) == 0;
 }
 
+/* IANA-style token: letters, digits, underscore, plus, slash, hyphen.
+   No "..". 63 characters fit g_zone including the NUL. */
+static int zone_token_ok(const char *s) {
+    size_t n = 0;
+    if (!s || !s[0]) return 0;
+    if (strstr(s, "..")) return 0;
+    for (; s[n]; n++) {
+        char c = s[n];
+        int ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                 (c >= '0' && c <= '9') || c == '_' || c == '+' || c == '/' || c == '-';
+        if (!ok || n >= 63) return 0;
+    }
+    return n > 0;
+}
+
 /* Zone and format live in time.txt. Memory defaults are the spec example
    until the user changes them, so a missing file does not rewrite config. */
 static void load_time_file(void) {
@@ -794,7 +810,7 @@ static void load_time_file(void) {
         if (nl) *nl = 0;
         n = strlen(p);
         if (n && p[n - 1] == '\r') p[n - 1] = 0;
-        if (strncmp(p, "zone=", 5) == 0 && p[5])
+        if (strncmp(p, "zone=", 5) == 0 && zone_token_ok(p + 5))
             snprintf(g_zone, sizeof g_zone, "%s", p + 5);
         else if (strncmp(p, "format=", 7) == 0)
             g_format_24 = strcmp(p + 7, "24h") == 0;
@@ -1152,6 +1168,8 @@ static void on_press(const pf_el_t *el, void *ud) {
     }
     ms = hold_ms_for(name);
     if (ms && g_btn) {
+        /* A second contact on the same control is not a long-press. */
+        if (g_mt_down >= 2) return;
         if (pf_btn_hold_active(g_btn) && strcmp(name, g_hold_name) == 0) return;
         if (ignored(name, 0)) return;
         pf_btn_hold_reset(g_btn);
@@ -1227,10 +1245,14 @@ static void ui_timer_cb(lv_timer_t *tm) {
     (void)tm;
     if (g_btn && pf_btn_hold_active(g_btn)) {
         pf_btn_state_t st;
-        pointer_xy(&x, &y);
-        st = pf_btn_hold_move(g_btn, t, x, y);
-        if (st == PF_BTN_ACTIVE) st = pf_btn_hold_poll(g_btn, t);
-        end_hold(st);
+        if (g_mt_down >= 2) {
+            end_hold(PF_BTN_CANCEL);
+        } else {
+            pointer_xy(&x, &y);
+            st = pf_btn_hold_move(g_btn, t, x, y);
+            if (st == PF_BTN_ACTIVE) st = pf_btn_hold_poll(g_btn, t);
+            end_hold(st);
+        }
         if (pf_btn_hold_active(g_btn)) busy = 1;
     }
     if (g_bksp.down) {
@@ -2950,7 +2972,8 @@ static int pointer_is_down(void) {
 /* lv_screen_load does not delete the previous screen, so the slideshow
    zone stays press-locked. The lift would be CLICKED on that zone and
    dispatched under the new screen name. Drop only a pointer that is still
-   down. The hook hold never presses the hook indev. Arming every pointer
+   down. A one-finger hook hold does press the hook pointer. A two-finger
+   hold does not. Arming every pointer
    makes the next tap's press a no-op and its release only clears the flag. */
 static void drop_leaving_press(void) {
     lv_indev_t *in = lv_indev_get_next(NULL);
@@ -3053,6 +3076,7 @@ void pf_app_mt_frame(int64_t t_ms, const pf_mt_edge_t *edges, int nedges,
     int was;
     int cancelled = 0;
     pf_gest_kind_t kind;
+    g_mt_down = n_down;
     if (g_splashing && g_splash) {
         for (i = 0; i < nedges; i++)
             pf_splash_fingers(g_splash, t_ms, edges[i].id, edges[i].x, edges[i].y, edges[i].down);
@@ -3379,6 +3403,12 @@ void pf_app_boot_seed(int64_t t_ms, int id, int x, int y, int down) {
     if (g_splash) pf_splash_fingers(g_splash, t_ms, id, x, y, down);
 }
 
+#ifdef PF_DEV_HOOK
+static void sync_boothold(void) {
+    if (g_splash) pf_splash_set_boothold(g_splash, pf_dev_boot_hold());
+}
+#endif
+
 void pf_app_boot_finish(void) {
     be_prefs_t prefs;
     int setup = 0;
@@ -3399,6 +3429,9 @@ void pf_app_boot_finish(void) {
         leave_splash();
         return;
     }
+#ifdef PF_DEV_HOOK
+    sync_boothold();
+#endif
     pf_splash_tick(g_splash, now_ms(), clock_ms(CLOCK_BOOTTIME), 1);
     if (pf_splash_phase(g_splash) == PF_SPLASH_RECOVERY) g_boot_recovery = 1;
     if (pf_splash_phase(g_splash) == PF_SPLASH_DONE ||
@@ -3596,6 +3629,17 @@ void pf_app_render(void) {
         pf_shot_opts(&opt, 1);
         opt.review_case = g_review;
         if (g_review == 2) opt.shift_filled = 1;
+        /* A pinned 08 still accepts taps. Other pinned screens stay inert. */
+        if (strncmp(g_screen, "08", 2) == 0) {
+            opt.text_for = text_for;
+            opt.on_click = on_click;
+            opt.on_press = on_press;
+            opt.on_release = on_release;
+            opt.on_cancel = on_cancel;
+            opt.option_on = option_on_cb;
+            opt.hit_off = hit_off_cb;
+            opt.action_off = action_off_cb;
+        }
         pf_render_layout(L, &opt);
         return;
     }
@@ -3897,6 +3941,9 @@ void pf_app_idle(void) {
         int64_t boot = clock_ms(CLOCK_BOOTTIME);
         pf_splash_phase_t ph;
         const char *id;
+#ifdef PF_DEV_HOOK
+        sync_boothold();
+#endif
         pf_splash_tick(g_splash, t, boot, g_boot_loaded);
         ph = pf_splash_phase(g_splash);
         if (ph == PF_SPLASH_RECOVERY) g_boot_recovery = 1;

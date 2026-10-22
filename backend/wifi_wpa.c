@@ -12,6 +12,45 @@
 static pf_wpa_t *g_wpa;
 static int64_t g_now;
 
+#ifdef PF_DEV_HOOK
+static int g_fake_have;
+static int g_fake_pending;
+static int64_t g_fake_ready;
+static int g_fake_up;
+static char g_fake_ssid[33];
+static char g_fake_pend_ssid[33];
+
+/* Explicit connect mode, or on frame-dev any armed wifi fault. The host
+   runner keeps fake_wpa unless it sets the connect mode itself. */
+static int connect_fake_on(void) {
+    if (pf_dev_fault_wifi_connect() != PF_DEV_CONN_OFF) return 1;
+#ifdef PF_TARGET_FRAME
+    if (pf_dev_fault_wifi() != PF_DEV_WIFI_NONE) return 1;
+#endif
+    return 0;
+}
+
+static int fake_connect_status(const char *password) {
+    int mode = pf_dev_fault_wifi_connect();
+    if (mode == PF_DEV_CONN_OK) return BE_OK;
+    if (mode == PF_DEV_CONN_WRONG) return BE_WRONG_PASSWORD;
+    if (mode == PF_DEV_CONN_UNREACHABLE) return BE_UNREACHABLE;
+    if (!password || !password[0] || strcmp(password, "example-pass-123") == 0)
+        return BE_OK;
+    return BE_WRONG_PASSWORD;
+}
+
+static void maybe_commit_fake(void) {
+    int st;
+    if (!g_fake_have || g_now < g_fake_ready) return;
+    st = g_fake_pending;
+    g_fake_have = 0;
+    if (st != BE_OK) return;
+    snprintf(g_fake_ssid, sizeof g_fake_ssid, "%s", g_fake_pend_ssid);
+    g_fake_up = 1;
+}
+#endif
+
 static pf_wpa_t *wpa(void) {
     if (!g_wpa) g_wpa = pf_wpa_new();
     return g_wpa;
@@ -80,11 +119,23 @@ void be_wifi_script_set(const be_wifi_script_ap_t *aps, int n, int duration_ms, 
 void be_wifi_script_set_error(int on) { (void)on; }
 
 be_status_t be_wifi_connect(const char *ssid, const char *password) {
+#ifdef PF_DEV_HOOK
+    if (connect_fake_on()) {
+        g_fake_pending = fake_connect_status(password);
+        g_fake_pend_ssid[0] = 0;
+        if (ssid) snprintf(g_fake_pend_ssid, sizeof g_fake_pend_ssid, "%s", ssid);
+        g_fake_have = 1;
+        /* Idle takes the result after the connecting screen has been seen. */
+        g_fake_ready = g_now + 400;
+        return (be_status_t)g_fake_pending;
+    }
+#endif
     return pf_wpa_connect(wpa(), ssid, password, g_now);
 }
 
 be_status_t be_wifi_status(int *connected, char *ssid, size_t n) {
 #ifdef PF_DEV_HOOK
+    maybe_commit_fake();
     /* fault wifi joined: report the association without a wpa handshake. */
     if (pf_dev_fault_wifi() == PF_DEV_WIFI_JOINED) {
         if (connected) *connected = 1;
@@ -92,6 +143,11 @@ be_status_t be_wifi_status(int *connected, char *ssid, size_t n) {
             ssid[0] = 0;
             pf_dev_fault_wifi_joined(ssid, n);
         }
+        return BE_OK;
+    }
+    if (g_fake_up) {
+        if (connected) *connected = 1;
+        if (ssid && n) snprintf(ssid, n, "%s", g_fake_ssid);
         return BE_OK;
     }
 #endif
@@ -106,28 +162,72 @@ void be_wifi_pump(int64_t now_ms) {
     pf_wpa_pump(wpa(), now_ms);
 }
 
-int be_wifi_connect_busy(void) { return pf_wpa_connect_busy(wpa()); }
-int be_wifi_connect_phase(void) { return pf_wpa_connect_phase(wpa()); }
-
-int be_wifi_connect_take(be_status_t *st) {
-    int r = pf_wpa_connect_take(wpa(), st);
+int be_wifi_connect_busy(void) {
 #ifdef PF_DEV_HOOK
-    if (r && pf_dev_fault_wifi() == PF_DEV_WIFI_NO_DHCP && st) *st = BE_UNREACHABLE;
+    if (connect_fake_on()) return 0;
 #endif
-    return r;
+    return pf_wpa_connect_busy(wpa());
+}
+int be_wifi_connect_phase(void) {
+#ifdef PF_DEV_HOOK
+    if (connect_fake_on()) return 0;
+#endif
+    return pf_wpa_connect_phase(wpa());
 }
 
-be_status_t be_wifi_forget(const char *ssid) { return pf_wpa_forget(wpa(), ssid); }
+int be_wifi_connect_take(be_status_t *st) {
+#ifdef PF_DEV_HOOK
+    if (g_fake_have || connect_fake_on()) {
+        int pending;
+        if (!g_fake_have || g_now < g_fake_ready) return 0;
+        pending = g_fake_pending;
+        maybe_commit_fake();
+        if (st) *st = (be_status_t)pending;
+        return 1;
+    }
+#endif
+    {
+        int r = pf_wpa_connect_take(wpa(), st);
+#ifdef PF_DEV_HOOK
+        if (r && pf_dev_fault_wifi() == PF_DEV_WIFI_NO_DHCP && st) *st = BE_UNREACHABLE;
+#endif
+        return r;
+    }
+}
+
+be_status_t be_wifi_forget(const char *ssid) {
+#ifdef PF_DEV_HOOK
+    if (connect_fake_on()) {
+        if (ssid && g_fake_up && strcmp(ssid, g_fake_ssid) == 0) {
+            g_fake_up = 0;
+            g_fake_ssid[0] = 0;
+        }
+        return BE_OK;
+    }
+#endif
+    return pf_wpa_forget(wpa(), ssid);
+}
 
 int be_wifi_link_up(void) {
 #ifdef PF_DEV_HOOK
+    maybe_commit_fake();
     if (pf_dev_fault_wifi() == PF_DEV_WIFI_JOINED) return 1;
     if (pf_dev_fault_wifi() == PF_DEV_WIFI_DOWN) return 0;
+    if (g_fake_up) return 1;
 #endif
     return pf_wpa_link_up(wpa());
 }
 
-void be_wifi_cancel(void) { pf_wpa_connect_cancel(wpa(), g_now); }
+void be_wifi_cancel(void) {
+#ifdef PF_DEV_HOOK
+    if (g_fake_have || connect_fake_on()) {
+        g_fake_have = 0;
+        g_fake_pend_ssid[0] = 0;
+        if (connect_fake_on()) return;
+    }
+#endif
+    pf_wpa_connect_cancel(wpa(), g_now);
+}
 
 int be_wifi_drives_link(void) { return 1; }
 int be_wifi_radio_down(void) {

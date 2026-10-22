@@ -168,6 +168,27 @@ void test_dev_hook(int *n, int *fail) {
     CHECK(exec_line("hold2 10001 0 0 0 0", buf, sizeof buf) != 0);
     CHECK(pf_dev_hook_poll_ms() == 80);
 
+    g_hdown = 0;
+    g_hup = 0;
+    g_hn = 0;
+    CHECK(exec_line("hold 10 20 250", buf, sizeof buf) == 0);
+    CHECK(strcmp(buf, "ok") == 0);
+    CHECK(pf_dev_hook_hold_pending());
+    CHECK(pf_dev_hook_poll_ms() == 50);
+    pf_dev_hook_hold_service(1000);
+    CHECK(g_hdown == 1 && g_hn == 1 && g_hx == 10 && g_hy == 20);
+    CHECK(exec_line("hold 1 2 3", buf, sizeof buf) != 0);
+    CHECK(strcmp(buf, "err busy") == 0);
+    CHECK(exec_line("hold2 1 2 3 4 10", buf, sizeof buf) != 0);
+    CHECK(strcmp(buf, "err busy") == 0);
+    pf_dev_hook_hold_service(1249);
+    CHECK(pf_dev_hook_hold_pending());
+    pf_dev_hook_hold_service(1250);
+    CHECK(!pf_dev_hook_hold_pending() && g_hup == 1 && g_hn == 1);
+    CHECK(exec_line("hold 1 2", buf, sizeof buf) != 0);
+    CHECK(strcmp(buf, "err") == 0);
+    CHECK(pf_dev_hook_poll_ms() == 80);
+
     CHECK(mkdtemp(cfg) != NULL);
     pf_config_set_dir(cfg);
     for (st = 0; st <= 14; st++) {
@@ -228,6 +249,38 @@ void test_dev_hook(int *n, int *fail) {
     CHECK(exec_line("fault wifi open", buf, sizeof buf) == 0);
     CHECK(pf_dev_fault_wifi() == PF_DEV_WIFI_OPEN);
     CHECK(pf_dev_fault_wifi_joined(NULL, 0) == 0);
+    {
+        char ssid[40];
+        char line[80];
+        memset(ssid, 'A', 32);
+        ssid[32] = 0;
+        snprintf(line, sizeof line, "fault wifi joined %s", ssid);
+        CHECK(exec_line(line, buf, sizeof buf) == 0);
+        CHECK(pf_dev_fault_wifi_joined(ssid, sizeof ssid) == 1);
+        CHECK(strlen(ssid) == 32);
+        memset(ssid, 'B', 33);
+        ssid[33] = 0;
+        snprintf(line, sizeof line, "fault wifi joined %s", ssid);
+        CHECK(exec_line(line, buf, sizeof buf) != 0);
+        CHECK(strcmp(buf, "err") == 0);
+        CHECK(exec_line("fault wifi joined Smith Home ", buf, sizeof buf) != 0);
+        CHECK(strcmp(buf, "err") == 0);
+    }
+    CHECK(exec_line("fault wifi connect ok", buf, sizeof buf) == 0);
+    CHECK(pf_dev_fault_wifi_connect() == PF_DEV_CONN_OK);
+    CHECK(exec_line("fault wifi joined Smith Home", buf, sizeof buf) == 0);
+    CHECK(pf_dev_fault_wifi() == PF_DEV_WIFI_JOINED);
+    CHECK(pf_dev_fault_wifi_connect() == PF_DEV_CONN_OK);
+    CHECK(exec_line("fault wifi connect wrong", buf, sizeof buf) == 0);
+    CHECK(pf_dev_fault_wifi_connect() == PF_DEV_CONN_WRONG);
+    CHECK(exec_line("fault wifi open", buf, sizeof buf) == 0);
+    CHECK(pf_dev_fault_wifi() == PF_DEV_WIFI_OPEN);
+    CHECK(pf_dev_fault_wifi_connect() == PF_DEV_CONN_WRONG);
+    CHECK(exec_line("fault wifi connect unreachable", buf, sizeof buf) == 0);
+    CHECK(pf_dev_fault_wifi_connect() == PF_DEV_CONN_UNREACHABLE);
+    CHECK(exec_line("fault wifi connect later", buf, sizeof buf) != 0);
+    CHECK(strcmp(buf, "err") == 0);
+    CHECK(pf_dev_fault_wifi_connect() == PF_DEV_CONN_UNREACHABLE);
     CHECK(exec_line("fault clock night", buf, sizeof buf) == 0);
     CHECK(pf_dev_fault_clock_night() == 1);
     CHECK(pf_dev_fault_clock_closed() == 0);
@@ -237,8 +290,20 @@ void test_dev_hook(int *n, int *fail) {
     CHECK(exec_line("fault clock later", buf, sizeof buf) != 0);
     CHECK(exec_line("fault clear", buf, sizeof buf) == 0);
     CHECK(pf_dev_fault_wifi() == PF_DEV_WIFI_NONE);
+    CHECK(pf_dev_fault_wifi_connect() == PF_DEV_CONN_OFF);
     CHECK(pf_dev_fault_clock_closed() == 0);
     CHECK(pf_dev_fault_take_link(NULL) == 0);
+    CHECK(exec_line("seed boothold", buf, sizeof buf) == 0);
+    CHECK(pf_dev_boot_hold() == 1);
+    CHECK(exec_line("release", buf, sizeof buf) == 0);
+    CHECK(pf_dev_boot_hold() == 0);
+    CHECK(exec_line("release", buf, sizeof buf) == 0);
+    CHECK(setenv("PF_DEV_SEED", "boothold", 1) == 0);
+    CHECK(pf_dev_hook_apply_env_seed() == 0);
+    CHECK(pf_dev_boot_hold() == 1);
+    CHECK(exec_line("release", buf, sizeof buf) == 0);
+    CHECK(pf_dev_boot_hold() == 0);
+    unsetenv("PF_DEV_SEED");
 
     CHECK(exec_line("seed firstboot", buf, sizeof buf) == 0);
     CHECK(pf_store_prefs_get(&prefs) == 0);

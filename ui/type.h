@@ -46,6 +46,8 @@ int pf_type_self_test(void);
 /* 0 when a codepoint run clamps at CP_N and a full arena or job table is dropped.
    Test builds only. The frame binary does not include this. */
 int pf_type_bounds_test(void);
+/* 1 when the current paint queued this substring. Settings rows are ink, not labels. */
+int pf_type_has(const char *needle);
 #endif
 
 #endif
