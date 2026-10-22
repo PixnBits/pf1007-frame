@@ -215,6 +215,19 @@ void test_dev_hook(int *n, int *fail) {
     CHECK(exec_line("fault wifi no_ntp", buf, sizeof buf) == 0);
     CHECK(pf_dev_fault_wifi() == PF_DEV_WIFI_NO_NTP);
     CHECK(pf_dev_fault_wifi_scan(NULL, 0, NULL, NULL, NULL) == 0);
+    CHECK(exec_line("fault wifi joined", buf, sizeof buf) != 0);
+    CHECK(exec_line("fault wifi joined \"Smith Home\"", buf, sizeof buf) != 0);
+    CHECK(exec_line("fault wifi joined Smith Home", buf, sizeof buf) == 0);
+    CHECK(pf_dev_fault_wifi() == PF_DEV_WIFI_JOINED);
+    {
+        char ssid[64];
+        ssid[0] = 0;
+        CHECK(pf_dev_fault_wifi_joined(ssid, sizeof ssid) == 1);
+        CHECK(strcmp(ssid, "Smith Home") == 0);
+    }
+    CHECK(exec_line("fault wifi open", buf, sizeof buf) == 0);
+    CHECK(pf_dev_fault_wifi() == PF_DEV_WIFI_OPEN);
+    CHECK(pf_dev_fault_wifi_joined(NULL, 0) == 0);
     CHECK(exec_line("fault clock night", buf, sizeof buf) == 0);
     CHECK(pf_dev_fault_clock_night() == 1);
     CHECK(pf_dev_fault_clock_closed() == 0);
@@ -239,6 +252,14 @@ void test_dev_hook(int *n, int *fail) {
     CHECK(nsrc == 1);
     CHECK(strcmp(src.id, "smithphotos") == 0);
     CHECK(strcmp(src.kind, "synology") == 0);
+    /* Header contract: healthy only while no syno fault is armed. */
+    CHECK(pf_dev_seed_healthy() == 1);
+    CHECK(exec_line("fault syno unreachable", buf, sizeof buf) == 0);
+    CHECK(pf_dev_seed_healthy() == 0);
+    CHECK(exec_line("fault syno ok", buf, sizeof buf) == 0);
+    CHECK(pf_dev_seed_healthy() == 0);
+    CHECK(exec_line("fault clear", buf, sizeof buf) == 0);
+    CHECK(pf_dev_seed_healthy() == 1);
     CHECK(exec_line("seed source nope!", buf, sizeof buf) != 0);
     CHECK(exec_line("seed source", buf, sizeof buf) != 0);
 

@@ -53,10 +53,14 @@ enum {
     PF_DEV_WIFI_OPEN = 4,
     PF_DEV_WIFI_HIDDEN = 5,
     PF_DEV_WIFI_NO_DHCP = 6,
-    PF_DEV_WIFI_NO_NTP = 7
+    PF_DEV_WIFI_NO_NTP = 7,
+    /* Joined without a wpa handshake. Dev builds only. */
+    PF_DEV_WIFI_JOINED = 8
 };
 
 int pf_dev_fault_wifi(void);
+/* 1 when `fault wifi joined` is armed. Copies the SSID when ssid is set. */
+int pf_dev_fault_wifi_joined(char *ssid, size_t cap);
 /* 1 when a scan fault replaces the result. *n is 0 or 1.
    *sec is a be_sec_t value. */
 int pf_dev_fault_wifi_scan(char *ssid, size_t cap, int *sec, int *hidden, int *n);

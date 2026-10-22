@@ -52,6 +52,7 @@ static char g_syno_file[32];
 /* Seeded share, no explicit syno fault. The fetcher may still fail the file. */
 static int g_seed_ok;
 static int g_wifi;
+static char g_joined_ssid[33];
 static int g_clock; /* 0 none, 1 closed, 2 night */
 
 static void reply_line(int fd, const char *s) {
@@ -202,6 +203,30 @@ static int arm_wifi(const char *tok) {
         g_wifi = PF_DEV_WIFI_NO_NTP;
     else
         return -1;
+    g_joined_ssid[0] = 0;
+    return 0;
+}
+
+/* Letters, digits, space, hyphen. 1–32. No quotes or newlines. */
+static int joined_ssid_ok(const char *s) {
+    size_t n = 0;
+    if (!s || !s[0]) return 0;
+    while (s[n] == ' ' || s[n] == '\t') return 0;
+    for (; s[n]; n++) {
+        char c = s[n];
+        int ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                 (c >= '0' && c <= '9') || c == ' ' || c == '-';
+        if (!ok || n >= 32) return 0;
+    }
+    if (n == 0 || n > 32) return 0;
+    if (s[n - 1] == ' ') return 0;
+    return 1;
+}
+
+static int arm_wifi_joined(const char *ssid) {
+    if (!joined_ssid_ok(ssid)) return -1;
+    snprintf(g_joined_ssid, sizeof g_joined_ssid, "%s", ssid);
+    g_wifi = PF_DEV_WIFI_JOINED;
     return 0;
 }
 
@@ -221,6 +246,7 @@ static void fault_clear(void) {
     g_syno_link = 0;
     g_syno_file[0] = 0;
     g_wifi = PF_DEV_WIFI_NONE;
+    g_joined_ssid[0] = 0;
     g_clock = 0;
     /* A cleared fault is "no fault". A seeded source stays healthy. */
     drop_syno_file();
@@ -237,6 +263,12 @@ int pf_dev_fault_sync_problem(void) {
 }
 
 int pf_dev_fault_wifi(void) { return g_wifi; }
+
+int pf_dev_fault_wifi_joined(char *ssid, size_t cap) {
+    if (g_wifi != PF_DEV_WIFI_JOINED || !g_joined_ssid[0]) return 0;
+    if (ssid && cap) snprintf(ssid, cap, "%s", g_joined_ssid);
+    return 1;
+}
 
 int pf_dev_fault_clock_closed(void) { return g_clock == 1; }
 
@@ -361,6 +393,17 @@ static int cmd_fault(const char *p, char *reply, size_t cap) {
     while (*p == ' ' || *p == '\t') p++;
     if (strcmp(p, "clear") == 0) {
         fault_clear();
+        snprintf(reply, cap, "ok");
+        return 0;
+    }
+    /* "wifi joined Smith Home" keeps the rest of the line as the SSID. */
+    if (strncmp(p, "wifi joined", 11) == 0 && (p[11] == 0 || p[11] == ' ' || p[11] == '\t')) {
+        const char *ssid = p + 11;
+        while (*ssid == ' ' || *ssid == '\t') ssid++;
+        if (arm_wifi_joined(ssid) != 0) {
+            snprintf(reply, cap, "err");
+            return -1;
+        }
         snprintf(reply, cap, "ok");
         return 0;
     }

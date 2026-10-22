@@ -84,6 +84,17 @@ be_status_t be_wifi_connect(const char *ssid, const char *password) {
 }
 
 be_status_t be_wifi_status(int *connected, char *ssid, size_t n) {
+#ifdef PF_DEV_HOOK
+    /* fault wifi joined: report the association without a wpa handshake. */
+    if (pf_dev_fault_wifi() == PF_DEV_WIFI_JOINED) {
+        if (connected) *connected = 1;
+        if (ssid && n) {
+            ssid[0] = 0;
+            pf_dev_fault_wifi_joined(ssid, n);
+        }
+        return BE_OK;
+    }
+#endif
     return pf_wpa_status(wpa(), connected, ssid, n);
 }
 
@@ -110,6 +121,7 @@ be_status_t be_wifi_forget(const char *ssid) { return pf_wpa_forget(wpa(), ssid)
 
 int be_wifi_link_up(void) {
 #ifdef PF_DEV_HOOK
+    if (pf_dev_fault_wifi() == PF_DEV_WIFI_JOINED) return 1;
     if (pf_dev_fault_wifi() == PF_DEV_WIFI_DOWN) return 0;
 #endif
     return pf_wpa_link_up(wpa());

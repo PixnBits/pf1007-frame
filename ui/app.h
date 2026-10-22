@@ -77,9 +77,16 @@ int64_t pf_app_now_ms(void);
 /* Logical portrait. Sets LVGL rotation 0 so layout pixels match the panel.
    Does not write the rotation preference. */
 void pf_app_test_set_portrait(int on);
-/* Live settings, not the screenshot pin. Done returns to the slideshow. */
+/* Live settings, not the screenshot pin. Done returns to the slideshow.
+   page 0 is the first settings page. page 1 is 30p2. g_screen stays
+   30-settings; the hook reports 30p2. */
 void pf_app_test_open_settings(void);
+void pf_app_test_open_settings_page(int page);
 void pf_app_test_settings_done(void);
+/* Settings-mode source list and Wi-Fi. The flow runner sets these when a
+   single-step branch opens 06s or 04 without the earlier navigation. */
+void pf_app_test_set_sources_settings(int on);
+void pf_app_test_set_from_settings(int on);
 /* First-boot Wi-Fi list. Clears the slideshow so the list is the screen. */
 void pf_app_test_open_wifi(void);
 /* Live label for a widget on the current screen, or the layout string. */

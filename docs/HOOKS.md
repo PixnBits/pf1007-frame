@@ -587,6 +587,7 @@ Socket: `$PF_RUN_DIR/dev-hook.sock`, mode 0600, one line in and one line out. Th
 | `hold2 640 399 700 420 3000` | `ok` |
 | `fault syno unreachable` | `ok` |
 | `fault wifi open` | `ok` |
+| `fault wifi joined Smith Home` | `ok` |
 | `fault clock not_set` | `ok` |
 | `fault clear` | `ok` |
 | `seed firstboot` | `ok` |
@@ -605,7 +606,7 @@ Socket: `$PF_RUN_DIR/dev-hook.sock`, mode 0600, one line in and one line out. Th
 
 `fault syno <state>` uses the `pf_synology_state_name` tokens: `ok`, `need_config`, `bad_config`, `no_resolver`, `clock_closed`, `wrong_password`, `auth_failed`, `tls_failed`, `unreachable`, `cancelled`, `fail`, `not_supported`, `gofile`, `storage_full`, `relay_down`. Aliases: `cert_invalid` (tls failure), `self_signed` and `selfsigned` (self-signed result, state file `tls_failed`), `link_expired`, `link_invalid`, and `expired` (auth failure), `no_wifi` (`no_resolver`), `not_set` (clock closed). The link result follows the live mapper: `storage_full` still counts as a successful link and writes `storage_full`; a closed clock returns the clock result and does not write `synology.state`. Any other syno fault writes `synology.state` when the config directory exists. A clock-closed fault wins over a syno fault while it is set. An unknown token replies `err`.
 
-`fault wifi <state>`: `down`, `no_wifi`, and `link_down` force link down; `radio` and `radio_down` fail scan start and report the radio down; `empty`, `none`, and `no_networks` finish a scan with no rows; `open` injects one open AP named `example-open`; `hidden` injects one hidden AP; `no_dhcp` and `no_address` replace a delivered connect result with unreachable (the fake backend's connect call returns that status); `no_ntp` is stored. On the frame it does not by itself change the connect result. The host flow blocks SNTP with `pf_sntp_block`, and a join that ends unreachable while that block is set shows "Can't set the clock".
+`fault wifi <state>`: `down`, `no_wifi`, and `link_down` force link down; `radio` and `radio_down` fail scan start and report the radio down; `empty`, `none`, and `no_networks` finish a scan with no rows; `open` injects one open AP named `example-open`; `hidden` injects one hidden AP; `no_dhcp` and `no_address` replace a delivered connect result with unreachable (the fake backend's connect call returns that status); `no_ntp` is stored. On the frame it does not by itself change the connect result. The host flow blocks SNTP with `pf_sntp_block`, and a join that ends unreachable while that block is set shows "Can't set the clock". `joined <ssid>` reports link up and that SSID from `be_wifi_status` without a wpa handshake. The SSID is the rest of the line (spaces allowed), 1–32 characters from letters, digits, space, and hyphen. `Smith Home` is the spec example. An empty SSID, a quote, or any other character replies `err`. `fault clear` drops it.
 
 `fault clock <state>`: `not_set`, `closed`, and `clock_closed` make the next link check return clock-closed without replacing the process clock hooks. `night` is stored. On frame-dev a centre tap while that fault is set shows `20d-dark-off-note` and does not open the day bar. The host flow harness calls `pf_app_test_night_touch` for the same note.
 

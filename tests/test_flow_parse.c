@@ -72,6 +72,26 @@ void test_flow_parse(int *n, int *fail) {
     CHECK(flow_screen_ok(
               "B0 boot image (no text). B1 \"Starting\" only if UI start > 1 s; then 01",
               "01-welcome", NULL, "B0") == 1);
+    CHECK(flow_screen_ok("03n \"Network name\", action Next → 03",
+                         "03n-network-name", NULL, "02") == 1);
+    CHECK(flow_screen_ok("03n \"Network name\", action Next → 03",
+                         "03-wifi-password", NULL, "02") == 0);
+    CHECK(flow_screen_ok("\"Kept photos (smithphotos)\" row \"On this frame\"",
+                         "05-sources", NULL, "07c") == 1);
+    CHECK(flow_screen_ok("\"Kept photos (smithphotos)\" row \"On this frame\"",
+                         "07c-remove-confirm", NULL, "07c") == 0);
+    CHECK(flow_screen_ok("04e; Back or `other-net` → 36; Smith Home reconnected",
+                         "04e-wifi-wrong-password", NULL, "04") == 1);
+    CHECK(flow_screen_ok("time.zone=America/Detroit; → 30p2, value \"Detroit\"; 37 then shows",
+                         "30p2", NULL, "37c") == 1);
+    CHECK(flow_screen_ok("time.zone=America/Detroit; → 30p2, value \"Detroit\"; 37 then shows",
+                         "37-time-zone", NULL, "37c") == 0);
+    CHECK(flow_screen_ok(
+              "04x \"Can't set the clock\" `retry` \"Try again\" → 04 on the same network",
+              "04x", NULL, "04") == 1);
+    CHECK(flow_screen_ok(
+              "04x \"Can't set the clock\" `retry` \"Try again\" → 04 on the same network",
+              "04-wifi-connecting", NULL, "04") == 0);
     for (i = 0; i < nf; i++) {
         int s;
         CHECK(flows[i].id[0] == 'F');
@@ -92,6 +112,16 @@ void test_flow_parse(int *n, int *fail) {
     CHECK(saw_f08_busy == 1);
     CHECK(saw_f08_never == 1);
     CHECK(flow_has_v69(&flows[17]) == 1); /* F18 */
+    {
+        int s, saw = 0;
+        /* "(variant, Settings mode)" is a side branch, not step 9 of the main path. */
+        for (s = 0; s < flows[4].nsteps; s++) {
+            if (!strstr(flows[4].steps[s].screen, "Settings mode")) continue;
+            saw = 1;
+            CHECK(flows[4].steps[s].variant == 1);
+        }
+        CHECK(saw == 1);
+    }
     CHECK(flow_has_tbd(&flows[5]) == 0);  /* F06 */
     {
         char dir[] = "/tmp/pf1007-kparse-XXXXXX";
