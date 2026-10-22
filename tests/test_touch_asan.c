@@ -4757,12 +4757,15 @@ static int zone_display(const char *saved_dir) {
     char longz[] = "/tmp/pf1007-asan-zone-XXXXXX";
     char good[] = "/tmp/pf1007-asan-zone-XXXXXX";
     char back[] = "/tmp/pf1007-asan-zone-XXXXXX";
+    char slash[] = "/tmp/pf1007-asan-zone-XXXXXX";
     char keep[512];
     char over[80];
     snprintf(keep, sizeof keep, "%s", saved_dir ? saved_dir : "");
-    if (!mkdtemp(bad) || !mkdtemp(dot) || !mkdtemp(longz) || !mkdtemp(good) || !mkdtemp(back))
+    if (!mkdtemp(bad) || !mkdtemp(dot) || !mkdtemp(longz) || !mkdtemp(good) ||
+        !mkdtemp(back) || !mkdtemp(slash))
         return -1;
     if (zone_case(bad, "Europe/../Berlin", "Berlin") != 0) return -1;
+    if (zone_case(slash, "/Europe/Berlin", "Berlin") != 0) return -1;
     if (zone_case(dot, "Foo.Bar", "Berlin") != 0) return -1;
     memset(over, 'A', 64);
     over[64] = 0;

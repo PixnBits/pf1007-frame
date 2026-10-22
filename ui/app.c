@@ -776,10 +776,11 @@ static int tz_screen(void) {
 }
 
 /* IANA-style token: letters, digits, underscore, plus, slash, hyphen.
-   No "..". 63 characters fit g_zone including the NUL. */
+   No leading slash and no "..". 63 characters fit g_zone including the NUL. */
 static int zone_token_ok(const char *s) {
     size_t n = 0;
     if (!s || !s[0]) return 0;
+    if (s[0] == '/') return 0;
     if (strstr(s, "..")) return 0;
     for (; s[n]; n++) {
         char c = s[n];

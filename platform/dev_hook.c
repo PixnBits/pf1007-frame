@@ -7,6 +7,7 @@
 
 #include "backend.h"
 #include "config.h"
+#include "prescale.h"
 #include "store.h"
 
 #include <errno.h>
@@ -54,6 +55,7 @@ static char g_syno_file[32];
 static int g_seed_ok;
 static int g_wifi;
 static int g_conn;
+static int g_conn_ms = 400;
 static int g_boot_hold;
 static char g_joined_ssid[33];
 static int g_clock; /* 0 none, 1 closed, 2 night */
@@ -250,9 +252,12 @@ static void fault_clear(void) {
     g_syno_file[0] = 0;
     g_wifi = PF_DEV_WIFI_NONE;
     g_conn = PF_DEV_CONN_OFF;
+    g_conn_ms = 400;
     g_joined_ssid[0] = 0;
     g_clock = 0;
-    /* A cleared fault is "no fault". A seeded source stays healthy. */
+    /* A cleared fault is "no fault". A seeded source stays healthy.
+       The fake association is not a fault bit; drop it here too. */
+    be_wifi_fake_reset();
     drop_syno_file();
 }
 
@@ -269,6 +274,7 @@ int pf_dev_fault_sync_problem(void) {
 int pf_dev_fault_wifi(void) { return g_wifi; }
 
 int pf_dev_fault_wifi_connect(void) { return g_conn; }
+int pf_dev_fault_wifi_connect_ms(void) { return g_conn_ms; }
 
 int pf_dev_boot_hold(void) { return g_boot_hold; }
 
@@ -331,8 +337,23 @@ static int token_ok(const char *s) {
     return 1;
 }
 
+/* The display host is *.example.invalid. The parser accepts *.quickconnect.to.
+   The suffixes are the same length. */
+static void rewrite_example_host(char *s) {
+    static const char from[] = ".example.invalid";
+    static const char to[] = ".quickconnect.to";
+    char *p;
+    if (!s) return;
+    while ((p = strstr(s, from)) != NULL) {
+        memmove(p + sizeof to - 1, p + sizeof from - 1, strlen(p + sizeof from - 1) + 1);
+        memcpy(p, to, sizeof to - 1);
+        p += sizeof to - 1;
+    }
+}
+
 static int seed_source(const char *kind) {
     char buf[160];
+    char secret[192];
     int n;
     const char *row;
     if (!config_ready()) return -1;
@@ -342,13 +363,16 @@ static int seed_source(const char *kind) {
         return pf_config_write("sources.txt", "", 0, 0);
     }
     if (strcmp(kind, "synology") == 0) {
-        static const char secret[] =
-            "share_url=https://smithphotos.quickconnect.to/mo/sharing/Xk4pR2mQe\n"
-            "password=example-share-pw\n";
-        row = "smithphotos\tsynology\tSmith Photos\tsmithphotos.quickconnect.to\t1\n";
+        row = "smithphotos\tsynology\tSmith Photos\tphotos.example.invalid\t1\n";
+        /* The row id owns the secret only when it equals the QuickConnect id. */
+        n = snprintf(secret, sizeof secret,
+                     "share_url=https://smithphotos.example.invalid/mo/sharing/Xk4pR2mQe\n"
+                     "password=example-share-pw\n");
+        if (n < 0 || (size_t)n >= sizeof secret) return -1;
+        rewrite_example_host(secret);
         if (pf_config_write("sources.txt", row, strlen(row), 0) != 0) return -1;
-        /* Live status is PROBLEM only when this source owns the share secret. */
-        if (pf_config_write("secrets/synology.conf", secret, sizeof secret - 1, 1) != 0)
+        /* On disk this is smithphotos.quickconnect.to. The row host stays the example. */
+        if (pf_config_write("secrets/synology.conf", secret, (size_t)n, 1) != 0)
             return -1;
         g_seed_ok = 1;
         write_syno_file("ok");
@@ -359,6 +383,51 @@ static int seed_source(const char *kind) {
     n = snprintf(buf, sizeof buf, "%s\t%s\t%s\t\t1\n", kind, kind, kind);
     if (n < 0 || (size_t)n >= sizeof buf) return -1;
     return pf_config_write("sources.txt", buf, (size_t)n, 0);
+}
+
+static int photo_dir_ok(const char *dir) {
+    struct stat st;
+    if (!dir || !dir[0]) return 0;
+    if (lstat(dir, &st) != 0) return 0;
+    if (S_ISLNK(st.st_mode) || !S_ISDIR(st.st_mode)) return 0;
+    if (st.st_uid != geteuid()) return 0;
+    return 1;
+}
+
+/* A date or an album name selects the caption screen. F01 asserts plain 20. */
+static void blank_caption_date(const char *dir) {
+    char path[768];
+    char buf[4096];
+    FILE *f;
+    size_t n;
+    char *p;
+    char *q;
+    snprintf(path, sizeof path, "%s/one.json", dir);
+    f = fopen(path, "rb");
+    if (!f) return;
+    n = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    if (n == 0) return;
+    buf[n] = 0;
+    p = strstr(buf, "\"datetime_original\":\"");
+    if (!p) return;
+    p += strlen("\"datetime_original\":\"");
+    q = strchr(p, '"');
+    if (!q || q == p) return;
+    memmove(p, q, strlen(q) + 1);
+    f = fopen(path, "wb");
+    if (!f) return;
+    fputs(buf, f);
+    fclose(f);
+}
+
+static int seed_photo(void) {
+    char dir[512];
+    if (pf_config_resolve_photo_dir(NULL, dir, sizeof dir) != 0) return -1;
+    if (!photo_dir_ok(dir)) return -1;
+    if (pf_prescale_file("out/test-photos/wide.jpg", dir, "one", "") != 0) return -1;
+    blank_caption_date(dir);
+    return 0;
 }
 
 static int seed_firstboot(void) {
@@ -433,14 +502,51 @@ static int cmd_fault(const char *p, char *reply, size_t cap) {
     if (strncmp(p, "wifi connect", 12) == 0 &&
         (p[12] == 0 || p[12] == ' ' || p[12] == '\t')) {
         const char *mode = p + 12;
+        const char *sp;
+        char word[32];
+        int ms = 400;
+        size_t nlen;
         while (*mode == ' ' || *mode == '\t') mode++;
-        if (strcmp(mode, "ok") == 0) g_conn = PF_DEV_CONN_OK;
-        else if (strcmp(mode, "wrong") == 0) g_conn = PF_DEV_CONN_WRONG;
-        else if (strcmp(mode, "unreachable") == 0) g_conn = PF_DEV_CONN_UNREACHABLE;
+        sp = mode;
+        while (*sp && *sp != ' ' && *sp != '\t') sp++;
+        nlen = (size_t)(sp - mode);
+        if (nlen == 0 || nlen >= sizeof word) {
+            snprintf(reply, cap, "err");
+            return -1;
+        }
+        memcpy(word, mode, nlen);
+        word[nlen] = 0;
+        while (*sp == ' ' || *sp == '\t') sp++;
+        if (*sp) {
+            const char *num = sp;
+            long v = 0;
+            if (*num < '0' || *num > '9') {
+                snprintf(reply, cap, "err");
+                return -1;
+            }
+            while (*num >= '0' && *num <= '9') {
+                v = v * 10 + (*num - '0');
+                if (v > 30000) {
+                    snprintf(reply, cap, "err");
+                    return -1;
+                }
+                num++;
+            }
+            while (*num == ' ' || *num == '\t') num++;
+            if (*num) {
+                snprintf(reply, cap, "err");
+                return -1;
+            }
+            ms = (int)v;
+        }
+        if (strcmp(word, "ok") == 0) g_conn = PF_DEV_CONN_OK;
+        else if (strcmp(word, "wrong") == 0) g_conn = PF_DEV_CONN_WRONG;
+        else if (strcmp(word, "unreachable") == 0) g_conn = PF_DEV_CONN_UNREACHABLE;
         else {
             snprintf(reply, cap, "err");
             return -1;
         }
+        g_conn_ms = ms;
         snprintf(reply, cap, "ok");
         return 0;
     }
@@ -484,6 +590,14 @@ static int cmd_seed(const char *p, char *reply, size_t cap) {
     }
     if (strcmp(p, "boothold") == 0) {
         g_boot_hold = 1;
+        snprintf(reply, cap, "ok");
+        return 0;
+    }
+    if (strcmp(p, "photo") == 0) {
+        if (seed_photo() != 0) {
+            snprintf(reply, cap, "err");
+            return -1;
+        }
         snprintf(reply, cap, "ok");
         return 0;
     }
@@ -645,9 +759,23 @@ static int run_dir_ok(const char *dir) {
 
 int pf_dev_hook_prepare_run(void) {
     const char *run = getenv("PF_RUN_DIR");
-    char tmpl[] = "/tmp/pf1007-run-XXXXXX";
+    const char *xdg;
+    char tmpl[256];
     if (!run || !run[0]) {
+        xdg = getenv("XDG_RUNTIME_DIR");
+        if (xdg && xdg[0]) {
+            /* A bad runtime dir is a refusal. Do not fall back to /tmp. */
+            if (!run_dir_ok(xdg)) return -1;
+            if (strlen(xdg) + strlen("/pf1007-run-XXXXXX") >= sizeof tmpl) return -1;
+            snprintf(tmpl, sizeof tmpl, "%s/pf1007-run-XXXXXX", xdg);
+        } else {
+            snprintf(tmpl, sizeof tmpl, "/tmp/pf1007-run-XXXXXX");
+        }
         if (!mkdtemp(tmpl)) return -1;
+        if (!run_dir_ok(tmpl)) {
+            rmdir(tmpl);
+            return -1;
+        }
         if (setenv("PF_RUN_DIR", tmpl, 1) != 0) {
             rmdir(tmpl);
             return -1;

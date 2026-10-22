@@ -12,9 +12,13 @@ int pf_dev_hook_start(const char *dir);
 void pf_dev_hook_stop(void);
 
 /* Unset PF_RUN_DIR: mkdtemp a private directory (mode 0700) and set
-   PF_RUN_DIR to it. A set PF_RUN_DIR must already exist, be a directory
-   owned by the euid, mode 0700, and not a symlink (lstat). It is not created.
-   0 on success, -1 on refusal. */
+   PF_RUN_DIR to it. When XDG_RUNTIME_DIR is set, that parent must already
+   be a real directory owned by the euid, mode 0700, and not a symlink.
+   A bad parent is refused and is not replaced with /tmp. Otherwise the
+   directory is under /tmp. After mkdtemp, lstat must show a real directory
+   owned by the euid and mode 0700. A set PF_RUN_DIR must already exist, be
+   a directory owned by the euid, mode 0700, and not a symlink (lstat).
+   It is not created. 0 on success, -1 on refusal. */
 int pf_dev_hook_prepare_run(void);
 /* Read any client line and reply. Does not inject queued keys or a hold. */
 void pf_dev_hook_pump(void);
@@ -67,9 +71,12 @@ enum {
     PF_DEV_CONN_UNREACHABLE = 3
 };
 
-/* `fault wifi connect ok|wrong|unreachable`. OFF when that mode is clear.
-   It is independent of the scan and joined faults. */
+/* `fault wifi connect ok|wrong|unreachable [MS]`. OFF when that mode is clear.
+   It is independent of the scan and joined faults. MS is 0..30000, default 400. */
 int pf_dev_fault_wifi_connect(void);
+int pf_dev_fault_wifi_connect_ms(void);
+/* Drops the dev-hook fake association, including a link that already came up. */
+void be_wifi_fake_reset(void);
 /* 1 while `seed boothold` is held. `release` clears it. */
 int pf_dev_boot_hold(void);
 /* 1 when `fault wifi joined` is armed. Copies the SSID when ssid is set. */

@@ -109,6 +109,26 @@ void test_dev_hook(int *n, int *fail) {
         CHECK(S_ISSOCK(sst.st_mode));
         CHECK((sst.st_mode & 0777) == 0600);
     }
+    {
+        mode_t prev = umask(027);
+        mode_t now;
+        char dir2[] = "/tmp/pf1007-hookm-XXXXXX";
+        char sock[80];
+        struct stat sst;
+        CHECK(mkdtemp(dir2) != NULL);
+        pf_dev_hook_stop();
+        CHECK(pf_dev_hook_start(dir2) == 0);
+        now = umask(prev);
+        CHECK((now & 0777) == 027);
+        snprintf(sock, sizeof sock, "%s/dev-hook.sock", dir2);
+        CHECK(lstat(sock, &sst) == 0);
+        CHECK(S_ISSOCK(sst.st_mode));
+        CHECK((sst.st_mode & 0777 & ~0600) == 0);
+        pf_dev_hook_stop();
+        unlink(sock);
+        rmdir(dir2);
+        CHECK(pf_dev_hook_start(dir) == 0);
+    }
     CHECK(roundtrip(path, "query\n", buf, sizeof buf) == 0);
     CHECK(strcmp(buf, "{\"screen\":\"01-welcome\",\"key\":\"up\"}\n") == 0);
     CHECK(roundtrip(path, "tap 12 34\n", buf, sizeof buf) == 0);
@@ -291,6 +311,28 @@ void test_dev_hook(int *n, int *fail) {
     CHECK(exec_line("fault clear", buf, sizeof buf) == 0);
     CHECK(pf_dev_fault_wifi() == PF_DEV_WIFI_NONE);
     CHECK(pf_dev_fault_wifi_connect() == PF_DEV_CONN_OFF);
+    CHECK(pf_dev_fault_wifi_connect_ms() == 400);
+    CHECK(exec_line("fault wifi connect ok 0", buf, sizeof buf) == 0);
+    CHECK(pf_dev_fault_wifi_connect() == PF_DEV_CONN_OK);
+    CHECK(pf_dev_fault_wifi_connect_ms() == 0);
+    CHECK(exec_line("fault wifi connect ok 30000", buf, sizeof buf) == 0);
+    CHECK(pf_dev_fault_wifi_connect_ms() == 30000);
+    CHECK(exec_line("fault wifi connect ok 30001", buf, sizeof buf) != 0);
+    CHECK(strcmp(buf, "err") == 0);
+    CHECK(pf_dev_fault_wifi_connect() == PF_DEV_CONN_OK);
+    CHECK(pf_dev_fault_wifi_connect_ms() == 30000);
+    CHECK(exec_line("fault wifi connect wrong -1", buf, sizeof buf) != 0);
+    CHECK(pf_dev_fault_wifi_connect() == PF_DEV_CONN_OK);
+    CHECK(pf_dev_fault_wifi_connect_ms() == 30000);
+    CHECK(exec_line("fault wifi connect ok abc", buf, sizeof buf) != 0);
+    CHECK(exec_line("fault wifi connect ok 10 extra", buf, sizeof buf) != 0);
+    CHECK(pf_dev_fault_wifi_connect() == PF_DEV_CONN_OK);
+    CHECK(pf_dev_fault_wifi_connect_ms() == 30000);
+    CHECK(exec_line("fault wifi connect unreachable", buf, sizeof buf) == 0);
+    CHECK(pf_dev_fault_wifi_connect_ms() == 400);
+    CHECK(exec_line("fault clear", buf, sizeof buf) == 0);
+    CHECK(pf_dev_fault_wifi_connect() == PF_DEV_CONN_OFF);
+    CHECK(pf_dev_fault_wifi_connect_ms() == 400);
     CHECK(pf_dev_fault_clock_closed() == 0);
     CHECK(pf_dev_fault_take_link(NULL) == 0);
     CHECK(exec_line("seed boothold", buf, sizeof buf) == 0);
@@ -316,7 +358,17 @@ void test_dev_hook(int *n, int *fail) {
     CHECK(pf_store_sources(&src, 1, &nsrc) == 0);
     CHECK(nsrc == 1);
     CHECK(strcmp(src.id, "smithphotos") == 0);
+    CHECK(strcmp(src.host, "photos.example.invalid") == 0);
     CHECK(strcmp(src.kind, "synology") == 0);
+    {
+        char sec[256];
+        size_t sn = 0;
+        CHECK(pf_config_read("secrets/synology.conf", sec, sizeof sec, &sn) == 0);
+        if (sn < sizeof sec) sec[sn] = 0;
+        else sec[sizeof sec - 1] = 0;
+        CHECK(strstr(sec, "https://smithphotos.quickconnect.to/mo/sharing/Xk4pR2mQe") != NULL);
+        CHECK(strstr(sec, "example.invalid") == NULL);
+    }
     /* Header contract: healthy only while no syno fault is armed. */
     CHECK(pf_dev_seed_healthy() == 1);
     CHECK(exec_line("fault syno unreachable", buf, sizeof buf) == 0);
@@ -327,6 +379,53 @@ void test_dev_hook(int *n, int *fail) {
     CHECK(pf_dev_seed_healthy() == 1);
     CHECK(exec_line("seed source nope!", buf, sizeof buf) != 0);
     CHECK(exec_line("seed source", buf, sizeof buf) != 0);
+    {
+        char photos[] = "/tmp/pf1007-photo-XXXXXX";
+        char parent[] = "/tmp/pf1007-phlp-XXXXXX";
+        char link[80];
+        char line[96];
+        char json[128];
+        FILE *jf;
+        int nw;
+        CHECK(mkdtemp(photos) != NULL);
+        CHECK(chmod(photos, 0755) == 0);
+        nw = snprintf(line, sizeof line, "%s\n", photos);
+        CHECK(nw > 0 && pf_config_write("photo_dir", line, (size_t)nw, 0) == 0);
+        CHECK(exec_line("seed photo", buf, sizeof buf) == 0);
+        snprintf(json, sizeof json, "%s/one.land.jpg", photos);
+        CHECK(access(json, F_OK) == 0);
+        snprintf(json, sizeof json, "%s/one.port.jpg", photos);
+        CHECK(access(json, F_OK) == 0);
+        snprintf(json, sizeof json, "%s/one.json", photos);
+        jf = fopen(json, "r");
+        CHECK(jf != NULL);
+        if (jf) {
+            char jbuf[4096];
+            size_t got = fread(jbuf, 1, sizeof jbuf - 1, jf);
+            fclose(jf);
+            jbuf[got] = 0;
+            CHECK(strstr(jbuf, "\"datetime_original\":\"\"") != NULL);
+        }
+        CHECK(mkdtemp(parent) != NULL);
+        snprintf(link, sizeof link, "%s/link", parent);
+        CHECK(symlink(photos, link) == 0);
+        nw = snprintf(line, sizeof line, "%s\n", link);
+        CHECK(nw > 0 && pf_config_write("photo_dir", line, (size_t)nw, 0) == 0);
+        CHECK(exec_line("seed photo", buf, sizeof buf) != 0);
+        CHECK(strcmp(buf, "err") == 0);
+        nw = snprintf(line, sizeof line, "/tmp/pf1007-photo-missing-no\n");
+        CHECK(nw > 0 && pf_config_write("photo_dir", line, (size_t)nw, 0) == 0);
+        CHECK(exec_line("seed photo", buf, sizeof buf) != 0);
+        unlink(json);
+        snprintf(json, sizeof json, "%s/one.land.jpg", photos);
+        unlink(json);
+        snprintf(json, sizeof json, "%s/one.port.jpg", photos);
+        unlink(json);
+        unlink(link);
+        rmdir(photos);
+        rmdir(parent);
+        pf_config_remove("photo_dir");
+    }
 
     CHECK(setenv("PF_DEV_SEED", "firstboot,source none", 1) == 0);
     CHECK(pf_dev_hook_apply_env_seed() == 0);
@@ -419,10 +518,15 @@ void test_dev_hook(int *n, int *fail) {
         char file[300];
         const char *env;
         const char *old = getenv("PF_RUN_DIR");
+        const char *old_xdg = getenv("XDG_RUNTIME_DIR");
+        char saved_xdg[512];
         struct stat st;
         FILE *nf;
         saved_run[0] = 0;
+        saved_xdg[0] = 0;
         if (old) snprintf(saved_run, sizeof saved_run, "%s", old ? old : "");
+        if (old_xdg) snprintf(saved_xdg, sizeof saved_xdg, "%s", old_xdg);
+        unsetenv("XDG_RUNTIME_DIR");
         unsetenv("PF_RUN_DIR");
         CHECK(pf_dev_hook_prepare_run() == 0);
         env = getenv("PF_RUN_DIR");
@@ -464,8 +568,52 @@ void test_dev_hook(int *n, int *fail) {
         CHECK(pf_dev_hook_prepare_run() != 0);
         CHECK(lstat("/tmp/pf1007-run-missing-no-such", &st) != 0);
         rmdir(good);
+        {
+            char xdg[] = "/tmp/pf1007-xdg-XXXXXX";
+            char xbad[] = "/tmp/pf1007-xdgw-XXXXXX";
+            char parent[] = "/tmp/pf1007-xdgp-XXXXXX";
+            char link[80];
+            CHECK(mkdtemp(xdg) != NULL);
+            CHECK(chmod(xdg, 0700) == 0);
+            unsetenv("PF_RUN_DIR");
+            CHECK(setenv("XDG_RUNTIME_DIR", xdg, 1) == 0);
+            CHECK(pf_dev_hook_prepare_run() == 0);
+            env = getenv("PF_RUN_DIR");
+            CHECK(env != NULL && strncmp(env, xdg, strlen(xdg)) == 0);
+            CHECK(env != NULL && strstr(env, "/pf1007-run-") != NULL);
+            CHECK(lstat(env, &st) == 0);
+            CHECK(S_ISDIR(st.st_mode) && !S_ISLNK(st.st_mode));
+            CHECK(st.st_uid == geteuid());
+            CHECK((st.st_mode & 0777) == 0700);
+            rmdir(env);
+            CHECK(mkdtemp(parent) != NULL);
+            snprintf(link, sizeof link, "%s/link", parent);
+            CHECK(symlink(xdg, link) == 0);
+            unsetenv("PF_RUN_DIR");
+            CHECK(setenv("XDG_RUNTIME_DIR", link, 1) == 0);
+            CHECK(pf_dev_hook_prepare_run() != 0);
+            CHECK(getenv("PF_RUN_DIR") == NULL);
+            CHECK(mkdtemp(xbad) != NULL);
+            CHECK(chmod(xbad, 0755) == 0);
+            unsetenv("PF_RUN_DIR");
+            CHECK(setenv("XDG_RUNTIME_DIR", xbad, 1) == 0);
+            CHECK(pf_dev_hook_prepare_run() != 0);
+            CHECK(getenv("PF_RUN_DIR") == NULL);
+            unsetenv("XDG_RUNTIME_DIR");
+            unsetenv("PF_RUN_DIR");
+            CHECK(pf_dev_hook_prepare_run() == 0);
+            env = getenv("PF_RUN_DIR");
+            CHECK(env != NULL && strncmp(env, "/tmp/pf1007-run-", 16) == 0);
+            rmdir(env);
+            unlink(link);
+            rmdir(parent);
+            rmdir(xdg);
+            rmdir(xbad);
+        }
         if (saved_run[0]) CHECK(setenv("PF_RUN_DIR", saved_run, 1) == 0);
         else unsetenv("PF_RUN_DIR");
+        if (saved_xdg[0]) CHECK(setenv("XDG_RUNTIME_DIR", saved_xdg, 1) == 0);
+        else unsetenv("XDG_RUNTIME_DIR");
     }
 #undef CHECK
 }

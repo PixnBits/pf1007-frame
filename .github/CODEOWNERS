@@ -1,0 +1,4 @@
+# Growth of the known-failing list is a review, not a commit-message phrase.
+/tests/flows/known-failing.txt @PixnBits
+/tests/check_known_failing.sh @PixnBits
+/.github/CODEOWNERS @PixnBits

@@ -46,6 +46,7 @@ static int64_t g_ms;
 static int g_fingers;
 static int64_t g_finger_t0;
 static int g_branch;
+static int g_flow_n;
 static int g_wifi_join_fault;
 static int g_rd = -1;
 static int g_wr = -1;
@@ -783,26 +784,40 @@ static int world_open(const flow_t *f) {
     return 0;
 }
 
+/* Spec hosts are *.example.invalid. The share parser accepts *.quickconnect.to.
+   The two suffixes are the same length. */
+static void rewrite_example_host(char *s);
+
+static const char *qc_share_url(void) {
+    /* QuickConnect id smithphotos, so the seeded row owns this secret. */
+    static char url[] = "https://smithphotos.example.invalid/mo/sharing/Xk4pR2mQe";
+    rewrite_example_host(url);
+    return url;
+}
+
 static void seed_sources_n(int n) {
     char path[300];
     FILE *f;
     snprintf(path, sizeof path, "%s/sources.txt", g_cfg);
     f = fopen(path, "w");
     if (!f) return;
-    fputs("smithphotos\tsynology\tSmith Photos\tsmithphotos.quickconnect.to\t1\n", f);
+    fputs("smithphotos\tsynology\tSmith Photos\tphotos.example.invalid\t1\n", f);
     if (n > 1)
-        fputs("smithcabin\tsynology\tSmith Cabin\tsmithcabin.quickconnect.to\t1\n", f);
+        fputs("smithcabin\tsynology\tSmith Cabin\tcabin.example.invalid\t1\n", f);
     fclose(f);
 }
 
 static void seed_sources(void) { seed_sources_n(2); }
 
-/* smithphotos owns the share secret, so a tls_failed state is its problem. */
+/* The row id owns the share secret. The file the parser reads is *.quickconnect.to. */
 static void write_share_secret(void) {
-    static const char body[] =
-        "share_url=https://smithphotos.quickconnect.to/mo/sharing/Xk4pR2mQe\n"
-        "password=example-share-pw\n";
-    pf_config_write("secrets/synology.conf", body, sizeof body - 1, 1);
+    char body[192];
+    int n = snprintf(body, sizeof body,
+                     "share_url=https://smithphotos.example.invalid/mo/sharing/Xk4pR2mQe\n"
+                     "password=example-share-pw\n");
+    if (n < 0 || (size_t)n >= sizeof body) return;
+    rewrite_example_host(body);
+    pf_config_write("secrets/synology.conf", body, (size_t)n, 1);
 }
 
 /* `fault clock not_set` with the wall already past the epoch. The frame
@@ -1011,8 +1026,19 @@ static int prepare(const flow_t *f, const flow_step_t *first, int single) {
     if (n == 1) seed_sources();
     if (n == 25) seed_sources_n(2);
     /* The host binary does not run the photo fetcher. A jpeg already in the
-       directory is what show-open catalogs. Later files are not adopted. */
-    if (n == 1 || n == 28) {
+       directory is what show-open catalogs. Later files are not adopted.
+       F01 seeds before the show opens. */
+    if (n == 1) {
+        char photo_line[512];
+        char reply[32];
+        int nw = snprintf(photo_line, sizeof photo_line, "%s\n", g_photos);
+        pf_config_set_dir(g_cfg);
+        if (nw < 0 || (size_t)nw >= sizeof photo_line ||
+            pf_config_write("photo_dir", photo_line, (size_t)nw, 0) != 0 ||
+            pf_dev_hook_exec("seed photo", reply, sizeof reply) != 0)
+            return -1;
+    }
+    if (n == 28) {
         if (prescale_one() != 0) return -1;
     }
     if (tok && strcmp(tok, "02-looking") == 0) fake_wpa_hold_scan(g_wpa, 1);
@@ -1204,7 +1230,7 @@ static void apply_fake(const char *text) {
         /* 06w is the result of starting a check with no link, not a live watcher. */
         if (strncmp(cur_screen(), "06", 2) == 0) {
             pf_app_test_submit_link(
-                "https://smithphotos.quickconnect.to/mo/sharing/Xk4pR2mQe",
+                qc_share_url(),
                 "example-share-pw");
             pump_ms(400);
         }
@@ -1268,8 +1294,6 @@ static void mock_accept_login(void) {
     pf_mock_use_cert(g_mock, 0);
 }
 
-/* Spec hosts are *.example.invalid. The share parser accepts *.quickconnect.to.
-   The two suffixes are the same length; do not drop the character after them. */
 static void rewrite_example_host(char *s) {
     static const char from[] = ".example.invalid";
     static const char to[] = ".quickconnect.to";
@@ -1499,7 +1523,7 @@ static int do_piece(const char *piece) {
             if (strstr(piece, "relay")) {
                 pf_dev_hook_exec("fault syno relay_down", reply, sizeof reply);
                 pf_app_test_submit_link(
-                    "https://smithphotos.quickconnect.to/mo/sharing/Xk4pR2mQe",
+                    qc_share_url(),
                     "example-share-pw");
                 settle_wall(g_step_expected, NULL, 20000);
                 return 0;
@@ -1507,7 +1531,7 @@ static int do_piece(const char *piece) {
             if (strstr(piece, "cert") || strstr(piece, "clock not set")) {
                 pf_dev_hook_exec("fault syno cert_invalid", reply, sizeof reply);
                 pf_app_test_submit_link(
-                    "https://smithphotos.quickconnect.to/mo/sharing/Xk4pR2mQe",
+                    qc_share_url(),
                     "example-share-pw");
                 settle_wall(g_step_expected, NULL, 20000);
                 return 0;
@@ -1526,7 +1550,7 @@ static int do_piece(const char *piece) {
             char reply[32];
             pf_dev_hook_exec("fault syno self_signed", reply, sizeof reply);
             pf_app_test_submit_link(
-                "https://smithphotos.quickconnect.to/mo/sharing/Xk4pR2mQe",
+                qc_share_url(),
                 "example-share-pw");
             settle_wall(g_step_expected, NULL, 8000);
             return 0;
@@ -1550,7 +1574,11 @@ static int do_piece(const char *piece) {
         /* The share host contains the letters "connect". Only the action key counts. */
         int connect = strstr(piece, "`connect`") != NULL;
         char quoted_link[600];
-        const char *url = "smithphotos.quickconnect.to/mo/sharing/Xk4pR2mQe";
+        char urlbuf[160];
+        const char *url;
+        snprintf(urlbuf, sizeof urlbuf, "photos.example.invalid/mo/sharing/Xk4pR2mQe");
+        rewrite_example_host(urlbuf);
+        url = urlbuf;
         if (strstr(piece, "wrong-pass")) pw = "wrong-pass-999";
         if (strstr(piece, "empty password")) pw = NULL;
         if (strstr(piece, "link \"") && grab_quote(piece, quoted_link, sizeof quoted_link) == 0) {
@@ -1755,6 +1783,14 @@ static int do_piece(const char *piece) {
         }
         /* "tap `connect`" is the usual form. A fake: may have left login_code set. */
         if (strcmp(id, "connect") == 0) mock_accept_login();
+        /* F14 step 4a opens 04 with no join in progress. Hold the new join
+           long enough that Cancel is tapped before it commits. */
+        if (strcmp(id, "cancel") == 0 && g_flow_n == 14 &&
+            strncmp(cur_screen(), "04", 2) == 0) {
+            arm_connect_fault("ok 5000");
+            pf_app_test_set_from_settings(1);
+            pf_app_test_join("NETGEAR-42", "example-pass-123");
+        }
         if (tap_id(id) != 0) {
             snprintf(g_act_err, sizeof g_act_err, "tap %s missed on %s", id, cur_screen());
             return -1;
@@ -1771,6 +1807,13 @@ static int do_piece(const char *piece) {
         if (strstr(piece, "wait")) pump_ms(duration_ms(piece, 500) + 500);
         return 0;
     } else if (strstr(piece, "wait until")) {
+        if (strstr(piece, "photo cached")) {
+            char reply[32];
+            if (pf_dev_hook_exec("seed photo", reply, sizeof reply) != 0) {
+                snprintf(g_act_err, sizeof g_act_err, "seed photo failed");
+                return -1;
+            }
+        }
         if (strstr(piece, "pass") || strstr(piece, "scan")) fake_wpa_hold_scan(g_wpa, 0);
         settle_wall(g_step_expected, NULL, 20000);
     } else if (strstr(piece, "wait")) {
@@ -2104,7 +2147,7 @@ static int align_screen(const flow_t *f, const flow_step_t *s) {
     if (n == 7 && strcmp(tok, "06e") == 0) {
         pf_mock_https_hold(g_mock, 1);
         pf_app_test_submit_link(
-            "https://smithphotos.quickconnect.to/mo/sharing/Xk4pR2mQe",
+            qc_share_url(),
             "example-share-pw");
         settle_wall("06e", "06e", 40000);
         return screen_ok(s->screen, s->screen);
@@ -2113,7 +2156,7 @@ static int align_screen(const flow_t *f, const flow_step_t *s) {
     if (n == 8 && strcmp(tok, "06c") == 0) {
         arm_clock_unset();
         pf_app_test_submit_link(
-            "https://smithphotos.quickconnect.to/mo/sharing/Xk4pR2mQe",
+            qc_share_url(),
             "example-share-pw");
         pump_ms(400);
         return screen_ok(s->screen, s->screen);
@@ -2176,7 +2219,7 @@ static int align_screen(const flow_t *f, const flow_step_t *s) {
         if (!be_wifi_link_up() && join_smith() != 0) return 0;
         if (strstr(s->input, "fake:")) apply_fake(s->input);
         pf_app_test_submit_link(
-            "https://smithphotos.quickconnect.to/mo/sharing/Xk4pR2mQe",
+            qc_share_url(),
             "example-share-pw");
         pump_ms(300);
         return screen_ok(s->screen, s->screen);
@@ -2295,6 +2338,7 @@ int flow_run_one(const flow_t *f, int branch, char *why, size_t cap) {
         }
     }
     g_branch = branch;
+    g_flow_n = flow_num(f);
     g_fingers = 0;
     t0 = mono_ms();
     /* SIGALRM skips atexit. Sweep first so a timed-out child does not leave
