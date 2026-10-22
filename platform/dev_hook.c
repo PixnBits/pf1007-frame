@@ -687,9 +687,23 @@ static int run_dir_ok(const char *dir) {
 
 int pf_dev_hook_prepare_run(void) {
     const char *run = getenv("PF_RUN_DIR");
-    char tmpl[] = "/tmp/pf1007-run-XXXXXX";
+    const char *xdg;
+    char tmpl[256];
     if (!run || !run[0]) {
+        xdg = getenv("XDG_RUNTIME_DIR");
+        if (xdg && xdg[0]) {
+            /* A bad runtime dir is a refusal. Do not fall back to /tmp. */
+            if (!run_dir_ok(xdg)) return -1;
+            if (strlen(xdg) + strlen("/pf1007-run-XXXXXX") >= sizeof tmpl) return -1;
+            snprintf(tmpl, sizeof tmpl, "%s/pf1007-run-XXXXXX", xdg);
+        } else {
+            snprintf(tmpl, sizeof tmpl, "/tmp/pf1007-run-XXXXXX");
+        }
         if (!mkdtemp(tmpl)) return -1;
+        if (!run_dir_ok(tmpl)) {
+            rmdir(tmpl);
+            return -1;
+        }
         if (setenv("PF_RUN_DIR", tmpl, 1) != 0) {
             rmdir(tmpl);
             return -1;

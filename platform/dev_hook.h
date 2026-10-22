@@ -12,9 +12,13 @@ int pf_dev_hook_start(const char *dir);
 void pf_dev_hook_stop(void);
 
 /* Unset PF_RUN_DIR: mkdtemp a private directory (mode 0700) and set
-   PF_RUN_DIR to it. A set PF_RUN_DIR must already exist, be a directory
-   owned by the euid, mode 0700, and not a symlink (lstat). It is not created.
-   0 on success, -1 on refusal. */
+   PF_RUN_DIR to it. When XDG_RUNTIME_DIR is set, that parent must already
+   be a real directory owned by the euid, mode 0700, and not a symlink.
+   A bad parent is refused and is not replaced with /tmp. Otherwise the
+   directory is under /tmp. After mkdtemp, lstat must show a real directory
+   owned by the euid and mode 0700. A set PF_RUN_DIR must already exist, be
+   a directory owned by the euid, mode 0700, and not a symlink (lstat).
+   It is not created. 0 on success, -1 on refusal. */
 int pf_dev_hook_prepare_run(void);
 /* Read any client line and reply. Does not inject queued keys or a hold. */
 void pf_dev_hook_pump(void);

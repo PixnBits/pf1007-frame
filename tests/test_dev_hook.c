@@ -109,6 +109,26 @@ void test_dev_hook(int *n, int *fail) {
         CHECK(S_ISSOCK(sst.st_mode));
         CHECK((sst.st_mode & 0777) == 0600);
     }
+    {
+        mode_t prev = umask(027);
+        mode_t now;
+        char dir2[] = "/tmp/pf1007-hookm-XXXXXX";
+        char sock[80];
+        struct stat sst;
+        CHECK(mkdtemp(dir2) != NULL);
+        pf_dev_hook_stop();
+        CHECK(pf_dev_hook_start(dir2) == 0);
+        now = umask(prev);
+        CHECK((now & 0777) == 027);
+        snprintf(sock, sizeof sock, "%s/dev-hook.sock", dir2);
+        CHECK(lstat(sock, &sst) == 0);
+        CHECK(S_ISSOCK(sst.st_mode));
+        CHECK((sst.st_mode & 0777 & ~0600) == 0);
+        pf_dev_hook_stop();
+        unlink(sock);
+        rmdir(dir2);
+        CHECK(pf_dev_hook_start(dir) == 0);
+    }
     CHECK(roundtrip(path, "query\n", buf, sizeof buf) == 0);
     CHECK(strcmp(buf, "{\"screen\":\"01-welcome\",\"key\":\"up\"}\n") == 0);
     CHECK(roundtrip(path, "tap 12 34\n", buf, sizeof buf) == 0);
@@ -441,10 +461,15 @@ void test_dev_hook(int *n, int *fail) {
         char file[300];
         const char *env;
         const char *old = getenv("PF_RUN_DIR");
+        const char *old_xdg = getenv("XDG_RUNTIME_DIR");
+        char saved_xdg[512];
         struct stat st;
         FILE *nf;
         saved_run[0] = 0;
+        saved_xdg[0] = 0;
         if (old) snprintf(saved_run, sizeof saved_run, "%s", old ? old : "");
+        if (old_xdg) snprintf(saved_xdg, sizeof saved_xdg, "%s", old_xdg);
+        unsetenv("XDG_RUNTIME_DIR");
         unsetenv("PF_RUN_DIR");
         CHECK(pf_dev_hook_prepare_run() == 0);
         env = getenv("PF_RUN_DIR");
@@ -486,8 +511,52 @@ void test_dev_hook(int *n, int *fail) {
         CHECK(pf_dev_hook_prepare_run() != 0);
         CHECK(lstat("/tmp/pf1007-run-missing-no-such", &st) != 0);
         rmdir(good);
+        {
+            char xdg[] = "/tmp/pf1007-xdg-XXXXXX";
+            char xbad[] = "/tmp/pf1007-xdgw-XXXXXX";
+            char parent[] = "/tmp/pf1007-xdgp-XXXXXX";
+            char link[80];
+            CHECK(mkdtemp(xdg) != NULL);
+            CHECK(chmod(xdg, 0700) == 0);
+            unsetenv("PF_RUN_DIR");
+            CHECK(setenv("XDG_RUNTIME_DIR", xdg, 1) == 0);
+            CHECK(pf_dev_hook_prepare_run() == 0);
+            env = getenv("PF_RUN_DIR");
+            CHECK(env != NULL && strncmp(env, xdg, strlen(xdg)) == 0);
+            CHECK(env != NULL && strstr(env, "/pf1007-run-") != NULL);
+            CHECK(lstat(env, &st) == 0);
+            CHECK(S_ISDIR(st.st_mode) && !S_ISLNK(st.st_mode));
+            CHECK(st.st_uid == geteuid());
+            CHECK((st.st_mode & 0777) == 0700);
+            rmdir(env);
+            CHECK(mkdtemp(parent) != NULL);
+            snprintf(link, sizeof link, "%s/link", parent);
+            CHECK(symlink(xdg, link) == 0);
+            unsetenv("PF_RUN_DIR");
+            CHECK(setenv("XDG_RUNTIME_DIR", link, 1) == 0);
+            CHECK(pf_dev_hook_prepare_run() != 0);
+            CHECK(getenv("PF_RUN_DIR") == NULL);
+            CHECK(mkdtemp(xbad) != NULL);
+            CHECK(chmod(xbad, 0755) == 0);
+            unsetenv("PF_RUN_DIR");
+            CHECK(setenv("XDG_RUNTIME_DIR", xbad, 1) == 0);
+            CHECK(pf_dev_hook_prepare_run() != 0);
+            CHECK(getenv("PF_RUN_DIR") == NULL);
+            unsetenv("XDG_RUNTIME_DIR");
+            unsetenv("PF_RUN_DIR");
+            CHECK(pf_dev_hook_prepare_run() == 0);
+            env = getenv("PF_RUN_DIR");
+            CHECK(env != NULL && strncmp(env, "/tmp/pf1007-run-", 16) == 0);
+            rmdir(env);
+            unlink(link);
+            rmdir(parent);
+            rmdir(xdg);
+            rmdir(xbad);
+        }
         if (saved_run[0]) CHECK(setenv("PF_RUN_DIR", saved_run, 1) == 0);
         else unsetenv("PF_RUN_DIR");
+        if (saved_xdg[0]) CHECK(setenv("XDG_RUNTIME_DIR", saved_xdg, 1) == 0);
+        else unsetenv("XDG_RUNTIME_DIR");
     }
 #undef CHECK
 }

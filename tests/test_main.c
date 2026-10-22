@@ -83,6 +83,39 @@ static void test_config(const char *dir) {
     }
     CHECK(temps == 0);
 
+    {
+        mode_t old = umask(0);
+        char secdir[512];
+        CHECK(pf_config_write("secrets/umask-zero", "psk-example", 11, 1) == 0);
+        CHECK(pf_config_write("umask-plain.txt", "plain", 5, 0) == 0);
+        umask(old);
+        snprintf(path, sizeof path, "%s/secrets/umask-zero", dir);
+        CHECK(stat(path, &st) == 0);
+        CHECK(S_ISREG(st.st_mode));
+        CHECK((st.st_mode & 0777) == 0600);
+        CHECK(pf_config_read("secrets/umask-zero", buf, sizeof buf, &n) == 0);
+        CHECK(n == 11 && memcmp(buf, "psk-example", 11) == 0);
+        snprintf(path, sizeof path, "%s/umask-plain.txt", dir);
+        CHECK(stat(path, &st) == 0);
+        CHECK((st.st_mode & 0777) == 0644);
+        temps = 0;
+        snprintf(secdir, sizeof secdir, "%s/secrets", dir);
+        d = opendir(secdir);
+        CHECK(d != NULL);
+        if (d) {
+            while ((de = readdir(d)) != NULL)
+                if (strstr(de->d_name, ".tmp.")) temps++;
+            closedir(d);
+        }
+        d = opendir(dir);
+        if (d) {
+            while ((de = readdir(d)) != NULL)
+                if (strstr(de->d_name, ".tmp.")) temps++;
+            closedir(d);
+        }
+        CHECK(temps == 0);
+    }
+
     CHECK(pf_config_write("keep.txt", "old", 3, 0) == 0);
     pf_config_debug_fail(1);
     CHECK(pf_config_write("keep.txt", "new", 3, 0) != 0);
