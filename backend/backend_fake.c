@@ -845,6 +845,7 @@ int be_wifi_link_up(void) {
     return g_connected;
 }
 void be_wifi_cancel(void) {}
+void be_wifi_fake_reset(void) {}
 int be_wifi_drives_link(void) { return 0; }
 int be_wifi_radio_down(void) {
 #ifdef PF_DEV_HOOK

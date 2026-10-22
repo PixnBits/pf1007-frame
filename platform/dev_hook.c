@@ -252,7 +252,9 @@ static void fault_clear(void) {
     g_conn = PF_DEV_CONN_OFF;
     g_joined_ssid[0] = 0;
     g_clock = 0;
-    /* A cleared fault is "no fault". A seeded source stays healthy. */
+    /* A cleared fault is "no fault". A seeded source stays healthy.
+       The fake association is not a fault bit; drop it here too. */
+    be_wifi_fake_reset();
     drop_syno_file();
 }
 

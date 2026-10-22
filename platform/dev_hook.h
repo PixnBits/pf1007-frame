@@ -70,6 +70,8 @@ enum {
 /* `fault wifi connect ok|wrong|unreachable`. OFF when that mode is clear.
    It is independent of the scan and joined faults. */
 int pf_dev_fault_wifi_connect(void);
+/* Drops the dev-hook fake association, including a link that already came up. */
+void be_wifi_fake_reset(void);
 /* 1 while `seed boothold` is held. `release` clears it. */
 int pf_dev_boot_hold(void);
 /* 1 when `fault wifi joined` is armed. Copies the SSID when ssid is set. */

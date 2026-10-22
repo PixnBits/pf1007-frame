@@ -1,3 +1,5 @@
+#include "backend.h"
+#include "dev_hook.h"
 #include "flow_parse.h"
 #include "flow_run.h"
 
@@ -168,11 +170,53 @@ static int run_branch(const char *id, int branch, char *line, size_t cap) {
     return 0;
 }
 
+/* Proves fault clear drops a committed fake link and a not-yet-ready join. */
+static int flow_wifi_fake_reset_check(void) {
+    char reply[32];
+    be_status_t st = BE_ERR;
+    if (pf_dev_hook_exec("fault wifi connect ok", reply, sizeof reply) != 0 ||
+        strcmp(reply, "ok") != 0) {
+        fprintf(stderr, "wifi fake reset: arm failed\n");
+        return -1;
+    }
+    if (be_wifi_connect("NETGEAR-42", "example-pass-123") != BE_OK) {
+        fprintf(stderr, "wifi fake reset: connect failed\n");
+        return -1;
+    }
+    be_wifi_pump(1000);
+    if (!be_wifi_link_up()) {
+        fprintf(stderr, "wifi fake reset: link did not come up\n");
+        return -1;
+    }
+    if (pf_dev_hook_exec("fault clear", reply, sizeof reply) != 0 ||
+        be_wifi_link_up() || be_wifi_connect_take(&st) != 0) {
+        fprintf(stderr, "wifi fake reset: state survived clear\n");
+        return -1;
+    }
+    if (pf_dev_hook_exec("fault wifi connect ok", reply, sizeof reply) != 0 ||
+        be_wifi_connect("NETGEAR-42", "example-pass-123") != BE_OK) {
+        fprintf(stderr, "wifi fake reset: second arm failed\n");
+        return -1;
+    }
+    be_wifi_pump(100);
+    if (pf_dev_hook_exec("fault clear", reply, sizeof reply) != 0) {
+        fprintf(stderr, "wifi fake reset: second clear failed\n");
+        return -1;
+    }
+    be_wifi_pump(10000);
+    if (be_wifi_link_up() || be_wifi_connect_take(&st) != 0) {
+        fprintf(stderr, "wifi fake reset: pending survived clear\n");
+        return -1;
+    }
+    return 0;
+}
+
 int main(int argc, char **argv) {
     const char *id = NULL;
     int branch = 0;
     int i;
     int npass = 0, npend = 0, nfail = 0;
+    if (flow_wifi_fake_reset_check() != 0) return 1;
     for (i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--flow") == 0 && i + 1 < argc) id = argv[++i];
         else if (strcmp(argv[i], "--branch") == 0 && i + 1 < argc) branch = atoi(argv[++i]);

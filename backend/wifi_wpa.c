@@ -49,6 +49,15 @@ static void maybe_commit_fake(void) {
     snprintf(g_fake_ssid, sizeof g_fake_ssid, "%s", g_fake_pend_ssid);
     g_fake_up = 1;
 }
+
+void be_wifi_fake_reset(void) {
+    g_fake_have = 0;
+    g_fake_pending = 0;
+    g_fake_ready = 0;
+    g_fake_up = 0;
+    g_fake_ssid[0] = 0;
+    g_fake_pend_ssid[0] = 0;
+}
 #endif
 
 static pf_wpa_t *wpa(void) {
