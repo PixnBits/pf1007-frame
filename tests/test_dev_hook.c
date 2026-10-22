@@ -379,6 +379,53 @@ void test_dev_hook(int *n, int *fail) {
     CHECK(pf_dev_seed_healthy() == 1);
     CHECK(exec_line("seed source nope!", buf, sizeof buf) != 0);
     CHECK(exec_line("seed source", buf, sizeof buf) != 0);
+    {
+        char photos[] = "/tmp/pf1007-photo-XXXXXX";
+        char parent[] = "/tmp/pf1007-phlp-XXXXXX";
+        char link[80];
+        char line[96];
+        char json[128];
+        FILE *jf;
+        int nw;
+        CHECK(mkdtemp(photos) != NULL);
+        CHECK(chmod(photos, 0755) == 0);
+        nw = snprintf(line, sizeof line, "%s\n", photos);
+        CHECK(nw > 0 && pf_config_write("photo_dir", line, (size_t)nw, 0) == 0);
+        CHECK(exec_line("seed photo", buf, sizeof buf) == 0);
+        snprintf(json, sizeof json, "%s/one.land.jpg", photos);
+        CHECK(access(json, F_OK) == 0);
+        snprintf(json, sizeof json, "%s/one.port.jpg", photos);
+        CHECK(access(json, F_OK) == 0);
+        snprintf(json, sizeof json, "%s/one.json", photos);
+        jf = fopen(json, "r");
+        CHECK(jf != NULL);
+        if (jf) {
+            char jbuf[4096];
+            size_t got = fread(jbuf, 1, sizeof jbuf - 1, jf);
+            fclose(jf);
+            jbuf[got] = 0;
+            CHECK(strstr(jbuf, "\"datetime_original\":\"\"") != NULL);
+        }
+        CHECK(mkdtemp(parent) != NULL);
+        snprintf(link, sizeof link, "%s/link", parent);
+        CHECK(symlink(photos, link) == 0);
+        nw = snprintf(line, sizeof line, "%s\n", link);
+        CHECK(nw > 0 && pf_config_write("photo_dir", line, (size_t)nw, 0) == 0);
+        CHECK(exec_line("seed photo", buf, sizeof buf) != 0);
+        CHECK(strcmp(buf, "err") == 0);
+        nw = snprintf(line, sizeof line, "/tmp/pf1007-photo-missing-no\n");
+        CHECK(nw > 0 && pf_config_write("photo_dir", line, (size_t)nw, 0) == 0);
+        CHECK(exec_line("seed photo", buf, sizeof buf) != 0);
+        unlink(json);
+        snprintf(json, sizeof json, "%s/one.land.jpg", photos);
+        unlink(json);
+        snprintf(json, sizeof json, "%s/one.port.jpg", photos);
+        unlink(json);
+        unlink(link);
+        rmdir(photos);
+        rmdir(parent);
+        pf_config_remove("photo_dir");
+    }
 
     CHECK(setenv("PF_DEV_SEED", "firstboot,source none", 1) == 0);
     CHECK(pf_dev_hook_apply_env_seed() == 0);

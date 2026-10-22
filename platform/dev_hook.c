@@ -7,6 +7,7 @@
 
 #include "backend.h"
 #include "config.h"
+#include "prescale.h"
 #include "store.h"
 
 #include <errno.h>
@@ -384,6 +385,51 @@ static int seed_source(const char *kind) {
     return pf_config_write("sources.txt", buf, (size_t)n, 0);
 }
 
+static int photo_dir_ok(const char *dir) {
+    struct stat st;
+    if (!dir || !dir[0]) return 0;
+    if (lstat(dir, &st) != 0) return 0;
+    if (S_ISLNK(st.st_mode) || !S_ISDIR(st.st_mode)) return 0;
+    if (st.st_uid != geteuid()) return 0;
+    return 1;
+}
+
+/* A date or an album name selects the caption screen. F01 asserts plain 20. */
+static void blank_caption_date(const char *dir) {
+    char path[768];
+    char buf[4096];
+    FILE *f;
+    size_t n;
+    char *p;
+    char *q;
+    snprintf(path, sizeof path, "%s/one.json", dir);
+    f = fopen(path, "rb");
+    if (!f) return;
+    n = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    if (n == 0) return;
+    buf[n] = 0;
+    p = strstr(buf, "\"datetime_original\":\"");
+    if (!p) return;
+    p += strlen("\"datetime_original\":\"");
+    q = strchr(p, '"');
+    if (!q || q == p) return;
+    memmove(p, q, strlen(q) + 1);
+    f = fopen(path, "wb");
+    if (!f) return;
+    fputs(buf, f);
+    fclose(f);
+}
+
+static int seed_photo(void) {
+    char dir[512];
+    if (pf_config_resolve_photo_dir(NULL, dir, sizeof dir) != 0) return -1;
+    if (!photo_dir_ok(dir)) return -1;
+    if (pf_prescale_file("out/test-photos/wide.jpg", dir, "one", "") != 0) return -1;
+    blank_caption_date(dir);
+    return 0;
+}
+
 static int seed_firstboot(void) {
     be_prefs_t p;
     if (!config_ready()) return -1;
@@ -544,6 +590,14 @@ static int cmd_seed(const char *p, char *reply, size_t cap) {
     }
     if (strcmp(p, "boothold") == 0) {
         g_boot_hold = 1;
+        snprintf(reply, cap, "ok");
+        return 0;
+    }
+    if (strcmp(p, "photo") == 0) {
+        if (seed_photo() != 0) {
+            snprintf(reply, cap, "err");
+            return -1;
+        }
         snprintf(reply, cap, "ok");
         return 0;
     }

@@ -1025,8 +1025,19 @@ static int prepare(const flow_t *f, const flow_step_t *first, int single) {
     if (n == 1) seed_sources();
     if (n == 25) seed_sources_n(2);
     /* The host binary does not run the photo fetcher. A jpeg already in the
-       directory is what show-open catalogs. Later files are not adopted. */
-    if (n == 1 || n == 28) {
+       directory is what show-open catalogs. Later files are not adopted.
+       F01 seeds before the show opens. */
+    if (n == 1) {
+        char photo_line[512];
+        char reply[32];
+        int nw = snprintf(photo_line, sizeof photo_line, "%s\n", g_photos);
+        pf_config_set_dir(g_cfg);
+        if (nw < 0 || (size_t)nw >= sizeof photo_line ||
+            pf_config_write("photo_dir", photo_line, (size_t)nw, 0) != 0 ||
+            pf_dev_hook_exec("seed photo", reply, sizeof reply) != 0)
+            return -1;
+    }
+    if (n == 28) {
         if (prescale_one() != 0) return -1;
     }
     if (tok && strcmp(tok, "02-looking") == 0) fake_wpa_hold_scan(g_wpa, 1);
@@ -1795,6 +1806,13 @@ static int do_piece(const char *piece) {
         if (strstr(piece, "wait")) pump_ms(duration_ms(piece, 500) + 500);
         return 0;
     } else if (strstr(piece, "wait until")) {
+        if (strstr(piece, "photo cached")) {
+            char reply[32];
+            if (pf_dev_hook_exec("seed photo", reply, sizeof reply) != 0) {
+                snprintf(g_act_err, sizeof g_act_err, "seed photo failed");
+                return -1;
+            }
+        }
         if (strstr(piece, "pass") || strstr(piece, "scan")) fake_wpa_hold_scan(g_wpa, 0);
         settle_wall(g_step_expected, NULL, 20000);
     } else if (strstr(piece, "wait")) {
