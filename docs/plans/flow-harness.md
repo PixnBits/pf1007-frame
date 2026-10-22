@@ -79,7 +79,7 @@ Unit checks in `pf1007-test`: quoted `psk` is `FAIL` plus the log line; 64-hex i
 
 ## U4 — fake Synology and clock
 
-Reuse `pf_mock` (127.0.0.1 only, already how `tests/mock_net.c` works). Do not change its certificate CN. The runner sets `pf_source_live_test_point` the way `share_link_e2e` in `tests/test_touch_asan.c` does: `qc_host` `qc.test.local`, `relay_host` `relay.test.local`, ports from the mock, resolv `nameserver 127.0.0.1:<dns>`. The spec URL is rewritten from `photos.example.invalid` to `photos.quickconnect.to` at the test boundary (the suffixes are the same length) and still reaches the mock. `source_live.c` and `synology.c` are not edited.
+Reuse `pf_mock` (127.0.0.1 only, already how `tests/mock_net.c` works). Do not change its certificate CN. The runner sets `pf_source_live_test_point` the way `share_link_e2e` in `tests/test_touch_asan.c` does: `qc_host` `qc.test.local`, `relay_host` `relay.test.local`, ports from the mock, resolv `nameserver 127.0.0.1:<dns>`. The seeded secret is rewritten from `smithphotos.example.invalid` to `smithphotos.quickconnect.to` so the QuickConnect id matches the row. An unquoted submit still rewrites `photos.example.invalid` to `photos.quickconnect.to`. The suffixes are the same length, and the URL still reaches the mock. `source_live.c` and `synology.c` are not edited.
 
 Outcomes: `login_code` 0 ok, 1001 wrong password, mock stopped or a closed port for unreachable, `pf_mock_use_cert` 2 or the extra self-signed field for the bad cert. Which outcome follows the step’s `fake:` cell.
 

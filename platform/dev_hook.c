@@ -364,14 +364,14 @@ static int seed_source(const char *kind) {
     }
     if (strcmp(kind, "synology") == 0) {
         row = "smithphotos\tsynology\tSmith Photos\tphotos.example.invalid\t1\n";
+        /* The row id owns the secret only when it equals the QuickConnect id. */
         n = snprintf(secret, sizeof secret,
-                     "share_url=https://photos.example.invalid/mo/sharing/Xk4pR2mQe\n"
+                     "share_url=https://smithphotos.example.invalid/mo/sharing/Xk4pR2mQe\n"
                      "password=example-share-pw\n");
         if (n < 0 || (size_t)n >= sizeof secret) return -1;
         rewrite_example_host(secret);
         if (pf_config_write("sources.txt", row, strlen(row), 0) != 0) return -1;
-        /* Live status is PROBLEM only when this source owns the share secret.
-           The secret host is the parser form; the row host is the example. */
+        /* On disk this is smithphotos.quickconnect.to. The row host stays the example. */
         if (pf_config_write("secrets/synology.conf", secret, (size_t)n, 1) != 0)
             return -1;
         g_seed_ok = 1;

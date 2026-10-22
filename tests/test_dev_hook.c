@@ -366,7 +366,7 @@ void test_dev_hook(int *n, int *fail) {
         CHECK(pf_config_read("secrets/synology.conf", sec, sizeof sec, &sn) == 0);
         if (sn < sizeof sec) sec[sn] = 0;
         else sec[sizeof sec - 1] = 0;
-        CHECK(strstr(sec, "https://photos.quickconnect.to/mo/sharing/Xk4pR2mQe") != NULL);
+        CHECK(strstr(sec, "https://smithphotos.quickconnect.to/mo/sharing/Xk4pR2mQe") != NULL);
         CHECK(strstr(sec, "example.invalid") == NULL);
     }
     /* Header contract: healthy only while no syno fault is armed. */

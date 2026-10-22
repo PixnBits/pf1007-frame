@@ -789,7 +789,8 @@ static int world_open(const flow_t *f) {
 static void rewrite_example_host(char *s);
 
 static const char *qc_share_url(void) {
-    static char url[] = "https://photos.example.invalid/mo/sharing/Xk4pR2mQe";
+    /* QuickConnect id smithphotos, so the seeded row owns this secret. */
+    static char url[] = "https://smithphotos.example.invalid/mo/sharing/Xk4pR2mQe";
     rewrite_example_host(url);
     return url;
 }
@@ -812,7 +813,7 @@ static void seed_sources(void) { seed_sources_n(2); }
 static void write_share_secret(void) {
     char body[192];
     int n = snprintf(body, sizeof body,
-                     "share_url=https://photos.example.invalid/mo/sharing/Xk4pR2mQe\n"
+                     "share_url=https://smithphotos.example.invalid/mo/sharing/Xk4pR2mQe\n"
                      "password=example-share-pw\n");
     if (n < 0 || (size_t)n >= sizeof body) return;
     rewrite_example_host(body);
