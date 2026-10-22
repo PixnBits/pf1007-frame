@@ -31,6 +31,9 @@ struct fake_wpa {
     time_t re_sec;
     long re_nsec;
     int mode;
+    /* WRONG or SILENT applies to the next reapply only. The revert touch
+       after that attempt loads the restored file. */
+    int fault_fresh;
     int hold_scan;
     int scan_waiting;
     int next_id;
@@ -163,7 +166,6 @@ static void reload_conf(fake_wpa_t *w) {
     char key_mgmt[32];
     char psk[80];
     int have_ssid = 0, have_mgmt = 0, have_psk = 0;
-    int i;
 
     w->loaded = 0;
     if (!w->conf[0]) return;
@@ -222,10 +224,6 @@ static void reload_conf(fake_wpa_t *w) {
             } else if (w->loaded < FAKE_NETS) {
                 decode_ssid(w->loaded_ssid[w->loaded], sizeof w->loaded_ssid[0], ssid_hex);
                 w->loaded++;
-                if (!w->stay_down && !w->completed && w->loaded == 1) {
-                    snprintf(w->cur_ssid, sizeof w->cur_ssid, "%s", w->loaded_ssid[0]);
-                    w->completed = 1;
-                }
             }
             if (line[0] == 0) {
                 in_block = 0;
@@ -292,27 +290,97 @@ static void reload_conf(fake_wpa_t *w) {
         } else if (w->loaded < FAKE_NETS) {
             decode_ssid(w->loaded_ssid[w->loaded], sizeof w->loaded_ssid[0], ssid_hex);
             w->loaded++;
-            if (!w->stay_down && !w->completed) {
-                snprintf(w->cur_ssid, sizeof w->cur_ssid, "%s", w->loaded_ssid[w->loaded - 1]);
-                w->completed = 1;
-            }
         }
     }
     fclose(f);
+}
+
+/* The block this apply added is the join target. A reboot (no previous
+   list) keeps the last saved block. An SSID that is still loaded and was
+   not newly added stays associated. */
+static const char *pick_ssid(const fake_wpa_t *w, char prev[][64], int nprev) {
+    int i, j;
+    const char *added = NULL;
+    if (!w) return NULL;
     for (i = 0; i < w->loaded; i++) {
-        if (w->completed && strcmp(w->cur_ssid, w->loaded_ssid[i]) == 0) return;
+        int seen = 0;
+        for (j = 0; j < nprev; j++) {
+            if (strcmp(prev[j], w->loaded_ssid[i]) == 0) {
+                seen = 1;
+                break;
+            }
+        }
+        if (!seen) added = w->loaded_ssid[i];
     }
+    if (added) return added;
+    if (w->cur_ssid[0]) {
+        for (i = 0; i < w->loaded; i++) {
+            if (strcmp(w->loaded_ssid[i], w->cur_ssid) == 0) return w->cur_ssid;
+        }
+    }
+    if (w->loaded > 0) return w->loaded_ssid[w->loaded - 1];
+    return NULL;
+}
+
+static void note_assoc(fake_wpa_t *w, const char *ssid, int announce) {
+    if (!w) return;
+    if (!ssid || !ssid[0]) {
+        int was = w->completed;
+        w->completed = 0;
+        w->cur_ssid[0] = 0;
+        if (announce && was)
+            event(w, "<3>CTRL-EVENT-DISCONNECTED\n");
+        return;
+    }
+    snprintf(w->cur_ssid, sizeof w->cur_ssid, "%s", ssid);
+    w->completed = 1;
+    if (!announce) return;
+    event(w, "<3>CTRL-EVENT-CONNECTED - Connection to 02:00:00:00:00:01 completed\n");
+    w->announced = 1;
+}
+
+/* announce=1 is the watcher: the client is waiting on CTRL-EVENT-CONNECTED.
+   announce=0 is a fresh supplicant. STATUS reports the association; no event. */
+static void apply_loaded(fake_wpa_t *w, char prev[][64], int nprev, int announce) {
+    const char *ssid;
+    if (!w || w->stay_down) return;
+    if (announce && w->fault_fresh && w->mode == FAKE_WPA_WRONG) {
+        w->fault_fresh = 0;
+        event(w, "<3>CTRL-EVENT-SSID-TEMP-DISABLED id=0 ssid=\"Smith Home\" auth_failures=1 duration=10 reason=WRONG_KEY\n");
+        return;
+    }
+    if (announce && w->fault_fresh && w->mode == FAKE_WPA_SILENT) {
+        w->fault_fresh = 0;
+        return;
+    }
+    ssid = pick_ssid(w, prev, nprev);
+    note_assoc(w, ssid, announce);
+}
+
+static void copy_loaded(const fake_wpa_t *w, char prev[][64], int *nprev) {
+    int i;
+    int n;
+    if (!w || !nprev) return;
+    n = w->loaded;
+    if (n > FAKE_NETS) n = FAKE_NETS;
+    for (i = 0; i < n; i++)
+        snprintf(prev[i], 64, "%s", w->loaded_ssid[i]);
+    *nprev = n;
 }
 
 static void poll_reapply(fake_wpa_t *w) {
     struct stat st;
+    char prev[FAKE_NETS][64];
+    int nprev = 0;
     if (!w->reapply[0]) return;
     if (stat(w->reapply, &st) != 0) return;
     if (w->have_re && st.st_mtime == w->re_sec && st.st_mtim.tv_nsec == w->re_nsec) return;
     w->have_re = 1;
     w->re_sec = st.st_mtime;
     w->re_nsec = st.st_mtim.tv_nsec;
+    copy_loaded(w, prev, &nprev);
     reload_conf(w);
+    apply_loaded(w, prev, nprev, 1);
 }
 
 static void on_cmd(fake_wpa_t *w, char *buf) {
@@ -484,6 +552,7 @@ void fake_wpa_set_mode(fake_wpa_t *w, int mode) {
     w->mode = mode;
     /* A chosen mode is a new association. A held drop must not survive it. */
     w->stay_down = 0;
+    w->fault_fresh = (mode == FAKE_WPA_WRONG || mode == FAKE_WPA_SILENT);
 }
 
 void fake_wpa_hold_scan(fake_wpa_t *w, int hold) {
@@ -548,11 +617,18 @@ void fake_wpa_disconnect(fake_wpa_t *w) {
 }
 
 void fake_wpa_reboot(fake_wpa_t *w) {
+    char prev[FAKE_NETS][64];
+    int nprev = 0;
     if (!w) return;
+    memset(prev, 0, sizeof prev);
+    /* A new supplicant. A saved block comes back associated. No file does not. */
+    w->stay_down = 0;
+    w->fault_fresh = 0;
     reload_conf(w);
-    if (w->loaded > 0) return;
-    /* Missing or empty wifi.conf: the new process is not associated.
-       stay_down stays clear so a later join in this process can SELECT. */
+    if (w->loaded > 0) {
+        apply_loaded(w, prev, nprev, 0);
+        return;
+    }
     w->completed = 0;
     w->cur_ssid[0] = 0;
     event(w, "<3>CTRL-EVENT-DISCONNECTED\n");

@@ -118,6 +118,9 @@ void test_fake_wpa(int *n, int *fail) {
     CHECK(strstr(fake_wpa_log(w), "wpa-gen skip block 1 psk") != NULL);
     CHECK(fake_wpa_loaded(w) == 1);
     CHECK(strcmp(fake_wpa_loaded_ssid(w, 0), "NETGEAR-42") == 0);
+    CHECK(talk(w, ctrl, "STATUS", buf, sizeof buf) == 0);
+    CHECK(strstr(buf, "wpa_state=COMPLETED") != NULL);
+    CHECK(strstr(buf, "ssid=NETGEAR-42") != NULL);
     /* A reboot with no wifi.conf is not associated. A saved block returns. */
     unlink(conf);
     fake_wpa_reboot(w);

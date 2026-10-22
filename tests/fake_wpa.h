@@ -23,8 +23,10 @@ void fake_wpa_set_mode(fake_wpa_t *w, int mode);
 /* While held, SCAN replies OK and does not emit SCAN-RESULTS. */
 void fake_wpa_hold_scan(fake_wpa_t *w, int hold);
 int fake_wpa_mode(const fake_wpa_t *w);
-/* Reply to every datagram already queued. Also reloads wifi.conf when the
-   reapply file's mtime changes. */
+/* Reply to every datagram already queued. A new wpa-reapply mtime reloads
+   wifi.conf. A loaded block is associated and CTRL-EVENT-CONNECTED is sent
+   (the single-apply client joins on that event). No loaded block drops the
+   association. FAKE_WPA_WRONG emits WRONG_KEY once instead of connecting. */
 void fake_wpa_serve(fake_wpa_t *w);
 /* 1 once after a CONNECTED event is sent. */
 int fake_wpa_take_connected(fake_wpa_t *w);

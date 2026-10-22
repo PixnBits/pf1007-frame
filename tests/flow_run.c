@@ -835,19 +835,21 @@ static void arm_connect_fault(const char *mode) {
 
 static int join_smith(void) {
     int i;
-    int on = 0;
-    char ssid[64];
     fake_wpa_set_mode(g_wpa, FAKE_WPA_OK);
     if (be_wifi_connect("Smith Home", "example-pass-123") != BE_OK) return -1;
     for (i = 0; i < 80; i++) {
         be_status_t st = BE_ERR;
         pump_ms(50);
-        if (be_wifi_connect_take(&st) && st == BE_OK) break;
-        if (be_wifi_status(&on, ssid, sizeof ssid) == BE_OK && on) break;
+        /* STATUS can read COMPLETED while the join is still in phase 1.
+           The link flag is note_link, after CONNECTED and resolv. */
+        if (be_wifi_connect_take(&st)) {
+            if (st != BE_OK) return -1;
+            break;
+        }
+        if (be_wifi_link_up()) break;
     }
     if (!g_hold_clock) g_wall = (time_t)PF_SOURCE_DATE_EPOCH + 86400;
-    be_wifi_status(&on, ssid, sizeof ssid);
-    return on ? 0 : -1;
+    return be_wifi_link_up() ? 0 : -1;
 }
 
 /* A date or an album name is a 20c caption. These flows assert plain 20. */
