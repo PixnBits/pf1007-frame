@@ -1,5 +1,8 @@
 #define _POSIX_C_SOURCE 200809L
 #include "backend.h"
+#ifdef PF_DEV_HOOK
+#include "dev_hook.h"
+#endif
 #ifdef PF_SOURCE_LIVE
 #include "source_live.h"
 #endif
@@ -162,6 +165,9 @@ be_status_t be_wifi_caps(be_wifi_caps_t *out) {
 }
 
 be_status_t be_wifi_scan_start(int kind, int64_t now_ms) {
+#ifdef PF_DEV_HOOK
+    if (pf_dev_fault_wifi() == PF_DEV_WIFI_RADIO) return BE_ERR;
+#endif
     g_scan_on = 1;
     g_scan_kind = kind;
     g_scan_t0 = now_ms;
@@ -171,6 +177,25 @@ be_status_t be_wifi_scan_start(int kind, int64_t now_ms) {
 
 be_status_t be_wifi_scan_poll(int64_t now_ms, int *done, be_wifi_ap_t *out, int cap, int *n) {
     int got = 0;
+#ifdef PF_DEV_HOOK
+    {
+        char ssid[64];
+        int sec = 0, hidden = 0, rows = 0;
+        if (pf_dev_fault_wifi_scan(ssid, sizeof ssid, &sec, &hidden, &rows)) {
+            g_scan_on = 0;
+            if (done) *done = 1;
+            if (n) *n = 0;
+            if (rows > 0 && out && cap > 0) {
+                memset(&out[0], 0, sizeof out[0]);
+                snprintf(out[0].ssid, sizeof out[0].ssid, "%s", ssid);
+                out[0].sec = (be_sec_t)sec;
+                out[0].hidden = hidden;
+                if (n) *n = 1;
+            }
+            return BE_OK;
+        }
+    }
+#endif
     if (done) *done = 0;
     if (n) *n = 0;
     if (!g_scan_on) return BE_OK;
@@ -232,6 +257,9 @@ be_status_t be_wifi_connect(const char *ssid, const char *password) {
     g_connected = 1;
     pf_store_secret_put("wifi", ssid, password);
     remember_wifi();
+#ifdef PF_DEV_HOOK
+    if (pf_dev_fault_wifi() == PF_DEV_WIFI_NO_DHCP) return BE_UNREACHABLE;
+#endif
     return BE_OK;
 }
 
@@ -375,6 +403,12 @@ static void log_result(be_link_result_t r, const char *host) {
 
 static be_link_result_t classify_link(const pf_share_link_t *link, const char *pw) {
     if (!g_src_wifi) return BE_LINK_NO_WIFI;
+#ifdef PF_DEV_HOOK
+    {
+        int link_r = 0;
+        if (pf_dev_fault_take_link(&link_r)) return (be_link_result_t)link_r;
+    }
+#endif
     if (g_forced != BE_LINK_NONE) return g_forced;
     if (pw && strcmp(pw, "bad-password") == 0) return BE_LINK_BAD_PASSWORD;
     if (eq_ci(link->qc_id, "needpw") && (!pw || !pw[0])) return BE_LINK_BAD_PASSWORD;
@@ -804,10 +838,20 @@ be_status_t be_wifi_forget(const char *ssid) {
     }
     return BE_OK;
 }
-int be_wifi_link_up(void) { return g_connected; }
+int be_wifi_link_up(void) {
+#ifdef PF_DEV_HOOK
+    if (pf_dev_fault_wifi() == PF_DEV_WIFI_DOWN) return 0;
+#endif
+    return g_connected;
+}
 void be_wifi_cancel(void) {}
 int be_wifi_drives_link(void) { return 0; }
-int be_wifi_radio_down(void) { return 0; }
+int be_wifi_radio_down(void) {
+#ifdef PF_DEV_HOOK
+    if (pf_dev_fault_wifi() == PF_DEV_WIFI_RADIO) return 1;
+#endif
+    return 0;
+}
 
 void be_wifi_wipe_secrets(void) {}
 uint32_t be_wifi_next_ms(int64_t now_ms) {

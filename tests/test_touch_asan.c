@@ -17,6 +17,7 @@
 #include "prescale.h"
 #include "status.h"
 #include "trace.h"
+#include "type.h"
 #include "worker.h"
 #include "src/net/ca.h"
 #include "src/net/timepol.h"
@@ -414,7 +415,7 @@ static int scenario(const char *user, const char *defs, const char *stage, int *
     expire_chip_and_caption();
     CHECK(strcmp(pf_app_test_live(), "20-slideshow") == 0);
     tap(cx, cy);
-    CHECK(strcmp(pf_app_test_live(), "20x-sample-photos-bar") == 0);
+    CHECK(strcmp(pf_app_test_live(), "20t-tap-controls") == 0);
     tap(cx, cy);
     CHECK(strcmp(pf_app_test_live(), "20-slideshow") == 0);
     swipe(sx0, sy0, sx1, sy1);
@@ -3498,8 +3499,11 @@ static int list_taps(const char *user, int *inited) {
     if (tap_named("30-settings", "set.wifi") != 0) return -1;
     if (wait_page("36-settings-wifi", "1 of 2", 4000) != 0) return -1;
 
-    if (gesture(rows, "36-settings-wifi", "type-name", "network-name keyboard") != 0)
+    if (gesture(rows, "36-settings-wifi", "type-name", "03n-network-name") != 0)
         return -1;
+    if (strcmp(pf_app_test_screen(), "03n-network-name") != 0) return -1;
+    /* 03n borrows the 03 layout. Back from Settings returns to 36. */
+    if (tap_named("03-wifi-password", "back") != 0) return -1;
     if (strcmp(pf_app_test_screen(), "36-settings-wifi") != 0) return -1;
     if (gesture(rows, "36-settings-wifi", "scan", "scan again") != 0) return -1;
     if (strcmp(pf_app_test_screen(), "36-settings-wifi") != 0) return -1;
@@ -3688,11 +3692,12 @@ static int wifi_row_states(const char *user, int *inited) {
         return -1;
     }
     if (tap_named("02-wifi-list", "net[1]") != 0) return -1;
-    if (strcmp(pf_app_test_screen(), "04e-wifi-wrong-password") != 0) {
+    if (strcmp(pf_app_test_screen(), "02o-open-network") != 0) {
         fprintf(stderr, "open row opened %s\n", pf_app_test_screen());
         g_fail++;
         return -1;
     }
+    /* 02o borrows the 04e layout. Back returns to the list. */
     if (tap_named("04e-wifi-wrong-password", "back") != 0) return -1;
 
     if (show_settings() != 0) return -1;
@@ -4422,7 +4427,8 @@ static int pw_is_clear(const char *why) {
     return -1;
 }
 
-/* Success, cancel, back, skip, and the settings timeout each zero the buffer. */
+/* Success, back, skip, and the settings timeout each zero the buffer.
+   Cancel keeps the link and the password. */
 static int share_pw_wiped_on_exit(const char *cfg) {
     char secret[512];
     unsigned char buf[512];
@@ -4453,7 +4459,11 @@ static int share_pw_wiped_on_exit(const char *cfg) {
         g_fail++;
         return -1;
     }
-    if (pw_is_clear("cancel") != 0) return -1;
+    if (!pf_app_test_share_pw_is(k_share_pw)) {
+        fprintf(stderr, "cancel cleared the password\n");
+        g_fail++;
+        return -1;
+    }
 
     script_plain();
     pf_app_test_submit_link(k_share_off, k_share_pw);
@@ -4713,6 +4723,7 @@ int main(void) {
     int stride, w = 800, h = 1280;
     size_t sz;
 
+    if (pf_type_bounds_test() != 0) return 1;
     if (dumpable_off() != 0) return 1;
     if (!mkdtemp(user) || !mkdtemp(defs) || !mkdtemp(stage)) return 1;
     /* One datagram per event. A full socket returns EAGAIN for the whole

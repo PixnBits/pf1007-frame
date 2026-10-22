@@ -4,12 +4,35 @@
 #include "screen_names.h"
 #include "trace.h"
 
+#include <errno.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
 #include <unistd.h>
+
+#ifdef PF_DEV_HOOK
+#include "dev_hook.h"
+#include "dev_hook_ui.h"
+
+#include <stdlib.h>
+#include <sys/stat.h>
+
+static int sim_hook_up(void) {
+    const char *run = getenv("PF_RUN_DIR");
+    if (!run || !run[0]) {
+        if (mkdir("out", 0755) != 0 && errno != EEXIST) return -1;
+        if (mkdir("out/sim-run", 0700) != 0 && errno != EEXIST) return -1;
+        if (setenv("PF_RUN_DIR", "out/sim-run", 1) != 0) return -1;
+    }
+    /* Same owner, mode 0700, and not-a-symlink check as an explicit run dir.
+       A bad existing directory is refused. It is not chmodded into compliance. */
+    if (pf_dev_hook_prepare_run() != 0) return -1;
+    run = getenv("PF_RUN_DIR");
+    return pf_dev_hook_ui_open(run);
+}
+#endif
 
 /* No ready-file contract in the simulator. Wipe, then leave. */
 static void on_quit(int sig) {
@@ -45,6 +68,12 @@ int main(int argc, char **argv) {
     }
     lv_sdl_mouse_create();
     pf_app_init(config, cli.photo_dir);
+#ifdef PF_DEV_HOOK
+    if (sim_hook_up() != 0) {
+        fprintf(stderr, "pf1007: dev hook failed\n");
+        return 1;
+    }
+#endif
     {
         struct sigaction sa;
         memset(&sa, 0, sizeof sa);
@@ -60,7 +89,13 @@ int main(int argc, char **argv) {
         struct pollfd fds[4];
         lv_next = lv_timer_handler();
         pf_app_idle();
+#ifdef PF_DEV_HOOK
+        pf_dev_hook_ui_pump();
+#endif
         wait = pf_poll_bound_ms(pf_loop_wait_ms(lv_next, pf_app_next_ms()));
+#ifdef PF_DEV_HOOK
+        if (wait > pf_dev_hook_poll_ms()) wait = pf_dev_hook_poll_ms();
+#endif
         wake = pf_app_wake_fd();
         watch = pf_app_watch_fd();
         wpa = pf_app_wpa_fd();

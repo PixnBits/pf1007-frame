@@ -785,7 +785,7 @@ static void test_sample_chip(void) {
     CHECK(pf_slide_view(s, 200000) == PF_VIEW_SAMPLE);
     CHECK(pf_slide_zone_tap(s, 200500, 640, 10) == PF_TAP_BAR_SHOW);
     CHECK(pf_slide_view(s, 200500) == PF_VIEW_BAR);
-    CHECK(strcmp(pf_slide_screen(s, 200500), "20x-sample-photos-bar") == 0);
+    CHECK(strcmp(pf_slide_screen(s, 200500), "20t-tap-controls") == 0);
     CHECK(pf_slide_tick(s, 210000) == 1);
     CHECK(pf_slide_view(s, 210000) == PF_VIEW_PHOTO);
     CHECK(strcmp(pf_slide_screen(s, 210000), "20-slideshow") == 0);

@@ -891,10 +891,10 @@ static void test_scan_and_connect(const char *root) {
         pf_slide_t *slide = pf_slide_new(1);
         pf_slide_set_link(slide, 1, 1, now);
         pf_slide_set_link(slide, 0, 1, now);
-        CHECK(pf_slide_view(slide, now + 119999) != PF_VIEW_WIFI);
+        CHECK(pf_slide_view(slide, now + 119999) == PF_VIEW_WIFI);
         CHECK(pf_slide_view(slide, now + 120000) == PF_VIEW_WIFI);
         CHECK(strcmp(pf_slide_screen(slide, now + 120000), "20w-no-wifi") == 0);
-        CHECK(pf_slide_view(slide, now + 130000) != PF_VIEW_WIFI);
+        CHECK(pf_slide_view(slide, now + 130000) == PF_VIEW_WIFI);
         pf_slide_free(slide);
     }
 

@@ -88,8 +88,8 @@ Numbers below are the original list. Resolved items stay numbered so older notes
 - `pf_sntp_gate` returns 1. The Wi-Fi join path does not step the clock. 04s is shown after DNS. The fetcher steps the clock only through `pf1007-timeset`.
 - SPEC §36 has no Forget control in v1. `be_wifi_forget` rewrites `wifi.conf` and touches `wpa-reapply`. No button calls it.
 - Secured rows say "Secured". No lock icon is drawn.
-- "Type a name" still logs that the name keyboard is not in the layout.
-- An open network confirms on 04e ("Use it anyway"), then connects with `key_mgmt NONE`. The fake rejects an empty password, so the simulator lands on the wrong-password sentence.
+- "Type a name" opens `03n-network-name`. That screen borrows the 03 layout until its mockup exists.
+- An open network opens `02o-open-network` (the 04e layout until the 02o mockup exists), then connects with `key_mgmt NONE`. The fake rejects an empty password, so the simulator lands on the wrong-password sentence.
 - The live Wi-Fi list (02 and 36) styles a row from the network, on every page. Connected means the SSID matches the current connection: a check, no arrow, not tappable. "Not supported yet" is only a WPA3-only row. Every other row, including an open network, has an arrow and can be tapped. An open row says "Open: not private" in red. Landscape 36's layout screenshot still has no chevron element on page-2 slot 0 or on slot 2, because those elements are not in `layout.json`. The scanning layout draws three of the four page slots.
 - An SSID with an interior NUL is kept by the parser and truncated by the C-string row.
 - The 04s body can stay the layout sentence ("Signal: good. Clock set...").
@@ -97,7 +97,7 @@ Numbers below are the original list. Resolved items stay numbered so older notes
 
 37. **20d night clock, and the sleep picker.** A live 22:00–07:00 dim clock would change the slideshow tests that call `pf_app_power(1)` twice and expect the slideshow or 20p. The sleep time picker is SPEC §19 and is not built. The 08 subtitle uses the default window "10:00 PM – 7:00 AM" when Scheduled is on. `sleep.change` still logs that the picker is not in the layout.
 
-38. **Finer 20w / 20s timing.** SPEC shows the Wi-Fi chip after the link has been down, and the sync chip after two failed syncs or 30 minutes, for 10 s at the next photo change and at most once an hour. The shipped windows are already locked by tests: 20w is 10 s starting 2 minutes after the link drops, and 20s is 10 s from the first `pf_slide_set_link` with sync not ok. A second call does not show it again. The live idle path calls `pf_slide_set_link` when the backend says the link drives that state. The fake returns 0, so screenshots do not flip to 20w.
+38. **Finer 20w / 20s timing.** R11: 20w and 20s stay up while the condition lasts. The 10 s chip, at most once an hour, is only "Can't show some photos". The live idle path calls `pf_slide_set_link` when the backend says the link drives that state. The fake returns 0, so screenshots do not flip to 20w.
 
 39. **Room-chip advance vs ink.** Design's last-segment width is the text advance. The bitmap box sits about 3 px inside that advance. Live 20c, 20s, 20w, and 20x chips measure every segment with `pf_type_width_px`, so "Lake Tahoe" / "July 2024" is 946×139 at (32, 629) and the fail chip is 1157 wide. Height uses glyph ink (the reserve ascender and descender for 20c), not `line_height`. Over 1216 px the date segment is dropped, then the album is truncated with "…". The save-under is the panel ± 8. Screenshots stay on the layout coordinates because `--screen` does not call `text_for`.
 

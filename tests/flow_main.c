@@ -1,0 +1,250 @@
+#include "flow_parse.h"
+#include "flow_run.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+static flow_t g_flows[FLOW_MAX];
+static char g_known[28][8];
+static int g_known_n;
+
+static int known_has(const char *id) {
+    int i;
+    for (i = 0; i < g_known_n; i++) {
+        if (strcmp(g_known[i], id) == 0) return 1;
+    }
+    return 0;
+}
+
+static int load_known(void) {
+    char err[200];
+    int n = flow_known_load("tests/flows/known-failing.txt", g_known, 28, err, sizeof err,
+                            g_flows, 28);
+    if (n < 0) {
+        fprintf(stderr, "known-failing: %s\n", err[0] ? err : "rejected");
+        return -1;
+    }
+    g_known_n = n;
+    return 0;
+}
+
+static int parse_flows(void) {
+    int n = flow_parse("docs/flows/FLOWS.md", g_flows, FLOW_MAX);
+    if (n != 28) {
+        fprintf(stderr, "flow parse: %d\n", n);
+        return -1;
+    }
+    return n;
+}
+
+static const flow_t *find_flow(const char *id) {
+    int i;
+    for (i = 0; i < 28; i++) {
+        if (strcmp(g_flows[i].id, id) == 0) return &g_flows[i];
+    }
+    return NULL;
+}
+
+static int child_main(const char *id, int branch) {
+    const flow_t *f;
+    char why[240];
+    int rc;
+    if (parse_flows() != 28) return 1;
+    f = find_flow(id);
+    if (!f) {
+        printf("%s fail unknown flow\n", id);
+        return 1;
+    }
+    why[0] = 0;
+    rc = flow_run_one(f, branch, why, sizeof why);
+    if (rc == 0) printf("%s pass\n", f->id);
+    else if (rc == 2) printf("%s pending %s\n", f->id, why[0] ? why : "pending");
+    else printf("%s fail %s\n", f->id, why[0] ? why : "failed");
+    fflush(stdout);
+    return rc == 0 ? 0 : (rc == 2 ? 2 : 1);
+}
+
+static int read_result(int fd, char *dst, size_t cap) {
+    char buf[4096];
+    size_t len = 0;
+    char *p;
+    char *hit = NULL;
+    for (;;) {
+        char tmp[1024];
+        ssize_t n = read(fd, tmp, sizeof tmp);
+        if (n == 0) break;
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if ((size_t)n >= sizeof buf) {
+            memcpy(buf, tmp + (size_t)n - (sizeof buf - 1), sizeof buf - 1);
+            len = sizeof buf - 1;
+        } else if (len + (size_t)n >= sizeof buf) {
+            size_t drop = len + (size_t)n - (sizeof buf - 1);
+            memmove(buf, buf + drop, len - drop);
+            len -= drop;
+            memcpy(buf + len, tmp, (size_t)n);
+            len += (size_t)n;
+        } else {
+            memcpy(buf + len, tmp, (size_t)n);
+            len += (size_t)n;
+        }
+    }
+    buf[len] = 0;
+    p = buf;
+    while (*p) {
+        char *nl = strchr(p, '\n');
+        if (nl) *nl = 0;
+        if (strstr(p, " pass") || strstr(p, " pending") || strstr(p, " fail")) hit = p;
+        if (!nl) break;
+        p = nl + 1;
+    }
+    if (!hit) return -1;
+    snprintf(dst, cap, "%s", hit);
+    return 0;
+}
+
+static int run_branch(const char *id, int branch, char *line, size_t cap) {
+    int sp[2];
+    int lfd;
+    int st = 0;
+    pid_t pid;
+    char bbuf[16];
+    char logpath[80];
+    char exe[4096];
+    if (pipe(sp) != 0) {
+        snprintf(line, cap, "%s fail pipe", id);
+        return 2;
+    }
+    snprintf(logpath, sizeof logpath, "out/flow-logs/%s.%d", id, branch);
+    lfd = open(logpath, O_CREAT | O_TRUNC | O_WRONLY | O_CLOEXEC, 0644);
+    pid = fork();
+    if (pid < 0) {
+        close(sp[0]);
+        close(sp[1]);
+        if (lfd >= 0) close(lfd);
+        snprintf(line, cap, "%s fail fork", id);
+        return 2;
+    }
+    if (pid == 0) {
+        ssize_t n;
+        if (lfd >= 0) {
+            dup2(lfd, STDERR_FILENO);
+            close(lfd);
+        }
+        dup2(sp[1], STDOUT_FILENO);
+        close(sp[0]);
+        close(sp[1]);
+        n = readlink("/proc/self/exe", exe, sizeof exe - 1);
+        if (n < 0) _exit(127);
+        exe[n] = 0;
+        snprintf(bbuf, sizeof bbuf, "%d", branch);
+        execl(exe, "pf1007-flow", "--flow", id, "--branch", bbuf, (char *)NULL);
+        _exit(127);
+    }
+    if (lfd >= 0) close(lfd);
+    close(sp[1]);
+    if (read_result(sp[0], line, cap) != 0) snprintf(line, cap, "%s fail no result", id);
+    close(sp[0]);
+    if (waitpid(pid, &st, 0) != pid) {
+        snprintf(line, cap, "%s fail wait", id);
+        return 2;
+    }
+    if (!WIFEXITED(st) || (WEXITSTATUS(st) != 0 && WEXITSTATUS(st) != 2)) {
+        if (!strstr(line, " fail")) snprintf(line, cap, "%s fail status", id);
+        return 2;
+    }
+    if (WEXITSTATUS(st) == 2) {
+        if (!strstr(line, " pending")) snprintf(line, cap, "%s pending", id);
+        return 1;
+    }
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    const char *id = NULL;
+    int branch = 0;
+    int i;
+    int npass = 0, npend = 0, nfail = 0;
+    for (i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--flow") == 0 && i + 1 < argc) id = argv[++i];
+        else if (strcmp(argv[i], "--branch") == 0 && i + 1 < argc) branch = atoi(argv[++i]);
+    }
+    if (id) return child_main(id, branch);
+    if (parse_flows() != 28) return 1;
+    if (load_known() != 0) return 1;
+    mkdir("out", 0755);
+    mkdir("out/flow-logs", 0755);
+    {
+        int nknown = 0, nunexpected = 0;
+        for (i = 0; i < 28; i++) {
+            int nb = flow_branch_count(&g_flows[i]);
+            int b;
+            int worst = 0;
+            int listed = known_has(g_flows[i].id);
+            char shown[300];
+            char reason[240];
+            snprintf(shown, sizeof shown, "%s pass", g_flows[i].id);
+            reason[0] = 0;
+            for (b = 0; b < nb; b++) {
+                char line[300];
+                int rank = run_branch(g_flows[i].id, b, line, sizeof line);
+                if (rank >= worst) {
+                    const char *sp;
+                    worst = rank;
+                    snprintf(shown, sizeof shown, "%s", line);
+                    reason[0] = 0;
+                    sp = strchr(line, ' ');
+                    if (sp && sp[1]) {
+                        const char *rest = sp + 1;
+                        if (strncmp(rest, "pass", 4) == 0) rest += 4;
+                        else if (strncmp(rest, "pending", 7) == 0) rest += 7;
+                        else if (strncmp(rest, "fail", 4) == 0) rest += 4;
+                        while (*rest == ' ') rest++;
+                        snprintf(reason, sizeof reason, "%s", rest);
+                    }
+                }
+            }
+            /* Listed + pending stays pending. A listed pass is not silent. */
+            if (listed && worst == 0) {
+                char banner[200];
+                snprintf(banner, sizeof banner,
+                         "!!! KNOWN-FAILING FLOW NOW PASSES: %s -- remove it from tests/flows/known-failing.txt !!!",
+                         g_flows[i].id);
+                fprintf(stderr, "%s\n", banner);
+                printf("%s\n", banner);
+                if (reason[0]) printf("%s unexpected-pass %s\n", g_flows[i].id, reason);
+                else printf("%s unexpected-pass\n", g_flows[i].id);
+                nunexpected++;
+            } else if (listed && worst >= 2) {
+                if (reason[0]) printf("%s known-failing %s\n", g_flows[i].id, reason);
+                else printf("%s known-failing\n", g_flows[i].id);
+                nknown++;
+            } else if (worst >= 2) {
+                printf("%s\n", shown);
+                nfail++;
+            } else if (worst == 1) {
+                printf("%s\n", shown);
+                npend++;
+            } else {
+                printf("%s\n", shown);
+                npass++;
+            }
+            fflush(stdout);
+        }
+        printf("flows: %d pass, %d pending, %d known-failing, %d unexpected-pass, %d fail\n",
+               npass, npend, nknown, nunexpected, nfail);
+        if (npass + npend + nknown + nunexpected + nfail != 28) {
+            fprintf(stderr, "flow summary does not add up to 28\n");
+            return 1;
+        }
+        return nfail ? 1 : 0;
+    }
+}

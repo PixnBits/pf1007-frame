@@ -541,12 +541,12 @@ static void test_slide_sync_timer(void) {
     CHECK(s != NULL);
     if (!s) return;
     pf_slide_sync_problem(s, 1, 1000);
-    CHECK(pf_slide_view(s, 1000) == PF_VIEW_PHOTO);
+    CHECK(pf_slide_view(s, 1000) == PF_VIEW_SYNC);
     CHECK(pf_slide_go(s, 1000, 1) == PF_TAP_NEXT);
     CHECK(pf_slide_view(s, 1000) == PF_VIEW_SYNC);
     CHECK(strcmp(pf_slide_screen(s, 1000), "20s-sync-problem") == 0);
     CHECK(pf_slide_view(s, 10999) == PF_VIEW_SYNC);
-    CHECK(pf_slide_view(s, 11000) == PF_VIEW_PHOTO);
+    CHECK(pf_slide_view(s, 11000) == PF_VIEW_SYNC);
     pf_slide_free(s);
 
     s = two_photos();
@@ -559,7 +559,7 @@ static void test_slide_sync_timer(void) {
     CHECK(pf_slide_view(s, 4000) == PF_VIEW_PHOTO);
     pf_slide_sync_problem(s, 1, 5000);
     CHECK(pf_slide_go(s, 5000, 1) == PF_TAP_NEXT);
-    CHECK(pf_slide_view(s, 5000) == PF_VIEW_PHOTO);
+    CHECK(pf_slide_view(s, 5000) == PF_VIEW_SYNC);
     pf_slide_free(s);
 
     s = two_photos();
@@ -571,8 +571,12 @@ static void test_slide_sync_timer(void) {
     CHECK(pf_slide_view(s, 125000) == PF_VIEW_WIFI);
     CHECK(strcmp(pf_slide_screen(s, 125000), "20w-no-wifi") == 0);
     CHECK(pf_slide_view(s, 129999) == PF_VIEW_WIFI);
-    CHECK(pf_slide_view(s, 130000) == PF_VIEW_SYNC);
-    CHECK(pf_slide_view(s, 134999) == PF_VIEW_SYNC);
+    CHECK(pf_slide_view(s, 130000) == PF_VIEW_WIFI);
+    CHECK(pf_slide_view(s, 134999) == PF_VIEW_WIFI);
+    CHECK(pf_slide_view(s, 135000) == PF_VIEW_WIFI);
+    pf_slide_set_link(s, 1, 1, 135000);
+    CHECK(pf_slide_view(s, 135000) == PF_VIEW_SYNC);
+    pf_slide_sync_problem(s, 0, 135000);
     CHECK(pf_slide_view(s, 135000) == PF_VIEW_PHOTO);
     pf_slide_free(s);
 }
@@ -586,10 +590,12 @@ static void test_slide_sync_hourly(void) {
     CHECK(pf_slide_go(s, 1000, 1) == PF_TAP_NEXT);
     CHECK(pf_slide_view(s, 1000) == PF_VIEW_SYNC);
     CHECK(pf_slide_go(s, 20000, 1) == PF_TAP_NEXT);
-    CHECK(pf_slide_view(s, 20000) == PF_VIEW_PHOTO);
+    CHECK(pf_slide_view(s, 20000) == PF_VIEW_SYNC);
     CHECK(pf_slide_go(s, hour, 1) == PF_TAP_NEXT);
     CHECK(pf_slide_view(s, hour) == PF_VIEW_SYNC);
     CHECK(strcmp(pf_slide_screen(s, hour), "20s-sync-problem") == 0);
+    CHECK(pf_slide_view(s, hour + 10000) == PF_VIEW_SYNC);
+    pf_slide_sync_problem(s, 0, hour + 10000);
     CHECK(pf_slide_view(s, hour + 10000) == PF_VIEW_PHOTO);
     pf_slide_free(s);
 }

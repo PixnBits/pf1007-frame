@@ -19,8 +19,9 @@
 | 01 | Welcome | 20t | controls band (8 s) |
 | 02 / 02-looking / 02-scanning | Wi-Fi list / looking / still scanning | 20c / 20p / 20s / 20w / 20x / 20e / 20l / 20d | caption / paused / sync problem / no Wi-Fi / sample photos / no photos / loading / woken at night chips |
 | 02e | no networks / Wi-Fi isn't working | 30 / 30p2 | Settings page 1 / page 2 [v6.9] |
-| OPEN | open-network warning (§6, not rendered) | 31 | Settings → Slideshow |
-| NAME | network-name keyboard (§6, not rendered) | 32 | About & updates |
+| 02o | open-network warning (§6; mockup pending in v6.9) [R13] | 31 | Settings → Slideshow |
+| 06z | clock not set (Synology check) [R2] | 11v | previous-version confirm (§19 U5; mockup pending in v6.9) [R13] |
+| 03n | network-name keyboard (§6; mockup pending in v6.9) [R13] | 32 | About & updates |
 | 03 | Wi-Fi password keyboard | 33 | Screen & colors |
 | 04 / 04s / 04e / 04x | connecting / connected / wrong password / no address·no clock | 34 | Rotation |
 | 05 / 05b / 05e / 05m / 05s / 05y | sources / with problem / empty / code mismatch / Settings mode / syncing | 35 | Restart or reset |
@@ -185,15 +186,15 @@ Precondition: Wi-Fi up, NTP not yet answered.
 | 1 | 06a | valid link, tap `connect` | 06c |
 | 2 | 06c | fake: no NTP answer | "Checking its certificate" stays busy: it waits for NTP and does not fail (§5 06c, §5 05) |
 | 3 | 06c | fake: NTP answers | certificate check continues → 06s |
-| 4 | 06c | NTP never answers | TBD-spec (no timeout or failure screen defined for the NTP wait in 06c) |
-| 5 | 06c | tap `cancel` "Cancel" | 06a, nothing saved; fields kept? TBD-spec |
+| 4 | 06c | NTP never answers for 30 s | 06z "Can’t set the clock" failure screen; `retry` "Try again" → 06c, `edit` "Edit details" → 06a (link + masked password kept) [R2, R3] |
+| 5 | 06c | tap `cancel` "Cancel" | 06a, nothing saved; link and password kept, password masked [R3] |
 
 end_state:
 ```
-final_screen: 06s (NTP arrives) / TBD-spec (never)
+final_screen: 06s (NTP arrives) / 06z (no NTP in 30 s) / 06a (Cancel)
 wifi: unchanged
 files_saved: source only on 06s
-toasts_errors: none defined; TBD-spec for the timeout case
+toasts_errors: 06z failure screen in the timeout case; none otherwise
 ```
 
 ## F09 Synology add: "Edit details" keeps the entered fields
@@ -446,7 +447,7 @@ end_state:
 final_screen: 20
 wifi: unchanged
 files_saved: none
-toasts_errors: none. Whether a room chip stays during 10: TBD-spec (f17fd20 S-3)
+toasts_errors: none. Room chips hide while the 10 panel shows and return if the hold is cancelled [R9]
 ```
 
 ## F23 Other Wi-Fi paths (02e, open network, hidden SSID, 04x, cancel)
@@ -455,25 +456,25 @@ toasts_errors: none. Whether a room chip stays during 10: TBD-spec (f17fd20 S-3)
 | 1 | 02 | fake: passive pass + active check return 0 | 02e "No Wi-Fi networks found" / "Make sure your router is switched on and close by, then scan again. The frame works with 2.4 GHz and 5 GHz Wi-Fi." |
 | 2 | 02e | tap `rescan` | active scan → 02 scanning state |
 | 3 | 02e | fake: radio error | title "Wi-Fi isn't working", body "Try unplugging the frame for 10 seconds…", only `Scan again` |
-| 4 | 02 | tap open row ("Open network: not private") | OPEN "No password on this network" / "This network has no password. Anyone nearby could see what the frame downloads. Photos are still sent encrypted." `Back` / `Use it anyway` |
-| 5 | OPEN | tap "Use it anyway" | 04 (target ids TBD-spec, not in layout.json) |
-| 6 | 02 | tap `type-name` "Type a name" | NAME "Network name", helper "Type the name exactly, including capitals.", action Next → 03 |
+| 4 | 02 | tap open row ("Open network: not private") | 02o "No password on this network" / "This network has no password. Anyone nearby could see what the frame downloads. Photos are still sent encrypted." `Back` / `Use it anyway` |
+| 5 | 02o | tap `open.use` "Use it anyway" | 04; `open.back` "Back" → 02 (ids per [R13]; mockup pending in v6.9) |
+| 6 | 02 | tap `type-name` "Type a name" | 03n "Network name", helper "Type the name exactly, including capitals." (action Next → 03) |
 | 7 | 04 | tap `cancel` | 02, association aborted |
-| 8 | 04 | fake: no DHCP | 04x "Connected, but no address" "The router didn't give the frame an address. Restart the router, then try again." `Choose another network` / `Try again` |
-| 9 | 04 | fake: no NTP | 04x "Can't set the clock" "The frame can reach Wi-Fi but not the internet. Check that the internet works on another device." `Try again` |
+| 8 | 04 | fake: no DHCP | 04x "Connected, but no address" "The router didn't give the frame an address. Restart the router, then try again." (`retry` "Try again" retries the same network) [R10] |
+| 9 | 04 | fake: no NTP | 04x "Can't set the clock" "The frame can reach Wi-Fi but not the internet. Check that the internet works on another device." (`retry` "Try again" retries the same network) [R10] |
 
 end_state:
 ```
 final_screen: 02 / 04 / 04x as above
-wifi: not connected (04x: associated, not usable). Credentials saved on 04x? TBD-spec (saved only when 04 "succeeds")
+wifi: not connected (04x: associated, not usable). Credentials not saved on 04x; saved only once an address is obtained and 04 succeeds [R10]
 files_saved: none
-toasts_errors: 02e, 04x screens. Retry targets of 04x "Try again": TBD-spec
+toasts_errors: 02e, 04x screens. 04x Try again retries the same network [R10]
 ```
 
 ## F24 Synology other failures (06av, 06x, 06r, 06f, 06w, 06t self-signed)
 | step | screen_id | input | expected |
 |---|---|---|---|
-| 1 | 06a | link "smithphotos.quickconnect", `connect` | 06av: label/underline err; "That isn’t a Synology Photos share link. It looks like smithphotos.quickconnect.to/mo/sharing/ followed by a code." Text kept, nothing sent |
+| 1 | 06a | link "smithphotos.example", `connect` | 06av: label/underline err; "That isn’t a Synology Photos share link. It looks like smithphotos.example.invalid/mo/sharing/ followed by a code." Text kept, nothing sent |
 | 2 | 06c | fake: share code unknown/expired | 06x "Link doesn’t work" / "This share link doesn’t work" …"Nothing was saved."; `edit` → 06a (text kept); `skip` → 05 |
 | 3 | 06c | fake: QuickConnect relay down | 06r "Can’t reach Synology" / "Synology’s relay isn’t answering"; `retry` → 06c; `skip` → 05 |
 | 4 | 06c | fake: CA cert expired | 06f "Security check failed" / "The NAS certificate isn’t valid"; `back-sources` → 05; `retry` → 06c |
@@ -498,7 +499,7 @@ toasts_errors: inline 06av help; failure screens
 | 5 | 07c | tap `dlg.cancel` / `back` | 07 |
 | 6 | 07c | hold `dlg.remove` 2 s | source deleted → 05 (sources left) |
 | 7 | 07l | only source: hold 2 s unchecked | 05e "No photo sources yet"; `continue` disabled; slideshow falls back to 20x |
-| 8 | 07c | `dlg.keep` checked + hold | "Kept photos (smithphotos)" row "On this frame · 1,284 photos" |
+| 8 | 07c | `dlg.keep` checked + hold | "Kept photos (smithphotos)" row "On this frame · 1,284 photos" → 05 |
 
 end_state:
 ```
@@ -532,8 +533,8 @@ toasts_errors: 38e inline err summary
 | 1 | 20 | tap `zone.centre` | 20t band: album, "July 2024 · Synology NAS", hint lines; 8 s |
 | 2 | 20t | tap `tap.pause` | play icon "Play"; band hides after 8 s → 20p "Paused" 10 s |
 | 3 | 20 | tap `zone.next` / `zone.prev` | next / previous photo (wraps); 20l "Loading" if not ready in 300 ms |
-| 4 | 20 | fake: Wi-Fi lost | 20w "No Wi-Fi" chip 10 s |
-| 5 | 20 | fake: source unreachable | 20s "Can’t reach Synology" |
+| 4 | 20 | fake: Wi-Fi lost | 20w "No Wi-Fi" chip shown while not connected; hides on reconnect [R11] |
+| 5 | 20 | fake: source unreachable | 20s "Can’t reach Synology" shown while unreachable; hides when reachable [R11] |
 | 6 | off | touch at night | 20d "The screen is off until 7:00 AM" / "It turns off again 5 minutes after the last touch." |
 
 end_state:
@@ -541,7 +542,7 @@ end_state:
 final_screen: 20
 wifi: per fake
 files_saved: none
-toasts_errors: room chips 20w/20s (10 s). Chip repeat cadence beyond §6 "at most once an hour" (photo failures): TBD-spec for 20w/20s
+toasts_errors: room chips 20w/20s for as long as the condition lasts; the 10 s / at most once an hour rule applies only to "Can't show some photos" [R11]
 ```
 
 ## F28 Recovery via boot hold (T3) and previous version

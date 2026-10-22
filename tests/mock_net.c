@@ -2,6 +2,7 @@
 /* Test harness only. listen() and bind() here are the mock server.
    Production code must not do this. The socket grep skips tests/. */
 #include "mock_net.h"
+#include "tmp_sweep.h"
 
 #include <arpa/inet.h>
 #include <ctype.h>
@@ -40,6 +41,7 @@ struct pf_mock {
     int dns_tcp;
     int sntp_udp;
     int https_fd;
+    volatile int https_hold;
     int dns_port;
     int sntp_port;
     int https_port;
@@ -614,7 +616,10 @@ static int handle_request(pf_mock *m, mbedtls_ssl_context *ssl, const char *meth
         return reply(ssl, 302, "Location: https://qc.test.local/redir-done\r\n", "", 0, "text/plain");
     }
     if (strcmp(method, "POST") == 0 && strcmp(path, "/Serv.php") == 0) {
-        const char *js = "{\"errno\":0,\"command\":\"get_server_info\",\"server\":{\"relay_region\":\"box\"}}";
+        char js[160];
+        snprintf(js, sizeof js,
+                 "{\"errno\":%d,\"command\":\"get_server_info\",\"server\":{\"relay_region\":\"box\"}}",
+                 opt.serv_errno);
         char got_id[80], got_server[80];
         got_id[0] = 0;
         got_server[0] = 0;
@@ -882,6 +887,10 @@ static void *https_thread(void *arg) {
         struct sockaddr_in in;
         socklen_t sl = sizeof in;
         int fd;
+        if (m->https_hold) {
+            poll(NULL, 0, 100);
+            continue;
+        }
         p.fd = m->https_fd;
         p.events = POLLIN;
         if (poll(&p, 1, 100) <= 0) continue;
@@ -1027,6 +1036,7 @@ static int make_certs(pf_mock *m) {
         if (fclose(cf) != 0) return -1;
     }
     snprintf(cmd, sizeof cmd, "cd '%s' && sh mkcert.sh >/tmp/pf1007-mock-openssl.log 2>&1", m->dir);
+    pf_tmp_note("/tmp/pf1007-mock-openssl.log");
     if (system(cmd) != 0) return -1;
     snprintf(m->ca_path, sizeof m->ca_path, "%s/ca.crt", m->dir);
     snprintf(m->wrong_ca, sizeof m->wrong_ca, "%s/other.crt", m->dir);
@@ -1194,6 +1204,11 @@ void pf_mock_use_cert(pf_mock *m, int which) {
     pthread_mutex_lock(&m->mu);
     m->cert_which = which;
     pthread_mutex_unlock(&m->mu);
+}
+
+void pf_mock_https_hold(pf_mock *m, int hold) {
+    if (!m) return;
+    m->https_hold = hold ? 1 : 0;
 }
 
 int pf_mock_https_port(const pf_mock *m) { return m ? m->https_port : 0; }

@@ -7,12 +7,15 @@
 #include "worker.h"
 #include "decoder.h"
 
+#include "tmp_sweep.h"
+
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,6 +24,8 @@
 #include <time.h>
 #include <unistd.h>
 
+extern char **environ;
+
 static int g_n;
 static int g_fail;
 
@@ -28,6 +33,9 @@ void test_follow(int *n, int *fail);
 void test_task4(int *n, int *fail);
 void test_net(int *n, int *fail);
 void test_wpa(int *n, int *fail);
+void test_fake_wpa(int *n, int *fail);
+void test_dev_hook(int *n, int *fail);
+void test_flow_parse(int *n, int *fail);
 void test_source(int *n, int *fail, const char *dir);
 void test_status(int *n, int *fail);
 
@@ -222,6 +230,18 @@ static void test_input(const char *dir) {
     pf_panel_to_logical(PF_ROT_R0, 5, 6, &lx, &ly);
     pf_lvgl_rot270_point(5, 6, 800, &px, &py);
     CHECK(lx == px && ly == py);
+
+    /* tap X Y is the current orientation's layout, not a raw panel pixel.
+       Landscape rotation 270 stores the inverse. Portrait stores the point. */
+    pf_hook_layout_point(100, 50, 0, 1, 800, &px, &py);
+    pf_lvgl_rot270_point(px, py, 800, &lx, &ly);
+    CHECK(lx == 100 && ly == 50);
+    pf_hook_layout_point(100, 50, 1, 0, 800, &px, &py);
+    CHECK(px == 100 && py == 50);
+    pf_hook_layout_point(120, 340, 0, 0, 800, &px, &py);
+    CHECK(px == 120 && py == 340);
+    pf_hook_layout_point(10, 20, 1, 1, 800, &px, &py);
+    CHECK(px == 10 && py == 20);
 
     devs[0].path = "/dev/input/event1";
     devs[0].name = "axp20x-pek";
@@ -1037,9 +1057,36 @@ static void test_sigterm_join(const char *dir) {
     pf_supervise_test_reset();
 }
 
+/* A pf1007-* directory created by another process during this run must
+   survive. Only the directory this process mkdtemp'd is removed. */
+static void test_tmp_sweep_foreign(void) {
+    int mark = pf_tmp_sweep_mark();
+    char own[384];
+    char foreign[64];
+    char *argv[3];
+    pid_t pid = 0;
+    int st = 0;
+    snprintf(own, sizeof own, "%s/pf1007-sweep-XXXXXX", pf_tmp_root());
+    snprintf(foreign, sizeof foreign, "/tmp/pf1007-foreign-%d", (int)getpid());
+    rmdir(foreign);
+    CHECK(mkdtemp(own) != NULL);
+    argv[0] = "mkdir";
+    argv[1] = foreign;
+    argv[2] = NULL;
+    CHECK(posix_spawn(&pid, "/bin/mkdir", NULL, NULL, argv, environ) == 0);
+    CHECK(waitpid(pid, &st, 0) == pid);
+    CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    CHECK(access(foreign, F_OK) == 0);
+    pf_tmp_sweep_since(mark);
+    CHECK(access(own, F_OK) != 0);
+    CHECK(access(foreign, F_OK) == 0);
+    rmdir(foreign);
+}
+
 int main(void) {
     char dir[] = "/tmp/pf1007-test-XXXXXX";
     char sub[256];
+    test_tmp_sweep_foreign();
     if (!mkdtemp(dir)) {
         perror("mkdtemp");
         return 1;
@@ -1071,6 +1118,9 @@ int main(void) {
     test_watchdog(sub);
     test_sigterm_join(sub);
     test_wpa(&g_n, &g_fail);
+    test_fake_wpa(&g_n, &g_fail);
+    test_dev_hook(&g_n, &g_fail);
+    test_flow_parse(&g_n, &g_fail);
     snprintf(sub, sizeof sub, "%s/srcui", dir);
     mkdir(sub, 0755);
     test_source(&g_n, &g_fail, sub);

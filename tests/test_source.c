@@ -314,7 +314,8 @@ static void one_outcome(const char *dir, const char *url, const char *pw, be_lin
     CHECK(be_source_check_poll(0, &got) == 1);
     CHECK(got == expect);
     CHECK(strcmp(pf_source_outcome_screen((int)got), screen) == 0);
-    CHECK(strcmp(screen, "06t-synology-trust") != 0);
+    if (expect != BE_LINK_SELFSIGNED)
+        CHECK(strcmp(screen, "06t-synology-trust") != 0);
     CHECK(!secret_exists(dir));
     if (expect != BE_LINK_OK) {
         CHECK(be_source_add(url, pw) != BE_OK);
@@ -358,9 +359,9 @@ static void test_outcomes(const char *dir) {
     one_outcome(dir, "https://gofile.me/d/AbCdEf", "", BE_LINK_NOT_SHARE, "06av-synology-link-invalid");
     one_outcome(dir, "https://nas.synology.me/mo/sharing/AbCdEf", "", BE_LINK_UNSUPPORTED,
                 "06av-synology-link-invalid");
-    one_outcome(dir, pat_url("selfsign"), "album-pw", BE_LINK_SELFSIGNED, "06f-certificate-invalid");
-    CHECK(strcmp(pf_source_outcome_screen(BE_LINK_SELFSIGNED), "06f-certificate-invalid") == 0);
-    CHECK(strcmp(pf_source_outcome_screen(BE_LINK_SELFSIGNED), "06t-synology-trust") != 0);
+    one_outcome(dir, pat_url("selfsign"), "album-pw", BE_LINK_SELFSIGNED, "06t-synology-trust");
+    CHECK(strcmp(pf_source_outcome_screen(BE_LINK_SELFSIGNED), "06t-synology-trust") == 0);
+    CHECK(strcmp(pf_source_outcome_screen(BE_LINK_SELFSIGNED), "06f-certificate-invalid") != 0);
     CHECK(!secret_exists(dir));
     one_outcome(dir, pat_url("share1"), "", BE_LINK_OK, "06s-synology-added");
     CHECK(!secret_exists(dir));
