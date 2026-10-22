@@ -54,6 +54,7 @@ static char g_syno_file[32];
 static int g_seed_ok;
 static int g_wifi;
 static int g_conn;
+static int g_conn_ms = 400;
 static int g_boot_hold;
 static char g_joined_ssid[33];
 static int g_clock; /* 0 none, 1 closed, 2 night */
@@ -250,6 +251,7 @@ static void fault_clear(void) {
     g_syno_file[0] = 0;
     g_wifi = PF_DEV_WIFI_NONE;
     g_conn = PF_DEV_CONN_OFF;
+    g_conn_ms = 400;
     g_joined_ssid[0] = 0;
     g_clock = 0;
     /* A cleared fault is "no fault". A seeded source stays healthy.
@@ -271,6 +273,7 @@ int pf_dev_fault_sync_problem(void) {
 int pf_dev_fault_wifi(void) { return g_wifi; }
 
 int pf_dev_fault_wifi_connect(void) { return g_conn; }
+int pf_dev_fault_wifi_connect_ms(void) { return g_conn_ms; }
 
 int pf_dev_boot_hold(void) { return g_boot_hold; }
 
@@ -435,14 +438,51 @@ static int cmd_fault(const char *p, char *reply, size_t cap) {
     if (strncmp(p, "wifi connect", 12) == 0 &&
         (p[12] == 0 || p[12] == ' ' || p[12] == '\t')) {
         const char *mode = p + 12;
+        const char *sp;
+        char word[32];
+        int ms = 400;
+        size_t nlen;
         while (*mode == ' ' || *mode == '\t') mode++;
-        if (strcmp(mode, "ok") == 0) g_conn = PF_DEV_CONN_OK;
-        else if (strcmp(mode, "wrong") == 0) g_conn = PF_DEV_CONN_WRONG;
-        else if (strcmp(mode, "unreachable") == 0) g_conn = PF_DEV_CONN_UNREACHABLE;
+        sp = mode;
+        while (*sp && *sp != ' ' && *sp != '\t') sp++;
+        nlen = (size_t)(sp - mode);
+        if (nlen == 0 || nlen >= sizeof word) {
+            snprintf(reply, cap, "err");
+            return -1;
+        }
+        memcpy(word, mode, nlen);
+        word[nlen] = 0;
+        while (*sp == ' ' || *sp == '\t') sp++;
+        if (*sp) {
+            const char *num = sp;
+            long v = 0;
+            if (*num < '0' || *num > '9') {
+                snprintf(reply, cap, "err");
+                return -1;
+            }
+            while (*num >= '0' && *num <= '9') {
+                v = v * 10 + (*num - '0');
+                if (v > 30000) {
+                    snprintf(reply, cap, "err");
+                    return -1;
+                }
+                num++;
+            }
+            while (*num == ' ' || *num == '\t') num++;
+            if (*num) {
+                snprintf(reply, cap, "err");
+                return -1;
+            }
+            ms = (int)v;
+        }
+        if (strcmp(word, "ok") == 0) g_conn = PF_DEV_CONN_OK;
+        else if (strcmp(word, "wrong") == 0) g_conn = PF_DEV_CONN_WRONG;
+        else if (strcmp(word, "unreachable") == 0) g_conn = PF_DEV_CONN_UNREACHABLE;
         else {
             snprintf(reply, cap, "err");
             return -1;
         }
+        g_conn_ms = ms;
         snprintf(reply, cap, "ok");
         return 0;
     }

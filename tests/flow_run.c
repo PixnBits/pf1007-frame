@@ -46,6 +46,7 @@ static int64_t g_ms;
 static int g_fingers;
 static int64_t g_finger_t0;
 static int g_branch;
+static int g_flow_n;
 static int g_wifi_join_fault;
 static int g_rd = -1;
 static int g_wr = -1;
@@ -1755,6 +1756,14 @@ static int do_piece(const char *piece) {
         }
         /* "tap `connect`" is the usual form. A fake: may have left login_code set. */
         if (strcmp(id, "connect") == 0) mock_accept_login();
+        /* F14 step 4a opens 04 with no join in progress. Hold the new join
+           long enough that Cancel is tapped before it commits. */
+        if (strcmp(id, "cancel") == 0 && g_flow_n == 14 &&
+            strncmp(cur_screen(), "04", 2) == 0) {
+            arm_connect_fault("ok 5000");
+            pf_app_test_set_from_settings(1);
+            pf_app_test_join("NETGEAR-42", "example-pass-123");
+        }
         if (tap_id(id) != 0) {
             snprintf(g_act_err, sizeof g_act_err, "tap %s missed on %s", id, cur_screen());
             return -1;
@@ -2295,6 +2304,7 @@ int flow_run_one(const flow_t *f, int branch, char *why, size_t cap) {
         }
     }
     g_branch = branch;
+    g_flow_n = flow_num(f);
     g_fingers = 0;
     t0 = mono_ms();
     /* SIGALRM skips atexit. Sweep first so a timed-out child does not leave

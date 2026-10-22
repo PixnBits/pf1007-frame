@@ -67,9 +67,10 @@ enum {
     PF_DEV_CONN_UNREACHABLE = 3
 };
 
-/* `fault wifi connect ok|wrong|unreachable`. OFF when that mode is clear.
-   It is independent of the scan and joined faults. */
+/* `fault wifi connect ok|wrong|unreachable [MS]`. OFF when that mode is clear.
+   It is independent of the scan and joined faults. MS is 0..30000, default 400. */
 int pf_dev_fault_wifi_connect(void);
+int pf_dev_fault_wifi_connect_ms(void);
 /* Drops the dev-hook fake association, including a link that already came up. */
 void be_wifi_fake_reset(void);
 /* 1 while `seed boothold` is held. `release` clears it. */

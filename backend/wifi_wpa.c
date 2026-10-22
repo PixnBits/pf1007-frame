@@ -135,7 +135,7 @@ be_status_t be_wifi_connect(const char *ssid, const char *password) {
         if (ssid) snprintf(g_fake_pend_ssid, sizeof g_fake_pend_ssid, "%s", ssid);
         g_fake_have = 1;
         /* Idle takes the result after the connecting screen has been seen. */
-        g_fake_ready = g_now + 400;
+        g_fake_ready = g_now + (int64_t)pf_dev_fault_wifi_connect_ms();
         return (be_status_t)g_fake_pending;
     }
 #endif
@@ -173,7 +173,9 @@ void be_wifi_pump(int64_t now_ms) {
 
 int be_wifi_connect_busy(void) {
 #ifdef PF_DEV_HOOK
-    if (connect_fake_on()) return 0;
+    /* Busy until the armed delay elapses, so Cancel can be tapped on 04. */
+    if (connect_fake_on() || g_fake_have)
+        return g_fake_have && g_now < g_fake_ready;
 #endif
     return pf_wpa_connect_busy(wpa());
 }
