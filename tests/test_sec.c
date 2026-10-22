@@ -24,6 +24,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sched.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -38,7 +39,10 @@ int pf_fuzz_url(const uint8_t *data, size_t size);
 
 static int *g_n;
 static int *g_fail;
+static int g_skip;
 static time_t g_now;
+
+int test_skip_count(void) { return g_skip; }
 
 #define CHECK(cond) do { \
     (*g_n)++; \
@@ -1998,7 +2002,61 @@ static int file_is(const char *path, const char *text) {
     return n == (ssize_t)want && memcmp(buf, text, want) == 0;
 }
 
+/* 1 when a child can create a user namespace. reason explains a refusal. */
+static int user_ns_available(char *reason, size_t n) {
+    int sp[2];
+    pid_t pid;
+    int status = -1;
+    char buf[128];
+    size_t got = 0;
+    if (pipe(sp) != 0) {
+        snprintf(reason, n, "pipe: %s", strerror(errno));
+        return 0;
+    }
+    pid = fork();
+    if (pid < 0) {
+        close(sp[0]);
+        close(sp[1]);
+        snprintf(reason, n, "fork: %s", strerror(errno));
+        return 0;
+    }
+    if (pid == 0) {
+        int rc;
+        close(sp[0]);
+        rc = unshare(CLONE_NEWUSER);
+        if (rc != 0) {
+            const char *s = strerror(errno);
+            size_t len = strlen(s);
+            if (len > 0 && write(sp[1], s, len) < 0) _exit(2);
+            _exit(1);
+        }
+        _exit(0);
+    }
+    close(sp[1]);
+    while (got + 1 < sizeof buf) {
+        ssize_t r = read(sp[0], buf + got, sizeof buf - 1 - got);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (r == 0) break;
+        got += (size_t)r;
+    }
+    buf[got] = 0;
+    close(sp[0]);
+    if (waitpid(pid, &status, 0) < 0) {
+        snprintf(reason, n, "waitpid: %s", strerror(errno));
+        return 0;
+    }
+    if (WIFEXITED(status) && WEXITSTATUS(status) == 0) return 1;
+    if (buf[0]) snprintf(reason, n, "%s", buf);
+    else if (WIFEXITED(status)) snprintf(reason, n, "child exit %d", WEXITSTATUS(status));
+    else snprintf(reason, n, "child status %d", status);
+    return 0;
+}
+
 static void test_timeset_harden(void) {
+    char why[128];
     struct pf_time_harden_ops ops;
     pf_time_capset keep;
     int drops[64];
@@ -2007,6 +2065,12 @@ static void test_timeset_harden(void) {
     char host[1024], prod[1024];
     char *argv[4];
     struct timespec before, after;
+    if (!user_ns_available(why, sizeof why)) {
+        printf("SKIP test_timeset_harden: unprivileged user namespaces unavailable (%s)\n", why);
+        fflush(stdout);
+        g_skip++;
+        return;
+    }
     memset(seen, 0, sizeof seen);
     pf_time_cap_keep_sys_time(NULL);
     pf_time_cap_keep_sys_time(&keep);

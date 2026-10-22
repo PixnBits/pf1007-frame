@@ -397,6 +397,7 @@ static void test_backend(const char *dir) {
 }
 
 void test_sec(int *n, int *fail);
+int test_skip_count(void);
 /* Search a file for an exact byte string. Overlap covers a needle split
    across two reads. Missing file is a failure so a screenshot build that
    forgot to run still fails this check. */
@@ -1125,6 +1126,9 @@ int main(void) {
     mkdir(sub, 0755);
     test_source(&g_n, &g_fail, sub);
     test_status(&g_n, &g_fail);
-    printf("%d tests, %d failures\n", g_n, g_fail);
+    if (test_skip_count() > 0)
+        printf("%d tests, %d failures, %d skipped\n", g_n, g_fail, test_skip_count());
+    else
+        printf("%d tests, %d failures\n", g_n, g_fail);
     return g_fail ? 1 : 0;
 }
