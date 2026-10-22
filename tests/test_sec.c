@@ -24,7 +24,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sched.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -2002,13 +2001,15 @@ static int file_is(const char *path, const char *text) {
     return n == (ssize_t)want && memcmp(buf, text, want) == 0;
 }
 
-/* 1 when a child can create a user namespace. reason explains a refusal. */
+/* 1 when `unshare -r` can map the caller's uid. reason explains a refusal.
+   unshare(CLONE_NEWUSER) alone is not enough: writing uid_map can still fail. */
 static int user_ns_available(char *reason, size_t n) {
     int sp[2];
     pid_t pid;
     int status = -1;
-    char buf[128];
+    char buf[160];
     size_t got = 0;
+    size_t i;
     if (pipe(sp) != 0) {
         snprintf(reason, n, "pipe: %s", strerror(errno));
         return 0;
@@ -2021,16 +2022,18 @@ static int user_ns_available(char *reason, size_t n) {
         return 0;
     }
     if (pid == 0) {
-        int rc;
+        int devnull;
         close(sp[0]);
-        rc = unshare(CLONE_NEWUSER);
-        if (rc != 0) {
-            const char *s = strerror(errno);
-            size_t len = strlen(s);
-            if (len > 0 && write(sp[1], s, len) < 0) _exit(2);
-            _exit(1);
+        if (dup2(sp[1], STDERR_FILENO) < 0) _exit(127);
+        close(sp[1]);
+        devnull = open("/dev/null", O_WRONLY | O_CLOEXEC);
+        if (devnull >= 0) {
+            dup2(devnull, STDOUT_FILENO);
+            close(devnull);
         }
-        _exit(0);
+        execlp("unshare", "unshare", "-r", "true", (char *)NULL);
+        dprintf(STDERR_FILENO, "exec unshare: %s", strerror(errno));
+        _exit(127);
     }
     close(sp[1]);
     while (got + 1 < sizeof buf) {
@@ -2044,13 +2047,20 @@ static int user_ns_available(char *reason, size_t n) {
     }
     buf[got] = 0;
     close(sp[0]);
+    for (i = 0; i < got; i++) {
+        if (buf[i] == '\n' || buf[i] == '\r') buf[i] = 0;
+    }
     if (waitpid(pid, &status, 0) < 0) {
         snprintf(reason, n, "waitpid: %s", strerror(errno));
         return 0;
     }
     if (WIFEXITED(status) && WEXITSTATUS(status) == 0) return 1;
-    if (buf[0]) snprintf(reason, n, "%s", buf);
-    else if (WIFEXITED(status)) snprintf(reason, n, "child exit %d", WEXITSTATUS(status));
+    if (buf[0] && n > 0) {
+        size_t len = strlen(buf);
+        if (len >= n) len = n - 1;
+        memcpy(reason, buf, len);
+        reason[len] = 0;
+    } else if (WIFEXITED(status)) snprintf(reason, n, "child exit %d", WEXITSTATUS(status));
     else snprintf(reason, n, "child status %d", status);
     return 0;
 }
