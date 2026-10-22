@@ -734,7 +734,7 @@ static int world_open(const flow_t *f) {
     if (mkdir(g_run, 0750) != 0 || mkdir(g_cfg, 0750) != 0 || mkdir(g_photos, 0755) != 0)
         return -1;
     snprintf(g_ctrl, sizeof g_ctrl, "%s/wlan0", g_run);
-    snprintf(g_conf, sizeof g_conf, "%s/wifi.conf", g_cfg);
+    snprintf(g_conf, sizeof g_conf, "%s/secrets/wifi.conf", g_cfg);
     snprintf(g_re, sizeof g_re, "%s/wpa-reapply", g_run);
     snprintf(g_resolv, sizeof g_resolv, "%s/resolv.conf", g_run);
     if (setenv("PF_RUN_DIR", g_run, 1) != 0) return -1;
