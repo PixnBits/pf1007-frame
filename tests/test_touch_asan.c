@@ -3081,6 +3081,30 @@ static int power_actions(const char *user, const char *defs, int *inited) {
     }
     if (strcmp(pf_app_test_screen(), "12-power-menu") != 0) goto fail;
 
+    /* Two contacts on one button must not fire the long-press. */
+    {
+        int lx, ly, tx, ty;
+        if (hit_center("12-power-menu", "pm.off", &lx, &ly) != 0) goto fail;
+        logical_to_raw(lx, ly, &tx, &ty);
+        g_ms += 500;
+        slot_down(0, tx, ty);
+        device_turn();
+        slot_down(1, tx + 40, ty + 20);
+        device_turn();
+        hold_for(2200);
+        if (pf_app_test_text("title") && strstr(pf_app_test_text("title"), "Turning off")) {
+            fprintf(stderr, "two contacts fired pm.off\n");
+            g_fail++;
+            goto fail;
+        }
+        slot_up(1);
+        slot_up(0);
+        device_turn();
+        g_ms += 200;
+        device_turn();
+        if (strcmp(pf_app_test_screen(), "12-power-menu") != 0) goto fail;
+    }
+
     g_pa_ack = 1;
     g_pa_seen[0] = 0;
     if (finger_on("12-power-menu", "pm.off") != 0) goto fail;
@@ -4713,6 +4737,61 @@ static int dumpable_off(void) {
     return 0;
 }
 
+static int zone_case(const char *dir, const char *zone, const char *want) {
+    char body[160];
+    int n;
+    pf_config_set_dir(dir);
+    n = snprintf(body, sizeof body, "zone=%s\nformat=12h\n", zone ? zone : "");
+    if (n < 0 || (size_t)n >= sizeof body) return -1;
+    if (pf_config_write("time.txt", body, (size_t)n, 0) != 0) return -1;
+    pf_app_test_open_settings_page(1);
+    g_ms += 400;
+    pf_app_idle();
+    return expect_text("set.slideshow.value", want);
+}
+
+/* A bad zone= stays Europe/Berlin. A real IANA name is shown. */
+static int zone_display(const char *saved_dir) {
+    char bad[] = "/tmp/pf1007-asan-zone-XXXXXX";
+    char dot[] = "/tmp/pf1007-asan-zone-XXXXXX";
+    char longz[] = "/tmp/pf1007-asan-zone-XXXXXX";
+    char good[] = "/tmp/pf1007-asan-zone-XXXXXX";
+    char back[] = "/tmp/pf1007-asan-zone-XXXXXX";
+    char keep[512];
+    char over[80];
+    snprintf(keep, sizeof keep, "%s", saved_dir ? saved_dir : "");
+    if (!mkdtemp(bad) || !mkdtemp(dot) || !mkdtemp(longz) || !mkdtemp(good) || !mkdtemp(back))
+        return -1;
+    if (zone_case(bad, "Europe/../Berlin", "Berlin") != 0) return -1;
+    if (zone_case(dot, "Foo.Bar", "Berlin") != 0) return -1;
+    memset(over, 'A', 64);
+    over[64] = 0;
+    if (zone_case(longz, over, "Berlin") != 0) return -1;
+    if (zone_case(good, "America/New_York", "Eastern Time") != 0) return -1;
+    if (zone_case(back, "Europe/Berlin", "Berlin") != 0) return -1;
+    if (keep[0]) pf_config_set_dir(keep);
+    return 0;
+}
+
+/* --screen 08 sets g_pin. The pinned preferences screen still takes a tap. */
+static int pinned_prefs_tap(const char *user, int *inited) {
+    char cfg[] = "/tmp/pf1007-asan-pin08-XXXXXX";
+    if (!mkdtemp(cfg)) return -1;
+    wipe(user);
+    if (pf_prescale_file("out/test-photos/small.jpg", user, "one", "Album") != 0) return -1;
+    if (launch_prefs(cfg, user, inited, 60, 1) != 0) return -1;
+    pf_app_jump("08-preferences");
+    g_ms += 400;
+    pf_app_idle();
+    if (tap_named("08-preferences", "sleep.mode[1]") != 0) return -1;
+    if (strcmp(pf_app_test_screen(), "08n-preferences-never") != 0) {
+        fprintf(stderr, "pinned 08 tap landed %s\n", pf_app_test_screen());
+        g_fail++;
+        return -1;
+    }
+    return 0;
+}
+
 int main(void) {
     int sec_n = 0, sec_fail = 0;
     char user[] = "/tmp/pf1007-asan-user-XXXXXX";
@@ -4852,6 +4931,14 @@ int main(void) {
     }
     if (power_actions(user, defs, &inited) != 0) {
         fprintf(stderr, "landscape power actions failed\n");
+        return 1;
+    }
+    if (zone_display(pf_config_dir()) != 0) {
+        fprintf(stderr, "zone display failed\n");
+        return 1;
+    }
+    if (pinned_prefs_tap(user, &inited) != 0) {
+        fprintf(stderr, "pinned 08 tap failed\n");
         return 1;
     }
     if (wifi_row_states(user, &inited) != 0) {
