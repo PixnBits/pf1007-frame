@@ -945,10 +945,10 @@ static void test_scan_and_connect(const char *root) {
         pf_slide_t *slide = pf_slide_new(1);
         pf_slide_set_link(slide, 1, 1, now);
         pf_slide_set_link(slide, 0, 1, now);
-        CHECK(pf_slide_view(slide, now + 119999) != PF_VIEW_WIFI);
+        CHECK(pf_slide_view(slide, now + 119999) == PF_VIEW_WIFI);
         CHECK(pf_slide_view(slide, now + 120000) == PF_VIEW_WIFI);
         CHECK(strcmp(pf_slide_screen(slide, now + 120000), "20w-no-wifi") == 0);
-        CHECK(pf_slide_view(slide, now + 130000) != PF_VIEW_WIFI);
+        CHECK(pf_slide_view(slide, now + 130000) == PF_VIEW_WIFI);
         pf_slide_free(slide);
     }
 
@@ -2055,6 +2055,25 @@ static void test_saved_disconnected(const char *root) {
     mock_close(&mock);
 }
 
+/* CISO #17: anything but COMPLETED with a non-empty SSID clears the STA cache. */
+static void test_status_clears_sta(void) {
+    pf_wpa_t *w = pf_wpa_new();
+    char ssid[64];
+    CHECK(w != NULL);
+    if (!w) return;
+    CHECK(pf_wpa_test_status_sta(w, "wpa_state=COMPLETED\nssid=Smith Home\n", ssid, sizeof ssid) == 1);
+    CHECK(strcmp(ssid, "Smith Home") == 0);
+    CHECK(pf_wpa_test_status_sta(w, "wpa_state=COMPLETED\nssid=\n", ssid, sizeof ssid) == 0);
+    CHECK(ssid[0] == 0);
+    CHECK(pf_wpa_test_status_sta(w, "wpa_state=COMPLETED\nssid=Smith Home\n", ssid, sizeof ssid) == 1);
+    CHECK(pf_wpa_test_status_sta(w, "wpa_state=COMPLETED\n", ssid, sizeof ssid) == 0);
+    CHECK(ssid[0] == 0);
+    CHECK(pf_wpa_test_status_sta(w, "wpa_state=COMPLETED\nssid=Smith Home\n", ssid, sizeof ssid) == 1);
+    CHECK(pf_wpa_test_status_sta(w, "wpa_state=SCANNING\nssid=Smith Home\n", ssid, sizeof ssid) == 0);
+    CHECK(ssid[0] == 0);
+    pf_wpa_free(w);
+}
+
 static void test_wipe_secrets(void) {
     pf_wpa_t *w = pf_wpa_new();
     CHECK(w != NULL);
@@ -2097,4 +2116,5 @@ void test_wpa(int *n, int *fail) {
     test_open_wifi_while_connected_no_disconnect(root);
     test_saved_disconnected(root);
     test_wipe_secrets();
+    test_status_clears_sta();
 }

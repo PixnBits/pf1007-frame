@@ -84,5 +84,9 @@ void pf_wpa_wipe_secrets(pf_wpa_t *w);
 void pf_wpa_test_plant_secrets(pf_wpa_t *w);
 /* 1 when every byte of those buffers is zero. */
 int pf_wpa_test_secrets_clear(const pf_wpa_t *w);
+#ifdef PF_TEST
+/* Feed one STATUS reply; returns sta_completed, copies sta_ssid. */
+int pf_wpa_test_status_sta(pf_wpa_t *w, const char *msg, char *ssid, size_t n);
+#endif
 
 #endif

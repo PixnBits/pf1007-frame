@@ -560,6 +560,93 @@ Secret file `<config>/secrets/synology.conf`, mode 0600, owner the UI uid. Keys 
 
 Network-up hook: `pf_network_up` in `backend/network.c`. No socket. The frame client calls it from `note_link` once `STATUS` is `COMPLETED`, resolv.conf has appeared or changed, and `pf_sntp_gate` has returned. The creds file was already renamed and `wpa-reapply` already touched before that wait. A failed touch does not call `note_link`. The fake backend does not call it. `svc_main` does not call it. `pf_network_up_count` is for tests.
 
+## Dev input hook
+
+A local unix stream socket that drives the UI through the same tap, text, and power paths as the panel. It is a dev and host tool. `make frame` does not compile it.
+
+`platform/dev_hook.c`, `platform/dev_input.c`, and `platform/dev_hook_ui.c` are not in `FRAME_SRCS`. Each of those files stops the compile with `#error` unless `-DPF_DEV_HOOK` is set. The frame compile line does not pass that define. `tests/check_dev_hook.sh` checks the source list. When `out/frame/pf1007-ui` exists it checks that `nm -a` has no `pf_dev_hook` symbol and `strings` has no `pf1007-dev-hook`. When `out/bin/pf1007-flow` exists it checks that the symbol and the string are present. `make test` passes `--require-dev`, so a missing dev binary fails. A missing frame binary does not fail `make test`. A frame binary `nm` cannot read fails the check.
+
+`tests/check_frame_hook.sh` (`make frame-hook-check`) builds `make frame` and `make frame-dev` when those binaries are missing, then checks them. `out/frame/pf1007-ui` must have no `pf_dev_hook` or other `pf_dev_` symbol, and no `dev-hook.sock`, `pf1007-dev-hook`, `pf_dev_`, or `PF_DEV_SEED` string. `out/frame-dev/pf1007-ui` must have the `pf_dev_hook` symbol and `dev-hook.sock`. A hook object under `out/obj/frame` fails the check.
+
+Build a dev image with the hook:
+
+- `make dev` builds `out/bin/pf1007-flow` with `-DPF_DEV_HOOK`. That path is stable. The binary is the host harness. It is not installed on the device.
+- `make sim` compiles the simulator, `platform/dev_hook.c`, `platform/dev_input.c`, and `platform/dev_hook_ui.c` with the same define. The simulator binary is `out/bin/pf1007-sim` and needs SDL. `platform/sim_sdl.c` still creates `out/sim-run` and calls `pf_dev_hook_ui_open`.
+- `make frame-dev` builds `out/frame-dev/pf1007-ui` with the frame docker image and the armhf static toolchain. Objects are `out/frame-dev/obj/`. The install manifest does not list it. `make frame` does not build it.
+- `make test` builds the same `out/bin/pf1007-flow`.
+- `make frame` has no `-DPF_DEV_HOOK`.
+
+Socket: `$PF_RUN_DIR/dev-hook.sock`, mode 0600, one line in and one line out. The simulator creates `out/sim-run` (mode 0700) and sets `PF_RUN_DIR` to that directory when the variable is unset. It does not create `/run/pf1007`. The flow harness sets `PF_RUN_DIR` inside its own `/tmp/pf1007-flow-*` run directory.
+
+| command | reply |
+|---|---|
+| `tap 640 400` | `ok` |
+| `text example-pass-123` | `ok` |
+| `key POWER short` | `ok` |
+| `key POWER long` | `ok` |
+| `query` | `{"screen":"01-welcome","key":"up"}` |
+| `hold 640 400 2000` | `ok` |
+| `hold2 640 399 700 420 3000` | `ok` |
+| `fault syno unreachable` | `ok` |
+| `fault wifi open` | `ok` |
+| `fault wifi joined Smith Home` | `ok` |
+| `fault wifi connect ok` | `ok` |
+| `fault clock not_set` | `ok` |
+| `fault clear` | `ok` |
+| `seed firstboot` | `ok` |
+| `seed boothold` | `ok` |
+| `seed source synology` | `ok` |
+| `release` | `ok` |
+| `text` plus more than the queue can hold | `err overflow` |
+| `hold` or `hold2` while one hold is active | `err busy` |
+| anything else | `err` |
+
+`tap X Y` is a layout point of the current orientation, not a raw panel pixel. Landscape is 1280×800. Portrait is 800×1280. `query` reports the live screen: `10` while the settings-hold panel is up, `20d-dark-off-note` while the night note is up, otherwise the live id (`20t` over the slideshow, and so on). `key` is `up` until a power command, then `short` or `long`.
+
+`text` is the rest of the line. The reply is `ok` as soon as the bytes are queued. The main loop does not sleep. One byte is injected per hook pump, through the on-screen keys. Upper case takes two ticks: `key.shift`, then the letter. A character that is not on the current layer taps `key.symbols` on one tick and retries on the next. The queue holds 256 bytes. A `text` line that does not fit, including what is already queued, replies `err overflow` and leaves the queue unchanged. A bare `text` queues nothing and replies `ok`. Bytes are injected as typed, including UTF-8 bytes. The host flow harness drains the queue before `type_text` returns, so the next tap still follows the typed text. Stopping the hook drops a queue that has not been injected. It does not clear a fault.
+
+`hold X Y MS` presses one logical point and holds it for `MS` milliseconds. The reply is `ok` immediately. Later ticks press that point, keep it down, and release it when the caller's clock has advanced by `MS`. The press also goes through the hook pointer, so a button long-press runs. `hold2 X1 Y1 X2 Y2 MS` presses two logical points for `MS` milliseconds and does not press that pointer. Two contacts on one button do not fire a long-press. `MS` 0 releases on the following tick. Each coordinate must be in -10000..10000. `MS` must be in 0..300000. A bad number replies `err`. A second `hold` or `hold2` before the release replies `err busy`. The frame feeds `pf_app_mt_frame` (the same multi-touch path as the panel). The flow harness passes sim time through the same pump as the frame. This does not sleep on the main loop.
+
+`fault` overrides the source and Wi-Fi boundary in dev builds only. With no fault set, those paths are unchanged. `fault clear` clears the syno, wifi, and clock overrides and removes `synology.state` when the config directory already exists. The commands do not create a missing config directory. They do not edit `synology.c`.
+
+`fault syno <state>` uses the `pf_synology_state_name` tokens: `ok`, `need_config`, `bad_config`, `no_resolver`, `clock_closed`, `wrong_password`, `auth_failed`, `tls_failed`, `unreachable`, `cancelled`, `fail`, `not_supported`, `gofile`, `storage_full`, `relay_down`. Aliases: `cert_invalid` (tls failure), `self_signed` and `selfsigned` (self-signed result, state file `tls_failed`), `link_expired`, `link_invalid`, and `expired` (auth failure), `no_wifi` (`no_resolver`), `not_set` (clock closed). The link result follows the live mapper: `storage_full` still counts as a successful link and writes `storage_full`; a closed clock returns the clock result and does not write `synology.state`. Any other syno fault writes `synology.state` when the config directory exists. A clock-closed fault wins over a syno fault while it is set. An unknown token replies `err`.
+
+`fault wifi <state>`: `down`, `no_wifi`, and `link_down` force link down; `radio` and `radio_down` fail scan start and report the radio down; `empty`, `none`, and `no_networks` finish a scan with no rows; `open` injects one open AP named `example-open`; `hidden` injects one hidden AP; `no_dhcp` and `no_address` replace a delivered connect result with unreachable (the fake backend's connect call returns that status); `no_ntp` is stored. On the frame it does not by itself change the connect result. The host flow blocks SNTP with `pf_sntp_block`, and a join that ends unreachable while that block is set shows "Can't set the clock". `joined <ssid>` reports link up and that SSID from `be_wifi_status` without a wpa handshake. The SSID is the rest of the line (spaces allowed), 1–32 characters from letters, digits, space, and hyphen. `Smith Home` is the spec example. An empty SSID, a quote, a leading or trailing space, or any other character replies `err`. `fault wifi connect ok|wrong|unreachable` is a separate mode. It does not clear a scan fault or `joined`. While it is set, `be_wifi_connect` and `be_wifi_forget` return without calling wpa_supplicant. `ok` reports link up for the requested SSID after the connecting screen has been up (about 400 ms). `wrong` is a wrong password. `unreachable` is no address. Cancel before that finishes drops the pending result and leaves the previous link. On frame-dev, any armed wifi fault also fakes connect and forget when no explicit connect mode is set: `example-pass-123` and an empty password succeed, and any other password is wrong. The host runner does not get that default. `fault clear` drops the connect mode with the other wifi faults.
+
+`fault clock <state>`: `not_set`, `closed`, and `clock_closed` make the next link check return clock-closed without replacing the process clock hooks. `night` is stored. On frame-dev a centre tap while that fault is set shows `20d-dark-off-note` and does not open the day bar. The host flow harness calls `pf_app_test_night_touch` for the same note.
+
+`seed firstboot` sets `setup_done` to 0. `seed boothold` holds the splash on B1 after load finishes, in a dev build only. It does not need a config directory. `release` clears that hold. A two-finger recovery hold still reaches screen 11 without `release`. `seed source none` writes an empty `sources.txt`, so a later init does not plant `example-nas`. `seed source synology` writes one Smith Photos row (`smithphotos`, host `smithphotos.quickconnect.to`). `seed source <token>` writes one row whose id, kind, and title are that token. The token is 1–32 characters from `[A-Za-z0-9_-]`. `err` when the config directory is missing or the write fails. `boothold` does not write config.
+
+`PF_DEV_SEED` is the same seed without a socket. The simulator, frame-dev, and the flow harness apply it after the config directory exists. Unset does nothing. A value that contains a slash, or names an existing file and has no comma or semicolon, is a file of lines. The file is opened with `O_NOFOLLOW`, then `fstat` on that descriptor. A symlink, a non-regular file, a file not owned by the effective uid, or a group- or world-writable file is refused and its bytes are not applied. Each accepted line is `seed ...`, or `firstboot`, or `source <token>`. Otherwise the value is split on commas and semicolons (`firstboot,source none`). A line that cannot be applied does not stop the process. Stopping the hook does not undo a seed.
+
+```
+PF_RUN_DIR=out/sim-run ./out/bin/pf1007-sim
+printf 'query\n' | nc -U "$PF_RUN_DIR/dev-hook.sock"
+printf 'tap 640 400\n' | socat - UNIX-CONNECT:"$PF_RUN_DIR/dev-hook.sock"
+printf 'text Smith\n' | nc -U "$PF_RUN_DIR/dev-hook.sock"
+printf 'key POWER long\n' | nc -U "$PF_RUN_DIR/dev-hook.sock"
+python3 -c 'import socket; s=socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.connect("out/sim-run/dev-hook.sock"); s.sendall(b"query\n"); print(s.recv(256).decode())'
+```
+
+`make dev` then the same socket under whatever `PF_RUN_DIR` that process uses. The flow harness sets `PF_RUN_DIR` inside its own `/tmp/pf1007-flow-*` run directory and removes it on exit, so drive `out/bin/pf1007-flow` only while that directory still exists. The simulator keeps `out/sim-run`.
+
+`make frame-dev` is the same UI as `make frame` (real framebuffer, touch, and wpa) with the hook compiled in. Copy `out/frame-dev/pf1007-ui` onto the frame and run it after `/dev/fb0` is up and the shipped UI has released the framebuffer. Run it as the non-root UI user. With `PF_RUN_DIR` unset, the process creates a private directory with `mkdtemp` (mode 0700, under `/tmp`) and sets `PF_RUN_DIR` to that path. Ready, heartbeat, healthy, priv requests, the wpa client directory, and the hook socket all use it. Startup prints the socket path on stderr: `pf1007: dev hook listening on <path>`. A `PF_RUN_DIR` you set must already exist. It must be a directory owned by the effective uid, mode 0700, and not a symlink (`lstat`). A missing directory is not created. The socket is `<that-directory>/dev-hook.sock` (mode 0600). `bind` runs under `umask(077)`. The loop pumps the socket on every iteration. The wait is capped at 80 ms, or 50 ms while a text queue or a `hold` or `hold2` is outstanding, on both frame-dev and the simulator. The shipped frame keeps its 1000 ms cap and does not compile this socket.
+
+```
+/path/to/pf1007-ui
+# stderr: pf1007: dev hook listening on /tmp/pf1007-run-Ab12xy/dev-hook.sock
+printf 'query\n' | nc -U /tmp/pf1007-run-Ab12xy/dev-hook.sock
+printf 'tap 640 400\n' | nc -U /tmp/pf1007-run-Ab12xy/dev-hook.sock
+printf 'text Smith\n' | nc -U /tmp/pf1007-run-Ab12xy/dev-hook.sock
+printf 'key POWER short\n' | nc -U /tmp/pf1007-run-Ab12xy/dev-hook.sock
+```
+
+`tap X Y` is still a layout point of the current orientation. The frame's landscape display is `LV_DISPLAY_ROTATION_270`, and LVGL rotates the point the pointer callback returns, so a landscape tap stores `pf_lvgl_rot270_pixel` of that point (unrotated framebuffer width 800). Portrait sets LVGL rotation to 0 and stores the 800×1280 layout point as given. The simulator's rotation is 0, so it stores the layout point. This repo does not copy the binary onto the device and does not put it in `tools/frame/install.manifest`.
+
+The flow harness calls the same parser in-process (`pf_dev_hook_exec`) so `make test` does not depend on socket timing. One unit test in `pf1007-test` speaks the socket.
+
+A flow the product does not implement is listed in `tests/flows/known-failing.txt`. The rule, the summary line, and the growth check are in `docs/flows/README.md`.
+
 ## Shipped and dev builds
 
 Item 8, decision N: no USB root console in the shipped image. A USB serial root shell exists only in dev and test images. This repo does not compile that shell in or out. Frame owns the image difference.
@@ -572,7 +659,8 @@ Item 8, decision N: no USB root console in the shipped image. A USB serial root 
 | `PF_TIMESET_TEST` | not defined on the frame helper or the UI | host `out/bin/pf1007-timeset` only. `pf1007-timeset-prod` and the frame helper omit it. |
 | ready file | written after handoff, once the main loop is servicing | `--screen` and the screenshot binary do not write it. `platform/ready.c` is not in `SCREEN_SRCS`, `SIM_SRCS`, or `ASAN_SRCS`. |
 | heartbeat, healthy, watchdog | frame binary, main loop and one thread | `platform/supervise.c` is not in screenshots, sim, or asan. `--screen` heartbeats and does not write healthy. |
-| `pf1007-screens`, `pf1007-sim`, `pf1007-test`, `pf1007-asan`, host `out/bin/pf1007-prescale` | not copied by `make frame` | host / dev only. The device prescaler is `out/frame/pf1007-prescale`. |
+| `pf1007-screens`, `pf1007-sim`, `pf1007-test`, `pf1007-asan`, `pf1007-flow`, host `out/bin/pf1007-prescale` | not copied by `make frame` | host / dev only. The device prescaler is `out/frame/pf1007-prescale`. |
+| dev input hook (`pf_dev_hook_start`, string `pf1007-dev-hook`, socket `dev-hook.sock`, any `pf_dev_` or `PF_DEV_SEED` string) | absent from `out/frame/pf1007-ui` | not in `FRAME_SRCS`. The frame compile has no `-DPF_DEV_HOOK`. `tests/check_dev_hook.sh` checks the source list and, when the binary exists, `nm` and `strings`. `make frame-dev` writes `out/frame-dev/pf1007-ui`, which has the hook. `make frame-hook-check` checks both binaries, including `pf_dev_` and `PF_DEV_SEED` in the shipped binary. |
 | USB serial root shell | not in this repo | dev and test images only |
 
 stderr lines are prefixed `pf1007:`. They must go to the journal or the serial console, never to `/dev/fb0`. Logs must not contain a password, a session id, or a share link. A source check logs `pf1007: source result=<name> host=<host>` and nothing else from the link. The fetcher does not log the share link or the password (`docs/NETWORK.md`). Restart logs `pf1007: restart`. Power-off logs `pf1007: power off`. Factory reset logs `pf1007: factory reset`. Rollback logs `pf1007: rollback`. A missed acknowledgement logs `pf1007: reboot failed`, `pf1007: poweroff failed`, `pf1007: factory reset failed`, or `pf1007: rollback failed`. A resumed erase logs `pf1007: reset resume`. None of those lines include a secret.

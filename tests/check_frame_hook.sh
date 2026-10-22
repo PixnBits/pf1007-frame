@@ -1,0 +1,116 @@
+#!/bin/sh
+# out/frame/pf1007-ui has no dev hook. out/frame-dev/pf1007-ui has the socket.
+# Missing binaries are built here. Do not call `make frame-hook-check` from
+# this script: that target already builds both, then runs this file.
+# A binary nm cannot read is a failure.
+set -eu
+cd "$(dirname "$0")/.."
+
+if make -s print-frame-srcs | grep -E '(^|/)dev_hook.*\.c$|(^|/)dev_input\.c$' >/dev/null; then
+    echo "dev hook source is in FRAME_SRCS"
+    exit 1
+fi
+
+if grep -q frame-dev tools/frame/install.manifest; then
+    echo "frame-dev is in tools/frame/install.manifest"
+    exit 1
+fi
+
+ship=out/frame/pf1007-ui
+dev=out/frame-dev/pf1007-ui
+if [ ! -f "$ship" ]; then
+    make frame
+fi
+if [ ! -f "$dev" ]; then
+    make frame-dev
+fi
+if [ ! -f "$ship" ] || [ ! -f "$dev" ]; then
+    echo "missing $ship or $dev"
+    exit 1
+fi
+
+mkdir -p out
+lacks() {
+    bin=$1
+    if ! nm -a "$bin" > out/frame-hook-nm.txt 2> out/frame-hook-nm.err; then
+        echo "nm cannot read $bin"
+        cat out/frame-hook-nm.err
+        rm -f out/frame-hook-nm.txt out/frame-hook-nm.err
+        exit 1
+    fi
+    if grep -q pf_dev_hook out/frame-hook-nm.txt; then
+        echo "hook symbol in $bin"
+        rm -f out/frame-hook-nm.txt out/frame-hook-nm.err
+        exit 1
+    fi
+    if grep -q pf_dev_ out/frame-hook-nm.txt; then
+        echo "pf_dev_ symbol in $bin"
+        rm -f out/frame-hook-nm.txt out/frame-hook-nm.err
+        exit 1
+    fi
+    rm -f out/frame-hook-nm.txt out/frame-hook-nm.err
+    if strings "$bin" | grep -q 'dev-hook.sock'; then
+        echo "dev-hook.sock in $bin"
+        exit 1
+    fi
+    if strings "$bin" | grep -q pf1007-dev-hook; then
+        echo "pf1007-dev-hook in $bin"
+        exit 1
+    fi
+    if strings "$bin" | grep -q pf_dev_; then
+        echo "pf_dev_ string in $bin"
+        exit 1
+    fi
+    if nm -a "$bin" 2>/dev/null | grep -q pf_type_bounds_test; then
+        echo "pf_type_bounds_test symbol in $bin"
+        exit 1
+    fi
+    if strings "$bin" | grep -q pf_type_bounds_test; then
+        echo "pf_type_bounds_test string in $bin"
+        exit 1
+    fi
+    if strings "$bin" | grep -q PF_DEV_SEED; then
+        echo "PF_DEV_SEED in $bin"
+        exit 1
+    fi
+}
+
+has() {
+    bin=$1
+    if ! nm -a "$bin" > out/frame-hook-nm.txt 2> out/frame-hook-nm.err; then
+        echo "nm cannot read $bin"
+        cat out/frame-hook-nm.err
+        rm -f out/frame-hook-nm.txt out/frame-hook-nm.err
+        exit 1
+    fi
+    if ! grep -q pf_dev_hook out/frame-hook-nm.txt; then
+        echo "hook symbol missing in $bin"
+        rm -f out/frame-hook-nm.txt out/frame-hook-nm.err
+        exit 1
+    fi
+    rm -f out/frame-hook-nm.txt out/frame-hook-nm.err
+    if ! strings "$bin" | grep -q 'dev-hook.sock'; then
+        echo "dev-hook.sock missing in $bin"
+        exit 1
+    fi
+}
+
+lacks "$ship"
+has "$dev"
+
+if [ -d out/obj/frame ]; then
+    found=$(find out/obj/frame \( -name 'dev_hook*.o' -o -name 'dev_input.o' \) -print)
+    if [ -n "$found" ]; then
+        echo "hook object under out/obj/frame"
+        printf '%s\n' "$found"
+        exit 1
+    fi
+fi
+
+if [ -d out/frame-dev/obj ] && [ ! -f out/frame-dev/obj/platform/dev_hook.o ]; then
+    echo "missing out/frame-dev/obj/platform/dev_hook.o"
+    exit 1
+fi
+
+echo "frame-hook-check ok"
+exit 0

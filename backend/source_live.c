@@ -2,6 +2,9 @@
 #include "source_live.h"
 
 #include "config.h"
+#ifdef PF_DEV_HOOK
+#include "dev_hook.h"
+#endif
 #include "share_link.h"
 #include "share_secret.h"
 #include "src/net/clock.h"
@@ -222,6 +225,17 @@ be_status_t pf_source_live_check_link(const char *url, const char *password) {
     apply_point(cfg);
     choose_photo(cfg);
     snprintf(g_photo, sizeof g_photo, "%s", cfg->photo_dir);
+#ifdef PF_DEV_HOOK
+    {
+        int link = 0;
+        if (pf_dev_fault_take_link(&link)) {
+            wipe_mem(cfg->password, sizeof cfg->password);
+            free(cfg);
+            finish_immediate((be_link_result_t)link, g_pend_host);
+            return BE_OK;
+        }
+    }
+#endif
     if (pthread_create(&g_th, NULL, worker, cfg) != 0) {
         wipe_mem(cfg->password, sizeof cfg->password);
         free(cfg);
@@ -470,6 +484,12 @@ be_status_t pf_source_live_status(const char *id, be_source_status_t *out) {
     else if (owns && file.kind == PF_STATUS_CORRUPT) sync = BE_SYNC_PROBLEM;
     else if (owns && known && strcmp(file.state, "ok") != 0 && file.state[0]) sync = BE_SYNC_PROBLEM;
     else sync = BE_SYNC_READY;
+#ifdef PF_DEV_HOOK
+    /* A seeded source with no fault stays Ready. An armed failure stays a
+       problem even when the fetcher rewrites the file. */
+    if (owns && pf_dev_seed_healthy()) sync = BE_SYNC_READY;
+    else if (owns && pf_dev_fault_sync_problem() == 1) sync = BE_SYNC_PROBLEM;
+#endif
     if (owns) read_link_tail(&has_pw, out->link_tail, sizeof out->link_tail);
     if (owns && g_photo[0] &&
         (sync == BE_SYNC_READY || sync == BE_SYNC_FULL || sync == BE_SYNC_PROBLEM ||

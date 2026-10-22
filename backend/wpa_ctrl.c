@@ -1131,7 +1131,8 @@ static void on_status(pf_wpa_t *w, const char *msg) {
     if (completed && ssid[0]) {
         w->sta_completed = 1;
         snprintf(w->sta_ssid, sizeof w->sta_ssid, "%s", ssid);
-    } else if (!completed) {
+    } else {
+        /* Anything but COMPLETED with a non-empty SSID drops the cached STA. */
         w->sta_completed = 0;
         w->sta_ssid[0] = 0;
     }
@@ -1534,3 +1535,13 @@ be_status_t pf_wpa_forget(pf_wpa_t *w, const char *ssid) {
     wipe_bytes(hex, sizeof hex);
     return BE_OK;
 }
+
+#ifdef PF_TEST
+/* Feed one STATUS reply. 1 when the cached STA is COMPLETED with an SSID. */
+int pf_wpa_test_status_sta(pf_wpa_t *w, const char *msg, char *ssid, size_t n) {
+    if (!w) return -1;
+    on_status(w, msg);
+    if (ssid && n) snprintf(ssid, n, "%s", w->sta_ssid);
+    return w->sta_completed;
+}
+#endif

@@ -28,6 +28,11 @@
 #include <sys/mman.h>
 #include <sys/timerfd.h>
 
+#ifdef PF_DEV_HOOK
+#include "dev_hook.h"
+#include "dev_hook_ui.h"
+#endif
+
 static lv_display_t *g_disp;
 static uint8_t *g_fb;
 static int g_fb_w, g_fb_h, g_fb_stride;
@@ -180,6 +185,12 @@ int main(int argc, char **argv) {
         pf_screen_list_print();
         return PF_EXIT_OK;
     }
+#ifdef PF_DEV_HOOK
+    if (pf_dev_hook_ui_prepare() != 0) {
+        fprintf(stderr, "pf1007: dev hook failed\n");
+        return PF_EXIT_FATAL;
+    }
+#endif
     /* --screen is a dev pin. It must not publish ready. */
     if (cli.screen) pf_ready_set_dev_only(1);
     config = cli.config_dir;
@@ -220,6 +231,10 @@ int main(int argc, char **argv) {
     pfd = open_named("axp20x-pek");
     pf_power_init(&power);
     pf_app_init(config, cli.photo_dir);
+#ifdef PF_DEV_HOOK
+    /* Boot reads setup_done. A seed applied after boot_begin never reaches 01. */
+    pf_dev_hook_apply_env_seed();
+#endif
     bl = pf_backlight_sysfs(NULL);
     if (!bl) fprintf(stderr, "pf1007: backlight unavailable\n");
     pf_app_set_backlight(bl);
@@ -267,10 +282,23 @@ int main(int argc, char **argv) {
             pf_supervise_free(sup);
             return fail_line(PF_EXIT_FATAL);
         }
+#ifdef PF_DEV_HOOK
+        if (pf_dev_hook_ui_open_prepared() != 0) {
+            fprintf(stderr, "pf1007: dev hook failed\n");
+            pf_app_shutdown();
+            pf_synology_service_stop();
+            pf_supervise_shutdown(sup);
+            pf_supervise_free(sup);
+            return PF_EXIT_FATAL;
+        }
+#endif
 
     while (!g_quit && exit_code == PF_EXIT_OK) {
         uint32_t extra = pf_loop_wait_ms(pf_app_next_ms(), pf_power_next_ms(&power, now_ms()));
         uint32_t wait = pf_poll_bound_ms(pf_loop_wait_ms(lv_next, extra));
+#ifdef PF_DEV_HOOK
+        if (wait > pf_dev_hook_poll_ms()) wait = pf_dev_hook_poll_ms();
+#endif
         struct pollfd fds[7];
         int np = 0;
         int ix_touch = -1, ix_power = -1, ix_timer = -1, ix_wake = -1, ix_watch = -1;
@@ -385,6 +413,9 @@ int main(int argc, char **argv) {
             pf_app_wpa_drain();
         a = pf_power_tick(&power, now_ms());
         if (a == PF_PWR_LONG) pf_app_power(2);
+#ifdef PF_DEV_HOOK
+        pf_dev_hook_ui_pump();
+#endif
         lv_next = lv_timer_handler();
         pf_app_idle();
         pf_ready_on_present(pf_app_past_splash());
@@ -395,6 +426,9 @@ int main(int argc, char **argv) {
     pf_synology_service_stop();
     pf_supervise_shutdown(sup);
     pf_supervise_free(sup);
+#ifdef PF_DEV_HOOK
+    pf_dev_hook_ui_close();
+#endif
     pf_ready_on_exit();
     if (g_quit) _exit(PF_EXIT_OK);
     return exit_code;

@@ -217,6 +217,27 @@ static void test_splash(void) {
     pf_splash_tick(s, 500, 500, 0);
     CHECK(pf_splash_hold_live(s) == 0);
     CHECK(pf_splash_phase(s) != PF_SPLASH_RECOVERY);
+
+    /* begin() clears the flag. Load finished still stays on B1. */
+    pf_splash_begin(s, 0);
+    pf_splash_set_boothold(s, 1);
+    pf_splash_tick(s, 0, 0, 1);
+    CHECK(pf_splash_phase(s) != PF_SPLASH_DONE);
+    pf_splash_tick(s, 1000, 1000, 1);
+    CHECK(pf_splash_phase(s) == PF_SPLASH_B1);
+    pf_splash_tick(s, 20000, 20000, 1);
+    CHECK(pf_splash_phase(s) == PF_SPLASH_B1);
+    pf_splash_set_boothold(s, 0);
+    pf_splash_tick(s, 20000, 20000, 1);
+    CHECK(pf_splash_phase(s) == PF_SPLASH_DONE);
+
+    /* A two-finger recovery hold still leaves while the flag is set. */
+    pf_splash_begin(s, 0);
+    pf_splash_set_boothold(s, 1);
+    pf_splash_fingers(s, 0, 1, 10, 10, 1);
+    pf_splash_fingers(s, 0, 2, 400, 400, 1);
+    pf_splash_tick(s, 10000, 10000, 1);
+    CHECK(pf_splash_phase(s) == PF_SPLASH_RECOVERY);
     pf_splash_free(s);
 }
 
@@ -785,7 +806,7 @@ static void test_sample_chip(void) {
     CHECK(pf_slide_view(s, 200000) == PF_VIEW_SAMPLE);
     CHECK(pf_slide_zone_tap(s, 200500, 640, 10) == PF_TAP_BAR_SHOW);
     CHECK(pf_slide_view(s, 200500) == PF_VIEW_BAR);
-    CHECK(strcmp(pf_slide_screen(s, 200500), "20x-sample-photos-bar") == 0);
+    CHECK(strcmp(pf_slide_screen(s, 200500), "20t-tap-controls") == 0);
     CHECK(pf_slide_tick(s, 210000) == 1);
     CHECK(pf_slide_view(s, 210000) == PF_VIEW_PHOTO);
     CHECK(strcmp(pf_slide_screen(s, 210000), "20-slideshow") == 0);

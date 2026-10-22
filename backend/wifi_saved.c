@@ -99,25 +99,3 @@ int pf_wifi_conf_has_ssid(const char *ssid) {
     return hit;
 }
 
-int pf_wifi_conf_first_ssid(char *out, size_t n) {
-    char buf[4096];
-    char *save = NULL;
-    char *line;
-    int rc = -1;
-    if (out && n) out[0] = 0;
-    if (!out || n < 2) return -1;
-    if (read_conf(buf, sizeof buf) != 0) {
-        wipe(buf, sizeof buf);
-        return -1;
-    }
-    line = strtok_r(buf, "\n", &save);
-    while (line) {
-        if (strncmp(line, "ssid_hex=", 9) == 0 && decode_ssid(line + 9, out, n) == 0) {
-            rc = 0;
-            break;
-        }
-        line = strtok_r(NULL, "\n", &save);
-    }
-    wipe(buf, sizeof buf);
-    return rc;
-}

@@ -8,6 +8,7 @@
 #include "src/net/tls.h"
 #include "src/sources/synology.h"
 #include "tests/mock_net.h"
+#include "tmp_sweep.h"
 
 #include "mbedtls/sha256.h"
 #include "mbedtls/x509_crt.h"
@@ -1690,6 +1691,8 @@ static void test_published_hashes(void) {
         free(buf);
     }
     missing = system("getent group pf1007 >/dev/null 2>&1");
+    pf_tmp_note("/tmp/pf1007-install-check.out");
+    pf_tmp_note("/tmp/pf1007-install-check.err");
     st = system(
         "sh tools/frame/install-timeset.sh --check >/tmp/pf1007-install-check.out 2>/tmp/pf1007-install-check.err");
     CHECK(WIFEXITED(st));

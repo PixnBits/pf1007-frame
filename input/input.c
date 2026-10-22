@@ -60,6 +60,15 @@ void pf_lvgl_rot270_point(int px, int py, int hor_res, int *lx, int *ly) {
     if (ly) *ly = hor_res - px - 1;
 }
 
+void pf_hook_layout_point(int x, int y, int portrait, int rot270, int hor, int *sx, int *sy) {
+    if (!portrait && rot270) {
+        pf_lvgl_rot270_pixel(x, y, hor, sx, sy);
+        return;
+    }
+    if (sx) *sx = x;
+    if (sy) *sy = y;
+}
+
 const char *pf_input_match_name(const pf_named_dev_t *devs, int n, const char *want) {
     int i;
     if (!devs || !want) return NULL;
