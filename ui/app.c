@@ -241,6 +241,38 @@ static int wifi_list_live(void) {
     return c == PF_WIFI_02 || c == PF_WIFI_36;
 }
 
+#ifdef PF_DEV_HOOK
+/* One visible WPA2 row. Older cached SSIDs stay out of the list. */
+static void keep_secured_row(void) {
+    char want[64];
+    int sec = 0, hidden = 1, rows = 0, i, w = 0;
+    if (pf_dev_fault_wifi() != PF_DEV_WIFI_SECURED) return;
+    if (!pf_dev_fault_wifi_scan(want, sizeof want, &sec, &hidden, &rows)) return;
+    if (rows != 1 || hidden || sec != BE_SEC_WPA2 || !want[0]) return;
+    for (i = 0; i < g_nrows; i++) {
+        if (strcmp(g_rows[i].ssid, want) != 0) continue;
+        if (w != i) g_rows[w] = g_rows[i];
+        g_rows[w].sec = BE_SEC_WPA2;
+        g_rows[w].disabled = 0;
+        g_rows[w].reason[0] = 0;
+        g_rows[w].stale = 0;
+        if (g_rows[w].dbm >= 0) g_rows[w].dbm = -50;
+        g_rows[w].level = pf_wifi_level(g_rows[w].dbm);
+        w = 1;
+        break;
+    }
+    if (w == 0) {
+        memset(&g_rows[0], 0, sizeof g_rows[0]);
+        snprintf(g_rows[0].ssid, sizeof g_rows[0].ssid, "%s", want);
+        g_rows[0].sec = BE_SEC_WPA2;
+        g_rows[0].dbm = -50;
+        g_rows[0].level = pf_wifi_level(-50);
+        w = 1;
+    }
+    g_nrows = 1;
+}
+#endif
+
 static void wifi_rows_load(void) {
     int pages;
     g_nrows = 0;
@@ -248,6 +280,9 @@ static void wifi_rows_load(void) {
     g_nrows = pf_wifi_sched_rows(g_wifi, g_rows, 32);
     if (g_nrows < 0) g_nrows = 0;
     if (g_nrows > 32) g_nrows = 32;
+#ifdef PF_DEV_HOOK
+    keep_secured_row();
+#endif
     if (g_page < 0) g_page = 0;
     pages = g_nrows > 0 ? (g_nrows + 3) / 4 : 1;
     if (g_page >= pages) g_page = pages - 1;
@@ -4192,6 +4227,22 @@ const char *pf_app_hook_screen(void) {
         return "30p2";
     return pf_app_test_live();
 }
+
+#ifdef PF_DEV_HOOK
+int pf_app_hook_wifi_rows(struct pf_dev_hook_wifi_row *out, int cap) {
+    int i, n = 0;
+    if (!wifi_list_live()) return 0;
+    wifi_rows_load();
+    if (!out || cap <= 0) return 0;
+    for (i = 0; i < g_nrows && n < cap; i++) {
+        if (!g_rows[i].ssid[0]) continue;
+        snprintf(out[n].ssid, sizeof out[n].ssid, "%s", g_rows[i].ssid);
+        out[n].sec = g_rows[i].sec != BE_SEC_OPEN;
+        n++;
+    }
+    return n;
+}
+#endif
 
 void pf_app_test_night_touch(void) {
     g_night_note = 1;

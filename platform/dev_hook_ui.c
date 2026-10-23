@@ -122,6 +122,7 @@ int pf_dev_hook_ui_open(const char *dir) {
     pf_dev_hook_set_key(hook_key);
     pf_dev_hook_set_hold(hook_hold);
     pf_dev_hook_set_screen(pf_app_hook_screen);
+    pf_dev_hook_set_wifi(pf_app_hook_wifi_rows);
     if (pf_dev_hook_start(dir) != 0) return -1;
     pf_dev_hook_apply_env_seed();
     return 0;

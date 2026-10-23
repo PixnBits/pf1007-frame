@@ -33,6 +33,15 @@ void pf_dev_hook_set_text(void (*fn)(const char *utf8));
 void pf_dev_hook_set_key(void (*fn)(const char *how));
 void pf_dev_hook_set_screen(const char *(*fn)(void));
 
+typedef struct pf_dev_hook_wifi_row {
+    char ssid[64];
+    int sec; /* 0 open, 1 secured */
+} pf_dev_hook_wifi_row_t;
+
+/* Visible rows in display order. Return how many were written. */
+typedef int (*pf_dev_hook_wifi_fn)(pf_dev_hook_wifi_row_t *out, int cap);
+void pf_dev_hook_set_wifi(pf_dev_hook_wifi_fn fn);
+
 /* Queued text bytes. peek does not remove the byte. */
 int pf_dev_hook_text_pending(void);
 int pf_dev_hook_text_peek(unsigned char *c);
@@ -59,7 +68,9 @@ enum {
     PF_DEV_WIFI_NO_DHCP = 6,
     PF_DEV_WIFI_NO_NTP = 7,
     /* Joined without a wpa handshake. Dev builds only. */
-    PF_DEV_WIFI_JOINED = 8
+    PF_DEV_WIFI_JOINED = 8,
+    /* One visible WPA2 row. Coexists with joined. Dev builds only. */
+    PF_DEV_WIFI_SECURED = 9
 };
 
 int pf_dev_fault_wifi(void);
@@ -79,10 +90,11 @@ int pf_dev_fault_wifi_connect_ms(void);
 void be_wifi_fake_reset(void);
 /* 1 while `seed boothold` is held. `release` clears it. */
 int pf_dev_boot_hold(void);
-/* 1 when `fault wifi joined` is armed. Copies the SSID when ssid is set. */
+/* 1 when `fault wifi joined` is armed, including while a secured row is
+   also armed. Copies the SSID when ssid is set. */
 int pf_dev_fault_wifi_joined(char *ssid, size_t cap);
 /* 1 when a scan fault replaces the result. *n is 0 or 1.
-   *sec is a be_sec_t value. */
+   *sec is a be_sec_t value. A secured row is one visible WPA2 AP. */
 int pf_dev_fault_wifi_scan(char *ssid, size_t cap, int *sec, int *hidden, int *n);
 /* 1 when a syno or clock-closed fault replaces the link result.
    *link is a be_link_result_t value. Writes or removes synology.state

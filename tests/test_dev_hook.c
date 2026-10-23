@@ -18,7 +18,18 @@ static int g_x, g_y, g_taps;
 static char g_text[64];
 static char g_how[16];
 static int g_hn, g_hdown, g_hup, g_hx, g_hy;
-static const char *screen_fn(void) { return "01-welcome"; }
+static const char *g_screen_name = "01-welcome";
+static const char *screen_fn(void) { return g_screen_name; }
+static pf_dev_hook_wifi_row_t g_qrows[8];
+static int g_qnrows;
+static int wifi_rows_fn(pf_dev_hook_wifi_row_t *out, int cap) {
+    int i, n = g_qnrows;
+    if (!out || cap <= 0) return 0;
+    if (n > cap) n = cap;
+    if (n < 0) n = 0;
+    for (i = 0; i < n; i++) out[i] = g_qrows[i];
+    return n;
+}
 static void on_tap(int x, int y) { g_x = x; g_y = y; g_taps++; }
 static void on_text(const char *s) { snprintf(g_text, sizeof g_text, "%s", s ? s : ""); }
 static void on_key(const char *how) { snprintf(g_how, sizeof g_how, "%s", how ? how : ""); }
@@ -98,6 +109,7 @@ void test_dev_hook(int *n, int *fail) {
     CHECK(mkdtemp(dir) != NULL);
     snprintf(path, sizeof path, "%s/dev-hook.sock", dir);
     pf_dev_hook_set_screen(screen_fn);
+    pf_dev_hook_set_wifi(wifi_rows_fn);
     pf_dev_hook_set_tap(on_tap);
     pf_dev_hook_set_text(on_text);
     pf_dev_hook_set_key(on_key);
@@ -335,6 +347,113 @@ void test_dev_hook(int *n, int *fail) {
     CHECK(pf_dev_fault_wifi_connect_ms() == 400);
     CHECK(pf_dev_fault_clock_closed() == 0);
     CHECK(pf_dev_fault_take_link(NULL) == 0);
+    {
+        char ssid[64];
+        char joined[64];
+        char line[96];
+        int sec = -1, hidden = -1, rows = -1;
+        CHECK(exec_line("fault wifi joined Smith Home", buf, sizeof buf) == 0);
+        CHECK(pf_dev_fault_wifi() == PF_DEV_WIFI_JOINED);
+        CHECK(exec_line("fault wifi secured", buf, sizeof buf) != 0);
+        CHECK(strcmp(buf, "err") == 0);
+        CHECK(exec_line("fault wifi secured \"Example Net\"", buf, sizeof buf) != 0);
+        CHECK(exec_line("fault wifi secured Example Net ", buf, sizeof buf) != 0);
+        CHECK(exec_line("fault wifi secured Example_Net", buf, sizeof buf) != 0);
+        CHECK(exec_line("fault wifi secured Example\tNet", buf, sizeof buf) != 0);
+        CHECK(exec_line("fault wifi  secured Example Net", buf, sizeof buf) != 0);
+        memset(ssid, 'B', 33);
+        ssid[33] = 0;
+        snprintf(line, sizeof line, "fault wifi secured %s", ssid);
+        CHECK(exec_line(line, buf, sizeof buf) != 0);
+        CHECK(strcmp(buf, "err") == 0);
+        CHECK(pf_dev_fault_wifi() == PF_DEV_WIFI_JOINED);
+        joined[0] = 0;
+        CHECK(pf_dev_fault_wifi_joined(joined, sizeof joined) == 1);
+        CHECK(strcmp(joined, "Smith Home") == 0);
+        CHECK(pf_dev_fault_wifi_scan(ssid, sizeof ssid, &sec, &hidden, &rows) == 0);
+        CHECK(exec_line("fault wifi secured Example Net", buf, sizeof buf) == 0);
+        CHECK(strcmp(buf, "ok") == 0);
+        CHECK(pf_dev_fault_wifi() == PF_DEV_WIFI_SECURED);
+        CHECK(pf_dev_fault_wifi_joined(joined, sizeof joined) == 1);
+        CHECK(strcmp(joined, "Smith Home") == 0);
+        sec = hidden = rows = -1;
+        ssid[0] = 0;
+        CHECK(pf_dev_fault_wifi_scan(ssid, sizeof ssid, &sec, &hidden, &rows) == 1);
+        CHECK(rows == 1 && hidden == 0 && sec == BE_SEC_WPA2);
+        CHECK(strcmp(ssid, "Example Net") == 0);
+        CHECK(exec_line("fault wifi joined Smith Home 2", buf, sizeof buf) == 0);
+        CHECK(pf_dev_fault_wifi() == PF_DEV_WIFI_SECURED);
+        CHECK(pf_dev_fault_wifi_joined(joined, sizeof joined) == 1);
+        CHECK(strcmp(joined, "Smith Home 2") == 0);
+        CHECK(pf_dev_fault_wifi_scan(ssid, sizeof ssid, &sec, &hidden, &rows) == 1);
+        CHECK(strcmp(ssid, "Example Net") == 0 && hidden == 0 && sec == BE_SEC_WPA2);
+        CHECK(exec_line("fault wifi secured Example Net ", buf, sizeof buf) != 0);
+        CHECK(pf_dev_fault_wifi() == PF_DEV_WIFI_SECURED);
+        CHECK(pf_dev_fault_wifi_joined(joined, sizeof joined) == 1);
+        CHECK(strcmp(joined, "Smith Home 2") == 0);
+        CHECK(strcmp(ssid, "Example Net") == 0);
+        CHECK(exec_line("fault wifi connect ok", buf, sizeof buf) == 0);
+        CHECK(pf_dev_fault_wifi_connect() == PF_DEV_CONN_OK);
+        CHECK(pf_dev_fault_wifi() == PF_DEV_WIFI_SECURED);
+        CHECK(pf_dev_fault_wifi_joined(NULL, 0) == 1);
+        CHECK(exec_line("fault clear", buf, sizeof buf) == 0);
+        CHECK(pf_dev_fault_wifi_joined(NULL, 0) == 0);
+        CHECK(pf_dev_fault_wifi_scan(NULL, 0, NULL, NULL, NULL) == 0);
+        CHECK(exec_line("fault wifi secured Example Net", buf, sizeof buf) == 0);
+        CHECK(pf_dev_fault_wifi_joined(NULL, 0) == 0);
+        CHECK(exec_line("fault wifi joined Smith Home", buf, sizeof buf) == 0);
+        CHECK(pf_dev_fault_wifi() == PF_DEV_WIFI_SECURED);
+        CHECK(pf_dev_fault_wifi_joined(joined, sizeof joined) == 1);
+        CHECK(strcmp(joined, "Smith Home") == 0);
+        CHECK(pf_dev_fault_wifi_scan(ssid, sizeof ssid, &sec, &hidden, &rows) == 1);
+        CHECK(strcmp(ssid, "Example Net") == 0 && rows == 1 && hidden == 0);
+        CHECK(exec_line("fault wifi open", buf, sizeof buf) == 0);
+        CHECK(pf_dev_fault_wifi() == PF_DEV_WIFI_OPEN);
+        CHECK(pf_dev_fault_wifi_joined(NULL, 0) == 0);
+        CHECK(pf_dev_fault_wifi_scan(ssid, sizeof ssid, &sec, &hidden, &rows) == 1);
+        CHECK(strcmp(ssid, "example-open") == 0 && sec == BE_SEC_OPEN && hidden == 0);
+        CHECK(exec_line("fault wifi secured Example Net", buf, sizeof buf) == 0);
+        CHECK(exec_line("fault wifi joined Smith Home", buf, sizeof buf) == 0);
+        CHECK(exec_line("fault wifi hidden", buf, sizeof buf) == 0);
+        CHECK(pf_dev_fault_wifi() == PF_DEV_WIFI_HIDDEN);
+        CHECK(pf_dev_fault_wifi_joined(NULL, 0) == 0);
+        CHECK(pf_dev_fault_wifi_scan(ssid, sizeof ssid, &sec, &hidden, &rows) == 1);
+        CHECK(hidden == 1 && strcmp(ssid, "hidden") == 0);
+        CHECK(exec_line("fault wifi secured Example Net", buf, sizeof buf) == 0);
+        CHECK(exec_line("fault wifi joined Smith Home", buf, sizeof buf) == 0);
+        CHECK(exec_line("fault wifi down", buf, sizeof buf) == 0);
+        CHECK(pf_dev_fault_wifi() == PF_DEV_WIFI_DOWN);
+        CHECK(pf_dev_fault_wifi_joined(NULL, 0) == 0);
+        CHECK(pf_dev_fault_wifi_scan(NULL, 0, NULL, NULL, NULL) == 0);
+        CHECK(exec_line("fault wifi secured Example Net", buf, sizeof buf) == 0);
+        CHECK(exec_line("fault wifi joined Smith Home", buf, sizeof buf) == 0);
+        CHECK(exec_line("fault wifi empty", buf, sizeof buf) == 0);
+        CHECK(pf_dev_fault_wifi_joined(NULL, 0) == 0);
+        CHECK(pf_dev_fault_wifi_scan(ssid, sizeof ssid, &sec, &hidden, &rows) == 1);
+        CHECK(rows == 0);
+        CHECK(exec_line("fault wifi joined Smith Home", buf, sizeof buf) == 0);
+        memset(ssid, 'A', 32);
+        ssid[32] = 0;
+        snprintf(line, sizeof line, "fault wifi secured %s", ssid);
+        CHECK(exec_line(line, buf, sizeof buf) == 0);
+        CHECK(pf_dev_fault_wifi() == PF_DEV_WIFI_SECURED);
+        CHECK(pf_dev_fault_wifi_joined(joined, sizeof joined) == 1);
+        CHECK(strcmp(joined, "Smith Home") == 0);
+        CHECK(pf_dev_fault_wifi_scan(ssid, sizeof ssid, &sec, &hidden, &rows) == 1);
+        CHECK(strlen(ssid) == 32 && hidden == 0 && sec == BE_SEC_WPA2);
+        memset(ssid, 'B', 33);
+        ssid[33] = 0;
+        snprintf(line, sizeof line, "fault wifi secured %s", ssid);
+        CHECK(exec_line(line, buf, sizeof buf) != 0);
+        CHECK(pf_dev_fault_wifi_scan(ssid, sizeof ssid, &sec, &hidden, &rows) == 1);
+        CHECK(strlen(ssid) == 32 && ssid[0] == 'A');
+        CHECK(exec_line("fault clear", buf, sizeof buf) == 0);
+        CHECK(pf_dev_fault_wifi() == PF_DEV_WIFI_NONE);
+        CHECK(pf_dev_fault_wifi_joined(NULL, 0) == 0);
+        CHECK(pf_dev_fault_wifi_scan(NULL, 0, NULL, NULL, NULL) == 0);
+        CHECK(pf_dev_fault_wifi_connect() == PF_DEV_CONN_OFF);
+        CHECK(pf_dev_fault_wifi_connect_ms() == 400);
+    }
     CHECK(exec_line("seed boothold", buf, sizeof buf) == 0);
     CHECK(pf_dev_boot_hold() == 1);
     CHECK(exec_line("release", buf, sizeof buf) == 0);
@@ -507,6 +626,53 @@ void test_dev_hook(int *n, int *fail) {
         rmdir(cfg);
     }
     if (saved[0]) pf_config_set_dir(saved);
+    {
+        char qbuf[2048];
+        const char *escaped =
+            "{\"screen\":\"02-wifi-list\",\"key\":\"short\",\"wifi\":["
+            "{\"i\":0,\"ssid\":\"Example \\\"Net\\\"\",\"sec\":1},"
+            "{\"i\":1,\"ssid\":\"a\\\\b\",\"sec\":0},"
+            "{\"i\":2,\"ssid\":\"A\\u0009B\",\"sec\":1}]}";
+        g_screen_name = "01-welcome";
+        g_qnrows = 1;
+        memset(&g_qrows[0], 0, sizeof g_qrows[0]);
+        snprintf(g_qrows[0].ssid, sizeof g_qrows[0].ssid, "Example Net");
+        g_qrows[0].sec = 1;
+        CHECK(exec_line("query", qbuf, sizeof qbuf) == 0);
+        CHECK(strcmp(qbuf, "{\"screen\":\"01-welcome\",\"key\":\"short\"}") == 0);
+        g_screen_name = "03-wifi-password";
+        CHECK(exec_line("query", qbuf, sizeof qbuf) == 0);
+        CHECK(strcmp(qbuf, "{\"screen\":\"03-wifi-password\",\"key\":\"short\"}") == 0);
+        CHECK(strstr(qbuf, "\"wifi\"") == NULL);
+        g_screen_name = "02e-wifi-none";
+        CHECK(exec_line("query", qbuf, sizeof qbuf) == 0);
+        CHECK(strstr(qbuf, "\"wifi\"") == NULL);
+        g_screen_name = "02-wifi-list";
+        g_qnrows = 0;
+        CHECK(exec_line("query", qbuf, sizeof qbuf) == 0);
+        CHECK(strcmp(qbuf, "{\"screen\":\"02-wifi-list\",\"key\":\"short\",\"wifi\":[]}") == 0);
+        memset(g_qrows, 0, sizeof g_qrows);
+        snprintf(g_qrows[0].ssid, sizeof g_qrows[0].ssid, "Example \"Net\"");
+        g_qrows[0].sec = 1;
+        snprintf(g_qrows[1].ssid, sizeof g_qrows[1].ssid, "a\\b");
+        g_qrows[1].sec = 0;
+        snprintf(g_qrows[2].ssid, sizeof g_qrows[2].ssid, "A\tB");
+        g_qrows[2].sec = 5;
+        g_qnrows = 3;
+        CHECK(exec_line("query", qbuf, sizeof qbuf) == 0);
+        CHECK(strcmp(qbuf, escaped) == 0);
+        g_screen_name = "02-wifi-list-scanning";
+        CHECK(exec_line("query", qbuf, sizeof qbuf) == 0);
+        CHECK(strstr(qbuf, "\"wifi\":[{\"i\":0,\"ssid\":\"Example \\\"Net\\\"\",\"sec\":1}") != NULL);
+        g_screen_name = "02-wifi-list-looking";
+        CHECK(exec_line("query", qbuf, sizeof qbuf) == 0);
+        CHECK(strstr(qbuf, "\"ssid\":\"A\\u0009B\",\"sec\":1}") != NULL);
+        g_screen_name = "36-settings-wifi";
+        CHECK(exec_line("query", qbuf, sizeof qbuf) == 0);
+        CHECK(strstr(qbuf, "\"i\":1,\"ssid\":\"a\\\\b\",\"sec\":0") != NULL);
+        g_screen_name = "01-welcome";
+        g_qnrows = 0;
+    }
     pf_dev_hook_stop();
     rmdir(dir);
     {
