@@ -4228,6 +4228,22 @@ const char *pf_app_hook_screen(void) {
     return pf_app_test_live();
 }
 
+#ifdef PF_DEV_HOOK
+int pf_app_hook_wifi_rows(struct pf_dev_hook_wifi_row *out, int cap) {
+    int i, n = 0;
+    if (!wifi_list_live()) return 0;
+    wifi_rows_load();
+    if (!out || cap <= 0) return 0;
+    for (i = 0; i < g_nrows && n < cap; i++) {
+        if (!g_rows[i].ssid[0]) continue;
+        snprintf(out[n].ssid, sizeof out[n].ssid, "%s", g_rows[i].ssid);
+        out[n].sec = g_rows[i].sec != BE_SEC_OPEN;
+        n++;
+    }
+    return n;
+}
+#endif
+
 void pf_app_test_night_touch(void) {
     g_night_note = 1;
     g_dirty = 1;

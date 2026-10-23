@@ -62,6 +62,10 @@ const char *pf_app_test_screen(void);
 const char *pf_app_test_live(void);
 /* Hook query: live overlay, "10" while the settings hold is up, else go(). */
 const char *pf_app_hook_screen(void);
+#ifdef PF_DEV_HOOK
+struct pf_dev_hook_wifi_row;
+int pf_app_hook_wifi_rows(struct pf_dev_hook_wifi_row *out, int cap);
+#endif
 /* Night touch. g_screen stays on the slideshow; live becomes 20d. */
 void pf_app_test_night_touch(void);
 /* Start a Wi-Fi join as if the password screen had tapped Connect. */

@@ -33,6 +33,15 @@ void pf_dev_hook_set_text(void (*fn)(const char *utf8));
 void pf_dev_hook_set_key(void (*fn)(const char *how));
 void pf_dev_hook_set_screen(const char *(*fn)(void));
 
+typedef struct pf_dev_hook_wifi_row {
+    char ssid[64];
+    int sec; /* 0 open, 1 secured */
+} pf_dev_hook_wifi_row_t;
+
+/* Visible rows in display order. Return how many were written. */
+typedef int (*pf_dev_hook_wifi_fn)(pf_dev_hook_wifi_row_t *out, int cap);
+void pf_dev_hook_set_wifi(pf_dev_hook_wifi_fn fn);
+
 /* Queued text bytes. peek does not remove the byte. */
 int pf_dev_hook_text_pending(void);
 int pf_dev_hook_text_peek(unsigned char *c);

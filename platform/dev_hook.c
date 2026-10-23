@@ -35,6 +35,7 @@ static char g_key[8] = "up";
 static void (*g_tap)(int x, int y);
 static void (*g_keyfn)(const char *how);
 static const char *(*g_screen)(void);
+static pf_dev_hook_wifi_fn g_wifi_fn;
 
 static char g_q[TEXT_CAP];
 static int g_q_len;
@@ -62,14 +63,17 @@ static char g_secured_ssid[33];
 static int g_clock; /* 0 none, 1 closed, 2 night */
 
 static void reply_line(int fd, const char *s) {
-    char line[512];
-    int n;
+    char nl = '\n';
+    size_t n;
+    ssize_t w;
     if (fd < 0 || !s) return;
-    n = snprintf(line, sizeof line, "%s\n", s);
-    if (n > 0) {
-        ssize_t w = write(fd, line, (size_t)n);
+    n = strlen(s);
+    if (n) {
+        w = write(fd, s, n);
         (void)w;
     }
+    w = write(fd, &nl, 1);
+    (void)w;
 }
 
 static void text_compact(void) {
@@ -644,6 +648,81 @@ static int cmd_seed(const char *p, char *reply, size_t cap) {
     return 0;
 }
 
+static int json_add(char *dst, size_t cap, size_t *n, const char *s) {
+    size_t k = s ? strlen(s) : 0;
+    if (*n + k >= cap) return -1;
+    if (k) memcpy(dst + *n, s, k);
+    *n += k;
+    dst[*n] = 0;
+    return 0;
+}
+
+static int json_esc(char *dst, size_t cap, size_t *n, const char *s) {
+    const unsigned char *p = (const unsigned char *)(s ? s : "");
+    for (; *p; p++) {
+        char b[8];
+        if (*p == '"' || *p == '\\') {
+            b[0] = '\\';
+            b[1] = (char)*p;
+            b[2] = 0;
+        } else if (*p < 0x20) {
+            snprintf(b, sizeof b, "\\u%04x", *p);
+        } else {
+            b[0] = (char)*p;
+            b[1] = 0;
+        }
+        if (json_add(dst, cap, n, b) != 0) return -1;
+    }
+    return 0;
+}
+
+static int wifi_list_id(const char *id) {
+    return id && (strcmp(id, "02-wifi-list") == 0 ||
+                  strcmp(id, "02-wifi-list-scanning") == 0 ||
+                  strcmp(id, "02-wifi-list-looking") == 0 ||
+                  strcmp(id, "36-settings-wifi") == 0);
+}
+
+/* 0 when reply holds one JSON object. with_wifi adds the visible rows. */
+static int query_fill(char *reply, size_t cap, const char *screen, const char *key,
+                      int with_wifi) {
+    size_t n = 0;
+    if (!reply || cap < 2) return -1;
+    reply[0] = 0;
+    if (json_add(reply, cap, &n, "{\"screen\":\"") ||
+        json_esc(reply, cap, &n, screen) ||
+        json_add(reply, cap, &n, "\",\"key\":\"") ||
+        json_esc(reply, cap, &n, key) ||
+        json_add(reply, cap, &n, "\""))
+        return -1;
+    if (with_wifi) {
+        pf_dev_hook_wifi_row_t rows[32];
+        int nrow = 0;
+        int i;
+        memset(rows, 0, sizeof rows);
+        if (g_wifi_fn) {
+            nrow = g_wifi_fn(rows, 32);
+            if (nrow < 0) nrow = 0;
+            if (nrow > 32) nrow = 32;
+        }
+        if (json_add(reply, cap, &n, ",\"wifi\":[")) return -1;
+        for (i = 0; i < nrow; i++) {
+            char head[32];
+            int sec;
+            rows[i].ssid[sizeof rows[i].ssid - 1] = 0;
+            sec = rows[i].sec ? 1 : 0;
+            if (i && json_add(reply, cap, &n, ",")) return -1;
+            snprintf(head, sizeof head, "{\"i\":%d,\"ssid\":\"", i);
+            if (json_add(reply, cap, &n, head) || json_esc(reply, cap, &n, rows[i].ssid))
+                return -1;
+            snprintf(head, sizeof head, "\",\"sec\":%d}", sec);
+            if (json_add(reply, cap, &n, head)) return -1;
+        }
+        if (json_add(reply, cap, &n, "]")) return -1;
+    }
+    return json_add(reply, cap, &n, "}");
+}
+
 int pf_dev_hook_exec(const char *line, char *reply, size_t cap) {
     const char *p;
     if (!reply || cap < 4) return -1;
@@ -690,8 +769,15 @@ int pf_dev_hook_exec(const char *line, char *reply, size_t cap) {
     }
     if (strcmp(line, "query") == 0) {
         const char *screen = g_screen ? g_screen() : "unknown";
+        const char *key = g_key[0] ? g_key : "up";
+        int list;
         if (!screen || !screen[0]) screen = "unknown";
-        snprintf(reply, cap, "{\"screen\":\"%s\",\"key\":\"%s\"}", screen, g_key);
+        list = wifi_list_id(screen);
+        if (query_fill(reply, cap, screen, key, list) != 0 &&
+            query_fill(reply, cap, screen, key, 0) != 0) {
+            snprintf(reply, cap, "err");
+            return -1;
+        }
         return 0;
     }
     if (strcmp(line, "release") == 0) {
@@ -833,7 +919,7 @@ static void take_lines(void) {
         }
         g_buf[i] = 0;
         {
-            char reply[512];
+            char reply[16384];
             pf_dev_hook_exec(g_buf, reply, sizeof reply);
             reply_line(g_client, reply);
         }
@@ -956,5 +1042,6 @@ void pf_dev_hook_set_tap(void (*fn)(int x, int y)) { g_tap = fn; }
 void pf_dev_hook_set_text(void (*fn)(const char *utf8)) { (void)fn; }
 void pf_dev_hook_set_key(void (*fn)(const char *how)) { g_keyfn = fn; }
 void pf_dev_hook_set_screen(const char *(*fn)(void)) { g_screen = fn; }
+void pf_dev_hook_set_wifi(pf_dev_hook_wifi_fn fn) { g_wifi_fn = fn; }
 void pf_dev_hook_set_hold(pf_dev_hook_hold_fn fn) { g_hold_fn = fn; }
 int pf_dev_hook_hold_pending(void) { return g_hold_on; }
