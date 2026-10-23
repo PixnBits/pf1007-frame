@@ -1,4 +1,4 @@
-# Dev hook secured row, query wifi, hookc
+# Dev hook secured row, query wifi
 
 Branch `feat/hook-secured-row` from `89862a2`. Local commits only. No push.
 
@@ -12,11 +12,11 @@ Wrong outcome: hook code in the frame binary or the install manifest, `fault wif
 - Scan replacement: a secured SSID is one visible WPA2 row (`hidden` 0, `sec` WPA2, dbm -50). Empty, open, and hidden are unchanged.
 - Exactly one list row is applied in `ui/app.c` `wifi_rows_load` under `PF_DEV_HOOK`, not in `wifi_sched.c`. The flow binary compiles `wifi_sched.c` without `PF_DEV_HOOK`. The filter keeps or synthesizes that SSID and clamps the page. A matching joined SSID can still show Connected and is not forced tappable.
 - `query` adds `wifi` only on `02-wifi-list`, `02-wifi-list-scanning`, `02-wifi-list-looking`, and `36-settings-wifi`. Rows are display order, `sec` 0 or 1, SSIDs JSON-escaped. Other screens stay `{"screen","key"}`. The socket reply buffer grows so a list is not truncated.
-- `tools/hookc.c` is a host client (`make dev`, `out/bin/hookc`). It is not in `FRAME_SRCS` or the install manifest. `text -` and `text -f PATH` strip one trailing newline and reject an embedded newline, a NUL, or more than 256 bytes. Errors do not include the payload or the path. `platform/dev_hook.c` does not log text.
+- Dropped: a host hookc client with `text -`/`text -f`. Passwords are typed on the on-screen keyboard. `platform/dev_hook.c` does not log text.
 
 ## Tests
 
-- `tests/test_dev_hook.c`: secured validation, coexistence both ways, other wifi states and `fault clear` reset both, `connect` does not, query order and escaping, hookc stdin and file with the secret absent from stderr and the hook log.
+- `tests/test_dev_hook.c`: secured validation, coexistence both ways, other wifi states and `fault clear` reset both, `connect` does not, query order and escaping.
 - `docs/HOOKS.md` examples are `Example Net` and `example-pass-123` only.
 - Finish with `rm -rf out; make test` (userns SKIP is expected) and `make frame-hook-check`.
 
