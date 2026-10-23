@@ -801,10 +801,10 @@ void test_dev_hook(int *n, int *fail) {
         g_screen_name = "03-wifi-password";
         CHECK(exec_line("query", qbuf, sizeof qbuf) == 0);
         CHECK(strcmp(qbuf, "{\"screen\":\"03-wifi-password\",\"key\":\"short\"}") == 0);
-        CHECK(strstr(qbuf, "wifi") == NULL);
+        CHECK(strstr(qbuf, "\"wifi\"") == NULL);
         g_screen_name = "02e-wifi-none";
         CHECK(exec_line("query", qbuf, sizeof qbuf) == 0);
-        CHECK(strstr(qbuf, "wifi") == NULL);
+        CHECK(strstr(qbuf, "\"wifi\"") == NULL);
         g_screen_name = "02-wifi-list";
         g_qnrows = 0;
         CHECK(exec_line("query", qbuf, sizeof qbuf) == 0);
