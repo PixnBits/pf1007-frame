@@ -42,8 +42,9 @@ void pf_app_wpa_drain(void);
 /* inotify on the user photo directory while defaults are showing. -1 if unused. */
 int pf_app_watch_fd(void);
 void pf_app_watch_drain(void);
-/* Drain inotify and offer user photos, or mark a return to samples.
-   Does not change the photo on screen. */
+/* Drain inotify, offer new user photos, and mark a return to samples.
+   An empty 20e enters the slideshow when the count becomes non-zero.
+   A photo already on screen is not replaced. */
 void pf_app_sync_library(void);
 /* 1 while the test hook is showing the portrait slideshow. The device stays 0. */
 int pf_app_touch_portrait(void);
@@ -131,6 +132,8 @@ const uint8_t *pf_app_panel(int *stride);
 const char *pf_app_test_path(void);
 /* Widget clicks that reached on_click, including ones ignored() then drops. */
 int pf_app_test_clicks(void);
+/* 1 when 09 Start is disabled: no user photo is cached yet. */
+int pf_app_test_start_off(void);
 /* 'pf1007: unhandled …' logs while the slideshow or Settings is showing. */
 int pf_app_test_unhandled(void);
 /* 1 when the in-RAM share password matches. Does not log the password. */
