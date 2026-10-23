@@ -55,6 +55,8 @@ static char g_back[64] = "01-welcome";
 static int g_night = 1;
 static int g_blank;
 static int g_dirty = 1;
+/* 1 when the last 09 paint drew Start as enabled. */
+static int g_start_ready_drawn;
 static int g_show;
 static char g_ssid[64] = "Smith Home";
 static char g_password[80] = "home-wifi!";
@@ -1667,6 +1669,16 @@ static void cancel_recovery(void) {
     go(g_back[0] ? g_back : "01-welcome");
 }
 
+/* Spec: count of the open show, or a catalogued file in the user directory. */
+static int user_photo_cached(void) {
+    if (g_photos && pf_show_count(g_photos) > 0) return 1;
+    return pf_dir_has_photos(g_photo_resolved);
+}
+
+static int start_el(const char *name) {
+    return name && (strcmp(name, "start") == 0 || strncmp(name, "start.", 6) == 0);
+}
+
 static void on_click(const pf_el_t *el, void *ud) {
     const char *name = pf_str(el->name);
     (void)ud;
@@ -1675,6 +1687,10 @@ static void on_click(const pf_el_t *el, void *ud) {
     g_clicks++;
     if (el->kind == PF_EL_KEY || hold_ms_for(name)) return;
     if (ignored(name, 0)) return;
+    /* Before note_tap, so a disabled Start does not arm the same-name lock. */
+    if (strcmp(name, "start") == 0 && strcmp(g_screen, "09-done") == 0 &&
+        !user_photo_cached())
+        return;
     /* Doing it before ignored() made every click fall inside the open window. */
     if (settings_tree()) g_opened = now_ms();
     note_tap(name);
@@ -2386,10 +2402,14 @@ static int action_off_cb(const pf_el_t *el, void *ud) {
     const char *name;
     const char *text;
     (void)ud;
+    /* Before pf_action_is_off. That helper returns 0 on 09, which would
+       leave Start filled as a primary button. */
+    name = pf_str(el->name);
+    if (strcmp(g_screen, "09-done") == 0 && start_el(name))
+        return user_photo_cached() ? 0 : 1;
     text = form_screen() ? g_link : focus_buf();
     if (!pf_action_is_off(g_screen, form_screen() ? 0 : g_focus, text)) return 0;
     if (el->kind == PF_EL_KEY && el->variant == PF_VAR_ACT) return 1;
-    name = pf_str(el->name);
     if (!name) return 0;
     if (strstr(name, "key.Connect") || strstr(name, "key.Next")) return 1;
     if (strcmp(name, "connect") == 0 || strncmp(name, "connect.", 8) == 0) return 1;
@@ -3512,19 +3532,21 @@ void pf_app_watch_drain(void) {
     while (read(g_watch_fd, buf, sizeof buf) > 0) g_watch_pending = 1;
 }
 
-/* Offer or mark a return before a tap is interpreted. Same rules as idle:
-   no jump on sync, and no 1 s poll. A tap is a natural wake. */
+/* Offer new files before a tap is interpreted. No 1 s poll. A tap is a
+   natural wake. 20e enters the slideshow when the first photo is adopted. */
 void pf_app_sync_library(void) {
     int64_t t = now_ms();
     int due = 0;
+    int before = 0;
     if (g_pin || !g_boot_ready || g_splashing || !g_photo_resolved[0]) return;
     pf_app_watch_drain();
     if (g_defaults_check == 0 || g_watch_pending || g_watch_fd < 0) due = 1;
     if (!due) return;
     g_defaults_check = t;
     g_watch_pending = 0;
+    before = g_photos ? pf_show_count(g_photos) : 0;
     if (g_photos) pf_show_sync(g_photos, g_photo_resolved);
-    if (g_using_defaults && g_photos && pf_dir_has_photos(g_photo_resolved))
+    if (g_photos && pf_dir_has_photos(g_photo_resolved))
         pf_show_offer(g_photos, g_photo_resolved);
     if (!g_using_defaults && g_show_slide) {
         if (!pf_dir_has_photos(g_photo_resolved) && pf_dir_has_photos(pf_defaults_dir()))
@@ -3532,6 +3554,12 @@ void pf_app_sync_library(void) {
         else
             g_samples_return = 0;
     }
+    if (before == 0 && g_photos && pf_show_count(g_photos) > 0 &&
+        g_show_slide && strcmp(g_screen, "20e-no-photos-yet") == 0)
+        enter_slideshow();
+    else if (strcmp(g_screen, "09-done") == 0 &&
+             user_photo_cached() != g_start_ready_drawn)
+        g_dirty = 1;
 }
 
 int pf_app_touch_portrait(void) { return g_portrait; }
@@ -3730,6 +3758,7 @@ void pf_app_render(void) {
     if (!pf_render_patch(L, &opt))
         pf_render_layout(L, &opt);
     rearm_press();
+    g_start_ready_drawn = (strcmp(g_screen, "09-done") == 0 && user_photo_cached()) ? 1 : 0;
 }
 
 static const pf_el_t *layout_named(const pf_layout_t *L, const char *name) {
@@ -4375,6 +4404,10 @@ const char *pf_app_test_path(void) {
 }
 
 int pf_app_test_clicks(void) { return g_clicks; }
+
+int pf_app_test_start_off(void) {
+    return strcmp(g_screen, "09-done") == 0 && !user_photo_cached();
+}
 
 int pf_app_test_unhandled(void) { return g_unhandled; }
 

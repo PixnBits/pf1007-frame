@@ -12,6 +12,7 @@
 #include "decoder.h"
 #include "input.h"
 #include "layout_gen.h"
+#include "theme.h"
 #include "mt.h"
 #include "touch_svc.h"
 #include "prescale.h"
@@ -4795,6 +4796,132 @@ static int pinned_prefs_tap(const char *user, int *inited) {
     return 0;
 }
 
+/* 09 Start is grey until a photo is cached. 20e leaves when that file
+   arrives, with no tap. Both go through the idle inotify sync. */
+static int start_fill_is(uint32_t rgb) {
+    const pf_layout_t *L = pf_layout_get("09-done", 0);
+    lv_obj_t *scr;
+    lv_color_t want;
+    uint32_t i, n;
+    int x = 0, y = 0, w = 0, h = 0;
+    int ei;
+    if (!L) return 0;
+    for (ei = 0; ei < L->n; ei++) {
+        const char *nm = pf_str(L->els[ei].name);
+        if (!nm || strcmp(nm, "start") != 0) continue;
+        if (L->els[ei].kind != PF_EL_BUTTON) continue;
+        x = (int)L->els[ei].x;
+        y = (int)L->els[ei].y;
+        w = (int)L->els[ei].w;
+        h = (int)L->els[ei].h;
+        break;
+    }
+    if (w < 1 || h < 1) return 0;
+    scr = lv_screen_active();
+    if (!scr) return 0;
+    want = lv_color_hex(rgb);
+    n = lv_obj_get_child_count(scr);
+    for (i = 0; i < n; i++) {
+        lv_obj_t *o = lv_obj_get_child(scr, (int32_t)i);
+        if ((int)lv_obj_get_x(o) != x || (int)lv_obj_get_y(o) != y) continue;
+        if ((int)lv_obj_get_width(o) != w || (int)lv_obj_get_height(o) != h) continue;
+        if (lv_obj_get_style_bg_opa(o, 0) < LV_OPA_COVER) continue;
+        if (lv_color_eq(lv_obj_get_style_bg_color(o, 0), want)) return 1;
+    }
+    return 0;
+}
+
+static void nudge_watch(void) {
+    int fd = pf_app_watch_fd();
+    struct pollfd p;
+    if (fd < 0) return;
+    p.fd = fd;
+    p.events = POLLIN;
+    p.revents = 0;
+    if (poll(&p, 1, 50) > 0) pf_app_watch_drain();
+}
+
+static int screen_is_show(void) {
+    const char *sc = pf_app_test_screen();
+    return sc && strncmp(sc, "20e", 3) != 0 && strncmp(sc, "20", 2) == 0;
+}
+
+static int f01_photo_adopt(const char *user, const char *defs, int *inited) {
+    char cfg[] = "/tmp/pf1007-asan-f01-XXXXXX";
+    int i;
+    int fails;
+    uint32_t off_rgb, on_rgb;
+    if (!mkdtemp(cfg)) return -1;
+    setenv("PF_DEFAULTS_DIR", defs, 1);
+    wipe(user);
+    wipe(defs);
+    lv_display_set_rotation(g_disp, LV_DISPLAY_ROTATION_270);
+    pf_app_test_set_portrait(0);
+    if (!*inited) {
+        pf_app_init(cfg, user);
+        *inited = 1;
+    }
+    pf_app_test_launch(cfg, user, 0, 60, 0);
+    pf_app_test_open("09-done");
+    g_ms += 400;
+    render_now();
+    fails = g_fail;
+    off_rgb = pf_theme_color(PF_C_SURFACE_2);
+    on_rgb = pf_theme_color(PF_C_ACCENT);
+    CHECK(strcmp(pf_app_test_screen(), "09-done") == 0);
+    CHECK(pf_app_test_start_off() == 1);
+    CHECK(start_fill_is(off_rgb));
+    if (g_fail != fails) return -1;
+    if (tap_named("09-done", "start") != 0) return -1;
+    CHECK(strcmp(pf_app_test_screen(), "09-done") == 0);
+    CHECK(pf_app_test_start_off() == 1);
+    CHECK(start_fill_is(off_rgb));
+    if (g_fail != fails) return -1;
+    if (pf_prescale_file("out/test-photos/wide.jpg", user, "one", "") != 0) return -1;
+    /* start_off clears as soon as the file is on disk. The grey fill
+       changes only after the watch idle paints. Idle first. */
+    for (i = 0; i < 40; i++) {
+        nudge_watch();
+        g_ms += 100;
+        pf_app_idle();
+        lv_timer_handler();
+        if (strcmp(pf_app_test_screen(), "09-done") != 0) break;
+        if (!pf_app_test_start_off() && start_fill_is(on_rgb)) break;
+    }
+    CHECK(strcmp(pf_app_test_screen(), "09-done") == 0);
+    CHECK(pf_app_test_start_off() == 0);
+    CHECK(start_fill_is(on_rgb));
+    if (g_fail != fails) return -1;
+    if (tap_named("09-done", "start") != 0) return -1;
+    CHECK(screen_is_show());
+    if (g_fail != fails) return -1;
+
+    wipe(user);
+    pf_app_test_launch(cfg, user, 1, 60, 0);
+    g_ms += 400;
+    pf_app_idle();
+    lv_timer_handler();
+    CHECK(strcmp(pf_app_test_screen(), "20e-no-photos-yet") == 0);
+    CHECK(strcmp(pf_app_test_live(), "20e-no-photos-yet") == 0);
+    if (g_fail != fails) return -1;
+    if (pf_prescale_file("out/test-photos/wide.jpg", user, "one", "") != 0) return -1;
+    for (i = 0; i < 40; i++) {
+        if (screen_is_show()) break;
+        nudge_watch();
+        g_ms += 100;
+        pf_app_idle();
+        lv_timer_handler();
+    }
+    CHECK(screen_is_show());
+    if (g_fail != fails) {
+        fprintf(stderr, "f01 adopt screen %s live %s\n",
+                pf_app_test_screen(), pf_app_test_live());
+        return -1;
+    }
+    pf_app_test_close();
+    return 0;
+}
+
 int main(void) {
     int sec_n = 0, sec_fail = 0;
     char user[] = "/tmp/pf1007-asan-user-XXXXXX";
@@ -4958,6 +5085,10 @@ int main(void) {
     }
     if (share_flow_cases(user, &inited) != 0) {
         fprintf(stderr, "landscape share flow failed\n");
+        return 1;
+    }
+    if (f01_photo_adopt(user, defs, &inited) != 0) {
+        fprintf(stderr, "landscape f01 adopt failed\n");
         return 1;
     }
 

@@ -1025,17 +1025,15 @@ static int prepare(const flow_t *f, const flow_step_t *first, int single) {
     /* F23 step 1 starts on 02 and only then injects an empty scan. */
     if (n == 1) seed_sources();
     if (n == 25) seed_sources_n(2);
-    /* The host binary does not run the photo fetcher. A jpeg already in the
-       directory is what show-open catalogs. Later files are not adopted.
-       F01 seeds before the show opens. */
+    /* The show catalogs the user directory when boot finishes. A jpeg that
+       appears later is adopted from the inotify watch on idle. F01 leaves
+       the directory empty until step 11, then asserts Start was disabled. */
     if (n == 1) {
         char photo_line[512];
-        char reply[32];
         int nw = snprintf(photo_line, sizeof photo_line, "%s\n", g_photos);
         pf_config_set_dir(g_cfg);
         if (nw < 0 || (size_t)nw >= sizeof photo_line ||
-            pf_config_write("photo_dir", photo_line, (size_t)nw, 0) != 0 ||
-            pf_dev_hook_exec("seed photo", reply, sizeof reply) != 0)
+            pf_config_write("photo_dir", photo_line, (size_t)nw, 0) != 0)
             return -1;
     }
     if (n == 28) {
@@ -1809,8 +1807,27 @@ static int do_piece(const char *piece) {
     } else if (strstr(piece, "wait until")) {
         if (strstr(piece, "photo cached")) {
             char reply[32];
+            int waits;
+            /* Already on 09. settle_wall returns at once, so wait here
+               until the idle watch adopts the file and Start enables. */
+            if (strcmp(cur_screen(), "09-done") != 0) {
+                snprintf(g_act_err, sizeof g_act_err, "photo wait left %s", cur_screen());
+                return -1;
+            }
             if (pf_dev_hook_exec("seed photo", reply, sizeof reply) != 0) {
                 snprintf(g_act_err, sizeof g_act_err, "seed photo failed");
+                return -1;
+            }
+            for (waits = 0; waits < 50; waits++) {
+                if (strcmp(cur_screen(), "09-done") != 0) {
+                    snprintf(g_act_err, sizeof g_act_err, "photo adopt left %s", cur_screen());
+                    return -1;
+                }
+                if (!pf_app_test_start_off()) break;
+                pump_ms(100);
+            }
+            if (pf_app_test_start_off()) {
+                snprintf(g_act_err, sizeof g_act_err, "start stayed disabled after photo");
                 return -1;
             }
         }
@@ -2309,6 +2326,71 @@ static int input_names_screen(const flow_step_t *s) {
     return 0;
 }
 
+/* Step 10: no photo yet. Start is grey and a tap stays on 09. */
+static int f01_start_stays_off(char *why, size_t cap) {
+    pump_ms(400);
+    if (!pf_app_test_start_off()) {
+        snprintf(why, cap, "step 10 Start was enabled with no photo");
+        return -1;
+    }
+    if (tap_id("start") != 0) {
+        snprintf(why, cap, "step 10 Start tap missed");
+        return -1;
+    }
+    pump_ms(400);
+    if (strcmp(cur_screen(), "09-done") != 0) {
+        snprintf(why, cap, "step 10 Start left %s", cur_screen());
+        return -1;
+    }
+    if (!pf_app_test_start_off()) {
+        snprintf(why, cap, "step 10 Start enabled itself");
+        return -1;
+    }
+    return 0;
+}
+
+/* After end_state. Empty defaults, so setup-done with no photos is 20e.
+   The file is written only once that screen is up. No tap. */
+static int f01_empty_then_photo(char *why, size_t cap) {
+    char defs[320];
+    char path[512];
+    int i;
+    snprintf(defs, sizeof defs, "%s/empty-defaults", g_run);
+    if (mkdir(defs, 0755) != 0 && errno != EEXIST) {
+        snprintf(why, cap, "F01 20e defaults dir");
+        return -1;
+    }
+    if (setenv("PF_DEFAULTS_DIR", defs, 1) != 0) {
+        snprintf(why, cap, "F01 20e defaults env");
+        return -1;
+    }
+    snprintf(path, sizeof path, "%s/one.land.jpg", g_photos);
+    unlink(path);
+    snprintf(path, sizeof path, "%s/one.port.jpg", g_photos);
+    unlink(path);
+    snprintf(path, sizeof path, "%s/one.json", g_photos);
+    unlink(path);
+    pf_app_test_launch(g_cfg, g_photos, 1, 60, 0);
+    pump_ms(400);
+    if (strcmp(cur_screen(), "20e-no-photos-yet") != 0 ||
+        strcmp(cur_live(), "20e-no-photos-yet") != 0) {
+        snprintf(why, cap, "F01 20e got %s live %s", cur_screen(), cur_live());
+        return -1;
+    }
+    if (prescale_one() != 0) {
+        snprintf(why, cap, "F01 20e seed failed");
+        return -1;
+    }
+    for (i = 0; i < 50; i++) {
+        const char *sc = cur_screen();
+        if (sc && strncmp(sc, "20e", 3) != 0 && strncmp(sc, "20", 2) == 0)
+            return 0;
+        pump_ms(100);
+    }
+    snprintf(why, cap, "F01 20e stayed %s live %s", cur_screen(), cur_live());
+    return -1;
+}
+
 int flow_run_one(const flow_t *f, int branch, char *why, size_t cap) {
     int idx[FLOW_STEPS];
     int nsteps, i;
@@ -2463,6 +2545,9 @@ int flow_run_one(const flow_t *f, int branch, char *why, size_t cap) {
             fmt_where(why, cap, "step %d expected screen", s->step_no);
             return 1;
         }
+        if (g_flow_n == 1 && s->step_no == 10) {
+            if (f01_start_stays_off(why, cap) != 0) return 1;
+        }
         if (quote_visible(s->expected) != 0 || quote_visible(s->input) != 0) {
             snprintf(why, cap, "step %d missing visible text", s->step_no);
             return 1;
@@ -2475,6 +2560,9 @@ int flow_run_one(const flow_t *f, int branch, char *why, size_t cap) {
     }
     land_for_end(f);
     if (check_end(f, why, cap) != 0) return 1;
+    if (g_flow_n == 1 && branch == 0) {
+        if (f01_empty_then_photo(why, cap) != 0) return 1;
+    }
     if (pending || flow_has_tbd(f) || (flow_has_v69(f) && !v69_runs(f))) {
         if (why && !why[0]) snprintf(why, cap, "TBD-spec or v6.9");
         return 2;
