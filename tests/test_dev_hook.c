@@ -5,13 +5,18 @@
 #include "store.h"
 #include "src/sources/synology.h"
 
+#include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 static int g_x, g_y, g_taps;
@@ -83,6 +88,159 @@ static int roundtrip(const char *path, const char *cmd, char *buf, size_t cap) {
 
 static int exec_line(const char *line, char *reply, size_t cap) {
     return pf_dev_hook_exec(line, reply, cap);
+}
+
+static int has_text(const char *hay, const char *needle) {
+    if (!hay || !needle || !needle[0]) return 0;
+    return strstr(hay, needle) != NULL;
+}
+
+static void drain_text(void) {
+    while (pf_dev_hook_text_pending()) pf_dev_hook_text_pop();
+}
+
+static int queue_is(const char *s) {
+    size_t i, n = s ? strlen(s) : 0;
+    unsigned char c;
+    for (i = 0; i < n; i++) {
+        if (!pf_dev_hook_text_peek(&c) || c != (unsigned char)s[i]) return 0;
+        pf_dev_hook_text_pop();
+    }
+    return !pf_dev_hook_text_pending();
+}
+
+static int hook_log_begin(const char *path, int *saved) {
+    int fd;
+    *saved = -1;
+    fd = open(path, O_CREAT | O_TRUNC | O_RDWR | O_CLOEXEC, 0600);
+    if (fd < 0) return -1;
+    *saved = dup(STDERR_FILENO);
+    if (*saved < 0 || dup2(fd, STDERR_FILENO) < 0) {
+        close(fd);
+        if (*saved >= 0) close(*saved);
+        *saved = -1;
+        return -1;
+    }
+    close(fd);
+    return 0;
+}
+
+static void hook_log_end(int saved) {
+    if (saved < 0) return;
+    dup2(saved, STDERR_FILENO);
+    close(saved);
+}
+
+/* Runs out/bin/hookc. dir NULL unsets PF_RUN_DIR in the child. */
+static int hookc_run(const char *dir, char *const av[], const void *in, size_t in_n,
+                     char *out, size_t out_cap, char *err, size_t err_cap, int *code) {
+    int pin[2] = {-1, -1};
+    int pout[2] = {-1, -1};
+    int perr[2] = {-1, -1};
+    pid_t pid;
+    size_t no = 0, ne = 0;
+    int out_eof = 0, err_eof = 0, done = 0;
+    time_t deadline;
+    if (!out || out_cap < 2 || !err || err_cap < 2 || !av || !code) return -1;
+    out[0] = 0;
+    err[0] = 0;
+    *code = 128;
+    if (pipe(pin) != 0 || pipe(pout) != 0 || pipe(perr) != 0) return -1;
+    pid = fork();
+    if (pid < 0) {
+        close(pin[0]);
+        close(pin[1]);
+        close(pout[0]);
+        close(pout[1]);
+        close(perr[0]);
+        close(perr[1]);
+        return -1;
+    }
+    if (pid == 0) {
+        if (dup2(pin[0], STDIN_FILENO) < 0) _exit(127);
+        if (dup2(pout[1], STDOUT_FILENO) < 0) _exit(127);
+        if (dup2(perr[1], STDERR_FILENO) < 0) _exit(127);
+        close(pin[0]);
+        close(pin[1]);
+        close(pout[0]);
+        close(pout[1]);
+        close(perr[0]);
+        close(perr[1]);
+        if (!dir || !dir[0]) unsetenv("PF_RUN_DIR");
+        else if (setenv("PF_RUN_DIR", dir, 1) != 0) _exit(127);
+        execv("out/bin/hookc", av);
+        _exit(127);
+    }
+    close(pin[0]);
+    close(pout[1]);
+    close(perr[1]);
+    fcntl(pout[0], F_SETFL, O_NONBLOCK);
+    fcntl(perr[0], F_SETFL, O_NONBLOCK);
+    if (in && in_n) {
+        const char *p = in;
+        size_t off = 0;
+        while (off < in_n) {
+            ssize_t w = write(pin[1], p + off, in_n - off);
+            if (w < 0 && errno == EINTR) continue;
+            if (w <= 0) break;
+            off += (size_t)w;
+        }
+    }
+    close(pin[1]);
+    deadline = time(NULL) + 3;
+    while (time(NULL) <= deadline) {
+        struct pollfd pf[2];
+        int np = 0;
+        if (!out_eof) {
+            pf[np].fd = pout[0];
+            pf[np].events = POLLIN;
+            np++;
+        }
+        if (!err_eof) {
+            pf[np].fd = perr[0];
+            pf[np].events = POLLIN;
+            np++;
+        }
+        if (np) poll(pf, (nfds_t)np, 20);
+        if (!out_eof && no + 1 < out_cap) {
+            ssize_t r = read(pout[0], out + no, out_cap - 1 - no);
+            if (r > 0) {
+                no += (size_t)r;
+                out[no] = 0;
+            } else if (r == 0) {
+                out_eof = 1;
+            }
+        }
+        if (!err_eof && ne + 1 < err_cap) {
+            ssize_t r = read(perr[0], err + ne, err_cap - 1 - ne);
+            if (r > 0) {
+                ne += (size_t)r;
+                err[ne] = 0;
+            } else if (r == 0) {
+                err_eof = 1;
+            }
+        }
+        pf_dev_hook_pump();
+        if (!done) {
+            int st = 0;
+            pid_t w = waitpid(pid, &st, WNOHANG);
+            if (w == pid) {
+                done = 1;
+                *code = WIFEXITED(st) ? WEXITSTATUS(st) : 128;
+            }
+        } else if (out_eof && err_eof) {
+            break;
+        }
+        if (done && out_eof && err_eof) break;
+    }
+    if (!done) {
+        kill(pid, SIGKILL);
+        waitpid(pid, NULL, 0);
+        *code = 128;
+    }
+    close(pout[0]);
+    close(perr[0]);
+    return 0;
 }
 
 void test_dev_hook(int *n, int *fail) {
@@ -672,6 +830,137 @@ void test_dev_hook(int *n, int *fail) {
         CHECK(strstr(qbuf, "\"i\":1,\"ssid\":\"a\\\\b\",\"sec\":0") != NULL);
         g_screen_name = "01-welcome";
         g_qnrows = 0;
+    }
+    {
+        char out[512];
+        char err[512];
+        char logp[180];
+        char passp[180];
+        char log[1024];
+        char qs[257];
+        const char *secret = "example-pass-123";
+        char arg0[] = "hookc";
+        char arg_text[] = "text";
+        char arg_dash[] = "-";
+        char arg_file[] = "-f";
+        char arg_query[] = "query";
+        char arg_extra[] = "extra";
+        char *av_in[] = {arg0, arg_text, arg_dash, NULL};
+        char *av_file[] = {arg0, arg_text, arg_file, passp, NULL};
+        char *av_query[] = {arg0, arg_query, NULL};
+        char *av_usage[] = {arg0, NULL};
+        char *av_extra[] = {arg0, arg_text, arg_dash, arg_extra, NULL};
+        int code = 0;
+        int saved = -1;
+        int rc;
+        FILE *pf;
+        FILE *lf;
+        size_t ln;
+        drain_text();
+        snprintf(logp, sizeof logp, "%s/hook.log", dir);
+        snprintf(passp, sizeof passp, "%s/pass", dir);
+        saved = -1;
+        CHECK(hook_log_begin(logp, &saved) == 0);
+        rc = hookc_run(dir, av_in, secret, strlen(secret), out, sizeof out, err, sizeof err, &code);
+        hook_log_end(saved);
+        CHECK(rc == 0 && code == 0);
+        CHECK(strcmp(out, "ok\n") == 0);
+        CHECK(strcmp(err, "") == 0);
+        CHECK(!has_text(out, secret));
+        CHECK(!has_text(err, secret));
+        log[0] = 0;
+        lf = fopen(logp, "r");
+        CHECK(lf != NULL);
+        if (lf) {
+            ln = fread(log, 1, sizeof log - 1, lf);
+            log[ln] = 0;
+            fclose(lf);
+        }
+        CHECK(!has_text(log, secret));
+        CHECK(queue_is(secret));
+        drain_text();
+        pf = fopen(passp, "w");
+        CHECK(pf != NULL);
+        if (pf) {
+            fputs(secret, pf);
+            fputc('\n', pf);
+            fclose(pf);
+        }
+        CHECK(chmod(passp, 0600) == 0);
+        saved = -1;
+        CHECK(hook_log_begin(logp, &saved) == 0);
+        rc = hookc_run(dir, av_file, NULL, 0, out, sizeof out, err, sizeof err, &code);
+        hook_log_end(saved);
+        CHECK(rc == 0 && code == 0);
+        CHECK(strcmp(out, "ok\n") == 0);
+        CHECK(strcmp(err, "") == 0);
+        CHECK(!has_text(out, secret));
+        CHECK(!has_text(err, secret));
+        log[0] = 0;
+        lf = fopen(logp, "r");
+        CHECK(lf != NULL);
+        if (lf) {
+            ln = fread(log, 1, sizeof log - 1, lf);
+            log[ln] = 0;
+            fclose(lf);
+        }
+        CHECK(!has_text(log, secret));
+        CHECK(queue_is(secret));
+        drain_text();
+        unlink(passp);
+        {
+            const char *bad = "example-pass-123\nEXTRA";
+            rc = hookc_run(dir, av_in, bad, strlen(bad), out, sizeof out, err, sizeof err, &code);
+            CHECK(rc == 0 && code != 0);
+            CHECK(strcmp(err, "hookc: text rejected\n") == 0);
+            CHECK(strcmp(out, "") == 0);
+            CHECK(!has_text(out, secret));
+            CHECK(!has_text(err, secret));
+            CHECK(!has_text(err, "EXTRA"));
+            CHECK(!pf_dev_hook_text_pending());
+        }
+        pf = fopen(passp, "w");
+        CHECK(pf != NULL);
+        if (pf) {
+            fputs(secret, pf);
+            fputs("\n\n", pf);
+            fclose(pf);
+        }
+        rc = hookc_run(dir, av_file, NULL, 0, out, sizeof out, err, sizeof err, &code);
+        CHECK(rc == 0 && code != 0);
+        CHECK(strcmp(err, "hookc: text rejected\n") == 0);
+        CHECK(!has_text(err, secret));
+        CHECK(!pf_dev_hook_text_pending());
+        unlink(passp);
+        memset(qs, 'Q', 257);
+        rc = hookc_run(dir, av_in, qs, 257, out, sizeof out, err, sizeof err, &code);
+        CHECK(rc == 0 && code != 0);
+        CHECK(strcmp(err, "hookc: text rejected\n") == 0);
+        CHECK(strcmp(out, "") == 0);
+        CHECK(!pf_dev_hook_text_pending());
+        qs[256] = '\n';
+        rc = hookc_run(dir, av_in, qs, 257, out, sizeof out, err, sizeof err, &code);
+        CHECK(rc == 0 && code == 0);
+        CHECK(strcmp(out, "ok\n") == 0);
+        CHECK(strcmp(err, "") == 0);
+        qs[256] = 0;
+        CHECK(queue_is(qs));
+        drain_text();
+        g_screen_name = "01-welcome";
+        rc = hookc_run(dir, av_query, NULL, 0, out, sizeof out, err, sizeof err, &code);
+        CHECK(rc == 0 && code == 0);
+        CHECK(strcmp(out, "{\"screen\":\"01-welcome\",\"key\":\"short\"}\n") == 0);
+        rc = hookc_run(NULL, av_query, NULL, 0, out, sizeof out, err, sizeof err, &code);
+        CHECK(rc == 0 && code != 0);
+        CHECK(strcmp(err, "hookc: PF_RUN_DIR is unset\n") == 0);
+        rc = hookc_run(dir, av_usage, NULL, 0, out, sizeof out, err, sizeof err, &code);
+        CHECK(rc == 0 && code != 0);
+        CHECK(strcmp(err, "hookc: usage\n") == 0);
+        rc = hookc_run(dir, av_extra, NULL, 0, out, sizeof out, err, sizeof err, &code);
+        CHECK(rc == 0 && code != 0);
+        CHECK(strcmp(err, "hookc: usage\n") == 0);
+        unlink(logp);
+        unlink(passp);
     }
     pf_dev_hook_stop();
     rmdir(dir);
