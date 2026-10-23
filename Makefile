@@ -48,7 +48,7 @@ UI_SRCS := ui/fonts.c ui/layout_gen.c ui/icons_gen.c ui/theme.c ui/render.c ui/k
 	ui/kbd.c ui/screen_names.c ui/shot.c ui/type.c ui/room_chip.c ui/specbits.c
 APP_SRCS := ui/app.c ui/interval_steps.c backend/backend_fake.c backend/share_secret.c \
 	backend/share_link.c backend/source_flow.c backend/store.c backend/status.c \
-	config/config.c \
+	config/config.c backend/wifi_saved.c \
 	backend/wifi_sched.c platform/boot.c platform/light.c \
 	platform/priv.c platform/reset.c
 # Frame talks to wpa_supplicant and the share-link fetcher. Screenshots and
@@ -67,7 +67,7 @@ TEST_SRCS := tests/test_main.c tests/test_task2.c tests/test_task3.c tests/test_
 	tests/fuzz_dns.c tests/fuzz_json.c tests/fuzz_url.c tests/test_source.c \
 	tests/test_wpa.c config/config.c input/input.c input/mt.c \
 	backend/backend_fake.c backend/share_secret.c backend/share_link.c backend/source_flow.c \
-	backend/store.c backend/wifi_sched.c backend/wpa_ctrl.c backend/network.c \
+	backend/store.c backend/wifi_sched.c backend/wifi_saved.c backend/wpa_ctrl.c backend/network.c \
 	backend/source_live.c backend/status.c \
 	platform/backlight.c platform/boot.c platform/light.c platform/ready.c \
 	platform/supervise.c platform/priv.c platform/reset.c \
@@ -162,8 +162,8 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-timeset out/bi
 		out/bin/pf1007-screens out/bin/pf1007-asan out/bin/pf1007-flow \
 		out/fit-photos/A.land.rgb out/obj/stub/backend_stub.o out/obj/mbedtls-client-check.o
 	@mkdir -p out
-	@find /tmp -maxdepth 1 -name 'pf1007-*' -printf '%p\n' | sort > out/tmp-before.txt
-	@if [ -n "$$TMPDIR" ] && [ "$$TMPDIR" != /tmp ]; then find "$$TMPDIR" -maxdepth 1 -name 'pf1007-*' -printf '%p\n' | sort >> out/tmp-before.txt; fi
+	@find /tmp -maxdepth 1 -name 'pf1007-*' -printf '%p\n' | LC_ALL=C sort > out/tmp-before.txt
+	@if [ -n "$$TMPDIR" ] && [ "$$TMPDIR" != /tmp ]; then find "$$TMPDIR" -maxdepth 1 -name 'pf1007-*' -printf '%p\n' | LC_ALL=C sort >> out/tmp-before.txt; fi
 	./out/bin/pf1007-test
 	./tests/check_known_failing.sh --self-test
 	./tests/check_dev_hook.sh --require-dev
@@ -173,9 +173,9 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-timeset out/bi
 	ASAN_OPTIONS=detect_stack_use_after_return=1:halt_on_error=1:detect_leaks=0 \
 		UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
 		./out/bin/pf1007-asan
-	@find /tmp -maxdepth 1 -name 'pf1007-*' -printf '%p\n' | sort > out/tmp-after.txt
-	@if [ -n "$$TMPDIR" ] && [ "$$TMPDIR" != /tmp ]; then find "$$TMPDIR" -maxdepth 1 -name 'pf1007-*' -printf '%p\n' | sort >> out/tmp-after.txt; fi
-	@comm -13 out/tmp-before.txt out/tmp-after.txt > out/tmp-new.txt
+	@find /tmp -maxdepth 1 -name 'pf1007-*' -printf '%p\n' | LC_ALL=C sort > out/tmp-after.txt
+	@if [ -n "$$TMPDIR" ] && [ "$$TMPDIR" != /tmp ]; then find "$$TMPDIR" -maxdepth 1 -name 'pf1007-*' -printf '%p\n' | LC_ALL=C sort >> out/tmp-after.txt; fi
+	@LC_ALL=C comm -13 out/tmp-before.txt out/tmp-after.txt > out/tmp-new.txt
 	@if [ -s out/tmp-new.txt ]; then echo "new /tmp/pf1007-* after make test:"; cat out/tmp-new.txt; exit 1; fi
 	./tests/check_dev_hook.sh
 	./tests/check_known_failing.sh

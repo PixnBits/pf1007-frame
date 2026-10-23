@@ -1762,7 +1762,7 @@ static void test_verify_selfsigned_flags(void) {
     CHECK(pf_tls_verify_flags_selfsigned(MBEDTLS_X509_BADCERT_EXPIRED) == 0);
     CHECK(pf_tls_verify_was_selfsigned() == 0);
     CHECK(source_has("backend/wpa_ctrl.c", "mbedtls_platform_zeroize"));
-    CHECK(source_has("backend/wpa_ctrl.c", "note_set_wipe"));
+    CHECK(source_has("backend/wpa_ctrl.c", "g_set_wipes++"));
 }
 
 enum { HS_PR = 64, HS_CAP = 2 };

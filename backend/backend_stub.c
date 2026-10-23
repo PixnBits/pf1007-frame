@@ -50,6 +50,18 @@ be_status_t be_wifi_status(int *connected, char *ssid, size_t n) {
     return BE_NOT_IMPLEMENTED;
 }
 
+int be_wifi_joined(const char *ssid) {
+    (void)ssid;
+    return 0;
+}
+
+int be_wifi_saved(const char *ssid) {
+    (void)ssid;
+    return 0;
+}
+
+void be_wifi_refresh(void) {}
+
 be_status_t be_sources_list(be_source_t *out, int cap, int *n) {
     if (pf_store_sources(out, cap, n) != 0) return BE_ERR;
     return BE_OK;

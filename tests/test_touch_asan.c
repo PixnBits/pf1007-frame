@@ -3781,6 +3781,65 @@ static int wifi_row_states(const char *user, int *inited) {
     return 0;
 }
 
+int be_wifi_test_connects(void);
+
+/* Saved wifi.conf while the link is down: the row says Saved, not Connected. */
+static int wifi_saved_disconnected(const char *user, int *inited) {
+    char cfg[] = "/tmp/pf1007-asan-joined-XXXXXX";
+    be_wifi_script_ap_t rows[8];
+    const char *body =
+        "v=1\n"
+        "network\n"
+        "ssid_hex=4563686f\n"
+        "key_mgmt=WPA-PSK\n"
+        "psk=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n";
+    char before[512], after[512];
+    size_t nbefore = 0, nafter = 0;
+    int connects;
+    if (!mkdtemp(cfg)) return -1;
+    wipe(user);
+    if (pf_prescale_file("out/test-photos/small.jpg", user, "one", "Album") != 0)
+        return -1;
+    if (launch_prefs(cfg, user, inited, 30, 1) != 0) return -1;
+    g_ms += 120000;
+    if (pf_config_write("secrets/wifi.conf", body, strlen(body), 1) != 0) return -1;
+    if (pf_config_read("secrets/wifi.conf", before, sizeof before, &nbefore) != 0) return -1;
+    before[nbefore] = 0;
+    connects = be_wifi_test_connects();
+    fill_mixed(rows);
+    be_wifi_script_set(rows, 8, 300, 1);
+    if (show_settings() != 0) return -1;
+    if (expect_text("set.wifi.value", "Not connected") != 0) return -1;
+    if (tap_named("30-settings", "set.wifi") != 0) return -1;
+    if (settle_list("36-settings-wifi") != 0) return -1;
+    if (tap_named("36-settings-wifi", "page.next") != 0) return -1;
+    if (expect_text("page", "2 of 2") != 0) return -1;
+    if (expect_text("net[0].name", "Echo") != 0) return -1;
+    if (expect_row(0, "Saved", PF_C_TEXT, PF_C_TEXT_2, 0, 0, 0) != 0) return -1;
+    if (tap_named("36-settings-wifi", "net[0]") != 0) return -1;
+    if (strcmp(pf_app_test_screen(), "36-settings-wifi") != 0) {
+        fprintf(stderr, "saved_disconnected opened %s\n", pf_app_test_screen());
+        g_fail++;
+        return -1;
+    }
+    if (be_wifi_test_connects() != connects) {
+        fprintf(stderr, "saved network connect calls %d\n",
+                be_wifi_test_connects() - connects);
+        g_fail++;
+        return -1;
+    }
+    if (pf_config_read("secrets/wifi.conf", after, sizeof after, &nafter) != 0) return -1;
+    after[nafter] = 0;
+    if (nafter != nbefore || memcmp(before, after, nbefore) != 0) {
+        fprintf(stderr, "saved network rewrote wifi.conf\n");
+        g_fail++;
+        return -1;
+    }
+    pf_app_test_close();
+    printf("saved_disconnected ok\n");
+    return 0;
+}
+
 static int source_ready_row(const char *user, int *inited) {
     char cfg[] = "/tmp/pf1007-asan-src-XXXXXX";
     pf_app_source_row_t row;
@@ -5073,6 +5132,10 @@ int main(void) {
     }
     if (wifi_row_states(user, &inited) != 0) {
         fprintf(stderr, "landscape wifi rows failed\n");
+        return 1;
+    }
+    if (wifi_saved_disconnected(user, &inited) != 0) {
+        fprintf(stderr, "landscape saved_disconnected failed\n");
         return 1;
     }
     if (source_ready_row(user, &inited) != 0) {

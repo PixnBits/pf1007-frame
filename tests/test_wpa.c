@@ -39,6 +39,11 @@ static char g_secrets[U2_SECRETS][U2_SECRET_LEN];
 static int g_nsecrets;
 static char g_scan_dirs[U2_DIRS][200];
 static int g_scan_n;
+static char g_join_ssid[64];
+static struct timespec g_kick_stamp;
+static int g_kick_have;
+static const char *k_psk =
+    "1fccef41c5ae56d69acbd7281bfa5913d78621ed752259181713427ef4380352";
 enum { M_OK = 0, M_WRONG = 1, M_MISSING = 2, M_SILENT = 3, M_PASSIVE = 4, M_HOLD = 5 };
 
 typedef struct {
@@ -68,6 +73,8 @@ typedef struct {
     int hold_psk;
     int cap_sae;
     int saw_sae_pw;
+    int adds;
+    int idle_completed;
     char last_psk[300];
     char last_key_mgmt[160];
     char last_ssid[160];
@@ -378,6 +385,7 @@ static void wpa_paths(pf_wpa_t *w, const char *ctrl, const char *run, const char
 
 static be_status_t connect_checked(pf_wpa_t *w, const char *ssid, const char *password, int64_t now) {
     remember_secret(password);
+    snprintf(g_join_ssid, sizeof g_join_ssid, "%s", ssid ? ssid : "");
     return (pf_wpa_connect)(w, ssid, password, now);
 }
 
@@ -455,15 +463,55 @@ static void mock_event(mock_t *m, const char *text) {
     else if (m->have_cmd) mock_send(m, &m->cmd_peer, m->cmd_len, text);
 }
 
+static int reapply_newer(struct timespec *out) {
+    int i, found = 0;
+    struct timespec best;
+    memset(&best, 0, sizeof best);
+    for (i = 0; i < g_scan_n; i++) {
+        char path[256];
+        struct stat st;
+        snprintf(path, sizeof path, "%s/wpa-reapply", g_scan_dirs[i]);
+        if (stat(path, &st) != 0) continue;
+        if (!found || st.st_mtim.tv_sec > best.tv_sec ||
+            (st.st_mtim.tv_sec == best.tv_sec && st.st_mtim.tv_nsec > best.tv_nsec)) {
+            best = st.st_mtim;
+            found = 1;
+        }
+    }
+    if (!found) return 0;
+    *out = best;
+    return 1;
+}
+
+/* The file touch is the apply. Emit the join event once per new mtime. */
+static void harness_kick(mock_t *m) {
+    struct timespec st;
+    if (!m || !m->have_mon) return;
+    if (!reapply_newer(&st)) return;
+    if (g_kick_have && st.tv_sec == g_kick_stamp.tv_sec && st.tv_nsec == g_kick_stamp.tv_nsec)
+        return;
+    g_kick_stamp = st;
+    g_kick_have = 1;
+    m->selected = 1;
+    if (m->mode == M_WRONG)
+        mock_event(m, "<3>CTRL-EVENT-SSID-TEMP-DISABLED id=0 ssid=\"unit-test-ssid\" auth_failures=1 duration=10 reason=WRONG_KEY\n");
+    else if (m->mode == M_MISSING)
+        mock_event(m, "<3>CTRL-EVENT-NETWORK-NOT-FOUND\n");
+    else if (m->mode == M_HOLD || m->mode == M_SILENT || m->mode == M_PASSIVE)
+        return;
+    else
+        mock_event(m, "<3>CTRL-EVENT-CONNECTED - Connection to 11:11:11:11:11:11 completed\n");
+}
+
 static void mock_serve(mock_t *m) {
     char buf[1024];
     ssize_t n;
-    if (!m || m->fd < 0) return;
+    if (!m || m->fd < 0) goto done; /* no peer */
     {
         struct sockaddr_un peer;
         socklen_t plen = sizeof peer;
         n = recvfrom(m->fd, buf, sizeof buf - 1, 0, (struct sockaddr *)&peer, &plen);
-        if (n < 0) return;
+        if (n < 0) goto done; /* empty */
         buf[n] = 0;
         g_bound = m;
         boundary_on_cmd(buf);
@@ -485,12 +533,12 @@ static void mock_serve(mock_t *m) {
     if (strncmp(buf, "SAVE_CONFIG", 11) == 0) {
         m->saw_save = 1;
         mock_reply(m, "FAIL\n");
-        return;
+        goto done;
     }
-    if (m->mode == M_SILENT) return;
+    if (m->mode == M_SILENT) goto done;
     if (strncmp(buf, "ATTACH", 6) == 0) {
         mock_send(m, &m->mon_peer, m->mon_len, "OK\n");
-        return;
+        goto done;
     }
     if (strncmp(buf, "SCAN_RESULTS", 12) == 0) {
         mock_reply(m,
@@ -507,32 +555,33 @@ static void mock_serve(mock_t *m) {
                    "aa:aa:aa:aa:aa:aa\t2412\t-20\t[WPA2-PSK-CCMP][ESS]\tsha-union\n"
                    "ab:ab:ab:ab:ab:ab\t2412\t-70\t[WPA2-PSK+PSK-SHA256-CCMP][SAE-H2E]\tsha-union\n"
                    "77:77:77:77:77:77\t2412\t-80\t[WPA2-EAP-CCMP][ESS]\tenterprise\n");
-        return;
+        goto done;
     }
     if (strncmp(buf, "SCAN", 4) == 0) {
         if (strstr(buf, "passive") && m->passive_fails_left > 0) {
             m->passive_fails_left--;
             mock_reply(m, "FAIL\n");
-            return;
+            goto done;
         }
         mock_reply(m, "OK\n");
         mock_event(m, "<3>CTRL-EVENT-SCAN-RESULTS\n");
-        return;
+        goto done;
     }
     if (strncmp(buf, "GET_CAPABILITY", 14) == 0) {
         if (m->cap_sae)
             mock_reply(m, "NONE WPA-PSK WPA-EAP SAE\n");
         else
             mock_reply(m, "NONE WPA-PSK WPA-EAP\n");
-        return;
+        goto done;
     }
     if (strncmp(buf, "ADD_NETWORK", 11) == 0) {
+        m->adds++;
         if (m->fail_add) {
             mock_reply(m, "FAIL\n");
-            return;
+            goto done;
         }
         mock_reply(m, "0\n");
-        return;
+        goto done;
     }
     if (strncmp(buf, "SET_NETWORK", 11) == 0) {
         if (strstr(buf, " psk ")) {
@@ -552,23 +601,23 @@ static void mock_serve(mock_t *m) {
             snprintf(m->last_sae, sizeof m->last_sae, "%s", buf);
             if (m->fail_sae) {
                 mock_reply(m, "FAIL\n");
-                return;
+                goto done;
             }
         }
         if (strstr(buf, " psk ")) {
-            if (m->hold_psk) return;
+            if (m->hold_psk) goto done;
             if (m->fail_psk) {
                 mock_reply(m, "FAIL\n");
-                return;
+                goto done;
             }
         }
         mock_reply(m, "OK\n");
-        return;
+        goto done;
     }
     if (strncmp(buf, "SELECT_NETWORK", 14) == 0) {
         if (m->fail_select) {
             mock_reply(m, "FAIL\n");
-            return;
+            goto done;
         }
         m->selected = 1;
         mock_reply(m, "OK\n");
@@ -580,20 +629,25 @@ static void mock_serve(mock_t *m) {
             /* SELECT OK is not a connect result. No event, so the join wait stands. */
         } else
             mock_event(m, "<3>CTRL-EVENT-CONNECTED - Connection to 11:11:11:11:11:11 completed\n");
-        return;
+        goto done;
     }
     if (strncmp(buf, "STATUS", 6) == 0) {
-        if (m->selected && m->mode == M_OK)
-            mock_reply(m, "wpa_state=COMPLETED\nssid=unit-test-ssid\nid=0\n");
-        else
+        if ((m->selected || m->idle_completed) && m->mode == M_OK) {
+            char msg[192];
+            const char *ssid = g_join_ssid[0] ? g_join_ssid : "unit-test-ssid";
+            snprintf(msg, sizeof msg, "wpa_state=COMPLETED\nssid=%s\nid=0\n", ssid);
+            mock_reply(m, msg);
+        } else
             mock_reply(m, "wpa_state=DISCONNECTED\n");
-        return;
+        goto done;
     }
     if (strncmp(buf, "REMOVE_NETWORK", 14) == 0 || strncmp(buf, "ENABLE_NETWORK", 14) == 0) {
         mock_reply(m, "OK\n");
-        return;
+        goto done;
     }
     mock_reply(m, "FAIL\n");
+done:
+    harness_kick(m);
 }
 
 static void drive(pf_wpa_t *w, mock_t *m, int64_t now, int rounds) {
@@ -810,7 +864,7 @@ static void test_scan_and_connect(const char *root) {
         if (pf_wpa_connect_phase(w) == 1) break;
     }
     CHECK(pf_wpa_connect_phase(w) == 1);
-    CHECK(!creds_exist(cfg));
+    CHECK(creds_exist(cfg));
     CHECK(pf_network_up_count() == ups);
     write_resolv(resolv, "search example.test\n");
     for (i = 0; i < 12; i++) {
@@ -830,13 +884,9 @@ static void test_scan_and_connect(const char *root) {
     CHECK(strstr(body, expect) != NULL);
     CHECK(strstr(body, "key_mgmt=WPA-PSK") != NULL);
     CHECK(strstr(body, k_secret) == NULL);
+    CHECK(strstr(body, k_psk) != NULL);
     CHECK(strchr(body, '"') == NULL);
-    {
-        const char *live = strrchr(mock.last_psk, ' ');
-        CHECK(live != NULL && strlen(live + 1) == 64);
-        CHECK(live && strstr(body, live + 1) != NULL);
-        CHECK(each_psk_is_hex64(body) == 1);
-    }
+    CHECK(each_psk_is_hex64(body) == 1);
     snprintf(sec, sizeof sec, "%s/secrets/wifi.conf", cfg);
     CHECK(stat(sec, &stf) == 0);
     CHECK((stf.st_mode & 0777) == 0600);
@@ -844,7 +894,11 @@ static void test_scan_and_connect(const char *root) {
     snprintf(sec, sizeof sec, "%s/secrets", cfg);
     CHECK(stat(sec, &stf) == 0);
     CHECK((stf.st_mode & 0777) == 0700);
-    CHECK(mock.saw_psk == 1 && mock.saw_hex == 1 && mock.saw_wpa == 1 && mock.saw_save == 0);
+    CHECK(mock.saw_save == 0);
+    CHECK(strstr(mock.transcript, "ADD_NETWORK") == NULL);
+    CHECK(strstr(mock.transcript, "SET_NETWORK") == NULL);
+    CHECK(strstr(mock.transcript, "SELECT_NETWORK") == NULL);
+    CHECK(strstr(mock.transcript, "RECONFIGURE") == NULL);
     ln = read(logfd, log, sizeof log - 1);
     if (ln < 0) ln = 0;
     log[ln] = 0;
@@ -1145,14 +1199,14 @@ static void test_ctrl_hardening(const char *root) {
     close(logfd);
     boundary_note_stderr(log);
     CHECK(strstr(log, k_secret) == NULL);
-    CHECK(strstr(log, "psk <redacted>") != NULL);
     CHECK(strstr(log, "unsolicited") != NULL);
-    CHECK(strstr(log, "\nOK\n") != NULL || strstr(log, "wpa OK\n") != NULL);
+    /* Join wait replies are STATUS (value). An OK is ATTACH, often already done. */
+    CHECK(strstr(log, "wpa value\n") != NULL || strstr(log, "wpa OK\n") != NULL);
     pf_wpa_free(w);
     mock_drain(&mock);
 
     mock.noise = 0;
-    mock.fail_psk = 1;
+    mock.fail_psk = 0;
     mock.selected = 0;
     mock.transcript[0] = 0;
     w = pf_wpa_new();
@@ -1161,28 +1215,19 @@ static void test_ctrl_hardening(const char *root) {
     mock.transcript[0] = 0;
     {
         int wipes = pf_wpa_test_set_wipes();
-        const char *p;
+        char body[2048];
         CHECK(connect_checked(w, k_ssid, k_secret, now) == BE_OK);
-        CHECK(connect_until(w, &mock, now, 40, -1));
-        mock_serve(&mock);
-        CHECK(pf_wpa_connect_take(w, &st) == 1 && st == BE_SETUP);
-        CHECK(mock.selected == 0);
-        CHECK(strstr(mock.transcript, "SELECT_NETWORK") == NULL);
-        p = strstr(mock.transcript, "STATUS\n");
-        CHECK(p != NULL);
-        if (p) p = strstr(p, "ADD_NETWORK\n");
-        CHECK(p != NULL);
-        if (p) p = strstr(p, "SET_NETWORK 0 key_mgmt WPA-PSK\n");
-        CHECK(p != NULL);
-        if (p) p = strstr(p, "SET_NETWORK 0 psk ");
-        CHECK(p != NULL);
-        if (p) p = strstr(p, "REMOVE_NETWORK 0\n");
-        CHECK(p != NULL);
-        CHECK(strstr(mock.last_psk, "SET_NETWORK 0 psk ") == mock.last_psk);
-        CHECK(strchr(mock.last_psk, '"') == NULL);
-        CHECK(strlen(mock.last_psk) == strlen("SET_NETWORK 0 psk ") + 64);
-        CHECK(strstr(mock.last_psk, k_secret) == NULL);
         CHECK(pf_wpa_test_set_wipes() > wipes);
+        CHECK(read_creds(cfg, body, sizeof body) == 0);
+        CHECK(strstr(body, k_psk) != NULL);
+        CHECK(strchr(body, '"') == NULL);
+        CHECK(strstr(body, k_secret) == NULL);
+        CHECK(each_psk_is_hex64(body) >= 1);
+        CHECK(strstr(mock.transcript, "ADD_NETWORK") == NULL);
+        CHECK(strstr(mock.transcript, "SET_NETWORK") == NULL);
+        CHECK(strstr(mock.transcript, "SELECT_NETWORK") == NULL);
+        CHECK(strstr(mock.transcript, "RECONFIGURE") == NULL);
+        pf_wpa_connect_cancel(w, now);
     }
     pf_wpa_free(w);
     mock_drain(&mock);
@@ -1224,18 +1269,17 @@ static void test_ctrl_hardening(const char *root) {
         snprintf(ep, sizeof ep, "%s/u2-quoted-err", root);
         CHECK(err_begin(ep, &es) == 0);
         st = connect_checked(w, "a\"b\\c", quoted, now);
-        for (i = 0; i < 30 && !mock.saw_psk; i++) {
-            mock_serve(&mock);
-            pump_checked(w, now);
-        }
         err_end(ep, es);
         CHECK(st == BE_OK);
     }
-    CHECK(strcmp(mock.last_psk, "SET_NETWORK 0 psk 5a14402443a284717a8f33e5523def1bf460b9cc60f6b0f69aa60358079bf604") == 0);
-    CHECK(strcmp(strchr(mock.last_psk, ' ') ? strrchr(mock.last_psk, ' ') + 1 : "", quoted_psk) == 0);
-    CHECK(strstr(mock.last_ssid, "6122625c63") != NULL);
-    CHECK(strchr(mock.last_psk, '"') == NULL);
-    CHECK(strstr(mock.last_psk, quoted) == NULL);
+    {
+        char body[2048];
+        CHECK(read_creds(cfg, body, sizeof body) == 0);
+        CHECK(strstr(body, quoted_psk) != NULL);
+        CHECK(strstr(body, "6122625c63") != NULL);
+        CHECK(strchr(body, '"') == NULL);
+        CHECK(strstr(body, quoted) == NULL);
+    }
     pf_wpa_connect_cancel(w, now);
     pf_wpa_free(w);
     mock_drain(&mock);
@@ -1268,15 +1312,15 @@ static void test_ctrl_hardening(const char *root) {
         snprintf(ep, sizeof ep, "%s/u2-raw-err", root);
         CHECK(err_begin(ep, &es) == 0);
         st = connect_checked(w, k_ssid, raw_psk, now);
-        for (i = 0; i < 30 && !mock.saw_psk; i++) {
-            mock_serve(&mock);
-            pump_checked(w, now);
-        }
         err_end(ep, es);
         CHECK(st == BE_OK);
     }
-    CHECK(strstr(mock.last_psk, raw_psk) != NULL);
-    CHECK(strchr(mock.last_psk, '"') == NULL);
+    {
+        char body[2048];
+        CHECK(read_creds(cfg, body, sizeof body) == 0);
+        CHECK(strstr(body, raw_psk) != NULL);
+        CHECK(strchr(body, '"') == NULL);
+    }
     pf_wpa_connect_cancel(w, now);
     pf_wpa_free(w);
     mock_drain(&mock);
@@ -1290,12 +1334,14 @@ static void test_ctrl_hardening(const char *root) {
     wpa_paths(w, ctrl, run, resolv);
     scan_warm(w, &mock, now);
     CHECK(connect_checked(w, "mixed", k_secret, now) == BE_OK);
-    for (i = 0; i < 30 && !mock.saw_ieee; i++) {
-        mock_serve(&mock);
-        pump_checked(w, now);
+    {
+        char body[2048];
+        CHECK(read_creds(cfg, body, sizeof body) == 0);
+        CHECK(strstr(body, "key_mgmt=WPA-PSK") != NULL);
+        CHECK(strstr(body, k_psk) != NULL);
+        CHECK(strstr(body, "sae_password") == NULL);
+        CHECK(strstr(mock.transcript, "sae_password") == NULL);
     }
-    CHECK(strstr(mock.last_key_mgmt, "key_mgmt WPA-PSK WPA-PSK-SHA256 SAE") != NULL);
-    CHECK(mock.saw_ieee == 1);
     CHECK(connect_until(w, &mock, now, 20, 1));
     write_resolv(resolv, "search mixed.test\n");
     for (i = 0; i < 20; i++) {
@@ -1316,29 +1362,19 @@ static void test_ctrl_hardening(const char *root) {
     wpa_paths(w, ctrl, run, resolv);
     scan_warm(w, &mock, now);
     CHECK(connect_checked(w, "mixed", k_secret, now) == BE_OK);
-    for (i = 0; i < 30 && !mock.saw_ieee; i++) {
-        mock_serve(&mock);
-        pump_checked(w, now);
+    {
+        char body[2048];
+        CHECK(read_creds(cfg, body, sizeof body) == 0);
+        CHECK(strstr(body, "key_mgmt=WPA-PSK") != NULL);
+        CHECK(strstr(body, "SAE") == NULL);
+        CHECK(strstr(mock.transcript, "sae_password") == NULL);
     }
-    CHECK(strstr(mock.last_key_mgmt, "key_mgmt WPA-PSK WPA-PSK-SHA256") != NULL);
-    CHECK(strstr(mock.last_key_mgmt, " SAE") == NULL);
-    CHECK(mock.saw_ieee == 1);
-    CHECK(mock.saw_sae_mgmt == 0);
     pf_wpa_connect_cancel(w, now);
     pf_wpa_free(w);
     mock_close(&mock);
 }
 
-static int pump_until_psk(pf_wpa_t *w, mock_t *m, int64_t now) {
-    int i;
-    for (i = 0; i < 40 && !m->saw_psk; i++) {
-        mock_serve(m);
-        pump_checked(w, now);
-    }
-    return m->saw_psk;
-}
-
-/* IEEE 802.11i KAT, plus the SET_NETWORK buffer wipe on success and timeout. */
+/* IEEE 802.11i KAT in wifi.conf, plus the key wipe on the write and a join timeout. */
 static void test_psk_pbkdf2_kat(const char *root) {
     char cfg[160], run[160], ctrl[180], resolv[180];
     mock_t mock;
@@ -1348,7 +1384,6 @@ static void test_psk_pbkdf2_kat(const char *root) {
     be_status_t st = BE_OK;
     const char *kat =
         "f42c6fc52df0ebef9ebb4b90b38a5f902e83fe1b135a70e23aed762e9710a12e";
-    char expect[128];
 
     snprintf(cfg, sizeof cfg, "%s/kat", root);
     snprintf(run, sizeof run, "%s/kat-run", root);
@@ -1367,36 +1402,53 @@ static void test_psk_pbkdf2_kat(const char *root) {
         snprintf(ep, sizeof ep, "%s/u2-kat-err", root);
         CHECK(err_begin(ep, &es) == 0);
         st = connect_checked(w, "IEEE", "password", now);
-        if (st == BE_OK) pump_until_psk(w, &mock, now);
         err_end(ep, es);
         CHECK(st == BE_OK);
     }
-    CHECK(pump_until_psk(w, &mock, now));
-    snprintf(expect, sizeof expect, "SET_NETWORK 0 psk %s", kat);
-    CHECK(strcmp(mock.last_psk, expect) == 0);
-    CHECK(strchr(mock.last_psk, '"') == NULL);
-    CHECK(strstr(mock.last_psk, "password") == NULL);
+    {
+        char body[512];
+        CHECK(read_creds(cfg, body, sizeof body) == 0);
+        CHECK(strstr(body, kat) != NULL);
+        CHECK(strchr(body, '"') == NULL);
+        CHECK(strstr(body, "password") == NULL);
+        CHECK(each_psk_is_hex64(body) == 1);
+    }
     CHECK(pf_wpa_test_set_wipes() > before);
     pf_wpa_connect_cancel(w, now);
+    CHECK(!creds_exist(cfg));
     pf_wpa_free(w);
     mock_drain(&mock);
 
-    mock.hold_psk = 1;
-    mock.saw_psk = 0;
-    memset(mock.last_psk, 0, sizeof mock.last_psk);
+    mock.mode = M_HOLD;
+    mock.selected = 0;
     w = pf_wpa_new();
     wpa_paths(w, ctrl, run, resolv);
-    CHECK(connect_checked(w, k_ssid, k_secret, now) == BE_OK);
-    CHECK(pump_until_psk(w, &mock, now));
     at_psk = pf_wpa_test_set_wipes();
-    pump_checked(w, now + 2000);
+    CHECK(connect_checked(w, k_ssid, k_secret, now) == BE_OK);
     CHECK(pf_wpa_test_set_wipes() > at_psk);
+    at_psk = pf_wpa_test_set_wipes();
+    CHECK(creds_exist(cfg));
+    for (before = 0; before < 30 && !mock.selected; before++) {
+        mock_serve(&mock);
+        pump_checked(w, now);
+    }
+    CHECK(mock.selected == 1);
+    CHECK(pf_wpa_connect_busy(w) == 1);
+    pump_checked(w, now + 19999);
+    CHECK(pf_wpa_connect_busy(w) == 1);
+    CHECK(pf_wpa_connect_take(w, &st) == 0);
+    for (before = 0; before < 4; before++) {
+        mock_serve(&mock);
+        pump_checked(w, now + 20000);
+    }
     CHECK(pf_wpa_connect_take(w, &st) == 1 && st == BE_ERR);
+    CHECK(pf_wpa_test_set_wipes() == at_psk);
+    CHECK(!creds_exist(cfg));
     pf_wpa_free(w);
     mock_close(&mock);
 }
 
-/* Pre-connect FAIL is BE_SETUP. A real handshake failure stays the wrong password. */
+/* A 4-way handshake failure stays the wrong password. The file is rolled back. */
 static void test_setup_not_wrong_password(const char *root) {
     char cfg[160], run[160], ctrl[180], resolv[180];
     mock_t mock;
@@ -1414,29 +1466,6 @@ static void test_setup_not_wrong_password(const char *root) {
     config_dir(cfg);
     CHECK(mock_bind(&mock, ctrl) == 0);
 
-    mock.fail_add = 1;
-    w = pf_wpa_new();
-    wpa_paths(w, ctrl, run, resolv);
-    CHECK(connect_checked(w, k_ssid, k_secret, now) == BE_OK);
-    CHECK(connect_until(w, &mock, now, 30, -1));
-    CHECK(pf_wpa_connect_take(w, &st) == 1 && st == BE_SETUP);
-    CHECK(mock.selected == 0);
-    pf_wpa_free(w);
-    mock_drain(&mock);
-
-    mock.fail_add = 0;
-    mock.fail_select = 1;
-    mock.selected = 0;
-    w = pf_wpa_new();
-    wpa_paths(w, ctrl, run, resolv);
-    CHECK(connect_checked(w, k_ssid, k_secret, now) == BE_OK);
-    CHECK(connect_until(w, &mock, now, 40, -1));
-    CHECK(pf_wpa_connect_take(w, &st) == 1 && st == BE_SETUP);
-    CHECK(mock.selected == 0);
-    pf_wpa_free(w);
-    mock_drain(&mock);
-
-    mock.fail_select = 0;
     mock.mode = M_OK;
     mock.selected = 0;
     w = pf_wpa_new();
@@ -1456,10 +1485,11 @@ static void test_setup_not_wrong_password(const char *root) {
 
 static void test_key_mgmt_flags(const char *root) {
     char cfg[160], run[160], ctrl[180], resolv[180];
+    char body[2048];
+    char hex[80];
     mock_t mock;
     pf_wpa_t *w;
     int64_t now = 1300000;
-    int i;
     const char *raw =
         "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -1471,120 +1501,35 @@ static void test_key_mgmt_flags(const char *root) {
     mkdir(run, 0750);
     config_dir(cfg);
     CHECK(mock_bind(&mock, ctrl) == 0);
-
-    mock.cap_sae = 1;
     w = pf_wpa_new();
     wpa_paths(w, ctrl, run, resolv);
     scan_warm(w, &mock, now);
-    mock.saw_ieee = 0;
-    mock.saw_sae_pw = 0;
-    mock.saw_psk = 0;
-    memset(mock.last_key_mgmt, 0, sizeof mock.last_key_mgmt);
-    memset(mock.last_sae, 0, sizeof mock.last_sae);
-    memset(mock.last_psk, 0, sizeof mock.last_psk);
+    mock.transcript[0] = 0;
     CHECK(connect_checked(w, "sha-sae", k_secret, now) == BE_OK);
-    for (i = 0; i < 40 && (!mock.saw_ieee || !mock.saw_sae_pw); i++) {
-        mock_serve(&mock);
-        pump_checked(w, now);
-    }
-    CHECK(strcmp(mock.last_key_mgmt, "SET_NETWORK 0 key_mgmt WPA-PSK WPA-PSK-SHA256 SAE") == 0);
-    CHECK(mock.saw_ieee == 1);
-    CHECK(strcmp(mock.last_sae, "SET_NETWORK 0 sae_password \"UniquePSKValue99\"") == 0);
-    CHECK(strchr(mock.last_psk, '"') == NULL);
-    CHECK(strstr(mock.last_psk, k_secret) == NULL);
-    CHECK(strlen(mock.last_psk) == strlen("SET_NETWORK 0 psk ") + 64);
+    CHECK(read_creds(cfg, body, sizeof body) == 0);
+    hex_of(hex, "sha-sae");
+    CHECK(strstr(body, "key_mgmt=WPA-PSK") != NULL);
+    CHECK(strstr(body, hex) != NULL);
+    CHECK(each_psk_is_hex64(body) >= 1);
+    CHECK(strstr(body, k_secret) == NULL);
+    CHECK(strchr(body, '"') == NULL);
+    CHECK(strstr(body, "sae_password") == NULL);
+    CHECK(strstr(mock.transcript, "ADD_NETWORK") == NULL);
+    CHECK(strstr(mock.transcript, "SELECT_NETWORK") == NULL);
+    CHECK(strstr(mock.transcript, "RECONFIGURE") == NULL);
+    CHECK(strstr(mock.transcript, "sae_password") == NULL);
     pf_wpa_connect_cancel(w, now);
     pf_wpa_free(w);
     mock_drain(&mock);
 
-    mock.cap_sae = 0;
-    mock.saw_ieee = 0;
-    mock.saw_sae_pw = 0;
-    mock.saw_sae_mgmt = 0;
-    memset(mock.last_key_mgmt, 0, sizeof mock.last_key_mgmt);
+    mock.transcript[0] = 0;
     w = pf_wpa_new();
     wpa_paths(w, ctrl, run, resolv);
-    scan_warm(w, &mock, now);
-    CHECK(connect_checked(w, "sha-sae", k_secret, now) == BE_OK);
-    for (i = 0; i < 40 && !mock.saw_ieee; i++) {
-        mock_serve(&mock);
-        pump_checked(w, now);
-    }
-    CHECK(strcmp(mock.last_key_mgmt, "SET_NETWORK 0 key_mgmt WPA-PSK WPA-PSK-SHA256") == 0);
-    CHECK(strstr(mock.last_key_mgmt, " SAE") == NULL);
-    CHECK(mock.saw_sae_pw == 0);
-    CHECK(mock.saw_ieee == 1);
-    pf_wpa_connect_cancel(w, now);
-    pf_wpa_free(w);
-    mock_drain(&mock);
-
-    mock.cap_sae = 1;
-    mock.saw_ieee = 0;
-    mock.saw_wpa = 0;
-    mock.saw_psk = 0;
-    memset(mock.last_key_mgmt, 0, sizeof mock.last_key_mgmt);
-    w = pf_wpa_new();
-    wpa_paths(w, ctrl, run, resolv);
-    scan_warm(w, &mock, now);
-    CHECK(connect_checked(w, k_ssid, k_secret, now) == BE_OK);
-    CHECK(pump_until_psk(w, &mock, now));
-    CHECK(strcmp(mock.last_key_mgmt, "SET_NETWORK 0 key_mgmt WPA-PSK") == 0);
-    CHECK(mock.saw_ieee == 0);
-    pf_wpa_connect_cancel(w, now);
-    pf_wpa_free(w);
-    mock_drain(&mock);
-
-    mock.saw_ieee = 0;
-    mock.saw_sae_pw = 0;
-    memset(mock.last_key_mgmt, 0, sizeof mock.last_key_mgmt);
-    w = pf_wpa_new();
-    wpa_paths(w, ctrl, run, resolv);
-    scan_warm(w, &mock, now);
-    CHECK(connect_checked(w, "sha-union", k_secret, now) == BE_OK);
-    for (i = 0; i < 40 && !mock.saw_sae_pw; i++) {
-        mock_serve(&mock);
-        pump_checked(w, now);
-    }
-    CHECK(strstr(mock.last_key_mgmt, "key_mgmt WPA-PSK WPA-PSK-SHA256 SAE") != NULL);
-    CHECK(mock.saw_ieee == 1);
-    pf_wpa_connect_cancel(w, now);
-    pf_wpa_free(w);
-    mock_drain(&mock);
-
-    mock.saw_ieee = 0;
-    mock.saw_sae_pw = 0;
-    mock.saw_psk = 0;
-    memset(mock.last_key_mgmt, 0, sizeof mock.last_key_mgmt);
-    w = pf_wpa_new();
-    wpa_paths(w, ctrl, run, resolv);
-    scan_warm(w, &mock, now);
     CHECK(connect_checked(w, "sha-sae", raw, now) == BE_OK);
-    CHECK(pump_until_psk(w, &mock, now));
-    CHECK(strcmp(mock.last_key_mgmt, "SET_NETWORK 0 key_mgmt WPA-PSK WPA-PSK-SHA256") == 0);
-    CHECK(strstr(mock.last_key_mgmt, " SAE") == NULL);
-    CHECK(mock.saw_sae_pw == 0);
-    CHECK(strstr(mock.last_psk, raw) != NULL);
-    CHECK(strchr(mock.last_psk, '"') == NULL);
-    pf_wpa_connect_cancel(w, now);
-    pf_wpa_free(w);
-    mock_drain(&mock);
-
-    mock.fail_sae = 1;
-    mock.selected = 0;
-    mock.saw_sae_pw = 0;
-    memset(mock.last_key_mgmt, 0, sizeof mock.last_key_mgmt);
-    w = pf_wpa_new();
-    wpa_paths(w, ctrl, run, resolv);
-    scan_warm(w, &mock, now);
-    CHECK(connect_checked(w, "sha-sae", k_secret, now) == BE_OK);
-    for (i = 0; i < 50 && !mock.selected; i++) {
-        mock_serve(&mock);
-        pump_checked(w, now);
-    }
-    CHECK(mock.saw_sae_pw == 1);
-    CHECK(mock.selected == 1);
-    CHECK(strcmp(mock.last_key_mgmt, "SET_NETWORK 0 key_mgmt WPA-PSK WPA-PSK-SHA256") == 0);
-    CHECK(pf_wpa_connect_busy(w) == 1);
+    CHECK(read_creds(cfg, body, sizeof body) == 0);
+    CHECK(strstr(body, raw) != NULL);
+    CHECK(strstr(body, "key_mgmt=WPA-PSK") != NULL);
+    CHECK(strchr(body, '"') == NULL);
     pf_wpa_connect_cancel(w, now);
     pf_wpa_free(w);
     mock_close(&mock);
@@ -1736,8 +1681,8 @@ static void test_saved_psk_hex(const char *root) {
     pf_config_set_dir(cfg);
     CHECK(mock_bind(&mock, ctrl) == 0);
     w = pf_wpa_new();
-    pf_wpa_set_paths(w, ctrl, run, resolv);
-    CHECK(pf_wpa_connect(w, "IEEE", "password", now) == BE_OK);
+    wpa_paths(w, ctrl, run, resolv);
+    CHECK(connect_checked(w, "IEEE", "password", now) == BE_OK);
     CHECK(connect_until(w, &mock, now, 40, 1));
     write_resolv(resolv, "nameserver 192.0.2.1\n");
     for (i = 0; i < 20 && pf_wpa_connect_busy(w); i++) {
@@ -1754,7 +1699,6 @@ static void test_saved_psk_hex(const char *root) {
     CHECK(each_psk_is_hex64(body) == 1);
     CHECK(frame_format_ok(body) == 1);
     CHECK(creds_mode(cfg) == 0600);
-    CHECK(strstr(mock.last_psk, kat) != NULL);
     pf_wpa_free(w);
     mock_close(&mock);
 
@@ -1768,8 +1712,8 @@ static void test_saved_psk_hex(const char *root) {
     pf_config_set_dir(cfg);
     CHECK(mock_bind(&mock, ctrl) == 0);
     w = pf_wpa_new();
-    pf_wpa_set_paths(w, ctrl, run, resolv);
-    CHECK(pf_wpa_connect(w, "rawnet", raw_psk, now) == BE_OK);
+    wpa_paths(w, ctrl, run, resolv);
+    CHECK(connect_checked(w, "rawnet", raw_psk, now) == BE_OK);
     CHECK(connect_until(w, &mock, now, 40, 1));
     write_resolv(resolv, "nameserver 192.0.2.1\n");
     for (i = 0; i < 20 && pf_wpa_connect_busy(w); i++) {
@@ -1802,8 +1746,8 @@ static void test_saved_psk_hex(const char *root) {
     CHECK(creds_mode(cfg) == 0600);
     CHECK(mock_bind(&mock, ctrl) == 0);
     w = pf_wpa_new();
-    pf_wpa_set_paths(w, ctrl, run, resolv);
-    CHECK(pf_wpa_connect(w, k_ssid, k_secret, now) == BE_OK);
+    wpa_paths(w, ctrl, run, resolv);
+    CHECK(connect_checked(w, k_ssid, k_secret, now) == BE_OK);
     CHECK(connect_until(w, &mock, now, 40, 1));
     write_resolv(resolv, "nameserver 192.0.2.1\n");
     for (i = 0; i < 20 && pf_wpa_connect_busy(w); i++) {
@@ -1845,8 +1789,8 @@ static void test_saved_psk_hex(const char *root) {
     CHECK(mock_bind(&mock, ctrl) == 0);
     mock.mode = M_WRONG;
     w = pf_wpa_new();
-    pf_wpa_set_paths(w, ctrl, run, resolv);
-    CHECK(pf_wpa_connect(w, "IEEE", "password", now) == BE_OK);
+    wpa_paths(w, ctrl, run, resolv);
+    CHECK(connect_checked(w, "IEEE", "password", now) == BE_OK);
     for (i = 0; i < 30 && pf_wpa_connect_busy(w); i++) {
         mock_serve(&mock);
         pf_wpa_pump(w, now);
@@ -1860,6 +1804,274 @@ static void test_saved_psk_hex(const char *root) {
     CHECK(creds_mode(cfg) == 0600);
     pf_wpa_free(w);
     mock_close(&mock);
+}
+
+static int no_apply_cmds(const mock_t *m) {
+    const char *t = m ? m->transcript : "";
+    if (strstr(t, "ADD_NETWORK")) return 0;
+    if (strstr(t, "SET_NETWORK")) return 0;
+    if (strstr(t, "SELECT_NETWORK")) return 0;
+    if (strstr(t, "RECONFIGURE")) return 0;
+    return 1;
+}
+
+static void tally_watch(int ifd, int wd_sec, int wd_run, int *renames, int *creates) {
+    char evbuf[4096];
+    ssize_t en;
+    size_t off = 0;
+    *renames = 0;
+    *creates = 0;
+    en = read(ifd, evbuf, sizeof evbuf);
+    if (en < 0) return;
+    while (off < (size_t)en) {
+        struct inotify_event *ev = (struct inotify_event *)(evbuf + off);
+        if (ev->wd == wd_sec && (ev->mask & IN_MOVED_TO) && ev->len &&
+            strcmp(ev->name, "wifi.conf") == 0)
+            (*renames)++;
+        if (ev->wd == wd_run && (ev->mask & IN_CREATE) && ev->len &&
+            strcmp(ev->name, "wpa-reapply") == 0)
+            (*creates)++;
+        off += sizeof(*ev) + ev->len;
+    }
+}
+
+/* One connect writes wifi.conf once, touches reapply once, and sends no apply command. */
+static void test_one_apply(const char *root) {
+    char cfg[160], run[160], ctrl[180], resolv[180], sec[180];
+    mock_t mock;
+    pf_wpa_t *w;
+    int64_t now = 1600000;
+    int ifd, wd_sec, wd_run, renames = 0, creates = 0, i;
+    int applies;
+    be_status_t st = BE_ERR;
+    snprintf(cfg, sizeof cfg, "%s/one", root);
+    snprintf(run, sizeof run, "%s/one-run", root);
+    snprintf(ctrl, sizeof ctrl, "%s/one.sock", root);
+    snprintf(resolv, sizeof resolv, "%s/one.resolv", root);
+    snprintf(sec, sizeof sec, "%s/secrets", cfg);
+    mkdir(cfg, 0755);
+    mkdir(run, 0750);
+    mkdir(sec, 0700);
+    config_dir(cfg);
+    CHECK(mock_bind(&mock, ctrl) == 0);
+    w = pf_wpa_new();
+    wpa_paths(w, ctrl, run, resolv);
+    ifd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    wd_sec = inotify_add_watch(ifd, sec, IN_MOVED_TO);
+    wd_run = inotify_add_watch(ifd, run, IN_CREATE);
+    CHECK(ifd >= 0 && wd_sec >= 0 && wd_run >= 0);
+    applies = pf_wpa_test_applies();
+    mock.transcript[0] = 0;
+    CHECK(connect_checked(w, k_ssid, k_secret, now) == BE_OK);
+    CHECK(connect_until(w, &mock, now, 30, 1));
+    write_resolv(resolv, "nameserver 192.0.2.10\n");
+    for (i = 0; i < 16 && pf_wpa_connect_busy(w); i++) {
+        mock_serve(&mock);
+        pump_checked(w, now);
+    }
+    CHECK(pf_wpa_connect_take(w, &st) == 1 && st == BE_OK);
+    CHECK(pf_wpa_test_applies() == applies + 1);
+    CHECK(no_apply_cmds(&mock));
+    CHECK(mock.adds == 0);
+    tally_watch(ifd, wd_sec, wd_run, &renames, &creates);
+    CHECK(renames == 1);
+    CHECK(creates == 1);
+    close(ifd);
+    pf_wpa_free(w);
+    mock_close(&mock);
+}
+
+/* Three explicit connects rewrite the file and never allocate a network id. */
+static void test_three_connects_no_netid(const char *root) {
+    char cfg[160], run[160], ctrl[180], resolv[180];
+    char ns[64];
+    mock_t mock;
+    pf_wpa_t *w;
+    int64_t now = 1700000;
+    int i, n;
+    int applies;
+    be_status_t st = BE_ERR;
+    snprintf(cfg, sizeof cfg, "%s/three", root);
+    snprintf(run, sizeof run, "%s/three-run", root);
+    snprintf(ctrl, sizeof ctrl, "%s/three.sock", root);
+    snprintf(resolv, sizeof resolv, "%s/three.resolv", root);
+    mkdir(cfg, 0755);
+    mkdir(run, 0750);
+    config_dir(cfg);
+    CHECK(mock_bind(&mock, ctrl) == 0);
+    w = pf_wpa_new();
+    wpa_paths(w, ctrl, run, resolv);
+    applies = pf_wpa_test_applies();
+    mock.transcript[0] = 0;
+    for (n = 0; n < 3; n++) {
+        CHECK(connect_checked(w, k_ssid, k_secret, now) == BE_OK);
+        CHECK(connect_until(w, &mock, now, 30, 1));
+        snprintf(ns, sizeof ns, "nameserver 192.0.2.%d\n", 20 + n);
+        write_resolv(resolv, ns);
+        for (i = 0; i < 16 && pf_wpa_connect_busy(w); i++) {
+            mock_serve(&mock);
+            pump_checked(w, now);
+        }
+        CHECK(pf_wpa_connect_take(w, &st) == 1 && st == BE_OK);
+    }
+    CHECK(pf_wpa_test_applies() == applies + 3);
+    CHECK(no_apply_cmds(&mock));
+    CHECK(mock.adds == 0);
+    pf_wpa_free(w);
+    mock_close(&mock);
+}
+
+static void test_ctrl_path(void) {
+    const char *old = getenv("PF_WPA_CTRL");
+    char saved[200];
+    int had = 0;
+    pf_wpa_t *w;
+    if (old && old[0]) {
+        snprintf(saved, sizeof saved, "%s", old);
+        had = 1;
+    }
+    unsetenv("PF_WPA_CTRL");
+    w = pf_wpa_new();
+    CHECK(w != NULL);
+    CHECK(strcmp(pf_wpa_ctrl_path(w), "/run/wpa_supplicant/wlan0") == 0);
+    pf_wpa_free(w);
+    if (had) setenv("PF_WPA_CTRL", saved, 1);
+}
+
+static void test_source_guard(void) {
+    FILE *f = fopen("backend/wpa_ctrl.c", "r");
+    char *buf;
+    size_t n;
+    CHECK(f != NULL);
+    if (!f) return;
+    buf = malloc(256 * 1024);
+    CHECK(buf != NULL);
+    if (!buf) {
+        fclose(f);
+        return;
+    }
+    n = fread(buf, 1, 256 * 1024 - 1, f);
+    buf[n] = 0;
+    fclose(f);
+    CHECK(strstr(buf, "ADD_NETWORK") == NULL);
+    CHECK(strstr(buf, "SELECT_NETWORK") == NULL);
+    CHECK(strstr(buf, "RECONFIGURE") == NULL);
+    free(buf);
+}
+
+/* Opening Wi-Fi while that SSID is already saved does not apply again. */
+static void test_open_wifi_while_connected_no_disconnect(const char *root) {
+    char cfg[160], run[160], ctrl[180], resolv[180];
+    char before[2048], after[2048], plant[512], hex[80];
+    char reapply[200];
+    mock_t mock;
+    pf_wpa_t *w;
+    int64_t now = 1800000;
+    int on = 0, i, applies;
+    char ssid[64];
+    snprintf(cfg, sizeof cfg, "%s/open", root);
+    snprintf(run, sizeof run, "%s/open-run", root);
+    snprintf(ctrl, sizeof ctrl, "%s/open.sock", root);
+    snprintf(resolv, sizeof resolv, "%s/open.resolv", root);
+    snprintf(reapply, sizeof reapply, "%s/wpa-reapply", run);
+    mkdir(cfg, 0755);
+    mkdir(run, 0750);
+    config_dir(cfg);
+    hex_of(hex, k_ssid);
+    snprintf(plant, sizeof plant,
+             "v=1\nnetwork\nssid_hex=%s\nkey_mgmt=WPA-PSK\npsk=%s\n", hex, k_psk);
+    CHECK(plant_creds(cfg, plant) == 0);
+    CHECK(read_creds(cfg, before, sizeof before) == 0);
+    CHECK(mock_bind(&mock, ctrl) == 0);
+    mock.idle_completed = 1;
+    snprintf(g_join_ssid, sizeof g_join_ssid, "%s", k_ssid);
+    w = pf_wpa_new();
+    wpa_paths(w, ctrl, run, resolv);
+    applies = pf_wpa_test_applies();
+    mock.transcript[0] = 0;
+    CHECK(pf_wpa_scan_start(w, BE_SCAN_PASSIVE, now) == BE_OK);
+    drive(w, &mock, now, 6);
+    pf_wpa_refresh(w);
+    for (i = 0; i < 8; i++) {
+        mock_serve(&mock);
+        pump_checked(w, now);
+    }
+    CHECK(pf_wpa_already(w, k_ssid) == 1);
+    CHECK(pf_wpa_status(w, &on, ssid, sizeof ssid) == BE_OK);
+    CHECK(on == 1 && strcmp(ssid, k_ssid) == 0);
+    CHECK(pf_wpa_test_applies() == applies);
+    CHECK(access(reapply, F_OK) != 0);
+    CHECK(read_creds(cfg, after, sizeof after) == 0);
+    CHECK(strcmp(before, after) == 0);
+    CHECK(no_apply_cmds(&mock));
+    CHECK(mock.adds == 0);
+    pf_wpa_free(w);
+    mock_close(&mock);
+}
+
+/* Saved wifi.conf plus a fresh STATUS of DISCONNECTED is not connected. */
+static void test_saved_disconnected(const char *root) {
+    char cfg[160], run[160], ctrl[180], resolv[180];
+    char plant[512], hex[80];
+    mock_t mock;
+    pf_wpa_t *w;
+    int64_t now = 1900000;
+    int on = 1, i, saved = 0;
+    char ssid[64];
+    snprintf(cfg, sizeof cfg, "%s/saved-disconnected", root);
+    snprintf(run, sizeof run, "%s/saved-disconnected-run", root);
+    snprintf(ctrl, sizeof ctrl, "%s/saved-disconnected.sock", root);
+    snprintf(resolv, sizeof resolv, "%s/saved-disconnected.resolv", root);
+    mkdir(cfg, 0755);
+    mkdir(run, 0750);
+    config_dir(cfg);
+    hex_of(hex, k_ssid);
+    snprintf(plant, sizeof plant,
+             "v=1\nnetwork\nssid_hex=%s\nkey_mgmt=WPA-PSK\npsk=%s\n", hex, k_psk);
+    CHECK(plant_creds(cfg, plant) == 0);
+    CHECK(mock_bind(&mock, ctrl) == 0);
+    mock.idle_completed = 0;
+    snprintf(g_join_ssid, sizeof g_join_ssid, "%s", k_ssid);
+    w = pf_wpa_new();
+    wpa_paths(w, ctrl, run, resolv);
+    mock.transcript[0] = 0;
+    CHECK(pf_wpa_scan_start(w, BE_SCAN_PASSIVE, now) == BE_OK);
+    drive(w, &mock, now, 6);
+    pf_wpa_refresh(w);
+    for (i = 0; i < 8; i++) {
+        mock_serve(&mock);
+        pump_checked(w, now);
+    }
+    snprintf(ssid, sizeof ssid, "stale");
+    CHECK(strstr(mock.transcript, "STATUS") != NULL);
+    CHECK(pf_wpa_status(w, &on, ssid, sizeof ssid) == BE_OK);
+    CHECK(on == 0);
+    CHECK(ssid[0] == 0);
+    CHECK(pf_wpa_link_up(w) == 0);
+    CHECK(pf_wpa_already(w, k_ssid) == 0);
+    saved = pf_wpa_saved(w, k_ssid);
+    CHECK(saved == 1);
+    pf_wpa_free(w);
+    mock_close(&mock);
+}
+
+/* CISO #17: anything but COMPLETED with a non-empty SSID clears the STA cache. */
+static void test_status_clears_sta(void) {
+    pf_wpa_t *w = pf_wpa_new();
+    char ssid[64];
+    CHECK(w != NULL);
+    if (!w) return;
+    CHECK(pf_wpa_test_status_sta(w, "wpa_state=COMPLETED\nssid=Smith Home\n", ssid, sizeof ssid) == 1);
+    CHECK(strcmp(ssid, "Smith Home") == 0);
+    CHECK(pf_wpa_test_status_sta(w, "wpa_state=COMPLETED\nssid=\n", ssid, sizeof ssid) == 0);
+    CHECK(ssid[0] == 0);
+    CHECK(pf_wpa_test_status_sta(w, "wpa_state=COMPLETED\nssid=Smith Home\n", ssid, sizeof ssid) == 1);
+    CHECK(pf_wpa_test_status_sta(w, "wpa_state=COMPLETED\n", ssid, sizeof ssid) == 0);
+    CHECK(ssid[0] == 0);
+    CHECK(pf_wpa_test_status_sta(w, "wpa_state=COMPLETED\nssid=Smith Home\n", ssid, sizeof ssid) == 1);
+    CHECK(pf_wpa_test_status_sta(w, "wpa_state=SCANNING\nssid=Smith Home\n", ssid, sizeof ssid) == 0);
+    CHECK(ssid[0] == 0);
+    pf_wpa_free(w);
 }
 
 static void test_wipe_secrets(void) {
@@ -1897,5 +2109,12 @@ void test_wpa(int *n, int *fail) {
     test_setup_not_wrong_password(root);
     test_key_mgmt_flags(root);
     test_client_dir_mode(root);
+    test_one_apply(root);
+    test_three_connects_no_netid(root);
+    test_ctrl_path();
+    test_source_guard();
+    test_open_wifi_while_connected_no_disconnect(root);
+    test_saved_disconnected(root);
     test_wipe_secrets();
+    test_status_clears_sta();
 }
