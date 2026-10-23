@@ -58,6 +58,7 @@ static int g_conn;
 static int g_conn_ms = 400;
 static int g_boot_hold;
 static char g_joined_ssid[33];
+static char g_secured_ssid[33];
 static int g_clock; /* 0 none, 1 closed, 2 night */
 
 static void reply_line(int fd, const char *s) {
@@ -209,6 +210,7 @@ static int arm_wifi(const char *tok) {
     else
         return -1;
     g_joined_ssid[0] = 0;
+    g_secured_ssid[0] = 0;
     return 0;
 }
 
@@ -231,7 +233,15 @@ static int joined_ssid_ok(const char *s) {
 static int arm_wifi_joined(const char *ssid) {
     if (!joined_ssid_ok(ssid)) return -1;
     snprintf(g_joined_ssid, sizeof g_joined_ssid, "%s", ssid);
-    g_wifi = PF_DEV_WIFI_JOINED;
+    /* secured stays the scan row. joined only owns the enum when it does not. */
+    if (g_wifi != PF_DEV_WIFI_SECURED) g_wifi = PF_DEV_WIFI_JOINED;
+    return 0;
+}
+
+static int arm_wifi_secured(const char *ssid) {
+    if (!joined_ssid_ok(ssid)) return -1;
+    snprintf(g_secured_ssid, sizeof g_secured_ssid, "%s", ssid);
+    g_wifi = PF_DEV_WIFI_SECURED;
     return 0;
 }
 
@@ -254,6 +264,7 @@ static void fault_clear(void) {
     g_conn = PF_DEV_CONN_OFF;
     g_conn_ms = 400;
     g_joined_ssid[0] = 0;
+    g_secured_ssid[0] = 0;
     g_clock = 0;
     /* A cleared fault is "no fault". A seeded source stays healthy.
        The fake association is not a fault bit; drop it here too. */
@@ -279,7 +290,7 @@ int pf_dev_fault_wifi_connect_ms(void) { return g_conn_ms; }
 int pf_dev_boot_hold(void) { return g_boot_hold; }
 
 int pf_dev_fault_wifi_joined(char *ssid, size_t cap) {
-    if (g_wifi != PF_DEV_WIFI_JOINED || !g_joined_ssid[0]) return 0;
+    if (!g_joined_ssid[0]) return 0;
     if (ssid && cap) snprintf(ssid, cap, "%s", g_joined_ssid);
     return 1;
 }
@@ -289,6 +300,13 @@ int pf_dev_fault_clock_closed(void) { return g_clock == 1; }
 int pf_dev_fault_clock_night(void) { return g_clock == 2; }
 
 int pf_dev_fault_wifi_scan(char *ssid, size_t cap, int *sec, int *hidden, int *n) {
+    if (g_secured_ssid[0]) {
+        if (n) *n = 1;
+        if (hidden) *hidden = 0;
+        if (sec) *sec = BE_SEC_WPA2;
+        if (ssid && cap) snprintf(ssid, cap, "%s", g_secured_ssid);
+        return 1;
+    }
     if (g_wifi != PF_DEV_WIFI_EMPTY && g_wifi != PF_DEV_WIFI_OPEN &&
         g_wifi != PF_DEV_WIFI_HIDDEN)
         return 0;
@@ -492,6 +510,17 @@ static int cmd_fault(const char *p, char *reply, size_t cap) {
         const char *ssid = p + 11;
         while (*ssid == ' ' || *ssid == '\t') ssid++;
         if (arm_wifi_joined(ssid) != 0) {
+            snprintf(reply, cap, "err");
+            return -1;
+        }
+        snprintf(reply, cap, "ok");
+        return 0;
+    }
+    /* "wifi secured Example Net" is one visible WPA2 row. It does not clear joined. */
+    if (strncmp(p, "wifi secured", 12) == 0 && (p[12] == 0 || p[12] == ' ' || p[12] == '\t')) {
+        const char *ssid = p + 12;
+        while (*ssid == ' ' || *ssid == '\t') ssid++;
+        if (arm_wifi_secured(ssid) != 0) {
             snprintf(reply, cap, "err");
             return -1;
         }

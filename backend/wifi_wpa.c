@@ -105,6 +105,7 @@ be_status_t be_wifi_scan_poll(int64_t now_ms, int *done, be_wifi_ap_t *out, int 
                 snprintf(out[0].ssid, sizeof out[0].ssid, "%s", ssid);
                 out[0].sec = (be_sec_t)sec;
                 out[0].hidden = hidden;
+                if (!hidden && sec == BE_SEC_WPA2) out[0].dbm = -50;
                 if (n) *n = 1;
             }
             return BE_OK;
@@ -145,13 +146,10 @@ be_status_t be_wifi_connect(const char *ssid, const char *password) {
 be_status_t be_wifi_status(int *connected, char *ssid, size_t n) {
 #ifdef PF_DEV_HOOK
     maybe_commit_fake();
-    /* fault wifi joined: report the association without a wpa handshake. */
-    if (pf_dev_fault_wifi() == PF_DEV_WIFI_JOINED) {
+    /* fault wifi joined: report the association without a wpa handshake.
+       Stays up when a secured scan row is also armed. */
+    if (pf_dev_fault_wifi_joined(ssid && n ? ssid : NULL, ssid && n ? n : 0)) {
         if (connected) *connected = 1;
-        if (ssid && n) {
-            ssid[0] = 0;
-            pf_dev_fault_wifi_joined(ssid, n);
-        }
         return BE_OK;
     }
     if (g_fake_up) {
@@ -222,7 +220,7 @@ be_status_t be_wifi_forget(const char *ssid) {
 int be_wifi_link_up(void) {
 #ifdef PF_DEV_HOOK
     maybe_commit_fake();
-    if (pf_dev_fault_wifi() == PF_DEV_WIFI_JOINED) return 1;
+    if (pf_dev_fault_wifi_joined(NULL, 0)) return 1;
     if (pf_dev_fault_wifi() == PF_DEV_WIFI_DOWN) return 0;
     if (g_fake_up) return 1;
 #endif

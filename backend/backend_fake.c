@@ -190,6 +190,7 @@ be_status_t be_wifi_scan_poll(int64_t now_ms, int *done, be_wifi_ap_t *out, int 
                 snprintf(out[0].ssid, sizeof out[0].ssid, "%s", ssid);
                 out[0].sec = (be_sec_t)sec;
                 out[0].hidden = hidden;
+                if (!hidden && sec == BE_SEC_WPA2) out[0].dbm = -50;
                 if (n) *n = 1;
             }
             return BE_OK;
