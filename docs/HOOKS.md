@@ -129,7 +129,6 @@ Not installed by `make frame`. Host tools only:
 | `out/bin/pf1007-screens` | `make screenshots` | 0 or 1. Not a device program. |
 | `out/bin/pf1007-sim` | `make sim-build` | see Exit codes. |
 | `out/bin/pf1007-test`, `out/bin/pf1007-asan`, `out/bin/pf1007-timeset`, `out/bin/pf1007-timeset-prod` | `make test` | host only. The prod helper is built without `PF_TIMESET_TEST`. |
-| `out/bin/hookc` | `make dev` | Host client for `dev-hook.sock`. Not installed on the frame. |
 
 JPEG decode runs in the UI process (`photo/decoder_jpeg.c`, worker thread nice 10 in `photo/worker.c` `setpriority`). `max_memory_to_use` is 64 MiB. On the frame the fetcher runs `/usr/bin/pf1007-prescale` in a child: `RLIMIT_AS` 128 MiB, nice 10, affinity off the UI CPU (the same CPU the decode thread records), 60 s timeout, then `SIGKILL`. Each rendition is written to a temp file and renamed. The JSON is renamed last. A failure writes an error JSON the same way, marks the photo failed, and counts toward 20s. HEIC and HEIF are skipped and counted as unsupported. They are not a failed photo and they do not get an error JSON. An unprivileged HEIC sandbox is not implemented. NOT YET (ROADMAP 5.2 / SPEC §15.1).
 
@@ -629,17 +628,6 @@ printf 'text Smith\n' | nc -U "$PF_RUN_DIR/dev-hook.sock"
 printf 'key POWER long\n' | nc -U "$PF_RUN_DIR/dev-hook.sock"
 python3 -c 'import socket; s=socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.connect("out/sim-run/dev-hook.sock"); s.sendall(b"query\n"); print(s.recv(256).decode())'
 ```
-
-`out/bin/hookc` sends one line to `$PF_RUN_DIR/dev-hook.sock` and prints the reply. `make dev` builds it. It is not installed on the frame.
-
-```
-hookc query
-hookc fault wifi secured "Example Net"
-hookc text -
-hookc text -f /path/to/pass
-```
-
-`text -` reads the payload from stdin. `text -f` reads a file and strips one trailing newline. A payload with an embedded newline, or more than 256 bytes, is rejected. The client does not print the payload. The hook does not log it. `example-pass-123` is the spec example.
 
 `make dev` then the same socket under whatever `PF_RUN_DIR` that process uses. The flow harness sets `PF_RUN_DIR` inside its own `/tmp/pf1007-flow-*` run directory and removes it on exit, so drive `out/bin/pf1007-flow` only while that directory still exists. The simulator keeps `out/sim-run`.
 

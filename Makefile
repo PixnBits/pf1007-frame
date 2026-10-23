@@ -148,11 +148,7 @@ TMP_WRAP := -Wl,--wrap=mkdtemp -Wl,--wrap=mkstemp -Wl,--wrap=mkostemp \
 .PHONY: all test screenshots screens diff sim sim-build sim-native sim-docker sim-inner frame frame-inner frame-repro frame-dev frame-dev-inner frame-hook-check fonts asan-test print-frame-srcs dev
 
 # Host binary with the dev input hook. Not installed by `make frame`.
-dev: out/bin/pf1007-flow out/bin/hookc
-
-out/bin/hookc: tools/hookc.c
-	@mkdir -p $(dir $@)
-	$(CC) -std=c11 -Wall -Wextra -O2 -o $@ tools/hookc.c
+dev: out/bin/pf1007-flow
 
 all: test
 
@@ -163,7 +159,7 @@ $(NATIVE_JPEG):
 	./tools/build_jpeg.sh native
 
 test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-timeset out/bin/pf1007-timeset-prod \
-		out/bin/pf1007-screens out/bin/pf1007-asan out/bin/pf1007-flow out/bin/hookc \
+		out/bin/pf1007-screens out/bin/pf1007-asan out/bin/pf1007-flow \
 		out/fit-photos/A.land.rgb out/obj/stub/backend_stub.o out/obj/mbedtls-client-check.o
 	@mkdir -p out
 	@find /tmp -maxdepth 1 -name 'pf1007-*' -printf '%p\n' | sort > out/tmp-before.txt
