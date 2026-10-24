@@ -19,3 +19,11 @@ Copied byte for byte; do not edit here. `make test` runs `tools/frame/tests/wpa-
 | tests/wpa-gen/fixtures/10-bad-keymgmt | tests/wpa-gen/fixtures/10-bad-keymgmt | `075ba2882bc2121c2e608bdcc039244ce4d15947925ae0031cc32af900f3ba76` |
 | tests/wpa-gen/fixtures/13-oversize | tests/wpa-gen/fixtures/13-oversize | `1166f17204bba138a02aa6a2e89d07fe65b38ed8c9b7d1c087699a5b2d6c0c1c` |
 | pf-standalone-reapply.sh (lines 5-28 = source lines 51-74: wst fallback + watcher) | sdboot/stage2/pf-standalone.sh @ `00cde2f84fd56d0563869f6a0cd38c209f921a139c7cb04aaeee4427780ff4bc` | section `990c350c17f6676676998465b7b123511ef11cb40563b1871df861e73d441390` (copy lines 5-28: `990c350c17f6676676998465b7b123511ef11cb40563b1871df861e73d441390`) |
+
+## Proposed reapply watcher
+
+`pf-standalone-reapply.proposed.sh` is the current reapply watcher from PF1007 Frame `sdboot/stage2/pf-standalone.sh` (lines 77-95, source sha256 `34a5d85b53d6b89c5cac6b13bf831fc7f86b1269c0f964d1dea2f3eb8329b5ae`) with one behavior change. An explicit reapply must run `wpa_cli reconfigure` even when `wpa-gen` rewrites the same bytes. The live supplicant network list can drift (a network removed or disabled at runtime). Leaving that list stale means Connect has nothing to associate to, and the UI times out.
+
+Three guards stay. `wpa-gen` exit 2 keeps the previous file and does not reconfigure. A result with no usable `network=` block keeps the live config. #17 skip connected does not reconfigure when `wpa_state=COMPLETED` and that SSID is already in the generated file, because a reconfigure would deauth a link that is already right.
+
+PF1007 Frame must apply the same change to `sdboot/stage2/pf-standalone.sh`. This repo cannot change the device script. The pinned extract `pf-standalone-reapply.sh` is the older watcher and stays byte-pinned in the table above. `make test` runs `tools/frame/tests/reapply/run.sh`.
