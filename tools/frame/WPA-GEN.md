@@ -19,3 +19,13 @@ Copied byte for byte; do not edit here. `make test` runs `tools/frame/tests/wpa-
 | tests/wpa-gen/fixtures/10-bad-keymgmt | tests/wpa-gen/fixtures/10-bad-keymgmt | `075ba2882bc2121c2e608bdcc039244ce4d15947925ae0031cc32af900f3ba76` |
 | tests/wpa-gen/fixtures/13-oversize | tests/wpa-gen/fixtures/13-oversize | `1166f17204bba138a02aa6a2e89d07fe65b38ed8c9b7d1c087699a5b2d6c0c1c` |
 | pf-standalone-reapply.sh (lines 5-28 = source lines 51-74: wst fallback + watcher) | sdboot/stage2/pf-standalone.sh @ `00cde2f84fd56d0563869f6a0cd38c209f921a139c7cb04aaeee4427780ff4bc` | section `990c350c17f6676676998465b7b123511ef11cb40563b1871df861e73d441390` (copy lines 5-28: `990c350c17f6676676998465b7b123511ef11cb40563b1871df861e73d441390`) |
+
+## Proposed reapply watcher
+
+`pf-standalone-reapply.proposed.sh` is the current reapply watcher from PF1007 Frame `sdboot/stage2/pf-standalone.sh` (lines 77-95, source sha256 `34a5d85b53d6b89c5cac6b13bf831fc7f86b1269c0f964d1dea2f3eb8329b5ae`) with two behavior changes. An explicit reapply runs `wpa_cli reconfigure` even when `wpa-gen` rewrites the same bytes. The live supplicant network list can drift (a network removed or disabled at runtime). Leaving that list stale means Connect has nothing to associate to, and the UI times out. Reconfigure is also not skipped just because the associated SSID appears in the generated file.
+
+Skip only when the network the UI requested is the one already associated. `wifi.conf` has no requested-SSID field: blocks stay in file order with no priority, and `touch_reapply` only bumps the mtime of an empty `wpa-reapply`. The optional marker is that file's first line, read at most 128 bytes, exactly `ssid_hex=` plus lowercase hex for 1–32 bytes. The live value is `wpa_cli get_network <id> ssid` while `wpa_state=COMPLETED` (a quoted value is the bytes between one leading and one trailing quote, hex-encoded as-is; bare hex is lowercased). The skip is exact string equality of those two hex values. No marker, a malformed marker, or a different network reconfigures. The UI does not write the marker yet; it already avoids applying the joined SSID (`backend/wifi_wpa.c` -> `pf_wpa_already`), so the skip is defence-in-depth until it does. The marker is untrusted (the UI writes it, root reads it): it is never evaluated and never used as a pattern.
+
+Two guards stay unchanged. `wpa-gen` exit 2 keeps the previous file and does not reconfigure. A result with no usable `network=` block keeps the live config.
+
+PF1007 Frame must apply the same change to `sdboot/stage2/pf-standalone.sh`. This repo cannot change the device script. The pinned extract `pf-standalone-reapply.sh` is the older watcher and stays byte-pinned in the table above. `make test` runs `tools/frame/tests/reapply/run.sh`.

@@ -33,6 +33,8 @@ void test_follow(int *n, int *fail);
 void test_task4(int *n, int *fail);
 void test_net(int *n, int *fail);
 void test_wpa(int *n, int *fail);
+/* PF_REAPPLY_MARKER_DIR: write one marker and return. run.sh reads that file. */
+int test_wpa_write_reapply_marker(const char *dir);
 void test_fake_wpa(int *n, int *fail);
 void test_dev_hook(int *n, int *fail);
 void test_flow_parse(int *n, int *fail);
@@ -1118,8 +1120,13 @@ static void test_tmp_sweep_foreign(void) {
 }
 
 int main(void) {
+    const char *marker_dir = getenv("PF_REAPPLY_MARKER_DIR");
     char dir[] = "/tmp/pf1007-test-XXXXXX";
     char sub[256];
+    if (marker_dir && marker_dir[0]) {
+        umask(022);
+        return test_wpa_write_reapply_marker(marker_dir) == 0 ? 0 : 1;
+    }
     test_tmp_sweep_foreign();
     if (!mkdtemp(dir)) {
         perror("mkdtemp");

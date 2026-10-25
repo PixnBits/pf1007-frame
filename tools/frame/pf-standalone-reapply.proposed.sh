@@ -1,0 +1,135 @@
+# Proposed reapply watcher for PF1007 Frame. Section fragment, not a standalone script.
+# Source file: sdboot/stage2/pf-standalone.sh
+# Source sha256: 34a5d85b53d6b89c5cac6b13bf831fc7f86b1269c0f964d1dea2f3eb8329b5ae
+# Source lines: 77-95
+# An explicit reapply (the UI touched wpa-reapply) reconfigures when the control
+# socket exists and the guards below allow it. The device watcher skipped reconfigure when
+# the regenerated file matched the previous bytes, so a live network removed or disabled at
+# runtime never reloaded and Connect did not associate. That branch and the previous-file
+# snapshot that only fed the compare are removed here.
+# Kept unchanged: wpa-gen rc=2 (previous config kept, no reconfigure) and no usable network=
+# block (live config kept).
+# Skip reconfigure only when the requested network is the one already associated.
+# wifi.conf has no requested-SSID field (file order, no priority), so the only signal is an
+# optional marker: the reapply file's first line, at most 128 bytes, exactly
+# ssid_hex=<lowercase hex of 1..32 bytes>. With no marker (today's UI only bumps mtime)
+# this always reconfigures. The UI already avoids applying the joined SSID
+# (backend/wifi_wpa.c -> pf_wpa_already); the skip is defence-in-depth until the UI writes
+# the marker. The file is written by the unprivileged UI and read by root: the bytes are
+# never evaluated and never used as a pattern. Equality is exact string compare.
+  # reapply watcher (no inotifyd in this busybox: poll the mtime once a second). Fixed PATH, quoted vars, and at least
+  # 5 s between reconfigures/restarts; a change seen during the hold-off is picked up on the next poll.
+  PATH=/usr/sbin:/usr/bin:/sbin:/bin; export PATH
+  LC_ALL=C; export LC_ALL
+    R=/run/pf1007/wpa-reapply; G=/usr/lib/pf1007/wpa-gen.sh; WC=/config/secrets/wifi.conf; CTL=/run/wpa_supplicant/wlan0
+    L0=$(stat -c %y "$R" 2>/dev/null); LAST=-5
+    # 1..32 bytes of lowercase hex. The argument is data; the class below is a fixed pattern.
+    hex_ok() {
+      h=$1
+      n=${#h}
+      [ "$n" -ge 2 ] && [ "$n" -le 64 ] && [ $((n % 2)) -eq 0 ] || return 1
+      rest=$h
+      while [ -n "$rest" ]; do
+        c=${rest%"${rest#?}"}
+        case "$c" in
+          [0-9]|[a-f]) ;;
+          *) return 1 ;;
+        esac
+        rest=${rest#?}
+      done
+      return 0
+    }
+    # Prints the marker hex, or nothing. Anything but one strict line is no marker.
+    # R is UI-controlled and this loop reads it as root. The mtime stat is not a
+    # type check. Re-check that R is a non-symlink regular file immediately before
+    # the read. A FIFO swapped in after that check cannot hang the watcher: the
+    # read is bounded, and any failure or timeout is no marker, so this attempt
+    # reconfigures.
+    read_req() {
+      [ -f "$R" ] && [ ! -L "$R" ] || return 0
+      chunk=$(timeout 2 head -c 128 "$R" 2>/dev/null) || return 0
+      line=$(printf '%s' "$chunk" | head -n 1 || true)
+      case "$line" in
+        ssid_hex=*) ;;
+        *) return 0 ;;
+      esac
+      reqh=${line#ssid_hex=}
+      hex_ok "$reqh" || return 0
+      printf '%s' "$reqh"
+    }
+    # Quoted get_network value -> bytes between one leading and one trailing quote, hex-encoded.
+    # Bare hex -> lowercased. Escape sequences are not interpreted. Else prints nothing.
+    live_hex() {
+      s=$1
+      [ -n "$s" ] || return 0
+      fl=${s%"${s#?}"}
+      ll=${s#"${s%?}"}
+      if [ "$fl" = '"' ] && [ "$ll" = '"' ]; then
+        inner=${s#\"}
+        inner=${inner%\"}
+        [ -n "$inner" ] && [ "${#inner}" -le 32 ] || return 0
+        hx=$(printf '%s' "$inner" | od -An -v -tx1 | tr -d ' \n' | tr 'A-F' 'a-f')
+        hex_ok "$hx" || return 0
+        printf '%s' "$hx"
+        return 0
+      fi
+      hx=$(printf '%s' "$s" | tr 'A-F' 'a-f')
+      hex_ok "$hx" || return 0
+      printf '%s' "$hx"
+    }
+    # Prints the associated SSID as lowercase hex, or nothing unless COMPLETED with a numeric id.
+    read_live() {
+      [ -S "$CTL" ] || return 0
+      st=$(wpa_cli -p /run/wpa_supplicant -i wlan0 status 2>/dev/null || true)
+      comp=0
+      nid=
+      rest=$st
+      nl='
+'
+      while [ -n "$rest" ]; do
+        case "$rest" in
+          *"$nl"*)
+            line=${rest%%"$nl"*}
+            rest=${rest#*"$nl"}
+            ;;
+          *)
+            line=$rest
+            rest=
+            ;;
+        esac
+        case "$line" in
+          wpa_state=COMPLETED) comp=1 ;;
+          id=*)
+            if [ -z "$nid" ]; then
+              v=${line#id=}
+              case "$v" in
+                ''|*[!0-9]*) ;;
+                *) nid=$v ;;
+              esac
+            fi
+            ;;
+        esac
+      done
+      [ "$comp" = 1 ] && [ -n "$nid" ] || return 0
+      gs=$(wpa_cli -p /run/wpa_supplicant -i wlan0 get_network "$nid" ssid 2>/dev/null || true)
+      live_hex "$gs"
+    }
+    while true; do sleep 1; L1=$(stat -c %y "$R" 2>/dev/null); [ "$L1" = "$L0" ] && continue
+      NOW=$(up); NOW=${NOW%.*}; [ $((NOW - LAST)) -ge 5 ] || continue; L0=$L1; LAST=$NOW
+      # Explicit reapply reconfigures unless a guard below says not to. Matching file bytes
+      # are not a reason to skip: live networks may have been removed or disabled.
+      # The previous-file snapshot used only for that compare is not copied.
+      echo "reapply t=$(up)" >> "$W"
+      "$G" "$WC" "$C" >> "$W" 2>&1; GR=$?; echo "wpa-gen rc=$GR" >> "$W"
+      # REQ is the optional marker. LIVE is the associated SSID. Both are lowercase hex or empty.
+      # No marker (empty, malformed, symlink, directory, FIFO, or a timed-out read) => reconfigure.
+      # The UI already skips apply for the joined SSID (backend/wifi_wpa.c -> pf_wpa_already);
+      # this skip is defence-in-depth until it writes the marker.
+      REQ=$(read_req)
+      LIVE=$(read_live)
+      # A regenerated config with no usable (64-hex) network would drop the UI's live network: keep the running one.
+      if [ "$GR" = 2 ]; then echo "reapply: wpa-gen rc=2, previous config kept; no reconfigure" >> "$W"
+      elif [ -S "$CTL" ] && ! grep -q '^network=' "$C"; then echo "reapply: no usable network; live config kept" >> "$W"
+      elif [ -S "$CTL" ] && [ -n "$REQ" ] && [ -n "$LIVE" ] && [ "$REQ" = "$LIVE" ]; then echo "reapply skip requested-connected t=$(up)" >> "$W"
+      elif [ -S "$CTL" ]; then wpa_cli -p /run/wpa_supplicant -i wlan0 reconfigure >> "$W" 2>&1
+      else wst "$C"; wpa_cli -p /run/wpa_supplicant -i wlan0 -a /usr/lib/pf1007/wpa-action.sh -B >> "$W" 2>&1; fi; done ) &

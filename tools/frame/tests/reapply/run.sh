@@ -1,0 +1,539 @@
+#!/bin/sh
+# Hermetic reapply-watcher tests. No network, no root, no real wpa_cli.
+# For a watcher-section fragment: rewrite the fixed device paths into a temp sandbox,
+# provide fake up/wst/wpa_cli/wpa-gen, touch the reapply file once, and assert.
+# Placeholder names only. Nothing here is a real network.
+set -u
+# __fifo_case re-enters this script under `timeout 10` for the FIFO hang check.
+ONLY=${1:-}
+H=$(cd "$(dirname "$0")" && pwd)
+PROP=$H/../../pf-standalone-reapply.proposed.sh
+CUR=$H/frame-current-section.sh
+fail=0
+pass=0
+PIDS=
+T=$(mktemp -d "${TMPDIR:-/tmp}/reapply.XXXXXX") || exit 1
+
+cleanup() {
+  for p in $PIDS; do
+    kill "$p" 2>/dev/null
+  done
+  rm -rf "$T"
+}
+trap cleanup EXIT INT TERM
+
+report() {
+  if [ "$1" -eq 0 ]; then
+    pass=$((pass + 1))
+    echo "ok   $2"
+  else
+    fail=$((fail + 1))
+    echo "FAIL $2"
+    if [ -n "${3:-}" ]; then
+      printf '%s\n' "$3"
+    fi
+  fi
+}
+
+if [ "$ONLY" != __fifo_case ]; then
+if grep -qF 'reapply skip unchanged' "$PROP"; then report 1 proposed-no-unchanged-branch
+else report 0 proposed-no-unchanged-branch; fi
+if grep -qF 'rm -f "$C.prev"' "$PROP" || grep -qF 'cmp -s "$C.prev"' "$PROP"; then
+  report 1 proposed-no-prev-snapshot
+else
+  report 0 proposed-no-prev-snapshot
+fi
+if grep -qF 'wpa-gen rc=2, previous config kept; no reconfigure' "$PROP"; then report 0 proposed-keeps-rc2
+else report 1 proposed-keeps-rc2; fi
+if grep -qF 'no usable network; live config kept' "$PROP"; then report 0 proposed-keeps-no-usable-network
+else report 1 proposed-keeps-no-usable-network; fi
+if grep -qF 'reapply skip requested-connected' "$PROP"; then report 0 proposed-keeps-skip-requested-connected
+else report 1 proposed-keeps-skip-requested-connected; fi
+# The old skip interpolated the SSID into a fixed-string grep. That matched a longer name.
+if grep -qF 'grep -qF "ssid=' "$PROP"; then report 1 proposed-no-ssid-grep
+else report 0 proposed-no-ssid-grep; fi
+if grep -qF 'reapply skip unchanged' "$CUR"; then report 0 frame-fixture-has-unchanged-branch
+else report 1 frame-fixture-has-unchanged-branch; fi
+if grep -qF 'timeout 2 head -c 128 "$R"' "$PROP" \
+  && grep -qF '[ -f "$R" ] && [ ! -L "$R" ]' "$PROP"; then
+  report 0 proposed-bounded-marker-read
+else
+  report 1 proposed-bounded-marker-read
+fi
+fi
+
+BIN=$T/bin
+mkdir -p "$BIN"
+cat > "$BIN/wpa_cli" << 'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "$CLI_LOG"
+cmd=
+expect_id=0
+expect_field=0
+netid=
+field=
+for a in "$@"; do
+  if [ "$expect_id" = 1 ]; then
+    netid=$a
+    expect_id=0
+    expect_field=1
+    continue
+  fi
+  if [ "$expect_field" = 1 ]; then
+    field=$a
+    expect_field=0
+    continue
+  fi
+  case $a in
+    status|reconfigure|list_networks) cmd=$a ;;
+    get_network) cmd=$a; expect_id=1 ;;
+  esac
+done
+case $cmd in
+  status)
+    if [ -n "${STATUS_FILE:-}" ] && [ -f "$STATUS_FILE" ]; then
+      cat "$STATUS_FILE"
+    fi
+    ;;
+  list_networks)
+    if [ -n "${LIST_FILE:-}" ] && [ -f "$LIST_FILE" ]; then
+      cat "$LIST_FILE"
+    fi
+    ;;
+  get_network)
+    # Quoted text or bare hex, as written. No extra quoting.
+    if [ "$field" = ssid ] && [ -n "$netid" ] && [ -n "${GET_SSID_FILE:-}" ] && [ -f "$GET_SSID_FILE" ]; then
+      cat "$GET_SSID_FILE"
+    fi
+    ;;
+esac
+exit 0
+EOF
+cat > "$BIN/wpa-gen" << 'EOF'
+#!/bin/sh
+if [ -n "${2:-}" ] && [ -n "${GEN_BODY:-}" ] && [ -f "$GEN_BODY" ]; then
+  cp "$GEN_BODY" "$2"
+fi
+exit "${GEN_RC:-0}"
+EOF
+# Watcher PATH puts $BIN first. Provide host coreutils `timeout SECS PROG ARGS`.
+host_timeout=$(command -v timeout) || {
+  echo "host timeout missing" >&2
+  exit 1
+}
+printf '#!/bin/sh\nexec %s "$@"\n' "$host_timeout" > "$BIN/timeout"
+chmod 755 "$BIN/wpa_cli" "$BIN/wpa-gen" "$BIN/timeout"
+
+# Change the mtime stat will report. Host stat may follow a symlink or not.
+bump_r() {
+  if [ -L "$1" ]; then
+    touch -h "$1"
+  fi
+  touch "$1"
+}
+
+# $1 dest  $2 placeholder name (quoted in the generated conf so a network= block exists)
+write_net() {
+  printf 'network={\n\tssid="%s"\n\tkey_mgmt=NONE\n}\n' "$2" > "$1"
+}
+
+# Same encoding the watcher uses for a quoted get_network value.
+hex_of() {
+  printf '%s' "$1" | od -An -v -tx1 | tr -d ' \n' | tr 'A-F' 'a-f'
+}
+
+rewrite() {
+  sed \
+    -e "s#/run/pf1007/wpa-reapply#$SB/wpa-reapply#g" \
+    -e "s#/usr/lib/pf1007/wpa-gen.sh#$BIN/wpa-gen#g" \
+    -e "s#/config/secrets/wifi.conf#$SB/wifi.conf#g" \
+    -e "s#/run/wpa_supplicant/wlan0#$SB/wlan0#g" \
+    -e "s#PATH=/usr/sbin:/usr/bin:/sbin:/bin#PATH=$BIN:/usr/sbin:/usr/bin:/sbin:/bin#g" \
+    "$1" > "$SB/section.sh"
+  leftover=/run/pf1007/wpa-reapply
+  if grep -qF "$leftover" "$SB/section.sh" \
+    || grep -qF /usr/lib/pf1007/wpa-gen.sh "$SB/section.sh" \
+    || grep -qF /config/secrets/wifi.conf "$SB/section.sh" \
+    || grep -qF /run/wpa_supplicant/wlan0 "$SB/section.sh" \
+    || grep -qF 'PATH=/usr/sbin:/usr/bin:/sbin:/bin' "$SB/section.sh"; then
+    return 1
+  fi
+  grep -qF "$BIN/wpa-gen" "$SB/section.sh" && grep -qF "$SB/wlan0" "$SB/section.sh"
+}
+
+# name section mode expect logmark [reapply_bytes|-] [get_network_bytes|-] [conf_ssid] [status_ssid] [rkind]
+# mode: drift, link, rc2, changed, nonet
+# expect: yes (reconfigure) or no
+# logmark: wifi.log text that must appear, or "-"
+# reapply_bytes: exact wpa-reapply contents, or "-" for an empty file
+# get_network_bytes: exact get_network ssid stdout (quoted text or bare hex), or "-"
+# conf_ssid / status_ssid: used by mode link. status_ssid is the text ssid= line.
+# rkind: file (default), fifo (no writer), symlink (reb is the target's bytes), or dir.
+run_case() {
+  name=$1
+  section=$2
+  mode=$3
+  expect=$4
+  logmark=$5
+  reb=${6--}
+  getb=${7--}
+  [ "$logmark" = - ] && logmark=
+  SB=$(mktemp -d "$T/c.XXXXXX") || { report 1 "$name" "mktemp"; return; }
+  why=
+  : > "$SB/wifi.conf"
+  : > "$SB/wpa-reapply"
+  : > "$SB/cli.log"
+  case $mode in
+    drift)
+      write_net "$SB/gen-body" placeholder-ssid
+      cp "$SB/gen-body" "$SB/wpa.conf"
+      cp "$SB/gen-body" "$SB/wpa.conf.prev"
+      printf '%s\n' 'wpa_state=DISCONNECTED' > "$SB/status"
+      # Live list lacks placeholder-ssid (removed or disabled at runtime).
+      printf '%s\n' '0	placeholder-other	[DISABLED]' > "$SB/list_networks"
+      GEN_RC=0
+      ;;
+    link)
+      cssid=${8:-netA}
+      ssid_text=${9:-$cssid}
+      write_net "$SB/old" placeholder-other
+      write_net "$SB/gen-body" "$cssid"
+      cp "$SB/old" "$SB/wpa.conf"
+      cp "$SB/old" "$SB/wpa.conf.prev"
+      {
+        printf '%s\n' 'wpa_state=COMPLETED' 'id=0'
+        printf 'ssid=%s\n' "$ssid_text"
+      } > "$SB/status"
+      printf '0\t%s\t[CURRENT]\n' "$ssid_text" > "$SB/list_networks"
+      GEN_RC=0
+      ;;
+    rc2)
+      write_net "$SB/old" placeholder-other
+      write_net "$SB/gen-body" placeholder-ssid
+      cp "$SB/old" "$SB/wpa.conf"
+      cp "$SB/old" "$SB/wpa.conf.prev"
+      printf '%s\n' 'wpa_state=DISCONNECTED' > "$SB/status"
+      printf '%s\n' '0	placeholder-other	[DISABLED]' > "$SB/list_networks"
+      GEN_RC=2
+      ;;
+    changed)
+      write_net "$SB/old" placeholder-other
+      write_net "$SB/gen-body" placeholder-ssid
+      cp "$SB/old" "$SB/wpa.conf"
+      cp "$SB/old" "$SB/wpa.conf.prev"
+      printf '%s\n' 'wpa_state=DISCONNECTED' > "$SB/status"
+      printf '%s\n' '0	placeholder-other	[DISABLED]' > "$SB/list_networks"
+      GEN_RC=0
+      ;;
+    nonet)
+      write_net "$SB/old" placeholder-other
+      printf '%s\n' '# no network block' 'ap_scan=1' > "$SB/gen-body"
+      cp "$SB/old" "$SB/wpa.conf"
+      cp "$SB/old" "$SB/wpa.conf.prev"
+      printf '%s\n' 'wpa_state=DISCONNECTED' > "$SB/status"
+      printf '%s\n' '0	placeholder-other	[DISABLED]' > "$SB/list_networks"
+      GEN_RC=0
+      ;;
+    *)
+      report 1 "$name" "bad mode $mode"
+      return
+      ;;
+  esac
+  if [ "$reb" != - ]; then
+    printf '%s' "$reb" > "$SB/wpa-reapply"
+  fi
+  rkind=${10:-file}
+  case $rkind in
+    file) ;;
+    fifo)
+      rm -f "$SB/wpa-reapply"
+      if ! mkfifo "$SB/wpa-reapply"; then
+        report 1 "$name" "mkfifo"
+        return
+      fi
+      ;;
+    dir)
+      rm -f "$SB/wpa-reapply"
+      if ! mkdir "$SB/wpa-reapply"; then
+        report 1 "$name" "mkdir"
+        return
+      fi
+      ;;
+    symlink)
+      if ! mv "$SB/wpa-reapply" "$SB/marker-target"; then
+        report 1 "$name" "mv"
+        return
+      fi
+      if ! ln -s "$SB/marker-target" "$SB/wpa-reapply"; then
+        report 1 "$name" "symlink"
+        return
+      fi
+      ;;
+    *)
+      report 1 "$name" "bad rkind $rkind"
+      return
+      ;;
+  esac
+  unset GET_SSID_FILE
+  if [ "$getb" != - ]; then
+    printf '%s' "$getb" > "$SB/get_ssid"
+    GET_SSID_FILE=$SB/get_ssid
+    export GET_SSID_FILE
+  fi
+  # POSIX sh cannot bind a unix socket. The inode only has to exist for [ -S ].
+  if ! python3 -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1])' "$SB/wlan0"; then
+    report 1 "$name" "socket"
+    return
+  fi
+  if ! [ -S "$SB/wlan0" ]; then
+    report 1 "$name" "ctl is not a socket"
+    return
+  fi
+  if ! rewrite "$section"; then
+    report 1 "$name" "path rewrite"
+    return
+  fi
+  {
+    echo '#!/bin/sh'
+    echo "W=$SB/wifi.log"
+    echo "C=$SB/wpa.conf"
+    # Monotonic so a second touch still clears the 5 s hold-off if the first was the L0 sample.
+    echo "up() { n=\$(cat \"$SB/ticks\" 2>/dev/null || echo 0); n=\$((n + 10)); echo \"\$n\" > \"$SB/ticks\"; echo \"\$n\"; }"
+    echo 'wst() { printf "wst %s\n" "$1" >> "$W"; }'
+    echo '('
+    cat "$SB/section.sh"
+    echo "echo \$! > $SB/pid"
+  } > "$SB/run.sh"
+  if ! sh -n "$SB/run.sh"; then
+    report 1 "$name" "syntax"
+    return
+  fi
+  CLI_LOG=$SB/cli.log
+  STATUS_FILE=$SB/status
+  LIST_FILE=$SB/list_networks
+  GEN_BODY=$SB/gen-body
+  export CLI_LOG STATUS_FILE LIST_FILE GEN_BODY GEN_RC
+  sh "$SB/run.sh" > "$SB/runner.out" 2>&1 || true
+  pid=
+  if [ -f "$SB/pid" ]; then
+    pid=$(cat "$SB/pid")
+    case $pid in
+      ''|*[!0-9]*) pid= ;;
+      *) PIDS="$PIDS $pid" ;;
+    esac
+  fi
+  # L0 is sampled before the loop sleeps. Touch after that sample. A second touch covers
+  # a start that sampled the first touch as L0. The wait stays inside ~8 s.
+  # stat may follow a symlink or report the link itself. Bump both so either
+  # sample changes. A FIFO is not opened: touch only updates its mtime.
+  sleep 1
+  bump_r "$SB/wpa-reapply"
+  i=0
+  while [ "$i" -lt 8 ]; do
+    if [ -f "$SB/wifi.log" ] && grep -q 'wpa-gen rc=' "$SB/wifi.log"; then
+      break
+    fi
+    if [ "$i" -eq 2 ]; then
+      bump_r "$SB/wpa-reapply"
+    fi
+    sleep 1
+    i=$((i + 1))
+  done
+  # The decision (skip or reconfigure) is the next command after the rc line.
+  sleep 1
+  if [ -n "$pid" ]; then
+    kill "$pid" 2>/dev/null
+  fi
+  want_rc=0
+  [ "$mode" = rc2 ] && want_rc=2
+  if ! [ -f "$SB/wifi.log" ] || ! grep -q "wpa-gen rc=$want_rc" "$SB/wifi.log"; then
+    why="$why rc"
+  fi
+  if ! cmp -s "$SB/wpa.conf" "$SB/gen-body"; then
+    why="$why gen-write"
+  fi
+  if ! grep -q 'status' "$SB/cli.log"; then
+    why="$why no-status"
+  fi
+  if [ "$mode" = link ] && ! grep -q 'get_network 0 ssid' "$SB/cli.log"; then
+    why="$why no-get-network"
+  fi
+  if [ "$expect" = yes ]; then
+    grep -q 'reconfigure' "$SB/cli.log" || why="$why no-reconfigure"
+    if grep -qF 'reapply skip requested-connected' "$SB/wifi.log"; then
+      why="$why unexpected-skip"
+    fi
+  else
+    if grep -q 'reconfigure' "$SB/cli.log"; then
+      why="$why reconfigure"
+    fi
+  fi
+  if [ -n "$logmark" ] && ! grep -qF "$logmark" "$SB/wifi.log"; then
+    why="$why marker"
+  fi
+  if [ "$mode" = drift ] && grep -qF 'placeholder-ssid' "$SB/list_networks"; then
+    why="$why list-has-ssid"
+  fi
+  if [ -n "$why" ]; then
+    detail=$(printf '%s\n' "why:$why" '--- wifi.log ---'; cat "$SB/wifi.log" 2>/dev/null; printf '%s\n' '--- cli ---'; cat "$SB/cli.log" 2>/dev/null; printf '%s\n' '--- runner ---'; cat "$SB/runner.out" 2>/dev/null)
+    report 1 "$name" "$detail"
+  else
+    report 0 "$name"
+  fi
+}
+
+ha=$(hex_of netA)
+hb=$(hex_of netB)
+h5=$(hex_of 'netA-5G')
+case $h5 in
+  "$ha"*) ;;
+  *) echo "hex prefix sanity failed ($ha vs $h5)" >&2; exit 1 ;;
+esac
+case $ha in
+  *[!0-9a-f]*|'') echo "hex sanity failed" >&2; exit 1 ;;
+esac
+sp='my "net".*[x]$'
+sp2='my "net".*[y]$'
+sph=$(hex_of "$sp")
+sp2h=$(hex_of "$sp2")
+[ "$sph" != "$sp2h" ] || { echo "metachar hex did not change" >&2; exit 1; }
+i=0
+s32=
+while [ "$i" -lt 32 ]; do
+  s32=${s32}b
+  i=$((i + 1))
+done
+h32=$(hex_of "$s32")
+[ "${#h32}" -eq 64 ] || { echo "32-byte hex len ${#h32}" >&2; exit 1; }
+i=0
+s33=
+while [ "$i" -lt 33 ]; do
+  s33=${s33}a
+  i=$((i + 1))
+done
+h33=$(hex_of "$s33")
+[ "${#h33}" -eq 66 ] || { echo "33-byte hex len ${#h33}" >&2; exit 1; }
+np=$(printf '\001\002\377' | od -An -v -tx1 | tr -d ' \n' | tr 'A-F' 'a-f')
+case $np in
+  *[!0-9a-f]*|'') echo "nonprintable hex bad ($np)" >&2; exit 1 ;;
+esac
+uphex=$(printf '%s' "$ha" | tr 'a-f' 'A-F')
+[ "$uphex" != "$ha" ] || { echo "uppercase hex unchanged" >&2; exit 1; }
+
+qnet() {
+  printf '"%s"\n' "$1"
+}
+mark() {
+  printf 'ssid_hex=%s\n' "$1"
+}
+
+if [ "$ONLY" = __fifo_case ]; then
+  # No writer. A blocking read of R must not keep this iteration from finishing.
+  run_case marker-fifo-reconfigure "$PROP" link yes - - "$(qnet netA)" netA netA fifo
+  [ "$fail" -eq 0 ] && [ "$pass" -gt 0 ]
+  exit $?
+fi
+
+run_case drift-reconfigure "$PROP" drift yes -
+run_case connected-skip "$PROP" link no "reapply skip requested-connected" "$(mark "$ha")" "$(qnet netA)" netA netA
+run_case marker-other-reconfigure "$PROP" link yes - "$(mark "$hb")" "$(qnet netA)" netA netA
+# netA is a substring of netA-5G, and its hex is a prefix. Conf has the longer quoted name.
+run_case marker-substring-longer "$PROP" link yes - "$(mark "$h5")" "$(qnet netA)" 'netA-5G' netA
+# Live name is the longer one and is the conf SSID; the marker is the shorter name.
+run_case marker-substring-shorter "$PROP" link yes - "$(mark "$ha")" "$(qnet 'netA-5G')" 'netA-5G' 'netA-5G'
+run_case marker-metachar-skip "$PROP" link no "reapply skip requested-connected" "$(mark "$sph")" "$(qnet "$sp")" netA "$sp"
+run_case marker-metachar-differ "$PROP" link yes - "$(mark "$sph")" "$(qnet "$sp2")" netA "$sp2"
+run_case marker-bare-hex-skip "$PROP" link no "reapply skip requested-connected" "$(mark "$np")" "$(printf '%s\n' "$np")" netA netA
+run_case marker-bare-hex-upper "$PROP" link no "reapply skip requested-connected" "$(mark "$ha")" "$(printf '%s\n' "$uphex")" netA netA
+run_case marker-32-skip "$PROP" link no "reapply skip requested-connected" "$(mark "$h32")" "$(qnet "$s32")" netA "$s32"
+run_case connected-no-marker "$PROP" link yes - - "$(qnet netA)" netA netA
+run_case marker-upper-reconfigure "$PROP" link yes - "$(printf 'ssid_hex=%s\n' "$uphex")" "$(qnet netA)" netA netA
+run_case marker-odd-reconfigure "$PROP" link yes - "$(printf 'ssid_hex=%sa\n' "$ha")" "$(qnet netA)" netA netA
+run_case marker-junk-reconfigure "$PROP" link yes - "$(printf 'ssid_hex=%s junk\n' "$ha")" "$(qnet netA)" netA netA
+run_case marker-over-32 "$PROP" link yes - "$(mark "$h33")" "$(qnet "$s33")" netA "$s33"
+pwn=$T/shell-metachar-pwned
+rm -f "$pwn"
+shell_body=$(printf '%s%s%s\n' 'ssid_hex=$(touch ' "$pwn" ')')
+run_case marker-shell-metachar "$PROP" link yes - "$shell_body" "$(qnet netA)" netA netA
+if [ -e "$pwn" ]; then report 1 marker-shell-metachar-executed
+else report 0 marker-shell-metachar-executed; fi
+run_case marker-while-down "$PROP" changed yes - "$(mark "$ha")"
+run_case gen-rc2-no-reconfigure "$PROP" rc2 no "wpa-gen rc=2, previous config kept; no reconfigure"
+run_case changed-reconfigure "$PROP" changed yes -
+run_case no-usable-network-kept "$PROP" nonet no "no usable network; live config kept"
+run_case frame-current-reproduces-skip "$CUR" drift no "reapply skip unchanged"
+# A followed symlink would skip: the target is a valid marker for the live SSID.
+run_case marker-symlink-reconfigure "$PROP" link yes - "$(mark "$ha")" "$(qnet netA)" netA netA symlink
+run_case marker-dir-reconfigure "$PROP" link yes - - "$(qnet netA)" netA netA dir
+# Outer bound: if the watcher blocks on the FIFO, this exits 124 and the case fails.
+timeout 10 sh "$0" __fifo_case
+rc=$?
+if [ "$rc" -eq 124 ]; then
+  report 1 marker-fifo-reconfigure "timed out"
+elif [ "$rc" -ne 0 ]; then
+  fail=$((fail + 1))
+else
+  pass=$((pass + 1))
+fi
+
+# The C client writes the marker. read_req must return that hex, and a matching
+# LIVE takes the skip branch. The bytes are not rebuilt in the shell.
+c_marker_e2e() {
+  root=$(CDPATH= cd "$H/../../../.." && pwd) || { report 1 c-marker-produce "root"; return; }
+  bin=$root/out/bin/pf1007-test
+  out=$T/cmarker
+  marker=$out/run/wpa-reapply
+  ssid_file=$out/ssid
+  if [ ! -x "$bin" ]; then
+    if ! make -C "$root" out/bin/pf1007-test; then
+      report 1 c-marker-produce "build"
+      return
+    fi
+  fi
+  mkdir -p "$out"
+  if ! PF_REAPPLY_MARKER_DIR=$out "$bin"; then
+    report 1 c-marker-produce "client"
+    return
+  fi
+  if [ ! -f "$marker" ] || [ ! -f "$ssid_file" ]; then
+    report 1 c-marker-produce "missing"
+    return
+  fi
+  ssid=$(cat "$ssid_file")
+  want=$(hex_of "$ssid")
+  funcs=$T/read_req.sh
+  awk '
+    /^    hex_ok\(\)/ { on = 1 }
+    /^    # Quoted get_network/ { on = 0 }
+    on {
+      sub(/^    /, "")
+      print
+    }
+  ' "$PROP" > "$funcs"
+  if ! sh -n "$funcs"; then
+    report 1 c-marker-read-req "funcs"
+    return
+  fi
+  got=$(
+    R=$marker
+    . "$funcs"
+    read_req
+  )
+  if [ "$got" != "$want" ] || [ -z "$got" ]; then
+    report 1 c-marker-read-req "got=$got want=$want"
+    return
+  fi
+  report 0 c-marker-read-req
+  body=$(cat "$marker")
+  expect=$(printf 'ssid_hex=%s\n' "$want")
+  if [ "$body" != "$expect" ]; then
+    report 1 c-marker-bytes "body differs"
+    return
+  fi
+  report 0 c-marker-bytes
+  run_case c-marker-skip "$PROP" link no "reapply skip requested-connected" "$body" "$(qnet "$ssid")" netA "$ssid"
+}
+c_marker_e2e
+
+echo "reapply tests: $pass passed, $fail failed"
+[ "$fail" -eq 0 ] && [ "$pass" -gt 0 ]
