@@ -774,6 +774,22 @@ static int sy_ok(const char *host, void *ctx) {
     return pf_synology_relay_redirect_ok(host, s->qc, s->region);
 }
 
+typedef struct {
+    int calls;
+    char seen[256];
+    const char *qc;
+    const char *region;
+} sy_count;
+
+static int sy_count_ok(const char *host, void *ctx) {
+    sy_count *s = ctx;
+    if (!s) return 0;
+    s->calls++;
+    s->seen[0] = 0;
+    if (host) snprintf(s->seen, sizeof s->seen, "%s", host);
+    return pf_synology_relay_redirect_ok(host, s->qc, s->region);
+}
+
 /* share1.box.quickconnect.to is on the cert. The resolver drops loopback
    for a public name, so the dialable SAN names are qc.test.local and
    relay.test.local. */
@@ -1080,6 +1096,92 @@ static void test_redirect_guards(pf_mock *m, const char *resolv) {
     pf_https_close(h);
 }
 
+/* Case and one trailing dot do not spend the move. The next hop is a real
+   cross-host name under quickconnect.to, and the shape check still runs.
+   Two real cross-host moves are still refused. Public names drop loopback,
+   so this test keeps those answers only while it dials the mock. */
+static void test_case_cross_host(pf_mock *m, const char *resolv) {
+    pf_https *h;
+    pf_http_resp resp;
+    pf_mock_stats st;
+    sy_count pol;
+    char mem[256], want[160];
+    const char *body = "hop=1&mark=body-bytes";
+    size_t mark;
+    int port = pf_mock_https_port(m);
+
+    pf_dns_test_keep_special(1);
+    snprintf(want, sizeof want, "share1.box.quickconnect.to:%d", port);
+    memset(&pol, 0, sizeof pol);
+    pol.qc = "share1";
+    pol.region = "box";
+    h = open_named(m, resolv, "global.quickconnect.to", sy_count_ok, &pol);
+    CHECK(h != NULL);
+    if (!h) {
+        pf_dns_test_keep_special(0);
+        return;
+    }
+    pf_mock_reset_stats(m);
+    CHECK(post_box(h, "/post-qc-case", body, mem, sizeof mem, &resp) == PF_HTTP_OK);
+    CHECK(resp.status == 200 && resp.body_len == 6 && memcmp(mem, "landed", 6) == 0);
+    pf_mock_copy_stats(m, &st);
+    CHECK(pol.calls == 1);
+    CHECK(strcmp(pol.seen, "share1.box.quickconnect.to") == 0);
+    CHECK(st.accepts == 2 && st.hit_land == 1 && st.hit_forbid == 0);
+    CHECK(strcmp(st.seen_land_method, "POST") == 0);
+    CHECK(strcmp(st.seen_land_host, want) == 0);
+    CHECK(st.seen_land_len == (int)strlen(body) && memcmp(st.seen_land_body, body, strlen(body)) == 0);
+    pf_https_close(h);
+
+    memset(&pol, 0, sizeof pol);
+    pol.qc = "share1";
+    pol.region = "box";
+    h = open_named(m, resolv, "global.quickconnect.to", sy_count_ok, &pol);
+    CHECK(h != NULL);
+    if (!h) {
+        pf_dns_test_keep_special(0);
+        return;
+    }
+    mark = g_log_n;
+    pf_mock_reset_stats(m);
+    CHECK(post_box(h, "/post-qc-case-direct", body, mem, sizeof mem, &resp) == PF_HTTP_REDIRECT);
+    pf_mock_copy_stats(m, &st);
+    CHECK(pol.calls == 1);
+    CHECK(strcmp(pol.seen, "share1.direct.quickconnect.to") == 0);
+    CHECK(st.accepts == 1 && st.hit_land == 0 && st.hit_forbid == 0);
+    CHECK(strstr(g_log + mark, "direct.quickconnect") == NULL);
+    CHECK(strstr(g_log + mark, "https://") == NULL);
+    pol.calls = 0;
+    pol.seen[0] = 0;
+    pf_mock_reset_stats(m);
+    CHECK(post_box(h, "/post-qc-move", body, mem, sizeof mem, &resp) == PF_HTTP_OK);
+    CHECK(resp.status == 200 && resp.body_len == 6 && memcmp(mem, "landed", 6) == 0);
+    pf_mock_copy_stats(m, &st);
+    CHECK(pol.calls == 1);
+    CHECK(strcmp(pol.seen, "share1.box.quickconnect.to") == 0);
+    CHECK(st.hit_land == 1 && st.hit_forbid == 0);
+    CHECK(strcmp(st.seen_land_host, want) == 0);
+    pf_https_close(h);
+
+    memset(&pol, 0, sizeof pol);
+    pol.qc = "share1";
+    pol.region = "box";
+    h = open_named(m, resolv, "global.quickconnect.to", sy_count_ok, &pol);
+    CHECK(h != NULL);
+    if (!h) {
+        pf_dns_test_keep_special(0);
+        return;
+    }
+    pf_mock_reset_stats(m);
+    CHECK(post_box(h, "/post-qc-two", body, mem, sizeof mem, &resp) == PF_HTTP_REDIRECT);
+    pf_mock_copy_stats(m, &st);
+    CHECK(pol.calls == 1);
+    CHECK(strcmp(pol.seen, "share1.box.quickconnect.to") == 0);
+    CHECK(st.accepts == 2 && st.hit_land == 0 && st.hit_forbid == 0);
+    pf_https_close(h);
+    pf_dns_test_keep_special(0);
+}
+
 static void sets_clock_closed(pf_mock *m, const char *conf, const char *root, const char *resolv);
 static void live_link_outcome(pf_mock *m, const char *conf, const char *photo, const char *resolv,
                               int https_port, be_link_result_t expect, const char *screen);
@@ -1256,6 +1358,7 @@ void test_net(int *n, int *fail) {
     test_redirects(mock, resolv);
     test_post_redirects(mock, resolv);
     test_redirect_guards(mock, resolv);
+    test_case_cross_host(mock, resolv);
 
     snprintf(photo, sizeof photo, "%s/ph-ok", root);
     pf_mock_reset_stats(mock);

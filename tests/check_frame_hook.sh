@@ -73,6 +73,34 @@ lacks() {
         echo "PF_DEV_SEED in $bin"
         exit 1
     fi
+
+    # pf_source_live_test_point is a host-test dial. Callers are pf1007-test,
+    # pf1007-asan, and pf1007-flow, all built with PF_TEST. Sim does not link
+    # source_live.c. frame-dev and platform/dev_hook*.c do not call it and do
+    # not set relay_host, so the guard is PF_TEST, not PF_DEV_HOOK. make frame
+    # defines neither. This block checks the shipped binary only. frame-dev is
+    # not required to lack the symbol.
+    if ! nm -a "$bin" > out/frame-hook-nm.txt 2> out/frame-hook-nm.err; then
+        echo "nm cannot read $bin"
+        cat out/frame-hook-nm.err
+        rm -f out/frame-hook-nm.txt out/frame-hook-nm.err
+        exit 1
+    fi
+    if grep -q pf_source_live_test_point out/frame-hook-nm.txt; then
+        echo "pf_source_live_test_point symbol in $bin"
+        rm -f out/frame-hook-nm.txt out/frame-hook-nm.err
+        exit 1
+    fi
+    rm -f out/frame-hook-nm.txt out/frame-hook-nm.err
+    if strings "$bin" | grep -q pf_source_live_test_point; then
+        echo "pf_source_live_test_point string in $bin"
+        exit 1
+    fi
+    # The PF_TEST DNS hook used by those host tests must not ship either.
+    if nm -a "$bin" 2>/dev/null | grep -q pf_dns_test_ || strings "$bin" | grep -q pf_dns_test_; then
+        echo "pf_dns_test_ in $bin"
+        exit 1
+    fi
 }
 
 has() {

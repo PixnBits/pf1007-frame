@@ -30,8 +30,10 @@ static char g_pend_host[254];
 static char g_photo[512];
 static int g_trust_self;
 static char g_trust_id[64];
+#ifdef PF_TEST
 static pf_sy_cfg g_point;
 static int g_have_point;
+#endif
 
 static void wipe_mem(void *p, size_t n) {
     volatile unsigned char *v = p;
@@ -102,6 +104,7 @@ static void finish_immediate(be_link_result_t r, const char *host) {
     log_result(r, host);
 }
 
+#ifdef PF_TEST
 static void apply_point(pf_sy_cfg *cfg) {
     if (!g_have_point) return;
     if (g_point.qc_host[0])
@@ -115,6 +118,7 @@ static void apply_point(pf_sy_cfg *cfg) {
     if (g_point.photo_dir[0])
         snprintf(cfg->photo_dir, sizeof cfg->photo_dir, "%s", g_point.photo_dir);
 }
+#endif
 
 static void choose_photo(pf_sy_cfg *cfg) {
     if (cfg->photo_dir[0]) return;
@@ -124,6 +128,7 @@ static void choose_photo(pf_sy_cfg *cfg) {
     pf_config_resolve_photo_dir(NULL, cfg->photo_dir, sizeof cfg->photo_dir);
 }
 
+#ifdef PF_TEST
 void pf_source_live_test_point(const pf_sy_cfg *over) {
     memset(&g_point, 0, sizeof g_point);
     g_have_point = 0;
@@ -132,6 +137,7 @@ void pf_source_live_test_point(const pf_sy_cfg *over) {
     wipe_mem(g_point.password, sizeof g_point.password);
     g_have_point = 1;
 }
+#endif
 
 static void id_file(char *dst, size_t n, const char *id) {
     char safe[64];
@@ -222,7 +228,9 @@ be_status_t pf_source_live_check_link(const char *url, const char *password) {
     memcpy(cfg->password, password, pw_n + 1);
     cfg->refresh_s = 900;
     cfg->cancel = cancel_cb;
+#ifdef PF_TEST
     apply_point(cfg);
+#endif
     choose_photo(cfg);
     snprintf(g_photo, sizeof g_photo, "%s", cfg->photo_dir);
 #ifdef PF_DEV_HOOK

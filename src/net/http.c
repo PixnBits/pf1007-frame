@@ -423,6 +423,23 @@ static int ldh_hostname(const char *s) {
     return lab > 0 && s[n - 1] != '-';
 }
 
+/* 1 when a and b are the same DNS name. ASCII case only. One trailing
+   dot does not differ. Same rule as the DNS name compare. */
+static int host_same(const char *a, const char *b) {
+    size_t i;
+    if (!a || !b) return 0;
+    for (i = 0;; i++) {
+        unsigned char ca = (unsigned char)a[i];
+        unsigned char cb = (unsigned char)b[i];
+        if (ca == '.' && a[i + 1] == 0) ca = 0;
+        if (cb == '.' && b[i + 1] == 0) cb = 0;
+        if (ca >= 'A' && ca <= 'Z') ca = (unsigned char)(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z') cb = (unsigned char)(cb - 'A' + 'a');
+        if (ca != cb) return 0;
+        if (ca == 0) return 1;
+    }
+}
+
 /* 0 relative (*path_in_loc is loc). 1 absolute https. -1 refuse.
    On 1, host_out and port_out are set. *path_in_loc NULL means "/". */
 static int split_location(const char *loc, char *host_out, size_t host_n, int *port_out,
@@ -751,18 +768,19 @@ int pf_https_request(pf_https *c, const pf_http_req *req, pf_http_resp *resp) {
                 if (kind < 0 || (kind == 1 && nport != port)) {
                     pf_logf("http redirect refused");
                     prc = PF_HTTP_REDIRECT;
-                } else if (kind == 1 && strcmp(nhost, c->host) != 0 &&
+                } else if (kind == 1 && !host_same(nhost, c->host) &&
                            (c->cross_moves >= 1 || !ldh_hostname(nhost) ||
                             !c->cfg.redirect_host_ok ||
                             c->cfg.redirect_host_ok(nhost, c->cfg.redirect_ctx) != 1 ||
                             strlen(nhost) + 1 > sizeof c->host)) {
-                    /* Policy and the one-move cap, before any dial. */
+                    /* Policy and the one-move cap, before any dial.
+                       Case and one trailing dot are the same host. */
                     pf_logf("http redirect refused");
                     prc = PF_HTTP_REDIRECT;
                 } else if (copy_loc_path(pathpart, path, sizeof path) != 0) {
                     pf_logf("http redirect refused");
                     prc = PF_HTTP_REDIRECT;
-                } else if (kind == 1 && strcmp(nhost, c->host) != 0) {
+                } else if (kind == 1 && !host_same(nhost, c->host)) {
                     cross = 1;
                 }
             }

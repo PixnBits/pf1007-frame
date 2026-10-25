@@ -264,9 +264,10 @@ out/obj/asan/backend/backend_fake.o: backend/backend_fake.c | $(NATIVE_JPEG)
 		-MMD -MP -c $< -o $@
 
 # source_live.c includes clock.h, which refuses to compile without this.
+# PF_TEST: pf1007-asan calls pf_source_live_test_point. make frame does not.
 out/obj/asan/backend/source_live.o: backend/source_live.c | $(NATIVE_JPEG)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS_LV) -DPF_SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) -O1 -g \
+	$(CC) $(CFLAGS_LV) -DPF_SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) -DPF_TEST -O1 -g \
 		-fsanitize=address,undefined -fno-omit-frame-pointer \
 		-MMD -MP -c $< -o $@
 

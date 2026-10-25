@@ -51,4 +51,10 @@ int pf_dns_parse_response(const uint8_t *pkt, size_t len, uint16_t id,
                           char *cname, size_t cname_n,
                           pf_dns_addr *out, int cap, int *n);
 
+#ifdef PF_TEST
+/* 1 keeps special-purpose answers for a public name. 0 restores the drop.
+   Host tests dial quickconnect.to at the mock. The frame build omits this. */
+void pf_dns_test_keep_special(int on);
+#endif
+
 #endif
