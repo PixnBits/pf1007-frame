@@ -4,14 +4,17 @@
 # Input: must not be a symlink; opened once on fd 3 and checked on that fd: regular file, uid 1007, mode 0600, <= 8 KiB,
 #   and the opened path must be the given path itself. At most 8 KiB is read. A missing file is 0 networks, exit 0.
 #   An existing file is 0 networks, exit 0, only when its bytes are exactly "v=1" or "v=1\n" (awk counts both as NR==1).
-#   Any other first line is input refused (exit 1, header-only): zero-byte (NR==0), blank, "v=1\r", "v=2", " v=1".
+#   Any other first line is input refused (exit 1): zero-byte (NR==0), blank, "v=1\r", "v=2", " v=1".
 #   A "v=1" file with no network line and any other bytes ("v=1\n\n" is NR==2, "v=1\njunk") is also exit 1.
 # Blocks: emitted only if ssid_hex ^([0-9a-f]{2}){1,32}$, key_mgmt NONE (no psk) or WPA-PSK with psk ^[0-9a-f]{64}$,
 #   and no other/unknown/duplicate line. Skips are logged as "wpa-gen skip block <n> <reason>" (reason words only).
 #   A bad first line is not a skip, even when later lines look like blocks.
-# Output: dir must be a real dir owned by root with no group/other write; written via mktemp, chmod 600, sync, mv.
-# Exit 2 paths (usage, output dir, mktemp, write) never touch $OUT: the previous config stays in place.
-# Exit: 0 written; 1 input refused (header-only config written); 2 output refused or write failed; 3 written, some blocks skipped.
+# Output: dir must be a real dir owned by root with no group/other write; written via mktemp, chmod 600, sync, mv -f.
+#   A directory at $OUT, or a symlink to one, is exit 2 (checked first); mv renames over a symlink to a file, never through it.
+# Exit 2 paths (usage, output dir, mktemp, write, or a directory at $OUT) never replace $OUT.
+# Exit: 0 written; 1 input refused (a trusted $OUT is kept, otherwise a header-only config is written);
+#   2 output refused or write failed; 3 written, some blocks skipped.
+# A trusted $OUT is a regular file, not a symlink, owned by $DIR_UID, with no group or other write bit.
 set -eu
 PATH=/usr/sbin:/usr/bin:/sbin:/bin; export PATH; umask 077; LC_ALL=C; export LC_ALL
 PASSWD=/etc/passwd; WANT_USER=pf1007; DIR_UID=0; MAX=8192
@@ -26,8 +29,20 @@ st=$(stat -c '%u %a' -- "$D") || exit 2; set -- $st; dm=$(( 0$2 ))
 # header (no update_config line: this wpa_supplicant is built without config write and rejects that key, so it never rewrites the file); country=US: regulatory domain for the US-sold frame (channels 1-11, US power limits). Must match "iw reg set US".
 header() { printf '%s\n' "ctrl_interface=DIR=/run/wpa_supplicant GROUP=pf1007" "country=US" "ap_scan=1"; }
 TMP=$(mktemp "$OUT.XXXXXX") || { echo "wpa-gen: mktemp failed" >&2; exit 2; }
-publish() { chmod 600 -- "$TMP" && sync && mv -f -- "$TMP" "$OUT" || { echo "wpa-gen: write failed" >&2; exit 2; }; TMP=""; }
-refuse() { echo "wpa-gen: input refused ($1); header-only config" >&2; header > "$TMP" || exit 2; publish; exit 1; }
+publish() { [ ! -d "$OUT" ] || { echo "wpa-gen: write failed" >&2; exit 2; }; chmod 600 -- "$TMP" && sync && mv -f -- "$TMP" "$OUT" || { echo "wpa-gen: write failed" >&2; exit 2; }; TMP=""; }
+# Trusted $OUT (regular file, owner $DIR_UID, no group/other write) stays. Anything else is replaced, or exit 2 if mv cannot.
+refuse() { rsn=$1; keep=0
+  if ost=$(stat -c '%f %u %a' -- "$OUT" 2>/dev/null); then
+    IFS=' ' read -r rf_f rf_u rf_a <<EOF
+$ost
+EOF
+    rf_t=$(( 0x$rf_f & 0xF000 )); rf_m=$(( 0$rf_a ))
+    if [ "$rf_t" -eq $(( 0x8000 )) ] && [ "$rf_u" = "$DIR_UID" ] && [ $(( rf_m & 022 )) -eq 0 ]; then keep=1; fi
+  fi
+  if [ "$keep" = 1 ]; then echo "wpa-gen: input refused ($rsn); previous config kept" >&2; rm -f -- "$TMP" || true; TMP=""; exit 1; fi
+  # -d follows a symlink, so a symlink to a directory is exit 2 and is not written through.
+  if [ -d "$OUT" ]; then echo "wpa-gen: write failed" >&2; exit 2; fi
+  echo "wpa-gen: input refused ($rsn); header-only config" >&2; header > "$TMP" || exit 2; publish; exit 1; }
 if [ ! -e "$IN" ] && [ ! -L "$IN" ]; then header > "$TMP" || exit 2; publish; echo "wpa-gen: 0 network(s), no creds file"; exit 0; fi
 case "$WANT_UID" in ''|*[!0-9]*) refuse uid-lookup;; esac
 [ ! -L "$IN" ] || refuse symlink

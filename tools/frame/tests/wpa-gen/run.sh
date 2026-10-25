@@ -19,6 +19,7 @@ chk() { # name script input expect_rc expect_networks [extra-check-cmd]
   n=$1; o=$(mktemp -d "$T/out/d.XXXXXX"); chmod 700 "$o"; c="$o/wpa.conf"; e=${6:-true}
   msg=$(cd "$o" && eval "${PRE:-:}"; if [ "$2" = timeout1 ]; then timeout 1 busybox sh "$W" "$3" "$c"; else busybox sh "$2" "$3" "$c"; fi 2>&1); rc=$?; nets=none; [ -f "$c" ] && nets=$(grep -c "^network=" "$c"; :)
   bad=0; [ -f "$c" ] && bad=$(LC_ALL=C grep -cvE "$WL" "$c"; :); leak=$(printf "%s" "$msg" | grep -cE "fake|evil|0123456789abcdef|ABCDEF"; :)
+  printf '%s\n' "$msg" > "$o/msg"
   ex=$(o=$o c=$c; eval "$e" && echo ok || echo FAILED)
   if [ "$rc" = "$4" ] && [ "$nets" = "$5" ] && [ "$bad" = 0 ] && [ "$leak" = 0 ] && [ "$ex" = ok ]; then r=PASS; P=$((P+1)); else r=FAIL; F=$((F+1)); fi
   echo "$r $n: rc=$rc/$4 networks=$nets/$5 non_whitelisted=$bad value_leaks=$leak extra=$ex | $(printf '%s' "$msg" | tr '\n' ';')" >> "$R"; PRE=""; }
@@ -64,4 +65,32 @@ grep -v '^\[ -f "\$IN" \] && \[ ! -L "\$IN" \] || refuse not-regular$' "$T/out/w
 [ "$(wc -l < "$T/out/wg-race.sh")" -lt "$(wc -l < "$T/out/wg-test.sh")" ] || echo "FAIL 22 precheck not removed" >> "$R"
 mkfifo "$T/out/fifo"; t0=$(date +%s%N); W0=$W; W=$T/out/wg-race.sh
 chk 22-fifo-after-precheck "timeout1" "$T/out/fifo" 1 0 '[ $(( ($(date +%s%N) - t0) / 1000000 )) -lt 1000 ]'; W=$W0; rm -f "$T/out/fifo"
+# refuse and $OUT. 07/11/12/13/14/19/20/21/22/23/26-30 already refuse with $OUT missing and expect a header-only file.
+# Trusted bytes are a whitelist config that is not header-only, so a rewrite fails the sha compare.
+KEPT='ctrl_interface=DIR=/run/wpa_supplicant GROUP=pf1007
+country=US
+ap_scan=1
+#wpa-gen 9 9'
+LOG_KEEP='grep -qxF "wpa-gen: input refused (bad-header); previous config kept" "$o/msg"'
+LOG_NEW='grep -qxF "wpa-gen: input refused (bad-header); header-only config" "$o/msg"'
+LOG_WFAIL='grep -qxF "wpa-gen: write failed" "$o/msg"'
+: > "$T/out/chown-probe"
+if chown 1 "$T/out/chown-probe" 2>/dev/null; then UNOWN=1; echo "note: untrusted-owner case chowns the output to another uid" >> "$R"
+else UNOWN=0; echo "note: chown unavailable; untrusted-owner case uses a group/other-writable output (mode 666)" >> "$R"; fi
+rm -f "$T/out/chown-probe"
+chk 31-refuse-missing-out "$W" "$T/out/in-blank" 1 0 "$HO && $LOG_NEW"
+PRE='printf "%s\n" "$KEPT" > "$PWD/wpa.conf"; chmod 600 "$PWD/wpa.conf"; sha256sum "$PWD/wpa.conf" | cut -c1-64 > "$T/out/keep.sha"'
+chk 32-refuse-keeps-trusted "$W" "$T/out/in-blank" 1 0 '[ "$(sha256sum "$c" | cut -c1-64)" = "$(cat "$T/out/keep.sha")" ] && '"$LOG_KEEP"
+PRE='printf "%s\n" sentinel > "$T/out/symtarget"; sha256sum "$T/out/symtarget" | cut -c1-64 > "$T/out/sym.sha"; ln -s "$T/out/symtarget" "$PWD/wpa.conf"'
+chk 33-refuse-replaces-symlink "$W" "$T/out/in-blank" 1 0 "$HO && [ ! -L \"\$c\" ] && [ -f \"\$c\" ] && [ \"\$(sha256sum \"\$T/out/symtarget\" | cut -c1-64)\" = \"\$(cat \"\$T/out/sym.sha\")\" ] && $LOG_NEW"
+if [ "$UNOWN" = 1 ]; then PRE='printf "%s\n" OLDCFG > "$PWD/wpa.conf"; chmod 600 "$PWD/wpa.conf"; chown 1 "$PWD/wpa.conf"'
+else PRE='printf "%s\n" OLDCFG > "$PWD/wpa.conf"; chmod 666 "$PWD/wpa.conf"'; fi
+chk 34-refuse-replaces-untrusted "$W" "$T/out/in-blank" 1 0 "$HO && ! grep -qxF OLDCFG \"\$c\" && $LOG_NEW"
+PRE='printf "%s\n" "$KEPT" > "$PWD/wpa.conf"; chmod 600 "$PWD/wpa.conf"; sha256sum "$PWD/wpa.conf" | cut -c1-64 > "$T/out/was.sha"'
+chk 35-valid-replaces-trusted "$W" "$X/01-valid" 0 2 '[ "$(sha256sum "$c" | cut -c1-64)" != "$(cat "$T/out/was.sha")" ] && [ "$(tail -n 1 "$c")" = "#wpa-gen 2 0" ]'
+PRE='mkdir "$PWD/wpa.conf"'
+chk 36-refuse-out-is-directory "$W" "$T/out/in-blank" 2 none '[ -d "$c" ] && [ ! -L "$c" ] && [ -z "$(ls -A "$c")" ] && '"$LOG_WFAIL"
+# A symlink to a directory at the output path is exit 2 (directory check before mv): the link stays, the target is unchanged.
+PRE='mkdir "$T/out/victim"; printf "%s\n" sentinel > "$T/out/victim/keep"; ln -s "$T/out/victim" "$PWD/wpa.conf"'
+chk 37-refuse-symlink-to-dir "$W" "$T/out/in-blank" 2 none '[ -L "$c" ] && [ "$(cat "$T/out/victim/keep")" = sentinel ] && [ "$(ls "$T/out/victim")" = keep ] && '"$LOG_WFAIL"
 echo "TOTAL pass=$P fail=$F" >> "$R"; cat "$R"; [ "$F" = 0 ]

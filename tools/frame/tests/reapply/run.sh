@@ -290,6 +290,11 @@ run_case() {
       printf '%s\n' 'ctrl_interface=DIR=/run/wpa_supplicant GROUP=pf1007' 'country=US' 'ap_scan=1' > "$SB/gen-body"
       cp "$SB/old" "$SB/wpa.conf"
       cp "$SB/old" "$SB/wpa.conf.prev"
+      # Mode 666 is group/other-writable, so this output is not trusted. refuse replaces it
+      # with the header-only config, and the watcher keeps the live config. A trusted file
+      # that still has network= would be kept and the watcher would reconfigure. chmod so
+      # this does not depend on the caller's umask. The trusted-keep path is the wpa-gen suite.
+      chmod 666 "$SB/wpa.conf"
       printf '%s\n' 'wpa_state=DISCONNECTED' > "$SB/status"
       printf '%s\n' 'network id / ssid / bssid / flags' '# list-sentinel' '0	placeholder-other	[DISABLED]' > "$SB/list_networks"
       printf 'root:x:0:0::/:/bin/sh\npf1007:x:%s:%s::/:/bin/false\n' "$ME" "$ME" > "$SB/passwd"
