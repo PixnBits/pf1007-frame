@@ -684,7 +684,7 @@ if [ "$REALAP" = 1 ]; then
   RA_PSK=$(sed -n 's/^PSK=//p' "$PF_FLOWS_REALAP_CONF"); [ -n "$RA_PSK" ] || { echo "!!! REALAP: no PSK in realap.conf" >&2; exit 3; }
   log "realap: rotated, $("$PF_FLOWS_REALAP_SH" status)"; SCAN="true"
   _cmd0() { CUR=$(hk "$1" "${2:-0.8}"); log "$1 -> $CUR"; }
-  cmd() { case "$1" in "fault wifi connect "*) RA_MODE=${1##* }; log "realap: mode $RA_MODE (fake hook skipped)";; true) log "realap: real scan (no fake row)";; *) _cmd0 "$@";; esac; }
+  cmd() { case "$1" in "fault wifi connect "*) RA_MODE=${1#"fault wifi connect "}; RA_MODE=${RA_MODE%% *}; log "realap: mode $RA_MODE (fake hook skipped)";; true) log "realap: real scan (no fake row)";; *) _cmd0 "$@";; esac; }
   # password typing: the example password becomes the real PSK; run.log never sees it
   txt() { local t=$1 l=$1; if [ "$t" = example-pass-123 ] && [ "$RA_MODE" = ok ]; then t=$RA_PSK; l="<psk>"; fi
     CUR=$(hk "text $t" "$(awk -v n=${#t} 'BEGIN{print 1+n*0.15}')")
