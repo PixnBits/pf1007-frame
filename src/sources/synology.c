@@ -479,7 +479,8 @@ static int https_post(pf_https *h, const char *path, const char *ctype, const ch
     return pf_https_request(h, &req, resp);
 }
 
-static int open_https(const pf_sy_cfg *cfg, const char *host, pf_https **out) {
+static int open_https(const pf_sy_cfg *cfg, const char *host, const char *redirect_domain,
+                      pf_https **out) {
     pf_https_cfg hc;
     pf_dns_cfg dns;
     memset(&hc, 0, sizeof hc);
@@ -488,6 +489,7 @@ static int open_https(const pf_sy_cfg *cfg, const char *host, pf_https **out) {
     hc.port = cfg->https_port;
     hc.dns = &dns;
     hc.cancel = cfg->cancel;
+    hc.redirect_domain = redirect_domain;
     /* QuickConnect and the relay. A verified handshake may raise the floor. */
     hc.note_verified_time = 1;
     return pf_https_open(out, &hc);
@@ -1422,7 +1424,7 @@ static int sync_inner(pf_sy_cfg *cfg) {
     }
     snprintf(qc, sizeof qc, "%s", cfg->qc_host[0] ? cfg->qc_host : "global.quickconnect.to");
     if (!host_ok(qc)) return PF_SY_BAD_CONFIG;
-    st = open_https(cfg, qc, &qc_h);
+    st = open_https(cfg, qc, NULL, &qc_h);
     if (st != PF_HTTP_OK) {
         st = map_http(st);
         commit_state(st, 0, fails, 1);
@@ -1436,10 +1438,11 @@ static int sync_inner(pf_sy_cfg *cfg) {
     {
         char body[512];
         pf_http_resp resp;
+        /* id is the client name. The QuickConnect id is serverID. */
         snprintf(body, sizeof body,
                  "[{\"version\":1,\"command\":\"get_server_info\",\"stop_when_error\":false,"
-                 "\"stop_when_success\":false,\"id\":\"%s\",\"serverID\":\"%s\"}]",
-                 cfg->qc_id, cfg->qc_id);
+                 "\"stop_when_success\":false,\"id\":\"mainapp_https\",\"serverID\":\"%s\"}]",
+                 cfg->qc_id);
         st = https_post(qc_h, "/Serv.php", "application/json", body, NULL, mem, 8192, &resp);
         if (st != PF_HTTP_OK || resp.status != 200) {
             st = st != PF_HTTP_OK ? map_http(st) : PF_SY_UNREACHABLE;
@@ -1475,7 +1478,8 @@ static int sync_inner(pf_sy_cfg *cfg) {
         st = PF_SY_FAIL;
         goto done;
     }
-    st = open_https(cfg, relay, &relay_h);
+    /* Login 307/308 may move inside this domain. Serv.php does not. */
+    st = open_https(cfg, relay, "quickconnect.to", &relay_h);
     if (st != PF_HTTP_OK) {
         st = map_http(st);
         goto done;

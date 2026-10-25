@@ -549,6 +549,44 @@ static int json_key_str(const char *body, const char *key, char *out, size_t n) 
     return -1;
 }
 
+static int reply(mbedtls_ssl_context *ssl, int status, const char *extra, const void *body, size_t n,
+                 const char *ctype);
+
+static int redir_abs(mbedtls_ssl_context *ssl, int status, const char *scheme, const char *host,
+                     int port, const char *path) {
+    char extra[384];
+    int n = snprintf(extra, sizeof extra, "Location: %s://%s:%d%s\r\n", scheme, host, port, path);
+    if (n < 0 || (size_t)n >= sizeof extra) return -1;
+    return reply(ssl, status, extra, "", 0, "text/plain");
+}
+
+static void note_land(pf_mock *m, const char *method, const char *hdr, const char *body) {
+    size_t n = body ? strlen(body) : 0;
+    pthread_mutex_lock(&m->mu);
+    m->stats.hit_land++;
+    snprintf(m->stats.seen_land_method, sizeof m->stats.seen_land_method, "%s", method ? method : "");
+    m->stats.seen_land_host[0] = 0;
+    if (hdr) hdr_value(hdr, "Host", m->stats.seen_land_host, sizeof m->stats.seen_land_host);
+    if (n < sizeof m->stats.seen_land_body) {
+        if (n) memcpy(m->stats.seen_land_body, body, n);
+        m->stats.seen_land_body[n] = 0;
+        m->stats.seen_land_len = (int)n;
+    } else {
+        m->stats.seen_land_body[0] = 0;
+        m->stats.seen_land_len = -1;
+    }
+    pthread_mutex_unlock(&m->mu);
+}
+
+static int entry_login_path(const char *path, int *marked) {
+    *marked = 0;
+    if (strncmp(path, "/webapi/entry.cgi", 17) != 0) return 0;
+    if (path[17] == 0) return 1;
+    if (path[17] != '?') return 0;
+    *marked = strstr(path, "pf_hop=1") != NULL;
+    return 1;
+}
+
 static int reply(mbedtls_ssl_context *ssl, int status, const char *extra, const void *body, size_t n, const char *ctype) {
     char hdr[1024];
     int h = snprintf(hdr, sizeof hdr,
@@ -615,11 +653,69 @@ static int handle_request(pf_mock *m, mbedtls_ssl_context *ssl, const char *meth
         pthread_mutex_unlock(&m->mu);
         return reply(ssl, 302, "Location: https://qc.test.local/redir-done\r\n", "", 0, "text/plain");
     }
+    if (strcmp(path, "/post-land") == 0) {
+        note_land(m, method, hdr, body);
+        return reply(ssl, 200, NULL, "landed", 6, "text/plain");
+    }
+    if (strcmp(path, "/post-forbid") == 0) {
+        pthread_mutex_lock(&m->mu);
+        m->stats.hit_forbid++;
+        pthread_mutex_unlock(&m->mu);
+        return reply(ssl, 200, NULL, "no", 2, "text/plain");
+    }
+    /* relay.test.local resolves and is on the cert. *.quickconnect.to does not:
+       the client drops a loopback answer for a public name. */
+    if (strcmp(path, "/post-307") == 0)
+        return redir_abs(ssl, 307, "https", "relay.test.local", m->https_port, "/post-land");
+    if (strcmp(path, "/post-308") == 0)
+        return redir_abs(ssl, 308, "https", "relay.test.local", m->https_port, "/post-land");
+    if (strcmp(path, "/post-307-http") == 0)
+        return redir_abs(ssl, 307, "http", "relay.test.local", m->https_port, "/post-forbid");
+    if (strcmp(path, "/post-307-off") == 0)
+        return redir_abs(ssl, 307, "https", "relay.test.local", m->https_port, "/post-forbid");
+    if (strcmp(path, "/post-307-evil") == 0)
+        return redir_abs(ssl, 307, "https", "evilquickconnect.to", m->https_port, "/post-forbid");
+    if (strcmp(path, "/post-307-dot") == 0)
+        return redir_abs(ssl, 307, "https", "quickconnect.to.evil.example", m->https_port, "/post-forbid");
+    if (strcmp(path, "/post-302") == 0)
+        return reply(ssl, 302, "Location: /post-forbid\r\n", "", 0, "text/plain");
+    if (strcmp(path, "/post-303") == 0)
+        return reply(ssl, 303, "Location: /post-forbid\r\n", "", 0, "text/plain");
+    if (strcmp(path, "/get-cross") == 0)
+        return redir_abs(ssl, 307, "https", "relay.test.local", m->https_port, "/post-forbid");
+    if (strncmp(path, "/r3/", 4) == 0 && path[4] >= '0' && path[4] <= '9') {
+        int idx = atoi(path + 4);
+        char extra[64];
+        pthread_mutex_lock(&m->mu);
+        m->stats.hit_r3++;
+        if (idx >= 3) m->stats.hit_r3_last++;
+        pthread_mutex_unlock(&m->mu);
+        if (idx < 3) {
+            snprintf(extra, sizeof extra, "Location: /r3/%d\r\n", idx + 1);
+            return reply(ssl, 307, extra, "", 0, "text/plain");
+        }
+        return reply(ssl, 200, NULL, "ok", 2, "text/plain");
+    }
+    if (strncmp(path, "/r2/", 4) == 0 && path[4] >= '0' && path[4] <= '9') {
+        int idx = atoi(path + 4);
+        char extra[64];
+        if (idx < 2) {
+            pthread_mutex_lock(&m->mu);
+            m->stats.hit_r2++;
+            pthread_mutex_unlock(&m->mu);
+            snprintf(extra, sizeof extra, "Location: /r2/%d\r\n", idx + 1);
+            return reply(ssl, 307, extra, "", 0, "text/plain");
+        }
+        pthread_mutex_lock(&m->mu);
+        m->stats.hit_r2_last++;
+        pthread_mutex_unlock(&m->mu);
+        note_land(m, method, hdr, body);
+        return reply(ssl, 200, NULL, "ok", 2, "text/plain");
+    }
     if (strcmp(method, "POST") == 0 && strcmp(path, "/Serv.php") == 0) {
         char js[160];
-        snprintf(js, sizeof js,
-                 "{\"errno\":%d,\"command\":\"get_server_info\",\"server\":{\"relay_region\":\"box\"}}",
-                 opt.serv_errno);
+        const char *missing =
+            "{\"errno\":4,\"command\":\"get_server_info\",\"errinfo\":\"Service not found.\"}";
         char got_id[80], got_server[80];
         got_id[0] = 0;
         got_server[0] = 0;
@@ -631,6 +727,11 @@ static int handle_request(pf_mock *m, mbedtls_ssl_context *ssl, const char *meth
         if (got_server[0]) snprintf(m->stats.seen_server_id, sizeof m->stats.seen_server_id, "%s", got_server);
         if (got_id[0]) snprintf(m->stats.seen_server_qc, sizeof m->stats.seen_server_qc, "%s", got_id);
         pthread_mutex_unlock(&m->mu);
+        if (strcmp(got_id, "mainapp_https") != 0)
+            return reply(ssl, 200, NULL, missing, strlen(missing), "application/json");
+        snprintf(js, sizeof js,
+                 "{\"errno\":%d,\"command\":\"get_server_info\",\"server\":{\"relay_region\":\"box\"}}",
+                 opt.serv_errno);
         return reply(ssl, 200, NULL, js, strlen(js), "application/json");
     }
     cookie[0] = 0;
@@ -642,12 +743,39 @@ static int handle_request(pf_mock *m, mbedtls_ssl_context *ssl, const char *meth
         snprintf(m->stats.seen_hdr_sharing, sizeof m->stats.seen_hdr_sharing, "%s", sharing);
         pthread_mutex_unlock(&m->mu);
     }
-    if (strcmp(method, "POST") == 0 && strcmp(path, "/webapi/entry.cgi") == 0 && body && strstr(body, "method=login")) {
+    {
+        int marked = 0;
+        if (strcmp(method, "POST") == 0 && body && strstr(body, "method=login") &&
+            entry_login_path(path, &marked)) {
         int ok_pw, ok_id;
         char sidhdr[256];
         char got_share[80];
         const char *bad = "{\"success\":false,\"error\":{\"code\":1001}}";
         const char *ok = "{\"success\":true}";
+        /* Same host. relay.test.local is not under quickconnect.to. */
+        if (!marked && !opt.login_redirect_off) {
+            char host[256], extra[512], *colon;
+            int nloc;
+            if (hdr_value(hdr, "Host", host, sizeof host) != 0 || !host[0])
+                return reply(ssl, 400, NULL, "", 0, "text/plain");
+            colon = strrchr(host, ':');
+            if (colon && colon != host) {
+                const char *p = colon + 1;
+                int dig = *p != 0;
+                for (; *p; p++)
+                    if (*p < '0' || *p > '9') dig = 0;
+                if (dig) *colon = 0;
+            }
+            nloc = snprintf(extra, sizeof extra,
+                            "Location: https://%s:%d/webapi/entry.cgi?pf_hop=1\r\n",
+                            host, m->https_port);
+            if (nloc < 0 || (size_t)nloc >= sizeof extra)
+                return reply(ssl, 500, NULL, "", 0, "text/plain");
+            pthread_mutex_lock(&m->mu);
+            m->stats.login_redirects++;
+            pthread_mutex_unlock(&m->mu);
+            return reply(ssl, 307, extra, "", 0, "text/plain");
+        }
         got_share[0] = 0;
         snprintf(expect_pw, sizeof expect_pw, "\"%s\"", opt.password ? opt.password : "");
         snprintf(expect_id, sizeof expect_id, "\"%s\"", opt.sharing_id ? opt.sharing_id : "");
@@ -673,6 +801,7 @@ static int handle_request(pf_mock *m, mbedtls_ssl_context *ssl, const char *meth
         }
         snprintf(sidhdr, sizeof sidhdr, "Set-Cookie: sharing_sid=%s; Path=/; HttpOnly\r\n", opt.sid ? opt.sid : "");
         return reply(ssl, 200, sidhdr, ok, strlen(ok), "application/json");
+        }
     }
     if (strcmp(method, "POST") == 0 && body && strstr(body, "method=list")) {
         int offset = 0, emitted = 0, produced = 0, id, left;

@@ -675,6 +675,226 @@ static void test_redirects(pf_mock *m, const char *resolv) {
     pf_https_close(h);
 }
 
+static void test_host_domain(void) {
+    char lab[80], host[160], big[320];
+    size_t i, n;
+    CHECK(pf_http_host_in_domain("quickconnect.to", "quickconnect.to") == 1);
+    CHECK(pf_http_host_in_domain("QUICKCONNECT.TO", "quickconnect.to") == 1);
+    CHECK(pf_http_host_in_domain("share1.box.quickconnect.to", "quickconnect.to") == 1);
+    CHECK(pf_http_host_in_domain("share1.box.quickconnect.to", "QuickConnect.To") == 1);
+    CHECK(pf_http_host_in_domain("Global.QuickConnect.TO", "quickconnect.to") == 1);
+    CHECK(pf_http_host_in_domain("evilquickconnect.to", "quickconnect.to") == 0);
+    CHECK(pf_http_host_in_domain("xquickconnect.to", "quickconnect.to") == 0);
+    CHECK(pf_http_host_in_domain("quickconnect.to.evil", "quickconnect.to") == 0);
+    CHECK(pf_http_host_in_domain("quickconnect.to.evil.example", "quickconnect.to") == 0);
+    CHECK(pf_http_host_in_domain("", "quickconnect.to") == 0);
+    CHECK(pf_http_host_in_domain("quickconnect.to", "") == 0);
+    CHECK(pf_http_host_in_domain(NULL, "quickconnect.to") == 0);
+    CHECK(pf_http_host_in_domain("quickconnect.to", NULL) == 0);
+    CHECK(pf_http_host_in_domain("quickconnect.to.", "quickconnect.to") == 0);
+    CHECK(pf_http_host_in_domain("a.quickconnect.to.", "quickconnect.to") == 0);
+    CHECK(pf_http_host_in_domain("-a.quickconnect.to", "quickconnect.to") == 0);
+    CHECK(pf_http_host_in_domain("a-.quickconnect.to", "quickconnect.to") == 0);
+    CHECK(pf_http_host_in_domain("a..quickconnect.to", "quickconnect.to") == 0);
+    CHECK(pf_http_host_in_domain("ab_c.quickconnect.to", "quickconnect.to") == 0);
+    memset(lab, 'a', 64);
+    lab[64] = 0;
+    snprintf(host, sizeof host, "%s.quickconnect.to", lab);
+    CHECK(pf_http_host_in_domain(host, "quickconnect.to") == 0);
+    lab[63] = 0;
+    snprintf(host, sizeof host, "%s.quickconnect.to", lab);
+    CHECK(pf_http_host_in_domain(host, "quickconnect.to") == 1);
+    n = 0;
+    for (i = 0; i < 3; i++) {
+        memset(big + n, 'b', 63);
+        n += 63;
+        big[n++] = '.';
+    }
+    /* "quickconnect.to" is 15. 192 + 45 + 1 + 15 = 253. */
+    memset(big + n, 'c', 45);
+    n += 45;
+    big[n++] = '.';
+    memcpy(big + n, "quickconnect.to", 15);
+    n += 15;
+    big[n] = 0;
+    CHECK(strlen(big) == 253);
+    CHECK(pf_http_host_in_domain(big, "quickconnect.to") == 1);
+    memmove(big + 193, big + 192, strlen(big + 192) + 1);
+    big[192] = 'c';
+    CHECK(strlen(big) == 254);
+    CHECK(pf_http_host_in_domain(big, "quickconnect.to") == 0);
+}
+
+/* share1.box.quickconnect.to is on the cert. The resolver drops loopback
+   for a public name, so the dialable SAN names are qc.test.local and
+   relay.test.local. */
+static pf_https *open_named(pf_mock *m, const char *resolv, const char *host,
+                            const char *domain) {
+    pf_https *h = NULL;
+    pf_https_cfg hc;
+    pf_dns_cfg d;
+    dns_cfg(&d, resolv, 1000, 1);
+    memset(&hc, 0, sizeof hc);
+    hc.host = host;
+    hc.port = pf_mock_https_port(m);
+    hc.dns = &d;
+    hc.redirect_domain = domain;
+    arm_ca(pf_mock_ca_path(m));
+    if (pf_https_open(&h, &hc) != PF_HTTP_OK) return NULL;
+    return h;
+}
+
+static int post_box(pf_https *h, const char *path, const char *body, char *mem, size_t cap,
+                    pf_http_resp *resp) {
+    pf_http_req req;
+    memset(&req, 0, sizeof req);
+    memset(resp, 0, sizeof *resp);
+    req.method = "POST";
+    req.path = path;
+    req.content_type = "application/json";
+    req.body = body;
+    req.body_len = strlen(body);
+    req.out_mem = mem;
+    req.out_cap = cap;
+    return pf_https_request(h, &req, resp);
+}
+
+static void refuse_post(pf_mock *m, const char *resolv, const char *domain,
+                        const char *path, int for_method) {
+    pf_https *h = open_named(m, resolv, "qc.test.local", domain);
+    pf_http_resp resp;
+    pf_mock_stats st;
+    char mem[64];
+    size_t mark = g_log_n;
+    const char *tail;
+    CHECK(h != NULL);
+    if (!h) return;
+    pf_mock_reset_stats(m);
+    CHECK(post_box(h, path, "hop=0&mark=body-bytes", mem, sizeof mem, &resp) == PF_HTTP_REDIRECT);
+    pf_mock_copy_stats(m, &st);
+    CHECK(st.accepts == 1 && st.hit_forbid == 0 && st.hit_land == 0);
+    tail = g_log + mark;
+    if (for_method) {
+        CHECK(strstr(tail, "http redirect refused for POST") != NULL);
+    } else {
+        CHECK(strstr(tail, "http redirect refused\n") != NULL);
+        CHECK(strstr(tail, "refused for") == NULL);
+    }
+    CHECK(strstr(tail, "https://") == NULL);
+    CHECK(strstr(tail, "http://") == NULL);
+    CHECK(strstr(tail, "evilquickconnect") == NULL);
+    CHECK(strstr(tail, "quickconnect.to.evil") == NULL);
+    pf_https_close(h);
+}
+
+static void test_post_redirects(pf_mock *m, const char *resolv) {
+    pf_https *h;
+    pf_http_req req;
+    pf_http_resp resp;
+    pf_mock_stats st;
+    char mem[256], want[128];
+    const char *b307 = "hop=1&mark=body-bytes";
+    const char *b308 = "hop=2&mark=body-bytes";
+    const char *bchain = "hop=chain&mark=body-bytes";
+    const char *wrong =
+        "[{\"version\":1,\"command\":\"get_server_info\",\"id\":\"share1\",\"serverID\":\"share1\"}]";
+    const char *right =
+        "[{\"version\":1,\"command\":\"get_server_info\",\"id\":\"mainapp_https\",\"serverID\":\"share1\"}]";
+    size_t mark;
+    h = open_named(m, resolv, "qc.test.local", "test.local");
+    CHECK(h != NULL);
+    if (!h) return;
+    pf_mock_reset_stats(m);
+    CHECK(post_box(h, "/Serv.php", wrong, mem, sizeof mem, &resp) == PF_HTTP_OK);
+    CHECK(resp.status == 200 && resp.body_len < sizeof mem);
+    mem[resp.body_len] = 0;
+    CHECK(strstr(mem, "\"errno\":4") != NULL);
+    CHECK(strstr(mem, "Service not found.") != NULL);
+    CHECK(strstr(mem, "relay_region") == NULL);
+    pf_mock_copy_stats(m, &st);
+    CHECK(strcmp(st.seen_server_qc, "share1") == 0);
+    CHECK(strcmp(st.seen_server_id, "share1") == 0);
+    CHECK(post_box(h, "/Serv.php", right, mem, sizeof mem, &resp) == PF_HTTP_OK);
+    mem[resp.body_len] = 0;
+    CHECK(strstr(mem, "\"errno\":0") != NULL);
+    CHECK(strstr(mem, "relay_region") != NULL);
+    pf_mock_copy_stats(m, &st);
+    CHECK(strcmp(st.seen_server_qc, "mainapp_https") == 0);
+    CHECK(strcmp(st.seen_server_id, "share1") == 0);
+    pf_https_close(h);
+
+    h = open_named(m, resolv, "qc.test.local", "test.local");
+    CHECK(h != NULL);
+    if (!h) return;
+    pf_mock_reset_stats(m);
+    CHECK(post_box(h, "/post-307", b307, mem, sizeof mem, &resp) == PF_HTTP_OK);
+    CHECK(resp.status == 200 && resp.body_len == 6 && memcmp(mem, "landed", 6) == 0);
+    pf_mock_copy_stats(m, &st);
+    snprintf(want, sizeof want, "relay.test.local:%d", pf_mock_https_port(m));
+    CHECK(st.accepts == 2 && st.hit_land == 1);
+    CHECK(strcmp(st.seen_land_method, "POST") == 0);
+    CHECK(strcmp(st.seen_land_host, want) == 0);
+    CHECK(st.seen_land_len == (int)strlen(b307) && memcmp(st.seen_land_body, b307, strlen(b307)) == 0);
+    pf_https_close(h);
+
+    h = open_named(m, resolv, "qc.test.local", "test.local");
+    CHECK(h != NULL);
+    if (!h) return;
+    pf_mock_reset_stats(m);
+    CHECK(post_box(h, "/post-308", b308, mem, sizeof mem, &resp) == PF_HTTP_OK);
+    pf_mock_copy_stats(m, &st);
+    CHECK(st.accepts == 2 && st.hit_land == 1 && strcmp(st.seen_land_method, "POST") == 0);
+    CHECK(strcmp(st.seen_land_host, want) == 0);
+    CHECK(st.seen_land_len == (int)strlen(b308) && memcmp(st.seen_land_body, b308, strlen(b308)) == 0);
+    pf_https_close(h);
+
+    refuse_post(m, resolv, "test.local", "/post-307-http", 0);
+    /* relay.test.local verifies. qc.test.local is not a parent of it. */
+    refuse_post(m, resolv, "qc.test.local", "/post-307-off", 0);
+    refuse_post(m, resolv, "quickconnect.to", "/post-307-evil", 0);
+    refuse_post(m, resolv, "quickconnect.to", "/post-307-dot", 0);
+    refuse_post(m, resolv, "test.local", "/post-302", 1);
+    refuse_post(m, resolv, "test.local", "/post-303", 1);
+
+    h = open_named(m, resolv, "qc.test.local", "test.local");
+    CHECK(h != NULL);
+    if (!h) return;
+    pf_mock_reset_stats(m);
+    mark = g_log_n;
+    CHECK(post_box(h, "/r3/0", bchain, mem, sizeof mem, &resp) == PF_HTTP_REDIRECT);
+    pf_mock_copy_stats(m, &st);
+    CHECK(st.hit_r3 == 3 && st.hit_r3_last == 0 && st.accepts == 1);
+    CHECK(strstr(g_log + mark, "http redirect cap") != NULL);
+    pf_https_close(h);
+
+    h = open_named(m, resolv, "qc.test.local", "test.local");
+    CHECK(h != NULL);
+    if (!h) return;
+    pf_mock_reset_stats(m);
+    CHECK(post_box(h, "/r2/0", bchain, mem, sizeof mem, &resp) == PF_HTTP_OK);
+    CHECK(resp.status == 200 && resp.body_len == 2 && memcmp(mem, "ok", 2) == 0);
+    pf_mock_copy_stats(m, &st);
+    CHECK(st.hit_r2 == 2 && st.hit_r2_last == 1);
+    CHECK(strcmp(st.seen_land_method, "POST") == 0);
+    CHECK(st.seen_land_len == (int)strlen(bchain) &&
+          memcmp(st.seen_land_body, bchain, strlen(bchain)) == 0);
+    pf_https_close(h);
+
+    h = open_named(m, resolv, "qc.test.local", "test.local");
+    CHECK(h != NULL);
+    if (!h) return;
+    memset(&req, 0, sizeof req);
+    req.method = "GET";
+    req.path = "/get-cross";
+    req.out_mem = mem;
+    req.out_cap = sizeof mem;
+    pf_mock_reset_stats(m);
+    CHECK(pf_https_request(h, &req, &resp) == PF_HTTP_REDIRECT);
+    pf_mock_copy_stats(m, &st);
+    CHECK(st.accepts == 1 && st.hit_forbid == 0 && st.hit_land == 0);
+    pf_https_close(h);
+}
+
 static void sets_clock_closed(pf_mock *m, const char *conf, const char *root, const char *resolv);
 static void live_link_outcome(pf_mock *m, const char *conf, const char *photo, const char *resolv,
                               int https_port, be_link_result_t expect, const char *screen);
@@ -808,6 +1028,7 @@ void test_net(int *n, int *fail) {
     pf_log_set(on_log, NULL);
     pf_time_test_floor_path("/tmp/pf1007-net-floor-absent");
     test_share_urls();
+    test_host_domain();
     CHECK(system("sh tests/check_sockets.sh") == 0);
     CHECK(system("sh tests/check_clock.sh") == 0);
     test_udhcpc();
@@ -848,6 +1069,7 @@ void test_net(int *n, int *fail) {
     test_dns(mock, resolv);
     test_sntp(mock, resolv);
     test_redirects(mock, resolv);
+    test_post_redirects(mock, resolv);
 
     snprintf(photo, sizeof photo, "%s/ph-ok", root);
     pf_mock_reset_stats(mock);
@@ -860,8 +1082,9 @@ void test_net(int *n, int *fail) {
     CHECK(ready_stem(photo, "sy-1"));
     pf_mock_copy_stats(mock, &st);
     CHECK(st.password_ok == 1 && st.logins == 1 && st.lists == 1 && st.thumbs == 1);
+    CHECK(st.login_redirects == 1);
     CHECK(strcmp(st.seen_server_id, "share1") == 0);
-    CHECK(strcmp(st.seen_server_qc, "share1") == 0);
+    CHECK(strcmp(st.seen_server_qc, "mainapp_https") == 0);
     CHECK(strcmp(st.seen_login_sharing, "\"AbCdEf\"") == 0);
     CHECK(strcmp(st.seen_hdr_sharing, "AbCdEf") == 0);
     CHECK(strcmp(st.seen_query_sharing, "\"AbCdEf\"") == 0);

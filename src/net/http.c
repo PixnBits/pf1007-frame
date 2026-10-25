@@ -393,18 +393,64 @@ static int printable_ascii(const char *s) {
     return 1;
 }
 
-/* 0 keep path (relative). 1 absolute same host. -1 refuse. */
-int pf_http_redirect_path(const char *loc, const char *host, int port, char *path, size_t path_n) {
-    const char *p, *slash, *colon, *pathpart;
-    char hbuf[256];
-    int lport = 443;
-    size_t hlen, plen;
-    if (!loc || !path || path_n < 2 || !host || !host[0]) return -1;
+static int ascii_eq(const char *a, const char *b, size_t n) {
+    size_t i;
+    for (i = 0; i < n; i++) {
+        unsigned char ca = (unsigned char)a[i];
+        unsigned char cb = (unsigned char)b[i];
+        if (ca >= 'A' && ca <= 'Z') ca = (unsigned char)(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z') cb = (unsigned char)(cb - 'A' + 'a');
+        if (ca != cb) return 0;
+    }
+    return 1;
+}
+
+static int ldh_hostname(const char *s) {
+    size_t i, n, lab = 0;
+    int start = 1;
+    if (!s || !s[0]) return 0;
+    n = strlen(s);
+    if (n > 253) return 0;
+    for (i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == '.') {
+            if (lab == 0 || s[i - 1] == '-') return 0;
+            lab = 0;
+            start = 1;
+            continue;
+        }
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '-'))
+            return 0;
+        if (start && c == '-') return 0;
+        start = 0;
+        if (++lab > 63) return 0;
+    }
+    return lab > 0 && s[n - 1] != '-';
+}
+
+int pf_http_host_in_domain(const char *host, const char *domain) {
+    size_t hl, dl;
+    if (!ldh_hostname(host) || !ldh_hostname(domain)) return 0;
+    hl = strlen(host);
+    dl = strlen(domain);
+    if (hl == dl) return ascii_eq(host, domain, hl);
+    if (hl < dl + 2 || host[hl - dl - 1] != '.') return 0;
+    return ascii_eq(host + (hl - dl), domain, dl);
+}
+
+/* 0 relative (*path_in_loc is loc). 1 absolute https. -1 refuse.
+   On 1, host_out and port_out are set. *path_in_loc NULL means "/". */
+static int split_location(const char *loc, char *host_out, size_t host_n, int *port_out,
+                          const char **path_in_loc) {
+    const char *p, *slash, *colon;
+    size_t hlen;
+    int lport;
+    if (!loc || !host_out || host_n < 2 || !port_out || !path_in_loc) return -1;
     if (!printable_ascii(loc)) return -1;
     if (loc[0] == '/') {
         if (loc[1] == '/') return -1;
-        if (strlen(loc) + 1 > path_n) return -1;
-        memcpy(path, loc, strlen(loc) + 1);
+        *path_in_loc = loc;
         return 0;
     }
     if (strncmp(loc, "https://", 8) != 0) return -1;
@@ -440,15 +486,34 @@ int pf_http_redirect_path(const char *loc, const char *host, int port, char *pat
         hlen = (size_t)(slash - p);
         lport = 443;
     }
-    if (hlen == 0 || hlen >= sizeof hbuf) return -1;
-    memcpy(hbuf, p, hlen);
-    hbuf[hlen] = 0;
-    if (strcmp(hbuf, host) != 0 || lport != port) return -1;
-    pathpart = (*slash == '/') ? slash : "/";
-    plen = strlen(pathpart);
-    if (plen + 1 > path_n) return -1;
-    memcpy(path, pathpart, plen + 1);
+    if (hlen == 0 || hlen + 1 > host_n) return -1;
+    memcpy(host_out, p, hlen);
+    host_out[hlen] = 0;
+    *port_out = lport;
+    *path_in_loc = (*slash == '/') ? slash : NULL;
     return 1;
+}
+
+static int copy_loc_path(const char *pathpart, char *path, size_t path_n) {
+    const char *src = pathpart ? pathpart : "/";
+    size_t plen = strlen(src);
+    if (!path || plen + 1 > path_n) return -1;
+    memcpy(path, src, plen + 1);
+    return 0;
+}
+
+/* 0 keep path (relative). 1 absolute same host. -1 refuse. */
+int pf_http_redirect_path(const char *loc, const char *host, int port, char *path, size_t path_n) {
+    char hbuf[256];
+    const char *pathpart = NULL;
+    int lport = 0;
+    int k;
+    if (!path || path_n < 2 || !host || !host[0]) return -1;
+    k = split_location(loc, hbuf, sizeof hbuf, &lport, &pathpart);
+    if (k < 0) return -1;
+    if (k == 1 && (strcmp(hbuf, host) != 0 || lport != port)) return -1;
+    if (copy_loc_path(pathpart, path, path_n) != 0) return -1;
+    return k;
 }
 
 static int exchange_once2(pf_https *c, const pf_http_req *req, pf_http_resp *resp,
@@ -665,9 +730,52 @@ int pf_https_request(pf_https *c, const pf_http_req *req, pf_http_resp *resp) {
         if (close_after) close_conn(c);
         if (resp->status < 300 || resp->status > 399) return PF_HTTP_OK;
         if (strcmp(req->method, "GET") != 0) {
-            pf_logf("http redirect refused for %s", req->method);
-            close_conn(c);
-            return PF_HTTP_REDIRECT;
+            char nhost[256];
+            const char *pathpart = NULL;
+            int nport = 0, kind, cross = 0;
+            if (resp->status != 307 && resp->status != 308) {
+                pf_logf("http redirect refused for %s", req->method);
+                close_conn(c);
+                return PF_HTTP_REDIRECT;
+            }
+            /* Hops 0 and 1 may follow. A redirect on hop 2 is the third. */
+            if (hop == 2) {
+                pf_logf("http redirect cap");
+                close_conn(c);
+                return PF_HTTP_REDIRECT;
+            }
+            kind = split_location(location, nhost, sizeof nhost, &nport, &pathpart);
+            if (kind < 0 || (kind == 1 && nport != port)) {
+                pf_logf("http redirect refused");
+                close_conn(c);
+                return PF_HTTP_REDIRECT;
+            }
+            if (kind == 1 && strcmp(nhost, c->host) != 0) {
+                /* Policy before any dial of the new host. */
+                if (!pf_http_host_in_domain(nhost, c->cfg.redirect_domain) ||
+                    strlen(nhost) + 1 > sizeof c->host) {
+                    pf_logf("http redirect refused");
+                    close_conn(c);
+                    return PF_HTTP_REDIRECT;
+                }
+                cross = 1;
+            }
+            if (copy_loc_path(pathpart, path, sizeof path) != 0) {
+                pf_logf("http redirect refused");
+                close_conn(c);
+                return PF_HTTP_REDIRECT;
+            }
+            if (cross) {
+                close_conn(c);
+                pf_wipe(c->host, sizeof c->host);
+                memcpy(c->host, nhost, strlen(nhost) + 1);
+            }
+            resp->body_len = 0;
+            if (req->out_file) {
+                rewind(req->out_file);
+                if (ftruncate(fileno(req->out_file), 0) != 0) return PF_HTTP_IO;
+            }
+            continue;
         }
         if (hop == 3) {
             pf_logf("http redirect cap");
