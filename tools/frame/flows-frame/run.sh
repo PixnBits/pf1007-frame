@@ -993,11 +993,30 @@ f_F04() { firstboot || return 1; want 01 || return 1; cmd "$SCAN"; cmd "fault wi
   netrow "$NETSSID"; want 03 || return 1; txt wrong-pass-999; tap key.Connect; want 04e 25 || return 1; tap back; want "02*"; }
 f_F14() { uistart || return 1; cmd "$SCAN"; cmd "fault wifi connect ok 3000"; settings || return 1; tap set.wifi; want 36 || return 1
   tap page.next; tap page.prev; want 36 || return 1; sec || { WHY="pf-test-net row -> $CUR (spec 03)"; return 1; }
-  # step 4a: 3 s fake connect keeps 04 up; Cancel -> 36, live link untouched (guard after)
-  txt example-pass-123; tap key.Connect 0.3; is "$CUR" 04 || { WHY="step 4a: Connect -> $CUR (spec 04 for 3 s)"; return 1; }; tap cancel; want 36 5 || { WHY="step 4a: cancel on 04 -> $CUR (spec 36)"; return 1; }
+  # step 4a: fake keeps 04 for 3 s, Cancel -> 36; REALAP join may finish before Cancel (04 or 04s, then 04s or 36)
+  if [ "${REALAP:-0}" = 1 ]; then
+    txt example-pass-123; tap key.Connect 0.3
+    is "$CUR" 04 || is "$CUR" 04s || is "$CUR" 36 || { WHY="step 4a: Connect -> $CUR (spec 04, 04s or 36)"; return 1; }
+    # tap cancel re-queries first: a join done by then leaves no Cancel (04s or 36), which is accepted
+    if is "$CUR" 04; then
+      tap cancel || { is "$CUR" 04s || is "$CUR" 36 || return 1; WHY=""; }
+      is "$CUR" 04s || is "$CUR" 36 || { WHY="step 4a: cancel on 04 -> $CUR (spec 04s or 36)"; return 1; }
+    fi
+    log "realap: step 4a cancel -> $CUR (join may complete before Cancel)"
+    # 04s from Settings returns to 36 on its own; Back only if it does not.
+    want 36 10 || { tap back || return 1; want 36 || return 1; }
+  else
+    txt example-pass-123; tap key.Connect 0.3; is "$CUR" 04 || { WHY="step 4a: Connect -> $CUR (spec 04 for 3 s)"; return 1; }; tap cancel; want 36 5 || { WHY="step 4a: cancel on 04 -> $CUR (spec 36)"; return 1; }
+  fi
   sleep 3; want 36 2 || { WHY="step 4a: after cancel + 3 s -> $CUR (spec stays 36)"; return 1; }
-  cmd "fault wifi connect ok"; sec || { WHY="step 3: no 03 after cancel (-> $CUR)"; return 1; }
-  txt example-pass-123; tap key.Connect 0.3; want "04*" 5 || return 1; want 36 15 || return 1
+  if [ "${REALAP:-0}" = 1 ]; then
+    ra_disc || return 1; ra_unsave || return 1
+    cmd "fault wifi connect ok"; ra_labtap_03 || { WHY="step 3: no 03 after cancel (-> $CUR)"; return 1; }
+  else
+    cmd "fault wifi connect ok"; sec || { WHY="step 3: no 03 after cancel (-> $CUR)"; return 1; }
+  fi
+  # REALAP: a join done within the 0.3 s may already be back on 36 (04s from Settings returns on its own)
+  txt example-pass-123; tap key.Connect 0.3; { [ "${REALAP:-0}" = 1 ] && is "$CUR" 36 && log "realap: step 3 Connect -> 36 (join done)"; } || want "04*" 5 || return 1; want 36 15 || return 1
   # REALAP: retry only once idle. ra_unsave drops the saved lab row; ra_labtap_03 opens 03.
   [ "${REALAP:-0}" = 1 ] && { ra_disc || return 1; ra_unsave || return 1; }
   cmd "fault wifi connect wrong"
