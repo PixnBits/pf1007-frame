@@ -620,7 +620,7 @@ add06a() { settings || return 1; tap set.sources && want "05*" || return 1; tap 
 tbd() { case $1 in F1[6-9]|F2[016]) return 1;; esac; awk -v f="## $1 " 'index($0,f)==1{p=1;next} /^## F/{p=0} p&&/TBD-spec|\[v6\.9\]/{n++} END{exit !n}' "$FL"; }
 pend() { WHY="$1"; return 2; }
 # ---- flows: 0 pass, 1 fail (WHY), 2 pending (WHY)
-# F02 (R23): step 1 empty cache via boothold; step 2 scanning is optional; step 3 list must stay off -scanning; 7-9 use the secured pf-test-net row
+# F02 (R23): step 1 empty cache via boothold; step 2 scanning is optional; step 3 list must stay off -scanning; step 6 rescan may show -scanning then must be exact 02-wifi-list; 7-9 use the secured pf-test-net row
 f_F02() {
   # Boothold keeps the boot splash up, so the passive pass has not run. Release,
   # tap start on the first 01-welcome, and read that burst here. is() treats
@@ -719,6 +719,19 @@ EOF
     if [ -n "$w" ]; then w="$w; background pass returned to 02-wifi-list-scanning"
     else w="background pass returned to 02-wifi-list-scanning"; fi
   fi
+  # Still-looking row is only in the 02-wifi-list-scanning layout (query JSON has no row text); exact 02-wifi-list means that row is gone.
+  tap scan 0.3 || return 1
+  saw=0
+  [ "$CUR" = 02-wifi-list-scanning ] && saw=1
+  for n in $(seq 1 40); do
+    [ "$CUR" = 02-wifi-list ] && break
+    sleep 0.5
+    CUR=$(scr)
+    [ "$CUR" = 02-wifi-list-scanning ] && saw=1
+  done
+  if [ "$saw" = 1 ]; then log "step 6: 02-wifi-list-scanning seen"
+  else log "step 6: 02-wifi-list-scanning absent"; fi
+  [ "$CUR" = 02-wifi-list ] || { WHY="step 6: rescan ended on $CUR"; log "$WHY"; return 1; }
   netrow "$NETSSID"; want 03 || return 1; tap show; want 03 || return 1; txt example-pass-123; tap key.Connect 0.3; is "$CUR" 04 || is "$CUR" 04s || { WHY="Connect -> $CUR (spec 04)"; return 1; }
   want 04s 20 || return 1; [ -n "$w" ] && { WHY="$w; steps 7-9 ok"; return 1; }; return 0; }
 f_F05() { uistart || return 1; cmd "fault syno ok"; add06a || return 1; tap connect; want 06s 30 || return 1; cmd "fault clear"; tap continue; want "05*"; }

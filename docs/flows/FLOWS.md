@@ -69,7 +69,7 @@ toasts_errors: none
 | 3 | 02 | wait until the first pass ends | rows by signal, no "Still looking for networks" row; WPA3-only `net[2]` "Nguyen-WPA3" "Not supported yet" disabled (no target, no chevron); secured rows "Secured"; pager "1 of 2". Later background passes (every 10 s) never return to 02-scanning [R23] |
 | 4 | 02 | tap `page.next` | list region shows rows 5+; page label "2 of 2"; `page.prev` enabled (f17fd20 M2) |
 | 5 | 02 | tap `page.prev` | page "1 of 2" |
-| 6 | 02 | tap `scan` "Scan again" | active scan; existing rows stay listed, then one re-sort when the pass ends; no still-looking row [R23] |
+| 6 | 02 | tap `scan` "Scan again" | active scan; 02-scanning with existing rows plus last-slot "Still looking for networks" (no target) may show while the rescan runs; then 02 with that row removed and one re-sort [R23] |
 | 7 | 02 | tap `net[0]` "Smith Home" | 03 |
 | 8 | 03 | tap `show` "Show" | password visible for 5 s, then masked |
 | 9 | 03 | type "example-pass-123", tap `key.Connect` | 04 → 04s "Connected to “Smith Home”" |

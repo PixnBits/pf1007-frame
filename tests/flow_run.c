@@ -2520,6 +2520,25 @@ int flow_run_one(const flow_t *f, int branch, char *why, size_t cap) {
             snprintf(why, cap, "step %d %s", s->step_no, g_act_err[0] ? g_act_err : "input failed");
             return 1;
         }
+        /* R23: Scan again may show 02-wifi-list-scanning with the still-looking
+           row. The step ends on exact 02-wifi-list with that row gone. */
+        if (flow_num(f) == 2 && s->step_no == 6) {
+            const char *row;
+            int t;
+            for (t = 0; t < 150; t++) {
+                if (strcmp(cur_screen(), "02-wifi-list") == 0) break;
+                pump_ms(100);
+            }
+            if (strcmp(cur_screen(), "02-wifi-list") != 0) {
+                snprintf(why, cap, "step 6 R23 got %s", cur_screen());
+                return 1;
+            }
+            row = pf_app_test_text("scan.label");
+            if (row && strstr(row, "Still looking")) {
+                snprintf(why, cap, "step 6 R23 still-looking row still present");
+                return 1;
+            }
+        }
         if (s->expected_tbd) {
             pending = 1;
             continue;
