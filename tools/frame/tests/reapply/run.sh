@@ -192,7 +192,7 @@ rewrite() {
 }
 
 # name section mode expect logmark [reapply_bytes|-] [get_network_bytes|-] [conf_ssid] [status_ssid] [rkind]
-# mode: drift, link, rc2, changed, nonet, empty-stuck, empty-fail, rc1, rc3, rc1-real
+# mode: drift, link, rc2, changed, nonet, empty-stuck, empty-fail, rc1, rc3, rc1-real, rc1-net, rc1-missing
 # expect: yes (reconfigure) or no
 # logmark: wifi.log text that must appear, or "-"
 # reapply_bytes: exact wpa-reapply contents, or "-" for an empty file
@@ -291,9 +291,9 @@ run_case() {
       cp "$SB/old" "$SB/wpa.conf"
       cp "$SB/old" "$SB/wpa.conf.prev"
       # Mode 666 is group/other-writable, so this output is not trusted. refuse replaces it
-      # with the header-only config, and the watcher keeps the live config. A trusted file
-      # that still has network= would be kept and the watcher would reconfigure. chmod so
-      # this does not depend on the caller's umask. The trusted-keep path is the wpa-gen suite.
+      # with the header-only config. chmod so this does not depend on the caller's umask.
+      # wpa-gen's trusted-keep checks stay in the wpa-gen suite. rc1-net covers a kept
+      # network= block; the watcher does not reconfigure on rc=1.
       chmod 666 "$SB/wpa.conf"
       printf '%s\n' 'wpa_state=DISCONNECTED' > "$SB/status"
       printf '%s\n' 'network id / ssid / bssid / flags' '# list-sentinel' '0	placeholder-other	[DISABLED]' > "$SB/list_networks"
@@ -305,6 +305,22 @@ run_case() {
       chmod 700 "$SB/wpa-gen-real"
       GEN_REAL=$SB/wpa-gen-real
       GEN_RC=0
+      ;;
+    rc1-net)
+      # Fake exits 1 and does not write. $C keeps the network= block (trusted previous output).
+      write_net "$SB/old" placeholder-other
+      cp "$SB/old" "$SB/wpa.conf"
+      rm -f "$SB/gen-body"
+      printf '%s\n' 'wpa_state=DISCONNECTED' > "$SB/status"
+      printf '%s\n' 'network id / ssid / bssid / flags' '# list-sentinel' '0	placeholder-other	[DISABLED]' > "$SB/list_networks"
+      GEN_RC=1
+      ;;
+    rc1-missing)
+      # $C is absent before the run. The fake writes nothing, so it stays absent.
+      rm -f "$SB/wpa.conf" "$SB/gen-body"
+      printf '%s\n' 'wpa_state=DISCONNECTED' > "$SB/status"
+      printf '%s\n' 'network id / ssid / bssid / flags' '# list-sentinel' '0	placeholder-other	[DISABLED]' > "$SB/list_networks"
+      GEN_RC=1
       ;;
     *)
       report 1 "$name" "bad mode $mode"
@@ -420,15 +436,32 @@ run_case() {
   want_rc=0
   case $mode in
     rc2) want_rc=2 ;;
-    rc1|rc1-real) want_rc=1 ;;
+    rc1|rc1-real|rc1-net|rc1-missing) want_rc=1 ;;
     rc3) want_rc=3 ;;
   esac
   if ! [ -f "$SB/wifi.log" ] || ! grep -q "wpa-gen rc=$want_rc" "$SB/wifi.log"; then
     why="$why rc"
   fi
-  if ! cmp -s "$SB/wpa.conf" "$SB/gen-body"; then
-    why="$why gen-write"
-  fi
+  case $mode in
+    rc1-net)
+      if ! cmp -s "$SB/wpa.conf" "$SB/old"; then
+        why="$why conf-changed"
+      fi
+      if ! grep -q '^network=' "$SB/wpa.conf"; then
+        why="$why no-network"
+      fi
+      ;;
+    rc1-missing)
+      if [ -e "$SB/wpa.conf" ]; then
+        why="$why conf-created"
+      fi
+      ;;
+    *)
+      if ! cmp -s "$SB/wpa.conf" "$SB/gen-body"; then
+        why="$why gen-write"
+      fi
+      ;;
+  esac
   if grep -q ' status' "$SB/section.sh" && ! grep -q 'status' "$SB/cli.log"; then
     why="$why no-status"
   fi
@@ -456,7 +489,7 @@ run_case() {
     live=$(grep -c '^[0-9]' "$SB/list_networks" || true)
   fi
   case $mode in
-    nonet|empty-stuck|empty-fail|rc1|rc1-real|rc3|rc2)
+    nonet|empty-stuck|empty-fail|rc1|rc1-real|rc1-net|rc1-missing|rc3|rc2)
       if grep -q 'disconnect' "$SB/cli.log" || grep -q 'disconnect' "$SB/wifi.log"; then
         why="$why disconnect"
       fi
@@ -489,7 +522,7 @@ run_case() {
       grep -qF 'reconfigure: FAIL' "$SB/wifi.log" || why="$why reply"
       [ "$live" = 0 ] || why="$why live=$live"
       ;;
-    rc1|rc1-real|rc3)
+    rc1|rc1-real|rc1-net|rc1-missing|rc3)
       if grep -q 'reconfigure' "$SB/cli.log" || grep -q 'list_networks' "$SB/cli.log" || grep -q 'remove_network' "$SB/cli.log"; then
         why="$why acted"
       fi
@@ -498,6 +531,13 @@ run_case() {
     rc2)
       if grep -q 'remove_network' "$SB/cli.log" || grep -q 'list_networks' "$SB/cli.log"; then
         why="$why acted"
+      fi
+      ;;
+  esac
+  case $mode in
+    rc1|rc1-real|rc1-net|rc1-missing)
+      if grep -qF 'no usable network; live config kept' "$SB/wifi.log"; then
+        why="$why old-log"
       fi
       ;;
   esac
@@ -596,8 +636,10 @@ for sec in "$PROP" "$PIN"; do
   run_case "$tag-empty-revert" "$sec" nonet yes "0 saved networks; reconfigure to empty config"
   run_case "$tag-empty-stuck" "$sec" empty-stuck yes "empty reconfigure not confirmed"
   run_case "$tag-empty-fail" "$sec" empty-fail yes "empty reconfigure not confirmed"
-  run_case "$tag-rc1-kept" "$sec" rc1 no "no usable network; live config kept"
-  run_case "$tag-rc1-real-zerobyte" "$sec" rc1-real no "no usable network; live config kept"
+  run_case "$tag-rc1-kept" "$sec" rc1 no "reapply: wpa-gen rc=1; live config kept"
+  run_case "$tag-rc1-real-zerobyte" "$sec" rc1-real no "reapply: wpa-gen rc=1; live config kept"
+  run_case "$tag-rc1-kept-net" "$sec" rc1-net no "reapply: wpa-gen rc=1; live config kept"
+  run_case "$tag-rc1-missing" "$sec" rc1-missing no "reapply: wpa-gen rc=1; live config kept"
   run_case "$tag-rc3-kept" "$sec" rc3 no "no usable network; live config kept"
   run_case "$tag-rc2-kept" "$sec" rc2 no "wpa-gen rc=2, previous config kept; no reconfigure"
 done

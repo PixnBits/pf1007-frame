@@ -9,12 +9,15 @@
 # Blocks: emitted only if ssid_hex ^([0-9a-f]{2}){1,32}$, key_mgmt NONE (no psk) or WPA-PSK with psk ^[0-9a-f]{64}$,
 #   and no other/unknown/duplicate line. Skips are logged as "wpa-gen skip block <n> <reason>" (reason words only).
 #   A bad first line is not a skip, even when later lines look like blocks.
-# Output: dir must be a real dir owned by root with no group/other write; written via mktemp, chmod 600, sync, mv -f.
-#   A directory at $OUT, or a symlink to one, is exit 2 (checked first); mv renames over a symlink to a file, never through it.
+# Output: dir must be a real dir owned by root with no group/other write; written via mktemp, chmod 600, sync.
+#   The owner/mode check covers only the immediate parent directory of $OUT, not its ancestors.
+#   Directory check first, then mv -fT, so a directory or a symlink to one that appears after the check is never written into.
+#   A directory at $OUT, or a symlink to one, is exit 2; mv renames over a symlink to a file, never through it.
 # Exit 2 paths (usage, output dir, mktemp, write, or a directory at $OUT) never replace $OUT.
 # Exit: 0 written; 1 input refused (a trusted $OUT is kept, otherwise a header-only config is written);
 #   2 output refused or write failed; 3 written, some blocks skipped.
-# A trusted $OUT is a regular file, not a symlink, owned by $DIR_UID, with no group or other write bit.
+# A trusted $OUT is an lstat (stat -c, no -L): regular file, not a symlink, owner $DIR_UID,
+#   (mode & 077) == 0, (mode & 07000) == 0, and link count 1. Anything else is replaced by the header-only config.
 set -eu
 PATH=/usr/sbin:/usr/bin:/sbin:/bin; export PATH; umask 077; LC_ALL=C; export LC_ALL
 PASSWD=/etc/passwd; WANT_USER=pf1007; DIR_UID=0; MAX=8192
@@ -29,15 +32,18 @@ st=$(stat -c '%u %a' -- "$D") || exit 2; set -- $st; dm=$(( 0$2 ))
 # header (no update_config line: this wpa_supplicant is built without config write and rejects that key, so it never rewrites the file); country=US: regulatory domain for the US-sold frame (channels 1-11, US power limits). Must match "iw reg set US".
 header() { printf '%s\n' "ctrl_interface=DIR=/run/wpa_supplicant GROUP=pf1007" "country=US" "ap_scan=1"; }
 TMP=$(mktemp "$OUT.XXXXXX") || { echo "wpa-gen: mktemp failed" >&2; exit 2; }
-publish() { [ ! -d "$OUT" ] || { echo "wpa-gen: write failed" >&2; exit 2; }; chmod 600 -- "$TMP" && sync && mv -f -- "$TMP" "$OUT" || { echo "wpa-gen: write failed" >&2; exit 2; }; TMP=""; }
-# Trusted $OUT (regular file, owner $DIR_UID, no group/other write) stays. Anything else is replaced, or exit 2 if mv cannot.
+publish() { [ ! -d "$OUT" ] || { echo "wpa-gen: write failed" >&2; exit 2; }; chmod 600 -- "$TMP" && sync && mv -fT -- "$TMP" "$OUT" || { echo "wpa-gen: write failed" >&2; exit 2; }; TMP=""; }
+# Trusted $OUT (lstat: regular file, owner $DIR_UID, no group/other access, no setuid/setgid/sticky, nlink 1) stays.
+# Anything else is replaced, or exit 2 if the path is a directory or mv cannot. A hard link is replaced: rename
+# changes only this directory entry, so the other link's bytes stay.
 refuse() { rsn=$1; keep=0
-  if ost=$(stat -c '%f %u %a' -- "$OUT" 2>/dev/null); then
-    IFS=' ' read -r rf_f rf_u rf_a <<EOF
+  if ost=$(stat -c '%f %u %a %h' -- "$OUT" 2>/dev/null); then
+    IFS=' ' read -r rf_f rf_u rf_a rf_h <<EOF
 $ost
 EOF
+    # %a is octal and may be 4 digits when a special bit is set. The leading 0 parses it as octal.
     rf_t=$(( 0x$rf_f & 0xF000 )); rf_m=$(( 0$rf_a ))
-    if [ "$rf_t" -eq $(( 0x8000 )) ] && [ "$rf_u" = "$DIR_UID" ] && [ $(( rf_m & 022 )) -eq 0 ]; then keep=1; fi
+    if [ "$rf_t" -eq $(( 0x8000 )) ] && [ "$rf_u" = "$DIR_UID" ] && [ $(( rf_m & 077 )) -eq 0 ] && [ $(( rf_m & 07000 )) -eq 0 ] && [ "$rf_h" = 1 ]; then keep=1; fi
   fi
   if [ "$keep" = 1 ]; then echo "wpa-gen: input refused ($rsn); previous config kept" >&2; rm -f -- "$TMP" || true; TMP=""; exit 1; fi
   # -d follows a symlink, so a symlink to a directory is exit 2 and is not written through.

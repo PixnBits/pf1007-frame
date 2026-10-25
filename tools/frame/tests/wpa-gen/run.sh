@@ -79,8 +79,9 @@ if chown 1 "$T/out/chown-probe" 2>/dev/null; then UNOWN=1; echo "note: untrusted
 else UNOWN=0; echo "note: chown unavailable; untrusted-owner case uses a group/other-writable output (mode 666)" >> "$R"; fi
 rm -f "$T/out/chown-probe"
 chk 31-refuse-missing-out "$W" "$T/out/in-blank" 1 0 "$HO && $LOG_NEW"
-PRE='printf "%s\n" "$KEPT" > "$PWD/wpa.conf"; chmod 600 "$PWD/wpa.conf"; sha256sum "$PWD/wpa.conf" | cut -c1-64 > "$T/out/keep.sha"'
-chk 32-refuse-keeps-trusted "$W" "$T/out/in-blank" 1 0 '[ "$(sha256sum "$c" | cut -c1-64)" = "$(cat "$T/out/keep.sha")" ] && '"$LOG_KEEP"
+# umask 000 then chmod 600: the fixture is mode 0600 and nlink 1 even when the caller umask is loose.
+PRE='umask 000; printf "%s\n" "$KEPT" > "$PWD/wpa.conf"; chmod 600 "$PWD/wpa.conf"; [ "$(stat -c "%a %h" "$PWD/wpa.conf")" = "600 1" ]; sha256sum "$PWD/wpa.conf" | cut -c1-64 > "$T/out/keep.sha"'
+chk 32-refuse-keeps-trusted "$W" "$T/out/in-blank" 1 0 '[ "$(stat -c "%a %h" "$c")" = "600 1" ] && [ "$(sha256sum "$c" | cut -c1-64)" = "$(cat "$T/out/keep.sha")" ] && '"$LOG_KEEP"
 PRE='printf "%s\n" sentinel > "$T/out/symtarget"; sha256sum "$T/out/symtarget" | cut -c1-64 > "$T/out/sym.sha"; ln -s "$T/out/symtarget" "$PWD/wpa.conf"'
 chk 33-refuse-replaces-symlink "$W" "$T/out/in-blank" 1 0 "$HO && [ ! -L \"\$c\" ] && [ -f \"\$c\" ] && [ \"\$(sha256sum \"\$T/out/symtarget\" | cut -c1-64)\" = \"\$(cat \"\$T/out/sym.sha\")\" ] && $LOG_NEW"
 if [ "$UNOWN" = 1 ]; then PRE='printf "%s\n" OLDCFG > "$PWD/wpa.conf"; chmod 600 "$PWD/wpa.conf"; chown 1 "$PWD/wpa.conf"'
@@ -88,9 +89,34 @@ else PRE='printf "%s\n" OLDCFG > "$PWD/wpa.conf"; chmod 666 "$PWD/wpa.conf"'; fi
 chk 34-refuse-replaces-untrusted "$W" "$T/out/in-blank" 1 0 "$HO && ! grep -qxF OLDCFG \"\$c\" && $LOG_NEW"
 PRE='printf "%s\n" "$KEPT" > "$PWD/wpa.conf"; chmod 600 "$PWD/wpa.conf"; sha256sum "$PWD/wpa.conf" | cut -c1-64 > "$T/out/was.sha"'
 chk 35-valid-replaces-trusted "$W" "$X/01-valid" 0 2 '[ "$(sha256sum "$c" | cut -c1-64)" != "$(cat "$T/out/was.sha")" ] && [ "$(tail -n 1 "$c")" = "#wpa-gen 2 0" ]'
+# publish: directory check first, then mv -fT, so a directory or a symlink to one that appears after the check is never written into.
+pub=$(grep -F 'publish() {' "$SRC" || true)
+case $pub in
+  *'[ ! -d "$OUT" ]'*'mv -fT -- "$TMP" "$OUT"'*) echo "PASS publish-mv-fT-after-dir-check" >> "$R"; P=$((P+1));;
+  *) echo "FAIL publish-mv-fT-after-dir-check: $pub" >> "$R"; F=$((F+1));;
+esac
 PRE='mkdir "$PWD/wpa.conf"'
 chk 36-refuse-out-is-directory "$W" "$T/out/in-blank" 2 none '[ -d "$c" ] && [ ! -L "$c" ] && [ -z "$(ls -A "$c")" ] && '"$LOG_WFAIL"
-# A symlink to a directory at the output path is exit 2 (directory check before mv): the link stays, the target is unchanged.
+# A symlink to a directory at the output path is exit 2. Directory check first, then mv -fT, so a directory or a
+# symlink to one that appears after the check is never written into. The link stays and the target is unchanged.
 PRE='mkdir "$T/out/victim"; printf "%s\n" sentinel > "$T/out/victim/keep"; ln -s "$T/out/victim" "$PWD/wpa.conf"'
 chk 37-refuse-symlink-to-dir "$W" "$T/out/in-blank" 2 none '[ -L "$c" ] && [ "$(cat "$T/out/victim/keep")" = sentinel ] && [ "$(ls "$T/out/victim")" = keep ] && '"$LOG_WFAIL"
+PRE='printf "%s\n" OLDCFG > "$PWD/wpa.conf"; chmod 640 "$PWD/wpa.conf"; [ "$(stat -c "%a" "$PWD/wpa.conf")" = 640 ]'
+chk 38-refuse-replaces-mode-0640 "$W" "$T/out/in-blank" 1 0 "$HO && ! grep -qxF OLDCFG \"\$c\" && $LOG_NEW"
+PRE='printf "%s\n" OLDCFG > "$PWD/wpa.conf"; chmod 604 "$PWD/wpa.conf"; [ "$(stat -c "%a" "$PWD/wpa.conf")" = 604 ]'
+chk 39-refuse-replaces-mode-0604 "$W" "$T/out/in-blank" 1 0 "$HO && ! grep -qxF OLDCFG \"\$c\" && $LOG_NEW"
+# setuid 4600 if that bit sticks; otherwise setgid 2600 or sticky 1600. Skip only when none of them stick.
+: > "$T/out/mode-probe"; SPEC=
+try_mode() { chmod "$1" "$T/out/mode-probe" 2>/dev/null && [ "$(stat -c '%a' "$T/out/mode-probe")" = "$1" ]; }
+if try_mode 4600; then SPEC=4600; echo "note: special-bit case uses setuid mode 4600" >> "$R"
+elif try_mode 2600; then SPEC=2600; echo "note: chmod 4600 did not stick; special-bit case uses setgid mode 2600" >> "$R"
+elif try_mode 1600; then SPEC=1600; echo "note: chmod 4600 and 2600 did not stick; special-bit case uses sticky mode 1600" >> "$R"
+else echo "note: skip special-bit case; chmod 4600, 2600, and 1600 did not stick" >> "$R"; fi
+rm -f "$T/out/mode-probe"
+if [ -n "$SPEC" ]; then
+  PRE="printf '%s\n' OLDCFG > \"\$PWD/wpa.conf\"; chmod $SPEC \"\$PWD/wpa.conf\"; [ \"\$(stat -c '%a' \"\$PWD/wpa.conf\")\" = $SPEC ]"
+  chk "40-refuse-replaces-mode-$SPEC" "$W" "$T/out/in-blank" 1 0 "$HO && ! grep -qxF OLDCFG \"\$c\" && $LOG_NEW"
+fi
+PRE='printf "%s\n" OLDCFG > "$PWD/wpa.conf"; chmod 600 "$PWD/wpa.conf"; ln "$PWD/wpa.conf" "$T/out/hard-other"; [ "$(stat -c "%a %h" "$PWD/wpa.conf")" = "600 2" ]; sha256sum "$T/out/hard-other" | cut -c1-64 > "$T/out/hard.sha"'
+chk 41-refuse-replaces-hardlink "$W" "$T/out/in-blank" 1 0 "$HO && ! grep -qxF OLDCFG \"\$c\" && [ \"\$(stat -c '%i' \"\$c\")\" != \"\$(stat -c '%i' \"$T/out/hard-other\")\" ] && [ \"\$(stat -c '%h' \"$T/out/hard-other\")\" = 1 ] && [ \"\$(sha256sum \"$T/out/hard-other\" | cut -c1-64)\" = \"\$(cat \"$T/out/hard.sha\")\" ] && $LOG_NEW"
 echo "TOTAL pass=$P fail=$F" >> "$R"; cat "$R"; [ "$F" = 0 ]

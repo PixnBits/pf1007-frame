@@ -1,0 +1,46 @@
+wpa-gen.sh 64d9e0eee4bb781ce6380ef7ffef3c15d2a4a6085d560a5442893989d7f9a1a1 busybox v1.37.0 Sun Oct 25 04:52:42 PM MST 2026
+FAIL 01-valid: rc=1/0 networks=0/2 non_whitelisted=0 value_leaks=0 extra=ok | wpa-gen: input refused (mode); header-only config
+FAIL 02-quoted-psk: rc=1/3 networks=0/0 non_whitelisted=0 value_leaks=0 extra=ok | wpa-gen: input refused (mode); header-only config
+FAIL 03-injected-brace: rc=1/3 networks=0/0 non_whitelisted=0 value_leaks=0 extra=ok | wpa-gen: input refused (mode); header-only config
+FAIL 04-extra-key: rc=1/3 networks=0/0 non_whitelisted=0 value_leaks=0 extra=ok | wpa-gen: input refused (mode); header-only config
+FAIL 05-uppercase-hex: rc=1/3 networks=0/0 non_whitelisted=0 value_leaks=0 extra=ok | wpa-gen: input refused (mode); header-only config
+FAIL 06-psk-31: rc=1/3 networks=0/0 non_whitelisted=0 value_leaks=0 extra=ok | wpa-gen: input refused (mode); header-only config
+FAIL 08-duplicate-key: rc=1/3 networks=0/0 non_whitelisted=0 value_leaks=0 extra=ok | wpa-gen: input refused (mode); header-only config
+FAIL 09-control-char: rc=1/3 networks=0/0 non_whitelisted=0 value_leaks=0 extra=ok | wpa-gen: input refused (mode); header-only config
+FAIL 10-bad-keymgmt: rc=1/3 networks=0/0 non_whitelisted=0 value_leaks=0 extra=ok | wpa-gen: input refused (mode); header-only config
+PASS 07-empty: rc=1/1 networks=0/0 non_whitelisted=0 value_leaks=0 extra=ok | wpa-gen: input refused (mode); header-only config
+FAIL 23-blank-first: rc=3/1 networks=0/0 non_whitelisted=0 value_leaks=0 extra=FAILED | wpa-gen skip block 0 bad header;wpa-gen: 0 network(s), 1 skipped
+PASS 24-v1-nonewline: rc=0/0 networks=0/0 non_whitelisted=0 value_leaks=0 extra=ok | wpa-gen: 0 network(s), 0 skipped
+PASS 25-v1-newline: rc=0/0 networks=0/0 non_whitelisted=0 value_leaks=0 extra=ok | wpa-gen: 0 network(s), 0 skipped
+FAIL 26-v1-extra-blank: rc=0/1 networks=0/0 non_whitelisted=0 value_leaks=0 extra=FAILED | wpa-gen: 0 network(s), 0 skipped
+FAIL 27-v2: rc=3/1 networks=0/0 non_whitelisted=0 value_leaks=0 extra=FAILED | wpa-gen skip block 0 bad header;wpa-gen: 0 network(s), 1 skipped
+FAIL 28-v1-cr: rc=3/1 networks=0/0 non_whitelisted=0 value_leaks=0 extra=FAILED | wpa-gen skip block 0 bad header;wpa-gen: 0 network(s), 1 skipped
+FAIL 29-v1-space: rc=3/1 networks=0/0 non_whitelisted=0 value_leaks=0 extra=FAILED | wpa-gen skip block 0 bad header;wpa-gen: 0 network(s), 1 skipped
+FAIL 30-v1-junk: rc=0/1 networks=0/0 non_whitelisted=0 value_leaks=0 extra=FAILED | wpa-gen: 0 network(s), 0 skipped
+PASS 11-symlink: rc=1/1 networks=0/0 non_whitelisted=0 value_leaks=0 extra=ok | wpa-gen: input refused (symlink); header-only config
+PASS 12-wrong-owner: rc=1/1 networks=0/0 non_whitelisted=0 value_leaks=0 extra=ok | wpa-gen: input refused (owner); header-only config
+PASS 14-mode-0644: rc=1/1 networks=0/0 non_whitelisted=0 value_leaks=0 extra=ok | wpa-gen: input refused (mode); header-only config
+PASS 13-oversize: rc=1/1 networks=0/0 non_whitelisted=0 value_leaks=0 extra=ok | wpa-gen: input refused (mode); header-only config
+FAIL 15-planted-tmp-symlink: rc=1/0 networks=0/2 non_whitelisted=0 value_leaks=0 extra=ok | wpa-gen: input refused (mode); header-only config
+FAIL 16-output-is-symlink: rc=1/0 networks=0/2 non_whitelisted=0 value_leaks=0 extra=ok | wpa-gen: input refused (mode); header-only config
+PASS 17-outdir-group-writable: rc=2/2 networks=none/none non_whitelisted=0 value_leaks=0 extra=ok | wpa-gen: output dir refused (owner/mode)
+PASS 18-missing-creds: rc=0/0 networks=0/0 non_whitelisted=0 value_leaks=0 extra=ok | wpa-gen: 0 network(s), no creds file
+PASS 19-no-pf1007-user-fallback-1007: rc=1/1 networks=0/0 non_whitelisted=0 value_leaks=0 extra=ok | wpa-gen: input refused (owner); header-only config
+PASS 20-non-numeric-uid: rc=1/1 networks=0/0 non_whitelisted=0 value_leaks=0 extra=ok | wpa-gen: input refused (uid-lookup); header-only config
+PASS 21-fifo: rc=1/1 networks=0/0 non_whitelisted=0 value_leaks=0 extra=ok | wpa-gen: input refused (not-regular); header-only config
+PASS 22-fifo-after-precheck: rc=1/1 networks=0/0 non_whitelisted=0 value_leaks=0 extra=ok | wpa-gen: input refused (not-regular); header-only config
+note: chown unavailable; untrusted-owner case uses a group/other-writable output (mode 666)
+FAIL 31-refuse-missing-out: rc=3/1 networks=0/0 non_whitelisted=0 value_leaks=0 extra=FAILED | wpa-gen skip block 0 bad header;wpa-gen: 0 network(s), 1 skipped
+FAIL 32-refuse-keeps-trusted: rc=3/1 networks=0/0 non_whitelisted=0 value_leaks=0 extra=FAILED | wpa-gen skip block 0 bad header;wpa-gen: 0 network(s), 1 skipped
+FAIL 33-refuse-replaces-symlink: rc=3/1 networks=0/0 non_whitelisted=0 value_leaks=0 extra=FAILED | wpa-gen skip block 0 bad header;wpa-gen: 0 network(s), 1 skipped
+FAIL 34-refuse-replaces-untrusted: rc=3/1 networks=0/0 non_whitelisted=0 value_leaks=0 extra=FAILED | wpa-gen skip block 0 bad header;wpa-gen: 0 network(s), 1 skipped
+FAIL 35-valid-replaces-trusted: rc=1/0 networks=0/2 non_whitelisted=0 value_leaks=0 extra=FAILED | wpa-gen: input refused (mode); header-only config
+FAIL publish-mv-fT-after-dir-check: publish() { chmod 600 -- "$TMP" && sync && mv -f -- "$TMP" "$OUT" || { echo "wpa-gen: write failed" >&2; exit 2; }; TMP=""; }
+FAIL 36-refuse-out-is-directory: rc=0/2 networks=none/none non_whitelisted=0 value_leaks=0 extra=FAILED | wpa-gen skip block 0 bad header;wpa-gen: 0 network(s), 0 skipped
+FAIL 37-refuse-symlink-to-dir: rc=0/2 networks=none/none non_whitelisted=0 value_leaks=0 extra=FAILED | wpa-gen skip block 0 bad header;wpa-gen: 0 network(s), 0 skipped
+FAIL 38-refuse-replaces-mode-0640: rc=3/1 networks=0/0 non_whitelisted=0 value_leaks=0 extra=FAILED | wpa-gen skip block 0 bad header;wpa-gen: 0 network(s), 1 skipped
+FAIL 39-refuse-replaces-mode-0604: rc=3/1 networks=0/0 non_whitelisted=0 value_leaks=0 extra=FAILED | wpa-gen skip block 0 bad header;wpa-gen: 0 network(s), 1 skipped
+note: special-bit case uses setuid mode 4600
+FAIL 40-refuse-replaces-mode-4600: rc=3/1 networks=0/0 non_whitelisted=0 value_leaks=0 extra=FAILED | wpa-gen skip block 0 bad header;wpa-gen: 0 network(s), 1 skipped
+FAIL 41-refuse-replaces-hardlink: rc=3/1 networks=0/0 non_whitelisted=0 value_leaks=0 extra=FAILED | wpa-gen skip block 0 bad header;wpa-gen: 0 network(s), 1 skipped
+TOTAL pass=13 fail=29

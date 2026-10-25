@@ -1,7 +1,7 @@
 #!/bin/sh
 # Extracted verbatim (reference only, not runnable standalone): wpa_supplicant start/fallback (wst) + reapply watcher of
 # PF1007 Frame sdboot/stage2/pf-standalone.sh, lines 51-74, source sha256 00cde2f84fd56d0563869f6a0cd38c209f921a139c7cb04aaeee4427780ff4bc
-# Extract mirrors the 2026-10-25 emptyrevert logic and is deliberately behind PF1007 Frame sdboot/stage2/pf-standalone.sh sha256 155dd202c33736320c03bd26fe82c4a05f29a31cd884a620d5ad85ffa962bd0f. That script also has (1) wc_empty: when rc=0 and the generated file has no network= block, the empty reload runs only if wifi.conf is missing or exactly "v=1" or "v=1\n", otherwise "wifi.conf invalid; live config kept"; (2) separate "wpa-gen rc=1; live config kept" and "wpa-gen rc=3; live config kept" lines when the socket exists and there is no network= block; (3) act_check: wpa-action (wpa_cli -a) respawn with backoff, unrelated to wpa-gen. Re-pinning would pull in the act_* respawn code and its stubs (af_ok, root_nw, wpa_done), so that is left for a separate re-pin. Section bytes below (after this 4-line header) sha256 f7b62521b242eafee5c44b58c419bb12364c66c2ef33df1585fcb790be2e5027
+# Extract mirrors the 2026-10-25 emptyrevert logic and is deliberately behind PF1007 Frame sdboot/stage2/pf-standalone.sh sha256 155dd202c33736320c03bd26fe82c4a05f29a31cd884a620d5ad85ffa962bd0f. That script also has (1) wc_empty: when rc=0 and the generated file has no network= block, the empty reload runs only if wifi.conf is missing or exactly "v=1" or "v=1\n", otherwise "wifi.conf invalid; live config kept"; (2) separate "wpa-gen rc=1; live config kept" and "wpa-gen rc=3; live config kept" lines when the socket exists and there is no network= block; (3) act_check: wpa-action (wpa_cli -a) respawn with backoff, unrelated to wpa-gen. Re-pinning would pull in the act_* respawn code and its stubs (af_ok, root_nw, wpa_done), so that is left for a separate re-pin. The rc=1 skip branch was added per PF1007 Frame's decision (Frame's stage2 wording). Section bytes below (after this 4-line header) sha256 470cda2f77f18a0292c1b7a7925ed7d302028e0be2d4c7730ccb28f41fbc03e8
   # wpa_supplicant output is redacted (psk/passphrase values) before it reaches the log. If it exits (e.g. a bad network
   # block), $C itself is replaced by its header lines only (no networks) and wpa_supplicant is retried on $C, so there is
   # one config file: a later reapply/reconfigure reloads the file wpa-gen writes, and the UI can still set a network live.
@@ -39,8 +39,10 @@
       echo "reapply t=$(up)" >> "$W"; "$G" "$WC" "$C" >> "$W" 2>&1; GR=$?; echo "wpa-gen rc=$GR" >> "$W"
       # rc=0 and no network= block: wifi.conf holds 0 networks (a revert/forget left just "v=1", or no file) and $C is
       # header-only: drop every live network, so a removed (e.g. wrong-key) network stops retrying. The UI never sets a
-      # network live (only wifi.conf + wpa-reapply). rc=1 (input refused) or rc=3 with every block skipped: live kept.
+      # network live (only wifi.conf + wpa-reapply). rc=1 (input refused): live config kept, no reconfigure, whether or
+      # not network= is present. rc=3 with every block skipped: live kept.
       if [ "$GR" = 2 ]; then echo "reapply: wpa-gen rc=2, previous config kept; no reconfigure" >> "$W"
+      elif [ -S "$CTL" ] && [ "$GR" = 1 ]; then echo "reapply: wpa-gen rc=1; live config kept" >> "$W"
       elif [ -S "$CTL" ] && [ "$GR" = 0 ] && ! grep -q '^network=' "$C"; then wpa_empty
       elif [ -S "$CTL" ] && ! grep -q '^network=' "$C"; then echo "reapply: no usable network; live config kept" >> "$W"
       elif [ -S "$CTL" ]; then wpa_cli -p /run/wpa_supplicant -i wlan0 reconfigure >> "$W" 2>&1
