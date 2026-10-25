@@ -1,12 +1,12 @@
 #!/bin/sh
-# busybox udhcpc -s handler for the frame.
-# Sets the interface address, the default route, and /etc/resolv.conf.
+# busybox udhcpc handler: address, default route, and resolv.conf.
 # It does not set a host name, start time sync, or add any other route.
-# On renew, an address that already matches ip/prefix is left in place.
-#
-# PF_IP_CMD replaces the ip binary (tests). PF_RESOLV_PATH replaces the
-# resolv.conf path. PF_UDHCP_TEST=1 refuses to run unless PF_IP_CMD is set,
-# so a test cannot touch the host network.
+# On renew, flush and add are skipped only when the sole inet line is ip/prefix.
+# The host test runs a copy with these lines substituted.
+PATH=/sbin:/usr/sbin:/bin:/usr/bin
+export PATH
+IP=ip
+RESOLV=/etc/resolv.conf
 
 interface=${interface:-}
 ip=${ip:-}
@@ -14,14 +14,6 @@ subnet=${subnet:-}
 mask=${mask:-}
 router=${router:-}
 dns=${dns:-}
-
-if [ "${PF_UDHCP_TEST:-}" = "1" ] && [ -z "${PF_IP_CMD:-}" ]; then
-    echo "udhcpc: test mode requires PF_IP_CMD" >&2
-    exit 1
-fi
-
-IP=${PF_IP_CMD:-ip}
-RESOLV=${PF_RESOLV_PATH:-/etc/resolv.conf}
 
 mask_to_prefix() {
     rest=$1
@@ -57,10 +49,12 @@ prefix_for() {
     printf '%s\n' 32
 }
 
-# 0 when addr show succeeded and one inet line's address field is ip/prefix.
+# 0 when addr show succeeded, exactly one inet line, and its address is ip/prefix.
 renew_same_addr() {
     out=$("$IP" addr show dev "$interface" 2>/dev/null) || return 1
     rest=$out
+    ninet=0
+    hit=0
     while [ -n "$rest" ]; do
         nl='
 '
@@ -78,11 +72,14 @@ renew_same_addr() {
         # shellcheck disable=SC2086
         set -- $line
         set +f
-        if [ "${1:-}" = "inet" ] && [ "${2:-}" = "$ip/$pre" ]; then
-            return 0
+        if [ "${1:-}" = "inet" ]; then
+            ninet=$((ninet + 1))
+            if [ "${2:-}" = "$ip/$pre" ]; then
+                hit=1
+            fi
         fi
     done
-    return 1
+    [ "$ninet" -eq 1 ] && [ "$hit" -eq 1 ]
 }
 
 case ${1:-} in

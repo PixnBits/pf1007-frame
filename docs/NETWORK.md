@@ -47,7 +47,7 @@ Refresh is 900 s unless `refresh_s` says otherwise (1–86400), plus 0–60 s of
 
 ## DHCP hook
 
-`tools/frame/udhcpc.script` is installed to `out/frame/share/pf1007/udhcpc.script` (mode 0755). On the image that path is `/usr/share/pf1007/udhcpc.script`. It handles `deconfig`, `bound`, `renew`, and `leasefail`. It sets the address and prefix, the default route via the first router only, and `nameserver` lines. The resolv file is replaced atomically. It does not set a host name, start time sync, or add any other route. On `renew`, the flush and the add are skipped when `addr show` already lists that address and prefix. A different address, a different prefix, or a failed `addr show` still flushes and adds. `bound` always flushes and adds.
+`tools/frame/udhcpc.script` is installed to `out/frame/share/pf1007/udhcpc.script` (mode 0755). On the image that path is `/usr/share/pf1007/udhcpc.script`. It handles `deconfig`, `bound`, `renew`, and `leasefail`. It sets the address and prefix, the default route via the first router only, and `nameserver` lines. The resolv file is replaced atomically. It does not set a host name, start time sync, or add any other route. The script has no environment test hooks. The host test runs a substituted copy. On `renew`, the flush and the add are skipped only when `addr show` succeeds and that address and prefix are the only IPv4 address. Two or more IPv4 addresses, a different address, a different prefix, no address, or a failed `addr show` still flushes and adds. `bound` always flushes and adds.
 
 After association, the device action script still runs the one-shot client until PF1007 Frame applies `tools/frame/wpa-action.proposed.sh`:
 
@@ -61,9 +61,9 @@ udhcpc -i wlan0 -s /usr/share/pf1007/udhcpc.script -q -n -t 5
 udhcpc -i wlan0 -s /usr/share/pf1007/udhcpc.script -p /run/pf1007-udhcpc.wlan0.pid -t 5 -b
 ```
 
-The proposal logs to `/run/pf1007-wpa-action.log` (created 0600, root-owned). A symlink, any other non-regular file, or a different owner is refused, and logging goes to `/dev/null`. udhcpc output goes there. `PATH` is `/sbin:/usr/sbin:/bin:/usr/bin`. A stop requires comm `udhcpc`, the pidfile path on the command line, all four `Uid:` fields root, `/proc/<pid>/exe` equal to `/bin/busybox`, and a root-owned pidfile. There is no environment test mode. The host test runs a substituted copy. The device script still logs to `/tmp/wpa-action.log` until PF1007 Frame applies the proposal.
+The proposal logs to `/run/pf1007-wpa-action.log` (created 0600, root-owned). A symlink, any other non-regular file, or a different owner is refused, and logging goes to `/dev/null`. A regular root-owned log larger than 64 KB is truncated in place. udhcpc and deconfig run with a clean environment (`env -i`, the fixed `PATH`, and `LC_ALL=C`). Their output goes to that log. `PATH` is `/sbin:/usr/sbin:/bin:/usr/bin`. Owner checks use `stat`. A stop requires comm `udhcpc`, the pidfile path on the command line, all four `Uid:` fields root, `/proc/<pid>/exe` equal to `/bin/busybox` or that path with ` (deleted)` (logged once), and a root-owned pidfile. There is no environment test mode. The host test runs a substituted copy. The device script still logs to `/tmp/wpa-action.log` until PF1007 Frame applies the proposal.
 
-busybox 1.35 has `udhcpc` and does not have `ntpd`. This script is the only writer of `/etc/resolv.conf` shipped here. `/etc` is RAM. The host test sets `PF_UDHCP_TEST=1` and refuses to run unless `PF_IP_CMD` points at a fake `ip`.
+busybox 1.35 has `udhcpc` and does not have `ntpd`. This script is the only writer of `/etc/resolv.conf` shipped here. `/etc` is RAM.
 
 ## No listeners
 

@@ -57,6 +57,18 @@ detail() {
     cat "$KILL_LOG" 2>/dev/null || true
     printf '%s\n' "--- deconfig ---"
     cat "$DECONFIG_LOG" 2>/dev/null || true
+    printf '%s\n' "--- udhcpc env ---"
+    for f in "$UDHCPC_ENV"/*.env; do
+        [ -f "$f" ] || continue
+        printf '%s\n' "# $f"
+        cat "$f" 2>/dev/null || true
+    done
+    printf '%s\n' "--- deconfig env ---"
+    for f in "$DECONFIG_ENV"/*.env; do
+        [ -f "$f" ] || continue
+        printf '%s\n' "# $f"
+        cat "$f" 2>/dev/null || true
+    done
     printf '%s\n' "--- stderr ---"
     cat "$T/err" 2>/dev/null || true
 }
@@ -75,13 +87,15 @@ COPY=$T/wpa-action.copy
 UPTIME_FILE=$T/uptime
 FAKE_BB=$T/fake-busybox
 DECOY=$T/decoy
+UDHCPC_ENV=$T/udhcpc-env
+DECONFIG_ENV=$T/deconfig-env
 SAFE_PATH="$BIN:/usr/bin:/bin"
 MY_UID=$(id -u)
 OTHER_UID=65534
 if [ "$MY_UID" -eq 65534 ]; then
     OTHER_UID=65533
 fi
-mkdir -p "$BIN" "$RUN" "$FAKE_PROC" "$DECOY"
+mkdir -p "$BIN" "$RUN" "$FAKE_PROC" "$DECOY" "$UDHCPC_ENV" "$DECONFIG_ENV"
 : > "$LOG"
 : > "$UDHCPC_ARGV"
 : > "$KILL_LOG"
@@ -95,10 +109,19 @@ printf '100\n' > "$FAKE_PROC/nextid"
 
 export FAKE_PROC UDHCPC_ARGV KILL_LOG DECONFIG_LOG RUN UMASK_LOG FAKE_BB MY_UID DECOY_LOG
 
-cat > "$BIN/udhcpc" << 'EOF'
-#!/bin/sh
-printf '%s\n' "$*" >> "$UDHCPC_ARGV"
-umask > "$UMASK_LOG"
+{
+    printf '%s\n' '#!/bin/sh'
+    printf 'ENVDIR=%s\n' "$UDHCPC_ENV"
+    printf 'ARGV=%s\n' "$UDHCPC_ARGV"
+    printf 'UMASKF=%s\n' "$UMASK_LOG"
+    printf 'PROC=%s\n' "$FAKE_PROC"
+    printf 'RUNDIR=%s\n' "$RUN"
+    printf 'UIDV=%s\n' "$MY_UID"
+    printf 'BB=%s\n' "$FAKE_BB"
+    cat << 'EOF'
+env | sort > "$ENVDIR/$$.env"
+printf '%s\n' "$*" >> "$ARGV"
+umask > "$UMASKF"
 printf '%s\n' 'out-marker'
 printf '%s\n' 'err-marker' >&2
 pidfile=
@@ -110,29 +133,33 @@ for a in "$@"; do
     prev=$a
 done
 case $pidfile in
-    "$RUN"/*) ;;
+    "$RUNDIR"/*) ;;
     *) exit 0 ;;
 esac
-n=$(cat "$FAKE_PROC/nextid")
-printf '%s\n' "$((n + 1))" > "$FAKE_PROC/nextid"
+n=$(cat "$PROC/nextid")
+printf '%s\n' "$((n + 1))" > "$PROC/nextid"
 printf '%s\n' "$n" > "$pidfile"
-mkdir -p "$FAKE_PROC/$n"
-printf '%s\n' udhcpc > "$FAKE_PROC/$n/comm"
-: > "$FAKE_PROC/$n/cmdline"
-printf '%s\000' udhcpc >> "$FAKE_PROC/$n/cmdline"
+mkdir -p "$PROC/$n"
+printf '%s\n' udhcpc > "$PROC/$n/comm"
+: > "$PROC/$n/cmdline"
+printf '%s\000' udhcpc >> "$PROC/$n/cmdline"
 for a in "$@"; do
-    printf '%s\000' "$a" >> "$FAKE_PROC/$n/cmdline"
+    printf '%s\000' "$a" >> "$PROC/$n/cmdline"
 done
-printf 'Uid:\t%s\t%s\t%s\t%s\n' "$MY_UID" "$MY_UID" "$MY_UID" "$MY_UID" > "$FAKE_PROC/$n/status"
-ln -s "$FAKE_BB" "$FAKE_PROC/$n/exe"
+printf 'Uid:\t%s\t%s\t%s\t%s\n' "$UIDV" "$UIDV" "$UIDV" "$UIDV" > "$PROC/$n/status"
+ln -s "$BB" "$PROC/$n/exe"
 exit 0
 EOF
+} > "$BIN/udhcpc"
 
-cat > "$DECOY/udhcpc" << 'EOF'
-#!/bin/sh
-printf '%s\n' "$*" >> "$DECOY_LOG"
+{
+    printf '%s\n' '#!/bin/sh'
+    printf 'LOG=%s\n' "$DECOY_LOG"
+    cat << 'EOF'
+printf '%s\n' "$*" >> "$LOG"
 exit 0
 EOF
+} > "$DECOY/udhcpc"
 
 cat > "$BIN/kill" << 'EOF'
 #!/bin/sh
@@ -192,16 +219,21 @@ fi
 exit 0
 EOF
 
-cat > "$SCRIPT" << 'EOF'
-#!/bin/sh
-printf 'args=%s\n' "$*" >> "$DECONFIG_LOG"
+{
+    printf '%s\n' '#!/bin/sh'
+    printf 'ENVDIR=%s\n' "$DECONFIG_ENV"
+    printf 'LOG=%s\n' "$DECONFIG_LOG"
+    cat << 'EOF'
+env | sort > "$ENVDIR/$$.env"
+printf 'args=%s\n' "$*" >> "$LOG"
 if [ -n "${interface+x}" ]; then
-    printf 'interface=%s\n' "$interface" >> "$DECONFIG_LOG"
+    printf 'interface=%s\n' "$interface" >> "$LOG"
 else
-    printf 'interface-unset\n' >> "$DECONFIG_LOG"
+    printf 'interface-unset\n' >> "$LOG"
 fi
 exit 0
 EOF
+} > "$SCRIPT"
 chmod 755 "$BIN/udhcpc" "$BIN/kill" "$DECOY/udhcpc" "$SCRIPT"
 
 # sed one anchored assignment. Fail if the new line is not present once.
@@ -242,6 +274,7 @@ make_copy() {
     uid_v=$MY_UID
     polls_v=1
     up_v=$UPTIME_FILE
+    logmax_v=65536
     for spec in "$@"; do
         key=${spec%%=*}
         val=${spec#*=}
@@ -255,6 +288,7 @@ make_copy() {
             ROOT_UID) uid_v=$val ;;
             STOP_POLLS) polls_v=$val ;;
             UPTIME) up_v=$val ;;
+            LOG_MAX) logmax_v=$val ;;
             *)
                 printf 'FAIL unknown override %s\n' "$key" >&2
                 exit 1
@@ -271,10 +305,108 @@ make_copy() {
     apply_sub 'ROOT_UID=0' "ROOT_UID=$uid_v"
     apply_sub 'STOP_POLLS=3' "STOP_POLLS=$polls_v"
     apply_sub 'UPTIME=/proc/uptime' "UPTIME=$up_v"
+    apply_sub 'LOG_MAX=65536' "LOG_MAX=$logmax_v"
     if ! sh -n "$COPY"; then
         printf 'FAIL copy does not parse\n' >&2
         exit 1
     fi
+}
+
+# $1 env dir, $2 udhcpc or deconfig, $3 expected PATH. Prints a reason on failure.
+check_child_env() {
+    dir=$1
+    kind=$2
+    want_path=$3
+    why=
+    n=0
+    one=
+    for f in "$dir"/*.env; do
+        [ -f "$f" ] || continue
+        n=$((n + 1))
+        one=$f
+    done
+    [ "$n" -eq 1 ] || why="$why files=$n"
+    if [ "$n" -ne 1 ]; then
+        printf '%s\n' "$why"
+        return 1
+    fi
+    saw_path=0
+    saw_lc=0
+    saw_if=0
+    while IFS= read -r line || [ -n "$line" ]; do
+        [ -n "$line" ] || continue
+        name=${line%%=*}
+        val=${line#*=}
+        case $name in
+            PATH)
+                [ "$val" = "$want_path" ] || why="$why path"
+                saw_path=1
+                ;;
+            LC_ALL)
+                [ "$val" = "C" ] || why="$why lc"
+                saw_lc=1
+                ;;
+            PWD|SHLVL|_) ;;
+            interface)
+                if [ "$kind" = "deconfig" ]; then
+                    [ "$val" = "wlan0" ] || why="$why iface=$val"
+                    saw_if=1
+                else
+                    why="$why name=interface"
+                fi
+                ;;
+            *)
+                why="$why name=$name"
+                ;;
+        esac
+    done < "$one"
+    [ "$saw_path" -eq 1 ] || why="$why no-path"
+    [ "$saw_lc" -eq 1 ] || why="$why no-lc"
+    if [ "$kind" = "deconfig" ]; then
+        [ "$saw_if" -eq 1 ] || why="$why no-iface"
+    fi
+    if [ -n "$why" ]; then
+        printf '%s\n' "$why"
+        return 1
+    fi
+    return 0
+}
+
+copy_path() {
+    p=
+    while IFS= read -r line; do
+        case $line in
+            PATH=*) p=${line#PATH=} ;;
+        esac
+    done < "$COPY"
+    printf '%s\n' "$p"
+}
+
+# Put odd values in the copy's environment, then drop them.
+invoke_dirty() {
+    ev=$1
+    old_ifs=$IFS
+    export LD_PRELOAD=/nonexistent/x.so
+    export LD_LIBRARY_PATH=/nonexistent
+    export ENV=/nonexistent/env.sh
+    export BASH_ENV=/nonexistent/b.sh
+    export interface=evil0
+    export ip=192.0.2.99
+    export PF_IP_CMD=/nonexistent/ip
+    export HOSTILE_MARKER=1
+    export IFS=:
+    PATH="$SAFE_PATH" sh "$COPY" wlan0 "$ev" >"$T/out" 2>"$T/err"
+    rc=$?
+    IFS=$old_ifs
+    unset LD_PRELOAD
+    unset LD_LIBRARY_PATH
+    unset ENV
+    unset BASH_ENV
+    unset interface
+    unset ip
+    unset PF_IP_CMD
+    unset HOSTILE_MARKER
+    return "$rc"
 }
 
 # A copy whose ROOT_UID is not the uid that owns files this test creates.
@@ -303,8 +435,8 @@ reset_case() {
     : > "$DECOY_LOG"
     : > "$T/out"
     : > "$T/err"
-    rm -rf "$FAKE_PROC"
-    mkdir -p "$FAKE_PROC" "$RUN"
+    rm -rf "$FAKE_PROC" "$UDHCPC_ENV" "$DECONFIG_ENV"
+    mkdir -p "$FAKE_PROC" "$RUN" "$UDHCPC_ENV" "$DECONFIG_ENV"
     printf '100\n' > "$FAKE_PROC/nextid"
     rm -f "$RUN"/pf1007-udhcpc.*.pid
     if [ -L "$LOG" ] || [ ! -d "$LOG" ]; then
@@ -495,6 +627,7 @@ BB_EXE=/bin/busybox
 ROOT_UID=0
 STOP_POLLS=3
 UPTIME=/proc/uptime
+LOG_MAX=65536
 EOF
 if [ -n "$why" ]; then
     report 1 shipped-no-test-env "$why"
@@ -1014,6 +1147,135 @@ plant_proc 215 udhcpc udhcpc -p "$pidf"
 rm -f "$FAKE_PROC/215/exe"
 printf '%s\n' 215 > "$pidf"
 no_kill_case exe-missing-no-kill "$FAKE_PROC/215"
+
+reset_case
+want_path=$(copy_path)
+invoke_dirty CONNECTED
+rc=$?
+env_why=$(check_child_env "$UDHCPC_ENV" udhcpc "$want_path") && env_ok=1 || env_ok=0
+why=
+[ "$rc" -eq 0 ] || why="$why rc=$rc"
+[ -s "$UDHCPC_ARGV" ] || why="$why no-udhcpc"
+[ "$env_ok" -eq 1 ] || why="$why env:${env_why:-bad}"
+if [ -n "$why" ]; then
+    report 1 env-clean-udhcpc "$why
+$(detail)"
+else
+    report 0 env-clean-udhcpc
+fi
+
+reset_case
+want_path=$(copy_path)
+invoke_dirty DISCONNECTED
+rc=$?
+env_why=$(check_child_env "$DECONFIG_ENV" deconfig "$want_path") && env_ok=1 || env_ok=0
+why=
+[ "$rc" -eq 0 ] || why="$why rc=$rc"
+grep -F -x -q 'args=deconfig' "$DECONFIG_LOG" || why="$why args"
+grep -F -x -q 'interface=wlan0' "$DECONFIG_LOG" || why="$why iface"
+if grep -F -x -q 'interface=evil0' "$DECONFIG_LOG"; then
+    why="$why evil-iface"
+fi
+[ "$env_ok" -eq 1 ] || why="$why env:${env_why:-bad}"
+if [ -n "$why" ]; then
+    report 1 env-clean-deconfig "$why
+$(detail)"
+else
+    report 0 env-clean-deconfig
+fi
+
+reset_case
+pidf=$(pidf_for wlan0)
+plant_proc 220 udhcpc udhcpc -p "$pidf"
+rm -f "$FAKE_PROC/220/exe"
+ln -s "$FAKE_BB (deleted)" "$FAKE_PROC/220/exe"
+printf '%s\n' 220 > "$pidf"
+: > "$KILL_LOG"
+: > "$LOG"
+invoke wlan0 DISCONNECTED
+rc=$?
+why=
+c=$(grep -c -F 'exe deleted' "$LOG" || true)
+[ "$rc" -eq 0 ] || why="$why rc=$rc"
+grep -F -x -q -e "-s TERM 220" "$KILL_LOG" || why="$why no-term"
+if grep -F -q -e "-s KILL" "$KILL_LOG"; then
+    why="$why kill"
+fi
+[ ! -d "$FAKE_PROC/220" ] || why="$why proc"
+[ "${c:-0}" -eq 1 ] || why="$why count=$c"
+grep -E -q '^[0-9]+([.][0-9]+)? udhcpc 220 exe deleted$' "$LOG" || why="$why line"
+grep -F -x -q 'args=deconfig' "$DECONFIG_LOG" || why="$why deconfig"
+if [ -n "$why" ]; then
+    report 1 exe-deleted-match "$why
+$(detail)"
+else
+    report 0 exe-deleted-match
+fi
+
+reset_case
+pidf=$(pidf_for wlan0)
+plant_proc 221 udhcpc udhcpc -p "$pidf"
+rm -f "$FAKE_PROC/221/exe"
+ln -s "$T/not-busybox (deleted)" "$FAKE_PROC/221/exe"
+printf '%s\n' 221 > "$pidf"
+no_kill_case exe-other-deleted-no-kill "$FAKE_PROC/221"
+if grep -F -q 'exe deleted' "$LOG"; then
+    report 1 exe-other-deleted-logged
+else
+    report 0 exe-other-deleted-logged
+fi
+
+reset_case
+make_copy LOG_MAX=1000
+dd if=/dev/zero bs=5000 count=1 2>/dev/null | tr '\0' 'B' > "$LOG"
+chmod 0600 "$LOG"
+ino=$(stat -c %i -- "$LOG")
+invoke wlan0 CONNECTED
+rc=$?
+sz=$(stat -c %s -- "$LOG")
+mode=$(stat -c %a -- "$LOG")
+ino2=$(stat -c %i -- "$LOG")
+first=$(head -n 1 "$LOG" 2>/dev/null || true)
+why=
+[ "$rc" -eq 0 ] || why="$why rc=$rc"
+[ "$sz" -lt 1200 ] || why="$why size=$sz"
+[ "$mode" = "600" ] || why="$why mode=$mode"
+[ "$ino" = "$ino2" ] || why="$why inode"
+[ -f "$LOG" ] && [ ! -L "$LOG" ] || why="$why kind"
+case $first in
+    *' log truncated') ;;
+    *) why="$why first" ;;
+esac
+grep -E -q '^[0-9]+([.][0-9]+)? CONNECTED wlan0$' "$LOG" || why="$why connected"
+if [ -n "$why" ]; then
+    report 1 log-cap-truncates "$why
+$(detail)"
+else
+    report 0 log-cap-truncates
+fi
+
+reset_case
+make_copy LOG_MAX=1000
+dd if=/dev/zero bs=500 count=1 2>/dev/null | tr '\0' 'K' > "$LOG"
+chmod 0600 "$LOG"
+invoke wlan0 CONNECTED
+rc=$?
+kept=$(head -c 500 "$LOG" | tr -cd 'K' | wc -c | tr -d ' ')
+sz=$(stat -c %s -- "$LOG")
+why=
+[ "$rc" -eq 0 ] || why="$why rc=$rc"
+[ "$kept" -eq 500 ] || why="$why kept=$kept"
+[ "$sz" -gt 500 ] || why="$why size=$sz"
+grep -F -q 'CONNECTED wlan0' "$LOG" || why="$why connected"
+if grep -F -q 'log truncated' "$LOG"; then
+    why="$why truncated"
+fi
+if [ -n "$why" ]; then
+    report 1 log-under-cap-kept "$why
+$(detail)"
+else
+    report 0 log-under-cap-kept
+fi
 
 if sh -n "$PROP"; then
     report 0 proposed-sh-n

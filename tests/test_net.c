@@ -352,98 +352,305 @@ static int load_text(const char *path, char *body, size_t cap) {
     return 0;
 }
 
+static int count_exact_line(const char *path, const char *want) {
+    FILE *f = fopen(path, "r");
+    char buf[4096];
+    int n = 0;
+    if (!f) return -1;
+    while (fgets(buf, sizeof buf, f)) {
+        size_t len = strlen(buf);
+        if (len == 0 || buf[len - 1] != '\n') {
+            if (!feof(f)) {
+                int c;
+                while ((c = fgetc(f)) != EOF && c != '\n')
+                    continue;
+                continue;
+            }
+        } else {
+            buf[--len] = 0;
+        }
+        if (strcmp(buf, want) == 0) n++;
+    }
+    fclose(f);
+    return n;
+}
+
+static char *slurp(const char *path) {
+    FILE *f = fopen(path, "rb");
+    long sz;
+    char *buf;
+    if (!f) return NULL;
+    if (fseek(f, 0, SEEK_END) != 0) {
+        fclose(f);
+        return NULL;
+    }
+    sz = ftell(f);
+    if (sz < 0 || sz > 1024L * 1024L) {
+        fclose(f);
+        return NULL;
+    }
+    if (fseek(f, 0, SEEK_SET) != 0) {
+        fclose(f);
+        return NULL;
+    }
+    buf = (char *)malloc((size_t)sz + 1);
+    if (!buf) {
+        fclose(f);
+        return NULL;
+    }
+    if (sz > 0 && fread(buf, 1, (size_t)sz, f) != (size_t)sz) {
+        free(buf);
+        fclose(f);
+        return NULL;
+    }
+    fclose(f);
+    buf[sz] = 0;
+    return buf;
+}
+
+static void check_shipped_udhcpc(void) {
+    static const char *lines[4] = {
+        "PATH=/sbin:/usr/sbin:/bin:/usr/bin",
+        "export PATH",
+        "IP=ip",
+        "RESOLV=/etc/resolv.conf",
+    };
+    char *buf = slurp("tools/frame/udhcpc.script");
+    int i;
+    CHECK(buf != NULL);
+    if (!buf) return;
+    CHECK(strstr(buf, "PF_") == NULL);
+    CHECK(strstr(buf, "hostname") == NULL);
+    CHECK(strstr(buf, "ntp") == NULL);
+    free(buf);
+    for (i = 0; i < 4; i++)
+        CHECK(count_exact_line("tools/frame/udhcpc.script", lines[i]) == 1);
+}
+
+/* Whole-line substitution. Each fixed line must occur once or the copy is not run. */
+static int write_udhcpc_copy(const char *dir, const char *dst) {
+    static const char *src = "tools/frame/udhcpc.script";
+    char path_line[512], ip_line[512], res_line[512];
+    char buf[4096];
+    FILE *in, *out;
+    int npath = 0, nip = 0, nres = 0;
+    int ok = 1;
+    int c;
+    int nw;
+    nw = snprintf(path_line, sizeof path_line, "PATH=%s:/sbin:/usr/sbin:/bin:/usr/bin", dir);
+    if (nw < 0 || (size_t)nw >= sizeof path_line) {
+        CHECK(0);
+        return -1;
+    }
+    nw = snprintf(ip_line, sizeof ip_line, "IP=%s/ip", dir);
+    if (nw < 0 || (size_t)nw >= sizeof ip_line) {
+        CHECK(0);
+        return -1;
+    }
+    nw = snprintf(res_line, sizeof res_line, "RESOLV=%s/resolv.conf", dir);
+    if (nw < 0 || (size_t)nw >= sizeof res_line) {
+        CHECK(0);
+        return -1;
+    }
+    in = fopen(src, "r");
+    if (!in) {
+        CHECK(0);
+        return -1;
+    }
+    out = fopen(dst, "w");
+    if (!out) {
+        fclose(in);
+        CHECK(0);
+        return -1;
+    }
+    while (fgets(buf, sizeof buf, in)) {
+        size_t len = strlen(buf);
+        int partial = (len == 0 || buf[len - 1] != '\n');
+        if (partial && !feof(in)) {
+            fclose(in);
+            fclose(out);
+            CHECK(0);
+            return -1;
+        }
+        if (!partial) buf[--len] = 0;
+        if (strcmp(buf, "PATH=/sbin:/usr/sbin:/bin:/usr/bin") == 0) {
+            npath++;
+            fprintf(out, "%s\n", path_line);
+        } else if (strcmp(buf, "IP=ip") == 0) {
+            nip++;
+            fprintf(out, "%s\n", ip_line);
+        } else if (strcmp(buf, "RESOLV=/etc/resolv.conf") == 0) {
+            nres++;
+            fprintf(out, "%s\n", res_line);
+        } else {
+            fputs(buf, out);
+            if (!partial) fputc('\n', out);
+        }
+    }
+    if (ferror(in)) ok = 0;
+    fclose(in);
+    if (fclose(out) != 0) ok = 0;
+    if (npath != 1 || nip != 1 || nres != 1) ok = 0;
+    CHECK(npath == 1);
+    CHECK(nip == 1);
+    CHECK(nres == 1);
+    c = count_exact_line(dst, path_line);
+    if (c != 1) ok = 0;
+    CHECK(c == 1);
+    c = count_exact_line(dst, ip_line);
+    if (c != 1) ok = 0;
+    CHECK(c == 1);
+    c = count_exact_line(dst, res_line);
+    if (c != 1) ok = 0;
+    CHECK(c == 1);
+    c = count_exact_line(dst, "PATH=/sbin:/usr/sbin:/bin:/usr/bin");
+    if (c != 0) ok = 0;
+    CHECK(c == 0);
+    c = count_exact_line(dst, "IP=ip");
+    if (c != 0) ok = 0;
+    CHECK(c == 0);
+    c = count_exact_line(dst, "RESOLV=/etc/resolv.conf");
+    if (c != 0) ok = 0;
+    CHECK(c == 0);
+    if (!ok) {
+        CHECK(0);
+        return -1;
+    }
+    return 0;
+}
+
+static int write_exec(const char *path, const char *body) {
+    if (write_file(path, body, strlen(body), 0755) != 0) return -1;
+    if (chmod(path, 0755) != 0) return -1;
+    return 0;
+}
+
+static int write_show_ip(const char *path, const char *log, const char *show) {
+    char body[1024];
+    int n = snprintf(body, sizeof body,
+                     "#!/bin/sh\n"
+                     "printf '%%s\\n' \"$*\" >> '%s'\n"
+                     "if [ \"$1\" = \"addr\" ] && [ \"$2\" = \"show\" ]; then\n"
+                     "    if [ -f '%s' ]; then\n"
+                     "        cat '%s'\n"
+                     "    fi\n"
+                     "fi\n"
+                     "exit 0\n",
+                     log, show, show);
+    if (n < 0 || (size_t)n >= sizeof body) return -1;
+    return write_exec(path, body);
+}
+
+static int write_marker_ip(const char *path, const char *marker) {
+    char body[512];
+    int n = snprintf(body, sizeof body,
+                     "#!/bin/sh\n"
+                     "printf 'x\\n' > '%s'\n"
+                     "exit 0\n",
+                     marker);
+    if (n < 0 || (size_t)n >= sizeof body) return -1;
+    return write_exec(path, body);
+}
+
+static void shellcheck_udhcpc(void) {
+    const char *home = getenv("HOME");
+    char sc[512];
+    char cmd[1024];
+    int n;
+    if (!home || !home[0] || strpbrk(home, "'\" \t") != NULL) return;
+    n = snprintf(sc, sizeof sc, "%s/.local/bin/shellcheck", home);
+    if (n < 0 || (size_t)n >= sizeof sc) return;
+    if (access(sc, X_OK) != 0) return;
+    n = snprintf(cmd, sizeof cmd, "'%s' -s sh tools/frame/udhcpc.script", sc);
+    if (n < 0 || (size_t)n >= sizeof cmd) {
+        CHECK(0);
+        return;
+    }
+    CHECK(system(cmd) == 0);
+}
+
+static int run_hook(char *cmd, size_t cap, const char *copy, const char *assigns,
+                    const char *event) {
+    int n = snprintf(cmd, cap, "env -i PATH=/usr/bin:/bin %s sh '%s' %s",
+                     assigns, copy, event);
+    if (n < 0 || (size_t)n >= cap) return -1;
+    return system(cmd);
+}
+
 static void test_udhcpc(void) {
     char dir[] = "/tmp/pf1007-udhcp-XXXXXX";
-    char ipcmd[256], log[256], resolv[256], showp[256], script[512];
+    char copy[256], ipcmd[256], log[256], resolv[256], showp[256];
+    char marker_ip[256], marker[256], other[256];
     char cmd[4096];
     char body[4096];
-    FILE *f;
-    const char *fake =
-        "#!/bin/sh\n"
-        "printf '%s\\n' \"$*\" >> \"$PF_IP_LOG\"\n"
-        "if [ \"$1\" = \"addr\" ] && [ \"$2\" = \"show\" ]; then\n"
-        "    if [ -n \"${PF_IP_SHOW:-}\" ] && [ -f \"$PF_IP_SHOW\" ]; then\n"
-        "        cat \"$PF_IP_SHOW\"\n"
-        "    fi\n"
-        "fi\n"
-        "exit 0\n";
+    int copy_ok = 0;
+    int nw;
     const char *show_same =
+        "2: wlan0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500\n"
         "    inet 192.0.2.10/24 brd 192.0.2.255 scope global wlan0\n";
     const char *show_other =
         "    inet 192.0.2.11/24 brd 192.0.2.255 scope global wlan0\n";
     const char *show_pre =
         "    inet 192.0.2.10/25 brd 192.0.2.127 scope global wlan0\n";
+    const char *show_two =
+        "2: wlan0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500\n"
+        "    inet 192.0.2.10/24 brd 192.0.2.255 scope global wlan0\n"
+        "    inet 192.0.2.20/24 brd 192.0.2.255 scope global wlan0\n";
+    const char *one =
+        "interface=wlan0 ip=192.0.2.10 subnet=255.255.255.0 "
+        "router=192.0.2.1 dns=192.0.2.53";
+    check_shipped_udhcpc();
     if (!mkdtemp(dir)) {
         CHECK(0);
+        shellcheck_udhcpc();
         return;
     }
-    snprintf(ipcmd, sizeof ipcmd, "%s/ip", dir);
-    snprintf(log, sizeof log, "%s/log", dir);
-    snprintf(resolv, sizeof resolv, "%s/resolv.conf", dir);
-    snprintf(showp, sizeof showp, "%s/show", dir);
-    CHECK(write_file(ipcmd, fake, strlen(fake), 0755) == 0);
-    chmod(ipcmd, 0755);
-    snprintf(cmd, sizeof cmd, "PF_UDHCP_TEST=1 PF_IP_CMD= sh tools/frame/udhcpc.script bound");
-    CHECK(system(cmd) != 0);
-    snprintf(cmd, sizeof cmd,
-             "interface=wlan0 ip=192.0.2.10 subnet=255.255.255.0 "
-             "router='192.0.2.1 192.0.2.9' dns='192.0.2.53 192.0.2.54' "
-             "PF_UDHCP_TEST=1 PF_IP_CMD='%s' PF_IP_LOG='%s' PF_RESOLV_PATH='%s' "
-             "sh tools/frame/udhcpc.script bound",
-             ipcmd, log, resolv);
-    CHECK(system(cmd) == 0);
-    f = fopen(log, "r");
-    CHECK(f != NULL);
-    if (f) {
-        size_t n = fread(body, 1, sizeof body - 1, f);
-        fclose(f);
-        body[n] = 0;
-        CHECK(strstr(body, "addr flush dev wlan0") != NULL);
-        CHECK(strstr(body, "addr add 192.0.2.10/24 dev wlan0") != NULL);
-        CHECK(strstr(body, "route replace default via 192.0.2.1 dev wlan0") != NULL);
-        CHECK(strstr(body, "192.0.2.9") == NULL);
+    nw = snprintf(copy, sizeof copy, "%s/udhcpc.script", dir);
+    if (nw < 0 || (size_t)nw >= sizeof copy) copy_ok = -1;
+    nw = snprintf(ipcmd, sizeof ipcmd, "%s/ip", dir);
+    if (nw < 0 || (size_t)nw >= sizeof ipcmd) copy_ok = -1;
+    nw = snprintf(log, sizeof log, "%s/log", dir);
+    if (nw < 0 || (size_t)nw >= sizeof log) copy_ok = -1;
+    nw = snprintf(resolv, sizeof resolv, "%s/resolv.conf", dir);
+    if (nw < 0 || (size_t)nw >= sizeof resolv) copy_ok = -1;
+    nw = snprintf(showp, sizeof showp, "%s/show", dir);
+    if (nw < 0 || (size_t)nw >= sizeof showp) copy_ok = -1;
+    nw = snprintf(marker_ip, sizeof marker_ip, "%s/marker-ip", dir);
+    if (nw < 0 || (size_t)nw >= sizeof marker_ip) copy_ok = -1;
+    nw = snprintf(marker, sizeof marker, "%s/marker", dir);
+    if (nw < 0 || (size_t)nw >= sizeof marker) copy_ok = -1;
+    nw = snprintf(other, sizeof other, "%s/other-resolv", dir);
+    if (nw < 0 || (size_t)nw >= sizeof other) copy_ok = -1;
+    if (copy_ok < 0) {
+        CHECK(0);
+    } else if (write_udhcpc_copy(dir, copy) == 0 && write_show_ip(ipcmd, log, showp) == 0) {
+        copy_ok = 1;
     }
-    f = fopen(resolv, "r");
-    CHECK(f != NULL);
-    if (f) {
-        size_t n = fread(body, 1, sizeof body - 1, f);
-        fclose(f);
-        body[n] = 0;
-        CHECK(strstr(body, "nameserver 192.0.2.53\n") != NULL);
-        CHECK(strstr(body, "nameserver 192.0.2.54\n") != NULL);
-    }
+    if (copy_ok == 1) {
+    CHECK(run_hook(cmd, sizeof cmd, copy,
+                   "interface=wlan0 ip=192.0.2.10 subnet=255.255.255.0 "
+                   "router='192.0.2.1 192.0.2.9' dns='192.0.2.53 192.0.2.54'",
+                   "bound") == 0);
+    CHECK(load_text(log, body, sizeof body) == 0);
+    CHECK(strstr(body, "addr flush dev wlan0") != NULL);
+    CHECK(strstr(body, "addr add 192.0.2.10/24 dev wlan0") != NULL);
+    CHECK(strstr(body, "route replace default via 192.0.2.1 dev wlan0") != NULL);
+    CHECK(strstr(body, "192.0.2.9") == NULL);
+    CHECK(load_text(resolv, body, sizeof body) == 0);
+    CHECK(strstr(body, "nameserver 192.0.2.53\n") != NULL);
+    CHECK(strstr(body, "nameserver 192.0.2.54\n") != NULL);
     unlink(log);
-    snprintf(cmd, sizeof cmd,
-             "interface=wlan0 PF_UDHCP_TEST=1 PF_IP_CMD='%s' PF_IP_LOG='%s' "
-             "sh tools/frame/udhcpc.script leasefail",
-             ipcmd, log);
-    CHECK(system(cmd) == 0);
+    CHECK(run_hook(cmd, sizeof cmd, copy, "interface=wlan0", "leasefail") == 0);
     CHECK(access(log, F_OK) != 0);
-    snprintf(cmd, sizeof cmd,
-             "interface=wlan0 PF_UDHCP_TEST=1 PF_IP_CMD='%s' PF_IP_LOG='%s' "
-             "sh tools/frame/udhcpc.script deconfig",
-             ipcmd, log);
-    CHECK(system(cmd) == 0);
-    f = fopen(log, "r");
-    CHECK(f != NULL);
-    if (f) {
-        size_t n = fread(body, 1, sizeof body - 1, f);
-        fclose(f);
-        body[n] = 0;
-        CHECK(strstr(body, "addr flush dev wlan0") != NULL);
-        CHECK(strstr(body, "route del default dev wlan0") != NULL);
-        CHECK(strstr(body, "hostname") == NULL);
-    }
+    CHECK(run_hook(cmd, sizeof cmd, copy, "interface=wlan0", "deconfig") == 0);
+    CHECK(load_text(log, body, sizeof body) == 0);
+    CHECK(strstr(body, "addr flush dev wlan0") != NULL);
+    CHECK(strstr(body, "route del default dev wlan0") != NULL);
+    CHECK(strstr(body, "hostname") == NULL);
     unlink(log);
     unlink(resolv);
     CHECK(write_file(showp, show_same, strlen(show_same), 0644) == 0);
-    snprintf(cmd, sizeof cmd,
-             "interface=wlan0 ip=192.0.2.10 subnet=255.255.255.0 "
-             "router=192.0.2.1 dns=192.0.2.53 "
-             "PF_UDHCP_TEST=1 PF_IP_CMD='%s' PF_IP_LOG='%s' PF_RESOLV_PATH='%s' "
-             "PF_IP_SHOW='%s' sh tools/frame/udhcpc.script renew",
-             ipcmd, log, resolv, showp);
-    CHECK(system(cmd) == 0);
+    CHECK(run_hook(cmd, sizeof cmd, copy, one, "renew") == 0);
     CHECK(load_text(log, body, sizeof body) == 0);
     CHECK(strstr(body, "addr flush") == NULL);
     CHECK(strstr(body, "addr add") == NULL);
@@ -452,64 +659,57 @@ static void test_udhcpc(void) {
     CHECK(strstr(body, "nameserver 192.0.2.53\n") != NULL);
     unlink(log);
     CHECK(write_file(showp, show_other, strlen(show_other), 0644) == 0);
-    snprintf(cmd, sizeof cmd,
-             "interface=wlan0 ip=192.0.2.10 subnet=255.255.255.0 "
-             "router=192.0.2.1 dns=192.0.2.53 "
-             "PF_UDHCP_TEST=1 PF_IP_CMD='%s' PF_IP_LOG='%s' PF_RESOLV_PATH='%s' "
-             "PF_IP_SHOW='%s' sh tools/frame/udhcpc.script renew",
-             ipcmd, log, resolv, showp);
-    CHECK(system(cmd) == 0);
+    CHECK(run_hook(cmd, sizeof cmd, copy, one, "renew") == 0);
     CHECK(load_text(log, body, sizeof body) == 0);
     CHECK(strstr(body, "addr flush dev wlan0") != NULL);
     CHECK(strstr(body, "addr add 192.0.2.10/24 dev wlan0") != NULL);
     unlink(log);
     CHECK(write_file(showp, show_pre, strlen(show_pre), 0644) == 0);
-    snprintf(cmd, sizeof cmd,
-             "interface=wlan0 ip=192.0.2.10 subnet=255.255.255.0 "
-             "router=192.0.2.1 dns=192.0.2.53 "
-             "PF_UDHCP_TEST=1 PF_IP_CMD='%s' PF_IP_LOG='%s' PF_RESOLV_PATH='%s' "
-             "PF_IP_SHOW='%s' sh tools/frame/udhcpc.script renew",
-             ipcmd, log, resolv, showp);
-    CHECK(system(cmd) == 0);
+    CHECK(run_hook(cmd, sizeof cmd, copy, one, "renew") == 0);
     CHECK(load_text(log, body, sizeof body) == 0);
     CHECK(strstr(body, "addr flush dev wlan0") != NULL);
     CHECK(strstr(body, "addr add 192.0.2.10/24 dev wlan0") != NULL);
     unlink(log);
-    snprintf(cmd, sizeof cmd,
-             "interface=wlan0 ip=192.0.2.10 subnet=255.255.255.0 "
-             "router=192.0.2.1 dns=192.0.2.53 "
-             "PF_UDHCP_TEST=1 PF_IP_CMD='%s' PF_IP_LOG='%s' PF_RESOLV_PATH='%s' "
-             "PF_IP_SHOW= sh tools/frame/udhcpc.script renew",
-             ipcmd, log, resolv);
-    CHECK(system(cmd) == 0);
+    unlink(showp);
+    CHECK(run_hook(cmd, sizeof cmd, copy, one, "renew") == 0);
+    CHECK(load_text(log, body, sizeof body) == 0);
+    CHECK(strstr(body, "addr flush dev wlan0") != NULL);
+    CHECK(strstr(body, "addr add 192.0.2.10/24 dev wlan0") != NULL);
+    unlink(log);
+    CHECK(write_file(showp, show_two, strlen(show_two), 0644) == 0);
+    CHECK(run_hook(cmd, sizeof cmd, copy, one, "renew") == 0);
     CHECK(load_text(log, body, sizeof body) == 0);
     CHECK(strstr(body, "addr flush dev wlan0") != NULL);
     CHECK(strstr(body, "addr add 192.0.2.10/24 dev wlan0") != NULL);
     unlink(log);
     CHECK(write_file(showp, show_same, strlen(show_same), 0644) == 0);
-    snprintf(cmd, sizeof cmd,
-             "interface=wlan0 ip=192.0.2.10 subnet=255.255.255.0 "
-             "router=192.0.2.1 dns=192.0.2.53 "
-             "PF_UDHCP_TEST=1 PF_IP_CMD='%s' PF_IP_LOG='%s' PF_RESOLV_PATH='%s' "
-             "PF_IP_SHOW='%s' sh tools/frame/udhcpc.script bound",
-             ipcmd, log, resolv, showp);
-    CHECK(system(cmd) == 0);
+    CHECK(run_hook(cmd, sizeof cmd, copy, one, "bound") == 0);
     CHECK(load_text(log, body, sizeof body) == 0);
     CHECK(strstr(body, "addr flush dev wlan0") != NULL);
     CHECK(strstr(body, "addr add 192.0.2.10/24 dev wlan0") != NULL);
-    f = fopen("tools/frame/udhcpc.script", "r");
-    CHECK(f != NULL);
-    if (f) {
-        size_t n = fread(body, 1, sizeof body - 1, f);
-        fclose(f);
-        body[n] = 0;
-        CHECK(strstr(body, "hostname") == NULL);
-        CHECK(strstr(body, "ntp") == NULL);
+    unlink(log);
+    unlink(marker);
+    unlink(other);
+    if (write_marker_ip(marker_ip, marker) == 0) {
+        nw = snprintf(cmd, sizeof cmd,
+                      "PF_UDHCP_TEST=1 PF_IP_CMD='%s' PF_RESOLV_PATH='%s' "
+                      "interface=wlan0 ip=192.0.2.10 subnet=255.255.255.0 "
+                      "router=192.0.2.1 dns=192.0.2.53 sh '%s' bound",
+                      marker_ip, other, copy);
+        CHECK(nw > 0 && (size_t)nw < sizeof cmd);
+        if (nw > 0 && (size_t)nw < sizeof cmd) CHECK(system(cmd) == 0);
+        CHECK(access(marker, F_OK) != 0);
+        CHECK(access(other, F_OK) != 0);
+        CHECK(load_text(log, body, sizeof body) == 0);
+        CHECK(strstr(body, "addr flush dev wlan0") != NULL);
+        CHECK(strstr(body, "addr add 192.0.2.10/24 dev wlan0") != NULL);
+        CHECK(load_text(resolv, body, sizeof body) == 0);
+        CHECK(strstr(body, "nameserver 192.0.2.53\n") != NULL);
+    } else {
+        CHECK(0);
     }
-    if (access("/home/pixnbits/.local/bin/shellcheck", X_OK) == 0) {
-        snprintf(script, sizeof script, "/home/pixnbits/.local/bin/shellcheck tools/frame/udhcpc.script");
-        CHECK(system(script) == 0);
     }
+    shellcheck_udhcpc();
 }
 
 static void test_ca_pin(void) {

@@ -34,7 +34,7 @@ PF1007 Frame must apply the same change to `sdboot/stage2/pf-standalone.sh`. Thi
 
 `wpa-action.proposed.sh` is a proposed replacement for PF1007 Frame `sdboot/stage2/wpa-action.sh` (sha256 `150538d64e67cb1b61ccadefef01fdafff7012b1ef39f0e71549a791a40ee705`). The byte copy is `tests/wpa-action/frame-current.sh`. The device script runs `udhcpc` with `-q` and `-n`, so it takes one lease and exits. The address then stays on the interface past the lease (3600 s) and is never renewed.
 
-The proposal logs to `/run/pf1007-wpa-action.log`. The file is created mode 0600 and must be owned by root. A symlink, any other non-regular file, or a different owner is refused. Refused logging goes to `/dev/null`. udhcpc and deconfig output go to that same target. `PATH` is fixed to `/sbin:/usr/sbin:/bin:/usr/bin`. There is no environment test mode. The host test runs a copy with those lines substituted.
+The proposal logs to `/run/pf1007-wpa-action.log`. The file is created mode 0600 and must be owned by root. A symlink, any other non-regular file, or a different owner is refused. Refused logging goes to `/dev/null`. A regular root-owned log larger than 64 KB is truncated in place; the next line is `log truncated`. udhcpc and deconfig run with a clean environment (`env -i`, the fixed `PATH`, and `LC_ALL=C`) and their output goes to that same target. `PATH` is fixed to `/sbin:/usr/sbin:/bin:/usr/bin`. Owner checks use `stat`. There is no environment test mode. The host test runs a copy with those lines substituted.
 
 On `DISCONNECTED` it still runs `udhcpc.script deconfig`. On `CONNECTED` it starts one long-running client:
 
@@ -42,8 +42,8 @@ On `DISCONNECTED` it still runs `udhcpc.script deconfig`. On `CONNECTED` it star
 udhcpc -i wlan0 -s /usr/share/pf1007/udhcpc.script -p /run/pf1007-udhcpc.wlan0.pid -t 5 -b
 ```
 
-BusyBox 1.35 blocks until the first lease or five discovers, then daemonizes and keeps renewing, or retries when no lease arrives. A later `CONNECTED` or `DISCONNECTED` stops that pid only when `/proc/<pid>/comm` is `udhcpc`, the pidfile path is one argument, all four `Uid:` fields are 0, and `/proc/<pid>/exe` is `/bin/busybox`. The pidfile must be owned by root. Its path is `/run/pf1007-udhcpc.<ifname>.pid`.
+BusyBox 1.35 blocks until the first lease or five discovers, then daemonizes and keeps renewing, or retries when no lease arrives. A later `CONNECTED` or `DISCONNECTED` stops that pid only when `/proc/<pid>/comm` is `udhcpc`, the pidfile path is one argument, all four `Uid:` fields are 0, and `/proc/<pid>/exe` is `/bin/busybox` or that path with ` (deleted)`. A deleted exe is logged once. The pidfile must be owned by root. Its path is `/run/pf1007-udhcpc.<ifname>.pid`.
 
 The current device script still logs to `/tmp/wpa-action.log` until PF1007 Frame applies this proposal. PF1007 Frame must apply this to `sdboot/stage2/wpa-action.sh`. This repo cannot change the device script. `make test` runs `tools/frame/tests/wpa-action/run.sh` (no root, no network). The byte copy is left unchanged.
 
-`udhcpc.script` on `renew` skips the address flush and the add when the interface already has that address and prefix. A different address, a different prefix, or a failed `addr show` still flushes and adds. `bound` always flushes and adds.
+`udhcpc.script` has no environment test hooks. The host test runs a substituted copy. On `renew` it skips the address flush and the add only when `addr show` succeeds and the matching address is the only IPv4 address. Two or more IPv4 addresses, a different address, a different prefix, no address, or a failed `addr show` still flushes and adds. `bound` always flushes and adds.

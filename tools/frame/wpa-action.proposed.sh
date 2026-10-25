@@ -26,6 +26,7 @@ BB_EXE=/bin/busybox
 ROOT_UID=0
 STOP_POLLS=3
 UPTIME=/proc/uptime
+LOG_MAX=65536
 
 # 1..15 chars: a letter, then letters or digits. wlan0 matches.
 valid_ifname() {
@@ -53,15 +54,13 @@ valid_ifname() {
     return 0
 }
 
-# Numeric owner uid. Third field of ls -lnd (BusyBox ls -n).
+# Numeric owner uid from stat, or return 1.
 file_uid() {
-    line=$(ls -lnd -- "$1" 2>/dev/null) || return 1
-    set -f
-    # shellcheck disable=SC2086
-    set -- $line
-    set +f
-    [ -n "${3:-}" ] || return 1
-    printf '%s\n' "$3"
+    uid=$(stat -c %u -- "$1" 2>/dev/null) || return 1
+    case $uid in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    printf '%s\n' "$uid"
 }
 
 # Print a normalized pid (>= 2), or return 1 and print nothing.
@@ -96,7 +95,8 @@ read_pid() {
 }
 
 # comm is udhcpc, cmdline names the pidfile, every Uid field is root,
-# and exe is the busybox path. Any miss is not a match.
+# and exe is the busybox path or that path with " (deleted)".
+# exe_deleted is 1 when the deleted form matched.
 same_udhcpc() {
     cfile=$PROC/$1/comm
     afile=$PROC/$1/cmdline
@@ -127,7 +127,15 @@ same_udhcpc() {
     [ "$3" = "$ROOT_UID" ] || return 1
     [ "$4" = "$ROOT_UID" ] || return 1
     exe=$(readlink "$efile" 2>/dev/null) || return 1
-    [ "$exe" = "$BB_EXE" ] || return 1
+    if [ "$exe" = "$BB_EXE" ]; then
+        exe_deleted=0
+        return 0
+    fi
+    if [ "$exe" = "$BB_EXE (deleted)" ]; then
+        exe_deleted=1
+        return 0
+    fi
+    return 1
 }
 
 # External kill: the shell builtin does not search PATH, so a host test
@@ -143,9 +151,13 @@ stop_udhcpc() {
         rm -f "$pidf"
         return 0
     fi
+    exe_deleted=0
     if ! same_udhcpc "$pid" "$pidf"; then
         rm -f "$pidf"
         return 0
+    fi
+    if [ "$exe_deleted" -eq 1 ]; then
+        printf '%s udhcpc %s exe deleted\n' "$(stamp)" "$pid" >> "$LOGF"
     fi
     env kill -s TERM "$pid" 2>/dev/null || kill -s TERM "$pid" 2>/dev/null || true
     i=0
@@ -168,7 +180,8 @@ stamp() {
 }
 
 # Decide LOGF once. A symlink, a non-regular file, or a foreign owner is
-# refused. A missing file is created in a subshell so this umask stays put.
+# refused. A root-owned regular file larger than LOG_MAX bytes is truncated
+# in place. A missing file is created in a subshell so this umask stays put.
 open_log() {
     LOGF=/dev/null
     if [ -L "$L" ]; then
@@ -188,6 +201,14 @@ open_log() {
     if [ "$owner" != "$ROOT_UID" ]; then
         return
     fi
+    bytes=$(stat -c %s -- "$L" 2>/dev/null) || return
+    case $bytes in
+        ''|*[!0-9]*) return ;;
+    esac
+    if [ "$bytes" -gt "$LOG_MAX" ]; then
+        : > "$L" || return
+        printf '%s log truncated\n' "$(stamp)" >> "$L"
+    fi
     LOGF=$L
 }
 
@@ -205,19 +226,21 @@ fi
 
 PIDF=$RUN_DIR/pf1007-udhcpc.$1.pid
 
+# udhcpc builds the hook environment (interface, ip, subnet, router, dns).
+# Children inherit only the fixed PATH and LC_ALL=C.
 case "$2" in
     CONNECTED)
         printf '%s CONNECTED %s\n' "$(stamp)" "$1" >> "$LOGF"
         stop_udhcpc "$PIDF"
         # -b: daemonize after the first lease or after -t discovers, and keep
         # renewing or retrying. -q and -n are omitted; both would exit.
-        udhcpc -i "$1" -s "$S" -p "$PIDF" -t 5 -b >> "$LOGF" 2>&1
+        env -i PATH="$PATH" LC_ALL=C udhcpc -i "$1" -s "$S" -p "$PIDF" -t 5 -b >> "$LOGF" 2>&1
         printf 'udhcpc rc=%s\n' "$?" >> "$LOGF"
         ;;
     DISCONNECTED)
         printf '%s DISCONNECTED %s\n' "$(stamp)" "$1" >> "$LOGF"
         stop_udhcpc "$PIDF"
-        interface="$1" "$S" deconfig >> "$LOGF" 2>&1
+        env -i PATH="$PATH" LC_ALL=C interface="$1" "$S" deconfig >> "$LOGF" 2>&1
         ;;
 esac
 exit 0
