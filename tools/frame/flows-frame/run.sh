@@ -620,10 +620,105 @@ add06a() { settings || return 1; tap set.sources && want "05*" || return 1; tap 
 tbd() { case $1 in F1[6-9]|F2[016]) return 1;; esac; awk -v f="## $1 " 'index($0,f)==1{p=1;next} /^## F/{p=0} p&&/TBD-spec|\[v6\.9\]/{n++} END{exit !n}' "$FL"; }
 pend() { WHY="$1"; return 2; }
 # ---- flows: 0 pass, 1 fail (WHY), 2 pending (WHY)
-# F02: steps 1-2 (scanning states) are the known-failing part; 7-9 use the secured pf-test-net row
-f_F02() { firstboot || return 1; want 01 || return 1; cmd "$SCAN"; cmd "fault wifi connect ok"; tap start 0.3; local i s="" w=""
-  for i in 1 2 3 4 5 6 7 8 9 10; do CUR=$(scr); s+=" $CUR"; is "$CUR" 02-wifi-list-scanning && break; sleep 1; done; log "02 states:$s"
-  is "$CUR" 02-wifi-list-scanning || w="step 2: no 02-wifi-list-scanning (saw$s)"; want 02-wifi-list 20 || return 1
+# F02 (R23): step 1 empty cache via boothold; step 2 scanning is optional; step 3 list must stay off -scanning; 7-9 use the secured pf-test-net row
+f_F02() {
+  # Boothold keeps the boot splash up, so the passive pass has not run. Release,
+  # tap start on the first 01-welcome, and read that burst here. is() treats
+  # 02-wifi-list-* as 02-wifi-list, so step 3 compares the id exactly.
+  # The tty echoes every sent line into the pfsh output; the "" split keeps
+  # the echoed marker lines from matching F02POST / F02NO01.
+  local p="" x="" y="" body="" out="" post="" raw="" name="" s="" w="" first="" saw=0 st="" bg="" prev="" n=0 bgfail=0
+  uistart "firstboot,boothold" || return 1
+  case "$CUR" in
+    B0*|B1*|01*) log "held $CUR";;
+    *) WHY="held screen $CUR (want B0*, B1*, or 01*)"; log "$WHY"; return 1;;
+  esac
+  cmd "$SCAN"
+  cmd "fault wifi connect ok"
+  CUR=01-welcome
+  p=$(xy start) || { WHY="no target start on $CUR"; log "$WHY"; return 1; }
+  read -r x y <<<"$p"
+  case "$x$y" in
+    ''|*[!0-9]*) WHY="no target start on $CUR (xy '$p')"; log "$WHY"; return 1;;
+  esac
+  log "start xy $x $y (no query)"
+  body=$(cat <<'EOF'
+/tmp/hookc @SOCK@ release
+i=0
+r=
+while [ "$i" -lt 150 ]; do
+r=$(/tmp/hookc @SOCK@ query)
+printf '%s\n' "$r"
+printf '%s\n' "$r" | grep -q '"screen":"01-welcome"' && break
+sleep 0.1
+i=$((i+1))
+done
+ok=0
+printf '%s\n' "$r" | grep -q '"screen":"01-welcome"' && ok=1
+[ "$ok" = 1 ] && echo F02""POST
+[ "$ok" = 1 ] && /tmp/hookc @SOCK@ "tap @X@ @Y@"
+k=0
+while [ "$k" -lt 20 ]; do
+[ "$ok" = 1 ] && /tmp/hookc @SOCK@ query
+[ "$ok" = 1 ] && sleep 0.15
+k=$((k+1))
+done
+[ "$ok" = 0 ] && echo F02""NO01
+unset i r ok k
+EOF
+)
+  body=${body//@SOCK@/$S}
+  body=${body//@X@/$x}
+  body=${body//@Y@/$y}
+  out=$(fsh "$body" 60) || { WHY="fsh release/tap failed"; log "$WHY"; return 1; }
+  case "$out" in
+    *F02NO01*) WHY="release did not reach 01-welcome"; log "$WHY"; return 1;;
+  esac
+  case "$out" in
+    *F02POST*) ;;
+    *) WHY="release/tap did not run"; log "$WHY"; return 1;;
+  esac
+  post=${out#*F02POST}
+  raw=$(printf '%s\n' "$post" | grep -ao "$q" | cut -d'"' -f4 || true)
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    s+=" $name"
+    [ -z "$first" ] && first=$name
+    [ "$name" = 02-wifi-list-scanning ] && saw=1
+  done <<<"$raw"
+  [ -n "$first" ] || { WHY="no screen after tap start"; log "$WHY"; return 1; }
+  log "02 states:$s"
+  if [ "$first" = 02-wifi-list-looking ]; then
+    log "step 1: 02-wifi-list-looking"
+  elif [ "${REALAP:-0}" = 1 ]; then
+    w="step 1: no 02-wifi-list-looking (saw$s)"
+  else
+    log "step 1: fake scan finishes at once; 02-looking not observable"
+  fi
+  if [ "$saw" = 1 ]; then log "step 2: 02-wifi-list-scanning seen"
+  else log "step 2: 02-wifi-list-scanning absent"; fi
+  want 02-wifi-list 20 || return 1
+  if [ "$CUR" != 02-wifi-list ]; then
+    for n in $(seq 1 20); do
+      sleep 1
+      CUR=$(scr)
+      [ "$CUR" = 02-wifi-list ] && break
+    done
+  fi
+  [ "$CUR" = 02-wifi-list ] || { WHY="step 3: got $CUR"; log "$WHY"; return 1; }
+  for n in $(seq 0 24); do
+    st=$(scr)
+    [ "$st" = 02-wifi-list-scanning ] && bgfail=1
+    [ "$st" != "$prev" ] && bg+=" $st"
+    prev=$st
+    [ "$n" -lt 24 ] && sleep 0.5
+  done
+  log "02 states:$bg"
+  if [ "$bgfail" = 1 ]; then
+    log "background pass returned to 02-wifi-list-scanning"
+    if [ -n "$w" ]; then w="$w; background pass returned to 02-wifi-list-scanning"
+    else w="background pass returned to 02-wifi-list-scanning"; fi
+  fi
   netrow "$NETSSID"; want 03 || return 1; tap show; want 03 || return 1; txt example-pass-123; tap key.Connect 0.3; is "$CUR" 04 || is "$CUR" 04s || { WHY="Connect -> $CUR (spec 04)"; return 1; }
   want 04s 20 || return 1; [ -n "$w" ] && { WHY="$w; steps 7-9 ok"; return 1; }; return 0; }
 f_F05() { uistart || return 1; cmd "fault syno ok"; add06a || return 1; tap connect; want 06s 30 || return 1; cmd "fault clear"; tap continue; want "05*"; }
