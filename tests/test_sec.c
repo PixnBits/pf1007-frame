@@ -35,6 +35,7 @@
 int pf_fuzz_dns(const uint8_t *data, size_t size);
 int pf_fuzz_json(const uint8_t *data, size_t size);
 int pf_fuzz_url(const uint8_t *data, size_t size);
+int pf_fuzz_wpa(const uint8_t *data, size_t size);
 
 static int *g_n;
 static int *g_fail;
@@ -1182,6 +1183,8 @@ static void test_corpus(void) {
     n = replay_dir("tests/corpus/json", pf_fuzz_json, 1);
     CHECK(n >= 1);
     n = replay_dir("tests/corpus/url", pf_fuzz_url, 1);
+    CHECK(n >= 1);
+    n = replay_dir("tests/corpus/wpa", pf_fuzz_wpa, 1);
     CHECK(n >= 1);
 }
 

@@ -12,6 +12,8 @@ printf 'root:x:0:0::/:/bin/sh\n' > "$T/out/passwd-nouser"; printf 'pf1007:x:10x7
 mk "$T/out/passwd-me" "$T/out/wg-test.sh"; mk "$T/out/passwd-1007" "$T/out/wg-owner.sh"
 mk "$T/out/passwd-nouser" "$T/out/wg-nouser.sh"; mk "$T/out/passwd-bad" "$T/out/wg-baduid.sh"
 WL='^(ctrl_interface=DIR=/run/wpa_supplicant GROUP=pf1007|country=US|ap_scan=1|network=\{|\}|	ssid=([0-9a-f]{2}){1,32}|	key_mgmt=(NONE|WPA-PSK)|	psk=[0-9a-f]{64}|#wpa-gen [0-9]+ [0-9]+)$'
+HO='[ "$(wc -l < "$c")" -eq 3 ] && [ "$(grep -c "^#wpa-gen" "$c")" = 0 ]'
+Z0='[ "$(tail -n 1 "$c")" = "#wpa-gen 0 0" ]'
 P=0; F=0; R=$T/results.txt; echo "wpa-gen.sh $(sha256sum "$SRC" | cut -c1-64) busybox $(busybox | head -1 | cut -d' ' -f2) $(date)" > "$R"
 chk() { # name script input expect_rc expect_networks [extra-check-cmd]
   n=$1; o=$(mktemp -d "$T/out/d.XXXXXX"); chmod 700 "$o"; c="$o/wpa.conf"; e=${6:-true}
@@ -23,7 +25,24 @@ chk() { # name script input expect_rc expect_networks [extra-check-cmd]
 X=$T/fixtures; W=$T/out/wg-test.sh
 chk 01-valid "$W" "$X/01-valid" 0 2
 for f in 02-quoted-psk 03-injected-brace 04-extra-key 05-uppercase-hex 06-psk-31 08-duplicate-key 09-control-char 10-bad-keymgmt; do chk $f "$W" "$X/$f" 3 0; done
-chk 07-empty "$W" "$X/07-empty" 0 0
+chk 07-empty "$W" "$X/07-empty" 1 0 "$HO"
+# Exact header bytes. 07-empty is the zero-byte file. Missing creds stay exit 0 (case 18).
+printf '\n' > "$T/out/in-blank"; chmod 600 "$T/out/in-blank"
+printf 'v=1' > "$T/out/in-v1"; chmod 600 "$T/out/in-v1"
+printf 'v=1\n' > "$T/out/in-v1nl"; chmod 600 "$T/out/in-v1nl"
+printf 'v=1\n\n' > "$T/out/in-v1nn"; chmod 600 "$T/out/in-v1nn"
+printf 'v=2\n' > "$T/out/in-v2"; chmod 600 "$T/out/in-v2"
+printf 'v=1\r' > "$T/out/in-v1cr"; chmod 600 "$T/out/in-v1cr"
+printf ' v=1\n' > "$T/out/in-v1sp"; chmod 600 "$T/out/in-v1sp"
+printf 'v=1\njunk\n' > "$T/out/in-v1junk"; chmod 600 "$T/out/in-v1junk"
+chk 23-blank-first "$W" "$T/out/in-blank" 1 0 "$HO"
+chk 24-v1-nonewline "$W" "$T/out/in-v1" 0 0 "$Z0"
+chk 25-v1-newline "$W" "$T/out/in-v1nl" 0 0 "$Z0"
+chk 26-v1-extra-blank "$W" "$T/out/in-v1nn" 1 0 "$HO"
+chk 27-v2 "$W" "$T/out/in-v2" 1 0 "$HO"
+chk 28-v1-cr "$W" "$T/out/in-v1cr" 1 0 "$HO"
+chk 29-v1-space "$W" "$T/out/in-v1sp" 1 0 "$HO"
+chk 30-v1-junk "$W" "$T/out/in-v1junk" 1 0 "$HO"
 ln -sf "$X/01-valid" "$T/out/link.conf"; chk 11-symlink "$W" "$T/out/link.conf" 1 0 '[ "$(grep -c "^ctrl_interface=" "$c")" = 1 ]'
 chk 12-wrong-owner "$T/out/wg-owner.sh" "$X/01-valid" 1 0
 cp "$X/01-valid" "$T/out/m644"; chmod 644 "$T/out/m644"; chk 14-mode-0644 "$W" "$T/out/m644" 1 0

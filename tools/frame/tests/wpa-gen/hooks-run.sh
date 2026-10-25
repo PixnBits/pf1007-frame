@@ -1,9 +1,9 @@
 #!/bin/sh
 # shellcheck disable=SC2016
-# Repo test driver for tools/frame/wpa-gen.sh. The copied Frame files (wpa-gen.sh, run.sh, check.sh, fixtures/) are
-# never edited: (1) Frame's own run.sh is run unchanged from a scratch copy under $TMPDIR (fixtures chmod 600 there,
-# since git does not keep 0600); (2) the docs/HOOKS.md cases in hooks-cases/ + hooks-expect.txt are run against a
-# test copy of wpa-gen.sh with WANT_UID/DIR_UID set to this uid (same substitution Frame's run.sh uses).
+# Repo test driver for tools/frame/wpa-gen.sh. (1) run.sh is run from a scratch copy under $TMPDIR (fixtures chmod
+# 600 there, since git does not keep 0600). The zero-byte fixture expects exit 1. (2) the docs/HOOKS.md cases in
+# hooks-cases/ + hooks-expect.txt are run against a test copy of wpa-gen.sh with WANT_UID/DIR_UID set to this uid
+# (same substitution Frame's run.sh uses).
 # Per case: exit code, network count, whitelist, exact 3-line header (country=US; no update_config line), exact
 # block layout, per-block skip log line, no input values in logs/output. Exit non-zero on any failure.
 set -u
@@ -50,7 +50,10 @@ while IFS='|' read -r n rc nets lg; do
   case $n in # exact block layout as written
     h01-valid-psk) [ "$(sed -n '4,8p' "$out")" = "$(printf 'network={\n\tssid=%s\n\tkey_mgmt=WPA-PSK\n\tpsk=%s\n}' $S $P)" ] || why="$why layout";;
     h02-valid-none) [ "$(sed -n '4,7p' "$out")" = "$(printf 'network={\n\tssid=6f70656e\n\tkey_mgmt=NONE\n}')" ] || why="$why layout";;
-    h32-no-file) [ "$(cat "$out")" = "$HDR" ] || why="$why not-header-only";;
+    h31-no-v1-header|h32-no-file|h33-zero-byte|h34-blank-first|h37-v1-extra-blank|h38-v2|h39-v1-cr|h40-v1-space|h41-v1-junk)
+      [ "$(cat "$out")" = "$HDR" ] || why="$why not-header-only";;
+    h35-v1-nonewline|h36-v1-newline)
+      [ "$(tail -n 1 "$out")" = '#wpa-gen 0 0' ] || why="$why summary";;
   esac
   if [ -z "$why" ]; then pass=$((pass+1)); echo "ok   $n exit=$r"; else fail=$((fail+1)); echo "FAIL $n:$why"; fi
 done < "$H/hooks-expect.txt"
