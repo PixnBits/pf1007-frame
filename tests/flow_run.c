@@ -2393,6 +2393,122 @@ static int f01_empty_then_photo(char *why, size_t cap) {
     return -1;
 }
 
+static int tap_named_net(const char *ssid) {
+    int slot;
+    for (slot = 0; slot < 4; slot++) {
+        char key[32];
+        char id[16];
+        const char *name;
+        snprintf(key, sizeof key, "net[%d].name", slot);
+        name = pf_app_test_text(key);
+        if (!name || strcmp(name, ssid) != 0) continue;
+        snprintf(id, sizeof id, "net[%d]", slot);
+        return tap_id(id);
+    }
+    return -1;
+}
+
+static int wait_screen(const char *id, int rounds) {
+    int i;
+    for (i = 0; i < rounds; i++) {
+        if (strcmp(cur_screen(), id) == 0) return 0;
+        pump_ms(200);
+    }
+    return strcmp(cur_screen(), id) == 0 ? 0 : -1;
+}
+
+int flow_stale_key_ui(char *why, size_t cap) {
+    flow_t dummy;
+    struct sigaction sa;
+    if (!why || cap == 0) return 1;
+    why[0] = 0;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_alarm;
+    sigaction(SIGALRM, &sa, NULL);
+    alarm(90);
+    memset(&dummy, 0, sizeof dummy);
+    if (world_open(&dummy) != 0) {
+        snprintf(why, cap, "world setup failed");
+        return 1;
+    }
+    boot_ui();
+    if (go_wifi_list(0) != 0) {
+        snprintf(why, cap, "%s", g_act_err[0] ? g_act_err : "wifi list");
+        return 1;
+    }
+    if (tap_named_net("Smith Home") != 0) {
+        snprintf(why, cap, "Smith Home missed on %s", cur_screen());
+        return 1;
+    }
+    if (strcmp(cur_screen(), "03-wifi-password") != 0) {
+        snprintf(why, cap, "password screen got %s", cur_screen());
+        return 1;
+    }
+    pf_dev_input_text("wrong-pass-999");
+    if (!pf_app_test_wifi_pw_is("wrong-pass-999")) {
+        snprintf(why, cap, "wrong password not typed on %s", cur_screen());
+        return 1;
+    }
+    fake_wpa_set_mode(g_wpa, FAKE_WPA_WRONG);
+    if (tap_id("key.Connect") != 0) {
+        snprintf(why, cap, "Connect missed on %s", cur_screen());
+        return 1;
+    }
+    if (wait_screen("04e-wifi-wrong-password", 40) != 0) {
+        snprintf(why, cap, "genuine wrong key left %s", cur_screen());
+        return 1;
+    }
+    if (tap_id("back") != 0) {
+        snprintf(why, cap, "back missed on %s", cur_screen());
+        return 1;
+    }
+    if (wait_screen("02-wifi-list", 40) != 0) {
+        snprintf(why, cap, "back left %s", cur_screen());
+        return 1;
+    }
+    if (tap_named_net("Smith Home") != 0) {
+        snprintf(why, cap, "second Smith Home missed on %s", cur_screen());
+        return 1;
+    }
+    if (strcmp(cur_screen(), "03-wifi-password") != 0) {
+        snprintf(why, cap, "second password screen got %s", cur_screen());
+        return 1;
+    }
+    pf_dev_input_text("example-pass-123");
+    if (!pf_app_test_wifi_pw_is("example-pass-123")) {
+        snprintf(why, cap, "right password not typed on %s", cur_screen());
+        return 1;
+    }
+    fake_wpa_set_mode(g_wpa, FAKE_WPA_OK);
+    if (tap_id("key.Connect") != 0) {
+        snprintf(why, cap, "second Connect missed on %s", cur_screen());
+        return 1;
+    }
+    if (strcmp(cur_screen(), "04-wifi-connecting") != 0) {
+        snprintf(why, cap, "right connect left %s", cur_screen());
+        return 1;
+    }
+    if (fake_wpa_inject(g_wpa,
+                        "<3>WPA: 4-Way Handshake failed - pre-shared key may be incorrect\n") != 0 ||
+        fake_wpa_inject(g_wpa,
+                        "<3>CTRL-EVENT-SSID-TEMP-DISABLED id=0 ssid=\"Smith Home\" "
+                        "auth_failures=2 duration=20 reason=WRONG_KEY\n") != 0) {
+        snprintf(why, cap, "inject failed");
+        return 1;
+    }
+    pump_ms(200);
+    if (strcmp(cur_screen(), "04-wifi-connecting") != 0) {
+        snprintf(why, cap, "stale burst left %s", cur_screen());
+        return 1;
+    }
+    if (wait_screen("04s-wifi-connected", 40) != 0) {
+        snprintf(why, cap, "join finished on %s", cur_screen());
+        return 1;
+    }
+    alarm(0);
+    return 0;
+}
+
 int flow_run_one(const flow_t *f, int branch, char *why, size_t cap) {
     int idx[FLOW_STEPS];
     int nsteps, i;
