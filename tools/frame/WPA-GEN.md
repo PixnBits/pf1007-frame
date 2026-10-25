@@ -29,3 +29,17 @@ Skip only when the network the UI requested is the one already associated. `wifi
 Two guards stay unchanged. `wpa-gen` exit 2 keeps the previous file and does not reconfigure. A result with no usable `network=` block keeps the live config.
 
 PF1007 Frame must apply the same change to `sdboot/stage2/pf-standalone.sh`. This repo cannot change the device script. The pinned extract `pf-standalone-reapply.sh` is the older watcher and stays byte-pinned in the table above. `make test` runs `tools/frame/tests/reapply/run.sh`.
+
+## Proposed wpa_cli action script
+
+`wpa-action.proposed.sh` is a proposed replacement for PF1007 Frame `sdboot/stage2/wpa-action.sh` (sha256 `150538d64e67cb1b61ccadefef01fdafff7012b1ef39f0e71549a791a40ee705`). The byte copy is `tests/wpa-action/frame-current.sh`. The device script runs `udhcpc` with `-q` and `-n`, so it takes one lease and exits. The address then stays on the interface past the lease (3600 s) and is never renewed.
+
+The proposal keeps the same log, `/tmp/wpa-action.log`, and the same uptime-stamped `CONNECTED` and `DISCONNECTED` lines. On `DISCONNECTED` it still runs `udhcpc.script deconfig`. On `CONNECTED` it starts one long-running client:
+
+```sh
+udhcpc -i wlan0 -s /usr/share/pf1007/udhcpc.script -p /run/pf1007-udhcpc.wlan0.pid -t 5 -b
+```
+
+BusyBox 1.35 blocks until the first lease or five discovers, then daemonizes and keeps renewing, or retries when no lease arrives. A later `CONNECTED` or `DISCONNECTED` stops that pid only when `/proc/<pid>/comm` is `udhcpc` and the pidfile path is one of its arguments. The pidfile is `/run/pf1007-udhcpc.<ifname>.pid`.
+
+PF1007 Frame must apply this to `sdboot/stage2/wpa-action.sh`. This repo cannot change the device script. `make test` runs `tools/frame/tests/wpa-action/run.sh` (no root, no network). The byte copy is left unchanged.

@@ -49,10 +49,16 @@ Refresh is 900 s unless `refresh_s` says otherwise (1–86400), plus 0–60 s of
 
 `tools/frame/udhcpc.script` is installed to `out/frame/share/pf1007/udhcpc.script` (mode 0755). On the image that path is `/usr/share/pf1007/udhcpc.script`. It handles `deconfig`, `bound`, `renew`, and `leasefail`. It sets the address and prefix, the default route via the first router only, and `nameserver` lines. The resolv file is replaced atomically. It does not set a host name, start time sync, or add any other route.
 
-After association:
+After association, the device action script still runs the one-shot client until PF1007 Frame applies `tools/frame/wpa-action.proposed.sh`:
 
 ```sh
 udhcpc -i wlan0 -s /usr/share/pf1007/udhcpc.script -q -n -t 5
+```
+
+`-q` exits after one lease and `-n` exits when none arrives, so the address is kept past the lease. The proposed client stays up and renews:
+
+```sh
+udhcpc -i wlan0 -s /usr/share/pf1007/udhcpc.script -p /run/pf1007-udhcpc.wlan0.pid -t 5 -b
 ```
 
 busybox 1.35 has `udhcpc` and does not have `ntpd`. This script is the only writer of `/etc/resolv.conf` shipped here. `/etc` is RAM. The host test sets `PF_UDHCP_TEST=1` and refuses to run unless `PF_IP_CMD` points at a fake `ip`.
