@@ -340,16 +340,39 @@ static int listening_owned_by_us(const unsigned long *allow, int nallow) {
     return bad;
 }
 
+static int load_text(const char *path, char *body, size_t cap) {
+    FILE *f;
+    size_t n;
+    body[0] = 0;
+    f = fopen(path, "r");
+    if (!f) return -1;
+    n = fread(body, 1, cap - 1, f);
+    fclose(f);
+    body[n] = 0;
+    return 0;
+}
+
 static void test_udhcpc(void) {
     char dir[] = "/tmp/pf1007-udhcp-XXXXXX";
-    char ipcmd[256], log[256], resolv[256], script[512];
-    char cmd[1600];
+    char ipcmd[256], log[256], resolv[256], showp[256], script[512];
+    char cmd[4096];
     char body[4096];
     FILE *f;
     const char *fake =
         "#!/bin/sh\n"
         "printf '%s\\n' \"$*\" >> \"$PF_IP_LOG\"\n"
+        "if [ \"$1\" = \"addr\" ] && [ \"$2\" = \"show\" ]; then\n"
+        "    if [ -n \"${PF_IP_SHOW:-}\" ] && [ -f \"$PF_IP_SHOW\" ]; then\n"
+        "        cat \"$PF_IP_SHOW\"\n"
+        "    fi\n"
+        "fi\n"
         "exit 0\n";
+    const char *show_same =
+        "    inet 192.0.2.10/24 brd 192.0.2.255 scope global wlan0\n";
+    const char *show_other =
+        "    inet 192.0.2.11/24 brd 192.0.2.255 scope global wlan0\n";
+    const char *show_pre =
+        "    inet 192.0.2.10/25 brd 192.0.2.127 scope global wlan0\n";
     if (!mkdtemp(dir)) {
         CHECK(0);
         return;
@@ -357,6 +380,7 @@ static void test_udhcpc(void) {
     snprintf(ipcmd, sizeof ipcmd, "%s/ip", dir);
     snprintf(log, sizeof log, "%s/log", dir);
     snprintf(resolv, sizeof resolv, "%s/resolv.conf", dir);
+    snprintf(showp, sizeof showp, "%s/show", dir);
     CHECK(write_file(ipcmd, fake, strlen(fake), 0755) == 0);
     chmod(ipcmd, 0755);
     snprintf(cmd, sizeof cmd, "PF_UDHCP_TEST=1 PF_IP_CMD= sh tools/frame/udhcpc.script bound");
@@ -410,6 +434,69 @@ static void test_udhcpc(void) {
         CHECK(strstr(body, "route del default dev wlan0") != NULL);
         CHECK(strstr(body, "hostname") == NULL);
     }
+    unlink(log);
+    unlink(resolv);
+    CHECK(write_file(showp, show_same, strlen(show_same), 0644) == 0);
+    snprintf(cmd, sizeof cmd,
+             "interface=wlan0 ip=192.0.2.10 subnet=255.255.255.0 "
+             "router=192.0.2.1 dns=192.0.2.53 "
+             "PF_UDHCP_TEST=1 PF_IP_CMD='%s' PF_IP_LOG='%s' PF_RESOLV_PATH='%s' "
+             "PF_IP_SHOW='%s' sh tools/frame/udhcpc.script renew",
+             ipcmd, log, resolv, showp);
+    CHECK(system(cmd) == 0);
+    CHECK(load_text(log, body, sizeof body) == 0);
+    CHECK(strstr(body, "addr flush") == NULL);
+    CHECK(strstr(body, "addr add") == NULL);
+    CHECK(strstr(body, "route replace default via 192.0.2.1 dev wlan0") != NULL);
+    CHECK(load_text(resolv, body, sizeof body) == 0);
+    CHECK(strstr(body, "nameserver 192.0.2.53\n") != NULL);
+    unlink(log);
+    CHECK(write_file(showp, show_other, strlen(show_other), 0644) == 0);
+    snprintf(cmd, sizeof cmd,
+             "interface=wlan0 ip=192.0.2.10 subnet=255.255.255.0 "
+             "router=192.0.2.1 dns=192.0.2.53 "
+             "PF_UDHCP_TEST=1 PF_IP_CMD='%s' PF_IP_LOG='%s' PF_RESOLV_PATH='%s' "
+             "PF_IP_SHOW='%s' sh tools/frame/udhcpc.script renew",
+             ipcmd, log, resolv, showp);
+    CHECK(system(cmd) == 0);
+    CHECK(load_text(log, body, sizeof body) == 0);
+    CHECK(strstr(body, "addr flush dev wlan0") != NULL);
+    CHECK(strstr(body, "addr add 192.0.2.10/24 dev wlan0") != NULL);
+    unlink(log);
+    CHECK(write_file(showp, show_pre, strlen(show_pre), 0644) == 0);
+    snprintf(cmd, sizeof cmd,
+             "interface=wlan0 ip=192.0.2.10 subnet=255.255.255.0 "
+             "router=192.0.2.1 dns=192.0.2.53 "
+             "PF_UDHCP_TEST=1 PF_IP_CMD='%s' PF_IP_LOG='%s' PF_RESOLV_PATH='%s' "
+             "PF_IP_SHOW='%s' sh tools/frame/udhcpc.script renew",
+             ipcmd, log, resolv, showp);
+    CHECK(system(cmd) == 0);
+    CHECK(load_text(log, body, sizeof body) == 0);
+    CHECK(strstr(body, "addr flush dev wlan0") != NULL);
+    CHECK(strstr(body, "addr add 192.0.2.10/24 dev wlan0") != NULL);
+    unlink(log);
+    snprintf(cmd, sizeof cmd,
+             "interface=wlan0 ip=192.0.2.10 subnet=255.255.255.0 "
+             "router=192.0.2.1 dns=192.0.2.53 "
+             "PF_UDHCP_TEST=1 PF_IP_CMD='%s' PF_IP_LOG='%s' PF_RESOLV_PATH='%s' "
+             "PF_IP_SHOW= sh tools/frame/udhcpc.script renew",
+             ipcmd, log, resolv);
+    CHECK(system(cmd) == 0);
+    CHECK(load_text(log, body, sizeof body) == 0);
+    CHECK(strstr(body, "addr flush dev wlan0") != NULL);
+    CHECK(strstr(body, "addr add 192.0.2.10/24 dev wlan0") != NULL);
+    unlink(log);
+    CHECK(write_file(showp, show_same, strlen(show_same), 0644) == 0);
+    snprintf(cmd, sizeof cmd,
+             "interface=wlan0 ip=192.0.2.10 subnet=255.255.255.0 "
+             "router=192.0.2.1 dns=192.0.2.53 "
+             "PF_UDHCP_TEST=1 PF_IP_CMD='%s' PF_IP_LOG='%s' PF_RESOLV_PATH='%s' "
+             "PF_IP_SHOW='%s' sh tools/frame/udhcpc.script bound",
+             ipcmd, log, resolv, showp);
+    CHECK(system(cmd) == 0);
+    CHECK(load_text(log, body, sizeof body) == 0);
+    CHECK(strstr(body, "addr flush dev wlan0") != NULL);
+    CHECK(strstr(body, "addr add 192.0.2.10/24 dev wlan0") != NULL);
     f = fopen("tools/frame/udhcpc.script", "r");
     CHECK(f != NULL);
     if (f) {

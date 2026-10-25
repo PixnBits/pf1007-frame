@@ -1,6 +1,8 @@
 #!/bin/sh
 # Hermetic wpa_cli action-script tests. No network, no root, no real udhcpc.
 # Placeholder names only. Nothing here is a real network.
+# The action script is not configured by environment variables. Each case
+# runs a temp copy whose fixed assignment lines have been substituted.
 set -u
 H=$(cd "$(dirname "$0")" && pwd)
 PROP=$H/../../wpa-action.proposed.sh
@@ -8,14 +10,14 @@ CUR=$H/frame-current.sh
 fail=0
 pass=0
 REAL_PID=
-PF_PROC_OVERRIDE=
 host_pf_sum=
 host_log_sum=
+HOST_LOG=/run/pf1007-wpa-action.log
 if [ -f /run/pf1007-udhcpc.wlan0.pid ]; then
     host_pf_sum=$(sha256sum /run/pf1007-udhcpc.wlan0.pid | awk 'NR==1 { print $1 }')
 fi
-if [ -f /tmp/wpa-action.log ]; then
-    host_log_sum=$(sha256sum /tmp/wpa-action.log | awk 'NR==1 { print $1 }')
+if [ -f "$HOST_LOG" ]; then
+    host_log_sum=$(sha256sum "$HOST_LOG" | awk 'NR==1 { print $1 }')
 fi
 T=$(mktemp -d "${TMPDIR:-/tmp}/wpa-action.XXXXXX") || exit 1
 
@@ -44,7 +46,11 @@ report() {
 
 detail() {
     printf '%s\n' "--- log ---"
-    cat "$LOG" 2>/dev/null || true
+    if [ -f "$LOG" ] && [ ! -L "$LOG" ]; then
+        cat "$LOG" 2>/dev/null || true
+    else
+        printf '%s\n' "(log not a regular file)"
+    fi
     printf '%s\n' "--- udhcpc ---"
     cat "$UDHCPC_ARGV" 2>/dev/null || true
     printf '%s\n' "--- kill ---"
@@ -62,19 +68,39 @@ LOG=$T/wpa-action.log
 UDHCPC_ARGV=$T/udhcpc.argv
 KILL_LOG=$T/kill.log
 DECONFIG_LOG=$T/deconfig.log
+UMASK_LOG=$T/umask.log
+DECOY_LOG=$T/decoy.log
 SCRIPT=$T/udhcpc.script
-mkdir -p "$BIN" "$RUN" "$FAKE_PROC"
+COPY=$T/wpa-action.copy
+UPTIME_FILE=$T/uptime
+FAKE_BB=$T/fake-busybox
+DECOY=$T/decoy
+SAFE_PATH="$BIN:/usr/bin:/bin"
+MY_UID=$(id -u)
+OTHER_UID=65534
+if [ "$MY_UID" -eq 65534 ]; then
+    OTHER_UID=65533
+fi
+mkdir -p "$BIN" "$RUN" "$FAKE_PROC" "$DECOY"
 : > "$LOG"
 : > "$UDHCPC_ARGV"
 : > "$KILL_LOG"
 : > "$DECONFIG_LOG"
+: > "$UMASK_LOG"
+: > "$DECOY_LOG"
+printf '123.45 0.00\n' > "$UPTIME_FILE"
+printf '#!/bin/sh\nexit 0\n' > "$FAKE_BB"
+chmod 755 "$FAKE_BB"
 printf '100\n' > "$FAKE_PROC/nextid"
 
-export FAKE_PROC UDHCPC_ARGV KILL_LOG DECONFIG_LOG RUN
+export FAKE_PROC UDHCPC_ARGV KILL_LOG DECONFIG_LOG RUN UMASK_LOG FAKE_BB MY_UID DECOY_LOG
 
 cat > "$BIN/udhcpc" << 'EOF'
 #!/bin/sh
 printf '%s\n' "$*" >> "$UDHCPC_ARGV"
+umask > "$UMASK_LOG"
+printf '%s\n' 'out-marker'
+printf '%s\n' 'err-marker' >&2
 pidfile=
 prev=
 for a in "$@"; do
@@ -97,6 +123,14 @@ printf '%s\000' udhcpc >> "$FAKE_PROC/$n/cmdline"
 for a in "$@"; do
     printf '%s\000' "$a" >> "$FAKE_PROC/$n/cmdline"
 done
+printf 'Uid:\t%s\t%s\t%s\t%s\n' "$MY_UID" "$MY_UID" "$MY_UID" "$MY_UID" > "$FAKE_PROC/$n/status"
+ln -s "$FAKE_BB" "$FAKE_PROC/$n/exe"
+exit 0
+EOF
+
+cat > "$DECOY/udhcpc" << 'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "$DECOY_LOG"
 exit 0
 EOF
 
@@ -168,47 +202,153 @@ else
 fi
 exit 0
 EOF
-chmod 755 "$BIN/udhcpc" "$BIN/kill" "$SCRIPT"
+chmod 755 "$BIN/udhcpc" "$BIN/kill" "$DECOY/udhcpc" "$SCRIPT"
+
+# sed one anchored assignment. Fail if the new line is not present once.
+apply_sub() {
+    old=$1
+    new=$2
+    pat=$(printf '%s\n' "$old" | sed 's/[.]/\\./g')
+    repl=$(printf '%s\n' "$new" | sed 's/[&|\\]/\\&/g')
+    tmp=$COPY.next
+    # shellcheck disable=SC2016
+    if ! sed "s|^${pat}\$|${repl}|" "$COPY" > "$tmp"; then
+        printf 'FAIL sed %s\n' "$old" >&2
+        exit 1
+    fi
+    mv "$tmp" "$COPY"
+    c=$(grep -c -x -F -- "$new" "$COPY" || true)
+    if [ "${c:-0}" -ne 1 ]; then
+        printf 'FAIL substitution count %s for %s\n' "${c:-0}" "$new" >&2
+        exit 1
+    fi
+    if [ "$old" != "$new" ]; then
+        c=$(grep -c -x -F -- "$old" "$COPY" || true)
+        if [ "${c:-0}" -ne 0 ]; then
+            printf 'FAIL old line remains: %s\n' "$old" >&2
+            exit 1
+        fi
+    fi
+}
+
+# make_copy VAR=value ... overrides the fixed lines. Unset vars keep defaults.
+make_copy() {
+    path_v="$BIN:/sbin:/usr/sbin:/bin:/usr/bin"
+    run_v=$RUN
+    proc_v=$FAKE_PROC
+    s_v=$SCRIPT
+    l_v=$LOG
+    bb_v=$FAKE_BB
+    uid_v=$MY_UID
+    polls_v=1
+    up_v=$UPTIME_FILE
+    for spec in "$@"; do
+        key=${spec%%=*}
+        val=${spec#*=}
+        case $key in
+            PATH) path_v=$val ;;
+            RUN_DIR) run_v=$val ;;
+            PROC) proc_v=$val ;;
+            S) s_v=$val ;;
+            L) l_v=$val ;;
+            BB_EXE) bb_v=$val ;;
+            ROOT_UID) uid_v=$val ;;
+            STOP_POLLS) polls_v=$val ;;
+            UPTIME) up_v=$val ;;
+            *)
+                printf 'FAIL unknown override %s\n' "$key" >&2
+                exit 1
+                ;;
+        esac
+    done
+    cp "$PROP" "$COPY"
+    apply_sub 'PATH=/sbin:/usr/sbin:/bin:/usr/bin' "PATH=$path_v"
+    apply_sub 'RUN_DIR=/run' "RUN_DIR=$run_v"
+    apply_sub 'PROC=/proc' "PROC=$proc_v"
+    apply_sub 'S=/usr/share/pf1007/udhcpc.script' "S=$s_v"
+    apply_sub 'L=/run/pf1007-wpa-action.log' "L=$l_v"
+    apply_sub 'BB_EXE=/bin/busybox' "BB_EXE=$bb_v"
+    apply_sub 'ROOT_UID=0' "ROOT_UID=$uid_v"
+    apply_sub 'STOP_POLLS=3' "STOP_POLLS=$polls_v"
+    apply_sub 'UPTIME=/proc/uptime' "UPTIME=$up_v"
+    if ! sh -n "$COPY"; then
+        printf 'FAIL copy does not parse\n' >&2
+        exit 1
+    fi
+}
+
+# A copy whose ROOT_UID is not the uid that owns files this test creates.
+foreign_root_copy() {
+    if [ "$MY_UID" -eq 0 ]; then
+        make_copy
+    else
+        make_copy ROOT_UID=0
+    fi
+}
+
+chown_foreign() {
+    if [ "$MY_UID" -eq 0 ]; then
+        chown 65534 -- "$1" || {
+            printf 'FAIL chown %s\n' "$1" >&2
+            exit 1
+        }
+    fi
+}
 
 reset_case() {
     : > "$UDHCPC_ARGV"
     : > "$KILL_LOG"
     : > "$DECONFIG_LOG"
-    : > "$LOG"
+    : > "$UMASK_LOG"
+    : > "$DECOY_LOG"
     : > "$T/out"
     : > "$T/err"
     rm -rf "$FAKE_PROC"
     mkdir -p "$FAKE_PROC" "$RUN"
     printf '100\n' > "$FAKE_PROC/nextid"
     rm -f "$RUN"/pf1007-udhcpc.*.pid
+    if [ -L "$LOG" ] || [ ! -d "$LOG" ]; then
+        rm -f "$LOG"
+    else
+        rm -rf "$LOG"
+    fi
+    : > "$LOG"
+    make_copy
 }
 
 invoke() {
     ifn=$1
-    ev=$2
-    polls=${3-}
-    proc_root=$FAKE_PROC
-    if [ -n "$PF_PROC_OVERRIDE" ]; then
-        proc_root=$PF_PROC_OVERRIDE
+    ev=${2-}
+    narg=$#
+    cpath=$SAFE_PATH
+    if [ "$narg" -ge 3 ]; then
+        cpath=$3
     fi
-    if [ -n "$polls" ]; then
-        PF_UDHCPC_STOP_POLLS=$polls \
-            PF_WPA_ACTION_TEST=1 \
-            PF_RUN_DIR="$RUN" \
-            PF_PROC="$proc_root" \
-            PF_UDHCPC_SCRIPT="$SCRIPT" \
-            PF_WPA_ACTION_LOG="$LOG" \
-            PATH="$BIN:$PATH" \
-            sh "$PROP" "$ifn" "$ev" >"$T/out" 2>"$T/err"
+    if [ "$narg" -ge 2 ]; then
+        PATH="$cpath" sh "$COPY" "$ifn" "$ev" >"$T/out" 2>"$T/err"
     else
-        PF_WPA_ACTION_TEST=1 \
-            PF_RUN_DIR="$RUN" \
-            PF_PROC="$proc_root" \
-            PF_UDHCPC_SCRIPT="$SCRIPT" \
-            PF_WPA_ACTION_LOG="$LOG" \
-            PATH="$BIN:$PATH" \
-            sh "$PROP" "$ifn" "$ev" >"$T/out" 2>"$T/err"
+        PATH="$cpath" sh "$COPY" "$ifn" >"$T/out" 2>"$T/err"
     fi
+}
+
+invoke_bounded() {
+    ifn=$1
+    ev=$2
+    PATH="$SAFE_PATH" sh "$COPY" "$ifn" "$ev" >"$T/out" 2>"$T/err" &
+    child=$!
+    i=0
+    while [ "$i" -lt 30 ]; do
+        if ! /bin/kill -0 "$child" 2>/dev/null; then
+            wait "$child"
+            return $?
+        fi
+        sleep 0.1
+        i=$((i + 1))
+    done
+    /bin/kill -s TERM "$child" 2>/dev/null || true
+    /bin/kill -s KILL "$child" 2>/dev/null || true
+    wait "$child" 2>/dev/null || true
+    return 99
 }
 
 pidf_for() {
@@ -240,6 +380,12 @@ plant_proc() {
     for a in "$@"; do
         printf '%s\000' "$a" >> "$FAKE_PROC/$ppid/cmdline"
     done
+    printf 'Uid:\t%s\t%s\t%s\t%s\n' "$MY_UID" "$MY_UID" "$MY_UID" "$MY_UID" > "$FAKE_PROC/$ppid/status"
+    ln -sfn "$FAKE_BB" "$FAKE_PROC/$ppid/exe"
+}
+
+sha1_of() {
+    sha256sum "$1" | awk 'NR==1 { print $1 }'
 }
 
 # $1 name, $2 proc dir that must still exist (or "-")
@@ -261,6 +407,31 @@ expect_stale() {
     grep -F -x -q 'args=deconfig' "$DECONFIG_LOG" || why="$why deconfig"
     grep -F -x -q 'interface=wlan0' "$DECONFIG_LOG" || why="$why iface"
     if [ "$keep" != "-" ] && [ ! -d "$keep" ]; then
+        why="$why proc-removed"
+    fi
+    if [ -n "$why" ]; then
+        report 1 "$name" "$why
+$(detail)"
+    else
+        report 0 "$name"
+    fi
+}
+
+no_kill_case() {
+    name=$1
+    keep=$2
+    : > "$KILL_LOG"
+    : > "$UDHCPC_ARGV"
+    : > "$DECONFIG_LOG"
+    invoke wlan0 DISCONNECTED
+    rc=$?
+    why=
+    [ "$rc" -eq 0 ] || why="$why rc=$rc"
+    if [ -s "$KILL_LOG" ]; then
+        why="$why killed"
+    fi
+    [ ! -e "$RUN/pf1007-udhcpc.wlan0.pid" ] || why="$why pidfile"
+    if [ -n "$keep" ] && [ ! -d "$keep" ]; then
         why="$why proc-removed"
     fi
     if [ -n "$why" ]; then
@@ -300,14 +471,70 @@ else
     report 1 proposed-command-line
 fi
 
-if grep -F -q 'RUN_DIR=/run' "$PROP" \
-    && grep -F -q 'PROC=/proc' "$PROP" \
-    && grep -F -q 'S=/usr/share/pf1007/udhcpc.script' "$PROP" \
-    && grep -F -q 'L=/tmp/wpa-action.log' "$PROP" \
-    && grep -F -q 'PF_WPA_ACTION_TEST' "$PROP"; then
-    report 0 fixed-paths
+why=
+if grep -F -q 'PF_' "$PROP"; then
+    why="$why pf-underscore"
+fi
+if grep -F -q 'PF_WPA_ACTION_TEST' "$PROP"; then
+    why="$why test-mode-name"
+fi
+while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    c=$(grep -c -x -F -- "$line" "$PROP" || true)
+    if [ "${c:-0}" -ne 1 ]; then
+        why="$why [$line]=${c:-0}"
+    fi
+done << 'EOF'
+PATH=/sbin:/usr/sbin:/bin:/usr/bin
+export PATH
+RUN_DIR=/run
+PROC=/proc
+S=/usr/share/pf1007/udhcpc.script
+L=/run/pf1007-wpa-action.log
+BB_EXE=/bin/busybox
+ROOT_UID=0
+STOP_POLLS=3
+UPTIME=/proc/uptime
+EOF
+if [ -n "$why" ]; then
+    report 1 shipped-no-test-env "$why"
 else
-    report 1 fixed-paths
+    report 0 shipped-no-test-env
+fi
+
+reset_case
+why=
+n=0
+while IFS= read -r line || [ -n "$line" ]; do
+    first=${line%"${line#?}"}
+    if [ -z "$line" ] || [ "$first" = '#' ]; then
+        continue
+    fi
+    n=$((n + 1))
+    case $n in
+        1) [ "$line" = 'LC_ALL=C' ] || why="$why first" ;;
+        2) [ "$line" = 'export LC_ALL' ] || why="$why second" ;;
+        3) [ "$line" = 'PATH=/sbin:/usr/sbin:/bin:/usr/bin' ] || why="$why third" ;;
+        4) [ "$line" = 'export PATH' ] || why="$why fourth" ;;
+    esac
+    [ "$n" -eq 4 ] && break
+done < "$PROP"
+[ "$n" -eq 4 ] || why="$why short"
+: > "$DECOY_LOG"
+: > "$UDHCPC_ARGV"
+invoke wlan0 CONNECTED "$DECOY:/usr/bin:/bin"
+rc=$?
+pidf=$(pidf_for wlan0)
+want="-i wlan0 -s $SCRIPT -p $pidf -t 5 -b"
+got=$(tail -n 1 "$UDHCPC_ARGV" 2>/dev/null || true)
+[ "$rc" -eq 0 ] || why="$why rc=$rc"
+[ "$got" = "$want" ] || why="$why argv"
+[ ! -s "$DECOY_LOG" ] || why="$why decoy"
+if [ -n "$why" ]; then
+    report 1 path-set "$why
+$(detail)"
+else
+    report 0 path-set
 fi
 
 reset_case
@@ -511,7 +738,7 @@ pid1=$(cat "$pidf")
 printf 'x\n' > "$FAKE_PROC/ignore-term"
 : > "$KILL_LOG"
 : > "$UDHCPC_ARGV"
-invoke wlan0 CONNECTED 1
+invoke wlan0 CONNECTED
 rc=$?
 pid2=$(cat "$pidf" 2>/dev/null || true)
 why=
@@ -577,13 +804,7 @@ invoke wlan0 connected
 rc=$?
 [ "$rc" -eq 0 ] || why="$why rc-lower"
 [ ! -s "$LOG" ] || why="$why log-lower"
-PF_WPA_ACTION_TEST=1 \
-    PF_RUN_DIR="$RUN" \
-    PF_PROC="$FAKE_PROC" \
-    PF_UDHCPC_SCRIPT="$SCRIPT" \
-    PF_WPA_ACTION_LOG="$LOG" \
-    PATH="$BIN:$PATH" \
-    sh "$PROP" wlan0 >"$T/out" 2>"$T/err"
+invoke wlan0
 rc=$?
 [ "$rc" -eq 0 ] || why="$why rc-missing-event"
 [ ! -s "$LOG" ] || why="$why log-missing-event"
@@ -594,59 +815,205 @@ else
     report 0 unknown-event
 fi
 
-refuse_one() {
-    rname=$1
-    shift
-    : > "$UDHCPC_ARGV"
-    : > "$T/err"
-    # shellcheck disable=SC2086
-    env "$@" sh "$PROP" wlan0 CONNECTED >"$T/out" 2>"$T/err"
-    rc=$?
-    why=
-    [ "$rc" -eq 1 ] || why="$why rc=$rc"
-    grep -F -q 'wpa-action: test mode requires PF_RUN_DIR and PF_PROC' "$T/err" || why="$why stderr"
-    [ ! -s "$UDHCPC_ARGV" ] || why="$why udhcpc"
-    if [ -n "$why" ]; then
-        report 1 "$rname" "$why
+reset_case
+target=$T/log-target
+printf 'unchanged-target\n' > "$target"
+sum=$(sha1_of "$target")
+rm -f "$LOG"
+ln -s "$target" "$LOG"
+: > "$UDHCPC_ARGV"
+invoke wlan0 CONNECTED
+rc=$?
+now=$(sha1_of "$target")
+why=
+[ "$rc" -eq 0 ] || why="$why rc=$rc"
+[ "$now" = "$sum" ] || why="$why changed"
+[ -s "$UDHCPC_ARGV" ] || why="$why no-udhcpc"
+if grep -F -q 'out-marker' "$target" || grep -F -q 'CONNECTED' "$target"; then
+    why="$why wrote-target"
+fi
+if [ -n "$why" ]; then
+    report 1 log-symlink-refused "$why
 $(detail)"
-    else
-        report 0 "$rname"
-    fi
-}
+else
+    report 0 log-symlink-refused
+fi
 
-refuse_one test-mode-refuses-unset \
-    -u PF_RUN_DIR -u PF_PROC -u PF_UDHCPC_SCRIPT -u PF_WPA_ACTION_LOG \
-    PF_WPA_ACTION_TEST=1 PATH="$BIN:$PATH"
-refuse_one test-mode-refuses-no-run-dir \
-    -u PF_RUN_DIR \
-    PF_WPA_ACTION_TEST=1 PF_PROC="$FAKE_PROC" PATH="$BIN:$PATH"
-refuse_one test-mode-refuses-no-proc \
-    -u PF_PROC \
-    PF_WPA_ACTION_TEST=1 PF_RUN_DIR="$RUN" PATH="$BIN:$PATH"
-refuse_one test-mode-refuses-empty \
-    PF_WPA_ACTION_TEST=1 PF_RUN_DIR= PF_PROC= PATH="$BIN:$PATH"
-host_why=
-if [ -z "$host_pf_sum" ]; then
-    if [ -e /run/pf1007-udhcpc.wlan0.pid ]; then
-        host_why="$host_why created-pidfile"
-    fi
-else
-    now=$(sha256sum /run/pf1007-udhcpc.wlan0.pid | awk 'NR==1 { print $1 }')
-    [ "$now" = "$host_pf_sum" ] || host_why="$host_why pidfile-changed"
+reset_case
+why=
+rm -rf "$LOG"
+mkdir "$LOG"
+: > "$UDHCPC_ARGV"
+invoke_bounded wlan0 CONNECTED
+rc=$?
+[ "$rc" -eq 0 ] || why="$why dir-rc=$rc"
+[ -s "$UDHCPC_ARGV" ] || why="$why dir-no-udhcpc"
+if find "$LOG" -mindepth 1 -print | grep -q .; then
+    why="$why dir-wrote"
 fi
-if [ -z "$host_log_sum" ]; then
-    if [ -e /tmp/wpa-action.log ]; then
-        host_why="$host_why created-log"
-    fi
+if command -v mkfifo >/dev/null 2>&1; then
+    rm -rf "$LOG"
+    mkfifo "$LOG"
+    : > "$UDHCPC_ARGV"
+    invoke_bounded wlan0 CONNECTED
+    rc=$?
+    [ "$rc" -eq 0 ] || why="$why fifo-rc=$rc"
+    [ -s "$UDHCPC_ARGV" ] || why="$why fifo-no-udhcpc"
+    [ -p "$LOG" ] || why="$why fifo-kind"
 else
-    now=$(sha256sum /tmp/wpa-action.log | awk 'NR==1 { print $1 }')
-    [ "$now" = "$host_log_sum" ] || host_why="$host_why log-changed"
+    echo "note fifo skipped: mkfifo missing"
 fi
-if [ -n "$host_why" ]; then
-    report 1 host-paths-untouched "$host_why"
+if [ -n "$why" ]; then
+    report 1 log-nonregular-refused "$why
+$(detail)"
 else
-    report 0 host-paths-untouched
+    report 0 log-nonregular-refused
 fi
+
+reset_case
+foreign_root_copy
+printf 'seed-line\n' > "$LOG"
+chown_foreign "$LOG"
+sum=$(sha1_of "$LOG")
+: > "$UDHCPC_ARGV"
+invoke wlan0 CONNECTED
+rc=$?
+now=$(sha1_of "$LOG")
+why=
+[ "$rc" -eq 0 ] || why="$why rc=$rc"
+[ "$now" = "$sum" ] || why="$why changed"
+[ -s "$UDHCPC_ARGV" ] || why="$why no-udhcpc"
+if grep -F -q 'CONNECTED' "$LOG" || grep -F -q 'out-marker' "$LOG"; then
+    why="$why appended"
+fi
+if [ -n "$why" ]; then
+    report 1 log-nonroot-refused "$why
+$(detail)"
+else
+    report 0 log-nonroot-refused
+fi
+
+reset_case
+rm -f "$LOG"
+invoke wlan0 CONNECTED
+rc=$?
+mode=$(stat -c %a "$LOG" 2>/dev/null || true)
+why=
+[ "$rc" -eq 0 ] || why="$why rc=$rc"
+[ "$mode" = "600" ] || why="$why mode=$mode"
+grep -F -x -q '123.45 CONNECTED wlan0' "$LOG" || why="$why stamp"
+if [ -n "$why" ]; then
+    report 1 log-created-0600 "$why
+$(detail)"
+else
+    report 0 log-created-0600
+fi
+
+old_mask=$(umask)
+umask 022
+reset_case
+: > "$UMASK_LOG"
+invoke wlan0 CONNECTED
+rc=$?
+got=$(awk 'NR==1 { print $1 }' "$UMASK_LOG" 2>/dev/null || true)
+parent_mask=$(umask)
+umask "$old_mask"
+why=
+[ "$rc" -eq 0 ] || why="$why rc=$rc"
+[ "$got" = "0022" ] || why="$why umask=$got"
+[ "$parent_mask" = "0022" ] || why="$why parent=$parent_mask"
+if [ -n "$why" ]; then
+    report 1 umask-unchanged "$why
+$(detail)"
+else
+    report 0 umask-unchanged
+fi
+
+reset_case
+why=
+invoke wlan0 CONNECTED
+rc=$?
+[ "$rc" -eq 0 ] || why="$why rc=$rc"
+grep -F -x -q 'out-marker' "$LOG" || why="$why stdout"
+grep -F -x -q 'err-marker' "$LOG" || why="$why stderr"
+target=$T/daemon-target
+printf 'keep-daemon\n' > "$target"
+sum=$(sha1_of "$target")
+rm -f "$LOG"
+ln -s "$target" "$LOG"
+invoke wlan0 CONNECTED
+rc=$?
+now=$(sha1_of "$target")
+[ "$rc" -eq 0 ] || why="$why refused-rc=$rc"
+[ "$now" = "$sum" ] || why="$why refused-wrote"
+if grep -F -q '/tmp' "$PROP"; then
+    why="$why tmp-string"
+fi
+if [ -n "$why" ]; then
+    report 1 daemon-output-not-tmp "$why
+$(detail)"
+else
+    report 0 daemon-output-not-tmp
+fi
+
+reset_case
+foreign_root_copy
+pidf=$(pidf_for wlan0)
+plant_proc 210 udhcpc udhcpc -p "$pidf"
+# The copy's ROOT_UID is 0: every process check matches, only the owner differs.
+printf 'Uid:\t0\t0\t0\t0\n' > "$FAKE_PROC/210/status"
+printf '%s\n' 210 > "$pidf"
+chown_foreign "$pidf"
+no_kill_case pidfile-nonroot-no-kill "$FAKE_PROC/210"
+
+reset_case
+pidf=$(pidf_for wlan0)
+plant_proc 211 udhcpc udhcpc -p "$pidf"
+printf 'Uid:\t%s\t%s\t%s\t%s\n' "$OTHER_UID" "$OTHER_UID" "$OTHER_UID" "$OTHER_UID" > "$FAKE_PROC/211/status"
+printf '%s\n' 211 > "$pidf"
+no_kill_case uid-nonroot-no-kill "$FAKE_PROC/211"
+
+reset_case
+pidf=$(pidf_for wlan0)
+plant_proc 212 udhcpc udhcpc -p "$pidf"
+printf 'Uid:\t%s\t%s\t%s\t%s\n' "$MY_UID" "$OTHER_UID" "$MY_UID" "$MY_UID" > "$FAKE_PROC/212/status"
+printf '%s\n' 212 > "$pidf"
+no_kill_case uid-euid-differs-no-kill "$FAKE_PROC/212"
+
+reset_case
+pidf=$(pidf_for wlan0)
+plant_proc 213 udhcpc udhcpc -p "$pidf"
+printf 'Uid:\t%s\t%s\t%s\t%s\n' "$MY_UID" "$MY_UID" "$OTHER_UID" "$MY_UID" > "$FAKE_PROC/213/status"
+printf '%s\n' 213 > "$pidf"
+no_kill_case uid-suid-differs-no-kill "$FAKE_PROC/213"
+
+reset_case
+pidf=$(pidf_for wlan0)
+plant_proc 216 udhcpc udhcpc -p "$pidf"
+printf 'Uid:\t%s\t%s\t%s\t%s\n' "$OTHER_UID" "$MY_UID" "$MY_UID" "$MY_UID" > "$FAKE_PROC/216/status"
+printf '%s\n' 216 > "$pidf"
+no_kill_case uid-ruid-differs-no-kill "$FAKE_PROC/216"
+
+reset_case
+pidf=$(pidf_for wlan0)
+plant_proc 217 udhcpc udhcpc -p "$pidf"
+printf 'Uid:\t%s\t%s\t%s\t%s\n' "$MY_UID" "$MY_UID" "$MY_UID" "$OTHER_UID" > "$FAKE_PROC/217/status"
+printf '%s\n' 217 > "$pidf"
+no_kill_case uid-fsuid-differs-no-kill "$FAKE_PROC/217"
+
+reset_case
+pidf=$(pidf_for wlan0)
+plant_proc 214 udhcpc udhcpc -p "$pidf"
+ln -sfn "$T/not-busybox" "$FAKE_PROC/214/exe"
+printf '%s\n' 214 > "$pidf"
+no_kill_case exe-wrong-no-kill "$FAKE_PROC/214"
+
+reset_case
+pidf=$(pidf_for wlan0)
+plant_proc 215 udhcpc udhcpc -p "$pidf"
+rm -f "$FAKE_PROC/215/exe"
+printf '%s\n' 215 > "$pidf"
+no_kill_case exe-missing-no-kill "$FAKE_PROC/215"
 
 if sh -n "$PROP"; then
     report 0 proposed-sh-n
@@ -722,16 +1089,23 @@ time.sleep(30)
         echo "note real-udhcpc skipped: cmdline has no pidfile"
         return
     fi
+    bb=$(readlink "/proc/$rpid/exe" 2>/dev/null || true)
+    if [ -z "$bb" ]; then
+        /bin/kill -s TERM "$rpid" 2>/dev/null || true
+        wait "$rpid" 2>/dev/null || true
+        REAL_PID=
+        echo "note real-udhcpc skipped: exe unreadable"
+        return
+    fi
     printf '%s\n' "$rpid" > "$pidf"
+    make_copy PROC=/proc ROOT_UID="$MY_UID" BB_EXE="$bb" STOP_POLLS=1
     ALLOW_PID=$rpid
     export ALLOW_PID
-    PF_PROC_OVERRIDE=/proc
     : > "$KILL_LOG"
     : > "$DECONFIG_LOG"
-    invoke wlan0 DISCONNECTED 1
+    invoke wlan0 DISCONNECTED
     rc=$?
     unset ALLOW_PID
-    PF_PROC_OVERRIDE=
     wait "$rpid" 2>/dev/null || true
     REAL_PID=
     why=
@@ -758,6 +1132,29 @@ $(detail)"
     fi
 }
 real_udhcpc
+
+host_why=
+if [ -z "$host_pf_sum" ]; then
+    if [ -e /run/pf1007-udhcpc.wlan0.pid ]; then
+        host_why="$host_why created-pidfile"
+    fi
+else
+    now=$(sha256sum /run/pf1007-udhcpc.wlan0.pid | awk 'NR==1 { print $1 }')
+    [ "$now" = "$host_pf_sum" ] || host_why="$host_why pidfile-changed"
+fi
+if [ -z "$host_log_sum" ]; then
+    if [ -e "$HOST_LOG" ]; then
+        host_why="$host_why created-log"
+    fi
+else
+    now=$(sha256sum "$HOST_LOG" | awk 'NR==1 { print $1 }')
+    [ "$now" = "$host_log_sum" ] || host_why="$host_why log-changed"
+fi
+if [ -n "$host_why" ]; then
+    report 1 host-paths-untouched "$host_why"
+else
+    report 0 host-paths-untouched
+fi
 
 echo "wpa-action tests: $pass passed, $fail failed"
 [ "$fail" -eq 0 ] && [ "$pass" -gt 0 ]

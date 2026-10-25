@@ -9,39 +9,23 @@
 # This script starts one long-running udhcpc (no -q, no -n, with -b and a
 # pidfile). BusyBox 1.35 blocks until the first lease or five discovers, then
 # daemonizes and keeps renewing, or retries when no lease arrives. The next
-# CONNECTED or DISCONNECTED stops that pid only, after comm and argv match.
+# CONNECTED or DISCONNECTED stops that pid only when the process checks match.
 #
-# PF_WPA_ACTION_TEST=1 selects PF_RUN_DIR, PF_PROC, PF_UDHCPC_SCRIPT, and
-# PF_WPA_ACTION_LOG. Outside test mode those overrides are ignored.
-# Test mode refuses to run unless PF_RUN_DIR and PF_PROC are set.
-# PF_UDHCPC_STOP_POLLS (1..30) changes only the stop-wait iterations, and
-# only in test mode. Each iteration sleeps one second. The default is 3.
+# The host test runs a copy with these lines substituted.
 
 # ASCII classes for the ifname check. The device locale must not widen them.
 LC_ALL=C
 export LC_ALL
-
-if [ "${PF_WPA_ACTION_TEST:-}" = "1" ]; then
-    if [ -z "${PF_RUN_DIR:-}" ] || [ -z "${PF_PROC:-}" ]; then
-        echo "wpa-action: test mode requires PF_RUN_DIR and PF_PROC" >&2
-        exit 1
-    fi
-    RUN_DIR=$PF_RUN_DIR
-    PROC=$PF_PROC
-    S=${PF_UDHCPC_SCRIPT:-/usr/share/pf1007/udhcpc.script}
-    L=${PF_WPA_ACTION_LOG:-/tmp/wpa-action.log}
-    STOP_POLLS=3
-    case ${PF_UDHCPC_STOP_POLLS:-} in
-        [1-9]|[1-2][0-9]|30) STOP_POLLS=$PF_UDHCPC_STOP_POLLS ;;
-    esac
-else
-    # Fixed device paths. Environment overrides are ignored here.
-    RUN_DIR=/run
-    PROC=/proc
-    S=/usr/share/pf1007/udhcpc.script
-    L=/tmp/wpa-action.log
-    STOP_POLLS=3
-fi
+PATH=/sbin:/usr/sbin:/bin:/usr/bin
+export PATH
+RUN_DIR=/run
+PROC=/proc
+S=/usr/share/pf1007/udhcpc.script
+L=/run/pf1007-wpa-action.log
+BB_EXE=/bin/busybox
+ROOT_UID=0
+STOP_POLLS=3
+UPTIME=/proc/uptime
 
 # 1..15 chars: a letter, then letters or digits. wlan0 matches.
 valid_ifname() {
@@ -69,13 +53,27 @@ valid_ifname() {
     return 0
 }
 
+# Numeric owner uid. Third field of ls -lnd (BusyBox ls -n).
+file_uid() {
+    line=$(ls -lnd -- "$1" 2>/dev/null) || return 1
+    set -f
+    # shellcheck disable=SC2086
+    set -- $line
+    set +f
+    [ -n "${3:-}" ] || return 1
+    printf '%s\n' "$3"
+}
+
 # Print a normalized pid (>= 2), or return 1 and print nothing.
 # The read is at most 32 bytes. 1..7 digits, not numeric 0 or 1.
+# A symlink, a non-regular file, or a non-root owner is not a pid.
 read_pid() {
     pf=$1
     if [ -L "$pf" ] || [ ! -f "$pf" ]; then
         return 1
     fi
+    owner=$(file_uid "$pf") || return 1
+    [ "$owner" = "$ROOT_UID" ] || return 1
     # Translate NUL before the shell sees it, so a truncated read cannot
     # look like a short decimal pid.
     raw=$(dd if="$pf" bs=32 count=1 2>/dev/null | tr '\000' 'x' || true)
@@ -97,16 +95,39 @@ read_pid() {
     printf '%s\n' "$norm"
 }
 
-# comm is exactly udhcpc, and one NUL-separated argv field is the pidfile path.
+# comm is udhcpc, cmdline names the pidfile, every Uid field is root,
+# and exe is the busybox path. Any miss is not a match.
 same_udhcpc() {
     cfile=$PROC/$1/comm
     afile=$PROC/$1/cmdline
+    sfile=$PROC/$1/status
+    efile=$PROC/$1/exe
     [ -f "$cfile" ] && [ -r "$cfile" ] || return 1
     [ -f "$afile" ] && [ -r "$afile" ] || return 1
+    [ -r "$sfile" ] || return 1
     comm=
     IFS= read -r comm < "$cfile" || true
     [ "$comm" = "udhcpc" ] || return 1
-    tr '\000' '\n' < "$afile" | grep -F -x -q -e "$2"
+    tr '\000' '\n' < "$afile" | grep -F -x -q -e "$2" || return 1
+    uidline=
+    while IFS= read -r line || [ -n "$line" ]; do
+        case $line in
+            Uid:*) uidline=$line; break ;;
+        esac
+    done < "$sfile"
+    [ -n "$uidline" ] || return 1
+    rest=${uidline#Uid:}
+    set -f
+    # shellcheck disable=SC2086
+    set -- $rest
+    set +f
+    [ "$#" -ge 4 ] || return 1
+    [ "$1" = "$ROOT_UID" ] || return 1
+    [ "$2" = "$ROOT_UID" ] || return 1
+    [ "$3" = "$ROOT_UID" ] || return 1
+    [ "$4" = "$ROOT_UID" ] || return 1
+    exe=$(readlink "$efile" 2>/dev/null) || return 1
+    [ "$exe" = "$BB_EXE" ] || return 1
 }
 
 # External kill: the shell builtin does not search PATH, so a host test
@@ -135,7 +156,7 @@ stop_udhcpc() {
         sleep 1
         i=$((i + 1))
     done
-    # Re-read comm and cmdline so a recycled pid is not signaled.
+    # Re-read the process so a recycled pid is not signaled.
     if same_udhcpc "$pid" "$pidf"; then
         env kill -s KILL "$pid" 2>/dev/null || kill -s KILL "$pid" 2>/dev/null || true
     fi
@@ -143,7 +164,31 @@ stop_udhcpc() {
 }
 
 stamp() {
-    cut -d ' ' -f 1 /proc/uptime 2>/dev/null || true
+    cut -d ' ' -f 1 "$UPTIME" 2>/dev/null || true
+}
+
+# Decide LOGF once. A symlink, a non-regular file, or a foreign owner is
+# refused. A missing file is created in a subshell so this umask stays put.
+open_log() {
+    LOGF=/dev/null
+    if [ -L "$L" ]; then
+        return
+    fi
+    if [ -e "$L" ]; then
+        if [ ! -f "$L" ]; then
+            return
+        fi
+    else
+        ( umask 077; : >> "$L" ) || true
+        if [ -L "$L" ] || [ ! -f "$L" ]; then
+            return
+        fi
+    fi
+    owner=$(file_uid "$L") || return
+    if [ "$owner" != "$ROOT_UID" ]; then
+        return
+    fi
+    LOGF=$L
 }
 
 case ${2:-} in
@@ -151,8 +196,10 @@ case ${2:-} in
     *) exit 0 ;;
 esac
 
+open_log
+
 if ! valid_ifname "${1:-}"; then
-    printf '%s bad ifname\n' "$(stamp)" >> "$L"
+    printf '%s bad ifname\n' "$(stamp)" >> "$LOGF"
     exit 0
 fi
 
@@ -160,17 +207,17 @@ PIDF=$RUN_DIR/pf1007-udhcpc.$1.pid
 
 case "$2" in
     CONNECTED)
-        printf '%s CONNECTED %s\n' "$(stamp)" "$1" >> "$L"
+        printf '%s CONNECTED %s\n' "$(stamp)" "$1" >> "$LOGF"
         stop_udhcpc "$PIDF"
         # -b: daemonize after the first lease or after -t discovers, and keep
         # renewing or retrying. -q and -n are omitted; both would exit.
-        udhcpc -i "$1" -s "$S" -p "$PIDF" -t 5 -b >> "$L" 2>&1
-        printf 'udhcpc rc=%s\n' "$?" >> "$L"
+        udhcpc -i "$1" -s "$S" -p "$PIDF" -t 5 -b >> "$LOGF" 2>&1
+        printf 'udhcpc rc=%s\n' "$?" >> "$LOGF"
         ;;
     DISCONNECTED)
-        printf '%s DISCONNECTED %s\n' "$(stamp)" "$1" >> "$L"
+        printf '%s DISCONNECTED %s\n' "$(stamp)" "$1" >> "$LOGF"
         stop_udhcpc "$PIDF"
-        interface="$1" "$S" deconfig >> "$L" 2>&1
+        interface="$1" "$S" deconfig >> "$LOGF" 2>&1
         ;;
 esac
 exit 0

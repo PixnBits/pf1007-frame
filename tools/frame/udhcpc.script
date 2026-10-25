@@ -2,6 +2,7 @@
 # busybox udhcpc -s handler for the frame.
 # Sets the interface address, the default route, and /etc/resolv.conf.
 # It does not set a host name, start time sync, or add any other route.
+# On renew, an address that already matches ip/prefix is left in place.
 #
 # PF_IP_CMD replaces the ip binary (tests). PF_RESOLV_PATH replaces the
 # resolv.conf path. PF_UDHCP_TEST=1 refuses to run unless PF_IP_CMD is set,
@@ -56,6 +57,34 @@ prefix_for() {
     printf '%s\n' 32
 }
 
+# 0 when addr show succeeded and one inet line's address field is ip/prefix.
+renew_same_addr() {
+    out=$("$IP" addr show dev "$interface" 2>/dev/null) || return 1
+    rest=$out
+    while [ -n "$rest" ]; do
+        nl='
+'
+        case $rest in
+            *"$nl"*)
+                line=${rest%%"$nl"*}
+                rest=${rest#*"$nl"}
+                ;;
+            *)
+                line=$rest
+                rest=
+                ;;
+        esac
+        set -f
+        # shellcheck disable=SC2086
+        set -- $line
+        set +f
+        if [ "${1:-}" = "inet" ] && [ "${2:-}" = "$ip/$pre" ]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
 case ${1:-} in
 deconfig)
     if [ -z "$interface" ]; then
@@ -70,8 +99,14 @@ bound|renew)
         exit 1
     fi
     pre=$(prefix_for)
-    "$IP" addr flush dev "$interface"
-    "$IP" addr add "$ip/$pre" dev "$interface"
+    reset_addr=1
+    if [ "$1" = "renew" ] && renew_same_addr; then
+        reset_addr=0
+    fi
+    if [ "$reset_addr" -eq 1 ]; then
+        "$IP" addr flush dev "$interface"
+        "$IP" addr add "$ip/$pre" dev "$interface"
+    fi
     if [ -n "$router" ]; then
         first=${router%% *}
         "$IP" route replace default via "$first" dev "$interface"
