@@ -2169,6 +2169,21 @@ static void expect_marker(const char *path, const char *ssid, const char *pass, 
     CHECK(psks >= 1);
 }
 
+/* A later connect while this join is still open reverts wifi.conf, so the
+   SSID looks new and would take a marker even when the key changed. */
+static void finish_join(pf_wpa_t *w, mock_t *m, int64_t now, const char *resolv, const char *body) {
+    int i;
+    be_status_t st = BE_ERR;
+    CHECK(connect_until(w, m, now, 40, 1));
+    write_resolv(resolv, body);
+    for (i = 0; i < 16 && pf_wpa_connect_busy(w); i++) {
+        mock_serve(m);
+        pump_checked(w, now);
+    }
+    CHECK(pf_wpa_connect_take(w, &st) == 1 && st == BE_OK);
+    CHECK(pf_wpa_connect_busy(w) == 0);
+}
+
 static void expect_empty_marker(const char *path) {
     char got[8];
     size_t n = 1;
@@ -2250,6 +2265,56 @@ static void test_reapply_marker(const char *root) {
     CHECK(pf_wpa_forget(w, "alpha-net") == BE_OK);
     CHECK(pf_wpa_link_up(w) == 0);
     expect_empty_marker(re);
+
+    /* Same SSID, different key: the screen never does this (begin_connect
+       returns when the SSID is joined or saved). The backend must not leave
+       a marker, or the watcher skips and the new key never loads. */
+    {
+        const char *ssid = "ssid-a";
+        const char *pass1 = "placeholder-pass-1";
+        const char *pass2 = "placeholder-pass-2";
+        char before[4096], after[4096];
+        const char *psk1, *psk2;
+
+        CHECK(connect_checked(w, ssid, pass1, now) == BE_OK);
+        expect_marker(re, ssid, pass1, cfg);
+        CHECK(read_creds(cfg, before, sizeof before) == 0);
+        finish_join(w, &mock, now, resolv, "search placeholder-1.test\n");
+        expect_marker(re, ssid, pass1, cfg);
+
+        CHECK(connect_checked(w, ssid, pass2, now) == BE_OK);
+        expect_empty_marker(re);
+        CHECK(read_creds(cfg, after, sizeof after) == 0);
+        psk1 = strstr(before, "psk=");
+        psk2 = strstr(after, "psk=");
+        CHECK(psk1 != NULL && psk2 != NULL);
+        CHECK(strncmp(psk1, psk2, 68) != 0);
+        finish_join(w, &mock, now, resolv, "search placeholder-2.test\n");
+        expect_empty_marker(re);
+
+        CHECK(connect_checked(w, ssid, pass2, now) == BE_OK);
+        expect_marker(re, ssid, pass2, cfg);
+        finish_join(w, &mock, now, resolv, "search placeholder-3.test\n");
+        expect_marker(re, ssid, pass2, cfg);
+
+        CHECK(connect_checked(w, ssid, "", now) == BE_OK);
+        expect_empty_marker(re);
+        finish_join(w, &mock, now, resolv, "search placeholder-4.test\n");
+        expect_empty_marker(re);
+        CHECK(read_creds(cfg, after, sizeof after) == 0);
+        CHECK(strstr(after, "key_mgmt=NONE") != NULL);
+        CHECK(strstr(after, "psk=") == NULL);
+
+        CHECK(connect_checked(w, ssid, pass2, now) == BE_OK);
+        expect_empty_marker(re);
+        CHECK(read_creds(cfg, after, sizeof after) == 0);
+        CHECK(strstr(after, "key_mgmt=WPA-PSK") != NULL);
+        CHECK(strstr(after, "psk=") != NULL);
+        CHECK(strstr(after, pass1) == NULL);
+        CHECK(strstr(after, pass2) == NULL);
+        finish_join(w, &mock, now, resolv, "search placeholder-5.test\n");
+        expect_empty_marker(re);
+    }
 
     {
         char target[200];

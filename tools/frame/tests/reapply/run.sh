@@ -4,6 +4,8 @@
 # provide fake up/wst/wpa_cli/wpa-gen, touch the reapply file once, and assert.
 # Placeholder names only. Nothing here is a real network.
 set -u
+# __fifo_case re-enters this script under `timeout 10` for the FIFO hang check.
+ONLY=${1:-}
 H=$(cd "$(dirname "$0")" && pwd)
 PROP=$H/../../pf-standalone-reapply.proposed.sh
 CUR=$H/frame-current-section.sh
@@ -33,6 +35,7 @@ report() {
   fi
 }
 
+if [ "$ONLY" != __fifo_case ]; then
 if grep -qF 'reapply skip unchanged' "$PROP"; then report 1 proposed-no-unchanged-branch
 else report 0 proposed-no-unchanged-branch; fi
 if grep -qF 'rm -f "$C.prev"' "$PROP" || grep -qF 'cmp -s "$C.prev"' "$PROP"; then
@@ -51,6 +54,13 @@ if grep -qF 'grep -qF "ssid=' "$PROP"; then report 1 proposed-no-ssid-grep
 else report 0 proposed-no-ssid-grep; fi
 if grep -qF 'reapply skip unchanged' "$CUR"; then report 0 frame-fixture-has-unchanged-branch
 else report 1 frame-fixture-has-unchanged-branch; fi
+if grep -qF 'timeout 2 head -c 128 "$R"' "$PROP" \
+  && grep -qF '[ -f "$R" ] && [ ! -L "$R" ]' "$PROP"; then
+  report 0 proposed-bounded-marker-read
+else
+  report 1 proposed-bounded-marker-read
+fi
+fi
 
 BIN=$T/bin
 mkdir -p "$BIN"
@@ -106,7 +116,21 @@ if [ -n "${2:-}" ] && [ -n "${GEN_BODY:-}" ] && [ -f "$GEN_BODY" ]; then
 fi
 exit "${GEN_RC:-0}"
 EOF
-chmod 755 "$BIN/wpa_cli" "$BIN/wpa-gen"
+# Watcher PATH puts $BIN first. Provide host coreutils `timeout SECS PROG ARGS`.
+host_timeout=$(command -v timeout) || {
+  echo "host timeout missing" >&2
+  exit 1
+}
+printf '#!/bin/sh\nexec %s "$@"\n' "$host_timeout" > "$BIN/timeout"
+chmod 755 "$BIN/wpa_cli" "$BIN/wpa-gen" "$BIN/timeout"
+
+# Change the mtime stat will report. Host stat may follow a symlink or not.
+bump_r() {
+  if [ -L "$1" ]; then
+    touch -h "$1"
+  fi
+  touch "$1"
+}
 
 # $1 dest  $2 placeholder name (quoted in the generated conf so a network= block exists)
 write_net() {
@@ -137,13 +161,14 @@ rewrite() {
   grep -qF "$BIN/wpa-gen" "$SB/section.sh" && grep -qF "$SB/wlan0" "$SB/section.sh"
 }
 
-# name section mode expect logmark [reapply_bytes|-] [get_network_bytes|-] [conf_ssid] [status_ssid]
+# name section mode expect logmark [reapply_bytes|-] [get_network_bytes|-] [conf_ssid] [status_ssid] [rkind]
 # mode: drift, link, rc2, changed, nonet
 # expect: yes (reconfigure) or no
 # logmark: wifi.log text that must appear, or "-"
 # reapply_bytes: exact wpa-reapply contents, or "-" for an empty file
 # get_network_bytes: exact get_network ssid stdout (quoted text or bare hex), or "-"
 # conf_ssid / status_ssid: used by mode link. status_ssid is the text ssid= line.
+# rkind: file (default), fifo (no writer), symlink (reb is the target's bytes), or dir.
 run_case() {
   name=$1
   section=$2
@@ -217,6 +242,38 @@ run_case() {
   if [ "$reb" != - ]; then
     printf '%s' "$reb" > "$SB/wpa-reapply"
   fi
+  rkind=${10:-file}
+  case $rkind in
+    file) ;;
+    fifo)
+      rm -f "$SB/wpa-reapply"
+      if ! mkfifo "$SB/wpa-reapply"; then
+        report 1 "$name" "mkfifo"
+        return
+      fi
+      ;;
+    dir)
+      rm -f "$SB/wpa-reapply"
+      if ! mkdir "$SB/wpa-reapply"; then
+        report 1 "$name" "mkdir"
+        return
+      fi
+      ;;
+    symlink)
+      if ! mv "$SB/wpa-reapply" "$SB/marker-target"; then
+        report 1 "$name" "mv"
+        return
+      fi
+      if ! ln -s "$SB/marker-target" "$SB/wpa-reapply"; then
+        report 1 "$name" "symlink"
+        return
+      fi
+      ;;
+    *)
+      report 1 "$name" "bad rkind $rkind"
+      return
+      ;;
+  esac
   unset GET_SSID_FILE
   if [ "$getb" != - ]; then
     printf '%s' "$getb" > "$SB/get_ssid"
@@ -267,15 +324,17 @@ run_case() {
   fi
   # L0 is sampled before the loop sleeps. Touch after that sample. A second touch covers
   # a start that sampled the first touch as L0. The wait stays inside ~8 s.
+  # stat may follow a symlink or report the link itself. Bump both so either
+  # sample changes. A FIFO is not opened: touch only updates its mtime.
   sleep 1
-  touch "$SB/wpa-reapply"
+  bump_r "$SB/wpa-reapply"
   i=0
   while [ "$i" -lt 8 ]; do
     if [ -f "$SB/wifi.log" ] && grep -q 'wpa-gen rc=' "$SB/wifi.log"; then
       break
     fi
     if [ "$i" -eq 2 ]; then
-      touch "$SB/wpa-reapply"
+      bump_r "$SB/wpa-reapply"
     fi
     sleep 1
     i=$((i + 1))
@@ -368,6 +427,13 @@ mark() {
   printf 'ssid_hex=%s\n' "$1"
 }
 
+if [ "$ONLY" = __fifo_case ]; then
+  # No writer. A blocking read of R must not keep this iteration from finishing.
+  run_case marker-fifo-reconfigure "$PROP" link yes - - "$(qnet netA)" netA netA fifo
+  [ "$fail" -eq 0 ] && [ "$pass" -gt 0 ]
+  exit $?
+fi
+
 run_case drift-reconfigure "$PROP" drift yes -
 run_case connected-skip "$PROP" link no "reapply skip requested-connected" "$(mark "$ha")" "$(qnet netA)" netA netA
 run_case marker-other-reconfigure "$PROP" link yes - "$(mark "$hb")" "$(qnet netA)" netA netA
@@ -396,6 +462,19 @@ run_case gen-rc2-no-reconfigure "$PROP" rc2 no "wpa-gen rc=2, previous config ke
 run_case changed-reconfigure "$PROP" changed yes -
 run_case no-usable-network-kept "$PROP" nonet no "no usable network; live config kept"
 run_case frame-current-reproduces-skip "$CUR" drift no "reapply skip unchanged"
+# A followed symlink would skip: the target is a valid marker for the live SSID.
+run_case marker-symlink-reconfigure "$PROP" link yes - "$(mark "$ha")" "$(qnet netA)" netA netA symlink
+run_case marker-dir-reconfigure "$PROP" link yes - - "$(qnet netA)" netA netA dir
+# Outer bound: if the watcher blocks on the FIFO, this exits 124 and the case fails.
+timeout 10 sh "$0" __fifo_case
+rc=$?
+if [ "$rc" -eq 124 ]; then
+  report 1 marker-fifo-reconfigure "timed out"
+elif [ "$rc" -ne 0 ]; then
+  fail=$((fail + 1))
+else
+  pass=$((pass + 1))
+fi
 
 # The C client writes the marker. read_req must return that hex, and a matching
 # LIVE takes the skip branch. The bytes are not rebuilt in the shell.

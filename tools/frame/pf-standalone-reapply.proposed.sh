@@ -40,8 +40,15 @@
       return 0
     }
     # Prints the marker hex, or nothing. Anything but one strict line is no marker.
+    # R is UI-controlled and this loop reads it as root. The mtime stat is not a
+    # type check. Re-check that R is a non-symlink regular file immediately before
+    # the read. A FIFO swapped in after that check cannot hang the watcher: the
+    # read is bounded, and any failure or timeout is no marker, so this attempt
+    # reconfigures.
     read_req() {
-      line=$(head -c 128 "$R" 2>/dev/null | head -n 1 || true)
+      [ -f "$R" ] && [ ! -L "$R" ] || return 0
+      chunk=$(timeout 2 head -c 128 "$R" 2>/dev/null) || return 0
+      line=$(printf '%s' "$chunk" | head -n 1 || true)
       case "$line" in
         ssid_hex=*) ;;
         *) return 0 ;;
@@ -115,8 +122,9 @@
       echo "reapply t=$(up)" >> "$W"
       "$G" "$WC" "$C" >> "$W" 2>&1; GR=$?; echo "wpa-gen rc=$GR" >> "$W"
       # REQ is the optional marker. LIVE is the associated SSID. Both are lowercase hex or empty.
-      # No marker (today's UI) => reconfigure. The UI already skips apply for the joined SSID
-      # (backend/wifi_wpa.c -> pf_wpa_already); this skip is defence-in-depth until it writes the marker.
+      # No marker (empty, malformed, symlink, directory, FIFO, or a timed-out read) => reconfigure.
+      # The UI already skips apply for the joined SSID (backend/wifi_wpa.c -> pf_wpa_already);
+      # this skip is defence-in-depth until it writes the marker.
       REQ=$(read_req)
       LIVE=$(read_live)
       # A regenerated config with no usable (64-hex) network would drop the UI's live network: keep the running one.
