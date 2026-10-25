@@ -800,6 +800,17 @@ void test_net(int *n, int *fail) {
     g_n = n;
     g_fail = fail;
     g_now = (time_t)PF_SOURCE_DATE_EPOCH + 100000;
+    /* Default leaves are valid on [2020-01-01, 2035-01-01). This is the clock
+       the TLS checks use. Outside it, every one of them fails at once. */
+    if (g_now < (time_t)1577836800LL || g_now >= (time_t)2051222400LL) {
+        fprintf(stderr,
+                "FAIL %s:%d PF_SOURCE_DATE_EPOCH+100000 (%lld) is outside the default leaf "
+                "window [2020-01-01, 2035-01-01)\n",
+                __FILE__, __LINE__, (long long)g_now);
+        (*g_n)++;
+        (*g_fail)++;
+        return;
+    }
     g_allow_set = 1;
     g_sets = 0;
     pf_clock_test_hooks(hook_now, hook_set);
