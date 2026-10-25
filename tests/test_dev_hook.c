@@ -676,6 +676,73 @@ void test_dev_hook(int *n, int *fail) {
     pf_dev_hook_stop();
     rmdir(dir);
     {
+        char own[] = "/tmp/pf1007-hookown-XXXXXX";
+        char sock[96];
+        struct stat st;
+        CHECK(mkdtemp(own) != NULL);
+        snprintf(sock, sizeof sock, "%s/dev-hook.sock", own);
+        CHECK(pf_dev_hook_start(own) == 0);
+        CHECK(lstat(sock, &st) == 0 && S_ISSOCK(st.st_mode));
+        pf_dev_hook_stop();
+        CHECK(lstat(sock, &st) != 0);
+        rmdir(own);
+    }
+    {
+        char rep[] = "/tmp/pf1007-hookrep-XXXXXX";
+        char sock[96];
+        struct stat before, after;
+        struct sockaddr_un addr;
+        int fd = -1;
+        CHECK(mkdtemp(rep) != NULL);
+        snprintf(sock, sizeof sock, "%s/dev-hook.sock", rep);
+        CHECK(pf_dev_hook_start(rep) == 0);
+        CHECK(unlink(sock) == 0);
+        fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        CHECK(fd >= 0);
+        memset(&before, 0, sizeof before);
+        memset(&after, 0, sizeof after);
+        if (fd >= 0) {
+            memset(&addr, 0, sizeof addr);
+            addr.sun_family = AF_UNIX;
+            snprintf(addr.sun_path, sizeof addr.sun_path, "%s", sock);
+            CHECK(bind(fd, (struct sockaddr *)&addr, sizeof addr) == 0);
+            CHECK(lstat(sock, &before) == 0 && S_ISSOCK(before.st_mode));
+        }
+        pf_dev_hook_stop();
+        if (fd >= 0 && before.st_ino != 0) {
+            CHECK(lstat(sock, &after) == 0);
+            CHECK(S_ISSOCK(after.st_mode));
+            CHECK(after.st_dev == before.st_dev && after.st_ino == before.st_ino);
+            unlink(sock);
+        }
+        if (fd >= 0) close(fd);
+        rmdir(rep);
+    }
+    {
+        char fil[] = "/tmp/pf1007-hookfil-XXXXXX";
+        char sock[96];
+        struct stat before, after;
+        FILE *f;
+        CHECK(mkdtemp(fil) != NULL);
+        snprintf(sock, sizeof sock, "%s/dev-hook.sock", fil);
+        CHECK(pf_dev_hook_start(fil) == 0);
+        CHECK(unlink(sock) == 0);
+        f = fopen(sock, "w");
+        CHECK(f != NULL);
+        if (f) fclose(f);
+        memset(&before, 0, sizeof before);
+        memset(&after, 0, sizeof after);
+        CHECK(lstat(sock, &before) == 0 && S_ISREG(before.st_mode));
+        pf_dev_hook_stop();
+        if (before.st_ino != 0) {
+            CHECK(lstat(sock, &after) == 0);
+            CHECK(S_ISREG(after.st_mode));
+            CHECK(after.st_dev == before.st_dev && after.st_ino == before.st_ino);
+        }
+        unlink(sock);
+        rmdir(fil);
+    }
+    {
         char saved_run[512];
         char priv1[256];
         char priv2[256];
