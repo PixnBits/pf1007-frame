@@ -1,7 +1,7 @@
 #!/bin/sh
 # Extracted verbatim (reference only, not runnable standalone): wpa_supplicant start/fallback (wst) + reapply watcher of
 # PF1007 Frame sdboot/stage2/pf-standalone.sh, lines 51-74, source sha256 00cde2f84fd56d0563869f6a0cd38c209f921a139c7cb04aaeee4427780ff4bc
-# Section bytes below (after this 4-line header) sha256 990c350c17f6676676998465b7b123511ef11cb40563b1871df861e73d441390
+# emptyrevert branch from Frame's 2026-10-25 change added (Frame script now sha256 64d95fc9de78b216503e5312cf773535952d823f93c75f037a771d065ab794d8). Section bytes below (after this 4-line header) sha256 f7b62521b242eafee5c44b58c419bb12364c66c2ef33df1585fcb790be2e5027
   # wpa_supplicant output is redacted (psk/passphrase values) before it reaches the log. If it exits (e.g. a bad network
   # block), $C itself is replaced by its header lines only (no networks) and wpa_supplicant is retried on $C, so there is
   # one config file: a later reapply/reconfigure reloads the file wpa-gen writes, and the UI can still set a network live.
@@ -18,11 +18,30 @@
   PATH=/usr/sbin:/usr/bin:/sbin:/bin; export PATH
     R=/run/pf1007/wpa-reapply; G=/usr/lib/pf1007/wpa-gen.sh; WC=/config/secrets/wifi.conf; CTL=/run/wpa_supplicant/wlan0
     L0=$(stat -c %y "$R" 2>/dev/null); LAST=-5
+    # 0 saved networks: load the header-only $C wpa-gen just wrote, then check nothing is left to retry. Fail-closed:
+    # a reply other than OK, a failed list, or any listed network -> remove_network all (no disconnect: that would
+    # block the scan of the next join). list_networks output is not logged.
+    NL='
+'
+    wpa_empty() {
+      echo "reapply: 0 saved networks; reconfigure to empty config t=$(up)" >> "$W"
+      er=$(wpa_cli -p /run/wpa_supplicant -i wlan0 reconfigure 2>&1)
+      echo "reconfigure: $er" >> "$W"
+      en=$(wpa_cli -p /run/wpa_supplicant -i wlan0 list_networks 2>/dev/null)
+      el=$?
+      case "$NL$en" in *"$NL"[0-9]*) el=left ;; esac
+      [ "$er" = OK ] && [ "$el" = 0 ] && return 0
+      echo "reapply: empty reconfigure not confirmed (list=$el); remove_network all t=$(up)" >> "$W"
+      wpa_cli -p /run/wpa_supplicant -i wlan0 remove_network all >> "$W" 2>&1
+    }
     while true; do sleep 1; L1=$(stat -c %y "$R" 2>/dev/null); [ "$L1" = "$L0" ] && continue
       NOW=$(up); NOW=${NOW%.*}; [ $((NOW - LAST)) -ge 5 ] || continue; L0=$L1; LAST=$NOW
       echo "reapply t=$(up)" >> "$W"; "$G" "$WC" "$C" >> "$W" 2>&1; GR=$?; echo "wpa-gen rc=$GR" >> "$W"
-      # A regenerated config with no usable (64-hex) network would drop the UI's live network: keep the running one.
+      # rc=0 and no network= block: wifi.conf holds 0 networks (a revert/forget left just "v=1", or no file) and $C is
+      # header-only: drop every live network, so a removed (e.g. wrong-key) network stops retrying. The UI never sets a
+      # network live (only wifi.conf + wpa-reapply). rc=1 (input refused) or rc=3 with every block skipped: live kept.
       if [ "$GR" = 2 ]; then echo "reapply: wpa-gen rc=2, previous config kept; no reconfigure" >> "$W"
+      elif [ -S "$CTL" ] && [ "$GR" = 0 ] && ! grep -q '^network=' "$C"; then wpa_empty
       elif [ -S "$CTL" ] && ! grep -q '^network=' "$C"; then echo "reapply: no usable network; live config kept" >> "$W"
       elif [ -S "$CTL" ]; then wpa_cli -p /run/wpa_supplicant -i wlan0 reconfigure >> "$W" 2>&1
       else wst "$C"; wpa_cli -p /run/wpa_supplicant -i wlan0 -a /usr/lib/pf1007/wpa-action.sh -B >> "$W" 2>&1; fi; done ) &
