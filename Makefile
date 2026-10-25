@@ -64,7 +64,7 @@ NET_SRCS := src/net/log.c src/net/clock.c src/net/udp_ephemeral.c src/net/dns.c 
 TEST_SRCS := tests/test_main.c tests/test_task2.c tests/test_task3.c tests/test_follow.c \
 	tests/test_task4.c tests/test_task5.c tests/test_net.c tests/test_sec.c tests/test_status.c \
 	tests/mock_net.c \
-	tests/fuzz_dns.c tests/fuzz_json.c tests/fuzz_url.c tests/test_source.c \
+	tests/fuzz_dns.c tests/fuzz_json.c tests/fuzz_url.c tests/fuzz_wpa.c tests/test_source.c \
 	tests/test_wpa.c config/config.c input/input.c input/mt.c \
 	backend/backend_fake.c backend/share_secret.c backend/share_link.c backend/source_flow.c \
 	backend/store.c backend/wifi_sched.c backend/wifi_saved.c backend/wpa_ctrl.c backend/network.c \
@@ -99,7 +99,8 @@ ASAN_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/backlight
 	out/gen/placeholders.c out/gen/standin_10.c tests/test_touch_asan.c \
 	platform/trace.c platform/rotate270.c $(NET_SRCS) \
 	tests/test_net.c tests/test_sec.c tests/mock_net.c \
-	tests/fuzz_dns.c tests/fuzz_json.c tests/fuzz_url.c \
+	tests/fuzz_dns.c tests/fuzz_json.c tests/fuzz_url.c tests/fuzz_wpa.c \
+	backend/wpa_ctrl.c backend/network.c \
 	backend/source_live.c tests/tmp_sweep.c
 
 DESIGN_DIR ?= $(HOME)/pf1007/design/first-boot-v6.8-full
@@ -243,6 +244,17 @@ out/obj/asan/tests/fuzz_json.o: tests/fuzz_json.c | $(NATIVE_JPEG) $(MBEDTLS_TES
 		-MMD -MP -c $< -o $@
 
 out/obj/asan/tests/fuzz_url.o: tests/fuzz_url.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_TEST) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+		-MMD -MP -c $< -o $@
+
+out/obj/asan/tests/fuzz_wpa.o: tests/fuzz_wpa.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_TEST) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+		-MMD -MP -c $< -o $@
+
+# wpa_ctrl.c calls mbedtls. The generic asan rule has no mbedtls headers.
+out/obj/asan/backend/wpa_ctrl.o: backend/wpa_ctrl.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_TEST) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
 		-MMD -MP -c $< -o $@

@@ -28,6 +28,8 @@ int fake_wpa_mode(const fake_wpa_t *w);
    (the single-apply client joins on that event). No loaded block drops the
    association. FAKE_WPA_WRONG emits WRONG_KEY once instead of connecting. */
 void fake_wpa_serve(fake_wpa_t *w);
+/* Test-only. One raw monitor datagram. -1 when the client has not attached. */
+int fake_wpa_inject(fake_wpa_t *w, const char *line);
 /* 1 once after a CONNECTED event is sent. */
 int fake_wpa_take_connected(fake_wpa_t *w);
 const char *fake_wpa_log(const fake_wpa_t *w);

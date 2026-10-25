@@ -1,0 +1,1 @@
+<3>CTRL-EVENT-SSID-TEMP-DISABLED id=0 ssid="unit-test-ssid" auth_failures=1 duration=10 reason=WRONG_KEY

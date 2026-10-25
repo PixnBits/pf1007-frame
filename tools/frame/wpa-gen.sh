@@ -2,9 +2,13 @@
 # wpa-gen.sh <wifi.conf> <out.conf>: build the RAM wpa_supplicant config from the UI's creds file (line 1 "v=1", then
 # blocks "network" / ssid_hex= / key_mgmt= / psk=). Root only. Never prints an input value.
 # Input: must not be a symlink; opened once on fd 3 and checked on that fd: regular file, uid 1007, mode 0600, <= 8 KiB,
-#   and the opened path must be the given path itself. At most 8 KiB is read.
+#   and the opened path must be the given path itself. At most 8 KiB is read. A missing file is 0 networks, exit 0.
+#   An existing file is 0 networks, exit 0, only when its bytes are exactly "v=1" or "v=1\n" (awk counts both as NR==1).
+#   Any other first line is input refused (exit 1, header-only): zero-byte (NR==0), blank, "v=1\r", "v=2", " v=1".
+#   A "v=1" file with no network line and any other bytes ("v=1\n\n" is NR==2, "v=1\njunk") is also exit 1.
 # Blocks: emitted only if ssid_hex ^([0-9a-f]{2}){1,32}$, key_mgmt NONE (no psk) or WPA-PSK with psk ^[0-9a-f]{64}$,
 #   and no other/unknown/duplicate line. Skips are logged as "wpa-gen skip block <n> <reason>" (reason words only).
+#   A bad first line is not a skip, even when later lines look like blocks.
 # Output: dir must be a real dir owned by root with no group/other write; written via mktemp, chmod 600, sync, mv.
 # Exit 2 paths (usage, output dir, mktemp, write) never touch $OUT: the previous config stays in place.
 # Exit: 0 written; 1 input refused (header-only config written); 2 output refused or write failed; 3 written, some blocks skipped.
@@ -53,15 +57,16 @@ rc=0
       else { skipb("bad key_mgmt"); return }
       print "network={"; print "\tssid=" ssid; print "\tkey_mgmt=" km; if (km == "WPA-PSK") print "\tpsk=" psk; print "}"
       good++; reset() }
-    BEGIN { reset(); skip = 0; good = 0; n = 0 }
-    NR == 1 { if ($0 == "v=1") next; print "wpa-gen skip block 0 bad header" > "/dev/stderr"; skip++; exit }
-    $0 == "network" { flush(); n++; have = 1; next }
+    BEGIN { reset(); skip = 0; good = 0; n = 0; hdr = 0; sawnet = 0 }
+    NR == 1 { if ($0 == "v=1") { hdr = 1; next }; exit }
+    $0 == "network" { sawnet = 1; flush(); n++; have = 1; next }
     !have { next }
     /^ssid_hex=/ { ns++; ssid = substr($0, 10); next }
     /^key_mgmt=/ { nk++; km = substr($0, 10); next }
     /^psk=/ { np++; psk = substr($0, 5); next }
     { if (bad == "") bad = "unknown or malformed line" }
-    END { flush(); print "#wpa-gen " good " " skip }'; } > "$TMP" || { echo "wpa-gen: generate failed" >&2; exit 2; }
+    END { flush(); if (!hdr || (!sawnet && NR != 1)) print "#wpa-gen-refuse header"; else print "#wpa-gen " good " " skip }'; } > "$TMP" || { echo "wpa-gen: generate failed" >&2; exit 2; }
+if grep -qxF '#wpa-gen-refuse header' "$TMP"; then refuse bad-header; fi
 publish
 exec 3<&-
 set -- $(sed -n 's/^#wpa-gen //p' "$OUT")

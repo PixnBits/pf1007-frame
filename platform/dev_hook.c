@@ -31,6 +31,9 @@ static int g_client = -1;
 static char g_buf[1024];
 static int g_len;
 static char g_path[108];
+static dev_t g_sock_dev;
+static ino_t g_sock_ino;
+static int g_sock_have;
 static char g_key[8] = "up";
 static void (*g_tap)(int x, int y);
 static void (*g_keyfn)(const char *how);
@@ -961,6 +964,16 @@ int pf_dev_hook_start(const char *dir) {
         unlink(g_path);
         return -1;
     }
+    {
+        struct stat st;
+        if (lstat(g_path, &st) == 0) {
+            g_sock_dev = st.st_dev;
+            g_sock_ino = st.st_ino;
+            g_sock_have = 1;
+        } else {
+            g_sock_have = 0;
+        }
+    }
     g_listen = fd;
     snprintf(g_key, sizeof g_key, "up");
     fprintf(stderr, "pf1007: dev hook listening on %s\n", g_path);
@@ -1030,7 +1043,14 @@ void pf_dev_hook_stop(void) {
     g_client = -1;
     g_listen = -1;
     g_len = 0;
-    if (g_path[0]) unlink(g_path);
+    /* Drop the path only when it is still the socket this start bound. */
+    if (g_path[0] && g_sock_have) {
+        struct stat st;
+        if (lstat(g_path, &st) == 0 && S_ISSOCK(st.st_mode) &&
+            st.st_dev == g_sock_dev && st.st_ino == g_sock_ino)
+            unlink(g_path);
+    }
+    g_sock_have = 0;
     g_path[0] = 0;
     g_q_len = 0;
     g_q_pos = 0;

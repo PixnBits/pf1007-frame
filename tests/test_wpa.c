@@ -34,7 +34,7 @@ static const char *k_ssid = "unit-test-ssid";
 
 /* Secrets seen on this test_wpa run. mock_bind must not clear them: a later
    connect still has to keep the earlier passphrase out of commands and files. */
-enum { U2_SECRETS = 16, U2_SECRET_LEN = 96, U2_DIRS = 32 };
+enum { U2_SECRETS = 16, U2_SECRET_LEN = 96, U2_DIRS = 64 };
 static char g_secrets[U2_SECRETS][U2_SECRET_LEN];
 static int g_nsecrets;
 static char g_scan_dirs[U2_DIRS][200];
@@ -483,6 +483,16 @@ static int reapply_newer(struct timespec *out) {
     return 1;
 }
 
+/* The wrong-key line has to name this attempt. A different SSID is ignored. */
+static void emit_wrong(mock_t *m) {
+    char ev[192];
+    const char *ssid = g_join_ssid[0] ? g_join_ssid : "unit-test-ssid";
+    snprintf(ev, sizeof ev,
+             "<3>CTRL-EVENT-SSID-TEMP-DISABLED id=0 ssid=\"%s\" auth_failures=1 duration=10 reason=WRONG_KEY\n",
+             ssid);
+    mock_event(m, ev);
+}
+
 /* The file touch is the apply. Emit the join event once per new mtime. */
 static void harness_kick(mock_t *m) {
     struct timespec st;
@@ -494,7 +504,7 @@ static void harness_kick(mock_t *m) {
     g_kick_have = 1;
     m->selected = 1;
     if (m->mode == M_WRONG)
-        mock_event(m, "<3>CTRL-EVENT-SSID-TEMP-DISABLED id=0 ssid=\"unit-test-ssid\" auth_failures=1 duration=10 reason=WRONG_KEY\n");
+        emit_wrong(m);
     else if (m->mode == M_MISSING)
         mock_event(m, "<3>CTRL-EVENT-NETWORK-NOT-FOUND\n");
     else if (m->mode == M_HOLD || m->mode == M_SILENT || m->mode == M_PASSIVE)
@@ -622,7 +632,7 @@ static void mock_serve(mock_t *m) {
         m->selected = 1;
         mock_reply(m, "OK\n");
         if (m->mode == M_WRONG)
-            mock_event(m, "<3>CTRL-EVENT-SSID-TEMP-DISABLED id=0 ssid=\"unit-test-ssid\" auth_failures=1 duration=10 reason=WRONG_KEY\n");
+            emit_wrong(m);
         else if (m->mode == M_MISSING)
             mock_event(m, "<3>CTRL-EVENT-NETWORK-NOT-FOUND\n");
         else if (m->mode == M_HOLD) {
@@ -2391,6 +2401,261 @@ int test_wpa_write_reapply_marker(const char *dir) {
     return fail ? -1 : 0;
 }
 
+static void fail_wrong(pf_wpa_t *w, mock_t *m, int64_t now) {
+    be_status_t st = BE_OK;
+    int i;
+    m->mode = M_WRONG;
+    m->selected = 0;
+    CHECK(connect_checked(w, k_ssid, k_secret, now) == BE_OK);
+    for (i = 0; i < 20; i++) {
+        mock_serve(m);
+        pump_checked(w, now);
+        if (!pf_wpa_connect_busy(w)) break;
+    }
+    CHECK(pf_wpa_connect_take(w, &st) == 1 && st == BE_WRONG_PASSWORD);
+}
+
+/* M_HOLD so the harness does not emit its own auth_failures=1. */
+static void arm_hold_ssid(pf_wpa_t *w, mock_t *m, int64_t now, const char *ssid) {
+    int i;
+    m->mode = M_HOLD;
+    m->selected = 0;
+    CHECK(connect_checked(w, ssid, k_secret, now) == BE_OK);
+    for (i = 0; i < 40 && !m->selected; i++) {
+        mock_serve(m);
+        pump_checked(w, now);
+    }
+    CHECK(m->selected == 1);
+    CHECK(pf_wpa_connect_busy(w) == 1);
+    for (i = 0; i < 12 && pf_wpa_next_ms(w, now) <= (uint32_t)2000; i++) {
+        mock_serve(m);
+        pump_checked(w, now);
+    }
+    CHECK(pf_wpa_connect_busy(w) == 1);
+    CHECK(pf_wpa_connect_take(w, NULL) == 0);
+    CHECK(pf_wpa_next_ms(w, now) > (uint32_t)2000);
+    CHECK(m->have_mon == 1);
+}
+
+static void arm_hold(pf_wpa_t *w, mock_t *m, int64_t now) {
+    arm_hold_ssid(w, m, now, k_ssid);
+}
+
+static void finish_joined(pf_wpa_t *w, mock_t *m, int64_t now, const char *resolv) {
+    be_status_t st = BE_ERR;
+    int i;
+    m->mode = M_OK;
+    mock_event(m, "<3>CTRL-EVENT-CONNECTED - Connection to 11:11:11:11:11:11 completed\n");
+    CHECK(connect_until(w, m, now, 12, 1) == 1);
+    write_resolv(resolv, "search example.test\n");
+    for (i = 0; i < 12; i++) {
+        mock_serve(m);
+        pump_checked(w, now);
+        if (!pf_wpa_connect_busy(w)) break;
+    }
+    CHECK(pf_wpa_connect_take(w, &st) == 1 && st == BE_OK);
+}
+
+/* A retry of an older wrong key must not fail the attempt that replaced it. */
+static void test_stale_wrong_key(const char *root) {
+    char cfg[160], run[160], ctrl[180], resolv[180];
+    mock_t mock;
+    pf_wpa_t *w;
+    int64_t now = 2400000;
+    be_status_t st = BE_OK;
+
+    snprintf(cfg, sizeof cfg, "%s/stale", root);
+    snprintf(run, sizeof run, "%s/stale-run", root);
+    snprintf(ctrl, sizeof ctrl, "%s/stale.sock", root);
+    snprintf(resolv, sizeof resolv, "%s/stale.resolv", root);
+    mkdir(cfg, 0755);
+    mkdir(run, 0750);
+    config_dir(cfg);
+    CHECK(mock_bind(&mock, ctrl) == 0);
+    w = pf_wpa_new();
+    wpa_paths(w, ctrl, run, resolv);
+
+    /* (c) another SSID, auth_failures=1, is not this attempt. */
+    arm_hold(w, &mock, now);
+    /* The phrase inside another event's ssid is not a handshake failure. */
+    mock_event(&mock,
+               "<3>CTRL-EVENT-SSID-TEMP-DISABLED id=1 ssid=\"4-Way Handshake failed\" "
+               "auth_failures=1 duration=10 reason=WRONG_KEY\n");
+    pump_checked(w, now);
+    CHECK(pf_wpa_connect_busy(w) == 1);
+    CHECK(pf_wpa_connect_take(w, &st) == 0);
+    mock_event(&mock,
+               "<3>CTRL-EVENT-SSID-TEMP-DISABLED id=1 ssid=\"Other Network\" "
+               "auth_failures=1 duration=10 reason=WRONG_KEY\n");
+    pump_checked(w, now);
+    CHECK(pf_wpa_connect_busy(w) == 1);
+    CHECK(pf_wpa_connect_take(w, &st) == 0);
+    pump_checked(w, now + 2001);
+    CHECK(pf_wpa_connect_busy(w) == 1);
+    CHECK(pf_wpa_connect_take(w, &st) == 0);
+    /* \\x2d decodes to the attempt SSID, so auth_failures=1 still fails it. */
+    mock_event(&mock,
+               "<3>CTRL-EVENT-SSID-TEMP-DISABLED id=0 ssid=\"unit\\x2dtest-ssid\" "
+               "auth_failures=1 duration=10 reason=WRONG_KEY\n");
+    pump_checked(w, now + 2001);
+    CHECK(pf_wpa_connect_take(w, &st) == 1 && st == BE_WRONG_PASSWORD);
+
+    /* (a) wrong key, then the same SSID with a stale burst, then a real join. */
+    fail_wrong(w, &mock, now);
+    arm_hold(w, &mock, now);
+    mock_event(&mock, "<3>WPA: 4-Way Handshake failed - pre-shared key may be incorrect\n");
+    mock_event(&mock,
+               "<3>CTRL-EVENT-SSID-TEMP-DISABLED id=0 ssid=\"unit-test-ssid\" "
+               "auth_failures=2 duration=20 reason=WRONG_KEY\n");
+    pump_checked(w, now);
+    CHECK(pf_wpa_connect_busy(w) == 1);
+    CHECK(pf_wpa_connect_take(w, &st) == 0);
+    pump_checked(w, now + 2001);
+    CHECK(pf_wpa_connect_busy(w) == 1);
+    CHECK(pf_wpa_connect_take(w, &st) == 0);
+    finish_joined(w, &mock, now + 2001, resolv);
+
+    /* Success cleared the flag: a lone 4-way is the wrong password at once. */
+    arm_hold(w, &mock, now + 3000);
+    mock_event(&mock, "<3>WPA: 4-Way Handshake failed - pre-shared key may be incorrect\n");
+    pump_checked(w, now + 3000);
+    CHECK(pf_wpa_connect_take(w, &st) == 1 && st == BE_WRONG_PASSWORD);
+
+    /* (b) the new attempt's own burst is auth_failures=1 and fails now. */
+    arm_hold(w, &mock, now + 4000);
+    mock_event(&mock, "<3>WPA: 4-Way Handshake failed - pre-shared key may be incorrect\n");
+    mock_event(&mock,
+               "<3>CTRL-EVENT-SSID-TEMP-DISABLED id=0 ssid=\"unit-test-ssid\" "
+               "auth_failures=1 duration=10 reason=WRONG_KEY\n");
+    pump_checked(w, now + 4000);
+    CHECK(pf_wpa_connect_take(w, &st) == 1 && st == BE_WRONG_PASSWORD);
+
+    /* (d) no TEMP-DISABLED: the held 4-way fails when its deadline passes. */
+    arm_hold(w, &mock, now + 5000);
+    mock_event(&mock, "<3>WPA: 4-Way Handshake failed - pre-shared key may be incorrect\n");
+    pump_checked(w, now + 5000);
+    CHECK(pf_wpa_connect_busy(w) == 1);
+    CHECK(pf_wpa_connect_take(w, &st) == 0);
+    CHECK(pf_wpa_next_ms(w, now + 5000) == (uint32_t)2000);
+    pump_checked(w, now + 5000 + 1999);
+    CHECK(pf_wpa_connect_busy(w) == 1);
+    CHECK(pf_wpa_connect_take(w, &st) == 0);
+    pump_checked(w, now + 5000 + 2001);
+    CHECK(pf_wpa_connect_take(w, &st) == 1 && st == BE_WRONG_PASSWORD);
+
+    /* auth_failures inside the SSID is not the field. Immediate and held. */
+    {
+        const char *embed = "unit auth_failures=2 x";
+        int64_t t = now + 30000;
+        arm_hold_ssid(w, &mock, t, embed);
+        mock_event(&mock,
+                   "<3>CTRL-EVENT-SSID-TEMP-DISABLED id=0 ssid=\"unit auth_failures=2 x\" "
+                   "auth_failures=1 duration=10 reason=WRONG_KEY\n");
+        pump_checked(w, t);
+        CHECK(pf_wpa_connect_take(w, &st) == 1 && st == BE_WRONG_PASSWORD);
+
+        fail_wrong(w, &mock, t + 1000);
+        arm_hold_ssid(w, &mock, t + 1000, embed);
+        mock_event(&mock, "<3>WPA: 4-Way Handshake failed - pre-shared key may be incorrect\n");
+        pump_checked(w, t + 1000);
+        CHECK(pf_wpa_connect_busy(w) == 1);
+        CHECK(pf_wpa_connect_take(w, &st) == 0);
+        mock_event(&mock,
+                   "<3>CTRL-EVENT-SSID-TEMP-DISABLED id=0 ssid=\"unit auth_failures=2 x\" "
+                   "auth_failures=1 duration=10 reason=WRONG_KEY\n");
+        pump_checked(w, t + 1000);
+        CHECK(pf_wpa_connect_take(w, &st) == 1 && st == BE_WRONG_PASSWORD);
+    }
+
+    /* A second 4-way does not move the hold that started at t. */
+    {
+        int64_t t = now + 40000;
+        fail_wrong(w, &mock, t);
+        arm_hold(w, &mock, t);
+        mock_event(&mock, "<3>WPA: 4-Way Handshake failed - pre-shared key may be incorrect\n");
+        pump_checked(w, t);
+        CHECK(pf_wpa_connect_busy(w) == 1);
+        CHECK(pf_wpa_next_ms(w, t) == (uint32_t)2000);
+        mock_event(&mock, "<3>WPA: 4-Way Handshake failed - pre-shared key may be incorrect\n");
+        pump_checked(w, t + 1500);
+        CHECK(pf_wpa_connect_busy(w) == 1);
+        CHECK(pf_wpa_connect_take(w, &st) == 0);
+        CHECK(pf_wpa_next_ms(w, t + 1500) == (uint32_t)500);
+        pump_checked(w, t + 1999);
+        CHECK(pf_wpa_connect_busy(w) == 1);
+        CHECK(pf_wpa_connect_take(w, &st) == 0);
+        pump_checked(w, t + 2000);
+        CHECK(pf_wpa_connect_take(w, &st) == 1 && st == BE_WRONG_PASSWORD);
+    }
+
+    /* auth_failures=2x is not 2. A tab or the end of the line still ends it. */
+    {
+        int64_t t = now + 50000;
+        arm_hold(w, &mock, t);
+        mock_event(&mock,
+                   "<3>CTRL-EVENT-SSID-TEMP-DISABLED id=0 ssid=\"unit-test-ssid\" "
+                   "auth_failures=2x duration=10 reason=WRONG_KEY\n");
+        pump_checked(w, t);
+        CHECK(pf_wpa_connect_take(w, &st) == 1 && st == BE_WRONG_PASSWORD);
+
+        arm_hold(w, &mock, t + 1000);
+        mock_event(&mock,
+                   "<3>CTRL-EVENT-SSID-TEMP-DISABLED id=0 ssid=\"unit-test-ssid\" "
+                   "auth_failures=2\tduration=10 reason=WRONG_KEY\n");
+        pump_checked(w, t + 1000);
+        CHECK(pf_wpa_connect_busy(w) == 1);
+        CHECK(pf_wpa_connect_take(w, &st) == 0);
+
+        arm_hold(w, &mock, t + 2000);
+        mock_event(&mock,
+                   "<3>CTRL-EVENT-SSID-TEMP-DISABLED id=0 ssid=\"unit-test-ssid\" auth_failures=2");
+        pump_checked(w, t + 2000);
+        CHECK(pf_wpa_connect_busy(w) == 1);
+        CHECK(pf_wpa_connect_take(w, &st) == 0);
+    }
+
+    /* Non-ASCII join, or a backslash escape that does not decode equal:
+       a mismatch is not enough to call the line stale. */
+    {
+        const char *utf = "unit-caf\xc3\xa9";
+        int64_t t = now + 60000;
+        arm_hold_ssid(w, &mock, t, utf);
+        mock_event(&mock,
+                   "<3>CTRL-EVENT-SSID-TEMP-DISABLED id=0 ssid=\"unit-caf__\" "
+                   "auth_failures=1 duration=10 reason=WRONG_KEY\n");
+        pump_checked(w, t);
+        CHECK(pf_wpa_connect_take(w, &st) == 1 && st == BE_WRONG_PASSWORD);
+
+        arm_hold(w, &mock, t + 1000);
+        mock_event(&mock,
+                   "<3>CTRL-EVENT-SSID-TEMP-DISABLED id=0 ssid=\"other\\x2dnet\" "
+                   "auth_failures=1 duration=10 reason=WRONG_KEY\n");
+        pump_checked(w, t + 1000);
+        CHECK(pf_wpa_connect_take(w, &st) == 1 && st == BE_WRONG_PASSWORD);
+    }
+
+    /* reason= is the token after the SSID. AUTH* is a wrong key. Other reasons are not. */
+    {
+        int64_t t = now + 70000;
+        arm_hold(w, &mock, t);
+        mock_event(&mock,
+                   "<3>CTRL-EVENT-SSID-TEMP-DISABLED id=0 ssid=\"unit-test-ssid\" "
+                   "auth_failures=1 duration=10 reason=AUTH_FAILED\n");
+        pump_checked(w, t);
+        CHECK(pf_wpa_connect_take(w, &st) == 1 && st == BE_WRONG_PASSWORD);
+
+        arm_hold(w, &mock, t + 1000);
+        mock_event(&mock,
+                   "<3>CTRL-EVENT-SSID-TEMP-DISABLED id=0 ssid=\"unit-test-ssid\" "
+                   "auth_failures=1 duration=10 reason=CONN_FAILED\n");
+        pump_checked(w, t + 1000);
+        CHECK(pf_wpa_connect_take(w, &st) == 1 && st == BE_ERR);
+    }
+
+    pf_wpa_free(w);
+    mock_close(&mock);
+}
+
 void test_wpa(int *n, int *fail) {
     char root[] = "/tmp/pf1007-wpa-XXXXXX";
     g_n = n;
@@ -2424,4 +2689,5 @@ void test_wpa(int *n, int *fail) {
     test_wipe_secrets();
     test_status_clears_sta();
     test_reapply_marker(root);
+    test_stale_wrong_key(root);
 }

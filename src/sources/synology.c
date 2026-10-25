@@ -276,6 +276,68 @@ static int qc_id_ok(const char *s) {
     return label_ok(s, strlen(s));
 }
 
+static int eq_ci_n(const char *a, size_t an, const char *b, size_t bn) {
+    size_t i;
+    if (an != bn) return 0;
+    for (i = 0; i < an; i++) {
+        unsigned char ca = (unsigned char)a[i];
+        unsigned char cb = (unsigned char)b[i];
+        if (ca >= 'A' && ca <= 'Z') ca = (unsigned char)(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z') cb = (unsigned char)(cb - 'A' + 'a');
+        if (ca != cb) return 0;
+    }
+    return 1;
+}
+
+/* A relay label, and not the direct-tunnel name. */
+static int relay_label(const char *s, size_t n) {
+    if (!label_ok(s, n)) return 0;
+    if (eq_ci_n(s, n, "direct", 6)) return 0;
+    return 1;
+}
+
+int pf_synology_relay_redirect_ok(const char *host, const char *qc_id, const char *region) {
+    const char *lab[4];
+    size_t len[4];
+    const char *p;
+    size_t hn, qn, rn, i;
+    int n = 0;
+    if (!host || !qc_id || !region) return 0;
+    qn = strlen(qc_id);
+    rn = strlen(region);
+    if (!relay_label(qc_id, qn) || !relay_label(region, rn)) return 0;
+    hn = strlen(host);
+    if (hn < 1 || hn > 253 || host[hn - 1] == '.') return 0;
+    p = host;
+    for (i = 0;; i++) {
+        if (host[i] != '.' && host[i] != 0) continue;
+        if (n >= 4) return 0;
+        len[n] = (size_t)(host + i - p);
+        if (!relay_label(p, len[n])) return 0;
+        lab[n] = p;
+        n++;
+        if (host[i] == 0) break;
+        p = host + i + 1;
+    }
+    if (n != 4) return 0;
+    if (!eq_ci_n(lab[0], len[0], qc_id, qn)) return 0;
+    if (len[1] == rn) {
+        if (!eq_ci_n(lab[1], len[1], region, rn)) return 0;
+    } else if (len[1] == rn + 1 || len[1] == rn + 2) {
+        size_t k;
+        if (!eq_ci_n(lab[1], rn, region, rn)) return 0;
+        for (k = rn; k < len[1]; k++) {
+            unsigned char c = (unsigned char)lab[1][k];
+            if (c < '0' || c > '9') return 0;
+        }
+    } else {
+        return 0;
+    }
+    if (!eq_ci_n(lab[2], len[2], "quickconnect", 12)) return 0;
+    if (!eq_ci_n(lab[3], len[3], "to", 2)) return 0;
+    return 1;
+}
+
 static int share_code_ok(const char *s) {
     size_t i, n;
     if (!s) return 0;
@@ -479,7 +541,20 @@ static int https_post(pf_https *h, const char *path, const char *ctype, const ch
     return pf_https_request(h, &req, resp);
 }
 
-static int open_https(const pf_sy_cfg *cfg, const char *host, pf_https **out) {
+typedef struct {
+    char qc_id[64];
+    char region[64];
+} relay_redir_ctx;
+
+static int relay_host_ok(const char *host, void *ctx) {
+    const relay_redir_ctx *p = (const relay_redir_ctx *)ctx;
+    if (!p) return 0;
+    return pf_synology_relay_redirect_ok(host, p->qc_id, p->region);
+}
+
+static int open_https(const pf_sy_cfg *cfg, const char *host,
+                      int (*redirect_host_ok)(const char *host, void *ctx),
+                      void *redirect_ctx, pf_https **out) {
     pf_https_cfg hc;
     pf_dns_cfg dns;
     memset(&hc, 0, sizeof hc);
@@ -488,6 +563,8 @@ static int open_https(const pf_sy_cfg *cfg, const char *host, pf_https **out) {
     hc.port = cfg->https_port;
     hc.dns = &dns;
     hc.cancel = cfg->cancel;
+    hc.redirect_host_ok = redirect_host_ok;
+    hc.redirect_ctx = redirect_ctx;
     /* QuickConnect and the relay. A verified handshake may raise the floor. */
     hc.note_verified_time = 1;
     return pf_https_open(out, &hc);
@@ -1364,6 +1441,7 @@ check:
 
 static int sync_inner(pf_sy_cfg *cfg) {
     char qc[256], region[64], relay[256], sid[128];
+    relay_redir_ctx rctx;
     char *mem = NULL;
     pf_https *qc_h = NULL, *relay_h = NULL;
     pf_dns_cfg dns;
@@ -1422,7 +1500,8 @@ static int sync_inner(pf_sy_cfg *cfg) {
     }
     snprintf(qc, sizeof qc, "%s", cfg->qc_host[0] ? cfg->qc_host : "global.quickconnect.to");
     if (!host_ok(qc)) return PF_SY_BAD_CONFIG;
-    st = open_https(cfg, qc, &qc_h);
+    /* Serv.php stays on this host. The relay handle carries the policy. */
+    st = open_https(cfg, qc, NULL, NULL, &qc_h);
     if (st != PF_HTTP_OK) {
         st = map_http(st);
         commit_state(st, 0, fails, 1);
@@ -1436,10 +1515,11 @@ static int sync_inner(pf_sy_cfg *cfg) {
     {
         char body[512];
         pf_http_resp resp;
+        /* id is the client name. The QuickConnect id is serverID. */
         snprintf(body, sizeof body,
                  "[{\"version\":1,\"command\":\"get_server_info\",\"stop_when_error\":false,"
-                 "\"stop_when_success\":false,\"id\":\"%s\",\"serverID\":\"%s\"}]",
-                 cfg->qc_id, cfg->qc_id);
+                 "\"stop_when_success\":false,\"id\":\"mainapp_https\",\"serverID\":\"%s\"}]",
+                 cfg->qc_id);
         st = https_post(qc_h, "/Serv.php", "application/json", body, NULL, mem, 8192, &resp);
         if (st != PF_HTTP_OK || resp.status != 200) {
             st = st != PF_HTTP_OK ? map_http(st) : PF_SY_UNREACHABLE;
@@ -1475,7 +1555,19 @@ static int sync_inner(pf_sy_cfg *cfg) {
         st = PF_SY_FAIL;
         goto done;
     }
-    st = open_https(cfg, relay, &relay_h);
+    /* A hostile Serv.php region such as "direct" is not a relay we dial.
+       The test override is a dial name, not a QuickConnect shape. */
+    if (!cfg->relay_host[0] && !pf_synology_relay_redirect_ok(relay, cfg->qc_id, region)) {
+        pf_logf("synology relay region refused");
+        st = PF_SY_RELAY;
+        goto done;
+    }
+    memset(&rctx, 0, sizeof rctx);
+    snprintf(rctx.qc_id, sizeof rctx.qc_id, "%s", cfg->qc_id);
+    snprintf(rctx.region, sizeof rctx.region, "%s", region);
+    /* Login 307/308 may move to <qc id>.<region or region plus 1–2 digits>.quickconnect.to.
+       A label "direct" is refused. One cross-host move per handle. Serv.php does not move. */
+    st = open_https(cfg, relay, relay_host_ok, &rctx, &relay_h);
     if (st != PF_HTTP_OK) {
         st = map_http(st);
         goto done;
