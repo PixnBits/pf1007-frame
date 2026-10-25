@@ -65,11 +65,11 @@ toasts_errors: none
 | step | screen_id | input | expected |
 |---|---|---|---|
 | 1 | 02-looking | enter 02 with empty/stale cache (> 2 min) | single row "Looking for Wi-Fi" (dots, no ellipsis); `scan` "Scan again" disabled; `type-name` active; no pager |
-| 2 | 02-scanning | wait until first passive pass ends with cache rows, more passes pending | rows by signal; last slot "Still looking for networks" (no target); pager "1 of 2" |
-| 3 | 02 | wait until scan settled | still-looking row removed; WPA3-only `net[2]` "Nguyen-WPA3" "Not supported yet" disabled (no target, no chevron); secured rows "Secured" |
+| 2 | 02-scanning | wait while the first passive pass runs | brief scanning state (may last < 1 s on hardware; the harness must not fail if it is never observed) |
+| 3 | 02 | wait until the first pass ends | rows by signal, no "Still looking for networks" row; WPA3-only `net[2]` "Nguyen-WPA3" "Not supported yet" disabled (no target, no chevron); secured rows "Secured"; pager "1 of 2". Later background passes (every 10 s) never return to 02-scanning [R23] |
 | 4 | 02 | tap `page.next` | list region shows rows 5+; page label "2 of 2"; `page.prev` enabled (f17fd20 M2) |
 | 5 | 02 | tap `page.prev` | page "1 of 2" |
-| 6 | 02 | tap `scan` "Scan again" | active scan; list rebuilt with still-looking row, then one re-sort |
+| 6 | 02 | tap `scan` "Scan again" | active scan; existing rows stay listed, then one re-sort when the pass ends; no still-looking row [R23] |
 | 7 | 02 | tap `net[0]` "Smith Home" | 03 |
 | 8 | 03 | tap `show` "Show" | password visible for 5 s, then masked |
 | 9 | 03 | type "example-pass-123", tap `key.Connect` | 04 → 04s "Connected to “Smith Home”" |
