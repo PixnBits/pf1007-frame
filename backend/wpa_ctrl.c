@@ -1269,87 +1269,157 @@ static void on_reply(pf_wpa_t *w, const char *msg, int64_t now) {
     }
 }
 
-/* Quoted ssid="..." the way wpa_supplicant printf-encodes it.
-   1 decoded, 0 absent, -1 present but not a closed value. */
-static int event_quoted_ssid(const char *ev, unsigned char *out, int cap, int *out_len) {
-    const char *p;
-    if (!ev) return 0;
-    for (p = ev; *p; p++) {
-        const char *s;
-        int n = 0;
-        if (!((p == ev || p[-1] == ' ' || p[-1] == '\t') && strncmp(p, "ssid=\"", 6) == 0))
-            continue;
-        s = p + 6;
-        while (*s && *s != '"') {
-            unsigned char c;
-            if (*s != '\\') {
-                c = (unsigned char)*s++;
+/* Bytes inside ssid="...". Same escapes as a scan SSID. Returns the closing
+   quote, or NULL when the value does not close. */
+static const char *decode_quoted(const char *s, pf_wpa_temp_disabled_t *out) {
+    int n = 0;
+    if (!s) return NULL;
+    while (*s && *s != '"') {
+        unsigned char c;
+        if (*s != '\\') {
+            c = (unsigned char)*s++;
+        } else {
+            out->had_escape = 1;
+            s++;
+            if (!*s) return NULL;
+            if (*s == '\\' || *s == '"') c = (unsigned char)*s++;
+            else if (*s == 'n') { c = '\n'; s++; }
+            else if (*s == 'r') { c = '\r'; s++; }
+            else if (*s == 't') { c = '\t'; s++; }
+            else if (*s == 'e') { c = 033; s++; }
+            else if (*s == 'x') {
+                int a, b;
+                if (!s[1] || !s[2]) return NULL;
+                a = hexval((unsigned char)s[1]);
+                b = hexval((unsigned char)s[2]);
+                if (a < 0 || b < 0) return NULL;
+                c = (unsigned char)((a << 4) | b);
+                s += 3;
             } else {
-                s++;
-                if (!*s) return -1;
-                if (*s == '\\' || *s == '"') c = (unsigned char)*s++;
-                else if (*s == 'n') { c = '\n'; s++; }
-                else if (*s == 'r') { c = '\r'; s++; }
-                else if (*s == 't') { c = '\t'; s++; }
-                else if (*s == 'e') { c = 033; s++; }
-                else if (*s == 'x') {
-                    int a, b;
-                    if (!s[1] || !s[2]) return -1;
-                    a = hexval((unsigned char)s[1]);
-                    b = hexval((unsigned char)s[2]);
-                    if (a < 0 || b < 0) return -1;
-                    c = (unsigned char)((a << 4) | b);
-                    s += 3;
-                } else {
-                    c = (unsigned char)*s++;
-                }
+                c = (unsigned char)*s++;
             }
-            if (n >= cap) return -1;
-            out[n++] = c;
         }
-        if (*s != '"') return -1;
-        if (out_len) *out_len = n;
-        return 1;
+        if (c < 0x20 || c >= 0x7f) out->nonprint = 1;
+        if (n >= (int)sizeof out->ssid) return NULL;
+        out->ssid[n++] = c;
     }
-    return 0;
+    if (*s != '"') return NULL;
+    out->ssid_len = n;
+    out->ssid_ok = 1;
+    return s;
 }
 
-/* 1 when auth_failures=N is a token. A non-digit glued to the name does not count. */
-static int event_auth_failures(const char *ev, int *n) {
+static int is_field_sep(char c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+}
+
+/* auth_failures and reason tokens after the SSID's closing quote. */
+static void parse_post_fields(const char *rest, pf_wpa_temp_disabled_t *out) {
+    const char *p = rest;
+    int fails_bad = 0;
+    if (!p) return;
+    while (*p) {
+        const char *tok;
+        int n;
+        while (is_field_sep(*p)) p++;
+        if (!*p) break;
+        tok = p;
+        while (*p && !is_field_sep(*p)) p++;
+        n = (int)(p - tok);
+        if (n >= 14 && strncmp(tok, "auth_failures=", 14) == 0) {
+            const char *d = tok + 14;
+            const char *end = tok + n;
+            int v = 0;
+            int ok = 1;
+            if (d == end || *d < '0' || *d > '9') ok = 0;
+            while (ok && d < end && *d >= '0' && *d <= '9') {
+                if (v < 1000000) v = v * 10 + (*d - '0');
+                d++;
+            }
+            if (d != end) ok = 0;
+            if (!ok || fails_bad) {
+                fails_bad = 1;
+                out->fails_present = 0;
+            } else {
+                out->fails_present = 1;
+                out->fails = v;
+            }
+        } else if (out->reason_len == 0 && n >= 7 && strncmp(tok, "reason=", 7) == 0) {
+            out->reason = tok + 7;
+            out->reason_len = n - 7;
+        }
+    }
+}
+
+int pf_wpa_parse_temp_disabled(const char *ev, pf_wpa_temp_disabled_t *out) {
     const char *p;
-    if (!ev) return 0;
-    for (p = ev; *p; p++) {
-        const char *d;
-        int v = 0;
-        if (!((p == ev || p[-1] == ' ' || p[-1] == '\t') &&
-              strncmp(p, "auth_failures=", 14) == 0))
-            continue;
-        d = p + 14;
-        if (*d < '0' || *d > '9') return 0;
-        while (*d >= '0' && *d <= '9') {
-            if (v < 1000000) v = v * 10 + (*d - '0');
-            d++;
-        }
-        if (n) *n = v;
-        return 1;
+    const char *endq;
+    if (!out) return 0;
+    memset(out, 0, sizeof *out);
+    if (!ev || strncmp(ev, "CTRL-EVENT-SSID-TEMP-DISABLED", 29) != 0) {
+        out->ambiguous = 1;
+        return 0;
     }
+    p = ev + 29;
+    if (strncmp(p, " id=", 4) != 0) {
+        out->ambiguous = 1;
+        return 0;
+    }
+    p += 4;
+    if (*p < '0' || *p > '9') {
+        out->ambiguous = 1;
+        return 0;
+    }
+    while (*p >= '0' && *p <= '9') p++;
+    if (strncmp(p, " ssid=\"", 7) != 0) {
+        out->ambiguous = 1;
+        return 0;
+    }
+    p += 7;
+    endq = decode_quoted(p, out);
+    if (!endq) {
+        out->ssid_ok = 0;
+        out->ambiguous = 1;
+        return 0;
+    }
+    p = endq + 1;
+    if (strchr(p, '"')) {
+        out->ambiguous = 1;
+        return 0;
+    }
+    parse_post_fields(p, out);
     return 0;
 }
 
-/* 1 when this TEMP-DISABLED is not the key just written. A reconfigure
-   restarts auth_failures at 1, so 2 or more is an older key still backing off.
-   A different SSID is that other network. An unparsable ssid field is not
-   treated as different. */
-static int temp_disabled_stale(const pf_wpa_t *w, const char *ev) {
-    unsigned char ssid[64];
-    int slen = 0;
-    int fails = 0;
-    int got = event_quoted_ssid(ev, ssid, (int)sizeof ssid, &slen);
-    if (got == 1) {
-        if (slen != w->conn_ssid_len || memcmp(ssid, w->conn_ssid, (size_t)slen) != 0)
-            return 1;
+/* 1 when both sides are plain text safe to compare byte for byte. */
+static int ssid_compare_plain(const pf_wpa_t *w, const pf_wpa_temp_disabled_t *td) {
+    int i;
+    if (!td->ssid_ok || td->had_escape || td->nonprint) return 0;
+    for (i = 0; i < w->conn_ssid_len; i++) {
+        unsigned char c = (unsigned char)w->conn_ssid[i];
+        if (c < 0x20 || c >= 0x7f || c == '\\' || c == '"') return 0;
     }
-    if (event_auth_failures(ev, &fails) && fails >= 2) return 1;
+    return 1;
+}
+
+/* 1 when this TEMP-DISABLED is not the key just written.
+   auth_failures >= 2 is an older key. A different plain SSID is another
+   network. An escape, a non-printable byte, or an ambiguous line is not
+   a mismatch. Those fall through to auth_failures only. */
+static int temp_disabled_stale(const pf_wpa_t *w, const pf_wpa_temp_disabled_t *td) {
+    if (!w || !td || td->ambiguous || !td->ssid_ok) return 0;
+    if (ssid_compare_plain(w, td) &&
+        (td->ssid_len != w->conn_ssid_len ||
+         memcmp(td->ssid, w->conn_ssid, (size_t)td->ssid_len) != 0))
+        return 1;
+    if (td->fails_present && td->fails >= 2) return 1;
+    return 0;
+}
+
+static int reason_is_wrong_key(const pf_wpa_temp_disabled_t *td) {
+    if (!td || !td->reason || td->reason_len <= 0) return 0;
+    if (td->reason_len == 9 && memcmp(td->reason, "WRONG_KEY", 9) == 0) return 1;
+    if (td->reason_len >= 4 && memcmp(td->reason, "AUTH", 4) == 0) return 1;
     return 0;
 }
 
@@ -1384,29 +1454,35 @@ static void on_event(pf_wpa_t *w, const char *msg, int64_t now) {
         w->sta_ssid[0] = 0;
         return;
     }
-    if (strstr(ev, "4-Way Handshake failed")) {
+    if (strncmp(ev, "WPA: 4-Way Handshake failed",
+                sizeof "WPA: 4-Way Handshake failed" - 1) == 0) {
         if (!w->conn_on) return;
-        /* First wrong key fails at once. After one, the 4-way can be the old
-           network; the TEMP-DISABLED that follows says which. */
+        /* First wrong key fails at once. After one, hold the first 4-way
+           for the TEMP-DISABLED that follows. A later 4-way does not move it. */
         if (w->stale_wrong) {
-            w->hs_pending = 1;
-            w->hs_deadline = now + PF_STALE_HS_MS;
+            if (!w->hs_pending) {
+                w->hs_pending = 1;
+                w->hs_deadline = now + PF_STALE_HS_MS;
+            }
             return;
         }
         finish_fail(w, BE_WRONG_PASSWORD);
         return;
     }
     if (strncmp(ev, "CTRL-EVENT-SSID-TEMP-DISABLED", 29) == 0) {
+        pf_wpa_temp_disabled_t td;
         int stale;
         if (!w->conn_on) return;
-        stale = temp_disabled_stale(w, ev);
+        pf_wpa_parse_temp_disabled(ev, &td);
+        stale = temp_disabled_stale(w, &td);
         if (w->hs_pending) {
             clear_hs(w);
             if (!stale) finish_fail(w, BE_WRONG_PASSWORD);
             return;
         }
         if (stale) return;
-        if (strstr(ev, "WRONG_KEY") || strstr(ev, "AUTH"))
+        /* An unparsed line keeps the old whole-line reason check. */
+        if (td.ambiguous ? (strstr(ev, "WRONG_KEY") || strstr(ev, "AUTH")) : reason_is_wrong_key(&td))
             finish_fail(w, BE_WRONG_PASSWORD);
         else
             finish_fail(w, BE_ERR);
@@ -1737,5 +1813,27 @@ int pf_wpa_test_status_sta(pf_wpa_t *w, const char *msg, char *ssid, size_t n) {
     on_status(w, msg);
     if (ssid && n) snprintf(ssid, n, "%s", w->sta_ssid);
     return w->sta_completed;
+}
+
+void pf_wpa_test_arm_connect(pf_wpa_t *w, const void *ssid, int len) {
+    if (!w) return;
+    if (len < 0) len = 0;
+    if (len > 32) len = 32;
+    memset(w->conn_ssid, 0, sizeof w->conn_ssid);
+    if (ssid && len) memcpy(w->conn_ssid, ssid, (size_t)len);
+    w->conn_ssid_len = len;
+    w->conn_on = 1;
+    w->conn_phase = 0;
+    w->conn_ready = 0;
+    w->conn_open = 0;
+    w->revert = 0;
+    w->phase_deadline = 0;
+    w->saw_completed = 0;
+    clear_hs(w);
+}
+
+void pf_wpa_test_on_event(pf_wpa_t *w, const char *msg, int64_t now) {
+    if (!w) return;
+    on_event(w, msg, now);
 }
 #endif
