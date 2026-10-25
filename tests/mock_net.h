@@ -46,6 +46,9 @@ typedef struct {
     /* Non-zero appends an unrelated self-signed certificate with this
        notBefore onto the good chain. The test CA does not sign it. */
     time_t extra_not_before;
+    /* Non-zero: the login POST is answered directly. Zero (the default)
+       307s the first unmarked login to the same host. */
+    int login_redirect_off;
 } pf_mock_opt;
 
 typedef struct {
@@ -68,6 +71,17 @@ typedef struct {
     char seen_login_sharing[80];
     char seen_hdr_sharing[80];
     char seen_query_sharing[80];
+    int login_redirects;
+    int hit_land;
+    int hit_forbid;
+    int hit_r3;
+    int hit_r3_last;
+    int hit_r2;
+    int hit_r2_last;
+    char seen_land_method[8];
+    char seen_land_host[128];
+    char seen_land_body[192];
+    int seen_land_len;
 } pf_mock_stats;
 
 int pf_mock_start(pf_mock **out, const char *dir, const pf_mock_opt *opt);

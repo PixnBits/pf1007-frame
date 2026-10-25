@@ -7,8 +7,9 @@
 # the regenerated file matched the previous bytes, so a live network removed or disabled at
 # runtime never reloaded and Connect did not associate. That branch and the previous-file
 # snapshot that only fed the compare are removed here.
-# Kept unchanged: wpa-gen rc=2 (previous config kept, no reconfigure) and no usable network=
-# block (live config kept).
+# rc=0 with no network= block reloads the empty config (remove_network all if not confirmed).
+# rc=1 (input refused) and rc=3 (every block skipped) with no network= block still keep the live config.
+# rc=2 unchanged.
 # Skip reconfigure only when the requested network is the one already associated.
 # wifi.conf has no requested-SSID field (file order, no priority). The UI writes the
 # marker: exactly one line ssid_hex=<lowercase hex of 1..32 SSID octets>, or empty.
@@ -122,6 +123,22 @@
       gs=$(wpa_cli -p /run/wpa_supplicant -i wlan0 get_network "$nid" ssid 2>/dev/null || true)
       live_hex "$gs"
     }
+    # 0 saved networks: load the header-only $C wpa-gen just wrote, then check nothing is left to retry. Fail-closed:
+    # a reply other than OK, a failed list, or any listed network -> remove_network all (no disconnect: that would
+    # block the scan of the next join). list_networks output is not logged.
+    NL='
+'
+    wpa_empty() {
+      echo "reapply: 0 saved networks; reconfigure to empty config t=$(up)" >> "$W"
+      er=$(wpa_cli -p /run/wpa_supplicant -i wlan0 reconfigure 2>&1)
+      echo "reconfigure: $er" >> "$W"
+      en=$(wpa_cli -p /run/wpa_supplicant -i wlan0 list_networks 2>/dev/null)
+      el=$?
+      case "$NL$en" in *"$NL"[0-9]*) el=left ;; esac
+      [ "$er" = OK ] && [ "$el" = 0 ] && return 0
+      echo "reapply: empty reconfigure not confirmed (list=$el); remove_network all t=$(up)" >> "$W"
+      wpa_cli -p /run/wpa_supplicant -i wlan0 remove_network all >> "$W" 2>&1
+    }
     while true; do sleep 1; L1=$(stat -c %y "$R" 2>/dev/null); [ "$L1" = "$L0" ] && continue
       NOW=$(up); NOW=${NOW%.*}; [ $((NOW - LAST)) -ge 5 ] || continue; L0=$L1; LAST=$NOW
       # Explicit reapply reconfigures unless a guard below says not to. Matching file bytes
@@ -135,8 +152,11 @@
       # A deleted file changes the mtime stat and reads as no marker, so this attempt reconfigures.
       REQ=$(read_req)
       LIVE=$(read_live)
-      # A regenerated config with no usable (64-hex) network would drop the UI's live network: keep the running one.
+      # rc=0 and no network= block: wifi.conf holds 0 networks (a revert/forget left just "v=1", or no file) and $C is
+      # header-only: drop every live network, so a removed (e.g. wrong-key) network stops retrying. The UI never sets a
+      # network live (only wifi.conf + wpa-reapply). rc=1 (input refused) or rc=3 with every block skipped: live kept.
       if [ "$GR" = 2 ]; then echo "reapply: wpa-gen rc=2, previous config kept; no reconfigure" >> "$W"
+      elif [ -S "$CTL" ] && [ "$GR" = 0 ] && ! grep -q '^network=' "$C"; then wpa_empty
       elif [ -S "$CTL" ] && ! grep -q '^network=' "$C"; then echo "reapply: no usable network; live config kept" >> "$W"
       elif [ -S "$CTL" ] && [ -n "$REQ" ] && [ -n "$LIVE" ] && [ "$REQ" = "$LIVE" ]; then echo "reapply skip requested-connected t=$(up)" >> "$W"
       elif [ -S "$CTL" ]; then wpa_cli -p /run/wpa_supplicant -i wlan0 reconfigure >> "$W" 2>&1

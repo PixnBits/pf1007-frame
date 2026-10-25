@@ -78,6 +78,12 @@ int pf_synology_load_file(const char *path, pf_sy_cfg *cfg);
 int pf_synology_parse_share_url(const char *url, char *qc_id, size_t qc_n,
                                 char *sharing_id, size_t sharing_n);
 
+/* 1 when host is exactly <qc_id>.<region or region plus 1–2 digits>.quickconnect.to.
+   ASCII case-insensitive. A label "direct", empty or non-LDH qc_id or
+   region, and a trailing dot are 0. Region "direct" is 0. */
+int pf_synology_relay_redirect_ok(const char *host, const char *qc_id,
+                                  const char *region);
+
 /* One pass. Wipes cfg->password before returning. Does not retry a
    wrong password. Error 101 re-logins once. */
 int pf_synology_sync_once(pf_sy_cfg *cfg);

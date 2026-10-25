@@ -63,6 +63,23 @@ const char *pf_wpa_client_path(const pf_wpa_t *w);
    Hidden (empty SSID) still returns 0 with hidden=1. */
 int pf_wpa_parse_bss_line(const char *line, pf_wpa_bss_t *out);
 
+/* One CTRL-EVENT-SSID-TEMP-DISABLED line, <N> prefix already removed.
+   reason points into ev. ambiguous means the fields are not trusted. */
+typedef struct {
+    unsigned char ssid[64];
+    int ssid_len;
+    int ssid_ok;
+    int had_escape;
+    int nonprint;
+    int fails_present;
+    int fails;
+    const char *reason;
+    int reason_len;
+    int ambiguous;
+} pf_wpa_temp_disabled_t;
+
+int pf_wpa_parse_temp_disabled(const char *ev, pf_wpa_temp_disabled_t *out);
+
 /* How many saved-key buffers have been wiped after a hex write. Tests only. */
 int pf_wpa_test_set_wipes(void);
 /* Successful wifi.conf + reapply touches. A rollback touch is not counted. */
@@ -87,6 +104,10 @@ int pf_wpa_test_secrets_clear(const pf_wpa_t *w);
 #ifdef PF_TEST
 /* Feed one STATUS reply; returns sta_completed, copies sta_ssid. */
 int pf_wpa_test_status_sta(pf_wpa_t *w, const char *msg, char *ssid, size_t n);
+/* Mark a join in progress without writing wifi.conf. len is clamped to 32. */
+void pf_wpa_test_arm_connect(pf_wpa_t *w, const void *ssid, int len);
+/* One monitor line, including an optional <N> prefix. */
+void pf_wpa_test_on_event(pf_wpa_t *w, const char *msg, int64_t now);
 #endif
 
 #endif
