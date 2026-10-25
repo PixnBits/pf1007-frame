@@ -1,0 +1,38 @@
+# flows-frame runner config. Sourced by run.sh.
+# Precedence, highest first: environment, this file, built-in defaults.
+# Secrets live in separate files and are never put in this file.
+# PF_FLOWS_REALAP_CONF and PF_FLOWS_SYNO_CONF are paths to those files.
+# PF_FLOWS_SYNO_CONF is reported by --print-config only. Flows do not read it yet.
+
+# PF_FLOWS_PF_DIR=$HOME/pf1007
+# PF_FLOWS_HELPER_DIR=$PF_FLOWS_PF_DIR/tests/flows-frame
+# PF_FLOWS_PFSH=$PF_FLOWS_PF_DIR/bin/pfsh.py
+# PF_FLOWS_FBSPLIT=$PF_FLOWS_PF_DIR/pftest/fbsplit.py
+# PF_FLOWS_SERIAL=/dev/ttyACM0
+# PF_FLOWS_LOG_ROOT=$PF_FLOWS_PF_DIR/logs
+# TAG=8052285
+# LOG=$PF_FLOWS_LOG_ROOT/flows-$TAG
+# REPO=/tmp/pf-test
+# REALAP=0
+# RA_DOWN is unset. REALAP=1 uses 1 when this is unset. An explicit empty value stays empty.
+# ONLY is unset (run every flow). Set ONLY=F15 to run one flow.
+# PF_FLOWS_LAB_SSID=pf1007-lab
+# PF_FLOWS_LAB_CON=pf1007-lab-ap
+# PF_FLOWS_REALAP_SH=$PF_FLOWS_HELPER_DIR/realap.sh
+# PF_FLOWS_REALAP_CONF=$PF_FLOWS_PF_DIR/secrets/realap.conf
+# Household network the frame may already be on before the run.
+# Allowed only as the pre-run Wi-Fi guard state, before the frame has been
+# seen on the lab. Refused if a flow would join it. Empty: lab SSID only.
+# The runner never joins this network.
+PF_FLOWS_HOME_SSID=
+# PF_FLOWS_SYNO_CONF=$PF_FLOWS_PF_DIR/secrets/hil-synology.conf
+# PF_FLOWS_FR_RUN=/tmp/pf1007-run
+# PF_FLOWS_FR_HOOKC=/tmp/hookc
+# PF_FLOWS_FR_UI=/tmp/pf1007-ui-dev
+# PF_FLOWS_FR_CFG=/tmp/pfcfg
+# PF_FLOWS_FR_DEVLOG=/tmp/pfdev.log
+# PF_FLOWS_FR_WPA_CTRL=/run/wpa_supplicant
+# PF_FLOWS_FR_IFACE=wlan0
+# PF_FLOWS_FR_CONFIG=/config
+# PF_FLOWS_FR_PHOTOS=/data/photos
+# PF_FLOWS_FR_WPAGEN=/tmp/wpa-gen-lab.sh
