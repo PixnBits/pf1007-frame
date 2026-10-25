@@ -170,6 +170,31 @@ static int run_branch(const char *id, int branch, char *line, size_t cap) {
     return 0;
 }
 
+static int run_stale_ui(void) {
+    char exe[4096];
+    ssize_t n;
+    pid_t pid;
+    int st;
+    n = readlink("/proc/self/exe", exe, sizeof exe - 1);
+    if (n < 0 || n >= (ssize_t)sizeof exe) {
+        fprintf(stderr, "stale-key ui: exe\n");
+        return -1;
+    }
+    exe[n] = 0;
+    pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        execl(exe, exe, "--stale-key-ui", (char *)NULL);
+        _exit(127);
+    }
+    if (waitpid(pid, &st, 0) < 0) return -1;
+    if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) {
+        fprintf(stderr, "stale-key ui child failed\n");
+        return -1;
+    }
+    return 0;
+}
+
 /* Proves fault clear drops a committed fake link and a not-yet-ready join. */
 static int flow_wifi_fake_reset_check(void) {
     char reply[32];
@@ -216,11 +241,23 @@ int main(int argc, char **argv) {
     int branch = 0;
     int i;
     int npass = 0, npend = 0, nfail = 0;
-    if (flow_wifi_fake_reset_check() != 0) return 1;
     for (i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--stale-key-ui") == 0) {
+            char why[240];
+            if (flow_stale_key_ui(why, sizeof why) != 0) {
+                fprintf(stderr, "stale-key ui fail %s\n", why);
+                printf("stale-key ui fail %s\n", why);
+                return 1;
+            }
+            printf("stale-key ui pass\n");
+            return 0;
+        }
         if (strcmp(argv[i], "--flow") == 0 && i + 1 < argc) id = argv[++i];
         else if (strcmp(argv[i], "--branch") == 0 && i + 1 < argc) branch = atoi(argv[++i]);
     }
+    if (flow_wifi_fake_reset_check() != 0) return 1;
+    /* --flow children must not repeat this. The UI test is its own exec. */
+    if (!id && run_stale_ui() != 0) return 1;
     if (id) return child_main(id, branch);
     if (parse_flows() != 28) return 1;
     if (load_known() != 0) return 1;

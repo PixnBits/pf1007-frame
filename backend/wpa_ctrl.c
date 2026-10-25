@@ -30,6 +30,9 @@
 #define PF_JOIN_MS 20000
 #define PF_RESOLV_MS 20000
 #define PF_RETRY_MS 2000
+/* A stale 4-way line is followed at once by TEMP-DISABLED. Hold the failure
+   so that pair can be dropped together. */
+#define PF_STALE_HS_MS 2000
 
 struct pf_wpa {
     int fd;
@@ -75,6 +78,11 @@ struct pf_wpa {
     char conn_psk[68];
     int conn_open;
     int64_t phase_deadline;
+    /* Set when an attempt ends BE_WRONG_PASSWORD. Cleared on CONNECTED and
+       on success. A later 4-way may still be the old network retrying. */
+    int stale_wrong;
+    int hs_pending;
+    int64_t hs_deadline;
     int resolv_existed;
     time_t resolv_mtime;
     long resolv_nsec;
@@ -183,6 +191,11 @@ static void clear_secret(pf_wpa_t *w) {
     wipe_bytes(w->inflight, sizeof w->inflight);
 }
 
+static void clear_hs(pf_wpa_t *w) {
+    w->hs_pending = 0;
+    w->hs_deadline = 0;
+}
+
 static void drop_socket(pf_wpa_t *w, int64_t now) {
     if (w->fd >= 0) close(w->fd);
     if (w->mon_fd >= 0) close(w->mon_fd);
@@ -211,6 +224,7 @@ static void drop_socket(pf_wpa_t *w, int64_t now) {
         w->conn_ready = 1;
         w->saw_completed = 0;
     }
+    clear_hs(w);
 }
 
 void pf_wpa_free(pf_wpa_t *w) {
@@ -262,6 +276,7 @@ uint32_t pf_wpa_next_ms(const pf_wpa_t *w, int64_t now) {
     if (w->mon_waiting) ms = sooner(ms, w->mon_sent_at + PF_CMD_MS, now);
     if (w->scan_on) ms = sooner(ms, w->scan_deadline, now);
     if (w->conn_on) ms = sooner(ms, w->phase_deadline, now);
+    if (w->hs_pending) ms = sooner(ms, w->hs_deadline, now);
     return ms;
 }
 
@@ -928,15 +943,20 @@ static int apply_join(pf_wpa_t *w) {
 static void finish_fail(pf_wpa_t *w, be_status_t st) {
     q_clear(w);
     revert_join(w);
+    clear_hs(w);
     w->conn_on = 0;
     w->conn_phase = -1;
     w->saw_completed = 0;
     w->conn_result = st;
     w->conn_ready = 1;
+    /* Other failures leave the flag. The old network may still be retrying. */
+    if (st == BE_WRONG_PASSWORD) w->stale_wrong = 1;
     clear_secret(w);
 }
 
 static void finish_ok(pf_wpa_t *w) {
+    clear_hs(w);
+    w->stale_wrong = 0;
     w->revert = 0;
     volatile_wipe(w->snap, sizeof w->snap);
     w->snap_len = 0;
@@ -1249,6 +1269,90 @@ static void on_reply(pf_wpa_t *w, const char *msg, int64_t now) {
     }
 }
 
+/* Quoted ssid="..." the way wpa_supplicant printf-encodes it.
+   1 decoded, 0 absent, -1 present but not a closed value. */
+static int event_quoted_ssid(const char *ev, unsigned char *out, int cap, int *out_len) {
+    const char *p;
+    if (!ev) return 0;
+    for (p = ev; *p; p++) {
+        const char *s;
+        int n = 0;
+        if (!((p == ev || p[-1] == ' ' || p[-1] == '\t') && strncmp(p, "ssid=\"", 6) == 0))
+            continue;
+        s = p + 6;
+        while (*s && *s != '"') {
+            unsigned char c;
+            if (*s != '\\') {
+                c = (unsigned char)*s++;
+            } else {
+                s++;
+                if (!*s) return -1;
+                if (*s == '\\' || *s == '"') c = (unsigned char)*s++;
+                else if (*s == 'n') { c = '\n'; s++; }
+                else if (*s == 'r') { c = '\r'; s++; }
+                else if (*s == 't') { c = '\t'; s++; }
+                else if (*s == 'e') { c = 033; s++; }
+                else if (*s == 'x') {
+                    int a, b;
+                    if (!s[1] || !s[2]) return -1;
+                    a = hexval((unsigned char)s[1]);
+                    b = hexval((unsigned char)s[2]);
+                    if (a < 0 || b < 0) return -1;
+                    c = (unsigned char)((a << 4) | b);
+                    s += 3;
+                } else {
+                    c = (unsigned char)*s++;
+                }
+            }
+            if (n >= cap) return -1;
+            out[n++] = c;
+        }
+        if (*s != '"') return -1;
+        if (out_len) *out_len = n;
+        return 1;
+    }
+    return 0;
+}
+
+/* 1 when auth_failures=N is a token. A non-digit glued to the name does not count. */
+static int event_auth_failures(const char *ev, int *n) {
+    const char *p;
+    if (!ev) return 0;
+    for (p = ev; *p; p++) {
+        const char *d;
+        int v = 0;
+        if (!((p == ev || p[-1] == ' ' || p[-1] == '\t') &&
+              strncmp(p, "auth_failures=", 14) == 0))
+            continue;
+        d = p + 14;
+        if (*d < '0' || *d > '9') return 0;
+        while (*d >= '0' && *d <= '9') {
+            if (v < 1000000) v = v * 10 + (*d - '0');
+            d++;
+        }
+        if (n) *n = v;
+        return 1;
+    }
+    return 0;
+}
+
+/* 1 when this TEMP-DISABLED is not the key just written. A reconfigure
+   restarts auth_failures at 1, so 2 or more is an older key still backing off.
+   A different SSID is that other network. An unparsable ssid field is not
+   treated as different. */
+static int temp_disabled_stale(const pf_wpa_t *w, const char *ev) {
+    unsigned char ssid[64];
+    int slen = 0;
+    int fails = 0;
+    int got = event_quoted_ssid(ev, ssid, (int)sizeof ssid, &slen);
+    if (got == 1) {
+        if (slen != w->conn_ssid_len || memcmp(ssid, w->conn_ssid, (size_t)slen) != 0)
+            return 1;
+    }
+    if (event_auth_failures(ev, &fails) && fails >= 2) return 1;
+    return 0;
+}
+
 static void on_event(pf_wpa_t *w, const char *msg, int64_t now) {
     const char *ev = msg;
     if (!ev) return;
@@ -1262,6 +1366,8 @@ static void on_event(pf_wpa_t *w, const char *msg, int64_t now) {
         return;
     }
     if (strncmp(ev, "CTRL-EVENT-CONNECTED", 20) == 0) {
+        clear_hs(w);
+        w->stale_wrong = 0;
         if (w->conn_on && w->conn_phase < 1) {
             w->conn_phase = 1;
             w->saw_completed = 0;
@@ -1279,11 +1385,27 @@ static void on_event(pf_wpa_t *w, const char *msg, int64_t now) {
         return;
     }
     if (strstr(ev, "4-Way Handshake failed")) {
-        if (w->conn_on) finish_fail(w, BE_WRONG_PASSWORD);
+        if (!w->conn_on) return;
+        /* First wrong key fails at once. After one, the 4-way can be the old
+           network; the TEMP-DISABLED that follows says which. */
+        if (w->stale_wrong) {
+            w->hs_pending = 1;
+            w->hs_deadline = now + PF_STALE_HS_MS;
+            return;
+        }
+        finish_fail(w, BE_WRONG_PASSWORD);
         return;
     }
     if (strncmp(ev, "CTRL-EVENT-SSID-TEMP-DISABLED", 29) == 0) {
+        int stale;
         if (!w->conn_on) return;
+        stale = temp_disabled_stale(w, ev);
+        if (w->hs_pending) {
+            clear_hs(w);
+            if (!stale) finish_fail(w, BE_WRONG_PASSWORD);
+            return;
+        }
+        if (stale) return;
         if (strstr(ev, "WRONG_KEY") || strstr(ev, "AUTH"))
             finish_fail(w, BE_WRONG_PASSWORD);
         else
@@ -1298,6 +1420,10 @@ static void on_event(pf_wpa_t *w, const char *msg, int64_t now) {
 
 static void check_connect(pf_wpa_t *w, int64_t now) {
     if (!w->conn_on) return;
+    if (w->hs_pending && now >= w->hs_deadline) {
+        finish_fail(w, BE_WRONG_PASSWORD);
+        return;
+    }
     if (w->conn_phase == 0 && w->phase_deadline > 0 && now >= w->phase_deadline) {
         finish_fail(w, BE_ERR);
         return;
@@ -1491,6 +1617,7 @@ be_status_t pf_wpa_connect(pf_wpa_t *w, const char *ssid, const char *password, 
         w->saw_completed = 0;
         w->conn_ready = 0;
     }
+    clear_hs(w);
     if ((w->fd < 0 || w->mon_fd < 0) && try_open(w, now_ms) != 0) return BE_ERR;
     wipe_bytes(w->conn_psk, sizeof w->conn_psk);
     snprintf(w->conn_ssid, sizeof w->conn_ssid, "%s", ssid);
