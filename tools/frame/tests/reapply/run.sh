@@ -533,6 +533,45 @@ c_marker_e2e() {
   report 0 c-marker-bytes
   run_case c-marker-skip "$PROP" link no "reapply skip requested-connected" "$body" "$(qnet "$ssid")" netA "$ssid"
 }
+
+# timeout is not on PATH: one log line for the watcher, and read_req (called in $(...)
+# like the loop does) returns no marker every time.
+timeout_missing_once() {
+  funcs=$T/read_req_notimeout.sh
+  marker=$T/notimeout-marker
+  err=$T/notimeout.err
+  empty=$T/notimeout-bin
+  msg='pf-reapply: timeout missing; marker ignored, reconfiguring'
+  awk '
+    /^    hex_ok\(\)/ { on = 1 }
+    /^    # Quoted get_network/ { on = 0 }
+    on {
+      sub(/^    /, "")
+      print
+    }
+  ' "$PROP" > "$funcs"
+  if ! sh -n "$funcs"; then
+    report 1 timeout-missing-once "funcs"
+    return
+  fi
+  mkdir -p "$empty"
+  printf 'ssid_hex=%s\n' "$ha" > "$marker"
+  shbin=$(command -v sh) || {
+    report 1 timeout-missing-once "no sh"
+    return
+  }
+  # Absolute sh: an empty PATH must not hide the shell. The child still has that PATH,
+  # so command -v timeout fails. The redirect is inside the substitution; a redirect
+  # on the assignment is applied too late to catch it.
+  got=$(PATH="$empty" R="$marker" "$shbin" -c '. "$1"; a=$(read_req); b=$(read_req); printf %s "$a$b"' sh "$funcs" 2>"$err") || true
+  n=$(grep -c -F "$msg" "$err" || true)
+  if [ "$n" != 1 ] || [ -n "$got" ]; then
+    report 1 timeout-missing-once "n=$n got=${got:-}"
+    return
+  fi
+  report 0 timeout-missing-once
+}
+timeout_missing_once
 c_marker_e2e
 
 echo "reapply tests: $pass passed, $fail failed"
