@@ -7,17 +7,24 @@
 
 /* HTTP/1.1 over TLS. The CA bundle is the pinned path in ca.h; this client
    does not take a bundle path. A GET may follow at most three redirects,
-   and only to the same host and the same port, even when redirect_domain
-   is set. A non-GET follows only 307 and 308, at most two of them, and
-   resends the same method, the caller headers, and the body. 301, 302,
-   303, and any other 3xx on a non-GET are refused. An absolute URL that
-   omits the port means port 443, so it does not match another port. A
-   port is digits only, from 1 to 65535, and ends at the path. Userinfo
-   (an @ in the authority) is refused. Relative redirects keep the current
-   host and port. Location must be printable ASCII, an absolute path, or
-   an https URL. http:// is refused. When redirect_domain is set, a
-   non-GET 307 or 308 may switch to that host or a subdomain of it; the
-   next dial verifies the new name. A refused hop is not dialed. A 1xx
+   and only to the same host and the same port. A non-GET follows only 307
+   and 308, at most two of them per request, and resends the same method,
+   the caller headers, and the body. 301, 302, 303, and any other 3xx on a
+   non-GET are refused. An absolute URL that omits the port means port 443,
+   so it does not match another port. A port is digits only, from 1 to
+   65535, with no leading zero, and ends at the path. Userinfo (an @ in
+   the authority) is refused. Relative redirects keep the current host and
+   port. Location must be printable ASCII, an absolute path, or an https
+   URL. http:// is refused. A NUL in a status or header line is a protocol
+   error. More than one Location in one response is a protocol error. A
+   1xx interim response clears that count. redirect_host_ok NULL keeps
+   every method on the host given at open. When it is set, a non-GET 307
+   or 308 may move only if the name is an LDH hostname and the callback
+   returns 1. The callback runs before any dial of the new host. A handle
+   may change host once. A second cross-host redirect is refused and is
+   not dialed. If the request that moved fails after the move, the host is
+   put back and the move stays spent. A move that finishes sticks for
+   later requests on that handle. A refused hop is not dialed. A 1xx
    status is not the final response. Set-Cookie is parsed only for the
    name sharing_sid. */
 
@@ -50,9 +57,12 @@ typedef struct {
        to the floor helper. The clock is not that value. Other callers
        leave this 0. */
     int note_verified_time;
-    /* NULL: every method stays on this host. Set: a non-GET 307 or 308
-       may move to this domain or a subdomain. GET ignores it. */
-    const char *redirect_domain;
+    /* NULL: every method stays on the host given at open. Non-NULL: a
+       non-GET 307 or 308 may move when this returns 1. Called with an LDH
+       hostname, before the dial. GET ignores it. One cross-host move per
+       handle. The ctx pointer must stay valid until pf_https_close. */
+    int (*redirect_host_ok)(const char *host, void *ctx);
+    void *redirect_ctx;
 } pf_https_cfg;
 
 typedef struct {
@@ -88,12 +98,9 @@ int pf_http_parse_content_length(const char *val, size_t *out);
 
 /* 0 relative absolute-path. 1 absolute https, same host and port. -1 refuse.
    The whole Location value must be printable ASCII (0x21–0x7E).
-   The port, when present, is digits only in 1..65535 and stops at the path. */
+   The port, when present, is digits only in 1..65535, with no leading
+   zero, and stops at the path. */
 int pf_http_redirect_path(const char *loc, const char *host, int port,
                           char *path, size_t path_n);
-
-/* 1 when host is an LDH name and is domain or a subdomain of it.
-   ASCII case-insensitive, on a label boundary. 0 otherwise. */
-int pf_http_host_in_domain(const char *host, const char *domain);
 
 #endif

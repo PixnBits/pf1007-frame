@@ -243,6 +243,12 @@ static int dns_answer(const uint8_t *q, int qlen, uint8_t *out, int cap, int *tc
         wr16(out + 6, 1);
         return nlen + 12 + tn;
     }
+    /* No address. A public-looking name still gets the default below, and the
+       client drops loopback for those. nx.test.local is a fast miss. */
+    if (strcmp(name, "nx.test.local") == 0) {
+        wr16(out + 6, 0);
+        return nlen;
+    }
     if (strcmp(name, "hidden.local") == 0 || strcmp(name, "outside.example.com") == 0) {
         if (nlen + 16 > cap) return -1;
         wr16(out + nlen, 0xC00C);
@@ -677,6 +683,65 @@ static int handle_request(pf_mock *m, mbedtls_ssl_context *ssl, const char *meth
         return redir_abs(ssl, 307, "https", "evilquickconnect.to", m->https_port, "/post-forbid");
     if (strcmp(path, "/post-307-dot") == 0)
         return redir_abs(ssl, 307, "https", "quickconnect.to.evil.example", m->https_port, "/post-forbid");
+    if (strcmp(path, "/post-direct") == 0)
+        return redir_abs(ssl, 307, "https", "share1.direct.quickconnect.to", m->https_port, "/post-forbid");
+    if (strcmp(path, "/post-other") == 0)
+        return redir_abs(ssl, 307, "https", "other.box.quickconnect.to", m->https_port, "/post-forbid");
+    if (strcmp(path, "/post-back") == 0)
+        return redir_abs(ssl, 307, "https", "qc.test.local", m->https_port, "/post-forbid");
+    if (strcmp(path, "/post-nx") == 0)
+        return redir_abs(ssl, 307, "https", "nx.test.local", m->https_port, "/post-forbid");
+    /* Resolves like any other *.test.local name. Not a certificate SAN. */
+    if (strcmp(path, "/post-nocert") == 0)
+        return redir_abs(ssl, 307, "https", "nocert.test.local", m->https_port, "/post-land");
+    if (strcmp(path, "/post-same") == 0) {
+        char host[256], *colon;
+        if (hdr_value(hdr, "Host", host, sizeof host) != 0 || !host[0])
+            return reply(ssl, 400, NULL, "", 0, "text/plain");
+        colon = strrchr(host, ':');
+        if (colon && colon != host) {
+            const char *hp = colon + 1;
+            int dig = *hp != 0;
+            for (; *hp; hp++)
+                if (*hp < '0' || *hp > '9') dig = 0;
+            if (dig) *colon = 0;
+        }
+        return redir_abs(ssl, 307, "https", host, m->https_port, "/post-land");
+    }
+    if (strcmp(path, "/post-z0443") == 0)
+        return reply(ssl, 307, "Location: https://relay.test.local:0443/x\r\n", "", 0, "text/plain");
+    if (strcmp(path, "/post-z00443") == 0)
+        return reply(ssl, 307, "Location: https://relay.test.local:00443/x\r\n", "", 0, "text/plain");
+    if (strcmp(path, "/post-z0") == 0)
+        return reply(ssl, 307, "Location: https://relay.test.local:0/x\r\n", "", 0, "text/plain");
+    if (strcmp(path, "/post-two-loc") == 0) {
+        char extra[512];
+        int nloc = snprintf(extra, sizeof extra,
+                            "Location: https://relay.test.local:%d/post-land\r\n"
+                            "Location: https://relay.test.local:%d/post-forbid\r\n",
+                            m->https_port, m->https_port);
+        if (nloc < 0 || (size_t)nloc >= sizeof extra) return -1;
+        return reply(ssl, 307, extra, "", 0, "text/plain");
+    }
+    if (strcmp(path, "/post-100-loc") == 0) {
+        char raw[640];
+        int nraw = snprintf(raw, sizeof raw,
+                            "HTTP/1.1 100 Continue\r\n"
+                            "Location: https://relay.test.local:%d/post-forbid\r\n"
+                            "\r\n"
+                            "HTTP/1.1 307 x\r\n"
+                            "Content-Length: 0\r\n"
+                            "Location: https://relay.test.local:%d/post-land\r\n"
+                            "\r\n",
+                            m->https_port, m->https_port);
+        if (nraw < 0 || (size_t)nraw >= sizeof raw) return -1;
+        return ssl_write_full(ssl, raw, (size_t)nraw);
+    }
+    if (strcmp(path, "/hdr-nul") == 0) {
+        static const unsigned char s[] =
+            "HTTP/1.1 200 x\r\nX-Name: a\0b\r\nContent-Length: 2\r\n\r\nOK";
+        return ssl_write_full(ssl, s, sizeof s - 1);
+    }
     if (strcmp(path, "/post-302") == 0)
         return reply(ssl, 302, "Location: /post-forbid\r\n", "", 0, "text/plain");
     if (strcmp(path, "/post-303") == 0)
