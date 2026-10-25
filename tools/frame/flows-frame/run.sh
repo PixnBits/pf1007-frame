@@ -620,11 +620,16 @@ add06a() { settings || return 1; tap set.sources && want "05*" || return 1; tap 
 tbd() { case $1 in F1[6-9]|F2[016]) return 1;; esac; awk -v f="## $1 " 'index($0,f)==1{p=1;next} /^## F/{p=0} p&&/TBD-spec|\[v6\.9\]/{n++} END{exit !n}' "$FL"; }
 pend() { WHY="$1"; return 2; }
 # ---- flows: 0 pass, 1 fail (WHY), 2 pending (WHY)
-# F02 (R23): step 1 empty cache via boothold; step 2 scanning is optional; step 3 list must stay off -scanning; step 6 rescan may show -scanning then must be exact 02-wifi-list; 7-9 use the secured pf-test-net row
+# F02 (R23): step 1 02-looking optional (list may fill first); step 2 scanning optional; step 3 list stays off -scanning; step 6 rescan may show -scanning then exact 02-wifi-list; 7-9 secured pf-test-net row; empty hook query fails at once
 f_F02() {
-  # Boothold keeps the boot splash up, so the passive pass has not run. Release,
-  # tap start on the first 01-welcome, and read that burst here. is() treats
-  # 02-wifi-list-* as 02-wifi-list, so step 3 compares the id exactly.
+  # Boothold keeps the boot splash up so a passive pass should not have run, but
+  # a real scan can still fill the list before the first query. Step 1 accepts
+  # 02-wifi-list-looking, 02-wifi-list, or 02-wifi-list-scanning in both modes
+  # and does not fail when looking was not observed. Release, tap start on the
+  # first 01-welcome, and read that burst here. is() treats 02-wifi-list-* as
+  # 02-wifi-list, so step 3 compares the id exactly. An empty dev-hook query
+  # means the UI is not answering; the step-3 poll and the step-6 rescan fail
+  # at once instead of looping.
   # The tty echoes every sent line into the pfsh output; the "" split keeps
   # the echoed marker lines from matching F02POST / F02NO01.
   local p="" x="" y="" body="" out="" post="" raw="" name="" s="" w="" first="" saw=0 st="" bg="" prev="" n=0 bgfail=0
@@ -690,10 +695,8 @@ EOF
   log "02 states:$s"
   if [ "$first" = 02-wifi-list-looking ]; then
     log "step 1: 02-wifi-list-looking"
-  elif [ "${REALAP:-0}" = 1 ]; then
-    w="step 1: no 02-wifi-list-looking (saw$s)"
   else
-    log "step 1: fake scan finishes at once; 02-looking not observable"
+    log "step 1: 02-looking not observed (first $first)"
   fi
   if [ "$saw" = 1 ]; then log "step 2: 02-wifi-list-scanning seen"
   else log "step 2: 02-wifi-list-scanning absent"; fi
@@ -708,6 +711,11 @@ EOF
   [ "$CUR" = 02-wifi-list ] || { WHY="step 3: got $CUR"; log "$WHY"; return 1; }
   for n in $(seq 0 24); do
     st=$(scr)
+    if [ -z "$st" ]; then
+      WHY="step 3: dev hook query empty (UI not answering; process exited?)"
+      log "$WHY"
+      return 1
+    fi
     [ "$st" = 02-wifi-list-scanning ] && bgfail=1
     [ "$st" != "$prev" ] && bg+=" $st"
     prev=$st
@@ -720,10 +728,20 @@ EOF
     else w="background pass returned to 02-wifi-list-scanning"; fi
   fi
   # Still-looking row is only in the 02-wifi-list-scanning layout (query JSON has no row text); exact 02-wifi-list means that row is gone.
+  if [ -z "$CUR" ]; then
+    WHY="step 6: dev hook query empty before Scan again (UI not answering)"
+    log "$WHY"
+    return 1
+  fi
   tap scan 0.3 || return 1
   saw=0
   [ "$CUR" = 02-wifi-list-scanning ] && saw=1
   for n in $(seq 1 40); do
+    if [ -z "$CUR" ]; then
+      WHY="step 6: dev hook query empty (UI not answering; process exited?)"
+      log "$WHY"
+      return 1
+    fi
     [ "$CUR" = 02-wifi-list ] && break
     sleep 0.5
     CUR=$(scr)
@@ -946,10 +964,15 @@ RA_UNSAVE
     return 1
   }
   # Stale wpa-reapply is removed here, then 8 s (> 5 s hold-off + 1 s poll) so the watcher
-  # reconfigures before the link wait, never inside the flow. One PRE line per flow.
+  # reconfigures before the link wait, never inside the flow. One PRE line per call.
+  # No argument: wifi when F is in WIFI_FLOWS, otherwise nonwifi (unchanged).
+  # $1 forces the kind. `ra_pre nonwifi` is the lab rejoin (lab-append +
+  # wpa-gen-lab.sh, which enables only the lab block).
   ra_pre() {
     local kind=nonwifi m=no-marker out rc wpa st lease wsec okn join
-    grep -qw "$F" <<<"$WIFI_FLOWS" && kind=wifi
+    if [ $# -gt 0 ]; then kind=$1
+    else grep -qw "$F" <<<"$WIFI_FLOWS" && kind=wifi
+    fi
     RA_PRE=""
     out=$(fsh 'if [ -f /tmp/pf1007-run/wpa-reapply ]; then rm -f /tmp/pf1007-run/wpa-reapply; echo MARKER cleared; else echo MARKER none; fi' 20) || rc=$?
     if [ "${rc:-0}" != 0 ] || ! printf '%s\n' "$out" | grep -q '^MARKER '; then
@@ -1186,6 +1209,15 @@ for n in $(seq -w 1 28); do
     if declare -f "f_$F" >/dev/null; then "f_$F"; r=$?; else pend "${WHYP[$F]:-not automated}"; r=$?; fi
     [ "$r" = 0 ] && tbd "$F" && { r=2; WHY="ran OK; end state TBD-spec/v6.9"; }
     [ -n "${RA_GUARD:-}" ] && { WHY=$RA_GUARD; r=1; }
+    # REALAP F02's wifi pre-step leaves no lab link. Rejoin on the non-wifi path
+    # after the flow (pass or fail), before the verdict. Fake mode does not call this.
+    if [ "${REALAP:-0}" = 1 ] && [ "$F" = F02 ]; then
+      log "realap: F02 end rejoin"
+      if ! ra_pre nonwifi; then
+        if [ "$r" = 0 ]; then WHY="end rejoin: ${RA_PRE:-no-status}"; r=1
+        else WHY="${WHY}; end rejoin: ${RA_PRE:-no-status}"; fi
+      fi
+    fi
   fi
   WHY=$(printf '%s' "$WHY" | redact)
   if [ "$r" = 0 ] && kn "$F"; then nu=$((nu+1)); UNEXP+=" $F"; echo "!!! KNOWN-FAILING FLOW NOW PASSES: $F -- remove it from tests/flows/known-failing.txt !!!" | redact >&2; echo "$F UNEXPECTED-PASS" | redact
