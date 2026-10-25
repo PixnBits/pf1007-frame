@@ -566,6 +566,12 @@ void fake_wpa_hold_scan(fake_wpa_t *w, int hold) {
 
 int fake_wpa_mode(const fake_wpa_t *w) { return w ? w->mode : FAKE_WPA_OK; }
 
+int fake_wpa_inject(fake_wpa_t *w, const char *line) {
+    if (!w || !line || !w->have_mon) return -1;
+    event(w, line);
+    return 0;
+}
+
 void fake_wpa_serve(fake_wpa_t *w) {
     char buf[1024];
     if (!w || w->fd < 0) return;
