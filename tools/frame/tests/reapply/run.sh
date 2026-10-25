@@ -397,5 +397,64 @@ run_case changed-reconfigure "$PROP" changed yes -
 run_case no-usable-network-kept "$PROP" nonet no "no usable network; live config kept"
 run_case frame-current-reproduces-skip "$CUR" drift no "reapply skip unchanged"
 
+# The C client writes the marker. read_req must return that hex, and a matching
+# LIVE takes the skip branch. The bytes are not rebuilt in the shell.
+c_marker_e2e() {
+  root=$(CDPATH= cd "$H/../../../.." && pwd) || { report 1 c-marker-produce "root"; return; }
+  bin=$root/out/bin/pf1007-test
+  out=$T/cmarker
+  marker=$out/run/wpa-reapply
+  ssid_file=$out/ssid
+  if [ ! -x "$bin" ]; then
+    if ! make -C "$root" out/bin/pf1007-test; then
+      report 1 c-marker-produce "build"
+      return
+    fi
+  fi
+  mkdir -p "$out"
+  if ! PF_REAPPLY_MARKER_DIR=$out "$bin"; then
+    report 1 c-marker-produce "client"
+    return
+  fi
+  if [ ! -f "$marker" ] || [ ! -f "$ssid_file" ]; then
+    report 1 c-marker-produce "missing"
+    return
+  fi
+  ssid=$(cat "$ssid_file")
+  want=$(hex_of "$ssid")
+  funcs=$T/read_req.sh
+  awk '
+    /^    hex_ok\(\)/ { on = 1 }
+    /^    # Quoted get_network/ { on = 0 }
+    on {
+      sub(/^    /, "")
+      print
+    }
+  ' "$PROP" > "$funcs"
+  if ! sh -n "$funcs"; then
+    report 1 c-marker-read-req "funcs"
+    return
+  fi
+  got=$(
+    R=$marker
+    . "$funcs"
+    read_req
+  )
+  if [ "$got" != "$want" ] || [ -z "$got" ]; then
+    report 1 c-marker-read-req "got=$got want=$want"
+    return
+  fi
+  report 0 c-marker-read-req
+  body=$(cat "$marker")
+  expect=$(printf 'ssid_hex=%s\n' "$want")
+  if [ "$body" != "$expect" ]; then
+    report 1 c-marker-bytes "body differs"
+    return
+  fi
+  report 0 c-marker-bytes
+  run_case c-marker-skip "$PROP" link no "reapply skip requested-connected" "$body" "$(qnet "$ssid")" netA "$ssid"
+}
+c_marker_e2e
+
 echo "reapply tests: $pass passed, $fail failed"
 [ "$fail" -eq 0 ] && [ "$pass" -gt 0 ]

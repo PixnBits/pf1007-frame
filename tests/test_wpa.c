@@ -2085,6 +2085,247 @@ static void test_wipe_secrets(void) {
     pf_wpa_free(w);
 }
 
+static int write_all(const char *path, const void *buf, size_t n, mode_t mode) {
+    int fd;
+    size_t off = 0;
+    fd = open(path, O_CREAT | O_TRUNC | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, mode);
+    if (fd < 0) return -1;
+    while (off < n) {
+        ssize_t wr = write(fd, (const char *)buf + off, n - off);
+        if (wr < 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            return -1;
+        }
+        if (wr == 0) {
+            close(fd);
+            return -1;
+        }
+        off += (size_t)wr;
+    }
+    if (close(fd) != 0) return -1;
+    return 0;
+}
+
+static int read_exact_file(const char *path, char *buf, size_t cap, size_t *nlen) {
+    struct stat st;
+    int fd;
+    ssize_t n;
+    if (!buf || cap < 1) return -1;
+    if (lstat(path, &st) != 0 || !S_ISREG(st.st_mode)) return -1;
+    if (st.st_size < 0 || (size_t)st.st_size >= cap) return -1;
+    fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) return -1;
+    n = read(fd, buf, cap - 1);
+    if (close(fd) != 0) return -1;
+    if (n < 0 || (size_t)n != (size_t)st.st_size) return -1;
+    buf[n] = 0;
+    if (nlen) *nlen = (size_t)n;
+    return 0;
+}
+
+/* Exact ssid_hex line. The passphrase and every stored key stay out of it. */
+static void expect_marker(const char *path, const char *ssid, const char *pass, const char *cfg) {
+    char got[160];
+    char want[160];
+    char hex[96];
+    char body[4096];
+    size_t n = 0;
+    struct stat st;
+    int nw;
+    int psks = 0;
+    const char *p;
+    CHECK(lstat(path, &st) == 0);
+    CHECK(S_ISREG(st.st_mode));
+    CHECK((st.st_mode & 0777) == 0644);
+    CHECK(read_exact_file(path, got, sizeof got, &n) == 0);
+    hex_of(hex, ssid);
+    nw = snprintf(want, sizeof want, "ssid_hex=%s\n", hex);
+    CHECK(nw > 0 && (size_t)nw < sizeof want);
+    CHECK(n == (size_t)nw);
+    CHECK(memcmp(got, want, n) == 0);
+    CHECK(strstr(got, "psk") == NULL);
+    CHECK(pass != NULL && strstr(got, pass) == NULL);
+    CHECK(read_creds(cfg, body, sizeof body) == 0);
+    p = body;
+    while ((p = strstr(p, "psk=")) != NULL) {
+        char psk[65];
+        size_t i;
+        int hexok = 1;
+        p += 4;
+        if (strlen(p) < 64) hexok = 0;
+        for (i = 0; hexok && i < 64; i++) {
+            char c = p[i];
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) hexok = 0;
+        }
+        CHECK(hexok);
+        if (!hexok) return;
+        memcpy(psk, p, 64);
+        psk[64] = 0;
+        CHECK(strstr(got, psk) == NULL);
+        psks++;
+        p += 64;
+    }
+    CHECK(psks >= 1);
+}
+
+static void expect_empty_marker(const char *path) {
+    char got[8];
+    size_t n = 1;
+    struct stat st;
+    CHECK(lstat(path, &st) == 0);
+    CHECK(S_ISREG(st.st_mode));
+    CHECK(st.st_size == 0);
+    CHECK(read_exact_file(path, got, sizeof got, &n) == 0);
+    CHECK(n == 0);
+}
+
+static void test_reapply_marker(const char *root) {
+    char cfg[160], run[160], ctrl[180], resolv[180], sec[180], re[200];
+    char big[512];
+    char s32[33];
+    const char *quoted = "spot \"a\"";
+    const char bin[] = "\x01\xff";
+    mock_t mock;
+    pf_wpa_t *w;
+    int64_t now = 2100000;
+    int i;
+    be_status_t st = BE_ERR;
+    snprintf(cfg, sizeof cfg, "%s/marker-cfg", root);
+    snprintf(run, sizeof run, "%s/marker-run", root);
+    snprintf(ctrl, sizeof ctrl, "%s/marker.sock", root);
+    snprintf(resolv, sizeof resolv, "%s/marker.resolv", root);
+    snprintf(sec, sizeof sec, "%s/secrets", cfg);
+    snprintf(re, sizeof re, "%s/wpa-reapply", run);
+    mkdir(cfg, 0755);
+    mkdir(run, 0750);
+    mkdir(sec, 0700);
+    config_dir(cfg);
+    CHECK(mock_bind(&mock, ctrl) == 0);
+    w = pf_wpa_new();
+    CHECK(w != NULL);
+    if (!w) {
+        mock_close(&mock);
+        return;
+    }
+    wpa_paths(w, ctrl, run, resolv);
+
+    memset(big, 'Z', sizeof big);
+    CHECK(write_all(re, big, sizeof big, 0644) == 0);
+    {
+        struct stat before;
+        CHECK(lstat(re, &before) == 0 && before.st_size == (off_t)sizeof big);
+    }
+    CHECK(connect_checked(w, "alpha-net", k_secret, now) == BE_OK);
+    expect_marker(re, "alpha-net", k_secret, cfg);
+
+    CHECK(strchr(quoted, ' ') != NULL && strchr(quoted, '"') != NULL);
+    CHECK(connect_checked(w, quoted, k_secret, now) == BE_OK);
+    expect_marker(re, quoted, k_secret, cfg);
+
+    CHECK(strlen(bin) == 2);
+    CHECK((unsigned char)bin[0] == 0x01 && (unsigned char)bin[1] == 0xff);
+    CHECK(connect_checked(w, bin, k_secret, now) == BE_OK);
+    expect_marker(re, bin, k_secret, cfg);
+
+    memset(s32, 'n', 32);
+    s32[32] = 0;
+    CHECK(strlen(s32) == 32);
+    CHECK(connect_checked(w, s32, k_secret, now) == BE_OK);
+    expect_marker(re, s32, k_secret, cfg);
+
+    pf_wpa_connect_cancel(w, now);
+    expect_empty_marker(re);
+
+    CHECK(connect_checked(w, "alpha-net", k_secret, now) == BE_OK);
+    CHECK(connect_until(w, &mock, now, 30, 1));
+    write_resolv(resolv, "search placeholder.test\n");
+    for (i = 0; i < 16 && pf_wpa_connect_busy(w); i++) {
+        mock_serve(&mock);
+        pump_checked(w, now);
+    }
+    CHECK(pf_wpa_connect_take(w, &st) == 1 && st == BE_OK);
+    CHECK(pf_wpa_link_up(w) == 1);
+    expect_marker(re, "alpha-net", k_secret, cfg);
+    CHECK(pf_wpa_forget(w, "alpha-net") == BE_OK);
+    CHECK(pf_wpa_link_up(w) == 0);
+    expect_empty_marker(re);
+
+    {
+        char target[200];
+        char got[64];
+        char ep[200];
+        const char *sentinel = "sentinel-not-a-network\n";
+        size_t tn = 0;
+        int es = -1;
+        struct stat lst;
+        snprintf(target, sizeof target, "%s/reapply-target", root);
+        snprintf(ep, sizeof ep, "%s/reapply-err", root);
+        CHECK(write_all(target, sentinel, strlen(sentinel), 0644) == 0);
+        CHECK(unlink(re) == 0);
+        CHECK(symlink(target, re) == 0);
+        CHECK(err_begin(ep, &es) == 0);
+        st = connect_checked(w, "alpha-net", k_secret, now);
+        fflush(stderr);
+        {
+            char err[2048];
+            size_t en = 0;
+            CHECK(read_exact_file(ep, err, sizeof err, &en) == 0);
+            CHECK(strstr(err, "pf1007: wpa-reapply not touched") != NULL);
+        }
+        err_end(ep, es);
+        CHECK(st == BE_ERR);
+        CHECK(lstat(re, &lst) == 0 && S_ISLNK(lst.st_mode));
+        CHECK(read_exact_file(target, got, sizeof got, &tn) == 0);
+        CHECK(tn == strlen(sentinel) && memcmp(got, sentinel, tn) == 0);
+    }
+
+    pf_wpa_free(w);
+    mock_close(&mock);
+}
+
+/* One join's marker for the shell watcher. The directory is the caller's temp. */
+int test_wpa_write_reapply_marker(const char *dir) {
+    char cfg[192], run[192], ctrl[192], resolv[192], sec[192], ssid_path[192], re[220];
+    const char *ssid = "qa \"net\"";
+    const char *pass = "marker-pass-99";
+    mock_t mock;
+    pf_wpa_t *w;
+    int n = 0, fail = 0;
+    int64_t now = 2200000;
+    if (!dir || !dir[0]) return -1;
+    g_n = &n;
+    g_fail = &fail;
+    g_nsecrets = 0;
+    g_scan_n = 0;
+    g_bound = NULL;
+    if (snprintf(cfg, sizeof cfg, "%s/cfg", dir) >= (int)sizeof cfg) return -1;
+    if (snprintf(run, sizeof run, "%s/run", dir) >= (int)sizeof run) return -1;
+    if (snprintf(ctrl, sizeof ctrl, "%s/ctrl.sock", dir) >= (int)sizeof ctrl) return -1;
+    if (snprintf(resolv, sizeof resolv, "%s/resolv", dir) >= (int)sizeof resolv) return -1;
+    if (snprintf(sec, sizeof sec, "%s/secrets", cfg) >= (int)sizeof sec) return -1;
+    if (snprintf(ssid_path, sizeof ssid_path, "%s/ssid", dir) >= (int)sizeof ssid_path) return -1;
+    if (snprintf(re, sizeof re, "%s/wpa-reapply", run) >= (int)sizeof re) return -1;
+    if (strlen(run) >= 108 || strlen(ctrl) >= 108) return -1;
+    if (mkdir(cfg, 0755) != 0 && errno != EEXIST) return -1;
+    if (mkdir(run, 0750) != 0 && errno != EEXIST) return -1;
+    if (mkdir(sec, 0700) != 0 && errno != EEXIST) return -1;
+    config_dir(cfg);
+    if (mock_bind(&mock, ctrl) != 0) return -1;
+    w = pf_wpa_new();
+    if (!w) {
+        mock_close(&mock);
+        return -1;
+    }
+    wpa_paths(w, ctrl, run, resolv);
+    CHECK(connect_checked(w, ssid, pass, now) == BE_OK);
+    expect_marker(re, ssid, pass, cfg);
+    CHECK(write_all(ssid_path, ssid, strlen(ssid), 0644) == 0);
+    pf_wpa_free(w);
+    mock_close(&mock);
+    return fail ? -1 : 0;
+}
+
 void test_wpa(int *n, int *fail) {
     char root[] = "/tmp/pf1007-wpa-XXXXXX";
     g_n = n;
@@ -2117,4 +2358,5 @@ void test_wpa(int *n, int *fail) {
     test_saved_disconnected(root);
     test_wipe_secrets();
     test_status_clears_sta();
+    test_reapply_marker(root);
 }

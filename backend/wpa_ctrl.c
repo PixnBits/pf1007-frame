@@ -687,23 +687,56 @@ static int store_saved(saved_net_t *nets, int n) {
     return rc;
 }
 
-static int touch_reapply(pf_wpa_t *w) {
+/* One line, ssid_hex=<lowercase hex of 1..32 bytes>, or empty.
+   NULL, empty, or a longer name writes no line. Empty is no marker, so the
+   watcher reconfigures. That includes forget of the network that is up.
+   The buffer is only that line. The PSK is not read. */
+static int touch_reapply(pf_wpa_t *w, const char *ssid) {
     char path[160];
-    int fd;
+    char line[80];
+    int fd = -1;
+    int rc = -1;
     struct stat st;
+    size_t blen = 0;
+
+    memset(line, 0, sizeof line);
     snprintf(path, sizeof path, "%s/wpa-reapply", w->run);
-    fd = open(path, O_CREAT | O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0644);
-    if (fd < 0) return -1;
-    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
-        close(fd);
-        return -1;
+    fd = open(path, O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0644);
+    if (fd < 0) goto done;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) goto done;
+    if (ssid && ssid[0]) {
+        size_t nlen = strnlen(ssid, 33);
+        if (nlen >= 1 && nlen <= 32) {
+            static const char hexd[] = "0123456789abcdef";
+            size_t i;
+            memcpy(line, "ssid_hex=", 9);
+            for (i = 0; i < nlen; i++) {
+                unsigned char c = (unsigned char)ssid[i];
+                line[9 + i * 2] = hexd[c >> 4];
+                line[9 + i * 2 + 1] = hexd[c & 15];
+            }
+            line[9 + nlen * 2] = '\n';
+            blen = 9 + nlen * 2 + 1;
+        }
     }
-    if (futimens(fd, NULL) != 0) {
-        close(fd);
-        return -1;
+    if (blen > 0) {
+        size_t off = 0;
+        while (off < blen) {
+            ssize_t wr = write(fd, line + off, blen - off);
+            if (wr < 0) {
+                if (errno == EINTR) continue;
+                goto done;
+            }
+            if (wr == 0) goto done;
+            off += (size_t)wr;
+        }
     }
-    if (close(fd) != 0) return -1;
-    return 0;
+    if (futimens(fd, NULL) != 0) goto done;
+    rc = 0;
+done:
+    if (fd >= 0 && close(fd) != 0) rc = -1;
+    wipe_bytes(line, sizeof line);
+    return rc;
 }
 
 static void note_link(pf_wpa_t *w) {
@@ -825,7 +858,8 @@ static void revert_join(pf_wpa_t *w) {
     } else if (w->snap_ok) {
         pf_config_remove("secrets/wifi.conf");
     }
-    if (touch_reapply(w) != 0)
+    /* NULL clears the marker. The restored file is not this attempt. */
+    if (touch_reapply(w, NULL) != 0)
         fprintf(stderr, "pf1007: wpa-reapply not touched\n");
     volatile_wipe(w->snap, sizeof w->snap);
     w->snap_len = 0;
@@ -844,7 +878,7 @@ static int apply_join(pf_wpa_t *w) {
         w->snap_ok = 0;
         return -1;
     }
-    if (touch_reapply(w) != 0) {
+    if (touch_reapply(w, w->conn_ssid) != 0) {
         fprintf(stderr, "pf1007: wpa-reapply not touched\n");
         /* The file stays for the next boot. This attempt does not claim the link. */
         w->revert = 0;
@@ -1520,7 +1554,8 @@ be_status_t pf_wpa_forget(pf_wpa_t *w, const char *ssid) {
         wipe_bytes(hex, sizeof hex);
         return BE_ERR;
     }
-    if (touch_reapply(w) != 0)
+    /* NULL clears the marker. A forget of the connected network must reconfigure. */
+    if (touch_reapply(w, NULL) != 0)
         fprintf(stderr, "pf1007: wpa-reapply not touched\n");
     if (w->link_up && strcmp(w->link_ssid, ssid) == 0) {
         w->link_up = 0;
