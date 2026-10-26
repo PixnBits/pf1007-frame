@@ -1613,7 +1613,7 @@ static void test_zone_local_rules(void) {
     expect_civil("America/New_York", 1772955000, 2026, 3, 8, 3, 30, 1, 0);
     expect_civil("America/New_York", 1793511000, 2026, 11, 1, 1, 30, 1, 0);
     expect_civil("America/New_York", 1793514600, 2026, 11, 1, 1, 30, 0, 0);
-    expect_civil("America/Phoenix", 1784116800, 2026, 7, 15, 5, 0, 0, 0);
+    expect_civil("Pacific/Honolulu", 1784116800, 2026, 7, 15, 2, 0, 0, 0);
     expect_civil("Etc/UTC", 1700000000, 2023, 11, 14, 22, 13, 0, 0);
     expect_civil("Example/Nowhere", 1700000000, 2023, 11, 14, 22, 13, 0, 1);
     expect_civil("Asia/Tokyo", 1700000000, 2023, 11, 14, 22, 13, 0, 1);

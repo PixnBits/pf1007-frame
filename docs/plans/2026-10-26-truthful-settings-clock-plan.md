@@ -20,4 +20,4 @@ A change is wrong if it adds a 2020 cutoff beside the build-instant floor, calls
 ## Tests
 
 - Asan: every screen, both portraits, settings pages 0 and 1. A layout value may only sit beside the label that owns it.
-- Unit: Berlin winter and summer, New York winter and summer, Phoenix in summer, an unknown zone, route fixtures, IMF-fixdate, NTP after the resolver appears, gateway NTP, Date fallback, samples outside the floor and the horizon, short retry then the 900 s cadence. No minute sleeps.
+- Unit: Berlin winter and summer, New York winter and summer, Honolulu in summer, an unknown zone, route fixtures, IMF-fixdate, NTP after the resolver appears, gateway NTP, Date fallback, samples outside the floor and the horizon, short retry then the 900 s cadence. No minute sleeps.
