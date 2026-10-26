@@ -4,6 +4,7 @@
 #include "dns.h"
 
 #include <stdio.h>
+#include <time.h>
 
 /* HTTP/1.1 over TLS. The CA bundle is the pinned path in ca.h; this client
    does not take a bundle path. A GET may follow at most three redirects,
@@ -89,6 +90,10 @@ typedef struct {
     /* Media type only, lowercased, cut at ';'. Stored for the body check.
        Not logged. */
     char content_type[64];
+    /* 0 when the response has no Date or the value is not one IMF-fixdate
+       (Sun, 06 Nov 1994 08:49:37 GMT). Obsolete dates are ignored.
+       A second Date header is a protocol error. This is not applied here. */
+    time_t date_unix;
 } pf_http_resp;
 
 int pf_https_open(pf_https **out, const pf_https_cfg *cfg);
@@ -97,6 +102,10 @@ void pf_https_close(pf_https *c);
 
 /* 0 when val is digits only and fits in size_t. Trailing junk is refused. */
 int pf_http_parse_content_length(const char *val, size_t *out);
+
+/* 0 and *out set. IMF-fixdate only, GMT, weekday must match, seconds 00-59.
+   No leading or trailing junk. Leap seconds and obsolete formats are refused. */
+int pf_http_parse_date(const char *val, time_t *out);
 
 /* 0 relative absolute-path. 1 absolute https, same host and port. -1 refuse.
    The whole Location value must be printable ASCII (0x21–0x7E).

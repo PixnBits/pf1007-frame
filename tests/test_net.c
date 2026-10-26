@@ -6,9 +6,11 @@
 #include "src/net/dns.h"
 #include "src/net/http.h"
 #include "src/net/log.h"
+#include "src/net/netup.h"
 #include "src/net/sntp.h"
 #include "src/net/timepol.h"
 #include "src/sources/synology.h"
+#include "zone.h"
 #include "source_flow.h"
 #include "source_live.h"
 #include "tests/mock_net.h"
@@ -17,6 +19,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1581,6 +1584,320 @@ static void seed_kept(const char *photo) {
     write_file(p, "999\tck-999-g0\tsy-999\n", 22, 0644);
 }
 
+static void expect_civil(const char *zone, time_t utc, int y, int mon, int day, int hour, int min,
+                         int dst, int utc_label) {
+    struct tm tm;
+    int label = -1;
+    CHECK(pf_zone_local(zone, utc, &tm, &label) == 0);
+    CHECK(tm.tm_year + 1900 == y);
+    CHECK(tm.tm_mon + 1 == mon);
+    CHECK(tm.tm_mday == day);
+    CHECK(tm.tm_hour == hour);
+    CHECK(tm.tm_min == min);
+    CHECK(tm.tm_isdst == dst);
+    CHECK(label == utc_label);
+}
+
+static void test_zone_local_rules(void) {
+    struct tm tm;
+    int label = 0;
+    expect_civil("Europe/Berlin", 1768478400, 2026, 1, 15, 13, 0, 0, 0);
+    expect_civil("Europe/Berlin", 1784116800, 2026, 7, 15, 14, 0, 1, 0);
+    expect_civil("Europe/Berlin", 1774744200, 2026, 3, 29, 1, 30, 0, 0);
+    expect_civil("Europe/Berlin", 1774747800, 2026, 3, 29, 3, 30, 1, 0);
+    expect_civil("Europe/Berlin", 1792888200, 2026, 10, 25, 2, 30, 1, 0);
+    expect_civil("Europe/Berlin", 1792891800, 2026, 10, 25, 2, 30, 0, 0);
+    expect_civil("America/New_York", 1768478400, 2026, 1, 15, 7, 0, 0, 0);
+    expect_civil("America/New_York", 1784116800, 2026, 7, 15, 8, 0, 1, 0);
+    expect_civil("America/New_York", 1772951400, 2026, 3, 8, 1, 30, 0, 0);
+    expect_civil("America/New_York", 1772955000, 2026, 3, 8, 3, 30, 1, 0);
+    expect_civil("America/New_York", 1793511000, 2026, 11, 1, 1, 30, 1, 0);
+    expect_civil("America/New_York", 1793514600, 2026, 11, 1, 1, 30, 0, 0);
+    expect_civil("America/Phoenix", 1784116800, 2026, 7, 15, 5, 0, 0, 0);
+    expect_civil("Etc/UTC", 1700000000, 2023, 11, 14, 22, 13, 0, 0);
+    expect_civil("Example/Nowhere", 1700000000, 2023, 11, 14, 22, 13, 0, 1);
+    expect_civil("Asia/Tokyo", 1700000000, 2023, 11, 14, 22, 13, 0, 1);
+    expect_civil("europe/berlin", 1700000000, 2023, 11, 14, 22, 13, 0, 1);
+    CHECK(pf_zone_local(NULL, 1700000000, &tm, &label) == 0);
+    CHECK(label == 1);
+    CHECK(pf_zone_local("Europe/Berlin", (time_t)-1, &tm, &label) != 0);
+}
+
+static void test_http_date_parse(void) {
+    time_t t = 1;
+    CHECK(pf_http_parse_date("Sun, 06 Nov 1994 08:49:37 GMT", &t) == 0);
+    CHECK(t == (time_t)784111777);
+    CHECK(pf_http_parse_date("Mon, 06 Nov 1994 08:49:37 GMT", &t) != 0);
+    CHECK(pf_http_parse_date("Sun, 06 Nov 1994 08:49:37 UTC", &t) != 0);
+    CHECK(pf_http_parse_date("Sun, 6 Nov 1994 08:49:37 GMT", &t) != 0);
+    CHECK(pf_http_parse_date("Sunday, 06-Nov-94 08:49:37 GMT", &t) != 0);
+    CHECK(pf_http_parse_date("Sun, 06 Nov 1994 08:49:37 GMT ", &t) != 0);
+    CHECK(pf_http_parse_date("Sun, 06 Nov 1994 08:49:60 GMT", &t) != 0);
+    CHECK(pf_http_parse_date("", &t) != 0);
+    CHECK(pf_http_parse_date(NULL, &t) != 0);
+}
+
+static void test_wait_math(void) {
+    CHECK(pf_synology_wait_ms(0, 900, 0) == 3000);
+    CHECK(pf_synology_wait_ms(0, 900, 4) == 7000);
+    CHECK(pf_synology_wait_ms(0, 900, 5) == 3000);
+    CHECK(pf_synology_wait_ms(1, 900, 0) == 900000);
+    CHECK(pf_synology_wait_ms(1, 900, 60) == 960000);
+    CHECK(pf_synology_wait_ms(1, 900, 61) == 900000);
+    CHECK(pf_synology_wait_ms(1, 0, 0) == 900000);
+    CHECK(pf_synology_wait_ms(1, 86401, 0) == 900000);
+}
+
+static pthread_mutex_t g_wait_mu = PTHREAD_MUTEX_INITIALIZER;
+static int g_wait_n, g_first_wait, g_saw_long;
+
+static void on_svc_wait(int ms) {
+    pthread_mutex_lock(&g_wait_mu);
+    if (g_wait_n == 0) g_first_wait = ms;
+    g_wait_n++;
+    if (ms >= 900000 && ms <= 960000) g_saw_long = 1;
+    pthread_mutex_unlock(&g_wait_mu);
+}
+
+static int wait_seen(void) {
+    int n;
+    pthread_mutex_lock(&g_wait_mu);
+    n = g_wait_n;
+    pthread_mutex_unlock(&g_wait_mu);
+    return n;
+}
+
+static int long_seen(void) {
+    int n;
+    pthread_mutex_lock(&g_wait_mu);
+    n = g_saw_long;
+    pthread_mutex_unlock(&g_wait_mu);
+    return n;
+}
+
+static void test_route_and_link(const char *root) {
+    char route[256], resolv[256], bad[256], buf[32];
+    unsigned char ip[4];
+    const char *ok =
+        "Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT\n"
+        "wlan0 00000000 010200C0 0003 0 0 0 00000000 0 0 0\n";
+    const char *nogw =
+        "wlan0 00000000 00000000 0003 0 0 0 00000000 0 0 0\n";
+    const char *noroute =
+        "wlan0 000200C0 010200C0 0003 0 0 0 00000000 0 0 0\n";
+    const char *noflag =
+        "wlan0 00000000 010200C0 0001 0 0 0 00000000 0 0 0\n";
+    CHECK(pf_net_ipv4_literal("192.0.2.1", ip) == 1);
+    CHECK(ip[0] == 192 && ip[1] == 0 && ip[2] == 2 && ip[3] == 1);
+    CHECK(pf_net_ipv4_literal("198.51.100.10", ip) == 1);
+    CHECK(ip[0] == 198 && ip[3] == 10);
+    CHECK(pf_net_ipv4_literal("192.0.2.01", ip) == 0);
+    CHECK(pf_net_ipv4_literal("192.0.2", ip) == 0);
+    CHECK(pf_net_ipv4_literal("192.0.2.1.2", ip) == 0);
+    CHECK(pf_net_ipv4_literal("192.0.2.256", ip) == 0);
+    CHECK(pf_net_ipv4_literal("", ip) == 0);
+    snprintf(route, sizeof route, "%s/route-ok", root);
+    snprintf(resolv, sizeof resolv, "%s/resolv-link", root);
+    snprintf(bad, sizeof bad, "%s/route-bad", root);
+    CHECK(write_file(route, ok, strlen(ok), 0644) == 0);
+    CHECK(pf_route_gateway(route, buf, sizeof buf) == 0);
+    CHECK(strcmp(buf, "192.0.2.1") == 0);
+    CHECK(write_file(bad, nogw, strlen(nogw), 0644) == 0);
+    CHECK(pf_route_gateway(bad, buf, sizeof buf) != 0);
+    CHECK(write_file(bad, noroute, strlen(noroute), 0644) == 0);
+    CHECK(pf_route_gateway(bad, buf, sizeof buf) != 0);
+    CHECK(write_file(bad, noflag, strlen(noflag), 0644) == 0);
+    CHECK(pf_route_gateway(bad, buf, sizeof buf) != 0);
+    CHECK(write_file(resolv, "", 0, 0644) == 0);
+    pf_net_test_paths(resolv, bad);
+    CHECK(pf_net_link_up() == 0);
+    CHECK(write_file(resolv, "nameserver 192.0.2.1\n", 22, 0644) == 0);
+    CHECK(pf_net_link_up() == 1);
+    CHECK(write_file(resolv, "", 0, 0644) == 0);
+    pf_net_test_paths(resolv, route);
+    CHECK(pf_net_link_up() == 1);
+    pf_net_test_paths(NULL, NULL);
+    CHECK(pf_net_link_up() == 0);
+}
+
+static void test_clock_when_network_up(pf_mock *mock, const char *root, const char *conf,
+                                       const char *cfgdir) {
+    char empty[256], route[256], photo[256], floor[256];
+    pf_mock_opt opt;
+    pf_mock_stats st;
+    time_t pending = 0;
+    time_t upper;
+    int i, rc, first;
+    const char *gw =
+        "wlan0 00000000 0100007F 0003 0 0 0 00000000 0 0 0\n";
+    upper = (time_t)PF_SOURCE_DATE_EPOCH + (time_t)PF_TIME_HORIZON;
+    snprintf(empty, sizeof empty, "%s/resolv-empty", root);
+    snprintf(route, sizeof route, "%s/route-gw", root);
+    snprintf(floor, sizeof floor, "%s/floor", root);
+    CHECK(write_file(empty, "", 0, 0644) == 0);
+    CHECK(write_file(route, gw, strlen(gw), 0644) == 0);
+    pf_net_test_paths(empty, empty);
+    g_now = (time_t)PF_SOURCE_DATE_EPOCH - 100;
+    g_allow_set = 1;
+    g_sets = 0;
+    pf_time_restart();
+    opt_reset(&opt);
+    opt.sntp_unix = (time_t)PF_SOURCE_DATE_EPOCH + 100000;
+    opt.http_date = (time_t)PF_SOURCE_DATE_EPOCH + 150000;
+    pf_mock_update(mock, &opt);
+    pf_mock_reset_stats(mock);
+    snprintf(photo, sizeof photo, "%s/ph-nolink", root);
+    rc = run_sync(mock, conf, photo, empty, NULL);
+    CHECK(rc == PF_SY_NO_RESOLVER);
+    CHECK(g_sets == 0);
+    CHECK(!pf_clock_ready());
+    pf_mock_copy_stats(mock, &st);
+    CHECK(st.accepts == 0 && st.logins == 0);
+    write_resolv(empty, pf_mock_dns_port(mock));
+    pf_net_test_paths(empty, empty);
+    pf_mock_reset_stats(mock);
+    g_sets = 0;
+    snprintf(photo, sizeof photo, "%s/ph-link", root);
+    rc = run_sync(mock, conf, photo, empty, NULL);
+    CHECK(rc == PF_SY_OK);
+    CHECK(g_now == (time_t)PF_SOURCE_DATE_EPOCH + 100000);
+    CHECK(pf_time_pending_get(&pending) == 0);
+    CHECK(pending == (time_t)PF_SOURCE_DATE_EPOCH + 100000);
+    CHECK(count_log("synology http date stepped") == 0);
+
+    g_now = (time_t)PF_SOURCE_DATE_EPOCH - 80;
+    g_sets = 0;
+    pf_time_restart();
+    CHECK(write_file(empty, "", 0, 0644) == 0);
+    pf_net_test_paths(empty, route);
+    opt_reset(&opt);
+    opt.sntp_unix = (time_t)PF_SOURCE_DATE_EPOCH + 120000;
+    opt.http_date = (time_t)PF_SOURCE_DATE_EPOCH + 150000;
+    pf_mock_update(mock, &opt);
+    pf_mock_reset_stats(mock);
+    snprintf(photo, sizeof photo, "%s/ph-gw", root);
+    rc = run_sync(mock, conf, photo, empty, NULL);
+    /* The share host still needs a resolver. The clock step is the gateway
+       samples, and it happens before that dial. */
+    CHECK(rc == PF_SY_NO_RESOLVER);
+    CHECK(g_now == (time_t)PF_SOURCE_DATE_EPOCH + 120000);
+    CHECK(g_sets >= 1);
+    CHECK(count_log("synology http date stepped") == 0);
+
+    /* The test CA is minted at wall time. The fake clock has to be past
+       that notBefore or the handshake never reaches Date. +100000 matches
+       the rest of this file. */
+    g_now = (time_t)PF_SOURCE_DATE_EPOCH + 100000;
+    g_sets = 0;
+    pf_time_restart();
+    write_resolv(empty, pf_mock_dns_port(mock));
+    pf_net_test_paths(empty, empty);
+    opt_reset(&opt);
+    opt.sntp_mode = 3;
+    opt.sntp_unix = g_now;
+    opt.http_date = (time_t)PF_SOURCE_DATE_EPOCH + 150000;
+    pf_mock_update(mock, &opt);
+    pf_mock_reset_stats(mock);
+    snprintf(photo, sizeof photo, "%s/ph-date", root);
+    rc = run_sync(mock, conf, photo, empty, NULL);
+    CHECK(rc == PF_SY_OK);
+    CHECK(g_now == (time_t)PF_SOURCE_DATE_EPOCH + 150000);
+    CHECK(pf_time_pending_get(&pending) == 0);
+    CHECK(pending == g_now);
+    CHECK(count_log("synology http date stepped") >= 1);
+
+    g_now = (time_t)PF_SOURCE_DATE_EPOCH + 100000;
+    g_sets = 0;
+    pf_time_restart();
+    opt.http_date = 1600000000;
+    pf_mock_update(mock, &opt);
+    snprintf(photo, sizeof photo, "%s/ph-olddate", root);
+    rc = run_sync(mock, conf, photo, empty, NULL);
+    CHECK(g_now == (time_t)PF_SOURCE_DATE_EPOCH + 100000);
+    CHECK(g_sets == 0);
+    CHECK(count_log("synology http date refused") >= 1);
+
+    g_sets = 0;
+    pf_time_restart();
+    opt.http_date = upper + 10;
+    pf_mock_update(mock, &opt);
+    snprintf(photo, sizeof photo, "%s/ph-fardate", root);
+    rc = run_sync(mock, conf, photo, empty, NULL);
+    CHECK(g_now == (time_t)PF_SOURCE_DATE_EPOCH + 100000);
+    CHECK(g_sets == 0);
+
+    {
+        char body[64];
+        int n = snprintf(body, sizeof body, "%lld\n", (long long)((time_t)PF_SOURCE_DATE_EPOCH + 200000));
+        CHECK(n > 0);
+        CHECK(write_file(floor, body, (size_t)n, 0644) == 0);
+        pf_time_test_floor_path(floor);
+        g_now = (time_t)PF_SOURCE_DATE_EPOCH + 100000;
+        g_sets = 0;
+        pf_time_restart();
+        opt.sntp_mode = 3;
+        opt.http_date = (time_t)PF_SOURCE_DATE_EPOCH + 150000;
+        pf_mock_update(mock, &opt);
+        snprintf(photo, sizeof photo, "%s/ph-below", root);
+        rc = run_sync(mock, conf, photo, empty, NULL);
+        CHECK(g_now == (time_t)PF_SOURCE_DATE_EPOCH + 100000);
+        CHECK(g_sets == 0);
+        pf_time_test_floor_path("/tmp/pf1007-net-floor-absent");
+    }
+
+    g_now = (time_t)PF_SOURCE_DATE_EPOCH - 20;
+    g_sets = 0;
+    pf_time_restart();
+    opt_reset(&opt);
+    opt.sntp_unix = upper + 60;
+    opt.http_date = (time_t)PF_SOURCE_DATE_EPOCH + 5000;
+    pf_mock_update(mock, &opt);
+    pf_mock_reset_stats(mock);
+    snprintf(photo, sizeof photo, "%s/ph-farntp", root);
+    rc = run_sync(mock, conf, photo, empty, NULL);
+    CHECK(rc == PF_SY_CLOCK_CLOSED);
+    CHECK(g_sets == 0);
+    pf_mock_copy_stats(mock, &st);
+    CHECK(st.accepts == 0 && st.logins == 0);
+
+    g_now = (time_t)PF_SOURCE_DATE_EPOCH - 100;
+    g_allow_set = 1;
+    g_sets = 0;
+    pf_time_restart();
+    CHECK(write_file(empty, "", 0, 0644) == 0);
+    pf_net_test_paths(empty, empty);
+    opt_reset(&opt);
+    opt.sntp_unix = (time_t)PF_SOURCE_DATE_EPOCH + 100000;
+    pf_mock_update(mock, &opt);
+    arm_ca(pf_mock_ca_path(mock));
+    g_wait_n = 0;
+    g_first_wait = 0;
+    g_saw_long = 0;
+    pf_synology_test_dial(empty, "qc.test.local", "relay.test.local", pf_mock_https_port(mock),
+                          pf_mock_sntp_port(mock));
+    pf_synology_test_wait_hook(on_svc_wait);
+    snprintf(photo, sizeof photo, "%s/ph-svc", root);
+    mkdir(photo, 0755);
+    pf_synology_service_start(cfgdir, photo);
+    for (i = 0; i < 100 && wait_seen() < 1; i++) poll(NULL, 0, 20);
+    first = g_first_wait;
+    CHECK(wait_seen() >= 1);
+    CHECK(first >= 3000 && first <= 7000);
+    write_resolv(empty, pf_mock_dns_port(mock));
+    for (i = 0; i < 400 && !long_seen(); i++) poll(NULL, 0, 50);
+    CHECK(long_seen());
+    CHECK(g_now == (time_t)PF_SOURCE_DATE_EPOCH + 100000);
+    pf_synology_service_stop();
+    pf_synology_test_wait_hook(NULL);
+    pf_synology_test_dial_clear();
+    pf_net_test_paths(NULL, NULL);
+    pf_time_restart();
+    g_allow_set = 1;
+    g_now = (time_t)PF_SOURCE_DATE_EPOCH + 100000;
+    opt_reset(&opt);
+    pf_mock_update(mock, &opt);
+}
+
 void test_net(int *n, int *fail) {
     char root[] = "/tmp/pf1007-net-XXXXXX";
     char cfgdir[256], resolv[256], photo[256], conf[300];
@@ -1602,6 +1919,9 @@ void test_net(int *n, int *fail) {
     pf_time_restart();
     pf_log_set(on_log, NULL);
     pf_time_test_floor_path("/tmp/pf1007-net-floor-absent");
+    test_zone_local_rules();
+    test_http_date_parse();
+    test_wait_math();
     test_share_urls();
     test_relay_shape();
     CHECK(system("sh tests/check_sockets.sh") == 0);
@@ -1618,6 +1938,7 @@ void test_net(int *n, int *fail) {
     snprintf(resolv, sizeof resolv, "%s/resolv.conf", root);
     snprintf(jpeg_path, sizeof jpeg_path, "%s/tiny.jpg", root);
     mkdir(cfgdir, 0755);
+    test_route_and_link(root);
     pf_config_set_dir(cfgdir);
     CHECK(write_secret(cfgdir, 0600) == 0);
     snprintf(conf, sizeof conf, "%s/secrets/synology.conf", cfgdir);
@@ -2081,6 +2402,7 @@ void test_net(int *n, int *fail) {
         CHECK(ni >= 4);
         CHECK(listening_owned_by_us(inodes, ni) == 0);
     }
+    test_clock_when_network_up(mock, root, conf, cfgdir);
     pf_mock_stop(mock);
     free(g_jpeg);
     g_jpeg = NULL;

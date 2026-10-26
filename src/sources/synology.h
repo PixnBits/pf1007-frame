@@ -145,4 +145,20 @@ void pf_synology_test_busy(int on);
 /* Photo directory the service thread was given. -1 when it was not started. */
 int pf_synology_copy_photo_dir(char *out, size_t n);
 
+/* Milliseconds until the next pass. clock_ready 0 is 3 s plus 0–4 s of
+   jitter. Otherwise refresh_s (clamped to 1–86400, default 900) plus 0–60 s.
+   jitter is one random byte. */
+int pf_synology_wait_ms(int clock_ready, int refresh_s, unsigned jitter);
+
+#ifdef PF_TEST
+/* NULL restores the real 200 ms sleep. The hook is called with the chosen
+   delay and the sleep returns at once. The frame build has no hook. */
+void pf_synology_test_wait_hook(void (*fn)(int ms));
+/* Applied after each successful load on the service thread. Not file keys.
+   NULL or 0 leaves that field as the file loaded it. */
+void pf_synology_test_dial(const char *resolv_path, const char *qc_host, const char *relay_host,
+                           int https_port, int ntp_port);
+void pf_synology_test_dial_clear(void);
+#endif
+
 #endif

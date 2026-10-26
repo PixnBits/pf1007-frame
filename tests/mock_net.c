@@ -593,12 +593,36 @@ static int entry_login_path(const char *path, int *marked) {
     return 1;
 }
 
+static time_t g_reply_date;
+
+static void imf_date(time_t t, char *out, size_t n) {
+    struct tm tm;
+    static const char *wd[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+    static const char *mo[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    out[0] = 0;
+    if (!gmtime_r(&t, &tm) || tm.tm_wday < 0 || tm.tm_wday > 6 || tm.tm_mon < 0 || tm.tm_mon > 11)
+        return;
+    snprintf(out, n, "%s, %02d %s %04d %02d:%02d:%02d GMT", wd[tm.tm_wday], tm.tm_mday, mo[tm.tm_mon],
+             tm.tm_year + 1900, tm.tm_hour, tm.tm_min, tm.tm_sec);
+}
+
 static int reply(mbedtls_ssl_context *ssl, int status, const char *extra, const void *body, size_t n, const char *ctype) {
-    char hdr[1024];
+    char hdr[1400];
+    char dated[1200];
+    const char *use = extra ? extra : "";
+    if (g_reply_date > 0) {
+        char d[64];
+        imf_date(g_reply_date, d, sizeof d);
+        if (d[0]) {
+            int dn = snprintf(dated, sizeof dated, "Date: %s\r\n%s", d, use);
+            if (dn > 0 && (size_t)dn < sizeof dated) use = dated;
+        }
+    }
     int h = snprintf(hdr, sizeof hdr,
                      "HTTP/1.1 %d x\r\nContent-Length: %zu\r\nConnection: keep-alive\r\n"
                      "Content-Type: %s\r\n%s\r\n",
-                     status, n, ctype ? ctype : "application/octet-stream", extra ? extra : "");
+                     status, n, ctype ? ctype : "application/octet-stream", use);
     if (h < 0 || (size_t)h >= sizeof hdr) return -1;
     if (ssl_write_full(ssl, hdr, (size_t)h) != 0) return -1;
     if (n && ssl_write_full(ssl, body, n) != 0) return -1;
@@ -610,6 +634,7 @@ static int handle_request(pf_mock *m, mbedtls_ssl_context *ssl, const char *meth
     char cookie[160], sharing[80], expect_pw[300], expect_id[80];
     pthread_mutex_lock(&m->mu);
     opt = m->opt;
+    g_reply_date = opt.http_date;
     pthread_mutex_unlock(&m->mu);
     if (strcmp(path, "/cl-junk") == 0) {
         const char *s = "HTTP/1.1 200 x\r\nContent-Length: 1abc\r\n\r\nZ";

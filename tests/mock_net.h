@@ -36,6 +36,8 @@ typedef struct {
     int sntp_bad_origin;
     int sntp_zero_tx;
     time_t sntp_unix;
+    /* 0 omits Date. Non-zero sends one IMF-fixdate on replies from reply(). */
+    time_t http_date;
     /* 0 keeps the fixed test dates (leaf notBefore 2020-01-01, notAfter 2035-01-01).
        leaf_not_before / leaf_not_after override those dates.
        mid_not_before non-zero adds an intermediate with that notBefore and

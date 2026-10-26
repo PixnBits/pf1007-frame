@@ -4,6 +4,7 @@
 #include "src/net/clock.h"
 #include "src/net/http.h"
 #include "src/net/log.h"
+#include "src/net/netup.h"
 #include "src/net/sntp.h"
 #include "src/sources/png_jpeg.h"
 
@@ -1456,7 +1457,11 @@ static int sync_inner(pf_sy_cfg *cfg) {
     time_t backoff_until = 0;
     int fails = 0;
     const char *ntp_host;
+    char gw[16];
+    int have_dns = 1, have_gw = 0, time_set = 0, sntp_rc = PF_SNTP_FAIL;
+    int only_lit = 0;
     sid[0] = 0;
+    gw[0] = 0;
     if (!cfg || !cfg->photo_dir[0]) return PF_SY_FAIL;
     if (cfg->cancel && cfg->cancel()) return PF_SY_CANCELLED;
     if (!qc_id_ok(cfg->qc_id) || !share_code_ok(cfg->sharing_id) || strlen(cfg->password) > 64)
@@ -1474,11 +1479,22 @@ static int sync_inner(pf_sy_cfg *cfg) {
         pf_dns_addr throwaway[1];
         int tn = 0;
         int ds = pf_dns_resolve(&dns, ntp_host, throwaway, 1, &tn);
-        if (ds == PF_DNS_NO_RESOLVER) {
-            commit_state(PF_SY_NO_RESOLVER, 0, fails, 1);
-            pf_logf("synology no resolver");
-            return PF_SY_NO_RESOLVER;
+        if (ds == PF_DNS_NO_RESOLVER) have_dns = 0;
+    }
+    if (pf_net_gateway(gw, sizeof gw) == 0 && gw[0]) have_gw = 1;
+    /* Dotted NTP addresses do not need a resolver. Hostnames do. */
+    if (cfg->n_ntp > 0) {
+        int i;
+        only_lit = 1;
+        for (i = 0; i < cfg->n_ntp && i < 3; i++) {
+            unsigned char lit[4];
+            if (!cfg->ntp[i][0] || !pf_net_ipv4_literal(cfg->ntp[i], lit)) only_lit = 0;
         }
+    }
+    if (!have_dns && !only_lit && !have_gw) {
+        commit_state(PF_SY_NO_RESOLVER, 0, fails, 1);
+        pf_logf("synology no resolver");
+        return PF_SY_NO_RESOLVER;
     }
     memset(&sntp, 0, sizeof sntp);
     if (cfg->n_ntp > 0) {
@@ -1492,12 +1508,24 @@ static int sync_inner(pf_sy_cfg *cfg) {
     sntp.explicit_ns = dns.explicit_ns;
     sntp.timeout_ms = 2000;
     sntp.cancel = cfg->cancel;
-    st = pf_sntp_sync(&sntp, NULL);
+    if (have_dns || only_lit) sntp_rc = pf_sntp_sync(&sntp, NULL);
+    /* One gateway address cannot form a pair by itself. Ask it twice.
+       The two samples still have to agree. A dotted address skips DNS. */
+    if (sntp_rc != PF_SNTP_OK && sntp_rc != PF_SNTP_UNCHANGED && have_gw) {
+        pf_sntp_cfg via = sntp;
+        via.n_hosts = 1;
+        via.hosts[0] = gw;
+        via.repeats = 2;
+        sntp_rc = pf_sntp_sync(&via, NULL);
+    }
+    if (sntp_rc == PF_SNTP_OK || sntp_rc == PF_SNTP_UNCHANGED) time_set = 1;
     if (cfg->cancel && cfg->cancel()) return PF_SY_CANCELLED;
     if (!pf_clock_ready()) {
         /* Status only. commit_state would stamp bad_since from an untrusted clock.
-           The caller already gets PF_SY_CLOCK_CLOSED. The previous file stays. */
-        if (st == PF_SNTP_DENIED) pf_logf("synology clock gate closed; settime denied");
+           The caller already gets PF_SY_CLOCK_CLOSED. The previous file stays.
+           HTTPS stays closed, so an HTTP Date cannot move a clock that is
+           still before the build instant. */
+        if (sntp_rc == PF_SNTP_DENIED) pf_logf("synology clock gate closed; settime denied");
         else pf_logf("synology clock gate closed");
         return PF_SY_CLOCK_CLOSED;
     }
@@ -1530,6 +1558,15 @@ static int sync_inner(pf_sy_cfg *cfg) {
         }
         if (resp.body_len < 8191) mem[resp.body_len] = 0;
         else mem[8191] = 0;
+        /* The handshake above was verified. One Date is a single sample:
+           same policy and pending step as SNTP, and it does not raise the
+           floor. Skip it when SNTP already stepped or left the clock. */
+        if (!time_set && resp.date_unix != 0) {
+            int as = pf_time_apply_sample(resp.date_unix, NULL);
+            if (as == PF_SNTP_OK || as == PF_SNTP_UNCHANGED) time_set = 1;
+            if (as == PF_SNTP_OK) pf_logf("synology http date stepped");
+            else if (as != PF_SNTP_UNCHANGED) pf_logf("synology http date refused");
+        }
         if (json_code(mem, resp.body_len, &code) && code != 0) {
             st = PF_SY_UNREACHABLE;
             goto done;
@@ -1999,11 +2036,59 @@ static int svc_cancel(void) {
     return g_stop != 0;
 }
 
+#ifdef PF_TEST
+static void (*g_wait_hook)(int ms);
+static int g_dial_on;
+static char g_dial_resolv[512];
+static char g_dial_qc[256];
+static char g_dial_relay[256];
+static int g_dial_https;
+static int g_dial_ntp;
+
+void pf_synology_test_wait_hook(void (*fn)(int ms)) { g_wait_hook = fn; }
+
+void pf_synology_test_dial(const char *resolv_path, const char *qc_host, const char *relay_host,
+                           int https_port, int ntp_port) {
+    g_dial_on = 1;
+    snprintf(g_dial_resolv, sizeof g_dial_resolv, "%s", resolv_path ? resolv_path : "");
+    snprintf(g_dial_qc, sizeof g_dial_qc, "%s", qc_host ? qc_host : "");
+    snprintf(g_dial_relay, sizeof g_dial_relay, "%s", relay_host ? relay_host : "");
+    g_dial_https = https_port;
+    g_dial_ntp = ntp_port;
+}
+
+void pf_synology_test_dial_clear(void) {
+    g_dial_on = 0;
+    g_dial_resolv[0] = 0;
+    g_dial_qc[0] = 0;
+    g_dial_relay[0] = 0;
+    g_dial_https = 0;
+    g_dial_ntp = 0;
+}
+#endif
+
+int pf_synology_wait_ms(int clock_ready, int refresh_s, unsigned jitter) {
+    int base;
+    if (!clock_ready) return 3000 + (int)(jitter % 5u) * 1000;
+    base = refresh_s;
+    if (base < 1 || base > 86400) base = 900;
+    return base * 1000 + (int)(jitter % 61u) * 1000;
+}
+
 static void sleep_ms(int ms) {
+    int down;
+#ifdef PF_TEST
+    if (g_wait_hook) {
+        g_wait_hook(ms);
+        return;
+    }
+#endif
+    down = !pf_net_link_up();
     while (ms > 0 && !g_stop) {
         int slice = ms > 200 ? 200 : ms;
         poll(NULL, 0, slice);
         ms -= slice;
+        if (down && pf_net_link_up()) return;
     }
 }
 
@@ -2047,19 +2132,35 @@ static void *svc_main(void *arg) {
             }
             snprintf(cfg.photo_dir, sizeof cfg.photo_dir, "%s", g_photodir);
             cfg.cancel = svc_cancel;
+#ifdef PF_TEST
+            if (g_dial_on) {
+                if (g_dial_resolv[0])
+                    snprintf(cfg.resolv_path, sizeof cfg.resolv_path, "%s", g_dial_resolv);
+                if (g_dial_qc[0]) snprintf(cfg.qc_host, sizeof cfg.qc_host, "%s", g_dial_qc);
+                if (g_dial_relay[0])
+                    snprintf(cfg.relay_host, sizeof cfg.relay_host, "%s", g_dial_relay);
+                if (g_dial_https > 0) cfg.https_port = g_dial_https;
+                if (g_dial_ntp > 0) cfg.ntp_port = g_dial_ntp;
+            }
+#endif
             rc = pf_synology_sync_once(&cfg);
             wait_s = cfg.refresh_s > 0 ? cfg.refresh_s : 900;
-            if (rc == PF_SY_WRONG_PASSWORD) {
+            if (rc == PF_SY_WRONG_PASSWORD && pf_clock_ready()) {
                 time_t until = 0, now;
                 int fails = 0;
                 read_backoff(&until, &fails);
                 now = pf_clock_now();
                 if (until > now && until - now < 86400) wait_s = (int)(until - now);
             }
+            if (!pf_clock_ready() || rc == PF_SY_NO_RESOLVER || rc == PF_SY_CLOCK_CLOSED)
+                wait_s = -1;
             (void)rc;
         }
         if (pf_random(&jitter, 1) != 0) jitter = 0;
-        sleep_ms(wait_s * 1000 + (int)(jitter % 61) * 1000);
+        if (wait_s < 0)
+            sleep_ms(pf_synology_wait_ms(0, 0, jitter));
+        else
+            sleep_ms(pf_synology_wait_ms(1, wait_s, jitter));
     }
     return NULL;
 }
