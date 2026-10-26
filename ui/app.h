@@ -104,6 +104,8 @@ void pf_app_test_set_ipv4(const char *ip);
 /* Production text path for one layout. Does not call go(). portrait is 0 or 1. */
 void pf_app_test_select(const char *id, int portrait);
 int pf_app_test_el_count(void);
+/* 0 and the layout element name. -1 when the index is bad. */
+int pf_app_test_el_name(int i, char *buf, size_t n);
 /* 1 text, 0 other, -1 bad index. Copies the production string. hidden is hide_cb. */
 int pf_app_test_el_text(int i, int *hidden, char *buf, size_t n);
 /* Centre-tap the current slide so 20t is the layout, and keep the slideshow on. */
