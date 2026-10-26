@@ -80,6 +80,9 @@ typedef struct {
        n < 0 stays on it. n == 0 is off. A reply before selected does not count. */
     char status_other[64];
     int status_other_n;
+    /* Marker touch sets selected and does not emit CONNECTED or DISCONNECTED.
+       STATUS still follows mode. Models the old association before the watcher. */
+    int hold_link_event;
     char last_psk[300];
     char last_key_mgmt[160];
     char last_ssid[160];
@@ -512,7 +515,8 @@ static void harness_kick(mock_t *m) {
         emit_wrong(m);
     else if (m->mode == M_MISSING)
         mock_event(m, "<3>CTRL-EVENT-NETWORK-NOT-FOUND\n");
-    else if (m->mode == M_HOLD || m->mode == M_SILENT || m->mode == M_PASSIVE)
+    else if (m->mode == M_HOLD || m->mode == M_SILENT || m->mode == M_PASSIVE ||
+             m->hold_link_event)
         return;
     else
         mock_event(m, "<3>CTRL-EVENT-CONNECTED - Connection to 11:11:11:11:11:11 completed\n");
@@ -1162,6 +1166,69 @@ static void test_other_network_transient(const char *root) {
         if (!pf_wpa_connect_busy(w)) break;
     }
     CHECK(pf_wpa_connect_take(w, &st) == 1 && st == BE_OK);
+    CHECK(pf_wpa_link_up(w) == 1);
+    pf_wpa_free(w);
+    mock_close(&mock);
+}
+
+/* Already on A. STATUS keeps reporting A for longer than the grace, and this
+   attempt has not seen CONNECTED or DISCONNECTED. That must not be
+   BE_OTHER_NETWORK. After those events, B completes. */
+static void test_other_network_stale_before_event(const char *root) {
+    char cfg[160], run[160], ctrl[180], resolv[180];
+    mock_t mock;
+    pf_wpa_t *w;
+    int64_t now = 1400000;
+    int i;
+    be_status_t st = BE_OK;
+    snprintf(cfg, sizeof cfg, "%s/stale", root);
+    snprintf(run, sizeof run, "%s/stale-run", root);
+    snprintf(ctrl, sizeof ctrl, "%s/stale.sock", root);
+    snprintf(resolv, sizeof resolv, "%s/stale.resolv", root);
+    mkdir(cfg, 0755);
+    mkdir(run, 0750);
+    config_dir(cfg);
+    CHECK(mock_bind(&mock, ctrl) == 0);
+    mock.selected = 1;
+    mock.hold_link_event = 1;
+    snprintf(mock.status_other, sizeof mock.status_other, "%s", "pf1007-lab");
+    mock.status_other_n = -1;
+    w = pf_wpa_new();
+    wpa_paths(w, ctrl, run, resolv);
+    CHECK(connect_checked(w, "example-guest", k_secret, now) == BE_OK);
+    for (i = 0; i < 30; i++) {
+        mock_serve(&mock);
+        pump_checked(w, now);
+    }
+    CHECK(pf_wpa_connect_busy(w) == 1);
+    CHECK(pf_wpa_connect_phase(w) == 0);
+    CHECK(pf_wpa_connect_take(w, &st) == 0);
+    for (i = 0; i < 8; i++) {
+        mock_serve(&mock);
+        pump_checked(w, now + 6000);
+    }
+    CHECK(pf_wpa_connect_busy(w) == 1);
+    CHECK(pf_wpa_connect_phase(w) == 0);
+    CHECK(pf_wpa_connect_take(w, &st) == 0);
+    mock.status_other[0] = 0;
+    mock.status_other_n = 0;
+    mock_event(&mock, "<3>CTRL-EVENT-DISCONNECTED bssid=11:11:11:11:11:11 reason=3 locally_generated=1\n");
+    mock_event(&mock, "<3>CTRL-EVENT-CONNECTED - Connection to 22:22:22:22:22:22 completed\n");
+    for (i = 0; i < 30; i++) {
+        mock_serve(&mock);
+        pump_checked(w, now + 6000);
+        if (pf_wpa_connect_phase(w) == 1) break;
+    }
+    CHECK(pf_wpa_connect_phase(w) == 1);
+    CHECK(pf_wpa_connect_busy(w) == 1);
+    write_resolv(resolv, "nameserver 192.0.2.1\n");
+    for (i = 0; i < 16; i++) {
+        mock_serve(&mock);
+        pump_checked(w, now + 6000);
+        if (!pf_wpa_connect_busy(w)) break;
+    }
+    CHECK(pf_wpa_connect_take(w, &st) == 1 && st == BE_OK);
+    CHECK(st != BE_OTHER_NETWORK);
     CHECK(pf_wpa_link_up(w) == 1);
     pf_wpa_free(w);
     mock_close(&mock);
@@ -3012,6 +3079,7 @@ void test_wpa(int *n, int *fail) {
     test_resolv_timeout(root);
     test_other_network_persistent(root);
     test_other_network_transient(root);
+    test_other_network_stale_before_event(root);
     test_absent_and_timeout(root);
     test_ctrl_hardening(root);
     test_psk_pbkdf2_kat(root);

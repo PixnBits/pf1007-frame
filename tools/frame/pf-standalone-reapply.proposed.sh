@@ -26,16 +26,22 @@
 # SSID already COMPLETED, with the chosen block unchanged, still skips: the live
 # priorities are already the ones in the file. The watcher reads at most 128
 # bytes. It skips only when that hex equals the hex of the SSID associated with
-# wpa_state=COMPLETED. No marker, a malformed marker, or a different SSID
-# reconfigures. Deleting the file is a change (stat yields nothing) and reads as
-# no marker, so the watcher reconfigures. The file is written by the unprivileged
-# UI and read by root: the bytes are never evaluated and never used as a pattern.
-# Equality is exact string compare.
+# wpa_state=COMPLETED. No marker, a malformed marker, a marker that contains a
+# NUL byte, a marker not owned by the UI user, or a different SSID reconfigures.
+# A NUL is rejected by comparing the od byte count of the bounded chunk with
+# the count after tr -d '\000'. The bytes are not stripped and then accepted.
+# The UI uid is the pf1007 uid from PASSWD (1007 if that user is absent),
+# compared with stat -c %u. Deleting the file is a change (stat yields nothing)
+# and reads as no marker, so the watcher reconfigures. The file is written by
+# the unprivileged UI and read by root: the bytes are never evaluated and never
+# used as a pattern. Equality is exact string compare.
   # reapply watcher (no inotifyd in this busybox: poll the mtime once a second). Fixed PATH, quoted vars, and at least
   # 5 s between reconfigures/restarts; a change seen during the hold-off is picked up on the next poll.
   PATH=/usr/sbin:/usr/bin:/sbin:/bin; export PATH
   LC_ALL=C; export LC_ALL
     R=/run/pf1007/wpa-reapply; G=/usr/lib/pf1007/wpa-gen.sh; WC=/config/secrets/wifi.conf; CTL=/run/wpa_supplicant/wlan0
+    PASSWD=/etc/passwd
+    WANT_USER=pf1007
     L0=$(stat -c %y "$R" 2>/dev/null); LAST=-5
     # 1..32 bytes of lowercase hex. The argument is data; the class below is a fixed pattern.
     hex_ok() {
@@ -66,8 +72,35 @@
     read_req() {
       [ -z "$TO_MISSING" ] || return 0
       [ -f "$R" ] && [ ! -L "$R" ] || return 0
-      chunk=$(timeout 2 head -c 128 "$R" 2>/dev/null) || return 0
-      line=$(printf '%s' "$chunk" | head -n 1 || true)
+      [ -n "$PASSWD" ] || PASSWD=/etc/passwd
+      [ -n "$WANT_USER" ] || WANT_USER=pf1007
+      ui=$(awk -F: -v u="$WANT_USER" '$1 == u { print $3; exit }' "$PASSWD" 2>/dev/null) || ui=
+      [ -n "$ui" ] || ui=1007
+      own=$(stat -c %u "$R" 2>/dev/null) || return 0
+      if [ "$own" != "$ui" ]; then
+        echo "pf-reapply: marker owner is not the UI user; ignored" >> "$W"
+        return 0
+      fi
+      # Bound the read, then reject a NUL in those bytes. Command substitution
+      # would drop the NUL before hex_ok, so the length check uses the file.
+      ch=$(mktemp) || return 0
+      if ! timeout 2 head -c 128 "$R" > "$ch" 2>/dev/null; then
+        rm -f "$ch"
+        return 0
+      fi
+      nraw=$(od -An -tx1 -v "$ch" | wc -w | tr -d ' \n')
+      nstrip=$(tr -d '\000' < "$ch" | od -An -tx1 -v | wc -w | tr -d ' \n')
+      if [ -z "$nraw" ] || [ -z "$nstrip" ]; then
+        rm -f "$ch"
+        return 0
+      fi
+      if [ "$nraw" != "$nstrip" ]; then
+        rm -f "$ch"
+        echo "pf-reapply: marker contains NUL; ignored" >> "$W"
+        return 0
+      fi
+      line=$(head -n 1 "$ch" || true)
+      rm -f "$ch"
       case "$line" in
         ssid_hex=*) ;;
         *) return 0 ;;
@@ -159,7 +192,8 @@
       # REQ is the marker the UI wrote. LIVE is the associated SSID. Both are lowercase hex or empty.
       # Empty on revert, forget, a psk or key_mgmt change, and a chosen-block change while this
       # SSID is already COMPLETED. No marker (empty, missing file,
-      # malformed, symlink, directory, FIFO, timed-out read, or timeout missing) => reconfigure.
+      # malformed, NUL, owner is not the UI user, symlink, directory, FIFO,
+      # timed-out read, or timeout missing) => reconfigure.
       # A deleted file changes the mtime stat and reads as no marker, so this attempt reconfigures.
       REQ=$(read_req)
       LIVE=$(read_live)

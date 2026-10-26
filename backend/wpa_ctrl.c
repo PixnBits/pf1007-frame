@@ -31,9 +31,12 @@
 #define PF_RESOLV_MS 20000
 #define PF_RETRY_MS 2000
 /* reconfigure can associate the previous SSID before the higher-priority
-   roam. A different COMPLETED SSID starts this grace. A match inside it is
-   the join. A mismatch that is still the latest STATUS when the grace ends
-   is BE_OTHER_NETWORK. The CONNECTED event itself does not fail the attempt. */
+   roam. The grace starts on a COMPLETED STATUS for a different SSID only
+   after this attempt has seen CTRL-EVENT-CONNECTED or CTRL-EVENT-DISCONNECTED.
+   A STATUS that still names the previous network, before either event, does
+   not start it. A match inside the grace is the join. A mismatch that is
+   still the latest STATUS when the grace ends is BE_OTHER_NETWORK.
+   The CONNECTED event itself does not fail the attempt. */
 #define PF_OTHER_GRACE_MS 4000
 /* A stale 4-way line is followed at once by TEMP-DISABLED. Hold the failure
    so that pair can be dropped together. */
@@ -83,17 +86,21 @@ struct pf_wpa {
     char conn_psk[68];
     int conn_open;
     int64_t phase_deadline;
-    /* Armed on the first COMPLETED STATUS whose SSID is not the request.
-       0 means that has not been seen. Cleared when the request matches. */
+    /* Armed on a COMPLETED STATUS whose SSID is not the request, and only
+       after this attempt has seen CONNECTED or DISCONNECTED. 0 means that
+       has not happened. Cleared when the request matches. */
     int64_t other_deadline;
-    /* One extra STATUS after that first mismatch. Further polls wait for
-       another CONNECTED or for the grace to end. */
+    /* One extra STATUS after that first post-event mismatch. Further polls
+       wait for another CONNECTED or for the grace to end. */
     int other_polled;
     char other_ssid[64];
     int other_len;
     /* CONNECTED was seen for this attempt. A DISCONNECTED STATUS requeues
        only after that, so a held join with no association keeps the 20 s timer. */
     int conn_saw_connected;
+    /* CONNECTED or DISCONNECTED was seen during this attempt. A STATUS that
+       still names the previous SSID does not start the grace before this. */
+    int conn_attempt_event;
     /* Set when an attempt ends BE_WRONG_PASSWORD. Cleared on CONNECTED and
        on success. A later 4-way may still be the old network retrying. */
     int stale_wrong;
@@ -209,6 +216,7 @@ static void drop_socket(pf_wpa_t *w, int64_t now) {
         w->other_deadline = 0;
         w->other_polled = 0;
         w->conn_saw_connected = 0;
+        w->conn_attempt_event = 0;
     }
     clear_hs(w);
 }
@@ -976,6 +984,7 @@ static void finish_fail(pf_wpa_t *w, be_status_t st) {
     w->other_deadline = 0;
     w->other_polled = 0;
     w->conn_saw_connected = 0;
+    w->conn_attempt_event = 0;
     w->conn_result = st;
     w->conn_ready = 1;
     /* Other failures leave the flag. The old network may still be retrying. */
@@ -999,6 +1008,7 @@ static void finish_ok(pf_wpa_t *w) {
     w->other_deadline = 0;
     w->other_len = 0;
     w->other_ssid[0] = 0;
+    w->conn_attempt_event = 0;
     snprintf(w->link_ssid, sizeof w->link_ssid, "%s", w->conn_ssid);
     if (w->conn_ssid[0]) {
         w->sta_completed = 1;
@@ -1309,10 +1319,10 @@ static void on_status(pf_wpa_t *w, const char *msg, int64_t now) {
         ssid_bytes_differ(raw, nlen, w->conn_ssid, w->conn_ssid_len))
         ssid_ok = 0;
     /* Phase 0 accepts the join only when these STATUS bytes are the request.
-       A different COMPLETED SSID starts a short grace: reconfigure can
-       associate the previous network before the higher-priority roam. The
-       first mismatch does not fail. A match inside the grace is the join. A
-       mismatch that is still current when the grace ends is BE_OTHER_NETWORK.
+       A different COMPLETED SSID starts a short grace only after this
+       attempt's CONNECTED or DISCONNECTED. Before that, STATUS can still
+       name the previous network: the watcher has not reconfigured yet.
+       That reply does not arm the grace and does not fail the join.
        DISCONNECTED and an empty ssid do not arm the grace and do not clear it. */
     if (w->conn_on && w->conn_phase == 0) {
         if (completed && nlen > 0 && ssid_ok && w->conn_ssid_len > 0) {
@@ -1326,6 +1336,8 @@ static void on_status(pf_wpa_t *w, const char *msg, int64_t now) {
             return;
         }
         if (completed && nlen > 0 && !ssid_ok) {
+            if (!w->conn_attempt_event)
+                return;
             remember_other(w, raw, nlen);
             if (w->other_deadline == 0)
                 w->other_deadline = now + PF_OTHER_GRACE_MS;
@@ -1601,6 +1613,7 @@ static void on_event(pf_wpa_t *w, const char *msg, int64_t now) {
         /* The event does not name our SSID. Ask STATUS. Phase 1 starts only
            when that reply's SSID bytes are the request. */
         w->conn_saw_connected = 1;
+        w->conn_attempt_event = 1;
         /* Idle too: a roam after the join, or a boot CONNECTED after the one
            STATUS that ran before DHCP wrote resolv.conf, has to refresh. */
         if ((w->conn_on && w->conn_phase < 1) || !w->conn_on) {
@@ -1614,6 +1627,13 @@ static void on_event(pf_wpa_t *w, const char *msg, int64_t now) {
         w->net_announced = 0;
         w->sta_completed = 0;
         w->sta_ssid[0] = 0;
+        /* A link event for this attempt. A later COMPLETED STATUS for
+           another SSID may start the grace. This is not CONNECTED: a
+           DISCONNECTED STATUS must not requeue on every pump. */
+        if (w->conn_on) {
+            w->conn_attempt_event = 1;
+            if (w->conn_phase == 0 && !q_has(w, "STATUS")) q_push(w, "STATUS");
+        }
         return;
     }
     if (strncmp(ev, "WPA: 4-Way Handshake failed",
@@ -1898,6 +1918,7 @@ be_status_t pf_wpa_connect(pf_wpa_t *w, const char *ssid, const char *password, 
     w->other_len = 0;
     w->other_ssid[0] = 0;
     w->conn_saw_connected = 0;
+    w->conn_attempt_event = 0;
     if (!q_has(w, "STATUS")) q_push(w, "STATUS");
     return BE_OK;
 }
@@ -2070,6 +2091,7 @@ void pf_wpa_test_arm_connect(pf_wpa_t *w, const void *ssid, int len) {
     w->other_deadline = 0;
     w->other_polled = 0;
     w->conn_saw_connected = 0;
+    w->conn_attempt_event = 0;
     w->saw_completed = 0;
     clear_hs(w);
 }

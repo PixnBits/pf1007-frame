@@ -215,6 +215,7 @@ rewrite() {
     -e "s#/config/secrets/wifi.conf#$SB/wifi.conf#g" \
     -e "s#/run/wpa_supplicant/wlan0#$SB/wlan0#g" \
     -e "s#PATH=/usr/sbin:/usr/bin:/sbin:/bin#PATH=$BIN:/usr/sbin:/usr/bin:/sbin:/bin#g" \
+    -e "s#PASSWD=/etc/passwd#PASSWD=$SB/passwd#g" \
     > "$SB/section.sh"
   leftover=/run/pf1007/wpa-reapply
   if grep -qF "$leftover" "$SB/section.sh" \
@@ -223,6 +224,10 @@ rewrite() {
     || grep -qF /run/wpa_supplicant/wlan0 "$SB/section.sh" \
     || grep -qF 'PATH=/usr/sbin:/usr/bin:/sbin:/bin' "$SB/section.sh"; then
     return 1
+  fi
+  if grep -q 'PASSWD=/etc/passwd' "$1"; then
+    grep -qF "PASSWD=$SB/passwd" "$SB/section.sh" || return 1
+    grep -q 'PASSWD=/etc/passwd' "$SB/section.sh" && return 1
   fi
   grep -qF "$BIN/wpa-gen" "$SB/section.sh" && grep -qF "$SB/wlan0" "$SB/section.sh"
 }
@@ -234,7 +239,9 @@ rewrite() {
 # reapply_bytes: exact wpa-reapply contents, or "-" for an empty file
 # get_network_bytes: exact get_network ssid stdout (quoted text or bare hex), or "-"
 # conf_ssid / status_ssid: used by mode link. status_ssid is the text ssid= line.
-# rkind: file (default), fifo (no writer), symlink (reb is the target's bytes), or dir.
+# rkind: file (default), fifo (no writer), symlink (reb is the target's bytes),
+# dir, nul (embedded NUL that would be valid hex if stripped), or foreign
+# (passwd uid is not the file owner; the file is not chowned).
 run_case() {
   name=$1
   section=$2
@@ -247,6 +254,8 @@ run_case() {
   [ "$logmark" = - ] && logmark=
   SB=$(mktemp -d "$T/c.XXXXXX") || { report 1 "$name" "mktemp"; return; }
   why=
+  # Default: pf1007 is this user, so a marker we create is the UI user's.
+  printf 'pf1007:x:%s:%s::/:/bin/false\n' "$ME" "$ME" > "$SB/passwd"
   : > "$SB/wifi.conf"
   : > "$SB/wpa-reapply"
   : > "$SB/cli.log"
@@ -393,6 +402,24 @@ run_case() {
         report 1 "$name" "symlink"
         return
       fi
+      ;;
+    nul)
+      # First two hex digits, a NUL, then the rest. Stripping the NUL yields
+      # ssid_hex=<live hex>, which must not be accepted.
+      awk -v hex="$ha" 'BEGIN { printf "ssid_hex=%s%c%s\n", substr(hex,1,2), 0, substr(hex,3) }' \
+        > "$SB/wpa-reapply" || { report 1 "$name" "nul-write"; return; }
+      raw=$(od -An -tx1 -v "$SB/wpa-reapply" | tr -d ' \n')
+      case $raw in
+        *00*) ;;
+        *) report 1 "$name" "no-nul"; return ;;
+      esac
+      stripped=$(tr -d '\000' < "$SB/wpa-reapply")
+      [ "$stripped" = "ssid_hex=$ha" ] || { report 1 "$name" "nul-strip"; return; }
+      ;;
+    foreign)
+      ouid=65534
+      [ "$ME" = "$ouid" ] && ouid=65533
+      printf 'pf1007:x:%s:%s::/:/bin/false\n' "$ouid" "$ouid" > "$SB/passwd"
       ;;
     *)
       report 1 "$name" "bad rkind $rkind"
@@ -687,6 +714,10 @@ run_case frame-current-reproduces-skip "$CUR" drift no "reapply skip unchanged"
 # A followed symlink would skip: the target is a valid marker for the live SSID.
 run_case marker-symlink-reconfigure "$PROP" link yes - "$(mark "$ha")" "$(qnet netA)" netA netA symlink
 run_case marker-dir-reconfigure "$PROP" link yes - - "$(qnet netA)" netA netA dir
+# A strip of the NUL would equal the live hex and skip. The watcher must reconfigure.
+run_case marker-nul-reconfigure "$PROP" link yes "marker contains NUL" - "$(qnet netA)" netA netA nul
+# passwd names another uid. The marker stays owned by this user. No chown.
+run_case marker-foreign-owner "$PROP" link yes "marker owner is not the UI user" "$(mark "$ha")" "$(qnet netA)" netA netA foreign
 # Outer bound: if the watcher blocks on the FIFO, this exits 124 and the case fails.
 timeout 10 sh "$0" __fifo_case
 rc=$?
@@ -736,8 +767,12 @@ c_marker_e2e() {
     report 1 c-marker-read-req "funcs"
     return
   fi
+  pw=$T/cmarker.passwd
+  printf 'pf1007:x:%s:%s::/:/bin/false\n' "$ME" "$ME" > "$pw"
   got=$(
     R=$marker
+    PASSWD=$pw
+    WANT_USER=pf1007
     . "$funcs"
     read_req
   )
