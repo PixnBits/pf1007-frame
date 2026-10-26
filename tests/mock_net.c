@@ -673,6 +673,22 @@ static int handle_request(pf_mock *m, mbedtls_ssl_context *ssl, const char *meth
        the client drops a loopback answer for a public name. */
     if (strcmp(path, "/post-307") == 0)
         return redir_abs(ssl, 307, "https", "relay.test.local", m->https_port, "/post-land");
+    /* Case and one trailing dot of the open host, then a quickconnect.to move. */
+    if (strcmp(path, "/post-qc-case") == 0)
+        return redir_abs(ssl, 307, "https", "Global.QuickConnect.To.", m->https_port,
+                         "/post-qc-move");
+    if (strcmp(path, "/post-qc-case-direct") == 0)
+        return redir_abs(ssl, 307, "https", "Global.QuickConnect.To.", m->https_port,
+                         "/post-direct");
+    if (strcmp(path, "/post-qc-move") == 0)
+        return redir_abs(ssl, 307, "https", "share1.box.quickconnect.to", m->https_port,
+                         "/post-land");
+    if (strcmp(path, "/post-qc-two") == 0)
+        return redir_abs(ssl, 307, "https", "share1.box.quickconnect.to", m->https_port,
+                         "/post-qc-two-b");
+    if (strcmp(path, "/post-qc-two-b") == 0)
+        return redir_abs(ssl, 307, "https", "share1.box2.quickconnect.to", m->https_port,
+                         "/post-forbid");
     if (strcmp(path, "/post-308") == 0)
         return redir_abs(ssl, 308, "https", "relay.test.local", m->https_port, "/post-land");
     if (strcmp(path, "/post-307-http") == 0)

@@ -54,9 +54,11 @@ typedef struct {
     char resolver[128];
     /* Test and deploy overrides. Empty means the production default. */
     char qc_host[256];
+#ifdef PF_TEST
     /* Test dial override. Empty builds <qc id>.<region>.quickconnect.to.
-       Not a config-file key. */
+       Not a config-file key. The shipped build has no field and no bypass. */
     char relay_host[256];
+#endif
     int https_port; /* 0 -> 443 */
     int ntp_port;   /* 0 -> 123 */
     char resolv_path[512];
