@@ -3,6 +3,7 @@
 
 #include "mt.h"
 
+#include <stddef.h>
 #include <stdint.h>
 
 /* Landscape first-boot flow. Screenshots do not use this.
@@ -98,6 +99,17 @@ void pf_app_test_open_wifi(void);
 const char *pf_app_test_text(const char *name);
 /* 1 when the live screen hides this element. Screenshot pins do not hide it. */
 int pf_app_test_hidden(const char *name);
+/* About Wi-Fi address. NULL or "" reads wlan0. Host tests pass 192.0.2.x. */
+void pf_app_test_set_ipv4(const char *ip);
+/* Production text path for one layout. Does not call go(). portrait is 0 or 1. */
+void pf_app_test_select(const char *id, int portrait);
+int pf_app_test_el_count(void);
+/* 1 text, 0 other, -1 bad index. Copies the production string. hidden is hide_cb. */
+int pf_app_test_el_text(int i, int *hidden, char *buf, size_t n);
+/* Centre-tap the current slide so 20t is the layout, and keep the slideshow on. */
+void pf_app_test_raise_bar(void);
+/* Bind a layout while the slideshow stays on, so caption lines stay live. */
+void pf_app_test_show_layout(const char *id, int portrait);
 /* Live Wi-Fi row on the current page. 0 filled, -1 when that slot is empty. */
 typedef struct {
     char meta[64];

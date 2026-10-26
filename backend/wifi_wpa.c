@@ -342,3 +342,24 @@ void be_source_script_photos(const char *id, int n) {
     (void)id;
     (void)n;
 }
+
+void be_source_link_facts(be_link_facts_t *out) {
+    pf_source_live_link_facts(out);
+}
+
+void be_source_script_facts(const char *host, const char *album, int photos,
+                            const char *presented, const char *pinned) {
+    (void)host;
+    (void)album;
+    (void)photos;
+    (void)presented;
+    (void)pinned;
+}
+
+void be_source_script_full(const char *id, int on_frame, int total) {
+    (void)id;
+    (void)on_frame;
+    (void)total;
+}
+
+void be_wifi_script_connect(int st) { (void)st; }
