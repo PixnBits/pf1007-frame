@@ -43,6 +43,25 @@ REALAP=1 tools/frame/flows-frame/run.sh
 
 Wi-Fi join flows use the lab AP instead of the fake-wifi hooks. `REALAP=1` sets `RA_DOWN=1` when `RA_DOWN` is unset, so a pre-step that leaves no ssid passes the guard. `RA_DOWN=0` stays strict. `ok` types the real PSK, `wrong` types `wrong-pass-999`, and `unreachable` takes the AP down before Connect and brings it back up after.
 
+## Lab rejoin
+
+When `REALAP=1`, the non-Wi-Fi pre-step (`ra_pre` with no argument) rejoins the lab before each non-Wi-Fi flow. F02 is a Wi-Fi flow, so that pre-step leaves no lab link. After F02 only, the runner calls `ra_pre nonwifi`. If that end rejoin fails, it prints this on stderr and exits 3:
+
+```text
+!!! REALAP: F02 end rejoin to $PF_FLOWS_LAB_SSID failed (<status>); stopping
+```
+
+The EXIT trap still runs `ra_exit`. `REALAP=0` does not call this rejoin.
+
+The rejoin uses `/tmp/wpa-gen-lab.sh`. That file is a RAM-only test-safety wrapper the frame operator owns. It is not in this repo and it is never on the SD card. The test reapply watcher runs it in place of `wpa-gen`. The wrapper:
+
+1. Runs `/usr/lib/pf1007/wpa-gen.sh` with the same two arguments and keeps that exit status.
+2. Adds `disabled=1` to every network block whose SSID is not the lab SSID (quoted or hex form), writing a mode-0600 temp file and moving it over the output.
+3. Only when `/tmp/lab-append` and `/tmp/lab.net` both exist (set for non-Wi-Fi flows only) and there is no lab block, appends the lab block.
+4. Logs `non-lab disabled (N of M)` and exits with wpa-gen's status.
+
+A test reconfigure can never associate to a non-lab network.
+
 ## Variables
 
 | Name | Default |
@@ -87,4 +106,4 @@ A real run writes `$LOG/run.log`, `$LOG/serial.log`, `$LOG/wifi-guard.log`, and 
 | 0 | `--help`, `--print-config`, `--dry-run`, or `VERDICT: PASS` |
 | 1 | `VERDICT: FAIL` |
 | 2 | usage, unreadable config, bad frame path or SSID, serial is not a character device, or pfsh has no `PFSH_TTY` |
-| 3 | Wi-Fi guard stop, or `REALAP=1` with no PSK |
+| 3 | Wi-Fi guard stop, `REALAP=1` with no PSK, or F02 end rejoin failure |

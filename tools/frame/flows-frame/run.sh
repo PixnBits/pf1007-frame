@@ -393,6 +393,7 @@ pf_check_path PF_FLOWS_FR_WPAGEN "$PF_FLOWS_FR_WPAGEN"
 pf_check_iface PF_FLOWS_FR_IFACE "$PF_FLOWS_FR_IFACE"
 pf_check_ssid PF_FLOWS_LAB_SSID "$PF_FLOWS_LAB_SSID" 0
 pf_check_ssid PF_FLOWS_HOME_SSID "$PF_FLOWS_HOME_SSID" 1
+[ -z "$PF_FLOWS_HOME_SSID" ] || [ "$PF_FLOWS_HOME_SSID" != "$PF_FLOWS_LAB_SSID" ] || pf_die "PF_FLOWS_HOME_SSID must differ from PF_FLOWS_LAB_SSID"
 _pf_ui_base=${PF_FLOWS_FR_UI%/}
 _pf_ui_base=${_pf_ui_base##*/}
 [ -n "$_pf_ui_base" ] || pf_die "PF_FLOWS_FR_UI has an empty program name"
@@ -1000,7 +1001,7 @@ i=$((i+1))
 done
 s=$($W status)
 printf '%s\n' "$s" | awk '/^wpa_state=(INACTIVE|DISCONNECTED|SCANNING|COMPLETED|ASSOCIATING|ASSOCIATED|AUTHENTICATING|4WAY_HANDSHAKE|GROUP_HANDSHAKE|INTERFACE_DISABLED)$/ { print "PRESTAT wpa=" substr($0, 11); f=1 } END { if (!f) print "PRESTAT wpa=other" }'
-printf '%s\n' "$s" | grep -qx 'ssid=pf1007-lab' && echo PRESTAT ssid=lab
+printf '%s\n' "$s" | grep -qFx 'ssid=pf1007-lab' && echo PRESTAT ssid=lab
 if ip -4 addr show dev wlan0 | grep -q ' inet '; then echo PRESTAT lease=yes; else echo PRESTAT lease=no; fi
 echo PRESTAT wait=$i
 )
@@ -1015,7 +1016,7 @@ W='wpa_cli -p /run/wpa_supplicant -i wlan0'
 touch /tmp/lab-append
 onlab() {
 s=$($W status)
-printf '%s\n' "$s" | grep -qx 'ssid=pf1007-lab' && printf '%s\n' "$s" | grep -qx 'wpa_state=COMPLETED'
+printf '%s\n' "$s" | grep -qFx 'ssid=pf1007-lab' && printf '%s\n' "$s" | grep -qx 'wpa_state=COMPLETED'
 }
 join=already
 if ! onlab; then
@@ -1043,7 +1044,7 @@ done
 fi
 s=$($W status)
 printf '%s\n' "$s" | awk '/^wpa_state=(INACTIVE|DISCONNECTED|SCANNING|COMPLETED|ASSOCIATING|ASSOCIATED|AUTHENTICATING|4WAY_HANDSHAKE|GROUP_HANDSHAKE|INTERFACE_DISABLED)$/ { print "PRESTAT wpa=" substr($0, 11); f=1 } END { if (!f) print "PRESTAT wpa=other" }'
-printf '%s\n' "$s" | grep -qx 'ssid=pf1007-lab' && echo PRESTAT ssid=lab
+printf '%s\n' "$s" | grep -qFx 'ssid=pf1007-lab' && echo PRESTAT ssid=lab
 if ip -4 addr show dev wlan0 | grep -q ' inet '; then echo PRESTAT lease=yes; else echo PRESTAT lease=no; fi
 echo PRESTAT wait=$i
 echo PRESTAT ok=$ok
@@ -1210,12 +1211,13 @@ for n in $(seq -w 1 28); do
     [ "$r" = 0 ] && tbd "$F" && { r=2; WHY="ran OK; end state TBD-spec/v6.9"; }
     [ -n "${RA_GUARD:-}" ] && { WHY=$RA_GUARD; r=1; }
     # REALAP F02's wifi pre-step leaves no lab link. Rejoin on the non-wifi path
-    # after the flow (pass or fail), before the verdict. Fake mode does not call this.
+    # after the flow. A failed rejoin stops the run (exit 3); the EXIT trap
+    # still runs ra_exit. Fake mode does not call this.
     if [ "${REALAP:-0}" = 1 ] && [ "$F" = F02 ]; then
       log "realap: F02 end rejoin"
       if ! ra_pre nonwifi; then
-        if [ "$r" = 0 ]; then WHY="end rejoin: ${RA_PRE:-no-status}"; r=1
-        else WHY="${WHY}; end rejoin: ${RA_PRE:-no-status}"; fi
+        echo "!!! REALAP: F02 end rejoin to $PF_FLOWS_LAB_SSID failed (${RA_PRE:-no-status}); stopping" >&2
+        exit 3
       fi
     fi
   fi
