@@ -592,7 +592,8 @@ sleep ${1:-7}
 privack() { fsh "for i in 1 2 3 4 5 6 7 8; do [ -f /tmp/pf1007-run/priv-request ] && break; sleep 0.5; done; cat /tmp/pf1007-run/priv-request | tr '\\n' ' '; echo; id=\$(sed -n 's/^id=//p' /tmp/pf1007-run/priv-request); printf 'id=%s\\nresult=ok\\n' \$id > /tmp/pf1007-run/priv-ack.t && mv /tmp/pf1007-run/priv-ack.t /tmp/pf1007-run/priv-ack" 30 | grep -a 'verb=' | tail -1; }
 # one-finger long-press (hook `hold X Y MS`)
 hold() { local p; CUR=$(scr); p=$(xy "$1") || { WHY="no target $1 on $CUR"; log "$WHY"; return 1; }; CUR=$(hk "hold $p ${2:-2200}" "$(awk -v m="${2:-2200}" 'BEGIN{print m/1000+0.8}')"); log "hold $1 ($p) ${2:-2200} ms -> $CUR"; }
-# live Wi-Fi guard: wpa_state, exact ssid as hex, and saved-network count (never psk or MAC)
+# live Wi-Fi guard: wpa_state, exact ssid as x+hex, and saved-network count (never psk or MAC).
+# The leading x is a word char, so redact's \b 12-hex MAC rule cannot rewrite a 6-byte SSID.
 wsnap() { fsh "$(cat <<'WSNAP'
 W='wpa_cli -p /run/wpa_supplicant -i wlan0'
 s=$($W status)
@@ -601,13 +602,13 @@ ss=$(printf '%s\n' "$s" | sed -n '/^ssid=/{p;q;}')
 n=$($W list_networks | tail -n +2 | grep -c .)
 if [ -n "$ss" ]; then
 h=$(printf '%s' "${ss#ssid=}" | od -An -v -tx1 | tr -d ' \n')
-printf 'WS wpa_state=%s ssid_hex=%s nets=%s\n' "$st" "$h" "$n"
+printf 'WS wpa_state=%s ssid_hex=x%s nets=%s\n' "$st" "$h" "$n"
 else
 printf 'WS wpa_state=%s nets=%s\n' "$st" "$n"
 fi
 WSNAP
 )" 30 | grep -a '^WS ' | tail -1 | cut -c4-; }
-# ssid_hex from a wsnap line, lowercased. Empty when the field is absent.
+# ssid_hex from a wsnap line. Strip one leading x and lowercase. Empty when the field is absent or the value has no leading x.
 ws_hex() {
   local rest=${1-}
   case " $rest " in
@@ -616,9 +617,13 @@ ws_hex() {
   esac
   rest=${rest#*ssid_hex=}
   rest=${rest%% *}
+  case "$rest" in
+    x*) rest=${rest#x};;
+    *) rest=;;
+  esac
   printf '%s' "$rest" | tr 'A-F' 'a-f'
 }
-# 0 only when that hex equals the lab, or the non-empty home, in either letter case.
+# 0 only when that hex equals the lab, or the non-empty home, in either letter case. No leading x means no match.
 ws_is() {
   local got want
   case "${1-}" in
@@ -631,7 +636,7 @@ ws_is() {
   [ -n "$got" ] || return 1
   [ "$got" = "$(printf '%s' "$want" | tr 'A-F' 'a-f')" ]
 }
-# Log text: ssid=<lab>, ssid=(home), or ssid=(other). No household name and no hex.
+# Log text: ssid=<lab>, ssid=(home), or ssid=(other). The x-prefixed hex is not logged.
 ws_show() {
   local line=${1-} pre rest val after repl
   case " $line " in
@@ -800,7 +805,7 @@ END { fl() }
 ' "$C" > "$T" && cat "$T" > "$C"
 rm -f "$T"
 nets=$(grep -c "^network$" "$C" || true)
-lab=$(grep -ci "^ssid_hex=7066313030372d6c6162$" "$C" || true)
+lab=$(LC_ALL=C grep -ci "^ssid_hex=7066313030372d6c6162$" "$C" || true)
 echo "UNSAVE nets=$nets lab=$lab"
 )
 RA_UNSAVE
@@ -835,7 +840,7 @@ RA_UNSAVE
       log "realap: lab row -> $CUR (try $a, spec 03)"; [ "$a" -lt "$n" ] && sleep 2
     done
     WHY="no 03 on lab row after $n tries (-> $CUR)"; log "$WHY"; return 1; }
-  # Exact lab ssid_hex, and wpa_state=COMPLETED.
+  # Exact lab ssid_hex (snapshot value is x then hex), and wpa_state=COMPLETED.
   ra_onlab() { ws_is lab "$1" && case " $1 " in *" wpa_state=COMPLETED "*) return 0;; esac; return 1; }
   # i, ssid, sec from query "wifi" (netidx's truncated-JSON grep, plus sec)
   ra_wifi_rows() { fsh "/tmp/hookc $S query" | grep -ao '"i":[0-9]*,"ssid":"[^"]*","sec":[01]' | awk -F'"' '{
@@ -927,7 +932,7 @@ i=$((i+1))
 done
 s=$($W status)
 printf '%s\n' "$s" | awk '/^wpa_state=(INACTIVE|DISCONNECTED|SCANNING|COMPLETED|ASSOCIATING|ASSOCIATED|AUTHENTICATING|4WAY_HANDSHAKE|GROUP_HANDSHAKE|INTERFACE_DISABLED)$/ { print "PRESTAT wpa=" substr($0, 11); f=1 } END { if (!f) print "PRESTAT wpa=other" }'
-printf '%s\n' "$s" | grep -qx 'ssid=pf1007-lab' && echo PRESTAT ssid=lab
+printf '%s\n' "$s" | grep -qFx 'ssid=pf1007-lab' && echo PRESTAT ssid=lab
 if ip -4 addr show dev wlan0 | grep -q ' inet '; then echo PRESTAT lease=yes; else echo PRESTAT lease=no; fi
 echo PRESTAT wait=$i
 )
@@ -942,7 +947,7 @@ W='wpa_cli -p /run/wpa_supplicant -i wlan0'
 touch /tmp/lab-append
 onlab() {
 s=$($W status)
-printf '%s\n' "$s" | grep -qx 'ssid=pf1007-lab' && printf '%s\n' "$s" | grep -qx 'wpa_state=COMPLETED'
+printf '%s\n' "$s" | grep -qFx 'ssid=pf1007-lab' && printf '%s\n' "$s" | grep -qx 'wpa_state=COMPLETED'
 }
 join=already
 if ! onlab; then
@@ -970,7 +975,7 @@ done
 fi
 s=$($W status)
 printf '%s\n' "$s" | awk '/^wpa_state=(INACTIVE|DISCONNECTED|SCANNING|COMPLETED|ASSOCIATING|ASSOCIATED|AUTHENTICATING|4WAY_HANDSHAKE|GROUP_HANDSHAKE|INTERFACE_DISABLED)$/ { print "PRESTAT wpa=" substr($0, 11); f=1 } END { if (!f) print "PRESTAT wpa=other" }'
-printf '%s\n' "$s" | grep -qx 'ssid=pf1007-lab' && echo PRESTAT ssid=lab
+printf '%s\n' "$s" | grep -qFx 'ssid=pf1007-lab' && echo PRESTAT ssid=lab
 if ip -4 addr show dev wlan0 | grep -q ' inet '; then echo PRESTAT lease=yes; else echo PRESTAT lease=no; fi
 echo PRESTAT wait=$i
 echo PRESTAT ok=$ok
