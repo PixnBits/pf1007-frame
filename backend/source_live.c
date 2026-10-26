@@ -30,6 +30,8 @@ static char g_pend_host[254];
 static char g_photo[512];
 static int g_trust_self;
 static char g_trust_id[64];
+static char g_fact_presented[96];
+static int g_fact_photos = -1;
 #ifdef PF_TEST
 static pf_sy_cfg g_point;
 static int g_have_point;
@@ -85,6 +87,9 @@ static void *worker(void *arg) {
     pf_config_remove("synology.state");
     st = pf_synology_sync_once(cfg);
     mapped = map_sy(st);
+    g_fact_photos = pf_synology_last_total();
+    if (pf_tls_leaf_grouped(g_fact_presented, sizeof g_fact_presented) != 0)
+        g_fact_presented[0] = 0;
     free(cfg);
     atomic_store(&g_result_i, (int)mapped);
     atomic_store(&g_done, 1);
@@ -203,6 +208,8 @@ be_status_t pf_source_live_check_link(const char *url, const char *password) {
     g_pend_url[0] = 0;
     g_pend_id[0] = 0;
     g_pend_host[0] = 0;
+    g_fact_presented[0] = 0;
+    g_fact_photos = -1;
     fmt = pf_share_link_normalize(url, &link);
     if (fmt != PF_LINK_OK) {
         be_link_result_t r =
@@ -266,6 +273,16 @@ int pf_source_live_check_poll(int64_t now_ms, be_link_result_t *result) {
     if ((be_link_result_t)atomic_load(&g_result_i) != BE_LINK_OK)
         wipe_mem(g_pend_pw, sizeof g_pend_pw);
     return 1;
+}
+
+void pf_source_live_link_facts(be_link_facts_t *out) {
+    if (!out) return;
+    memset(out, 0, sizeof *out);
+    out->photos = -1;
+    if (g_pend_host[0]) snprintf(out->host, sizeof out->host, "%s", g_pend_host);
+    if (g_fact_photos >= 0) out->photos = g_fact_photos;
+    if (g_fact_presented[0])
+        snprintf(out->presented, sizeof out->presented, "%s", g_fact_presented);
 }
 
 int pf_source_live_test_pw_clear(void) {

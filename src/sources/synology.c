@@ -1059,7 +1059,9 @@ static int publish_json_only(int sfd, int parent, const char *stem) {
     return 0;
 }
 
-static int run_prescale(const char *src, const char *out_dir, const char *stem) {
+static int run_prescale(const char *src, const char *out_dir, const char *stem,
+                        const char *album) {
+    if (!album) album = "";
 #ifdef PF_TARGET_FRAME
     pf_prescale_job_t job;
     pf_prescale_job_result_t res;
@@ -1068,13 +1070,13 @@ static int run_prescale(const char *src, const char *out_dir, const char *stem) 
     job.src = src;
     job.out_dir = out_dir;
     job.stem = stem;
-    job.album = "synology";
+    job.album = album;
     if (pf_prescale_job(&job, &res) != 0) return -1;
     if (res.unsupported) return 2;
     if (res.failed || res.timed_out) return -1;
     return 0;
 #else
-    return pf_prescale_file(src, out_dir, stem, "synology");
+    return pf_prescale_file(src, out_dir, stem, album);
 #endif
 }
 
@@ -1275,7 +1277,8 @@ static int download_one(pf_sy_cfg *cfg, pf_https *h, const char *sid, const item
         close(dfd);
         return PF_SY_FAIL;
     }
-    if (run_prescale(jpg_path, stage_path, stem) != 0 || !rendition_ready(stage_path, stem)) {
+    if (run_prescale(jpg_path, stage_path, stem, pf_synology_catalog_album(cfg)) != 0 ||
+        !rendition_ready(stage_path, stem)) {
         pf_logf("synology prescale failed");
         if (publish_json_only(sfd, dfd, stem) != 0)
             pf_prescale_mark_failed(cfg->photo_dir, stem, stem);
@@ -1769,6 +1772,15 @@ done:
     return st;
 }
 
+const char *pf_synology_catalog_album(const pf_sy_cfg *cfg) {
+    if (!cfg) return "";
+    if (cfg->album_name[0]) return cfg->album_name;
+    if (cfg->qc_id[0]) return cfg->qc_id;
+    return "";
+}
+
+int pf_synology_last_total(void) { return g_total; }
+
 int pf_synology_load_file(const char *path, pf_sy_cfg *cfg) {
     int fd, i, bad = 0, url_long = 0;
     int have_url = 0, have_qc = 0, have_share = 0;
@@ -1863,6 +1875,11 @@ int pf_synology_load_file(const char *path, pf_sy_cfg *cfg) {
                     snprintf(cfg->ntp[cfg->n_ntp++], 128, "%s", val);
                 else if (strcmp(key, "allow_public_resolver") == 0) cfg->allow_public_resolver = strcmp(val, "1") == 0;
                 else if (strcmp(key, "resolver") == 0) snprintf(cfg->resolver, sizeof cfg->resolver, "%s", val);
+                else if (strcmp(key, "album") == 0) {
+                    /* Optional. A value that does not fit is ignored, not a bad file. */
+                    if (strlen(val) < sizeof cfg->album_name)
+                        snprintf(cfg->album_name, sizeof cfg->album_name, "%s", val);
+                }
             }
         }
         line = strtok_r(NULL, "\n", &save);

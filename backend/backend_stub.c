@@ -148,6 +148,29 @@ void be_source_script_photos(const char *id, int n) {
     (void)n;
 }
 
+void be_source_link_facts(be_link_facts_t *out) {
+    if (!out) return;
+    memset(out, 0, sizeof *out);
+    out->photos = -1;
+}
+
+void be_source_script_facts(const char *host, const char *album, int photos,
+                            const char *presented, const char *pinned) {
+    (void)host;
+    (void)album;
+    (void)photos;
+    (void)presented;
+    (void)pinned;
+}
+
+void be_source_script_full(const char *id, int on_frame, int total) {
+    (void)id;
+    (void)on_frame;
+    (void)total;
+}
+
+void be_wifi_script_connect(int st) { (void)st; }
+
 void be_source_test_use_live(int on) { (void)on; }
 
 int be_source_test_pw_clear(void) { return 1; }

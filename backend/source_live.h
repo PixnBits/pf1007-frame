@@ -14,6 +14,9 @@ void pf_source_live_check_cancel(void);
 be_status_t pf_source_live_add(const char *url, const char *password);
 be_status_t pf_source_live_drop(const char *id, int keep_photos);
 be_status_t pf_source_live_status(const char *id, be_source_status_t *out);
+/* Host, photo count, and leaf fingerprint from the last check. Album is
+   empty: the list JSON has no share name. pinned is empty. */
+void pf_source_live_link_facts(be_link_facts_t *out);
 
 #ifdef PF_TEST
 /* Test dial overrides: qc_host, relay_host, https_port, ntp_port,

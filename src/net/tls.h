@@ -28,6 +28,11 @@ int pf_tls_verify_flags_selfsigned(uint32_t flags);
    A timeout or a handshake that never reached verify returns 0. Does not
    change the handshake result. */
 int pf_tls_verify_was_selfsigned(void);
+/* Leaf SHA-256 from this thread's last handshake verify, even when the
+   certificate was not trusted. Display only. Does not change verification.
+   grouped needs at least 80 bytes. Returns 0, or -1 when no leaf was seen. */
+int pf_tls_leaf_sha256(unsigned char out[32]);
+int pf_tls_leaf_grouped(char *out, size_t n);
 /* After pf_tls_handshake returned 0. *out is the latest notBefore across
    the leaf and the intermediates mbedtls verified. The trust anchor is
    not included, and a certificate that was sent but is not in that chain

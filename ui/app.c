@@ -37,6 +37,11 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+
 #include <sys/inotify.h>
 #include <sys/prctl.h>
 
@@ -45,6 +50,7 @@
 #endif
 
 static void present_now(void);
+static int live_hide(const char *name);
 static void fill_wifi_marks(const pf_layout_t *L, pf_render_opts_t *opt);
 static void wipe_pw(void);
 static int share_flow_screen(const char *id);
@@ -58,8 +64,14 @@ static int g_dirty = 1;
 /* 1 when the last 09 paint drew Start as enabled. */
 static int g_start_ready_drawn;
 static int g_show;
-static char g_ssid[64] = "Smith Home";
+static char g_ssid[64] = "";
 static char g_password[80] = "home-wifi!";
+/* 1 after a reapply-marker failure. go() clears it. */
+static int g_apply_fail;
+/* Test override for the About Wi-Fi address. Empty reads wlan0. */
+static char g_ipv4_override[32];
+/* One live string. The renderer copies it before the next text_for. */
+static char g_live[640];
 static pf_wifi_row_t g_rows[32];
 static int g_nrows;
 static int g_page;
@@ -444,8 +456,20 @@ static void apply_ready_light(int setup_like) {
     bl_percent(pct);
 }
 
+static void connect_failed(be_status_t st) {
+    g_wait = 0;
+    g_fail_st = st;
+    if (st == BE_APPLY) {
+        go("02e-wifi-none");
+        g_apply_fail = 1;
+        return;
+    }
+    go("04e-wifi-wrong-password");
+}
+
 static void go(const char *id) {
     char next[64];
+    g_apply_fail = 0;
     /* Cancel and the power-menu close pass g_back. Copy it before the
        back-screen update, or the destination becomes the screen we are on. */
     snprintf(next, sizeof next, "%s", id ? id : "");
@@ -1983,7 +2007,7 @@ static void on_click(const pf_el_t *el, void *ud) {
         start_link_check();
         return;
     }
-    if (strcmp(name, "trust") == 0) return;
+    if (strcmp(name, "trust") == 0 || strncmp(name, "trust.", 6) == 0) return;
     if (strcmp(name, "no-match") == 0) {
         be_source_check_cancel();
         go("06a-synology-form");
@@ -2002,7 +2026,16 @@ static void on_click(const pf_el_t *el, void *ud) {
         } else open_wifi_list();
         return;
     }
-    if (strcmp(name, "back-sources") == 0 || strcmp(name, "helper-changed") == 0) {
+    if (strcmp(name, "helper-changed") == 0 || strncmp(name, "helper-changed.", 15) == 0) {
+        be_link_facts_t facts;
+        memset(&facts, 0, sizeof facts);
+        facts.photos = -1;
+        be_source_link_facts(&facts);
+        if (!facts.presented[0] || !facts.pinned[0]) return;
+        go(sources_home());
+        return;
+    }
+    if (strcmp(name, "back-sources") == 0) {
         go(sources_home());
         return;
     }
@@ -2308,6 +2341,7 @@ static int hide_cb(const pf_el_t *el, void *ud) {
     (void)ud;
     if (g_pin || !name) return 0;
     if (power_hide(name)) return 1;
+    if (live_hide(name)) return 1;
     if (strcmp(g_screen, "02e-wifi-none") == 0 && g_wifi && pf_wifi_sched_radio_error(g_wifi)) {
         if (strcmp(name, "type-name") == 0 || strncmp(name, "type-name.", 10) == 0) return 1;
     }
@@ -2478,39 +2512,152 @@ static int action_off_cb(const pf_el_t *el, void *ud) {
     return 0;
 }
 
-static const char *caption_text_for(const char *name) {
-    static char cap[160];
-    int line = -1;
-    int id;
-    if (!g_show_slide || !g_slide || g_pin || !name) return NULL;
+static int caption_line_of(const char *name) {
+    if (!name) return -1;
     if (strcmp(name, "caption.line[0].0") == 0 || strcmp(name, "caption.line[0]") == 0 ||
         strcmp(name, "tap.album") == 0)
-        line = 0;
-    else if (strcmp(name, "caption.line[0].1") == 0 || strcmp(name, "caption.line[1]") == 0)
-        line = 1;
-    else if (strcmp(name, "tap.meta") == 0)
-        line = 2;
-    else
-        return NULL;
-    id = pf_slide_shown(g_slide);
-    if (pf_slide_is_sample(g_slide, id)) return NULL;
+        return 0;
+    if (strcmp(name, "caption.line[0].1") == 0 || strcmp(name, "caption.line[1]") == 0)
+        return 1;
+    if (strcmp(name, "tap.meta") == 0) return 2;
+    return -1;
+}
+
+/* A stored album of "synology" is the old generic label, not a share name. */
+static int album_hidden_name(const char *album) {
+    return !album || !album[0] || strcmp(album, "synology") == 0;
+}
+
+static const char *caption_text_for(const char *name) {
+    static char cap[160];
+    int line;
+    int id;
+    const char *album;
+    if (g_pin) return NULL;
+    line = caption_line_of(name);
+    if (line < 0) return NULL;
     cap[0] = 0;
-    if (line == 2) {
+    if (!g_show_slide || !g_slide) return cap;
+    id = pf_slide_shown(g_slide);
+    album = pf_slide_album_at(g_slide, id);
+    if (pf_slide_is_sample(g_slide, id) || (album && strcmp(album, "pf1007-defaults") == 0)) {
+        if (line == 0) return "Sample photo";
+        return cap;
+    }
+    if (line == 0) {
+        if (album_hidden_name(album)) return cap;
+        snprintf(cap, sizeof cap, "%s", album);
+        return cap;
+    }
+    if (line == 1) {
+        pf_slide_caption_line(g_slide, id, 1, cap, sizeof cap);
+        return cap;
+    }
+    {
         char date[64];
         date[0] = 0;
         pf_slide_caption_line(g_slide, id, 1, date, sizeof date);
-        if (date[0]) snprintf(cap, sizeof cap, "%s · Synology NAS", date);
-        else snprintf(cap, sizeof cap, "Synology NAS");
-        return cap;
+        if (album_hidden_name(album)) album = "";
+        if (date[0] && album[0])
+            snprintf(cap, sizeof cap, "%s \xc2\xb7 %s", date, album);
+        else if (date[0])
+            snprintf(cap, sizeof cap, "%s", date);
+        else if (album[0])
+            snprintf(cap, sizeof cap, "%s", album);
     }
-    pf_slide_caption_line(g_slide, id, line, cap, sizeof cap);
     return cap;
+}
+
+static void load_facts(be_link_facts_t *out) {
+    if (!out) return;
+    memset(out, 0, sizeof *out);
+    out->photos = -1;
+    be_source_link_facts(out);
+}
+
+static int usage_failed(void) {
+    int n = 0;
+    uint64_t saved_b = 0, free_b = 0, total_b = 0;
+    if (pf_saved_usage(g_photo_resolved, pf_defaults_dir(), &n, &saved_b, &free_b, &total_b) != 0)
+        return 1;
+    if (pf_about_format(n, saved_b, free_b, total_b, g_about_saved, sizeof g_about_saved,
+                        g_about_space, sizeof g_about_space) != 0)
+        return 1;
+    return 0;
+}
+
+/* 20e is not a source-list screen, so read the backend instead of g_src_n. */
+static int progress_known(void) {
+    be_source_t list[8];
+    int n = 0, i;
+    if (be_sources_list(list, 8, &n) != BE_OK) return 0;
+    for (i = 0; i < n; i++) {
+        be_source_status_t st;
+        if (be_source_status(list[i].id, &st) == BE_OK && st.progress_count[0]) return 1;
+    }
+    return 0;
+}
+
+static int presented_shown(void) {
+    be_link_facts_t f;
+    load_facts(&f);
+    return f.presented[0] != 0;
+}
+
+static int codes_shown(void) {
+    be_link_facts_t f;
+    load_facts(&f);
+    return f.presented[0] && f.pinned[0];
+}
+
+/* Hide Designer rows before the Wi-Fi list's early return. */
+static int live_hide(const char *name) {
+    const char *cap;
+    if (!name) return 0;
+    cap = caption_text_for(name);
+    if (cap && !cap[0]) return 1;
+    if (strcmp(g_screen, "32-settings-about") == 0) {
+        if (strncmp(name, "about[1]", 8) == 0) return 1;
+        if (strncmp(name, "update.", 7) == 0) return 1;
+        if (usage_failed() &&
+            (strncmp(name, "about[3]", 8) == 0 || strncmp(name, "about[4]", 8) == 0))
+            return 1;
+    }
+    if (strcmp(g_screen, "09-done") == 0 && !progress_known()) {
+        if (strcmp(name, "progress") == 0 || strcmp(name, "progress.count") == 0 ||
+            strcmp(name, "progress.label") == 0)
+            return 1;
+    }
+    if (strcmp(g_screen, "20e-no-photos-yet") == 0 && strcmp(name, "empty.count") == 0 &&
+        !progress_known())
+        return 1;
+    if (strcmp(g_screen, "06t-synology-trust") == 0 && !presented_shown()) {
+        if (strcmp(name, "code") == 0 || strcmp(name, "code[0]") == 0 ||
+            strcmp(name, "code[1]") == 0)
+            return 1;
+        if (strcmp(name, "trust") == 0 || strncmp(name, "trust.", 6) == 0) return 1;
+    }
+    if (strcmp(g_screen, "05m-nas-code-mismatch") == 0 && !codes_shown()) {
+        if (strcmp(name, "codes[0].code") == 0 || strcmp(name, "codes[1].code") == 0) return 1;
+        if (strncmp(name, "helper-changed", 14) == 0) return 1;
+    }
+    return 0;
 }
 
 static const char *swap_home(const char *layout_text) {
     const char *p;
     size_t head, tail, ns, cap;
     if (!layout_text) return NULL;
+    if (!g_ssid[0] && strstr(layout_text, "Smith Home")) {
+        if (strstr(layout_text, "Password for")) return "Password";
+        if (strstr(layout_text, "Connecting to")) return "Connecting\xe2\x80\xa6";
+        if (strstr(layout_text, "Connected to")) return "Connected";
+        if (strstr(layout_text, "didn't accept") || strstr(layout_text, "didn\xe2\x80\x99t accept"))
+            return "The password didn't work. Check it and try again.";
+        if (strstr(layout_text, "For ") && strstr(layout_text, "case-sensitive"))
+            return "Passwords are case-sensitive.";
+        return "";
+    }
     p = strstr(layout_text, "Smith Home");
     if (!p) return NULL;
     head = (size_t)(p - layout_text);
@@ -2561,6 +2708,43 @@ static const char *fail_body(int line) {
     return NULL;
 }
 
+static const char *signal_word(void) {
+    int on = 0;
+    int i;
+    char ssid[64];
+    ssid[0] = 0;
+    if (be_wifi_status(&on, ssid, sizeof ssid) != BE_OK || !on || !ssid[0]) return NULL;
+    for (i = 0; i < g_nrows; i++) {
+        int lv;
+        if (strcmp(g_rows[i].ssid, ssid) != 0 || g_rows[i].dbm >= 0) continue;
+        lv = g_rows[i].level;
+        if (lv < 0) lv = pf_wifi_level(g_rows[i].dbm);
+        if (lv > 3) lv = 3;
+        if (lv == 3) return "strong";
+        if (lv == 2) return "good";
+        if (lv == 1) return "fair";
+        return "weak";
+    }
+    return NULL;
+}
+
+static const char *connected_next_line(void) {
+    static char line[192];
+    const char *sig = signal_word();
+    int clock = pf_clock_ready();
+    if (sig && clock)
+        snprintf(line, sizeof line,
+                 "Signal: %s. Clock set. Next, the frame checks your photo sources.", sig);
+    else if (sig)
+        snprintf(line, sizeof line,
+                 "Signal: %s. Next, the frame checks your photo sources.", sig);
+    else if (clock)
+        snprintf(line, sizeof line, "Clock set. Next, the frame checks your photo sources.");
+    else
+        snprintf(line, sizeof line, "Next, the frame checks your photo sources.");
+    return line;
+}
+
 static const char *wifi_text(const char *name, const char *layout_text) {
     int slot;
     const pf_wifi_row_t *r;
@@ -2575,6 +2759,12 @@ static const char *wifi_text(const char *name, const char *layout_text) {
         else
             snprintf(g_wifi_line, sizeof g_wifi_line, "Not connected");
         return g_wifi_line;
+    }
+    if (strcmp(g_screen, "02e-wifi-none") == 0 && g_apply_fail) {
+        if (strcmp(name, "msg.title") == 0) return "Couldn't apply Wi-Fi settings";
+        if (strcmp(name, "msg.body[0]") == 0)
+            return "The frame couldn't apply the Wi-Fi settings. Try again in a moment.";
+        if (strcmp(name, "msg.body[1]") == 0 || strcmp(name, "msg.body[2]") == 0) return "";
     }
     if (strcmp(g_screen, "02e-wifi-none") == 0 && g_wifi && pf_wifi_sched_radio_error(g_wifi)) {
         if (strcmp(name, "msg.title") == 0) return "Wi-Fi isn't working";
@@ -2630,6 +2820,11 @@ static const char *wifi_text(const char *name, const char *layout_text) {
             body = fail_body(2);
             if (body) return body;
         }
+    }
+    if (strcmp(g_screen, "04s-wifi-connected") == 0 && layout_text) {
+        if (strstr(layout_text, "Signal:")) return connected_next_line();
+        if (strcmp(layout_text, "sources.") == 0 || strstr(layout_text, "your photo sources"))
+            return "";
     }
     if (strcmp(g_screen, "03-wifi-password") == 0 ||
         strcmp(g_screen, "03n-network-name") == 0 ||
@@ -2721,12 +2916,24 @@ static const char *source_copy(const char *name) {
     }
     if (strcmp(g_screen, "09-done") == 0) {
         int i;
+        if (strcmp(name, "conn[0].value") == 0) {
+            int on = 0;
+            char ssid[64];
+            ssid[0] = 0;
+            if (be_wifi_status(&on, ssid, sizeof ssid) == BE_OK && on && ssid[0]) {
+                snprintf(line, sizeof line, "%s", ssid);
+                return line;
+            }
+            return "Not connected";
+        }
         if (strcmp(name, "conn[1].value") == 0 && g_src_n >= 1) return g_src_rows[0].host;
         if (strcmp(name, "conn[2].value") == 0 && g_src_n >= 2) return g_src_rows[1].host;
+        if (strcmp(name, "conn[3].value") == 0) return "0.pool.ntp.org";
         if (strcmp(name, "progress.count") == 0) {
             for (i = 0; i < g_src_n; i++) {
                 if (g_src_st[i].progress_count[0]) return g_src_st[i].progress_count;
             }
+            return "";
         }
     }
     if (strcmp(g_screen, "30-settings") == 0 && strcmp(name, "set.sources.value") == 0) {
@@ -2739,19 +2946,24 @@ static const char *source_copy(const char *name) {
     if ((strcmp(g_screen, "07c-remove-confirm") == 0 ||
          strcmp(g_screen, "07h-remove-holding") == 0 ||
          strcmp(g_screen, "07l-remove-last-source") == 0) &&
-        strcmp(name, "dlg.title") == 0) {
+        (strcmp(name, "dlg.title") == 0 || strcmp(name, "dlg.title[0]") == 0)) {
         const char *title = idx >= 0 ? g_src_rows[idx].title : "";
+        if (!title[0]) return "Remove this source?";
         snprintf(line, sizeof line, "Remove \xe2\x80\x9c%s\xe2\x80\x9d?", title);
         return line;
     }
+    if ((strcmp(g_screen, "07c-remove-confirm") == 0 ||
+         strcmp(g_screen, "07h-remove-holding") == 0 ||
+         strcmp(g_screen, "07l-remove-last-source") == 0) &&
+        strcmp(name, "dlg.title[1]") == 0)
+        return "";
     if (idx < 0) return NULL;
     if (strcmp(g_screen, "07z-source-storage-full") == 0) {
         if (strcmp(name, "info[0].value") == 0) return "Synology shared album";
         if (strcmp(name, "info[1].value") == 0) return g_src_st[idx].link_tail;
         if (strcmp(name, "info[2].value") == 0) {
             if (g_src_st[idx].photos_line[0]) return g_src_st[idx].photos_line;
-            if (g_src_st[idx].sync == BE_SYNC_FULL) return "The frame is full";
-            return NULL;
+            return "The frame is full";
         }
         if (strcmp(name, "info[3].value") == 0) {
             if (g_src_st[idx].detail[0]) return g_src_st[idx].detail;
@@ -2920,6 +3132,425 @@ static const char *borrowed_text(const char *name) {
             lab = tz_label(page, slot);
         return lab ? lab : "";
     }
+    /* net[4] and net[5] are Designer examples. 37 only fills the first four. */
+    if (strncmp(name, "net[", 4) == 0) return "";
+    return NULL;
+}
+
+static int body_index(const char *name) {
+    const char *p;
+    if (!name) return -1;
+    p = strstr(name, "msg.body");
+    if (!p) return -1;
+    p += 8;
+    if (*p == 0) return 0;
+    if (*p == '[' && p[1] >= '0' && p[1] <= '9') return p[1] - '0';
+    return -1;
+}
+
+static void comma_int(int n, char *out, size_t cap) {
+    char tmp[16];
+    int i, len, j = 0;
+    if (!out || cap == 0) return;
+    if (n < 0) n = 0;
+    snprintf(tmp, sizeof tmp, "%d", n);
+    len = (int)strlen(tmp);
+    for (i = 0; i < len && (size_t)j + 2 < cap; i++) {
+        if (i > 0 && (len - i) % 3 == 0) out[j++] = ',';
+        out[j++] = tmp[i];
+    }
+    out[j] = 0;
+}
+
+static const char *fact_host(const be_link_facts_t *f) {
+    if (f && f->host[0]) return f->host;
+    if (g_check_label[0]) return g_check_label;
+    return "";
+}
+
+static void added_body(char *out, size_t n, int photos) {
+    char num[24];
+    int mins;
+    if (!out || n == 0) return;
+    if (photos < 0) {
+        snprintf(out, n,
+                 "The frame copies them in the background. Photos already on the frame keep showing meanwhile.");
+        return;
+    }
+    if (photos == 0) {
+        snprintf(out, n,
+                 "No photos in this album. Photos already on the frame keep showing meanwhile.");
+        return;
+    }
+    mins = (photos + 21) / 43;
+    if (mins < 1) mins = 1;
+    comma_int(photos, num, sizeof num);
+    if (mins == 1)
+        snprintf(out, n,
+                 "%s photo%s. The frame copies them in the background, which takes about 1 minute. "
+                 "Photos already on the frame keep showing meanwhile.",
+                 num, photos == 1 ? "" : "s");
+    else
+        snprintf(out, n,
+                 "%s photo%s. The frame copies them in the background, which takes about %d minutes. "
+                 "Photos already on the frame keep showing meanwhile.",
+                 num, photos == 1 ? "" : "s", mins);
+}
+
+static const char *added_title(const char *album, const char *host) {
+    if (album && album[0] && host && host[0])
+        snprintf(g_live, sizeof g_live, "\xe2\x80\x9c%s\xe2\x80\x9d on %s", album, host);
+    else if (album && album[0])
+        snprintf(g_live, sizeof g_live, "%s", album);
+    else if (host && host[0])
+        snprintf(g_live, sizeof g_live, "Added on %s", host);
+    else
+        snprintf(g_live, sizeof g_live, "Source added");
+    return g_live;
+}
+
+static void split_code(const char *full, char *a, size_t an, char *b, size_t bn) {
+    const char *sp = NULL;
+    size_t n, left;
+    if (a && an) a[0] = 0;
+    if (b && bn) b[0] = 0;
+    if (!full) full = "";
+    n = strlen(full);
+    if (n > 0 && a && b) {
+        const char *p = full + n / 2;
+        const char *l = p;
+        const char *r = p;
+        while (l > full && *l != ' ') l--;
+        while (*r && *r != ' ') r++;
+        if (*l == ' ') sp = l;
+        else if (*r == ' ') sp = r;
+    }
+    if (!sp || !a || !b) {
+        if (a && an) snprintf(a, an, "%s", full);
+        return;
+    }
+    left = (size_t)(sp - full);
+    if (left >= an) left = an - 1;
+    memcpy(a, full, left);
+    a[left] = 0;
+    snprintf(b, bn, "%s", sp + 1);
+}
+
+static int wlan0_ipv4(char *out, size_t n) {
+    struct ifaddrs *list = NULL;
+    struct ifaddrs *ifa;
+    if (!out || n == 0) return -1;
+    out[0] = 0;
+    if (g_ipv4_override[0]) {
+        snprintf(out, n, "%s", g_ipv4_override);
+        return 0;
+    }
+    if (getifaddrs(&list) != 0) return -1;
+    for (ifa = list; ifa; ifa = ifa->ifa_next) {
+        struct sockaddr_in *in;
+        if (!ifa->ifa_addr || !ifa->ifa_name) continue;
+        if (strcmp(ifa->ifa_name, "wlan0") != 0) continue;
+        if (ifa->ifa_addr->sa_family != AF_INET) continue;
+        in = (struct sockaddr_in *)ifa->ifa_addr;
+        if (!inet_ntop(AF_INET, &in->sin_addr, out, (socklen_t)n)) continue;
+        freeifaddrs(list);
+        return out[0] ? 0 : -1;
+    }
+    freeifaddrs(list);
+    return -1;
+}
+
+static const char *about_version_value(void) {
+    if (strcmp(PF_BUILD_SHA, "unknown") == 0) return "Unknown";
+    snprintf(g_live, sizeof g_live, "%.12s", PF_BUILD_SHA);
+    return g_live;
+}
+
+static const char *about_wifi_value(void) {
+    int on = 0;
+    char ssid[64];
+    char ip[32];
+    ssid[0] = 0;
+    if (be_wifi_status(&on, ssid, sizeof ssid) == BE_OK && on && ssid[0]) {
+        if (wlan0_ipv4(ip, sizeof ip) == 0 && ip[0])
+            snprintf(g_live, sizeof g_live, "%s, %s", ssid, ip);
+        else
+            snprintf(g_live, sizeof g_live, "%s", ssid);
+        return g_live;
+    }
+    return "Not connected";
+}
+
+static const char *about_sync_value(void) {
+    char path[512];
+    pf_sync_file_t f;
+    struct tm lt;
+    static const char *mon[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                 "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    int h;
+    const char *ap;
+    snprintf(path, sizeof path, "%s/synology.state", pf_config_dir());
+    if (pf_sync_file_load(path, time(NULL), &f) != 0 || f.last_ok <= 0) return "Never";
+    if (!localtime_r(&f.last_ok, &lt) || lt.tm_mon < 0 || lt.tm_mon > 11) return "Never";
+    h = lt.tm_hour;
+    ap = h >= 12 ? "PM" : "AM";
+    h %= 12;
+    if (h == 0) h = 12;
+    snprintf(g_live, sizeof g_live, "%s %d, %d, %d:%02d %s", mon[lt.tm_mon], lt.tm_mday,
+             lt.tm_year + 1900, h, lt.tm_min, ap);
+    return g_live;
+}
+
+static int copy_progress(char *out, size_t n) {
+    be_source_t list[8];
+    int nsrc = 0, i;
+    if (!out || n == 0) return 0;
+    out[0] = 0;
+    if (be_sources_list(list, 8, &nsrc) != BE_OK) return 0;
+    for (i = 0; i < nsrc; i++) {
+        be_source_status_t st;
+        if (be_source_status(list[i].id, &st) == BE_OK && st.progress_count[0]) {
+            snprintf(out, n, "%s", st.progress_count);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int copy_photos_line(char *out, size_t n) {
+    be_source_t list[8];
+    int nsrc = 0, i;
+    if (!out || n == 0) return 0;
+    out[0] = 0;
+    if (be_sources_list(list, 8, &nsrc) != BE_OK) return 0;
+    for (i = 0; i < nsrc; i++) {
+        be_source_status_t st;
+        if (be_source_status(list[i].id, &st) == BE_OK && st.photos_line[0]) {
+            snprintf(out, n, "%s", st.photos_line);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static const char *full_note(void) {
+    char line[96];
+    char tok[32];
+    size_t i = 0;
+    if (!copy_photos_line(line, sizeof line)) {
+        snprintf(g_live, sizeof g_live,
+                 "The photos already here keep showing. To make room, remove another source, "
+                 "or ask your helper to put fewer photos in the album.");
+        return g_live;
+    }
+    while (line[i] && line[i] != ' ' && i + 1 < sizeof tok) {
+        tok[i] = line[i];
+        i++;
+    }
+    tok[i] = 0;
+    if (!tok[0]) {
+        snprintf(g_live, sizeof g_live,
+                 "The photos already here keep showing. To make room, remove another source, "
+                 "or ask your helper to put fewer photos in the album.");
+        return g_live;
+    }
+    snprintf(g_live, sizeof g_live,
+             "The %s photos already here keep showing. To make room, remove another source, "
+             "or ask your helper to put fewer photos in the album.",
+             tok);
+    return g_live;
+}
+
+static const char *trust_sentence(const char *host) {
+    if (host && host[0])
+        snprintf(g_live, sizeof g_live,
+                 "\xe2\x80\x9c%s\xe2\x80\x9d uses its own security certificate. Check that this code "
+                 "matches the one your helper has. If it doesn't, don't continue.",
+                 host);
+    else
+        snprintf(g_live, sizeof g_live,
+                 "This NAS uses its own security certificate. Check that this code matches the one "
+                 "your helper has. If it doesn't, don't continue.");
+    return g_live;
+}
+
+static const char *mismatch_sentence(const be_link_facts_t *f, const char *host) {
+    if (!f || !f->presented[0] || !f->pinned[0]) {
+        snprintf(g_live, sizeof g_live,
+                 "The frame couldn't read the security code, so it won't use this NAS.");
+        return g_live;
+    }
+    if (host && host[0])
+        snprintf(g_live, sizeof g_live,
+                 "\xe2\x80\x9c%s\xe2\x80\x9d uses its own security certificate, and its code is not the "
+                 "one your helper saved. To be safe, the frame won't use this NAS.",
+                 host);
+    else
+        snprintf(g_live, sizeof g_live,
+                 "The NAS uses its own security certificate, and its code is not the one your helper "
+                 "saved. To be safe, the frame won't use this NAS.");
+    return g_live;
+}
+
+static int layout_has(const char *layout, const char *tok) {
+    return layout && tok && strstr(layout, tok) != NULL;
+}
+
+/* Designer example strings. Only the layout fallthrough is checked.
+   A real override may contain a name the user actually joined. */
+static int layout_banned(const char *s) {
+    static const char *tok[] = {
+        "Smith Home", "smithphotos", "smithcabin", "Lake Tahoe", "Nguyen-WPA3",
+        "NETGEAR-42", "Garcia_Family", "xfinitywifi", "1,284", "1.4.2", "slot A",
+        "slot B", "192.168.1.42", "9:12 AM", "6:00 AM", "3F2A", "12 of 48",
+        "12 of 212", "1,180", "July 2024", "Xk4pR2mQe", "10:41 PM", "5.1 GB",
+        "7.3 GB", "3.2 GB", "340 of"
+    };
+    size_t i;
+    if (!s || !s[0]) return 0;
+    for (i = 0; i < sizeof tok / sizeof tok[0]; i++) {
+        if (strstr(s, tok[i])) return 1;
+    }
+    return 0;
+}
+
+static const char *live_screen_text(const char *name, const char *layout) {
+    be_link_facts_t facts;
+    const char *host;
+    int bi;
+    if (g_pin || !name) return NULL;
+    load_facts(&facts);
+    host = fact_host(&facts);
+
+    if (strcmp(g_screen, "32-settings-about") == 0) {
+        if (strcmp(name, "about[0].value") == 0) return about_version_value();
+        if (strcmp(name, "about[2].value") == 0) return about_wifi_value();
+        if (strcmp(name, "about[5].value") == 0) return about_sync_value();
+        if (strncmp(name, "about[1]", 8) == 0 || strncmp(name, "update.", 7) == 0) return "";
+    }
+    if (strcmp(g_screen, "06s-synology-added") == 0) {
+        bi = body_index(name);
+        if (bi > 0) return "";
+        if (bi == 0 || layout_has(layout, "1,284")) {
+            added_body(g_live, sizeof g_live, facts.photos);
+            return g_live;
+        }
+        if (layout_has(layout, "meanwhile") || layout_has(layout, "30 minutes") ||
+            layout_has(layout, "keep showing"))
+            return "";
+        if (layout_has(layout, "Lake Tahoe") || layout_has(layout, "smithphotos"))
+            return added_title(facts.album, host);
+    }
+    if (strcmp(g_screen, "06t-synology-trust") == 0) {
+        if (strcmp(name, "code") == 0) {
+            snprintf(g_live, sizeof g_live, "%s", facts.presented);
+            return g_live;
+        }
+        if (strcmp(name, "code[0]") == 0 || strcmp(name, "code[1]") == 0) {
+            char a[96], b[96];
+            split_code(facts.presented, a, sizeof a, b, sizeof b);
+            snprintf(g_live, sizeof g_live, "%s", name[5] == '0' ? a : b);
+            return g_live;
+        }
+        if (strcmp(name, "endpoint") == 0 || layout_has(layout, "Connects to")) {
+            if (!host[0]) return "";
+            snprintf(g_live, sizeof g_live, "Connects to %s", host);
+            return g_live;
+        }
+        bi = body_index(name);
+        if (bi > 0) return "";
+        if (bi == 0 || layout_has(layout, "smithphotos")) return trust_sentence(host);
+    }
+    if (strcmp(g_screen, "05m-nas-code-mismatch") == 0) {
+        if (strcmp(name, "codes[0].code") == 0) {
+            snprintf(g_live, sizeof g_live, "%s", facts.pinned);
+            return g_live;
+        }
+        if (strcmp(name, "codes[1].code") == 0) {
+            snprintf(g_live, sizeof g_live, "%s", facts.presented);
+            return g_live;
+        }
+        bi = body_index(name);
+        if (bi > 0) return "";
+        if (bi == 0 || layout_has(layout, "smithphotos") || strcmp(name, "body[0]") == 0)
+            return mismatch_sentence(&facts, host);
+    }
+    if (strcmp(g_screen, "06e-source-unreachable") == 0) {
+        if (strcmp(name, "msg.title") == 0 || strcmp(name, "msg.title[0]") == 0 ||
+            (layout_has(layout, "smithphotos") &&
+             (layout_has(layout, "didn\xe2\x80\x99t answer") || layout_has(layout, "didn't answer")))) {
+            if (host[0])
+                snprintf(g_live, sizeof g_live, "\xe2\x80\x9c%s\xe2\x80\x9d didn\xe2\x80\x99t answer", host);
+            else
+                snprintf(g_live, sizeof g_live, "The NAS didn\xe2\x80\x99t answer");
+            return g_live;
+        }
+    }
+    if (strcmp(g_screen, "06x-link-expired") == 0 ||
+        strcmp(g_screen, "06r-relay-down") == 0 ||
+        (strcmp(g_screen, "06f-certificate-invalid") == 0 && !g_cert_untrusted)) {
+        const char *who;
+        bi = body_index(name);
+        if (bi > 0) return "";
+        if (bi == 0 || layout_has(layout, "smithphotos") || layout_has(layout, "Xk4p")) {
+            if (strcmp(g_screen, "06x-link-expired") == 0) {
+                who = host[0] ? host : "The photo source";
+                snprintf(g_live, sizeof g_live,
+                         "%s answered, but the link is wrong, was removed, or has expired. "
+                         "Ask your helper for a new link, then type it again. Nothing was saved.",
+                         who);
+            } else if (strcmp(g_screen, "06r-relay-down") == 0) {
+                who = host[0] ? host : "the photo source";
+                snprintf(g_live, sizeof g_live,
+                         "The frame reaches %s through Synology QuickConnect, and that service "
+                         "isn't answering right now. It is usually back within an hour. "
+                         "Nothing was saved.",
+                         who);
+            } else {
+                who = host[0] ? host : "The NAS";
+                snprintf(g_live, sizeof g_live,
+                         "%s sent a certificate that has expired, is for another name, or isn't "
+                         "trusted. To keep your photos private, the frame won't connect. Ask your "
+                         "helper to check the NAS.",
+                         who);
+            }
+            return g_live;
+        }
+    }
+    if (strcmp(g_screen, "06c-synology-checking") == 0 && strcmp(name, "msg.title") == 0 &&
+        layout_has(layout, "smithphotos")) {
+        if (host[0])
+            snprintf(g_live, sizeof g_live, "Contacting \xe2\x80\x9c%s\xe2\x80\x9d", host);
+        else
+            snprintf(g_live, sizeof g_live, "Contacting the photo source");
+        return g_live;
+    }
+    if (strcmp(g_screen, "06av-synology-link-invalid") == 0 &&
+        (layout_has(layout, "smithphotos") || layout_has(layout, "Xk4p")))
+        return "<name>.quickconnect.to/mo/sharing/";
+    if (strcmp(g_screen, "20d-dark-off-note") == 0 &&
+        (strcmp(name, "note.title") == 0 || layout_has(layout, "screen is off"))) {
+        be_prefs_t p;
+        char hm[24];
+        if (be_prefs_get(&p) != BE_OK) return "The screen is off";
+        clock_hm(p.sleep_on_min, hm, sizeof hm);
+        snprintf(g_live, sizeof g_live, "The screen is off until %s", hm);
+        return g_live;
+    }
+    if (strcmp(g_screen, "20e-no-photos-yet") == 0 && strcmp(name, "empty.count") == 0) {
+        if (!copy_progress(g_live, sizeof g_live)) g_live[0] = 0;
+        return g_live;
+    }
+    if (strcmp(g_screen, "07z-source-storage-full") == 0) {
+        if (strcmp(name, "info[2].value") == 0) {
+            if (copy_photos_line(g_live, sizeof g_live)) return g_live;
+            return "The frame is full";
+        }
+        if (strncmp(name, "note", 4) == 0) {
+            if (strcmp(name, "note") == 0 || strcmp(name, "note[0]") == 0) return full_note();
+            if (name[4] == '[') return "";
+        }
+    }
     return NULL;
 }
 
@@ -2942,10 +3573,10 @@ static const char *text_for(const pf_el_t *el, const char *layout_text, void *ud
         int n = 0;
         uint64_t saved_b = 0, free_b = 0, total_b = 0;
         if (pf_saved_usage(g_photo_resolved, pf_defaults_dir(), &n, &saved_b, &free_b, &total_b) != 0)
-            return NULL;
+            return "";
         if (pf_about_format(n, saved_b, free_b, total_b, g_about_saved, sizeof g_about_saved,
                             g_about_space, sizeof g_about_space) != 0)
-            return NULL;
+            return "";
         if (strcmp(name, "about[3].value") == 0) return g_about_space;
         return g_about_saved;
     }
@@ -3038,6 +3669,12 @@ static const char *text_for(const pf_el_t *el, const char *layout_text, void *ud
     }
     if (g_hold_note[0] && g_hold_note_until > now_ms() && strcmp(name, g_hold_note) == 0)
         return "Keep holding…";
+    {
+        const char *live = live_screen_text(name, layout_text);
+        if (live) return live;
+    }
+    /* Layout fallthrough only. A real override above is left as the user set it. */
+    if (!g_pin && layout_banned(layout_text)) return "";
     return NULL;
 }
 
@@ -3980,24 +4617,20 @@ void pf_app_idle(void) {
                 if (g_wifi) pf_wifi_sched_connect_ok(g_wifi);
                 go("04s-wifi-connected");
             } else {
-                g_fail_st = st;
-                go("04e-wifi-wrong-password");
+                connect_failed(st);
             }
         } else if (be_wifi_connect_busy()) {
             if (t >= g_until) {
                 be_wifi_cancel();
-                g_wait = 0;
-                g_fail_st = BE_ERR;
-                go("04e-wifi-wrong-password");
+                connect_failed(BE_ERR);
             }
         } else if (t >= g_until) {
-            g_wait = 0;
             if (g_pending == BE_OK) {
+                g_wait = 0;
                 if (g_wifi) pf_wifi_sched_connect_ok(g_wifi);
                 go("04s-wifi-connected");
             } else {
-                g_fail_st = g_pending;
-                go("04e-wifi-wrong-password");
+                connect_failed(g_pending);
             }
         }
     }
@@ -4068,7 +4701,9 @@ void pf_app_idle(void) {
             if (!g_blank && (wc == PF_WIFI_02 || wc == PF_WIFI_02E)) {
                 if (pf_wifi_sched_radio_error(g_wifi)) {
                     if (strcmp(g_screen, "02e-wifi-none") != 0) go("02e-wifi-none");
-                } else {
+                } else if (!g_apply_fail) {
+                    /* Apply failure reuses 02e. A healthy radio must not
+                       replace that screen with the network list. */
                     const char *id = pf_wifi_sched_list_screen(g_wifi);
                     if (id && strcmp(g_screen, id) != 0) go(id);
                 }
@@ -4442,6 +5077,68 @@ const char *pf_app_test_text(const char *name) {
         return live ? live : layout_text;
     }
     return NULL;
+}
+
+void pf_app_test_set_ipv4(const char *ip) {
+    if (!ip) ip = "";
+    snprintf(g_ipv4_override, sizeof g_ipv4_override, "%s", ip);
+}
+
+void pf_app_test_select(const char *id, int portrait) {
+    if (!id || !id[0]) return;
+    g_pin = 0;
+    g_show_slide = 0;
+    g_night_note = 0;
+    g_portrait = portrait ? 1 : 0;
+    set_screen(id);
+    g_prefs_ok = be_prefs_get(&g_prefs) == BE_OK;
+    g_L = pf_layout_get(layout_id(id), g_portrait);
+    if (wifi_list_live()) wifi_rows_load();
+    if (source_live_screen()) load_sources_ui();
+}
+
+int pf_app_test_el_count(void) {
+    return g_L ? g_L->n : 0;
+}
+
+int pf_app_test_el_text(int i, int *hidden, char *buf, size_t n) {
+    const pf_el_t *el;
+    const char *layout_text;
+    const char *live;
+    if (hidden) *hidden = 1;
+    if (!buf || n == 0) return -1;
+    buf[0] = 0;
+    if (!g_L || i < 0 || i >= g_L->n) return -1;
+    el = &g_L->els[i];
+    if (el->kind != PF_EL_TEXT) return 0;
+    if (hidden) *hidden = hide_cb(el, NULL) ? 1 : 0;
+    layout_text = pf_str(el->text);
+    live = text_for(el, layout_text, NULL);
+    snprintf(buf, n, "%s", live ? live : (layout_text ? layout_text : ""));
+    return 1;
+}
+
+void pf_app_test_raise_bar(void) {
+    const char *id;
+    int x;
+    if (!g_slide) return;
+    g_show_slide = 1;
+    g_pin = 0;
+    g_night_note = 0;
+    x = g_portrait ? 400 : 640;
+    pf_slide_zone_tap(g_slide, now_ms(), x, 200);
+    id = pf_slide_screen(g_slide, now_ms());
+    if (id && id[0]) set_screen(id);
+    g_L = pf_layout_get(g_screen, g_portrait ? 1 : 0);
+}
+
+void pf_app_test_show_layout(const char *id, int portrait) {
+    g_pin = 0;
+    g_show_slide = 1;
+    g_night_note = 0;
+    g_portrait = portrait ? 1 : 0;
+    if (id && id[0]) set_screen(id);
+    g_L = pf_layout_get(layout_id(g_screen), g_portrait);
 }
 
 void pf_app_test_settings_done(void) {
