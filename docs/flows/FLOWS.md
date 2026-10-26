@@ -569,7 +569,7 @@ toasts_errors: none. 11v ids per [R13]; layout = 11's footer pattern, mockup pen
 ```
 
 ## F29 Join the saved network that was picked
-Two saved networks are up for choice. The stronger one is already associated. The user picks the other. The frame joins that one.
+Two saved networks are up for choice. The stronger one is already associated. The user picks the other. The frame joins that one. The choice is `chosen=1` in `wifi.conf`, which `wpa-gen` emits as `priority=2`. Every saved network stays enabled. If the picked AP disappears, the frame moves to the other saved network.
 
 | step | screen_id | input | expected |
 |---|---|---|---|
@@ -578,7 +578,7 @@ Two saved networks are up for choice. The stronger one is already associated. Th
 end_state:
 ```
 final_screen: 04
-wifi: the picked network
-files_saved: both networks stay saved
+wifi: the picked network; if that AP disappears, the other saved network
+files_saved: both networks stay saved; neither is disabled
 toasts_errors: none
 ```

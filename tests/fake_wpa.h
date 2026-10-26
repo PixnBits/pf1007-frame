@@ -24,11 +24,13 @@ void fake_wpa_set_mode(fake_wpa_t *w, int mode);
 void fake_wpa_hold_scan(fake_wpa_t *w, int hold);
 int fake_wpa_mode(const fake_wpa_t *w);
 /* Reply to every datagram already queued. A new wpa-reapply mtime reloads
-   wifi.conf. Equal priority associates the stronger AP (higher dBm, then the
-   lowest id). A marker ssid_hex= selects that SSID and disables the others
-   until the next reconfigure. The same SSID already completed is left alone.
-   No loaded block drops the association. FAKE_WPA_WRONG emits WRONG_KEY once
-   instead of connecting. */
+   wifi.conf. The highest priority among visible enabled networks wins.
+   Equal priority associates the stronger AP (higher dBm, then the lowest id).
+   A marker does not select and does not disable. The same SSID already
+   completed is left alone. No loaded block drops the association.
+   FAKE_WPA_WRONG emits WRONG_KEY once instead of connecting. If the current
+   AP is hidden or gone, the next serve moves to the best remaining enabled
+   network. */
 void fake_wpa_serve(fake_wpa_t *w);
 /* Test-only. One raw monitor datagram. -1 when the client has not attached. */
 int fake_wpa_inject(fake_wpa_t *w, const char *line);
@@ -38,11 +40,15 @@ const char *fake_wpa_log(const fake_wpa_t *w);
 int fake_wpa_loaded(const fake_wpa_t *w);
 const char *fake_wpa_loaded_ssid(const fake_wpa_t *w, int index);
 void fake_wpa_disconnect(fake_wpa_t *w);
-/* Fresh supplicant: reload wifi.conf. No saved block drops the link. */
+/* Fresh supplicant: reload wifi.conf. No saved block drops the link.
+   Chosen priority wins, including when ignore_marker is set. */
 void fake_wpa_reboot(fake_wpa_t *w);
 /* Override scan dBm for equal-priority choice. Higher is stronger. */
 void fake_wpa_set_dbm(fake_wpa_t *w, const char *ssid, int dbm);
-/* 1: the next reapply ignores the marker and picks the stronger AP. */
+/* 0 hides that SSID from association. The next serve roams if it was current.
+   Hidden is not disabled. */
+void fake_wpa_set_visible(fake_wpa_t *w, const char *ssid, int visible);
+/* 1: the next reapply ignores the marker and ignores chosen priority. */
 void fake_wpa_ignore_marker(fake_wpa_t *w, int on);
 int fake_wpa_net_count(const fake_wpa_t *w);
 const char *fake_wpa_net_ssid(const fake_wpa_t *w, int index);

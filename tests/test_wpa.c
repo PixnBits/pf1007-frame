@@ -16,6 +16,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static int *g_n;
@@ -1679,14 +1680,15 @@ static void test_client_dir_mode(const char *root) {
     mock_close(&mock);
 }
 
-/* PF1007 Frame wpa-gen acceptance (device, 2026-10-20): first line exactly
-   v=1; each block is the network tag then exactly ssid_hex, key_mgmt
-   (NONE or WPA-PSK), and for WPA-PSK psk (64 lowercase hex), in that order.
+/* PF1007 Frame wpa-gen acceptance: first line exactly v=1; each block is the
+   network tag then exactly ssid_hex, key_mgmt (NONE or WPA-PSK), and for
+   WPA-PSK psk (64 lowercase hex), in that order. A complete block may end
+   with exactly chosen=1. At most one block in the file may carry it.
    Returns the number of blocks, or -1 if anything else is present. */
 static int frame_format_ok(const char *b) {
     const char *nl;
     char ln[160];
-    int blocks = 0, st = 0, open = 0;
+    int blocks = 0, st = 0, open = 0, saw_chosen = 0;
     size_t i, n;
     if (strncmp(b, "v=1\n", 4) != 0) return -1;
     b += 4;
@@ -1699,7 +1701,7 @@ static int frame_format_ok(const char *b) {
         ln[n] = 0;
         b = nl + 1;
         if (strcmp(ln, "network") == 0) {
-            if (st == 1 || st == 2 && !open) return -1;
+            if (st == 1 || (st == 2 && !open)) return -1;
             st = 1;
             blocks++;
         } else if (st == 1 && strncmp(ln, "ssid_hex=", 9) == 0) {
@@ -1719,6 +1721,10 @@ static int frame_format_ok(const char *b) {
             for (i = 4; ln[i]; i++)
                 if (!strchr("0123456789abcdef", ln[i])) return -1;
             st = 3;
+        } else if ((st == 4 || (st == 2 && open == 1)) && strcmp(ln, "chosen=1") == 0) {
+            if (saw_chosen) return -1;
+            saw_chosen = 1;
+            st = 5;
         } else {
             return -1;
         }
@@ -1738,6 +1744,17 @@ static void test_frame_format_checker(void) {
     CHECK(frame_format_ok("v=1\nnetwork\nssid_hex=41\nkey_mgmt=SAE\n") == -1);
     CHECK(frame_format_ok("v=1\nnetwork\nssid_hex=41\nkey_mgmt=NONE\npriority=1\n") == -1);
     CHECK(frame_format_ok("v=1\nnetwork\nssid_hex=41\nkey_mgmt=NONE\nscan_ssid=1\n") == -1);
+    CHECK(frame_format_ok("v=1\nnetwork\nssid_hex=4775657374\nkey_mgmt=NONE\nchosen=1\n") == 1);
+    CHECK(frame_format_ok(
+              "v=1\nnetwork\nssid_hex=41\nkey_mgmt=WPA-PSK\n"
+              "psk=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n"
+              "chosen=1\n") == 1);
+    CHECK(frame_format_ok(
+              "v=1\nnetwork\nssid_hex=41\nkey_mgmt=NONE\nchosen=1\n"
+              "network\nssid_hex=42\nkey_mgmt=NONE\nchosen=1\n") == -1);
+    CHECK(frame_format_ok("v=1\nnetwork\nssid_hex=41\nkey_mgmt=NONE\nchosen=0\n") == -1);
+    CHECK(frame_format_ok("v=1\nnetwork\nssid_hex=41\nchosen=1\nkey_mgmt=NONE\n") == -1);
+    CHECK(frame_format_ok("v=1\nnetwork\nssid_hex=41\nkey_mgmt=NONE\nchosen=1\nchosen=1\n") == -1);
 }
 
 /* Saved wifi.conf boundary. The U2 predicate that checks this file lives on
@@ -1799,7 +1816,7 @@ static void test_saved_psk_hex(const char *root) {
     CHECK(pf_wpa_connect_take(w, &st) == 1 && st == BE_OK);
     CHECK(read_creds(cfg, body, sizeof body) == 0);
     snprintf(expect, sizeof expect,
-             "v=1\nnetwork\nssid_hex=49454545\nkey_mgmt=WPA-PSK\npsk=%s\n", kat);
+             "v=1\nnetwork\nssid_hex=49454545\nkey_mgmt=WPA-PSK\npsk=%s\nchosen=1\n", kat);
     CHECK(strcmp(body, expect) == 0);
     CHECK(strstr(body, "password") == NULL);
     CHECK(strchr(body, '"') == NULL);
@@ -1830,7 +1847,7 @@ static void test_saved_psk_hex(const char *root) {
     CHECK(pf_wpa_connect_take(w, &st) == 1 && st == BE_OK);
     CHECK(read_creds(cfg, body, sizeof body) == 0);
     snprintf(expect, sizeof expect,
-             "v=1\nnetwork\nssid_hex=7261776e6574\nkey_mgmt=WPA-PSK\npsk=%s\n", raw_psk);
+             "v=1\nnetwork\nssid_hex=7261776e6574\nkey_mgmt=WPA-PSK\npsk=%s\nchosen=1\n", raw_psk);
     CHECK(strcmp(body, expect) == 0);
     CHECK(each_psk_is_hex64(body) == 1);
     CHECK(frame_format_ok(body) == 1);
@@ -1869,7 +1886,7 @@ static void test_saved_psk_hex(const char *root) {
              "network\nssid_hex=49454545\nkey_mgmt=WPA-PSK\npsk=%s\n"
              "network\nssid_hex=6f746865726e6574\nkey_mgmt=WPA-PSK\npsk=%s\n"
              "network\nssid_hex=4775657374\nkey_mgmt=NONE\n"
-             "network\nssid_hex=%s\nkey_mgmt=WPA-PSK\npsk=%s\n",
+             "network\nssid_hex=%s\nkey_mgmt=WPA-PSK\npsk=%s\nchosen=1\n",
              kat, other_psk, ssid_hex, live_psk);
     CHECK(strcmp(body, expect) == 0);
     CHECK(strstr(body, "password") == NULL);
@@ -2878,6 +2895,100 @@ static void test_stale_wrong_key(const char *root) {
     mock_close(&mock);
 }
 
+/* uid-substituted wpa-gen. Output is the generated supplicant file. */
+static int run_wpa_gen_file(const char *in, char *out, size_t cap) {
+    char dir[] = "/tmp/pf1007-gen-XXXXXX";
+    char passwd[256];
+    char script[256];
+    char genout[256];
+    char cmd[1600];
+    FILE *f;
+    int st;
+    size_t nread;
+    unsigned me;
+    if (!in || !out || cap < 2) return -1;
+    out[0] = 0;
+    if (!mkdtemp(dir)) return -1;
+    me = (unsigned)getuid();
+    snprintf(passwd, sizeof passwd, "%s/passwd", dir);
+    snprintf(script, sizeof script, "%s/wg.sh", dir);
+    snprintf(genout, sizeof genout, "%s/wpa.conf", dir);
+    f = fopen(passwd, "w");
+    if (!f) return -1;
+    fprintf(f, "pf1007:x:%u:%u::/:/bin/false\n", me, me);
+    if (fclose(f) != 0) return -1;
+    if (chmod(in, 0600) != 0) return -1;
+    snprintf(cmd, sizeof cmd,
+             "sed 's#^PASSWD=/etc/passwd; WANT_USER=pf1007; DIR_UID=0;#"
+             "PASSWD=%s; WANT_USER=pf1007; DIR_UID=%u;#' "
+             "tools/frame/wpa-gen.sh > '%s' && chmod 700 '%s' && "
+             "timeout 5 sh '%s' '%s' '%s'",
+             passwd, me, script, script, script, in, genout);
+    st = system(cmd);
+    if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) return -1;
+    f = fopen(genout, "r");
+    if (!f) return -1;
+    nread = fread(out, 1, cap - 1, f);
+    fclose(f);
+    out[nread] = 0;
+    return (int)nread;
+}
+
+/* A failed join restores the snapshot, so priorities stay byte-identical. */
+static void test_priority_failed_join_keeps_file(const char *root) {
+    const char *psk =
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const char *lab = "7066313030372d6c6162";
+    const char *guest = "6578616d706c652d6775657374";
+    char cfg[160], run[160], ctrl[180], resolv[180], sec[200];
+    char plant[1024];
+    char before[2048], after[2048];
+    char gen1[4096], gen2[4096];
+    mock_t mock;
+    pf_wpa_t *w;
+    int64_t now = 2600000;
+    int i, n1, n2;
+    be_status_t st = BE_OK;
+    snprintf(cfg, sizeof cfg, "%s/prio-fail", root);
+    snprintf(run, sizeof run, "%s/prio-fail-run", root);
+    snprintf(ctrl, sizeof ctrl, "%s/prio-fail.sock", root);
+    snprintf(resolv, sizeof resolv, "%s/prio-fail.resolv", root);
+    snprintf(sec, sizeof sec, "%s/secrets/wifi.conf", cfg);
+    mkdir(cfg, 0755);
+    mkdir(run, 0750);
+    config_dir(cfg);
+    snprintf(plant, sizeof plant,
+             "v=1\n"
+             "network\nssid_hex=%s\nkey_mgmt=WPA-PSK\npsk=%s\nchosen=1\n"
+             "network\nssid_hex=%s\nkey_mgmt=WPA-PSK\npsk=%s\n",
+             lab, psk, guest, psk);
+    CHECK(plant_creds(cfg, plant) == 0);
+    CHECK(read_creds(cfg, before, sizeof before) == 0);
+    CHECK(strcmp(before, plant) == 0);
+    n1 = run_wpa_gen_file(sec, gen1, sizeof gen1);
+    CHECK(n1 > 0);
+    CHECK(strstr(gen1, "ssid=7066313030372d6c6162") != NULL);
+    CHECK(strstr(gen1, "priority=2") != NULL);
+    CHECK(strstr(gen1, "priority=1") != NULL);
+    CHECK(mock_bind(&mock, ctrl) == 0);
+    mock.mode = M_WRONG;
+    w = pf_wpa_new();
+    wpa_paths(w, ctrl, run, resolv);
+    CHECK(connect_checked(w, "example-guest", k_secret, now) == BE_OK);
+    for (i = 0; i < 30 && pf_wpa_connect_busy(w); i++) {
+        mock_serve(&mock);
+        pf_wpa_pump(w, now);
+    }
+    CHECK(pf_wpa_connect_take(w, &st) == 1 && st == BE_WRONG_PASSWORD);
+    CHECK(read_creds(cfg, after, sizeof after) == 0);
+    CHECK(strcmp(after, before) == 0);
+    n2 = run_wpa_gen_file(sec, gen2, sizeof gen2);
+    CHECK(n2 == n1);
+    CHECK(n2 > 0 && memcmp(gen1, gen2, (size_t)n2) == 0);
+    pf_wpa_free(w);
+    mock_close(&mock);
+}
+
 void test_wpa(int *n, int *fail) {
     char root[] = "/tmp/pf1007-wpa-XXXXXX";
     g_n = n;
@@ -2914,4 +3025,5 @@ void test_wpa(int *n, int *fail) {
     test_status_clears_sta();
     test_reapply_marker(root);
     test_stale_wrong_key(root);
+    test_priority_failed_join_keeps_file(root);
 }

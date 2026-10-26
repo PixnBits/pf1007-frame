@@ -24,7 +24,7 @@ mkwg "$T/passwd-me" "$T/wg.sh"; mkwg "$T/passwd-bad" "$T/wg-bad.sh"
 HDR='ctrl_interface=DIR=/run/wpa_supplicant GROUP=pf1007
 country=US
 ap_scan=1'
-WL='^(ctrl_interface=DIR=/run/wpa_supplicant GROUP=pf1007|country=US|ap_scan=1|network=\{|\}|	ssid=([0-9a-f]{2}){1,32}|	key_mgmt=(NONE|WPA-PSK)|	psk=[0-9a-f]{64}|#wpa-gen [0-9]+ [0-9]+)$'
+WL='^(ctrl_interface=DIR=/run/wpa_supplicant GROUP=pf1007|country=US|ap_scan=1|network=\{|\}|	ssid=([0-9a-f]{2}){1,32}|	key_mgmt=(NONE|WPA-PSK)|	psk=[0-9a-f]{64}|	priority=[12]|#wpa-gen [0-9]+ [0-9]+)$'
 P=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef; S=746573742d6e6574
 while IFS='|' read -r n rc nets lg; do
   case $n in ''|'#'*) continue;; esac
@@ -48,8 +48,14 @@ while IFS='|' read -r n rc nets lg; do
     done
   fi
   case $n in # exact block layout as written
-    h01-valid-psk) [ "$(sed -n '4,8p' "$out")" = "$(printf 'network={\n\tssid=%s\n\tkey_mgmt=WPA-PSK\n\tpsk=%s\n}' $S $P)" ] || why="$why layout";;
-    h02-valid-none) [ "$(sed -n '4,7p' "$out")" = "$(printf 'network={\n\tssid=6f70656e\n\tkey_mgmt=NONE\n}')" ] || why="$why layout";;
+    h01-valid-psk) [ "$(sed -n '4,9p' "$out")" = "$(printf 'network={\n\tssid=%s\n\tkey_mgmt=WPA-PSK\n\tpsk=%s\n\tpriority=1\n}' $S $P)" ] || why="$why layout";;
+    h02-valid-none) [ "$(sed -n '4,8p' "$out")" = "$(printf 'network={\n\tssid=6f70656e\n\tkey_mgmt=NONE\n\tpriority=1\n}')" ] || why="$why layout";;
+    h42-chosen-second)
+      [ "$(awk '/ssid=746573742d6e6574/,/^}/ { if ($0 ~ /priority=/) print }' "$out")" = "$(printf '\tpriority=1')" ] || why="$why layout"
+      [ "$(awk '/ssid=6578616d706c652d6775657374/,/^}/ { if ($0 ~ /priority=/) print }' "$out")" = "$(printf '\tpriority=2')" ] || why="$why layout";;
+    h43-no-chosen)
+      [ "$(grep -c "$(printf '\tpriority=1')" "$out")" = 2 ] || why="$why layout"
+      grep -q "$(printf '\tpriority=2')" "$out" && why="$why layout";;
     h31-no-v1-header|h32-no-file|h33-zero-byte|h34-blank-first|h37-v1-extra-blank|h38-v2|h39-v1-cr|h40-v1-space|h41-v1-junk)
       [ "$(cat "$out")" = "$HDR" ] || why="$why not-header-only";;
     h35-v1-nonewline|h36-v1-newline)

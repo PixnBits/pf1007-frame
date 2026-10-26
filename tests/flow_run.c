@@ -2520,7 +2520,20 @@ int flow_stale_key_ui(char *why, size_t cap) {
 }
 
 /* pf1007-lab is the stronger AP. example-guest is saved and weaker.
-   The marker selects example-guest. */
+   chosen=1 on the join makes reconfigure prefer it. Both stay enabled.
+   Hiding the chosen AP moves the link to the other saved network. */
+static int flow_net_disabled(const char *ssid) {
+    int i;
+    int n;
+    if (!g_wpa || !ssid) return -1;
+    n = fake_wpa_net_count(g_wpa);
+    for (i = 0; i < n; i++) {
+        if (strcmp(fake_wpa_net_ssid(g_wpa, i), ssid) == 0)
+            return fake_wpa_net_disabled(g_wpa, i);
+    }
+    return -1;
+}
+
 static int flow_pick_weaker(const flow_t *f, char *why, size_t cap) {
     int i;
     int on = 0;
@@ -2587,6 +2600,35 @@ static int flow_pick_weaker(const flow_t *f, char *why, size_t cap) {
     }
     if (!be_wifi_saved("pf1007-lab") || !be_wifi_saved("example-guest")) {
         snprintf(why, cap, "saved networks dropped");
+        return 1;
+    }
+    if (flow_net_disabled("pf1007-lab") != 0 || flow_net_disabled("example-guest") != 0) {
+        snprintf(why, cap, "network disabled after join");
+        return 1;
+    }
+    fake_wpa_set_visible(g_wpa, "example-guest", 0);
+    ssid[0] = 0;
+    for (i = 0; i < 20; i++) {
+        pump_ms(50);
+        if (strcmp(fake_wpa_current_ssid(g_wpa), "pf1007-lab") == 0) break;
+    }
+    if (strcmp(fake_wpa_current_ssid(g_wpa), "pf1007-lab") != 0) {
+        snprintf(why, cap, "fallback current %s", fake_wpa_current_ssid(g_wpa));
+        return 1;
+    }
+    on = 0;
+    ssid[0] = 0;
+    be_wifi_status(&on, ssid, sizeof ssid);
+    if (!on || strcmp(ssid, "pf1007-lab") != 0) {
+        snprintf(why, cap, "fallback status %s", ssid);
+        return 1;
+    }
+    if (flow_net_disabled("pf1007-lab") != 0 || flow_net_disabled("example-guest") != 0) {
+        snprintf(why, cap, "network disabled after fallback");
+        return 1;
+    }
+    if (!be_wifi_saved("pf1007-lab") || !be_wifi_saved("example-guest")) {
+        snprintf(why, cap, "saved networks dropped after fallback");
         return 1;
     }
     return 0;

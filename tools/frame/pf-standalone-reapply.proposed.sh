@@ -12,23 +12,25 @@
 # rc=3 (every block skipped) with no network= block still keeps the live config.
 # rc=2 unchanged.
 # Skip reconfigure only when the requested network is the one already associated.
-# wifi.conf has no requested-SSID field (file order, no priority). The UI writes the
-# marker: exactly one line ssid_hex=<lowercase hex of 1..32 SSID octets>, or empty.
-# Empty on revert_join (failed join, timeout, cancel, wrong-password restore), on
-# forget, and when a connect changes the psk or key_mgmt of an existing entry for
-# that SSID. The watcher reads at most 128 bytes. It skips only when that hex equals
-# the hex of the SSID associated with wpa_state=COMPLETED. No marker, a malformed
-# marker, or a different SSID reconfigures. Deleting the file is a change (stat
-# yields nothing) and reads as no marker, so the watcher reconfigures. The file is
-# written by the unprivileged UI and read by root: the bytes are never evaluated
-# and never used as a pattern. Equality is exact string compare.
-# When reconfigure replies OK and the marker is non-empty, select_network the live
-# id whose SSID decodes to that hex. Other networks stay disabled until the next
-# reconfigure (an empty marker is the failed-join revert, and it reloads every
-# network enabled) or a reboot. They are not enabled here: equal priority would
-# roam back to the stronger AP, and this loop does not know when the address and
-# the clock are done. A priority field in wpa-gen is not used: the marker would
-# have to enter wpa-gen, and the priority would stay in wpa.conf.
+# wifi.conf may carry chosen=1 on at most one block. wpa-gen writes that block as
+# priority=2 and every other block as priority=1, and never writes disabled=1.
+# reconfigure loads that file, so every saved network stays enabled. The higher
+# priority keeps the association on the chosen network. If that AP disappears,
+# wpa_supplicant moves to another enabled saved network.
+# The UI writes the marker: exactly one line ssid_hex=<lowercase hex of 1..32
+# SSID octets>, or empty. Empty on revert_join (failed join, timeout, cancel,
+# wrong-password restore), on forget, when a connect changes the psk or key_mgmt
+# of an existing entry for that SSID, and when the chosen block changes while
+# this SSID is already COMPLETED. That empty marker is the same path as a key
+# change, so this skip does not hide a priority update. A marker that names the
+# SSID already COMPLETED, with the chosen block unchanged, still skips: the live
+# priorities are already the ones in the file. The watcher reads at most 128
+# bytes. It skips only when that hex equals the hex of the SSID associated with
+# wpa_state=COMPLETED. No marker, a malformed marker, or a different SSID
+# reconfigures. Deleting the file is a change (stat yields nothing) and reads as
+# no marker, so the watcher reconfigures. The file is written by the unprivileged
+# UI and read by root: the bytes are never evaluated and never used as a pattern.
+# Equality is exact string compare.
   # reapply watcher (no inotifyd in this busybox: poll the mtime once a second). Fixed PATH, quoted vars, and at least
   # 5 s between reconfigures/restarts; a change seen during the hold-off is picked up on the next poll.
   PATH=/usr/sbin:/usr/bin:/sbin:/bin; export PATH
@@ -147,52 +149,6 @@
       echo "reapply: empty reconfigure not confirmed (list=$el); remove_network all t=$(up)" >> "$W"
       wpa_cli -p /run/wpa_supplicant -i wlan0 remove_network all >> "$W" 2>&1
     }
-    # REQ is lowercase hex. Pick the decimal id whose get_network ssid decodes to it.
-    # A quoted value is the bytes between one leading and one trailing quote (live_hex).
-    # The id must be digits, then end or whitespace: 0abc and x0 are not ids.
-    # The marker is data, compared with exact string equality, never a pattern, never eval.
-    # Log the id only. select_network disables the others; do not enable_network them.
-    select_req() {
-      list=$(wpa_cli -p /run/wpa_supplicant -i wlan0 list_networks 2>/dev/null) || list=
-      rest=$list
-      while [ -n "$rest" ]; do
-        case "$rest" in
-          *"$NL"*)
-            line=${rest%%"$NL"*}
-            rest=${rest#*"$NL"}
-            ;;
-          *)
-            line=$rest
-            rest=
-            ;;
-        esac
-        id=
-        case "$line" in
-          [0-9]*)
-            id=${line%%[!0-9]*}
-            tail=${line#"$id"}
-            if [ -n "$tail" ]; then
-              c=${tail%"${tail#?}"}
-              oc=$(printf '%s' "$c" | od -An -tu1)
-              oc=$(printf '%s' "$oc" | tr -d ' ')
-              case "$oc" in
-                32|9) ;;
-                *) id= ;;
-              esac
-            fi
-            ;;
-        esac
-        [ -n "$id" ] || continue
-        gs=$(wpa_cli -p /run/wpa_supplicant -i wlan0 get_network "$id" ssid 2>/dev/null || true)
-        hx=$(live_hex "$gs")
-        [ "$hx" = "$REQ" ] || continue
-        echo "reapply select id=$id t=$(up)" >> "$W"
-        wpa_cli -p /run/wpa_supplicant -i wlan0 select_network "$id" >> "$W" 2>&1
-        return 0
-      done
-      echo "reapply select: no match t=$(up)" >> "$W"
-      return 0
-    }
     while true; do sleep 1; L1=$(stat -c %y "$R" 2>/dev/null); [ "$L1" = "$L0" ] && continue
       NOW=$(up); NOW=${NOW%.*}; [ $((NOW - LAST)) -ge 5 ] || continue; L0=$L1; LAST=$NOW
       # Explicit reapply reconfigures unless a guard below says not to. Matching file bytes
@@ -201,7 +157,8 @@
       echo "reapply t=$(up)" >> "$W"
       "$G" "$WC" "$C" >> "$W" 2>&1; GR=$?; echo "wpa-gen rc=$GR" >> "$W"
       # REQ is the marker the UI wrote. LIVE is the associated SSID. Both are lowercase hex or empty.
-      # Empty on revert, forget, and a psk or key_mgmt change. No marker (empty, missing file,
+      # Empty on revert, forget, a psk or key_mgmt change, and a chosen-block change while this
+      # SSID is already COMPLETED. No marker (empty, missing file,
       # malformed, symlink, directory, FIFO, timed-out read, or timeout missing) => reconfigure.
       # A deleted file changes the mtime stat and reads as no marker, so this attempt reconfigures.
       REQ=$(read_req)
@@ -218,5 +175,4 @@
       elif [ -S "$CTL" ]; then
         er=$(wpa_cli -p /run/wpa_supplicant -i wlan0 reconfigure 2>&1)
         printf '%s\n' "$er" >> "$W"
-        if [ "$er" = OK ] && [ -n "$REQ" ]; then select_req; fi
       else wst "$C"; wpa_cli -p /run/wpa_supplicant -i wlan0 -a /usr/lib/pf1007/wpa-action.sh -B >> "$W" 2>&1; fi; done ) &

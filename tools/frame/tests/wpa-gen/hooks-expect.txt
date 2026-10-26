@@ -41,3 +41,8 @@ h38-v2|1|0|wpa-gen: input refused (bad-header); header-only config
 h39-v1-cr|1|0|wpa-gen: input refused (bad-header); header-only config
 h40-v1-space|1|0|wpa-gen: input refused (bad-header); header-only config
 h41-v1-junk|1|0|wpa-gen: input refused (bad-header); header-only config
+h42-chosen-second|0|2|-
+h43-no-chosen|0|2|-
+h44-bad-chosen|3|0|wpa-gen skip block 1 bad chosen
+h45-dup-chosen-line|3|0|wpa-gen skip block 1 duplicate or missing key
+h46-duplicate-chosen|1|0|wpa-gen: input refused (duplicate-chosen); header-only config

@@ -9,6 +9,13 @@
 # Blocks: emitted only if ssid_hex ^([0-9a-f]{2}){1,32}$, key_mgmt NONE (no psk) or WPA-PSK with psk ^[0-9a-f]{64}$,
 #   and no other/unknown/duplicate line. Skips are logged as "wpa-gen skip block <n> <reason>" (reason words only).
 #   A bad first line is not a skip, even when later lines look like blocks.
+# chosen=: at most one line per block, value exactly "1". A second chosen line in the
+#   block is "duplicate or missing key". Any other value is "bad chosen" (the value is not logged).
+#   At most one block in the file may be chosen=1. A second chosen block refuses the input
+#   (exit 1, reason duplicate-chosen) and does not emit. A chosen block is emitted with
+#   priority=2. Every other block is priority=1. No chosen block: every block is priority=1.
+#   priority= in the input is still an unknown line and skips that block. The output priority
+#   is written by this script, never copied from the input.
 # Output: dir must be a real dir owned by root with no group/other write; written via mktemp, chmod 600, sync.
 #   The owner/mode check covers only the immediate parent directory of $OUT, not its ancestors.
 #   Directory check first, then mv -fT, so a directory or a symlink to one that appears after the check is never written into.
@@ -66,28 +73,46 @@ st=$(stat -L -c '%f %u %a %s' /proc/self/fd/3) || refuse stat; set -- $st; [ "$#
 [ "$4" -le "$MAX" ] || refuse size
 rc=0
 { header; head -c "$MAX" <&3 | awk '
-    function reset() { have = 0; bad = ""; ssid = ""; km = ""; psk = ""; ns = 0; nk = 0; np = 0 }
+    function reset() { have = 0; bad = ""; ssid = ""; km = ""; psk = ""; ch = ""; ns = 0; nk = 0; np = 0; nc = 0 }
     function skipb(r) { skip++; print "wpa-gen skip block " n " " r > "/dev/stderr"; reset() }
-    function flush() {
+    function remember() {
       if (!have) return
       if (bad != "") { skipb(bad); return }
-      if (ns != 1 || nk != 1 || np > 1) { skipb("duplicate or missing key"); return }
+      if (ns != 1 || nk != 1 || np > 1 || nc > 1) { skipb("duplicate or missing key"); return }
       if (ssid !~ /^([0-9a-f][0-9a-f])+$/ || length(ssid) > 64) { skipb("bad ssid_hex"); return }
       if (km == "NONE") { if (np) { skipb("psk with NONE"); return } }
       else if (km == "WPA-PSK") { if (np != 1 || psk !~ /^[0-9a-f]+$/ || length(psk) != 64) { skipb("psk not 64 lowercase hex"); return } }
       else { skipb("bad key_mgmt"); return }
-      print "network={"; print "\tssid=" ssid; print "\tkey_mgmt=" km; if (km == "WPA-PSK") print "\tpsk=" psk; print "}"
-      good++; reset() }
-    BEGIN { reset(); skip = 0; good = 0; n = 0; hdr = 0; sawnet = 0 }
+      if (nc == 1 && ch != "1") { skipb("bad chosen"); return }
+      good++
+      ss_a[good] = ssid; km_a[good] = km; psk_a[good] = psk; ch_a[good] = (nc == 1 ? 1 : 0)
+      if (nc == 1) chosen_n++
+      reset() }
+    BEGIN { reset(); skip = 0; good = 0; n = 0; hdr = 0; sawnet = 0; chosen_n = 0 }
     NR == 1 { if ($0 == "v=1") { hdr = 1; next }; exit }
-    $0 == "network" { sawnet = 1; flush(); n++; have = 1; next }
+    $0 == "network" { sawnet = 1; remember(); n++; have = 1; next }
     !have { next }
     /^ssid_hex=/ { ns++; ssid = substr($0, 10); next }
     /^key_mgmt=/ { nk++; km = substr($0, 10); next }
     /^psk=/ { np++; psk = substr($0, 5); next }
+    /^chosen=/ { nc++; ch = substr($0, 8); next }
     { if (bad == "") bad = "unknown or malformed line" }
-    END { flush(); if (!hdr || (!sawnet && NR != 1)) print "#wpa-gen-refuse header"; else print "#wpa-gen " good " " skip }'; } > "$TMP" || { echo "wpa-gen: generate failed" >&2; exit 2; }
+    END {
+      remember()
+      if (!hdr || (!sawnet && NR != 1)) { print "#wpa-gen-refuse header"; exit }
+      if (chosen_n > 1) { print "#wpa-gen-refuse duplicate-chosen"; exit }
+      for (i = 1; i <= good; i++) {
+        print "network={"
+        print "\tssid=" ss_a[i]
+        print "\tkey_mgmt=" km_a[i]
+        if (km_a[i] == "WPA-PSK") print "\tpsk=" psk_a[i]
+        if (ch_a[i]) print "\tpriority=2"; else print "\tpriority=1"
+        print "}"
+      }
+      print "#wpa-gen " good " " skip
+    }'; } > "$TMP" || { echo "wpa-gen: generate failed" >&2; exit 2; }
 if grep -qxF '#wpa-gen-refuse header' "$TMP"; then refuse bad-header; fi
+if grep -qxF '#wpa-gen-refuse duplicate-chosen' "$TMP"; then refuse duplicate-chosen; fi
 publish
 exec 3<&-
 set -- $(sed -n 's/^#wpa-gen //p' "$OUT")
