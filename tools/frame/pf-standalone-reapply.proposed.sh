@@ -8,16 +8,20 @@
 # runtime never reloaded and Connect did not associate. That branch and the previous-file
 # snapshot that only fed the compare are removed here.
 # rc=0 with no network= block reloads the empty config (remove_network all if not confirmed).
-# rc=1 (input refused) and rc=3 (every block skipped) with no network= block still keep the live config.
+# rc=1 (input refused): live config kept, no reconfigure, whether or not network= is present.
+# rc=3 (every block skipped) with no network= block still keeps the live config.
 # rc=2 unchanged.
 # Skip reconfigure only when the requested network is the one already associated.
-# wifi.conf has no requested-SSID field (file order, no priority), so the only signal is an
-# optional marker: the reapply file's first line, at most 128 bytes, exactly
-# ssid_hex=<lowercase hex of 1..32 bytes>. With no marker (today's UI only bumps mtime)
-# this always reconfigures. The UI already avoids applying the joined SSID
-# (backend/wifi_wpa.c -> pf_wpa_already); the skip is defence-in-depth until the UI writes
-# the marker. The file is written by the unprivileged UI and read by root: the bytes are
-# never evaluated and never used as a pattern. Equality is exact string compare.
+# wifi.conf has no requested-SSID field (file order, no priority). The UI writes the
+# marker: exactly one line ssid_hex=<lowercase hex of 1..32 SSID octets>, or empty.
+# Empty on revert_join (failed join, timeout, cancel, wrong-password restore), on
+# forget, and when a connect changes the psk or key_mgmt of an existing entry for
+# that SSID. The watcher reads at most 128 bytes. It skips only when that hex equals
+# the hex of the SSID associated with wpa_state=COMPLETED. No marker, a malformed
+# marker, or a different SSID reconfigures. Deleting the file is a change (stat
+# yields nothing) and reads as no marker, so the watcher reconfigures. The file is
+# written by the unprivileged UI and read by root: the bytes are never evaluated
+# and never used as a pattern. Equality is exact string compare.
   # reapply watcher (no inotifyd in this busybox: poll the mtime once a second). Fixed PATH, quoted vars, and at least
   # 5 s between reconfigures/restarts; a change seen during the hold-off is picked up on the next poll.
   PATH=/usr/sbin:/usr/bin:/sbin:/bin; export PATH
@@ -45,8 +49,13 @@
     # type check. Re-check that R is a non-symlink regular file immediately before
     # the read. A FIFO swapped in after that check cannot hang the watcher: the
     # read is bounded, and any failure or timeout is no marker, so this attempt
-    # reconfigures.
+    # reconfigures. If timeout is not on PATH, there is no marker (logged once above).
+    # read_req runs in $(...), so a flag set inside it would not survive. Check timeout
+    # once here, log once, and read_req then returns no marker for the watcher's life.
+    TO_MISSING=
+    command -v timeout >/dev/null 2>&1 || { TO_MISSING=1; echo "pf-reapply: timeout missing; marker ignored, reconfiguring" >&2; }
     read_req() {
+      [ -z "$TO_MISSING" ] || return 0
       [ -f "$R" ] && [ ! -L "$R" ] || return 0
       chunk=$(timeout 2 head -c 128 "$R" 2>/dev/null) || return 0
       line=$(printf '%s' "$chunk" | head -n 1 || true)
@@ -138,16 +147,18 @@
       # The previous-file snapshot used only for that compare is not copied.
       echo "reapply t=$(up)" >> "$W"
       "$G" "$WC" "$C" >> "$W" 2>&1; GR=$?; echo "wpa-gen rc=$GR" >> "$W"
-      # REQ is the optional marker. LIVE is the associated SSID. Both are lowercase hex or empty.
-      # No marker (empty, malformed, symlink, directory, FIFO, or a timed-out read) => reconfigure.
-      # The UI already skips apply for the joined SSID (backend/wifi_wpa.c -> pf_wpa_already);
-      # this skip is defence-in-depth until it writes the marker.
+      # REQ is the marker the UI wrote. LIVE is the associated SSID. Both are lowercase hex or empty.
+      # Empty on revert, forget, and a psk or key_mgmt change. No marker (empty, missing file,
+      # malformed, symlink, directory, FIFO, timed-out read, or timeout missing) => reconfigure.
+      # A deleted file changes the mtime stat and reads as no marker, so this attempt reconfigures.
       REQ=$(read_req)
       LIVE=$(read_live)
       # rc=0 and no network= block: wifi.conf holds 0 networks (a revert/forget left just "v=1", or no file) and $C is
       # header-only: drop every live network, so a removed (e.g. wrong-key) network stops retrying. The UI never sets a
-      # network live (only wifi.conf + wpa-reapply). rc=1 (input refused) or rc=3 with every block skipped: live kept.
+      # network live (only wifi.conf + wpa-reapply). rc=1 (input refused): live config kept, no reconfigure, whether or
+      # not network= is present. rc=3 with every block skipped: live kept.
       if [ "$GR" = 2 ]; then echo "reapply: wpa-gen rc=2, previous config kept; no reconfigure" >> "$W"
+      elif [ -S "$CTL" ] && [ "$GR" = 1 ]; then echo "reapply: wpa-gen rc=1; live config kept" >> "$W"
       elif [ -S "$CTL" ] && [ "$GR" = 0 ] && ! grep -q '^network=' "$C"; then wpa_empty
       elif [ -S "$CTL" ] && ! grep -q '^network=' "$C"; then echo "reapply: no usable network; live config kept" >> "$W"
       elif [ -S "$CTL" ] && [ -n "$REQ" ] && [ -n "$LIVE" ] && [ "$REQ" = "$LIVE" ]; then echo "reapply skip requested-connected t=$(up)" >> "$W"

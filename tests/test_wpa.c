@@ -2326,6 +2326,48 @@ static void test_reapply_marker(const char *root) {
         expect_empty_marker(re);
     }
 
+    /* A quoted passphrase is not the stored 64-hex key. Same SSID, same
+       passphrase: key_changed, so the marker stays empty. */
+    {
+        const char *ssid = "ssid-q";
+        const char *pass = "placeholder-pass-q";
+        char hex[80];
+        char body[512];
+        int nw;
+        hex_of(hex, ssid);
+        nw = snprintf(body, sizeof body,
+                      "v=1\nnetwork\nssid_hex=%s\nkey_mgmt=WPA-PSK\npsk=\"%s\"\n",
+                      hex, pass);
+        CHECK(nw > 0 && nw < (int)sizeof body);
+        CHECK(plant_creds(cfg, body) == 0);
+        CHECK(connect_checked(w, ssid, pass, now) == BE_OK);
+        expect_empty_marker(re);
+        finish_join(w, &mock, now, resolv, "search placeholder-q.test\n");
+        expect_empty_marker(re);
+    }
+
+    /* key_mgmt=WPA-PSK and no psk line. The empty key differs from the new
+       64-hex psk, so this connect is a key change and writes no marker.
+       key_mgmt=NONE is already covered above. */
+    {
+        const char *ssid = "ssid-r";
+        const char *pass = "placeholder-pass-q";
+        char hex[80];
+        char body[512];
+        int nw;
+        hex_of(hex, ssid);
+        nw = snprintf(body, sizeof body,
+                      "v=1\nnetwork\nssid_hex=%s\nkey_mgmt=WPA-PSK\n",
+                      hex);
+        CHECK(nw > 0 && nw < (int)sizeof body);
+        CHECK(strstr(body, "psk=") == NULL);
+        CHECK(plant_creds(cfg, body) == 0);
+        CHECK(connect_checked(w, ssid, pass, now) == BE_OK);
+        expect_empty_marker(re);
+        finish_join(w, &mock, now, resolv, "search placeholder-r.test\n");
+        expect_empty_marker(re);
+    }
+
     {
         char target[200];
         char got[64];
