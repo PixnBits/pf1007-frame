@@ -2326,6 +2326,48 @@ static void test_reapply_marker(const char *root) {
         expect_empty_marker(re);
     }
 
+    /* A quoted passphrase is not the stored 64-hex key. Same SSID, same
+       passphrase: key_changed, so the marker stays empty. */
+    {
+        const char *ssid = "ssid-q";
+        const char *pass = "placeholder-pass-q";
+        char hex[80];
+        char body[512];
+        int nw;
+        hex_of(hex, ssid);
+        nw = snprintf(body, sizeof body,
+                      "v=1\nnetwork\nssid_hex=%s\nkey_mgmt=WPA-PSK\npsk=\"%s\"\n",
+                      hex, pass);
+        CHECK(nw > 0 && nw < (int)sizeof body);
+        CHECK(plant_creds(cfg, body) == 0);
+        CHECK(connect_checked(w, ssid, pass, now) == BE_OK);
+        expect_empty_marker(re);
+        finish_join(w, &mock, now, resolv, "search placeholder-q.test\n");
+        expect_empty_marker(re);
+    }
+
+    /* key_mgmt=WPA-PSK and no psk line. The empty key differs from the new
+       64-hex psk, so this connect is a key change and writes no marker.
+       key_mgmt=NONE is already covered above. */
+    {
+        const char *ssid = "ssid-r";
+        const char *pass = "placeholder-pass-q";
+        char hex[80];
+        char body[512];
+        int nw;
+        hex_of(hex, ssid);
+        nw = snprintf(body, sizeof body,
+                      "v=1\nnetwork\nssid_hex=%s\nkey_mgmt=WPA-PSK\n",
+                      hex);
+        CHECK(nw > 0 && nw < (int)sizeof body);
+        CHECK(strstr(body, "psk=") == NULL);
+        CHECK(plant_creds(cfg, body) == 0);
+        CHECK(connect_checked(w, ssid, pass, now) == BE_OK);
+        expect_empty_marker(re);
+        finish_join(w, &mock, now, resolv, "search placeholder-r.test\n");
+        expect_empty_marker(re);
+    }
+
     {
         char target[200];
         char got[64];
@@ -2614,8 +2656,8 @@ static void test_stale_wrong_key(const char *root) {
         CHECK(pf_wpa_connect_take(w, &st) == 0);
     }
 
-    /* Non-ASCII join, or a backslash escape that does not decode equal:
-       a mismatch is not enough to call the line stale. */
+    /* '_' for a non-ASCII join is the older substitution: not an SSID mismatch.
+       A hex escape that decodes to a different SSID is another network. */
     {
         const char *utf = "unit-caf\xc3\xa9";
         int64_t t = now + 60000;
@@ -2631,6 +2673,43 @@ static void test_stale_wrong_key(const char *root) {
                    "<3>CTRL-EVENT-SSID-TEMP-DISABLED id=0 ssid=\"other\\x2dnet\" "
                    "auth_failures=1 duration=10 reason=WRONG_KEY\n");
         pump_checked(w, t + 1000);
+        CHECK(pf_wpa_connect_busy(w) == 1);
+        CHECK(pf_wpa_connect_take(w, &st) == 0);
+    }
+
+    /* Decoded bytes equal the join, including a non-ASCII SSID. A different
+       decoded SSID is ignored. A value that does not decode is not stale
+       on SSID grounds. */
+    {
+        const char *utf = "unit-caf\xc3\xa9";
+        int64_t t = now + 80000;
+        arm_hold_ssid(w, &mock, t, utf);
+        mock_event(&mock,
+                   "<3>CTRL-EVENT-SSID-TEMP-DISABLED id=0 ssid=\"unit-caf\\xc3\\xa9\" "
+                   "auth_failures=1 duration=10 reason=WRONG_KEY\n");
+        pump_checked(w, t);
+        CHECK(pf_wpa_connect_take(w, &st) == 1 && st == BE_WRONG_PASSWORD);
+
+        arm_hold_ssid(w, &mock, t + 1000, utf);
+        mock_event(&mock,
+                   "<3>CTRL-EVENT-SSID-TEMP-DISABLED id=0 ssid=\"unit-caf\\xc3\\xa8\" "
+                   "auth_failures=1 duration=10 reason=WRONG_KEY\n");
+        pump_checked(w, t + 1000);
+        CHECK(pf_wpa_connect_busy(w) == 1);
+        CHECK(pf_wpa_connect_take(w, &st) == 0);
+
+        arm_hold(w, &mock, t + 2000);
+        mock_event(&mock,
+                   "<3>CTRL-EVENT-SSID-TEMP-DISABLED id=0 ssid=\"unit-test\\x4\" "
+                   "auth_failures=1 duration=10 reason=WRONG_KEY\n");
+        pump_checked(w, t + 2000);
+        CHECK(pf_wpa_connect_take(w, &st) == 1 && st == BE_WRONG_PASSWORD);
+
+        arm_hold(w, &mock, t + 3000);
+        mock_event(&mock,
+                   "<3>CTRL-EVENT-SSID-TEMP-DISABLED id=0 ssid=\"unit-test\\xZZ\" "
+                   "auth_failures=1 duration=10 reason=WRONG_KEY\n");
+        pump_checked(w, t + 3000);
         CHECK(pf_wpa_connect_take(w, &st) == 1 && st == BE_WRONG_PASSWORD);
     }
 
@@ -2649,6 +2728,52 @@ static void test_stale_wrong_key(const char *root) {
                    "<3>CTRL-EVENT-SSID-TEMP-DISABLED id=0 ssid=\"unit-test-ssid\" "
                    "auth_failures=1 duration=10 reason=CONN_FAILED\n");
         pump_checked(w, t + 1000);
+        CHECK(pf_wpa_connect_take(w, &st) == 1 && st == BE_ERR);
+    }
+
+    /* Ambiguous lines are not dropped. Only a reason= token after the last
+       quote selects the wrong password. No quote, or no such token, is an error. */
+    {
+        int64_t t = now + 100000;
+        arm_hold(w, &mock, t);
+        mock_event(&mock,
+                   "<3>CTRL-EVENT-SSID-TEMP-DISABLED ssid=\"unit-test-ssid\" "
+                   "reason=WRONG_KEY\n");
+        pump_checked(w, t);
+        CHECK(pf_wpa_connect_take(w, &st) == 1 && st == BE_WRONG_PASSWORD);
+
+        arm_hold(w, &mock, t + 1000);
+        mock_event(&mock,
+                   "<3>CTRL-EVENT-SSID-TEMP-DISABLED id=0 ssid=\"WRONG_KEY\" "
+                   "note=\"AUTH\" reason=CONN_FAILED\n");
+        pump_checked(w, t + 1000);
+        CHECK(pf_wpa_connect_take(w, &st) == 1 && st == BE_ERR);
+
+        arm_hold(w, &mock, t + 2000);
+        mock_event(&mock,
+                   "<3>CTRL-EVENT-SSID-TEMP-DISABLED id=0 ssid=\"WRONG_KEY AUTH\" "
+                   "note=\"x\" auth_failures=1\n");
+        pump_checked(w, t + 2000);
+        CHECK(pf_wpa_connect_take(w, &st) == 1 && st == BE_ERR);
+
+        arm_hold(w, &mock, t + 3000);
+        mock_event(&mock,
+                   "<3>CTRL-EVENT-SSID-TEMP-DISABLED id=0 reason=WRONG_KEY\n");
+        pump_checked(w, t + 3000);
+        CHECK(pf_wpa_connect_take(w, &st) == 1 && st == BE_ERR);
+    }
+
+    /* pf_wpa_connect arms the 20 s join deadline. */
+    {
+        int64_t t = now + 120000;
+        arm_hold(w, &mock, t);
+        CHECK(pf_wpa_next_ms(w, t) == (uint32_t)20000);
+        CHECK(pf_wpa_next_ms(w, t + 10000) == (uint32_t)10000);
+        CHECK(pf_wpa_next_ms(w, t + 19999) == (uint32_t)1);
+        pump_checked(w, t + 19999);
+        CHECK(pf_wpa_connect_busy(w) == 1);
+        CHECK(pf_wpa_connect_take(w, &st) == 0);
+        pump_checked(w, t + 20000);
         CHECK(pf_wpa_connect_take(w, &st) == 1 && st == BE_ERR);
     }
 

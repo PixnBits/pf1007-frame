@@ -126,8 +126,10 @@ pf_wpa_t *pf_wpa_new(void) {
     return w;
 }
 
+#ifdef PF_TEST
 static int g_set_wipes;
 static int g_applies;
+#endif
 
 static void wipe_bytes(void *p, size_t n) {
     if (p && n) mbedtls_platform_zeroize(p, n);
@@ -150,41 +152,6 @@ void pf_wpa_wipe_secrets(pf_wpa_t *w) {
     for (i = 0; i < PF_WPA_Q; i++)
         volatile_wipe(w->q[i], sizeof w->q[i]);
 }
-
-static void fill_bytes(void *p, size_t n, unsigned char c) {
-    unsigned char *b = p;
-    size_t i;
-    if (!b) return;
-    for (i = 0; i < n; i++) b[i] = c;
-}
-
-void pf_wpa_test_plant_secrets(pf_wpa_t *w) {
-    int i;
-    if (!w) return;
-    fill_bytes(w->conn_psk, sizeof w->conn_psk, 'P');
-    fill_bytes(w->inflight, sizeof w->inflight, 'I');
-    fill_bytes(w->snap, sizeof w->snap, 'S');
-    for (i = 0; i < PF_WPA_Q; i++)
-        fill_bytes(w->q[i], sizeof w->q[i], 'Q');
-}
-
-int pf_wpa_test_secrets_clear(const pf_wpa_t *w) {
-    int i, j;
-    if (!w) return 0;
-    for (i = 0; i < (int)sizeof w->conn_psk; i++)
-        if ((unsigned char)w->conn_psk[i] != 0) return 0;
-    for (i = 0; i < (int)sizeof w->inflight; i++)
-        if ((unsigned char)w->inflight[i] != 0) return 0;
-    for (i = 0; i < (int)sizeof w->snap; i++)
-        if ((unsigned char)w->snap[i] != 0) return 0;
-    for (i = 0; i < PF_WPA_Q; i++)
-        for (j = 0; j < PF_WPA_CMD; j++)
-            if ((unsigned char)w->q[i][j] != 0) return 0;
-    return 1;
-}
-
-int pf_wpa_test_set_wipes(void) { return g_set_wipes; }
-int pf_wpa_test_applies(void) { return g_applies; }
 
 static void clear_secret(pf_wpa_t *w) {
     wipe_bytes(w->conn_psk, sizeof w->conn_psk);
@@ -833,7 +800,9 @@ static int write_current(pf_wpa_t *w, int *key_changed) {
         if (normalize_saved(&nets[i]) != 0) goto out;
     }
     if (store_saved(nets, n) != 0) goto out;
+#ifdef PF_TEST
     g_set_wipes++;
+#endif
     rc = 0;
 out:
     /* The passphrase was only needed to derive the stored key. */
@@ -936,7 +905,9 @@ static int apply_join(pf_wpa_t *w) {
         return -1;
     }
     w->revert = 1;
+#ifdef PF_TEST
     g_applies++;
+#endif
     return 0;
 }
 
@@ -1391,35 +1362,68 @@ int pf_wpa_parse_temp_disabled(const char *ev, pf_wpa_temp_disabled_t *out) {
     return 0;
 }
 
-/* 1 when both sides are plain text safe to compare byte for byte. */
-static int ssid_compare_plain(const pf_wpa_t *w, const pf_wpa_temp_disabled_t *td) {
+/* 1 when the joined SSID has a byte the older text form replaced with '_'. */
+static int join_has_nonprint(const pf_wpa_t *w) {
     int i;
-    if (!td->ssid_ok || td->had_escape || td->nonprint) return 0;
     for (i = 0; i < w->conn_ssid_len; i++) {
         unsigned char c = (unsigned char)w->conn_ssid[i];
-        if (c < 0x20 || c >= 0x7f || c == '\\' || c == '"') return 0;
+        if (c < 0x20 || c >= 0x7f) return 1;
     }
-    return 1;
+    return 0;
+}
+
+static int decoded_ssid_differs(const pf_wpa_t *w, const pf_wpa_temp_disabled_t *td) {
+    if (td->ssid_len != w->conn_ssid_len) return 1;
+    if (td->ssid_len <= 0) return 0;
+    return memcmp(td->ssid, w->conn_ssid, (size_t)td->ssid_len) != 0;
 }
 
 /* 1 when this TEMP-DISABLED is not the key just written.
-   auth_failures >= 2 is an older key. A different plain SSID is another
-   network. An escape, a non-printable byte, or an ambiguous line is not
-   a mismatch. Those fall through to auth_failures only. */
+   A decoded SSID that differs from the join is another network.
+   auth_failures >= 2 is an older key. An ambiguous line, a value that
+   does not decode, or an unescaped value while the join has a
+   non-printable byte (older '_' text) is not an SSID mismatch. */
 static int temp_disabled_stale(const pf_wpa_t *w, const pf_wpa_temp_disabled_t *td) {
+    int blind;
     if (!w || !td || td->ambiguous || !td->ssid_ok) return 0;
-    if (ssid_compare_plain(w, td) &&
-        (td->ssid_len != w->conn_ssid_len ||
-         memcmp(td->ssid, w->conn_ssid, (size_t)td->ssid_len) != 0))
-        return 1;
+    blind = !td->had_escape && join_has_nonprint(w);
+    if (!blind && decoded_ssid_differs(w, td)) return 1;
     if (td->fails_present && td->fails >= 2) return 1;
+    return 0;
+}
+
+static int reason_value_wrong(const char *r, int n) {
+    if (n == 9 && memcmp(r, "WRONG_KEY", 9) == 0) return 1;
+    if (n >= 4 && memcmp(r, "AUTH", 4) == 0) return 1;
     return 0;
 }
 
 static int reason_is_wrong_key(const pf_wpa_temp_disabled_t *td) {
     if (!td || !td->reason || td->reason_len <= 0) return 0;
-    if (td->reason_len == 9 && memcmp(td->reason, "WRONG_KEY", 9) == 0) return 1;
-    if (td->reason_len >= 4 && memcmp(td->reason, "AUTH", 4) == 0) return 1;
+    return reason_value_wrong(td->reason, td->reason_len);
+}
+
+/* 1 when a reason= token after the last quote is a wrong key. */
+static int reason_after_last_quote(const char *ev) {
+    const char *p;
+    const char *last = NULL;
+    if (!ev) return 0;
+    for (p = ev; *p; p++) {
+        if (*p == '"') last = p;
+    }
+    if (!last) return 0;
+    p = last + 1;
+    while (*p) {
+        const char *tok;
+        int n;
+        while (is_field_sep(*p)) p++;
+        if (!*p) break;
+        tok = p;
+        while (*p && !is_field_sep(*p)) p++;
+        n = (int)(p - tok);
+        if (n >= 7 && strncmp(tok, "reason=", 7) == 0)
+            return reason_value_wrong(tok + 7, n - 7);
+    }
     return 0;
 }
 
@@ -1481,8 +1485,8 @@ static void on_event(pf_wpa_t *w, const char *msg, int64_t now) {
             return;
         }
         if (stale) return;
-        /* An unparsed line keeps the old whole-line reason check. */
-        if (td.ambiguous ? (strstr(ev, "WRONG_KEY") || strstr(ev, "AUTH")) : reason_is_wrong_key(&td))
+        /* An unparsed line uses only a reason= token after the last quote. */
+        if (td.ambiguous ? reason_after_last_quote(ev) : reason_is_wrong_key(&td))
             finish_fail(w, BE_WRONG_PASSWORD);
         else
             finish_fail(w, BE_ERR);
@@ -1807,6 +1811,41 @@ be_status_t pf_wpa_forget(pf_wpa_t *w, const char *ssid) {
 }
 
 #ifdef PF_TEST
+static void fill_bytes(void *p, size_t n, unsigned char c) {
+    unsigned char *b = p;
+    size_t i;
+    if (!b) return;
+    for (i = 0; i < n; i++) b[i] = c;
+}
+
+void pf_wpa_test_plant_secrets(pf_wpa_t *w) {
+    int i;
+    if (!w) return;
+    fill_bytes(w->conn_psk, sizeof w->conn_psk, 'P');
+    fill_bytes(w->inflight, sizeof w->inflight, 'I');
+    fill_bytes(w->snap, sizeof w->snap, 'S');
+    for (i = 0; i < PF_WPA_Q; i++)
+        fill_bytes(w->q[i], sizeof w->q[i], 'Q');
+}
+
+int pf_wpa_test_secrets_clear(const pf_wpa_t *w) {
+    int i, j;
+    if (!w) return 0;
+    for (i = 0; i < (int)sizeof w->conn_psk; i++)
+        if ((unsigned char)w->conn_psk[i] != 0) return 0;
+    for (i = 0; i < (int)sizeof w->inflight; i++)
+        if ((unsigned char)w->inflight[i] != 0) return 0;
+    for (i = 0; i < (int)sizeof w->snap; i++)
+        if ((unsigned char)w->snap[i] != 0) return 0;
+    for (i = 0; i < PF_WPA_Q; i++)
+        for (j = 0; j < PF_WPA_CMD; j++)
+            if ((unsigned char)w->q[i][j] != 0) return 0;
+    return 1;
+}
+
+int pf_wpa_test_set_wipes(void) { return g_set_wipes; }
+int pf_wpa_test_applies(void) { return g_applies; }
+
 /* Feed one STATUS reply. 1 when the cached STA is COMPLETED with an SSID. */
 int pf_wpa_test_status_sta(pf_wpa_t *w, const char *msg, char *ssid, size_t n) {
     if (!w) return -1;
@@ -1827,6 +1866,7 @@ void pf_wpa_test_arm_connect(pf_wpa_t *w, const void *ssid, int len) {
     w->conn_ready = 0;
     w->conn_open = 0;
     w->revert = 0;
+    /* 0 so an event test does not trip the join timer. pf_wpa_connect arms it. */
     w->phase_deadline = 0;
     w->saw_completed = 0;
     clear_hs(w);

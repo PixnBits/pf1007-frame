@@ -138,6 +138,57 @@ static int scripted(pf_wpa_t *w) {
         "<3>CTRL-EVENT-SSID-TEMP-DISABLED id=0 ssid=\"unit\\x2dtest-ssid\" "
         "auth_failures=1 duration=10 reason=WRONG_KEY\n", t);
     if (take_is(w, BE_WRONG_PASSWORD) != 0) return 31;
+
+    pf_wpa_test_arm_connect(w, utf, (int)strlen(utf));
+    pf_wpa_test_on_event(w,
+        "<3>CTRL-EVENT-SSID-TEMP-DISABLED id=0 ssid=\"unit-caf\\xc3\\xa9\" "
+        "auth_failures=1 duration=10 reason=WRONG_KEY\n", t);
+    if (take_is(w, BE_WRONG_PASSWORD) != 0) return 32;
+
+    pf_wpa_test_arm_connect(w, plain, (int)strlen(plain));
+    pf_wpa_test_on_event(w,
+        "<3>CTRL-EVENT-SSID-TEMP-DISABLED id=0 ssid=\"other\\x2dnet\" "
+        "auth_failures=1 duration=10 reason=WRONG_KEY\n", t);
+    if (!pf_wpa_connect_busy(w) || pf_wpa_connect_take(w, NULL) != 0) return 33;
+
+    pf_wpa_test_arm_connect(w, utf, (int)strlen(utf));
+    pf_wpa_test_on_event(w,
+        "<3>CTRL-EVENT-SSID-TEMP-DISABLED id=0 ssid=\"unit-caf\\xc3\\xa8\" "
+        "auth_failures=1 duration=10 reason=WRONG_KEY\n", t);
+    if (!pf_wpa_connect_busy(w) || pf_wpa_connect_take(w, NULL) != 0) return 34;
+
+    pf_wpa_test_arm_connect(w, plain, (int)strlen(plain));
+    pf_wpa_test_on_event(w,
+        "<3>CTRL-EVENT-SSID-TEMP-DISABLED id=0 ssid=\"unit-test\\x4\" "
+        "auth_failures=1 duration=10 reason=WRONG_KEY\n", t);
+    if (take_is(w, BE_WRONG_PASSWORD) != 0) return 35;
+
+    pf_wpa_test_arm_connect(w, plain, (int)strlen(plain));
+    pf_wpa_test_on_event(w,
+        "<3>CTRL-EVENT-SSID-TEMP-DISABLED id=0 ssid=\"unit-test\\xZZ\" "
+        "auth_failures=1 duration=10 reason=WRONG_KEY\n", t);
+    if (take_is(w, BE_WRONG_PASSWORD) != 0) return 36;
+
+    pf_wpa_test_arm_connect(w, plain, (int)strlen(plain));
+    pf_wpa_test_on_event(w,
+        "<3>CTRL-EVENT-SSID-TEMP-DISABLED ssid=\"unit-test-ssid\" reason=WRONG_KEY\n", t);
+    if (take_is(w, BE_WRONG_PASSWORD) != 0) return 37;
+
+    pf_wpa_test_arm_connect(w, plain, (int)strlen(plain));
+    pf_wpa_test_on_event(w,
+        "<3>CTRL-EVENT-SSID-TEMP-DISABLED id=0 ssid=\"WRONG_KEY\" note=\"AUTH\" "
+        "reason=CONN_FAILED\n", t);
+    if (take_is(w, BE_ERR) != 0) return 38;
+
+    pf_wpa_test_arm_connect(w, plain, (int)strlen(plain));
+    pf_wpa_test_on_event(w,
+        "<3>CTRL-EVENT-SSID-TEMP-DISABLED id=0 ssid=\"WRONG_KEY AUTH\" note=\"x\"\n", t);
+    if (take_is(w, BE_ERR) != 0) return 39;
+
+    pf_wpa_test_arm_connect(w, plain, (int)strlen(plain));
+    pf_wpa_test_on_event(w,
+        "<3>CTRL-EVENT-SSID-TEMP-DISABLED id=0 reason=WRONG_KEY\n", t);
+    if (take_is(w, BE_ERR) != 0) return 40;
     return 0;
 }
 

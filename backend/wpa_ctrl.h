@@ -80,11 +80,6 @@ typedef struct {
 
 int pf_wpa_parse_temp_disabled(const char *ev, pf_wpa_temp_disabled_t *out);
 
-/* How many saved-key buffers have been wiped after a hex write. Tests only. */
-int pf_wpa_test_set_wipes(void);
-/* Successful wifi.conf + reapply touches. A rollback touch is not counted. */
-int pf_wpa_test_applies(void);
-
 /* Control socket path after set_paths. Default is /run/wpa_supplicant/wlan0. */
 const char *pf_wpa_ctrl_path(const pf_wpa_t *w);
 /* 1 when the link names this SSID, or the last STATUS query is
@@ -97,11 +92,15 @@ void pf_wpa_refresh(pf_wpa_t *w);
 
 /* Async-signal-safe. Volatile stores only. NULL is a no-op. */
 void pf_wpa_wipe_secrets(pf_wpa_t *w);
+#ifdef PF_TEST
+/* How many saved-key buffers have been wiped after a hex write. */
+int pf_wpa_test_set_wipes(void);
+/* Successful wifi.conf + reapply touches. A rollback touch is not counted. */
+int pf_wpa_test_applies(void);
 /* Fill conn_psk, the in-flight command, and the queue with non-zero bytes. */
 void pf_wpa_test_plant_secrets(pf_wpa_t *w);
 /* 1 when every byte of those buffers is zero. */
 int pf_wpa_test_secrets_clear(const pf_wpa_t *w);
-#ifdef PF_TEST
 /* Feed one STATUS reply; returns sta_completed, copies sta_ssid. */
 int pf_wpa_test_status_sta(pf_wpa_t *w, const char *msg, char *ssid, size_t n);
 /* Mark a join in progress without writing wifi.conf. len is clamped to 32. */

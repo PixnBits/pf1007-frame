@@ -101,6 +101,39 @@ lacks() {
         echo "pf_dns_test_ in $bin"
         exit 1
     fi
+    # PF_TEST wpa hooks must not ship in out/frame/pf1007-ui.
+    # Names: pf_wpa_test_plant_secrets, pf_wpa_test_secrets_clear,
+    # pf_wpa_test_set_wipes, pf_wpa_test_applies, and any pf_wpa_test_ symbol
+    # or string. This block does not share the nm file above.
+    if ! nm -a "$bin" > out/frame-hook-wpa-nm.txt 2> out/frame-hook-wpa-nm.err; then
+        echo "nm cannot read $bin"
+        cat out/frame-hook-wpa-nm.err
+        rm -f out/frame-hook-wpa-nm.txt out/frame-hook-wpa-nm.err
+        exit 1
+    fi
+    for name in pf_wpa_test_plant_secrets pf_wpa_test_secrets_clear \
+            pf_wpa_test_set_wipes pf_wpa_test_applies pf_wpa_test_; do
+        if grep -F -q "$name" out/frame-hook-wpa-nm.txt; then
+            echo "$name symbol in $bin"
+            rm -f out/frame-hook-wpa-nm.txt out/frame-hook-wpa-nm.err
+            exit 1
+        fi
+    done
+    rm -f out/frame-hook-wpa-nm.txt out/frame-hook-wpa-nm.err
+    if ! strings "$bin" > out/frame-hook-wpa-strings.txt; then
+        echo "strings failed on $bin"
+        rm -f out/frame-hook-wpa-strings.txt
+        exit 1
+    fi
+    for name in pf_wpa_test_plant_secrets pf_wpa_test_secrets_clear \
+            pf_wpa_test_set_wipes pf_wpa_test_applies pf_wpa_test_; do
+        if grep -F -q "$name" out/frame-hook-wpa-strings.txt; then
+            echo "$name string in $bin"
+            rm -f out/frame-hook-wpa-strings.txt
+            exit 1
+        fi
+    done
+    rm -f out/frame-hook-wpa-strings.txt
 }
 
 has() {
