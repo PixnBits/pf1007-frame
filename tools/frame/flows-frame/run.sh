@@ -400,10 +400,14 @@ _pf_ui_base=${_pf_ui_base##*/}
 _pf_map_on=0
 _pf_map_from=()
 _pf_map_to=()
-_pf_lab_hex=$(printf '%s' "$PF_FLOWS_LAB_SSID" | LC_ALL=C od -An -tx1 | LC_ALL=C tr -d ' \t\n')
+_pf_lab_hex=$(printf '%s' "$PF_FLOWS_LAB_SSID" | LC_ALL=C od -An -v -tx1 | LC_ALL=C tr -d ' \t\n')
 [ -n "$_pf_lab_hex" ] || pf_die "could not hex-encode PF_FLOWS_LAB_SSID"
 if [ "$PF_FLOWS_LAB_SSID" = pf1007-lab ] && [ "$_pf_lab_hex" != 7066313030372d6c6162 ]; then
   pf_die "internal: hex for pf1007-lab did not match the built-in ssid_hex literal"
+fi
+_pf_home_hex=
+if [ -n "$PF_FLOWS_HOME_SSID" ]; then
+  _pf_home_hex=$(printf '%s' "$PF_FLOWS_HOME_SSID" | LC_ALL=C od -An -v -tx1 | LC_ALL=C tr -d ' \t\n')
 fi
 # Longest default literal first. pf1007-ui-dev is the pidof name and is a
 # suffix of the UI path, so the full path is rewritten before the bare name.
@@ -588,29 +592,87 @@ sleep ${1:-7}
 privack() { fsh "for i in 1 2 3 4 5 6 7 8; do [ -f /tmp/pf1007-run/priv-request ] && break; sleep 0.5; done; cat /tmp/pf1007-run/priv-request | tr '\\n' ' '; echo; id=\$(sed -n 's/^id=//p' /tmp/pf1007-run/priv-request); printf 'id=%s\\nresult=ok\\n' \$id > /tmp/pf1007-run/priv-ack.t && mv /tmp/pf1007-run/priv-ack.t /tmp/pf1007-run/priv-ack" 30 | grep -a 'verb=' | tail -1; }
 # one-finger long-press (hook `hold X Y MS`)
 hold() { local p; CUR=$(scr); p=$(xy "$1") || { WHY="no target $1 on $CUR"; log "$WHY"; return 1; }; CUR=$(hk "hold $p ${2:-2200}" "$(awk -v m="${2:-2200}" 'BEGIN{print m/1000+0.8}')"); log "hold $1 ($p) ${2:-2200} ms -> $CUR"; }
-# live Wi-Fi guard: wpa_state, ssid and saved-network count only (never psk or MAC)
-wsnap() { fsh "echo WS \$(wpa_cli -p /run/wpa_supplicant -i wlan0 status | grep -E '^(wpa_state|ssid)=' | tr '\\n' ' ') nets=\$(wpa_cli -p /run/wpa_supplicant -i wlan0 list_networks | tail -n +2 | grep -c .)" 30 | grep -a '^WS ' | tail -1 | cut -c4-; }
+# live Wi-Fi guard: wpa_state, exact ssid as x+hex, and saved-network count (never psk or MAC).
+# The leading x is a word char, so redact's \b 12-hex MAC rule cannot rewrite a 6-byte SSID.
+wsnap() { fsh "$(cat <<'WSNAP'
+W='wpa_cli -p /run/wpa_supplicant -i wlan0'
+s=$($W status)
+st=$(printf '%s\n' "$s" | sed -n '/^wpa_state=/{s/^wpa_state=//;p;q;}')
+ss=$(printf '%s\n' "$s" | sed -n '/^ssid=/{p;q;}')
+n=$($W list_networks | tail -n +2 | grep -c .)
+if [ -n "$ss" ]; then
+h=$(printf '%s' "${ss#ssid=}" | od -An -v -tx1 | tr -d ' \n')
+printf 'WS wpa_state=%s ssid_hex=x%s nets=%s\n' "$st" "$h" "$n"
+else
+printf 'WS wpa_state=%s nets=%s\n' "$st" "$n"
+fi
+WSNAP
+)" 30 | grep -a '^WS ' | tail -1 | cut -c4-; }
+# ssid_hex from a wsnap line. Strip one leading x and lowercase. Empty when the field is absent or the value has no leading x.
+ws_hex() {
+  local rest=${1-}
+  case " $rest " in
+    *" ssid_hex="*) ;;
+    *) return 0;;
+  esac
+  rest=${rest#*ssid_hex=}
+  rest=${rest%% *}
+  case "$rest" in
+    x*) rest=${rest#x};;
+    *) rest=;;
+  esac
+  printf '%s' "$rest" | tr 'A-F' 'a-f'
+}
+# 0 only when that hex equals the lab, or the non-empty home, in either letter case. No leading x means no match.
+ws_is() {
+  local got want
+  case "${1-}" in
+    lab) want=${_pf_lab_hex-};;
+    home) want=${_pf_home_hex-};;
+    *) return 1;;
+  esac
+  [ -n "$want" ] || return 1
+  got=$(ws_hex "${2-}")
+  [ -n "$got" ] || return 1
+  [ "$got" = "$(printf '%s' "$want" | tr 'A-F' 'a-f')" ]
+}
+# Log text: ssid=<lab>, ssid=(home), or ssid=(other). The x-prefixed hex is not logged.
+ws_show() {
+  local line=${1-} pre rest val after repl
+  case " $line " in
+    *" ssid_hex="*) ;;
+    *) printf '%s\n' "$line"; return 0;;
+  esac
+  if ws_is lab "$line"; then
+    repl="ssid=$PF_FLOWS_LAB_SSID"
+  elif ws_is home "$line"; then
+    repl='ssid=(home)'
+  else
+    repl='ssid=(other)'
+  fi
+  pre=${line%%ssid_hex=*}
+  rest=${line#*ssid_hex=}
+  val=${rest%% *}
+  after=${rest#"$val"}
+  printf '%s%s%s\n' "$pre" "$repl" "$after"
+}
 # hold that sends nothing else on serial (the UI blocks in the priv request until privack answers)
 holdq() { local p; CUR=$(scr); p=$(xy "$1") || { WHY="no target $1 on $CUR"; log "$WHY"; return 1; }; fsh "/tmp/hookc $S 'hold $p $2'" >/dev/null; log "hold $1 ($p) $2 ms (no query)"; }
 WS0=""
-wguard() { local w; w=$(wsnap); log "wifi $1: $w"; echo "$(date +%T) $F $1: $w" | redact >> "$LOG/wifi-guard.log"
+wguard() { local w show; w=$(wsnap); show=$(ws_show "$w"); log "wifi $1: $show"; echo "$(date +%T) $F $1: $show" | redact >> "$LOG/wifi-guard.log"
   [ -z "$w" ] && { echo "!!! WIFI GUARD: no wpa_cli reading ($F $1); stopping" >&2; exit 3; }
   [ -z "$WS0" ] && WS0=$w
   # REALAP: lab SSID always ok. Non-empty PF_FLOWS_HOME_SSID is ok only before the frame has been seen on the lab.
-  if [ "${REALAP:-0}" = 1 ]; then [ "${RA_DOWN:-0}" = 1 ] && case " $w " in *" ssid="*) ;; *) return 0;; esac
-    # shellcheck disable=SC2254 # validated SSID; the stars are the intended glob
-    case " $w " in *" ssid=$PF_FLOWS_LAB_SSID "*) RA_ONLAB=1; return 0;; esac
+  if [ "${REALAP:-0}" = 1 ]; then [ "${RA_DOWN:-0}" = 1 ] && case " $w " in *" ssid_hex="*) ;; *) return 0;; esac
+    if ws_is lab "$w"; then RA_ONLAB=1; return 0; fi
+    if [ -n "$PF_FLOWS_HOME_SSID" ] && ws_is home "$w" && [ "${RA_ONLAB:-0}" = 0 ]; then return 0; fi
     if [ -n "$PF_FLOWS_HOME_SSID" ]; then
-      # shellcheck disable=SC2254 # validated SSID; the stars are the intended glob
-      case " $w " in *" ssid=$PF_FLOWS_HOME_SSID "*) [ "${RA_ONLAB:-0}" = 0 ] && return 0;; esac
-    fi
-    if [ -n "$PF_FLOWS_HOME_SSID" ]; then
-      echo "!!! WIFI GUARD (REALAP): frame not on $PF_FLOWS_LAB_SSID ($PF_FLOWS_HOME_SSID only allowed pre-run) at $F $1: '$w'; stopping" >&2
+      echo "!!! WIFI GUARD (REALAP): frame not on $PF_FLOWS_LAB_SSID ($PF_FLOWS_HOME_SSID only allowed pre-run) at $F $1: '$show'; stopping" >&2
     else
-      echo "!!! WIFI GUARD (REALAP): frame not on $PF_FLOWS_LAB_SSID at $F $1: '$w'; stopping" >&2
+      echo "!!! WIFI GUARD (REALAP): frame not on $PF_FLOWS_LAB_SSID at $F $1: '$show'; stopping" >&2
     fi
     exit 3; fi
-  [ "$w" = "$WS0" ] || { echo "!!! WIFI GUARD: live Wi-Fi changed at $F $1: '$WS0' -> '$w'; stopping" >&2; exit 3; }; }
+  [ "$w" = "$WS0" ] || { echo "!!! WIFI GUARD: live Wi-Fi changed at $F $1: '$(ws_show "$WS0")' -> '$show'; stopping" >&2; exit 3; }; }
 # hook 8360bea: PF_DEV_SEED=firstboot at startup reaches 01
 firstboot() { uistart firstboot "${1:-}"; }
 settings() { key long; want 12 || return 1; tap pm.settings || return 1; want 30; }
@@ -719,11 +781,11 @@ if [ "$REALAP" = 1 ]; then
     end=$(( $(date +%s) + 20 )); w=""
     while [ "$(date +%s)" -le "$end" ]; do w=$(wsnap)
       case " $w " in
-        *" wpa_state=DISCONNECTED "*|*" wpa_state=INACTIVE "*) log "realap: disconnected (disable_network all) ($w)"; return 0;;
+        *" wpa_state=DISCONNECTED "*|*" wpa_state=INACTIVE "*) log "realap: disconnected (disable_network all) ($(ws_show "$w"))"; return 0;;
       esac
       sleep 1; done
     case " $w " in *" wpa_state="*) st=${w##*wpa_state=}; st=${st%% *};; *) st=${w:-no status};; esac
-    WHY="realap: wpa_state=$st after disable_network all (${w:-no status})"; log "$WHY"; return 1; }
+    WHY="realap: wpa_state=$st after disable_network all ($(ws_show "${w:-no status}"))"; log "$WHY"; return 1; }
   # A saved row is not tappable (ui/app.c row_saved / begin_connect), so the retry needs an unsaved row.
   # RAM /tmp/pfcfg/secrets/wifi.conf only, never /config. Rewrite in place; print counts only.
   ra_unsave() {
@@ -732,16 +794,18 @@ if [ "$REALAP" = 1 ]; then
 (
 umask 077
 C=/tmp/pfcfg/secrets/wifi.conf
+T=$(mktemp /tmp/wc.XXXXXX) || exit 1
+trap 'rm -f "$T"' EXIT INT TERM HUP
 awk '
 function fl() { if (b != "" && !l) printf "%s", b; b="" }
 /^network$/ { fl(); b=$0 "\n"; l=0; n=1; next }
-n { b=b $0 "\n"; if ($0 == "ssid_hex=7066313030372d6c6162") l=1; next }
+n { b=b $0 "\n"; if (tolower($0) == "ssid_hex=7066313030372d6c6162") l=1; next }
 { print }
 END { fl() }
-' "$C" > /tmp/wc.t && cat /tmp/wc.t > "$C"
-rm -f /tmp/wc.t
+' "$C" > "$T" && cat "$T" > "$C"
+rm -f "$T"
 nets=$(grep -c "^network$" "$C" || true)
-lab=$(grep -c "^ssid_hex=7066313030372d6c6162$" "$C" || true)
+lab=$(LC_ALL=C grep -ci "^ssid_hex=7066313030372d6c6162$" "$C" || true)
 echo "UNSAVE nets=$nets lab=$lab"
 )
 RA_UNSAVE
@@ -776,9 +840,8 @@ RA_UNSAVE
       log "realap: lab row -> $CUR (try $a, spec 03)"; [ "$a" -lt "$n" ] && sleep 2
     done
     WHY="no 03 on lab row after $n tries (-> $CUR)"; log "$WHY"; return 1; }
-  # Both fields, checked apart: one space separates them in a wsnap line.
-  # shellcheck disable=SC2254 # validated SSID; the stars are the intended glob
-  ra_onlab() { case " $1 " in *" ssid=$PF_FLOWS_LAB_SSID "*) case " $1 " in *" wpa_state=COMPLETED "*) return 0;; esac;; esac; return 1; }
+  # Exact lab ssid_hex (snapshot value is x then hex), and wpa_state=COMPLETED.
+  ra_onlab() { ws_is lab "$1" && case " $1 " in *" wpa_state=COMPLETED "*) return 0;; esac; return 1; }
   # i, ssid, sec from query "wifi" (netidx's truncated-JSON grep, plus sec)
   ra_wifi_rows() { fsh "/tmp/hookc $S query" | grep -ao '"i":[0-9]*,"ssid":"[^"]*","sec":[01]' | awk -F'"' '{
       i=$3; sub(/^:/,"",i); sub(/,$/,"",i); sec=$9; sub(/^:/,"",sec); printf "%s\t%s\t%s\n", i, $6, sec}'; }
@@ -802,8 +865,8 @@ RA_UNSAVE
     if ! is "$CUR" 36; then want 36 10 || { tap back || return 1; want 36 || return 1; }; fi
     tap back || return 1; want 30 || return 1
     end=$(( $(date +%s) + 30 )); w=""
-    while [ "$(date +%s)" -le "$end" ]; do w=$(wsnap); if ra_onlab "$w"; then log "realap: joined $PF_FLOWS_LAB_SSID ($w)"; return 0; fi; sleep 1; done
-    WHY="realap: $PF_FLOWS_LAB_SSID not COMPLETED (${w:-no status})"; log "$WHY"; return 1; }
+    while [ "$(date +%s)" -le "$end" ]; do w=$(wsnap); if ra_onlab "$w"; then log "realap: joined $PF_FLOWS_LAB_SSID ($(ws_show "$w"))"; return 0; fi; sleep 1; done
+    WHY="realap: $PF_FLOWS_LAB_SSID not COMPLETED ($(ws_show "${w:-no status}"))"; log "$WHY"; return 1; }
   # step 4 once connected: lab row does not open 03. Page like labrow, tap with _tap0, Back, no Connect.
   ra_f03_step4() { local line i ssid k=0 w slot; PG=0
     while [ $k -lt 6 ]; do
@@ -818,8 +881,8 @@ RA_UNSAVE
       log "realap: page -> $PG (other i=$i)"; k=$((k+1)); done
     WHY="REALAP: other secured row not reachable"; log "$WHY"; return 1; }
   ra_f03_done() { local w; w=$(wsnap)
-    if ra_onlab "$w"; then log "realap: F03 still $PF_FLOWS_LAB_SSID ($w)"; return 0; fi
-    WHY="realap: F03 end not $PF_FLOWS_LAB_SSID COMPLETED (${w:-no status})"; log "$WHY"; return 1; }
+    if ra_onlab "$w"; then log "realap: F03 still $PF_FLOWS_LAB_SSID ($(ws_show "$w"))"; return 0; fi
+    WHY="realap: F03 end not $PF_FLOWS_LAB_SSID COMPLETED ($(ws_show "${w:-no status}"))"; log "$WHY"; return 1; }
   # 0 when this flow's pre-step snapshot is acceptable.
   ra_pre_good() {
     local kind=$1 st=$2 lease=$3 ok=$4
@@ -869,7 +932,7 @@ i=$((i+1))
 done
 s=$($W status)
 printf '%s\n' "$s" | awk '/^wpa_state=(INACTIVE|DISCONNECTED|SCANNING|COMPLETED|ASSOCIATING|ASSOCIATED|AUTHENTICATING|4WAY_HANDSHAKE|GROUP_HANDSHAKE|INTERFACE_DISABLED)$/ { print "PRESTAT wpa=" substr($0, 11); f=1 } END { if (!f) print "PRESTAT wpa=other" }'
-printf '%s\n' "$s" | grep -qx 'ssid=pf1007-lab' && echo PRESTAT ssid=lab
+printf '%s\n' "$s" | grep -qFx 'ssid=pf1007-lab' && echo PRESTAT ssid=lab
 if ip -4 addr show dev wlan0 | grep -q ' inet '; then echo PRESTAT lease=yes; else echo PRESTAT lease=no; fi
 echo PRESTAT wait=$i
 )
@@ -884,7 +947,7 @@ W='wpa_cli -p /run/wpa_supplicant -i wlan0'
 touch /tmp/lab-append
 onlab() {
 s=$($W status)
-printf '%s\n' "$s" | grep -qx 'ssid=pf1007-lab' && printf '%s\n' "$s" | grep -qx 'wpa_state=COMPLETED'
+printf '%s\n' "$s" | grep -qFx 'ssid=pf1007-lab' && printf '%s\n' "$s" | grep -qx 'wpa_state=COMPLETED'
 }
 join=already
 if ! onlab; then
@@ -912,7 +975,7 @@ done
 fi
 s=$($W status)
 printf '%s\n' "$s" | awk '/^wpa_state=(INACTIVE|DISCONNECTED|SCANNING|COMPLETED|ASSOCIATING|ASSOCIATED|AUTHENTICATING|4WAY_HANDSHAKE|GROUP_HANDSHAKE|INTERFACE_DISABLED)$/ { print "PRESTAT wpa=" substr($0, 11); f=1 } END { if (!f) print "PRESTAT wpa=other" }'
-printf '%s\n' "$s" | grep -qx 'ssid=pf1007-lab' && echo PRESTAT ssid=lab
+printf '%s\n' "$s" | grep -qFx 'ssid=pf1007-lab' && echo PRESTAT ssid=lab
 if ip -4 addr show dev wlan0 | grep -q ' inet '; then echo PRESTAT lease=yes; else echo PRESTAT lease=no; fi
 echo PRESTAT wait=$i
 echo PRESTAT ok=$ok
@@ -954,7 +1017,7 @@ fi
 # MACs are scrubbed on the way out for REALAP (here) and for every other run (EXIT trap below).
 ra_exit() { [ "$REALAP" = 1 ] || return 0; local w
   # nmcli con up on an active connection re-activates it (AP bounce, frame exits SCANNING): only bring it up when not activated.
-  "$PF_FLOWS_REALAP_SH" status 2>/dev/null | grep -q '^active=activated ' || { "$PF_FLOWS_REALAP_SH" up >/dev/null 2>&1; log "realap: AP was down, brought up"; }; w=$(wsnap); log "wifi exit: $w"; echo "$(date +%T) exit: $w" | redact >> "$LOG/wifi-guard.log"
+  "$PF_FLOWS_REALAP_SH" status 2>/dev/null | grep -q '^active=activated ' || { "$PF_FLOWS_REALAP_SH" up >/dev/null 2>&1; log "realap: AP was down, brought up"; }; w=$(wsnap); log "wifi exit: $(ws_show "$w")"; echo "$(date +%T) exit: $(ws_show "$w")" | redact >> "$LOG/wifi-guard.log"
   ra_scrub; }
 trap 'ra_exit; [ "${REALAP:-0}" = 1 ] || ra_scrub' EXIT
 # F01 steps 1-9 (fresh firstboot UI, empty RAM photo dir) -> 09
