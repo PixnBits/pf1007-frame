@@ -24,17 +24,20 @@
 # this SSID is already COMPLETED. That empty marker is the same path as a key
 # change, so this skip does not hide a priority update. A marker that names the
 # SSID already COMPLETED, with the chosen block unchanged, still skips: the live
-# priorities are already the ones in the file. The watcher reads at most 128
-# bytes. It skips only when that hex equals the hex of the SSID associated with
-# wpa_state=COMPLETED. No marker, a malformed marker, a marker that contains a
-# NUL byte, a marker not owned by the UI user, or a different SSID reconfigures.
-# A NUL is rejected by comparing the od byte count of the bounded chunk with
-# the count after tr -d '\000'. The bytes are not stripped and then accepted.
-# The UI uid is the pf1007 uid from PASSWD (1007 if that user is absent),
-# compared with stat -c %u. Deleting the file is a change (stat yields nothing)
-# and reads as no marker, so the watcher reconfigures. The file is written by
-# the unprivileged UI and read by root: the bytes are never evaluated and never
-# used as a pattern. Equality is exact string compare.
+# priorities are already the ones in the file. A marker larger than 128 bytes
+# is rejected, not truncated. The read is at most 129 bytes, and more than 128
+# bytes back is a rejection. It skips only when that hex equals the hex of the
+# SSID associated with wpa_state=COMPLETED. No marker, a malformed marker, a
+# marker that contains a NUL byte, a marker not owned by the UI user, a marker
+# that is not a regular file, a marker that changes while it is read, or a
+# different SSID reconfigures. A NUL is rejected by comparing the od byte count
+# of the bounded chunk with the count after tr -d '\000'. The bytes are not
+# stripped and then accepted. The UI uid is the pf1007 uid from PASSWD (1007
+# if that user is absent), compared with the uid from stat without -L. Deleting
+# the file is a change (stat yields nothing) and reads as no marker, so the
+# watcher reconfigures. The file is written by the unprivileged UI and read by
+# root: the bytes are never evaluated and never used as a pattern. Equality is
+# exact string compare. The root watcher never writes under /run/pf1007.
   # reapply watcher (no inotifyd in this busybox: poll the mtime once a second). Fixed PATH, quoted vars, and at least
   # 5 s between reconfigures/restarts; a change seen during the hold-off is picked up on the next poll.
   PATH=/usr/sbin:/usr/bin:/sbin:/bin; export PATH
@@ -60,43 +63,137 @@
       return 0
     }
     # Prints the marker hex, or nothing. Anything but one strict line is no marker.
-    # R is UI-controlled and this loop reads it as root. The mtime stat is not a
-    # type check. Re-check that R is a non-symlink regular file immediately before
-    # the read. A FIFO swapped in after that check cannot hang the watcher: the
-    # read is bounded, and any failure or timeout is no marker, so this attempt
-    # reconfigures. If timeout is not on PATH, there is no marker (logged once above).
-    # read_req runs in $(...), so a flag set inside it would not survive. Check timeout
-    # once here, log once, and read_req then returns no marker for the watcher's life.
+    # R is UI-controlled and this loop reads it as root. The directory is mode 0700
+    # and owned by the UI user, so the marker is untrusted. The mtime stat is not a
+    # type check. Accept the marker only when every check below holds. Otherwise
+    # log one line to $W that does not contain the marker bytes, and return nothing.
+    # lstat (stat without -L) must say a regular file. Also keep test -L. Reject a
+    # symlink, directory, FIFO, socket, or device. Owner uid is the UI uid. Size is
+    # at most 128 bytes: a larger file is rejected, never truncated and accepted.
+    # Check st_size before the read, read at most 129 bytes, and reject if more
+    # than 128 bytes come back. Reject a NUL in that chunk. This repo's frame
+    # BusyBox config does not show a nofollow flag on head or dd, and the shell
+    # has no portable O_NOFOLLOW, so the read stays on timeout and is checked
+    # again: same device and inode, still a regular file, same owner, size at
+    # most 128. A mismatch is a race and is rejected. A FIFO swapped in after the
+    # check cannot hang the watcher. If timeout is not on PATH, there is no marker
+    # (logged once above). read_req runs in $(...), so a flag set inside it would
+    # not survive. Check timeout once here, log once, and read_req then returns
+    # no marker for the watcher's life. The temp file is created by
+    # mktemp /tmp/pf-reapply.XXXXXX (not $TMPDIR) and removed. The root watcher
+    # never writes under /run/pf1007.
     TO_MISSING=
     command -v timeout >/dev/null 2>&1 || { TO_MISSING=1; echo "pf-reapply: timeout missing; marker ignored, reconfiguring" >&2; }
+    # Last four colon fields are uid, size, device, inode. The type may contain spaces.
+    split_meta() {
+      m=$1
+      ino=${m##*:}
+      m=${m%:*}
+      dev=${m##*:}
+      m=${m%:*}
+      sz=${m##*:}
+      m=${m%:*}
+      own=${m##*:}
+      kind=${m%:*}
+      case $own in ''|*[!0-9]*) return 1 ;; esac
+      case $sz in ''|*[!0-9]*) return 1 ;; esac
+      case $dev in ''|*[!0-9]*) return 1 ;; esac
+      case $ino in ''|*[!0-9]*) return 1 ;; esac
+      return 0
+    }
+    regular_kind() {
+      case $1 in
+        "regular file"|"regular empty file") return 0 ;;
+        *) return 1 ;;
+      esac
+    }
     read_req() {
       [ -z "$TO_MISSING" ] || return 0
-      [ -f "$R" ] && [ ! -L "$R" ] || return 0
+      meta=$(stat -c '%F:%u:%s:%d:%i' "$R" 2>/dev/null) || return 0
+      split_meta "$meta" || {
+        echo "pf-reapply: marker is not a regular file; ignored" >> "$W"
+        return 0
+      }
+      if [ -L "$R" ] || ! regular_kind "$kind"; then
+        echo "pf-reapply: marker is not a regular file; ignored" >> "$W"
+        return 0
+      fi
+      [ -f "$R" ] && [ ! -L "$R" ] || {
+        echo "pf-reapply: marker is not a regular file; ignored" >> "$W"
+        return 0
+      }
       [ -n "$PASSWD" ] || PASSWD=/etc/passwd
       [ -n "$WANT_USER" ] || WANT_USER=pf1007
       ui=$(awk -F: -v u="$WANT_USER" '$1 == u { print $3; exit }' "$PASSWD" 2>/dev/null) || ui=
       [ -n "$ui" ] || ui=1007
-      own=$(stat -c %u "$R" 2>/dev/null) || return 0
       if [ "$own" != "$ui" ]; then
         echo "pf-reapply: marker owner is not the UI user; ignored" >> "$W"
         return 0
       fi
+      if [ "$sz" -gt 128 ]; then
+        echo "pf-reapply: marker is too large; ignored" >> "$W"
+        return 0
+      fi
+      u1=$own
+      d1=$dev
+      i1=$ino
       # Bound the read, then reject a NUL in those bytes. Command substitution
       # would drop the NUL before hex_ok, so the length check uses the file.
-      ch=$(mktemp) || return 0
-      if ! timeout 2 head -c 128 "$R" > "$ch" 2>/dev/null; then
+      # Explicit /tmp template: an environment TMPDIR must not choose the path.
+      ch=$(mktemp /tmp/pf-reapply.XXXXXX) || {
+        echo "pf-reapply: marker read failed; ignored" >> "$W"
+        return 0
+      }
+      if ! timeout 2 head -c 129 "$R" > "$ch" 2>/dev/null; then
         rm -f "$ch"
+        echo "pf-reapply: marker read failed; ignored" >> "$W"
         return 0
       fi
       nraw=$(od -An -tx1 -v "$ch" | wc -w | tr -d ' \n')
       nstrip=$(tr -d '\000' < "$ch" | od -An -tx1 -v | wc -w | tr -d ' \n')
-      if [ -z "$nraw" ] || [ -z "$nstrip" ]; then
+      case $nraw in
+        ''|*[!0-9]*)
+          rm -f "$ch"
+          echo "pf-reapply: marker read failed; ignored" >> "$W"
+          return 0
+          ;;
+      esac
+      case $nstrip in
+        ''|*[!0-9]*)
+          rm -f "$ch"
+          echo "pf-reapply: marker read failed; ignored" >> "$W"
+          return 0
+          ;;
+      esac
+      if [ "$nraw" -gt 128 ]; then
         rm -f "$ch"
+        echo "pf-reapply: marker is too large; ignored" >> "$W"
         return 0
       fi
       if [ "$nraw" != "$nstrip" ]; then
         rm -f "$ch"
         echo "pf-reapply: marker contains NUL; ignored" >> "$W"
+        return 0
+      fi
+      meta=$(stat -c '%F:%u:%s:%d:%i' "$R" 2>/dev/null) || {
+        rm -f "$ch"
+        echo "pf-reapply: marker changed while reading; ignored" >> "$W"
+        return 0
+      }
+      split_meta "$meta" || {
+        rm -f "$ch"
+        echo "pf-reapply: marker changed while reading; ignored" >> "$W"
+        return 0
+      }
+      bad=
+      regular_kind "$kind" || bad=1
+      [ -f "$R" ] && [ ! -L "$R" ] || bad=1
+      [ "$own" = "$u1" ] && [ "$own" = "$ui" ] || bad=1
+      [ "$dev" = "$d1" ] && [ "$ino" = "$i1" ] || bad=1
+      [ "$sz" -le 128 ] || bad=1
+      if [ -n "$bad" ]; then
+        rm -f "$ch"
+        echo "pf-reapply: marker changed while reading; ignored" >> "$W"
         return 0
       fi
       line=$(head -n 1 "$ch" || true)
@@ -193,6 +290,7 @@
       # Empty on revert, forget, a psk or key_mgmt change, and a chosen-block change while this
       # SSID is already COMPLETED. No marker (empty, missing file,
       # malformed, NUL, owner is not the UI user, symlink, directory, FIFO,
+      # socket, device, larger than 128 bytes, changed while reading,
       # timed-out read, or timeout missing) => reconfigure.
       # A deleted file changes the mtime stat and reads as no marker, so this attempt reconfigures.
       REQ=$(read_req)

@@ -21,6 +21,7 @@ cleanup() {
     kill "$p" 2>/dev/null
   done
   rm -rf "$T"
+  rm -f /tmp/pf-reapply.*
 }
 trap cleanup EXIT INT TERM
 
@@ -58,11 +59,43 @@ if grep -qF 'grep -qF "ssid=' "$PROP"; then report 1 proposed-no-ssid-grep
 else report 0 proposed-no-ssid-grep; fi
 if grep -qF 'reapply skip unchanged' "$CUR"; then report 0 frame-fixture-has-unchanged-branch
 else report 1 frame-fixture-has-unchanged-branch; fi
-if grep -qF 'timeout 2 head -c 128 "$R"' "$PROP" \
-  && grep -qF '[ -f "$R" ] && [ ! -L "$R" ]' "$PROP"; then
+if grep -qF 'timeout 2 head -c 129 "$R"' "$PROP" \
+  && grep -qF '[ -f "$R" ] && [ ! -L "$R" ]' "$PROP" \
+  && ! grep -qF 'timeout 2 head -c 128 "$R"' "$PROP"; then
   report 0 proposed-bounded-marker-read
 else
   report 1 proposed-bounded-marker-read
+fi
+# No create/append under /run/pf1007. The NUL temp is an explicit /tmp template.
+audit_why=
+if grep -E '(>>|>)[[:space:]]*"\$R"' "$PROP" >/dev/null \
+  || grep -E '(>>|>)[[:space:]]*\$R([^A-Za-z0-9_]|$)' "$PROP" >/dev/null; then
+  audit_why="$audit_why redir-R"
+fi
+audit_bad=$(awk '
+  /^[[:space:]]*#/ { next }
+  index($0, "/run/pf1007/") {
+    if (index($0, "R=/run/pf1007/wpa-reapply")) next
+    print
+  }
+' "$PROP")
+if [ -n "$audit_bad" ]; then
+  audit_why="$audit_why path"
+fi
+audit_mk=$(awk '
+  /^[[:space:]]*#/ { next }
+  /mktemp/ && index($0, "mktemp /tmp/pf-reapply.XXXXXX") == 0 { print }
+' "$PROP")
+if [ -n "$audit_mk" ]; then
+  audit_why="$audit_mk mktemp"
+fi
+if ! grep -qF 'mktemp /tmp/pf-reapply.XXXXXX' "$PROP"; then
+  audit_why="$audit_why no-template"
+fi
+if [ -n "$audit_why" ]; then
+  report 1 watcher-no-run-pf1007-write "$audit_why"
+else
+  report 0 watcher-no-run-pf1007-write
 fi
 fi
 
@@ -667,7 +700,7 @@ mark() {
 
 if [ "$ONLY" = __fifo_case ]; then
   # No writer. A blocking read of R must not keep this iteration from finishing.
-  run_case marker-fifo-reconfigure "$PROP" link yes - - "$(qnet netA)" netA netA fifo
+  run_case marker-fifo-reconfigure "$PROP" link yes "marker is not a regular file" - "$(qnet netA)" netA netA fifo
   [ "$fail" -eq 0 ] && [ "$pass" -gt 0 ]
   exit $?
 fi
@@ -712,12 +745,22 @@ for sec in "$PROP" "$PIN"; do
 done
 run_case frame-current-reproduces-skip "$CUR" drift no "reapply skip unchanged"
 # A followed symlink would skip: the target is a valid marker for the live SSID.
-run_case marker-symlink-reconfigure "$PROP" link yes - "$(mark "$ha")" "$(qnet netA)" netA netA symlink
-run_case marker-dir-reconfigure "$PROP" link yes - - "$(qnet netA)" netA netA dir
+run_case marker-symlink-reconfigure "$PROP" link yes "marker is not a regular file" "$(mark "$ha")" "$(qnet netA)" netA netA symlink
+run_case marker-dir-reconfigure "$PROP" link yes "marker is not a regular file" - "$(qnet netA)" netA netA dir
 # A strip of the NUL would equal the live hex and skip. The watcher must reconfigure.
 run_case marker-nul-reconfigure "$PROP" link yes "marker contains NUL" - "$(qnet netA)" netA netA nul
 # passwd names another uid. The marker stays owned by this user. No chown.
 run_case marker-foreign-owner "$PROP" link yes "marker owner is not the UI user" "$(mark "$ha")" "$(qnet netA)" netA netA foreign
+# $(...) strips a trailing newline, so build the newline in the middle of the value.
+line128=$(printf 'ssid_hex=%s' "$ha")
+padn=$((128 - ${#line128} - 1))
+[ "$padn" -ge 1 ] || { echo "marker line leaves no pad" >&2; exit 1; }
+exact128=$(printf 'ssid_hex=%s\n' "$ha"; awk -v n="$padn" 'BEGIN { for (i = 0; i < n; i++) printf "x" }')
+[ "${#exact128}" -eq 128 ] || { echo "exact128 len ${#exact128}" >&2; exit 1; }
+over129=${exact128}y
+[ "${#over129}" -eq 129 ] || { echo "over129 len ${#over129}" >&2; exit 1; }
+run_case marker-exact-128-skip "$PROP" link no "reapply skip requested-connected" "$exact128" "$(qnet netA)" netA netA
+run_case marker-oversize-reconfigure "$PROP" link yes "marker is too large" "$over129" "$(qnet netA)" netA netA
 # Outer bound: if the watcher blocks on the FIFO, this exits 124 and the case fails.
 timeout 10 sh "$0" __fifo_case
 rc=$?
@@ -941,6 +984,117 @@ nothing_stays_disabled() {
   fi
 }
 nothing_stays_disabled
+
+extract_funcs() {
+  awk '
+    /^    hex_ok\(\)/ { on = 1 }
+    /^    # Quoted get_network/ { on = 0 }
+    on {
+      sub(/^    /, "")
+      print
+    }
+  ' "$PROP" > "$1"
+  sh -n "$1"
+}
+
+# Happy path under a hostile TMPDIR: the temp file is the explicit /tmp template and is removed.
+marker_mktemp_ignores_tmpdir() {
+  name=marker-mktemp-ignores-tmpdir
+  funcs=$T/funcs-mktemp.sh
+  marker=$T/mktemp-marker
+  log=$T/mktemp.log
+  pw=$T/mktemp.passwd
+  td=$T/not-tmp
+  rm -f /tmp/pf-reapply.*
+  mkdir -p "$td"
+  printf 'ssid_hex=%s\n' "$ha" > "$marker"
+  printf 'pf1007:x:%s:%s::/:/bin/false\n' "$ME" "$ME" > "$pw"
+  if ! extract_funcs "$funcs"; then
+    report 1 "$name" "funcs"
+    return
+  fi
+  got=$(TMPDIR=$td W=$log R=$marker PASSWD=$pw WANT_USER=pf1007 sh -c '. "$1"; read_req' sh "$funcs") || true
+  left=$(find "$td" -name 'pf-reapply.*' | wc -l | tr -d ' ')
+  leak=$(find /tmp -maxdepth 1 -name 'pf-reapply.*' | wc -l | tr -d ' ')
+  if [ "$got" != "$ha" ] || [ "$left" != 0 ] || [ "$leak" != 0 ]; then
+    report 1 "$name" "got=${got:-} left=$left leak=$leak"
+    return
+  fi
+  report 0 "$name"
+}
+
+# stat says the file is small. The read still returns 129 bytes, so it is not truncated and accepted.
+marker_read_129_rejects() {
+  name=marker-read-129-rejects
+  funcs=$T/funcs-129.sh
+  marker=$T/lie-marker
+  log=$T/lie.log
+  pw=$T/lie.passwd
+  bin=$T/lie-bin
+  rm -f /tmp/pf-reapply.*
+  mkdir -p "$bin"
+  printf 'ssid_hex=%s\n' "$ha" > "$marker"
+  awk 'BEGIN { for (i = 0; i < 200; i++) printf "x" }' >> "$marker"
+  printf 'pf1007:x:%s:%s::/:/bin/false\n' "$ME" "$ME" > "$pw"
+  cat > "$bin/stat" << 'EOF'
+#!/bin/sh
+real=$(/usr/bin/stat "$@") || exit $?
+printf '%s\n' "$real" | awk -F: 'NF >= 5 { OFS = ":"; $(NF-2) = 10; print; next } { print }'
+EOF
+  chmod 755 "$bin/stat"
+  if ! extract_funcs "$funcs"; then
+    report 1 "$name" "funcs"
+    return
+  fi
+  got=$(PATH="$bin:$PATH" W=$log R=$marker PASSWD=$pw WANT_USER=pf1007 sh -c '. "$1"; read_req' sh "$funcs") || true
+  if [ -n "$got" ] || ! grep -qF 'marker is too large' "$log" || grep -qF "$ha" "$log"; then
+    report 1 "$name" "got=${got:-} log=$(cat "$log" 2>/dev/null)"
+    return
+  fi
+  report 0 "$name"
+}
+
+# Second lstat reports a different inode. The bytes would otherwise skip.
+marker_inode_race() {
+  name=marker-inode-race
+  funcs=$T/funcs-race.sh
+  marker=$T/race-marker
+  log=$T/race.log
+  pw=$T/race.passwd
+  bin=$T/race-bin
+  count=$T/race-count
+  rm -f /tmp/pf-reapply.*
+  mkdir -p "$bin"
+  printf 'ssid_hex=%s\n' "$ha" > "$marker"
+  printf 'pf1007:x:%s:%s::/:/bin/false\n' "$ME" "$ME" > "$pw"
+  echo 0 > "$count"
+  cat > "$bin/stat" << EOF
+#!/bin/sh
+n=\$(cat "$count" 2>/dev/null || echo 0)
+echo \$((n + 1)) > "$count"
+real=\$(/usr/bin/stat "\$@") || exit \$?
+if [ "\$n" = 0 ]; then
+  printf '%s\n' "\$real"
+else
+  printf '%s\n' "\$real" | awk -F: 'NF >= 5 { OFS = ":"; \$NF = \$NF + 1; print; next } { print }'
+fi
+EOF
+  chmod 755 "$bin/stat"
+  if ! extract_funcs "$funcs"; then
+    report 1 "$name" "funcs"
+    return
+  fi
+  got=$(PATH="$bin:$PATH" W=$log R=$marker PASSWD=$pw WANT_USER=pf1007 sh -c '. "$1"; read_req' sh "$funcs") || true
+  if [ -n "$got" ] || ! grep -qF 'marker changed while reading' "$log" || grep -qF "$ha" "$log"; then
+    report 1 "$name" "got=${got:-} log=$(cat "$log" 2>/dev/null)"
+    return
+  fi
+  report 0 "$name"
+}
+
+marker_mktemp_ignores_tmpdir
+marker_read_129_rejects
+marker_inode_race
 
 echo "reapply tests: $pass passed, $fail failed"
 [ "$fail" -eq 0 ] && [ "$pass" -gt 0 ]
