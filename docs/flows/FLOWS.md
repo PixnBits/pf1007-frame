@@ -567,3 +567,18 @@ wifi: unchanged
 files_saved: U-Boot env boot_slot only; config untouched
 toasts_errors: none. 11v ids per [R13]; layout = 11's footer pattern, mockup pending in v6.9
 ```
+
+## F29 Join the saved network that was picked
+Two saved networks are up for choice. The stronger one is already associated. The user picks the other. The frame joins that one.
+
+| step | screen_id | input | expected |
+|---|---|---|---|
+| 1 | 04 | pick the saved network that is not the stronger AP | 04 connected to the network that was picked |
+
+end_state:
+```
+final_screen: 04
+wifi: the picked network
+files_saved: both networks stay saved
+toasts_errors: none
+```

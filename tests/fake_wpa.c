@@ -20,7 +20,15 @@ typedef struct {
     char ssid[64];
     char psk[80];
     int open_net;
+    int disabled;
+    int dbm;
 } fake_net_t;
+
+typedef struct {
+    int used;
+    char ssid[64];
+    int dbm;
+} fake_dbm_t;
 
 struct fake_wpa {
     int fd;
@@ -52,6 +60,10 @@ struct fake_wpa {
     char log[FAKE_LOG];
     int loaded;
     char loaded_ssid[FAKE_NETS][64];
+    /* Test signal. Equal priority follows this, then the scan table, else -80. */
+    fake_dbm_t dbm_over[8];
+    /* 1: poll_reapply treats the marker as absent (plain reconfigure). */
+    int ignore_marker;
 };
 
 static const char k_scan[] =
@@ -295,31 +307,132 @@ static void reload_conf(fake_wpa_t *w) {
     fclose(f);
 }
 
-/* The block this apply added is the join target. A reboot (no previous
-   list) keeps the last saved block. An SSID that is still loaded and was
-   not newly added stays associated. */
-static const char *pick_ssid(const fake_wpa_t *w, char prev[][64], int nprev) {
-    int i, j;
-    const char *added = NULL;
-    if (!w) return NULL;
-    for (i = 0; i < w->loaded; i++) {
-        int seen = 0;
-        for (j = 0; j < nprev; j++) {
-            if (strcmp(prev[j], w->loaded_ssid[i]) == 0) {
-                seen = 1;
-                break;
+/* Signal from the canned scan. Unknown names are -80. A higher number is stronger. */
+static int scan_dbm(const char *ssid) {
+    const char *p;
+    size_t nlen;
+    if (!ssid || !ssid[0]) return -80;
+    nlen = strlen(ssid);
+    p = k_scan;
+    while ((p = strchr(p, '\n')) != NULL) {
+        const char *line = p + 1;
+        const char *tab;
+        int field = 0;
+        const char *sig = NULL;
+        const char *name = NULL;
+        if (!*line) break;
+        for (tab = line; *tab && *tab != '\n'; tab++) {
+            if (*tab == '\t') {
+                field++;
+                if (field == 2) sig = tab + 1;
+                if (field == 4) name = tab + 1;
             }
         }
-        if (!seen) added = w->loaded_ssid[i];
-    }
-    if (added) return added;
-    if (w->cur_ssid[0]) {
-        for (i = 0; i < w->loaded; i++) {
-            if (strcmp(w->loaded_ssid[i], w->cur_ssid) == 0) return w->cur_ssid;
+        if (name && sig) {
+            size_t n = strcspn(name, "\n");
+            if (n == nlen && memcmp(name, ssid, n) == 0) return atoi(sig);
         }
+        p = line;
     }
-    if (w->loaded > 0) return w->loaded_ssid[w->loaded - 1];
-    return NULL;
+    return -80;
+}
+
+static int net_dbm(const fake_wpa_t *w, const char *ssid) {
+    int i;
+    if (!w || !ssid) return -80;
+    for (i = 0; i < 8; i++) {
+        if (w->dbm_over[i].used && strcmp(w->dbm_over[i].ssid, ssid) == 0)
+            return w->dbm_over[i].dbm;
+    }
+    return scan_dbm(ssid);
+}
+
+/* Digits, then end or whitespace. 0abc and x0 are not ids. */
+static int decimal_id(const char *s, int *id) {
+    int v = 0;
+    if (!s || !id || *s < '0' || *s > '9') return 0;
+    while (*s >= '0' && *s <= '9') {
+        if (v > 1000000) return 0;
+        v = v * 10 + (*s - '0');
+        s++;
+    }
+    if (*s != 0 && *s != ' ' && *s != '\t') return 0;
+    *id = v;
+    return 1;
+}
+
+/* Marker is one line ssid_hex=<lowercase hex of 1..32 bytes>, or absent. */
+static int marker_ssid(fake_wpa_t *w, char *dst, size_t cap) {
+    FILE *f;
+    char line[160];
+    const char *hex;
+    size_t n = 0;
+    size_t i;
+    if (dst && cap) dst[0] = 0;
+    if (!w || w->ignore_marker || !w->reapply[0] || !dst || cap < 2) return 0;
+    f = fopen(w->reapply, "r");
+    if (!f) return 0;
+    if (!fgets(line, sizeof line, f)) {
+        fclose(f);
+        return 0;
+    }
+    fclose(f);
+    if (strncmp(line, "ssid_hex=", 9) != 0) return 0;
+    hex = line + 9;
+    while (hex[n] && hex[n] != '\n' && hex[n] != '\r') n++;
+    if (n < 2 || n > 64 || (n % 2) != 0) return 0;
+    for (i = 0; i < n; i++) {
+        char c = hex[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return 0;
+    }
+    decode_ssid(dst, cap, hex);
+    return strlen(dst) == n / 2;
+}
+
+static int loaded_has(const fake_wpa_t *w, const char *ssid) {
+    int i;
+    if (!w || !ssid) return 0;
+    for (i = 0; i < w->loaded; i++) {
+        if (strcmp(w->loaded_ssid[i], ssid) == 0) return 1;
+    }
+    return 0;
+}
+
+/* Reloading the file enables every block. Ids follow file order. */
+static void rebuild_enabled(fake_wpa_t *w) {
+    int i;
+    w->nnets = 0;
+    w->next_id = 0;
+    for (i = 0; i < w->loaded && w->nnets < FAKE_NETS; i++) {
+        fake_net_t *n = &w->nets[w->nnets];
+        memset(n, 0, sizeof *n);
+        n->id = w->next_id++;
+        n->used = 1;
+        n->disabled = 0;
+        snprintf(n->ssid, sizeof n->ssid, "%s", w->loaded_ssid[i]);
+        n->dbm = net_dbm(w, n->ssid);
+        w->nnets++;
+    }
+}
+
+static fake_net_t *strongest_enabled(fake_wpa_t *w) {
+    int i;
+    fake_net_t *best = NULL;
+    for (i = 0; i < w->nnets; i++) {
+        fake_net_t *n = &w->nets[i];
+        if (!n->used || n->disabled) continue;
+        if (!best || n->dbm > best->dbm || (n->dbm == best->dbm && n->id < best->id))
+            best = n;
+    }
+    return best;
+}
+
+static void disable_others(fake_wpa_t *w, const fake_net_t *keep) {
+    int i;
+    for (i = 0; i < w->nnets; i++) {
+        if (!w->nets[i].used) continue;
+        w->nets[i].disabled = (&w->nets[i] != keep);
+    }
 }
 
 static void note_assoc(fake_wpa_t *w, const char *ssid, int announce) {
@@ -339,10 +452,15 @@ static void note_assoc(fake_wpa_t *w, const char *ssid, int announce) {
     w->announced = 1;
 }
 
-/* announce=1 is the watcher: the client is waiting on CTRL-EVENT-CONNECTED.
-   announce=0 is a fresh supplicant. STATUS reports the association; no event. */
-static void apply_loaded(fake_wpa_t *w, char prev[][64], int nprev, int announce) {
-    const char *ssid;
+/* announce=1 is the watcher. announce=0 is a fresh supplicant: no marker, no event.
+   Equal priority associates the stronger enabled network. A marker names the
+   join and disables the others, including when that AP is weaker. The same
+   SSID already completed and still loaded is the shell skip: no rebuild, no event. */
+static void apply_loaded(fake_wpa_t *w, int announce) {
+    char mark[64];
+    int have_mark = 0;
+    fake_net_t *hit = NULL;
+    int i;
     if (!w || w->stay_down) return;
     if (announce && w->fault_fresh && w->mode == FAKE_WPA_WRONG) {
         w->fault_fresh = 0;
@@ -353,34 +471,37 @@ static void apply_loaded(fake_wpa_t *w, char prev[][64], int nprev, int announce
         w->fault_fresh = 0;
         return;
     }
-    ssid = pick_ssid(w, prev, nprev);
-    note_assoc(w, ssid, announce);
-}
-
-static void copy_loaded(const fake_wpa_t *w, char prev[][64], int *nprev) {
-    int i;
-    int n;
-    if (!w || !nprev) return;
-    n = w->loaded;
-    if (n > FAKE_NETS) n = FAKE_NETS;
-    for (i = 0; i < n; i++)
-        snprintf(prev[i], 64, "%s", w->loaded_ssid[i]);
-    *nprev = n;
+    if (announce) have_mark = marker_ssid(w, mark, sizeof mark);
+    if (have_mark && w->completed && strcmp(mark, w->cur_ssid) == 0 && loaded_has(w, w->cur_ssid))
+        return;
+    rebuild_enabled(w);
+    if (have_mark) {
+        for (i = 0; i < w->nnets; i++) {
+            if (w->nets[i].used && strcmp(w->nets[i].ssid, mark) == 0) {
+                hit = &w->nets[i];
+                break;
+            }
+        }
+    }
+    if (hit) {
+        disable_others(w, hit);
+        note_assoc(w, hit->ssid, announce);
+        return;
+    }
+    hit = strongest_enabled(w);
+    note_assoc(w, hit ? hit->ssid : NULL, announce);
 }
 
 static void poll_reapply(fake_wpa_t *w) {
     struct stat st;
-    char prev[FAKE_NETS][64];
-    int nprev = 0;
     if (!w->reapply[0]) return;
     if (stat(w->reapply, &st) != 0) return;
     if (w->have_re && st.st_mtime == w->re_sec && st.st_mtim.tv_nsec == w->re_nsec) return;
     w->have_re = 1;
     w->re_sec = st.st_mtime;
     w->re_nsec = st.st_mtim.tv_nsec;
-    copy_loaded(w, prev, &nprev);
     reload_conf(w);
-    apply_loaded(w, prev, nprev, 1);
+    apply_loaded(w, 1);
 }
 
 static void on_cmd(fake_wpa_t *w, char *buf) {
@@ -472,10 +593,19 @@ static void on_cmd(fake_wpa_t *w, char *buf) {
         return;
     }
     if (strncmp(buf, "SELECT_NETWORK", 14) == 0) {
-        int id = -1;
+        const char *p = buf + 14;
+        int id = 0;
         fake_net_t *net;
-        sscanf(buf, "SELECT_NETWORK %d", &id);
+        while (*p == ' ') p++;
+        if (!decimal_id(p, &id)) {
+            reply(w, "FAIL\n");
+            return;
+        }
         net = net_by_id(w, id);
+        if (!net || !net->ssid[0]) {
+            reply(w, "FAIL\n");
+            return;
+        }
         reply(w, "OK\n");
         if (w->stay_down) return;
         if (w->mode == FAKE_WPA_WRONG) {
@@ -485,11 +615,38 @@ static void on_cmd(fake_wpa_t *w, char *buf) {
             return;
         }
         if (w->mode == FAKE_WPA_SILENT) return;
-        w->completed = 1;
-        if (net && net->ssid[0]) snprintf(w->cur_ssid, sizeof w->cur_ssid, "%s", net->ssid);
-        else snprintf(w->cur_ssid, sizeof w->cur_ssid, "Smith Home");
-        event(w, "<3>CTRL-EVENT-CONNECTED - Connection to 02:00:00:00:00:01 completed\n");
-        w->announced = 1;
+        disable_others(w, net);
+        note_assoc(w, net->ssid, 1);
+        return;
+    }
+    if (strncmp(buf, "RECONFIGURE", 11) == 0) {
+        reply(w, "OK\n");
+        if (w->stay_down) return;
+        reload_conf(w);
+        rebuild_enabled(w);
+        {
+            fake_net_t *best = strongest_enabled(w);
+            note_assoc(w, best ? best->ssid : NULL, 1);
+        }
+        return;
+    }
+    if (strncmp(buf, "ENABLE_NETWORK", 14) == 0) {
+        const char *p = buf + 14;
+        int id = 0;
+        int i;
+        while (*p == ' ') p++;
+        if (strncmp(p, "all", 3) == 0 && (p[3] == 0 || p[3] == ' ' || p[3] == '\t')) {
+            for (i = 0; i < w->nnets; i++)
+                if (w->nets[i].used) w->nets[i].disabled = 0;
+            reply(w, "OK\n");
+            return;
+        }
+        if (!decimal_id(p, &id) || !net_by_id(w, id)) {
+            reply(w, "FAIL\n");
+            return;
+        }
+        net_by_id(w, id)->disabled = 0;
+        reply(w, "OK\n");
         return;
     }
     if (strncmp(buf, "STATUS", 6) == 0) {
@@ -506,7 +663,7 @@ static void on_cmd(fake_wpa_t *w, char *buf) {
         }
         return;
     }
-    if (strncmp(buf, "REMOVE_NETWORK", 14) == 0 || strncmp(buf, "ENABLE_NETWORK", 14) == 0 ||
+    if (strncmp(buf, "REMOVE_NETWORK", 14) == 0 ||
         strncmp(buf, "DISABLE_NETWORK", 15) == 0 || strncmp(buf, "DISCONNECT", 10) == 0) {
         if (strncmp(buf, "DISCONNECT", 10) == 0 || strncmp(buf, "REMOVE_NETWORK", 14) == 0) {
             w->completed = 0;
@@ -623,21 +780,64 @@ void fake_wpa_disconnect(fake_wpa_t *w) {
 }
 
 void fake_wpa_reboot(fake_wpa_t *w) {
-    char prev[FAKE_NETS][64];
-    int nprev = 0;
     if (!w) return;
-    memset(prev, 0, sizeof prev);
-    /* A new supplicant. A saved block comes back associated. No file does not. */
+    /* A new supplicant. A saved block comes back associated. No file does not.
+       The marker is not read. Equal priority picks the stronger AP. */
     w->stay_down = 0;
     w->fault_fresh = 0;
     reload_conf(w);
     if (w->loaded > 0) {
-        apply_loaded(w, prev, nprev, 0);
+        apply_loaded(w, 0);
         return;
     }
     w->completed = 0;
     w->cur_ssid[0] = 0;
     event(w, "<3>CTRL-EVENT-DISCONNECTED\n");
+}
+
+void fake_wpa_set_dbm(fake_wpa_t *w, const char *ssid, int dbm) {
+    int i;
+    int slot = -1;
+    if (!w || !ssid || !ssid[0] || strlen(ssid) > 32) return;
+    for (i = 0; i < 8; i++) {
+        if (w->dbm_over[i].used && strcmp(w->dbm_over[i].ssid, ssid) == 0) {
+            w->dbm_over[i].dbm = dbm;
+            slot = i;
+            break;
+        }
+        if (slot < 0 && !w->dbm_over[i].used) slot = i;
+    }
+    if (slot >= 0 && !w->dbm_over[slot].used) {
+        w->dbm_over[slot].used = 1;
+        snprintf(w->dbm_over[slot].ssid, sizeof w->dbm_over[slot].ssid, "%s", ssid);
+        w->dbm_over[slot].dbm = dbm;
+    }
+    for (i = 0; i < w->nnets; i++) {
+        if (w->nets[i].used && strcmp(w->nets[i].ssid, ssid) == 0)
+            w->nets[i].dbm = dbm;
+    }
+}
+
+void fake_wpa_ignore_marker(fake_wpa_t *w, int on) {
+    if (!w) return;
+    w->ignore_marker = on ? 1 : 0;
+}
+
+int fake_wpa_net_count(const fake_wpa_t *w) { return w ? w->nnets : 0; }
+
+const char *fake_wpa_net_ssid(const fake_wpa_t *w, int index) {
+    if (!w || index < 0 || index >= w->nnets || !w->nets[index].used) return "";
+    return w->nets[index].ssid;
+}
+
+int fake_wpa_net_disabled(const fake_wpa_t *w, int index) {
+    if (!w || index < 0 || index >= w->nnets || !w->nets[index].used) return 0;
+    return w->nets[index].disabled ? 1 : 0;
+}
+
+const char *fake_wpa_current_ssid(const fake_wpa_t *w) {
+    if (!w || !w->completed) return "";
+    return w->cur_ssid;
 }
 
 void fake_wpa_close(fake_wpa_t *w) {

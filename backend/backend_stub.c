@@ -60,6 +60,11 @@ int be_wifi_saved(const char *ssid) {
     return 0;
 }
 
+int be_wifi_last_mismatch(char *buf, size_t n) {
+    if (buf && n) buf[0] = 0;
+    return -1;
+}
+
 void be_wifi_refresh(void) {}
 
 be_status_t be_sources_list(be_source_t *out, int cap, int *n) {

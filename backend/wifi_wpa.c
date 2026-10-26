@@ -169,6 +169,10 @@ int be_wifi_saved(const char *ssid) {
     return pf_wpa_saved(wpa(), ssid);
 }
 
+int be_wifi_last_mismatch(char *buf, size_t n) {
+    return pf_wpa_other_ssid(wpa(), buf, n);
+}
+
 void be_wifi_refresh(void) {
     pf_wpa_refresh(wpa());
 }

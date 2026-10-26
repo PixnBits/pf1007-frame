@@ -90,7 +90,7 @@ for a in "$@"; do
   case $a in
     status|reconfigure|list_networks|remove_network) cmd=$a ;;
     all) [ "$cmd" = remove_network ] && rmall=1 ;;
-    get_network) cmd=$a; expect_id=1 ;;
+    get_network|select_network) cmd=$a; expect_id=1 ;;
   esac
 done
 case $cmd in
@@ -104,7 +104,9 @@ case $cmd in
     if [ -n "${RECONF_FAIL:-}" ] || { [ -n "${RECONF_FAIL_FILE:-}" ] && [ -f "$RECONF_FAIL_FILE" ]; }; then
       printf '%s\n' FAIL
     else
-      if [ -z "${RECONF_STUCK:-}" ] && [ -n "${LIST_FILE:-}" ]; then
+      if [ -n "${NETS_DIR:-}" ]; then
+        : > "$NETS_DIR/disabled"
+      elif [ -z "${RECONF_STUCK:-}" ] && [ -n "${LIST_FILE:-}" ]; then
         printf '%s\n' 'network id / ssid / bssid / flags' '# list-sentinel' > "$LIST_FILE"
       fi
       printf '%s\n' OK
@@ -125,9 +127,41 @@ case $cmd in
     ;;
   get_network)
     # Quoted text or bare hex, as written. No extra quoting.
-    if [ "$field" = ssid ] && [ -n "$netid" ] && [ -n "${GET_SSID_FILE:-}" ] && [ -f "$GET_SSID_FILE" ]; then
+    if [ "$field" = ssid ] && [ -n "$netid" ] && [ -n "${NETS_DIR:-}" ] && [ -f "$NETS_DIR/$netid" ]; then
+      cat "$NETS_DIR/$netid"
+    elif [ "$field" = ssid ] && [ -n "$netid" ] && [ -n "${GET_SSID_FILE:-}" ] && [ -f "$GET_SSID_FILE" ]; then
       cat "$GET_SSID_FILE"
     fi
+    ;;
+  select_network)
+    if [ -n "${NETS_DIR:-}" ] && [ -n "$netid" ]; then
+      printf '%s\n' "$netid" >> "$NETS_DIR/selected"
+      : > "$NETS_DIR/disabled"
+      if [ -n "${LIST_FILE:-}" ] && [ -f "$LIST_FILE" ]; then
+        while IFS= read -r line || [ -n "$line" ]; do
+          case $line in
+            [0-9]*)
+              lid=${line%%[!0-9]*}
+              tail=${line#"$lid"}
+              okid=1
+              if [ -n "$tail" ]; then
+                c=${tail%"${tail#?}"}
+                oc=$(printf '%s' "$c" | od -An -tu1)
+                oc=$(printf '%s' "$oc" | tr -d ' ')
+                case $oc in
+                  32|9) ;;
+                  *) okid= ;;
+                esac
+              fi
+              if [ -n "$okid" ] && [ "$lid" != "$netid" ]; then
+                printf '%s\n' "$lid" >> "$NETS_DIR/disabled"
+              fi
+              ;;
+          esac
+        done < "$LIST_FILE"
+      fi
+    fi
+    printf '%s\n' OK
     ;;
 esac
 exit 0
@@ -207,6 +241,7 @@ run_case() {
   logmark=$5
   reb=${6--}
   getb=${7--}
+  unset NETS_DIR
   [ "$logmark" = - ] && logmark=
   SB=$(mktemp -d "$T/c.XXXXXX") || { report 1 "$name" "mktemp"; return; }
   why=
@@ -467,6 +502,9 @@ run_case() {
   fi
   if [ "$mode" = link ] && ! grep -q 'get_network 0 ssid' "$SB/cli.log"; then
     why="$why no-get-network"
+  fi
+  if grep -q 'select_network' "$SB/cli.log"; then
+    why="$why select"
   fi
   if [ "$expect" = yes ]; then
     grep -q 'reconfigure' "$SB/cli.log" || why="$why no-reconfigure"
@@ -755,6 +793,227 @@ timeout_missing_once() {
 }
 timeout_missing_once
 c_marker_e2e
+
+# NETS_DIR keeps list_networks across reconfigure. get_network <id> ssid is $NETS_DIR/<id>.
+# Status is DISCONNECTED, so the skip guard does not hide select_network.
+start_pick() {
+  SB=$(mktemp -d "$T/p.XXXXXX") || return 1
+  mkdir -p "$SB/nets"
+  : > "$SB/nets/disabled"
+  : > "$SB/nets/selected"
+  : > "$SB/wifi.conf"
+  : > "$SB/cli.log"
+  write_net "$SB/gen-body" placeholder-ssid
+  write_net "$SB/old" placeholder-other
+  cp "$SB/old" "$SB/wpa.conf"
+  cp "$SB/old" "$SB/wpa.conf.prev"
+  printf '%s\n' 'wpa_state=DISCONNECTED' > "$SB/status"
+  printf '%s' "$1" > "$SB/wpa-reapply"
+  printf '%s' "$2" > "$SB/list_networks"
+  GEN_RC=0
+  RECONF_FAIL=
+  RECONF_FAIL_FILE=
+  RECONF_STUCK=
+  unset GEN_REAL
+  NETS_DIR=$SB/nets
+  CLI_LOG=$SB/cli.log
+  STATUS_FILE=$SB/status
+  LIST_FILE=$SB/list_networks
+  GEN_BODY=$SB/gen-body
+  export NETS_DIR CLI_LOG STATUS_FILE LIST_FILE GEN_BODY GEN_RC
+  if ! python3 -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1])' "$SB/wlan0"; then
+    return 1
+  fi
+  if ! rewrite "$PROP"; then
+    return 1
+  fi
+  {
+    echo '#!/bin/sh'
+    echo "W=$SB/wifi.log"
+    echo "C=$SB/wpa.conf"
+    echo "up() { n=\$(cat \"$SB/ticks\" 2>/dev/null || echo 0); n=\$((n + 10)); echo \"\$n\" > \"$SB/ticks\"; echo \"\$n\"; }"
+    echo 'wst() { printf "wst %s\n" "$1" >> "$W"; }'
+    echo '('
+    cat "$SB/section.sh"
+    echo "echo \$! > $SB/pid"
+  } > "$SB/run.sh"
+  sh -n "$SB/run.sh" || return 1
+  sh "$SB/run.sh" > "$SB/runner.out" 2>&1 || true
+  return 0
+}
+
+stop_pick() {
+  pid=
+  if [ -f "$SB/pid" ]; then
+    pid=$(cat "$SB/pid")
+    case $pid in
+      ''|*[!0-9]*) pid= ;;
+      *) PIDS="$PIDS $pid"; kill "$pid" 2>/dev/null ;;
+    esac
+  fi
+}
+
+wait_rc() {
+  i=0
+  while [ "$i" -lt 8 ]; do
+    if [ -f "$SB/wifi.log" ] && [ "$(grep -c 'wpa-gen rc=0' "$SB/wifi.log" || true)" -ge "$1" ]; then
+      return 0
+    fi
+    sleep 1
+    i=$((i + 1))
+  done
+  return 1
+}
+
+# $1 name  $2 marker bytes  $3 list body  $4 expected select id (or "-" for none)
+# Remaining args are id then get_network stdout, repeated.
+pick_one() {
+  name=$1
+  marker=$2
+  list=$3
+  want=$4
+  shift 4
+  why=
+  if ! start_pick "$marker" "$list"; then
+    report 1 "$name" "start"
+    unset NETS_DIR
+    return
+  fi
+  while [ "$#" -ge 2 ]; do
+    printf '%s' "$2" > "$SB/nets/$1"
+    shift 2
+  done
+  sleep 1
+  bump_r "$SB/wpa-reapply"
+  if ! wait_rc 1; then
+    why="rc"
+  fi
+  sleep 1
+  stop_pick
+  if [ "$want" = - ]; then
+    if grep -q 'select_network' "$SB/cli.log" || grep -q 'reapply select' "$SB/wifi.log"; then
+      why="$why select"
+    fi
+    if ! grep -q 'reconfigure' "$SB/cli.log"; then
+      why="$why no-reconfigure"
+    fi
+  else
+    # "select_network 1" is a prefix of "select_network 10". Count a trailing boundary.
+    nsel=$(grep -E 'select_network '"$want"'([^0-9]|$)' "$SB/cli.log" | wc -l | tr -d ' ')
+    if [ "$nsel" != 1 ]; then
+      why="$why nsel=$nsel"
+    fi
+    if ! grep -q "reapply select id=$want " "$SB/wifi.log"; then
+      why="$why log"
+    fi
+  fi
+  unset NETS_DIR
+  if [ -n "$why" ]; then
+    report 1 "$name" "$why"
+    printf 'wifi.log:\n' 
+    cat "$SB/wifi.log" 2>/dev/null || true
+    printf 'cli.log:\n'
+    cat "$SB/cli.log" 2>/dev/null || true
+  else
+    report 0 "$name"
+  fi
+}
+
+lab_hex=$(hex_of 'pf1007-lab')
+guest_hex=$(hex_of 'example-guest')
+space_a='pf1007 lab'
+space_b='example guest'
+space_ah=$(hex_of "$space_a")
+space_bh=$(hex_of "$space_b")
+q_inner=$(printf '"a\\"b"')
+q_inner=${q_inner#\"}
+q_inner=${q_inner%\"}
+q_hex=$(hex_of "$q_inner")
+utf_inner=$(printf 'caf\303\251')
+utf_hex=$(hex_of "$utf_inner")
+
+list_two=$(printf 'network id / ssid / bssid / flags\n0\t%s\n1\t%s\n' "\"$space_a\"" "\"$space_b\"")
+pick_one select-quoted-space "$(mark "$space_bh")" "$list_two" 1 \
+  0 "$(printf '"%s"\n' "$space_a")" \
+  1 "$(printf '"%s"\n' "$space_b")"
+
+list_q=$(printf 'network id / ssid / bssid / flags\n0\tquoted\n')
+pick_one select-quote-backslash "$(mark "$q_hex")" "$list_q" 0 \
+  0 "$(printf '"a\\"b"\n')"
+
+list_u=$(printf 'network id / ssid / bssid / flags\n0\tutf\n')
+pick_one select-non-ascii "$(mark "$utf_hex")" "$list_u" 0 \
+  0 "$(printf '"%s"\n' "$utf_inner")"
+
+list_b=$(printf 'network id / ssid / bssid / flags\n0\thex\n')
+pick_one select-bare-hex "$(mark "$guest_hex")" "$list_b" 0 \
+  0 "$(printf '%s\n' "$guest_hex")"
+
+list_p=$(printf 'network id / ssid / bssid / flags\n1\tlab\n10\tguest\n')
+pick_one select-not-prefix "$(mark "$guest_hex")" "$list_p" 10 \
+  1 "$(printf '"%s"\n' 'pf1007-lab')" \
+  10 "$(printf '"%s"\n' 'example-guest')"
+
+list_d=$(printf 'network id / ssid / bssid / flags\n0abc\tbad\nx0\tbad\n2\tguest\n')
+pick_one select-id-decimal "$(mark "$guest_hex")" "$list_d" 2 \
+  2 "$(printf '"%s"\n' 'example-guest')" \
+  0abc "$(printf '"%s"\n' 'pf1007-lab')" \
+  x0 "$(printf '"%s"\n' 'pf1007-lab')"
+
+pick_one select-malformed-no-select "$(printf 'ssid_hex=zz\n')" \
+  "$(printf 'network id / ssid / bssid / flags\n0\tlab\n')" - \
+  0 "$(printf '"%s"\n' 'pf1007-lab')"
+
+# select disables the other id; an empty marker reconfigures and re-enables it.
+revert_reenables() {
+  name=select-revert-reenables
+  list=$(printf 'network id / ssid / bssid / flags\n0\tlab\n1\tguest\n')
+  why=
+  if ! start_pick "$(mark "$guest_hex")" "$list"; then
+    report 1 "$name" "start"
+    unset NETS_DIR
+    return
+  fi
+  printf '"%s"\n' 'pf1007-lab' > "$SB/nets/0"
+  printf '"%s"\n' 'example-guest' > "$SB/nets/1"
+  sleep 1
+  bump_r "$SB/wpa-reapply"
+  if ! wait_rc 1; then
+    why="rc1"
+  fi
+  sleep 1
+  if ! grep -q '^0$' "$SB/nets/disabled"; then
+    why="$why disabled"
+  fi
+  : > "$SB/wpa-reapply"
+  bump_r "$SB/wpa-reapply"
+  if ! wait_rc 2; then
+    why="$why rc2"
+  fi
+  sleep 1
+  stop_pick
+  nsel=$(grep -E 'select_network 1([^0-9]|$)' "$SB/cli.log" | wc -l | tr -d ' ')
+  if [ "$nsel" != 1 ]; then
+    why="$why nsel=$nsel"
+  fi
+  if [ -s "$SB/nets/disabled" ]; then
+    why="$why still-disabled"
+  fi
+  nrec=$(grep -c 'reconfigure' "$SB/cli.log" || true)
+  if [ "$nrec" -lt 2 ]; then
+    why="$why reconf=$nrec"
+  fi
+  unset NETS_DIR
+  if [ -n "$why" ]; then
+    report 1 "$name" "$why"
+    cat "$SB/wifi.log" 2>/dev/null || true
+    cat "$SB/cli.log" 2>/dev/null || true
+    printf 'disabled:'; cat "$SB/nets/disabled" 2>/dev/null || true
+  else
+    report 0 "$name"
+  fi
+}
+revert_reenables
 
 echo "reapply tests: $pass passed, $fail failed"
 [ "$fail" -eq 0 ] && [ "$pass" -gt 0 ]

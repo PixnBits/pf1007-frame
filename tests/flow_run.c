@@ -56,6 +56,8 @@ static time_t g_wall;
 static int g_deny;
 static int g_hold_clock;
 static int g_resolv_written;
+/* CONNECTED was seen. resolv is written only after phase 1 has snapped it. */
+static int g_resolv_arm;
 static int g_dns_port;
 static pf_mock *g_mock;
 static unsigned char *g_jpeg;
@@ -286,14 +288,22 @@ static void turn(void) {
     pf_app_wake_drain();
     fake_wpa_serve(g_wpa);
     pf_app_wpa_drain();
-    if (fake_wpa_take_connected(g_wpa)) {
-        /* The client snapped the absent file inside the drain above. */
-        pf_app_wpa_drain();
+    if (fake_wpa_take_connected(g_wpa))
+        g_resolv_arm = 1;
+    /* Phase 1 snaps resolv when STATUS names the requested SSID. A
+       CONNECTED event can arrive one turn earlier (scan still in flight,
+       or the event before that STATUS). Writing here, before the snap,
+       makes the later snap look unchanged and the join waits 20 s.
+       DHCP in this harness is the write after that snap. */
+    if (g_resolv_arm && be_wifi_connect_phase() >= 1) {
+        g_resolv_arm = 0;
         write_resolv();
         /* The product gate does not step the clock. Flows that reach
            sources need a wall at or after the build instant. F08 keeps
            the certificate check waiting via `fault clock not_set`. */
         if (!g_hold_clock) g_wall = (time_t)PF_SOURCE_DATE_EPOCH + 86400;
+    } else if (g_resolv_arm && !be_wifi_connect_busy()) {
+        g_resolv_arm = 0;
     }
 }
 
@@ -2509,6 +2519,153 @@ int flow_stale_key_ui(char *why, size_t cap) {
     return 0;
 }
 
+/* pf1007-lab is the stronger AP. example-guest is saved and weaker.
+   The marker selects example-guest. */
+static int flow_pick_weaker(const flow_t *f, char *why, size_t cap) {
+    int i;
+    int on = 0;
+    char ssid[64];
+    be_status_t st;
+    if (world_open(f) != 0) {
+        snprintf(why, cap, "world setup failed");
+        return 1;
+    }
+    boot_ui();
+    fake_wpa_set_dbm(g_wpa, "pf1007-lab", -30);
+    fake_wpa_set_dbm(g_wpa, "example-guest", -70);
+    if (be_wifi_connect("pf1007-lab", "example-pass-123") != BE_OK) {
+        snprintf(why, cap, "lab connect");
+        return 1;
+    }
+    st = BE_ERR;
+    for (i = 0; i < 80; i++) {
+        pump_ms(50);
+        if (be_wifi_connect_take(&st)) {
+            if (st != BE_OK) {
+                snprintf(why, cap, "lab join %d", (int)st);
+                return 1;
+            }
+            break;
+        }
+        if (be_wifi_link_up()) break;
+    }
+    if (!be_wifi_link_up()) {
+        snprintf(why, cap, "lab link down");
+        return 1;
+    }
+    ssid[0] = 0;
+    be_wifi_status(&on, ssid, sizeof ssid);
+    if (!on || strcmp(ssid, "pf1007-lab") != 0) {
+        snprintf(why, cap, "lab status %s", ssid);
+        return 1;
+    }
+    if (be_wifi_connect("example-guest", "example-pass-123") != BE_OK) {
+        snprintf(why, cap, "guest connect");
+        return 1;
+    }
+    st = BE_ERR;
+    for (i = 0; i < 80; i++) {
+        pump_ms(50);
+        if (be_wifi_connect_take(&st)) {
+            if (st != BE_OK) {
+                snprintf(why, cap, "guest join %d", (int)st);
+                return 1;
+            }
+            break;
+        }
+    }
+    if (st != BE_OK || !be_wifi_link_up()) {
+        snprintf(why, cap, "guest link %d", (int)st);
+        return 1;
+    }
+    ssid[0] = 0;
+    on = 0;
+    be_wifi_status(&on, ssid, sizeof ssid);
+    if (!on || strcmp(ssid, "example-guest") != 0) {
+        snprintf(why, cap, "guest status %s", ssid);
+        return 1;
+    }
+    if (!be_wifi_saved("pf1007-lab") || !be_wifi_saved("example-guest")) {
+        snprintf(why, cap, "saved networks dropped");
+        return 1;
+    }
+    return 0;
+}
+
+int flow_other_network_ui(char *why, size_t cap) {
+    flow_t dummy;
+    struct sigaction sa;
+    int i;
+    char title[160];
+    char body[240];
+    const char *t;
+    const char *b;
+    if (!why || cap == 0) return 1;
+    why[0] = 0;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_alarm;
+    sigaction(SIGALRM, &sa, NULL);
+    alarm(90);
+    memset(&dummy, 0, sizeof dummy);
+    if (world_open(&dummy) != 0) {
+        snprintf(why, cap, "world setup failed");
+        return 1;
+    }
+    boot_ui();
+    fake_wpa_set_dbm(g_wpa, "pf1007-lab", -30);
+    fake_wpa_set_dbm(g_wpa, "example-guest", -70);
+    if (be_wifi_connect("pf1007-lab", "example-pass-123") != BE_OK) {
+        snprintf(why, cap, "lab connect");
+        return 1;
+    }
+    for (i = 0; i < 80; i++) {
+        be_status_t st = BE_ERR;
+        pump_ms(50);
+        if (be_wifi_connect_take(&st)) {
+            if (st != BE_OK) {
+                snprintf(why, cap, "lab join %d", (int)st);
+                return 1;
+            }
+            break;
+        }
+        if (be_wifi_link_up()) break;
+    }
+    if (!be_wifi_link_up()) {
+        snprintf(why, cap, "lab link down");
+        return 1;
+    }
+    fake_wpa_ignore_marker(g_wpa, 1);
+    pf_app_test_join("example-guest", "example-pass-123");
+    pump_ms(8000);
+    if (strcmp(cur_screen(), "04e-wifi-wrong-password") != 0) {
+        snprintf(why, cap, "screen %s", cur_screen());
+        return 1;
+    }
+    t = pf_app_test_text("title");
+    snprintf(title, sizeof title, "%s", t ? t : "");
+    b = pf_app_test_text("msg.body[0]");
+    snprintf(body, sizeof body, "%s", b ? b : "");
+    if (strcmp(title, "Connected to a different network") != 0) {
+        snprintf(why, cap, "title %s", title);
+        return 1;
+    }
+    if (!strstr(body, "pf1007-lab") || !strstr(body, "example-guest")) {
+        snprintf(why, cap, "body %s", body);
+        return 1;
+    }
+    if (strstr(title, "password") || strstr(body, "password")) {
+        snprintf(why, cap, "password copy");
+        return 1;
+    }
+    t = pf_app_test_text("msg.title");
+    if (t && t[0]) {
+        snprintf(why, cap, "msg.title %s", t);
+        return 1;
+    }
+    alarm(0);
+    return 0;
+}
+
 int flow_run_one(const flow_t *f, int branch, char *why, size_t cap) {
     int idx[FLOW_STEPS];
     int nsteps, i;
@@ -2550,6 +2707,8 @@ int flow_run_one(const flow_t *f, int branch, char *why, size_t cap) {
         sigaction(SIGALRM, &sa, NULL);
     }
     alarm(180);
+    if (flow_num(f) == 29)
+        return flow_pick_weaker(f, why, cap);
     if (world_open(f) != 0) {
         snprintf(why, cap, "world setup failed");
         return 1;

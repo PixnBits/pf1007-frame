@@ -75,6 +75,10 @@ typedef struct {
     int saw_sae_pw;
     int adds;
     int idle_completed;
+    /* While selected, the next status_other_n COMPLETED replies use this SSID.
+       n < 0 stays on it. n == 0 is off. A reply before selected does not count. */
+    char status_other[64];
+    int status_other_n;
     char last_psk[300];
     char last_key_mgmt[160];
     char last_ssid[160];
@@ -645,6 +649,10 @@ static void mock_serve(mock_t *m) {
         if ((m->selected || m->idle_completed) && m->mode == M_OK) {
             char msg[192];
             const char *ssid = g_join_ssid[0] ? g_join_ssid : "unit-test-ssid";
+            if (m->selected && m->status_other[0] && m->status_other_n != 0) {
+                ssid = m->status_other;
+                if (m->status_other_n > 0) m->status_other_n--;
+            }
             snprintf(msg, sizeof msg, "wpa_state=COMPLETED\nssid=%s\nid=0\n", ssid);
             mock_reply(m, msg);
         } else
@@ -1065,6 +1073,95 @@ static void test_resolv_timeout(const char *root) {
     CHECK(pf_wpa_connect_take(w, &st) == 1 && st == BE_UNREACHABLE);
     CHECK(!creds_exist(cfg));
     CHECK(pf_network_up_count() == ups);
+    pf_wpa_free(w);
+    mock_close(&mock);
+}
+
+/* A COMPLETED STATUS for another SSID that never changes fails at the grace,
+   not after the 20 s address wait. */
+static void test_other_network_persistent(const char *root) {
+    char cfg[160], run[160], ctrl[180], resolv[180];
+    mock_t mock;
+    pf_wpa_t *w;
+    int64_t now = 1100000;
+    int i;
+    be_status_t st = BE_OK;
+    snprintf(cfg, sizeof cfg, "%s/other", root);
+    snprintf(run, sizeof run, "%s/other-run", root);
+    snprintf(ctrl, sizeof ctrl, "%s/other.sock", root);
+    snprintf(resolv, sizeof resolv, "%s/other.resolv", root);
+    mkdir(cfg, 0755);
+    mkdir(run, 0750);
+    config_dir(cfg);
+    CHECK(mock_bind(&mock, ctrl) == 0);
+    snprintf(mock.status_other, sizeof mock.status_other, "%s", "pf1007-lab");
+    mock.status_other_n = -1;
+    w = pf_wpa_new();
+    wpa_paths(w, ctrl, run, resolv);
+    CHECK(connect_checked(w, "example-guest", k_secret, now) == BE_OK);
+    for (i = 0; i < 30; i++) {
+        mock_serve(&mock);
+        pump_checked(w, now);
+    }
+    CHECK(pf_wpa_connect_busy(w) == 1);
+    CHECK(pf_wpa_connect_phase(w) == 0);
+    CHECK(pf_wpa_connect_take(w, &st) == 0);
+    CHECK(pf_wpa_next_ms(w, now + 3999) == 1);
+    for (i = 0; i < 6; i++) {
+        mock_serve(&mock);
+        pump_checked(w, now + 3999);
+    }
+    CHECK(pf_wpa_connect_busy(w) == 1);
+    CHECK(pf_wpa_connect_take(w, &st) == 0);
+    for (i = 0; i < 8; i++) {
+        mock_serve(&mock);
+        pump_checked(w, now + 4000);
+        if (!pf_wpa_connect_busy(w)) break;
+    }
+    CHECK(pf_wpa_connect_take(w, &st) == 1 && st == BE_OTHER_NETWORK);
+    CHECK(st != BE_UNREACHABLE);
+    CHECK(!creds_exist(cfg));
+    pf_wpa_free(w);
+    mock_close(&mock);
+}
+
+/* The first COMPLETED SSID can be the previous network. A later STATUS for
+   the request, still inside the grace, is a successful join. */
+static void test_other_network_transient(const char *root) {
+    char cfg[160], run[160], ctrl[180], resolv[180];
+    mock_t mock;
+    pf_wpa_t *w;
+    int64_t now = 1200000;
+    int i;
+    be_status_t st = BE_OK;
+    snprintf(cfg, sizeof cfg, "%s/trans", root);
+    snprintf(run, sizeof run, "%s/trans-run", root);
+    snprintf(ctrl, sizeof ctrl, "%s/trans.sock", root);
+    snprintf(resolv, sizeof resolv, "%s/trans.resolv", root);
+    mkdir(cfg, 0755);
+    mkdir(run, 0750);
+    config_dir(cfg);
+    CHECK(mock_bind(&mock, ctrl) == 0);
+    snprintf(mock.status_other, sizeof mock.status_other, "%s", "pf1007-lab");
+    mock.status_other_n = 1;
+    w = pf_wpa_new();
+    wpa_paths(w, ctrl, run, resolv);
+    CHECK(connect_checked(w, "example-guest", k_secret, now) == BE_OK);
+    for (i = 0; i < 30; i++) {
+        mock_serve(&mock);
+        pump_checked(w, now);
+        if (pf_wpa_connect_phase(w) == 1) break;
+    }
+    CHECK(pf_wpa_connect_phase(w) == 1);
+    CHECK(pf_wpa_connect_busy(w) == 1);
+    write_resolv(resolv, "nameserver 192.0.2.1\n");
+    for (i = 0; i < 16; i++) {
+        mock_serve(&mock);
+        pump_checked(w, now);
+        if (!pf_wpa_connect_busy(w)) break;
+    }
+    CHECK(pf_wpa_connect_take(w, &st) == 1 && st == BE_OK);
+    CHECK(pf_wpa_link_up(w) == 1);
     pf_wpa_free(w);
     mock_close(&mock);
 }
@@ -2797,6 +2894,8 @@ void test_wpa(int *n, int *fail) {
     test_scan_and_connect(root);
     test_wrong_and_missing(root);
     test_resolv_timeout(root);
+    test_other_network_persistent(root);
+    test_other_network_transient(root);
     test_absent_and_timeout(root);
     test_ctrl_hardening(root);
     test_psk_pbkdf2_kat(root);

@@ -87,6 +87,9 @@ const char *pf_wpa_ctrl_path(const pf_wpa_t *w);
 int pf_wpa_already(const pf_wpa_t *w, const char *ssid);
 /* 1 when wifi.conf has this SSID. */
 int pf_wpa_saved(const pf_wpa_t *w, const char *ssid);
+/* Printable SSID from the last COMPLETED STATUS that was not the request.
+   0 copies it. -1 leaves buf empty when there is none or a byte is not printable. */
+int pf_wpa_other_ssid(const pf_wpa_t *w, char *buf, size_t n);
 /* Queue one STATUS when the command socket is open. */
 void pf_wpa_refresh(pf_wpa_t *w);
 

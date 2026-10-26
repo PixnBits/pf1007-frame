@@ -2558,6 +2558,18 @@ static const char *fail_body(int line) {
         if (line == 1) return "Try again in a moment.";
         return "";
     }
+    if (g_fail_st == BE_OTHER_NETWORK) {
+        char other[64];
+        const char *which = "another";
+        if (line != 0) return "";
+        other[0] = 0;
+        if (be_wifi_last_mismatch(other, sizeof other) == 0 && other[0])
+            which = other;
+        snprintf(g_wifi_line, sizeof g_wifi_line,
+                 "The frame connected to a different network (%s), not \xe2\x80\x9c%s\xe2\x80\x9d.",
+                 which, g_ssid);
+        return g_wifi_line;
+    }
     return NULL;
 }
 
@@ -2618,6 +2630,10 @@ static const char *wifi_text(const char *name, const char *layout_text) {
         if (g_fail_st == BE_SETUP && strcmp(name, "title") == 0)
             return "Couldn’t set up Wi-Fi";
         if (g_fail_st == BE_SETUP && strcmp(name, "msg.title") == 0) return "";
+        if (g_fail_st == BE_OTHER_NETWORK && strcmp(name, "title") == 0)
+            return "Connected to a different network";
+        if (g_fail_st == BE_OTHER_NETWORK && strcmp(name, "msg.title") == 0)
+            return "";
         if (strcmp(name, "msg.body[0]") == 0) {
             body = fail_body(0);
             if (body) return body;

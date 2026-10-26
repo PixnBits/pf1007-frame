@@ -6,7 +6,9 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 
 /* Serve between send and recv. A blocking recv before serve never returns. */
@@ -145,5 +147,94 @@ void test_fake_wpa(int *n, int *fail) {
     CHECK(strstr(buf, "wpa_state=COMPLETED") != NULL);
     (void)hex;
     fake_wpa_close(w);
+
+    /* Equal priority follows signal. A marker or SELECT_NETWORK joins that id
+       and disables the others until reconfigure. */
+    {
+        char dir2[] = "/tmp/pf1007-fakewpa2-XXXXXX";
+        char ctrl2[160], conf2[160], re2[160];
+        const char *psk =
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        const char *lab = "7066313030372d6c6162";
+        const char *guest = "6578616d706c652d6775657374";
+        struct timespec ts[2];
+        int i;
+        CHECK(mkdtemp(dir2) != NULL);
+        snprintf(ctrl2, sizeof ctrl2, "%s/wlan0", dir2);
+        snprintf(conf2, sizeof conf2, "%s/wifi.conf", dir2);
+        snprintf(re2, sizeof re2, "%s/wpa-reapply", dir2);
+        w = fake_wpa_open(ctrl2, conf2, re2);
+        CHECK(w != NULL);
+        if (w) {
+            fake_wpa_set_dbm(w, "pf1007-lab", -70);
+            fake_wpa_set_dbm(w, "example-guest", -30);
+            f = fopen(conf2, "w");
+            CHECK(f != NULL);
+            if (f) {
+                fprintf(f,
+                        "v=1\n"
+                        "network\n"
+                        "ssid_hex=%s\n"
+                        "key_mgmt=WPA-PSK\n"
+                        "psk=%s\n"
+                        "network\n"
+                        "ssid_hex=%s\n"
+                        "key_mgmt=WPA-PSK\n"
+                        "psk=%s\n",
+                        lab, psk, guest, psk);
+                fclose(f);
+            }
+            f = fopen(re2, "w");
+            CHECK(f != NULL);
+            if (f) fclose(f);
+            fake_wpa_serve(w);
+            CHECK(fake_wpa_net_count(w) == 2);
+            CHECK(strcmp(fake_wpa_net_ssid(w, 0), "pf1007-lab") == 0);
+            CHECK(strcmp(fake_wpa_net_ssid(w, 1), "example-guest") == 0);
+            CHECK(fake_wpa_net_disabled(w, 0) == 0);
+            CHECK(fake_wpa_net_disabled(w, 1) == 0);
+            CHECK(strcmp(fake_wpa_current_ssid(w), "example-guest") == 0);
+            CHECK(talk(w, ctrl2, "STATUS", buf, sizeof buf) == 0);
+            CHECK(strstr(buf, "ssid=example-guest") != NULL);
+            CHECK(talk(w, ctrl2, "SELECT_NETWORK 0abc", buf, sizeof buf) == 0);
+            CHECK(strncmp(buf, "FAIL", 4) == 0);
+            CHECK(strcmp(fake_wpa_current_ssid(w), "example-guest") == 0);
+            CHECK(talk(w, ctrl2, "SELECT_NETWORK 0", buf, sizeof buf) == 0);
+            CHECK(strncmp(buf, "OK", 2) == 0);
+            CHECK(strcmp(fake_wpa_current_ssid(w), "pf1007-lab") == 0);
+            CHECK(fake_wpa_net_disabled(w, 0) == 0);
+            CHECK(fake_wpa_net_disabled(w, 1) == 1);
+            CHECK(talk(w, ctrl2, "RECONFIGURE", buf, sizeof buf) == 0);
+            CHECK(strncmp(buf, "OK", 2) == 0);
+            CHECK(fake_wpa_net_disabled(w, 0) == 0);
+            CHECK(fake_wpa_net_disabled(w, 1) == 0);
+            CHECK(strcmp(fake_wpa_current_ssid(w), "example-guest") == 0);
+            f = fopen(re2, "w");
+            CHECK(f != NULL);
+            if (f) {
+                fprintf(f, "ssid_hex=%s\n", lab);
+                fclose(f);
+            }
+            ts[0].tv_sec = time(NULL) + 10;
+            ts[0].tv_nsec = 0;
+            ts[1] = ts[0];
+            CHECK(utimensat(AT_FDCWD, re2, ts, 0) == 0);
+            fake_wpa_serve(w);
+            CHECK(strcmp(fake_wpa_current_ssid(w), "pf1007-lab") == 0);
+            CHECK(fake_wpa_net_disabled(w, 1) == 1);
+            f = fopen(re2, "w");
+            CHECK(f != NULL);
+            if (f) fclose(f);
+            ts[0].tv_sec += 10;
+            ts[1] = ts[0];
+            CHECK(utimensat(AT_FDCWD, re2, ts, 0) == 0);
+            fake_wpa_serve(w);
+            CHECK(fake_wpa_net_disabled(w, 0) == 0);
+            CHECK(fake_wpa_net_disabled(w, 1) == 0);
+            CHECK(strcmp(fake_wpa_current_ssid(w), "example-guest") == 0);
+            for (i = 0; i < 2; i++) CHECK(fake_wpa_loaded(w) == 2);
+            fake_wpa_close(w);
+        }
+    }
 #undef CHECK
 }

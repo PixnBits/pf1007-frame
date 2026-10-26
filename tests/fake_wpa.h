@@ -24,9 +24,11 @@ void fake_wpa_set_mode(fake_wpa_t *w, int mode);
 void fake_wpa_hold_scan(fake_wpa_t *w, int hold);
 int fake_wpa_mode(const fake_wpa_t *w);
 /* Reply to every datagram already queued. A new wpa-reapply mtime reloads
-   wifi.conf. A loaded block is associated and CTRL-EVENT-CONNECTED is sent
-   (the single-apply client joins on that event). No loaded block drops the
-   association. FAKE_WPA_WRONG emits WRONG_KEY once instead of connecting. */
+   wifi.conf. Equal priority associates the stronger AP (higher dBm, then the
+   lowest id). A marker ssid_hex= selects that SSID and disables the others
+   until the next reconfigure. The same SSID already completed is left alone.
+   No loaded block drops the association. FAKE_WPA_WRONG emits WRONG_KEY once
+   instead of connecting. */
 void fake_wpa_serve(fake_wpa_t *w);
 /* Test-only. One raw monitor datagram. -1 when the client has not attached. */
 int fake_wpa_inject(fake_wpa_t *w, const char *line);
@@ -38,6 +40,14 @@ const char *fake_wpa_loaded_ssid(const fake_wpa_t *w, int index);
 void fake_wpa_disconnect(fake_wpa_t *w);
 /* Fresh supplicant: reload wifi.conf. No saved block drops the link. */
 void fake_wpa_reboot(fake_wpa_t *w);
+/* Override scan dBm for equal-priority choice. Higher is stronger. */
+void fake_wpa_set_dbm(fake_wpa_t *w, const char *ssid, int dbm);
+/* 1: the next reapply ignores the marker and picks the stronger AP. */
+void fake_wpa_ignore_marker(fake_wpa_t *w, int on);
+int fake_wpa_net_count(const fake_wpa_t *w);
+const char *fake_wpa_net_ssid(const fake_wpa_t *w, int index);
+int fake_wpa_net_disabled(const fake_wpa_t *w, int index);
+const char *fake_wpa_current_ssid(const fake_wpa_t *w);
 void fake_wpa_close(fake_wpa_t *w);
 
 #endif

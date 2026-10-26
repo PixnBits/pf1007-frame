@@ -27,7 +27,7 @@ static int known_has(const char *id) {
 static int load_known(void) {
     char err[200];
     int n = flow_known_load("tests/flows/known-failing.txt", g_known, 28, err, sizeof err,
-                            g_flows, 28);
+                            g_flows, FLOW_COUNT);
     if (n < 0) {
         fprintf(stderr, "known-failing: %s\n", err[0] ? err : "rejected");
         return -1;
@@ -38,7 +38,7 @@ static int load_known(void) {
 
 static int parse_flows(void) {
     int n = flow_parse("docs/flows/FLOWS.md", g_flows, FLOW_MAX);
-    if (n != 28) {
+    if (n != FLOW_COUNT) {
         fprintf(stderr, "flow parse: %d\n", n);
         return -1;
     }
@@ -47,7 +47,7 @@ static int parse_flows(void) {
 
 static const flow_t *find_flow(const char *id) {
     int i;
-    for (i = 0; i < 28; i++) {
+    for (i = 0; i < FLOW_COUNT; i++) {
         if (strcmp(g_flows[i].id, id) == 0) return &g_flows[i];
     }
     return NULL;
@@ -57,7 +57,7 @@ static int child_main(const char *id, int branch) {
     const flow_t *f;
     char why[240];
     int rc;
-    if (parse_flows() != 28) return 1;
+    if (parse_flows() != FLOW_COUNT) return 1;
     f = find_flow(id);
     if (!f) {
         printf("%s fail unknown flow\n", id);
@@ -170,6 +170,31 @@ static int run_branch(const char *id, int branch, char *line, size_t cap) {
     return 0;
 }
 
+static int run_other_ui(void) {
+    char exe[4096];
+    ssize_t n;
+    pid_t pid;
+    int st;
+    n = readlink("/proc/self/exe", exe, sizeof exe - 1);
+    if (n < 0 || n >= (ssize_t)sizeof exe) {
+        fprintf(stderr, "other-network ui: exe\n");
+        return -1;
+    }
+    exe[n] = 0;
+    pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        execl(exe, exe, "--other-network-ui", (char *)NULL);
+        _exit(127);
+    }
+    if (waitpid(pid, &st, 0) < 0) return -1;
+    if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) {
+        fprintf(stderr, "other-network ui child failed\n");
+        return -1;
+    }
+    return 0;
+}
+
 static int run_stale_ui(void) {
     char exe[4096];
     ssize_t n;
@@ -242,6 +267,16 @@ int main(int argc, char **argv) {
     int i;
     int npass = 0, npend = 0, nfail = 0;
     for (i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--other-network-ui") == 0) {
+            char why[240];
+            if (flow_other_network_ui(why, sizeof why) != 0) {
+                fprintf(stderr, "other-network ui fail %s\n", why);
+                printf("other-network ui fail %s\n", why);
+                return 1;
+            }
+            printf("other-network ui pass\n");
+            return 0;
+        }
         if (strcmp(argv[i], "--stale-key-ui") == 0) {
             char why[240];
             if (flow_stale_key_ui(why, sizeof why) != 0) {
@@ -258,14 +293,15 @@ int main(int argc, char **argv) {
     if (flow_wifi_fake_reset_check() != 0) return 1;
     /* --flow children must not repeat this. The UI test is its own exec. */
     if (!id && run_stale_ui() != 0) return 1;
+    if (!id && run_other_ui() != 0) return 1;
     if (id) return child_main(id, branch);
-    if (parse_flows() != 28) return 1;
+    if (parse_flows() != FLOW_COUNT) return 1;
     if (load_known() != 0) return 1;
     mkdir("out", 0755);
     mkdir("out/flow-logs", 0755);
     {
         int nknown = 0, nunexpected = 0;
-        for (i = 0; i < 28; i++) {
+        for (i = 0; i < FLOW_COUNT; i++) {
             int nb = flow_branch_count(&g_flows[i]);
             int b;
             int worst = 0;
@@ -322,8 +358,8 @@ int main(int argc, char **argv) {
         }
         printf("flows: %d pass, %d pending, %d known-failing, %d unexpected-pass, %d fail\n",
                npass, npend, nknown, nunexpected, nfail);
-        if (npass + npend + nknown + nunexpected + nfail != 28) {
-            fprintf(stderr, "flow summary does not add up to 28\n");
+        if (npass + npend + nknown + nunexpected + nfail != FLOW_COUNT) {
+            fprintf(stderr, "flow summary does not add up to %d\n", FLOW_COUNT);
             return 1;
         }
         return nfail ? 1 : 0;

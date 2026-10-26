@@ -14,7 +14,9 @@ typedef enum {
     BE_BAD_INPUT = 6,
     BE_NOT_IMPLEMENTED = 7,
     BE_NOT_FOUND = 8,
-    BE_SETUP = 9
+    BE_SETUP = 9,
+    /* Associated, but STATUS ssid is not the network this attempt requested. */
+    BE_OTHER_NETWORK = 10
 } be_status_t;
 
 typedef enum {
@@ -104,6 +106,10 @@ be_status_t be_wifi_status(int *connected, char *ssid, size_t n);
 int be_wifi_joined(const char *ssid);
 /* 1 when secrets/wifi.conf has this SSID. Independent of joined. */
 int be_wifi_saved(const char *ssid);
+/* Printable SSID from the last COMPLETED STATUS that was not the request.
+   0 and a non-empty buffer on success. -1 and an empty buffer when there
+   is none, or the bytes are not printable. */
+int be_wifi_last_mismatch(char *buf, size_t n);
 /* Ask the supplicant for STATUS once. The fake does nothing. */
 void be_wifi_refresh(void);
 

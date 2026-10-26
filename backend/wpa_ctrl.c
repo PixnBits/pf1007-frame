@@ -30,6 +30,11 @@
 #define PF_JOIN_MS 20000
 #define PF_RESOLV_MS 20000
 #define PF_RETRY_MS 2000
+/* reconfigure can associate the previous SSID before select_network runs.
+   A different COMPLETED SSID starts this grace. A match inside it is the
+   join. A mismatch that is still the latest STATUS when the grace ends is
+   BE_OTHER_NETWORK. The CONNECTED event itself does not fail the attempt. */
+#define PF_OTHER_GRACE_MS 4000
 /* A stale 4-way line is followed at once by TEMP-DISABLED. Hold the failure
    so that pair can be dropped together. */
 #define PF_STALE_HS_MS 2000
@@ -78,6 +83,17 @@ struct pf_wpa {
     char conn_psk[68];
     int conn_open;
     int64_t phase_deadline;
+    /* Armed on the first COMPLETED STATUS whose SSID is not the request.
+       0 means that has not been seen. Cleared when the request matches. */
+    int64_t other_deadline;
+    /* One extra STATUS after that first mismatch. Further polls wait for
+       another CONNECTED (select_network) or for the grace to end. */
+    int other_polled;
+    char other_ssid[64];
+    int other_len;
+    /* CONNECTED was seen for this attempt. A DISCONNECTED STATUS requeues
+       only after that, so a held join with no association keeps the 20 s timer. */
+    int conn_saw_connected;
     /* Set when an attempt ends BE_WRONG_PASSWORD. Cleared on CONNECTED and
        on success. A later 4-way may still be the old network retrying. */
     int stale_wrong;
@@ -190,6 +206,9 @@ static void drop_socket(pf_wpa_t *w, int64_t now) {
         w->conn_result = BE_ERR;
         w->conn_ready = 1;
         w->saw_completed = 0;
+        w->other_deadline = 0;
+        w->other_polled = 0;
+        w->conn_saw_connected = 0;
     }
     clear_hs(w);
 }
@@ -243,6 +262,7 @@ uint32_t pf_wpa_next_ms(const pf_wpa_t *w, int64_t now) {
     if (w->mon_waiting) ms = sooner(ms, w->mon_sent_at + PF_CMD_MS, now);
     if (w->scan_on) ms = sooner(ms, w->scan_deadline, now);
     if (w->conn_on) ms = sooner(ms, w->phase_deadline, now);
+    if (w->conn_on && w->conn_phase == 0) ms = sooner(ms, w->other_deadline, now);
     if (w->hs_pending) ms = sooner(ms, w->hs_deadline, now);
     return ms;
 }
@@ -918,6 +938,9 @@ static void finish_fail(pf_wpa_t *w, be_status_t st) {
     w->conn_on = 0;
     w->conn_phase = -1;
     w->saw_completed = 0;
+    w->other_deadline = 0;
+    w->other_polled = 0;
+    w->conn_saw_connected = 0;
     w->conn_result = st;
     w->conn_ready = 1;
     /* Other failures leave the flag. The old network may still be retrying. */
@@ -938,6 +961,9 @@ static void finish_ok(pf_wpa_t *w) {
     w->conn_result = BE_OK;
     w->conn_ready = 1;
     w->saw_completed = 0;
+    w->other_deadline = 0;
+    w->other_len = 0;
+    w->other_ssid[0] = 0;
     snprintf(w->link_ssid, sizeof w->link_ssid, "%s", w->conn_ssid);
     if (w->conn_ssid[0]) {
         w->sta_completed = 1;
@@ -1168,10 +1194,57 @@ static const char *line_key(const char *msg, const char *key) {
     return NULL;
 }
 
-static void on_status(pf_wpa_t *w, const char *msg) {
+static int ssid_bytes_differ(const void *a, int an, const void *b, int bn);
+
+/* STATUS ssid= uses the same escapes as a scan SSID. Stop at CR/LF.
+   -1 is a broken escape or a value longer than cap. 0 is an empty value. */
+static int decode_status_ssid(const char *p, unsigned char *out, int cap) {
+    int n = 0;
+    if (!p || !out || cap <= 0) return -1;
+    while (*p && *p != '\n' && *p != '\r') {
+        unsigned char c;
+        if (*p != '\\') {
+            c = (unsigned char)*p++;
+        } else {
+            p++;
+            if (!*p || *p == '\n' || *p == '\r') return -1;
+            if (*p == '\\' || *p == '"') c = (unsigned char)*p++;
+            else if (*p == 'n') { c = '\n'; p++; }
+            else if (*p == 'r') { c = '\r'; p++; }
+            else if (*p == 't') { c = '\t'; p++; }
+            else if (*p == 'e') { c = 033; p++; }
+            else if (*p == 'x') {
+                int a, b;
+                if (!p[1] || !p[2]) return -1;
+                a = hexval((unsigned char)p[1]);
+                b = hexval((unsigned char)p[2]);
+                if (a < 0 || b < 0) return -1;
+                c = (unsigned char)((a << 4) | b);
+                p += 3;
+            } else {
+                c = (unsigned char)*p++;
+            }
+        }
+        if (n >= cap) return -1;
+        out[n++] = c;
+    }
+    return n;
+}
+
+static void remember_other(pf_wpa_t *w, const unsigned char *raw, int nlen) {
+    int copy = nlen;
+    if (copy > (int)sizeof w->other_ssid) copy = (int)sizeof w->other_ssid;
+    if (copy < 0) copy = 0;
+    if (copy > 0) memcpy(w->other_ssid, raw, (size_t)copy);
+    w->other_len = copy;
+}
+
+static void on_status(pf_wpa_t *w, const char *msg, int64_t now) {
     const char *p;
     int completed = 0;
     int ssid_ok = 1;
+    int nlen = 0;
+    unsigned char raw[64];
     char ssid[64];
     ssid[0] = 0;
     if (!msg) return;
@@ -1180,10 +1253,14 @@ static void on_status(pf_wpa_t *w, const char *msg) {
         (p[9] == '\0' || p[9] == '\n' || p[9] == '\r'))
         completed = 1;
     p = line_key(msg, "ssid=");
-    if (p) {
-        int n = 0;
-        while (*p && *p != '\n' && n < 63) ssid[n++] = *p++;
-        ssid[n] = 0;
+    if (p) nlen = decode_status_ssid(p, raw, (int)sizeof raw);
+    if (nlen > 0 && memchr(raw, 0, (size_t)nlen) == NULL) {
+        int c = nlen;
+        if (c >= (int)sizeof ssid) c = (int)sizeof ssid - 1;
+        memcpy(ssid, raw, (size_t)c);
+        ssid[c] = 0;
+    } else {
+        nlen = nlen < 0 ? 0 : nlen;
     }
     if (completed && ssid[0]) {
         w->sta_completed = 1;
@@ -1193,8 +1270,48 @@ static void on_status(pf_wpa_t *w, const char *msg) {
         w->sta_completed = 0;
         w->sta_ssid[0] = 0;
     }
-    if (w->conn_on && w->conn_ssid[0] && ssid[0] && strcmp(ssid, w->conn_ssid) != 0)
+    if (w->conn_on && w->conn_ssid_len > 0 && nlen > 0 &&
+        ssid_bytes_differ(raw, nlen, w->conn_ssid, w->conn_ssid_len))
         ssid_ok = 0;
+    /* Phase 0 accepts the join only when these STATUS bytes are the request.
+       A different COMPLETED SSID starts a short grace: reconfigure can
+       associate the previous network before select_network. The first
+       mismatch does not fail. A match inside the grace is the join. A
+       mismatch that is still current when the grace ends is BE_OTHER_NETWORK.
+       DISCONNECTED and an empty ssid do not arm the grace and do not clear it. */
+    if (w->conn_on && w->conn_phase == 0) {
+        if (completed && nlen > 0 && ssid_ok && w->conn_ssid_len > 0) {
+            w->conn_phase = 1;
+            w->saw_completed = 1;
+            w->phase_deadline = now + PF_RESOLV_MS;
+            w->other_deadline = 0;
+            w->other_len = 0;
+            w->other_ssid[0] = 0;
+            resolv_snap(w);
+            return;
+        }
+        if (completed && nlen > 0 && !ssid_ok) {
+            remember_other(w, raw, nlen);
+            if (w->other_deadline == 0)
+                w->other_deadline = now + PF_OTHER_GRACE_MS;
+            if (now >= w->other_deadline) {
+                finish_fail(w, BE_OTHER_NETWORK);
+                return;
+            }
+            /* One follow-up. select_network's CONNECTED queues another. */
+            if (!w->other_polled) {
+                w->other_polled = 1;
+                if (!q_has(w, "STATUS")) q_push(w, "STATUS");
+            }
+            return;
+        }
+        /* Before any CONNECTED, a DISCONNECTED reply is the attempt still
+           starting. Polling it again holds next_ms at the command timeout
+           and hides the 20 s join deadline. After CONNECTED, the reply can
+           be the race before the association is visible, so ask once more. */
+        if (w->conn_saw_connected && !q_has(w, "STATUS")) q_push(w, "STATUS");
+        return;
+    }
     if (w->conn_on) {
         if (w->conn_phase >= 1 && completed && ssid_ok) w->saw_completed = 1;
         return;
@@ -1209,7 +1326,6 @@ static void on_status(pf_wpa_t *w, const char *msg) {
 
 static void on_reply(pf_wpa_t *w, const char *msg, int64_t now) {
     const char *cmd = w->inflight;
-    (void)now;
     w->waiting = 0;
     log_reply(msg);
     if (strncmp(cmd, "GET_CAPABILITY", 14) == 0) {
@@ -1235,7 +1351,7 @@ static void on_reply(pf_wpa_t *w, const char *msg, int64_t now) {
         return;
     }
     if (strncmp(cmd, "STATUS", 6) == 0) {
-        on_status(w, msg);
+        on_status(w, msg, now);
         return;
     }
 }
@@ -1372,10 +1488,15 @@ static int join_has_nonprint(const pf_wpa_t *w) {
     return 0;
 }
 
+/* Exact SSID bytes. Length mismatch differs. Two empty values do not. */
+static int ssid_bytes_differ(const void *a, int an, const void *b, int bn) {
+    if (an != bn) return 1;
+    if (an <= 0) return 0;
+    return memcmp(a, b, (size_t)an) != 0;
+}
+
 static int decoded_ssid_differs(const pf_wpa_t *w, const pf_wpa_temp_disabled_t *td) {
-    if (td->ssid_len != w->conn_ssid_len) return 1;
-    if (td->ssid_len <= 0) return 0;
-    return memcmp(td->ssid, w->conn_ssid, (size_t)td->ssid_len) != 0;
+    return ssid_bytes_differ(td->ssid, td->ssid_len, w->conn_ssid, w->conn_ssid_len);
 }
 
 /* 1 when this TEMP-DISABLED is not the key just written.
@@ -1442,13 +1563,13 @@ static void on_event(pf_wpa_t *w, const char *msg, int64_t now) {
     if (strncmp(ev, "CTRL-EVENT-CONNECTED", 20) == 0) {
         clear_hs(w);
         w->stale_wrong = 0;
+        /* The event does not name our SSID. Ask STATUS. Phase 1 starts only
+           when that reply's SSID bytes are the request. */
+        w->conn_saw_connected = 1;
         if (w->conn_on && w->conn_phase < 1) {
-            w->conn_phase = 1;
-            w->saw_completed = 0;
-            w->phase_deadline = now + PF_RESOLV_MS;
-            resolv_snap(w);
-            q_push(w, "STATUS");
+            if (!q_has(w, "STATUS")) q_push(w, "STATUS");
         }
+        (void)now;
         return;
     }
     if (strncmp(ev, "CTRL-EVENT-DISCONNECTED", 23) == 0) {
@@ -1502,6 +1623,14 @@ static void check_connect(pf_wpa_t *w, int64_t now) {
     if (!w->conn_on) return;
     if (w->hs_pending && now >= w->hs_deadline) {
         finish_fail(w, BE_WRONG_PASSWORD);
+        return;
+    }
+    /* A matching STATUS that arrives in this same pump is preferred: on_status
+       already moved phase to 1, so this deadline applies only while still 0.
+       An outstanding STATUS is allowed to answer before the failure. */
+    if (w->conn_phase == 0 && w->other_deadline > 0 && now >= w->other_deadline &&
+        !q_has(w, "STATUS")) {
+        finish_fail(w, BE_OTHER_NETWORK);
         return;
     }
     if (w->conn_phase == 0 && w->phase_deadline > 0 && now >= w->phase_deadline) {
@@ -1713,6 +1842,11 @@ be_status_t pf_wpa_connect(pf_wpa_t *w, const char *ssid, const char *password, 
     w->conn_ready = 0;
     w->saw_completed = 0;
     w->phase_deadline = now_ms + PF_JOIN_MS;
+    w->other_deadline = 0;
+    w->other_polled = 0;
+    w->other_len = 0;
+    w->other_ssid[0] = 0;
+    w->conn_saw_connected = 0;
     if (!q_has(w, "STATUS")) q_push(w, "STATUS");
     return BE_OK;
 }
@@ -1766,6 +1900,20 @@ int pf_wpa_already(const pf_wpa_t *w, const char *ssid) {
 int pf_wpa_saved(const pf_wpa_t *w, const char *ssid) {
     (void)w;
     return pf_wifi_conf_has_ssid(ssid);
+}
+
+int pf_wpa_other_ssid(const pf_wpa_t *w, char *buf, size_t n) {
+    int i;
+    if (buf && n) buf[0] = 0;
+    if (!w || w->other_len <= 0 || !buf || n == 0) return -1;
+    if ((size_t)w->other_len >= n) return -1;
+    for (i = 0; i < w->other_len; i++) {
+        unsigned char c = (unsigned char)w->other_ssid[i];
+        if (c < 0x20 || c > 0x7e) return -1;
+    }
+    memcpy(buf, w->other_ssid, (size_t)w->other_len);
+    buf[w->other_len] = 0;
+    return 0;
 }
 
 void pf_wpa_refresh(pf_wpa_t *w) {
@@ -1849,7 +1997,7 @@ int pf_wpa_test_applies(void) { return g_applies; }
 /* Feed one STATUS reply. 1 when the cached STA is COMPLETED with an SSID. */
 int pf_wpa_test_status_sta(pf_wpa_t *w, const char *msg, char *ssid, size_t n) {
     if (!w) return -1;
-    on_status(w, msg);
+    on_status(w, msg, 0);
     if (ssid && n) snprintf(ssid, n, "%s", w->sta_ssid);
     return w->sta_completed;
 }
@@ -1868,6 +2016,9 @@ void pf_wpa_test_arm_connect(pf_wpa_t *w, const void *ssid, int len) {
     w->revert = 0;
     /* 0 so an event test does not trip the join timer. pf_wpa_connect arms it. */
     w->phase_deadline = 0;
+    w->other_deadline = 0;
+    w->other_polled = 0;
+    w->conn_saw_connected = 0;
     w->saw_completed = 0;
     clear_hs(w);
 }

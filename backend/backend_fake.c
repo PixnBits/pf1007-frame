@@ -292,6 +292,11 @@ int be_wifi_saved(const char *ssid) {
     return pf_wifi_conf_has_ssid(ssid);
 }
 
+int be_wifi_last_mismatch(char *buf, size_t n) {
+    if (buf && n) buf[0] = 0;
+    return -1;
+}
+
 void be_wifi_refresh(void) {}
 
 int be_wifi_test_connects(void) { return g_connects; }
