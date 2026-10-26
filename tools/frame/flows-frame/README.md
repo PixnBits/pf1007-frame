@@ -43,6 +43,8 @@ REALAP=1 tools/frame/flows-frame/run.sh
 
 Wi-Fi join flows use the lab AP instead of the fake-wifi hooks. `REALAP=1` sets `RA_DOWN=1` when `RA_DOWN` is unset, so a pre-step that leaves no ssid passes the guard. `RA_DOWN=0` stays strict. `ok` types the real PSK, `wrong` types `wrong-pass-999`, and `unreachable` takes the AP down before Connect and brings it back up after.
 
+The Wi-Fi guard snapshot carries the SSID as hex of the exact value, and lab/home matching is exact. Logs show `ssid=<lab>`, `ssid=(home)`, or `ssid=(other)`.
+
 ## Lab rejoin
 
 When `REALAP=1`, the non-Wi-Fi pre-step (`ra_pre` with no argument) rejoins the lab before each non-Wi-Fi flow. F02 is a Wi-Fi flow, so that pre-step leaves no lab link. After F02 only, the runner calls `ra_pre nonwifi`. If that end rejoin fails, it prints this on stderr and exits 3:
