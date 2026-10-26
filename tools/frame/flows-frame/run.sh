@@ -927,7 +927,7 @@ i=$((i+1))
 done
 s=$($W status)
 printf '%s\n' "$s" | awk '/^wpa_state=(INACTIVE|DISCONNECTED|SCANNING|COMPLETED|ASSOCIATING|ASSOCIATED|AUTHENTICATING|4WAY_HANDSHAKE|GROUP_HANDSHAKE|INTERFACE_DISABLED)$/ { print "PRESTAT wpa=" substr($0, 11); f=1 } END { if (!f) print "PRESTAT wpa=other" }'
-printf '%s\n' "$s" | grep -qx 'ssid=pf1007-lab' && echo PRESTAT ssid=lab
+printf '%s\n' "$s" | grep -qFx 'ssid=pf1007-lab' && echo PRESTAT ssid=lab
 if ip -4 addr show dev wlan0 | grep -q ' inet '; then echo PRESTAT lease=yes; else echo PRESTAT lease=no; fi
 echo PRESTAT wait=$i
 )
@@ -942,7 +942,7 @@ W='wpa_cli -p /run/wpa_supplicant -i wlan0'
 touch /tmp/lab-append
 onlab() {
 s=$($W status)
-printf '%s\n' "$s" | grep -qx 'ssid=pf1007-lab' && printf '%s\n' "$s" | grep -qx 'wpa_state=COMPLETED'
+printf '%s\n' "$s" | grep -qFx 'ssid=pf1007-lab' && printf '%s\n' "$s" | grep -qx 'wpa_state=COMPLETED'
 }
 join=already
 if ! onlab; then
@@ -970,7 +970,7 @@ done
 fi
 s=$($W status)
 printf '%s\n' "$s" | awk '/^wpa_state=(INACTIVE|DISCONNECTED|SCANNING|COMPLETED|ASSOCIATING|ASSOCIATED|AUTHENTICATING|4WAY_HANDSHAKE|GROUP_HANDSHAKE|INTERFACE_DISABLED)$/ { print "PRESTAT wpa=" substr($0, 11); f=1 } END { if (!f) print "PRESTAT wpa=other" }'
-printf '%s\n' "$s" | grep -qx 'ssid=pf1007-lab' && echo PRESTAT ssid=lab
+printf '%s\n' "$s" | grep -qFx 'ssid=pf1007-lab' && echo PRESTAT ssid=lab
 if ip -4 addr show dev wlan0 | grep -q ' inet '; then echo PRESTAT lease=yes; else echo PRESTAT lease=no; fi
 echo PRESTAT wait=$i
 echo PRESTAT ok=$ok
