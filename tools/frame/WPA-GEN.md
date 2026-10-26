@@ -38,6 +38,8 @@ Skip only when the network the UI requested is the one already associated. The c
 
 Frame's stage2 must create `/run/pf1007` fresh each boot as root, before the UI writes `wpa-reapply`: mkdir, chown 1007:1007, chmod 0700, without following a pre-existing path. This repo does not create that directory. A marker owned by anyone else is ignored.
 
+Frame stage2 today runs `chmod 750 /run/pf1007 /run/pf1007/wpa` in `sdboot/stage2/pf-standalone.sh`, so the live mode is 0750. Frame must change that to `chmod 700 /run/pf1007` and keep `chmod 750 /run/pf1007/wpa`. The proposed fragment in this repo does not carry those lines.
+
 The root watcher never writes under `/run/pf1007` and never creates a file for the marker.
 
 `reconfigure` loads the file `wpa-gen` just wrote. That file has no `disabled=1`. Every saved network stays enabled. `wpa_supplicant` stays on the priority-2 network and moves to another enabled saved network if that AP disappears. The choice survives a reboot because it is in `wifi.conf`. The watcher does not call `select_network`. A failed join restores the pre-attempt `wifi.conf` (old `chosen=1`, or none) and empties the marker, so the next reconfigure puts the old priorities back.
