@@ -2588,10 +2588,38 @@ int flow_run_one(const flow_t *f, int branch, char *why, size_t cap) {
             !screen_ok(s->screen, s->screen)) {
             align_screen(f, s);
         }
+        /* R23: 02-scanning can end before it is seen. Once the first pass
+           has ended on the list with rows, the step is done. */
+        if (strcmp(s->screen, "02-scanning") == 0 && !screen_ok(s->screen, s->screen) &&
+            strcmp(cur_screen(), "02-wifi-list") == 0)
+            continue;
         if (!s->input_tbd && !s->screen_tbd && !strstr(s->screen, "→") &&
             !screen_ok(s->screen, s->screen)) {
             fmt_where(why, cap, "step %d before", s->step_no);
             return 1;
+        }
+        /* R23: after the first pass the list has no still-looking row
+           (02-wifi-list, not -scanning) and is on page 1 of 2. Background
+           passes every 10 s never return to 02-wifi-list-scanning. */
+        if (flow_num(f) == 2 && s->step_no == 3) {
+            const char *pg;
+            int t;
+            if (strcmp(cur_screen(), "02-wifi-list") != 0) {
+                fmt_where(why, cap, "step %d R23 list", s->step_no);
+                return 1;
+            }
+            pg = pf_app_test_text("page");
+            if (!pg || strcmp(pg, "1 of 2") != 0) {
+                snprintf(why, cap, "step 3 R23 pager %s", pg ? pg : "(none)");
+                return 1;
+            }
+            for (t = 0; t < 120; t++) {
+                pump_ms(100);
+                if (strcmp(cur_screen(), "02-wifi-list-scanning") == 0) {
+                    snprintf(why, cap, "step 3 R23 background pass showed 02-wifi-list-scanning");
+                    return 1;
+                }
+            }
         }
         g_step_expected = s->expected;
         g_act_err[0] = 0;
@@ -2607,6 +2635,25 @@ int flow_run_one(const flow_t *f, int branch, char *why, size_t cap) {
         } else if (do_input(s->input) != 0) {
             snprintf(why, cap, "step %d %s", s->step_no, g_act_err[0] ? g_act_err : "input failed");
             return 1;
+        }
+        /* R23: Scan again may show 02-wifi-list-scanning with the still-looking
+           row. The step ends on exact 02-wifi-list with that row gone. */
+        if (flow_num(f) == 2 && s->step_no == 6) {
+            const char *row;
+            int t;
+            for (t = 0; t < 150; t++) {
+                if (strcmp(cur_screen(), "02-wifi-list") == 0) break;
+                pump_ms(100);
+            }
+            if (strcmp(cur_screen(), "02-wifi-list") != 0) {
+                snprintf(why, cap, "step 6 R23 got %s", cur_screen());
+                return 1;
+            }
+            row = pf_app_test_text("scan.label");
+            if (row && strstr(row, "Still looking")) {
+                snprintf(why, cap, "step 6 R23 still-looking row still present");
+                return 1;
+            }
         }
         if (s->expected_tbd) {
             pending = 1;
