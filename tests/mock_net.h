@@ -80,6 +80,8 @@ typedef struct {
     int hit_r3_last;
     int hit_r2;
     int hit_r2_last;
+    /* UDP queries of at least 48 bytes. Short recv does not count. */
+    int sntp_queries;
     char seen_land_method[8];
     char seen_land_host[128];
     char seen_land_body[192];

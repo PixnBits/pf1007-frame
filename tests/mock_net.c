@@ -335,6 +335,7 @@ static void sntp_once(pf_mock *m) {
     if (n < 48) return;
     pthread_mutex_lock(&m->mu);
     opt = m->opt;
+    m->stats.sntp_queries++;
     pthread_mutex_unlock(&m->mu);
     memset(r, 0, sizeof r);
     r[0] = (uint8_t)(0x20 | (opt.sntp_mode & 7));

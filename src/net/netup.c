@@ -161,12 +161,16 @@ static int resolv_has_ns(const char *path) {
     return 0;
 }
 
-static const char *resolv_path(void) {
+const char *pf_net_resolv_path(void) {
 #ifdef PF_TEST
     return g_resolv;
 #else
     return "/etc/resolv.conf";
 #endif
+}
+
+static const char *resolv_path(void) {
+    return pf_net_resolv_path();
 }
 
 static const char *route_path(void) {

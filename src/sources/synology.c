@@ -4,6 +4,7 @@
 #include "src/net/clock.h"
 #include "src/net/http.h"
 #include "src/net/log.h"
+#include "src/net/dns.h"
 #include "src/net/netup.h"
 #include "src/net/sntp.h"
 #include "src/sources/png_jpeg.h"
@@ -1448,24 +1449,26 @@ static int sync_inner(pf_sy_cfg *cfg) {
     relay_redir_ctx rctx;
     char *mem = NULL;
     pf_https *qc_h = NULL, *relay_h = NULL;
-    pf_dns_cfg dns;
-    pf_sntp_cfg sntp;
     row_t *rows = NULL;
     item_t *page = NULL;
     int nrows = 0, st, code = 0, complete = 1, offset = 0, relogin = 0;
     int pass_skips = 0, saw_list = 0;
     time_t backoff_until = 0;
     int fails = 0;
-    const char *ntp_host;
-    char gw[16];
-    int have_dns = 1, have_gw = 0, time_set = 0, sntp_rc = PF_SNTP_FAIL;
-    int only_lit = 0;
     sid[0] = 0;
-    gw[0] = 0;
     if (!cfg || !cfg->photo_dir[0]) return PF_SY_FAIL;
     if (cfg->cancel && cfg->cancel()) return PF_SY_CANCELLED;
     if (!qc_id_ok(cfg->qc_id) || !share_code_ok(cfg->sharing_id) || strlen(cfg->password) > 64)
         return PF_SY_BAD_CONFIG;
+    /* The clock runner queries SNTP. This pass does not. A closed clock
+       does not write synology.state and does not open HTTPS, so an HTTP
+       Date cannot move a clock that is still before the build instant.
+       This sits ahead of the backoff read so a 1970 clock does not stamp
+       bad_since or treat a saved backoff as real. */
+    if (!pf_clock_ready()) {
+        pf_logf("synology clock gate closed");
+        return PF_SY_CLOCK_CLOSED;
+    }
     load_skip_window();
     read_backoff(&backoff_until, &fails);
     if (backoff_until > pf_clock_now()) {
@@ -1473,64 +1476,19 @@ static int sync_inner(pf_sy_cfg *cfg) {
         pf_logf("synology wrong password; still backing off");
         return PF_SY_WRONG_PASSWORD;
     }
-    fill_dns(cfg, &dns);
-    ntp_host = (cfg->n_ntp > 0 && cfg->ntp[0][0]) ? cfg->ntp[0] : "0.pool.ntp.org";
-    {
-        pf_dns_addr throwaway[1];
-        int tn = 0;
-        int ds = pf_dns_resolve(&dns, ntp_host, throwaway, 1, &tn);
-        if (ds == PF_DNS_NO_RESOLVER) have_dns = 0;
-    }
-    if (pf_net_gateway(gw, sizeof gw) == 0 && gw[0]) have_gw = 1;
-    /* Dotted NTP addresses do not need a resolver. Hostnames do. */
-    if (cfg->n_ntp > 0) {
-        int i;
-        only_lit = 1;
-        for (i = 0; i < cfg->n_ntp && i < 3; i++) {
-            unsigned char lit[4];
-            if (!cfg->ntp[i][0] || !pf_net_ipv4_literal(cfg->ntp[i], lit)) only_lit = 0;
-        }
-    }
-    if (!have_dns && !only_lit && !have_gw) {
-        commit_state(PF_SY_NO_RESOLVER, 0, fails, 1);
-        pf_logf("synology no resolver");
-        return PF_SY_NO_RESOLVER;
-    }
-    memset(&sntp, 0, sizeof sntp);
-    if (cfg->n_ntp > 0) {
-        int i;
-        sntp.n_hosts = cfg->n_ntp > 3 ? 3 : cfg->n_ntp;
-        for (i = 0; i < sntp.n_hosts; i++) sntp.hosts[i] = cfg->ntp[i];
-    }
-    sntp.port = cfg->ntp_port;
-    sntp.resolv_path = dns.resolv_path;
-    sntp.allow_explicit = dns.allow_explicit;
-    sntp.explicit_ns = dns.explicit_ns;
-    sntp.timeout_ms = 2000;
-    sntp.cancel = cfg->cancel;
-    if (have_dns || only_lit) sntp_rc = pf_sntp_sync(&sntp, NULL);
-    /* One gateway address cannot form a pair by itself. Ask it twice.
-       The two samples still have to agree. A dotted address skips DNS. */
-    if (sntp_rc != PF_SNTP_OK && sntp_rc != PF_SNTP_UNCHANGED && have_gw) {
-        pf_sntp_cfg via = sntp;
-        via.n_hosts = 1;
-        via.hosts[0] = gw;
-        via.repeats = 2;
-        sntp_rc = pf_sntp_sync(&via, NULL);
-    }
-    if (sntp_rc == PF_SNTP_OK || sntp_rc == PF_SNTP_UNCHANGED) time_set = 1;
-    if (cfg->cancel && cfg->cancel()) return PF_SY_CANCELLED;
-    if (!pf_clock_ready()) {
-        /* Status only. commit_state would stamp bad_since from an untrusted clock.
-           The caller already gets PF_SY_CLOCK_CLOSED. The previous file stays.
-           HTTPS stays closed, so an HTTP Date cannot move a clock that is
-           still before the build instant. */
-        if (sntp_rc == PF_SNTP_DENIED) pf_logf("synology clock gate closed; settime denied");
-        else pf_logf("synology clock gate closed");
-        return PF_SY_CLOCK_CLOSED;
-    }
     snprintf(qc, sizeof qc, "%s", cfg->qc_host[0] ? cfg->qc_host : "global.quickconnect.to");
     if (!host_ok(qc)) return PF_SY_BAD_CONFIG;
+    {
+        pf_dns_cfg dns;
+        pf_dns_addr throwaway[1];
+        int tn = 0;
+        fill_dns(cfg, &dns);
+        if (pf_dns_resolve(&dns, qc, throwaway, 1, &tn) == PF_DNS_NO_RESOLVER) {
+            commit_state(PF_SY_NO_RESOLVER, 0, fails, 1);
+            pf_logf("synology no resolver");
+            return PF_SY_NO_RESOLVER;
+        }
+    }
     /* Serv.php stays on this host. The relay handle carries the policy. */
     st = open_https(cfg, qc, NULL, NULL, &qc_h);
     if (st != PF_HTTP_OK) {
@@ -1560,10 +1518,10 @@ static int sync_inner(pf_sy_cfg *cfg) {
         else mem[8191] = 0;
         /* The handshake above was verified. One Date is a single sample:
            same policy and pending step as SNTP, and it does not raise the
-           floor. Skip it when SNTP already stepped or left the clock. */
-        if (!time_set && resp.date_unix != 0) {
+           floor. The clock runner owns SNTP, so a Date is applied whenever
+           the response has one. */
+        if (resp.date_unix != 0) {
             int as = pf_time_apply_sample(resp.date_unix, NULL);
-            if (as == PF_SNTP_OK || as == PF_SNTP_UNCHANGED) time_set = 1;
             if (as == PF_SNTP_OK) pf_logf("synology http date stepped");
             else if (as != PF_SNTP_UNCHANGED) pf_logf("synology http date refused");
         }
@@ -2075,8 +2033,9 @@ int pf_synology_wait_ms(int clock_ready, int refresh_s, unsigned jitter) {
     return base * 1000 + (int)(jitter % 61u) * 1000;
 }
 
-static void sleep_ms(int ms) {
+static void sleep_ms(int ms, int wake_clock) {
     int down;
+    int clock_down;
 #ifdef PF_TEST
     if (g_wait_hook) {
         g_wait_hook(ms);
@@ -2084,11 +2043,13 @@ static void sleep_ms(int ms) {
     }
 #endif
     down = !pf_net_link_up();
+    clock_down = wake_clock && !pf_clock_ready();
     while (ms > 0 && !g_stop) {
         int slice = ms > 200 ? 200 : ms;
         poll(NULL, 0, slice);
         ms -= slice;
         if (down && pf_net_link_up()) return;
+        if (clock_down && pf_clock_ready()) return;
     }
 }
 
@@ -2099,26 +2060,27 @@ static void *svc_main(void *arg) {
         struct stat st;
         int wait_s = 30;
         unsigned char jitter = 0;
+        int wake_clock = 0;
         load_skip_window();
         snprintf(path, sizeof path, "%s/secrets/synology.conf", g_cfgdir);
         if (stat(path, &st) != 0) {
             g_syncing = 0;
             write_state(PF_SY_NEED_CONFIG, 0, 0);
-            sleep_ms(5000);
+            sleep_ms(5000, 0);
             continue;
         }
         if (!S_ISREG(st.st_mode) || (st.st_mode & 077) != 0) {
             g_syncing = 0;
             write_state(PF_SY_BAD_CONFIG, 0, 0);
             pf_logf("synology config is group or world accessible");
-            sleep_ms(5000);
+            sleep_ms(5000, 0);
             continue;
         }
         if (st.st_uid != geteuid()) {
             g_syncing = 0;
             write_state(PF_SY_BAD_CONFIG, 0, 0);
             pf_logf("synology config owner mismatch");
-            sleep_ms(5000);
+            sleep_ms(5000, 0);
             continue;
         }
         {
@@ -2127,7 +2089,7 @@ static void *svc_main(void *arg) {
             if (rc != PF_SY_OK) {
                 g_syncing = 0;
                 write_state(rc, 0, 0);
-                sleep_ms(5000);
+                sleep_ms(5000, 0);
                 continue;
             }
             snprintf(cfg.photo_dir, sizeof cfg.photo_dir, "%s", g_photodir);
@@ -2154,13 +2116,14 @@ static void *svc_main(void *arg) {
             }
             if (!pf_clock_ready() || rc == PF_SY_NO_RESOLVER || rc == PF_SY_CLOCK_CLOSED)
                 wait_s = -1;
+            wake_clock = !pf_clock_ready();
             (void)rc;
         }
         if (pf_random(&jitter, 1) != 0) jitter = 0;
         if (wait_s < 0)
-            sleep_ms(pf_synology_wait_ms(0, 0, jitter));
+            sleep_ms(pf_synology_wait_ms(0, 0, jitter), wake_clock);
         else
-            sleep_ms(pf_synology_wait_ms(1, wait_s, jitter));
+            sleep_ms(pf_synology_wait_ms(1, wait_s, jitter), 0);
     }
     return NULL;
 }

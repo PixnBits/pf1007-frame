@@ -10,6 +10,7 @@
 #include "ready.h"
 #include "supervise.h"
 #include "config.h"
+#include "src/net/timesync.h"
 #include "src/sources/synology.h"
 
 #include <fcntl.h>
@@ -250,11 +251,16 @@ int main(int argc, char **argv) {
         sigaction(SIGINT, &sa, NULL);
         if (pf_config_resolve_photo_dir(cli.photo_dir, photo, sizeof photo) != 0)
             snprintf(photo, sizeof photo, "%s", pf_photo_dir_default());
-        /* CAP_SYS_TIME on the helper applies only when this process is not root. */
+        /* CAP_SYS_TIME on the helper applies only when this process is not root.
+           The clock runner is the same rule and does not need a photo source. */
         if (!pf_synology_fetcher_allowed(getuid()))
             fprintf(stderr, "pf1007: ui is uid 0; fetcher not started\n");
         else
             pf_synology_service_start(pf_config_dir(), photo);
+        if (!pf_timesync_allowed(getuid()))
+            fprintf(stderr, "pf1007: ui is uid 0; clock sync not started\n");
+        else
+            pf_timesync_service_start(pf_config_dir());
     }
     if (cli.screen) pf_app_jump(cli.screen);
     else {
@@ -272,6 +278,7 @@ int main(int argc, char **argv) {
         if (pf_startup_status(1, 1, 1, 1) != 0) {
             pf_app_shutdown();
             pf_synology_service_stop();
+            pf_timesync_service_stop();
             pf_supervise_free(sup);
             return fail_line(PF_EXIT_FATAL);
         }
@@ -279,6 +286,7 @@ int main(int argc, char **argv) {
         if (!sup || pf_supervise_start(sup) != 0) {
             pf_app_shutdown();
             pf_synology_service_stop();
+            pf_timesync_service_stop();
             pf_supervise_free(sup);
             return fail_line(PF_EXIT_FATAL);
         }
@@ -287,6 +295,7 @@ int main(int argc, char **argv) {
             fprintf(stderr, "pf1007: dev hook failed\n");
             pf_app_shutdown();
             pf_synology_service_stop();
+            pf_timesync_service_stop();
             pf_supervise_shutdown(sup);
             pf_supervise_free(sup);
             return PF_EXIT_FATAL;
@@ -424,6 +433,7 @@ int main(int argc, char **argv) {
     pf_supervise_request_stop(sup);
     pf_app_shutdown();
     pf_synology_service_stop();
+    pf_timesync_service_stop();
     pf_supervise_shutdown(sup);
     pf_supervise_free(sup);
 #ifdef PF_DEV_HOOK

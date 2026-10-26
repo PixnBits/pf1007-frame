@@ -59,7 +59,7 @@ FRAME_APP_SRCS := $(filter-out backend/backend_fake.c,$(APP_SRCS)) \
 PHOTO_SRCS := photo/exif.c photo/decoder_jpeg.c photo/decoder_pipe.c photo/prescale.c \
 	photo/prescale_run.c photo/panel.c photo/worker.c photo/slide.c photo/catalog.c photo/show.c
 NET_SRCS := src/net/log.c src/net/clock.c src/net/udp_ephemeral.c src/net/dns.c \
-	src/net/netup.c src/net/sntp.c src/net/tls.c src/net/http.c src/net/ca.c src/net/timepol.c \
+	src/net/netup.c src/net/sntp.c src/net/timesync.c src/net/tls.c src/net/http.c src/net/ca.c src/net/timepol.c \
 	src/sources/synology.c src/sources/png_jpeg.c
 TEST_SRCS := tests/test_main.c tests/test_task2.c tests/test_task3.c tests/test_follow.c \
 	tests/test_task4.c tests/test_task5.c tests/test_net.c tests/test_sec.c tests/test_status.c \

@@ -23,6 +23,10 @@ int pf_net_link_up(void);
 /* Production gateway, or the test hook. 0 and a dotted quad, or -1. */
 int pf_net_gateway(char *out, size_t n);
 
+/* Production is /etc/resolv.conf. The test build returns the hook, which
+   may be NULL. A NULL hook does not open the host file. */
+const char *pf_net_resolv_path(void);
+
 #ifdef PF_TEST
 /* NULL clears that side. The pointers must stay valid until the next call. */
 void pf_net_test_paths(const char *resolv_path, const char *route_path);
