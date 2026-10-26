@@ -8,7 +8,8 @@
 # runtime never reloaded and Connect did not associate. That branch and the previous-file
 # snapshot that only fed the compare are removed here.
 # rc=0 with no network= block reloads the empty config (remove_network all if not confirmed).
-# rc=1 (input refused) and rc=3 (every block skipped) with no network= block still keep the live config.
+# rc=1 (input refused): live config kept, no reconfigure, whether or not network= is present.
+# rc=3 (every block skipped) with no network= block still keeps the live config.
 # rc=2 unchanged.
 # Skip reconfigure only when the requested network is the one already associated.
 # wifi.conf has no requested-SSID field (file order, no priority). The UI writes the
@@ -154,8 +155,10 @@
       LIVE=$(read_live)
       # rc=0 and no network= block: wifi.conf holds 0 networks (a revert/forget left just "v=1", or no file) and $C is
       # header-only: drop every live network, so a removed (e.g. wrong-key) network stops retrying. The UI never sets a
-      # network live (only wifi.conf + wpa-reapply). rc=1 (input refused) or rc=3 with every block skipped: live kept.
+      # network live (only wifi.conf + wpa-reapply). rc=1 (input refused): live config kept, no reconfigure, whether or
+      # not network= is present. rc=3 with every block skipped: live kept.
       if [ "$GR" = 2 ]; then echo "reapply: wpa-gen rc=2, previous config kept; no reconfigure" >> "$W"
+      elif [ -S "$CTL" ] && [ "$GR" = 1 ]; then echo "reapply: wpa-gen rc=1; live config kept" >> "$W"
       elif [ -S "$CTL" ] && [ "$GR" = 0 ] && ! grep -q '^network=' "$C"; then wpa_empty
       elif [ -S "$CTL" ] && ! grep -q '^network=' "$C"; then echo "reapply: no usable network; live config kept" >> "$W"
       elif [ -S "$CTL" ] && [ -n "$REQ" ] && [ -n "$LIVE" ] && [ "$REQ" = "$LIVE" ]; then echo "reapply skip requested-connected t=$(up)" >> "$W"
