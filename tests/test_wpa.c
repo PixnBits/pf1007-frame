@@ -2505,7 +2505,9 @@ static void test_reapply_marker(const char *root) {
             CHECK(strstr(err, "pf1007: wpa-reapply not touched") != NULL);
         }
         err_end(ep, es);
-        CHECK(st == BE_ERR);
+        /* A marker the frame cannot replace is an apply failure, distinct
+           from a wrong password and from a generic join error. */
+        CHECK(st == BE_APPLY);
         CHECK(lstat(re, &lst) == 0 && S_ISLNK(lst.st_mode));
         CHECK(read_exact_file(target, got, sizeof got, &tn) == 0);
         CHECK(tn == strlen(sentinel) && memcmp(got, sentinel, tn) == 0);
@@ -2989,6 +2991,9 @@ static void test_priority_failed_join_keeps_file(const char *root) {
     mock_close(&mock);
 }
 
+static void test_boot_resolv_race(const char *root);
+static void test_reapply_touch_returns_apply(const char *root);
+
 void test_wpa(int *n, int *fail) {
     char root[] = "/tmp/pf1007-wpa-XXXXXX";
     g_n = n;
@@ -3026,4 +3031,104 @@ void test_wpa(int *n, int *fail) {
     test_reapply_marker(root);
     test_stale_wrong_key(root);
     test_priority_failed_join_keeps_file(root);
+    test_boot_resolv_race(root);
+    test_reapply_touch_returns_apply(root);
+}
+
+static int count_line(const char *text, const char *cmd) {
+    int n = 0;
+    size_t len;
+    const char *p;
+    if (!text || !cmd || !cmd[0]) return 0;
+    len = strlen(cmd);
+    p = text;
+    while ((p = strstr(p, cmd)) != NULL) {
+        n++;
+        p += len;
+    }
+    return n;
+}
+
+/* STATUS before resolv.conf must not stick. CONNECTED asks again, and a
+   later non-empty resolv.conf promotes the link without a new join. */
+static void test_boot_resolv_race(const char *root) {
+    char cfg[160], run[160], ctrl[180], resolv[180];
+    mock_t mock;
+    pf_wpa_t *w;
+    int64_t now = 2100000;
+    int before, after, on = 0;
+    char ssid[64];
+    snprintf(cfg, sizeof cfg, "%s/boot-race", root);
+    snprintf(run, sizeof run, "%s/boot-race-run", root);
+    snprintf(ctrl, sizeof ctrl, "%s/boot-race.sock", root);
+    snprintf(resolv, sizeof resolv, "%s/boot-race.resolv", root);
+    mkdir(cfg, 0755);
+    mkdir(run, 0750);
+    config_dir(cfg);
+    CHECK(mock_bind(&mock, ctrl) == 0);
+    mock.idle_completed = 0;
+    snprintf(g_join_ssid, sizeof g_join_ssid, "%s", "Example Net");
+    w = pf_wpa_new();
+    CHECK(w != NULL);
+    if (!w) {
+        mock_close(&mock);
+        return;
+    }
+    wpa_paths(w, ctrl, run, resolv);
+    mock.transcript[0] = 0;
+    CHECK(pf_wpa_scan_start(w, BE_SCAN_PASSIVE, now) == BE_OK);
+    drive(w, &mock, now, 8);
+    before = count_line(mock.transcript, "STATUS");
+    CHECK(before >= 1);
+    CHECK(pf_wpa_link_up(w) == 0);
+    mock.transcript[0] = 0;
+    mock.idle_completed = 1;
+    mock_event(&mock, "<3>CTRL-EVENT-CONNECTED - Connection to 11:11:11:11:11:11 completed\n");
+    drive(w, &mock, now, 8);
+    after = count_line(mock.transcript, "STATUS");
+    CHECK(after >= 1);
+    CHECK(pf_wpa_link_up(w) == 0);
+    write_resolv(resolv, "nameserver 192.0.2.10\n");
+    before = count_line(mock.transcript, "STATUS");
+    pump_checked(w, now);
+    CHECK(count_line(mock.transcript, "STATUS") == before);
+    CHECK(pf_wpa_link_up(w) == 1);
+    CHECK(pf_wpa_status(w, &on, ssid, sizeof ssid) == BE_OK);
+    CHECK(on == 1);
+    CHECK(strcmp(ssid, "Example Net") == 0);
+    pf_wpa_free(w);
+    mock_close(&mock);
+}
+
+/* A directory where the reapply marker should be is not a wrong password. */
+static void test_reapply_touch_returns_apply(const char *root) {
+    char cfg[160], run[160], ctrl[180], resolv[180], marker[200];
+    mock_t mock;
+    pf_wpa_t *w;
+    int64_t now = 2200000;
+    be_status_t st;
+    snprintf(cfg, sizeof cfg, "%s/apply-fail", root);
+    snprintf(run, sizeof run, "%s/apply-fail-run", root);
+    snprintf(ctrl, sizeof ctrl, "%s/apply-fail.sock", root);
+    snprintf(resolv, sizeof resolv, "%s/apply-fail.resolv", root);
+    snprintf(marker, sizeof marker, "%s/wpa-reapply", run);
+    mkdir(cfg, 0755);
+    mkdir(run, 0750);
+    config_dir(cfg);
+    CHECK(mock_bind(&mock, ctrl) == 0);
+    w = pf_wpa_new();
+    CHECK(w != NULL);
+    if (!w) {
+        mock_close(&mock);
+        return;
+    }
+    wpa_paths(w, ctrl, run, resolv);
+    drive(w, &mock, now, 4);
+    CHECK(mkdir(marker, 0755) == 0);
+    st = connect_checked(w, "Example Net", "example-pass-123", now);
+    CHECK(st == BE_APPLY);
+    CHECK(st != BE_WRONG_PASSWORD);
+    CHECK(st != BE_ERR);
+    pf_wpa_free(w);
+    mock_close(&mock);
 }

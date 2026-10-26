@@ -15,9 +15,21 @@ typedef enum {
     BE_NOT_IMPLEMENTED = 7,
     BE_NOT_FOUND = 8,
     BE_SETUP = 9,
+    /* wifi.conf was saved, but the reapply marker could not be touched.
+       This is not a wrong password and not a failed join. */
+    BE_APPLY = 10,
     /* Associated, but STATUS ssid is not the network this attempt requested. */
-    BE_OTHER_NETWORK = 10
+    BE_OTHER_NETWORK = 11
 } be_status_t;
+
+_Static_assert(BE_APPLY != BE_OTHER_NETWORK, "BE_APPLY and BE_OTHER_NETWORK differ");
+_Static_assert(BE_OK < BE_ERR && BE_ERR < BE_WRONG_PASSWORD &&
+               BE_WRONG_PASSWORD < BE_UNREACHABLE && BE_UNREACHABLE < BE_SELFSIGNED &&
+               BE_SELFSIGNED < BE_AUTH && BE_AUTH < BE_BAD_INPUT &&
+               BE_BAD_INPUT < BE_NOT_IMPLEMENTED && BE_NOT_IMPLEMENTED < BE_NOT_FOUND &&
+               BE_NOT_FOUND < BE_SETUP && BE_SETUP < BE_APPLY &&
+               BE_APPLY < BE_OTHER_NETWORK,
+               "be_status_t values are distinct");
 
 typedef enum {
     BE_SEC_OPEN = 0,
@@ -202,6 +214,27 @@ void be_source_script_wifi(int up);
 void be_source_script_sync(const char *id, be_sync_t state);
 /* Fake ready-row photo count. The frame counts the index instead. */
 void be_source_script_photos(const char *id, int n);
+
+/* What the last link check actually learned. photos is -1 when unknown.
+   Fingerprints are grouped hex, or empty when the check did not produce one.
+   pinned stays empty until a saved code exists. */
+typedef struct {
+    char host[96];
+    char album[64];
+    int photos;
+    char presented[96];
+    char pinned[96];
+} be_link_facts_t;
+
+void be_source_link_facts(be_link_facts_t *out);
+/* Test builds. The frame and the stub ignore the script calls. */
+void be_source_script_facts(const char *host, const char *album, int photos,
+                            const char *presented, const char *pinned);
+/* On-frame and album totals for the storage-full and progress lines.
+   total <= 0 leaves those lines empty. */
+void be_source_script_full(const char *id, int on_frame, int total);
+/* One-shot connect result. -1 restores the normal fake. */
+void be_wifi_script_connect(int st);
 /* Test builds. The frame and the stub ignore this. The fake delegates to
    the fetcher only when that object is built with PF_SOURCE_LIVE and this is on. */
 void be_source_test_use_live(int on);

@@ -98,7 +98,7 @@ ASAN_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/backlight
 	platform/touch_svc.c input/input.c input/mt.c $(PHOTO_SRCS) \
 	out/gen/placeholders.c out/gen/standin_10.c tests/test_touch_asan.c \
 	platform/trace.c platform/rotate270.c $(NET_SRCS) \
-	tests/test_net.c tests/test_sec.c tests/mock_net.c \
+	tests/test_net.c tests/test_sec.c tests/test_live_text.c tests/mock_net.c \
 	tests/fuzz_dns.c tests/fuzz_json.c tests/fuzz_url.c tests/fuzz_wpa.c \
 	backend/wpa_ctrl.c backend/network.c \
 	backend/source_live.c tests/tmp_sweep.c

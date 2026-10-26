@@ -950,13 +950,14 @@ static int apply_join(pf_wpa_t *w) {
     }
     if (touch_reapply(w, (key_changed || (chosen_changed && same_up)) ? NULL : w->conn_ssid) != 0) {
         fprintf(stderr, "pf1007: wpa-reapply not touched\n");
-        /* The file stays for the next boot. This attempt does not claim the link. */
+        /* The file stays for the next boot. This attempt does not claim the link.
+           -2 is the marker failure. Other apply failures stay -1. */
         w->revert = 0;
         volatile_wipe(w->snap, sizeof w->snap);
         w->snap_len = 0;
         w->snap_have = 0;
         w->snap_ok = 0;
-        return -1;
+        return -2;
     }
     w->revert = 1;
 #ifdef PF_TEST
@@ -1600,7 +1601,8 @@ static void on_event(pf_wpa_t *w, const char *msg, int64_t now) {
         /* The event does not name our SSID. Ask STATUS. Phase 1 starts only
            when that reply's SSID bytes are the request. */
         w->conn_saw_connected = 1;
-        /* Idle too: a roam after the join has to refresh link_ssid. */
+        /* Idle too: a roam after the join, or a boot CONNECTED after the one
+           STATUS that ran before DHCP wrote resolv.conf, has to refresh. */
         if ((w->conn_on && w->conn_phase < 1) || !w->conn_on) {
             if (!q_has(w, "STATUS")) q_push(w, "STATUS");
         }
@@ -1782,6 +1784,13 @@ void pf_wpa_pump(pf_wpa_t *w, int64_t now_ms) {
     if ((w->fd < 0 || w->mon_fd < 0) && now_ms >= w->retry_at) try_open(w, now_ms);
     else if (w->mon_fd >= 0 && !w->attached && !w->mon_waiting) send_attach(w, now_ms);
     drain(w, now_ms);
+    /* STATUS can complete before udhcpc writes resolv.conf. Promote the
+       link once that file is non-empty, without another join. */
+    if (!w->conn_on && w->sta_completed && !w->link_up && resolv_present(w)) {
+        if (w->sta_ssid[0])
+            snprintf(w->link_ssid, sizeof w->link_ssid, "%s", w->sta_ssid);
+        note_link(w);
+    }
     check_timeouts(w, now_ms);
     check_connect(w, now_ms);
     send_next(w, now_ms);
@@ -1868,9 +1877,16 @@ be_status_t pf_wpa_connect(pf_wpa_t *w, const char *ssid, const char *password, 
     w->conn_ssid_len = (int)slen;
     if (plen) snprintf(w->conn_psk, sizeof w->conn_psk, "%s", password);
     w->conn_open = plen == 0;
-    if (apply_join(w) != 0) {
-        clear_secret(w);
-        return BE_ERR;
+    {
+        int aj = apply_join(w);
+        if (aj == -2) {
+            clear_secret(w);
+            return BE_APPLY;
+        }
+        if (aj != 0) {
+            clear_secret(w);
+            return BE_ERR;
+        }
     }
     w->conn_on = 1;
     w->conn_phase = 0;

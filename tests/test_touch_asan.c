@@ -4782,6 +4782,7 @@ static int share_flow_cases(const char *user, int *inited) {
 
 void test_net(int *n, int *fail);
 void test_sec(int *n, int *fail);
+int test_live_text(void);
 
 static int dumpable_off(void) {
     int before = prctl(PR_GET_DUMPABLE);
@@ -5221,6 +5222,10 @@ int main(void) {
         return 1;
     }
 
+    if (test_live_text() != 0) {
+        fprintf(stderr, "live text failed\n");
+        g_fail++;
+    }
     pf_app_test_set_clock(NULL);
     if (pf_app_test_unhandled() != 0) {
         fprintf(stderr, "unhandled slideshow/settings logs: %d\n",

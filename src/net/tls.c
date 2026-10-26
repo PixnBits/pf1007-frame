@@ -33,6 +33,15 @@ _Static_assert(PF_TLS_RECORDED_MAX >= MBEDTLS_X509_MAX_VERIFY_CHAIN_SIZE,
    and again when that handshake verifies. A failed verify keeps the flags. */
 static _Thread_local uint32_t g_vrfy_flags;
 static _Thread_local int g_vrfy_set;
+/* Leaf SHA-256 from the last verify on this thread, including a cert the
+   trust store rejected. Display only. Cleared at each handshake start. */
+static _Thread_local unsigned char g_leaf_sha[32];
+static _Thread_local int g_leaf_set;
+
+static void leaf_clear(void) {
+    memset(g_leaf_sha, 0, sizeof g_leaf_sha);
+    g_leaf_set = 0;
+}
 
 static void vrfy_note(uint32_t flags) {
     if (flags == 0) {
@@ -147,11 +156,34 @@ int pf_tls_verify_was_selfsigned(void) {
     return pf_tls_verify_flags_selfsigned(g_vrfy_flags);
 }
 
+int pf_tls_leaf_sha256(unsigned char out[32]) {
+    if (!out || !g_leaf_set) return -1;
+    memcpy(out, g_leaf_sha, 32);
+    return 0;
+}
+
+/* Groups of 4 hex digits, single spaces. 32 bytes need 79 characters. */
+int pf_tls_leaf_grouped(char *out, size_t n) {
+    static const char hex[] = "0123456789ABCDEF";
+    int i, o = 0;
+    if (!out || n == 0) return -1;
+    out[0] = 0;
+    if (!g_leaf_set || n < 80) return -1;
+    for (i = 0; i < 32; i++) {
+        if (i && (i % 2) == 0) out[o++] = ' ';
+        out[o++] = hex[g_leaf_sha[i] >> 4];
+        out[o++] = hex[g_leaf_sha[i] & 15];
+    }
+    out[o] = 0;
+    return 0;
+}
+
 int pf_tls_handshake(pf_tls **out, const pf_tls_opts *opt) {
     pf_tls *t;
     int rc, ret;
     uint32_t flags;
     vrfy_note(0);
+    leaf_clear();
     if (out) *out = NULL;
     if (!out || !opt || opt->fd < 0 || !opt->hostname || !opt->hostname[0] ||
         !opt->ca_pem || opt->ca_pem_len < 16)
@@ -280,6 +312,11 @@ static int tls_verify_cb(void *ctx, mbedtls_x509_crt *crt, int depth, uint32_t *
     int fresh;
     (void)flags;
     if (!t || !crt || depth < 0) return 0;
+    if (depth == 0 && crt->raw.p && crt->raw.len > 0 &&
+        mbedtls_sha256(crt->raw.p, crt->raw.len, dig, 0) == 0) {
+        memcpy(g_leaf_sha, dig, 32);
+        g_leaf_set = 1;
+    }
     fresh = (t->vrfy_depth < 0 || depth >= t->vrfy_depth);
     if (fresh) {
         t->nrec = 0;

@@ -157,7 +157,8 @@ static int ready_stem(const char *dir, const char *stem) {
     fclose(f);
     buf[n] = 0;
     if (n == 0 || strstr(buf, "\"error\"")) return 0;
-    return strstr(buf, "synology") != NULL;
+    /* The catalog album is the share name or QuickConnect id, not "synology". */
+    return strstr(buf, "\"album\":\"") != NULL;
 }
 
 static int index_has(const char *dir, const char *id, const char *key) {
@@ -1893,6 +1894,14 @@ void test_net(int *n, int *fail) {
         CHECK(loaded.password[0] == 0);
         CHECK(strcmp(loaded.qc_id, "share1") == 0);
         CHECK(strcmp(loaded.sharing_id, "AbCdEf") == 0);
+        CHECK(strcmp(pf_synology_catalog_album(&loaded), "share1") == 0);
+
+        snprintf(body, sizeof body,
+                 "share_url=%s\nalbum=North Room\nrefresh_s=900\nntp=ntp.test.local\n", k_url);
+        CHECK(write_conf(cfgdir, "album.conf", body) == 0);
+        snprintf(path, sizeof path, "%s/secrets/album.conf", cfgdir);
+        CHECK(pf_synology_load_file(path, &loaded) == PF_SY_OK);
+        CHECK(strcmp(pf_synology_catalog_album(&loaded), "North Room") == 0);
 
         snprintf(body, sizeof body,
                  "qc_id=share1\nsharing_id=AbCdEf\npassword=%s\nrefresh_s=900\nntp=ntp.test.local\n", k_pw);

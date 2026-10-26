@@ -64,12 +64,21 @@ typedef struct {
     char resolv_path[512];
     char photo_dir[512];
     int (*cancel)(void);
+    /* Optional album= from the secret file. Empty when the share name
+       was never stored. Not a required key. */
+    char album_name[64];
 } pf_sy_cfg;
 
 /* Zeroes cfg, then reads the file. Refuses without reading the bytes when
    the file is not mode 0600. The production keys are share_url and an
    optional password. Returns PF_SY_OK or an error state. */
 int pf_synology_load_file(const char *path, pf_sy_cfg *cfg);
+
+/* Name stored on downloaded photos. album= when it was saved, otherwise
+   the QuickConnect id. Never the word "synology". Empty when neither is set. */
+const char *pf_synology_catalog_album(const pf_sy_cfg *cfg);
+/* Photo total from the last list, or -1 when the list did not say. */
+int pf_synology_last_total(void);
 
 /* Split a Synology Photos share URL into the QuickConnect ID and the share
    code. https only. The host is <id>.quickconnect.to or
