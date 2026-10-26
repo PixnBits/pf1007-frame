@@ -66,7 +66,9 @@ if grep -qF 'timeout 2 head -c 129 "$R"' "$PROP" \
 else
   report 1 proposed-bounded-marker-read
 fi
-# No create/append under /run/pf1007. The NUL temp is an explicit /tmp template.
+# No create/append under /run/pf1007. No mktemp and no /tmp path. The only
+# file redirection is the "$W" log append. /dev/null and fd dups are not
+# files the watcher creates.
 audit_why=
 if grep -E '(>>|>)[[:space:]]*"\$R"' "$PROP" >/dev/null \
   || grep -E '(>>|>)[[:space:]]*\$R([^A-Za-z0-9_]|$)' "$PROP" >/dev/null; then
@@ -82,15 +84,25 @@ audit_bad=$(awk '
 if [ -n "$audit_bad" ]; then
   audit_why="$audit_why path"
 fi
-audit_mk=$(awk '
-  /^[[:space:]]*#/ { next }
-  /mktemp/ && index($0, "mktemp /tmp/pf-reapply.XXXXXX") == 0 { print }
-' "$PROP")
-if [ -n "$audit_mk" ]; then
-  audit_why="$audit_mk mktemp"
+if grep -q 'mktemp' "$PROP"; then
+  audit_why="$audit_why mktemp"
 fi
-if ! grep -qF 'mktemp /tmp/pf-reapply.XXXXXX' "$PROP"; then
-  audit_why="$audit_why no-template"
+if grep -qF '/tmp' "$PROP"; then
+  audit_why="$audit_why tmp"
+fi
+audit_redir=$(awk '
+  /^[[:space:]]*#/ { next }
+  {
+    s = $0
+    gsub(/>>[[:space:]]*"\$W"/, "", s)
+    gsub(/>&2/, "", s)
+    gsub(/2>&1/, "", s)
+    gsub(/[0-9]*>\/dev\/null/, "", s)
+    if (index(s, ">") != 0) print
+  }
+' "$PROP")
+if [ -n "$audit_redir" ]; then
+  audit_why="$audit_why redir"
 fi
 if [ -n "$audit_why" ]; then
   report 1 watcher-no-run-pf1007-write "$audit_why"
@@ -273,8 +285,9 @@ rewrite() {
 # get_network_bytes: exact get_network ssid stdout (quoted text or bare hex), or "-"
 # conf_ssid / status_ssid: used by mode link. status_ssid is the text ssid= line.
 # rkind: file (default), fifo (no writer), symlink (reb is the target's bytes),
-# dir, nul (embedded NUL that would be valid hex if stripped), or foreign
-# (passwd uid is not the file owner; the file is not chowned).
+# dir, nul (embedded NUL that would be valid hex if stripped), foreign
+# (passwd uid is not the file owner; the file is not chowned), nopasswd
+# (PASSWD path is missing), or nouser (passwd has no pf1007 entry).
 run_case() {
   name=$1
   section=$2
@@ -453,6 +466,12 @@ run_case() {
       ouid=65534
       [ "$ME" = "$ouid" ] && ouid=65533
       printf 'pf1007:x:%s:%s::/:/bin/false\n' "$ouid" "$ouid" > "$SB/passwd"
+      ;;
+    nopasswd)
+      rm -f "$SB/passwd"
+      ;;
+    nouser)
+      printf 'root:x:0:0::/:/bin/sh\nother:x:65534:65534::/:/bin/false\n' > "$SB/passwd"
       ;;
     *)
       report 1 "$name" "bad rkind $rkind"
@@ -645,6 +664,13 @@ run_case() {
     [ ! -s "$SB/wifi.conf" ] || why="$why creds-not-empty"
     grep -qF 'input refused (bad-header)' "$SB/wifi.log" || why="$why no-refuse"
   fi
+  if [ -n "${WATCH_TMP:-}" ]; then
+    left=$(find "$WATCH_TMP" -mindepth 1 -print 2>/dev/null | wc -l | tr -d ' ')
+    leak=$(find /tmp -maxdepth 1 -name 'pf-reapply.*' 2>/dev/null | wc -l | tr -d ' ')
+    if [ "$left" != 0 ] || [ "$leak" != 0 ]; then
+      why="$why temp left=$left leak=$leak"
+    fi
+  fi
   if [ -n "$why" ]; then
     detail=$(printf '%s\n' "why:$why" '--- wifi.log ---'; cat "$SB/wifi.log" 2>/dev/null; printf '%s\n' '--- cli ---'; cat "$SB/cli.log" 2>/dev/null; printf '%s\n' '--- runner ---'; cat "$SB/runner.out" 2>/dev/null)
     report 1 "$name" "$detail"
@@ -751,6 +777,15 @@ run_case marker-dir-reconfigure "$PROP" link yes "marker is not a regular file" 
 run_case marker-nul-reconfigure "$PROP" link yes "marker contains NUL" - "$(qnet netA)" netA netA nul
 # passwd names another uid. The marker stays owned by this user. No chown.
 run_case marker-foreign-owner "$PROP" link yes "marker owner is not the UI user" "$(mark "$ha")" "$(qnet netA)" netA netA foreign
+# A marker owned by this user would skip if the UI uid fell back to that owner.
+run_case marker-passwd-missing "$PROP" link yes "pf-reapply: UI user not found; marker ignored" "$(mark "$ha")" "$(qnet netA)" netA netA nopasswd
+run_case marker-pf1007-absent "$PROP" link yes "pf-reapply: UI user not found; marker ignored" "$(mark "$ha")" "$(qnet netA)" netA netA nouser
+twoline=$(printf 'ssid_hex=%s\nsecond\n.' "$ha")
+twoline=${twoline%.}
+run_case marker-second-line-skip "$PROP" link no "reapply skip requested-connected" "$twoline" "$(qnet netA)" netA netA
+crlf=$(printf 'ssid_hex=%s\r\n.' "$ha")
+crlf=${crlf%.}
+run_case marker-crlf-reconfigure "$PROP" link yes - "$crlf" "$(qnet netA)" netA netA
 # $(...) strips a trailing newline, so build the newline in the middle of the value.
 line128=$(printf 'ssid_hex=%s' "$ha")
 padn=$((128 - ${#line128} - 1))
@@ -997,30 +1032,30 @@ extract_funcs() {
   sh -n "$1"
 }
 
-# Happy path under a hostile TMPDIR: the temp file is the explicit /tmp template and is removed.
-marker_mktemp_ignores_tmpdir() {
-  name=marker-mktemp-ignores-tmpdir
-  funcs=$T/funcs-mktemp.sh
-  marker=$T/mktemp-marker
-  log=$T/mktemp.log
-  pw=$T/mktemp.passwd
-  td=$T/not-tmp
-  rm -f /tmp/pf-reapply.*
+# A full watcher pass reads the marker and writes no temp file.
+marker_no_temp_file() {
+  td=$T/no-temp-scratch
+  rm -rf "$td"
   mkdir -p "$td"
-  printf 'ssid_hex=%s\n' "$ha" > "$marker"
-  printf 'pf1007:x:%s:%s::/:/bin/false\n' "$ME" "$ME" > "$pw"
-  if ! extract_funcs "$funcs"; then
-    report 1 "$name" "funcs"
-    return
+  rm -f /tmp/pf-reapply.*
+  had_tmpdir=0
+  saved_tmpdir=
+  if [ "${TMPDIR+x}" = x ]; then
+    had_tmpdir=1
+    saved_tmpdir=$TMPDIR
   fi
-  got=$(TMPDIR=$td W=$log R=$marker PASSWD=$pw WANT_USER=pf1007 sh -c '. "$1"; read_req' sh "$funcs") || true
-  left=$(find "$td" -name 'pf-reapply.*' | wc -l | tr -d ' ')
-  leak=$(find /tmp -maxdepth 1 -name 'pf-reapply.*' | wc -l | tr -d ' ')
-  if [ "$got" != "$ha" ] || [ "$left" != 0 ] || [ "$leak" != 0 ]; then
-    report 1 "$name" "got=${got:-} left=$left leak=$leak"
-    return
+  TMPDIR=$td
+  export TMPDIR
+  WATCH_TMP=$td
+  export WATCH_TMP
+  run_case marker-no-temp-file "$PROP" link no "reapply skip requested-connected" "$(mark "$ha")" "$(qnet netA)" netA netA
+  unset WATCH_TMP
+  if [ "$had_tmpdir" = 1 ]; then
+    TMPDIR=$saved_tmpdir
+    export TMPDIR
+  else
+    unset TMPDIR
   fi
-  report 0 "$name"
 }
 
 # stat says the file is small. The read still returns 129 bytes, so it is not truncated and accepted.
@@ -1092,7 +1127,7 @@ EOF
   report 0 "$name"
 }
 
-marker_mktemp_ignores_tmpdir
+marker_no_temp_file
 marker_read_129_rejects
 marker_inode_race
 
