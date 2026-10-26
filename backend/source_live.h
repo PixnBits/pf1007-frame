@@ -15,9 +15,12 @@ be_status_t pf_source_live_add(const char *url, const char *password);
 be_status_t pf_source_live_drop(const char *id, int keep_photos);
 be_status_t pf_source_live_status(const char *id, be_source_status_t *out);
 
+#ifdef PF_TEST
 /* Test dial overrides: qc_host, relay_host, https_port, ntp_port,
-   resolv_path, photo_dir. NULL clears them. A password in over is ignored. */
+   resolv_path, photo_dir. NULL clears them. A password in over is ignored.
+   Host tests only. The shipped frame build does not compile this. */
 void pf_source_live_test_point(const pf_sy_cfg *over);
+#endif
 /* 1 when the pending share password is all zeros. */
 int pf_source_live_test_pw_clear(void);
 

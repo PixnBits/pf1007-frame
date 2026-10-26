@@ -1549,15 +1549,24 @@ static int sync_inner(pf_sy_cfg *cfg) {
     }
     pf_https_close(qc_h);
     qc_h = NULL;
-    if (cfg->relay_host[0]) snprintf(relay, sizeof relay, "%s", cfg->relay_host);
-    else snprintf(relay, sizeof relay, "%s.%s.quickconnect.to", cfg->qc_id, region);
+#ifdef PF_TEST
+    /* Test dial name. Not a config key. The shipped build always builds the
+       relay name and always runs the shape check below. */
+    if (cfg->relay_host[0])
+        snprintf(relay, sizeof relay, "%s", cfg->relay_host);
+    else
+#endif
+        snprintf(relay, sizeof relay, "%s.%s.quickconnect.to", cfg->qc_id, region);
     if (!host_ok(relay)) {
         st = PF_SY_FAIL;
         goto done;
     }
-    /* A hostile Serv.php region such as "direct" is not a relay we dial.
-       The test override is a dial name, not a QuickConnect shape. */
+    /* A region such as "direct" is not a relay we dial. */
+#ifdef PF_TEST
     if (!cfg->relay_host[0] && !pf_synology_relay_redirect_ok(relay, cfg->qc_id, region)) {
+#else
+    if (!pf_synology_relay_redirect_ok(relay, cfg->qc_id, region)) {
+#endif
         pf_logf("synology relay region refused");
         st = PF_SY_RELAY;
         goto done;
@@ -1566,7 +1575,8 @@ static int sync_inner(pf_sy_cfg *cfg) {
     snprintf(rctx.qc_id, sizeof rctx.qc_id, "%s", cfg->qc_id);
     snprintf(rctx.region, sizeof rctx.region, "%s", region);
     /* Login 307/308 may move to <qc id>.<region or region plus 1–2 digits>.quickconnect.to.
-       A label "direct" is refused. One cross-host move per handle. Serv.php does not move. */
+       A label "direct" is refused. One cross-host move per handle. ASCII case
+       and one trailing dot are the same host and do not spend it. Serv.php does not move. */
     st = open_https(cfg, relay, relay_host_ok, &rctx, &relay_h);
     if (st != PF_HTTP_OK) {
         st = map_http(st);

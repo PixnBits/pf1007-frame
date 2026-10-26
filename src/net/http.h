@@ -21,8 +21,9 @@
    every method on the host given at open. When it is set, a non-GET 307
    or 308 may move only if the name is an LDH hostname and the callback
    returns 1. The callback runs before any dial of the new host. A handle
-   may change host once. A second cross-host redirect is refused and is
-   not dialed. If the request that moved fails after the move, the host is
+   may change host once. ASCII case, and one trailing dot, are the same
+   host and do not spend that move. A second cross-host redirect is refused
+   and is not dialed. If the request that moved fails after the move, the host is
    put back and the move stays spent. A move that finishes sticks for
    later requests on that handle. A refused hop is not dialed. A 1xx
    status is not the final response. Set-Cookie is parsed only for the
@@ -60,7 +61,8 @@ typedef struct {
     /* NULL: every method stays on the host given at open. Non-NULL: a
        non-GET 307 or 308 may move when this returns 1. Called with an LDH
        hostname, before the dial. GET ignores it. One cross-host move per
-       handle. The ctx pointer must stay valid until pf_https_close. */
+       handle. ASCII case and one trailing dot do not spend it. The ctx
+       pointer must stay valid until pf_https_close. */
     int (*redirect_host_ok)(const char *host, void *ctx);
     void *redirect_ctx;
 } pf_https_cfg;

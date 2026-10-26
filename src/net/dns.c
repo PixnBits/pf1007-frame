@@ -214,9 +214,18 @@ static int v6_special(const unsigned char a[16]) {
     return 0;
 }
 
+#ifdef PF_TEST
+static int g_dns_keep_special;
+
+void pf_dns_test_keep_special(int on) { g_dns_keep_special = on ? 1 : 0; }
+#endif
+
 /* Exemption only when the queried name and the owner are both special. */
 static int addr_kept(const char *asked, const char *qname, int family, const unsigned char *addr) {
     const char *queried = (asked && asked[0]) ? asked : qname;
+#ifdef PF_TEST
+    if (g_dns_keep_special) return 1;
+#endif
     if (!name_is_public(queried) && !name_is_public(qname)) return 1;
     if (family == AF_INET) return !v4_special(addr);
     if (family == AF_INET6) return !v6_special(addr);
