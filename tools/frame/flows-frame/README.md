@@ -43,7 +43,7 @@ REALAP=1 tools/frame/flows-frame/run.sh
 
 Wi-Fi join flows use the lab AP instead of the fake-wifi hooks. `REALAP=1` sets `RA_DOWN=1` when `RA_DOWN` is unset, so a pre-step that leaves no ssid passes the guard. `RA_DOWN=0` stays strict. `ok` types the real PSK, `wrong` types `wrong-pass-999`, and `unreachable` takes the AP down before Connect and brings it back up after.
 
-The Wi-Fi guard snapshot carries the SSID as hex of the exact value, and lab/home matching is exact. Logs show `ssid=<lab>`, `ssid=(home)`, or `ssid=(other)`.
+The Wi-Fi guard snapshot carries the SSID as hex of the exact value, with a leading `x` so MAC redaction cannot rewrite it, and lab/home matching is exact. `run.log` and `wifi-guard.log` show the snapshot as `ssid=<lab>`, `ssid=(home)` or `ssid=(other)`. `serial.log` is the raw pfsh transcript (MAC-scrubbed only at exit) and can contain the raw snapshot line, including the hex of the current SSID, and SSID names from UI query output. Treat `serial.log` as sensitive.
 
 ## Lab rejoin
 

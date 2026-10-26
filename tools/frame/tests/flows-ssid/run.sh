@@ -2,6 +2,7 @@
 # Exact SSID matching for the flows-frame Wi-Fi guard. No device and no serial.
 # RUN overrides the script under test (default: this repo's flows-frame/run.sh).
 # Each guard run is its own subshell so `exit 3` stays in that case.
+# fsh pipes the frame snippet through redact copied from run.sh.
 # shellcheck disable=SC2030,SC2031
 set -u
 
@@ -54,13 +55,22 @@ esac
 EOF
 chmod +x "$D/bin/wpa_cli"
 
+grep -m1 '^REDACT_E=' "$RUN" > "$D/redact.sh" || true
+grep -m1 '^redact() ' "$RUN" >> "$D/redact.sh" || true
+if ! grep -q '^REDACT_E=' "$D/redact.sh" || ! grep -q '^redact() ' "$D/redact.sh"; then
+  bad setup "REDACT_E= or redact() missing in $RUN"
+  finish
+  exit 1
+fi
+# shellcheck disable=SC1091
+source "$D/redact.sh"
+
 _pf_sh='sh'
 if command -v dash >/dev/null 2>&1; then
   _pf_sh='dash'
 fi
-fsh() { PATH="$D/bin:$PATH" "$_pf_sh" -c "$1"; }
+fsh() { PATH="$D/bin:$PATH" "$_pf_sh" -c "$1" | redact; }
 log() { :; }
-redact() { cat; }
 
 awk '
   /^wsnap\(\) / { p=1 }
@@ -97,7 +107,7 @@ if [ -s "$D/ra_onlab.sh" ]; then
 fi
 
 check_guard() {
-  local name=$1 ssid=$2 home=$3 realap=$4 down=$5 rainit=$6 want_rc=$7 want_ra=$8
+  local name=$1 ssid=$2 home=$3 realap=$4 down=$5 rainit=$6 want_rc=$7 want_ra=$8 lab=${9-}
   local out rc ra
   if ! declare -F wguard >/dev/null 2>&1; then
     bad "$name" "wguard not defined"
@@ -116,6 +126,11 @@ check_guard() {
       _pf_home_hex=
     fi
     export _pf_home_hex
+    if [ -n "$lab" ]; then
+      export PF_FLOWS_LAB_SSID=$lab
+      _pf_lab_hex=$(hex_of "$lab")
+      export _pf_lab_hex
+    fi
     export FAKE_STATE=COMPLETED
     if [ "$ssid" = __UNSET__ ]; then
       unset FAKE_SSID
@@ -139,7 +154,7 @@ check_guard() {
 }
 
 check_onlab() {
-  local name=$1 ssid=$2 want=$3
+  local name=$1 ssid=$2 want=$3 lab=${4-}
   local snap got snap_rc
   if ! declare -F ra_onlab >/dev/null 2>&1; then
     bad "$name" "ra_onlab not defined"
@@ -164,7 +179,16 @@ check_onlab() {
     bad "$name" "wsnap exit $snap_rc"
     return
   fi
-  if ra_onlab "$snap"; then got=0; else got=1; fi
+  if [ -n "$lab" ]; then
+    got=$(
+      export PF_FLOWS_LAB_SSID=$lab
+      _pf_lab_hex=$(hex_of "$lab")
+      export _pf_lab_hex
+      if ra_onlab "$snap"; then printf '0\n'; else printf '1\n'; fi
+    )
+  else
+    if ra_onlab "$snap"; then got=0; else got=1; fi
+  fi
   if [ "$got" = "$want" ]; then
     ok "$name"
   else
@@ -202,7 +226,7 @@ check_pair() {
   fi
 }
 
-# name, ssid, home, REALAP, RA_DOWN, RA_ONLAB init, want exit, want RA_ONLAB (- skip)
+# name, ssid, home, REALAP, RA_DOWN, RA_ONLAB init, want exit, want RA_ONLAB (- skip), optional lab SSID
 check_guard A 'pf1007-lab' '' 1 0 0 0 1
 check_onlab A-onlab 'pf1007-lab' 0
 check_guard B 'pf1007-lab x' '' 1 0 0 3 -
@@ -222,10 +246,10 @@ check_pair K-same 'a  b' 'a  b' 0
 
 if declare -F ws_is >/dev/null 2>&1; then
   upper=$(printf '%s' "$_pf_lab_hex" | tr 'a-f' 'A-F')
-  if ws_is lab "wpa_state=COMPLETED ssid_hex=${upper} nets=1"; then
+  if ws_is lab "wpa_state=COMPLETED ssid_hex=x${upper} nets=1"; then
     ok L
   else
-    bad L "ws_is lab on upper-case hex returned nonzero"
+    bad L "ws_is lab on x-prefixed upper-case hex returned nonzero"
   fi
 else
   bad L "ws_is not defined"
@@ -285,6 +309,41 @@ EOF
     else
       bad M-temp "wc temp file left"
     fi
+  fi
+fi
+
+# 6-byte and 12-byte SSIDs through the real redact. Lab name/hex stay inside the case subshell.
+check_guard R6-lab 'labsix' '' 1 0 0 0 1 'labsix'
+check_onlab R6-onlab 'labsix' 0 'labsix'
+check_guard R6-other 'labsiy' '' 1 0 0 3 - 'labsix'
+check_guard R6-home 'home66' 'home66' 1 0 0 0 0
+check_guard R6-home-other 'home67' 'home66' 1 0 0 3 -
+check_pair R6-change 'aaaaaa' 'bbbbbb' 3
+check_pair R6-same 'aaaaaa' 'aaaaaa' 0
+check_guard R12 'labtwelve123' '' 1 0 0 0 1 'labtwelve123'
+check_guard R12-other 'labtwelve124' '' 1 0 0 3 - 'labtwelve123'
+check_pair R12-change 'abcdefabcdef' 'abcdefabcdeg' 3
+
+if ! declare -F wsnap >/dev/null 2>&1; then
+  bad R-snap "wsnap not defined"
+else
+  snap=$(
+    exec 2>"$D/err"
+    export FAKE_STATE=COMPLETED
+    export FAKE_SSID=aaaaaa
+    wsnap
+  )
+  snap_rc=$?
+  if [ "$snap_rc" != 0 ]; then
+    bad R-snap "wsnap exit $snap_rc"
+  elif [ -z "${snap:-}" ]; then
+    bad R-snap "empty snapshot"
+  else
+    case "$snap" in
+      *'<mac>'*) bad R-snap "snapshot contains <mac>";;
+      *'ssid_hex=x'*) ok R-snap;;
+      *) bad R-snap "snapshot has no x-prefixed ssid_hex";;
+    esac
   fi
 fi
 
