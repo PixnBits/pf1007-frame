@@ -1,9 +1,11 @@
 #!/bin/sh
 # run.sh: test wpa-gen.sh with busybox applets only. Not root, so the test copy swaps WANT_UID/DIR_UID for this uid
 # by pointing PASSWD at a generated passwd (pf1007 -> this uid) and DIR_UID at this uid; cases 12/19/20 use other passwd
-# files to prove the owner check, the 1007 fallback and the non-numeric refusal. Writes out/ and results.txt.
+# files to prove the owner check, the 1007 fallback and the non-numeric refusal. Writes out/; bb/ and results.txt go in a
+# mktemp dir under $TMPDIR (default /tmp), removed on exit.
 set -u; T=$(cd "$(dirname "$0")" && pwd); SRC=${1:-$HOME/pf1007/sdboot/stage2/wpa-gen.sh}; ME=$(id -u)
-BB=$T/bb; rm -rf "$BB" "$T/out"; mkdir -p "$BB" "$T/out"; for a in $(busybox --list); do ln -s "$(command -v busybox)" "$BB/$a"; done
+WK=$(mktemp -d "${TMPDIR:-/tmp}/wpagen-bb.XXXXXX") || exit 2; trap 'rm -rf "$WK"' EXIT; trap 'exit 2' HUP INT TERM
+BB=$WK/bb; rm -rf "$T/out"; mkdir -p "$BB" "$T/out"; for a in $(busybox --list); do ln -s "$(command -v busybox)" "$BB/$a"; done
 mk() { sed -e "s#^PATH=[^;]*;#PATH=$BB;#" -e "s#^PASSWD=/etc/passwd; WANT_USER=pf1007; DIR_UID=0;#PASSWD=$1; WANT_USER=pf1007; DIR_UID=$ME;#" "$SRC" > "$2"
   grep -q "^PASSWD=$1;" "$2" || { echo "run.sh: test copy substitution failed" >&2; exit 2; }; }
 printf 'root:x:0:0::/:/bin/sh\npf1007:x:%s:%s::/:/bin/false\n' "$ME" "$ME" > "$T/out/passwd-me"
@@ -14,7 +16,7 @@ mk "$T/out/passwd-nouser" "$T/out/wg-nouser.sh"; mk "$T/out/passwd-bad" "$T/out/
 WL='^(ctrl_interface=DIR=/run/wpa_supplicant GROUP=pf1007|country=US|ap_scan=1|network=\{|\}|	ssid=([0-9a-f]{2}){1,32}|	key_mgmt=(NONE|WPA-PSK)|	psk=[0-9a-f]{64}|#wpa-gen [0-9]+ [0-9]+)$'
 HO='[ "$(wc -l < "$c")" -eq 3 ] && [ "$(grep -c "^#wpa-gen" "$c")" = 0 ]'
 Z0='[ "$(tail -n 1 "$c")" = "#wpa-gen 0 0" ]'
-P=0; F=0; R=$T/results.txt; echo "wpa-gen.sh $(sha256sum "$SRC" | cut -c1-64) busybox $(busybox | head -1 | cut -d' ' -f2) $(date)" > "$R"
+P=0; F=0; R=$WK/results.txt; echo "wpa-gen.sh $(sha256sum "$SRC" | cut -c1-64) busybox $(busybox | head -1 | cut -d' ' -f2) $(date)" > "$R"
 chk() { # name script input expect_rc expect_networks [extra-check-cmd]
   n=$1; o=$(mktemp -d "$T/out/d.XXXXXX"); chmod 700 "$o"; c="$o/wpa.conf"; e=${6:-true}
   msg=$(cd "$o" && eval "${PRE:-:}"; if [ "$2" = timeout1 ]; then timeout 1 busybox sh "$W" "$3" "$c"; else busybox sh "$2" "$3" "$c"; fi 2>&1); rc=$?; nets=none; [ -f "$c" ] && nets=$(grep -c "^network=" "$c"; :)

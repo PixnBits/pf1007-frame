@@ -6,7 +6,7 @@
 |---|---|---|
 | wpa-gen.sh (proposed, pending Frame) | — | `af49b041d037e6f954bed0b9e880eb2c8097446d88e53799db18c0829575e22a` |
 | — | sdboot/stage2/wpa-gen.sh (Frame current) | `64d9e0eee4bb781ce6380ef7ffef3c15d2a4a6085d560a5442893989d7f9a1a1` |
-| tests/wpa-gen/run.sh (proposed, pending Frame) | — | `9aa04f66640c2d11d7313e80fe4054e2319c1f963727457fafd41635c6396698` |
+| tests/wpa-gen/run.sh (proposed, pending Frame) | — | `a47a7add7403ef56289eb1117c06f3b2c72ff2cffde9deb3931e03475d48a93f` |
 | — | tests/wpa-gen/run-proposed.sh | `c1214145e59fab24b9becd92d5de8f8f4558a8dedc3068987a31c52b95360ee4` |
 | — | tests/wpa-gen/run.sh (Frame current runner) | `b2a279da30958f5636ac7a1322dcfc10276a33bdae40495384b7df33d884d591` |
 | tests/wpa-gen/check.sh | tests/wpa-gen/check.sh | `010d5b57cc2184f3ed75d3c922a137461ba9f1063f148b6167bbb7b7b42d2da2` |
