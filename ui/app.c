@@ -76,6 +76,8 @@ static char g_live[640];
 static pf_wifi_row_t g_rows[32];
 static int g_nrows;
 static int g_page;
+/* net[N] slots in the layout on screen. 0 until a list is shown. */
+static int g_per_page;
 static int g_set_page;
 static int g_from_settings;
 static int g_open_warn;
@@ -291,6 +293,11 @@ static void keep_secured_row(void) {
 }
 #endif
 
+static int layout_slot_count(const pf_layout_t *L);
+static void adopt_rows_per_page(const pf_layout_t *L);
+static int rows_per_page(void);
+static int wifi_pages(void);
+
 static void wifi_rows_load(void) {
     int pages;
     g_nrows = 0;
@@ -301,20 +308,25 @@ static void wifi_rows_load(void) {
 #ifdef PF_DEV_HOOK
     keep_secured_row();
 #endif
+    /* Page size follows the layout on screen, then the page index is clamped. */
+    adopt_rows_per_page(g_L);
     if (g_page < 0) g_page = 0;
-    pages = g_nrows > 0 ? (g_nrows + 3) / 4 : 1;
+    pages = g_nrows > 0 ? wifi_pages() : 1;
     if (g_page >= pages) g_page = pages - 1;
 }
 
 static int wifi_pages(void) {
+    int per;
     if (g_nrows <= 0) return 1;
-    return (g_nrows + 3) / 4;
+    per = rows_per_page();
+    if (per < 1) per = 1;
+    return (g_nrows + per - 1) / per;
 }
 
 static const pf_wifi_row_t *row_at(int slot) {
     int i;
     if (slot < 0) return NULL;
-    i = g_page * 4 + slot;
+    i = g_page * rows_per_page() + slot;
     if (i < 0 || i >= g_nrows) return NULL;
     return &g_rows[i];
 }
@@ -324,6 +336,46 @@ static int net_slot(const char *name) {
     if (!name || strncmp(name, "net[", 4) != 0) return -1;
     if (name[4] < '0' || name[4] > '9' || name[5] != ']') return -1;
     return name[4] - '0';
+}
+
+/* Distinct net[N] slots in this layout. That is the page size (SPEC §4.3). */
+static int layout_slot_count(const pf_layout_t *L) {
+    int mask = 0;
+    int i, n = 0;
+    if (!L) return 0;
+    for (i = 0; i < L->n; i++) {
+        int s = net_slot(pf_str(L->els[i].name));
+        if (s >= 0 && s < 8) mask |= 1 << s;
+    }
+    for (i = 0; i < 8; i++) if (mask & (1 << i)) n++;
+    return n;
+}
+
+static int layout_has_slot(const pf_layout_t *L, int slot) {
+    int i;
+    if (!L || slot < 0) return 0;
+    for (i = 0; i < L->n; i++) {
+        if (net_slot(pf_str(L->els[i].name)) == slot) return 1;
+    }
+    return 0;
+}
+
+/* SPEC §4.4: only rows-per-page changes. Keep the first visible row. */
+static void adopt_rows_per_page(const pf_layout_t *L) {
+    int n = layout_slot_count(L);
+    int first;
+    if (n < 1) return;
+    if (g_per_page > 0 && n != g_per_page) {
+        first = g_page * g_per_page;
+        if (g_nrows > 0 && first >= g_nrows) first = g_nrows - 1;
+        if (first < 0) first = 0;
+        g_page = first / n;
+    }
+    g_per_page = n;
+}
+
+static int rows_per_page(void) {
+    return g_per_page > 0 ? g_per_page : 4;
 }
 
 static int row_connected(const pf_wifi_row_t *r) {
@@ -4305,6 +4357,22 @@ void pf_app_sync_library(void) {
 
 int pf_app_touch_portrait(void) { return g_portrait; }
 
+/* Portrait layout for the screen about to be drawn. Settings 30 and 34
+   follow the rotation preference, not the panel flag: asan pages the
+   landscape list while the panel is portrait. Wi-Fi lists follow the
+   canvas, or the pager is drawn past the right edge. */
+static int use_portrait_layout(const char *screen) {
+    pf_wifi_scr_t c;
+    if (!screen) return 0;
+    if (g_orient_r90 &&
+        (strcmp(screen, "30-settings") == 0 ||
+         strcmp(screen, "34-settings-rotation") == 0))
+        return 1;
+    if (!g_portrait) return 0;
+    c = wifi_class(screen);
+    return c == PF_WIFI_02 || c == PF_WIFI_36;
+}
+
 int pf_app_wake_fd(void) {
     return pf_show_notify_fd(g_photos);
 }
@@ -4421,11 +4489,10 @@ void pf_app_render(void) {
         L = pf_layout_get("03-wifi-password-symbols", 0);
     else
         /* 30 and 34 use the portrait layout only after the user picks
-           Portrait. g_portrait alone is the slideshow panel orientation. */
-        L = pf_layout_get(layout_id(g_screen),
-                          (g_orient_r90 &&
-                           (strcmp(g_screen, "30-settings") == 0 ||
-                            strcmp(g_screen, "34-settings-rotation") == 0)) ? 1 : 0);
+           Portrait. g_portrait alone is the slideshow panel orientation.
+           Wi-Fi lists follow the logical canvas: their landscape pager
+           sits past x 800. */
+        L = pf_layout_get(layout_id(g_screen), use_portrait_layout(g_screen) ? 1 : 0);
     g_L = L;
     if (!L) {
         fprintf(stderr, "pf1007: missing layout %s\n", g_screen);
@@ -4556,8 +4623,12 @@ static void fill_wifi_marks(const pf_layout_t *L, pf_render_opts_t *opt) {
         }
     }
     if (chev_slot < 0 && check_slot < 0) return;
+    /* Only slots this layout has. A later page's row, pitched past the
+       last slot, lands on the pager and draws a second chevron. */
     for (i = 0; i < 8 && opt->wifi_mark_n < 8; i++) {
-        const pf_wifi_row_t *r = row_at(i);
+        const pf_wifi_row_t *r;
+        if (!layout_has_slot(L, i)) continue;
+        r = row_at(i);
         int want_check, want_chev;
         char buf[32];
         int x, y, w, h, icon, color;
@@ -5215,6 +5286,26 @@ const uint8_t *pf_app_panel(int *stride) {
     if (pf_show_panel(g_photos, &px, &w, &h, &st) != 0) return NULL;
     if (stride) *stride = st;
     return px;
+}
+
+int pf_app_test_layout_portrait(const char *screen) {
+    return use_portrait_layout(screen);
+}
+
+void pf_app_test_set_rotation_pref(int r90) {
+    g_orient_r90 = r90 ? 1 : 0;
+    g_dirty = 1;
+}
+
+int pf_app_test_control_off(const char *name) {
+    int i;
+    if (!g_L || !name) return -1;
+    for (i = 0; i < g_L->n; i++) {
+        const char *n = pf_str(g_L->els[i].name);
+        if (!n || strcmp(n, name) != 0) continue;
+        return hit_off_cb(&g_L->els[i], NULL) ? 1 : 0;
+    }
+    return -1;
 }
 
 void pf_app_test_set_portrait(int on) {

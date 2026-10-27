@@ -83,6 +83,12 @@ int64_t pf_app_now_ms(void);
 /* Logical portrait. Sets LVGL rotation 0 so layout pixels match the panel.
    Does not write the rotation preference. */
 void pf_app_test_set_portrait(int on);
+/* 1 when the live render uses the portrait layout for this screen. */
+int pf_app_test_layout_portrait(const char *screen);
+/* Rotation preference only. Does not rotate the panel or write the file. */
+void pf_app_test_set_rotation_pref(int r90);
+/* 1 when the live screen disables this control, 0 when it is active, -1 if absent. */
+int pf_app_test_control_off(const char *name);
 /* Live settings, not the screenshot pin. Done returns to the slideshow.
    page 0 is the first settings page. page 1 is 30p2. g_screen stays
    30-settings; the hook reports 30p2. */
