@@ -12,6 +12,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -65,18 +66,46 @@ static char g_joined_ssid[33];
 static char g_secured_ssid[33];
 static int g_clock; /* 0 none, 1 closed, 2 night */
 
-static void reply_line(int fd, const char *s) {
-    char nl = '\n';
-    size_t n;
-    ssize_t w;
-    if (fd < 0 || !s) return;
-    n = strlen(s);
-    if (n) {
-        w = write(fd, s, n);
-        (void)w;
+/* MSG_NOSIGNAL: a closed client returns EPIPE. Do not ignore SIGPIPE. */
+static int send_full(int fd, const char *buf, size_t n) {
+    int budget = 100;
+    while (n > 0) {
+        ssize_t w = send(fd, buf, n, MSG_NOSIGNAL);
+        if (w > 0) {
+            buf += (size_t)w;
+            n -= (size_t)w;
+            continue;
+        }
+        if (w < 0 && errno == EINTR) continue;
+        if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            struct pollfd pfd;
+            int pr;
+            if (budget <= 0) return -1;
+            pfd.fd = fd;
+            pfd.events = POLLOUT;
+            pr = poll(&pfd, 1, budget);
+            if (pr < 0 && errno == EINTR) continue;
+            if (pr <= 0) return -1;
+            budget = 0;
+            continue;
+        }
+        return -1;
     }
-    w = write(fd, &nl, 1);
-    (void)w;
+    return 0;
+}
+
+static int reply_line(int fd, const char *s) {
+    char one[4096];
+    size_t n;
+    if (fd < 0 || !s) return -1;
+    n = strlen(s);
+    if (n < sizeof one) {
+        if (n) memcpy(one, s, n);
+        one[n] = '\n';
+        return send_full(fd, one, n + 1);
+    }
+    if (n && send_full(fd, s, n) != 0) return -1;
+    return send_full(fd, "\n", 1);
 }
 
 static void text_compact(void) {
@@ -924,7 +953,12 @@ static void take_lines(void) {
         {
             char reply[16384];
             pf_dev_hook_exec(g_buf, reply, sizeof reply);
-            reply_line(g_client, reply);
+            if (reply_line(g_client, reply) != 0) {
+                if (g_client >= 0) close(g_client);
+                g_client = -1;
+                g_len = 0;
+                return;
+            }
         }
         {
             int rest = g_len - (i + 1);
