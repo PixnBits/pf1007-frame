@@ -486,6 +486,15 @@ echo "firewall: none (kernel has no netfilter/nftables)"
       echo "reapply: empty reconfigure not confirmed (list=$el); remove_network all t=$(up)" >> "$W"
       wpa_cli -p /run/wpa_supplicant -i wlan0 remove_network all >> "$W" 2>&1
     }
+    # 0 networks only from a missing wifi.conf or a regular non-symlink wifi.conf of exactly "v=1" (+ one newline).
+    # A zero-byte file, a blank line or anything else is refused (bounded read; the bytes are compared as hex).
+    wc_empty() {
+      [ ! -e "$WC" ] && [ ! -L "$WC" ] && return 0
+      [ -f "$WC" ] && [ ! -L "$WC" ] || return 1
+      wb=$(timeout 2 head -c 8 "$WC" 2>/dev/null | od -An -v -tx1 | tr -d ' \n')
+      case "$wb" in 763d31|763d310a) return 0 ;; esac
+      return 1
+    }
     while true; do sleep 1; act_check; L1=$(stat -c %y "$R" 2>/dev/null); [ "$L1" = "$L0" ] && continue
       NOW=$(up); NOW=${NOW%.*}; [ $((NOW - LAST)) -ge 5 ] || continue; L0=$L1; LAST=$NOW
       # Explicit reapply reconfigures unless a guard below says not to. Matching file bytes
@@ -505,16 +514,17 @@ echo "firewall: none (kernel has no netfilter/nftables)"
       LIVE=$(read_live)
       # rc=0 and no network= block: wifi.conf holds 0 networks (a revert/forget left just "v=1", or no file) and $C is
       # header-only: drop every live network, so a removed (e.g. wrong-key) network stops retrying. The UI never sets a
-      # network live (only wifi.conf + wpa-reapply). rc=1 (input refused): live config kept, no reconfigure, whether or
-      # not network= is present. rc=3 with every block skipped: live kept.
+      # network live (only wifi.conf + wpa-reapply). wifi.conf must pass wc_empty first, else it is treated as refused.
+      # rc=1 (input refused; $C is the kept old file) never reconfigures, even with network= present (fail-closed).
+      # rc=3 with every block skipped: live kept (logged).
+      HN=0; grep -q '^network=' "$C" && HN=1
       if [ "$GR" = 2 ]; then echo "reapply: wpa-gen rc=2, previous config kept; no reconfigure" >> "$W"
-      elif [ -S "$CTL" ] && [ "$GR" = 1 ]; then echo "reapply: wpa-gen rc=1; live config kept" >> "$W"
-      elif [ -S "$CTL" ] && [ "$GR" = 0 ] && ! grep -q '^network=' "$C"; then wpa_empty
-      elif [ -S "$CTL" ] && ! grep -q '^network=' "$C"; then echo "reapply: no usable network; live config kept" >> "$W"
+      elif [ -S "$CTL" ] && [ "$GR" = 0 ] && [ "$HN" = 0 ] && wc_empty; then wpa_empty
+      elif [ -S "$CTL" ] && [ "$GR" = 0 ] && [ "$HN" = 0 ]; then echo "reapply: wifi.conf invalid; live config kept" >> "$W"
+      elif [ -S "$CTL" ] && { [ "$GR" = 1 ] || { [ "$HN" = 0 ] && [ "$GR" = 3 ]; }; }; then echo "reapply: wpa-gen rc=$GR; live config kept" >> "$W"
+      elif [ -S "$CTL" ] && [ "$HN" = 0 ]; then echo "reapply: no usable network; live config kept" >> "$W"
       elif [ -S "$CTL" ] && [ -n "$REQ" ] && [ -n "$LIVE" ] && [ "$REQ" = "$LIVE" ]; then echo "reapply skip requested-connected t=$(up)" >> "$W"
-      elif [ -S "$CTL" ]; then
-        er=$(wpa_cli -p /run/wpa_supplicant -i wlan0 reconfigure 2>&1)
-        printf '%s\n' "$er" >> "$W"
+      elif [ -S "$CTL" ]; then wpa_cli -p /run/wpa_supplicant -i wlan0 reconfigure >> "$W" 2>&1
       else wst "$C"; ACK=-5; act_check; fi; done ) &
 # F10 (HOOKS.md "Privileged requests"): root watcher for /run/pf1007/priv-request -> /run/pf1007/priv-ack.
 # Verbs: reboot, poweroff. rollback is rejected (result=unsupported): this SD layout has no A/B boot slot to set.
