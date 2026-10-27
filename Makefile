@@ -45,7 +45,7 @@ LVGL_SRCS := $(shell find third_party/lvgl/src -name '*.c' \
 
 FONT_SRCS := $(wildcard ui/fonts/*.c)
 UI_SRCS := ui/fonts.c ui/layout_gen.c ui/icons_gen.c ui/theme.c ui/render.c ui/kit.c \
-	ui/kbd.c ui/screen_names.c ui/shot.c ui/type.c ui/room_chip.c ui/specbits.c
+	ui/kbd.c ui/screen_names.c ui/shot.c ui/type.c ui/room_chip.c ui/specbits.c ui/zone.c
 APP_SRCS := ui/app.c ui/interval_steps.c backend/backend_fake.c backend/share_secret.c \
 	backend/share_link.c backend/source_flow.c backend/store.c backend/status.c \
 	config/config.c backend/wifi_saved.c \
@@ -59,7 +59,7 @@ FRAME_APP_SRCS := $(filter-out backend/backend_fake.c,$(APP_SRCS)) \
 PHOTO_SRCS := photo/exif.c photo/decoder_jpeg.c photo/decoder_pipe.c photo/prescale.c \
 	photo/prescale_run.c photo/panel.c photo/worker.c photo/slide.c photo/catalog.c photo/show.c
 NET_SRCS := src/net/log.c src/net/clock.c src/net/udp_ephemeral.c src/net/dns.c \
-	src/net/sntp.c src/net/tls.c src/net/http.c src/net/ca.c src/net/timepol.c \
+	src/net/netup.c src/net/sntp.c src/net/timesync.c src/net/tls.c src/net/http.c src/net/ca.c src/net/timepol.c \
 	src/sources/synology.c src/sources/png_jpeg.c
 TEST_SRCS := tests/test_main.c tests/test_task2.c tests/test_task3.c tests/test_follow.c \
 	tests/test_task4.c tests/test_task5.c tests/test_net.c tests/test_sec.c tests/test_status.c \
@@ -71,7 +71,7 @@ TEST_SRCS := tests/test_main.c tests/test_task2.c tests/test_task3.c tests/test_
 	backend/source_live.c backend/status.c \
 	platform/backlight.c platform/boot.c platform/light.c platform/ready.c \
 	platform/supervise.c platform/priv.c platform/reset.c \
-	ui/kbd.c ui/screen_names.c ui/specbits.c $(PHOTO_SRCS) \
+	ui/kbd.c ui/screen_names.c ui/specbits.c ui/zone.c $(PHOTO_SRCS) \
 	platform/trace.c platform/rotate270.c ui/interval_steps.c $(NET_SRCS) \
 	tests/tmp_sweep.c tests/fake_wpa.c tests/test_fake_wpa.c \
 	tests/flow_parse.c tests/test_flow_parse.c tests/test_dev_hook.c

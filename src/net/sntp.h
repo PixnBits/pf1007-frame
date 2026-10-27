@@ -25,7 +25,17 @@ typedef struct {
     const char *explicit_ns;
     int timeout_ms;
     int (*cancel)(void);
+    /* 0 or 1 takes one sample from each host. When n_hosts is 1 and this
+       is greater than 1, that host is queried this many times (at most 3).
+       Two samples must still agree. A list of two or three hosts is unchanged.
+       A strict dotted IPv4 host skips DNS. */
+    int repeats;
 } pf_sntp_cfg;
+
+/* One sample. Same floor, slack, and horizon as SNTP. A step goes through
+   pf1007-timeset and stays pending. It does not confirm itself and it does
+   not raise the floor. An unchanged clock is not pending. */
+int pf_time_apply_sample(time_t unix_s, time_t *stepped_to);
 
 /* Validate mode 4, stratum 1-15, originate echo, non-zero transmit.
    Step only when at least two samples agree, the step passes the floor
