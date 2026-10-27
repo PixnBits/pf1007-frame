@@ -38,7 +38,7 @@ Skip only when the network the UI requested is the one already associated. The c
 
 Frame's stage2 must create `/run/pf1007` fresh each boot as root, before the UI writes `wpa-reapply`: mkdir, chown 1007:1007, chmod 0700, without following a pre-existing path. This repo does not create that directory. A marker owned by anyone else is ignored.
 
-Frame stage2 today runs `chmod 750 /run/pf1007 /run/pf1007/wpa` in `sdboot/stage2/pf-standalone.sh`, so the live mode is 0750. Frame must change that to `chmod 700 /run/pf1007` and keep `chmod 750 /run/pf1007/wpa`. The proposed fragment in this repo does not carry those lines.
+Frame stage2 mounts a fresh tmpfs on /run each boot. Frame stage2 today runs `chmod 750 /run/pf1007 /run/pf1007/wpa` in `sdboot/stage2/pf-standalone.sh`, so the live mode is 0750. Frame must change that to `chmod 700 /run/pf1007` and keep `chmod 750 /run/pf1007/wpa`. Frame prefers 0700, and the docs say 0700. On the frame /tmp is mode 0755 root:root and not sticky, which is why the watcher uses no temp file. This repo has no proposed stage2 file carrying those lines, so this stays a doc request.
 
 The root watcher never writes under `/run/pf1007` and never creates a file for the marker.
 
@@ -52,7 +52,7 @@ PF1007 Frame must apply the same change to `sdboot/stage2/pf-standalone.sh`. Thi
 
 ## Follow-ups
 
-Before hardware ship, the marker read moves to a small C reader using open(O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_NOCTTY|O_CLOEXEC) plus fstat (S_ISREG, owner uid, size <= 128) on that fd.
+Before hardware ship, the marker read is planned to move to a small C reader using open(O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_NOCTTY|O_CLOEXEC) plus fstat (S_ISREG, owner uid, size <= 128) on that fd. The frame runs a watchdog subshell and a ttyGS0 serial gadget, so open-time side effects of a swapped path matter. It is not implemented in this change.
 
 ## Proposed wpa_cli action script
 
