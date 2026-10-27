@@ -1642,7 +1642,7 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
     {
         const char *lid = pf_str(layout->id);
         g_room_base = room_family_id(lid);
-        g_panel_copy = lid && strcmp(lid, "20-slideshow") == 0;
+        g_panel_copy = lid && strcmp(lid, "20-slideshow") == 0 && !(g_opt && g_opt->hold_live);
     }
     g_patch_scr = scr;
     g_struct_sig = struct_sig(layout, g_opt);

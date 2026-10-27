@@ -498,6 +498,55 @@ static int hold_panel(const char *id, int portrait, int rotated) {
     return 0;
 }
 
+/* Bare 20-slideshow copies the photo panel over the framebuffer. A live
+   two-finger hold is drawn into that same buffer, so the copy must stay off
+   until the hold is gone, including after the fill strip moves. */
+static int hold_slideshow_copy(int portrait) {
+    const pf_layout_t *L = pf_layout_get("20-slideshow", portrait);
+    pf_render_opts_t opt;
+    int cy, hx, hy, n;
+    if (!L) {
+        fprintf(stderr, "present 20-slideshow p%d missing\n", portrait);
+        return -1;
+    }
+    cy = L->h >= 1000 ? 900 : 600;
+    hx = pf_hold_panel_x(L->w);
+    hy = pf_hold_panel_y(cy, L->h);
+    if (open_logical(L, 0, 0) != 0) {
+        fprintf(stderr, "present 20-slideshow p%d display failed\n", portrait);
+        return -1;
+    }
+    pf_shot_opts(&opt, 1);
+    opt.hold_live = 1;
+    opt.hold_x = hx;
+    opt.hold_y = hy;
+    opt.hold_fill_px = 80;
+    n = begin_render(L, &opt);
+    if (n < 0) {
+        fprintf(stderr, "present 20-slideshow p%d hold render failed\n", portrait);
+        return -1;
+    }
+    if (pf_render_panel_copy() != 0) {
+        fprintf(stderr, "present 20-slideshow p%d hold_live panel copy %d\n",
+                portrait, pf_render_panel_copy());
+        return -1;
+    }
+    pf_render_hold_fill(88);
+    if (pf_render_panel_copy() != 0) {
+        fprintf(stderr, "present 20-slideshow p%d hold fill panel copy %d\n",
+                portrait, pf_render_panel_copy());
+        return -1;
+    }
+    pf_shot_opts(&opt, 1);
+    n = begin_render(L, &opt);
+    if (n < 0 || pf_render_panel_copy() != 1) {
+        fprintf(stderr, "present 20-slideshow p%d bare panel copy %d render %d\n",
+                portrait, pf_render_panel_copy(), n);
+        return -1;
+    }
+    return 0;
+}
+
 static int named_perm(const pf_el_t *el, void *ud) {
     const char *want = ud;
     const char *name = pf_str(el->name);
@@ -1507,6 +1556,79 @@ static int row_slide(const char *cfg, const char *photos) {
     return rc;
 }
 
+/* Two edges in one frame, same as hook_hold. A simultaneous lift stays
+   inside the 150 ms drop window, so the hold is still up until idle. */
+static void mt_pair(int64_t t, int down, int x0, int y0, int x1, int y1) {
+    pf_mt_edge_t edges[2];
+    memset(edges, 0, sizeof edges);
+    edges[0].id = 0;
+    edges[0].x = x0;
+    edges[0].y = y0;
+    edges[0].down = down ? 1 : 0;
+    edges[1].id = 1;
+    edges[1].x = x1;
+    edges[1].y = y1;
+    edges[1].down = down ? 1 : 0;
+    g_app_now = t;
+    pf_app_mt_frame(t, edges, 2, down ? 2 : 0, down ? 1 : 0, x0, y0);
+}
+
+static int slideshow_hold_present(void) {
+    const char *live;
+    const char *hook;
+    int64_t t;
+    live = pf_app_test_live();
+    if (!live || strcmp(live, "20-slideshow") != 0) {
+        fprintf(stderr, "present slideshow hold: live is %s\n", live ? live : "");
+        return -1;
+    }
+    if (pf_render_panel_copy() != 1) {
+        fprintf(stderr, "present slideshow hold: bare panel copy %d\n",
+                pf_render_panel_copy());
+        return -1;
+    }
+    t = g_app_now;
+    mt_pair(t, 1, 640, 400, 700, 420);
+    if (pf_render_panel_copy() != 0) {
+        fprintf(stderr, "present slideshow hold: live hold copies the panel (%d)\n",
+                pf_render_panel_copy());
+        return -1;
+    }
+    hook = pf_app_hook_screen();
+    if (!hook || strcmp(hook, "10") != 0) {
+        fprintf(stderr, "present slideshow hold: hook screen %s\n", hook ? hook : "");
+        return -1;
+    }
+    mt_pair(t + 10, 0, 640, 400, 700, 420);
+    if (pf_render_panel_copy() != 0) {
+        fprintf(stderr, "present slideshow hold: panel copy %d while the hold is still up\n",
+                pf_render_panel_copy());
+        return -1;
+    }
+    hook = pf_app_hook_screen();
+    if (!hook || strcmp(hook, "10") != 0) {
+        fprintf(stderr, "present slideshow hold: hook screen %s after lift\n",
+                hook ? hook : "");
+        return -1;
+    }
+    g_app_now = t + 200;
+    pf_app_idle();
+    if (pf_render_panel_copy() != 1) {
+        fprintf(stderr, "present slideshow hold: panel copy %d after cancel\n",
+                pf_render_panel_copy());
+        return -1;
+    }
+    live = pf_app_test_live();
+    hook = pf_app_hook_screen();
+    if (!live || strcmp(live, "20-slideshow") != 0 ||
+        !hook || strcmp(hook, "20-slideshow") != 0) {
+        fprintf(stderr, "present slideshow hold: after cancel live %s hook %s\n",
+                live ? live : "", hook ? hook : "");
+        return -1;
+    }
+    return 0;
+}
+
 static void pause_fast_timers(void) {
     lv_timer_t *tm = lv_timer_get_next(NULL);
     while (tm) {
@@ -1552,6 +1674,7 @@ static int local_work_rows(void) {
     if (row_key() != 0) goto out;
     if (row_bright() != 0) goto out;
     if (row_slide(cfg, photos) != 0) goto out;
+    if (slideshow_hold_present() != 0) goto out;
     rc = 0;
 out:
     g_track = 0;
@@ -1582,6 +1705,8 @@ int pf_test_present(void) {
     if (corners() != 0) goto fail;
     if (present_is_copy() != 0) goto fail;
     if (b0_present() != 0) goto fail;
+    if (hold_slideshow_copy(0) != 0) goto fail;
+    if (hold_slideshow_copy(1) != 0) goto fail;
     if (photo_present_norotate() != 0) goto fail;
     if (screen_change() != 0) goto fail;
     for (rot = 0; rot < 2; rot++) {
