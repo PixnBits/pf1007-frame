@@ -95,5 +95,10 @@ int pf_render_room_chip(const pf_layout_t *layout, const uint8_t *px, int w, int
 /* 1 when the last layout was a bare slideshow, so the present can copy
    the panel buffer instead of rotating the logical flush. */
 int pf_render_panel_copy(void);
+/* 1 when the last pf_render_layout drew a live hold panel. x,y is the
+   600x152 panel; the track is its 536x10 fill. 0 if that layout had no
+   hold_live. Any pointer may be NULL. */
+int pf_render_hold_geom(int *x, int *y, int *track_x, int *track_y,
+                        int *track_w, int *track_h);
 
 #endif
