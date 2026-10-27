@@ -215,29 +215,30 @@ echo "firewall: none (kernel has no netfilter/nftables)"
       return 0
     }
     # Prints the marker hex, or nothing. Anything but one strict line is no marker.
-    # R is UI-controlled and this loop reads it as root. The directory is mode 0700
-    # and owned by the UI user, so the marker is untrusted. The mtime stat is not a
-    # type check. Accept the marker only when every check below holds. Otherwise
-    # log one line to $W that does not contain the marker bytes, and return nothing.
+    # R is UI-controlled. The directory is mode 0700 and owned by the UI user, so
+    # the marker is untrusted. The mtime stat is not a type check. Accept the
+    # marker only when every check below holds. Otherwise log one line to $W
+    # that does not contain the marker bytes, and return nothing.
     # lstat (stat without -L) must say a regular file. Also keep test -L. Reject a
     # symlink, directory, FIFO, socket, or device. Owner uid is the UI uid. Size is
     # at most 128 bytes: a larger file is rejected, never truncated and accepted.
-    # Check st_size before the read. The read is one pipe: timeout 2 head -c 129
-    # into od -An -v -tx1. Root does not create a file for the marker. Reject
-    # more than 128 od words. Reject a 00 word. The first line is the words
-    # before the first 0a, and it must be ssid_hex= plus an even run of 2..64
-    # lowercase hex digits. Anything else is no marker. This repo's frame
-    # BusyBox config does not show a nofollow flag on head, and the shell has
-    # no portable O_NOFOLLOW, so the read stays on timeout and is checked again:
-    # same device and inode, still a regular file, same owner, size at most 128.
+    # Check st_size before the read. The read is one pipe under pipefail:
+    # timeout 2, then su as the UI user, then od -An -v -tx1. The -c string is
+    # the fixed literal and the path is an argument, never interpolated.
+    # A failed or missing su is no marker. Reject more than 128 od words.
+    # Reject a 00 word. Reject any word after the first 0a, and do not log it.
+    # The words before that 0a must be ssid_hex= plus an even run of 2..64
+    # lowercase hex digits.
+    # Anything else is no marker. After the read, require the same device and
+    # inode, still a regular file, the same owner, and size at most 128.
     # A mismatch is a race and is rejected. A FIFO swapped in after the check
     # cannot hang the watcher. If timeout is not on PATH, there is no marker
-    # (logged once above). read_req runs in $(...), so a flag set inside it would
-    # not survive. Check timeout once here, log once, and read_req then returns
-    # no marker for the watcher's life. The root watcher never creates a file
+    # (logged once to stderr and to $W). read_req runs in $(...), so a flag set
+    # inside it would not survive. Check timeout once here, and read_req then
+    # returns no marker for the watcher's life. The watcher never creates a file
     # for the marker and never writes under /run/pf1007.
     TO_MISSING=
-    command -v timeout >/dev/null 2>&1 || { TO_MISSING=1; echo "pf-reapply: timeout missing; marker ignored, reconfiguring" >&2; }
+    command -v timeout >/dev/null 2>&1 || { TO_MISSING=1; echo "pf-reapply: timeout missing; marker ignored, reconfiguring" >&2; echo "pf-reapply: timeout missing; marker ignored, reconfiguring" >> "$W"; }
     # Last four colon fields are uid, size, device, inode. The type may contain spaces.
     split_meta() {
       m=$1
@@ -300,7 +301,7 @@ echo "firewall: none (kernel has no netfilter/nftables)"
       # not a pattern, and not a file.
       hex=$(
         set -o pipefail || exit 125
-        timeout 2 head -c 129 "$R" 2>/dev/null | od -An -v -tx1
+        timeout 2 su -s /bin/sh pf1007 -c 'exec head -c 129 -- "$0"' "$R" | od -An -v -tx1
       )
       rd=$?
       if [ "$rd" -ne 0 ]; then
@@ -312,6 +313,7 @@ echo "firewall: none (kernel has no netfilter/nftables)"
       hasnul=0
       fline=
       seen_nl=0
+      trail=0
       for w in $hex; do
         case "$w" in
           [0-9a-f][0-9a-f]) ;;
@@ -330,6 +332,8 @@ echo "firewall: none (kernel has no netfilter/nftables)"
           else
             fline="$fline $w"
           fi
+        else
+          trail=1
         fi
       done
       if [ "$nbyte" -gt 128 ]; then
@@ -356,6 +360,9 @@ echo "firewall: none (kernel has no netfilter/nftables)"
       [ "$sz" -le 128 ] || bad=1
       if [ -n "$bad" ]; then
         echo "pf-reapply: marker changed while reading; ignored" >> "$W"
+        return 0
+      fi
+      if [ "$trail" = 1 ]; then
         return 0
       fi
       i=0
@@ -491,7 +498,8 @@ echo "firewall: none (kernel has no netfilter/nftables)"
       # SSID is already COMPLETED. No marker (empty, missing file,
       # malformed, NUL, owner is not the UI user, UI user not found, symlink,
       # directory, FIFO, socket, device, larger than 128 bytes, changed while
-      # reading, timed-out read, or timeout missing) => reconfigure.
+      # reading, timed-out read, timeout missing, su failed or missing, or any
+      # byte after the first newline) => reconfigure.
       # A deleted file changes the mtime stat and reads as no marker, so this attempt reconfigures.
       REQ=$(read_req)
       LIVE=$(read_live)

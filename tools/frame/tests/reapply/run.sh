@@ -74,12 +74,18 @@ if grep -qF 'grep -qF "ssid=' "$SEC"; then report 1 proposed-no-ssid-grep
 else report 0 proposed-no-ssid-grep; fi
 if grep -qF 'reapply skip unchanged' "$CUR"; then report 0 frame-fixture-has-unchanged-branch
 else report 1 frame-fixture-has-unchanged-branch; fi
-if grep -qF 'timeout 2 head -c 129 "$R"' "$SEC" \
-  && grep -qF '[ -f "$R" ] && [ ! -L "$R" ]' "$SEC" \
-  && ! grep -qF 'timeout 2 head -c 128 "$R"' "$SEC"; then
+if grep -qF '[ -f "$R" ] && [ ! -L "$R" ]' "$SEC" \
+  && ! grep -qF 'timeout 2 head -c 128 "$R"' "$SEC" \
+  && ! grep -qF 'timeout 2 head -c 129 "$R"' "$SEC"; then
   report 0 proposed-bounded-marker-read
 else
   report 1 proposed-bounded-marker-read
+fi
+# The -c string is a fixed literal. The path is "$R", an argument, not interpolated.
+if grep -qF "su -s /bin/sh pf1007 -c 'exec head -c 129 -- \"\$0\"' \"\$R\"" "$PROP"; then
+  report 0 proposed-su-c-literal
+else
+  report 1 proposed-su-c-literal
 fi
 # No create/append under /run/pf1007. No mktemp and no /tmp path. The only
 # file redirection is the "$W" log append. /dev/null and fd dups are not
@@ -245,7 +251,28 @@ host_timeout=$(command -v timeout) || {
   exit 1
 }
 printf '#!/bin/sh\nexec %s "$@"\n' "$host_timeout" > "$BIN/timeout"
-chmod 755 "$BIN/wpa_cli" "$BIN/wpa-gen" "$BIN/timeout"
+# Stub su: argv must be exactly -s /bin/sh pf1007 -c '<literal>' <path>.
+# $1=-s $2=/bin/sh $3=pf1007 $4=-c $5=script $6=path. Then sh -c "$5" "$6".
+cat > "$BIN/su" << 'EOF'
+#!/bin/sh
+if [ -n "${SU_ARGV_FILE:-}" ]; then
+  printf '%s\n' "$1" "$2" "$3" "$4" "$5" "$6" > "$SU_ARGV_FILE"
+fi
+[ "$#" -eq 6 ] || exit 1
+[ "$1" = -s ] || exit 1
+[ "$2" = /bin/sh ] || exit 1
+[ "$3" = pf1007 ] || exit 1
+[ "$4" = -c ] || exit 1
+[ "$5" = 'exec head -c 129 -- "$0"' ] || exit 1
+[ -n "$6" ] || exit 1
+if [ -n "${SU_FAIL:-}" ]; then
+  exit 1
+fi
+exec sh -c "$5" "$6"
+EOF
+chmod 755 "$BIN/wpa_cli" "$BIN/wpa-gen" "$BIN/timeout" "$BIN/su"
+# Direct read_req callers inherit this PATH. The watcher section sets its own.
+export PATH="$BIN:$PATH"
 
 # Change the mtime stat will report. Host stat may follow a symlink or not.
 bump_r() {
@@ -798,11 +825,22 @@ run_case marker-passwd-missing "$PROP" link yes "pf-reapply: UI user not found; 
 run_case marker-pf1007-absent "$PROP" link yes "pf-reapply: UI user not found; marker ignored" "$(mark "$ha")" "$(qnet netA)" netA netA nouser
 twoline=$(printf 'ssid_hex=%s\nsecond\n.' "$ha")
 twoline=${twoline%.}
-run_case marker-second-line-skip "$PROP" link no "reapply skip requested-connected" "$twoline" "$(qnet netA)" netA netA
+run_case marker-second-line-reconfigure "$PROP" link yes - "$twoline" "$(qnet netA)" netA netA
+trailx=$(printf 'ssid_hex=%s\nx' "$ha")
+# $(...) drops trailing newlines. A final dot keeps the blank line, then is removed.
+trailnl=$(printf 'ssid_hex=%s\n\n.' "$ha")
+trailnl=${trailnl%.}
+case $trailnl in
+  *"$(printf '\n\n')") ;;
+  *) echo "trailnl lost its blank line" >&2; exit 1 ;;
+esac
+run_case marker-trailing-x "$PROP" link yes - "$trailx" "$(qnet netA)" netA netA
+run_case marker-trailing-blank-line "$PROP" link yes - "$trailnl" "$(qnet netA)" netA netA
 crlf=$(printf 'ssid_hex=%s\r\n.' "$ha")
 crlf=${crlf%.}
 run_case marker-crlf-reconfigure "$PROP" link yes - "$crlf" "$(qnet netA)" netA netA
 # $(...) strips a trailing newline, so build the newline in the middle of the value.
+# Bytes after the first newline are not a marker, even when the file is 128 bytes.
 line128=$(printf 'ssid_hex=%s' "$ha")
 padn=$((128 - ${#line128} - 1))
 [ "$padn" -ge 1 ] || { echo "marker line leaves no pad" >&2; exit 1; }
@@ -810,8 +848,12 @@ exact128=$(printf 'ssid_hex=%s\n' "$ha"; awk -v n="$padn" 'BEGIN { for (i = 0; i
 [ "${#exact128}" -eq 128 ] || { echo "exact128 len ${#exact128}" >&2; exit 1; }
 over129=${exact128}y
 [ "${#over129}" -eq 129 ] || { echo "over129 len ${#over129}" >&2; exit 1; }
-run_case marker-exact-128-skip "$PROP" link no "reapply skip requested-connected" "$exact128" "$(qnet netA)" netA netA
+run_case marker-exact-128-trailing "$PROP" link yes - "$exact128" "$(qnet netA)" netA netA
 run_case marker-oversize-reconfigure "$PROP" link yes "marker is too large" "$over129" "$(qnet netA)" netA netA
+SU_FAIL=1
+export SU_FAIL
+run_case su-fail-marker-ignored "$PROP" link yes "pf-reapply: marker read failed; ignored" "$(mark "$ha")" "$(qnet netA)" netA netA
+unset SU_FAIL
 # Outer bound: if the watcher blocks on the FIFO, this exits 124 and the case fails.
 timeout 10 sh "$0" __fifo_case
 rc=$?
@@ -907,17 +949,20 @@ timeout_missing_once() {
   fi
   mkdir -p "$empty"
   printf 'ssid_hex=%s\n' "$ha" > "$marker"
+  wlog=$T/notimeout.log
+  : > "$wlog"
   shbin=$(command -v sh) || {
     report 1 timeout-missing-once "no sh"
     return
   }
   # Absolute sh: an empty PATH must not hide the shell. The child still has that PATH,
   # so command -v timeout fails. The redirect is inside the substitution; a redirect
-  # on the assignment is applied too late to catch it.
-  got=$(PATH="$empty" R="$marker" "$shbin" -c '. "$1"; a=$(read_req); b=$(read_req); printf %s "$a$b"' sh "$funcs" 2>"$err") || true
+  # on the assignment is applied too late to catch it. The same line is appended to $W.
+  got=$(PATH="$empty" W="$wlog" R="$marker" "$shbin" -c '. "$1"; a=$(read_req); b=$(read_req); printf %s "$a$b"' sh "$funcs" 2>"$err") || true
   n=$(grep -c -F "$msg" "$err" || true)
-  if [ "$n" != 1 ] || [ -n "$got" ]; then
-    report 1 timeout-missing-once "n=$n got=${got:-}"
+  nw=$(grep -c -F "$msg" "$wlog" || true)
+  if [ "$n" != 1 ] || [ "$nw" != 1 ] || [ -n "$got" ]; then
+    report 1 timeout-missing-once "n=$n nw=$nw got=${got:-}"
     return
   fi
   report 0 timeout-missing-once
@@ -1144,9 +1189,85 @@ EOF
   report 0 "$name"
 }
 
+# The read passes the path as an argument. The stub records su's argv.
+su_argv_exact() {
+  name=su-argv-exact
+  funcs=$T/funcs-suargv.sh
+  marker=$T/suargv-marker
+  log=$T/suargv.log
+  pw=$T/suargv.passwd
+  argv=$T/suargv.txt
+  rm -f /tmp/pf-reapply.* "$argv"
+  printf 'ssid_hex=%s\n' "$ha" > "$marker"
+  printf 'pf1007:x:%s:%s::/:/bin/false\n' "$ME" "$ME" > "$pw"
+  if ! extract_funcs "$funcs"; then
+    report 1 "$name" "funcs"
+    return
+  fi
+  got=$(PATH="$BIN:$PATH" SU_ARGV_FILE="$argv" W="$log" R="$marker" PASSWD="$pw" WANT_USER=pf1007 \
+    sh -c '. "$1"; read_req' sh "$funcs") || true
+  want=$(printf '%s\n' -s /bin/sh pf1007 -c 'exec head -c 129 -- "$0"' "$marker")
+  got_argv=$(cat "$argv" 2>/dev/null || true)
+  if [ "$got" != "$ha" ] || [ "$got_argv" != "$want" ]; then
+    report 1 "$name" "got=${got:-} argv=${got_argv:-}"
+    return
+  fi
+  report 0 "$name"
+}
+
+# No su on PATH. timeout is present, so this is not the timeout-missing line.
+su_missing_marker_ignored() {
+  name=su-missing-marker-ignored
+  funcs=$T/funcs-nosu.sh
+  marker=$T/nosu-marker
+  log=$T/nosu.log
+  err=$T/nosu.err
+  pw=$T/nosu.passwd
+  farm=$T/nosu-bin
+  msg='pf-reapply: marker read failed; ignored'
+  rm -f /tmp/pf-reapply.*
+  mkdir -p "$farm"
+  for d in /usr/sbin /usr/bin /sbin /bin; do
+    [ -d "$d" ] || continue
+    for f in "$d"/*; do
+      [ -x "$f" ] || continue
+      b=${f##*/}
+      [ "$b" = su ] && continue
+      [ -e "$farm/$b" ] && continue
+      ln -s "$f" "$farm/$b" || {
+        report 1 "$name" "ln $b"
+        return
+      }
+    done
+  done
+  if [ -e "$farm/su" ] || [ ! -x "$farm/timeout" ]; then
+    report 1 "$name" "farm"
+    return
+  fi
+  printf 'ssid_hex=%s\n' "$ha" > "$marker"
+  printf 'pf1007:x:%s:%s::/:/bin/false\n' "$ME" "$ME" > "$pw"
+  if ! extract_funcs "$funcs"; then
+    report 1 "$name" "funcs"
+    return
+  fi
+  shbin=$(command -v sh) || {
+    report 1 "$name" "no sh"
+    return
+  }
+  got=$(PATH="$farm" W="$log" R="$marker" PASSWD="$pw" WANT_USER=pf1007 \
+    "$shbin" -c '. "$1"; read_req' sh "$funcs" 2>"$err") || true
+  if [ -n "$got" ] || ! grep -qF "$msg" "$log" || grep -qF 'timeout missing' "$log"; then
+    report 1 "$name" "got=${got:-} log=$(cat "$log" 2>/dev/null)"
+    return
+  fi
+  report 0 "$name"
+}
+
 marker_no_temp_file
 marker_read_129_rejects
 marker_inode_race
+su_argv_exact
+su_missing_marker_ignored
 
 echo "reapply tests: $pass passed, $fail failed"
 [ "$fail" -eq 0 ] && [ "$pass" -gt 0 ]
