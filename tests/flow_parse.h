@@ -4,6 +4,7 @@
 #include <stddef.h>
 
 #define FLOW_MAX 32
+#define FLOW_COUNT 29
 #define FLOW_STEPS 64
 #define FLOW_ENDS 16
 

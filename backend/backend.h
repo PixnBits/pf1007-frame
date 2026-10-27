@@ -17,8 +17,19 @@ typedef enum {
     BE_SETUP = 9,
     /* wifi.conf was saved, but the reapply marker could not be touched.
        This is not a wrong password and not a failed join. */
-    BE_APPLY = 10
+    BE_APPLY = 10,
+    /* Associated, but STATUS ssid is not the network this attempt requested. */
+    BE_OTHER_NETWORK = 11
 } be_status_t;
+
+_Static_assert(BE_APPLY != BE_OTHER_NETWORK, "BE_APPLY and BE_OTHER_NETWORK differ");
+_Static_assert(BE_OK < BE_ERR && BE_ERR < BE_WRONG_PASSWORD &&
+               BE_WRONG_PASSWORD < BE_UNREACHABLE && BE_UNREACHABLE < BE_SELFSIGNED &&
+               BE_SELFSIGNED < BE_AUTH && BE_AUTH < BE_BAD_INPUT &&
+               BE_BAD_INPUT < BE_NOT_IMPLEMENTED && BE_NOT_IMPLEMENTED < BE_NOT_FOUND &&
+               BE_NOT_FOUND < BE_SETUP && BE_SETUP < BE_APPLY &&
+               BE_APPLY < BE_OTHER_NETWORK,
+               "be_status_t values are distinct");
 
 typedef enum {
     BE_SEC_OPEN = 0,
@@ -101,12 +112,19 @@ int be_wifi_random_mac_used(void);
 void be_wifi_script_set(const be_wifi_script_ap_t *aps, int n, int duration_ms, int random_mac);
 void be_wifi_script_set_error(int on);
 be_status_t be_wifi_connect(const char *ssid, const char *password);
+/* Join an SSID already in wifi.conf. Keeps that block's psk and key_mgmt.
+   Same wait as be_wifi_connect. BE_ERR from the wpa client when it is not saved. */
+be_status_t be_wifi_connect_saved(const char *ssid);
 be_status_t be_wifi_status(int *connected, char *ssid, size_t n);
 /* 1 when this SSID is associated: the link is up, or STATUS reported
    wpa_state=COMPLETED and the ssid line equals this SSID. Saved is not joined. */
 int be_wifi_joined(const char *ssid);
 /* 1 when secrets/wifi.conf has this SSID. Independent of joined. */
 int be_wifi_saved(const char *ssid);
+/* Printable SSID from the last COMPLETED STATUS that was not the request.
+   0 and a non-empty buffer on success. -1 and an empty buffer when there
+   is none, or the bytes are not printable. */
+int be_wifi_last_mismatch(char *buf, size_t n);
 /* Ask the supplicant for STATUS once. The fake does nothing. */
 void be_wifi_refresh(void);
 

@@ -13,7 +13,7 @@ printf 'root:x:0:0::/:/bin/sh\npf1007:x:1007:1007::/:/bin/false\n' > "$T/out/pas
 printf 'root:x:0:0::/:/bin/sh\n' > "$T/out/passwd-nouser"; printf 'pf1007:x:10x7:1007::/:/bin/false\n' > "$T/out/passwd-bad"
 mk "$T/out/passwd-me" "$T/out/wg-test.sh"; mk "$T/out/passwd-1007" "$T/out/wg-owner.sh"
 mk "$T/out/passwd-nouser" "$T/out/wg-nouser.sh"; mk "$T/out/passwd-bad" "$T/out/wg-baduid.sh"
-WL='^(ctrl_interface=DIR=/run/wpa_supplicant GROUP=pf1007|country=US|ap_scan=1|network=\{|\}|	ssid=([0-9a-f]{2}){1,32}|	key_mgmt=(NONE|WPA-PSK)|	psk=[0-9a-f]{64}|#wpa-gen [0-9]+ [0-9]+)$'
+WL='^(ctrl_interface=DIR=/run/wpa_supplicant GROUP=pf1007|country=US|ap_scan=1|network=\{|\}|	ssid=([0-9a-f]{2}){1,32}|	key_mgmt=(NONE|WPA-PSK)|	psk=[0-9a-f]{64}|	priority=[12]|#wpa-gen [0-9]+ [0-9]+)$'
 HO='[ "$(wc -l < "$c")" -eq 3 ] && [ "$(grep -c "^#wpa-gen" "$c")" = 0 ]'
 Z0='[ "$(tail -n 1 "$c")" = "#wpa-gen 0 0" ]'
 P=0; F=0; R=$WK/results.txt; echo "wpa-gen.sh $(sha256sum "$SRC" | cut -c1-64) busybox $(busybox | head -1 | cut -d' ' -f2) $(date)" > "$R"

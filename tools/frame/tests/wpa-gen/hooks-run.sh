@@ -24,7 +24,7 @@ mkwg "$T/passwd-me" "$T/wg.sh"; mkwg "$T/passwd-bad" "$T/wg-bad.sh"
 HDR='ctrl_interface=DIR=/run/wpa_supplicant GROUP=pf1007
 country=US
 ap_scan=1'
-WL='^(ctrl_interface=DIR=/run/wpa_supplicant GROUP=pf1007|country=US|ap_scan=1|network=\{|\}|	ssid=([0-9a-f]{2}){1,32}|	key_mgmt=(NONE|WPA-PSK)|	psk=[0-9a-f]{64}|#wpa-gen [0-9]+ [0-9]+)$'
+WL='^(ctrl_interface=DIR=/run/wpa_supplicant GROUP=pf1007|country=US|ap_scan=1|network=\{|\}|	ssid=([0-9a-f]{2}){1,32}|	key_mgmt=(NONE|WPA-PSK)|	psk=[0-9a-f]{64}|	priority=[12]|#wpa-gen [0-9]+ [0-9]+)$'
 P=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef; S=746573742d6e6574
 while IFS='|' read -r n rc nets lg; do
   case $n in ''|'#'*) continue;; esac
@@ -48,8 +48,14 @@ while IFS='|' read -r n rc nets lg; do
     done
   fi
   case $n in # exact block layout as written
-    h01-valid-psk) [ "$(sed -n '4,8p' "$out")" = "$(printf 'network={\n\tssid=%s\n\tkey_mgmt=WPA-PSK\n\tpsk=%s\n}' $S $P)" ] || why="$why layout";;
-    h02-valid-none) [ "$(sed -n '4,7p' "$out")" = "$(printf 'network={\n\tssid=6f70656e\n\tkey_mgmt=NONE\n}')" ] || why="$why layout";;
+    h01-valid-psk) [ "$(sed -n '4,9p' "$out")" = "$(printf 'network={\n\tssid=%s\n\tkey_mgmt=WPA-PSK\n\tpsk=%s\n\tpriority=1\n}' $S $P)" ] || why="$why layout";;
+    h02-valid-none) [ "$(sed -n '4,8p' "$out")" = "$(printf 'network={\n\tssid=6f70656e\n\tkey_mgmt=NONE\n\tpriority=1\n}')" ] || why="$why layout";;
+    h42-chosen-second)
+      [ "$(awk '/ssid=746573742d6e6574/,/^}/ { if ($0 ~ /priority=/) print }' "$out")" = "$(printf '\tpriority=1')" ] || why="$why layout"
+      [ "$(awk '/ssid=6578616d706c652d6775657374/,/^}/ { if ($0 ~ /priority=/) print }' "$out")" = "$(printf '\tpriority=2')" ] || why="$why layout";;
+    h43-no-chosen)
+      [ "$(grep -c "$(printf '\tpriority=1')" "$out")" = 2 ] || why="$why layout"
+      grep -q "$(printf '\tpriority=2')" "$out" && why="$why layout";;
     h31-no-v1-header|h32-no-file|h33-zero-byte|h34-blank-first|h37-v1-extra-blank|h38-v2|h39-v1-cr|h40-v1-space|h41-v1-junk)
       [ "$(cat "$out")" = "$HDR" ] || why="$why not-header-only";;
     h35-v1-nonewline|h36-v1-newline)
@@ -59,8 +65,10 @@ while IFS='|' read -r n rc nets lg; do
 done < "$H/hooks-expect.txt"
 # Static: the watcher logs wpa-gen's exit status right after the call (non-zero exit is propagated to the log).
 # shellcheck disable=SC2016
-if grep -qF '"$G" "$WC" "$C" >> "$W" 2>&1; GR=$?; echo "wpa-gen rc=$GR" >> "$W"' "$H/../../pf-standalone-reapply.sh"; then pass=$((pass+1)); echo "ok   watcher-logs-rc"
-else fail=$((fail+1)); echo "FAIL watcher-logs-rc"; fi
+for wf in "$H/../../pf-standalone-reapply.sh" "$H/../../pf-standalone.proposed.sh"; do
+  if grep -qF '"$G" "$WC" "$C" >> "$W" 2>&1; GR=$?; echo "wpa-gen rc=$GR" >> "$W"' "$wf"; then pass=$((pass+1)); echo "ok   watcher-logs-rc ${wf##*/}"
+  else fail=$((fail+1)); echo "FAIL watcher-logs-rc ${wf##*/}"; fi
+done
 # Extra cases (CISO): each run is bounded by timeout, so a hang fails instead of blocking make test.
 P1=$H/hooks-cases/h01-valid-psk
 xc() { # name ok-condition
@@ -85,6 +93,9 @@ for u in update_config=0 update_config=1; do
 done
 # Static: watcher skips reconfigure on wpa-gen exit 2.
 # shellcheck disable=SC2016
-xc watcher-skips-reconfigure-on-2 'grep -qF "if [ \"\$GR\" = 2 ]; then echo \"reapply: wpa-gen rc=2, previous config kept; no reconfigure\"" "$H/../../pf-standalone-reapply.sh"'
+for wf in "$H/../../pf-standalone-reapply.sh" "$H/../../pf-standalone.proposed.sh"; do
+  if grep -qF 'if [ "$GR" = 2 ]; then echo "reapply: wpa-gen rc=2, previous config kept; no reconfigure"' "$wf"; then pass=$((pass+1)); echo "ok   watcher-skips-reconfigure-on-2 ${wf##*/}"
+  else fail=$((fail+1)); echo "FAIL watcher-skips-reconfigure-on-2 ${wf##*/}"; fi
+done
 echo "wpa-gen tests: $pass passed, $fail failed (plus frame run.sh: $fr)"
 [ "$fail" = 0 ]
