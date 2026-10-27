@@ -350,7 +350,7 @@ A memory stamp that was never written (`last_mono < 0`) is not stale: the watchd
 
 ## Privileged requests
 
-The UI stays unprivileged. It never calls `reboot(2)` and never calls `setuid`. It execs `pf1007-timeset` for the clock. That binary is setuid-root and keeps only `CAP_SYS_TIME`. The UI never writes the U-Boot environment. The only root-capability helper is `pf1007-timeset`, and its only capability is `CAP_SYS_TIME`. Reboot, power off, and switching to the previous slot go through one file the Frame root daemon watches. There is no listening socket and no UNIX socket for this. Factory reset is not a daemon verb: the UI erases its own files, then sends `reboot`.
+The UI stays unprivileged. It never calls `reboot(2)` and never calls `setuid`. It execs `pf1007-timeset` for the clock. That binary is setuid-root and keeps only `CAP_SYS_TIME`. The UI never writes the U-Boot environment. The only root-capability helper is `pf1007-timeset`, and its only capability is `CAP_SYS_TIME`. Reboot, power off, and switching to the previous slot go through one file the Frame root daemon watches. There is no listening socket and no UNIX socket for this. Factory reset is not a daemon verb: the UI erases its own files, then sends `reboot`. Reboot and poweroff in the stage2 proposal must be `reboot -f` and `poweroff -f` after `sync`, because a plain `reboot` or `poweroff` under this init does nothing on the device.
 
 `pf_priv_request` in `platform/priv.c` writes `$PF_RUN_DIR/priv-request` (default `/run/pf1007`, override `pf_priv_set_dir`). A missing directory is an immediate failure. The UI does not create it. The write is a temp file in that directory (`O_CREAT|O_EXCL|O_WRONLY|O_CLOEXEC`, mode 0644), fsync, rename, fsync of the directory. The body is:
 

@@ -174,6 +174,7 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-timeset out/bi
 	T=$$(mktemp -d /tmp/reapply-run.XXXXXX) && TMPDIR=$$T sh tools/frame/tests/reapply/run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
 	T=$$(mktemp -d /tmp/flowsframe-run.XXXXXX) && TMPDIR=$$T sh tools/frame/tests/flows-frame/run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
 	T=$$(mktemp -d /tmp/wpa-action-run.XXXXXX) && TMPDIR=$$T sh tools/frame/tests/wpa-action/run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
+	T=$$(mktemp -d /tmp/rebootf-run.XXXXXX) && TMPDIR=$$T sh tools/frame/tests/reboot-f/run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
 	DESIGN_DIR="$(DESIGN_DIR)" ./out/bin/pf1007-screens --match
 	ASAN_OPTIONS=detect_stack_use_after_return=1:halt_on_error=1:detect_leaks=0 \
 		UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
