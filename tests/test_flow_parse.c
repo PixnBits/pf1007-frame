@@ -21,10 +21,11 @@ void test_flow_parse(int *n, int *fail) {
 } while (0)
 
     nf = flow_parse("docs/flows/FLOWS.md", flows, FLOW_MAX);
-    CHECK(nf == 28);
-    if (nf != 28) return;
+    CHECK(nf == FLOW_COUNT);
+    if (nf != FLOW_COUNT) return;
     CHECK(strcmp(flows[0].id, "F01") == 0);
     CHECK(strcmp(flows[27].id, "F28") == 0);
+    CHECK(strcmp(flows[28].id, "F29") == 0);
     CHECK(flows[0].nsteps >= 12);
     CHECK(flow_screen_ok("04 → 04s \"Connected\"", "04s-wifi-connected", NULL, "04") == 1);
     CHECK(flow_screen_ok("02", "02e-wifi-none", NULL, "02") == 0);

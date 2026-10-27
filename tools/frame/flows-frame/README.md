@@ -57,7 +57,7 @@ The EXIT trap still runs `ra_exit`. `REALAP=0` does not call this rejoin.
 
 The rejoin uses `/tmp/wpa-gen-lab.sh`. That file is a RAM-only test-safety wrapper the frame operator owns. It is not in this repo and it is never on the SD card. The test reapply watcher runs it in place of `wpa-gen`. The wrapper:
 
-1. Runs `/usr/lib/pf1007/wpa-gen.sh` with the same two arguments and keeps that exit status.
+1. Runs `/usr/lib/pf1007/wpa-gen.sh` with the same two arguments and keeps that exit status. Frame installs that path from `tools/frame/wpa-gen.sh` together with the stage2 proposal (install set in `tools/frame/WPA-GEN.md`). The wrapper is not that file and is not on the SD card.
 2. Adds `disabled=1` to every network block whose SSID is not the lab SSID (quoted or hex form), writing a mode-0600 temp file and moving it over the output.
 3. Only when `/tmp/lab-append` and `/tmp/lab.net` both exist (set for non-Wi-Fi flows only) and there is no lab block, appends the lab block.
 4. Logs `non-lab disabled (N of M)` and exits with wpa-gen's status.

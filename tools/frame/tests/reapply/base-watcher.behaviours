@@ -1,0 +1,58 @@
+# base-sha256: 36243fd7eb076b0c195012a74303d244231bdcc64e6ee49e74d05d8e2c1b9b0c
+# base-commit: 69fa3ed
+# K<TAB>text    text must appear in tools/frame/pf-standalone.proposed.sh
+# C<TAB>old<TAB>new    old must be absent and new must be present (deliberate change)
+# Do not drop a K line. The reapply test fails if a K line is missing from the proposal.
+K	log rotated ${lf##*/} size=$lz t=$(up)
+K	wpa-action respawn skipped t=$(up) holdoff=$AB
+K	wpa-action respawn t=$(up) rc=$ar pid=${AP:-none} holdoff=$AB
+K	wpa-action catch-up: COMPLETED, no IPv4; CONNECTED t=$(up)
+K	wpa-action adopted pid=$AP t=$(up)
+K	reapply: 0 saved networks; reconfigure to empty config t=$(up)
+K	reconfigure: $er
+K	reapply: empty reconfigure not confirmed (list=$el); remove_network all t=$(up)
+K	reapply t=$(up)
+K	wpa-gen rc=$GR
+K	reapply: wpa-gen rc=2, previous config kept; no reconfigure
+K	reapply: wifi.conf invalid; live config kept
+K	reapply: wpa-gen rc=$GR; live config kept
+K	reapply: no usable network; live config kept
+K	reapply skip requested-connected t=$(up)
+K	catch-up: COMPLETED, no IPv4; wpa-action CONNECTED t=$(up)
+K	wpa_cli -a rc=$? t=$(up)
+K	wpa_cli -a not started (action script refused) t=$(up)
+K	ctrl socket missing after 30 s; wpa_cli -a not started t=$(up)
+K	wpa-action: $AF refused (not a regular file) t=$(up)
+K	wpa-action: $AF refused (owner/mode) t=$(up)
+K	wpa-action: $AF refused (parent $ad) t=$(up)
+K	PATH=/usr/sbin:/usr/bin:/sbin:/bin; export PATH
+K	LC_ALL=C; export LC_ALL
+K	[ $((NOW - LAST)) -ge 5 ]
+K	while true; do sleep 1; act_check;
+K	HN=0; grep -q '^network=' "$C" && HN=1
+K	elif [ -S "$CTL" ] && [ "$GR" = 0 ] && [ "$HN" = 0 ] && wc_empty; then wpa_empty
+K	elif [ -S "$CTL" ]; then wpa_cli -p /run/wpa_supplicant -i wlan0 reconfigure >> "$W" 2>&1
+K	else wst "$C"; ACK=-5; act_check; fi
+K	case "$wb" in 763d31|763d310a) return 0 ;; esac
+K	[ ! -e "$WC" ] && [ ! -L "$WC" ] && return 0
+K	[ -f "$WC" ] && [ ! -L "$WC" ] || return 1
+K	"$G" "$WC" "$C" >> "$W" 2>&1; GR=$?; echo "wpa-gen rc=$GR" >> "$W"
+K	R=/run/pf1007/wpa-reapply; G=/usr/lib/pf1007/wpa-gen.sh; WC=/config/secrets/wifi.conf; CTL=/run/wpa_supplicant/wlan0
+K	C=/run/wpa/wpa.conf
+K	[ $((at - ACK)) -ge 5 ]
+K	[ $((at - AL)) -ge 60 ] && AB=10
+K	[ "$AB" -le 80 ] || AB=80
+K	AB=$((AB * 2))
+K	AP=; ACK=-5; AL=-100; AB=10
+K	[ "$au" = "0 0 0 0|" ]
+K	[ "$(readlink "/proc/$1/exe" 2>/dev/null)" = "$WCLI" ]
+K	if [ "$lz" -gt 262144 ]
+K	WCLI=/bin/wpa_cli
+K	AF=/usr/lib/pf1007/wpa-action.sh
+K	APF=/run/wpa/wpa-action.pid
+K	case "$NL$en" in *"$NL"[0-9]*) el=left ;; esac
+K	remove_network all
+K	L0=$(stat -c %y "$R" 2>/dev/null); LAST=-5
+K	timeout 2 head -c 8 "$WC"
+C	timeout 2 head -c 128 "$R"	su -s /bin/sh pf1007 -c 'exec head -c 129 -- "$0"' "$R"
+C	chmod 750 /run/pf1007 /run/pf1007/wpa	chmod 700 /run/pf1007 /run/pf1007/wpa

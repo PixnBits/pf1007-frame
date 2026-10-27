@@ -44,6 +44,11 @@ be_status_t be_wifi_connect(const char *ssid, const char *password) {
     return BE_NOT_IMPLEMENTED;
 }
 
+be_status_t be_wifi_connect_saved(const char *ssid) {
+    (void)ssid;
+    return BE_NOT_IMPLEMENTED;
+}
+
 be_status_t be_wifi_status(int *connected, char *ssid, size_t n) {
     if (connected) *connected = 0;
     if (ssid && n) ssid[0] = 0;
@@ -58,6 +63,11 @@ int be_wifi_joined(const char *ssid) {
 int be_wifi_saved(const char *ssid) {
     (void)ssid;
     return 0;
+}
+
+int be_wifi_last_mismatch(char *buf, size_t n) {
+    if (buf && n) buf[0] = 0;
+    return -1;
 }
 
 void be_wifi_refresh(void) {}

@@ -3815,14 +3815,15 @@ static int wifi_saved_disconnected(const char *user, int *inited) {
     if (tap_named("36-settings-wifi", "page.next") != 0) return -1;
     if (expect_text("page", "2 of 2") != 0) return -1;
     if (expect_text("net[0].name", "Echo") != 0) return -1;
-    if (expect_row(0, "Saved", PF_C_TEXT, PF_C_TEXT_2, 0, 0, 0) != 0) return -1;
+    if (expect_row(0, "Saved", PF_C_TEXT, PF_C_TEXT_2, 1, 1, 0) != 0) return -1;
     if (tap_named("36-settings-wifi", "net[0]") != 0) return -1;
-    if (strcmp(pf_app_test_screen(), "36-settings-wifi") != 0) {
+    if (strcmp(pf_app_test_screen(), "03-wifi-password") == 0 ||
+        strcmp(pf_app_test_screen(), "04-wifi-connecting") != 0) {
         fprintf(stderr, "saved_disconnected opened %s\n", pf_app_test_screen());
         g_fail++;
         return -1;
     }
-    if (be_wifi_test_connects() != connects) {
+    if (be_wifi_test_connects() != connects + 1) {
         fprintf(stderr, "saved network connect calls %d\n",
                 be_wifi_test_connects() - connects);
         g_fail++;
