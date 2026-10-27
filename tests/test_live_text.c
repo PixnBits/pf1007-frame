@@ -4,6 +4,7 @@
 #include "backend.h"
 #include "catalog.h"
 #include "config.h"
+#include "layout_gen.h"
 #include "prescale.h"
 #include "screen_names.h"
 
@@ -405,6 +406,219 @@ static int test_captions(void) {
     return 0;
 }
 
+/* A layout .value string that belongs to one sibling label must not show
+   beside a different label. Page 2 of Settings is the case that leaked
+   "Auto, off at night" and "Landscape" onto the hour-format rows. */
+static char g_own_value[64][96];
+static char g_own_label[64][96];
+static int g_own_n;
+static int g_own_ambiguous[64];
+
+static void own_note(const char *value, const char *label) {
+    int i;
+    if (!value || !value[0] || !label) return;
+    if (strlen(value) >= sizeof g_own_value[0]) return;
+    if (strlen(label) >= sizeof g_own_label[0]) return;
+    for (i = 0; i < g_own_n; i++) {
+        if (strcmp(g_own_value[i], value) != 0) continue;
+        if (strcmp(g_own_label[i], label) != 0) g_own_ambiguous[i] = 1;
+        return;
+    }
+    if (g_own_n >= (int)(sizeof g_own_value / sizeof g_own_value[0])) return;
+    snprintf(g_own_value[g_own_n], sizeof g_own_value[0], "%s", value);
+    snprintf(g_own_label[g_own_n], sizeof g_own_label[0], "%s", label);
+    g_own_ambiguous[g_own_n] = 0;
+    g_own_n++;
+}
+
+static void build_value_owners(void) {
+    int i;
+    if (g_own_n) return;
+    for (i = 0; i < pf_layout_count(); i++) {
+        const pf_layout_t *L = pf_layout_at(i);
+        int e;
+        if (!L) continue;
+        for (e = 0; e < L->n; e++) {
+            const char *name = pf_str(L->els[e].name);
+            const char *text;
+            char lname[96];
+            size_t nlen;
+            int s;
+            const char *lab = "";
+            if (!name) continue;
+            nlen = strlen(name);
+            if (nlen < 7 || strcmp(name + nlen - 6, ".value") != 0) continue;
+            text = pf_str(L->els[e].text);
+            if (!text || !text[0]) continue;
+            if (nlen >= sizeof lname) continue;
+            memcpy(lname, name, nlen - 6);
+            memcpy(lname + nlen - 6, ".label", 7);
+            for (s = 0; s < L->n; s++) {
+                const char *sn = pf_str(L->els[s].name);
+                if (sn && strcmp(sn, lname) == 0) {
+                    lab = pf_str(L->els[s].text);
+                    if (!lab) lab = "";
+                    break;
+                }
+            }
+            own_note(text, lab);
+        }
+    }
+}
+
+static const char *exclusive_owner(const char *value) {
+    int i;
+    if (!value || !value[0]) return NULL;
+    for (i = 0; i < g_own_n; i++) {
+        if (g_own_ambiguous[i]) continue;
+        if (!g_own_label[i][0]) continue;
+        if (strcmp(g_own_value[i], value) == 0) return g_own_label[i];
+    }
+    return NULL;
+}
+
+static void check_row_values(const char *id, int portrait, const char *tag) {
+    int i, n;
+    n = pf_app_test_el_count();
+    for (i = 0; i < n; i++) {
+        int hidden = 1;
+        char name[96], text[160], lname[96], live[160];
+        const char *owner;
+        const char *lab;
+        size_t nlen;
+        if (pf_app_test_el_name(i, name, sizeof name) != 0) continue;
+        nlen = strlen(name);
+        if (nlen < 7 || strcmp(name + nlen - 6, ".value") != 0) continue;
+        if (pf_app_test_el_text(i, &hidden, text, sizeof text) != 1 || hidden) continue;
+        if (!text[0]) continue;
+        owner = exclusive_owner(text);
+        if (!owner) continue;
+        if (nlen >= sizeof lname) continue;
+        memcpy(lname, name, nlen - 6);
+        memcpy(lname + nlen - 6, ".label", 7);
+        lab = pf_app_test_text(lname);
+        snprintf(live, sizeof live, "%s", lab ? lab : "");
+        if (strcmp(live, owner) != 0) {
+            fprintf(stderr,
+                    "FAIL %s: %s portrait %d %s value \"%s\" belongs with \"%s\", label is \"%s\"\n",
+                    tag, id, portrait, name, text, owner, live);
+            g_fail++;
+        }
+    }
+}
+
+static int write_time_file(const char *zone, const char *fmt) {
+    char body[128];
+    int n = snprintf(body, sizeof body, "zone=%s\nformat=%s\n", zone, fmt);
+    if (n < 0 || (size_t)n >= sizeof body) return -1;
+    return pf_config_write("time.txt", body, (size_t)n, 0);
+}
+
+static void sweep_value_owners(const char *tag) {
+    int s, p, n;
+    n = pf_screen_count();
+    pf_app_test_open_settings_page(0);
+    for (s = 0; s < n; s++) {
+        const char *id = pf_screen_name(s);
+        for (p = 0; p < 2; p++) {
+            pf_app_test_select(id, p);
+            if (id && strcmp(id, "30-settings") == 0) pf_app_test_open_settings_page(0);
+            check_row_values(id, p, tag);
+        }
+    }
+    for (s = 0; s < (int)(sizeof k_alias / sizeof k_alias[0]); s++) {
+        for (p = 0; p < 2; p++) {
+            pf_app_test_select(k_alias[s], p);
+            check_row_values(k_alias[s], p, tag);
+        }
+    }
+    for (p = 0; p < 2; p++) {
+        pf_app_test_select("30-settings", p);
+        pf_app_test_open_settings_page(1);
+        check_row_values("30-settings", p, tag);
+    }
+}
+
+static void expect_named(const char *name, const char *want, const char *tag) {
+    char buf[160];
+    if (!copy_named(name, buf, sizeof buf) || strcmp(buf, want) != 0) {
+        fprintf(stderr, "FAIL %s: %s '%s'\n", tag, name, buf);
+        g_fail++;
+    }
+}
+
+static int test_settings_values_stay_with_labels(void) {
+    be_prefs_t saved, prefs;
+    int bad = g_fail;
+    int have = be_prefs_get(&saved) == BE_OK;
+    build_value_owners();
+    if (g_own_n < 10) note_fail("test_settings_values_stay_with_labels", "owner map");
+    if (have) {
+        prefs = saved;
+        prefs.theme = 0;
+        prefs.dark_off = 1;
+        if (be_prefs_set(&prefs) != BE_OK)
+            note_fail("test_settings_values_stay_with_labels", "prefs");
+    }
+    if (write_time_file("Europe/Berlin", "12h") != 0)
+        note_fail("test_settings_values_stay_with_labels", "time 12h");
+    sweep_value_owners("test_settings_values_stay_with_labels");
+    pf_app_test_select("30-settings", 0);
+    pf_app_test_open_settings_page(1);
+    expect_named("set.screen.label", "12-hour", "test_settings_values_stay_with_labels");
+    expect_named("set.screen.value", "On", "test_settings_values_stay_with_labels");
+    expect_named("set.rotation.label", "24-hour", "test_settings_values_stay_with_labels");
+    expect_named("set.rotation.value", "", "test_settings_values_stay_with_labels");
+    if (write_time_file("Europe/Berlin", "24h") != 0)
+        note_fail("test_settings_values_stay_with_labels", "time 24h");
+    sweep_value_owners("test_settings_values_stay_with_labels");
+    pf_app_test_select("30-settings", 1);
+    pf_app_test_open_settings_page(1);
+    expect_named("set.screen.value", "", "test_settings_values_stay_with_labels");
+    expect_named("set.rotation.value", "On", "test_settings_values_stay_with_labels");
+    if (have && be_prefs_set(&saved) != BE_OK)
+        note_fail("test_settings_values_stay_with_labels", "prefs restore");
+    pf_app_test_open_settings_page(0);
+    if (g_fail == bad) printf("test_settings_values_stay_with_labels ok\n");
+    return 0;
+}
+
+static int test_about_sync_zone(void) {
+    char sync[96];
+    int bad = g_fail;
+    if (write_sync_state() != 0) note_fail("test_about_sync_zone", "state");
+    if (write_time_file("Europe/Berlin", "12h") != 0)
+        note_fail("test_about_sync_zone", "berlin 12h");
+    pf_app_test_select("32-settings-about", 0);
+    expect_named("about[5].value", "Nov 14, 2023, 11:13 PM", "test_about_sync_zone");
+    if (write_time_file("Europe/Berlin", "24h") != 0)
+        note_fail("test_about_sync_zone", "berlin 24h");
+    pf_app_test_select("32-settings-about", 0);
+    expect_named("about[5].value", "Nov 14, 2023, 23:13", "test_about_sync_zone");
+    if (write_time_file("Example/Nowhere", "12h") != 0)
+        note_fail("test_about_sync_zone", "unknown");
+    pf_app_test_select("32-settings-about", 1);
+    expect_named("about[5].value", "Nov 14, 2023, 10:13 PM UTC", "test_about_sync_zone");
+    if (write_time_file("Asia/Tokyo", "12h") != 0)
+        note_fail("test_about_sync_zone", "tokyo");
+    pf_app_test_select("32-settings-about", 0);
+    expect_named("about[5].value", "Nov 14, 2023, 10:13 PM UTC", "test_about_sync_zone");
+    if (write_time_file("Etc/UTC", "12h") != 0) note_fail("test_about_sync_zone", "utc");
+    pf_app_test_select("32-settings-about", 0);
+    if (!copy_named("about[5].value", sync, sizeof sync) ||
+        strcmp(sync, "Nov 14, 2023, 10:13 PM") != 0 || strstr(sync, "UTC")) {
+        fprintf(stderr, "FAIL test_about_sync_zone: Etc/UTC '%s'\n", sync);
+        g_fail++;
+    }
+    if (write_time_file("Europe/Berlin", "12h") != 0)
+        note_fail("test_about_sync_zone", "restore");
+    pf_app_test_select("32-settings-about", 0);
+    expect_named("about[5].value", "Nov 14, 2023, 11:13 PM", "test_about_sync_zone");
+    pf_app_test_open_settings_page(0);
+    if (g_fail == bad) printf("test_about_sync_zone ok\n");
+    return 0;
+}
+
 int test_live_text(void) {
     char cfg[] = "/tmp/pf1007-livet-XXXXXX";
     char photos[] = "/tmp/pf1007-liveu-XXXXXX";
@@ -461,6 +675,8 @@ int test_live_text(void) {
     test_hide_unseen_codes();
     test_reapply_ui();
     test_captions();
+    test_settings_values_stay_with_labels();
+    test_about_sync_zone();
 done:
     pf_saved_usage_test_hook(0, 0, 0, 0, 0);
     pf_app_test_set_ipv4("");

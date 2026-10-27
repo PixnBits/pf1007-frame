@@ -5,6 +5,7 @@
 #include "src/net/dns.h"
 #include "src/net/http.h"
 #include "src/net/timepol.h"
+#include "src/net/timesync.h"
 #include "src/net/tls.h"
 #include "src/sources/synology.h"
 #include "tests/mock_net.h"
@@ -1105,6 +1106,12 @@ static void test_owner_and_wipe(void) {
     CHECK(source_has("platform/fbdev_main.c", "pf_synology_fetcher_allowed"));
     CHECK(pf_synology_fetcher_allowed(0) == 0);
     CHECK(pf_synology_fetcher_allowed(1000) == 1);
+    CHECK(source_has("platform/fbdev_main.c", "pf1007: ui is uid 0; clock sync not started"));
+    CHECK(source_has("platform/fbdev_main.c", "pf_timesync_allowed"));
+    CHECK(source_has("platform/fbdev_main.c", "pf_timesync_service_stop"));
+    CHECK(source_has("src/net/timesync.c", "pf_timesync_allowed"));
+    CHECK(pf_timesync_allowed(0) == 0);
+    CHECK(pf_timesync_allowed(1000) == 1);
 }
 
 static void test_ca_hash_doc(void) {

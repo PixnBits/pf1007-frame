@@ -5,8 +5,8 @@
 #include <sys/types.h>
 #include <time.h>
 
-/* Wall-clock step policy. The UI and the fetcher do not call clock_settime.
-   pf1007-timeset is the only caller. */
+/* Wall-clock step policy. The UI, the fetcher, and the clock runner do not
+   call clock_settime. pf1007-timeset is the only caller. */
 
 #define PF_TIME_FLOOR_PATH "/var/lib/pf1007/clock.floor"
 #define PF_TIMESET_PATH "/usr/lib/pf1007/pf1007-timeset"

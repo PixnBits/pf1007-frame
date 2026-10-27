@@ -8,6 +8,7 @@
 #include "tls.h"
 
 #include <stdint.h>
+#include <time.h>
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <errno.h>
@@ -505,6 +506,91 @@ static int copy_loc_path(const char *pathpart, char *path, size_t path_n) {
     return 0;
 }
 
+static int date_leap(int y) {
+    return (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0);
+}
+
+static int date_month_days(int y, int m) {
+    static const int d[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    if (m == 2 && date_leap(y)) return 29;
+    return d[m - 1];
+}
+
+/* Days from 1970-01-01. y is the full year, m is 1-12. */
+static int date_ymd_ok(int y, int m, int d, int *wday) {
+    static const int mdays_before[12] = {0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334};
+    int64_t days;
+    int yy, i;
+    if (y < 1970 || y > 9999 || m < 1 || m > 12 || d < 1 || d > date_month_days(y, m)) return -1;
+    days = 0;
+    for (yy = 1970; yy < y; yy++) days += date_leap(yy) ? 366 : 365;
+    days += mdays_before[m - 1];
+    if (m > 2 && date_leap(y)) days += 1;
+    days += d - 1;
+    i = (int)((days + 4) % 7); /* 1970-01-01 was Thursday. */
+    if (i < 0) i += 7;
+    *wday = i;
+    return 0;
+}
+
+static int two_digits(const char *s) {
+    if (s[0] < '0' || s[0] > '9' || s[1] < '0' || s[1] > '9') return -1;
+    return (s[0] - '0') * 10 + (s[1] - '0');
+}
+
+static int four_digits(const char *s) {
+    int i, v = 0;
+    for (i = 0; i < 4; i++) {
+        if (s[i] < '0' || s[i] > '9') return -1;
+        v = v * 10 + (s[i] - '0');
+    }
+    return v;
+}
+
+int pf_http_parse_date(const char *val, time_t *out) {
+    static const char *wd[7] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+    static const char *mo[12] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                  "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    int day, year, hour, min, sec, month = -1, wday = -1, i;
+    int64_t days, unix_s;
+    if (out) *out = 0;
+    if (!val || !out) return -1;
+    if (strlen(val) != 29) return -1;
+    if (val[3] != ',' || val[4] != ' ' || val[7] != ' ' || val[11] != ' ' || val[16] != ' ')
+        return -1;
+    if (val[19] != ':' || val[22] != ':' || val[25] != ' ') return -1;
+    if (memcmp(val + 26, "GMT", 3) != 0) return -1;
+    day = two_digits(val + 5);
+    year = four_digits(val + 12);
+    hour = two_digits(val + 17);
+    min = two_digits(val + 20);
+    sec = two_digits(val + 23);
+    if (day < 0 || year < 0 || hour < 0 || min < 0 || sec < 0) return -1;
+    if (hour > 23 || min > 59 || sec > 59) return -1;
+    for (i = 0; i < 12; i++) {
+        if (memcmp(val + 8, mo[i], 3) == 0) month = i + 1;
+    }
+    if (month < 0) return -1;
+    if (date_ymd_ok(year, month, day, &wday) != 0) return -1;
+    for (i = 0; i < 7; i++) {
+        if (memcmp(val, wd[i], 3) == 0 && i == wday) break;
+    }
+    if (i == 7) return -1;
+    days = 0;
+    {
+        int yy;
+        static const int before[12] = {0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334};
+        for (yy = 1970; yy < year; yy++) days += date_leap(yy) ? 366 : 365;
+        days += before[month - 1];
+        if (month > 2 && date_leap(year)) days += 1;
+        days += day - 1;
+    }
+    unix_s = days * 86400 + (int64_t)hour * 3600 + (int64_t)min * 60 + sec;
+    if (unix_s < 0 || unix_s > (int64_t)2147483647) return -1;
+    *out = (time_t)unix_s;
+    return 0;
+}
+
 /* 0 keep path (relative). 1 absolute same host. -1 refuse. */
 int pf_http_redirect_path(const char *loc, const char *host, int port, char *path, size_t path_n) {
     char hbuf[256];
@@ -524,7 +610,7 @@ static int exchange_once2(pf_https *c, const pf_http_req *req, pf_http_resp *res
     char hdr[HDR_CAP];
     char line[1024];
     int n, r, status = 0, interim, rc;
-    int have_len = 0, chunked = 0, bad_loc = 0, n_loc = 0;
+    int have_len = 0, chunked = 0, bad_loc = 0, n_loc = 0, n_date = 0;
     size_t content_len = 0;
     size_t cap;
     char hostbuf[320];
@@ -594,7 +680,9 @@ static int exchange_once2(pf_https *c, const pf_http_req *req, pf_http_resp *res
         content_len = 0;
         bad_loc = 0;
         n_loc = 0;
+        n_date = 0;
         status = 0;
+        resp->date_unix = 0;
         r = read_line(c, line, sizeof line);
         if (r != PF_HTTP_OK) {
             rc = r;
@@ -649,6 +737,15 @@ static int exchange_once2(pf_https *c, const pf_http_req *req, pf_http_resp *res
                 if (strcasestr(val, "chunked")) chunked = 1;
             } else if (header_is(line, "Connection", &val)) {
                 if (strcasestr(val, "close")) *close_after = 1;
+            } else if (header_is(line, "Date", &val)) {
+                time_t parsed = 0;
+                if (n_date) {
+                    rc = PF_HTTP_PROTO;
+                    goto out;
+                }
+                n_date++;
+                if (pf_http_parse_date(val, &parsed) == 0) resp->date_unix = parsed;
+                else resp->date_unix = 0;
             } else if (header_is(line, "Location", &val)) {
                 size_t ln;
                 /* Two Location headers is a protocol error. Last does not win.
@@ -673,6 +770,7 @@ static int exchange_once2(pf_https *c, const pf_http_req *req, pf_http_resp *res
             if (location && location_n) location[0] = 0;
             resp->status = 0;
             resp->content_type[0] = 0;
+            resp->date_unix = 0;
             continue;
         }
         break;

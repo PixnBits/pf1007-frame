@@ -26,6 +26,7 @@
 #include "wifi_sched.h"
 #include "interval_steps.h"
 #include "trace.h"
+#include "zone.h"
 
 #include "lvgl.h"
 #include "src/indev/lv_indev_private.h"
@@ -160,8 +161,11 @@ static int g_orient_r90;
 static int g_night_from_setup;
 /* 37 list page. 0 is the seven suggested zones, 1 is the second page. */
 static int g_tz_page;
-/* time.txt is read again when the config directory changes. */
+/* time.txt is read again when the directory or the file bytes change.
+   format=12h and format=24h are the same length, so size is not enough. */
 static char g_time_dir[256];
+static char g_time_bytes[256];
+static int g_time_have;
 static int64_t (*g_now_override)(void);
 static pf_kbd_t g_kbd;
 static pf_kbd_bounce_t g_bounce;
@@ -879,13 +883,23 @@ static void load_time_file(void) {
     char buf[256];
     char *p;
     const char *dir = pf_config_dir();
+    int rd;
     if (!dir) dir = "";
-    if (g_time_loaded && strcmp(g_time_dir, dir) == 0) return;
+    rd = pf_config_read("time.txt", buf, sizeof buf, NULL);
+    if (g_time_loaded && strcmp(g_time_dir, dir) == 0) {
+        if (rd != 0) {
+            if (!g_time_have) return;
+        } else if (strcmp(g_time_bytes, buf) == 0) {
+            return;
+        }
+    }
     g_time_loaded = 1;
     snprintf(g_time_dir, sizeof g_time_dir, "%s", dir);
+    g_time_have = rd == 0;
+    snprintf(g_time_bytes, sizeof g_time_bytes, "%s", rd == 0 ? buf : "");
     snprintf(g_zone, sizeof g_zone, "Europe/Berlin");
     g_format_24 = 0;
-    if (pf_config_read("time.txt", buf, sizeof buf, NULL) != 0) return;
+    if (rd != 0) return;
     p = buf;
     while (*p) {
         char *nl = strchr(p, '\n');
@@ -3068,7 +3082,9 @@ static const char *settings_live_text(const char *name) {
         if (strcmp(name, "set.slideshow.label") == 0) return "Time zone";
         if (strcmp(name, "set.slideshow.value") == 0) return zone_short(g_zone);
         if (strcmp(name, "set.screen.label") == 0) return "12-hour";
+        if (strcmp(name, "set.screen.value") == 0) return g_format_24 ? "" : "On";
         if (strcmp(name, "set.rotation.label") == 0) return "24-hour";
+        if (strcmp(name, "set.rotation.value") == 0) return g_format_24 ? "On" : "";
     }
     if (g_set_page == 0 && strcmp(name, "set.screen.value") == 0) {
         screen = screen_value_text();
@@ -3287,17 +3303,26 @@ static const char *about_sync_value(void) {
     struct tm lt;
     static const char *mon[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
                                  "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
-    int h;
+    int h, utc_label = 0;
     const char *ap;
+    const char *suffix;
     snprintf(path, sizeof path, "%s/synology.state", pf_config_dir());
     if (pf_sync_file_load(path, time(NULL), &f) != 0 || f.last_ok <= 0) return "Never";
-    if (!localtime_r(&f.last_ok, &lt) || lt.tm_mon < 0 || lt.tm_mon > 11) return "Never";
+    load_time_file();
+    if (pf_zone_local(g_zone, f.last_ok, &lt, &utc_label) != 0 || lt.tm_mon < 0 || lt.tm_mon > 11)
+        return "Never";
+    suffix = utc_label ? " UTC" : "";
+    if (g_format_24) {
+        snprintf(g_live, sizeof g_live, "%s %d, %d, %02d:%02d%s", mon[lt.tm_mon], lt.tm_mday,
+                 lt.tm_year + 1900, lt.tm_hour, lt.tm_min, suffix);
+        return g_live;
+    }
     h = lt.tm_hour;
     ap = h >= 12 ? "PM" : "AM";
     h %= 12;
     if (h == 0) h = 12;
-    snprintf(g_live, sizeof g_live, "%s %d, %d, %d:%02d %s", mon[lt.tm_mon], lt.tm_mday,
-             lt.tm_year + 1900, h, lt.tm_min, ap);
+    snprintf(g_live, sizeof g_live, "%s %d, %d, %d:%02d %s%s", mon[lt.tm_mon], lt.tm_mday,
+             lt.tm_year + 1900, h, lt.tm_min, ap, suffix);
     return g_live;
 }
 
@@ -5099,6 +5124,17 @@ void pf_app_test_select(const char *id, int portrait) {
 
 int pf_app_test_el_count(void) {
     return g_L ? g_L->n : 0;
+}
+
+int pf_app_test_el_name(int i, char *buf, size_t n) {
+    const char *name;
+    if (!buf || n == 0) return -1;
+    buf[0] = 0;
+    if (!g_L || i < 0 || i >= g_L->n) return -1;
+    name = pf_str(g_L->els[i].name);
+    if (!name) return -1;
+    snprintf(buf, n, "%s", name);
+    return 0;
 }
 
 int pf_app_test_el_text(int i, int *hidden, char *buf, size_t n) {

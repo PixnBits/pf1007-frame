@@ -13,7 +13,8 @@ struct stat;
    The password is read from a mode-0600 file and wiped after each sync.
    States other than a closed clock are written to synology.state.
    PF_SY_CLOCK_CLOSED is returned and logged. It does not write the file.
-   This module does not draw the UI. */
+   This module does not query SNTP and does not draw the UI.
+   The clock runner in src/net/timesync.c steps the clock. */
 
 enum {
     PF_SY_OK = 0,
@@ -48,6 +49,8 @@ typedef struct {
     char sharing_id[65];  /* share code from /mo/sharing/, 6–64 */
     char password[65];    /* optional, at most 64; empty is a real password */
     int refresh_s; /* 0 -> 900 */
+    /* Clock runner reads these when ntp.conf has no host. This fetcher
+       does not query SNTP. */
     char ntp[3][128];
     int n_ntp;
     int allow_public_resolver; /* off unless the file says 1 */
@@ -60,7 +63,7 @@ typedef struct {
     char relay_host[256];
 #endif
     int https_port; /* 0 -> 443 */
-    int ntp_port;   /* 0 -> 123 */
+    int ntp_port;   /* 0 -> 123. Test dial only. Not a file key. Unused for queries. */
     char resolv_path[512];
     char photo_dir[512];
     int (*cancel)(void);
@@ -96,11 +99,14 @@ int pf_synology_relay_redirect_ok(const char *host, const char *qc_id,
                                   const char *region);
 
 /* One pass. Wipes cfg->password before returning. Does not retry a
-   wrong password. Error 101 re-logins once. */
+   wrong password. Error 101 re-logins once. Does not query SNTP.
+   When the clock is not ready, returns PF_SY_CLOCK_CLOSED and does
+   not open a socket. */
 int pf_synology_sync_once(pf_sy_cfg *cfg);
 
 /* Off the UI thread. A missing config file waits; it does not open a socket.
-   config_dir is the pf_config directory (the file is secrets/synology.conf). */
+   Does not query SNTP. config_dir is the pf_config directory
+   (the file is secrets/synology.conf). */
 void pf_synology_service_start(const char *config_dir, const char *photo_dir);
 void pf_synology_service_stop(void);
 
@@ -144,5 +150,21 @@ void pf_synology_test_busy(int on);
 
 /* Photo directory the service thread was given. -1 when it was not started. */
 int pf_synology_copy_photo_dir(char *out, size_t n);
+
+/* Milliseconds until the next pass. clock_ready 0 is 3 s plus 0–4 s of
+   jitter. Otherwise refresh_s (clamped to 1–86400, default 900) plus 0–60 s.
+   jitter is one random byte. */
+int pf_synology_wait_ms(int clock_ready, int refresh_s, unsigned jitter);
+
+#ifdef PF_TEST
+/* NULL restores the real 200 ms sleep. The hook is called with the chosen
+   delay and the sleep returns at once. The frame build has no hook. */
+void pf_synology_test_wait_hook(void (*fn)(int ms));
+/* Applied after each successful load on the service thread. Not file keys.
+   NULL or 0 leaves that field as the file loaded it. */
+void pf_synology_test_dial(const char *resolv_path, const char *qc_host, const char *relay_host,
+                           int https_port, int ntp_port);
+void pf_synology_test_dial_clear(void);
+#endif
 
 #endif
