@@ -112,6 +112,9 @@ int be_wifi_random_mac_used(void);
 void be_wifi_script_set(const be_wifi_script_ap_t *aps, int n, int duration_ms, int random_mac);
 void be_wifi_script_set_error(int on);
 be_status_t be_wifi_connect(const char *ssid, const char *password);
+/* Join an SSID already in wifi.conf. Keeps that block's psk and key_mgmt.
+   Same wait as be_wifi_connect. BE_ERR from the wpa client when it is not saved. */
+be_status_t be_wifi_connect_saved(const char *ssid);
 be_status_t be_wifi_status(int *connected, char *ssid, size_t n);
 /* 1 when this SSID is associated: the link is up, or STATUS reported
    wpa_state=COMPLETED and the ssid line equals this SSID. Saved is not joined. */

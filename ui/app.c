@@ -79,6 +79,8 @@ static int g_page;
 static int g_set_page;
 static int g_from_settings;
 static int g_open_warn;
+/* 1 while a saved-row join is the attempt. 04e retry uses the stored key. */
+static int g_saved_join;
 static be_status_t g_fail_st;
 static int g_cert_untrusted;
 static int64_t g_show_until;
@@ -331,7 +333,8 @@ static int row_connected(const pf_wifi_row_t *r) {
     return be_wifi_joined(r->ssid);
 }
 
-/* Saved in wifi.conf and not associated. The password screen stays closed. */
+/* Saved in wifi.conf and not associated. The label is Saved.
+   The row stays tappable. A tap joins with the stored credentials. */
 static int row_saved(const pf_wifi_row_t *r) {
     if (!r || !r->ssid[0]) return 0;
     if (row_connected(r)) return 0;
@@ -405,8 +408,18 @@ static void open_wifi_list(void) {
     go(id);
 }
 
+static void arm_connect_screen(int64_t now) {
+    g_wait = 1;
+    g_open_warn = 0;
+    if (be_wifi_connect_busy()) g_until = now + 70000;
+    else g_until = now + 400;
+    g_phase_seen = be_wifi_connect_phase();
+    go("04-wifi-connecting");
+}
+
 static void begin_connect(const char *password) {
     int64_t now = now_ms();
+    g_saved_join = 0;
     if (g_ssid[0] && (be_wifi_joined(g_ssid) || be_wifi_saved(g_ssid))) {
         g_open_warn = 0;
         g_wait = 0;
@@ -416,12 +429,25 @@ static void begin_connect(const char *password) {
     be_wifi_pump(now);
     pf_sntp_clear_denied();
     g_pending = be_wifi_connect(g_ssid, password ? password : "");
-    g_wait = 1;
-    g_open_warn = 0;
-    if (be_wifi_connect_busy()) g_until = now + 70000;
-    else g_until = now + 400;
-    g_phase_seen = be_wifi_connect_phase();
-    go("04-wifi-connecting");
+    arm_connect_screen(now);
+}
+
+/* Stored credentials. Does not open the password screen and does not
+   replace the saved psk. The connected SSID is not a join. */
+static void begin_saved_connect(void) {
+    int64_t now = now_ms();
+    g_saved_join = 1;
+    if (!g_ssid[0] || be_wifi_joined(g_ssid)) {
+        g_saved_join = 0;
+        g_open_warn = 0;
+        g_wait = 0;
+        back_wifi();
+        return;
+    }
+    be_wifi_pump(now);
+    pf_sntp_clear_denied();
+    g_pending = be_wifi_connect_saved(g_ssid);
+    arm_connect_screen(now);
 }
 
 static void back_wifi(void) {
@@ -1899,14 +1925,28 @@ static void on_click(const pf_el_t *el, void *ud) {
     if (strncmp(name, "net[", 4) == 0) {
         int slot = net_slot(name);
         const pf_wifi_row_t *r;
+        const char *st;
         if (slot < 0 || name[6] != 0) return;
         r = row_at(slot);
-        if (!r || r->disabled || row_connected(r) || row_saved(r)) return;
+        if (!r) st = "missing skip";
+        else if (r->disabled) st = "disabled skip";
+        else if (row_connected(r)) st = "connected skip";
+        else if (row_saved(r)) st = "saved";
+        else if (r->sec == BE_SEC_OPEN) st = "open";
+        else st = "new";
+        /* Row state only. The SSID, its hex, and the stored key stay out. */
+        fprintf(stderr, "pf1007: wifi tap row state=%s\n", st);
+        if (!r || r->disabled || row_connected(r)) return;
         g_fail_st = BE_OK;
         g_show = 0;
         g_show_until = 0;
         g_password[0] = 0;
         snprintf(g_ssid, sizeof g_ssid, "%s", r->ssid);
+        if (row_saved(r)) {
+            g_open_warn = 0;
+            begin_saved_connect();
+            return;
+        }
         if (r->sec == BE_SEC_OPEN) {
             g_open_warn = 1;
             go("02o-open-network");
@@ -1984,6 +2024,8 @@ static void on_click(const pf_el_t *el, void *ud) {
             strcmp(g_screen, "06w-no-wifi") == 0) {
             start_link_check();
         }
+        else if (strcmp(g_screen, "04e-wifi-wrong-password") == 0 && g_saved_join)
+            begin_saved_connect();
         else if (strcmp(g_screen, "02o-open-network") == 0 ||
                  (strcmp(g_screen, "04e-wifi-wrong-password") == 0 && g_open_warn))
             begin_connect("");
@@ -2299,7 +2341,9 @@ static int hit_off_cb(const pf_el_t *el, void *ud) {
         int slot = net_slot(name);
         if (slot >= 0 && name[6] == 0) {
             const pf_wifi_row_t *r = row_at(slot);
-            if (!r || r->disabled || row_connected(r) || row_saved(r)) return 1;
+            /* Connected stays a hit so the handler can log and return.
+               Disabled and empty slots are not hits. */
+            if (!r || r->disabled) return 1;
         }
         if (strcmp(name, "page.prev") == 0 && g_page <= 0) return 1;
         if (strcmp(name, "page.next") == 0 && g_page + 1 >= wifi_pages()) return 1;
@@ -2378,7 +2422,7 @@ static int hide_cb(const pf_el_t *el, void *ud) {
     if (slot < 0) return 0;
     r = row_at(slot);
     if (!r) return 1;
-    if (strstr(name, ".chev") && (r->disabled || row_connected(r) || row_saved(r))) return 1;
+    if (strstr(name, ".chev") && (r->disabled || row_connected(r))) return 1;
     if (strstr(name, ".check") && !row_connected(r)) return 1;
     return 0;
 }
@@ -4561,7 +4605,7 @@ static void fill_wifi_marks(const pf_layout_t *L, pf_render_opts_t *opt) {
         const pf_el_t *have;
         if (!r) continue;
         want_check = row_connected(r);
-        want_chev = !r->disabled && !want_check && !row_saved(r);
+        want_chev = !r->disabled && !want_check;
         snprintf(buf, sizeof buf, "net[%d].chev", i);
         have = layout_named(L, buf);
         if (want_chev && !have) {
@@ -5071,9 +5115,9 @@ int pf_app_test_wifi_row(int slot, pf_app_wifi_row_t *out) {
     row_colors(r, &name_c, &meta_c);
     out->name_color = name_c;
     out->meta_color = meta_c;
-    out->tappable = (r->disabled || row_connected(r) || row_saved(r)) ? 0 : 1;
+    out->tappable = (r->disabled || row_connected(r)) ? 0 : 1;
     out->check = row_connected(r) ? 1 : 0;
-    out->arrow = (!r->disabled && !row_connected(r) && !row_saved(r)) ? 1 : 0;
+    out->arrow = (!r->disabled && !row_connected(r)) ? 1 : 0;
     return 0;
 }
 

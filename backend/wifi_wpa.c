@@ -143,6 +143,20 @@ be_status_t be_wifi_connect(const char *ssid, const char *password) {
     return pf_wpa_connect(wpa(), ssid, password, g_now);
 }
 
+be_status_t be_wifi_connect_saved(const char *ssid) {
+#ifdef PF_DEV_HOOK
+    if (connect_fake_on()) {
+        g_fake_pending = fake_connect_status("example-pass-123");
+        g_fake_pend_ssid[0] = 0;
+        if (ssid) snprintf(g_fake_pend_ssid, sizeof g_fake_pend_ssid, "%s", ssid);
+        g_fake_have = 1;
+        g_fake_ready = g_now + (int64_t)pf_dev_fault_wifi_connect_ms();
+        return (be_status_t)g_fake_pending;
+    }
+#endif
+    return pf_wpa_connect_saved(wpa(), ssid, g_now);
+}
+
 be_status_t be_wifi_status(int *connected, char *ssid, size_t n) {
 #ifdef PF_DEV_HOOK
     maybe_commit_fake();

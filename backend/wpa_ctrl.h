@@ -45,6 +45,10 @@ int pf_wpa_scan_starts(const pf_wpa_t *w);
 /* Queues a trial connect. BE_OK means the attempt started, not that it joined.
    The passphrase is kept only until the attempt ends. It is not logged. */
 be_status_t pf_wpa_connect(pf_wpa_t *w, const char *ssid, const char *password, int64_t now_ms);
+/* Join an SSID already in wifi.conf. The stored psk and key_mgmt stay.
+   Same wait and rollback as pf_wpa_connect. BE_ERR when the block is absent,
+   and the file is not rewritten. */
+be_status_t pf_wpa_connect_saved(pf_wpa_t *w, const char *ssid, int64_t now_ms);
 int pf_wpa_connect_busy(const pf_wpa_t *w);
 /* 0 joining, 1 address, 2 clock, -1 idle. */
 int pf_wpa_connect_phase(const pf_wpa_t *w);

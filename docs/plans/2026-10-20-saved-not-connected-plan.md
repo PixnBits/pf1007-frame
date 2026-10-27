@@ -1,5 +1,7 @@
 # Saved is not connected
 
+The label rule below still holds. A saved row that is not associated is tappable and joins with the stored credentials (`docs/plans/2026-10-26-wifi-saved-tap-plan.md`). The connected row does not start a join.
+
 Lesson: `~/.grok/lessons/pf1007-frame-wifi-apply/saved-is-not-connected.md`.
 
 ## Goal
@@ -26,7 +28,7 @@ A network stored in `secrets/wifi.conf` is saved. It is connected only when the 
 ## Tests
 
 - `test_saved_disconnected`: `wifi.conf` has the SSID, a fresh `STATUS` returns `wpa_state=DISCONNECTED`. Status `connected` is 0 and the SSID buffer is empty, `pf_wpa_already` is 0, `pf_wpa_saved` is 1.
-- UI `wifi_saved_disconnected`: the same file with no live association. Settings says Not connected. The Echo row label is Saved. The tap does not open the password screen and does not connect or rewrite the file.
+- UI `wifi_saved_disconnected`: the same file with no live association. Settings says Not connected. The row label is Saved. A later change makes that tap join; see `docs/plans/2026-10-26-wifi-saved-tap-plan.md`.
 - The existing STATUS `COMPLETED` case still reports connected and `pf_wpa_already` 1.
 
 ## Files

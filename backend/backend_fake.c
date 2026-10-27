@@ -286,6 +286,27 @@ be_status_t be_wifi_connect(const char *ssid, const char *password) {
     return BE_OK;
 }
 
+be_status_t be_wifi_connect_saved(const char *ssid) {
+    g_connects++;
+    if (!ssid || !ssid[0]) return BE_BAD_INPUT;
+    if (!pf_wifi_conf_has_ssid(ssid)) return BE_NOT_FOUND;
+    if (g_force_connect >= 0) {
+        be_status_t st = (be_status_t)g_force_connect;
+        g_force_connect = -1;
+        if (st == BE_OK) {
+            snprintf(g_ssid, sizeof g_ssid, "%s", ssid);
+            g_connected = 1;
+        } else {
+            g_connected = 0;
+            g_ssid[0] = 0;
+        }
+        return st;
+    }
+    snprintf(g_ssid, sizeof g_ssid, "%s", ssid);
+    g_connected = 1;
+    return BE_OK;
+}
+
 be_status_t be_wifi_status(int *connected, char *ssid, size_t n) {
     if (g_connected && g_ssid[0]) {
         if (connected) *connected = 1;

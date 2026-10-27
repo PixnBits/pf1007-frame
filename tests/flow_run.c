@@ -2519,6 +2519,306 @@ int flow_stale_key_ui(char *why, size_t cap) {
     return 0;
 }
 
+static int line_has(const char *line, size_t n, const char *needle) {
+    size_t m;
+    size_t i;
+    if (!line || !needle) return 0;
+    m = strlen(needle);
+    if (m == 0 || m > n) return 0;
+    for (i = 0; i + m <= n; i++) {
+        if (memcmp(line + i, needle, m) == 0) return 1;
+    }
+    return 0;
+}
+
+static int g_cap_fd = -1;
+static int g_cap_err = -1;
+
+static int cap_begin(void) {
+    char path[320];
+    snprintf(path, sizeof path, "%s/tap-log", g_run);
+    unlink(path);
+    g_cap_fd = open(path, O_CREAT | O_TRUNC | O_RDWR | O_CLOEXEC, 0600);
+    if (g_cap_fd < 0) return -1;
+    fflush(stderr);
+    g_cap_err = dup(STDERR_FILENO);
+    if (g_cap_err < 0 || dup2(g_cap_fd, STDERR_FILENO) < 0) return -1;
+    return 0;
+}
+
+static int cap_end(char *buf, size_t cap) {
+    ssize_t n;
+    fflush(stderr);
+    if (g_cap_err >= 0) {
+        dup2(g_cap_err, STDERR_FILENO);
+        close(g_cap_err);
+        g_cap_err = -1;
+    }
+    if (g_cap_fd < 0) return -1;
+    if (lseek(g_cap_fd, 0, SEEK_SET) < 0) {
+        close(g_cap_fd);
+        g_cap_fd = -1;
+        return -1;
+    }
+    n = read(g_cap_fd, buf, cap > 0 ? cap - 1 : 0);
+    close(g_cap_fd);
+    g_cap_fd = -1;
+    if (n < 0 || !buf || cap == 0) return -1;
+    buf[n] = 0;
+    return 0;
+}
+
+static void cap_abort(void) {
+    char junk[64];
+    if (g_cap_fd >= 0 || g_cap_err >= 0) cap_end(junk, sizeof junk);
+}
+
+static void flow_hex_of(char *dst, const char *s) {
+    static const char *h = "0123456789abcdef";
+    while (s && *s) {
+        unsigned char c = (unsigned char)*s++;
+        *dst++ = h[c >> 4];
+        *dst++ = h[c & 15];
+    }
+    *dst = 0;
+}
+
+static int row_on_page(const char *ssid, pf_app_wifi_row_t *row) {
+    int slot;
+    for (slot = 0; slot < 4; slot++) {
+        char key[32];
+        const char *name;
+        snprintf(key, sizeof key, "net[%d].name", slot);
+        name = pf_app_test_text(key);
+        if (!name || strcmp(name, ssid) != 0) continue;
+        if (pf_app_test_wifi_row(slot, row) != 0) return -1;
+        return slot;
+    }
+    return -1;
+}
+
+/* Stay on the page that shows ssid. -1 when it is not on the next pages. */
+static int seek_row(const char *ssid, pf_app_wifi_row_t *row) {
+    int page;
+    for (page = 0; page < 3; page++) {
+        int slot = row_on_page(ssid, row);
+        if (slot >= 0) return slot;
+        if (tap_id("page.next") != 0) return -1;
+        pump_ms(300);
+    }
+    return -1;
+}
+
+static int append_saved_cabin(char *smith_psk, size_t smith_n, char *cabin_psk, size_t cabin_n) {
+    char body[4096];
+    char hex[16];
+    char add[192];
+    const char *p;
+    size_t n = 0;
+    int k;
+    int i;
+    if (smith_n < 65 || cabin_n < 65) return -1;
+    pf_config_set_dir(g_cfg);
+    if (pf_config_read("secrets/wifi.conf", body, sizeof body, &n) != 0) return -1;
+    if (n + 1 >= sizeof body) return -1;
+    body[n] = 0;
+    p = strstr(body, "psk=");
+    if (!p || strlen(p + 4) < 64) return -1;
+    memcpy(smith_psk, p + 4, 64);
+    smith_psk[64] = 0;
+    for (i = 0; i < 64; i++) cabin_psk[i] = (i % 2) ? 'b' : 'a';
+    cabin_psk[64] = 0;
+    if (strcmp(smith_psk, cabin_psk) == 0) return -1;
+    if (n > 0 && body[n - 1] != '\n') body[n++] = '\n';
+    flow_hex_of(hex, "Cabin");
+    k = snprintf(add, sizeof add,
+                 "network\nssid_hex=%s\nkey_mgmt=WPA-PSK\npsk=%s\n",
+                 hex, cabin_psk);
+    if (k < 0 || n + (size_t)k >= sizeof body) return -1;
+    memcpy(body + n, add, (size_t)k);
+    n += (size_t)k;
+    return pf_config_write("secrets/wifi.conf", body, n, 1) == 0 ? 0 : -1;
+}
+
+static int tap_log_ok(const char *log, const char *smith_psk, const char *cabin_psk) {
+    const char *p = log ? log : "";
+    int saw_saved = 0;
+    int saw_conn = 0;
+    int lines = 0;
+    while ((p = strstr(p, "wifi tap row state=")) != NULL) {
+        const char *nl = strchr(p, '\n');
+        size_t n = nl ? (size_t)(nl - p) : strlen(p);
+        lines++;
+        if (line_has(p, n, "state=saved")) saw_saved = 1;
+        if (line_has(p, n, "state=connected skip")) saw_conn = 1;
+        if (line_has(p, n, "Cabin") || line_has(p, n, "Smith") ||
+            line_has(p, n, "ssid_hex") || line_has(p, n, "psk") ||
+            (smith_psk && smith_psk[0] && line_has(p, n, smith_psk)) ||
+            (cabin_psk && cabin_psk[0] && line_has(p, n, cabin_psk)))
+            return -1;
+        if (!nl) break;
+        p = nl + 1;
+    }
+    if (!saw_saved || !saw_conn || lines < 2) return -1;
+    return 0;
+}
+
+int flow_saved_tap_ui(char *why, size_t cap) {
+    flow_t dummy;
+    struct sigaction sa;
+    pf_app_wifi_row_t row;
+    char smith_psk[80];
+    char cabin_psk[80];
+    char hex[16];
+    char want[80];
+    char body[4096];
+    char mark[160];
+    char log[65536];
+    char ssid[64];
+    size_t n = 0;
+    int on = 0;
+    if (!why || cap == 0) return 1;
+    why[0] = 0;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_alarm;
+    sigaction(SIGALRM, &sa, NULL);
+    alarm(90);
+    memset(&dummy, 0, sizeof dummy);
+    memset(smith_psk, 0, sizeof smith_psk);
+    memset(cabin_psk, 0, sizeof cabin_psk);
+    if (world_open(&dummy) != 0) {
+        snprintf(why, cap, "world setup failed");
+        return 1;
+    }
+    boot_ui();
+    if (go_wifi_list(0) != 0) {
+        snprintf(why, cap, "%s", g_act_err[0] ? g_act_err : "wifi list");
+        return 1;
+    }
+    if (join_smith() != 0) {
+        snprintf(why, cap, "connected join");
+        return 1;
+    }
+    if (append_saved_cabin(smith_psk, sizeof smith_psk, cabin_psk, sizeof cabin_psk) != 0) {
+        snprintf(why, cap, "saved block");
+        return 1;
+    }
+    pump_ms(400);
+    if (strcmp(cur_screen(), "02-wifi-list") != 0) {
+        snprintf(why, cap, "list after save got %s", cur_screen());
+        return 1;
+    }
+    memset(&row, 0, sizeof row);
+    if (seek_row("Smith Home", &row) < 0) {
+        snprintf(why, cap, "connected row missing on %s", cur_screen());
+        return 1;
+    }
+    if (strcmp(row.meta, "Connected") != 0 || row.tappable || row.arrow || !row.check) {
+        snprintf(why, cap, "connected model %s tap %d arrow %d check %d",
+                 row.meta, row.tappable, row.arrow, row.check);
+        return 1;
+    }
+    if (cap_begin() != 0) {
+        snprintf(why, cap, "log capture");
+        return 1;
+    }
+    if (tap_named_net("Smith Home") != 0) {
+        cap_abort();
+        snprintf(why, cap, "connected tap missed");
+        return 1;
+    }
+    if (strcmp(cur_screen(), "02-wifi-list") != 0) {
+        cap_abort();
+        snprintf(why, cap, "connected tap left %s", cur_screen());
+        return 1;
+    }
+    memset(&row, 0, sizeof row);
+    if (seek_row("Cabin", &row) < 0) {
+        cap_abort();
+        snprintf(why, cap, "saved row missing on %s", cur_screen());
+        return 1;
+    }
+    if (strcmp(row.meta, "Saved") != 0 || !row.tappable || !row.arrow || row.check) {
+        cap_abort();
+        snprintf(why, cap, "saved model %s tap %d arrow %d check %d",
+                 row.meta, row.tappable, row.arrow, row.check);
+        return 1;
+    }
+    if (tap_named_net("Cabin") != 0) {
+        cap_abort();
+        snprintf(why, cap, "saved tap missed");
+        return 1;
+    }
+    if (strcmp(cur_screen(), "03-wifi-password") == 0 ||
+        strcmp(cur_screen(), "04-wifi-connecting") != 0) {
+        cap_abort();
+        snprintf(why, cap, "saved tap left %s", cur_screen());
+        return 1;
+    }
+    if (cap_end(log, sizeof log) != 0) {
+        snprintf(why, cap, "log read");
+        return 1;
+    }
+    if (tap_log_ok(log, smith_psk, cabin_psk) != 0) {
+        snprintf(why, cap, "tap log");
+        return 1;
+    }
+    if (wait_screen("04s-wifi-connected", 80) != 0) {
+        snprintf(why, cap, "saved join left %s", cur_screen());
+        return 1;
+    }
+    pf_config_set_dir(g_cfg);
+    if (pf_config_read("secrets/wifi.conf", body, sizeof body, &n) != 0) {
+        snprintf(why, cap, "wifi.conf read");
+        return 1;
+    }
+    if (n + 1 >= sizeof body) {
+        snprintf(why, cap, "wifi.conf size");
+        return 1;
+    }
+    body[n] = 0;
+    flow_hex_of(hex, "Cabin");
+    if (!strstr(body, smith_psk) || !strstr(body, cabin_psk)) {
+        snprintf(why, cap, "stored key changed");
+        return 1;
+    }
+    {
+        const char *b = strstr(body, hex);
+        const char *ch = strstr(body, "chosen=1");
+        if (!b || !ch || ch < b || strstr(ch + 8, "chosen=1") != NULL) {
+            snprintf(why, cap, "chosen block");
+            return 1;
+        }
+    }
+    {
+        int fd = open(g_re, O_RDONLY | O_CLOEXEC);
+        ssize_t rn;
+        if (fd < 0) {
+            snprintf(why, cap, "marker missing");
+            return 1;
+        }
+        rn = read(fd, mark, sizeof mark - 1);
+        close(fd);
+        if (rn < 0) {
+            snprintf(why, cap, "marker read");
+            return 1;
+        }
+        mark[rn] = 0;
+    }
+    snprintf(want, sizeof want, "ssid_hex=%s\n", hex);
+    if (strcmp(mark, want) != 0) {
+        snprintf(why, cap, "marker");
+        return 1;
+    }
+    ssid[0] = 0;
+    if (be_wifi_status(&on, ssid, sizeof ssid) != BE_OK || !on || strcmp(ssid, "Cabin") != 0) {
+        snprintf(why, cap, "status after saved join");
+        return 1;
+    }
+    alarm(0);
+    return 0;
+}
+
 /* pf1007-lab is the stronger AP. example-guest is saved and weaker.
    chosen=1 on the join makes reconfigure prefer it. Both stay enabled.
    Hiding the chosen AP moves the link to the other saved network. */

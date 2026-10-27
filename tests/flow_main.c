@@ -195,6 +195,31 @@ static int run_other_ui(void) {
     return 0;
 }
 
+static int run_saved_ui(void) {
+    char exe[4096];
+    ssize_t n;
+    pid_t pid;
+    int st;
+    n = readlink("/proc/self/exe", exe, sizeof exe - 1);
+    if (n < 0 || n >= (ssize_t)sizeof exe) {
+        fprintf(stderr, "saved-tap ui: exe\n");
+        return -1;
+    }
+    exe[n] = 0;
+    pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        execl(exe, exe, "--saved-tap-ui", (char *)NULL);
+        _exit(127);
+    }
+    if (waitpid(pid, &st, 0) < 0) return -1;
+    if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) {
+        fprintf(stderr, "saved-tap ui child failed\n");
+        return -1;
+    }
+    return 0;
+}
+
 static int run_stale_ui(void) {
     char exe[4096];
     ssize_t n;
@@ -277,6 +302,16 @@ int main(int argc, char **argv) {
             printf("other-network ui pass\n");
             return 0;
         }
+        if (strcmp(argv[i], "--saved-tap-ui") == 0) {
+            char why[240];
+            if (flow_saved_tap_ui(why, sizeof why) != 0) {
+                fprintf(stderr, "saved-tap ui fail %s\n", why);
+                printf("saved-tap ui fail %s\n", why);
+                return 1;
+            }
+            printf("saved-tap ui pass\n");
+            return 0;
+        }
         if (strcmp(argv[i], "--stale-key-ui") == 0) {
             char why[240];
             if (flow_stale_key_ui(why, sizeof why) != 0) {
@@ -292,6 +327,7 @@ int main(int argc, char **argv) {
     }
     if (flow_wifi_fake_reset_check() != 0) return 1;
     /* --flow children must not repeat this. The UI test is its own exec. */
+    if (!id && run_saved_ui() != 0) return 1;
     if (!id && run_stale_ui() != 0) return 1;
     if (!id && run_other_ui() != 0) return 1;
     if (id) return child_main(id, branch);

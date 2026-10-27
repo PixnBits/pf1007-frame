@@ -85,6 +85,8 @@ struct pf_wpa {
     int conn_ssid_len;
     char conn_psk[68];
     int conn_open;
+    /* 1: this attempt reuses the stored block. Do not replace psk or key_mgmt. */
+    int conn_keep;
     int64_t phase_deadline;
     /* Armed on a COMPLETED STATUS whose SSID is not the request, and only
        after this attempt has seen CONNECTED or DISCONNECTED. 0 means that
@@ -810,33 +812,40 @@ static int write_current(pf_wpa_t *w, int *key_changed, int *chosen_changed) {
         if (strcmp(nets[i].ssid_hex, hex) == 0) found = i;
     }
     existed = found >= 0;
-    if (found < 0) {
-        if (n >= PF_WPA_SAVED) goto out;
-        found = n++;
-        memset(&nets[found], 0, sizeof nets[found]);
-    }
-    snprintf(nets[found].ssid_hex, sizeof nets[found].ssid_hex, "%s", hex);
-    /* 64 hex digits. A hex entry is copied unchanged. live stays zero when open. */
-    if (!w->conn_open &&
-        fill_psk_hex(live, sizeof live,
-                     (const unsigned char *)w->conn_ssid, (size_t)w->conn_ssid_len,
-                     w->conn_psk) != 0) {
-        goto out;
-    }
-    /* An existing entry's key_mgmt or psk. New entries are not a key change.
-       The psk walk always runs all 64 bytes, including when key_mgmt differs. */
-    if (existed) {
-        const char *km = w->conn_open ? "NONE" : "WPA-PSK";
-        int changed = strcmp(nets[found].key_mgmt, km) != 0;
-        if (psk64_differs(nets[found].psk, live)) changed = 1;
-        if (key_changed) *key_changed = changed;
-    }
-    nets[found].open = w->conn_open;
-    if (w->conn_open) {
-        wipe_bytes(nets[found].psk, sizeof nets[found].psk);
+    if (w->conn_keep) {
+        /* Reuse the stored block. A missing SSID must not create one.
+           Normalizing a stored passphrase to hex is not a key change. */
+        if (found < 0) goto out;
+        if (normalize_saved(&nets[found]) != 0) goto out;
     } else {
-        wipe_bytes(nets[found].psk, sizeof nets[found].psk);
-        memcpy(nets[found].psk, live, 65);
+        if (found < 0) {
+            if (n >= PF_WPA_SAVED) goto out;
+            found = n++;
+            memset(&nets[found], 0, sizeof nets[found]);
+        }
+        snprintf(nets[found].ssid_hex, sizeof nets[found].ssid_hex, "%s", hex);
+        /* 64 hex digits. A hex entry is copied unchanged. live stays zero when open. */
+        if (!w->conn_open &&
+            fill_psk_hex(live, sizeof live,
+                         (const unsigned char *)w->conn_ssid, (size_t)w->conn_ssid_len,
+                         w->conn_psk) != 0) {
+            goto out;
+        }
+        /* An existing entry's key_mgmt or psk. New entries are not a key change.
+           The psk walk always runs all 64 bytes, including when key_mgmt differs. */
+        if (existed) {
+            const char *km = w->conn_open ? "NONE" : "WPA-PSK";
+            int changed = strcmp(nets[found].key_mgmt, km) != 0;
+            if (psk64_differs(nets[found].psk, live)) changed = 1;
+            if (key_changed) *key_changed = changed;
+        }
+        nets[found].open = w->conn_open;
+        if (w->conn_open) {
+            wipe_bytes(nets[found].psk, sizeof nets[found].psk);
+        } else {
+            wipe_bytes(nets[found].psk, sizeof nets[found].psk);
+            memcpy(nets[found].psk, live, 65);
+        }
     }
     /* Other SSIDs have no passphrase in RAM. Derive from the passphrase still
        stored in the file and the raw SSID in ssid_hex, in this same rewrite,
@@ -941,15 +950,15 @@ static int apply_join(pf_wpa_t *w) {
         w->snap_ok = 0;
         return -1;
     }
-    /* The screen returns early when this SSID is already joined or saved
-       (ui/app.c begin_connect). This API does not, so a new PSK for the
-       connected SSID still arrives here with the same conn_ssid. Naming that
-       SSID in the marker makes the watcher skip, and the new key never loads.
-       The same skip would hide a priority change. Pass conn_ssid only when
-       the key is unchanged and the chosen block did not move, or when this
-       SSID is not already COMPLETED. A changed key, or a chosen-block change
-       while already COMPLETED on this SSID, passes NULL: the file is empty,
-       which is no marker, and the watcher reconfigures. */
+    /* A typed password for an SSID the screen already joined or saved does
+       not come from begin_connect. This API still accepts it, so a new PSK
+       for the connected SSID arrives here with the same conn_ssid. A saved
+       tap sets conn_keep: the stored key stays, key_changed stays 0, and a
+       switch to a different SSID still names that SSID in the marker.
+       Naming the SSID when the key changed, or when chosen moved and this
+       SSID is already COMPLETED, makes the watcher skip. Those cases pass
+       NULL: the file is empty, which is no marker, and the watcher
+       reconfigures. */
     if (w->sta_completed && w->conn_ssid_len > 0) {
         size_t sl = strlen(w->sta_ssid);
         if (sl == (size_t)w->conn_ssid_len &&
@@ -1870,6 +1879,45 @@ be_status_t pf_wpa_scan_cache(const pf_wpa_t *w, be_wifi_t *out, int cap, int *n
     return BE_OK;
 }
 
+static void drop_inflight_join(pf_wpa_t *w) {
+    if (!w->conn_on) return;
+    revert_join(w);
+    w->conn_on = 0;
+    w->conn_phase = -1;
+    w->saw_completed = 0;
+    w->conn_ready = 0;
+}
+
+static void arm_join_wait(pf_wpa_t *w, int64_t now_ms) {
+    w->conn_on = 1;
+    w->conn_phase = 0;
+    w->conn_ready = 0;
+    w->saw_completed = 0;
+    w->phase_deadline = now_ms + PF_JOIN_MS;
+    w->other_deadline = 0;
+    w->other_polled = 0;
+    w->other_len = 0;
+    w->other_ssid[0] = 0;
+    w->conn_saw_connected = 0;
+    w->conn_attempt_event = 0;
+    if (!q_has(w, "STATUS")) q_push(w, "STATUS");
+}
+
+static be_status_t finish_apply(pf_wpa_t *w, int64_t now_ms) {
+    int aj = apply_join(w);
+    w->conn_keep = 0;
+    if (aj == -2) {
+        clear_secret(w);
+        return BE_APPLY;
+    }
+    if (aj != 0) {
+        clear_secret(w);
+        return BE_ERR;
+    }
+    arm_join_wait(w, now_ms);
+    return BE_OK;
+}
+
 be_status_t pf_wpa_connect(pf_wpa_t *w, const char *ssid, const char *password, int64_t now_ms) {
     size_t slen, plen;
     if (!w || !ssid || !password) return BE_BAD_INPUT;
@@ -1883,13 +1931,7 @@ be_status_t pf_wpa_connect(pf_wpa_t *w, const char *ssid, const char *password, 
     } else if (plen < 8 || plen > 63 || !printable_ascii(password, plen)) {
         return BE_BAD_INPUT;
     }
-    if (w->conn_on) {
-        revert_join(w);
-        w->conn_on = 0;
-        w->conn_phase = -1;
-        w->saw_completed = 0;
-        w->conn_ready = 0;
-    }
+    drop_inflight_join(w);
     clear_hs(w);
     if ((w->fd < 0 || w->mon_fd < 0) && try_open(w, now_ms) != 0) return BE_ERR;
     wipe_bytes(w->conn_psk, sizeof w->conn_psk);
@@ -1897,30 +1939,25 @@ be_status_t pf_wpa_connect(pf_wpa_t *w, const char *ssid, const char *password, 
     w->conn_ssid_len = (int)slen;
     if (plen) snprintf(w->conn_psk, sizeof w->conn_psk, "%s", password);
     w->conn_open = plen == 0;
-    {
-        int aj = apply_join(w);
-        if (aj == -2) {
-            clear_secret(w);
-            return BE_APPLY;
-        }
-        if (aj != 0) {
-            clear_secret(w);
-            return BE_ERR;
-        }
-    }
-    w->conn_on = 1;
-    w->conn_phase = 0;
-    w->conn_ready = 0;
-    w->saw_completed = 0;
-    w->phase_deadline = now_ms + PF_JOIN_MS;
-    w->other_deadline = 0;
-    w->other_polled = 0;
-    w->other_len = 0;
-    w->other_ssid[0] = 0;
-    w->conn_saw_connected = 0;
-    w->conn_attempt_event = 0;
-    if (!q_has(w, "STATUS")) q_push(w, "STATUS");
-    return BE_OK;
+    w->conn_keep = 0;
+    return finish_apply(w, now_ms);
+}
+
+be_status_t pf_wpa_connect_saved(pf_wpa_t *w, const char *ssid, int64_t now_ms) {
+    size_t slen;
+    if (!w || !ssid) return BE_BAD_INPUT;
+    slen = strlen(ssid);
+    if (slen < 1 || slen > 32) return BE_BAD_INPUT;
+    if (!pf_wpa_saved(w, ssid)) return BE_ERR;
+    drop_inflight_join(w);
+    clear_hs(w);
+    if ((w->fd < 0 || w->mon_fd < 0) && try_open(w, now_ms) != 0) return BE_ERR;
+    wipe_bytes(w->conn_psk, sizeof w->conn_psk);
+    snprintf(w->conn_ssid, sizeof w->conn_ssid, "%s", ssid);
+    w->conn_ssid_len = (int)slen;
+    w->conn_open = 0;
+    w->conn_keep = 1;
+    return finish_apply(w, now_ms);
 }
 
 int pf_wpa_connect_take(pf_wpa_t *w, be_status_t *st) {
@@ -2085,6 +2122,7 @@ void pf_wpa_test_arm_connect(pf_wpa_t *w, const void *ssid, int len) {
     w->conn_phase = 0;
     w->conn_ready = 0;
     w->conn_open = 0;
+    w->conn_keep = 0;
     w->revert = 0;
     /* 0 so an event test does not trip the join timer. pf_wpa_connect arms it. */
     w->phase_deadline = 0;

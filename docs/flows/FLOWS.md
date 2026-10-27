@@ -569,7 +569,7 @@ toasts_errors: none. 11v ids per [R13]; layout = 11's footer pattern, mockup pen
 ```
 
 ## F29 Join the saved network that was picked
-Two saved networks are up for choice. The stronger one is already associated. The user picks the other. The frame joins that one. The choice is `chosen=1` in `wifi.conf`, which `wpa-gen` emits as `priority=2`. Every saved network stays enabled. If the picked AP disappears, the frame moves to the other saved network.
+Two saved networks are up for choice. The stronger one is already associated. The user picks the other. The frame joins that one. The choice is `chosen=1` in `wifi.conf`, which `wpa-gen` emits as `priority=2`. Every saved network stays enabled. If the picked AP disappears, the frame moves to the other saved network. On the Wi-Fi list, a saved network that is not the connected one is tappable and shows a chevron. The tap joins with the stored credentials and does not open the password screen. The network the frame is already on is not a join.
 
 | step | screen_id | input | expected |
 |---|---|---|---|

@@ -3058,6 +3058,110 @@ static void test_priority_failed_join_keeps_file(const char *root) {
     mock_close(&mock);
 }
 
+static int saved_block_kept(const char *cfg, const char *hex_b,
+                           const char *psk_a, const char *psk_b) {
+    char body[4096];
+    const char *b;
+    const char *ch;
+    if (read_creds(cfg, body, sizeof body) != 0) return 0;
+    if (!strstr(body, psk_a) || !strstr(body, psk_b)) return 0;
+    b = strstr(body, hex_b);
+    ch = strstr(body, "chosen=1");
+    if (!b || !ch || ch < b) return 0;
+    if (strstr(ch + 8, "chosen=1") != NULL) return 0;
+    return 1;
+}
+
+/* A saved SSID that is not associated joins with its stored key.
+   chosen moves. The psk lines stay. A wrong key puts the file back. */
+static void test_saved_switch(const char *root) {
+    const char *psk_a =
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const char *psk_b =
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    char cfg[160], run[160], ctrl[180], resolv[180], re[200];
+    char hex_a[80], hex_b[80], plant[1024];
+    char before[2048], after[2048];
+    mock_t mock;
+    pf_wpa_t *w;
+    int64_t now = 2700000;
+    be_status_t st = BE_ERR;
+    CHECK(strlen(psk_a) == 64 && strlen(psk_b) == 64);
+    snprintf(cfg, sizeof cfg, "%s/saved-switch", root);
+    snprintf(run, sizeof run, "%s/saved-switch-run", root);
+    snprintf(ctrl, sizeof ctrl, "%s/saved-switch.sock", root);
+    snprintf(resolv, sizeof resolv, "%s/saved-switch.resolv", root);
+    snprintf(re, sizeof re, "%s/wpa-reapply", run);
+    mkdir(cfg, 0755);
+    mkdir(run, 0750);
+    config_dir(cfg);
+    hex_of(hex_a, "saved-a");
+    hex_of(hex_b, "saved-b");
+    snprintf(plant, sizeof plant,
+             "v=1\n"
+             "network\nssid_hex=%s\nkey_mgmt=WPA-PSK\npsk=%s\nchosen=1\n"
+             "network\nssid_hex=%s\nkey_mgmt=WPA-PSK\npsk=%s\n",
+             hex_a, psk_a, hex_b, psk_b);
+    CHECK(plant_creds(cfg, plant) == 0);
+    CHECK(read_creds(cfg, before, sizeof before) == 0);
+    CHECK(strcmp(before, plant) == 0);
+    CHECK(mock_bind(&mock, ctrl) == 0);
+    w = pf_wpa_new();
+    CHECK(w != NULL);
+    if (!w) {
+        mock_close(&mock);
+        return;
+    }
+    wpa_paths(w, ctrl, run, resolv);
+
+    CHECK(pf_wpa_connect_saved(w, "missing-net", now) == BE_ERR);
+    CHECK(pf_wpa_connect_busy(w) == 0);
+    CHECK(read_creds(cfg, after, sizeof after) == 0);
+    CHECK(strcmp(after, before) == 0);
+    CHECK(access(re, F_OK) != 0);
+
+    snprintf(g_join_ssid, sizeof g_join_ssid, "%s", "saved-b");
+    CHECK(pf_wpa_connect_saved(w, "saved-b", now) == BE_OK);
+    CHECK(pf_wpa_connect_busy(w) == 1);
+    CHECK(saved_block_kept(cfg, hex_b, psk_a, psk_b));
+    expect_marker(re, "saved-b", psk_a, cfg);
+    finish_join(w, &mock, now, resolv, "search placeholder-saved.test\n");
+    CHECK(pf_wpa_link_up(w) == 1);
+    CHECK(saved_block_kept(cfg, hex_b, psk_a, psk_b));
+    expect_marker(re, "saved-b", psk_a, cfg);
+    pf_wpa_free(w);
+    mock_close(&mock);
+
+    CHECK(plant_creds(cfg, plant) == 0);
+    CHECK(read_creds(cfg, before, sizeof before) == 0);
+    CHECK(mock_bind(&mock, ctrl) == 0);
+    mock.mode = M_WRONG;
+    w = pf_wpa_new();
+    CHECK(w != NULL);
+    if (!w) {
+        mock_close(&mock);
+        return;
+    }
+    wpa_paths(w, ctrl, run, resolv);
+    snprintf(g_join_ssid, sizeof g_join_ssid, "%s", "saved-b");
+    st = pf_wpa_connect_saved(w, "saved-b", now);
+    CHECK(st == BE_OK);
+    if (st == BE_OK) {
+        int i;
+        expect_marker(re, "saved-b", psk_a, cfg);
+        for (i = 0; i < 30 && pf_wpa_connect_busy(w); i++) {
+            mock_serve(&mock);
+            pump_checked(w, now);
+        }
+        CHECK(pf_wpa_connect_take(w, &st) == 1 && st == BE_WRONG_PASSWORD);
+    }
+    CHECK(read_creds(cfg, after, sizeof after) == 0);
+    CHECK(strcmp(after, before) == 0);
+    expect_empty_marker(re);
+    pf_wpa_free(w);
+    mock_close(&mock);
+}
+
 static void test_boot_resolv_race(const char *root);
 static void test_reapply_touch_returns_apply(const char *root);
 
@@ -3094,6 +3198,7 @@ void test_wpa(int *n, int *fail) {
     test_source_guard();
     test_open_wifi_while_connected_no_disconnect(root);
     test_saved_disconnected(root);
+    test_saved_switch(root);
     test_wipe_secrets();
     test_status_clears_sta();
     test_reapply_marker(root);
