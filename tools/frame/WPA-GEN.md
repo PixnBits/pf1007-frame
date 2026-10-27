@@ -5,8 +5,11 @@
 | repo file (tools/frame/) | source (~/pf1007/) | sha256 |
 |---|---|---|
 | wpa-gen.sh (proposed, pending Frame) | — | `a02f17b50a4ffece180794c33bcfa1bda0670707d5194d86639f76c587b79bbe` |
-| — | sdboot/stage2/wpa-gen.sh (Frame current) | `64d9e0eee4bb781ce6380ef7ffef3c15d2a4a6085d560a5442893989d7f9a1a1` |
+| — | sdboot/stage2/wpa-gen.sh (older Frame copy, not installed) | `64d9e0eee4bb781ce6380ef7ffef3c15d2a4a6085d560a5442893989d7f9a1a1` |
+| tests/wpa-gen/frame-current.sh | installed `/usr/lib/pf1007/wpa-gen.sh` (Frame current SD stage) | `af49b041d037e6f954bed0b9e880eb2c8097446d88e53799db18c0829575e22a` |
 | tests/wpa-gen/run.sh (proposed, pending Frame) | — | `b6c2e1e363f9e3ae0401b584096223442eacbb5cedf59e3a942f047e71437fd8` |
+| tests/reapply/run.sh (host test runner) | — | `36c0dbf28c7c12874232e5d17694958d75488a31c891a9c349ceef4b7b35fc73` |
+| tests/reapply/base-watcher.behaviours (base watcher drift pin) | base `69fa3ed` stage2 | `7dd6e34d2221d0de39f1271016d920f0a222a61e293aa74e976bcfb0f27903b9` |
 | — | tests/wpa-gen/run-proposed.sh | `c1214145e59fab24b9becd92d5de8f8f4558a8dedc3068987a31c52b95360ee4` |
 | — | tests/wpa-gen/run.sh (Frame current runner) | `b2a279da30958f5636ac7a1322dcfc10276a33bdae40495384b7df33d884d591` |
 | tests/wpa-gen/check.sh | tests/wpa-gen/check.sh | `010d5b57cc2184f3ed75d3c922a137461ba9f1063f148b6167bbb7b7b42d2da2` |
@@ -33,7 +36,7 @@ PF1007 Frame installs these two files together. `list-sd2.txt` names the device 
 | pf-standalone.proposed.sh | `/usr/lib/pf1007/pf-standalone.sh` | 0755 | root:root (0:0) | `a60a872ab26788b8236d2fb58957ed4a5fb88da46f5c43c5e0235dbd7ab18ecf` |
 | wpa-gen.sh | `/usr/lib/pf1007/wpa-gen.sh` | 0755 | root:root (0:0) | `a02f17b50a4ffece180794c33bcfa1bda0670707d5194d86639f76c587b79bbe` |
 
-`tests/wpa-gen/frame-current.sh` is a byte copy of Frame's current `sdboot/stage2/wpa-gen.sh` (sha256 `64d9e0eee4bb781ce6380ef7ffef3c15d2a4a6085d560a5442893989d7f9a1a1`). The chosen= rejection test uses that pin. It is not installed.
+`tests/wpa-gen/frame-current.sh` is a byte copy of the wpa-gen.sh Frame has installed at `/usr/lib/pf1007/wpa-gen.sh` today (sha256 `af49b041d037e6f954bed0b9e880eb2c8097446d88e53799db18c0829575e22a`, from Frame's current SD stage dir). It has no `chosen` support. The older `sdboot/stage2/wpa-gen.sh` (`64d9e0eee4bb781ce6380ef7ffef3c15d2a4a6085d560a5442893989d7f9a1a1`) is not what the frame runs. The chosen= rejection test uses that pin. It is not installed.
 
 ## Proposed wpa-gen chosen priority
 

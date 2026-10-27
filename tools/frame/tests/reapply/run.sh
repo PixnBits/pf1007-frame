@@ -1403,7 +1403,7 @@ chosen_install_e2e() {
   bin=$root/out/bin/pf1007-test
   out=$T/chosen-ui
   pin=$H/../wpa-gen/frame-current.sh
-  pin_sha=64d9e0eee4bb781ce6380ef7ffef3c15d2a4a6085d560a5442893989d7f9a1a1
+  pin_sha=af49b041d037e6f954bed0b9e880eb2c8097446d88e53799db18c0829575e22a
   got_sha=$(sha256sum "$pin" | cut -c1-64)
   if [ "$got_sha" != "$pin_sha" ]; then
     report 1 "$name" "pin-sha"
