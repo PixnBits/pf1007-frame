@@ -65,6 +65,15 @@ if grep -qF 'wpa-gen rc=2, previous config kept; no reconfigure' "$SEC"; then re
 else report 1 proposed-keeps-rc2; fi
 if grep -qF 'no usable network; live config kept' "$SEC"; then report 0 proposed-keeps-no-usable-network
 else report 1 proposed-keeps-no-usable-network; fi
+if grep -qF 'wc_empty' "$SEC" \
+  && grep -qF 'reapply: wifi.conf invalid; live config kept' "$SEC" \
+  && grep -qF 'reapply: wpa-gen rc=$GR; live config kept' "$SEC" \
+  && grep -qF 'wpa_cli -p /run/wpa_supplicant -i wlan0 reconfigure >> "$W" 2>&1' "$SEC" \
+  && ! grep -qF "printf '%s\\n' \"\$er\"" "$SEC"; then
+  report 0 proposed-keeps-wc-empty
+else
+  report 1 proposed-keeps-wc-empty
+fi
 if grep -qF 'reapply skip requested-connected' "$SEC"; then report 0 proposed-keeps-skip-requested-connected
 else report 1 proposed-keeps-skip-requested-connected; fi
 if grep -q 'select_network' "$SEC"; then report 1 proposed-no-select-network
@@ -319,7 +328,8 @@ rewrite() {
 }
 
 # name section mode expect logmark [reapply_bytes|-] [get_network_bytes|-] [conf_ssid] [status_ssid] [rkind]
-# mode: drift, link, rc2, changed, nonet, empty-stuck, empty-fail, rc1, rc3, rc1-real, rc1-net, rc1-missing
+# mode: drift, link, rc2, changed, nonet, empty-stuck, empty-fail, rc1, rc3, rc1-real, rc1-net, rc1-missing,
+#   wc-bad, wc-skip, wc-missing, wc-bare, rc3-real
 # expect: yes (reconfigure) or no
 # logmark: wifi.log text that must appear, or "-"
 # reapply_bytes: exact wpa-reapply contents, or "-" for an empty file
@@ -454,6 +464,43 @@ run_case() {
       printf '%s\n' 'wpa_state=DISCONNECTED' > "$SB/status"
       printf '%s\n' 'network id / ssid / bssid / flags' '# list-sentinel' '0	placeholder-other	[DISABLED]' > "$SB/list_networks"
       GEN_RC=1
+      ;;
+    wc-bad|wc-skip|wc-missing|wc-bare)
+      # Fake returns 0 and writes a header with no network= block. wc_empty decides.
+      write_net "$SB/old" placeholder-other
+      printf '%s\n' 'ap_scan=1' '#wpa-gen 0 0' > "$SB/gen-body"
+      cp "$SB/old" "$SB/wpa.conf"
+      cp "$SB/old" "$SB/wpa.conf.prev"
+      printf '%s\n' 'wpa_state=DISCONNECTED' > "$SB/status"
+      printf '%s\n' 'network id / ssid / bssid / flags' '# list-sentinel' '0	placeholder-other	[DISABLED]' > "$SB/list_networks"
+      GEN_RC=0
+      case $mode in
+        wc-bad) printf 'v=1\n\n' > "$SB/wifi.conf" ;;
+        wc-skip) printf 'v=1\nnetwork\nssid_hex=00\nkey_mgmt=NONE\nextra=1\n' > "$SB/wifi.conf" ;;
+        wc-missing) rm -f "$SB/wifi.conf" ;;
+        wc-bare) printf 'v=1' > "$SB/wifi.conf" ;;
+      esac
+      ;;
+    rc3-real)
+      # Real tools/frame/wpa-gen.sh. The only block has an unknown line, so it exits 3
+      # and writes a header with no network= block. ssid_hex is pf1007-lab.
+      write_net "$SB/old" placeholder-other
+      printf 'v=1\nnetwork\nssid_hex=7066313030372d6c6162\nkey_mgmt=NONE\nextra=1\n' > "$SB/wifi.conf"
+      chmod 600 "$SB/wifi.conf"
+      printf '%s\n' 'ctrl_interface=DIR=/run/wpa_supplicant GROUP=pf1007' 'country=US' 'ap_scan=1' '#wpa-gen 0 1' > "$SB/gen-body"
+      cp "$SB/old" "$SB/wpa.conf"
+      cp "$SB/old" "$SB/wpa.conf.prev"
+      chmod 666 "$SB/wpa.conf"
+      printf '%s\n' 'wpa_state=DISCONNECTED' > "$SB/status"
+      printf '%s\n' 'network id / ssid / bssid / flags' '# list-sentinel' '0	placeholder-other	[DISABLED]' > "$SB/list_networks"
+      printf 'root:x:0:0::/:/bin/sh\npf1007:x:%s:%s::/:/bin/false\n' "$ME" "$ME" > "$SB/passwd"
+      sed "s#^PASSWD=/etc/passwd; WANT_USER=pf1007; DIR_UID=0;#PASSWD=$SB/passwd; WANT_USER=pf1007; DIR_UID=$ME;#" \
+        "$H/../../wpa-gen.sh" > "$SB/wpa-gen-real" || { report 1 "$name" "sed"; return; }
+      grep -qF "PASSWD=$SB/passwd; WANT_USER=pf1007; DIR_UID=$ME;" "$SB/wpa-gen-real" \
+        || { report 1 "$name" "subst"; return; }
+      chmod 700 "$SB/wpa-gen-real"
+      GEN_REAL=$SB/wpa-gen-real
+      GEN_RC=0
       ;;
     *)
       report 1 "$name" "bad mode $mode"
@@ -596,7 +643,7 @@ run_case() {
   case $mode in
     rc2) want_rc=2 ;;
     rc1|rc1-real|rc1-net|rc1-missing) want_rc=1 ;;
-    rc3) want_rc=3 ;;
+    rc3|rc3-real) want_rc=3 ;;
   esac
   if ! [ -f "$SB/wifi.log" ] || ! grep -q "wpa-gen rc=$want_rc" "$SB/wifi.log"; then
     why="$why rc"
@@ -651,7 +698,7 @@ run_case() {
     live=$(grep -c '^[0-9]' "$SB/list_networks" || true)
   fi
   case $mode in
-    nonet|empty-stuck|empty-fail|rc1|rc1-real|rc1-net|rc1-missing|rc3|rc2)
+    nonet|empty-stuck|empty-fail|rc1|rc1-real|rc1-net|rc1-missing|rc3|rc3-real|rc2|wc-bad|wc-skip|wc-missing|wc-bare)
       if grep -q 'disconnect' "$SB/cli.log" || grep -q 'disconnect' "$SB/wifi.log"; then
         why="$why disconnect"
       fi
@@ -661,14 +708,27 @@ run_case() {
       ;;
   esac
   case $mode in
-    nonet)
+    nonet|wc-missing|wc-bare)
       grep -q 'list_networks' "$SB/cli.log" || why="$why no-list"
       if grep -q 'remove_network' "$SB/cli.log"; then
         why="$why remove"
       fi
       grep -qF 'reconfigure: OK' "$SB/wifi.log" || why="$why reply"
       [ "$live" = 0 ] || why="$why live=$live"
-      [ "$(cat "$SB/wifi.conf")" = "$(printf 'v=1\n')" ] || why="$why wifi-conf"
+      case $mode in
+        nonet) [ "$(cat "$SB/wifi.conf")" = "$(printf 'v=1\n')" ] || why="$why wifi-conf" ;;
+        wc-bare) [ "$(cat "$SB/wifi.conf")" = "v=1" ] || why="$why wifi-conf" ;;
+        wc-missing) [ ! -e "$SB/wifi.conf" ] && [ ! -L "$SB/wifi.conf" ] || why="$why wifi-conf" ;;
+      esac
+      ;;
+    wc-bad|wc-skip)
+      if grep -qF '0 saved networks' "$SB/wifi.log"; then
+        why="$why emptied"
+      fi
+      if grep -qF 'no usable network; live config kept' "$SB/wifi.log"; then
+        why="$why no-usable"
+      fi
+      [ "$live" = 1 ] || why="$why live=$live"
       ;;
     empty-stuck)
       grep -q 'list_networks' "$SB/cli.log" || why="$why no-list"
@@ -684,7 +744,7 @@ run_case() {
       grep -qF 'reconfigure: FAIL' "$SB/wifi.log" || why="$why reply"
       [ "$live" = 0 ] || why="$why live=$live"
       ;;
-    rc1|rc1-real|rc1-net|rc1-missing|rc3)
+    rc1|rc1-real|rc1-net|rc1-missing|rc3|rc3-real)
       if grep -q 'reconfigure' "$SB/cli.log" || grep -q 'list_networks' "$SB/cli.log" || grep -q 'remove_network' "$SB/cli.log"; then
         why="$why acted"
       fi
@@ -700,6 +760,15 @@ run_case() {
     rc1|rc1-real|rc1-net|rc1-missing)
       if grep -qF 'no usable network; live config kept' "$SB/wifi.log"; then
         why="$why old-log"
+      fi
+      ;;
+    rc3|rc3-real)
+      if grep -qF 'reapply: wpa-gen rc=3; live config kept' "$SB/wifi.log" \
+        && grep -qF 'no usable network; live config kept' "$SB/wifi.log"; then
+        why="$why both-logs"
+      fi
+      if [ "$mode" = rc3-real ] && ! grep -qF 'wpa-gen skip block 1 unknown or malformed line' "$SB/wifi.log"; then
+        why="$why no-skip"
       fi
       ;;
   esac
@@ -809,9 +878,18 @@ for sec in "$PROP" "$PIN"; do
   run_case "$tag-rc1-real-zerobyte" "$sec" rc1-real no "reapply: wpa-gen rc=1; live config kept"
   run_case "$tag-rc1-kept-net" "$sec" rc1-net no "reapply: wpa-gen rc=1; live config kept"
   run_case "$tag-rc1-missing" "$sec" rc1-missing no "reapply: wpa-gen rc=1; live config kept"
-  run_case "$tag-rc3-kept" "$sec" rc3 no "no usable network; live config kept"
+  if [ "$sec" = "$PROP" ]; then
+    run_case "$tag-rc3-kept" "$sec" rc3 no "reapply: wpa-gen rc=3; live config kept"
+  else
+    run_case "$tag-rc3-kept" "$sec" rc3 no "no usable network; live config kept"
+  fi
   run_case "$tag-rc2-kept" "$sec" rc2 no "wpa-gen rc=2, previous config kept; no reconfigure"
 done
+run_case proposed-wc-bad "$PROP" wc-bad no "reapply: wifi.conf invalid; live config kept"
+run_case proposed-wc-skip "$PROP" wc-skip no "reapply: wifi.conf invalid; live config kept"
+run_case proposed-wc-missing "$PROP" wc-missing yes "0 saved networks; reconfigure to empty config"
+run_case proposed-wc-bare "$PROP" wc-bare yes "0 saved networks; reconfigure to empty config"
+run_case proposed-rc3-real "$PROP" rc3-real no "reapply: wpa-gen rc=3; live config kept"
 run_case frame-current-reproduces-skip "$CUR" drift no "reapply skip unchanged"
 # A followed symlink would skip: the target is a valid marker for the live SSID.
 run_case marker-symlink-reconfigure "$PROP" link yes "marker is not a regular file" "$(mark "$ha")" "$(qnet netA)" netA netA symlink
@@ -1268,6 +1346,179 @@ marker_read_129_rejects
 marker_inode_race
 su_argv_exact
 su_missing_marker_ignored
+
+# Pinned base behaviours. The test does not run git show: a shallow clone has no 69fa3ed.
+base_watcher_drift() {
+  name=base-watcher-drift
+  fix=$H/base-watcher.behaviours
+  want_sha=36243fd7eb076b0c195012a74303d244231bdcc64e6ee49e74d05d8e2c1b9b0c
+  want_keep=51
+  why=
+  header=$(sed -n '1p' "$fix")
+  [ "$header" = "# base-sha256: $want_sha" ] || why="header"
+  nkeep=0
+  nchg=0
+  while IFS= read -r line || [ -n "$line" ]; do
+    case $line in
+      ''|'#'*) continue ;;
+    esac
+    kind=$(printf '%s\n' "$line" | cut -f1)
+    case $kind in
+      K)
+        nkeep=$((nkeep + 1))
+        text=$(printf '%s\n' "$line" | cut -f2-)
+        if ! grep -qF "$text" "$PROP"; then
+          why="$why missing:$text"
+        fi
+        ;;
+      C)
+        nchg=$((nchg + 1))
+        old=$(printf '%s\n' "$line" | cut -f2)
+        new=$(printf '%s\n' "$line" | cut -f3-)
+        if grep -qF "$old" "$PROP"; then
+          why="$why old:$old"
+        fi
+        if ! grep -qF "$new" "$PROP"; then
+          why="$why new:$new"
+        fi
+        ;;
+      *)
+        why="$why kind:$kind"
+        ;;
+    esac
+  done < "$fix"
+  [ "$nkeep" = "$want_keep" ] || why="$why keep=$nkeep"
+  [ "$nchg" -gt 0 ] || why="$why no-chg"
+  if [ -n "$why" ]; then
+    report 1 "$name" "$why"
+  else
+    report 0 "$name"
+  fi
+}
+
+# UI wifi.conf for a typed join, through the install-set wpa-gen, and through the pinned Frame file.
+chosen_install_e2e() {
+  name=chosen-install-e2e
+  root=$(CDPATH= cd "$H/../../../.." && pwd) || { report 1 "$name" "root"; return; }
+  bin=$root/out/bin/pf1007-test
+  out=$T/chosen-ui
+  pin=$H/../wpa-gen/frame-current.sh
+  pin_sha=64d9e0eee4bb781ce6380ef7ffef3c15d2a4a6085d560a5442893989d7f9a1a1
+  got_sha=$(sha256sum "$pin" | cut -c1-64)
+  if [ "$got_sha" != "$pin_sha" ]; then
+    report 1 "$name" "pin-sha"
+    return
+  fi
+  if [ ! -x "$bin" ]; then
+    if ! make -C "$root" out/bin/pf1007-test; then
+      report 1 "$name" "build"
+      return
+    fi
+  fi
+  mkdir -p "$out"
+  if ! PF_REAPPLY_MARKER_DIR=$out "$bin"; then
+    report 1 "$name" "client"
+    return
+  fi
+  creds=$out/cfg/secrets/wifi.conf
+  if [ ! -f "$creds" ] || [ -L "$creds" ]; then
+    report 1 "$name" "missing"
+    return
+  fi
+  if ! grep -qxF 'chosen=1' "$creds"; then
+    report 1 "$name" "no-chosen"
+    return
+  fi
+  [ "$(stat -c '%a' "$creds")" = 600 ] || { report 1 "$name" "mode"; return; }
+  parse=$T/chosen-parse
+  mkdir -p "$parse"
+  awk '
+    $0 == "network" { n++ }
+    /^ssid_hex=/ { s = substr($0, 10) }
+    /^key_mgmt=/ { k = substr($0, 10) }
+    /^psk=/ { p = substr($0, 5) }
+    $0 == "chosen=1" { c++ }
+    END {
+      printf "%s\n", s > (d "/ssid")
+      printf "%s\n", k > (d "/km")
+      printf "%s\n", p > (d "/psk")
+      printf "%s\n", n + 0 > (d "/nnet")
+      printf "%s\n", c + 0 > (d "/nch")
+    }
+  ' d="$parse" "$creds" || { report 1 "$name" "parse"; return; }
+  ssid=$(cat "$parse/ssid")
+  km=$(cat "$parse/km")
+  psk=$(cat "$parse/psk")
+  nnet=$(cat "$parse/nnet")
+  nch=$(cat "$parse/nch")
+  case $ssid in
+    *[!0-9a-f]*|'') report 1 "$name" "ssid-hex"; return ;;
+  esac
+  [ "$km" = WPA-PSK ] || { report 1 "$name" "km"; return; }
+  [ "$nnet" = 1 ] && [ "$nch" = 1 ] || { report 1 "$name" "blocks"; return; }
+  printf '%s' "$psk" | grep -qxE '^[0-9a-f]{64}$' || { report 1 "$name" "psk-shape"; return; }
+  pw=$parse/passwd
+  printf 'root:x:0:0::/:/bin/sh\npf1007:x:%s:%s::/:/bin/false\n' "$ME" "$ME" > "$pw"
+  mkgen() {
+    sed "s#^PASSWD=/etc/passwd; WANT_USER=pf1007; DIR_UID=0;#PASSWD=$pw; WANT_USER=pf1007; DIR_UID=$ME;#" "$1" > "$2" \
+      && grep -qF "PASSWD=$pw; WANT_USER=pf1007; DIR_UID=$ME;" "$2"
+  }
+  newg=$parse/wpa-gen-new
+  oldg=$parse/wpa-gen-old
+  if ! mkgen "$H/../../wpa-gen.sh" "$newg" || ! mkgen "$pin" "$oldg"; then
+    report 1 "$name" "subst"
+    return
+  fi
+  chmod 700 "$newg" "$oldg"
+  nd=$parse/new-out
+  od=$parse/old-out
+  mkdir -m 700 "$nd" "$od"
+  new_err=$parse/new.err
+  old_err=$parse/old.err
+  sh "$newg" "$creds" "$nd/wpa.conf" > "$parse/new.out" 2>"$new_err"
+  nrc=$?
+  expect=$parse/expect
+  {
+    printf '%s\n' 'ctrl_interface=DIR=/run/wpa_supplicant GROUP=pf1007' 'country=US' 'ap_scan=1'
+    printf '%s\n' 'network={'
+    printf '\tssid=%s\n' "$ssid"
+    printf '\tkey_mgmt=%s\n' "$km"
+    printf '\tpsk=%s\n' "$psk"
+    printf '\tpriority=2\n'
+    printf '%s\n' '}'
+    printf '%s\n' '#wpa-gen 1 0'
+  } > "$expect"
+  nnets=0
+  p2=0
+  p1=0
+  chout=0
+  if [ -f "$nd/wpa.conf" ]; then
+    nnets=$(grep -c '^network=' "$nd/wpa.conf" || true)
+    p2=$(grep -c '^	priority=2$' "$nd/wpa.conf" || true)
+    p1=$(grep -c '^	priority=1$' "$nd/wpa.conf" || true)
+    chout=$(grep -c 'chosen=' "$nd/wpa.conf" || true)
+  fi
+  if [ "$nrc" != 0 ] || ! cmp -s "$nd/wpa.conf" "$expect" || [ "$nnets" != 1 ] || [ "$p2" != 1 ] || [ "$p1" != 0 ] || [ "$chout" != 0 ]; then
+    report 1 "$name" "new rc=$nrc networks=$nnets priority2=$p2 priority1=$p1 chosen=$chout"
+    return
+  fi
+  sh "$oldg" "$creds" "$od/wpa.conf" > "$parse/old.out" 2>"$old_err"
+  orc=$?
+  onets=0
+  if [ -f "$od/wpa.conf" ]; then
+    onets=$(grep -c '^network=' "$od/wpa.conf" || true)
+  fi
+  want_err=$(printf '%s\n' 'wpa-gen skip block 1 unknown or malformed line')
+  got_err=$(cat "$old_err")
+  if [ "$orc" != 3 ] || [ "$onets" != 0 ] || [ "$got_err" != "$want_err" ]; then
+    report 1 "$name" "old rc=$orc networks=$onets"
+    return
+  fi
+  report 0 "$name"
+}
+
+base_watcher_drift
+chosen_install_e2e
 
 echo "reapply tests: $pass passed, $fail failed"
 [ "$fail" -eq 0 ] && [ "$pass" -gt 0 ]
