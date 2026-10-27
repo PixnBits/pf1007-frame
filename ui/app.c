@@ -3848,11 +3848,28 @@ int pf_app_consume_pointer(void) {
     return on;
 }
 
+/* Logical canvas after rotation. SPEC §3.15 centres the 600×152 panel on it. */
+static void logical_canvas(int *w, int *h) {
+    lv_display_t *d = lv_display_get_default();
+    int lw = 0, lh = 0;
+    if (d) {
+        lw = (int)lv_display_get_horizontal_resolution(d);
+        lh = (int)lv_display_get_vertical_resolution(d);
+    }
+    if (lw < 1 || lh < 1) {
+        lw = g_portrait ? 800 : 1280;
+        lh = g_portrait ? 1280 : 800;
+    }
+    if (w) *w = lw;
+    if (h) *h = lh;
+}
+
 static void hold_place(void) {
-    int cx, cy;
+    int cx, cy, w, h;
     pf_hold_centroid(g_hold, &cx, &cy);
-    g_hold_px = pf_hold_panel_x(1280);
-    g_hold_py = pf_hold_panel_y(cy, 800);
+    logical_canvas(&w, &h);
+    g_hold_px = pf_hold_panel_x(w);
+    g_hold_py = pf_hold_panel_y(cy, h);
     g_hold_on = 1;
 }
 
@@ -4418,7 +4435,9 @@ void pf_app_render(void) {
         opt.night = 1;
         opt.dots_live = 1;
         if (g_splash && pf_splash_hold_live(g_splash)) {
-            pf_splash_hold_geom(g_splash, now_ms(), 1280, 800, &hx, &hy, &hf);
+            int sw = 1280, sh = 800;
+            logical_canvas(&sw, &sh);
+            pf_splash_hold_geom(g_splash, now_ms(), sw, sh, &hx, &hy, &hf);
             opt.hold_live = 1;
             opt.hold_x = hx;
             opt.hold_y = hy;
@@ -4666,7 +4685,11 @@ static void splash_hold_sync(void) {
         }
         return;
     }
-    pf_splash_hold_geom(g_splash, now_ms(), 1280, 800, &hx, &hy, &hf);
+    {
+        int sw = 1280, sh = 800;
+        logical_canvas(&sw, &sh);
+        pf_splash_hold_geom(g_splash, now_ms(), sw, sh, &hx, &hy, &hf);
+    }
     if (!g_splash_panel || g_dirty || hx != g_splash_hx || hy != g_splash_hy) {
         g_splash_hx = hx;
         g_splash_hy = hy;
