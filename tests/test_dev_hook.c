@@ -6,12 +6,14 @@
 #include "src/sources/synology.h"
 
 #include <poll.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static int g_x, g_y, g_taps;
@@ -85,6 +87,28 @@ static int exec_line(const char *line, char *reply, size_t cap) {
     return pf_dev_hook_exec(line, reply, cap);
 }
 
+/* Send cmd and close before the server reads it. */
+static int push_close(const char *path, const char *cmd) {
+    int fd;
+    struct sockaddr_un addr;
+    size_t n;
+    ssize_t w;
+    fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
+    memset(&addr, 0, sizeof addr);
+    addr.sun_family = AF_UNIX;
+    snprintf(addr.sun_path, sizeof addr.sun_path, "%s", path);
+    if (connect(fd, (struct sockaddr *)&addr, sizeof addr) != 0) {
+        close(fd);
+        return -1;
+    }
+    n = strlen(cmd);
+    w = write(fd, cmd, n);
+    close(fd);
+    if (w < 0 || (size_t)w != n) return -1;
+    return 0;
+}
+
 void test_dev_hook(int *n, int *fail) {
     char dir[] = "/tmp/pf1007-hook-XXXXXX";
     char cfg[] = "/tmp/pf1007-seed-XXXXXX";
@@ -140,6 +164,37 @@ void test_dev_hook(int *n, int *fail) {
         unlink(sock);
         rmdir(dir2);
         CHECK(pf_dev_hook_start(dir) == 0);
+    }
+    CHECK(roundtrip(path, "query\n", buf, sizeof buf) == 0);
+    CHECK(strcmp(buf, "{\"screen\":\"01-welcome\",\"key\":\"up\"}\n") == 0);
+    /* Reap that client so the child pumps only the connection it closes. */
+    pf_dev_hook_pump();
+    {
+        pid_t pid;
+        int wst = 0;
+        const char *want = "{\"screen\":\"01-welcome\",\"key\":\"up\"}\n";
+        pid = fork();
+        CHECK(pid >= 0);
+        if (pid == 0) {
+            char got[512];
+            (void)signal(SIGPIPE, SIG_DFL);
+            if (push_close(path, "query\n") != 0) _exit(1);
+            pf_dev_hook_pump();
+            pf_dev_hook_pump();
+            if (roundtrip(path, "query\n", got, sizeof got) != 0) _exit(2);
+            if (strcmp(got, want) != 0) _exit(3);
+            if (push_close(path, "query\nquery\nquery\n") != 0) _exit(4);
+            pf_dev_hook_pump();
+            pf_dev_hook_pump();
+            if (roundtrip(path, "query\n", got, sizeof got) != 0) _exit(5);
+            if (strcmp(got, want) != 0) _exit(6);
+            _exit(0);
+        }
+        if (pid > 0) {
+            CHECK(waitpid(pid, &wst, 0) == pid);
+            CHECK(WIFEXITED(wst) && WEXITSTATUS(wst) == 0);
+            CHECK(!(WIFSIGNALED(wst) && WTERMSIG(wst) == SIGPIPE));
+        }
     }
     CHECK(roundtrip(path, "query\n", buf, sizeof buf) == 0);
     CHECK(strcmp(buf, "{\"screen\":\"01-welcome\",\"key\":\"up\"}\n") == 0);
