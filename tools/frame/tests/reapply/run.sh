@@ -8,7 +8,7 @@ set -u
 ONLY=${1:-}
 H=$(cd "$(dirname "$0")" && pwd)
 ME=$(id -u)
-PROP=$H/../../pf-standalone-reapply.proposed.sh
+PROP=$H/../../pf-standalone.proposed.sh
 PIN=$H/../../pf-standalone-reapply.sh
 CUR=$H/frame-current-section.sh
 fail=0
@@ -25,6 +25,19 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
+# The stage2 file also has the priv watcher and the UI supervisor.
+# Checks and runs use the reapply watcher only: the marker comment
+# through the first "done ) &".
+watcher_section() {
+  src=$1
+  dest=$2
+  start=$(grep -n '# reapply watcher' "$src" | head -n 1 | cut -d: -f1)
+  [ -n "$start" ] || return 1
+  end=$(awk -v s="$start" 'NR >= s + 0 && index($0, "done ) &") { print NR; exit }' "$src")
+  [ -n "$end" ] || return 1
+  sed -n "${start},${end}p" "$src" > "$dest"
+}
+
 report() {
   if [ "$1" -eq 0 ]; then
     pass=$((pass + 1))
@@ -39,39 +52,42 @@ report() {
 }
 
 if [ "$ONLY" != __fifo_case ]; then
-if grep -qF 'reapply skip unchanged' "$PROP"; then report 1 proposed-no-unchanged-branch
+SEC=$T/watcher.section
+watcher_section "$PROP" "$SEC" || { echo "FAIL watcher-section extract"; exit 1; }
+if grep -qF 'reapply skip unchanged' "$SEC"; then report 1 proposed-no-unchanged-branch
 else report 0 proposed-no-unchanged-branch; fi
-if grep -qF 'rm -f "$C.prev"' "$PROP" || grep -qF 'cmp -s "$C.prev"' "$PROP"; then
+if grep -qF 'rm -f "$C.prev"' "$SEC" || grep -qF 'cmp -s "$C.prev"' "$SEC"; then
   report 1 proposed-no-prev-snapshot
 else
   report 0 proposed-no-prev-snapshot
 fi
-if grep -qF 'wpa-gen rc=2, previous config kept; no reconfigure' "$PROP"; then report 0 proposed-keeps-rc2
+if grep -qF 'wpa-gen rc=2, previous config kept; no reconfigure' "$SEC"; then report 0 proposed-keeps-rc2
 else report 1 proposed-keeps-rc2; fi
-if grep -qF 'no usable network; live config kept' "$PROP"; then report 0 proposed-keeps-no-usable-network
+if grep -qF 'no usable network; live config kept' "$SEC"; then report 0 proposed-keeps-no-usable-network
 else report 1 proposed-keeps-no-usable-network; fi
-if grep -qF 'reapply skip requested-connected' "$PROP"; then report 0 proposed-keeps-skip-requested-connected
+if grep -qF 'reapply skip requested-connected' "$SEC"; then report 0 proposed-keeps-skip-requested-connected
 else report 1 proposed-keeps-skip-requested-connected; fi
-if grep -q 'select_network' "$PROP"; then report 1 proposed-no-select-network
+if grep -q 'select_network' "$SEC"; then report 1 proposed-no-select-network
 else report 0 proposed-no-select-network; fi
 # The old skip interpolated the SSID into a fixed-string grep. That matched a longer name.
-if grep -qF 'grep -qF "ssid=' "$PROP"; then report 1 proposed-no-ssid-grep
+if grep -qF 'grep -qF "ssid=' "$SEC"; then report 1 proposed-no-ssid-grep
 else report 0 proposed-no-ssid-grep; fi
 if grep -qF 'reapply skip unchanged' "$CUR"; then report 0 frame-fixture-has-unchanged-branch
 else report 1 frame-fixture-has-unchanged-branch; fi
-if grep -qF 'timeout 2 head -c 129 "$R"' "$PROP" \
-  && grep -qF '[ -f "$R" ] && [ ! -L "$R" ]' "$PROP" \
-  && ! grep -qF 'timeout 2 head -c 128 "$R"' "$PROP"; then
+if grep -qF 'timeout 2 head -c 129 "$R"' "$SEC" \
+  && grep -qF '[ -f "$R" ] && [ ! -L "$R" ]' "$SEC" \
+  && ! grep -qF 'timeout 2 head -c 128 "$R"' "$SEC"; then
   report 0 proposed-bounded-marker-read
 else
   report 1 proposed-bounded-marker-read
 fi
 # No create/append under /run/pf1007. No mktemp and no /tmp path. The only
 # file redirection is the "$W" log append. /dev/null and fd dups are not
-# files the watcher creates.
+# files the watcher creates. The priv watcher later in the stage2 file is
+# out of scope: it writes priv-ack under /run/pf1007.
 audit_why=
-if grep -E '(>>|>)[[:space:]]*"\$R"' "$PROP" >/dev/null \
-  || grep -E '(>>|>)[[:space:]]*\$R([^A-Za-z0-9_]|$)' "$PROP" >/dev/null; then
+if grep -E '(>>|>)[[:space:]]*"\$R"' "$SEC" >/dev/null \
+  || grep -E '(>>|>)[[:space:]]*\$R([^A-Za-z0-9_]|$)' "$SEC" >/dev/null; then
   audit_why="$audit_why redir-R"
 fi
 audit_bad=$(awk '
@@ -80,14 +96,14 @@ audit_bad=$(awk '
     if (index($0, "R=/run/pf1007/wpa-reapply")) next
     print
   }
-' "$PROP")
+' "$SEC")
 if [ -n "$audit_bad" ]; then
   audit_why="$audit_why path"
 fi
-if grep -q 'mktemp' "$PROP"; then
+if grep -q 'mktemp' "$SEC"; then
   audit_why="$audit_why mktemp"
 fi
-if grep -qF '/tmp' "$PROP"; then
+if grep -qF '/tmp' "$SEC"; then
   audit_why="$audit_why tmp"
 fi
 audit_redir=$(awk '
@@ -100,7 +116,7 @@ audit_redir=$(awk '
     gsub(/[0-9]*>\/dev\/null/, "", s)
     if (index(s, ">") != 0) print
   }
-' "$PROP")
+' "$SEC")
 if [ -n "$audit_redir" ]; then
   audit_why="$audit_why redir"
 fi
@@ -250,18 +266,16 @@ hex_of() {
 }
 
 rewrite() {
-  # Both excerpts end at the watcher. The pinned file also has the wst startup above
-  # "# reapply watcher"; run the watcher only, same as the proposed fragment.
-  start=$(grep -n '# reapply watcher' "$1" | head -n 1 | cut -d: -f1)
-  [ -n "$start" ] || return 1
-  tail -n +"$start" "$1" | sed \
+  # Run the watcher only. The stage2 file continues with the priv watcher.
+  watcher_section "$1" "$SB/section.raw" || return 1
+  sed \
     -e "s#/run/pf1007/wpa-reapply#$SB/wpa-reapply#g" \
     -e "s#/usr/lib/pf1007/wpa-gen.sh#$BIN/wpa-gen#g" \
     -e "s#/config/secrets/wifi.conf#$SB/wifi.conf#g" \
     -e "s#/run/wpa_supplicant/wlan0#$SB/wlan0#g" \
     -e "s#PATH=/usr/sbin:/usr/bin:/sbin:/bin#PATH=$BIN:/usr/sbin:/usr/bin:/sbin:/bin#g" \
     -e "s#PASSWD=/etc/passwd#PASSWD=$SB/passwd#g" \
-    > "$SB/section.sh"
+    "$SB/section.raw" > "$SB/section.sh"
   leftover=/run/pf1007/wpa-reapply
   if grep -qF "$leftover" "$SB/section.sh" \
     || grep -qF /usr/lib/pf1007/wpa-gen.sh "$SB/section.sh" \
@@ -505,6 +519,8 @@ run_case() {
     echo "up() { n=\$(cat \"$SB/ticks\" 2>/dev/null || echo 0); n=\$((n + 10)); echo \"\$n\" > \"$SB/ticks\"; echo \"\$n\"; }"
     echo 'wst() { printf "wst %s\n" "$1" >> "$W"; }'
     echo '('
+    # act_check is the wpa-action supervisor, defined outside this extract.
+    echo 'act_check() { :; }'
     cat "$SB/section.sh"
     echo "echo \$! > $SB/pid"
   } > "$SB/run.sh"
@@ -949,6 +965,7 @@ start_pick() {
     echo "up() { n=\$(cat \"$SB/ticks\" 2>/dev/null || echo 0); n=\$((n + 10)); echo \"\$n\" > \"$SB/ticks\"; echo \"\$n\"; }"
     echo 'wst() { printf "wst %s\n" "$1" >> "$W"; }'
     echo '('
+    echo 'act_check() { :; }'
     cat "$SB/section.sh"
     echo "echo \$! > $SB/pid"
   } > "$SB/run.sh"
