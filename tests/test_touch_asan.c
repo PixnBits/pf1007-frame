@@ -12,6 +12,7 @@
 #include "decoder.h"
 #include "input.h"
 #include "layout_gen.h"
+#include "icons_gen.h"
 #include "theme.h"
 #include "mt.h"
 #include "touch_svc.h"
@@ -2158,7 +2159,10 @@ static void land_raw(int lx, int ly, int *tx, int *ty) {
 }
 
 static int hit_center(const char *screen, const char *name, int *lx, int *ly) {
-    const pf_layout_t *L = pf_layout_get(screen, 0);
+    /* The layout the live render uses. Settings stays landscape until the
+       rotation preference is on. Wi-Fi lists follow the logical canvas. */
+    const pf_layout_t *L = pf_layout_get(screen,
+                                         pf_app_test_layout_portrait(screen) ? 1 : 0);
     int i;
     if (!L) return -1;
     for (i = 0; i < L->n; i++) {
@@ -4983,6 +4987,401 @@ static int f01_photo_adopt(const char *user, const char *defs, int *inited) {
     return 0;
 }
 
+/* SPEC §2.1 content column (margin 96 landscape, 56 portrait) and §3.15
+   hold panel. Hits may use the margin. The column applies to the hold
+   title and the pager count and arrows. */
+static void lay_canvas(int *sw, int *sh, int *margin) {
+    int w = (int)lv_display_get_horizontal_resolution(g_disp);
+    int h = (int)lv_display_get_vertical_resolution(g_disp);
+    if (sw) *sw = w;
+    if (sh) *sh = h;
+    if (margin) *margin = w > 800 ? 96 : 56;
+}
+
+static int lay_on_screen(int x1, int y1, int x2, int y2, int sw, int sh) {
+    return x1 >= -1 && y1 >= -1 && x2 <= sw && y2 <= sh;
+}
+
+static int lay_in_column(int x1, int x2, int sw, int margin) {
+    return x1 >= margin - 1 && x2 <= sw - margin;
+}
+
+typedef struct {
+    int sw, sh, margin;
+    int clip;
+    int pages;
+    int px1, py1, px2, py2;
+    int hold_n;
+    int hold_out;
+} lay_ink_t;
+
+static int lay_ink_cb(const char *text, int x1, int y1, int x2, int y2, void *ud) {
+    lay_ink_t *k = ud;
+    int n = 0, a = 0, b = 0;
+    char show[80];
+    snprintf(show, sizeof show, "%s", text ? text : "");
+    if (!lay_on_screen(x1, y1, x2, y2, k->sw, k->sh)) {
+        if (k->clip < 8)
+            fprintf(stderr, "text clip \"%s\" %d,%d-%d,%d on %dx%d\n",
+                    show, x1, y1, x2, y2, k->sw, k->sh);
+        k->clip++;
+    }
+    if (strcmp(show, "Keep holding for Settings") == 0) {
+        k->hold_n++;
+        if (!lay_in_column(x1, x2, k->sw, k->margin)) {
+            fprintf(stderr, "hold title outside column %d..%d margin %d sw %d\n",
+                    x1, x2, k->margin, k->sw);
+            k->hold_out++;
+        }
+    }
+    if (sscanf(show, "%d of %d%n", &a, &b, &n) == 2 && show[n] == 0) {
+        if (k->pages == 0) {
+            k->pages = 1;
+            k->px1 = x1;
+            k->py1 = y1;
+            k->px2 = x2;
+            k->py2 = y2;
+            if (!lay_in_column(x1, x2, k->sw, k->margin)) {
+                fprintf(stderr, "page \"%s\" outside column %d..%d\n", show, x1, x2);
+                k->clip++;
+            }
+        } else if (x1 != k->px1 || y1 != k->py1 || x2 != k->px2 || y2 != k->py2) {
+            fprintf(stderr, "duplicate page text \"%s\" at %d,%d\n", show, x1, y1);
+            k->clip++;
+        }
+    }
+    return 0;
+}
+
+typedef struct {
+    int sw, sh, margin;
+    int clip;
+    int band;
+    int nback, nchev;
+    int back_cx, back_cy, back_x1, back_x2;
+    int chev_cx, chev_cy, chev_x1, chev_x2;
+    const void *back_src;
+    const void *chev_src;
+} lay_obj_t;
+
+static void lay_walk(lv_obj_t *o, lay_obj_t *k, int depth) {
+    uint32_t i, n;
+    lv_area_t a;
+    int ow, oh, cx, cy;
+    if (!o || lv_obj_is_hidden(o)) return;
+    if (depth > 0) {
+        lv_obj_get_coords(o, &a);
+        ow = (int)(a.x2 - a.x1 + 1);
+        oh = (int)(a.y2 - a.y1 + 1);
+        if (ow > 0 && oh > 0 &&
+            !lay_on_screen((int)a.x1, (int)a.y1, (int)a.x2, (int)a.y2, k->sw, k->sh)) {
+            if (k->clip < 8)
+                fprintf(stderr, "control clip %d,%d %dx%d on %dx%d\n",
+                        (int)a.x1, (int)a.y1, ow, oh, k->sw, k->sh);
+            k->clip++;
+        }
+        if (ow > 0 && oh > 0 && k->band >= 0 && lv_obj_check_type(o, &lv_image_class)) {
+            const void *src = lv_image_get_src(o);
+            cx = ((int)a.x1 + (int)a.x2) / 2;
+            cy = ((int)a.y1 + (int)a.y2) / 2;
+            if (abs(cy - k->band) <= 80 && src == k->back_src && k->nback < 4) {
+                if (k->nback == 0) {
+                    k->back_cx = cx;
+                    k->back_cy = cy;
+                    k->back_x1 = (int)a.x1;
+                    k->back_x2 = (int)a.x2;
+                }
+                k->nback++;
+            } else if (abs(cy - k->band) <= 80 && src == k->chev_src && k->nchev < 4) {
+                if (k->nchev == 0) {
+                    k->chev_cx = cx;
+                    k->chev_cy = cy;
+                    k->chev_x1 = (int)a.x1;
+                    k->chev_x2 = (int)a.x2;
+                }
+                k->nchev++;
+            }
+        }
+    }
+    n = lv_obj_get_child_count(o);
+    for (i = 0; i < n; i++) lay_walk(lv_obj_get_child(o, (int32_t)i), k, depth + 1);
+}
+
+static int lay_find_box(lv_obj_t *o, int x, int y, int w, int h) {
+    uint32_t i, n;
+    lv_area_t a;
+    if (!o || lv_obj_is_hidden(o)) return 0;
+    lv_obj_get_coords(o, &a);
+    if ((int)(a.x2 - a.x1 + 1) == w && (int)(a.y2 - a.y1 + 1) == h &&
+        (int)a.x1 == x && (int)a.y1 == y)
+        return 1;
+    n = lv_obj_get_child_count(o);
+    for (i = 0; i < n; i++)
+        if (lay_find_box(lv_obj_get_child(o, (int32_t)i), x, y, w, h)) return 1;
+    return 0;
+}
+
+static void lay_paint(void) {
+    lv_obj_t *scr;
+    pf_app_render();
+    scr = lv_screen_active();
+    if (scr) lv_obj_update_layout(scr);
+}
+
+/* kind 0: no pager. kind 1: page 1 of many (prev off, next on).
+   kind 2: one page, both arrows off, or no pager at all. */
+static int lay_check(int kind, const char *page) {
+    lay_ink_t ink;
+    lay_obj_t obj;
+    lv_obj_t *scr = lv_screen_active();
+    int before = g_fail;
+    int prev, next, cy;
+    const char *got;
+    memset(&ink, 0, sizeof ink);
+    memset(&obj, 0, sizeof obj);
+    lay_canvas(&ink.sw, &ink.sh, &ink.margin);
+    obj.sw = ink.sw;
+    obj.sh = ink.sh;
+    obj.margin = ink.margin;
+    obj.band = -1;
+    obj.back_src = pf_icon_dsc(PF_ICON_BACK, 32, 0);
+    obj.chev_src = pf_icon_dsc(PF_ICON_CHEV, 32, 0);
+    if (pf_type_visit(lay_ink_cb, &ink) < 0) g_fail++;
+    if (ink.pages == 1) obj.band = (ink.py1 + ink.py2) / 2;
+    lay_walk(scr, &obj, 0);
+    if (ink.clip || obj.clip) g_fail++;
+    prev = pf_app_test_control_off("page.prev");
+    next = pf_app_test_control_off("page.next");
+    got = pf_app_test_text("page");
+    if (kind == 0) {
+        if (ink.pages != 0 || prev != -1 || next != -1 || (got && got[0])) {
+            fprintf(stderr, "pager present on %s text %s prev %d next %d\n",
+                    pf_app_test_screen(), got ? got : "(none)", prev, next);
+            g_fail++;
+        }
+    } else if (kind == 2 && ink.pages == 0 && prev == -1 && next == -1 &&
+               obj.nback == 0 && obj.nchev == 0) {
+        /* Absent pager is allowed on a single page. */
+    } else {
+        cy = (ink.py1 + ink.py2) / 2;
+        if (ink.pages != 1 || !page || !got || strcmp(got, page) != 0) {
+            fprintf(stderr, "page on %s want %s got %s ink %d\n",
+                    pf_app_test_screen(), page ? page : "(none)",
+                    got ? got : "(none)", ink.pages);
+            g_fail++;
+        }
+        if (obj.nback != 1 || obj.nchev != 1) {
+            fprintf(stderr, "pager arrows on %s back %d chev %d (want 1, 1)\n",
+                    pf_app_test_screen(), obj.nback, obj.nchev);
+            g_fail++;
+        } else {
+            if (abs(obj.back_cy - cy) > 40 || abs(obj.chev_cy - cy) > 40 ||
+                abs(obj.back_cy - obj.chev_cy) > 40) {
+                fprintf(stderr, "pager not one row back y %d count %d chev %d\n",
+                        obj.back_cy, cy, obj.chev_cy);
+                g_fail++;
+            }
+            if (!(obj.back_cx < (ink.px1 + ink.px2) / 2 &&
+                  (ink.px1 + ink.px2) / 2 < obj.chev_cx)) {
+                fprintf(stderr, "pager order back x %d count %d chev %d\n",
+                        obj.back_cx, (ink.px1 + ink.px2) / 2, obj.chev_cx);
+                g_fail++;
+            }
+            if (!lay_in_column(obj.back_x1, obj.back_x2, obj.sw, obj.margin) ||
+                !lay_in_column(obj.chev_x1, obj.chev_x2, obj.sw, obj.margin)) {
+                fprintf(stderr, "pager arrows outside column %d..%d and %d..%d\n",
+                        obj.back_x1, obj.back_x2, obj.chev_x1, obj.chev_x2);
+                g_fail++;
+            }
+        }
+        if (kind == 1) {
+            if (prev != 1 || next != 0) {
+                fprintf(stderr, "page 1 arrows prev off %d next off %d\n", prev, next);
+                g_fail++;
+            }
+        } else if (prev != 1 || next != 1) {
+            fprintf(stderr, "single page arrows prev off %d next off %d\n", prev, next);
+            g_fail++;
+        }
+    }
+    return g_fail == before ? 0 : -1;
+}
+
+static void lay_raw_logical(int tx, int ty, int *lx, int *ly) {
+    int px = tx * 800 / 640;
+    int py = ty * 1280 / 960;
+    if (g_portrait) {
+        *lx = px;
+        *ly = py;
+    } else {
+        *lx = py;
+        *ly = 799 - px;
+    }
+}
+
+/* lower contacts put the panel at the top. Lift before the hold completes. */
+static int lay_hold(int lower) {
+    int tx, ty, lx, ly, sw, sh, margin, py, fails;
+    lv_obj_t *scr;
+    lay_ink_t ink;
+    lay_obj_t obj;
+    tx = g_portrait ? 400 : (lower ? 80 : 560);
+    ty = g_portrait ? (lower ? 675 : 150) : 480;
+    lay_raw_logical(tx, ty, &lx, &ly);
+    lay_canvas(&sw, &sh, &margin);
+    if ((ly >= sh / 2) != lower) {
+        fprintf(stderr, "hold point raw %d,%d logical %d,%d not half %d\n",
+                tx, ty, lx, ly, lower);
+        g_fail++;
+        return -1;
+    }
+    g_ms += 500;
+    slot_down(0, tx, ty);
+    device_turn();
+    slot_down(1, tx, ty);
+    device_turn();
+    scr = lv_screen_active();
+    if (scr) lv_obj_update_layout(scr);
+    py = lower ? 24 : sh - 24 - 152;
+    fails = g_fail;
+    if (!scr || !lay_find_box(scr, pf_hold_panel_x(sw), py, 600, 152) ||
+        !lay_find_box(scr, pf_hold_panel_x(sw) - 8, py - 8, 616, 168)) {
+        fprintf(stderr, "hold panel missing at %d,%d on %dx%d %s\n",
+                pf_hold_panel_x(sw), py, sw, sh, g_portrait ? "portrait" : "landscape");
+        g_fail++;
+    }
+    memset(&ink, 0, sizeof ink);
+    ink.sw = sw;
+    ink.sh = sh;
+    ink.margin = margin;
+    if (pf_type_visit(lay_ink_cb, &ink) < 0) g_fail++;
+    if (ink.hold_n < 1 || ink.hold_out || ink.clip) {
+        fprintf(stderr, "hold title seen %d column %d text clip %d\n",
+                ink.hold_n, ink.hold_out, ink.clip);
+        g_fail++;
+    }
+    memset(&obj, 0, sizeof obj);
+    obj.sw = sw;
+    obj.sh = sh;
+    obj.margin = margin;
+    obj.band = -1;
+    lay_walk(scr, &obj, 0);
+    if (obj.clip) g_fail++;
+    slot_up(1);
+    slot_up(0);
+    device_turn();
+    /* Lifts in the same millisecond stay inside the 150 ms drop window, so
+       the hold is still active. Step past it with no fingers down. */
+    g_ms += 200;
+    device_turn();
+    if (strcmp(pf_app_test_screen(), "30-settings") == 0) {
+        fprintf(stderr, "partial hold opened settings\n");
+        g_fail++;
+    }
+    return g_fail == fails ? 0 : -1;
+}
+
+static void lay_fill(be_wifi_script_ap_t *rows, int n) {
+    int i;
+    memset(rows, 0, (size_t)n * sizeof rows[0]);
+    for (i = 0; i < n; i++) {
+        if (i == 0) snprintf(rows[i].ssid, sizeof rows[i].ssid, "pf1007-lab");
+        else snprintf(rows[i].ssid, sizeof rows[i].ssid, "net%c", 'A' + (i - 1));
+        rows[i].sec = BE_SEC_WPA2;
+        rows[i].dbm = -40 - i;
+        rows[i].seen_passive = 1;
+        rows[i].seen_active = 1;
+    }
+}
+
+/* Age leftover scheduler rows, then open the list so a new scan starts. */
+static int lay_scan_list(be_wifi_script_ap_t *rows, int n, const char *page) {
+    g_ms += 120000;
+    be_wifi_script_set(rows, n, 300, 0);
+    pf_app_test_open("30-settings");
+    pf_app_test_open_wifi();
+    if (wait_page("02-wifi-list", page, 8000) != 0) return -1;
+    lay_paint();
+    if (expect_text("net[0].name", "pf1007-lab") != 0) return -1;
+    return 0;
+}
+
+static int layout_bounds(const char *user, int *inited) {
+    char cfg[] = "/tmp/pf1007-asan-lay-XXXXXX";
+    be_wifi_script_ap_t rows[16];
+    const char *many = g_portrait ? "1 of 3" : "1 of 4";
+    const char *scan = g_portrait ? "1 of 4" : "1 of 6";
+    int before = g_fail;
+    pf_app_test_set_rotation_pref(0);
+    pf_app_test_set_from_settings(0);
+    if (!mkdtemp(cfg)) return -1;
+    wipe(user);
+    if (pf_prescale_file("out/test-photos/small.jpg", user, "one", "Album") != 0)
+        return -1;
+    if (pf_prescale_file("out/test-photos/wide.jpg", user, "two", "Album") != 0)
+        return -1;
+    if (bar_launch(cfg, user, inited, 3600) != 0) return -1;
+    if (lay_hold(1) != 0 || lay_hold(0) != 0) goto fail;
+
+    lay_fill(rows, 16);
+    if (lay_scan_list(rows, 16, many) != 0) goto fail;
+    if (lay_check(1, many) != 0) goto fail;
+
+    pf_app_test_open("02-wifi-list-scanning");
+    lay_paint();
+    if (strcmp(pf_app_test_screen(), "02-wifi-list-scanning") != 0) {
+        fprintf(stderr, "scanning left for %s\n", pf_app_test_screen());
+        g_fail++;
+        goto fail;
+    }
+    if (lay_check(1, scan) != 0) goto fail;
+
+    pf_app_test_open("02-wifi-list-looking");
+    lay_paint();
+    if (strcmp(pf_app_test_screen(), "02-wifi-list-looking") != 0) {
+        fprintf(stderr, "looking left for %s\n", pf_app_test_screen());
+        g_fail++;
+        goto fail;
+    }
+    if (lay_check(0, NULL) != 0) goto fail;
+
+    pf_app_test_set_from_settings(1);
+    pf_app_test_open("36-settings-wifi");
+    lay_paint();
+    if (strcmp(pf_app_test_screen(), "36-settings-wifi") != 0) goto fail;
+    if (lay_check(1, many) != 0) goto fail;
+
+    lay_fill(rows, 1);
+    if (lay_scan_list(rows, 1, "1 of 1") != 0) goto fail;
+    if (lay_check(2, "1 of 1") != 0) goto fail;
+
+    pf_app_test_set_from_settings(1);
+    pf_app_test_open("36-settings-wifi");
+    lay_paint();
+    if (lay_check(2, "1 of 1") != 0) goto fail;
+
+    if (!g_portrait) {
+        if (show_settings() != 0) goto fail;
+        lay_paint();
+        if (lay_check(1, "1 of 2") != 0) goto fail;
+    } else {
+        pf_app_test_set_rotation_pref(1);
+        if (show_settings() != 0) goto fail;
+        lay_paint();
+        if (lay_check(0, NULL) != 0) goto fail;
+    }
+    pf_app_test_set_rotation_pref(0);
+    pf_app_test_set_from_settings(0);
+    pf_app_test_close();
+    printf("layout bounds %s ok\n", g_portrait ? "portrait" : "landscape");
+    return g_fail == before ? 0 : -1;
+fail:
+    pf_app_test_set_rotation_pref(0);
+    pf_app_test_set_from_settings(0);
+    pf_app_test_close();
+    return -1;
+}
+
 int main(void) {
     int sec_n = 0, sec_fail = 0;
     char user[] = "/tmp/pf1007-asan-user-XXXXXX";
@@ -5156,6 +5555,10 @@ int main(void) {
         fprintf(stderr, "landscape f01 adopt failed\n");
         return 1;
     }
+    if (layout_bounds(user, &inited) != 0) {
+        fprintf(stderr, "landscape layout bounds failed\n");
+        return 1;
+    }
 
     g_portrait = 1;
     if (scenario(user, defs, stage, &inited) != 0) {
@@ -5220,6 +5623,10 @@ int main(void) {
     }
     if (queue_taps(user, &inited) != 0) {
         fprintf(stderr, "portrait queue taps failed\n");
+        return 1;
+    }
+    if (layout_bounds(user, &inited) != 0) {
+        fprintf(stderr, "portrait layout bounds failed\n");
         return 1;
     }
 

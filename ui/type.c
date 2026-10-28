@@ -380,6 +380,31 @@ int pf_type_has(const char *needle) {
     return 0;
 }
 
+int pf_type_visit(int (*cb)(const char *text, int x1, int y1, int x2, int y2, void *ud),
+                  void *ud) {
+    int i, n = 0;
+    if (g_job_n < 1) return 0;
+    for (i = 0; i < g_job_n && i < JOB_N; i++) {
+        pf_ink_t ink;
+        const char *text;
+        int off = g_jobs[i].off;
+        if (off < 0 || off >= g_arena_n || off >= ARENA_N) continue;
+        text = g_arena + off;
+        if (!text[0] || !g_jobs[i].font) continue;
+        memset(&ink, 0, sizeof ink);
+        walk(g_jobs[i].font, text, 0, g_jobs[i].x, g_jobs[i].y,
+             g_jobs[i].color, g_jobs[i].miss, NULL, &ink);
+        if (!ink.any) continue;
+        ink.x1 -= 1;
+        ink.y1 -= 1;
+        ink.x2 += 1;
+        ink.y2 += 1;
+        n++;
+        if (cb && cb(text, ink.x1, ink.y1, ink.x2, ink.y2, ud)) return -1;
+    }
+    return n;
+}
+
 int pf_type_bounds_test(void) {
     char exact[CP_N + 1];
     char longer[CP_N + 65];
