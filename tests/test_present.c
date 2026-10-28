@@ -498,6 +498,55 @@ static int hold_panel(const char *id, int portrait, int rotated) {
     return 0;
 }
 
+/* Bare 20-slideshow copies the photo panel over the framebuffer. A live
+   two-finger hold is drawn into that same buffer, so the copy must stay off
+   until the hold is gone, including after the fill strip moves. */
+static int hold_slideshow_copy(int portrait) {
+    const pf_layout_t *L = pf_layout_get("20-slideshow", portrait);
+    pf_render_opts_t opt;
+    int cy, hx, hy, n;
+    if (!L) {
+        fprintf(stderr, "present 20-slideshow p%d missing\n", portrait);
+        return -1;
+    }
+    cy = L->h >= 1000 ? 900 : 600;
+    hx = pf_hold_panel_x(L->w);
+    hy = pf_hold_panel_y(cy, L->h);
+    if (open_logical(L, 0, 0) != 0) {
+        fprintf(stderr, "present 20-slideshow p%d display failed\n", portrait);
+        return -1;
+    }
+    pf_shot_opts(&opt, 1);
+    opt.hold_live = 1;
+    opt.hold_x = hx;
+    opt.hold_y = hy;
+    opt.hold_fill_px = 80;
+    n = begin_render(L, &opt);
+    if (n < 0) {
+        fprintf(stderr, "present 20-slideshow p%d hold render failed\n", portrait);
+        return -1;
+    }
+    if (pf_render_panel_copy() != 0) {
+        fprintf(stderr, "present 20-slideshow p%d hold_live panel copy %d\n",
+                portrait, pf_render_panel_copy());
+        return -1;
+    }
+    pf_render_hold_fill(88);
+    if (pf_render_panel_copy() != 0) {
+        fprintf(stderr, "present 20-slideshow p%d hold fill panel copy %d\n",
+                portrait, pf_render_panel_copy());
+        return -1;
+    }
+    pf_shot_opts(&opt, 1);
+    n = begin_render(L, &opt);
+    if (n < 0 || pf_render_panel_copy() != 1) {
+        fprintf(stderr, "present 20-slideshow p%d bare panel copy %d render %d\n",
+                portrait, pf_render_panel_copy(), n);
+        return -1;
+    }
+    return 0;
+}
+
 static int named_perm(const pf_el_t *el, void *ud) {
     const char *want = ud;
     const char *name = pf_str(el->name);
@@ -1507,6 +1556,79 @@ static int row_slide(const char *cfg, const char *photos) {
     return rc;
 }
 
+/* Two edges in one frame, same as hook_hold. A simultaneous lift stays
+   inside the 150 ms drop window, so the hold is still up until idle. */
+static void mt_pair(int64_t t, int down, int x0, int y0, int x1, int y1) {
+    pf_mt_edge_t edges[2];
+    memset(edges, 0, sizeof edges);
+    edges[0].id = 0;
+    edges[0].x = x0;
+    edges[0].y = y0;
+    edges[0].down = down ? 1 : 0;
+    edges[1].id = 1;
+    edges[1].x = x1;
+    edges[1].y = y1;
+    edges[1].down = down ? 1 : 0;
+    g_app_now = t;
+    pf_app_mt_frame(t, edges, 2, down ? 2 : 0, down ? 1 : 0, x0, y0);
+}
+
+static int slideshow_hold_present(void) {
+    const char *live;
+    const char *hook;
+    int64_t t;
+    live = pf_app_test_live();
+    if (!live || strcmp(live, "20-slideshow") != 0) {
+        fprintf(stderr, "present slideshow hold: live is %s\n", live ? live : "");
+        return -1;
+    }
+    if (pf_render_panel_copy() != 1) {
+        fprintf(stderr, "present slideshow hold: bare panel copy %d\n",
+                pf_render_panel_copy());
+        return -1;
+    }
+    t = g_app_now;
+    mt_pair(t, 1, 640, 400, 700, 420);
+    if (pf_render_panel_copy() != 0) {
+        fprintf(stderr, "present slideshow hold: live hold copies the panel (%d)\n",
+                pf_render_panel_copy());
+        return -1;
+    }
+    hook = pf_app_hook_screen();
+    if (!hook || strcmp(hook, "10") != 0) {
+        fprintf(stderr, "present slideshow hold: hook screen %s\n", hook ? hook : "");
+        return -1;
+    }
+    mt_pair(t + 10, 0, 640, 400, 700, 420);
+    if (pf_render_panel_copy() != 0) {
+        fprintf(stderr, "present slideshow hold: panel copy %d while the hold is still up\n",
+                pf_render_panel_copy());
+        return -1;
+    }
+    hook = pf_app_hook_screen();
+    if (!hook || strcmp(hook, "10") != 0) {
+        fprintf(stderr, "present slideshow hold: hook screen %s after lift\n",
+                hook ? hook : "");
+        return -1;
+    }
+    g_app_now = t + 200;
+    pf_app_idle();
+    if (pf_render_panel_copy() != 1) {
+        fprintf(stderr, "present slideshow hold: panel copy %d after cancel\n",
+                pf_render_panel_copy());
+        return -1;
+    }
+    live = pf_app_test_live();
+    hook = pf_app_hook_screen();
+    if (!live || strcmp(live, "20-slideshow") != 0 ||
+        !hook || strcmp(hook, "20-slideshow") != 0) {
+        fprintf(stderr, "present slideshow hold: after cancel live %s hook %s\n",
+                live ? live : "", hook ? hook : "");
+        return -1;
+    }
+    return 0;
+}
+
 static void pause_fast_timers(void) {
     lv_timer_t *tm = lv_timer_get_next(NULL);
     while (tm) {
@@ -1517,6 +1639,159 @@ static void pause_fast_timers(void) {
             lv_timer_pause(tm);
         tm = next;
     }
+}
+
+static int rect_inside(int x, int y, int w, int h, int bx, int by, int bw, int bh) {
+    if (w < 1 || h < 1) return 0;
+    if (x < bx || y < by) return 0;
+    if (x + w > bx + bw || y + h > by + bh) return 0;
+    return 1;
+}
+
+/* Drawn 600x152 panel and its 536x10 track, both inside the logical screen. */
+static int hold_drawn_inside(const char *tag, int sw, int sh, int expect_x) {
+    int x = -1, y = -1, tx = -1, ty = -1, tw = -1, th = -1;
+    if (pf_render_hold_geom(&x, &y, &tx, &ty, &tw, &th) != 1) {
+        fprintf(stderr, "present %s: hold panel was not drawn\n", tag);
+        return -1;
+    }
+    if (x != expect_x || tw != 536 || th != 10 ||
+        !rect_inside(x, y, 600, 152, 0, 0, sw, sh) ||
+        !rect_inside(tx, ty, tw, th, x, y, 600, 152) ||
+        !rect_inside(tx, ty, tw, th, 0, 0, sw, sh)) {
+        fprintf(stderr,
+                "present %s: panel %d,%d 600x152 track %d,%d %dx%d screen %dx%d\n",
+                tag, x, y, tx, ty, tw, th, sw, sh);
+        return -1;
+    }
+    return 0;
+}
+
+/* Down, confirm hook 10 and the drawn rect, then lift and idle past the
+   150 ms drop window. Same cancel as slideshow_hold_present. */
+static int hold_then_cancel(const char *tag, int x0, int y0, int x1, int y1,
+                            int sw, int sh, int expect_x) {
+    const char *live;
+    const char *hook;
+    int64_t t;
+    live = pf_app_test_live();
+    if (!live || strcmp(live, "20-slideshow") != 0) {
+        fprintf(stderr, "present %s: live is %s\n", tag, live ? live : "");
+        return -1;
+    }
+    t = g_app_now;
+    mt_pair(t, 1, x0, y0, x1, y1);
+    hook = pf_app_hook_screen();
+    if (!hook || strcmp(hook, "10") != 0) {
+        fprintf(stderr, "present %s: hook screen %s\n", tag, hook ? hook : "");
+        return -1;
+    }
+    if (hold_drawn_inside(tag, sw, sh, expect_x) != 0) return -1;
+    mt_pair(t + 10, 0, x0, y0, x1, y1);
+    g_app_now = t + 200;
+    pf_app_idle();
+    live = pf_app_test_live();
+    hook = pf_app_hook_screen();
+    if (!live || strcmp(live, "20-slideshow") != 0 ||
+        !hook || strcmp(hook, "20-slideshow") != 0) {
+        fprintf(stderr, "present %s: after cancel live %s hook %s\n",
+                tag, live ? live : "", hook ? hook : "");
+        return -1;
+    }
+    if (pf_render_hold_geom(NULL, NULL, NULL, NULL, NULL, NULL) != 0) {
+        fprintf(stderr, "present %s: hold geom stayed after cancel\n", tag);
+        return -1;
+    }
+    return 0;
+}
+
+static int logical_is(const char *tag, int w, int h, lv_display_rotation_t rot) {
+    if (!g_disp || log_w() != w || log_h() != h ||
+        lv_display_get_rotation(g_disp) != rot) {
+        fprintf(stderr, "present %s: logical %dx%d rotation %d\n",
+                tag, g_disp ? log_w() : 0, g_disp ? log_h() : 0,
+                g_disp ? (int)lv_display_get_rotation(g_disp) : -1);
+        return -1;
+    }
+    return 0;
+}
+
+/* Physical fb 800x1280 at ROTATION_270, the frame's device path.
+   Landscape logical is 1280x800. Portrait (rotation 0) is 800x1280. */
+static int hold_device_screen(void) {
+    char cfg[] = "/tmp/pf1007-holdgeom-cfg-XXXXXX";
+    char photos[] = "/tmp/pf1007-holdgeom-px-XXXXXX";
+    lv_indev_t *in = NULL;
+    int rc = -1;
+    int cfg_ok = 0, px_ok = 0;
+    if (!mkdtemp(cfg)) {
+        fprintf(stderr, "present hold geom: mkdtemp cfg failed\n");
+        goto out;
+    }
+    cfg_ok = 1;
+    if (!mkdtemp(photos)) {
+        fprintf(stderr, "present hold geom: mkdtemp photos failed\n");
+        goto out;
+    }
+    px_ok = 1;
+    if (open_disp(800, 1280, LV_DISPLAY_ROTATION_270, 1) != 0) {
+        fprintf(stderr, "present hold geom: display failed\n");
+        goto out;
+    }
+    if (logical_is("hold landscape", 1280, 800, LV_DISPLAY_ROTATION_270) != 0)
+        goto out;
+    in = lv_indev_create();
+    if (!in) {
+        fprintf(stderr, "present hold geom: indev failed\n");
+        goto out;
+    }
+    lv_indev_set_type(in, LV_INDEV_TYPE_POINTER);
+    lv_indev_set_read_cb(in, indev_read);
+    g_in_down = 0;
+    pf_app_init(cfg, NULL);
+    pf_app_test_set_clock(app_now_cb);
+    pf_app_test_set_portrait(1);
+    if (logical_is("hold portrait", 800, 1280, LV_DISPLAY_ROTATION_0) != 0)
+        goto out;
+    if (pf_prescale_file("out/test-photos/small.jpg", photos, "aaa", "album") != 0 ||
+        pf_prescale_file("out/test-photos/hd.jpg", photos, "bbb", "album") != 0) {
+        fprintf(stderr, "present hold geom: prescale failed\n");
+        goto out;
+    }
+    g_app_now = 200000;
+    g_track = 0;
+    pf_app_test_launch(cfg, photos, 1, 3600, 0);
+    if (pump_show(80, NULL) != 0) {
+        fprintf(stderr, "present hold geom: first photo did not settle (path %s quiet %d screen %s)\n",
+                pf_app_test_path(), pf_app_test_quiet(), pf_app_test_screen());
+        goto out;
+    }
+    /* Centroid (400, 900) is the lower half, so the panel sits at the top. */
+    if (hold_then_cancel("hold portrait", 370, 880, 430, 920, 800, 1280, 100) != 0)
+        goto out;
+    pf_app_test_set_portrait(0);
+    if (logical_is("hold landscape", 1280, 800, LV_DISPLAY_ROTATION_270) != 0)
+        goto out;
+    if (pump_show(80, NULL) != 0) {
+        fprintf(stderr, "present hold geom: landscape photo did not settle (path %s quiet %d screen %s)\n",
+                pf_app_test_path(), pf_app_test_quiet(), pf_app_test_screen());
+        goto out;
+    }
+    if (hold_then_cancel("hold landscape", 640, 400, 700, 420, 1280, 800, 340) != 0)
+        goto out;
+    rc = 0;
+out:
+    pf_app_test_set_portrait(0);
+    g_track = 0;
+    g_in_down = 0;
+    pf_app_test_set_clock(NULL);
+    pf_app_test_close();
+    pf_app_shutdown();
+    if (in) lv_indev_delete(in);
+    pause_fast_timers();
+    if (px_ok) rm_rf(photos);
+    if (cfg_ok) rm_rf(cfg);
+    return rc;
 }
 
 static int local_work_rows(void) {
@@ -1552,6 +1827,7 @@ static int local_work_rows(void) {
     if (row_key() != 0) goto out;
     if (row_bright() != 0) goto out;
     if (row_slide(cfg, photos) != 0) goto out;
+    if (slideshow_hold_present() != 0) goto out;
     rc = 0;
 out:
     g_track = 0;
@@ -1582,6 +1858,8 @@ int pf_test_present(void) {
     if (corners() != 0) goto fail;
     if (present_is_copy() != 0) goto fail;
     if (b0_present() != 0) goto fail;
+    if (hold_slideshow_copy(0) != 0) goto fail;
+    if (hold_slideshow_copy(1) != 0) goto fail;
     if (photo_present_norotate() != 0) goto fail;
     if (screen_change() != 0) goto fail;
     for (rot = 0; rot < 2; rot++) {
@@ -1605,6 +1883,7 @@ int pf_test_present(void) {
         }
     }
     if (local_work_rows() != 0) goto fail;
+    if (hold_device_screen() != 0) goto fail;
     close_disp();
     printf("present ok\n");
     return 0;

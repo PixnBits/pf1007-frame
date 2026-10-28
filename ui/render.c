@@ -35,6 +35,10 @@ static lv_image_dsc_t g_standin_dsc[2];
 static lv_obj_t *g_hold_clip;
 static int g_hold_track_w;
 static int g_hold_fill_px;
+/* Last pf_render_layout. Cleared at the start of every layout, then set
+   only when draw_hold_panel paints a live hold. */
+static int g_hold_geom_on;
+static int g_hold_gx, g_hold_gy, g_hold_tx, g_hold_ty, g_hold_tw, g_hold_th;
 static lv_obj_t *g_btn_clip;
 static int g_btn_track_w;
 static int g_btn_fill_px;
@@ -842,6 +846,13 @@ static void draw_hold_panel(lv_obj_t *scr) {
     outer = make_rect(scr, x + 32, y + 110, 536, 10, pf_theme_color(PF_C_SURFACE_2),
                       LV_OPA_COVER, 5, 0, 0);
     if (!outer) return;
+    g_hold_geom_on = 1;
+    g_hold_gx = x;
+    g_hold_gy = y;
+    g_hold_tx = x + 32;
+    g_hold_ty = y + 110;
+    g_hold_tw = 536;
+    g_hold_th = 10;
     lv_obj_set_style_clip_corner(outer, true, 0);
     if (fw < 1) return;
     clip = make_rect(outer, 0, 0, fw, 10, pf_theme_color(PF_C_SURFACE_2), LV_OPA_TRANSP, 0, 0, 0);
@@ -942,6 +953,18 @@ void pf_render_btn_fill(int fill_px) {
 }
 
 int pf_render_panel_copy(void) { return g_panel_copy; }
+
+int pf_render_hold_geom(int *x, int *y, int *track_x, int *track_y,
+                        int *track_w, int *track_h) {
+    if (!g_hold_geom_on) return 0;
+    if (x) *x = g_hold_gx;
+    if (y) *y = g_hold_gy;
+    if (track_x) *track_x = g_hold_tx;
+    if (track_y) *track_y = g_hold_ty;
+    if (track_w) *track_w = g_hold_tw;
+    if (track_h) *track_h = g_hold_th;
+    return 1;
+}
 
 int pf_render_same_photo(const uint8_t *px, int w, int h, int stride) {
     const char *id = g_layout ? pf_str(g_layout->id) : NULL;
@@ -1305,6 +1328,7 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
     g_photo_w = 0;
     g_photo_h = 0;
     g_panel_copy = 0;
+    g_hold_geom_on = 0;
     g_live_caret_x = -1;
     g_pause_img = NULL;
     g_chip_n = 0;
@@ -1642,7 +1666,7 @@ void pf_render_layout(const pf_layout_t *layout, const pf_render_opts_t *opt) {
     {
         const char *lid = pf_str(layout->id);
         g_room_base = room_family_id(lid);
-        g_panel_copy = lid && strcmp(lid, "20-slideshow") == 0;
+        g_panel_copy = lid && strcmp(lid, "20-slideshow") == 0 && !(g_opt && g_opt->hold_live);
     }
     g_patch_scr = scr;
     g_struct_sig = struct_sig(layout, g_opt);
