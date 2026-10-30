@@ -40,6 +40,7 @@ void test_dev_hook(int *n, int *fail);
 void test_flow_parse(int *n, int *fail);
 void test_source(int *n, int *fail, const char *dir);
 void test_status(int *n, int *fail);
+void test_accel(int *n, int *fail);
 
 #define CHECK(cond) do { \
     g_n++; \
@@ -1166,6 +1167,7 @@ int main(void) {
     mkdir(sub, 0755);
     test_source(&g_n, &g_fail, sub);
     test_status(&g_n, &g_fail);
+    test_accel(&g_n, &g_fail);
     if (test_skip_count() > 0)
         printf("%d tests, %d failures, %d skipped\n", g_n, g_fail, test_skip_count());
     else

@@ -178,7 +178,7 @@ Frame creates the directories. Frame init creates `/run/pf1007` as uid 1007, gid
 | `/config/prefs.txt` | same | 0644 | `pf_store_prefs_set` | `interval_s`, `shuffle`, `sleep_scheduled`, `sleep_off_min`, `sleep_on_min`, `dark_off`, `brightness`, `theme`, `setup_done`, `captions`. Defaults in `pf_store_prefs_defaults` in `backend/store.c` (interval 60, shuffle 1, sleep 22:00–07:00, dark_off 1, brightness 0, theme 0, captions 1). |
 | `/config/sources.txt` | same | 0644 | `save_sources` | One source per line, tab-separated. Seeded with `example-nas` if missing (`pf_store_init`). Google kinds are dropped on load. |
 | `/config/photo_dir` | same | 0644 | the operator, or a later writer | One path. Reset does not remove it. |
-| `/config/orientation.txt` | same | 0644 | reset in `platform/reset.c` | `enabled=` and `fixed=`. Reset writes `enabled=0` and `fixed=R0`. Not a field of `be_prefs_t`. |
+| `/config/orientation.txt` | same | 0644 | `write_orient` / `choose_auto` in `ui/app.c`; reset in `platform/reset.c` | `enabled=0` or `1`, and `fixed=R0` or `R90` (the last Landscape or Portrait choice). Automatic writes `enabled=1` and does not change `fixed`. Landscape and Portrait write `enabled=0`. Reset writes `enabled=0` and `fixed=R0`. Not a field of `be_prefs_t`. Read when the splash ends and at test launch. A missing file leaves the panel alone and turns automatic off. |
 | `/config/ui/other_slot` | same | 0644 | the image or the update daemon, not the UI | Exact lines `valid=1` and `slot=a` or `slot=b`. Missing, `valid=0`, or any other slot means the other slot is not offered. |
 | `/config/ui/reset.pending` | same, unlinked when the erase finishes | 0644 | `platform/reset.c` | `v=1`, `erase_sources=0` or `1`, and `phase=config`, `files`, or `cache`. The next boot resumes the erase. Resume does not itself request a reboot. |
 | `/config/wifi.txt` | same | 0644 | `remember_wifi` in `backend/backend_fake.c` | `connected=` and `ssid=`. The fake backend. Not `wifi.conf`. |
@@ -232,6 +232,7 @@ Device and sysfs access for that uid:
 | `/sys/class/backlight/backlight/max_brightness` | read |
 | `/sys/class/backlight/backlight/brightness` | write |
 | `/sys/class/backlight/backlight/bl_power` | write |
+| `sc7a20` `in_accel_x_raw`, `in_accel_y_raw`, `in_accel_z_raw` | read. The device is the `iio:deviceN` whose `name` file is exactly `sc7a20`, not a fixed index. `platform/accel.c`. Not a privileged request. |
 | `/run/wpa_supplicant/wlan0` | group `pf1007`. wpa_supplicant creates it. The UI only connects. |
 | `/run/pf1007` | uid 1007, gid 1007 (the UI user), mode 0700, created by Frame init |
 | `/config`, `/data/photos` | owner UI uid |
@@ -250,9 +251,15 @@ Discovery is by name, except the framebuffer and the backlight, which are fixed 
 | power key | `open_named("axp20x-pek")`, same scan. `EV_KEY` / `KEY_POWER`. | `pf1007: input axp20x-pek not found`. |
 | backlight | `pf_backlight_sysfs(NULL)` → `/sys/class/backlight/backlight`. Reads `max_brightness`. Writes `brightness` and `bl_power` (blank 4, unblank 0). | `pf1007: backlight unavailable`. |
 | light | not opened. `pf_app_init` calls `pf_light_fake` (`platform/light.c`). No `/sys` node. | no failure. Night with no reading is 35%. Day curve is in `pf_light_percent`. |
-| accelerometer | not opened. Rotation is fixed `LV_DISPLAY_ROTATION_270` in `platform/fbdev_main.c`. Auto-rotation is out of scope. | no failure. |
+| accelerometer | `platform/accel.c` reads `name`, then `in_accel_x_raw`, `in_accel_y_raw`, and `in_accel_z_raw`. The frame root is `/sys`. Other builds do not open `/sys` until a test sets the root. Opens are read-only, with `O_NOFOLLOW`. | Automatic stays unavailable. No extra log line. The picture stays at `fixed`. |
 | `/dev/urandom`, `getrandom` | TLS and DNS call `getrandom`. That call must not block (F10). | |
 | cpufreq | not written. `docs/LATENCY.md`. | |
+
+Automatic rotation (`ui/app.c`, `platform/accel.c`). About 1000 counts is 1 g. A candidate needs one axis at `|v| >= 600` and at least 200 counts ahead of each other axis, then 1500 ms on the UI clock. The idle pump samples it and `pf_app_next_ms` wakes every 250 ms only while `enabled=1` and the device is present. There is no thread and no helper.
+
+`-X` down is landscape R0, `LV_DISPLAY_ROTATION_270`. `-Y` down is the existing portrait R90, `LV_DISPLAY_ROTATION_0`. That present path is identity, so the portrait bottom is the landscape right edge, which is right-edge-down. `+Y` (left-edge-down, for example `-4 1000 257`) would need a second portrait rotated 180. The panel flag, the portrait blit, and touch are only R0 or R90, so `+Y` keeps the current orientation. `+X` (upside-down landscape) was not measured on the device and does not switch. `|z|` dominant, a tie, a value under 600, `|v| > 4096`, or a failed read also keeps the current orientation and drops a pending candidate. Two `sc7a20` entries: the lexicographically smallest `iio:deviceN` name. A symlink device directory is skipped. A symlink raw file fails the read.
+
+The picture does not turn while a finger is down (the pointer, a contact, the two-finger hold, or a button hold), while the panel is blank, during splash, on a pinned screenshot, before setup is done, on a keyboard (`03-wifi-password`, `03n-network-name`, `06k-synology-keyboard`, `06kp-synology-password`, and the symbols layer), or on a screen that is not the live slideshow or that lacks both layouts. Settings, welcome, and setup stay put. The slideshow, including a bar or chip that has both layouts, may turn. Touch uses the same portrait flag as the fixed Portrait choice (`pf_app_touch_portrait`, LVGL rotation 0 versus 270). Turning the glass does not rewrite `orientation.txt`. Screen 30 reads `Automatic` while `enabled=1`. The live unavailable note is hidden only when a device is present. `--screen` still draws it.
 
 Power key (`pf_power_event`, `pf_power_tick` in `input/input.c`, device `axp20x-pek`, `EV_KEY` / `KEY_POWER`): release before 1000 ms is short, `pf_app_power(1)` blanks or unblanks via sysfs. Held to 1500 ms is long, `pf_app_power(2)` opens `12-power-menu` while the key is still down. A release from 1000 ms up to but not including 1500 ms is `PF_PWR_DEAD` and does nothing. The release after a long press is not a second action. A long press while the panel is blank unblanks, then opens 12. A short press while 12 is open is Cancel. 12 closes itself 30 s after it was shown, unless a restart or power-off request is still in progress.
 
@@ -722,4 +729,4 @@ share_url=<QuickConnect share URL>
 password=<share password or empty>
 ```
 
-Out of scope for this contract, and not built here: SPEC §19 gaps (including the time-zone and sleep-time pickers), accelerometer auto-rotation, button corner radius, and the separate fetcher process (Follow-up 6). The wpa client, the share-link check, and the status reader are the frame build (`backend/wpa_ctrl.c`, `backend/source_live.c`, `backend/status.c`). Reboot, poweroff, and rollback are the request files in Privileged requests.
+Out of scope for this contract, and not built here: SPEC §19 gaps (including the time-zone and sleep-time pickers), button corner radius, and the separate fetcher process (Follow-up 6). The wpa client, the share-link check, and the status reader are the frame build (`backend/wpa_ctrl.c`, `backend/source_live.c`, `backend/status.c`). Reboot, poweroff, and rollback are the request files in Privileged requests.

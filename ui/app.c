@@ -21,6 +21,7 @@
 #include "status.h"
 #include "boot.h"
 #include "light.h"
+#include "accel.h"
 #include "priv.h"
 #include "reset.h"
 #include "wifi_sched.h"
@@ -161,6 +162,8 @@ static char g_zone[64] = "Europe/Berlin";
 static int g_format_24;
 static int g_time_loaded;
 static int g_orient_r90;
+static int g_orient_auto;
+static pf_accel_cls_t g_accel_cls;
 /* 38 opened from 08 (setup) rather than from 33. */
 static int g_night_from_setup;
 /* 37 list page. 0 is the seven suggested zones, 1 is the second page. */
@@ -1004,23 +1007,78 @@ static void save_time_file(void) {
         pf_config_write("time.txt", buf, (size_t)n, 0);
 }
 
-/* Keep orientation.enabled. Missing file stays 0. Portrait settings layout
-   follows this choice, not the slideshow's g_portrait (asan draws settings
-   from the landscape layout while the panel is portrait). */
-static void write_orient(int r90) {
+/* Landscape and Portrait clear enabled. Automatic keeps fixed= and the panel.
+   Settings 30 and 34 follow this choice, not the slideshow panel (asan pages
+   the landscape list while the panel is portrait). While automatic is on
+   they follow the panel instead, so the chrome matches the glass. */
+static void write_orient_file(int enabled, int r90) {
     char buf[64];
-    int enabled = 0;
     int n;
-    if (pf_config_read("orientation.txt", buf, sizeof buf, NULL) == 0 &&
-        strstr(buf, "enabled=1"))
-        enabled = 1;
+    g_orient_auto = enabled ? 1 : 0;
     g_orient_r90 = r90 ? 1 : 0;
     n = snprintf(buf, sizeof buf, "enabled=%d\nfixed=%s\n",
-                 enabled, g_orient_r90 ? "R90" : "R0");
+                 g_orient_auto, g_orient_r90 ? "R90" : "R0");
     if (n > 0 && (size_t)n < sizeof buf)
         pf_config_write("orientation.txt", buf, (size_t)n, 0);
+}
+
+static void write_orient(int r90) {
+    write_orient_file(0, r90);
     pf_app_test_set_portrait(g_orient_r90);
+    pf_accel_cls_init(&g_accel_cls, g_portrait);
     g_dirty = 1;
+}
+
+static void choose_auto(void) {
+    write_orient_file(1, g_orient_r90);
+    pf_accel_cls_init(&g_accel_cls, g_portrait);
+    g_dirty = 1;
+}
+
+static int settings_list_portrait(void) {
+    if (g_orient_auto) return g_portrait ? 1 : 0;
+    return g_orient_r90 ? 1 : 0;
+}
+
+/* Missing or empty file clears automatic and leaves the panel. Both keys
+   are required. Applied after the splash and at test launch, not for --screen. */
+static void load_orient(int apply_panel) {
+    char buf[256];
+    char *p;
+    int saw_en = 0, saw_fx = 0;
+    int en = 0, r90 = 0;
+    g_orient_auto = 0;
+    if (pf_config_read("orientation.txt", buf, sizeof buf, NULL) != 0) return;
+    if (!buf[0]) return;
+    p = buf;
+    while (*p) {
+        char *nl = strchr(p, '\n');
+        size_t n;
+        if (nl) *nl = 0;
+        n = strlen(p);
+        if (n && p[n - 1] == '\r') p[n - 1] = 0;
+        if (strcmp(p, "enabled=0") == 0) {
+            en = 0;
+            saw_en = 1;
+        } else if (strcmp(p, "enabled=1") == 0) {
+            en = 1;
+            saw_en = 1;
+        } else if (strcmp(p, "fixed=R0") == 0) {
+            r90 = 0;
+            saw_fx = 1;
+        } else if (strcmp(p, "fixed=R90") == 0) {
+            r90 = 1;
+            saw_fx = 1;
+        }
+        if (!nl) break;
+        p = nl + 1;
+    }
+    if (!saw_en || !saw_fx) return;
+    g_orient_auto = en;
+    g_orient_r90 = r90;
+    if (!apply_panel) return;
+    pf_app_test_set_portrait(r90);
+    pf_accel_cls_init(&g_accel_cls, g_portrait);
 }
 
 static int sleep_equal(const be_prefs_t *p) {
@@ -1594,9 +1652,10 @@ static void on_settings_click(const char *name) {
     }
     /* Landscape page 2 keeps About and Restart on the first two rows and
        uses the other three for time zone and the 12/24-hour format.
-       g_orient_r90 draws the portrait list (no pager) instead. The asan
-       suite sets g_portrait without choosing rotation, and still pages. */
-    if (strcmp(g_screen, "30-settings") == 0 && g_set_page > 0 && !g_orient_r90) {
+       The portrait list (no pager) is the rotation preference, or the panel
+       while automatic is on. The asan suite sets g_portrait without choosing
+       rotation, and still pages. */
+    if (strcmp(g_screen, "30-settings") == 0 && g_set_page > 0 && !settings_list_portrait()) {
         if (strcmp(name, "set.sources") == 0) { go("32-settings-about"); return; }
         if (strcmp(name, "set.wifi") == 0) { go("35-settings-restart-reset"); return; }
         if (strcmp(name, "set.slideshow") == 0) {
@@ -2274,7 +2333,9 @@ static void on_click(const pf_el_t *el, void *ud) {
         return;
     }
     if (strcmp(g_screen, "34-settings-rotation") == 0 && strncmp(name, "rot[", 4) == 0) {
-        if (name[4] == '1') write_orient(0);
+        if (name[4] == '0') {
+            if (pf_accel_present()) choose_auto();
+        } else if (name[4] == '1') write_orient(0);
         else if (name[4] == '2') write_orient(1);
         return;
     }
@@ -2328,7 +2389,10 @@ static int layout_selected(const char *group) {
 
 static int live_option(const char *group) {
     if (!group) return -1;
-    if (strcmp(group, "rot") == 0) return g_orient_r90 ? 2 : 1;
+    if (strcmp(group, "rot") == 0) {
+        if (g_orient_auto) return 0;
+        return g_orient_r90 ? 2 : 1;
+    }
     if (!g_prefs_ok) return -1;
     if (strcmp(group, "shuffle") == 0) return g_prefs.shuffle ? 0 : 1;
     if (strcmp(group, "brightness") == 0) return g_prefs.brightness;
@@ -2388,7 +2452,7 @@ static int hit_off_cb(const pf_el_t *el, void *ud) {
         (strcmp(name, "continue") == 0 || strcmp(name, "done") == 0))
         return 1;
     if (strcmp(g_screen, "34-settings-rotation") == 0 && strcmp(name, "rot[0]") == 0)
-        return 1;
+        return pf_accel_present() ? 0 : 1;
     if (wifi_list_live()) {
         int slot = net_slot(name);
         if (slot >= 0 && name[6] == 0) {
@@ -2450,6 +2514,10 @@ static int hide_cb(const pf_el_t *el, void *ud) {
     const pf_wifi_row_t *r;
     (void)ud;
     if (g_pin || !name) return 0;
+    /* Screenshots stay pinned and keep the unavailable note. */
+    if (strcmp(g_screen, "34-settings-rotation") == 0 &&
+        strncmp(name, "rot.note", 8) == 0 && pf_accel_present())
+        return 1;
     if (power_hide(name)) return 1;
     if (live_hide(name)) return 1;
     if (strcmp(g_screen, "02e-wifi-none") == 0 && g_wifi && pf_wifi_sched_radio_error(g_wifi)) {
@@ -3185,7 +3253,7 @@ static const char *settings_live_text(const char *name) {
     if (strcmp(name, "set.about.value") == 0) return version_line();
     /* Page 2 only while the landscape list is showing. Portrait rotation
        uses the nine-row layout and keeps page-1 wording. */
-    if (g_set_page > 0 && !g_orient_r90) {
+    if (g_set_page > 0 && !settings_list_portrait()) {
         load_time_file();
         if (strcmp(name, "set.sources.label") == 0) return "About & updates";
         if (strcmp(name, "set.sources.value") == 0) return version_line();
@@ -3202,8 +3270,10 @@ static const char *settings_live_text(const char *name) {
         screen = screen_value_text();
         if (screen) return screen;
     }
-    if (g_set_page == 0 && strcmp(name, "set.rotation.value") == 0)
+    if (g_set_page == 0 && strcmp(name, "set.rotation.value") == 0) {
+        if (g_orient_auto) return "Automatic";
         return g_orient_r90 ? "Portrait" : "Landscape";
+    }
     if (strcmp(name, "set.slideshow.value") == 0 && g_prefs_ok) {
         lbl = pf_interval_label(pf_interval_index(g_prefs.interval_s));
         if (strncmp(lbl, "1 ", 2) == 0) lbl += 2;
@@ -4222,6 +4292,7 @@ static void leave_splash(void) {
     g_splash_panel = 0;
     g_boot_ready = 1;
     g_started = 1;
+    load_orient(1);
     if (g_boot_recovery) {
         g_show_slide = 0;
         go(pf_boot_landing(1, g_setup_done, g_photos && pf_show_count(g_photos) > 0));
@@ -4266,7 +4337,7 @@ void pf_app_boot_begin(void) {
     if (g_bl) pf_backlight_set_cap_percent(g_bl, 40);
     bl_percent(40);
     if (g_splash) pf_splash_begin(g_splash, now_ms());
-    /* Orientation stays landscape while orientation.enabled is 0. */
+    /* Splash stays landscape. orientation.txt is applied in leave_splash. */
     if (pf_boot_quick_begin(pf_boot_upgrade_available(), clock_ms(CLOCK_REALTIME)))
         g_boot_recovery = 1;
     /* upgrade_available=1 does not increment, so it must not clear either. */
@@ -4350,6 +4421,9 @@ uint32_t pf_app_next_ms(void) {
     uint32_t w = UINT32_MAX;
     /* One pending redraw must not wait out the interval. Render clears it. */
     if (g_dirty) return 0;
+    /* ~4/s only while Automatic is on and the accelerometer is present. */
+    if (!g_pin && g_orient_auto && pf_accel_present())
+        w = sooner_ms(w, t + 250, t);
     if (g_wait && strcmp(g_screen, "04-wifi-connecting") == 0)
         w = sooner_ms(w, g_until, t);
     if (g_act != ACT_BUSY && strcmp(g_screen, "12-power-menu") == 0 && g_menu_deadline > 0)
@@ -4419,12 +4493,13 @@ int pf_app_touch_portrait(void) { return g_portrait; }
 
 /* Portrait layout for the screen about to be drawn. Settings 30 and 34
    follow the rotation preference, not the panel flag: asan pages the
-   landscape list while the panel is portrait. Wi-Fi lists follow the
-   canvas, or the pager is drawn past the right edge. */
+   landscape list while the panel is portrait. While automatic is on they
+   follow the panel. Wi-Fi lists follow the canvas, or the pager is drawn
+   past the right edge. */
 static int use_portrait_layout(const char *screen) {
     pf_wifi_scr_t c;
     if (!screen) return 0;
-    if (g_orient_r90 &&
+    if (settings_list_portrait() &&
         (strcmp(screen, "30-settings") == 0 ||
          strcmp(screen, "34-settings-rotation") == 0))
         return 1;
@@ -4548,8 +4623,9 @@ void pf_app_render(void) {
              strcmp(g_screen, "03-wifi-password") == 0)
         L = pf_layout_get("03-wifi-password-symbols", 0);
     else
-        /* 30 and 34 use the portrait layout only after the user picks
-           Portrait. g_portrait alone is the slideshow panel orientation.
+        /* 30 and 34 use the portrait layout after Portrait is chosen, or
+           while automatic is holding the panel in portrait. g_portrait
+           alone is the slideshow panel orientation.
            Wi-Fi lists follow the logical canvas: their landscape pager
            sits past x 800. */
         L = pf_layout_get(layout_id(g_screen), use_portrait_layout(g_screen) ? 1 : 0);
@@ -4775,6 +4851,34 @@ static void splash_hold_sync(void) {
     }
 }
 
+/* Settings, setup, and keyboards stay put. A finger, a hold, splash,
+   blank, or a slideshow screen that lacks both layouts does too. The
+   candidate is dropped so blocked time is not counted as stable. */
+static int orient_blocked(void) {
+    const char *id;
+    if (g_pin || g_blank || g_splashing || !g_boot_ready || !g_setup_done) return 1;
+    if (keyboard_screen() || strcmp(g_screen, "03-wifi-password-symbols") == 0) return 1;
+    if (finger_down_now() || g_mt_down > 0 || g_hold_on || g_hold_owns) return 1;
+    if (g_btn && pf_btn_hold_active(g_btn)) return 1;
+    if (!g_show_slide || !g_photos) return 1;
+    id = g_night_note ? "20d-dark-off-note" : pf_show_screen(g_photos, now_ms());
+    if (!id || !pf_layout_get(id, 0) || !pf_layout_get(id, 1)) return 1;
+    return 0;
+}
+
+static void accel_poll(int64_t t) {
+    int x, y, z;
+    if (g_pin || !g_orient_auto) return;
+    if (!pf_accel_present() || pf_accel_read(&x, &y, &z) != 0) {
+        pf_accel_cls_cancel(&g_accel_cls);
+        return;
+    }
+    if (pf_accel_cls_feed(&g_accel_cls, x, y, z, t, orient_blocked())) {
+        pf_app_test_set_portrait(g_accel_cls.pose_r90);
+        g_dirty = 1;
+    }
+}
+
 void pf_app_idle(void) {
     int64_t t = now_ms();
     lv_indev_t *in;
@@ -4957,6 +5061,7 @@ void pf_app_idle(void) {
     }
     if (settings_tree() && t - g_opened > 120000)
         return_to_slideshow(finger_down_now());
+    accel_poll(t);
     if (g_dirty) {
         pf_app_render();
         if (g_photos && g_show_slide && !g_pin)
@@ -5039,6 +5144,7 @@ void pf_app_test_launch(const char *config_dir, const char *photo_dir,
     g_blank = 0;
     g_hold_on = 0;
     g_setup_done = prefs.setup_done;
+    load_orient(1);
     if (photo_dir && photo_dir[0])
         snprintf(g_photo_resolved, sizeof g_photo_resolved, "%s", photo_dir);
     pf_reset_set_photo_dir(g_photo_resolved);
@@ -5093,7 +5199,7 @@ const char *pf_app_hook_screen(void) {
     if (g_hold_on && g_hold && pf_hold_is_active(g_hold)) return "10";
     if (g_night_note) return "20d-dark-off-note";
     /* g_screen stays 30-settings. Page 2 is reported only while landscape. */
-    if (strcmp(g_screen, "30-settings") == 0 && g_set_page > 0 && !g_orient_r90)
+    if (strcmp(g_screen, "30-settings") == 0 && g_set_page > 0 && !settings_list_portrait())
         return "30p2";
     return pf_app_test_live();
 }

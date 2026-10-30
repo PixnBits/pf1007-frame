@@ -487,8 +487,9 @@ static int screen_is(const char *id) {
 }
 
 /* Sample slot 2 (and 36's current row) is a disabled element, not a hit.
-   A live row in that slot is tappable when hit_off says so. Screenshot opts
-   leave hit_off NULL, so those elements stay non-targets. */
+   A live row in that slot is tappable when hit_off says so. Automatic on
+   screen 34 is the same kind of row. Screenshot opts leave hit_off NULL,
+   so those elements stay non-targets. */
 static int promote_disabled(const pf_el_t *e) {
     const char *name;
     if (!e || e->kind != PF_EL_DISABLED || !g_opt || !g_opt->hit_off) return 0;
@@ -499,6 +500,8 @@ static int promote_disabled(const pf_el_t *e) {
         if (strcmp(name, "page.prev") != 0 && strcmp(name, "page.next") != 0) return 0;
         return g_opt->hit_off(e, g_opt->click_ud) ? 0 : 1;
     }
+    if (screen_is("34-settings-rotation") && strcmp(name, "rot[0]") == 0)
+        return g_opt->hit_off(e, g_opt->click_ud) ? 0 : 1;
     if (!screen_is("02-wifi-list") && !screen_is("02-wifi-list-scanning") &&
         !screen_is("36-settings-wifi"))
         return 0;

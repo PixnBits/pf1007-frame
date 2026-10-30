@@ -20,6 +20,7 @@
 #include "status.h"
 #include "trace.h"
 #include "type.h"
+#include "accel.h"
 #include "worker.h"
 #include "src/net/ca.h"
 #include "src/net/timepol.h"
@@ -5382,6 +5383,218 @@ fail:
     return -1;
 }
 
+/* Automatic's idle wake is 250 ms, so pf_app_test_quiet never returns while
+   a device is present. Settle by watching the slideshow, not pump(). */
+#define ACHECK(name, cond) do { \
+    if (!(cond)) { \
+        fprintf(stderr, "FAIL %s\n", name); \
+        g_fail++; \
+        goto done; \
+    } \
+} while (0)
+
+static char g_rot_dev[768];
+
+static int rot_set_raw(const char *x, const char *y, const char *z);
+
+static int rot_write(const char *path, const char *body) {
+    int fd;
+    size_t n;
+    ssize_t w;
+    fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) return -1;
+    n = strlen(body);
+    w = write(fd, body, n);
+    if (close(fd) != 0) return -1;
+    return w == (ssize_t)n ? 0 : -1;
+}
+
+static int rot_mkdir(const char *path) {
+    if (mkdir(path, 0755) == 0 || errno == EEXIST) return 0;
+    return -1;
+}
+
+static int rot_write_at(const char *dir, const char *name, const char *body) {
+    char path[800];
+    if (snprintf(path, sizeof path, "%s/%s", dir, name) >= (int)sizeof path) return -1;
+    return rot_write(path, body);
+}
+
+static int rot_plant(const char *root) {
+    char bus[512], iio[512], devs[640];
+    if (snprintf(bus, sizeof bus, "%s/bus", root) >= (int)sizeof bus) return -1;
+    if (snprintf(iio, sizeof iio, "%s/bus/iio", root) >= (int)sizeof iio) return -1;
+    if (snprintf(devs, sizeof devs, "%s/bus/iio/devices", root) >= (int)sizeof devs) return -1;
+    if (snprintf(g_rot_dev, sizeof g_rot_dev, "%s/iio:device0", devs) >= (int)sizeof g_rot_dev)
+        return -1;
+    if (rot_mkdir(bus) != 0 || rot_mkdir(iio) != 0 || rot_mkdir(devs) != 0 ||
+        rot_mkdir(g_rot_dev) != 0)
+        return -1;
+    if (rot_write_at(g_rot_dev, "name", "sc7a20\n") != 0) return -1;
+    return rot_set_raw("-1000\n", "0\n", "0\n");
+}
+
+static int rot_set_raw(const char *x, const char *y, const char *z) {
+    if (rot_write_at(g_rot_dev, "in_accel_x_raw", x) != 0) return -1;
+    if (rot_write_at(g_rot_dev, "in_accel_y_raw", y) != 0) return -1;
+    if (rot_write_at(g_rot_dev, "in_accel_z_raw", z) != 0) return -1;
+    return 0;
+}
+
+static int pose_is(int portrait) {
+    lv_display_rotation_t want = portrait ? LV_DISPLAY_ROTATION_0 : LV_DISPLAY_ROTATION_270;
+    return lv_display_get_rotation(g_disp) == want &&
+           pf_app_touch_portrait() == (portrait ? 1 : 0);
+}
+
+static int orient_is(const char *want) {
+    char buf[128];
+    if (pf_config_read("orientation.txt", buf, sizeof buf, NULL) != 0) return 0;
+    return strcmp(buf, want) == 0;
+}
+
+/* Hit the layout that is on screen. The test's g_portrait stays landscape. */
+static int tap_named_now(const char *screen, const char *name) {
+    int lx, ly, saved;
+    if (hit_center(screen, name, &lx, &ly) != 0) {
+        fprintf(stderr, "no hit %s on %s\n", name, screen);
+        g_fail++;
+        return -1;
+    }
+    saved = g_portrait;
+    g_portrait = lv_display_get_rotation(g_disp) == LV_DISPLAY_ROTATION_0 ? 1 : 0;
+    tap_hit(lx, ly);
+    g_portrait = saved;
+    return 0;
+}
+
+static int slide_up(void) {
+    int i;
+    for (i = 0; i < 80; i++) {
+        int fd;
+        struct pollfd p;
+        pf_app_idle();
+        lv_timer_handler();
+        if (live_is("20-slideshow") && pf_app_panel(NULL) != NULL) return 0;
+        fd = pf_app_wake_fd();
+        if (fd < 0) continue;
+        pf_app_wake_drain();
+        p.fd = fd;
+        p.events = POLLIN;
+        p.revents = 0;
+        poll(&p, 1, 100);
+    }
+    return -1;
+}
+
+static int auto_rotation(int *inited) {
+    char cfg[] = "/tmp/pf1007-asan-rot-XXXXXX";
+    char photos[] = "/tmp/pf1007-asan-rotp-XXXXXX";
+    char root[] = "/tmp/pf1007-asan-sys-XXXXXX";
+    char orient_path[640];
+    int64_t t0;
+    int rc = -1;
+    if (!mkdtemp(cfg) || !mkdtemp(photos) || !mkdtemp(root)) return -1;
+    if (pf_prescale_file("out/test-photos/small.jpg", photos, "one", "Album") != 0)
+        goto done;
+    /* Device stays absent until the off check has run. */
+    if (launch_prefs(cfg, photos, inited, 3600, 0) != 0) goto done;
+    if (show_settings() != 0) goto done;
+    if (tap_named_now("30-settings", "set.rotation") != 0) goto done;
+    if (strcmp(pf_app_test_screen(), "34-settings-rotation") != 0) goto done;
+    ACHECK("auto_off_without_device", pf_app_test_control_off("rot[0]") == 1);
+    ACHECK("auto_off_without_device", pf_app_test_hidden("rot.note[0]") == 0);
+    if (rot_plant(root) != 0) goto done;
+    pf_accel_set_root(root);
+    /* hit_off and hide are live. The hit rect itself is built on the next render. */
+    pf_app_idle();
+    lv_timer_handler();
+    ACHECK("auto_on_with_device", pf_app_test_control_off("rot[0]") == 0);
+    ACHECK("auto_on_with_device", pf_app_test_hidden("rot.note[0]") == 1);
+    if (tap_named_now("34-settings-rotation", "back") != 0) goto done;
+    if (tap_named_now("30-settings", "set.rotation") != 0) goto done;
+    if (strcmp(pf_app_test_screen(), "34-settings-rotation") != 0) goto done;
+
+    if (tap_named_now("34-settings-rotation", "rot[0]") != 0) goto done;
+    ACHECK("auto_config_enabled", orient_is("enabled=1\nfixed=R0\n") && pose_is(0));
+    if (tap_named_now("34-settings-rotation", "back") != 0) goto done;
+    if (strcmp(pf_app_test_screen(), "30-settings") != 0) goto done;
+    if (expect_text("set.rotation.value", "Automatic") != 0) {
+        fprintf(stderr, "FAIL auto_config_enabled\n");
+        goto done;
+    }
+    if (tap_named_now("30-settings", "set.rotation") != 0) goto done;
+    if (tap_named_now("34-settings-rotation", "rot[2]") != 0) goto done;
+    ACHECK("auto_config_enabled", orient_is("enabled=0\nfixed=R90\n") && pose_is(1));
+    if (tap_named_now("34-settings-rotation", "rot[0]") != 0) goto done;
+    ACHECK("auto_config_enabled", orient_is("enabled=1\nfixed=R90\n") && pose_is(1));
+    if (tap_named_now("34-settings-rotation", "rot[1]") != 0) goto done;
+    ACHECK("auto_config_enabled", orient_is("enabled=0\nfixed=R0\n") && pose_is(0));
+    if (tap_named_now("34-settings-rotation", "rot[0]") != 0) goto done;
+    ACHECK("auto_config_enabled", orient_is("enabled=1\nfixed=R0\n") && pose_is(0));
+
+    pf_app_test_settings_done();
+    pf_app_idle();
+    lv_timer_handler();
+    if (!live_is("20-slideshow")) goto done;
+    /* -Y only after the finger is down, so this idle cannot start it. */
+    finger_down(320, 480);
+    device_turn();
+    if (rot_set_raw("-4\n", "-1020\n", "257\n") != 0) goto done;
+    hold_for(2000);
+    ACHECK("auto_no_switch_finger_down", pose_is(0));
+    finger_up();
+    device_turn();
+    t0 = g_ms;
+    ACHECK("auto_no_switch_finger_down", pose_is(0));
+    g_ms = t0 + 1499;
+    pf_app_idle();
+    lv_timer_handler();
+    ACHECK("auto_no_switch_finger_down", pose_is(0));
+    g_ms = t0 + 1500;
+    pf_app_idle();
+    lv_timer_handler();
+    ACHECK("auto_no_switch_finger_down", pose_is(1));
+
+    /* Relaunch from -X so settle cannot turn the picture. */
+    if (rot_set_raw("-1000\n", "0\n", "0\n") != 0) goto done;
+    if (snprintf(orient_path, sizeof orient_path, "%s/orientation.txt", cfg) >= (int)sizeof orient_path)
+        goto done;
+    if (rot_write(orient_path, "enabled=1\nfixed=R0\n") != 0) goto done;
+    lv_display_set_rotation(g_disp, LV_DISPLAY_ROTATION_270);
+    pf_app_test_set_portrait(0);
+    pf_app_test_launch(cfg, photos, 1, 3600, 0);
+    if (slide_up() != 0) goto done;
+    ACHECK("auto_boot_enabled", pose_is(0));
+    if (show_settings() != 0) goto done;
+    if (expect_text("set.rotation.value", "Automatic") != 0) {
+        fprintf(stderr, "FAIL auto_boot_enabled\n");
+        goto done;
+    }
+    pf_app_test_settings_done();
+    pf_app_idle();
+    lv_timer_handler();
+    if (rot_set_raw("-4\n", "-1020\n", "257\n") != 0) goto done;
+    pf_app_idle();
+    lv_timer_handler();
+    t0 = g_ms;
+    ACHECK("auto_boot_enabled", pose_is(0) && orient_is("enabled=1\nfixed=R0\n"));
+    g_ms = t0 + 1499;
+    pf_app_idle();
+    lv_timer_handler();
+    ACHECK("auto_boot_enabled", pose_is(0));
+    g_ms = t0 + 1500;
+    pf_app_idle();
+    lv_timer_handler();
+    ACHECK("auto_boot_enabled", pose_is(1) && orient_is("enabled=1\nfixed=R0\n"));
+    rc = 0;
+done:
+    pf_accel_set_root(NULL);
+    return rc;
+}
+
+#undef ACHECK
+
 int main(void) {
     int sec_n = 0, sec_fail = 0;
     char user[] = "/tmp/pf1007-asan-user-XXXXXX";
@@ -5557,6 +5770,10 @@ int main(void) {
     }
     if (layout_bounds(user, &inited) != 0) {
         fprintf(stderr, "landscape layout bounds failed\n");
+        return 1;
+    }
+    if (auto_rotation(&inited) != 0) {
+        fprintf(stderr, "landscape auto rotation failed\n");
         return 1;
     }
 
