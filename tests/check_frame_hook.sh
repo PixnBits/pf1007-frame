@@ -101,6 +101,25 @@ lacks() {
         echo "pf_dns_test_ in $bin"
         exit 1
     fi
+    # pf_accel_set_root is the PF_TEST sysfs root. make frame does not
+    # define PF_TEST. The shipping binary must not have the symbol or
+    # the string.
+    if ! nm -a "$bin" > out/frame-hook-accel-nm.txt 2> out/frame-hook-accel-nm.err; then
+        echo "nm cannot read $bin"
+        cat out/frame-hook-accel-nm.err
+        rm -f out/frame-hook-accel-nm.txt out/frame-hook-accel-nm.err
+        exit 1
+    fi
+    if grep -F -q pf_accel_set_root out/frame-hook-accel-nm.txt; then
+        echo "pf_accel_set_root symbol in $bin"
+        rm -f out/frame-hook-accel-nm.txt out/frame-hook-accel-nm.err
+        exit 1
+    fi
+    rm -f out/frame-hook-accel-nm.txt out/frame-hook-accel-nm.err
+    if strings "$bin" | grep -F -q pf_accel_set_root; then
+        echo "pf_accel_set_root string in $bin"
+        exit 1
+    fi
     # PF_TEST wpa hooks must not ship in out/frame/pf1007-ui.
     # Names: pf_wpa_test_plant_secrets, pf_wpa_test_secrets_clear,
     # pf_wpa_test_set_wipes, pf_wpa_test_applies, and any pf_wpa_test_ symbol

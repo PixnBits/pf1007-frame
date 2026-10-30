@@ -1024,7 +1024,7 @@ static void write_orient_file(int enabled, int r90) {
 
 static void write_orient(int r90) {
     write_orient_file(0, r90);
-    pf_app_test_set_portrait(g_orient_r90);
+    pf_app_set_portrait(g_orient_r90);
     pf_accel_cls_init(&g_accel_cls, g_portrait);
     g_dirty = 1;
 }
@@ -1077,7 +1077,7 @@ static void load_orient(int apply_panel) {
     g_orient_auto = en;
     g_orient_r90 = r90;
     if (!apply_panel) return;
-    pf_app_test_set_portrait(r90);
+    pf_app_set_portrait(r90);
     pf_accel_cls_init(&g_accel_cls, g_portrait);
 }
 
@@ -4874,7 +4874,7 @@ static void accel_poll(int64_t t) {
         return;
     }
     if (pf_accel_cls_feed(&g_accel_cls, x, y, z, t, orient_blocked())) {
-        pf_app_test_set_portrait(g_accel_cls.pose_r90);
+        pf_app_set_portrait(g_accel_cls.pose_r90);
         g_dirty = 1;
     }
 }
@@ -5474,7 +5474,7 @@ int pf_app_test_control_off(const char *name) {
     return -1;
 }
 
-void pf_app_test_set_portrait(int on) {
+void pf_app_set_portrait(int on) {
     lv_display_t *disp;
     g_portrait = on ? 1 : 0;
     /* Portrait layout is the panel (800x1280), so LVGL must not rotate it.
@@ -5488,6 +5488,10 @@ void pf_app_test_set_portrait(int on) {
         g_dirty = 1;
     }
 }
+
+#ifdef PF_TEST
+void pf_app_test_set_portrait(int on) { pf_app_set_portrait(on); }
+#endif
 
 const char *pf_app_test_path(void) {
     if (!g_slide) return "";

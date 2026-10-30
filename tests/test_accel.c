@@ -50,14 +50,35 @@ static int devices_dir(const char *root, char *out, size_t cap) {
     return 0;
 }
 
+/* Real directory under <root>/devices/platform/. The bus entry is a
+   relative symlink, which is how sysfs publishes iio:deviceN. */
 static int make_dev(const char *devs, const char *entry, const char *name,
                     const char *x, const char *y, const char *z, char *dir, size_t cap) {
-    if (snprintf(dir, cap, "%s/%s", devs, entry) >= (int)cap) return -1;
-    if (ensure_dir(dir) != 0) return -1;
+    char root[512];
+    char top[640], plat[700], linkpath[800], target[160];
+    const char *suf = "/bus/iio/devices";
+    size_t dl, sl;
+    if (!devs || !entry || !dir) return -1;
+    dl = strlen(devs);
+    sl = strlen(suf);
+    if (dl < sl || strcmp(devs + (dl - sl), suf) != 0) return -1;
+    if (dl - sl >= sizeof root) return -1;
+    memcpy(root, devs, dl - sl);
+    root[dl - sl] = 0;
+    if (snprintf(top, sizeof top, "%s/devices", root) >= (int)sizeof top) return -1;
+    if (snprintf(plat, sizeof plat, "%s/devices/platform", root) >= (int)sizeof plat) return -1;
+    if (snprintf(dir, cap, "%s/%s", plat, entry) >= (int)cap) return -1;
+    if (snprintf(linkpath, sizeof linkpath, "%s/%s", devs, entry) >= (int)sizeof linkpath)
+        return -1;
+    if (snprintf(target, sizeof target, "../../../devices/platform/%s", entry) >= (int)sizeof target)
+        return -1;
+    if (ensure_dir(top) != 0 || ensure_dir(plat) != 0 || ensure_dir(dir) != 0) return -1;
     if (name && write_file_at(dir, "name", name) != 0) return -1;
     if (x && write_file_at(dir, "in_accel_x_raw", x) != 0) return -1;
     if (y && write_file_at(dir, "in_accel_y_raw", y) != 0) return -1;
     if (z && write_file_at(dir, "in_accel_z_raw", z) != 0) return -1;
+    unlink(linkpath);
+    if (symlink(target, linkpath) != 0) return -1;
     return 0;
 }
 
@@ -89,12 +110,14 @@ static void test_missing(int *n, int *fail) {
         clear_root();
         return;
     }
+    pf_accel_set_root(root);
     EXPECT("accel_missing", pf_accel_present() == 0);
     if (make_dev(devs, "iio:device0", "sc7a20\n", NULL, "0\n", "0\n", dir, sizeof dir) != 0) {
         EXPECT("accel_missing", 0);
         clear_root();
         return;
     }
+    pf_accel_set_root(root);
     EXPECT("accel_missing", pf_accel_present() == 1);
     EXPECT("accel_missing", pf_accel_read(&x, &y, &z) != 0);
     clear_root();
@@ -139,30 +162,129 @@ static int ensure_dir_join(const char *root, const char *name) {
     return ensure_dir(path);
 }
 
+static int begin_err(const char *path, int *saved) {
+    int fd;
+    fflush(stderr);
+    *saved = dup(STDERR_FILENO);
+    if (*saved < 0) return -1;
+    fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) {
+        close(*saved);
+        *saved = -1;
+        return -1;
+    }
+    if (dup2(fd, STDERR_FILENO) < 0) {
+        close(fd);
+        close(*saved);
+        *saved = -1;
+        return -1;
+    }
+    close(fd);
+    return 0;
+}
+
+static void end_err(int saved) {
+    fflush(stderr);
+    if (saved >= 0) {
+        dup2(saved, STDERR_FILENO);
+        close(saved);
+    }
+    setvbuf(stderr, NULL, _IONBF, 0);
+}
+
+static int count_line(const char *path, const char *line) {
+    FILE *f;
+    char buf[256];
+    int n = 0;
+    f = fopen(path, "r");
+    if (!f) return -1;
+    while (fgets(buf, sizeof buf, f)) {
+        if (strcmp(buf, line) == 0) n++;
+    }
+    fclose(f);
+    return n;
+}
+
 static void test_two_devices(int *n, int *fail) {
     char root[] = "/tmp/pf1007-accel-two-XXXXXX";
-    char devs[640], dir[700];
+    char devs[640], dir[700], log1[700], log2[700];
     int x = 0, y = 0, z = 0;
+    int saved = -1;
+    int rc;
+    const char *line = "pf1007: more than one sc7a20\n";
     if (!mkdtemp(root) || devices_dir(root, devs, sizeof devs) != 0) {
         EXPECT("accel_two_devices", 0);
         return;
     }
-    if (make_dev(devs, "iio:device0", "lis3dh\n", "7\n", "8\n", "9\n", dir, sizeof dir) != 0 ||
-        make_dev(devs, "iio:device2", "sc7a20\n", "-1000\n", "5\n", "6\n", dir, sizeof dir) != 0) {
+    /* "iio:device10" is lexicographically before "iio:device2". */
+    if (make_dev(devs, "iio:device10", "sc7a20\n", "-10\n", "1\n", "1\n", dir, sizeof dir) != 0 ||
+        make_dev(devs, "iio:device2", "sc7a20\n", "-2\n", "5\n", "6\n", dir, sizeof dir) != 0 ||
+        make_dev(devs, "iio:device0", "lis3dh\n", "7\n", "8\n", "9\n", dir, sizeof dir) != 0) {
+        EXPECT("accel_two_devices", 0);
+        clear_root();
+        return;
+    }
+    if (snprintf(log1, sizeof log1, "%s/log1", root) >= (int)sizeof log1 ||
+        snprintf(log2, sizeof log2, "%s/log2", root) >= (int)sizeof log2) {
         EXPECT("accel_two_devices", 0);
         clear_root();
         return;
     }
     pf_accel_set_root(root);
-    EXPECT("accel_two_devices", pf_accel_read(&x, &y, &z) == 0 && x == -1000 && y == 5 && z == 6);
-    if (make_dev(devs, "iio:device0", "sc7a20\n", "-111\n", "1\n", "2\n", dir, sizeof dir) != 0 ||
-        make_dev(devs, "iio:device1", "sc7a20\n", "-222\n", "3\n", "4\n", dir, sizeof dir) != 0) {
+    if (begin_err(log1, &saved) != 0) {
         EXPECT("accel_two_devices", 0);
         clear_root();
         return;
     }
+    rc = pf_accel_read(&x, &y, &z);
+    end_err(saved);
+    EXPECT("accel_two_devices", rc == 0 && x == -2 && y == 5 && z == 6);
+    EXPECT("accel_multi_log", count_line(log1, line) == 1);
+    if (make_dev(devs, "iio:device0", "sc7a20\n", "-111\n", "1\n", "2\n", dir, sizeof dir) != 0) {
+        EXPECT("accel_cache", 0);
+        clear_root();
+        return;
+    }
     x = y = z = 0;
-    EXPECT("accel_two_devices", pf_accel_read(&x, &y, &z) == 0 && x == -111 && y == 1 && z == 2);
+    EXPECT("accel_cache", pf_accel_read(&x, &y, &z) == 0 && x == -2 && y == 5 && z == 6);
+    EXPECT("accel_cache", pf_accel_present() == 1);
+    pf_accel_set_root(root);
+    if (begin_err(log2, &saved) != 0) {
+        EXPECT("accel_multi_log", 0);
+        clear_root();
+        return;
+    }
+    x = y = z = 0;
+    rc = pf_accel_read(&x, &y, &z);
+    end_err(saved);
+    EXPECT("accel_two_devices", rc == 0 && x == -111 && y == 1 && z == 2);
+    EXPECT("accel_multi_log", count_line(log2, line) == 0);
+    clear_root();
+}
+
+static void test_rescan(int *n, int *fail) {
+    char root[] = "/tmp/pf1007-accel-scan-XXXXXX";
+    char devs[640], dir2[700], dir0[700], raw[800];
+    int x = 0, y = 0, z = 0;
+    if (!mkdtemp(root) || devices_dir(root, devs, sizeof devs) != 0 ||
+        make_dev(devs, "iio:device2", "sc7a20\n", "-1000\n", "0\n", "0\n", dir2, sizeof dir2) != 0 ||
+        make_dev(devs, "iio:device0", "lis3dh\n", "1\n", "2\n", "3\n", dir0, sizeof dir0) != 0) {
+        EXPECT("accel_rescan_limit", 0);
+        return;
+    }
+    pf_accel_set_root(root);
+    EXPECT("accel_rescan_limit", pf_accel_read(&x, &y, &z) == 0 && x == -1000);
+    if (snprintf(raw, sizeof raw, "%s/in_accel_x_raw", dir2) >= (int)sizeof raw ||
+        unlink(raw) != 0 ||
+        make_dev(devs, "iio:device0", "sc7a20\n", "-111\n", "3\n", "4\n", dir0, sizeof dir0) != 0) {
+        EXPECT("accel_rescan_limit", 0);
+        clear_root();
+        return;
+    }
+    x = y = z = 7;
+    EXPECT("accel_rescan_limit", pf_accel_read(&x, &y, &z) != 0);
+    EXPECT("accel_rescan_limit", pf_accel_present() == 0);
+    EXPECT("accel_rescan_limit", pf_accel_read(&x, &y, &z) != 0);
     clear_root();
 }
 
@@ -212,51 +334,148 @@ static void test_range(int *n, int *fail) {
     clear_root();
 }
 
+static int plant_named(const char *dir, const char *x) {
+    if (ensure_dir(dir) != 0) return -1;
+    if (write_file_at(dir, "name", "sc7a20\n") != 0) return -1;
+    if (write_file_at(dir, "in_accel_x_raw", x) != 0) return -1;
+    if (write_file_at(dir, "in_accel_y_raw", "0\n") != 0) return -1;
+    if (write_file_at(dir, "in_accel_z_raw", "0\n") != 0) return -1;
+    return 0;
+}
+
 static void test_symlink(int *n, int *fail) {
     char root[] = "/tmp/pf1007-accel-lnk-XXXXXX";
-    char devs[640], real[700], linkpath[700], raw[800];
+    char outside[] = "/tmp/pf1007-accel-out-XXXXXX";
+    char devs[640], dir[700], linkpath[800], raw[800], namepath[800];
+    char side[700], extra[700], outdir[700], busdir[800];
     struct stat st;
     int x = 0, y = 0, z = 0;
-    if (!mkdtemp(root) || devices_dir(root, devs, sizeof devs) != 0) {
+    if (!mkdtemp(root) || !mkdtemp(outside) || devices_dir(root, devs, sizeof devs) != 0) {
         EXPECT("accel_symlink", 0);
         return;
     }
-    snprintf(real, sizeof real, "%s/realdev", root);
-    if (ensure_dir(real) != 0 ||
-        write_file_at(real, "name", "sc7a20\n") != 0 ||
-        write_file_at(real, "in_accel_x_raw", "-1000\n") != 0 ||
-        write_file_at(real, "in_accel_y_raw", "0\n") != 0 ||
-        write_file_at(real, "in_accel_z_raw", "0\n") != 0) {
+    if (make_dev(devs, "iio:device0", "sc7a20\n", "-1000\n", "0\n", "0\n", dir, sizeof dir) != 0) {
         EXPECT("accel_symlink", 0);
         return;
     }
     snprintf(linkpath, sizeof linkpath, "%s/iio:device0", devs);
-    if (symlink(real, linkpath) != 0) {
-        EXPECT("accel_symlink", 0);
-        return;
-    }
     EXPECT("accel_symlink", lstat(linkpath, &st) == 0 && S_ISLNK(st.st_mode));
+    EXPECT("accel_symlink", lstat(dir, &st) == 0 && S_ISDIR(st.st_mode));
     pf_accel_set_root(root);
-    EXPECT("accel_symlink", pf_accel_present() == 0);
-    EXPECT("accel_symlink", pf_accel_read(&x, &y, &z) != 0);
-    if (unlink(linkpath) != 0 || ensure_dir(linkpath) != 0 ||
-        write_file_at(linkpath, "name", "sc7a20\n") != 0 ||
-        write_file_at(linkpath, "in_accel_y_raw", "0\n") != 0 ||
-        write_file_at(linkpath, "in_accel_z_raw", "0\n") != 0 ||
-        write_file_at(linkpath, "xval", "-1000\n") != 0) {
-        EXPECT("accel_symlink", 0);
-        clear_root();
-        return;
-    }
-    if (snprintf(raw, sizeof raw, "%s/in_accel_x_raw", linkpath) >= (int)sizeof raw ||
-        symlink("xval", raw) != 0) {
-        EXPECT("accel_symlink", 0);
-        clear_root();
-        return;
-    }
-    EXPECT("accel_symlink", lstat(raw, &st) == 0 && S_ISLNK(st.st_mode));
     EXPECT("accel_symlink", pf_accel_present() == 1);
-    EXPECT("accel_symlink", pf_accel_read(&x, &y, &z) != 0);
+    EXPECT("accel_symlink", pf_accel_read(&x, &y, &z) == 0 && x == -1000 && y == 0 && z == 0);
+
+    /* Outside <root>/devices, including a devices- prefix and another root. */
+    if (unlink(linkpath) != 0) {
+        EXPECT("accel_symlink_outside", 0);
+        clear_root();
+        return;
+    }
+    if (snprintf(side, sizeof side, "%s/side/iio:device1", root) >= (int)sizeof side ||
+        snprintf(extra, sizeof extra, "%s/devices-extra/iio:device2", root) >= (int)sizeof extra ||
+        snprintf(outdir, sizeof outdir, "%s/iio:device3", outside) >= (int)sizeof outdir ||
+        snprintf(busdir, sizeof busdir, "%s/iio:device4", devs) >= (int)sizeof busdir) {
+        EXPECT("accel_symlink_outside", 0);
+        clear_root();
+        return;
+    }
+    {
+        char parent[700];
+        snprintf(parent, sizeof parent, "%s/side", root);
+        if (ensure_dir(parent) != 0 || plant_named(side, "-1000\n") != 0) {
+            EXPECT("accel_symlink_outside", 0);
+            clear_root();
+            return;
+        }
+        snprintf(parent, sizeof parent, "%s/devices-extra", root);
+        if (ensure_dir(parent) != 0 || plant_named(extra, "-1000\n") != 0 ||
+            plant_named(outdir, "-1000\n") != 0 || plant_named(busdir, "-1000\n") != 0) {
+            EXPECT("accel_symlink_outside", 0);
+            clear_root();
+            return;
+        }
+    }
+    {
+        char l1[800], l2[800], l3[800];
+        snprintf(l1, sizeof l1, "%s/iio:device1", devs);
+        snprintf(l2, sizeof l2, "%s/iio:device2", devs);
+        snprintf(l3, sizeof l3, "%s/iio:device3", devs);
+        /* iio:device4 is a real directory on the bus, not under devices/. */
+        if (symlink("../../../side/iio:device1", l1) != 0 ||
+            symlink("../../../devices-extra/iio:device2", l2) != 0 ||
+            symlink(outdir, l3) != 0) {
+            EXPECT("accel_symlink_outside", 0);
+            clear_root();
+            return;
+        }
+    }
+    pf_accel_set_root(root);
+    EXPECT("accel_symlink_outside", pf_accel_present() == 0);
+    EXPECT("accel_symlink_outside", pf_accel_read(&x, &y, &z) != 0);
+    clear_root();
+
+    /* The good device again, with name as a symlink to a regular file. */
+    {
+        char realname[800];
+        if (make_dev(devs, "iio:device0", "sc7a20\n", "-1000\n", "0\n", "0\n", dir, sizeof dir) != 0 ||
+            snprintf(namepath, sizeof namepath, "%s/name", dir) >= (int)sizeof namepath ||
+            snprintf(realname, sizeof realname, "%s/name.real", dir) >= (int)sizeof realname ||
+            rename(namepath, realname) != 0 ||
+            symlink("name.real", namepath) != 0) {
+            EXPECT("accel_symlink_name", 0);
+            clear_root();
+            return;
+        }
+        EXPECT("accel_symlink_name", lstat(namepath, &st) == 0 && S_ISLNK(st.st_mode));
+        pf_accel_set_root(root);
+        EXPECT("accel_symlink_name", pf_accel_present() == 0);
+        EXPECT("accel_symlink_name", pf_accel_read(&x, &y, &z) != 0);
+        clear_root();
+        if (unlink(namepath) != 0 || rename(realname, namepath) != 0) {
+            EXPECT("accel_symlink_raw", 0);
+            return;
+        }
+    }
+    if (snprintf(raw, sizeof raw, "%s/in_accel_x_raw", dir) >= (int)sizeof raw ||
+        unlink(raw) != 0 ||
+        write_file_at(dir, "xval", "-1000\n") != 0 ||
+        symlink("xval", raw) != 0) {
+        EXPECT("accel_symlink_raw", 0);
+        clear_root();
+        return;
+    }
+    EXPECT("accel_symlink_raw", lstat(raw, &st) == 0 && S_ISLNK(st.st_mode));
+    pf_accel_set_root(root);
+    EXPECT("accel_symlink_raw", pf_accel_present() == 1);
+    EXPECT("accel_symlink_raw", pf_accel_read(&x, &y, &z) != 0);
+    clear_root();
+}
+
+static void test_not_reg(int *n, int *fail) {
+    char root[] = "/tmp/pf1007-accel-fifo-XXXXXX";
+    char devs[640], dir[700], raw[800];
+    int w = -1;
+    int x = 1, y = 1, z = 1;
+    if (!mkdtemp(root) || devices_dir(root, devs, sizeof devs) != 0 ||
+        make_dev(devs, "iio:device0", "sc7a20\n", NULL, "0\n", "0\n", dir, sizeof dir) != 0) {
+        EXPECT("accel_not_reg", 0);
+        return;
+    }
+    if (snprintf(raw, sizeof raw, "%s/in_accel_x_raw", dir) >= (int)sizeof raw ||
+        mkfifo(raw, 0644) != 0) {
+        EXPECT("accel_not_reg", 0);
+        return;
+    }
+    w = open(raw, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+    if (w < 0 || write(w, "-1000\n", 6) != 6) {
+        EXPECT("accel_not_reg", 0);
+        if (w >= 0) close(w);
+        return;
+    }
+    pf_accel_set_root(root);
+    EXPECT("accel_not_reg", pf_accel_present() == 1);
+    EXPECT("accel_not_reg", pf_accel_read(&x, &y, &z) != 0);
+    close(w);
     clear_root();
 }
 
@@ -313,9 +532,11 @@ void test_accel(int *n, int *fail) {
     test_missing(n, fail);
     test_wrong_name(n, fail);
     test_two_devices(n, fail);
+    test_rescan(n, fail);
     test_garbage(n, fail);
     test_range(n, fail);
     test_symlink(n, fail);
+    test_not_reg(n, fail);
     test_cls(n, fail);
     clear_root();
 }

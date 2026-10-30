@@ -4,10 +4,13 @@
 #include <stdint.h>
 
 /* Read-only sc7a20 accelerometer. The frame looks under /sys.
-   Host, sim, screenshots, and tests stay absent until pf_accel_set_root.
-   root is not copied. NULL or "" means no device. */
+   Other builds stay absent. A test build can inject a sysfs root.
+   That hook is not in the frame binary. root is not copied.
+   NULL or "" means no device. */
 
+#ifdef PF_TEST
 void pf_accel_set_root(const char *root);
+#endif
 
 /* 1 when some iio:deviceN name file is exactly sc7a20. */
 int pf_accel_present(void);

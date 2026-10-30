@@ -5421,15 +5421,20 @@ static int rot_write_at(const char *dir, const char *name, const char *body) {
 }
 
 static int rot_plant(const char *root) {
-    char bus[512], iio[512], devs[640];
+    char bus[512], iio[512], devs[640], top[640], plat[700], linkpath[800];
     if (snprintf(bus, sizeof bus, "%s/bus", root) >= (int)sizeof bus) return -1;
     if (snprintf(iio, sizeof iio, "%s/bus/iio", root) >= (int)sizeof iio) return -1;
     if (snprintf(devs, sizeof devs, "%s/bus/iio/devices", root) >= (int)sizeof devs) return -1;
-    if (snprintf(g_rot_dev, sizeof g_rot_dev, "%s/iio:device0", devs) >= (int)sizeof g_rot_dev)
+    if (snprintf(top, sizeof top, "%s/devices", root) >= (int)sizeof top) return -1;
+    if (snprintf(plat, sizeof plat, "%s/devices/platform", root) >= (int)sizeof plat) return -1;
+    if (snprintf(g_rot_dev, sizeof g_rot_dev, "%s/iio:device0", plat) >= (int)sizeof g_rot_dev)
+        return -1;
+    if (snprintf(linkpath, sizeof linkpath, "%s/iio:device0", devs) >= (int)sizeof linkpath)
         return -1;
     if (rot_mkdir(bus) != 0 || rot_mkdir(iio) != 0 || rot_mkdir(devs) != 0 ||
-        rot_mkdir(g_rot_dev) != 0)
+        rot_mkdir(top) != 0 || rot_mkdir(plat) != 0 || rot_mkdir(g_rot_dev) != 0)
         return -1;
+    if (symlink("../../../devices/platform/iio:device0", linkpath) != 0) return -1;
     if (rot_write_at(g_rot_dev, "name", "sc7a20\n") != 0) return -1;
     return rot_set_raw("-1000\n", "0\n", "0\n");
 }
@@ -5593,6 +5598,114 @@ done:
     return rc;
 }
 
+/* Through ui/app.c. Each name is one phase, so a stubbed poll fails all
+   three and a stubbed finger block fails the last. */
+#define RCHECK(name, cond) do { \
+    if (!(cond)) { \
+        fprintf(stderr, "FAIL %s\n", name); \
+        g_fail++; \
+        rc = -1; \
+    } \
+} while (0)
+
+static int auto_app_launch(const char *cfg, const char *photos, int *inited) {
+    g_portrait = 0;
+    lv_display_set_rotation(g_disp, LV_DISPLAY_ROTATION_270);
+    pf_app_test_set_portrait(0);
+    if (!*inited) {
+        pf_app_init(cfg, photos);
+        *inited = 1;
+    }
+    pf_app_test_launch(cfg, photos, 1, 3600, 0);
+    if (slide_up() != 0) return -1;
+    return 0;
+}
+
+static int auto_app_rotation(int *inited) {
+    char cfg[] = "/tmp/pf1007-asan-arot-XXXXXX";
+    char photos[] = "/tmp/pf1007-asan-arotp-XXXXXX";
+    char root[] = "/tmp/pf1007-asan-asys-XXXXXX";
+    char orient_path[640];
+    int64_t t0;
+    int rc = 0;
+    int saved_portrait = g_portrait;
+    int down = 0;
+    if (!mkdtemp(cfg) || !mkdtemp(photos) || !mkdtemp(root)) return -1;
+    if (pf_prescale_file("out/test-photos/small.jpg", photos, "one", "Album") != 0)
+        goto done;
+    if (rot_plant(root) != 0) goto fail;
+    if (snprintf(orient_path, sizeof orient_path, "%s/orientation.txt", cfg) >= (int)sizeof orient_path)
+        goto fail;
+    pf_accel_set_root(root);
+
+    if (rot_set_raw("-4\n", "-1020\n", "257\n") != 0) goto fail;
+    if (rot_write(orient_path, "enabled=1\nfixed=R0\n") != 0) goto fail;
+    if (auto_app_launch(cfg, photos, inited) != 0) goto fail;
+    t0 = g_ms;
+    pf_app_idle();
+    lv_timer_handler();
+    RCHECK("auto_app_neg_y_portrait", pose_is(0));
+    g_ms = t0 + 1499;
+    pf_app_idle();
+    lv_timer_handler();
+    RCHECK("auto_app_neg_y_portrait", pose_is(0));
+    g_ms = t0 + 1500;
+    pf_app_idle();
+    lv_timer_handler();
+    RCHECK("auto_app_neg_y_portrait", pose_is(1));
+
+    if (rot_set_raw("-1000\n", "0\n", "0\n") != 0) goto fail;
+    if (rot_write(orient_path, "enabled=1\nfixed=R90\n") != 0) goto fail;
+    if (auto_app_launch(cfg, photos, inited) != 0) goto fail;
+    t0 = g_ms;
+    pf_app_idle();
+    lv_timer_handler();
+    RCHECK("auto_app_neg_x_landscape", pose_is(1));
+    g_ms = t0 + 1499;
+    pf_app_idle();
+    lv_timer_handler();
+    RCHECK("auto_app_neg_x_landscape", pose_is(1));
+    g_ms = t0 + 1500;
+    pf_app_idle();
+    lv_timer_handler();
+    RCHECK("auto_app_neg_x_landscape", pose_is(0));
+
+    if (rot_set_raw("-1000\n", "0\n", "0\n") != 0) goto fail;
+    if (rot_write(orient_path, "enabled=1\nfixed=R0\n") != 0) goto fail;
+    if (auto_app_launch(cfg, photos, inited) != 0) goto fail;
+    RCHECK("auto_app_finger_blocks", pose_is(0));
+    if (rot_set_raw("-4\n", "-1020\n", "257\n") != 0) goto fail;
+    finger_down(320, 480);
+    down = 1;
+    device_turn();
+    hold_for(2000);
+    RCHECK("auto_app_finger_blocks", pose_is(0));
+    finger_up();
+    down = 0;
+    device_turn();
+    RCHECK("auto_app_finger_blocks", pose_is(0));
+    t0 = g_ms;
+    g_ms = t0 + 1499;
+    pf_app_idle();
+    lv_timer_handler();
+    RCHECK("auto_app_finger_blocks", pose_is(0));
+    g_ms = t0 + 1500;
+    pf_app_idle();
+    lv_timer_handler();
+    RCHECK("auto_app_finger_blocks", pose_is(1));
+    goto done;
+fail:
+    rc = -1;
+done:
+    if (down) finger_up();
+    g_portrait = saved_portrait;
+    lv_display_set_rotation(g_disp, saved_portrait ? LV_DISPLAY_ROTATION_0 : LV_DISPLAY_ROTATION_270);
+    pf_app_test_set_portrait(saved_portrait);
+    pf_accel_set_root(NULL);
+    return rc;
+}
+
+#undef RCHECK
 #undef ACHECK
 
 int main(void) {
@@ -5774,6 +5887,10 @@ int main(void) {
     }
     if (auto_rotation(&inited) != 0) {
         fprintf(stderr, "landscape auto rotation failed\n");
+        return 1;
+    }
+    if (auto_app_rotation(&inited) != 0) {
+        fprintf(stderr, "landscape auto app rotation failed\n");
         return 1;
     }
 

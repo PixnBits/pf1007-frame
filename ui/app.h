@@ -82,7 +82,11 @@ void pf_app_test_set_clock(int64_t (*now_fn)(void));
 int64_t pf_app_now_ms(void);
 /* Logical portrait. Sets LVGL rotation 0 so layout pixels match the panel.
    Does not write the rotation preference. */
+void pf_app_set_portrait(int on);
+#ifdef PF_TEST
+/* Same call. Tests built with PF_TEST. Not in the frame binary. */
 void pf_app_test_set_portrait(int on);
+#endif
 /* 1 when the live render uses the portrait layout for this screen. */
 int pf_app_test_layout_portrait(const char *screen);
 /* Rotation preference only. Does not rotate the panel or write the file. */
