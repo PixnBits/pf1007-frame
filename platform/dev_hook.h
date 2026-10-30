@@ -6,6 +6,7 @@
 
 /* Dev-build input socket. The frame image does not compile this.
    Socket: $PF_RUN_DIR/dev-hook.sock (the directory passed to start).
+   Where SO_PEERCRED exists, accept closes a peer whose uid is not the euid.
    text is a queue. hold, hold2, fault, seed, and release are dev-hook commands. */
 
 int pf_dev_hook_start(const char *dir);
@@ -115,5 +116,18 @@ int pf_dev_fault_clock_night(void);
    group- or world-writable file. Does not create a missing config directory
    and does not abort the process. */
 int pf_dev_hook_apply_env_seed(void);
+
+#ifdef PF_TEST
+#include <sys/types.h>
+/* NULL uses SO_PEERCRED where it exists. fn returns 0 and writes the uid
+   to check, or -1 to fail the check. Not in the frame binary. */
+void pf_dev_hook_test_set_peer_uid(int (*fn)(uid_t *uid));
+/* 0 keeps the socket default. A positive value is SO_SNDBUF on accept,
+   so a test can fill the send buffer. Not in the frame binary. */
+void pf_dev_hook_test_set_sndbuf(int bytes);
+/* 0 sends each reply at the caller's length. A positive value caps one
+   send() so a test can fill a unix socket. Not in the frame binary. */
+void pf_dev_hook_test_set_send_max(int bytes);
+#endif
 
 #endif
