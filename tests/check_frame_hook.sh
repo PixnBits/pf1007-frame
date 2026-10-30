@@ -96,6 +96,22 @@ lacks() {
         echo "pf_source_live_test_point string in $bin"
         exit 1
     fi
+    # pf_app_test_* is the headless UI hook. Screens, asan, and flow set
+    # PF_TEST. Sim and frame-dev set PF_DEV_HOOK. make frame sets neither.
+    # This block checks the shipped binary only. frame-dev still links the
+    # symbols because platform/dev_input.c calls them.
+    if ! nm -a "$bin" > out/frame-hook-app-nm.txt 2> out/frame-hook-app-nm.err; then
+        echo "nm cannot read $bin"
+        cat out/frame-hook-app-nm.err
+        rm -f out/frame-hook-app-nm.txt out/frame-hook-app-nm.err
+        exit 1
+    fi
+    if grep -q pf_app_test_ out/frame-hook-app-nm.txt; then
+        echo "pf_app_test_ symbol in $bin"
+        rm -f out/frame-hook-app-nm.txt out/frame-hook-app-nm.err
+        exit 1
+    fi
+    rm -f out/frame-hook-app-nm.txt out/frame-hook-app-nm.err
     # The PF_TEST DNS hook used by those host tests must not ship either.
     if nm -a "$bin" 2>/dev/null | grep -q pf_dns_test_ || strings "$bin" | grep -q pf_dns_test_; then
         echo "pf_dns_test_ in $bin"
