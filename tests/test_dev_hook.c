@@ -458,6 +458,59 @@ static int uid_fail(uid_t *uid) {
     return -1;
 }
 
+/* No mono hook. The exec delay sleeps so the pump deadline expires
+   during the action. The client must still read one full reply line. */
+static void test_slow_action_reply(int *n, int *fail, const char *path) {
+    char buf[64];
+    const char *seed = "seed boothold\n";
+    const char *tap = "tap 11 22\n";
+    int fd, nr, taps;
+    int64_t a, b, ms;
+
+    fd = hook_connect(path);
+    CHECK(fd >= 0);
+    if (fd < 0) return;
+    CHECK(set_nonblock(fd) == 0);
+    CHECK(write(fd, seed, strlen(seed)) == (ssize_t)strlen(seed));
+    pf_dev_hook_test_set_exec_delay_ms(1200);
+    a = test_mono_ms();
+    pf_dev_hook_pump();
+    b = test_mono_ms();
+    pf_dev_hook_test_set_exec_delay_ms(0);
+    nr = read_avail(fd, buf, sizeof buf);
+    close(fd);
+    pf_dev_hook_pump();
+    ms = (a < 0 || b < a) ? -1 : b - a;
+    if (nr != 3 || strcmp(buf, "ok\n") != 0)
+        fprintf(stderr, "slow seed reply nr=%d buf=%s ms=%lld\n", nr, buf, (long long)ms);
+    CHECK(nr == 3 && strcmp(buf, "ok\n") == 0);
+    CHECK(ms >= 1100);
+    CHECK(pf_dev_boot_hold() == 1);
+    CHECK(exec_line("release", buf, sizeof buf) == 0);
+    CHECK(pf_dev_boot_hold() == 0);
+
+    taps = g_taps;
+    fd = hook_connect(path);
+    CHECK(fd >= 0);
+    if (fd < 0) return;
+    CHECK(set_nonblock(fd) == 0);
+    CHECK(write(fd, tap, strlen(tap)) == (ssize_t)strlen(tap));
+    pf_dev_hook_test_set_exec_delay_ms(1200);
+    a = test_mono_ms();
+    pf_dev_hook_pump();
+    b = test_mono_ms();
+    pf_dev_hook_test_set_exec_delay_ms(0);
+    nr = read_avail(fd, buf, sizeof buf);
+    close(fd);
+    pf_dev_hook_pump();
+    ms = (a < 0 || b < a) ? -1 : b - a;
+    if (nr != 3 || strcmp(buf, "ok\n") != 0)
+        fprintf(stderr, "slow tap reply nr=%d buf=%s ms=%lld\n", nr, buf, (long long)ms);
+    CHECK(nr == 3 && strcmp(buf, "ok\n") == 0);
+    CHECK(ms >= 1100);
+    CHECK(g_taps == taps + 1 && g_x == 11 && g_y == 22);
+}
+
 static void test_peer_uid(int *n, int *fail, const char *path) {
     char buf[64];
     int fd, taps, nr;
@@ -1141,11 +1194,13 @@ void test_dev_hook(int *n, int *fail) {
     test_pump_reply_cap(n, fail, path);
     test_eintr_deadline(n, fail, path);
     test_pump_slow_reader(n, fail, path);
+    test_slow_action_reply(n, fail, path);
     g_fat_rows = 0;
     g_screen_name = "01-welcome";
     pf_dev_hook_test_set_peer_uid(NULL);
     pf_dev_hook_test_set_sndbuf(0);
     pf_dev_hook_test_set_send_max(0);
+    pf_dev_hook_test_set_exec_delay_ms(0);
     pf_dev_hook_stop();
     rmdir(dir);
     {

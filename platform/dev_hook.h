@@ -128,6 +128,10 @@ void pf_dev_hook_test_set_sndbuf(int bytes);
 /* 0 sends each reply at the caller's length. A positive value caps one
    send() so a test can fill a unix socket. Not in the frame binary. */
 void pf_dev_hook_test_set_send_max(int bytes);
+/* 0 is off. A positive value sleeps that many milliseconds at the start
+   of each pf_dev_hook_exec, so CLOCK_MONOTONIC moves while the action
+   runs. Not in the frame binary. */
+void pf_dev_hook_test_set_exec_delay_ms(int ms);
 #endif
 
 #endif
