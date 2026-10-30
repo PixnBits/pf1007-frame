@@ -28,6 +28,7 @@ PF_FLOWS_HOME_SSID=
 # PF_FLOWS_SYNO_CONF=$PF_FLOWS_PF_DIR/secrets/hil-synology.conf
 # PF_FLOWS_FR_RUN=/tmp/pf1007-run
 # PF_FLOWS_FR_HOOKC=/tmp/hookc
+# PF_FLOWS_UI_USER=pf1007
 # PF_FLOWS_FR_UI=/tmp/pf1007-ui-dev
 # PF_FLOWS_FR_CFG=/tmp/pfcfg
 # PF_FLOWS_FR_DEVLOG=/tmp/pfdev.log

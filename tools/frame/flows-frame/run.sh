@@ -110,6 +110,7 @@ Variables and built-in defaults:
   PF_FLOWS_FR_CONFIG=/config
   PF_FLOWS_FR_PHOTOS=/data/photos
   PF_FLOWS_FR_WPAGEN=/tmp/wpa-gen-lab.sh
+  PF_FLOWS_UI_USER=pf1007
 
 PF_FLOWS_SYNO_CONF is only reported by --print-config. Flows do not read it.
 Secret files are never printed; --print-config shows present, absent, or
@@ -189,6 +190,7 @@ pf_print_config() {
     printf 'PF_FLOWS_REALAP_SH=%s\n' "$PF_FLOWS_REALAP_SH"
     printf 'PF_FLOWS_SERIAL=%s\n' "$PF_FLOWS_SERIAL"
     printf 'PF_FLOWS_SYNO_CONF=%s\n' "$(pf_file_state "$PF_FLOWS_SYNO_CONF")"
+    printf 'PF_FLOWS_UI_USER=%s\n' "$PF_FLOWS_UI_USER"
     printf 'RA_DOWN=%s\n' "${RA_DOWN-}"
     printf 'REALAP=%s\n' "$REALAP"
     printf 'REPO=%s\n' "$REPO"
@@ -229,6 +231,7 @@ _pf_default_order=(
   PF_FLOWS_FR_CONFIG
   PF_FLOWS_FR_PHOTOS
   PF_FLOWS_FR_WPAGEN
+  PF_FLOWS_UI_USER
   TAG
   LOG
   REPO
@@ -258,6 +261,7 @@ _pf_apply_one_default() {
     PF_FLOWS_FR_CONFIG) PF_FLOWS_FR_CONFIG=/config;;
     PF_FLOWS_FR_PHOTOS) PF_FLOWS_FR_PHOTOS=/data/photos;;
     PF_FLOWS_FR_WPAGEN) PF_FLOWS_FR_WPAGEN=/tmp/wpa-gen-lab.sh;;
+    PF_FLOWS_UI_USER) PF_FLOWS_UI_USER=pf1007;;
     TAG) TAG=8052285;;
     LOG) LOG=$PF_FLOWS_LOG_ROOT/flows-$TAG;;
     REPO) REPO=/tmp/pf-test;;
@@ -394,6 +398,7 @@ pf_check_iface PF_FLOWS_FR_IFACE "$PF_FLOWS_FR_IFACE"
 pf_check_ssid PF_FLOWS_LAB_SSID "$PF_FLOWS_LAB_SSID" 0
 pf_check_ssid PF_FLOWS_HOME_SSID "$PF_FLOWS_HOME_SSID" 1
 [ -z "$PF_FLOWS_HOME_SSID" ] || [ "$PF_FLOWS_HOME_SSID" != "$PF_FLOWS_LAB_SSID" ] || pf_die "PF_FLOWS_HOME_SSID must differ from PF_FLOWS_LAB_SSID"
+[[ "$PF_FLOWS_UI_USER" =~ ^[A-Za-z][A-Za-z0-9_-]*$ ]] || pf_die "PF_FLOWS_UI_USER must match ^[A-Za-z][A-Za-z0-9_-]*\$ : $PF_FLOWS_UI_USER"
 _pf_ui_base=${PF_FLOWS_FR_UI%/}
 _pf_ui_base=${_pf_ui_base##*/}
 [ -n "$_pf_ui_base" ] || pf_die "PF_FLOWS_FR_UI has an empty program name"
@@ -479,8 +484,31 @@ fsh() {
 # in-place rewrite of the three run logs (sed -i -E). serial.log is written by pfsh, not by log().
 ra_scrub() { local f; for f in run.log serial.log wifi-guard.log; do [ -f "$LOG/$f" ] && sed -i -E "$REDACT_E" "$LOG/$f"; done; }
 q='"screen":"[^"]*"'; pick() { grep -ao "$q" | tail -1 | cut -d'"' -f4; }
-hk() { fsh "/tmp/hookc $S \"$1\" | grep -q ok || echo HOOKERR; sleep ${2:-0.8}; /tmp/hookc $S query" | tee >(grep -q '^HOOKERR.\?$' && log "hook err: ${1%% *}") | pick; }
-scr() { fsh "/tmp/hookc $S query" | pick; }
+# One word for /bin/sh. An embedded ' is written as '\'' .
+pf_sh_sq() {
+  local s=$1
+  s=${s//\'/\'\\\'\'}
+  printf "'%s'" "$s"
+}
+# hookc as the UI user. accept keeps only that uid, so the root serial shell
+# must su. Each argv is quoted for the serial shell and again for the UI shell.
+pf_hook_sh() {
+  local body="" a
+  body=$(pf_sh_sq "$PF_FLOWS_FR_HOOKC")
+  for a in "$@"; do
+    body+=" $(pf_sh_sq "$a")"
+  done
+  printf 'su -s /bin/sh %s -c %s' "$(pf_sh_sq "$PF_FLOWS_UI_USER")" "$(pf_sh_sq "$body")"
+}
+hk() {
+  local a b
+  a=$(pf_hook_sh "$S" "$1")
+  b=$(pf_hook_sh "$S" query)
+  fsh "$a | grep -q ok || echo HOOKERR
+sleep ${2:-0.8}
+$b" | tee >(grep -q '^HOOKERR.\?$' && log "hook err: ${1%% *}") | pick
+}
+scr() { fsh "$(pf_hook_sh "$S" query)" | pick; }
 # shellcheck disable=SC2053 # $2 is a glob (02*, 05*, 06a*)
 is() { [[ "$1" == $2 || "$1" == $2-* || "$1" == ${2}[dt] || "$1" == ${2}[dt]-* ]]; }
 CUR=""; PORT=0
@@ -496,7 +524,7 @@ want() { local i; for i in $(seq 1 "${2:-5}"); do CUR=$(scr); is "$CUR" "$1" && 
 shot() { fsh "stty -echo; echo __FBINFO__ 800,1280 32 3200 tag=$1 ; head -c 4096000 /dev/fb0 > /tmp/fb0.raw; md5sum /tmp/fb0.raw; echo __FB_BEGIN__; gzip -c /tmp/fb0.raw | base64; rm /tmp/fb0.raw; echo __FB_END__; stty echo" 120 > "$LOG/fbshots/$1.log"
   python3 "$PF_FLOWS_FBSPLIT" "$LOG/fbshots/$1.log" "$LOG/fbshots" >&3 && rm -f "$LOG/fbshots/$1.log"; }
 # PHD (RAM photo dir, /tmp only) + UICWD: fresh empty dir owned by pf1007, also written to /tmp/pfcfg/photo_dir so `seed photo` resolves to it, never /data
-phprep() { case "${PHD:-}" in /tmp/?*) echo "rm -rf $PHD; mkdir -m 700 $PHD; chown pf1007:pf1007 $PHD; echo $PHD > /tmp/pfcfg/photo_dir; chown pf1007:pf1007 /tmp/pfcfg/photo_dir; chmod 600 /tmp/pfcfg/photo_dir;";; esac; }
+phprep() { case "${PHD:-}" in /tmp/?*) echo "rm -rf $PHD; mkdir -m 700 $PHD; chown $PF_FLOWS_UI_USER:$PF_FLOWS_UI_USER $PHD; echo $PHD > /tmp/pfcfg/photo_dir; chown $PF_FLOWS_UI_USER:$PF_FLOWS_UI_USER /tmp/pfcfg/photo_dir; chmod 600 /tmp/pfcfg/photo_dir;";; esac; }
 # A late exit of the old dev UI unlinks the new UI's dev-hook.sock
 # (pf_dev_hook_stop, platform/dev_hook.c:1033). The snippet kills the current
 # pids and polls kill -0 every 0.2 s (10 s, then kill -9 for 3 s). A zombie is
@@ -563,7 +591,7 @@ uikill() {
 # Keep wpa-reapply. Deleting it changes its stat; the watcher then reconfigures from the new /config copy (no lab).
 uistart() {
   local prep
-  fsh "/tmp/hookc $S 'fault clear' >/dev/null 2>&1" 30 >/dev/null || return 1
+  fsh "$(pf_hook_sh "$S" "fault clear") >/dev/null 2>&1" 30 >/dev/null || return 1
   uikill || return 1
   fsh "rm -rf /tmp/pfcfg
 cp -a /config /tmp/pfcfg
@@ -571,23 +599,23 @@ for e in /tmp/pf1007-run/* /tmp/pf1007-run/.[!.]*; do
 [ \"\$e\" = /tmp/pf1007-run/wpa-reapply ] || rm -rf \"\$e\"
 done
 mkdir -p -m 700 /tmp/pf1007-run
-chown pf1007:pf1007 /tmp/pf1007-run
+chown $PF_FLOWS_UI_USER:$PF_FLOWS_UI_USER /tmp/pf1007-run
 chmod 700 /tmp/pf1007-run" 30 >/dev/null || return 1
   prep=$(phprep)
   [ -n "$prep" ] && { fsh "$prep" 30 >/dev/null || return 1; }
   fsh "cd ${UICWD:-/}
-su -s /bin/sh pf1007 -c 'PF_RUN_DIR=/tmp/pf1007-run PF_DEV_SEED=\"${1:-}\" exec /tmp/pf1007-ui-dev --config-dir /tmp/pfcfg --photo-dir ${PHD:-/data/photos} ${2:-}' >> /tmp/pfdev.log 2>&1 < /dev/null &
+su -s /bin/sh $PF_FLOWS_UI_USER -c 'PF_RUN_DIR=/tmp/pf1007-run PF_DEV_SEED=\"${1:-}\" exec /tmp/pf1007-ui-dev --config-dir /tmp/pfcfg --photo-dir ${PHD:-/data/photos} ${2:-}' >> /tmp/pfdev.log 2>&1 < /dev/null &
 sleep 7
-/tmp/hookc $S query" 60 >/dev/null || return 1
+$(pf_hook_sh "$S" query)" 60 >/dev/null || return 1
   PORT=0; CUR=$(scr); log "uistart seed=${1:-none} ${2:-} -> $CUR"; [ -n "$CUR" ]; }
 # fake reboot: stop the UI and start it again on the same /tmp/pfcfg ($1 = seconds before the first query)
 # shellcheck disable=SC2120 # $1 sleep seconds and $2 seed are optional; callers omit them
 uirelaunch() {
   uikill || return 1
   fsh "rm -f /tmp/pf1007-run/priv-*
-su -s /bin/sh pf1007 -c 'PF_RUN_DIR=/tmp/pf1007-run PF_DEV_SEED=\"${2:-}\" exec /tmp/pf1007-ui-dev --config-dir /tmp/pfcfg --photo-dir /data/photos' >> /tmp/pfdev.log 2>&1 < /dev/null &
+su -s /bin/sh $PF_FLOWS_UI_USER -c 'PF_RUN_DIR=/tmp/pf1007-run PF_DEV_SEED=\"${2:-}\" exec /tmp/pf1007-ui-dev --config-dir /tmp/pfcfg --photo-dir /data/photos' >> /tmp/pfdev.log 2>&1 < /dev/null &
 sleep ${1:-7}
-/tmp/hookc $S query" 60 >/dev/null
+$(pf_hook_sh "$S" query)" 60 >/dev/null
   CUR=$(scr); log "relaunch -> $CUR"; }
 # fake the root daemon: ack the UI's next priv-request (RAM run dir only; nothing reboots or powers off)
 privack() { fsh "for i in 1 2 3 4 5 6 7 8; do [ -f /tmp/pf1007-run/priv-request ] && break; sleep 0.5; done; cat /tmp/pf1007-run/priv-request | tr '\\n' ' '; echo; id=\$(sed -n 's/^id=//p' /tmp/pf1007-run/priv-request); printf 'id=%s\\nresult=ok\\n' \$id > /tmp/pf1007-run/priv-ack.t && mv /tmp/pf1007-run/priv-ack.t /tmp/pf1007-run/priv-ack" 30 | grep -a 'verb=' | tail -1; }
@@ -658,7 +686,7 @@ ws_show() {
   printf '%s%s%s\n' "$pre" "$repl" "$after"
 }
 # hold that sends nothing else on serial (the UI blocks in the priv request until privack answers)
-holdq() { local p; CUR=$(scr); p=$(xy "$1") || { WHY="no target $1 on $CUR"; log "$WHY"; return 1; }; fsh "/tmp/hookc $S 'hold $p $2'" >/dev/null; log "hold $1 ($p) $2 ms (no query)"; }
+holdq() { local p; CUR=$(scr); p=$(xy "$1") || { WHY="no target $1 on $CUR"; log "$WHY"; return 1; }; fsh "$(pf_hook_sh "$S" "hold $p $2")" >/dev/null; log "hold $1 ($p) $2 ms (no query)"; }
 WS0=""
 wguard() { local w show; w=$(wsnap); show=$(ws_show "$w"); log "wifi $1: $show"; echo "$(date +%T) $F $1: $show" | redact >> "$LOG/wifi-guard.log"
   [ -z "$w" ] && { echo "!!! WIFI GUARD: no wpa_cli reading ($F $1); stopping" >&2; exit 3; }
@@ -683,6 +711,38 @@ add06a() { settings || return 1; tap set.sources && want "05*" || return 1; tap 
 tbd() { case $1 in F1[6-9]|F2[016]) return 1;; esac; awk -v f="## $1 " 'index($0,f)==1{p=1;next} /^## F/{p=0} p&&/TBD-spec|\[v6\.9\]/{n++} END{exit !n}' "$FL"; }
 pend() { WHY="$1"; return 2; }
 # ---- flows: 0 pass, 1 fail (WHY), 2 pending (WHY)
+# Release, poll for 01-welcome, tap start, then read the burst. Each hookc
+# runs as the UI user. $1 and $2 are the start-button coordinates.
+f02_hook_body() {
+  local x=$1 y=$2 rel qry tapq
+  rel=$(pf_hook_sh "$S" release)
+  qry=$(pf_hook_sh "$S" query)
+  tapq=$(pf_hook_sh "$S" "tap $x $y")
+  cat <<EOF
+$rel
+i=0
+r=
+while [ "\$i" -lt 150 ]; do
+r=\$( $qry )
+printf '%s\n' "\$r"
+printf '%s\n' "\$r" | grep -q '"screen":"01-welcome"' && break
+sleep 0.1
+i=\$((i+1))
+done
+ok=0
+printf '%s\n' "\$r" | grep -q '"screen":"01-welcome"' && ok=1
+[ "\$ok" = 1 ] && echo F02""POST
+[ "\$ok" = 1 ] && $tapq
+k=0
+while [ "\$k" -lt 20 ]; do
+[ "\$ok" = 1 ] && $qry
+[ "\$ok" = 1 ] && sleep 0.15
+k=\$((k+1))
+done
+[ "\$ok" = 0 ] && echo F02""NO01
+unset i r ok k
+EOF
+}
 # F02 (R23): step 1 02-looking optional (list may fill first); step 2 scanning optional; step 3 list stays off -scanning; step 6 rescan may show -scanning then exact 02-wifi-list; 7-9 secured pf-test-net row; empty hook query fails at once
 f_F02() {
   # Boothold keeps the boot splash up so a passive pass should not have run, but
@@ -710,34 +770,7 @@ f_F02() {
     ''|*[!0-9]*) WHY="no target start on $CUR (xy '$p')"; log "$WHY"; return 1;;
   esac
   log "start xy $x $y (no query)"
-  body=$(cat <<'EOF'
-/tmp/hookc @SOCK@ release
-i=0
-r=
-while [ "$i" -lt 150 ]; do
-r=$(/tmp/hookc @SOCK@ query)
-printf '%s\n' "$r"
-printf '%s\n' "$r" | grep -q '"screen":"01-welcome"' && break
-sleep 0.1
-i=$((i+1))
-done
-ok=0
-printf '%s\n' "$r" | grep -q '"screen":"01-welcome"' && ok=1
-[ "$ok" = 1 ] && echo F02""POST
-[ "$ok" = 1 ] && /tmp/hookc @SOCK@ "tap @X@ @Y@"
-k=0
-while [ "$k" -lt 20 ]; do
-[ "$ok" = 1 ] && /tmp/hookc @SOCK@ query
-[ "$ok" = 1 ] && sleep 0.15
-k=$((k+1))
-done
-[ "$ok" = 0 ] && echo F02""NO01
-unset i r ok k
-EOF
-)
-  body=${body//@SOCK@/$S}
-  body=${body//@X@/$x}
-  body=${body//@Y@/$y}
+  body=$(f02_hook_body "$x" "$y")
   out=$(fsh "$body" 60) || { WHY="fsh release/tap failed"; log "$WHY"; return 1; }
   case "$out" in
     *F02NO01*) WHY="release did not reach 01-welcome"; log "$WHY"; return 1;;
@@ -854,7 +887,7 @@ SCAN="fault wifi secured pf-test-net"
 # a2aaa59 hook: `fault wifi secured <ssid>` = one visible WPA2 row; `query` on 02/36 adds "wifi":[{"i":0,"ssid":"..","sec":1}] (display order).
 NETSSID=pf-test-net
 # netidx SSID: row index of SSID from the query "wifi" list (empty if absent)
-netidx() { fsh "/tmp/hookc $S query" | grep -ao '"i":[0-9]*,"ssid":"[^"]*"' | awk -F'"' -v s="$1" '$6==s{sub(/^:/,"",$3); sub(/,$/,"",$3); print $3; exit}'; }  # aic-port: tolerate truncated query JSON
+netidx() { fsh "$(pf_hook_sh "$S" query)" | grep -ao '"i":[0-9]*,"ssid":"[^"]*"' | awk -F'"' -v s="$1" '$6==s{sub(/^:/,"",$3); sub(/,$/,"",$3); print $3; exit}'; }  # aic-port: tolerate truncated query JSON
 # netrow [SSID]: tap the row whose ssid matches (default $NETSSID); 03 expected for a secured row
 netrow() { local s=${1:-$NETSSID} i; i=$(netidx "$s"); [ -n "$i" ] || { CUR=$(scr); WHY="no wifi row ssid=$s on $CUR"; log "$WHY"; return 1; }; log "row ssid=$s -> net[$i]"; tap "net[$i]" 1.5; }
 # sec: tap the pf-test-net (REALAP: pf1007-lab) row by query ssid; ok if 03 opens
@@ -970,7 +1003,7 @@ RA_UNSAVE
   # Exact lab ssid_hex (snapshot value is x then hex), and wpa_state=COMPLETED.
   ra_onlab() { ws_is lab "$1" && case " $1 " in *" wpa_state=COMPLETED "*) return 0;; esac; return 1; }
   # i, ssid, sec from query "wifi" (netidx's truncated-JSON grep, plus sec)
-  ra_wifi_rows() { fsh "/tmp/hookc $S query" | grep -ao '"i":[0-9]*,"ssid":"[^"]*","sec":[01]' | awk -F'"' '{
+  ra_wifi_rows() { fsh "$(pf_hook_sh "$S" query)" | grep -ao '"i":[0-9]*,"ssid":"[^"]*","sec":[01]' | awk -F'"' '{
       i=$3; sub(/^:/,"",i); sub(/,$/,"",i); sec=$9; sub(/^:/,"",sec); printf "%s\t%s\t%s\n", i, $6, sec}'; }
   ra_other() { local i ssid sec
     while IFS=$'\t' read -r i ssid sec; do
@@ -1241,21 +1274,31 @@ f_F11() { uistart || return 1; key long; want 12 || return 1; tap pm.restart 0.3
 f_F21() { uistart || return 1; settings || return 1; tap page.next; want 30p2 || return 1; tap set.power; want 35 || return 1
   tap back; want 30p2 || return 1; tap set.power; want 35 || return 1; holdq rr.off 2200 || return 1; local v; v=$(privack); log "priv: $v"
   grep -q 'verb=poweroff' <<<"$v" || { WHY="rr.off 2 s hold wrote no poweroff request ($v)"; return 1; }; }
-f_F28() { uistart || return 1; fsh "mkdir -p /tmp/pfcfg/ui; printf 'valid=1\\nslot=b\\n' > /tmp/pfcfg/ui/other_slot; chown -R pf1007:pf1007 /tmp/pfcfg/ui" >/dev/null
-  # the splash drops a recovery hold that is still running 15 s after the splash began, so the hold starts as soon as the socket is up
-  uikill || return 1
-  fsh "rm -rf /tmp/pf1007-run/priv-* /tmp/pf28ph
+# Boot-hold snippet for F28. hookc runs as the UI user. Paths stay the
+# default literals so fsh can rewrite them.
+f28_boot_script() {
+  local qry hold
+  qry=$(pf_hook_sh "$S" query)
+  hold=$(pf_hook_sh "$S" "hold2 640 399 700 420 10400")
+  cat <<EOF
+rm -rf /tmp/pf1007-run/priv-* /tmp/pf28ph
 mkdir /tmp/pf28ph
-chown pf1007 /tmp/pf28ph
-su -s /bin/sh pf1007 -c 'PF_RUN_DIR=/tmp/pf1007-run PF_DEV_SEED=boothold exec /tmp/pf1007-ui-dev --config-dir /tmp/pfcfg --photo-dir /tmp/pf28ph' >> /tmp/pfdev.log 2>&1 < /dev/null &
+chown $PF_FLOWS_UI_USER /tmp/pf28ph
+su -s /bin/sh $PF_FLOWS_UI_USER -c 'PF_RUN_DIR=/tmp/pf1007-run PF_DEV_SEED=boothold exec /tmp/pf1007-ui-dev --config-dir /tmp/pfcfg --photo-dir /tmp/pf28ph' >> /tmp/pfdev.log 2>&1 < /dev/null &
 for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
-[ -S $S ] && /tmp/hookc $S query | grep -q B1 && break
+[ -S $S ] && $qry | grep -q B1 && break
 sleep 0.2
 done
-/tmp/hookc $S query
-/tmp/hookc $S 'hold2 640 399 700 420 10400'
+$qry
+$hold
 sleep 11
-/tmp/hookc $S query" 60 | grep -ao "$q" | tr '\n' ' ' >&3; echo >&3
+$qry
+EOF
+}
+f_F28() { uistart || return 1; fsh "mkdir -p /tmp/pfcfg/ui; printf 'valid=1\\nslot=b\\n' > /tmp/pfcfg/ui/other_slot; chown -R $PF_FLOWS_UI_USER:$PF_FLOWS_UI_USER /tmp/pfcfg/ui" >/dev/null
+  # the splash drops a recovery hold that is still running 15 s after the splash began, so the hold starts as soon as the socket is up
+  uikill || return 1
+  fsh "$(f28_boot_script)" 60 | grep -ao "$q" | tr '\n' ' ' >&3; echo >&3
   CUR=$(scr); log "boot hold -> $CUR"; want 11 5 || { WHY="B1 10 s two-finger hold -> $CUR (spec 11)"; return 1; }
   # boot-path rollback is in place on 11 (11v copy, same screen id). The photo dir is a RAM dir, so a reset path could not touch /data.
   tap rec.prev; want "11*" || return 1; holdq prev.hold 2200 || return 1; local v; v=$(privack); log "priv: $v"
@@ -1277,6 +1320,30 @@ declare -A WHYP=(
  [F04]="wrong-password join would disturb live Wi-Fi"
  [F11]="reboots the frame" [F12]="factory reset wipes Wi-Fi" [F14]="changes network: wipes Wi-Fi" [F16]="v6.9 (38) not built" [F17]="TBD-spec; rotation changes hook layout"
  [F18]="v6.9 (37) not built" [F19]="v6.9 not built" [F20]="30p2 not built" [F21]="30p2 not built" [F28]="boot-hold recovery: hardware boot path" )
+# Host test only (PF_FLOWS_HOOK_PROBE=1). One sample of each hook client,
+# then ONLY skips the flows. The exit fault clear below still runs.
+pf_flows_hook_probe() {
+  local nasty=${PF_FLOWS_HOOK_PROBE_ARG:-}
+  if [ -z "$nasty" ]; then
+    nasty='a'"'"'b"c;$(id)'
+  fi
+  hk "$nasty" 0 >/dev/null || true
+  scr >/dev/null || true
+  holdq start 15 || true
+  uistart || true
+  uirelaunch 0 || true
+  netidx pf-test-net >/dev/null || true
+  fsh "$(f02_hook_body 10 20)" 60 >/dev/null || true
+  fsh "$(f28_boot_script)" 60 >/dev/null || true
+  if declare -F ra_wifi_rows >/dev/null 2>&1; then
+    ra_wifi_rows >/dev/null || true
+  fi
+  return 0
+}
+if [ "${PF_FLOWS_HOOK_PROBE:-}" = 1 ]; then
+  pf_flows_hook_probe
+  ONLY=ZZZ
+fi
 KNOWN=$(awk '/^F[0-9][0-9]/{print $1}' "$KF"); kn() { grep -qx "$1" <<<"$KNOWN"; }
 np=0; nm=0; nk=0; nu=0; nf=0; UNEXP=""
 for n in $(seq -w 1 28); do
@@ -1309,10 +1376,10 @@ for n in $(seq -w 1 28); do
   elif [ "$r" = 2 ]; then nm=$((nm+1)); echo "$F PENDING ($WHY)" | redact
   elif kn "$F"; then nk=$((nk+1)); echo "$F KNOWN-FAILING ($WHY)" | redact
   else nf=$((nf+1)); echo "$F FAIL ($WHY)" | redact; shot "$F"; fi
-  [ "$wf" = 1 ] && [ "$ran" = 1 ] && { fsh "/tmp/hookc $S 'fault clear'" >/dev/null; wguard after; }
+  [ "$wf" = 1 ] && [ "$ran" = 1 ] && { fsh "$(pf_hook_sh "$S" "fault clear")" >/dev/null; wguard after; }
   log "$F r=$r $WHY"
 done
-fsh "/tmp/hookc $S 'fault clear'" >/dev/null; log "fault clear (exit)"
+fsh "$(pf_hook_sh "$S" "fault clear")" >/dev/null; log "fault clear (exit)"
 [ -n "$UNEXP" ] && echo "!!! KNOWN-FAILING FLOWS NOW PASS:$UNEXP !!!" | redact
 echo "flows: $np pass, $nm pending, $nk known-failing, $nu unexpected-pass, $nf fail" | redact
 # shellcheck disable=SC2015 # both arms only print the verdict; the following test is the exit status

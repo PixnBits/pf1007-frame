@@ -2,9 +2,13 @@
 
 On-frame runner for `docs/flows/FLOWS.md`. `run.sh` starts a fresh dev UI on a RAM copy of the frame config, drives each flow through the dev-hook socket, and prints one result line per flow. With the built-in defaults, the text sent to the frame matches the original runner.
 
+`run.sh` sha256 `e00c5baebcb6e12919b4bd3ac635650f5ec12e663800394fef60aee0aebb5751`.
+
 ## Safety
 
 Frame config, seeds, and app writes stay in RAM (`/tmp/pfcfg` by default). The known-failing list is read only. Each line sent to the frame must be under 550 characters. `redact` runs on log and echo output. Wi-Fi passwords are typed only through the on-screen keyboard, via the hook command `text`.
+
+The dev hook accepts a client only when the peer uid is the UI uid. Every `hookc` command is `su -s /bin/sh` as `PF_FLOWS_UI_USER` (default `pf1007`). That is the account the dev UI runs as.
 
 `REALAP=1` joins only `PF_FLOWS_LAB_SSID`. The frame stays on that SSID. The runner does not rejoin a household network and does not restore Wi-Fi afterwards. `PF_FLOWS_HOME_SSID`, when set, is only a pre-run guard exception and is refused as a join target. Empty means the guard accepts only the lab SSID.
 
@@ -96,6 +100,7 @@ A test reconfigure can never associate to a non-lab network.
 | `PF_FLOWS_FR_CONFIG` | `/config` |
 | `PF_FLOWS_FR_PHOTOS` | `/data/photos` |
 | `PF_FLOWS_FR_WPAGEN` | `/tmp/wpa-gen-lab.sh` |
+| `PF_FLOWS_UI_USER` | `pf1007` |
 
 `--help` prints the same list. Frame paths must match `^/[A-Za-z0-9._/-]+$`, the interface `^[A-Za-z0-9._-]+$`, and an SSID `^[A-Za-z0-9 _.-]{1,32}$` with no leading or trailing space.
 
