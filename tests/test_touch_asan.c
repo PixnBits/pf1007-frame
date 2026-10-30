@@ -5492,6 +5492,21 @@ static int slide_up(void) {
     return -1;
 }
 
+/* Steady means every 250 ms sample. A 1500 ms jump is a gap. */
+static void idle_through(int64_t end) {
+    int64_t t = g_ms;
+    if (t >= end) return;
+    while (t + 250 < end) {
+        t += 250;
+        g_ms = t;
+        pf_app_idle();
+        lv_timer_handler();
+    }
+    g_ms = end;
+    pf_app_idle();
+    lv_timer_handler();
+}
+
 static int auto_rotation(int *inited) {
     char cfg[] = "/tmp/pf1007-asan-rot-XXXXXX";
     char photos[] = "/tmp/pf1007-asan-rotp-XXXXXX";
@@ -5552,13 +5567,9 @@ static int auto_rotation(int *inited) {
     device_turn();
     t0 = g_ms;
     ACHECK("auto_no_switch_finger_down", pose_is(0));
-    g_ms = t0 + 1499;
-    pf_app_idle();
-    lv_timer_handler();
+    idle_through(t0 + 1499);
     ACHECK("auto_no_switch_finger_down", pose_is(0));
-    g_ms = t0 + 1500;
-    pf_app_idle();
-    lv_timer_handler();
+    idle_through(t0 + 1500);
     ACHECK("auto_no_switch_finger_down", pose_is(1));
 
     /* Relaunch from -X so settle cannot turn the picture. */
@@ -5584,13 +5595,9 @@ static int auto_rotation(int *inited) {
     lv_timer_handler();
     t0 = g_ms;
     ACHECK("auto_boot_enabled", pose_is(0) && orient_is("enabled=1\nfixed=R0\n"));
-    g_ms = t0 + 1499;
-    pf_app_idle();
-    lv_timer_handler();
+    idle_through(t0 + 1499);
     ACHECK("auto_boot_enabled", pose_is(0));
-    g_ms = t0 + 1500;
-    pf_app_idle();
-    lv_timer_handler();
+    idle_through(t0 + 1500);
     ACHECK("auto_boot_enabled", pose_is(1) && orient_is("enabled=1\nfixed=R0\n"));
     rc = 0;
 done:
@@ -5645,13 +5652,9 @@ static int auto_app_rotation(int *inited) {
     pf_app_idle();
     lv_timer_handler();
     RCHECK("auto_app_neg_y_portrait", pose_is(0));
-    g_ms = t0 + 1499;
-    pf_app_idle();
-    lv_timer_handler();
+    idle_through(t0 + 1499);
     RCHECK("auto_app_neg_y_portrait", pose_is(0));
-    g_ms = t0 + 1500;
-    pf_app_idle();
-    lv_timer_handler();
+    idle_through(t0 + 1500);
     RCHECK("auto_app_neg_y_portrait", pose_is(1));
 
     if (rot_set_raw("-1000\n", "0\n", "0\n") != 0) goto fail;
@@ -5661,13 +5664,9 @@ static int auto_app_rotation(int *inited) {
     pf_app_idle();
     lv_timer_handler();
     RCHECK("auto_app_neg_x_landscape", pose_is(1));
-    g_ms = t0 + 1499;
-    pf_app_idle();
-    lv_timer_handler();
+    idle_through(t0 + 1499);
     RCHECK("auto_app_neg_x_landscape", pose_is(1));
-    g_ms = t0 + 1500;
-    pf_app_idle();
-    lv_timer_handler();
+    idle_through(t0 + 1500);
     RCHECK("auto_app_neg_x_landscape", pose_is(0));
 
     if (rot_set_raw("-1000\n", "0\n", "0\n") != 0) goto fail;
@@ -5685,13 +5684,9 @@ static int auto_app_rotation(int *inited) {
     device_turn();
     RCHECK("auto_app_finger_blocks", pose_is(0));
     t0 = g_ms;
-    g_ms = t0 + 1499;
-    pf_app_idle();
-    lv_timer_handler();
+    idle_through(t0 + 1499);
     RCHECK("auto_app_finger_blocks", pose_is(0));
-    g_ms = t0 + 1500;
-    pf_app_idle();
-    lv_timer_handler();
+    idle_through(t0 + 1500);
     RCHECK("auto_app_finger_blocks", pose_is(1));
     goto done;
 fail:

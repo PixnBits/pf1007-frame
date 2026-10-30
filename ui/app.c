@@ -5602,6 +5602,9 @@ int pf_app_test_quiet(void) {
     if (pf_show_loading(g_photos, now_ms())) return 0;
     if (pf_show_frame(g_photos, &px, &w, &h, &st) != 0) return 0;
     if (pf_show_scratch_held(g_photos)) return 0;
+    /* Requested, but the worker has not taken scratch yet. Settling in
+       that gap makes the next swipe miss the neighbour cache. */
+    if (pf_show_inflight(g_photos)) return 0;
     if (pf_app_next_ms() < 1000) return 0;
     return 1;
 }

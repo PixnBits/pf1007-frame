@@ -6,6 +6,14 @@
 set -eu
 cd "$(dirname "$0")/.."
 
+# The only mention is the PF_TEST alias. accel_poll and write_orient call
+# pf_app_set_portrait. A second mention is a production call.
+test_set=$(grep -c pf_app_test_set_portrait ui/app.c || true)
+if [ "$test_set" != 1 ] || ! grep -q 'void pf_app_test_set_portrait' ui/app.c; then
+    echo "pf_app_test_set_portrait is called from ui/app.c"
+    exit 1
+fi
+
 if make -s print-frame-srcs | grep -E '(^|/)dev_hook.*\.c$|(^|/)dev_input\.c$' >/dev/null; then
     echo "dev hook source is in FRAME_SRCS"
     exit 1
@@ -108,6 +116,14 @@ lacks() {
     fi
     if grep -q pf_app_test_ out/frame-hook-app-nm.txt; then
         echo "pf_app_test_ symbol in $bin"
+        rm -f out/frame-hook-app-nm.txt out/frame-hook-app-nm.err
+        exit 1
+    fi
+    # accel_poll and write_orient call this. A missing text symbol means
+    # the shipping link used the test alias or dropped the setter.
+    if ! awk '$NF == "pf_app_set_portrait" && ($(NF-1) == "T" || $(NF-1) == "t") { found = 1 } END { exit found ? 0 : 1 }' \
+            out/frame-hook-app-nm.txt; then
+        echo "pf_app_set_portrait missing from $bin"
         rm -f out/frame-hook-app-nm.txt out/frame-hook-app-nm.err
         exit 1
     fi

@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #define EXPECT(name, cond) do { \
@@ -21,6 +22,7 @@
 
 static int write_file(const char *path, const char *body);
 static int write_file_at(const char *dir, const char *name, const char *body);
+static int unlinkat_scale(const char *dir, const char *name);
 static int ensure_dir(const char *path);
 static int ensure_dir_join(const char *root, const char *name);
 
@@ -285,6 +287,14 @@ static void test_rescan(int *n, int *fail) {
     EXPECT("accel_rescan_limit", pf_accel_read(&x, &y, &z) != 0);
     EXPECT("accel_rescan_limit", pf_accel_present() == 0);
     EXPECT("accel_rescan_limit", pf_accel_read(&x, &y, &z) != 0);
+    {
+        struct timespec ts;
+        ts.tv_sec = 3;
+        ts.tv_nsec = 200000000;
+        nanosleep(&ts, NULL);
+    }
+    x = y = z = 7;
+    EXPECT("accel_rescan_after", pf_accel_read(&x, &y, &z) == 0 && x == -111 && y == 3 && z == 4);
     clear_root();
 }
 
@@ -309,6 +319,11 @@ static void test_garbage(int *n, int *fail) {
         EXPECT("accel_garbage", pf_accel_present() == 1);
         EXPECT("accel_garbage", pf_accel_read(&x, &y, &z) != 0);
     }
+    /* A bad integer stays on the cached device. The next poll can succeed
+       without the 3 s rescan backoff. */
+    EXPECT("accel_garbage", write_file_at(dir, "in_accel_x_raw", "-1000\n") == 0);
+    x = y = z = 7;
+    EXPECT("accel_garbage", pf_accel_read(&x, &y, &z) == 0 && x == -1000 && y == 0 && z == 0);
     clear_root();
 }
 
@@ -361,6 +376,14 @@ static void test_symlink(int *n, int *fail) {
     snprintf(linkpath, sizeof linkpath, "%s/iio:device0", devs);
     EXPECT("accel_symlink", lstat(linkpath, &st) == 0 && S_ISLNK(st.st_mode));
     EXPECT("accel_symlink", lstat(dir, &st) == 0 && S_ISDIR(st.st_mode));
+    {
+        char got[160];
+        ssize_t ln = readlink(linkpath, got, sizeof got - 1);
+        if (ln < 0) ln = 0;
+        got[ln] = 0;
+        /* From bus/iio/devices, three ".." is <root>, then devices/. */
+        EXPECT("accel_symlink", strcmp(got, "../../../devices/platform/iio:device0") == 0);
+    }
     pf_accel_set_root(root);
     EXPECT("accel_symlink", pf_accel_present() == 1);
     EXPECT("accel_symlink", pf_accel_read(&x, &y, &z) == 0 && x == -1000 && y == 0 && z == 0);
@@ -483,6 +506,18 @@ static int cand(int x, int y, int z, int *r90) {
     return pf_accel_candidate(x, y, z, r90);
 }
 
+/* 1 if any sample in [t0, t1] switches. Steps of 250 ms, then t1. */
+static int feed_every(pf_accel_cls_t *c, int x, int y, int z,
+                      int64_t t0, int64_t t1, int blocked) {
+    int64_t t;
+    int sw = 0;
+    for (t = t0; t < t1; t += 250) {
+        if (pf_accel_cls_feed(c, x, y, z, t, blocked)) sw = 1;
+    }
+    if (pf_accel_cls_feed(c, x, y, z, t1, blocked)) sw = 1;
+    return sw;
+}
+
 static void test_cls(int *n, int *fail) {
     pf_accel_cls_t c;
     int r90 = -1;
@@ -500,10 +535,9 @@ static void test_cls(int *n, int *fail) {
     EXPECT("accel_cls_flat", cand(100, -200, 1000, &r90) == 0);
     EXPECT("accel_cls_flat", cand(0, 0, -1000, &r90) == 0);
     pf_accel_cls_init(&c, 0);
-    EXPECT("accel_cls_flat", pf_accel_cls_feed(&c, 0, -1000, 0, 0, 0) == 0);
+    EXPECT("accel_cls_flat", feed_every(&c, 0, -1000, 0, 0, 1000, 0) == 0);
     EXPECT("accel_cls_flat", pf_accel_cls_feed(&c, 100, 0, 1000, 1000, 0) == 0 && c.cand_valid == 0);
-    EXPECT("accel_cls_flat", pf_accel_cls_feed(&c, 0, -1000, 0, 1000, 0) == 0 && c.pose_r90 == 0);
-    EXPECT("accel_cls_flat", pf_accel_cls_feed(&c, 0, -1000, 0, 2499, 0) == 0);
+    EXPECT("accel_cls_flat", feed_every(&c, 0, -1000, 0, 1000, 2499, 0) == 0 && c.pose_r90 == 0);
     EXPECT("accel_cls_flat", pf_accel_cls_feed(&c, 0, -1000, 0, 2500, 0) == 1 && c.pose_r90 == 1);
     EXPECT("accel_cls_ambiguous", cand(-799, -600, 0, &r90) == 0);
     EXPECT("accel_cls_ambiguous", cand(-1000, -1000, 0, &r90) == 0);
@@ -511,21 +545,136 @@ static void test_cls(int *n, int *fail) {
     EXPECT("accel_cls_below", cand(-599, 0, 0, &r90) == 0);
     EXPECT("accel_cls_below", cand(0, 599, 0, &r90) == 0);
     pf_accel_cls_init(&c, 0);
-    EXPECT("accel_cls_debounce_short", pf_accel_cls_feed(&c, 0, -1020, 0, 1000, 0) == 0);
-    EXPECT("accel_cls_debounce_short", pf_accel_cls_feed(&c, 0, -1020, 0, 1500, 0) == 0);
-    EXPECT("accel_cls_debounce_short", pf_accel_cls_feed(&c, 0, -1020, 0, 2499, 0) == 0 && c.pose_r90 == 0);
-    pf_accel_cls_init(&c, 0);
-    EXPECT("accel_cls_debounce_met", pf_accel_cls_feed(&c, 0, -1020, 0, 1000, 0) == 0);
+    EXPECT("accel_cls_debounce_short", feed_every(&c, 0, -1020, 0, 1000, 2499, 0) == 0 && c.pose_r90 == 0);
     EXPECT("accel_cls_debounce_met", pf_accel_cls_feed(&c, 0, -1020, 0, 2500, 0) == 1 && c.pose_r90 == 1);
+    pf_accel_cls_init(&c, 0);
+    EXPECT("accel_cls_sparse", pf_accel_cls_feed(&c, 0, -1020, 0, 1000, 0) == 0);
+    EXPECT("accel_cls_sparse", pf_accel_cls_feed(&c, 0, -1020, 0, 2500, 0) == 0 && c.pose_r90 == 0);
+    EXPECT("accel_cls_sparse", feed_every(&c, 0, -1020, 0, 2500, 4000, 0) == 1 && c.pose_r90 == 1);
+    pf_accel_cls_init(&c, 0);
+    EXPECT("accel_cls_window", feed_every(&c, 0, -1020, 0, 0, 1000, 0) == 0);
+    EXPECT("accel_cls_window", pf_accel_cls_feed(&c, 100, 0, 1000, 1250, 0) == 0 && c.cand_valid == 0);
+    EXPECT("accel_cls_window", pf_accel_cls_feed(&c, 0, -1020, 0, 1250, 0) == 0);
+    EXPECT("accel_cls_window", pf_accel_cls_feed(&c, 0, -1020, 0, 2750, 0) == 0 && c.pose_r90 == 0);
+    EXPECT("accel_cls_window", feed_every(&c, 0, -1020, 0, 2750, 4250, 0) == 1 && c.pose_r90 == 1);
     pf_accel_cls_init(&c, 1);
-    EXPECT("accel_cls_neg_x", pf_accel_cls_feed(&c, -1000, 0, 0, 0, 0) == 0 && c.pose_r90 == 1);
-    EXPECT("accel_cls_neg_x", pf_accel_cls_feed(&c, -1000, 0, 0, 1500, 0) == 1 && c.pose_r90 == 0);
+    EXPECT("accel_cls_neg_x", feed_every(&c, -1000, 0, 0, 0, 1500, 0) == 1 && c.pose_r90 == 0);
     pf_accel_cls_init(&c, 0);
     EXPECT("accel_cls_blocked", pf_accel_cls_feed(&c, 0, -1020, 0, 0, 0) == 0);
     EXPECT("accel_cls_blocked", pf_accel_cls_feed(&c, 0, -1020, 0, 5000, 1) == 0 && c.pose_r90 == 0 && c.cand_valid == 0);
-    EXPECT("accel_cls_blocked", pf_accel_cls_feed(&c, 0, -1020, 0, 5000, 0) == 0 && c.pose_r90 == 0);
-    EXPECT("accel_cls_blocked", pf_accel_cls_feed(&c, 0, -1020, 0, 6499, 0) == 0 && c.pose_r90 == 0);
+    EXPECT("accel_cls_blocked", feed_every(&c, 0, -1020, 0, 5000, 6499, 0) == 0 && c.pose_r90 == 0);
     EXPECT("accel_cls_blocked", pf_accel_cls_feed(&c, 0, -1020, 0, 6500, 0) == 1 && c.pose_r90 == 1);
+}
+
+static void test_parse(int *n, int *fail) {
+    char root[] = "/tmp/pf1007-accel-par-XXXXXX";
+    char devs[640], dir[700];
+    int x, y, z;
+    const char *good[] = {"-0\n", "+1000\n", "0100\n", "1000\r\n"};
+    const int want[] = {0, 1000, 100, 1000};
+    size_t i;
+    if (!mkdtemp(root) || devices_dir(root, devs, sizeof devs) != 0 ||
+        make_dev(devs, "iio:device0", "sc7a20\n", "0\n", "0\n", "0\n", dir, sizeof dir) != 0) {
+        EXPECT("accel_parse", 0);
+        return;
+    }
+    pf_accel_set_root(root);
+    for (i = 0; i < sizeof good / sizeof good[0]; i++) {
+        x = y = z = 7;
+        if (write_file_at(dir, "in_accel_x_raw", good[i]) != 0) {
+            EXPECT("accel_parse", 0);
+            break;
+        }
+        EXPECT("accel_parse", pf_accel_read(&x, &y, &z) == 0 && x == want[i]);
+    }
+    EXPECT("accel_parse", write_file_at(dir, "in_accel_x_raw", "9223372036854775808\n") == 0);
+    x = 7;
+    EXPECT("accel_parse", pf_accel_read(&x, &y, &z) != 0);
+    clear_root();
+}
+
+static void test_scale(int *n, int *fail) {
+    char root[] = "/tmp/pf1007-accel-scl-XXXXXX";
+    char devs[640], dir[700], raw[800];
+    int x = 0, y = 0, z = 0;
+    int r90 = -1;
+    struct stat st;
+    if (!mkdtemp(root) || devices_dir(root, devs, sizeof devs) != 0 ||
+        make_dev(devs, "iio:device0", "sc7a20\n", "-1000\n", "0\n", "0\n", dir, sizeof dir) != 0) {
+        EXPECT("accel_scale_2g", 0);
+        return;
+    }
+    pf_accel_set_root(root);
+    EXPECT("accel_scale_2g", pf_accel_read(&x, &y, &z) == 0 && x == -1000);
+    EXPECT("accel_scale_2g", write_file_at(dir, "in_accel_scale", "0.00980665\n") == 0);
+    EXPECT("accel_scale_2g", pf_accel_read(&x, &y, &z) == 0 && x == -1000 && y == 0 && z == 0);
+    EXPECT("accel_scale_2g", cand(x, y, z, &r90) == 1 && r90 == 0);
+    EXPECT("accel_scale_4g", write_file_at(dir, "in_accel_scale", "0.0196133\n") == 0);
+    EXPECT("accel_scale_4g", write_file_at(dir, "in_accel_x_raw", "-500\n") == 0);
+    EXPECT("accel_scale_4g", pf_accel_read(&x, &y, &z) == 0 && x == -1000);
+    EXPECT("accel_scale_4g", cand(x, y, z, &r90) == 1 && r90 == 0);
+    EXPECT("accel_scale_4g", write_file_at(dir, "in_accel_x_raw", "-300\n") == 0);
+    EXPECT("accel_scale_4g", pf_accel_read(&x, &y, &z) == 0 && x == -600);
+    EXPECT("accel_scale_4g", cand(x, y, z, &r90) == 1 && r90 == 0);
+    EXPECT("accel_scale_4g", write_file_at(dir, "in_accel_x_raw", "-299\n") == 0);
+    EXPECT("accel_scale_4g", pf_accel_read(&x, &y, &z) == 0 && x == -598);
+    EXPECT("accel_scale_4g", cand(x, y, z, &r90) == 0);
+    EXPECT("accel_scale_axis", write_file_at(dir, "in_accel_scale", "0.00980665\n") == 0);
+    EXPECT("accel_scale_axis", write_file_at(dir, "in_accel_x_scale", "0.0196133\n") == 0);
+    EXPECT("accel_scale_axis", write_file_at(dir, "in_accel_x_raw", "-300\n") == 0);
+    EXPECT("accel_scale_axis", pf_accel_read(&x, &y, &z) == 0 && x == -600 && y == 0);
+    EXPECT("accel_scale_axis", cand(x, y, z, &r90) == 1 && r90 == 0);
+    EXPECT("accel_scale_axis", write_file_at(dir, "in_accel_y_scale", "0.0196133\r\n") == 0);
+    EXPECT("accel_scale_axis", write_file_at(dir, "in_accel_x_raw", "0\n") == 0);
+    EXPECT("accel_scale_axis", write_file_at(dir, "in_accel_y_raw", "-300\n") == 0);
+    EXPECT("accel_scale_axis", pf_accel_read(&x, &y, &z) == 0 && x == 0 && y == -600);
+    EXPECT("accel_scale_axis", cand(x, y, z, &r90) == 1 && r90 == 1);
+    EXPECT("accel_scale_junk", write_file_at(dir, "in_accel_scale", "nope\n") == 0);
+    EXPECT("accel_scale_junk", unlinkat_scale(dir, "in_accel_x_scale") == 0);
+    EXPECT("accel_scale_junk", unlinkat_scale(dir, "in_accel_y_scale") == 0);
+    x = 7;
+    EXPECT("accel_scale_junk", pf_accel_read(&x, &y, &z) != 0);
+    EXPECT("accel_scale_junk", pf_accel_present() == 1);
+    if (snprintf(raw, sizeof raw, "%s/in_accel_scale", dir) >= (int)sizeof raw ||
+        unlink(raw) != 0 ||
+        write_file_at(dir, "scale.real", "0.00980665\n") != 0 ||
+        symlink("scale.real", raw) != 0) {
+        EXPECT("accel_scale_link", 0);
+        clear_root();
+        return;
+    }
+    EXPECT("accel_scale_link", lstat(raw, &st) == 0 && S_ISLNK(st.st_mode));
+    EXPECT("accel_scale_link", pf_accel_read(&x, &y, &z) != 0);
+    clear_root();
+}
+
+static int unlinkat_scale(const char *dir, const char *name) {
+    char path[800];
+    if (snprintf(path, sizeof path, "%s/%s", dir, name) >= (int)sizeof path) return -1;
+    if (unlink(path) != 0 && errno != ENOENT) return -1;
+    return 0;
+}
+
+static void test_cached(int *n, int *fail) {
+    char root[] = "/tmp/pf1007-accel-cfd-XXXXXX";
+    char devs[640], dir[700], linkpath[800];
+    int x = 0, y = 0, z = 0;
+    if (!mkdtemp(root) || devices_dir(root, devs, sizeof devs) != 0 ||
+        make_dev(devs, "iio:device0", "sc7a20\n", "-1000\n", "0\n", "0\n", dir, sizeof dir) != 0) {
+        EXPECT("accel_cached_fd", 0);
+        return;
+    }
+    pf_accel_set_root(root);
+    EXPECT("accel_cached_fd", pf_accel_read(&x, &y, &z) == 0 && x == -1000);
+    if (snprintf(linkpath, sizeof linkpath, "%s/iio:device0", devs) >= (int)sizeof linkpath ||
+        unlink(linkpath) != 0) {
+        EXPECT("accel_cached_fd", 0);
+        clear_root();
+        return;
+    }
+    x = y = z = 7;
+    EXPECT("accel_cached_fd", pf_accel_read(&x, &y, &z) == 0 && x == -1000 && y == 0 && z == 0);
+    clear_root();
 }
 
 void test_accel(int *n, int *fail) {
@@ -537,6 +686,9 @@ void test_accel(int *n, int *fail) {
     test_range(n, fail);
     test_symlink(n, fail);
     test_not_reg(n, fail);
+    test_parse(n, fail);
+    test_scale(n, fail);
+    test_cached(n, fail);
     test_cls(n, fail);
     clear_root();
 }

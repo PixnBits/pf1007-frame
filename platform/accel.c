@@ -1,23 +1,28 @@
 #define _POSIX_C_SOURCE 200809L
 /* sc7a20 via sysfs. Read-only. No helper and no device script.
-   1000 counts is about 1 g. A pose needs |axis| >= 600 and a lead of
-   200 on each other axis, then 1500 ms. -X is landscape R0. -Y is the
-   one portrait (R90): that present path is identity, so the portrait
+   With no scale file, 1000 counts is 1 g. in_accel_scale (and
+   in_accel_{x,y,z}_scale) converts raw to milli-g before the
+   thresholds. A pose needs |axis| >= 600 and a lead of 200 on each
+   other axis, then 1500 ms with every sample in that window steady.
+   A gap over 500 ms restarts it. -X is landscape R0. -Y is the one
+   portrait (R90): that present path is identity, so the portrait
    bottom is the landscape right edge (right-edge-down). +Y would need
    a 180 portrait this UI does not have. +X was not measured. Both keep
    the current orientation.
 
-   bus/iio/devices/iio:deviceN is a symlink into <root>/devices/. Follow
-   it only when realpath stays under <root>/devices/. name and the raw
-   files stay O_NOFOLLOW and must be regular files. The open device
-   directory is cached; a failed read may rescan, at most once every
-   few seconds. */
+   bus/iio/devices/iio:deviceN is a symlink into <root>/devices/
+   (kernel layout: ../../../devices/...). Follow it only when realpath
+   stays under <root>/devices/. name, scale, and the raw files stay
+   O_NOFOLLOW and must be regular files. The open directory fd and its
+   relative path are cached. A failed read may rescan, at most once
+   every few seconds. A bad integer does not drop the cache. */
 
 #include "accel.h"
 
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,9 +35,13 @@
 #define PF_ACCEL_MIN 600
 #define PF_ACCEL_MARGIN 200
 #define PF_ACCEL_STABLE_MS 1500
+#define PF_ACCEL_GAP_MS 500
 #define PF_ACCEL_ABS_MAX 4096
-#define PF_ACCEL_FILE 32
+#define PF_ACCEL_FILE 64
 #define PF_ACCEL_RESCAN_MS 3000
+/* 9.80665 m/s^2 = 980665/100000. scale is milli-g per count after this. */
+#define PF_ACCEL_G_NUM 980665
+#define PF_ACCEL_G_DEN 100000
 
 enum {
     ACC_NONE = 0,
@@ -44,6 +53,7 @@ enum {
 static int g_state;
 static int g_fd = -1;
 static int64_t g_fail_ms;
+static char g_rel[PATH_MAX];
 
 #ifdef PF_TEST
 static const char *g_root;
@@ -54,6 +64,7 @@ static void cache_clear(void) {
     g_fd = -1;
     g_state = ACC_NONE;
     g_fail_ms = 0;
+    g_rel[0] = 0;
 }
 
 void pf_accel_set_root(const char *root) {
@@ -281,12 +292,14 @@ static int pick_device(int rootfd, int devs, const char *canon) {
     closedir(d);
     if (matches > 1) log_multi();
     if (!found) return -1;
+    memcpy(g_rel, best_rel, strlen(best_rel) + 1);
     return open_under_root(rootfd, best_rel);
 }
 
 static int open_device(void) {
     char canon[PATH_MAX];
     int root, bus, iio, devs, dfd;
+    g_rel[0] = 0;
     root = open_canon_root(canon, sizeof canon);
     if (root < 0) return -1;
     bus = open_dir_at(root, "bus");
@@ -309,6 +322,7 @@ static int open_device(void) {
     dfd = pick_device(root, devs, canon);
     close(devs);
     close(root);
+    if (dfd < 0) g_rel[0] = 0;
     return dfd;
 }
 
@@ -316,13 +330,14 @@ static void note_io_fail(void) {
     int clock_ok = 0;
     if (g_fd >= 0) close(g_fd);
     g_fd = -1;
+    g_rel[0] = 0;
     g_state = ACC_BACKOFF;
     g_fail_ms = mono_ms(&clock_ok);
     if (!clock_ok) g_fail_ms = 0;
 }
 
 static int ensure_device(void) {
-    if (g_state == ACC_OPEN && g_fd >= 0) return 0;
+    if (g_state == ACC_OPEN && g_fd >= 0 && g_rel[0]) return 0;
     if (g_state == ACC_ABSENT) return -1;
     if (g_state == ACC_BACKOFF) {
         int clock_ok = 0;
@@ -340,6 +355,7 @@ static int ensure_device(void) {
     g_fd = open_device();
     if (g_fd < 0) {
         g_fd = -1;
+        g_rel[0] = 0;
         g_state = ACC_ABSENT;
         return -1;
     }
@@ -351,27 +367,63 @@ int pf_accel_present(void) {
     return ensure_device() == 0;
 }
 
+/* Full consume. strtol would skip a leading space; that is rejected here.
+   One optional newline or CRLF. |v| <= 4096. */
 static int parse_raw(const char *buf, size_t n, int *out) {
+    char tmp[PF_ACCEL_FILE];
+    char *end = NULL;
+    long v;
+    if (!buf || !out || n == 0 || n >= sizeof tmp) return -1;
+    if (buf[0] == ' ' || buf[0] == '\t' || buf[0] == '\n' || buf[0] == '\r')
+        return -1;
+    memcpy(tmp, buf, n);
+    tmp[n] = 0;
+    errno = 0;
+    v = strtol(tmp, &end, 10);
+    if (!end || end == tmp || errno == ERANGE) return -1;
+    if (*end == '\n') {
+        end++;
+    } else if (*end == '\r' && end[1] == '\n') {
+        end += 2;
+    }
+    if (*end != '\0') return -1;
+    if (v > PF_ACCEL_ABS_MAX || v < -PF_ACCEL_ABS_MAX) return -1;
+    *out = (int)v;
+    return 0;
+}
+
+/* Plain decimal, optional sign, one newline or CRLF. No exponent.
+   mag is the absolute integer of the digits. places is the fraction length. */
+static int parse_scale(const char *buf, size_t n, int64_t *mag, int *places, int *neg) {
     size_t i = 0;
-    int neg = 0;
-    int v = 0;
-    int digits = 0;
-    if (!buf || !out || n == 0) return -1;
+    int64_t v = 0;
+    int saw = 0;
+    int p = 0;
+    int sign = 0;
+    if (!buf || !mag || !places || !neg || n == 0) return -1;
+    if (buf[0] == ' ' || buf[0] == '\t') return -1;
     if (buf[i] == '+' || buf[i] == '-') {
-        neg = buf[i] == '-';
+        sign = buf[i] == '-';
         i++;
     }
-    if (i >= n || buf[i] < '0' || buf[i] > '9') return -1;
     while (i < n && buf[i] >= '0' && buf[i] <= '9') {
-        int digit = buf[i] - '0';
-        /* Stop before v can pass 4096 or wrap. */
-        if (v > PF_ACCEL_ABS_MAX / 10) return -1;
-        if (v == PF_ACCEL_ABS_MAX / 10 && digit > PF_ACCEL_ABS_MAX % 10) return -1;
-        v = v * 10 + digit;
-        digits++;
+        if (v > (INT64_MAX - 9) / 10) return -1;
+        v = v * 10 + (buf[i] - '0');
+        saw = 1;
         i++;
     }
-    if (digits == 0) return -1;
+    if (i < n && buf[i] == '.') {
+        i++;
+        while (i < n && buf[i] >= '0' && buf[i] <= '9') {
+            if (p >= 12) return -1;
+            if (v > (INT64_MAX - 9) / 10) return -1;
+            v = v * 10 + (buf[i] - '0');
+            p++;
+            saw = 1;
+            i++;
+        }
+    }
+    if (!saw) return -1;
     if (i < n) {
         if (buf[i] == '\n') {
             i++;
@@ -382,37 +434,194 @@ static int parse_raw(const char *buf, size_t n, int *out) {
         }
         if (i != n) return -1;
     }
-    if (neg) v = -v;
-    if (v > PF_ACCEL_ABS_MAX || v < -PF_ACCEL_ABS_MAX) return -1;
-    *out = v;
+    *mag = v;
+    *places = p;
+    *neg = sign;
+    return 0;
+}
+
+static int64_t pow10_places(int places) {
+    int64_t p = 1;
+    int i;
+    for (i = 0; i < places; i++) p *= 10;
+    return p;
+}
+
+/* armhf gcc has no __int128. These stay inside 128 bits. */
+static void mul_u64(uint64_t a, uint64_t b, uint64_t *hi, uint64_t *lo) {
+    uint64_t a0 = a & 0xffffffffull;
+    uint64_t a1 = a >> 32;
+    uint64_t b0 = b & 0xffffffffull;
+    uint64_t b1 = b >> 32;
+    uint64_t p0 = a0 * b0;
+    uint64_t p1 = a0 * b1;
+    uint64_t p2 = a1 * b0;
+    uint64_t p3 = a1 * b1;
+    uint64_t mid = (p0 >> 32) + (p1 & 0xffffffffull) + (p2 & 0xffffffffull);
+    *lo = (mid << 32) | (p0 & 0xffffffffull);
+    *hi = p3 + (p1 >> 32) + (p2 >> 32) + (mid >> 32);
+}
+
+/* -1 when (hi:lo) * m does not fit in 128 bits. */
+static int mul_u128_u64(uint64_t hi, uint64_t lo, uint64_t m,
+                        uint64_t *ohi, uint64_t *olo) {
+    uint64_t h1, l1, h2, l2, sum;
+    mul_u64(lo, m, &h1, &l1);
+    mul_u64(hi, m, &h2, &l2);
+    if (h2 != 0) return -1;
+    sum = l2 + h1;
+    if (sum < h1) return -1;
+    *olo = l1;
+    *ohi = sum;
+    return 0;
+}
+
+/* (hi<<64|lo) / den. hi must be < den so the quotient fits in 64 bits. */
+static int div_u128_u64(uint64_t hi, uint64_t lo, uint64_t den,
+                        uint64_t *q_out, uint64_t *r_out) {
+    uint64_t q = 0;
+    uint64_t r = hi;
+    int i;
+    if (den == 0 || hi >= den) return -1;
+    for (i = 63; i >= 0; i--) {
+        uint64_t bit = (lo >> i) & 1ull;
+        if (r > (UINT64_MAX >> 1)) {
+            /* 2*r + bit >= 2^64 > den, so subtract once. The subtract wraps. */
+            r = ((r << 1) | bit) - den;
+            q |= 1ull << i;
+        } else {
+            r = (r << 1) | bit;
+            if (r >= den) {
+                r -= den;
+                q |= 1ull << i;
+            }
+        }
+    }
+    *q_out = q;
+    *r_out = r;
+    return 0;
+}
+
+/* milli-g = raw * scale_m_s2 / 9.80665 * 1000, half away from zero.
+   identity skips math. */
+static int to_mg(int raw, int identity, int64_t mag, int places, int neg, int *out) {
+    uint64_t p10, den, hi, lo, q, rem;
+    int sign = 0;
+    if (!out) return -1;
+    if (identity) {
+        *out = raw;
+        return 0;
+    }
+    if (places < 0 || places > 12 || mag < 0) return -1;
+    if (raw < 0) {
+        sign = 1;
+        raw = -raw;
+    }
+    if (neg) sign = !sign;
+    p10 = (uint64_t)pow10_places(places);
+    if (p10 == 0 || (uint64_t)PF_ACCEL_G_NUM > UINT64_MAX / p10) return -1;
+    den = p10 * (uint64_t)PF_ACCEL_G_NUM;
+    if (den == 0) return -1;
+    mul_u64((uint64_t)raw, (uint64_t)mag, &hi, &lo);
+    if (mul_u128_u64(hi, lo, 1000ull, &hi, &lo) != 0) return -1;
+    if (mul_u128_u64(hi, lo, (uint64_t)PF_ACCEL_G_DEN, &hi, &lo) != 0) return -1;
+    if (div_u128_u64(hi, lo, den, &q, &rem) != 0) return -1;
+    /* rem * 2 >= den, without a 128-bit type. */
+    if (rem > (den - 1) / 2) {
+        if (q == UINT64_MAX) return -1;
+        q++;
+    }
+    if (q > (uint64_t)PF_ACCEL_ABS_MAX) return -1;
+    *out = sign ? -(int)q : (int)q;
+    return 0;
+}
+
+/* 0 and the scale. ENOENT sets *missing and returns -1. Other errors leave
+   *missing at 0. */
+static int read_scale_file(int dirfd, const char *name, int *missing,
+                           int64_t *mag, int *places, int *neg) {
+    char buf[PF_ACCEL_FILE];
+    size_t n = 0;
+    int fd;
+    struct stat st;
+    ssize_t got;
+    if (missing) *missing = 0;
+    if (!name) return -1;
+    fd = openat(dirfd, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) {
+        if (missing && errno == ENOENT) *missing = 1;
+        return -1;
+    }
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        close(fd);
+        return -1;
+    }
+    for (;;) {
+        got = read(fd, buf, sizeof buf);
+        if (got < 0 && errno == EINTR) continue;
+        break;
+    }
+    close(fd);
+    if (got < 0 || (size_t)got >= sizeof buf) return -1;
+    n = (size_t)got;
+    return parse_scale(buf, n, mag, places, neg);
+}
+
+/* Per-axis file wins. Shared in_accel_scale is the fallback. Both missing
+   is the 1000 counts = 1 g identity. A present but bad file fails. */
+static int axis_scale(int dirfd, const char *specific, int *identity,
+                      int64_t *mag, int *places, int *neg) {
+    int missing = 0;
+    if (!identity || !mag || !places || !neg) return -1;
+    *identity = 0;
+    if (read_scale_file(dirfd, specific, &missing, mag, places, neg) == 0)
+        return 0;
+    if (!missing) return -1;
+    missing = 0;
+    if (read_scale_file(dirfd, "in_accel_scale", &missing, mag, places, neg) == 0)
+        return 0;
+    if (!missing) return -1;
+    *identity = 1;
+    *mag = 0;
+    *places = 0;
+    *neg = 0;
     return 0;
 }
 
 int pf_accel_read(int *x, int *y, int *z) {
     char buf[PF_ACCEL_FILE];
     size_t n = 0;
-    int xv, yv, zv;
-    static const char *const axis[] = {
+    static const char *const raw_name[] = {
         "in_accel_x_raw", "in_accel_y_raw", "in_accel_z_raw"
+    };
+    static const char *const scale_name[] = {
+        "in_accel_x_scale", "in_accel_y_scale", "in_accel_z_scale"
     };
     int val[3];
     int i;
     if (!x || !y || !z) return -1;
     if (ensure_device() != 0) return -1;
     for (i = 0; i < 3; i++) {
+        int raw = 0;
+        int mg = 0;
+        int identity = 0;
+        int places = 0;
+        int neg = 0;
+        int64_t mag = 0;
         n = 0;
-        if (read_exact(g_fd, axis[i], buf, sizeof buf, &n) != 0) {
+        if (read_exact(g_fd, raw_name[i], buf, sizeof buf, &n) != 0) {
             note_io_fail();
             return -1;
         }
-        if (parse_raw(buf, n, &val[i]) != 0) return -1;
+        if (parse_raw(buf, n, &raw) != 0) return -1;
+        if (axis_scale(g_fd, scale_name[i], &identity, &mag, &places, &neg) != 0)
+            return -1;
+        if (to_mg(raw, identity, mag, places, neg, &mg) != 0) return -1;
+        val[i] = mg;
     }
-    xv = val[0];
-    yv = val[1];
-    zv = val[2];
-    *x = xv;
-    *y = yv;
-    *z = zv;
+    *x = val[0];
+    *y = val[1];
+    *z = val[2];
     return 0;
 }
 
@@ -475,12 +684,17 @@ int pf_accel_cls_feed(pf_accel_cls_t *c, int x, int y, int z,
         c->cand_valid = 0;
         return 0;
     }
-    if (!c->cand_valid || c->cand_r90 != r90 || now_ms < c->cand_ms) {
+    /* A gap is an unobserved stretch. Two tilts 1500 ms apart do not count
+       as a held pose. One late poll (500 ms) still does. */
+    if (!c->cand_valid || c->cand_r90 != r90 || now_ms < c->last_ms ||
+        now_ms - c->last_ms > PF_ACCEL_GAP_MS) {
         c->cand_valid = 1;
         c->cand_r90 = r90;
         c->cand_ms = now_ms;
+        c->last_ms = now_ms;
         return 0;
     }
+    c->last_ms = now_ms;
     if (now_ms - c->cand_ms < PF_ACCEL_STABLE_MS) return 0;
     c->pose_r90 = r90;
     c->cand_valid = 0;
