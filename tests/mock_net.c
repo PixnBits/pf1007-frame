@@ -1166,13 +1166,17 @@ static int write_custom_certs(FILE *f, const pf_mock *m) {
         if (fmt_utc(m->opt.leaf_not_after, leaf_na_buf, sizeof leaf_na_buf) != 0) return -1;
         leaf_na = leaf_na_buf;
     }
+    /* Fixed window. req -x509 -days stamps notBefore from the wall clock, and
+       mbedtls checks that against the fake clock (PF_SOURCE_DATE_EPOCH + offset). */
     if (fputs(
             "set -eu\n"
             "openssl ecparam -name prime256v1 -genkey -noout -out ca.key\n"
-            "openssl req -new -x509 -key ca.key -sha256 -days 3650 -subj /CN=pf1007-test-ca "
+            "openssl req -new -x509 -key ca.key -sha256 -subj /CN=pf1007-test-ca "
+            "-not_before 20000101000000Z -not_after 20991231235959Z "
             "-addext basicConstraints=critical,CA:TRUE -out ca.crt\n"
             "openssl ecparam -name prime256v1 -genkey -noout -out other.key\n"
-            "openssl req -new -x509 -key other.key -sha256 -days 3650 -subj /CN=pf1007-other-ca "
+            "openssl req -new -x509 -key other.key -sha256 -subj /CN=pf1007-other-ca "
+            "-not_before 20000101000000Z -not_after 20991231235959Z "
             "-addext basicConstraints=critical,CA:TRUE -out other.crt\n"
             "openssl ecparam -name prime256v1 -genkey -noout -out good.key\n"
             "openssl req -new -key good.key -subj /CN=qc.test.local "
@@ -1233,13 +1237,17 @@ static int make_certs(pf_mock *m) {
     char cmd[700];
     int custom = m->opt.leaf_not_before || m->opt.leaf_not_after || m->opt.mid_not_before ||
                  m->opt.extra_not_before;
+    /* Fixed window. req -x509 -days stamps notBefore from the wall clock, and
+       mbedtls checks that against the fake clock (PF_SOURCE_DATE_EPOCH + offset). */
     const char *sh =
         "set -eu\n"
         "openssl ecparam -name prime256v1 -genkey -noout -out ca.key\n"
-        "openssl req -new -x509 -key ca.key -sha256 -days 3650 -subj /CN=pf1007-test-ca "
+        "openssl req -new -x509 -key ca.key -sha256 -subj /CN=pf1007-test-ca "
+        "-not_before 20000101000000Z -not_after 20991231235959Z "
         "-addext basicConstraints=critical,CA:TRUE -out ca.crt\n"
         "openssl ecparam -name prime256v1 -genkey -noout -out other.key\n"
-        "openssl req -new -x509 -key other.key -sha256 -days 3650 -subj /CN=pf1007-other-ca "
+        "openssl req -new -x509 -key other.key -sha256 -subj /CN=pf1007-other-ca "
+        "-not_before 20000101000000Z -not_after 20991231235959Z "
         "-addext basicConstraints=critical,CA:TRUE -out other.crt\n"
         "openssl ecparam -name prime256v1 -genkey -noout -out good.key\n"
         "openssl req -new -key good.key -subj /CN=qc.test.local "
