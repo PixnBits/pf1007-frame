@@ -29,14 +29,14 @@ K	PATH=/usr/sbin:/usr/bin:/sbin:/bin; export PATH
 K	LC_ALL=C; export LC_ALL
 K	[ $((NOW - LAST)) -ge 5 ]
 K	while true; do sleep 1; act_check;
-K	HN=0; grep -q '^network=' "$C" && HN=1
-K	elif [ -S "$CTL" ] && [ "$GR" = 0 ] && [ "$HN" = 0 ] && wc_empty; then wpa_empty
-K	elif [ -S "$CTL" ]; then wpa_cli -p /run/wpa_supplicant -i wlan0 reconfigure >> "$W" 2>&1
-K	else wst "$C"; ACK=-5; act_check; fi
+C	HN=0; grep -q '^network=' "$C" && HN=1	HN=0; [ -f "$ST" ] && [ ! -L "$ST" ] && grep -q '^network=' "$ST" && HN=1
+C	elif [ -S "$CTL" ] && [ "$GR" = 0 ] && [ "$HN" = 0 ] && wc_empty; then wpa_empty	elif [ -S "$CTL" ] && [ "$GR" = 0 ] && [ "$HN" = 0 ] && wc_empty; then take_st && wpa_empty
+C	elif [ -S "$CTL" ]; then wpa_cli -p /run/wpa_supplicant -i wlan0 reconfigure >> "$W" 2>&1	elif [ -S "$CTL" ]; then take_st && wpa_cli -p /run/wpa_supplicant -i wlan0 reconfigure >> "$W" 2>&1
+C	else wst "$C"; ACK=-5; act_check; fi	else take_st && wst "$C"; ACK=-5; act_check; fi
 K	case "$wb" in 763d31|763d310a) return 0 ;; esac
 K	[ ! -e "$WC" ] && [ ! -L "$WC" ] && return 0
 K	[ -f "$WC" ] && [ ! -L "$WC" ] || return 1
-K	"$G" "$WC" "$C" >> "$W" 2>&1; GR=$?; echo "wpa-gen rc=$GR" >> "$W"
+C	"$G" "$WC" "$C" >> "$W" 2>&1; GR=$?; echo "wpa-gen rc=$GR" >> "$W"	"$G" "$WC" "$ST" >> "$W" 2>&1; GR=$?; echo "wpa-gen rc=$GR" >> "$W"
 K	R=/run/pf1007/wpa-reapply; G=/usr/lib/pf1007/wpa-gen.sh; WC=/config/secrets/wifi.conf; CTL=/run/wpa_supplicant/wlan0
 K	C=/run/wpa/wpa.conf
 K	[ $((at - ACK)) -ge 5 ]
@@ -53,6 +53,6 @@ K	APF=/run/wpa/wpa-action.pid
 K	case "$NL$en" in *"$NL"[0-9]*) el=left ;; esac
 K	remove_network all
 K	L0=$(stat -c %y "$R" 2>/dev/null); LAST=-5
-K	timeout 2 head -c 8 "$WC"
-C	timeout 2 head -c 128 "$R"	su -s /bin/sh pf1007 -c 'exec head -c 129 -- "$0"' "$R"
+C	timeout 2 head -c 8 "$WC"	timeout 2 su -s /bin/sh "$WANT_USER" -c 'exec head -c 8 -- "$0"' "$WC"
+C	timeout 2 head -c 128 "$R"	su -s /bin/sh "$WANT_USER" -c 'exec head -c 129 -- "$0"' "$R"
 C	chmod 750 /run/pf1007 /run/pf1007/wpa	chmod 700 /run/pf1007 /run/pf1007/wpa
