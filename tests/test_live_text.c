@@ -619,6 +619,78 @@ static int test_about_sync_zone(void) {
     return 0;
 }
 
+/* Landscape 02-wifi-list has four net slots, so five networks are "1 of 2".
+   Portrait has six, so the same list is "1 of 1". g_L is still the landscape
+   layout until the next paint. The page string has to follow the portrait
+   layout or a tap and the draw disagree. */
+static int test_wifi_page_follows_target_layout(void) {
+    char cfg[] = "/tmp/pf1007-livew-XXXXXX";
+    char photos[] = "/tmp/pf1007-liveq-XXXXXX";
+    be_wifi_script_ap_t rows[5];
+    const char *page = NULL;
+    const char *name = NULL;
+    const char *screen;
+    int i, bad = g_fail;
+    if (temp_dir(cfg) != 0 || temp_dir(photos) != 0) {
+        note_fail("test_wifi_page_follows_target_layout", "temp dir");
+        return -1;
+    }
+    memset(rows, 0, sizeof rows);
+    for (i = 0; i < 5; i++) {
+        if (i == 0) snprintf(rows[i].ssid, sizeof rows[i].ssid, "pf1007-lab");
+        else snprintf(rows[i].ssid, sizeof rows[i].ssid, "pf1007-lab-%d", i + 1);
+        rows[i].sec = BE_SEC_WPA2;
+        rows[i].dbm = -30 - i * 10;
+        rows[i].seen_passive = 1;
+        rows[i].seen_active = 1;
+    }
+    pf_app_test_set_clock(clk_now);
+    g_clk = 200000000000LL;
+    pf_app_test_set_portrait(0);
+    pf_app_test_set_from_settings(0);
+    pf_app_test_launch(cfg, photos, 0, 3600, 0);
+    /* Launch calls be_init, which restores the default script. Age any
+       rows from that pass, install the lab list, then enter from settings
+       so the scheduler rebuilds and starts a scan. */
+    g_clk += 120000;
+    be_wifi_script_set(rows, 5, 0, 0);
+    pf_app_test_open("30-settings");
+    pf_app_test_open_wifi();
+    for (i = 0; i < 40; i++) {
+        g_clk += 200;
+        pf_app_idle();
+        screen = pf_app_test_screen();
+        page = pf_app_test_text("page");
+        name = pf_app_test_text("net[0].name");
+        if (screen && strcmp(screen, "02-wifi-list") == 0 &&
+            page && strcmp(page, "1 of 2") == 0 &&
+            name && strcmp(name, "pf1007-lab") == 0)
+            break;
+    }
+    if (i == 40) {
+        fprintf(stderr,
+                "FAIL test_wifi_page_follows_target_layout landscape screen %s page %s net0 %s\n",
+                pf_app_test_screen() ? pf_app_test_screen() : "(null)",
+                page ? page : "(null)", name ? name : "(null)");
+        g_fail++;
+        pf_app_test_set_portrait(0);
+        pf_app_test_set_clock(NULL);
+        return -1;
+    }
+    /* No paint. g_L is still the four-slot landscape list. */
+    pf_app_test_set_portrait(1);
+    page = pf_app_test_text("page");
+    if (!page || strcmp(page, "1 of 1") != 0) {
+        fprintf(stderr, "FAIL test_wifi_page_follows_target_layout portrait page '%s'\n",
+                page ? page : "(null)");
+        g_fail++;
+    }
+    pf_app_test_set_portrait(0);
+    pf_app_test_set_clock(NULL);
+    if (g_fail == bad) printf("test_wifi_page_follows_target_layout ok\n");
+    return 0;
+}
+
 int test_live_text(void) {
     char cfg[] = "/tmp/pf1007-livet-XXXXXX";
     char photos[] = "/tmp/pf1007-liveu-XXXXXX";
@@ -677,6 +749,7 @@ int test_live_text(void) {
     test_captions();
     test_settings_values_stay_with_labels();
     test_about_sync_zone();
+    test_wifi_page_follows_target_layout();
 done:
     pf_saved_usage_test_hook(0, 0, 0, 0, 0);
     pf_app_test_set_ipv4("");

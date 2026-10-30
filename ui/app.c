@@ -299,6 +299,15 @@ static int layout_slot_count(const pf_layout_t *L);
 static void adopt_rows_per_page(const pf_layout_t *L);
 static int rows_per_page(void);
 static int wifi_pages(void);
+static const char *layout_id(const char *id);
+static int use_portrait_layout(const char *screen);
+
+/* The list that will be drawn, not the layout g_L last painted. A hook
+   query or a tap can run while g_L is still another screen. */
+static const pf_layout_t *wifi_target_layout(void) {
+    if (!wifi_list_live()) return NULL;
+    return pf_layout_get(layout_id(g_screen), use_portrait_layout(g_screen) ? 1 : 0);
+}
 
 static void wifi_rows_load(void) {
     int pages;
@@ -310,8 +319,8 @@ static void wifi_rows_load(void) {
 #ifdef PF_DEV_HOOK
     keep_secured_row();
 #endif
-    /* Page size follows the layout on screen, then the page index is clamped. */
-    adopt_rows_per_page(g_L);
+    /* Page size follows that list layout, then the page index is clamped. */
+    adopt_rows_per_page(wifi_target_layout());
     if (g_page < 0) g_page = 0;
     pages = g_nrows > 0 ? wifi_pages() : 1;
     if (g_page >= pages) g_page = pages - 1;
@@ -326,9 +335,11 @@ static int wifi_pages(void) {
 }
 
 static const pf_wifi_row_t *row_at(int slot) {
-    int i;
+    int per, i;
     if (slot < 0) return NULL;
-    i = g_page * rows_per_page() + slot;
+    /* rows_per_page may rewrite g_page. Read the page after it returns. */
+    per = rows_per_page();
+    i = g_page * per + slot;
     if (i < 0 || i >= g_nrows) return NULL;
     return &g_rows[i];
 }
@@ -362,7 +373,8 @@ static int layout_has_slot(const pf_layout_t *L, int slot) {
     return 0;
 }
 
-/* SPEC §4.4: only rows-per-page changes. Keep the first visible row. */
+/* SPEC §4.4: only rows-per-page changes. Keep the first visible row.
+   This writes g_page. Callers read g_page after it returns. */
 static void adopt_rows_per_page(const pf_layout_t *L) {
     int n = layout_slot_count(L);
     int first;
@@ -377,6 +389,12 @@ static void adopt_rows_per_page(const pf_layout_t *L) {
 }
 
 static int rows_per_page(void) {
+    const pf_layout_t *L = wifi_target_layout();
+    int n = layout_slot_count(L);
+    if (n > 0) {
+        adopt_rows_per_page(L);
+        return g_per_page;
+    }
     return g_per_page > 0 ? g_per_page : 4;
 }
 
@@ -1004,6 +1022,22 @@ static void save_time_file(void) {
         pf_config_write("time.txt", buf, (size_t)n, 0);
 }
 
+/* Portrait layout is the panel (800x1280), so LVGL must not rotate it.
+   Landscape stays ROTATION_270. Hook taps then store the layout point. */
+static void apply_portrait(int on) {
+    lv_display_t *disp;
+    g_portrait = on ? 1 : 0;
+    disp = lv_display_get_default();
+    if (disp) {
+        lv_display_set_rotation(disp, g_portrait ? LV_DISPLAY_ROTATION_0
+                                                 : LV_DISPLAY_ROTATION_270);
+    }
+    if (g_photos) {
+        pf_show_set_portrait(g_photos, g_portrait);
+        g_dirty = 1;
+    }
+}
+
 /* Keep orientation.enabled. Missing file stays 0. Portrait settings layout
    follows this choice, not the slideshow's g_portrait (asan draws settings
    from the landscape layout while the panel is portrait). */
@@ -1019,7 +1053,7 @@ static void write_orient(int r90) {
                  enabled, g_orient_r90 ? "R90" : "R0");
     if (n > 0 && (size_t)n < sizeof buf)
         pf_config_write("orientation.txt", buf, (size_t)n, 0);
-    pf_app_test_set_portrait(g_orient_r90);
+    apply_portrait(g_orient_r90);
     g_dirty = 1;
 }
 
@@ -2021,8 +2055,10 @@ static void on_click(const pf_el_t *el, void *ud) {
         return;
     }
     if (strcmp(name, "page.next") == 0 || strcmp(name, "page.prev") == 0) {
+        int pages;
         if (g_wifi) pf_wifi_sched_page_change(g_wifi, now_ms());
-        if (strcmp(name, "page.next") == 0 && g_page + 1 < wifi_pages()) g_page++;
+        pages = wifi_pages();
+        if (strcmp(name, "page.next") == 0 && g_page + 1 < pages) g_page++;
         if (strcmp(name, "page.prev") == 0 && g_page > 0) g_page--;
         g_dirty = 1;
         return;
@@ -2398,7 +2434,10 @@ static int hit_off_cb(const pf_el_t *el, void *ud) {
             if (!r || r->disabled) return 1;
         }
         if (strcmp(name, "page.prev") == 0 && g_page <= 0) return 1;
-        if (strcmp(name, "page.next") == 0 && g_page + 1 >= wifi_pages()) return 1;
+        if (strcmp(name, "page.next") == 0) {
+            int pages = wifi_pages();
+            if (g_page + 1 >= pages) return 1;
+        }
         if (strcmp(name, "type-name") == 0 && g_wifi && pf_wifi_sched_radio_error(g_wifi))
             return 1;
     }
@@ -2567,8 +2606,10 @@ static int icon_color_cb(const pf_el_t *el, void *ud) {
         int slot;
         if (strcmp(name, "page.prev.icon") == 0)
             return g_page > 0 ? PF_C_ACCENT : PF_C_TEXT_3;
-        if (strcmp(name, "page.next.icon") == 0)
-            return (g_page + 1 >= wifi_pages()) ? PF_C_TEXT_3 : PF_C_ACCENT;
+        if (strcmp(name, "page.next.icon") == 0) {
+            int pages = wifi_pages();
+            return (g_page + 1 >= pages) ? PF_C_TEXT_3 : PF_C_ACCENT;
+        }
         slot = net_slot(name);
         if (slot >= 0) {
             const pf_wifi_row_t *r = row_at(slot);
@@ -2908,7 +2949,8 @@ static const char *wifi_text(const char *name, const char *layout_text) {
             return row_meta_text(r);
         }
         if (strcmp(name, "page") == 0) {
-            snprintf(g_wifi_line, sizeof g_wifi_line, "%d of %d", g_page + 1, wifi_pages());
+            int pages = wifi_pages();
+            snprintf(g_wifi_line, sizeof g_wifi_line, "%d of %d", g_page + 1, pages);
             return g_wifi_line;
         }
     }
@@ -5007,6 +5049,13 @@ void pf_app_power(int action) {
     }
 }
 
+static const char *live_screen(void) {
+    if (g_night_note && g_show_slide) return "20d-dark-off-note";
+    if (g_show_slide && g_photos) return pf_show_screen(g_photos, now_ms());
+    return g_screen;
+}
+
+#if defined(PF_TEST) || defined(PF_DEV_HOOK)
 void pf_app_test_launch(const char *config_dir, const char *photo_dir,
                         int setup_done, int interval_s, int captions) {
     be_prefs_t prefs;
@@ -5055,6 +5104,7 @@ void pf_app_test_launch(const char *config_dir, const char *photo_dir,
     g_menu_from_slide = 0;
     g_dirty = 1;
 }
+#endif
 
 void pf_app_shutdown(void) {
     if (g_photos) {
@@ -5065,6 +5115,7 @@ void pf_app_shutdown(void) {
     watch_close();
 }
 
+#if defined(PF_TEST) || defined(PF_DEV_HOOK)
 void pf_app_test_close(void) {
     if (g_photos) {
         pf_show_close(g_photos);
@@ -5083,11 +5134,8 @@ void pf_app_test_close(void) {
 
 const char *pf_app_test_screen(void) { return g_screen; }
 
-const char *pf_app_test_live(void) {
-    if (g_night_note && g_show_slide) return "20d-dark-off-note";
-    if (g_show_slide && g_photos) return pf_show_screen(g_photos, now_ms());
-    return g_screen;
-}
+const char *pf_app_test_live(void) { return live_screen(); }
+#endif
 
 const char *pf_app_hook_screen(void) {
     if (g_hold_on && g_hold && pf_hold_is_active(g_hold)) return "10";
@@ -5095,7 +5143,7 @@ const char *pf_app_hook_screen(void) {
     /* g_screen stays 30-settings. Page 2 is reported only while landscape. */
     if (strcmp(g_screen, "30-settings") == 0 && g_set_page > 0 && !g_orient_r90)
         return "30p2";
-    return pf_app_test_live();
+    return live_screen();
 }
 
 #ifdef PF_DEV_HOOK
@@ -5114,6 +5162,7 @@ int pf_app_hook_wifi_rows(struct pf_dev_hook_wifi_row *out, int cap) {
 }
 #endif
 
+#if defined(PF_TEST) || defined(PF_DEV_HOOK)
 void pf_app_test_night_touch(void) {
     g_night_note = 1;
     g_dirty = 1;
@@ -5338,6 +5387,7 @@ void pf_app_test_settings_done(void) {
 int pf_app_test_cache_bound(void) {
     return pf_show_cache_bound(g_photos);
 }
+#endif
 
 const uint8_t *pf_app_panel(int *stride) {
     const uint8_t *px = NULL;
@@ -5348,6 +5398,7 @@ const uint8_t *pf_app_panel(int *stride) {
     return px;
 }
 
+#if defined(PF_TEST) || defined(PF_DEV_HOOK)
 int pf_app_test_layout_portrait(const char *screen) {
     return use_portrait_layout(screen);
 }
@@ -5368,20 +5419,7 @@ int pf_app_test_control_off(const char *name) {
     return -1;
 }
 
-void pf_app_test_set_portrait(int on) {
-    lv_display_t *disp;
-    g_portrait = on ? 1 : 0;
-    /* Portrait layout is the panel (800x1280), so LVGL must not rotate it.
-       Landscape stays ROTATION_270. Hook taps then store the layout point. */
-    disp = lv_display_get_default();
-    if (disp) {
-        lv_display_set_rotation(disp, g_portrait ? LV_DISPLAY_ROTATION_0 : LV_DISPLAY_ROTATION_270);
-    }
-    if (g_photos) {
-        pf_show_set_portrait(g_photos, g_portrait);
-        g_dirty = 1;
-    }
-}
+void pf_app_test_set_portrait(int on) { apply_portrait(on); }
 
 const char *pf_app_test_path(void) {
     if (!g_slide) return "";
@@ -5460,3 +5498,4 @@ int pf_app_test_quiet(void) {
     if (pf_app_next_ms() < 1000) return 0;
     return 1;
 }
+#endif

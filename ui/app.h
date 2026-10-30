@@ -50,6 +50,7 @@ void pf_app_sync_library(void);
 /* 1 while the test hook is showing the portrait slideshow. The device stays 0. */
 int pf_app_touch_portrait(void);
 
+#if defined(PF_TEST) || defined(PF_DEV_HOOK)
 /* Headless slideshow. Call after pf_app_init. Does not open a display. */
 void pf_app_test_launch(const char *config_dir, const char *photo_dir,
                         int setup_done, int interval_s, int captions);
@@ -62,12 +63,14 @@ void pf_app_test_close(void);
 const char *pf_app_test_screen(void);
 /* Slideshow view right now (chip, caption, bar). Other screens are go(). */
 const char *pf_app_test_live(void);
+#endif
 /* Hook query: live overlay, "10" while the settings hold is up, else go(). */
 const char *pf_app_hook_screen(void);
 #ifdef PF_DEV_HOOK
 struct pf_dev_hook_wifi_row;
 int pf_app_hook_wifi_rows(struct pf_dev_hook_wifi_row *out, int cap);
 #endif
+#if defined(PF_TEST) || defined(PF_DEV_HOOK)
 /* Night touch. g_screen stays on the slideshow; live becomes 20d. */
 void pf_app_test_night_touch(void);
 /* Start a Wi-Fi join as if the password screen had tapped Connect. */
@@ -78,8 +81,10 @@ int pf_app_test_on_samples(void);
 void pf_app_test_nav(int dir);
 /* NULL restores CLOCK_MONOTONIC. The slideshow deadlines use this clock. */
 void pf_app_test_set_clock(int64_t (*now_fn)(void));
+#endif
 /* Same clock pf_app_idle uses. Monotonic unless the test override is set. */
 int64_t pf_app_now_ms(void);
+#if defined(PF_TEST) || defined(PF_DEV_HOOK)
 /* Logical portrait. Sets LVGL rotation 0 so layout pixels match the panel.
    Does not write the rotation preference. */
 void pf_app_test_set_portrait(int on);
@@ -143,11 +148,13 @@ void pf_app_test_submit_link(const char *url, const char *password);
 /* 1 when the worker holds exactly the cache budget, scratch is free, and
    each distinct neighbour has a panel plane in some slot. */
 int pf_app_test_cache_bound(void);
+#endif
 /* 1 while the contact that opened Settings must not reach LVGL, including
    the frame where the last finger lifts. */
 int pf_app_consume_pointer(void);
 /* Panel-oriented photo, or NULL when the present must rotate the logical flush. */
 const uint8_t *pf_app_panel(int *stride);
+#if defined(PF_TEST) || defined(PF_DEV_HOOK)
 /* Rendition path of the photo the slide says is current. Empty if none. */
 const char *pf_app_test_path(void);
 /* Widget clicks that reached on_click, including ones ignored() then drops. */
@@ -169,6 +176,7 @@ void pf_app_test_plant_secrets(void);
 int pf_app_test_secrets_clear(void);
 int pf_app_test_wifi_pw_is(const char *want);
 void pf_app_test_restore_wifi_pw(void);
+#endif
 
 struct pf_backlight;
 void pf_app_set_backlight(struct pf_backlight *b);
