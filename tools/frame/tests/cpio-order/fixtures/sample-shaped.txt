@@ -1,0 +1,20 @@
+dir /dev 755 0 0
+nod /dev/console 600 0 0 c 5 1
+nod /dev/null 666 0 0 c 1 3
+dir /bin 755 0 0
+file /bin/busybox src/busybox 755 0 0
+file /bin/pfinfo src/pfinfo 755 0 0
+dir /lib 755 0 0
+dir /lib/firmware 755 0 0
+file /lib/firmware/regulatory.db src/regdb 644 0 0
+file /bin/iw src/iw 755 0 0
+file /init src/init 755 0 0
+dir /usr 755 0 0
+dir /usr/lib 755 0 0
+dir /usr/lib/pf1007 755 0 0
+file /usr/lib/pf1007/pf1007-timeset src/timeset 4750 0 1007
+dir /usr/share 755 0 0
+dir /usr/share/pf1007 755 0 0
+dir /usr/share/pf1007/defaults 755 0 0
+file /usr/share/pf1007/defaults/barrel-cactus.json src/barrel.json 644 0 0
+slink /bin/sh busybox 777 0 0
