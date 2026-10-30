@@ -195,6 +195,8 @@ echo "firewall: none (kernel has no netfilter/nftables)"
   PATH=/usr/sbin:/usr/bin:/sbin:/bin; export PATH
   LC_ALL=C; export LC_ALL
     R=/run/pf1007/wpa-reapply; G=/usr/lib/pf1007/wpa-gen.sh; WC=/config/secrets/wifi.conf; CTL=/run/wpa_supplicant/wlan0
+    # Boot creates /run/wpa mode 0700 root. wpa-gen writes this staging file, not $C.
+    ST=/run/wpa/wpa.conf.new
     PASSWD=/etc/passwd
     WANT_USER=pf1007
     L0=$(stat -c %y "$R" 2>/dev/null); LAST=-5
@@ -214,7 +216,8 @@ echo "firewall: none (kernel has no netfilter/nftables)"
       done
       return 0
     }
-    # Prints the marker hex, or nothing. Anything but one strict line is no marker.
+    # Prints the marker hex, or nothing. Accepted bytes are ssid_hex=<hex>, or
+    # those bytes plus one newline. Any byte after the first newline is no marker.
     # R is UI-controlled. The directory is mode 0700 and owned by the UI user, so
     # the marker is untrusted. The mtime stat is not a type check. Accept the
     # marker only when every check below holds. Otherwise log one line to $W
@@ -223,8 +226,9 @@ echo "firewall: none (kernel has no netfilter/nftables)"
     # symlink, directory, FIFO, socket, or device. Owner uid is the UI uid. Size is
     # at most 128 bytes: a larger file is rejected, never truncated and accepted.
     # Check st_size before the read. The read is one pipe under pipefail:
-    # timeout 2, then su as the UI user, then od -An -v -tx1. The -c string is
-    # the fixed literal and the path is an argument, never interpolated.
+    # timeout 2, then su -s /bin/sh "$WANT_USER", then od -An -v -tx1. The user
+    # is that quoted argument. The -c string is the fixed literal. The path is
+    # an argument. Neither the user nor the path is interpolated into -c.
     # A failed or missing su is no marker. Reject more than 128 od words.
     # Reject a 00 word. Reject any word after the first 0a, and do not log it.
     # The words before that 0a must be ssid_hex= plus an even run of 2..64
@@ -262,6 +266,20 @@ echo "firewall: none (kernel has no netfilter/nftables)"
         *) return 1 ;;
       esac
     }
+    # Sets $ui from $WANT_USER in $PASSWD. No uid fallback. The same name is the
+    # su argument. It is never placed inside a -c string.
+    lookup_ui() {
+      [ -n "$PASSWD" ] || PASSWD=/etc/passwd
+      [ -n "$WANT_USER" ] || WANT_USER=pf1007
+      ui=$(awk -F: -v u="$WANT_USER" '$1 == u { print $3; exit }' "$PASSWD" 2>/dev/null) || ui=
+      case "$ui" in
+        ''|*[!0-9]*)
+          ui=
+          return 1
+          ;;
+      esac
+      return 0
+    }
     read_req() {
       [ -z "$TO_MISSING" ] || return 0
       meta=$(stat -c '%F:%u:%s:%d:%i' "$R" 2>/dev/null) || return 0
@@ -277,15 +295,10 @@ echo "firewall: none (kernel has no netfilter/nftables)"
         echo "pf-reapply: marker is not a regular file; ignored" >> "$W"
         return 0
       }
-      [ -n "$PASSWD" ] || PASSWD=/etc/passwd
-      [ -n "$WANT_USER" ] || WANT_USER=pf1007
-      ui=$(awk -F: -v u="$WANT_USER" '$1 == u { print $3; exit }' "$PASSWD" 2>/dev/null) || ui=
-      case "$ui" in
-        ''|*[!0-9]*)
-          echo "pf-reapply: UI user not found; marker ignored" >> "$W"
-          return 0
-          ;;
-      esac
+      if ! lookup_ui; then
+        echo "pf-reapply: UI user not found; marker ignored" >> "$W"
+        return 0
+      fi
       if [ "$own" != "$ui" ]; then
         echo "pf-reapply: marker owner is not the UI user; ignored" >> "$W"
         return 0
@@ -301,7 +314,7 @@ echo "firewall: none (kernel has no netfilter/nftables)"
       # not a pattern, and not a file.
       hex=$(
         set -o pipefail || exit 125
-        timeout 2 su -s /bin/sh pf1007 -c 'exec head -c 129 -- "$0"' "$R" | od -An -v -tx1
+        timeout 2 su -s /bin/sh "$WANT_USER" -c 'exec head -c 129 -- "$0"' "$R" | od -An -v -tx1
       )
       rd=$?
       if [ "$rd" -ne 0 ]; then
@@ -486,14 +499,47 @@ echo "firewall: none (kernel has no netfilter/nftables)"
       echo "reapply: empty reconfigure not confirmed (list=$el); remove_network all t=$(up)" >> "$W"
       wpa_cli -p /run/wpa_supplicant -i wlan0 remove_network all >> "$W" 2>&1
     }
-    # 0 networks only from a missing wifi.conf or a regular non-symlink wifi.conf of exactly "v=1" (+ one newline).
-    # A zero-byte file, a blank line or anything else is refused (bounded read; the bytes are compared as hex).
+    # 0 networks only from a missing wifi.conf, or a regular non-symlink file owned
+    # by the UI user whose bytes are exactly "v=1" or "v=1\n". A zero-byte file, a
+    # blank line, the wrong owner, a larger file, or anything else is refused.
+    # The bytes are compared as hex. The read is the UI user, same shape as the
+    # marker: timeout 2, su "$WANT_USER", fixed -c literal, pipefail, then od.
     wc_empty() {
       [ ! -e "$WC" ] && [ ! -L "$WC" ] && return 0
       [ -f "$WC" ] && [ ! -L "$WC" ] || return 1
-      wb=$(timeout 2 head -c 8 "$WC" 2>/dev/null | od -An -v -tx1 | tr -d ' \n')
+      [ -z "$TO_MISSING" ] || return 1
+      meta=$(stat -c '%F:%u:%s:%d:%i' "$WC" 2>/dev/null) || return 1
+      split_meta "$meta" || return 1
+      regular_kind "$kind" || return 1
+      lookup_ui || return 1
+      [ "$own" = "$ui" ] || return 1
+      [ "$sz" -le 8 ] || return 1
+      u1=$own
+      d1=$dev
+      i1=$ino
+      s1=$sz
+      wb=$(
+        set -o pipefail || exit 125
+        timeout 2 su -s /bin/sh "$WANT_USER" -c 'exec head -c 8 -- "$0"' "$WC" | od -An -v -tx1
+      ) || return 1
+      wb=$(printf '%s' "$wb" | tr -d ' \n' | tr 'A-F' 'a-f')
+      meta=$(stat -c '%F:%u:%s:%d:%i' "$WC" 2>/dev/null) || return 1
+      split_meta "$meta" || return 1
+      regular_kind "$kind" || return 1
+      [ -f "$WC" ] && [ ! -L "$WC" ] || return 1
+      [ "$own" = "$u1" ] && [ "$own" = "$ui" ] || return 1
+      [ "$dev" = "$d1" ] && [ "$ino" = "$i1" ] || return 1
+      [ "$sz" = "$s1" ] && [ "$sz" -le 8 ] || return 1
       case "$wb" in 763d31|763d310a) return 0 ;; esac
       return 1
+    }
+    # $ST is a regular file in root-0700 /run/wpa. mv replaces $C. It does not follow a symlink.
+    take_st() {
+      [ -f "$ST" ] && [ ! -L "$ST" ] || return 1
+      mv -fT -- "$ST" "$C"
+    }
+    drop_st() {
+      rm -f -- "$ST"
     }
     while true; do sleep 1; act_check; L1=$(stat -c %y "$R" 2>/dev/null); [ "$L1" = "$L0" ] && continue
       NOW=$(up); NOW=${NOW%.*}; [ $((NOW - LAST)) -ge 5 ] || continue; L0=$L1; LAST=$NOW
@@ -501,7 +547,9 @@ echo "firewall: none (kernel has no netfilter/nftables)"
       # are not a reason to skip: live networks may have been removed or disabled.
       # The previous-file snapshot used only for that compare is not copied.
       echo "reapply t=$(up)" >> "$W"
-      "$G" "$WC" "$C" >> "$W" 2>&1; GR=$?; echo "wpa-gen rc=$GR" >> "$W"
+      # A leftover staging file must not be treated as this run's output.
+      rm -f -- "$ST"
+      "$G" "$WC" "$ST" >> "$W" 2>&1; GR=$?; echo "wpa-gen rc=$GR" >> "$W"
       # REQ is the marker the UI wrote. LIVE is the associated SSID. Both are lowercase hex or empty.
       # Empty on revert, forget, a psk or key_mgmt change, and a chosen-block change while this
       # SSID is already COMPLETED. No marker (empty, missing file,
@@ -512,30 +560,119 @@ echo "firewall: none (kernel has no netfilter/nftables)"
       # A deleted file changes the mtime stat and reads as no marker, so this attempt reconfigures.
       REQ=$(read_req)
       LIVE=$(read_live)
-      # rc=0 and no network= block: wifi.conf holds 0 networks (a revert/forget left just "v=1", or no file) and $C is
-      # header-only: drop every live network, so a removed (e.g. wrong-key) network stops retrying. The UI never sets a
-      # network live (only wifi.conf + wpa-reapply). wifi.conf must pass wc_empty first, else it is treated as refused.
-      # rc=1 (input refused; $C is the kept old file) never reconfigures, even with network= present (fail-closed).
-      # rc=3 with every block skipped: live kept (logged).
-      HN=0; grep -q '^network=' "$C" && HN=1
-      if [ "$GR" = 2 ]; then echo "reapply: wpa-gen rc=2, previous config kept; no reconfigure" >> "$W"
-      elif [ -S "$CTL" ] && [ "$GR" = 0 ] && [ "$HN" = 0 ] && wc_empty; then wpa_empty
-      elif [ -S "$CTL" ] && [ "$GR" = 0 ] && [ "$HN" = 0 ]; then echo "reapply: wifi.conf invalid; live config kept" >> "$W"
-      elif [ -S "$CTL" ] && { [ "$GR" = 1 ] || { [ "$HN" = 0 ] && [ "$GR" = 3 ]; }; }; then echo "reapply: wpa-gen rc=$GR; live config kept" >> "$W"
-      elif [ -S "$CTL" ] && [ "$HN" = 0 ]; then echo "reapply: no usable network; live config kept" >> "$W"
-      elif [ -S "$CTL" ] && [ -n "$REQ" ] && [ -n "$LIVE" ] && [ "$REQ" = "$LIVE" ]; then echo "reapply skip requested-connected t=$(up)" >> "$W"
-      elif [ -S "$CTL" ]; then wpa_cli -p /run/wpa_supplicant -i wlan0 reconfigure >> "$W" 2>&1
-      else wst "$C"; ACK=-5; act_check; fi; done ) &
+      # rc=0 and no network= block: wifi.conf holds 0 networks (a revert/forget left just "v=1", or no file) and the
+      # staging file is header-only: drop every live network, so a removed (e.g. wrong-key) network stops retrying.
+      # The UI never sets a network live (only wifi.conf + wpa-reapply). wifi.conf must pass wc_empty first, else it
+      # is treated as refused. network= is counted on $ST, the file wpa-gen just wrote, not on the live $C.
+      # rc=1 (input refused) never reconfigures, even with network= present (fail-closed). $C is not replaced.
+      # rc=3 with every block skipped: live kept (logged) and $C is not replaced.
+      # take_st moves $ST onto $C only on an accept or reconfigure. drop_st deletes it otherwise,
+      # so a "live config kept" log leaves the previous $C bytes in place.
+      HN=0; [ -f "$ST" ] && [ ! -L "$ST" ] && grep -q '^network=' "$ST" && HN=1
+      if [ "$GR" = 2 ]; then drop_st; echo "reapply: wpa-gen rc=2, previous config kept; no reconfigure" >> "$W"
+      elif [ -S "$CTL" ] && [ "$GR" = 0 ] && [ "$HN" = 0 ] && wc_empty; then take_st && wpa_empty
+      elif [ -S "$CTL" ] && [ "$GR" = 0 ] && [ "$HN" = 0 ]; then drop_st; echo "reapply: wifi.conf invalid; live config kept" >> "$W"
+      elif [ -S "$CTL" ] && { [ "$GR" = 1 ] || { [ "$HN" = 0 ] && [ "$GR" = 3 ]; }; }; then drop_st; echo "reapply: wpa-gen rc=$GR; live config kept" >> "$W"
+      elif [ -S "$CTL" ] && [ "$HN" = 0 ]; then drop_st; echo "reapply: no usable network; live config kept" >> "$W"
+      elif [ -S "$CTL" ] && [ -n "$REQ" ] && [ -n "$LIVE" ] && [ "$REQ" = "$LIVE" ]; then take_st && echo "reapply skip requested-connected t=$(up)" >> "$W"
+      elif [ -S "$CTL" ]; then take_st && wpa_cli -p /run/wpa_supplicant -i wlan0 reconfigure >> "$W" 2>&1
+      else take_st && wst "$C"; ACK=-5; act_check; fi; done ) &
 # F10 (HOOKS.md "Privileged requests"): root watcher for /run/pf1007/priv-request -> /run/pf1007/priv-ack.
 # Verbs: reboot, poweroff. rollback is rejected (result=unsupported): this SD layout has no A/B boot slot to set.
 # The ack is written in a root-only dir and renamed in (rename never follows a symlink the UI may plant).
+# The request file is UI-owned. Read it as that user (timeout 2, su "$WANT_USER", fixed -c
+# literal, pipefail). Type, owner, and size are checked before the read. Fail closed.
 mkdir -p /run/pf1007-priv; chmod 700 /run/pf1007-priv
 ( set -f; PL=/data/log/priv.log; RQ=/run/pf1007/priv-request; AK=/run/pf1007/priv-ack; LAST=""
-  echo "priv watcher start t=$(up)" >> $PL
+  PASSWD=/etc/passwd; WANT_USER=pf1007; REJ=""
+  echo "priv watcher start t=$(up)" >> "$PL"
   ack() { printf 'id=%s\nresult=%s\n' "$1" "$2" > /run/pf1007-priv/ack.tmp; chmod 644 /run/pf1007-priv/ack.tmp; mv -f /run/pf1007-priv/ack.tmp $AK; sync; }
+  split_meta() {
+    m=$1
+    ino=${m##*:}
+    m=${m%:*}
+    dev=${m##*:}
+    m=${m%:*}
+    sz=${m##*:}
+    m=${m%:*}
+    own=${m##*:}
+    kind=${m%:*}
+    case $own in ''|*[!0-9]*) return 1 ;; esac
+    case $sz in ''|*[!0-9]*) return 1 ;; esac
+    case $dev in ''|*[!0-9]*) return 1 ;; esac
+    case $ino in ''|*[!0-9]*) return 1 ;; esac
+    return 0
+  }
+  regular_kind() {
+    case $1 in
+      "regular file"|"regular empty file") return 0 ;;
+      *) return 1 ;;
+    esac
+  }
+  lookup_ui() {
+    [ -n "$PASSWD" ] || PASSWD=/etc/passwd
+    [ -n "$WANT_USER" ] || WANT_USER=pf1007
+    ui=$(awk -F: -v u="$WANT_USER" '$1 == u { print $3; exit }' "$PASSWD" 2>/dev/null) || ui=
+    case "$ui" in
+      ''|*[!0-9]*) ui=; return 1 ;;
+    esac
+    return 0
+  }
+  # One line, no request bytes. The same file is not logged again.
+  priv_ignore() {
+    sig=$1:${dev:-}:${ino:-}:${sz:-}
+    [ "$sig" = "$REJ" ] && return 0
+    REJ=$sig
+    echo "priv: request ignored ($1)" >> "$PL"
+  }
+  # Prints the request text, or nothing. A failed check does not ack.
+  read_priv() {
+    [ -z "${TO_MISSING:-}" ] || return 0
+    [ -e "$RQ" ] || [ -L "$RQ" ] || return 0
+    meta=$(stat -c '%F:%u:%s:%d:%i' "$RQ" 2>/dev/null) || { priv_ignore stat; return 0; }
+    split_meta "$meta" || { priv_ignore stat; return 0; }
+    if [ -L "$RQ" ] || ! regular_kind "$kind"; then priv_ignore type; return 0; fi
+    [ -f "$RQ" ] && [ ! -L "$RQ" ] || { priv_ignore type; return 0; }
+    lookup_ui || { priv_ignore user; return 0; }
+    [ "$own" = "$ui" ] || { priv_ignore owner; return 0; }
+    [ "$sz" -le 256 ] || { priv_ignore size; return 0; }
+    u1=$own; d1=$dev; i1=$ino; s1=$sz
+    hex=$(
+      set -o pipefail || exit 125
+      timeout 2 su -s /bin/sh "$WANT_USER" -c 'exec head -c 256 -- "$0"' "$RQ" | od -An -v -tx1
+    )
+    rd=$?
+    [ "$rd" -eq 0 ] || { priv_ignore read; return 0; }
+    hex=$(printf '%s' "$hex" | tr 'A-F' 'a-f')
+    meta=$(stat -c '%F:%u:%s:%d:%i' "$RQ" 2>/dev/null) || { priv_ignore race; return 0; }
+    split_meta "$meta" || { priv_ignore race; return 0; }
+    regular_kind "$kind" || { priv_ignore race; return 0; }
+    [ -f "$RQ" ] && [ ! -L "$RQ" ] || { priv_ignore race; return 0; }
+    [ "$own" = "$u1" ] && [ "$own" = "$ui" ] || { priv_ignore race; return 0; }
+    [ "$dev" = "$d1" ] && [ "$ino" = "$i1" ] || { priv_ignore race; return 0; }
+    [ "$sz" = "$s1" ] && [ "$sz" -le 256 ] || { priv_ignore race; return 0; }
+    nbyte=0
+    oct=
+    for w in $hex; do
+      case "$w" in
+        [0-9a-f][0-9a-f]) ;;
+        *) priv_ignore read; return 0 ;;
+      esac
+      [ "$w" = 00 ] && { priv_ignore nul; return 0; }
+      nbyte=$((nbyte + 1))
+      [ "$nbyte" -le 256 ] || { priv_ignore size; return 0; }
+      o=$(printf '%03o' "$((0x$w))") || { priv_ignore read; return 0; }
+      oct="${oct}\\${o}"
+    done
+    body=$(printf '%b' "$oct" && printf x) || { priv_ignore read; return 0; }
+    body=${body%x}
+    printf '%s' "$body"
+  }
+  TO_MISSING=
+  command -v timeout >/dev/null 2>&1 || { TO_MISSING=1; echo "priv: timeout missing; request ignored" >> "$PL"; }
   while true; do sleep 1
-    [ -f $RQ ] && [ ! -L $RQ ] || continue
-    B=$(head -c 256 $RQ 2>/dev/null); ID=""; VB=""
+    B=$(read_priv); ID=""; VB=""
+    [ -n "$B" ] || continue
     for l in $B; do case "$l" in id=*) ID=${l#id=};; verb=*) VB=${l#verb=};; esac; done
     case "$ID" in ''|*[!0-9]*) continue;; esac
     [ "$ID" = "$LAST" ] && continue; LAST=$ID
