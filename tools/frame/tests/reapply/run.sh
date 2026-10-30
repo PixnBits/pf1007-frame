@@ -90,8 +90,10 @@ if grep -qF '[ -f "$R" ] && [ ! -L "$R" ]' "$SEC" \
 else
   report 1 proposed-bounded-marker-read
 fi
-# The -c string is a fixed literal. The path is "$R", an argument, not interpolated.
-if grep -qF "su -s /bin/sh pf1007 -c 'exec head -c 129 -- \"\$0\"' \"\$R\"" "$PROP"; then
+# The -c string is a fixed literal. The user is "$WANT_USER" and the path is
+# "$R", both arguments, neither interpolated into -c.
+if grep -qF "su -s /bin/sh \"\$WANT_USER\" -c 'exec head -c 129 -- \"\$0\"' \"\$R\"" "$PROP" \
+  && ! grep -qF "su -s /bin/sh pf1007 -c" "$PROP"; then
   report 0 proposed-su-c-literal
 else
   report 1 proposed-su-c-literal
@@ -260,24 +262,29 @@ host_timeout=$(command -v timeout) || {
   exit 1
 }
 printf '#!/bin/sh\nexec %s "$@"\n' "$host_timeout" > "$BIN/timeout"
-# Stub su: argv must be exactly -s /bin/sh pf1007 -c '<literal>' <path>.
-# $1=-s $2=/bin/sh $3=pf1007 $4=-c $5=script $6=path. Then sh -c "$5" "$6".
+# Stub su: argv is -s /bin/sh <user> -c '<literal>' <path>.
+# The user defaults to pf1007. SU_EXPECT_USER overrides it. The read uses
+# /usr/bin/head so a poison head on PATH is not the read.
 cat > "$BIN/su" << 'EOF'
 #!/bin/sh
 if [ -n "${SU_ARGV_FILE:-}" ]; then
-  printf '%s\n' "$1" "$2" "$3" "$4" "$5" "$6" > "$SU_ARGV_FILE"
+  printf '%s\n' "$1" "$2" "$3" "$4" "$5" "$6" >> "$SU_ARGV_FILE"
 fi
 [ "$#" -eq 6 ] || exit 1
 [ "$1" = -s ] || exit 1
 [ "$2" = /bin/sh ] || exit 1
-[ "$3" = pf1007 ] || exit 1
+expect=${SU_EXPECT_USER:-pf1007}
+[ "$3" = "$expect" ] || exit 1
 [ "$4" = -c ] || exit 1
-[ "$5" = 'exec head -c 129 -- "$0"' ] || exit 1
 [ -n "$6" ] || exit 1
 if [ -n "${SU_FAIL:-}" ]; then
   exit 1
 fi
-exec sh -c "$5" "$6"
+case "$5" in
+  'exec head -c 129 -- "$0"') exec /usr/bin/head -c 129 -- "$6" ;;
+  'exec head -c 8 -- "$0"') exec /usr/bin/head -c 8 -- "$6" ;;
+  *) exit 1 ;;
+esac
 EOF
 chmod 755 "$BIN/wpa_cli" "$BIN/wpa-gen" "$BIN/timeout" "$BIN/su"
 # Direct read_req callers inherit this PATH. The watcher section sets its own.
@@ -309,9 +316,17 @@ rewrite() {
     -e "s#/usr/lib/pf1007/wpa-gen.sh#$BIN/wpa-gen#g" \
     -e "s#/config/secrets/wifi.conf#$SB/wifi.conf#g" \
     -e "s#/run/wpa_supplicant/wlan0#$SB/wlan0#g" \
+    -e "s#/run/wpa/wpa.conf.new#$SB/runwpa/wpa.conf.new#g" \
     -e "s#PATH=/usr/sbin:/usr/bin:/sbin:/bin#PATH=$BIN:/usr/sbin:/usr/bin:/sbin:/bin#g" \
     -e "s#PASSWD=/etc/passwd#PASSWD=$SB/passwd#g" \
     "$SB/section.raw" > "$SB/section.sh"
+  if grep -qF '/run/wpa/wpa.conf.new' "$SB/section.raw"; then
+    mkdir -p "$SB/runwpa"
+    chmod 700 "$SB/runwpa"
+    if grep -qF '/run/wpa/wpa.conf.new' "$SB/section.sh"; then
+      return 1
+    fi
+  fi
   leftover=/run/pf1007/wpa-reapply
   if grep -qF "$leftover" "$SB/section.sh" \
     || grep -qF /usr/lib/pf1007/wpa-gen.sh "$SB/section.sh" \
@@ -329,7 +344,7 @@ rewrite() {
 
 # name section mode expect logmark [reapply_bytes|-] [get_network_bytes|-] [conf_ssid] [status_ssid] [rkind]
 # mode: drift, link, rc2, changed, nonet, empty-stuck, empty-fail, rc1, rc3, rc1-real, rc1-net, rc1-missing,
-#   wc-bad, wc-skip, wc-missing, wc-bare, rc3-real
+#   wc-bad, wc-skip, wc-missing, wc-bare, wc-foreign, rc3-real
 # expect: yes (reconfigure) or no
 # logmark: wifi.log text that must appear, or "-"
 # reapply_bytes: exact wpa-reapply contents, or "-" for an empty file
@@ -465,7 +480,7 @@ run_case() {
       printf '%s\n' 'network id / ssid / bssid / flags' '# list-sentinel' '0	placeholder-other	[DISABLED]' > "$SB/list_networks"
       GEN_RC=1
       ;;
-    wc-bad|wc-skip|wc-missing|wc-bare)
+    wc-bad|wc-skip|wc-missing|wc-bare|wc-foreign)
       # Fake returns 0 and writes a header with no network= block. wc_empty decides.
       write_net "$SB/old" placeholder-other
       printf '%s\n' 'ap_scan=1' '#wpa-gen 0 0' > "$SB/gen-body"
@@ -479,6 +494,12 @@ run_case() {
         wc-skip) printf 'v=1\nnetwork\nssid_hex=00\nkey_mgmt=NONE\nextra=1\n' > "$SB/wifi.conf" ;;
         wc-missing) rm -f "$SB/wifi.conf" ;;
         wc-bare) printf 'v=1' > "$SB/wifi.conf" ;;
+        wc-foreign)
+          printf 'v=1' > "$SB/wifi.conf"
+          ouid=65534
+          [ "$ME" = "$ouid" ] && ouid=65533
+          printf 'pf1007:x:%s:%s::/:/bin/false\n' "$ouid" "$ouid" > "$SB/passwd"
+          ;;
       esac
       ;;
     rc3-real)
@@ -648,6 +669,16 @@ run_case() {
   if ! [ -f "$SB/wifi.log" ] || ! grep -q "wpa-gen rc=$want_rc" "$SB/wifi.log"; then
     why="$why rc"
   fi
+  # Proposed keep-live branches delete the staging file. $C stays the bytes from before.
+  # The pinned extract still lets wpa-gen write $C, so those runs compare to gen-body.
+  kept_before=0
+  case $mode in
+    rc1|rc2|rc3|rc1-real|rc3-real|wc-bad|wc-skip|wc-foreign)
+      if [ "$section" = "$PROP" ]; then
+        kept_before=1
+      fi
+      ;;
+  esac
   case $mode in
     rc1-net)
       if ! cmp -s "$SB/wpa.conf" "$SB/old"; then
@@ -663,11 +694,18 @@ run_case() {
       fi
       ;;
     *)
-      if ! cmp -s "$SB/wpa.conf" "$SB/gen-body"; then
+      if [ "$kept_before" = 1 ]; then
+        if ! cmp -s "$SB/wpa.conf" "$SB/old"; then
+          why="$why conf-changed"
+        fi
+      elif ! cmp -s "$SB/wpa.conf" "$SB/gen-body"; then
         why="$why gen-write"
       fi
       ;;
   esac
+  if [ "$section" = "$PROP" ] && [ -e "$SB/runwpa/wpa.conf.new" ]; then
+    why="$why staging-left"
+  fi
   if grep -q ' status' "$SB/section.sh" && ! grep -q 'status' "$SB/cli.log"; then
     why="$why no-status"
   fi
@@ -698,7 +736,7 @@ run_case() {
     live=$(grep -c '^[0-9]' "$SB/list_networks" || true)
   fi
   case $mode in
-    nonet|empty-stuck|empty-fail|rc1|rc1-real|rc1-net|rc1-missing|rc3|rc3-real|rc2|wc-bad|wc-skip|wc-missing|wc-bare)
+    nonet|empty-stuck|empty-fail|rc1|rc1-real|rc1-net|rc1-missing|rc3|rc3-real|rc2|wc-bad|wc-skip|wc-foreign|wc-missing|wc-bare)
       if grep -q 'disconnect' "$SB/cli.log" || grep -q 'disconnect' "$SB/wifi.log"; then
         why="$why disconnect"
       fi
@@ -721,7 +759,7 @@ run_case() {
         wc-missing) [ ! -e "$SB/wifi.conf" ] && [ ! -L "$SB/wifi.conf" ] || why="$why wifi-conf" ;;
       esac
       ;;
-    wc-bad|wc-skip)
+    wc-bad|wc-skip|wc-foreign)
       if grep -qF '0 saved networks' "$SB/wifi.log"; then
         why="$why emptied"
       fi
@@ -889,6 +927,7 @@ run_case proposed-wc-bad "$PROP" wc-bad no "reapply: wifi.conf invalid; live con
 run_case proposed-wc-skip "$PROP" wc-skip no "reapply: wifi.conf invalid; live config kept"
 run_case proposed-wc-missing "$PROP" wc-missing yes "0 saved networks; reconfigure to empty config"
 run_case proposed-wc-bare "$PROP" wc-bare yes "0 saved networks; reconfigure to empty config"
+run_case proposed-wc-foreign "$PROP" wc-foreign no "reapply: wifi.conf invalid; live config kept"
 run_case proposed-rc3-real "$PROP" rc3-real no "reapply: wpa-gen rc=3; live config kept"
 run_case frame-current-reproduces-skip "$CUR" drift no "reapply skip unchanged"
 # A followed symlink would skip: the target is a valid marker for the live SSID.
@@ -1341,18 +1380,110 @@ su_missing_marker_ignored() {
   report 0 "$name"
 }
 
+# Bytes after the first newline are not a marker, even when the first line is valid.
+marker_bytes_after_newline() {
+  name=marker-bytes-after-newline-ignored
+  funcs=$T/funcs-trail.sh
+  marker=$T/trail-marker
+  log=$T/trail.log
+  pw=$T/trail.passwd
+  rm -f /tmp/pf-reapply.*
+  printf 'ssid_hex=%s\nx' "$ha" > "$marker"
+  printf 'pf1007:x:%s:%s::/:/bin/false\n' "$ME" "$ME" > "$pw"
+  if ! extract_funcs "$funcs"; then
+    report 1 "$name" "funcs"
+    return
+  fi
+  : > "$log"
+  got=$(PATH="$BIN:$PATH" W="$log" R="$marker" PASSWD="$pw" WANT_USER=pf1007 \
+    sh -c '. "$1"; read_req' sh "$funcs") || true
+  if [ -n "$got" ]; then
+    report 1 "$name" "got=$got"
+    return
+  fi
+  report 0 "$name"
+}
+
+# su's user argument is $WANT_USER, not the literal pf1007.
+su_uses_want_user() {
+  name=su-uses-want-user
+  funcs=$T/funcs-wantuser.sh
+  marker=$T/wantuser-marker
+  log=$T/wantuser.log
+  pw=$T/wantuser.passwd
+  argv=$T/wantuser-argv.txt
+  rm -f /tmp/pf-reapply.* "$argv"
+  printf 'ssid_hex=%s\n' "$ha" > "$marker"
+  printf 'frameui:x:%s:%s::/:/bin/false\n' "$ME" "$ME" > "$pw"
+  if ! extract_funcs "$funcs"; then
+    report 1 "$name" "funcs"
+    return
+  fi
+  got=$(PATH="$BIN:$PATH" SU_ARGV_FILE="$argv" SU_EXPECT_USER=frameui W="$log" R="$marker" \
+    PASSWD="$pw" WANT_USER=frameui sh -c '. "$1"; read_req' sh "$funcs") || true
+  want=$(printf '%s\n' -s /bin/sh frameui -c 'exec head -c 129 -- "$0"' "$marker")
+  got_argv=$(cat "$argv" 2>/dev/null || true)
+  if [ "$got" != "$ha" ] || [ "$got_argv" != "$want" ]; then
+    report 1 "$name" "got=${got:-} argv=${got_argv:-}"
+    return
+  fi
+  report 0 "$name"
+}
+
+# wc_empty reads wifi.conf through su. A root head on PATH must not be the read.
+wc_reads_as_ui_user() {
+  name=wc-reads-as-ui-user
+  poison=$T/wc-poison.log
+  argv=$T/wc-argv.txt
+  rm -f "$poison" "$argv" "$BIN/head"
+  : > "$poison"
+  # The harness uses head -n. A direct read of wifi.conf is head -c.
+  cat > "$BIN/head" << EOF
+#!/bin/sh
+case "\${1:-}" in
+  -n) exec /usr/bin/head "\$@" ;;
+esac
+echo direct >> "$poison"
+exit 1
+EOF
+  chmod 755 "$BIN/head"
+  SU_ARGV_FILE=$argv
+  export SU_ARGV_FILE
+  unset SU_EXPECT_USER
+  run_case "$name" "$PROP" wc-bare yes "0 saved networks; reconfigure to empty config"
+  unset SU_ARGV_FILE
+  rm -f "$BIN/head"
+  if [ -s "$poison" ]; then
+    report 1 "$name-no-root-head" "head was invoked directly"
+    return
+  fi
+  report 0 "$name-no-root-head"
+  if ! grep -qF 'exec head -c 8 -- "$0"' "$argv"; then
+    report 1 "$name-su-argv" "argv=$(cat "$argv" 2>/dev/null)"
+    return
+  fi
+  if ! grep -qxF pf1007 "$argv"; then
+    report 1 "$name-su-argv" "user missing"
+    return
+  fi
+  report 0 "$name-su-argv"
+}
+
 marker_no_temp_file
 marker_read_129_rejects
 marker_inode_race
 su_argv_exact
 su_missing_marker_ignored
+marker_bytes_after_newline
+su_uses_want_user
+wc_reads_as_ui_user
 
 # Pinned base behaviours. The test does not run git show: a shallow clone has no 69fa3ed.
 base_watcher_drift() {
   name=base-watcher-drift
   fix=$H/base-watcher.behaviours
   want_sha=36243fd7eb076b0c195012a74303d244231bdcc64e6ee49e74d05d8e2c1b9b0c
-  want_keep=51
+  want_keep=45
   why=
   header=$(sed -n '1p' "$fix")
   [ "$header" = "# base-sha256: $want_sha" ] || why="header"

@@ -64,11 +64,14 @@ while IFS='|' read -r n rc nets lg; do
   if [ -z "$why" ]; then pass=$((pass+1)); echo "ok   $n exit=$r"; else fail=$((fail+1)); echo "FAIL $n:$why"; fi
 done < "$H/hooks-expect.txt"
 # Static: the watcher logs wpa-gen's exit status right after the call (non-zero exit is propagated to the log).
+# The pinned extract still writes $C. The proposal writes the staging path $ST.
 # shellcheck disable=SC2016
-for wf in "$H/../../pf-standalone-reapply.sh" "$H/../../pf-standalone.proposed.sh"; do
-  if grep -qF '"$G" "$WC" "$C" >> "$W" 2>&1; GR=$?; echo "wpa-gen rc=$GR" >> "$W"' "$wf"; then pass=$((pass+1)); echo "ok   watcher-logs-rc ${wf##*/}"
-  else fail=$((fail+1)); echo "FAIL watcher-logs-rc ${wf##*/}"; fi
-done
+pin=$H/../../pf-standalone-reapply.sh
+prop=$H/../../pf-standalone.proposed.sh
+if grep -qF '"$G" "$WC" "$C" >> "$W" 2>&1; GR=$?; echo "wpa-gen rc=$GR" >> "$W"' "$pin"; then pass=$((pass+1)); echo "ok   watcher-logs-rc ${pin##*/}"
+else fail=$((fail+1)); echo "FAIL watcher-logs-rc ${pin##*/}"; fi
+if grep -qF '"$G" "$WC" "$ST" >> "$W" 2>&1; GR=$?; echo "wpa-gen rc=$GR" >> "$W"' "$prop"; then pass=$((pass+1)); echo "ok   watcher-logs-rc ${prop##*/}"
+else fail=$((fail+1)); echo "FAIL watcher-logs-rc ${prop##*/}"; fi
 # Extra cases (CISO): each run is bounded by timeout, so a hang fails instead of blocking make test.
 P1=$H/hooks-cases/h01-valid-psk
 xc() { # name ok-condition
@@ -92,10 +95,11 @@ for u in update_config=0 update_config=1; do
   xc "x5-output-check-rejects-$u" 'LC_ALL=C grep -qvE "$WL" "$T/uc.conf"'
 done
 # Static: watcher skips reconfigure on wpa-gen exit 2.
+# The proposal deletes the staging file before that log line, so the echo is not adjacent.
 # shellcheck disable=SC2016
-for wf in "$H/../../pf-standalone-reapply.sh" "$H/../../pf-standalone.proposed.sh"; do
-  if grep -qF 'if [ "$GR" = 2 ]; then echo "reapply: wpa-gen rc=2, previous config kept; no reconfigure"' "$wf"; then pass=$((pass+1)); echo "ok   watcher-skips-reconfigure-on-2 ${wf##*/}"
-  else fail=$((fail+1)); echo "FAIL watcher-skips-reconfigure-on-2 ${wf##*/}"; fi
-done
+if grep -qF 'if [ "$GR" = 2 ]; then echo "reapply: wpa-gen rc=2, previous config kept; no reconfigure"' "$pin"; then pass=$((pass+1)); echo "ok   watcher-skips-reconfigure-on-2 ${pin##*/}"
+else fail=$((fail+1)); echo "FAIL watcher-skips-reconfigure-on-2 ${pin##*/}"; fi
+if grep -qF 'if [ "$GR" = 2 ]; then' "$prop" && grep -qF 'reapply: wpa-gen rc=2, previous config kept; no reconfigure' "$prop"; then pass=$((pass+1)); echo "ok   watcher-skips-reconfigure-on-2 ${prop##*/}"
+else fail=$((fail+1)); echo "FAIL watcher-skips-reconfigure-on-2 ${prop##*/}"; fi
 echo "wpa-gen tests: $pass passed, $fail failed (plus frame run.sh: $fr)"
 [ "$fail" = 0 ]
