@@ -175,6 +175,7 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-timeset out/bi
 	T=$$(mktemp -d /tmp/wpagen-run.XXXXXX) && TMPDIR=$$T sh tools/frame/tests/wpa-gen/hooks-run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
 	T=$$(mktemp -d /tmp/reapply-run.XXXXXX) && TMPDIR=$$T sh tools/frame/tests/reapply/run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
 	T=$$(mktemp -d /tmp/flowsframe-run.XXXXXX) && TMPDIR=$$T sh tools/frame/tests/flows-frame/run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
+	T=$$(mktemp -d /tmp/flowshook-run.XXXXXX) && TMPDIR=$$T sh tools/frame/tests/flows-frame/hook-user.sh; rc=$$?; rm -rf "$$T"; exit $$rc
 	T=$$(mktemp -d /tmp/wpa-action-run.XXXXXX) && TMPDIR=$$T sh tools/frame/tests/wpa-action/run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
 	T=$$(mktemp -d /tmp/rebootf-run.XXXXXX) && TMPDIR=$$T sh tools/frame/tests/reboot-f/run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
 	DESIGN_DIR="$(DESIGN_DIR)" ./out/bin/pf1007-screens --match

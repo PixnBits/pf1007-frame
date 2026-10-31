@@ -617,6 +617,12 @@ Build a dev image with the hook:
 
 Socket: `$PF_RUN_DIR/dev-hook.sock`, mode 0600, one line in and one line out. The simulator creates `out/sim-run` (mode 0700) and sets `PF_RUN_DIR` to that directory when the variable is unset. It does not create `/run/pf1007`. The flow harness sets `PF_RUN_DIR` inside its own `/tmp/pf1007-flow-*` run directory.
 
+Where `SO_PEERCRED` exists, `accept` reads it and closes the new socket when the lookup fails or the peer uid is not the effective uid. The command is not run. The check is on. A build without `SO_PEERCRED` does not add it.
+
+A hook client must run as the UI uid. The on-frame flows harness runs every `hookc` through `su -s /bin/sh` as `PF_FLOWS_UI_USER` (default `pf1007`), the same account `uistart` uses for the dev UI. `accept` closes the socket for any other peer uid, so a client started from the root serial shell gets no reply.
+
+One pump has one `CLOCK_MONOTONIC` deadline, 100 ms from the start of `pf_dev_hook_pump`. That deadline decides whether another line may start. It does not include the action's own run time. After the action returns, the reply's send deadline is the later of the pump deadline and 100 ms from that clock. `poll` on the reply waits only the time still left of the send deadline. `EINTR` from `poll` does not start another 100 ms. `EINTR` from `send` with no byte written is retried at most 8 times, then the write fails. The same pump answers at most 8 replies. Lines already read and not yet answered stay in the buffer for the next pump. A reply that cannot be written before its send deadline closes that client and drops the rest of the buffer: the command has already run, and a client that does not read would stall the UI thread again on every later reply. A slow reader is still bounded by one budget per pump. A slow action still gets its reply.
+
 | command | reply |
 |---|---|
 | `tap 640 400` | `ok` |

@@ -19,13 +19,25 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 
 /* used: a first-byte compare folds away at -O2 and the static is dropped,
    so strings(1) would miss the dev-build marker. */
 static const char g_mark[] __attribute__((used)) = "pf1007-dev-hook";
 
-enum { TEXT_CAP = 256, HOLD_MS_MAX = 300000, COORD_LIM = 10000 };
+enum {
+    TEXT_CAP = 256,
+    HOLD_MS_MAX = 300000,
+    COORD_LIM = 10000,
+    /* Starting another line, and one reply's send, each get this long.
+       The send window is measured after the action returns. */
+    PUMP_BUDGET_MS = 100,
+    /* Complete replies in one pump. Further lines stay buffered. */
+    PUMP_REPLY_CAP = 8,
+    /* send() EINTR with no byte written, per reply. */
+    SEND_EINTR_CAP = 8
+};
 
 static int g_listen = -1;
 static int g_client = -1;
@@ -66,27 +78,111 @@ static char g_joined_ssid[33];
 static char g_secured_ssid[33];
 static int g_clock; /* 0 none, 1 closed, 2 night */
 
-/* MSG_NOSIGNAL: a closed client returns EPIPE. Do not ignore SIGPIPE. */
-static int send_full(int fd, const char *buf, size_t n) {
-    int budget = 100;
+#ifdef PF_TEST
+/* NULL uses SO_PEERCRED. A set hook is the uid the test wants checked. */
+static int (*g_peer_uid_fn)(uid_t *uid);
+static int g_test_sndbuf;
+static int g_test_send_max;
+/* Sleep at the start of exec. 0 is off. Moves the monotonic clock. */
+static int g_test_exec_delay_ms;
+void pf_dev_hook_test_set_peer_uid(int (*fn)(uid_t *uid)) { g_peer_uid_fn = fn; }
+void pf_dev_hook_test_set_sndbuf(int bytes) { g_test_sndbuf = bytes; }
+void pf_dev_hook_test_set_send_max(int bytes) { g_test_send_max = bytes; }
+void pf_dev_hook_test_set_exec_delay_ms(int ms) { g_test_exec_delay_ms = ms; }
+
+static void test_exec_delay(void) {
+    struct timespec ts;
+    int ms = g_test_exec_delay_ms;
+    if (ms <= 0) return;
+    ts.tv_sec = ms / 1000;
+    ts.tv_nsec = (long)(ms % 1000) * 1000000L;
+    while (nanosleep(&ts, &ts) != 0) {
+        if (errno != EINTR) return;
+    }
+}
+#endif
+
+/* -1 when the clock cannot be read. */
+static int64_t mono_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return -1;
+    return (int64_t)ts.tv_sec * 1000 + (int64_t)ts.tv_nsec / 1000000;
+}
+
+/* Milliseconds left. 0 when the deadline has passed. -1 when the clock fails. */
+static int budget_left(int64_t deadline) {
+    int64_t now = mono_ms();
+    int64_t left;
+    if (now < 0) return -1;
+    left = deadline - now;
+    if (left <= 0) return 0;
+    if (left > 60000) left = 60000;
+    return (int)left;
+}
+
+/* 1 when this socket may run a command. */
+static int peer_uid_ok(int fd) {
+#ifdef PF_TEST
+    if (g_peer_uid_fn) {
+        uid_t uid = 0;
+        if (g_peer_uid_fn(&uid) != 0) return 0;
+        return uid == (uid_t)geteuid();
+    }
+#endif
+#if defined(SO_PEERCRED)
+    {
+        struct ucred cred;
+        socklen_t len = sizeof cred;
+        memset(&cred, 0, sizeof cred);
+        if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) != 0) return 0;
+        if (len < sizeof cred) return 0;
+        return cred.uid == (uid_t)geteuid();
+    }
+#else
+    (void)fd;
+    return 1;
+#endif
+}
+
+/* MSG_NOSIGNAL: a closed client returns EPIPE. Do not ignore SIGPIPE.
+   deadline is absolute CLOCK_MONOTONIC milliseconds for this send.
+   poll uses only the time still left. send EINTR does not spin forever. */
+static int send_full(int fd, const char *buf, size_t n, int64_t deadline) {
+    int eintr = 0;
     while (n > 0) {
-        ssize_t w = send(fd, buf, n, MSG_NOSIGNAL);
+        ssize_t w;
+        size_t chunk;
+        int left = budget_left(deadline);
+        if (left <= 0) return -1;
+        chunk = n;
+#ifdef PF_TEST
+        /* A unix stream send can accept a multi-kilobyte buffer in one
+           call even after SO_SNDBUF is lowered. Tests cap the length so
+           the following send hits EAGAIN and poll. */
+        if (g_test_send_max > 0 && (size_t)g_test_send_max < chunk)
+            chunk = (size_t)g_test_send_max;
+#endif
+        w = send(fd, buf, chunk, MSG_NOSIGNAL);
         if (w > 0) {
             buf += (size_t)w;
             n -= (size_t)w;
+            eintr = 0;
             continue;
         }
-        if (w < 0 && errno == EINTR) continue;
+        if (w < 0 && errno == EINTR) {
+            if (++eintr > SEND_EINTR_CAP) return -1;
+            continue;
+        }
         if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
             struct pollfd pfd;
             int pr;
-            if (budget <= 0) return -1;
+            left = budget_left(deadline);
+            if (left <= 0) return -1;
             pfd.fd = fd;
             pfd.events = POLLOUT;
-            pr = poll(&pfd, 1, budget);
+            pr = poll(&pfd, 1, left);
             if (pr < 0 && errno == EINTR) continue;
             if (pr <= 0) return -1;
-            budget = 0;
             continue;
         }
         return -1;
@@ -94,7 +190,7 @@ static int send_full(int fd, const char *buf, size_t n) {
     return 0;
 }
 
-static int reply_line(int fd, const char *s) {
+static int reply_line(int fd, const char *s, int64_t deadline) {
     char one[4096];
     size_t n;
     if (fd < 0 || !s) return -1;
@@ -102,10 +198,10 @@ static int reply_line(int fd, const char *s) {
     if (n < sizeof one) {
         if (n) memcpy(one, s, n);
         one[n] = '\n';
-        return send_full(fd, one, n + 1);
+        return send_full(fd, one, n + 1, deadline);
     }
-    if (n && send_full(fd, s, n) != 0) return -1;
-    return send_full(fd, "\n", 1);
+    if (n && send_full(fd, s, n, deadline) != 0) return -1;
+    return send_full(fd, "\n", 1, deadline);
 }
 
 static void text_compact(void) {
@@ -764,6 +860,9 @@ int pf_dev_hook_exec(const char *line, char *reply, size_t cap) {
         return -1;
     }
     while (*line == ' ' || *line == '\t') line++;
+#ifdef PF_TEST
+    test_exec_delay();
+#endif
     if (strncmp(line, "tap ", 4) == 0) {
         int x = 0, y = 0;
         if (sscanf(line + 4, "%d %d", &x, &y) != 2) {
@@ -942,31 +1041,54 @@ int pf_dev_hook_apply_env_seed(void) {
     return seed_split(env);
 }
 
-static void take_lines(void) {
+/* 1 when the pump should stop.
+   The pump deadline and the reply cap are checked before the next line.
+   That line stays in g_buf. A line already started still gets a send
+   window of PUMP_BUDGET_MS after the action returns, so a slow action
+   does not drop its own reply. A reply that cannot be written in that
+   window closes the client: the command already ran, and a slow reader
+   must not spend a fresh budget on every later line. */
+static int take_lines(int64_t deadline, int *replies) {
     int i = 0;
     while (i < g_len) {
+        int64_t now;
+        int64_t reply_deadline;
         if (g_buf[i] != '\n') {
             i++;
             continue;
         }
+        now = mono_ms();
+        if (now < 0 || now >= deadline || *replies >= PUMP_REPLY_CAP) return 1;
         g_buf[i] = 0;
         {
             char reply[16384];
             pf_dev_hook_exec(g_buf, reply, sizeof reply);
-            if (reply_line(g_client, reply) != 0) {
+            (*replies)++;
+            now = mono_ms();
+            if (now < 0) {
                 if (g_client >= 0) close(g_client);
                 g_client = -1;
                 g_len = 0;
-                return;
+                return 1;
+            }
+            /* Later of the pump deadline and a full budget after exec. */
+            reply_deadline = now + PUMP_BUDGET_MS;
+            if (reply_deadline < deadline) reply_deadline = deadline;
+            if (reply_line(g_client, reply, reply_deadline) != 0) {
+                if (g_client >= 0) close(g_client);
+                g_client = -1;
+                g_len = 0;
+                return 1;
             }
         }
         {
             int rest = g_len - (i + 1);
-            memmove(g_buf, g_buf + i + 1, (size_t)rest);
+            if (rest > 0) memmove(g_buf, g_buf + i + 1, (size_t)rest);
             g_len = rest;
             i = 0;
         }
     }
+    return 0;
 }
 
 int pf_dev_hook_start(const char *dir) {
@@ -1016,15 +1138,34 @@ int pf_dev_hook_start(const char *dir) {
 
 void pf_dev_hook_pump(void) {
     int spins;
+    int replies = 0;
+    int64_t now;
+    int64_t deadline;
     if (g_listen < 0) return;
+    now = mono_ms();
+    if (now < 0) return;
+    deadline = now + PUMP_BUDGET_MS;
     /* One call must finish a client that already hung up and answer the
-       next one-shot connection. nc -U closes between commands. */
+       next one-shot connection. nc -U closes between commands.
+       The deadline bounds starting another line and a slow reader.
+       It does not include the action's own run time. */
     for (spins = 0; spins < 8; spins++) {
         ssize_t n;
+        if (budget_left(deadline) <= 0 || replies >= PUMP_REPLY_CAP) return;
         if (g_client < 0) {
             int c = accept(g_listen, NULL, NULL);
             int fl;
             if (c < 0) return;
+            if (!peer_uid_ok(c)) {
+                close(c);
+                continue;
+            }
+#ifdef PF_TEST
+            if (g_test_sndbuf > 0) {
+                int sz = g_test_sndbuf;
+                (void)setsockopt(c, SOL_SOCKET, SO_SNDBUF, &sz, sizeof sz);
+            }
+#endif
             fl = fcntl(c, F_GETFL, 0);
             if (fl >= 0) fcntl(c, F_SETFL, fl | O_NONBLOCK);
             g_client = c;
@@ -1045,7 +1186,7 @@ void pf_dev_hook_pump(void) {
             continue;
         }
         if (n > 0) g_len += (int)n;
-        take_lines();
+        if (take_lines(deadline, &replies)) return;
         if (n < 0) return;
     }
 }

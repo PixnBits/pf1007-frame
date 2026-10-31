@@ -1292,8 +1292,18 @@ static void print_stage(const char *name, long long from, long long to) {
     printf("latency stage %s %.3f ms\n", name, (double)(to - from) / 1000.0);
 }
 
-/* Prefetched tap through the evdev path. Host budget is loose; the device
-   budget is the 100 ms p95 and is not measured here. */
+/* 1 us per read, from a fixed origin. Host load cannot stretch the stamps. */
+static int64_t g_lat_ns;
+
+static void lat_clock(struct timespec *ts) {
+    int64_t ns = g_lat_ns;
+    g_lat_ns += 1000;
+    ts->tv_sec = (time_t)(ns / 1000000000LL);
+    ts->tv_nsec = (long)(ns % 1000000000LL);
+}
+
+/* Prefetched tap through the evdev path. Stamps come from lat_clock.
+   The device budget is the 100 ms p95 and is not measured here. */
 static void latency_tap(int x, int y) {
     int i_down, i_up, i_gest, i_act, i_buf, i_start, i_flush, i_end, i, pre = 0;
     long long down = -1, up = -1, gest = -1, act = -1, buf = -1, start = -1, flush = -1, end = -1;
@@ -1302,6 +1312,9 @@ static void latency_tap(int x, int y) {
     double since_up = -1;
     g_ms += 500;
     g_nlines = 0;
+    g_lat_ns = 123456789LL * 1000000000LL;
+    pf_trace_test_set_clock(lat_clock);
+    pf_trace_test_reset_counts();
     pf_trace_test_set(1);
     pf_trace_test_set_line(lat_line);
     finger_down(x, y);
@@ -1309,6 +1322,7 @@ static void latency_tap(int x, int y) {
     finger_up();
     device_turn();
     pf_trace_test_set_line(NULL);
+    pf_trace_test_set_clock(NULL);
     pf_trace_test_set(0);
     printf("latency trace %s %d lines\n", g_portrait ? "port" : "land", g_nlines);
     for (i = 0; i < g_nlines; i++) printf("latency line %s\n", g_lines[i]);
@@ -1354,6 +1368,8 @@ static void latency_tap(int x, int y) {
     if (strstr(end_line, "since_touch_up_ms="))
         sscanf(strstr(end_line, "since_touch_up_ms="), "since_touch_up_ms=%lf", &since_up);
     printf("latency host since_touch_up_ms=%.3f\n", since_up);
+    CHECK(pf_trace_test_clock_calls() > 0);
+    CHECK(down >= 0 && down / 1000000LL == 123456789LL);
     CHECK(since_up >= 0 && since_up < 2000.0);
     CHECK(up >= 0 && act >= up && (act - up) < 200000);
 }
