@@ -12,6 +12,7 @@
 #include "wifi_sched.h"
 #include "backlight.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -250,11 +251,11 @@ static void test_light_and_backlight(void) {
     pf_light_set_night(l, 0);
     CHECK(pf_light_percent(l) == 80);
     pf_light_set_raw(l, 26);
-    CHECK(pf_light_percent(l) == 50);
+    CHECK(pf_light_percent(l) == 60);
     pf_light_set_raw(l, 60);
     CHECK(pf_light_percent(l) == 100);
     pf_light_set_raw(l, 43);
-    CHECK(pf_light_percent(l) == 75);
+    CHECK(pf_light_percent(l) == 73);
     pf_light_set_night(l, 1);
     pf_light_set_raw(l, 60);
     CHECK(pf_light_percent(l) == 35);
@@ -272,6 +273,375 @@ static void test_light_and_backlight(void) {
     CHECK(pf_backlight_get_level(b) == 7);
     pf_light_free(l);
     pf_backlight_free(b);
+}
+
+static int file_has(const char *path, const char *needle) {
+    FILE *f;
+    char buf[4096];
+    size_t nlen, keep = 0;
+    if (!path || !needle) return 0;
+    nlen = strlen(needle);
+    if (nlen == 0 || nlen >= sizeof buf - 1) return 0;
+    f = fopen(path, "r");
+    if (!f) return 0;
+    for (;;) {
+        size_t n = fread(buf + keep, 1, sizeof buf - 1 - keep, f);
+        buf[keep + n] = 0;
+        if (strstr(buf, needle)) {
+            fclose(f);
+            return 1;
+        }
+        if (n == 0) break;
+        if (keep + n > nlen) {
+            memmove(buf, buf + keep + n - nlen, nlen);
+            keep = nlen;
+        } else {
+            keep += n;
+        }
+    }
+    fclose(f);
+    return 0;
+}
+
+static int write_at(const char *dir, const char *leaf, const char *text) {
+    char p[512];
+    FILE *f;
+    int w = snprintf(p, sizeof p, "%s/%s", dir, leaf);
+    if (w < 0 || (size_t)w >= sizeof p) return -1;
+    f = fopen(p, "w");
+    if (!f) return -1;
+    if (text && text[0] && fputs(text, f) == EOF) {
+        fclose(f);
+        return -1;
+    }
+    return fclose(f) == 0 ? 0 : -1;
+}
+
+static int make_iio(const char *root) {
+    char p[512];
+    int w;
+    w = snprintf(p, sizeof p, "%s/bus", root);
+    if (w < 0 || (size_t)w >= sizeof p || mkdir(p, 0700) != 0) return -1;
+    w = snprintf(p, sizeof p, "%s/bus/iio", root);
+    if (w < 0 || (size_t)w >= sizeof p || mkdir(p, 0700) != 0) return -1;
+    w = snprintf(p, sizeof p, "%s/bus/iio/devices", root);
+    if (w < 0 || (size_t)w >= sizeof p || mkdir(p, 0700) != 0) return -1;
+    return 0;
+}
+
+static int dev_dir(char *dst, size_t n, const char *root, const char *dev) {
+    int w = snprintf(dst, n, "%s/bus/iio/devices/%s", root, dev);
+    if (w < 0 || (size_t)w >= n) return -1;
+    if (mkdir(dst, 0700) != 0) return -1;
+    return 0;
+}
+
+static int add_dev(const char *root, const char *dev, const char *name, const char *raw) {
+    char dir[512];
+    if (dev_dir(dir, sizeof dir, root, dev) != 0) return -1;
+    if (name && write_at(dir, "name", name) != 0) return -1;
+    if (raw && write_at(dir, "in_voltage0_raw", raw) != 0) return -1;
+    return 0;
+}
+
+static int read_root(const char *root) {
+    pf_light_t *l = pf_light_sysfs(root);
+    int v;
+    if (!l) return -2;
+    v = pf_light_read(l);
+    pf_light_free(l);
+    return v;
+}
+
+static int subroot(char *dst, size_t n, const char *base, const char *name) {
+    int w = snprintf(dst, n, "%s/%s", base, name);
+    if (w < 0 || (size_t)w >= n || mkdir(dst, 0700) != 0) return -1;
+    return 0;
+}
+
+static void test_light_curve_points(void) {
+    pf_light_t *l = pf_light_fake();
+    int raw, prev, ok;
+    CHECK(l != NULL);
+    if (!l) return;
+    pf_light_set_night(l, 0);
+    pf_light_set_raw(l, 5);
+    CHECK(pf_light_percent(l) == 50);
+    pf_light_set_raw(l, 42);
+    CHECK(pf_light_percent(l) == 70);
+    pf_light_set_raw(l, 51);
+    CHECK(pf_light_percent(l) == 100);
+    pf_light_set_raw(l, 63);
+    CHECK(pf_light_percent(l) == 100);
+    pf_light_set_raw(l, 26);
+    CHECK(pf_light_percent(l) == 60);
+    pf_light_set_raw(l, 43);
+    CHECK(pf_light_percent(l) == 73);
+    pf_light_set_raw(l, -1);
+    CHECK(pf_light_percent(l) == 80);
+    prev = 0;
+    ok = 1;
+    for (raw = 0; raw <= 63; raw++) {
+        int p;
+        pf_light_set_raw(l, raw);
+        p = pf_light_percent(l);
+        if (p < prev || p < 50 || p > 100) ok = 0;
+        prev = p;
+    }
+    CHECK(ok == 1);
+    pf_light_set_night(l, 1);
+    pf_light_set_raw(l, 5);
+    CHECK(pf_light_percent(l) == 35);
+    pf_light_set_raw(l, 42);
+    CHECK(pf_light_percent(l) == 35);
+    pf_light_set_raw(l, 63);
+    CHECK(pf_light_percent(l) == 35);
+    pf_light_set_raw(l, -1);
+    CHECK(pf_light_percent(l) == 35);
+    pf_light_free(l);
+}
+
+static void test_light_sysfs_name(void) {
+    char base[] = "/tmp/pf1007-light-XXXXXX";
+    char root[256];
+    char dir[512];
+    char path[512];
+    char real[512];
+    char big[401];
+    pf_light_t *l;
+    int i;
+    static const char *bad[] = {
+        "64", "64\n", "99\n", "-1\n", "abc", "42abc\n", " 42\n", "63\n\n",
+        "7.0\n", "0x10\n", "063\n", "", "\n", "+7\n", "100\n"
+    };
+    static const char *good_txt[] = { "42\n", "0\n", "63", "7", "07\n", "5\n" };
+    static const int good_val[] = { 42, 0, 63, 7, 7, 5 };
+    if (!mkdtemp(base)) {
+        CHECK(0);
+        return;
+    }
+    memset(big, 'a', 400);
+    big[400] = 0;
+    CHECK(pf_light_sysfs(big) == NULL);
+
+    CHECK(subroot(root, sizeof root, base, "two") == 0);
+    CHECK(make_iio(root) == 0);
+    CHECK(add_dev(root, "iio:device0", "not-pf1007-lradc-light\n", "9\n") == 0);
+    CHECK(add_dev(root, "iio:device1", "pf1007-lradc-light\n\n", "8\n") == 0);
+    CHECK(add_dev(root, "iio:device3", "PF1007-lradc-light\n", "7\n") == 0);
+    CHECK(add_dev(root, "iio:device4", "pf1007-lradc-light\n", "42\n") == 0);
+    CHECK(read_root(root) == 42);
+
+    CHECK(subroot(root, sizeof root, base, "only2") == 0);
+    CHECK(make_iio(root) == 0);
+    CHECK(add_dev(root, "iio:device", "pf1007-lradc-light\n", "9\n") == 0);
+    CHECK(add_dev(root, "iio:device00000", "pf1007-lradc-light\n", "3\n") == 0);
+    CHECK(add_dev(root, "iio:device2", "pf1007-lradc-light", "51\n") == 0);
+    CHECK(read_root(root) == 51);
+
+    CHECK(subroot(root, sizeof root, base, "miss") == 0);
+    CHECK(read_root(root) == -1);
+    CHECK(make_iio(root) == 0);
+    CHECK(read_root(root) == -1);
+    CHECK(add_dev(root, "iio:device0", "pf1007-lradc-light\n", NULL) == 0);
+    CHECK(read_root(root) == -1);
+
+    CHECK(subroot(root, sizeof root, base, "junk") == 0);
+    CHECK(make_iio(root) == 0);
+    CHECK(add_dev(root, "iio:device0", "pf1007-lradc-light\n", "42\n") == 0);
+    l = pf_light_sysfs(root);
+    CHECK(l != NULL);
+    if (!l) return;
+    CHECK(pf_light_read(l) == 42);
+    {
+        int w = snprintf(dir, sizeof dir, "%s/bus/iio/devices/iio:device0", root);
+        CHECK(w >= 0 && (size_t)w < sizeof dir);
+        for (i = 0; i < (int)(sizeof bad / sizeof bad[0]); i++) {
+            CHECK(write_at(dir, "in_voltage0_raw", bad[i]) == 0);
+            CHECK(pf_light_read(l) == -1);
+        }
+        for (i = 0; i < (int)(sizeof good_txt / sizeof good_txt[0]); i++) {
+            CHECK(write_at(dir, "in_voltage0_raw", good_txt[i]) == 0);
+            CHECK(pf_light_read(l) == good_val[i]);
+        }
+    }
+    pf_light_free(l);
+
+    CHECK(subroot(root, sizeof root, base, "symlink") == 0);
+    CHECK(make_iio(root) == 0);
+    CHECK(add_dev(root, "iio:device0", NULL, NULL) == 0);
+    {
+        int w = snprintf(dir, sizeof dir, "%s/bus/iio/devices/iio:device0", root);
+        int wr = snprintf(real, sizeof real, "%s/bus/iio/devices/name-real", root);
+        int wl = snprintf(path, sizeof path, "%s/name", dir);
+        CHECK(w >= 0 && (size_t)w < sizeof dir);
+        CHECK(wr >= 0 && (size_t)wr < sizeof real);
+        CHECK(wl >= 0 && (size_t)wl < sizeof path);
+        CHECK(write_at(dir, "in_voltage0_raw", "42\n") == 0);
+        CHECK(write_at(root, "bus/iio/devices/name-real", "pf1007-lradc-light\n") == 0);
+        CHECK(symlink(real, path) == 0);
+        CHECK(read_root(root) == -1);
+    }
+
+    CHECK(subroot(root, sizeof root, base, "rawlink") == 0);
+    CHECK(make_iio(root) == 0);
+    CHECK(add_dev(root, "iio:device0", "pf1007-lradc-light\n", NULL) == 0);
+    {
+        int w = snprintf(dir, sizeof dir, "%s/bus/iio/devices/iio:device0", root);
+        int wr = snprintf(real, sizeof real, "%s/bus/iio/devices/raw-real", root);
+        int wl = snprintf(path, sizeof path, "%s/in_voltage0_raw", dir);
+        CHECK(w >= 0 && (size_t)w < sizeof dir);
+        CHECK(wr >= 0 && (size_t)wr < sizeof real);
+        CHECK(wl >= 0 && (size_t)wl < sizeof path);
+        CHECK(write_at(root, "bus/iio/devices/raw-real", "42\n") == 0);
+        CHECK(symlink(real, path) == 0);
+        CHECK(read_root(root) == -1);
+    }
+
+    CHECK(subroot(root, sizeof root, base, "devlink") == 0);
+    CHECK(make_iio(root) == 0);
+    {
+        int wr = snprintf(real, sizeof real, "%s/real", root);
+        int wl = snprintf(path, sizeof path, "%s/bus/iio/devices/iio:device0", root);
+        CHECK(wr >= 0 && (size_t)wr < sizeof real);
+        CHECK(wl >= 0 && (size_t)wl < sizeof path);
+        CHECK(mkdir(real, 0700) == 0);
+        CHECK(write_at(real, "name", "pf1007-lradc-light\n") == 0);
+        CHECK(write_at(real, "in_voltage0_raw", "51\n") == 0);
+        CHECK(symlink(real, path) == 0);
+        CHECK(read_root(root) == 51);
+    }
+
+    CHECK(subroot(root, sizeof root, base, "hold") == 0);
+    CHECK(make_iio(root) == 0);
+    CHECK(add_dev(root, "iio:device1", "pf1007-lradc-light\n", "42\n") == 0);
+    l = pf_light_sysfs(root);
+    CHECK(l != NULL);
+    if (!l) return;
+    pf_light_set_night(l, 0);
+    for (i = 0; i < 5; i++)
+        CHECK(pf_light_sample(l, (int64_t)i * 1000) == 70);
+    CHECK(pf_light_raw(l) == 42);
+    {
+        int w = snprintf(dir, sizeof dir, "%s/bus/iio/devices/iio:device1", root);
+        CHECK(w >= 0 && (size_t)w < sizeof dir);
+        CHECK(write_at(dir, "in_voltage0_raw", "99\n") == 0);
+    }
+    CHECK(pf_light_sample(l, 5000) == 70);
+    CHECK(pf_light_raw(l) == -1);
+    pf_light_free(l);
+
+    CHECK(file_has("platform/light.c", "pf1007-lradc-light"));
+    CHECK(file_has("platform/light.c", "O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK"));
+    CHECK(!file_has("platform/light.c", "O_WRONLY"));
+    CHECK(!file_has("platform/light.c", "iio:device0"));
+    CHECK(file_has("docs/HOOKS.md", "50 + (raw - 7) * 20 / 35"));
+    CHECK(file_has("platform/light.h", "50 + (raw - 7) * 20 / 35"));
+}
+
+static void test_light_median_spike(void) {
+    pf_light_t *l = pf_light_fake();
+    pf_light_t *g;
+    int i;
+    CHECK(l != NULL);
+    if (!l) return;
+    pf_light_set_night(l, 0);
+    for (i = 0; i < 5; i++) {
+        pf_light_set_raw(l, 42);
+        CHECK(pf_light_sample(l, (int64_t)i * 1000) == 70);
+    }
+    pf_light_set_raw(l, 63);
+    CHECK(pf_light_sample(l, 5000) == 70);
+    CHECK(pf_light_raw(l) == 63);
+    pf_light_free(l);
+
+    /* 63 inside the 1 s gate must not move the output. The next tick does.
+       A step from 42 to 5 would stay 70 either way, so it cannot catch a gate bug. */
+    g = pf_light_fake();
+    CHECK(g != NULL);
+    if (!g) return;
+    pf_light_set_night(g, 0);
+    pf_light_set_raw(g, 42);
+    CHECK(pf_light_sample(g, 0) == 70);
+    pf_light_set_raw(g, 63);
+    CHECK(pf_light_sample(g, 999) == 70);
+    CHECK(pf_light_sample(g, 1000) == 86);
+    pf_light_free(g);
+}
+
+static void test_light_deadband(void) {
+    pf_light_t *l = pf_light_fake();
+    int i;
+    CHECK(l != NULL);
+    if (!l) return;
+    pf_light_set_night(l, 0);
+    for (i = 0; i < 5; i++) {
+        pf_light_set_raw(l, 42);
+        CHECK(pf_light_sample(l, (int64_t)i * 1000) == 70);
+    }
+    pf_light_set_night(l, 1);
+    CHECK(pf_light_output(l) == 35);
+    pf_light_set_night(l, 0);
+    CHECK(pf_light_output(l) == 70);
+    for (i = 0; i < 12; i++) {
+        pf_light_set_raw(l, 43);
+        CHECK(pf_light_sample(l, (int64_t)(5 + i) * 1000) == 70);
+    }
+    for (i = 0; i < 11; i++) {
+        pf_light_set_raw(l, 51);
+        pf_light_sample(l, (int64_t)(17 + i) * 1000);
+    }
+    pf_light_set_raw(l, 51);
+    CHECK(pf_light_sample(l, 28000) == 100);
+    pf_light_free(l);
+}
+
+static void test_light_fail_hold(void) {
+    pf_light_t *l = pf_light_fake();
+    int i;
+    CHECK(l != NULL);
+    if (!l) return;
+    pf_light_set_night(l, 0);
+    for (i = 0; i < 5; i++) {
+        pf_light_set_raw(l, 42);
+        CHECK(pf_light_sample(l, (int64_t)i * 1000) == 70);
+    }
+    for (i = 0; i < 4; i++) {
+        pf_light_set_raw(l, -1);
+        CHECK(pf_light_sample(l, (int64_t)(5 + i) * 1000) == 70);
+        CHECK(pf_light_raw(l) == -1);
+    }
+    pf_light_set_raw(l, -1);
+    CHECK(pf_light_sample(l, 9000) == 80);
+    pf_light_set_night(l, 1);
+    CHECK(pf_light_output(l) == 35);
+    pf_light_set_night(l, 0);
+    CHECK(pf_light_output(l) == 80);
+    pf_light_set_raw(l, 5);
+    CHECK(pf_light_sample(l, 10000) == 50);
+    pf_light_free(l);
+}
+
+static void test_light_auto_levels(void) {
+    CHECK(pf_light_level_percent(0, 70) == 70);
+    CHECK(pf_light_level_percent(1, 70) == 40);
+    CHECK(pf_light_level_percent(1, 35) == 40);
+    CHECK(pf_light_level_percent(2, 35) == 70);
+    CHECK(pf_light_level_percent(3, 50) == 90);
+    CHECK(pf_light_level_percent(4, 60) == 60);
+    CHECK(pf_light_level_percent(-1, 60) == 60);
+    CHECK(file_has("ui/app.c", "#ifdef PF_TARGET_FRAME\n    g_light = pf_light_sysfs(NULL);"));
+    CHECK(file_has("ui/app.c", "#else\n    g_light = pf_light_fake();\n#endif"));
+    CHECK(file_has("ui/app.c", "pf_light_sample"));
+    CHECK(file_has("ui/app.c", "pf_light_level_percent"));
+    CHECK(file_has("ui/app.c",
+                   "if (g_light_live && (g_light_due <= 0 || t >= g_light_due))\n"
+                   "        light_refresh_at(t);"));
+    CHECK(file_has("ui/app.c", "g_light_due = now + 1000"));
+    /* A light deadline under 1000 ms keeps pf_app_test_quiet false. */
+    CHECK(!file_has("ui/app.c",
+                    "if (g_light_live && g_light_due > 0)\n"
+                    "        w = sooner_ms(w, g_light_due, t);"));
 }
 
 static be_wifi_script_ap_t ap(const char *ssid, int dbm, int passive, int active) {
@@ -2000,6 +2370,12 @@ void test_task4(int *n, int *fail) {
     test_quick(dir);
     test_splash();
     test_light_and_backlight();
+    test_light_curve_points();
+    test_light_sysfs_name();
+    test_light_median_spike();
+    test_light_deadband();
+    test_light_fail_hold();
+    test_light_auto_levels();
     test_wifi(dir);
     test_wifi_looking(dir);
     test_defaults();

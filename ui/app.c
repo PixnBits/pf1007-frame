@@ -140,6 +140,9 @@ static int g_splash_panel;
 static int g_splash_hx, g_splash_hy, g_splash_hf;
 static pf_wifi_sched_t *g_wifi;
 static pf_light_t *g_light;
+static int g_light_live;
+static int g_light_pct = -1;
+static int64_t g_light_due;
 static int g_splashing;
 static int g_boot_began;
 static int g_boot_finished;
@@ -546,8 +549,41 @@ static void bl_percent(int pct) {
     fprintf(stderr, "pf1007: backlight request %d%% level %d\n", pct, level);
 }
 
+static int brightness_pref(void) {
+    be_prefs_t p;
+    if (be_prefs_get(&p) != BE_OK) return 0;
+    return p.brightness;
+}
+
+static void push_light(int pct) {
+    if (pct == g_light_pct) return;
+    g_light_pct = pct;
+    bl_percent(pct);
+}
+
+/* Sample about once a second. Fixed levels do not use the sensor percent.
+   Blank keeps the filter warm and does not write the backlight. */
+static void light_pump(int64_t now) {
+    int sensor;
+    if (!g_light_live) return;
+    if (g_light) {
+        pf_light_set_night(g_light, g_night);
+        sensor = pf_light_sample(g_light, now);
+    } else {
+        sensor = g_night ? 35 : 80;
+    }
+    if (g_blank) return;
+    push_light(pf_light_level_percent(brightness_pref(), sensor));
+}
+
+static void light_refresh_at(int64_t now) {
+    if (!g_light_live) return;
+    light_pump(now);
+    g_light_due = now + 1000;
+}
+
 static void apply_ready_light(int setup_like) {
-    int pct;
+    int64_t now;
     if (!g_boot_ready) {
         if (g_bl) pf_backlight_set_cap_percent(g_bl, 40);
         bl_percent(40);
@@ -555,12 +591,14 @@ static void apply_ready_light(int setup_like) {
     }
     if (g_bl) pf_backlight_set_cap_percent(g_bl, 100);
     if (setup_like) {
+        g_light_live = 0;
+        g_light_pct = -1;
         bl_percent(70);
         return;
     }
-    if (g_light) pf_light_set_night(g_light, g_night);
-    pct = g_light ? pf_light_percent(g_light) : (g_night ? 35 : 80);
-    bl_percent(pct);
+    g_light_live = 1;
+    now = now_ms();
+    light_refresh_at(now);
 }
 
 static void connect_failed(be_status_t st) {
@@ -2302,6 +2340,7 @@ static void on_click(const pf_el_t *el, void *ud) {
             be_prefs_set(&p);
         }
         g_dirty = 1;
+        if (g_light_live) light_refresh_at(now_ms());
         return;
     }
     if (strcmp(name, "done") == 0) {
@@ -2395,6 +2434,8 @@ static void on_click(const pf_el_t *el, void *ud) {
         if (strcmp(name, "brightness[3]") == 0) p.brightness = 3;
         be_prefs_set(&p);
         g_dirty = 1;
+        if (g_light_live && strncmp(name, "brightness[", 11) == 0)
+            light_refresh_at(now_ms());
         return;
     }
     if (strcmp(g_screen, "34-settings-rotation") == 0 && strncmp(name, "rot[", 4) == 0) {
@@ -4266,7 +4307,12 @@ void pf_app_init(const char *config_dir, const char *photo_cli) {
     pf_kbd_init(&g_kbd);
     pf_gesture_init(&g_gest);
     g_wifi = pf_wifi_sched_new();
+#ifdef PF_TARGET_FRAME
+    g_light = pf_light_sysfs(NULL);
+    if (!g_light) g_light = pf_light_fake();
+#else
     g_light = pf_light_fake();
+#endif
     g_splash = pf_splash_new();
     g_photo_resolved[0] = 0;
     if (photo_cli && photo_cli[0]) pf_shot_use_dir(photo_cli);
@@ -4520,6 +4566,8 @@ uint32_t pf_app_next_ms(void) {
         w = sooner_ms(w, t + 50, t);
     if (g_splashing && g_splash)
         w = pf_loop_wait_ms(w, pf_splash_next_ms(g_splash, t, clock_ms(CLOCK_BOOTTIME)));
+    /* The light sample is not a deadline. Poll is already capped at 1 s.
+       A shorter wait here keeps pf_app_test_quiet false. */
     return w;
 }
 
@@ -5151,6 +5199,9 @@ void pf_app_idle(void) {
     if (settings_tree() && t - g_opened > 120000)
         return_to_slideshow(finger_down_now());
     accel_poll(t);
+    /* Once a second from this pump. Not a next_ms deadline: see pf_app_next_ms. */
+    if (g_light_live && (g_light_due <= 0 || t >= g_light_due))
+        light_refresh_at(t);
     if (g_dirty) {
         pf_app_render();
         if (g_photos && g_show_slide && !g_pin)
