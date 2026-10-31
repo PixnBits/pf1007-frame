@@ -4994,22 +4994,30 @@ static void accel_poll(int64_t t) {
 #ifdef PF_TEST
     pf_accel_test_kick(t);
 #endif
-    /* Same seq is not fed again. An old sample cancels and cannot rotate.
-       A missing or failed sample cancels too. */
+    /* Same seq is not fed again. Inside the freshness limit it keeps
+       the candidate. Past the limit it cancels, and a sample that is
+       already that old is not fed. A missing or failed sample cancels
+       too. The limit is 2000 ms, or 2.5 times this read, and at most
+       30 s. A 1 Hz read is about 6 s, so the 6.8 s until the next
+       sample stays inside it. */
     if (!pf_accel_present() || pf_accel_latest(&s) != 0 || !s.ok) {
         pf_accel_cls_cancel(&g_accel_cls);
         return;
     }
-    if (s.seq == g_accel_seen) {
-        if (t < s.ts_ms || t - s.ts_ms > PF_ACCEL_GAP_MS)
+    {
+        int64_t limit = pf_accel_gap_limit(s.read_ms);
+        if (s.seq == g_accel_seen) {
+            if (t < s.ts_ms || t - s.ts_ms > limit)
+                pf_accel_cls_cancel(&g_accel_cls);
+            return;
+        }
+        g_accel_seen = s.seq;
+        if (t < s.ts_ms || t - s.ts_ms > limit) {
             pf_accel_cls_cancel(&g_accel_cls);
-        return;
+            return;
+        }
     }
-    g_accel_seen = s.seq;
-    if (t < s.ts_ms || t - s.ts_ms > PF_ACCEL_GAP_MS) {
-        pf_accel_cls_cancel(&g_accel_cls);
-        return;
-    }
+    pf_accel_cls_set_read_ms(&g_accel_cls, s.read_ms);
     if (pf_accel_cls_feed(&g_accel_cls, s.x, s.y, s.z, s.ts_ms, orient_blocked())) {
         apply_rot(g_accel_cls.pose);
         g_dirty = 1;

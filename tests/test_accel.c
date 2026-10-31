@@ -579,6 +579,95 @@ static void test_cls(int *n, int *fail) {
     EXPECT("accel_cls_blocked", pf_accel_cls_feed(&c, 0, -1020, 0, 5000, 1) == 0 && c.pose == 0 && c.cand_valid == 0);
     EXPECT("accel_cls_blocked", feed_every(&c, 0, -1020, 0, 5000, 6499, 0) == 0 && c.pose == 0);
     EXPECT("accel_cls_blocked", pf_accel_cls_feed(&c, 0, -1020, 0, 6500, 0) == 1 && c.pose == 1);
+
+    /* read_ms 0 keeps the 2000 ms floor. 2.5x widens it. The cap is 30 s. */
+    EXPECT("accel_gap_limit", pf_accel_gap_limit(0) == PF_ACCEL_GAP_MS);
+    EXPECT("accel_gap_limit", pf_accel_gap_limit(-1) == PF_ACCEL_GAP_MS);
+    EXPECT("accel_gap_limit", pf_accel_gap_limit(800) == 2000);
+    EXPECT("accel_gap_limit", pf_accel_gap_limit(801) == 2002);
+    EXPECT("accel_gap_limit", pf_accel_gap_limit(6000) == 15000);
+    EXPECT("accel_gap_limit", pf_accel_gap_limit(6800) == 17000);
+    EXPECT("accel_gap_limit", pf_accel_gap_limit(12000) == PF_ACCEL_GAP_CAP_MS);
+    EXPECT("accel_gap_limit", pf_accel_gap_limit(40000) == PF_ACCEL_GAP_CAP_MS);
+
+    /* A 6 s read (1 Hz, three axes) accepts the 6.8 s until the next sample.
+       The same stamps with an unmeasured read still restart. */
+    pf_accel_cls_init(&c, 0);
+    EXPECT("accel_cls_slow_floor", pf_accel_cls_feed(&c, 0, -1020, 0, 0, 0) == 0);
+    EXPECT("accel_cls_slow_floor",
+           pf_accel_cls_feed(&c, 0, -1020, 0, 6800, 0) == 0 && c.pose == 0);
+    pf_accel_cls_init(&c, 0);
+    pf_accel_cls_set_read_ms(&c, 6000);
+    EXPECT("accel_cls_slow", pf_accel_cls_feed(&c, 0, -1020, 0, 0, 0) == 0 && c.pose == 0);
+    EXPECT("accel_cls_slow",
+           pf_accel_cls_feed(&c, 0, -1020, 0, 6800, 0) == 1 && c.pose == 1);
+    /* A wide limit does not shrink the 1500 ms span. */
+    pf_accel_cls_init(&c, 0);
+    pf_accel_cls_set_read_ms(&c, 6000);
+    EXPECT("accel_cls_slow_span", pf_accel_cls_feed(&c, 0, 1000, 0, 0, 0) == 0);
+    EXPECT("accel_cls_slow_span", pf_accel_cls_feed(&c, 0, 1000, 0, 1100, 0) == 0 && c.pose == 0);
+    EXPECT("accel_cls_slow_span", pf_accel_cls_feed(&c, 0, 1000, 0, 2200, 0) == 1 && c.pose == 3);
+    /* Exact scaled edge commits. One millisecond past it restarts. */
+    pf_accel_cls_init(&c, 0);
+    pf_accel_cls_set_read_ms(&c, 6000);
+    EXPECT("accel_cls_slow_edge", pf_accel_cls_feed(&c, 0, -1020, 0, 0, 0) == 0);
+    EXPECT("accel_cls_slow_edge",
+           pf_accel_cls_feed(&c, 0, -1020, 0, 15000, 0) == 1 && c.pose == 1);
+    pf_accel_cls_init(&c, 0);
+    pf_accel_cls_set_read_ms(&c, 6000);
+    EXPECT("accel_cls_slow_gap", pf_accel_cls_feed(&c, 0, -1020, 0, 0, 0) == 0);
+    EXPECT("accel_cls_slow_gap",
+           pf_accel_cls_feed(&c, 0, -1020, 0, 15001, 0) == 0 && c.pose == 0);
+    EXPECT("accel_cls_slow_gap",
+           pf_accel_cls_feed(&c, 0, -1020, 0, 15001 + 6800, 0) == 1 && c.pose == 1);
+    /* A fast read stays on the 2000 ms floor. */
+    pf_accel_cls_init(&c, 0);
+    pf_accel_cls_set_read_ms(&c, 200);
+    EXPECT("accel_cls_slow_fast", pf_accel_cls_feed(&c, 0, -1020, 0, 0, 0) == 0);
+    EXPECT("accel_cls_slow_fast",
+           pf_accel_cls_feed(&c, 0, -1020, 0, 2000, 0) == 1 && c.pose == 1);
+    pf_accel_cls_init(&c, 0);
+    pf_accel_cls_set_read_ms(&c, 200);
+    EXPECT("accel_cls_slow_fast", pf_accel_cls_feed(&c, 0, -1020, 0, 0, 0) == 0);
+    EXPECT("accel_cls_slow_fast",
+           pf_accel_cls_feed(&c, 0, -1020, 0, 2001, 0) == 0 && c.pose == 0);
+    /* Cap: 2.5 times a very long read is 30 s, not more. */
+    pf_accel_cls_init(&c, 0);
+    pf_accel_cls_set_read_ms(&c, 40000);
+    EXPECT("accel_cls_slow_cap", pf_accel_cls_feed(&c, 0, -1020, 0, 0, 0) == 0);
+    EXPECT("accel_cls_slow_cap",
+           pf_accel_cls_feed(&c, 0, -1020, 0, PF_ACCEL_GAP_CAP_MS, 0) == 1 && c.pose == 1);
+    pf_accel_cls_init(&c, 0);
+    pf_accel_cls_set_read_ms(&c, 40000);
+    EXPECT("accel_cls_slow_cap", pf_accel_cls_feed(&c, 0, -1020, 0, 0, 0) == 0);
+    EXPECT("accel_cls_slow_cap",
+           pf_accel_cls_feed(&c, 0, -1020, 0, PF_ACCEL_GAP_CAP_MS + 1, 0) == 0 && c.pose == 0);
+    /* A different pose, a flat sample, or a block drops the slow window. */
+    pf_accel_cls_init(&c, 0);
+    pf_accel_cls_set_read_ms(&c, 6000);
+    EXPECT("accel_cls_slow_flip", pf_accel_cls_feed(&c, 0, -1020, 0, 0, 0) == 0);
+    EXPECT("accel_cls_slow_flip",
+           pf_accel_cls_feed(&c, 0, 1000, 0, 6800, 0) == 0 && c.pose == 0 && c.cand == 3);
+    EXPECT("accel_cls_slow_flip",
+           pf_accel_cls_feed(&c, 0, 1000, 0, 13600, 0) == 1 && c.pose == 3);
+    pf_accel_cls_init(&c, 0);
+    pf_accel_cls_set_read_ms(&c, 6000);
+    EXPECT("accel_cls_slow_flat", pf_accel_cls_feed(&c, 0, -1020, 0, 0, 0) == 0);
+    EXPECT("accel_cls_slow_flat",
+           pf_accel_cls_feed(&c, 0, 0, 1000, 6800, 0) == 0 && c.cand_valid == 0 && c.pose == 0);
+    EXPECT("accel_cls_slow_flat",
+           pf_accel_cls_feed(&c, 0, -1020, 0, 13600, 0) == 0 && c.pose == 0);
+    EXPECT("accel_cls_slow_flat",
+           pf_accel_cls_feed(&c, 0, -1020, 0, 20400, 0) == 1 && c.pose == 1);
+    pf_accel_cls_init(&c, 0);
+    pf_accel_cls_set_read_ms(&c, 6000);
+    EXPECT("accel_cls_slow_block", pf_accel_cls_feed(&c, 0, -1020, 0, 0, 0) == 0);
+    EXPECT("accel_cls_slow_block",
+           pf_accel_cls_feed(&c, 0, -1020, 0, 6800, 1) == 0 && c.cand_valid == 0 && c.pose == 0);
+    EXPECT("accel_cls_slow_block",
+           pf_accel_cls_feed(&c, 0, -1020, 0, 13600, 0) == 0 && c.pose == 0);
+    EXPECT("accel_cls_slow_block",
+           pf_accel_cls_feed(&c, 0, -1020, 0, 20400, 0) == 1 && c.pose == 1);
 }
 
 static void test_parse(int *n, int *fail) {

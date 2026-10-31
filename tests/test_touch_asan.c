@@ -6133,6 +6133,230 @@ done:
     return rc;
 }
 
+/* 1 Hz: each axis blocks about 2 s, so the 3-axis read is 6 s and the
+   next publish is 6.8 s later (the 800 ms pause). The main loop still
+   wakes every 250 ms. Kick stays off, or those wakes would publish a
+   fresh sample and hide the gap. */
+enum {
+    SLOW_READ_MS = 6000,
+    SLOW_PERIOD_MS = 6800,
+    SLOW_BUDGET_MS = 30000,
+    SLOW_FLIP_MS = 60000
+};
+
+/* 0 when the pose changes to want inside the budget. The sample clock
+   is the 6.8 s grid. g_ms steps by 250 and may notice a sample late. */
+static int slow_reach(int x, int y, int z, int want, int64_t budget_ms) {
+    int64_t origin = g_ms;
+    int64_t end = origin + budget_ms;
+    int start = pf_app_touch_rot();
+    int n = 0;
+    while (g_ms <= end) {
+        int64_t due = origin + (int64_t)n * SLOW_PERIOD_MS;
+        if (n < 16 && due <= end && g_ms >= due) {
+            pf_accel_test_publish_read(x, y, z, 1, due, SLOW_READ_MS);
+            n++;
+        }
+        idle_once();
+        if (rot_is(want) && pf_app_touch_rot() != start) return 0;
+        if (g_ms >= end) break;
+        g_ms += 250;
+    }
+    return -1;
+}
+
+/* 0 when the pose stays want for the whole budget. oks NULL means
+   every sample is good. */
+static int slow_stable(int want, int64_t budget_ms, const int *xs, const int *ys,
+                       const int *zs, const int *oks, int npat) {
+    int64_t origin = g_ms;
+    int64_t end = origin + budget_ms;
+    int n = 0;
+    if (!xs || !ys || !zs || npat <= 0) return -1;
+    while (g_ms <= end) {
+        int64_t due = origin + (int64_t)n * SLOW_PERIOD_MS;
+        if (n < 16 && due <= end && g_ms >= due) {
+            int i = n % npat;
+            int ok = oks ? oks[i] : 1;
+            pf_accel_test_publish_read(xs[i], ys[i], zs[i], ok, due, SLOW_READ_MS);
+            n++;
+        }
+        idle_once();
+        if (!rot_is(want)) return -1;
+        if (g_ms >= end) break;
+        g_ms += 250;
+    }
+    return rot_is(want) ? 0 : -1;
+}
+
+/* Two -Y samples older than the scaled limit, one period apart.
+   Fed, the second would commit. */
+static int slow_stale_holds(void) {
+    int64_t now = g_ms;
+    int64_t age = pf_accel_gap_limit(SLOW_READ_MS) + 1;
+    pf_accel_test_publish_read(0, -1000, 0, 1, now - age - SLOW_PERIOD_MS, SLOW_READ_MS);
+    idle_once();
+    if (!rot_is(PF_ROT_R0)) return -1;
+    g_ms = now;
+    pf_accel_test_publish_read(0, -1000, 0, 1, now - age, SLOW_READ_MS);
+    idle_once();
+    if (!rot_is(PF_ROT_R0)) return -1;
+    g_ms = now + 250;
+    idle_once();
+    if (!rot_is(PF_ROT_R0)) return -1;
+    g_ms = now + age;
+    idle_once();
+    return rot_is(PF_ROT_R0) ? 0 : -1;
+}
+
+static int auto_slow(int *inited) {
+    char cfg[] = "/tmp/pf1007-asan-slow-XXXXXX";
+    char photos[] = "/tmp/pf1007-asan-slowp-XXXXXX";
+    char root[] = "/tmp/pf1007-asan-slows-XXXXXX";
+    char orient_path[640];
+    uint8_t *kick_a = NULL, *kick_b = NULL;
+    uint32_t ss;
+    size_t nbytes;
+    int rc = 0;
+    int saved_portrait = g_portrait;
+    const int y_alt_x[2] = {0, 0};
+    const int y_alt_y[2] = {-1000, 1000};
+    const int y_alt_z[2] = {0, 0};
+    const int z_alt_x[2] = {0, 0};
+    /* Z-dominant first. The -Y/+Y run ends on -Y inside the freshness
+       limit, so this phase opens with a sample that drops that candidate. */
+    const int z_alt_y[2] = {0, -1000};
+    const int z_alt_z[2] = {1000, 0};
+    if (!mkdtemp(cfg) || !mkdtemp(photos) || !mkdtemp(root)) return -1;
+    if (pf_prescale_file("out/test-photos/small.jpg", photos, "one", "Album") != 0)
+        goto done;
+    if (rot_plant(root) != 0) goto fail;
+    if (snprintf(orient_path, sizeof orient_path, "%s/orientation.txt", cfg) >= (int)sizeof orient_path)
+        goto fail;
+    pf_accel_set_root(root);
+    pf_accel_test_script(1);
+    pf_accel_test_kick_enable(1);
+    pf_accel_test_block(0);
+    ss = lv_draw_buf_width_to_stride(800, LV_COLOR_FORMAT_XRGB8888);
+    nbytes = (size_t)ss * 1280u;
+    kick_a = (uint8_t *)calloc(1, nbytes);
+    kick_b = (uint8_t *)calloc(1, nbytes);
+    if (!kick_a || !kick_b || ss < 800u * 4u) goto fail;
+
+    if (rot_write(orient_path, "enabled=1\nfixed=R0\n") != 0) goto fail;
+    if (rot_set_raw("0\n", "-1000\n", "0\n") != 0) goto fail;
+    if (auto_app_launch(cfg, photos, inited) != 0) goto fail;
+    hold_raw("0\n", "-1000\n", "0\n", 1500);
+    RCHECK("slow_pose_r0", rot_is(PF_ROT_R90));
+    pf_accel_test_kick_enable(0);
+
+    if (slow_reach(-1000, 0, 0, PF_ROT_R0, SLOW_BUDGET_MS) != 0) {
+        fprintf(stderr, "slow_pose_r0 at +%lld ms rot %d\n",
+                (long long)SLOW_BUDGET_MS, pf_app_touch_rot());
+        RCHECK("slow_pose_r0", 0);
+    } else {
+        RCHECK("slow_pose_r0", rot_is(PF_ROT_R0));
+    }
+    if (slow_reach(0, -1000, 0, PF_ROT_R90, SLOW_BUDGET_MS) != 0) {
+        fprintf(stderr, "slow_pose_r90 at +%lld ms rot %d\n",
+                (long long)SLOW_BUDGET_MS, pf_app_touch_rot());
+        RCHECK("slow_pose_r90", 0);
+    } else {
+        RCHECK("slow_pose_r90", rot_is(PF_ROT_R90));
+    }
+    if (slow_reach(1000, 0, 0, PF_ROT_R180, SLOW_BUDGET_MS) != 0) {
+        fprintf(stderr, "slow_pose_r180 at +%lld ms rot %d\n",
+                (long long)SLOW_BUDGET_MS, pf_app_touch_rot());
+        RCHECK("slow_pose_r180", 0);
+    } else {
+        RCHECK("slow_pose_r180",
+               rot_is(PF_ROT_R180) && panel_matches_180(LV_DISPLAY_ROTATION_270));
+    }
+    if (slow_reach(0, 1000, 0, PF_ROT_R270, SLOW_BUDGET_MS) != 0) {
+        fprintf(stderr, "slow_pose_r270 at +%lld ms rot %d\n",
+                (long long)SLOW_BUDGET_MS, pf_app_touch_rot());
+        RCHECK("slow_pose_r270", 0);
+    } else {
+        RCHECK("slow_pose_r270",
+               rot_is(PF_ROT_R270) && panel_matches_180(LV_DISPLAY_ROTATION_0));
+    }
+
+    pump_for_panel();
+    if (!rot_is(PF_ROT_R270) || present_copy(kick_b, ss) != 0) {
+        RCHECK("slow_kickstand", 0);
+    } else if (show_settings() != 0 ||
+               tap_named_now("30-settings", "set.rotation") != 0 ||
+               tap_named_now("34-settings-rotation", "rot[2]") != 0) {
+        RCHECK("slow_kickstand", 0);
+    } else {
+        RCHECK("slow_kickstand",
+               orient_is("enabled=0\nfixed=R90\n") && rot_is(PF_ROT_R270));
+        pf_app_test_settings_done();
+        idle_once();
+        pump_for_panel();
+        RCHECK("slow_kickstand",
+               present_copy(kick_a, ss) == 0 && memcmp(kick_a, kick_b, nbytes) == 0);
+    }
+
+    /* Back to Automatic, then a steady -X, so the jitter starts at R0. */
+    pf_accel_test_kick_enable(1);
+    if (show_settings() != 0 ||
+        tap_named_now("30-settings", "set.rotation") != 0 ||
+        tap_named_now("34-settings-rotation", "rot[0]") != 0) {
+        RCHECK("slow_flipflop", 0);
+        goto done;
+    }
+    pf_app_test_settings_done();
+    idle_once();
+    hold_raw("-1000\n", "0\n", "0\n", 1500);
+    pf_accel_test_kick_enable(0);
+    if (!rot_is(PF_ROT_R0) || !orient_is("enabled=1\nfixed=R90\n")) {
+        RCHECK("slow_flipflop", 0);
+        goto done;
+    }
+    if (slow_stable(PF_ROT_R0, SLOW_FLIP_MS, y_alt_x, y_alt_y, y_alt_z, NULL, 2) != 0) {
+        fprintf(stderr, "slow_flipflop y alternation rot %d\n", pf_app_touch_rot());
+        RCHECK("slow_flipflop", 0);
+    } else {
+        RCHECK("slow_flipflop", rot_is(PF_ROT_R0));
+    }
+    if (slow_stable(PF_ROT_R0, SLOW_FLIP_MS, z_alt_x, z_alt_y, z_alt_z, NULL, 2) != 0) {
+        fprintf(stderr, "slow_flipflop z alternation rot %d\n", pf_app_touch_rot());
+        RCHECK("slow_flipflop", 0);
+    } else {
+        RCHECK("slow_flipflop", rot_is(PF_ROT_R0));
+    }
+    if (slow_stale_holds() != 0) {
+        fprintf(stderr, "slow_flipflop stale rot %d\n", pf_app_touch_rot());
+        RCHECK("slow_flipflop", 0);
+    } else {
+        RCHECK("slow_flipflop", rot_is(PF_ROT_R0));
+    }
+    /* After the jitter, two steady slow samples still commit. The fixed
+       2000 ms gap never reaches this. */
+    if (slow_reach(0, -1000, 0, PF_ROT_R90, SLOW_BUDGET_MS) != 0) {
+        fprintf(stderr, "slow_flipflop recover rot %d\n", pf_app_touch_rot());
+        RCHECK("slow_flipflop", 0);
+    } else {
+        RCHECK("slow_flipflop", rot_is(PF_ROT_R90));
+    }
+    goto done;
+fail:
+    rc = -1;
+done:
+    pf_accel_reader_stop();
+    pf_accel_test_block(0);
+    pf_accel_test_script(1);
+    pf_accel_test_kick_enable(1);
+    free(kick_a);
+    free(kick_b);
+    g_portrait = saved_portrait;
+    lv_display_set_rotation(g_disp, saved_portrait ? LV_DISPLAY_ROTATION_0 : LV_DISPLAY_ROTATION_270);
+    pf_app_test_set_portrait(saved_portrait);
+    pf_accel_set_root(NULL);
+    return rc;
+}
+
 #undef RCHECK
 #undef ACHECK
 
@@ -6323,6 +6547,10 @@ int main(void) {
     }
     if (auto_four_poses(&inited) != 0) {
         fprintf(stderr, "landscape four-pose rotation failed\n");
+        return 1;
+    }
+    if (auto_slow(&inited) != 0) {
+        fprintf(stderr, "landscape slow rotation failed\n");
         return 1;
     }
 

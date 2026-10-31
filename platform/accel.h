@@ -10,14 +10,25 @@
 
    A reader thread does the blocking raw reads. The main loop copies
    the latest sample. sampling_frequency is raised when the process
-   can write it. A failure is one stderr line and is not fatal. */
+   can write it. A failure is one stderr line and is not fatal.
+   The read time is published with the sample. A 1 Hz read is about
+   6 s, so the freshness window below widens and Automatic still
+   rotates. The main loop does not block on the read. */
 
-/* One axis must lead by this long, and samples must keep arriving.
-   A gap over PF_ACCEL_GAP_MS restarts the window. Two samples at
-   about 1 s still count. A sample older than the gap does not. */
+/* One axis must lead by PF_ACCEL_STABLE_MS. Two samples about 1 s
+   apart hold the window; the span still has to reach 1500 ms, so a
+   1 s cadence turns in about 2 s. The freshness limit is
+   PF_ACCEL_GAP_MS, or 2.5 times the measured read when that is
+   longer, and never more than PF_ACCEL_GAP_CAP_MS. A wider gap
+   starts the window again. A sample older than the limit does not
+   rotate. The same sample, seen again inside the limit, keeps the
+   candidate. At 1 Hz the read is about 6 s and samples are about
+   6.8 s apart, so the second sample commits. Worst case is two
+   periods, about 13.6 s. */
 enum {
     PF_ACCEL_STABLE_MS = 1500,
-    PF_ACCEL_GAP_MS = 2000
+    PF_ACCEL_GAP_MS = 2000,
+    PF_ACCEL_GAP_CAP_MS = 30000
 };
 
 #ifdef PF_TEST
@@ -38,13 +49,16 @@ int pf_accel_present(void);
 int pf_accel_read(int *x, int *y, int *z);
 
 /* Latest published sample. 0 when seq is non-zero. -1 when nothing
-   has been published. The copy does not touch sysfs. */
+   has been published. The copy does not touch sysfs. read_ms is how
+   long the blocking 3-axis read took. 0 means the read was not
+   measured, and the freshness limit stays PF_ACCEL_GAP_MS. */
 typedef struct pf_accel_sample {
     int x;
     int y;
     int z;
     int ok;
     int64_t ts_ms;
+    int64_t read_ms;
     uint64_t seq;
 } pf_accel_sample_t;
 
@@ -68,16 +82,26 @@ typedef struct pf_accel_cls {
     int cand;
     int64_t cand_ms;
     int64_t last_ms;
+    int64_t read_ms;
 } pf_accel_cls_t;
 
 /* pose is 0..3, matching pf_accel_candidate. */
 void pf_accel_cls_init(pf_accel_cls_t *c, int pose);
 void pf_accel_cls_cancel(pf_accel_cls_t *c);
 
+/* Freshness window for a measured read. Floor PF_ACCEL_GAP_MS.
+   2.5 times read_ms when that is larger. Cap PF_ACCEL_GAP_CAP_MS.
+   A negative read uses the floor. */
+int64_t pf_accel_gap_limit(int64_t read_ms);
+
+/* Later feeds use this read time for the gap. A negative becomes 0. */
+void pf_accel_cls_set_read_ms(pf_accel_cls_t *c, int64_t read_ms);
+
 /* 1 when the stable candidate replaced the pose. Every sample in the
-   1500 ms window must be that pose. The first sample only starts the
-   window. A gap over 2000 ms, a non-candidate, or blocked drops it.
-   The clock is the caller's. */
+   open window must be that pose. The first sample only starts the
+   window. Two samples commit once they span PF_ACCEL_STABLE_MS and
+   each gap is inside the limit for the read time. A non-candidate
+   or blocked drops the window. The clock is the caller's. */
 int pf_accel_cls_feed(pf_accel_cls_t *c, int x, int y, int z,
                       int64_t now_ms, int blocked);
 
@@ -90,6 +114,10 @@ void pf_accel_test_set_axes(int x, int y, int z);
 void pf_accel_test_kick(int64_t t_ms);
 void pf_accel_test_kick_enable(int on);
 void pf_accel_test_publish(int x, int y, int z, int ok, int64_t ts_ms);
+/* As pf_accel_test_publish, with the measured 3-axis read time.
+   0 keeps the 2000 ms floor. */
+void pf_accel_test_publish_read(int x, int y, int z, int ok, int64_t ts_ms,
+                                int64_t read_ms);
 /* 1: pf_accel_read waits about 3 s on each axis, outside the device
    lock, until stop or unblock. */
 void pf_accel_test_block(int on);

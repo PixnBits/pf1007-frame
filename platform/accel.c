@@ -5,7 +5,9 @@
    in_accel_{x,y,z}_scale) converts raw to milli-g before the
    thresholds. A pose needs |axis| >= 600 and a lead of 200 on each
    other axis, then 1500 ms with every sample in that window steady.
-   A gap over 2000 ms restarts it. -X is landscape R0. -Y is portrait
+   The gap that restarts it is 2000 ms, or 2.5 times the measured
+   read when that is longer, and never more than 30 s. -X is landscape
+   R0. -Y is portrait
    R90 (identity present, right-edge-down). +X is upside-down
    landscape R180. +Y is the kickstand portrait R270.
 
@@ -979,9 +981,27 @@ void pf_accel_cls_cancel(pf_accel_cls_t *c) {
     c->cand_valid = 0;
 }
 
+int64_t pf_accel_gap_limit(int64_t read_ms) {
+    int64_t cap_read = (int64_t)PF_ACCEL_GAP_CAP_MS * 2 / 5;
+    int64_t scaled;
+    if (read_ms < 0) read_ms = 0;
+    /* 2.5 times a longer read would pass the cap. Clamp before multiply. */
+    if (read_ms > cap_read) read_ms = cap_read;
+    scaled = read_ms * 5 / 2;
+    if (scaled < PF_ACCEL_GAP_MS) return PF_ACCEL_GAP_MS;
+    if (scaled > PF_ACCEL_GAP_CAP_MS) return PF_ACCEL_GAP_CAP_MS;
+    return scaled;
+}
+
+void pf_accel_cls_set_read_ms(pf_accel_cls_t *c, int64_t read_ms) {
+    if (!c) return;
+    c->read_ms = read_ms > 0 ? read_ms : 0;
+}
+
 int pf_accel_cls_feed(pf_accel_cls_t *c, int x, int y, int z,
                       int64_t now_ms, int blocked) {
     int rot = 0;
+    int64_t limit;
     if (!c) return 0;
     if (blocked) {
         c->cand_valid = 0;
@@ -991,10 +1011,11 @@ int pf_accel_cls_feed(pf_accel_cls_t *c, int x, int y, int z,
         c->cand_valid = 0;
         return 0;
     }
-    /* A gap is an unobserved stretch. Samples about 1 s apart still hold
-       the window. A gap over 2000 ms starts it again. */
+    /* A gap is an unobserved stretch. The floor is 2000 ms, so samples
+       about 1 s apart still hold the window. A slow read widens it. */
+    limit = pf_accel_gap_limit(c->read_ms);
     if (!c->cand_valid || c->cand != rot || now_ms < c->last_ms ||
-        now_ms - c->last_ms > PF_ACCEL_GAP_MS) {
+        now_ms - c->last_ms > limit) {
         c->cand_valid = 1;
         c->cand = rot;
         c->cand_ms = now_ms;
@@ -1008,7 +1029,8 @@ int pf_accel_cls_feed(pf_accel_cls_t *c, int x, int y, int z,
     return 1;
 }
 
-static void publish_locked(int x, int y, int z, int ok, int64_t ts) {
+static void publish_locked(int x, int y, int z, int ok, int64_t ts,
+                           int64_t read_ms) {
     g_seq++;
     if (g_seq == 0) g_seq = 1;
     g_pub.x = x;
@@ -1016,6 +1038,7 @@ static void publish_locked(int x, int y, int z, int ok, int64_t ts) {
     g_pub.z = z;
     g_pub.ok = ok ? 1 : 0;
     g_pub.ts_ms = ts;
+    g_pub.read_ms = read_ms > 0 ? read_ms : 0;
     g_pub.seq = g_seq;
 }
 
@@ -1080,11 +1103,17 @@ static void *reader_main(void *arg) {
         }
         {
             int x = 0, y = 0, z = 0;
+            int ok_before = 0;
             int ok_clock = 0;
+            int64_t t_before = mono_ms(&ok_before);
             int ok = pf_accel_read(&x, &y, &z) == 0;
             int64_t ts = mono_ms(&ok_clock);
+            int64_t read_ms = 0;
+            /* The blocking read is the cadence. The pause after it is
+               inside the 2.5x headroom, so it is not added here. */
+            if (ok_before && ok_clock && ts >= t_before) read_ms = ts - t_before;
             pthread_mutex_lock(&g_pub_mu);
-            if (!g_stop) publish_locked(x, y, z, ok && ok_clock, ts);
+            if (!g_stop) publish_locked(x, y, z, ok && ok_clock, ts, read_ms);
             stop = g_stop;
             pthread_mutex_unlock(&g_pub_mu);
             if (stop) break;
@@ -1149,7 +1178,8 @@ void pf_accel_test_set_axes(int x, int y, int z) {
 
 void pf_accel_test_kick(int64_t t_ms) {
     pthread_mutex_lock(&g_pub_mu);
-    if (g_script && g_kick_en && g_axes_set) publish_locked(g_ax, g_ay, g_az, 1, t_ms);
+    if (g_script && g_kick_en && g_axes_set)
+        publish_locked(g_ax, g_ay, g_az, 1, t_ms, 0);
     pthread_mutex_unlock(&g_pub_mu);
 }
 
@@ -1160,8 +1190,13 @@ void pf_accel_test_kick_enable(int on) {
 }
 
 void pf_accel_test_publish(int x, int y, int z, int ok, int64_t ts_ms) {
+    pf_accel_test_publish_read(x, y, z, ok, ts_ms, 0);
+}
+
+void pf_accel_test_publish_read(int x, int y, int z, int ok, int64_t ts_ms,
+                                int64_t read_ms) {
     pthread_mutex_lock(&g_pub_mu);
-    publish_locked(x, y, z, ok, ts_ms);
+    publish_locked(x, y, z, ok, ts_ms, read_ms);
     pthread_mutex_unlock(&g_pub_mu);
 }
 
