@@ -5,15 +5,20 @@
 #include "store.h"
 #include "src/sources/synology.h"
 
+#include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/un.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 static int g_x, g_y, g_taps;
@@ -24,9 +29,22 @@ static const char *g_screen_name = "01-welcome";
 static const char *screen_fn(void) { return g_screen_name; }
 static pf_dev_hook_wifi_row_t g_qrows[8];
 static int g_qnrows;
+/* 32 long SSIDs so one query reply is larger than a shrunk send buffer. */
+static int g_fat_rows;
 static int wifi_rows_fn(pf_dev_hook_wifi_row_t *out, int cap) {
     int i, n = g_qnrows;
     if (!out || cap <= 0) return 0;
+    if (g_fat_rows) {
+        n = 32;
+        if (n > cap) n = cap;
+        for (i = 0; i < n; i++) {
+            memset(&out[i], 0, sizeof out[i]);
+            memset(out[i].ssid, 'W', 63);
+            out[i].ssid[63] = 0;
+            out[i].sec = 1;
+        }
+        return n;
+    }
     if (n > cap) n = cap;
     if (n < 0) n = 0;
     for (i = 0; i < n; i++) out[i] = g_qrows[i];
@@ -109,6 +127,457 @@ static int push_close(const char *path, const char *cmd) {
     return 0;
 }
 
+/* Matches PUMP_REPLY_CAP and PUMP_BUDGET_MS in platform/dev_hook.c. */
+enum { REPLY_CAP = 8, PUMP_MS = 100 };
+
+#define CHECK(cond) do { \
+    (*n)++; \
+    if (!(cond)) { \
+        fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #cond); \
+        (*fail)++; \
+    } \
+} while (0)
+
+static int64_t test_mono_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return -1;
+    return (int64_t)ts.tv_sec * 1000 + (int64_t)ts.tv_nsec / 1000000;
+}
+
+static int hook_connect(const char *path) {
+    int fd;
+    struct sockaddr_un addr;
+    fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
+    memset(&addr, 0, sizeof addr);
+    addr.sun_family = AF_UNIX;
+    if (strlen(path) >= sizeof addr.sun_path) {
+        close(fd);
+        return -1;
+    }
+    memcpy(addr.sun_path, path, strlen(path) + 1);
+    if (connect(fd, (struct sockaddr *)&addr, sizeof addr) != 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+static int set_nonblock(int fd) {
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl < 0) return -1;
+    return fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+}
+
+static int count_nl(const char *s) {
+    int c = 0;
+    if (!s) return 0;
+    for (; *s; s++) if (*s == '\n') c++;
+    return c;
+}
+
+static int read_avail(int fd, char *buf, size_t cap) {
+    size_t n = 0;
+    if (!buf || cap < 2) return -1;
+    while (n + 1 < cap) {
+        ssize_t r = read(fd, buf + n, cap - 1 - n);
+        if (r < 0 && errno == EINTR) continue;
+        if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
+        if (r <= 0) break;
+        n += (size_t)r;
+    }
+    buf[n] = 0;
+    return (int)n;
+}
+
+static void on_alrm(int sig) { (void)sig; }
+
+/* Client never reads. A 2 ms SIGALRM storm must not restart the 100 ms poll. */
+static int eintr_child(const char *path) {
+    struct sigaction sa;
+    struct itimerval it;
+    int64_t a, b, ms;
+    int fd;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_alrm;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0;
+    if (sigaction(SIGALRM, &sa, NULL) != 0) return 3;
+    fd = hook_connect(path);
+    if (fd < 0) return 3;
+    if (write(fd, "query\n", 6) != 6) {
+        close(fd);
+        return 3;
+    }
+    memset(&it, 0, sizeof it);
+    it.it_value.tv_sec = 0;
+    it.it_value.tv_usec = 5000;
+    it.it_interval.tv_sec = 0;
+    it.it_interval.tv_usec = 2000;
+    if (setitimer(ITIMER_REAL, &it, NULL) != 0) {
+        close(fd);
+        return 3;
+    }
+    a = test_mono_ms();
+    pf_dev_hook_pump();
+    b = test_mono_ms();
+    memset(&it, 0, sizeof it);
+    setitimer(ITIMER_REAL, &it, NULL);
+    close(fd);
+    if (a < 0 || b < a) return 3;
+    ms = b - a;
+    fprintf(stderr, "eintr pump ms=%lld\n", (long long)ms);
+    /* Under the deadline the wait is about PUMP_MS. A full restart storm
+       does not return. An instant return means the send never blocked. */
+    if (ms < 40 || ms >= 400) return 2;
+    return 0;
+}
+
+static void test_eintr_deadline(int *n, int *fail, const char *path) {
+    char big[16384];
+    const char *saved = g_screen_name;
+    pid_t pid;
+    int wst = 0;
+    int i, done = 0;
+    g_fat_rows = 1;
+    g_screen_name = "02-wifi-list";
+    CHECK(exec_line("query", big, sizeof big) == 0);
+    CHECK(strlen(big) > 2500);
+    if (strlen(big) <= 2500) {
+        g_fat_rows = 0;
+        g_screen_name = saved;
+        pf_dev_hook_test_set_sndbuf(0);
+        pf_dev_hook_test_set_send_max(0);
+        return;
+    }
+    pf_dev_hook_test_set_sndbuf(1024);
+    /* 512-byte sends fill this host's unix buffer (~2048) before the
+       ~3KB reply finishes, so poll actually waits. */
+    pf_dev_hook_test_set_send_max(512);
+    pid = fork();
+    CHECK(pid >= 0);
+    if (pid == 0) _exit(eintr_child(path));
+    g_fat_rows = 0;
+    g_screen_name = saved;
+    pf_dev_hook_test_set_sndbuf(0);
+    pf_dev_hook_test_set_send_max(0);
+    if (pid > 0) {
+        for (i = 0; i < 40; i++) {
+            pid_t r = waitpid(pid, &wst, WNOHANG);
+            if (r == pid) {
+                done = 1;
+                break;
+            }
+            poll(NULL, 0, 50);
+        }
+        if (!done) {
+            kill(pid, SIGKILL);
+            waitpid(pid, &wst, 0);
+            CHECK(done);
+        } else {
+            CHECK(WIFEXITED(wst) && WEXITSTATUS(wst) == 0);
+        }
+    }
+}
+
+static void test_pump_reply_cap(int *n, int *fail, const char *path) {
+    char cmd[256];
+    char buf[8192];
+    int fd, i, total, got, nr;
+    size_t k = 0;
+    for (i = 0; i < 20; i++) {
+        memcpy(cmd + k, "query\n", 6);
+        k += 6;
+    }
+    cmd[k] = 0;
+    fd = hook_connect(path);
+    CHECK(fd >= 0);
+    if (fd < 0) return;
+    CHECK(set_nonblock(fd) == 0);
+    CHECK(write(fd, cmd, k) == (ssize_t)k);
+    pf_dev_hook_pump();
+    nr = read_avail(fd, buf, sizeof buf);
+    got = count_nl(buf);
+    CHECK(nr > 0);
+    CHECK(got > 0 && got <= REPLY_CAP);
+    CHECK(got < 20);
+    total = got;
+    for (i = 0; i < 4 && total < 20; i++) {
+        pf_dev_hook_pump();
+        nr = read_avail(fd, buf, sizeof buf);
+        got = nr > 0 ? count_nl(buf) : 0;
+        CHECK(got <= REPLY_CAP);
+        total += got;
+    }
+    CHECK(total == 20);
+    close(fd);
+    pf_dev_hook_pump();
+}
+
+struct slow_rd {
+    int fd;
+    int wake;
+    int delay_us;
+    int newlines;
+    int bytes;
+};
+
+static void *slow_rd_main(void *arg) {
+    struct slow_rd *sr = arg;
+    for (;;) {
+        struct pollfd pfd[2];
+        char buf[8192];
+        int pr;
+        pfd[0].fd = sr->fd;
+        pfd[0].events = POLLIN;
+        pfd[1].fd = sr->wake;
+        pfd[1].events = POLLIN;
+        pr = poll(pfd, 2, 200);
+        if (pr < 0 && errno == EINTR) continue;
+        if (pr < 0) break;
+        if (pfd[1].revents) break;
+        if (pfd[0].revents & POLLNVAL) break;
+        if (pfd[0].revents & POLLIN) {
+            int j;
+            /* Sleep only while the server is still writing. A hangup
+               means the pump already stopped; drain what it queued. */
+            if (!(pfd[0].revents & (POLLHUP | POLLERR)))
+                usleep((useconds_t)sr->delay_us);
+            for (;;) {
+                ssize_t r = read(sr->fd, buf, sizeof buf);
+                if (r < 0 && errno == EINTR) continue;
+                if (r <= 0) break;
+                sr->bytes += (int)r;
+                for (j = 0; j < (int)r; j++) if (buf[j] == '\n') sr->newlines++;
+            }
+        }
+        if (pfd[0].revents & (POLLERR | POLLHUP)) break;
+    }
+    return NULL;
+}
+
+static void slow_block_off(const char *saved) {
+    g_fat_rows = 0;
+    g_screen_name = saved;
+    pf_dev_hook_test_set_sndbuf(0);
+    pf_dev_hook_test_set_send_max(0);
+}
+
+static void test_pump_slow_reader(int *n, int *fail, const char *path) {
+    char cmd[128];
+    char big[16384];
+    const char *saved = g_screen_name;
+    struct slow_rd sr;
+    pthread_t th;
+    int wake[2];
+    int fd, i;
+    int64_t a, b, ms;
+    size_t k;
+    g_fat_rows = 1;
+    g_screen_name = "02-wifi-list";
+    CHECK(exec_line("query", big, sizeof big) == 0);
+    CHECK(strlen(big) > 2500);
+    if (strlen(big) <= 2500) {
+        slow_block_off(saved);
+        return;
+    }
+    pf_dev_hook_test_set_sndbuf(1024);
+    pf_dev_hook_test_set_send_max(512);
+    /* A short reply is queued first, so a newline is already in the
+       socket when the fat reply blocks. Eleven fat queries would each
+       cost their own wait without the shared budget. */
+    memcpy(cmd, "tap 1 1\n", 8);
+    k = 8;
+    for (i = 0; i < 11; i++) {
+        memcpy(cmd + k, "query\n", 6);
+        k += 6;
+    }
+    fd = hook_connect(path);
+    CHECK(fd >= 0);
+    if (fd < 0) {
+        slow_block_off(saved);
+        return;
+    }
+    if (pipe(wake) != 0) {
+        CHECK(0);
+        close(fd);
+        slow_block_off(saved);
+        return;
+    }
+    CHECK(set_nonblock(fd) == 0);
+    memset(&sr, 0, sizeof sr);
+    sr.fd = fd;
+    sr.wake = wake[0];
+    sr.delay_us = 70000;
+    if (pthread_create(&th, NULL, slow_rd_main, &sr) != 0) {
+        CHECK(0);
+        close(wake[0]);
+        close(wake[1]);
+        close(fd);
+        slow_block_off(saved);
+        return;
+    }
+    CHECK(write(fd, cmd, k) == (ssize_t)k);
+    a = test_mono_ms();
+    pf_dev_hook_pump();
+    b = test_mono_ms();
+    ms = (a < 0 || b < a) ? -1 : b - a;
+    {
+        ssize_t woke = write(wake[1], "x", 1);
+        if (woke != 1) {
+            /* The reader can already have exited on hangup. */
+        }
+    }
+    pthread_join(th, NULL);
+    close(wake[0]);
+    close(wake[1]);
+    close(fd);
+    pf_dev_hook_pump();
+    slow_block_off(saved);
+    if (ms < 40 || ms >= PUMP_MS + 150 || sr.newlines < 1 || sr.newlines >= REPLY_CAP)
+        fprintf(stderr, "slow pump ms=%lld newlines=%d bytes=%d\n",
+                (long long)ms, sr.newlines, sr.bytes);
+    CHECK(ms >= 40 && ms < PUMP_MS + 150);
+    CHECK(sr.newlines >= 1 && sr.newlines < REPLY_CAP);
+}
+
+static int uid_other(uid_t *uid) {
+    uid_t e = (uid_t)geteuid();
+    *uid = e + 1;
+    if (*uid == e) *uid = 0;
+    return 0;
+}
+
+static int uid_self(uid_t *uid) {
+    *uid = (uid_t)geteuid();
+    return 0;
+}
+
+static int uid_fail(uid_t *uid) {
+    (void)uid;
+    return -1;
+}
+
+/* No mono hook. The exec delay sleeps so the pump deadline expires
+   during the action. The client must still read one full reply line. */
+static void test_slow_action_reply(int *n, int *fail, const char *path) {
+    char buf[64];
+    const char *seed = "seed boothold\n";
+    const char *tap = "tap 11 22\n";
+    int fd, nr, taps;
+    int64_t a, b, ms;
+
+    fd = hook_connect(path);
+    CHECK(fd >= 0);
+    if (fd < 0) return;
+    CHECK(set_nonblock(fd) == 0);
+    CHECK(write(fd, seed, strlen(seed)) == (ssize_t)strlen(seed));
+    pf_dev_hook_test_set_exec_delay_ms(1200);
+    a = test_mono_ms();
+    pf_dev_hook_pump();
+    b = test_mono_ms();
+    pf_dev_hook_test_set_exec_delay_ms(0);
+    nr = read_avail(fd, buf, sizeof buf);
+    close(fd);
+    pf_dev_hook_pump();
+    ms = (a < 0 || b < a) ? -1 : b - a;
+    if (nr != 3 || strcmp(buf, "ok\n") != 0)
+        fprintf(stderr, "slow seed reply nr=%d buf=%s ms=%lld\n", nr, buf, (long long)ms);
+    CHECK(nr == 3 && strcmp(buf, "ok\n") == 0);
+    CHECK(ms >= 1100);
+    CHECK(pf_dev_boot_hold() == 1);
+    CHECK(exec_line("release", buf, sizeof buf) == 0);
+    CHECK(pf_dev_boot_hold() == 0);
+
+    taps = g_taps;
+    fd = hook_connect(path);
+    CHECK(fd >= 0);
+    if (fd < 0) return;
+    CHECK(set_nonblock(fd) == 0);
+    CHECK(write(fd, tap, strlen(tap)) == (ssize_t)strlen(tap));
+    pf_dev_hook_test_set_exec_delay_ms(1200);
+    a = test_mono_ms();
+    pf_dev_hook_pump();
+    b = test_mono_ms();
+    pf_dev_hook_test_set_exec_delay_ms(0);
+    nr = read_avail(fd, buf, sizeof buf);
+    close(fd);
+    pf_dev_hook_pump();
+    ms = (a < 0 || b < a) ? -1 : b - a;
+    if (nr != 3 || strcmp(buf, "ok\n") != 0)
+        fprintf(stderr, "slow tap reply nr=%d buf=%s ms=%lld\n", nr, buf, (long long)ms);
+    CHECK(nr == 3 && strcmp(buf, "ok\n") == 0);
+    CHECK(ms >= 1100);
+    CHECK(g_taps == taps + 1 && g_x == 11 && g_y == 22);
+}
+
+static void test_peer_uid(int *n, int *fail, const char *path) {
+    char buf[64];
+    int fd, taps, nr;
+    taps = g_taps;
+    pf_dev_hook_test_set_peer_uid(uid_other);
+    fd = hook_connect(path);
+    CHECK(fd >= 0);
+    if (fd >= 0) {
+        struct pollfd pfd;
+        CHECK(write(fd, "tap 3 4\n", 8) == 8);
+        pf_dev_hook_pump();
+        pfd.fd = fd;
+        pfd.events = POLLIN;
+        CHECK(poll(&pfd, 1, 1000) > 0);
+        nr = (int)read(fd, buf, sizeof buf);
+        /* Close with the command still unread. Linux answers with RST. */
+        if (!(nr == 0 || (nr < 0 && errno == ECONNRESET)))
+            fprintf(stderr, "peer read nr=%d errno=%d\n", nr, errno);
+        CHECK(nr == 0 || (nr < 0 && errno == ECONNRESET));
+        close(fd);
+        CHECK(g_taps == taps);
+    }
+    pf_dev_hook_test_set_peer_uid(uid_fail);
+    fd = hook_connect(path);
+    CHECK(fd >= 0);
+    if (fd >= 0) {
+        struct pollfd pfd;
+        CHECK(write(fd, "tap 5 6\n", 8) == 8);
+        pf_dev_hook_pump();
+        pfd.fd = fd;
+        pfd.events = POLLIN;
+        CHECK(poll(&pfd, 1, 1000) > 0);
+        nr = (int)read(fd, buf, sizeof buf);
+        if (!(nr == 0 || (nr < 0 && errno == ECONNRESET)))
+            fprintf(stderr, "peer read nr=%d errno=%d\n", nr, errno);
+        CHECK(nr == 0 || (nr < 0 && errno == ECONNRESET));
+        close(fd);
+        CHECK(g_taps == taps);
+    }
+    pf_dev_hook_test_set_peer_uid(uid_self);
+    fd = hook_connect(path);
+    CHECK(fd >= 0);
+    if (fd >= 0) {
+        CHECK(set_nonblock(fd) == 0);
+        CHECK(write(fd, "tap 7 8\n", 8) == 8);
+        pf_dev_hook_pump();
+        nr = read_avail(fd, buf, sizeof buf);
+        CHECK(nr >= 3 && strcmp(buf, "ok\n") == 0);
+        close(fd);
+        pf_dev_hook_pump();
+        CHECK(g_taps == taps + 1);
+    }
+    pf_dev_hook_test_set_peer_uid(NULL);
+    fd = hook_connect(path);
+    CHECK(fd >= 0);
+    if (fd >= 0) {
+        CHECK(set_nonblock(fd) == 0);
+        CHECK(write(fd, "tap 9 10\n", 9) == 9);
+        pf_dev_hook_pump();
+        nr = read_avail(fd, buf, sizeof buf);
+        CHECK(nr >= 3 && strcmp(buf, "ok\n") == 0);
+        close(fd);
+        pf_dev_hook_pump();
+        CHECK(g_taps == taps + 2);
+    }
+}
+
 void test_dev_hook(int *n, int *fail) {
     char dir[] = "/tmp/pf1007-hook-XXXXXX";
     char cfg[] = "/tmp/pf1007-seed-XXXXXX";
@@ -121,13 +590,6 @@ void test_dev_hook(int *n, int *fail) {
     be_prefs_t prefs;
     be_source_t src;
     int nsrc = 0;
-#define CHECK(cond) do { \
-    (*n)++; \
-    if (!(cond)) { \
-        fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #cond); \
-        (*fail)++; \
-    } \
-} while (0)
     saved[0] = 0;
     snprintf(saved, sizeof saved, "%s", pf_config_dir());
     CHECK(mkdtemp(dir) != NULL);
@@ -728,6 +1190,17 @@ void test_dev_hook(int *n, int *fail) {
         g_screen_name = "01-welcome";
         g_qnrows = 0;
     }
+    test_peer_uid(n, fail, path);
+    test_pump_reply_cap(n, fail, path);
+    test_eintr_deadline(n, fail, path);
+    test_pump_slow_reader(n, fail, path);
+    test_slow_action_reply(n, fail, path);
+    g_fat_rows = 0;
+    g_screen_name = "01-welcome";
+    pf_dev_hook_test_set_peer_uid(NULL);
+    pf_dev_hook_test_set_sndbuf(0);
+    pf_dev_hook_test_set_send_max(0);
+    pf_dev_hook_test_set_exec_delay_ms(0);
     pf_dev_hook_stop();
     rmdir(dir);
     {
