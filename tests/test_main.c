@@ -279,6 +279,17 @@ static void test_input(const char *dir) {
     pf_hook_layout_point(10, 20, 1, 1, 800, &px, &py);
     CHECK(px == 10 && py == 20);
 
+    /* lv_display_rotation_t: 0 identity, 1 = 90, 2 = 180, 3 = 270.
+       Stored framebuffer is 800x1280. */
+    pf_hook_layout_for_lv(120, 340, 0, 800, 1280, &px, &py);
+    CHECK(px == 120 && py == 340);
+    pf_hook_layout_for_lv(100, 50, 3, 800, 1280, &px, &py);
+    CHECK(px == 799 - 50 && py == 100);
+    pf_hook_layout_for_lv(10, 20, 1, 800, 1280, &px, &py);
+    CHECK(px == 20 && py == 1279 - 10);
+    pf_hook_layout_for_lv(10, 20, 2, 800, 1280, &px, &py);
+    CHECK(px == 799 - 10 && py == 1279 - 20);
+
     devs[0].path = "/dev/input/event1";
     devs[0].name = "axp20x-pek";
     devs[1].path = "/dev/input/event2";
@@ -572,8 +583,10 @@ static void test_ready(const char *dir) {
     CHECK(saw == 0);
     saw = file_contains("out/bin/pf1007-screens", "pf1007-ui.ready");
     CHECK(saw == 0);
+    /* The stall test pumps a heartbeat, so the asan binary links ready.c.
+       It writes only under PF_RUN_DIR, and only from that test. */
     saw = file_contains("out/bin/pf1007-asan", "pf1007-ui.ready");
-    CHECK(saw == 0);
+    CHECK(saw == 1);
     saw = file_contains("platform/fbdev_main.c", "pf_ready_set_servicing");
     CHECK(saw == 1);
     saw = file_contains("platform/fbdev_main.c", "pf_app_shutdown");
@@ -599,7 +612,7 @@ static void test_ready(const char *dir) {
     saw = file_contains("out/bin/pf1007-screens", "pf1007-ui.healthy");
     CHECK(saw == 0);
     saw = file_contains("out/bin/pf1007-asan", "pf1007-ui.heartbeat");
-    CHECK(saw == 0);
+    CHECK(saw == 1);
 }
 
 static int capture_exit(int fault, int config_ok, int display_ok, int touch_ok, int internal_ok,

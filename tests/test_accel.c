@@ -502,8 +502,8 @@ static void test_not_reg(int *n, int *fail) {
     clear_root();
 }
 
-static int cand(int x, int y, int z, int *r90) {
-    return pf_accel_candidate(x, y, z, r90);
+static int cand(int x, int y, int z, int *rot) {
+    return pf_accel_candidate(x, y, z, rot);
 }
 
 /* 1 if any sample in [t0, t1] switches. Steps of 250 ms, then t1. */
@@ -520,50 +520,65 @@ static int feed_every(pf_accel_cls_t *c, int x, int y, int z,
 
 static void test_cls(int *n, int *fail) {
     pf_accel_cls_t c;
-    int r90 = -1;
-    EXPECT("accel_cls_neg_x", cand(-1000, 50, 100, &r90) == 1 && r90 == 0);
-    EXPECT("accel_cls_neg_x", cand(-800, -600, 0, &r90) == 1 && r90 == 0);
-    EXPECT("accel_cls_pos_y", cand(-4, 1000, 257, &r90) == 0);
+    int rot = -1;
+    EXPECT("accel_cls_neg_x", cand(-1000, 50, 100, &rot) == 1 && rot == 0);
+    EXPECT("accel_cls_neg_x", cand(-800, -600, 0, &rot) == 1 && rot == 0);
+    EXPECT("accel_cls_pos_y", cand(-4, 1000, 257, &rot) == 1 && rot == 3);
     pf_accel_cls_init(&c, 0);
-    EXPECT("accel_cls_pos_y", pf_accel_cls_feed(&c, -4, 1000, 257, 0, 0) == 0 && c.pose_r90 == 0);
-    EXPECT("accel_cls_pos_y", pf_accel_cls_feed(&c, -4, 1000, 257, 5000, 0) == 0 && c.pose_r90 == 0);
-    EXPECT("accel_cls_neg_y", cand(-4, -1020, 257, &r90) == 1 && r90 == 1);
-    EXPECT("accel_cls_pos_x", cand(1000, -4, 257, &r90) == 0);
+    EXPECT("accel_cls_pos_y", pf_accel_cls_feed(&c, -4, 1000, 257, 0, 0) == 0 && c.pose == 0);
+    EXPECT("accel_cls_pos_y", pf_accel_cls_feed(&c, -4, 1000, 257, 1500, 0) == 1 && c.pose == 3);
+    EXPECT("accel_cls_neg_y", cand(-4, -1020, 257, &rot) == 1 && rot == 1);
+    EXPECT("accel_cls_pos_x", cand(1000, -4, 257, &rot) == 1 && rot == 2);
     pf_accel_cls_init(&c, 1);
-    EXPECT("accel_cls_pos_x", pf_accel_cls_feed(&c, 1000, 0, 0, 0, 0) == 0 && c.pose_r90 == 1);
-    EXPECT("accel_cls_pos_x", pf_accel_cls_feed(&c, 1000, 0, 0, 10000, 0) == 0 && c.pose_r90 == 1);
-    EXPECT("accel_cls_flat", cand(100, -200, 1000, &r90) == 0);
-    EXPECT("accel_cls_flat", cand(0, 0, -1000, &r90) == 0);
+    EXPECT("accel_cls_pos_x", pf_accel_cls_feed(&c, 1000, 0, 0, 0, 0) == 0 && c.pose == 1);
+    EXPECT("accel_cls_pos_x", pf_accel_cls_feed(&c, 1000, 0, 0, 1500, 0) == 1 && c.pose == 2);
+    EXPECT("accel_cls_flat", cand(100, -200, 1000, &rot) == 0);
+    EXPECT("accel_cls_flat", cand(0, 0, -1000, &rot) == 0);
     pf_accel_cls_init(&c, 0);
     EXPECT("accel_cls_flat", feed_every(&c, 0, -1000, 0, 0, 1000, 0) == 0);
     EXPECT("accel_cls_flat", pf_accel_cls_feed(&c, 100, 0, 1000, 1000, 0) == 0 && c.cand_valid == 0);
-    EXPECT("accel_cls_flat", feed_every(&c, 0, -1000, 0, 1000, 2499, 0) == 0 && c.pose_r90 == 0);
-    EXPECT("accel_cls_flat", pf_accel_cls_feed(&c, 0, -1000, 0, 2500, 0) == 1 && c.pose_r90 == 1);
-    EXPECT("accel_cls_ambiguous", cand(-799, -600, 0, &r90) == 0);
-    EXPECT("accel_cls_ambiguous", cand(-1000, -1000, 0, &r90) == 0);
-    EXPECT("accel_cls_ambiguous", cand(-1000, 0, -1000, &r90) == 0);
-    EXPECT("accel_cls_below", cand(-599, 0, 0, &r90) == 0);
-    EXPECT("accel_cls_below", cand(0, 599, 0, &r90) == 0);
+    EXPECT("accel_cls_flat", feed_every(&c, 0, -1000, 0, 1000, 2499, 0) == 0 && c.pose == 0);
+    EXPECT("accel_cls_flat", pf_accel_cls_feed(&c, 0, -1000, 0, 2500, 0) == 1 && c.pose == 1);
+    EXPECT("accel_cls_ambiguous", cand(-799, -600, 0, &rot) == 0);
+    EXPECT("accel_cls_ambiguous", cand(-1000, -1000, 0, &rot) == 0);
+    EXPECT("accel_cls_ambiguous", cand(-1000, 0, -1000, &rot) == 0);
+    EXPECT("accel_cls_below", cand(-599, 0, 0, &rot) == 0);
+    EXPECT("accel_cls_below", cand(0, 599, 0, &rot) == 0);
     pf_accel_cls_init(&c, 0);
-    EXPECT("accel_cls_debounce_short", feed_every(&c, 0, -1020, 0, 1000, 2499, 0) == 0 && c.pose_r90 == 0);
-    EXPECT("accel_cls_debounce_met", pf_accel_cls_feed(&c, 0, -1020, 0, 2500, 0) == 1 && c.pose_r90 == 1);
+    EXPECT("accel_cls_debounce_short", feed_every(&c, 0, -1020, 0, 1000, 2499, 0) == 0 && c.pose == 0);
+    EXPECT("accel_cls_debounce_met", pf_accel_cls_feed(&c, 0, -1020, 0, 2500, 0) == 1 && c.pose == 1);
+    /* 1500 ms between samples is inside the 2000 ms gap, so this switches.
+       A gap limit of 500 ms would restart and stay on pose 0. */
     pf_accel_cls_init(&c, 0);
     EXPECT("accel_cls_sparse", pf_accel_cls_feed(&c, 0, -1020, 0, 1000, 0) == 0);
-    EXPECT("accel_cls_sparse", pf_accel_cls_feed(&c, 0, -1020, 0, 2500, 0) == 0 && c.pose_r90 == 0);
-    EXPECT("accel_cls_sparse", feed_every(&c, 0, -1020, 0, 2500, 4000, 0) == 1 && c.pose_r90 == 1);
+    EXPECT("accel_cls_sparse", pf_accel_cls_feed(&c, 0, -1020, 0, 2500, 0) == 1 && c.pose == 1);
+    pf_accel_cls_init(&c, 0);
+    EXPECT("accel_cls_gap_exact", pf_accel_cls_feed(&c, 0, -1020, 0, 0, 0) == 0);
+    EXPECT("accel_cls_gap_exact", pf_accel_cls_feed(&c, 0, -1020, 0, 2000, 0) == 1 && c.pose == 1);
+    pf_accel_cls_init(&c, 0);
+    EXPECT("accel_cls_gap_restart", pf_accel_cls_feed(&c, 0, -1020, 0, 1000, 0) == 0);
+    EXPECT("accel_cls_gap_restart", pf_accel_cls_feed(&c, 0, -1020, 0, 3001, 0) == 0 && c.pose == 0);
+    EXPECT("accel_cls_gap_restart", pf_accel_cls_feed(&c, 0, -1020, 0, 4501, 0) == 1 && c.pose == 1);
+    pf_accel_cls_init(&c, 0);
+    EXPECT("accel_cls_cadence", pf_accel_cls_feed(&c, 0, 1000, 0, 0, 0) == 0 && c.pose == 0);
+    EXPECT("accel_cls_cadence", pf_accel_cls_feed(&c, 0, 1000, 0, 1100, 0) == 0 && c.pose == 0);
+    EXPECT("accel_cls_cadence", pf_accel_cls_feed(&c, 0, 1000, 0, 2200, 0) == 1 && c.pose == 3);
     pf_accel_cls_init(&c, 0);
     EXPECT("accel_cls_window", feed_every(&c, 0, -1020, 0, 0, 1000, 0) == 0);
     EXPECT("accel_cls_window", pf_accel_cls_feed(&c, 100, 0, 1000, 1250, 0) == 0 && c.cand_valid == 0);
     EXPECT("accel_cls_window", pf_accel_cls_feed(&c, 0, -1020, 0, 1250, 0) == 0);
-    EXPECT("accel_cls_window", pf_accel_cls_feed(&c, 0, -1020, 0, 2750, 0) == 0 && c.pose_r90 == 0);
-    EXPECT("accel_cls_window", feed_every(&c, 0, -1020, 0, 2750, 4250, 0) == 1 && c.pose_r90 == 1);
+    EXPECT("accel_cls_window", pf_accel_cls_feed(&c, 0, -1020, 0, 2750, 0) == 1 && c.pose == 1);
+    pf_accel_cls_init(&c, 0);
+    EXPECT("accel_cls_window_restart", pf_accel_cls_feed(&c, 0, -1020, 0, 1250, 0) == 0);
+    EXPECT("accel_cls_window_restart", pf_accel_cls_feed(&c, 0, -1020, 0, 3251, 0) == 0 && c.pose == 0);
+    EXPECT("accel_cls_window_restart", pf_accel_cls_feed(&c, 0, -1020, 0, 4751, 0) == 1 && c.pose == 1);
     pf_accel_cls_init(&c, 1);
-    EXPECT("accel_cls_neg_x", feed_every(&c, -1000, 0, 0, 0, 1500, 0) == 1 && c.pose_r90 == 0);
+    EXPECT("accel_cls_neg_x", feed_every(&c, -1000, 0, 0, 0, 1500, 0) == 1 && c.pose == 0);
     pf_accel_cls_init(&c, 0);
     EXPECT("accel_cls_blocked", pf_accel_cls_feed(&c, 0, -1020, 0, 0, 0) == 0);
-    EXPECT("accel_cls_blocked", pf_accel_cls_feed(&c, 0, -1020, 0, 5000, 1) == 0 && c.pose_r90 == 0 && c.cand_valid == 0);
-    EXPECT("accel_cls_blocked", feed_every(&c, 0, -1020, 0, 5000, 6499, 0) == 0 && c.pose_r90 == 0);
-    EXPECT("accel_cls_blocked", pf_accel_cls_feed(&c, 0, -1020, 0, 6500, 0) == 1 && c.pose_r90 == 1);
+    EXPECT("accel_cls_blocked", pf_accel_cls_feed(&c, 0, -1020, 0, 5000, 1) == 0 && c.pose == 0 && c.cand_valid == 0);
+    EXPECT("accel_cls_blocked", feed_every(&c, 0, -1020, 0, 5000, 6499, 0) == 0 && c.pose == 0);
+    EXPECT("accel_cls_blocked", pf_accel_cls_feed(&c, 0, -1020, 0, 6500, 0) == 1 && c.pose == 1);
 }
 
 static void test_parse(int *n, int *fail) {
@@ -677,6 +692,330 @@ static void test_cached(int *n, int *fail) {
     clear_root();
 }
 
+static int attr_path(const char *dir, const char *name, char *out, size_t cap) {
+    return snprintf(out, cap, "%s/%s", dir, name) < (int)cap ? 0 : -1;
+}
+
+static int clear_attr(const char *dir, const char *name) {
+    char path[800];
+    struct stat st;
+    if (attr_path(dir, name, path, sizeof path) != 0) return -1;
+    if (lstat(path, &st) != 0) return errno == ENOENT ? 0 : -1;
+    if (S_ISDIR(st.st_mode)) return rmdir(path) == 0 ? 0 : -1;
+    return unlink(path) == 0 ? 0 : -1;
+}
+
+static int set_attr(const char *dir, const char *name, const char *body) {
+    if (clear_attr(dir, name) != 0) return -1;
+    if (!body) return 0;
+    return write_file_at(dir, name, body);
+}
+
+static int attr_is(const char *dir, const char *name, const char *body) {
+    char path[800], buf[128];
+    int fd;
+    ssize_t n;
+    if (!body || attr_path(dir, name, path, sizeof path) != 0) return 0;
+    fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    n = read(fd, buf, sizeof buf - 1);
+    if (close(fd) != 0 || n < 0 || (size_t)n >= sizeof buf) return 0;
+    buf[n] = 0;
+    return strcmp(buf, body) == 0;
+}
+
+static int count_prefix(const char *path, const char *prefix) {
+    FILE *f;
+    char buf[256];
+    int n = 0;
+    size_t k;
+    if (!prefix) return -1;
+    k = strlen(prefix);
+    f = fopen(path, "r");
+    if (!f) return -1;
+    while (fgets(buf, sizeof buf, f)) {
+        if (strncmp(buf, prefix, k) == 0) n++;
+    }
+    fclose(f);
+    return n;
+}
+
+static void rate_quiet(void) {
+    pf_accel_reader_stop();
+    pf_accel_test_script(1);
+    pf_accel_test_block(0);
+    pf_accel_set_watch(0);
+}
+
+/* ODR choice. test_missing already opened a device with no rate file, so
+   the once-only line is latched. Reset it here. */
+static void test_rate(int *n, int *fail) {
+    char root[] = "/tmp/pf1007-accel-odr-XXXXXX";
+    char devs[640], dir[700], logp[700], freq[800], realp[800];
+    char denied[160];
+    const char *full = "1 10 25 50 100 200 400 1600\n";
+    const char *prefix = "pf1007: accel rate:";
+    int x = 0, y = 0, z = 0;
+    int saved = -1;
+    int rc;
+    if (!mkdtemp(root) || devices_dir(root, devs, sizeof devs) != 0 ||
+        make_dev(devs, "iio:device0", "sc7a20\n", "-1000\n", "0\n", "0\n", dir, sizeof dir) != 0 ||
+        snprintf(logp, sizeof logp, "%s/log", root) >= (int)sizeof logp) {
+        EXPECT("accel_rate_25", 0);
+        return;
+    }
+    pf_accel_test_reset_rate_log();
+
+    if (set_attr(dir, "sampling_frequency_available", full) != 0 ||
+        set_attr(dir, "sampling_frequency", "1\n") != 0) {
+        EXPECT("accel_rate_25", 0);
+        goto out;
+    }
+    pf_accel_set_root(root);
+    if (begin_err(logp, &saved) != 0) {
+        EXPECT("accel_rate_25", 0);
+        goto out;
+    }
+    rc = pf_accel_read(&x, &y, &z);
+    end_err(saved);
+    EXPECT("accel_rate_25", rc == 0 && x == -1000 && y == 0 && z == 0);
+    EXPECT("accel_rate_25", attr_is(dir, "sampling_frequency", "25\n"));
+    EXPECT("accel_rate_25", count_prefix(logp, prefix) == 0);
+
+    /* 100 is listed and already >= 20. A mode of 0444 would log if we wrote. */
+    pf_accel_test_reset_rate_log();
+    if (set_attr(dir, "sampling_frequency_available", full) != 0 ||
+        set_attr(dir, "sampling_frequency", "100\n") != 0 ||
+        attr_path(dir, "sampling_frequency", freq, sizeof freq) != 0 ||
+        chmod(freq, 0444) != 0) {
+        EXPECT("accel_rate_keep", 0);
+        goto out;
+    }
+    pf_accel_set_root(root);
+    if (begin_err(logp, &saved) != 0) {
+        EXPECT("accel_rate_keep", 0);
+        goto out;
+    }
+    rc = pf_accel_read(&x, &y, &z);
+    end_err(saved);
+    EXPECT("accel_rate_keep", rc == 0 && x == -1000);
+    EXPECT("accel_rate_keep", attr_is(dir, "sampling_frequency", "100\n"));
+    EXPECT("accel_rate_keep", count_prefix(logp, prefix) == 0);
+
+    pf_accel_test_reset_rate_log();
+    if (set_attr(dir, "sampling_frequency", "50\n") != 0) {
+        EXPECT("accel_rate_keep50", 0);
+        goto out;
+    }
+    pf_accel_set_root(root);
+    if (begin_err(logp, &saved) != 0) {
+        EXPECT("accel_rate_keep50", 0);
+        goto out;
+    }
+    rc = pf_accel_read(&x, &y, &z);
+    end_err(saved);
+    EXPECT("accel_rate_keep50", rc == 0 && attr_is(dir, "sampling_frequency", "50\n"));
+    EXPECT("accel_rate_keep50", count_prefix(logp, prefix) == 0);
+
+    pf_accel_test_reset_rate_log();
+    if (set_attr(dir, "sampling_frequency_available", "1 10 50 100\n") != 0 ||
+        set_attr(dir, "sampling_frequency", "1\n") != 0) {
+        EXPECT("accel_rate_lowest", 0);
+        goto out;
+    }
+    pf_accel_set_root(root);
+    EXPECT("accel_rate_lowest", pf_accel_read(&x, &y, &z) == 0);
+    EXPECT("accel_rate_lowest", attr_is(dir, "sampling_frequency", "50\n"));
+
+    pf_accel_test_reset_rate_log();
+    if (set_attr(dir, "sampling_frequency_available", "1 10 30 40\n") != 0 ||
+        set_attr(dir, "sampling_frequency", "1\n") != 0) {
+        EXPECT("accel_rate_lowest", 0);
+        goto out;
+    }
+    pf_accel_set_root(root);
+    EXPECT("accel_rate_lowest", pf_accel_read(&x, &y, &z) == 0);
+    EXPECT("accel_rate_lowest", attr_is(dir, "sampling_frequency", "30\n"));
+
+    pf_accel_test_reset_rate_log();
+    if (set_attr(dir, "sampling_frequency_available", "1 10\n") != 0 ||
+        set_attr(dir, "sampling_frequency", "1\n") != 0) {
+        EXPECT("accel_rate_slow", 0);
+        goto out;
+    }
+    pf_accel_set_root(root);
+    if (begin_err(logp, &saved) != 0) {
+        EXPECT("accel_rate_slow", 0);
+        goto out;
+    }
+    rc = pf_accel_read(&x, &y, &z);
+    pf_accel_read(&x, &y, &z);
+    end_err(saved);
+    EXPECT("accel_rate_slow", rc == 0 && attr_is(dir, "sampling_frequency", "10\n"));
+    EXPECT("accel_rate_slow", count_line(logp, "pf1007: accel rate: sampling_frequency too slow\n") == 1);
+
+    pf_accel_test_reset_rate_log();
+    if (set_attr(dir, "sampling_frequency_available", "1 10\n") != 0 ||
+        set_attr(dir, "sampling_frequency", "10\n") != 0) {
+        EXPECT("accel_rate_slow", 0);
+        goto out;
+    }
+    pf_accel_set_root(root);
+    if (begin_err(logp, &saved) != 0) {
+        EXPECT("accel_rate_slow", 0);
+        goto out;
+    }
+    rc = pf_accel_read(&x, &y, &z);
+    end_err(saved);
+    EXPECT("accel_rate_slow", rc == 0 && attr_is(dir, "sampling_frequency", "10\n"));
+    EXPECT("accel_rate_slow", count_line(logp, "pf1007: accel rate: sampling_frequency too slow\n") == 1);
+
+    pf_accel_test_reset_rate_log();
+    if (set_attr(dir, "sampling_frequency_available", full) != 0 ||
+        set_attr(dir, "sampling_frequency", "1\n") != 0 ||
+        attr_path(dir, "sampling_frequency", freq, sizeof freq) != 0 ||
+        chmod(freq, 0444) != 0) {
+        EXPECT("accel_rate_ro", 0);
+        goto out;
+    }
+    pf_accel_set_root(root);
+    if (begin_err(logp, &saved) != 0) {
+        EXPECT("accel_rate_ro", 0);
+        goto out;
+    }
+    rc = pf_accel_read(&x, &y, &z);
+    pf_accel_read(&x, &y, &z);
+    end_err(saved);
+    EXPECT("accel_rate_ro", rc == 0 && x == -1000);
+    if (geteuid() == 0) {
+        /* Mode bits do not stop root. The refused-write cases below still run. */
+        EXPECT("accel_rate_ro", attr_is(dir, "sampling_frequency", "25\n"));
+        EXPECT("accel_rate_ro", count_prefix(logp, prefix) == 0);
+    } else {
+        snprintf(denied, sizeof denied, "pf1007: accel rate: sampling_frequency: %s\n",
+                 strerror(EACCES));
+        EXPECT("accel_rate_ro", attr_is(dir, "sampling_frequency", "1\n"));
+        EXPECT("accel_rate_ro", count_line(logp, denied) == 1);
+    }
+
+    pf_accel_test_reset_rate_log();
+    if (set_attr(dir, "sampling_frequency_available", NULL) != 0 ||
+        set_attr(dir, "sampling_frequency", "1\n") != 0) {
+        EXPECT("accel_rate_missing", 0);
+        goto out;
+    }
+    pf_accel_set_root(root);
+    if (begin_err(logp, &saved) != 0) {
+        EXPECT("accel_rate_missing", 0);
+        goto out;
+    }
+    rc = pf_accel_read(&x, &y, &z);
+    pf_accel_read(&x, &y, &z);
+    end_err(saved);
+    EXPECT("accel_rate_missing", rc == 0 && x == -1000);
+    EXPECT("accel_rate_missing", attr_is(dir, "sampling_frequency", "1\n"));
+    EXPECT("accel_rate_missing",
+           count_line(logp, "pf1007: accel rate: sampling_frequency_available unreadable\n") == 1);
+
+    pf_accel_test_reset_rate_log();
+    if (set_attr(dir, "sampling_frequency_available", full) != 0 ||
+        set_attr(dir, "sampling_frequency", NULL) != 0) {
+        EXPECT("accel_rate_missing", 0);
+        goto out;
+    }
+    pf_accel_set_root(root);
+    if (begin_err(logp, &saved) != 0) {
+        EXPECT("accel_rate_missing", 0);
+        goto out;
+    }
+    rc = pf_accel_read(&x, &y, &z);
+    end_err(saved);
+    EXPECT("accel_rate_missing", rc == 0);
+    EXPECT("accel_rate_missing",
+           count_line(logp, "pf1007: accel rate: sampling_frequency unreadable\n") == 1);
+
+    pf_accel_test_reset_rate_log();
+    if (set_attr(dir, "sampling_frequency_available", "1,10,25\n") != 0 ||
+        set_attr(dir, "sampling_frequency", "1\n") != 0) {
+        EXPECT("accel_rate_bad", 0);
+        goto out;
+    }
+    pf_accel_set_root(root);
+    if (begin_err(logp, &saved) != 0) {
+        EXPECT("accel_rate_bad", 0);
+        goto out;
+    }
+    rc = pf_accel_read(&x, &y, &z);
+    pf_accel_read(&x, &y, &z);
+    end_err(saved);
+    EXPECT("accel_rate_bad", rc == 0 && attr_is(dir, "sampling_frequency", "1\n"));
+    EXPECT("accel_rate_bad",
+           count_line(logp, "pf1007: accel rate: sampling_frequency_available bad\n") == 1);
+
+    pf_accel_test_reset_rate_log();
+    if (set_attr(dir, "sampling_frequency_available", "25.000000\n") != 0 ||
+        set_attr(dir, "sampling_frequency", "1\n") != 0) {
+        EXPECT("accel_rate_bad", 0);
+        goto out;
+    }
+    pf_accel_set_root(root);
+    if (begin_err(logp, &saved) != 0) {
+        EXPECT("accel_rate_bad", 0);
+        goto out;
+    }
+    rc = pf_accel_read(&x, &y, &z);
+    end_err(saved);
+    EXPECT("accel_rate_bad", rc == 0 && attr_is(dir, "sampling_frequency", "1\n"));
+    EXPECT("accel_rate_bad",
+           count_line(logp, "pf1007: accel rate: sampling_frequency_available bad\n") == 1);
+
+    pf_accel_test_reset_rate_log();
+    if (set_attr(dir, "sampling_frequency_available", full) != 0 ||
+        set_attr(dir, "sampling_frequency", NULL) != 0 ||
+        write_file_at(dir, "freq.real", "1\n") != 0 ||
+        attr_path(dir, "sampling_frequency", freq, sizeof freq) != 0 ||
+        attr_path(dir, "freq.real", realp, sizeof realp) != 0 ||
+        symlink("freq.real", freq) != 0) {
+        EXPECT("accel_rate_link", 0);
+        goto out;
+    }
+    pf_accel_set_root(root);
+    if (begin_err(logp, &saved) != 0) {
+        EXPECT("accel_rate_link", 0);
+        goto out;
+    }
+    rc = pf_accel_read(&x, &y, &z);
+    end_err(saved);
+    EXPECT("accel_rate_link", rc == 0 && x == -1000);
+    EXPECT("accel_rate_link", attr_is(dir, "freq.real", "1\n"));
+    EXPECT("accel_rate_link",
+           count_line(logp, "pf1007: accel rate: sampling_frequency unreadable\n") == 1);
+    (void)realp;
+
+    /* A refused rate does not stop the reader or the axis read. */
+    pf_accel_test_reset_rate_log();
+    if (set_attr(dir, "sampling_frequency", NULL) != 0 ||
+        set_attr(dir, "sampling_frequency_available", NULL) != 0) {
+        EXPECT("accel_rate_reader", 0);
+        goto out;
+    }
+    pf_accel_set_root(root);
+    EXPECT("accel_rate_reader", pf_accel_read(&x, &y, &z) == 0 && x == -1000);
+    pf_accel_test_script(0);
+    pf_accel_set_watch(1);
+    pf_accel_reader_start();
+    usleep(200000);
+    pf_accel_reader_stop();
+    pf_accel_test_script(1);
+    pf_accel_set_watch(0);
+    x = 7;
+    EXPECT("accel_rate_reader", pf_accel_read(&x, &y, &z) == 0 && x == -1000);
+    EXPECT("accel_rate_reader", pf_accel_present() == 1);
+out:
+    rate_quiet();
+    clear_root();
+}
+
 void test_accel(int *n, int *fail) {
     test_missing(n, fail);
     test_wrong_name(n, fail);
@@ -690,5 +1029,6 @@ void test_accel(int *n, int *fail) {
     test_scale(n, fail);
     test_cached(n, fail);
     test_cls(n, fail);
+    test_rate(n, fail);
     clear_root();
 }

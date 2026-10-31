@@ -96,7 +96,8 @@ FRAME_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(FRAME_APP_SRCS) input/input
 # Real fb/touch/wpa UI plus the dev hook. Not in FRAME_SRCS, the image, or the manifest.
 FRAME_DEV_SRCS := $(FRAME_SRCS) platform/dev_hook.c platform/dev_input.c platform/dev_hook_ui.c
 ASAN_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/backlight.c \
-	platform/touch_svc.c input/input.c input/mt.c $(PHOTO_SRCS) \
+	platform/touch_svc.c platform/fb_present.c platform/ready.c platform/supervise.c \
+	input/input.c input/mt.c $(PHOTO_SRCS) \
 	out/gen/placeholders.c out/gen/standin_10.c tests/test_touch_asan.c \
 	platform/trace.c platform/rotate270.c $(NET_SRCS) \
 	tests/test_net.c tests/test_sec.c tests/test_live_text.c tests/mock_net.c \

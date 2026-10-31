@@ -21,6 +21,8 @@
 #include "trace.h"
 #include "type.h"
 #include "accel.h"
+#include "fb_present.h"
+#include "supervise.h"
 #include "worker.h"
 #include "src/net/ca.h"
 #include "src/net/timepol.h"
@@ -5436,13 +5438,31 @@ static int rot_plant(const char *root) {
         return -1;
     if (symlink("../../../devices/platform/iio:device0", linkpath) != 0) return -1;
     if (rot_write_at(g_rot_dev, "name", "sc7a20\n") != 0) return -1;
+    /* 100 Hz is already fast enough, so open does not rewrite the rate. */
+    if (rot_write_at(g_rot_dev, "sampling_frequency_available",
+                     "1 10 25 50 100 200 400 1600\n") != 0)
+        return -1;
+    if (rot_write_at(g_rot_dev, "sampling_frequency", "100\n") != 0) return -1;
     return rot_set_raw("-1000\n", "0\n", "0\n");
+}
+
+static int axis_n(const char *s) {
+    char *end = NULL;
+    long v;
+    if (!s) return 0;
+    errno = 0;
+    v = strtol(s, &end, 10);
+    if (end == s || errno == ERANGE) return 0;
+    if (v > 4096 || v < -4096) return 0;
+    return (int)v;
 }
 
 static int rot_set_raw(const char *x, const char *y, const char *z) {
     if (rot_write_at(g_rot_dev, "in_accel_x_raw", x) != 0) return -1;
     if (rot_write_at(g_rot_dev, "in_accel_y_raw", y) != 0) return -1;
     if (rot_write_at(g_rot_dev, "in_accel_z_raw", z) != 0) return -1;
+    /* The reader is scripted. Each idle publishes these axes at g_ms. */
+    pf_accel_test_set_axes(axis_n(x), axis_n(y), axis_n(z));
     return 0;
 }
 
@@ -5452,24 +5472,73 @@ static int pose_is(int portrait) {
            pf_app_touch_portrait() == (portrait ? 1 : 0);
 }
 
+/* rot is PF_ROT_R0..R270. Portrait layouts are R90 and R270. */
+static int rot_is(int rot) {
+    lv_display_rotation_t want = LV_DISPLAY_ROTATION_270;
+    int portrait = 0;
+    int lw, lh;
+    if (rot == PF_ROT_R90) {
+        want = LV_DISPLAY_ROTATION_0;
+        portrait = 1;
+    } else if (rot == PF_ROT_R180) {
+        want = LV_DISPLAY_ROTATION_90;
+    } else if (rot == PF_ROT_R270) {
+        want = LV_DISPLAY_ROTATION_180;
+        portrait = 1;
+    } else if (rot != PF_ROT_R0) {
+        return 0;
+    }
+    lw = (int)lv_display_get_horizontal_resolution(g_disp);
+    lh = (int)lv_display_get_vertical_resolution(g_disp);
+    if (lv_display_get_rotation(g_disp) != want) return 0;
+    if (pf_app_touch_rot() != rot) return 0;
+    if (pf_app_touch_portrait() != portrait) return 0;
+    if (portrait) return lw == 800 && lh == 1280;
+    return lw == 1280 && lh == 800;
+}
+
 static int orient_is(const char *want) {
     char buf[128];
     if (pf_config_read("orientation.txt", buf, sizeof buf, NULL) != 0) return 0;
     return strcmp(buf, want) == 0;
 }
 
-/* Hit the layout that is on screen. The test's g_portrait stays landscape. */
+/* Layout point to raw 640x960. Inverse of pf_panel_to_logical for the
+   live touch rotation. Does not touch the suite's g_portrait. */
+static void layout_rot_raw(int rot, int lx, int ly, int *tx, int *ty) {
+    int px, py;
+    if (rot == PF_ROT_R90) {
+        px = lx;
+        py = ly;
+    } else if (rot == PF_ROT_R180) {
+        px = ly;
+        py = 1279 - lx;
+    } else if (rot == PF_ROT_R270) {
+        px = 799 - lx;
+        py = 1279 - ly;
+    } else {
+        py = lx;
+        px = 799 - ly;
+    }
+    if (px < 0) px = 0;
+    if (py < 0) py = 0;
+    if (px > 799) px = 799;
+    if (py > 1279) py = 1279;
+    *tx = px * 640 / 800;
+    *ty = py * 960 / 1280;
+}
+
+/* Hit the layout that is on screen. The test's g_portrait stays as it was. */
 static int tap_named_now(const char *screen, const char *name) {
-    int lx, ly, saved;
+    int lx, ly, tx, ty;
     if (hit_center(screen, name, &lx, &ly) != 0) {
         fprintf(stderr, "no hit %s on %s\n", name, screen);
         g_fail++;
         return -1;
     }
-    saved = g_portrait;
-    g_portrait = lv_display_get_rotation(g_disp) == LV_DISPLAY_ROTATION_0 ? 1 : 0;
-    tap_hit(lx, ly);
-    g_portrait = saved;
+    layout_rot_raw(pf_app_touch_rot(), lx, ly, &tx, &ty);
+    g_ms += 500;
+    tap_dev(tx, ty);
     return 0;
 }
 
@@ -5545,9 +5614,9 @@ static int auto_rotation(int *inited) {
     }
     if (tap_named_now("30-settings", "set.rotation") != 0) goto done;
     if (tap_named_now("34-settings-rotation", "rot[2]") != 0) goto done;
-    ACHECK("auto_config_enabled", orient_is("enabled=0\nfixed=R90\n") && pose_is(1));
+    ACHECK("auto_config_enabled", orient_is("enabled=0\nfixed=R90\n") && rot_is(PF_ROT_R270));
     if (tap_named_now("34-settings-rotation", "rot[0]") != 0) goto done;
-    ACHECK("auto_config_enabled", orient_is("enabled=1\nfixed=R90\n") && pose_is(1));
+    ACHECK("auto_config_enabled", orient_is("enabled=1\nfixed=R90\n") && rot_is(PF_ROT_R270));
     if (tap_named_now("34-settings-rotation", "rot[1]") != 0) goto done;
     ACHECK("auto_config_enabled", orient_is("enabled=0\nfixed=R0\n") && pose_is(0));
     if (tap_named_now("34-settings-rotation", "rot[0]") != 0) goto done;
@@ -5663,9 +5732,9 @@ static int auto_app_rotation(int *inited) {
     t0 = g_ms;
     pf_app_idle();
     lv_timer_handler();
-    RCHECK("auto_app_neg_x_landscape", pose_is(1));
+    RCHECK("auto_app_neg_x_landscape", rot_is(PF_ROT_R270));
     idle_through(t0 + 1499);
-    RCHECK("auto_app_neg_x_landscape", pose_is(1));
+    RCHECK("auto_app_neg_x_landscape", rot_is(PF_ROT_R270));
     idle_through(t0 + 1500);
     RCHECK("auto_app_neg_x_landscape", pose_is(0));
 
@@ -5693,6 +5762,354 @@ fail:
     rc = -1;
 done:
     if (down) finger_up();
+    g_portrait = saved_portrait;
+    lv_display_set_rotation(g_disp, saved_portrait ? LV_DISPLAY_ROTATION_0 : LV_DISPLAY_ROTATION_270);
+    pf_app_test_set_portrait(saved_portrait);
+    pf_accel_set_root(NULL);
+    return rc;
+}
+
+static void idle_once(void) {
+    pf_app_idle();
+    lv_timer_handler();
+}
+
+static void hold_raw(const char *x, const char *y, const char *z, int64_t ms) {
+    int64_t t0;
+    if (rot_set_raw(x, y, z) != 0) return;
+    t0 = g_ms;
+    idle_once();
+    idle_through(t0 + ms);
+}
+
+/* The worker publishes the panel on its own clock. A few idles at the
+   current fake time do not move the rotation window. */
+static void pump_for_panel(void) {
+    int i;
+    for (i = 0; i < 80 && !pf_app_panel(NULL); i++) {
+        pf_app_idle();
+        lv_timer_handler();
+        usleep(25000);
+    }
+}
+
+/* Presented panel at the current rotation equals the same buffer presented
+   at base, turned 180. A stamped pixel is not its own opposite, so a
+   straight copy fails even when the photo is one flat colour. */
+static int panel_matches_180(lv_display_rotation_t base) {
+    uint32_t ss = lv_draw_buf_width_to_stride(800, LV_COLOR_FORMAT_XRGB8888);
+    size_t n;
+    uint8_t *work = NULL, *straight = NULL, *turned = NULL;
+    lv_display_rotation_t saved;
+    int st = 0;
+    const uint8_t *panel;
+    int y;
+    int i;
+    int mismatch = 0, asymmetric = 0;
+    unsigned spins;
+    static const int spot[][2] = {
+        {3, 5}, {0, 0}, {1, 2}, {13, 17}, {40, 80}, {400, 100},
+        {640, 900}, {799, 1279}, {50, 1200}, {200, 400}
+    };
+    if (ss < 800u * 4u) return 0;
+    pump_for_panel();
+    panel = pf_app_panel(&st);
+    if (!panel || st < (int)ss) return 0;
+    n = (size_t)ss * 1280u;
+    work = (uint8_t *)calloc(1, n);
+    straight = (uint8_t *)calloc(1, n);
+    turned = (uint8_t *)calloc(1, n);
+    if (!work || !straight || !turned) {
+        free(work);
+        free(straight);
+        free(turned);
+        return 0;
+    }
+    for (y = 0; y < 1280; y++)
+        memcpy(work + (size_t)y * ss, panel + (size_t)y * (size_t)st, ss);
+    work[(size_t)5 * ss + 3u * 4u + 0] = 0x11;
+    work[(size_t)5 * ss + 3u * 4u + 1] = 0x22;
+    work[(size_t)5 * ss + 3u * 4u + 2] = 0x33;
+    work[(size_t)5 * ss + 3u * 4u + 3] = 0x44;
+    work[(size_t)(1279 - 5) * ss + (size_t)(799 - 3) * 4u + 0] = 0x55;
+    work[(size_t)(1279 - 5) * ss + (size_t)(799 - 3) * 4u + 1] = 0x66;
+    work[(size_t)(1279 - 5) * ss + (size_t)(799 - 3) * 4u + 2] = 0x77;
+    work[(size_t)(1279 - 5) * ss + (size_t)(799 - 3) * 4u + 3] = 0x88;
+    saved = lv_display_get_rotation(g_disp);
+    spins = pf_present_rotate_calls();
+    if (pf_present_placed(g_disp, work, (int)ss, turned, 800, 1280, (int)ss) != 0) {
+        lv_display_set_rotation(g_disp, saved);
+        free(work);
+        free(straight);
+        free(turned);
+        return 0;
+    }
+    lv_display_set_rotation(g_disp, base);
+    if (pf_present_placed(g_disp, work, (int)ss, straight, 800, 1280, (int)ss) != 0) {
+        lv_display_set_rotation(g_disp, saved);
+        free(work);
+        free(straight);
+        free(turned);
+        return 0;
+    }
+    lv_display_set_rotation(g_disp, saved);
+    if (pf_present_rotate_calls() != spins) {
+        free(work);
+        free(straight);
+        free(turned);
+        return 0;
+    }
+    for (i = 0; i < (int)(sizeof spot / sizeof spot[0]); i++) {
+        int x = spot[i][0];
+        y = spot[i][1];
+        const uint8_t *tb = turned + (size_t)y * ss + (size_t)x * 4u;
+        const uint8_t *sb = straight + (size_t)(1279 - y) * ss + (size_t)(799 - x) * 4u;
+        const uint8_t *same = straight + (size_t)y * ss + (size_t)x * 4u;
+        if (memcmp(tb, sb, 4) != 0) mismatch = 1;
+        if (memcmp(same, sb, 4) != 0) asymmetric = 1;
+    }
+    free(work);
+    free(straight);
+    free(turned);
+    return mismatch == 0 && asymmetric == 1;
+}
+
+static int present_copy(uint8_t *dst, uint32_t ss) {
+    int st = 0;
+    const uint8_t *panel = pf_app_panel(&st);
+    if (!dst || !panel || st < (int)ss) return -1;
+    return pf_present_placed(g_disp, panel, st, dst, 800, 1280, (int)ss);
+}
+
+static int64_t wall_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (int64_t)ts.tv_sec * 1000 + (int64_t)ts.tv_nsec / 1000000;
+}
+
+/* Four poses, the frame's turn sequence, a 1 s cadence, and a blocked read.
+   One assertion does not skip the later ones. */
+static int auto_four_poses(int *inited) {
+    char cfg[] = "/tmp/pf1007-asan-four-XXXXXX";
+    char photos[] = "/tmp/pf1007-asan-fourp-XXXXXX";
+    char root[] = "/tmp/pf1007-asan-fours-XXXXXX";
+    char rundir[] = "/tmp/pf1007-asan-run-XXXXXX";
+    char orient_path[640];
+    char saved_run[512];
+    uint8_t *kick_a = NULL, *kick_b = NULL;
+    uint32_t ss;
+    size_t nbytes;
+    pf_supervise_t *sup = NULL;
+    int64_t t0, start, now, worst = 0;
+    int rc = 0;
+    int saved_portrait = g_portrait;
+    int slow = 0, heart = 0, saw = 0, run_swapped = 0;
+    const char *old_run;
+    saved_run[0] = 0;
+    if (!mkdtemp(cfg) || !mkdtemp(photos) || !mkdtemp(root)) return -1;
+    if (pf_prescale_file("out/test-photos/small.jpg", photos, "one", "Album") != 0)
+        goto done;
+    if (rot_plant(root) != 0) goto fail;
+    if (snprintf(orient_path, sizeof orient_path, "%s/orientation.txt", cfg) >= (int)sizeof orient_path)
+        goto fail;
+    pf_accel_set_root(root);
+    pf_accel_test_script(1);
+    pf_accel_test_kick_enable(1);
+    pf_accel_test_block(0);
+
+    if (rot_write(orient_path, "enabled=1\nfixed=R0\n") != 0) goto fail;
+    if (rot_set_raw("-1000\n", "0\n", "0\n") != 0) goto fail;
+    if (auto_app_launch(cfg, photos, inited) != 0) goto fail;
+
+    hold_raw("-1000\n", "0\n", "0\n", 1500);
+    RCHECK("pose_r0", rot_is(PF_ROT_R0));
+    hold_raw("0\n", "-1000\n", "0\n", 1500);
+    RCHECK("pose_r90", rot_is(PF_ROT_R90));
+    hold_raw("1000\n", "0\n", "0\n", 1500);
+    RCHECK("pose_r180", rot_is(PF_ROT_R180) && panel_matches_180(LV_DISPLAY_ROTATION_270));
+    hold_raw("0\n", "1000\n", "0\n", 1500);
+    RCHECK("pose_r270", rot_is(PF_ROT_R270) && panel_matches_180(LV_DISPLAY_ROTATION_0));
+    hold_raw("100\n", "-200\n", "1000\n", 1500);
+    RCHECK("pose_flat", rot_is(PF_ROT_R270));
+    hold_raw("-1000\n", "-1000\n", "0\n", 1500);
+    RCHECK("pose_tie", rot_is(PF_ROT_R270));
+    hold_raw("-599\n", "0\n", "0\n", 1500);
+    RCHECK("pose_weak", rot_is(PF_ROT_R270));
+
+    /* R0, CW, R0, CCW, upside-down, R0, CCW, upside-down. */
+    hold_raw("-1000\n", "0\n", "0\n", 1500);
+    RCHECK("seq_r0", rot_is(PF_ROT_R0));
+    hold_raw("0\n", "-1000\n", "0\n", 1500);
+    RCHECK("seq_cw", rot_is(PF_ROT_R90));
+    hold_raw("-1000\n", "0\n", "0\n", 1500);
+    RCHECK("seq_r0b", rot_is(PF_ROT_R0));
+    hold_raw("0\n", "1000\n", "0\n", 1500);
+    RCHECK("seq_ccw", rot_is(PF_ROT_R270) && panel_matches_180(LV_DISPLAY_ROTATION_0));
+    hold_raw("1000\n", "0\n", "0\n", 1500);
+    RCHECK("seq_180", rot_is(PF_ROT_R180) && panel_matches_180(LV_DISPLAY_ROTATION_270));
+    hold_raw("-1000\n", "0\n", "0\n", 1500);
+    RCHECK("seq_r0c", rot_is(PF_ROT_R0));
+    hold_raw("0\n", "1000\n", "0\n", 1500);
+    RCHECK("seq_ccw2", rot_is(PF_ROT_R270));
+    hold_raw("1000\n", "0\n", "0\n", 1500);
+    RCHECK("seq_180b", rot_is(PF_ROT_R180));
+
+    hold_raw("-1000\n", "0\n", "0\n", 1500);
+    RCHECK("cadence_base", rot_is(PF_ROT_R0));
+    pf_accel_test_kick_enable(0);
+    t0 = g_ms;
+    pf_accel_test_publish(0, 1000, 0, 1, t0);
+    idle_once();
+    g_ms = t0 + 250;
+    idle_once();
+    g_ms = t0 + 500;
+    idle_once();
+    g_ms = t0 + 750;
+    idle_once();
+    RCHECK("cadence_1100", rot_is(PF_ROT_R0));
+    g_ms = t0 + 1100;
+    pf_accel_test_publish(0, 1000, 0, 1, g_ms);
+    idle_once();
+    RCHECK("cadence_1100", rot_is(PF_ROT_R0));
+    g_ms = t0 + 2200;
+    pf_accel_test_publish(0, 1000, 0, 1, g_ms);
+    idle_once();
+    RCHECK("cadence_1100", rot_is(PF_ROT_R270));
+    pf_accel_test_kick_enable(1);
+
+    hold_raw("-1000\n", "0\n", "0\n", 1500);
+    RCHECK("gap_base", rot_is(PF_ROT_R0));
+    pf_accel_test_kick_enable(0);
+    t0 = g_ms;
+    pf_accel_test_publish(0, -1000, 0, 1, t0);
+    idle_once();
+    g_ms = t0 + 2100;
+    pf_accel_test_publish(0, -1000, 0, 1, g_ms);
+    idle_once();
+    RCHECK("gap_restart", rot_is(PF_ROT_R0));
+    g_ms = t0 + 2100 + 1500;
+    pf_accel_test_publish(0, -1000, 0, 1, g_ms);
+    idle_once();
+    RCHECK("gap_restart", rot_is(PF_ROT_R90));
+    pf_accel_test_kick_enable(1);
+
+    hold_raw("-1000\n", "0\n", "0\n", 1500);
+    RCHECK("stale_base", rot_is(PF_ROT_R0));
+    pf_accel_test_kick_enable(0);
+    pf_accel_test_publish(0, 1000, 0, 1, g_ms - 2500);
+    idle_once();
+    g_ms += 250;
+    idle_once();
+    RCHECK("stale_sample", rot_is(PF_ROT_R0));
+    pf_accel_test_publish(0, 1000, 0, 0, g_ms);
+    idle_once();
+    RCHECK("stale_sample", rot_is(PF_ROT_R0));
+    pf_accel_test_publish(1000, 0, 0, 1, g_ms - 2001);
+    idle_once();
+    RCHECK("stale_sample", rot_is(PF_ROT_R0));
+    pf_accel_test_kick_enable(1);
+
+    /* Blocking sensor reads must stay off the main thread. */
+    if (rot_set_raw("0\n", "1000\n", "0\n") != 0) goto fail;
+    RCHECK("stall_ready", rot_is(PF_ROT_R0) && pf_accel_present() == 1);
+    RCHECK("stall_ready", pf_app_next_ms() <= 250);
+    old_run = getenv("PF_RUN_DIR");
+    saved_run[0] = 0;
+    if (old_run) snprintf(saved_run, sizeof saved_run, "%s", old_run);
+    if (!mkdtemp(rundir) || setenv("PF_RUN_DIR", rundir, 1) != 0) goto fail;
+    run_swapped = 1;
+    sup = pf_supervise_new();
+    if (!sup) goto fail;
+    pf_accel_test_kick_enable(0);
+    pf_accel_test_publish(0, 1000, 0, 1, g_ms - 3000);
+    pf_accel_test_block(1);
+    pf_accel_test_script(0);
+    start = wall_ms();
+    while (wall_ms() - start < 3500) {
+        struct timespec a, b;
+        int64_t dt;
+        clock_gettime(CLOCK_MONOTONIC, &a);
+        pf_app_idle();
+        clock_gettime(CLOCK_MONOTONIC, &b);
+        dt = (int64_t)(b.tv_sec - a.tv_sec) * 1000 + (b.tv_nsec - a.tv_nsec) / 1000000;
+        if (dt > worst) worst = dt;
+        if (dt >= 100) slow = 1;
+        now = wall_ms();
+        pf_supervise_pump(sup, now, now, 0);
+        if (pf_supervise_check(sup, now) != 0) {
+            heart = 1;
+            fprintf(stderr, "FAIL stall_heart %s\n", pf_supervise_fault_line(sup));
+            break;
+        }
+        if (pf_app_next_ms() > 250) saw = 1;
+        usleep(20000);
+    }
+    RCHECK("stall_idle", !slow);
+    if (slow) fprintf(stderr, "stall_idle worst %lld ms\n", (long long)worst);
+    RCHECK("stall_heart", !heart);
+    RCHECK("stall_still", rot_is(PF_ROT_R0) && !pf_worker_wedged());
+    RCHECK("stall_next", !saw);
+    pf_accel_reader_stop();
+    pf_accel_test_block(0);
+    pf_accel_test_script(1);
+    pf_accel_test_kick_enable(1);
+    pf_accel_reader_start();
+    if (sup) {
+        pf_supervise_free(sup);
+        sup = NULL;
+    }
+    if (run_swapped) {
+        if (saved_run[0]) setenv("PF_RUN_DIR", saved_run, 1);
+        else unsetenv("PF_RUN_DIR");
+        run_swapped = 0;
+    }
+
+    /* fixed=R90 is the kickstand portrait, the same transform as +Y. */
+    ss = lv_draw_buf_width_to_stride(800, LV_COLOR_FORMAT_XRGB8888);
+    nbytes = (size_t)ss * 1280u;
+    kick_a = (uint8_t *)calloc(1, nbytes);
+    kick_b = (uint8_t *)calloc(1, nbytes);
+    if (!kick_a || !kick_b || ss < 800u * 4u) {
+        RCHECK("kickstand_boot", 0);
+        goto done;
+    }
+    if (rot_set_raw("0\n", "1000\n", "0\n") != 0) goto fail;
+    if (rot_write(orient_path, "enabled=0\nfixed=R90\n") != 0) goto fail;
+    if (auto_app_launch(cfg, photos, inited) != 0) goto fail;
+    idle_once();
+    pump_for_panel();
+    RCHECK("kickstand_boot", rot_is(PF_ROT_R270) && orient_is("enabled=0\nfixed=R90\n"));
+    RCHECK("kickstand_boot", present_copy(kick_a, ss) == 0);
+    if (show_settings() != 0) {
+        RCHECK("kickstand_switch", 0);
+    } else if (tap_named_now("30-settings", "set.rotation") != 0 ||
+               tap_named_now("34-settings-rotation", "rot[0]") != 0) {
+        RCHECK("kickstand_switch", 0);
+    } else {
+        RCHECK("kickstand_switch", orient_is("enabled=1\nfixed=R90\n") && rot_is(PF_ROT_R270));
+        pf_app_test_settings_done();
+        idle_once();
+        t0 = g_ms;
+        idle_through(t0 + 2000);
+        RCHECK("kickstand_switch", rot_is(PF_ROT_R270));
+        pump_for_panel();
+        RCHECK("kickstand_match", present_copy(kick_b, ss) == 0 && memcmp(kick_a, kick_b, nbytes) == 0);
+    }
+    goto done;
+fail:
+    rc = -1;
+done:
+    pf_accel_reader_stop();
+    pf_accel_test_block(0);
+    pf_accel_test_script(1);
+    pf_accel_test_kick_enable(1);
+    if (sup) pf_supervise_free(sup);
+    if (run_swapped) {
+        if (saved_run[0]) setenv("PF_RUN_DIR", saved_run, 1);
+        else unsetenv("PF_RUN_DIR");
+    }
+    free(kick_a);
+    free(kick_b);
     g_portrait = saved_portrait;
     lv_display_set_rotation(g_disp, saved_portrait ? LV_DISPLAY_ROTATION_0 : LV_DISPLAY_ROTATION_270);
     pf_app_test_set_portrait(saved_portrait);
@@ -5886,6 +6303,10 @@ int main(void) {
     }
     if (auto_app_rotation(&inited) != 0) {
         fprintf(stderr, "landscape auto app rotation failed\n");
+        return 1;
+    }
+    if (auto_four_poses(&inited) != 0) {
+        fprintf(stderr, "landscape four-pose rotation failed\n");
         return 1;
     }
 

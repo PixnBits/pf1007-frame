@@ -1,27 +1,33 @@
 #define _POSIX_C_SOURCE 200809L
-/* sc7a20 via sysfs. Read-only. No helper and no device script.
+/* sc7a20 via sysfs. The UI thread never reads the raw files.
+   A reader thread does, and publishes one sample under a mutex.
    With no scale file, 1000 counts is 1 g. in_accel_scale (and
    in_accel_{x,y,z}_scale) converts raw to milli-g before the
    thresholds. A pose needs |axis| >= 600 and a lead of 200 on each
    other axis, then 1500 ms with every sample in that window steady.
-   A gap over 500 ms restarts it. -X is landscape R0. -Y is the one
-   portrait (R90): that present path is identity, so the portrait
-   bottom is the landscape right edge (right-edge-down). +Y would need
-   a 180 portrait this UI does not have. +X was not measured. Both keep
-   the current orientation.
+   A gap over 2000 ms restarts it. -X is landscape R0. -Y is portrait
+   R90 (identity present, right-edge-down). +X is upside-down
+   landscape R180. +Y is the kickstand portrait R270.
+
+   On open, sampling_frequency is set to the lowest listed rate at or
+   above 20 Hz so a 3-axis one-shot stays under a third of a second
+   (about 6/ODR). A listed current rate that already qualifies is left
+   alone. A missing file, a bad list, or a refused write is one stderr
+   line and the reader keeps going.
 
    bus/iio/devices/iio:deviceN is a symlink into <root>/devices/
    (kernel layout: ../../../devices/...). Follow it only when realpath
-   stays under <root>/devices/. name, scale, and the raw files stay
-   O_NOFOLLOW and must be regular files. The open directory fd and its
-   relative path are cached. A failed read may rescan, at most once
-   every few seconds. A bad integer does not drop the cache. */
+   stays under <root>/devices/. name, scale, rate, and the raw files
+   stay O_NOFOLLOW and must be regular files. The open directory fd
+   and its relative path are cached. A failed read may rescan, at most
+   once every few seconds. A bad integer does not drop the cache. */
 
 #include "accel.h"
 
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,11 +40,17 @@
 
 #define PF_ACCEL_MIN 600
 #define PF_ACCEL_MARGIN 200
-#define PF_ACCEL_STABLE_MS 1500
-#define PF_ACCEL_GAP_MS 500
 #define PF_ACCEL_ABS_MAX 4096
 #define PF_ACCEL_FILE 64
 #define PF_ACCEL_RESCAN_MS 3000
+#define PF_ACCEL_ODR_MIN 20
+#define PF_ACCEL_READ_PAUSE_MS 800
+#define PF_ACCEL_IDLE_PAUSE_MS 1000
+/* Cached presence: 1 open, 0 absent until set_root, 2 backoff, -1 cold. */
+#define ACC_KNOWN_COLD (-1)
+#define ACC_KNOWN_ABSENT 0
+#define ACC_KNOWN_OPEN 1
+#define ACC_KNOWN_BACKOFF 2
 /* 9.80665 m/s^2 = 980665/100000. scale is milli-g per count after this. */
 #define PF_ACCEL_G_NUM 980665
 #define PF_ACCEL_G_DEN 100000
@@ -54,23 +66,72 @@ static int g_state;
 static int g_fd = -1;
 static int64_t g_fail_ms;
 static char g_rel[PATH_MAX];
+static int g_rate_done;
+static int g_rate_logged;
+static int g_known = ACC_KNOWN_COLD;
+
+static pthread_mutex_t g_dev_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_pub_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_wake;
+static pthread_once_t g_sync_once = PTHREAD_ONCE_INIT;
+static pthread_t g_reader;
+static int g_reader_on;
+static int g_stop;
+static int g_watch;
+static uint64_t g_seq;
+static pf_accel_sample_t g_pub;
 
 #ifdef PF_TEST
 static const char *g_root;
 static int g_root_set;
+static int g_script = 1;
+static int g_kick_en = 1;
+static int g_axes_set;
+static int g_ax, g_ay, g_az;
+static int g_block;
+#endif
 
+static void known_set(int v) {
+    __atomic_store_n(&g_known, v, __ATOMIC_RELEASE);
+}
+
+static int known_get(void) {
+    return __atomic_load_n(&g_known, __ATOMIC_ACQUIRE);
+}
+
+static void reader_stop_atexit(void);
+
+static void sync_init_once(void) {
+    pthread_condattr_t attr;
+    pthread_condattr_init(&attr);
+    pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+    pthread_cond_init(&g_wake, &attr);
+    pthread_condattr_destroy(&attr);
+    atexit(reader_stop_atexit);
+}
+
+static void sync_init(void) { pthread_once(&g_sync_once, sync_init_once); }
+
+#ifdef PF_TEST
 static void cache_clear(void) {
     if (g_fd >= 0) close(g_fd);
     g_fd = -1;
     g_state = ACC_NONE;
     g_fail_ms = 0;
     g_rel[0] = 0;
+    g_rate_done = 0;
+    known_set(ACC_KNOWN_COLD);
 }
 
 void pf_accel_set_root(const char *root) {
+    pthread_mutex_lock(&g_dev_mu);
     g_root = (root && root[0]) ? root : NULL;
     g_root_set = 1;
     cache_clear();
+    pthread_mutex_unlock(&g_dev_mu);
+    pthread_mutex_lock(&g_pub_mu);
+    memset(&g_pub, 0, sizeof g_pub);
+    pthread_mutex_unlock(&g_pub_mu);
 }
 #endif
 
@@ -332,24 +393,206 @@ static void note_io_fail(void) {
     g_fd = -1;
     g_rel[0] = 0;
     g_state = ACC_BACKOFF;
+    g_rate_done = 0;
     g_fail_ms = mono_ms(&clock_ok);
     if (!clock_ok) g_fail_ms = 0;
+    known_set(ACC_KNOWN_BACKOFF);
+}
+
+static void rate_log(const char *reason) {
+    if (g_rate_logged || !reason) return;
+    g_rate_logged = 1;
+    fprintf(stderr, "pf1007: accel rate: %s\n", reason);
+}
+
+#ifdef PF_TEST
+void pf_accel_test_reset_rate_log(void) { g_rate_logged = 0; }
+#endif
+
+/* One integer, or several separated by a single space. Optional trailing
+   newline or CRLF. No sign, no fraction, no trailing space. */
+static int parse_hz_list(const char *buf, size_t n, int *hz, int cap, int *out_n) {
+    size_t i = 0;
+    int count = 0;
+    if (!buf || !hz || cap < 1 || !out_n || n == 0) return -1;
+    if (n >= 2 && buf[n - 2] == '\r' && buf[n - 1] == '\n') n -= 2;
+    else if (buf[n - 1] == '\n') n -= 1;
+    if (n == 0 || buf[0] == ' ' || buf[n - 1] == ' ') return -1;
+    while (i < n) {
+        int v = 0;
+        int digits = 0;
+        if (buf[i] < '0' || buf[i] > '9') return -1;
+        if (buf[i] == '0' && i + 1 < n && buf[i + 1] >= '0' && buf[i + 1] <= '9')
+            return -1;
+        while (i < n && buf[i] >= '0' && buf[i] <= '9') {
+            int d = buf[i] - '0';
+            if (v > (INT_MAX - d) / 10) return -1;
+            v = v * 10 + d;
+            digits++;
+            i++;
+            if (digits > 8) return -1;
+        }
+        if (digits == 0 || count >= cap) return -1;
+        hz[count++] = v;
+        if (i == n) break;
+        if (buf[i] != ' ') return -1;
+        i++;
+        if (i >= n) return -1;
+    }
+    *out_n = count;
+    return count > 0 ? 0 : -1;
+}
+
+static int parse_hz_one(const char *buf, size_t n, int *out) {
+    int hz[1];
+    int count = 0;
+    if (parse_hz_list(buf, n, hz, 1, &count) != 0 || count != 1) return -1;
+    *out = hz[0];
+    return 0;
+}
+
+static int hz_listed(const int *hz, int n, int v) {
+    int i;
+    for (i = 0; i < n; i++) {
+        if (hz[i] == v) return 1;
+    }
+    return 0;
+}
+
+/* 0 and *out is the lowest listed rate >= 20, or the highest when none
+   qualify. -1 when the list is empty. *slow is 1 when *out < 20. */
+static int choose_hz(const int *hz, int n, int *out, int *slow) {
+    int i;
+    int best = -1;
+    int highest = -1;
+    if (!hz || !out || n < 1) return -1;
+    for (i = 0; i < n; i++) {
+        if (highest < 0 || hz[i] > highest) highest = hz[i];
+        if (hz[i] >= PF_ACCEL_ODR_MIN && (best < 0 || hz[i] < best)) best = hz[i];
+    }
+    if (highest < 0) return -1;
+    *out = best >= 0 ? best : highest;
+    if (slow) *slow = *out < PF_ACCEL_ODR_MIN;
+    return 0;
+}
+
+static int write_reg(int dirfd, const char *name, const char *body) {
+    int fd;
+    struct stat st;
+    size_t len;
+    size_t off = 0;
+    if (!name || !body) return -1;
+    len = strlen(body);
+    fd = openat(dirfd, name, O_WRONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return -1;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        int e = errno;
+        close(fd);
+        errno = e != 0 ? e : EINVAL;
+        return -1;
+    }
+    while (off < len) {
+        ssize_t w = write(fd, body + off, len - off);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            return -1;
+        }
+        if (w == 0) {
+            close(fd);
+            errno = EIO;
+            return -1;
+        }
+        off += (size_t)w;
+    }
+    if (close(fd) != 0) return -1;
+    return 0;
+}
+
+/* Called with g_dev_mu held, once per open. Never exits. */
+static void setup_rate(int dirfd) {
+    char buf[128];
+    char msg[96];
+    char body[32];
+    size_t n = 0;
+    int list[16];
+    int count = 0;
+    int choice = 0;
+    int slow = 0;
+    int cur = 0;
+    int cur_ok = 0;
+    int nw;
+    if (dirfd < 0) return;
+    n = 0;
+    if (read_exact(dirfd, "sampling_frequency_available", buf, sizeof buf, &n) != 0) {
+        rate_log("sampling_frequency_available unreadable");
+        return;
+    }
+    if (parse_hz_list(buf, n, list, 16, &count) != 0 ||
+        choose_hz(list, count, &choice, &slow) != 0) {
+        rate_log("sampling_frequency_available bad");
+        return;
+    }
+    n = 0;
+    if (read_exact(dirfd, "sampling_frequency", buf, sizeof buf, &n) != 0) {
+        rate_log("sampling_frequency unreadable");
+        return;
+    }
+    cur_ok = parse_hz_one(buf, n, &cur) == 0;
+    if (cur_ok && cur >= PF_ACCEL_ODR_MIN && hz_listed(list, count, cur)) return;
+    if (cur_ok && cur == choice) {
+        if (slow) rate_log("sampling_frequency too slow");
+        return;
+    }
+    nw = snprintf(body, sizeof body, "%d\n", choice);
+    if (nw < 0 || (size_t)nw >= sizeof body) {
+        rate_log("sampling_frequency bad");
+        return;
+    }
+    if (write_reg(dirfd, "sampling_frequency", body) != 0) {
+        int e = errno;
+        snprintf(msg, sizeof msg, "sampling_frequency: %s", strerror(e));
+        rate_log(msg);
+        return;
+    }
+    n = 0;
+    if (read_exact(dirfd, "sampling_frequency", buf, sizeof buf, &n) != 0 ||
+        parse_hz_one(buf, n, &cur) != 0 || cur != choice) {
+        rate_log("sampling_frequency confirm mismatch");
+        return;
+    }
+    if (slow) rate_log("sampling_frequency too slow");
 }
 
 static int ensure_device(void) {
-    if (g_state == ACC_OPEN && g_fd >= 0 && g_rel[0]) return 0;
-    if (g_state == ACC_ABSENT) return -1;
+    if (g_state == ACC_OPEN && g_fd >= 0 && g_rel[0]) {
+        known_set(ACC_KNOWN_OPEN);
+        return 0;
+    }
+    if (g_state == ACC_ABSENT) {
+        known_set(ACC_KNOWN_ABSENT);
+        return -1;
+    }
     if (g_state == ACC_BACKOFF) {
         int clock_ok = 0;
         int64_t now = mono_ms(&clock_ok);
-        if (!clock_ok || now - g_fail_ms < PF_ACCEL_RESCAN_MS) return -1;
+        if (!clock_ok || now - g_fail_ms < PF_ACCEL_RESCAN_MS) {
+            known_set(ACC_KNOWN_BACKOFF);
+            return -1;
+        }
         g_fd = open_device();
         if (g_fd < 0) {
             g_fd = -1;
             g_fail_ms = now;
+            known_set(ACC_KNOWN_BACKOFF);
             return -1;
         }
         g_state = ACC_OPEN;
+        if (!g_rate_done) {
+            setup_rate(g_fd);
+            g_rate_done = 1;
+        }
+        known_set(ACC_KNOWN_OPEN);
         return 0;
     }
     g_fd = open_device();
@@ -357,14 +600,28 @@ static int ensure_device(void) {
         g_fd = -1;
         g_rel[0] = 0;
         g_state = ACC_ABSENT;
+        known_set(ACC_KNOWN_ABSENT);
         return -1;
     }
     g_state = ACC_OPEN;
+    if (!g_rate_done) {
+        setup_rate(g_fd);
+        g_rate_done = 1;
+    }
+    known_set(ACC_KNOWN_OPEN);
     return 0;
 }
 
 int pf_accel_present(void) {
-    return ensure_device() == 0;
+    int k = known_get();
+    if (k == ACC_KNOWN_OPEN) return 1;
+    if (k == ACC_KNOWN_ABSENT) return 0;
+    pthread_mutex_lock(&g_dev_mu);
+    k = known_get();
+    if (k != ACC_KNOWN_OPEN && k != ACC_KNOWN_ABSENT) (void)ensure_device();
+    k = known_get();
+    pthread_mutex_unlock(&g_dev_mu);
+    return k == ACC_KNOWN_OPEN;
 }
 
 /* Full consume. strtol would skip a leading space; that is rejected here.
@@ -588,7 +845,7 @@ static int axis_scale(int dirfd, const char *specific, int *identity,
     return 0;
 }
 
-int pf_accel_read(int *x, int *y, int *z) {
+static int read_sysfs(int *x, int *y, int *z) {
     char buf[PF_ACCEL_FILE];
     size_t n = 0;
     static const char *const raw_name[] = {
@@ -625,6 +882,56 @@ int pf_accel_read(int *x, int *y, int *z) {
     return 0;
 }
 
+/* Test builds can stall here, outside g_dev_mu, so the UI thread is
+   not stuck behind the reader's sleep. A stop request returns at once. */
+static int block_one_axis(void) {
+#ifdef PF_TEST
+    struct timespec ts;
+    int stop;
+    pthread_mutex_lock(&g_pub_mu);
+    if (!g_block || g_stop) {
+        stop = g_stop;
+        pthread_mutex_unlock(&g_pub_mu);
+        return stop ? -1 : 0;
+    }
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+        pthread_mutex_unlock(&g_pub_mu);
+        return -1;
+    }
+    ts.tv_sec += 3;
+    while (g_block && !g_stop) {
+        int wr = pthread_cond_timedwait(&g_wake, &g_pub_mu, &ts);
+        if (wr == ETIMEDOUT) break;
+    }
+    stop = g_stop;
+    pthread_mutex_unlock(&g_pub_mu);
+    return stop ? -1 : 0;
+#else
+    return 0;
+#endif
+}
+
+static int block_before_read(void) {
+#ifdef PF_TEST
+    int i;
+    sync_init();
+    for (i = 0; i < 3; i++) {
+        if (block_one_axis() != 0) return -1;
+    }
+#endif
+    return 0;
+}
+
+int pf_accel_read(int *x, int *y, int *z) {
+    int rc;
+    if (!x || !y || !z) return -1;
+    if (block_before_read() != 0) return -1;
+    pthread_mutex_lock(&g_dev_mu);
+    rc = read_sysfs(x, y, z);
+    pthread_mutex_unlock(&g_dev_mu);
+    return rc;
+}
+
 static int mag(int v) {
     if (v >= 0) return v;
     return -v;
@@ -637,7 +944,7 @@ static int beats(int winner, int other_a, int other_b) {
     return 1;
 }
 
-int pf_accel_candidate(int x, int y, int z, int *r90) {
+int pf_accel_candidate(int x, int y, int z, int *rot) {
     int ax, ay, az;
     if (x > PF_ACCEL_ABS_MAX || x < -PF_ACCEL_ABS_MAX ||
         y > PF_ACCEL_ABS_MAX || y < -PF_ACCEL_ABS_MAX ||
@@ -647,24 +954,24 @@ int pf_accel_candidate(int x, int y, int z, int *r90) {
     ay = mag(y);
     az = mag(z);
     if (beats(ax, ay, az)) {
-        /* +X is upside-down landscape. Not measured. Keep the picture. */
-        if (x >= 0) return 0;
-        if (r90) *r90 = 0;
+        /* -X is upright landscape. +X is the same picture turned 180. */
+        if (rot) *rot = x < 0 ? 0 : 2;
         return 1;
     }
     if (beats(ay, ax, az)) {
-        /* +Y is left-edge-down. There is no 180 portrait. */
-        if (y >= 0) return 0;
-        if (r90) *r90 = 1;
+        /* -Y is the clockwise portrait. +Y is that portrait turned 180,
+           which is how the frame sits on its kickstand. */
+        if (rot) *rot = y < 0 ? 1 : 3;
         return 1;
     }
     return 0;
 }
 
-void pf_accel_cls_init(pf_accel_cls_t *c, int pose_r90) {
+void pf_accel_cls_init(pf_accel_cls_t *c, int pose) {
     if (!c) return;
     memset(c, 0, sizeof *c);
-    c->pose_r90 = pose_r90 ? 1 : 0;
+    if (pose < 0 || pose > 3) pose = 0;
+    c->pose = pose;
 }
 
 void pf_accel_cls_cancel(pf_accel_cls_t *c) {
@@ -674,29 +981,195 @@ void pf_accel_cls_cancel(pf_accel_cls_t *c) {
 
 int pf_accel_cls_feed(pf_accel_cls_t *c, int x, int y, int z,
                       int64_t now_ms, int blocked) {
-    int r90 = 0;
+    int rot = 0;
     if (!c) return 0;
     if (blocked) {
         c->cand_valid = 0;
         return 0;
     }
-    if (!pf_accel_candidate(x, y, z, &r90) || r90 == c->pose_r90) {
+    if (!pf_accel_candidate(x, y, z, &rot) || rot == c->pose) {
         c->cand_valid = 0;
         return 0;
     }
-    /* A gap is an unobserved stretch. Two tilts 1500 ms apart do not count
-       as a held pose. One late poll (500 ms) still does. */
-    if (!c->cand_valid || c->cand_r90 != r90 || now_ms < c->last_ms ||
+    /* A gap is an unobserved stretch. Samples about 1 s apart still hold
+       the window. A gap over 2000 ms starts it again. */
+    if (!c->cand_valid || c->cand != rot || now_ms < c->last_ms ||
         now_ms - c->last_ms > PF_ACCEL_GAP_MS) {
         c->cand_valid = 1;
-        c->cand_r90 = r90;
+        c->cand = rot;
         c->cand_ms = now_ms;
         c->last_ms = now_ms;
         return 0;
     }
     c->last_ms = now_ms;
     if (now_ms - c->cand_ms < PF_ACCEL_STABLE_MS) return 0;
-    c->pose_r90 = r90;
+    c->pose = rot;
     c->cand_valid = 0;
     return 1;
 }
+
+static void publish_locked(int x, int y, int z, int ok, int64_t ts) {
+    g_seq++;
+    if (g_seq == 0) g_seq = 1;
+    g_pub.x = x;
+    g_pub.y = y;
+    g_pub.z = z;
+    g_pub.ok = ok ? 1 : 0;
+    g_pub.ts_ms = ts;
+    g_pub.seq = g_seq;
+}
+
+int pf_accel_latest(pf_accel_sample_t *out) {
+    int empty;
+    if (!out) return -1;
+    pthread_mutex_lock(&g_pub_mu);
+    *out = g_pub;
+    empty = g_pub.seq == 0;
+    pthread_mutex_unlock(&g_pub_mu);
+    return empty ? -1 : 0;
+}
+
+void pf_accel_set_watch(int on) {
+    sync_init();
+    pthread_mutex_lock(&g_pub_mu);
+    g_watch = on ? 1 : 0;
+    pthread_cond_broadcast(&g_wake);
+    pthread_mutex_unlock(&g_pub_mu);
+}
+
+static void reader_wait(int ms) {
+    struct timespec ts;
+    pthread_mutex_lock(&g_pub_mu);
+    if (!g_stop && clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
+        ts.tv_sec += ms / 1000;
+        ts.tv_nsec += (long)(ms % 1000) * 1000000L;
+        if (ts.tv_nsec >= 1000000000L) {
+            ts.tv_sec++;
+            ts.tv_nsec -= 1000000000L;
+        }
+        pthread_cond_timedwait(&g_wake, &g_pub_mu, &ts);
+    }
+    pthread_mutex_unlock(&g_pub_mu);
+}
+
+static void *reader_main(void *arg) {
+    (void)arg;
+    for (;;) {
+        int stop;
+        int watch;
+        int script;
+        pthread_mutex_lock(&g_pub_mu);
+        stop = g_stop;
+        watch = g_watch;
+#ifdef PF_TEST
+        script = g_script;
+#else
+        script = 0;
+#endif
+        pthread_mutex_unlock(&g_pub_mu);
+        if (stop) break;
+        if (script || !watch) {
+            if (!script && known_get() != ACC_KNOWN_OPEN &&
+                known_get() != ACC_KNOWN_ABSENT) {
+                pthread_mutex_lock(&g_dev_mu);
+                (void)ensure_device();
+                pthread_mutex_unlock(&g_dev_mu);
+            }
+            reader_wait(PF_ACCEL_IDLE_PAUSE_MS);
+            continue;
+        }
+        {
+            int x = 0, y = 0, z = 0;
+            int ok_clock = 0;
+            int ok = pf_accel_read(&x, &y, &z) == 0;
+            int64_t ts = mono_ms(&ok_clock);
+            pthread_mutex_lock(&g_pub_mu);
+            if (!g_stop) publish_locked(x, y, z, ok && ok_clock, ts);
+            stop = g_stop;
+            pthread_mutex_unlock(&g_pub_mu);
+            if (stop) break;
+        }
+        reader_wait(PF_ACCEL_READ_PAUSE_MS);
+    }
+    return NULL;
+}
+
+void pf_accel_reader_start(void) {
+    sync_init();
+    pthread_mutex_lock(&g_pub_mu);
+    if (g_reader_on) {
+        pthread_mutex_unlock(&g_pub_mu);
+        return;
+    }
+    g_stop = 0;
+    if (pthread_create(&g_reader, NULL, reader_main, NULL) != 0) {
+        pthread_mutex_unlock(&g_pub_mu);
+        return;
+    }
+    g_reader_on = 1;
+    pthread_mutex_unlock(&g_pub_mu);
+}
+
+void pf_accel_reader_stop(void) {
+    sync_init();
+    pthread_mutex_lock(&g_pub_mu);
+    if (!g_reader_on) {
+        pthread_mutex_unlock(&g_pub_mu);
+        return;
+    }
+    g_stop = 1;
+    pthread_cond_broadcast(&g_wake);
+    pthread_mutex_unlock(&g_pub_mu);
+    pthread_join(g_reader, NULL);
+    pthread_mutex_lock(&g_pub_mu);
+    g_reader_on = 0;
+    g_stop = 0;
+    pthread_mutex_unlock(&g_pub_mu);
+}
+
+static void reader_stop_atexit(void) { pf_accel_reader_stop(); }
+
+#ifdef PF_TEST
+void pf_accel_test_script(int on) {
+    sync_init();
+    pthread_mutex_lock(&g_pub_mu);
+    g_script = on ? 1 : 0;
+    pthread_cond_broadcast(&g_wake);
+    pthread_mutex_unlock(&g_pub_mu);
+}
+
+void pf_accel_test_set_axes(int x, int y, int z) {
+    pthread_mutex_lock(&g_pub_mu);
+    g_ax = x;
+    g_ay = y;
+    g_az = z;
+    g_axes_set = 1;
+    pthread_mutex_unlock(&g_pub_mu);
+}
+
+void pf_accel_test_kick(int64_t t_ms) {
+    pthread_mutex_lock(&g_pub_mu);
+    if (g_script && g_kick_en && g_axes_set) publish_locked(g_ax, g_ay, g_az, 1, t_ms);
+    pthread_mutex_unlock(&g_pub_mu);
+}
+
+void pf_accel_test_kick_enable(int on) {
+    pthread_mutex_lock(&g_pub_mu);
+    g_kick_en = on ? 1 : 0;
+    pthread_mutex_unlock(&g_pub_mu);
+}
+
+void pf_accel_test_publish(int x, int y, int z, int ok, int64_t ts_ms) {
+    pthread_mutex_lock(&g_pub_mu);
+    publish_locked(x, y, z, ok, ts_ms);
+    pthread_mutex_unlock(&g_pub_mu);
+}
+
+void pf_accel_test_block(int on) {
+    sync_init();
+    pthread_mutex_lock(&g_pub_mu);
+    g_block = on ? 1 : 0;
+    pthread_cond_broadcast(&g_wake);
+    pthread_mutex_unlock(&g_pub_mu);
+}
+#endif

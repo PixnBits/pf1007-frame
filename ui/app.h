@@ -47,8 +47,11 @@ void pf_app_watch_drain(void);
    An empty 20e enters the slideshow when the count becomes non-zero.
    A photo already on screen is not replaced. */
 void pf_app_sync_library(void);
-/* 1 while the test hook is showing the portrait slideshow. The device stays 0. */
+/* 1 while the test hook is showing the portrait slideshow. The device stays 0
+   for R0 and R180, and 1 for R90 and R270. */
 int pf_app_touch_portrait(void);
+/* 0..3: R0, R90, R180, R270. Gesture mapping uses this, not the portrait flag. */
+int pf_app_touch_rot(void);
 
 #if defined(PF_TEST) || defined(PF_DEV_HOOK)
 /* Headless slideshow. Call after pf_app_init. Does not open a display. */
