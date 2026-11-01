@@ -11,7 +11,9 @@ enum {
     PF_EXIT_CONFIG = 2,
     PF_EXIT_DISPLAY = 3,
     PF_EXIT_TOUCH = 4,
-    PF_EXIT_FATAL = 5
+    PF_EXIT_FATAL = 5,
+    /* Another UI holds the lock, or the lock file cannot be taken. */
+    PF_EXIT_RUNNING = 6
 };
 
 enum {
@@ -49,7 +51,9 @@ void pf_supervise_free(pf_supervise_t *s);
 void pf_supervise_clear_files(void);
 
 /* Main loop only. ready_up is 1 after the ready file exists.
-   The block hook freezes the beat. Returns 1 when this call creates healthy. */
+   The block hook freezes the beat. Returns 1 when this call creates healthy.
+   The heartbeat file records beat, mono_ms (CLOCK_MONOTONIC), and boot_ms
+   (CLOCK_BOOTTIME). The in-memory stale check stays on CLOCK_MONOTONIC. */
 int pf_supervise_pump(pf_supervise_t *s, int64_t mono_ms, int64_t boot_ms, int ready_up);
 
 /* 0, or PF_EXIT_FATAL. Does not exit. One line is stored for the caller. */

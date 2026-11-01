@@ -38,6 +38,7 @@ int test_wpa_write_reapply_marker(const char *dir);
 void test_fake_wpa(int *n, int *fail);
 void test_dev_hook(int *n, int *fail);
 void test_flow_parse(int *n, int *fail);
+void test_single(int *n, int *fail);
 void test_source(int *n, int *fail, const char *dir);
 void test_status(int *n, int *fail);
 void test_accel(int *n, int *fail);
@@ -711,6 +712,7 @@ static void test_exit_codes(const char *dir) {
     CHECK(strcmp(pf_exit_line(PF_EXIT_DISPLAY), "pf1007: /dev/fb0 unavailable") == 0);
     CHECK(strcmp(pf_exit_line(PF_EXIT_TOUCH), "pf1007: touch open failed") == 0);
     CHECK(strcmp(pf_exit_line(PF_EXIT_FATAL), "pf1007: fatal internal error") == 0);
+    CHECK(strcmp(pf_exit_line(PF_EXIT_RUNNING), "pf1007: another pf1007-ui is running") == 0);
 }
 
 static int read_text(const char *path, char *buf, size_t n) {
@@ -760,6 +762,7 @@ static void test_heartbeat(const char *dir) {
     CHECK(read_text(path, buf, sizeof buf) > 0);
     CHECK(strstr(buf, "beat=2\n") == buf);
     CHECK(strstr(buf, "mono_ms=5000\n") != NULL);
+    CHECK(strstr(buf, "boot_ms=5000\n") != NULL);
     CHECK(count_tmp(dir) == 0);
     pf_supervise_test_block(1);
     CHECK(pf_supervise_pump(s, 20000, 20000, 0) == 0);
@@ -1172,6 +1175,7 @@ int main(void) {
     test_healthy(sub);
     test_watchdog(sub);
     test_sigterm_join(sub);
+    test_single(&g_n, &g_fail);
     test_wpa(&g_n, &g_fail);
     test_fake_wpa(&g_n, &g_fail);
     test_dev_hook(&g_n, &g_fail);
