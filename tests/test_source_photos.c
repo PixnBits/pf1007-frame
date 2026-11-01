@@ -214,6 +214,15 @@ void test_source_photos(int *n, int *fail) {
     CHECK(be_source_add_synology("alpha", "viewer", "example-pass", "alpha.local") == BE_OK);
     CHECK(be_source_add_synology("beta", "viewer", "example-pass", "beta.local") == BE_OK);
     CHECK(be_source_add_synology("ksrc", "viewer", "example-pass", "keep.local") == BE_OK);
+    {
+        be_source_t row;
+        memset(&row, 0, sizeof row);
+        CHECK(pf_store_source_find("alpha", &row) == 0);
+        CHECK(row.generation == 1);
+        CHECK(be_source_add_synology("alpha", "viewer", "example-pass", "alpha.local") == BE_OK);
+        CHECK(pf_store_source_find("alpha", &row) == 0);
+        CHECK(row.generation == 2);
+    }
     CHECK(add_rendition(photo, "alpha", "a", A_LAND, A_PORT) == 0);
     CHECK(add_rendition(photo, "alpha", "m", M_LAND, M_PORT) == 0);
     CHECK(add_rendition(photo, "alpha", "s", S_LAND, S_PORT) == 0);
@@ -253,6 +262,7 @@ void test_source_photos(int *n, int *fail) {
         memset(&row, 0, sizeof row);
         CHECK(pf_store_source_find("ksrc", &row) == 0);
         CHECK(row.keep_photos == 1);
+        CHECK(row.generation == 1);
     }
     CHECK(spath(path, sizeof path, photo, "ksrc", "k.dat"));
     CHECK(same_text(path, KFILE));
@@ -454,8 +464,40 @@ void test_source_photos(int *n, int *fail) {
     CHECK(pf_store_source_find("mal", NULL) == 0);
     CHECK(spath(path, sizeof path, photo, "mal", "mal.dat") && same_text(path, "mal"));
     snprintf(path, sizeof path, "%s/sources/mal/tombstone", photo);
+    CHECK(!is_reg(path));
+    snprintf(path, sizeof path, "%s/sources/mal/tombstone.rejected", photo);
     CHECK(is_reg(path));
     CHECK(pf_config_read("secrets/src-mal", line, sizeof line, NULL) == 0);
+    {
+        char logp[768];
+        char logb[2048];
+        int saved, fd, init_rc;
+        ssize_t nr;
+        snprintf(logp, sizeof logp, "%s/tomb.log", root);
+        saved = dup(2);
+        fd = open(logp, O_CREAT | O_TRUNC | O_WRONLY | O_CLOEXEC, 0600);
+        CHECK(saved >= 0 && fd >= 0);
+        fflush(stderr);
+        if (saved >= 0 && fd >= 0) dup2(fd, 2);
+        init_rc = be_init(cfg);
+        fflush(stderr);
+        if (saved >= 0) dup2(saved, 2);
+        if (fd >= 0) close(fd);
+        if (saved >= 0) close(saved);
+        CHECK(init_rc == 0);
+        fd = open(logp, O_RDONLY | O_CLOEXEC);
+        nr = fd >= 0 ? read(fd, logb, sizeof logb - 1) : 0;
+        if (fd >= 0) close(fd);
+        if (nr < 0) nr = 0;
+        logb[nr] = 0;
+        CHECK(strstr(logb, "tombstone rejected") == NULL);
+        snprintf(path, sizeof path, "%s/sources/mal/tombstone", photo);
+        CHECK(!is_reg(path));
+        snprintf(path, sizeof path, "%s/sources/mal/tombstone.rejected", photo);
+        CHECK(is_reg(path));
+        CHECK(pf_store_source_find("mal", NULL) == 0);
+        CHECK(spath(path, sizeof path, photo, "mal", "mal.dat") && same_text(path, "mal"));
+    }
     expect_kept(photo);
 
     pf_source_photos_test_cap(2);
@@ -480,7 +522,7 @@ void test_source_photos(int *n, int *fail) {
     CHECK(write_at(path, "same-o2") == 0);
     CHECK(be_source_remove("o1", 0) == BE_OK);
     CHECK(spath(path, sizeof path, photo, "o1", "same.jpg") && !is_reg(path));
-    CHECK(spath(path, sizeof path, photo, "o2", "same.jpg") && !is_reg(path));
+    CHECK(spath(path, sizeof path, photo, "o2", "same.jpg") && same_text(path, "same-o2"));
     CHECK(spath(path, sizeof path, photo, "o2", "other.dat") && same_text(path, "other"));
     expect_kept(photo);
 
@@ -526,11 +568,11 @@ void test_source_photos(int *n, int *fail) {
     CHECK(write_at(path, "{\"file\":\"syflat\"}") == 0);
     CHECK(be_source_remove("syflat", 0) == BE_OK);
     snprintf(path, sizeof path, "%s/syflat.land.jpg", photo);
-    CHECK(!is_reg(path));
+    CHECK(same_text(path, "flat-land"));
     snprintf(path, sizeof path, "%s/syflat.port.jpg", photo);
-    CHECK(!is_reg(path));
+    CHECK(same_text(path, "flat-port"));
     snprintf(path, sizeof path, "%s/syflat.json", photo);
-    CHECK(!is_reg(path));
+    CHECK(same_text(path, "{\"file\":\"syflat\"}"));
     snprintf(path, sizeof path, "%s/top.dat", photo);
     CHECK(same_text(path, TOP));
 
@@ -558,6 +600,107 @@ void test_source_photos(int *n, int *fail) {
     CHECK(pf_config_read("secrets/synology.conf", line, sizeof line, NULL) != 0);
     CHECK(pf_config_read("secrets/synology-sec1.conf", line, sizeof line, NULL) != 0);
     CHECK(pf_config_read("secrets/src-sec1", line, sizeof line, NULL) != 0);
+    expect_kept(photo);
+
+    CHECK(be_source_add_synology("syown", "viewer", "example-pass", "syown.local") == BE_OK);
+    CHECK(add_file(photo, "syown", "sy-own.land.jpg", "sy-own-bytes") == 0);
+    snprintf(path, sizeof path, "%s/sy-own.land.jpg", photo);
+    CHECK(write_at(path, "sy-own-root") == 0);
+    snprintf(path, sizeof path, "%s/sy-stray.land.jpg", photo);
+    CHECK(write_at(path, "sy-stray") == 0);
+    snprintf(path, sizeof path, "%s/not-owned.jpg", photo);
+    CHECK(write_at(path, "not-owned") == 0);
+    CHECK(be_source_remove("syown", 0) == BE_OK);
+    snprintf(path, sizeof path, "%s/sy-own.land.jpg", photo);
+    CHECK(!is_reg(path));
+    snprintf(path, sizeof path, "%s/sy-stray.land.jpg", photo);
+    CHECK(same_text(path, "sy-stray"));
+    snprintf(path, sizeof path, "%s/not-owned.jpg", photo);
+    CHECK(same_text(path, "not-owned"));
+
+    CHECK(be_source_add_synology("frsrc", "viewer", "example-pass", "fr.local") == BE_OK);
+    CHECK(be_source_fetch_store("frsrc", "fr") == BE_OK);
+    snprintf(path, sizeof path, "%s/fr.land.jpg", photo);
+    CHECK(write_at(path, "fr-root") == 0);
+    CHECK(be_source_drop("frsrc", 0) == BE_OK);
+    snprintf(path, sizeof path, "%s/fr.land.jpg", photo);
+    CHECK(!is_reg(path));
+    snprintf(path, sizeof path, "%s/not-owned.jpg", photo);
+    CHECK(same_text(path, "not-owned"));
+
+    CHECK(be_source_add_synology("trunc", "viewer", "example-pass", "trunc.local") == BE_OK);
+    CHECK(add_file(photo, "trunc", "trunc.dat", "trunc-bytes") == 0);
+    CHECK(spath(path, sizeof path, photo, "trunc", "also.dat"));
+    CHECK(write_at(path, "also-bytes") == 0);
+    {
+        int fd;
+        const char extra[] = "trunc\talso.dat";
+        snprintf(path, sizeof path, "%s/sources/index", photo);
+        fd = open(path, O_WRONLY | O_APPEND | O_CLOEXEC);
+        CHECK(fd >= 0);
+        if (fd >= 0) {
+            CHECK(write(fd, extra, sizeof extra - 1) == (ssize_t)(sizeof extra - 1));
+            close(fd);
+        }
+    }
+    CHECK(be_source_remove("trunc", 0) == BE_ERR);
+    CHECK(pf_store_source_find("trunc", NULL) == 0);
+    CHECK(spath(path, sizeof path, photo, "trunc", "trunc.dat") && same_text(path, "trunc-bytes"));
+    CHECK(spath(path, sizeof path, photo, "trunc", "also.dat") && same_text(path, "also-bytes"));
+    snprintf(path, sizeof path, "%s/not-owned.jpg", photo);
+    CHECK(same_text(path, "not-owned"));
+
+    CHECK(be_source_add_synology("stale", "viewer", "example-pass", "stale.local") == BE_OK);
+    CHECK(add_file(photo, "stale", "stale.dat", "stale-bytes") == 0);
+    snprintf(path, sizeof path, "%s/sources/stale/tombstone", photo);
+    CHECK(write_at(path, "PFSP\t1\tstale\t9\n") == 0);
+    CHECK(be_init(cfg) == 0);
+    CHECK(pf_store_source_find("stale", NULL) == 0);
+    CHECK(spath(path, sizeof path, photo, "stale", "stale.dat") && same_text(path, "stale-bytes"));
+    snprintf(path, sizeof path, "%s/sources/stale/tombstone", photo);
+    CHECK(!is_reg(path));
+    snprintf(path, sizeof path, "%s/sources/stale/tombstone.rejected", photo);
+    CHECK(is_reg(path));
+
+    {
+        be_source_t row;
+        char srcpath[768];
+        int fd;
+        const char oldrow[] = "oldrow\tsynology\toldrow\thost.local\t0\n";
+        snprintf(srcpath, sizeof srcpath, "%s/sources.txt", cfg);
+        fd = open(srcpath, O_WRONLY | O_APPEND | O_CLOEXEC);
+        CHECK(fd >= 0);
+        if (fd >= 0) {
+            CHECK(write(fd, oldrow, sizeof oldrow - 1) == (ssize_t)(sizeof oldrow - 1));
+            close(fd);
+        }
+        memset(&row, 0, sizeof row);
+        CHECK(pf_store_source_find("oldrow", &row) == 0);
+        CHECK(row.generation == 0);
+    }
+
+    {
+        char realbase[640], linkbase[640], realph[640], linkph[640], line2[640];
+        int w2;
+        CHECK(snprintf(realbase, sizeof realbase, "%s/realbase", root) > 0);
+        CHECK(snprintf(linkbase, sizeof linkbase, "%s/linkbase", root) > 0);
+        CHECK(mkdir(realbase, 0755) == 0);
+        CHECK(snprintf(realph, sizeof realph, "%s/ph", realbase) > 0);
+        CHECK(mkdir(realph, 0755) == 0);
+        CHECK(symlink(realbase, linkbase) == 0);
+        CHECK(snprintf(linkph, sizeof linkph, "%s/ph", linkbase) > 0);
+        CHECK(be_source_add_synology("slnk", "viewer", "example-pass", "slnk.local") == BE_OK);
+        CHECK(add_file(realph, "slnk", "slnk.dat", "slnk-bytes") == 0);
+        w2 = snprintf(line2, sizeof line2, "%s\n", linkph);
+        CHECK(w2 > 0 && (size_t)w2 < sizeof line2);
+        CHECK(pf_config_write("photo_dir", line2, (size_t)w2, 0) == 0);
+        CHECK(be_source_remove("slnk", 0) == BE_ERR);
+        CHECK(spath(path, sizeof path, realph, "slnk", "slnk.dat") && same_text(path, "slnk-bytes"));
+        CHECK(pf_store_source_find("slnk", NULL) == 0);
+        w2 = snprintf(line2, sizeof line2, "%s\n", photo);
+        CHECK(w2 > 0 && (size_t)w2 < sizeof line2);
+        CHECK(pf_config_write("photo_dir", line2, (size_t)w2, 0) == 0);
+    }
     expect_kept(photo);
     (void)keep;
 

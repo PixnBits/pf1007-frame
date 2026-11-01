@@ -1056,18 +1056,119 @@ static int file_kind_fd(int fd) {
     return 0;
 }
 
-static void index_stored(const pf_sy_cfg *cfg, const char *stem, int with_images) {
+#ifdef PF_TEST
+static int g_index_fail;
+#endif
+
+static int publish_json_only(int sfd, int parent, const char *stem);
+static int publish_fd(int parent, const char *stage_name, const char *stem);
+
+static int index_stored(const pf_sy_cfg *cfg, const char *stem, int with_images) {
     static const char *suf[3] = {".land.jpg", ".port.jpg", ".json"};
     int n = with_images ? 3 : 1;
     int i;
-    if (!cfg || !stem || !stem[0] || !cfg->qc_id[0] || !cfg->photo_dir[0]) return;
+#ifdef PF_TEST
+    if (g_index_fail) return -1;
+#endif
+    if (!cfg || !stem || !stem[0] || !cfg->qc_id[0] || !cfg->photo_dir[0]) return -1;
     for (i = 0; i < n; i++) {
         char name[128];
         int w = snprintf(name, sizeof name, "%s%s", stem, with_images ? suf[i] : ".json");
-        if (w < 0 || (size_t)w >= sizeof name) continue;
-        if (pf_source_photos_add(cfg->photo_dir, cfg->qc_id, name) != 0)
-            pf_logf("synology photo index failed");
+        if (w < 0 || (size_t)w >= sizeof name) return -1;
+        if (pf_source_photos_add(cfg->photo_dir, cfg->qc_id, name) != 0) return -1;
     }
+    return 0;
+}
+
+static int index_then_publish(const pf_sy_cfg *cfg, int dfd, int sfd, const char *stage_name,
+                             const char *stem, int with_images) {
+    if (index_stored(cfg, stem, with_images) != 0) { /* INDEX_BEFORE_PUBLISH */
+        pf_logf("synology photo index failed");
+        return 1;
+    }
+    if (with_images) {
+        if (publish_fd(dfd, stage_name, stem) != 0) return -1;
+    } else {
+        if (publish_json_only(sfd, dfd, stem) != 0) return -1;
+    }
+    return 0;
+}
+
+static int write_backfill_marker(int sources_fd) {
+    static const char body[] = "1\n";
+    struct stat st;
+    int fd;
+    size_t off = 0;
+    if (fstatat(sources_fd, "sy-backfill", &st, AT_SYMLINK_NOFOLLOW) == 0) {
+        if (!S_ISREG(st.st_mode)) return -1;
+        return 0;
+    } else if (errno != ENOENT) {
+        return -1;
+    }
+    fd = openat(sources_fd, "sy-backfill", O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
+    if (fd < 0) return -1;
+    while (off < sizeof body - 1) {
+        ssize_t w = write(fd, body + off, (sizeof body - 1) - off);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            unlinkat(sources_fd, "sy-backfill", 0);
+            return -1;
+        }
+        off += (size_t)w;
+    }
+    if (fsync(fd) != 0) {
+        close(fd);
+        return -1;
+    }
+    if (close(fd) != 0) return -1;
+    return fsync(sources_fd) == 0 ? 0 : -1;
+}
+
+static int backfill_sy_index(const pf_sy_cfg *cfg) {
+    int dfd = -1, sfd = -1, dupfd = -1;
+    DIR *dir = NULL;
+    struct dirent *de;
+    int rc = -1;
+    struct stat st;
+    if (!cfg || !cfg->photo_dir[0] || !id_ok(cfg->qc_id)) return 0;
+    dfd = open_photo_dir(cfg->photo_dir);
+    if (dfd < 0) return -1;
+    if (mkdirat(dfd, "sources", 0755) != 0 && errno != EEXIST) goto out;
+    sfd = openat(dfd, "sources", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (sfd < 0) goto out;
+    if (fstatat(sfd, "sy-backfill", &st, AT_SYMLINK_NOFOLLOW) == 0) {
+        if (!S_ISREG(st.st_mode)) goto out;
+        rc = 0;
+        goto out;
+    } else if (errno != ENOENT) {
+        goto out;
+    }
+    dupfd = dup(dfd);
+    if (dupfd < 0) goto out;
+    dir = fdopendir(dupfd);
+    if (!dir) {
+        close(dupfd);
+        goto out;
+    }
+    dupfd = -1;
+    while ((de = readdir(dir)) != NULL) {
+        if (strncmp(de->d_name, "sy-", 3) != 0) continue;
+        if (!component_ok(de->d_name)) continue;
+        if (fstatat(dfd, de->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) continue;
+        if (!S_ISREG(st.st_mode)) continue;
+        if (pf_source_photos_add(cfg->photo_dir, cfg->qc_id, de->d_name) != 0) {
+            pf_logf("synology photo index failed");
+            goto out;
+        }
+    }
+    if (write_backfill_marker(sfd) != 0) goto out;
+    rc = 0;
+out:
+    if (dir) closedir(dir);
+    if (sfd >= 0) close(sfd);
+    if (dfd >= 0) close(dfd);
+    return rc;
 }
 
 static int publish_json_only(int sfd, int parent, const char *stem) {
@@ -1299,10 +1400,10 @@ static int download_one(pf_sy_cfg *cfg, pf_https *h, const char *sid, const item
     if (run_prescale(jpg_path, stage_path, stem, pf_synology_catalog_album(cfg)) != 0 ||
         !rendition_ready(stage_path, stem)) {
         pf_logf("synology prescale failed");
-        if (publish_json_only(sfd, dfd, stem) != 0)
-            pf_prescale_mark_failed(cfg->photo_dir, stem, stem);
-        else
-            index_stored(cfg, stem, 0);
+        {
+            int ip = index_then_publish(cfg, dfd, sfd, stage_name, stem, 0);
+            if (ip < 0) pf_prescale_mark_failed(cfg->photo_dir, stem, stem);
+        }
         close(sfd);
         clear_stage_fd(dfd, stage_name);
         close(dfd);
@@ -1311,12 +1412,15 @@ static int download_one(pf_sy_cfg *cfg, pf_https *h, const char *sid, const item
     unlinkat(sfd, jpg_name, 0);
     close(sfd);
     sfd = -1;
-    if (publish_fd(dfd, stage_name, stem) != 0) {
-        clear_stage_fd(dfd, stage_name);
-        close(dfd);
-        return PF_SY_FAIL;
+    {
+        int ip = index_then_publish(cfg, dfd, -1, stage_name, stem, 1);
+        if (ip != 0) {
+            clear_stage_fd(dfd, stage_name);
+            close(dfd);
+            if (ip > 0) return SY_ITEM_SKIP;
+            return PF_SY_FAIL;
+        }
     }
-    index_stored(cfg, stem, 1);
     clear_stage_fd(dfd, stage_name);
     close(dfd);
     return PF_SY_OK;
@@ -1992,6 +2096,7 @@ void pf_synology_test_busy(int on) { g_pass_busy = on ? 1 : 0; }
 int pf_synology_sync_once(pf_sy_cfg *cfg) {
     int st;
     if (!cfg) return PF_SY_FAIL;
+    if (cfg->photo_dir[0] && cfg->qc_id[0]) (void)backfill_sy_index(cfg);
     g_pass_busy = 1;
     st = sync_inner(cfg);
     g_pass_busy = 0;
@@ -2046,6 +2151,48 @@ void pf_synology_test_dial_clear(void) {
     g_dial_relay[0] = 0;
     g_dial_https = 0;
     g_dial_ntp = 0;
+}
+
+int pf_synology_test_index_stem(const char *photo_dir, const char *qc_id, const char *stem,
+                               int with_images) {
+    pf_sy_cfg cfg;
+    memset(&cfg, 0, sizeof cfg);
+    if (!photo_dir || !qc_id || !stem) return -1;
+    snprintf(cfg.photo_dir, sizeof cfg.photo_dir, "%s", photo_dir);
+    snprintf(cfg.qc_id, sizeof cfg.qc_id, "%s", qc_id);
+    return index_stored(&cfg, stem, with_images);
+}
+
+int pf_synology_test_backfill(const char *photo_dir, const char *qc_id) {
+    pf_sy_cfg cfg;
+    memset(&cfg, 0, sizeof cfg);
+    if (!photo_dir || !qc_id) return -1;
+    snprintf(cfg.photo_dir, sizeof cfg.photo_dir, "%s", photo_dir);
+    snprintf(cfg.qc_id, sizeof cfg.qc_id, "%s", qc_id);
+    return backfill_sy_index(&cfg);
+}
+
+void pf_synology_test_index_fail(int on) { g_index_fail = on ? 1 : 0; }
+
+int pf_synology_test_commit_stage(const char *photo_dir, const char *qc_id, const char *stage_name,
+                                 const char *stem, int with_images) {
+    pf_sy_cfg cfg;
+    int dfd, sfd, rc;
+    memset(&cfg, 0, sizeof cfg);
+    if (!photo_dir || !qc_id || !stage_name || !stem) return -1;
+    snprintf(cfg.photo_dir, sizeof cfg.photo_dir, "%s", photo_dir);
+    snprintf(cfg.qc_id, sizeof cfg.qc_id, "%s", qc_id);
+    dfd = open_photo_dir(photo_dir);
+    if (dfd < 0) return -1;
+    sfd = openat(dfd, stage_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (sfd < 0) {
+        close(dfd);
+        return -1;
+    }
+    rc = index_then_publish(&cfg, dfd, sfd, stage_name, stem, with_images);
+    close(sfd);
+    close(dfd);
+    return rc;
 }
 #endif
 

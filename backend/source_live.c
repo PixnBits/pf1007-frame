@@ -330,6 +330,7 @@ be_status_t pf_source_live_add(const char *url, const char *password) {
     snprintf(row.kind, sizeof row.kind, "synology");
     snprintf(row.title, sizeof row.title, "%s", link.qc_id);
     snprintf(row.host, sizeof row.host, "%s", link.host);
+    pf_store_source_touch_gen(&row);
     if (pf_store_source_upsert(&row) != 0) {
         pf_config_remove("secrets/synology.conf");
         return BE_ERR;

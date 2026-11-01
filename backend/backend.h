@@ -84,6 +84,7 @@ typedef struct {
     char title[64];
     char host[80];
     int keep_photos;
+    int generation;
 } be_source_t;
 
 typedef struct {

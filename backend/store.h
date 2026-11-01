@@ -11,6 +11,8 @@ int pf_store_sources(be_source_t *out, int cap, int *n);
 int pf_store_source_upsert(const be_source_t *src);
 int pf_store_source_find(const char *id, be_source_t *out);
 int pf_store_source_remove(const char *id);
+/* New rows start at 1. A re-add of an existing id bumps the stored value. */
+void pf_store_source_touch_gen(be_source_t *src);
 int pf_store_secret_put(const char *prefix, const char *id, const char *value);
 int pf_store_secret_del(const char *prefix, const char *id);
 

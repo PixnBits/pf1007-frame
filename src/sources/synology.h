@@ -165,6 +165,16 @@ void pf_synology_test_wait_hook(void (*fn)(int ms));
 void pf_synology_test_dial(const char *resolv_path, const char *qc_host, const char *relay_host,
                            int https_port, int ntp_port);
 void pf_synology_test_dial_clear(void);
+/* 0 when the stem was indexed. with_images 1 writes the three rendition names. */
+int pf_synology_test_index_stem(const char *photo_dir, const char *qc_id, const char *stem,
+                               int with_images);
+/* 0 when existing sy- files were indexed or the marker was already present. */
+int pf_synology_test_backfill(const char *photo_dir, const char *qc_id);
+/* 1 makes the next index_stored fail. 0 restores it. */
+void pf_synology_test_index_fail(int on);
+/* Index then rename staged renditions. 0 published, 1 skipped, -1 error. */
+int pf_synology_test_commit_stage(const char *photo_dir, const char *qc_id, const char *stage_name,
+                                 const char *stem, int with_images);
 #endif
 
 #endif

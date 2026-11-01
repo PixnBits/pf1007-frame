@@ -4,8 +4,9 @@
 /* Image files for one source live in <photo>/sources/<id>/.
    A fetcher may also store the same component in the photo root.
    <photo>/sources/index lists "id<TAB>name" lines. name is one component.
-   The id "kept" is a reference that remove does not delete.
-   A tombstone begins with PFSP, version 1, and the source id. */
+   Shared and kept checks use the (id, name) pair. The id "kept" is a
+   reference that remove does not delete.
+   A tombstone begins with PFSP, version 1, the source id, and generation. */
 
 struct pf_show;
 
@@ -15,8 +16,10 @@ int pf_source_photos_add(const char *photo_dir, const char *id, const char *name
 int pf_source_photos_keep(const char *photo_dir, const char *name);
 /* Mark every indexed name of id as kept. 0 when there is no photo dir. */
 int pf_source_photos_keep_source(const char *id);
-/* 1 when any index line names this component. */
+/* 1 when a complete index line names this component. */
 int pf_source_photos_named(const char *photo_dir, const char *name);
+/* Record a name the fake fetcher writes so a photo-root copy is owned. */
+void pf_source_photos_note_root(const char *id, const char *name);
 
 /* Delete id's files. 0 done, 1 paused for a later init,
    -1 before a durable tombstone, -2 when the name table is full. */

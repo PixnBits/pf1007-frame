@@ -10,6 +10,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,8 +21,9 @@
    rewrite, drop the open show, unlink exclusive regular files, fsync,
    remove the tombstone, fsync again. A valid tombstone still present on
    init finishes the full source drop. The first tombstone line is
-   PFSP, version 1, and the source id. A file that does not match is
-   logged and is not used to delete photos. */
+   PFSP, version 1, the source id, and the source generation. A file
+   that does not match is logged, renamed to tombstone.rejected, and is
+   not used to delete photos. */
 
 #define INDEX_MAX (1u << 20)
 #define NAME_CAP 16384
@@ -58,11 +60,9 @@ static int name_limit(void) { return NAME_CAP; }
 
 void pf_source_photos_bind_show(struct pf_show *sh) { g_show = sh; }
 
-static int id_ok(const char *s) {
-    size_t i, n;
-    if (!s) return 0;
-    n = strlen(s);
-    if (n < 1 || n > 63) return 0;
+static int id_ok_n(const char *s, size_t n) {
+    size_t i;
+    if (!s || n < 1 || n > 63) return 0;
     for (i = 0; i < n; i++) {
         char c = s[i];
         int ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
@@ -70,6 +70,11 @@ static int id_ok(const char *s) {
         if (!ok) return 0;
     }
     return 1;
+}
+
+static int id_ok(const char *s) {
+    if (!s) return 0;
+    return id_ok_n(s, strlen(s));
 }
 
 static int component_ok_n(const char *s, size_t n) {
@@ -87,6 +92,21 @@ static int component_ok_n(const char *s, size_t n) {
 static int component_ok(const char *s) {
     if (!s) return 0;
     return component_ok_n(s, strlen(s));
+}
+
+struct root_note {
+    char id[64];
+    char name[241];
+};
+
+static struct root_note g_root_notes[128];
+static int g_root_n;
+
+void pf_source_photos_note_root(const char *id, const char *name) {
+    if (!id_ok(id) || !component_ok(name) || g_root_n >= 128) return;
+    snprintf(g_root_notes[g_root_n].id, sizeof g_root_notes[0].id, "%s", id);
+    snprintf(g_root_notes[g_root_n].name, sizeof g_root_notes[0].name, "%s", name);
+    g_root_n++;
 }
 
 static int fsync_fd(int fd) {
@@ -221,46 +241,82 @@ out:
     return rc;
 }
 
+static int rec_fields(const char *buf, size_t start, size_t rec_end, int has_nl, const char **idp,
+                      size_t *idn, const char **nmp, size_t *nn) {
+    size_t tab = (size_t)-1;
+    size_t j;
+    if (!has_nl) return 0; /* LINE_COMPLETE */
+    for (j = start; j < rec_end; j++) {
+        if (buf[j] == '\0') return 0;
+        if (buf[j] == '\t') {
+            if (tab != (size_t)-1) return 0;
+            tab = j;
+        }
+    }
+    if (tab == (size_t)-1) return 0;
+    *idp = buf + start;
+    *idn = tab - start;
+    *nmp = buf + tab + 1;
+    *nn = rec_end - (tab + 1);
+    if (!id_ok_n(*idp, *idn) || !component_ok_n(*nmp, *nn)) return 0;
+    return 1;
+}
+
+static int rec_own_prefix(const char *buf, size_t start, size_t rec_end, const char *id) {
+    size_t idn;
+    if (!id) return 0;
+    idn = strlen(id);
+    if (rec_end < start || rec_end - start < idn) return 0;
+    if (memcmp(buf + start, id, idn) != 0) return 0;
+    if (rec_end - start == idn) return 1;
+    return buf[start + idn] == '\t';
+}
+
+static void log_index_line_once(int *logged) {
+    if (logged && !*logged) {
+        fprintf(stderr, "pf1007: source index line skipped\n");
+        *logged = 1;
+    }
+}
+
 static int split_index(const char *buf, size_t len, const char *id, char **keep, size_t *keep_len,
                        struct name_slot *names, int *nnames) {
     char *out;
     size_t used = 0;
     size_t i = 0;
     size_t idn = strlen(id);
+    int logged = 0;
     out = (char *)malloc(len + 1);
     if (!out) return -1;
     while (i < len) {
         size_t start = i;
-        size_t nul_at = (size_t)-1;
-        size_t tab_at = (size_t)-1;
-        size_t rec_end, line_end, j;
+        size_t rec_end, line_end;
+        int has_nl = 0;
         int drop = 0;
-        while (i < len && buf[i] != '\n') {
-            if (buf[i] == '\0' && nul_at == (size_t)-1) nul_at = i;
-            i++;
-        }
+        const char *rid = NULL;
+        const char *rnm = NULL;
+        size_t ridn = 0, rnn = 0;
+        while (i < len && buf[i] != '\n') i++;
         rec_end = i;
         line_end = i;
         if (i < len && buf[i] == '\n') {
+            has_nl = 1;
             line_end = i + 1;
             i++;
         }
-        for (j = start; j < rec_end; j++) {
-            if (buf[j] == '\0') break;
-            if (buf[j] == '\t') {
-                tab_at = j;
-                break;
-            }
+        if (!has_nl && rec_own_prefix(buf, start, rec_end, id)) {
+            log_index_line_once(&logged);
+            free(out);
+            return -1;
         }
-        if (tab_at != (size_t)-1 && tab_at - start == idn && memcmp(buf + start, id, idn) == 0) {
+        if (!rec_fields(buf, start, rec_end, has_nl, &rid, &ridn, &rnm, &rnn)) {
+            log_index_line_once(&logged);
+            if (has_nl && rec_own_prefix(buf, start, rec_end, id)) drop = 1;
+        } else if (ridn == idn && memcmp(rid, id, idn) == 0) {
             drop = 1;
-            if (nul_at == (size_t)-1) {
-                const char *nm = buf + tab_at + 1;
-                size_t nlen = rec_end - (tab_at + 1);
-                if (name_push(names, nnames, nm, nlen) < 0) {
-                    free(out);
-                    return -2;
-                }
+            if (name_push(names, nnames, rnm, rnn) < 0) {
+                free(out);
+                return -2;
             }
         }
         if (!drop) {
@@ -281,11 +337,12 @@ static int split_index(const char *buf, size_t len, const char *id, char **keep,
 /* 1 names applied. -1 malformed, and names pushed from this file are not
    meaningful. -2 the name table is full. */
 static int take_tomb_names(const char *buf, size_t len, const char *id, struct name_slot *names,
-                           int *nnames) {
+                           int *nnames, int *gen_out) {
     size_t i = 0;
     int line_no = 0;
     char expect[80];
     int ew;
+    if (gen_out) *gen_out = 0;
     if (!buf || !len || !id) return -1;
     ew = snprintf(expect, sizeof expect, "PFSP\t1\t%s", id);
     if (ew < 0 || (size_t)ew >= sizeof expect) return -1;
@@ -298,7 +355,24 @@ static int take_tomb_names(const char *buf, size_t len, const char *id, struct n
         }
         if (saw_nul) return -1;
         if (line_no == 0) {
-            if (i - start != (size_t)ew || memcmp(buf + start, expect, (size_t)ew) != 0) return -1;
+            size_t rec = i - start;
+            if (rec < (size_t)ew || memcmp(buf + start, expect, (size_t)ew) != 0) return -1;
+            if (rec == (size_t)ew) {
+                if (gen_out) *gen_out = 0;
+            } else if (buf[start + (size_t)ew] == '\t') {
+                int gen = 0;
+                size_t k;
+                if (rec == (size_t)ew + 1) return -1;
+                for (k = (size_t)ew + 1; k < rec; k++) {
+                    char c = buf[start + k];
+                    if (c < '0' || c > '9') return -1;
+                    if (gen > (INT_MAX - (c - '0')) / 10) return -1;
+                    gen = gen * 10 + (c - '0');
+                }
+                if (gen_out) *gen_out = gen;
+            } else {
+                return -1;
+            }
         } else if (i > start) {
             int np;
             if (!component_ok_n(buf + start, i - start)) return -1;
@@ -312,41 +386,75 @@ static int take_tomb_names(const char *buf, size_t len, const char *id, struct n
     return 1;
 }
 
-static int index_names(const char *buf, size_t len, const char *name) {
+static int tomb_names_checked(const char *buf, size_t len, const char *id, struct name_slot *names,
+                              int *nnames) {
+    int tomb_gen = 0;
+    int tr = take_tomb_names(buf, len, id, names, nnames, &tomb_gen);
+    if (tr != 1) return tr;
+    {
+        be_source_t row;
+        if (pf_store_source_find(id, &row) == 0 && tomb_gen != row.generation) { /* GEN_CHECK */
+            return -1;
+        }
+    }
+    return 1;
+}
+
+static int name_held(const char *buf, size_t len, const char *skip_id, const char *name) {
     size_t i = 0;
+    size_t skipn = skip_id ? strlen(skip_id) : 0;
     size_t nn;
     if (!buf || !name) return 0;
     nn = strlen(name);
     while (i < len) {
         size_t start = i;
-        size_t tab = (size_t)-1;
-        size_t j;
+        size_t rec_end;
+        int has_nl = 0;
+        const char *rid = NULL;
+        const char *rnm = NULL;
+        size_t ridn = 0, rnn = 0;
         while (i < len && buf[i] != '\n') i++;
-        for (j = start; j < i; j++) {
-            if (buf[j] == '\0') {
-                tab = (size_t)-1;
-                break;
-            }
-            if (buf[j] == '\t' && tab == (size_t)-1) tab = j;
+        rec_end = i;
+        if (i < len && buf[i] == '\n') {
+            has_nl = 1;
+            i++;
         }
-        if (tab != (size_t)-1) {
-            const char *nm = buf + tab + 1;
-            size_t nlen = i - (tab + 1);
-            if (nlen == nn && memcmp(nm, name, nn) == 0 && component_ok_n(nm, nlen)) return 1;
+        if (!rec_fields(buf, start, rec_end, has_nl, &rid, &ridn, &rnm, &rnn)) continue;
+        /* ID_NAME_KEY */
+        if (rnn == nn && memcmp(rnm, name, nn) == 0) {
+            int same_src = skip_id && ridn == skipn && memcmp(rid, skip_id, skipn) == 0;
+            if (!same_src) return 1;
         }
-        if (i < len && buf[i] == '\n') i++;
     }
     return 0;
 }
 
-static int referenced(int sources_fd, const char *name) {
-    char *buf = NULL;
-    size_t len = 0;
-    int hit = 0;
-    if (load_index(sources_fd, &buf, &len) != 0) return -1;
-    hit = index_names(buf, len, name);
-    free(buf);
-    return hit;
+static int pair_named(const char *buf, size_t len, const char *id, const char *name) {
+    size_t i = 0;
+    size_t idn;
+    size_t nn;
+    if (!buf || !id || !name) return 0;
+    idn = strlen(id);
+    nn = strlen(name);
+    while (i < len) {
+        size_t start = i;
+        size_t rec_end;
+        int has_nl = 0;
+        const char *rid = NULL;
+        const char *rnm = NULL;
+        size_t ridn = 0, rnn = 0;
+        while (i < len && buf[i] != '\n') i++;
+        rec_end = i;
+        if (i < len && buf[i] == '\n') {
+            has_nl = 1;
+            i++;
+        }
+        if (!rec_fields(buf, start, rec_end, has_nl, &rid, &ridn, &rnm, &rnn)) continue;
+        /* ID_NAME_KEY */
+        if (ridn == idn && rnn == nn && memcmp(rid, id, idn) == 0 && memcmp(rnm, name, nn) == 0)
+            return 1;
+    }
+    return 0;
 }
 
 static int ends_with(const char *s, const char *suf) {
@@ -357,8 +465,28 @@ static int ends_with(const char *s, const char *suf) {
     return n >= m && memcmp(s + n - m, suf, m) == 0;
 }
 
+static int root_owned(const char *id, const char *name) {
+    if (!name) return 0;
+    if (strncmp(name, "sy-", 3) == 0) return 1;
+    if (!id) return 0;
+    {
+        int i;
+        for (i = 0; i < g_root_n; i++) {
+            if (strcmp(g_root_notes[i].id, id) == 0 && strcmp(g_root_notes[i].name, name) == 0)
+                return 1;
+        }
+    }
+    return 0;
+}
+
+static int source_gen(const char *id) {
+    be_source_t row;
+    if (!id || pf_store_source_find(id, &row) != 0) return 0;
+    return row.generation;
+}
+
 static void drop_show(const char *photo, const char *id, const struct name_slot *names, int nnames,
-                      int sources_fd) {
+                      const char *idx, size_t idx_len) {
     char (*storage)[512];
     const char **lands;
     int nlands = 0;
@@ -374,7 +502,7 @@ static void drop_show(const char *photo, const char *id, const struct name_slot 
     for (i = 0; i < nnames && nlands < 256; i++) {
         int w;
         if (!ends_with(names[i].name, ".land.jpg")) continue;
-        if (referenced(sources_fd, names[i].name)) continue;
+        if (name_held(idx, idx_len, id, names[i].name)) continue;
         w = snprintf(storage[nlands], 512, "%s/sources/%s/%s", photo, id, names[i].name);
         if (w < 0 || w >= 512) continue;
         lands[nlands] = storage[nlands];
@@ -385,16 +513,16 @@ static void drop_show(const char *photo, const char *id, const struct name_slot 
     free(storage);
 }
 
-static int tomb_text(const char *id, const struct name_slot *names, int nnames, char **out,
+static int tomb_text(const char *id, int gen, const struct name_slot *names, int nnames, char **out,
                      size_t *out_len) {
-    size_t cap = 80u + (size_t)nnames * 242u + 1u;
+    size_t cap = 96u + (size_t)nnames * 242u + 1u;
     char *buf;
     size_t used = 0;
     int i;
     int w;
     buf = (char *)malloc(cap);
     if (!buf) return -1;
-    w = snprintf(buf, cap, "PFSP\t1\t%s\n", id);
+    w = snprintf(buf, cap, "PFSP\t1\t%s\t%d\n", id, gen);
     if (w < 0 || (size_t)w >= cap) {
         free(buf);
         return -1;
@@ -424,39 +552,21 @@ static int unlink_tombstone(int src_fd) {
     return 0;
 }
 
-/* ref == 0: the name is not on any index line. Drop leftover copies in
-   other source directories. The share check itself stays the component name. */
-static int unlink_other_sources(int sources_fd, const char *skip_id, const char *name) {
-    int dupfd;
-    DIR *dir;
-    struct dirent *de;
-    dupfd = dup(sources_fd);
-    if (dupfd < 0) return -1;
-    dir = fdopendir(dupfd);
-    if (!dir) {
-        close(dupfd);
+static int quarantine_tomb(int src_fd) {
+    struct stat st;
+    if (fstatat(src_fd, "tombstone", &st, AT_SYMLINK_NOFOLLOW) != 0) {
+        if (errno == ENOENT) return 0;
         return -1;
     }
-    while ((de = readdir(dir)) != NULL) {
-        int fd;
-        int ur;
-        if (!id_ok(de->d_name)) continue;
-        if (skip_id && strcmp(de->d_name, skip_id) == 0) continue;
-        fd = openat(sources_fd, de->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-        if (fd < 0) {
-            if (errno == ENOENT || errno == ELOOP || errno == ENOTDIR) continue;
-            closedir(dir);
-            return -1;
-        }
-        ur = unlink_owned(fd, name);
-        close(fd);
-        if (ur < 0) {
-            closedir(dir);
-            return -1;
-        }
+    if (!S_ISREG(st.st_mode)) return -1;
+    if (fstatat(src_fd, "tombstone.rejected", &st, AT_SYMLINK_NOFOLLOW) == 0) {
+        if (!S_ISREG(st.st_mode)) return -1;
+        if (unlinkat(src_fd, "tombstone.rejected", 0) != 0 && errno != ENOENT) return -1;
+    } else if (errno != ENOENT) {
+        return -1;
     }
-    closedir(dir);
-    return 0;
+    if (renameat(src_fd, "tombstone", src_fd, "tombstone.rejected") != 0) return -1; /* TOMB_QUARANTINE */
+    return fsync_fd(src_fd);
 }
 
 static int finish_id(const char *photo, int photo_fd, int sources_fd, const char *id,
@@ -475,6 +585,8 @@ static int finish_id(const char *photo, int photo_fd, int sources_fd, const char
     size_t tlen = 0;
     char *body = NULL;
     size_t body_len = 0;
+    char *check = NULL;
+    size_t check_len = 0;
     struct name_slot *names;
     struct stat st;
 
@@ -515,7 +627,7 @@ static int finish_id(const char *photo, int photo_fd, int sources_fd, const char
         int n_index = nnames;
         int tr;
         if (read_at(src_fd, "tombstone", &tbuf, &tlen) != 0) goto done;
-        tr = take_tomb_names(tbuf, tlen, id, names, &nnames);
+        tr = tomb_names_checked(tbuf, tlen, id, names, &nnames);
         if (tr == -2) {
             rc = -2;
             goto done;
@@ -527,9 +639,7 @@ static int finish_id(const char *photo, int photo_fd, int sources_fd, const char
                 rc = -1;
                 goto done;
             }
-            /* A removal replaces a bad marker from the index. Names that
-               exist only in the bad file are not deleted. */
-            if (unlink_tombstone(src_fd) != 0 || fsync_fd(src_fd) != 0) {
+            if (quarantine_tomb(src_fd) != 0) {
                 rc = -1;
                 goto done;
             }
@@ -551,7 +661,7 @@ static int finish_id(const char *photo, int photo_fd, int sources_fd, const char
         goto done;
     }
     if (!have_tomb) {
-        if (tomb_text(id, names, nnames, &body, &body_len) != 0) goto done;
+        if (tomb_text(id, source_gen(id), names, nnames, &body, &body_len) != 0) goto done;
         if (write_replace(src_fd, "tombstone", "tombstone.tmp", body, body_len) != 0) goto done;
         have_tomb = 1;
     }
@@ -563,44 +673,28 @@ static int finish_id(const char *photo, int photo_fd, int sources_fd, const char
         rc = 1;
         goto done;
     }
-    drop_show(photo, id, names, nnames, sources_fd);
-    {
-        char *check = NULL;
-        size_t check_len = 0;
-        if (load_index(sources_fd, &check, &check_len) != 0) {
-            rc = 1;
-            goto done;
-        }
-        free(check);
+    if (load_index(sources_fd, &check, &check_len) != 0) {
+        rc = 1;
+        goto done;
     }
+    drop_show(photo, id, names, nnames, check, check_len);
     for (i = 0; i < nnames; i++) {
         int ur;
         if (strcmp(names[i].name, "tombstone") == 0 || strcmp(names[i].name, "tombstone.tmp") == 0)
             continue;
-        {
-            int ref = referenced(sources_fd, names[i].name);
-            if (ref < 0) {
-                rc = 1;
-                goto done;
-            }
-            if (ref) continue; /* SHARED_REF */
-        }
+        if (name_held(check, check_len, id, names[i].name)) continue; /* SHARED_REF */
         ur = unlink_owned(src_fd, names[i].name);
         if (ur < 0) {
             rc = 1;
             goto done;
         }
-        {
+        if (root_owned(id, names[i].name)) { /* ROOT_OWNED */
             int root = unlink_owned(photo_fd, names[i].name);
             if (root < 0) {
                 rc = 1;
                 goto done;
             }
             if (root == 0) ur = 0;
-        }
-        if (unlink_other_sources(sources_fd, id, names[i].name) != 0) {
-            rc = 1;
-            goto done;
         }
         if (ur == 0 && paused(2, allow_stop)) {
             stopped = 1;
@@ -626,6 +720,7 @@ done:
     free(tbuf);
     free(keep);
     free(index_buf);
+    free(check);
     free(names);
     if (src_fd >= 0) close(src_fd);
     return rc;
@@ -672,7 +767,7 @@ static int open_dir_walk(const char *path) {
             errno = EPERM;
             return -1;
         }
-        next = openat(fd, comp, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        next = openat(fd, comp, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC); /* NOFOLLOW_WALK */
         if (next < 0) {
             err = errno;
             close(fd);
@@ -728,7 +823,7 @@ static int tomb_acceptable(int src_fd, const char *id) {
         free(buf);
         return -1;
     }
-    tr = take_tomb_names(buf, len, id, names, &nnames);
+    tr = tomb_names_checked(buf, len, id, names, &nnames);
     free(names);
     free(buf);
     return tr;
@@ -776,15 +871,18 @@ void pf_source_photos_recover(void) {
             continue;
         }
         rc = tomb_acceptable(src, id);
-        close(src);
         if (rc == -2) {
             fprintf(stderr, "pf1007: remove stopped, photo list is full\n");
+            close(src);
             continue;
         }
         if (rc != 1) {
             fprintf(stderr, "pf1007: source tombstone rejected\n");
+            (void)quarantine_tomb(src);
+            close(src);
             continue;
         }
+        close(src);
         fprintf(stderr, "pf1007: source recovery %s\n", id);
         if (g_recover_fn) {
             g_recover_fn(id);
@@ -801,23 +899,6 @@ static int ensure_subdir(int parent, const char *name) {
     if (!component_ok(name)) return -1;
     if (mkdirat(parent, name, 0755) != 0 && errno != EEXIST) return -1;
     return openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-}
-
-static int index_has_line(const char *buf, size_t len, const char *id, const char *name) {
-    size_t i = 0;
-    size_t idn = strlen(id);
-    size_t nn = strlen(name);
-    while (i < len) {
-        size_t start = i;
-        size_t rec;
-        while (i < len && buf[i] != '\n') i++;
-        rec = i - start;
-        if (rec == idn + 1 + nn && memcmp(buf + start, id, idn) == 0 && buf[start + idn] == '\t' &&
-            memcmp(buf + start + idn + 1, name, nn) == 0)
-            return 1;
-        if (i < len && buf[i] == '\n') i++;
-    }
-    return 0;
 }
 
 int pf_source_photos_add(const char *photo_dir, const char *id, const char *name) {
@@ -842,7 +923,7 @@ int pf_source_photos_add(const char *photo_dir, const char *id, const char *name
         if (id_fd < 0) goto out;
     }
     if (load_index(sources_fd, &buf, &len) != 0) goto out;
-    if (index_has_line(buf, len, id, name)) {
+    if (pair_named(buf, len, id, name)) {
         rc = 0;
         goto out;
     }
@@ -922,7 +1003,7 @@ int pf_source_photos_named(const char *photo_dir, const char *name) {
         close(photo_fd);
         return 0;
     }
-    if (load_index(sources_fd, &buf, &len) == 0) hit = index_names(buf, len, name);
+    if (load_index(sources_fd, &buf, &len) == 0) hit = name_held(buf, len, NULL, name);
     free(buf);
     close(sources_fd);
     close(photo_fd);
