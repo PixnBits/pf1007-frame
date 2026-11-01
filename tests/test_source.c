@@ -188,6 +188,22 @@ static void test_urls(void) {
     expect_link("https://share1.quickconnect.to", PF_LINK_BAD, NULL, NULL, NULL);
     expect_link("https://localhost/mo/sharing/AbCdEf", PF_LINK_BAD, NULL, NULL, NULL);
     expect_link(NULL, PF_LINK_BAD, NULL, NULL, NULL);
+
+    {
+        int nlen;
+        char code[80];
+        char built[192];
+        const char *prefix = "https://share1.quickconnect.to/mo/sharing/";
+        for (nlen = 0; nlen <= 70; nlen++) {
+            memset(code, 'a', (size_t)nlen);
+            code[nlen] = 0;
+            snprintf(built, sizeof built, "%s%s", prefix, code);
+            if (nlen >= 6 && nlen <= 64)
+                expect_link(built, PF_LINK_OK, "share1", code, built);
+            else
+                expect_link(built, PF_LINK_BAD, NULL, NULL, NULL);
+        }
+    }
 }
 
 static void test_keyboard(void) {

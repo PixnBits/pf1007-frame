@@ -21,6 +21,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,6 +29,7 @@
 #include <unistd.h>
 
 #include "mbedtls/sha256.h"
+#include "tmp_sweep.h"
 
 static int *g_n;
 static int *g_fail;
@@ -40,12 +42,15 @@ static int *g_fail;
     } \
 } while (0)
 
-static time_t g_now;
-static int g_sets;
-static int g_allow_set;
+/* The timesync thread writes the clock while the test reads it. */
+static _Atomic time_t g_now;
+static _Atomic int g_sets;
+static _Atomic int g_allow_set;
 
+/* The clock thread and the share thread both append. */
 static char g_log[256 * 1024];
 static size_t g_log_n;
+static pthread_mutex_t g_log_mu = PTHREAD_MUTEX_INITIALIZER;
 
 static unsigned char *g_jpeg;
 static size_t g_jpeg_len;
@@ -74,28 +79,38 @@ static void on_log(const char *line, void *ud) {
     (void)ud;
     if (!line) return;
     n = strlen(line);
-    if (g_log_n + n + 2 >= sizeof g_log) return;
-    memcpy(g_log + g_log_n, line, n);
-    g_log_n += n;
-    g_log[g_log_n++] = '\n';
-    g_log[g_log_n] = 0;
+    pthread_mutex_lock(&g_log_mu);
+    if (g_log_n + n + 2 < sizeof g_log) {
+        memcpy(g_log + g_log_n, line, n);
+        g_log_n += n;
+        g_log[g_log_n++] = '\n';
+        g_log[g_log_n] = 0;
+    }
+    pthread_mutex_unlock(&g_log_mu);
 }
 
 static int count_log(const char *s) {
     int c = 0;
-    const char *p = g_log;
+    const char *p;
     size_t n = strlen(s);
     if (!s[0]) return 0;
+    pthread_mutex_lock(&g_log_mu);
+    p = g_log;
     while ((p = strstr(p, s)) != NULL) {
         c++;
         p += n;
     }
+    pthread_mutex_unlock(&g_log_mu);
     return c;
 }
 
 static int secrets_absent(void) {
-    return strstr(g_log, k_pw) == NULL && strstr(g_log, k_sid) == NULL &&
-           strstr(g_log, "AbCdEf") == NULL;
+    int ok;
+    pthread_mutex_lock(&g_log_mu);
+    ok = strstr(g_log, k_pw) == NULL && strstr(g_log, k_sid) == NULL &&
+         strstr(g_log, "AbCdEf") == NULL;
+    pthread_mutex_unlock(&g_log_mu);
+    return ok;
 }
 
 static int write_file(const char *path, const void *data, size_t n, mode_t mode) {
@@ -583,7 +598,8 @@ static int run_hook(char *cmd, size_t cap, const char *copy, const char *assigns
 }
 
 static void test_udhcpc(void) {
-    char dir[] = "/tmp/pf1007-udhcp-XXXXXX";
+    char dir[384];
+    if (pf_tmp_template(dir, sizeof dir, "pf1007-udhcp-XXXXXX") != 0) dir[0] = 0;
     char copy[256], ipcmd[256], log[256], resolv[256], showp[256];
     char marker_ip[256], marker[256], other[256];
     char cmd[4096];
@@ -2067,7 +2083,8 @@ static void test_clock_one_sntp_with_synology(pf_mock *mock, const char *root, c
 }
 
 void test_net(int *n, int *fail) {
-    char root[] = "/tmp/pf1007-net-XXXXXX";
+    char root[384];
+    if (pf_tmp_template(root, sizeof root, "pf1007-net-XXXXXX") != 0) root[0] = 0;
     char cfgdir[256], resolv[256], photo[256], conf[300];
     char jpeg_path[256];
     uint8_t rgb[12] = {255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255};
@@ -2591,7 +2608,8 @@ void test_net(int *n, int *fail) {
     free(g_jpeg);
     g_jpeg = NULL;
     {
-        char svc[] = "/tmp/pf1007-svc-XXXXXX";
+        char svc[384];
+        if (pf_tmp_template(svc, sizeof svc, "pf1007-svc-XXXXXX") != 0) svc[0] = 0;
         char sphoto[256];
         int i, saw = 0;
         if (!mkdtemp(svc)) {

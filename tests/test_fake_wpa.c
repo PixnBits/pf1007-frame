@@ -11,6 +11,7 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include "tmp_sweep.h"
 
 /* Serve between send and recv. A blocking recv before serve never returns. */
 /* Bind a pathname before sendto. An unbound unix datagram has no address
@@ -90,7 +91,8 @@ static int prio_of(const char *text, const char *ssid_hex) {
 
 /* uid-substituted wpa-gen. The real script refuses unless PASSWD and DIR_UID match. */
 static int run_wpa_gen(const char *in, char *out, size_t cap) {
-    char dir[] = "/tmp/pf1007-gen-XXXXXX";
+    char dir[384];
+    if (pf_tmp_template(dir, sizeof dir, "pf1007-gen-XXXXXX") != 0) dir[0] = 0;
     char passwd[256];
     char script[256];
     char genout[256];
@@ -128,7 +130,8 @@ static int run_wpa_gen(const char *in, char *out, size_t cap) {
 }
 
 static void test_fake_priority_fallback(int *n, int *fail) {
-    char dir[] = "/tmp/pf1007-fakewpa-fb-XXXXXX";
+    char dir[384];
+    if (pf_tmp_template(dir, sizeof dir, "pf1007-fakewpa-fb-XXXXXX") != 0) dir[0] = 0;
     char ctrl[160], conf[160], re[160];
     const char *psk =
         "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -181,7 +184,8 @@ static void test_fake_priority_fallback(int *n, int *fail) {
 }
 
 static void test_fake_priority_none_disabled(int *n, int *fail) {
-    char dir[] = "/tmp/pf1007-fakewpa-nd-XXXXXX";
+    char dir[384];
+    if (pf_tmp_template(dir, sizeof dir, "pf1007-fakewpa-nd-XXXXXX") != 0) dir[0] = 0;
     char ctrl[160], conf[160], re[160];
     const char *psk =
         "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -234,7 +238,8 @@ static void test_fake_priority_none_disabled(int *n, int *fail) {
 }
 
 static void test_fake_priority_reboot(int *n, int *fail) {
-    char dir[] = "/tmp/pf1007-fakewpa-rb-XXXXXX";
+    char dir[384];
+    if (pf_tmp_template(dir, sizeof dir, "pf1007-fakewpa-rb-XXXXXX") != 0) dir[0] = 0;
     char ctrl[160], conf[160], re[160];
     char gen[4096];
     const char *psk =
@@ -285,7 +290,8 @@ static void test_fake_priority_reboot(int *n, int *fail) {
 }
 
 void test_fake_wpa(int *n, int *fail) {
-    char dir[] = "/tmp/pf1007-fakewpa-XXXXXX";
+    char dir[384];
+    if (pf_tmp_template(dir, sizeof dir, "pf1007-fakewpa-XXXXXX") != 0) dir[0] = 0;
     char ctrl[160], conf[160], re[160];
     char buf[256];
     fake_wpa_t *w;
@@ -378,7 +384,8 @@ void test_fake_wpa(int *n, int *fail) {
     /* Equal priority follows signal. SELECT_NETWORK still disables the others.
        A marker does not. Reconfigure enables every network. */
     {
-        char dir2[] = "/tmp/pf1007-fakewpa2-XXXXXX";
+        char dir2[384];
+        if (pf_tmp_template(dir2, sizeof dir2, "pf1007-fakewpa2-XXXXXX") != 0) dir2[0] = 0;
         char ctrl2[160], conf2[160], re2[160];
         const char *psk =
             "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";

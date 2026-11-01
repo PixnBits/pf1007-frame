@@ -1,12 +1,18 @@
 #ifndef PF_TMP_SWEEP_H
 #define PF_TMP_SWEEP_H
 
+#include <stddef.h>
+
 /* Registry of pf1007-* paths this process created. The exit sweep deletes
    only those paths. It does not scan /tmp. */
 
 /* Absolute directory new tests should use. TMPDIR when that is absolute,
    otherwise /tmp. */
 const char *pf_tmp_root(void);
+
+/* Write root/leaf into dst. leaf is a basename (a mkdtemp or mkstemp
+   template). 0 on success. On failure dst is empty. */
+int pf_tmp_template(char *dst, size_t n, const char *leaf);
 
 /* Record a pf1007-* path this process asked a child to create (a shell
    redirect). Ignored unless the basename starts with pf1007-. */

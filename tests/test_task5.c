@@ -17,6 +17,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "tmp_sweep.h"
 
 static int *g_n;
 static int *g_fail;
@@ -675,7 +676,7 @@ static int rm_cb(const char *path, const struct stat *st, int type, struct FTW *
 void test_task5(int *n, int *fail) {
     g_n = n;
     g_fail = fail;
-    snprintf(g_root, sizeof g_root, "/tmp/pf1007-task5-XXXXXX");
+    if (pf_tmp_template(g_root, sizeof g_root, "pf1007-task5-XXXXXX") != 0) g_root[0] = 0;
     if (!mkdtemp(g_root)) {
         CHECK(0);
         return;

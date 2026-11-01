@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "tmp_sweep.h"
 
 void test_flow_parse(int *n, int *fail) {
     static flow_t flows[FLOW_MAX];
@@ -125,7 +126,8 @@ void test_flow_parse(int *n, int *fail) {
     }
     CHECK(flow_has_tbd(&flows[5]) == 0);  /* F06 */
     {
-        char dir[] = "/tmp/pf1007-kparse-XXXXXX";
+        char dir[384];
+        if (pf_tmp_template(dir, sizeof dir, "pf1007-kparse-XXXXXX") != 0) dir[0] = 0;
         char path[160];
         char err[160];
         char ids[28][8];

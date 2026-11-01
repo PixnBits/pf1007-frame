@@ -214,7 +214,8 @@ static void test_ca_pin(void) {
     const char *bundle = "third_party/certs/ca-certificates-20260601.crt";
     unsigned char *buf = NULL, *out = NULL;
     size_t n = 0, out_n = 0;
-    char dir[] = "/tmp/pf1007-ca-XXXXXX";
+    char dir[384];
+    if (pf_tmp_template(dir, sizeof dir, "pf1007-ca-XXXXXX") != 0) dir[0] = 0;
     char path[256], decoy[256];
     FILE *f;
     CHECK(read_all(bundle, &buf, &n, 0) == 0);
@@ -335,7 +336,8 @@ static void test_ids(void) {
 }
 
 static void test_index_files(void) {
-    char parent[] = "/tmp/pf1007-ids-XXXXXX";
+    char parent[384];
+    if (pf_tmp_template(parent, sizeof parent, "pf1007-ids-XXXXXX") != 0) parent[0] = 0;
     char photo[320], sentinel[320], index_path[340], keep[340], linkpath[340];
     char long_id[80];
     FILE *f;
@@ -963,7 +965,8 @@ static int write_bytes(const char *path, const uint8_t *buf, size_t n) {
 }
 
 static void test_jpeg(void) {
-    char dir[] = "/tmp/pf1007-jpeg-XXXXXX";
+    char dir[384];
+    if (pf_tmp_template(dir, sizeof dir, "pf1007-jpeg-XXXXXX") != 0) dir[0] = 0;
     char path[320];
     uint8_t *buf = NULL;
     unsigned long n = 0;
@@ -1267,8 +1270,10 @@ static int floor_probe(pf_mock *m, const char *resolv) {
 /* CISO PoC: an unauthenticated +180 day step must not become the floor.
    The floor is the chain's latest notBefore. */
 static void test_floor_chain(void) {
-    char dir[] = "/tmp/pf1007-nb-XXXXXX";
-    char dirf[] = "/tmp/pf1007-nbf-XXXXXX";
+    char dir[384];
+    if (pf_tmp_template(dir, sizeof dir, "pf1007-nb-XXXXXX") != 0) dir[0] = 0;
+    char dirf[384];
+    if (pf_tmp_template(dirf, sizeof dirf, "pf1007-nbf-XXXXXX") != 0) dirf[0] = 0;
     char floordir[512];
     char path[640], resolv[320], resolv2[320];
     pf_mock_opt opt;
@@ -1434,7 +1439,8 @@ static int tcp_loopback(int port) {
 /* The recorded set is the verified chain without the trust anchor.
    An unrelated certificate the server also sends is not in that set. */
 static void test_recorded_excludes_anchor(void) {
-    char dir[] = "/tmp/pf1007-rec-XXXXXX";
+    char dir[384];
+    if (pf_tmp_template(dir, sizeof dir, "pf1007-rec-XXXXXX") != 0) dir[0] = 0;
     char leaf_path[320], mid_path[320], ca_path[320], extra_path[320];
     unsigned char leaf[32], mid[32], anchor[32], extra[32];
     unsigned char digs[8][32];
@@ -1518,7 +1524,8 @@ static void test_recorded_excludes_anchor(void) {
 /* Pending step is now+180d. The server adds an unrelated certificate at
    now+170d. The floor stays the verified chain, and real time is accepted. */
 static void test_floor_extra_not_before(void) {
-    char dir[] = "/tmp/pf1007-extra-XXXXXX";
+    char dir[384];
+    if (pf_tmp_template(dir, sizeof dir, "pf1007-extra-XXXXXX") != 0) dir[0] = 0;
     char floordir[512];
     char path[640], resolv[320], num[32];
     pf_mock_opt opt;
@@ -2307,7 +2314,8 @@ static void test_floor_temp_path(void) {
 static void test_floor_defenses(void) {
     char dir[512], path[640], tmp[660], body[80];
     char real[640], linkpath[640], marker[768], mid[640], leaf[768], nested[1024];
-    char dotdot[1024], base[256], tmpdir[] = "/tmp/pf1007-floor-reject-XXXXXX";
+    char dotdot[1024], base[256], tmpdir[384];
+    if (pf_tmp_template(tmpdir, sizeof tmpdir, "pf1007-floor-reject-XXXXXX") != 0) tmpdir[0] = 0;
     struct stat st;
     time_t build = (time_t)PF_SOURCE_DATE_EPOCH;
     time_t upper = build + (time_t)PF_TIME_HORIZON;

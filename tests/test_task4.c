@@ -20,6 +20,7 @@
 #include <sys/statvfs.h>
 #include <time.h>
 #include <unistd.h>
+#include "tmp_sweep.h"
 
 static int *g_n;
 static int *g_fail;
@@ -402,7 +403,8 @@ static void test_light_curve_points(void) {
 }
 
 static void test_light_sysfs_name(void) {
-    char base[] = "/tmp/pf1007-light-XXXXXX";
+    char base[384];
+    if (pf_tmp_template(base, sizeof base, "pf1007-light-XXXXXX") != 0) base[0] = 0;
     char root[256];
     char dir[512];
     char path[512];
@@ -789,7 +791,8 @@ static void test_wifi(const char *dir) {
 }
 
 static void test_defaults(void) {
-    char root[] = "/tmp/pf1007-defaults-XXXXXX";
+    char root[384];
+    if (pf_tmp_template(root, sizeof root, "pf1007-defaults-XXXXXX") != 0) root[0] = 0;
     char user[256], defs[256], src[256];
     int origin = -1;
     if (!mkdtemp(root)) {
@@ -1015,7 +1018,8 @@ static int settle_decode(pf_show_t *sh, int64_t now) {
 }
 
 static void test_show_cycle_and_rss(void) {
-    char dir[] = "/tmp/pf1007-cycle-XXXXXX";
+    char dir[384];
+    if (pf_tmp_template(dir, sizeof dir, "pf1007-cycle-XXXXXX") != 0) dir[0] = 0;
     pf_show_t *sh;
     pf_slide_t *slide;
     int64_t t = 547000;
@@ -1073,7 +1077,8 @@ static void test_show_cycle_and_rss(void) {
 
     /* Takeover: new directory, interval applied before the clock runs. */
     {
-        char dir2[] = "/tmp/pf1007-take-XXXXXX";
+        char dir2[384];
+        if (pf_tmp_template(dir2, sizeof dir2, "pf1007-take-XXXXXX") != 0) dir2[0] = 0;
         if (!mkdtemp(dir2)) {
             CHECK(0);
             return;
@@ -1299,7 +1304,8 @@ static void test_sample_leave(void) {
 
     /* Land alone keeps the samples. Port plus a clean json leaves on the next change. */
     {
-        char root[] = "/tmp/pf1007-half-XXXXXX";
+        char root[384];
+        if (pf_tmp_template(root, sizeof root, "pf1007-half-XXXXXX") != 0) root[0] = 0;
         char side[256], userdir[256];
         char sland[320], sport[320], sjson[320];
         char uland[320], uport[320], ujson[320];
@@ -1505,7 +1511,8 @@ static void test_sample_leave(void) {
 }
 
 static void test_usage_counts(void) {
-    char root[] = "/tmp/pf1007-usage-XXXXXX";
+    char root[384];
+    if (pf_tmp_template(root, sizeof root, "pf1007-usage-XXXXXX") != 0) root[0] = 0;
     char user[256], defs[256], other[256];
     char saved[64], space[64];
     int n = -1, sn = -1;
@@ -1630,7 +1637,8 @@ static void test_wifi_looking(const char *dir) {
    interval tick does, and a separate show's right-third tap does. Five
    further intervals with captions on stay on user photos. */
 static void test_show_takeover(void) {
-    char root[] = "/tmp/pf1007-s4-XXXXXX";
+    char root[384];
+    if (pf_tmp_template(root, sizeof root, "pf1007-s4-XXXXXX") != 0) root[0] = 0;
     char defs[256], user[256], side1[256], side2[256];
     char l1[320], p1[320], j1[320], l2[320], p2[320], j2[320];
     char ul1[320], up1[320], uj1[320], ul2[320], up2[320], uj2[320];
@@ -1852,7 +1860,8 @@ static void pump_burst(pf_show_t *sh, int64_t now, unsigned *extra, int *zero_ru
 }
 
 static void test_remove_photos(void) {
-    char root[] = "/tmp/pf1007-rm-XXXXXX";
+    char root[384];
+    if (pf_tmp_template(root, sizeof root, "pf1007-rm-XXXXXX") != 0) root[0] = 0;
     char user[256], defs[256], one[256];
     pf_show_t *sh;
     pf_slide_t *slide;
@@ -2012,7 +2021,8 @@ static void test_remove_photos(void) {
 
 /* The 10 s chip starts when the frame is presented, not when it is copied. */
 static void test_chip_presented(void) {
-    char dir[] = "/tmp/pf1007-chip-XXXXXX";
+    char dir[384];
+    if (pf_tmp_template(dir, sizeof dir, "pf1007-chip-XXXXXX") != 0) dir[0] = 0;
     pf_show_t *sh;
     int64_t T = 4000;
     int64_t lag = 2500;
@@ -2063,7 +2073,8 @@ static const pf_decoder_ops_t slow_ops = { "slow", slow_open, slow_decode, slow_
 /* At a 5 s interval the next photo is decoded before the change is due.
    The prefetch starts in the tap, before the next pump. */
 static void test_prefetch_5s(void) {
-    char dir[] = "/tmp/pf1007-pref5-XXXXXX";
+    char dir[384];
+    if (pf_tmp_template(dir, sizeof dir, "pf1007-pref5-XXXXXX") != 0) dir[0] = 0;
     pf_show_t *sh;
     pf_slide_t *slide;
     struct timespec a, b;
@@ -2114,7 +2125,8 @@ static void test_prefetch_5s(void) {
    starts at arm_prefetch, which the app calls after the present. At a 5 s
    interval that neighbour is decoded before the change is due. */
 static void test_prefetch_after_present(void) {
-    char dir[] = "/tmp/pf1007-prefa-XXXXXX";
+    char dir[384];
+    if (pf_tmp_template(dir, sizeof dir, "pf1007-prefa-XXXXXX") != 0) dir[0] = 0;
     pf_show_t *sh;
     pf_slide_t *slide;
     struct timespec a, b;
@@ -2322,7 +2334,8 @@ static void test_default_exif(void) {
     };
     const char *home = getenv("HOME");
     char srcdir[512];
-    char tmp[] = "/tmp/pf1007-nox-XXXXXX";
+    char tmp[384];
+    if (pf_tmp_template(tmp, sizeof tmp, "pf1007-nox-XXXXXX") != 0) tmp[0] = 0;
     int i;
     int saw_no_lat = 0;
     CHECK(home != NULL && home[0] != 0);
@@ -2359,7 +2372,8 @@ static void test_default_exif(void) {
 }
 
 void test_task4(int *n, int *fail) {
-    char dir[] = "/tmp/pf1007-task4-XXXXXX";
+    char dir[384];
+    if (pf_tmp_template(dir, sizeof dir, "pf1007-task4-XXXXXX") != 0) dir[0] = 0;
     g_n = n;
     g_fail = fail;
     if (!mkdtemp(dir)) {

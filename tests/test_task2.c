@@ -5,6 +5,7 @@
 #include "input.h"
 #include "mt.h"
 #include "prescale.h"
+#include "panel.h"
 #include "interval_steps.h"
 #include "slide.h"
 #include "trace.h"
@@ -19,6 +20,7 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include "tmp_sweep.h"
 
 static int *g_n;
 static int *g_fail;
@@ -1896,8 +1898,91 @@ static void test_overlay_windows(const char *dir) {
     pf_slide_free(s);
 }
 
+static int wrap_app1(int orient, const char *dt, uint8_t *jpeg, size_t cap, size_t *n) {
+    uint8_t app[160];
+    size_t app_n = 0;
+    if (pf_exif_app1(orient, dt, app, sizeof app, &app_n) != 0) return -1;
+    if (app_n + 4 > cap) return -1;
+    jpeg[0] = 0xff;
+    jpeg[1] = 0xd8;
+    memcpy(jpeg + 2, app, app_n);
+    jpeg[2 + app_n] = 0xff;
+    jpeg[3 + app_n] = 0xd9;
+    *n = app_n + 4;
+    return 0;
+}
+
+static void test_exif_orient(void) {
+    int o;
+    uint8_t jpeg[256];
+    size_t n = 0;
+    char when[32];
+    int orient = 0;
+    static const uint8_t bare[] = {
+        0xff, 0xd8, 0xff, 0xe1, 0x00, 0x16,
+        'E', 'x', 'i', 'f', 0, 0,
+        'I', 'I', 42, 0, 8, 0, 0, 0,
+        0, 0, 0, 0, 0, 0,
+        0xff, 0xd9
+    };
+    static const uint8_t garbage[] = { 1, 2, 3, 4 };
+    for (o = 1; o <= 8; o++) {
+        CHECK(wrap_app1(o, "2024:07:04 12:00:00", jpeg, sizeof jpeg, &n) == 0);
+        CHECK(pf_exif_read(jpeg, n, &orient, when, sizeof when) == 0);
+        CHECK(orient == o);
+    }
+    CHECK(wrap_app1(0, "2024:07:04 12:00:00", jpeg, sizeof jpeg, &n) == 0);
+    CHECK(pf_exif_read(jpeg, n, &orient, when, sizeof when) == 0);
+    CHECK(orient == 1);
+    CHECK(wrap_app1(9, "2024:07:04 12:00:00", jpeg, sizeof jpeg, &n) == 0);
+    CHECK(pf_exif_read(jpeg, n, &orient, when, sizeof when) == 0);
+    CHECK(orient == 1);
+    CHECK(pf_exif_read(bare, sizeof bare, &orient, when, sizeof when) == 0);
+    CHECK(orient == 1);
+    CHECK(pf_exif_read(garbage, sizeof garbage, &orient, when, sizeof when) == -1);
+}
+
+static void test_jpeg_panel_pixel(const char *dir) {
+    char path[512];
+    uint8_t *rgb;
+    uint8_t *xrgb = NULL;
+    uint8_t *panel = NULL;
+    int w = 0, h = 0, stride = 0;
+    int i;
+    const uint8_t *px;
+    const uint8_t *outside;
+    snprintf(path, sizeof path, "%s/solid.jpg", dir);
+    rgb = (uint8_t *)malloc(100u * 50u * 3u);
+    CHECK(rgb != NULL);
+    if (!rgb) return;
+    for (i = 0; i < 100 * 50; i++) {
+        rgb[i * 3] = 255;
+        rgb[i * 3 + 1] = 0;
+        rgb[i * 3 + 2] = 0;
+    }
+    CHECK(pf_jpeg_encode_rgb(path, rgb, 100, 50, 95) == 0);
+    CHECK(pf_jpeg_decode_xrgb(path, 1280, 800, &xrgb, &w, &h, &stride) == 0);
+    CHECK(w == 100 && h == 50 && stride >= 400);
+    panel = (uint8_t *)calloc(1280u, 800u * 4u);
+    CHECK(panel != NULL);
+    if (xrgb && panel && w == 100 && h == 50) {
+        CHECK(pf_panel_place(xrgb, w, h, stride, 0, panel, 800 * 4) == 1);
+        /* 100x50 centred in 1280x800 starts at logical (590, 375).
+           The 270 map stores that pixel at panel (424, 590). */
+        px = panel + (size_t)590 * (size_t)(800 * 4) + (size_t)424 * 4u;
+        CHECK(px[2] >= 225 && px[0] <= 30 && px[1] <= 30 && px[3] == 0xff);
+        outside = panel + (size_t)589 * (size_t)(800 * 4) + (size_t)424 * 4u;
+        CHECK(outside[0] == 0 && outside[1] == 0 && outside[2] == 0 && outside[3] == 0);
+        CHECK(panel[0] == 0 && panel[1] == 0 && panel[2] == 0 && panel[3] == 0);
+    }
+    free(rgb);
+    free(xrgb);
+    free(panel);
+}
+
 void test_task2(int *n, int *fail) {
-    char dir[] = "/tmp/pf1007-task2-XXXXXX";
+    char dir[384];
+    if (pf_tmp_template(dir, sizeof dir, "pf1007-task2-XXXXXX") != 0) dir[0] = 0;
     g_n = n;
     g_fail = fail;
     if (!mkdtemp(dir)) {
@@ -1919,6 +2004,8 @@ void test_task2(int *n, int *fail) {
     test_gesture_hold();
     test_mt();
     test_prescale(dir);
+    test_exif_orient();
+    test_jpeg_panel_pixel(dir);
     test_worker(dir);
     test_backlight(dir);
 }

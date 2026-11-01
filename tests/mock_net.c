@@ -61,6 +61,32 @@ struct pf_mock {
     int ssl_ready;
 };
 
+/* Listen fds are closed from pf_mock_stop while the server threads poll them. */
+static int mock_stopping(const pf_mock *m) {
+    return __atomic_load_n(&m->stop, __ATOMIC_ACQUIRE);
+}
+
+static void mock_request_stop(pf_mock *m) {
+    __atomic_store_n(&m->stop, 1, __ATOMIC_RELEASE);
+}
+
+static int fd_load(int *fd) {
+    return __atomic_load_n(fd, __ATOMIC_ACQUIRE);
+}
+
+static void fd_store(int *fd, int v) {
+    __atomic_store_n(fd, v, __ATOMIC_RELEASE);
+}
+
+static void fd_close(int *fd) {
+    int cur = __atomic_exchange_n(fd, -1, __ATOMIC_ACQ_REL);
+    if (cur >= 0) close(cur);
+}
+
+static int hold_on(const pf_mock *m) {
+    return __atomic_load_n(&m->https_hold, __ATOMIC_ACQUIRE);
+}
+
 static void note_tid(pf_mock *m) {
     int t = (int)syscall(SYS_gettid);
     pthread_mutex_lock(&m->mu);
@@ -281,11 +307,13 @@ static void dns_udp_once(pf_mock *m) {
     uint8_t q[512], a[512];
     struct sockaddr_storage ss;
     socklen_t sl = sizeof ss;
-    int n, alen;
-    n = (int)recvfrom(m->dns_udp, q, sizeof q, 0, (struct sockaddr *)&ss, &sl);
+    int n, alen, fd;
+    fd = fd_load(&m->dns_udp);
+    if (fd < 0) return;
+    n = (int)recvfrom(fd, q, sizeof q, 0, (struct sockaddr *)&ss, &sl);
     if (n < 12) return;
     alen = dns_answer(q, n, a, sizeof a, NULL);
-    if (alen > 0) sendto(m->dns_udp, a, (size_t)alen, MSG_NOSIGNAL, (struct sockaddr *)&ss, sl);
+    if (alen > 0) sendto(fd, a, (size_t)alen, MSG_NOSIGNAL, (struct sockaddr *)&ss, sl);
 }
 
 static void dns_tcp_once(pf_mock *m, int fd) {
@@ -329,9 +357,11 @@ static void sntp_once(pf_mock *m) {
     struct sockaddr_storage ss;
     socklen_t sl = sizeof ss;
     pf_mock_opt opt;
-    int n;
+    int n, fd;
     uint32_t sec;
-    n = (int)recvfrom(m->sntp_udp, q, sizeof q, 0, (struct sockaddr *)&ss, &sl);
+    fd = fd_load(&m->sntp_udp);
+    if (fd < 0) return;
+    n = (int)recvfrom(fd, q, sizeof q, 0, (struct sockaddr *)&ss, &sl);
     if (n < 48) return;
     pthread_mutex_lock(&m->mu);
     opt = m->opt;
@@ -347,20 +377,24 @@ static void sntp_once(pf_mock *m) {
         wr32(r + 40, sec);
         r[47] = 1;
     }
-    sendto(m->sntp_udp, r, sizeof r, MSG_NOSIGNAL, (struct sockaddr *)&ss, sl);
+    sendto(fd, r, sizeof r, MSG_NOSIGNAL, (struct sockaddr *)&ss, sl);
 }
 
 static void *dns_thread(void *arg) {
     pf_mock *m = (pf_mock *)arg;
     note_tid(m);
-    while (!m->stop) {
+    while (!mock_stopping(m)) {
         struct pollfd p[3];
-        int pr;
-        p[0].fd = m->dns_udp;
+        int pr, udp, tcp, sntp;
+        udp = fd_load(&m->dns_udp);
+        tcp = fd_load(&m->dns_tcp);
+        sntp = fd_load(&m->sntp_udp);
+        if (udp < 0 || tcp < 0 || sntp < 0) break;
+        p[0].fd = udp;
         p[0].events = POLLIN;
-        p[1].fd = m->dns_tcp;
+        p[1].fd = tcp;
         p[1].events = POLLIN;
-        p[2].fd = m->sntp_udp;
+        p[2].fd = sntp;
         p[2].events = POLLIN;
         pr = poll(p, 3, 100);
         if (pr < 0) {
@@ -372,7 +406,7 @@ static void *dns_thread(void *arg) {
         if (p[1].revents & POLLIN) {
             struct sockaddr_in in;
             socklen_t sl = sizeof in;
-            int fd = accept(m->dns_tcp, (struct sockaddr *)&in, &sl);
+            int fd = accept(tcp, (struct sockaddr *)&in, &sl);
             if (fd >= 0) {
                 dns_tcp_once(m, fd);
                 close(fd);
@@ -392,7 +426,7 @@ static int bio_send(void *ctx, const unsigned char *buf, size_t len) {
     struct pollfd p;
     ssize_t n;
     int pr;
-    if (b->m->stop) return MBEDTLS_ERR_SSL_TIMEOUT;
+    if (mock_stopping(b->m)) return MBEDTLS_ERR_SSL_TIMEOUT;
     p.fd = b->fd;
     p.events = POLLOUT;
     pr = poll(&p, 1, 200);
@@ -409,7 +443,7 @@ static int bio_recv(void *ctx, unsigned char *buf, size_t len) {
     struct pollfd p;
     ssize_t n;
     int pr;
-    if (b->m->stop) return MBEDTLS_ERR_SSL_TIMEOUT;
+    if (mock_stopping(b->m)) return MBEDTLS_ERR_SSL_TIMEOUT;
     p.fd = b->fd;
     p.events = POLLIN;
     pr = poll(&p, 1, 200);
@@ -1092,7 +1126,7 @@ static void serve_fd(pf_mock *m, int fd) {
     for (;;) {
         char method[8], path[800];
         char *hdr = NULL, *body = NULL;
-        if (m->stop) break;
+        if (mock_stopping(m)) break;
         if (read_http(&ssl, &hdr, &body, method, path) != 0) break;
         {
             char *qmark = strchr(path, '?');
@@ -1118,19 +1152,21 @@ static void serve_fd(pf_mock *m, int fd) {
 static void *https_thread(void *arg) {
     pf_mock *m = (pf_mock *)arg;
     note_tid(m);
-    while (!m->stop) {
+    while (!mock_stopping(m)) {
         struct pollfd p;
         struct sockaddr_in in;
         socklen_t sl = sizeof in;
-        int fd;
-        if (m->https_hold) {
+        int fd, listen_fd;
+        if (hold_on(m)) {
             poll(NULL, 0, 100);
             continue;
         }
-        p.fd = m->https_fd;
+        listen_fd = fd_load(&m->https_fd);
+        if (listen_fd < 0) break;
+        p.fd = listen_fd;
         p.events = POLLIN;
         if (poll(&p, 1, 100) <= 0) continue;
-        fd = accept(m->https_fd, (struct sockaddr *)&in, &sl);
+        fd = accept(listen_fd, (struct sockaddr *)&in, &sl);
         if (fd < 0) continue;
         set_nb(fd);
         serve_fd(m, fd);
@@ -1381,18 +1417,19 @@ int pf_mock_start(pf_mock **out, const char *dir, const pf_mock_opt *opt) {
         return -1;
     }
     m->ssl_ready = 1;
-    m->dns_udp = bind_udp(0, &m->dns_port);
-    m->dns_tcp = bind_tcp(m->dns_port);
-    m->sntp_udp = bind_udp(0, &m->sntp_port);
-    m->https_fd = bind_tcp(0);
-    if (m->dns_udp < 0 || m->dns_tcp < 0 || m->sntp_udp < 0 || m->https_fd < 0) {
+    fd_store(&m->dns_udp, bind_udp(0, &m->dns_port));
+    fd_store(&m->dns_tcp, bind_tcp(m->dns_port));
+    fd_store(&m->sntp_udp, bind_udp(0, &m->sntp_port));
+    fd_store(&m->https_fd, bind_tcp(0));
+    if (fd_load(&m->dns_udp) < 0 || fd_load(&m->dns_tcp) < 0 || fd_load(&m->sntp_udp) < 0 ||
+        fd_load(&m->https_fd) < 0) {
         pf_mock_stop(m);
         return -1;
     }
     {
         struct sockaddr_in in;
         socklen_t sl = sizeof in;
-        if (getsockname(m->https_fd, (struct sockaddr *)&in, &sl) != 0) {
+        if (getsockname(fd_load(&m->https_fd), (struct sockaddr *)&in, &sl) != 0) {
             pf_mock_stop(m);
             return -1;
         }
@@ -1404,7 +1441,7 @@ int pf_mock_start(pf_mock **out, const char *dir, const pf_mock_opt *opt) {
     }
     m->dns_started = 1;
     if (pthread_create(&m->https_th, NULL, https_thread, m) != 0) {
-        m->stop = 1;
+        mock_request_stop(m);
         pf_mock_stop(m);
         return -1;
     }
@@ -1452,7 +1489,7 @@ void pf_mock_use_cert(pf_mock *m, int which) {
 
 void pf_mock_https_hold(pf_mock *m, int hold) {
     if (!m) return;
-    m->https_hold = hold ? 1 : 0;
+    __atomic_store_n(&m->https_hold, hold ? 1 : 0, __ATOMIC_RELEASE);
 }
 
 int pf_mock_https_port(const pf_mock *m) { return m ? m->https_port : 0; }
@@ -1510,12 +1547,10 @@ int pf_mock_socket_inodes(const pf_mock *m, unsigned long *out, int cap) {
     int fds[4];
     int i, n = 0;
     if (!m || !out || cap < 1) return 0;
-    pthread_mutex_lock((pthread_mutex_t *)&m->mu);
-    fds[0] = m->dns_udp;
-    fds[1] = m->dns_tcp;
-    fds[2] = m->sntp_udp;
-    fds[3] = m->https_fd;
-    pthread_mutex_unlock((pthread_mutex_t *)&m->mu);
+    fds[0] = fd_load((int *)&m->dns_udp);
+    fds[1] = fd_load((int *)&m->dns_tcp);
+    fds[2] = fd_load((int *)&m->sntp_udp);
+    fds[3] = fd_load((int *)&m->https_fd);
     for (i = 0; i < 4 && n < cap; i++) {
         struct stat st;
         if (fds[i] >= 0 && fstat(fds[i], &st) == 0) out[n++] = st.st_ino;
@@ -1536,23 +1571,11 @@ int pf_mock_tids(const pf_mock *m, int *out, int cap) {
 void pf_mock_stop(pf_mock *m) {
     int i;
     if (!m) return;
-    m->stop = 1;
-    if (m->https_fd >= 0) {
-        close(m->https_fd);
-        m->https_fd = -1;
-    }
-    if (m->dns_udp >= 0) {
-        close(m->dns_udp);
-        m->dns_udp = -1;
-    }
-    if (m->dns_tcp >= 0) {
-        close(m->dns_tcp);
-        m->dns_tcp = -1;
-    }
-    if (m->sntp_udp >= 0) {
-        close(m->sntp_udp);
-        m->sntp_udp = -1;
-    }
+    mock_request_stop(m);
+    fd_close(&m->https_fd);
+    fd_close(&m->dns_udp);
+    fd_close(&m->dns_tcp);
+    fd_close(&m->sntp_udp);
     if (m->dns_started) {
         pthread_join(m->dns_th, NULL);
         m->dns_started = 0;

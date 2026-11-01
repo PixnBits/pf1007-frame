@@ -21,6 +21,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <sys/wait.h>
+#include "tmp_sweep.h"
 
 static int *g_n;
 static int *g_fail;
@@ -98,7 +99,8 @@ static pf_slide_t *two_photos(void) {
 
 static void test_status_parse_missing(void) {
     pf_sync_file_t f;
-    char dir[] = "/tmp/pf1007-stmiss-XXXXXX";
+    char dir[384];
+    if (pf_tmp_template(dir, sizeof dir, "pf1007-stmiss-XXXXXX") != 0) dir[0] = 0;
     char path[256];
     CHECK(pf_sync_file_parse(NULL, 0, 1000, &f) == 0);
     CHECK(f.kind == PF_STATUS_MISSING);
@@ -231,7 +233,8 @@ static void test_status_parse_stale(void) {
 
 static void test_status_load_mtime_stale(void) {
     pf_sync_file_t f;
-    char dir[] = "/tmp/pf1007-stale-XXXXXX";
+    char dir[384];
+    if (pf_tmp_template(dir, sizeof dir, "pf1007-stale-XXXXXX") != 0) dir[0] = 0;
     char path[256];
     time_t now = 1700000000;
     struct timespec ts[2];
@@ -259,7 +262,8 @@ static void test_status_load_mtime_stale(void) {
 
 static void test_status_load_symlink(void) {
     pf_sync_file_t f;
-    char dir[] = "/tmp/pf1007-stlink-XXXXXX";
+    char dir[384];
+    if (pf_tmp_template(dir, sizeof dir, "pf1007-stlink-XXXXXX") != 0) dir[0] = 0;
     char real[256], path[256];
     if (!mkdtemp(dir)) {
         CHECK(0);
@@ -302,7 +306,8 @@ static void test_status_clamp_progress(void) {
 }
 
 static void test_synology_state_mode(void) {
-    char dir[] = "/tmp/pf1007-stmode-XXXXXX";
+    char dir[384];
+    if (pf_tmp_template(dir, sizeof dir, "pf1007-stmode-XXXXXX") != 0) dir[0] = 0;
     char photo[320], path[320], saved[512];
     struct stat st;
     pf_sync_file_t f;
@@ -485,7 +490,8 @@ static int copy_file(const char *src, const char *dst) {
 }
 
 static void test_status_lib_counts(void) {
-    char dir[] = "/tmp/pf1007-lib-XXXXXX";
+    char dir[384];
+    if (pf_tmp_template(dir, sizeof dir, "pf1007-lib-XXXXXX") != 0) dir[0] = 0;
     char path[320];
     pf_lib_counts_t c;
     FILE *idx;
@@ -606,7 +612,8 @@ static int exists_reg(const char *path) {
 }
 
 static void test_prescale_atomic_fail(void) {
-    char dir[] = "/tmp/pf1007-preatom-XXXXXX";
+    char dir[384];
+    if (pf_tmp_template(dir, sizeof dir, "pf1007-preatom-XXXXXX") != 0) dir[0] = 0;
     char src[320], js[320], land[320], tmp[340], body[256];
     if (!mkdtemp(dir)) {
         CHECK(0);
@@ -645,7 +652,8 @@ static void test_prescale_atomic_fail(void) {
 }
 
 static void test_prescale_heic_skip(void) {
-    char dir[] = "/tmp/pf1007-heic-XXXXXX";
+    char dir[384];
+    if (pf_tmp_template(dir, sizeof dir, "pf1007-heic-XXXXXX") != 0) dir[0] = 0;
     char sub[320], out[320], path[360];
     pf_prescale_job_t job;
     pf_prescale_job_result_t res;
@@ -718,7 +726,8 @@ static void test_prescale_job_timeout(void) {
 }
 
 static void test_prescale_job_fail(void) {
-    char dir[] = "/tmp/pf1007-prefail-XXXXXX";
+    char dir[384];
+    if (pf_tmp_template(dir, sizeof dir, "pf1007-prefail-XXXXXX") != 0) dir[0] = 0;
     char js[320], body[256];
     pf_prescale_job_t job;
     pf_prescale_job_result_t res;
@@ -766,7 +775,8 @@ static int cpu_in_list(const char *s, int cpu) {
 }
 
 static void test_prescale_limits(void) {
-    char dir[] = "/tmp/pf1007-prelim-XXXXXX";
+    char dir[384];
+    if (pf_tmp_template(dir, sizeof dir, "pf1007-prelim-XXXXXX") != 0) dir[0] = 0;
     char script[320], nicep[320], asp[320], cpus[320];
     char niceb[32], asb[64], cpub[64];
     pf_prescale_job_t job;
@@ -1005,7 +1015,8 @@ static void test_y2038_source_formats(void) {
 }
 
 static void test_y2038_roundtrip(void) {
-    char dir[] = "/tmp/pf1007-y2038-XXXXXX";
+    char dir[384];
+    if (pf_tmp_template(dir, sizeof dir, "pf1007-y2038-XXXXXX") != 0) dir[0] = 0;
     char photo[320], resolv[320], path[320], body[1024], got[1024], saved[512];
     const char *prev;
     pf_sy_cfg cfg;
