@@ -1875,6 +1875,8 @@ out:
     return rc;
 }
 
+int test_remove_ui(void);
+
 int pf_test_present(void) {
     int i, p, rot;
     static const char *btns[][2] = {
@@ -1918,6 +1920,7 @@ int pf_test_present(void) {
     }
     if (local_work_rows() != 0) goto fail;
     if (hold_device_screen() != 0) goto fail;
+    if (test_remove_ui() != 0) goto fail;
     close_disp();
     printf("present ok\n");
     return 0;

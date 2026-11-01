@@ -78,6 +78,7 @@ TEST_SRCS := tests/test_main.c tests/test_task2.c tests/test_task3.c tests/test_
 	tests/test_single.c tests/test_accel.c tests/test_source_photos.c
 SCREEN_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/pngwrite.c \
 	platform/headless.c platform/backlight.c platform/fb_present.c tests/test_present.c \
+	tests/test_remove_ui.c \
 	input/input.c input/mt.c $(PHOTO_SRCS) \
 	out/gen/standin_10.c platform/trace.c platform/rotate270.c tests/tmp_sweep.c
 SIM_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/sim_sdl.c \
@@ -99,6 +100,7 @@ ASAN_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/backlight
 	platform/touch_svc.c platform/fb_present.c platform/ready.c platform/supervise.c \
 	input/input.c input/mt.c $(PHOTO_SRCS) \
 	out/gen/placeholders.c out/gen/standin_10.c tests/test_touch_asan.c \
+	tests/test_remove_ui.c \
 	platform/trace.c platform/rotate270.c $(NET_SRCS) \
 	tests/test_net.c tests/test_sec.c tests/test_live_text.c tests/mock_net.c \
 	tests/fuzz_dns.c tests/fuzz_json.c tests/fuzz_url.c tests/fuzz_wpa.c \

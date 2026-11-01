@@ -12,6 +12,7 @@
 #include "config.h"
 #include "prescale.h"
 #include "prescale_run.h"
+#include "source_photos.h"
 #include "status.h"
 
 #include <ctype.h>
@@ -31,7 +32,7 @@
 
 #include "mbedtls/platform_util.h"
 
-enum { INDEX_CAP = 4096, PAGE_CAP = 100, JSON_CAP = 1024 * 1024, BACKOFF_CAP = 900 };
+enum { INDEX_CAP = 16384, PAGE_CAP = 100, JSON_CAP = 1024 * 1024, BACKOFF_CAP = 900 };
 
 /* Per-item body skip. Not a PF_SY_* state and not the API code 101.
    UNSUPPORTED is HEIC: not a failure and not a skip. */
@@ -732,6 +733,8 @@ static int component_ok(const char *name) {
     return 1;
 }
 
+/* Parents of the photo root are trusted and root-owned. This open does not
+   walk them. The photo index walker checks each component of its own path. */
 static int open_photo_dir(const char *dir) {
     if (!dir || !dir[0]) return -1;
     return open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -1053,6 +1056,20 @@ static int file_kind_fd(int fd) {
     return 0;
 }
 
+static void index_stored(const pf_sy_cfg *cfg, const char *stem, int with_images) {
+    static const char *suf[3] = {".land.jpg", ".port.jpg", ".json"};
+    int n = with_images ? 3 : 1;
+    int i;
+    if (!cfg || !stem || !stem[0] || !cfg->qc_id[0] || !cfg->photo_dir[0]) return;
+    for (i = 0; i < n; i++) {
+        char name[128];
+        int w = snprintf(name, sizeof name, "%s%s", stem, with_images ? suf[i] : ".json");
+        if (w < 0 || (size_t)w >= sizeof name) continue;
+        if (pf_source_photos_add(cfg->photo_dir, cfg->qc_id, name) != 0)
+            pf_logf("synology photo index failed");
+    }
+}
+
 static int publish_json_only(int sfd, int parent, const char *stem) {
     char name[128];
     int n = snprintf(name, sizeof name, "%s.json", stem);
@@ -1284,6 +1301,8 @@ static int download_one(pf_sy_cfg *cfg, pf_https *h, const char *sid, const item
         pf_logf("synology prescale failed");
         if (publish_json_only(sfd, dfd, stem) != 0)
             pf_prescale_mark_failed(cfg->photo_dir, stem, stem);
+        else
+            index_stored(cfg, stem, 0);
         close(sfd);
         clear_stage_fd(dfd, stage_name);
         close(dfd);
@@ -1297,6 +1316,7 @@ static int download_one(pf_sy_cfg *cfg, pf_https *h, const char *sid, const item
         close(dfd);
         return PF_SY_FAIL;
     }
+    index_stored(cfg, stem, 1);
     clear_stage_fd(dfd, stage_name);
     close(dfd);
     return PF_SY_OK;
@@ -1640,6 +1660,7 @@ static int sync_inner(pf_sy_cfg *cfg) {
                 continue;
             }
             if (nrows >= INDEX_CAP && !find_row(rows, nrows, page[i].id)) {
+                pf_logf("synology photo index full");
                 complete = 0;
                 break;
             }
@@ -1685,6 +1706,7 @@ static int sync_inner(pf_sy_cfg *cfg) {
                 pass_skips++;
                 if (!row) {
                     if (nrows >= INDEX_CAP) {
+                        pf_logf("synology photo index full");
                         complete = 0;
                         break;
                     }
@@ -1712,6 +1734,7 @@ static int sync_inner(pf_sy_cfg *cfg) {
             }
             if (!row) {
                 if (nrows >= INDEX_CAP) {
+                    pf_logf("synology photo index full");
                     complete = 0;
                     break;
                 }
@@ -1730,6 +1753,7 @@ static int sync_inner(pf_sy_cfg *cfg) {
         if (n_items < PAGE_CAP) break;
         offset += PAGE_CAP;
         if (offset >= INDEX_CAP) {
+            pf_logf("synology photo index full");
             complete = 0;
             break;
         }

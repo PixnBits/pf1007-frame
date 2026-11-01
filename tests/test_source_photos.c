@@ -103,6 +103,26 @@ static int is_link(const char *path) {
     return lstat(path, &st) == 0 && S_ISLNK(st.st_mode);
 }
 
+static int index_line(const char *photo, const char *id, const char *name) {
+    char path[768];
+    char want[320];
+    FILE *f;
+    char line[1024];
+    int w = snprintf(path, sizeof path, "%s/sources/index", photo);
+    int nw = snprintf(want, sizeof want, "%s\t%s\n", id, name);
+    if (w < 0 || (size_t)w >= sizeof path || nw < 0 || (size_t)nw >= sizeof want) return 0;
+    f = fopen(path, "rb");
+    if (!f) return 0;
+    while (fgets(line, sizeof line, f)) {
+        if (strcmp(line, want) == 0) {
+            fclose(f);
+            return 1;
+        }
+    }
+    fclose(f);
+    return 0;
+}
+
 static int index_has(const char *photo, const char *id) {
     char path[768];
     FILE *f;
@@ -425,10 +445,125 @@ void test_source_photos(int *n, int *fail) {
     CHECK(!index_has(photo, "drop0"));
     CHECK(pf_share_cache_read("drop0", line, sizeof line) != 0);
     expect_kept(photo);
+
+    CHECK(be_source_add_synology("mal", "viewer", "example-pass", "mal.local") == BE_OK);
+    CHECK(add_file(photo, "mal", "mal.dat", "mal") == 0);
+    snprintf(path, sizeof path, "%s/sources/mal/tombstone", photo);
+    CHECK(write_at(path, "not-a-tomb\n") == 0);
+    CHECK(be_init(cfg) == 0);
+    CHECK(pf_store_source_find("mal", NULL) == 0);
+    CHECK(spath(path, sizeof path, photo, "mal", "mal.dat") && same_text(path, "mal"));
+    snprintf(path, sizeof path, "%s/sources/mal/tombstone", photo);
+    CHECK(is_reg(path));
+    CHECK(pf_config_read("secrets/src-mal", line, sizeof line, NULL) == 0);
+    expect_kept(photo);
+
+    pf_source_photos_test_cap(2);
+    CHECK(be_source_add_synology("cap", "viewer", "example-pass", "cap.local") == BE_OK);
+    CHECK(add_file(photo, "cap", "c1.dat", "c1") == 0);
+    CHECK(add_file(photo, "cap", "c2.dat", "c2") == 0);
+    CHECK(add_file(photo, "cap", "c3.dat", "c3") == 0);
+    CHECK(be_source_remove("cap", 0) == BE_LIMIT);
+    CHECK(pf_store_source_find("cap", NULL) == 0);
+    snprintf(path, sizeof path, "%s/sources/cap/tombstone", photo);
+    CHECK(!is_reg(path));
+    CHECK(spath(path, sizeof path, photo, "cap", "c1.dat") && same_text(path, "c1"));
+    CHECK(spath(path, sizeof path, photo, "cap", "c3.dat") && same_text(path, "c3"));
+    pf_source_photos_test_cap(0);
+    expect_kept(photo);
+
+    CHECK(be_source_add_synology("o1", "viewer", "example-pass", "o1.local") == BE_OK);
+    CHECK(be_source_add_synology("o2", "viewer", "example-pass", "o2.local") == BE_OK);
+    CHECK(add_file(photo, "o1", "same.jpg", "same-o1") == 0);
+    CHECK(add_file(photo, "o2", "other.dat", "other") == 0);
+    CHECK(spath(path, sizeof path, photo, "o2", "same.jpg"));
+    CHECK(write_at(path, "same-o2") == 0);
+    CHECK(be_source_remove("o1", 0) == BE_OK);
+    CHECK(spath(path, sizeof path, photo, "o1", "same.jpg") && !is_reg(path));
+    CHECK(spath(path, sizeof path, photo, "o2", "same.jpg") && !is_reg(path));
+    CHECK(spath(path, sizeof path, photo, "o2", "other.dat") && same_text(path, "other"));
+    expect_kept(photo);
+
+    {
+        int n0 = 0, n1 = 0;
+        uint64_t b0 = 0, b1 = 0;
+        CHECK(pf_dir_usage(photo, &n0, &b0) == 0);
+        CHECK(be_source_add_synology("e2e", "viewer", "example-pass", "e2e.local") == BE_OK);
+        CHECK(be_source_fetch_store("e2e", "pic") == BE_OK);
+        CHECK(pf_dir_usage(photo, &n1, &b1) == 0);
+        CHECK(n1 == n0 + 1);
+        CHECK(b1 > b0);
+        CHECK(spath(path, sizeof path, photo, "e2e", "pic.land.jpg") && is_reg(path));
+        CHECK(spath(path, sizeof path, photo, "e2e", "pic.port.jpg") && is_reg(path));
+        CHECK(spath(path, sizeof path, photo, "e2e", "pic.json") && is_reg(path));
+        CHECK(be_source_drop("e2e", 0) == BE_OK);
+        CHECK(spath(path, sizeof path, photo, "e2e", "pic.land.jpg") && !is_reg(path));
+        CHECK(spath(path, sizeof path, photo, "e2e", "pic.port.jpg") && !is_reg(path));
+        CHECK(spath(path, sizeof path, photo, "e2e", "pic.json") && !is_reg(path));
+        CHECK(pf_dir_usage(photo, &n1, &b1) == 0);
+        CHECK(n1 == n0);
+        CHECK(b1 == b0);
+        CHECK(pf_store_source_find("e2e", NULL) != 0);
+    }
+
+    CHECK(be_source_add_synology("e2k", "viewer", "example-pass", "e2k.local") == BE_OK);
+    CHECK(be_source_fetch_store("e2k", "keepic") == BE_OK);
+    CHECK(be_source_drop("e2k", 1) == BE_OK);
+    CHECK(spath(path, sizeof path, photo, "e2k", "keepic.land.jpg") && is_reg(path));
+    CHECK(index_line(photo, "kept", "keepic.land.jpg"));
+    CHECK(index_has(photo, "e2k"));
+    CHECK(pf_store_source_find("e2k", NULL) != 0);
+
+    CHECK(be_source_add_synology("syflat", "viewer", "example-pass", "sy.local") == BE_OK);
+    CHECK(pf_source_photos_add(photo, "syflat", "syflat.land.jpg") == 0);
+    CHECK(pf_source_photos_add(photo, "syflat", "syflat.port.jpg") == 0);
+    CHECK(pf_source_photos_add(photo, "syflat", "syflat.json") == 0);
+    snprintf(path, sizeof path, "%s/syflat.land.jpg", photo);
+    CHECK(write_at(path, "flat-land") == 0);
+    snprintf(path, sizeof path, "%s/syflat.port.jpg", photo);
+    CHECK(write_at(path, "flat-port") == 0);
+    snprintf(path, sizeof path, "%s/syflat.json", photo);
+    CHECK(write_at(path, "{\"file\":\"syflat\"}") == 0);
+    CHECK(be_source_remove("syflat", 0) == BE_OK);
+    snprintf(path, sizeof path, "%s/syflat.land.jpg", photo);
+    CHECK(!is_reg(path));
+    snprintf(path, sizeof path, "%s/syflat.port.jpg", photo);
+    CHECK(!is_reg(path));
+    snprintf(path, sizeof path, "%s/syflat.json", photo);
+    CHECK(!is_reg(path));
+    snprintf(path, sizeof path, "%s/top.dat", photo);
+    CHECK(same_text(path, TOP));
+
+    CHECK(be_source_add_synology("sec1", "viewer", "example-pass", "sec1.local") == BE_OK);
+    CHECK(pf_share_secret_write("secrets/synology.conf",
+                                 "https://sec1.quickconnect.to/mo/sharing/AbCdEf", "pw") == 0);
+    CHECK(pf_share_secret_write("secrets/synology-sec1.conf",
+                                 "https://sec1.quickconnect.to/mo/sharing/AbCdEf", "pw") == 0);
+    CHECK(add_file(photo, "sec1", "sec.dat", "sec") == 0);
+    pf_source_photos_test_stop(1);
+    CHECK(be_source_drop("sec1", 0) == BE_OK);
+    CHECK(pf_config_read("secrets/synology.conf", line, sizeof line, NULL) != 0);
+    CHECK(pf_config_read("secrets/synology-sec1.conf", line, sizeof line, NULL) != 0);
+    CHECK(pf_config_read("secrets/src-sec1", line, sizeof line, NULL) != 0);
+    CHECK(pf_store_source_find("sec1", NULL) == 0);
+    CHECK(spath(path, sizeof path, photo, "sec1", "sec.dat") && same_text(path, "sec"));
+    snprintf(path, sizeof path, "%s/sources/sec1/tombstone", photo);
+    CHECK(is_reg(path));
+    pf_source_photos_test_stop(0);
+    CHECK(be_init(cfg) == 0);
+    CHECK(spath(path, sizeof path, photo, "sec1", "sec.dat") && !is_reg(path));
+    snprintf(path, sizeof path, "%s/sources/sec1/tombstone", photo);
+    CHECK(!is_reg(path));
+    CHECK(pf_store_source_find("sec1", NULL) != 0);
+    CHECK(pf_config_read("secrets/synology.conf", line, sizeof line, NULL) != 0);
+    CHECK(pf_config_read("secrets/synology-sec1.conf", line, sizeof line, NULL) != 0);
+    CHECK(pf_config_read("secrets/src-sec1", line, sizeof line, NULL) != 0);
+    expect_kept(photo);
     (void)keep;
 
 done:
     pf_source_photos_test_stop(0);
+    pf_source_photos_test_cap(0);
     pf_source_photos_bind_show(NULL);
     if (sh) pf_show_close(sh);
 }

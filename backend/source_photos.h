@@ -2,8 +2,10 @@
 #define PF_SOURCE_PHOTOS_H
 
 /* Image files for one source live in <photo>/sources/<id>/.
+   A fetcher may also store the same component in the photo root.
    <photo>/sources/index lists "id<TAB>name" lines. name is one component.
-   The id "kept" is a reference that remove does not delete. */
+   The id "kept" is a reference that remove does not delete.
+   A tombstone begins with PFSP, version 1, and the source id. */
 
 struct pf_show;
 
@@ -11,12 +13,17 @@ struct pf_show;
 int pf_source_photos_add(const char *photo_dir, const char *id, const char *name);
 /* Record name as a kept photo. The file is not unlinked for another source. */
 int pf_source_photos_keep(const char *photo_dir, const char *name);
+/* Mark every indexed name of id as kept. 0 when there is no photo dir. */
+int pf_source_photos_keep_source(const char *id);
 /* 1 when any index line names this component. */
 int pf_source_photos_named(const char *photo_dir, const char *name);
 
-/* Delete id's files. 0 done, 1 paused for a later init, -1 before a tombstone. */
+/* Delete id's files. 0 done, 1 paused for a later init,
+   -1 before a durable tombstone, -2 when the name table is full. */
 int pf_source_photos_remove(const char *id);
-/* Finish a tombstone left by an interrupted remove. */
+/* Finish a valid tombstone left by an interrupted remove.
+   The hook, when set, performs the full source drop for that id. */
+void pf_source_photos_set_recover(void (*fn)(const char *id));
 void pf_source_photos_recover(void);
 
 /* The open show drops landscape paths as soon as the index loses them.
@@ -27,6 +34,8 @@ void pf_source_photos_bind_show(struct pf_show *sh);
 /* 0 off. 1 returns after the tombstone is durable. 2 returns after the
    first exclusive unlink. The frame build has no hook. */
 void pf_source_photos_test_stop(int phase);
+/* 0 restores the build cap. A smaller positive value is the test cap. */
+void pf_source_photos_test_cap(int n);
 #endif
 
 #endif

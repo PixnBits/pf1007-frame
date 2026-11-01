@@ -6411,6 +6411,7 @@ done:
 #undef ACHECK
 
 void test_source_photos(int *n, int *fail);
+int test_remove_ui(void);
 
 int main(void) {
     int sec_n = 0, sec_fail = 0;
@@ -6692,6 +6693,10 @@ int main(void) {
     }
     if (g_fail) {
         fprintf(stderr, "asan touch %d failures\n", g_fail);
+        return 1;
+    }
+    if (test_remove_ui() != 0) {
+        fprintf(stderr, "remove ui failed\n");
         return 1;
     }
     printf("asan touch ok\n");

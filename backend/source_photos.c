@@ -18,30 +18,42 @@
 
 /* Crash order: durable tombstone (fsync file and directory), atomic index
    rewrite, drop the open show, unlink exclusive regular files, fsync,
-   remove the tombstone, fsync again. A tombstone still present on init
-   finishes from the index rewrite. */
+   remove the tombstone, fsync again. A valid tombstone still present on
+   init finishes the full source drop. The first tombstone line is
+   PFSP, version 1, and the source id. A file that does not match is
+   logged and is not used to delete photos. */
 
 #define INDEX_MAX (1u << 20)
-#define NAME_CAP 4096
+#define NAME_CAP 16384
 
 struct name_slot {
     char name[241];
 };
 
 static struct pf_show *g_show;
+static void (*g_recover_fn)(const char *id);
 
 #ifdef PF_TEST
 static int g_stop;
+static int g_name_cap = NAME_CAP;
 
 void pf_source_photos_test_stop(int phase) { g_stop = phase; }
 
+void pf_source_photos_test_cap(int n) {
+    g_name_cap = (n > 0 && n <= NAME_CAP) ? n : NAME_CAP;
+}
+
 static int paused(int phase, int allow) { return allow && g_stop == phase; }
+
+static int name_limit(void) { return g_name_cap; }
 #else
 static int paused(int phase, int allow) {
     (void)phase;
     (void)allow;
     return 0;
 }
+
+static int name_limit(void) { return NAME_CAP; }
 #endif
 
 void pf_source_photos_bind_show(struct pf_show *sh) { g_show = sh; }
@@ -91,7 +103,7 @@ static int name_push(struct name_slot *names, int *n, const char *s, size_t len)
     for (i = 0; i < *n; i++) {
         if (strlen(names[i].name) == len && memcmp(names[i].name, s, len) == 0) return 0;
     }
-    if (*n >= NAME_CAP) return -1;
+    if (*n >= name_limit()) return -2;
     memcpy(names[*n].name, s, len);
     names[*n].name[len] = 0;
     (*n)++;
@@ -247,7 +259,7 @@ static int split_index(const char *buf, size_t len, const char *id, char **keep,
                 size_t nlen = rec_end - (tab_at + 1);
                 if (name_push(names, nnames, nm, nlen) < 0) {
                     free(out);
-                    return -1;
+                    return -2;
                 }
             }
         }
@@ -266,21 +278,38 @@ static int split_index(const char *buf, size_t len, const char *id, char **keep,
     return 0;
 }
 
-static int take_tomb_names(const char *buf, size_t len, struct name_slot *names, int *nnames) {
+/* 1 names applied. -1 malformed, and names pushed from this file are not
+   meaningful. -2 the name table is full. */
+static int take_tomb_names(const char *buf, size_t len, const char *id, struct name_slot *names,
+                           int *nnames) {
     size_t i = 0;
-    if (!buf || !len) return 0;
+    int line_no = 0;
+    char expect[80];
+    int ew;
+    if (!buf || !len || !id) return -1;
+    ew = snprintf(expect, sizeof expect, "PFSP\t1\t%s", id);
+    if (ew < 0 || (size_t)ew >= sizeof expect) return -1;
     while (i < len) {
         size_t start = i;
-        while (i < len && buf[i] != '\n' && buf[i] != '\0') i++;
-        if (i < len && buf[i] == '\0') {
-            while (i < len && buf[i] != '\n') i++;
-            if (i < len && buf[i] == '\n') i++;
-            continue;
+        int saw_nul = 0;
+        while (i < len && buf[i] != '\n') {
+            if (buf[i] == '\0') saw_nul = 1;
+            i++;
         }
-        if (name_push(names, nnames, buf + start, i - start) < 0) return -1;
+        if (saw_nul) return -1;
+        if (line_no == 0) {
+            if (i - start != (size_t)ew || memcmp(buf + start, expect, (size_t)ew) != 0) return -1;
+        } else if (i > start) {
+            int np;
+            if (!component_ok_n(buf + start, i - start)) return -1;
+            np = name_push(names, nnames, buf + start, i - start);
+            if (np < 0) return -2;
+        }
+        line_no++;
         if (i < len && buf[i] == '\n') i++;
     }
-    return 0;
+    if (line_no < 1) return -1;
+    return 1;
 }
 
 static int index_names(const char *buf, size_t len, const char *name) {
@@ -356,15 +385,23 @@ static void drop_show(const char *photo, const char *id, const struct name_slot 
     free(storage);
 }
 
-static int tomb_text(const struct name_slot *names, int nnames, char **out, size_t *out_len) {
-    size_t cap = (size_t)nnames * 242u + 1u;
+static int tomb_text(const char *id, const struct name_slot *names, int nnames, char **out,
+                     size_t *out_len) {
+    size_t cap = 80u + (size_t)nnames * 242u + 1u;
     char *buf;
     size_t used = 0;
     int i;
+    int w;
     buf = (char *)malloc(cap);
     if (!buf) return -1;
+    w = snprintf(buf, cap, "PFSP\t1\t%s\n", id);
+    if (w < 0 || (size_t)w >= cap) {
+        free(buf);
+        return -1;
+    }
+    used = (size_t)w;
     for (i = 0; i < nnames; i++) {
-        int w = snprintf(buf + used, cap - used, "%s\n", names[i].name);
+        w = snprintf(buf + used, cap - used, "%s\n", names[i].name);
         if (w < 0 || (size_t)w >= cap - used) {
             free(buf);
             return -1;
@@ -387,7 +424,43 @@ static int unlink_tombstone(int src_fd) {
     return 0;
 }
 
-static int finish_id(const char *photo, int sources_fd, const char *id, int allow_stop) {
+/* ref == 0: the name is not on any index line. Drop leftover copies in
+   other source directories. The share check itself stays the component name. */
+static int unlink_other_sources(int sources_fd, const char *skip_id, const char *name) {
+    int dupfd;
+    DIR *dir;
+    struct dirent *de;
+    dupfd = dup(sources_fd);
+    if (dupfd < 0) return -1;
+    dir = fdopendir(dupfd);
+    if (!dir) {
+        close(dupfd);
+        return -1;
+    }
+    while ((de = readdir(dir)) != NULL) {
+        int fd;
+        int ur;
+        if (!id_ok(de->d_name)) continue;
+        if (skip_id && strcmp(de->d_name, skip_id) == 0) continue;
+        fd = openat(sources_fd, de->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (fd < 0) {
+            if (errno == ENOENT || errno == ELOOP || errno == ENOTDIR) continue;
+            closedir(dir);
+            return -1;
+        }
+        ur = unlink_owned(fd, name);
+        close(fd);
+        if (ur < 0) {
+            closedir(dir);
+            return -1;
+        }
+    }
+    closedir(dir);
+    return 0;
+}
+
+static int finish_id(const char *photo, int photo_fd, int sources_fd, const char *id,
+                     int allow_stop) {
     int src_fd = -1;
     int rc = -1;
     int have_tomb = 0;
@@ -410,9 +483,15 @@ static int finish_id(const char *photo, int sources_fd, const char *id, int allo
     if (!component_ok(id)) goto done;
     src_fd = openat(sources_fd, id, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (src_fd < 0) {
+        int sr;
         if (errno != ENOENT) goto done;
         if (load_index(sources_fd, &index_buf, &index_len) != 0) goto done;
-        if (split_index(index_buf, index_len, id, &keep, &keep_len, names, &nnames) != 0) goto done;
+        sr = split_index(index_buf, index_len, id, &keep, &keep_len, names, &nnames);
+        if (sr == -2) {
+            rc = -2;
+            goto done;
+        }
+        if (sr != 0) goto done;
         if (write_replace(sources_fd, "index", "index.tmp", keep, keep_len) != 0) goto done;
         rc = 0;
         goto done;
@@ -424,10 +503,38 @@ static int finish_id(const char *photo, int sources_fd, const char *id, int allo
         goto done;
     }
     if (load_index(sources_fd, &index_buf, &index_len) != 0) goto done;
-    if (split_index(index_buf, index_len, id, &keep, &keep_len, names, &nnames) != 0) goto done;
+    {
+        int sr = split_index(index_buf, index_len, id, &keep, &keep_len, names, &nnames);
+        if (sr == -2) {
+            rc = -2;
+            goto done;
+        }
+        if (sr != 0) goto done;
+    }
     if (have_tomb) {
+        int n_index = nnames;
+        int tr;
         if (read_at(src_fd, "tombstone", &tbuf, &tlen) != 0) goto done;
-        if (take_tomb_names(tbuf, tlen, names, &nnames) != 0) goto done;
+        tr = take_tomb_names(tbuf, tlen, id, names, &nnames);
+        if (tr == -2) {
+            rc = -2;
+            goto done;
+        }
+        if (tr != 1) {
+            fprintf(stderr, "pf1007: source tombstone rejected\n");
+            nnames = n_index;
+            if (!allow_stop) {
+                rc = -1;
+                goto done;
+            }
+            /* A removal replaces a bad marker from the index. Names that
+               exist only in the bad file are not deleted. */
+            if (unlink_tombstone(src_fd) != 0 || fsync_fd(src_fd) != 0) {
+                rc = -1;
+                goto done;
+            }
+            have_tomb = 0;
+        }
     }
     if (nnames == 0) {
         if (write_replace(sources_fd, "index", "index.tmp", keep, keep_len) != 0) {
@@ -444,7 +551,7 @@ static int finish_id(const char *photo, int sources_fd, const char *id, int allo
         goto done;
     }
     if (!have_tomb) {
-        if (tomb_text(names, nnames, &body, &body_len) != 0) goto done;
+        if (tomb_text(id, names, nnames, &body, &body_len) != 0) goto done;
         if (write_replace(src_fd, "tombstone", "tombstone.tmp", body, body_len) != 0) goto done;
         have_tomb = 1;
     }
@@ -483,6 +590,18 @@ static int finish_id(const char *photo, int sources_fd, const char *id, int allo
             rc = 1;
             goto done;
         }
+        {
+            int root = unlink_owned(photo_fd, names[i].name);
+            if (root < 0) {
+                rc = 1;
+                goto done;
+            }
+            if (root == 0) ur = 0;
+        }
+        if (unlink_other_sources(sources_fd, id, names[i].name) != 0) {
+            rc = 1;
+            goto done;
+        }
         if (ur == 0 && paused(2, allow_stop)) {
             stopped = 1;
             break;
@@ -502,6 +621,7 @@ static int finish_id(const char *photo, int sources_fd, const char *id, int allo
     }
     rc = 0;
 done:
+    if (rc == -2) fprintf(stderr, "pf1007: remove stopped, photo list is full\n");
     free(body);
     free(tbuf);
     free(keep);
@@ -511,11 +631,65 @@ done:
     return rc;
 }
 
+/* Every component is opened with O_NOFOLLOW|O_DIRECTORY, from / or the
+   working directory. A symlink anywhere in the path fails closed. */
+static int open_dir_walk(const char *path) {
+    int fd;
+    const char *p;
+    if (!path || !path[0]) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (path[0] == '/') {
+        fd = open("/", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        p = path + 1;
+    } else {
+        fd = open(".", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        p = path;
+    }
+    if (fd < 0) return -1;
+    while (*p) {
+        char comp[256];
+        size_t n = 0;
+        int next;
+        int err;
+        while (*p == '/') p++;
+        if (!*p) break;
+        while (p[n] && p[n] != '/') {
+            if (n + 1 >= sizeof comp) {
+                close(fd);
+                errno = ENAMETOOLONG;
+                return -1;
+            }
+            comp[n] = p[n];
+            n++;
+        }
+        comp[n] = 0;
+        p += n;
+        if (n == 1 && comp[0] == '.') continue;
+        if (n == 2 && comp[0] == '.' && comp[1] == '.') {
+            close(fd);
+            errno = EPERM;
+            return -1;
+        }
+        next = openat(fd, comp, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (next < 0) {
+            err = errno;
+            close(fd);
+            errno = err;
+            return -1;
+        }
+        close(fd);
+        fd = next;
+    }
+    return fd;
+}
+
 static int open_photo(char *photo, size_t n, int *photo_fd, int *sources_fd) {
     *photo_fd = -1;
     *sources_fd = -1;
     if (pf_config_resolve_photo_dir(NULL, photo, n) != 0) return -1;
-    *photo_fd = open(photo, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    *photo_fd = open_dir_walk(photo);
     if (*photo_fd < 0) return errno == ENOENT ? 0 : -1;
     *sources_fd = openat(*photo_fd, "sources", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (*sources_fd < 0) {
@@ -536,11 +710,31 @@ int pf_source_photos_remove(const char *id) {
     if (!id_ok(id) || strcmp(id, "kept") == 0) return 0;
     opened = open_photo(photo, sizeof photo, &photo_fd, &sources_fd);
     if (opened <= 0) return opened;
-    rc = finish_id(photo, sources_fd, id, 1);
+    rc = finish_id(photo, photo_fd, sources_fd, id, 1);
     close(sources_fd);
     close(photo_fd);
     return rc;
 }
+
+static int tomb_acceptable(int src_fd, const char *id) {
+    char *buf = NULL;
+    size_t len = 0;
+    struct name_slot *names;
+    int nnames = 0;
+    int tr;
+    if (read_at(src_fd, "tombstone", &buf, &len) != 0) return -1;
+    names = (struct name_slot *)calloc(NAME_CAP, sizeof *names);
+    if (!names) {
+        free(buf);
+        return -1;
+    }
+    tr = take_tomb_names(buf, len, id, names, &nnames);
+    free(names);
+    free(buf);
+    return tr;
+}
+
+void pf_source_photos_set_recover(void (*fn)(const char *id)) { g_recover_fn = fn; }
 
 void pf_source_photos_recover(void) {
     char photo[512];
@@ -577,9 +771,26 @@ void pf_source_photos_recover(void) {
         src = openat(sources_fd, id, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         if (src < 0) continue;
         rc = fstatat(src, "tombstone", &st, AT_SYMLINK_NOFOLLOW);
+        if (rc != 0 || !S_ISREG(st.st_mode)) {
+            close(src);
+            continue;
+        }
+        rc = tomb_acceptable(src, id);
         close(src);
-        if (rc != 0 || !S_ISREG(st.st_mode)) continue;
-        if (finish_id(photo, sources_fd, id, 0) == 0) pf_store_source_remove(id);
+        if (rc == -2) {
+            fprintf(stderr, "pf1007: remove stopped, photo list is full\n");
+            continue;
+        }
+        if (rc != 1) {
+            fprintf(stderr, "pf1007: source tombstone rejected\n");
+            continue;
+        }
+        fprintf(stderr, "pf1007: source recovery %s\n", id);
+        if (g_recover_fn) {
+            g_recover_fn(id);
+            continue;
+        }
+        if (finish_id(photo, photo_fd, sources_fd, id, 0) == 0) pf_store_source_remove(id);
     }
     closedir(dir);
     close(sources_fd);
@@ -622,7 +833,7 @@ int pf_source_photos_add(const char *photo_dir, const char *id, const char *name
     int need_nl;
     size_t out_len;
     if (!photo_dir || !photo_dir[0] || !id_ok(id) || !component_ok(name)) return -1;
-    photo_fd = open(photo_dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    photo_fd = open_dir_walk(photo_dir);
     if (photo_fd < 0) goto out;
     sources_fd = ensure_subdir(photo_fd, "sources");
     if (sources_fd < 0) goto out;
@@ -660,6 +871,43 @@ int pf_source_photos_keep(const char *photo_dir, const char *name) {
     return pf_source_photos_add(photo_dir, "kept", name);
 }
 
+int pf_source_photos_keep_source(const char *id) {
+    char photo[512];
+    int photo_fd = -1;
+    int sources_fd = -1;
+    char *buf = NULL;
+    size_t len = 0;
+    char *keep = NULL;
+    size_t keep_len = 0;
+    struct name_slot *names = NULL;
+    int nnames = 0;
+    int opened;
+    int i;
+    int rc = -1;
+    if (!id_ok(id) || strcmp(id, "kept") == 0) return 0;
+    opened = open_photo(photo, sizeof photo, &photo_fd, &sources_fd);
+    if (opened == 0) return 0;
+    if (opened < 0) return -1;
+    names = (struct name_slot *)calloc(NAME_CAP, sizeof *names);
+    if (!names) goto out;
+    if (load_index(sources_fd, &buf, &len) != 0) goto out;
+    if (split_index(buf, len, id, &keep, &keep_len, names, &nnames) != 0) goto out;
+    rc = 0;
+    for (i = 0; i < nnames; i++) {
+        if (pf_source_photos_keep(photo, names[i].name) != 0) {
+            rc = -1;
+            break;
+        }
+    }
+out:
+    free(names);
+    free(keep);
+    free(buf);
+    if (sources_fd >= 0) close(sources_fd);
+    if (photo_fd >= 0) close(photo_fd);
+    return rc;
+}
+
 int pf_source_photos_named(const char *photo_dir, const char *name) {
     int photo_fd = -1;
     int sources_fd = -1;
@@ -667,7 +915,7 @@ int pf_source_photos_named(const char *photo_dir, const char *name) {
     size_t len = 0;
     int hit = 0;
     if (!photo_dir || !photo_dir[0] || !component_ok(name)) return 0;
-    photo_fd = open(photo_dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    photo_fd = open_dir_walk(photo_dir);
     if (photo_fd < 0) return 0;
     sources_fd = openat(photo_fd, "sources", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (sources_fd < 0) {

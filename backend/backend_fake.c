@@ -17,6 +17,11 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/stat.h>
+
+static void fake_recover(const char *id);
 
 static void source_script_reset(void);
 
@@ -95,6 +100,7 @@ static void script_defaults(void) {
 }
 
 int be_init(const char *dir) {
+    pf_source_photos_set_recover(fake_recover);
     pf_store_init(dir);
     load_wifi();
     script_defaults();
@@ -367,6 +373,40 @@ be_status_t be_source_add_synology(const char *qc_id, const char *account,
     return BE_OK;
 }
 
+static int write_new(const char *path, const char *data) {
+    size_t n = strlen(data);
+    int fd = open(path, O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) return -1;
+    if (write(fd, data, n) != (ssize_t)n) {
+        close(fd);
+        return -1;
+    }
+    return close(fd) == 0 ? 0 : -1;
+}
+
+be_status_t be_source_fetch_store(const char *id, const char *stem) {
+    char photo[512];
+    char path[768];
+    static const char *suf[3] = {".land.jpg", ".port.jpg", ".json"};
+    static const char *body[3] = {"land-bytes", "port-bytes", "{\"file\":\"fetched\"}"};
+    int i;
+    if (!id || !id[0] || !stem || !stem[0]) return BE_BAD_INPUT;
+    if (strchr(stem, '/') || strchr(stem, '\\') || strcmp(stem, ".") == 0 || strcmp(stem, "..") == 0)
+        return BE_BAD_INPUT;
+    if (pf_store_source_find(id, NULL) != 0) return BE_NOT_FOUND;
+    if (pf_config_resolve_photo_dir(NULL, photo, sizeof photo) != 0) return BE_ERR;
+    for (i = 0; i < 3; i++) {
+        char name[160];
+        int w = snprintf(name, sizeof name, "%s%s", stem, suf[i]);
+        if (w < 0 || (size_t)w >= sizeof name) return BE_ERR;
+        if (pf_source_photos_add(photo, id, name) != 0) return BE_ERR;
+        w = snprintf(path, sizeof path, "%s/sources/%s/%s", photo, id, name);
+        if (w < 0 || (size_t)w >= sizeof path) return BE_ERR;
+        if (write_new(path, body[i]) != 0) return BE_ERR;
+    }
+    return BE_OK;
+}
+
 be_status_t be_source_check(const char *id) {
     if (!id || !id[0]) return BE_BAD_INPUT;
     if (pf_store_source_find(id, NULL) != 0) return BE_NOT_FOUND;
@@ -380,12 +420,14 @@ be_status_t be_source_remove(const char *id, int keep_photos) {
     if (pf_store_source_find(id, &s) != 0) return BE_NOT_FOUND;
     pf_store_secret_del("src", id);
     if (keep_photos) {
+        if (pf_source_photos_keep_source(id) != 0) return BE_ERR;
         s.keep_photos = 1;
         if (pf_store_source_upsert(&s) != 0) return BE_ERR;
         return BE_OK;
     }
     {
         int pr = pf_source_photos_remove(id);
+        if (pr == -2) return BE_LIMIT;
         if (pr < 0) return BE_ERR;
         if (pr > 0) return BE_OK;
     }
@@ -769,48 +811,42 @@ static int promote_next(void) {
     return 0;
 }
 
-be_status_t be_source_drop(const char *id, int keep_photos) {
-#ifdef PF_SOURCE_LIVE
-    if (g_use_live) return pf_source_live_drop(id, keep_photos);
-#endif
+static void scrub_source_secrets(const char *id, int *owns_out, int *wiped_out) {
     char pid[64];
     char rel[192];
-    char crel[128];
-    char safe[64];
-    size_t i = 0;
-    const char *p;
     int owns = 0;
     int wiped = 0;
-    int rc;
-    if (!id || !id[0]) return BE_BAD_INPUT;
-    if (pf_store_source_find(id, NULL) != 0) return BE_NOT_FOUND;
-    if (!keep_photos) {
-        int pr = pf_source_photos_remove(id);
-        if (pr < 0) return BE_ERR;
-        if (pr > 0) return BE_OK;
-    }
-    rc = primary_id(pid, sizeof pid);
+    int rc = primary_id(pid, sizeof pid);
     if (rc == -2) {
         fprintf(stderr, "pf1007: source secret refused\n");
         pf_config_remove("secrets/synology.conf");
         wiped = 1;
         rc = -1;
     }
-    if (rc == 0 && strcmp(pid, id) == 0) owns = 1;
-    if (pf_store_source_remove(id) != 0) return BE_ERR;
-    if (owns) pf_config_remove("secrets/synology.conf");
+    if (rc == 0 && id && strcmp(pid, id) == 0) {
+        owns = 1;
+        pf_config_remove("secrets/synology.conf");
+    }
     id_file(rel, sizeof rel, id);
     pf_config_remove(rel);
     pf_store_secret_del("src", id);
-    {
-        int s;
-        for (s = 0; s < SRC_CAP; s++) {
-            if (g_meta[s].used && strcmp(g_meta[s].id, id) == 0)
-                memset(&g_meta[s], 0, sizeof g_meta[s]);
-        }
+    if (owns_out) *owns_out = owns;
+    if (wiped_out) *wiped_out = wiped;
+}
+
+static void clear_meta_id(const char *id) {
+    int s;
+    for (s = 0; s < SRC_CAP; s++) {
+        if (g_meta[s].used && strcmp(g_meta[s].id, id) == 0)
+            memset(&g_meta[s], 0, sizeof g_meta[s]);
     }
-    if (owns || wiped) promote_next();
-    p = id;
+}
+
+static void cache_mark(const char *id, int keep_photos) {
+    char crel[128];
+    char safe[64];
+    size_t i = 0;
+    const char *p = id ? id : "";
     for (; *p && i + 1 < sizeof safe; p++) {
         char c = *p;
         int ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
@@ -821,7 +857,58 @@ be_status_t be_source_drop(const char *id, int keep_photos) {
     snprintf(crel, sizeof crel, "cache/%s", safe);
     if (keep_photos) pf_share_cache_write(id, "kept\n");
     else pf_config_remove(crel);
+}
+
+static int g_drops;
+
+int be_source_test_drops(void) { return g_drops; }
+
+be_status_t be_source_drop(const char *id, int keep_photos) {
+    int owns = 0;
+    int wiped = 0;
+    int pr;
+    g_drops++;
+#ifdef PF_SOURCE_LIVE
+    if (g_use_live) return pf_source_live_drop(id, keep_photos);
+#endif
+    if (!id || !id[0]) return BE_BAD_INPUT;
+    if (pf_store_source_find(id, NULL) != 0) return BE_NOT_FOUND;
+    scrub_source_secrets(id, &owns, &wiped);
+    if (keep_photos) {
+        if (pf_source_photos_keep_source(id) != 0) return BE_ERR;
+        if (pf_store_source_remove(id) != 0) return BE_ERR;
+        clear_meta_id(id);
+        if (owns || wiped) promote_next();
+        cache_mark(id, 1);
+        return BE_OK;
+    }
+    pr = pf_source_photos_remove(id);
+    cache_mark(id, 0);
+    if (pr == 0) {
+        if (pf_store_source_remove(id) != 0) return BE_ERR;
+        clear_meta_id(id);
+        if (owns || wiped) promote_next();
+        return BE_OK;
+    }
+    if (pr == -2) return BE_LIMIT;
+    if (pr < 0) return BE_ERR;
     return BE_OK;
+}
+
+static void fake_recover(const char *id) {
+    if (!id || !id[0]) return;
+#ifdef PF_SOURCE_LIVE
+    if (g_use_live) {
+        pf_source_live_recover(id);
+        return;
+    }
+#endif
+    if (pf_store_source_find(id, NULL) == 0) {
+        be_source_drop(id, 0);
+        return;
+    }
+    scrub_source_secrets(id, NULL, NULL);
+    pf_source_photos_remove(id);
 }
 
 be_status_t be_source_status(const char *id, be_source_status_t *out) {
