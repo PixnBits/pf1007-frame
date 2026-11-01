@@ -5,12 +5,14 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include "tmp_sweep.h"
 
 #define EXPECT(name, cond) do { \
     (*n)++; \
@@ -93,7 +95,8 @@ static int write_file_at(const char *dir, const char *name, const char *body) {
 static void clear_root(void) { pf_accel_set_root(NULL); }
 
 static void test_missing(int *n, int *fail) {
-    char root[] = "/tmp/pf1007-accel-miss-XXXXXX";
+    char root[384];
+    if (pf_tmp_template(root, sizeof root, "pf1007-accel-miss-XXXXXX") != 0) root[0] = 0;
     char devs[640], dir[700];
     int x = 1, y = 1, z = 1;
     EXPECT("accel_missing", pf_accel_present() == 0);
@@ -126,7 +129,8 @@ static void test_missing(int *n, int *fail) {
 }
 
 static void test_wrong_name(int *n, int *fail) {
-    char root[] = "/tmp/pf1007-accel-name-XXXXXX";
+    char root[384];
+    if (pf_tmp_template(root, sizeof root, "pf1007-accel-name-XXXXXX") != 0) root[0] = 0;
     char devs[640], dir[700];
     if (!mkdtemp(root)) {
         EXPECT("accel_wrong_name", 0);
@@ -208,7 +212,8 @@ static int count_line(const char *path, const char *line) {
 }
 
 static void test_two_devices(int *n, int *fail) {
-    char root[] = "/tmp/pf1007-accel-two-XXXXXX";
+    char root[384];
+    if (pf_tmp_template(root, sizeof root, "pf1007-accel-two-XXXXXX") != 0) root[0] = 0;
     char devs[640], dir[700], log1[700], log2[700];
     int x = 0, y = 0, z = 0;
     int saved = -1;
@@ -265,7 +270,8 @@ static void test_two_devices(int *n, int *fail) {
 }
 
 static void test_rescan(int *n, int *fail) {
-    char root[] = "/tmp/pf1007-accel-scan-XXXXXX";
+    char root[384];
+    if (pf_tmp_template(root, sizeof root, "pf1007-accel-scan-XXXXXX") != 0) root[0] = 0;
     char devs[640], dir2[700], dir0[700], raw[800];
     int x = 0, y = 0, z = 0;
     if (!mkdtemp(root) || devices_dir(root, devs, sizeof devs) != 0 ||
@@ -299,7 +305,8 @@ static void test_rescan(int *n, int *fail) {
 }
 
 static void test_garbage(int *n, int *fail) {
-    char root[] = "/tmp/pf1007-accel-bad-XXXXXX";
+    char root[384];
+    if (pf_tmp_template(root, sizeof root, "pf1007-accel-bad-XXXXXX") != 0) root[0] = 0;
     char devs[640], dir[700];
     int x, y, z;
     const char *bads[] = {"12ab\n", " 1000\n", "1000 \n", "", "+\n", "1.5\n", "1000\n\n", "++1\n"};
@@ -328,7 +335,8 @@ static void test_garbage(int *n, int *fail) {
 }
 
 static void test_range(int *n, int *fail) {
-    char root[] = "/tmp/pf1007-accel-rng-XXXXXX";
+    char root[384];
+    if (pf_tmp_template(root, sizeof root, "pf1007-accel-rng-XXXXXX") != 0) root[0] = 0;
     char devs[640], dir[700];
     int x = 0, y = 0, z = 0;
     if (!mkdtemp(root) || devices_dir(root, devs, sizeof devs) != 0 ||
@@ -359,8 +367,10 @@ static int plant_named(const char *dir, const char *x) {
 }
 
 static void test_symlink(int *n, int *fail) {
-    char root[] = "/tmp/pf1007-accel-lnk-XXXXXX";
-    char outside[] = "/tmp/pf1007-accel-out-XXXXXX";
+    char root[384];
+    if (pf_tmp_template(root, sizeof root, "pf1007-accel-lnk-XXXXXX") != 0) root[0] = 0;
+    char outside[384];
+    if (pf_tmp_template(outside, sizeof outside, "pf1007-accel-out-XXXXXX") != 0) outside[0] = 0;
     char devs[640], dir[700], linkpath[800], raw[800], namepath[800];
     char side[700], extra[700], outdir[700], busdir[800];
     struct stat st;
@@ -475,7 +485,8 @@ static void test_symlink(int *n, int *fail) {
 }
 
 static void test_not_reg(int *n, int *fail) {
-    char root[] = "/tmp/pf1007-accel-fifo-XXXXXX";
+    char root[384];
+    if (pf_tmp_template(root, sizeof root, "pf1007-accel-fifo-XXXXXX") != 0) root[0] = 0;
     char devs[640], dir[700], raw[800];
     int w = -1;
     int x = 1, y = 1, z = 1;
@@ -671,7 +682,8 @@ static void test_cls(int *n, int *fail) {
 }
 
 static void test_parse(int *n, int *fail) {
-    char root[] = "/tmp/pf1007-accel-par-XXXXXX";
+    char root[384];
+    if (pf_tmp_template(root, sizeof root, "pf1007-accel-par-XXXXXX") != 0) root[0] = 0;
     char devs[640], dir[700];
     int x, y, z;
     const char *good[] = {"-0\n", "+1000\n", "0100\n", "1000\r\n"};
@@ -698,7 +710,8 @@ static void test_parse(int *n, int *fail) {
 }
 
 static void test_scale(int *n, int *fail) {
-    char root[] = "/tmp/pf1007-accel-scl-XXXXXX";
+    char root[384];
+    if (pf_tmp_template(root, sizeof root, "pf1007-accel-scl-XXXXXX") != 0) root[0] = 0;
     char devs[640], dir[700], raw[800];
     int x = 0, y = 0, z = 0;
     int r90 = -1;
@@ -760,7 +773,8 @@ static int unlinkat_scale(const char *dir, const char *name) {
 }
 
 static void test_cached(int *n, int *fail) {
-    char root[] = "/tmp/pf1007-accel-cfd-XXXXXX";
+    char root[384];
+    if (pf_tmp_template(root, sizeof root, "pf1007-accel-cfd-XXXXXX") != 0) root[0] = 0;
     char devs[640], dir[700], linkpath[800];
     int x = 0, y = 0, z = 0;
     if (!mkdtemp(root) || devices_dir(root, devs, sizeof devs) != 0 ||
@@ -839,7 +853,8 @@ static void rate_quiet(void) {
 /* ODR choice. test_missing already opened a device with no rate file, so
    the once-only line is latched. Reset it here. */
 static void test_rate(int *n, int *fail) {
-    char root[] = "/tmp/pf1007-accel-odr-XXXXXX";
+    char root[384];
+    if (pf_tmp_template(root, sizeof root, "pf1007-accel-odr-XXXXXX") != 0) root[0] = 0;
     char devs[640], dir[700], logp[700], freq[800], realp[800];
     char denied[160];
     const char *full = "1 10 25 50 100 200 400 1600\n";
@@ -1105,6 +1120,60 @@ out:
     clear_root();
 }
 
+/* Producer publishes through pf_accel_test_publish (publish_locked under
+   g_pub_mu). Consumer copies with pf_accel_latest. Both run together.
+   Dropping the g_pub_mu lock on either side is a TSan data race. */
+struct accel_pub_job {
+    int go;
+    int iters;
+};
+
+static void *accel_publish_thread(void *arg) {
+    struct accel_pub_job *job = arg;
+    int i;
+    while (__atomic_load_n(&job->go, __ATOMIC_ACQUIRE) == 0) {
+    }
+    for (i = 0; i < job->iters; i++)
+        pf_accel_test_publish(1000, 0, 0, 1, (int64_t)i);
+    return NULL;
+}
+
+static void *accel_latest_thread(void *arg) {
+    struct accel_pub_job *job = arg;
+    int i;
+    while (__atomic_load_n(&job->go, __ATOMIC_ACQUIRE) == 0) {
+    }
+    for (i = 0; i < job->iters; i++) {
+        pf_accel_sample_t s;
+        (void)pf_accel_latest(&s);
+    }
+    return NULL;
+}
+
+static void test_publish_latest(int *n, int *fail) {
+    struct accel_pub_job job;
+    pthread_t pub, sub;
+    pf_accel_sample_t s;
+    int iters = 40000;
+    job.go = 0;
+    job.iters = iters;
+    if (pthread_create(&pub, NULL, accel_publish_thread, &job) != 0) {
+        EXPECT("accel_publish_latest", 0);
+        return;
+    }
+    if (pthread_create(&sub, NULL, accel_latest_thread, &job) != 0) {
+        __atomic_store_n(&job.go, 1, __ATOMIC_RELEASE);
+        EXPECT("accel_publish_latest", pthread_join(pub, NULL) == 0);
+        EXPECT("accel_publish_latest", 0);
+        return;
+    }
+    __atomic_store_n(&job.go, 1, __ATOMIC_RELEASE);
+    EXPECT("accel_publish_latest", pthread_join(pub, NULL) == 0);
+    EXPECT("accel_publish_latest", pthread_join(sub, NULL) == 0);
+    EXPECT("accel_publish_latest", pf_accel_latest(&s) == 0 && s.ok == 1 && s.x == 1000);
+    EXPECT("accel_publish_latest", s.seq != 0);
+}
+
 void test_accel(int *n, int *fail) {
     test_missing(n, fail);
     test_wrong_name(n, fail);
@@ -1119,5 +1188,6 @@ void test_accel(int *n, int *fail) {
     test_cached(n, fail);
     test_cls(n, fail);
     test_rate(n, fail);
+    test_publish_latest(n, fail);
     clear_root();
 }

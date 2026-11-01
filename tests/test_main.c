@@ -181,7 +181,8 @@ static int read_exact(const char *path, char *buf, size_t n) {
 
 /* Both temp names are symlinks, so neither open may follow one. */
 static void test_config_temp_nofollow(void) {
-    char dir[] = "/tmp/pf1007-cfg-nf-XXXXXX";
+    char dir[384];
+    if (pf_tmp_template(dir, sizeof dir, "pf1007-cfg-nf-XXXXXX") != 0) dir[0] = 0;
     char sentinel[512], link1[512], link2[512], dest[512], saved[512];
     char got[8];
     const char *prev;
@@ -1235,6 +1236,157 @@ static void test_frame_wait(void) {
     g_term_hits = 0;
 }
 
+/* Leftover scan lists one root. A private TMPDIR (set, not /tmp) is that
+   root. Otherwise the root is /tmp. */
+static int leak_scan(const char *tmpdir, const char *want, const char *forbid) {
+    int pfd[2];
+    int n = 0, i, j = 0, st = 0;
+    pid_t pid = 0;
+    posix_spawn_file_actions_t fa;
+    char *argv[3];
+    char **envp;
+    char *slot = NULL;
+    char *lines = NULL;
+    char buf[1024];
+    size_t len = 0;
+    ssize_t rd;
+    int saw_w = 0, saw_f = 0;
+
+    if (!environ) return -1;
+    while (environ[n]) n++;
+    envp = calloc((size_t)n + 2, sizeof *envp);
+    if (!envp) return -1;
+    for (i = 0; i < n; i++) {
+        if (strncmp(environ[i], "TMPDIR=", 7) == 0) continue;
+        envp[j++] = environ[i];
+    }
+    if (tmpdir) {
+        size_t L = strlen(tmpdir) + 8;
+        slot = malloc(L);
+        if (!slot) {
+            free(envp);
+            return -1;
+        }
+        memcpy(slot, "TMPDIR=", 7);
+        memcpy(slot + 7, tmpdir, strlen(tmpdir) + 1);
+        envp[j++] = slot;
+    }
+    envp[j] = NULL;
+    if (pipe(pfd) != 0) {
+        free(slot);
+        free(envp);
+        return -1;
+    }
+    if (posix_spawn_file_actions_init(&fa) != 0) {
+        close(pfd[0]);
+        close(pfd[1]);
+        free(slot);
+        free(envp);
+        return -1;
+    }
+    if (posix_spawn_file_actions_addclose(&fa, pfd[0]) != 0 ||
+        posix_spawn_file_actions_adddup2(&fa, pfd[1], STDOUT_FILENO) != 0 ||
+        posix_spawn_file_actions_addclose(&fa, pfd[1]) != 0) {
+        posix_spawn_file_actions_destroy(&fa);
+        close(pfd[0]);
+        close(pfd[1]);
+        free(slot);
+        free(envp);
+        return -1;
+    }
+    argv[0] = "sh";
+    argv[1] = "tests/tmp_leak_scan.sh";
+    argv[2] = NULL;
+    if (posix_spawn(&pid, "/bin/sh", &fa, NULL, argv, envp) != 0) {
+        posix_spawn_file_actions_destroy(&fa);
+        close(pfd[0]);
+        close(pfd[1]);
+        free(slot);
+        free(envp);
+        return -1;
+    }
+    posix_spawn_file_actions_destroy(&fa);
+    close(pfd[1]);
+    free(slot);
+    free(envp);
+    while ((rd = read(pfd[0], buf, sizeof buf)) > 0) {
+        char *grown = realloc(lines, len + (size_t)rd + 1);
+        if (!grown) {
+            free(lines);
+            close(pfd[0]);
+            waitpid(pid, &st, 0);
+            return -1;
+        }
+        lines = grown;
+        memcpy(lines + len, buf, (size_t)rd);
+        len += (size_t)rd;
+        lines[len] = 0;
+    }
+    if (rd < 0) {
+        free(lines);
+        close(pfd[0]);
+        waitpid(pid, &st, 0);
+        return -1;
+    }
+    close(pfd[0]);
+    if (waitpid(pid, &st, 0) != pid || !WIFEXITED(st) || WEXITSTATUS(st) != 0) {
+        free(lines);
+        return -1;
+    }
+    if (!lines) {
+        lines = calloc(1, 1);
+        if (!lines) return -1;
+    }
+    {
+        char *p = lines;
+        while (p && *p) {
+            char *nl = strchr(p, '\n');
+            if (nl) *nl = 0;
+            if (want && strcmp(p, want) == 0) saw_w = 1;
+            if (forbid && strcmp(p, forbid) == 0) saw_f = 1;
+            if (!nl) break;
+            p = nl + 1;
+        }
+    }
+    free(lines);
+    if (want && !saw_w) return -1;
+    if (saw_f) return -1;
+    return 0;
+}
+
+static void test_tmp_leak_scan(void) {
+    char priv[384];
+    if (pf_tmp_template(priv, sizeof priv, "pf-leak-XXXXXX") != 0) priv[0] = 0;
+    char inside[512];
+    char foreign[64];
+    char *argv[3];
+    pid_t pid = 0;
+    int st = 0;
+    int fd;
+    if (!mkdtemp(priv)) {
+        CHECK(0);
+        return;
+    }
+    snprintf(inside, sizeof inside, "%s/pf1007-inside", priv);
+    snprintf(foreign, sizeof foreign, "/tmp/pf1007-leakout-%d", (int)getpid());
+    rmdir(foreign);
+    fd = open(inside, O_CREAT | O_WRONLY | O_CLOEXEC, 0644);
+    CHECK(fd >= 0);
+    if (fd >= 0) close(fd);
+    argv[0] = "mkdir";
+    argv[1] = foreign;
+    argv[2] = NULL;
+    CHECK(posix_spawn(&pid, "/bin/mkdir", NULL, NULL, argv, environ) == 0);
+    if (pid > 0) CHECK(waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    CHECK(leak_scan(priv, inside, foreign) == 0);
+    CHECK(leak_scan("/tmp", foreign, inside) == 0);
+    CHECK(leak_scan("", foreign, inside) == 0);
+    CHECK(leak_scan(NULL, foreign, inside) == 0);
+    unlink(inside);
+    rmdir(priv);
+    rmdir(foreign);
+}
+
 /* A pf1007-* directory created by another process during this run must
    survive. Only the directory this process mkdtemp'd is removed. */
 static void test_tmp_sweep_foreign(void) {
@@ -1263,13 +1415,15 @@ static void test_tmp_sweep_foreign(void) {
 
 int main(void) {
     const char *marker_dir = getenv("PF_REAPPLY_MARKER_DIR");
-    char dir[] = "/tmp/pf1007-test-XXXXXX";
+    char dir[384];
+    if (pf_tmp_template(dir, sizeof dir, "pf1007-test-XXXXXX") != 0) dir[0] = 0;
     char sub[256];
     if (marker_dir && marker_dir[0]) {
         umask(022);
         return test_wpa_write_reapply_marker(marker_dir) == 0 ? 0 : 1;
     }
     test_tmp_sweep_foreign();
+    test_tmp_leak_scan();
     if (!mkdtemp(dir)) {
         perror("mkdtemp");
         return 1;

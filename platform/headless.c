@@ -26,6 +26,7 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include "tests/tmp_sweep.h"
 
 static uint8_t *g_px;
 static int g_stride;
@@ -551,8 +552,10 @@ static void on_invalidate(lv_event_t *e) {
 /* Slideshow must sit still between transitions: no invalidate, no timer
    faster than 1 s, and the main-loop deadline is the interval remainder. */
 static int idle_checks(void) {
-    char cfg[] = "/tmp/pf1007-idle-cfg-XXXXXX";
-    char photos[] = "/tmp/pf1007-idle-px-XXXXXX";
+    char cfg[384];
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-idle-cfg-XXXXXX") != 0) cfg[0] = 0;
+    char photos[384];
+    if (pf_tmp_template(photos, sizeof photos, "pf1007-idle-px-XXXXXX") != 0) photos[0] = 0;
     int i;
     uint32_t left;
     lv_timer_t *tm;
@@ -767,7 +770,8 @@ static int status_fixtures(uint8_t *shot, uint8_t *live) {
 
 /* Every landscape --screen framebuffer against the screenshot renderer. */
 static int match_screens(void) {
-    char dir[] = "/tmp/pf1007-match-XXXXXX";
+    char dir[384];
+    if (pf_tmp_template(dir, sizeof dir, "pf1007-match-XXXXXX") != 0) dir[0] = 0;
     uint8_t *shot;
     uint8_t *live;
     int i, n;
@@ -922,9 +926,12 @@ static void settle_watch(void) {
 
 /* dir +1 next, -1 previous. autosleep > 0 waits that many seconds, then idle. */
 static int samples_return_case(int dir, int interval_s, int autosleep) {
-    char cfg[] = "/tmp/pf1007-ret-cfg-XXXXXX";
-    char photos[] = "/tmp/pf1007-ret-px-XXXXXX";
-    char defs[] = "/tmp/pf1007-ret-def-XXXXXX";
+    char cfg[384];
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-ret-cfg-XXXXXX") != 0) cfg[0] = 0;
+    char photos[384];
+    if (pf_tmp_template(photos, sizeof photos, "pf1007-ret-px-XXXXXX") != 0) photos[0] = 0;
+    char defs[384];
+    if (pf_tmp_template(defs, sizeof defs, "pf1007-ret-def-XXXXXX") != 0) defs[0] = 0;
     const char *how = autosleep ? "auto" : (dir > 0 ? "next" : "prev");
     if (!mkdtemp(cfg) || !mkdtemp(photos) || !mkdtemp(defs)) return 1;
     if (pf_prescale_file("out/test-photos/small.jpg", photos, "user", "Family") != 0 ||
@@ -984,9 +991,12 @@ static int64_t clk_now(void) { return g_clk; }
 /* Deterministic clock. Remove one of two, then the last. Samples come back
    on the next interval, not when the directory is emptied. */
 static int remove_clock_case(void) {
-    char cfg[] = "/tmp/pf1007-rmclk-cfg-XXXXXX";
-    char photos[] = "/tmp/pf1007-rmclk-px-XXXXXX";
-    char defs[] = "/tmp/pf1007-rmclk-def-XXXXXX";
+    char cfg[384];
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-rmclk-cfg-XXXXXX") != 0) cfg[0] = 0;
+    char photos[384];
+    if (pf_tmp_template(photos, sizeof photos, "pf1007-rmclk-px-XXXXXX") != 0) photos[0] = 0;
+    char defs[384];
+    if (pf_tmp_template(defs, sizeof defs, "pf1007-rmclk-def-XXXXXX") != 0) defs[0] = 0;
     const char *path;
     int i, run, rc = 0;
     if (!mkdtemp(cfg) || !mkdtemp(photos) || !mkdtemp(defs)) return 1;

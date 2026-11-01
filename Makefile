@@ -173,8 +173,7 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 		out/bin/pf1007-screens out/bin/pf1007-asan out/bin/pf1007-flow \
 		out/fit-photos/A.land.rgb out/obj/stub/backend_stub.o out/obj/mbedtls-client-check.o
 	@mkdir -p out
-	@find /tmp -maxdepth 1 -name 'pf1007-*' -printf '%p\n' | LC_ALL=C sort > out/tmp-before.txt
-	@if [ -n "$$TMPDIR" ] && [ "$$TMPDIR" != /tmp ]; then find "$$TMPDIR" -maxdepth 1 -name 'pf1007-*' -printf '%p\n' | LC_ALL=C sort >> out/tmp-before.txt; fi
+	@sh tests/tmp_leak_scan.sh > out/tmp-before.txt
 	./out/bin/pf1007-test
 	ASAN_OPTIONS=detect_stack_use_after_return=1:halt_on_error=1:detect_leaks=1 \
 		UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
@@ -185,24 +184,26 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/check_known_failing.sh --self-test
 	./tests/check_dev_hook.sh --require-dev
 	./out/bin/pf1007-flow
-	T=$$(mktemp -d /tmp/flowsssid-run.XXXXXX) && TMPDIR=$$T bash tools/frame/tests/flows-ssid/run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
-	T=$$(mktemp -d /tmp/wpagen-run.XXXXXX) && TMPDIR=$$T sh tools/frame/tests/wpa-gen/hooks-run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
-	T=$$(mktemp -d /tmp/reapply-run.XXXXXX) && TMPDIR=$$T sh tools/frame/tests/reapply/run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
-	T=$$(mktemp -d /tmp/flowsframe-run.XXXXXX) && TMPDIR=$$T sh tools/frame/tests/flows-frame/run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
-	T=$$(mktemp -d /tmp/flowshook-run.XXXXXX) && TMPDIR=$$T sh tools/frame/tests/flows-frame/hook-user.sh; rc=$$?; rm -rf "$$T"; exit $$rc
-	T=$$(mktemp -d /tmp/wpa-action-run.XXXXXX) && TMPDIR=$$T sh tools/frame/tests/wpa-action/run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
-	T=$$(mktemp -d /tmp/rebootf-run.XXXXXX) && TMPDIR=$$T sh tools/frame/tests/reboot-f/run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
-	T=$$(mktemp -d /tmp/uilock-run.XXXXXX) && TMPDIR=$$T sh tools/frame/tests/ui-lock/run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
+	T=$$(mktemp -d "$${TMPDIR:-/tmp}/flowsssid-run.XXXXXX") && TMPDIR=$$T bash tools/frame/tests/flows-ssid/run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
+	T=$$(mktemp -d "$${TMPDIR:-/tmp}/wpagen-run.XXXXXX") && TMPDIR=$$T sh tools/frame/tests/wpa-gen/hooks-run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
+	T=$$(mktemp -d "$${TMPDIR:-/tmp}/reapply-run.XXXXXX") && TMPDIR=$$T sh tools/frame/tests/reapply/run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
+	T=$$(mktemp -d "$${TMPDIR:-/tmp}/flowsframe-run.XXXXXX") && TMPDIR=$$T sh tools/frame/tests/flows-frame/run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
+	T=$$(mktemp -d "$${TMPDIR:-/tmp}/flowshook-run.XXXXXX") && TMPDIR=$$T sh tools/frame/tests/flows-frame/hook-user.sh; rc=$$?; rm -rf "$$T"; exit $$rc
+	T=$$(mktemp -d "$${TMPDIR:-/tmp}/wpa-action-run.XXXXXX") && TMPDIR=$$T sh tools/frame/tests/wpa-action/run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
+	T=$$(mktemp -d "$${TMPDIR:-/tmp}/rebootf-run.XXXXXX") && TMPDIR=$$T sh tools/frame/tests/reboot-f/run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
+	T=$$(mktemp -d "$${TMPDIR:-/tmp}/uilock-run.XXXXXX") && TMPDIR=$$T sh tools/frame/tests/ui-lock/run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
 	DESIGN_DIR="$(DESIGN_DIR)" ./out/bin/pf1007-screens --match
 	ASAN_OPTIONS=detect_stack_use_after_return=1:halt_on_error=1:detect_leaks=0 \
 		UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
 		./out/bin/pf1007-asan
-	@find /tmp -maxdepth 1 -name 'pf1007-*' -printf '%p\n' | LC_ALL=C sort > out/tmp-after.txt
-	@if [ -n "$$TMPDIR" ] && [ "$$TMPDIR" != /tmp ]; then find "$$TMPDIR" -maxdepth 1 -name 'pf1007-*' -printf '%p\n' | LC_ALL=C sort >> out/tmp-after.txt; fi
+	@sh tests/tmp_leak_scan.sh > out/tmp-after.txt
 	@LC_ALL=C comm -13 out/tmp-before.txt out/tmp-after.txt > out/tmp-new.txt
-	@if [ -s out/tmp-new.txt ]; then echo "new /tmp/pf1007-* after make test:"; cat out/tmp-new.txt; exit 1; fi
+	@if [ -s out/tmp-new.txt ]; then echo "new pf1007-* after make test:"; cat out/tmp-new.txt; exit 1; fi
 	./tests/check_dev_hook.sh
 	./tests/check_known_failing.sh
+	python3 tools/visual_diff.py --self-test
+	./tests/check_visual_allow.sh --self-test
+	./tests/check_visual_allow.sh
 	$(MAKE) frame-hook-check
 
 asan-test: out/bin/pf1007-asan out/bin/pf1007-timeset out/bin/pf1007-timeset-prod out/test-photos/wide.jpg
@@ -298,9 +299,13 @@ out/obj/asan/%.o: %.c | $(NATIVE_JPEG)
 	$(CC) $(CFLAGS_LV) -DPF_TEST -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
 		-MMD -MP -c $< -o $@
 
-out/bin/pf1007-asan-unit: $(ASAN_UNIT_OBJS) out/obj/asan-unit/platform/dev_hook.o $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+out/bin/pf1007-asan-unit: $(ASAN_UNIT_OBJS) out/obj/asan-unit/platform/dev_hook.o \
+		out/obj/asan-unit/platform/fbdev_main.o out/obj/asan-unit/tests/fbdev_lock_stubs.o \
+		$(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
 	@mkdir -p $(dir $@)
-	$(CC) -fsanitize=address,undefined -o $@ $(ASAN_UNIT_OBJS) out/obj/asan-unit/platform/dev_hook.o $(NATIVE_JPEG) \
+	$(CC) -fsanitize=address,undefined -o $@ $(ASAN_UNIT_OBJS) out/obj/asan-unit/platform/dev_hook.o \
+		out/obj/asan-unit/platform/fbdev_main.o out/obj/asan-unit/tests/fbdev_lock_stubs.o \
+		$(NATIVE_JPEG) \
 		$(TMP_WRAP) -Wl,--start-group $(MBEDTLS_TESTSRV_LIBS) -Wl,--end-group -lm -pthread
 
 out/obj/asan-unit/platform/dev_hook.o: platform/dev_hook.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
@@ -308,20 +313,46 @@ out/obj/asan-unit/platform/dev_hook.o: platform/dev_hook.c | $(NATIVE_JPEG) $(MB
 	$(CC) $(CFLAGS_TEST) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
 		-DPF_DEV_HOOK -MMD -MP -c $< -o $@
 
+# Same lock objects as pf1007-test. PF_TEST renames main and blocks device
+# opens. Not the frame recipe.
+out/obj/asan-unit/platform/fbdev_main.o: platform/fbdev_main.c platform/fbdev_test.h | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+	@mkdir -p $(dir $@)
+	$(CC) $(FBDEV_TEST_CFLAGS) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+		-MMD -MP -c $< -o $@
+
+out/obj/asan-unit/tests/fbdev_lock_stubs.o: tests/fbdev_lock_stubs.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+	@mkdir -p $(dir $@)
+	$(CC) $(FBDEV_TEST_CFLAGS) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+		-MMD -MP -c $< -o $@
+
 out/obj/asan-unit/%.o: %.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_TEST) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
 		-MMD -MP -c $< -o $@
 
-out/bin/pf1007-tsan: $(TSAN_OBJS) out/obj/tsan/platform/dev_hook.o $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+out/bin/pf1007-tsan: $(TSAN_OBJS) out/obj/tsan/platform/dev_hook.o \
+		out/obj/tsan/platform/fbdev_main.o out/obj/tsan/tests/fbdev_lock_stubs.o \
+		$(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
 	@mkdir -p $(dir $@)
-	$(CC) -fsanitize=thread -o $@ $(TSAN_OBJS) out/obj/tsan/platform/dev_hook.o $(NATIVE_JPEG) \
+	$(CC) -fsanitize=thread -o $@ $(TSAN_OBJS) out/obj/tsan/platform/dev_hook.o \
+		out/obj/tsan/platform/fbdev_main.o out/obj/tsan/tests/fbdev_lock_stubs.o \
+		$(NATIVE_JPEG) \
 		$(TMP_WRAP) -Wl,--start-group $(MBEDTLS_TESTSRV_LIBS) -Wl,--end-group -lm -pthread
 
 out/obj/tsan/platform/dev_hook.o: platform/dev_hook.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_TEST) -O1 -g -fsanitize=thread -fno-omit-frame-pointer \
 		-DPF_DEV_HOOK -MMD -MP -c $< -o $@
+
+out/obj/tsan/platform/fbdev_main.o: platform/fbdev_main.c platform/fbdev_test.h | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+	@mkdir -p $(dir $@)
+	$(CC) $(FBDEV_TEST_CFLAGS) -O1 -g -fsanitize=thread -fno-omit-frame-pointer \
+		-MMD -MP -c $< -o $@
+
+out/obj/tsan/tests/fbdev_lock_stubs.o: tests/fbdev_lock_stubs.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+	@mkdir -p $(dir $@)
+	$(CC) $(FBDEV_TEST_CFLAGS) -O1 -g -fsanitize=thread -fno-omit-frame-pointer \
+		-MMD -MP -c $< -o $@
 
 out/obj/tsan/%.o: %.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
 	@mkdir -p $(dir $@)
@@ -694,4 +725,6 @@ out/frame-dev/obj/%.o: %.c
 	$(ASAN_UNIT_OBJS:.o=.d) $(TSAN_OBJS:.o=.d) \
 	out/obj/stub/backend_stub.d out/obj/test/platform/dev_hook.d \
 	out/obj/asan-unit/platform/dev_hook.d out/obj/tsan/platform/dev_hook.d \
-	out/obj/test/platform/fbdev_main.d out/obj/test/tests/fbdev_lock_stubs.d
+	out/obj/test/platform/fbdev_main.d out/obj/test/tests/fbdev_lock_stubs.d \
+	out/obj/asan-unit/platform/fbdev_main.d out/obj/asan-unit/tests/fbdev_lock_stubs.d \
+	out/obj/tsan/platform/fbdev_main.d out/obj/tsan/tests/fbdev_lock_stubs.d

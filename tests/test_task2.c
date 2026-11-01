@@ -20,6 +20,7 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include "tmp_sweep.h"
 
 static int *g_n;
 static int *g_fail;
@@ -1964,7 +1965,8 @@ static void test_jpeg_panel_pixel(const char *dir) {
 }
 
 void test_task2(int *n, int *fail) {
-    char dir[] = "/tmp/pf1007-task2-XXXXXX";
+    char dir[384];
+    if (pf_tmp_template(dir, sizeof dir, "pf1007-task2-XXXXXX") != 0) dir[0] = 0;
     g_n = n;
     g_fail = fail;
     if (!mkdtemp(dir)) {

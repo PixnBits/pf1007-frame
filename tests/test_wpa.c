@@ -18,6 +18,7 @@
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include "tmp_sweep.h"
 
 static int *g_n;
 static int *g_fail;
@@ -2976,7 +2977,8 @@ static void test_stale_wrong_key(const char *root) {
 
 /* uid-substituted wpa-gen. Output is the generated supplicant file. */
 static int run_wpa_gen_file(const char *in, char *out, size_t cap) {
-    char dir[] = "/tmp/pf1007-gen-XXXXXX";
+    char dir[384];
+    if (pf_tmp_template(dir, sizeof dir, "pf1007-gen-XXXXXX") != 0) dir[0] = 0;
     char passwd[256];
     char script[256];
     char genout[256];
@@ -3176,7 +3178,8 @@ static void test_boot_resolv_race(const char *root);
 static void test_reapply_touch_returns_apply(const char *root);
 
 void test_wpa(int *n, int *fail) {
-    char root[] = "/tmp/pf1007-wpa-XXXXXX";
+    char root[384];
+    if (pf_tmp_template(root, sizeof root, "pf1007-wpa-XXXXXX") != 0) root[0] = 0;
     g_n = n;
     g_fail = fail;
     g_nsecrets = 0;

@@ -44,6 +44,7 @@
 #include <unistd.h>
 
 #include <linux/input.h>
+#include "tmp_sweep.h"
 
 static int g_fail;
 static int64_t g_ms = 1000000;
@@ -389,7 +390,8 @@ static int launch(const char *cfg, const char *photos, int *inited) {
 }
 
 static int scenario(const char *user, const char *defs, const char *stage, int *inited) {
-    char cfg[] = "/tmp/pf1007-asan-cfg-XXXXXX";
+    char cfg[384];
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-asan-cfg-XXXXXX") != 0) cfg[0] = 0;
     int lx, ly, cx, cy, rx, ry, sx0, sy0, sx1, sy1, px0, py0, px1, py1;
     char path[512];
     const char *shown;
@@ -537,7 +539,8 @@ static int scenario(const char *user, const char *defs, const char *stage, int *
 }
 
 static int left_on_samples(const char *user, const char *defs, const char *stage, int *inited) {
-    char cfg[] = "/tmp/pf1007-asan-left-XXXXXX";
+    char cfg[384];
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-asan-left-XXXXXX") != 0) cfg[0] = 0;
     int lx, ly, cx, cy, rx, ry, sx0, sy0, sx1, sy1, px0, py0, px1, py1;
     char src[512], dst[512];
     const char *shown;
@@ -623,7 +626,8 @@ static void wake_only(void) {
 /* Bar open and closed, through the device touch order. samples selects
    two built-in photos; otherwise two user photos. */
 static int bar_gestures(const char *user, const char *defs, int *inited, int samples) {
-    char cfg[] = "/tmp/pf1007-asan-bar-XXXXXX";
+    char cfg[384];
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-asan-bar-XXXXXX") != 0) cfg[0] = 0;
     int lx, ly, cx, cy, rx, ry, sx0, sy0, sx1, sy1, px0, py0, px1, py1;
     int ntx, nty, ptx, pty;
     int64_t opened, acted;
@@ -803,7 +807,8 @@ static int bar_gestures(const char *user, const char *defs, int *inited, int sam
 
 /* Centre tap on a due interval opens the bar and leaves the photo. */
 static int bar_interval(const char *user, const char *defs, int *inited) {
-    char cfg[] = "/tmp/pf1007-asan-iv-XXXXXX";
+    char cfg[384];
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-asan-iv-XXXXXX") != 0) cfg[0] = 0;
     int lx, ly, cx, cy, rx, ry, sx0, sy0, sx1, sy1, px0, py0, px1, py1;
     int64_t armed;
     if (!mkdtemp(cfg)) return -1;
@@ -1153,7 +1158,8 @@ static int seed_touch(const char *cfg, const char *user, int *inited) {
 }
 
 static int device7(const char *user, const char *defs, int *inited) {
-    char cfg[] = "/tmp/pf1007-asan-d7-XXXXXX";
+    char cfg[384];
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-asan-d7-XXXXXX") != 0) cfg[0] = 0;
     int oi;
     static const int offsets[] = {-140, -40, 0, 50};
     if (!mkdtemp(cfg)) return -1;
@@ -1390,7 +1396,8 @@ static void swipe_write(int x0, int y0, int x1, int y1) {
    same-direction repeat that must not add another. A reverse third swipe
    replaces the step. A centre tap clears it. The manual decode still lands. */
 static int queue_touch(const char *user, int *inited) {
-    char cfg[] = "/tmp/pf1007-asan-q-XXXXXX";
+    char cfg[384];
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-asan-q-XXXXXX") != 0) cfg[0] = 0;
     int lx, ly, cx, cy, rx, ry, sx0, sy0, sx1, sy1, px0, py0, px1, py1;
     if (!mkdtemp(cfg)) return -1;
     orient_points(&lx, &ly, &cx, &cy, &rx, &ry, &sx0, &sy0, &sx1, &sy1, &px0, &py0, &px1, &py1);
@@ -1443,7 +1450,8 @@ static int queue_touch(const char *user, int *inited) {
 /* Left tap held across the due tick. One change, to the previous photo,
    and the next automatic change is one full interval after finger-up. */
 static int held_replaces_tick(const char *user, int *inited) {
-    char cfg[] = "/tmp/pf1007-asan-hold-XXXXXX";
+    char cfg[384];
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-asan-hold-XXXXXX") != 0) cfg[0] = 0;
     int lx, ly, cx, cy, rx, ry, sx0, sy0, sx1, sy1, px0, py0, px1, py1;
     int64_t due, up;
     if (!mkdtemp(cfg)) return -1;
@@ -1528,7 +1536,8 @@ static void step_clock(int ms) {
    is not. The centre keeps the 400 ms gap. A prefetched change flushes
    once; the caption fade at 3 s is the next full flush. */
 static int side_steps_and_flush(const char *user, const char *defs, int *inited) {
-    char cfg[] = "/tmp/pf1007-asan-side-XXXXXX";
+    char cfg[384];
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-asan-side-XXXXXX") != 0) cfg[0] = 0;
     int lx, ly, cx, cy, rx, ry, sx0, sy0, sx1, sy1, px0, py0, px1, py1;
     int64_t t0;
     const char *orient;
@@ -1623,7 +1632,8 @@ static int side_steps_and_flush(const char *user, const char *defs, int *inited)
    re-shows for 10 s on screen-on, a waking touch, and leaving Settings.
    After resume it stays down. */
 static int pause_chip_wakes(const char *user, const char *defs, int *inited) {
-    char cfg[] = "/tmp/pf1007-asan-p20-XXXXXX";
+    char cfg[384];
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-asan-p20-XXXXXX") != 0) cfg[0] = 0;
     int lx, ly, cx, cy, rx, ry, sx0, sy0, sx1, sy1, px0, py0, px1, py1;
     int ptx, pty;
     int64_t paused_at, wake_at;
@@ -1750,7 +1760,8 @@ static int pause_chip_wakes(const char *user, const char *defs, int *inited) {
 }
 
 static int latency_and_zones(const char *user, int *inited) {
-    char cfg[] = "/tmp/pf1007-asan-lat-XXXXXX";
+    char cfg[384];
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-asan-lat-XXXXXX") != 0) cfg[0] = 0;
     int lx, ly, cx, cy, rx, ry, sx0, sy0, sx1, sy1, px0, py0, px1, py1;
     if (!mkdtemp(cfg)) return -1;
     orient_points(&lx, &ly, &cx, &cy, &rx, &ry, &sx0, &sy0, &sx1, &sy1, &px0, &py0, &px1, &py1);
@@ -1859,7 +1870,8 @@ static void tap_hit(int lx, int ly) {
    all land on the slideshow with the bar down. The next centre tap opens
    the bar. A side tap steps once. A new hold is required for Settings. */
 static int settings_return(const char *user, const char *defs, int *inited) {
-    char cfg[] = "/tmp/pf1007-asan-set-XXXXXX";
+    char cfg[384];
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-asan-set-XXXXXX") != 0) cfg[0] = 0;
     int lx, ly, cx, cy, rx, ry, sx0, sy0, sx1, sy1, px0, py0, px1, py1;
     int64_t opened;
     if (!mkdtemp(cfg)) return -1;
@@ -2001,7 +2013,8 @@ static int settings_return(const char *user, const char *defs, int *inited) {
 /* A press that is not a tap or a swipe, and the last finger after a hold
    ends, flush nothing when the picture did not change. */
 static int long_release(const char *user, int *inited) {
-    char cfg[] = "/tmp/pf1007-asan-long-XXXXXX";
+    char cfg[384];
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-asan-long-XXXXXX") != 0) cfg[0] = 0;
     int lx, ly, cx, cy, rx, ry, sx0, sy0, sx1, sy1, px0, py0, px1, py1;
     int i;
     if (!mkdtemp(cfg)) return -1;
@@ -2103,7 +2116,8 @@ static int long_release(const char *user, int *inited) {
 /* Side taps inside 400 ms, with the prefetch held so the second tap is a
    miss. The reverse tap replaces the queued step. A centre tap clears it. */
 static int queue_taps(const char *user, int *inited) {
-    char cfg[] = "/tmp/pf1007-asan-qt-XXXXXX";
+    char cfg[384];
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-asan-qt-XXXXXX") != 0) cfg[0] = 0;
     int lx, ly, cx, cy, rx, ry, sx0, sy0, sx1, sy1, px0, py0, px1, py1;
     if (!mkdtemp(cfg)) return -1;
     orient_points(&lx, &ly, &cx, &cy, &rx, &ry, &sx0, &sy0, &sx1, &sy1, &px0, &py0, &px1, &py1);
@@ -2314,7 +2328,8 @@ static int hold_then_step(const char *stay, const char *next, int64_t back, int 
    that was up. Five photos: 20 s is 4 steps of 5 s and 2 steps of 10 s,
    and 120 s is 24 and 12. None of those counts wraps back to a1. */
 static int settings_interval(const char *user, const char *defs, int *inited) {
-    char cfg[] = "/tmp/pf1007-asan-iv-XXXXXX";
+    char cfg[384];
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-asan-iv-XXXXXX") != 0) cfg[0] = 0;
     int lx, ly, cx, cy, rx, ry, sx0, sy0, sx1, sy1, px0, py0, px1, py1;
     int64_t back;
     static const char *five[] = {"a1", "a2", "a3", "a4", "a5"};
@@ -2473,7 +2488,8 @@ fail:
 /* stderr while a hold is in progress. A file, not a pipe: the same
    process writes the log and would block on a full pipe. */
 static int capture_begin(void) {
-    char path[] = "/tmp/pf1007-holdlift-XXXXXX";
+    char path[384];
+    if (pf_tmp_template(path, sizeof path, "pf1007-holdlift-XXXXXX") != 0) path[0] = 0;
     int fd;
     fflush(stderr);
     fd = mkstemp(path);
@@ -2556,7 +2572,8 @@ static int hold_then_lift(int x, int y, int style) {
 /* Two-finger hold opens Settings. The lift is not a zone click on 30,
    in any order, on any third. Done then a centre tap opens the bar. */
 static int hold_lift(const char *user, int *inited) {
-    char cfg[] = "/tmp/pf1007-asan-hl-XXXXXX";
+    char cfg[384];
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-asan-hl-XXXXXX") != 0) cfg[0] = 0;
     int lx, ly, cx, cy, rx, ry, sx0, sy0, sx1, sy1, px0, py0, px1, py1;
     int xs[3], ys[3], zi, style, u_enter;
     const char *zone_name[3] = {"prev", "centre", "next"};
@@ -2756,7 +2773,8 @@ static int set_theme(int theme) {
    and the 30 s deadline return through the slideshow rules. From 01 the
    same deadline returns to welcome. */
 static int power_menu_closes(const char *user, const char *defs, int *inited) {
-    char cfg[] = "/tmp/pf1007-asan-pm-XXXXXX";
+    char cfg[384];
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-asan-pm-XXXXXX") != 0) cfg[0] = 0;
     int64_t opened;
     if (!mkdtemp(cfg)) return -1;
     setenv("PF_DEFAULTS_DIR", defs, 1);
@@ -2853,7 +2871,8 @@ static int power_menu_closes(const char *user, const char *defs, int *inited) {
    after it was shown. A release whose timestamps already span the hold
    opens 12 even when no tick ran while the key was down. */
 static int power_hold_frame(const char *user, const char *defs, int *inited) {
-    char cfg[] = "/tmp/pf1007-asan-ph-XXXXXX";
+    char cfg[384];
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-asan-ph-XXXXXX") != 0) cfg[0] = 0;
     pf_power_t pwr;
     int64_t shown;
     if (!mkdtemp(cfg)) return -1;
@@ -3022,7 +3041,8 @@ static int file_there(const char *path) {
 /* Settings from 12, restart and power-off requests, the 60 s reset cancel,
    the 3 s reset hold, and rollback only when the other slot is valid. */
 static int power_actions(const char *user, const char *defs, int *inited) {
-    char cfg[] = "/tmp/pf1007-asan-pa-XXXXXX";
+    char cfg[384];
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-asan-pa-XXXXXX") != 0) cfg[0] = 0;
     char photo[512];
     char slotfile[512];
     unsigned id;
@@ -3475,7 +3495,8 @@ static int gesture(be_wifi_script_ap_t *rows, const char *screen, const char *na
 
 /* Settings label, Settings pager, and Wi-Fi taps whose scan lands mid-press. */
 static int list_taps(const char *user, int *inited) {
-    char cfg[] = "/tmp/pf1007-asan-tap-XXXXXX";
+    char cfg[384];
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-asan-tap-XXXXXX") != 0) cfg[0] = 0;
     be_wifi_script_ap_t rows[6];
     int u0;
     if (!mkdtemp(cfg)) return -1;
@@ -3685,7 +3706,8 @@ static int settle_list(const char *screen) {
 /* Screen 02 keeps signal order, so the connected SSID can sit on page 2.
    Screen 36 pins that SSID first. Slot 0 of the other page must not look connected. */
 static int wifi_row_states(const char *user, int *inited) {
-    char cfg[] = "/tmp/pf1007-asan-rows-XXXXXX";
+    char cfg[384];
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-asan-rows-XXXXXX") != 0) cfg[0] = 0;
     be_wifi_script_ap_t rows[8];
     if (!mkdtemp(cfg)) return -1;
     wipe(user);
@@ -3808,7 +3830,8 @@ int be_wifi_test_connects(void);
 
 /* Saved wifi.conf while the link is down: the row says Saved, not Connected. */
 static int wifi_saved_disconnected(const char *user, int *inited) {
-    char cfg[] = "/tmp/pf1007-asan-joined-XXXXXX";
+    char cfg[384];
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-asan-joined-XXXXXX") != 0) cfg[0] = 0;
     be_wifi_script_ap_t rows[8];
     const char *body =
         "v=1\n"
@@ -3865,7 +3888,8 @@ static int wifi_saved_disconnected(const char *user, int *inited) {
 }
 
 static int source_ready_row(const char *user, int *inited) {
-    char cfg[] = "/tmp/pf1007-asan-src-XXXXXX";
+    char cfg[384];
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-asan-src-XXXXXX") != 0) cfg[0] = 0;
     pf_app_source_row_t row;
     if (!mkdtemp(cfg)) return -1;
     wipe(user);
@@ -4016,7 +4040,8 @@ static int write_state_name(const char *cfg, const char *state) {
 /* Add a share link through the UI, against the local mock. Wrong password
    and an expired link must not rewrite the secret. Remove wipes it. */
 static int share_link_e2e(const char *user, int *inited) {
-    char cfg[] = "/tmp/pf1007-asan-sy-XXXXXX";
+    char cfg[384];
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-asan-sy-XXXXXX") != 0) cfg[0] = 0;
     char photo[160], resolv[160], jpeg_path[160], secret[192], extra[192], stem[192];
     char floor[160], rowname[16];
     uint8_t rgb[12] = {255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255};
@@ -4487,7 +4512,8 @@ static int share_pw_retained_on_edit(void) {
 /* A failed check must not write the password, a secret, or a log. */
 static int share_pw_never_persisted_on_failure(const char *cfg) {
     char before[4096], after[4096];
-    char log[] = "/tmp/pf1007-pwlog-XXXXXX";
+    char log[384];
+    if (pf_tmp_template(log, sizeof log, "pf1007-pwlog-XXXXXX") != 0) log[0] = 0;
     unsigned char buf[8192];
     size_t n = 0;
     int saved = -1;
@@ -4655,7 +4681,8 @@ static int open_share_keyboard(void) {
 
 /* Every 06k key id, and the field, is handled. None log "unhandled". */
 static int kbd_06k_every_key(void) {
-    char log[] = "/tmp/pf1007-klog-XXXXXX";
+    char log[384];
+    if (pf_tmp_template(log, sizeof log, "pf1007-klog-XXXXXX") != 0) log[0] = 0;
     unsigned char buf[65536];
     size_t n = 0;
     int saved = -1;
@@ -4790,7 +4817,8 @@ done:
 }
 
 static int share_flow_cases(const char *user, int *inited) {
-    char cfg[] = "/tmp/pf1007-asan-pw-XXXXXX";
+    char cfg[384];
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-asan-pw-XXXXXX") != 0) cfg[0] = 0;
     if (!mkdtemp(cfg)) return -1;
     wipe(user);
     if (pf_prescale_file("out/test-photos/small.jpg", user, "one", "Album") != 0) return -1;
@@ -4837,12 +4865,18 @@ static int zone_case(const char *dir, const char *zone, const char *want) {
 
 /* A bad zone= stays Europe/Berlin. A real IANA name is shown. */
 static int zone_display(const char *saved_dir) {
-    char bad[] = "/tmp/pf1007-asan-zone-XXXXXX";
-    char dot[] = "/tmp/pf1007-asan-zone-XXXXXX";
-    char longz[] = "/tmp/pf1007-asan-zone-XXXXXX";
-    char good[] = "/tmp/pf1007-asan-zone-XXXXXX";
-    char back[] = "/tmp/pf1007-asan-zone-XXXXXX";
-    char slash[] = "/tmp/pf1007-asan-zone-XXXXXX";
+    char bad[384];
+    if (pf_tmp_template(bad, sizeof bad, "pf1007-asan-zone-XXXXXX") != 0) bad[0] = 0;
+    char dot[384];
+    if (pf_tmp_template(dot, sizeof dot, "pf1007-asan-zone-XXXXXX") != 0) dot[0] = 0;
+    char longz[384];
+    if (pf_tmp_template(longz, sizeof longz, "pf1007-asan-zone-XXXXXX") != 0) longz[0] = 0;
+    char good[384];
+    if (pf_tmp_template(good, sizeof good, "pf1007-asan-zone-XXXXXX") != 0) good[0] = 0;
+    char back[384];
+    if (pf_tmp_template(back, sizeof back, "pf1007-asan-zone-XXXXXX") != 0) back[0] = 0;
+    char slash[384];
+    if (pf_tmp_template(slash, sizeof slash, "pf1007-asan-zone-XXXXXX") != 0) slash[0] = 0;
     char keep[512];
     char over[80];
     snprintf(keep, sizeof keep, "%s", saved_dir ? saved_dir : "");
@@ -4863,7 +4897,8 @@ static int zone_display(const char *saved_dir) {
 
 /* --screen 08 sets g_pin. The pinned preferences screen still takes a tap. */
 static int pinned_prefs_tap(const char *user, int *inited) {
-    char cfg[] = "/tmp/pf1007-asan-pin08-XXXXXX";
+    char cfg[384];
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-asan-pin08-XXXXXX") != 0) cfg[0] = 0;
     if (!mkdtemp(cfg)) return -1;
     wipe(user);
     if (pf_prescale_file("out/test-photos/small.jpg", user, "one", "Album") != 0) return -1;
@@ -4931,7 +4966,8 @@ static int screen_is_show(void) {
 }
 
 static int f01_photo_adopt(const char *user, const char *defs, int *inited) {
-    char cfg[] = "/tmp/pf1007-asan-f01-XXXXXX";
+    char cfg[384];
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-asan-f01-XXXXXX") != 0) cfg[0] = 0;
     int i;
     int fails;
     uint32_t off_rgb, on_rgb;
@@ -5326,7 +5362,8 @@ static int lay_scan_list(be_wifi_script_ap_t *rows, int n, const char *page) {
 }
 
 static int layout_bounds(const char *user, int *inited) {
-    char cfg[] = "/tmp/pf1007-asan-lay-XXXXXX";
+    char cfg[384];
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-asan-lay-XXXXXX") != 0) cfg[0] = 0;
     be_wifi_script_ap_t rows[16];
     const char *many = g_portrait ? "1 of 3" : "1 of 4";
     const char *scan = g_portrait ? "1 of 4" : "1 of 6";
@@ -5593,9 +5630,12 @@ static void idle_through(int64_t end) {
 }
 
 static int auto_rotation(int *inited) {
-    char cfg[] = "/tmp/pf1007-asan-rot-XXXXXX";
-    char photos[] = "/tmp/pf1007-asan-rotp-XXXXXX";
-    char root[] = "/tmp/pf1007-asan-sys-XXXXXX";
+    char cfg[384];
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-asan-rot-XXXXXX") != 0) cfg[0] = 0;
+    char photos[384];
+    if (pf_tmp_template(photos, sizeof photos, "pf1007-asan-rotp-XXXXXX") != 0) photos[0] = 0;
+    char root[384];
+    if (pf_tmp_template(root, sizeof root, "pf1007-asan-sys-XXXXXX") != 0) root[0] = 0;
     char orient_path[640];
     int64_t t0;
     int rc = -1;
@@ -5714,9 +5754,12 @@ static int auto_app_launch(const char *cfg, const char *photos, int *inited) {
 }
 
 static int auto_app_rotation(int *inited) {
-    char cfg[] = "/tmp/pf1007-asan-arot-XXXXXX";
-    char photos[] = "/tmp/pf1007-asan-arotp-XXXXXX";
-    char root[] = "/tmp/pf1007-asan-asys-XXXXXX";
+    char cfg[384];
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-asan-arot-XXXXXX") != 0) cfg[0] = 0;
+    char photos[384];
+    if (pf_tmp_template(photos, sizeof photos, "pf1007-asan-arotp-XXXXXX") != 0) photos[0] = 0;
+    char root[384];
+    if (pf_tmp_template(root, sizeof root, "pf1007-asan-asys-XXXXXX") != 0) root[0] = 0;
     char orient_path[640];
     int64_t t0;
     int rc = 0;
@@ -5906,10 +5949,14 @@ static int64_t wall_ms(void) {
 /* Four poses, the frame's turn sequence, a 1 s cadence, and a blocked read.
    One assertion does not skip the later ones. */
 static int auto_four_poses(int *inited) {
-    char cfg[] = "/tmp/pf1007-asan-four-XXXXXX";
-    char photos[] = "/tmp/pf1007-asan-fourp-XXXXXX";
-    char root[] = "/tmp/pf1007-asan-fours-XXXXXX";
-    char rundir[] = "/tmp/pf1007-asan-run-XXXXXX";
+    char cfg[384];
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-asan-four-XXXXXX") != 0) cfg[0] = 0;
+    char photos[384];
+    if (pf_tmp_template(photos, sizeof photos, "pf1007-asan-fourp-XXXXXX") != 0) photos[0] = 0;
+    char root[384];
+    if (pf_tmp_template(root, sizeof root, "pf1007-asan-fours-XXXXXX") != 0) root[0] = 0;
+    char rundir[384];
+    if (pf_tmp_template(rundir, sizeof rundir, "pf1007-asan-run-XXXXXX") != 0) rundir[0] = 0;
     char orient_path[640];
     char saved_run[512];
     uint8_t *kick_a = NULL, *kick_b = NULL;
@@ -6210,9 +6257,12 @@ static int slow_stale_holds(void) {
 }
 
 static int auto_slow(int *inited) {
-    char cfg[] = "/tmp/pf1007-asan-slow-XXXXXX";
-    char photos[] = "/tmp/pf1007-asan-slowp-XXXXXX";
-    char root[] = "/tmp/pf1007-asan-slows-XXXXXX";
+    char cfg[384];
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-asan-slow-XXXXXX") != 0) cfg[0] = 0;
+    char photos[384];
+    if (pf_tmp_template(photos, sizeof photos, "pf1007-asan-slowp-XXXXXX") != 0) photos[0] = 0;
+    char root[384];
+    if (pf_tmp_template(root, sizeof root, "pf1007-asan-slows-XXXXXX") != 0) root[0] = 0;
     char orient_path[640];
     uint8_t *kick_a = NULL, *kick_b = NULL;
     uint32_t ss;
@@ -6362,9 +6412,12 @@ done:
 
 int main(void) {
     int sec_n = 0, sec_fail = 0;
-    char user[] = "/tmp/pf1007-asan-user-XXXXXX";
-    char defs[] = "/tmp/pf1007-asan-def-XXXXXX";
-    char stage[] = "/tmp/pf1007-asan-stage-XXXXXX";
+    char user[384];
+    if (pf_tmp_template(user, sizeof user, "pf1007-asan-user-XXXXXX") != 0) user[0] = 0;
+    char defs[384];
+    if (pf_tmp_template(defs, sizeof defs, "pf1007-asan-def-XXXXXX") != 0) defs[0] = 0;
+    char stage[384];
+    if (pf_tmp_template(stage, sizeof stage, "pf1007-asan-stage-XXXXXX") != 0) stage[0] = 0;
     int sp[2];
     int inited = 0;
     int stride, w = 800, h = 1280;

@@ -68,19 +68,38 @@ static int finish(const char *root, int rc) {
     return rc;
 }
 
+static int path_under(char *dst, size_t n, const char *root, const char *rel) {
+    int wr = snprintf(dst, n, "%s/%s", root, rel);
+    if (wr < 0 || (size_t)wr >= n) {
+        fprintf(stderr, "frame host: path does not fit\n");
+        return -1;
+    }
+    return 0;
+}
+
 int main(void) {
-    char root[] = "/tmp/pf1007-fh-XXXXXX";
-    char cfg[160], photos[160], defs[160], ctrl[180], resolv[180];
+    char root[512];
+    char cfg[768], photos[768], defs[768], ctrl[768], resolv[768];
+    const char *base;
     const char *title;
+    int wr;
+    base = getenv("TMPDIR");
+    if (!base || !base[0]) base = "/tmp";
+    wr = snprintf(root, sizeof root, "%s/pf1007-fh-XXXXXX", base);
+    if (wr < 0 || (size_t)wr >= sizeof root) {
+        fprintf(stderr, "frame host: temp path does not fit\n");
+        return 1;
+    }
     if (!mkdtemp(root)) {
         perror("mkdtemp");
         return 1;
     }
-    snprintf(cfg, sizeof cfg, "%s/cfg", root);
-    snprintf(photos, sizeof photos, "%s/photos", root);
-    snprintf(defs, sizeof defs, "%s/defs", root);
-    snprintf(ctrl, sizeof ctrl, "%s/ctrl", root);
-    snprintf(resolv, sizeof resolv, "%s/resolv.conf", root);
+    if (path_under(cfg, sizeof cfg, root, "cfg") != 0 ||
+        path_under(photos, sizeof photos, root, "photos") != 0 ||
+        path_under(defs, sizeof defs, root, "defs") != 0 ||
+        path_under(ctrl, sizeof ctrl, root, "ctrl") != 0 ||
+        path_under(resolv, sizeof resolv, root, "resolv.conf") != 0)
+        return finish(root, 1);
     if (mkdir(cfg, 0755) != 0 || mkdir(photos, 0755) != 0 || mkdir(defs, 0755) != 0)
         return finish(root, 1);
     {
@@ -99,11 +118,14 @@ int main(void) {
 
     CHECK(be_wifi_drives_link() == 1);
     /* Link is down, so the live fetcher finishes immediately and does not
-       write the share secret or keep the password. */
-    CHECK(be_wifi_link_up() == 0);
-    {
+       write the share secret or keep the password. A link that is already
+       up skips this block: the host may have a carrier, and that is not a
+       failure of the gate. */
+    if (be_wifi_link_up()) {
+        printf("frame host: link is up; skipping link-down check\n");
+    } else {
         be_link_result_t got = BE_LINK_NONE;
-        char secret[200];
+        char secret[768];
         struct stat st;
         int ready;
         CHECK(be_source_check_link("https://share1.quickconnect.to/mo/sharing/AbCdEf", "secret") ==
@@ -114,7 +136,8 @@ int main(void) {
         CHECK(got == BE_LINK_NO_WIFI);
         CHECK(be_source_add("https://share1.quickconnect.to/mo/sharing/AbCdEf", "secret") == BE_ERR);
         CHECK(be_source_test_pw_clear() == 1);
-        snprintf(secret, sizeof secret, "%s/secrets/synology.conf", cfg);
+        if (path_under(secret, sizeof secret, cfg, "secrets/synology.conf") != 0)
+            return finish(root, 1);
         CHECK(stat(secret, &st) != 0);
     }
 

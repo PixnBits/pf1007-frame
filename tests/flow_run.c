@@ -732,7 +732,8 @@ static void priv_ack(unsigned id, const char *verb, const char *slot, void *ud) 
 }
 
 static int world_open(const flow_t *f) {
-    char root[] = "/tmp/pf1007-flow-XXXXXX";
+    char root[384];
+    if (pf_tmp_template(root, sizeof root, "pf1007-flow-XXXXXX") != 0) root[0] = 0;
     int sp[2];
     int stride;
     unsigned w = 800, h = 1280;
@@ -3041,7 +3042,7 @@ int flow_run_one(const flow_t *f, int branch, char *why, size_t cap) {
     g_fingers = 0;
     t0 = mono_ms();
     /* SIGALRM skips atexit. Sweep first so a timed-out child does not leave
-       its /tmp/pf1007-flow-* directory for the make test leftover scan. */
+       its pf1007-flow-* directory for the make test leftover scan. */
     {
         struct sigaction sa;
         memset(&sa, 0, sizeof sa);

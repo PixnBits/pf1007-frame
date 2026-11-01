@@ -29,6 +29,7 @@
 #include <unistd.h>
 
 #include "mbedtls/sha256.h"
+#include "tmp_sweep.h"
 
 static int *g_n;
 static int *g_fail;
@@ -597,7 +598,8 @@ static int run_hook(char *cmd, size_t cap, const char *copy, const char *assigns
 }
 
 static void test_udhcpc(void) {
-    char dir[] = "/tmp/pf1007-udhcp-XXXXXX";
+    char dir[384];
+    if (pf_tmp_template(dir, sizeof dir, "pf1007-udhcp-XXXXXX") != 0) dir[0] = 0;
     char copy[256], ipcmd[256], log[256], resolv[256], showp[256];
     char marker_ip[256], marker[256], other[256];
     char cmd[4096];
@@ -2081,7 +2083,8 @@ static void test_clock_one_sntp_with_synology(pf_mock *mock, const char *root, c
 }
 
 void test_net(int *n, int *fail) {
-    char root[] = "/tmp/pf1007-net-XXXXXX";
+    char root[384];
+    if (pf_tmp_template(root, sizeof root, "pf1007-net-XXXXXX") != 0) root[0] = 0;
     char cfgdir[256], resolv[256], photo[256], conf[300];
     char jpeg_path[256];
     uint8_t rgb[12] = {255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255};
@@ -2605,7 +2608,8 @@ void test_net(int *n, int *fail) {
     free(g_jpeg);
     g_jpeg = NULL;
     {
-        char svc[] = "/tmp/pf1007-svc-XXXXXX";
+        char svc[384];
+        if (pf_tmp_template(svc, sizeof svc, "pf1007-svc-XXXXXX") != 0) svc[0] = 0;
         char sphoto[256];
         int i, saw = 0;
         if (!mkdtemp(svc)) {

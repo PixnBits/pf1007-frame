@@ -27,6 +27,7 @@
 
 #include <sys/stat.h>
 #include <unistd.h>
+#include "tmp_sweep.h"
 
 static lv_display_t *g_disp;
 static uint8_t *g_buf;
@@ -1747,8 +1748,10 @@ static int logical_is(const char *tag, int w, int h, lv_display_rotation_t rot) 
 /* Physical fb 800x1280 at ROTATION_270, the frame's device path.
    Landscape logical is 1280x800. Portrait (rotation 0) is 800x1280. */
 static int hold_device_screen(void) {
-    char cfg[] = "/tmp/pf1007-holdgeom-cfg-XXXXXX";
-    char photos[] = "/tmp/pf1007-holdgeom-px-XXXXXX";
+    char cfg[384];
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-holdgeom-cfg-XXXXXX") != 0) cfg[0] = 0;
+    char photos[384];
+    if (pf_tmp_template(photos, sizeof photos, "pf1007-holdgeom-px-XXXXXX") != 0) photos[0] = 0;
     lv_indev_t *in = NULL;
     int rc = -1;
     int cfg_ok = 0, px_ok = 0;
@@ -1823,8 +1826,10 @@ out:
 }
 
 static int local_work_rows(void) {
-    char cfg[] = "/tmp/pf1007-u1-cfg-XXXXXX";
-    char photos[] = "/tmp/pf1007-u1-px-XXXXXX";
+    char cfg[384];
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-u1-cfg-XXXXXX") != 0) cfg[0] = 0;
+    char photos[384];
+    if (pf_tmp_template(photos, sizeof photos, "pf1007-u1-px-XXXXXX") != 0) photos[0] = 0;
     lv_indev_t *in = NULL;
     int rc = -1;
     int cfg_ok = 0, px_ok = 0;
