@@ -775,6 +775,24 @@ int pf_slide_reconcile(pf_slide_t *s, const char *const *lands, int nlands) {
     return nret;
 }
 
+int pf_slide_drop_lands(pf_slide_t *s, const char *const *lands, int nlands) {
+    int drop[PF_SLIDE_MAX];
+    int i, n = 0;
+    if (!s) return 0;
+    if (nlands < 0) nlands = 0;
+    if (s->n < 0) return 0;
+    memset(drop, 0, (size_t)s->n * sizeof drop[0]);
+    for (i = 0; i < s->n; i++) {
+        if (s->photo[i].sample) continue;
+        if (!land_listed(s->photo[i].land, lands, nlands)) continue;
+        drop[i] = 1;
+        n++;
+    }
+    if (n) compact_kept(s, drop);
+    clear_dead_targets(s);
+    return n;
+}
+
 int pf_slide_retired(const pf_slide_t *s, int index) {
     if (!s || index < 0 || index >= s->n) return 0;
     return s->photo[index].retired ? 1 : 0;

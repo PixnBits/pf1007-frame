@@ -2,6 +2,7 @@
 #include "store.h"
 
 #include "config.h"
+#include "source_photos.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -128,6 +129,7 @@ int pf_store_init(const char *dir) {
         snprintf(seed.host, sizeof seed.host, "example-nas.local");
         save_sources(&seed, 1);
     }
+    pf_source_photos_recover(); /* BOOT_RECOVER */
     return 0;
 }
 

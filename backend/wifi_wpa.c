@@ -3,6 +3,7 @@
 #include "dev_hook.h"
 #endif
 #include "source_live.h"
+#include "source_photos.h"
 #include "store.h"
 #include "wpa_ctrl.h"
 
@@ -300,9 +301,22 @@ be_status_t be_source_check(const char *id) {
 }
 
 be_status_t be_source_remove(const char *id, int keep_photos) {
-    (void)id;
-    (void)keep_photos;
-    return BE_NOT_IMPLEMENTED;
+    be_source_t s;
+    if (!id || !id[0]) return BE_BAD_INPUT;
+    if (pf_store_source_find(id, &s) != 0) return BE_NOT_FOUND;
+    pf_store_secret_del("src", id);
+    if (keep_photos) {
+        s.keep_photos = 1;
+        if (pf_store_source_upsert(&s) != 0) return BE_ERR;
+        return BE_OK;
+    }
+    {
+        int pr = pf_source_photos_remove(id);
+        if (pr < 0) return BE_ERR;
+        if (pr > 0) return BE_OK;
+    }
+    if (pf_store_source_remove(id) != 0) return BE_ERR;
+    return BE_OK;
 }
 
 be_status_t be_prefs_get(be_prefs_t *prefs) {

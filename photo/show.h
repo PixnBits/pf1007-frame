@@ -40,6 +40,9 @@ int pf_show_offer(pf_show_t *sh, const char *dir);
    for those paths. The frame already on screen stays until the next change.
    A missing directory drops every user photo. */
 int pf_show_sync(pf_show_t *sh, const char *dir);
+/* Drop these landscape paths now, including the photo on screen and the
+   prefetched neighbour. Samples stay. Clears a shown frame for a dropped path. */
+void pf_show_drop_lands(pf_show_t *sh, const char *const *lands, int nlands);
 /* When set, pump does not start the sample chip. pf_show_presented does,
    after the frame has been flushed. Prefetch of the neighbour photos waits
    until pf_show_arm_prefetch, which runs after that present. */

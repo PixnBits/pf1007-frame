@@ -1,0 +1,434 @@
+#define _GNU_SOURCE
+#include "backend.h"
+#include "catalog.h"
+#include "config.h"
+#include "share_secret.h"
+#include "show.h"
+#include "slide.h"
+#include "source_photos.h"
+#include "store.h"
+#include "tmp_sweep.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static int *g_n;
+static int *g_fail;
+
+#define CHECK(cond) do { \
+    if (g_n) (*g_n)++; \
+    if (!(cond)) { \
+        fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #cond); \
+        if (g_fail) (*g_fail)++; \
+    } \
+} while (0)
+
+static const char A_LAND[] = "aaa-land";
+static const char A_PORT[] = "aaa-port-xx";
+static const char M_LAND[] = "mmmm-land!";
+static const char M_PORT[] = "mm";
+static const char S_LAND[] = "shared-land";
+static const char S_PORT[] = "shared-port";
+static const char B_LAND[] = "beta-land";
+static const char B_PORT[] = "beta-port";
+static const char HELD[] = "kept-photo";
+static const char TOP[] = "top-level";
+static const char KFILE[] = "keep-file";
+static const char OUTSIDE[] = "outside-bytes";
+static const char SECRET[] = "secret-bytes";
+static const char NESTED[] = "nested-bytes";
+static const char KEEPME[] = "keepme-bytes";
+static const char GONE[] = "gone-bytes";
+static const char OUTSEC[] = "out-secret";
+
+static int write_at(const char *path, const char *data) {
+    size_t n = strlen(data);
+    int fd = open(path, O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) return -1;
+    if (write(fd, data, n) != (ssize_t)n) {
+        close(fd);
+        return -1;
+    }
+    return close(fd) == 0 ? 0 : -1;
+}
+
+static int spath(char *dst, size_t n, const char *photo, const char *id, const char *name) {
+    int w = snprintf(dst, n, "%s/sources/%s/%s", photo, id, name);
+    return w > 0 && (size_t)w < n;
+}
+
+static int add_file(const char *photo, const char *id, const char *name, const char *data) {
+    char path[768];
+    if (pf_source_photos_add(photo, id, name) != 0) return -1;
+    if (!spath(path, sizeof path, photo, id, name)) return -1;
+    return write_at(path, data);
+}
+
+static int add_rendition(const char *photo, const char *id, const char *stem, const char *land,
+                         const char *port) {
+    char nland[96], nport[96], njson[96], js[80];
+    snprintf(nland, sizeof nland, "%s.land.jpg", stem);
+    snprintf(nport, sizeof nport, "%s.port.jpg", stem);
+    snprintf(njson, sizeof njson, "%s.json", stem);
+    snprintf(js, sizeof js, "{\"file\":\"%s\"}", stem);
+    if (add_file(photo, id, nland, land) != 0) return -1;
+    if (add_file(photo, id, nport, port) != 0) return -1;
+    if (add_file(photo, id, njson, js) != 0) return -1;
+    return 0;
+}
+
+static int same_text(const char *path, const char *data) {
+    char buf[128];
+    size_t want = strlen(data);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    ssize_t n;
+    if (fd < 0 || want >= sizeof buf) return 0;
+    n = read(fd, buf, sizeof buf);
+    close(fd);
+    return n == (ssize_t)want && memcmp(buf, data, want) == 0;
+}
+
+static int is_reg(const char *path) {
+    struct stat st;
+    return lstat(path, &st) == 0 && S_ISREG(st.st_mode);
+}
+
+static int is_link(const char *path) {
+    struct stat st;
+    return lstat(path, &st) == 0 && S_ISLNK(st.st_mode);
+}
+
+static int index_has(const char *photo, const char *id) {
+    char path[768];
+    FILE *f;
+    char line[1024];
+    size_t n;
+    int w = snprintf(path, sizeof path, "%s/sources/index", photo);
+    if (w < 0 || (size_t)w >= sizeof path) return 0;
+    f = fopen(path, "rb");
+    if (!f) return 0;
+    n = strlen(id);
+    while (fgets(line, sizeof line, f)) {
+        if (strncmp(line, id, n) == 0 && line[n] == '\t') {
+            fclose(f);
+            return 1;
+        }
+    }
+    fclose(f);
+    return 0;
+}
+
+static int cat_has(const char *photo, const char *needle) {
+    pf_cat_photo_t items[32];
+    int n = 0, i, hit = 0;
+    if (pf_catalog_load(photo, items, 32, &n) != 0) return -1;
+    for (i = 0; i < n; i++) {
+        if (strstr(items[i].land, needle)) hit = 1;
+    }
+    return hit;
+}
+
+static void expect_kept(const char *photo) {
+    char path[768];
+    CHECK(spath(path, sizeof path, photo, "alpha", "s.land.jpg"));
+    CHECK(same_text(path, S_LAND));
+    CHECK(spath(path, sizeof path, photo, "alpha", "s.port.jpg"));
+    CHECK(same_text(path, S_PORT));
+    CHECK(spath(path, sizeof path, photo, "beta", "b.land.jpg"));
+    CHECK(same_text(path, B_LAND));
+    CHECK(spath(path, sizeof path, photo, "beta", "b.port.jpg"));
+    CHECK(same_text(path, B_PORT));
+    CHECK(spath(path, sizeof path, photo, "alpha", "held.dat"));
+    CHECK(same_text(path, HELD));
+    CHECK(spath(path, sizeof path, photo, "ksrc", "k.dat"));
+    CHECK(same_text(path, KFILE));
+    snprintf(path, sizeof path, "%s/top.dat", photo);
+    CHECK(same_text(path, TOP));
+    CHECK(index_has(photo, "beta"));
+    CHECK(index_has(photo, "kept"));
+    CHECK(pf_store_source_find("beta", NULL) == 0);
+}
+
+void test_source_photos(int *n, int *fail) {
+    char root[512];
+    char cfg[576];
+    char photo[576];
+    char line[640];
+    char path[768];
+    pf_show_t *sh = NULL;
+    int w;
+    int keep = 0;
+    int nph = 0;
+    uint64_t before = 0, after = 0;
+    uint64_t excl;
+    int setup = 1;
+
+    g_n = n;
+    g_fail = fail;
+    pf_source_photos_test_stop(0);
+    pf_source_photos_bind_show(NULL);
+
+    w = snprintf(root, sizeof root, "%s/pf1007-srcph-XXXXXX", pf_tmp_root());
+    if (w < 0 || (size_t)w >= sizeof root || !mkdtemp(root)) {
+        CHECK(0);
+        goto done;
+    }
+    w = snprintf(cfg, sizeof cfg, "%s/cfg", root);
+    if (w < 0 || (size_t)w >= sizeof cfg) setup = 0;
+    w = snprintf(photo, sizeof photo, "%s/ph", root);
+    if (w < 0 || (size_t)w >= sizeof photo) setup = 0;
+    if (!setup || mkdir(cfg, 0755) != 0 || mkdir(photo, 0755) != 0) {
+        CHECK(0);
+        goto done;
+    }
+    CHECK(be_init(cfg) == 0);
+    w = snprintf(line, sizeof line, "%s\n", photo);
+    CHECK(w > 0 && (size_t)w < sizeof line);
+    CHECK(pf_config_write("photo_dir", line, (size_t)w, 0) == 0);
+
+    CHECK(be_source_add_synology("alpha", "viewer", "example-pass", "alpha.local") == BE_OK);
+    CHECK(be_source_add_synology("beta", "viewer", "example-pass", "beta.local") == BE_OK);
+    CHECK(be_source_add_synology("ksrc", "viewer", "example-pass", "keep.local") == BE_OK);
+    CHECK(add_rendition(photo, "alpha", "a", A_LAND, A_PORT) == 0);
+    CHECK(add_rendition(photo, "alpha", "m", M_LAND, M_PORT) == 0);
+    CHECK(add_rendition(photo, "alpha", "s", S_LAND, S_PORT) == 0);
+    CHECK(pf_source_photos_add(photo, "beta", "s.land.jpg") == 0);
+    CHECK(pf_source_photos_add(photo, "beta", "s.port.jpg") == 0);
+    CHECK(pf_source_photos_add(photo, "beta", "s.json") == 0);
+    CHECK(add_rendition(photo, "beta", "b", B_LAND, B_PORT) == 0);
+    CHECK(add_file(photo, "alpha", "held.dat", HELD) == 0);
+    CHECK(pf_source_photos_keep(photo, "held.dat") == 0);
+    CHECK(add_file(photo, "ksrc", "k.dat", KFILE) == 0);
+    snprintf(path, sizeof path, "%s/top.dat", photo);
+    CHECK(write_at(path, TOP) == 0);
+
+    CHECK(pf_dir_has_photos(photo) == 1);
+    CHECK(pf_dir_usage(photo, &nph, &before) == 0);
+    CHECK(nph == 4);
+    excl = (uint64_t)strlen(A_LAND) + (uint64_t)strlen(A_PORT) + (uint64_t)strlen(M_LAND) +
+           (uint64_t)strlen(M_PORT);
+
+    sh = pf_show_open(photo, NULL);
+    CHECK(sh != NULL);
+    if (sh) {
+        pf_slide_t *sl = pf_show_slide(sh);
+        int nx;
+        pf_source_photos_bind_show(sh);
+        CHECK(pf_slide_count(sl) == 4);
+        CHECK(strstr(pf_slide_path(sl, pf_slide_shown(sl), 0), "/a.land.jpg") != NULL);
+        nx = pf_slide_prefetch_next(sl);
+        CHECK(nx >= 0);
+        CHECK(strstr(pf_slide_path(sl, nx, 0), "/m.land.jpg") != NULL);
+    }
+
+    CHECK(be_source_remove("ksrc", 1) == BE_OK);
+    CHECK(pf_store_source_find("ksrc", NULL) == 0);
+    {
+        be_source_t row;
+        memset(&row, 0, sizeof row);
+        CHECK(pf_store_source_find("ksrc", &row) == 0);
+        CHECK(row.keep_photos == 1);
+    }
+    CHECK(spath(path, sizeof path, photo, "ksrc", "k.dat"));
+    CHECK(same_text(path, KFILE));
+    CHECK(index_has(photo, "ksrc"));
+    snprintf(path, sizeof path, "%s/sources/ksrc/tombstone", photo);
+    CHECK(!is_reg(path));
+
+    CHECK(be_source_remove("alpha", 0) == BE_OK);
+    if (sh) {
+        pf_slide_t *sl = pf_show_slide(sh);
+        int nx, i, count;
+        const char *cur = pf_slide_path(sl, pf_slide_shown(sl), 0);
+        CHECK(pf_slide_count(sl) == 2);
+        CHECK(strstr(cur, "/s.land.jpg") != NULL);
+        CHECK(strstr(cur, "/a.land.jpg") == NULL);
+        CHECK(strstr(cur, "/m.land.jpg") == NULL);
+        nx = pf_slide_prefetch_next(sl);
+        CHECK(nx >= 0);
+        CHECK(strstr(pf_slide_path(sl, nx, 0), "/b.land.jpg") != NULL);
+        count = pf_slide_count(sl);
+        for (i = 0; i < count; i++) {
+            const char *p = pf_slide_path(sl, i, 0);
+            CHECK(strstr(p, "/a.land.jpg") == NULL);
+            CHECK(strstr(p, "/m.land.jpg") == NULL);
+        }
+        CHECK(pf_show_frame(sh, NULL, NULL, NULL, NULL) != 0);
+        pf_source_photos_bind_show(NULL);
+        pf_show_close(sh);
+        sh = NULL;
+    }
+
+    CHECK(spath(path, sizeof path, photo, "alpha", "a.land.jpg") && !is_reg(path));
+    CHECK(spath(path, sizeof path, photo, "alpha", "a.port.jpg") && !is_reg(path));
+    CHECK(spath(path, sizeof path, photo, "alpha", "a.json") && !is_reg(path));
+    CHECK(spath(path, sizeof path, photo, "alpha", "m.land.jpg") && !is_reg(path));
+    CHECK(spath(path, sizeof path, photo, "alpha", "m.port.jpg") && !is_reg(path));
+    CHECK(spath(path, sizeof path, photo, "alpha", "m.json") && !is_reg(path));
+    CHECK(pf_dir_usage(photo, &nph, &after) == 0);
+    CHECK(nph == 2);
+    CHECK(after + excl == before);
+    CHECK(cat_has(photo, "/a.land.jpg") == 0);
+    CHECK(cat_has(photo, "/m.land.jpg") == 0);
+    CHECK(cat_has(photo, "/s.land.jpg") == 1);
+    CHECK(cat_has(photo, "/b.land.jpg") == 1);
+    CHECK(!index_has(photo, "alpha"));
+    CHECK(pf_store_source_find("alpha", NULL) != 0);
+    snprintf(path, sizeof path, "%s/sources/alpha/tombstone", photo);
+    CHECK(!is_reg(path));
+    expect_kept(photo);
+
+    CHECK(be_init(cfg) == 0);
+    CHECK(spath(path, sizeof path, photo, "alpha", "a.land.jpg") && !is_reg(path));
+    CHECK(spath(path, sizeof path, photo, "alpha", "m.land.jpg") && !is_reg(path));
+    CHECK(!index_has(photo, "alpha"));
+    CHECK(pf_store_source_find("alpha", NULL) != 0);
+    CHECK(cat_has(photo, "/a.land.jpg") == 0);
+    CHECK(cat_has(photo, "/s.land.jpg") == 1);
+    expect_kept(photo);
+
+    CHECK(be_source_add_synology("sym", "viewer", "example-pass", "sym.local") == BE_OK);
+    snprintf(path, sizeof path, "%s/outside.dat", root);
+    CHECK(write_at(path, OUTSIDE) == 0);
+    CHECK(pf_source_photos_add(photo, "sym", "link.dat") == 0);
+    {
+        char link[768];
+        char *target = path;
+        CHECK(spath(link, sizeof link, photo, "sym", "link.dat"));
+        CHECK(symlink(target, link) == 0);
+        CHECK(be_source_remove("sym", 0) == BE_OK);
+        CHECK(is_link(link));
+        CHECK(same_text(target, OUTSIDE));
+        CHECK(!index_has(photo, "sym"));
+        expect_kept(photo);
+    }
+
+    CHECK(pf_source_photos_add(photo, "bad", "../secret.dat") != 0);
+    CHECK(pf_source_photos_add(photo, "bad", "nested/file.dat") != 0);
+    CHECK(pf_source_photos_add(photo, "bad", "..") != 0);
+    CHECK(pf_source_photos_add(photo, "bad", ".") != 0);
+    CHECK(pf_source_photos_add(photo, "bad", "") != 0);
+    CHECK(pf_source_photos_add(photo, "..", "gone.dat") != 0);
+    CHECK(be_source_add_synology("bad", "viewer", "example-pass", "bad.local") == BE_OK);
+    CHECK(add_file(photo, "bad", "gone.dat", GONE) == 0);
+    snprintf(path, sizeof path, "%s/sources/secret.dat", photo);
+    CHECK(write_at(path, SECRET) == 0);
+    snprintf(path, sizeof path, "%s/outsec.dat", photo);
+    CHECK(write_at(path, OUTSEC) == 0);
+    snprintf(path, sizeof path, "%s/sources/bad/nested", photo);
+    CHECK(mkdir(path, 0755) == 0);
+    snprintf(path, sizeof path, "%s/sources/bad/nested/file.dat", photo);
+    CHECK(write_at(path, NESTED) == 0);
+    CHECK(spath(path, sizeof path, photo, "bad", "keepme.dat"));
+    CHECK(write_at(path, KEEPME) == 0);
+    {
+        char raw[256];
+        int fd;
+        size_t raw_n;
+        const char nulrec[] = "bad\tkeepme.dat\0zzz\n";
+        snprintf(path, sizeof path, "%s/sources/index", photo);
+        fd = open(path, O_WRONLY | O_APPEND | O_CLOEXEC);
+        CHECK(fd >= 0);
+        raw_n = (size_t)snprintf(raw, sizeof raw,
+                                 "bad\t../secret.dat\n"
+                                 "bad\t../../outsec.dat\n"
+                                 "bad\tnested/file.dat\n"
+                                 "bad\t.\n"
+                                 "bad\t..\n"
+                                 "bad\t\n");
+        if (fd >= 0) {
+            CHECK(write(fd, raw, raw_n) == (ssize_t)raw_n);
+            CHECK(write(fd, nulrec, sizeof nulrec - 1) == (ssize_t)(sizeof nulrec - 1));
+            close(fd);
+        }
+    }
+    CHECK(be_source_remove("bad", 0) == BE_OK);
+    CHECK(spath(path, sizeof path, photo, "bad", "gone.dat") && !is_reg(path));
+    snprintf(path, sizeof path, "%s/sources/secret.dat", photo);
+    CHECK(same_text(path, SECRET));
+    snprintf(path, sizeof path, "%s/outsec.dat", photo);
+    CHECK(same_text(path, OUTSEC));
+    snprintf(path, sizeof path, "%s/sources/bad/nested/file.dat", photo);
+    CHECK(same_text(path, NESTED));
+    CHECK(spath(path, sizeof path, photo, "bad", "keepme.dat"));
+    CHECK(same_text(path, KEEPME));
+    CHECK(!index_has(photo, "bad"));
+    expect_kept(photo);
+
+    CHECK(be_source_add_synology("h1", "viewer", "example-pass", "h1.local") == BE_OK);
+    CHECK(add_file(photo, "h1", "h1a.dat", "h1a") == 0);
+    CHECK(add_file(photo, "h1", "h1b.dat", "h1b") == 0);
+    pf_source_photos_test_stop(1);
+    CHECK(be_source_remove("h1", 0) == BE_OK);
+    CHECK(pf_store_source_find("h1", NULL) == 0);
+    CHECK(index_has(photo, "h1"));
+    snprintf(path, sizeof path, "%s/sources/h1/tombstone", photo);
+    CHECK(is_reg(path));
+    CHECK(spath(path, sizeof path, photo, "h1", "h1a.dat") && same_text(path, "h1a"));
+    CHECK(spath(path, sizeof path, photo, "h1", "h1b.dat") && same_text(path, "h1b"));
+    pf_source_photos_test_stop(0);
+    CHECK(be_init(cfg) == 0);
+    CHECK(spath(path, sizeof path, photo, "h1", "h1a.dat") && !is_reg(path));
+    CHECK(spath(path, sizeof path, photo, "h1", "h1b.dat") && !is_reg(path));
+    snprintf(path, sizeof path, "%s/sources/h1/tombstone", photo);
+    CHECK(!is_reg(path));
+    CHECK(!index_has(photo, "h1"));
+    CHECK(pf_store_source_find("h1", NULL) != 0);
+    expect_kept(photo);
+
+    CHECK(be_source_add_synology("h2", "viewer", "example-pass", "h2.local") == BE_OK);
+    CHECK(add_file(photo, "h2", "h2a.dat", "h2a") == 0);
+    CHECK(add_file(photo, "h2", "h2b.dat", "h2b") == 0);
+    pf_source_photos_test_stop(2);
+    CHECK(be_source_remove("h2", 0) == BE_OK);
+    CHECK(pf_store_source_find("h2", NULL) == 0);
+    CHECK(!index_has(photo, "h2"));
+    snprintf(path, sizeof path, "%s/sources/h2/tombstone", photo);
+    CHECK(is_reg(path));
+    CHECK(spath(path, sizeof path, photo, "h2", "h2a.dat") && !is_reg(path));
+    CHECK(spath(path, sizeof path, photo, "h2", "h2b.dat") && same_text(path, "h2b"));
+    pf_source_photos_test_stop(0);
+    CHECK(be_init(cfg) == 0);
+    CHECK(spath(path, sizeof path, photo, "h2", "h2a.dat") && !is_reg(path));
+    CHECK(spath(path, sizeof path, photo, "h2", "h2b.dat") && !is_reg(path));
+    snprintf(path, sizeof path, "%s/sources/h2/tombstone", photo);
+    CHECK(!is_reg(path));
+    CHECK(!index_has(photo, "h2"));
+    CHECK(pf_store_source_find("h2", NULL) != 0);
+    expect_kept(photo);
+    snprintf(path, sizeof path, "%s/outside.dat", root);
+    CHECK(same_text(path, OUTSIDE));
+
+    CHECK(be_source_add_synology("drop0", "viewer", "example-pass", "d0.local") == BE_OK);
+    CHECK(be_source_add_synology("drop1", "viewer", "example-pass", "d1.local") == BE_OK);
+    CHECK(add_file(photo, "drop0", "d0.dat", "d0") == 0);
+    CHECK(add_file(photo, "drop1", "d1.dat", "d1") == 0);
+    CHECK(be_source_drop("drop1", 1) == BE_OK);
+    CHECK(pf_store_source_find("drop1", NULL) != 0);
+    CHECK(spath(path, sizeof path, photo, "drop1", "d1.dat") && same_text(path, "d1"));
+    snprintf(path, sizeof path, "%s/sources/drop1/tombstone", photo);
+    CHECK(!is_reg(path));
+    CHECK(index_has(photo, "drop1"));
+    {
+        char cache[64];
+        CHECK(pf_share_cache_read("drop1", cache, sizeof cache) == 0);
+        CHECK(strcmp(cache, "kept\n") == 0);
+    }
+    CHECK(be_source_drop("drop0", 0) == BE_OK);
+    CHECK(pf_store_source_find("drop0", NULL) != 0);
+    CHECK(spath(path, sizeof path, photo, "drop0", "d0.dat") && !is_reg(path));
+    CHECK(!index_has(photo, "drop0"));
+    CHECK(pf_share_cache_read("drop0", line, sizeof line) != 0);
+    expect_kept(photo);
+    (void)keep;
+
+done:
+    pf_source_photos_test_stop(0);
+    pf_source_photos_bind_show(NULL);
+    if (sh) pf_show_close(sh);
+}

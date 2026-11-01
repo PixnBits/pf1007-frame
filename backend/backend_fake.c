@@ -7,6 +7,7 @@
 #include "source_live.h"
 #endif
 #include "store.h"
+#include "source_photos.h"
 #include "share_link.h"
 #include "share_secret.h"
 
@@ -382,6 +383,11 @@ be_status_t be_source_remove(const char *id, int keep_photos) {
         s.keep_photos = 1;
         if (pf_store_source_upsert(&s) != 0) return BE_ERR;
         return BE_OK;
+    }
+    {
+        int pr = pf_source_photos_remove(id);
+        if (pr < 0) return BE_ERR;
+        if (pr > 0) return BE_OK;
     }
     if (pf_store_source_remove(id) != 0) return BE_ERR;
     return BE_OK;
@@ -778,6 +784,11 @@ be_status_t be_source_drop(const char *id, int keep_photos) {
     int rc;
     if (!id || !id[0]) return BE_BAD_INPUT;
     if (pf_store_source_find(id, NULL) != 0) return BE_NOT_FOUND;
+    if (!keep_photos) {
+        int pr = pf_source_photos_remove(id);
+        if (pr < 0) return BE_ERR;
+        if (pr > 0) return BE_OK;
+    }
     rc = primary_id(pid, sizeof pid);
     if (rc == -2) {
         fprintf(stderr, "pf1007: source secret refused\n");

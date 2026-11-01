@@ -6360,6 +6360,8 @@ done:
 #undef RCHECK
 #undef ACHECK
 
+void test_source_photos(int *n, int *fail);
+
 int main(void) {
     int sec_n = 0, sec_fail = 0;
     char user[] = "/tmp/pf1007-asan-user-XXXXXX";
@@ -6389,6 +6391,7 @@ int main(void) {
 
     test_net(&sec_n, &sec_fail);
     test_sec(&sec_n, &sec_fail);
+    test_source_photos(&sec_n, &sec_fail);
     if (sec_fail) {
         fprintf(stderr, "asan net %d tests, %d failures\n", sec_n, sec_fail);
         return 1;

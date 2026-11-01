@@ -153,7 +153,9 @@ be_status_t be_sources_list(be_source_t *out, int cap, int *n);
 be_status_t be_source_add_synology(const char *qc_id, const char *account,
                                    const char *password, const char *host);
 be_status_t be_source_check(const char *id);
-/* keep_photos leaves the old-API row in place. Share-link removal is be_source_drop. */
+/* keep_photos 1 leaves the row and does not delete image files.
+   keep_photos 0 removes the row and that source's indexed image files.
+   Share-link removal is be_source_drop. */
 be_status_t be_source_remove(const char *id, int keep_photos);
 be_status_t be_prefs_get(be_prefs_t *prefs);
 be_status_t be_prefs_set(const be_prefs_t *prefs);
@@ -207,7 +209,9 @@ void be_source_check_cancel(void);
 be_status_t be_source_add(const char *url, const char *password);
 /* 1 when the backend copy of the share password is all zeros. */
 int be_source_test_pw_clear(void);
-/* Always deletes the source row and its share secret. keep_photos rewrites the cache marker. */
+/* Always deletes the source row and its share secret.
+   keep_photos 1 rewrites the cache marker and does not delete image files.
+   keep_photos 0 also deletes that source's indexed image files. */
 be_status_t be_source_drop(const char *id, int keep_photos);
 be_status_t be_source_status(const char *id, be_source_status_t *out);
 

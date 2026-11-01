@@ -10,6 +10,7 @@
 #include "src/net/clock.h"
 #include "src/net/tls.h"
 #include "status.h"
+#include "source_photos.h"
 #include "store.h"
 
 #include <pthread.h>
@@ -373,6 +374,11 @@ be_status_t pf_source_live_drop(const char *id, int keep_photos) {
     int rc;
     if (!id || !id[0]) return BE_BAD_INPUT;
     if (pf_store_source_find(id, NULL) != 0) return BE_NOT_FOUND;
+    if (!keep_photos) {
+        int pr = pf_source_photos_remove(id);
+        if (pr < 0) return BE_ERR;
+        if (pr > 0) return BE_OK;
+    }
     rc = secret_qc(pid, sizeof pid);
     if (rc == -2) {
         fprintf(stderr, "pf1007: source secret refused\n");

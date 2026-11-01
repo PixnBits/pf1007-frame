@@ -12,6 +12,7 @@
 #include "mt.h"
 #include "slide.h"
 #include "show.h"
+#include "source_photos.h"
 #include "shot.h"
 #include "fonts.h"
 #include "type.h"
@@ -4360,6 +4361,7 @@ static void open_user_or_defaults(int setup) {
     g_photos = pf_show_open(g_photo_resolved, NULL);
     g_using_defaults = 0;
     if (pf_show_pick(setup, g_photo_resolved, pf_defaults_dir(), &origin) == 1 && origin == 2) {
+        pf_source_photos_bind_show(NULL);
         pf_show_close(g_photos);
         g_photos = pf_show_open(pf_defaults_dir(), NULL);
         g_using_defaults = 1;
@@ -4373,6 +4375,7 @@ static void open_user_or_defaults(int setup) {
     bind_slide_prefs();
     g_samples_return = 0;
     watch_user_dir();
+    pf_source_photos_bind_show(g_photos);
 }
 
 static void show_samples(void) {
@@ -4380,7 +4383,10 @@ static void show_samples(void) {
         g_samples_return = 0;
         return;
     }
-    if (g_photos) pf_show_close(g_photos);
+    if (g_photos) {
+        pf_source_photos_bind_show(NULL);
+        pf_show_close(g_photos);
+    }
     g_photos = pf_show_open(pf_defaults_dir(), NULL);
     g_using_defaults = 1;
     g_samples_return = 0;
@@ -4392,6 +4398,7 @@ static void show_samples(void) {
     g_sync_sent = -1;
     bind_slide_prefs();
     watch_user_dir();
+    pf_source_photos_bind_show(g_photos);
     enter_slideshow();
 }
 
@@ -5271,6 +5278,7 @@ void pf_app_test_launch(const char *config_dir, const char *photo_dir,
                         int setup_done, int interval_s, int captions) {
     be_prefs_t prefs;
     if (g_photos) {
+        pf_source_photos_bind_show(NULL);
         pf_show_close(g_photos);
         g_photos = NULL;
         g_slide = NULL;
@@ -5321,6 +5329,7 @@ void pf_app_test_launch(const char *config_dir, const char *photo_dir,
 
 void pf_app_shutdown(void) {
     pf_accel_reader_stop();
+    pf_source_photos_bind_show(NULL);
     if (g_photos) {
         pf_show_close(g_photos);
         g_photos = NULL;
@@ -5332,6 +5341,7 @@ void pf_app_shutdown(void) {
 #if defined(PF_TEST) || defined(PF_DEV_HOOK)
 void pf_app_test_close(void) {
     pf_accel_reader_stop();
+    pf_source_photos_bind_show(NULL);
     if (g_photos) {
         pf_show_close(g_photos);
         g_photos = NULL;
