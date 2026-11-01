@@ -9,6 +9,7 @@
 #include "render.h"
 #include "ready.h"
 #include "supervise.h"
+#include "single.h"
 #include "config.h"
 #include "frame_wait.h"
 #include "src/net/timesync.h"
@@ -35,6 +36,32 @@
 #include "dev_hook_ui.h"
 #endif
 
+#ifdef PF_TEST
+#include "fbdev_test.h"
+static int g_fb_opens;
+static int g_input_opens;
+/* Volatile so a test build keeps every later call. The value stays 1. */
+static volatile int g_block_dev = 1;
+
+void pf_fbdev_test_reset(void) {
+    g_fb_opens = 0;
+    g_input_opens = 0;
+}
+
+int pf_fbdev_test_fb_opens(void) { return g_fb_opens; }
+int pf_fbdev_test_input_opens(void) { return g_input_opens; }
+
+static int block_fb(void) {
+    g_fb_opens++;
+    return g_block_dev != 0;
+}
+
+static int block_input(void) {
+    g_input_opens++;
+    return g_block_dev != 0;
+}
+#endif
+
 static lv_display_t *g_disp;
 static uint8_t *g_fb;
 static int g_fb_w, g_fb_h, g_fb_stride;
@@ -53,6 +80,9 @@ static void on_quit(int sig) {
    Stock PARTIAL flush would also rotate the rect; this is the path the
    present test checks, so the device and the test share one blit. */
 static int map_fb(void) {
+#ifdef PF_TEST
+    if (block_fb()) return -1;
+#endif
     struct fb_var_screeninfo vinfo;
     struct fb_fix_screeninfo finfo;
     int fd = open("/dev/fb0", O_RDWR | O_CLOEXEC);
@@ -121,6 +151,9 @@ static int64_t clock_ms(clockid_t clk) {
 static int64_t now_ms(void) { return clock_ms(CLOCK_MONOTONIC); }
 
 static int open_named(const char *want) {
+#ifdef PF_TEST
+    if (block_input()) return -1;
+#endif
     char path[256];
     if (pf_input_scan_dir("/dev/input", want, pf_evdev_read_name, NULL, path, sizeof path) != 0) {
         fprintf(stderr, "pf1007: input %s not found\n", want);
@@ -131,6 +164,9 @@ static int open_named(const char *want) {
 
 /* One log line lives at the exit. This open stays quiet. */
 static int open_touch_fd(void) {
+#ifdef PF_TEST
+    if (block_input()) return -1;
+#endif
     char path[256];
     int fd;
     if (pf_input_scan_dir("/dev/input", "silead_ts", pf_evdev_read_name, NULL, path, sizeof path) != 0)
@@ -152,7 +188,12 @@ static void drain_u64(int fd) {
     }
 }
 
-int main(int argc, char **argv) {
+#ifdef PF_TEST
+int pf_fbdev_main(int argc, char **argv)
+#else
+int main(int argc, char **argv)
+#endif
+{
     pf_cli_t cli;
     const char *config = NULL;
     lv_display_t *disp;
@@ -170,6 +211,12 @@ int main(int argc, char **argv) {
     if (cli.list) {
         pf_screen_list_print();
         return PF_EXIT_OK;
+    }
+    /* Fixed path /run/pf1007/ui.lock, before the dev hook, fb, and input.
+       A refusal must not open a device. The path ignores PF_RUN_DIR. */
+    {
+        int locked = pf_single_acquire();
+        if (locked != 0) return locked;
     }
 #ifdef PF_DEV_HOOK
     if (pf_dev_hook_ui_prepare() != 0) {
@@ -192,6 +239,9 @@ int main(int argc, char **argv) {
     if (pf_startup_status(1, disp != NULL, 1, 1) != 0) return fail_line(PF_EXIT_DISPLAY);
     /* Splash already drew B0. Unblanking here would flash an empty frame. */
     lv_linux_fbdev_set_skip_unblank(disp, true);
+#ifdef PF_TEST
+    if (block_fb()) return fail_line(PF_EXIT_DISPLAY);
+#endif
     if (lv_linux_fbdev_set_file(disp, "/dev/fb0") != LV_RESULT_OK) return fail_line(PF_EXIT_DISPLAY);
     /* Drop a ready file left by a crash before this process presents. */
     pf_ready_on_exit();

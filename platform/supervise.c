@@ -57,6 +57,7 @@ const char *pf_exit_line(int code) {
     if (code == PF_EXIT_CONFIG) return "pf1007: config unreadable";
     if (code == PF_EXIT_DISPLAY) return "pf1007: /dev/fb0 unavailable";
     if (code == PF_EXIT_TOUCH) return "pf1007: touch open failed";
+    if (code == PF_EXIT_RUNNING) return "pf1007: another pf1007-ui is running";
     return "pf1007: fatal internal error";
 }
 
@@ -176,7 +177,7 @@ int pf_supervise_pump(pf_supervise_t *s, int64_t mono_ms, int64_t boot_ms, int r
     int do_file = 0;
     int beat_n = 0;
     int want_healthy = 0;
-    char body[80];
+    char body[128];
     int n;
     if (!s) return 0;
     pthread_mutex_lock(&s->mu);
@@ -199,8 +200,9 @@ int pf_supervise_pump(pf_supervise_t *s, int64_t mono_ms, int64_t boot_ms, int r
     want_healthy = healthy_due(s, mono_ms, boot_ms);
     pthread_mutex_unlock(&s->mu);
     if (do_file) {
-        n = snprintf(body, sizeof body, "beat=%d\nmono_ms=%lld\n", beat_n, (long long)mono_ms);
-        if (n > 0) write_atomic("pf1007-ui.heartbeat", body, n);
+        n = snprintf(body, sizeof body, "beat=%d\nmono_ms=%lld\nboot_ms=%lld\n",
+                     beat_n, (long long)mono_ms, (long long)boot_ms);
+        if (n > 0 && n < (int)sizeof body) write_atomic("pf1007-ui.heartbeat", body, n);
     }
     if (!want_healthy) return 0;
     n = snprintf(body, sizeof body, "boot_ms=%lld\nbeat=%d\n", (long long)boot_ms, beat_n > 0 ? beat_n : s->beat);

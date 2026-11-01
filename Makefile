@@ -70,12 +70,12 @@ TEST_SRCS := tests/test_main.c tests/test_task2.c tests/test_task3.c tests/test_
 	backend/store.c backend/wifi_sched.c backend/wifi_saved.c backend/wpa_ctrl.c backend/network.c \
 	backend/source_live.c backend/status.c \
 	platform/backlight.c platform/boot.c platform/light.c platform/accel.c platform/ready.c \
-	platform/supervise.c platform/priv.c platform/reset.c platform/frame_wait.c \
+	platform/supervise.c platform/single.c platform/priv.c platform/reset.c platform/frame_wait.c \
 	ui/kbd.c ui/screen_names.c ui/specbits.c ui/zone.c $(PHOTO_SRCS) \
 	platform/trace.c platform/rotate270.c ui/interval_steps.c $(NET_SRCS) \
 	tests/tmp_sweep.c tests/fake_wpa.c tests/test_fake_wpa.c \
 	tests/flow_parse.c tests/test_flow_parse.c tests/test_dev_hook.c \
-	tests/test_accel.c
+	tests/test_single.c tests/test_accel.c
 SCREEN_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/pngwrite.c \
 	platform/headless.c platform/backlight.c platform/fb_present.c tests/test_present.c \
 	input/input.c input/mt.c $(PHOTO_SRCS) \
@@ -87,7 +87,7 @@ SIM_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/sim_sdl.c 
 	$(wildcard third_party/lvgl/src/drivers/sdl/*.c)
 FRAME_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(FRAME_APP_SRCS) input/input.c input/mt.c \
 	platform/backlight.c platform/fb_present.c platform/fbdev_main.c platform/touch_svc.c \
-	platform/ready.c platform/supervise.c platform/frame_wait.c \
+	platform/ready.c platform/supervise.c platform/single.c platform/frame_wait.c \
 	$(PHOTO_SRCS) out/gen/placeholders.c \
 	out/gen/standin_10.c \
 	third_party/lvgl/src/drivers/display/fb/lv_linux_fbdev.c \
@@ -192,6 +192,7 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	T=$$(mktemp -d /tmp/flowshook-run.XXXXXX) && TMPDIR=$$T sh tools/frame/tests/flows-frame/hook-user.sh; rc=$$?; rm -rf "$$T"; exit $$rc
 	T=$$(mktemp -d /tmp/wpa-action-run.XXXXXX) && TMPDIR=$$T sh tools/frame/tests/wpa-action/run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
 	T=$$(mktemp -d /tmp/rebootf-run.XXXXXX) && TMPDIR=$$T sh tools/frame/tests/reboot-f/run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
+	T=$$(mktemp -d /tmp/uilock-run.XXXXXX) && TMPDIR=$$T sh tools/frame/tests/ui-lock/run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
 	DESIGN_DIR="$(DESIGN_DIR)" ./out/bin/pf1007-screens --match
 	ASAN_OPTIONS=detect_stack_use_after_return=1:halt_on_error=1:detect_leaks=0 \
 		UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
@@ -372,10 +373,27 @@ jpeg-neon-check: out/bin/pf1007-jpeg-pixels out/test-photos/wide.jpg
 out/test-photos/wide.jpg: tools/gen_test_photos.py
 	python3 tools/gen_test_photos.py out/test-photos
 
-out/bin/pf1007-test: $(TEST_OBJS) out/obj/test/platform/dev_hook.o $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+out/bin/pf1007-test: $(TEST_OBJS) out/obj/test/platform/dev_hook.o \
+		out/obj/test/platform/fbdev_main.o out/obj/test/tests/fbdev_lock_stubs.o \
+		$(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
 	@mkdir -p $(dir $@)
-	$(CC) -o $@ $(TEST_OBJS) out/obj/test/platform/dev_hook.o $(NATIVE_JPEG) $(TMP_WRAP) \
+	$(CC) -o $@ $(TEST_OBJS) out/obj/test/platform/dev_hook.o \
+		out/obj/test/platform/fbdev_main.o out/obj/test/tests/fbdev_lock_stubs.o \
+		$(NATIVE_JPEG) $(TMP_WRAP) \
 		-Wl,--start-group $(MBEDTLS_TESTSRV_LIBS) -Wl,--end-group -lm -pthread
+
+# pf_fbdev_main for the lock test. PF_TARGET_FRAME exposes the fbdev prototypes.
+# PF_TEST renames main and blocks device opens. Not the frame recipe.
+FBDEV_TEST_CFLAGS := $(CFLAGS_TEST) -D_GNU_SOURCE -DLV_CONF_INCLUDE_SIMPLE \
+	-Ithird_party/lvgl -DPF_TARGET_FRAME
+
+out/obj/test/platform/fbdev_main.o: platform/fbdev_main.c platform/fbdev_test.h | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+	@mkdir -p $(dir $@)
+	$(CC) $(FBDEV_TEST_CFLAGS) -MMD -MP -c $< -o $@
+
+out/obj/test/tests/fbdev_lock_stubs.o: tests/fbdev_lock_stubs.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+	@mkdir -p $(dir $@)
+	$(CC) $(FBDEV_TEST_CFLAGS) -MMD -MP -c $< -o $@
 
 out/obj/test/platform/dev_hook.o: platform/dev_hook.c | $(MBEDTLS_TESTSRV)
 	@mkdir -p $(dir $@)
@@ -675,4 +693,5 @@ out/frame-dev/obj/%.o: %.c
 	$(FLOW_EXTRA_OBJS:.o=.d) $(FRAME_DEV_OBJS:.o=.d) $(FRAME_HOST_OBJS:.o=.d) \
 	$(ASAN_UNIT_OBJS:.o=.d) $(TSAN_OBJS:.o=.d) \
 	out/obj/stub/backend_stub.d out/obj/test/platform/dev_hook.d \
-	out/obj/asan-unit/platform/dev_hook.d out/obj/tsan/platform/dev_hook.d
+	out/obj/asan-unit/platform/dev_hook.d out/obj/tsan/platform/dev_hook.d \
+	out/obj/test/platform/fbdev_main.d out/obj/test/tests/fbdev_lock_stubs.d

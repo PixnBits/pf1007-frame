@@ -686,12 +686,331 @@ mkdir -p /run/pf1007-priv; chmod 700 /run/pf1007-priv
   done ) &
 echo "priv watcher pid=$!"
 # F9/F11: supervisor. Non-root UI in group pf1007; stderr to /data/log/ui.log (never fb0). Exit 0 does not count;
-# 3 failures within 60 s -> sync + reboot -f.
+# 3 failures within 60 s -> sync + reboot -f. Exit 6 (lock busy or lock refused) counts.
+# The UI's flock is the lock. A wedged in-process watchdog never returns from a blocking su, so the
+# replacement would not start. Before each start, SIGKILL any flock holder whose exe is
+# /usr/bin/pf1007-ui and whose real uid is $UID_ (1007), stale or not. That is intended: a fresh
+# start must own the lock. While this child has been alive at least 60 s with a stale heartbeat,
+# or at least 120 s with a missing heartbeat, the same kill runs again.
+# The holder comes from /proc/locks (FLOCK WRITE on this lock inode), not from the pid= line.
+# /proc/<pid>/exe must be exactly /usr/bin/pf1007-ui, or that path plus " (deleted)".
+# The real uid (first Uid: field) must be $UID_ (1007). Prefer this supervisor's child, a
+# descendant, or the same process group when that process also matches. Re-check exe and uid
+# immediately before kill -9. Do not follow a symlink lock file. Do not SIGSTOP. There is no
+# /proc path override in this script.
+# Heartbeat boot_ms is CLOCK_BOOTTIME. Compare whole seconds to /proc/uptime, not milliseconds:
+# a 32-bit signed shell overflows at about 24 days. mono_ms stays in the file for older readers.
+# A missing heartbeat is not stale until 120 s after this child started. A present boot_ms is
+# stale when it is more than 30 s behind uptime. A kill about once a minute does not by itself
+# trip the 3-in-60s reboot. A holder that cannot be killed makes the new UI exit 6 within about 3 s.
+# PF_UI_LOCK_BEGIN
+ui_fit31() {
+  local ui_d ui_max ui_i ui_da ui_db ui_j
+  ui_d=$1
+  ui_max=2147483647
+  ui_i=0
+  case "$ui_d" in
+    ''|*[!0-9]*|0*) return 1 ;;
+  esac
+  case "$ui_d" in
+    ???????????*) return 1 ;;
+  esac
+  case "$ui_d" in
+    ??????????) ;;
+    *) return 0 ;;
+  esac
+  [ "$ui_d" = "$ui_max" ] && return 0
+  while [ "$ui_i" -lt 10 ]; do
+    ui_da=$ui_d
+    ui_db=$ui_max
+    ui_j=0
+    while [ "$ui_j" -lt "$ui_i" ]; do
+      ui_da=${ui_da#?}
+      ui_db=${ui_db#?}
+      ui_j=$((ui_j + 1))
+    done
+    ui_da=${ui_da%"${ui_da#?}"}
+    ui_db=${ui_db%"${ui_db#?}"}
+    if [ "$ui_da" != "$ui_db" ]; then
+      [ "$ui_da" -gt "$ui_db" ] && return 1
+      return 0
+    fi
+    ui_i=$((ui_i + 1))
+  done
+  return 0
+}
+ui_dev_encode() {
+  local ui_dev ui_ino ui_maj ui_min_lo ui_min_hi ui_min
+  ui_dev=$1
+  ui_ino=$2
+  ui_maj=
+  ui_min_lo=
+  ui_min_hi=
+  ui_min=
+  ui_fit31 "$ui_dev" || return 1
+  case "$ui_ino" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  ui_maj=$(( (ui_dev >> 8) & 4095 ))
+  ui_min_lo=$(( ui_dev & 255 ))
+  ui_min_hi=$(( (ui_dev >> 20) << 8 ))
+  ui_min=$(( ui_min_lo | ui_min_hi ))
+  printf '%02x:%02x:%s\n' "$ui_maj" "$ui_min" "$ui_ino"
+}
+ui_dev_tag() {
+  local ui_st ui_dev ui_ino
+  ui_st=$(stat -c '%d %i' "$1" 2>/dev/null) || return 1
+  ui_dev=${ui_st%% *}
+  ui_ino=${ui_st#* }
+  case "$ui_ino" in
+    *' '*) return 1 ;;
+  esac
+  ui_dev_encode "$ui_dev" "$ui_ino"
+}
+ui_exe_ok() {
+  local ui_exe
+  ui_exe=$(readlink "/proc/$1/exe" 2>/dev/null) || return 1
+  case "$ui_exe" in
+    /usr/bin/pf1007-ui) return 0 ;;
+    "/usr/bin/pf1007-ui (deleted)") return 0 ;;
+  esac
+  return 1
+}
+ui_uid_ok() {
+  local ui_au ui_ak ui_u1 ui_ux
+  [ -r "/proc/$1/status" ] || return 1
+  while read -r ui_ak ui_u1 ui_ux; do
+    [ "$ui_ak" = "Uid:" ] || continue
+    ui_au=$ui_u1
+    break
+  done < "/proc/$1/status"
+  [ -n "$ui_au" ] || return 1
+  [ "$ui_au" = "$UID_" ]
+}
+ui_holder_ok() {
+  local ui_p
+  ui_p=$1
+  case "$ui_p" in
+    ''|*[!0-9]*|0*) return 1 ;;
+  esac
+  [ "$ui_p" -gt 1 ] 2>/dev/null || return 1
+  ui_exe_ok "$ui_p" || return 1
+  ui_uid_ok "$ui_p" || return 1
+  return 0
+}
+# On success, sets ui_pp and ui_pg for the caller. Those two stay global on purpose.
+# ui_prefer declares them local so a call from the supervisor does not leak them.
+ui_pp_pg() {
+  local ui_line ui_rest
+  # Clear first. A failed read must not leave the previous pair.
+  ui_pp=
+  ui_pg=
+  [ -r "/proc/$1/stat" ] || return 1
+  IFS= read -r ui_line < "/proc/$1/stat" || return 1
+  case "$ui_line" in
+    *')'*) ;;
+    *) return 1 ;;
+  esac
+  ui_rest=${ui_line##*) }
+  ui_rest=${ui_rest# }
+  ui_rest=${ui_rest#* }
+  ui_pp=${ui_rest%% *}
+  ui_rest=${ui_rest#* }
+  ui_pg=${ui_rest%% *}
+  case "$ui_pp" in
+    ''|*[!0-9]*|0*) return 1 ;;
+  esac
+  case "$ui_pg" in
+    ''|*[!0-9]*|0*) return 1 ;;
+  esac
+  return 0
+}
+ui_prefer() {
+  local ui_p ui_hpp ui_hpg ui_cpg ui_cur ui_i ui_pp ui_pg
+  ui_p=$1
+  ui_i=0
+  case "$ui_child" in
+    ''|*[!0-9]*|0*) return 1 ;;
+  esac
+  [ "$ui_p" = "$ui_child" ] && return 0
+  ui_pp_pg "$ui_p" || return 1
+  ui_hpp=$ui_pp
+  ui_hpg=$ui_pg
+  ui_cpg=
+  if ui_pp_pg "$ui_child"; then
+    ui_cpg=$ui_pg
+  fi
+  if [ -n "$ui_cpg" ] && [ "$ui_hpg" = "$ui_cpg" ] && [ "$ui_hpg" -gt 1 ] 2>/dev/null; then
+    return 0
+  fi
+  ui_cur=$ui_hpp
+  ui_i=0
+  while [ "$ui_i" -lt 16 ]; do
+    [ "$ui_cur" = "$ui_child" ] && return 0
+    case "$ui_cur" in
+      ''|0|1|*[!0-9]*|0*) return 1 ;;
+    esac
+    ui_pp_pg "$ui_cur" || return 1
+    ui_cur=$ui_pp
+    ui_i=$((ui_i + 1))
+  done
+  return 1
+}
+ui_holds() {
+  local ui_want ui_tag ui_id ui_typ ui_adv ui_rw ui_pid ui_dev ui_a ui_b ui_c
+  ui_want=$1
+  ui_tag=$2
+  [ -r /proc/locks ] || return 1
+  while read -r ui_id ui_typ ui_adv ui_rw ui_pid ui_dev ui_a ui_b ui_c; do
+    [ "$ui_typ" = FLOCK ] || continue
+    [ "$ui_rw" = WRITE ] || continue
+    [ "$ui_dev" = "$ui_tag" ] || continue
+    [ "$ui_pid" = "$ui_want" ] && return 0
+  done < /proc/locks
+  return 1
+}
+ui_try_kill() {
+  # Log only after the hold check and the exe/uid re-check both pass.
+  # The holder pid can exit and be reused between the /proc/locks read, these
+  # re-checks, and kill -9. Exe, uid, and the lock are checked again immediately
+  # before the kill. That narrows the window. A shell cannot close it.
+  local ui_p ui_tag
+  ui_p=$1
+  ui_tag=$2
+  ui_holder_ok "$ui_p" || return 1
+  ui_holds "$ui_p" "$ui_tag" || return 1
+  ui_holder_ok "$ui_p" || return 1
+  echo "ui lock: kill stale holder pid=$ui_p t=$(up)" >> "$L"
+  kill -9 "$ui_p" 2>/dev/null
+  return 0
+}
+ui_lock_kill() {
+  # Before every UI start, not only when the heartbeat is stale. A fresh start
+  # must own the lock, so any /usr/bin/pf1007-ui holder with real uid $UID_ is killed.
+  local ui_f ui_tag ui_pref ui_other
+  local ui_id ui_typ ui_adv ui_rw ui_lpid ui_ldev ui_a ui_b ui_c
+  ui_f=/run/pf1007/ui.lock
+  [ -L "$ui_f" ] && return 0
+  [ -f "$ui_f" ] || return 0
+  ui_tag=$(ui_dev_tag "$ui_f") || return 0
+  [ -r /proc/locks ] || return 0
+  while read -r ui_id ui_typ ui_adv ui_rw ui_lpid ui_ldev ui_a ui_b ui_c; do
+    [ "$ui_typ" = FLOCK ] || continue
+    [ "$ui_rw" = WRITE ] || continue
+    [ "$ui_ldev" = "$ui_tag" ] || continue
+    ui_holder_ok "$ui_lpid" || continue
+    if ui_prefer "$ui_lpid"; then
+      ui_pref=$ui_lpid
+      break
+    fi
+    [ -n "$ui_other" ] || ui_other=$ui_lpid
+  done < /proc/locks
+  if [ -n "$ui_pref" ]; then
+    ui_try_kill "$ui_pref" "$ui_tag" && return 0
+  fi
+  if [ -n "$ui_other" ]; then
+    ui_try_kill "$ui_other" "$ui_tag" || true
+  fi
+  return 0
+}
+ui_beat_sec() {
+  local ui_hb ui_ms ui_line
+  ui_hb=/run/pf1007/pf1007-ui.heartbeat
+  ui_ms=
+  [ -L "$ui_hb" ] && return 1
+  [ -f "$ui_hb" ] || return 1
+  while IFS= read -r ui_line; do
+    case "$ui_line" in
+      boot_ms=[0-9]*) ui_ms=${ui_line#boot_ms=} ;;
+    esac
+  done < "$ui_hb"
+  case "$ui_ms" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  case "$ui_ms" in
+    ?|??|???) echo 0 ;;
+    *) echo "${ui_ms%???}" ;;
+  esac
+  return 0
+}
+ui_now_sec() {
+  local ui_now
+  ui_now=$(up) || return 1
+  ui_now=${ui_now%%.*}
+  case "$ui_now" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  echo "$ui_now"
+  return 0
+}
+ui_beat_stale() {
+  local ui_b ui_br ui_now
+  ui_b=$(ui_beat_sec)
+  ui_br=$?
+  ui_now=$(ui_now_sec) || return 1
+  if [ "$ui_br" != 0 ]; then
+    case "$ui_born" in
+      ''|*[!0-9]*) return 1 ;;
+    esac
+    [ "$ui_now" -ge "$ui_born" ] || return 1
+    [ $((ui_now - ui_born)) -ge 120 ]
+    return
+  fi
+  case "$ui_b" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  [ "$ui_now" -ge "$ui_b" ] || return 1
+  [ $((ui_now - ui_b)) -gt 30 ]
+}
+# PF_UI_LOCK_END
+ui_child_gone() {
+  local ui_stf ui_line ui_state
+  ui_stf=/proc/$1/stat
+  [ -r "$ui_stf" ] || return 0
+  IFS= read -r ui_line < "$ui_stf" || return 0
+  ui_state=${ui_line##*) }
+  ui_state=${ui_state%% *}
+  [ "$ui_state" = Z ]
+}
+# Sets global rc to the waited child's status. The supervisor loop reads rc.
+# No other helper assigns rc, t, F1, F2, F3, L, or U.
+ui_wait_child() {
+  local ui_now
+  ui_born=$(up); ui_born=${ui_born%.*}
+  case "$ui_born" in
+    ''|*[!0-9]*) ui_born=0 ;;
+  esac
+  while true; do
+    if ui_child_gone "$ui_child"; then
+      wait "$ui_child"
+      rc=$?
+      return 0
+    fi
+    ui_now=$(up); ui_now=${ui_now%.*}
+    case "$ui_now" in
+      ''|*[!0-9]*) ui_now=$ui_born ;;
+    esac
+    if [ "$ui_now" -ge "$ui_born" ] && [ $((ui_now - ui_born)) -ge 60 ]; then
+      if ui_beat_stale; then ui_lock_kill; fi
+    fi
+    sleep 1
+  done
+}
 L=/data/log/ui.log; [ -f $L ] && [ $(wc -c < $L) -gt 1048576 ] && mv -f $L $L.1
 F1=0; F2=0; F3=0; sleep 1
-while true; do echo "ui start t=$(up) sha=$(sha256sum /usr/bin/pf1007-ui | cut -c1-16) uid=$U" >> $L
-  su -s /bin/sh $U -c 'exec /usr/bin/pf1007-ui --config-dir /config --photo-dir /data/photos' >> $L 2>&1 < /dev/null; rc=$?
+# $! on the next line is this su. Empty means the launch recorded no pid.
+# Do not compare it to an earlier background pid: that pid can be reused by this
+# child, and the comparison would skip the wait.
+# PF_UI_LOOP_BEGIN
+while true; do
+  ui_lock_kill
+  echo "ui start t=$(up) sha=$(sha256sum /usr/bin/pf1007-ui | cut -c1-16) uid=$U" >> $L
+  su -s /bin/sh $U -c 'exec /usr/bin/pf1007-ui --config-dir /config --photo-dir /data/photos' >> $L 2>&1 < /dev/null &
+  ui_child=$!
+  if [ -z "$ui_child" ]; then rc=1
+  else ui_wait_child; fi
   t=$(up); t=${t%.*}; echo "ui exit rc=$rc t=$t" >> $L; sync
   if [ $rc != 0 ]; then F3=$F2; F2=$F1; F1=$t
     if [ $F3 != 0 ] && [ $((F1 - F3)) -le 60 ]; then echo "ui failed 3 times in 60 s: reboot" >> $L; sync; sleep 1; reboot -f; fi; fi
   sleep 1; done
+# PF_UI_LOOP_END
