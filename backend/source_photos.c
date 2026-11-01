@@ -797,7 +797,7 @@ static int finish_id(const char *photo, int photo_fd, int sources_fd, const char
         if (strcmp(names[i].name, "tombstone") == 0 || strcmp(names[i].name, "tombstone.tmp") == 0 ||
             strcmp(names[i].name, "sy-root.mark") == 0 || strcmp(names[i].name, "sy-root.mark.tmp") == 0)
             continue;
-        held = name_held(check, check_len, names[i].name);
+        held = name_held(check, check_len, names[i].name); /* SHARED_REF */
         if (!pair_named(check, check_len, "kept", names[i].name)) {
             ur = unlink_owned(src_fd, names[i].name);
             if (ur < 0) {
