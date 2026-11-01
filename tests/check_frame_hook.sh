@@ -6,6 +6,14 @@
 set -eu
 cd "$(dirname "$0")/.."
 
+# The only mention is the PF_TEST alias. accel_poll and write_orient call
+# pf_app_set_portrait. A second mention is a production call.
+test_set=$(grep -c pf_app_test_set_portrait ui/app.c || true)
+if [ "$test_set" != 1 ] || ! grep -q 'void pf_app_test_set_portrait' ui/app.c; then
+    echo "pf_app_test_set_portrait is called from ui/app.c"
+    exit 1
+fi
+
 if make -s print-frame-srcs | grep -E '(^|/)dev_hook.*\.c$|(^|/)dev_input\.c$' >/dev/null; then
     echo "dev hook source is in FRAME_SRCS"
     exit 1
@@ -111,10 +119,37 @@ lacks() {
         rm -f out/frame-hook-app-nm.txt out/frame-hook-app-nm.err
         exit 1
     fi
+    # accel_poll and write_orient call this. A missing text symbol means
+    # the shipping link used the test alias or dropped the setter.
+    if ! awk '$NF == "pf_app_set_portrait" && ($(NF-1) == "T" || $(NF-1) == "t") { found = 1 } END { exit found ? 0 : 1 }' \
+            out/frame-hook-app-nm.txt; then
+        echo "pf_app_set_portrait missing from $bin"
+        rm -f out/frame-hook-app-nm.txt out/frame-hook-app-nm.err
+        exit 1
+    fi
     rm -f out/frame-hook-app-nm.txt out/frame-hook-app-nm.err
     # The PF_TEST DNS hook used by those host tests must not ship either.
     if nm -a "$bin" 2>/dev/null | grep -q pf_dns_test_ || strings "$bin" | grep -q pf_dns_test_; then
         echo "pf_dns_test_ in $bin"
+        exit 1
+    fi
+    # pf_accel_set_root is the PF_TEST sysfs root. make frame does not
+    # define PF_TEST. The shipping binary must not have the symbol or
+    # the string.
+    if ! nm -a "$bin" > out/frame-hook-accel-nm.txt 2> out/frame-hook-accel-nm.err; then
+        echo "nm cannot read $bin"
+        cat out/frame-hook-accel-nm.err
+        rm -f out/frame-hook-accel-nm.txt out/frame-hook-accel-nm.err
+        exit 1
+    fi
+    if grep -F -q pf_accel_set_root out/frame-hook-accel-nm.txt; then
+        echo "pf_accel_set_root symbol in $bin"
+        rm -f out/frame-hook-accel-nm.txt out/frame-hook-accel-nm.err
+        exit 1
+    fi
+    rm -f out/frame-hook-accel-nm.txt out/frame-hook-accel-nm.err
+    if strings "$bin" | grep -F -q pf_accel_set_root; then
+        echo "pf_accel_set_root string in $bin"
         exit 1
     fi
     # PF_TEST wpa hooks must not ship in out/frame/pf1007-ui.

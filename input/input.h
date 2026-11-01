@@ -31,6 +31,11 @@ void pf_lvgl_rot270_point(int px, int py, int hor_res, int *lx, int *ly);
    unrotated framebuffer width (hor, 800). Portrait stores the point as given. */
 void pf_hook_layout_point(int x, int y, int portrait, int rot270, int hor, int *sx, int *sy);
 
+/* Inverse of lv_display_rotate_point for a physical 800x1280 framebuffer.
+   lv_rot is LV_DISPLAY_ROTATION_*: 0 identity, 1 (90) R180, 2 (180) R270,
+   3 (270) R0. hor and ver are the original, unswapped resolutions. */
+void pf_hook_layout_for_lv(int x, int y, int lv_rot, int hor, int ver, int *sx, int *sy);
+
 typedef struct {
     const char *path;
     const char *name;

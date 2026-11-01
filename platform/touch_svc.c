@@ -35,7 +35,8 @@ static void map_panel(int rx, int ry, int *px, int *py) {
 }
 
 static void logical_from_raw(int rx, int ry, int *lx, int *ly) {
-    pf_rot_t rot = pf_app_touch_portrait() ? PF_ROT_R90 : PF_ROT_R0;
+    int r = pf_app_touch_rot();
+    pf_rot_t rot = (r >= PF_ROT_R0 && r <= PF_ROT_R270) ? (pf_rot_t)r : PF_ROT_R0;
     pf_touch_raw_to_logical(rot, rx, ry, lx, ly);
 }
 

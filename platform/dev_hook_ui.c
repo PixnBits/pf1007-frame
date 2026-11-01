@@ -24,18 +24,20 @@ static void hook_read(lv_indev_t *indev, lv_indev_data_t *data) {
 }
 
 /* tap x y is a layout point of the current orientation (1280x800 landscape,
-   800x1280 portrait), not a raw panel pixel. Landscape rotation 270 stores
-   pf_lvgl_rot270_pixel. Portrait (rotation 0) stores the point as given. */
+   800x1280 portrait), not a raw panel pixel. The stored point is the inverse
+   of lv_display_rotate_point for the display's rotation. Rotation 0, including
+   the simulator and the clockwise portrait, stores the point as given. */
 static void hook_point(int x, int y) {
-    int portrait = pf_app_touch_portrait();
-    int rot270 = 0;
+    int lv_rot = 0;
     int hor = 800;
+    int ver = 1280;
     lv_display_t *disp = lv_display_get_default();
-    /* Same transform on the frame and on a host display that is rotated 270.
-       A rotation-0 window (the simulator) stores the layout point as given. */
-    if (disp && lv_display_get_rotation(disp) == LV_DISPLAY_ROTATION_270) rot270 = 1;
-    if (disp) hor = (int)lv_display_get_original_horizontal_resolution(disp);
-    pf_hook_layout_point(x, y, portrait, rot270, hor, &g_hx, &g_hy);
+    if (disp) {
+        lv_rot = (int)lv_display_get_rotation(disp);
+        hor = (int)lv_display_get_original_horizontal_resolution(disp);
+        ver = (int)lv_display_get_original_vertical_resolution(disp);
+    }
+    pf_hook_layout_for_lv(x, y, lv_rot, hor, ver, &g_hx, &g_hy);
 }
 
 /* Layout point, same as a finger: gesture first, then the LVGL read.

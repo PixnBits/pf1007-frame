@@ -21,6 +21,7 @@
 #include "status.h"
 #include "boot.h"
 #include "light.h"
+#include "accel.h"
 #include "priv.h"
 #include "reset.h"
 #include "wifi_sched.h"
@@ -159,11 +160,17 @@ static int64_t g_defaults_check;
 static int g_watch_fd = -1;
 static int g_watch_pending;
 static int g_portrait;
+/* 0..3. R0 and R180 are landscape. R90 and R270 are portrait.
+   fixed=R90 in orientation.txt is the kickstand pose, which is R270. */
+static int g_rot;
+static uint64_t g_accel_seen;
 /* time.txt. Defaults are the spec example until the user picks another. */
 static char g_zone[64] = "Europe/Berlin";
 static int g_format_24;
 static int g_time_loaded;
 static int g_orient_r90;
+static int g_orient_auto;
+static pf_accel_cls_t g_accel_cls;
 /* 38 opened from 08 (setup) rather than from 33. */
 static int g_night_from_setup;
 /* 37 list page. 0 is the seven suggested zones, 1 is the second page. */
@@ -1060,39 +1067,119 @@ static void save_time_file(void) {
         pf_config_write("time.txt", buf, (size_t)n, 0);
 }
 
-/* Portrait layout is the panel (800x1280), so LVGL must not rotate it.
-   Landscape stays ROTATION_270. Hook taps then store the layout point. */
-static void apply_portrait(int on) {
-    lv_display_t *disp;
-    g_portrait = on ? 1 : 0;
-    disp = lv_display_get_default();
-    if (disp) {
-        lv_display_set_rotation(disp, g_portrait ? LV_DISPLAY_ROTATION_0
-                                                 : LV_DISPLAY_ROTATION_270);
-    }
-    if (g_photos) {
-        pf_show_set_portrait(g_photos, g_portrait);
-        g_dirty = 1;
-    }
-}
-
-/* Keep orientation.enabled. Missing file stays 0. Portrait settings layout
-   follows this choice, not the slideshow's g_portrait (asan draws settings
-   from the landscape layout while the panel is portrait). */
-static void write_orient(int r90) {
+/* Landscape and Portrait clear enabled. Automatic keeps fixed= and the panel.
+   Settings 30 and 34 follow this choice, not the slideshow panel (asan pages
+   the landscape list while the panel is portrait). While automatic is on
+   they follow the panel instead, so the chrome matches the glass.
+   fixed=R0 and fixed=R90 name the setting. fixed=R90's transform is the
+   kickstand portrait (R270, LV_DISPLAY_ROTATION_180), not clockwise R90. */
+static void write_orient_file(int enabled, int r90) {
     char buf[64];
-    int enabled = 0;
     int n;
-    if (pf_config_read("orientation.txt", buf, sizeof buf, NULL) == 0 &&
-        strstr(buf, "enabled=1"))
-        enabled = 1;
+    g_orient_auto = enabled ? 1 : 0;
     g_orient_r90 = r90 ? 1 : 0;
     n = snprintf(buf, sizeof buf, "enabled=%d\nfixed=%s\n",
-                 enabled, g_orient_r90 ? "R90" : "R0");
+                 g_orient_auto, g_orient_r90 ? "R90" : "R0");
     if (n > 0 && (size_t)n < sizeof buf)
         pf_config_write("orientation.txt", buf, (size_t)n, 0);
-    apply_portrait(g_orient_r90);
+}
+
+static int pose_portrait(int rot) {
+    return rot == PF_ROT_R90 || rot == PF_ROT_R270;
+}
+
+static lv_display_rotation_t lv_rot_for(int rot) {
+    if (rot == PF_ROT_R90) return LV_DISPLAY_ROTATION_0;
+    if (rot == PF_ROT_R180) return LV_DISPLAY_ROTATION_90;
+    if (rot == PF_ROT_R270) return LV_DISPLAY_ROTATION_180;
+    return LV_DISPLAY_ROTATION_270;
+}
+
+/* R0 and R180 share the landscape photo. R90 and R270 share the portrait
+   photo. A 180 flip of that panel happens at present time. */
+static void apply_rot(int rot) {
+    lv_display_t *disp;
+    int prev = g_rot;
+    if (rot < PF_ROT_R0 || rot > PF_ROT_R270) rot = PF_ROT_R0;
+    g_rot = rot;
+    g_portrait = pose_portrait(rot);
+    disp = lv_display_get_default();
+    if (disp) lv_display_set_rotation(disp, lv_rot_for(rot));
+    if (g_photos) pf_show_set_portrait(g_photos, g_portrait);
+    if (g_rot != prev) g_dirty = 1;
+}
+
+static void orient_cls_reset(void) {
+    pf_accel_cls_init(&g_accel_cls, g_rot);
+    g_accel_seen = 0;
+}
+
+static void write_orient(int r90) {
+    write_orient_file(0, r90);
+    /* Token 0 stays on pf_app_set_portrait so the shipping binary keeps
+       that symbol. Token 1 is the kickstand portrait, R270. */
+    if (g_orient_r90) apply_rot(PF_ROT_R270);
+    else pf_app_set_portrait(0);
+    pf_accel_set_watch(0);
+    orient_cls_reset();
     g_dirty = 1;
+}
+
+static void choose_auto(void) {
+    write_orient_file(1, g_orient_r90);
+    /* Start from the pose already on the glass, including R270 after
+       fixed Portrait, so the same accel reading does not flip. */
+    orient_cls_reset();
+    pf_accel_set_watch(1);
+    g_dirty = 1;
+}
+
+static int settings_list_portrait(void) {
+    if (g_orient_auto) return g_portrait ? 1 : 0;
+    return g_orient_r90 ? 1 : 0;
+}
+
+/* Missing or empty file clears automatic and leaves the panel. Both keys
+   are required. Applied after the splash and at test launch, not for --screen. */
+static void load_orient(int apply_panel) {
+    char buf[256];
+    char *p;
+    int saw_en = 0, saw_fx = 0;
+    int en = 0, r90 = 0;
+    g_orient_auto = 0;
+    if (pf_config_read("orientation.txt", buf, sizeof buf, NULL) != 0) return;
+    if (!buf[0]) return;
+    p = buf;
+    while (*p) {
+        char *nl = strchr(p, '\n');
+        size_t n;
+        if (nl) *nl = 0;
+        n = strlen(p);
+        if (n && p[n - 1] == '\r') p[n - 1] = 0;
+        if (strcmp(p, "enabled=0") == 0) {
+            en = 0;
+            saw_en = 1;
+        } else if (strcmp(p, "enabled=1") == 0) {
+            en = 1;
+            saw_en = 1;
+        } else if (strcmp(p, "fixed=R0") == 0) {
+            r90 = 0;
+            saw_fx = 1;
+        } else if (strcmp(p, "fixed=R90") == 0) {
+            r90 = 1;
+            saw_fx = 1;
+        }
+        if (!nl) break;
+        p = nl + 1;
+    }
+    if (!saw_en || !saw_fx) return;
+    g_orient_auto = en;
+    g_orient_r90 = r90;
+    pf_accel_set_watch(en);
+    if (!apply_panel) return;
+    if (r90) apply_rot(PF_ROT_R270);
+    else pf_app_set_portrait(0);
+    orient_cls_reset();
 }
 
 static int sleep_equal(const be_prefs_t *p) {
@@ -1666,9 +1753,10 @@ static void on_settings_click(const char *name) {
     }
     /* Landscape page 2 keeps About and Restart on the first two rows and
        uses the other three for time zone and the 12/24-hour format.
-       g_orient_r90 draws the portrait list (no pager) instead. The asan
-       suite sets g_portrait without choosing rotation, and still pages. */
-    if (strcmp(g_screen, "30-settings") == 0 && g_set_page > 0 && !g_orient_r90) {
+       The portrait list (no pager) is the rotation preference, or the panel
+       while automatic is on. The asan suite sets g_portrait without choosing
+       rotation, and still pages. */
+    if (strcmp(g_screen, "30-settings") == 0 && g_set_page > 0 && !settings_list_portrait()) {
         if (strcmp(name, "set.sources") == 0) { go("32-settings-about"); return; }
         if (strcmp(name, "set.wifi") == 0) { go("35-settings-restart-reset"); return; }
         if (strcmp(name, "set.slideshow") == 0) {
@@ -2351,7 +2439,9 @@ static void on_click(const pf_el_t *el, void *ud) {
         return;
     }
     if (strcmp(g_screen, "34-settings-rotation") == 0 && strncmp(name, "rot[", 4) == 0) {
-        if (name[4] == '1') write_orient(0);
+        if (name[4] == '0') {
+            if (pf_accel_present()) choose_auto();
+        } else if (name[4] == '1') write_orient(0);
         else if (name[4] == '2') write_orient(1);
         return;
     }
@@ -2405,7 +2495,10 @@ static int layout_selected(const char *group) {
 
 static int live_option(const char *group) {
     if (!group) return -1;
-    if (strcmp(group, "rot") == 0) return g_orient_r90 ? 2 : 1;
+    if (strcmp(group, "rot") == 0) {
+        if (g_orient_auto) return 0;
+        return g_orient_r90 ? 2 : 1;
+    }
     if (!g_prefs_ok) return -1;
     if (strcmp(group, "shuffle") == 0) return g_prefs.shuffle ? 0 : 1;
     if (strcmp(group, "brightness") == 0) return g_prefs.brightness;
@@ -2465,7 +2558,7 @@ static int hit_off_cb(const pf_el_t *el, void *ud) {
         (strcmp(name, "continue") == 0 || strcmp(name, "done") == 0))
         return 1;
     if (strcmp(g_screen, "34-settings-rotation") == 0 && strcmp(name, "rot[0]") == 0)
-        return 1;
+        return pf_accel_present() ? 0 : 1;
     if (wifi_list_live()) {
         int slot = net_slot(name);
         if (slot >= 0 && name[6] == 0) {
@@ -2530,6 +2623,10 @@ static int hide_cb(const pf_el_t *el, void *ud) {
     const pf_wifi_row_t *r;
     (void)ud;
     if (g_pin || !name) return 0;
+    /* Screenshots stay pinned and keep the unavailable note. */
+    if (strcmp(g_screen, "34-settings-rotation") == 0 &&
+        strncmp(name, "rot.note", 8) == 0 && pf_accel_present())
+        return 1;
     if (power_hide(name)) return 1;
     if (live_hide(name)) return 1;
     if (strcmp(g_screen, "02e-wifi-none") == 0 && g_wifi && pf_wifi_sched_radio_error(g_wifi)) {
@@ -3268,7 +3365,7 @@ static const char *settings_live_text(const char *name) {
     if (strcmp(name, "set.about.value") == 0) return version_line();
     /* Page 2 only while the landscape list is showing. Portrait rotation
        uses the nine-row layout and keeps page-1 wording. */
-    if (g_set_page > 0 && !g_orient_r90) {
+    if (g_set_page > 0 && !settings_list_portrait()) {
         load_time_file();
         if (strcmp(name, "set.sources.label") == 0) return "About & updates";
         if (strcmp(name, "set.sources.value") == 0) return version_line();
@@ -3285,8 +3382,10 @@ static const char *settings_live_text(const char *name) {
         screen = screen_value_text();
         if (screen) return screen;
     }
-    if (g_set_page == 0 && strcmp(name, "set.rotation.value") == 0)
+    if (g_set_page == 0 && strcmp(name, "set.rotation.value") == 0) {
+        if (g_orient_auto) return "Automatic";
         return g_orient_r90 ? "Portrait" : "Landscape";
+    }
     if (strcmp(name, "set.slideshow.value") == 0 && g_prefs_ok) {
         lbl = pf_interval_label(pf_interval_index(g_prefs.interval_s));
         if (strncmp(lbl, "1 ", 2) == 0) lbl += 2;
@@ -4222,6 +4321,7 @@ void pf_app_init(const char *config_dir, const char *photo_cli) {
     pf_reset_set_photo_dir(g_photo_resolved);
     g_ui_timer = lv_timer_create(ui_timer_cb, 50, NULL);
     if (g_ui_timer) lv_timer_pause(g_ui_timer);
+    pf_accel_reader_start();
     g_dirty = 1;
     g_opened = now_ms();
     /* Welcome is already showing. go() is what normally arms the passive scan. */
@@ -4310,6 +4410,7 @@ static void leave_splash(void) {
     g_splash_panel = 0;
     g_boot_ready = 1;
     g_started = 1;
+    load_orient(1);
     if (g_boot_recovery) {
         g_show_slide = 0;
         go(pf_boot_landing(1, g_setup_done, g_photos && pf_show_count(g_photos) > 0));
@@ -4354,7 +4455,7 @@ void pf_app_boot_begin(void) {
     if (g_bl) pf_backlight_set_cap_percent(g_bl, 40);
     bl_percent(40);
     if (g_splash) pf_splash_begin(g_splash, now_ms());
-    /* Orientation stays landscape while orientation.enabled is 0. */
+    /* Splash stays landscape. orientation.txt is applied in leave_splash. */
     if (pf_boot_quick_begin(pf_boot_upgrade_available(), clock_ms(CLOCK_REALTIME)))
         g_boot_recovery = 1;
     /* upgrade_available=1 does not increment, so it must not clear either. */
@@ -4438,6 +4539,9 @@ uint32_t pf_app_next_ms(void) {
     uint32_t w = UINT32_MAX;
     /* One pending redraw must not wait out the interval. Render clears it. */
     if (g_dirty) return 0;
+    /* ~4/s only while Automatic is on and the accelerometer is present. */
+    if (!g_pin && g_orient_auto && pf_accel_present())
+        w = sooner_ms(w, t + 250, t);
     if (g_wait && strcmp(g_screen, "04-wifi-connecting") == 0)
         w = sooner_ms(w, g_until, t);
     if (g_act != ACT_BUSY && strcmp(g_screen, "12-power-menu") == 0 && g_menu_deadline > 0)
@@ -4507,14 +4611,17 @@ void pf_app_sync_library(void) {
 
 int pf_app_touch_portrait(void) { return g_portrait; }
 
+int pf_app_touch_rot(void) { return g_rot; }
+
 /* Portrait layout for the screen about to be drawn. Settings 30 and 34
    follow the rotation preference, not the panel flag: asan pages the
-   landscape list while the panel is portrait. Wi-Fi lists follow the
-   canvas, or the pager is drawn past the right edge. */
+   landscape list while the panel is portrait. While automatic is on they
+   follow the panel. Wi-Fi lists follow the canvas, or the pager is drawn
+   past the right edge. */
 static int use_portrait_layout(const char *screen) {
     pf_wifi_scr_t c;
     if (!screen) return 0;
-    if (g_orient_r90 &&
+    if (settings_list_portrait() &&
         (strcmp(screen, "30-settings") == 0 ||
          strcmp(screen, "34-settings-rotation") == 0))
         return 1;
@@ -4638,8 +4745,9 @@ void pf_app_render(void) {
              strcmp(g_screen, "03-wifi-password") == 0)
         L = pf_layout_get("03-wifi-password-symbols", 0);
     else
-        /* 30 and 34 use the portrait layout only after the user picks
-           Portrait. g_portrait alone is the slideshow panel orientation.
+        /* 30 and 34 use the portrait layout after Portrait is chosen, or
+           while automatic is holding the panel in portrait. g_portrait
+           alone is the slideshow panel orientation.
            Wi-Fi lists follow the logical canvas: their landscape pager
            sits past x 800. */
         L = pf_layout_get(layout_id(g_screen), use_portrait_layout(g_screen) ? 1 : 0);
@@ -4865,6 +4973,57 @@ static void splash_hold_sync(void) {
     }
 }
 
+/* Settings, setup, and keyboards stay put. A finger, a hold, splash,
+   blank, or a slideshow screen that lacks both layouts does too. The
+   candidate is dropped so blocked time is not counted as stable. */
+static int orient_blocked(void) {
+    const char *id;
+    if (g_pin || g_blank || g_splashing || !g_boot_ready || !g_setup_done) return 1;
+    if (keyboard_screen() || strcmp(g_screen, "03-wifi-password-symbols") == 0) return 1;
+    if (finger_down_now() || g_mt_down > 0 || g_hold_on || g_hold_owns) return 1;
+    if (g_btn && pf_btn_hold_active(g_btn)) return 1;
+    if (!g_show_slide || !g_photos) return 1;
+    id = g_night_note ? "20d-dark-off-note" : pf_show_screen(g_photos, now_ms());
+    if (!id || !pf_layout_get(id, 0) || !pf_layout_get(id, 1)) return 1;
+    return 0;
+}
+
+static void accel_poll(int64_t t) {
+    pf_accel_sample_t s;
+    if (g_pin || !g_orient_auto) return;
+#ifdef PF_TEST
+    pf_accel_test_kick(t);
+#endif
+    /* Same seq is not fed again. Inside the freshness limit it keeps
+       the candidate. Past the limit it cancels, and a sample that is
+       already that old is not fed. A missing or failed sample cancels
+       too. The limit is 2000 ms, or 2.5 times this read, and at most
+       30 s. A 1 Hz read is about 6 s, so the 6.8 s until the next
+       sample stays inside it. */
+    if (!pf_accel_present() || pf_accel_latest(&s) != 0 || !s.ok) {
+        pf_accel_cls_cancel(&g_accel_cls);
+        return;
+    }
+    {
+        int64_t limit = pf_accel_gap_limit(s.read_ms);
+        if (s.seq == g_accel_seen) {
+            if (t < s.ts_ms || t - s.ts_ms > limit)
+                pf_accel_cls_cancel(&g_accel_cls);
+            return;
+        }
+        g_accel_seen = s.seq;
+        if (t < s.ts_ms || t - s.ts_ms > limit) {
+            pf_accel_cls_cancel(&g_accel_cls);
+            return;
+        }
+    }
+    pf_accel_cls_set_read_ms(&g_accel_cls, s.read_ms);
+    if (pf_accel_cls_feed(&g_accel_cls, s.x, s.y, s.z, s.ts_ms, orient_blocked())) {
+        apply_rot(g_accel_cls.pose);
+        g_dirty = 1;
+    }
+}
+
 void pf_app_idle(void) {
     int64_t t = now_ms();
     lv_indev_t *in;
@@ -5047,6 +5206,7 @@ void pf_app_idle(void) {
     }
     if (settings_tree() && t - g_opened > 120000)
         return_to_slideshow(finger_down_now());
+    accel_poll(t);
     /* Once a second from this pump. Not a next_ms deadline: see pf_app_next_ms. */
     if (g_light_live && (g_light_due <= 0 || t >= g_light_due))
         light_refresh_at(t);
@@ -5139,6 +5299,8 @@ void pf_app_test_launch(const char *config_dir, const char *photo_dir,
     g_blank = 0;
     g_hold_on = 0;
     g_setup_done = prefs.setup_done;
+    pf_accel_reader_start();
+    load_orient(1);
     if (photo_dir && photo_dir[0])
         snprintf(g_photo_resolved, sizeof g_photo_resolved, "%s", photo_dir);
     pf_reset_set_photo_dir(g_photo_resolved);
@@ -5158,6 +5320,7 @@ void pf_app_test_launch(const char *config_dir, const char *photo_dir,
 #endif
 
 void pf_app_shutdown(void) {
+    pf_accel_reader_stop();
     if (g_photos) {
         pf_show_close(g_photos);
         g_photos = NULL;
@@ -5168,6 +5331,7 @@ void pf_app_shutdown(void) {
 
 #if defined(PF_TEST) || defined(PF_DEV_HOOK)
 void pf_app_test_close(void) {
+    pf_accel_reader_stop();
     if (g_photos) {
         pf_show_close(g_photos);
         g_photos = NULL;
@@ -5192,7 +5356,7 @@ const char *pf_app_hook_screen(void) {
     if (g_hold_on && g_hold && pf_hold_is_active(g_hold)) return "10";
     if (g_night_note) return "20d-dark-off-note";
     /* g_screen stays 30-settings. Page 2 is reported only while landscape. */
-    if (strcmp(g_screen, "30-settings") == 0 && g_set_page > 0 && !g_orient_r90)
+    if (strcmp(g_screen, "30-settings") == 0 && g_set_page > 0 && !settings_list_portrait())
         return "30p2";
     return live_screen();
 }
@@ -5369,6 +5533,7 @@ void pf_app_test_select(const char *id, int portrait) {
     g_show_slide = 0;
     g_night_note = 0;
     g_portrait = portrait ? 1 : 0;
+    g_rot = g_portrait ? PF_ROT_R90 : PF_ROT_R0;
     set_screen(id);
     g_prefs_ok = be_prefs_get(&g_prefs) == BE_OK;
     g_L = pf_layout_get(layout_id(id), g_portrait);
@@ -5427,6 +5592,7 @@ void pf_app_test_show_layout(const char *id, int portrait) {
     g_show_slide = 1;
     g_night_note = 0;
     g_portrait = portrait ? 1 : 0;
+    g_rot = g_portrait ? PF_ROT_R90 : PF_ROT_R0;
     if (id && id[0]) set_screen(id);
     g_L = pf_layout_get(layout_id(g_screen), g_portrait);
 }
@@ -5447,6 +5613,13 @@ const uint8_t *pf_app_panel(int *stride) {
     if (pf_show_panel(g_photos, &px, &w, &h, &st) != 0) return NULL;
     if (stride) *stride = st;
     return px;
+}
+
+void pf_app_set_portrait(int on) {
+    /* Logical portrait is clockwise R90 (rotation 0). Fixed Portrait in
+       orientation.txt is the other portrait and does not call this with 1. */
+    apply_rot(on ? PF_ROT_R90 : PF_ROT_R0);
+    if (g_photos) g_dirty = 1;
 }
 
 #if defined(PF_TEST) || defined(PF_DEV_HOOK)
@@ -5470,7 +5643,9 @@ int pf_app_test_control_off(const char *name) {
     return -1;
 }
 
-void pf_app_test_set_portrait(int on) { apply_portrait(on); }
+#ifdef PF_TEST
+void pf_app_test_set_portrait(int on) { pf_app_set_portrait(on); }
+#endif
 
 const char *pf_app_test_path(void) {
     if (!g_slide) return "";
@@ -5546,6 +5721,9 @@ int pf_app_test_quiet(void) {
     if (pf_show_loading(g_photos, now_ms())) return 0;
     if (pf_show_frame(g_photos, &px, &w, &h, &st) != 0) return 0;
     if (pf_show_scratch_held(g_photos)) return 0;
+    /* Requested, but the worker has not taken scratch yet. Settling in
+       that gap makes the next swipe miss the neighbour cache. */
+    if (pf_show_inflight(g_photos)) return 0;
     if (pf_app_next_ms() < 1000) return 0;
     return 1;
 }
