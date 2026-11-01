@@ -1216,6 +1216,11 @@ static void draw_room_chip(lv_obj_t *scr, const pf_layout_t *L) {
     p = room_chip_panel(L);
     if (!p) return;
     if (draw_fitted_chip(scr, L, p)) return;
+    /* Live caption with no line. The design panel would be an empty box. */
+    {
+        const char *id = pf_str(L->id);
+        if (chip_text_live(L) && id && strcmp(id, "20c-caption") == 0) return;
+    }
     keep_chip(make_rect(scr, p->x - PF_ROOM_RING, p->y - PF_ROOM_RING,
                         p->w + PF_ROOM_RING * 2, p->h + PF_ROOM_RING * 2,
                         pf_theme_color(PF_C_BG), LV_OPA_COVER, 16, 0, 0));
