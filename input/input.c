@@ -69,6 +69,30 @@ void pf_hook_layout_point(int x, int y, int portrait, int rot270, int hor, int *
     if (sy) *sy = y;
 }
 
+void pf_hook_layout_for_lv(int x, int y, int lv_rot, int hor, int ver, int *sx, int *sy) {
+    int px = x;
+    int py = y;
+    /* Numeric values match lv_display_rotation_t. input.c does not include LVGL. */
+    switch (lv_rot) {
+    case 1: /* ROTATION_90: x' = ver - y - 1, y' = x. Inverse stores R180. */
+        px = y;
+        py = ver - 1 - x;
+        break;
+    case 2: /* ROTATION_180: x' = hor - x - 1, y' = ver - y - 1. */
+        px = hor - 1 - x;
+        py = ver - 1 - y;
+        break;
+    case 3: /* ROTATION_270: x' = y, y' = hor - x - 1. */
+        px = hor - 1 - y;
+        py = x;
+        break;
+    default:
+        break;
+    }
+    if (sx) *sx = px;
+    if (sy) *sy = py;
+}
+
 const char *pf_input_match_name(const pf_named_dev_t *devs, int n, const char *want) {
     int i;
     if (!devs || !want) return NULL;

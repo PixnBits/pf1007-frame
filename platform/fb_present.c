@@ -96,19 +96,52 @@ int pf_present_logical(lv_display_t *disp, const lv_area_t *area, const uint8_t 
     return copy_rows(&rotated, color, dest_stride, px_size, fb, fb_w, fb_h, fb_stride);
 }
 
+int pf_present_placed(lv_display_t *disp, const uint8_t *panel, int panel_stride,
+                      uint8_t *fb, int fb_w, int fb_h, int fb_stride) {
+    lv_color_format_t cf;
+    lv_display_rotation_t rot;
+    uint32_t px_size;
+    uint32_t src_stride;
+    int y;
+    if (!disp || !panel || !fb || fb_w < 800 || fb_h < 1280 || fb_stride < 800 * 4)
+        return -1;
+    if (panel_stride < 800 * 4) return -1;
+    cf = lv_display_get_color_format(disp);
+    px_size = lv_color_format_get_size(cf);
+    if (px_size != 4) return -1;
+    src_stride = lv_draw_buf_width_to_stride(800, cf);
+    if (src_stride == 0 || panel_stride < (int)src_stride) return -1;
+    if ((size_t)fb_stride < (size_t)src_stride) return -1;
+    rot = lv_display_get_rotation(disp);
+    if (rot != LV_DISPLAY_ROTATION_90 && rot != LV_DISPLAY_ROTATION_180) {
+        lv_area_t whole;
+        whole.x1 = 0;
+        whole.y1 = 0;
+        whole.x2 = 799;
+        whole.y2 = 1279;
+        return pf_present_area(disp, &whole, panel, fb, fb_w, fb_h, fb_stride);
+    }
+    /* R180 is the R0 panel turned 180. R270 is the R90 panel turned 180.
+       (x,y) is taken from (799-x, 1279-y). The rotate counter stays 0. */
+    for (y = 0; y < 1280; y++) {
+        int x;
+        const uint8_t *src_row = panel + (size_t)(1279 - y) * (size_t)src_stride;
+        uint8_t *dst = fb + (size_t)y * (size_t)fb_stride;
+        for (x = 0; x < 800; x++) {
+            const uint8_t *s = src_row + (size_t)(799 - x) * 4u;
+            memcpy(dst + (size_t)x * 4u, s, 4);
+        }
+    }
+    return 0;
+}
+
 int pf_present_frame(lv_display_t *disp, const lv_area_t *area, const uint8_t *src,
                      uint8_t *fb, int fb_w, int fb_h, int fb_stride,
                      const uint8_t *panel, int panel_stride, int panel_copy) {
     if (panel_copy && panel && panel_stride >= 800 * 4) {
         /* Earlier strips of this refresh are covered by the last copy. */
-        if (lv_display_flush_is_last(disp)) {
-            lv_area_t whole;
-            whole.x1 = 0;
-            whole.y1 = 0;
-            whole.x2 = 799;
-            whole.y2 = 1279;
-            return pf_present_area(disp, &whole, panel, fb, fb_w, fb_h, fb_stride);
-        }
+        if (lv_display_flush_is_last(disp))
+            return pf_present_placed(disp, panel, panel_stride, fb, fb_w, fb_h, fb_stride);
         return 0;
     }
     return pf_present_logical(disp, area, src, fb, fb_w, fb_h, fb_stride);

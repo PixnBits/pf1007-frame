@@ -49,7 +49,7 @@ UI_SRCS := ui/fonts.c ui/layout_gen.c ui/icons_gen.c ui/theme.c ui/render.c ui/k
 APP_SRCS := ui/app.c ui/interval_steps.c backend/backend_fake.c backend/share_secret.c \
 	backend/share_link.c backend/source_flow.c backend/store.c backend/status.c \
 	config/config.c backend/wifi_saved.c \
-	backend/wifi_sched.c platform/boot.c platform/light.c \
+	backend/wifi_sched.c platform/boot.c platform/light.c platform/accel.c \
 	platform/priv.c platform/reset.c
 # Frame talks to wpa_supplicant and the share-link fetcher. Screenshots and
 # sim keep the fake. Tests keep the fake unless be_source_test_use_live is on.
@@ -69,12 +69,13 @@ TEST_SRCS := tests/test_main.c tests/test_task2.c tests/test_task3.c tests/test_
 	backend/backend_fake.c backend/share_secret.c backend/share_link.c backend/source_flow.c \
 	backend/store.c backend/wifi_sched.c backend/wifi_saved.c backend/wpa_ctrl.c backend/network.c \
 	backend/source_live.c backend/status.c \
-	platform/backlight.c platform/boot.c platform/light.c platform/ready.c \
+	platform/backlight.c platform/boot.c platform/light.c platform/accel.c platform/ready.c \
 	platform/supervise.c platform/priv.c platform/reset.c \
 	ui/kbd.c ui/screen_names.c ui/specbits.c ui/zone.c $(PHOTO_SRCS) \
 	platform/trace.c platform/rotate270.c ui/interval_steps.c $(NET_SRCS) \
 	tests/tmp_sweep.c tests/fake_wpa.c tests/test_fake_wpa.c \
-	tests/flow_parse.c tests/test_flow_parse.c tests/test_dev_hook.c
+	tests/flow_parse.c tests/test_flow_parse.c tests/test_dev_hook.c \
+	tests/test_accel.c
 SCREEN_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/pngwrite.c \
 	platform/headless.c platform/backlight.c platform/fb_present.c tests/test_present.c \
 	input/input.c input/mt.c $(PHOTO_SRCS) \
@@ -95,7 +96,8 @@ FRAME_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(FRAME_APP_SRCS) input/input
 # Real fb/touch/wpa UI plus the dev hook. Not in FRAME_SRCS, the image, or the manifest.
 FRAME_DEV_SRCS := $(FRAME_SRCS) platform/dev_hook.c platform/dev_input.c platform/dev_hook_ui.c
 ASAN_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/backlight.c \
-	platform/touch_svc.c input/input.c input/mt.c $(PHOTO_SRCS) \
+	platform/touch_svc.c platform/fb_present.c platform/ready.c platform/supervise.c \
+	input/input.c input/mt.c $(PHOTO_SRCS) \
 	out/gen/placeholders.c out/gen/standin_10.c tests/test_touch_asan.c \
 	platform/trace.c platform/rotate270.c $(NET_SRCS) \
 	tests/test_net.c tests/test_sec.c tests/test_live_text.c tests/mock_net.c \
