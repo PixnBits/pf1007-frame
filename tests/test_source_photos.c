@@ -340,7 +340,10 @@ static void test_sy_root_configured_id(const char *root, const char *main_photo)
     w = snprintf(path, sizeof path, "%s/sy-other.land.jpg", side);
     CHECK(w > 0 && (size_t)w < sizeof path);
     CHECK(write_at(path, "other-root") == 0);
+    CHECK(pf_share_secret_write("secrets/synology.conf",
+                                 "https://sycur.quickconnect.to/mo/sharing/AbCdEf", "pw") == 0);
     CHECK(be_source_remove("syother", 0) == BE_OK);
+    CHECK(pf_config_remove("secrets/synology.conf") == 0);
     CHECK(spath(path, sizeof path, side, "syother", "sy-other.land.jpg") && !is_reg(path));
     w = snprintf(path, sizeof path, "%s/sy-other.land.jpg", side);
     CHECK(w > 0 && (size_t)w < sizeof path);
