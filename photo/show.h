@@ -61,6 +61,9 @@ void pf_show_set_portrait(pf_show_t *sh, int portrait);
 size_t pf_show_pixel_bytes(const pf_show_t *sh);
 /* 1 while a decode is in progress. The slot is the only buffer. */
 int pf_show_scratch_held(pf_show_t *sh);
+/* 1 when a slot has been requested and not yet applied. The worker may
+   not be holding scratch yet. */
+int pf_show_inflight(const pf_show_t *sh);
 /* 1 when the cache is exactly PF_PHOTO_CACHE_BUDGET, no decode is in
    progress, and each distinct neighbour (next, and previous when it is a
    different photo) is cached in panel orientation. */

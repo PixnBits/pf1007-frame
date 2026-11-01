@@ -652,6 +652,14 @@ int pf_show_scratch_held(pf_show_t *sh) {
     return pf_worker_scratch_held(sh->worker);
 }
 
+int pf_show_inflight(const pf_show_t *sh) {
+    int i;
+    if (!sh) return 0;
+    for (i = 0; i < 3; i++)
+        if (sh->slot[i].inflight) return 1;
+    return 0;
+}
+
 int pf_show_frame(const pf_show_t *sh, const uint8_t **px, int *w, int *h, int *stride) {
     if (!sh || !sh->have || !sh->shown) return -1;
     if (px) *px = sh->shown;

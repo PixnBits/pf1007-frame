@@ -47,8 +47,11 @@ void pf_app_watch_drain(void);
    An empty 20e enters the slideshow when the count becomes non-zero.
    A photo already on screen is not replaced. */
 void pf_app_sync_library(void);
-/* 1 while the test hook is showing the portrait slideshow. The device stays 0. */
+/* 1 while the test hook is showing the portrait slideshow. The device stays 0
+   for R0 and R180, and 1 for R90 and R270. */
 int pf_app_touch_portrait(void);
+/* 0..3: R0, R90, R180, R270. Gesture mapping uses this, not the portrait flag. */
+int pf_app_touch_rot(void);
 
 #if defined(PF_TEST) || defined(PF_DEV_HOOK)
 /* Headless slideshow. Call after pf_app_init. Does not open a display. */
@@ -84,10 +87,14 @@ void pf_app_test_set_clock(int64_t (*now_fn)(void));
 #endif
 /* Same clock pf_app_idle uses. Monotonic unless the test override is set. */
 int64_t pf_app_now_ms(void);
-#if defined(PF_TEST) || defined(PF_DEV_HOOK)
 /* Logical portrait. Sets LVGL rotation 0 so layout pixels match the panel.
    Does not write the rotation preference. */
+void pf_app_set_portrait(int on);
+#if defined(PF_TEST) || defined(PF_DEV_HOOK)
+#ifdef PF_TEST
+/* Same call. Tests built with PF_TEST. Not in the frame binary. */
 void pf_app_test_set_portrait(int on);
+#endif
 /* 1 when the live render uses the portrait layout for this screen. */
 int pf_app_test_layout_portrait(const char *screen);
 /* Rotation preference only. Does not rotate the panel or write the file. */
