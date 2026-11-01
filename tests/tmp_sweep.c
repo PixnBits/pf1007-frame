@@ -2,7 +2,9 @@
 /* Deletes pf1007-* paths this process created via mkdtemp, mkstemp, fopen,
    mkdir, or creat. A name another process creates is not in the registry
    and is left alone. Linked into the test, asan, screenshot, and flow
-   binaries. open/open64 are not wrapped: ASan interposes them. */
+   binaries. open/open64 are not wrapped: ASan interposes them.
+   The make test leftover scan is tests/tmp_leak_scan.sh. This file does
+   not walk a directory. */
 
 #include "tmp_sweep.h"
 
@@ -38,6 +40,21 @@ const char *pf_tmp_root(void) {
     if (!t || t[0] != '/') return "/tmp";
     if (strstr(t, "..") != NULL) return "/tmp";
     return t;
+}
+
+int pf_tmp_template(char *dst, size_t n, const char *leaf) {
+    const char *root;
+    int wr;
+    if (!dst || n == 0) return -1;
+    dst[0] = 0;
+    if (!leaf || !leaf[0] || strchr(leaf, '/') != NULL) return -1;
+    root = pf_tmp_root();
+    wr = snprintf(dst, n, "%s/%s", root, leaf);
+    if (wr < 0 || (size_t)wr >= n) {
+        dst[0] = 0;
+        return -1;
+    }
+    return 0;
 }
 
 static const char *base_of(const char *path) {

@@ -145,9 +145,9 @@ int pf_exif_month_year(const char *datetime, char *out, size_t n) {
         if (datetime[k] < '0' || datetime[k] > '9') return -1;
         year = year * 10 + (datetime[k] - '0');
     }
-    if (datetime[4] != ':') return -1;
+    if (datetime[4] != ':' && datetime[4] != '-') return -1;
     month = (datetime[5] - '0') * 10 + (datetime[6] - '0');
-    if (datetime[7] != ':') return -1;
+    if (datetime[7] != ':' && datetime[7] != '-') return -1;
     day = (datetime[8] - '0') * 10 + (datetime[9] - '0');
     (void)day;
     if (month < 1 || month > 12 || year < 1) return -1;

@@ -11,6 +11,7 @@
 #include "supervise.h"
 #include "single.h"
 #include "config.h"
+#include "frame_wait.h"
 #include "src/net/timesync.h"
 #include "src/sources/synology.h"
 
@@ -178,22 +179,6 @@ static int open_touch_fd(void) {
 static int fail_line(int code) {
     fprintf(stderr, "%s\n", pf_exit_line(code));
     return code;
-}
-
-static int poll_ms(uint32_t wait) {
-    /* Never -1. A capped wait still returns on SIGTERM because SA_RESTART is off. */
-    return (int)pf_poll_bound_ms(wait);
-}
-
-static void arm_timerfd(int fd, uint32_t wait) {
-    struct itimerspec its;
-    memset(&its, 0, sizeof its);
-    if (fd < 0) return;
-    if (wait > 0 && wait != UINT32_MAX) {
-        its.it_value.tv_sec = (time_t)(wait / 1000u);
-        its.it_value.tv_nsec = (long)(wait % 1000u) * 1000000L;
-    }
-    timerfd_settime(fd, 0, &its, NULL);
 }
 
 static void drain_u64(int fd) {
@@ -370,60 +355,11 @@ int main(int argc, char **argv)
         pf_ready_set_servicing(1);
         pf_ready_on_present(pf_app_past_splash());
         pf_supervise_pump(sup, now_ms(), clock_ms(CLOCK_BOOTTIME), pf_ready_is_up());
-        arm_timerfd(timerfd, wait);
-        if (tfd >= 0) {
-            ix_touch = np;
-            fds[np].fd = tfd;
-            fds[np].events = POLLIN;
-            fds[np].revents = 0;
-            np++;
-        }
-        if (pfd >= 0) {
-            ix_power = np;
-            fds[np].fd = pfd;
-            fds[np].events = POLLIN;
-            fds[np].revents = 0;
-            np++;
-        }
-        if (timerfd >= 0) {
-            ix_timer = np;
-            fds[np].fd = timerfd;
-            fds[np].events = POLLIN;
-            fds[np].revents = 0;
-            np++;
-        }
-        if (wake >= 0) {
-            ix_wake = np;
-            fds[np].fd = wake;
-            fds[np].events = POLLIN;
-            fds[np].revents = 0;
-            np++;
-        }
-        if (watch >= 0) {
-            ix_watch = np;
-            fds[np].fd = watch;
-            fds[np].events = POLLIN;
-            fds[np].revents = 0;
-            np++;
-        }
-        if (wpa >= 0) {
-            ix_wpa = np;
-            fds[np].fd = wpa;
-            fds[np].events = POLLIN;
-            fds[np].revents = 0;
-            np++;
-        }
-        if (mon >= 0 && mon != wpa) {
-            ix_mon = np;
-            fds[np].fd = mon;
-            fds[np].events = POLLIN;
-            fds[np].revents = 0;
-            np++;
-        }
+        pf_frame_wait_ex(tfd, pfd, timerfd, wake, watch, wpa, mon, wait, fds, 7, &np,
+                         &ix_touch, &ix_power, &ix_timer, &ix_wake, &ix_watch, &ix_wpa,
+                         &ix_mon);
         if (np == 0) {
             if (wait > 0) usleep(wait * 1000u);
-        } else {
-            poll(fds, (nfds_t)np, poll_ms(wait));
         }
         if (g_quit) break;
         if (ix_touch >= 0 && (fds[ix_touch].revents & (POLLIN | POLLERR | POLLHUP))) {

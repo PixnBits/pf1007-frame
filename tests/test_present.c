@@ -27,6 +27,7 @@
 
 #include <sys/stat.h>
 #include <unistd.h>
+#include "tmp_sweep.h"
 
 static lv_display_t *g_disp;
 static uint8_t *g_buf;
@@ -206,6 +207,34 @@ static int corners(void) {
     }
     free(panel);
     free(src);
+    return 0;
+}
+
+static int partial_rot_pixel(void) {
+    uint8_t *src;
+    uint32_t stride;
+    lv_area_t a;
+    if (!g_disp || !g_fb) return -1;
+    stride = lv_draw_buf_width_to_stride(2, LV_COLOR_FORMAT_XRGB8888);
+    src = (uint8_t *)calloc((size_t)stride, 2u);
+    if (!src) return -1;
+    put_px(src, stride, 0, 0, 1, 2, 3);
+    put_px(src, stride, 1, 1, 4, 5, 6);
+    memset(g_fb, 0x5a, (size_t)g_fb_h * (size_t)g_fb_stride);
+    a.x1 = 10;
+    a.y1 = 20;
+    a.x2 = 11;
+    a.y2 = 21;
+    if (pf_present_logical(g_disp, &a, src, g_fb, g_fb_w, g_fb_h, g_fb_stride) != 0 ||
+        !rgb_at(g_fb, g_fb_stride, 779, 10, 1, 2, 3) ||
+        !rgb_at(g_fb, g_fb_stride, 778, 11, 4, 5, 6) ||
+        g_fb[0] != 0x5a) {
+        fprintf(stderr, "partial rot 2x2 missed\n");
+        free(src);
+        return -1;
+    }
+    free(src);
+    printf("partial rot ok\n");
     return 0;
 }
 
@@ -1719,8 +1748,10 @@ static int logical_is(const char *tag, int w, int h, lv_display_rotation_t rot) 
 /* Physical fb 800x1280 at ROTATION_270, the frame's device path.
    Landscape logical is 1280x800. Portrait (rotation 0) is 800x1280. */
 static int hold_device_screen(void) {
-    char cfg[] = "/tmp/pf1007-holdgeom-cfg-XXXXXX";
-    char photos[] = "/tmp/pf1007-holdgeom-px-XXXXXX";
+    char cfg[384];
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-holdgeom-cfg-XXXXXX") != 0) cfg[0] = 0;
+    char photos[384];
+    if (pf_tmp_template(photos, sizeof photos, "pf1007-holdgeom-px-XXXXXX") != 0) photos[0] = 0;
     lv_indev_t *in = NULL;
     int rc = -1;
     int cfg_ok = 0, px_ok = 0;
@@ -1795,8 +1826,10 @@ out:
 }
 
 static int local_work_rows(void) {
-    char cfg[] = "/tmp/pf1007-u1-cfg-XXXXXX";
-    char photos[] = "/tmp/pf1007-u1-px-XXXXXX";
+    char cfg[384];
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-u1-cfg-XXXXXX") != 0) cfg[0] = 0;
+    char photos[384];
+    if (pf_tmp_template(photos, sizeof photos, "pf1007-u1-px-XXXXXX") != 0) photos[0] = 0;
     lv_indev_t *in = NULL;
     int rc = -1;
     int cfg_ok = 0, px_ok = 0;
@@ -1856,6 +1889,7 @@ int pf_test_present(void) {
     if (bench_rotate(427, 800, "zone") != 0) goto fail;
     if (open_disp(800, 1280, LV_DISPLAY_ROTATION_270, 1) != 0) goto fail;
     if (corners() != 0) goto fail;
+    if (partial_rot_pixel() != 0) goto fail;
     if (present_is_copy() != 0) goto fail;
     if (b0_present() != 0) goto fail;
     if (hold_slideshow_copy(0) != 0) goto fail;

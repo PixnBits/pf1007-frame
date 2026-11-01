@@ -10,6 +10,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "tmp_sweep.h"
 
 static int *g_n;
 static int *g_fail;
@@ -120,7 +121,8 @@ static unsigned frame_sum(pf_show_t *sh) {
 }
 
 static void test_photo_dir(void) {
-    char dir[] = "/tmp/pf1007-photodir-XXXXXX";
+    char dir[384];
+    if (pf_tmp_template(dir, sizeof dir, "pf1007-photodir-XXXXXX") != 0) dir[0] = 0;
     char out[512];
     pf_show_t *empty;
     if (!mkdtemp(dir)) {
@@ -155,7 +157,8 @@ static void test_photo_dir(void) {
 }
 
 static void test_slideshow(void) {
-    char root[] = "/tmp/pf1007-show-XXXXXX";
+    char root[384];
+    if (pf_tmp_template(root, sizeof root, "pf1007-show-XXXXXX") != 0) root[0] = 0;
     char src[256], dst[256], a[512], b[512];
     int wrote = -1, failed = -1;
     pf_show_t *sh;

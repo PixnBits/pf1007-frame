@@ -70,7 +70,7 @@ TEST_SRCS := tests/test_main.c tests/test_task2.c tests/test_task3.c tests/test_
 	backend/store.c backend/source_photos.c backend/wifi_sched.c backend/wifi_saved.c backend/wpa_ctrl.c backend/network.c \
 	backend/source_live.c backend/status.c \
 	platform/backlight.c platform/boot.c platform/light.c platform/accel.c platform/ready.c \
-	platform/supervise.c platform/single.c platform/priv.c platform/reset.c \
+	platform/supervise.c platform/single.c platform/priv.c platform/reset.c platform/frame_wait.c \
 	ui/kbd.c ui/screen_names.c ui/specbits.c ui/zone.c $(PHOTO_SRCS) \
 	platform/trace.c platform/rotate270.c ui/interval_steps.c $(NET_SRCS) \
 	tests/tmp_sweep.c tests/fake_wpa.c tests/test_fake_wpa.c \
@@ -87,7 +87,7 @@ SIM_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/sim_sdl.c 
 	$(wildcard third_party/lvgl/src/drivers/sdl/*.c)
 FRAME_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(FRAME_APP_SRCS) input/input.c input/mt.c \
 	platform/backlight.c platform/fb_present.c platform/fbdev_main.c platform/touch_svc.c \
-	platform/ready.c platform/supervise.c platform/single.c \
+	platform/ready.c platform/supervise.c platform/single.c platform/frame_wait.c \
 	$(PHOTO_SRCS) out/gen/placeholders.c \
 	out/gen/standin_10.c \
 	third_party/lvgl/src/drivers/display/fb/lv_linux_fbdev.c \
@@ -113,6 +113,13 @@ SIM_OBJS := $(patsubst %.c,out/obj/sim/%.o,$(SIM_SRCS))
 FRAME_OBJS := $(patsubst %.c,out/obj/frame/%.o,$(FRAME_SRCS))
 FRAME_DEV_OBJS := $(patsubst %.c,out/frame-dev/obj/%.o,$(FRAME_DEV_SRCS))
 ASAN_OBJS := $(patsubst %.c,out/obj/asan/%.o,$(ASAN_SRCS))
+FRAME_HOST_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(FRAME_APP_SRCS) \
+	platform/backlight.c input/input.c input/mt.c $(PHOTO_SRCS) \
+	platform/trace.c platform/rotate270.c out/gen/standin_10.c tests/test_frame_host.c \
+	$(NET_SRCS)
+FRAME_HOST_OBJS := $(patsubst %.c,out/obj/framehost/%.o,$(FRAME_HOST_SRCS))
+ASAN_UNIT_OBJS := $(patsubst %.c,out/obj/asan-unit/%.o,$(TEST_SRCS))
+TSAN_OBJS := $(patsubst %.c,out/obj/tsan/%.o,$(TEST_SRCS))
 
 # A value already in the environment or on the command line wins. Two
 # directory copies with no .git still match when the caller passes the
@@ -148,7 +155,7 @@ TMP_WRAP := -Wl,--wrap=mkdtemp -Wl,--wrap=mkstemp -Wl,--wrap=mkostemp \
 	-Wl,--wrap=mkstemps -Wl,--wrap=mkostemps -Wl,--wrap=fopen \
 	-Wl,--wrap=mkdir -Wl,--wrap=creat
 
-.PHONY: all test screenshots screens diff sim sim-build sim-native sim-docker sim-inner frame frame-inner frame-repro frame-dev frame-dev-inner frame-hook-check fonts asan-test print-frame-srcs dev
+.PHONY: all test screenshots screens diff sim sim-build sim-native sim-docker sim-inner frame frame-inner frame-repro frame-dev frame-dev-inner frame-hook-check fonts asan-test jpeg-neon-check print-frame-srcs dev
 
 # Host binary with the dev input hook. Not installed by `make frame`.
 dev: out/bin/pf1007-flow
@@ -161,34 +168,42 @@ fonts:
 $(NATIVE_JPEG):
 	./tools/build_jpeg.sh native
 
-test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-timeset out/bin/pf1007-timeset-prod \
+test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/bin/pf1007-tsan \
+		out/bin/pf1007-frame-host out/bin/pf1007-timeset out/bin/pf1007-timeset-prod \
 		out/bin/pf1007-screens out/bin/pf1007-asan out/bin/pf1007-flow \
 		out/fit-photos/A.land.rgb out/obj/stub/backend_stub.o out/obj/mbedtls-client-check.o
 	@mkdir -p out
-	@find /tmp -maxdepth 1 -name 'pf1007-*' -printf '%p\n' | LC_ALL=C sort > out/tmp-before.txt
-	@if [ -n "$$TMPDIR" ] && [ "$$TMPDIR" != /tmp ]; then find "$$TMPDIR" -maxdepth 1 -name 'pf1007-*' -printf '%p\n' | LC_ALL=C sort >> out/tmp-before.txt; fi
+	@sh tests/tmp_leak_scan.sh > out/tmp-before.txt
 	./out/bin/pf1007-test
+	ASAN_OPTIONS=detect_stack_use_after_return=1:halt_on_error=1:detect_leaks=1 \
+		UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+		./out/bin/pf1007-asan-unit
+	TSAN_OPTIONS=halt_on_error=1 \
+		./out/bin/pf1007-tsan
+	./out/bin/pf1007-frame-host
 	./tests/check_known_failing.sh --self-test
 	./tests/check_dev_hook.sh --require-dev
 	./out/bin/pf1007-flow
-	T=$$(mktemp -d /tmp/flowsssid-run.XXXXXX) && TMPDIR=$$T bash tools/frame/tests/flows-ssid/run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
-	T=$$(mktemp -d /tmp/wpagen-run.XXXXXX) && TMPDIR=$$T sh tools/frame/tests/wpa-gen/hooks-run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
-	T=$$(mktemp -d /tmp/reapply-run.XXXXXX) && TMPDIR=$$T sh tools/frame/tests/reapply/run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
-	T=$$(mktemp -d /tmp/flowsframe-run.XXXXXX) && TMPDIR=$$T sh tools/frame/tests/flows-frame/run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
-	T=$$(mktemp -d /tmp/flowshook-run.XXXXXX) && TMPDIR=$$T sh tools/frame/tests/flows-frame/hook-user.sh; rc=$$?; rm -rf "$$T"; exit $$rc
-	T=$$(mktemp -d /tmp/wpa-action-run.XXXXXX) && TMPDIR=$$T sh tools/frame/tests/wpa-action/run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
-	T=$$(mktemp -d /tmp/rebootf-run.XXXXXX) && TMPDIR=$$T sh tools/frame/tests/reboot-f/run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
-	T=$$(mktemp -d /tmp/uilock-run.XXXXXX) && TMPDIR=$$T sh tools/frame/tests/ui-lock/run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
+	T=$$(mktemp -d "$${TMPDIR:-/tmp}/flowsssid-run.XXXXXX") && TMPDIR=$$T bash tools/frame/tests/flows-ssid/run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
+	T=$$(mktemp -d "$${TMPDIR:-/tmp}/wpagen-run.XXXXXX") && TMPDIR=$$T sh tools/frame/tests/wpa-gen/hooks-run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
+	T=$$(mktemp -d "$${TMPDIR:-/tmp}/reapply-run.XXXXXX") && TMPDIR=$$T sh tools/frame/tests/reapply/run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
+	T=$$(mktemp -d "$${TMPDIR:-/tmp}/flowsframe-run.XXXXXX") && TMPDIR=$$T sh tools/frame/tests/flows-frame/run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
+	T=$$(mktemp -d "$${TMPDIR:-/tmp}/flowshook-run.XXXXXX") && TMPDIR=$$T sh tools/frame/tests/flows-frame/hook-user.sh; rc=$$?; rm -rf "$$T"; exit $$rc
+	T=$$(mktemp -d "$${TMPDIR:-/tmp}/wpa-action-run.XXXXXX") && TMPDIR=$$T sh tools/frame/tests/wpa-action/run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
+	T=$$(mktemp -d "$${TMPDIR:-/tmp}/rebootf-run.XXXXXX") && TMPDIR=$$T sh tools/frame/tests/reboot-f/run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
+	T=$$(mktemp -d "$${TMPDIR:-/tmp}/uilock-run.XXXXXX") && TMPDIR=$$T sh tools/frame/tests/ui-lock/run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
 	DESIGN_DIR="$(DESIGN_DIR)" ./out/bin/pf1007-screens --match
 	ASAN_OPTIONS=detect_stack_use_after_return=1:halt_on_error=1:detect_leaks=0 \
 		UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
 		./out/bin/pf1007-asan
-	@find /tmp -maxdepth 1 -name 'pf1007-*' -printf '%p\n' | LC_ALL=C sort > out/tmp-after.txt
-	@if [ -n "$$TMPDIR" ] && [ "$$TMPDIR" != /tmp ]; then find "$$TMPDIR" -maxdepth 1 -name 'pf1007-*' -printf '%p\n' | LC_ALL=C sort >> out/tmp-after.txt; fi
+	@sh tests/tmp_leak_scan.sh > out/tmp-after.txt
 	@LC_ALL=C comm -13 out/tmp-before.txt out/tmp-after.txt > out/tmp-new.txt
-	@if [ -s out/tmp-new.txt ]; then echo "new /tmp/pf1007-* after make test:"; cat out/tmp-new.txt; exit 1; fi
+	@if [ -s out/tmp-new.txt ]; then echo "new pf1007-* after make test:"; cat out/tmp-new.txt; exit 1; fi
 	./tests/check_dev_hook.sh
 	./tests/check_known_failing.sh
+	python3 tools/visual_diff.py --self-test
+	./tests/check_visual_allow.sh --self-test
+	./tests/check_visual_allow.sh
 	$(MAKE) frame-hook-check
 
 asan-test: out/bin/pf1007-asan out/bin/pf1007-timeset out/bin/pf1007-timeset-prod out/test-photos/wide.jpg
@@ -283,6 +298,108 @@ out/obj/asan/%.o: %.c | $(NATIVE_JPEG)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_LV) -DPF_TEST -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
 		-MMD -MP -c $< -o $@
+
+out/bin/pf1007-asan-unit: $(ASAN_UNIT_OBJS) out/obj/asan-unit/platform/dev_hook.o \
+		out/obj/asan-unit/platform/fbdev_main.o out/obj/asan-unit/tests/fbdev_lock_stubs.o \
+		$(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+	@mkdir -p $(dir $@)
+	$(CC) -fsanitize=address,undefined -o $@ $(ASAN_UNIT_OBJS) out/obj/asan-unit/platform/dev_hook.o \
+		out/obj/asan-unit/platform/fbdev_main.o out/obj/asan-unit/tests/fbdev_lock_stubs.o \
+		$(NATIVE_JPEG) \
+		$(TMP_WRAP) -Wl,--start-group $(MBEDTLS_TESTSRV_LIBS) -Wl,--end-group -lm -pthread
+
+out/obj/asan-unit/platform/dev_hook.o: platform/dev_hook.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_TEST) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+		-DPF_DEV_HOOK -MMD -MP -c $< -o $@
+
+# Same lock objects as pf1007-test. PF_TEST renames main and blocks device
+# opens. Not the frame recipe.
+out/obj/asan-unit/platform/fbdev_main.o: platform/fbdev_main.c platform/fbdev_test.h | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+	@mkdir -p $(dir $@)
+	$(CC) $(FBDEV_TEST_CFLAGS) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+		-MMD -MP -c $< -o $@
+
+out/obj/asan-unit/tests/fbdev_lock_stubs.o: tests/fbdev_lock_stubs.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+	@mkdir -p $(dir $@)
+	$(CC) $(FBDEV_TEST_CFLAGS) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+		-MMD -MP -c $< -o $@
+
+out/obj/asan-unit/%.o: %.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_TEST) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+		-MMD -MP -c $< -o $@
+
+out/bin/pf1007-tsan: $(TSAN_OBJS) out/obj/tsan/platform/dev_hook.o \
+		out/obj/tsan/platform/fbdev_main.o out/obj/tsan/tests/fbdev_lock_stubs.o \
+		$(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+	@mkdir -p $(dir $@)
+	$(CC) -fsanitize=thread -o $@ $(TSAN_OBJS) out/obj/tsan/platform/dev_hook.o \
+		out/obj/tsan/platform/fbdev_main.o out/obj/tsan/tests/fbdev_lock_stubs.o \
+		$(NATIVE_JPEG) \
+		$(TMP_WRAP) -Wl,--start-group $(MBEDTLS_TESTSRV_LIBS) -Wl,--end-group -lm -pthread
+
+out/obj/tsan/platform/dev_hook.o: platform/dev_hook.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_TEST) -O1 -g -fsanitize=thread -fno-omit-frame-pointer \
+		-DPF_DEV_HOOK -MMD -MP -c $< -o $@
+
+out/obj/tsan/platform/fbdev_main.o: platform/fbdev_main.c platform/fbdev_test.h | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+	@mkdir -p $(dir $@)
+	$(CC) $(FBDEV_TEST_CFLAGS) -O1 -g -fsanitize=thread -fno-omit-frame-pointer \
+		-MMD -MP -c $< -o $@
+
+out/obj/tsan/tests/fbdev_lock_stubs.o: tests/fbdev_lock_stubs.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+	@mkdir -p $(dir $@)
+	$(CC) $(FBDEV_TEST_CFLAGS) -O1 -g -fsanitize=thread -fno-omit-frame-pointer \
+		-MMD -MP -c $< -o $@
+
+out/obj/tsan/%.o: %.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_TEST) -O1 -g -fsanitize=thread -fno-omit-frame-pointer \
+		-MMD -MP -c $< -o $@
+
+out/bin/pf1007-frame-host: $(FRAME_HOST_OBJS) $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+	@mkdir -p $(dir $@)
+	$(CC) -o $@ $(FRAME_HOST_OBJS) $(NATIVE_JPEG) \
+		-Wl,--start-group $(MBEDTLS_TESTSRV_LIBS) -Wl,--end-group -lm -pthread
+
+# source_live.c includes clock.h, which refuses to compile without this.
+out/obj/framehost/backend/source_live.o: backend/source_live.c | $(NATIVE_JPEG)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_LV) -DPF_SCREENSHOTS -DPF_SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) \
+		-MMD -MP -c $< -o $@
+
+# wpa_ctrl.c derives the PSK with mbedtls PBKDF2 (PR #9); build it against the host mbedtls.
+out/obj/framehost/backend/wpa_ctrl.o: backend/wpa_ctrl.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_LV) -DPF_SCREENSHOTS \
+		-DMBEDTLS_CONFIG_FILE=\"$(CURDIR)/tests/pf_mbedtls_srv_config.h\" \
+		-I$(CURDIR)/out/mbedtls/testsrv/include -MMD -MP -c $< -o $@
+
+# source_live.c calls the synology fetcher. Same defines as the test objects:
+# epoch and the host mbedtls config, not PF_TARGET_FRAME. A shorter stem wins
+# over out/obj/framehost/%.o.
+out/obj/framehost/src/net/%.o: src/net/%.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_TEST) -MMD -MP -c $< -o $@
+
+out/obj/framehost/src/sources/%.o: src/sources/%.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_TEST) -MMD -MP -c $< -o $@
+
+# PF_TEST: the headless hooks live behind that flag. This binary is the host
+# gate, not the image.
+out/obj/framehost/%.o: %.c | $(NATIVE_JPEG)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_LV) -DPF_SCREENSHOTS -DPF_TEST -MMD -MP -c $< -o $@
+
+out/bin/pf1007-jpeg-pixels: tools/jpeg_pixels.c photo/decoder_jpeg.c photo/exif.c $(NATIVE_JPEG)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_TEST) -o $@ tools/jpeg_pixels.c photo/decoder_jpeg.c photo/exif.c $(NATIVE_JPEG) -lm
+
+jpeg-neon-check: out/bin/pf1007-jpeg-pixels out/test-photos/wide.jpg
+	./tools/jpeg_neon_check.sh
 
 out/test-photos/wide.jpg: tools/gen_test_photos.py
 	python3 tools/gen_test_photos.py out/test-photos
@@ -604,5 +721,10 @@ out/frame-dev/obj/%.o: %.c
 	$(CC) $(CFLAGS_LV) $(REPRO_CFLAGS) $(FRAME_TIME_CFLAGS) -DPF_TARGET_FRAME -DPF_DEV_HOOK -Os -MMD -MP -c $< -o $@
 
 -include $(TEST_OBJS:.o=.d) $(SCREEN_OBJS:.o=.d) $(SIM_OBJS:.o=.d) $(FRAME_OBJS:.o=.d) $(ASAN_OBJS:.o=.d) \
-	$(FLOW_EXTRA_OBJS:.o=.d) $(FRAME_DEV_OBJS:.o=.d) out/obj/stub/backend_stub.d out/obj/test/platform/dev_hook.d \
-	out/obj/test/platform/fbdev_main.d out/obj/test/tests/fbdev_lock_stubs.d
+	$(FLOW_EXTRA_OBJS:.o=.d) $(FRAME_DEV_OBJS:.o=.d) $(FRAME_HOST_OBJS:.o=.d) \
+	$(ASAN_UNIT_OBJS:.o=.d) $(TSAN_OBJS:.o=.d) \
+	out/obj/stub/backend_stub.d out/obj/test/platform/dev_hook.d \
+	out/obj/asan-unit/platform/dev_hook.d out/obj/tsan/platform/dev_hook.d \
+	out/obj/test/platform/fbdev_main.d out/obj/test/tests/fbdev_lock_stubs.d \
+	out/obj/asan-unit/platform/fbdev_main.d out/obj/asan-unit/tests/fbdev_lock_stubs.d \
+	out/obj/tsan/platform/fbdev_main.d out/obj/tsan/tests/fbdev_lock_stubs.d

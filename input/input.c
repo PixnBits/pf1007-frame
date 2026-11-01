@@ -186,6 +186,12 @@ static int slot_dist2(int x0, int y0, int x1, int y1) {
     return dx * dx + dy * dy;
 }
 
+/* move_px is pixels. The splash hold uses 100000 so travel does not cancel,
+   and that square does not fit in a 32-bit int. */
+static int64_t move_limit(const pf_hold_t *h) {
+    return (int64_t)h->move_px * (int64_t)h->move_px;
+}
+
 static int count_down(const pf_hold_t *h) {
     int i, n = 0;
     for (i = 0; i < 4; i++) if (h->s[i].used && h->s[i].down) n++;
@@ -272,7 +278,6 @@ pf_hold_state_t pf_hold_poll(pf_hold_t *h, int64_t t_ms) {
 
 pf_hold_state_t pf_hold_event(pf_hold_t *h, int64_t t_ms, int id, int x, int y, int down) {
     int i, found = -1;
-    int limit;
     if (!h) return PF_HOLD_IDLE;
     if (h->cancel) return PF_HOLD_CANCEL;
     if (h->done) return PF_HOLD_DONE;
@@ -293,7 +298,7 @@ pf_hold_state_t pf_hold_event(pf_hold_t *h, int64_t t_ms, int id, int x, int y, 
 
     if (found >= 0 && !h->s[found].down) {
         int late = (t_ms - h->s[found].last_ms) > h->drop_ms;
-        int far = slot_dist2(h->s[found].x, h->s[found].y, x, y) > h->move_px * h->move_px;
+        int far = (int64_t)slot_dist2(h->s[found].x, h->s[found].y, x, y) > move_limit(h);
         if (h->active && (late || far)) {
             do_cancel(h);
             return PF_HOLD_CANCEL;
@@ -310,8 +315,7 @@ pf_hold_state_t pf_hold_event(pf_hold_t *h, int64_t t_ms, int id, int x, int y, 
         h->s[found].y = y;
         h->s[found].last_ms = t_ms;
         if (h->active) {
-            limit = h->move_px * h->move_px;
-            if (slot_dist2(h->s[found].ox, h->s[found].oy, x, y) > limit) {
+            if ((int64_t)slot_dist2(h->s[found].ox, h->s[found].oy, x, y) > move_limit(h)) {
                 do_cancel(h);
                 return PF_HOLD_CANCEL;
             }
@@ -327,7 +331,7 @@ pf_hold_state_t pf_hold_event(pf_hold_t *h, int64_t t_ms, int id, int x, int y, 
     {
         int ghost = -1;
         int ghosts = 0;
-        int limit = h->move_px * h->move_px;
+        int64_t limit = move_limit(h);
         for (i = 0; i < 4; i++) {
             if (!h->s[i].used || h->s[i].down) continue;
             if (t_ms - h->s[i].last_ms > h->drop_ms) {

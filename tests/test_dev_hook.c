@@ -20,6 +20,7 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include "tmp_sweep.h"
 
 static int g_x, g_y, g_taps;
 static char g_text[64];
@@ -579,8 +580,10 @@ static void test_peer_uid(int *n, int *fail, const char *path) {
 }
 
 void test_dev_hook(int *n, int *fail) {
-    char dir[] = "/tmp/pf1007-hook-XXXXXX";
-    char cfg[] = "/tmp/pf1007-seed-XXXXXX";
+    char dir[384];
+    if (pf_tmp_template(dir, sizeof dir, "pf1007-hook-XXXXXX") != 0) dir[0] = 0;
+    char cfg[384];
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-seed-XXXXXX") != 0) cfg[0] = 0;
     char saved[512];
     char path[160];
     char buf[512];
@@ -610,7 +613,8 @@ void test_dev_hook(int *n, int *fail) {
     {
         mode_t prev = umask(027);
         mode_t now;
-        char dir2[] = "/tmp/pf1007-hookm-XXXXXX";
+        char dir2[384];
+        if (pf_tmp_template(dir2, sizeof dir2, "pf1007-hookm-XXXXXX") != 0) dir2[0] = 0;
         char sock[80];
         struct stat sst;
         CHECK(mkdtemp(dir2) != NULL);
@@ -1016,8 +1020,10 @@ void test_dev_hook(int *n, int *fail) {
     CHECK(exec_line("seed source nope!", buf, sizeof buf) != 0);
     CHECK(exec_line("seed source", buf, sizeof buf) != 0);
     {
-        char photos[] = "/tmp/pf1007-photo-XXXXXX";
-        char parent[] = "/tmp/pf1007-phlp-XXXXXX";
+        char photos[384];
+        if (pf_tmp_template(photos, sizeof photos, "pf1007-photo-XXXXXX") != 0) photos[0] = 0;
+        char parent[384];
+        if (pf_tmp_template(parent, sizeof parent, "pf1007-phlp-XXXXXX") != 0) parent[0] = 0;
         char link[80];
         char line[96];
         char json[128];
@@ -1204,7 +1210,8 @@ void test_dev_hook(int *n, int *fail) {
     pf_dev_hook_stop();
     rmdir(dir);
     {
-        char own[] = "/tmp/pf1007-hookown-XXXXXX";
+        char own[384];
+        if (pf_tmp_template(own, sizeof own, "pf1007-hookown-XXXXXX") != 0) own[0] = 0;
         char sock[96];
         struct stat st;
         CHECK(mkdtemp(own) != NULL);
@@ -1216,7 +1223,8 @@ void test_dev_hook(int *n, int *fail) {
         rmdir(own);
     }
     {
-        char rep[] = "/tmp/pf1007-hookrep-XXXXXX";
+        char rep[384];
+        if (pf_tmp_template(rep, sizeof rep, "pf1007-hookrep-XXXXXX") != 0) rep[0] = 0;
         char sock[96];
         struct stat before, after;
         struct sockaddr_un addr;
@@ -1247,7 +1255,8 @@ void test_dev_hook(int *n, int *fail) {
         rmdir(rep);
     }
     {
-        char fil[] = "/tmp/pf1007-hookfil-XXXXXX";
+        char fil[384];
+        if (pf_tmp_template(fil, sizeof fil, "pf1007-hookfil-XXXXXX") != 0) fil[0] = 0;
         char sock[96];
         struct stat before, after;
         FILE *f;
@@ -1274,7 +1283,8 @@ void test_dev_hook(int *n, int *fail) {
         char saved_run[512];
         char priv1[256];
         char priv2[256];
-        char good[] = "/tmp/pf1007-runok-XXXXXX";
+        char good[384];
+        if (pf_tmp_template(good, sizeof good, "pf1007-runok-XXXXXX") != 0) good[0] = 0;
         char link[300];
         char file[300];
         const char *env;
@@ -1330,9 +1340,12 @@ void test_dev_hook(int *n, int *fail) {
         CHECK(lstat("/tmp/pf1007-run-missing-no-such", &st) != 0);
         rmdir(good);
         {
-            char xdg[] = "/tmp/pf1007-xdg-XXXXXX";
-            char xbad[] = "/tmp/pf1007-xdgw-XXXXXX";
-            char parent[] = "/tmp/pf1007-xdgp-XXXXXX";
+            char xdg[384];
+            if (pf_tmp_template(xdg, sizeof xdg, "pf1007-xdg-XXXXXX") != 0) xdg[0] = 0;
+            char xbad[384];
+            if (pf_tmp_template(xbad, sizeof xbad, "pf1007-xdgw-XXXXXX") != 0) xbad[0] = 0;
+            char parent[384];
+            if (pf_tmp_template(parent, sizeof parent, "pf1007-xdgp-XXXXXX") != 0) parent[0] = 0;
             char link[80];
             CHECK(mkdtemp(xdg) != NULL);
             CHECK(chmod(xdg, 0700) == 0);

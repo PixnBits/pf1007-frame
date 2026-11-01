@@ -26,6 +26,7 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include "tests/tmp_sweep.h"
 
 static uint8_t *g_px;
 static int g_stride;
@@ -551,8 +552,10 @@ static void on_invalidate(lv_event_t *e) {
 /* Slideshow must sit still between transitions: no invalidate, no timer
    faster than 1 s, and the main-loop deadline is the interval remainder. */
 static int idle_checks(void) {
-    char cfg[] = "/tmp/pf1007-idle-cfg-XXXXXX";
-    char photos[] = "/tmp/pf1007-idle-px-XXXXXX";
+    char cfg[384];
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-idle-cfg-XXXXXX") != 0) cfg[0] = 0;
+    char photos[384];
+    if (pf_tmp_template(photos, sizeof photos, "pf1007-idle-px-XXXXXX") != 0) photos[0] = 0;
     int i;
     uint32_t left;
     lv_timer_t *tm;
@@ -767,7 +770,8 @@ static int status_fixtures(uint8_t *shot, uint8_t *live) {
 
 /* Every landscape --screen framebuffer against the screenshot renderer. */
 static int match_screens(void) {
-    char dir[] = "/tmp/pf1007-match-XXXXXX";
+    char dir[384];
+    if (pf_tmp_template(dir, sizeof dir, "pf1007-match-XXXXXX") != 0) dir[0] = 0;
     uint8_t *shot;
     uint8_t *live;
     int i, n;
@@ -922,9 +926,12 @@ static void settle_watch(void) {
 
 /* dir +1 next, -1 previous. autosleep > 0 waits that many seconds, then idle. */
 static int samples_return_case(int dir, int interval_s, int autosleep) {
-    char cfg[] = "/tmp/pf1007-ret-cfg-XXXXXX";
-    char photos[] = "/tmp/pf1007-ret-px-XXXXXX";
-    char defs[] = "/tmp/pf1007-ret-def-XXXXXX";
+    char cfg[384];
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-ret-cfg-XXXXXX") != 0) cfg[0] = 0;
+    char photos[384];
+    if (pf_tmp_template(photos, sizeof photos, "pf1007-ret-px-XXXXXX") != 0) photos[0] = 0;
+    char defs[384];
+    if (pf_tmp_template(defs, sizeof defs, "pf1007-ret-def-XXXXXX") != 0) defs[0] = 0;
     const char *how = autosleep ? "auto" : (dir > 0 ? "next" : "prev");
     if (!mkdtemp(cfg) || !mkdtemp(photos) || !mkdtemp(defs)) return 1;
     if (pf_prescale_file("out/test-photos/small.jpg", photos, "user", "Family") != 0 ||
@@ -984,9 +991,12 @@ static int64_t clk_now(void) { return g_clk; }
 /* Deterministic clock. Remove one of two, then the last. Samples come back
    on the next interval, not when the directory is emptied. */
 static int remove_clock_case(void) {
-    char cfg[] = "/tmp/pf1007-rmclk-cfg-XXXXXX";
-    char photos[] = "/tmp/pf1007-rmclk-px-XXXXXX";
-    char defs[] = "/tmp/pf1007-rmclk-def-XXXXXX";
+    char cfg[384];
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-rmclk-cfg-XXXXXX") != 0) cfg[0] = 0;
+    char photos[384];
+    if (pf_tmp_template(photos, sizeof photos, "pf1007-rmclk-px-XXXXXX") != 0) photos[0] = 0;
+    char defs[384];
+    if (pf_tmp_template(defs, sizeof defs, "pf1007-rmclk-def-XXXXXX") != 0) defs[0] = 0;
     const char *path;
     int i, run, rc = 0;
     if (!mkdtemp(cfg) || !mkdtemp(photos) || !mkdtemp(defs)) return 1;
@@ -1130,18 +1140,326 @@ static int samples_return_checks(void) {
     return rc;
 }
 
+/* Physical 800x1280, then the LVGL rotation the slideshow uses.
+   Buffer bytes follow the pre-rotation size. Callers sample the active
+   draw-buf header, which is the logical size after a swap. */
+static int canvas_phys(lv_display_rotation_t rot) {
+    size_t sz;
+    int st;
+    if (g_disp) {
+        lv_display_delete(g_disp);
+        free(g_px);
+        g_disp = NULL;
+        g_px = NULL;
+    }
+    g_disp = lv_display_create(800, 1280);
+    if (!g_disp) return -1;
+    lv_display_set_color_format(g_disp, LV_COLOR_FORMAT_XRGB8888);
+    lv_display_set_rotation(g_disp, rot);
+    st = (int)lv_draw_buf_width_to_stride(800, LV_COLOR_FORMAT_XRGB8888);
+    sz = (size_t)st * 1280u;
+    if (posix_memalign((void **)&g_px, 64, sz) != 0) return -1;
+    memset(g_px, 0, sz);
+    lv_display_set_buffers(g_disp, g_px, NULL, (uint32_t)sz, LV_DISPLAY_RENDER_MODE_FULL);
+    lv_display_set_flush_cb(g_disp, flush_cb);
+    g_w = 800;
+    g_h = 1280;
+    g_stride = st;
+    return 0;
+}
+
+static void drop_canvas(void) {
+    if (g_disp) {
+        lv_display_delete(g_disp);
+        g_disp = NULL;
+    }
+    free(g_px);
+    g_px = NULL;
+    g_w = 0;
+    g_h = 0;
+}
+
+static int chan_max(const uint8_t *p, uint32_t rgb) {
+    int dr = (int)p[2] - (int)((rgb >> 16) & 255);
+    int dg = (int)p[1] - (int)((rgb >> 8) & 255);
+    int db = (int)p[0] - (int)(rgb & 255);
+    if (dr < 0) dr = -dr;
+    if (dg < 0) dg = -dg;
+    if (db < 0) db = -db;
+    if (dr < dg) dr = dg;
+    if (dr < db) dr = db;
+    return dr;
+}
+
+/* Glyph cores: far from the surface fill and close to the text color. */
+static int count_text_px(const uint8_t *px, int stride, int bw, int bh,
+                         int x, int y, int w, int h, uint32_t surf, uint32_t ink) {
+    int i, j, n = 0;
+    if (!px || stride < 4) return -1;
+    for (j = 0; j < h; j++) {
+        for (i = 0; i < w; i++) {
+            const uint8_t *p;
+            int dx = x + i, dy = y + j;
+            if (dx < 0 || dy < 0 || dx >= bw || dy >= bh) continue;
+            p = px + (size_t)dy * (size_t)stride + (size_t)dx * 4u;
+            if (chan_max(p, surf) <= 24) continue;
+            if (chan_max(p, ink) > 40) continue;
+            n++;
+        }
+    }
+    return n;
+}
+
+static int count_fill_px(const uint8_t *px, int stride, int bw, int bh,
+                         int x, int y, int w, int h, uint32_t surf) {
+    int i, j, n = 0;
+    if (!px || stride < 4) return -1;
+    for (j = 0; j < h; j++) {
+        for (i = 0; i < w; i++) {
+            const uint8_t *p;
+            int dx = x + i, dy = y + j;
+            if (dx < 0 || dy < 0 || dx >= bw || dy >= bh) continue;
+            p = px + (size_t)dy * (size_t)stride + (size_t)dx * 4u;
+            if (chan_max(p, surf) <= 8) n++;
+        }
+    }
+    return n;
+}
+
+static int center_far(const uint8_t *px, int stride, int bw, int bh, uint32_t surf) {
+    const uint8_t *p;
+    if (!px || stride < 4 || bw < 2 || bh < 2) return 0;
+    p = px + (size_t)(bh / 2) * (size_t)stride + (size_t)(bw / 2) * 4u;
+    return chan_max(p, surf) > 24;
+}
+
+/* when == NULL keeps the EXIF date. when == "" clears it. */
+static int rewrite_when(const char *dir, const char *when) {
+    char path[512];
+    char buf[4096];
+    char out[4096];
+    FILE *f;
+    size_t n;
+    char *p;
+    char *q;
+    int wr;
+    if (!when) return 0;
+    snprintf(path, sizeof path, "%s/room.json", dir);
+    f = fopen(path, "rb");
+    if (!f) return -1;
+    n = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    if (n == 0 || n >= sizeof buf - 1) return -1;
+    buf[n] = 0;
+    p = strstr(buf, "\"datetime_original\":\"");
+    if (!p) return -1;
+    p += strlen("\"datetime_original\":\"");
+    q = strchr(p, '"');
+    if (!q) return -1;
+    wr = snprintf(out, sizeof out, "%.*s%s%s", (int)(p - buf), buf, when, q);
+    if (wr < 0 || (size_t)wr >= sizeof out) return -1;
+    f = fopen(path, "wb");
+    if (!f) return -1;
+    if (fputs(out, f) < 0) {
+        fclose(f);
+        return -1;
+    }
+    if (fclose(f) != 0) return -1;
+    return 0;
+}
+
+static int prep_photos(char *dir, const char *album, const char *when) {
+    if (!mkdtemp(dir)) return -1;
+    if (pf_prescale_file("out/test-photos/tall.jpg", dir, "room", album) != 0) return -1;
+    if (rewrite_when(dir, when) != 0) return -1;
+    return 0;
+}
+
+/* Stop on the first quiet frame. Briefly expires after 8 s, so do not keep pumping. */
+static int pump_live(int want_caption) {
+    int i;
+    for (i = 0; i < 100; i++) {
+        int fd;
+        struct pollfd p;
+        const char *live;
+        int is_cap;
+        pf_app_idle();
+        lv_timer_handler();
+        if (!pf_app_test_quiet()) {
+            fd = pf_app_wake_fd();
+            if (fd >= 0) {
+                pf_app_wake_drain();
+                p.fd = fd;
+                p.events = POLLIN;
+                p.revents = 0;
+                poll(&p, 1, 50);
+            }
+            continue;
+        }
+        live = pf_app_test_live();
+        is_cap = live && strcmp(live, "20c-caption") == 0;
+        if (is_cap == want_caption) return 0;
+        return -1;
+    }
+    return -1;
+}
+
+static int run_caption_cell(const char *name, const char *photos, int caps, int night,
+                            int portrait, int want_text) {
+    char cfg[] = "/tmp/pf1007-capc-XXXXXX";
+    const uint8_t *px = NULL;
+    int stride = 0, bw = 0, bh = 0;
+    int bx, by, rw, rh;
+    int text_n, fill_n, far, quiet, is_cap;
+    uint32_t surf, ink;
+    lv_display_t *d;
+    lv_draw_buf_t *b;
+    const char *live;
+    lv_display_rotation_t want_rot;
+
+    if (portrait) {
+        if (canvas_phys(LV_DISPLAY_ROTATION_0) != 0) return -1;
+        pf_app_test_set_portrait(1);
+        bx = 32 + 8;
+        by = 1005 + 8;
+        rw = 528 - 16;
+        rh = 243 - 16;
+        want_rot = LV_DISPLAY_ROTATION_0;
+    } else {
+        if (canvas_phys(LV_DISPLAY_ROTATION_270) != 0) return -1;
+        pf_app_test_set_portrait(0);
+        bx = 32 + 8;
+        by = 629 + 8;
+        rw = 946 - 16;
+        rh = 139 - 16;
+        want_rot = LV_DISPLAY_ROTATION_270;
+    }
+    pf_app_test_set_night(night);
+    if (!mkdtemp(cfg)) {
+        fprintf(stderr, "caption %s: mkdtemp\n", name);
+        return -1;
+    }
+    pf_app_test_launch(cfg, photos, 1, 3600, caps);
+    if (pump_live(want_text) != 0) {
+        fprintf(stderr, "caption %s: quiet %d live %s\n", name, pf_app_test_quiet(),
+                pf_app_test_live());
+        pf_app_test_close();
+        return -1;
+    }
+    pf_app_render();
+    d = lv_display_get_default();
+    b = d ? lv_display_get_buf_active(d) : NULL;
+    if (!d || !b || !b->data || lv_display_get_rotation(d) != want_rot) {
+        fprintf(stderr, "caption %s: display\n", name);
+        pf_app_test_close();
+        return -1;
+    }
+    px = b->data;
+    stride = (int)b->header.stride;
+    bw = (int)b->header.w;
+    bh = (int)b->header.h;
+    if (portrait) {
+        if (bw != 800 || bh != 1280) {
+            fprintf(stderr, "caption %s: logical %dx%d\n", name, bw, bh);
+            pf_app_test_close();
+            return -1;
+        }
+    } else if (bw != 1280 || bh != 800) {
+        fprintf(stderr, "caption %s: logical %dx%d\n", name, bw, bh);
+        pf_app_test_close();
+        return -1;
+    }
+    surf = pf_theme_color(PF_C_SURFACE);
+    ink = pf_theme_color(PF_C_TEXT);
+    text_n = count_text_px(px, stride, bw, bh, bx, by, rw, rh, surf, ink);
+    fill_n = count_fill_px(px, stride, bw, bh, bx, by, rw, rh, surf);
+    far = center_far(px, stride, bw, bh, surf);
+    live = pf_app_test_live();
+    is_cap = live && strcmp(live, "20c-caption") == 0;
+    quiet = pf_app_test_quiet();
+    pf_app_test_close();
+    if (!far || !quiet) {
+        fprintf(stderr, "caption %s: photo not up text %d fill %d\n", name, text_n, fill_n);
+        return -1;
+    }
+    if (want_text) {
+        if (!is_cap || text_n < 2000) {
+            fprintf(stderr, "caption %s: text %d fill %d live %s surf %06x ink %06x\n",
+                    name, text_n, fill_n, live ? live : "", surf & 0xffffffu, ink & 0xffffffu);
+            return -1;
+        }
+    } else if (is_cap || text_n >= 200 || fill_n >= 4000) {
+        fprintf(stderr, "caption %s: box text %d fill %d live %s\n",
+                name, text_n, fill_n, live ? live : "");
+        return -1;
+    }
+    return 0;
+}
+
+/* Live slideshow. Sheets of 20c-caption paint layout strings (text_for is
+   NULL), so a missing live line does not change 20c-caption.png.
+   visual_diff.py already compares that sheet in both sizes and both themes. */
+static int caption_pixels(void) {
+    char room[] = "/tmp/pf1007-capr-XXXXXX";
+    char iso[] = "/tmp/pf1007-capi-XXXXXX";
+    char blank[] = "/tmp/pf1007-capb-XXXXXX";
+    int caps, night, portrait;
+    if (access("out/test-photos/tall.jpg", R_OK) != 0) {
+        fprintf(stderr, "caption pixels: missing tall.jpg\n");
+        return 1;
+    }
+    if (prep_photos(room, "North Room", NULL) != 0 ||
+        prep_photos(iso, "", "2024-03-15 12:00:00") != 0 ||
+        prep_photos(blank, "synology", "") != 0) {
+        fprintf(stderr, "caption pixels: prescale\n");
+        drop_canvas();
+        return 1;
+    }
+    for (caps = 0; caps <= 2; caps++) {
+        for (night = 1; night >= 0; night--) {
+            for (portrait = 0; portrait <= 1; portrait++) {
+                char name[40];
+                snprintf(name, sizeof name, "c%d-%s-%s", caps, night ? "night" : "day",
+                         portrait ? "port" : "land");
+                if (run_caption_cell(name, room, caps, night, portrait, caps != 0) != 0) {
+                    drop_canvas();
+                    return 1;
+                }
+            }
+        }
+    }
+    if (run_caption_cell("iso", iso, 2, 1, 0, 1) != 0 ||
+        run_caption_cell("blank", blank, 2, 1, 0, 0) != 0) {
+        drop_canvas();
+        return 1;
+    }
+    drop_canvas();
+    printf("caption pixels ok\n");
+    return 0;
+}
+
 extern int pf_test_present(void);
 
 int main(int argc, char **argv) {
+    int pixels = 0;
     lv_init();
     pf_trace_init();
     if (pf_shot_prepare() != 0) return 1;
+    if (argc > 1 && strcmp(argv[1], "--caption-pixels") == 0) pixels = 1;
     if (argc > 1 && strcmp(argv[1], "--match") == 0) {
         if (pf_test_present() != 0) return 1;
+        pixels = 1;
+    }
+    if (pixels) {
+        lv_tick_set_cb(tick_cb);
+        if (caption_pixels() != 0) return 1;
+    }
+    if (argc > 1 && strcmp(argv[1], "--match") == 0) {
         lv_tick_set_cb(match_tick);
         if (samples_return_checks() != 0) return 1;
         return match_screens();
     }
+    if (pixels) return 0;
     lv_tick_set_cb(tick_cb);
     if (render_theme(1) != 0) return 1;
     if (render_theme(0) != 0) return 1;

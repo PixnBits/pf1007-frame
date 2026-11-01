@@ -6,6 +6,7 @@
 #include "supervise.h"
 #include "worker.h"
 #include "decoder.h"
+#include "frame_wait.h"
 
 #include "tmp_sweep.h"
 
@@ -20,6 +21,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/timerfd.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -180,7 +182,8 @@ static int read_exact(const char *path, char *buf, size_t n) {
 
 /* Both temp names are symlinks, so neither open may follow one. */
 static void test_config_temp_nofollow(void) {
-    char dir[] = "/tmp/pf1007-cfg-nf-XXXXXX";
+    char dir[384];
+    if (pf_tmp_template(dir, sizeof dir, "pf1007-cfg-nf-XXXXXX") != 0) dir[0] = 0;
     char sentinel[512], link1[512], link2[512], dest[512], saved[512];
     char got[8];
     const char *prev;
@@ -595,6 +598,10 @@ static void test_ready(const char *dir) {
     CHECK(saw == 1);
     saw = file_contains("platform/fbdev_main.c", "pf_poll_bound_ms");
     CHECK(saw == 1);
+    saw = file_contains("platform/fbdev_main.c", "pf_frame_wait");
+    CHECK(saw == 1);
+    saw = file_contains("platform/frame_wait.c", "pf_poll_bound_ms");
+    CHECK(saw == 1);
     saw = file_contains("platform/fbdev_main.c", "pf_startup_status");
     CHECK(saw == 1);
     saw = file_contains("platform/fbdev_main.c", "PF_EXIT_TOUCH");
@@ -904,8 +911,8 @@ static int64_t fake_mono_ms(void) {
 }
 
 static void on_abort(int code) {
-    g_abort_code = code;
-    g_abort_n++;
+    __atomic_store_n(&g_abort_code, code, __ATOMIC_SEQ_CST);
+    __atomic_fetch_add(&g_abort_n, 1, __ATOMIC_SEQ_CST);
 }
 
 static void test_watchdog(const char *dir) {
@@ -921,8 +928,8 @@ static void test_watchdog(const char *dir) {
     pf_ready_set_dir(dir);
     pf_supervise_clear_files();
     __atomic_store_n(&g_fake_mono, (int64_t)0, __ATOMIC_SEQ_CST);
-    g_abort_n = 0;
-    g_abort_code = 0;
+    __atomic_store_n(&g_abort_n, 0, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&g_abort_code, 0, __ATOMIC_SEQ_CST);
     s = pf_supervise_new();
     CHECK(s != NULL);
     if (!s) return;
@@ -938,7 +945,7 @@ static void test_watchdog(const char *dir) {
     rd = sp[0];
     CHECK(pf_supervise_start(s) == 0);
     __atomic_store_n(&g_fake_mono, (int64_t)10001, __ATOMIC_SEQ_CST);
-    for (i = 0; i < 20 && g_abort_n == 0; i++) usleep(100000);
+    for (i = 0; i < 20 && __atomic_load_n(&g_abort_n, __ATOMIC_SEQ_CST) == 0; i++) usleep(100000);
     pf_supervise_shutdown(s);
     fflush(stderr);
     if (saved >= 0) {
@@ -960,8 +967,8 @@ static void test_watchdog(const char *dir) {
         err[n] = 0;
         close(rd);
     }
-    CHECK(g_abort_n == 1);
-    CHECK(g_abort_code == PF_EXIT_FATAL);
+    CHECK(__atomic_load_n(&g_abort_n, __ATOMIC_SEQ_CST) == 1);
+    CHECK(__atomic_load_n(&g_abort_code, __ATOMIC_SEQ_CST) == PF_EXIT_FATAL);
     CHECK(pf_supervise_watch_joined(s) == 1);
     CHECK(strcmp(err, "pf1007: main loop heartbeat stale\n") == 0);
     pf_supervise_free(s);
@@ -1035,7 +1042,7 @@ static void test_sigterm_join(const char *dir) {
     int64_t t1 = 0;
 
     g_term_hits = 0;
-    g_abort_n = 0;
+    __atomic_store_n(&g_abort_n, 0, __ATOMIC_SEQ_CST);
     pf_supervise_test_reset();
     pf_worker_test_wedge(0);
     pf_worker_test_set_live(0, 0);
@@ -1102,13 +1109,283 @@ static void test_sigterm_join(const char *dir) {
         CHECK(pr < 0 && saved_errno == EINTR);
         CHECK(t1 - t0 < 1000);
         CHECK(s && pf_supervise_watch_joined(s) == 1);
-        CHECK(g_abort_n == 0);
+        CHECK(__atomic_load_n(&g_abort_n, __ATOMIC_SEQ_CST) == 0);
         CHECK(count_tmp(dir) == 0);
     }
     if (s) pf_supervise_free(s);
     pf_worker_test_set_live(0, 0);
     pf_worker_test_wedge(0);
     pf_supervise_test_reset();
+}
+
+/* SIGTERM is blocked in the kicker. A delivery that lands before poll is
+   consumed by the handler and this try returns 0 so the caller can repeat. */
+static int sigterm_during_wait(int timerfd) {
+    struct sigaction sa, oldsa;
+    sigset_t block, oldmask;
+    struct pollfd fds[6];
+    pthread_t kick;
+    int delay = 80;
+    int np = 0;
+    int ix_touch, ix_power, ix_timer, ix_wake, ix_watch, ix_wpa;
+    int pr;
+    int err;
+    int started = 0;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_sigterm;
+    sigemptyset(&sa.sa_mask);
+    if (sigaction(SIGTERM, &sa, &oldsa) != 0) return 0;
+    sigemptyset(&block);
+    sigaddset(&block, SIGTERM);
+    if (pthread_sigmask(SIG_BLOCK, &block, &oldmask) != 0) {
+        sigaction(SIGTERM, &oldsa, NULL);
+        return 0;
+    }
+    g_term_hits = 0;
+    if (pthread_create(&kick, NULL, kick_term, &delay) == 0) started = 1;
+    if (started) pthread_sigmask(SIG_SETMASK, &oldmask, NULL);
+    pr = pf_frame_wait(-1, -1, timerfd, -1, -1, -1, 5000, fds, 6, &np,
+                       &ix_touch, &ix_power, &ix_timer, &ix_wake, &ix_watch, &ix_wpa);
+    err = errno;
+    pthread_sigmask(SIG_BLOCK, &block, NULL);
+    if (started) pthread_join(kick, NULL);
+    pthread_sigmask(SIG_SETMASK, &oldmask, NULL);
+    sigaction(SIGTERM, &oldsa, NULL);
+    return started && pr < 0 && err == EINTR && g_term_hits == 1;
+}
+
+static void test_frame_wait(void) {
+    int tfd;
+    struct itimerspec its;
+    struct pollfd fds[6];
+    int pipes[5][2];
+    int np = 0;
+    int ix_touch, ix_power, ix_timer, ix_wake, ix_watch, ix_wpa;
+    int i;
+    int opened = 0;
+    int caught = 0;
+    int attempt;
+    tfd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
+    CHECK(tfd >= 0);
+    if (tfd < 0) return;
+    pf_arm_timerfd(tfd, 0);
+    memset(&its, 0, sizeof its);
+    CHECK(timerfd_gettime(tfd, &its) == 0);
+    CHECK(its.it_value.tv_sec == 0 && its.it_value.tv_nsec == 0);
+    pf_arm_timerfd(tfd, UINT32_MAX);
+    CHECK(timerfd_gettime(tfd, &its) == 0);
+    CHECK(its.it_value.tv_sec == 0 && its.it_value.tv_nsec == 0);
+    pf_arm_timerfd(tfd, 2500);
+    CHECK(timerfd_gettime(tfd, &its) == 0);
+    {
+        int64_t left = (int64_t)its.it_value.tv_sec * 1000000000LL + its.it_value.tv_nsec;
+        CHECK(left > 2000000000LL && left <= 2500000000LL);
+    }
+    pf_arm_timerfd(tfd, 0);
+    CHECK(timerfd_gettime(tfd, &its) == 0);
+    CHECK(its.it_value.tv_sec == 0 && its.it_value.tv_nsec == 0);
+
+    for (i = 0; i < 5; i++) {
+        if (pipe(pipes[i]) != 0) break;
+        opened++;
+    }
+    CHECK(opened == 5);
+    if (opened == 5) {
+        int pr = pf_frame_wait(pipes[0][0], pipes[1][0], tfd, pipes[2][0], pipes[3][0],
+                               pipes[4][0], 0, fds, 6, &np, &ix_touch, &ix_power, &ix_timer,
+                               &ix_wake, &ix_watch, &ix_wpa);
+        CHECK(pr >= 0);
+        CHECK(np == 6);
+        CHECK(ix_touch == 0 && ix_power == 1 && ix_timer == 2);
+        CHECK(ix_wake == 3 && ix_watch == 4 && ix_wpa == 5);
+        pr = pf_frame_wait(-1, pipes[1][0], -1, -1, -1, -1, 0, fds, 6, &np,
+                           &ix_touch, &ix_power, &ix_timer, &ix_wake, &ix_watch, &ix_wpa);
+        CHECK(pr >= 0);
+        CHECK(np == 1);
+        CHECK(ix_touch == -1 && ix_power == 0);
+        CHECK(ix_timer == -1 && ix_wake == -1 && ix_watch == -1 && ix_wpa == -1);
+        {
+            /* wpa monitor socket: slot after wpa, skipped when it is the command fd. */
+            struct pollfd f7[7];
+            int ix_mon = 7, pw[2];
+            CHECK(pipe(pw) == 0);
+            write(pw[1], "x", 1);
+            pr = pf_frame_wait_ex(pipes[0][0], pipes[1][0], tfd, pipes[2][0], pipes[3][0],
+                                  pipes[4][0], pw[0], 0, f7, 7, &np, &ix_touch, &ix_power,
+                                  &ix_timer, &ix_wake, &ix_watch, &ix_wpa, &ix_mon);
+            CHECK(np == 7 && ix_wpa == 5 && ix_mon == 6);
+            CHECK(pr >= 1 && (f7[ix_mon].revents & POLLIN));
+            pr = pf_frame_wait_ex(-1, -1, -1, -1, -1, pipes[4][0], pipes[4][0], 0, f7, 7, &np,
+                                  &ix_touch, &ix_power, &ix_timer, &ix_wake, &ix_watch,
+                                  &ix_wpa, &ix_mon);
+            CHECK(np == 1 && ix_wpa == 0 && ix_mon == -1);
+            pr = pf_frame_wait_ex(-1, -1, -1, -1, -1, -1, -1, 0, f7, 7, &np, &ix_touch,
+                                  &ix_power, &ix_timer, &ix_wake, &ix_watch, &ix_wpa, &ix_mon);
+            CHECK(np == 0 && ix_mon == -1);
+            close(pw[0]);
+            close(pw[1]);
+        }
+        for (attempt = 0; attempt < 4 && !caught; attempt++)
+            caught = sigterm_during_wait(tfd);
+        CHECK(caught);
+    }
+    for (i = 0; i < opened; i++) {
+        close(pipes[i][0]);
+        close(pipes[i][1]);
+    }
+    close(tfd);
+    g_term_hits = 0;
+}
+
+/* Leftover scan lists one root. A private TMPDIR (set, not /tmp) is that
+   root. Otherwise the root is /tmp. */
+static int leak_scan(const char *tmpdir, const char *want, const char *forbid) {
+    int pfd[2];
+    int n = 0, i, j = 0, st = 0;
+    pid_t pid = 0;
+    posix_spawn_file_actions_t fa;
+    char *argv[3];
+    char **envp;
+    char *slot = NULL;
+    char *lines = NULL;
+    char buf[1024];
+    size_t len = 0;
+    ssize_t rd;
+    int saw_w = 0, saw_f = 0;
+
+    if (!environ) return -1;
+    while (environ[n]) n++;
+    envp = calloc((size_t)n + 2, sizeof *envp);
+    if (!envp) return -1;
+    for (i = 0; i < n; i++) {
+        if (strncmp(environ[i], "TMPDIR=", 7) == 0) continue;
+        envp[j++] = environ[i];
+    }
+    if (tmpdir) {
+        size_t L = strlen(tmpdir) + 8;
+        slot = malloc(L);
+        if (!slot) {
+            free(envp);
+            return -1;
+        }
+        memcpy(slot, "TMPDIR=", 7);
+        memcpy(slot + 7, tmpdir, strlen(tmpdir) + 1);
+        envp[j++] = slot;
+    }
+    envp[j] = NULL;
+    if (pipe(pfd) != 0) {
+        free(slot);
+        free(envp);
+        return -1;
+    }
+    if (posix_spawn_file_actions_init(&fa) != 0) {
+        close(pfd[0]);
+        close(pfd[1]);
+        free(slot);
+        free(envp);
+        return -1;
+    }
+    if (posix_spawn_file_actions_addclose(&fa, pfd[0]) != 0 ||
+        posix_spawn_file_actions_adddup2(&fa, pfd[1], STDOUT_FILENO) != 0 ||
+        posix_spawn_file_actions_addclose(&fa, pfd[1]) != 0) {
+        posix_spawn_file_actions_destroy(&fa);
+        close(pfd[0]);
+        close(pfd[1]);
+        free(slot);
+        free(envp);
+        return -1;
+    }
+    argv[0] = "sh";
+    argv[1] = "tests/tmp_leak_scan.sh";
+    argv[2] = NULL;
+    if (posix_spawn(&pid, "/bin/sh", &fa, NULL, argv, envp) != 0) {
+        posix_spawn_file_actions_destroy(&fa);
+        close(pfd[0]);
+        close(pfd[1]);
+        free(slot);
+        free(envp);
+        return -1;
+    }
+    posix_spawn_file_actions_destroy(&fa);
+    close(pfd[1]);
+    free(slot);
+    free(envp);
+    while ((rd = read(pfd[0], buf, sizeof buf)) > 0) {
+        char *grown = realloc(lines, len + (size_t)rd + 1);
+        if (!grown) {
+            free(lines);
+            close(pfd[0]);
+            waitpid(pid, &st, 0);
+            return -1;
+        }
+        lines = grown;
+        memcpy(lines + len, buf, (size_t)rd);
+        len += (size_t)rd;
+        lines[len] = 0;
+    }
+    if (rd < 0) {
+        free(lines);
+        close(pfd[0]);
+        waitpid(pid, &st, 0);
+        return -1;
+    }
+    close(pfd[0]);
+    if (waitpid(pid, &st, 0) != pid || !WIFEXITED(st) || WEXITSTATUS(st) != 0) {
+        free(lines);
+        return -1;
+    }
+    if (!lines) {
+        lines = calloc(1, 1);
+        if (!lines) return -1;
+    }
+    {
+        char *p = lines;
+        while (p && *p) {
+            char *nl = strchr(p, '\n');
+            if (nl) *nl = 0;
+            if (want && strcmp(p, want) == 0) saw_w = 1;
+            if (forbid && strcmp(p, forbid) == 0) saw_f = 1;
+            if (!nl) break;
+            p = nl + 1;
+        }
+    }
+    free(lines);
+    if (want && !saw_w) return -1;
+    if (saw_f) return -1;
+    return 0;
+}
+
+static void test_tmp_leak_scan(void) {
+    char priv[384];
+    if (pf_tmp_template(priv, sizeof priv, "pf-leak-XXXXXX") != 0) priv[0] = 0;
+    char inside[512];
+    char foreign[64];
+    char *argv[3];
+    pid_t pid = 0;
+    int st = 0;
+    int fd;
+    if (!mkdtemp(priv)) {
+        CHECK(0);
+        return;
+    }
+    snprintf(inside, sizeof inside, "%s/pf1007-inside", priv);
+    snprintf(foreign, sizeof foreign, "/tmp/pf1007-leakout-%d", (int)getpid());
+    rmdir(foreign);
+    fd = open(inside, O_CREAT | O_WRONLY | O_CLOEXEC, 0644);
+    CHECK(fd >= 0);
+    if (fd >= 0) close(fd);
+    argv[0] = "mkdir";
+    argv[1] = foreign;
+    argv[2] = NULL;
+    CHECK(posix_spawn(&pid, "/bin/mkdir", NULL, NULL, argv, environ) == 0);
+    if (pid > 0) CHECK(waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    CHECK(leak_scan(priv, inside, foreign) == 0);
+    CHECK(leak_scan("/tmp", foreign, inside) == 0);
+    CHECK(leak_scan("", foreign, inside) == 0);
+    CHECK(leak_scan(NULL, foreign, inside) == 0);
+    unlink(inside);
+    rmdir(priv);
+    rmdir(foreign);
 }
 
 /* A pf1007-* directory created by another process during this run must
@@ -1139,13 +1416,15 @@ static void test_tmp_sweep_foreign(void) {
 
 int main(void) {
     const char *marker_dir = getenv("PF_REAPPLY_MARKER_DIR");
-    char dir[] = "/tmp/pf1007-test-XXXXXX";
+    char dir[384];
+    if (pf_tmp_template(dir, sizeof dir, "pf1007-test-XXXXXX") != 0) dir[0] = 0;
     char sub[256];
     if (marker_dir && marker_dir[0]) {
         umask(022);
         return test_wpa_write_reapply_marker(marker_dir) == 0 ? 0 : 1;
     }
     test_tmp_sweep_foreign();
+    test_tmp_leak_scan();
     if (!mkdtemp(dir)) {
         perror("mkdtemp");
         return 1;
@@ -1177,6 +1456,7 @@ int main(void) {
     test_watchdog(sub);
     test_sigterm_join(sub);
     test_single(&g_n, &g_fail);
+    test_frame_wait();
     test_wpa(&g_n, &g_fail);
     test_fake_wpa(&g_n, &g_fail);
     test_dev_hook(&g_n, &g_fail);

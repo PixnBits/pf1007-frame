@@ -620,10 +620,17 @@ static int find_wrap(const pf_slide_t *s, int *out_id) {
     return find_in_order(s, shown_id(s), 1, 1, out_id);
 }
 
+/* "synology" is the old generic label, not a share name. */
+static int album_shown(const char *album) {
+    return album && album[0] && strcmp(album, "synology") != 0;
+}
+
+/* A line the caption chip will draw. A raw when that does not parse is not one. */
 static int caption_text(const pf_slide_t *s, int id) {
+    char line[160];
     if (!s || id < 0 || id >= s->n) return 0;
-    if (s->photo[id].album[0]) return 1;
-    if (s->photo[id].when[0]) return 1;
+    if (album_shown(s->photo[id].album)) return 1;
+    if (pf_slide_caption_line(s, id, 1, line, sizeof line) == 0 && line[0]) return 1;
     return 0;
 }
 

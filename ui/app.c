@@ -5655,6 +5655,8 @@ int pf_app_test_control_off(const char *name) {
 
 #ifdef PF_TEST
 void pf_app_test_set_portrait(int on) { pf_app_set_portrait(on); }
+
+void pf_app_test_set_night(int night) { g_night = night ? 1 : 0; }
 #endif
 
 const char *pf_app_test_path(void) {

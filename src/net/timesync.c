@@ -20,6 +20,7 @@
 static char g_cfgdir[512];
 static pthread_t g_th;
 static int g_on;
+/* Stop is set from the test thread and from service_stop while svc_main reads it. */
 static volatile sig_atomic_t g_stop;
 
 #ifdef PF_TEST
@@ -39,7 +40,9 @@ void pf_timesync_test_dial_clear(void) {
     g_dial_port = 0;
 }
 
-void pf_timesync_test_cancel(void) { g_stop = 1; }
+void pf_timesync_test_cancel(void) {
+    __atomic_store_n(&g_stop, 1, __ATOMIC_RELEASE);
+}
 #endif
 
 int pf_timesync_allowed(uid_t uid) { return uid != 0; }
@@ -49,7 +52,9 @@ int pf_timesync_wait_ms(int settled, unsigned jitter) {
     return 900 * 1000 + (int)(jitter % 61u) * 1000;
 }
 
-static int svc_cancel(void) { return g_stop != 0; }
+static int svc_cancel(void) {
+    return __atomic_load_n(&g_stop, __ATOMIC_ACQUIRE) != 0;
+}
 
 static int host_ok(const char *s) {
     size_t i, n, lab = 0;
@@ -224,7 +229,7 @@ static int pass_once(void) {
     const char *hosts[3];
     char gw[16];
     int i, rc, port, have_resolv;
-    if (g_stop) return PF_SNTP_FAIL;
+    if (__atomic_load_n(&g_stop, __ATOMIC_ACQUIRE) != 0) return PF_SNTP_FAIL;
     if (!pf_net_link_up()) return PF_SNTP_FAIL;
     load_ntp(g_cfgdir, &cfg);
     port = cfg.have_port ? cfg.port : 123;
@@ -249,7 +254,8 @@ static int pass_once(void) {
         }
         rc = pf_sntp_sync(&sntp, NULL);
     }
-    if (rc != PF_SNTP_OK && rc != PF_SNTP_UNCHANGED && !g_stop &&
+    if (rc != PF_SNTP_OK && rc != PF_SNTP_UNCHANGED &&
+        __atomic_load_n(&g_stop, __ATOMIC_ACQUIRE) == 0 &&
         pf_net_gateway(gw, sizeof gw) == 0 && gw[0]) {
         pf_sntp_cfg via = sntp;
         via.n_hosts = 1;
@@ -269,7 +275,7 @@ static void sleep_ms(int ms) {
     }
 #endif
     down = !pf_net_link_up();
-    while (ms > 0 && !g_stop) {
+    while (ms > 0 && __atomic_load_n(&g_stop, __ATOMIC_ACQUIRE) == 0) {
         int slice = ms > 200 ? 200 : ms;
         poll(NULL, 0, slice);
         ms -= slice;
@@ -279,12 +285,13 @@ static void sleep_ms(int ms) {
 
 static void *svc_main(void *arg) {
     (void)arg;
-    while (!g_stop) {
+    while (__atomic_load_n(&g_stop, __ATOMIC_ACQUIRE) == 0) {
         int rc = PF_SNTP_FAIL;
         unsigned char jitter = 0;
         int settled;
-        if (pf_net_link_up() && !g_stop) rc = pass_once();
-        if (g_stop) break;
+        if (pf_net_link_up() && __atomic_load_n(&g_stop, __ATOMIC_ACQUIRE) == 0)
+            rc = pass_once();
+        if (__atomic_load_n(&g_stop, __ATOMIC_ACQUIRE) != 0) break;
         if (pf_random(&jitter, 1) != 0) jitter = 0;
         settled = (rc == PF_SNTP_OK || rc == PF_SNTP_UNCHANGED) &&
                   pf_clock_ready() && pf_net_link_up();
@@ -297,7 +304,7 @@ void pf_timesync_service_start(const char *config_dir) {
     if (g_on) return;
     if (!config_dir || !config_dir[0]) return;
     snprintf(g_cfgdir, sizeof g_cfgdir, "%s", config_dir);
-    g_stop = 0;
+    __atomic_store_n(&g_stop, 0, __ATOMIC_RELEASE);
     if (pthread_create(&g_th, NULL, svc_main, NULL) != 0) {
         pf_logf("clock sync thread failed");
         return;
@@ -307,7 +314,7 @@ void pf_timesync_service_start(const char *config_dir) {
 
 void pf_timesync_service_stop(void) {
     if (!g_on) return;
-    g_stop = 1;
+    __atomic_store_n(&g_stop, 1, __ATOMIC_RELEASE);
     pthread_join(g_th, NULL);
     g_on = 0;
 }

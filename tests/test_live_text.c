@@ -13,6 +13,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "tmp_sweep.h"
 
 static int g_fail;
 
@@ -305,8 +306,10 @@ static int test_hide_unseen_codes(void) {
 }
 
 static int test_reapply_ui(void) {
-    char cfg[] = "/tmp/pf1007-liver-XXXXXX";
-    char photos[] = "/tmp/pf1007-livee-XXXXXX";
+    char cfg[384];
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-liver-XXXXXX") != 0) cfg[0] = 0;
+    char photos[384];
+    if (pf_tmp_template(photos, sizeof photos, "pf1007-livee-XXXXXX") != 0) photos[0] = 0;
     char title[160];
     const char *screen;
     int bad = g_fail;
@@ -370,10 +373,14 @@ static int caption_launch(const char *src, const char *album, char *cfg, char *p
 }
 
 static int test_captions(void) {
-    char scfg[] = "/tmp/pf1007-lives-XXXXXX";
-    char sphotos[] = "/tmp/pf1007-livep-XXXXXX";
-    char ncfg[] = "/tmp/pf1007-livenc-XXXXXX";
-    char nphotos[] = "/tmp/pf1007-liven-XXXXXX";
+    char scfg[384];
+    if (pf_tmp_template(scfg, sizeof scfg, "pf1007-lives-XXXXXX") != 0) scfg[0] = 0;
+    char sphotos[384];
+    if (pf_tmp_template(sphotos, sizeof sphotos, "pf1007-livep-XXXXXX") != 0) sphotos[0] = 0;
+    char ncfg[384];
+    if (pf_tmp_template(ncfg, sizeof ncfg, "pf1007-livenc-XXXXXX") != 0) ncfg[0] = 0;
+    char nphotos[384];
+    if (pf_tmp_template(nphotos, sizeof nphotos, "pf1007-liven-XXXXXX") != 0) nphotos[0] = 0;
     int bad = g_fail;
     if (access("out/test-photos/small.jpg", R_OK) != 0 ||
         access("out/test-photos/tall.jpg", R_OK) != 0) {
@@ -624,8 +631,10 @@ static int test_about_sync_zone(void) {
    layout until the next paint. The page string has to follow the portrait
    layout or a tap and the draw disagree. */
 static int test_wifi_page_follows_target_layout(void) {
-    char cfg[] = "/tmp/pf1007-livew-XXXXXX";
-    char photos[] = "/tmp/pf1007-liveq-XXXXXX";
+    char cfg[384];
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-livew-XXXXXX") != 0) cfg[0] = 0;
+    char photos[384];
+    if (pf_tmp_template(photos, sizeof photos, "pf1007-liveq-XXXXXX") != 0) photos[0] = 0;
     be_wifi_script_ap_t rows[5];
     const char *page = NULL;
     const char *name = NULL;
@@ -692,8 +701,10 @@ static int test_wifi_page_follows_target_layout(void) {
 }
 
 int test_live_text(void) {
-    char cfg[] = "/tmp/pf1007-livet-XXXXXX";
-    char photos[] = "/tmp/pf1007-liveu-XXXXXX";
+    char cfg[384];
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-livet-XXXXXX") != 0) cfg[0] = 0;
+    char photos[384];
+    if (pf_tmp_template(photos, sizeof photos, "pf1007-liveu-XXXXXX") != 0) photos[0] = 0;
     be_prefs_t prefs;
     int bad;
     g_fail = 0;

@@ -1991,7 +1991,7 @@ static int g_on;
 static volatile sig_atomic_t g_stop;
 
 static int svc_cancel(void) {
-    return g_stop != 0;
+    return __atomic_load_n(&g_stop, __ATOMIC_ACQUIRE) != 0;
 }
 
 #ifdef PF_TEST
@@ -2044,7 +2044,7 @@ static void sleep_ms(int ms, int wake_clock) {
 #endif
     down = !pf_net_link_up();
     clock_down = wake_clock && !pf_clock_ready();
-    while (ms > 0 && !g_stop) {
+    while (ms > 0 && __atomic_load_n(&g_stop, __ATOMIC_ACQUIRE) == 0) {
         int slice = ms > 200 ? 200 : ms;
         poll(NULL, 0, slice);
         ms -= slice;
@@ -2055,7 +2055,7 @@ static void sleep_ms(int ms, int wake_clock) {
 
 static void *svc_main(void *arg) {
     (void)arg;
-    while (!g_stop) {
+    while (__atomic_load_n(&g_stop, __ATOMIC_ACQUIRE) == 0) {
         char path[700];
         struct stat st;
         int wait_s = 30;
@@ -2138,7 +2138,7 @@ void pf_synology_service_start(const char *config_dir, const char *photo_dir) {
     snprintf(g_cfgdir, sizeof g_cfgdir, "%s", config_dir);
     snprintf(g_photodir, sizeof g_photodir, "%s", photo_dir);
     pf_config_set_dir(g_cfgdir);
-    g_stop = 0;
+    __atomic_store_n(&g_stop, 0, __ATOMIC_RELEASE);
     if (pthread_create(&g_th, NULL, svc_main, NULL) != 0) {
         pf_logf("synology thread failed");
         return;
@@ -2155,7 +2155,7 @@ int pf_config_file_ok(const struct stat *st, uid_t uid) {
 
 void pf_synology_service_stop(void) {
     if (!g_on) return;
-    g_stop = 1;
+    __atomic_store_n(&g_stop, 1, __ATOMIC_RELEASE);
     pthread_join(g_th, NULL);
     g_on = 0;
 }
