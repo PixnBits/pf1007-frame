@@ -94,6 +94,8 @@ void pf_app_set_portrait(int on);
 #ifdef PF_TEST
 /* Same call. Tests built with PF_TEST. Not in the frame binary. */
 void pf_app_test_set_portrait(int on);
+/* 1 night, 0 day. pf_app_test_launch does not apply prefs.theme. */
+void pf_app_test_set_night(int night);
 #endif
 /* 1 when the live render uses the portrait layout for this screen. */
 int pf_app_test_layout_portrait(const char *screen);

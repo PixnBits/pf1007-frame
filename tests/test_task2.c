@@ -326,6 +326,20 @@ static void test_slide_policy(void) {
     CHECK(pf_slide_view(s, 9000) == PF_VIEW_PHOTO);
     pf_slide_set_captions(s, 2);
     CHECK(pf_slide_view(s, 9000) == PF_VIEW_CAPTION);
+    {
+        pf_slide_t *h = pf_slide_new(3);
+        CHECK(h != NULL);
+        if (h) {
+            pf_slide_set_instant(h, 1);
+            pf_slide_set_captions(h, 2);
+            pf_slide_set_meta(h, 1, "a.jpg", "synology");
+            CHECK(pf_slide_go(h, 1000, 1) == PF_TAP_NEXT);
+            CHECK(pf_slide_view(h, 1000) != PF_VIEW_CAPTION);
+            pf_slide_set_when(h, 1, "2024-03-15 12:00:00");
+            CHECK(pf_slide_view(h, 1000) == PF_VIEW_CAPTION);
+            pf_slide_free(h);
+        }
+    }
 
     pf_slide_free(s);
     s = pf_slide_new(3);
@@ -788,6 +802,8 @@ static void test_prescale(const char *dir) {
     CHECK(fw == 100 && fh == 50);
     CHECK(pf_exif_month_year("2024:07:04 12:00:00", dt, sizeof dt) == 0);
     CHECK(strcmp(dt, "July 2024") == 0);
+    CHECK(pf_exif_month_year("2024-03-15 12:00:00", dt, sizeof dt) == 0);
+    CHECK(strcmp(dt, "March 2024") == 0);
 
     rgb = (uint8_t *)calloc(32 * 16 * 3, 1);
     CHECK(rgb != NULL);
