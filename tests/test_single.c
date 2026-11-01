@@ -4,6 +4,7 @@
 #include "supervise.h"
 #include "worker.h"
 #include "tmp_sweep.h"
+#include "fbdev_test.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -94,13 +95,24 @@ static int make_dir(char *dir, size_t n) {
     return 0;
 }
 
+/* Ready dir stays on dir. The lock file is dir/ui.lock via the test override. */
+static int arm_lock(const char *dir) {
+    char path[640];
+    int w;
+    pf_ready_set_dir(dir);
+    w = snprintf(path, sizeof path, "%s/ui.lock", dir);
+    if (w < 0 || (size_t)w >= sizeof path) return -1;
+    pf_single_test_set_lock_path(path);
+    return 0;
+}
+
 static void hold_forever(const char *dir, int wfd) {
     char b = '1';
     pf_supervise_test_reset();
     pf_worker_test_wedge(0);
     pf_worker_test_set_live(0, 0);
     pf_single_test_reset();
-    pf_ready_set_dir(dir);
+    if (arm_lock(dir) != 0) _exit(2);
     if (pf_single_acquire() != 0) _exit(2);
     if (write(wfd, &b, 1) != 1) _exit(3);
     for (;;) pause();
@@ -163,7 +175,7 @@ static void single_second_refused(const char *dir) {
     const char *line = pf_exit_line(PF_EXIT_RUNNING);
 
     pf_single_test_reset();
-    pf_ready_set_dir(dir);
+    CHECK(arm_lock(dir) == 0);
     holder = spawn_hold(dir);
     CHECK(holder > 0);
     if (holder <= 0) return;
@@ -177,7 +189,7 @@ static void single_second_refused(const char *dir) {
         if (dup2(sp[1], STDERR_FILENO) < 0) _exit(127);
         close(sp[0]);
         close(sp[1]);
-        pf_ready_set_dir(dir);
+        if (arm_lock(dir) != 0) _exit(2);
         pf_single_test_release();
         pf_single_test_set_wait_ms(250);
         c = pf_single_acquire();
@@ -219,7 +231,7 @@ static void single_after_kill(const char *dir) {
     struct stat st;
 
     pf_single_test_reset();
-    pf_ready_set_dir(dir);
+    CHECK(arm_lock(dir) == 0);
     holder = spawn_hold(dir);
     CHECK(holder > 0);
     if (holder <= 0) return;
@@ -255,7 +267,7 @@ static void hung_child(const char *dir, int ready_fd) {
     pf_worker_test_wedge(0);
     pf_worker_test_set_live(0, 0);
     pf_single_test_reset();
-    pf_ready_set_dir(dir);
+    if (arm_lock(dir) != 0) _exit(2);
     if (pf_single_acquire() != 0) _exit(2);
     s = pf_supervise_new();
     if (!s) _exit(3);
@@ -284,7 +296,7 @@ static void single_hung_supervisor(const char *dir) {
     pf_supervise_test_reset();
     pf_worker_test_wedge(0);
     pf_worker_test_set_live(0, 0);
-    pf_ready_set_dir(dir);
+    CHECK(arm_lock(dir) == 0);
     CHECK(pipe(sp) == 0);
     CHECK(pipe(ep) == 0);
     pid = fork();
@@ -341,7 +353,7 @@ static void single_stale_file(const char *dir) {
     struct stat sb;
 
     pf_single_test_reset();
-    pf_ready_set_dir(dir);
+    CHECK(arm_lock(dir) == 0);
     pid = fork();
     CHECK(pid >= 0);
     if (pid == 0) _exit(0);
@@ -386,7 +398,7 @@ static void single_symlink(const char *dir) {
     const char *mark = "untouched-marker\n";
 
     pf_single_test_reset();
-    pf_ready_set_dir(dir);
+    CHECK(arm_lock(dir) == 0);
     snprintf(target, sizeof target, "%s/lock-target", dir);
     snprintf(lock, sizeof lock, "%s/ui.lock", dir);
     fd = open(target, O_CREAT | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0600);
@@ -517,6 +529,253 @@ static void single_order(void) {
         CHECK(strstr(mk, "tests/test_single.c") != NULL);
         free(mk);
     }
+
+    src = slurp("platform/single.c");
+    CHECK(src != NULL);
+    if (src) {
+        CHECK(strstr(src, "\"/run/pf1007/ui.lock\"") != NULL);
+        CHECK(strstr(src, "pf_ready_dir(") == NULL);
+        free(src);
+    }
+}
+
+static pid_t spawn_fn(void (*fn)(const char *, const char *, int), const char *lock_file, const char *run_dir) {
+    int sp[2];
+    pid_t pid;
+    if (pipe(sp) != 0) return -1;
+    pid = fork();
+    if (pid < 0) {
+        close(sp[0]);
+        close(sp[1]);
+        return -1;
+    }
+    if (pid == 0) {
+        close(sp[0]);
+        fn(lock_file, run_dir, sp[1]);
+        _exit(2);
+    }
+    close(sp[1]);
+    if (wait_byte(sp[0], 2000) != 0) {
+        close(sp[0]);
+        reap(pid);
+        return -1;
+    }
+    close(sp[0]);
+    return pid;
+}
+
+static void hold_env(const char *lock_file, const char *run_dir, int wfd) {
+    char b = '1';
+    if (setenv("PF_RUN_DIR", run_dir, 1) != 0) _exit(2);
+    pf_single_test_reset();
+    pf_ready_set_dir(run_dir);
+    pf_single_test_set_lock_path(lock_file);
+    if (pf_single_acquire() != 0) _exit(4);
+    if (write(wfd, &b, 1) != 1) _exit(3);
+    for (;;) pause();
+}
+
+/* Different PF_RUN_DIR values, one shared override. The second acquire is exit 6. */
+static void single_runDir_conflict(const char *base) {
+    char run_a[512];
+    char run_b[512];
+    char lock_dir[512];
+    char lock_file[640];
+    char stray_a[640];
+    char stray_b[640];
+    char err[256];
+    int sp[2];
+    pid_t holder;
+    pid_t pid;
+    int st = 0;
+    const char *line = pf_exit_line(PF_EXIT_RUNNING);
+
+    snprintf(run_a, sizeof run_a, "%s/run-a", base);
+    snprintf(run_b, sizeof run_b, "%s/run-b", base);
+    snprintf(lock_dir, sizeof lock_dir, "%s/lock", base);
+    snprintf(lock_file, sizeof lock_file, "%s/ui.lock", lock_dir);
+    snprintf(stray_a, sizeof stray_a, "%s/ui.lock", run_a);
+    snprintf(stray_b, sizeof stray_b, "%s/ui.lock", run_b);
+    CHECK(mkdir(run_a, 0700) == 0);
+    CHECK(mkdir(run_b, 0700) == 0);
+    CHECK(mkdir(lock_dir, 0700) == 0);
+    CHECK(strcmp(run_a, run_b) != 0);
+
+    holder = spawn_fn(hold_env, lock_file, run_a);
+    CHECK(holder > 0);
+    if (holder <= 0) return;
+
+    CHECK(pipe(sp) == 0);
+    pid = fork();
+    CHECK(pid >= 0);
+    if (pid == 0) {
+        int c;
+        if (dup2(sp[1], STDERR_FILENO) < 0) _exit(127);
+        close(sp[0]);
+        close(sp[1]);
+        if (setenv("PF_RUN_DIR", run_b, 1) != 0) _exit(2);
+        pf_single_test_reset();
+        pf_ready_set_dir(run_b);
+        pf_single_test_set_lock_path(lock_file);
+        pf_single_test_release();
+        pf_single_test_set_wait_ms(200);
+        c = pf_single_acquire();
+        fflush(stderr);
+        _exit(c);
+    }
+    close(sp[1]);
+    if (pid > 0) {
+        while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {
+        }
+    }
+    err[0] = 0;
+    if (sp[0] >= 0) {
+        read_fd(sp[0], err, sizeof err);
+        close(sp[0]);
+    }
+    CHECK(pid > 0 && WIFEXITED(st) && WEXITSTATUS(st) == PF_EXIT_RUNNING);
+    CHECK(one_line(err, line));
+    CHECK(access(stray_a, F_OK) != 0);
+    CHECK(access(stray_b, F_OK) != 0);
+    CHECK(access(lock_file, F_OK) == 0);
+    reap(holder);
+    unlink(lock_file);
+    rmdir(lock_dir);
+    rmdir(run_a);
+    rmdir(run_b);
+    pf_single_test_reset();
+}
+
+/* A missing parent of the fixed path is exit 6. The directory is not created. */
+static void single_missing_dir(const char *base) {
+    char nest[640];
+    char path[700];
+    char stray[700];
+    char err[256];
+    int sp[2];
+    int saved;
+    int rc;
+    struct stat st;
+
+    snprintf(nest, sizeof nest, "%s/no-such", base);
+    snprintf(path, sizeof path, "%s/ui.lock", nest);
+    snprintf(stray, sizeof stray, "%s/ui.lock", base);
+    pf_single_test_reset();
+    pf_ready_set_dir(base);
+    pf_single_test_set_lock_path(path);
+    CHECK(pipe(sp) == 0);
+    fflush(stderr);
+    saved = dup(STDERR_FILENO);
+    CHECK(saved >= 0);
+    if (saved >= 0) dup2(sp[1], STDERR_FILENO);
+    close(sp[1]);
+    pf_single_test_set_wait_ms(200);
+    rc = pf_single_acquire();
+    fflush(stderr);
+    if (saved >= 0) {
+        dup2(saved, STDERR_FILENO);
+        close(saved);
+    }
+    err[0] = 0;
+    read_fd(sp[0], err, sizeof err);
+    close(sp[0]);
+    CHECK(rc == PF_EXIT_RUNNING);
+    CHECK(one_line(err, "pf1007: ui lock refused"));
+    CHECK(stat(nest, &st) != 0);
+    CHECK(access(path, F_OK) != 0);
+    CHECK(access(stray, F_OK) != 0);
+    pf_single_test_reset();
+}
+
+/* Lock held: the real main returns 6 and does not open fb or input. */
+static void single_main_blocked(const char *base) {
+    char run_hold[512];
+    char run_main[512];
+    char lock_dir[512];
+    char lock_file[640];
+    char stray[640];
+    char err[256];
+    char counts[64];
+    int ep[2];
+    int rp[2];
+    pid_t holder;
+    pid_t pid;
+    int st = 0;
+    int fb = -1;
+    int in = -1;
+    const char *line = pf_exit_line(PF_EXIT_RUNNING);
+
+    snprintf(run_hold, sizeof run_hold, "%s/run-hold", base);
+    snprintf(run_main, sizeof run_main, "%s/run-main", base);
+    snprintf(lock_dir, sizeof lock_dir, "%s/lock", base);
+    snprintf(lock_file, sizeof lock_file, "%s/ui.lock", lock_dir);
+    snprintf(stray, sizeof stray, "%s/ui.lock", run_main);
+    CHECK(mkdir(run_hold, 0700) == 0);
+    CHECK(mkdir(run_main, 0700) == 0);
+    CHECK(mkdir(lock_dir, 0700) == 0);
+    holder = spawn_fn(hold_env, lock_file, run_hold);
+    CHECK(holder > 0);
+    if (holder <= 0) return;
+
+    CHECK(pipe(ep) == 0);
+    CHECK(pipe(rp) == 0);
+    pid = fork();
+    CHECK(pid >= 0);
+    if (pid == 0) {
+        char arg0[] = "pf1007-ui";
+        char *av[2];
+        int c;
+        av[0] = arg0;
+        av[1] = NULL;
+        if (dup2(ep[1], STDERR_FILENO) < 0) _exit(127);
+        close(ep[0]);
+        close(ep[1]);
+        close(rp[0]);
+        if (setenv("PF_RUN_DIR", run_main, 1) != 0) _exit(2);
+        pf_fbdev_test_reset();
+        pf_single_test_reset();
+        pf_ready_set_dir(run_main);
+        pf_single_test_set_lock_path(lock_file);
+        pf_single_test_release();
+        pf_single_test_set_wait_ms(200);
+        c = pf_fbdev_main(1, av);
+        dprintf(rp[1], "%d %d\n", pf_fbdev_test_fb_opens(), pf_fbdev_test_input_opens());
+        close(rp[1]);
+        fflush(stderr);
+        _exit(c);
+    }
+    close(ep[1]);
+    close(rp[1]);
+    if (pid > 0) {
+        while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {
+        }
+    }
+    err[0] = 0;
+    counts[0] = 0;
+    if (ep[0] >= 0) {
+        read_fd(ep[0], err, sizeof err);
+        close(ep[0]);
+    }
+    if (rp[0] >= 0) {
+        read_fd(rp[0], counts, sizeof counts);
+        close(rp[0]);
+    }
+    if (sscanf(counts, "%d %d", &fb, &in) != 2) {
+        fb = -1;
+        in = -1;
+    }
+    CHECK(pid > 0 && WIFEXITED(st) && WEXITSTATUS(st) == PF_EXIT_RUNNING);
+    CHECK(one_line(err, line));
+    CHECK(fb == 0);
+    CHECK(in == 0);
+    CHECK(access(stray, F_OK) != 0);
+    reap(holder);
+    unlink(lock_file);
+    rmdir(lock_dir);
+    rmdir(run_hold);
+    rmdir(run_main);
+    pf_single_test_reset();
+    pf_fbdev_test_reset();
 }
 
 void test_single(int *n, int *fail) {
@@ -560,6 +819,29 @@ void test_single(int *n, int *fail) {
     empty_dir(dir);
 
     single_order();
+
+    if (make_dir(dir, sizeof dir) != 0) {
+        CHECK(0);
+        return;
+    }
+    single_runDir_conflict(dir);
+    empty_dir(dir);
+
+    if (make_dir(dir, sizeof dir) != 0) {
+        CHECK(0);
+        return;
+    }
+    single_missing_dir(dir);
+    empty_dir(dir);
+
+    if (make_dir(dir, sizeof dir) != 0) {
+        CHECK(0);
+        return;
+    }
+    single_main_blocked(dir);
+    empty_dir(dir);
+
     pf_single_test_reset();
+    pf_fbdev_test_reset();
     pf_supervise_test_reset();
 }

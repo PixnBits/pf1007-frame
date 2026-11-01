@@ -689,56 +689,250 @@ echo "priv watcher pid=$!"
 # 3 failures within 60 s -> sync + reboot -f. Exit 6 (lock busy or lock refused) counts.
 # The UI's flock is the lock. A wedged in-process watchdog never returns from a blocking su, so the
 # replacement would not start. Before each start, and while this child has been alive at least 60 s
-# with a missing or stale heartbeat, SIGKILL the pid written in /run/pf1007/ui.lock when
-# /proc/<pid>/exe is pf1007-ui. Do not follow a symlink lock file. Do not SIGSTOP.
-# Heartbeat mono_ms is CLOCK_MONOTONIC. Compare whole seconds to /proc/uptime (boot time), not
-# milliseconds: a 32-bit signed shell overflows at about 24 days. This frame blanks rather than
-# suspends, so those clocks stay close. A kill about once a minute does not by itself trip the
-# 3-in-60s reboot. A holder that cannot be killed makes the new UI exit 6 within about 3 s, which does.
-ui_lock_pid() {
-  ui_lp=
-  f=/run/pf1007/ui.lock
-  [ -L "$f" ] && return 1
-  [ -f "$f" ] || return 1
-  line=
-  IFS= read -r line < "$f" || return 1
-  case "$line" in
-    pid=[1-9]*) ;;
-    *) return 1 ;;
+# with a stale heartbeat, or at least 120 s with a missing heartbeat, SIGKILL the flock holder.
+# The holder comes from /proc/locks (FLOCK WRITE on this lock inode), not from the pid= line.
+# /proc/<pid>/exe must be exactly /usr/bin/pf1007-ui, or that path plus " (deleted)".
+# The real uid (first Uid: field) must be $UID_ (1007). Prefer this supervisor's child, a
+# descendant, or the same process group when that process also matches. Re-check exe and uid
+# immediately before kill -9. Do not follow a symlink lock file. Do not SIGSTOP. There is no
+# /proc path override in this script.
+# Heartbeat boot_ms is CLOCK_BOOTTIME. Compare whole seconds to /proc/uptime, not milliseconds:
+# a 32-bit signed shell overflows at about 24 days. mono_ms stays in the file for older readers.
+# A missing heartbeat is not stale until 120 s after this child started. A present boot_ms is
+# stale when it is more than 30 s behind uptime. A kill about once a minute does not by itself
+# trip the 3-in-60s reboot. A holder that cannot be killed makes the new UI exit 6 within about 3 s.
+# PF_UI_LOCK_BEGIN
+ui_fit31() {
+  d=$1
+  max=2147483647
+  i=0
+  case "$d" in
+    ''|*[!0-9]*|0*) return 1 ;;
   esac
-  ui_lp=${line#pid=}
-  case "$ui_lp" in
-    ''|*[!0-9]*) ui_lp=; return 1 ;;
+  case "$d" in
+    ???????????*) return 1 ;;
   esac
-  # pid 1 is init. A leading zero is already excluded (ash treats it as octal).
-  [ "$ui_lp" -gt 1 ] 2>/dev/null || { ui_lp=; return 1; }
+  case "$d" in
+    ??????????) ;;
+    *) return 0 ;;
+  esac
+  [ "$d" = "$max" ] && return 0
+  while [ "$i" -lt 10 ]; do
+    da=$d
+    db=$max
+    j=0
+    while [ "$j" -lt "$i" ]; do
+      da=${da#?}
+      db=${db#?}
+      j=$((j + 1))
+    done
+    da=${da%"${da#?}"}
+    db=${db%"${db#?}"}
+    if [ "$da" != "$db" ]; then
+      [ "$da" -gt "$db" ] && return 1
+      return 0
+    fi
+    i=$((i + 1))
+  done
   return 0
 }
-ui_lock_exe_ok() {
+ui_dev_encode() {
+  dev=$1
+  ino=$2
+  maj=
+  min_lo=
+  min_hi=
+  min=
+  ui_fit31 "$dev" || return 1
+  case "$ino" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  maj=$(( (dev >> 8) & 4095 ))
+  min_lo=$(( dev & 255 ))
+  min_hi=$(( (dev >> 20) << 8 ))
+  min=$(( min_lo | min_hi ))
+  printf '%02x:%02x:%s\n' "$maj" "$min" "$ino"
+}
+ui_dev_tag() {
+  st=
+  dev=
+  ino=
+  st=$(stat -c '%d %i' "$1" 2>/dev/null) || return 1
+  dev=${st%% *}
+  ino=${st#* }
+  case "$ino" in
+    *' '*) return 1 ;;
+  esac
+  ui_dev_encode "$dev" "$ino"
+}
+ui_exe_ok() {
   exe=$(readlink "/proc/$1/exe" 2>/dev/null) || return 1
   case "$exe" in
-    *' (deleted)') exe=${exe%' (deleted)'} ;;
-  esac
-  case "$exe" in
-    */pf1007-ui) return 0 ;;
+    /usr/bin/pf1007-ui) return 0 ;;
+    "/usr/bin/pf1007-ui (deleted)") return 0 ;;
   esac
   return 1
 }
+ui_uid_ok() {
+  au=
+  ak=
+  u1=
+  ux=
+  [ -r "/proc/$1/status" ] || return 1
+  while read -r ak u1 ux; do
+    [ "$ak" = "Uid:" ] || continue
+    au=$u1
+    break
+  done < "/proc/$1/status"
+  [ -n "$au" ] || return 1
+  [ "$au" = "$UID_" ]
+}
+ui_holder_ok() {
+  p=$1
+  case "$p" in
+    ''|*[!0-9]*|0*) return 1 ;;
+  esac
+  [ "$p" -gt 1 ] 2>/dev/null || return 1
+  ui_exe_ok "$p" || return 1
+  ui_uid_ok "$p" || return 1
+  return 0
+}
+ui_pp_pg() {
+  line=
+  rest=
+  ui_pp=
+  ui_pg=
+  [ -r "/proc/$1/stat" ] || return 1
+  IFS= read -r line < "/proc/$1/stat" || return 1
+  case "$line" in
+    *')'*) ;;
+    *) return 1 ;;
+  esac
+  rest=${line##*) }
+  rest=${rest# }
+  rest=${rest#* }
+  ui_pp=${rest%% *}
+  rest=${rest#* }
+  ui_pg=${rest%% *}
+  case "$ui_pp" in
+    ''|*[!0-9]*|0*) return 1 ;;
+  esac
+  case "$ui_pg" in
+    ''|*[!0-9]*|0*) return 1 ;;
+  esac
+  return 0
+}
+ui_prefer() {
+  p=$1
+  hpp=
+  hpg=
+  cpg=
+  cur=
+  i=0
+  case "$ui_child" in
+    ''|*[!0-9]*|0*) return 1 ;;
+  esac
+  [ "$p" = "$ui_child" ] && return 0
+  ui_pp_pg "$p" || return 1
+  hpp=$ui_pp
+  hpg=$ui_pg
+  cpg=
+  if ui_pp_pg "$ui_child"; then
+    cpg=$ui_pg
+  fi
+  if [ -n "$cpg" ] && [ "$hpg" = "$cpg" ] && [ "$hpg" -gt 1 ] 2>/dev/null; then
+    return 0
+  fi
+  cur=$hpp
+  i=0
+  while [ "$i" -lt 16 ]; do
+    [ "$cur" = "$ui_child" ] && return 0
+    case "$cur" in
+      ''|0|1|*[!0-9]*|0*) return 1 ;;
+    esac
+    ui_pp_pg "$cur" || return 1
+    cur=$ui_pp
+    i=$((i + 1))
+  done
+  return 1
+}
+ui_holds() {
+  want=$1
+  tag=$2
+  id=
+  typ=
+  adv=
+  rw=
+  pid=
+  dev=
+  a=
+  b=
+  c=
+  [ -r /proc/locks ] || return 1
+  while read -r id typ adv rw pid dev a b c; do
+    [ "$typ" = FLOCK ] || continue
+    [ "$rw" = WRITE ] || continue
+    [ "$dev" = "$tag" ] || continue
+    [ "$pid" = "$want" ] && return 0
+  done < /proc/locks
+  return 1
+}
+ui_try_kill() {
+  p=$1
+  tag=$2
+  ui_holder_ok "$p" || return 1
+  echo "ui lock: kill stale holder pid=$p t=$(up)" >> "$L"
+  ui_holds "$p" "$tag" || return 1
+  ui_holder_ok "$p" || return 1
+  kill -9 "$p" 2>/dev/null
+  return 0
+}
 ui_lock_kill() {
-  ui_lock_pid || return 0
-  ui_lock_exe_ok "$ui_lp" || return 0
-  echo "ui lock: kill stale holder pid=$ui_lp t=$(up)" >> $L
-  kill -9 "$ui_lp" 2>/dev/null
+  f=/run/pf1007/ui.lock
+  tag=
+  pref=
+  other=
+  ui_id=
+  ui_typ=
+  ui_adv=
+  ui_rw=
+  ui_lpid=
+  ui_ldev=
+  ui_a=
+  ui_b=
+  ui_c=
+  [ -L "$f" ] && return 0
+  [ -f "$f" ] || return 0
+  tag=$(ui_dev_tag "$f") || return 0
+  [ -r /proc/locks ] || return 0
+  while read -r ui_id ui_typ ui_adv ui_rw ui_lpid ui_ldev ui_a ui_b ui_c; do
+    [ "$ui_typ" = FLOCK ] || continue
+    [ "$ui_rw" = WRITE ] || continue
+    [ "$ui_ldev" = "$tag" ] || continue
+    ui_holder_ok "$ui_lpid" || continue
+    if ui_prefer "$ui_lpid"; then
+      pref=$ui_lpid
+      break
+    fi
+    [ -n "$other" ] || other=$ui_lpid
+  done < /proc/locks
+  if [ -n "$pref" ]; then
+    ui_try_kill "$pref" "$tag" && return 0
+  fi
+  if [ -n "$other" ]; then
+    ui_try_kill "$other" "$tag" || true
+  fi
   return 0
 }
 ui_beat_sec() {
   hb=/run/pf1007/pf1007-ui.heartbeat
   ms=
+  line=
   [ -L "$hb" ] && return 1
   [ -f "$hb" ] || return 1
   while IFS= read -r line; do
     case "$line" in
-      mono_ms=[0-9]*) ms=${line#mono_ms=} ;;
+      boot_ms=[0-9]*) ms=${line#boot_ms=} ;;
     esac
   done < "$hb"
   case "$ms" in
@@ -750,18 +944,34 @@ ui_beat_sec() {
   esac
   return 0
 }
-ui_beat_stale() {
-  b=$(ui_beat_sec) || return 0
-  case "$b" in
-    ''|*[!0-9]*) return 0 ;;
-  esac
-  now=$(up); now=${now%.*}
+ui_now_sec() {
+  now=$(up) || return 1
+  now=${now%%.*}
   case "$now" in
-    ''|*[!0-9]*) return 0 ;;
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  echo "$now"
+  return 0
+}
+ui_beat_stale() {
+  b=$(ui_beat_sec)
+  br=$?
+  now=$(ui_now_sec) || return 1
+  if [ "$br" != 0 ]; then
+    case "$ui_born" in
+      ''|*[!0-9]*) return 1 ;;
+    esac
+    [ "$now" -ge "$ui_born" ] || return 1
+    [ $((now - ui_born)) -ge 120 ]
+    return
+  fi
+  case "$b" in
+    ''|*[!0-9]*) return 1 ;;
   esac
   [ "$now" -ge "$b" ] || return 1
   [ $((now - b)) -gt 30 ]
 }
+# PF_UI_LOCK_END
 ui_child_gone() {
   stf=/proc/$1/stat
   [ -r "$stf" ] || return 0

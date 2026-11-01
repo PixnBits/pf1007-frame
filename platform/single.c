@@ -1,7 +1,6 @@
 #define _GNU_SOURCE
 #include "single.h"
 
-#include "ready.h"
 #include "supervise.h"
 
 #include <errno.h>
@@ -17,10 +16,19 @@ static int g_fd = -1;
 
 #ifdef PF_TEST
 static int g_wait_ms = 3000;
+static char g_lock_path[640];
 
 void pf_single_test_set_wait_ms(int ms) {
     if (ms < 0) ms = 0;
     g_wait_ms = ms;
+}
+
+void pf_single_test_set_lock_path(const char *path) {
+    int w;
+    g_lock_path[0] = 0;
+    if (!path || !path[0]) return;
+    w = snprintf(g_lock_path, sizeof g_lock_path, "%s", path);
+    if (w < 0 || (size_t)w >= sizeof g_lock_path) g_lock_path[0] = 0;
 }
 
 void pf_single_test_release(void) {
@@ -30,6 +38,7 @@ void pf_single_test_release(void) {
 
 void pf_single_test_reset(void) {
     g_wait_ms = 3000;
+    g_lock_path[0] = 0;
     pf_single_test_release();
 }
 #endif
@@ -73,7 +82,12 @@ static int refuse(int fd, int busy) {
 }
 
 static int lock_path(char *out, size_t n) {
-    int w = snprintf(out, n, "%s/ui.lock", pf_ready_dir());
+    const char *src = "/run/pf1007/ui.lock";
+    int w;
+#ifdef PF_TEST
+    if (g_lock_path[0]) src = g_lock_path;
+#endif
+    w = snprintf(out, n, "%s", src);
     if (w < 0 || (size_t)w >= n) return -1;
     return 0;
 }

@@ -748,6 +748,7 @@ static void test_heartbeat(const char *dir) {
     CHECK(read_text(path, buf, sizeof buf) > 0);
     CHECK(strstr(buf, "beat=2\n") == buf);
     CHECK(strstr(buf, "mono_ms=5000\n") != NULL);
+    CHECK(strstr(buf, "boot_ms=5000\n") != NULL);
     CHECK(count_tmp(dir) == 0);
     pf_supervise_test_block(1);
     CHECK(pf_supervise_pump(s, 20000, 20000, 0) == 0);

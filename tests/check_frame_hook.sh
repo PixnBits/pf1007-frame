@@ -191,9 +191,22 @@ single_lock() {
         rm -f out/frame-hook-single-nm.txt out/frame-hook-single-nm.err
         exit 1
     fi
+    if grep -q pf_fbdev_test_ out/frame-hook-single-nm.txt; then
+        echo "pf_fbdev_test_ symbol in $bin"
+        rm -f out/frame-hook-single-nm.txt out/frame-hook-single-nm.err
+        exit 1
+    fi
     rm -f out/frame-hook-single-nm.txt out/frame-hook-single-nm.err
     if strings "$bin" | grep -q pf_single_test_; then
         echo "pf_single_test_ string in $bin"
+        exit 1
+    fi
+    if strings "$bin" | grep -q pf_fbdev_test_; then
+        echo "pf_fbdev_test_ string in $bin"
+        exit 1
+    fi
+    if ! strings "$bin" | grep -F -q '/run/pf1007/ui.lock'; then
+        echo "fixed lock path missing in $bin"
         exit 1
     fi
 }

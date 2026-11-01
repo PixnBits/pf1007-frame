@@ -177,6 +177,7 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-timeset out/bi
 	T=$$(mktemp -d /tmp/flowshook-run.XXXXXX) && TMPDIR=$$T sh tools/frame/tests/flows-frame/hook-user.sh; rc=$$?; rm -rf "$$T"; exit $$rc
 	T=$$(mktemp -d /tmp/wpa-action-run.XXXXXX) && TMPDIR=$$T sh tools/frame/tests/wpa-action/run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
 	T=$$(mktemp -d /tmp/rebootf-run.XXXXXX) && TMPDIR=$$T sh tools/frame/tests/reboot-f/run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
+	T=$$(mktemp -d /tmp/uilock-run.XXXXXX) && TMPDIR=$$T sh tools/frame/tests/ui-lock/run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
 	DESIGN_DIR="$(DESIGN_DIR)" ./out/bin/pf1007-screens --match
 	ASAN_OPTIONS=detect_stack_use_after_return=1:halt_on_error=1:detect_leaks=0 \
 		UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
@@ -285,10 +286,27 @@ out/obj/asan/%.o: %.c | $(NATIVE_JPEG)
 out/test-photos/wide.jpg: tools/gen_test_photos.py
 	python3 tools/gen_test_photos.py out/test-photos
 
-out/bin/pf1007-test: $(TEST_OBJS) out/obj/test/platform/dev_hook.o $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+out/bin/pf1007-test: $(TEST_OBJS) out/obj/test/platform/dev_hook.o \
+		out/obj/test/platform/fbdev_main.o out/obj/test/tests/fbdev_lock_stubs.o \
+		$(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
 	@mkdir -p $(dir $@)
-	$(CC) -o $@ $(TEST_OBJS) out/obj/test/platform/dev_hook.o $(NATIVE_JPEG) $(TMP_WRAP) \
+	$(CC) -o $@ $(TEST_OBJS) out/obj/test/platform/dev_hook.o \
+		out/obj/test/platform/fbdev_main.o out/obj/test/tests/fbdev_lock_stubs.o \
+		$(NATIVE_JPEG) $(TMP_WRAP) \
 		-Wl,--start-group $(MBEDTLS_TESTSRV_LIBS) -Wl,--end-group -lm -pthread
+
+# pf_fbdev_main for the lock test. PF_TARGET_FRAME exposes the fbdev prototypes.
+# PF_TEST renames main and blocks device opens. Not the frame recipe.
+FBDEV_TEST_CFLAGS := $(CFLAGS_TEST) -D_GNU_SOURCE -DLV_CONF_INCLUDE_SIMPLE \
+	-Ithird_party/lvgl -DPF_TARGET_FRAME
+
+out/obj/test/platform/fbdev_main.o: platform/fbdev_main.c platform/fbdev_test.h | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+	@mkdir -p $(dir $@)
+	$(CC) $(FBDEV_TEST_CFLAGS) -MMD -MP -c $< -o $@
+
+out/obj/test/tests/fbdev_lock_stubs.o: tests/fbdev_lock_stubs.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+	@mkdir -p $(dir $@)
+	$(CC) $(FBDEV_TEST_CFLAGS) -MMD -MP -c $< -o $@
 
 out/obj/test/platform/dev_hook.o: platform/dev_hook.c | $(MBEDTLS_TESTSRV)
 	@mkdir -p $(dir $@)
@@ -585,4 +603,5 @@ out/frame-dev/obj/%.o: %.c
 	$(CC) $(CFLAGS_LV) $(REPRO_CFLAGS) $(FRAME_TIME_CFLAGS) -DPF_TARGET_FRAME -DPF_DEV_HOOK -Os -MMD -MP -c $< -o $@
 
 -include $(TEST_OBJS:.o=.d) $(SCREEN_OBJS:.o=.d) $(SIM_OBJS:.o=.d) $(FRAME_OBJS:.o=.d) $(ASAN_OBJS:.o=.d) \
-	$(FLOW_EXTRA_OBJS:.o=.d) $(FRAME_DEV_OBJS:.o=.d) out/obj/stub/backend_stub.d out/obj/test/platform/dev_hook.d
+	$(FLOW_EXTRA_OBJS:.o=.d) $(FRAME_DEV_OBJS:.o=.d) out/obj/stub/backend_stub.d out/obj/test/platform/dev_hook.d \
+	out/obj/test/platform/fbdev_main.d out/obj/test/tests/fbdev_lock_stubs.d
