@@ -208,15 +208,17 @@ int pf_store_source_find(const char *id, be_source_t *out) {
     return -1;
 }
 
-void pf_store_source_touch_gen(be_source_t *src) {
+int pf_store_source_touch_gen(be_source_t *src) {
     be_source_t old;
-    if (!src || !src->id[0]) return;
+    if (!src || !src->id[0]) return -1;
+    if (pf_source_photos_clear_tomb(src->id) != 0) return -1; /* CLEAR_TOMB_ON_ADD */
     if (pf_store_source_find(src->id, &old) == 0) {
         if (old.generation >= INT_MAX) src->generation = INT_MAX;
         else src->generation = old.generation + 1;
-        return;
+        return 0;
     }
     src->generation = 1;
+    return 0;
 }
 
 int pf_store_source_upsert(const be_source_t *src) {

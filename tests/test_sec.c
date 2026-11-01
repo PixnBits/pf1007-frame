@@ -432,18 +432,27 @@ static void test_sy_index_and_backfill(void) {
     CHECK(pf_synology_test_index_stem(photo, "qc1", "sy-only", 0) == 0);
     CHECK(file_has_line(idx, "qc1\tsy-only.json\n"));
 
+    snprintf(path, sizeof path, "%s/synology.index", photo);
+    CHECK(write_text(path, "old\tck\tsy-old\t0\n") == 0);
     snprintf(path, sizeof path, "%s/sy-old.land.jpg", photo);
     CHECK(write_text(path, "old") == 0);
+    snprintf(path, sizeof path, "%s/sy-hand.land.jpg", photo);
+    CHECK(write_text(path, "hand") == 0);
     snprintf(path, sizeof path, "%s/other.jpg", photo);
     CHECK(write_text(path, "other") == 0);
     CHECK(pf_synology_test_backfill(photo, "qc1") == 0);
     CHECK(file_has_line(idx, "qc1\tsy-old.land.jpg\n"));
+    CHECK(!file_has_line(idx, "kept\tsy-old.land.jpg\n"));
+    CHECK(file_has_line(idx, "kept\tsy-hand.land.jpg\n"));
+    CHECK(!file_has_line(idx, "qc1\tsy-hand.land.jpg\n"));
     CHECK(!file_has_line(idx, "qc1\tother.jpg\n"));
+    CHECK(!file_has_line(idx, "kept\tother.jpg\n"));
     CHECK(access(mark, F_OK) == 0);
     snprintf(path, sizeof path, "%s/sy-new.land.jpg", photo);
     CHECK(write_text(path, "new") == 0);
     CHECK(pf_synology_test_backfill(photo, "qc1") == 0);
     CHECK(!file_has_line(idx, "qc1\tsy-new.land.jpg\n"));
+    CHECK(!file_has_line(idx, "kept\tsy-new.land.jpg\n"));
     CHECK(access(mark, F_OK) == 0);
 
     CHECK(mkdir(stage, 0700) == 0);

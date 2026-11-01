@@ -367,7 +367,7 @@ be_status_t be_source_add_synology(const char *qc_id, const char *account,
     snprintf(s.kind, sizeof s.kind, "synology");
     snprintf(s.title, sizeof s.title, "%s", qc_id);
     snprintf(s.host, sizeof s.host, "%s", host && host[0] ? host : "example-nas.local");
-    pf_store_source_touch_gen(&s);
+    if (pf_store_source_touch_gen(&s) != 0) return BE_ERR;
     if (pf_store_source_upsert(&s) != 0) return BE_ERR;
     if (password && password[0]) pf_store_secret_put("src", qc_id, password);
     (void)account;
@@ -778,7 +778,10 @@ be_status_t be_source_add(const char *url, const char *password) {
         memcpy(row.host, link.host, hn);
         row.host[hn] = 0;
     }
-    pf_store_source_touch_gen(&row);
+    if (pf_store_source_touch_gen(&row) != 0) {
+        pf_config_remove(rel);
+        return BE_ERR;
+    }
     if (pf_store_source_upsert(&row) != 0) {
         pf_config_remove(rel);
         return BE_ERR;
@@ -876,6 +879,7 @@ be_status_t be_source_drop(const char *id, int keep_photos) {
 #endif
     if (!id || !id[0]) return BE_BAD_INPUT;
     if (pf_store_source_find(id, NULL) != 0) return BE_NOT_FOUND;
+    if (!keep_photos && pf_source_photos_arm_sy_root(id) != 0) return BE_ERR;
     scrub_source_secrets(id, &owns, &wiped);
     if (keep_photos) {
         if (pf_source_photos_keep_source(id) != 0) return BE_ERR;

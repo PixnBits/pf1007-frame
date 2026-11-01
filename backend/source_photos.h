@@ -4,8 +4,8 @@
 /* Image files for one source live in <photo>/sources/<id>/.
    A fetcher may also store the same component in the photo root.
    <photo>/sources/index lists "id<TAB>name" lines. name is one component.
-   Shared and kept checks use the (id, name) pair. The id "kept" is a
-   reference that remove does not delete.
+   The id "kept" leaves that source's copy and the photo-root copy in place.
+   Another source's line leaves only the photo-root copy.
    A tombstone begins with PFSP, version 1, the source id, and generation. */
 
 struct pf_show;
@@ -20,6 +20,12 @@ int pf_source_photos_keep_source(const char *id);
 int pf_source_photos_named(const char *photo_dir, const char *name);
 /* Record a name the fake fetcher writes so a photo-root copy is owned. */
 void pf_source_photos_note_root(const char *id, const char *name);
+/* Drop tombstone, tombstone.tmp, and a sy-root mark for id.
+   0 when there is nothing to drop or the names are gone. */
+int pf_source_photos_clear_tomb(const char *id);
+/* When id is the configured Synology source, record that this remove may
+   delete photo-root sy- files. 0 when id is not that source or the mark is stored. */
+int pf_source_photos_arm_sy_root(const char *id);
 
 /* Delete id's files. 0 done, 1 paused for a later init,
    -1 before a durable tombstone, -2 when the name table is full. */

@@ -4,6 +4,8 @@
 #include "source_photos.h"
 
 #include "config.h"
+#include "share_link.h"
+#include "share_secret.h"
 #include "show.h"
 #include "store.h"
 
@@ -304,7 +306,7 @@ static int split_index(const char *buf, size_t len, const char *id, char **keep,
             line_end = i + 1;
             i++;
         }
-        if (!has_nl && rec_own_prefix(buf, start, rec_end, id)) {
+        if (!has_nl && rec_own_prefix(buf, start, rec_end, id)) { /* LINE_COMPLETE */
             log_index_line_once(&logged);
             free(out);
             return -1;
@@ -400,9 +402,8 @@ static int tomb_names_checked(const char *buf, size_t len, const char *id, struc
     return 1;
 }
 
-static int name_held(const char *buf, size_t len, const char *skip_id, const char *name) {
+static int name_held(const char *buf, size_t len, const char *name) {
     size_t i = 0;
-    size_t skipn = skip_id ? strlen(skip_id) : 0;
     size_t nn;
     if (!buf || !name) return 0;
     nn = strlen(name);
@@ -420,11 +421,7 @@ static int name_held(const char *buf, size_t len, const char *skip_id, const cha
             i++;
         }
         if (!rec_fields(buf, start, rec_end, has_nl, &rid, &ridn, &rnm, &rnn)) continue;
-        /* ID_NAME_KEY */
-        if (rnn == nn && memcmp(rnm, name, nn) == 0) {
-            int same_src = skip_id && ridn == skipn && memcmp(rid, skip_id, skipn) == 0;
-            if (!same_src) return 1;
-        }
+        if (rnn == nn && memcmp(rnm, name, nn) == 0) return 1;
     }
     return 0;
 }
@@ -465,9 +462,110 @@ static int ends_with(const char *s, const char *suf) {
     return n >= m && memcmp(s + n - m, suf, m) == 0;
 }
 
-static int root_owned(const char *id, const char *name) {
+static void wipe_mem(void *p, size_t n) {
+    volatile unsigned char *v = (volatile unsigned char *)p;
+    while (n--) *v++ = 0;
+}
+
+/* 1 copied, 0 absent, -1 present but it does not fit. */
+static int conf_value(const char *buf, const char *key, char *out, size_t n) {
+    size_t klen;
+    const char *p;
+    if (!buf || !key || !out || n == 0) return -1;
+    out[0] = 0;
+    klen = strlen(key);
+    p = buf;
+    while (*p) {
+        const char *nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - p) : strlen(p);
+        if (len > klen && memcmp(p, key, klen) == 0 && p[klen] == '=') {
+            size_t vlen = len - (klen + 1);
+            if (vlen && p[klen + vlen] == '\r') vlen--;
+            if (vlen >= n) return -1;
+            memcpy(out, p + klen + 1, vlen);
+            out[vlen] = 0;
+            return 1;
+        }
+        if (!nl) break;
+        p = nl + 1;
+    }
+    return 0;
+}
+
+static int sy_share_code_ok(const char *s) {
+    size_t i, n;
+    if (!s) return 0;
+    n = strlen(s);
+    if (n < 6 || n > 64) return 0;
+    for (i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')))
+            return 0;
+    }
+    return 1;
+}
+
+/* 0 and id set when secrets/synology.conf names one Synology source.
+   share_url wins. Otherwise both qc_id and sharing_id are required. */
+static int sy_configured_id(char *id, size_t n) {
+    char buf[512];
+    char url[257];
+    char qc[64];
+    char share[65];
+    pf_share_link_t link;
+    int ur, qr, sr;
+    int rc;
+    if (!id || n < 2) return -1;
+    id[0] = 0;
+    rc = pf_share_secret_read("secrets/synology.conf", buf, sizeof buf, NULL);
+    if (rc != 0) return -1;
+    ur = conf_value(buf, "share_url", url, sizeof url);
+    if (ur < 0) {
+        wipe_mem(buf, sizeof buf);
+        return -1;
+    }
+    if (ur == 1) {
+        int ok = pf_share_link_normalize(url, &link) == PF_LINK_OK && id_ok(link.qc_id) &&
+                 strlen(link.qc_id) < n;
+        if (ok) memcpy(id, link.qc_id, strlen(link.qc_id) + 1);
+        wipe_mem(&link, sizeof link);
+        wipe_mem(url, sizeof url);
+        wipe_mem(buf, sizeof buf);
+        return ok ? 0 : -1;
+    }
+    qr = conf_value(buf, "qc_id", qc, sizeof qc);
+    sr = conf_value(buf, "sharing_id", share, sizeof share);
+    wipe_mem(buf, sizeof buf);
+    if (qr == 1 && sr == 1 && id_ok(qc) && sy_share_code_ok(share) && strlen(qc) < n)
+        memcpy(id, qc, strlen(qc) + 1);
+    wipe_mem(qc, sizeof qc);
+    wipe_mem(share, sizeof share);
+    return id[0] ? 0 : -1;
+}
+
+static int sy_id_is_configured(const char *id) {
+    char cfg[64];
+    if (!id || !id[0]) return 0;
+    if (sy_configured_id(cfg, sizeof cfg) != 0) return 0;
+    /* SY_ROOT_ID */
+    return strcmp(cfg, id) == 0;
+}
+
+static int mark_present(int src_fd) {
+    struct stat st;
+    if (src_fd < 0) return 0;
+    if (fstatat(src_fd, "sy-root.mark", &st, AT_SYMLINK_NOFOLLOW) != 0) return 0;
+    return S_ISREG(st.st_mode);
+}
+
+static int sy_root_ok(int src_fd, const char *id) {
+    if (sy_id_is_configured(id)) return 1;
+    return mark_present(src_fd);
+}
+
+static int root_owned(const char *id, const char *name, int sy_ok) {
     if (!name) return 0;
-    if (strncmp(name, "sy-", 3) == 0) return 1;
+    if (strncmp(name, "sy-", 3) == 0) return sy_ok;
     if (!id) return 0;
     {
         int i;
@@ -502,7 +600,7 @@ static void drop_show(const char *photo, const char *id, const struct name_slot 
     for (i = 0; i < nnames && nlands < 256; i++) {
         int w;
         if (!ends_with(names[i].name, ".land.jpg")) continue;
-        if (name_held(idx, idx_len, id, names[i].name)) continue;
+        if (pair_named(idx, idx_len, "kept", names[i].name)) continue;
         w = snprintf(storage[nlands], 512, "%s/sources/%s/%s", photo, id, names[i].name);
         if (w < 0 || w >= 512) continue;
         lands[nlands] = storage[nlands];
@@ -569,6 +667,19 @@ static int quarantine_tomb(int src_fd) {
     return fsync_fd(src_fd);
 }
 
+/* 0 gone or never there. -1 when the name is a directory or unlink fails.
+   A symlink is removed as itself. */
+static int drop_name(int dfd, const char *name) {
+    struct stat st;
+    if (fstatat(dfd, name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+        if (errno == ENOENT) return 0;
+        return -1;
+    }
+    if (S_ISDIR(st.st_mode)) return -1;
+    if (unlinkat(dfd, name, 0) != 0 && errno != ENOENT) return -1;
+    return 0;
+}
+
 static int finish_id(const char *photo, int photo_fd, int sources_fd, const char *id,
                      int allow_stop) {
     int src_fd = -1;
@@ -577,6 +688,7 @@ static int finish_id(const char *photo, int photo_fd, int sources_fd, const char
     int nnames = 0;
     int i;
     int stopped = 0;
+    int sy_ok = 0;
     char *index_buf = NULL;
     size_t index_len = 0;
     char *keep = NULL;
@@ -678,23 +790,28 @@ static int finish_id(const char *photo, int photo_fd, int sources_fd, const char
         goto done;
     }
     drop_show(photo, id, names, nnames, check, check_len);
+    sy_ok = sy_root_ok(src_fd, id);
     for (i = 0; i < nnames; i++) {
-        int ur;
-        if (strcmp(names[i].name, "tombstone") == 0 || strcmp(names[i].name, "tombstone.tmp") == 0)
+        int ur = 2;
+        int held;
+        if (strcmp(names[i].name, "tombstone") == 0 || strcmp(names[i].name, "tombstone.tmp") == 0 ||
+            strcmp(names[i].name, "sy-root.mark") == 0 || strcmp(names[i].name, "sy-root.mark.tmp") == 0)
             continue;
-        if (name_held(check, check_len, id, names[i].name)) continue; /* SHARED_REF */
-        ur = unlink_owned(src_fd, names[i].name);
-        if (ur < 0) {
-            rc = 1;
-            goto done;
+        held = name_held(check, check_len, names[i].name);
+        if (!pair_named(check, check_len, "kept", names[i].name)) {
+            ur = unlink_owned(src_fd, names[i].name);
+            if (ur < 0) {
+                rc = 1;
+                goto done;
+            }
         }
-        if (root_owned(id, names[i].name)) { /* ROOT_OWNED */
+        /* SHARED_ROOT_ONLY */
+        if (!held && root_owned(id, names[i].name, sy_ok)) { /* ROOT_OWNED */
             int root = unlink_owned(photo_fd, names[i].name);
             if (root < 0) {
                 rc = 1;
                 goto done;
             }
-            if (root == 0) ur = 0;
         }
         if (ur == 0 && paused(2, allow_stop)) {
             stopped = 1;
@@ -715,6 +832,9 @@ static int finish_id(const char *photo, int photo_fd, int sources_fd, const char
     }
     rc = 0;
 done:
+    if (rc == 0 && src_fd >= 0) {
+        if (drop_name(src_fd, "sy-root.mark") != 0 || fsync_fd(src_fd) != 0) rc = 1;
+    }
     if (rc == -2) fprintf(stderr, "pf1007: remove stopped, photo list is full\n");
     free(body);
     free(tbuf);
@@ -794,6 +914,66 @@ static int open_photo(char *photo, size_t n, int *photo_fd, int *sources_fd) {
         return err == ENOENT ? 0 : -1;
     }
     return 1;
+}
+
+int pf_source_photos_clear_tomb(const char *id) {
+    char photo[512];
+    int photo_fd = -1;
+    int sources_fd = -1;
+    int src_fd = -1;
+    int opened;
+    int rc = -1;
+    if (!id_ok(id) || strcmp(id, "kept") == 0) return 0;
+    opened = open_photo(photo, sizeof photo, &photo_fd, &sources_fd);
+    if (opened == 0) return 0;
+    if (opened < 0) return -1;
+    src_fd = openat(sources_fd, id, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (src_fd < 0) {
+        rc = errno == ENOENT ? 0 : -1;
+        goto out;
+    }
+    if (drop_name(src_fd, "tombstone") != 0 || drop_name(src_fd, "tombstone.tmp") != 0 ||
+        drop_name(src_fd, "sy-root.mark") != 0 || drop_name(src_fd, "sy-root.mark.tmp") != 0 ||
+        fsync_fd(src_fd) != 0)
+        goto out;
+    rc = 0;
+out:
+    if (src_fd >= 0) close(src_fd);
+    if (sources_fd >= 0) close(sources_fd);
+    if (photo_fd >= 0) close(photo_fd);
+    return rc;
+}
+
+int pf_source_photos_arm_sy_root(const char *id) {
+    char photo[512];
+    int photo_fd = -1;
+    int sources_fd = -1;
+    int src_fd = -1;
+    int opened;
+    int rc = -1;
+    struct stat st;
+    if (!sy_id_is_configured(id)) return 0;
+    if (!id_ok(id) || strcmp(id, "kept") == 0) return 0;
+    opened = open_photo(photo, sizeof photo, &photo_fd, &sources_fd);
+    if (opened == 0) return 0;
+    if (opened < 0) return -1;
+    src_fd = openat(sources_fd, id, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (src_fd < 0) {
+        rc = errno == ENOENT ? 0 : -1;
+        goto out;
+    }
+    if (fstatat(src_fd, "sy-root.mark", &st, AT_SYMLINK_NOFOLLOW) == 0) {
+        rc = S_ISREG(st.st_mode) ? 0 : -1;
+        goto out;
+    }
+    if (errno != ENOENT) goto out;
+    if (write_replace(src_fd, "sy-root.mark", "sy-root.mark.tmp", "1\n", 2) != 0) goto out;
+    rc = 0;
+out:
+    if (src_fd >= 0) close(src_fd);
+    if (sources_fd >= 0) close(sources_fd);
+    if (photo_fd >= 0) close(photo_fd);
+    return rc;
 }
 
 int pf_source_photos_remove(const char *id) {
@@ -1003,7 +1183,7 @@ int pf_source_photos_named(const char *photo_dir, const char *name) {
         close(photo_fd);
         return 0;
     }
-    if (load_index(sources_fd, &buf, &len) == 0) hit = name_held(buf, len, NULL, name);
+    if (load_index(sources_fd, &buf, &len) == 0) hit = name_held(buf, len, name);
     free(buf);
     close(sources_fd);
     close(photo_fd);

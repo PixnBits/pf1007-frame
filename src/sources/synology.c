@@ -1125,12 +1125,42 @@ static int write_backfill_marker(int sources_fd) {
     return fsync(sources_fd) == 0 ? 0 : -1;
 }
 
+static int sync_has_stem(const row_t *rows, int n, const char *stem) {
+    int i;
+    if (!rows || !stem) return 0;
+    for (i = 0; i < n; i++) {
+        if (strcmp(rows[i].stem, stem) == 0) return 1; /* BACKFILL_OWN */
+    }
+    return 0;
+}
+
+/* 1 when name is sy-<id> plus a rendition suffix. Stem is the sy- id part. */
+static int rendition_stem(const char *name, char *out, size_t n) {
+    static const char *suf[3] = {".land.jpg", ".port.jpg", ".json"};
+    size_t len, i;
+    if (!name || !out || n < 2) return 0;
+    len = strlen(name);
+    for (i = 0; i < 3; i++) {
+        size_t sl = strlen(suf[i]);
+        size_t stem_n;
+        if (len <= sl || memcmp(name + (len - sl), suf[i], sl) != 0) continue;
+        stem_n = len - sl;
+        if (stem_n < 4 || memcmp(name, "sy-", 3) != 0 || stem_n + 1 > n) return 0;
+        memcpy(out, name, stem_n);
+        out[stem_n] = 0;
+        return 1;
+    }
+    return 0;
+}
+
 static int backfill_sy_index(const pf_sy_cfg *cfg) {
     int dfd = -1, sfd = -1, dupfd = -1;
     DIR *dir = NULL;
     struct dirent *de;
     int rc = -1;
     struct stat st;
+    row_t *rows = NULL;
+    int nrows = 0;
     if (!cfg || !cfg->photo_dir[0] || !id_ok(cfg->qc_id)) return 0;
     dfd = open_photo_dir(cfg->photo_dir);
     if (dfd < 0) return -1;
@@ -1144,6 +1174,9 @@ static int backfill_sy_index(const pf_sy_cfg *cfg) {
     } else if (errno != ENOENT) {
         goto out;
     }
+    rows = (row_t *)calloc((size_t)INDEX_CAP, sizeof *rows);
+    if (!rows) goto out;
+    if (index_load(cfg->photo_dir, rows, INDEX_CAP, &nrows, NULL) != 0) goto out;
     dupfd = dup(dfd);
     if (dupfd < 0) goto out;
     dir = fdopendir(dupfd);
@@ -1153,11 +1186,19 @@ static int backfill_sy_index(const pf_sy_cfg *cfg) {
     }
     dupfd = -1;
     while ((de = readdir(dir)) != NULL) {
+        char stem[80];
+        int own = 0;
         if (strncmp(de->d_name, "sy-", 3) != 0) continue;
         if (!component_ok(de->d_name)) continue;
         if (fstatat(dfd, de->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) continue;
         if (!S_ISREG(st.st_mode)) continue;
-        if (pf_source_photos_add(cfg->photo_dir, cfg->qc_id, de->d_name) != 0) {
+        if (rendition_stem(de->d_name, stem, sizeof stem)) own = sync_has_stem(rows, nrows, stem);
+        if (own) {
+            if (pf_source_photos_add(cfg->photo_dir, cfg->qc_id, de->d_name) != 0) {
+                pf_logf("synology photo index failed");
+                goto out;
+            }
+        } else if (pf_source_photos_keep(cfg->photo_dir, de->d_name) != 0) {
             pf_logf("synology photo index failed");
             goto out;
         }
@@ -1165,6 +1206,7 @@ static int backfill_sy_index(const pf_sy_cfg *cfg) {
     if (write_backfill_marker(sfd) != 0) goto out;
     rc = 0;
 out:
+    free(rows);
     if (dir) closedir(dir);
     if (sfd >= 0) close(sfd);
     if (dfd >= 0) close(dfd);
