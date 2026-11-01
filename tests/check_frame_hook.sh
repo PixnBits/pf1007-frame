@@ -172,8 +172,36 @@ has() {
     fi
 }
 
+# The single-instance lock ships in both binaries. Its PF_TEST hooks must not.
+single_lock() {
+    bin=$1
+    if ! nm -a "$bin" > out/frame-hook-single-nm.txt 2> out/frame-hook-single-nm.err; then
+        echo "nm cannot read $bin"
+        cat out/frame-hook-single-nm.err
+        rm -f out/frame-hook-single-nm.txt out/frame-hook-single-nm.err
+        exit 1
+    fi
+    if ! grep -q pf_single_acquire out/frame-hook-single-nm.txt; then
+        echo "pf_single_acquire missing in $bin"
+        rm -f out/frame-hook-single-nm.txt out/frame-hook-single-nm.err
+        exit 1
+    fi
+    if grep -q pf_single_test_ out/frame-hook-single-nm.txt; then
+        echo "pf_single_test_ symbol in $bin"
+        rm -f out/frame-hook-single-nm.txt out/frame-hook-single-nm.err
+        exit 1
+    fi
+    rm -f out/frame-hook-single-nm.txt out/frame-hook-single-nm.err
+    if strings "$bin" | grep -q pf_single_test_; then
+        echo "pf_single_test_ string in $bin"
+        exit 1
+    fi
+}
+
 lacks "$ship"
 has "$dev"
+single_lock "$ship"
+single_lock "$dev"
 
 if [ -d out/obj/frame ]; then
     found=$(find out/obj/frame \( -name 'dev_hook*.o' -o -name 'dev_input.o' \) -print)

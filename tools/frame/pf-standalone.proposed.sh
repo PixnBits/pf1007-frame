@@ -686,11 +686,122 @@ mkdir -p /run/pf1007-priv; chmod 700 /run/pf1007-priv
   done ) &
 echo "priv watcher pid=$!"
 # F9/F11: supervisor. Non-root UI in group pf1007; stderr to /data/log/ui.log (never fb0). Exit 0 does not count;
-# 3 failures within 60 s -> sync + reboot -f.
+# 3 failures within 60 s -> sync + reboot -f. Exit 6 (lock busy or lock refused) counts.
+# The UI's flock is the lock. A wedged in-process watchdog never returns from a blocking su, so the
+# replacement would not start. Before each start, and while this child has been alive at least 60 s
+# with a missing or stale heartbeat, SIGKILL the pid written in /run/pf1007/ui.lock when
+# /proc/<pid>/exe is pf1007-ui. Do not follow a symlink lock file. Do not SIGSTOP.
+# Heartbeat mono_ms is CLOCK_MONOTONIC. Compare whole seconds to /proc/uptime (boot time), not
+# milliseconds: a 32-bit signed shell overflows at about 24 days. This frame blanks rather than
+# suspends, so those clocks stay close. A kill about once a minute does not by itself trip the
+# 3-in-60s reboot. A holder that cannot be killed makes the new UI exit 6 within about 3 s, which does.
+ui_lock_pid() {
+  ui_lp=
+  f=/run/pf1007/ui.lock
+  [ -L "$f" ] && return 1
+  [ -f "$f" ] || return 1
+  line=
+  IFS= read -r line < "$f" || return 1
+  case "$line" in
+    pid=[1-9]*) ;;
+    *) return 1 ;;
+  esac
+  ui_lp=${line#pid=}
+  case "$ui_lp" in
+    ''|*[!0-9]*) ui_lp=; return 1 ;;
+  esac
+  # pid 1 is init. A leading zero is already excluded (ash treats it as octal).
+  [ "$ui_lp" -gt 1 ] 2>/dev/null || { ui_lp=; return 1; }
+  return 0
+}
+ui_lock_exe_ok() {
+  exe=$(readlink "/proc/$1/exe" 2>/dev/null) || return 1
+  case "$exe" in
+    *' (deleted)') exe=${exe%' (deleted)'} ;;
+  esac
+  case "$exe" in
+    */pf1007-ui) return 0 ;;
+  esac
+  return 1
+}
+ui_lock_kill() {
+  ui_lock_pid || return 0
+  ui_lock_exe_ok "$ui_lp" || return 0
+  echo "ui lock: kill stale holder pid=$ui_lp t=$(up)" >> $L
+  kill -9 "$ui_lp" 2>/dev/null
+  return 0
+}
+ui_beat_sec() {
+  hb=/run/pf1007/pf1007-ui.heartbeat
+  ms=
+  [ -L "$hb" ] && return 1
+  [ -f "$hb" ] || return 1
+  while IFS= read -r line; do
+    case "$line" in
+      mono_ms=[0-9]*) ms=${line#mono_ms=} ;;
+    esac
+  done < "$hb"
+  case "$ms" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  case "$ms" in
+    ?|??|???) echo 0 ;;
+    *) echo "${ms%???}" ;;
+  esac
+  return 0
+}
+ui_beat_stale() {
+  b=$(ui_beat_sec) || return 0
+  case "$b" in
+    ''|*[!0-9]*) return 0 ;;
+  esac
+  now=$(up); now=${now%.*}
+  case "$now" in
+    ''|*[!0-9]*) return 0 ;;
+  esac
+  [ "$now" -ge "$b" ] || return 1
+  [ $((now - b)) -gt 30 ]
+}
+ui_child_gone() {
+  stf=/proc/$1/stat
+  [ -r "$stf" ] || return 0
+  line=
+  IFS= read -r line < "$stf" || return 0
+  state=${line##*) }
+  state=${state%% *}
+  [ "$state" = Z ]
+}
+ui_wait_child() {
+  ui_born=$(up); ui_born=${ui_born%.*}
+  case "$ui_born" in
+    ''|*[!0-9]*) ui_born=0 ;;
+  esac
+  while true; do
+    if ui_child_gone "$ui_child"; then
+      wait "$ui_child"
+      rc=$?
+      return 0
+    fi
+    now=$(up); now=${now%.*}
+    case "$now" in
+      ''|*[!0-9]*) now=$ui_born ;;
+    esac
+    if [ "$now" -ge "$ui_born" ] && [ $((now - ui_born)) -ge 60 ]; then
+      if ui_beat_stale; then ui_lock_kill; fi
+    fi
+    sleep 1
+  done
+}
 L=/data/log/ui.log; [ -f $L ] && [ $(wc -c < $L) -gt 1048576 ] && mv -f $L $L.1
 F1=0; F2=0; F3=0; sleep 1
-while true; do echo "ui start t=$(up) sha=$(sha256sum /usr/bin/pf1007-ui | cut -c1-16) uid=$U" >> $L
-  su -s /bin/sh $U -c 'exec /usr/bin/pf1007-ui --config-dir /config --photo-dir /data/photos' >> $L 2>&1 < /dev/null; rc=$?
+while true; do
+  ui_lock_kill
+  echo "ui start t=$(up) sha=$(sha256sum /usr/bin/pf1007-ui | cut -c1-16) uid=$U" >> $L
+  ui_prev=$!
+  su -s /bin/sh $U -c 'exec /usr/bin/pf1007-ui --config-dir /config --photo-dir /data/photos' >> $L 2>&1 < /dev/null &
+  ui_child=$!
+  if [ -z "$ui_child" ] || [ "$ui_child" = "$ui_prev" ]; then rc=1
+  else ui_wait_child; fi
   t=$(up); t=${t%.*}; echo "ui exit rc=$rc t=$t" >> $L; sync
   if [ $rc != 0 ]; then F3=$F2; F2=$F1; F1=$t
     if [ $F3 != 0 ] && [ $((F1 - F3)) -le 60 ]; then echo "ui failed 3 times in 60 s: reboot" >> $L; sync; sleep 1; reboot -f; fi; fi

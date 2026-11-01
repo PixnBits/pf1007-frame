@@ -25,7 +25,7 @@
 | tests/wpa-gen/fixtures/10-bad-keymgmt | tests/wpa-gen/fixtures/10-bad-keymgmt | `075ba2882bc2121c2e608bdcc039244ce4d15947925ae0031cc32af900f3ba76` |
 | tests/wpa-gen/fixtures/13-oversize | tests/wpa-gen/fixtures/13-oversize | `1166f17204bba138a02aa6a2e89d07fe65b38ed8c9b7d1c087699a5b2d6c0c1c` |
 | pf-standalone-reapply.sh (lines 5-49: source lines 51-74 wst fallback + watcher, plus the 2026-10-25 emptyrevert logic and the rc=1 skip branch added per PF1007 Frame's decision (Frame's stage2 wording); deliberately behind the current Frame script) | sdboot/stage2/pf-standalone.sh @ `00cde2f84fd56d0563869f6a0cd38c209f921a139c7cb04aaeee4427780ff4bc`; Frame current `155dd202c33736320c03bd26fe82c4a05f29a31cd884a620d5ad85ffa962bd0f` | section `470cda2f77f18a0292c1b7a7925ed7d302028e0be2d4c7730ccb28f41fbc03e8` (copy lines 5-49: `470cda2f77f18a0292c1b7a7925ed7d302028e0be2d4c7730ccb28f41fbc03e8`) |
-| pf-standalone.proposed.sh (proposed stage2, pending Frame) | base is the unchanged 366-line copy in commit `69fa3ed`, sha256 `36243fd7eb076b0c195012a74303d244231bdcc64e6ee49e74d05d8e2c1b9b0c` | `ea35f7a74c7bfe62a4891514cae568442f90b79a995a0e79ece17e690271223f` |
+| pf-standalone.proposed.sh (proposed stage2, pending Frame) | base is the unchanged 366-line copy in commit `69fa3ed`, sha256 `36243fd7eb076b0c195012a74303d244231bdcc64e6ee49e74d05d8e2c1b9b0c` | `1ff63137ff9df1220ca0b7a990ced9d27656c29cf654c524eae9cabb95d211a6` |
 
 ## SD install set (Frame, with the stage2 proposal)
 
@@ -33,7 +33,7 @@ PF1007 Frame installs these two files together. `list-sd2.txt` names the device 
 
 | repo file | device path | mode | owner | sha256 |
 |---|---|---|---|---|
-| pf-standalone.proposed.sh | `/usr/lib/pf1007/pf-standalone.sh` | 0755 | root:root (0:0) | `ea35f7a74c7bfe62a4891514cae568442f90b79a995a0e79ece17e690271223f` |
+| pf-standalone.proposed.sh | `/usr/lib/pf1007/pf-standalone.sh` | 0755 | root:root (0:0) | `1ff63137ff9df1220ca0b7a990ced9d27656c29cf654c524eae9cabb95d211a6` |
 | wpa-gen.sh | `/usr/lib/pf1007/wpa-gen.sh` | 0755 | root:root (0:0) | `a02f17b50a4ffece180794c33bcfa1bda0670707d5194d86639f76c587b79bbe` |
 
 `tests/wpa-gen/frame-current.sh` is a byte copy of the wpa-gen.sh Frame has installed at `/usr/lib/pf1007/wpa-gen.sh` today (sha256 `af49b041d037e6f954bed0b9e880eb2c8097446d88e53799db18c0829575e22a`, from Frame's current SD stage dir). It has no `chosen` support. The older `sdboot/stage2/wpa-gen.sh` (`64d9e0eee4bb781ce6380ef7ffef3c15d2a4a6085d560a5442893989d7f9a1a1`) is not what the frame runs. The chosen= rejection test uses that pin. It is not installed.

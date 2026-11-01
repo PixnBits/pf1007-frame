@@ -57,6 +57,7 @@ const char *pf_exit_line(int code) {
     if (code == PF_EXIT_CONFIG) return "pf1007: config unreadable";
     if (code == PF_EXIT_DISPLAY) return "pf1007: /dev/fb0 unavailable";
     if (code == PF_EXIT_TOUCH) return "pf1007: touch open failed";
+    if (code == PF_EXIT_RUNNING) return "pf1007: another pf1007-ui is running";
     return "pf1007: fatal internal error";
 }
 

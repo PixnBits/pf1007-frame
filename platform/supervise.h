@@ -11,7 +11,9 @@ enum {
     PF_EXIT_CONFIG = 2,
     PF_EXIT_DISPLAY = 3,
     PF_EXIT_TOUCH = 4,
-    PF_EXIT_FATAL = 5
+    PF_EXIT_FATAL = 5,
+    /* Another UI holds the lock, or the lock file cannot be taken. */
+    PF_EXIT_RUNNING = 6
 };
 
 enum {

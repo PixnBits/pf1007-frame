@@ -9,6 +9,7 @@
 #include "render.h"
 #include "ready.h"
 #include "supervise.h"
+#include "single.h"
 #include "config.h"
 #include "src/net/timesync.h"
 #include "src/sources/synology.h"
@@ -185,6 +186,11 @@ int main(int argc, char **argv) {
     if (cli.list) {
         pf_screen_list_print();
         return PF_EXIT_OK;
+    }
+    /* Before the dev hook can point PF_RUN_DIR elsewhere, and before fb or input. */
+    {
+        int locked = pf_single_acquire();
+        if (locked != 0) return locked;
     }
 #ifdef PF_DEV_HOOK
     if (pf_dev_hook_ui_prepare() != 0) {
