@@ -2,6 +2,7 @@
 /* Test harness only. listen() and bind() here are the mock server.
    Production code must not do this. The socket grep skips tests/. */
 #include "mock_net.h"
+#include "tmp_sweep.h"
 
 #include <arpa/inet.h>
 #include <ctype.h>
@@ -40,6 +41,7 @@ struct pf_mock {
     int dns_tcp;
     int sntp_udp;
     int https_fd;
+    volatile int https_hold;
     int dns_port;
     int sntp_port;
     int https_port;
@@ -59,6 +61,7 @@ struct pf_mock {
     int ssl_ready;
 };
 
+/* Listen fds are closed from pf_mock_stop while the server threads poll them. */
 static int mock_stopping(const pf_mock *m) {
     return __atomic_load_n(&m->stop, __ATOMIC_ACQUIRE);
 }
@@ -67,14 +70,21 @@ static void mock_request_stop(pf_mock *m) {
     __atomic_store_n(&m->stop, 1, __ATOMIC_RELEASE);
 }
 
-/* The listen fds are closed from pf_mock_stop while the server threads poll them. */
 static int fd_load(int *fd) {
     return __atomic_load_n(fd, __ATOMIC_ACQUIRE);
+}
+
+static void fd_store(int *fd, int v) {
+    __atomic_store_n(fd, v, __ATOMIC_RELEASE);
 }
 
 static void fd_close(int *fd) {
     int cur = __atomic_exchange_n(fd, -1, __ATOMIC_ACQ_REL);
     if (cur >= 0) close(cur);
+}
+
+static int hold_on(const pf_mock *m) {
+    return __atomic_load_n(&m->https_hold, __ATOMIC_ACQUIRE);
 }
 
 static void note_tid(pf_mock *m) {
@@ -259,6 +269,12 @@ static int dns_answer(const uint8_t *q, int qlen, uint8_t *out, int cap, int *tc
         wr16(out + 6, 1);
         return nlen + 12 + tn;
     }
+    /* No address. A public-looking name still gets the default below, and the
+       client drops loopback for those. nx.test.local is a fast miss. */
+    if (strcmp(name, "nx.test.local") == 0) {
+        wr16(out + 6, 0);
+        return nlen;
+    }
     if (strcmp(name, "hidden.local") == 0 || strcmp(name, "outside.example.com") == 0) {
         if (nlen + 16 > cap) return -1;
         wr16(out + nlen, 0xC00C);
@@ -349,6 +365,7 @@ static void sntp_once(pf_mock *m) {
     if (n < 48) return;
     pthread_mutex_lock(&m->mu);
     opt = m->opt;
+    m->stats.sntp_queries++;
     pthread_mutex_unlock(&m->mu);
     memset(r, 0, sizeof r);
     r[0] = (uint8_t)(0x20 | (opt.sntp_mode & 7));
@@ -573,12 +590,74 @@ static int json_key_str(const char *body, const char *key, char *out, size_t n) 
     return -1;
 }
 
+static int reply(mbedtls_ssl_context *ssl, int status, const char *extra, const void *body, size_t n,
+                 const char *ctype);
+
+static int redir_abs(mbedtls_ssl_context *ssl, int status, const char *scheme, const char *host,
+                     int port, const char *path) {
+    char extra[384];
+    int n = snprintf(extra, sizeof extra, "Location: %s://%s:%d%s\r\n", scheme, host, port, path);
+    if (n < 0 || (size_t)n >= sizeof extra) return -1;
+    return reply(ssl, status, extra, "", 0, "text/plain");
+}
+
+static void note_land(pf_mock *m, const char *method, const char *hdr, const char *body) {
+    size_t n = body ? strlen(body) : 0;
+    pthread_mutex_lock(&m->mu);
+    m->stats.hit_land++;
+    snprintf(m->stats.seen_land_method, sizeof m->stats.seen_land_method, "%s", method ? method : "");
+    m->stats.seen_land_host[0] = 0;
+    if (hdr) hdr_value(hdr, "Host", m->stats.seen_land_host, sizeof m->stats.seen_land_host);
+    if (n < sizeof m->stats.seen_land_body) {
+        if (n) memcpy(m->stats.seen_land_body, body, n);
+        m->stats.seen_land_body[n] = 0;
+        m->stats.seen_land_len = (int)n;
+    } else {
+        m->stats.seen_land_body[0] = 0;
+        m->stats.seen_land_len = -1;
+    }
+    pthread_mutex_unlock(&m->mu);
+}
+
+static int entry_login_path(const char *path, int *marked) {
+    *marked = 0;
+    if (strncmp(path, "/webapi/entry.cgi", 17) != 0) return 0;
+    if (path[17] == 0) return 1;
+    if (path[17] != '?') return 0;
+    *marked = strstr(path, "pf_hop=1") != NULL;
+    return 1;
+}
+
+static time_t g_reply_date;
+
+static void imf_date(time_t t, char *out, size_t n) {
+    struct tm tm;
+    static const char *wd[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+    static const char *mo[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    out[0] = 0;
+    if (!gmtime_r(&t, &tm) || tm.tm_wday < 0 || tm.tm_wday > 6 || tm.tm_mon < 0 || tm.tm_mon > 11)
+        return;
+    snprintf(out, n, "%s, %02d %s %04d %02d:%02d:%02d GMT", wd[tm.tm_wday], tm.tm_mday, mo[tm.tm_mon],
+             tm.tm_year + 1900, tm.tm_hour, tm.tm_min, tm.tm_sec);
+}
+
 static int reply(mbedtls_ssl_context *ssl, int status, const char *extra, const void *body, size_t n, const char *ctype) {
-    char hdr[1024];
+    char hdr[1400];
+    char dated[1200];
+    const char *use = extra ? extra : "";
+    if (g_reply_date > 0) {
+        char d[64];
+        imf_date(g_reply_date, d, sizeof d);
+        if (d[0]) {
+            int dn = snprintf(dated, sizeof dated, "Date: %s\r\n%s", d, use);
+            if (dn > 0 && (size_t)dn < sizeof dated) use = dated;
+        }
+    }
     int h = snprintf(hdr, sizeof hdr,
                      "HTTP/1.1 %d x\r\nContent-Length: %zu\r\nConnection: keep-alive\r\n"
                      "Content-Type: %s\r\n%s\r\n",
-                     status, n, ctype ? ctype : "application/octet-stream", extra ? extra : "");
+                     status, n, ctype ? ctype : "application/octet-stream", use);
     if (h < 0 || (size_t)h >= sizeof hdr) return -1;
     if (ssl_write_full(ssl, hdr, (size_t)h) != 0) return -1;
     if (n && ssl_write_full(ssl, body, n) != 0) return -1;
@@ -590,6 +669,7 @@ static int handle_request(pf_mock *m, mbedtls_ssl_context *ssl, const char *meth
     char cookie[160], sharing[80], expect_pw[300], expect_id[80];
     pthread_mutex_lock(&m->mu);
     opt = m->opt;
+    g_reply_date = opt.http_date;
     pthread_mutex_unlock(&m->mu);
     if (strcmp(path, "/cl-junk") == 0) {
         const char *s = "HTTP/1.1 200 x\r\nContent-Length: 1abc\r\n\r\nZ";
@@ -639,8 +719,144 @@ static int handle_request(pf_mock *m, mbedtls_ssl_context *ssl, const char *meth
         pthread_mutex_unlock(&m->mu);
         return reply(ssl, 302, "Location: https://qc.test.local/redir-done\r\n", "", 0, "text/plain");
     }
+    if (strcmp(path, "/post-land") == 0) {
+        note_land(m, method, hdr, body);
+        return reply(ssl, 200, NULL, "landed", 6, "text/plain");
+    }
+    if (strcmp(path, "/post-forbid") == 0) {
+        pthread_mutex_lock(&m->mu);
+        m->stats.hit_forbid++;
+        pthread_mutex_unlock(&m->mu);
+        return reply(ssl, 200, NULL, "no", 2, "text/plain");
+    }
+    /* relay.test.local resolves and is on the cert. *.quickconnect.to does not:
+       the client drops a loopback answer for a public name. */
+    if (strcmp(path, "/post-307") == 0)
+        return redir_abs(ssl, 307, "https", "relay.test.local", m->https_port, "/post-land");
+    /* Case and one trailing dot of the open host, then a quickconnect.to move. */
+    if (strcmp(path, "/post-qc-case") == 0)
+        return redir_abs(ssl, 307, "https", "Global.QuickConnect.To.", m->https_port,
+                         "/post-qc-move");
+    if (strcmp(path, "/post-qc-case-direct") == 0)
+        return redir_abs(ssl, 307, "https", "Global.QuickConnect.To.", m->https_port,
+                         "/post-direct");
+    if (strcmp(path, "/post-qc-move") == 0)
+        return redir_abs(ssl, 307, "https", "share1.box.quickconnect.to", m->https_port,
+                         "/post-land");
+    if (strcmp(path, "/post-qc-two") == 0)
+        return redir_abs(ssl, 307, "https", "share1.box.quickconnect.to", m->https_port,
+                         "/post-qc-two-b");
+    if (strcmp(path, "/post-qc-two-b") == 0)
+        return redir_abs(ssl, 307, "https", "share1.box2.quickconnect.to", m->https_port,
+                         "/post-forbid");
+    if (strcmp(path, "/post-308") == 0)
+        return redir_abs(ssl, 308, "https", "relay.test.local", m->https_port, "/post-land");
+    if (strcmp(path, "/post-307-http") == 0)
+        return redir_abs(ssl, 307, "http", "relay.test.local", m->https_port, "/post-forbid");
+    if (strcmp(path, "/post-307-off") == 0)
+        return redir_abs(ssl, 307, "https", "relay.test.local", m->https_port, "/post-forbid");
+    if (strcmp(path, "/post-307-evil") == 0)
+        return redir_abs(ssl, 307, "https", "evilquickconnect.to", m->https_port, "/post-forbid");
+    if (strcmp(path, "/post-307-dot") == 0)
+        return redir_abs(ssl, 307, "https", "quickconnect.to.evil.example", m->https_port, "/post-forbid");
+    if (strcmp(path, "/post-direct") == 0)
+        return redir_abs(ssl, 307, "https", "share1.direct.quickconnect.to", m->https_port, "/post-forbid");
+    if (strcmp(path, "/post-other") == 0)
+        return redir_abs(ssl, 307, "https", "other.box.quickconnect.to", m->https_port, "/post-forbid");
+    if (strcmp(path, "/post-back") == 0)
+        return redir_abs(ssl, 307, "https", "qc.test.local", m->https_port, "/post-forbid");
+    if (strcmp(path, "/post-nx") == 0)
+        return redir_abs(ssl, 307, "https", "nx.test.local", m->https_port, "/post-forbid");
+    /* Resolves like any other *.test.local name. Not a certificate SAN. */
+    if (strcmp(path, "/post-nocert") == 0)
+        return redir_abs(ssl, 307, "https", "nocert.test.local", m->https_port, "/post-land");
+    if (strcmp(path, "/post-same") == 0) {
+        char host[256], *colon;
+        if (hdr_value(hdr, "Host", host, sizeof host) != 0 || !host[0])
+            return reply(ssl, 400, NULL, "", 0, "text/plain");
+        colon = strrchr(host, ':');
+        if (colon && colon != host) {
+            const char *hp = colon + 1;
+            int dig = *hp != 0;
+            for (; *hp; hp++)
+                if (*hp < '0' || *hp > '9') dig = 0;
+            if (dig) *colon = 0;
+        }
+        return redir_abs(ssl, 307, "https", host, m->https_port, "/post-land");
+    }
+    if (strcmp(path, "/post-z0443") == 0)
+        return reply(ssl, 307, "Location: https://relay.test.local:0443/x\r\n", "", 0, "text/plain");
+    if (strcmp(path, "/post-z00443") == 0)
+        return reply(ssl, 307, "Location: https://relay.test.local:00443/x\r\n", "", 0, "text/plain");
+    if (strcmp(path, "/post-z0") == 0)
+        return reply(ssl, 307, "Location: https://relay.test.local:0/x\r\n", "", 0, "text/plain");
+    if (strcmp(path, "/post-two-loc") == 0) {
+        char extra[512];
+        int nloc = snprintf(extra, sizeof extra,
+                            "Location: https://relay.test.local:%d/post-land\r\n"
+                            "Location: https://relay.test.local:%d/post-forbid\r\n",
+                            m->https_port, m->https_port);
+        if (nloc < 0 || (size_t)nloc >= sizeof extra) return -1;
+        return reply(ssl, 307, extra, "", 0, "text/plain");
+    }
+    if (strcmp(path, "/post-100-loc") == 0) {
+        char raw[640];
+        int nraw = snprintf(raw, sizeof raw,
+                            "HTTP/1.1 100 Continue\r\n"
+                            "Location: https://relay.test.local:%d/post-forbid\r\n"
+                            "\r\n"
+                            "HTTP/1.1 307 x\r\n"
+                            "Content-Length: 0\r\n"
+                            "Location: https://relay.test.local:%d/post-land\r\n"
+                            "\r\n",
+                            m->https_port, m->https_port);
+        if (nraw < 0 || (size_t)nraw >= sizeof raw) return -1;
+        return ssl_write_full(ssl, raw, (size_t)nraw);
+    }
+    if (strcmp(path, "/hdr-nul") == 0) {
+        static const unsigned char s[] =
+            "HTTP/1.1 200 x\r\nX-Name: a\0b\r\nContent-Length: 2\r\n\r\nOK";
+        return ssl_write_full(ssl, s, sizeof s - 1);
+    }
+    if (strcmp(path, "/post-302") == 0)
+        return reply(ssl, 302, "Location: /post-forbid\r\n", "", 0, "text/plain");
+    if (strcmp(path, "/post-303") == 0)
+        return reply(ssl, 303, "Location: /post-forbid\r\n", "", 0, "text/plain");
+    if (strcmp(path, "/get-cross") == 0)
+        return redir_abs(ssl, 307, "https", "relay.test.local", m->https_port, "/post-forbid");
+    if (strncmp(path, "/r3/", 4) == 0 && path[4] >= '0' && path[4] <= '9') {
+        int idx = atoi(path + 4);
+        char extra[64];
+        pthread_mutex_lock(&m->mu);
+        m->stats.hit_r3++;
+        if (idx >= 3) m->stats.hit_r3_last++;
+        pthread_mutex_unlock(&m->mu);
+        if (idx < 3) {
+            snprintf(extra, sizeof extra, "Location: /r3/%d\r\n", idx + 1);
+            return reply(ssl, 307, extra, "", 0, "text/plain");
+        }
+        return reply(ssl, 200, NULL, "ok", 2, "text/plain");
+    }
+    if (strncmp(path, "/r2/", 4) == 0 && path[4] >= '0' && path[4] <= '9') {
+        int idx = atoi(path + 4);
+        char extra[64];
+        if (idx < 2) {
+            pthread_mutex_lock(&m->mu);
+            m->stats.hit_r2++;
+            pthread_mutex_unlock(&m->mu);
+            snprintf(extra, sizeof extra, "Location: /r2/%d\r\n", idx + 1);
+            return reply(ssl, 307, extra, "", 0, "text/plain");
+        }
+        pthread_mutex_lock(&m->mu);
+        m->stats.hit_r2_last++;
+        pthread_mutex_unlock(&m->mu);
+        note_land(m, method, hdr, body);
+        return reply(ssl, 200, NULL, "ok", 2, "text/plain");
+    }
     if (strcmp(method, "POST") == 0 && strcmp(path, "/Serv.php") == 0) {
-        const char *js = "{\"errno\":0,\"command\":\"get_server_info\",\"server\":{\"relay_region\":\"box\"}}";
+        char js[160];
+        const char *missing =
+            "{\"errno\":4,\"command\":\"get_server_info\",\"errinfo\":\"Service not found.\"}";
         char got_id[80], got_server[80];
         got_id[0] = 0;
         got_server[0] = 0;
@@ -652,6 +868,11 @@ static int handle_request(pf_mock *m, mbedtls_ssl_context *ssl, const char *meth
         if (got_server[0]) snprintf(m->stats.seen_server_id, sizeof m->stats.seen_server_id, "%s", got_server);
         if (got_id[0]) snprintf(m->stats.seen_server_qc, sizeof m->stats.seen_server_qc, "%s", got_id);
         pthread_mutex_unlock(&m->mu);
+        if (strcmp(got_id, "mainapp_https") != 0)
+            return reply(ssl, 200, NULL, missing, strlen(missing), "application/json");
+        snprintf(js, sizeof js,
+                 "{\"errno\":%d,\"command\":\"get_server_info\",\"server\":{\"relay_region\":\"box\"}}",
+                 opt.serv_errno);
         return reply(ssl, 200, NULL, js, strlen(js), "application/json");
     }
     cookie[0] = 0;
@@ -663,12 +884,39 @@ static int handle_request(pf_mock *m, mbedtls_ssl_context *ssl, const char *meth
         snprintf(m->stats.seen_hdr_sharing, sizeof m->stats.seen_hdr_sharing, "%s", sharing);
         pthread_mutex_unlock(&m->mu);
     }
-    if (strcmp(method, "POST") == 0 && strcmp(path, "/webapi/entry.cgi") == 0 && body && strstr(body, "method=login")) {
+    {
+        int marked = 0;
+        if (strcmp(method, "POST") == 0 && body && strstr(body, "method=login") &&
+            entry_login_path(path, &marked)) {
         int ok_pw, ok_id;
         char sidhdr[256];
         char got_share[80];
         const char *bad = "{\"success\":false,\"error\":{\"code\":1001}}";
         const char *ok = "{\"success\":true}";
+        /* Same host. relay.test.local is not under quickconnect.to. */
+        if (!marked && !opt.login_redirect_off) {
+            char host[256], extra[512], *colon;
+            int nloc;
+            if (hdr_value(hdr, "Host", host, sizeof host) != 0 || !host[0])
+                return reply(ssl, 400, NULL, "", 0, "text/plain");
+            colon = strrchr(host, ':');
+            if (colon && colon != host) {
+                const char *p = colon + 1;
+                int dig = *p != 0;
+                for (; *p; p++)
+                    if (*p < '0' || *p > '9') dig = 0;
+                if (dig) *colon = 0;
+            }
+            nloc = snprintf(extra, sizeof extra,
+                            "Location: https://%s:%d/webapi/entry.cgi?pf_hop=1\r\n",
+                            host, m->https_port);
+            if (nloc < 0 || (size_t)nloc >= sizeof extra)
+                return reply(ssl, 500, NULL, "", 0, "text/plain");
+            pthread_mutex_lock(&m->mu);
+            m->stats.login_redirects++;
+            pthread_mutex_unlock(&m->mu);
+            return reply(ssl, 307, extra, "", 0, "text/plain");
+        }
         got_share[0] = 0;
         snprintf(expect_pw, sizeof expect_pw, "\"%s\"", opt.password ? opt.password : "");
         snprintf(expect_id, sizeof expect_id, "\"%s\"", opt.sharing_id ? opt.sharing_id : "");
@@ -694,6 +942,7 @@ static int handle_request(pf_mock *m, mbedtls_ssl_context *ssl, const char *meth
         }
         snprintf(sidhdr, sizeof sidhdr, "Set-Cookie: sharing_sid=%s; Path=/; HttpOnly\r\n", opt.sid ? opt.sid : "");
         return reply(ssl, 200, sidhdr, ok, strlen(ok), "application/json");
+        }
     }
     if (strcmp(method, "POST") == 0 && body && strstr(body, "method=list")) {
         int offset = 0, emitted = 0, produced = 0, id, left;
@@ -908,6 +1157,10 @@ static void *https_thread(void *arg) {
         struct sockaddr_in in;
         socklen_t sl = sizeof in;
         int fd, listen_fd;
+        if (hold_on(m)) {
+            poll(NULL, 0, 100);
+            continue;
+        }
         listen_fd = fd_load(&m->https_fd);
         if (listen_fd < 0) break;
         p.fd = listen_fd;
@@ -949,13 +1202,17 @@ static int write_custom_certs(FILE *f, const pf_mock *m) {
         if (fmt_utc(m->opt.leaf_not_after, leaf_na_buf, sizeof leaf_na_buf) != 0) return -1;
         leaf_na = leaf_na_buf;
     }
+    /* Fixed window. req -x509 -days stamps notBefore from the wall clock, and
+       mbedtls checks that against the fake clock (PF_SOURCE_DATE_EPOCH + offset). */
     if (fputs(
             "set -eu\n"
             "openssl ecparam -name prime256v1 -genkey -noout -out ca.key\n"
-            "openssl req -new -x509 -key ca.key -sha256 -days 3650 -subj /CN=pf1007-test-ca "
+            "openssl req -new -x509 -key ca.key -sha256 -subj /CN=pf1007-test-ca "
+            "-not_before 20000101000000Z -not_after 20991231235959Z "
             "-addext basicConstraints=critical,CA:TRUE -out ca.crt\n"
             "openssl ecparam -name prime256v1 -genkey -noout -out other.key\n"
-            "openssl req -new -x509 -key other.key -sha256 -days 3650 -subj /CN=pf1007-other-ca "
+            "openssl req -new -x509 -key other.key -sha256 -subj /CN=pf1007-other-ca "
+            "-not_before 20000101000000Z -not_after 20991231235959Z "
             "-addext basicConstraints=critical,CA:TRUE -out other.crt\n"
             "openssl ecparam -name prime256v1 -genkey -noout -out good.key\n"
             "openssl req -new -key good.key -subj /CN=qc.test.local "
@@ -1016,13 +1273,17 @@ static int make_certs(pf_mock *m) {
     char cmd[700];
     int custom = m->opt.leaf_not_before || m->opt.leaf_not_after || m->opt.mid_not_before ||
                  m->opt.extra_not_before;
+    /* Fixed window. req -x509 -days stamps notBefore from the wall clock, and
+       mbedtls checks that against the fake clock (PF_SOURCE_DATE_EPOCH + offset). */
     const char *sh =
         "set -eu\n"
         "openssl ecparam -name prime256v1 -genkey -noout -out ca.key\n"
-        "openssl req -new -x509 -key ca.key -sha256 -days 3650 -subj /CN=pf1007-test-ca "
+        "openssl req -new -x509 -key ca.key -sha256 -subj /CN=pf1007-test-ca "
+        "-not_before 20000101000000Z -not_after 20991231235959Z "
         "-addext basicConstraints=critical,CA:TRUE -out ca.crt\n"
         "openssl ecparam -name prime256v1 -genkey -noout -out other.key\n"
-        "openssl req -new -x509 -key other.key -sha256 -days 3650 -subj /CN=pf1007-other-ca "
+        "openssl req -new -x509 -key other.key -sha256 -subj /CN=pf1007-other-ca "
+        "-not_before 20000101000000Z -not_after 20991231235959Z "
         "-addext basicConstraints=critical,CA:TRUE -out other.crt\n"
         "openssl ecparam -name prime256v1 -genkey -noout -out good.key\n"
         "openssl req -new -key good.key -subj /CN=qc.test.local "
@@ -1055,6 +1316,7 @@ static int make_certs(pf_mock *m) {
         if (fclose(cf) != 0) return -1;
     }
     snprintf(cmd, sizeof cmd, "cd '%s' && sh mkcert.sh >/tmp/pf1007-mock-openssl.log 2>&1", m->dir);
+    pf_tmp_note("/tmp/pf1007-mock-openssl.log");
     if (system(cmd) != 0) return -1;
     snprintf(m->ca_path, sizeof m->ca_path, "%s/ca.crt", m->dir);
     snprintf(m->wrong_ca, sizeof m->wrong_ca, "%s/other.crt", m->dir);
@@ -1155,18 +1417,19 @@ int pf_mock_start(pf_mock **out, const char *dir, const pf_mock_opt *opt) {
         return -1;
     }
     m->ssl_ready = 1;
-    m->dns_udp = bind_udp(0, &m->dns_port);
-    m->dns_tcp = bind_tcp(m->dns_port);
-    m->sntp_udp = bind_udp(0, &m->sntp_port);
-    m->https_fd = bind_tcp(0);
-    if (m->dns_udp < 0 || m->dns_tcp < 0 || m->sntp_udp < 0 || m->https_fd < 0) {
+    fd_store(&m->dns_udp, bind_udp(0, &m->dns_port));
+    fd_store(&m->dns_tcp, bind_tcp(m->dns_port));
+    fd_store(&m->sntp_udp, bind_udp(0, &m->sntp_port));
+    fd_store(&m->https_fd, bind_tcp(0));
+    if (fd_load(&m->dns_udp) < 0 || fd_load(&m->dns_tcp) < 0 || fd_load(&m->sntp_udp) < 0 ||
+        fd_load(&m->https_fd) < 0) {
         pf_mock_stop(m);
         return -1;
     }
     {
         struct sockaddr_in in;
         socklen_t sl = sizeof in;
-        if (getsockname(m->https_fd, (struct sockaddr *)&in, &sl) != 0) {
+        if (getsockname(fd_load(&m->https_fd), (struct sockaddr *)&in, &sl) != 0) {
             pf_mock_stop(m);
             return -1;
         }
@@ -1222,6 +1485,11 @@ void pf_mock_use_cert(pf_mock *m, int which) {
     pthread_mutex_lock(&m->mu);
     m->cert_which = which;
     pthread_mutex_unlock(&m->mu);
+}
+
+void pf_mock_https_hold(pf_mock *m, int hold) {
+    if (!m) return;
+    __atomic_store_n(&m->https_hold, hold ? 1 : 0, __ATOMIC_RELEASE);
 }
 
 int pf_mock_https_port(const pf_mock *m) { return m ? m->https_port : 0; }

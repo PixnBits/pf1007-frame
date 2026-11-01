@@ -44,11 +44,33 @@ be_status_t be_wifi_connect(const char *ssid, const char *password) {
     return BE_NOT_IMPLEMENTED;
 }
 
+be_status_t be_wifi_connect_saved(const char *ssid) {
+    (void)ssid;
+    return BE_NOT_IMPLEMENTED;
+}
+
 be_status_t be_wifi_status(int *connected, char *ssid, size_t n) {
     if (connected) *connected = 0;
     if (ssid && n) ssid[0] = 0;
     return BE_NOT_IMPLEMENTED;
 }
+
+int be_wifi_joined(const char *ssid) {
+    (void)ssid;
+    return 0;
+}
+
+int be_wifi_saved(const char *ssid) {
+    (void)ssid;
+    return 0;
+}
+
+int be_wifi_last_mismatch(char *buf, size_t n) {
+    if (buf && n) buf[0] = 0;
+    return -1;
+}
+
+void be_wifi_refresh(void) {}
 
 be_status_t be_sources_list(be_source_t *out, int cap, int *n) {
     if (pf_store_sources(out, cap, n) != 0) return BE_ERR;
@@ -135,6 +157,29 @@ void be_source_script_photos(const char *id, int n) {
     (void)id;
     (void)n;
 }
+
+void be_source_link_facts(be_link_facts_t *out) {
+    if (!out) return;
+    memset(out, 0, sizeof *out);
+    out->photos = -1;
+}
+
+void be_source_script_facts(const char *host, const char *album, int photos,
+                            const char *presented, const char *pinned) {
+    (void)host;
+    (void)album;
+    (void)photos;
+    (void)presented;
+    (void)pinned;
+}
+
+void be_source_script_full(const char *id, int on_frame, int total) {
+    (void)id;
+    (void)on_frame;
+    (void)total;
+}
+
+void be_wifi_script_connect(int st) { (void)st; }
 
 void be_source_test_use_live(int on) { (void)on; }
 

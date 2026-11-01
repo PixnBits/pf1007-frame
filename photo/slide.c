@@ -1394,16 +1394,8 @@ uint32_t pf_slide_next_ms(const pf_slide_t *s, int64_t now) {
     w = sooner_at(w, s->chip_until, now);
     w = sooner_at(w, s->pause_until, now);
     w = sooner_at(w, s->sample_until, now);
-    if (s->wifi_lost_at >= 0) {
-        int64_t start = s->wifi_lost_at + 120000;
-        int64_t end = start + 10000;
-        if (now < start) w = sooner_at(w, start, now);
-        else if (now < end) w = sooner_at(w, end, now);
-    }
-    if (s->sync_bad_since >= 0 && now < s->sync_bad_since + 10000)
-        w = sooner_at(w, s->sync_bad_since + 10000, now);
-    if (s->sync_chip_at >= 0 && now < s->sync_chip_at + 10000)
-        w = sooner_at(w, s->sync_chip_at + 10000, now);
+    /* 20w and 20s stay up for the whole outage. They have no hide deadline.
+       The 10 s chip is only "Can't show some photos" (chip_until). */
     if (s->pending_id >= 0) {
         /* Chip at +300, then the 5 s timeout. Never stay at 0 after the chip:
            a stuck 0 re-arms timerfd immediately and starves the decoder. */
@@ -1485,12 +1477,9 @@ pf_slide_view_t pf_slide_view(const pf_slide_t *s, int64_t now) {
     if (!s || s->n <= 0) return PF_VIEW_EMPTY;
     if (bar_showing(s, now)) return PF_VIEW_BAR;
     if (pf_slide_loading(s, now)) return PF_VIEW_LOADING;
-    if (s->wifi_lost_at >= 0) {
-        int64_t start = s->wifi_lost_at + 120000;
-        if (now >= start && now < start + 10000) return PF_VIEW_WIFI;
-    }
-    if (s->sync_bad_since >= 0 && now < s->sync_bad_since + 10000) return PF_VIEW_SYNC;
-    if (s->sync_chip_at >= 0 && now < s->sync_chip_at + 10000) return PF_VIEW_SYNC;
+    /* Wi-Fi outranks a sync problem for the whole outage. */
+    if (s->wifi_lost_at >= 0) return PF_VIEW_WIFI;
+    if (s->sync_bad_since >= 0 || s->sync_problem) return PF_VIEW_SYNC;
     if (s->chip_until > now) return PF_VIEW_FAIL;
     if (photo_is_sample(s, shown_id(s)) && s->sample_until > now) return PF_VIEW_SAMPLE;
     /* 20p is a 10 s chip. The paused flag still blocks auto-advance after it hides. */
@@ -1508,7 +1497,8 @@ const char *pf_slide_screen(const pf_slide_t *s, int64_t now) {
     case PF_VIEW_BAR:
         if (pf_slide_loading(s, now) && !photo_is_sample(s, shown_id(s)))
             return "20l-bar";
-        if (photo_is_sample(s, shown_id(s))) return "20x-sample-photos-bar";
+        /* Centre tap shows the 20t controls band, including on a sample.
+           20x-sample-photos-bar remains the screenshot layout. */
         return "20t-tap-controls";
     case PF_VIEW_LOADING: return "20l-loading";
     case PF_VIEW_WIFI: return "20w-no-wifi";

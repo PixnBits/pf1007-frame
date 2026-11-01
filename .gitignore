@@ -3,3 +3,5 @@ build/
 *.o
 *.d
 *.obj
+tools/frame/tests/wpa-gen/bb/
+tools/frame/tests/wpa-gen/results.txt

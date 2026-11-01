@@ -8,6 +8,7 @@
 #include "tls.h"
 
 #include <stdint.h>
+#include <time.h>
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <errno.h>
@@ -27,6 +28,8 @@ struct pf_https {
     pf_https_cfg cfg;
     pf_dns_cfg dns;
     char host[256];
+    char orig_host[256]; /* host at open; restored if the moving request fails */
+    int cross_moves;     /* cross-host changes committed on this handle */
     int fd;
     pf_tls *tls;
     int64_t deadline;
@@ -216,6 +219,8 @@ int pf_https_open(pf_https **out, const pf_https_cfg *cfg) {
     c->cfg = *cfg;
     c->fd = -1;
     snprintf(c->host, sizeof c->host, "%s", cfg->host);
+    snprintf(c->orig_host, sizeof c->orig_host, "%s", cfg->host);
+    c->cross_moves = 0;
     c->cfg.host = c->host;
     if (cfg->dns) c->dns = *cfg->dns;
     c->cfg.dns = &c->dns;
@@ -262,6 +267,8 @@ static int read_line(pf_https *c, char *buf, size_t n) {
             buf[i] = 0;
             return PF_HTTP_OK;
         }
+        /* A NUL would end the C string and hide the rest of the line. */
+        if (ch == '\0') return PF_HTTP_PROTO;
         buf[i++] = ch;
     }
     return PF_HTTP_PROTO;
@@ -393,18 +400,59 @@ static int printable_ascii(const char *s) {
     return 1;
 }
 
-/* 0 keep path (relative). 1 absolute same host. -1 refuse. */
-int pf_http_redirect_path(const char *loc, const char *host, int port, char *path, size_t path_n) {
-    const char *p, *slash, *colon, *pathpart;
-    char hbuf[256];
-    int lport = 443;
-    size_t hlen, plen;
-    if (!loc || !path || path_n < 2 || !host || !host[0]) return -1;
+static int ldh_hostname(const char *s) {
+    size_t i, n, lab = 0;
+    int start = 1;
+    if (!s || !s[0]) return 0;
+    n = strlen(s);
+    if (n > 253) return 0;
+    for (i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == '.') {
+            if (lab == 0 || s[i - 1] == '-') return 0;
+            lab = 0;
+            start = 1;
+            continue;
+        }
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '-'))
+            return 0;
+        if (start && c == '-') return 0;
+        start = 0;
+        if (++lab > 63) return 0;
+    }
+    return lab > 0 && s[n - 1] != '-';
+}
+
+/* 1 when a and b are the same DNS name. ASCII case only. One trailing
+   dot does not differ. Same rule as the DNS name compare. */
+static int host_same(const char *a, const char *b) {
+    size_t i;
+    if (!a || !b) return 0;
+    for (i = 0;; i++) {
+        unsigned char ca = (unsigned char)a[i];
+        unsigned char cb = (unsigned char)b[i];
+        if (ca == '.' && a[i + 1] == 0) ca = 0;
+        if (cb == '.' && b[i + 1] == 0) cb = 0;
+        if (ca >= 'A' && ca <= 'Z') ca = (unsigned char)(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z') cb = (unsigned char)(cb - 'A' + 'a');
+        if (ca != cb) return 0;
+        if (ca == 0) return 1;
+    }
+}
+
+/* 0 relative (*path_in_loc is loc). 1 absolute https. -1 refuse.
+   On 1, host_out and port_out are set. *path_in_loc NULL means "/". */
+static int split_location(const char *loc, char *host_out, size_t host_n, int *port_out,
+                          const char **path_in_loc) {
+    const char *p, *slash, *colon;
+    size_t hlen;
+    int lport;
+    if (!loc || !host_out || host_n < 2 || !port_out || !path_in_loc) return -1;
     if (!printable_ascii(loc)) return -1;
     if (loc[0] == '/') {
         if (loc[1] == '/') return -1;
-        if (strlen(loc) + 1 > path_n) return -1;
-        memcpy(path, loc, strlen(loc) + 1);
+        *path_in_loc = loc;
         return 0;
     }
     if (strncmp(loc, "https://", 8) != 0) return -1;
@@ -427,6 +475,8 @@ int pf_http_redirect_path(const char *loc, const char *host, int port, char *pat
         unsigned portv = 0;
         int digits = 0;
         hlen = (size_t)(colon - p);
+        /* ":0443" and ":0" are not the same port as 443. No leading zero. */
+        if (colon + 1 >= slash || colon[1] == '0') return -1;
         for (d = colon + 1; d < slash; d++) {
             if (*d < '0' || *d > '9') return -1;
             digits++;
@@ -440,15 +490,119 @@ int pf_http_redirect_path(const char *loc, const char *host, int port, char *pat
         hlen = (size_t)(slash - p);
         lport = 443;
     }
-    if (hlen == 0 || hlen >= sizeof hbuf) return -1;
-    memcpy(hbuf, p, hlen);
-    hbuf[hlen] = 0;
-    if (strcmp(hbuf, host) != 0 || lport != port) return -1;
-    pathpart = (*slash == '/') ? slash : "/";
-    plen = strlen(pathpart);
-    if (plen + 1 > path_n) return -1;
-    memcpy(path, pathpart, plen + 1);
+    if (hlen == 0 || hlen + 1 > host_n) return -1;
+    memcpy(host_out, p, hlen);
+    host_out[hlen] = 0;
+    *port_out = lport;
+    *path_in_loc = (*slash == '/') ? slash : NULL;
     return 1;
+}
+
+static int copy_loc_path(const char *pathpart, char *path, size_t path_n) {
+    const char *src = pathpart ? pathpart : "/";
+    size_t plen = strlen(src);
+    if (!path || plen + 1 > path_n) return -1;
+    memcpy(path, src, plen + 1);
+    return 0;
+}
+
+static int date_leap(int y) {
+    return (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0);
+}
+
+static int date_month_days(int y, int m) {
+    static const int d[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    if (m == 2 && date_leap(y)) return 29;
+    return d[m - 1];
+}
+
+/* Days from 1970-01-01. y is the full year, m is 1-12. */
+static int date_ymd_ok(int y, int m, int d, int *wday) {
+    static const int mdays_before[12] = {0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334};
+    int64_t days;
+    int yy, i;
+    if (y < 1970 || y > 9999 || m < 1 || m > 12 || d < 1 || d > date_month_days(y, m)) return -1;
+    days = 0;
+    for (yy = 1970; yy < y; yy++) days += date_leap(yy) ? 366 : 365;
+    days += mdays_before[m - 1];
+    if (m > 2 && date_leap(y)) days += 1;
+    days += d - 1;
+    i = (int)((days + 4) % 7); /* 1970-01-01 was Thursday. */
+    if (i < 0) i += 7;
+    *wday = i;
+    return 0;
+}
+
+static int two_digits(const char *s) {
+    if (s[0] < '0' || s[0] > '9' || s[1] < '0' || s[1] > '9') return -1;
+    return (s[0] - '0') * 10 + (s[1] - '0');
+}
+
+static int four_digits(const char *s) {
+    int i, v = 0;
+    for (i = 0; i < 4; i++) {
+        if (s[i] < '0' || s[i] > '9') return -1;
+        v = v * 10 + (s[i] - '0');
+    }
+    return v;
+}
+
+int pf_http_parse_date(const char *val, time_t *out) {
+    static const char *wd[7] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+    static const char *mo[12] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                  "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    int day, year, hour, min, sec, month = -1, wday = -1, i;
+    int64_t days, unix_s;
+    if (out) *out = 0;
+    if (!val || !out) return -1;
+    if (strlen(val) != 29) return -1;
+    if (val[3] != ',' || val[4] != ' ' || val[7] != ' ' || val[11] != ' ' || val[16] != ' ')
+        return -1;
+    if (val[19] != ':' || val[22] != ':' || val[25] != ' ') return -1;
+    if (memcmp(val + 26, "GMT", 3) != 0) return -1;
+    day = two_digits(val + 5);
+    year = four_digits(val + 12);
+    hour = two_digits(val + 17);
+    min = two_digits(val + 20);
+    sec = two_digits(val + 23);
+    if (day < 0 || year < 0 || hour < 0 || min < 0 || sec < 0) return -1;
+    if (hour > 23 || min > 59 || sec > 59) return -1;
+    for (i = 0; i < 12; i++) {
+        if (memcmp(val + 8, mo[i], 3) == 0) month = i + 1;
+    }
+    if (month < 0) return -1;
+    if (date_ymd_ok(year, month, day, &wday) != 0) return -1;
+    for (i = 0; i < 7; i++) {
+        if (memcmp(val, wd[i], 3) == 0 && i == wday) break;
+    }
+    if (i == 7) return -1;
+    days = 0;
+    {
+        int yy;
+        static const int before[12] = {0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334};
+        for (yy = 1970; yy < year; yy++) days += date_leap(yy) ? 366 : 365;
+        days += before[month - 1];
+        if (month > 2 && date_leap(year)) days += 1;
+        days += day - 1;
+    }
+    unix_s = days * 86400 + (int64_t)hour * 3600 + (int64_t)min * 60 + sec;
+    if (unix_s < 0 || unix_s > (int64_t)2147483647) return -1;
+    *out = (time_t)unix_s;
+    return 0;
+}
+
+/* 0 keep path (relative). 1 absolute same host. -1 refuse. */
+int pf_http_redirect_path(const char *loc, const char *host, int port, char *path, size_t path_n) {
+    char hbuf[256];
+    const char *pathpart = NULL;
+    int lport = 0;
+    int k;
+    if (!path || path_n < 2 || !host || !host[0]) return -1;
+    k = split_location(loc, hbuf, sizeof hbuf, &lport, &pathpart);
+    if (k < 0) return -1;
+    if (k == 1 && (strcmp(hbuf, host) != 0 || lport != port)) return -1;
+    if (copy_loc_path(pathpart, path, path_n) != 0) return -1;
+    return k;
 }
 
 static int exchange_once2(pf_https *c, const pf_http_req *req, pf_http_resp *resp,
@@ -456,7 +610,7 @@ static int exchange_once2(pf_https *c, const pf_http_req *req, pf_http_resp *res
     char hdr[HDR_CAP];
     char line[1024];
     int n, r, status = 0, interim, rc;
-    int have_len = 0, chunked = 0, bad_loc = 0;
+    int have_len = 0, chunked = 0, bad_loc = 0, n_loc = 0, n_date = 0;
     size_t content_len = 0;
     size_t cap;
     char hostbuf[320];
@@ -525,7 +679,10 @@ static int exchange_once2(pf_https *c, const pf_http_req *req, pf_http_resp *res
         chunked = 0;
         content_len = 0;
         bad_loc = 0;
+        n_loc = 0;
+        n_date = 0;
         status = 0;
+        resp->date_unix = 0;
         r = read_line(c, line, sizeof line);
         if (r != PF_HTTP_OK) {
             rc = r;
@@ -580,10 +737,29 @@ static int exchange_once2(pf_https *c, const pf_http_req *req, pf_http_resp *res
                 if (strcasestr(val, "chunked")) chunked = 1;
             } else if (header_is(line, "Connection", &val)) {
                 if (strcasestr(val, "close")) *close_after = 1;
-            } else if (header_is(line, "Location", &val) && location && location_n) {
-                size_t ln = strlen(val);
-                if (ln + 1 > location_n || !printable_ascii(val)) bad_loc = 1;
-                else memcpy(location, val, ln + 1);
+            } else if (header_is(line, "Date", &val)) {
+                time_t parsed = 0;
+                if (n_date) {
+                    rc = PF_HTTP_PROTO;
+                    goto out;
+                }
+                n_date++;
+                if (pf_http_parse_date(val, &parsed) == 0) resp->date_unix = parsed;
+                else resp->date_unix = 0;
+            } else if (header_is(line, "Location", &val)) {
+                size_t ln;
+                /* Two Location headers is a protocol error. Last does not win.
+                   The count is per response; the loop resets it after a 1xx. */
+                n_loc++;
+                if (n_loc > 1) {
+                    rc = PF_HTTP_PROTO;
+                    goto out;
+                }
+                ln = strlen(val);
+                if (location && location_n) {
+                    if (ln + 1 > location_n || !printable_ascii(val)) bad_loc = 1;
+                    else memcpy(location, val, ln + 1);
+                }
             }
         }
         if (status >= 100 && status <= 199) {
@@ -594,6 +770,7 @@ static int exchange_once2(pf_https *c, const pf_http_req *req, pf_http_resp *res
             if (location && location_n) location[0] = 0;
             resp->status = 0;
             resp->content_type[0] = 0;
+            resp->date_unix = 0;
             continue;
         }
         break;
@@ -633,10 +810,21 @@ out:
     return rc;
 }
 
+/* Close first. A failed move puts the handle back on the open host and
+   leaves cross_moves spent. A failure that did not move only closes. */
+static int fail_request(pf_https *c, int moved, int rc) {
+    close_conn(c);
+    if (moved) {
+        pf_wipe(c->host, sizeof c->host);
+        memcpy(c->host, c->orig_host, strlen(c->orig_host) + 1);
+    }
+    return rc;
+}
+
 int pf_https_request(pf_https *c, const pf_http_req *req, pf_http_resp *resp) {
     char path[1024];
     char location[1024];
-    int hop, port;
+    int hop, port, moved = 0;
     if (!c || !req || !resp || !req->method || !req->path || req->path[0] != '/') return PF_HTTP_PROTO;
     memset(resp, 0, sizeof *resp);
     if (!pf_clock_ready()) return PF_HTTP_CLOCK;
@@ -651,47 +839,92 @@ int pf_https_request(pf_https *c, const pf_http_req *req, pf_http_resp *resp) {
         one.path = path;
         if (!c->alive) {
             r = dial(c);
-            if (r != PF_HTTP_OK) return r;
+            if (r != PF_HTTP_OK) return fail_request(c, moved, r);
         }
         resp->body_len = 0;
         resp->status = 0;
         resp->content_type[0] = 0;
         location[0] = 0;
         r = exchange_once2(c, &one, resp, &close_after, location, sizeof location);
-        if (r != PF_HTTP_OK) {
-            close_conn(c);
-            return r;
-        }
+        if (r != PF_HTTP_OK) return fail_request(c, moved, r);
         if (close_after) close_conn(c);
         if (resp->status < 300 || resp->status > 399) return PF_HTTP_OK;
         if (strcmp(req->method, "GET") != 0) {
-            pf_logf("http redirect refused for %s", req->method);
-            close_conn(c);
-            return PF_HTTP_REDIRECT;
+            char nhost[256];
+            const char *pathpart = NULL;
+            int nport = 0, kind = -1, cross = 0, prc = 0;
+            nhost[0] = 0;
+            if (resp->status != 307 && resp->status != 308) {
+                pf_logf("http redirect refused for %s", req->method);
+                prc = PF_HTTP_REDIRECT;
+            } else if (hop == 2) {
+                /* Hops 0 and 1 may follow. A redirect on hop 2 is the third. */
+                pf_logf("http redirect cap");
+                prc = PF_HTTP_REDIRECT;
+            } else {
+                kind = split_location(location, nhost, sizeof nhost, &nport, &pathpart);
+                if (kind < 0 || (kind == 1 && nport != port)) {
+                    pf_logf("http redirect refused");
+                    prc = PF_HTTP_REDIRECT;
+                } else if (kind == 1 && !host_same(nhost, c->host) &&
+                           (c->cross_moves >= 1 || !ldh_hostname(nhost) ||
+                            !c->cfg.redirect_host_ok ||
+                            c->cfg.redirect_host_ok(nhost, c->cfg.redirect_ctx) != 1 ||
+                            strlen(nhost) + 1 > sizeof c->host)) {
+                    /* Policy and the one-move cap, before any dial.
+                       Case and one trailing dot are the same host. */
+                    pf_logf("http redirect refused");
+                    prc = PF_HTTP_REDIRECT;
+                } else if (copy_loc_path(pathpart, path, sizeof path) != 0) {
+                    pf_logf("http redirect refused");
+                    prc = PF_HTTP_REDIRECT;
+                } else if (kind == 1 && !host_same(nhost, c->host)) {
+                    cross = 1;
+                }
+            }
+            if (prc) {
+                pf_wipe(nhost, sizeof nhost);
+                return fail_request(c, moved, prc);
+            }
+            if (cross) {
+                close_conn(c);
+                pf_wipe(c->host, sizeof c->host);
+                memcpy(c->host, nhost, strlen(nhost) + 1);
+                c->cross_moves++;
+                moved = 1;
+            }
+            pf_wipe(nhost, sizeof nhost);
+            resp->body_len = 0;
+            if (req->out_file) {
+                rewind(req->out_file);
+                if (ftruncate(fileno(req->out_file), 0) != 0)
+                    return fail_request(c, moved, PF_HTTP_IO);
+            }
+            continue;
         }
         if (hop == 3) {
             pf_logf("http redirect cap");
-            close_conn(c);
-            return PF_HTTP_REDIRECT;
+            return fail_request(c, moved, PF_HTTP_REDIRECT);
         }
         if (pf_http_redirect_path(location, c->host, port, path, sizeof path) < 0) {
             pf_logf("http redirect refused");
-            close_conn(c);
-            return PF_HTTP_REDIRECT;
+            return fail_request(c, moved, PF_HTTP_REDIRECT);
         }
         /* A redirect drops any previous body. The caller sees the final response. */
         resp->body_len = 0;
         if (req->out_file) {
             rewind(req->out_file);
-            if (ftruncate(fileno(req->out_file), 0) != 0) return PF_HTTP_IO;
+            if (ftruncate(fileno(req->out_file), 0) != 0)
+                return fail_request(c, moved, PF_HTTP_IO);
         }
     }
-    return PF_HTTP_REDIRECT;
+    return fail_request(c, moved, PF_HTTP_REDIRECT);
 }
 
 void pf_https_close(pf_https *c) {
     if (!c) return;
     close_conn(c);
     pf_wipe(c->host, sizeof c->host);
+    pf_wipe(c->orig_host, sizeof c->orig_host);
     free(c);
 }

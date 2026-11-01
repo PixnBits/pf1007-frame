@@ -3,6 +3,7 @@
 
 #include "clock.h"
 #include "log.h"
+#include "netup.h"
 #include "timepol.h"
 #include "udp_ephemeral.h"
 
@@ -87,6 +88,45 @@ static int one_addr(const pf_dns_addr *a, int port, int timeout_ms, time_t *out)
     return PF_SNTP_OK;
 }
 
+int pf_time_apply_sample(time_t unix_s, time_t *stepped_to) {
+    time_t now, floor = 0, upper;
+    long long skew;
+    if (stepped_to) *stepped_to = 0;
+    upper = (time_t)PF_SOURCE_DATE_EPOCH + (time_t)PF_TIME_HORIZON;
+    if (unix_s < (time_t)PF_SOURCE_DATE_EPOCH || unix_s > upper) return PF_SNTP_IMPLAUSIBLE;
+    now = pf_clock_now();
+    if (pf_time_floor_read(&floor) != 0) return PF_SNTP_FAIL;
+    if (pf_time_policy(now, unix_s, floor, (time_t)PF_SOURCE_DATE_EPOCH) != PF_TIME_OK)
+        return PF_SNTP_IMPLAUSIBLE;
+    skew = (long long)unix_s - (long long)now;
+    if (skew < 0) skew = -skew;
+    if (skew <= 1 && pf_clock_ready()) {
+        if (stepped_to) *stepped_to = now;
+        return PF_SNTP_UNCHANGED;
+    }
+    if (pf_clock_set(unix_s) != 0) return PF_SNTP_DENIED;
+    /* Pending only. A later verified handshake clears this. This sample
+       is not the floor, and one sample does not confirm itself. */
+    pf_time_pending_store(unix_s);
+    if (stepped_to) *stepped_to = unix_s;
+    return PF_SNTP_OK;
+}
+
+static int take_samples(const pf_dns_addr *a, int port, int timeout, int repeats,
+                        time_t *samples, int *n_samples, int *last, int (*cancel)(void)) {
+    int q;
+    int nrep = repeats > 1 ? repeats : 1;
+    if (nrep > 3) nrep = 3;
+    for (q = 0; q < nrep && *n_samples < 3; q++) {
+        time_t sample = 0;
+        if (cancel && cancel()) return -1;
+        *last = one_addr(a, port, timeout, &sample);
+        if (*last != PF_SNTP_OK) return 0;
+        samples[(*n_samples)++] = sample;
+    }
+    return 0;
+}
+
 int pf_sntp_sync(const pf_sntp_cfg *cfg, time_t *stepped_to) {
     static const char *k_pool[3] = {
         "0.pool.ntp.org", "1.pool.ntp.org", "2.pool.ntp.org"
@@ -94,26 +134,38 @@ int pf_sntp_sync(const pf_sntp_cfg *cfg, time_t *stepped_to) {
     time_t samples[3];
     int n_samples = 0;
     int n_hosts, h, port, timeout, last = PF_SNTP_FAIL;
-    time_t target = 0, now, floor = 0;
-    long long skew;
-    int cluster;
+    time_t target = 0;
+    int cluster, per = 1;
     if (stepped_to) *stepped_to = 0;
     n_hosts = (cfg && cfg->n_hosts > 0) ? cfg->n_hosts : 0;
     if (n_hosts > 3) n_hosts = 3;
     port = (cfg && cfg->port > 0) ? cfg->port : 123;
     timeout = (cfg && cfg->timeout_ms > 0) ? cfg->timeout_ms : 2000;
     if (n_hosts == 0) n_hosts = 3;
+    if (n_hosts == 1 && cfg && cfg->repeats > 1) per = cfg->repeats;
     for (h = 0; h < n_hosts && n_samples < 3; h++) {
         const char *host;
         pf_dns_cfg dns;
         pf_dns_addr addrs[4];
-        int an = 0, i, st, took = 0;
+        unsigned char lit[4];
+        int an = 0, i, st, before;
         if (cfg && cfg->n_hosts > 0)
             host = (cfg->hosts[h] && cfg->hosts[h][0]) ? cfg->hosts[h] : NULL;
         else
             host = k_pool[h];
         if (!host) continue;
         if (cfg && cfg->cancel && cfg->cancel()) return PF_SNTP_FAIL;
+        if (pf_net_ipv4_literal(host, lit)) {
+            pf_dns_addr one;
+            memset(&one, 0, sizeof one);
+            one.family = AF_INET;
+            memcpy(one.addr, lit, 4);
+            one.addr_len = 4;
+            if (take_samples(&one, port, timeout, per, samples, &n_samples, &last,
+                             cfg ? cfg->cancel : NULL) != 0)
+                return PF_SNTP_FAIL;
+            continue;
+        }
         memset(&dns, 0, sizeof dns);
         if (cfg) {
             dns.resolv_path = cfg->resolv_path;
@@ -132,15 +184,12 @@ int pf_sntp_sync(const pf_sntp_cfg *cfg, time_t *stepped_to) {
             continue;
         }
         if (an > 3) an = 3;
-        for (i = 0; i < an; i++) {
-            time_t sample = 0;
-            last = one_addr(&addrs[i], port, timeout, &sample);
-            if (last != PF_SNTP_OK) continue;
-            samples[n_samples++] = sample;
-            took = 1;
-            break;
+        before = n_samples;
+        for (i = 0; i < an && n_samples == before; i++) {
+            if (take_samples(&addrs[i], port, timeout, per, samples, &n_samples, &last,
+                             cfg ? cfg->cancel : NULL) != 0)
+                return PF_SNTP_FAIL;
         }
-        if (!took && last == PF_SNTP_OK) last = PF_SNTP_FAIL;
     }
     cluster = pf_time_cluster(samples, n_samples, &target);
     if (cluster < 2) {
@@ -150,27 +199,12 @@ int pf_sntp_sync(const pf_sntp_cfg *cfg, time_t *stepped_to) {
         else pf_logf("sntp failed");
         return n_samples < 2 ? (last == PF_SNTP_OK ? PF_SNTP_FAIL : last) : PF_SNTP_FAIL;
     }
-    now = pf_clock_now();
-    if (pf_time_floor_read(&floor) != 0) return PF_SNTP_FAIL;
-    if (pf_time_policy(now, target, floor, (time_t)PF_SOURCE_DATE_EPOCH) != PF_TIME_OK) {
-        pf_logf("sntp sample outside policy");
-        return PF_SNTP_IMPLAUSIBLE;
+    {
+        int ar = pf_time_apply_sample(target, stepped_to);
+        if (ar == PF_SNTP_IMPLAUSIBLE) pf_logf("sntp sample outside policy");
+        else if (ar == PF_SNTP_UNCHANGED) pf_logf("sntp clock within 1s");
+        else if (ar == PF_SNTP_DENIED) pf_logf("sntp step denied");
+        else if (ar == PF_SNTP_OK) pf_logf("sntp clock stepped");
+        return ar;
     }
-    skew = (long long)target - (long long)now;
-    if (skew < 0) skew = -skew;
-    if (skew <= 1 && pf_clock_ready()) {
-        pf_logf("sntp clock within 1s");
-        if (stepped_to) *stepped_to = now;
-        return PF_SNTP_UNCHANGED;
-    }
-    if (pf_clock_set(target) != 0) {
-        pf_logf("sntp step denied");
-        return PF_SNTP_DENIED;
-    }
-    /* Pending only. A later verified handshake clears this and passes
-       the chain notBefore to the floor helper. This sample is not the floor. */
-    pf_time_pending_store(target);
-    pf_logf("sntp clock stepped");
-    if (stepped_to) *stepped_to = target;
-    return PF_SNTP_OK;
 }

@@ -4,6 +4,8 @@
 #include "src/net/clock.h"
 #include "src/net/http.h"
 #include "src/net/log.h"
+#include "src/net/dns.h"
+#include "src/net/netup.h"
 #include "src/net/sntp.h"
 #include "src/sources/png_jpeg.h"
 
@@ -276,6 +278,68 @@ static int qc_id_ok(const char *s) {
     return label_ok(s, strlen(s));
 }
 
+static int eq_ci_n(const char *a, size_t an, const char *b, size_t bn) {
+    size_t i;
+    if (an != bn) return 0;
+    for (i = 0; i < an; i++) {
+        unsigned char ca = (unsigned char)a[i];
+        unsigned char cb = (unsigned char)b[i];
+        if (ca >= 'A' && ca <= 'Z') ca = (unsigned char)(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z') cb = (unsigned char)(cb - 'A' + 'a');
+        if (ca != cb) return 0;
+    }
+    return 1;
+}
+
+/* A relay label, and not the direct-tunnel name. */
+static int relay_label(const char *s, size_t n) {
+    if (!label_ok(s, n)) return 0;
+    if (eq_ci_n(s, n, "direct", 6)) return 0;
+    return 1;
+}
+
+int pf_synology_relay_redirect_ok(const char *host, const char *qc_id, const char *region) {
+    const char *lab[4];
+    size_t len[4];
+    const char *p;
+    size_t hn, qn, rn, i;
+    int n = 0;
+    if (!host || !qc_id || !region) return 0;
+    qn = strlen(qc_id);
+    rn = strlen(region);
+    if (!relay_label(qc_id, qn) || !relay_label(region, rn)) return 0;
+    hn = strlen(host);
+    if (hn < 1 || hn > 253 || host[hn - 1] == '.') return 0;
+    p = host;
+    for (i = 0;; i++) {
+        if (host[i] != '.' && host[i] != 0) continue;
+        if (n >= 4) return 0;
+        len[n] = (size_t)(host + i - p);
+        if (!relay_label(p, len[n])) return 0;
+        lab[n] = p;
+        n++;
+        if (host[i] == 0) break;
+        p = host + i + 1;
+    }
+    if (n != 4) return 0;
+    if (!eq_ci_n(lab[0], len[0], qc_id, qn)) return 0;
+    if (len[1] == rn) {
+        if (!eq_ci_n(lab[1], len[1], region, rn)) return 0;
+    } else if (len[1] == rn + 1 || len[1] == rn + 2) {
+        size_t k;
+        if (!eq_ci_n(lab[1], rn, region, rn)) return 0;
+        for (k = rn; k < len[1]; k++) {
+            unsigned char c = (unsigned char)lab[1][k];
+            if (c < '0' || c > '9') return 0;
+        }
+    } else {
+        return 0;
+    }
+    if (!eq_ci_n(lab[2], len[2], "quickconnect", 12)) return 0;
+    if (!eq_ci_n(lab[3], len[3], "to", 2)) return 0;
+    return 1;
+}
+
 static int share_code_ok(const char *s) {
     size_t i, n;
     if (!s) return 0;
@@ -299,11 +363,11 @@ static int g_skip_n;
 static time_t g_skip_since;
 static int g_photo_problem;
 static char g_hold_state[32];
-static long g_last_ok;
+static time_t g_last_ok;
 static int g_in_progress = -1;
 static int g_total = -1;
 static int g_syncing;
-static long g_bad_since;
+static time_t g_bad_since;
 static int g_sync_fails;
 static int g_unsupported;
 
@@ -320,13 +384,13 @@ static void write_named(const char *name, time_t until, int fails) {
     int n;
     clamp_progress();
     n = snprintf(buf, sizeof buf,
-                     "state=%s\nbackoff_until=%ld\nfail_count=%d\n"
-                     "skip_n=%d\nskip_since=%ld\nphoto_problem=%d\n"
-                     "last_ok=%ld\nin_progress=%d\ntotal=%d\n"
-                     "syncing=%d\nbad_since=%ld\nsync_fails=%d\nunsupported=%d\n",
-                     stname, (long)until, fails, g_skip_n, (long)g_skip_since, g_photo_problem,
-                     g_last_ok, g_in_progress, g_total, g_syncing, g_bad_since, g_sync_fails,
-                     g_unsupported);
+                     "state=%s\nbackoff_until=%lld\nfail_count=%d\n"
+                     "skip_n=%d\nskip_since=%lld\nphoto_problem=%d\n"
+                     "last_ok=%lld\nin_progress=%d\ntotal=%d\n"
+                     "syncing=%d\nbad_since=%lld\nsync_fails=%d\nunsupported=%d\n",
+                     stname, (long long)until, fails, g_skip_n, (long long)g_skip_since,
+                     g_photo_problem, (long long)g_last_ok, g_in_progress, g_total, g_syncing,
+                     (long long)g_bad_since, g_sync_fails, g_unsupported);
     if (n < 0 || (size_t)n >= sizeof buf) return;
     if (pf_config_write(state_file, buf, (size_t)n, 1) != 0)
         pf_logf("synology state write failed");
@@ -346,7 +410,7 @@ static void mark_problem(int st) {
     if (st == PF_SY_OK || st == PF_SY_STORAGE_FULL || st == PF_SY_CANCELLED ||
         st == PF_SY_NEED_CONFIG)
         return;
-    if (g_bad_since == 0) g_bad_since = (long)pf_clock_now();
+    if (g_bad_since == 0) g_bad_since = pf_clock_now();
     if (g_sync_fails < 1000000) g_sync_fails++;
 }
 
@@ -355,7 +419,7 @@ static void mark_problem(int st) {
 static void commit_state(int st, time_t until, int fails, int tally) {
     g_syncing = 0;
     if (st == PF_SY_OK) {
-        g_last_ok = (long)pf_clock_now();
+        g_last_ok = pf_clock_now();
         g_bad_since = 0;
         g_sync_fails = 0;
     } else if (tally) {
@@ -373,7 +437,15 @@ static void read_backoff(time_t *until, int *fails) {
     if (pf_config_read(state_file, buf, sizeof buf, &n) != 0) return;
     buf[n < sizeof buf ? n : sizeof buf - 1] = 0;
     p = strstr(buf, "backoff_until=");
-    if (p) *until = (time_t)strtol(p + 14, NULL, 10);
+    if (p) {
+        char *end = NULL;
+        long long v;
+        const char *num = p + 14;
+        errno = 0;
+        v = strtoll(num, &end, 10);
+        if (end && end != num && errno == 0 && (long long)(time_t)v == v)
+            *until = (time_t)v;
+    }
     p = strstr(buf, "fail_count=");
     if (p) *fails = atoi(p + 11);
     if (*fails < 0) *fails = 0;
@@ -399,7 +471,7 @@ static void load_skip_window(void) {
     if (pf_sync_file_load(path, pf_clock_now(), &f) != 0) return;
     if (f.kind == PF_STATUS_MISSING || f.kind == PF_STATUS_CORRUPT) return;
     g_skip_n = f.skip_n;
-    g_skip_since = (time_t)f.skip_since;
+    g_skip_since = f.skip_since;
     g_photo_problem = f.photo_problem ? 1 : 0;
     g_last_ok = f.last_ok;
     g_in_progress = f.in_progress;
@@ -471,7 +543,20 @@ static int https_post(pf_https *h, const char *path, const char *ctype, const ch
     return pf_https_request(h, &req, resp);
 }
 
-static int open_https(const pf_sy_cfg *cfg, const char *host, pf_https **out) {
+typedef struct {
+    char qc_id[64];
+    char region[64];
+} relay_redir_ctx;
+
+static int relay_host_ok(const char *host, void *ctx) {
+    const relay_redir_ctx *p = (const relay_redir_ctx *)ctx;
+    if (!p) return 0;
+    return pf_synology_relay_redirect_ok(host, p->qc_id, p->region);
+}
+
+static int open_https(const pf_sy_cfg *cfg, const char *host,
+                      int (*redirect_host_ok)(const char *host, void *ctx),
+                      void *redirect_ctx, pf_https **out) {
     pf_https_cfg hc;
     pf_dns_cfg dns;
     memset(&hc, 0, sizeof hc);
@@ -480,6 +565,8 @@ static int open_https(const pf_sy_cfg *cfg, const char *host, pf_https **out) {
     hc.port = cfg->https_port;
     hc.dns = &dns;
     hc.cancel = cfg->cancel;
+    hc.redirect_host_ok = redirect_host_ok;
+    hc.redirect_ctx = redirect_ctx;
     /* QuickConnect and the relay. A verified handshake may raise the floor. */
     hc.note_verified_time = 1;
     return pf_https_open(out, &hc);
@@ -974,7 +1061,9 @@ static int publish_json_only(int sfd, int parent, const char *stem) {
     return 0;
 }
 
-static int run_prescale(const char *src, const char *out_dir, const char *stem) {
+static int run_prescale(const char *src, const char *out_dir, const char *stem,
+                        const char *album) {
+    if (!album) album = "";
 #ifdef PF_TARGET_FRAME
     pf_prescale_job_t job;
     pf_prescale_job_result_t res;
@@ -983,13 +1072,13 @@ static int run_prescale(const char *src, const char *out_dir, const char *stem) 
     job.src = src;
     job.out_dir = out_dir;
     job.stem = stem;
-    job.album = "synology";
+    job.album = album;
     if (pf_prescale_job(&job, &res) != 0) return -1;
     if (res.unsupported) return 2;
     if (res.failed || res.timed_out) return -1;
     return 0;
 #else
-    return pf_prescale_file(src, out_dir, stem, "synology");
+    return pf_prescale_file(src, out_dir, stem, album);
 #endif
 }
 
@@ -1190,7 +1279,8 @@ static int download_one(pf_sy_cfg *cfg, pf_https *h, const char *sid, const item
         close(dfd);
         return PF_SY_FAIL;
     }
-    if (run_prescale(jpg_path, stage_path, stem) != 0 || !rendition_ready(stage_path, stem)) {
+    if (run_prescale(jpg_path, stage_path, stem, pf_synology_catalog_album(cfg)) != 0 ||
+        !rendition_ready(stage_path, stem)) {
         pf_logf("synology prescale failed");
         if (publish_json_only(sfd, dfd, stem) != 0)
             pf_prescale_mark_failed(cfg->photo_dir, stem, stem);
@@ -1356,22 +1446,29 @@ check:
 
 static int sync_inner(pf_sy_cfg *cfg) {
     char qc[256], region[64], relay[256], sid[128];
+    relay_redir_ctx rctx;
     char *mem = NULL;
     pf_https *qc_h = NULL, *relay_h = NULL;
-    pf_dns_cfg dns;
-    pf_sntp_cfg sntp;
     row_t *rows = NULL;
     item_t *page = NULL;
     int nrows = 0, st, code = 0, complete = 1, offset = 0, relogin = 0;
     int pass_skips = 0, saw_list = 0;
     time_t backoff_until = 0;
     int fails = 0;
-    const char *ntp_host;
     sid[0] = 0;
     if (!cfg || !cfg->photo_dir[0]) return PF_SY_FAIL;
     if (cfg->cancel && cfg->cancel()) return PF_SY_CANCELLED;
     if (!qc_id_ok(cfg->qc_id) || !share_code_ok(cfg->sharing_id) || strlen(cfg->password) > 64)
         return PF_SY_BAD_CONFIG;
+    /* The clock runner queries SNTP. This pass does not. A closed clock
+       does not write synology.state and does not open HTTPS, so an HTTP
+       Date cannot move a clock that is still before the build instant.
+       This sits ahead of the backoff read so a 1970 clock does not stamp
+       bad_since or treat a saved backoff as real. */
+    if (!pf_clock_ready()) {
+        pf_logf("synology clock gate closed");
+        return PF_SY_CLOCK_CLOSED;
+    }
     load_skip_window();
     read_backoff(&backoff_until, &fails);
     if (backoff_until > pf_clock_now()) {
@@ -1379,42 +1476,21 @@ static int sync_inner(pf_sy_cfg *cfg) {
         pf_logf("synology wrong password; still backing off");
         return PF_SY_WRONG_PASSWORD;
     }
-    fill_dns(cfg, &dns);
-    ntp_host = (cfg->n_ntp > 0 && cfg->ntp[0][0]) ? cfg->ntp[0] : "0.pool.ntp.org";
+    snprintf(qc, sizeof qc, "%s", cfg->qc_host[0] ? cfg->qc_host : "global.quickconnect.to");
+    if (!host_ok(qc)) return PF_SY_BAD_CONFIG;
     {
+        pf_dns_cfg dns;
         pf_dns_addr throwaway[1];
         int tn = 0;
-        int ds = pf_dns_resolve(&dns, ntp_host, throwaway, 1, &tn);
-        if (ds == PF_DNS_NO_RESOLVER) {
+        fill_dns(cfg, &dns);
+        if (pf_dns_resolve(&dns, qc, throwaway, 1, &tn) == PF_DNS_NO_RESOLVER) {
             commit_state(PF_SY_NO_RESOLVER, 0, fails, 1);
             pf_logf("synology no resolver");
             return PF_SY_NO_RESOLVER;
         }
     }
-    memset(&sntp, 0, sizeof sntp);
-    if (cfg->n_ntp > 0) {
-        int i;
-        sntp.n_hosts = cfg->n_ntp > 3 ? 3 : cfg->n_ntp;
-        for (i = 0; i < sntp.n_hosts; i++) sntp.hosts[i] = cfg->ntp[i];
-    }
-    sntp.port = cfg->ntp_port;
-    sntp.resolv_path = dns.resolv_path;
-    sntp.allow_explicit = dns.allow_explicit;
-    sntp.explicit_ns = dns.explicit_ns;
-    sntp.timeout_ms = 2000;
-    sntp.cancel = cfg->cancel;
-    st = pf_sntp_sync(&sntp, NULL);
-    if (cfg->cancel && cfg->cancel()) return PF_SY_CANCELLED;
-    if (!pf_clock_ready()) {
-        /* Status only. commit_state would stamp bad_since from an untrusted clock.
-           The caller already gets PF_SY_CLOCK_CLOSED. The previous file stays. */
-        if (st == PF_SNTP_DENIED) pf_logf("synology clock gate closed; settime denied");
-        else pf_logf("synology clock gate closed");
-        return PF_SY_CLOCK_CLOSED;
-    }
-    snprintf(qc, sizeof qc, "%s", cfg->qc_host[0] ? cfg->qc_host : "global.quickconnect.to");
-    if (!host_ok(qc)) return PF_SY_BAD_CONFIG;
-    st = open_https(cfg, qc, &qc_h);
+    /* Serv.php stays on this host. The relay handle carries the policy. */
+    st = open_https(cfg, qc, NULL, NULL, &qc_h);
     if (st != PF_HTTP_OK) {
         st = map_http(st);
         commit_state(st, 0, fails, 1);
@@ -1428,10 +1504,11 @@ static int sync_inner(pf_sy_cfg *cfg) {
     {
         char body[512];
         pf_http_resp resp;
+        /* id is the client name. The QuickConnect id is serverID. */
         snprintf(body, sizeof body,
                  "[{\"version\":1,\"command\":\"get_server_info\",\"stop_when_error\":false,"
-                 "\"stop_when_success\":false,\"id\":\"%s\",\"serverID\":\"%s\"}]",
-                 cfg->qc_id, cfg->qc_id);
+                 "\"stop_when_success\":false,\"id\":\"mainapp_https\",\"serverID\":\"%s\"}]",
+                 cfg->qc_id);
         st = https_post(qc_h, "/Serv.php", "application/json", body, NULL, mem, 8192, &resp);
         if (st != PF_HTTP_OK || resp.status != 200) {
             st = st != PF_HTTP_OK ? map_http(st) : PF_SY_UNREACHABLE;
@@ -1439,6 +1516,15 @@ static int sync_inner(pf_sy_cfg *cfg) {
         }
         if (resp.body_len < 8191) mem[resp.body_len] = 0;
         else mem[8191] = 0;
+        /* The handshake above was verified. One Date is a single sample:
+           same policy and pending step as SNTP, and it does not raise the
+           floor. The clock runner owns SNTP, so a Date is applied whenever
+           the response has one. */
+        if (resp.date_unix != 0) {
+            int as = pf_time_apply_sample(resp.date_unix, NULL);
+            if (as == PF_SNTP_OK) pf_logf("synology http date stepped");
+            else if (as != PF_SNTP_UNCHANGED) pf_logf("synology http date refused");
+        }
         if (json_code(mem, resp.body_len, &code) && code != 0) {
             st = PF_SY_UNREACHABLE;
             goto done;
@@ -1461,13 +1547,35 @@ static int sync_inner(pf_sy_cfg *cfg) {
     }
     pf_https_close(qc_h);
     qc_h = NULL;
-    if (cfg->relay_host[0]) snprintf(relay, sizeof relay, "%s", cfg->relay_host);
-    else snprintf(relay, sizeof relay, "%s.%s.quickconnect.to", cfg->qc_id, region);
+#ifdef PF_TEST
+    /* Test dial name. Not a config key. The shipped build always builds the
+       relay name and always runs the shape check below. */
+    if (cfg->relay_host[0])
+        snprintf(relay, sizeof relay, "%s", cfg->relay_host);
+    else
+#endif
+        snprintf(relay, sizeof relay, "%s.%s.quickconnect.to", cfg->qc_id, region);
     if (!host_ok(relay)) {
         st = PF_SY_FAIL;
         goto done;
     }
-    st = open_https(cfg, relay, &relay_h);
+    /* A region such as "direct" is not a relay we dial. */
+#ifdef PF_TEST
+    if (!cfg->relay_host[0] && !pf_synology_relay_redirect_ok(relay, cfg->qc_id, region)) {
+#else
+    if (!pf_synology_relay_redirect_ok(relay, cfg->qc_id, region)) {
+#endif
+        pf_logf("synology relay region refused");
+        st = PF_SY_RELAY;
+        goto done;
+    }
+    memset(&rctx, 0, sizeof rctx);
+    snprintf(rctx.qc_id, sizeof rctx.qc_id, "%s", cfg->qc_id);
+    snprintf(rctx.region, sizeof rctx.region, "%s", region);
+    /* Login 307/308 may move to <qc id>.<region or region plus 1–2 digits>.quickconnect.to.
+       A label "direct" is refused. One cross-host move per handle. ASCII case
+       and one trailing dot are the same host and do not spend it. Serv.php does not move. */
+    st = open_https(cfg, relay, relay_host_ok, &rctx, &relay_h);
     if (st != PF_HTTP_OK) {
         st = map_http(st);
         goto done;
@@ -1659,6 +1767,15 @@ done:
     return st;
 }
 
+const char *pf_synology_catalog_album(const pf_sy_cfg *cfg) {
+    if (!cfg) return "";
+    if (cfg->album_name[0]) return cfg->album_name;
+    if (cfg->qc_id[0]) return cfg->qc_id;
+    return "";
+}
+
+int pf_synology_last_total(void) { return g_total; }
+
 int pf_synology_load_file(const char *path, pf_sy_cfg *cfg) {
     int fd, i, bad = 0, url_long = 0;
     int have_url = 0, have_qc = 0, have_share = 0;
@@ -1753,6 +1870,11 @@ int pf_synology_load_file(const char *path, pf_sy_cfg *cfg) {
                     snprintf(cfg->ntp[cfg->n_ntp++], 128, "%s", val);
                 else if (strcmp(key, "allow_public_resolver") == 0) cfg->allow_public_resolver = strcmp(val, "1") == 0;
                 else if (strcmp(key, "resolver") == 0) snprintf(cfg->resolver, sizeof cfg->resolver, "%s", val);
+                else if (strcmp(key, "album") == 0) {
+                    /* Optional. A value that does not fit is ignored, not a bad file. */
+                    if (strlen(val) < sizeof cfg->album_name)
+                        snprintf(cfg->album_name, sizeof cfg->album_name, "%s", val);
+                }
             }
         }
         line = strtok_r(NULL, "\n", &save);
@@ -1872,11 +1994,62 @@ static int svc_cancel(void) {
     return __atomic_load_n(&g_stop, __ATOMIC_ACQUIRE) != 0;
 }
 
-static void sleep_ms(int ms) {
+#ifdef PF_TEST
+static void (*g_wait_hook)(int ms);
+static int g_dial_on;
+static char g_dial_resolv[512];
+static char g_dial_qc[256];
+static char g_dial_relay[256];
+static int g_dial_https;
+static int g_dial_ntp;
+
+void pf_synology_test_wait_hook(void (*fn)(int ms)) { g_wait_hook = fn; }
+
+void pf_synology_test_dial(const char *resolv_path, const char *qc_host, const char *relay_host,
+                           int https_port, int ntp_port) {
+    g_dial_on = 1;
+    snprintf(g_dial_resolv, sizeof g_dial_resolv, "%s", resolv_path ? resolv_path : "");
+    snprintf(g_dial_qc, sizeof g_dial_qc, "%s", qc_host ? qc_host : "");
+    snprintf(g_dial_relay, sizeof g_dial_relay, "%s", relay_host ? relay_host : "");
+    g_dial_https = https_port;
+    g_dial_ntp = ntp_port;
+}
+
+void pf_synology_test_dial_clear(void) {
+    g_dial_on = 0;
+    g_dial_resolv[0] = 0;
+    g_dial_qc[0] = 0;
+    g_dial_relay[0] = 0;
+    g_dial_https = 0;
+    g_dial_ntp = 0;
+}
+#endif
+
+int pf_synology_wait_ms(int clock_ready, int refresh_s, unsigned jitter) {
+    int base;
+    if (!clock_ready) return 3000 + (int)(jitter % 5u) * 1000;
+    base = refresh_s;
+    if (base < 1 || base > 86400) base = 900;
+    return base * 1000 + (int)(jitter % 61u) * 1000;
+}
+
+static void sleep_ms(int ms, int wake_clock) {
+    int down;
+    int clock_down;
+#ifdef PF_TEST
+    if (g_wait_hook) {
+        g_wait_hook(ms);
+        return;
+    }
+#endif
+    down = !pf_net_link_up();
+    clock_down = wake_clock && !pf_clock_ready();
     while (ms > 0 && __atomic_load_n(&g_stop, __ATOMIC_ACQUIRE) == 0) {
         int slice = ms > 200 ? 200 : ms;
         poll(NULL, 0, slice);
         ms -= slice;
+        if (down && pf_net_link_up()) return;
+        if (clock_down && pf_clock_ready()) return;
     }
 }
 
@@ -1887,26 +2060,27 @@ static void *svc_main(void *arg) {
         struct stat st;
         int wait_s = 30;
         unsigned char jitter = 0;
+        int wake_clock = 0;
         load_skip_window();
         snprintf(path, sizeof path, "%s/secrets/synology.conf", g_cfgdir);
         if (stat(path, &st) != 0) {
             g_syncing = 0;
             write_state(PF_SY_NEED_CONFIG, 0, 0);
-            sleep_ms(5000);
+            sleep_ms(5000, 0);
             continue;
         }
         if (!S_ISREG(st.st_mode) || (st.st_mode & 077) != 0) {
             g_syncing = 0;
             write_state(PF_SY_BAD_CONFIG, 0, 0);
             pf_logf("synology config is group or world accessible");
-            sleep_ms(5000);
+            sleep_ms(5000, 0);
             continue;
         }
         if (st.st_uid != geteuid()) {
             g_syncing = 0;
             write_state(PF_SY_BAD_CONFIG, 0, 0);
             pf_logf("synology config owner mismatch");
-            sleep_ms(5000);
+            sleep_ms(5000, 0);
             continue;
         }
         {
@@ -1915,24 +2089,41 @@ static void *svc_main(void *arg) {
             if (rc != PF_SY_OK) {
                 g_syncing = 0;
                 write_state(rc, 0, 0);
-                sleep_ms(5000);
+                sleep_ms(5000, 0);
                 continue;
             }
             snprintf(cfg.photo_dir, sizeof cfg.photo_dir, "%s", g_photodir);
             cfg.cancel = svc_cancel;
+#ifdef PF_TEST
+            if (g_dial_on) {
+                if (g_dial_resolv[0])
+                    snprintf(cfg.resolv_path, sizeof cfg.resolv_path, "%s", g_dial_resolv);
+                if (g_dial_qc[0]) snprintf(cfg.qc_host, sizeof cfg.qc_host, "%s", g_dial_qc);
+                if (g_dial_relay[0])
+                    snprintf(cfg.relay_host, sizeof cfg.relay_host, "%s", g_dial_relay);
+                if (g_dial_https > 0) cfg.https_port = g_dial_https;
+                if (g_dial_ntp > 0) cfg.ntp_port = g_dial_ntp;
+            }
+#endif
             rc = pf_synology_sync_once(&cfg);
             wait_s = cfg.refresh_s > 0 ? cfg.refresh_s : 900;
-            if (rc == PF_SY_WRONG_PASSWORD) {
+            if (rc == PF_SY_WRONG_PASSWORD && pf_clock_ready()) {
                 time_t until = 0, now;
                 int fails = 0;
                 read_backoff(&until, &fails);
                 now = pf_clock_now();
                 if (until > now && until - now < 86400) wait_s = (int)(until - now);
             }
+            if (!pf_clock_ready() || rc == PF_SY_NO_RESOLVER || rc == PF_SY_CLOCK_CLOSED)
+                wait_s = -1;
+            wake_clock = !pf_clock_ready();
             (void)rc;
         }
         if (pf_random(&jitter, 1) != 0) jitter = 0;
-        sleep_ms(wait_s * 1000 + (int)(jitter % 61) * 1000);
+        if (wait_s < 0)
+            sleep_ms(pf_synology_wait_ms(0, 0, jitter), wake_clock);
+        else
+            sleep_ms(pf_synology_wait_ms(1, wait_s, jitter), 0);
     }
     return NULL;
 }

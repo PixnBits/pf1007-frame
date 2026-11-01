@@ -1,9 +1,9 @@
 #!/bin/sh
 # shellcheck disable=SC2016
-# Repo test driver for tools/frame/wpa-gen.sh. The copied Frame files (wpa-gen.sh, run.sh, check.sh, fixtures/) are
-# never edited: (1) Frame's own run.sh is run unchanged from a scratch copy under $TMPDIR (fixtures chmod 600 there,
-# since git does not keep 0600); (2) the docs/HOOKS.md cases in hooks-cases/ + hooks-expect.txt are run against a
-# test copy of wpa-gen.sh with WANT_UID/DIR_UID set to this uid (same substitution Frame's run.sh uses).
+# Repo test driver for tools/frame/wpa-gen.sh. (1) run.sh is run from a scratch copy under $TMPDIR (fixtures chmod
+# 600 there, since git does not keep 0600). The zero-byte fixture expects exit 1. (2) the docs/HOOKS.md cases in
+# hooks-cases/ + hooks-expect.txt are run against a test copy of wpa-gen.sh with WANT_UID/DIR_UID set to this uid
+# (same substitution Frame's run.sh uses).
 # Per case: exit code, network count, whitelist, exact 3-line header (country=US; no update_config line), exact
 # block layout, per-block skip log line, no input values in logs/output. Exit non-zero on any failure.
 set -u
@@ -24,7 +24,7 @@ mkwg "$T/passwd-me" "$T/wg.sh"; mkwg "$T/passwd-bad" "$T/wg-bad.sh"
 HDR='ctrl_interface=DIR=/run/wpa_supplicant GROUP=pf1007
 country=US
 ap_scan=1'
-WL='^(ctrl_interface=DIR=/run/wpa_supplicant GROUP=pf1007|country=US|ap_scan=1|network=\{|\}|	ssid=([0-9a-f]{2}){1,32}|	key_mgmt=(NONE|WPA-PSK)|	psk=[0-9a-f]{64}|#wpa-gen [0-9]+ [0-9]+)$'
+WL='^(ctrl_interface=DIR=/run/wpa_supplicant GROUP=pf1007|country=US|ap_scan=1|network=\{|\}|	ssid=([0-9a-f]{2}){1,32}|	key_mgmt=(NONE|WPA-PSK)|	psk=[0-9a-f]{64}|	priority=[12]|#wpa-gen [0-9]+ [0-9]+)$'
 P=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef; S=746573742d6e6574
 while IFS='|' read -r n rc nets lg; do
   case $n in ''|'#'*) continue;; esac
@@ -48,16 +48,30 @@ while IFS='|' read -r n rc nets lg; do
     done
   fi
   case $n in # exact block layout as written
-    h01-valid-psk) [ "$(sed -n '4,8p' "$out")" = "$(printf 'network={\n\tssid=%s\n\tkey_mgmt=WPA-PSK\n\tpsk=%s\n}' $S $P)" ] || why="$why layout";;
-    h02-valid-none) [ "$(sed -n '4,7p' "$out")" = "$(printf 'network={\n\tssid=6f70656e\n\tkey_mgmt=NONE\n}')" ] || why="$why layout";;
-    h32-no-file) [ "$(cat "$out")" = "$HDR" ] || why="$why not-header-only";;
+    h01-valid-psk) [ "$(sed -n '4,9p' "$out")" = "$(printf 'network={\n\tssid=%s\n\tkey_mgmt=WPA-PSK\n\tpsk=%s\n\tpriority=1\n}' $S $P)" ] || why="$why layout";;
+    h02-valid-none) [ "$(sed -n '4,8p' "$out")" = "$(printf 'network={\n\tssid=6f70656e\n\tkey_mgmt=NONE\n\tpriority=1\n}')" ] || why="$why layout";;
+    h42-chosen-second)
+      [ "$(awk '/ssid=746573742d6e6574/,/^}/ { if ($0 ~ /priority=/) print }' "$out")" = "$(printf '\tpriority=1')" ] || why="$why layout"
+      [ "$(awk '/ssid=6578616d706c652d6775657374/,/^}/ { if ($0 ~ /priority=/) print }' "$out")" = "$(printf '\tpriority=2')" ] || why="$why layout";;
+    h43-no-chosen)
+      [ "$(grep -c "$(printf '\tpriority=1')" "$out")" = 2 ] || why="$why layout"
+      grep -q "$(printf '\tpriority=2')" "$out" && why="$why layout";;
+    h31-no-v1-header|h32-no-file|h33-zero-byte|h34-blank-first|h37-v1-extra-blank|h38-v2|h39-v1-cr|h40-v1-space|h41-v1-junk)
+      [ "$(cat "$out")" = "$HDR" ] || why="$why not-header-only";;
+    h35-v1-nonewline|h36-v1-newline)
+      [ "$(tail -n 1 "$out")" = '#wpa-gen 0 0' ] || why="$why summary";;
   esac
   if [ -z "$why" ]; then pass=$((pass+1)); echo "ok   $n exit=$r"; else fail=$((fail+1)); echo "FAIL $n:$why"; fi
 done < "$H/hooks-expect.txt"
 # Static: the watcher logs wpa-gen's exit status right after the call (non-zero exit is propagated to the log).
+# The pinned extract still writes $C. The proposal writes the staging path $ST.
 # shellcheck disable=SC2016
-if grep -qF '"$G" "$WC" "$C" >> "$W" 2>&1; GR=$?; echo "wpa-gen rc=$GR" >> "$W"' "$H/../../pf-standalone-reapply.sh"; then pass=$((pass+1)); echo "ok   watcher-logs-rc"
-else fail=$((fail+1)); echo "FAIL watcher-logs-rc"; fi
+pin=$H/../../pf-standalone-reapply.sh
+prop=$H/../../pf-standalone.proposed.sh
+if grep -qF '"$G" "$WC" "$C" >> "$W" 2>&1; GR=$?; echo "wpa-gen rc=$GR" >> "$W"' "$pin"; then pass=$((pass+1)); echo "ok   watcher-logs-rc ${pin##*/}"
+else fail=$((fail+1)); echo "FAIL watcher-logs-rc ${pin##*/}"; fi
+if grep -qF '"$G" "$WC" "$ST" >> "$W" 2>&1; GR=$?; echo "wpa-gen rc=$GR" >> "$W"' "$prop"; then pass=$((pass+1)); echo "ok   watcher-logs-rc ${prop##*/}"
+else fail=$((fail+1)); echo "FAIL watcher-logs-rc ${prop##*/}"; fi
 # Extra cases (CISO): each run is bounded by timeout, so a hang fails instead of blocking make test.
 P1=$H/hooks-cases/h01-valid-psk
 xc() { # name ok-condition
@@ -81,7 +95,11 @@ for u in update_config=0 update_config=1; do
   xc "x5-output-check-rejects-$u" 'LC_ALL=C grep -qvE "$WL" "$T/uc.conf"'
 done
 # Static: watcher skips reconfigure on wpa-gen exit 2.
+# The proposal deletes the staging file before that log line, so the echo is not adjacent.
 # shellcheck disable=SC2016
-xc watcher-skips-reconfigure-on-2 'grep -qF "if [ \"\$GR\" = 2 ]; then echo \"reapply: wpa-gen rc=2, previous config kept; no reconfigure\"" "$H/../../pf-standalone-reapply.sh"'
+if grep -qF 'if [ "$GR" = 2 ]; then echo "reapply: wpa-gen rc=2, previous config kept; no reconfigure"' "$pin"; then pass=$((pass+1)); echo "ok   watcher-skips-reconfigure-on-2 ${pin##*/}"
+else fail=$((fail+1)); echo "FAIL watcher-skips-reconfigure-on-2 ${pin##*/}"; fi
+if grep -qF 'if [ "$GR" = 2 ]; then' "$prop" && grep -qF 'reapply: wpa-gen rc=2, previous config kept; no reconfigure' "$prop"; then pass=$((pass+1)); echo "ok   watcher-skips-reconfigure-on-2 ${prop##*/}"
+else fail=$((fail+1)); echo "FAIL watcher-skips-reconfigure-on-2 ${prop##*/}"; fi
 echo "wpa-gen tests: $pass passed, $fail failed (plus frame run.sh: $fr)"
 [ "$fail" = 0 ]

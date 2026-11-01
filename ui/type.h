@@ -42,4 +42,16 @@ void pf_type_flush(lv_obj_t *scr);
 /* Linked into the screenshot binary. 0 when kerning and the one-round pen hold. */
 int pf_type_self_test(void);
 
+#ifdef PF_TEST
+/* 0 when a codepoint run clamps at CP_N and a full arena or job table is dropped.
+   Test builds only. The frame binary does not include this. */
+int pf_type_bounds_test(void);
+/* 1 when the current paint queued this substring. Settings rows are ink, not labels. */
+int pf_type_has(const char *needle);
+/* Each queued line's ink box (inclusive). cb returns non-zero to stop.
+   Returns the number visited, or -1 when cb stops the walk. */
+int pf_type_visit(int (*cb)(const char *text, int x1, int y1, int x2, int y2, void *ud),
+                  void *ud);
+#endif
+
 #endif

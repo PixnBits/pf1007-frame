@@ -1,5 +1,8 @@
 #define _POSIX_C_SOURCE 200809L
 #include "backend.h"
+#ifdef PF_DEV_HOOK
+#include "dev_hook.h"
+#endif
 #ifdef PF_SOURCE_LIVE
 #include "source_live.h"
 #endif
@@ -8,6 +11,8 @@
 #include "share_secret.h"
 
 #include "config.h"
+#include "status.h"
+#include "wifi_saved.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -16,6 +21,10 @@ static void source_script_reset(void);
 
 static int g_connected;
 static char g_ssid[64];
+static int g_connects;
+/* -1 is the normal connect path. Any other value is returned once. */
+static int g_force_connect = -1;
+static be_link_facts_t g_facts = {.photos = -1};
 
 #define BE_SCRIPT_CAP 32
 
@@ -89,6 +98,7 @@ int be_init(const char *dir) {
     load_wifi();
     script_defaults();
     source_script_reset();
+    g_force_connect = -1;
     return 0;
 }
 
@@ -162,6 +172,9 @@ be_status_t be_wifi_caps(be_wifi_caps_t *out) {
 }
 
 be_status_t be_wifi_scan_start(int kind, int64_t now_ms) {
+#ifdef PF_DEV_HOOK
+    if (pf_dev_fault_wifi() == PF_DEV_WIFI_RADIO) return BE_ERR;
+#endif
     g_scan_on = 1;
     g_scan_kind = kind;
     g_scan_t0 = now_ms;
@@ -171,6 +184,26 @@ be_status_t be_wifi_scan_start(int kind, int64_t now_ms) {
 
 be_status_t be_wifi_scan_poll(int64_t now_ms, int *done, be_wifi_ap_t *out, int cap, int *n) {
     int got = 0;
+#ifdef PF_DEV_HOOK
+    {
+        char ssid[64];
+        int sec = 0, hidden = 0, rows = 0;
+        if (pf_dev_fault_wifi_scan(ssid, sizeof ssid, &sec, &hidden, &rows)) {
+            g_scan_on = 0;
+            if (done) *done = 1;
+            if (n) *n = 0;
+            if (rows > 0 && out && cap > 0) {
+                memset(&out[0], 0, sizeof out[0]);
+                snprintf(out[0].ssid, sizeof out[0].ssid, "%s", ssid);
+                out[0].sec = (be_sec_t)sec;
+                out[0].hidden = hidden;
+                if (!hidden && sec == BE_SEC_WPA2) out[0].dbm = -50;
+                if (n) *n = 1;
+            }
+            return BE_OK;
+        }
+    }
+#endif
     if (done) *done = 0;
     if (n) *n = 0;
     if (!g_scan_on) return BE_OK;
@@ -220,7 +253,22 @@ void be_wifi_script_set_error(int on) { g_script_error = on ? 1 : 0; }
 
 be_status_t be_wifi_connect(const char *ssid, const char *password) {
     size_t len;
+    g_connects++;
     if (!ssid || !ssid[0] || !password) return BE_BAD_INPUT;
+    if (g_force_connect >= 0) {
+        be_status_t st = (be_status_t)g_force_connect;
+        g_force_connect = -1;
+        if (st == BE_OK) {
+            snprintf(g_ssid, sizeof g_ssid, "%s", ssid);
+            g_connected = 1;
+            remember_wifi();
+        } else {
+            g_connected = 0;
+            g_ssid[0] = 0;
+            remember_wifi();
+        }
+        return st;
+    }
     len = strlen(password);
     if (strcmp(password, "wrong-password") == 0 || len < 8) {
         g_connected = 0;
@@ -232,14 +280,66 @@ be_status_t be_wifi_connect(const char *ssid, const char *password) {
     g_connected = 1;
     pf_store_secret_put("wifi", ssid, password);
     remember_wifi();
+#ifdef PF_DEV_HOOK
+    if (pf_dev_fault_wifi() == PF_DEV_WIFI_NO_DHCP) return BE_UNREACHABLE;
+#endif
+    return BE_OK;
+}
+
+be_status_t be_wifi_connect_saved(const char *ssid) {
+    g_connects++;
+    if (!ssid || !ssid[0]) return BE_BAD_INPUT;
+    if (!pf_wifi_conf_has_ssid(ssid)) return BE_NOT_FOUND;
+    if (g_force_connect >= 0) {
+        be_status_t st = (be_status_t)g_force_connect;
+        g_force_connect = -1;
+        if (st == BE_OK) {
+            snprintf(g_ssid, sizeof g_ssid, "%s", ssid);
+            g_connected = 1;
+        } else {
+            g_connected = 0;
+            g_ssid[0] = 0;
+        }
+        return st;
+    }
+    snprintf(g_ssid, sizeof g_ssid, "%s", ssid);
+    g_connected = 1;
     return BE_OK;
 }
 
 be_status_t be_wifi_status(int *connected, char *ssid, size_t n) {
-    if (connected) *connected = g_connected;
-    if (ssid && n) snprintf(ssid, n, "%s", g_connected ? g_ssid : "");
+    if (g_connected && g_ssid[0]) {
+        if (connected) *connected = 1;
+        if (ssid && n) snprintf(ssid, n, "%s", g_ssid);
+        return BE_OK;
+    }
+    if (connected) *connected = 0;
+    if (ssid && n) ssid[0] = 0;
     return BE_OK;
 }
+
+int be_wifi_joined(const char *ssid) {
+    int on = 0;
+    char cur[64];
+    if (!ssid || !ssid[0]) return 0;
+    cur[0] = 0;
+    if (be_wifi_status(&on, cur, sizeof cur) == BE_OK && on && strcmp(cur, ssid) == 0)
+        return 1;
+    return 0;
+}
+
+int be_wifi_saved(const char *ssid) {
+    return pf_wifi_conf_has_ssid(ssid);
+}
+
+int be_wifi_last_mismatch(char *buf, size_t n) {
+    if (buf && n) buf[0] = 0;
+    return -1;
+}
+
+void be_wifi_refresh(void) {}
+
+int be_wifi_test_connects(void) { return g_connects; }
 
 be_status_t be_sources_list(be_source_t *out, int cap, int *n) {
     if (pf_store_sources(out, cap, n) != 0) return BE_ERR;
@@ -312,6 +412,8 @@ typedef struct {
     int selfsigned;
     int photos;
     be_sync_t sync;
+    int on_frame;
+    int total;
 } src_meta_t;
 
 static src_meta_t g_meta[SRC_CAP];
@@ -335,6 +437,8 @@ static void source_script_reset(void) {
     g_pend_id[0] = 0;
     g_pend_host[0] = 0;
     memset(g_meta, 0, sizeof g_meta);
+    memset(&g_facts, 0, sizeof g_facts);
+    g_facts.photos = -1;
 }
 
 static int eq_ci(const char *a, const char *b) {
@@ -375,6 +479,12 @@ static void log_result(be_link_result_t r, const char *host) {
 
 static be_link_result_t classify_link(const pf_share_link_t *link, const char *pw) {
     if (!g_src_wifi) return BE_LINK_NO_WIFI;
+#ifdef PF_DEV_HOOK
+    {
+        int link_r = 0;
+        if (pf_dev_fault_take_link(&link_r)) return (be_link_result_t)link_r;
+    }
+#endif
     if (g_forced != BE_LINK_NONE) return g_forced;
     if (pw && strcmp(pw, "bad-password") == 0) return BE_LINK_BAD_PASSWORD;
     if (eq_ci(link->qc_id, "needpw") && (!pw || !pw[0])) return BE_LINK_BAD_PASSWORD;
@@ -399,6 +509,8 @@ static src_meta_t *meta_slot(const char *id, int create) {
     snprintf(g_meta[free_i].id, sizeof g_meta[free_i].id, "%s", id);
     g_meta[free_i].used = 1;
     g_meta[free_i].sync = BE_SYNC_READY;
+    g_meta[free_i].on_frame = -1;
+    g_meta[free_i].total = -1;
     return &g_meta[free_i];
 }
 
@@ -749,6 +861,13 @@ be_status_t be_source_status(const char *id, be_source_status_t *out) {
         snprintf(out->subtitle, sizeof out->subtitle, "Synology NAS · %d photo%s",
                  n, n == 1 ? "" : "s");
     }
+    if (m && m->total > 0 && m->on_frame >= 0) {
+        pf_status_full_photos_line(m->on_frame, m->total, out->photos_line,
+                                   sizeof out->photos_line);
+        pf_status_progress_count(m->on_frame, m->total, out->progress_count,
+                                 sizeof out->progress_count);
+        out->progress_permille = pf_status_progress_permille(m->on_frame, m->total);
+    }
     (void)row;
     return BE_OK;
 }
@@ -766,6 +885,44 @@ void be_source_script_photos(const char *id, int n) {
     src_meta_t *m = meta_slot(id, 1);
     if (m) m->photos = n < 0 ? 0 : n;
 }
+
+static void copy_fact(char *dst, size_t n, const char *src) {
+    if (!dst || n == 0) return;
+    if (!src) src = "";
+    snprintf(dst, n, "%s", src);
+}
+
+void be_source_link_facts(be_link_facts_t *out) {
+#ifdef PF_SOURCE_LIVE
+    if (g_use_live) {
+        pf_source_live_link_facts(out);
+        return;
+    }
+#endif
+    if (!out) return;
+    *out = g_facts;
+    if (!out->host[0] && g_pend_host[0])
+        snprintf(out->host, sizeof out->host, "%s", g_pend_host);
+}
+
+void be_source_script_facts(const char *host, const char *album, int photos,
+                            const char *presented, const char *pinned) {
+    memset(&g_facts, 0, sizeof g_facts);
+    g_facts.photos = photos;
+    copy_fact(g_facts.host, sizeof g_facts.host, host);
+    copy_fact(g_facts.album, sizeof g_facts.album, album);
+    copy_fact(g_facts.presented, sizeof g_facts.presented, presented);
+    copy_fact(g_facts.pinned, sizeof g_facts.pinned, pinned);
+}
+
+void be_source_script_full(const char *id, int on_frame, int total) {
+    src_meta_t *m = meta_slot(id, 1);
+    if (!m) return;
+    m->on_frame = on_frame;
+    m->total = total;
+}
+
+void be_wifi_script_connect(int st) { g_force_connect = st; }
 
 be_status_t be_prefs_get(be_prefs_t *prefs) {
     if (!prefs) return BE_BAD_INPUT;
@@ -804,10 +961,21 @@ be_status_t be_wifi_forget(const char *ssid) {
     }
     return BE_OK;
 }
-int be_wifi_link_up(void) { return g_connected; }
+int be_wifi_link_up(void) {
+#ifdef PF_DEV_HOOK
+    if (pf_dev_fault_wifi() == PF_DEV_WIFI_DOWN) return 0;
+#endif
+    return g_connected;
+}
 void be_wifi_cancel(void) {}
+void be_wifi_fake_reset(void) { g_force_connect = -1; }
 int be_wifi_drives_link(void) { return 0; }
-int be_wifi_radio_down(void) { return 0; }
+int be_wifi_radio_down(void) {
+#ifdef PF_DEV_HOOK
+    if (pf_dev_fault_wifi() == PF_DEV_WIFI_RADIO) return 1;
+#endif
+    return 0;
+}
 
 void be_wifi_wipe_secrets(void) {}
 uint32_t be_wifi_next_ms(int64_t now_ms) {

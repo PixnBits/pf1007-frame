@@ -1,0 +1,4 @@
+# Flows the product does not implement. One line: Fnn then a reason.
+# Blank lines and # comments are ignored. A listed flow that passes is an
+# unexpected-pass and must be removed. See docs/flows/README.md.
+# F08 also covers the Synology HIL add stall: certificate check hangs because the frame clock reads 1970 with no time floor before TLS.

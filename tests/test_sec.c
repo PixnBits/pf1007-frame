@@ -5,9 +5,11 @@
 #include "src/net/dns.h"
 #include "src/net/http.h"
 #include "src/net/timepol.h"
+#include "src/net/timesync.h"
 #include "src/net/tls.h"
 #include "src/sources/synology.h"
 #include "tests/mock_net.h"
+#include "tmp_sweep.h"
 
 #include "mbedtls/sha256.h"
 #include "mbedtls/x509_crt.h"
@@ -34,10 +36,14 @@
 int pf_fuzz_dns(const uint8_t *data, size_t size);
 int pf_fuzz_json(const uint8_t *data, size_t size);
 int pf_fuzz_url(const uint8_t *data, size_t size);
+int pf_fuzz_wpa(const uint8_t *data, size_t size);
 
 static int *g_n;
 static int *g_fail;
+static int g_skip;
 static time_t g_now;
+
+int test_skip_count(void) { return g_skip; }
 
 #define CHECK(cond) do { \
     (*g_n)++; \
@@ -1100,6 +1106,12 @@ static void test_owner_and_wipe(void) {
     CHECK(source_has("platform/fbdev_main.c", "pf_synology_fetcher_allowed"));
     CHECK(pf_synology_fetcher_allowed(0) == 0);
     CHECK(pf_synology_fetcher_allowed(1000) == 1);
+    CHECK(source_has("platform/fbdev_main.c", "pf1007: ui is uid 0; clock sync not started"));
+    CHECK(source_has("platform/fbdev_main.c", "pf_timesync_allowed"));
+    CHECK(source_has("platform/fbdev_main.c", "pf_timesync_service_stop"));
+    CHECK(source_has("src/net/timesync.c", "pf_timesync_allowed"));
+    CHECK(pf_timesync_allowed(0) == 0);
+    CHECK(pf_timesync_allowed(1000) == 1);
 }
 
 static void test_ca_hash_doc(void) {
@@ -1178,6 +1190,8 @@ static void test_corpus(void) {
     n = replay_dir("tests/corpus/json", pf_fuzz_json, 1);
     CHECK(n >= 1);
     n = replay_dir("tests/corpus/url", pf_fuzz_url, 1);
+    CHECK(n >= 1);
+    n = replay_dir("tests/corpus/wpa", pf_fuzz_wpa, 1);
     CHECK(n >= 1);
 }
 
@@ -1690,6 +1704,8 @@ static void test_published_hashes(void) {
         free(buf);
     }
     missing = system("getent group pf1007 >/dev/null 2>&1");
+    pf_tmp_note("/tmp/pf1007-install-check.out");
+    pf_tmp_note("/tmp/pf1007-install-check.err");
     st = system(
         "sh tools/frame/install-timeset.sh --check >/tmp/pf1007-install-check.out 2>/tmp/pf1007-install-check.err");
     CHECK(WIFEXITED(st));
@@ -1756,7 +1772,7 @@ static void test_verify_selfsigned_flags(void) {
     CHECK(pf_tls_verify_flags_selfsigned(MBEDTLS_X509_BADCERT_EXPIRED) == 0);
     CHECK(pf_tls_verify_was_selfsigned() == 0);
     CHECK(source_has("backend/wpa_ctrl.c", "mbedtls_platform_zeroize"));
-    CHECK(source_has("backend/wpa_ctrl.c", "note_set_wipe"));
+    CHECK(source_has("backend/wpa_ctrl.c", "g_set_wipes++"));
 }
 
 enum { HS_PR = 64, HS_CAP = 2 };
@@ -1995,7 +2011,72 @@ static int file_is(const char *path, const char *text) {
     return n == (ssize_t)want && memcmp(buf, text, want) == 0;
 }
 
+/* 1 when `unshare -r` can map the caller's uid. reason explains a refusal.
+   unshare(CLONE_NEWUSER) alone is not enough: writing uid_map can still fail. */
+static int user_ns_available(char *reason, size_t n) {
+    int sp[2];
+    pid_t pid;
+    int status = -1;
+    char buf[160];
+    size_t got = 0;
+    size_t i;
+    if (pipe(sp) != 0) {
+        snprintf(reason, n, "pipe: %s", strerror(errno));
+        return 0;
+    }
+    pid = fork();
+    if (pid < 0) {
+        close(sp[0]);
+        close(sp[1]);
+        snprintf(reason, n, "fork: %s", strerror(errno));
+        return 0;
+    }
+    if (pid == 0) {
+        int devnull;
+        close(sp[0]);
+        if (dup2(sp[1], STDERR_FILENO) < 0) _exit(127);
+        close(sp[1]);
+        devnull = open("/dev/null", O_WRONLY | O_CLOEXEC);
+        if (devnull >= 0) {
+            dup2(devnull, STDOUT_FILENO);
+            close(devnull);
+        }
+        execlp("unshare", "unshare", "-r", "true", (char *)NULL);
+        dprintf(STDERR_FILENO, "exec unshare: %s", strerror(errno));
+        _exit(127);
+    }
+    close(sp[1]);
+    while (got + 1 < sizeof buf) {
+        ssize_t r = read(sp[0], buf + got, sizeof buf - 1 - got);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (r == 0) break;
+        got += (size_t)r;
+    }
+    buf[got] = 0;
+    close(sp[0]);
+    for (i = 0; i < got; i++) {
+        if (buf[i] == '\n' || buf[i] == '\r') buf[i] = 0;
+    }
+    if (waitpid(pid, &status, 0) < 0) {
+        snprintf(reason, n, "waitpid: %s", strerror(errno));
+        return 0;
+    }
+    if (WIFEXITED(status) && WEXITSTATUS(status) == 0) return 1;
+    if (buf[0] && n > 0) {
+        size_t len = strlen(buf);
+        if (len >= n) len = n - 1;
+        memcpy(reason, buf, len);
+        reason[len] = 0;
+    } else if (WIFEXITED(status)) snprintf(reason, n, "child exit %d", WEXITSTATUS(status));
+    else snprintf(reason, n, "child status %d", status);
+    return 0;
+}
+
 static void test_timeset_harden(void) {
+    char why[128];
     struct pf_time_harden_ops ops;
     pf_time_capset keep;
     int drops[64];
@@ -2004,6 +2085,12 @@ static void test_timeset_harden(void) {
     char host[1024], prod[1024];
     char *argv[4];
     struct timespec before, after;
+    if (!user_ns_available(why, sizeof why)) {
+        printf("SKIP test_timeset_harden: unprivileged user namespaces unavailable (%s)\n", why);
+        fflush(stdout);
+        g_skip++;
+        return;
+    }
     memset(seen, 0, sizeof seen);
     pf_time_cap_keep_sys_time(NULL);
     pf_time_cap_keep_sys_time(&keep);

@@ -2,6 +2,9 @@
 #include "source_live.h"
 
 #include "config.h"
+#ifdef PF_DEV_HOOK
+#include "dev_hook.h"
+#endif
 #include "share_link.h"
 #include "share_secret.h"
 #include "src/net/clock.h"
@@ -27,8 +30,12 @@ static char g_pend_host[254];
 static char g_photo[512];
 static int g_trust_self;
 static char g_trust_id[64];
+static char g_fact_presented[96];
+static int g_fact_photos = -1;
+#ifdef PF_TEST
 static pf_sy_cfg g_point;
 static int g_have_point;
+#endif
 
 static void wipe_mem(void *p, size_t n) {
     volatile unsigned char *v = p;
@@ -80,6 +87,9 @@ static void *worker(void *arg) {
     pf_config_remove("synology.state");
     st = pf_synology_sync_once(cfg);
     mapped = map_sy(st);
+    g_fact_photos = pf_synology_last_total();
+    if (pf_tls_leaf_grouped(g_fact_presented, sizeof g_fact_presented) != 0)
+        g_fact_presented[0] = 0;
     free(cfg);
     atomic_store(&g_result_i, (int)mapped);
     atomic_store(&g_done, 1);
@@ -99,6 +109,7 @@ static void finish_immediate(be_link_result_t r, const char *host) {
     log_result(r, host);
 }
 
+#ifdef PF_TEST
 static void apply_point(pf_sy_cfg *cfg) {
     if (!g_have_point) return;
     if (g_point.qc_host[0])
@@ -112,6 +123,7 @@ static void apply_point(pf_sy_cfg *cfg) {
     if (g_point.photo_dir[0])
         snprintf(cfg->photo_dir, sizeof cfg->photo_dir, "%s", g_point.photo_dir);
 }
+#endif
 
 static void choose_photo(pf_sy_cfg *cfg) {
     if (cfg->photo_dir[0]) return;
@@ -121,6 +133,7 @@ static void choose_photo(pf_sy_cfg *cfg) {
     pf_config_resolve_photo_dir(NULL, cfg->photo_dir, sizeof cfg->photo_dir);
 }
 
+#ifdef PF_TEST
 void pf_source_live_test_point(const pf_sy_cfg *over) {
     memset(&g_point, 0, sizeof g_point);
     g_have_point = 0;
@@ -129,6 +142,7 @@ void pf_source_live_test_point(const pf_sy_cfg *over) {
     wipe_mem(g_point.password, sizeof g_point.password);
     g_have_point = 1;
 }
+#endif
 
 static void id_file(char *dst, size_t n, const char *id) {
     char safe[64];
@@ -194,6 +208,8 @@ be_status_t pf_source_live_check_link(const char *url, const char *password) {
     g_pend_url[0] = 0;
     g_pend_id[0] = 0;
     g_pend_host[0] = 0;
+    g_fact_presented[0] = 0;
+    g_fact_photos = -1;
     fmt = pf_share_link_normalize(url, &link);
     if (fmt != PF_LINK_OK) {
         be_link_result_t r =
@@ -219,9 +235,22 @@ be_status_t pf_source_live_check_link(const char *url, const char *password) {
     memcpy(cfg->password, password, pw_n + 1);
     cfg->refresh_s = 900;
     cfg->cancel = cancel_cb;
+#ifdef PF_TEST
     apply_point(cfg);
+#endif
     choose_photo(cfg);
     snprintf(g_photo, sizeof g_photo, "%s", cfg->photo_dir);
+#ifdef PF_DEV_HOOK
+    {
+        int link = 0;
+        if (pf_dev_fault_take_link(&link)) {
+            wipe_mem(cfg->password, sizeof cfg->password);
+            free(cfg);
+            finish_immediate((be_link_result_t)link, g_pend_host);
+            return BE_OK;
+        }
+    }
+#endif
     if (pthread_create(&g_th, NULL, worker, cfg) != 0) {
         wipe_mem(cfg->password, sizeof cfg->password);
         free(cfg);
@@ -244,6 +273,16 @@ int pf_source_live_check_poll(int64_t now_ms, be_link_result_t *result) {
     if ((be_link_result_t)atomic_load(&g_result_i) != BE_LINK_OK)
         wipe_mem(g_pend_pw, sizeof g_pend_pw);
     return 1;
+}
+
+void pf_source_live_link_facts(be_link_facts_t *out) {
+    if (!out) return;
+    memset(out, 0, sizeof *out);
+    out->photos = -1;
+    if (g_pend_host[0]) snprintf(out->host, sizeof out->host, "%s", g_pend_host);
+    if (g_fact_photos >= 0) out->photos = g_fact_photos;
+    if (g_fact_presented[0])
+        snprintf(out->presented, sizeof out->presented, "%s", g_fact_presented);
 }
 
 int pf_source_live_test_pw_clear(void) {
@@ -470,6 +509,12 @@ be_status_t pf_source_live_status(const char *id, be_source_status_t *out) {
     else if (owns && file.kind == PF_STATUS_CORRUPT) sync = BE_SYNC_PROBLEM;
     else if (owns && known && strcmp(file.state, "ok") != 0 && file.state[0]) sync = BE_SYNC_PROBLEM;
     else sync = BE_SYNC_READY;
+#ifdef PF_DEV_HOOK
+    /* A seeded source with no fault stays Ready. An armed failure stays a
+       problem even when the fetcher rewrites the file. */
+    if (owns && pf_dev_seed_healthy()) sync = BE_SYNC_READY;
+    else if (owns && pf_dev_fault_sync_problem() == 1) sync = BE_SYNC_PROBLEM;
+#endif
     if (owns) read_link_tail(&has_pw, out->link_tail, sizeof out->link_tail);
     if (owns && g_photo[0] &&
         (sync == BE_SYNC_READY || sync == BE_SYNC_FULL || sync == BE_SYNC_PROBLEM ||
@@ -514,12 +559,12 @@ be_status_t pf_source_live_status(const char *id, be_source_status_t *out) {
         }
     } else if (sync == BE_SYNC_PROBLEM) {
         if (file.photo_problem && file.last_ok > 0 && file.skip_n > 0)
-            pf_status_ready_line(photos, (time_t)file.last_ok, pf_clock_now(), file.skip_n,
+            pf_status_ready_line(photos, file.last_ok, pf_clock_now(), file.skip_n,
                                  out->subtitle, sizeof out->subtitle);
         else
             snprintf(out->subtitle, sizeof out->subtitle, "Problem");
     } else if (file.last_ok > 0) {
-        pf_status_ready_line(photos, (time_t)file.last_ok, pf_clock_now(), 0, out->subtitle,
+        pf_status_ready_line(photos, file.last_ok, pf_clock_now(), 0, out->subtitle,
                              sizeof out->subtitle);
     } else {
         pf_status_ready_line(photos, 0, 0, 0, out->subtitle, sizeof out->subtitle);

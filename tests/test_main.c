@@ -8,12 +8,15 @@
 #include "decoder.h"
 #include "frame_wait.h"
 
+#include "tmp_sweep.h"
+
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,6 +26,8 @@
 #include <time.h>
 #include <unistd.h>
 
+extern char **environ;
+
 static int g_n;
 static int g_fail;
 
@@ -30,6 +35,11 @@ void test_follow(int *n, int *fail);
 void test_task4(int *n, int *fail);
 void test_net(int *n, int *fail);
 void test_wpa(int *n, int *fail);
+/* PF_REAPPLY_MARKER_DIR: write one marker and return. run.sh reads that file. */
+int test_wpa_write_reapply_marker(const char *dir);
+void test_fake_wpa(int *n, int *fail);
+void test_dev_hook(int *n, int *fail);
+void test_flow_parse(int *n, int *fail);
 void test_source(int *n, int *fail, const char *dir);
 void test_status(int *n, int *fail);
 
@@ -76,6 +86,39 @@ static void test_config(const char *dir) {
         closedir(d);
     }
     CHECK(temps == 0);
+
+    {
+        mode_t old = umask(0);
+        char secdir[512];
+        CHECK(pf_config_write("secrets/umask-zero", "psk-example", 11, 1) == 0);
+        CHECK(pf_config_write("umask-plain.txt", "plain", 5, 0) == 0);
+        umask(old);
+        snprintf(path, sizeof path, "%s/secrets/umask-zero", dir);
+        CHECK(stat(path, &st) == 0);
+        CHECK(S_ISREG(st.st_mode));
+        CHECK((st.st_mode & 0777) == 0600);
+        CHECK(pf_config_read("secrets/umask-zero", buf, sizeof buf, &n) == 0);
+        CHECK(n == 11 && memcmp(buf, "psk-example", 11) == 0);
+        snprintf(path, sizeof path, "%s/umask-plain.txt", dir);
+        CHECK(stat(path, &st) == 0);
+        CHECK((st.st_mode & 0777) == 0644);
+        temps = 0;
+        snprintf(secdir, sizeof secdir, "%s/secrets", dir);
+        d = opendir(secdir);
+        CHECK(d != NULL);
+        if (d) {
+            while ((de = readdir(d)) != NULL)
+                if (strstr(de->d_name, ".tmp.")) temps++;
+            closedir(d);
+        }
+        d = opendir(dir);
+        if (d) {
+            while ((de = readdir(d)) != NULL)
+                if (strstr(de->d_name, ".tmp.")) temps++;
+            closedir(d);
+        }
+        CHECK(temps == 0);
+    }
 
     CHECK(pf_config_write("keep.txt", "old", 3, 0) == 0);
     pf_config_debug_fail(1);
@@ -224,6 +267,18 @@ static void test_input(const char *dir) {
     pf_panel_to_logical(PF_ROT_R0, 5, 6, &lx, &ly);
     pf_lvgl_rot270_point(5, 6, 800, &px, &py);
     CHECK(lx == px && ly == py);
+
+    /* tap X Y is the current orientation's layout, not a raw panel pixel.
+       Landscape rotation 270 stores the inverse. Portrait stores the point. */
+    pf_hook_layout_point(100, 50, 0, 1, 800, &px, &py);
+    pf_lvgl_rot270_point(px, py, 800, &lx, &ly);
+    CHECK(lx == 100 && ly == 50);
+    pf_hook_layout_point(100, 50, 1, 0, 800, &px, &py);
+    CHECK(px == 100 && py == 50);
+    pf_hook_layout_point(120, 340, 0, 0, 800, &px, &py);
+    CHECK(px == 120 && py == 340);
+    pf_hook_layout_point(10, 20, 1, 1, 800, &px, &py);
+    CHECK(px == 10 && py == 20);
 
     devs[0].path = "/dev/input/event1";
     devs[0].name = "axp20x-pek";
@@ -379,6 +434,7 @@ static void test_backend(const char *dir) {
 }
 
 void test_sec(int *n, int *fail);
+int test_skip_count(void);
 /* Search a file for an exact byte string. Overlap covers a needle split
    across two reads. Missing file is a failure so a screenshot build that
    forgot to run still fails this check. */
@@ -522,6 +578,8 @@ static void test_ready(const char *dir) {
     saw = file_contains("platform/fbdev_main.c", "pf_ready_set_servicing");
     CHECK(saw == 1);
     saw = file_contains("platform/fbdev_main.c", "pf_app_shutdown");
+    CHECK(saw == 1);
+    saw = file_contains("platform/fbdev_main.c", "pf_poll_bound_ms");
     CHECK(saw == 1);
     saw = file_contains("platform/fbdev_main.c", "pf_frame_wait");
     CHECK(saw == 1);
@@ -1160,9 +1218,41 @@ static void test_frame_wait(void) {
     g_term_hits = 0;
 }
 
+/* A pf1007-* directory created by another process during this run must
+   survive. Only the directory this process mkdtemp'd is removed. */
+static void test_tmp_sweep_foreign(void) {
+    int mark = pf_tmp_sweep_mark();
+    char own[384];
+    char foreign[64];
+    char *argv[3];
+    pid_t pid = 0;
+    int st = 0;
+    snprintf(own, sizeof own, "%s/pf1007-sweep-XXXXXX", pf_tmp_root());
+    snprintf(foreign, sizeof foreign, "/tmp/pf1007-foreign-%d", (int)getpid());
+    rmdir(foreign);
+    CHECK(mkdtemp(own) != NULL);
+    argv[0] = "mkdir";
+    argv[1] = foreign;
+    argv[2] = NULL;
+    CHECK(posix_spawn(&pid, "/bin/mkdir", NULL, NULL, argv, environ) == 0);
+    CHECK(waitpid(pid, &st, 0) == pid);
+    CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    CHECK(access(foreign, F_OK) == 0);
+    pf_tmp_sweep_since(mark);
+    CHECK(access(own, F_OK) != 0);
+    CHECK(access(foreign, F_OK) == 0);
+    rmdir(foreign);
+}
+
 int main(void) {
+    const char *marker_dir = getenv("PF_REAPPLY_MARKER_DIR");
     char dir[] = "/tmp/pf1007-test-XXXXXX";
     char sub[256];
+    if (marker_dir && marker_dir[0]) {
+        umask(022);
+        return test_wpa_write_reapply_marker(marker_dir) == 0 ? 0 : 1;
+    }
+    test_tmp_sweep_foreign();
     if (!mkdtemp(dir)) {
         perror("mkdtemp");
         return 1;
@@ -1195,10 +1285,16 @@ int main(void) {
     test_sigterm_join(sub);
     test_frame_wait();
     test_wpa(&g_n, &g_fail);
+    test_fake_wpa(&g_n, &g_fail);
+    test_dev_hook(&g_n, &g_fail);
+    test_flow_parse(&g_n, &g_fail);
     snprintf(sub, sizeof sub, "%s/srcui", dir);
     mkdir(sub, 0755);
     test_source(&g_n, &g_fail, sub);
     test_status(&g_n, &g_fail);
-    printf("%d tests, %d failures\n", g_n, g_fail);
+    if (test_skip_count() > 0)
+        printf("%d tests, %d failures, %d skipped\n", g_n, g_fail, test_skip_count());
+    else
+        printf("%d tests, %d failures\n", g_n, g_fail);
     return g_fail ? 1 : 0;
 }

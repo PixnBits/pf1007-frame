@@ -45,6 +45,9 @@ typedef enum {
 pf_splash_t *pf_splash_new(void);
 void pf_splash_free(pf_splash_t *s);
 void pf_splash_begin(pf_splash_t *s, int64_t t_mono);
+/* Hold the splash on B1 after load finishes. begin() clears it.
+   A two-finger recovery hold still reaches recovery. */
+void pf_splash_set_boothold(pf_splash_t *s, int on);
 void pf_splash_fingers(pf_splash_t *s, int64_t t_mono, int id, int x, int y, int down);
 void pf_splash_tick(pf_splash_t *s, int64_t t_mono, int64_t t_boot, int load_done);
 pf_splash_phase_t pf_splash_phase(const pf_splash_t *s);

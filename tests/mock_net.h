@@ -16,6 +16,7 @@ typedef struct {
     const char *password;
     const char *sid;
     int login_code;       /* 0 ok, 1001 wrong password, any other code when the password and id match */
+    int serv_errno;       /* non-zero: Serv.php errno, which the client treats as relay down */
     int list_101;         /* 0 off, 1 once, 2 always */
     int n_items;
     int video_last;
@@ -35,6 +36,8 @@ typedef struct {
     int sntp_bad_origin;
     int sntp_zero_tx;
     time_t sntp_unix;
+    /* 0 omits Date. Non-zero sends one IMF-fixdate on replies from reply(). */
+    time_t http_date;
     /* 0 keeps the fixed test dates (leaf notBefore 2020-01-01, notAfter 2035-01-01).
        leaf_not_before / leaf_not_after override those dates.
        mid_not_before non-zero adds an intermediate with that notBefore and
@@ -45,6 +48,9 @@ typedef struct {
     /* Non-zero appends an unrelated self-signed certificate with this
        notBefore onto the good chain. The test CA does not sign it. */
     time_t extra_not_before;
+    /* Non-zero: the login POST is answered directly. Zero (the default)
+       307s the first unmarked login to the same host. */
+    int login_redirect_off;
 } pf_mock_opt;
 
 typedef struct {
@@ -67,6 +73,19 @@ typedef struct {
     char seen_login_sharing[80];
     char seen_hdr_sharing[80];
     char seen_query_sharing[80];
+    int login_redirects;
+    int hit_land;
+    int hit_forbid;
+    int hit_r3;
+    int hit_r3_last;
+    int hit_r2;
+    int hit_r2_last;
+    /* UDP queries of at least 48 bytes. Short recv does not count. */
+    int sntp_queries;
+    char seen_land_method[8];
+    char seen_land_host[128];
+    char seen_land_body[192];
+    int seen_land_len;
 } pf_mock_stats;
 
 int pf_mock_start(pf_mock **out, const char *dir, const pf_mock_opt *opt);
@@ -74,6 +93,8 @@ void pf_mock_update(pf_mock *m, const pf_mock_opt *opt);
 void pf_mock_reset_stats(pf_mock *m);
 void pf_mock_copy_stats(pf_mock *m, pf_mock_stats *out);
 void pf_mock_use_cert(pf_mock *m, int which); /* 0 good, 1 expired, 2 wrong name */
+/* 1: the HTTPS thread accepts nothing. An in-flight client times out. */
+void pf_mock_https_hold(pf_mock *m, int hold);
 int pf_mock_https_port(const pf_mock *m);
 int pf_mock_dns_port(const pf_mock *m);
 int pf_mock_sntp_port(const pf_mock *m);

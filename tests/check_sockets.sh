@@ -5,17 +5,20 @@
 # can reply, then connect(). That socket is not a listener (SO_ACCEPTCONN
 # stays 0). Any other bind() fails this check. The mock server in tests/
 # is the harness listener and is not scanned.
+# platform/dev_hook.c listens on a unix socket, but only a dev build
+# (-DPF_DEV_HOOK) compiles it. make frame does not. tests/check_dev_hook.sh
+# checks the frame source list and the frame binary.
 set -eu
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 cd "$root"
 fail=0
-if grep -R -n -E 'listen[[:space:]]*\(' src photo platform ui backend config \
-    --include='*.c' --include='*.h'; then
+if grep -R -n -E --include='*.c' --include='*.h' --exclude='dev_hook.c' \
+    'listen[[:space:]]*\(' src photo platform ui backend config; then
     echo "listen() found in production sources" >&2
     fail=1
 fi
-binds=$(grep -R -n -E 'bind[[:space:]]*\(' src photo platform ui backend config \
-    --include='*.c' --include='*.h' || true)
+binds=$(grep -R -n -E --include='*.c' --include='*.h' --exclude='dev_hook.c' \
+    'bind[[:space:]]*\(' src photo platform ui backend config || true)
 other=$(printf '%s\n' "$binds" | grep -v '^backend/wpa_ctrl.c:' || true)
 if [ -n "$other" ]; then
     printf '%s\n' "$other" >&2

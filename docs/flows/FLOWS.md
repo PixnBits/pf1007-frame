@@ -2,15 +2,15 @@
 
 ## Header
 - **Derived from:** `/workspace/pf1007-design/first-boot/src/SPEC.tmpl.md` **v6.9 (2026-10-18)**, with `layout.json` (target ids and copy) and `hitmaps.py`. The working tree is byte-identical to the held package `pf1007-first-boot-design-v6.9.tgz` (`src/` diff: no differences). Rows that only exist in v6.9 are tagged **[v6.9]**. A build tested against v6.8 should skip or expect-fail them.
-- **Build-check rulings applied:** f17fd20 CHECK.md (B2: 12 from the slideshow must draw; M1: 12 closes after 30 s; M2: pagers work; M7: Settings rows open; M3: 08 Never↔Scheduled re-derives state), and 0e70376 DELTA.md (N1: 36/02 row style comes from network state, not row index; N2: the 05s row shows the status word and subtitle). Open spec items from those checks (S-3, S-7) are TBD-spec below.
+- **Build-check rulings applied:** f17fd20 CHECK.md (B2: 12 from the slideshow must draw; M1: 12 closes after 30 s; M2: pagers work; M7: Settings rows open; M3: 08 Never↔Scheduled re-derives state), and 0e70376 DELTA.md (N1: 36/02 row style comes from network state, not row index; N2: the 05s row shows the status word and subtitle). Open spec items from those checks (S-3, S-7) and every formerly open cell are settled by `RULINGS-v6.9.md` (R1–R22), cited as [Rn].
 - **Conventions**
   - Orientation: landscape R0 (shipping fixed, §8). Theme doesn't matter.
   - `input`: `tap <target_id> "<label>"` (ids from `layout.json`/hitmaps), `type "<text>"` (keyboard keys, then the action key), `hold <target_id> Ns`, `wait Ns` / `wait until <event>`, `key POWER short|long`, `fake: <backend condition>` (precondition injected by the test backend).
   - `expected`: the screen id after the step, then quoted visible copy. "Toast": **the spec defines no toasts.** Feedback is screens, inline `err` help, status rows and room chips. So `toasts_errors` lists inline errors and chips, or `none`.
   - The ellipsis in the copy is the single character "…". Curly quotes/apostrophes are as in `layout.json`.
-  - Example data only: SSID `Smith Home`, Wi-Fi password `example-pass-123`, wrong password `wrong-pass-999`, share link `https://smithphotos.quickconnect.to/mo/sharing/Xk4pR2mQe`, share password `example-share-pw`. These are spec example values, not real credentials.
-  - `files_saved`: spec names for `config` writes. When the spec gives no key name, the cell says `TBD-spec` for the key. The spec never gives the path of `config` itself (only `/config/ui/quick_restarts`).
-  - `TBD-spec` = the spec is silent or contradicts itself. Do not assert. The spec owner has to rule.
+  - Example data only: SSID `Smith Home`, Wi-Fi password `example-pass-123`, wrong password `wrong-pass-999`, share link `https://smithphotos.example.invalid/mo/sharing/Xk4pR2mQe` (second source `smithcabin.example.invalid`), NTP host `ntp.example.invalid`, example zone `Europe/Berlin` [R22], share password `example-share-pw`. These are spec example values, not real credentials.
+  - `files_saved`: `config` keys per [R18]. `config` = `/config/config.json` (JSON, 0600, atomic write: temp file + fsync + rename) on the config partition p3 (mount point `/config` provisional, as for `/config/ui/quick_restarts`).
+  - [Rn] = settled by ruling n in `RULINGS-v6.9.md` (to be folded into spec v6.9); assert as written.
 
 ### Screen-id legend
 | id | screen | id | screen |
@@ -19,8 +19,9 @@
 | 01 | Welcome | 20t | controls band (8 s) |
 | 02 / 02-looking / 02-scanning | Wi-Fi list / looking / still scanning | 20c / 20p / 20s / 20w / 20x / 20e / 20l / 20d | caption / paused / sync problem / no Wi-Fi / sample photos / no photos / loading / woken at night chips |
 | 02e | no networks / Wi-Fi isn't working | 30 / 30p2 | Settings page 1 / page 2 [v6.9] |
-| OPEN | open-network warning (§6, not rendered) | 31 | Settings → Slideshow |
-| NAME | network-name keyboard (§6, not rendered) | 32 | About & updates |
+| 02o | open-network warning (§6; mockup pending in v6.9) [R13] | 31 | Settings → Slideshow |
+| 06z | clock not set (Synology check) [R2] | 11v | previous-version confirm (§19 U5; mockup pending in v6.9) [R13] |
+| 03n | network-name keyboard (§6; mockup pending in v6.9) [R13] | 32 | About & updates |
 | 03 | Wi-Fi password keyboard | 33 | Screen & colors |
 | 04 / 04s / 04e / 04x | connecting / connected / wrong password / no address·no clock | 34 | Rotation |
 | 05 / 05b / 05e / 05m / 05s / 05y | sources / with problem / empty / code mismatch / Settings mode / syncing | 35 | Restart or reset |
@@ -48,7 +49,7 @@ Precondition: no `config` except preloaded sources `smithphotos`, `smithcabin` (
 | 7 | 04 | wait until all 3 done | 04s "Connected" / "Connected to “Smith Home”" / "Signal: good. Clock set. Next, the frame checks your photo sources." No auto-advance |
 | 8 | 04s | tap `continue` "Continue" | 05 "Step 2 of 3" "Your photo sources"; rows start "Checking" ("Synology NAS · checking"), then "Ready" "Synology NAS · 1,284 photos"; note "Set up by your helper. Tap a source to see its details or remove it." |
 | 9 | 05 | tap `continue` "Continue" | 08 "Step 3 of 3" "A few choices": 1 minute, Shuffle On, Scheduled "10:00 PM – 7:00 AM", Brightness Auto, Colors Auto |
-| 10 | 08 | tap `continue` "Continue" | 09 "You’re all set"; "This frame connects only to": Wi-Fi Smith Home, Synology NAS smithphotos.quickconnect.to, smithcabin.quickconnect.to, Clock pool.ntp.org; "Getting photos" bar + count; `start` disabled until ≥ 1 photo cached |
+| 10 | 08 | tap `continue` "Continue" | 09 "You’re all set"; "This frame connects only to": Wi-Fi Smith Home, Synology NAS smithphotos.example.invalid, smithcabin.example.invalid, Clock ntp.example.invalid; "Getting photos" bar + count; `start` disabled until ≥ 1 photo cached |
 | 11 | 09 | wait until ≥ 1 photo cached | `start` "Start slideshow" enabled |
 | 12 | 09 | tap `start` "Start slideshow" | 20 slideshow (20c caption on first photo with Briefly captions) |
 
@@ -56,7 +57,7 @@ end_state:
 ```
 final_screen: 20
 wifi: connected (Smith Home)
-files_saved: config (0600, atomic) Wi-Fi credentials at 04 success [key names TBD-spec]; prefs on 08 Continue [keys TBD-spec except sleep.off/sleep.on/sleep.dark]; setup_done=1 at 09 Start
+files_saved: /config/config.json (0600, atomic): wifi.ssid="Smith Home", wifi.psk at 04s (address + clock obtained) [R18]; on 08 Continue: slideshow.interval_s=60, slideshow.shuffle=true, slideshow.captions="briefly", sleep.mode="scheduled", sleep.off="22:00", sleep.on="07:00", sleep.dark=true, screen.brightness="auto", screen.theme="auto"; setup_done=1 at 09 Start
 toasts_errors: none
 ```
 
@@ -64,11 +65,11 @@ toasts_errors: none
 | step | screen_id | input | expected |
 |---|---|---|---|
 | 1 | 02-looking | enter 02 with empty/stale cache (> 2 min) | single row "Looking for Wi-Fi" (dots, no ellipsis); `scan` "Scan again" disabled; `type-name` active; no pager |
-| 2 | 02-scanning | wait until first passive pass ends with cache rows, more passes pending | rows by signal; last slot "Still looking for networks" (no target); pager "1 of 2" |
-| 3 | 02 | wait until scan settled | still-looking row removed; WPA3-only `net[2]` "Nguyen-WPA3" "Not supported yet" disabled (no target, no chevron); secured rows "Secured" |
+| 2 | 02-scanning | wait while the first passive pass runs | brief scanning state (may last < 1 s on hardware; the harness must not fail if it is never observed) |
+| 3 | 02 | wait until the first pass ends | rows by signal, no "Still looking for networks" row; WPA3-only `net[2]` "Nguyen-WPA3" "Not supported yet" disabled (no target, no chevron); secured rows "Secured"; pager "1 of 2". Later background passes (every 10 s) never return to 02-scanning [R23] |
 | 4 | 02 | tap `page.next` | list region shows rows 5+; page label "2 of 2"; `page.prev` enabled (f17fd20 M2) |
 | 5 | 02 | tap `page.prev` | page "1 of 2" |
-| 6 | 02 | tap `scan` "Scan again" | active scan; list rebuilt with still-looking row, then one re-sort |
+| 6 | 02 | tap `scan` "Scan again" | active scan; 02-scanning with existing rows plus last-slot "Still looking for networks" (no target) may show while the rescan runs; then 02 with that row removed and one re-sort [R23] |
 | 7 | 02 | tap `net[0]` "Smith Home" | 03 |
 | 8 | 03 | tap `show` "Show" | password visible for 5 s, then masked |
 | 9 | 03 | type "example-pass-123", tap `key.Connect` | 04 → 04s "Connected to “Smith Home”" |
@@ -77,7 +78,7 @@ end_state:
 ```
 final_screen: 04s
 wifi: connected (Smith Home)
-files_saved: Wi-Fi credentials in config (0600) before 04s shows [key names TBD-spec]
+files_saved: wifi.ssid="Smith Home", wifi.psk in /config/config.json (0600) before 04s shows [R18]
 toasts_errors: none
 ```
 
@@ -99,7 +100,7 @@ end_state:
 final_screen: 20
 wifi: unchanged (connected, Smith Home)
 files_saved: none
-toasts_errors: none. Whether the link stays up while 03 is open for another SSID: TBD-spec
+toasts_errors: none. The Smith Home link stays up while 03 is open for another SSID; it drops only on `key.Connect` [R5]
 ```
 
 ## F04 Wi-Fi wrong password
@@ -118,7 +119,7 @@ end_state:
 final_screen: 04s (main path) / 02 (alt)
 wifi: connected after step 5; not connected on alt paths
 files_saved: Wi-Fi credentials only after the success at step 5; nothing on failure
-toasts_errors: 04e screen (no toast). Settings-mode (from 36) targets of 04e Back/"Choose another network": TBD-spec (02 or 36)
+toasts_errors: 04e screen (no toast). Settings mode (from 36): 04e Back and "Choose another network" → 36, not 02; the previous network is restored [R5]
 ```
 
 ## F05 Synology add: OK
@@ -128,18 +129,19 @@ Precondition: on 05 (setup) with Wi-Fi up and the clock set. The test NAS presen
 |---|---|---|---|
 | 1 | 05 | tap `add` "Add a source" | 06a "Synology NAS"; Share link pre-filled "https://"; Link password empty; `connect` disabled (link is only "https://") |
 | 2 | 06a | tap `link` "Share link" | 06k "Share link", URL layer (`/`, `.com`, `.`, `-`, `Next`) |
-| 3 | 06k | type "smithphotos.quickconnect.to/mo/sharing/Xk4pR2mQe", tap `key.Next` | format check passes → 06a; field shows link (cut with "…" at right) |
+| 3 | 06k | type "smithphotos.example.invalid/mo/sharing/Xk4pR2mQe", tap `key.Next` | format check passes → 06a; field shows link (cut with "…" at right) |
 | 4 | 06a | tap `password` "Link password" | 06kp "Link password", masked, `Done` enabled even if empty |
 | 5 | 06kp | type "example-share-pw", tap `key.Done` | 06a; password masked "•" |
 | 6 | 06a | tap `connect` "Connect" | 06c "Checking the link…" / "Contacting “smithphotos”"; steps "Finding the NAS", "Checking its certificate", "Opening the shared album" |
 | 7 | 06c | wait until all ok | 06s "Source added" / "“Lake Tahoe” on smithphotos" / "1,284 photos. The frame copies them in the background, which takes about 30 minutes. Photos already on the frame keep showing meanwhile." |
-| 8 | 06s | tap `continue` "Continue" | 05 with the new source row (checks re-run on entry) |
+| 8 | 06s | tap `continue` "Continue" | 05 with the new source row "Lake Tahoe"/"smithphotos" (checks re-run on entry) |
+| 9 | (variant, Settings mode) 06s | tap `continue` | 05s with the new row; 30 value "3 sources" after Back |
 
 end_state:
 ```
-final_screen: 05 (05s in Settings mode)
-wifi: unchanged (connected)
-files_saved: config source entry: link, share password (0600), tls = ca, written when 06c succeeds [key names TBD-spec]
+final_screen: 05 (setup) / 05s (Settings mode)
+wifi: unchanged (connected, Smith Home)
+files_saved: new sources[] entry in /config/config.json (0600, atomic) written when 06c succeeds, before 06s: sources[n].url="https://smithphotos.example.invalid/mo/sharing/Xk4pR2mQe", sources[n].password="example-share-pw", sources[n].tls="ca" [R18]
 toasts_errors: none
 ```
 
@@ -151,6 +153,8 @@ toasts_errors: none
 | 3 | 06aw | tap `password`, clear, type "example-share-pw", `Done`, tap `connect` | 06c → 06s |
 | 4 | (variant) 06a | empty password on a protected link, `connect` | 06aw help "This link has a password. Type it in Link password." |
 | 5 | (variant) 06aw | 5 wrong passwords within 10 min | help "Wait a minute, then try again."; `connect` inactive 60 s |
+| 6 | (variant) 06c | fake: relay down + wrong password | 06r (not 06aw): password never judged without reaching the NAS [R1] |
+| 7 | (variant) 06c | fake: clock not set / cert invalid + wrong password | 06z / 06f, not 06aw [R1] |
 
 end_state:
 ```
@@ -185,31 +189,31 @@ Precondition: Wi-Fi up, NTP not yet answered.
 | 1 | 06a | valid link, tap `connect` | 06c |
 | 2 | 06c | fake: no NTP answer | "Checking its certificate" stays busy: it waits for NTP and does not fail (§5 06c, §5 05) |
 | 3 | 06c | fake: NTP answers | certificate check continues → 06s |
-| 4 | 06c | NTP never answers | TBD-spec (no timeout or failure screen defined for the NTP wait in 06c) |
-| 5 | 06c | tap `cancel` "Cancel" | 06a, nothing saved; fields kept? TBD-spec |
+| 4 | 06c | NTP never answers for 30 s | 06z "Can’t set the clock" failure screen; `retry` "Try again" → 06c, `edit` "Edit details" → 06a (link + masked password kept) [R2, R3] |
+| 5 | 06c | tap `cancel` "Cancel" | 06a, nothing saved; link and password kept, password masked [R3] |
 
 end_state:
 ```
-final_screen: 06s (NTP arrives) / TBD-spec (never)
+final_screen: 06s (NTP arrives) / 06z (no NTP in 30 s) / 06a (Cancel)
 wifi: unchanged
 files_saved: source only on 06s
-toasts_errors: none defined; TBD-spec for the timeout case
+toasts_errors: 06z failure screen in the timeout case; none otherwise
 ```
 
 ## F09 Synology add: "Edit details" keeps the entered fields
 | step | screen_id | input | expected |
 |---|---|---|---|
-| 1 | 06a | link "https://smithphotos.quickconnect.to/mo/sharing/Xk4pR2mQe", password "example-share-pw", tap `connect` | 06c |
+| 1 | 06a | link "https://smithphotos.example.invalid/mo/sharing/Xk4pR2mQe", password "example-share-pw", tap `connect` | 06c |
 | 2 | 06c | fake: NAS doesn't answer | 06e |
-| 3 | 06e | tap `edit` "Edit details" | 06a. Link and password still hold the typed values: TBD-spec (§5 06e says only "→ 06a". Kept text is stated for 06x "Edit the link" and 06w, not for 06e) |
-| 4 | 06a | tap `link` | 06k with the field text and caret at end (if kept) |
+| 3 | 06e | tap `edit` "Edit details" | 06a. Link "https://smithphotos.example.invalid/mo/sharing/Xk4pR2mQe" and password (masked "•" ×16) still hold the typed values [R3] |
+| 4 | 06a | tap `link` | 06k with the field text and caret at end |
 | 5 | 06k | tap `back` | 06a, edit kept (§1 Back: 06k→06a keeps the edit) |
 
 end_state:
 ```
-final_screen: 06a
-wifi: unchanged
-files_saved: none
+final_screen: 06a (link and masked password kept; `connect` enabled)
+wifi: unchanged (connected)
+files_saved: none (no sources[] entry added)
 toasts_errors: none
 ```
 
@@ -220,8 +224,9 @@ Precondition: slideshow 20 running.
 |---|---|---|---|
 | 1 | 20 | key POWER held 1.0–1.49 s | nothing (dead band) |
 | 2 | 20 | key POWER held ≥ 1.5 s | 12 opens at 1.5 s while held: "Power button" / "Frame menu"; rows `pm.settings` "Settings" ("Photo sources, Wi-Fi and choices"), `pm.restart` "Restart"; "This menu closes by itself in 30 seconds."; `pm.off` "Hold to turn off", `pm.cancel` "Cancel". Must be drawn over the slideshow (f17fd20 B2) |
-| 3 | 12 | tap `pm.cancel` | 20 (return state per Return-from-Settings: TBD-spec, f17fd20 S-7) |
-| 4 | 20→12 | long press again, then wait 30 s | 20 (f17fd20 M1) |
+| 3 | 12 | tap `pm.cancel` | 20, per Return from Settings: same photo, bar hidden, gesture state reset, full interval restarts, 20p 10 s if paused [R7] |
+| 4 | 20→12 | long press again, then wait 30 s | 20 (f17fd20 M1), same return state as step 3 [R7] |
+| 4a | (variant) 03→12 | long press during setup, then `pm.cancel` or wait 30 s | 03, typed text kept [R7] |
 | 5 | 20→12 | long press, then key POWER short | Cancel → 20 |
 | 6 | 20→12 | long press, tap `pm.settings` | 30 |
 | 7 | 12 | hold `pm.off` < 0.5 s | label "Keep holding…" for 2 s; nothing else |
@@ -233,7 +238,7 @@ end_state:
 final_screen: off (step 8) / 20 / 30
 wifi: unchanged
 files_saved: none
-toasts_errors: none. 12 opened during setup (e.g. on 03): where Cancel/timeout returns is TBD-spec (mermaid shows → SLIDE only)
+toasts_errors: none. 12 opened during setup: Cancel/timeout/short press return to the setup screen it came from [R7]
 ```
 
 ## F11 Restart
@@ -248,7 +253,7 @@ toasts_errors: none. 12 opened during setup (e.g. on 03): where Cancel/timeout r
 end_state:
 ```
 final_screen: 20 (or 11 after 3 quick restarts)
-wifi: unchanged (reconnects with saved credentials; reconnect UI TBD-spec)
+wifi: unchanged (reconnects with saved credentials; no reconnect UI; 20w chip only per existing rules while not connected) [R6]
 files_saved: /config/ui/quick_restarts (fsync + atomic rename; mount point provisional)
 toasts_errors: none
 ```
@@ -299,14 +304,16 @@ toasts_errors: none
 | 1 | 30 | tap `set.wifi` | 36 (see F03) |
 | 2 | 36 | tap `page.next` / `page.prev` | page "2 of 2"/"1 of 2" (pager works) |
 | 3 | 36 | tap `net[3]` "NETGEAR-42", type "example-pass-123", `Connect` | 04 → success |
-| 4 | 04 | wait success | 04s shown or not in Settings mode: TBD-spec; then 36 (§5 36) vs 30 (§16 table "success returns to 30"): TBD-spec conflict |
+| 4 | 04 | wait success | 04s "Connected to “NETGEAR-42”" shown briefly (2 s, no Continue needed), then 36 with "NETGEAR-42" first, "Connected" [R4] |
+| 4a | (variant) 04 | tap `cancel` | 36; previous network Smith Home reconnected [R5] |
+| 4b | (variant) 04 | fake: join fails / wrong password | 04e; Back or `other-net` → 36; Smith Home reconnected; saved credentials unchanged [R5] |
 | 5 | 36 | tap `back` | 30, value "NETGEAR-42" |
 
 end_state:
 ```
 final_screen: 30
 wifi: connected (NETGEAR-42); whether Smith Home stays saved: spec says never forgotten (no Forget in v1)
-files_saved: new Wi-Fi credentials (0600) [keys TBD-spec]
+files_saved: wifi.ssid="NETGEAR-42", wifi.psk="example-pass-123" (0600, atomic) at 04s; previous Smith Home entry kept [R18]
 toasts_errors: none
 ```
 
@@ -314,18 +321,19 @@ toasts_errors: none
 | step | screen_id | input | expected |
 |---|---|---|---|
 | 1 | 30 | tap `set.slideshow` ("Every minute, shuffled") | 31 "Slideshow": "Change photo every" 1 minute, "Shuffle photos" On, "Captions" Briefly; note "Briefly: the album name and date show for 8 seconds when the photo changes. Changes are saved right away." |
-| 2 | 31 | tap `interval.plus` | value "5 minutes" (next in 5 s…1 day list), saved at once |
+| 2 | 31 | tap `interval.plus` | value "5 minutes" (next in 5 s…1 day list), slideshow.interval_s=300 saved at once |
 | 3 | 31 | tap `interval.minus` | "1 minute" |
 | 4 | 31 | tap `shuffle[1]` "Off" | Off selected, saved |
 | 5 | 31 | tap `captions[2]` "Always" | Always selected, saved |
-| 6 | 31 | tap `back` | 30; `set.slideshow` value text for Off/other intervals: TBD-spec |
+| 6 | 31 | tap `back` | 30; `set.slideshow` value "Every minute, in order" [R14] |
+| 7 | 31 | (variant) at 5 s / 1 day | `interval.minus` / `interval.plus` dimmed (`text-3`), no hit; value stays [R15] |
 
 end_state:
 ```
-final_screen: 30
+final_screen: 30 (page 1, `set.slideshow` value "Every minute, in order")
 wifi: unchanged
-files_saved: config on each change (atomic) [keys for interval/shuffle/captions TBD-spec]
-toasts_errors: none. Stepper behaviour at 5 s / 1 day ends: TBD-spec (§5 31 / §8 give only the value list)
+files_saved: on each change (atomic): slideshow.interval_s=300 then 60, slideshow.shuffle=false, slideshow.captions="always" [R18]
+toasts_errors: none. Stepper clamps at 5 s / 1 day with the end button dimmed [R15]
 ```
 
 ## F16 Settings → Screen & colors (33) + Night time (38) [38 is v6.9]
@@ -340,13 +348,13 @@ toasts_errors: none. Stepper behaviour at 5 s / 1 day ends: TBD-spec (§5 31 / �
 | 7 | 38 | tap `off.plus` | "10:15 PM"; summary updates; written at finger-up |
 | 8 | 38 | tap `dark[1]` "Off" | dark sentence dropped from summary; saved |
 | 9 | 38 | tap `back` | 33, value "10:15 PM – 7:00 AM" |
-| 10 | 33 | tap `back` | 30 page 1; `set.screen` value text for non-default combos: TBD-spec |
+| 10 | 33 | tap `back` | 30 page 1; `set.screen` value "High, off at night" [R14] |
 
 end_state:
 ```
 final_screen: 30
 wifi: unchanged
-files_saved: sleep.off ("22:15"), sleep.dark (off) per 38 press; brightness/theme/sleep mode keys TBD-spec
+files_saved: sleep.off ("22:15"), sleep.dark (off) per 38 press; screen.brightness="high", screen.theme="night", sleep.mode="never" then "scheduled" [R18]
 toasts_errors: none
 ```
 
@@ -356,21 +364,21 @@ toasts_errors: none
 | 1 | 30 | tap `set.rotation` ("Landscape") | 34 "Rotation": "Turn the picture"; `rot[0]` "Automatic" disabled; Landscape selected; note "Automatic isn’t available yet: …" |
 | 2 | 34 | tap `rot[0]` | nothing (no target) |
 | 3 | 34 | tap `rot[2]` "Portrait" | Portrait (R90) selected, saved; rotation redraw (full render + one blit) |
-| 4 | 34 | tap `back` | 30 in portrait layout (all 9 rows, no pager); value "Portrait": TBD-spec |
+| 4 | 34 | tap `back` | 30 in portrait layout (all 9 rows, no pager); value "Portrait" [R14] |
 
 end_state:
 ```
-final_screen: 30
+final_screen: 30 (portrait layout, all 9 rows, `set.rotation` value "Portrait")
 wifi: unchanged
-files_saved: orientation.fixed (+ orientation.enabled unchanged = 0); exact key/value format TBD-spec
+files_saved: orientation.fixed="R90" (atomic); orientation.enabled unchanged = 0 [R18]
 toasts_errors: none
 ```
 
 ## F18 Settings → Time zone (37/37r/37c) [v6.9]
 | step | screen_id | input | expected |
 |---|---|---|---|
-| 1 | 30 | tap `page.next` | 30p2 "2 of 2": Time zone "Arizona (no daylight saving)", Time format, About & updates, Restart or reset |
-| 2 | 30p2 | tap `set.timezone` | 37 "Time zone", opens on the page holding the saved zone (page 1); `tz[3]` checked; values = time there now; "Each zone shows the time there now." |
+| 1 | 30 | tap `page.next` | 30p2 "2 of 2": Time zone "Berlin" (saved `Europe/Berlin`), Time format, About & updates, Restart or reset |
+| 2 | 30p2 | tap `set.timezone` | 37 "Time zone", opens on page 1 (saved zone not among the seven); no row checked, `tz.other` value "Berlin"; values = time there now; "Each zone shows the time there now." |
 | 3 | 37 | tap `tz[4]` "Pacific Time" | time.zone=America/Los_Angeles written; → 30p2, value "Pacific Time" |
 | 4 | 30p2 | tap `set.timezone`, `page.next`, `tz.other` | 37p2 then 37r "Other time zones" (16 regions, "N places") |
 | 5 | 37r | tap `region[i]` "United States" | 37c "United States", A–Z cities |
@@ -413,7 +421,7 @@ end_state:
 final_screen: 30p2
 wifi: unchanged
 files_saved: none
-toasts_errors: "Couldn't check: no internet." (err status line) in the offline case. Install/progress screens: TBD-spec (§19 U4)
+toasts_errors: "Couldn't check: no internet." (err status line) in the offline case. Install/progress/result screens: v1-excluded (§19 U4); `Install and restart` is not tested in v1 [R17]
 ```
 
 ## F21 Settings → Restart or reset (35)
@@ -421,7 +429,7 @@ toasts_errors: "Couldn't check: no internet." (err status line) in the offline c
 |---|---|---|---|
 | 1 | 30p2 | tap `set.power` | 35: Restart, "Reset this frame…", note, `rr.off` "Hold to turn off" |
 | 2 | 35 | tap `back` | 30p2 |
-| 3 | 35 | hold `rr.off` | "Turning off…" after the hold. Duration TBD-spec (§5 35 says "same 1.5 s hold … as 12"; 12/§13.1 say 2 s) |
+| 3 | 35 | hold `rr.off` 2 s | MSG "Turning off…" (same 2 s hold as 12 `pm.off`) [R8] |
 | 4 | 35 | `rr.restart` / `rr.reset` | see F11 / F12 |
 
 end_state:
@@ -446,7 +454,7 @@ end_state:
 final_screen: 20
 wifi: unchanged
 files_saved: none
-toasts_errors: none. Whether a room chip stays during 10: TBD-spec (f17fd20 S-3)
+toasts_errors: none. Room chips hide while the 10 panel shows and return if the hold is cancelled [R9]
 ```
 
 ## F23 Other Wi-Fi paths (02e, open network, hidden SSID, 04x, cancel)
@@ -455,28 +463,28 @@ toasts_errors: none. Whether a room chip stays during 10: TBD-spec (f17fd20 S-3)
 | 1 | 02 | fake: passive pass + active check return 0 | 02e "No Wi-Fi networks found" / "Make sure your router is switched on and close by, then scan again. The frame works with 2.4 GHz and 5 GHz Wi-Fi." |
 | 2 | 02e | tap `rescan` | active scan → 02 scanning state |
 | 3 | 02e | fake: radio error | title "Wi-Fi isn't working", body "Try unplugging the frame for 10 seconds…", only `Scan again` |
-| 4 | 02 | tap open row ("Open network: not private") | OPEN "No password on this network" / "This network has no password. Anyone nearby could see what the frame downloads. Photos are still sent encrypted." `Back` / `Use it anyway` |
-| 5 | OPEN | tap "Use it anyway" | 04 (target ids TBD-spec, not in layout.json) |
-| 6 | 02 | tap `type-name` "Type a name" | NAME "Network name", helper "Type the name exactly, including capitals.", action Next → 03 |
+| 4 | 02 | tap open row ("Open network: not private") | 02o "No password on this network" / "This network has no password. Anyone nearby could see what the frame downloads. Photos are still sent encrypted." `Back` / `Use it anyway` |
+| 5 | 02o | tap `open.use` "Use it anyway" | 04; `open.back` "Back" → 02 (ids per [R13]; mockup pending in v6.9) |
+| 6 | 02 | tap `type-name` "Type a name" | 03n "Network name", helper "Type the name exactly, including capitals.", action Next → 03 |
 | 7 | 04 | tap `cancel` | 02, association aborted |
-| 8 | 04 | fake: no DHCP | 04x "Connected, but no address" "The router didn't give the frame an address. Restart the router, then try again." `Choose another network` / `Try again` |
-| 9 | 04 | fake: no NTP | 04x "Can't set the clock" "The frame can reach Wi-Fi but not the internet. Check that the internet works on another device." `Try again` |
+| 8 | 04 | fake: no DHCP | 04x "Connected, but no address" "The router didn't give the frame an address. Restart the router, then try again." `other-net` "Choose another network" / `retry` "Try again" → 04 on the same network [R10] |
+| 9 | 04 | fake: no NTP | 04x "Can't set the clock" "The frame can reach Wi-Fi but not the internet. Check that the internet works on another device." `retry` "Try again" → 04 on the same network [R10] |
 
 end_state:
 ```
 final_screen: 02 / 04 / 04x as above
-wifi: not connected (04x: associated, not usable). Credentials saved on 04x? TBD-spec (saved only when 04 "succeeds")
+wifi: not connected (04x: associated, not usable). Credentials not saved on 04x; saved only once an address is obtained and 04 succeeds [R10]
 files_saved: none
-toasts_errors: 02e, 04x screens. Retry targets of 04x "Try again": TBD-spec
+toasts_errors: 02e, 04x screens. 04x Try again retries the same network (→ 04) [R10]
 ```
 
 ## F24 Synology other failures (06av, 06x, 06r, 06f, 06w, 06t self-signed)
 | step | screen_id | input | expected |
 |---|---|---|---|
-| 1 | 06a | link "smithphotos.quickconnect", `connect` | 06av: label/underline err; "That isn’t a Synology Photos share link. It looks like smithphotos.quickconnect.to/mo/sharing/ followed by a code." Text kept, nothing sent |
+| 1 | 06a | link "smithphotos.example", `connect` | 06av: label/underline err; "That isn’t a Synology Photos share link. It looks like smithphotos.example.invalid/mo/sharing/ followed by a code." Text kept, nothing sent |
 | 2 | 06c | fake: share code unknown/expired | 06x "Link doesn’t work" / "This share link doesn’t work" …"Nothing was saved."; `edit` → 06a (text kept); `skip` → 05 |
-| 3 | 06c | fake: QuickConnect relay down | 06r "Can’t reach Synology" / "Synology’s relay isn’t answering"; `retry` → 06c; `skip` → 05 |
-| 4 | 06c | fake: CA cert expired | 06f "Security check failed" / "The NAS certificate isn’t valid"; `back-sources` → 05; `retry` → 06c |
+| 3 | 06c | fake: QuickConnect relay down | 06r "Can’t reach Synology" / "Synology’s relay isn’t answering"; `retry` → 06c; `skip` → 05; `edit` → 06a (link + masked password kept) [R1, R3] |
+| 4 | 06c | fake: CA cert expired | 06f "Security check failed" / "The NAS certificate isn’t valid"; `back-sources` → 05; `retry` → 06c; `edit` → 06a (fields kept) [R3] |
 | 5 | 06a/06c | fake: Wi-Fi down | 06w "No Wi-Fi" / "The frame isn’t connected to Wi-Fi" / "…What you typed is kept…"; `wifi` → 02 (setup) / 36 (Settings), success returns to 06a; `retry` → 06c |
 | 6 | 06c | fake: self-signed cert | 06t "Is this your NAS?" 24-hex code; `trust` "Yes, it matches" → 06s (tls=pin); `no-match` → 06a "Not saved. Ask your helper to check the NAS." |
 
@@ -532,8 +540,8 @@ toasts_errors: 38e inline err summary
 | 1 | 20 | tap `zone.centre` | 20t band: album, "July 2024 · Synology NAS", hint lines; 8 s |
 | 2 | 20t | tap `tap.pause` | play icon "Play"; band hides after 8 s → 20p "Paused" 10 s |
 | 3 | 20 | tap `zone.next` / `zone.prev` | next / previous photo (wraps); 20l "Loading" if not ready in 300 ms |
-| 4 | 20 | fake: Wi-Fi lost | 20w "No Wi-Fi" chip 10 s |
-| 5 | 20 | fake: source unreachable | 20s "Can’t reach Synology" |
+| 4 | 20 | fake: Wi-Fi lost | 20w "No Wi-Fi" chip shown while not connected; hides on reconnect [R11] |
+| 5 | 20 | fake: source unreachable | 20s "Can’t reach Synology" shown while unreachable; hides when reachable [R11] |
 | 6 | off | touch at night | 20d "The screen is off until 7:00 AM" / "It turns off again 5 minutes after the last touch." |
 
 end_state:
@@ -541,7 +549,7 @@ end_state:
 final_screen: 20
 wifi: per fake
 files_saved: none
-toasts_errors: room chips 20w/20s (10 s). Chip repeat cadence beyond §6 "at most once an hour" (photo failures): TBD-spec for 20w/20s
+toasts_errors: room chips 20w/20s for as long as the condition lasts; the 10 s / at most once an hour rule applies only to "Can't show some photos" [R11]
 ```
 
 ## F28 Recovery via boot hold (T3) and previous version
@@ -549,13 +557,28 @@ toasts_errors: room chips 20w/20s (10 s). Chip repeat cadence beyond §6 "at mos
 |---|---|---|---|
 | 1 | B1 | two fingers down | panel "Keep holding for recovery" + bar |
 | 2 | B1 | hold 10 s | 11 |
-| 3 | 11 | tap `rec.prev` "Go back to the previous version" | confirm "Go back to the previous version?" / "Use this if the frame stopped working after an update. Your photos, sources and settings stay." `Cancel` + "Hold to go back" 2 s |
-| 4 | confirm | hold 2 s | boot_slot set to other slot, reboot |
+| 3 | 11 | tap `rec.prev` "Go back to the previous version" | 11v "Go back to the previous version?" / "Use this if the frame stopped working after an update. Your photos, sources and settings stay." `prev.cancel` "Cancel" → 11 + `prev.hold` "Hold to go back" 2 s [R13] |
+| 4 | 11v | hold `prev.hold` 2 s | boot_slot set to other slot, reboot |
 
 end_state:
 ```
 final_screen: B0 → 20 (other slot)
 wifi: unchanged
 files_saved: U-Boot env boot_slot only; config untouched
-toasts_errors: none. Confirm screen target ids/layout: TBD-spec (§19 U5, not rendered)
+toasts_errors: none. 11v ids per [R13]; layout = 11's footer pattern, mockup pending in v6.9
+```
+
+## F29 Join the saved network that was picked
+Two saved networks are up for choice. The stronger one is already associated. The user picks the other. The frame joins that one. The choice is `chosen=1` in `wifi.conf`, which `wpa-gen` emits as `priority=2`. Every saved network stays enabled. If the picked AP disappears, the frame moves to the other saved network. On the Wi-Fi list, a saved network that is not the connected one is tappable and shows a chevron. The tap joins with the stored credentials and does not open the password screen. The network the frame is already on is not a join.
+
+| step | screen_id | input | expected |
+|---|---|---|---|
+| 1 | 04 | pick the saved network that is not the stronger AP | 04 connected to the network that was picked |
+
+end_state:
+```
+final_screen: 04
+wifi: the picked network; if that AP disappears, the other saved network
+files_saved: both networks stay saved; neither is disabled
+toasts_errors: none
 ```

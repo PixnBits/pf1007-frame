@@ -332,7 +332,7 @@ static void test_slide_policy(void) {
     s = pf_slide_new(3);
     pf_slide_set_captions(s, 0);
     pf_slide_set_link(s, 0, 1, 0);
-    CHECK(pf_slide_view(s, 119999) == PF_VIEW_PHOTO);
+    CHECK(pf_slide_view(s, 119999) == PF_VIEW_WIFI);
     CHECK(pf_slide_view(s, 120000) == PF_VIEW_WIFI);
     CHECK(strcmp(pf_slide_screen(s, 120000), "20w-no-wifi") == 0);
     pf_slide_set_link(s, 1, 0, 130000);
@@ -1527,19 +1527,19 @@ static void test_chip_windows(void) {
     CHECK(pf_slide_view(s, 10040) == PF_VIEW_PHOTO);
     pf_slide_free(s);
 
-    /* 20w is a 10 s window from the 2 min mark. A photo change does not move it. */
+    /* 20w stays up for the whole outage. A photo change does not hide it. */
     s = pf_slide_new(3);
     pf_slide_set_instant(s, 1);
     pf_slide_set_captions(s, 0);
     pf_slide_set_link(s, 0, 1, 0);
     CHECK(pf_slide_go(s, 1000, 1) == PF_TAP_NEXT);
-    CHECK(pf_slide_view(s, 119999) == PF_VIEW_PHOTO);
+    CHECK(pf_slide_view(s, 119999) == PF_VIEW_WIFI);
     CHECK(pf_slide_view(s, 120000) == PF_VIEW_WIFI);
     CHECK(pf_slide_view(s, 129999) == PF_VIEW_WIFI);
-    CHECK(pf_slide_view(s, 130000) == PF_VIEW_PHOTO);
+    CHECK(pf_slide_view(s, 130000) == PF_VIEW_WIFI);
     pf_slide_free(s);
 
-    /* 20s is 10 s from the moment sync went bad, not from the next photo. */
+    /* 20s stays while sync is bad, including across a photo change. */
     s = pf_slide_new(3);
     pf_slide_set_instant(s, 1);
     pf_slide_set_captions(s, 0);
@@ -1548,8 +1548,10 @@ static void test_chip_windows(void) {
     CHECK(pf_slide_go(s, 2000, 1) == PF_TAP_NEXT);
     CHECK(pf_slide_view(s, 2000) == PF_VIEW_SYNC);
     CHECK(pf_slide_view(s, 10999) == PF_VIEW_SYNC);
-    CHECK(pf_slide_view(s, 11000) == PF_VIEW_PHOTO);
+    CHECK(pf_slide_view(s, 11000) == PF_VIEW_SYNC);
     pf_slide_set_link(s, 1, 0, 20000);
+    CHECK(pf_slide_view(s, 20000) == PF_VIEW_SYNC);
+    pf_slide_set_link(s, 1, 1, 20000);
     CHECK(pf_slide_view(s, 20000) == PF_VIEW_PHOTO);
     pf_slide_free(s);
 

@@ -3,6 +3,7 @@
 
 #include "mt.h"
 
+#include <stddef.h>
 #include <stdint.h>
 
 /* Landscape first-boot flow. Screenshots do not use this.
@@ -42,12 +43,14 @@ void pf_app_wpa_drain(void);
 /* inotify on the user photo directory while defaults are showing. -1 if unused. */
 int pf_app_watch_fd(void);
 void pf_app_watch_drain(void);
-/* Drain inotify and offer user photos, or mark a return to samples.
-   Does not change the photo on screen. */
+/* Drain inotify, offer new user photos, and mark a return to samples.
+   An empty 20e enters the slideshow when the count becomes non-zero.
+   A photo already on screen is not replaced. */
 void pf_app_sync_library(void);
 /* 1 while the test hook is showing the portrait slideshow. The device stays 0. */
 int pf_app_touch_portrait(void);
 
+#if defined(PF_TEST) || defined(PF_DEV_HOOK)
 /* Headless slideshow. Call after pf_app_init. Does not open a display. */
 void pf_app_test_launch(const char *config_dir, const char *photo_dir,
                         int setup_done, int interval_s, int captions);
@@ -60,23 +63,66 @@ void pf_app_test_close(void);
 const char *pf_app_test_screen(void);
 /* Slideshow view right now (chip, caption, bar). Other screens are go(). */
 const char *pf_app_test_live(void);
+#endif
+/* Hook query: live overlay, "10" while the settings hold is up, else go(). */
+const char *pf_app_hook_screen(void);
+#ifdef PF_DEV_HOOK
+struct pf_dev_hook_wifi_row;
+int pf_app_hook_wifi_rows(struct pf_dev_hook_wifi_row *out, int cap);
+#endif
+#if defined(PF_TEST) || defined(PF_DEV_HOOK)
+/* Night touch. g_screen stays on the slideshow; live becomes 20d. */
+void pf_app_test_night_touch(void);
+/* Start a Wi-Fi join as if the password screen had tapped Connect. */
+void pf_app_test_join(const char *ssid, const char *password);
 /* 1 while the built-in defaults are the photos on screen. */
 int pf_app_test_on_samples(void);
 /* dir +1 next, -1 previous. The samples-return path runs before the move. */
 void pf_app_test_nav(int dir);
 /* NULL restores CLOCK_MONOTONIC. The slideshow deadlines use this clock. */
 void pf_app_test_set_clock(int64_t (*now_fn)(void));
-/* Logical portrait. Does not wire the rotation setting. */
+#endif
+/* Same clock pf_app_idle uses. Monotonic unless the test override is set. */
+int64_t pf_app_now_ms(void);
+#if defined(PF_TEST) || defined(PF_DEV_HOOK)
+/* Logical portrait. Sets LVGL rotation 0 so layout pixels match the panel.
+   Does not write the rotation preference. */
 void pf_app_test_set_portrait(int on);
-/* Live settings, not the screenshot pin. Done returns to the slideshow. */
+/* 1 when the live render uses the portrait layout for this screen. */
+int pf_app_test_layout_portrait(const char *screen);
+/* Rotation preference only. Does not rotate the panel or write the file. */
+void pf_app_test_set_rotation_pref(int r90);
+/* 1 when the live screen disables this control, 0 when it is active, -1 if absent. */
+int pf_app_test_control_off(const char *name);
+/* Live settings, not the screenshot pin. Done returns to the slideshow.
+   page 0 is the first settings page. page 1 is 30p2. g_screen stays
+   30-settings; the hook reports 30p2. */
 void pf_app_test_open_settings(void);
+void pf_app_test_open_settings_page(int page);
 void pf_app_test_settings_done(void);
+/* Settings-mode source list and Wi-Fi. The flow runner sets these when a
+   single-step branch opens 06s or 04 without the earlier navigation. */
+void pf_app_test_set_sources_settings(int on);
+void pf_app_test_set_from_settings(int on);
 /* First-boot Wi-Fi list. Clears the slideshow so the list is the screen. */
 void pf_app_test_open_wifi(void);
 /* Live label for a widget on the current screen, or the layout string. */
 const char *pf_app_test_text(const char *name);
 /* 1 when the live screen hides this element. Screenshot pins do not hide it. */
 int pf_app_test_hidden(const char *name);
+/* About Wi-Fi address. NULL or "" reads wlan0. Host tests pass 192.0.2.x. */
+void pf_app_test_set_ipv4(const char *ip);
+/* Production text path for one layout. Does not call go(). portrait is 0 or 1. */
+void pf_app_test_select(const char *id, int portrait);
+int pf_app_test_el_count(void);
+/* 0 and the layout element name. -1 when the index is bad. */
+int pf_app_test_el_name(int i, char *buf, size_t n);
+/* 1 text, 0 other, -1 bad index. Copies the production string. hidden is hide_cb. */
+int pf_app_test_el_text(int i, int *hidden, char *buf, size_t n);
+/* Centre-tap the current slide so 20t is the layout, and keep the slideshow on. */
+void pf_app_test_raise_bar(void);
+/* Bind a layout while the slideshow stays on, so caption lines stay live. */
+void pf_app_test_show_layout(const char *id, int portrait);
 /* Live Wi-Fi row on the current page. 0 filled, -1 when that slot is empty. */
 typedef struct {
     char meta[64];
@@ -102,15 +148,19 @@ void pf_app_test_submit_link(const char *url, const char *password);
 /* 1 when the worker holds exactly the cache budget, scratch is free, and
    each distinct neighbour has a panel plane in some slot. */
 int pf_app_test_cache_bound(void);
+#endif
 /* 1 while the contact that opened Settings must not reach LVGL, including
    the frame where the last finger lifts. */
 int pf_app_consume_pointer(void);
 /* Panel-oriented photo, or NULL when the present must rotate the logical flush. */
 const uint8_t *pf_app_panel(int *stride);
+#if defined(PF_TEST) || defined(PF_DEV_HOOK)
 /* Rendition path of the photo the slide says is current. Empty if none. */
 const char *pf_app_test_path(void);
 /* Widget clicks that reached on_click, including ones ignored() then drops. */
 int pf_app_test_clicks(void);
+/* 1 when 09 Start is disabled: no user photo is cached yet. */
+int pf_app_test_start_off(void);
 /* 'pf1007: unhandled …' logs while the slideshow or Settings is showing. */
 int pf_app_test_unhandled(void);
 /* 1 when the in-RAM share password matches. Does not log the password. */
@@ -126,6 +176,7 @@ void pf_app_test_plant_secrets(void);
 int pf_app_test_secrets_clear(void);
 int pf_app_test_wifi_pw_is(const char *want);
 void pf_app_test_restore_wifi_pw(void);
+#endif
 
 struct pf_backlight;
 void pf_app_set_backlight(struct pf_backlight *b);

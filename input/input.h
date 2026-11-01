@@ -25,6 +25,11 @@ void pf_touch_raw_to_logical(pf_rot_t rot, int tx, int ty, int *lx, int *ly);
 /* Duplicate of LVGL rotate270_argb8888 and rotate_point(ROTATION_270). */
 void pf_lvgl_rot270_pixel(int lx, int ly, int logical_h, int *px, int *py);
 void pf_lvgl_rot270_point(int px, int py, int hor_res, int *lx, int *ly);
+/* Dev-hook tap storage. x,y are layout pixels of the current orientation
+   (1280x800 landscape, 800x1280 portrait), not raw panel pixels.
+   Landscape with LVGL rotation 270 stores pf_lvgl_rot270_pixel using the
+   unrotated framebuffer width (hor, 800). Portrait stores the point as given. */
+void pf_hook_layout_point(int x, int y, int portrait, int rot270, int hor, int *sx, int *sy);
 
 typedef struct {
     const char *path;

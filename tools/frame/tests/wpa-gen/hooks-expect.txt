@@ -30,5 +30,19 @@ h27-stray-update_config|0|1|-
 h28-update_config-in-block|3|0|wpa-gen skip block 1 unknown or malformed line
 h29-hash-in-value|3|0|wpa-gen skip block 1 bad ssid_hex
 h30-space-in-value|3|0|wpa-gen skip block 1 bad ssid_hex
-h31-no-v1-header|3|0|wpa-gen skip block 0 bad header
+h31-no-v1-header|1|0|wpa-gen: input refused (bad-header); header-only config
 h32-no-file|0|0|-
+h33-zero-byte|1|0|wpa-gen: input refused (bad-header); header-only config
+h34-blank-first|1|0|wpa-gen: input refused (bad-header); header-only config
+h35-v1-nonewline|0|0|-
+h36-v1-newline|0|0|-
+h37-v1-extra-blank|1|0|wpa-gen: input refused (bad-header); header-only config
+h38-v2|1|0|wpa-gen: input refused (bad-header); header-only config
+h39-v1-cr|1|0|wpa-gen: input refused (bad-header); header-only config
+h40-v1-space|1|0|wpa-gen: input refused (bad-header); header-only config
+h41-v1-junk|1|0|wpa-gen: input refused (bad-header); header-only config
+h42-chosen-second|0|2|-
+h43-no-chosen|0|2|-
+h44-bad-chosen|3|0|wpa-gen skip block 1 bad chosen
+h45-dup-chosen-line|3|0|wpa-gen skip block 1 duplicate or missing key
+h46-duplicate-chosen|1|0|wpa-gen: input refused (duplicate-chosen); header-only config
