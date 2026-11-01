@@ -151,6 +151,7 @@ setup_pid() {
 reset_case() {
   rm -rf "$FAKE"
   mkdir -p "$FAKE" "$(dirname "$LOCK")" "$(dirname "$HB")"
+  rm -f "$LOCK"
   : > "$KILLLOG"
   : > "$LOG"
   ui_child=
@@ -178,6 +179,11 @@ if killed 4242 && ! killed 9999 && ! killed 1111 && ! killed 2222; then
   report 0 "kill flock holder not pid= line"
 else
   report 1 "kill flock holder not pid= line" "$(cat "$KILLLOG")"
+fi
+if grep -q "ui lock: kill stale holder pid=4242 " "$LOG"; then
+  report 0 "log when kill happens"
+else
+  report 1 "log when kill happens" "$(cat "$LOG")"
 fi
 
 reset_case
@@ -285,19 +291,62 @@ tag=$(ui_dev_tag "$LOCK")
 setup_pid 4242 /usr/bin/pf1007-ui 1007 1007 1 9
 printf "%s\n" "1: FLOCK ADVISORY WRITE 4242 $tag 0 EOF" > "$FAKE/locks"
 (
-  n=0
+  # $(readlink) is a subshell. A shell counter or a nested $(cat) there
+  # does not survive into this script. Flag files do. .3 is the exe re-check
+  # inside ui_try_kill, after the hold check. A pass requires that call.
+  rm -f "$LOG.1" "$LOG.2" "$LOG.3"
   readlink() {
-    n=$((n + 1))
-    if [ "$n" -le 2 ]; then
+    if [ ! -f "$LOG.1" ]; then
+      : > "$LOG.1"
       echo /usr/bin/pf1007-ui
       return 0
     fi
+    if [ ! -f "$LOG.2" ]; then
+      : > "$LOG.2"
+      echo /usr/bin/pf1007-ui
+      return 0
+    fi
+    : > "$LOG.3"
     echo /bin/wrong
     return 0
   }
   ui_lock_kill
 )
-if no_kill; then report 0 "re-verify before kill"; else report 1 "re-verify before kill" "$(cat "$KILLLOG")"; fi
+if no_kill && ! grep -q "kill stale holder" "$LOG" && [ -f "$LOG.3" ]; then
+  report 0 "re-verify before kill"
+else
+  report 1 "re-verify before kill" "$(printf '%s\n' "--- kills ---"; cat "$KILLLOG"; printf '%s\n' "--- log ---"; cat "$LOG"; printf '%s\n' "flags $(ls "$LOG".1 "$LOG".2 "$LOG".3 2>/dev/null)")"
+fi
+
+reset_case
+printf "pid=1\n" > "$LOCK"
+tag=$(ui_dev_tag "$LOCK")
+setup_pid 4242 /usr/bin/pf1007-ui 1007 1007 1 9
+printf "%s\n" "1: FLOCK ADVISORY WRITE 4242 $tag 0 EOF" > "$FAKE/locks"
+(
+  ui_holds() { return 1; }
+  ui_lock_kill
+)
+if no_kill && ! grep -q "kill stale holder" "$LOG"; then
+  report 0 "no log when hold re-check fails"
+else
+  report 1 "no log when hold re-check fails" "$(printf '%s\n' "--- kills ---"; cat "$KILLLOG"; printf '%s\n' "--- log ---"; cat "$LOG")"
+fi
+
+reset_case
+rc=11; t=22; F1=33; F2=44; F3=55; U=pf1007
+tag=$(ui_dev_tag "$LOCK") || true
+setup_pid 4242 /usr/bin/pf1007-ui 1007 1007 1 9
+printf "%s\n" "1: FLOCK ADVISORY WRITE 4242 $tag 0 EOF" > "$FAKE/locks"
+ui_lock_kill
+ui_beat_stale || true
+ui_holder_ok 1 || true
+ui_holds 1 "${tag:-none}" || true
+if [ "$rc" = 11 ] && [ "$t" = 22 ] && [ "$F1" = 33 ] && [ "$F2" = 44 ] && [ "$F3" = 55 ] && [ "$L" = "$LOG" ] && [ "$U" = pf1007 ]; then
+  report 0 "helpers leave loop names"
+else
+  report 1 "helpers leave loop names" "rc=$rc t=$t F=$F1,$F2,$F3 L=$L U=$U"
+fi
 
 reset_case
 UP=1000.10
@@ -355,6 +404,97 @@ if [ "$rc" -eq 0 ]; then
   report 0 "kernel holder and heartbeat helpers"
 else
   report 1 "kernel holder and heartbeat helpers"
+fi
+
+# The loop is sourced as written. A prior background pid is reused for the new
+# su. The old ui_prev=$! before '&', compared to the new $!, treats that child
+# as a failed launch and never waits. cut arms ns_last_pid after the start
+# line's forks and before su, inside this pid namespace only.
+LOOP=$T/loop.sh
+awk '
+  $0 == "# PF_UI_LOOP_BEGIN" { on = 1; next }
+  $0 == "# PF_UI_LOOP_END" { on = 0 }
+  on { print }
+' "$PROP" > "$LOOP"
+if ! grep -q 'ui_child=$!' "$LOOP"; then
+  report 1 "launch extract" "loop missing ui_child"
+elif ! busybox ash -n "$LOOP"; then
+  report 1 "launch ash -n"
+elif ! command -v unshare >/dev/null || ! command -v timeout >/dev/null; then
+  report 1 "launch captures new child pid" "unshare or timeout missing"
+else
+  cat > "$T/launch-driver.sh" << 'END'
+LOOP=$1
+PRIORF=$2
+WAITEDF=$3
+SELFF=$4
+SLEPTF=$5
+LOGF=$6
+/bin/sleep 30 &
+prior=$!
+kill "$prior"
+wait "$prior" || true
+printf '%s\n' "$prior" > "$PRIORF"
+up() { echo 10.0; }
+sha256sum() { echo "aaaaaaaaaaaaaaaa  /usr/bin/pf1007-ui"; }
+cut() {
+  printf '%s\n' "$((prior - 1))" > /proc/sys/kernel/ns_last_pid
+  echo aaaaaaaaaaaaaaaa
+}
+sync() { :; }
+reboot() { echo reboot; exit 9; }
+U=pf1007
+L=$LOGF
+: > "$L"
+su() {
+  cd /proc/self || return 1
+  pwd -P > "$SELFF"
+  /bin/sleep 30
+}
+ui_lock_kill() { :; }
+ui_wait_child() {
+  ui_i=0
+  while [ ! -s "$SELFF" ] && [ "$ui_i" -lt 50 ]; do
+    /bin/sleep 0.05
+    ui_i=$((ui_i + 1))
+  done
+  printf '%s\n' "$ui_child" > "$WAITEDF"
+  kill "$ui_child" 2>/dev/null || true
+  wait "$ui_child" 2>/dev/null || true
+  rc=0
+  exit 0
+}
+sleep() {
+  ui_i=0
+  while [ ! -s "$SELFF" ] && [ "$ui_i" -lt 50 ]; do
+    /bin/sleep 0.05
+    ui_i=$((ui_i + 1))
+  done
+  printf '%s\n' slept > "$SLEPTF"
+  exit 8
+}
+rc=99
+F1=0
+F2=0
+F3=0
+. "$LOOP"
+END
+  timeout 10 unshare --user --map-root-user --pid --fork --mount-proc \
+    busybox ash "$T/launch-driver.sh" "$LOOP" "$T/launch.prior" "$T/launch.waited" \
+    "$T/launch.self" "$T/launch.slept" "$T/launch.log" \
+    >"$T/launch.out" 2>"$T/launch.err"
+  lrc=$?
+  prior=$(cat "$T/launch.prior" 2>/dev/null || true)
+  waited=$(cat "$T/launch.waited" 2>/dev/null || true)
+  self=$(cat "$T/launch.self" 2>/dev/null || true)
+  selfpid=${self##*/}
+  slept=$(cat "$T/launch.slept" 2>/dev/null || true)
+  detail="rc=$lrc prior=${prior:-} waited=${waited:-} self=${self:-} slept=${slept:-}"
+  if [ "$lrc" -eq 0 ] && [ -n "$prior" ] && [ "$selfpid" = "$prior" ] && [ "$waited" = "$selfpid" ] && [ -z "$slept" ]; then
+    report 0 "launch captures new child pid"
+  else
+    report 1 "launch captures new child pid" "$detail"
+  fi
 fi
 
 echo "$pass passed, $fail failed"
