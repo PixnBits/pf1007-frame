@@ -477,6 +477,7 @@ static int count_photos(const char *dir) {
     f = fopen(path, "rb");
     if (!f) return 0;
     while (fgets(line, sizeof line, f)) {
+        if (strncmp(line, "owner\t", 6) == 0) continue;
         if (strchr(line, '\t')) n++;
     }
     fclose(f);

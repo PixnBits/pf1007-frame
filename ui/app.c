@@ -5553,6 +5553,7 @@ int pf_app_test_hidden(const char *name) {
     return 0;
 }
 
+#ifdef PF_TEST
 int pf_app_test_keep(void) { return g_keep ? 1 : 0; }
 
 void pf_app_test_set_keep(int on) { g_keep = on ? 1 : 0; }
@@ -5565,6 +5566,7 @@ void pf_app_test_set_src(const char *id) {
 int pf_app_test_fire_remove(void) { return (int)commit_remove(); }
 
 const char *pf_app_test_remove_error(void) { return g_remove_err; }
+#endif
 
 const char *pf_app_test_text(const char *name) {
     int i;

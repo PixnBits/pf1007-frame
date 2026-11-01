@@ -234,7 +234,7 @@ static void test_clear_tomb_on_add(const char *root, const char *cfg, const char
     CHECK(be_source_add_synology("tombid", "viewer", "example-pass", "tomb.local") == BE_OK);
     w = snprintf(path, sizeof path, "%s/sources/tombid/keep.dat", side);
     CHECK(w > 0 && (size_t)w < sizeof path);
-    CHECK(same_text(path, "keep-bytes"));
+    CHECK(!is_reg(path));
     w = snprintf(path, sizeof path, "%s/sources/tombid/tombstone", side);
     CHECK(w > 0 && (size_t)w < sizeof path);
     CHECK(!is_reg(path));
@@ -246,13 +246,16 @@ static void test_clear_tomb_on_add(const char *root, const char *cfg, const char
     CHECK(pf_store_source_find("tombid", NULL) == 0);
     w = snprintf(path, sizeof path, "%s/sources/tombid/keep.dat", side);
     CHECK(w > 0 && (size_t)w < sizeof path);
-    CHECK(same_text(path, "keep-bytes"));
+    CHECK(!is_reg(path));
     w = snprintf(path, sizeof path, "%s/sources/tombid/tombstone", side);
     CHECK(w > 0 && (size_t)w < sizeof path);
     CHECK(!is_reg(path));
     {
         be_source_t row;
         memset(&row, 0, sizeof row);
+        w = snprintf(path, sizeof path, "%s/sources/tombid/keep.dat", side);
+        CHECK(w > 0 && (size_t)w < sizeof path);
+        CHECK(write_at(path, "keep-bytes") == 0);
         w = snprintf(path, sizeof path, "%s/sources/tombid/tombstone", side);
         CHECK(w > 0 && (size_t)w < sizeof path);
         CHECK(write_at(path, "PFSP\t1\ttombid\t2\nkeep.dat\n") == 0);
@@ -406,7 +409,7 @@ static void test_sy_backfill_own_remove(const char *root, const char *main_photo
     CHECK(write_at(path, "sync-root") == 0);
     w = snprintf(path, sizeof path, "%s/synology.index", side);
     CHECK(w > 0 && (size_t)w < sizeof path);
-    CHECK(write_at(path, "sync\tck\tsy-sync\t0\n") == 0);
+    CHECK(write_at(path, "owner\townsy\nsync\tck\tsy-sync\t0\n") == 0);
     CHECK(be_source_add_synology("ownsy", "viewer", "example-pass", "ownsy.local") == BE_OK);
     CHECK(pf_share_secret_write("secrets/synology.conf",
                                  "https://ownsy.quickconnect.to/mo/sharing/AbCdEf", "pw") == 0);
@@ -429,6 +432,110 @@ static void test_sy_backfill_own_remove(const char *root, const char *main_photo
     CHECK(!is_reg(path));
     CHECK(pf_store_source_find("ownsy", NULL) != 0);
     CHECK(pf_config_read("secrets/synology.conf", secret, sizeof secret, NULL) != 0);
+    CHECK(point_photo(main_photo) == 0);
+}
+
+static void test_sy_backfill_other_owner(const char *root, const char *main_photo) {
+    char side[640];
+    char path[768];
+    char secret[64];
+    int w;
+    w = snprintf(side, sizeof side, "%s/syotherown", root);
+    CHECK(w > 0 && (size_t)w < sizeof side);
+    CHECK(mkdir(side, 0755) == 0);
+    CHECK(point_photo(side) == 0);
+    w = snprintf(path, sizeof path, "%s/sy-foreign.land.jpg", side);
+    CHECK(w > 0 && (size_t)w < sizeof path);
+    CHECK(write_at(path, "foreign-root") == 0);
+    w = snprintf(path, sizeof path, "%s/synology.index", side);
+    CHECK(w > 0 && (size_t)w < sizeof path);
+    CHECK(write_at(path, "owner\tothersy\nforeign\tck\tsy-foreign\t0\n") == 0);
+    CHECK(be_source_add_synology("cursy", "viewer", "example-pass", "cursy.local") == BE_OK);
+    CHECK(pf_share_secret_write("secrets/synology.conf",
+                                 "https://cursy.quickconnect.to/mo/sharing/AbCdEf", "pw") == 0);
+    CHECK(pf_synology_test_backfill(side, "cursy") == 0);
+    CHECK(index_line(side, "kept", "sy-foreign.land.jpg"));
+    CHECK(!index_line(side, "cursy", "sy-foreign.land.jpg"));
+    CHECK(be_source_drop("cursy", 0) == BE_OK);
+    w = snprintf(path, sizeof path, "%s/sy-foreign.land.jpg", side);
+    CHECK(w > 0 && (size_t)w < sizeof path);
+    CHECK(same_text(path, "foreign-root"));
+    CHECK(pf_store_source_find("cursy", NULL) != 0);
+    CHECK(pf_config_read("secrets/synology.conf", secret, sizeof secret, NULL) != 0);
+    CHECK(point_photo(main_photo) == 0);
+}
+
+static void test_sy_root_mark_verify(const char *root, const char *main_photo) {
+    char side[640];
+    char path[768];
+    int w;
+    w = snprintf(side, sizeof side, "%s/symark", root);
+    CHECK(w > 0 && (size_t)w < sizeof side);
+    CHECK(mkdir(side, 0755) == 0);
+    CHECK(point_photo(side) == 0);
+
+    CHECK(be_source_add_synology("mkempty", "viewer", "example-pass", "mkempty.local") == BE_OK);
+    CHECK(add_file(side, "mkempty", "sy-e.land.jpg", "e-bytes") == 0);
+    w = snprintf(path, sizeof path, "%s/sy-e.land.jpg", side);
+    CHECK(w > 0 && (size_t)w < sizeof path);
+    CHECK(write_at(path, "e-root") == 0);
+    CHECK(spath(path, sizeof path, side, "mkempty", "sy-root.mark"));
+    CHECK(write_at(path, "") == 0);
+    CHECK(be_source_remove("mkempty", 0) == BE_OK);
+    w = snprintf(path, sizeof path, "%s/sy-e.land.jpg", side);
+    CHECK(w > 0 && (size_t)w < sizeof path);
+    CHECK(same_text(path, "e-root"));
+
+    CHECK(be_source_add_synology("mkid", "viewer", "example-pass", "mkid.local") == BE_OK);
+    CHECK(add_file(side, "mkid", "sy-i.land.jpg", "i-bytes") == 0);
+    w = snprintf(path, sizeof path, "%s/sy-i.land.jpg", side);
+    CHECK(w > 0 && (size_t)w < sizeof path);
+    CHECK(write_at(path, "i-root") == 0);
+    CHECK(spath(path, sizeof path, side, "mkid", "sy-root.mark"));
+    CHECK(write_at(path, "otherid\t1\n") == 0);
+    CHECK(be_source_remove("mkid", 0) == BE_OK);
+    w = snprintf(path, sizeof path, "%s/sy-i.land.jpg", side);
+    CHECK(w > 0 && (size_t)w < sizeof path);
+    CHECK(same_text(path, "i-root"));
+
+    CHECK(be_source_add_synology("mkgen", "viewer", "example-pass", "mkgen.local") == BE_OK);
+    CHECK(add_file(side, "mkgen", "sy-g.land.jpg", "g-bytes") == 0);
+    w = snprintf(path, sizeof path, "%s/sy-g.land.jpg", side);
+    CHECK(w > 0 && (size_t)w < sizeof path);
+    CHECK(write_at(path, "g-root") == 0);
+    CHECK(spath(path, sizeof path, side, "mkgen", "sy-root.mark"));
+    CHECK(write_at(path, "mkgen\t99\n") == 0);
+    CHECK(be_source_remove("mkgen", 0) == BE_OK);
+    w = snprintf(path, sizeof path, "%s/sy-g.land.jpg", side);
+    CHECK(w > 0 && (size_t)w < sizeof path);
+    CHECK(same_text(path, "g-root"));
+
+    CHECK(point_photo(main_photo) == 0);
+}
+
+static void test_tomb_finish_on_add(const char *root, const char *main_photo) {
+    char side[640];
+    char path[768];
+    be_source_t row;
+    int w;
+    w = snprintf(side, sizeof side, "%s/tombfin", root);
+    CHECK(w > 0 && (size_t)w < sizeof side);
+    CHECK(mkdir(side, 0755) == 0);
+    CHECK(point_photo(side) == 0);
+    CHECK(be_source_add_synology("finid", "viewer", "example-pass", "fin.local") == BE_OK);
+    CHECK(add_file(side, "finid", "gone.dat", "gone-bytes") == 0);
+    memset(&row, 0, sizeof row);
+    CHECK(pf_store_source_find("finid", &row) == 0);
+    CHECK(row.generation == 1);
+    CHECK(spath(path, sizeof path, side, "finid", "tombstone"));
+    CHECK(write_at(path, "PFSP\t1\tfinid\t1\ngone.dat\n") == 0);
+    CHECK(be_source_add_synology("finid", "viewer", "example-pass", "fin.local") == BE_OK);
+    CHECK(spath(path, sizeof path, side, "finid", "gone.dat") && !is_reg(path));
+    CHECK(spath(path, sizeof path, side, "finid", "tombstone") && !is_reg(path));
+    CHECK(spath(path, sizeof path, side, "finid", "tombstone.tmp") && !is_reg(path));
+    memset(&row, 0, sizeof row);
+    CHECK(pf_store_source_find("finid", &row) == 0);
+    CHECK(row.generation == 2);
     CHECK(point_photo(main_photo) == 0);
 }
 
@@ -966,6 +1073,9 @@ void test_source_photos(int *n, int *fail) {
     test_sy_root_configured_id(root, photo);
     test_shared_root_only(root, photo);
     test_sy_backfill_own_remove(root, photo);
+    test_sy_backfill_other_owner(root, photo);
+    test_sy_root_mark_verify(root, photo);
+    test_tomb_finish_on_add(root, photo);
     expect_kept(photo);
     (void)keep;
 

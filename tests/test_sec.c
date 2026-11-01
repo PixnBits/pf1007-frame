@@ -441,8 +441,8 @@ static void test_sy_index_and_backfill(void) {
     snprintf(path, sizeof path, "%s/other.jpg", photo);
     CHECK(write_text(path, "other") == 0);
     CHECK(pf_synology_test_backfill(photo, "qc1") == 0);
-    CHECK(file_has_line(idx, "qc1\tsy-old.land.jpg\n"));
-    CHECK(!file_has_line(idx, "kept\tsy-old.land.jpg\n"));
+    CHECK(!file_has_line(idx, "qc1\tsy-old.land.jpg\n"));
+    CHECK(file_has_line(idx, "kept\tsy-old.land.jpg\n"));
     CHECK(file_has_line(idx, "kept\tsy-hand.land.jpg\n"));
     CHECK(!file_has_line(idx, "qc1\tsy-hand.land.jpg\n"));
     CHECK(!file_has_line(idx, "qc1\tother.jpg\n"));

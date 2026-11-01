@@ -20,8 +20,8 @@ int pf_source_photos_keep_source(const char *id);
 int pf_source_photos_named(const char *photo_dir, const char *name);
 /* Record a name the fake fetcher writes so a photo-root copy is owned. */
 void pf_source_photos_note_root(const char *id, const char *name);
-/* Drop tombstone, tombstone.tmp, and a sy-root mark for id.
-   0 when there is nothing to drop or the names are gone. */
+/* Finish a valid pending tombstone for id, then drop leftover tomb names
+   and a sy-root mark. 0 when there is nothing to finish or the names are gone. */
 int pf_source_photos_clear_tomb(const char *id);
 /* When id is the configured Synology source, record that this remove may
    delete photo-root sy- files. 0 when id is not that source or the mark is stored. */

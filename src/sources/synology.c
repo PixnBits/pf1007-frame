@@ -872,12 +872,14 @@ static void unlink_rendition(const char *dir, const char *stem) {
     close(dfd);
 }
 
-static int index_load(const char *dir, row_t *rows, int cap, int *n, int *dropped) {
+static int index_load(const char *dir, row_t *rows, int cap, int *n, int *dropped, char *owner,
+                      size_t owner_n) {
     char line[512];
     int dfd, fd;
     FILE *f;
     *n = 0;
     if (dropped) *dropped = 0;
+    if (owner && owner_n) owner[0] = 0;
     dfd = open_photo_dir(dir);
     if (dfd < 0) return 0;
     fd = openat(dfd, "synology.index", O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
@@ -917,6 +919,10 @@ static int index_load(const char *dir, row_t *rows, int cap, int *n, int *droppe
         *tab1 = 0;
         tab2 = strchr(tab1 + 1, '\t');
         if (!tab2) {
+            if (strcmp(line, "owner") == 0 && id_ok(tab1 + 1)) {
+                if (owner && owner_n) snprintf(owner, owner_n, "%s", tab1 + 1);
+                continue;
+            }
             if (dropped) (*dropped)++;
             continue;
         }
@@ -950,11 +956,15 @@ static int index_load(const char *dir, row_t *rows, int cap, int *n, int *droppe
     return 0;
 }
 
-static int index_write(const char *dir, const row_t *rows, int n) {
+static int index_write(const char *dir, const char *owner, const row_t *rows, int n) {
     int dfd, fd, i;
     FILE *f;
     dfd = open_photo_dir(dir);
     if (dfd < 0) return -1;
+    if (!id_ok(owner)) {
+        close(dfd);
+        return -1;
+    }
     if (unlink_component(dfd, "synology.index.tmp") != 0) {
         close(dfd);
         return -1;
@@ -968,6 +978,12 @@ static int index_write(const char *dir, const row_t *rows, int n) {
     f = fdopen(fd, "wb");
     if (!f) {
         close(fd);
+        unlinkat(dfd, "synology.index.tmp", 0);
+        close(dfd);
+        return -1;
+    }
+    if (fprintf(f, "owner\t%s\n", owner) < 0) {
+        fclose(f);
         unlinkat(dfd, "synology.index.tmp", 0);
         close(dfd);
         return -1;
@@ -1007,7 +1023,7 @@ int pf_synology_forget_index(const char *dir) {
     int n = 0, drops = 0, i, dfd, rc;
     rows = (row_t *)calloc((size_t)INDEX_CAP, sizeof *rows);
     if (!rows) return -1;
-    rc = index_load(dir, rows, INDEX_CAP, &n, &drops);
+    rc = index_load(dir, rows, INDEX_CAP, &n, &drops, NULL, 0);
     if (rc != 0) {
         free(rows);
         return -1;
@@ -1129,7 +1145,7 @@ static int sync_has_stem(const row_t *rows, int n, const char *stem) {
     int i;
     if (!rows || !stem) return 0;
     for (i = 0; i < n; i++) {
-        if (strcmp(rows[i].stem, stem) == 0) return 1; /* BACKFILL_OWN */
+        if (strcmp(rows[i].stem, stem) == 0) return 1;
     }
     return 0;
 }
@@ -1161,6 +1177,8 @@ static int backfill_sy_index(const pf_sy_cfg *cfg) {
     struct stat st;
     row_t *rows = NULL;
     int nrows = 0;
+    int owner_ok = 0;
+    char owner[64];
     if (!cfg || !cfg->photo_dir[0] || !id_ok(cfg->qc_id)) return 0;
     dfd = open_photo_dir(cfg->photo_dir);
     if (dfd < 0) return -1;
@@ -1176,7 +1194,10 @@ static int backfill_sy_index(const pf_sy_cfg *cfg) {
     }
     rows = (row_t *)calloc((size_t)INDEX_CAP, sizeof *rows);
     if (!rows) goto out;
-    if (index_load(cfg->photo_dir, rows, INDEX_CAP, &nrows, NULL) != 0) goto out;
+    owner[0] = 0;
+    if (index_load(cfg->photo_dir, rows, INDEX_CAP, &nrows, NULL, owner, sizeof owner) != 0)
+        goto out;
+    owner_ok = owner[0] && strcmp(owner, cfg->qc_id) == 0; /* BACKFILL_OWN */
     dupfd = dup(dfd);
     if (dupfd < 0) goto out;
     dir = fdopendir(dupfd);
@@ -1192,7 +1213,8 @@ static int backfill_sy_index(const pf_sy_cfg *cfg) {
         if (!component_ok(de->d_name)) continue;
         if (fstatat(dfd, de->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) continue;
         if (!S_ISREG(st.st_mode)) continue;
-        if (rendition_stem(de->d_name, stem, sizeof stem)) own = sync_has_stem(rows, nrows, stem);
+        if (owner_ok && rendition_stem(de->d_name, stem, sizeof stem))
+            own = sync_has_stem(rows, nrows, stem);
         if (own) {
             if (pf_source_photos_add(cfg->photo_dir, cfg->qc_id, de->d_name) != 0) {
                 pf_logf("synology photo index failed");
@@ -1759,7 +1781,7 @@ static int sync_inner(pf_sy_cfg *cfg) {
         goto done;
     }
     mkdir(cfg->photo_dir, 0755);
-    if (index_load(cfg->photo_dir, rows, INDEX_CAP, &nrows, NULL) != 0) {
+    if (index_load(cfg->photo_dir, rows, INDEX_CAP, &nrows, NULL, NULL, 0) != 0) {
         st = PF_SY_FAIL;
         goto done;
     }
@@ -1919,7 +1941,8 @@ static int sync_inner(pf_sy_cfg *cfg) {
     } else {
         pf_logf("synology list incomplete; keeping local items");
     }
-    if (index_write(cfg->photo_dir, rows, nrows) != 0) pf_logf("synology index write failed");
+    if (index_write(cfg->photo_dir, cfg->qc_id, rows, nrows) != 0)
+        pf_logf("synology index write failed");
     if (pass_skips > 0) add_skips(pass_skips);
     else if (saw_list && st == PF_SY_OK) clear_skips();
     if (st != PF_SY_OK) goto done;

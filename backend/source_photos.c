@@ -551,16 +551,36 @@ static int sy_id_is_configured(const char *id) {
     return strcmp(cfg, id) == 0;
 }
 
-static int mark_present(int src_fd) {
+static int source_gen(const char *id) {
+    be_source_t row;
+    if (!id || pf_store_source_find(id, &row) != 0) return 0;
+    return row.generation;
+}
+
+static int mark_ok(int src_fd, const char *id) {
+    char *buf = NULL;
+    size_t len = 0;
+    char expect[96];
+    int w;
+    int gen;
     struct stat st;
-    if (src_fd < 0) return 0;
+    if (src_fd < 0 || !id) return 0;
     if (fstatat(src_fd, "sy-root.mark", &st, AT_SYMLINK_NOFOLLOW) != 0) return 0;
-    return S_ISREG(st.st_mode);
+    if (!S_ISREG(st.st_mode)) return 0;
+    gen = source_gen(id);
+    w = snprintf(expect, sizeof expect, "%s\t%d\n", id, gen);
+    if (w < 0 || (size_t)w >= sizeof expect) return 0;
+    if (read_at(src_fd, "sy-root.mark", &buf, &len) != 0 || !buf) return 0;
+    {
+        int ok = (len == (size_t)w && memcmp(buf, expect, (size_t)w) == 0); /* MARK_VERIFY */
+        free(buf);
+        return ok;
+    }
 }
 
 static int sy_root_ok(int src_fd, const char *id) {
     if (sy_id_is_configured(id)) return 1;
-    return mark_present(src_fd);
+    return mark_ok(src_fd, id);
 }
 
 static int root_owned(const char *id, const char *name, int sy_ok) {
@@ -575,12 +595,6 @@ static int root_owned(const char *id, const char *name, int sy_ok) {
         }
     }
     return 0;
-}
-
-static int source_gen(const char *id) {
-    be_source_t row;
-    if (!id || pf_store_source_find(id, &row) != 0) return 0;
-    return row.generation;
 }
 
 static void drop_show(const char *photo, const char *id, const struct name_slot *names, int nnames,
@@ -916,6 +930,8 @@ static int open_photo(char *photo, size_t n, int *photo_fd, int *sources_fd) {
     return 1;
 }
 
+static int tomb_acceptable(int src_fd, const char *id);
+
 int pf_source_photos_clear_tomb(const char *id) {
     char photo[512];
     int photo_fd = -1;
@@ -923,6 +939,7 @@ int pf_source_photos_clear_tomb(const char *id) {
     int src_fd = -1;
     int opened;
     int rc = -1;
+    struct stat st;
     if (!id_ok(id) || strcmp(id, "kept") == 0) return 0;
     opened = open_photo(photo, sizeof photo, &photo_fd, &sources_fd);
     if (opened == 0) return 0;
@@ -930,6 +947,18 @@ int pf_source_photos_clear_tomb(const char *id) {
     src_fd = openat(sources_fd, id, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (src_fd < 0) {
         rc = errno == ENOENT ? 0 : -1;
+        goto out;
+    }
+    if (fstatat(src_fd, "tombstone", &st, AT_SYMLINK_NOFOLLOW) == 0) {
+        int acc;
+        if (!S_ISREG(st.st_mode)) goto out;
+        acc = tomb_acceptable(src_fd, id);
+        if (acc == -2) goto out;
+        if (acc == 1) {
+            int fr = finish_id(photo, photo_fd, sources_fd, id, 0); /* TOMB_FINISH_ON_ADD */
+            if (fr != 0) goto out;
+        }
+    } else if (errno != ENOENT) {
         goto out;
     }
     if (drop_name(src_fd, "tombstone") != 0 || drop_name(src_fd, "tombstone.tmp") != 0 ||
@@ -963,11 +992,18 @@ int pf_source_photos_arm_sy_root(const char *id) {
         goto out;
     }
     if (fstatat(src_fd, "sy-root.mark", &st, AT_SYMLINK_NOFOLLOW) == 0) {
-        rc = S_ISREG(st.st_mode) ? 0 : -1;
+        if (!S_ISREG(st.st_mode)) goto out;
+    } else if (errno != ENOENT) {
         goto out;
     }
-    if (errno != ENOENT) goto out;
-    if (write_replace(src_fd, "sy-root.mark", "sy-root.mark.tmp", "1\n", 2) != 0) goto out;
+    {
+        char body[96];
+        int gen = source_gen(id);
+        int w = snprintf(body, sizeof body, "%s\t%d\n", id, gen);
+        if (w < 0 || (size_t)w >= sizeof body) goto out;
+        if (write_replace(src_fd, "sy-root.mark", "sy-root.mark.tmp", body, (size_t)w) != 0)
+            goto out;
+    }
     rc = 0;
 out:
     if (src_fd >= 0) close(src_fd);
