@@ -5570,6 +5570,7 @@ int pf_app_test_hidden(const char *name) {
     return 0;
 }
 
+#ifdef PF_TEST
 int pf_app_test_option_checked(const char *name) {
     int i;
     if (!g_L || !name) return -1;
@@ -5584,7 +5585,6 @@ int pf_app_test_option_checked(const char *name) {
     return -1;
 }
 
-#ifdef PF_TEST
 int pf_app_test_keep(void) { return g_keep ? 1 : 0; }
 
 void pf_app_test_set_keep(int on) { g_keep = on ? 1 : 0; }
@@ -5597,7 +5597,6 @@ void pf_app_test_set_src(const char *id) {
 int pf_app_test_fire_remove(void) { return (int)commit_remove(); }
 
 const char *pf_app_test_remove_error(void) { return g_remove_err; }
-#endif
 
 void pf_app_test_click_name(const char *name) {
     int i;
@@ -5609,6 +5608,7 @@ void pf_app_test_click_name(const char *name) {
         return;
     }
 }
+#endif
 
 const char *pf_app_test_text(const char *name) {
     int i;
