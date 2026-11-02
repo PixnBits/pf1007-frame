@@ -61,6 +61,10 @@ static int share_flow_screen(const char *id);
 static void set_screen(const char *id);
 
 static char g_screen[64] = "01-welcome";
+/* Layout id chosen for this paint. go() keeps g_screen on the last screen,
+   so a slideshow overlay can paint 20d or 20e while g_screen stays put.
+   Points at a string literal or at g_screen. Never at a temporary. */
+static const char *g_drawn;
 static char g_back[64] = "01-welcome";
 static int g_night = 1;
 static int g_blank;
@@ -826,6 +830,18 @@ static void wipe_pw(void) {
     explicit_bzero(g_share_pw, sizeof g_share_pw);
 }
 
+/* id is a literal, or g_screen after set_screen has copied into it. */
+static void mark_drawn(const char *id) {
+    g_drawn = (id && id[0]) ? id : g_screen;
+}
+
+/* Slideshow overlays consult the painted id. Every other live string
+   still keys on g_screen, which matches this once set_screen has run. */
+static int drawn_is(const char *id) {
+    const char *d = (g_drawn && g_drawn[0]) ? g_drawn : g_screen;
+    return id && d && strcmp(d, id) == 0;
+}
+
 /* Every screen assignment comes through here. id may alias g_screen.
    Leaving the share flow wipes the share password. Other go() side effects
    stay in go(). */
@@ -842,6 +858,7 @@ static void set_screen(const char *id) {
     if (share_flow_screen(g_screen) && !share_flow_screen(next))
         wipe_pw();
     snprintf(g_screen, sizeof g_screen, "%s", next);
+    mark_drawn(g_screen);
     if (entering) { /* keep on each time the dialog opens, not on 07c->07h */
         g_keep = 1;
         g_remove_err[0] = 0;
@@ -2978,7 +2995,7 @@ static int live_hide(const char *name) {
             strcmp(name, "progress.label") == 0)
             return 1;
     }
-    if (strcmp(g_screen, "20e-no-photos-yet") == 0 && strcmp(name, "empty.count") == 0 &&
+    if (drawn_is("20e-no-photos-yet") && strcmp(name, "empty.count") == 0 &&
         !progress_known())
         return 1;
     if (strcmp(g_screen, "06t-synology-trust") == 0 && !presented_shown()) {
@@ -3901,7 +3918,7 @@ static const char *live_screen_text(const char *name, const char *layout) {
     if (strcmp(g_screen, "06av-synology-link-invalid") == 0 &&
         (layout_has(layout, "smithphotos") || layout_has(layout, "Xk4p")))
         return "<name>.quickconnect.to/mo/sharing/";
-    if (strcmp(g_screen, "20d-dark-off-note") == 0 &&
+    if (drawn_is("20d-dark-off-note") &&
         (strcmp(name, "note.title") == 0 || layout_has(layout, "screen is off"))) {
         be_prefs_t p;
         char hm[24];
@@ -3910,7 +3927,7 @@ static const char *live_screen_text(const char *name, const char *layout) {
         snprintf(g_live, sizeof g_live, "The screen is off until %s", hm);
         return g_live;
     }
-    if (strcmp(g_screen, "20e-no-photos-yet") == 0 && strcmp(name, "empty.count") == 0) {
+    if (drawn_is("20e-no-photos-yet") && strcmp(name, "empty.count") == 0) {
         if (!copy_progress(g_live, sizeof g_live)) g_live[0] = 0;
         return g_live;
     }
@@ -4737,19 +4754,24 @@ void pf_app_render(void) {
                 return;
             chip = id ? pf_layout_get(id, g_portrait) : NULL;
             /* A two-finger hold paints its own panel. The chip shortcut
-               would leave that panel up, or skip drawing it. */
-            if (!drop_hold && !g_hold_on && chip && pf_render_room_chip(chip, px, w, h)) {
+               would leave that panel up, or skip drawing it. The night
+               note is its own layout; the chip would skip it. */
+            if (!drop_hold && !g_hold_on && !g_night_note && chip &&
+                pf_render_room_chip(chip, px, w, h)) {
                 g_L = chip;
+                mark_drawn(id);
                 return;
             }
         }
     }
     if (g_blank) {
+        mark_drawn(g_screen);
         pf_render_blank(1280, 800);
         return;
     }
     if (g_splashing) {
         int hx = 0, hy = 0, hf = 0;
+        mark_drawn(g_screen);
         L = pf_layout_get(layout_id(g_screen), 0);
         g_L = L;
         if (!L) {
@@ -4777,6 +4799,7 @@ void pf_app_render(void) {
         return;
     }
     if (g_pin) {
+        mark_drawn(g_screen);
         L = pf_layout_get(layout_id(g_screen), 0);
         g_L = L;
         if (!L) {
@@ -4800,17 +4823,22 @@ void pf_app_render(void) {
     }
     if (g_show_slide && g_photos) {
         const char *sid = g_night_note ? "20d-dark-off-note" : pf_show_screen(g_photos, now_ms());
+        mark_drawn(sid);
         L = pf_layout_get(sid, g_portrait);
     } else if (keyboard_screen() && pf_kbd_layer(&g_kbd) == PF_KBD_SYMBOLS &&
-             strcmp(g_screen, "03-wifi-password") == 0)
+             strcmp(g_screen, "03-wifi-password") == 0) {
+        mark_drawn("03-wifi-password-symbols");
         L = pf_layout_get("03-wifi-password-symbols", 0);
-    else
+    } else {
         /* 30 and 34 use the portrait layout after Portrait is chosen, or
            while automatic is holding the panel in portrait. g_portrait
            alone is the slideshow panel orientation.
            Wi-Fi lists follow the logical canvas: their landscape pager
-           sits past x 800. */
+           sits past x 800. Live text keeps the logical id (37 stays 37,
+           not the 02 list it aliases). */
+        mark_drawn(g_screen);
         L = pf_layout_get(layout_id(g_screen), use_portrait_layout(g_screen) ? 1 : 0);
+    }
     g_L = L;
     if (!L) {
         fprintf(stderr, "pf1007: missing layout %s\n", g_screen);
