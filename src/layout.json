@@ -34173,6 +34173,106 @@
 "weight": 1
 },
 {
+"name": "clockfmt.label",
+"kind": "text",
+"x": 96,
+"y": 515,
+"w": 196,
+"h": 26,
+"text": "Clock format",
+"style": "label",
+"font": "sourcesans",
+"size": 36,
+"weight": 500,
+"color": "text",
+"on": "bg",
+"anchor": "ls",
+"at": [
+96,
+541
+]
+},
+{
+"name": "clockfmt[0].label",
+"kind": "text",
+"x": 991,
+"y": 517,
+"w": 67,
+"h": 24,
+"text": "12hr",
+"style": "action",
+"font": "sourcesans",
+"size": 34,
+"weight": 600,
+"color": "text",
+"on": "bg",
+"anchor": "ms",
+"at": [
+1024,
+541
+]
+},
+{
+"name": "clockfmt[0].bar",
+"kind": "bar",
+"x": 991,
+"y": 555,
+"w": 66,
+"h": 3
+},
+{
+"name": "clockfmt[0]",
+"kind": "hit",
+"x": 964,
+"y": 481,
+"w": 120,
+"h": 96,
+"target": "option",
+"label": "12hr",
+"selected": true
+},
+{
+"name": "clockfmt[1].label",
+"kind": "text",
+"x": 1112,
+"y": 517,
+"w": 65,
+"h": 24,
+"text": "24hr",
+"style": "body",
+"font": "sourcesans",
+"size": 34,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "ms",
+"at": [
+1144,
+541
+]
+},
+{
+"name": "clockfmt[1]",
+"kind": "hit",
+"x": 1084,
+"y": 481,
+"w": 120,
+"h": 96,
+"target": "option",
+"label": "24hr",
+"selected": false
+},
+{
+"name": "clockfmt.rule",
+"kind": "rule",
+"x": 96,
+"y": 576,
+"w": 1088,
+"h": 1,
+"color": "line",
+"weight": 1
+},
+{
 "name": "set.rotation.label",
 "kind": "text",
 "x": 96,
@@ -34863,10 +34963,181 @@
 "weight": 1
 },
 {
+"name": "set.timezone.label",
+"kind": "text",
+"x": 56,
+"y": 932,
+"w": 157,
+"h": 25,
+"text": "Time zone",
+"style": "label",
+"font": "sourcesans",
+"size": 36,
+"weight": 500,
+"color": "text",
+"on": "bg",
+"anchor": "ls",
+"at": [
+56,
+957
+]
+},
+{
+"name": "set.timezone.value",
+"kind": "text",
+"x": 326,
+"y": 932,
+"w": 370,
+"h": 31,
+"text": "Berlin",
+"style": "meta",
+"font": "sourcesans",
+"size": 32,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "rs",
+"at": [
+696,
+956
+]
+},
+{
+"name": "set.timezone.chev",
+"kind": "icon",
+"x": 716,
+"y": 929,
+"w": 32,
+"h": 32,
+"icon": "chev",
+"color": "text-3",
+"stroke": 2.5
+},
+{
+"name": "set.timezone",
+"kind": "hit",
+"x": 32,
+"y": 897,
+"w": 736,
+"h": 96,
+"target": "row",
+"label": "Time zone"
+},
+{
+"name": "set.timezone.rule",
+"kind": "rule",
+"x": 56,
+"y": 992,
+"w": 688,
+"h": 1,
+"color": "line",
+"weight": 1
+},
+{
+"name": "clockfmt.label",
+"kind": "text",
+"x": 56,
+"y": 1027,
+"w": 196,
+"h": 26,
+"text": "Clock format",
+"style": "label",
+"font": "sourcesans",
+"size": 36,
+"weight": 500,
+"color": "text",
+"on": "bg",
+"anchor": "ls",
+"at": [
+56,
+1053
+]
+},
+{
+"name": "clockfmt[0].label",
+"kind": "text",
+"x": 551,
+"y": 1029,
+"w": 67,
+"h": 24,
+"text": "12hr",
+"style": "action",
+"font": "sourcesans",
+"size": 34,
+"weight": 600,
+"color": "text",
+"on": "bg",
+"anchor": "ms",
+"at": [
+584,
+1053
+]
+},
+{
+"name": "clockfmt[0].bar",
+"kind": "bar",
+"x": 551,
+"y": 1067,
+"w": 66,
+"h": 3
+},
+{
+"name": "clockfmt[0]",
+"kind": "hit",
+"x": 524,
+"y": 993,
+"w": 120,
+"h": 96,
+"target": "option",
+"label": "12hr",
+"selected": true
+},
+{
+"name": "clockfmt[1].label",
+"kind": "text",
+"x": 672,
+"y": 1029,
+"w": 65,
+"h": 24,
+"text": "24hr",
+"style": "body",
+"font": "sourcesans",
+"size": 34,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "ms",
+"at": [
+704,
+1053
+]
+},
+{
+"name": "clockfmt[1]",
+"kind": "hit",
+"x": 644,
+"y": 993,
+"w": 120,
+"h": 96,
+"target": "option",
+"label": "24hr",
+"selected": false
+},
+{
+"name": "clockfmt.rule",
+"kind": "rule",
+"x": 56,
+"y": 1088,
+"w": 688,
+"h": 1,
+"color": "line",
+"weight": 1
+},
+{
 "name": "set.note[0]",
 "kind": "text",
 "x": 56,
-"y": 937,
+"y": 1129,
 "w": 588,
 "h": 31,
 "text": "Settings close by themselves after 2 minutes",
@@ -34879,14 +35150,14 @@
 "anchor": "ls",
 "at": [
 56,
-961
+1153
 ]
 },
 {
 "name": "set.note[1]",
 "kind": "text",
 "x": 56,
-"y": 982,
+"y": 1174,
 "w": 219,
 "h": 23,
 "text": "without a touch.",
@@ -34899,7 +35170,7 @@
 "anchor": "ls",
 "at": [
 56,
-1005
+1197
 ]
 }
 ],

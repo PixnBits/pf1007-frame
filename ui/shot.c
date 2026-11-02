@@ -250,3 +250,14 @@ void pf_shot_opts(pf_render_opts_t *opt, int night) {
     opt->photo_for = shot_photo;
     opt->draw_touch = 0;
 }
+
+int pf_shot_hides(const pf_layout_t *L, const pf_el_t *el) {
+    const char *id;
+    const char *name;
+    if (!L || !el || L->portrait) return 0;
+    id = pf_str(L->id);
+    name = pf_str(el->name);
+    if (!id || strcmp(id, "30-settings") != 0) return 0;
+    if (!name || strncmp(name, "clockfmt", 8) != 0) return 0;
+    return 1;
+}

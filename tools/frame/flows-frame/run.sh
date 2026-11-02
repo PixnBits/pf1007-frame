@@ -1311,8 +1311,8 @@ f_F17() { uistart || return 1; settings || return 1; tap set.rotation; want 34 |
 f_F18() { uistart || return 1; settings || return 1; tap page.next; want 30p2 || return 1; tap set.timezone; want 37 || return 1
   tap 'tz[4]'; want 30p2 || return 1; tap set.timezone; want 37 || return 1; tap page.next; want 37p2 || return 1; tap tz.other; want 37r || return 1
   tap 'region[i]'; want 37c || return 1; tap 'net[0]'; want 30p2 || return 1; tap set.timezone; want 37 || return 1; tap back; want 30p2; }
-f_F19() { uistart || return 1; settings || return 1; tap page.next; want 30p2 || return 1; tap 'timefmt[1]'; want 30p2 || return 1
-  tap 'timefmt[0]'; want 30p2; }
+f_F19() { uistart || return 1; settings || return 1; tap page.next; want 30p2 || return 1; tap 'clockfmt[1]'; want 30p2 || return 1
+  tap 'clockfmt[0]'; want 30p2; }
 f_F20() { uistart || return 1; cmd "$JOIN"; settings || return 1; tap page.next; want 30p2 || return 1; tap set.about; want 32 || return 1
   tap update.check 5; want 32 || return 1; tap back; want 30p2; }
 declare -A WHYP=(

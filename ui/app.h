@@ -117,6 +117,8 @@ void pf_app_test_set_from_settings(int on);
 void pf_app_test_open_wifi(void);
 /* Live label for a widget on the current screen, or the layout string. */
 const char *pf_app_test_text(const char *name);
+/* Fire on_click for a named element of the current layout. */
+void pf_app_test_click_name(const char *name);
 #ifdef PF_TEST
 /* Remove dialog. keep is 1 when the screen opens. fire returns be_status_t. */
 int pf_app_test_keep(void);
@@ -125,8 +127,12 @@ void pf_app_test_set_src(const char *id);
 int pf_app_test_fire_remove(void);
 const char *pf_app_test_remove_error(void);
 #endif
-/* 1 when the live screen hides this element. Screenshot pins do not hide it. */
+/* 1 when hide_cb hides this element. Landscape 30 page 1 hides clockfmt
+   while pinned too. Other pinned elements stay shown. */
 int pf_app_test_hidden(const char *name);
+/* 1 when the hit would take LV_STATE_CHECKED: option_on, or the layout
+   selected flag when that returns -1. 0 is not selected. -1 is missing. */
+int pf_app_test_option_checked(const char *name);
 /* About Wi-Fi address. NULL or "" reads wlan0. Host tests pass 192.0.2.x. */
 void pf_app_test_set_ipv4(const char *ip);
 /* Production text path for one layout. Does not call go(). portrait is 0 or 1. */

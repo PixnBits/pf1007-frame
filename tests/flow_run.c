@@ -489,7 +489,8 @@ static int quote_visible(const char *s) {
         if (n >= sizeof q) n = sizeof q - 1;
         memcpy(q, p + 1, n);
         q[n] = 0;
-        named = strcmp(q, "24-hour") == 0 || strcmp(q, "12-hour") == 0;
+        named = strcmp(q, "24hr") == 0 || strcmp(q, "12hr") == 0 ||
+                strcmp(q, "24-hour") == 0 || strcmp(q, "12-hour") == 0;
         pair = strstr(q, "22:00") && strstr(q, "07:00");
         if (named && !visible_has(q)) return -1;
         if (pair && (!visible_has("22:00") || !visible_has("07:00"))) return -1;
@@ -1747,7 +1748,7 @@ static int do_piece(const char *piece) {
         snprintf(g_act_err, sizeof g_act_err, "open row missed");
         return -1;
     }
-    /* Page 2's set.screen is the 12-hour row. "path" means the real screen row. */
+    /* Page 2's set.screen is Clock format. "path" means the real screen row. */
     if (strstr(piece, "set.screen") && strstr(piece, "path")) {
         if (tap_id("page.prev") != 0) return -1;
         if (tap_id("set.screen") != 0) return -1;

@@ -40,8 +40,8 @@ static const char *fallback_id(const char *screen, const char *id) {
     if (strcmp(id, "set.about") == 0) return "set.sources";
     if (strcmp(id, "set.power") == 0) return "set.wifi";
     if (strcmp(id, "set.timezone") == 0) return "set.slideshow";
-    if (strcmp(id, "timefmt[0]") == 0) return "set.screen";
-    if (strcmp(id, "timefmt[1]") == 0) return "set.rotation";
+    if (strcmp(id, "timefmt[0]") == 0) return "clockfmt[0]";
+    if (strcmp(id, "timefmt[1]") == 0) return "clockfmt[1]";
     if (strcmp(id, "tz[4]") == 0) return "net[0]";
     if (strcmp(id, "tz.other") == 0) return "type-name";
     if (strcmp(id, "region[0]") == 0 || strcmp(id, "region[i]") == 0) return "net[0]";
