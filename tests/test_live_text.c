@@ -7,6 +7,7 @@
 #include "layout_gen.h"
 #include "prescale.h"
 #include "screen_names.h"
+#include "shot.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -572,17 +573,20 @@ static int test_settings_values_stay_with_labels(void) {
     sweep_value_owners("test_settings_values_stay_with_labels");
     pf_app_test_select("30-settings", 0);
     pf_app_test_open_settings_page(1);
-    expect_named("set.screen.label", "12-hour", "test_settings_values_stay_with_labels");
-    expect_named("set.screen.value", "On", "test_settings_values_stay_with_labels");
-    expect_named("set.rotation.label", "24-hour", "test_settings_values_stay_with_labels");
-    expect_named("set.rotation.value", "", "test_settings_values_stay_with_labels");
+    expect_named("clockfmt.label", "Clock format", "test_settings_values_stay_with_labels");
+    expect_named("clockfmt[0].label", "12hr", "test_settings_values_stay_with_labels");
+    expect_named("clockfmt[1].label", "24hr", "test_settings_values_stay_with_labels");
+    if (pf_app_test_hidden("clockfmt.label"))
+        note_fail("test_settings_values_stay_with_labels", "clockfmt hidden on page 2");
+    if (!pf_app_test_hidden("set.rotation.label"))
+        note_fail("test_settings_values_stay_with_labels", "24-hour row still visible");
     if (write_time_file("Europe/Berlin", "24h") != 0)
         note_fail("test_settings_values_stay_with_labels", "time 24h");
     sweep_value_owners("test_settings_values_stay_with_labels");
     pf_app_test_select("30-settings", 1);
     pf_app_test_open_settings_page(1);
-    expect_named("set.screen.value", "", "test_settings_values_stay_with_labels");
-    expect_named("set.rotation.value", "On", "test_settings_values_stay_with_labels");
+    expect_named("clockfmt.label", "Clock format", "test_settings_values_stay_with_labels");
+    expect_named("set.timezone.label", "Time zone", "test_settings_values_stay_with_labels");
     if (have && be_prefs_set(&saved) != BE_OK)
         note_fail("test_settings_values_stay_with_labels", "prefs restore");
     pf_app_test_open_settings_page(0);
@@ -700,6 +704,314 @@ static int test_wifi_page_follows_target_layout(void) {
     return 0;
 }
 
+static int collect_row_labels(char out[][64], int cap) {
+    int i, n, k = 0;
+    n = pf_app_test_el_count();
+    for (i = 0; i < n; i++) {
+        char name[96], text[160];
+        int hidden = 1;
+        if (pf_app_test_el_name(i, name, sizeof name) != 0) continue;
+        if (!strstr(name, ".label")) continue;
+        if (strchr(name, '[')) continue;
+        if (strncmp(name, "set.", 4) != 0 && strcmp(name, "clockfmt.label") != 0)
+            continue;
+        if (pf_app_test_el_text(i, &hidden, text, sizeof text) != 1 || hidden)
+            continue;
+        if (!text[0]) continue;
+        if (k >= cap) return -1;
+        snprintf(out[k], 64, "%s", text);
+        k++;
+    }
+    return k;
+}
+
+static int visible_banned_hour_names(int portrait) {
+    return visible_has("30-settings", portrait, "12-hour") ||
+           visible_has("30-settings", portrait, "24-hour");
+}
+
+static int test_clock_format_rows(void) {
+    char rows[12][64];
+    int n, i;
+    int bad = g_fail;
+    pf_app_test_select("30-settings", 0);
+    pf_app_test_open_settings_page(1);
+    n = collect_row_labels(rows, 12);
+    if (n != 4) {
+        fprintf(stderr, "FAIL test_clock_format_rows: landscape page 2 count %d\n", n);
+        g_fail++;
+    } else if (strcmp(rows[0], "About & updates") != 0 ||
+               strcmp(rows[1], "Restart or reset") != 0 ||
+               strcmp(rows[2], "Time zone") != 0 ||
+               strcmp(rows[3], "Clock format") != 0) {
+        fprintf(stderr, "FAIL test_clock_format_rows: landscape");
+        for (i = 0; i < n; i++) fprintf(stderr, " [%s]", rows[i]);
+        fprintf(stderr, "\n");
+        g_fail++;
+    }
+    expect_named("page", "2 of 2", "test_clock_format_rows");
+    pf_app_test_open_settings_page(1);
+    if (visible_banned_hour_names(0))
+        note_fail("test_clock_format_rows", "12-hour/24-hour still on landscape page 2");
+    pf_app_test_open_settings_page(0);
+    pf_app_test_set_rotation_pref(1);
+    pf_app_test_select("30-settings", 1);
+    n = collect_row_labels(rows, 12);
+    if (n != 9) {
+        fprintf(stderr, "FAIL test_clock_format_rows: portrait count %d\n", n);
+        g_fail++;
+    } else if (strcmp(rows[7], "Time zone") != 0 ||
+               strcmp(rows[8], "Clock format") != 0) {
+        fprintf(stderr, "FAIL test_clock_format_rows: portrait ends [%s] [%s]\n",
+                rows[7], rows[8]);
+        g_fail++;
+    }
+    if (visible_banned_hour_names(1))
+        note_fail("test_clock_format_rows", "12-hour/24-hour still on portrait");
+    pf_app_test_set_rotation_pref(0);
+    pf_app_test_select("30-settings", 0);
+    pf_app_test_open_settings_page(0);
+    if (g_fail == bad) printf("test_clock_format_rows ok\n");
+    return 0;
+}
+
+static int time_file_stat(struct stat *st) {
+    char path[512];
+    const char *dir = pf_config_dir();
+    if (!dir || !dir[0] || !st) return -1;
+    snprintf(path, sizeof path, "%s/time.txt", dir);
+    return stat(path, st);
+}
+
+/* pf_config_write renames into place, so a same-byte rewrite in the same
+   second still gets a new inode. Whole-second st_mtime misses that. */
+static int same_time_file(const struct stat *a, const struct stat *b,
+                          const char *body_a, const char *body_b) {
+    if (!a || !b || !body_a || !body_b) return 0;
+    if (strcmp(body_a, body_b) != 0) return 0;
+    if (a->st_ino != b->st_ino) return 0;
+    if (a->st_mtim.tv_sec != b->st_mtim.tv_sec ||
+        a->st_mtim.tv_nsec != b->st_mtim.tv_nsec)
+        return 0;
+    if (a->st_ctim.tv_sec != b->st_ctim.tv_sec ||
+        a->st_ctim.tv_nsec != b->st_ctim.tv_nsec)
+        return 0;
+    return 1;
+}
+
+static int time_file_body(char *buf, size_t n) {
+    size_t got = 0;
+    if (!buf || n == 0) return -1;
+    buf[0] = 0;
+    if (pf_config_read("time.txt", buf, n, &got) != 0) return -1;
+    if (got < n) buf[got] = 0;
+    else buf[n - 1] = 0;
+    return 0;
+}
+
+static int test_clock_format_taps(void) {
+    char before[160], after[160];
+    struct stat st0, st1;
+    int bad = g_fail;
+    char path[512];
+    const char *dir = pf_config_dir();
+
+    pf_app_test_set_clock(clk_now);
+    g_clk = 200000000000LL;
+    pf_app_test_select("30-settings", 0);
+    pf_app_test_open_settings_page(1);
+    if (write_time_file("Europe/Berlin", "12h") != 0)
+        note_fail("test_clock_format_taps", "seed 12h");
+    g_clk += 400;
+    pf_app_test_click_name("clockfmt[1]");
+    if (time_file_body(after, sizeof after) != 0 || !strstr(after, "format=24h")) {
+        fprintf(stderr, "FAIL test_clock_format_taps: tap 24hr wrote '%s'\n", after);
+        g_fail++;
+    }
+    if (pf_app_test_option_checked("clockfmt[1]") != 1 ||
+        pf_app_test_option_checked("clockfmt[0]") != 0)
+        note_fail("test_clock_format_taps", "24hr not the checked option");
+    g_clk += 400;
+    pf_app_test_click_name("clockfmt[0]");
+    if (time_file_body(after, sizeof after) != 0 || !strstr(after, "format=12h")) {
+        fprintf(stderr, "FAIL test_clock_format_taps: tap 12hr wrote '%s'\n", after);
+        g_fail++;
+    }
+    if (time_file_body(before, sizeof before) != 0 || time_file_stat(&st0) != 0)
+        note_fail("test_clock_format_taps", "stat selected");
+    g_clk += 400;
+    pf_app_test_click_name("clockfmt[0]");
+    if (time_file_body(after, sizeof after) != 0 || time_file_stat(&st1) != 0)
+        note_fail("test_clock_format_taps", "re-tap read");
+    else if (!same_time_file(&st0, &st1, before, after)) {
+        fprintf(stderr, "FAIL test_clock_format_taps: re-tap wrote\n");
+        g_fail++;
+    }
+    if (time_file_stat(&st0) != 0) note_fail("test_clock_format_taps", "label stat");
+    g_clk += 400;
+    pf_app_test_click_name("clockfmt.label");
+    if (time_file_body(after, sizeof after) != 0 || time_file_stat(&st1) != 0)
+        note_fail("test_clock_format_taps", "label read");
+    else if (!same_time_file(&st0, &st1, before, after)) {
+        fprintf(stderr, "FAIL test_clock_format_taps: label tap wrote\n");
+        g_fail++;
+    }
+
+    if (dir && dir[0]) {
+        snprintf(path, sizeof path, "%s/time.txt", dir);
+        unlink(path);
+    }
+    pf_app_test_select("30-settings", 0);
+    pf_app_test_open_settings_page(1);
+    if (pf_app_test_hidden("clockfmt.label"))
+        note_fail("test_clock_format_taps", "missing file hid clockfmt");
+    if (pf_app_test_option_checked("clockfmt[0]") != 1 ||
+        pf_app_test_option_checked("clockfmt[1]") != 0)
+        note_fail("test_clock_format_taps", "missing file did not select 12hr");
+    if (time_file_stat(&st0) == 0)
+        note_fail("test_clock_format_taps", "missing file already present");
+    g_clk += 400;
+    pf_app_test_click_name("clockfmt[0]");
+    if (time_file_stat(&st0) == 0) {
+        fprintf(stderr, "FAIL test_clock_format_taps: missing 12hr tap created file\n");
+        g_fail++;
+    }
+    if (write_time_file("Europe/Berlin", "12h") != 0)
+        note_fail("test_clock_format_taps", "restore");
+    pf_app_test_open_settings_page(0);
+    pf_app_test_set_clock(NULL);
+    if (g_fail == bad) printf("test_clock_format_taps ok\n");
+    return 0;
+}
+
+static int clockfmt_hidden_here(const char *tag) {
+    int i, n, seen = 0;
+    n = pf_app_test_el_count();
+    for (i = 0; i < n; i++) {
+        char name[96];
+        if (pf_app_test_el_name(i, name, sizeof name) != 0) continue;
+        if (strncmp(name, "clockfmt", 8) != 0) continue;
+        seen++;
+        if (!pf_app_test_hidden(name)) {
+            fprintf(stderr, "FAIL %s: %s visible\n", tag, name);
+            g_fail++;
+        }
+    }
+    if (seen == 0) note_fail(tag, "no clockfmt elements");
+    return seen;
+}
+
+static int page1_rows_ok(const char *tag) {
+    char rows[12][64];
+    int n, i;
+    static const char *want[] = {
+        "Photo sources", "Wi-Fi", "Slideshow", "Screen & colors", "Rotation"
+    };
+    n = collect_row_labels(rows, 12);
+    if (n != 5) {
+        fprintf(stderr, "FAIL %s: landscape page 1 count %d\n", tag, n);
+        for (i = 0; i < n && i < 12; i++) fprintf(stderr, " [%s]", rows[i]);
+        if (n > 0) fprintf(stderr, "\n");
+        g_fail++;
+        return -1;
+    }
+    for (i = 0; i < 5; i++) {
+        if (strcmp(rows[i], want[i]) != 0) {
+            fprintf(stderr, "FAIL %s: row %d '%s'\n", tag, i, rows[i]);
+            g_fail++;
+            return -1;
+        }
+    }
+    return 0;
+}
+
+/* Screenshot layouts have no page index. Landscape 30 is page 1. */
+static int shot_clockfmt_visible(const pf_layout_t *L) {
+    int i, vis = 0, n = 0;
+    if (!L) return -1;
+    for (i = 0; i < L->n; i++) {
+        const char *name = pf_str(L->els[i].name);
+        if (!name || strncmp(name, "clockfmt", 8) != 0) continue;
+        n++;
+        if (!pf_shot_hides(L, &L->els[i])) vis++;
+    }
+    if (n == 0) return -1;
+    return vis;
+}
+
+static int test_clock_format_page1(void) {
+    const pf_layout_t *land = pf_layout_get("30-settings", 0);
+    const pf_layout_t *port = pf_layout_get("30-settings", 1);
+    int i;
+    int bad = g_fail;
+    pf_app_test_set_rotation_pref(0);
+    pf_app_test_select("30-settings", 0);
+    pf_app_test_open_settings_page(0);
+    if (clockfmt_hidden_here("test_clock_format_page1 live") < 1)
+        note_fail("test_clock_format_page1", "live clockfmt");
+    page1_rows_ok("test_clock_format_page1 live");
+    pf_app_jump("30-settings");
+    if (clockfmt_hidden_here("test_clock_format_page1 pin") < 1)
+        note_fail("test_clock_format_page1", "pin clockfmt");
+    page1_rows_ok("test_clock_format_page1 pin");
+    if (!land || shot_clockfmt_visible(land) != 0)
+        note_fail("test_clock_format_page1", "screenshot landscape shows clockfmt");
+    if (!port || shot_clockfmt_visible(port) <= 0)
+        note_fail("test_clock_format_page1", "screenshot portrait hid clockfmt");
+    if (land) {
+        for (i = 0; i < land->n; i++) {
+            const char *name = pf_str(land->els[i].name);
+            if (name && strcmp(name, "set.screen.label") == 0 &&
+                pf_shot_hides(land, &land->els[i]))
+                note_fail("test_clock_format_page1", "screenshot hid Screen & colors");
+        }
+    }
+    pf_app_test_open_settings_page(0);
+    if (g_fail == bad) printf("test_clock_format_page1 ok\n");
+    return 0;
+}
+
+static int test_clock_format_follows(void) {
+    be_prefs_t saved, prefs;
+    int have;
+    int bad = g_fail;
+    const char *am = "10:00 PM \xe2\x80\x93 7:00 AM";
+    const char *hm = "22:00 \xe2\x80\x93 07:00";
+    have = be_prefs_get(&saved) == BE_OK;
+    if (!have)
+        note_fail("test_clock_format_follows", "prefs");
+    else {
+        prefs = saved;
+        prefs.sleep_scheduled = 1;
+        prefs.sleep_off_min = 22 * 60;
+        prefs.sleep_on_min = 7 * 60;
+        if (be_prefs_set(&prefs) != BE_OK)
+            note_fail("test_clock_format_follows", "prefs set");
+    }
+    if (write_time_file("Europe/Berlin", "12h") != 0)
+        note_fail("test_clock_format_follows", "12h");
+    pf_app_test_select("33-settings-screen", 0);
+    expect_named("sleep.value", am, "test_clock_format_follows");
+    pf_app_test_set_clock(clk_now);
+    g_clk = 200000000000LL;
+    pf_app_test_select("30-settings", 0);
+    pf_app_test_open_settings_page(1);
+    g_clk += 400;
+    pf_app_test_click_name("clockfmt[1]");
+    pf_app_test_select("33-settings-screen", 0);
+    expect_named("sleep.value", hm, "test_clock_format_follows");
+    if (write_time_file("Europe/Berlin", "12h") != 0)
+        note_fail("test_clock_format_follows", "restore time");
+    pf_app_test_select("33-settings-screen", 0);
+    expect_named("sleep.value", am, "test_clock_format_follows");
+    if (have && be_prefs_set(&saved) != BE_OK)
+        note_fail("test_clock_format_follows", "prefs restore");
+    pf_app_test_open_settings_page(0);
+    pf_app_test_set_clock(NULL);
+    if (g_fail == bad) printf("test_clock_format_follows ok\n");
+    return 0;
+}
+
 int test_live_text(void) {
     char cfg[384];
     if (pf_tmp_template(cfg, sizeof cfg, "pf1007-livet-XXXXXX") != 0) cfg[0] = 0;
@@ -759,6 +1071,10 @@ int test_live_text(void) {
     test_reapply_ui();
     test_captions();
     test_settings_values_stay_with_labels();
+    test_clock_format_rows();
+    test_clock_format_page1();
+    test_clock_format_taps();
+    test_clock_format_follows();
     test_about_sync_zone();
     test_wifi_page_follows_target_layout();
 done:

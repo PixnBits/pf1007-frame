@@ -48,7 +48,8 @@ typedef struct pf_render_opts {
     int (*hit_off)(const pf_el_t *el, void *ud);
     int (*icon_color)(const pf_el_t *el, void *ud);
     int (*action_off)(const pf_el_t *el, void *ud);
-    /* 1 skips the element. NULL draws the layout. Screenshot opts leave these NULL. */
+    /* 1 skips the element. NULL draws the layout, then pf_shot_hides.
+       Screenshot opts leave this NULL. */
     int (*hide_el)(const pf_el_t *el, void *ud);
     /* -1 keeps the layout level, icon, or color. */
     int (*icon_level)(const pf_el_t *el, void *ud);

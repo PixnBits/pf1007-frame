@@ -7,6 +7,7 @@
 #include "prescale.h"
 #include "panel.h"
 #include "interval_steps.h"
+#include "clock_fmt.h"
 #include "slide.h"
 #include "trace.h"
 #include "worker.h"
@@ -1512,6 +1513,22 @@ static void test_interval_steps(void) {
     CHECK(pf_interval_index(45) == 2);
 }
 
+static void test_clock_fmt(void) {
+    char b[32];
+    CHECK(strcmp(pf_clock_fmt(0, 0, 0, b, sizeof b), "12:00 AM") == 0);
+    CHECK(strcmp(pf_clock_fmt(0, 0, 1, b, sizeof b), "00:00") == 0);
+    CHECK(strcmp(pf_clock_fmt(12, 0, 0, b, sizeof b), "12:00 PM") == 0);
+    CHECK(strcmp(pf_clock_fmt(12, 0, 1, b, sizeof b), "12:00") == 0);
+    CHECK(strcmp(pf_clock_fmt(19, 14, 0, b, sizeof b), "7:14 PM") == 0);
+    CHECK(strcmp(pf_clock_fmt(19, 14, 1, b, sizeof b), "19:14") == 0);
+    CHECK(strcmp(pf_clock_fmt(7, 0, 0, b, sizeof b), "7:00 AM") == 0);
+    CHECK(strcmp(pf_clock_fmt(7, 0, 1, b, sizeof b), "07:00") == 0);
+    CHECK(strcmp(pf_clock_fmt_mins(0, 0, b, sizeof b), "12:00 AM") == 0);
+    CHECK(strcmp(pf_clock_fmt_mins(0, 1, b, sizeof b), "00:00") == 0);
+    CHECK(strcmp(pf_clock_fmt_mins(19 * 60 + 14, 0, b, sizeof b), "7:14 PM") == 0);
+    CHECK(strcmp(pf_clock_fmt_mins(7 * 60, 1, b, sizeof b), "07:00") == 0);
+}
+
 static void test_chip_windows(void) {
     pf_slide_t *s;
     /* Briefly at 5 s is 3 s. */
@@ -1992,6 +2009,7 @@ void test_task2(int *n, int *fail) {
     }
     test_trace_flag();
     test_interval_steps();
+    test_clock_fmt();
     test_chip_windows();
     test_zones();
     test_slide_policy();

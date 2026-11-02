@@ -56,8 +56,9 @@ static int followed_by_duration(const char *s) {
     if (strncmp(s, "seconds", 7) == 0 || strncmp(s, "second", 6) == 0) return 1;
     if (strncmp(s, "minutes", 7) == 0 || strncmp(s, "minute", 6) == 0) return 1;
     if (strncmp(s, "hours", 5) == 0 || strncmp(s, "hour", 4) == 0) return 1;
-    /* "12-hour" / "24-hour" is a format name, not screen 12. */
+    /* "12-hour" / "24-hour" / "12hr" is a format name, not screen 12. */
     if (strncmp(s, "-hour", 5) == 0) return 1;
+    if (strncmp(s, "hr", 2) == 0 && !isalnum((unsigned char)s[2])) return 1;
     if (strncmp(s, "min", 3) == 0 && !isalnum((unsigned char)s[3])) return 1;
     if (strncmp(s, "ms", 2) == 0 && !isalnum((unsigned char)s[2])) return 1;
     if (*s == 's' && !isalnum((unsigned char)s[1])) return 1;

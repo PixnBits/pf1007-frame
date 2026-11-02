@@ -27,6 +27,7 @@
 #include "reset.h"
 #include "wifi_sched.h"
 #include "interval_steps.h"
+#include "clock_fmt.h"
 #include "trace.h"
 #include "zone.h"
 
@@ -1244,7 +1245,9 @@ static void step_sleep(int dir) {
 
 static void set_format(int h24) {
     load_time_file();
-    g_format_24 = h24 ? 1 : 0;
+    h24 = h24 ? 1 : 0;
+    if (g_format_24 == h24) return;
+    g_format_24 = h24;
     save_time_file();
     g_dirty = 1;
 }
@@ -1778,8 +1781,18 @@ static void on_settings_click(const char *name) {
         g_dirty = 1;
         return;
     }
+    if (strcmp(g_screen, "30-settings") == 0 && strncmp(name, "clockfmt", 8) == 0) {
+        if (strcmp(name, "clockfmt[0]") == 0) set_format(0);
+        else if (strcmp(name, "clockfmt[1]") == 0) set_format(1);
+        return;
+    }
+    if (strcmp(g_screen, "30-settings") == 0 && strcmp(name, "set.timezone") == 0) {
+        g_tz_page = 0;
+        go("37-time-zone");
+        return;
+    }
     /* Landscape page 2 keeps About and Restart on the first two rows and
-       uses the other three for time zone and the 12/24-hour format.
+       uses the next two for time zone and clock format.
        The portrait list (no pager) is the rotation preference, or the panel
        while automatic is on. The asan suite sets g_portrait without choosing
        rotation, and still pages. */
@@ -1791,8 +1804,6 @@ static void on_settings_click(const char *name) {
             go("37-time-zone");
             return;
         }
-        if (strcmp(name, "set.screen") == 0) { set_format(0); return; }
-        if (strcmp(name, "set.rotation") == 0) { set_format(1); return; }
     }
     if (strcmp(name, "set.slideshow") == 0) { go("31-settings-slideshow"); return; }
     if (strcmp(name, "set.about") == 0) { go("32-settings-about"); return; }
@@ -2525,6 +2536,10 @@ static int live_option(const char *group) {
         if (g_orient_auto) return 0;
         return g_orient_r90 ? 2 : 1;
     }
+    if (strcmp(group, "clockfmt") == 0) {
+        load_time_file();
+        return g_format_24 ? 1 : 0;
+    }
     if (!g_prefs_ok) return -1;
     if (strcmp(group, "shuffle") == 0) return g_prefs.shuffle ? 0 : 1;
     if (strcmp(group, "brightness") == 0) return g_prefs.brightness;
@@ -2648,7 +2663,27 @@ static int hide_cb(const pf_el_t *el, void *ud) {
     int slot;
     const pf_wifi_row_t *r;
     (void)ud;
-    if (g_pin || !name) return 0;
+    if (!name) return 0;
+    /* Clock format shares the landscape Screen & colors row. Hide it on
+       page 1 even while pinned. The screenshot picture uses pf_shot_hides
+       because it never calls hide_cb. Portrait and landscape page 2 show it. */
+    if (strcmp(g_screen, "30-settings") == 0) {
+        int p2 = g_set_page > 0 && !settings_list_portrait();
+        if (named_prefix(name, "clockfmt")) {
+            if (settings_list_portrait()) return 0;
+            return p2 ? 0 : 1;
+        }
+        if (!g_pin && p2) {
+            if (named_prefix(name, "set.rotation")) return 1;
+            if (strcmp(name, "set.screen") == 0 ||
+                strcmp(name, "set.screen.label") == 0 ||
+                strcmp(name, "set.screen.value") == 0 ||
+                strcmp(name, "set.screen.chev") == 0 ||
+                strcmp(name, "set.screen.rule") == 0)
+                return 1;
+        }
+    }
+    if (g_pin) return 0;
     /* Screenshots stay pinned and keep the unavailable note. */
     if (strcmp(g_screen, "34-settings-rotation") == 0 &&
         strncmp(name, "rot.note", 8) == 0 && pf_accel_present())
@@ -3332,21 +3367,8 @@ static const char *source_copy(const char *name) {
 }
 
 static void clock_hm(int mins, char *buf, size_t n) {
-    int h, m;
-    const char *ap;
     load_time_file();
-    if (mins < 0) mins = 0;
-    mins %= 24 * 60;
-    h = mins / 60;
-    m = mins % 60;
-    if (g_format_24) {
-        snprintf(buf, n, "%02d:%02d", h, m);
-        return;
-    }
-    ap = h >= 12 ? "PM" : "AM";
-    h %= 12;
-    if (h == 0) h = 12;
-    snprintf(buf, n, "%d:%02d %s", h, m, ap);
+    pf_clock_fmt_mins(mins, g_format_24, buf, n);
 }
 
 static const char *sleep_window_text(const be_prefs_t *p) {
@@ -3388,7 +3410,8 @@ static const char *screen_value_text(void) {
 }
 
 /* Landscape Settings is two pages of the same five slots. Page 2 borrows
-   the first two. The screenshot path never calls text_for. */
+   the first three and shows Clock format in the fourth. The screenshot path
+   never calls text_for; pf_shot_hides drops clockfmt on that landscape picture. */
 static const char *settings_live_text(const char *name) {
     static char page[16];
     static char slide[96];
@@ -3400,6 +3423,10 @@ static const char *settings_live_text(const char *name) {
         return page;
     }
     if (strcmp(name, "set.about.value") == 0) return version_line();
+    if (strcmp(name, "set.timezone.value") == 0) {
+        load_time_file();
+        return zone_short(g_zone);
+    }
     /* Page 2 only while the landscape list is showing. Portrait rotation
        uses the nine-row layout and keeps page-1 wording. */
     if (g_set_page > 0 && !settings_list_portrait()) {
@@ -3410,10 +3437,6 @@ static const char *settings_live_text(const char *name) {
         if (strcmp(name, "set.wifi.value") == 0) return "";
         if (strcmp(name, "set.slideshow.label") == 0) return "Time zone";
         if (strcmp(name, "set.slideshow.value") == 0) return zone_short(g_zone);
-        if (strcmp(name, "set.screen.label") == 0) return "12-hour";
-        if (strcmp(name, "set.screen.value") == 0) return g_format_24 ? "" : "On";
-        if (strcmp(name, "set.rotation.label") == 0) return "24-hour";
-        if (strcmp(name, "set.rotation.value") == 0) return g_format_24 ? "On" : "";
     }
     if (g_set_page == 0 && strcmp(name, "set.screen.value") == 0) {
         screen = screen_value_text();
@@ -3634,8 +3657,7 @@ static const char *about_sync_value(void) {
     struct tm lt;
     static const char *mon[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
                                  "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
-    int h, utc_label = 0;
-    const char *ap;
+    int utc_label = 0;
     const char *suffix;
     snprintf(path, sizeof path, "%s/synology.state", pf_config_dir());
     if (pf_sync_file_load(path, time(NULL), &f) != 0 || f.last_ok <= 0) return "Never";
@@ -3643,17 +3665,12 @@ static const char *about_sync_value(void) {
     if (pf_zone_local(g_zone, f.last_ok, &lt, &utc_label) != 0 || lt.tm_mon < 0 || lt.tm_mon > 11)
         return "Never";
     suffix = utc_label ? " UTC" : "";
-    if (g_format_24) {
-        snprintf(g_live, sizeof g_live, "%s %d, %d, %02d:%02d%s", mon[lt.tm_mon], lt.tm_mday,
-                 lt.tm_year + 1900, lt.tm_hour, lt.tm_min, suffix);
-        return g_live;
+    {
+        char hm[24];
+        pf_clock_fmt(lt.tm_hour, lt.tm_min, g_format_24, hm, sizeof hm);
+        snprintf(g_live, sizeof g_live, "%s %d, %d, %s%s", mon[lt.tm_mon], lt.tm_mday,
+                 lt.tm_year + 1900, hm, suffix);
     }
-    h = lt.tm_hour;
-    ap = h >= 12 ? "PM" : "AM";
-    h %= 12;
-    if (h == 0) h = 12;
-    snprintf(g_live, sizeof g_live, "%s %d, %d, %d:%02d %s%s", mon[lt.tm_mon], lt.tm_mday,
-             lt.tm_year + 1900, h, lt.tm_min, ap, suffix);
     return g_live;
 }
 
@@ -5554,6 +5571,20 @@ int pf_app_test_hidden(const char *name) {
 }
 
 #ifdef PF_TEST
+int pf_app_test_option_checked(const char *name) {
+    int i;
+    if (!g_L || !name) return -1;
+    for (i = 0; i < g_L->n; i++) {
+        const char *n = pf_str(g_L->els[i].name);
+        int on;
+        if (!n || strcmp(n, name) != 0) continue;
+        on = option_on_cb(&g_L->els[i], NULL);
+        if (on < 0) on = (g_L->els[i].flags & PF_F_SELECTED) ? 1 : 0;
+        return on ? 1 : 0;
+    }
+    return -1;
+}
+
 int pf_app_test_keep(void) { return g_keep ? 1 : 0; }
 
 void pf_app_test_set_keep(int on) { g_keep = on ? 1 : 0; }
@@ -5566,6 +5597,17 @@ void pf_app_test_set_src(const char *id) {
 int pf_app_test_fire_remove(void) { return (int)commit_remove(); }
 
 const char *pf_app_test_remove_error(void) { return g_remove_err; }
+
+void pf_app_test_click_name(const char *name) {
+    int i;
+    if (!g_L || !name) return;
+    for (i = 0; i < g_L->n; i++) {
+        const char *n = pf_str(g_L->els[i].name);
+        if (!n || strcmp(n, name) != 0) continue;
+        on_click(&g_L->els[i], NULL);
+        return;
+    }
+}
 #endif
 
 const char *pf_app_test_text(const char *name) {
