@@ -368,7 +368,7 @@ static void sntp_once(pf_mock *m) {
     m->stats.sntp_queries++;
     pthread_mutex_unlock(&m->mu);
     memset(r, 0, sizeof r);
-    r[0] = (uint8_t)(0x20 | (opt.sntp_mode & 7));
+    r[0] = (uint8_t)(((opt.sntp_li & 3) << 6) | 0x20 | (opt.sntp_mode & 7));
     r[1] = (uint8_t)opt.sntp_stratum;
     if (!opt.sntp_bad_origin) memcpy(r + 24, q + 40, 8);
     if (!opt.sntp_zero_tx) {

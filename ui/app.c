@@ -2656,10 +2656,17 @@ static void colors_on_pick(int slot) {
     pf_sun_query q;
     pf_sun_view v;
     int theme = theme_stored_of(slot);
+    int stored;
     g_theme_picked = 1;
     if (be_prefs_get(&p) != BE_OK) memset(&p, 0, sizeof p);
-    p.theme = theme;
-    be_prefs_set(&p);
+    /* Already stored: do not rewrite prefs. The 08 preview shows Auto while
+       the file still says 0, so tapping Auto (3) still writes. */
+    stored = p.theme;
+    if (stored < 0 || stored > 3) stored = 0;
+    if (stored != theme) {
+        p.theme = theme;
+        be_prefs_set(&p);
+    }
     load_prefs();
     colors_query(&q, theme);
     pf_sun_compute(&q, &v);
@@ -2671,11 +2678,14 @@ static void colors_on_pick(int slot) {
     if (g_light_live) light_refresh_at(now_ms());
 }
 
-/* Returns 1 when the palette night changed. Callers skip the photo shortcut. */
+/* Returns 1 when the palette night changed. Callers skip the photo shortcut.
+   A new effective theme or zone applies on this call. A later sunrise or
+   sunset on Setup or Settings still waits for 30 s with no touch. */
 static int colors_sync(int at_render, int resume) {
     pf_sun_query q;
     pf_sun_view v;
     int theme, stored, manual, want, resume_now;
+    int theme_changed, zone_changed;
     int night_before = g_night;
     time_t now;
     if (g_pin) return 0;
@@ -2697,9 +2707,12 @@ static int colors_sync(int at_render, int resume) {
             g_dirty = 1;
     }
     now = pf_clock_now();
+    /* Captured before the watch commit below replaces the previous zone. */
+    theme_changed = theme != g_colors_theme;
+    zone_changed = g_colors_watch.inited && strcmp(g_colors_watch.zone, g_zone) != 0;
     want = pf_sun_should_recompute(&g_colors_watch, now, pf_mono_ms(), g_zone,
                                    colors_trusted(), resume_now) ||
-           theme != g_colors_theme || colors_due(theme, now);
+           theme_changed || colors_due(theme, now);
     if (!want && g_colors_have_pending) {
         if (pf_sun_apply_ok(colors_where(), colors_idle_ms(now_ms()), g_blank,
                             at_render, 0)) {
@@ -2715,7 +2728,9 @@ static int colors_sync(int at_render, int resume) {
     pf_sun_compute(&q, &v);
     pf_sun_watch_commit(&g_colors_watch, q.now, pf_mono_ms(), g_zone, q.trusted,
                         v.midnight_utc, v.have_midnight);
-    manual = !g_colors_ready;
+    /* The 30 s idle rule is only an automatic sunrise or sunset. Entering
+       the 08 preview, a tap, or a zone change is not one of those. */
+    manual = !g_colors_ready || theme_changed || zone_changed;
     g_colors_ready = 1;
     if (theme != 3) {
         /* Dropping the 08 Auto preview restores Room's night palette. */

@@ -35,6 +35,8 @@ typedef struct {
     int sntp_stratum;
     int sntp_bad_origin;
     int sntp_zero_tx;
+    /* Leap indicator, 0..3. 3 is the alarm (clock not synchronised). */
+    int sntp_li;
     time_t sntp_unix;
     /* 0 omits Date. Non-zero sends one IMF-fixdate on replies from reply(). */
     time_t http_date;

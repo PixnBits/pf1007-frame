@@ -67,6 +67,8 @@ static int one_addr(const pf_dns_addr *a, int port, int timeout_ms, time_t *out)
     n = (int)recv(fd, r, sizeof r, 0);
     close(fd);
     if (n != 48) return PF_SNTP_FAIL;
+    /* LI=3 is the alarm: the server says its clock is not synchronised. */
+    if ((r[0] >> 6) == 3) return PF_SNTP_FAIL;
     if ((r[0] & 0x07) != 4) return PF_SNTP_FAIL;
     if (r[1] < 1 || r[1] > 15) return PF_SNTP_FAIL;
     if (memcmp(r + 24, q + 40, 8) != 0) return PF_SNTP_FAIL;

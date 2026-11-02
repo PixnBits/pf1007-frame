@@ -38,7 +38,8 @@ typedef struct {
    unchanged clock is not pending. Trust is noted only by pf_sntp_sync. */
 int pf_time_apply_sample(time_t unix_s, time_t *stepped_to);
 
-/* Validate mode 4, stratum 1-15, originate echo, non-zero transmit.
+/* Validate leap indicator is not 3 (not synchronised), mode 4, stratum
+   1-15, originate echo, non-zero transmit.
    Step only when at least two samples agree, the step passes the floor
    and the horizon, and the skew is more than one second. The step goes
    through pf1007-timeset and stays pending until a verified HTTPS
