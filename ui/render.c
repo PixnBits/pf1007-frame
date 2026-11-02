@@ -1,5 +1,6 @@
 #include "render.h"
 
+#include "shot.h"
 #include "fonts.h"
 #include "icons_gen.h"
 #include "room_chip.h"
@@ -506,6 +507,13 @@ static void add_hit(lv_obj_t *scr, const pf_el_t *el, lv_obj_t *inset) {
     lv_obj_add_event_cb(o, on_released, LV_EVENT_RELEASED, (void *)el);
     lv_obj_add_event_cb(o, on_lost, LV_EVENT_PRESS_LOST, (void *)el);
     lv_obj_add_event_cb(o, on_clicked, LV_EVENT_CLICKED, (void *)el);
+    /* option target: LV_STATE_CHECKED on the selected slot only. */
+    if (el->target == 4) {
+        int on = option_state(el);
+        if (on < 0) on = (el->flags & PF_F_SELECTED) ? 1 : 0;
+        if (on) lv_obj_add_state(o, LV_STATE_CHECKED);
+        else lv_obj_remove_state(o, LV_STATE_CHECKED);
+    }
 }
 
 static int screen_is(const char *id) {
@@ -776,8 +784,11 @@ static void pin_icon(lv_obj_t *img, int w, int h) {
 }
 
 static int el_hidden(const pf_el_t *e) {
-    if (!g_opt || !g_opt->hide_el || !e) return 0;
-    return g_opt->hide_el(e, g_opt->click_ud) ? 1 : 0;
+    if (!e) return 0;
+    if (g_opt && g_opt->hide_el)
+        return g_opt->hide_el(e, g_opt->click_ud) ? 1 : 0;
+    /* make screenshots and --screen leave hide_el NULL. Day and night share this. */
+    return pf_shot_hides(g_layout, e);
 }
 
 static int icon_id_for(const pf_el_t *e) {

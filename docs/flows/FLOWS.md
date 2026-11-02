@@ -397,9 +397,9 @@ toasts_errors: none (before NTP the time-value column is empty)
 ## F19 Settings → Time format (row on 30p2) [v6.9]
 | step | screen_id | input | expected |
 |---|---|---|---|
-| 1 | 30p2 | tap `timefmt[1]` "24-hour" | selected; two slots repaint; stays on 30p2 |
+| 1 | 30p2 | tap `clockfmt[1]` "24hr" | selected; two slots repaint; stays on 30p2 |
 | 2 | 30p2 | tap `set.screen` path → 33 | sleep value "22:00 – 07:00" |
-| 3 | 33 | back, back to 30p2, tap `timefmt[0]` "12-hour" | 12-hour restored |
+| 3 | 33 | back, back to 30p2, tap `clockfmt[0]` "12hr" | 12-hour restored |
 
 end_state:
 ```
