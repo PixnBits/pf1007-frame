@@ -369,6 +369,7 @@ static void test_input(const char *dir) {
 void test_task2(int *n, int *fail);
 void test_task3(int *n, int *fail);
 void test_task5(int *n, int *fail);
+void test_sun(int *n, int *fail);
 
 static void test_backend(const char *dir) {
     be_wifi_t nets[8];
@@ -1443,6 +1444,7 @@ int main(void) {
     test_follow(&g_n, &g_fail);
     test_task4(&g_n, &g_fail);
     test_task5(&g_n, &g_fail);
+    test_sun(&g_n, &g_fail);
     test_net(&g_n, &g_fail);
     test_sec(&g_n, &g_fail);
     snprintf(sub, sizeof sub, "%s/ready", dir);

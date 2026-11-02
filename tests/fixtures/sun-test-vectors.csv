@@ -1,0 +1,17 @@
+tz,now_utc,now_local,palette,next_switch_local,mode,subline_12hr,subline_24hr,note
+America/Phoenix,2026-10-18T21:14Z,2026-10-18 14:14 MST,day,2026-10-18 17:51,sun,Night at 5:51 PM · Phoenix,Night at 17:51 · Phoenix,mockup 33-colors-auto-day; sunset published 17:50 (timeanddate)
+America/Phoenix,2026-10-19T02:14Z,2026-10-18 19:14 MST,night,2026-10-19 06:36,sun,Day at 6:36 AM · Phoenix,Day at 06:36 · Phoenix,mockup 33-colors-auto-night; sunrise published 06:36
+America/Phoenix,2026-10-19T00:50Z,2026-10-18 17:50 MST,day,2026-10-18 17:51,sun,Night at 5:51 PM · Phoenix,Night at 17:51 · Phoenix,1 min before sunset (17:51 MST)
+America/Phoenix,2026-10-19T00:51Z,2026-10-18 17:51 MST,night,2026-10-19 06:36,sun,Day at 6:36 AM · Phoenix,Day at 06:36 · Phoenix,at sunset: Night from this minute
+America/Phoenix,2026-06-21T12:00Z,2026-06-21 05:00 MST,night,2026-06-21 05:19,sun,Day at 5:19 AM · Phoenix,Day at 05:19 · Phoenix,solstice morning 5:00 AM: still Night; sunrise published 05:19
+America/Phoenix,2026-12-22T00:30Z,2026-12-21 17:30 MST,night,2026-12-22 07:29,sun,Day at 7:29 AM · Phoenix,Day at 07:29 · Phoenix,"5:30 PM, after sunset published 17:24"
+America/New_York,2026-03-08T12:00Z,2026-03-08 08:00 EDT,day,2026-03-08 18:55,sun,Night at 6:55 PM · New York,Night at 18:55 · New York,"DST start day, 8:00 AM EDT"
+America/New_York,2026-11-01T21:00Z,2026-11-01 16:00 EST,day,2026-11-01 16:52,sun,Night at 4:52 PM · New York,Night at 16:52 · New York,"DST end day, 4:00 PM EST, before sunset"
+Pacific/Honolulu,2026-10-18T22:00Z,2026-10-18 12:00 HST,day,2026-10-18 18:04,sun,Night at 6:04 PM · Honolulu,Night at 18:04 · Honolulu,12:00 PM HST
+Europe/Berlin,2026-10-25T16:00Z,2026-10-25 17:00 CET,night,2026-10-26 06:52,sun,Day at 6:52 AM · Berlin,Day at 06:52 · Berlin,"DST end day, 5:00 PM CET, after sunset"
+Australia/Sydney,2026-10-18T02:00Z,2026-10-18 13:00 AEDT,day,2026-10-18 19:11,sun,Night at 7:11 PM · Sydney,Night at 19:11 · Sydney,"1:00 PM AEDT, southern hemisphere"
+Atlantic/Reykjavik,2026-06-21T23:30Z,2026-06-21 23:30 GMT,day,2026-06-22 00:04,sun,Night at 12:04 AM · Reykjavik,Night at 00:04 · Reykjavik,"11:30 PM, sunset falls after local midnight (not polar)"
+Arctic/Longyearbyen,2026-06-21T10:00Z,2026-06-21 12:00 CEST,day,2026-06-21 19:00,fixed,"Night at 7:00 PM · fixed, no sunset now","Night at 19:00 · fixed, no sunset now",midnight sun -> fixed 07:00/19:00
+Antarctica/McMurdo,2026-06-21T10:00Z,2026-06-21 22:00 NZST,night,2026-06-22 07:00,fixed,"Day at 7:00 AM · fixed, no sunrise now","Day at 07:00 · fixed, no sunrise now",polar night (10:00 PM NZST) -> fixed
+Etc/UTC,2026-10-18T12:00Z,2026-10-18 12:00 UTC,day,2026-10-18 19:00,fixed,Night at 7:00 PM · fixed time for UTC,Night at 19:00 · fixed time for UTC,no location -> fixed
+America/Phoenix,1970-01-01T00:05Z,(clock not trusted),day (or the sensor's),,waiting,Waits for the clock to be set,Waits for the clock to be set,"rtc0 after an SD boot, before NTP"

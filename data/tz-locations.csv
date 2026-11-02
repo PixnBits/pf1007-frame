@@ -1,0 +1,421 @@
+# PF1007 Auto colors: time zone -> representative location (zone.tab principal city), tzdata 2026c. lat/lon decimal degrees, north/east positive. kind=none: no location (fixed 07:00/19:00). polar_*_days_2026: days in 2026 with no sunset / no sunrise at that point (fixed times used).
+tz,city,lat,lon,kind,country,polar_day_days_2026,polar_night_days_2026
+Africa/Abidjan,Abidjan,5.3167,-4.0333,city,CI,0,0
+Africa/Accra,Accra,5.5500,-0.2167,city,GH,0,0
+Africa/Addis_Ababa,Addis Ababa,9.0333,38.7000,city,ET,0,0
+Africa/Algiers,Algiers,36.7833,3.0500,city,DZ,0,0
+Africa/Asmara,Asmara,15.3333,38.8833,city,ER,0,0
+Africa/Bamako,Bamako,12.6500,-8.0000,city,ML,0,0
+Africa/Bangui,Bangui,4.3667,18.5833,city,CF,0,0
+Africa/Banjul,Banjul,13.4667,-16.6500,city,GM,0,0
+Africa/Bissau,Bissau,11.8500,-15.5833,city,GW,0,0
+Africa/Blantyre,Blantyre,-15.7833,35.0000,city,MW,0,0
+Africa/Brazzaville,Brazzaville,-4.2667,15.2833,city,CG,0,0
+Africa/Bujumbura,Bujumbura,-3.3833,29.3667,city,BI,0,0
+Africa/Cairo,Cairo,30.0500,31.2500,city,EG,0,0
+Africa/Casablanca,Casablanca,33.6500,-7.5833,city,MA,0,0
+Africa/Ceuta,Ceuta,35.8833,-5.3167,city,ES,0,0
+Africa/Conakry,Conakry,9.5167,-13.7167,city,GN,0,0
+Africa/Dakar,Dakar,14.6667,-17.4333,city,SN,0,0
+Africa/Dar_es_Salaam,Dar es Salaam,-6.8000,39.2833,city,TZ,0,0
+Africa/Djibouti,Djibouti,11.6000,43.1500,city,DJ,0,0
+Africa/Douala,Douala,4.0500,9.7000,city,CM,0,0
+Africa/El_Aaiun,El Aaiun,27.1500,-13.2000,city,EH,0,0
+Africa/Freetown,Freetown,8.5000,-13.2500,city,SL,0,0
+Africa/Gaborone,Gaborone,-24.6500,25.9167,city,BW,0,0
+Africa/Harare,Harare,-17.8333,31.0500,city,ZW,0,0
+Africa/Johannesburg,Johannesburg,-26.2500,28.0000,city,ZA,0,0
+Africa/Juba,Juba,4.8500,31.6167,city,SS,0,0
+Africa/Kampala,Kampala,0.3167,32.4167,city,UG,0,0
+Africa/Khartoum,Khartoum,15.6000,32.5333,city,SD,0,0
+Africa/Kigali,Kigali,-1.9500,30.0667,city,RW,0,0
+Africa/Kinshasa,Kinshasa,-4.3000,15.3000,city,CD,0,0
+Africa/Lagos,Lagos,6.4500,3.4000,city,NG,0,0
+Africa/Libreville,Libreville,0.3833,9.4500,city,GA,0,0
+Africa/Lome,Lome,6.1333,1.2167,city,TG,0,0
+Africa/Luanda,Luanda,-8.8000,13.2333,city,AO,0,0
+Africa/Lubumbashi,Lubumbashi,-11.6667,27.4667,city,CD,0,0
+Africa/Lusaka,Lusaka,-15.4167,28.2833,city,ZM,0,0
+Africa/Malabo,Malabo,3.7500,8.7833,city,GQ,0,0
+Africa/Maputo,Maputo,-25.9667,32.5833,city,MZ,0,0
+Africa/Maseru,Maseru,-29.4667,27.5000,city,LS,0,0
+Africa/Mbabane,Mbabane,-26.3000,31.1000,city,SZ,0,0
+Africa/Mogadishu,Mogadishu,2.0667,45.3667,city,SO,0,0
+Africa/Monrovia,Monrovia,6.3000,-10.7833,city,LR,0,0
+Africa/Nairobi,Nairobi,-1.2833,36.8167,city,KE,0,0
+Africa/Ndjamena,Ndjamena,12.1167,15.0500,city,TD,0,0
+Africa/Niamey,Niamey,13.5167,2.1167,city,NE,0,0
+Africa/Nouakchott,Nouakchott,18.1000,-15.9500,city,MR,0,0
+Africa/Ouagadougou,Ouagadougou,12.3667,-1.5167,city,BF,0,0
+Africa/Porto-Novo,Porto-Novo,6.4833,2.6167,city,BJ,0,0
+Africa/Sao_Tome,Sao Tome,0.3333,6.7333,city,ST,0,0
+Africa/Tripoli,Tripoli,32.9000,13.1833,city,LY,0,0
+Africa/Tunis,Tunis,36.8000,10.1833,city,TN,0,0
+Africa/Windhoek,Windhoek,-22.5667,17.1000,city,NA,0,0
+America/Adak,Adak,51.8800,-176.6581,city,US,0,0
+America/Anchorage,Anchorage,61.2181,-149.9003,city,US,0,0
+America/Anguilla,Anguilla,18.2000,-63.0667,city,AI,0,0
+America/Antigua,Antigua,17.0500,-61.8000,city,AG,0,0
+America/Araguaina,Araguaina,-7.2000,-48.2000,city,BR,0,0
+America/Argentina/Buenos_Aires,Buenos Aires,-34.6000,-58.4500,city,AR,0,0
+America/Argentina/Catamarca,Catamarca,-28.4667,-65.7833,city,AR,0,0
+America/Argentina/Cordoba,Cordoba,-31.4000,-64.1833,city,AR,0,0
+America/Argentina/Jujuy,Jujuy,-24.1833,-65.3000,city,AR,0,0
+America/Argentina/La_Rioja,La Rioja,-29.4333,-66.8500,city,AR,0,0
+America/Argentina/Mendoza,Mendoza,-32.8833,-68.8167,city,AR,0,0
+America/Argentina/Rio_Gallegos,Rio Gallegos,-51.6333,-69.2167,city,AR,0,0
+America/Argentina/Salta,Salta,-24.7833,-65.4167,city,AR,0,0
+America/Argentina/San_Juan,San Juan,-31.5333,-68.5167,city,AR,0,0
+America/Argentina/San_Luis,San Luis,-33.3167,-66.3500,city,AR,0,0
+America/Argentina/Tucuman,Tucuman,-26.8167,-65.2167,city,AR,0,0
+America/Argentina/Ushuaia,Ushuaia,-54.8000,-68.3000,city,AR,0,0
+America/Aruba,Aruba,12.5000,-69.9667,city,AW,0,0
+America/Asuncion,Asuncion,-25.2667,-57.6667,city,PY,0,0
+America/Atikokan,Atikokan,48.7586,-91.6217,city,CA,0,0
+America/Bahia,Bahia,-12.9833,-38.5167,city,BR,0,0
+America/Bahia_Banderas,Bahia Banderas,20.8000,-105.2500,city,MX,0,0
+America/Barbados,Barbados,13.1000,-59.6167,city,BB,0,0
+America/Belem,Belem,-1.4500,-48.4833,city,BR,0,0
+America/Belize,Belize,17.5000,-88.2000,city,BZ,0,0
+America/Blanc-Sablon,Blanc-Sablon,51.4167,-57.1167,city,CA,0,0
+America/Boa_Vista,Boa Vista,2.8167,-60.6667,city,BR,0,0
+America/Bogota,Bogota,4.6000,-74.0833,city,CO,0,0
+America/Boise,Boise,43.6136,-116.2025,city,US,0,0
+America/Cambridge_Bay,Cambridge Bay,69.1139,-105.0528,city,CA,64,42
+America/Campo_Grande,Campo Grande,-20.4500,-54.6167,city,BR,0,0
+America/Cancun,Cancun,21.0833,-86.7667,city,MX,0,0
+America/Caracas,Caracas,10.5000,-66.9333,city,VE,0,0
+America/Cayenne,Cayenne,4.9333,-52.3333,city,GF,0,0
+America/Cayman,Cayman,19.3000,-81.3833,city,KY,0,0
+America/Chicago,Chicago,41.8500,-87.6500,city,US,0,0
+America/Chihuahua,Chihuahua,28.6333,-106.0833,city,MX,0,0
+America/Ciudad_Juarez,Ciudad Juarez,31.7333,-106.4833,city,MX,0,0
+America/Costa_Rica,Costa Rica,9.9333,-84.0833,city,CR,0,0
+America/Coyhaique,Coyhaique,-45.5667,-72.0667,city,CL,0,0
+America/Creston,Creston,49.1000,-116.5167,city,CA,0,0
+America/Cuiaba,Cuiaba,-15.5833,-56.0833,city,BR,0,0
+America/Curacao,Curacao,12.1833,-69.0000,city,CW,0,0
+America/Danmarkshavn,Danmarkshavn,76.7667,-18.6667,city,GL,121,103
+America/Dawson,Dawson,64.0667,-139.4167,city,CA,0,0
+America/Dawson_Creek,Dawson Creek,55.7667,-120.2333,city,CA,0,0
+America/Denver,Denver,39.7392,-104.9842,city,US,0,0
+America/Detroit,Detroit,42.3314,-83.0458,city,US,0,0
+America/Dominica,Dominica,15.3000,-61.4000,city,DM,0,0
+America/Edmonton,Edmonton,53.5500,-113.4667,city,CA,0,0
+America/Eirunepe,Eirunepe,-6.6667,-69.8667,city,BR,0,0
+America/El_Salvador,El Salvador,13.7000,-89.2000,city,SV,0,0
+America/Fort_Nelson,Fort Nelson,58.8000,-122.7000,city,CA,0,0
+America/Fortaleza,Fortaleza,-3.7167,-38.5000,city,BR,0,0
+America/Glace_Bay,Glace Bay,46.2000,-59.9500,city,CA,0,0
+America/Goose_Bay,Goose Bay,53.3333,-60.4167,city,CA,0,0
+America/Grand_Turk,Grand Turk,21.4667,-71.1333,city,TC,0,0
+America/Grenada,Grenada,12.0500,-61.7500,city,GD,0,0
+America/Guadeloupe,Guadeloupe,16.2333,-61.5333,city,GP,0,0
+America/Guatemala,Guatemala,14.6333,-90.5167,city,GT,0,0
+America/Guayaquil,Guayaquil,-2.1667,-79.8333,city,EC,0,0
+America/Guyana,Guyana,6.8000,-58.1667,city,GY,0,0
+America/Halifax,Halifax,44.6500,-63.6000,city,CA,0,0
+America/Havana,Havana,23.1333,-82.3667,city,CU,0,0
+America/Hermosillo,Hermosillo,29.0667,-110.9667,city,MX,0,0
+America/Indiana/Indianapolis,Indianapolis,39.7683,-86.1581,city,US,0,0
+America/Indiana/Knox,Knox,41.2958,-86.6250,city,US,0,0
+America/Indiana/Marengo,Marengo,38.3756,-86.3447,city,US,0,0
+America/Indiana/Petersburg,Petersburg,38.4919,-87.2786,city,US,0,0
+America/Indiana/Tell_City,Tell City,37.9531,-86.7614,city,US,0,0
+America/Indiana/Vevay,Vevay,38.7478,-85.0672,city,US,0,0
+America/Indiana/Vincennes,Vincennes,38.6772,-87.5286,city,US,0,0
+America/Indiana/Winamac,Winamac,41.0514,-86.6031,city,US,0,0
+America/Inuvik,Inuvik,68.3497,-133.7167,city,CA,56,31
+America/Iqaluit,Iqaluit,63.7333,-68.4667,city,CA,0,0
+America/Jamaica,Jamaica,17.9681,-76.7933,city,JM,0,0
+America/Juneau,Juneau,58.3019,-134.4197,city,US,0,0
+America/Kentucky/Louisville,Louisville,38.2542,-85.7594,city,US,0,0
+America/Kentucky/Monticello,Monticello,36.8297,-84.8492,city,US,0,0
+America/Kralendijk,Kralendijk,12.1508,-68.2767,city,BQ,0,0
+America/La_Paz,La Paz,-16.5000,-68.1500,city,BO,0,0
+America/Lima,Lima,-12.0500,-77.0500,city,PE,0,0
+America/Los_Angeles,Los Angeles,34.0522,-118.2428,city,US,0,0
+America/Lower_Princes,Lower Princes,18.0514,-63.0472,city,SX,0,0
+America/Maceio,Maceio,-9.6667,-35.7167,city,BR,0,0
+America/Managua,Managua,12.1500,-86.2833,city,NI,0,0
+America/Manaus,Manaus,-3.1333,-60.0167,city,BR,0,0
+America/Marigot,Marigot,18.0667,-63.0833,city,MF,0,0
+America/Martinique,Martinique,14.6000,-61.0833,city,MQ,0,0
+America/Matamoros,Matamoros,25.8333,-97.5000,city,MX,0,0
+America/Mazatlan,Mazatlan,23.2167,-106.4167,city,MX,0,0
+America/Menominee,Menominee,45.1078,-87.6142,city,US,0,0
+America/Merida,Merida,20.9667,-89.6167,city,MX,0,0
+America/Metlakatla,Metlakatla,55.1269,-131.5764,city,US,0,0
+America/Mexico_City,Mexico City,19.4000,-99.1500,city,MX,0,0
+America/Miquelon,Miquelon,47.0500,-56.3333,city,PM,0,0
+America/Moncton,Moncton,46.1000,-64.7833,city,CA,0,0
+America/Monterrey,Monterrey,25.6667,-100.3167,city,MX,0,0
+America/Montevideo,Montevideo,-34.9092,-56.2125,city,UY,0,0
+America/Montserrat,Montserrat,16.7167,-62.2167,city,MS,0,0
+America/Nassau,Nassau,25.0833,-77.3500,city,BS,0,0
+America/New_York,New York,40.7142,-74.0064,city,US,0,0
+America/Nome,Nome,64.5011,-165.4064,city,US,0,0
+America/Noronha,Noronha,-3.8500,-32.4167,city,BR,0,0
+America/North_Dakota/Beulah,Beulah,47.2642,-101.7778,city,US,0,0
+America/North_Dakota/Center,Center,47.1164,-101.2992,city,US,0,0
+America/North_Dakota/New_Salem,New Salem,46.8450,-101.4108,city,US,0,0
+America/Nuuk,Nuuk,64.1833,-51.7333,city,GL,0,0
+America/Ojinaga,Ojinaga,29.5667,-104.4167,city,MX,0,0
+America/Panama,Panama,8.9667,-79.5333,city,PA,0,0
+America/Paramaribo,Paramaribo,5.8333,-55.1667,city,SR,0,0
+America/Phoenix,Phoenix,33.4483,-112.0733,city,US,0,0
+America/Port-au-Prince,Port-au-Prince,18.5333,-72.3333,city,HT,0,0
+America/Port_of_Spain,Port of Spain,10.6500,-61.5167,city,TT,0,0
+America/Porto_Velho,Porto Velho,-8.7667,-63.9000,city,BR,0,0
+America/Puerto_Rico,Puerto Rico,18.4683,-66.1061,city,PR,0,0
+America/Punta_Arenas,Punta Arenas,-53.1500,-70.9167,city,CL,0,0
+America/Rankin_Inlet,Rankin Inlet,62.8167,-92.0831,city,CA,0,0
+America/Recife,Recife,-8.0500,-34.9000,city,BR,0,0
+America/Regina,Regina,50.4000,-104.6500,city,CA,0,0
+America/Resolute,Resolute,74.6956,-94.8292,city,CA,108,90
+America/Rio_Branco,Rio Branco,-9.9667,-67.8000,city,BR,0,0
+America/Santarem,Santarem,-2.4333,-54.8667,city,BR,0,0
+America/Santiago,Santiago,-33.4500,-70.6667,city,CL,0,0
+America/Santo_Domingo,Santo Domingo,18.4667,-69.9000,city,DO,0,0
+America/Sao_Paulo,Sao Paulo,-23.5333,-46.6167,city,BR,0,0
+America/Scoresbysund,Scoresbysund,70.4833,-21.9667,city,GL,77,57
+America/Sitka,Sitka,57.1764,-135.3019,city,US,0,0
+America/St_Barthelemy,St Barthelemy,17.8833,-62.8500,city,BL,0,0
+America/St_Johns,St Johns,47.5667,-52.7167,city,CA,0,0
+America/St_Kitts,St Kitts,17.3000,-62.7167,city,KN,0,0
+America/St_Lucia,St Lucia,14.0167,-61.0000,city,LC,0,0
+America/St_Thomas,St Thomas,18.3500,-64.9333,city,VI,0,0
+America/St_Vincent,St Vincent,13.1500,-61.2333,city,VC,0,0
+America/Swift_Current,Swift Current,50.2833,-107.8333,city,CA,0,0
+America/Tegucigalpa,Tegucigalpa,14.1000,-87.2167,city,HN,0,0
+America/Thule,Thule,76.5667,-68.7833,city,GL,119,101
+America/Tijuana,Tijuana,32.5333,-117.0167,city,MX,0,0
+America/Toronto,Toronto,43.6500,-79.3833,city,CA,0,0
+America/Tortola,Tortola,18.4500,-64.6167,city,VG,0,0
+America/Vancouver,Vancouver,49.2667,-123.1167,city,CA,0,0
+America/Whitehorse,Whitehorse,60.7167,-135.0500,city,CA,0,0
+America/Winnipeg,Winnipeg,49.8833,-97.1500,city,CA,0,0
+America/Yakutat,Yakutat,59.5469,-139.7272,city,US,0,0
+Antarctica/Casey,Casey,-66.2833,110.5167,city,AQ,24,0
+Antarctica/Davis,Davis,-68.5833,77.9667,city,AQ,56,37
+Antarctica/DumontDUrville,DumontDUrville,-66.6667,140.0167,city,AQ,32,0
+Antarctica/Macquarie,Macquarie,-54.5000,158.9500,city,AU,0,0
+Antarctica/Mawson,Mawson,-67.6000,62.8833,city,AQ,45,15
+Antarctica/McMurdo,McMurdo,-77.8333,166.6000,city,AQ,120,116
+Antarctica/Palmer,Palmer,-64.8000,-64.1000,city,AQ,0,0
+Antarctica/Rothera,Rothera,-67.5667,-68.1333,city,AQ,45,14
+Antarctica/Syowa,Syowa,-69.0061,39.5900,city,AQ,60,43
+Antarctica/Troll,Troll,-72.0114,2.5350,city,AQ,84,75
+Antarctica/Vostok,Vostok,-78.4000,106.9000,city,AQ,123,120
+Arctic/Longyearbyen,Longyearbyen,78.0000,16.0000,city,SJ,128,111
+Asia/Aden,Aden,12.7500,45.2000,city,YE,0,0
+Asia/Almaty,Almaty,43.2500,76.9500,city,KZ,0,0
+Asia/Amman,Amman,31.9500,35.9333,city,JO,0,0
+Asia/Anadyr,Anadyr,64.7500,177.4833,city,RU,0,0
+Asia/Aqtau,Aqtau,44.5167,50.2667,city,KZ,0,0
+Asia/Aqtobe,Aqtobe,50.2833,57.1667,city,KZ,0,0
+Asia/Ashgabat,Ashgabat,37.9500,58.3833,city,TM,0,0
+Asia/Atyrau,Atyrau,47.1167,51.9333,city,KZ,0,0
+Asia/Baghdad,Baghdad,33.3500,44.4167,city,IQ,0,0
+Asia/Bahrain,Bahrain,26.3833,50.5833,city,BH,0,0
+Asia/Baku,Baku,40.3833,49.8500,city,AZ,0,0
+Asia/Bangkok,Bangkok,13.7500,100.5167,city,TH,0,0
+Asia/Barnaul,Barnaul,53.3667,83.7500,city,RU,0,0
+Asia/Beirut,Beirut,33.8833,35.5000,city,LB,0,0
+Asia/Bishkek,Bishkek,42.9000,74.6000,city,KG,0,0
+Asia/Brunei,Brunei,4.9333,114.9167,city,BN,0,0
+Asia/Chita,Chita,52.0500,113.4667,city,RU,0,0
+Asia/Colombo,Colombo,6.9333,79.8500,city,LK,0,0
+Asia/Damascus,Damascus,33.5000,36.3000,city,SY,0,0
+Asia/Dhaka,Dhaka,23.7167,90.4167,city,BD,0,0
+Asia/Dili,Dili,-8.5500,125.5833,city,TL,0,0
+Asia/Dubai,Dubai,25.3000,55.3000,city,AE,0,0
+Asia/Dushanbe,Dushanbe,38.5833,68.8000,city,TJ,0,0
+Asia/Famagusta,Famagusta,35.1167,33.9500,city,CY,0,0
+Asia/Gaza,Gaza,31.5000,34.4667,city,PS,0,0
+Asia/Hebron,Hebron,31.5333,35.0950,city,PS,0,0
+Asia/Ho_Chi_Minh,Ho Chi Minh,10.7500,106.6667,city,VN,0,0
+Asia/Hong_Kong,Hong Kong,22.2833,114.1500,city,HK,0,0
+Asia/Hovd,Hovd,48.0167,91.6500,city,MN,0,0
+Asia/Irkutsk,Irkutsk,52.2667,104.3333,city,RU,0,0
+Asia/Jakarta,Jakarta,-6.1667,106.8000,city,ID,0,0
+Asia/Jayapura,Jayapura,-2.5333,140.7000,city,ID,0,0
+Asia/Jerusalem,Jerusalem,31.7806,35.2239,city,IL,0,0
+Asia/Kabul,Kabul,34.5167,69.2000,city,AF,0,0
+Asia/Kamchatka,Kamchatka,53.0167,158.6500,city,RU,0,0
+Asia/Karachi,Karachi,24.8667,67.0500,city,PK,0,0
+Asia/Kathmandu,Kathmandu,27.7167,85.3167,city,NP,0,0
+Asia/Khandyga,Khandyga,62.6564,135.5539,city,RU,0,0
+Asia/Kolkata,Kolkata,22.5333,88.3667,city,IN,0,0
+Asia/Krasnoyarsk,Krasnoyarsk,56.0167,92.8333,city,RU,0,0
+Asia/Kuala_Lumpur,Kuala Lumpur,3.1667,101.7000,city,MY,0,0
+Asia/Kuching,Kuching,1.5500,110.3333,city,MY,0,0
+Asia/Kuwait,Kuwait,29.3333,47.9833,city,KW,0,0
+Asia/Macau,Macau,22.1972,113.5417,city,MO,0,0
+Asia/Magadan,Magadan,59.5667,150.8000,city,RU,0,0
+Asia/Makassar,Makassar,-5.1167,119.4000,city,ID,0,0
+Asia/Manila,Manila,14.5867,120.9678,city,PH,0,0
+Asia/Muscat,Muscat,23.6000,58.5833,city,OM,0,0
+Asia/Nicosia,Nicosia,35.1667,33.3667,city,CY,0,0
+Asia/Novokuznetsk,Novokuznetsk,53.7500,87.1167,city,RU,0,0
+Asia/Novosibirsk,Novosibirsk,55.0333,82.9167,city,RU,0,0
+Asia/Omsk,Omsk,55.0000,73.4000,city,RU,0,0
+Asia/Oral,Oral,51.2167,51.3500,city,KZ,0,0
+Asia/Phnom_Penh,Phnom Penh,11.5500,104.9167,city,KH,0,0
+Asia/Pontianak,Pontianak,-0.0333,109.3333,city,ID,0,0
+Asia/Pyongyang,Pyongyang,39.0167,125.7500,city,KP,0,0
+Asia/Qatar,Qatar,25.2833,51.5333,city,QA,0,0
+Asia/Qostanay,Qostanay,53.2000,63.6167,city,KZ,0,0
+Asia/Qyzylorda,Qyzylorda,44.8000,65.4667,city,KZ,0,0
+Asia/Riyadh,Riyadh,24.6333,46.7167,city,SA,0,0
+Asia/Sakhalin,Sakhalin,46.9667,142.7000,city,RU,0,0
+Asia/Samarkand,Samarkand,39.6667,66.8000,city,UZ,0,0
+Asia/Seoul,Seoul,37.5500,126.9667,city,KR,0,0
+Asia/Shanghai,Shanghai,31.2333,121.4667,city,CN,0,0
+Asia/Singapore,Singapore,1.2833,103.8500,city,SG,0,0
+Asia/Srednekolymsk,Srednekolymsk,67.4667,153.7167,city,RU,46,9
+Asia/Taipei,Taipei,25.0500,121.5000,city,TW,0,0
+Asia/Tashkent,Tashkent,41.3333,69.3000,city,UZ,0,0
+Asia/Tbilisi,Tbilisi,41.7167,44.8167,city,GE,0,0
+Asia/Tehran,Tehran,35.6667,51.4333,city,IR,0,0
+Asia/Thimphu,Thimphu,27.4667,89.6500,city,BT,0,0
+Asia/Tokyo,Tokyo,35.6544,139.7447,city,JP,0,0
+Asia/Tomsk,Tomsk,56.5000,84.9667,city,RU,0,0
+Asia/Ulaanbaatar,Ulaanbaatar,47.9167,106.8833,city,MN,0,0
+Asia/Urumqi,Urumqi,43.8000,87.5833,city,CN,0,0
+Asia/Ust-Nera,Ust-Nera,64.5603,143.2267,city,RU,0,0
+Asia/Vientiane,Vientiane,17.9667,102.6000,city,LA,0,0
+Asia/Vladivostok,Vladivostok,43.1667,131.9333,city,RU,0,0
+Asia/Yakutsk,Yakutsk,62.0000,129.6667,city,RU,0,0
+Asia/Yangon,Yangon,16.7833,96.1667,city,MM,0,0
+Asia/Yekaterinburg,Yekaterinburg,56.8500,60.6000,city,RU,0,0
+Asia/Yerevan,Yerevan,40.1833,44.5000,city,AM,0,0
+Atlantic/Azores,Azores,37.7333,-25.6667,city,PT,0,0
+Atlantic/Bermuda,Bermuda,32.2833,-64.7667,city,BM,0,0
+Atlantic/Canary,Canary,28.1000,-15.4000,city,ES,0,0
+Atlantic/Cape_Verde,Cape Verde,14.9167,-23.5167,city,CV,0,0
+Atlantic/Faroe,Faroe,62.0167,-6.7667,city,FO,0,0
+Atlantic/Madeira,Madeira,32.6333,-16.9000,city,PT,0,0
+Atlantic/Reykjavik,Reykjavik,64.1500,-21.8500,city,IS,0,0
+Atlantic/South_Georgia,South Georgia,-54.2667,-36.5333,city,GS,0,0
+Atlantic/St_Helena,St Helena,-15.9167,-5.7000,city,SH,0,0
+Atlantic/Stanley,Stanley,-51.7000,-57.8500,city,FK,0,0
+Australia/Adelaide,Adelaide,-34.9167,138.5833,city,AU,0,0
+Australia/Brisbane,Brisbane,-27.4667,153.0333,city,AU,0,0
+Australia/Broken_Hill,Broken Hill,-31.9500,141.4500,city,AU,0,0
+Australia/Darwin,Darwin,-12.4667,130.8333,city,AU,0,0
+Australia/Eucla,Eucla,-31.7167,128.8667,city,AU,0,0
+Australia/Hobart,Hobart,-42.8833,147.3167,city,AU,0,0
+Australia/Lindeman,Lindeman,-20.2667,149.0000,city,AU,0,0
+Australia/Lord_Howe,Lord Howe,-31.5500,159.0833,city,AU,0,0
+Australia/Melbourne,Melbourne,-37.8167,144.9667,city,AU,0,0
+Australia/Perth,Perth,-31.9500,115.8500,city,AU,0,0
+Australia/Sydney,Sydney,-33.8667,151.2167,city,AU,0,0
+Etc/UTC,UTC,,,none,,,
+Europe/Amsterdam,Amsterdam,52.3667,4.9000,city,NL,0,0
+Europe/Andorra,Andorra,42.5000,1.5167,city,AD,0,0
+Europe/Astrakhan,Astrakhan,46.3500,48.0500,city,RU,0,0
+Europe/Athens,Athens,37.9667,23.7167,city,GR,0,0
+Europe/Belgrade,Belgrade,44.8333,20.5000,city,RS,0,0
+Europe/Berlin,Berlin,52.5000,13.3667,city,DE,0,0
+Europe/Bratislava,Bratislava,48.1500,17.1167,city,SK,0,0
+Europe/Brussels,Brussels,50.8333,4.3333,city,BE,0,0
+Europe/Bucharest,Bucharest,44.4333,26.1000,city,RO,0,0
+Europe/Budapest,Budapest,47.5000,19.0833,city,HU,0,0
+Europe/Busingen,Busingen,47.7000,8.6833,city,DE,0,0
+Europe/Chisinau,Chisinau,47.0000,28.8333,city,MD,0,0
+Europe/Copenhagen,Copenhagen,55.6667,12.5833,city,DK,0,0
+Europe/Dublin,Dublin,53.3333,-6.2500,city,IE,0,0
+Europe/Gibraltar,Gibraltar,36.1333,-5.3500,city,GI,0,0
+Europe/Guernsey,Guernsey,49.4547,-2.5361,city,GG,0,0
+Europe/Helsinki,Helsinki,60.1667,24.9667,city,FI,0,0
+Europe/Isle_of_Man,Isle of Man,54.1500,-4.4667,city,IM,0,0
+Europe/Istanbul,Istanbul,41.0167,28.9667,city,TR,0,0
+Europe/Jersey,Jersey,49.1836,-2.1067,city,JE,0,0
+Europe/Kaliningrad,Kaliningrad,54.7167,20.5000,city,RU,0,0
+Europe/Kirov,Kirov,58.6000,49.6500,city,RU,0,0
+Europe/Kyiv,Kyiv,50.4333,30.5167,city,UA,0,0
+Europe/Lisbon,Lisbon,38.7167,-9.1333,city,PT,0,0
+Europe/Ljubljana,Ljubljana,46.0500,14.5167,city,SI,0,0
+Europe/London,London,51.5083,-0.1253,city,GB,0,0
+Europe/Luxembourg,Luxembourg,49.6000,6.1500,city,LU,0,0
+Europe/Madrid,Madrid,40.4000,-3.6833,city,ES,0,0
+Europe/Malta,Malta,35.9000,14.5167,city,MT,0,0
+Europe/Mariehamn,Mariehamn,60.1000,19.9500,city,AX,0,0
+Europe/Minsk,Minsk,53.9000,27.5667,city,BY,0,0
+Europe/Monaco,Monaco,43.7000,7.3833,city,MC,0,0
+Europe/Moscow,Moscow,55.7558,37.6178,city,RU,0,0
+Europe/Oslo,Oslo,59.9167,10.7500,city,NO,0,0
+Europe/Paris,Paris,48.8667,2.3333,city,FR,0,0
+Europe/Podgorica,Podgorica,42.4333,19.2667,city,ME,0,0
+Europe/Prague,Prague,50.0833,14.4333,city,CZ,0,0
+Europe/Riga,Riga,56.9500,24.1000,city,LV,0,0
+Europe/Rome,Rome,41.9000,12.4833,city,IT,0,0
+Europe/Samara,Samara,53.2000,50.1500,city,RU,0,0
+Europe/San_Marino,San Marino,43.9167,12.4667,city,SM,0,0
+Europe/Sarajevo,Sarajevo,43.8667,18.4167,city,BA,0,0
+Europe/Saratov,Saratov,51.5667,46.0333,city,RU,0,0
+Europe/Simferopol,Simferopol,44.9500,34.1000,city,UA,0,0
+Europe/Skopje,Skopje,41.9833,21.4333,city,MK,0,0
+Europe/Sofia,Sofia,42.6833,23.3167,city,BG,0,0
+Europe/Stockholm,Stockholm,59.3333,18.0500,city,SE,0,0
+Europe/Tallinn,Tallinn,59.4167,24.7500,city,EE,0,0
+Europe/Tirane,Tirane,41.3333,19.8333,city,AL,0,0
+Europe/Ulyanovsk,Ulyanovsk,54.3333,48.4000,city,RU,0,0
+Europe/Vaduz,Vaduz,47.1500,9.5167,city,LI,0,0
+Europe/Vatican,Vatican,41.9022,12.4531,city,VA,0,0
+Europe/Vienna,Vienna,48.2167,16.3333,city,AT,0,0
+Europe/Vilnius,Vilnius,54.6833,25.3167,city,LT,0,0
+Europe/Volgograd,Volgograd,48.7333,44.4167,city,RU,0,0
+Europe/Warsaw,Warsaw,52.2500,21.0000,city,PL,0,0
+Europe/Zagreb,Zagreb,45.8000,15.9667,city,HR,0,0
+Europe/Zurich,Zurich,47.3833,8.5333,city,CH,0,0
+Indian/Antananarivo,Antananarivo,-18.9167,47.5167,city,MG,0,0
+Indian/Chagos,Chagos,-7.3333,72.4167,city,IO,0,0
+Indian/Christmas,Christmas,-10.4167,105.7167,city,CX,0,0
+Indian/Cocos,Cocos,-12.1667,96.9167,city,CC,0,0
+Indian/Comoro,Comoro,-11.6833,43.2667,city,KM,0,0
+Indian/Kerguelen,Kerguelen,-49.3528,70.2175,city,TF,0,0
+Indian/Mahe,Mahe,-4.6667,55.4667,city,SC,0,0
+Indian/Maldives,Maldives,4.1667,73.5000,city,MV,0,0
+Indian/Mauritius,Mauritius,-20.1667,57.5000,city,MU,0,0
+Indian/Mayotte,Mayotte,-12.7833,45.2333,city,YT,0,0
+Indian/Reunion,Reunion,-20.8667,55.4667,city,RE,0,0
+Pacific/Apia,Apia,-13.8333,-171.7333,city,WS,0,0
+Pacific/Auckland,Auckland,-36.8667,174.7667,city,NZ,0,0
+Pacific/Bougainville,Bougainville,-6.2167,155.5667,city,PG,0,0
+Pacific/Chatham,Chatham,-43.9500,-176.5500,city,NZ,0,0
+Pacific/Chuuk,Chuuk,7.4167,151.7833,city,FM,0,0
+Pacific/Easter,Easter,-27.1500,-109.4333,city,CL,0,0
+Pacific/Efate,Efate,-17.6667,168.4167,city,VU,0,0
+Pacific/Fakaofo,Fakaofo,-9.3667,-171.2333,city,TK,0,0
+Pacific/Fiji,Fiji,-18.1333,178.4167,city,FJ,0,0
+Pacific/Funafuti,Funafuti,-8.5167,179.2167,city,TV,0,0
+Pacific/Galapagos,Galapagos,-0.9000,-89.6000,city,EC,0,0
+Pacific/Gambier,Gambier,-23.1333,-134.9500,city,PF,0,0
+Pacific/Guadalcanal,Guadalcanal,-9.5333,160.2000,city,SB,0,0
+Pacific/Guam,Guam,13.4667,144.7500,city,GU,0,0
+Pacific/Honolulu,Honolulu,21.3069,-157.8583,city,US,0,0
+Pacific/Kanton,Kanton,-2.7833,-171.7167,city,KI,0,0
+Pacific/Kiritimati,Kiritimati,1.8667,-157.3333,city,KI,0,0
+Pacific/Kosrae,Kosrae,5.3167,162.9833,city,FM,0,0
+Pacific/Kwajalein,Kwajalein,9.0833,167.3333,city,MH,0,0
+Pacific/Majuro,Majuro,7.1500,171.2000,city,MH,0,0
+Pacific/Marquesas,Marquesas,-9.0000,-139.5000,city,PF,0,0
+Pacific/Midway,Midway,28.2167,-177.3667,city,UM,0,0
+Pacific/Nauru,Nauru,-0.5167,166.9167,city,NR,0,0
+Pacific/Niue,Niue,-19.0167,-169.9167,city,NU,0,0
+Pacific/Norfolk,Norfolk,-29.0500,167.9667,city,NF,0,0
+Pacific/Noumea,Noumea,-22.2667,166.4500,city,NC,0,0
+Pacific/Pago_Pago,Pago Pago,-14.2667,-170.7000,city,AS,0,0
+Pacific/Palau,Palau,7.3333,134.4833,city,PW,0,0
+Pacific/Pitcairn,Pitcairn,-25.0667,-130.0833,city,PN,0,0
+Pacific/Pohnpei,Pohnpei,6.9667,158.2167,city,FM,0,0
+Pacific/Port_Moresby,Port Moresby,-9.5000,147.1667,city,PG,0,0
+Pacific/Rarotonga,Rarotonga,-21.2333,-159.7667,city,CK,0,0
+Pacific/Saipan,Saipan,15.2000,145.7500,city,MP,0,0
+Pacific/Tahiti,Tahiti,-17.5333,-149.5667,city,PF,0,0
+Pacific/Tarawa,Tarawa,1.4167,173.0000,city,KI,0,0
+Pacific/Tongatapu,Tongatapu,-21.1333,-175.2000,city,TO,0,0
+Pacific/Wake,Wake,19.2833,166.6167,city,UM,0,0
+Pacific/Wallis,Wallis,-13.3000,-176.1667,city,WF,0,0

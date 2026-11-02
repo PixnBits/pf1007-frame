@@ -172,6 +172,8 @@ int pf_store_prefs_get(be_prefs_t *prefs) {
         }
         line = strtok_r(NULL, "\n", &save);
     }
+    /* Unknown stays Room in memory. The file is not rewritten here. */
+    if (prefs->theme < 0 || prefs->theme > 3) prefs->theme = 0;
     return 0;
 }
 

@@ -106,7 +106,9 @@ int pf_time_apply_sample(time_t unix_s, time_t *stepped_to) {
     }
     if (pf_clock_set(unix_s) != 0) return PF_SNTP_DENIED;
     /* Pending only. A later verified handshake clears this. This sample
-       is not the floor, and one sample does not confirm itself. */
+       is not the floor, and one sample does not confirm itself.
+       An HTTPS Date header uses this path and must not mark the clock
+       trusted. pf_sntp_sync notes trust after OK or UNCHANGED. */
     pf_time_pending_store(unix_s);
     if (stepped_to) *stepped_to = unix_s;
     return PF_SNTP_OK;
@@ -201,6 +203,7 @@ int pf_sntp_sync(const pf_sntp_cfg *cfg, time_t *stepped_to) {
     }
     {
         int ar = pf_time_apply_sample(target, stepped_to);
+        if (ar == PF_SNTP_OK || ar == PF_SNTP_UNCHANGED) pf_clock_note_ntp();
         if (ar == PF_SNTP_IMPLAUSIBLE) pf_logf("sntp sample outside policy");
         else if (ar == PF_SNTP_UNCHANGED) pf_logf("sntp clock within 1s");
         else if (ar == PF_SNTP_DENIED) pf_logf("sntp step denied");

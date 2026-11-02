@@ -1303,7 +1303,7 @@ f_F28() { uistart || return 1; fsh "mkdir -p /tmp/pfcfg/ui; printf 'valid=1\\nsl
   # boot-path rollback is in place on 11 (11v copy, same screen id). The photo dir is a RAM dir, so a reset path could not touch /data.
   tap rec.prev; want "11*" || return 1; holdq prev.hold 2200 || return 1; local v; v=$(privack); log "priv: $v"
   grep -q 'verb=rollback' <<<"$v" || { WHY="prev.hold after rec.prev sent ($v), not a rollback"; return 1; }; }
-f_F16() { uistart || return 1; settings || return 1; tap set.screen; want 33 || return 1; tap 'brightness[3]'; tap 'theme[2]'; want 33 || return 1
+f_F16() { uistart || return 1; settings || return 1; tap set.screen; want 33 || return 1; tap 'brightness[3]'; tap 'theme[3]'; want 33 || return 1
   tap 'sleep.mode[1]'; want 33 || return 1; tap 'sleep.mode[0]'; want 33 || return 1; tap sleep.change; want 38 || return 1
   tap off.plus; tap 'dark[1]'; want 38 || return 1; tap back; want 33 || return 1; tap back; want 30; }
 f_F17() { uistart || return 1; settings || return 1; tap set.rotation; want 34 || return 1; tap 'rot[0]'; want 34 || return 1

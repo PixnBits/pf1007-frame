@@ -101,4 +101,9 @@ int pf_render_panel_copy(void);
 int pf_render_hold_geom(int *x, int *y, int *track_x, int *track_y,
                         int *track_w, int *track_h);
 
+#ifdef PF_TEST
+/* Box y last used for theme.label or theme.value. -1 if not drawn. */
+int pf_render_test_theme_y(const char *name);
+#endif
+
 #endif

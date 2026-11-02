@@ -29,6 +29,8 @@
 #include "interval_steps.h"
 #include "trace.h"
 #include "zone.h"
+#include "sun.h"
+#include "tz_places.h"
 
 #include "lvgl.h"
 #include "src/indev/lv_indev_private.h"
@@ -58,10 +60,25 @@ static void fill_wifi_marks(const pf_layout_t *L, pf_render_opts_t *opt);
 static void wipe_pw(void);
 static int share_flow_screen(const char *id);
 static void set_screen(const char *id);
+static void colors_on_pick(int slot);
+static int colors_sync(int at_render, int resume);
 
 static char g_screen[64] = "01-welcome";
 static char g_back[64] = "01-welcome";
 static int g_night = 1;
+/* Brightness night clamp. Theme 3 does not copy the sun palette into this. */
+static int g_bright_night = 1;
+static int g_theme_picked;
+static int g_colors_theme = -1;
+static int g_colors_ready;
+static int g_colors_have_pending;
+static int g_colors_resume;
+static int g_colors_fmt = -1;
+static int g_colors_painted = -1;
+static int64_t g_colors_idle_at;
+static pf_sun_view g_colors_applied;
+static pf_sun_view g_colors_pending;
+static pf_sun_watch g_colors_watch;
 static int g_blank;
 static int g_dirty = 1;
 /* 1 when the last 09 paint drew Start as enabled. */
@@ -569,10 +586,10 @@ static void light_pump(int64_t now) {
     int sensor;
     if (!g_light_live) return;
     if (g_light) {
-        pf_light_set_night(g_light, g_night);
+        pf_light_set_night(g_light, g_bright_night);
         sensor = pf_light_sample(g_light, now);
     } else {
-        sensor = g_night ? 35 : 80;
+        sensor = g_bright_night ? 35 : 80;
     }
     if (g_blank) return;
     push_light(pf_light_level_percent(brightness_pref(), sensor));
@@ -625,6 +642,7 @@ static void go(const char *id) {
     set_screen(next[0] ? next : "01-welcome");
     g_dirty = 1;
     g_opened = now_ms();
+    g_colors_idle_at = g_opened;
     /* A later screen change is not the Settings return. return_to_slideshow
        arms the gesture ignore again after this go(). */
     g_gest_ignore = 0;
@@ -1668,6 +1686,20 @@ __attribute__((weak)) int pf_clock_ready(void) {
     return 1;
 }
 
+/* Screenshots do not link src/net/clock.c. The frame's strong symbols win.
+   Trust stays off until NTP; a screenshot never treats the clock as set. */
+__attribute__((weak)) int pf_clock_trusted(void) { return 0; }
+
+__attribute__((weak)) int64_t pf_mono_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+#ifdef PF_TEST
+__attribute__((weak)) void pf_clock_test_set_trusted(int on) { (void)on; }
+#endif
+
 /* Screenshots and the simulator do not link backend/network.c. */
 __attribute__((weak)) void pf_sntp_block(int on) { (void)on; }
 __attribute__((weak)) void pf_sntp_clear_denied(void) {}
@@ -2043,6 +2075,7 @@ static void on_click(const pf_el_t *el, void *ud) {
     const char *name = pf_str(el->name);
     (void)ud;
     if (g_blank || !name || g_act == ACT_BUSY) return;
+    g_colors_idle_at = now_ms();
     if (strcmp(g_screen, "11-recovery-confirm") == 0) g_idle_at = now_ms();
     g_clicks++;
     if (el->kind == PF_EL_KEY || hold_ms_for(name)) return;
@@ -2249,9 +2282,15 @@ static void on_click(const pf_el_t *el, void *ud) {
         }
         else {
             be_prefs_t p;
-            be_prefs_get(&p);
-            p.theme = g_night ? 2 : 1;
-            be_prefs_set(&p);
+            if (be_prefs_get(&p) == BE_OK) {
+                /* 08 preselects Auto and writes it only if the user never tapped. */
+                if (strncmp(g_screen, "08", 2) == 0) {
+                    if (!g_theme_picked) p.theme = 3;
+                } else {
+                    p.theme = g_night ? 2 : 1;
+                }
+                be_prefs_set(&p);
+            }
             go("09-done");
         }
         return;
@@ -2357,16 +2396,10 @@ static void on_click(const pf_el_t *el, void *ud) {
         show_night(strncmp(g_screen, "08", 2) == 0);
         return;
     }
-    if (strncmp(name, "theme[", 6) == 0 && name[6] >= '0' && name[6] <= '9') {
+    if (strncmp(name, "theme[", 6) == 0 && name[6] >= '0' && name[6] <= '9' && name[7] == ']') {
         int idx = name[6] - '0';
-        be_prefs_t p;
-        g_night = idx != 1;
-        if (be_prefs_get(&p) == BE_OK) {
-            p.theme = idx;
-            be_prefs_set(&p);
-        }
-        g_dirty = 1;
-        if (g_light_live) light_refresh_at(now_ms());
+        if (idx > 3) return;
+        colors_on_pick(idx);
         return;
     }
     if (strcmp(name, "done") == 0) {
@@ -2484,6 +2517,216 @@ static void load_prefs(void) {
     g_prefs_ok = be_prefs_get(&g_prefs) == BE_OK;
 }
 
+/* Auto follows the sun. Room is the old light-sensor theme and stays 0. */
+static int colors_trusted(void) {
+    if (!pf_clock_trusted()) return 0;
+#ifdef PF_DEV_HOOK
+    if (pf_dev_fault_clock_closed()) return 0;
+#endif
+    return 1;
+}
+
+static int colors_to_local(void *ud, time_t utc, struct tm *out) {
+    return pf_zone_local(ud ? (const char *)ud : "", utc, out, NULL);
+}
+
+static int colors_to_utc(void *ud, const struct tm *local, time_t *utc) {
+    return pf_zone_utc(ud ? (const char *)ud : "", local, utc);
+}
+
+static int theme_slot_of(int stored) {
+    if (stored == 3) return 0;
+    if (stored == 1) return 2;
+    if (stored == 2) return 3;
+    return 1;
+}
+
+static int theme_stored_of(int slot) {
+    if (slot == 0) return 3;
+    if (slot == 2) return 1;
+    if (slot == 3) return 2;
+    return 0;
+}
+
+static int theme_stored_now(void) {
+    int stored = g_prefs_ok ? g_prefs.theme : 0;
+    if (stored < 0 || stored > 3) stored = 0;
+    return stored;
+}
+
+/* First-boot 08 shows Auto before anything is written. A restart still sees 0. */
+static int colors_preview_auto(void) {
+    return !g_theme_picked && !g_setup_done && theme_stored_now() == 0 &&
+           strncmp(g_screen, "08", 2) == 0;
+}
+
+static int colors_effective_theme(void) {
+    if (colors_preview_auto()) return 3;
+    return theme_stored_now();
+}
+
+static int theme_display_slot(void) {
+    if (colors_preview_auto()) return 0;
+    return theme_slot_of(theme_stored_now());
+}
+
+static int colors_where(void) {
+    if (strncmp(g_screen, "08", 2) == 0) return PF_SUN_WHERE_SETUP;
+    if (g_night_from_setup && strncmp(g_screen, "38", 2) == 0) return PF_SUN_WHERE_SETUP;
+    if (settings_tree()) return PF_SUN_WHERE_SETTINGS;
+    return PF_SUN_WHERE_SLIDE;
+}
+
+static int colors_idle_ms(int64_t t) {
+    int64_t d;
+    if (g_colors_idle_at <= 0 || t < g_colors_idle_at) return 0;
+    d = t - g_colors_idle_at;
+    if (d > 600000) d = 600000;
+    return (int)d;
+}
+
+static void colors_query(pf_sun_query *q, int theme) {
+    const pf_tz_place *place;
+    memset(q, 0, sizeof *q);
+    load_time_file();
+    place = pf_tz_lookup(g_zone);
+    q->theme = theme;
+    q->trusted = colors_trusted();
+    q->have_place = place ? 1 : 0;
+    q->kind_none = (place && place->kind_none) ? 1 : 0;
+    if (place) {
+        q->lat = place->lat;
+        q->lon = place->lon;
+        q->city = place->city;
+    }
+    q->now = pf_clock_now();
+    q->format_24 = g_format_24;
+    q->to_local = colors_to_local;
+    q->to_utc = colors_to_utc;
+    q->ud = g_zone;
+}
+
+/* 1 when the applied line or, if touch_palette, the palette changed.
+   Theme 0/1/2 from a tick pass touch_palette 0 so g_night stays put. */
+static int colors_commit(const pf_sun_view *v, int theme, int touch_palette) {
+    int night_before = g_night;
+    int old_on = g_colors_applied.line_on;
+    char old_line[160];
+    int changed;
+    snprintf(old_line, sizeof old_line, "%s", g_colors_applied.line);
+    if (touch_palette) {
+        if (theme == 3) g_night = v->night ? 1 : 0;
+        else if (theme == 1) g_night = 0;
+        else g_night = 1;
+        g_bright_night = (theme == 3 || theme == 1) ? 0 : 1;
+    }
+    g_colors_applied = *v;
+    g_colors_theme = theme;
+    g_colors_fmt = v->format_24 ? 1 : 0;
+    g_colors_have_pending = 0;
+    changed = (touch_palette && g_night != night_before) || old_on != v->line_on ||
+              (v->line_on && strcmp(old_line, v->line) != 0);
+    return changed;
+}
+
+static int colors_due(int theme, time_t now) {
+    if (theme != 3 || !colors_trusted()) return 0;
+    if (!g_colors_have_pending && g_colors_applied.armed &&
+        g_colors_applied.switch_utc <= now)
+        return 1;
+    if (g_colors_have_pending && g_colors_pending.armed &&
+        g_colors_pending.switch_utc <= now)
+        return 1;
+    return 0;
+}
+
+static void colors_on_pick(int slot) {
+    be_prefs_t p;
+    pf_sun_query q;
+    pf_sun_view v;
+    int theme = theme_stored_of(slot);
+    g_theme_picked = 1;
+    if (be_prefs_get(&p) != BE_OK) memset(&p, 0, sizeof p);
+    p.theme = theme;
+    be_prefs_set(&p);
+    load_prefs();
+    colors_query(&q, theme);
+    pf_sun_compute(&q, &v);
+    colors_commit(&v, theme, 1);
+    g_colors_ready = 1;
+    pf_sun_watch_commit(&g_colors_watch, q.now, pf_mono_ms(), g_zone, q.trusted,
+                        v.midnight_utc, v.have_midnight);
+    g_dirty = 1;
+    if (g_light_live) light_refresh_at(now_ms());
+}
+
+/* Returns 1 when the palette night changed. Callers skip the photo shortcut. */
+static int colors_sync(int at_render, int resume) {
+    pf_sun_query q;
+    pf_sun_view v;
+    int theme, stored, manual, want, resume_now;
+    int night_before = g_night;
+    time_t now;
+    if (g_pin) return 0;
+    resume_now = resume || g_colors_resume;
+    g_colors_resume = 0;
+    load_prefs();
+    load_time_file();
+    stored = theme_stored_now();
+    theme = colors_effective_theme();
+    if (g_colors_fmt >= 0 && g_colors_fmt != (g_format_24 ? 1 : 0)) {
+        char before[160];
+        int on_before = g_colors_applied.line_on;
+        snprintf(before, sizeof before, "%s", g_colors_applied.line);
+        pf_sun_reformat(&g_colors_applied, g_format_24);
+        if (g_colors_have_pending) pf_sun_reformat(&g_colors_pending, g_format_24);
+        g_colors_fmt = g_format_24 ? 1 : 0;
+        if (!at_render && (on_before != g_colors_applied.line_on ||
+                           strcmp(before, g_colors_applied.line) != 0))
+            g_dirty = 1;
+    }
+    now = pf_clock_now();
+    want = pf_sun_should_recompute(&g_colors_watch, now, pf_mono_ms(), g_zone,
+                                   colors_trusted(), resume_now) ||
+           theme != g_colors_theme || colors_due(theme, now);
+    if (!want && g_colors_have_pending) {
+        if (pf_sun_apply_ok(colors_where(), colors_idle_ms(now_ms()), g_blank,
+                            at_render, 0)) {
+            if (colors_commit(&g_colors_pending, theme, theme == 3)) {
+                if (!at_render) g_dirty = 1;
+                if (theme == 3 && g_light_live) light_refresh_at(now_ms());
+            }
+        }
+        return g_night != night_before;
+    }
+    if (!want) return g_night != night_before;
+    colors_query(&q, theme);
+    pf_sun_compute(&q, &v);
+    pf_sun_watch_commit(&g_colors_watch, q.now, pf_mono_ms(), g_zone, q.trusted,
+                        v.midnight_utc, v.have_midnight);
+    manual = !g_colors_ready;
+    g_colors_ready = 1;
+    if (theme != 3) {
+        /* Dropping the 08 Auto preview restores Room's night palette. */
+        int touch = (g_colors_theme == 3 && !g_theme_picked && stored == 0) ? 1 : 0;
+        if (colors_commit(&v, theme, touch) && !at_render) g_dirty = 1;
+        return g_night != night_before;
+    }
+    if (manual || !q.trusted ||
+        pf_sun_apply_ok(colors_where(), colors_idle_ms(now_ms()), g_blank,
+                        at_render, manual)) {
+        if (colors_commit(&v, theme, 1)) {
+            if (!at_render) g_dirty = 1;
+            if (g_light_live) light_refresh_at(now_ms());
+        }
+    } else {
+        g_colors_pending = v;
+        g_colors_have_pending = 1;
+        g_colors_theme = theme;
+    }
+    return g_night != night_before;
+}
+
 static int group_of(const char *name, char *group, size_t n, int *idx) {
     const char *br;
     size_t len;
@@ -2528,7 +2771,7 @@ static int live_option(const char *group) {
     if (!g_prefs_ok) return -1;
     if (strcmp(group, "shuffle") == 0) return g_prefs.shuffle ? 0 : 1;
     if (strcmp(group, "brightness") == 0) return g_prefs.brightness;
-    if (strcmp(group, "theme") == 0) return g_prefs.theme;
+    if (strcmp(group, "theme") == 0) return theme_display_slot();
     if (strcmp(group, "sleep.mode") == 0) return g_prefs.sleep_scheduled ? 0 : 1;
     if (strcmp(group, "captions") == 0) return g_prefs.captions;
     return -1;
@@ -2649,6 +2892,7 @@ static int hide_cb(const pf_el_t *el, void *ud) {
     const pf_wifi_row_t *r;
     (void)ud;
     if (g_pin || !name) return 0;
+    if (strcmp(name, "theme.value") == 0 && !g_colors_applied.line_on) return 1;
     /* Screenshots stay pinned and keep the unavailable note. */
     if (strcmp(g_screen, "34-settings-rotation") == 0 &&
         strncmp(name, "rot.note", 8) == 0 && pf_accel_present())
@@ -3380,8 +3624,10 @@ static const char *screen_value_text(void) {
     const char *theme = "Auto";
     be_prefs_t p;
     if (be_prefs_get(&p) != BE_OK) return NULL;
-    if (p.theme == 1) theme = "Day";
+    if (p.theme == 3) theme = "Auto";
+    else if (p.theme == 1) theme = "Day";
     else if (p.theme == 2) theme = "Night";
+    else theme = "Room light";
     if (p.dark_off) snprintf(buf, sizeof buf, "%s, off at night", theme);
     else snprintf(buf, sizeof buf, "%s", theme);
     return buf;
@@ -3916,6 +4162,10 @@ static const char *text_for(const pf_el_t *el, const char *layout_text, void *ud
     const char *set;
     const char *wifi;
     (void)ud;
+    if (name && strcmp(name, "theme.value") == 0) {
+        if (!g_colors_applied.line_on) return "";
+        return g_colors_applied.line;
+    }
     cap = caption_text_for(name);
     if (cap) return cap;
     set = settings_live_text(name);
@@ -4525,12 +4775,24 @@ void pf_app_boot_finish(void) {
     pf_reset_resume();
     if (be_prefs_get(&prefs) == BE_OK) {
         setup = prefs.setup_done;
-        if (prefs.theme == 1) g_night = 0;
-        else if (prefs.theme == 2) g_night = 1;
+        if (prefs.theme == 1) {
+            g_night = 0;
+            g_bright_night = 0;
+        } else if (prefs.theme == 2) {
+            g_night = 1;
+            g_bright_night = 1;
+        } else if (prefs.theme == 3) {
+            g_night = 0;
+            g_bright_night = 0;
+        } else {
+            g_night = 1;
+            g_bright_night = 1;
+        }
     }
     g_setup_done = setup;
     open_user_or_defaults(setup);
     g_boot_loaded = 1;
+    colors_sync(0, 0);
     if (!g_splash) {
         leave_splash();
         return;
@@ -4609,6 +4871,28 @@ uint32_t pf_app_next_ms(void) {
         w = sooner_ms(w, t + 50, t);
     if (g_splashing && g_splash)
         w = pf_loop_wait_ms(w, pf_splash_next_ms(g_splash, t, clock_ms(CLOCK_BOOTTIME)));
+    /* Sun switch only while Auto is showing and the clock is trusted.
+       A due switch wakes once so idle can fold it in. After that the
+       pending view's future switch is the deadline, not the one just passed. */
+    if (!g_pin && g_colors_theme == 3 && colors_trusted()) {
+        time_t wall = pf_clock_now();
+        const pf_sun_view *sv = g_colors_have_pending ? &g_colors_pending : &g_colors_applied;
+        if (!g_colors_have_pending && g_colors_applied.armed &&
+            g_colors_applied.switch_utc <= wall)
+            return 0;
+        if (sv->armed && sv->switch_utc > wall) {
+            long long sec = (long long)sv->switch_utc - (long long)wall;
+            if (sec > 0 && sec < 86400LL * 40)
+                w = sooner_ms(w, t + sec * 1000, t);
+        }
+        if (sv->have_midnight && sv->midnight_utc > wall) {
+            long long sec = (long long)sv->midnight_utc - (long long)wall;
+            if (sec > 0 && sec < 86400LL * 40)
+                w = sooner_ms(w, t + sec * 1000, t);
+        }
+        if (g_colors_have_pending && !g_blank)
+            w = sooner_ms(w, g_colors_idle_at + 30000, t);
+    }
     /* The light sample is not a deadline. Poll is already capped at 1 s.
        A shorter wait here keeps pf_app_test_quiet false. */
     return w;
@@ -4703,8 +4987,11 @@ static int live_photo(const pf_el_t *el, int portrait, pf_photo_frame_t *out, vo
 void pf_app_render(void) {
     const pf_layout_t *L;
     pf_render_opts_t opt;
+    int night_moved;
     g_dirty = 0;
-    if (!g_blank && !g_splashing && !g_pin && g_show_slide && g_photos) {
+    if (!g_pin) colors_sync(1, 0);
+    night_moved = g_night != g_colors_painted;
+    if (!night_moved && !g_blank && !g_splashing && !g_pin && g_show_slide && g_photos) {
         const char *id = pf_show_screen(g_photos, now_ms());
         const uint8_t *px;
         int w, h, st;
@@ -4868,6 +5155,7 @@ void pf_app_render(void) {
        A new screen, theme, or photo still builds the layout. */
     if (!pf_render_patch(L, &opt))
         pf_render_layout(L, &opt);
+    g_colors_painted = g_night;
     rearm_press();
     g_start_ready_drawn = (strcmp(g_screen, "09-done") == 0 && user_photo_cached()) ? 1 : 0;
 }
@@ -5253,6 +5541,7 @@ void pf_app_idle(void) {
     /* Once a second from this pump. Not a next_ms deadline: see pf_app_next_ms. */
     if (g_light_live && (g_light_due <= 0 || t >= g_light_due))
         light_refresh_at(t);
+    if (!g_pin) colors_sync(0, 0);
     if (g_dirty) {
         pf_app_render();
         if (g_photos && g_show_slide && !g_pin)
@@ -5265,6 +5554,7 @@ void pf_app_power(int action) {
     if (action == 2) {
         if (g_blank) {
             g_blank = 0;
+            g_colors_resume = 1;
             g_dirty = 1;
             if (g_bl) pf_backlight_unblank(g_bl);
             fprintf(stderr, "pf1007: screen blank 0\n");
@@ -5289,6 +5579,7 @@ void pf_app_power(int action) {
             return;
         }
         g_blank = !g_blank;
+        if (!g_blank) g_colors_resume = 1;
         g_dirty = 1;
         if (g_bl) {
             if (g_blank) pf_backlight_blank(g_bl);
@@ -5345,6 +5636,16 @@ void pf_app_test_launch(const char *config_dir, const char *photo_dir,
     g_setup_done = prefs.setup_done;
     pf_accel_reader_start();
     load_orient(1);
+    g_theme_picked = 0;
+    g_colors_ready = 0;
+    g_colors_theme = -1;
+    g_colors_have_pending = 0;
+    g_colors_resume = 0;
+    g_colors_fmt = -1;
+    memset(&g_colors_applied, 0, sizeof g_colors_applied);
+    memset(&g_colors_pending, 0, sizeof g_colors_pending);
+    memset(&g_colors_watch, 0, sizeof g_colors_watch);
+    g_bright_night = g_night ? 1 : 0;
     if (photo_dir && photo_dir[0])
         snprintf(g_photo_resolved, sizeof g_photo_resolved, "%s", photo_dir);
     pf_reset_set_photo_dir(g_photo_resolved);
@@ -5487,6 +5788,7 @@ void pf_app_test_open_settings_page(int page) {
     g_show_slide = 0;
     g_set_page = page > 0 ? 1 : 0;
     g_opened = now_ms();
+    g_colors_idle_at = g_opened;
     set_screen("30-settings");
     g_dirty = 1;
 }
@@ -5707,7 +6009,15 @@ int pf_app_test_control_off(const char *name) {
 #ifdef PF_TEST
 void pf_app_test_set_portrait(int on) { pf_app_set_portrait(on); }
 
-void pf_app_test_set_night(int night) { g_night = night ? 1 : 0; }
+void pf_app_test_set_night(int night) {
+    g_night = night ? 1 : 0;
+    g_bright_night = g_night;
+}
+
+int pf_app_test_theme_slot(void) {
+    load_prefs();
+    return live_option("theme");
+}
 #endif
 
 const char *pf_app_test_path(void) {

@@ -45,7 +45,8 @@ LVGL_SRCS := $(shell find third_party/lvgl/src -name '*.c' \
 
 FONT_SRCS := $(wildcard ui/fonts/*.c)
 UI_SRCS := ui/fonts.c ui/layout_gen.c ui/icons_gen.c ui/theme.c ui/render.c ui/kit.c \
-	ui/kbd.c ui/screen_names.c ui/shot.c ui/type.c ui/room_chip.c ui/specbits.c ui/zone.c
+	ui/kbd.c ui/screen_names.c ui/shot.c ui/type.c ui/room_chip.c ui/specbits.c ui/zone.c \
+	ui/sun.c ui/tz_places.c
 APP_SRCS := ui/app.c ui/interval_steps.c backend/backend_fake.c backend/share_secret.c \
 	backend/share_link.c backend/source_flow.c backend/store.c backend/source_photos.c backend/status.c \
 	config/config.c backend/wifi_saved.c \
@@ -62,7 +63,7 @@ NET_SRCS := src/net/log.c src/net/clock.c src/net/udp_ephemeral.c src/net/dns.c 
 	src/net/netup.c src/net/sntp.c src/net/timesync.c src/net/tls.c src/net/http.c src/net/ca.c src/net/timepol.c \
 	src/sources/synology.c src/sources/png_jpeg.c
 TEST_SRCS := tests/test_main.c tests/test_task2.c tests/test_task3.c tests/test_follow.c \
-	tests/test_task4.c tests/test_task5.c tests/test_net.c tests/test_sec.c tests/test_status.c \
+	tests/test_task4.c tests/test_task5.c tests/test_sun.c tests/test_net.c tests/test_sec.c tests/test_status.c \
 	tests/mock_net.c \
 	tests/fuzz_dns.c tests/fuzz_json.c tests/fuzz_url.c tests/fuzz_wpa.c tests/test_source.c \
 	tests/test_wpa.c config/config.c input/input.c input/mt.c \
@@ -71,7 +72,7 @@ TEST_SRCS := tests/test_main.c tests/test_task2.c tests/test_task3.c tests/test_
 	backend/source_live.c backend/status.c \
 	platform/backlight.c platform/boot.c platform/light.c platform/accel.c platform/ready.c \
 	platform/supervise.c platform/single.c platform/priv.c platform/reset.c platform/frame_wait.c \
-	ui/kbd.c ui/screen_names.c ui/specbits.c ui/zone.c $(PHOTO_SRCS) \
+	ui/kbd.c ui/screen_names.c ui/specbits.c ui/zone.c ui/sun.c ui/tz_places.c $(PHOTO_SRCS) \
 	platform/trace.c platform/rotate270.c ui/interval_steps.c $(NET_SRCS) \
 	tests/tmp_sweep.c tests/fake_wpa.c tests/test_fake_wpa.c \
 	tests/flow_parse.c tests/test_flow_parse.c tests/test_dev_hook.c \
