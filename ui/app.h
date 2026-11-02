@@ -117,6 +117,14 @@ void pf_app_test_set_from_settings(int on);
 void pf_app_test_open_wifi(void);
 /* Live label for a widget on the current screen, or the layout string. */
 const char *pf_app_test_text(const char *name);
+#ifdef PF_TEST
+/* Remove dialog. keep is 1 when the screen opens. fire returns be_status_t. */
+int pf_app_test_keep(void);
+void pf_app_test_set_keep(int on);
+void pf_app_test_set_src(const char *id);
+int pf_app_test_fire_remove(void);
+const char *pf_app_test_remove_error(void);
+#endif
 /* 1 when the live screen hides this element. Screenshot pins do not hide it. */
 int pf_app_test_hidden(const char *name);
 /* About Wi-Fi address. NULL or "" reads wlan0. Host tests pass 192.0.2.x. */

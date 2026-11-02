@@ -2,7 +2,9 @@
 #include "store.h"
 
 #include "config.h"
+#include "source_photos.h"
 
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -53,9 +55,9 @@ static int save_sources(const be_source_t *list, int n) {
     int i;
     buf[0] = 0;
     for (i = 0; i < n; i++) {
-        int w = snprintf(buf + used, sizeof buf - used, "%s\t%s\t%s\t%s\t%d\n",
+        int w = snprintf(buf + used, sizeof buf - used, "%s\t%s\t%s\t%s\t%d\t%d\n",
                          list[i].id, list[i].kind, list[i].title, list[i].host,
-                         list[i].keep_photos);
+                         list[i].keep_photos, list[i].generation);
         if (w < 0 || used + (size_t)w >= sizeof buf) return -1;
         used += (size_t)w;
     }
@@ -78,17 +80,17 @@ static int load_sources(be_source_t *out, int cap, int *n) {
         int keep = 0;
         memset(&s, 0, sizeof s);
         {
-            char *fields[5];
+            char *fields[6];
             int nf = 0;
             char *p = line;
             fields[0] = p;
-            for (; *p && nf < 4; p++) {
+            for (; *p && nf < 5; p++) {
                 if (*p == '\t') {
                     *p = 0;
                     fields[++nf] = p + 1;
                 }
             }
-            if (nf == 4) {
+            if (nf == 4 || nf == 5) {
                 snprintf(s.id, sizeof s.id, "%s", fields[0]);
                 snprintf(s.kind, sizeof s.kind, "%s", fields[1]);
                 snprintf(s.title, sizeof s.title, "%s", fields[2]);
@@ -97,6 +99,18 @@ static int load_sources(be_source_t *out, int cap, int *n) {
                 for (p = fields[4]; *p >= '0' && *p <= '9'; p++)
                     keep = keep * 10 + (*p - '0');
                 s.keep_photos = keep;
+                s.generation = 0;
+                if (nf == 5) {
+                    int gen = 0;
+                    for (p = fields[5]; *p >= '0' && *p <= '9'; p++) {
+                        if (gen > (INT_MAX - (*p - '0')) / 10) {
+                            gen = INT_MAX;
+                            break;
+                        }
+                        gen = gen * 10 + (*p - '0');
+                    }
+                    s.generation = gen;
+                }
                 /* A stored Google source is not a source. The next rewrite drops it. */
                 if (!kind_is_google(s.kind)) {
                     if (out && count < cap) out[count] = s;
@@ -128,6 +142,7 @@ int pf_store_init(const char *dir) {
         snprintf(seed.host, sizeof seed.host, "example-nas.local");
         save_sources(&seed, 1);
     }
+    pf_source_photos_recover(); /* BOOT_RECOVER */
     return 0;
 }
 
@@ -191,6 +206,19 @@ int pf_store_source_find(const char *id, be_source_t *out) {
         }
     }
     return -1;
+}
+
+int pf_store_source_touch_gen(be_source_t *src) {
+    be_source_t old;
+    if (!src || !src->id[0]) return -1;
+    if (pf_source_photos_clear_tomb(src->id) != 0) return -1; /* CLEAR_TOMB_ON_ADD */
+    if (pf_store_source_find(src->id, &old) == 0) {
+        if (old.generation >= INT_MAX) src->generation = INT_MAX;
+        else src->generation = old.generation + 1;
+        return 0;
+    }
+    src->generation = 1;
+    return 0;
 }
 
 int pf_store_source_upsert(const be_source_t *src) {

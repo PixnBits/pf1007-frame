@@ -523,6 +523,41 @@ int pf_show_sync(pf_show_t *sh, const char *dir) {
     free(items);
     return changed;
 }
+
+void pf_show_drop_lands(pf_show_t *sh, const char *const *lands, int nlands) {
+    int i, j;
+    const char *cur = NULL;
+    int dropped_shown = 0;
+    if (!sh) return;
+    if (nlands < 0) nlands = 0;
+    if (sh->slide) pf_slide_drop_lands(sh->slide, lands, nlands);
+    for (i = 0; i < 3; i++) {
+        int hit = 0;
+        if (!sh->slot[i].path[0]) continue;
+        for (j = 0; j < nlands; j++) {
+            if (same_path(sh->slot[i].path, lands[j])) hit = 1;
+        }
+        if (hit || !slot_path_live(sh, sh->slot[i].path)) clear_slot(sh, i);
+    }
+    if (sh->slide && pf_slide_count(sh->slide) > 0)
+        cur = pf_slide_path(sh->slide, pf_slide_shown(sh->slide), sh->portrait);
+    for (j = 0; j < nlands; j++) {
+        if (same_path(sh->shown_path, lands[j])) dropped_shown = 1;
+    }
+    if (dropped_shown || (sh->shown_path[0] && !same_path(sh->shown_path, cur))) {
+        sh->have = 0;
+        sh->shown = NULL;
+        sh->panel = NULL;
+        sh->panel_ready = 0;
+        sh->shown_path[0] = 0;
+        sh->shown_id = -1;
+        sh->shown_w = 0;
+        sh->shown_h = 0;
+        sh->shown_stride = 0;
+    }
+    sh->n = sh->slide ? pf_slide_count(sh->slide) : 0;
+}
+
 int pf_show_index(const pf_show_t *sh) {
     return sh && sh->slide ? pf_slide_shown(sh->slide) : 0;
 }

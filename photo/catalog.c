@@ -1,6 +1,8 @@
 #define _GNU_SOURCE
 #include "catalog.h"
 
+#include "source_photos.h"
+
 #include <dirent.h>
 #include <inttypes.h>
 #include <stdio.h>
@@ -83,6 +85,69 @@ int pf_catalog_load(const char *dir, pf_cat_photo_t *out, int cap, int *n) {
         free(names[i]);
     }
     free(names);
+    if (got < cap) {
+        char sources[512];
+        struct dirent **ids = NULL;
+        struct stat st;
+        int nd, w;
+        w = snprintf(sources, sizeof sources, "%s/sources", dir);
+        if (w > 0 && (size_t)w < sizeof sources && lstat(sources, &st) == 0 && S_ISDIR(st.st_mode)) {
+            nd = scandir(sources, &ids, NULL, alphasort);
+            if (nd < 0) ids = NULL;
+            if (nd > 0) {
+                for (i = 0; i < nd; i++) {
+                    char sub[768];
+                    struct dirent **files = NULL;
+                    int nf, j;
+                    const char *id = ids[i]->d_name;
+                    size_t idn = strlen(id);
+                    int token = idn >= 1 && idn <= 63;
+                    size_t k;
+                    for (k = 0; token && k < idn; k++) {
+                        char c = id[k];
+                        int ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                                 (c >= '0' && c <= '9') || c == '-' || c == '_';
+                        if (!ok) token = 0;
+                    }
+                    if (!token) {
+                        free(ids[i]);
+                        continue;
+                    }
+                    w = snprintf(sub, sizeof sub, "%s/%s", sources, id);
+                    if (w < 0 || (size_t)w >= sizeof sub || lstat(sub, &st) != 0 || !S_ISDIR(st.st_mode)) {
+                        free(ids[i]);
+                        continue;
+                    }
+                    nf = scandir(sub, &files, NULL, alphasort);
+                    if (nf < 0) {
+                        free(ids[i]);
+                        continue;
+                    }
+                    for (j = 0; j < nf && got < cap; j++) {
+                        char stem[256];
+                        size_t len;
+                        const char *fname = files[j]->d_name;
+                        if (ends_with(fname, ".json") && fname[0] != '.' &&
+                            pf_source_photos_named(dir, fname)) {
+                            len = strlen(fname) - 5;
+                            if (len > 0 && len < sizeof stem) {
+                                memcpy(stem, fname, len);
+                                stem[len] = 0;
+                                if (load_one(sub, stem, &out[got]) == 0) got++;
+                            }
+                        }
+                        free(files[j]);
+                    }
+                    for (; j < nf; j++) free(files[j]);
+                    free(files);
+                    free(ids[i]);
+                }
+                free(ids);
+            } else if (ids) {
+                free(ids);
+            }
+        }
+    }
     if (n) *n = got;
     return 0;
 }

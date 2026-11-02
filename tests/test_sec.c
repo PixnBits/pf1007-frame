@@ -388,6 +388,95 @@ static void test_index_files(void) {
     CHECK(file_has(keep, "inside"));
 }
 
+static int write_text(const char *path, const char *data) {
+    FILE *f = fopen(path, "wb");
+    size_t n;
+    if (!f) return -1;
+    n = strlen(data);
+    if (fwrite(data, 1, n, f) != n) {
+        fclose(f);
+        return -1;
+    }
+    return fclose(f) == 0 ? 0 : -1;
+}
+
+static int file_has_line(const char *path, const char *want) {
+    FILE *f;
+    char line[512];
+    f = fopen(path, "rb");
+    if (!f) return 0;
+    while (fgets(line, sizeof line, f)) {
+        if (strcmp(line, want) == 0) {
+            fclose(f);
+            return 1;
+        }
+    }
+    fclose(f);
+    return 0;
+}
+
+static void test_sy_index_and_backfill(void) {
+    char parent[384];
+    char photo[400], stage[420], path[450], idx[450], mark[450];
+    if (pf_tmp_template(parent, sizeof parent, "pf1007-syidx-XXXXXX") != 0) parent[0] = 0;
+    CHECK(mkdtemp(parent) != NULL);
+    snprintf(photo, sizeof photo, "%s/photos", parent);
+    snprintf(stage, sizeof stage, "%s/stgsy", photo);
+    snprintf(idx, sizeof idx, "%s/sources/index", photo);
+    snprintf(mark, sizeof mark, "%s/sources/sy-backfill", photo);
+    CHECK(mkdir(photo, 0700) == 0);
+    CHECK(pf_synology_test_index_stem(photo, "qc1", "sy-abc", 1) == 0);
+    CHECK(file_has_line(idx, "qc1\tsy-abc.land.jpg\n"));
+    CHECK(file_has_line(idx, "qc1\tsy-abc.port.jpg\n"));
+    CHECK(file_has_line(idx, "qc1\tsy-abc.json\n"));
+    CHECK(pf_synology_test_index_stem(photo, "qc1", "sy-only", 0) == 0);
+    CHECK(file_has_line(idx, "qc1\tsy-only.json\n"));
+
+    snprintf(path, sizeof path, "%s/synology.index", photo);
+    CHECK(write_text(path, "old\tck\tsy-old\t0\n") == 0);
+    snprintf(path, sizeof path, "%s/sy-old.land.jpg", photo);
+    CHECK(write_text(path, "old") == 0);
+    snprintf(path, sizeof path, "%s/sy-hand.land.jpg", photo);
+    CHECK(write_text(path, "hand") == 0);
+    snprintf(path, sizeof path, "%s/other.jpg", photo);
+    CHECK(write_text(path, "other") == 0);
+    CHECK(pf_synology_test_backfill(photo, "qc1") == 0);
+    CHECK(!file_has_line(idx, "qc1\tsy-old.land.jpg\n"));
+    CHECK(file_has_line(idx, "kept\tsy-old.land.jpg\n"));
+    CHECK(file_has_line(idx, "kept\tsy-hand.land.jpg\n"));
+    CHECK(!file_has_line(idx, "qc1\tsy-hand.land.jpg\n"));
+    CHECK(!file_has_line(idx, "qc1\tother.jpg\n"));
+    CHECK(!file_has_line(idx, "kept\tother.jpg\n"));
+    CHECK(access(mark, F_OK) == 0);
+    snprintf(path, sizeof path, "%s/sy-new.land.jpg", photo);
+    CHECK(write_text(path, "new") == 0);
+    CHECK(pf_synology_test_backfill(photo, "qc1") == 0);
+    CHECK(!file_has_line(idx, "qc1\tsy-new.land.jpg\n"));
+    CHECK(!file_has_line(idx, "kept\tsy-new.land.jpg\n"));
+    CHECK(access(mark, F_OK) == 0);
+
+    CHECK(mkdir(stage, 0700) == 0);
+    snprintf(path, sizeof path, "%s/sy-pub.land.jpg", stage);
+    CHECK(write_text(path, "land") == 0);
+    snprintf(path, sizeof path, "%s/sy-pub.port.jpg", stage);
+    CHECK(write_text(path, "port") == 0);
+    snprintf(path, sizeof path, "%s/sy-pub.json", stage);
+    CHECK(write_text(path, "{}") == 0);
+    pf_synology_test_index_fail(1);
+    CHECK(pf_synology_test_commit_stage(photo, "qc1", "stgsy", "sy-pub", 1) == 1);
+    snprintf(path, sizeof path, "%s/sy-pub.land.jpg", photo);
+    CHECK(access(path, F_OK) != 0);
+    snprintf(path, sizeof path, "%s/sy-pub.land.jpg", stage);
+    CHECK(access(path, F_OK) == 0);
+    pf_synology_test_index_fail(0);
+    CHECK(pf_synology_test_commit_stage(photo, "qc1", "stgsy", "sy-pub", 1) == 0);
+    snprintf(path, sizeof path, "%s/sy-pub.land.jpg", photo);
+    CHECK(access(path, F_OK) == 0);
+    snprintf(path, sizeof path, "%s/sy-pub.land.jpg", stage);
+    CHECK(access(path, F_OK) != 0);
+    CHECK(file_has_line(idx, "qc1\tsy-pub.land.jpg\n"));
+}
+
 static void test_http_limits(void) {
     size_t n = 99;
     char path[128];
@@ -2459,6 +2548,7 @@ void test_sec(int *n, int *fail) {
     test_ca_hash_doc();
     test_ids();
     test_index_files();
+    test_sy_index_and_backfill();
     test_http_limits();
     test_time_rules();
     test_floor_chain();

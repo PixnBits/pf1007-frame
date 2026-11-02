@@ -1699,7 +1699,8 @@ static int do_piece(const char *piece) {
         return 0;
     }
     if (strstr(piece, "dlg.keep") && strstr(piece, "hold")) {
-        if (tap_id("dlg.keep") != 0) return -1;
+        /* The remove screen opens with keep on. Tap only to turn it on. */
+        if (!pf_app_test_keep() && tap_id("dlg.keep") != 0) return -1;
         return do_hold("hold `dlg.remove` 2 s");
     }
     /* "unchecked" contains "checked". That row is the last-source hold. */
@@ -2226,6 +2227,8 @@ static int align_screen(const flow_t *f, const flow_step_t *s) {
         seed_sources_n(1);
         write_share_secret();
         pf_app_test_open("07l-remove-last-source");
+        /* The hold refuses an empty selection. This row is smithphotos. */
+        pf_app_test_set_src("smithphotos");
         pump_ms(200);
         return screen_ok(s->screen, s->screen);
     }
@@ -2234,6 +2237,7 @@ static int align_screen(const flow_t *f, const flow_step_t *s) {
         write_share_secret();
         pf_app_test_open(strcmp(tok, "07c") == 0 ? "07c-remove-confirm"
                                                  : "07-source-detail");
+        pf_app_test_set_src("smithphotos");
         pump_ms(200);
         return screen_ok(s->screen, s->screen);
     }

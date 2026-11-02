@@ -3,6 +3,7 @@
 #include "dev_hook.h"
 #endif
 #include "source_live.h"
+#include "source_photos.h"
 #include "store.h"
 #include "wpa_ctrl.h"
 
@@ -66,6 +67,7 @@ static pf_wpa_t *wpa(void) {
 }
 
 int be_init(const char *dir) {
+    pf_source_photos_set_recover(pf_source_live_recover);
     pf_store_init(dir);
     wpa();
     pf_wpa_set_paths(g_wpa, NULL, NULL, NULL);
@@ -300,9 +302,24 @@ be_status_t be_source_check(const char *id) {
 }
 
 be_status_t be_source_remove(const char *id, int keep_photos) {
-    (void)id;
-    (void)keep_photos;
-    return BE_NOT_IMPLEMENTED;
+    be_source_t s;
+    if (!id || !id[0]) return BE_BAD_INPUT;
+    if (pf_store_source_find(id, &s) != 0) return BE_NOT_FOUND;
+    pf_store_secret_del("src", id);
+    if (keep_photos) {
+        if (pf_source_photos_keep_source(id) != 0) return BE_ERR;
+        s.keep_photos = 1;
+        if (pf_store_source_upsert(&s) != 0) return BE_ERR;
+        return BE_OK;
+    }
+    {
+        int pr = pf_source_photos_remove(id);
+        if (pr == -2) return BE_LIMIT;
+        if (pr < 0) return BE_ERR;
+        if (pr > 0) return BE_OK;
+    }
+    if (pf_store_source_remove(id) != 0) return BE_ERR;
+    return BE_OK;
 }
 
 be_status_t be_prefs_get(be_prefs_t *prefs) {
@@ -339,6 +356,16 @@ be_status_t be_source_add(const char *url, const char *password) {
 be_status_t be_source_drop(const char *id, int keep_photos) {
     return pf_source_live_drop(id, keep_photos);
 }
+
+be_status_t be_source_fetch_store(const char *id, const char *stem) {
+    (void)id;
+    (void)stem;
+    return BE_NOT_IMPLEMENTED;
+}
+
+#ifdef PF_TEST
+int be_source_test_drops(void) { return 0; }
+#endif
 
 be_status_t be_source_status(const char *id, be_source_status_t *out) {
     return pf_source_live_status(id, out);

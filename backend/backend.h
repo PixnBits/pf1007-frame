@@ -19,7 +19,9 @@ typedef enum {
        This is not a wrong password and not a failed join. */
     BE_APPLY = 10,
     /* Associated, but STATUS ssid is not the network this attempt requested. */
-    BE_OTHER_NETWORK = 11
+    BE_OTHER_NETWORK = 11,
+    /* The photo name table cannot hold this removal. */
+    BE_LIMIT = 12
 } be_status_t;
 
 _Static_assert(BE_APPLY != BE_OTHER_NETWORK, "BE_APPLY and BE_OTHER_NETWORK differ");
@@ -28,7 +30,7 @@ _Static_assert(BE_OK < BE_ERR && BE_ERR < BE_WRONG_PASSWORD &&
                BE_SELFSIGNED < BE_AUTH && BE_AUTH < BE_BAD_INPUT &&
                BE_BAD_INPUT < BE_NOT_IMPLEMENTED && BE_NOT_IMPLEMENTED < BE_NOT_FOUND &&
                BE_NOT_FOUND < BE_SETUP && BE_SETUP < BE_APPLY &&
-               BE_APPLY < BE_OTHER_NETWORK,
+               BE_APPLY < BE_OTHER_NETWORK && BE_OTHER_NETWORK < BE_LIMIT,
                "be_status_t values are distinct");
 
 typedef enum {
@@ -82,6 +84,7 @@ typedef struct {
     char title[64];
     char host[80];
     int keep_photos;
+    int generation;
 } be_source_t;
 
 typedef struct {
@@ -152,8 +155,13 @@ uint32_t be_wifi_next_ms(int64_t now_ms);
 be_status_t be_sources_list(be_source_t *out, int cap, int *n);
 be_status_t be_source_add_synology(const char *qc_id, const char *account,
                                    const char *password, const char *host);
+/* Index and store one fetched rendition. The fake writes it under the photo
+   directory. Live and the stub return BE_NOT_IMPLEMENTED. */
+be_status_t be_source_fetch_store(const char *id, const char *stem);
 be_status_t be_source_check(const char *id);
-/* keep_photos leaves the old-API row in place. Share-link removal is be_source_drop. */
+/* keep_photos 1 leaves the row and does not delete image files.
+   keep_photos 0 removes the row and that source's indexed image files.
+   Share-link removal is be_source_drop. */
 be_status_t be_source_remove(const char *id, int keep_photos);
 be_status_t be_prefs_get(be_prefs_t *prefs);
 be_status_t be_prefs_set(const be_prefs_t *prefs);
@@ -207,8 +215,16 @@ void be_source_check_cancel(void);
 be_status_t be_source_add(const char *url, const char *password);
 /* 1 when the backend copy of the share password is all zeros. */
 int be_source_test_pw_clear(void);
-/* Always deletes the source row and its share secret. keep_photos rewrites the cache marker. */
+/* Deletes the share secrets before photo cleanup, then the source row.
+   keep_photos 1 records the indexed names as kept, rewrites the cache marker,
+   and does not delete image files.
+   keep_photos 0 also deletes that source's indexed image files.
+   A paused photo cleanup leaves the row for the next init. Secrets are
+   already gone. BE_LIMIT means the photo name table is full. */
 be_status_t be_source_drop(const char *id, int keep_photos);
+#ifdef PF_TEST
+int be_source_test_drops(void);
+#endif
 be_status_t be_source_status(const char *id, be_source_status_t *out);
 
 void be_source_script_result(be_link_result_t forced);

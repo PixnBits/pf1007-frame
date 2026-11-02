@@ -47,7 +47,7 @@ FONT_SRCS := $(wildcard ui/fonts/*.c)
 UI_SRCS := ui/fonts.c ui/layout_gen.c ui/icons_gen.c ui/theme.c ui/render.c ui/kit.c \
 	ui/kbd.c ui/screen_names.c ui/shot.c ui/type.c ui/room_chip.c ui/specbits.c ui/zone.c
 APP_SRCS := ui/app.c ui/interval_steps.c backend/backend_fake.c backend/share_secret.c \
-	backend/share_link.c backend/source_flow.c backend/store.c backend/status.c \
+	backend/share_link.c backend/source_flow.c backend/store.c backend/source_photos.c backend/status.c \
 	config/config.c backend/wifi_saved.c \
 	backend/wifi_sched.c platform/boot.c platform/light.c platform/accel.c \
 	platform/priv.c platform/reset.c
@@ -67,7 +67,7 @@ TEST_SRCS := tests/test_main.c tests/test_task2.c tests/test_task3.c tests/test_
 	tests/fuzz_dns.c tests/fuzz_json.c tests/fuzz_url.c tests/fuzz_wpa.c tests/test_source.c \
 	tests/test_wpa.c config/config.c input/input.c input/mt.c \
 	backend/backend_fake.c backend/share_secret.c backend/share_link.c backend/source_flow.c \
-	backend/store.c backend/wifi_sched.c backend/wifi_saved.c backend/wpa_ctrl.c backend/network.c \
+	backend/store.c backend/source_photos.c backend/wifi_sched.c backend/wifi_saved.c backend/wpa_ctrl.c backend/network.c \
 	backend/source_live.c backend/status.c \
 	platform/backlight.c platform/boot.c platform/light.c platform/accel.c platform/ready.c \
 	platform/supervise.c platform/single.c platform/priv.c platform/reset.c platform/frame_wait.c \
@@ -75,9 +75,10 @@ TEST_SRCS := tests/test_main.c tests/test_task2.c tests/test_task3.c tests/test_
 	platform/trace.c platform/rotate270.c ui/interval_steps.c $(NET_SRCS) \
 	tests/tmp_sweep.c tests/fake_wpa.c tests/test_fake_wpa.c \
 	tests/flow_parse.c tests/test_flow_parse.c tests/test_dev_hook.c \
-	tests/test_single.c tests/test_accel.c
+	tests/test_single.c tests/test_accel.c tests/test_source_photos.c
 SCREEN_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/pngwrite.c \
 	platform/headless.c platform/backlight.c platform/fb_present.c tests/test_present.c \
+	tests/test_remove_ui.c \
 	input/input.c input/mt.c $(PHOTO_SRCS) \
 	out/gen/standin_10.c platform/trace.c platform/rotate270.c tests/tmp_sweep.c
 SIM_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/sim_sdl.c \
@@ -99,11 +100,12 @@ ASAN_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/backlight
 	platform/touch_svc.c platform/fb_present.c platform/ready.c platform/supervise.c \
 	input/input.c input/mt.c $(PHOTO_SRCS) \
 	out/gen/placeholders.c out/gen/standin_10.c tests/test_touch_asan.c \
+	tests/test_remove_ui.c \
 	platform/trace.c platform/rotate270.c $(NET_SRCS) \
 	tests/test_net.c tests/test_sec.c tests/test_live_text.c tests/mock_net.c \
 	tests/fuzz_dns.c tests/fuzz_json.c tests/fuzz_url.c tests/fuzz_wpa.c \
 	backend/wpa_ctrl.c backend/network.c \
-	backend/source_live.c tests/tmp_sweep.c
+	backend/source_live.c tests/tmp_sweep.c tests/test_source_photos.c
 
 DESIGN_DIR ?= $(HOME)/pf1007/design/first-boot-v6.8-full
 

@@ -6410,6 +6410,9 @@ done:
 #undef RCHECK
 #undef ACHECK
 
+void test_source_photos(int *n, int *fail);
+int test_remove_ui(void);
+
 int main(void) {
     int sec_n = 0, sec_fail = 0;
     char user[384];
@@ -6442,6 +6445,7 @@ int main(void) {
 
     test_net(&sec_n, &sec_fail);
     test_sec(&sec_n, &sec_fail);
+    test_source_photos(&sec_n, &sec_fail);
     if (sec_fail) {
         fprintf(stderr, "asan net %d tests, %d failures\n", sec_n, sec_fail);
         return 1;
@@ -6689,6 +6693,10 @@ int main(void) {
     }
     if (g_fail) {
         fprintf(stderr, "asan touch %d failures\n", g_fail);
+        return 1;
+    }
+    if (test_remove_ui() != 0) {
+        fprintf(stderr, "remove ui failed\n");
         return 1;
     }
     printf("asan touch ok\n");

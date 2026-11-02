@@ -12,6 +12,7 @@
 #include "mt.h"
 #include "slide.h"
 #include "show.h"
+#include "source_photos.h"
 #include "shot.h"
 #include "fonts.h"
 #include "type.h"
@@ -104,7 +105,8 @@ static be_source_t g_src_rows[SRC_UI_CAP];
 static be_source_status_t g_src_st[SRC_UI_CAP];
 static int g_src_n;
 static int g_focus; /* 0 share link, 1 share password */
-static int g_keep;
+static int g_keep = 1;
+static char g_remove_err[96];
 static int g_sources_settings;
 static int g_detail_sync;
 static int g_erase;
@@ -826,12 +828,23 @@ static void wipe_pw(void) {
 /* Every screen assignment comes through here. id may alias g_screen.
    Leaving the share flow wipes the share password. Other go() side effects
    stay in go(). */
+static int remove_dialog_screen(const char *id) {
+    return id && (strcmp(id, "07c-remove-confirm") == 0 ||
+                  strcmp(id, "07h-remove-holding") == 0 ||
+                  strcmp(id, "07l-remove-last-source") == 0);
+}
+
 static void set_screen(const char *id) {
     char next[64];
     snprintf(next, sizeof next, "%s", (id && id[0]) ? id : "01-welcome");
+    int entering = remove_dialog_screen(next) && !remove_dialog_screen(g_screen);
     if (share_flow_screen(g_screen) && !share_flow_screen(next))
         wipe_pw();
     snprintf(g_screen, sizeof g_screen, "%s", next);
+    if (entering) { /* keep on each time the dialog opens, not on 07c->07h */
+        g_keep = 1;
+        g_remove_err[0] = 0;
+    }
 }
 
 static void reset_link_draft(void) {
@@ -1361,25 +1374,39 @@ static int hold_ms_for(const char *name) {
     return 0;
 }
 
+static be_status_t commit_remove(void) {
+    be_status_t st;
+    int n = 0;
+    if (!g_src_id[0]) {
+        fprintf(stderr, "pf1007: remove refused, no source selected\n");
+        snprintf(g_remove_err, sizeof g_remove_err, "Select a source before removing it.");
+        return BE_BAD_INPUT;
+    }
+    st = be_source_drop(g_src_id, g_keep);
+    if (st == BE_LIMIT) {
+        fprintf(stderr, "pf1007: remove stopped, photo list is full\n");
+        snprintf(g_remove_err, sizeof g_remove_err, "Too many photos to remove.");
+        return st;
+    }
+    if (st != BE_OK) {
+        snprintf(g_remove_err, sizeof g_remove_err, "The source was not removed.");
+        return st;
+    }
+    g_remove_err[0] = 0;
+    g_src_id[0] = 0;
+    g_keep = 1;
+    be_sources_list(NULL, 0, &n);
+    go(pf_source_after_remove(n, g_sources_settings));
+    return BE_OK;
+}
+
 static void fire_hold(void) {
     char name[32];
     snprintf(name, sizeof name, "%s", g_hold_name);
     pf_btn_hold_reset(g_btn);
     g_hold_name[0] = 0;
     if (strcmp(name, "dlg.remove") == 0) {
-        be_source_t list[8];
-        char id[64];
-        int n = 0;
-        id[0] = 0;
-        if (g_src_id[0]) snprintf(id, sizeof id, "%s", g_src_id);
-        else if (be_sources_list(list, 8, &n) == BE_OK && n > 0)
-            snprintf(id, sizeof id, "%s", list[0].id);
-        if (id[0]) be_source_drop(id, g_keep);
-        g_src_id[0] = 0;
-        g_keep = 0;
-        n = 0;
-        be_sources_list(NULL, 0, &n);
-        go(pf_source_after_remove(n, g_sources_settings));
+        commit_remove();
     } else if (strcmp(name, "rec.reset") == 0) {
         if (g_rollback) do_rollback();
         else do_reset();
@@ -2315,7 +2342,6 @@ static void on_click(const pf_el_t *el, void *ud) {
     }
     if (strcmp(name, "remove") == 0) {
         int n = 0;
-        g_keep = 0;
         be_sources_list(NULL, 0, &n);
         go(pf_source_remove_screen(n));
         return;
@@ -3247,6 +3273,17 @@ static const char *source_copy(const char *name) {
         return line;
     }
     if (strncmp(g_screen, "07", 2) != 0) return NULL;
+    if (remove_dialog_screen(g_screen) && !g_src_id[0]) {
+        if (strcmp(name, "dlg.title") == 0 || strcmp(name, "dlg.title[0]") == 0)
+            return "Remove this source?";
+        if (strcmp(name, "dlg.title[1]") == 0) return "";
+        if (strcmp(name, "dlg.body[0]") == 0) return g_remove_err[0] ? g_remove_err : NULL;
+        if (strcmp(name, "dlg.body[1]") == 0) return g_remove_err[0] ? "" : NULL;
+    }
+    if (remove_dialog_screen(g_screen) && g_remove_err[0]) {
+        if (strcmp(name, "dlg.body[0]") == 0) return g_remove_err;
+        if (strcmp(name, "dlg.body[1]") == 0) return "";
+    }
     idx = detail_index();
     if (strcmp(name, "title") == 0 && idx >= 0) return g_src_rows[idx].title;
     if ((strcmp(g_screen, "07c-remove-confirm") == 0 ||
@@ -4360,6 +4397,7 @@ static void open_user_or_defaults(int setup) {
     g_photos = pf_show_open(g_photo_resolved, NULL);
     g_using_defaults = 0;
     if (pf_show_pick(setup, g_photo_resolved, pf_defaults_dir(), &origin) == 1 && origin == 2) {
+        pf_source_photos_bind_show(NULL);
         pf_show_close(g_photos);
         g_photos = pf_show_open(pf_defaults_dir(), NULL);
         g_using_defaults = 1;
@@ -4373,6 +4411,7 @@ static void open_user_or_defaults(int setup) {
     bind_slide_prefs();
     g_samples_return = 0;
     watch_user_dir();
+    pf_source_photos_bind_show(g_photos);
 }
 
 static void show_samples(void) {
@@ -4380,7 +4419,10 @@ static void show_samples(void) {
         g_samples_return = 0;
         return;
     }
-    if (g_photos) pf_show_close(g_photos);
+    if (g_photos) {
+        pf_source_photos_bind_show(NULL);
+        pf_show_close(g_photos);
+    }
     g_photos = pf_show_open(pf_defaults_dir(), NULL);
     g_using_defaults = 1;
     g_samples_return = 0;
@@ -4392,6 +4434,7 @@ static void show_samples(void) {
     g_sync_sent = -1;
     bind_slide_prefs();
     watch_user_dir();
+    pf_source_photos_bind_show(g_photos);
     enter_slideshow();
 }
 
@@ -5271,6 +5314,7 @@ void pf_app_test_launch(const char *config_dir, const char *photo_dir,
                         int setup_done, int interval_s, int captions) {
     be_prefs_t prefs;
     if (g_photos) {
+        pf_source_photos_bind_show(NULL);
         pf_show_close(g_photos);
         g_photos = NULL;
         g_slide = NULL;
@@ -5321,6 +5365,7 @@ void pf_app_test_launch(const char *config_dir, const char *photo_dir,
 
 void pf_app_shutdown(void) {
     pf_accel_reader_stop();
+    pf_source_photos_bind_show(NULL);
     if (g_photos) {
         pf_show_close(g_photos);
         g_photos = NULL;
@@ -5332,6 +5377,7 @@ void pf_app_shutdown(void) {
 #if defined(PF_TEST) || defined(PF_DEV_HOOK)
 void pf_app_test_close(void) {
     pf_accel_reader_stop();
+    pf_source_photos_bind_show(NULL);
     if (g_photos) {
         pf_show_close(g_photos);
         g_photos = NULL;
@@ -5506,6 +5552,21 @@ int pf_app_test_hidden(const char *name) {
     }
     return 0;
 }
+
+#ifdef PF_TEST
+int pf_app_test_keep(void) { return g_keep ? 1 : 0; }
+
+void pf_app_test_set_keep(int on) { g_keep = on ? 1 : 0; }
+
+void pf_app_test_set_src(const char *id) {
+    if (!id) id = "";
+    snprintf(g_src_id, sizeof g_src_id, "%s", id);
+}
+
+int pf_app_test_fire_remove(void) { return (int)commit_remove(); }
+
+const char *pf_app_test_remove_error(void) { return g_remove_err; }
+#endif
 
 const char *pf_app_test_text(const char *name) {
     int i;

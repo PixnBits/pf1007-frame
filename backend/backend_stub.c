@@ -136,6 +136,16 @@ be_status_t be_source_drop(const char *id, int keep_photos) {
     return BE_NOT_IMPLEMENTED;
 }
 
+be_status_t be_source_fetch_store(const char *id, const char *stem) {
+    (void)id;
+    (void)stem;
+    return BE_NOT_IMPLEMENTED;
+}
+
+#ifdef PF_TEST
+int be_source_test_drops(void) { return 0; }
+#endif
+
 be_status_t be_source_status(const char *id, be_source_status_t *out) {
     (void)id;
     if (out) {

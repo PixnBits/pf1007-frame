@@ -10,6 +10,7 @@
 #include "src/net/clock.h"
 #include "src/net/tls.h"
 #include "status.h"
+#include "source_photos.h"
 #include "store.h"
 
 #include <pthread.h>
@@ -329,6 +330,10 @@ be_status_t pf_source_live_add(const char *url, const char *password) {
     snprintf(row.kind, sizeof row.kind, "synology");
     snprintf(row.title, sizeof row.title, "%s", link.qc_id);
     snprintf(row.host, sizeof row.host, "%s", link.host);
+    if (pf_store_source_touch_gen(&row) != 0) {
+        pf_config_remove("secrets/synology.conf");
+        return BE_ERR;
+    }
     if (pf_store_source_upsert(&row) != 0) {
         pf_config_remove("secrets/synology.conf");
         return BE_ERR;
@@ -362,36 +367,32 @@ static void promote_next(void) {
     pf_config_remove(rel);
 }
 
-be_status_t pf_source_live_drop(const char *id, int keep_photos) {
+static void scrub_live_secrets(const char *id, int *owns_out) {
     char pid[64];
     char rel[192];
-    char crel[128];
-    char safe[64];
-    size_t i = 0;
-    const char *p;
     int owns = 0;
-    int rc;
-    if (!id || !id[0]) return BE_BAD_INPUT;
-    if (pf_store_source_find(id, NULL) != 0) return BE_NOT_FOUND;
-    rc = secret_qc(pid, sizeof pid);
+    int rc = secret_qc(pid, sizeof pid);
     if (rc == -2) {
         fprintf(stderr, "pf1007: source secret refused\n");
         pf_config_remove("secrets/synology.conf");
-        rc = -1;
         owns = 1;
+        rc = -1;
     }
-    if (rc == 0 && strcmp(pid, id) == 0) owns = 1;
-    if (pf_store_source_remove(id) != 0) return BE_ERR;
-    if (owns) pf_config_remove("secrets/synology.conf");
+    if (rc == 0 && id && strcmp(pid, id) == 0) {
+        owns = 1;
+        pf_config_remove("secrets/synology.conf");
+    }
     id_file(rel, sizeof rel, id);
     pf_config_remove(rel);
     pf_store_secret_del("src", id);
-    if (owns) promote_next();
-    if (strcmp(g_trust_id, id) == 0) {
-        g_trust_id[0] = 0;
-        g_trust_self = 0;
-    }
-    p = id;
+    if (owns_out) *owns_out = owns;
+}
+
+static void cache_mark_live(const char *id, int keep_photos) {
+    char crel[128];
+    char safe[64];
+    size_t i = 0;
+    const char *p = id ? id : "";
     for (; *p && i + 1 < sizeof safe; p++) {
         char c = *p;
         int ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
@@ -402,7 +403,51 @@ be_status_t pf_source_live_drop(const char *id, int keep_photos) {
     snprintf(crel, sizeof crel, "cache/%s", safe);
     if (keep_photos) pf_share_cache_write(id, "kept\n");
     else pf_config_remove(crel);
+}
+
+static void clear_trust(const char *id) {
+    if (id && strcmp(g_trust_id, id) == 0) {
+        g_trust_id[0] = 0;
+        g_trust_self = 0;
+    }
+}
+
+be_status_t pf_source_live_drop(const char *id, int keep_photos) {
+    int owns = 0;
+    int pr;
+    if (!id || !id[0]) return BE_BAD_INPUT;
+    if (pf_store_source_find(id, NULL) != 0) return BE_NOT_FOUND;
+    if (!keep_photos && pf_source_photos_arm_sy_root(id) != 0) return BE_ERR;
+    scrub_live_secrets(id, &owns);
+    clear_trust(id);
+    if (keep_photos) {
+        if (pf_source_photos_keep_source(id) != 0) return BE_ERR;
+        if (pf_store_source_remove(id) != 0) return BE_ERR;
+        if (owns) promote_next();
+        cache_mark_live(id, 1);
+        return BE_OK;
+    }
+    pr = pf_source_photos_remove(id);
+    cache_mark_live(id, 0);
+    if (pr == 0) {
+        if (pf_store_source_remove(id) != 0) return BE_ERR;
+        if (owns) promote_next();
+        return BE_OK;
+    }
+    if (pr == -2) return BE_LIMIT;
+    if (pr < 0) return BE_ERR;
     return BE_OK;
+}
+
+void pf_source_live_recover(const char *id) {
+    if (!id || !id[0]) return;
+    if (pf_store_source_find(id, NULL) == 0) {
+        pf_source_live_drop(id, 0);
+        return;
+    }
+    scrub_live_secrets(id, NULL);
+    clear_trust(id);
+    pf_source_photos_remove(id);
 }
 
 static void fill_tail(const char *url, char *dst, size_t n) {
@@ -432,6 +477,7 @@ static int count_photos(const char *dir) {
     f = fopen(path, "rb");
     if (!f) return 0;
     while (fgets(line, sizeof line, f)) {
+        if (strncmp(line, "owner\t", 6) == 0) continue;
         if (strchr(line, '\t')) n++;
     }
     fclose(f);
