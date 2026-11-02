@@ -9,14 +9,18 @@
 #include "screen_names.h"
 #include "shot.h"
 
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 #include "tmp_sweep.h"
 
 static int g_fail;
+
+static int write_time_file(const char *zone, const char *fmt);
 
 static const char *const k_banned[] = {
     "Smith Home", "smithphotos", "smithcabin", "Lake Tahoe", "Nguyen-WPA3",
@@ -278,6 +282,197 @@ static int test_20d(void) {
         g_fail++;
     }
     if (g_fail == bad) printf("test_20d_wake_from_prefs ok\n");
+    return 0;
+}
+
+/* One slideshow with a real photo. Later checks repaint the night note
+   over it. g_screen stays whatever enter_slideshow picked. */
+static char g_ov_cfg[384];
+static char g_ov_photos[384];
+static int g_ov_ready;
+
+static int wait_showing(void) {
+    int i;
+    for (i = 0; i < 80; i++) {
+        int fd;
+        struct pollfd p;
+        const char *path;
+        pf_app_idle();
+        path = pf_app_test_path();
+        if (pf_app_test_quiet() && path && path[0]) return 0;
+        fd = pf_app_wake_fd();
+        if (fd < 0) {
+            struct timespec ts;
+            ts.tv_sec = 0;
+            ts.tv_nsec = 20L * 1000L * 1000L;
+            nanosleep(&ts, NULL);
+            continue;
+        }
+        pf_app_wake_drain();
+        p.fd = fd;
+        p.events = POLLIN;
+        p.revents = 0;
+        poll(&p, 1, 50);
+        pf_app_wake_drain();
+    }
+    return -1;
+}
+
+static int overlay_setup(void) {
+    const char *screen;
+    const char *path;
+    if (g_ov_ready) return 0;
+    if (pf_tmp_template(g_ov_cfg, sizeof g_ov_cfg, "pf1007-ovc-XXXXXX") != 0)
+        g_ov_cfg[0] = 0;
+    if (pf_tmp_template(g_ov_photos, sizeof g_ov_photos, "pf1007-ovp-XXXXXX") != 0)
+        g_ov_photos[0] = 0;
+    if (access("out/test-photos/small.jpg", R_OK) != 0) return -1;
+    if (temp_dir(g_ov_cfg) != 0 || temp_dir(g_ov_photos) != 0) return -1;
+    if (pf_prescale_file("out/test-photos/small.jpg", g_ov_photos, "wake",
+                         "North Room") != 0)
+        return -1;
+    pf_app_test_set_portrait(0);
+    pf_app_test_launch(g_ov_cfg, g_ov_photos, 1, 3600, 0);
+    if (wait_showing() != 0) return -1;
+    screen = pf_app_test_screen();
+    path = pf_app_test_path();
+    if (!screen || !path || !path[0]) return -1;
+    if (strcmp(screen, "20d-dark-off-note") == 0) return -1;
+    if (strcmp(screen, "20e-no-photos-yet") == 0) return -1;
+    g_ov_ready = 1;
+    return 0;
+}
+
+static int set_wake(int mins, const char *fmt) {
+    be_prefs_t prefs;
+    if (be_prefs_get(&prefs) != BE_OK) return -1;
+    prefs.sleep_on_min = mins;
+    if (be_prefs_set(&prefs) != BE_OK) return -1;
+    return write_time_file("Europe/Berlin", fmt);
+}
+
+/* Night touch, then the real render. g_screen must stay off 20d or this
+   passed through the full-screen select path. Wake prefs are written
+   after launch, into that config dir. */
+static void expect_overlay_title(const char *tag, int mins, const char *fmt,
+                                 const char *want) {
+    char title[160];
+    const char *screen;
+    const char *live;
+    if (overlay_setup() != 0) {
+        note_fail(tag, "slideshow");
+        return;
+    }
+    if (set_wake(mins, fmt) != 0) {
+        note_fail(tag, "wake prefs");
+        return;
+    }
+    screen = pf_app_test_screen();
+    if (!screen || strcmp(screen, "20d-dark-off-note") == 0) {
+        fprintf(stderr, "FAIL %s: g_screen is %s before the overlay\n",
+                tag, screen ? screen : "(null)");
+        g_fail++;
+        return;
+    }
+    pf_app_test_night_touch();
+    pf_app_render();
+    screen = pf_app_test_screen();
+    live = pf_app_test_live();
+    if (!screen || strcmp(screen, "20d-dark-off-note") == 0) {
+        fprintf(stderr, "FAIL %s: g_screen is %s during the overlay\n",
+                tag, screen ? screen : "(null)");
+        g_fail++;
+    }
+    if (!live || strcmp(live, "20d-dark-off-note") != 0) {
+        fprintf(stderr, "FAIL %s: live screen %s\n", tag, live ? live : "(null)");
+        g_fail++;
+    }
+    if (!copy_named("note.title", title, sizeof title) || strcmp(title, want) != 0) {
+        fprintf(stderr, "FAIL %s: note.title '%s'\n", tag, title);
+        g_fail++;
+    }
+}
+
+static int test_20d_overlay_wake_24h(void) {
+    int bad = g_fail;
+    expect_overlay_title("test_20d_overlay_wake_24h", 1154, "24h",
+                         "The screen is off until 19:14");
+    if (g_fail == bad) printf("test_20d_overlay_wake_24h ok\n");
+    return 0;
+}
+
+static int test_20d_overlay_wake_12h(void) {
+    int bad = g_fail;
+    expect_overlay_title("test_20d_overlay_wake_12h", 1154, "12h",
+                         "The screen is off until 7:14 PM");
+    if (g_fail == bad) printf("test_20d_overlay_wake_12h ok\n");
+    return 0;
+}
+
+static int test_20d_overlay_midnight_noon(void) {
+    int bad = g_fail;
+    expect_overlay_title("test_20d_overlay_midnight_noon", 0, "12h",
+                         "The screen is off until 12:00 AM");
+    expect_overlay_title("test_20d_overlay_midnight_noon", 0, "24h",
+                         "The screen is off until 00:00");
+    expect_overlay_title("test_20d_overlay_midnight_noon", 720, "12h",
+                         "The screen is off until 12:00 PM");
+    expect_overlay_title("test_20d_overlay_midnight_noon", 720, "24h",
+                         "The screen is off until 12:00");
+    if (g_fail == bad) printf("test_20d_overlay_midnight_noon ok\n");
+    return 0;
+}
+
+/* Empty catalog: enter goes to 20e once. Pin g_screen back on the slideshow
+   the way a later show-screen change leaves it, then render. pf_show_screen
+   is 20e and does not call go(). */
+static int test_20e_overlay_count(void) {
+    char cfg[384];
+    char photos[384];
+    char count[80];
+    const char *screen;
+    const char *live;
+    int bad = g_fail;
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-ove-XXXXXX") != 0) cfg[0] = 0;
+    if (pf_tmp_template(photos, sizeof photos, "pf1007-ovf-XXXXXX") != 0) photos[0] = 0;
+    if (temp_dir(cfg) != 0 || temp_dir(photos) != 0) {
+        note_fail("test_20e_overlay_count", "temp dir");
+        return -1;
+    }
+    pf_app_test_set_portrait(0);
+    pf_app_test_launch(cfg, photos, 1, 3600, 0);
+    pf_app_test_show_layout("20-slideshow", 0);
+    if (be_source_add_synology("north", "viewer", "example-pass",
+                               "share.example.invalid") != BE_OK) {
+        note_fail("test_20e_overlay_count", "add source");
+        return -1;
+    }
+    be_source_script_full("north", 40, 80);
+    screen = pf_app_test_screen();
+    live = pf_app_test_live();
+    if (!screen || strcmp(screen, "20e-no-photos-yet") == 0) {
+        fprintf(stderr, "FAIL test_20e_overlay_count: g_screen is %s\n",
+                screen ? screen : "(null)");
+        g_fail++;
+    }
+    if (!live || strcmp(live, "20e-no-photos-yet") != 0) {
+        fprintf(stderr, "FAIL test_20e_overlay_count: live screen %s\n",
+                live ? live : "(null)");
+        g_fail++;
+    }
+    pf_app_render();
+    screen = pf_app_test_screen();
+    if (!screen || strcmp(screen, "20e-no-photos-yet") == 0) {
+        fprintf(stderr, "FAIL test_20e_overlay_count: g_screen became %s\n",
+                screen ? screen : "(null)");
+        g_fail++;
+    }
+    if (!copy_named("empty.count", count, sizeof count) ||
+        strcmp(count, "40 of 80") != 0) {
+        fprintf(stderr, "FAIL test_20e_overlay_count: empty.count '%s'\n", count);
+        g_fail++;
+    }
+    if (g_fail == bad) printf("test_20e_overlay_count ok\n");
     return 0;
 }
 
@@ -1067,6 +1262,10 @@ int test_live_text(void) {
     test_05m();
     test_06s();
     test_20d();
+    test_20d_overlay_wake_24h();
+    test_20d_overlay_wake_12h();
+    test_20d_overlay_midnight_noon();
+    test_20e_overlay_count();
     test_hide_unseen_codes();
     test_reapply_ui();
     test_captions();
