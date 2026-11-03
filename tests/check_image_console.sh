@@ -12,18 +12,22 @@ run_one() {
     flag=$1
     dir=$(mktemp -d)
     if [ "$flag" = unset ]; then
-        env -u PF_DEV_CONSOLE PF_NO_FIRMWARE=1 PF_GEN_OUT="$dir/out/image" \
+        env -u PF_DEV_CONSOLE -u PF_DEV_CONSOLE_CONFIRM PF_NO_FIRMWARE=1 \
+            PF_GEN_OUT="$dir/out/image" \
             "$ROOT/image/initramfs/gen.sh" >/dev/null
         expect=0
         bwant=0
-    else
-        env PF_DEV_CONSOLE="$flag" PF_NO_FIRMWARE=1 PF_GEN_OUT="$dir/out/image" \
+    elif [ "$flag" = 1 ]; then
+        env PF_DEV_CONSOLE=1 PF_DEV_CONSOLE_CONFIRM=1 PF_NO_FIRMWARE=1 \
+            PF_GEN_OUT="$dir/out/image" \
             "$ROOT/image/initramfs/gen.sh" >/dev/null
-        if [ "$flag" = 1 ]; then
-            expect=1
-        else
-            expect=0
-        fi
+        expect=1
+        bwant=1
+    else
+        env -u PF_DEV_CONSOLE_CONFIRM PF_DEV_CONSOLE="$flag" PF_NO_FIRMWARE=1 \
+            PF_GEN_OUT="$dir/out/image" \
+            "$ROOT/image/initramfs/gen.sh" >/dev/null
+        expect=0
         bwant=$flag
     fi
     init=$dir/out/image/initramfs/init
@@ -59,4 +63,87 @@ run_one() {
 run_one unset
 run_one 0
 run_one 1
+
+# Environment-only 1 is refused at parse time. The command line is allowed
+# and names the dev-console output directory. image-gen only runs gen.sh.
+err=$(mktemp)
+log=$(mktemp)
+if env -u PF_DEV_CONSOLE_CONFIRM PF_DEV_CONSOLE=1 \
+    make -C "$ROOT" -n image-gen >"$log" 2>"$err"; then
+    echo "env PF_DEV_CONSOLE=1 was allowed" >&2
+    exit 1
+fi
+if ! grep -q 'pass PF_DEV_CONSOLE=1 on the make command line' "$err"; then
+    echo "missing command-line refusal" >&2
+    cat "$err" >&2
+    exit 1
+fi
+env -u PF_DEV_CONSOLE -u PF_DEV_CONSOLE_CONFIRM \
+    make -C "$ROOT" -n image-gen >"$log"
+if grep -q 'image-devconsole' "$log"; then
+    echo "default image-gen names the dev-console directory" >&2
+    cat "$log" >&2
+    exit 1
+fi
+if ! grep -F "PF_GEN_OUT='$ROOT/out/image'" "$log" >/dev/null; then
+    echo "default image-gen does not name out/image" >&2
+    cat "$log" >&2
+    exit 1
+fi
+make -C "$ROOT" -n image-gen PF_DEV_CONSOLE=1 >"$log"
+if ! grep -F "PF_DEV_CONSOLE_CONFIRM='1'" "$log" >/dev/null; then
+    echo "command-line image-gen did not confirm" >&2
+    cat "$log" >&2
+    exit 1
+fi
+if ! grep -F "PF_GEN_OUT='$ROOT/out/image-devconsole'" "$log" >/dev/null; then
+    echo "command-line image-gen does not name out/image-devconsole" >&2
+    cat "$log" >&2
+    exit 1
+fi
+
+dir=$(mktemp -d)
+if env -u PF_DEV_CONSOLE_CONFIRM PF_DEV_CONSOLE=1 PF_NO_FIRMWARE=1 \
+    PF_GEN_OUT="$dir/direct" "$ROOT/image/initramfs/gen.sh" >"$log" 2>"$err"; then
+    echo "direct PF_DEV_CONSOLE=1 without confirm was allowed" >&2
+    exit 1
+fi
+if ! grep -q 'pass PF_DEV_CONSOLE=1 on the make command line' "$err"; then
+    echo "direct run missing command-line refusal" >&2
+    cat "$err" >&2
+    exit 1
+fi
+
+release_init=$ROOT/out/image/initramfs/init
+if [ -f "$release_init" ]; then
+    cp "$release_init" "$dir/release-init"
+fi
+dev_root=$ROOT/out/image-devconsole
+if [ -d "$dev_root" ]; then
+    find "$dev_root" -type f -print | LC_ALL=C sort > "$dir/dev-before"
+else
+    : > "$dir/dev-before"
+fi
+make -C "$ROOT" image-gen PF_DEV_CONSOLE=1 PF_NO_FIRMWARE=1 PF_GEN_OUT="$dir/genout"
+if ! grep -q getty "$dir/genout/initramfs/init"; then
+    echo "image-gen did not write a getty init under PF_GEN_OUT" >&2
+    exit 1
+fi
+if [ -f "$dir/release-init" ]; then
+    cmp "$dir/release-init" "$release_init"
+else
+    if [ -f "$release_init" ]; then
+        echo "image-gen created the release init" >&2
+        exit 1
+    fi
+fi
+if [ -d "$dev_root" ]; then
+    find "$dev_root" -type f -print | LC_ALL=C sort > "$dir/dev-after"
+else
+    : > "$dir/dev-after"
+fi
+cmp "$dir/dev-before" "$dir/dev-after"
+rm -rf "$dir"
+rm -f "$err" "$log"
+echo "console make gate ok"
 echo "check_image_console ok"

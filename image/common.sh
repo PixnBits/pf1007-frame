@@ -19,8 +19,17 @@ esac
 export PF_NO_FIRMWARE
 
 # USB serial root shell. Unset means 0. The generated init has no getty then.
+# 1 is accepted only with PF_DEV_CONSOLE_CONFIRM=1. The Makefile sets that
+# when the flag is on the make command line. An environment-only 1 is refused.
 case "${PF_DEV_CONSOLE:-0}" in
-    0|1) PF_DEV_CONSOLE=${PF_DEV_CONSOLE:-0} ;;
+    0) PF_DEV_CONSOLE=0 ;;
+    1)
+        PF_DEV_CONSOLE=1
+        if [ "${PF_DEV_CONSOLE_CONFIRM:-}" != 1 ]; then
+            echo "pass PF_DEV_CONSOLE=1 on the make command line" >&2
+            exit 1
+        fi
+        ;;
     *)
         echo "PF_DEV_CONSOLE must be 0 or 1" >&2
         exit 1
@@ -53,8 +62,41 @@ fi
 export PF_BUILD_SHA
 
 PF_SRC_CACHE=${PF_SRC_CACHE:-$ROOT/out/src-cache}
-PF_GEN_OUT=${PF_GEN_OUT:-$ROOT/out/image}
-export PF_SRC_CACHE PF_GEN_OUT
+# Release files stay in out/image. A dev-console build uses a sibling directory
+# so its init, uInitrd, and SD image cannot replace the release artifacts.
+# Callers may set PF_GEN_OUT (tests use a temp directory).
+if [ -n "${PF_GEN_OUT:-}" ]; then
+    :
+elif [ "$PF_DEV_CONSOLE" = 1 ]; then
+    PF_GEN_OUT=$ROOT/out/image-devconsole
+else
+    PF_GEN_OUT=$ROOT/out/image
+fi
+if [ "$PF_DEV_CONSOLE" = 1 ] && [ "$PF_GEN_OUT" = "$ROOT/out/image" ]; then
+    echo "dev console build must not write out/image" >&2
+    exit 1
+fi
+if [ "$PF_DEV_CONSOLE" != 1 ] && [ "$PF_GEN_OUT" = "$ROOT/out/image-devconsole" ]; then
+    echo "release build must not write out/image-devconsole" >&2
+    exit 1
+fi
+case "$PF_GEN_OUT" in
+    "$ROOT"/*) PF_GEN_REL=${PF_GEN_OUT#"$ROOT"/} ;;
+    *) PF_GEN_REL=$PF_GEN_OUT ;;
+esac
+export PF_SRC_CACHE PF_GEN_OUT PF_GEN_REL
+
+image_dev_console_banner() {
+    printf '%s\n' \
+        '' \
+        '========' \
+        'DEV CONSOLE BUILD: root shell on USB serial. Not for release.' \
+        '========' \
+        '' >&2
+}
+if [ "$PF_DEV_CONSOLE" = 1 ]; then
+    image_dev_console_banner
+fi
 
 KBUILD_BUILD_TIMESTAMP=$(date -u -d "@$SOURCE_DATE_EPOCH" '+%Y-%m-%d %H:%M:%S')
 export KBUILD_BUILD_TIMESTAMP
@@ -92,6 +134,8 @@ image_docker() {
         -e PF_BUILD_SHA="$PF_BUILD_SHA" \
         -e PF_NO_FIRMWARE="$PF_NO_FIRMWARE" \
         -e PF_DEV_CONSOLE="$PF_DEV_CONSOLE" \
+        -e PF_DEV_CONSOLE_CONFIRM="${PF_DEV_CONSOLE_CONFIRM:-}" \
+        -e PF_GEN_REL="$PF_GEN_REL" \
         -e PF_SILEAD="$PF_SILEAD" \
         -e KBUILD_BUILD_TIMESTAMP="$KBUILD_BUILD_TIMESTAMP" \
         -e KBUILD_BUILD_USER="$KBUILD_BUILD_USER" \

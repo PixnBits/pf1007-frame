@@ -160,7 +160,7 @@ TMP_WRAP := -Wl,--wrap=mkdtemp -Wl,--wrap=mkstemp -Wl,--wrap=mkostemp \
 	-Wl,--wrap=mkstemps -Wl,--wrap=mkostemps -Wl,--wrap=fopen \
 	-Wl,--wrap=mkdir -Wl,--wrap=creat
 
-.PHONY: all test screenshots screens diff sim sim-build sim-native sim-docker sim-inner frame frame-inner frame-repro frame-dev frame-dev-inner frame-hook-check fonts asan-test jpeg-neon-check print-frame-srcs dev image-toolchain image-kernel image-uboot image-felstub image-userspace image-initramfs image-boot image-sd image-gate-mutations
+.PHONY: all test screenshots screens diff sim sim-build sim-native sim-docker sim-inner frame frame-inner frame-repro frame-dev frame-dev-inner frame-hook-check fonts asan-test jpeg-neon-check print-frame-srcs dev image-toolchain image-kernel image-uboot image-felstub image-userspace image-initramfs image-gen image-boot image-boot-body image-sd image-sd-body image-gate-mutations
 
 # Host binary with the dev input hook. Not installed by `make frame`.
 dev: out/bin/pf1007-flow
@@ -738,33 +738,74 @@ out/frame-dev/obj/%.o: %.c
 	$(CC) $(CFLAGS_LV) $(REPRO_CFLAGS) $(FRAME_TIME_CFLAGS) -DPF_TARGET_FRAME -DPF_DEV_HOOK -Os -MMD -MP -c $< -o $@
 
 
+# PF_DEV_CONSOLE=1 must be a make command-line argument. An environment value
+# other than 0 is refused here, including under make -n. Scripts also require
+# PF_DEV_CONSOLE_CONFIRM=1, which this file sets only for that command line.
+ifneq ($(filter environment environment override,$(origin PF_DEV_CONSOLE)),)
+ifneq ($(PF_DEV_CONSOLE),0)
+$(error pass PF_DEV_CONSOLE=1 on the make command line)
+endif
+endif
+PF_DEV_CONSOLE ?= 0
+PF_DEV_CONSOLE_CONFIRM :=
+ifeq ($(origin PF_DEV_CONSOLE),command line)
+ifeq ($(PF_DEV_CONSOLE),1)
+PF_DEV_CONSOLE_CONFIRM := 1
+endif
+endif
+ifeq ($(PF_DEV_CONSOLE),1)
+PF_GEN_OUT ?= $(CURDIR)/out/image-devconsole
+else
+PF_GEN_OUT ?= $(CURDIR)/out/image
+endif
+IMAGE_SH_ENV = PF_DEV_CONSOLE='$(PF_DEV_CONSOLE)' PF_DEV_CONSOLE_CONFIRM='$(PF_DEV_CONSOLE_CONFIRM)' PF_GEN_OUT='$(PF_GEN_OUT)'
+pf_dev_console_banner = printf '%s\n' '' '========' 'DEV CONSOLE BUILD: root shell on USB serial. Not for release.' '========' '' >&2
+
 image-toolchain:
 	@if ! docker image inspect '$(IMAGE_BUILD)' >/dev/null 2>&1; then \
 		docker build -t '$(IMAGE_BUILD)' -f $(IMAGE_DOCKERFILE) docker; \
 	fi
 
 image-kernel: image-toolchain
-	./image/kbuild.sh
+	$(IMAGE_SH_ENV) ./image/kbuild.sh
 
 image-uboot: image-toolchain
-	./image/ubuild.sh
+	$(IMAGE_SH_ENV) ./image/ubuild.sh
 
 image-felstub: image-toolchain
-	./image/felbuild.sh
+	$(IMAGE_SH_ENV) ./image/felbuild.sh
 
 image-userspace: image-toolchain
-	./image/userspace.sh
+	$(IMAGE_SH_ENV) ./image/userspace.sh
 
 image-initramfs: image-kernel image-uboot image-felstub image-userspace
 	$(MAKE) frame
-	./image/initramfs/gen.sh
-	./image/initramfs/pack.sh
+	$(IMAGE_SH_ENV) ./image/initramfs/gen.sh
+	$(IMAGE_SH_ENV) ./image/initramfs/pack.sh
 
-image-boot: image-initramfs
-	./image/pack-boot.sh
+image-gen:
+	$(IMAGE_SH_ENV) ./image/initramfs/gen.sh
 
+ifeq ($(PF_DEV_CONSOLE),1)
+image-boot:
+	@$(pf_dev_console_banner)
+	$(MAKE) image-boot-body PF_DEV_CONSOLE='$(PF_DEV_CONSOLE)' PF_DEV_CONSOLE_CONFIRM='$(PF_DEV_CONSOLE_CONFIRM)' PF_GEN_OUT='$(PF_GEN_OUT)'
+	@$(pf_dev_console_banner)
+image-sd:
+	@$(pf_dev_console_banner)
+	$(MAKE) image-sd-body PF_DEV_CONSOLE='$(PF_DEV_CONSOLE)' PF_DEV_CONSOLE_CONFIRM='$(PF_DEV_CONSOLE_CONFIRM)' PF_GEN_OUT='$(PF_GEN_OUT)'
+	@$(pf_dev_console_banner)
+else
+image-boot: image-boot-body
 image-sd: image-boot
-	./image/mk-sd-image.sh
+	$(IMAGE_SH_ENV) ./image/mk-sd-image.sh
+endif
+
+image-boot-body: image-initramfs
+	$(IMAGE_SH_ENV) ./image/pack-boot.sh
+
+image-sd-body: image-boot
+	$(IMAGE_SH_ENV) ./image/mk-sd-image.sh
 
 # Slower than make test: copies the tree and deletes each gate in turn.
 image-gate-mutations:
