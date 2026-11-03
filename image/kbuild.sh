@@ -28,7 +28,8 @@ if [ ! -d "$ROOT/out/src/linux/arch/arm" ] \
     printf '%s\n' "$stamp" > "$prepared"
 fi
 
-build_stamp=$(printf '%s\n%s\n%s\n' "$stamp" "$PF_SILEAD" "$IMAGE_TAG" | sha256sum | awk '{print $1}')
+build_stamp=$(printf '%s\n%s\n%s\n%s\n' "$stamp" "$PF_SILEAD" "$IMAGE_TAG" \
+    "$(image_stamp_suffix)" | sha256sum | awk '{print $1}')
 built=$ROOT/out/build/linux.built
 if [ -f "$built" ] && [ "$(cat "$built")" = "$build_stamp" ] \
     && [ -f "$ROOT/out/image/zImage" ] \

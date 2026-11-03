@@ -10,9 +10,10 @@ stamp=$(hash_files "$PF_SRC_CACHE/busybox" "$PF_SRC_CACHE/libnl" "$PF_SRC_CACHE/
     "$PF_SRC_CACHE/wpa" "$PF_SRC_CACHE/regdb" \
     "$ROOT/image/initramfs/busybox.config" \
     "$ROOT/image/wifi/wpa_supplicant.config")
+stamp_id="$stamp $IMAGE_TAG $(image_stamp_suffix)"
 built=$ROOT/out/build/userspace.built
 need="$ROOT/out/image/busybox $ROOT/out/image/iw $ROOT/out/image/wpa_supplicant $ROOT/out/image/wpa_cli $ROOT/out/image/regulatory.db $ROOT/out/image/regulatory.db.p7s"
-if [ -f "$built" ] && [ "$(cat "$built")" = "$stamp $IMAGE_TAG" ]; then
+if [ -f "$built" ] && [ "$(cat "$built")" = "$stamp_id" ]; then
     ok=1
     for f in $need; do
         [ -f "$f" ] || ok=0
@@ -37,5 +38,5 @@ extract_src iw "$ROOT/out/src/iw"
 extract_src wpa "$ROOT/out/src/wpa"
 rm -f "$built"
 image_docker sh image/userspace-inner.sh
-printf '%s %s\n' "$stamp" "$IMAGE_TAG" > "$built"
+printf '%s\n' "$stamp_id" > "$built"
 echo "image-userspace ok"

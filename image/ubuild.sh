@@ -9,8 +9,9 @@ mkdir -p "$ROOT/out/src" "$ROOT/out/build" "$ROOT/out/image"
 stamp=$(hash_files "$PF_SRC_CACHE/uboot" \
     "$ROOT/image/uboot/pf1007l-uboot.patch" \
     "$ROOT/image/uboot/pf1007l-v2025.10-no-mmc-hs.patch")
+stamp_id="$stamp $IMAGE_TAG $(image_stamp_suffix)"
 built=$ROOT/out/build/uboot.built
-if [ -f "$built" ] && [ "$(cat "$built")" = "$stamp $IMAGE_TAG" ] \
+if [ -f "$built" ] && [ "$(cat "$built")" = "$stamp_id" ] \
     && [ -f "$ROOT/out/image/u-boot-sunxi-with-spl.bin" ]; then
     echo "image-uboot cached"
     exit 0
@@ -20,5 +21,5 @@ rm -f "$built"
 extract_src uboot "$ROOT/out/src/u-boot"
 image_docker sh image/ubuild-inner.sh
 sha256sum "$ROOT/out/image/u-boot-sunxi-with-spl.bin"
-printf '%s %s\n' "$stamp" "$IMAGE_TAG" > "$built"
+printf '%s\n' "$stamp_id" > "$built"
 echo "image-uboot ok"

@@ -66,6 +66,14 @@ IMAGE_TAG=$(cat "$IMAGE_DOCKERFILE" "$ROOT/docker/snapshot.sources" | sha256sum 
 IMAGE=pf1007-image-build:$IMAGE_TAG
 export IMAGE IMAGE_TAG
 
+# Clock and commit recorded by cached image steps. The kernel stores
+# KBUILD_BUILD_TIMESTAMP. U-Boot and BusyBox store that same instant from
+# SOURCE_DATE_EPOCH. PF_BUILD_SHA is part of the suffix so a step that
+# embeds the commit cannot reuse an older stamp.
+image_stamp_suffix() {
+    printf '%s %s %s' "$SOURCE_DATE_EPOCH" "$KBUILD_BUILD_TIMESTAMP" "$PF_BUILD_SHA"
+}
+
 image_ensure() {
     if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
         docker build -t "$IMAGE" -f "$IMAGE_DOCKERFILE" "$ROOT/docker"
