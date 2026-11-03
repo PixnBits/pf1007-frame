@@ -7,3 +7,8 @@ libnl https://github.com/thom311/libnl/releases/download/libnl3_12_0/libnl-3.12.
 iw https://mirrors.edge.kernel.org/pub/software/network/iw/iw-6.17.tar.xz 7d182e498289ab39b257da6780d562e415377107f50358ee5b55b8cfe40b1e33
 wpa https://w1.fi/releases/wpa_supplicant-2.12.tar.gz 08e23937e16d0155e55cab2b51f51fbe10d80a1aa91c4e15442645059b737ef6
 regdb https://mirrors.edge.kernel.org/pub/software/network/wireless-regdb/wireless-regdb-2026.09.03.tar.xz b22e0901227b820cd1c280abe681a15b773a5103a5e10dc442e94ebb34cbf58d
+# aic8800-git is the submodule commit, not a file hash. aic8800-tar is the
+# sha256 of `git archive --format=tar --prefix=aic8800/` at that commit.
+# image/fetch.sh stores that archive at $PF_SRC_CACHE/aic8800.tar and does not curl these.
+aic8800-git https://github.com/PixnBits/aic8800 55d82dd8c78861cf034a22cc29ebdd21d93b7349
+aic8800-tar https://github.com/PixnBits/aic8800 bdc138428ff007d604de81bef86524dcbbb3dabd1a8c0eeda13e8bfc00edafdd
