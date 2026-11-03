@@ -12,6 +12,16 @@ case "$OUT" in
     "$ROOT"/*) IMAGE_REL=${OUT#"$ROOT"/} ;;
     *) IMAGE_REL=$OUT ;;
 esac
+# Shared binaries stay under out/image. The dev-console init and BUILDINFO
+# are the files gen.sh writes, so only those host paths move. Any other
+# output directory, including the release default, keeps one prefix.
+if [ "$OUT" = "$ROOT/out/image-devconsole" ]; then
+    BIN_REL=out/image
+    GEN_REL=out/image-devconsole
+else
+    BIN_REL=$IMAGE_REL
+    GEN_REL=$IMAGE_REL
+fi
 
 template=$ROOT/image/initramfs/init
 marker='#@@PF_DEV_CONSOLE@@'
@@ -57,7 +67,9 @@ fi
 sh -n "$OUT/initramfs/init"
 
 list_work=$(mktemp)
-sed "s|@IMAGE@|${IMAGE_REL}|g; s|@FRAME@|out/frame|g" \
+sed -e "s|@IMAGE@/initramfs/|${GEN_REL}/initramfs/|g" \
+    -e "s|@IMAGE@|${BIN_REL}|g" \
+    -e "s|@FRAME@|out/frame|g" \
     "$ROOT/image/initramfs/list.txt.in" > "$list_work"
 if [ "$PF_DEV_CONSOLE" = 1 ]; then
     echo '# dev console ttyGS0 getty' >> "$list_work"
@@ -68,6 +80,7 @@ if ! image_cpio_forbidden_lines "$OUT/initramfs/list.txt"; then
     echo "firmware path in cpio list" >&2
     exit 1
 fi
+image_assert_no_firmware_list "$OUT/initramfs/list.txt"
 
 cat > "$OUT/initramfs/pf1007-build" << EOF
 PF_NO_FIRMWARE=$PF_NO_FIRMWARE

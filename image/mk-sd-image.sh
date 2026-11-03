@@ -21,18 +21,26 @@ if [ "${1:-}" = "--inner" ]; then
         echo "refuse non-regular $img" >&2
         exit 1
     fi
+    rel_gen=${PF_GEN_REL:-out/image}
+    case "$rel_gen" in
+        out/image | out/image-devconsole) ;;
+        *)
+            echo "refuse PF_GEN_REL=$rel_gen" >&2
+            exit 1
+            ;;
+    esac
     ub=/src/out/image/u-boot-sunxi-with-spl.bin
     [ -f "$ub" ]
-    [ -d /src/out/image/p1 ]
-    [ -d /src/out/image/sd-p2 ]
-    work=/src/out/image/sd-work
+    [ -d "/src/$rel_gen/p1" ]
+    [ -d "/src/$rel_gen/sd-p2" ]
+    work=/src/$rel_gen/sd-work
     rm -rf "$work"
     mkdir -p "$work"
     mke2fs -q -t ext2 -b 4096 -L PFBOOT -E root_owner=0:0 \
-        -d /src/out/image/p1 "$work/p1.img" 64M
+        -d "/src/$rel_gen/p1" "$work/p1.img" 64M
     mke2fs -q -t ext4 -b 4096 -L PFDATA -E root_owner=0:0 \
         -O ^orphan_file,^metadata_csum_seed \
-        -d /src/out/image/sd-p2 "$work/p2.img" 1024M
+        -d "/src/$rel_gen/sd-p2" "$work/p2.img" 1024M
     MB=1048576
     rm -f "$img"
     truncate -s $((1089 * MB)) "$img"
@@ -61,7 +69,20 @@ fi
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 # shellcheck disable=SC1091
 . "$ROOT/image/common.sh"
-target=${1:-$ROOT/out/image/pf1007-sd.img}
+if [ "$PF_DEV_CONSOLE" = 1 ]; then
+    default_img=$ROOT/out/image-devconsole/pf1007-sd.img
+else
+    default_img=$ROOT/out/image/pf1007-sd.img
+fi
+target=${1:-$default_img}
+if [ "$PF_DEV_CONSOLE" = 1 ] && [ "$target" = "$ROOT/out/image/pf1007-sd.img" ]; then
+    echo "dev console image must not be written to out/image/pf1007-sd.img" >&2
+    exit 1
+fi
+if [ "$PF_DEV_CONSOLE" != 1 ] && [ "$target" = "$ROOT/out/image-devconsole/pf1007-sd.img" ]; then
+    echo "release image must not be written to out/image-devconsole/pf1007-sd.img" >&2
+    exit 1
+fi
 case "$target" in
     /dev/* | */dev/*)
         echo "refuse device path $target" >&2
@@ -103,14 +124,17 @@ case "$target" in
         exit 1
         ;;
 esac
-if [ ! -f "$ROOT/out/image/p1/boot.scr" ] || [ ! -f "$ROOT/out/image/u-boot-sunxi-with-spl.bin" ]; then
+if [ ! -f "$PF_GEN_OUT/p1/boot.scr" ] || [ ! -f "$ROOT/out/image/u-boot-sunxi-with-spl.bin" ]; then
     echo "run make image-boot first" >&2
     exit 1
 fi
-p2=$ROOT/out/image/sd-p2
+p2=$PF_GEN_OUT/sd-p2
 rm -rf "$p2"
 mkdir -p "$p2/config" "$p2/photos" "$p2/log"
 printf 'setup_done=1\n' > "$p2/config/prefs.txt"
 printf '/data/photos\n' > "$p2/config/photo_dir"
 image_docker sh image/mk-sd-image.sh --inner "$rel"
 echo "image-sd ok"
+if [ "$PF_DEV_CONSOLE" = 1 ]; then
+    image_dev_console_banner
+fi

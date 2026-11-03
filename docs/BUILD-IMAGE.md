@@ -13,15 +13,21 @@ writes `out/image/p1/`. The compile step is `docker run --rm --network none`.
 Only `image/fetch.sh` uses the network. The image tag is the hash of
 `docker/image.Dockerfile` and `docker/snapshot.sources`.
 
+`make image-boot PF_DEV_CONSOLE=1` writes that boot partition under
+`out/image-devconsole/` instead. The kernel, U-Boot, FEL stub, and userspace
+binaries stay in `out/image/`. A dev-console artifact is never written on the
+release path.
+
 `make image-sd` writes `out/image/pf1007-sd.img` (a regular file) after
-`image-boot`. It is not part of `make test`.
+`image-boot`. With `PF_DEV_CONSOLE=1` the card image is
+`out/image-devconsole/pf1007-sd.img`. It is not part of `make test`.
 
 ## Flags
 
 | Name | Meaning |
 |---|---|
 | `PF_NO_FIRMWARE` | Must be `1`. Unset means `1`. Release builds contain no vendor firmware. |
-| `PF_DEV_CONSOLE` | `1` adds the USB serial root shell. Unset or `0` leaves it out. |
+| `PF_DEV_CONSOLE` | Pass `1` on the make command line to add the USB serial root shell. That build is not for release and writes `out/image-devconsole/`. Unset or `0` leaves the shell out and writes `out/image/`. An environment setting of `1` is refused. |
 | `PF_SILEAD` | `y` (default) or `m`. `m` is the module setting for a later installer. |
 | `PF_SRC_CACHE` | Download cache. Default `out/src-cache`. |
 | `SOURCE_DATE_EPOCH` | Timestamp for the kernel, cpio, and images. Default is the last commit time. |
@@ -34,9 +40,10 @@ embeds those files.
 
 `image/sources.lock` lists Linux 6.12.113, U-Boot v2025.10, busybox 1.37.0,
 libnl 3.12.0, iw 6.17, wpa_supplicant 2.12, and wireless-regdb 2026.09.03.
-U-Boot is the GitHub tag archive. That tag peels to
-`e50b1e8715011def8aff1588081a2649a2c6cd47`. The denx FTP host did not answer
-when the pin was taken.
+U-Boot is the commit-pinned archive on source.denx.de for
+`e50b1e8715011def8aff1588081a2649a2c6cd47`, the v2025.10 tag commit.
+`image/SIGNATURES.md` records the upstream signature checks. The build does
+not run gpg; `image/fetch.sh` checks the sha256 pin.
 
 `regulatory.db` and `regulatory.db.p7s` are copied from the pinned regdb
 tarball. They are the upstream signed release files. The kernel loads them as

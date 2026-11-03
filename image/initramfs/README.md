@@ -2,8 +2,11 @@
 
 `init` is the template. `image/initramfs/gen.sh` writes
 `out/image/initramfs/init` on the host, with no Docker. `PF_DEV_CONSOLE` unset
-or `0` drops the marker and does not mention the USB serial shell. `1` inserts
-one early log and one `setsid getty` on that port.
+or `0` drops the marker and does not mention the USB serial shell. `1` is
+accepted only with `PF_DEV_CONSOLE_CONFIRM=1` (the Makefile sets that when the
+flag is on the make command line) and writes
+`out/image-devconsole/initramfs/init`, with one early log and one
+`setsid getty` on that port.
 
 `list.txt.in` is the cpio list. `@IMAGE@` and `@FRAME@` become repo-relative
 paths. Directories sort before the files that need them.

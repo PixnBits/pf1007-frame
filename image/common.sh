@@ -5,6 +5,8 @@ set -eu
 
 : "${ROOT:?ROOT is not set}"
 cd "$ROOT"
+# shellcheck disable=SC1091
+. "$ROOT/image/gates.sh"
 
 # Release builds ship no vendor firmware. Unset means 1. Any other value is refused.
 case "${PF_NO_FIRMWARE:-1}" in
@@ -17,8 +19,17 @@ esac
 export PF_NO_FIRMWARE
 
 # USB serial root shell. Unset means 0. The generated init has no getty then.
+# 1 is accepted only with PF_DEV_CONSOLE_CONFIRM=1. The Makefile sets that
+# when the flag is on the make command line. An environment-only 1 is refused.
 case "${PF_DEV_CONSOLE:-0}" in
-    0|1) PF_DEV_CONSOLE=${PF_DEV_CONSOLE:-0} ;;
+    0) PF_DEV_CONSOLE=0 ;;
+    1)
+        PF_DEV_CONSOLE=1
+        if [ "${PF_DEV_CONSOLE_CONFIRM:-}" != 1 ]; then
+            echo "pass PF_DEV_CONSOLE=1 on the make command line" >&2
+            exit 1
+        fi
+        ;;
     *)
         echo "PF_DEV_CONSOLE must be 0 or 1" >&2
         exit 1
@@ -51,8 +62,41 @@ fi
 export PF_BUILD_SHA
 
 PF_SRC_CACHE=${PF_SRC_CACHE:-$ROOT/out/src-cache}
-PF_GEN_OUT=${PF_GEN_OUT:-$ROOT/out/image}
-export PF_SRC_CACHE PF_GEN_OUT
+# Release files stay in out/image. A dev-console build uses a sibling directory
+# so its init, uInitrd, and SD image cannot replace the release artifacts.
+# Callers may set PF_GEN_OUT (tests use a temp directory).
+if [ -n "${PF_GEN_OUT:-}" ]; then
+    :
+elif [ "$PF_DEV_CONSOLE" = 1 ]; then
+    PF_GEN_OUT=$ROOT/out/image-devconsole
+else
+    PF_GEN_OUT=$ROOT/out/image
+fi
+if [ "$PF_DEV_CONSOLE" = 1 ] && [ "$PF_GEN_OUT" = "$ROOT/out/image" ]; then
+    echo "dev console build must not write out/image" >&2
+    exit 1
+fi
+if [ "$PF_DEV_CONSOLE" != 1 ] && [ "$PF_GEN_OUT" = "$ROOT/out/image-devconsole" ]; then
+    echo "release build must not write out/image-devconsole" >&2
+    exit 1
+fi
+case "$PF_GEN_OUT" in
+    "$ROOT"/*) PF_GEN_REL=${PF_GEN_OUT#"$ROOT"/} ;;
+    *) PF_GEN_REL=$PF_GEN_OUT ;;
+esac
+export PF_SRC_CACHE PF_GEN_OUT PF_GEN_REL
+
+image_dev_console_banner() {
+    printf '%s\n' \
+        '' \
+        '========' \
+        'DEV CONSOLE BUILD: root shell on USB serial. Not for release.' \
+        '========' \
+        '' >&2
+}
+if [ "$PF_DEV_CONSOLE" = 1 ]; then
+    image_dev_console_banner
+fi
 
 KBUILD_BUILD_TIMESTAMP=$(date -u -d "@$SOURCE_DATE_EPOCH" '+%Y-%m-%d %H:%M:%S')
 export KBUILD_BUILD_TIMESTAMP
@@ -90,6 +134,8 @@ image_docker() {
         -e PF_BUILD_SHA="$PF_BUILD_SHA" \
         -e PF_NO_FIRMWARE="$PF_NO_FIRMWARE" \
         -e PF_DEV_CONSOLE="$PF_DEV_CONSOLE" \
+        -e PF_DEV_CONSOLE_CONFIRM="${PF_DEV_CONSOLE_CONFIRM:-}" \
+        -e PF_GEN_REL="$PF_GEN_REL" \
         -e PF_SILEAD="$PF_SILEAD" \
         -e KBUILD_BUILD_TIMESTAMP="$KBUILD_BUILD_TIMESTAMP" \
         -e KBUILD_BUILD_USER="$KBUILD_BUILD_USER" \
@@ -117,8 +163,9 @@ extract_src() {
     name=$1
     dest=$2
     shift 2
-    sum=$(awk -v n="$name" '$1 == n { print $3; exit }' "$ROOT/image/sources.lock")
-    url=$(awk -v n="$name" '$1 == n { print $2; exit }' "$ROOT/image/sources.lock")
+    _lock=${PF_SOURCES_LOCK:-$ROOT/image/sources.lock}
+    sum=$(awk -v n="$name" '$1 == n { print $3; exit }' "$_lock")
+    url=$(awk -v n="$name" '$1 == n { print $2; exit }' "$_lock")
     tarball=$PF_SRC_CACHE/$name
     if [ -z "$sum" ] || [ -z "$url" ]; then
         echo "sources.lock has no entry $name" >&2
@@ -129,11 +176,13 @@ extract_src() {
         exit 1
     fi
     got=$(sha256sum "$tarball" | awk '{print $1}')
+    # mutation-anchor: extract-sha
     if [ "$got" != "$sum" ]; then
         echo "sha256 mismatch for cached $name" >&2
         rm -f "$tarball"
         exit 1
     fi
+    # mutation-anchor: extract-sha-end
     # shellcheck disable=SC2086
     # Local name: callers keep their own stamp variable across this call.
     src_stamp=$(cat "$tarball" "$@" | sha256sum | awk '{print $1}')
@@ -173,54 +222,4 @@ apply_patch() {
     if [ "$apply" = 1 ]; then
         patch -d "$src" -p1 -F0 --forward -i "$pf" >/dev/null
     fi
-}
-
-# Refuse vendor firmware filenames anywhere under $1 (a directory of build outputs).
-# The only exception is the two out-of-tree modules at
-# $ROOT/out/image/modules/aic8800_{bsp,fdrv}.ko. A copy anywhere else is refused.
-image_assert_no_firmware() {
-    root=$1
-    bad=$(mktemp)
-    find "$root" -type f \( \
-        -name '*.fw' -o -name '*8800*' -o -name '*aic_userconfig*' -o -name 'fmacfw*' \
-        \) -print > "$bad" 2>/dev/null || true
-    find "$root" -type f -name '*.bin' -path '*/firmware/*' -print >> "$bad" 2>/dev/null || true
-    find "$root" -type f -path '*/silead/*' -print >> "$bad" 2>/dev/null || true
-    filtered=$(mktemp)
-    while IFS= read -r f; do
-        [ -n "$f" ] || continue
-        case "$f" in
-            "$ROOT/out/image/modules/aic8800_bsp.ko"|"$ROOT/out/image/modules/aic8800_fdrv.ko")
-                continue
-                ;;
-        esac
-        printf '%s\n' "$f" >> "$filtered"
-    done < "$bad"
-    rm -f "$bad"
-    if [ -s "$filtered" ]; then
-        echo "firmware file in $root" >&2
-        cat "$filtered" >&2
-        rm -f "$filtered"
-        exit 1
-    fi
-    rm -f "$filtered"
-}
-
-# Print cpio-list lines that install firmware or the upstream driver tree.
-# The two AIC8800 modules are allowed. Returns 1 when anything else matches.
-image_cpio_forbidden_lines() {
-    list=$1
-    tmp=$(mktemp)
-    grep -E '\.fw|aic_userconfig|fmacfw|/silead/|/fw/|driver_fw/fw|third_party/aic8800' \
-        "$list" > "$tmp" || true
-    grep -E '8800|\.ko( |$)' "$list" | grep -v -E \
-        '^file /lib/modules/aic8800_(bsp|fdrv)\.ko ([^ ]*/)?modules/aic8800_(bsp|fdrv)\.ko 644 0 0$' \
-        >> "$tmp" || true
-    if [ -s "$tmp" ]; then
-        cat "$tmp" >&2
-        rm -f "$tmp"
-        return 1
-    fi
-    rm -f "$tmp"
-    return 0
 }
