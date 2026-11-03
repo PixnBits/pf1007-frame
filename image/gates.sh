@@ -96,7 +96,7 @@ _image_assert_no_firmware() {
     while IFS= read -r _fw_path; do
         [ -n "$_fw_path" ] || continue
         _fw_rel=${_fw_path#"$_fw_root"/}
-        [ -n "$_fw_rel" ] || continue
+        [ "$_fw_path" != "$_fw_root" ] && [ -n "$_fw_rel" ] || continue
         if image_firmware_path_forbidden "$_fw_rel"; then
             echo "firmware path /$_fw_rel" >&2
             rm -f "$_fw_paths"

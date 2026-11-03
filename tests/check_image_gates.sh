@@ -672,7 +672,7 @@ cpio_rejects_firmware_bin() {
 }
 
 p1_allows_modules_and_boot() {
-    d=$(mktemp -d)
+    d=$(mktemp -d "${TMPDIR:-/tmp}/aic8800-root.XXXXXX")
     plant_p1 "$d"
     mkdir -p "$d/modules"
     printf 'ko\n' > "$d/modules/aic8800_bsp.ko"
