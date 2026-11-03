@@ -1,0 +1,72 @@
+dir /bin 755 0 0
+dir /config 755 0 0
+dir /data 755 0 0
+dir /dev 755 0 0
+dir /etc 755 0 0
+dir /lib 755 0 0
+dir /lib/firmware 755 0 0
+dir /lib/modules 755 0 0
+dir /proc 755 0 0
+dir /root 755 0 0
+dir /run 755 0 0
+dir /sbin 755 0 0
+dir /sys 755 0 0
+dir /tmp 755 0 0
+dir /usr 755 0 0
+dir /usr/bin 755 0 0
+dir /usr/lib 755 0 0
+dir /usr/lib/pf1007 755 0 0
+dir /usr/share 755 0 0
+dir /usr/share/doc 755 0 0
+dir /usr/share/doc/pf1007 755 0 0
+dir /usr/share/doc/pf1007/fonts 755 0 0
+dir /usr/share/pf1007 755 0 0
+dir /usr/share/pf1007/defaults 755 0 0
+dir /usr/share/pfboot 755 0 0
+dir /var 755 0 0
+dir /var/lib 755 0 0
+dir /var/lib/pf1007 755 0 0
+nod /dev/console 600 0 0 c 5 1
+nod /dev/null 666 0 0 c 1 3
+file /bin/busybox @IMAGE@/busybox 755 0 0
+file /bin/iw @IMAGE@/iw 755 0 0
+file /bin/wpa_cli @IMAGE@/wpa_cli 755 0 0
+file /bin/wpa_supplicant @IMAGE@/wpa_supplicant 755 0 0
+file /etc/pf1007-build @IMAGE@/initramfs/pf1007-build 644 0 0
+file /init @IMAGE@/initramfs/init 755 0 0
+file /lib/firmware/regulatory.db @IMAGE@/regulatory.db 644 0 0
+file /lib/firmware/regulatory.db.p7s @IMAGE@/regulatory.db.p7s 644 0 0
+file /usr/bin/pf1007-prescale @FRAME@/pf1007-prescale 755 0 0
+file /usr/bin/pf1007-ui @FRAME@/pf1007-ui 755 0 0
+file /usr/lib/pf1007/install-timeset.sh tools/frame/install-timeset.sh 755 0 0
+file /usr/lib/pf1007/pf-standalone.sh tools/frame/pf-standalone.proposed.sh 755 0 0
+file /usr/lib/pf1007/pf1007-timeset @FRAME@/lib/pf1007/pf1007-timeset 4750 0 1007
+file /usr/lib/pf1007/wpa-action.sh tools/frame/wpa-action.proposed.sh 755 0 0
+file /usr/lib/pf1007/wpa-gen.sh tools/frame/wpa-gen.sh 755 0 0
+file /usr/share/doc/pf1007/fonts/OFL-Literata.txt @FRAME@/share/doc/pf1007/fonts/OFL-Literata.txt 644 0 0
+file /usr/share/doc/pf1007/fonts/OFL-SourceSans3.txt @FRAME@/share/doc/pf1007/fonts/OFL-SourceSans3.txt 644 0 0
+file /usr/share/pf1007/pf1007-ca.pem @FRAME@/share/pf1007/pf1007-ca.pem 444 0 0
+file /usr/share/pf1007/udhcpc.script @FRAME@/share/pf1007/udhcpc.script 755 0 0
+file /usr/share/pfboot/fel-sdboot.sunxi @IMAGE@/fel-sdboot.sunxi 644 0 0
+file /usr/share/pfboot/u-boot-sunxi-with-spl.bin @IMAGE@/u-boot-sunxi-with-spl.bin 644 0 0
+file /usr/share/pf1007/defaults/barrel-cactus.json @FRAME@/share/pf1007/defaults/barrel-cactus.json 644 0 0
+file /usr/share/pf1007/defaults/barrel-cactus.land.jpg @FRAME@/share/pf1007/defaults/barrel-cactus.land.jpg 644 0 0
+file /usr/share/pf1007/defaults/barrel-cactus.port.jpg @FRAME@/share/pf1007/defaults/barrel-cactus.port.jpg 644 0 0
+file /usr/share/pf1007/defaults/coral-vine.json @FRAME@/share/pf1007/defaults/coral-vine.json 644 0 0
+file /usr/share/pf1007/defaults/coral-vine.land.jpg @FRAME@/share/pf1007/defaults/coral-vine.land.jpg 644 0 0
+file /usr/share/pf1007/defaults/coral-vine.port.jpg @FRAME@/share/pf1007/defaults/coral-vine.port.jpg 644 0 0
+file /usr/share/pf1007/defaults/green-valley.json @FRAME@/share/pf1007/defaults/green-valley.json 644 0 0
+file /usr/share/pf1007/defaults/green-valley.land.jpg @FRAME@/share/pf1007/defaults/green-valley.land.jpg 644 0 0
+file /usr/share/pf1007/defaults/green-valley.port.jpg @FRAME@/share/pf1007/defaults/green-valley.port.jpg 644 0 0
+file /usr/share/pf1007/defaults/lake-reeds.json @FRAME@/share/pf1007/defaults/lake-reeds.json 644 0 0
+file /usr/share/pf1007/defaults/lake-reeds.land.jpg @FRAME@/share/pf1007/defaults/lake-reeds.land.jpg 644 0 0
+file /usr/share/pf1007/defaults/lake-reeds.port.jpg @FRAME@/share/pf1007/defaults/lake-reeds.port.jpg 644 0 0
+file /usr/share/pf1007/defaults/mountain-clouds.json @FRAME@/share/pf1007/defaults/mountain-clouds.json 644 0 0
+file /usr/share/pf1007/defaults/mountain-clouds.land.jpg @FRAME@/share/pf1007/defaults/mountain-clouds.land.jpg 644 0 0
+file /usr/share/pf1007/defaults/mountain-clouds.port.jpg @FRAME@/share/pf1007/defaults/mountain-clouds.port.jpg 644 0 0
+file /usr/share/pf1007/defaults/oliver-knoll.json @FRAME@/share/pf1007/defaults/oliver-knoll.json 644 0 0
+file /usr/share/pf1007/defaults/oliver-knoll.land.jpg @FRAME@/share/pf1007/defaults/oliver-knoll.land.jpg 644 0 0
+file /usr/share/pf1007/defaults/oliver-knoll.port.jpg @FRAME@/share/pf1007/defaults/oliver-knoll.port.jpg 644 0 0
+file /usr/share/pf1007/defaults/yellow-flower.json @FRAME@/share/pf1007/defaults/yellow-flower.json 644 0 0
+file /usr/share/pf1007/defaults/yellow-flower.land.jpg @FRAME@/share/pf1007/defaults/yellow-flower.land.jpg 644 0 0
+file /usr/share/pf1007/defaults/yellow-flower.port.jpg @FRAME@/share/pf1007/defaults/yellow-flower.port.jpg 644 0 0

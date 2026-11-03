@@ -150,6 +150,8 @@ SIM_DOCKERFILE := docker/sim.Dockerfile
 # a retag of :latest or another branch's image is never used.
 FRAME_IMAGE := pf1007-frame-build:$(shell cat $(FRAME_DOCKERFILE) docker/snapshot.sources | sha256sum | awk '{print $$1}')
 SIM_IMAGE := pf1007-sim:$(shell cat $(SIM_DOCKERFILE) docker/snapshot.sources | sha256sum | awk '{print $$1}')
+IMAGE_DOCKERFILE := docker/image.Dockerfile
+IMAGE_BUILD := pf1007-image-build:$(shell cat $(IMAGE_DOCKERFILE) docker/snapshot.sources | sha256sum | awk '{print $$1}')
 # armhf glibc is 32-bit time_t unless both of these are set. Host time_t is
 # already 64-bit; defining _TIME_BITS=64 there fails the build.
 FRAME_TIME_CFLAGS := -D_TIME_BITS=64 -D_FILE_OFFSET_BITS=64
@@ -158,7 +160,7 @@ TMP_WRAP := -Wl,--wrap=mkdtemp -Wl,--wrap=mkstemp -Wl,--wrap=mkostemp \
 	-Wl,--wrap=mkstemps -Wl,--wrap=mkostemps -Wl,--wrap=fopen \
 	-Wl,--wrap=mkdir -Wl,--wrap=creat
 
-.PHONY: all test screenshots screens diff sim sim-build sim-native sim-docker sim-inner frame frame-inner frame-repro frame-dev frame-dev-inner frame-hook-check fonts asan-test jpeg-neon-check print-frame-srcs dev
+.PHONY: all test screenshots screens diff sim sim-build sim-native sim-docker sim-inner frame frame-inner frame-repro frame-dev frame-dev-inner frame-hook-check fonts asan-test jpeg-neon-check print-frame-srcs dev image-toolchain image-kernel image-uboot image-felstub image-userspace image-initramfs image-boot image-sd
 
 # Host binary with the dev input hook. Not installed by `make frame`.
 dev: out/bin/pf1007-flow
@@ -207,6 +209,10 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	python3 tools/visual_diff.py --self-test
 	./tests/check_visual_allow.sh --self-test
 	./tests/check_visual_allow.sh
+	./tests/check_image_console.sh
+	./tests/check_image_applets.sh
+	./tests/check_image_tree.sh
+	./tests/check_image_kernel_config.sh
 	$(MAKE) frame-hook-check
 
 asan-test: out/bin/pf1007-asan out/bin/pf1007-timeset out/bin/pf1007-timeset-prod out/test-photos/wide.jpg
@@ -722,6 +728,35 @@ out/frame-dev/obj/platform/ready.o: platform/ready.c
 out/frame-dev/obj/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_LV) $(REPRO_CFLAGS) $(FRAME_TIME_CFLAGS) -DPF_TARGET_FRAME -DPF_DEV_HOOK -Os -MMD -MP -c $< -o $@
+
+
+image-toolchain:
+	@if ! docker image inspect '$(IMAGE_BUILD)' >/dev/null 2>&1; then \
+		docker build -t '$(IMAGE_BUILD)' -f $(IMAGE_DOCKERFILE) docker; \
+	fi
+
+image-kernel: image-toolchain
+	./image/kbuild.sh
+
+image-uboot: image-toolchain
+	./image/ubuild.sh
+
+image-felstub: image-toolchain
+	./image/felbuild.sh
+
+image-userspace: image-toolchain
+	./image/userspace.sh
+
+image-initramfs: image-kernel image-uboot image-felstub image-userspace
+	$(MAKE) frame
+	./image/initramfs/gen.sh
+	./image/initramfs/pack.sh
+
+image-boot: image-initramfs
+	./image/pack-boot.sh
+
+image-sd: image-boot
+	./image/mk-sd-image.sh
 
 -include $(TEST_OBJS:.o=.d) $(SCREEN_OBJS:.o=.d) $(SIM_OBJS:.o=.d) $(FRAME_OBJS:.o=.d) $(ASAN_OBJS:.o=.d) \
 	$(FLOW_EXTRA_OBJS:.o=.d) $(FRAME_DEV_OBJS:.o=.d) $(FRAME_HOST_OBJS:.o=.d) \

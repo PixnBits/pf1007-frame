@@ -1,0 +1,84 @@
+#!/bin/busybox sh
+# PF1007 blind init v2. All blinks: 0.7 s off / 0.7 s on. Groups separated by 3 s steady ON.
+/bin/busybox --install -s /bin
+mount -t devtmpfs dev /dev; mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t debugfs d /sys/kernel/debug
+# Turn on kernel protections for FIFOs, regular files, symlinks and hardlinks in sticky dirs (missing keys ignored), then log the values.
+for kv in protected_fifos=1 protected_regular=2 protected_symlinks=1 protected_hardlinks=1; do echo "${kv#*=}" > "/proc/sys/fs/${kv%%=*}" 2>/dev/null; done
+echo "pf-init fs.protected fifos=$(cat /proc/sys/fs/protected_fifos 2>/dev/null) regular=$(cat /proc/sys/fs/protected_regular 2>/dev/null) symlinks=$(cat /proc/sys/fs/protected_symlinks 2>/dev/null) hardlinks=$(cat /proc/sys/fs/protected_hardlinks 2>/dev/null)" > /dev/kmsg 2>/dev/null
+B0=1; grep -q pf_bl0=0 /proc/cmdline && B0=0
+# AH: hardware-watchdog deadman (round 23: a hung eMMC read made `reboot -f` hang, frame stuck until power-cycled). Feed every 4 s
+# until /tmp/pf_reboot exists or uptime ~280 s, then stop feeding: sunxi wdt (16 s) resets the SoC. Nothing is written anywhere.
+if grep -q pf_hwboot /proc/cmdline && [ -e /dev/watchdog ]; then
+( exec 3>/dev/watchdog; t=0; while [ ! -e /tmp/pf_reboot ] && [ $t -lt 280 ]; do echo k >&3; sleep 4; t=$((t+4)); done
+  echo "pfinfo: watchdog feeding stopped t=$t, reset within 16 s" > /dev/kmsg; while true; do sleep 60; done ) &
+fi
+[ -d /sys/class/backlight ] && ls /sys/class/backlight | grep -q . || { c=$(devmem 0x01c208fc 32); c=$(( (c & ~0x0f00000f) | 0x01000001 )); devmem 0x01c208fc 32 $c; }
+bl() { BL=$(ls -d /sys/class/backlight/* 2>/dev/null | head -1)
+  if [ -n "$BL" ]; then [ $1 = 1 ] && cat $BL/max_brightness > $BL/brightness || echo 0 > $BL/brightness; return; fi
+  d=$(devmem 0x01c2090c 32); d=$(( d & ~0x41 )); [ $1 = 1 ] && d=$(( d | 0x40 | B0 )) || d=$(( d | (1-B0) )); devmem 0x01c2090c 32 $d; }
+blink() { n=$1; while [ $n -gt 0 ]; do bl 0; usleep 700000; bl 1; usleep 700000; n=$((n-1)); done; sleep 3; }
+# fb0 stays black until pf1007-ui starts.
+( i=0; while [ ! -e /dev/fb0 ] && [ $i -lt 20 ]; do sleep 1; i=$((i+1)); done; [ -e /dev/fb0 ] && head -c 4096000 /dev/zero > /dev/fb0 ) &
+( k=0; while [ $k -le 18 ]; do echo "irq t=$(cut -d' ' -f1 /proc/uptime): $(grep -iE "silead|gsl|0-0040|1c2ac00" /proc/interrupts | tr -s ' ')" >> /tmp/touch-irq.log; [ $k = 0 ] && cat /proc/interrupts >> /tmp/touch-irq.log; [ $k = 0 ] && grep -iE "silead|gsl|0-0040" /proc/interrupts | sed 's/^/pfinfo: irq start /' > /dev/kmsg; sleep 5; k=$((k+1)); done ) &
+# i2c poll fallback (works even if the IRQ is dead): every 0.2 s for 60 s read the touch count at reg 0x80 (+ first finger, 12 bytes), log only non-zero.
+( sleep 3; echo "poll start t=$(cut -d' ' -f1 /proc/uptime)" > /tmp/touch-poll.log; k=0; while [ $k -lt 300 ]; do
+    r=$(i2ctransfer -f -y 0 w1@0x40 0x80 r12@0x40 2>&1); case "$r" in "0x00 "*) ;; *) echo "t=$(cut -d' ' -f1 /proc/uptime) $r" >> /tmp/touch-poll.log;; esac; usleep 200000; k=$((k+1)); done
+  echo "poll end" >> /tmp/touch-poll.log ) &
+# AH (pf_hwboot): READ-ONLY eMMC identification + hw boot0/boot1 dump. Only with the linux-AH kernel, whose mmc block driver refuses
+# every non-read request, MMC ioctls, power_ro_lock and force_ro=0 (pf1007-mmc-readonly.patch). Nothing is mounted. Before reading,
+# every eMMC block device must report ro=1 and the boot partitions force_ro=1; otherwise nothing is read at all.
+if grep -q pf_hwboot /proc/cmdline; then
+( H=/tmp/hwboot.txt; sleep 3; echo "hwboot start t=$(cut -d' ' -f1 /proc/uptime) kernel=$(uname -v)" > $H
+  grep -E "MemTotal|MemFree" /proc/meminfo >> $H
+  E=""; i=0; while [ -z "$E" ] && [ $i -lt 15 ]; do for d in /sys/block/mmcblk*; do [ -e $d/device/type ] && [ "$(cat $d/device/type)" = MMC ] && E=${d##*/}; done; [ -z "$E" ] && sleep 1; i=$((i+1)); done
+  ls -l /sys/block/ >> $H 2>&1
+  if [ -z "$E" ]; then echo "RESULT no eMMC block device" >> $H; dmesg | grep -E "mmc2|1c11000" | tail -20 >> $H; else
+    OK=1; echo "emmc $E dev=$(readlink -f /sys/block/$E/device)" >> $H
+    for b in /sys/block/$E /sys/block/${E}boot0 /sys/block/${E}boot1 /sys/block/$E/${E}p*; do [ -e $b ] || continue
+      r=$(cat $b/ro); f=$(cat $b/force_ro 2>/dev/null); echo "blk ${b##*/} size=$(cat $b/size) ro=$r force_ro=${f:--} start=$(cat $b/start 2>/dev/null)" >> $H
+      [ "$r" = 1 ] || OK=0; done
+    # (force_ro shows get_disk_ro ^ md->read_only, i.e. 0 when the linux-AH driver itself forces ro; the effective flag is ro=1)
+    ls -l /dev/${E}* >> $H 2>&1
+    for a in name type manfid oemid date fwrev hwrev prv rev serial cid csd ocr dsr erase_size preferred_erase_size enhanced_area_offset enhanced_area_size raw_rpmb_size_mult rel_sectors life_time pre_eol_info cmdq_en; do
+      [ -e /sys/block/$E/device/$a ] && echo "dev $a=$(cat /sys/block/$E/device/$a)" >> $H; done
+    C=$(basename $(readlink -f /sys/block/$E/device)); X=$(ls -d /sys/kernel/debug/mmc*/$C 2>/dev/null | head -1)
+    echo "debugfs $X" >> $H; [ -n "$X" ] && cat $X/../ios >> $H 2>&1
+    [ -n "$X" ] && [ -e $X/ext_csd ] && { timeout 20 cat $X/ext_csd > /tmp/ext_csd.txt 2>> $H; echo "ext_csd bytes=$(( $(tr -d '\n' < /tmp/ext_csd.txt | wc -c) / 2 ))" >> $H; }
+    if [ $OK = 1 ]; then
+      for b in boot0 boot1; do [ -e /dev/$E$b ] || continue
+        timeout 90 cat /dev/$E$b > /tmp/$b.bin; echo "read $b rc=$? bytes=$(wc -c < /tmp/$b.bin)" >> $H
+        echo "sha256 $(sha256sum /tmp/$b.bin | cut -d' ' -f1) $b" >> $H; echo "nonzero $b $(tr -d '\000' < /tmp/$b.bin | wc -c)" >> $H
+        gzip -9 -c /tmp/$b.bin > /tmp/$b.bin.gz; echo "gz $b $(wc -c < /tmp/$b.bin.gz)" >> $H; done
+      echo "sha256 $(timeout 30 head -c 1048576 /dev/$E | sha256sum | cut -d" " -f1) user0-1MiB" >> $H
+      echo "RESULT read-only dump done" >> $H
+    else echo "RESULT NOT READ-ONLY, refusing to read anything" >> $H; fi
+    echo "-- dmesg mmc" >> $H; dmesg | grep -iE "mmc|pf1007-mmc-ro|read-only" | grep -v mmc1 >> $H
+    echo "pf1007-mmc-ro blocked lines: $(dmesg | grep -c pf1007-mmc-ro)" >> $H
+  fi
+  echo "hwboot end t=$(cut -d' ' -f1 /proc/uptime)" >> $H; touch /tmp/hwboot.done ) &
+fi
+# thermal guard: any zone > 85 C -> backlight off, reboot (works in pf_stay too)
+( while true; do for z in /sys/class/thermal/thermal_zone*/temp; do [ -e $z ] && [ $(cat $z) -gt 85000 ] && { echo "pfinfo: OVERTEMP $(cat $z)" > /dev/kmsg; bl 0; reboot -f; }; done; sleep 2; done ) &
+# T: dmesg snapshot every 3 s -> /tmp/dmesg.log (full, latest) + /tmp/dmesg.snaps (timestamped tails)
+( n=0; while true; do dmesg > /tmp/dmesg.log; { echo "== snap $n uptime $(cut -d' ' -f1 /proc/uptime)"; dmesg | tail -12; } >> /tmp/dmesg.snaps; n=$((n+1)); sleep 3; done ) &
+#@@PF_DEV_CONSOLE@@
+# SD (pf_standalone): demo boot from the SD card, no desktop. Performance governor, then the SD data partition (p2, ext4) is
+# found by identity (block device under the SD controller 1c0f000.mmc, type SD) and mounted nosuid,nodev,noexec at /data for
+# config + photo cache. If it is missing, /tmp is used (RAM only, settings lost at power-off). pf1007-ui is restarted if it exits.
+# SD (pf_standalone): early device build. /usr/lib/pf1007/pf-standalone.sh does F1-F12 (users, /data + /config,
+# devices, Wi-Fi with wpa_supplicant + reapply watcher + root wpa_cli -a DHCP, non-root UI supervisor). Log: /tmp/sd.log
+grep -q pf_standalone /proc/cmdline && /usr/lib/pf1007/pf-standalone.sh &
+# Group 1: userspace reached (1 long 2 s OFF)
+grep -q pf_standalone /proc/cmdline || { bl 0; sleep 2; bl 1; sleep 3; }
+# wait up to 8 s for UDC
+i=0; while [ $i -lt 8 ] && [ -z "$(ls /sys/class/udc 2>/dev/null)" ]; do sleep 1; i=$((i+1)); done
+U=$(ls /sys/class/udc 2>/dev/null | head -1)
+# Group 2: 2 = no UDC, 4 = UDC but no gadget bound, 6 = gadget bound (waiting for host), 8 = host configured
+if [ -z "$U" ]; then G=2; elif [ -z "$(cat /sys/class/udc/$U/function 2>/dev/null)" ]; then G=4; else
+  G=6; j=0; while [ $j -lt 6 ]; do grep -q configured /sys/class/udc/$U/state && { G=8; break; }; sleep 1; j=$((j+1)); done; fi
+grep -q pf_standalone /proc/cmdline || blink $G
+# Group 3 (only if no UDC): 1 = phy deferred, 2 = musb deferred (phy ok), 3 = neither in deferred list
+if [ $G = 2 ] && ! grep -q pf_standalone /proc/cmdline; then DF=/sys/kernel/debug/devices_deferred
+  if grep -q phy $DF; then blink 1; elif grep -q 'usb@1c19000' $DF; then blink 2; else blink 3; fi; fi
+grep -q pf_stay /proc/cmdline || { bl 0; sleep 1; reboot -f; }
+while true; do sleep 60; done

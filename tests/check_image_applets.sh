@@ -1,0 +1,29 @@
+#!/bin/sh
+# busybox --list is not runnable on x86. Check the committed static config.
+# i2ctransfer, iw, wpa_supplicant, and wpa_cli are separate binaries.
+# install-timeset.sh also calls getent, which is not a busybox applet and is
+# not installed; pf-standalone.sh applies the timeset mode itself.
+set -eu
+ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+cfg=$ROOT/image/initramfs/busybox.config
+need='CONFIG_STATIC CONFIG_STATIC_LIBGCC CONFIG_USE_BB_PWD_GRP CONFIG_ASH CONFIG_SH_IS_ASH
+CONFIG_MOUNT CONFIG_UMOUNT CONFIG_GREP CONFIG_SED CONFIG_AWK CONFIG_CUT CONFIG_TR CONFIG_WC
+CONFIG_HEAD CONFIG_FEATURE_FANCY_HEAD CONFIG_TAIL CONFIG_CAT CONFIG_LS CONFIG_MKDIR CONFIG_RM
+CONFIG_MV CONFIG_CP CONFIG_LN CONFIG_CHMOD CONFIG_CHOWN CONFIG_CHGRP CONFIG_SLEEP CONFIG_USLEEP
+CONFIG_MKTEMP CONFIG_SYNC CONFIG_READLINK CONFIG_FEATURE_READLINK_FOLLOW CONFIG_REALPATH
+CONFIG_BASENAME CONFIG_DIRNAME CONFIG_STAT CONFIG_FEATURE_STAT_FORMAT CONFIG_DD CONFIG_OD
+CONFIG_ENV CONFIG_PIDOF CONFIG_KILL CONFIG_SU CONFIG_TIMEOUT CONFIG_SHA256SUM CONFIG_GZIP
+CONFIG_UNAME CONFIG_DMESG CONFIG_DEVMEM CONFIG_INSMOD CONFIG_IP CONFIG_FEATURE_IP_ADDRESS
+CONFIG_FEATURE_IP_LINK CONFIG_FEATURE_IP_ROUTE CONFIG_UDHCPC CONFIG_REBOOT CONFIG_POWEROFF
+CONFIG_GETTY CONFIG_SETSID CONFIG_TOUCH CONFIG_TEST CONFIG_FALSE CONFIG_INSTALL'
+missing=0
+for sym in $need; do
+    if ! grep -q "^${sym}=y$" "$cfg"; then
+        echo "busybox config missing $sym=y" >&2
+        missing=1
+    fi
+done
+if [ "$missing" != 0 ]; then
+    exit 1
+fi
+echo "check_image_applets ok"

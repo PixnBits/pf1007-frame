@@ -1,0 +1,116 @@
+#!/bin/sh
+# Build a regular-file SD image: MBR label-id 0x50f10071, SPL at 8 KiB,
+# p1 1-65 MiB ext2 PFBOOT, p2 65-1089 MiB ext4 PFDATA.
+# Refuses /dev paths and block or character devices. Does not use losetup.
+set -eu
+if [ "${1:-}" = "--inner" ]; then
+    shift
+    cd /src
+    rel=${1:?}
+    case "$rel" in
+        /dev/* | ../* | */../*) echo "refuse $rel" >&2; exit 1 ;;
+        out/*) ;;
+        *) echo "target must be under out/" >&2; exit 1 ;;
+    esac
+    img=/src/$rel
+    if [ -L "$img" ] || [ -b "$img" ] || [ -c "$img" ]; then
+        echo "refuse special file $img" >&2
+        exit 1
+    fi
+    if [ -e "$img" ] && [ ! -f "$img" ]; then
+        echo "refuse non-regular $img" >&2
+        exit 1
+    fi
+    ub=/src/out/image/u-boot-sunxi-with-spl.bin
+    [ -f "$ub" ]
+    [ -d /src/out/image/p1 ]
+    [ -d /src/out/image/sd-p2 ]
+    work=/src/out/image/sd-work
+    rm -rf "$work"
+    mkdir -p "$work"
+    mke2fs -q -t ext2 -b 4096 -L PFBOOT -E root_owner=0:0 \
+        -d /src/out/image/p1 "$work/p1.img" 64M
+    mke2fs -q -t ext4 -b 4096 -L PFDATA -E root_owner=0:0 \
+        -O ^orphan_file,^metadata_csum_seed \
+        -d /src/out/image/sd-p2 "$work/p2.img" 1024M
+    MB=1048576
+    rm -f "$img"
+    truncate -s $((1089 * MB)) "$img"
+    printf 'label: dos\nlabel-id: 0x50f10071\nstart=2048, size=131072, type=83, bootable\nstart=133120, size=2097152, type=83\n' \
+        | sfdisk -q "$img"
+    dd if="$ub" of="$img" bs=1024 seek=8 conv=notrunc status=none
+    dd if="$work/p1.img" of="$img" bs="$MB" seek=1 conv=notrunc,sparse status=none
+    dd if="$work/p2.img" of="$img" bs="$MB" seek=65 conv=notrunc,sparse status=none
+    ubs=$(stat -c%s "$ub")
+    if [ $((8192 + ubs)) -ge "$MB" ]; then
+        echo "SPL reaches partition 1" >&2
+        exit 1
+    fi
+    dd if="$img" bs=1024 skip=8 count=$(((ubs + 1023) / 1024)) status=none | head -c "$ubs" > "$work/spl.got"
+    cmp "$work/spl.got" "$ub"
+    dd if="$img" bs="$MB" skip=1 count=64 status=none > "$work/p1.got"
+    cmp "$work/p1.got" "$work/p1.img"
+    dd if="$img" bs="$MB" skip=65 count=1024 status=none > "$work/p2.got"
+    cmp "$work/p2.got" "$work/p2.img"
+    sfdisk -d "$img"
+    rm -rf "$work"
+    echo "sd image $img"
+    exit 0
+fi
+
+ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+# shellcheck disable=SC1091
+. "$ROOT/image/common.sh"
+target=${1:-$ROOT/out/image/pf1007-sd.img}
+case "$target" in
+    /dev/* | */dev/*)
+        echo "refuse device path $target" >&2
+        exit 1
+        ;;
+esac
+if [ -L "$target" ] || [ -b "$target" ] || [ -c "$target" ]; then
+    echo "refuse special file $target" >&2
+    exit 1
+fi
+if [ -e "$target" ] && [ ! -f "$target" ]; then
+    echo "refuse non-regular $target" >&2
+    exit 1
+fi
+parent=$(dirname "$target")
+mkdir -p "$parent"
+real=$(realpath "$parent")
+outreal=$(realpath "$ROOT/out")
+case "$real/" in
+    "$outreal"/*) ;;
+    *)
+        echo "refuse $target outside out/" >&2
+        exit 1
+        ;;
+esac
+if [ -e "$target" ]; then
+    rt=$(realpath "$target")
+    case "$rt" in
+        /dev/*)
+            echo "refuse $rt" >&2
+            exit 1
+            ;;
+    esac
+fi
+case "$target" in
+    "$ROOT"/*) rel=${target#"$ROOT"/} ;;
+    *)
+        echo "target must be an absolute path under the repo out/" >&2
+        exit 1
+        ;;
+esac
+if [ ! -f "$ROOT/out/image/p1/boot.scr" ] || [ ! -f "$ROOT/out/image/u-boot-sunxi-with-spl.bin" ]; then
+    echo "run make image-boot first" >&2
+    exit 1
+fi
+p2=$ROOT/out/image/sd-p2
+rm -rf "$p2"
+mkdir -p "$p2/config" "$p2/photos" "$p2/log"
+printf 'setup_done=1\n' > "$p2/config/prefs.txt"
+printf '/data/photos\n' > "$p2/config/photo_dir"
+image_docker sh image/mk-sd-image.sh --inner "$rel"
+echo "image-sd ok"

@@ -1,0 +1,79 @@
+#!/bin/sh
+# Host-side init and cpio list. No Docker. PF_DEV_CONSOLE=1 inserts the USB
+# serial shell; the default leaves ttyGS0 and getty out of both outputs.
+set -eu
+ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+# shellcheck disable=SC1091
+. "$ROOT/image/common.sh"
+
+OUT=$PF_GEN_OUT
+mkdir -p "$OUT/initramfs" "$OUT/p1"
+case "$OUT" in
+    "$ROOT"/*) IMAGE_REL=${OUT#"$ROOT"/} ;;
+    *) IMAGE_REL=$OUT ;;
+esac
+
+template=$ROOT/image/initramfs/init
+marker='#@@PF_DEV_CONSOLE@@'
+hits=$(grep -x -F -c "$marker" "$template" || true)
+if [ "$hits" != 1 ]; then
+    echo "init template must contain the console marker once" >&2
+    exit 1
+fi
+
+block=$(mktemp)
+trap 'rm -f "$block"' EXIT
+if [ "$PF_DEV_CONSOLE" = 1 ]; then
+    cat > "$block" << 'EOF'
+(
+  c=ttyGS0
+  while [ ! -e /dev/$c ]; do usleep 200000; done
+  usleep 500000
+  {
+    echo
+    echo "PF_EARLY uptime $(cut -d' ' -f1 /proc/uptime) $(cat /proc/device-tree/model 2>/dev/null)"
+    dmesg | tail -60
+    echo PF_EARLY_END
+  } > /dev/$c 2>/dev/null
+  echo "pf-init: console up at $(cut -d' ' -f1 /proc/uptime)" > /dev/kmsg
+  while true; do setsid getty -L 115200 $c vt100 -n -l /bin/sh; sleep 1; done
+) &
+EOF
+    awk -v block="$block" -v marker="$marker" '
+        $0 == marker {
+            while ((getline line < block) > 0) print line
+            close(block)
+            next
+        }
+        { print }
+    ' "$template" > "$OUT/initramfs/init"
+else
+    grep -v -x -F "$marker" "$template" > "$OUT/initramfs/init"
+fi
+if grep -x -F -q "$marker" "$OUT/initramfs/init"; then
+    echo "console marker left in generated init" >&2
+    exit 1
+fi
+sh -n "$OUT/initramfs/init"
+
+list_work=$(mktemp)
+sed "s|@IMAGE@|${IMAGE_REL}|g; s|@FRAME@|out/frame|g" \
+    "$ROOT/image/initramfs/list.txt.in" > "$list_work"
+if [ "$PF_DEV_CONSOLE" = 1 ]; then
+    echo '# dev console ttyGS0 getty' >> "$list_work"
+fi
+grep -v '^$' "$list_work" | LC_ALL=C sort > "$OUT/initramfs/list.txt"
+rm -f "$list_work"
+if grep -E '\.fw|8800|aic_userconfig|/silead/|\.ko( |$)' "$OUT/initramfs/list.txt"; then
+    echo "firmware path in cpio list" >&2
+    exit 1
+fi
+
+cat > "$OUT/initramfs/pf1007-build" << EOF
+PF_NO_FIRMWARE=$PF_NO_FIRMWARE
+PF_DEV_CONSOLE=$PF_DEV_CONSOLE
+PF_BUILD_SHA=$PF_BUILD_SHA
+SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH
+EOF
+cp -f "$OUT/initramfs/pf1007-build" "$OUT/p1/BUILDINFO"
+echo "generated $OUT/initramfs/init"
