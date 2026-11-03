@@ -3,9 +3,13 @@
 # i2ctransfer, iw, wpa_supplicant, and wpa_cli are separate binaries.
 # install-timeset.sh also calls getent, which is not a busybox applet and is
 # not installed; pf-standalone.sh applies the timeset mode itself.
+# Optional argument: config path. Default is the committed file.
+# Nothing under image/ or tools/frame calls telnetd, httpd, ftpd, tftpd, tftp,
+# inetd, nc, tcpsvd, udpsvd, login, or sulogin. The dev console is getty -n -l
+# /bin/sh, so login stays off. su and getty stay on.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
-cfg=$ROOT/image/initramfs/busybox.config
+cfg=${1:-$ROOT/image/initramfs/busybox.config}
 need='CONFIG_STATIC CONFIG_STATIC_LIBGCC CONFIG_USE_BB_PWD_GRP CONFIG_ASH CONFIG_SH_IS_ASH
 CONFIG_MOUNT CONFIG_UMOUNT CONFIG_GREP CONFIG_SED CONFIG_AWK CONFIG_CUT CONFIG_TR CONFIG_WC
 CONFIG_HEAD CONFIG_FEATURE_FANCY_HEAD CONFIG_TAIL CONFIG_CAT CONFIG_LS CONFIG_MKDIR CONFIG_RM
@@ -16,6 +20,13 @@ CONFIG_ENV CONFIG_PIDOF CONFIG_KILL CONFIG_SU CONFIG_TIMEOUT CONFIG_SHA256SUM CO
 CONFIG_UNAME CONFIG_DMESG CONFIG_DEVMEM CONFIG_INSMOD CONFIG_IP CONFIG_FEATURE_IP_ADDRESS
 CONFIG_FEATURE_IP_LINK CONFIG_FEATURE_IP_ROUTE CONFIG_UDHCPC CONFIG_REBOOT CONFIG_POWEROFF
 CONFIG_GETTY CONFIG_SETSID CONFIG_TOUCH CONFIG_TEST CONFIG_FALSE CONFIG_INSTALL'
+# Network servers and login. Each one is off in the committed config.
+deny='CONFIG_TELNETD CONFIG_HTTPD CONFIG_FTPD CONFIG_TFTPD CONFIG_INETD
+CONFIG_NC_SERVER CONFIG_NC_EXTRA CONFIG_TCPSVD CONFIG_UDPSVD CONFIG_LOGIN
+CONFIG_SULOGIN CONFIG_FAKEIDENTD CONFIG_DNSD CONFIG_UDHCPD CONFIG_DHCPRELAY
+CONFIG_SSL_CLIENT CONFIG_NTPD_SERVER CONFIG_FEATURE_NTPD_SERVER CONFIG_RSHD
+CONFIG_SENDMAIL CONFIG_POPMAILDIR CONFIG_REFORMIME CONFIG_SMEMCAP
+CONFIG_FEATURE_TELNETD_STANDALONE CONFIG_FEATURE_HTTPD_CGI'
 missing=0
 for sym in $need; do
     if ! grep -q "^${sym}=y$" "$cfg"; then
@@ -23,6 +34,14 @@ for sym in $need; do
         missing=1
     fi
 done
+# mutation-anchor: applet-deny
+for sym in $deny; do
+    if grep -q "^${sym}=y$" "$cfg"; then
+        echo "busybox config enables $sym" >&2
+        missing=1
+    fi
+done
+# mutation-anchor: applet-deny-end
 if [ "$missing" != 0 ]; then
     exit 1
 fi
