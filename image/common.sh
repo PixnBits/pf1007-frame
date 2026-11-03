@@ -5,6 +5,8 @@ set -eu
 
 : "${ROOT:?ROOT is not set}"
 cd "$ROOT"
+# shellcheck disable=SC1091
+. "$ROOT/image/gates.sh"
 
 # Release builds ship no vendor firmware. Unset means 1. Any other value is refused.
 case "${PF_NO_FIRMWARE:-1}" in
@@ -117,8 +119,9 @@ extract_src() {
     name=$1
     dest=$2
     shift 2
-    sum=$(awk -v n="$name" '$1 == n { print $3; exit }' "$ROOT/image/sources.lock")
-    url=$(awk -v n="$name" '$1 == n { print $2; exit }' "$ROOT/image/sources.lock")
+    _lock=${PF_SOURCES_LOCK:-$ROOT/image/sources.lock}
+    sum=$(awk -v n="$name" '$1 == n { print $3; exit }' "$_lock")
+    url=$(awk -v n="$name" '$1 == n { print $2; exit }' "$_lock")
     tarball=$PF_SRC_CACHE/$name
     if [ -z "$sum" ] || [ -z "$url" ]; then
         echo "sources.lock has no entry $name" >&2
@@ -129,11 +132,13 @@ extract_src() {
         exit 1
     fi
     got=$(sha256sum "$tarball" | awk '{print $1}')
+    # mutation-anchor: extract-sha
     if [ "$got" != "$sum" ]; then
         echo "sha256 mismatch for cached $name" >&2
         rm -f "$tarball"
         exit 1
     fi
+    # mutation-anchor: extract-sha-end
     # shellcheck disable=SC2086
     # Local name: callers keep their own stamp variable across this call.
     src_stamp=$(cat "$tarball" "$@" | sha256sum | awk '{print $1}')
@@ -175,14 +180,4 @@ apply_patch() {
     fi
 }
 
-# Refuse vendor firmware filenames anywhere under $1 (a directory of build outputs).
-image_assert_no_firmware() {
-    root=$1
-    hits=$(find "$root" -type f \( -name '*.fw' -o -name '*8800*' -o -name '*aic_userconfig*' \) -print 2>/dev/null || true)
-    silead=$(find "$root" -type f -path '*/silead/*' -print 2>/dev/null || true)
-    if [ -n "$hits" ] || [ -n "$silead" ]; then
-        echo "firmware file in $root" >&2
-        printf '%s\n' "$hits" "$silead" >&2
-        exit 1
-    fi
-}
+

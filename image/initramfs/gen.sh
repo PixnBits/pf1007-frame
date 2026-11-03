@@ -64,10 +64,7 @@ if [ "$PF_DEV_CONSOLE" = 1 ]; then
 fi
 grep -v '^$' "$list_work" | LC_ALL=C sort > "$OUT/initramfs/list.txt"
 rm -f "$list_work"
-if grep -E '\.fw|8800|aic_userconfig|/silead/|\.ko( |$)' "$OUT/initramfs/list.txt"; then
-    echo "firmware path in cpio list" >&2
-    exit 1
-fi
+image_assert_no_firmware_list "$OUT/initramfs/list.txt"
 
 cat > "$OUT/initramfs/pf1007-build" << EOF
 PF_NO_FIRMWARE=$PF_NO_FIRMWARE
