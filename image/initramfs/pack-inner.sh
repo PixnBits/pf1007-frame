@@ -6,7 +6,7 @@ umask 022
 GEN=/src/out/build/linux/usr/gen_init_cpio
 GEN_REL=${PF_GEN_REL:-out/image}
 case "$GEN_REL" in
-    out/image | out/image-devconsole) ;;
+    out/image | out/image-devconsole | out/image-devfw | out/image-devconsole-devfw) ;;
     *)
         echo "refuse PF_GEN_REL=$GEN_REL" >&2
         exit 1

@@ -66,6 +66,23 @@ one() {
     rm -rf "$work"
 }
 
+run_fw() {
+    mutation=$1
+    work=$2
+    script=$3
+    set +e
+    out=$("$work/tests/fw/$script" 2>&1)
+    rc=$?
+    set -e
+    if [ "$rc" -ne 0 ]; then
+        report "$mutation" "$script" caught
+    else
+        report "$mutation" "$script" survived
+        printf '%s\n' "$out" >&2
+    fi
+    rm -rf "$work"
+}
+
 printf '%s\n' 'mutation | failing test name(s) | result'
 
 work=$(restore_work)
@@ -139,6 +156,26 @@ work=$(restore_work)
 sed -i '/# mutation-anchor: aic8800-archive-sha$/,/# mutation-anchor: aic8800-archive-sha-end$/d' \
     "$work/image/fetch.sh"
 one aic8800-archive-sha "$work"
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: release-manifest-name$/,/# mutation-anchor: release-manifest-name-end$/d' \
+    "$work/image/gates.sh"
+run_fw release-manifest-name "$work" test_release_has_no_firmware.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: release-manifest-hash$/,/# mutation-anchor: release-manifest-hash-end$/d' \
+    "$work/image/gates.sh"
+run_fw release-manifest-hash "$work" test_release_has_no_firmware.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: fw-mode-exclusive$/,/# mutation-anchor: fw-mode-exclusive-end$/d' \
+    "$work/image/common.sh" "$work/Makefile"
+run_fw fw-mode-exclusive "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: devfw-gen-out$/,/# mutation-anchor: devfw-gen-out-end$/d' \
+    "$work/image/common.sh" "$work/Makefile"
+run_fw devfw-gen-out "$work" test_firmware_modes.sh
 
 rm -f "$snap"
 exit "$survived"

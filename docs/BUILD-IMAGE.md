@@ -26,15 +26,16 @@ release path.
 
 | Name | Meaning |
 |---|---|
-| `PF_NO_FIRMWARE` | Must be `1`. Unset means `1`. Release builds contain no vendor firmware. |
+| `PF_NO_FIRMWARE` | Must be `1` when set. Unset means `1`. Release builds contain no vendor firmware. |
 | `PF_DEV_CONSOLE` | Pass `1` on the make command line to add the USB serial root shell. That build is not for release and writes `out/image-devconsole/`. Unset or `0` leaves the shell out and writes `out/image/`. An environment setting of `1` is refused. |
 | `PF_SILEAD` | `y` (default) or `m`. `m` is the module setting for a later installer. |
 | `PF_SRC_CACHE` | Download cache. Default `out/src-cache`. |
 | `SOURCE_DATE_EPOCH` | Timestamp for the kernel, cpio, and images. Default is the last commit time. |
+| `PF_FIRMWARE_DIR` | Absolute path of caller-supplied firmware for a developer image. Unset is the release build. Output goes to `out/image-devfw/`, or `out/image-devconsole-devfw/` when `PF_DEV_CONSOLE=1`. It cannot be combined with `PF_NO_FIRMWARE`. See `docs/FIRMWARE.md`. |
 
-Firmware is installed on the frame by the first-boot installer (#63). A later
-dev-only switch (#61) can point at a firmware directory. This build never
-embeds those files.
+Firmware is installed on the frame by the first-boot installer (issue 63).
+A release image does not embed those files. A dev firmware image is not for
+publication.
 
 ## What is pinned
 
@@ -102,5 +103,6 @@ in its UTS version and pins `KBUILD_BUILD_VERSION` at 1, so a later relink
 stays `#1`. U-Boot stores the same instant, and BusyBox stores it in
 `AUTOCONF_TIMESTAMP`. The FEL stub embeds no clock and is rebuilt every time.
 Initramfs packing and p1 assembly run on every `make image-boot`; packing
-records `PF_BUILD_SHA`, `PF_DEV_CONSOLE`, and `SOURCE_DATE_EPOCH` in
-`pf1007-build`.
+records `PF_NO_FIRMWARE`, `PF_DEV_CONSOLE`, `PF_BUILD_SHA`, and
+`SOURCE_DATE_EPOCH` in `pf1007-build`. A dev firmware build records
+`PF_NO_FIRMWARE=0` and `PF_FIRMWARE=dev-supplied` there as well.

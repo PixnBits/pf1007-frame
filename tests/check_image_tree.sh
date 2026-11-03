@@ -9,9 +9,10 @@ if [ -n "$found" ]; then
     exit 1
 fi
 if grep -RInE '/home/|psk=|wpa_passphrase|([0-9a-f]{2}:){5}[0-9a-f]{2}' \
-    image docker docs/BUILD-IMAGE.md docs/THIRD-PARTY.md \
+    image docker docs/BUILD-IMAGE.md docs/FIRMWARE.md docs/THIRD-PARTY.md \
     docs/plans/2026-11-03-0002-feat-image-build-inputs-plan.md \
-    docs/plans/2026-11-03-0301-feat-aic8800-submodule-plan.md; then
+    docs/plans/2026-11-03-0301-feat-aic8800-submodule-plan.md \
+    tools/fw tools/dev tests/fw; then
     echo "secret or host-path pattern in image inputs" >&2
     exit 1
 fi

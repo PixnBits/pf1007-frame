@@ -23,7 +23,7 @@ if [ "${1:-}" = "--inner" ]; then
     fi
     rel_gen=${PF_GEN_REL:-out/image}
     case "$rel_gen" in
-        out/image | out/image-devconsole) ;;
+        out/image | out/image-devconsole | out/image-devfw | out/image-devconsole-devfw) ;;
         *)
             echo "refuse PF_GEN_REL=$rel_gen" >&2
             exit 1
@@ -69,11 +69,7 @@ fi
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 # shellcheck disable=SC1091
 . "$ROOT/image/common.sh"
-if [ "$PF_DEV_CONSOLE" = 1 ]; then
-    default_img=$ROOT/out/image-devconsole/pf1007-sd.img
-else
-    default_img=$ROOT/out/image/pf1007-sd.img
-fi
+default_img=$PF_GEN_OUT/pf1007-sd.img
 target=${1:-$default_img}
 if [ "$PF_DEV_CONSOLE" = 1 ] && [ "$target" = "$ROOT/out/image/pf1007-sd.img" ]; then
     echo "dev console image must not be written to out/image/pf1007-sd.img" >&2
@@ -81,6 +77,18 @@ if [ "$PF_DEV_CONSOLE" = 1 ] && [ "$target" = "$ROOT/out/image/pf1007-sd.img" ];
 fi
 if [ "$PF_DEV_CONSOLE" != 1 ] && [ "$target" = "$ROOT/out/image-devconsole/pf1007-sd.img" ]; then
     echo "release image must not be written to out/image-devconsole/pf1007-sd.img" >&2
+    exit 1
+fi
+if [ -n "${PF_FIRMWARE_DIR:-}" ] && [ "$target" = "$ROOT/out/image/pf1007-sd.img" ]; then
+    echo "dev firmware image must not be written to out/image/pf1007-sd.img" >&2
+    exit 1
+fi
+if [ -z "${PF_FIRMWARE_DIR:-}" ] && [ "$target" = "$ROOT/out/image-devfw/pf1007-sd.img" ]; then
+    echo "release image must not be written to out/image-devfw/pf1007-sd.img" >&2
+    exit 1
+fi
+if [ -z "${PF_FIRMWARE_DIR:-}" ] && [ "$target" = "$ROOT/out/image-devconsole-devfw/pf1007-sd.img" ]; then
+    echo "release image must not be written to out/image-devconsole-devfw/pf1007-sd.img" >&2
     exit 1
 fi
 case "$target" in
@@ -137,4 +145,7 @@ image_docker sh image/mk-sd-image.sh --inner "$rel"
 echo "image-sd ok"
 if [ "$PF_DEV_CONSOLE" = 1 ]; then
     image_dev_console_banner
+fi
+if [ -n "${PF_FIRMWARE_DIR:-}" ]; then
+    image_firmware_banner
 fi

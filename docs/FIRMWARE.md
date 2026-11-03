@@ -1,0 +1,56 @@
+# Firmware
+
+Release images do not ship vendor Wi-Fi or touch firmware. Those files stay
+off the image. The first-boot installer (issue 63) places them on the frame.
+End users do not download firmware and do not run a host tool.
+
+## Developer images
+
+`tools/dev/extract-firmware.sh` reads a raw image, a gzip backup plus
+`MANIFEST.txt`, or a directory. It refuses a block device, a character
+device, and any `/dev` path, and it does not write the source. The header in
+that script says the installer does this on the frame for end users.
+
+`MANIFEST.txt` for a gzip backup is one line: the sha256 of the gzip file,
+two spaces, and the gzip basename.
+
+Pass the output directory as `PF_FIRMWARE_DIR` (an absolute path). The build
+checks it with `tools/fw/check-firmware.sh`, copies the manifest-named files
+to `p1/firmware/` (keeping a `silead/` subdirectory), and writes
+`PF_NO_FIRMWARE=0` and `PF_FIRMWARE=dev-supplied` into `BUILDINFO`. Release
+`BUILDINFO` does not gain that firmware line. The boot-partition step
+rebuilds `p1/` and copies those files again, so the SD image keeps them.
+
+Dev firmware output is `out/image-devfw/`, or `out/image-devconsole-devfw/`
+when the dev console is also on. `out/image/` stays a release tree. The build
+prints:
+
+```
+DEV FIRMWARE BUILD: contains vendor firmware. Never publish.
+```
+
+`PF_FIRMWARE_DIR` together with an explicit `PF_NO_FIRMWARE` is an error.
+Unset `PF_NO_FIRMWARE` still means a release build. Any other value is refused.
+
+`script.bin` is read from the bootloader FAT filesystem with `fwtool fat`.
+mtools and mcopy are not used.
+
+## Checks
+
+`image/firmware.sha256` lists known file hashes. A name may have more than
+one hash. `tools/fw/check-firmware.sh` applies the same rules the installer
+will use:
+
+| Case | Result |
+|---|---|
+| Hash matches | silent, exit 0 |
+| Name known, hash unknown | `WARNING: unknown firmware hash <file> <sha256>; continuing`, exit 0, recorded in the report |
+| Required Wi-Fi file missing | dev build fails |
+| Touch file `silead/gsl_m86_hd.fw` missing | `WARNING: missing touch firmware silead/gsl_m86_hd.fw; continuing`, exit 0 |
+
+`PF_FIRMWARE_MANIFEST`, when set, replaces the default manifest path.
+
+The cpio list never carries vendor firmware. In a dev image, only
+`p1/firmware/` under that image's output directory may hold it. A release
+tree also rejects a `p1/firmware` directory and any file whose name or sha256
+appears in the manifest.

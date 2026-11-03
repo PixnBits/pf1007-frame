@@ -13,15 +13,19 @@ case "$OUT" in
     *) IMAGE_REL=$OUT ;;
 esac
 # Shared binaries stay under out/image. The dev-console init and BUILDINFO
-# are the files gen.sh writes, so only those host paths move. Any other
+# are the files gen.sh writes, so only those host paths move. Dev firmware
+# output is the same: kernel and modules stay in out/image. Any other
 # output directory, including the release default, keeps one prefix.
-if [ "$OUT" = "$ROOT/out/image-devconsole" ]; then
-    BIN_REL=out/image
-    GEN_REL=out/image-devconsole
-else
-    BIN_REL=$IMAGE_REL
-    GEN_REL=$IMAGE_REL
-fi
+case "$OUT" in
+    "$ROOT/out/image-devconsole" | "$ROOT/out/image-devfw" | "$ROOT/out/image-devconsole-devfw")
+        BIN_REL=out/image
+        GEN_REL=${OUT#"$ROOT"/}
+        ;;
+    *)
+        BIN_REL=$IMAGE_REL
+        GEN_REL=$IMAGE_REL
+        ;;
+esac
 
 template=$ROOT/image/initramfs/init
 marker='#@@PF_DEV_CONSOLE@@'
@@ -84,11 +88,24 @@ fi
 # mutation-anchor: gen-cpio-check-end
 image_assert_no_firmware_list "$OUT/initramfs/list.txt"
 
-cat > "$OUT/initramfs/pf1007-build" << EOF
+image_install_dev_firmware "$OUT"
+
+if [ -n "${PF_FIRMWARE_DIR:-}" ]; then
+    cat > "$OUT/initramfs/pf1007-build" << EOF
+PF_NO_FIRMWARE=0
+PF_DEV_CONSOLE=$PF_DEV_CONSOLE
+PF_BUILD_SHA=$PF_BUILD_SHA
+SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH
+PF_FIRMWARE=dev-supplied
+EOF
+else
+    cat > "$OUT/initramfs/pf1007-build" << EOF
 PF_NO_FIRMWARE=$PF_NO_FIRMWARE
 PF_DEV_CONSOLE=$PF_DEV_CONSOLE
 PF_BUILD_SHA=$PF_BUILD_SHA
 SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH
 EOF
+    image_assert_release_manifest "$OUT"
+fi
 cp -f "$OUT/initramfs/pf1007-build" "$OUT/p1/BUILDINFO"
 echo "generated $OUT/initramfs/init"

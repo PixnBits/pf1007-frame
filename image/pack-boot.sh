@@ -33,6 +33,7 @@ cp -f "$BIN/fel-sdboot.sunxi" "$OUT/p1/pfboot/fel-sdboot.sunxi"
 cp -f "$BIN/u-boot-sunxi-with-spl.bin" "$OUT/p1/pfboot/u-boot-sunxi-with-spl.bin"
 cp -f "$ROOT/image/boot/boot.cmd" "$OUT/p1/pfboot/boot.cmd"
 cp -f "$OUT/initramfs/pf1007-build" "$OUT/p1/BUILDINFO"
+image_install_dev_firmware "$OUT"
 (
     cd "$OUT/p1"
     find . -type f ! -name SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS
@@ -42,7 +43,16 @@ if [ "$OUT" != "$BIN" ]; then
     image_assert_no_firmware "$OUT" 0
 fi
 image_assert_no_firmware_list "$OUT/initramfs/list.txt"
+if [ -z "${PF_FIRMWARE_DIR:-}" ]; then
+    image_assert_release_manifest "$OUT"
+    if [ "$OUT" != "$BIN" ]; then
+        image_assert_release_manifest "$BIN"
+    fi
+fi
 echo "image-boot p1 ready"
 if [ "$PF_DEV_CONSOLE" = 1 ]; then
     image_dev_console_banner
+fi
+if [ -n "${PF_FIRMWARE_DIR:-}" ]; then
+    image_firmware_banner
 fi

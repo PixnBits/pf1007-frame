@@ -97,6 +97,13 @@ _image_assert_no_firmware() {
         [ -n "$_fw_path" ] || continue
         _fw_rel=${_fw_path#"$_fw_root"/}
         [ "$_fw_path" != "$_fw_root" ] && [ -n "$_fw_rel" ] || continue
+        # Dev mode may store caller-supplied firmware only under this output's
+        # p1/firmware. Release mode leaves PF_FIRMWARE_DIR empty, so this is a no-op.
+        if [ -n "${PF_FIRMWARE_DIR:-}" ] && [ "$_fw_root" = "${PF_GEN_OUT:-}" ]; then
+            case "$_fw_rel" in
+                p1/firmware | p1/firmware/*) continue ;;
+            esac
+        fi
         if image_firmware_path_forbidden "$_fw_rel"; then
             echo "firmware path /$_fw_rel" >&2
             rm -f "$_fw_paths"
@@ -160,4 +167,94 @@ image_cpio_forbidden_lines() {
     rm -f "$_cpio_tmp"
     return 0
     # mutation-anchor: cpio-forbidden-end
+}
+
+# Names from the manifest, or a basename of one of those names.
+_image_release_manifest_names() {
+    _rn_root=$1
+    _rn_man=$2
+    _rn_list=$(mktemp)
+    find -P "$_rn_root" -type f -print > "$_rn_list"
+    if [ -f "$_rn_root/initramfs/list.txt" ]; then
+        awk '
+            $0 ~ /^#/ || NF < 2 { next }
+            { print $2; if (NF >= 3) print $3 }
+        ' "$_rn_root/initramfs/list.txt" >> "$_rn_list"
+    fi
+    while IFS= read -r _rn_path; do
+        [ -n "$_rn_path" ] || continue
+        case "$_rn_path" in
+            "$_rn_root"/*) _rn_rel=${_rn_path#"$_rn_root"/} ;;
+            *) _rn_rel=$_rn_path ;;
+        esac
+        _rn_base=${_rn_rel##*/}
+        if awk -v p="$_rn_rel" -v b="$_rn_base" '
+            $1 ~ /^[0-9a-f]{64}$/ && NF >= 2 {
+                name = $2
+                base = name
+                sub(/.*\//, "", base)
+                if (name == p || base == b) found = 1
+            }
+            END { exit found ? 0 : 1 }
+        ' "$_rn_man"; then
+            echo "firmware manifest name $_rn_rel" >&2
+            rm -f "$_rn_list"
+            return 1
+        fi
+    done < "$_rn_list"
+    rm -f "$_rn_list"
+    return 0
+}
+
+# Any file whose sha256 appears in the manifest.
+_image_release_manifest_hashes() {
+    _rh_root=$1
+    _rh_man=$2
+    _rh_list=$(mktemp)
+    find -P "$_rh_root" -type f -print > "$_rh_list"
+    while IFS= read -r _rh_path; do
+        [ -n "$_rh_path" ] || continue
+        [ -f "$_rh_path" ] || continue
+        _rh_hash=$(sha256sum "$_rh_path" | awk '{ print $1 }')
+        if awk -v h="$_rh_hash" '
+            $1 ~ /^[0-9a-f]{64}$/ && $1 == h { found = 1 }
+            END { exit found ? 0 : 1 }
+        ' "$_rh_man"; then
+            echo "firmware manifest hash $_rh_path" >&2
+            rm -f "$_rh_list"
+            return 1
+        fi
+    done < "$_rh_list"
+    rm -f "$_rh_list"
+    return 0
+}
+
+# Release trees reject manifest names, manifest hashes, and p1/firmware.
+# $1 root, $2 optional manifest (default image/firmware.sha256).
+image_assert_release_manifest() {
+    _rel_root=$1
+    _rel_manifest=${2:-$ROOT/image/firmware.sha256}
+    if [ ! -d "$_rel_root" ]; then
+        echo "not a directory: $_rel_root" >&2
+        return 1
+    fi
+    if [ ! -f "$_rel_manifest" ]; then
+        echo "missing $_rel_manifest" >&2
+        return 1
+    fi
+    # mutation-anchor: release-manifest-name
+    if ! _image_release_manifest_names "$_rel_root" "$_rel_manifest"; then
+        return 1
+    fi
+    # mutation-anchor: release-manifest-name-end
+    # mutation-anchor: release-manifest-hash
+    if ! _image_release_manifest_hashes "$_rel_root" "$_rel_manifest"; then
+        return 1
+    fi
+    # mutation-anchor: release-manifest-hash-end
+    if [ -d "$_rel_root/p1/firmware" ]; then
+        echo "firmware directory $_rel_root/p1/firmware" >&2
+        return 1
+    fi
+    return 0
 }

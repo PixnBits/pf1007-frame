@@ -142,6 +142,8 @@ MBEDTLS_ARM_LIBS := out/mbedtls/armhf/lib/libmbedtls.a \
 REPRO_CFLAGS := -ffile-prefix-map=$(CURDIR)=. -fdebug-prefix-map=$(CURDIR)=. -fno-record-gcc-switches \
 	-frandom-seed=pf1007
 REPRO_LDFLAGS := -Wl,--build-id=none
+FWTOOL_SRCS := tools/fw/fwtool.c tools/fw/fwutil.c tools/fw/mbr.c tools/fw/fat.c \
+	tools/fw/script_bin.c tools/fw/extract_gsl.c
 FRAME_DOCKERFILE := docker/frame.Dockerfile
 SIM_DOCKERFILE := docker/sim.Dockerfile
 # Both images build from public inputs only: debian:bookworm pinned by digest
@@ -176,7 +178,8 @@ $(NATIVE_JPEG):
 test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/bin/pf1007-tsan \
 		out/bin/pf1007-frame-host out/bin/pf1007-timeset out/bin/pf1007-timeset-prod \
 		out/bin/pf1007-screens out/bin/pf1007-asan out/bin/pf1007-flow \
-		out/fit-photos/A.land.rgb out/obj/stub/backend_stub.o out/obj/mbedtls-client-check.o
+		out/fit-photos/A.land.rgb out/obj/stub/backend_stub.o out/obj/mbedtls-client-check.o \
+		out/host/fwtool
 	@mkdir -p out
 	@sh tests/tmp_leak_scan.sh > out/tmp-before.txt
 	./out/bin/pf1007-test
@@ -223,6 +226,10 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/check_wifi_modules.sh
 	./tests/check_aic8800_patches.sh
 	./tests/check_image_kernel_config.sh
+	./tests/fw/test_fwtool.sh
+	./tests/fw/test_dev_extract.sh
+	./tests/fw/test_release_has_no_firmware.sh
+	./tests/fw/test_firmware_modes.sh
 	$(MAKE) frame-hook-check
 
 asan-test: out/bin/pf1007-asan out/bin/pf1007-timeset out/bin/pf1007-timeset-prod out/test-photos/wide.jpg
@@ -635,7 +642,18 @@ out/obj/flow/%.o: %.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
 frame-repro:
 	./tools/check_repro.sh
 
-frame-inner: out/frame/pf1007-ui out/frame/lib/pf1007/pf1007-timeset out/frame/pf1007-prescale
+frame-inner: out/frame/pf1007-ui out/frame/lib/pf1007/pf1007-timeset out/frame/pf1007-prescale \
+	out/frame/fwtool
+
+out/host/fwtool: $(FWTOOL_SRCS) tools/fw/fw.h
+	@mkdir -p $(dir $@)
+	$(CC) -std=c11 -Wall -Wextra -Werror -O2 -Itools/fw -o $@ $(FWTOOL_SRCS)
+
+out/frame/fwtool: $(FWTOOL_SRCS) tools/fw/fw.h
+	@mkdir -p $(dir $@)
+	$(CC) -static $(REPRO_CFLAGS) $(REPRO_LDFLAGS) $(FRAME_TIME_CFLAGS) -std=c11 -Wall -Wextra -Werror -Os \
+		-D_GNU_SOURCE -Itools/fw -o $@ $(FWTOOL_SRCS)
+	chmod 0755 $@
 
 # Static armhf prescaler. No PF_BUILD_SHA and no SOURCE_DATE_EPOCH: those would
 # change the hash. The parent sets the address cap, nice, and affinity.
@@ -755,12 +773,30 @@ ifeq ($(PF_DEV_CONSOLE),1)
 PF_DEV_CONSOLE_CONFIRM := 1
 endif
 endif
+# mutation-anchor: fw-mode-exclusive
+ifneq ($(origin PF_NO_FIRMWARE),undefined)
+ifneq ($(strip $(PF_FIRMWARE_DIR)),)
+$(error PF_FIRMWARE_DIR and PF_NO_FIRMWARE cannot be set together)
+endif
+endif
+# mutation-anchor: fw-mode-exclusive-end
+# mutation-anchor: devfw-gen-out
+ifneq ($(strip $(PF_FIRMWARE_DIR)),)
+ifeq ($(origin PF_GEN_OUT),undefined)
+ifeq ($(PF_DEV_CONSOLE),1)
+PF_GEN_OUT := $(CURDIR)/out/image-devconsole-devfw
+else
+PF_GEN_OUT := $(CURDIR)/out/image-devfw
+endif
+endif
+endif
+# mutation-anchor: devfw-gen-out-end
 ifeq ($(PF_DEV_CONSOLE),1)
 PF_GEN_OUT ?= $(CURDIR)/out/image-devconsole
 else
 PF_GEN_OUT ?= $(CURDIR)/out/image
 endif
-IMAGE_SH_ENV = PF_DEV_CONSOLE='$(PF_DEV_CONSOLE)' PF_DEV_CONSOLE_CONFIRM='$(PF_DEV_CONSOLE_CONFIRM)' PF_GEN_OUT='$(PF_GEN_OUT)'
+IMAGE_SH_ENV = PF_DEV_CONSOLE='$(PF_DEV_CONSOLE)' PF_DEV_CONSOLE_CONFIRM='$(PF_DEV_CONSOLE_CONFIRM)' PF_GEN_OUT='$(PF_GEN_OUT)' PF_FIRMWARE_DIR='$(PF_FIRMWARE_DIR)'
 pf_dev_console_banner = printf '%s\n' '' '========' 'DEV CONSOLE BUILD: root shell on USB serial. Not for release.' '========' '' >&2
 
 image-toolchain:

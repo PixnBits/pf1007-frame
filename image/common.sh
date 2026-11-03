@@ -9,13 +9,33 @@ cd "$ROOT"
 . "$ROOT/image/gates.sh"
 
 # Release builds ship no vendor firmware. Unset means 1. Any other value is refused.
-case "${PF_NO_FIRMWARE:-1}" in
-    1) PF_NO_FIRMWARE=1 ;;
-    *)
-        echo "PF_NO_FIRMWARE=1 is the only mode" >&2
-        exit 1
-        ;;
-esac
+# PF_FIRMWARE_DIR selects a dev build and cannot be combined with an explicit
+# PF_NO_FIRMWARE. The shell value stays 1 so the existing gates still run.
+# BUILDINFO records 0 only for that dev build.
+# mutation-anchor: fw-mode-exclusive
+if [ -n "${PF_FIRMWARE_DIR:-}" ] && [ "${PF_NO_FIRMWARE+x}" = x ]; then
+    echo "PF_FIRMWARE_DIR and PF_NO_FIRMWARE cannot be set together" >&2
+    exit 1
+fi
+# mutation-anchor: fw-mode-exclusive-end
+if [ -n "${PF_FIRMWARE_DIR:-}" ]; then
+    case "$PF_FIRMWARE_DIR" in
+        /*) ;;
+        *)
+            echo "PF_FIRMWARE_DIR must be an absolute path" >&2
+            exit 1
+            ;;
+    esac
+    PF_NO_FIRMWARE=1
+else
+    case "${PF_NO_FIRMWARE:-1}" in
+        1) PF_NO_FIRMWARE=1 ;;
+        *)
+            echo "PF_NO_FIRMWARE=1 is the only mode" >&2
+            exit 1
+            ;;
+    esac
+fi
 export PF_NO_FIRMWARE
 
 # USB serial root shell. Unset means 0. The generated init has no getty then.
@@ -64,7 +84,21 @@ export PF_BUILD_SHA
 PF_SRC_CACHE=${PF_SRC_CACHE:-$ROOT/out/src-cache}
 # Release files stay in out/image. A dev-console build uses a sibling directory
 # so its init, uInitrd, and SD image cannot replace the release artifacts.
-# Callers may set PF_GEN_OUT (tests use a temp directory).
+# A dev firmware build uses out/image-devfw, or out/image-devconsole-devfw when
+# the dev console is also on. Callers may set PF_GEN_OUT (tests use a temp directory).
+pf_gen_caller_set=0
+if [ -n "${PF_GEN_OUT:-}" ]; then
+    pf_gen_caller_set=1
+fi
+# mutation-anchor: devfw-gen-out
+if [ "$pf_gen_caller_set" = 0 ] && [ -n "${PF_FIRMWARE_DIR:-}" ]; then
+    if [ "$PF_DEV_CONSOLE" = 1 ]; then
+        PF_GEN_OUT=$ROOT/out/image-devconsole-devfw
+    else
+        PF_GEN_OUT=$ROOT/out/image-devfw
+    fi
+fi
+# mutation-anchor: devfw-gen-out-end
 if [ -n "${PF_GEN_OUT:-}" ]; then
     :
 elif [ "$PF_DEV_CONSOLE" = 1 ]; then
@@ -78,6 +112,22 @@ if [ "$PF_DEV_CONSOLE" = 1 ] && [ "$PF_GEN_OUT" = "$ROOT/out/image" ]; then
 fi
 if [ "$PF_DEV_CONSOLE" != 1 ] && [ "$PF_GEN_OUT" = "$ROOT/out/image-devconsole" ]; then
     echo "release build must not write out/image-devconsole" >&2
+    exit 1
+fi
+if [ -n "${PF_FIRMWARE_DIR:-}" ] && [ "$PF_GEN_OUT" = "$ROOT/out/image" ]; then
+    echo "dev firmware build must not write out/image" >&2
+    exit 1
+fi
+if [ -n "${PF_FIRMWARE_DIR:-}" ] && [ "$PF_GEN_OUT" = "$ROOT/out/image-devconsole" ]; then
+    echo "dev firmware build must not write out/image-devconsole" >&2
+    exit 1
+fi
+if [ -z "${PF_FIRMWARE_DIR:-}" ] && [ "$PF_GEN_OUT" = "$ROOT/out/image-devfw" ]; then
+    echo "release build must not write out/image-devfw" >&2
+    exit 1
+fi
+if [ -z "${PF_FIRMWARE_DIR:-}" ] && [ "$PF_GEN_OUT" = "$ROOT/out/image-devconsole-devfw" ]; then
+    echo "release build must not write out/image-devconsole-devfw" >&2
     exit 1
 fi
 case "$PF_GEN_OUT" in
@@ -96,6 +146,45 @@ image_dev_console_banner() {
 }
 if [ "$PF_DEV_CONSOLE" = 1 ]; then
     image_dev_console_banner
+fi
+
+image_firmware_banner() {
+    printf '%s\n' \
+        '' \
+        '========' \
+        'DEV FIRMWARE BUILD: contains vendor firmware. Never publish.' \
+        '========' \
+        '' >&2
+}
+
+# Copy manifest-named files into $1/p1/firmware. No-op unless PF_FIRMWARE_DIR
+# is set. pack-boot.sh rebuilds p1 from scratch, so it must call this again
+# after that rebuild or the SD image drops the files gen.sh already staged.
+image_install_dev_firmware() {
+    _idf_out=$1
+    if [ -z "${PF_FIRMWARE_DIR:-}" ]; then
+        return 0
+    fi
+    "$ROOT/tools/fw/check-firmware.sh" "$PF_FIRMWARE_DIR" "$_idf_out/firmware-report.txt"
+    _idf_names=$(awk 'NF >= 2 && $1 ~ /^[0-9a-f]{64}$/ && !seen[$2]++ { print $2 }' \
+        "$ROOT/image/firmware.sha256")
+    for _idf_name in $_idf_names; do
+        case "$_idf_name" in
+            /* | *..*)
+                echo "bad firmware name $_idf_name" >&2
+                return 1
+                ;;
+        esac
+        _idf_src=$PF_FIRMWARE_DIR/$_idf_name
+        if [ -f "$_idf_src" ]; then
+            _idf_dest=$_idf_out/p1/firmware/$_idf_name
+            mkdir -p "${_idf_dest%/*}"
+            cp "$_idf_src" "$_idf_dest"
+        fi
+    done
+}
+if [ -n "${PF_FIRMWARE_DIR:-}" ]; then
+    image_firmware_banner
 fi
 
 KBUILD_BUILD_TIMESTAMP=$(date -u -d "@$SOURCE_DATE_EPOCH" '+%Y-%m-%d %H:%M:%S')
