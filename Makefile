@@ -160,7 +160,7 @@ TMP_WRAP := -Wl,--wrap=mkdtemp -Wl,--wrap=mkstemp -Wl,--wrap=mkostemp \
 	-Wl,--wrap=mkstemps -Wl,--wrap=mkostemps -Wl,--wrap=fopen \
 	-Wl,--wrap=mkdir -Wl,--wrap=creat
 
-.PHONY: all test screenshots screens diff sim sim-build sim-native sim-docker sim-inner frame frame-inner frame-repro frame-dev frame-dev-inner frame-hook-check fonts asan-test jpeg-neon-check print-frame-srcs dev image-toolchain image-kernel image-uboot image-felstub image-userspace image-initramfs image-boot image-sd
+.PHONY: all test screenshots screens diff sim sim-build sim-native sim-docker sim-inner frame frame-inner frame-repro frame-dev frame-dev-inner frame-hook-check fonts asan-test jpeg-neon-check print-frame-srcs dev image-toolchain image-kernel image-uboot image-felstub image-userspace image-initramfs image-boot image-sd image-gate-mutations
 
 # Host binary with the dev input hook. Not installed by `make frame`.
 dev: out/bin/pf1007-flow
@@ -211,6 +211,14 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/check_visual_allow.sh
 	./tests/check_image_console.sh
 	./tests/check_image_applets.sh
+	./tests/check_image_gates.sh
+	@tmp=$$(mktemp); \
+	sed 's/^# CONFIG_TELNETD is not set$$/CONFIG_TELNETD=y/' \
+		image/initramfs/busybox.config > "$$tmp"; \
+	if ./tests/check_image_applets.sh "$$tmp"; then \
+		echo "telnetd deny-list did not fire"; rm -f "$$tmp"; exit 1; \
+	fi; \
+	rm -f "$$tmp"
 	./tests/check_image_tree.sh
 	./tests/check_image_kernel_config.sh
 	$(MAKE) frame-hook-check
@@ -757,6 +765,10 @@ image-boot: image-initramfs
 
 image-sd: image-boot
 	./image/mk-sd-image.sh
+
+# Slower than make test: copies the tree and deletes each gate in turn.
+image-gate-mutations:
+	./tools/check_image_gate_mutations.sh
 
 -include $(TEST_OBJS:.o=.d) $(SCREEN_OBJS:.o=.d) $(SIM_OBJS:.o=.d) $(FRAME_OBJS:.o=.d) $(ASAN_OBJS:.o=.d) \
 	$(FLOW_EXTRA_OBJS:.o=.d) $(FRAME_DEV_OBJS:.o=.d) $(FRAME_HOST_OBJS:.o=.d) \
