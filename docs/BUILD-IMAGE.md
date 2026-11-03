@@ -60,7 +60,8 @@ Incremental builds keep `out/build/linux.built`, `out/build/uboot.built`, and
 `SOURCE_DATE_EPOCH`, the `KBUILD_BUILD_TIMESTAMP` derived from it, and
 `PF_BUILD_SHA`. The kernel stamp also includes `PF_SILEAD`. A new commit time
 or an overridden epoch rebuilds those three. The kernel stores the timestamp
-in its UTS version, U-Boot stores the same instant, and BusyBox stores it in
+in its UTS version and pins `KBUILD_BUILD_VERSION` at 1, so a later relink
+stays `#1`. U-Boot stores the same instant, and BusyBox stores it in
 `AUTOCONF_TIMESTAMP`. The FEL stub embeds no clock and is rebuilt every time.
 Initramfs packing and p1 assembly run on every `make image-boot`; packing
 records `PF_BUILD_SHA`, `PF_DEV_CONSOLE`, and `SOURCE_DATE_EPOCH` in

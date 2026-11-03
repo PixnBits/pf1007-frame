@@ -32,4 +32,14 @@ for script in image/kbuild.sh image/ubuild.sh image/userspace.sh; do
         exit 1
     fi
 done
+for f in image/common.sh image/kbuild-inner.sh; do
+    if ! grep -q 'KBUILD_BUILD_VERSION=1' "$f"; then
+        echo "$f does not pin KBUILD_BUILD_VERSION at 1" >&2
+        exit 1
+    fi
+done
+if ! grep -q -- '-e KBUILD_BUILD_VERSION=' image/common.sh; then
+    echo "image docker env does not pass KBUILD_BUILD_VERSION" >&2
+    exit 1
+fi
 echo "check_image_tree ok"

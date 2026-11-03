@@ -58,6 +58,8 @@ KBUILD_BUILD_TIMESTAMP=$(date -u -d "@$SOURCE_DATE_EPOCH" '+%Y-%m-%d %H:%M:%S')
 export KBUILD_BUILD_TIMESTAMP
 export KBUILD_BUILD_USER=pf1007
 export KBUILD_BUILD_HOST=pf1007
+# scripts/build-version increments on every relink. A clean tree is #1.
+export KBUILD_BUILD_VERSION=1
 export USER=pf1007
 export LOGNAME=pf1007
 
@@ -92,6 +94,7 @@ image_docker() {
         -e KBUILD_BUILD_TIMESTAMP="$KBUILD_BUILD_TIMESTAMP" \
         -e KBUILD_BUILD_USER="$KBUILD_BUILD_USER" \
         -e KBUILD_BUILD_HOST="$KBUILD_BUILD_HOST" \
+        -e KBUILD_BUILD_VERSION="$KBUILD_BUILD_VERSION" \
         -e USER=pf1007 -e LOGNAME=pf1007 \
         -e LC_ALL=C -e TZ=UTC -e HOME=/tmp \
         -e PYTHONHASHSEED=0 -e PYTHONDONTWRITEBYTECODE=1 \

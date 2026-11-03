@@ -12,6 +12,7 @@ export CROSS_COMPILE=arm-linux-gnueabihf-
 export LOCALVERSION=
 export KBUILD_BUILD_USER=pf1007
 export KBUILD_BUILD_HOST=pf1007
+export KBUILD_BUILD_VERSION=1
 export USER=pf1007
 export LOGNAME=pf1007
 KCFLAGS="-ffile-prefix-map=/src=. -fdebug-prefix-map=/src=. -fmacro-prefix-map=/src=. -frandom-seed=pf1007 -fno-record-gcc-switches"
