@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/* AB: Y + touch mapped to the native 800x1280 portrait panel (from AAS calibration).
+ * Raw: X 0..959 along the panel's long axis (decreasing downwards), Y 0..639 along the short axis (decreasing to the right).
+ * touchscreen.c: invert (on raw axes, using size-x/size-y), then swap. Out X = 639 - rawY (0..639 ~ panel x 0..799),
+ * out Y = 959 - rawX (0..959 ~ panel y 0..1279). Check: TL raw (924,599) -> (40,35) ~ panel (50,47); BR (82,29) -> (610,877)
+ * ~ (762,1169); C (476,318) -> (321,483) ~ (401,644). Apps scale by 800/640 and 1280/960. */
+#include "sun8i-a33-pf1007-blindY.dts"
+/ { model = "PF1007 photo frame (A33) BLIND-AB"; };
+&touchscreen {
+	touchscreen-size-x = <960>;
+	touchscreen-size-y = <640>;
+	touchscreen-inverted-x;
+	touchscreen-inverted-y;
+	touchscreen-swapped-x-y;
+};

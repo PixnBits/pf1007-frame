@@ -1,0 +1,29 @@
+/* PF1007 blind common: safety overrides applied on top of a q8 / reference-design base.
+ * - rails pinned to the voltages mainline U-Boot set (a33-uboot-out/.config CONFIG_AXP_*_VOLT)
+ * - cpufreq frequency-only: cpu-supply removed (upstream says dcdc2, our draft said dcdc3; unverified),
+ *   OPPs above 816 MHz (need >1.1 V) deleted -> never needs more than the lower rail (dcdc2 = 1.1 V)
+ * - USB: I's fix (peripheral, no AXP/GPIO detection, never drive VBUS)
+ * - no UART: uart0 = microSD pins, r_uart pins PL2/PL3 = chip_en/bb_pwr_on in sys_config.fex
+ * - wifi mmc1 off (dldo1), drivevbus off */
+&cpu0_opp_table { /delete-node/ opp-912000000; /delete-node/ opp-1008000000; };
+&cpu0 { /delete-property/ cpu-supply; };
+/ { /delete-node/ chosen; aliases { /delete-property/ serial0; }; };
+&r_uart { status = "disabled"; };
+&uart0 { status = "disabled"; };
+&reg_dcdc1 { regulator-min-microvolt = <3000000>; regulator-max-microvolt = <3000000>; regulator-always-on; };
+&reg_dcdc2 { regulator-min-microvolt = <1100000>; regulator-max-microvolt = <1100000>; regulator-always-on; };
+&reg_dcdc3 { regulator-min-microvolt = <1200000>; regulator-max-microvolt = <1200000>; regulator-always-on; };
+&reg_dcdc5 { regulator-min-microvolt = <1500000>; regulator-max-microvolt = <1500000>; regulator-always-on; };
+&reg_aldo1 { regulator-min-microvolt = <3000000>; regulator-max-microvolt = <3000000>; regulator-always-on; };
+&reg_aldo2 { regulator-min-microvolt = <2500000>; regulator-max-microvolt = <2500000>; regulator-always-on; };
+&reg_aldo3 { regulator-min-microvolt = <3000000>; regulator-max-microvolt = <3000000>; regulator-always-on; };
+&reg_drivevbus { status = "disabled"; };
+&mmc1 { status = "disabled"; };
+&usb_otg { dr_mode = "peripheral"; status = "okay"; };
+&usbphy {
+	/delete-property/ usb0_id_det-gpios;
+	/delete-property/ usb0_vbus_power-supply;
+	/delete-property/ usb0_vbus-supply;
+	/delete-property/ usb1_vbus-supply;
+	status = "okay";
+};

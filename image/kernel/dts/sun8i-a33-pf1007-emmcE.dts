@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/* emmcE: production eMMC build = blindAM (the DTB the SD production image runs today) + eMMC (mmc2) enabled READ-WRITE,
+ * with the round-23b proven link settings: 4-bit, SDR high speed (no DDR: pf1007,no-ddr needs the sunxi-mmc no-ddr patch),
+ * non-removable, no hw-reset, vmmc DCDC1 3.3 V. Kernel: linux-AM + sunxi-mmc-no-ddr.patch ONLY (NOT the read-only block patch). */
+#include "sun8i-a33-pf1007-blindAM.dts"
+
+&mmc2 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&mmc2_8bit_pins>;
+	vmmc-supply = <&reg_dcdc1>;
+	bus-width = <4>;
+	non-removable;
+	pf1007,no-ddr;
+	status = "okay";
+};
+
+/* Stable names: SD = mmcblk0, eMMC = mmcblk2 (sunxi-mmc probes asynchronously, so without aliases the index can swap).
+ * fw_env.config and the eMMC data-partition lookup rely on /dev/mmcblk2. */
+/ {
+	aliases {
+		mmc0 = &mmc0;
+		mmc2 = &mmc2;
+	};
+};

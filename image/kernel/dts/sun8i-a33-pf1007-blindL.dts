@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/* L: PF1007 on the upstream reference-design base. Facts from sys_config.fex; panel/touch/DRM off.
+ * Differences vs upstream reference design: no console (PL2/PL3 are chip_en/bb_pwr_on), no wifi,
+ * eMMC (mmc2) left DISABLED (never touch eMMC during bring-up), backlight polarity per fex (pol 0). */
+/dts-v1/;
+#include "sun8i-a33.dtsi"
+#include "sun8i-reference-design-tablet.dtsi"
+#include <dt-bindings/gpio/gpio.h>
+
+/ {
+	model = "PF1007 photo frame (A33) BLIND-L";
+	compatible = "pixnbits,pf1007", "allwinner,sun8i-a33";
+};
+/* fex [pwm0_para] PH00, lcd_pwm_freq 50000 Hz (20000 ns), lcd_pwm_pol 0; lcd_bl_en PH06 (inherited) */
+&backlight { pwms = <&pwm 0 20000 0>; };
+&pwm { pinctrl-names = "default"; pinctrl-0 = <&pwm0_pin>; status = "okay"; };
+/* fex lcd_power = axp22_dc1sw, lcd_power1 = axp22_eldo3; panel itself not described yet */
+&reg_dc1sw { regulator-name = "vcc-lcd"; };
+&reg_eldo3 { regulator-name = "vcc-lcd-io"; };
+&de { status = "disabled"; };
+&tcon0 { status = "disabled"; };
+/* fex ctp: twi0 PH2/PH3, int PB5, wakeup PH1, ldoio1 3.3 V; touchscreen node stays disabled */
+&i2c0 { status = "okay"; };
+&i2c1 { status = "okay"; };
+/* microSD (fex sdc0 PF0-5, det PB4) as in reference design: inherited mmc0 okay */
+&mmc2 { status = "disabled"; };
+&lradc { status = "disabled"; };
+#include "pf1007-blind-common.dtsi"
+&usb_power_supply { status = "okay"; };
