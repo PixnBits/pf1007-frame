@@ -1,7 +1,9 @@
 #!/bin/sh
 # Copy the tree and delete one gate at a time. A mutation is caught when
-# tests/check_image_gates.sh fails. aic8800-defrag-* is caught when
-# tests/check_aic8800_patches.sh fails. Docker is not used. Not part of make test.
+# tests/check_image_gates.sh fails. aic8800-defrag-*, aic8800-append-*,
+# aic8800-timeout-*, aic8800-take-*, aic8800-amsdu-*, and aic8800-gfp are
+# caught when tests/check_aic8800_patches.sh fails. Docker is not used.
+# Not part of make test.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 snap=$(mktemp)
@@ -36,7 +38,7 @@ one() {
     mutation=$1
     work=$2
     case "$mutation" in
-        aic8800-defrag*)
+        aic8800-defrag*|aic8800-append-*|aic8800-timeout-*|aic8800-take-*|aic8800-amsdu-*|aic8800-gfp)
             set +e
             gates=$(PF_AIC8800_REPO="$ROOT/third_party/aic8800" \
                 "$work/tests/check_aic8800_patches.sh" 2>&1)
@@ -167,6 +169,45 @@ work=$(restore_work)
 sed -i 's/^+	return n <= room;$/+	return true;/' \
     "$work/image/patches/aic8800/0014-bound-rx-reassembly-room.patch"
 one aic8800-defrag-fits "$work"
+
+tab=$(printf '\t')
+t6="${tab}${tab}${tab}${tab}${tab}${tab}"
+p0015=image/patches/aic8800/0015-rx-defrag-ownership-and-amsdu-bounds.patch
+
+work=$(restore_work)
+sed -i 's/^+'"${tab}"'u32 n = skb->len - (pull_len - 8);$/+'"${tab}"'u32 n = 0;/' \
+    "$work/$p0015"
+one aic8800-append-len "$work"
+
+work=$(restore_work)
+sed -i 's/^+'"${tab}${tab}"'return false;$/+'"${tab}${tab}"';/' \
+    "$work/$p0015"
+one aic8800-append-return "$work"
+
+work=$(restore_work)
+sed -i 's/^+'"${tab}"'if (list_empty(\&defrag_ctrl->list)) {$/+'"${tab}"'if (0) {/' \
+    "$work/$p0015"
+one aic8800-timeout-owner "$work"
+
+work=$(restore_work)
+sed -i 's/^+'"${tab}"'del_timer_sync(\&d->defrag_timer);$/+'"${tab}"'del_timer(\&d->defrag_timer);/' \
+    "$work/$p0015"
+one aic8800-take-sync "$work"
+
+work=$(restore_work)
+sed -i 's/^+            if (sublen < 8 || (u32)sublen + 14 > skb->len) {$/+            if (sublen < 0 || (u32)sublen + 14 > skb->len) {/' \
+    "$work/$p0015"
+one aic8800-amsdu-minlen "$work"
+
+work=$(restore_work)
+sed -i 's/^+            if (!skb_pull(skb, min_t(u32, len_alligned, skb->len))) break;$/+            skb_pull(skb, len_alligned);/' \
+    "$work/$p0015"
+one aic8800-amsdu-pull "$work"
+
+work=$(restore_work)
+sed -i 's/^+'"${t6}"'defrag_info = kzalloc(sizeof(struct defrag_ctrl_info), GFP_ATOMIC);$/+'"${t6}"'defrag_info = kzalloc(sizeof(struct defrag_ctrl_info), GFP_KERNEL);/' \
+    "$work/$p0015"
+one aic8800-gfp "$work"
 
 rm -f "$snap"
 exit "$survived"

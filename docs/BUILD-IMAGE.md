@@ -89,7 +89,11 @@ the path ends in `.ko`, and any `firmware/*.bin` path at any depth. When
 `pf_mac` is unset and the efuse address is blank, patch `0013` uses a random
 locally administered unicast address. Patch `0014` checks tailroom before
 each copy into the fixed RX reassembly buffer and drops a fragment that does
-not fit. This fixes a reassembly length check found in review.
+not fit. This fixes a reassembly length check found in review. Patch `0015`
+gives each reassembly entry one owner, checks an A-MSDU subframe length
+before the copy, and uses `GFP_ATOMIC` for allocations taken under the
+reassembly lock. This fixes reassembly ownership and A-MSDU bounds found
+in review.
 
 `tools/check_repro.sh wifi` fills the shared cache from the tree that has the
 submodule, then builds both modules twice from clean copies. Those copies rely

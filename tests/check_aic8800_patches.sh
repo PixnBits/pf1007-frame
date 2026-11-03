@@ -1,6 +1,6 @@
 #!/bin/sh
-# Apply the AIC8800 series to a temp extract and check the MAC fallback
-# and the RX reassembly length check.
+# Apply the AIC8800 series to a temp extract and check the MAC fallback,
+# the RX reassembly length check, and reassembly ownership / A-MSDU bounds.
 # No Docker and no network. Skip only when the submodule is not checked out.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
@@ -14,6 +14,11 @@ fi
 
 if ! grep -qx '0014-bound-rx-reassembly-room.patch' "$ROOT/image/patches/aic8800/series"; then
     echo "series is missing 0014-bound-rx-reassembly-room.patch" >&2
+    exit 1
+fi
+
+if ! grep -qx '0015-rx-defrag-ownership-and-amsdu-bounds.patch' "$ROOT/image/patches/aic8800/series"; then
+    echo "series is missing 0015-rx-defrag-ownership-and-amsdu-bounds.patch" >&2
     exit 1
 fi
 
@@ -131,10 +136,19 @@ if [ ! -f "$rx" ]; then
 fi
 
 awk '
-    BEGIN { puts = 0; fits_fn = 0; dead = 0; bad = 0 }
+    BEGIN { puts = 0; dputs = 0; fits_fn = 0; bad = 0; in_append = 0 }
     { prev[NR] = $0 }
+    /\/\* pf1007-defrag-append-begin \*\// { in_append = 1 }
+    /\/\* pf1007-defrag-append-end \*\// { in_append = 0 }
     $0 ~ /static bool pf_defrag_fits\(u32 room, u32 n\)/ { fits_fn++ }
-    $0 ~ /defrag_info->next_fn = PF_DEFRAG_DEAD;/ { dead++ }
+    $0 ~ /del_timer\(&defrag_info->defrag_timer\)/ {
+        print "del_timer(&defrag_info->defrag_timer) remains at line " NR > "/dev/stderr"
+        bad = 1
+    }
+    /GFP_KERNEL/ {
+        print "GFP_KERNEL remains in rwnx_rx.c at line " NR > "/dev/stderr"
+        bad = 1
+    }
     $0 ~ /skb_put\(defrag_info->skb/ {
         puts++
         ok = 0
@@ -149,17 +163,35 @@ awk '
             bad = 1
         }
     }
+    $0 ~ /skb_put\(d->skb, n\)/ {
+        dputs++
+        if (!in_append) {
+            print "skb_put(d->skb, n) at line " NR " is outside pf_defrag_append" > "/dev/stderr"
+            bad = 1
+        }
+        ok = 0
+        start = NR - 12
+        if (start < 1) start = 1
+        for (i = start; i < NR; i++) {
+            if (prev[i] ~ /pf_defrag_fits\(skb_tailroom\(d->skb\), n\)/)
+                ok = 1
+        }
+        if (!ok) {
+            print "skb_put(d->skb, n) at line " NR " has no pf_defrag_fits tailroom check in the preceding 12 lines" > "/dev/stderr"
+            bad = 1
+        }
+    }
     END {
-        if (puts != 3) {
-            print "expected 3 skb_put(defrag_info->skb lines, found " puts > "/dev/stderr"
+        if (puts != 1) {
+            print "expected 1 skb_put(defrag_info->skb line, found " puts > "/dev/stderr"
+            bad = 1
+        }
+        if (dputs != 1) {
+            print "expected 1 skb_put(d->skb, n) line, found " dputs > "/dev/stderr"
             bad = 1
         }
         if (fits_fn != 1) {
             print "expected one static bool pf_defrag_fits(u32 room, u32 n), found " fits_fn > "/dev/stderr"
-            bad = 1
-        }
-        if (dead < 2) {
-            print "expected at least two PF_DEFRAG_DEAD assignments, found " dead > "/dev/stderr"
             bad = 1
         }
         exit bad ? 1 : 0
@@ -218,4 +250,55 @@ if ! "$tmp/pf_defrag_fits"; then
 fi
 
 echo "aic8800 defrag room ok"
+
+awk '
+    /\/\* pf1007-defrag-fits-begin \*\// { grab = 1; next }
+    /\/\* pf1007-defrag-fits-end \*\// { grab = 0 }
+    /\/\* pf1007-defrag-append-begin \*\// { grab = 1; next }
+    /\/\* pf1007-defrag-append-end \*\// { grab = 0 }
+    /\/\* pf1007-defrag-take-begin \*\// { grab = 1; next }
+    /\/\* pf1007-defrag-take-end \*\// { grab = 0 }
+    /\/\* pf1007-defrag-timeout-begin \*\// { grab = 1; next }
+    /\/\* pf1007-defrag-timeout-end \*\// { grab = 0 }
+    /\/\* pf1007-amsdu-begin \*\// { grab = 1; next }
+    /\/\* pf1007-amsdu-end \*\// { grab = 0 }
+    grab { print }
+' "$rx" > "$tmp/extracted.c"
+for sym in pf_defrag_fits pf_defrag_append pf_defrag_take defrag_timeout_cb rwnx_rxdata_process_amsdu; do
+    if ! grep -q "$sym" "$tmp/extracted.c"; then
+        echo "harness extract missing $sym" >&2
+        exit 1
+    fi
+done
+
+san=""
+san_note="counters only"
+if echo 'int main(void){return 0;}' | "${CC:-cc}" -std=gnu11 -Wall -Werror -g \
+    -fsanitize=address,undefined -fno-omit-frame-pointer -x c \
+    -o "$tmp/pf_san_probe" - >/dev/null 2>&1; then
+    san="-fsanitize=address,undefined -fno-omit-frame-pointer"
+    san_note="address,undefined"
+fi
+rm -f "$tmp/pf_san_probe"
+echo "aic8800 harness sanitizers: $san_note"
+
+# shellcheck disable=SC2086
+if ! "${CC:-cc}" -std=gnu11 -Wall -Werror -g $san \
+    -I"$tmp" -I"$ROOT/tests/aic8800" \
+    -o "$tmp/defrag_harness" "$ROOT/tests/aic8800/defrag_harness.c"; then
+    echo "aic8800 defrag harness failed to compile" >&2
+    exit 1
+fi
+if [ -n "$san" ]; then
+    ASAN_OPTIONS=detect_leaks=1 "$tmp/defrag_harness" || {
+        echo "aic8800 defrag harness failed" >&2
+        exit 1
+    }
+else
+    "$tmp/defrag_harness" || {
+        echo "aic8800 defrag harness failed" >&2
+        exit 1
+    }
+fi
+
 echo "aic8800 patches ok"
