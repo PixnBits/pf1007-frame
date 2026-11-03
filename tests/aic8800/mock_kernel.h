@@ -447,7 +447,7 @@ __attribute__((unused)) static int del_timer(struct timer_list *t)
 }
 
 /* Waits: a firing callback runs before this returns, and the lock is not held. */
-static int del_timer_sync(struct timer_list *t)
+__attribute__((unused)) static int del_timer_sync(struct timer_list *t)
 {
 	if (mock_spins_held) {
 		fprintf(stderr, "del_timer_sync while a spinlock is held\n");
