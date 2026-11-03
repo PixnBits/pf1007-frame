@@ -179,3 +179,58 @@ int pf_zone_local(const char *zone, time_t utc, struct tm *out, int *utc_label) 
     out->tm_isdst = dst ? 1 : 0;
     return 0;
 }
+
+int pf_zone_count(void) { return (int)(sizeof k_zones / sizeof k_zones[0]); }
+
+const char *pf_zone_name(int index) {
+    if (index < 0 || index >= pf_zone_count()) return NULL;
+    return k_zones[index].name;
+}
+
+int pf_zone_utc(const char *zone, const struct tm *local, time_t *out) {
+    const zone_rule *z;
+    int64_t civil, as_std, as_dst;
+    int y, m, d, hh, mm, ss;
+    if (!local || !out) return -1;
+    y = local->tm_year + 1900;
+    m = local->tm_mon + 1;
+    d = local->tm_mday;
+    hh = local->tm_hour;
+    mm = local->tm_min;
+    ss = local->tm_sec;
+    if (m < 1 || m > 12 || d < 1 || hh < 0 || hh > 23 || mm < 0 || mm > 59 || ss < 0 || ss > 60)
+        return -1;
+    civil = civil_to_unix(y, m, d, hh, mm, ss);
+    z = find_zone(zone);
+    if (!z) {
+        if (civil < 0) return -1;
+        *out = (time_t)civil;
+        return 0;
+    }
+    if (!z->has_dst) {
+        int64_t utc = civil - (int64_t)z->std_east;
+        if (utc < 0) return -1;
+        *out = (time_t)utc;
+        return 0;
+    }
+    as_std = civil - (int64_t)z->std_east;
+    as_dst = civil - (int64_t)z->dst_east;
+    /* 00:00, 07:00, and 19:00 are outside the US/EU fold (the jump is at 02:00). */
+    if (as_dst >= 0 && in_dst(z, as_dst)) {
+        *out = (time_t)as_dst;
+        return 0;
+    }
+    if (as_std >= 0 && !in_dst(z, as_std)) {
+        *out = (time_t)as_std;
+        return 0;
+    }
+    if (as_dst >= 0) {
+        *out = (time_t)as_dst;
+        return 0;
+    }
+    if (as_std >= 0) {
+        *out = (time_t)as_std;
+        return 0;
+    }
+    return -1;
+}

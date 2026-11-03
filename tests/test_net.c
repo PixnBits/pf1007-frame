@@ -919,6 +919,134 @@ static void test_sntp(pf_mock *m, const char *resolv) {
     pf_mock_update(m, &o);
 }
 
+/* An HTTPS Date header steps through pf_time_apply_sample and must not
+   trust the clock. Trust is the first SNTP answer of this boot. */
+static void test_clock_trust_sntp_only(pf_mock *m, const char *resolv) {
+    pf_sntp_cfg c;
+    pf_mock_opt o;
+    time_t stepped = 0;
+    time_t saved = g_now;
+    time_t sample;
+    time_t held;
+
+    pf_clock_test_set_trusted(0);
+    g_allow_set = 1;
+    g_now = (time_t)PF_SOURCE_DATE_EPOCH + 100000;
+    sample = g_now + 30;
+    CHECK(pf_time_apply_sample(sample, &stepped) == PF_SNTP_OK);
+    CHECK(stepped == sample && g_now == sample);
+    CHECK(pf_clock_trusted() == 0);
+    CHECK(pf_time_apply_sample(g_now, &stepped) == PF_SNTP_UNCHANGED);
+    CHECK(pf_clock_trusted() == 0);
+
+    memset(&c, 0, sizeof c);
+    c.hosts[0] = "ntp1.test.local";
+    c.hosts[1] = "ntp2.test.local";
+    c.n_hosts = 2;
+    c.port = pf_mock_sntp_port(m);
+    c.resolv_path = resolv;
+    c.timeout_ms = 1000;
+    opt_reset(&o);
+    o.sntp_unix = g_now + 4000;
+    pf_mock_update(m, &o);
+    CHECK(pf_sntp_sync(&c, &stepped) == PF_SNTP_OK);
+    CHECK(stepped == o.sntp_unix && g_now == o.sntp_unix);
+    CHECK(pf_clock_trusted() == 1);
+
+    pf_clock_test_set_trusted(0);
+    opt_reset(&o);
+    o.sntp_unix = g_now;
+    pf_mock_update(m, &o);
+    CHECK(pf_sntp_sync(&c, &stepped) == PF_SNTP_UNCHANGED);
+    CHECK(pf_clock_trusted() == 1);
+
+    pf_clock_test_set_trusted(0);
+    held = g_now;
+    g_allow_set = 0;
+    o.sntp_unix = g_now + 80;
+    pf_mock_update(m, &o);
+    CHECK(pf_sntp_sync(&c, NULL) == PF_SNTP_DENIED);
+    CHECK(g_now == held);
+    CHECK(pf_clock_trusted() == 0);
+    g_allow_set = 1;
+
+    o.sntp_unix = 1600000000;
+    pf_mock_update(m, &o);
+    CHECK(pf_sntp_sync(&c, NULL) == PF_SNTP_IMPLAUSIBLE);
+    CHECK(pf_clock_trusted() == 0);
+
+    g_now = saved;
+    g_allow_set = 1;
+    pf_clock_test_set_trusted(0);
+    pf_time_restart();
+    opt_reset(&o);
+    pf_mock_update(m, &o);
+}
+
+/* LI=3 means the server clock is not synchronised. That reply is not a
+   sample: the clock stays put and this boot does not become trusted.
+   LI 0, 1, and 2 still are. */
+static void test_sntp_rejects_li_alarm(pf_mock *m, const char *resolv) {
+    pf_sntp_cfg c;
+    pf_mock_opt o;
+    time_t stepped = 0;
+    time_t saved = g_now;
+    time_t held;
+    int sets;
+    int li;
+    int bad = *g_fail;
+
+    pf_clock_test_set_trusted(0);
+    g_allow_set = 1;
+    g_now = (time_t)PF_SOURCE_DATE_EPOCH + 100000;
+    held = g_now;
+    sets = g_sets;
+
+    memset(&c, 0, sizeof c);
+    c.hosts[0] = "ntp1.test.local";
+    c.hosts[1] = "ntp2.test.local";
+    c.n_hosts = 2;
+    c.port = pf_mock_sntp_port(m);
+    c.resolv_path = resolv;
+    c.timeout_ms = 1000;
+
+    opt_reset(&o);
+    o.sntp_li = 3;
+    o.sntp_unix = held + 4000;
+    pf_mock_update(m, &o);
+    CHECK(pf_sntp_sync(&c, &stepped) == PF_SNTP_FAIL);
+    CHECK(stepped == 0);
+    CHECK(g_now == held);
+    CHECK(g_sets == sets);
+    CHECK(pf_clock_trusted() == 0);
+
+    for (li = 0; li <= 2; li++) {
+        time_t want;
+        pf_clock_test_set_trusted(0);
+        g_allow_set = 1;
+        g_now = (time_t)PF_SOURCE_DATE_EPOCH + 120000 + (time_t)li * 20000;
+        want = g_now + 4000;
+        sets = g_sets;
+        opt_reset(&o);
+        o.sntp_li = li;
+        o.sntp_unix = want;
+        pf_mock_update(m, &o);
+        stepped = 0;
+        CHECK(pf_sntp_sync(&c, &stepped) == PF_SNTP_OK);
+        CHECK(g_now == want && stepped == want);
+        CHECK(g_sets == sets + 1);
+        CHECK(pf_clock_trusted() == 1);
+    }
+
+    g_now = saved;
+    g_allow_set = 1;
+    pf_clock_test_set_trusted(0);
+    pf_time_restart();
+    opt_reset(&o);
+    pf_mock_update(m, &o);
+    if (*g_fail == bad) printf("test_sntp_rejects_li_alarm ok\n");
+}
+
 static void test_redirects(pf_mock *m, const char *resolv) {
     pf_https *h = NULL;
     pf_https_cfg hc;
@@ -2160,6 +2288,8 @@ void test_net(int *n, int *fail) {
     write_resolv(resolv, pf_mock_dns_port(mock));
     test_dns(mock, resolv);
     test_sntp(mock, resolv);
+    test_clock_trust_sntp_only(mock, resolv);
+    test_sntp_rejects_li_alarm(mock, resolv);
     test_redirects(mock, resolv);
     test_post_redirects(mock, resolv);
     test_redirect_guards(mock, resolv);

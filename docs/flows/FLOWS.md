@@ -339,9 +339,9 @@ toasts_errors: none. Stepper clamps at 5 s / 1 day with the end button dimmed [R
 ## F16 Settings → Screen & colors (33) + Night time (38) [38 is v6.9]
 | step | screen_id | input | expected |
 |---|---|---|---|
-| 1 | 30 | tap `set.screen` ("Auto, off at night") | 33 "Screen & colors"; "Screen off at night" "10:00 PM – 7:00 AM", Scheduled; Brightness Auto; Colors Auto; "Changes are saved right away." |
+| 1 | 30 | tap `set.screen` ("Room light, off at night") | 33 "Screen & colors"; "Screen off at night" "10:00 PM – 7:00 AM", Scheduled; Brightness Auto; Colors Room; "Changes are saved right away." |
 | 2 | 33 | tap `brightness[3]` "High" | High selected, 90 % PWM at once, saved |
-| 3 | 33 | tap `theme[2]` "Night" | whole-screen repaint in Night theme, saved |
+| 3 | 33 | tap `theme[3]` "Night" | whole-screen repaint in Night theme, saved |
 | 4 | 33 | tap `sleep.mode[1]` "Never" | value "Never: the screen stays on"; `sleep.change` disabled |
 | 5 | 33 | tap `sleep.mode[0]` "Scheduled" | value "10:00 PM – 7:00 AM" restored; Change enabled (f17fd20 M3) |
 | 6 | 33 | tap `sleep.change` "Change" | 38 "Night time" [v6.9]; summary "Screen off 10:00 PM – 7:00 AM", "That’s 9 hours. It also turns off when the room has been dark for 10 minutes. A touch wakes it for 5 minutes." |

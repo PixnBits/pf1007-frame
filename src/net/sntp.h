@@ -33,17 +33,20 @@ typedef struct {
 } pf_sntp_cfg;
 
 /* One sample. Same floor, slack, and horizon as SNTP. A step goes through
-   pf1007-timeset and stays pending. It does not confirm itself and it does
-   not raise the floor. An unchanged clock is not pending. */
+   pf1007-timeset and stays pending. It does not confirm itself, it does
+   not raise the floor, and it does not mark the clock trusted. An
+   unchanged clock is not pending. Trust is noted only by pf_sntp_sync. */
 int pf_time_apply_sample(time_t unix_s, time_t *stepped_to);
 
-/* Validate mode 4, stratum 1-15, originate echo, non-zero transmit.
+/* Validate leap indicator is not 3 (not synchronised), mode 4, stratum
+   1-15, originate echo, non-zero transmit.
    Step only when at least two samples agree, the step passes the floor
    and the horizon, and the skew is more than one second. The step goes
    through pf1007-timeset and stays pending until a verified HTTPS
    handshake confirms it. The saved floor is that verified chain's notBefore,
    not this sample. An unchanged clock is not pending.
-   A denied step leaves the clock where it was. */
+   A denied step leaves the clock where it was. PF_SNTP_OK and
+   PF_SNTP_UNCHANGED mark the clock trusted for this boot. */
 int pf_sntp_sync(const pf_sntp_cfg *cfg, time_t *stepped_to);
 
 #endif

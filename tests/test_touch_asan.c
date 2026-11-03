@@ -20,6 +20,11 @@
 #include "status.h"
 #include "trace.h"
 #include "type.h"
+#include "fonts.h"
+#include "render.h"
+#include "zone.h"
+#include "sun.h"
+#include "tz_places.h"
 #include "accel.h"
 #include "fb_present.h"
 #include "supervise.h"
@@ -74,6 +79,7 @@ static uint32_t fake_tick(void) { return (uint32_t)g_ms; }
 /* The fetcher clock. Not the UI clock. Declared here so this file does not
    include clock.h, which requires PF_SOURCE_DATE_EPOCH. */
 void pf_clock_test_hooks(time_t (*now_fn)(void), int (*set_fn)(time_t t));
+void pf_clock_test_set_trusted(int on);
 static time_t g_live_now = 1893456000;
 static time_t live_now(void) { return g_live_now; }
 static int live_set(time_t t) {
@@ -2716,6 +2722,24 @@ static int expect_text(const char *el, const char *want) {
     return -1;
 }
 
+/* Landscape Colors: two-line box y, or the single-line label when the
+   second line is hidden. value_y is ignored while the line is hidden. */
+static int expect_theme_row(int label_y, int value_y, int value_hidden) {
+    int ly = pf_render_test_theme_y("theme.label");
+    int vy = pf_render_test_theme_y("theme.value");
+    int hidden = pf_app_test_hidden("theme.value");
+    if (ly != label_y || hidden != value_hidden ||
+        (!value_hidden && vy != value_y)) {
+        fprintf(stderr,
+                "colors row on %s label %d want %d value %d want %d hidden %d want %d\n",
+                pf_app_test_screen() ? pf_app_test_screen() : "(null)",
+                ly, label_y, vy, value_y, hidden, value_hidden);
+        g_fail++;
+        return -1;
+    }
+    return 0;
+}
+
 static int tap_named(const char *screen, const char *name) {
     int lx, ly;
     if (hit_center(screen, name, &lx, &ly) != 0) {
@@ -3544,7 +3568,7 @@ static int list_taps(const char *user, int *inited) {
     if (set_theme(1) != 0) return -1;
     if (expect_text("set.screen.value", "Day, off at night") != 0) return -1;
     if (set_theme(0) != 0) return -1;
-    if (expect_text("set.screen.value", "Auto, off at night") != 0) return -1;
+    if (expect_text("set.screen.value", "Room light, off at night") != 0) return -1;
 
     if (tap_named("30-settings", "page.next") != 0) return -1;
     if (expect_text("page", "2 of 2") != 0) return -1;
@@ -3626,6 +3650,731 @@ static int list_taps(const char *user, int *inited) {
     pf_app_test_close();
     printf("list taps ok\n");
     return 0;
+}
+
+static time_t utc_ymdh(int y, int mo, int d, int hh, int mm) {
+    struct tm t;
+    time_t out = 0;
+    memset(&t, 0, sizeof t);
+    t.tm_year = y - 1900;
+    t.tm_mon = mo - 1;
+    t.tm_mday = d;
+    t.tm_hour = hh;
+    t.tm_min = mm;
+    if (pf_zone_utc("Etc/UTC", &t, &out) != 0) return (time_t)-1;
+    return out;
+}
+
+static int prefs_theme(void) {
+    be_prefs_t p;
+    if (be_prefs_get(&p) != BE_OK) return -1;
+    return p.theme;
+}
+
+static int slurp_file(const char *path, char *buf, size_t cap, size_t *n) {
+    FILE *f = fopen(path, "rb");
+    size_t got;
+    if (!f) return -1;
+    if (cap < 2) {
+        fclose(f);
+        return -1;
+    }
+    got = fread(buf, 1, cap - 1, f);
+    fclose(f);
+    buf[got] = 0;
+    if (n) *n = got;
+    return 0;
+}
+
+static int write_zone_file(const char *zone, const char *fmt) {
+    char body[160];
+    int n = snprintf(body, sizeof body, "zone=%s\nformat=%s\n", zone, fmt);
+    if (n < 0 || (size_t)n >= sizeof body) return -1;
+    return pf_config_write("time.txt", body, (size_t)n, 0);
+}
+
+static int next_is_long(const char *tag) {
+    uint32_t w = pf_app_next_ms();
+    if (w < 1000) {
+        fprintf(stderr, "%s next_ms %u\n", tag, w);
+        g_fail++;
+        return -1;
+    }
+    return 0;
+}
+
+static int colors_room(const pf_layout_t *L) {
+    const pf_el_t *value = NULL;
+    const pf_el_t *label = NULL;
+    int i;
+    if (!L) return -1;
+    for (i = 0; i < L->n; i++) {
+        const char *n = pf_str(L->els[i].name);
+        if (!n) continue;
+        if (strcmp(n, "theme.value") == 0) value = &L->els[i];
+        if (strcmp(n, "theme.label") == 0) label = &L->els[i];
+    }
+    if (!value || !label) return -1;
+    if (value->anchor == PF_ANCHOR_RS)
+        return (int)value->at_x - ((int)label->x + (int)label->w) - 24;
+    return (int)value->w;
+}
+
+static int line_fits(const char *screen, int portrait, const char *text) {
+    const pf_layout_t *L = pf_layout_get(screen, portrait);
+    int room = colors_room(L);
+    int width = pf_type_width_px(pf_font_for_style(PF_STYLE_META), text);
+    if (room < 1 || width < 1 || width > room) {
+        fprintf(stderr, "subline \"%s\" on %s portrait %d width %d room %d\n",
+                text, screen, portrait, width, room);
+        g_fail++;
+        return -1;
+    }
+    return 0;
+}
+
+static int colors_fit(void) {
+    static const char *zones[] = {
+        "Europe/Berlin", "America/Los_Angeles", "America/New_York",
+        "America/Chicago", "America/Denver", "America/Phoenix",
+        "America/Anchorage", "Pacific/Honolulu", "America/Detroit", "Etc/UTC"
+    };
+    static const char *screens[] = { "33-settings-screen", "08-preferences" };
+    int i, s, p;
+    for (i = 0; i < 10; i++) {
+        const pf_tz_place *place = pf_tz_lookup(zones[i]);
+        char a[96], b[96];
+        if (!place) {
+            fprintf(stderr, "offered zone %s missing\n", zones[i]);
+            g_fail++;
+            return -1;
+        }
+        if (place->kind_none) {
+            snprintf(a, sizeof a, "Night at 7:00 PM \xc2\xb7 fixed time for UTC");
+            snprintf(b, sizeof b, "Night at 19:00 \xc2\xb7 fixed time for UTC");
+        } else {
+            snprintf(a, sizeof a, "Night at 12:58 PM \xc2\xb7 %s", place->city);
+            snprintf(b, sizeof b, "Night at 12:58 \xc2\xb7 %s", place->city);
+        }
+        for (s = 0; s < 2; s++) {
+            for (p = 0; p < 2; p++) {
+                if (line_fits(screens[s], p, a) != 0) return -1;
+                if (line_fits(screens[s], p, b) != 0) return -1;
+            }
+        }
+    }
+    for (s = 0; s < 2; s++) {
+        for (p = 0; p < 2; p++) {
+            if (line_fits(screens[s], p, "Waits for the clock to be set") != 0) return -1;
+            if (line_fits(screens[s], p, "Follows the light in the room") != 0) return -1;
+        }
+    }
+    return 0;
+}
+
+/* Auto is stored 3. Room stays 0 and is not rewritten until a tap. */
+static int colors_auto(const char *user, int *inited) {
+    char cfg[384];
+    char cfg08[384];
+    time_t day, night, early;
+    const char *sun_day = "Night at 5:51 PM \xc2\xb7 Phoenix";
+    const char *sun_night = "Day at 6:36 AM \xc2\xb7 Phoenix";
+    const char *waiting = "Waits for the clock to be set";
+    const char *room_line = "Follows the light in the room";
+    int rc = -1;
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-asan-col-XXXXXX") != 0) cfg[0] = 0;
+    if (pf_tmp_template(cfg08, sizeof cfg08, "pf1007-asan-c08-XXXXXX") != 0) cfg08[0] = 0;
+    if (!mkdtemp(cfg) || !mkdtemp(cfg08)) return -1;
+    if (launch_prefs(cfg, user, inited, 3600, 0) != 0) goto out;
+    if (colors_fit() != 0) goto out;
+
+    if (show_settings() != 0) goto out;
+    if (set_theme(3) != 0 || expect_text("set.screen.value", "Auto, off at night") != 0)
+        goto out;
+    if (set_theme(0) != 0 || expect_text("set.screen.value", "Room light, off at night") != 0)
+        goto out;
+    if (set_theme(1) != 0 || expect_text("set.screen.value", "Day, off at night") != 0)
+        goto out;
+    if (set_theme(2) != 0 || expect_text("set.screen.value", "Night, off at night") != 0)
+        goto out;
+    if (set_theme(0) != 0) goto out;
+
+    day = utc_ymdh(2026, 10, 18, 21, 14);
+    night = utc_ymdh(2026, 10, 19, 2, 14);
+    early = utc_ymdh(1970, 1, 1, 0, 5);
+    if (day <= 0 || night <= 0 || early < 0) goto out;
+    if (write_zone_file("America/Phoenix", "12h") != 0) goto out;
+    g_live_now = day;
+    pf_clock_test_hooks(live_now, live_set);
+    pf_clock_test_set_trusted(1);
+    pf_app_test_open("33-settings-screen");
+    render_now();
+    if (strcmp(pf_app_test_screen(), "33-settings-screen") != 0) goto out;
+
+    if (tap_named("33-settings-screen", "theme[0]") != 0) goto out;
+    if (prefs_theme() != 3 || pf_theme_is_night() != 0) {
+        fprintf(stderr, "Auto tap theme %d night %d\n", prefs_theme(), pf_theme_is_night());
+        g_fail++;
+        goto out;
+    }
+    if (expect_text("theme.value", sun_day) != 0) goto out;
+    if (expect_theme_row(402, 442, 0) != 0) goto out;
+
+    if (tap_named("33-settings-screen", "theme[1]") != 0) goto out;
+    if (prefs_theme() != 0 || pf_theme_is_night() != 1) {
+        fprintf(stderr, "Room tap theme %d night %d\n", prefs_theme(), pf_theme_is_night());
+        g_fail++;
+        goto out;
+    }
+    if (expect_text("theme.value", room_line) != 0) goto out;
+    if (expect_theme_row(402, 442, 0) != 0) goto out;
+
+    if (tap_named("33-settings-screen", "theme[2]") != 0) goto out;
+    if (prefs_theme() != 1 || pf_theme_is_night() != 0 ||
+        pf_app_test_hidden("theme.value") != 1) {
+        fprintf(stderr, "Day tap theme %d night %d hidden %d\n",
+                prefs_theme(), pf_theme_is_night(), pf_app_test_hidden("theme.value"));
+        g_fail++;
+        goto out;
+    }
+    if (expect_theme_row(420, 0, 1) != 0) goto out;
+
+    if (tap_named("33-settings-screen", "theme[3]") != 0) goto out;
+    if (prefs_theme() != 2 || pf_theme_is_night() != 1 ||
+        pf_app_test_hidden("theme.value") != 1) {
+        fprintf(stderr, "Night tap theme %d night %d\n", prefs_theme(), pf_theme_is_night());
+        g_fail++;
+        goto out;
+    }
+    if (expect_theme_row(420, 0, 1) != 0) goto out;
+
+    /* 08 and 08n share these offsets from their own theme.rule at 672. */
+    pf_app_test_open("08-preferences");
+    render_now();
+    if (strcmp(pf_app_test_screen(), "08-preferences") != 0) goto out;
+    if (expect_theme_row(612, 0, 1) != 0) goto out;
+    if (tap_named("08-preferences", "theme[0]") != 0) goto out;
+    if (expect_text("theme.value", sun_day) != 0) goto out;
+    if (expect_theme_row(594, 634, 0) != 0) goto out;
+    if (tap_named("08-preferences", "theme[1]") != 0) goto out;
+    if (expect_text("theme.value", room_line) != 0) goto out;
+    if (expect_theme_row(594, 634, 0) != 0) goto out;
+    if (tap_named("08-preferences", "theme[2]") != 0) goto out;
+    if (expect_theme_row(612, 0, 1) != 0) goto out;
+    if (tap_named("08-preferences", "theme[3]") != 0) goto out;
+    if (expect_theme_row(612, 0, 1) != 0) goto out;
+
+    pf_app_test_open("08n-preferences-never");
+    render_now();
+    if (strcmp(pf_app_test_screen(), "08n-preferences-never") != 0) goto out;
+    if (expect_theme_row(612, 0, 1) != 0) goto out;
+    if (tap_named("08n-preferences-never", "theme[0]") != 0) goto out;
+    if (expect_text("theme.value", sun_day) != 0) goto out;
+    if (expect_theme_row(594, 634, 0) != 0) goto out;
+    if (tap_named("08n-preferences-never", "theme[1]") != 0) goto out;
+    if (expect_text("theme.value", room_line) != 0) goto out;
+    if (expect_theme_row(594, 634, 0) != 0) goto out;
+    if (tap_named("08n-preferences-never", "theme[3]") != 0) goto out;
+    if (expect_theme_row(612, 0, 1) != 0) goto out;
+
+    pf_app_test_open("33-settings-screen");
+    render_now();
+    if (strcmp(pf_app_test_screen(), "33-settings-screen") != 0) goto out;
+    if (expect_theme_row(420, 0, 1) != 0) goto out;
+
+    if (tap_named("33-settings-screen", "theme[0]") != 0) goto out;
+    if (prefs_theme() != 3 || pf_theme_is_night() != 0) goto out;
+    if (expect_text("theme.value", sun_day) != 0) goto out;
+
+    g_live_now = night;
+    render_now();
+    if (pf_theme_is_night() != 0 || expect_text("theme.value", sun_day) != 0) {
+        fprintf(stderr, "settings applied early night %d\n", pf_theme_is_night());
+        g_fail++;
+        goto out;
+    }
+    {
+        uint32_t w = pf_app_next_ms();
+        if (w < 1000 || w > 35000) {
+            fprintf(stderr, "colors idle wait %u\n", w);
+            g_fail++;
+            goto out;
+        }
+    }
+    g_ms += 30000;
+    render_now();
+    if (pf_theme_is_night() != 1 || expect_text("theme.value", sun_night) != 0) {
+        fprintf(stderr, "settings late night %d\n", pf_theme_is_night());
+        g_fail++;
+        goto out;
+    }
+    if (next_is_long("after settings switch") != 0) goto out;
+
+    pf_app_test_settings_done();
+    render_now();
+    if (!pf_app_test_live() || strncmp(pf_app_test_live(), "20", 2) != 0) {
+        fprintf(stderr, "slideshow is %s\n", pf_app_test_live() ? pf_app_test_live() : "(null)");
+        g_fail++;
+        goto out;
+    }
+    pf_clock_test_set_trusted(0);
+    g_live_now = night;
+    render_now();
+    if (pf_theme_is_night() != 0) {
+        fprintf(stderr, "untrusted slideshow night %d\n", pf_theme_is_night());
+        g_fail++;
+        goto out;
+    }
+    if (next_is_long("untrusted night wall") != 0) goto out;
+    pf_app_test_open("33-settings-screen");
+    render_now();
+    if (expect_text("theme.value", waiting) != 0 || pf_theme_is_night() != 0) goto out;
+    pf_app_test_settings_done();
+    render_now();
+    g_live_now = early;
+    render_now();
+    if (pf_theme_is_night() != 0) goto out;
+    if (next_is_long("untrusted 1970") != 0) goto out;
+    pf_app_test_open("33-settings-screen");
+    render_now();
+    if (expect_text("theme.value", waiting) != 0) goto out;
+    pf_app_test_settings_done();
+    render_now();
+    g_live_now = night;
+    pf_clock_test_set_trusted(1);
+    render_now();
+    if (pf_theme_is_night() != 1) {
+        fprintf(stderr, "trusted slideshow night %d\n", pf_theme_is_night());
+        g_fail++;
+        goto out;
+    }
+    if (next_is_long("trusted slideshow") != 0) goto out;
+    pf_app_test_open("33-settings-screen");
+    render_now();
+    if (expect_text("theme.value", sun_night) != 0 || pf_theme_is_night() != 1) goto out;
+
+    pf_clock_test_set_trusted(0);
+    pf_app_test_launch(cfg08, user, 0, 3600, 0);
+    {
+        char path[512], before[1024], after[1024];
+        size_t nb = 0, na = 0;
+        snprintf(path, sizeof path, "%s/prefs.txt", pf_config_dir());
+        if (slurp_file(path, before, sizeof before, &nb) != 0) goto out;
+        if (!strstr(before, "theme=0")) {
+            fprintf(stderr, "08 prefs missing theme=0\n");
+            g_fail++;
+            goto out;
+        }
+        pf_app_test_open("08-preferences");
+        render_now();
+        if (pf_app_test_theme_slot() != 0) {
+            fprintf(stderr, "08 slot %d\n", pf_app_test_theme_slot());
+            g_fail++;
+            goto out;
+        }
+        if (prefs_theme() != 0 || pf_theme_is_night() != 0) goto out;
+        if (expect_text("theme.value", waiting) != 0) goto out;
+        if (expect_theme_row(594, 634, 0) != 0) goto out;
+        if (slurp_file(path, after, sizeof after, &na) != 0 || na != nb ||
+            memcmp(before, after, nb) != 0) {
+            fprintf(stderr, "08 render rewrote prefs\n");
+            g_fail++;
+            goto out;
+        }
+        if (tap_named("08-preferences", "continue") != 0) goto out;
+        if (prefs_theme() != 3) {
+            fprintf(stderr, "08 continue theme %d\n", prefs_theme());
+            g_fail++;
+            goto out;
+        }
+    }
+    printf("auto colors ok\n");
+    rc = 0;
+out:
+    pf_clock_test_set_trusted(0);
+    pf_clock_test_hooks(NULL, NULL);
+    pf_app_test_set_night(1);
+    return rc;
+}
+
+static int sun_to_local(void *ud, time_t utc, struct tm *out) {
+    return pf_zone_local(ud ? (const char *)ud : "", utc, out, NULL);
+}
+
+static int sun_to_utc(void *ud, const struct tm *local, time_t *utc) {
+    return pf_zone_utc(ud ? (const char *)ud : "", local, utc);
+}
+
+static int sun_expect(const char *zone, time_t now, char *line, size_t n, int *night) {
+    pf_sun_query q;
+    pf_sun_view v;
+    const pf_tz_place *place = pf_tz_lookup(zone);
+    if (!place || !line || n == 0) return -1;
+    memset(&q, 0, sizeof q);
+    q.theme = 3;
+    q.trusted = 1;
+    q.have_place = 1;
+    q.kind_none = place->kind_none ? 1 : 0;
+    q.lat = place->lat;
+    q.lon = place->lon;
+    q.city = place->city;
+    q.now = now;
+    q.format_24 = 0;
+    q.to_local = sun_to_local;
+    q.to_utc = sun_to_utc;
+    q.ud = (void *)zone;
+    pf_sun_compute(&q, &v);
+    snprintf(line, n, "%s", v.line);
+    if (night) *night = v.night;
+    return 0;
+}
+
+static int clock_held(int64_t ms, time_t wall, const char *tag) {
+    if (g_ms == ms && g_live_now == wall) return 0;
+    fprintf(stderr, "FAIL %s: time advanced ms %lld->%lld wall %lld->%lld\n",
+            tag, (long long)ms, (long long)g_ms,
+            (long long)wall, (long long)g_live_now);
+    g_fail++;
+    return -1;
+}
+
+/* First paint of 08, before any idle wait. Stored theme stays 0. */
+static int test_08_auto_preview_immediate(const char *user, int *inited) {
+    char cfg[384];
+    time_t day;
+    const char *sun_day = "Night at 5:51 PM \xc2\xb7 Phoenix";
+    const char *room_line = "Follows the light in the room";
+    const char *orient = g_portrait ? "portrait" : "landscape";
+    int64_t ms_at;
+    time_t wall_at;
+    int bad = g_fail;
+    int rc = -1;
+
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-asan-c08i-XXXXXX") != 0) cfg[0] = 0;
+    if (!mkdtemp(cfg)) return -1;
+    day = utc_ymdh(2026, 10, 18, 21, 14);
+    if (day <= 0) return -1;
+    /* launch_prefs forces setup done. First boot is the direct launch. */
+    lv_display_set_rotation(g_disp, g_portrait ? LV_DISPLAY_ROTATION_0
+                                               : LV_DISPLAY_ROTATION_270);
+    pf_app_test_set_portrait(g_portrait);
+    pf_app_test_launch(cfg, user, 0, 3600, 0);
+    g_live_now = day;
+    pf_clock_test_hooks(live_now, live_set);
+    pf_clock_test_set_trusted(1);
+    if (write_zone_file("America/Phoenix", "12h") != 0) goto out;
+    /* Welcome syncs first, the way a boot does, and leaves Room's night. */
+    pf_app_test_set_night(1);
+    render_now();
+    if (strcmp(pf_app_test_screen(), "01-welcome") != 0 || pf_theme_is_night() != 1) {
+        fprintf(stderr, "FAIL test_08_auto_preview_immediate %s: welcome %s night %d\n",
+                orient, pf_app_test_screen(), pf_theme_is_night());
+        g_fail++;
+        goto out;
+    }
+    ms_at = g_ms;
+    wall_at = g_live_now;
+    pf_app_test_open("08-preferences");
+    render_now();
+    if (clock_held(ms_at, wall_at, "test_08_auto_preview_immediate") != 0) goto out;
+    if (strcmp(pf_app_test_screen(), "08-preferences") != 0) goto out;
+    if (pf_app_test_theme_slot() != 0) {
+        fprintf(stderr, "FAIL test_08_auto_preview_immediate %s: slot %d\n",
+                orient, pf_app_test_theme_slot());
+        g_fail++;
+        goto out;
+    }
+    if (prefs_theme() != 0) {
+        fprintf(stderr, "FAIL test_08_auto_preview_immediate %s: stored %d\n",
+                orient, prefs_theme());
+        g_fail++;
+        goto out;
+    }
+    if (expect_text("theme.value", sun_day) != 0) goto out;
+    if (pf_theme_is_night() != 0) {
+        fprintf(stderr, "FAIL test_08_auto_preview_immediate %s: night palette, want Day\n",
+                orient);
+        g_fail++;
+        goto out;
+    }
+    pf_app_test_open("01-welcome");
+    render_now();
+    if (clock_held(ms_at, wall_at, "test_08_auto_preview_immediate leave") != 0) goto out;
+    if (prefs_theme() != 0 || pf_theme_is_night() != 1) {
+        fprintf(stderr, "FAIL test_08_auto_preview_immediate %s: leave theme %d night %d\n",
+                orient, prefs_theme(), pf_theme_is_night());
+        g_fail++;
+        goto out;
+    }
+    pf_app_test_open("33-settings-screen");
+    render_now();
+    if (expect_text("theme.value", room_line) != 0 || pf_theme_is_night() != 1 ||
+        prefs_theme() != 0)
+        goto out;
+    printf("test_08_auto_preview_immediate %s ok\n", orient);
+    rc = 0;
+out:
+    pf_clock_test_set_trusted(0);
+    pf_clock_test_hooks(NULL, NULL);
+    pf_app_test_set_night(1);
+    if (rc != 0 && g_fail == bad)
+        fprintf(stderr, "FAIL test_08_auto_preview_immediate %s\n", orient);
+    return rc;
+}
+
+/* A click inside 300 ms of go() is dropped, and the same name again inside
+   250 ms is dropped. Step past both. The zone-change render does not. */
+static void click_name_settled(const char *name) {
+    g_ms += 400;
+    pf_app_test_click_name(name);
+}
+
+/* Zone B replaces A's city and time on the next render. No idle wait. */
+static int test_auto_zone_change_immediate(const char *user, int *inited) {
+    char cfg[384];
+    char calc[160];
+    time_t when;
+    const char *phoenix = "Day at 6:36 AM \xc2\xb7 Phoenix";
+    const char *honolulu = "Night at 6:04 PM \xc2\xb7 Honolulu";
+    int night_b = -1;
+    int64_t ms_at;
+    time_t wall_at;
+    int bad = g_fail;
+    int rc = -1;
+
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-asan-zone-XXXXXX") != 0) cfg[0] = 0;
+    if (!mkdtemp(cfg)) return -1;
+    when = utc_ymdh(2026, 10, 19, 2, 14);
+    if (when <= 0) return -1;
+    if (sun_expect("Pacific/Honolulu", when, calc, sizeof calc, &night_b) != 0) goto out;
+    if (strcmp(calc, honolulu) != 0 || night_b != 0) {
+        fprintf(stderr, "FAIL test_auto_zone_change_immediate: calc \"%s\" night %d\n",
+                calc, night_b);
+        g_fail++;
+        goto out;
+    }
+    if (launch_prefs(cfg, user, inited, 3600, 1) != 0) {
+        fprintf(stderr, "FAIL test_auto_zone_change_immediate: launch %s\n",
+                pf_app_test_live() ? pf_app_test_live() : "(null)");
+        g_fail++;
+        goto out;
+    }
+    if (set_theme(3) != 0) {
+        fprintf(stderr, "FAIL test_auto_zone_change_immediate: set theme\n");
+        g_fail++;
+        goto out;
+    }
+    g_live_now = when;
+    pf_clock_test_hooks(live_now, live_set);
+    pf_clock_test_set_trusted(1);
+    if (write_zone_file("America/Phoenix", "12h") != 0) goto out;
+    pf_app_test_set_rotation_pref(0);
+    pf_app_test_open("33-settings-screen");
+    render_now();
+    if (strcmp(pf_app_test_screen(), "33-settings-screen") != 0) {
+        fprintf(stderr, "FAIL test_auto_zone_change_immediate: screen %s\n",
+                pf_app_test_screen() ? pf_app_test_screen() : "(null)");
+        g_fail++;
+        goto out;
+    }
+    if (expect_text("theme.value", phoenix) != 0) goto out;
+    if (pf_theme_is_night() != 1) {
+        fprintf(stderr, "FAIL test_auto_zone_change_immediate: phoenix night %d line \"%s\"\n",
+                pf_theme_is_night(),
+                pf_app_test_text("theme.value") ? pf_app_test_text("theme.value") : "(null)");
+        g_fail++;
+        goto out;
+    }
+
+    click_name_settled("back");
+    render_now();
+    if (strcmp(pf_app_test_screen(), "30-settings") != 0) {
+        fprintf(stderr, "FAIL test_auto_zone_change_immediate: back %s\n",
+                pf_app_test_screen() ? pf_app_test_screen() : "(null)");
+        g_fail++;
+        goto out;
+    }
+    click_name_settled("page.prev");
+    click_name_settled("page.next");
+    render_now();
+    if (expect_text("page", "2 of 2") != 0) goto out;
+    click_name_settled("set.slideshow");
+    render_now();
+    if (strcmp(pf_app_test_screen(), "37-time-zone") != 0) {
+        fprintf(stderr, "FAIL test_auto_zone_change_immediate: opened %s\n",
+                pf_app_test_screen());
+        g_fail++;
+        goto out;
+    }
+    click_name_settled("page.next");
+    render_now();
+    if (strcmp(pf_app_test_screen(), "37p2-time-zone") != 0) {
+        fprintf(stderr, "FAIL test_auto_zone_change_immediate: page %s\n",
+                pf_app_test_screen());
+        g_fail++;
+        goto out;
+    }
+    /* Past the open debounce. The select and the next render do not move time. */
+    g_ms += 400;
+    ms_at = g_ms;
+    wall_at = g_live_now;
+    pf_app_test_click_name("net[2]");
+    if (strcmp(pf_app_test_screen(), "30-settings") != 0) {
+        fprintf(stderr, "FAIL test_auto_zone_change_immediate: select landed %s\n",
+                pf_app_test_screen());
+        g_fail++;
+        goto out;
+    }
+    pf_app_test_open("33-settings-screen");
+    render_now();
+    if (clock_held(ms_at, wall_at, "test_auto_zone_change_immediate") != 0) goto out;
+    if (expect_text("theme.value", honolulu) != 0) goto out;
+    if (pf_theme_is_night() != 0) {
+        fprintf(stderr, "FAIL test_auto_zone_change_immediate: honolulu night %d line \"%s\"\n",
+                pf_theme_is_night(),
+                pf_app_test_text("theme.value") ? pf_app_test_text("theme.value") : "(null)");
+        g_fail++;
+        goto out;
+    }
+    printf("test_auto_zone_change_immediate ok\n");
+    rc = 0;
+out:
+    pf_clock_test_set_trusted(0);
+    pf_clock_test_hooks(NULL, NULL);
+    pf_app_test_set_night(1);
+    if (rc != 0 && g_fail == bad)
+        fprintf(stderr, "FAIL test_auto_zone_change_immediate\n");
+    return rc;
+}
+
+static int prefs_file_stat(struct stat *st) {
+    char path[512];
+    const char *dir = pf_config_dir();
+    if (!dir || !dir[0] || !st) return -1;
+    snprintf(path, sizeof path, "%s/prefs.txt", dir);
+    return stat(path, st);
+}
+
+/* pf_config_write renames into place, so a same-byte rewrite in the same
+   second still gets a new inode. Whole-second st_mtime misses that. */
+static int same_prefs_stamp(const struct stat *a, const struct stat *b) {
+    if (!a || !b) return 0;
+    if (a->st_ino != b->st_ino) return 0;
+    if (a->st_mtim.tv_sec != b->st_mtim.tv_sec ||
+        a->st_mtim.tv_nsec != b->st_mtim.tv_nsec)
+        return 0;
+    if (a->st_ctim.tv_sec != b->st_ctim.tv_sec ||
+        a->st_ctim.tv_nsec != b->st_ctim.tv_nsec)
+        return 0;
+    return 1;
+}
+
+static int prefs_stamp_same(const struct stat *before, const char *tag) {
+    struct stat after;
+    if (prefs_file_stat(&after) != 0 || !same_prefs_stamp(before, &after)) {
+        fprintf(stderr, "FAIL %s: prefs rewritten\n", tag);
+        g_fail++;
+        return -1;
+    }
+    return 0;
+}
+
+static int prefs_stamp_wrote(const struct stat *before, int theme, const char *tag) {
+    struct stat after;
+    if (prefs_file_stat(&after) != 0 || same_prefs_stamp(before, &after) ||
+        prefs_theme() != theme) {
+        fprintf(stderr, "FAIL %s: wanted theme %d write, got %d\n",
+                tag, theme, prefs_theme());
+        g_fail++;
+        return -1;
+    }
+    return 0;
+}
+
+static int test_colors_same_pick_no_write(const char *user, int *inited) {
+    char cfg[384];
+    char cfg_preview[384];
+    struct stat st;
+    int bad = g_fail;
+    int rc = -1;
+
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-asan-csame-XXXXXX") != 0) cfg[0] = 0;
+    if (pf_tmp_template(cfg_preview, sizeof cfg_preview, "pf1007-asan-cprev-XXXXXX") != 0)
+        cfg_preview[0] = 0;
+    if (!mkdtemp(cfg) || !mkdtemp(cfg_preview)) return -1;
+    if (launch_prefs(cfg, user, inited, 3600, 0) != 0) goto out;
+    if (set_theme(1) != 0) goto out;
+    pf_app_test_open("33-settings-screen");
+    render_now();
+    if (strcmp(pf_app_test_screen(), "33-settings-screen") != 0) goto out;
+    if (pf_app_test_theme_slot() != 2 || pf_app_test_option_checked("theme[2]") != 1) {
+        fprintf(stderr, "FAIL test_colors_same_pick_no_write: 33 slot %d\n",
+                pf_app_test_theme_slot());
+        g_fail++;
+        goto out;
+    }
+    if (prefs_file_stat(&st) != 0) goto out;
+    click_name_settled("theme[2]");
+    if (prefs_stamp_same(&st, "test_colors_same_pick_no_write 33 re-tap") != 0) goto out;
+    if (prefs_theme() != 1) goto out;
+    click_name_settled("theme[0]");
+    if (prefs_stamp_wrote(&st, 3, "test_colors_same_pick_no_write 33 other") != 0) goto out;
+    if (prefs_file_stat(&st) != 0) goto out;
+    render_now();
+    click_name_settled("theme[0]");
+    if (prefs_stamp_same(&st, "test_colors_same_pick_no_write 33 auto re-tap") != 0) goto out;
+
+    pf_app_test_open("08-preferences");
+    render_now();
+    if (strcmp(pf_app_test_screen(), "08-preferences") != 0) goto out;
+    if (pf_app_test_theme_slot() != 0 || pf_app_test_option_checked("theme[0]") != 1) {
+        fprintf(stderr, "FAIL test_colors_same_pick_no_write: 08 slot %d\n",
+                pf_app_test_theme_slot());
+        g_fail++;
+        goto out;
+    }
+    if (prefs_file_stat(&st) != 0) goto out;
+    click_name_settled("theme[0]");
+    if (prefs_stamp_same(&st, "test_colors_same_pick_no_write 08 re-tap") != 0) goto out;
+    if (prefs_theme() != 3) goto out;
+    click_name_settled("theme[3]");
+    if (prefs_stamp_wrote(&st, 2, "test_colors_same_pick_no_write 08 other") != 0) goto out;
+    if (prefs_file_stat(&st) != 0) goto out;
+    render_now();
+    click_name_settled("theme[3]");
+    if (prefs_stamp_same(&st, "test_colors_same_pick_no_write 08 night re-tap") != 0) goto out;
+
+    /* Preview: stored 0 is shown as Auto. Room is already stored. Auto is not.
+       launch_prefs would mark setup done and show Room instead. */
+    pf_app_test_launch(cfg_preview, user, 0, 3600, 0);
+    pf_app_test_open("08-preferences");
+    render_now();
+    if (pf_app_test_theme_slot() != 0 || prefs_theme() != 0) {
+        fprintf(stderr, "FAIL test_colors_same_pick_no_write: preview slot %d theme %d\n",
+                pf_app_test_theme_slot(), prefs_theme());
+        g_fail++;
+        goto out;
+    }
+    if (prefs_file_stat(&st) != 0) goto out;
+    click_name_settled("theme[1]");
+    if (prefs_stamp_same(&st, "test_colors_same_pick_no_write preview Room") != 0) goto out;
+    if (prefs_theme() != 0) goto out;
+
+    if (set_theme(0) != 0) goto out;
+    pf_app_test_launch(cfg_preview, user, 0, 3600, 0);
+    pf_app_test_open("08-preferences");
+    render_now();
+    if (pf_app_test_option_checked("theme[0]") != 1 || prefs_theme() != 0) goto out;
+    if (prefs_file_stat(&st) != 0) goto out;
+    click_name_settled("theme[0]");
+    if (prefs_stamp_wrote(&st, 3, "test_colors_same_pick_no_write preview Auto") != 0) goto out;
+
+    printf("test_colors_same_pick_no_write ok\n");
+    rc = 0;
+out:
+    if (rc != 0 && g_fail == bad)
+        fprintf(stderr, "FAIL test_colors_same_pick_no_write\n");
+    return rc;
 }
 
 static int expect_row(int slot, const char *meta, int name_c, int meta_c,
@@ -6546,6 +7295,22 @@ int main(void) {
         fprintf(stderr, "landscape list taps failed\n");
         return 1;
     }
+    if (colors_auto(user, &inited) != 0) {
+        fprintf(stderr, "landscape auto colors failed\n");
+        return 1;
+    }
+    if (test_08_auto_preview_immediate(user, &inited) != 0) {
+        fprintf(stderr, "landscape 08 auto preview failed\n");
+        return 1;
+    }
+    if (test_auto_zone_change_immediate(user, &inited) != 0) {
+        fprintf(stderr, "landscape zone change failed\n");
+        return 1;
+    }
+    if (test_colors_same_pick_no_write(user, &inited) != 0) {
+        fprintf(stderr, "landscape colors re-tap failed\n");
+        return 1;
+    }
     if (power_menu_closes(user, defs, &inited) != 0) {
         fprintf(stderr, "landscape power menu failed\n");
         return 1;
@@ -6612,6 +7377,10 @@ int main(void) {
     }
 
     g_portrait = 1;
+    if (test_08_auto_preview_immediate(user, &inited) != 0) {
+        fprintf(stderr, "portrait 08 auto preview failed\n");
+        return 1;
+    }
     if (scenario(user, defs, stage, &inited) != 0) {
         fprintf(stderr, "portrait scenario failed\n");
         return 1;

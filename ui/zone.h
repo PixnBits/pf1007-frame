@@ -11,4 +11,10 @@
    Etc/UTC is known, so *utc_label stays 0. */
 int pf_zone_local(const char *zone, time_t utc, struct tm *out, int *utc_label);
 
+/* Inverse of pf_zone_local for the same table. Unknown zones are UTC.
+   0 on success. A spring-forward gap uses the daylight offset. */
+int pf_zone_utc(const char *zone, const struct tm *local, time_t *out);
+int pf_zone_count(void);
+const char *pf_zone_name(int index);
+
 #endif

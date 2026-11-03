@@ -93,12 +93,20 @@ static lv_obj_t *g_prev_tx;
 static char g_prev_str[64];
 static int g_prev_x, g_prev_y, g_prev_w, g_prev_h;
 static int g_track_i = -1;
+#ifdef PF_TEST
+/* Box y last used for the Colors label and its second line.
+   -1 when the last full layout did not draw that element.
+   An in-place patch updates a drawn element and leaves the other. */
+static int g_theme_label_y = -1;
+static int g_theme_value_y = -1;
+#endif
 static int g_text_complex;
 static int g_patch_ok;
 static lv_obj_t *g_patch_scr;
 static uint64_t g_struct_sig;
 static void patch_reset(void);
 static uint64_t struct_sig(const pf_layout_t *L, const pf_render_opts_t *opt);
+static int el_hidden(const pf_el_t *e);
 
 static void note_clear(int idx) {
     if (idx < 0 || idx >= PF_SLOT_N) return;
@@ -241,6 +249,18 @@ static const char *review_text(const pf_el_t *e, const char *s) {
 
 /* Geometry shared with the in-place patch. Kind 2 is the field ellipsis,
    which creates objects draw_text does not track. */
+/* Landscape Colors is stored on the two-line row. Day and Night hide
+   theme.value, and the label drops 18 px onto the single-line row
+   (33: 402 -> 420, 08: 594 -> 612). Portrait keeps the layout y. */
+static int theme_label_nudge(const pf_el_t *e) {
+    const pf_el_t *value;
+    if (!e || !g_layout || g_layout->portrait) return 0;
+    if (!name_is(e, "theme.label")) return 0;
+    value = find_name("theme.value");
+    if (!value || !el_hidden(value)) return 0;
+    return 18;
+}
+
 static int plan_ink(const pf_el_t *e, const char *s, pf_text_id *id) {
     const lv_font_t *font;
     int wpx, x, asc, color;
@@ -278,7 +298,14 @@ static int plan_ink(const pf_el_t *e, const char *s, pf_text_id *id) {
     /* No bitmap: pf_type_add would return NULL and paint nothing. */
     if (!met.valid || (met.top == 0 && met.bottom == 0)) return 0;
     id->x = x;
-    id->y = e->anchor ? e->at_y - asc : e->y;
+    {
+        int nudge = theme_label_nudge(e);
+        id->y = (e->anchor ? e->at_y - asc : e->y) + nudge;
+#ifdef PF_TEST
+        if (name_is(e, "theme.label")) g_theme_label_y = (int)e->y + nudge;
+        else if (name_is(e, "theme.value")) g_theme_value_y = (int)e->y;
+#endif
+    }
     color = (int)e->color;
     if (g_opt && g_opt->action_off && g_opt->action_off(e, g_opt->click_ud))
         color = PF_C_TEXT_3;
@@ -1717,6 +1744,10 @@ static void patch_reset(void) {
     g_patch_ok = 0;
     g_patch_scr = NULL;
     g_struct_sig = 0;
+#ifdef PF_TEST
+    g_theme_label_y = -1;
+    g_theme_value_y = -1;
+#endif
 }
 
 static uint64_t fnv_byte(uint64_t h, unsigned char c) {
@@ -2090,3 +2121,12 @@ int pf_render_patch(const pf_layout_t *layout, const pf_render_opts_t *opt) {
     if (g_text_complex) g_patch_ok = 0;
     return 1;
 }
+
+#ifdef PF_TEST
+int pf_render_test_theme_y(const char *name) {
+    if (!name) return -1;
+    if (strcmp(name, "theme.label") == 0) return g_theme_label_y;
+    if (strcmp(name, "theme.value") == 0) return g_theme_value_y;
+    return -1;
+}
+#endif

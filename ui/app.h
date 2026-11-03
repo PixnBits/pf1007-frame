@@ -96,6 +96,8 @@ void pf_app_set_portrait(int on);
 void pf_app_test_set_portrait(int on);
 /* 1 night, 0 day. pf_app_test_launch does not apply prefs.theme. */
 void pf_app_test_set_night(int night);
+/* Colors slot on the open screen: Auto 0, Room 1, Day 2, Night 3. */
+int pf_app_test_theme_slot(void);
 #endif
 /* 1 when the live render uses the portrait layout for this screen. */
 int pf_app_test_layout_portrait(const char *screen);
