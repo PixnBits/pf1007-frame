@@ -3,6 +3,25 @@
 # out/image-devconsole when the dev console is on). SHA256SUMS is written last.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+
+# After p1 is assembled. --check-links runs only this and does not write.
+pack_assert_links_after() {
+    # mutation-anchor: tree-links-pack-after
+    if ! pf_assert_tree_no_links "$OUT"; then
+        exit 1
+    fi
+    # mutation-anchor: tree-links-pack-after-end
+}
+
+if [ "${1:-}" = "--check-links" ]; then
+    OUT=${2:?}
+    PF_GEN_OUT=$OUT
+    # shellcheck disable=SC1091
+    . "$ROOT/image/common.sh"
+    pack_assert_links_after
+    exit 0
+fi
+
 # shellcheck disable=SC1091
 . "$ROOT/image/common.sh"
 # Kernel, U-Boot, and the FEL stub do not depend on the dev console. The
@@ -22,6 +41,11 @@ for f in uInitrd initramfs/pf1007-build; do
         exit 1
     fi
 done
+# mutation-anchor: tree-links-pack-before
+if ! pf_assert_tree_no_links "$OUT"; then
+    exit 1
+fi
+# mutation-anchor: tree-links-pack-before-end
 pack_gates_ok=0
 pack_bin_gate_failed=0
 pack_cleanup() {
@@ -50,6 +74,7 @@ cp -f "$BIN/u-boot-sunxi-with-spl.bin" "$OUT/p1/pfboot/u-boot-sunxi-with-spl.bin
 cp -f "$ROOT/image/boot/boot.cmd" "$OUT/p1/pfboot/boot.cmd"
 cp -f "$OUT/initramfs/pf1007-build" "$OUT/p1/BUILDINFO"
 image_install_dev_firmware "$OUT"
+pack_assert_links_after
 (
     cd "$OUT/p1"
     find . -type f ! -name SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS

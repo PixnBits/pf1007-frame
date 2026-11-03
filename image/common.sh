@@ -27,13 +27,6 @@ pf_refuse_symlink() {
         echo "refuse symlink $_rs" >&2
         exit 1
     fi
-    if [ -e "$_rs" ]; then
-        _rsc=$(realpath "$_rs")
-        if [ -L "$_rsc" ]; then
-            echo "refuse symlink $_rsc" >&2
-            exit 1
-        fi
-    fi
 }
 
 # Release builds ship no vendor firmware. Unset means 1. Any other value is refused.
@@ -175,6 +168,42 @@ case "$PF_GEN_OUT" in
         fi
         ;;
 esac
+_pf_canon_image=$(pf_canon "$ROOT/out/image")
+_pf_canon_devconsole=$(pf_canon "$ROOT/out/image-devconsole")
+_pf_canon_devfw=$(pf_canon "$ROOT/out/image-devfw")
+_pf_canon_devconsole_devfw=$(pf_canon "$ROOT/out/image-devconsole-devfw")
+# Resolved-output refusals. A test sets PF_RESOLVE_CHECK_ONLY=1 to run only
+# these checks and return. The hook does not write.
+pf_apply_resolved_out() {
+    # mutation-anchor: resolve-devfw-image
+    if [ -n "${PF_FIRMWARE_DIR:-}" ] && [ "$PF_GEN_OUT" = "$_pf_canon_image" ]; then
+        echo "dev firmware build must not resolve to out/image" >&2
+        exit 1
+    fi
+    # mutation-anchor: resolve-devfw-image-end
+    # mutation-anchor: resolve-devfw-devconsole
+    if [ -n "${PF_FIRMWARE_DIR:-}" ] && [ "$PF_GEN_OUT" = "$_pf_canon_devconsole" ]; then
+        echo "dev firmware build must not resolve to out/image-devconsole" >&2
+        exit 1
+    fi
+    # mutation-anchor: resolve-devfw-devconsole-end
+    # mutation-anchor: resolve-release-devfw
+    if [ -z "${PF_FIRMWARE_DIR:-}" ] && [ "$PF_GEN_OUT" = "$_pf_canon_devfw" ]; then
+        echo "release build must not resolve to out/image-devfw" >&2
+        exit 1
+    fi
+    # mutation-anchor: resolve-release-devfw-end
+    # mutation-anchor: resolve-release-devconsole-devfw
+    if [ -z "${PF_FIRMWARE_DIR:-}" ] && [ "$PF_GEN_OUT" = "$_pf_canon_devconsole_devfw" ]; then
+        echo "release build must not resolve to out/image-devconsole-devfw" >&2
+        exit 1
+    fi
+    # mutation-anchor: resolve-release-devconsole-devfw-end
+}
+if [ "${PF_RESOLVE_CHECK_ONLY:-}" = 1 ]; then
+    pf_apply_resolved_out
+    return 0
+fi
 # mutation-anchor: gen-out-devconsole-image
 if [ "$PF_DEV_CONSOLE" = 1 ] && [ "$PF_GEN_OUT" = "$ROOT/out/image" ]; then
     echo "dev console build must not write out/image" >&2
@@ -211,34 +240,7 @@ if [ -z "${PF_FIRMWARE_DIR:-}" ] && [ "$PF_GEN_OUT" = "$ROOT/out/image-devconsol
     exit 1
 fi
 # mutation-anchor: gen-out-release-devconsole-devfw-end
-_pf_canon_image=$(pf_canon "$ROOT/out/image")
-_pf_canon_devconsole=$(pf_canon "$ROOT/out/image-devconsole")
-_pf_canon_devfw=$(pf_canon "$ROOT/out/image-devfw")
-_pf_canon_devconsole_devfw=$(pf_canon "$ROOT/out/image-devconsole-devfw")
-# mutation-anchor: resolve-devfw-image
-if [ -n "${PF_FIRMWARE_DIR:-}" ] && [ "$PF_GEN_OUT" = "$_pf_canon_image" ]; then
-    echo "dev firmware build must not resolve to out/image" >&2
-    exit 1
-fi
-# mutation-anchor: resolve-devfw-image-end
-# mutation-anchor: resolve-devfw-devconsole
-if [ -n "${PF_FIRMWARE_DIR:-}" ] && [ "$PF_GEN_OUT" = "$_pf_canon_devconsole" ]; then
-    echo "dev firmware build must not resolve to out/image-devconsole" >&2
-    exit 1
-fi
-# mutation-anchor: resolve-devfw-devconsole-end
-# mutation-anchor: resolve-release-devfw
-if [ -z "${PF_FIRMWARE_DIR:-}" ] && [ "$PF_GEN_OUT" = "$_pf_canon_devfw" ]; then
-    echo "release build must not resolve to out/image-devfw" >&2
-    exit 1
-fi
-# mutation-anchor: resolve-release-devfw-end
-# mutation-anchor: resolve-release-devconsole-devfw
-if [ -z "${PF_FIRMWARE_DIR:-}" ] && [ "$PF_GEN_OUT" = "$_pf_canon_devconsole_devfw" ]; then
-    echo "release build must not resolve to out/image-devconsole-devfw" >&2
-    exit 1
-fi
-# mutation-anchor: resolve-release-devconsole-devfw-end
+pf_apply_resolved_out
 case "$PF_GEN_OUT" in
     "$ROOT"/*) PF_GEN_REL=${PF_GEN_OUT#"$ROOT"/} ;;
     *) PF_GEN_REL=$PF_GEN_OUT ;;

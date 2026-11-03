@@ -7,6 +7,11 @@ ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
 . "$ROOT/image/common.sh"
 
 OUT=$PF_GEN_OUT
+# mutation-anchor: tree-links-gen
+if ! pf_assert_tree_no_links "$OUT"; then
+    exit 1
+fi
+# mutation-anchor: tree-links-gen-end
 mkdir -p "$OUT/initramfs" "$OUT/p1"
 gen_gates_ok=0
 block=

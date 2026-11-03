@@ -1,9 +1,11 @@
 #!/bin/sh
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
-# shellcheck disable=SC1091
-. "$ROOT/image/common.sh"
-case "$PF_GEN_OUT" in
+
+# Mode check for the four output directories. PF_PACK_CHECK_ONLY=1 runs only
+# this check and exits. It does not source the image setup and does not write.
+pack_refuse_out_mode() {
+    case "$PF_GEN_OUT" in
     "$ROOT/out/image")
         # mutation-anchor: pack-image-dev
         if [ "$PF_DEV_CONSOLE" != 0 ] || [ -n "${PF_FIRMWARE_DIR:-}" ]; then
@@ -42,7 +44,16 @@ case "$PF_GEN_OUT" in
         exit 1
         # mutation-anchor: pack-other-end
         ;;
-esac
+    esac
+}
+
+if [ "${PF_PACK_CHECK_ONLY:-}" = 1 ]; then
+    pack_refuse_out_mode
+    exit 0
+fi
+# shellcheck disable=SC1091
+. "$ROOT/image/common.sh"
+pack_refuse_out_mode
 "$ROOT/image/initramfs/gen.sh"
 image_docker sh image/initramfs/pack-inner.sh
 echo "image-initramfs packed"

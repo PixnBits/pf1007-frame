@@ -9,8 +9,11 @@ End users do not download firmware and do not run a host tool.
 `tools/dev/extract-firmware.sh` reads a raw image, a gzip backup plus
 `MANIFEST.txt`, or a directory. It refuses a block device, a character
 device, and any `/dev` path, and it does not write the source. Canonical
-source and output paths must not be equal or nested. The header in that
-script says the installer does this on the frame for end users.
+source and output paths must not be equal or nested. Wifi files are copied
+to a temporary name in the output directory and then renamed into place. A
+symlinked output directory or a symlinked `silead/` is refused. A symlink
+already sitting on a destination name is replaced, not followed. The header
+in that script says the installer does this on the frame for end users.
 
 `MANIFEST.txt` for a gzip backup is one line: the sha256 of the gzip file,
 two spaces, and the gzip basename.
@@ -27,10 +30,15 @@ Dev firmware output is `out/image-devfw/`, or `out/image-devconsole-devfw/`
 when the dev console is also on. `out/image/` stays a release tree. Output
 directories are canonicalized (`out/./image` and a trailing slash become
 `out/image`). A symlink at `out/`, at the requested output, or at any of
-the four image output names is refused. A gate failure in `gen.sh` or
-`pack-boot.sh` removes that tree's `p1/`. `mk-sd-image.sh` runs the release
-gates before docker and packages `p1/firmware` only from the two named
-dev-firmware directories. The build prints:
+the four image output names is refused. Inside an output directory, a symlink
+at `p1/`, `initramfs/`, `sd-p2/`, or `sd-work/` is refused, and so is anything
+under `p1/` or `sd-p2/` that is not a regular file or a directory. A gate
+failure in `gen.sh` or `pack-boot.sh` removes that tree's `p1/`.
+`mk-sd-image.sh` runs the release gates before docker and packages
+`p1/firmware` only from the two named dev-firmware directories. A dev
+firmware card image is a file directly in that dev output directory. A path
+under `out/image/` or `out/image-devconsole/`, including another filename or
+a subdirectory, is refused. The build prints:
 
 ```
 DEV FIRMWARE BUILD: contains vendor firmware. Never publish.

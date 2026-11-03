@@ -194,4 +194,47 @@ while IFS= read -r line; do
     esac
 done < "$dbglog"
 
+# A wifi destination that is already a symlink is replaced. The outside file stays.
+printf 'outside-keep\n' > "$fix/outside-wifi"
+mkdir -p "$fix/out-link"
+ln -s "$fix/outside-wifi" "$fix/out-link/fw_patch_8800dc_u02h.bin"
+cp -a "$fix/dirform" "$fix/dir-link"
+"$tool" "$fix/dir-link" "$fix/out-link" >"$fix/link.out"
+if [ -L "$fix/out-link/fw_patch_8800dc_u02h.bin" ]; then
+    echo "wifi destination stayed a symlink" >&2
+    exit 1
+fi
+cmp "$fix/out-link/fw_patch_8800dc_u02h.bin" "$fix/tree/vendor/modules/fw_patch_8800dc_u02h.bin"
+printf 'outside-keep\n' | cmp - "$fix/outside-wifi"
+
+# A symlinked output directory is refused before anything is copied.
+mkdir -p "$fix/out-real"
+printf 'out-keep\n' > "$fix/out-real/marker"
+ln -s "$fix/out-real" "$fix/out-sym"
+if "$tool" "$fix/dir-link" "$fix/out-sym" >"$fix/os.out" 2>"$fix/os.err"; then
+    echo "symlinked output directory was accepted" >&2
+    exit 1
+fi
+grep -q 'refuse symlink' "$fix/os.err"
+if [ -e "$fix/out-real/fw_patch_8800dc_u02h.bin" ]; then
+    echo "symlinked output directory received a wifi file" >&2
+    exit 1
+fi
+printf 'out-keep\n' | cmp - "$fix/out-real/marker"
+
+# A symlinked silead/ is refused.
+mkdir -p "$fix/silead-out" "$fix/silead-real"
+printf 'silead-keep\n' > "$fix/silead-real/marker"
+ln -s "$fix/silead-real" "$fix/silead-out/silead"
+if "$tool" "$fix/dir-link" "$fix/silead-out" >"$fix/sl.out" 2>"$fix/sl.err"; then
+    echo "symlinked silead directory was accepted" >&2
+    exit 1
+fi
+grep -q 'refuse symlink' "$fix/sl.err"
+if [ -e "$fix/silead-real/fw_patch_8800dc_u02h.bin" ] || [ -e "$fix/silead-real/test_variant.fw" ]; then
+    echo "symlinked silead directory was written" >&2
+    exit 1
+fi
+printf 'silead-keep\n' | cmp - "$fix/silead-real/marker"
+
 echo "test_dev_extract ok"

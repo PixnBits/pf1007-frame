@@ -40,7 +40,11 @@ release initramfs until issue 63.
 
 `gen.sh` and `pack-boot.sh` remove `p1/` if a firmware gate fails.
 `mk-sd-image.sh` runs the release gates and refuses `p1/firmware` before it
-calls docker.
+calls docker. A symlink at `p1/`, `initramfs/`, `sd-p2/`, or `sd-work/` in
+the output directory is refused, and so is a fifo or other non-regular file
+under `p1/` or `sd-p2/`. A dev firmware card image is written only as a file
+in `out/image-devfw/` or `out/image-devconsole-devfw/`. A path under
+`out/image/` or `out/image-devconsole/` is refused.
 
 ## What is pinned
 

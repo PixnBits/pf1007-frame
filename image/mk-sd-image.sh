@@ -3,8 +3,49 @@
 # p1 1-65 MiB ext2 PFBOOT, p2 65-1089 MiB ext4 PFDATA.
 # Refuses /dev paths and block or character devices. Does not use losetup.
 set -eu
+
+# Allowlisted PF_GEN_REL. --check-rel-gen runs only this and does not write.
+mksd_refuse_rel_gen() {
+    _rg=${PF_GEN_REL:-out/image}
+    # mutation-anchor: mk-sd-inner-rel-gen
+    case "$_rg" in
+        out/image | out/image-devconsole | out/image-devfw | out/image-devconsole-devfw) ;;
+        *)
+            echo "refuse PF_GEN_REL=$_rg" >&2
+            exit 1
+            ;;
+    esac
+    # mutation-anchor: mk-sd-inner-rel-gen-end
+}
+
+# Output-tree links for the inner packager. --check-tree-links runs only this.
+mksd_refuse_tree_links() {
+    # mutation-anchor: tree-links-mksd-inner
+    if ! pf_assert_tree_no_links "$1"; then
+        exit 1
+    fi
+    # mutation-anchor: tree-links-mksd-inner-end
+}
+
+if [ "${1:-}" = "--check-rel-gen" ]; then
+    mksd_refuse_rel_gen
+    exit 0
+fi
+
+if [ "${1:-}" = "--check-tree-links" ]; then
+    # shellcheck disable=SC1091
+    . "$(CDPATH= cd -- "$(dirname "$0")" && pwd)/gates.sh"
+    mksd_refuse_tree_links "${2:?}"
+    exit 0
+fi
+
 if [ "${1:-}" = "--inner" ]; then
     shift
+    mksd_refuse_rel_gen
+    # shellcheck disable=SC1091
+    . "$(CDPATH= cd -- "$(dirname "$0")" && pwd)/gates.sh"
+    rel_gen=${PF_GEN_REL:-out/image}
+    mksd_refuse_tree_links "${PF_INNER_SRC:-/src}/$rel_gen"
     cd /src
     rel=${1:?}
     case "$rel" in
@@ -21,16 +62,6 @@ if [ "${1:-}" = "--inner" ]; then
         echo "refuse non-regular $img" >&2
         exit 1
     fi
-    rel_gen=${PF_GEN_REL:-out/image}
-    # mutation-anchor: mk-sd-inner-rel-gen
-    case "$rel_gen" in
-        out/image | out/image-devconsole | out/image-devfw | out/image-devconsole-devfw) ;;
-        *)
-            echo "refuse PF_GEN_REL=$rel_gen" >&2
-            exit 1
-            ;;
-    esac
-    # mutation-anchor: mk-sd-inner-rel-gen-end
     ub=/src/out/image/u-boot-sunxi-with-spl.bin
     [ -f "$ub" ]
     [ -d "/src/$rel_gen/p1" ]
@@ -78,6 +109,16 @@ case "$target" in
     /*) ;;
     *) target=$ROOT/$target ;;
 esac
+# mutation-anchor: mksd-target-raw
+if [ -L "$target" ] || [ -b "$target" ] || [ -c "$target" ]; then
+    echo "refuse special file $target" >&2
+    exit 1
+fi
+if [ -e "$target" ] && [ ! -f "$target" ]; then
+    echo "refuse non-regular $target" >&2
+    exit 1
+fi
+# mutation-anchor: mksd-target-raw-end
 target=$(pf_canon "$target")
 case "$target" in
     "$ROOT"/*)
@@ -121,14 +162,25 @@ case "$target" in
         exit 1
         ;;
 esac
-if [ -L "$target" ] || [ -b "$target" ] || [ -c "$target" ]; then
-    echo "refuse special file $target" >&2
+# Dev firmware images stay in the dev output directory. Any name under a
+# release output is refused, and so is a subdirectory of the dev output.
+if [ -n "${PF_FIRMWARE_DIR:-}" ]; then
+    _sd_parent=$(pf_canon "$(dirname "$target")")
+    _sd_image=$(pf_canon "$ROOT/out/image")
+    _sd_console=$(pf_canon "$ROOT/out/image-devconsole")
+    _sd_gen=$(pf_canon "$PF_GEN_OUT")
+    if ! pf_refuse_dev_sd_prefix "$target" "$_sd_image" "$_sd_console"; then
+        exit 1
+    fi
+    if ! pf_refuse_dev_sd_dir "$_sd_parent" "$_sd_gen"; then
+        exit 1
+    fi
+fi
+# mutation-anchor: tree-links-mksd-outer
+if ! pf_assert_tree_no_links "$PF_GEN_OUT"; then
     exit 1
 fi
-if [ -e "$target" ] && [ ! -f "$target" ]; then
-    echo "refuse non-regular $target" >&2
-    exit 1
-fi
+# mutation-anchor: tree-links-mksd-outer-end
 # Release gates and p1/firmware refusal run before any docker call.
 if [ -z "${PF_FIRMWARE_DIR:-}" ]; then
     # mutation-anchor: mk-sd-release-gates

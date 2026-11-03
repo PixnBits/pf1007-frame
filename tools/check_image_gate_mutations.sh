@@ -86,6 +86,10 @@ one() {
     rm -rf "$work"
 }
 
+neuter_exit() {
+    sed -i "/# mutation-anchor: $2\$/,/# mutation-anchor: $2-end\$/s/exit 1/:/" "$1"
+}
+
 run_fw() {
     mutation=$1
     work=$2
@@ -462,6 +466,197 @@ work=$(restore_work)
 sed -i '/# mutation-anchor: extract-src-out$/,/# mutation-anchor: extract-src-out-end$/d' \
     "$work/tools/dev/extract-firmware.sh"
 run_fw extract-src-out "$work" test_dev_extract.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: tree-links-gen$/,/# mutation-anchor: tree-links-gen-end$/d' \
+    "$work/image/initramfs/gen.sh"
+run_fw tree-links-gen "$work" test_release_pipeline.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: tree-links-pack-before$/,/# mutation-anchor: tree-links-pack-before-end$/d' \
+    "$work/image/pack-boot.sh"
+run_fw tree-links-pack-before "$work" test_release_pipeline.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: tree-links-pack-after$/,/# mutation-anchor: tree-links-pack-after-end$/d' \
+    "$work/image/pack-boot.sh"
+run_fw tree-links-pack-after "$work" test_release_pipeline.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: tree-links-mksd-outer$/,/# mutation-anchor: tree-links-mksd-outer-end$/d' \
+    "$work/image/mk-sd-image.sh"
+run_fw tree-links-mksd-outer "$work" test_release_pipeline.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: tree-links-mksd-inner$/,/# mutation-anchor: tree-links-mksd-inner-end$/d' \
+    "$work/image/mk-sd-image.sh"
+run_fw tree-links-mksd-inner "$work" test_release_pipeline.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: tree-links-gate-nofw$/,/# mutation-anchor: tree-links-gate-nofw-end$/d' \
+    "$work/image/gates.sh"
+run_fw tree-links-gate-nofw "$work" test_release_pipeline.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: tree-links-gate-manifest$/,/# mutation-anchor: tree-links-gate-manifest-end$/d' \
+    "$work/image/gates.sh"
+run_fw tree-links-gate-manifest "$work" test_release_pipeline.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: tree-links-p1$/,/# mutation-anchor: tree-links-p1-end$/d' \
+    "$work/image/gates.sh"
+run_fw tree-links-p1 "$work" test_release_pipeline.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: tree-links-initramfs$/,/# mutation-anchor: tree-links-initramfs-end$/d' \
+    "$work/image/gates.sh"
+run_fw tree-links-initramfs "$work" test_release_pipeline.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: tree-links-sdp2$/,/# mutation-anchor: tree-links-sdp2-end$/d' \
+    "$work/image/gates.sh"
+run_fw tree-links-sdp2 "$work" test_release_pipeline.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: tree-links-sdwork$/,/# mutation-anchor: tree-links-sdwork-end$/d' \
+    "$work/image/gates.sh"
+run_fw tree-links-sdwork "$work" test_release_pipeline.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: tree-links-find-p1$/,/# mutation-anchor: tree-links-find-p1-end$/d' \
+    "$work/image/gates.sh"
+run_fw tree-links-find-p1 "$work" test_release_pipeline.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: tree-links-find-sdp2$/,/# mutation-anchor: tree-links-find-sdp2-end$/d' \
+    "$work/image/gates.sh"
+run_fw tree-links-find-sdp2 "$work" test_release_pipeline.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: mksd-dev-dir-equal$/,/# mutation-anchor: mksd-dev-dir-equal-end$/d' \
+    "$work/image/gates.sh"
+run_fw mksd-dev-dir-equal "$work" test_release_pipeline.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: mksd-dev-prefix$/,/# mutation-anchor: mksd-dev-prefix-end$/d' \
+    "$work/image/gates.sh"
+run_fw mksd-dev-prefix "$work" test_release_pipeline.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: mksd-target-raw$/,/# mutation-anchor: mksd-target-raw-end$/d' \
+    "$work/image/mk-sd-image.sh"
+run_fw mksd-target-raw "$work" test_release_pipeline.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: extract-outdir-link$/,/# mutation-anchor: extract-outdir-link-end$/d' \
+    "$work/tools/dev/extract-firmware.sh"
+run_fw extract-outdir-link "$work" test_dev_extract.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: extract-silead-link$/,/# mutation-anchor: extract-silead-link-end$/d' \
+    "$work/tools/dev/extract-firmware.sh"
+run_fw extract-silead-link "$work" test_dev_extract.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: extract-place-tmp$/,/# mutation-anchor: extract-place-tmp-end$/s/mv -f/cp -f/' \
+    "$work/tools/dev/extract-firmware.sh"
+run_fw extract-place-tmp "$work" test_dev_extract.sh
+
+work=$(restore_work)
+neuter_exit "$work/image/initramfs/pack.sh" pack-image-dev
+run_fw pack-image-dev-inplace "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+neuter_exit "$work/image/initramfs/pack.sh" pack-devconsole
+run_fw pack-devconsole-inplace "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+neuter_exit "$work/image/initramfs/pack.sh" pack-devfw
+run_fw pack-devfw-inplace "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+neuter_exit "$work/image/initramfs/pack.sh" pack-devconsole-devfw
+run_fw pack-devconsole-devfw-inplace "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+neuter_exit "$work/image/common.sh" resolve-devfw-image
+run_fw resolve-devfw-image-inplace "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+neuter_exit "$work/image/common.sh" resolve-devfw-devconsole
+run_fw resolve-devfw-devconsole-inplace "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+neuter_exit "$work/image/common.sh" resolve-release-devfw
+run_fw resolve-release-devfw-inplace "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+neuter_exit "$work/image/common.sh" resolve-release-devconsole-devfw
+run_fw resolve-release-devconsole-devfw-inplace "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+neuter_exit "$work/image/mk-sd-image.sh" mk-sd-inner-rel-gen
+run_fw mk-sd-inner-rel-gen-inplace "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+neuter_exit "$work/image/pack-boot.sh" pack-boot-uinitrd-out
+run_fw pack-boot-uinitrd-out-inplace "$work" test_release_pipeline.sh
+
+work=$(restore_work)
+neuter_exit "$work/image/pack-boot.sh" pack-boot-uinitrd-p1
+run_fw pack-boot-uinitrd-p1-inplace "$work" test_release_pipeline.sh
+
+work=$(restore_work)
+neuter_exit "$work/image/initramfs/pack.sh" pack-image-dev
+neuter_exit "$work/image/common.sh" gen-out-devconsole-image
+neuter_exit "$work/image/common.sh" gen-out-devfw-image
+run_fw pack-image-dev-pair "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+neuter_exit "$work/image/initramfs/pack.sh" pack-devconsole
+neuter_exit "$work/image/common.sh" gen-out-release-devconsole
+neuter_exit "$work/image/common.sh" gen-out-devfw-devconsole
+run_fw pack-devconsole-pair "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+neuter_exit "$work/image/initramfs/pack.sh" pack-devfw
+neuter_exit "$work/image/common.sh" gen-out-release-devfw
+run_fw pack-devfw-pair "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+neuter_exit "$work/image/initramfs/pack.sh" pack-devconsole-devfw
+neuter_exit "$work/image/common.sh" gen-out-release-devconsole-devfw
+run_fw pack-devconsole-devfw-pair "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+neuter_exit "$work/image/common.sh" resolve-devfw-image
+neuter_exit "$work/image/common.sh" gen-out-devfw-image
+run_fw resolve-devfw-image-pair "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+neuter_exit "$work/image/common.sh" resolve-devfw-devconsole
+neuter_exit "$work/image/common.sh" gen-out-devfw-devconsole
+run_fw resolve-devfw-devconsole-pair "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+neuter_exit "$work/image/common.sh" resolve-release-devfw
+neuter_exit "$work/image/common.sh" gen-out-release-devfw
+run_fw resolve-release-devfw-pair "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+neuter_exit "$work/image/common.sh" resolve-release-devconsole-devfw
+neuter_exit "$work/image/common.sh" gen-out-release-devconsole-devfw
+run_fw resolve-release-devconsole-devfw-pair "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+neuter_exit "$work/image/pack-boot.sh" pack-boot-uinitrd-out
+neuter_exit "$work/image/pack-boot.sh" pack-boot-uinitrd-p1
+run_fw pack-boot-uinitrd-pair "$work" test_release_pipeline.sh
+
+work=$(restore_work)
+neuter_exit "$work/image/mk-sd-image.sh" mk-sd-inner-rel-gen
+neuter_exit "$work/image/initramfs/pack-inner.sh" pack-inner-rel-gen
+run_fw mk-sd-inner-rel-gen-pair "$work" test_firmware_modes.sh
 
 work=$(restore_work)
 sed -i '/^0014-bound-rx-reassembly-room.patch$/d' \

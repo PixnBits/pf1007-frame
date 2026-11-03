@@ -47,7 +47,25 @@ done
 run_sh() {
     env -u PF_DEV_CONSOLE -u PF_DEV_CONSOLE_CONFIRM -u PF_GEN_OUT -u PF_GEN_REL \
         -u PF_FIRMWARE_DIR -u PF_NO_FIRMWARE -u PF_FIRMWARE_CONFIRM \
+        -u PF_RESOLVE_CHECK_ONLY -u PF_PACK_CHECK_ONLY \
         "$@" sh -c 'ROOT=$1; . "$ROOT/image/common.sh"' sh "$ROOT"
+}
+
+want_fail() {
+    _wf_rc=$1
+    _wf_err=$2
+    _wf_msg=$3
+    _wf_why=$4
+    if [ "$_wf_rc" -eq 0 ]; then
+        echo "$_wf_why" >&2
+        cat "$_wf_err" >&2
+        exit 1
+    fi
+    if ! grep -q "$_wf_msg" "$_wf_err"; then
+        echo "$_wf_why" >&2
+        cat "$_wf_err" >&2
+        exit 1
+    fi
 }
 
 if run_sh PF_FIRMWARE_DIR="$abs" PF_FIRMWARE_CONFIRM=1 PF_NO_FIRMWARE=1 \
@@ -443,6 +461,67 @@ if env -u PF_FIRMWARE_DIR PF_NO_FIRMWARE=1 PF_GEN_OUT="$work/release" \
     exit 1
 fi
 grep -q 'release image must not be written to out/image-devconsole-devfw/pf1007-sd.img' "$work/mksd-rel2.err"
+
+# Each named refusal runs on its own. The check-only hooks do not write.
+set +e
+env -u PF_FIRMWARE_DIR PF_PACK_CHECK_ONLY=1 PF_DEV_CONSOLE=1 \
+    PF_GEN_OUT="$ROOT/out/image" \
+    "$ROOT/image/initramfs/pack.sh" >"$work/pk1.out" 2>"$work/pk1.err"
+pk1=$?
+env -u PF_FIRMWARE_DIR PF_PACK_CHECK_ONLY=1 PF_DEV_CONSOLE=0 \
+    PF_GEN_OUT="$ROOT/out/image-devconsole" \
+    "$ROOT/image/initramfs/pack.sh" >"$work/pk2.out" 2>"$work/pk2.err"
+pk2=$?
+env -u PF_FIRMWARE_DIR PF_PACK_CHECK_ONLY=1 PF_DEV_CONSOLE=0 \
+    PF_GEN_OUT="$ROOT/out/image-devfw" \
+    "$ROOT/image/initramfs/pack.sh" >"$work/pk3.out" 2>"$work/pk3.err"
+pk3=$?
+env -u PF_FIRMWARE_DIR PF_PACK_CHECK_ONLY=1 PF_DEV_CONSOLE=0 \
+    PF_GEN_OUT="$ROOT/out/image-devconsole-devfw" \
+    "$ROOT/image/initramfs/pack.sh" >"$work/pk4.out" 2>"$work/pk4.err"
+pk4=$?
+run_sh PF_RESOLVE_CHECK_ONLY=1 PF_FIRMWARE_DIR="$abs" PF_FIRMWARE_CONFIRM=1 \
+    PF_GEN_OUT="$ROOT/out/image" >"$work/rs1.out" 2>"$work/rs1.err"
+rs1=$?
+run_sh PF_RESOLVE_CHECK_ONLY=1 PF_FIRMWARE_DIR="$abs" PF_FIRMWARE_CONFIRM=1 \
+    PF_DEV_CONSOLE=1 PF_DEV_CONSOLE_CONFIRM=1 \
+    PF_GEN_OUT="$ROOT/out/image-devconsole" >"$work/rs2.out" 2>"$work/rs2.err"
+rs2=$?
+run_sh PF_RESOLVE_CHECK_ONLY=1 PF_NO_FIRMWARE=1 \
+    PF_GEN_OUT="$ROOT/out/image-devfw" >"$work/rs3.out" 2>"$work/rs3.err"
+rs3=$?
+run_sh PF_RESOLVE_CHECK_ONLY=1 PF_NO_FIRMWARE=1 \
+    PF_GEN_OUT="$ROOT/out/image-devconsole-devfw" >"$work/rs4.out" 2>"$work/rs4.err"
+rs4=$?
+env PF_GEN_REL=out/nope "$ROOT/image/mk-sd-image.sh" --check-rel-gen \
+    >"$work/rg.out" 2>"$work/rg.err"
+rg=$?
+set -e
+want_fail "$pk1" "$work/pk1.err" 'dev build must not pack out/image' \
+    'pack allowed a dev build of out/image'
+want_fail "$pk2" "$work/pk2.err" 'release build must not pack out/image-devconsole' \
+    'pack allowed a release build of out/image-devconsole'
+want_fail "$pk3" "$work/pk3.err" 'release build must not pack out/image-devfw' \
+    'pack allowed a release build of out/image-devfw'
+want_fail "$pk4" "$work/pk4.err" 'release build must not pack out/image-devconsole-devfw' \
+    'pack allowed a release build of out/image-devconsole-devfw'
+want_fail "$rs1" "$work/rs1.err" 'dev firmware build must not resolve to out/image' \
+    'resolve allowed dev firmware at out/image'
+want_fail "$rs2" "$work/rs2.err" 'dev firmware build must not resolve to out/image-devconsole' \
+    'resolve allowed dev firmware at out/image-devconsole'
+want_fail "$rs3" "$work/rs3.err" 'release build must not resolve to out/image-devfw' \
+    'resolve allowed a release build at out/image-devfw'
+want_fail "$rs4" "$work/rs4.err" 'release build must not resolve to out/image-devconsole-devfw' \
+    'resolve allowed a release build at out/image-devconsole-devfw'
+want_fail "$rg" "$work/rg.err" 'refuse PF_GEN_REL=' \
+    'inner rel allowlist allowed out/nope'
+env -u PF_FIRMWARE_DIR PF_PACK_CHECK_ONLY=1 PF_DEV_CONSOLE=0 \
+    PF_GEN_OUT="$ROOT/out/image" \
+    "$ROOT/image/initramfs/pack.sh" >"$work/pkok.out" 2>"$work/pkok.err"
+run_sh PF_RESOLVE_CHECK_ONLY=1 PF_NO_FIRMWARE=1 \
+    PF_GEN_OUT="$ROOT/out/image" >"$work/rsok.out" 2>"$work/rsok.err"
+env PF_GEN_REL=out/image "$ROOT/image/mk-sd-image.sh" --check-rel-gen \
+    >"$work/rgok.out" 2>"$work/rgok.err"
 
 anchor_has "$ROOT/image/initramfs/pack.sh" pack-image-dev 'dev build must not pack out/image'
 anchor_has "$ROOT/image/initramfs/pack.sh" pack-devconsole 'must not pack out/image-devconsole'

@@ -2,6 +2,9 @@
 # Development utility. End users never need this: the first-boot installer does it on the frame.
 # Read a raw image, a gzip backup plus MANIFEST.txt, or a directory.
 # Never writes the source. Refuses block devices, character devices, and /dev paths.
+# Wifi files are copied to a temp name in the output directory and renamed.
+# A symlinked output directory or silead/ is refused. A destination symlink
+# is replaced, not followed.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
@@ -19,6 +22,9 @@ if [ -z "$src" ] || [ -z "$out" ]; then
     usage
 fi
 shift 2
+while [ "$out" != / ] && [ "$out" != "${out%/}" ]; do
+    out=${out%/}
+done
 while [ $# -gt 0 ]; do
     case "$1" in
         --touch-variant)
@@ -93,9 +99,17 @@ each_wifi() {
     done < "$work/wifi.txt"
 }
 
+place_file() {
+    _pf_tmp=$(mktemp "$out/.fw.XXXXXX")
+    cp "$1" "$_pf_tmp"
+    # mutation-anchor: extract-place-tmp
+    mv -f "$_pf_tmp" "$2"
+    # mutation-anchor: extract-place-tmp-end
+}
+
 copy_one() {
     if [ -f "$_src_dir/$1" ]; then
-        cp "$_src_dir/$1" "$_dest/$1"
+        place_file "$_src_dir/$1" "$_dest/$1"
     fi
 }
 
@@ -123,7 +137,7 @@ take_variant() {
     _gsl_tmp=$work/gsl-$variant.fw
     rm -f "$_gsl_tmp"
     "$FWTOOL" gsl "$_ko" "$variant" "$_gsl_tmp"
-    mv "$_gsl_tmp" "$out/silead/$variant.fw"
+    mv -f "$_gsl_tmp" "$out/silead/$variant.fw"
     printf 'ctp_name=%s\n' "$variant"
 }
 
@@ -205,11 +219,14 @@ from_image() {
         # mutation-anchor: extract-debugfs-c-end
     }
     dump_one() {
-        if ! run_debugfs "dump /vendor/modules/$1 $out/$1" "$_sys" \
+        _dump=$work/wifi-$1
+        rm -f "$_dump"
+        if ! run_debugfs "dump /vendor/modules/$1 $_dump" "$_sys" \
             >"$work/debugfs.err" 2>&1; then
             cat "$work/debugfs.err" >&2
             exit 1
         fi
+        place_file "$_dump" "$out/$1"
     }
     each_wifi dump_one
     ko=$work/gslX680new.ko
@@ -254,6 +271,19 @@ from_gz() {
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+
+# mutation-anchor: extract-outdir-link
+if [ -L "$out" ]; then
+    printf '%s\n' "refuse symlink $out" >&2
+    exit 1
+fi
+# mutation-anchor: extract-outdir-link-end
+# mutation-anchor: extract-silead-link
+if [ -L "$out/silead" ]; then
+    printf '%s\n' "refuse symlink $out/silead" >&2
+    exit 1
+fi
+# mutation-anchor: extract-silead-link-end
 
 if [ -d "$src" ]; then
     from_dir

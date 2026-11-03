@@ -1,6 +1,109 @@
 # Pure image-build checks. image/common.sh sources this file.
 # No docker, no network, and no work at source time.
 
+# Refuse a symlink at an output subdirectory the image scripts read, and
+# refuse anything under p1 or sd-p2 that is not a regular file or a directory.
+# $1 is the output tree. The path is used as given. Links are not followed.
+# Missing entries are allowed. Subdirs: p1, initramfs, sd-p2, sd-work.
+pf_assert_tree_no_links() {
+    _tn_out=$1
+    # mutation-anchor: tree-links-p1
+    if [ -L "$_tn_out/p1" ]; then
+        echo "refuse symlink $_tn_out/p1" >&2
+        return 1
+    fi
+    # mutation-anchor: tree-links-p1-end
+    # mutation-anchor: tree-links-initramfs
+    if [ -L "$_tn_out/initramfs" ]; then
+        echo "refuse symlink $_tn_out/initramfs" >&2
+        return 1
+    fi
+    # mutation-anchor: tree-links-initramfs-end
+    # mutation-anchor: tree-links-sdp2
+    if [ -L "$_tn_out/sd-p2" ]; then
+        echo "refuse symlink $_tn_out/sd-p2" >&2
+        return 1
+    fi
+    # mutation-anchor: tree-links-sdp2-end
+    # mutation-anchor: tree-links-sdwork
+    if [ -L "$_tn_out/sd-work" ]; then
+        echo "refuse symlink $_tn_out/sd-work" >&2
+        return 1
+    fi
+    # mutation-anchor: tree-links-sdwork-end
+    if ! _pf_assert_tree_regular "$_tn_out/p1" tree-links-find-p1; then
+        return 1
+    fi
+    if ! _pf_assert_tree_regular "$_tn_out/sd-p2" tree-links-find-sdp2; then
+        return 1
+    fi
+    return 0
+}
+
+# $1 directory, $2 anchor id (tree-links-find-p1 or tree-links-find-sdp2).
+# The anchors stay next to the find -P predicate so a mutation can see it.
+_pf_assert_tree_regular() {
+    _tr_dir=$1
+    _tr_id=$2
+    if [ ! -d "$_tr_dir" ] || [ -L "$_tr_dir" ]; then
+        return 0
+    fi
+    _tr_list=$(mktemp)
+    case "$_tr_id" in
+        tree-links-find-p1)
+            # mutation-anchor: tree-links-find-p1
+            find -P "$_tr_dir" ! -type f ! -type d -print > "$_tr_list"
+            # mutation-anchor: tree-links-find-p1-end
+            ;;
+        tree-links-find-sdp2)
+            # mutation-anchor: tree-links-find-sdp2
+            find -P "$_tr_dir" ! -type f ! -type d -print > "$_tr_list"
+            # mutation-anchor: tree-links-find-sdp2-end
+            ;;
+        *)
+            rm -f "$_tr_list"
+            echo "refuse non-regular $_tr_dir" >&2
+            return 1
+            ;;
+    esac
+    if [ -s "$_tr_list" ]; then
+        _tr_hit=$(head -n 1 "$_tr_list")
+        rm -f "$_tr_list"
+        if [ -L "$_tr_hit" ]; then
+            echo "refuse symlink $_tr_hit" >&2
+        else
+            echo "refuse non-regular $_tr_hit" >&2
+        fi
+        return 1
+    fi
+    rm -f "$_tr_list"
+    return 0
+}
+
+# $1 canonical parent of the SD target, $2 canonical dev output directory.
+pf_refuse_dev_sd_dir() {
+    # mutation-anchor: mksd-dev-dir-equal
+    if [ "$1" != "$2" ]; then
+        echo "dev firmware image must be in the dev output directory" >&2
+        return 1
+    fi
+    # mutation-anchor: mksd-dev-dir-equal-end
+    return 0
+}
+
+# $1 canonical SD target, $2 canonical out/image, $3 canonical out/image-devconsole.
+pf_refuse_dev_sd_prefix() {
+    # mutation-anchor: mksd-dev-prefix
+    case "$1" in
+        "$2" | "$2"/* | "$3" | "$3"/*)
+            echo "dev firmware image must not be written under a release output" >&2
+            return 1
+            ;;
+    esac
+    # mutation-anchor: mksd-dev-prefix-end
+    return 0
+}
+
 # $1 is a host path or a cpio target path. Return 0 when it must not ship.
 # Regulatory database files are allowed. A path whose text contains 8800 is
 # forbidden unless it ends in .ko, so aic8800_*.ko modules pass and names such
@@ -62,6 +165,11 @@ _image_assert_no_firmware() {
         echo "not a directory: $_fw_root" >&2
         return 1
     fi
+    # mutation-anchor: tree-links-gate-nofw
+    if ! pf_assert_tree_no_links "$_fw_root"; then
+        return 1
+    fi
+    # mutation-anchor: tree-links-gate-nofw-end
     _fw_dir=$_fw_root/lib/firmware
     if [ "$_fw_expect" = 1 ] && [ ! -d "$_fw_dir" ]; then
         echo "missing $_fw_dir" >&2
@@ -283,6 +391,11 @@ image_assert_release_manifest() {
         echo "not a directory: $_rel_root" >&2
         return 1
     fi
+    # mutation-anchor: tree-links-gate-manifest
+    if ! pf_assert_tree_no_links "$_rel_root"; then
+        return 1
+    fi
+    # mutation-anchor: tree-links-gate-manifest-end
     if [ ! -f "$_rel_manifest" ]; then
         echo "missing $_rel_manifest" >&2
         return 1
