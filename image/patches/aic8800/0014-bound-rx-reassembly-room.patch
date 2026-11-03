@@ -1,0 +1,99 @@
+Description: Check tailroom before each copy into the 2000-byte RX
+ reassembly buffer. Drop a fragment that does not fit. A first fragment
+ that does not fit is freed with its new entry, which is not on the list
+ and has no timer. A middle or last fragment that does not fit is dropped
+ and next_fn is set to 0xff, so later fragments fail the existing sequence
+ check. The entry stays listed and the existing timeout (DEFRAG_MAX_WAIT)
+ frees it. This patch does not free that entry, so it adds no free that
+ could race the timeout callback. This fixes a reassembly length check
+ found in review.
+Author: pf1007
+Origin: vendor-local
+Forwarded: no
+Last-Update: 2026-11-03
+
+diff -ruN -U3 -x .gitignore old/aic8800_fdrv/rwnx_rx.c new/aic8800_fdrv/rwnx_rx.c
+--- old/aic8800_fdrv/rwnx_rx.c	2026-11-03 09:02:15.103498772 -0700
++++ new/aic8800_fdrv/rwnx_rx.c	2026-11-03 09:02:15.127785051 -0700
+@@ -1898,6 +1898,14 @@
+ 	}
+ }
+ 
++#define PF_DEFRAG_DEAD 0xff
++/* pf1007-defrag-fits-begin */
++static bool pf_defrag_fits(u32 room, u32 n)
++{
++	return n <= room;
++}
++/* pf1007-defrag-fits-end */
++
+ #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 15, 0)
+ void defrag_timeout_cb(ulong data)
+ #else
+@@ -2304,11 +2312,21 @@
+ 							return 0;
+ 						}
+ 
+-						skb_put(defrag_info->skb, skb->len-(pull_len-8));
+-						memcpy(&defrag_info->skb->data[defrag_info->frm_len], \
+-								&skb->data[pull_len-8], skb->len - (pull_len-8));
+-						//printk("middle:%d,%d\n", skb->len-(pull_len-8), skb->len);
+-						defrag_info->frm_len += (skb->len - (pull_len - 8));
++						{
++							u32 pf_n = skb->len - (pull_len - 8);
++							if (!pf_defrag_fits(skb_tailroom(defrag_info->skb), pf_n)) {
++								pr_warn_ratelimited("rwnx: rx reassembly too long, drop\n");
++								defrag_info->next_fn = PF_DEFRAG_DEAD;
++								dev_kfree_skb(skb);
++								spin_unlock_bh(&rwnx_hw->defrag_lock);
++								return 0;
++							}
++							skb_put(defrag_info->skb, pf_n);
++							memcpy(&defrag_info->skb->data[defrag_info->frm_len], \
++									&skb->data[pull_len-8], pf_n);
++							//printk("middle:%d,%d\n", skb->len-(pull_len-8), skb->len);
++							defrag_info->frm_len += pf_n;
++						}
+ 						defrag_info->next_fn++;
+ 						dev_kfree_skb(skb);
+ 						spin_unlock_bh(&rwnx_hw->defrag_lock);
+@@ -2340,6 +2358,14 @@
+ 						defrag_info->tid = tid;
+ 						defrag_info->sta_idx = sta_idx;
+ 
++						if (!pf_defrag_fits(skb_tailroom(defrag_info->skb), skb->len)) {
++							pr_warn_ratelimited("rwnx: rx reassembly too long, drop\n");
++							dev_kfree_skb(defrag_info->skb);
++							kfree(defrag_info);
++							dev_kfree_skb(skb);
++							spin_unlock_bh(&rwnx_hw->defrag_lock);
++							return 0;
++						}
+ 						skb_put(defrag_info->skb, skb->len);
+ 						memcpy(defrag_info->skb->data, skb->data, skb->len);
+ 						defrag_info->frm_len = skb->len;
+@@ -2380,10 +2406,20 @@
+ 								return 0;
+ 							}
+ 
+-							skb_put(defrag_info->skb, skb->len - (pull_len-8));
+-							memcpy(&defrag_info->skb->data[defrag_info->frm_len], \
+-										&skb->data[pull_len-8], skb->len - (pull_len-8));
+-							defrag_info->frm_len += (skb->len - (pull_len-8));
++							{
++								u32 pf_n = skb->len - (pull_len - 8);
++								if (!pf_defrag_fits(skb_tailroom(defrag_info->skb), pf_n)) {
++									pr_warn_ratelimited("rwnx: rx reassembly too long, drop\n");
++									defrag_info->next_fn = PF_DEFRAG_DEAD;
++									dev_kfree_skb(skb);
++									spin_unlock_bh(&rwnx_hw->defrag_lock);
++									return 0;
++								}
++								skb_put(defrag_info->skb, pf_n);
++								memcpy(&defrag_info->skb->data[defrag_info->frm_len], \
++											&skb->data[pull_len-8], pf_n);
++								defrag_info->frm_len += pf_n;
++							}
+ 							is_frag = 1;
+ 							//printk("last: sn=%d, fn=%d, %d, %d\r\n", seq_num, frag_num, defrag_info->frm_len, skb->len);
+ 

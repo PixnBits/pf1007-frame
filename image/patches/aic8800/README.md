@@ -44,7 +44,9 @@ a path that contains `8800` unless it ends in `.ko`, and any `firmware/*.bin`
 path at any depth.
 
 The built modules are therefore the `4de599c` driver plus that fallback
-change and `0013`. They are not a rebuild of the temporary debug tree.
+change, `0013`, `0014`, and `0015`. They are not a rebuild of the temporary
+debug tree. The srcversion table below is the series through `0013`. `0014`
+and `0015` change `aic8800_fdrv`.
 
 The same recipe against `out/build/linux` (vermagic `6.12.113 SMP mod_unload ARMv7 p2v8`) gives these `srcversion` values:
 
@@ -52,7 +54,7 @@ The same recipe against `out/build/linux` (vermagic `6.12.113 SMP mod_unload ARM
 |---|---|---|
 | `36ba1ab` (debug logging still present) | `67D77D3B7F32D8041ACA678` | `47C169062AA3500065F2952` |
 | `4de599c` | `72E34698903AF0C64FC48D7` | `C9F44B391B3A203F093F44F` |
-| this series | `72E34698903AF0C64FC48D7` | `FF5C58A092D847A14814F5C` |
+| through `0013` | `72E34698903AF0C64FC48D7` | `FF5C58A092D847A14814F5C` |
 
 The shipped modules match `36ba1ab` on both values. They were built while the temporary debug logging was still in the tree. `aic8800_bsp` from this series matches `4de599c`. `aic8800_fdrv` does not, because of the `pf_mac` fallback edit above.
 
@@ -71,3 +73,29 @@ The shipped modules match `36ba1ab` on both values. They were built while the te
 | `0011-reject-wrapped-rx-lengths.patch` | Reject wrapped SDIO receive lengths and short headers. |
 | `0012-handle-command-allocation-failure.patch` | Handle command allocation failure on the send path. |
 | `0013-random-la-mac-fallback.patch` | Random locally administered MAC when `pf_mac` is unset and the efuse address is blank. |
+| `0014-bound-rx-reassembly-room.patch` | Check tailroom before each copy into the 2000-byte RX reassembly buffer. Drop a fragment that does not fit. |
+| `0015-rx-defrag-ownership-and-amsdu-bounds.patch` | One owner for each reassembly entry. Bound A-MSDU subframes. `GFP_ATOMIC` under the reassembly lock. |
+
+`0014` fixes a reassembly length check found in review. The reassembly
+buffer is `__dev_alloc_skb(2000)`. Before each `skb_put`, the driver drops
+the fragment when the tailroom is smaller than the copy. An over-long first
+fragment is freed with the new entry, which is not on the list and has no
+timer. An over-long middle or last fragment is dropped and `next_fn` is set
+to `0xff`, which is not a fragment number, so later fragments of that
+reassembly fail the existing `next_fn` check. The entry and its buffer stay
+until the existing timeout (`DEFRAG_MAX_WAIT`) frees them. The patch does
+not free that entry on the overflow path.
+
+`0015` gives each reassembly entry one owner. The side that unlinks the
+entry under the reassembly lock is the only side that frees it. The
+timeout callback returns when the entry is already unlinked and drops
+the lock before it frees. The completion path unlinks under the lock,
+then waits for the timer outside the lock. The timer is armed before
+the entry is listed. A middle or last fragment that does not fit still
+leaves the entry listed for that timeout. An A-MSDU subframe length is
+checked before the copy, a pull that cannot advance ends the loop, and
+the subframe count is capped. The subframe buffer is freed when there
+is no vif. Allocations taken under the reassembly lock use `GFP_ATOMIC`.
+Follow-ups are a teardown walk of the reassembly list, and fragment
+cache keying. This fixes reassembly ownership and A-MSDU bounds found
+in review.

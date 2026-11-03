@@ -1,0 +1,248 @@
+Description: Give each RX reassembly entry one owner, and bound A-MSDU
+ subframes. The side that unlinks an entry under the reassembly lock is
+ the only side that frees it. The timeout callback returns when the entry
+ is already unlinked and drops the lock before it frees. The completion
+ path unlinks under the lock, then waits for the timer outside the lock.
+ The timer is armed before the entry is listed. A middle or last fragment
+ that does not fit still leaves the entry listed for that timeout.
+ An A-MSDU subframe length is checked before the copy, a pull that cannot
+ advance ends the loop, and the subframe count is capped. The subframe
+ buffer is freed when there is no vif. Allocations taken under the
+ reassembly lock use GFP_ATOMIC. This fixes reassembly ownership and
+ A-MSDU bounds found in review.
+Author: pf1007
+Origin: vendor-local
+Forwarded: no
+Last-Update: 2026-11-03
+
+--- old/aic8800_fdrv/rwnx_rx.c	2026-11-03 10:33:17.786900375 -0700
++++ new/aic8800_fdrv/rwnx_rx.c	2026-11-03 10:34:33.016169988 -0700
+@@ -1905,7 +1905,38 @@
+ 	return n <= room;
+ }
+ /* pf1007-defrag-fits-end */
++/* pf1007-defrag-append-begin */
++static bool pf_defrag_append(struct defrag_ctrl_info *d, struct sk_buff *skb, u8 pull_len)
++{
++	u32 n = skb->len - (pull_len - 8);
++
++	if (!pf_defrag_fits(skb_tailroom(d->skb), n)) {
++		d->next_fn = PF_DEFRAG_DEAD;
++		return false;
++	}
++	skb_put(d->skb, n);
++	memcpy(&d->skb->data[d->frm_len], &skb->data[pull_len - 8], n);
++	d->frm_len += n;
++	return true;
++}
++/* pf1007-defrag-append-end */
++
++/* pf1007-defrag-take-begin */
++static struct sk_buff *pf_defrag_take(struct rwnx_hw *rwnx_hw, struct defrag_ctrl_info *d)
++{
++	struct sk_buff *skb;
++
++	list_del_init(&d->list);
++	spin_unlock_bh(&rwnx_hw->defrag_lock);
++	del_timer_sync(&d->defrag_timer);
++	skb = d->skb;
++	kfree(d);
++	return skb;
++}
++/* pf1007-defrag-take-end */
++
+ 
++/* pf1007-defrag-timeout-begin */
+ #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 15, 0)
+ void defrag_timeout_cb(ulong data)
+ #else
+@@ -1913,26 +1944,36 @@
+ #endif
+ {
+ 	struct defrag_ctrl_info *defrag_ctrl = NULL;
++	struct rwnx_hw *hw;
+ #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 15, 0)
+ 	defrag_ctrl = (struct defrag_ctrl_info *)data;
+ #else
+ 	defrag_ctrl = from_timer(defrag_ctrl, t, defrag_timer);
+ #endif
++	hw = defrag_ctrl->rwnx_hw;
+ 
+-	printk("%s:%p\r\n", __func__, defrag_ctrl);
+-	spin_lock_bh(&defrag_ctrl->rwnx_hw->defrag_lock);
++	pr_debug("%s\n", __func__);
++	spin_lock_bh(&hw->defrag_lock);
++	if (list_empty(&defrag_ctrl->list)) {
++		spin_unlock_bh(&hw->defrag_lock);
++		return; /* rx path owns it */
++	}
+ 	list_del_init(&defrag_ctrl->list);
++	spin_unlock_bh(&hw->defrag_lock);
+ 	dev_kfree_skb(defrag_ctrl->skb);
+ 	kfree(defrag_ctrl);
+-	spin_unlock_bh(&defrag_ctrl->rwnx_hw->defrag_lock);
+ }
++/* pf1007-defrag-timeout-end */
+ 
++/* pf1007-amsdu-begin */
++#define PF_AMSDU_MAX_SUB 64
+ void rwnx_rxdata_process_amsdu(struct rwnx_hw *rwnx_hw, struct sk_buff *skb, u8 vif_idx,
+                                         struct sk_buff_head *list)
+ {
+ 	u16 len_alligned = 0;
+ 	u16 sublen = 0;
+ 	struct sk_buff *sub_skb = NULL;
++	u16 pf_nsub = 0;
+     struct rwnx_vif *rwnx_vif;
+ 
+     //if (is_amsdu) 
+@@ -1943,7 +1984,14 @@
+         sublen = 0;
+         sub_skb = NULL;
+         while (skb->len > 16) {
++            if (pf_nsub >= PF_AMSDU_MAX_SUB)
++                break;
++            pf_nsub++;
+             sublen = (skb->data[12]<<8)|(skb->data[13]);
++            if (sublen < 8 || (u32)sublen + 14 > skb->len) {
++                pr_warn_ratelimited("rwnx: bad a-msdu subframe, drop\n");
++                break;
++            }
+             if (skb->len > (sublen+14))
+                 len_alligned = roundup(sublen + 14, 4);
+             else if (skb->len == (sublen+14))
+@@ -1967,7 +2015,7 @@
+             rwnx_vif = rwnx_rx_get_vif(rwnx_hw, vif_idx);
+             if (!rwnx_vif) {
+                 printk("Frame received but no active vif (%d)", vif_idx);
+-                //dev_kfree_skb(sub_skb);
++                dev_kfree_skb(sub_skb);
+                 break;
+             }
+ 
+@@ -1977,7 +2025,7 @@
+             //if (!rwnx_rx_data_skb(rwnx_hw, rwnx_vif, sub_skb, hw_rxhdr))
+             //    dev_kfree_skb(sub_skb);
+ #endif
+-            skb_pull(skb, len_alligned);
++            if (!skb_pull(skb, min_t(u32, len_alligned, skb->len))) break;
+         }
+         //printk("af:%p\n", skb);
+ 
+@@ -1985,6 +2033,7 @@
+         //return 0;
+     }
+ }
++/* pf1007-amsdu-end */
+ 
+ u8 rwnx_rxdataind_aicwf(struct rwnx_hw *rwnx_hw, void *hostid, void *rx_priv)
+ {
+@@ -2262,7 +2311,7 @@
+ 					}
+ 					//printk("sublen = %d, %x, %x, %x, %x\r\n", sublen,skb->data[0], skb->data[1], skb->data[12], skb->data[13]);
+ #if 1
+-					sub_skb = __dev_alloc_skb(sublen - 6 + 12, GFP_KERNEL);
++					sub_skb = __dev_alloc_skb(sublen - 6 + 12, GFP_ATOMIC);
+ 					skb_put(sub_skb, sublen - 6 + 12);
+ 					memcpy(sub_skb->data, skb->data, MAC_ADDR_LEN);
+ 					memcpy(&sub_skb->data[6], &skb->data[6], MAC_ADDR_LEN);
+@@ -2312,34 +2361,25 @@
+ 							return 0;
+ 						}
+ 
+-						{
+-							u32 pf_n = skb->len - (pull_len - 8);
+-							if (!pf_defrag_fits(skb_tailroom(defrag_info->skb), pf_n)) {
+-								pr_warn_ratelimited("rwnx: rx reassembly too long, drop\n");
+-								defrag_info->next_fn = PF_DEFRAG_DEAD;
+-								dev_kfree_skb(skb);
+-								spin_unlock_bh(&rwnx_hw->defrag_lock);
+-								return 0;
+-							}
+-							skb_put(defrag_info->skb, pf_n);
+-							memcpy(&defrag_info->skb->data[defrag_info->frm_len], \
+-									&skb->data[pull_len-8], pf_n);
+-							//printk("middle:%d,%d\n", skb->len-(pull_len-8), skb->len);
+-							defrag_info->frm_len += pf_n;
++						if (!pf_defrag_append(defrag_info, skb, pull_len)) {
++							pr_warn_ratelimited("rwnx: rx reassembly too long, drop\n");
++							dev_kfree_skb(skb);
++							spin_unlock_bh(&rwnx_hw->defrag_lock);
++							return 0;
+ 						}
+ 						defrag_info->next_fn++;
+ 						dev_kfree_skb(skb);
+ 						spin_unlock_bh(&rwnx_hw->defrag_lock);
+ 						return 0;
+ 					} else {
+-						defrag_info = kzalloc(sizeof(struct defrag_ctrl_info), GFP_KERNEL);
++						defrag_info = kzalloc(sizeof(struct defrag_ctrl_info), GFP_ATOMIC);
+ 						if (defrag_info == NULL) {
+ 							printk("no defrag_ctrl_info\r\n");
+ 							dev_kfree_skb(skb);
+ 							spin_unlock_bh(&rwnx_hw->defrag_lock);
+ 							return 0;
+ 						}
+-						defrag_info->skb = __dev_alloc_skb(2000, GFP_KERNEL);
++						defrag_info->skb = __dev_alloc_skb(2000, GFP_ATOMIC);
+ 						if (defrag_info->skb == NULL) {
+ 							printk("no fragment skb\r\n");
+ 							dev_kfree_skb(skb);
+@@ -2371,8 +2411,6 @@
+ 						defrag_info->frm_len = skb->len;
+ 						defrag_info->rwnx_hw = rwnx_hw;
+ 						//printk("first:%p,%p,%p,%p,%p, %d,%d\r\n", defrag_info, defrag_info->skb, defrag_info->skb->head, defrag_info->skb->tail, defrag_info->skb->end, defrag_info->frm_len, skb->len);
+-						list_add_tail(&defrag_info->list, &rwnx_hw->defrag_list);
+-						spin_unlock_bh(&rwnx_hw->defrag_lock);
+ #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 15, 0)
+ 						init_timer(&defrag_info->defrag_timer);
+ 						defrag_info->defrag_timer.data = (unsigned long)defrag_info;
+@@ -2381,6 +2419,8 @@
+ 						timer_setup(&defrag_info->defrag_timer, defrag_timeout_cb, 0);
+ #endif
+ 						ret = mod_timer(&defrag_info->defrag_timer, jiffies + msecs_to_jiffies(DEFRAG_MAX_WAIT));
++						list_add_tail(&defrag_info->list, &rwnx_hw->defrag_list);
++						spin_unlock_bh(&rwnx_hw->defrag_lock);
+ 						dev_kfree_skb(skb);
+ 						return 0;
+ 					}
+@@ -2406,19 +2446,11 @@
+ 								return 0;
+ 							}
+ 
+-							{
+-								u32 pf_n = skb->len - (pull_len - 8);
+-								if (!pf_defrag_fits(skb_tailroom(defrag_info->skb), pf_n)) {
+-									pr_warn_ratelimited("rwnx: rx reassembly too long, drop\n");
+-									defrag_info->next_fn = PF_DEFRAG_DEAD;
+-									dev_kfree_skb(skb);
+-									spin_unlock_bh(&rwnx_hw->defrag_lock);
+-									return 0;
+-								}
+-								skb_put(defrag_info->skb, pf_n);
+-								memcpy(&defrag_info->skb->data[defrag_info->frm_len], \
+-											&skb->data[pull_len-8], pf_n);
+-								defrag_info->frm_len += pf_n;
++							if (!pf_defrag_append(defrag_info, skb, pull_len)) {
++								pr_warn_ratelimited("rwnx: rx reassembly too long, drop\n");
++								dev_kfree_skb(skb);
++								spin_unlock_bh(&rwnx_hw->defrag_lock);
++								return 0;
+ 							}
+ 							is_frag = 1;
+ 							//printk("last: sn=%d, fn=%d, %d, %d\r\n", seq_num, frag_num, defrag_info->frm_len, skb->len);
+@@ -2432,13 +2464,7 @@
+ 							}
+ 							dev_kfree_skb(skb);
+ 
+-							skb_tmp = defrag_info->skb;
+-							list_del_init(&defrag_info->list);
+-							if (timer_pending(&defrag_info->defrag_timer)) {
+-								ret = del_timer(&defrag_info->defrag_timer);
+-							}
+-							kfree(defrag_info);
+-							spin_unlock_bh(&rwnx_hw->defrag_lock);
++							skb_tmp = pf_defrag_take(rwnx_hw, defrag_info);
+ 
+ 							if (!rwnx_rx_data_skb(rwnx_hw, rwnx_vif, skb_tmp, hw_rxhdr))
+ 								dev_kfree_skb(skb_tmp);
