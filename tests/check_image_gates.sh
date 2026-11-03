@@ -398,6 +398,48 @@ firmware_allows_module() {
     return 0
 }
 
+# SD v2 boot.cmd: load /uInitrd, and /uInitrd.prev only when that load fails.
+bootcmd_uinitrd_fallback='if load ${devtype} ${devnum}:${distro_bootpart} 0x43300000 /uInitrd; then echo uInitrd; else load ${devtype} ${devnum}:${distro_bootpart} 0x43300000 /uInitrd.prev; fi'
+bootcmd_uinitrd_plain='load ${devtype} ${devnum}:${distro_bootpart} 0x43300000 /uInitrd'
+
+bootcmd_keeps_uinitrd_prev() {
+    cmd=${PF_BOOTCMD:-$ROOT/image/boot/boot.cmd}
+    # mutation-anchor: uinitrd-prev
+    if [ ! -f "$cmd" ]; then
+        return 1
+    fi
+    if ! grep -Fxq "$bootcmd_uinitrd_fallback" "$cmd"; then
+        return 1
+    fi
+    if grep -q '^load .* /uInitrd$' "$cmd"; then
+        return 1
+    fi
+    fb=$(awk -v line="$bootcmd_uinitrd_fallback" '$0 == line { print NR; exit }' "$cmd") || fb=
+    bz=$(awk '$1 == "bootz" { print NR; exit }' "$cmd") || bz=
+    if [ -z "$fb" ] || [ -z "$bz" ] || [ "$fb" -ge "$bz" ]; then
+        return 1
+    fi
+    # mutation-anchor: uinitrd-prev-end
+    return 0
+}
+
+bootcmd_rejects_missing_prev() {
+    tmp=$(mktemp)
+    if ! awk -v from="$bootcmd_uinitrd_fallback" -v to="$bootcmd_uinitrd_plain" '
+        $0 == from { print to; next }
+        { print }
+    ' "$ROOT/image/boot/boot.cmd" > "$tmp"; then
+        rm -f "$tmp"
+        return 1
+    fi
+    if PF_BOOTCMD="$tmp" bootcmd_keeps_uinitrd_prev; then
+        rm -f "$tmp"
+        return 1
+    fi
+    rm -f "$tmp"
+    return 0
+}
+
 console_rejects_2() {
     if PF_DEV_CONSOLE=2 PF_NO_FIRMWARE=1 ROOT="$ROOT" \
         sh -c '. "$ROOT/image/common.sh"' >/dev/null 2>&1; then
@@ -433,6 +475,8 @@ run_case firmware_rejects_silead firmware_rejects_silead
 run_case firmware_rejects_missing_dir firmware_rejects_missing_dir
 run_case firmware_accepts_regdb firmware_accepts_regdb
 run_case firmware_allows_module firmware_allows_module
+run_case bootcmd_keeps_uinitrd_prev bootcmd_keeps_uinitrd_prev
+run_case bootcmd_rejects_missing_prev bootcmd_rejects_missing_prev
 run_case console_rejects_2 console_rejects_2
 run_case applets_rejects_telnetd applets_rejects_telnetd
 

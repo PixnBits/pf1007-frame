@@ -98,5 +98,17 @@ sed -i '/# mutation-anchor: fetch-https$/,/# mutation-anchor: fetch-https-end$/d
     "$work/image/fetch.sh"
 one fetch-https "$work"
 
+work=$(restore_work)
+# This mutation edits boot.cmd. The anchors mark the gate; they are not the edit.
+awk '
+    $0 == "if load ${devtype} ${devnum}:${distro_bootpart} 0x43300000 /uInitrd; then echo uInitrd; else load ${devtype} ${devnum}:${distro_bootpart} 0x43300000 /uInitrd.prev; fi" {
+        print "load ${devtype} ${devnum}:${distro_bootpart} 0x43300000 /uInitrd"
+        next
+    }
+    { print }
+' "$work/image/boot/boot.cmd" > "$work/image/boot/boot.cmd.tmp"
+mv "$work/image/boot/boot.cmd.tmp" "$work/image/boot/boot.cmd"
+one uinitrd-prev "$work"
+
 rm -f "$snap"
 exit "$survived"
