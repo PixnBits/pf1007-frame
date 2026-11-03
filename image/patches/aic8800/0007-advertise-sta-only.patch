@@ -1,0 +1,63 @@
+Description: Advertise STA only. Drop AP, AP_VLAN, P2P, monitor, and mesh.
+Author: pf1007
+Origin: vendor-local
+Forwarded: no
+Last-Update: 2026-10-16
+
+diff -ruN -U3 -x .gitignore old/aic8800_fdrv/rwnx_main.c new/aic8800_fdrv/rwnx_main.c
+--- old/aic8800_fdrv/rwnx_main.c	2026-11-03 03:02:57.005718479 -0700
++++ new/aic8800_fdrv/rwnx_main.c	2026-11-03 03:02:57.006084308 -0700
+@@ -6671,6 +6671,9 @@
+ 
+ static void rwnx_enable_mesh(struct rwnx_hw *rwnx_hw)
+ {
++#ifdef PF1007_HARDEN
++	return; /* PF1007: no mesh */
++#endif
+ 	struct wiphy *wiphy = rwnx_hw->wiphy;
+ 
+ 	if (!rwnx_mod_params.mesh)
+@@ -7051,6 +7054,10 @@
+ 	if (rwnx_hw->band_5g_support)
+ 		wiphy->bands[NL80211_BAND_5GHZ] = &rwnx_band_5GHz;
+ 
++#ifdef PF1007_HARDEN
++	/* PF1007: station only (no AP/AP_VLAN/P2P/monitor/mesh), single interface */
++	wiphy->interface_modes = BIT(NL80211_IFTYPE_STATION);
++#else
+ 	wiphy->interface_modes =
+ 	BIT(NL80211_IFTYPE_STATION)     |
+ 	BIT(NL80211_IFTYPE_AP)          |
+@@ -7061,6 +7068,7 @@
+ 	BIT(NL80211_IFTYPE_P2P_DEVICE)  |
+ #endif
+ 	BIT(NL80211_IFTYPE_MONITOR);
++#endif
+ 
+ #if IS_ENABLED(CONFIG_PM)
+ 	/* Set WoWLAN flags */
+@@ -7106,6 +7114,11 @@
+ 	/* -1 not to include combination with radar detection, will be re-added in
+ 	   rwnx_handle_dynparams if supported */
+ 	wiphy->n_iface_combinations = ARRAY_SIZE(rwnx_combinations) - 1;
++#ifdef PF1007_HARDEN
++	/* PF1007: single STA interface, no concurrency combinations */
++	wiphy->iface_combinations   = NULL;
++	wiphy->n_iface_combinations = 0;
++#endif
+ 	wiphy->reg_notifier = rwnx_reg_notifier;
+ 
+ 	wiphy->signal_type = CFG80211_SIGNAL_TYPE_MBM;
+diff -ruN -U3 -x .gitignore old/aic8800_fdrv/rwnx_mod_params.c new/aic8800_fdrv/rwnx_mod_params.c
+--- old/aic8800_fdrv/rwnx_mod_params.c	2026-11-03 03:02:56.951221956 -0700
++++ new/aic8800_fdrv/rwnx_mod_params.c	2026-11-03 03:02:56.977484146 -0700
+@@ -599,7 +599,9 @@
+ #ifdef CONFIG_RWNX_RADAR
+ 	if (sys_feat & BIT(MM_FEAT_RADAR_BIT)) {
+ 		/* Enable combination with radar detection */
++#ifndef PF1007_HARDEN
+ 		wiphy->n_iface_combinations++;
++#endif
+ 	}
+ #endif /* CONFIG_RWNX_RADAR */
+ 

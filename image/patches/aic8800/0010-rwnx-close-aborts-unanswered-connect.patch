@@ -1,0 +1,44 @@
+Description: rwnx_close aborts a connect that never received an answer.
+Author: pf1007
+Origin: vendor-local
+Forwarded: no
+Last-Update: 2026-10-16
+
+diff -ruN -U3 -x .gitignore old/aic8800_fdrv/rwnx_main.c new/aic8800_fdrv/rwnx_main.c
+--- old/aic8800_fdrv/rwnx_main.c	2026-11-03 03:02:57.006763457 -0700
++++ new/aic8800_fdrv/rwnx_main.c	2026-11-03 03:02:57.007096905 -0700
+@@ -1126,6 +1126,21 @@
+ 	RWNX_DBG(RWNX_FN_ENTRY_STR);
+ 
+ 	test_counter = waiting_counter;
++#ifdef PF1007_HARDEN
++	/* pf1007: a connect the firmware never answered (no SM_CONNECT_IND) used to
++	 * leave drv_conn_state at CONNECTING forever, so ndo_stop waited 4 s and hit
++	 * WARN_ON. Down is an abort: report the pending connect as failed to
++	 * cfg80211 (same call rwnx_cfg80211_disconnect uses for this state) and
++	 * clear the state; MM_REMOVE_IF below tears the attempt down in firmware. */
++	if (atomic_read(&rwnx_vif->drv_conn_state) == (int)RWNX_DRV_STATUS_CONNECTING &&
++	    (RWNX_VIF_TYPE(rwnx_vif) == NL80211_IFTYPE_STATION ||
++	     RWNX_VIF_TYPE(rwnx_vif) == NL80211_IFTYPE_P2P_CLIENT)) {
++		netdev_info(dev, "pf1007: close aborts pending connect\n");
++		cfg80211_connect_result(dev, NULL, NULL, 0, NULL, 0,
++					WLAN_STATUS_UNSPECIFIED_FAILURE, GFP_ATOMIC);
++		atomic_set(&rwnx_vif->drv_conn_state, RWNX_DRV_STATUS_DISCONNECTED);
++	}
++#endif
+ 	while(atomic_read(&rwnx_vif->drv_conn_state) == (int)RWNX_DRV_STATUS_DISCONNECTING||
+ 		atomic_read(&rwnx_vif->drv_conn_state) == (int)RWNX_DRV_STATUS_CONNECTING){
+ 		AICWFDBG(LOGDEBUG, "%s wifi is connecting or disconnecting, waiting 200ms for state to stable\r\n", __func__);
+@@ -1133,7 +1148,12 @@
+ 		test_counter--;
+ 		if(test_counter == 0){
+ 			AICWFDBG(LOGERROR, "%s connecting or disconnecting, not finish\r\n", __func__);
++#ifndef PF1007_HARDEN
+ 			WARN_ON(1);
++#else
++			/* pf1007: a stuck DISCONNECTING is not a kernel bug; continue the down */
++			atomic_set(&rwnx_vif->drv_conn_state, RWNX_DRV_STATUS_DISCONNECTED);
++#endif
+ 			break;
+ 		}
+ 	}

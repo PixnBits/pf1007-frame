@@ -1,0 +1,53 @@
+Description: STA-only change_station. The AUTHORIZED flag of our AP opens or closes the firmware control port.
+Author: pf1007
+Origin: vendor-local
+Forwarded: no
+Last-Update: 2026-10-16
+
+diff -ruN -U3 -x .gitignore old/aic8800_fdrv/rwnx_main.c new/aic8800_fdrv/rwnx_main.c
+--- old/aic8800_fdrv/rwnx_main.c	2026-11-03 03:02:57.006425681 -0700
++++ new/aic8800_fdrv/rwnx_main.c	2026-11-03 03:02:57.006763457 -0700
+@@ -6539,6 +6539,34 @@
+ 	return 0;
+ }
+ 
++#ifdef PF1007_HARDEN
++/* PF1007: STA-only replacement for change_station. cfg80211 already limits a STATION-mode
++ * NL80211_CMD_SET_STATION to the AUTHORIZED flag of our AP; we additionally require the target to
++ * be the AP we are connected to, and only open/close the firmware control port (after the 4-way
++ * handshake). No TDLS/mesh/AP paths. Without this the port stays closed and only EAPOL passes. */
++static int pf_cfg80211_change_station(struct wiphy *wiphy, struct net_device *dev,
++				      const u8 *mac, struct station_parameters *params)
++{
++	struct rwnx_hw *rwnx_hw = wiphy_priv(wiphy);
++	struct rwnx_vif *vif = netdev_priv(dev);
++	struct rwnx_sta *sta;
++
++	if (RWNX_VIF_TYPE(vif) != NL80211_IFTYPE_STATION || !mac)
++		return -EOPNOTSUPP;
++	if (params->sta_flags_mask & ~BIT(NL80211_STA_FLAG_AUTHORIZED))
++		return -EOPNOTSUPP;
++	sta = rwnx_get_sta(rwnx_hw, mac);
++	if (!sta || sta != vif->sta.ap || sta->sta_idx >= NX_REMOTE_STA_MAX)
++		return -ENOENT;
++	if (params->sta_flags_mask & BIT(NL80211_STA_FLAG_AUTHORIZED)) {
++		bool open = (params->sta_flags_set & BIT(NL80211_STA_FLAG_AUTHORIZED)) != 0;
++		pr_info("pf1007: control port %s for %pM (sta %u)\n", open ? "open" : "closed", mac, sta->sta_idx);
++		return rwnx_send_me_set_control_port_req(rwnx_hw, open, sta->sta_idx);
++	}
++	return 0;
++}
++#endif
++
+ static struct cfg80211_ops rwnx_cfg80211_ops = {
+ 	.add_virtual_intf = rwnx_cfg80211_add_iface,
+ 	.del_virtual_intf = rwnx_cfg80211_del_iface,
+@@ -6565,6 +6593,8 @@
+ #endif
+ #ifndef PF1007_HARDEN
+ 	.change_station = rwnx_cfg80211_change_station,
++#else
++	.change_station = pf_cfg80211_change_station,
+ #endif
+ #ifndef PF1007_HARDEN
+ 	.mgmt_tx = rwnx_cfg80211_mgmt_tx,

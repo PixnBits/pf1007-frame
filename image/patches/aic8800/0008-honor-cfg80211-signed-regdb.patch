@@ -1,0 +1,88 @@
+Description: Honor cfg80211 and the signed regulatory database. Cap channels at 20 dBm. Reject vendor nl80211 commands.
+Author: pf1007
+Origin: vendor-local
+Forwarded: no
+Last-Update: 2026-10-16
+
+diff -ruN -U3 -x .gitignore old/aic8800_fdrv/aic_vendor.c new/aic8800_fdrv/aic_vendor.c
+--- old/aic8800_fdrv/aic_vendor.c	2024-06-13 18:58:38.000000000 -0700
++++ new/aic8800_fdrv/aic_vendor.c	2026-11-03 03:02:56.981804462 -0700
+@@ -899,6 +899,12 @@
+ 
+ int aicwf_vendor_init(struct wiphy *wiphy)
+ {
++#ifdef PF1007_HARDEN
++	/* PF1007: no vendor nl80211 commands (set_mac would bypass the pinned MAC, mem dump, country stub) */
++	wiphy->n_vendor_commands = 0;
++	wiphy->n_vendor_events = 0;
++	return 0;
++#endif
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 14, 0)
+ 	wiphy->vendor_commands = aicwf_vendor_cmd;
+ 	wiphy->n_vendor_commands = ARRAY_SIZE(aicwf_vendor_cmd);
+diff -ruN -U3 -x .gitignore old/aic8800_fdrv/rwnx_main.c new/aic8800_fdrv/rwnx_main.c
+--- old/aic8800_fdrv/rwnx_main.c	2026-11-03 03:02:57.006084308 -0700
++++ new/aic8800_fdrv/rwnx_main.c	2026-11-03 03:02:57.006425681 -0700
+@@ -177,10 +177,18 @@
+ 	.hw_value   = (_hw_rate),                   \
+ }
+ 
++#ifdef PF1007_HARDEN
++/* PF1007: cap at 20 dBm (what the vendor 00 domain gave, = userconfig max); regdb may only lower it */
++#define CHAN(_freq) {                           \
++	.center_freq    = (_freq),                  \
++	.max_power  = 20,                           \
++}
++#else
+ #define CHAN(_freq) {                           \
+ 	.center_freq    = (_freq),                  \
+ 	.max_power  = 30, /* FIXME */               \
+ }
++#endif
+ 
+ static struct ieee80211_rate rwnx_ratetable[] = {
+ 	RATE(10,  0x00, 0),
+diff -ruN -U3 -x .gitignore old/aic8800_fdrv/rwnx_mod_params.c new/aic8800_fdrv/rwnx_mod_params.c
+--- old/aic8800_fdrv/rwnx_mod_params.c	2026-11-03 03:02:56.977484146 -0700
++++ new/aic8800_fdrv/rwnx_mod_params.c	2026-11-03 03:02:56.982205778 -0700
+@@ -53,7 +53,12 @@
+ 	COMMON_PARAM(mutx, true, true)
+ 	COMMON_PARAM(mutx_on, true, true)
+ 	COMMON_PARAM(use_80, false, false)
++#ifdef PF1007_HARDEN
++	/* PF1007: never self-managed/permissive; cfg80211 + signed regulatory.db decide */
++	COMMON_PARAM(custregd, false, false)
++#else
+ 	COMMON_PARAM(custregd, true, true)
++#endif
+ 	COMMON_PARAM(custchan, false, false)
+ 	COMMON_PARAM(roc_dur_max, 500, 500)
+ 	COMMON_PARAM(listen_itv, 0, 0)
+@@ -163,6 +168,7 @@
+ module_param_named(use_80, rwnx_mod_params.use_80, bool, S_IRUGO);
+ MODULE_PARM_DESC(use_80, "Enable 80MHz (Default: 1)");
+ 
++#ifndef PF1007_HARDEN /* PF1007: custregd/custchan not settable */
+ module_param_named(custregd, rwnx_mod_params.custregd, bool, S_IRUGO);
+ MODULE_PARM_DESC(custregd,
+ 				 "Use permissive custom regulatory rules (for testing ONLY) (Default: 0)");
+@@ -170,6 +176,7 @@
+ module_param_named(custchan, rwnx_mod_params.custchan, bool, S_IRUGO);
+ MODULE_PARM_DESC(custchan,
+ 				 "Extend channel set to non-standard channels (for testing ONLY) (Default: 0)");
++#endif
+ 
+ module_param_named(nss, rwnx_mod_params.nss, int, S_IRUGO);
+ MODULE_PARM_DESC(nss, "1 <= nss <= 2 : Supported number of Spatial Streams (Default: 1)");
+@@ -1730,6 +1737,11 @@
+ {
+ // For older kernel version, the custom regulatory is applied before the wiphy
+ // registration (in rwnx_set_wiphy_params()), so nothing has to be done here
++#ifdef PF1007_HARDEN
++    rwnx_hw->mod_params->custregd = false;
++    rwnx_hw->mod_params->custchan = false;
++    return; /* PF1007: no custom regdomain; regulatory comes from cfg80211 (signed regdb) */
++#endif
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 0, 0)
+     if (!rwnx_hw->mod_params->custregd)
+         return;

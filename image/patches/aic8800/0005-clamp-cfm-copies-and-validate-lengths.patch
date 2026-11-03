@@ -1,0 +1,401 @@
+Description: Clamp confirm copies to the caller buffer and validate SDIO lengths.
+Author: pf1007
+Origin: vendor-local
+Forwarded: no
+Last-Update: 2026-10-16
+
+diff -ruN -U3 -x .gitignore old/aic8800_bsp/aic_bsp_driver.c new/aic8800_bsp/aic_bsp_driver.c
+--- old/aic8800_bsp/aic_bsp_driver.c	2026-11-03 03:02:56.955706001 -0700
++++ new/aic8800_bsp/aic_bsp_driver.c	2026-11-03 03:02:56.968175174 -0700
+@@ -174,8 +174,13 @@
+ 					msg->param_len = RWNX_CMD_E2AMSG_LEN_MAX;
+ 				}
+ 
+-				if (cmd->e2a_msg && msg->param_len)
+-					memcpy(cmd->e2a_msg, &msg->param, msg->param_len);
++				if (cmd->e2a_msg && msg->param_len) {
++					u16 pf_n = min_t(u16, msg->param_len, cmd->e2a_len);
++					if (msg->param_len > cmd->e2a_len)
++						pr_warn_ratelimited("rwnx: cfm 0x%x len %u > buffer %u, truncated\n",
++								    msg->id, msg->param_len, cmd->e2a_len);
++					memcpy(cmd->e2a_msg, &msg->param, pf_n);
++				}
+ 
+ 				if (RWNX_CMD_WAIT_COMPLETE(cmd->flags))
+ 					cmd_complete(cmd_mgr, cmd);
+@@ -315,8 +320,12 @@
+ }
+ 
+ 
+-static int rwnx_send_msg(struct aic_sdio_dev *sdiodev, const void *msg_params,
+-						 int reqcfm, lmac_msg_id_t reqid, void *cfm)
++/* PF1007: copy the confirmation into the caller's buffer, never more than its real size
++ * (recorded per command at send time from sizeof(*cfm)) */
++#define PF_CFM_SZ(c) __builtin_choose_expr(__builtin_types_compatible_p(typeof(c), void *), (size_t)0, sizeof(*(c)))
++#define rwnx_send_msg(h, p, r, i, c) pf_send_msg_sz(h, p, r, i, c, PF_CFM_SZ(c))
++static int pf_send_msg_sz(struct aic_sdio_dev *sdiodev, const void *msg_params,
++						 int reqcfm, lmac_msg_id_t reqid, void *cfm, size_t pf_cfm_len)
+ {
+ 	struct lmac_msg *msg;
+ 	struct rwnx_cmd *cmd;
+@@ -337,6 +346,7 @@
+ 	cmd->reqid   = reqid;
+ 	cmd->a2e_msg = msg;
+ 	cmd->e2a_msg = cfm;
++	cmd->e2a_len = cfm ? (u16)min_t(size_t, pf_cfm_len, 0xffff) : 0;
+ 	if (nonblock)
+ 		cmd->flags = RWNX_CMD_FLAG_NONBLOCK;
+ 	if (reqcfm)
+@@ -463,8 +473,14 @@
+ 
+ void rwnx_rx_handle_msg(struct aic_sdio_dev *sdiodev, struct ipc_e2a_msg *msg)
+ {
+-	sdiodev->cmd_mgr.msgind(&sdiodev->cmd_mgr, msg,
+-							msg_hdlrs[MSG_T(msg->id)][MSG_I(msg->id)]);
++	/* PF1007: firmware-supplied id indexes the handler tables */
++	unsigned int t = MSG_T(msg->id), i = MSG_I(msg->id);
++	msg_cb_fct cb = NULL;
++
++	if (t == TASK_DBG && i < ARRAY_SIZE(dbg_hdlrs))
++		cb = dbg_hdlrs[i];
++	(void)msg_hdlrs;
++	sdiodev->cmd_mgr.msgind(&sdiodev->cmd_mgr, msg, cb);
+ }
+ 
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0)
+diff -ruN -U3 -x .gitignore old/aic8800_bsp/aic_bsp_driver.h new/aic8800_bsp/aic_bsp_driver.h
+--- old/aic8800_bsp/aic_bsp_driver.h	2024-06-13 18:58:38.000000000 -0700
++++ new/aic8800_bsp/aic_bsp_driver.h	2026-11-03 03:02:56.968246899 -0700
+@@ -104,6 +104,7 @@
+ 	lmac_msg_id_t reqid;
+ 	struct rwnx_cmd_a2emsg *a2e_msg;
+ 	char *e2a_msg;
++	u16 e2a_len; /* PF1007: size of the caller cfm buffer */
+ 	u32 tkn;
+ 	u16 flags;
+ 	struct completion complete;
+diff -ruN -U3 -x .gitignore old/aic8800_bsp/aicsdio_txrxif.c new/aic8800_bsp/aicsdio_txrxif.c
+--- old/aic8800_bsp/aicsdio_txrxif.c	2024-06-13 18:58:38.000000000 -0700
++++ new/aic8800_bsp/aicsdio_txrxif.c	2026-11-03 03:02:56.968275804 -0700
+@@ -171,6 +171,8 @@
+ 		}
+ 		while (aicwf_another_ptk(skb)) {
+ 			data = skb->data;
++			if (skb->len < 4) /* PF1007 */
++				break;
+ 			pkt_len = (*skb->data | (*(skb->data + 1) << 8));
+ 
+ 			if ((skb->data[2] & SDIO_TYPE_CFG) != SDIO_TYPE_CFG) { // type : data
+@@ -181,6 +183,10 @@
+ 				else
+ 					adjust_len = aggr_len;
+ 
++				if (aggr_len > skb->len) { /* PF1007 */
++					pr_warn_ratelimited("aicbsp: rx data len %u > buf %u, drop\n", aggr_len, skb->len);
++					break;
++				}
+ 				skb_inblock = __dev_alloc_skb(aggr_len + CCMP_OR_WEP_INFO, GFP_KERNEL);//8 is for ccmp mic or wep icv
+ 				if (skb_inblock == NULL) {
+ 					txrx_err("no more space!\n");
+@@ -193,7 +199,9 @@
+ 				#if 0
+ 				rwnx_rxdataind_aicwf(rx_priv->sdiodev->rwnx_hw, skb_inblock, (void *)rx_priv);
+ 				#endif
+-				skb_pull(skb, adjust_len);
++				dev_kfree_skb(skb_inblock); /* PF1007: was leaked */
++				skb_inblock = NULL;
++				skb_pull(skb, min_t(u32, adjust_len, skb->len));
+ 			} else { //  type : config
+ 				aggr_len = pkt_len;
+ 
+@@ -202,27 +210,45 @@
+ 				else
+ 					adjust_len = aggr_len;
+ 
+-			   skb_inblock = __dev_alloc_skb(aggr_len+4, GFP_KERNEL);
++			   if ((u32)aggr_len + 4 > skb->len) { /* PF1007 */
++				   pr_warn_ratelimited("aicbsp: rx cfg len %u > buf %u, drop\n", aggr_len, skb->len);
++				   break;
++			   }
++			   dev_kfree_skb(skb_inblock); /* PF1007: free the previous one */
++			   skb_inblock = __dev_alloc_skb(max_t(u32, aggr_len + 4, 4 + sizeof(struct ipc_e2a_msg)), GFP_KERNEL);
+ 			   if (skb_inblock == NULL) {
+ 				   txrx_err("no more space!\n");
+ 				   aicwf_dev_skb_free(skb);
+ 				   return -EBADE;
+ 				}
+ 
+-				skb_put(skb_inblock, aggr_len+4);
++				skb_put_zero(skb_inblock, max_t(u32, aggr_len + 4, 4 + sizeof(struct ipc_e2a_msg)));
+ 				memcpy(skb_inblock->data, data, aggr_len+4);
+-				if ((*(skb_inblock->data + 2) & 0x7f) == SDIO_TYPE_CFG_CMD_RSP)
+-					rwnx_rx_handle_msg(rx_priv->sdiodev, (struct ipc_e2a_msg *)(skb_inblock->data + 4));
++				if ((*(skb_inblock->data + 2) & 0x7f) == SDIO_TYPE_CFG_CMD_RSP) {
++					struct ipc_e2a_msg *em = (struct ipc_e2a_msg *)(skb_inblock->data + 4);
++					const u32 hdr = offsetof(struct ipc_e2a_msg, param);
++					u32 room = aggr_len > hdr ? aggr_len - hdr : 0;
++					if (room > sizeof(em->param))
++						room = sizeof(em->param);
++					if (aggr_len >= hdr) {
++						if (em->param_len > room) {
++							pr_warn_ratelimited("aicbsp: e2a 0x%x param_len %u > %u, clamped\n", em->id, em->param_len, room);
++							em->param_len = room;
++						}
++						rwnx_rx_handle_msg(rx_priv->sdiodev, em);
++					}
++				}
+ 				#if 0
+ 				if ((*(skb_inblock->data + 2) & 0x7f) == SDIO_TYPE_CFG_DATA_CFM)
+ 					aicwf_sdio_host_tx_cfm_handler(&(rx_priv->sdiodev->rwnx_hw->sdio_env), (u32 *)(skb_inblock->data + 4));
+ 				#endif
+-				skb_pull(skb, adjust_len+4);
++				skb_pull(skb, min_t(u32, adjust_len + 4, skb->len));
+ 			}
+ 		}
+ 
+ 		/* skb_inblock no used currently, just free it! */
+ 		dev_kfree_skb(skb_inblock);
++		skb_inblock = NULL; /* PF1007: avoid reuse/double free on the next skb */
+ 		dev_kfree_skb(skb);
+ 		atomic_dec(&rx_priv->rx_cnt);
+ 	}
+diff -ruN -U3 -x .gitignore old/aic8800_fdrv/aicwf_txrxif.c new/aic8800_fdrv/aicwf_txrxif.c
+--- old/aic8800_fdrv/aicwf_txrxif.c	2024-06-13 18:58:38.000000000 -0700
++++ new/aic8800_fdrv/aicwf_txrxif.c	2026-11-03 03:02:56.968317512 -0700
+@@ -273,6 +273,9 @@
+ #endif
+ #endif
+ 
++#if defined(PF1007_HARDEN) && defined(CONFIG_PREALLOC_RX_SKB)
++#error "PF1007: the prealloc rx path is not length-hardened"
++#endif
+ int aicwf_process_rxframes(struct aicwf_rx_priv *rx_priv)
+ {
+ #ifdef AICWF_SDIO_SUPPORT
+@@ -376,6 +379,8 @@
+ 		}
+ 		while (aicwf_another_ptk(skb)) {
+ 			data = skb->data;
++			if (skb->len < 4) /* PF1007 */
++				break;
+ 			pkt_len = (*skb->data | (*(skb->data + 1) << 8));
+ 
+ 			if ((skb->data[2] & SDIO_TYPE_CFG) != SDIO_TYPE_CFG) { // type : data
+@@ -386,17 +391,22 @@
+ 				else
+ 					adjust_len = aggr_len;
+ 
++				/* PF1007: firmware-supplied length must lie inside the received buffer */
++				if (aggr_len > skb->len) {
++					pr_warn_ratelimited("rwnx: rx data len %u > buf %u, drop\n", aggr_len, skb->len);
++					break;
++				}
+ 				skb_inblock = __dev_alloc_skb(aggr_len + CCMP_OR_WEP_INFO, GFP_KERNEL);
+ 				if (skb_inblock == NULL) {
+ 					txrx_err("no more space! skip\n");
+-					skb_pull(skb, adjust_len);
++					skb_pull(skb, min_t(u32, adjust_len, skb->len));
+ 					continue;
+ 				}
+ 
+ 				skb_put(skb_inblock, aggr_len);
+ 				memcpy(skb_inblock->data, data, aggr_len);
+ 				rwnx_rxdataind_aicwf(rx_priv->sdiodev->rwnx_hw, skb_inblock, (void *)rx_priv);
+-				skb_pull(skb, adjust_len);
++				skb_pull(skb, min_t(u32, adjust_len, skb->len));
+ 			} else {
+ 				//  type : config
+ 				aggr_len = pkt_len;
+@@ -406,7 +416,13 @@
+ 				else
+ 					adjust_len = aggr_len;
+ 
+-				msg = kmalloc(aggr_len+4, GFP_KERNEL);
++				/* PF1007: bounds + zero padding so fixed-size handler structs stay in bounds,
++				 * +1 keeps FW print strings NUL-terminated */
++				if ((u32)aggr_len + 4 > skb->len) {
++					pr_warn_ratelimited("rwnx: rx cfg len %u > buf %u, drop\n", aggr_len, skb->len);
++					break;
++				}
++				msg = kzalloc(max_t(size_t, aggr_len + 4, 4 + sizeof(struct ipc_e2a_msg)) + 1, GFP_KERNEL);
+ 				if (msg == NULL) {
+ 					txrx_err("no more space for msg!\n");
+ 					aicwf_dev_skb_free(skb);
+@@ -414,8 +430,22 @@
+ 				}
+ 
+ 				memcpy(msg, data, aggr_len + 4);
+-				if (((*(msg + 2) & 0x7f) == SDIO_TYPE_CFG_CMD_RSP) && (rx_priv->sdiodev->bus_if->state != BUS_DOWN_ST))
+-					rwnx_rx_handle_msg(rx_priv->sdiodev->rwnx_hw, (struct ipc_e2a_msg *)(msg + 4));
++				if (((*(msg + 2) & 0x7f) == SDIO_TYPE_CFG_CMD_RSP) && (rx_priv->sdiodev->bus_if->state != BUS_DOWN_ST)) {
++					struct ipc_e2a_msg *em = (struct ipc_e2a_msg *)(msg + 4);
++					const u32 hdr = offsetof(struct ipc_e2a_msg, param);
++					u32 room = aggr_len > hdr ? aggr_len - hdr : 0;
++					if (room > sizeof(em->param))
++						room = sizeof(em->param);
++					if (aggr_len < hdr) {
++						pr_warn_ratelimited("rwnx: short e2a msg %u\n", aggr_len);
++					} else {
++						if (em->param_len > room) {
++							pr_warn_ratelimited("rwnx: e2a 0x%x param_len %u > %u, clamped\n", em->id, em->param_len, room);
++							em->param_len = room;
++						}
++						rwnx_rx_handle_msg(rx_priv->sdiodev->rwnx_hw, em);
++					}
++				}
+ 
+ 				if ((*(msg + 2) & 0x7f) == SDIO_TYPE_CFG_DATA_CFM)
+ 					aicwf_sdio_host_tx_cfm_handler(&(rx_priv->sdiodev->rwnx_hw->sdio_env), (u32 *)(msg + 4));
+@@ -423,7 +453,7 @@
+ 				if ((*(msg + 2) & 0x7f) == SDIO_TYPE_CFG_PRINT)
+ 					rwnx_rx_handle_print(rx_priv->sdiodev->rwnx_hw, msg + 4, aggr_len);
+ 
+-				skb_pull(skb, adjust_len+4);
++				skb_pull(skb, min_t(u32, adjust_len + 4, skb->len));
+ 				kfree(msg);
+ 			}
+ 		}
+diff -ruN -U3 -x .gitignore old/aic8800_fdrv/rwnx_cmds.c new/aic8800_fdrv/rwnx_cmds.c
+--- old/aic8800_fdrv/rwnx_cmds.c	2024-06-13 18:58:38.000000000 -0700
++++ new/aic8800_fdrv/rwnx_cmds.c	2026-11-03 03:02:56.968361305 -0700
+@@ -409,8 +409,13 @@
+ 					msg->param_len = RWNX_CMD_E2AMSG_LEN_MAX;
+ 				}
+ 
+-				if (cmd->e2a_msg && msg->param_len)
+-					memcpy(cmd->e2a_msg, &msg->param, msg->param_len);
++				if (cmd->e2a_msg && msg->param_len) {
++					u16 pf_n = min_t(u16, msg->param_len, cmd->e2a_len);
++					if (msg->param_len > cmd->e2a_len)
++						pr_warn_ratelimited("rwnx: cfm 0x%x len %u > buffer %u, truncated\n",
++								    msg->id, msg->param_len, cmd->e2a_len);
++					memcpy(cmd->e2a_msg, &msg->param, pf_n);
++				}
+ 
+ 				if (RWNX_CMD_WAIT_COMPLETE(cmd->flags))
+ 					cmd_complete(cmd_mgr, cmd);
+diff -ruN -U3 -x .gitignore old/aic8800_fdrv/rwnx_cmds.h new/aic8800_fdrv/rwnx_cmds.h
+--- old/aic8800_fdrv/rwnx_cmds.h	2024-06-13 18:58:38.000000000 -0700
++++ new/aic8800_fdrv/rwnx_cmds.h	2026-11-03 03:02:56.968382204 -0700
+@@ -80,6 +80,7 @@
+ 	lmac_msg_id_t reqid;
+ 	struct rwnx_cmd_a2emsg *a2e_msg;
+ 	char *e2a_msg;
++	u16 e2a_len; /* PF1007: size of the caller cfm buffer */
+ 	u32 tkn;
+ 	u16 flags;
+ 
+diff -ruN -U3 -x .gitignore old/aic8800_fdrv/rwnx_msg_tx.c new/aic8800_fdrv/rwnx_msg_tx.c
+--- old/aic8800_fdrv/rwnx_msg_tx.c	2024-06-13 18:58:38.000000000 -0700
++++ new/aic8800_fdrv/rwnx_msg_tx.c	2026-11-03 03:02:56.968505055 -0700
+@@ -297,8 +297,13 @@
+ //void rwnx_pm_relax(struct aic_sdio_dev *sdiodev);
+ //void rwnx_pm_stay_awake(struct aic_sdio_dev *sdiodev);
+ 
+-static int rwnx_send_msg(struct rwnx_hw *rwnx_hw, const void *msg_params,
+-						 int reqcfm, lmac_msg_id_t reqid, void *cfm)
++/* PF1007: copy the confirmation into the caller's buffer, never more than its real size
++ * (recorded per command at send time from sizeof(*cfm)) */
++#define PF_CFM_SZ(c) __builtin_choose_expr(__builtin_types_compatible_p(typeof(c), void *), (size_t)0, sizeof(*(c)))
++#define rwnx_send_msg(h, p, r, i, c) pf_send_msg_sz(h, p, r, i, c, PF_CFM_SZ(c))
++#define rwnx_send_msg1(h, p, r, i, c, d) pf_send_msg1_sz(h, p, r, i, c, d, PF_CFM_SZ(c))
++static int pf_send_msg_sz(struct rwnx_hw *rwnx_hw, const void *msg_params,
++						 int reqcfm, lmac_msg_id_t reqid, void *cfm, size_t pf_cfm_len)
+ {
+ 	struct lmac_msg *msg;
+ 	struct rwnx_cmd *cmd;
+@@ -361,6 +366,7 @@
+ 	cmd->reqid   = reqid;
+ 	cmd->a2e_msg = msg;
+ 	cmd->e2a_msg = cfm;
++	cmd->e2a_len = cfm ? (u16)min_t(size_t, pf_cfm_len, 0xffff) : 0;
+ 	if (nonblock)
+ 		cmd->flags = RWNX_CMD_FLAG_NONBLOCK;
+ 	if (reqcfm)
+@@ -405,8 +411,8 @@
+ }
+ 
+ 
+-static int rwnx_send_msg1(struct rwnx_hw *rwnx_hw, const void *msg_params,
+-						 int reqcfm, lmac_msg_id_t reqid, void *cfm, bool defer)
++static int pf_send_msg1_sz(struct rwnx_hw *rwnx_hw, const void *msg_params,
++						 int reqcfm, lmac_msg_id_t reqid, void *cfm, bool defer, size_t pf_cfm_len)
+ {
+ 	struct lmac_msg *msg;
+ 	struct rwnx_cmd *cmd;
+@@ -428,6 +434,7 @@
+ 	cmd->reqid   = reqid;
+ 	cmd->a2e_msg = msg;
+ 	cmd->e2a_msg = cfm;
++	cmd->e2a_len = cfm ? (u16)min_t(size_t, pf_cfm_len, 0xffff) : 0;
+ 	if (nonblock)
+ 		cmd->flags = RWNX_CMD_FLAG_NONBLOCK;
+ 	if (reqcfm)
+diff -ruN -U3 -x .gitignore old/aic8800_fdrv/rwnx_rx.c new/aic8800_fdrv/rwnx_rx.c
+--- old/aic8800_fdrv/rwnx_rx.c	2026-11-03 03:02:56.963878242 -0700
++++ new/aic8800_fdrv/rwnx_rx.c	2026-11-03 03:02:56.968634129 -0700
+@@ -2007,6 +2007,12 @@
+ 	bool resend = false, forward = true;
+ 	const struct ethhdr *eth;
+ 
++	/* PF1007: the SDIO layer guarantees skb->len == aggr_len >= RX_HWHRD_LEN; make it explicit */
++	if (unlikely(skb->len < msdu_offset + 2)) {
++		pr_warn_ratelimited("rwnx: rx frame %u < hdr %d, drop\n", skb->len, msdu_offset);
++		dev_kfree_skb(skb);
++		return 0;
++	}
+ 	hw_rxhdr = (struct hw_rxhdr *)skb->data;
+ 
+ 	if (hw_rxhdr->is_monitor_vif) {
+@@ -2139,6 +2145,12 @@
+ 							   &hw_rxhdr->hwvect.rx_vect1,
+ 							   &hw_rxhdr->hwvect.rx_vect2);
+ 		skb_pull(skb, msdu_offset + 2); //+2 since sdio allign 58->60
++		/* PF1007: 802.11 header bytes are read below without checks */
++		if (unlikely(skb->len < 24)) {
++			pr_warn_ratelimited("rwnx: rx 802.11 frame %u too short, drop\n", skb->len);
++			dev_kfree_skb(skb);
++			goto end;
++		}
+ 
+ #define MAC_FCTRL_MOREFRAG 0x0400
+ 		frame_ctrl = (skb->data[1] << 8) | skb->data[0];
+@@ -2149,7 +2161,17 @@
+ 		if ((skb->data[0] & 0x0f) == 0x08) {
+ 			if ((skb->data[0] & 0x80) == 0x80) {//qos data
+ 				hdr_len = 26;
++				if (unlikely(skb->len < 26)) { /* PF1007 */
++					dev_kfree_skb(skb);
++					goto end;
++				}
+ 				tid = skb->data[24] & 0x0F;
++				/* PF1007: TID 8-15 (TSPEC) would index preorder_ctrl[8]/txq tables out of range */
++				if (unlikely(tid >= NX_NB_TID_PER_STA)) {
++					pr_warn_ratelimited("rwnx: rx tid %u, drop\n", tid);
++					dev_kfree_skb(skb);
++					goto end;
++				}
+ 				is_qos = 1;
+ 				if (skb->data[24] & 0x80)
+ 					is_amsdu = 1;
+@@ -2167,6 +2189,20 @@
+ 			}
+ 
+ 			pull_len += (hdr_len + 8);
++			{	/* PF1007: everything up to the ethertype must be in the frame */
++				u32 pf_need = hdr_len + 8;
++				switch (hw_rxhdr->hwvect.decr_status) {
++				case RWNX_RX_HD_DECR_CCMP128: case RWNX_RX_HD_DECR_TKIP: pf_need += 8; break;
++				case RWNX_RX_HD_DECR_WEP: pf_need += 4; break;
++				case RWNX_RX_HD_DECR_WAPI: pf_need += 18; break;
++				default: break;
++				}
++				if (unlikely(skb->len < pf_need)) {
++					pr_warn_ratelimited("rwnx: rx frame %u < %u, drop\n", skb->len, pf_need);
++					dev_kfree_skb(skb);
++					goto end;
++				}
++			}
+ 
+ 			switch (hw_rxhdr->hwvect.decr_status) {
+ 			case RWNX_RX_HD_DECR_CCMP128:
