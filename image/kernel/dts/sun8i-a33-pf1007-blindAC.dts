@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/* AC: AB + AIC8800DC Wi-Fi on mmc1 (SDIO). Stage (a): probe + firmware load only.
+ * From our sys_config.fex: [mmc1_para] PG0-PG5 4-bit; [rf_para] dldo1 3.3 V (module_power1),
+ * dldo2 3.3 V (module_power2), chip_en PL2; [wifi_para] wl_reg_on PL6, host_wake PL7 (unused: no OOB).
+ * Voltages are the sys_config values, never higher. eMMC (mmc2) stays disabled. */
+#include "sun8i-a33-pf1007-blindAB.dts"
+/ {
+	model = "PF1007 photo frame (A33) BLIND-AC";
+	wifi_pwrseq: pwrseq-wifi {
+		compatible = "mmc-pwrseq-simple";
+		/* asserted (low) = chip off; released (high) after vmmc is up */
+		reset-gpios = <&r_pio 0 2 GPIO_ACTIVE_LOW>, <&r_pio 0 6 GPIO_ACTIVE_LOW>;
+		post-power-on-delay-ms = <150>;
+		power-off-delay-us = <10000>;
+	};
+};
+&reg_dldo1 {
+	regulator-min-microvolt = <3300000>;
+	regulator-max-microvolt = <3300000>;
+	regulator-name = "vcc-wifi";
+};
+&reg_dldo2 {
+	regulator-min-microvolt = <3300000>;
+	regulator-max-microvolt = <3300000>;
+	regulator-name = "vcc-wifi-io";
+};
+&mmc1 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&mmc1_pg_pins>;
+	vmmc-supply = <&reg_dldo1>;
+	vqmmc-supply = <&reg_dldo2>;
+	mmc-pwrseq = <&wifi_pwrseq>;
+	bus-width = <4>;
+	non-removable;
+	max-frequency = <50000000>;
+	status = "okay";
+};

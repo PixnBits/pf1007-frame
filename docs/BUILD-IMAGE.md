@@ -1,0 +1,75 @@
+# Building the PF1007 boot files
+
+A Linux x86_64 host with Docker and about 20 GB of free disk can build the
+boot files from a fresh clone. Nothing here is vendor firmware.
+
+```
+make image-boot
+```
+
+That fetches pinned tarballs, builds the kernel, U-Boot, the FEL stub, busybox,
+iw, and wpa_supplicant inside the image from `docker/image.Dockerfile`, and
+writes `out/image/p1/`. The compile step is `docker run --rm --network none`.
+Only `image/fetch.sh` uses the network. The image tag is the hash of
+`docker/image.Dockerfile` and `docker/snapshot.sources`.
+
+`make image-boot PF_DEV_CONSOLE=1` writes that boot partition under
+`out/image-devconsole/` instead. The kernel, U-Boot, FEL stub, and userspace
+binaries stay in `out/image/`. A dev-console artifact is never written on the
+release path.
+
+`make image-sd` writes `out/image/pf1007-sd.img` (a regular file) after
+`image-boot`. With `PF_DEV_CONSOLE=1` the card image is
+`out/image-devconsole/pf1007-sd.img`. It is not part of `make test`.
+
+## Flags
+
+| Name | Meaning |
+|---|---|
+| `PF_NO_FIRMWARE` | Must be `1`. Unset means `1`. Release builds contain no vendor firmware. |
+| `PF_DEV_CONSOLE` | Pass `1` on the make command line to add the USB serial root shell. That build is not for release and writes `out/image-devconsole/`. Unset or `0` leaves the shell out and writes `out/image/`. An environment setting of `1` is refused. |
+| `PF_SILEAD` | `y` (default) or `m`. `m` is the module setting for a later installer. |
+| `PF_SRC_CACHE` | Download cache. Default `out/src-cache`. |
+| `SOURCE_DATE_EPOCH` | Timestamp for the kernel, cpio, and images. Default is the last commit time. |
+
+Firmware is installed on the frame by the first-boot installer (#63). A later
+dev-only switch (#61) can point at a firmware directory. This build never
+embeds those files.
+
+## What is pinned
+
+`image/sources.lock` lists Linux 6.12.113, U-Boot v2025.10, busybox 1.37.0,
+libnl 3.12.0, iw 6.17, wpa_supplicant 2.12, and wireless-regdb 2026.09.03.
+U-Boot is the commit-pinned archive on source.denx.de for
+`e50b1e8715011def8aff1588081a2649a2c6cd47`, the v2025.10 tag commit.
+`image/SIGNATURES.md` records the upstream signature checks. The build does
+not run gpg; `image/fetch.sh` checks the sha256 pin.
+
+`regulatory.db` and `regulatory.db.p7s` are copied from the pinned regdb
+tarball. They are the upstream signed release files. The kernel loads them as
+the regulatory database. They are not vendor Wi-Fi firmware.
+
+The kernel config is `sunxi_defconfig` plus `image/kernel/pf1007.config`.
+On this image, `olddefconfig` matched `image/kernel/linux-AM.config` with no
+remaining lines. The check still ignores toolchain version and capability
+lines (`CONFIG_CC_VERSION_TEXT`, `CONFIG_*_VERSION` other than
+`CONFIG_LOCALVERSION`, `CONFIG_CC_HAS_*`, and the other compiler probes), so a
+different compiler does not fail the build for those keys alone. `image-kernel`
+fails if any other line differs. The shipped `sun6i_mipi_dsi.c` matches Linux 6.12.113, so
+that older diff is not applied. The two MMC patches are checked with
+`patch --dry-run` and are not applied.
+
+`tools/check_repro.sh image` builds `out/image/p1/SHA256SUMS` twice from clean
+trees with one `SOURCE_DATE_EPOCH` and one `PF_SRC_CACHE`.
+
+Incremental builds keep `out/build/linux.built`, `out/build/uboot.built`, and
+`out/build/userspace.built`. Each stamp includes the source hash, `IMAGE_TAG`,
+`SOURCE_DATE_EPOCH`, the `KBUILD_BUILD_TIMESTAMP` derived from it, and
+`PF_BUILD_SHA`. The kernel stamp also includes `PF_SILEAD`. A new commit time
+or an overridden epoch rebuilds those three. The kernel stores the timestamp
+in its UTS version and pins `KBUILD_BUILD_VERSION` at 1, so a later relink
+stays `#1`. U-Boot stores the same instant, and BusyBox stores it in
+`AUTOCONF_TIMESTAMP`. The FEL stub embeds no clock and is rebuilt every time.
+Initramfs packing and p1 assembly run on every `make image-boot`; packing
+records `PF_BUILD_SHA`, `PF_DEV_CONSOLE`, and `SOURCE_DATE_EPOCH` in
+`pf1007-build`.

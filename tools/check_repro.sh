@@ -6,6 +6,42 @@
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
+mode=${1:-}
+if [ "$mode" = image ]; then
+    if [ -n "${SOURCE_DATE_EPOCH:-}" ]; then
+        EPOCH=$SOURCE_DATE_EPOCH
+    else
+        EPOCH=$(git -C "$ROOT" log -1 --format=%ct 2>/dev/null || echo 0)
+    fi
+    CACHE=${PF_SRC_CACHE:-$ROOT/out/src-cache}
+    mkdir -p "$CACHE"
+    BASE=$(mktemp -d)
+    trap 'rm -rf "$BASE"' EXIT
+    unset PF_BUILD_SHA PF_DEV_CONSOLE || true
+    export SOURCE_DATE_EPOCH="$EPOCH" PF_SRC_CACHE="$CACHE" PF_NO_FIRMWARE=1
+    for name in a b; do
+        mkdir -p "$BASE/$name"
+        tar -C "$ROOT" --exclude=out --exclude=.git -cf - . | tar -C "$BASE/$name" -xf -
+        echo "build $BASE/$name"
+        (cd "$BASE/$name" && make image-boot PF_NO_FIRMWARE=1)
+        cp "$BASE/$name/out/image/p1/SHA256SUMS" "$BASE/sums-$name"
+        rm -rf "$BASE/$name/out/src" "$BASE/$name/out/build"
+    done
+    echo "SHA256SUMS a"
+    cat "$BASE/sums-a"
+    echo "SHA256SUMS b"
+    cat "$BASE/sums-b"
+    if ! cmp -s "$BASE/sums-a" "$BASE/sums-b"; then
+        echo "repro mismatch"
+        exit 1
+    fi
+    echo "repro ok"
+    exit 0
+fi
+if [ -n "$mode" ]; then
+    echo "usage: tools/check_repro.sh [image]" >&2
+    exit 1
+fi
 if [ -n "${SOURCE_DATE_EPOCH:-}" ]; then
     EPOCH=$SOURCE_DATE_EPOCH
 else

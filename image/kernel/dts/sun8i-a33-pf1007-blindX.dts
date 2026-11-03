@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/* X: rails/USB/panel supplies exactly as T (working USB); kernel linux-X (fixed init table with parameter bytes,
+ * stock 6.12 jadard + sun6i code, mode_flags VIDEO|SYNC_PULSE|NO_EOT|LPM from the panel desc). */
+#include "sun8i-a33-pf1007-blindT.dts"
+/ { model = "PF1007 photo frame (A33) BLIND-X"; };

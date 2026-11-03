@@ -1,0 +1,102 @@
+--- a/drivers/mmc/host/sunxi-mmc.c
++++ b/drivers/mmc/host/sunxi-mmc.c
+@@ -1460,6 +1460,10 @@
+ 	/* TODO: This driver doesn't support HS400 mode yet */
+ 	mmc->caps2 &= ~MMC_CAP2_HS400;
+ 
++	/* pf1007 (linux-AH): DDR52 hung the PF1007 eMMC (round 23); stock uses SDR high speed only */
++	if (of_property_read_bool(pdev->dev.of_node, "pf1007,no-ddr"))
++		mmc->caps &= ~(MMC_CAP_3_3V_DDR | MMC_CAP_1_8V_DDR | MMC_CAP_1_2V_DDR);
++
+ 	ret = sunxi_mmc_init_host(host);
+ 	if (ret)
+ 		goto error_free_dma;
+--- a/drivers/mmc/core/block.c
++++ b/drivers/mmc/core/block.c
+@@ -127,6 +127,23 @@
+  * The defaults come from config options but can be overriden by module
+  * or bootarg options.
+  */
++/*
++ * PF1007 READ-ONLY BUILD (linux-AH, RAM/FEL tests only). Every MMC/SD block device is read-only:
++ * only REQ_OP_READ and the GET_CARD_STATUS / GET_EXT_CSD driver ops reach the card. Writes, discard,
++ * secure erase, write-zeroes, flush, MMC_IOC_CMD/MULTI_CMD (incl. RPMB), boot write-protect and
++ * force_ro=0 are refused before anything is sent. Never ship this file in a product build.
++ */
++static bool pf_mmc_ro_allowed(struct request *req)
++{
++	if (req_op(req) == REQ_OP_READ)
++		return true;
++	if (req_op(req) == REQ_OP_DRV_IN) {
++		enum mmc_drv_op op = req_to_mmc_queue_req(req)->drv_op;
++		return op == MMC_DRV_OP_GET_CARD_STATUS || op == MMC_DRV_OP_GET_EXT_CSD;
++	}
++	return false;
++}
++
+ static int perdev_minors = CONFIG_MMC_BLOCK_MINORS;
+ 
+ /*
+@@ -297,6 +314,8 @@
+ 	struct request *req;
+ 	unsigned long set;
+ 
++	pr_err("pf1007-mmc-ro: blocked power_ro_lock\n");
++	return -EPERM;
+ 	if (kstrtoul(buf, 0, &set))
+ 		return -EINVAL;
+ 
+@@ -361,6 +380,11 @@
+ 		ret = -EINVAL;
+ 		goto out;
+ 	}
++	if (!set) {
++		pr_err("pf1007-mmc-ro: blocked force_ro=0\n");
++		ret = -EPERM;
++		goto out;
++	}
+ 
+ 	set_disk_ro(dev_to_disk(dev), set || md->read_only);
+ 	ret = count;
+@@ -710,6 +734,9 @@
+ 	struct mmc_queue *mq;
+ 	struct mmc_card *card;
+ 	int err = 0, ioc_err = 0;
++
++	pr_err("pf1007-mmc-ro: blocked MMC_IOC_CMD\n");
++	return -EPERM;
+ 	struct request *req;
+ 
+ 	idata = mmc_blk_ioctl_copy_from_user(ic_ptr);
+@@ -761,6 +788,9 @@
+ 	struct mmc_queue *mq;
+ 	int err = 0, ioc_err = 0;
+ 	__u64 num_of_cmds;
++
++	pr_err("pf1007-mmc-ro: blocked MMC_IOC_MULTI_CMD\n");
++	return -EPERM;
+ 	unsigned int i, n;
+ 	struct request *req;
+ 
+@@ -2456,6 +2486,13 @@
+ 	struct mmc_host *host = card->host;
+ 	int ret;
+ 
++	if (!pf_mmc_ro_allowed(req)) {
++		pr_err_ratelimited("pf1007-mmc-ro: blocked op %d on %s\n",
++				   req_op(req), req->q->disk ? req->q->disk->disk_name : "?");
++		blk_mq_end_request(req, BLK_STS_IOERR);
++		return MMC_REQ_FINISHED;
++	}
++
+ 	ret = mmc_blk_part_switch(card, md->part_type);
+ 	if (ret)
+ 		return MMC_REQ_FAILED_TO_START;
+@@ -2567,6 +2604,7 @@
+ 	 * and the write protect switch.
+ 	 */
+ 	md->read_only = mmc_blk_readonly(card);
++	md->read_only = true;	/* pf1007 read-only build */
+ 
+ 	if (mmc_host_cmd23(card->host)) {
+ 		if ((mmc_card_mmc(card) &&

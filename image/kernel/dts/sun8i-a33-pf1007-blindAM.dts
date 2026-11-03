@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/* AM: measurement variant = AC (eMMC disabled) + SC7A20 accelerometer on twi1 @0x19 (fex [gsensor_para] twi_id 1, addr 0x19,
+ * int1 PB6 not wired here: polled raw reads only). LRADC stays disabled in DT; pflradc reads it directly (read + LRADC_CTRL setup only). */
+#include "sun8i-a33-pf1007-blindAC.dts"
+
+&i2c1 {
+	accelerometer@19 {
+		compatible = "silan,sc7a20";
+		reg = <0x19>;
+	};
+};

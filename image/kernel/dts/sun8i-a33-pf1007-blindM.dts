@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/* M: L + display pipeline (DE1 backend -> tcon0 -> sun6i DSI -> D-PHY -> JD9365 panel).
+ * Panel facts from sys_config.fex [lcd0_para]: lcd_if 4 (DSI), 4 lanes, RGB888, 800x1280,
+ * lcd_power = axp22_dc1sw, lcd_power1 = axp22_eldo3, lcd_gpio_0 = PH07 (reset, pulsed 1-0-1 by stock
+ * LCD_panel_init), lcd_bl_en = PH06, pwm0 PH00 50 kHz pol 0. Voltages: [power_sply] eldo3_vol = 3300
+ * (dc1sw is a switch on dcdc1, which stays at U-Boot's 3.0 V). eMMC stays disabled (from L). */
+#include "sun8i-a33-pf1007-blindL.dts"
+#include <dt-bindings/gpio/gpio.h>
+
+/ { model = "PF1007 photo frame (A33) BLIND-M"; };
+
+&reg_eldo3 { regulator-min-microvolt = <3300000>; regulator-max-microvolt = <3300000>; regulator-name = "vcc-lcd-io"; };
+&reg_dc1sw { regulator-name = "vcc-lcd"; };
+
+&de { status = "okay"; };
+&tcon0 { status = "okay"; };
+&dphy { status = "okay"; };
+&dsi {
+	vcc-dsi-supply = <&reg_dcdc1>;
+	#address-cells = <1>;
+	#size-cells = <0>;
+	status = "okay";
+
+	panel@0 {
+		compatible = "pixnbits,pf1007-sq9365";
+		reg = <0>;
+		vdd-supply = <&reg_dc1sw>;
+		vccio-supply = <&reg_eldo3>;
+		reset-gpios = <&pio 7 7 GPIO_ACTIVE_LOW>;	/* PH7 */
+		backlight = <&backlight>;
+	};
+};

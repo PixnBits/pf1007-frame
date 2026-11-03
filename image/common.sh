@@ -1,0 +1,227 @@
+#!/bin/sh
+# Shared setup for the PF1007 image build. Source this; do not execute it.
+# Callers set ROOT to the repository root first.
+set -eu
+
+: "${ROOT:?ROOT is not set}"
+cd "$ROOT"
+# shellcheck disable=SC1091
+. "$ROOT/image/gates.sh"
+
+# Release builds ship no vendor firmware. Unset means 1. Any other value is refused.
+case "${PF_NO_FIRMWARE:-1}" in
+    1) PF_NO_FIRMWARE=1 ;;
+    *)
+        echo "PF_NO_FIRMWARE=1 is the only mode" >&2
+        exit 1
+        ;;
+esac
+export PF_NO_FIRMWARE
+
+# USB serial root shell. Unset means 0. The generated init has no getty then.
+# 1 is accepted only with PF_DEV_CONSOLE_CONFIRM=1. The Makefile sets that
+# when the flag is on the make command line. An environment-only 1 is refused.
+case "${PF_DEV_CONSOLE:-0}" in
+    0) PF_DEV_CONSOLE=0 ;;
+    1)
+        PF_DEV_CONSOLE=1
+        if [ "${PF_DEV_CONSOLE_CONFIRM:-}" != 1 ]; then
+            echo "pass PF_DEV_CONSOLE=1 on the make command line" >&2
+            exit 1
+        fi
+        ;;
+    *)
+        echo "PF_DEV_CONSOLE must be 0 or 1" >&2
+        exit 1
+        ;;
+esac
+export PF_DEV_CONSOLE
+
+# Touch controller. The committed fragment says =y. m is the #63 module build.
+case "${PF_SILEAD:-y}" in
+    y|m) PF_SILEAD=${PF_SILEAD:-y} ;;
+    *)
+        echo "PF_SILEAD must be y or m" >&2
+        exit 1
+        ;;
+esac
+export PF_SILEAD
+
+if [ -n "${SOURCE_DATE_EPOCH:-}" ]; then
+    :
+else
+    SOURCE_DATE_EPOCH=$(git -C "$ROOT" log -1 --format=%ct 2>/dev/null || echo 0)
+fi
+export SOURCE_DATE_EPOCH
+
+if [ -n "${PF_BUILD_SHA:-}" ]; then
+    :
+else
+    PF_BUILD_SHA=$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)
+fi
+export PF_BUILD_SHA
+
+PF_SRC_CACHE=${PF_SRC_CACHE:-$ROOT/out/src-cache}
+# Release files stay in out/image. A dev-console build uses a sibling directory
+# so its init, uInitrd, and SD image cannot replace the release artifacts.
+# Callers may set PF_GEN_OUT (tests use a temp directory).
+if [ -n "${PF_GEN_OUT:-}" ]; then
+    :
+elif [ "$PF_DEV_CONSOLE" = 1 ]; then
+    PF_GEN_OUT=$ROOT/out/image-devconsole
+else
+    PF_GEN_OUT=$ROOT/out/image
+fi
+if [ "$PF_DEV_CONSOLE" = 1 ] && [ "$PF_GEN_OUT" = "$ROOT/out/image" ]; then
+    echo "dev console build must not write out/image" >&2
+    exit 1
+fi
+if [ "$PF_DEV_CONSOLE" != 1 ] && [ "$PF_GEN_OUT" = "$ROOT/out/image-devconsole" ]; then
+    echo "release build must not write out/image-devconsole" >&2
+    exit 1
+fi
+case "$PF_GEN_OUT" in
+    "$ROOT"/*) PF_GEN_REL=${PF_GEN_OUT#"$ROOT"/} ;;
+    *) PF_GEN_REL=$PF_GEN_OUT ;;
+esac
+export PF_SRC_CACHE PF_GEN_OUT PF_GEN_REL
+
+image_dev_console_banner() {
+    printf '%s\n' \
+        '' \
+        '========' \
+        'DEV CONSOLE BUILD: root shell on USB serial. Not for release.' \
+        '========' \
+        '' >&2
+}
+if [ "$PF_DEV_CONSOLE" = 1 ]; then
+    image_dev_console_banner
+fi
+
+KBUILD_BUILD_TIMESTAMP=$(date -u -d "@$SOURCE_DATE_EPOCH" '+%Y-%m-%d %H:%M:%S')
+export KBUILD_BUILD_TIMESTAMP
+export KBUILD_BUILD_USER=pf1007
+export KBUILD_BUILD_HOST=pf1007
+# scripts/build-version increments on every relink. A clean tree is #1.
+export KBUILD_BUILD_VERSION=1
+export USER=pf1007
+export LOGNAME=pf1007
+
+IMAGE_DOCKERFILE=$ROOT/docker/image.Dockerfile
+IMAGE_TAG=$(cat "$IMAGE_DOCKERFILE" "$ROOT/docker/snapshot.sources" | sha256sum | awk '{print $1}')
+IMAGE=pf1007-image-build:$IMAGE_TAG
+export IMAGE IMAGE_TAG
+
+# Clock and commit recorded by cached image steps. The kernel stores
+# KBUILD_BUILD_TIMESTAMP. U-Boot and BusyBox store that same instant from
+# SOURCE_DATE_EPOCH. PF_BUILD_SHA is part of the suffix so a step that
+# embeds the commit cannot reuse an older stamp.
+image_stamp_suffix() {
+    printf '%s %s %s' "$SOURCE_DATE_EPOCH" "$KBUILD_BUILD_TIMESTAMP" "$PF_BUILD_SHA"
+}
+
+image_ensure() {
+    if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
+        docker build -t "$IMAGE" -f "$IMAGE_DOCKERFILE" "$ROOT/docker"
+    fi
+}
+
+# Compile step. Network is off. The repository is mounted at /src.
+image_docker() {
+    image_ensure
+    docker run --rm --network none -u "$(id -u):$(id -g)" \
+        -e SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" \
+        -e PF_BUILD_SHA="$PF_BUILD_SHA" \
+        -e PF_NO_FIRMWARE="$PF_NO_FIRMWARE" \
+        -e PF_DEV_CONSOLE="$PF_DEV_CONSOLE" \
+        -e PF_DEV_CONSOLE_CONFIRM="${PF_DEV_CONSOLE_CONFIRM:-}" \
+        -e PF_GEN_REL="$PF_GEN_REL" \
+        -e PF_SILEAD="$PF_SILEAD" \
+        -e KBUILD_BUILD_TIMESTAMP="$KBUILD_BUILD_TIMESTAMP" \
+        -e KBUILD_BUILD_USER="$KBUILD_BUILD_USER" \
+        -e KBUILD_BUILD_HOST="$KBUILD_BUILD_HOST" \
+        -e KBUILD_BUILD_VERSION="$KBUILD_BUILD_VERSION" \
+        -e USER=pf1007 -e LOGNAME=pf1007 \
+        -e LC_ALL=C -e TZ=UTC -e HOME=/tmp \
+        -e PYTHONHASHSEED=0 -e PYTHONDONTWRITEBYTECODE=1 \
+        -v "$ROOT":/src -w /src \
+        "$IMAGE" "$@"
+}
+
+# Hash file contents in LC_ALL=C path order. One argument per file.
+hash_files() {
+    _list=$(mktemp)
+    printf '%s\n' "$@" | LC_ALL=C sort > "$_list"
+    _hash=$(xargs cat < "$_list" | sha256sum | awk '{print $1}')
+    rm -f "$_list"
+    printf '%s\n' "$_hash"
+}
+
+# $1 lock name, $2 destination directory (created, one top-level stripped).
+# Extra arguments are files hashed into the extract stamp.
+extract_src() {
+    name=$1
+    dest=$2
+    shift 2
+    _lock=${PF_SOURCES_LOCK:-$ROOT/image/sources.lock}
+    sum=$(awk -v n="$name" '$1 == n { print $3; exit }' "$_lock")
+    url=$(awk -v n="$name" '$1 == n { print $2; exit }' "$_lock")
+    tarball=$PF_SRC_CACHE/$name
+    if [ -z "$sum" ] || [ -z "$url" ]; then
+        echo "sources.lock has no entry $name" >&2
+        exit 1
+    fi
+    if [ ! -f "$tarball" ]; then
+        echo "missing $tarball (run image/fetch.sh)" >&2
+        exit 1
+    fi
+    got=$(sha256sum "$tarball" | awk '{print $1}')
+    # mutation-anchor: extract-sha
+    if [ "$got" != "$sum" ]; then
+        echo "sha256 mismatch for cached $name" >&2
+        rm -f "$tarball"
+        exit 1
+    fi
+    # mutation-anchor: extract-sha-end
+    # shellcheck disable=SC2086
+    # Local name: callers keep their own stamp variable across this call.
+    src_stamp=$(cat "$tarball" "$@" | sha256sum | awk '{print $1}')
+    if [ -f "$dest.stamp" ] && [ "$(cat "$dest.stamp")" = "$src_stamp" ] && [ -d "$dest" ]; then
+        return 0
+    fi
+    rm -rf "$dest"
+    mkdir -p "$dest"
+    case "$url" in
+        *.tar.xz) tar -xJf "$tarball" -C "$dest" --strip-components=1 ;;
+        *.tar.bz2) tar -xjf "$tarball" -C "$dest" --strip-components=1 ;;
+        *.tar.gz | *.tgz) tar -xzf "$tarball" -C "$dest" --strip-components=1 ;;
+        *)
+            echo "unknown archive suffix $url" >&2
+            exit 1
+            ;;
+    esac
+    printf '%s\n' "$src_stamp" > "$dest.stamp"
+}
+
+# Dry-run a patch with no fuzz. Fail when patch reports fuzz or an offset.
+# $1 source tree, $2 patch file. Set APPLY=1 to apply after a clean dry-run.
+apply_patch() {
+    src=$1
+    pf=$2
+    apply=${3:-0}
+    log=$(patch -d "$src" -p1 --dry-run -F0 --forward -i "$pf" 2>&1) || {
+        printf '%s\n' "$log" >&2
+        echo "patch dry-run failed: $pf" >&2
+        exit 1
+    }
+    if printf '%s\n' "$log" | grep -E 'fuzz|offset|[Rr]ejected' >/dev/null; then
+        printf '%s\n' "$log" >&2
+        echo "patch needs fuzz or offset: $pf" >&2
+        exit 1
+    fi
+    if [ "$apply" = 1 ]; then
+        patch -d "$src" -p1 -F0 --forward -i "$pf" >/dev/null
+    fi
+}
+
+

@@ -1,0 +1,52 @@
+#!/bin/sh
+# Patch and build U-Boot v2025.10 pf1007l_backup_defconfig. SPL must end <= 0x5e00.
+set -eu
+cd /src
+umask 022
+src=/src/out/src/u-boot
+[ -d "$src" ]
+
+apply_one() {
+    pf=$1
+    log=$(patch -d "$src" -p1 --dry-run -F0 --forward -i "$pf" 2>&1) || {
+        printf '%s\n' "$log" >&2
+        echo "patch dry-run failed: $pf" >&2
+        exit 1
+    }
+    if printf '%s\n' "$log" | grep -E 'fuzz|offset|[Rr]ejected' >/dev/null; then
+        printf '%s\n' "$log" >&2
+        echo "patch needs fuzz or offset: $pf" >&2
+        exit 1
+    fi
+    patch -d "$src" -p1 -F0 --forward -i "$pf" >/dev/null
+    echo "patch ok $pf"
+}
+
+if [ ! -f "$src/configs/pf1007l_backup_defconfig" ]; then
+    apply_one /src/image/uboot/pf1007l-uboot.patch
+    apply_one /src/image/uboot/pf1007l-v2025.10-no-mmc-hs.patch
+fi
+[ -f "$src/configs/pf1007l_backup_defconfig" ]
+
+export ARCH=arm
+export CROSS_COMPILE=arm-linux-gnueabihf-
+KCFLAGS="-ffile-prefix-map=/src=. -fdebug-prefix-map=/src=. -frandom-seed=pf1007 -fno-record-gcc-switches"
+export KCFLAGS
+O=/src/out/build/uboot
+mkdir -p "$O" /src/out/image
+make -C "$src" O="$O" pf1007l_backup_defconfig
+make -C "$src" O="$O" -j"$(nproc)" KCFLAGS="$KCFLAGS"
+cp -f "$O/u-boot-sunxi-with-spl.bin" /src/out/image/u-boot-sunxi-with-spl.bin
+python3 - << 'PY'
+import pathlib, sys
+p = pathlib.Path("/src/out/image/u-boot-sunxi-with-spl.bin").read_bytes()
+window = p[:0x6000]
+end = max(i for i, b in enumerate(window) if b) + 1
+print("SPL code ends at %#x (limit 0x5e00)" % end)
+if end > 0x5e00:
+    sys.exit("SPL is too close to the stack/global-data area")
+if 8192 + len(p) >= 1024 * 1024:
+    sys.exit("u-boot-sunxi-with-spl.bin reaches the first partition")
+print("u-boot-sunxi-with-spl.bin bytes %d" % len(p))
+PY
+echo "image-uboot output ready"

@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/* T: S panel changes kept (dcdc1 = DC1SW panel/VCC-DSI rail 3.3 V, eldo3 3.3 V, vccio=DC1SW, vdd=ELDO3,
+ * DC1SW 10 ms ramp; 50/25 ms delays are in the linux-S panel driver), but the NON-panel rails go back to the
+ * values every USB-working variant (I..R) used: dcdc2 (vdd-sys, feeds the USB controller/PHY logic) 1.1 V,
+ * aldo1 (vcc-io) 3.0 V. USB nodes: identical to QS/LS (pf1007-blind-common.dtsi, re-asserted below).
+ * eMMC (mmc2) stays disabled. */
+#include "sun8i-a33-pf1007-blindS.dts"
+/ { model = "PF1007 photo frame (A33) BLIND-T"; };
+&reg_dcdc2 { regulator-min-microvolt = <1100000>; regulator-max-microvolt = <1100000>; regulator-always-on; };
+&reg_aldo1 { regulator-min-microvolt = <3000000>; regulator-max-microvolt = <3000000>; regulator-always-on; };
+&reg_dcdc1 { regulator-always-on; };
+&mmc2 { status = "disabled"; };
+&reg_drivevbus { status = "disabled"; };
+&usb_otg { dr_mode = "peripheral"; status = "okay"; };
+&usbphy {
+	/delete-property/ usb0_id_det-gpios;
+	/delete-property/ usb0_vbus_power-supply;
+	/delete-property/ usb0_vbus-supply;
+	/delete-property/ usb1_vbus-supply;
+	status = "okay";
+};
