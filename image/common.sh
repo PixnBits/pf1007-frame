@@ -13,7 +13,7 @@ cd "$ROOT"
 # PF_NO_FIRMWARE. The shell value stays 1 so the existing gates still run.
 # BUILDINFO records 0 only for that dev build.
 # mutation-anchor: fw-mode-exclusive
-if [ -n "${PF_FIRMWARE_DIR:-}" ] && [ "${PF_NO_FIRMWARE+x}" = x ]; then
+if [ -n "${PF_FIRMWARE_DIR:-}" ] && [ "${PF_NO_FIRMWARE+x}" = x ] && [ "${PF_FW_DEV_SET:-}" != "$PF_FIRMWARE_DIR" ]; then
     echo "PF_FIRMWARE_DIR and PF_NO_FIRMWARE cannot be set together" >&2
     exit 1
 fi
@@ -26,7 +26,7 @@ if [ -n "${PF_FIRMWARE_DIR:-}" ]; then
             exit 1
             ;;
     esac
-    PF_NO_FIRMWARE=1
+    PF_NO_FIRMWARE=1; PF_FW_DEV_SET=$PF_FIRMWARE_DIR; export PF_FW_DEV_SET
 else
     case "${PF_NO_FIRMWARE:-1}" in
         1) PF_NO_FIRMWARE=1 ;;
