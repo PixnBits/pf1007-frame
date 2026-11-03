@@ -123,6 +123,7 @@ require_uinitrd() {
         echo "missing uInitrd" >&2
         return 1
     fi
+    image_assert_release_manifest "$_ru"
     image_assert_release_uinitrd "$_ru/uInitrd"
     image_assert_release_uinitrd "$_ru/p1/uInitrd"
 }
