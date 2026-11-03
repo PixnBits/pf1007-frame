@@ -1,6 +1,7 @@
 #!/bin/sh
 # Copy the tree and delete one gate at a time. A mutation is caught when
-# tests/check_image_gates.sh fails. Docker is not used. Not part of make test.
+# tests/check_image_gates.sh fails. aic8800-defrag-* is caught when
+# tests/check_aic8800_patches.sh fails. Docker is not used. Not part of make test.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 snap=$(mktemp)
@@ -34,6 +35,23 @@ report() {
 one() {
     mutation=$1
     work=$2
+    case "$mutation" in
+        aic8800-defrag*)
+            set +e
+            gates=$(PF_AIC8800_REPO="$ROOT/third_party/aic8800" \
+                "$work/tests/check_aic8800_patches.sh" 2>&1)
+            rc=$?
+            set -e
+            if [ "$rc" -ne 0 ]; then
+                report "$mutation" aic8800-patches caught
+            else
+                report "$mutation" aic8800-patches survived
+                printf '%s\n' "$gates" >&2
+            fi
+            rm -rf "$work"
+            return
+            ;;
+    esac
     set +e
     gates=$("$work/tests/check_image_gates.sh" 2>&1)
     rc=$?
@@ -139,6 +157,16 @@ work=$(restore_work)
 sed -i '/# mutation-anchor: aic8800-archive-sha$/,/# mutation-anchor: aic8800-archive-sha-end$/d' \
     "$work/image/fetch.sh"
 one aic8800-archive-sha "$work"
+
+work=$(restore_work)
+sed -i '/^0014-bound-rx-reassembly-room.patch$/d' \
+    "$work/image/patches/aic8800/series"
+one aic8800-defrag-series "$work"
+
+work=$(restore_work)
+sed -i 's/^+	return n <= room;$/+	return true;/' \
+    "$work/image/patches/aic8800/0014-bound-rx-reassembly-room.patch"
+one aic8800-defrag-fits "$work"
 
 rm -f "$snap"
 exit "$survived"

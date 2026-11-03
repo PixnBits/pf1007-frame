@@ -87,7 +87,9 @@ mapped after `/src`. `__FILE__` strings do not keep the container path or
 `out/src`. The firmware gate rejects a path whose text contains `8800` unless
 the path ends in `.ko`, and any `firmware/*.bin` path at any depth. When
 `pf_mac` is unset and the efuse address is blank, patch `0013` uses a random
-locally administered unicast address.
+locally administered unicast address. Patch `0014` checks tailroom before
+each copy into the fixed RX reassembly buffer and drops a fragment that does
+not fit. This fixes a reassembly length check found in review.
 
 `tools/check_repro.sh wifi` fills the shared cache from the tree that has the
 submodule, then builds both modules twice from clean copies. Those copies rely

@@ -27,5 +27,6 @@ Patches, in order:
 11. `0011-reject-wrapped-rx-lengths.patch` — Reject wrapped SDIO receive lengths and short headers.
 12. `0012-handle-command-allocation-failure.patch` — Handle command allocation failure on the send path.
 13. `0013-random-la-mac-fallback.patch` — When `pf_mac` is unset and the efuse address is blank, use a random locally administered unicast address.
+14. `0014-bound-rx-reassembly-room.patch` — Check tailroom before appending an RX fragment to the 2000-byte reassembly buffer. Drop a fragment that does not fit. A later fragment of that reassembly is discarded, and the existing timeout frees the entry. This fixes a reassembly length check found in review.
 
-Why this pin, and how `0006` differs from the shipped driver source, is in `image/patches/aic8800/README.md`. A rebuild of `36ba1ab` matches the shipped modules' `srcversion`. This series does not: it is `4de599c` plus the `pf_mac` fallback edit and `0013`, without the temporary debug logging.
+Why this pin, and how `0006` differs from the shipped driver source, is in `image/patches/aic8800/README.md`. A rebuild of `36ba1ab` matches the shipped modules' `srcversion`. This series does not: it is `4de599c` plus the `pf_mac` fallback edit, `0013`, and the reassembly length check in `0014`, without the temporary debug logging.
