@@ -51,12 +51,16 @@ int fw_open_reg(const char *path, uint64_t *size)
     struct stat st;
     int fd;
 
+    // # mutation-anchor: fw-open-nofollow
     fd = open(path, O_RDONLY | O_NOFOLLOW);
+    // # mutation-anchor: fw-open-nofollow-end
     if (fd < 0) {
         fprintf(stderr, "open failed\n");
         return -1;
     }
+    // # mutation-anchor: fw-open-isreg
     if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0) {
+        // # mutation-anchor: fw-open-isreg-end
         fprintf(stderr, "not a regular file\n");
         close(fd);
         return -1;

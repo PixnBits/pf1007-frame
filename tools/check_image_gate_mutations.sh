@@ -177,5 +177,271 @@ sed -i '/# mutation-anchor: devfw-gen-out$/,/# mutation-anchor: devfw-gen-out-en
     "$work/image/common.sh" "$work/Makefile"
 run_fw devfw-gen-out "$work" test_firmware_modes.sh
 
+work=$(restore_work)
+sed -i '/# mutation-anchor: fw-no-firmware-noexport$/,/# mutation-anchor: fw-no-firmware-noexport-end$/c\
+    export PF_NO_FIRMWARE' "$work/image/common.sh"
+run_fw fw-no-firmware-noexport "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: fw-confirm$/,/# mutation-anchor: fw-confirm-end$/d' \
+    "$work/image/common.sh"
+run_fw fw-confirm "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: fw-dir-cmdline$/,/# mutation-anchor: fw-dir-cmdline-end$/d' \
+    "$work/Makefile"
+run_fw fw-dir-cmdline "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: fw-confirm-make$/,/# mutation-anchor: fw-confirm-make-end$/d' \
+    "$work/Makefile"
+run_fw fw-confirm-make "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: gen-out-devfw-image$/,/# mutation-anchor: gen-out-devfw-image-end$/d' \
+    "$work/image/common.sh"
+run_fw gen-out-devfw-image "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: gen-out-devfw-devconsole$/,/# mutation-anchor: gen-out-devfw-devconsole-end$/d' \
+    "$work/image/common.sh"
+run_fw gen-out-devfw-devconsole "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: gen-out-release-devfw$/,/# mutation-anchor: gen-out-release-devfw-end$/d' \
+    "$work/image/common.sh"
+run_fw gen-out-release-devfw "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: gen-out-release-devconsole-devfw$/,/# mutation-anchor: gen-out-release-devconsole-devfw-end$/d' \
+    "$work/image/common.sh"
+run_fw gen-out-release-devconsole-devfw "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: gen-out-devconsole-image$/,/# mutation-anchor: gen-out-devconsole-image-end$/d' \
+    "$work/image/common.sh"
+run_fw gen-out-devconsole-image "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: gen-out-release-devconsole$/,/# mutation-anchor: gen-out-release-devconsole-end$/d' \
+    "$work/image/common.sh"
+run_fw gen-out-release-devconsole "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: symlink-gen-out$/,/# mutation-anchor: symlink-gen-out-end$/d' \
+    "$work/image/common.sh"
+run_fw symlink-gen-out "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: symlink-root-out$/,/# mutation-anchor: symlink-root-out-end$/d' \
+    "$work/image/common.sh"
+run_fw symlink-root-out "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: symlink-out-image$/,/# mutation-anchor: symlink-out-image-end$/d' \
+    "$work/image/common.sh"
+run_fw symlink-out-image "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: symlink-out-devconsole$/,/# mutation-anchor: symlink-out-devconsole-end$/d' \
+    "$work/image/common.sh"
+run_fw symlink-out-devconsole "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: symlink-out-devfw$/,/# mutation-anchor: symlink-out-devfw-end$/d' \
+    "$work/image/common.sh"
+run_fw symlink-out-devfw "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: symlink-out-devconsole-devfw$/,/# mutation-anchor: symlink-out-devconsole-devfw-end$/d' \
+    "$work/image/common.sh"
+run_fw symlink-out-devconsole-devfw "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: resolve-devfw-image$/,/# mutation-anchor: resolve-devfw-image-end$/d' \
+    "$work/image/common.sh"
+run_fw resolve-devfw-image "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: resolve-devfw-devconsole$/,/# mutation-anchor: resolve-devfw-devconsole-end$/d' \
+    "$work/image/common.sh"
+run_fw resolve-devfw-devconsole "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: resolve-release-devfw$/,/# mutation-anchor: resolve-release-devfw-end$/d' \
+    "$work/image/common.sh"
+run_fw resolve-release-devfw "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: resolve-release-devconsole-devfw$/,/# mutation-anchor: resolve-release-devconsole-devfw-end$/d' \
+    "$work/image/common.sh"
+run_fw resolve-release-devconsole-devfw "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: fw-dev-exempt-root$/,/# mutation-anchor: fw-dev-exempt-root-end$/d' \
+    "$work/image/gates.sh"
+run_fw fw-dev-exempt-root "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: fw-dev-exempt-p1$/,/# mutation-anchor: fw-dev-exempt-p1-end$/d' \
+    "$work/image/gates.sh"
+run_fw fw-dev-exempt-p1 "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: idf-name-path$/,/# mutation-anchor: idf-name-path-end$/d' \
+    "$work/image/common.sh"
+run_fw idf-name-path "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: pack-other$/,/# mutation-anchor: pack-other-end$/d' \
+    "$work/image/initramfs/pack.sh"
+run_fw pack-other "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: pack-image-dev$/,/# mutation-anchor: pack-image-dev-end$/d' \
+    "$work/image/initramfs/pack.sh"
+run_fw pack-image-dev "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: pack-devconsole$/,/# mutation-anchor: pack-devconsole-end$/d' \
+    "$work/image/initramfs/pack.sh"
+run_fw pack-devconsole "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: pack-devfw$/,/# mutation-anchor: pack-devfw-end$/d' \
+    "$work/image/initramfs/pack.sh"
+run_fw pack-devfw "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: pack-devconsole-devfw$/,/# mutation-anchor: pack-devconsole-devfw-end$/d' \
+    "$work/image/initramfs/pack.sh"
+run_fw pack-devconsole-devfw "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: mk-sd-devconsole-image$/,/# mutation-anchor: mk-sd-devconsole-image-end$/d' \
+    "$work/image/mk-sd-image.sh"
+run_fw mk-sd-devconsole-image "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: mk-sd-release-devconsole$/,/# mutation-anchor: mk-sd-release-devconsole-end$/d' \
+    "$work/image/mk-sd-image.sh"
+run_fw mk-sd-release-devconsole "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: mk-sd-devfw-image$/,/# mutation-anchor: mk-sd-devfw-image-end$/d' \
+    "$work/image/mk-sd-image.sh"
+run_fw mk-sd-devfw-image "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: mk-sd-release-devfw$/,/# mutation-anchor: mk-sd-release-devfw-end$/d' \
+    "$work/image/mk-sd-image.sh"
+run_fw mk-sd-release-devfw "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: mk-sd-release-devconsole-devfw$/,/# mutation-anchor: mk-sd-release-devconsole-devfw-end$/d' \
+    "$work/image/mk-sd-image.sh"
+run_fw mk-sd-release-devconsole-devfw "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: mk-sd-inner-rel-gen$/,/# mutation-anchor: mk-sd-inner-rel-gen-end$/d' \
+    "$work/image/mk-sd-image.sh"
+run_fw mk-sd-inner-rel-gen "$work" test_firmware_modes.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: gen-release-manifest$/,/# mutation-anchor: gen-release-manifest-end$/d' \
+    "$work/image/initramfs/gen.sh"
+run_fw gen-release-manifest "$work" test_release_pipeline.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: pack-boot-manifest-out$/,/# mutation-anchor: pack-boot-manifest-out-end$/d' \
+    "$work/image/pack-boot.sh"
+run_fw pack-boot-manifest-out "$work" test_release_pipeline.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: pack-boot-manifest-bin$/,/# mutation-anchor: pack-boot-manifest-bin-end$/d' \
+    "$work/image/pack-boot.sh"
+run_fw pack-boot-manifest-bin "$work" test_release_pipeline.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: pack-boot-uinitrd-out$/,/# mutation-anchor: pack-boot-uinitrd-out-end$/d' \
+    "$work/image/pack-boot.sh"
+run_fw pack-boot-uinitrd-out "$work" test_release_pipeline.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: pack-boot-uinitrd-p1$/,/# mutation-anchor: pack-boot-uinitrd-p1-end$/d' \
+    "$work/image/pack-boot.sh"
+run_fw pack-boot-uinitrd-p1 "$work" test_release_pipeline.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: gen-p1-cleanup$/,/# mutation-anchor: gen-p1-cleanup-end$/d' \
+    "$work/image/initramfs/gen.sh"
+run_fw gen-p1-cleanup "$work" test_release_pipeline.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: pack-p1-cleanup$/,/# mutation-anchor: pack-p1-cleanup-end$/d' \
+    "$work/image/pack-boot.sh"
+run_fw pack-p1-cleanup "$work" test_release_pipeline.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: pack-bin-p1-cleanup$/,/# mutation-anchor: pack-bin-p1-cleanup-end$/d' \
+    "$work/image/pack-boot.sh"
+run_fw pack-bin-p1-cleanup "$work" test_release_pipeline.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: mk-sd-release-gates$/,/# mutation-anchor: mk-sd-release-gates-end$/d' \
+    "$work/image/mk-sd-image.sh"
+run_fw mk-sd-release-gates "$work" test_release_pipeline.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: mk-sd-p1-firmware$/,/# mutation-anchor: mk-sd-p1-firmware-end$/d' \
+    "$work/image/mk-sd-image.sh"
+run_fw mk-sd-p1-firmware "$work" test_release_pipeline.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: release-manifest-list-source$/,/# mutation-anchor: release-manifest-list-source-end$/d' \
+    "$work/image/gates.sh"
+run_fw release-manifest-list-source "$work" test_release_has_no_firmware.sh
+
+work=$(restore_work)
+printf '%s\n' 'file /usr/bin/fwtool @FRAME@/fwtool 755 0 0' >> \
+    "$work/image/initramfs/list.txt.in"
+run_fw list-no-fwtool "$work" test_release_has_no_firmware.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: fw-open-nofollow$/,/# mutation-anchor: fw-open-nofollow-end$/c\
+    fd = open(path, O_RDONLY);' "$work/tools/fw/fwutil.c"
+run_fw fw-open-nofollow "$work" test_fwtool.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: fw-open-isreg$/,/# mutation-anchor: fw-open-isreg-end$/c\
+    if (fstat(fd, \&st) != 0 || st.st_size < 0) {' "$work/tools/fw/fwutil.c"
+run_fw fw-open-isreg "$work" test_fwtool.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: gsl-open-excl$/,/# mutation-anchor: gsl-open-excl-end$/c\
+        fd = open(out_path, O_WRONLY | O_CREAT | O_CLOEXEC, 0644);' \
+    "$work/tools/fw/extract_gsl.c"
+run_fw gsl-open-excl "$work" test_fwtool.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: extract-dev-path$/,/# mutation-anchor: extract-dev-path-end$/d' \
+    "$work/tools/dev/extract-firmware.sh"
+run_fw extract-dev-path "$work" test_dev_extract.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: extract-dev-type$/,/# mutation-anchor: extract-dev-type-end$/d' \
+    "$work/tools/dev/extract-firmware.sh"
+run_fw extract-dev-type "$work" test_dev_extract.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: extract-debugfs-c$/,/# mutation-anchor: extract-debugfs-c-end$/c\
+        debugfs -R "$1" "$2"' "$work/tools/dev/extract-firmware.sh"
+run_fw extract-debugfs-c "$work" test_dev_extract.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: extract-src-out$/,/# mutation-anchor: extract-src-out-end$/d' \
+    "$work/tools/dev/extract-firmware.sh"
+run_fw extract-src-out "$work" test_dev_extract.sh
+
 rm -f "$snap"
 exit "$survived"

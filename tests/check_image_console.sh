@@ -5,6 +5,8 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 # shellcheck disable=SC1091
 . "$ROOT/image/common.sh"
+# shellcheck disable=SC1091
+. "$ROOT/tests/fw/lib.sh"
 
 count_word() {
     grep -o -F "$1" "$2" | wc -l | tr -d ' '
@@ -13,6 +15,7 @@ count_word() {
 run_one() {
     flag=$1
     dir=$(mktemp -d)
+    stub_list_sources "$ROOT" "$dir/out/image"
     if [ "$flag" = unset ]; then
         env -u PF_DEV_CONSOLE -u PF_DEV_CONSOLE_CONFIRM PF_NO_FIRMWARE=1 \
             PF_GEN_OUT="$dir/out/image" \
@@ -127,6 +130,7 @@ if [ -d "$dev_root" ]; then
 else
     : > "$dir/dev-before"
 fi
+stub_list_sources "$ROOT" "$dir/genout"
 make -C "$ROOT" image-gen PF_DEV_CONSOLE=1 PF_NO_FIRMWARE=1 PF_GEN_OUT="$dir/genout"
 if ! grep -q getty "$dir/genout/initramfs/init"; then
     echo "image-gen did not write a getty init under PF_GEN_OUT" >&2

@@ -8,22 +8,29 @@ End users do not download firmware and do not run a host tool.
 
 `tools/dev/extract-firmware.sh` reads a raw image, a gzip backup plus
 `MANIFEST.txt`, or a directory. It refuses a block device, a character
-device, and any `/dev` path, and it does not write the source. The header in
-that script says the installer does this on the frame for end users.
+device, and any `/dev` path, and it does not write the source. Canonical
+source and output paths must not be equal or nested. The header in that
+script says the installer does this on the frame for end users.
 
 `MANIFEST.txt` for a gzip backup is one line: the sha256 of the gzip file,
 two spaces, and the gzip basename.
 
-Pass the output directory as `PF_FIRMWARE_DIR` (an absolute path). The build
-checks it with `tools/fw/check-firmware.sh`, copies the manifest-named files
-to `p1/firmware/` (keeping a `silead/` subdirectory), and writes
+Pass the output directory as `PF_FIRMWARE_DIR` on the make command line
+(an absolute path). An environment value is refused. The build checks it
+with `tools/fw/check-firmware.sh`, copies the manifest-named files to
+`p1/firmware/` (keeping a `silead/` subdirectory), and writes
 `PF_NO_FIRMWARE=0` and `PF_FIRMWARE=dev-supplied` into `BUILDINFO`. Release
 `BUILDINFO` does not gain that firmware line. The boot-partition step
 rebuilds `p1/` and copies those files again, so the SD image keeps them.
 
 Dev firmware output is `out/image-devfw/`, or `out/image-devconsole-devfw/`
-when the dev console is also on. `out/image/` stays a release tree. The build
-prints:
+when the dev console is also on. `out/image/` stays a release tree. Output
+directories are canonicalized (`out/./image` and a trailing slash become
+`out/image`). A symlink at `out/`, at the requested output, or at any of
+the four image output names is refused. A gate failure in `gen.sh` or
+`pack-boot.sh` removes that tree's `p1/`. `mk-sd-image.sh` runs the release
+gates before docker and packages `p1/firmware` only from the two named
+dev-firmware directories. The build prints:
 
 ```
 DEV FIRMWARE BUILD: contains vendor firmware. Never publish.
@@ -34,6 +41,9 @@ Unset `PF_NO_FIRMWARE` still means a release build. Any other value is refused.
 
 `script.bin` is read from the bootloader FAT filesystem with `fwtool fat`.
 mtools and mcopy are not used.
+
+`fwtool` is a host and frame-static binary for the extract tool and the
+installer. It is not in the release initramfs until issue 63.
 
 ## Checks
 
@@ -53,4 +63,5 @@ will use:
 The cpio list never carries vendor firmware. In a dev image, only
 `p1/firmware/` under that image's output directory may hold it. A release
 tree also rejects a `p1/firmware` directory and any file whose name or sha256
-appears in the manifest.
+appears in the manifest, including sources named in `initramfs/list.txt` and
+the contents of `uInitrd`.

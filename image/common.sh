@@ -4,21 +4,56 @@
 set -eu
 
 : "${ROOT:?ROOT is not set}"
+ROOT=$(realpath -m "$ROOT")
 cd "$ROOT"
 # shellcheck disable=SC1091
 . "$ROOT/image/gates.sh"
 
+pf_strip_slashes() {
+    _ps=$1
+    while [ "$_ps" != / ] && [ "$_ps" != "${_ps%/}" ]; do
+        _ps=${_ps%/}
+    done
+    printf '%s\n' "$_ps"
+}
+
+pf_canon() {
+    realpath -m "$1"
+}
+
+pf_refuse_symlink() {
+    _rs=$(pf_strip_slashes "$1")
+    if [ -L "$_rs" ]; then
+        echo "refuse symlink $_rs" >&2
+        exit 1
+    fi
+    if [ -e "$_rs" ]; then
+        _rsc=$(realpath "$_rs")
+        if [ -L "$_rsc" ]; then
+            echo "refuse symlink $_rsc" >&2
+            exit 1
+        fi
+    fi
+}
+
 # Release builds ship no vendor firmware. Unset means 1. Any other value is refused.
 # PF_FIRMWARE_DIR selects a dev build and cannot be combined with an explicit
 # PF_NO_FIRMWARE. The shell value stays 1 so the existing gates still run.
-# BUILDINFO records 0 only for that dev build.
+# BUILDINFO records 0 only for that dev build. Dev mode does not export
+# PF_NO_FIRMWARE; a nested script that re-sources this file must not see it.
 # mutation-anchor: fw-mode-exclusive
-if [ -n "${PF_FIRMWARE_DIR:-}" ] && [ "${PF_NO_FIRMWARE+x}" = x ] && [ "${PF_FW_DEV_SET:-}" != "$PF_FIRMWARE_DIR" ]; then
+if [ -n "${PF_FIRMWARE_DIR:-}" ] && [ "${PF_NO_FIRMWARE+x}" = x ]; then
     echo "PF_FIRMWARE_DIR and PF_NO_FIRMWARE cannot be set together" >&2
     exit 1
 fi
 # mutation-anchor: fw-mode-exclusive-end
 if [ -n "${PF_FIRMWARE_DIR:-}" ]; then
+    # mutation-anchor: fw-confirm
+    if [ "${PF_FIRMWARE_CONFIRM:-}" != 1 ]; then
+        echo "pass PF_FIRMWARE_DIR on the make command line" >&2
+        exit 1
+    fi
+    # mutation-anchor: fw-confirm-end
     case "$PF_FIRMWARE_DIR" in
         /*) ;;
         *)
@@ -26,7 +61,10 @@ if [ -n "${PF_FIRMWARE_DIR:-}" ]; then
             exit 1
             ;;
     esac
-    PF_NO_FIRMWARE=1; PF_FW_DEV_SET=$PF_FIRMWARE_DIR; export PF_FW_DEV_SET
+    PF_NO_FIRMWARE=1
+    # mutation-anchor: fw-no-firmware-noexport
+    # not exported in dev mode
+    # mutation-anchor: fw-no-firmware-noexport-end
 else
     case "${PF_NO_FIRMWARE:-1}" in
         1) PF_NO_FIRMWARE=1 ;;
@@ -35,8 +73,8 @@ else
             exit 1
             ;;
     esac
+    export PF_NO_FIRMWARE
 fi
-export PF_NO_FIRMWARE
 
 # USB serial root shell. Unset means 0. The generated init has no getty then.
 # 1 is accepted only with PF_DEV_CONSOLE_CONFIRM=1. The Makefile sets that
@@ -106,30 +144,101 @@ elif [ "$PF_DEV_CONSOLE" = 1 ]; then
 else
     PF_GEN_OUT=$ROOT/out/image
 fi
+PF_GEN_REQUESTED=$(pf_strip_slashes "$PF_GEN_OUT")
+# mutation-anchor: symlink-gen-out
+pf_refuse_symlink "$PF_GEN_REQUESTED"
+# mutation-anchor: symlink-gen-out-end
+# mutation-anchor: symlink-root-out
+pf_refuse_symlink "$ROOT/out"
+# mutation-anchor: symlink-root-out-end
+# mutation-anchor: symlink-out-image
+pf_refuse_symlink "$ROOT/out/image"
+# mutation-anchor: symlink-out-image-end
+# mutation-anchor: symlink-out-devconsole
+pf_refuse_symlink "$ROOT/out/image-devconsole"
+# mutation-anchor: symlink-out-devconsole-end
+# mutation-anchor: symlink-out-devfw
+pf_refuse_symlink "$ROOT/out/image-devfw"
+# mutation-anchor: symlink-out-devfw-end
+# mutation-anchor: symlink-out-devconsole-devfw
+pf_refuse_symlink "$ROOT/out/image-devconsole-devfw"
+# mutation-anchor: symlink-out-devconsole-devfw-end
+PF_GEN_OUT=$(pf_canon "$PF_GEN_REQUESTED")
+case "$PF_GEN_OUT" in
+    "$ROOT" | "$ROOT"/*)
+        _gr=${PF_GEN_OUT#"$ROOT"}
+        _gr=${_gr#/}
+        if [ -n "$_gr" ]; then
+            PF_GEN_OUT=$ROOT/$_gr
+        else
+            PF_GEN_OUT=$ROOT
+        fi
+        ;;
+esac
+# mutation-anchor: gen-out-devconsole-image
 if [ "$PF_DEV_CONSOLE" = 1 ] && [ "$PF_GEN_OUT" = "$ROOT/out/image" ]; then
     echo "dev console build must not write out/image" >&2
     exit 1
 fi
+# mutation-anchor: gen-out-devconsole-image-end
+# mutation-anchor: gen-out-release-devconsole
 if [ "$PF_DEV_CONSOLE" != 1 ] && [ "$PF_GEN_OUT" = "$ROOT/out/image-devconsole" ]; then
     echo "release build must not write out/image-devconsole" >&2
     exit 1
 fi
+# mutation-anchor: gen-out-release-devconsole-end
+# mutation-anchor: gen-out-devfw-image
 if [ -n "${PF_FIRMWARE_DIR:-}" ] && [ "$PF_GEN_OUT" = "$ROOT/out/image" ]; then
     echo "dev firmware build must not write out/image" >&2
     exit 1
 fi
+# mutation-anchor: gen-out-devfw-image-end
+# mutation-anchor: gen-out-devfw-devconsole
 if [ -n "${PF_FIRMWARE_DIR:-}" ] && [ "$PF_GEN_OUT" = "$ROOT/out/image-devconsole" ]; then
     echo "dev firmware build must not write out/image-devconsole" >&2
     exit 1
 fi
+# mutation-anchor: gen-out-devfw-devconsole-end
+# mutation-anchor: gen-out-release-devfw
 if [ -z "${PF_FIRMWARE_DIR:-}" ] && [ "$PF_GEN_OUT" = "$ROOT/out/image-devfw" ]; then
     echo "release build must not write out/image-devfw" >&2
     exit 1
 fi
+# mutation-anchor: gen-out-release-devfw-end
+# mutation-anchor: gen-out-release-devconsole-devfw
 if [ -z "${PF_FIRMWARE_DIR:-}" ] && [ "$PF_GEN_OUT" = "$ROOT/out/image-devconsole-devfw" ]; then
     echo "release build must not write out/image-devconsole-devfw" >&2
     exit 1
 fi
+# mutation-anchor: gen-out-release-devconsole-devfw-end
+_pf_canon_image=$(pf_canon "$ROOT/out/image")
+_pf_canon_devconsole=$(pf_canon "$ROOT/out/image-devconsole")
+_pf_canon_devfw=$(pf_canon "$ROOT/out/image-devfw")
+_pf_canon_devconsole_devfw=$(pf_canon "$ROOT/out/image-devconsole-devfw")
+# mutation-anchor: resolve-devfw-image
+if [ -n "${PF_FIRMWARE_DIR:-}" ] && [ "$PF_GEN_OUT" = "$_pf_canon_image" ]; then
+    echo "dev firmware build must not resolve to out/image" >&2
+    exit 1
+fi
+# mutation-anchor: resolve-devfw-image-end
+# mutation-anchor: resolve-devfw-devconsole
+if [ -n "${PF_FIRMWARE_DIR:-}" ] && [ "$PF_GEN_OUT" = "$_pf_canon_devconsole" ]; then
+    echo "dev firmware build must not resolve to out/image-devconsole" >&2
+    exit 1
+fi
+# mutation-anchor: resolve-devfw-devconsole-end
+# mutation-anchor: resolve-release-devfw
+if [ -z "${PF_FIRMWARE_DIR:-}" ] && [ "$PF_GEN_OUT" = "$_pf_canon_devfw" ]; then
+    echo "release build must not resolve to out/image-devfw" >&2
+    exit 1
+fi
+# mutation-anchor: resolve-release-devfw-end
+# mutation-anchor: resolve-release-devconsole-devfw
+if [ -z "${PF_FIRMWARE_DIR:-}" ] && [ "$PF_GEN_OUT" = "$_pf_canon_devconsole_devfw" ]; then
+    echo "release build must not resolve to out/image-devconsole-devfw" >&2
+    exit 1
+fi
+# mutation-anchor: resolve-release-devconsole-devfw-end
 case "$PF_GEN_OUT" in
     "$ROOT"/*) PF_GEN_REL=${PF_GEN_OUT#"$ROOT"/} ;;
     *) PF_GEN_REL=$PF_GEN_OUT ;;
@@ -160,21 +269,25 @@ image_firmware_banner() {
 # Copy manifest-named files into $1/p1/firmware. No-op unless PF_FIRMWARE_DIR
 # is set. pack-boot.sh rebuilds p1 from scratch, so it must call this again
 # after that rebuild or the SD image drops the files gen.sh already staged.
+# $2 optional manifest (default image/firmware.sha256).
 image_install_dev_firmware() {
     _idf_out=$1
+    _idf_man=${2:-$ROOT/image/firmware.sha256}
     if [ -z "${PF_FIRMWARE_DIR:-}" ]; then
         return 0
     fi
     "$ROOT/tools/fw/check-firmware.sh" "$PF_FIRMWARE_DIR" "$_idf_out/firmware-report.txt"
     _idf_names=$(awk 'NF >= 2 && $1 ~ /^[0-9a-f]{64}$/ && !seen[$2]++ { print $2 }' \
-        "$ROOT/image/firmware.sha256")
+        "$_idf_man")
     for _idf_name in $_idf_names; do
+        # mutation-anchor: idf-name-path
         case "$_idf_name" in
             /* | *..*)
                 echo "bad firmware name $_idf_name" >&2
                 return 1
                 ;;
         esac
+        # mutation-anchor: idf-name-path-end
         _idf_src=$PF_FIRMWARE_DIR/$_idf_name
         if [ -f "$_idf_src" ]; then
             _idf_dest=$_idf_out/p1/firmware/$_idf_name

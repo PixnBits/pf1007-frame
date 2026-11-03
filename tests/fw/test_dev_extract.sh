@@ -125,4 +125,73 @@ if [ -e "$fix/no-sda" ]; then
     echo "refused run created an output directory" >&2
     exit 1
 fi
+
+ln -s /dev/null "$fix/null.link"
+if "$tool" "$fix/null.link" "$fix/no-null-link" >"$fix/nl.out" 2>"$fix/nl.err"; then
+    echo "symlink to /dev/null was accepted" >&2
+    exit 1
+fi
+grep -q 'refuse device path' "$fix/nl.err"
+if [ -e "$fix/no-null-link" ]; then
+    echo "device symlink run created an output directory" >&2
+    exit 1
+fi
+if "$tool" /dev/no-such-pf-device "$fix/no-dev" >"$fix/nd.out" 2>"$fix/nd.err"; then
+    echo "nonexistent /dev path was accepted" >&2
+    exit 1
+fi
+grep -q 'refuse device path' "$fix/nd.err"
+if grep -q 'missing source' "$fix/nd.err"; then
+    echo "nonexistent /dev path used a later missing-source error" >&2
+    exit 1
+fi
+
+if "$tool" "$fix/dir-ok" "$fix/dir-ok" >"$fix/eq.out" 2>"$fix/eq.err"; then
+    echo "out == src was accepted" >&2
+    exit 1
+fi
+grep -q 'refuse to write the source' "$fix/eq.err"
+if "$tool" "$fix/dir-ok" "$fix/dir-ok/." >"$fix/dot.out" 2>"$fix/dot.err"; then
+    echo "out == src/. was accepted" >&2
+    exit 1
+fi
+grep -q 'refuse to write the source' "$fix/dot.err"
+if "$tool" "$fix/dir-ok" "$fix/dir-ok/sub" >"$fix/sub.out" 2>"$fix/sub.err"; then
+    echo "out inside src was accepted" >&2
+    exit 1
+fi
+grep -q 'refuse to write the source' "$fix/sub.err"
+mkdir -p "$fix/outer"
+cp -a "$fix/dirform" "$fix/outer/inner"
+if "$tool" "$fix/outer/inner" "$fix/outer" >"$fix/inside.out" 2>"$fix/inside.err"; then
+    echo "src inside out was accepted" >&2
+    exit 1
+fi
+grep -q 'refuse to write the source' "$fix/inside.err"
+
+real_debugfs=$(command -v debugfs)
+dbglog=$fix/debugfs.log
+: > "$dbglog"
+mkdir -p "$fix/dbgbin"
+cat > "$fix/dbgbin/debugfs" << EOF
+#!/bin/sh
+printf '%s\\n' "\$*" >> '$dbglog'
+exec '$real_debugfs' "\$@"
+EOF
+chmod +x "$fix/dbgbin/debugfs"
+PATH="$fix/dbgbin:$PATH" "$tool" "$fix/emmc-user.img" "$fix/out-dbg" >"$fix/dbg.out"
+if [ ! -s "$dbglog" ]; then
+    echo "debugfs wrapper was not called" >&2
+    exit 1
+fi
+while IFS= read -r line; do
+    case "$line" in
+        -c\ *) ;;
+        *)
+            echo "debugfs call missing -c: $line" >&2
+            exit 1
+            ;;
+    esac
+done < "$dbglog"
+
 echo "test_dev_extract ok"

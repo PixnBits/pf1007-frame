@@ -80,6 +80,44 @@ expect_fail gsl "$fix/bad/badrel.ko" test_variant "$fix/no.fw"
 expect_fail mbr "$fix/bad/mbr-loop.img"
 expect_fail fat "$fix/bad/fat-loop.img" LOOP.BIN
 
+ln -s "$fix/emmc-user.img" "$fix/img.link"
+expect_fail mbr "$fix/img.link"
+ln -s "$fix/gslX680new.ko" "$fix/ko.link"
+expect_fail gsl "$fix/ko.link" --list
+
+mkdir "$fix/as-dir"
+expect_fail mbr "$fix/as-dir"
+if ! grep -q 'not a regular file' "$fix/asan.err"; then
+    echo "directory input did not say not a regular file" >&2
+    cat "$fix/asan.err" >&2
+    exit 1
+fi
+
+mkfifo "$fix/pipe"
+(sleep 2 > "$fix/pipe") &
+expect_fail mbr "$fix/pipe"
+
+printf 'keep\n' > "$fix/exists.fw"
+if "$FW" gsl "$fix/gslX680new.ko" test_variant "$fix/exists.fw" \
+    >"$fix/excl.out" 2>"$fix/excl.err"; then
+    echo "gsl overwrote an existing output file" >&2
+    exit 1
+fi
+grep -q 'open output failed' "$fix/excl.err"
+printf 'keep\n' > "$fix/exists-want.fw"
+cmp "$fix/exists.fw" "$fix/exists-want.fw"
+
+printf 'target-keep\n' > "$fix/link-target.fw"
+ln -s "$fix/link-target.fw" "$fix/out.link"
+if "$FW" gsl "$fix/gslX680new.ko" test_variant "$fix/out.link" \
+    >"$fix/nolink.out" 2>"$fix/nolink.err"; then
+    echo "gsl followed an output symlink" >&2
+    exit 1
+fi
+grep -q 'open output failed' "$fix/nolink.err"
+printf 'target-keep\n' > "$fix/link-want.fw"
+cmp "$fix/link-target.fw" "$fix/link-want.fw"
+
 if [ -f "$ROOT/out/frame/fwtool" ]; then
     info=$(file "$ROOT/out/frame/fwtool")
     printf '%s\n' "$info" | grep -q 'ELF 32-bit LSB'

@@ -22,6 +22,7 @@ if [ "${1:-}" = "--inner" ]; then
         exit 1
     fi
     rel_gen=${PF_GEN_REL:-out/image}
+    # mutation-anchor: mk-sd-inner-rel-gen
     case "$rel_gen" in
         out/image | out/image-devconsole | out/image-devfw | out/image-devconsole-devfw) ;;
         *)
@@ -29,6 +30,7 @@ if [ "${1:-}" = "--inner" ]; then
             exit 1
             ;;
     esac
+    # mutation-anchor: mk-sd-inner-rel-gen-end
     ub=/src/out/image/u-boot-sunxi-with-spl.bin
     [ -f "$ub" ]
     [ -d "/src/$rel_gen/p1" ]
@@ -71,26 +73,48 @@ ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 . "$ROOT/image/common.sh"
 default_img=$PF_GEN_OUT/pf1007-sd.img
 target=${1:-$default_img}
+target=$(pf_strip_slashes "$target")
+case "$target" in
+    /*) ;;
+    *) target=$ROOT/$target ;;
+esac
+target=$(pf_canon "$target")
+case "$target" in
+    "$ROOT"/*)
+        _tr=${target#"$ROOT"/}
+        target=$ROOT/$_tr
+        ;;
+esac
+# mutation-anchor: mk-sd-devconsole-image
 if [ "$PF_DEV_CONSOLE" = 1 ] && [ "$target" = "$ROOT/out/image/pf1007-sd.img" ]; then
     echo "dev console image must not be written to out/image/pf1007-sd.img" >&2
     exit 1
 fi
+# mutation-anchor: mk-sd-devconsole-image-end
+# mutation-anchor: mk-sd-release-devconsole
 if [ "$PF_DEV_CONSOLE" != 1 ] && [ "$target" = "$ROOT/out/image-devconsole/pf1007-sd.img" ]; then
     echo "release image must not be written to out/image-devconsole/pf1007-sd.img" >&2
     exit 1
 fi
+# mutation-anchor: mk-sd-release-devconsole-end
+# mutation-anchor: mk-sd-devfw-image
 if [ -n "${PF_FIRMWARE_DIR:-}" ] && [ "$target" = "$ROOT/out/image/pf1007-sd.img" ]; then
     echo "dev firmware image must not be written to out/image/pf1007-sd.img" >&2
     exit 1
 fi
+# mutation-anchor: mk-sd-devfw-image-end
+# mutation-anchor: mk-sd-release-devfw
 if [ -z "${PF_FIRMWARE_DIR:-}" ] && [ "$target" = "$ROOT/out/image-devfw/pf1007-sd.img" ]; then
     echo "release image must not be written to out/image-devfw/pf1007-sd.img" >&2
     exit 1
 fi
+# mutation-anchor: mk-sd-release-devfw-end
+# mutation-anchor: mk-sd-release-devconsole-devfw
 if [ -z "${PF_FIRMWARE_DIR:-}" ] && [ "$target" = "$ROOT/out/image-devconsole-devfw/pf1007-sd.img" ]; then
     echo "release image must not be written to out/image-devconsole-devfw/pf1007-sd.img" >&2
     exit 1
 fi
+# mutation-anchor: mk-sd-release-devconsole-devfw-end
 case "$target" in
     /dev/* | */dev/*)
         echo "refuse device path $target" >&2
@@ -105,6 +129,44 @@ if [ -e "$target" ] && [ ! -f "$target" ]; then
     echo "refuse non-regular $target" >&2
     exit 1
 fi
+# Release gates and p1/firmware refusal run before any docker call.
+if [ -z "${PF_FIRMWARE_DIR:-}" ]; then
+    # mutation-anchor: mk-sd-release-gates
+    if ! image_assert_no_firmware "$PF_GEN_OUT" 0; then
+        exit 1
+    fi
+    if [ -f "$PF_GEN_OUT/initramfs/list.txt" ]; then
+        if ! image_assert_no_firmware_list "$PF_GEN_OUT/initramfs/list.txt"; then
+            exit 1
+        fi
+    fi
+    if ! image_assert_release_manifest "$PF_GEN_OUT"; then
+        exit 1
+    fi
+    if ! image_assert_release_uinitrd "$PF_GEN_OUT/p1/uInitrd"; then
+        exit 1
+    fi
+    if [ -f "$PF_GEN_OUT/p1/BUILDINFO" ]; then
+        if grep -q '^PF_FIRMWARE=' "$PF_GEN_OUT/p1/BUILDINFO" \
+            || grep -q '^PF_NO_FIRMWARE=0$' "$PF_GEN_OUT/p1/BUILDINFO"; then
+            echo "release image BUILDINFO names firmware" >&2
+            exit 1
+        fi
+    fi
+    # mutation-anchor: mk-sd-release-gates-end
+fi
+# mutation-anchor: mk-sd-p1-firmware
+_ok_fw_tree=0
+if [ -n "${PF_FIRMWARE_DIR:-}" ]; then
+    case "$PF_GEN_OUT" in
+        "$ROOT/out/image-devfw" | "$ROOT/out/image-devconsole-devfw") _ok_fw_tree=1 ;;
+    esac
+fi
+if [ -e "$PF_GEN_OUT/p1/firmware" ] && [ "$_ok_fw_tree" != 1 ]; then
+    echo "refuse to package p1/firmware" >&2
+    exit 1
+fi
+# mutation-anchor: mk-sd-p1-firmware-end
 parent=$(dirname "$target")
 mkdir -p "$parent"
 real=$(realpath "$parent")

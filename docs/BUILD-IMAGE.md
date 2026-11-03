@@ -31,11 +31,16 @@ release path.
 | `PF_SILEAD` | `y` (default) or `m`. `m` is the module setting for a later installer. |
 | `PF_SRC_CACHE` | Download cache. Default `out/src-cache`. |
 | `SOURCE_DATE_EPOCH` | Timestamp for the kernel, cpio, and images. Default is the last commit time. |
-| `PF_FIRMWARE_DIR` | Absolute path of caller-supplied firmware for a developer image. Unset is the release build. Output goes to `out/image-devfw/`, or `out/image-devconsole-devfw/` when `PF_DEV_CONSOLE=1`. It cannot be combined with `PF_NO_FIRMWARE`. See `docs/FIRMWARE.md`. |
+| `PF_FIRMWARE_DIR` | Absolute path of caller-supplied firmware for a developer image. Pass it on the make command line; an environment value is refused. Unset is the release build. Output goes to `out/image-devfw/`, or `out/image-devconsole-devfw/` when `PF_DEV_CONSOLE=1`. Paths are canonicalized and output-dir symlinks are refused. It cannot be combined with `PF_NO_FIRMWARE`. See `docs/FIRMWARE.md`. |
 
 Firmware is installed on the frame by the first-boot installer (issue 63).
 A release image does not embed those files. A dev firmware image is not for
-publication.
+publication. `fwtool` is a build and installer tool; it is not in the
+release initramfs until issue 63.
+
+`gen.sh` and `pack-boot.sh` remove `p1/` if a firmware gate fails.
+`mk-sd-image.sh` runs the release gates and refuses `p1/firmware` before it
+calls docker.
 
 ## What is pinned
 

@@ -230,6 +230,7 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/fw/test_dev_extract.sh
 	./tests/fw/test_release_has_no_firmware.sh
 	./tests/fw/test_firmware_modes.sh
+	./tests/fw/test_release_pipeline.sh
 	$(MAKE) frame-hook-check
 
 asan-test: out/bin/pf1007-asan out/bin/pf1007-timeset out/bin/pf1007-timeset-prod out/test-photos/wide.jpg
@@ -780,6 +781,21 @@ $(error PF_FIRMWARE_DIR and PF_NO_FIRMWARE cannot be set together)
 endif
 endif
 # mutation-anchor: fw-mode-exclusive-end
+# mutation-anchor: fw-dir-cmdline
+ifneq ($(filter environment environment override,$(origin PF_FIRMWARE_DIR)),)
+ifneq ($(strip $(PF_FIRMWARE_DIR)),)
+$(error pass PF_FIRMWARE_DIR on the make command line)
+endif
+endif
+# mutation-anchor: fw-dir-cmdline-end
+PF_FIRMWARE_CONFIRM :=
+# mutation-anchor: fw-confirm-make
+ifeq ($(origin PF_FIRMWARE_DIR),command line)
+ifneq ($(strip $(PF_FIRMWARE_DIR)),)
+PF_FIRMWARE_CONFIRM := 1
+endif
+endif
+# mutation-anchor: fw-confirm-make-end
 # mutation-anchor: devfw-gen-out
 ifneq ($(strip $(PF_FIRMWARE_DIR)),)
 ifeq ($(origin PF_GEN_OUT),undefined)
@@ -796,7 +812,7 @@ PF_GEN_OUT ?= $(CURDIR)/out/image-devconsole
 else
 PF_GEN_OUT ?= $(CURDIR)/out/image
 endif
-IMAGE_SH_ENV = PF_DEV_CONSOLE='$(PF_DEV_CONSOLE)' PF_DEV_CONSOLE_CONFIRM='$(PF_DEV_CONSOLE_CONFIRM)' PF_GEN_OUT='$(PF_GEN_OUT)' PF_FIRMWARE_DIR='$(PF_FIRMWARE_DIR)'
+IMAGE_SH_ENV = PF_DEV_CONSOLE='$(PF_DEV_CONSOLE)' PF_DEV_CONSOLE_CONFIRM='$(PF_DEV_CONSOLE_CONFIRM)' PF_GEN_OUT='$(PF_GEN_OUT)' PF_FIRMWARE_DIR='$(PF_FIRMWARE_DIR)' PF_FIRMWARE_CONFIRM='$(PF_FIRMWARE_CONFIRM)'
 pf_dev_console_banner = printf '%s\n' '' '========' 'DEV CONSOLE BUILD: root shell on USB serial. Not for release.' '========' '' >&2
 
 image-toolchain:
@@ -830,11 +846,11 @@ image-gen:
 ifeq ($(PF_DEV_CONSOLE),1)
 image-boot:
 	@$(pf_dev_console_banner)
-	$(MAKE) image-boot-body PF_DEV_CONSOLE='$(PF_DEV_CONSOLE)' PF_DEV_CONSOLE_CONFIRM='$(PF_DEV_CONSOLE_CONFIRM)' PF_GEN_OUT='$(PF_GEN_OUT)'
+	$(MAKE) image-boot-body PF_DEV_CONSOLE='$(PF_DEV_CONSOLE)' PF_DEV_CONSOLE_CONFIRM='$(PF_DEV_CONSOLE_CONFIRM)' PF_GEN_OUT='$(PF_GEN_OUT)' PF_FIRMWARE_DIR='$(PF_FIRMWARE_DIR)' PF_FIRMWARE_CONFIRM='$(PF_FIRMWARE_CONFIRM)'
 	@$(pf_dev_console_banner)
 image-sd:
 	@$(pf_dev_console_banner)
-	$(MAKE) image-sd-body PF_DEV_CONSOLE='$(PF_DEV_CONSOLE)' PF_DEV_CONSOLE_CONFIRM='$(PF_DEV_CONSOLE_CONFIRM)' PF_GEN_OUT='$(PF_GEN_OUT)'
+	$(MAKE) image-sd-body PF_DEV_CONSOLE='$(PF_DEV_CONSOLE)' PF_DEV_CONSOLE_CONFIRM='$(PF_DEV_CONSOLE_CONFIRM)' PF_GEN_OUT='$(PF_GEN_OUT)' PF_FIRMWARE_DIR='$(PF_FIRMWARE_DIR)' PF_FIRMWARE_CONFIRM='$(PF_FIRMWARE_CONFIRM)'
 	@$(pf_dev_console_banner)
 else
 image-boot: image-boot-body

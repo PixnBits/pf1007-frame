@@ -34,20 +34,38 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+# mutation-anchor: extract-dev-path
 case "$src" in
     /dev | /dev/*)
         printf '%s\n' "refuse device path" >&2
         exit 1
         ;;
 esac
+# mutation-anchor: extract-dev-path-end
+# mutation-anchor: extract-dev-type
 if [ -b "$src" ] || [ -c "$src" ]; then
     printf '%s\n' "refuse device path" >&2
     exit 1
 fi
-if [ "$src" = "$out" ]; then
-    printf '%s\n' "refuse to write the source" >&2
-    exit 1
+# mutation-anchor: extract-dev-type-end
+src_c=$(realpath "$src" 2>/dev/null || true)
+out_c=$(realpath -m "$out")
+# mutation-anchor: extract-src-out
+if [ -n "$src_c" ]; then
+    case "$out_c" in
+        "$src_c" | "$src_c"/*)
+            printf '%s\n' "refuse to write the source" >&2
+            exit 1
+            ;;
+    esac
+    case "$src_c" in
+        "$out_c" | "$out_c"/*)
+            printf '%s\n' "refuse to write the source" >&2
+            exit 1
+            ;;
+    esac
 fi
+# mutation-anchor: extract-src-out-end
 
 wifi="aic_userconfig_8800dc.txt
 fmacfw_calib_8800dc_h_u02.bin
@@ -102,7 +120,10 @@ take_variant() {
             ;;
     esac
     mkdir -p "$out/silead"
-    "$FWTOOL" gsl "$_ko" "$variant" "$out/silead/$variant.fw"
+    _gsl_tmp=$work/gsl-$variant.fw
+    rm -f "$_gsl_tmp"
+    "$FWTOOL" gsl "$_ko" "$variant" "$_gsl_tmp"
+    mv "$_gsl_tmp" "$out/silead/$variant.fw"
     printf 'ctp_name=%s\n' "$variant"
 }
 
@@ -178,8 +199,13 @@ from_image() {
     fi
     mkdir -p "$out"
     _sys=$sys
+    run_debugfs() {
+        # mutation-anchor: extract-debugfs-c
+        debugfs -c -R "$1" "$2"
+        # mutation-anchor: extract-debugfs-c-end
+    }
     dump_one() {
-        if ! debugfs -c -R "dump /vendor/modules/$1 $out/$1" "$_sys" \
+        if ! run_debugfs "dump /vendor/modules/$1 $out/$1" "$_sys" \
             >"$work/debugfs.err" 2>&1; then
             cat "$work/debugfs.err" >&2
             exit 1
@@ -187,7 +213,7 @@ from_image() {
     }
     each_wifi dump_one
     ko=$work/gslX680new.ko
-    if ! debugfs -c -R "dump /vendor/modules/gslX680new.ko $ko" "$sys" \
+    if ! run_debugfs "dump /vendor/modules/gslX680new.ko $ko" "$sys" \
         >"$work/debugfs.err" 2>&1; then
         cat "$work/debugfs.err" >&2
         exit 1

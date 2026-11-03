@@ -8,6 +8,17 @@ ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
 
 OUT=$PF_GEN_OUT
 mkdir -p "$OUT/initramfs" "$OUT/p1"
+gen_gates_ok=0
+block=
+gen_cleanup() {
+    rm -f "$block"
+    if [ "$gen_gates_ok" != 1 ]; then
+        # mutation-anchor: gen-p1-cleanup
+        rm -rf "$OUT/p1"
+        # mutation-anchor: gen-p1-cleanup-end
+    fi
+}
+trap gen_cleanup EXIT
 case "$OUT" in
     "$ROOT"/*) IMAGE_REL=${OUT#"$ROOT"/} ;;
     *) IMAGE_REL=$OUT ;;
@@ -36,7 +47,6 @@ if [ "$hits" != 1 ]; then
 fi
 
 block=$(mktemp)
-trap 'rm -f "$block"' EXIT
 if [ "$PF_DEV_CONSOLE" = 1 ]; then
     cat > "$block" << 'EOF'
 (
@@ -105,7 +115,10 @@ PF_DEV_CONSOLE=$PF_DEV_CONSOLE
 PF_BUILD_SHA=$PF_BUILD_SHA
 SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH
 EOF
+    # mutation-anchor: gen-release-manifest
     image_assert_release_manifest "$OUT"
+    # mutation-anchor: gen-release-manifest-end
 fi
 cp -f "$OUT/initramfs/pf1007-build" "$OUT/p1/BUILDINFO"
+gen_gates_ok=1
 echo "generated $OUT/initramfs/init"

@@ -1,5 +1,7 @@
 #include "fw.h"
 
+#include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -386,9 +388,20 @@ int fw_cmd_gsl(const char *path, const char *variant, const char *out_path, int 
         goto out;
     }
     {
-        FILE *fp = fopen(out_path, "wb");
+        FILE *fp;
+        int fd;
+        // # mutation-anchor: gsl-open-excl
+        fd = open(out_path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
+        // # mutation-anchor: gsl-open-excl-end
+        if (fd < 0) {
+            fprintf(stderr, "open output failed\n");
+            goto out;
+        }
+        fp = fdopen(fd, "wb");
         if (!fp) {
             fprintf(stderr, "open output failed\n");
+            close(fd);
+            unlink(out_path);
             goto out;
         }
         if (picked_len > 0 && fwrite(picked, 1, picked_len, fp) != picked_len) {

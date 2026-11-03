@@ -99,11 +99,20 @@ _image_assert_no_firmware() {
         [ "$_fw_path" != "$_fw_root" ] && [ -n "$_fw_rel" ] || continue
         # Dev mode may store caller-supplied firmware only under this output's
         # p1/firmware. Release mode leaves PF_FIRMWARE_DIR empty, so this is a no-op.
-        if [ -n "${PF_FIRMWARE_DIR:-}" ] && [ "$_fw_root" = "${PF_GEN_OUT:-}" ]; then
+        _fw_dev_here=0
+        # mutation-anchor: fw-dev-exempt-root
+        if [ -n "${PF_FIRMWARE_DIR:-}" ] && [ -n "${PF_GEN_OUT:-}" ] \
+            && [ "$(realpath -m "$_fw_root")" = "$(realpath -m "$PF_GEN_OUT")" ]; then
+            _fw_dev_here=1
+        fi
+        # mutation-anchor: fw-dev-exempt-root-end
+        # mutation-anchor: fw-dev-exempt-p1
+        if [ "$_fw_dev_here" = 1 ]; then
             case "$_fw_rel" in
                 p1/firmware | p1/firmware/*) continue ;;
             esac
         fi
+        # mutation-anchor: fw-dev-exempt-p1-end
         if image_firmware_path_forbidden "$_fw_rel"; then
             echo "firmware path /$_fw_rel" >&2
             rm -f "$_fw_paths"
@@ -229,8 +238,44 @@ _image_release_manifest_hashes() {
     return 0
 }
 
-# Release trees reject manifest names, manifest hashes, and p1/firmware.
-# $1 root, $2 optional manifest (default image/firmware.sha256).
+# Hash column 3 of every `file` line in $1/initramfs/list.txt. Relative
+# sources resolve against ROOT. The path is followed for reading only.
+# A missing source is a failure.
+_image_release_manifest_list_sources() {
+    _ls_root=$1
+    _ls_man=$2
+    _ls_list=$_ls_root/initramfs/list.txt
+    if [ ! -f "$_ls_list" ]; then
+        return 0
+    fi
+    while read -r _ls_kind _ls_target _ls_src _ls_rest; do
+        case "$_ls_kind" in
+            file) ;;
+            *) continue ;;
+        esac
+        [ -n "$_ls_src" ] || continue
+        case "$_ls_src" in
+            /*) _ls_path=$_ls_src ;;
+            *) _ls_path=$ROOT/$_ls_src ;;
+        esac
+        if [ ! -e "$_ls_path" ]; then
+            echo "missing list source $_ls_path" >&2
+            return 1
+        fi
+        _ls_hash=$(sha256sum "$_ls_path" | awk '{ print $1 }')
+        if awk -v h="$_ls_hash" '
+            $1 ~ /^[0-9a-f]{64}$/ && $1 == h { found = 1 }
+            END { exit found ? 0 : 1 }
+        ' "$_ls_man"; then
+            echo "firmware manifest hash $_ls_path" >&2
+            return 1
+        fi
+    done < "$_ls_list"
+    return 0
+}
+
+# Release trees reject manifest names, manifest hashes, list.txt sources,
+# and p1/firmware. $1 root, $2 optional manifest (default image/firmware.sha256).
 image_assert_release_manifest() {
     _rel_root=$1
     _rel_manifest=${2:-$ROOT/image/firmware.sha256}
@@ -252,9 +297,61 @@ image_assert_release_manifest() {
         return 1
     fi
     # mutation-anchor: release-manifest-hash-end
+    # mutation-anchor: release-manifest-list-source
+    if ! _image_release_manifest_list_sources "$_rel_root" "$_rel_manifest"; then
+        return 1
+    fi
+    # mutation-anchor: release-manifest-list-source-end
     if [ -d "$_rel_root/p1/firmware" ]; then
         echo "firmware directory $_rel_root/p1/firmware" >&2
         return 1
     fi
+    return 0
+}
+
+# $1 uInitrd path, $2 optional manifest. Skip the 64-byte mkimage header,
+# gunzip, unpack with cpio, then image_assert_release_manifest on the root.
+# Host tools only. Missing or non-regular input is a failure.
+image_assert_release_uinitrd() {
+    _ui_file=$1
+    _ui_man=${2:-$ROOT/image/firmware.sha256}
+    if [ ! -e "$_ui_file" ]; then
+        echo "missing uInitrd" >&2
+        return 1
+    fi
+    if [ -L "$_ui_file" ] || [ ! -f "$_ui_file" ]; then
+        echo "uInitrd is not a regular file" >&2
+        return 1
+    fi
+    _ui_dir=$(mktemp -d)
+    if ! dd if="$_ui_file" of="$_ui_dir/payload.gz" bs=64 skip=1 status=none; then
+        echo "uInitrd unpack failed" >&2
+        rm -rf "$_ui_dir"
+        return 1
+    fi
+    if ! gzip -dc "$_ui_dir/payload.gz" > "$_ui_dir/initrd.cpio"; then
+        echo "uInitrd unpack failed" >&2
+        rm -rf "$_ui_dir"
+        return 1
+    fi
+    mkdir -p "$_ui_dir/root"
+    set +e
+    (cd "$_ui_dir/root" && cpio -idm --quiet --no-absolute-filenames \
+        < "$_ui_dir/initrd.cpio") >"$_ui_dir/cpio.err" 2>&1
+    _ui_rc=$?
+    set -e
+    if [ "$_ui_rc" -ne 0 ]; then
+        if grep -v -E 'mknod|Operation not permitted|privileged' "$_ui_dir/cpio.err" | grep -q .; then
+            cat "$_ui_dir/cpio.err" >&2
+            echo "uInitrd unpack failed" >&2
+            rm -rf "$_ui_dir"
+            return 1
+        fi
+    fi
+    if ! image_assert_release_manifest "$_ui_dir/root" "$_ui_man"; then
+        rm -rf "$_ui_dir"
+        return 1
+    fi
+    rm -rf "$_ui_dir"
     return 0
 }

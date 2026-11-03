@@ -1,20 +1,29 @@
 #!/bin/sh
-# Release trees reject manifest names, manifest hashes, and p1/firmware.
-# With no argument this uses a synthetic tree. With a directory argument it
-# also checks that generated tree, including uInitrd when present.
+# Release trees reject manifest names, manifest hashes, list.txt sources,
+# and packed uInitrd contents. With no argument this uses a synthetic tree
+# and then the PF_GEN_OUT image tree when one is present.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
 cd "$ROOT"
 # shellcheck disable=SC1091
 . "$ROOT/image/gates.sh"
+# shellcheck disable=SC1091
+. "$ROOT/tests/fw/lib.sh"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
+# fwtool returns with its caller in issue 63.
+if grep -E '^file /usr/bin/fwtool ' "$ROOT/image/initramfs/list.txt.in"; then
+    echo "fwtool must not be in the release initramfs list" >&2
+    exit 1
+fi
+
 mkdir -p "$work/clean/p1" "$work/clean/sd-p2/config" "$work/clean/initramfs"
 printf 'clean\n' > "$work/clean/p1/BUILDINFO"
 printf 'prefs\n' > "$work/clean/sd-p2/config/prefs.txt"
-printf '%s\n' 'file /usr/bin/fwtool out/frame/fwtool 755 0 0' \
+printf 'note\n' > "$work/clean/src.txt"
+printf '%s\n' "file /etc/note $work/clean/src.txt 644 0 0" \
     > "$work/clean/initramfs/list.txt"
 image_assert_release_manifest "$work/clean"
 
@@ -52,36 +61,81 @@ if image_assert_release_manifest "$work/plant-hash" "$work/plant.sha256" \
     exit 1
 fi
 
-check_tree() {
-    _tree=$1
-    image_assert_release_manifest "$_tree"
-    for _u in "$_tree/uInitrd" "$_tree/p1/uInitrd"; do
-        if [ ! -f "$_u" ]; then
-            continue
-        fi
-        _unpack=$(mktemp -d)
-        dd if="$_u" of="$_unpack/payload.gz" bs=64 skip=1 status=none
-        gzip -dc "$_unpack/payload.gz" > "$_unpack/initrd.cpio"
-        cpio -it < "$_unpack/initrd.cpio" > "$_unpack/list.txt"
-        mkdir -p "$_unpack/root"
-        set +e
-        (cd "$_unpack/root" && cpio -idm --quiet --no-absolute-filenames < "$_unpack/initrd.cpio") \
-            >"$_unpack/cpio.err" 2>&1
-        _rc=$?
-        set -e
-        if [ "$_rc" -ne 0 ]; then
-            if grep -v -E 'mknod|Operation not permitted|privileged' "$_unpack/cpio.err" | grep -q .; then
-                cat "$_unpack/cpio.err" >&2
-                rm -rf "$_unpack"
-                return 1
-            fi
-        fi
-        image_assert_release_manifest "$_unpack/root"
-        rm -rf "$_unpack"
-    done
+# list.txt source outside the root whose bytes match a synthetic manifest.
+mkdir -p "$work/outroot/p1" "$work/outroot/initramfs"
+printf 'outside\n' > "$work/outside.bin"
+out_hash=$(sha256sum "$work/outside.bin" | awk '{ print $1 }')
+printf '%s  %s\n' "$out_hash" planted.bin > "$work/out.sha256"
+printf '%s\n' "file /lib/foo $work/outside.bin 644 0 0" \
+    > "$work/outroot/initramfs/list.txt"
+if image_assert_release_manifest "$work/outroot" "$work/out.sha256" \
+    >/dev/null 2>"$work/outsrc.err"; then
+    echo "outside list source with a manifest hash was accepted" >&2
+    exit 1
+fi
+grep -q 'firmware manifest hash' "$work/outsrc.err"
+
+mkdir -p "$work/missroot/initramfs"
+printf '%s\n' "file /lib/foo $work/does-not-exist.bin 644 0 0" \
+    > "$work/missroot/initramfs/list.txt"
+if image_assert_release_manifest "$work/missroot" "$work/out.sha256" \
+    >/dev/null 2>"$work/misssrc.err"; then
+    echo "missing list source was accepted" >&2
+    exit 1
+fi
+grep -q 'missing list source' "$work/misssrc.err"
+
+mkdir -p "$work/ui-clean"
+printf 'ok\n' > "$work/ui-clean/hello.txt"
+make_uinitrd "$work/ui-clean" "$work/clean.uInitrd"
+image_assert_release_uinitrd "$work/clean.uInitrd" "$work/plant.sha256"
+
+mkdir -p "$work/ui-hash"
+printf 'plant-hash\n' > "$work/ui-hash/note.txt"
+make_uinitrd "$work/ui-hash" "$work/hash.uInitrd"
+if image_assert_release_uinitrd "$work/hash.uInitrd" "$work/plant.sha256" \
+    >/dev/null 2>"$work/uihash.err"; then
+    echo "uInitrd with a manifest hash was accepted" >&2
+    exit 1
+fi
+
+mkdir -p "$work/ui-name"
+printf 'name\n' > "$work/ui-name/fw_patch_8800dc_u02h.bin"
+make_uinitrd "$work/ui-name" "$work/name.uInitrd"
+if image_assert_release_uinitrd "$work/name.uInitrd" \
+    >/dev/null 2>"$work/uiname.err"; then
+    echo "uInitrd with a manifest name was accepted" >&2
+    exit 1
+fi
+
+mkdir -p "$work/missing-u/p1"
+printf 'x\n' > "$work/missing-u/p1/BUILDINFO"
+if image_assert_release_uinitrd "$work/missing-u/p1/uInitrd" \
+    >/dev/null 2>"$work/missu.err"; then
+    echo "missing uInitrd was accepted" >&2
+    exit 1
+fi
+grep -q 'missing uInitrd' "$work/missu.err"
+
+require_uinitrd() {
+    _ru=$1
+    if [ ! -f "$_ru/uInitrd" ] || [ ! -f "$_ru/p1/uInitrd" ]; then
+        echo "missing uInitrd" >&2
+        return 1
+    fi
+    image_assert_release_uinitrd "$_ru/uInitrd"
+    image_assert_release_uinitrd "$_ru/p1/uInitrd"
 }
 
 if [ -n "${1:-}" ]; then
-    check_tree "$1"
+    require_uinitrd "$1"
+else
+    tree=${PF_GEN_OUT:-$ROOT/out/image}
+    tree=$(realpath -m "$tree")
+    if [ -d "$tree" ] && { [ -f "$tree/p1/BUILDINFO" ] || [ -f "$tree/initramfs/list.txt" ]; }; then
+        require_uinitrd "$tree"
+    else
+        echo "only the synthetic checks ran"
+    fi
 fi
 echo "test_release_has_no_firmware ok"
