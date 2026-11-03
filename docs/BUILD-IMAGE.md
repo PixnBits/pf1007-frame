@@ -34,9 +34,10 @@ embeds those files.
 
 `image/sources.lock` lists Linux 6.12.113, U-Boot v2025.10, busybox 1.37.0,
 libnl 3.12.0, iw 6.17, wpa_supplicant 2.12, and wireless-regdb 2026.09.03.
-U-Boot is the GitHub tag archive. That tag peels to
-`e50b1e8715011def8aff1588081a2649a2c6cd47`. The denx FTP host did not answer
-when the pin was taken.
+U-Boot is the commit-pinned archive on source.denx.de for
+`e50b1e8715011def8aff1588081a2649a2c6cd47`, the v2025.10 tag commit.
+`image/SIGNATURES.md` records the upstream signature checks. The build does
+not run gpg; `image/fetch.sh` checks the sha256 pin.
 
 `regulatory.db` and `regulatory.db.p7s` are copied from the pinned regdb
 tarball. They are the upstream signed release files. The kernel loads them as

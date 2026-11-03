@@ -1,9 +1,9 @@
 # U-Boot inputs
 
 Base is U-Boot v2025.10, commit e50b1e8715011def8aff1588081a2649a2c6cd47.
-`image/sources.lock` pins the GitHub tag archive. The tag peels to that
-commit. The denx FTP tarball was not used; that host did not answer when the
-pin was taken.
+`image/sources.lock` pins the commit archive from source.denx.de for that
+commit, which is the v2025.10 tag commit. The build checks the sha256 pin.
+Upstream signature notes are in `image/SIGNATURES.md`.
 
 The patches came from a third-party tree and were reviewed as data. Apply them
 in this order:

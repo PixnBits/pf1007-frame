@@ -1,7 +1,8 @@
 # name url sha256
 # Fetched only by image/fetch.sh. Compile steps do not use the network.
+# Upstream signature notes: image/SIGNATURES.md. The build does not run gpg.
 linux https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.12.113.tar.xz e09b6727e5c521253f0d41694900b9c38fb7604db7d35238a8197aa9f7de2428
-uboot https://github.com/u-boot/u-boot/archive/refs/tags/v2025.10.tar.gz 5414ee86562abc5ed524c6dc5e092511ad281441020a88e7027de6e83fd16116
+uboot https://source.denx.de/u-boot/u-boot/-/archive/e50b1e8715011def8aff1588081a2649a2c6cd47/u-boot-e50b1e8715011def8aff1588081a2649a2c6cd47.tar.bz2 930c0db37adedb1b7939f6c7099ab8b6209c165b426066cd11e81f830242aac0
 busybox https://busybox.net/downloads/busybox-1.37.0.tar.bz2 3311dff32e746499f4df0d5df04d7eb396382d7e108bb9250e7b519b837043a4
 libnl https://github.com/thom311/libnl/releases/download/libnl3_12_0/libnl-3.12.0.tar.gz fc51ca7196f1a3f5fdf6ffd3864b50f4f9c02333be28be4eeca057e103c0dd18
 iw https://mirrors.edge.kernel.org/pub/software/network/iw/iw-6.17.tar.xz 7d182e498289ab39b257da6780d562e415377107f50358ee5b55b8cfe40b1e33
