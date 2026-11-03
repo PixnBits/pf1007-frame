@@ -176,13 +176,51 @@ apply_patch() {
 }
 
 # Refuse vendor firmware filenames anywhere under $1 (a directory of build outputs).
+# The only exception is the two out-of-tree modules at
+# $ROOT/out/image/modules/aic8800_{bsp,fdrv}.ko. A copy anywhere else is refused.
 image_assert_no_firmware() {
     root=$1
-    hits=$(find "$root" -type f \( -name '*.fw' -o -name '*8800*' -o -name '*aic_userconfig*' \) -print 2>/dev/null || true)
-    silead=$(find "$root" -type f -path '*/silead/*' -print 2>/dev/null || true)
-    if [ -n "$hits" ] || [ -n "$silead" ]; then
+    bad=$(mktemp)
+    find "$root" -type f \( \
+        -name '*.fw' -o -name '*8800*' -o -name '*aic_userconfig*' -o -name 'fmacfw*' \
+        \) -print > "$bad" 2>/dev/null || true
+    find "$root" -type f -name '*.bin' -path '*/firmware/*' -print >> "$bad" 2>/dev/null || true
+    find "$root" -type f -path '*/silead/*' -print >> "$bad" 2>/dev/null || true
+    filtered=$(mktemp)
+    while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        case "$f" in
+            "$ROOT/out/image/modules/aic8800_bsp.ko"|"$ROOT/out/image/modules/aic8800_fdrv.ko")
+                continue
+                ;;
+        esac
+        printf '%s\n' "$f" >> "$filtered"
+    done < "$bad"
+    rm -f "$bad"
+    if [ -s "$filtered" ]; then
         echo "firmware file in $root" >&2
-        printf '%s\n' "$hits" "$silead" >&2
+        cat "$filtered" >&2
+        rm -f "$filtered"
         exit 1
     fi
+    rm -f "$filtered"
+}
+
+# Print cpio-list lines that install firmware or the upstream driver tree.
+# The two AIC8800 modules are allowed. Returns 1 when anything else matches.
+image_cpio_forbidden_lines() {
+    list=$1
+    tmp=$(mktemp)
+    grep -E '\.fw|aic_userconfig|fmacfw|/silead/|/fw/|driver_fw/fw|third_party/aic8800' \
+        "$list" > "$tmp" || true
+    grep -E '8800|\.ko( |$)' "$list" | grep -v -E \
+        '^file /lib/modules/aic8800_(bsp|fdrv)\.ko ([^ ]*/)?modules/aic8800_(bsp|fdrv)\.ko 644 0 0$' \
+        >> "$tmp" || true
+    if [ -s "$tmp" ]; then
+        cat "$tmp" >&2
+        rm -f "$tmp"
+        return 1
+    fi
+    rm -f "$tmp"
+    return 0
 }

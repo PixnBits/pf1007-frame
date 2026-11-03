@@ -1,0 +1,30 @@
+# Third-party components
+
+## AIC8800 SDIO driver
+
+| | |
+|---|---|
+| Upstream | radxa-pkg/aic8800 `55d82dd8c78861cf034a22cc29ebdd21d93b7349` (SDK `aic8800d_linux_sdk_V3.0_2024_0327`, rwnx 6.4.3.0) |
+| Fork | `https://github.com/PixnBits/aic8800` at the same commit. The pin is that upstream commit, not a later fork commit. |
+| Submodule | `third_party/aic8800` |
+| Archive sha256 | `bdc138428ff007d604de81bef86524dcbbb3dabd1a8c0eeda13e8bfc00edafdd` (`aic8800-tar` in `image/sources.lock`, file `$PF_SRC_CACHE/aic8800.tar`) |
+| Licence | GPL-2.0. Text: `third_party/LICENSES/aic8800-GPL-2.0.txt` (radxa added this file on the licence branch; it is not in the pinned tree). Both modules use `MODULE_LICENSE("GPL")`. |
+
+The image build copies only `src/SDIO/driver_fw/driver/aic8800/{Kconfig,Makefile,aic8800_bsp,aic8800_fdrv}` and then applies `image/patches/aic8800/series`. It does not copy firmware from the submodule. The fork branch `security-hardening-patches` targets a different upstream tree and is not included. Porting it is a follow-up.
+
+Patches, in order:
+
+1. `0001-sta-only-hardening-and-6.12-compat.patch` — STA-only hardening and Linux 6.12 compatibility.
+2. `0002-bounds-checks-in-bt-patch-table-parser.patch` — Bounds-check the BT patch-table parser.
+3. `0003-no-bug-on-on-unknown-firmware-freq.patch` — Do not BUG_ON on an unknown firmware channel frequency.
+4. `0004-range-check-firmware-supplied-indices.patch` — Range-check firmware-supplied vif, station, and channel indices.
+5. `0005-clamp-cfm-copies-and-validate-lengths.patch` — Clamp confirm copies and validate SDIO lengths.
+6. `0006-pf-mac-module-parameter.patch` — `pf_mac` parameter. A valid value wins. Empty or invalid uses the efuse address when non-zero, otherwise the upstream default.
+7. `0007-advertise-sta-only.patch` — Advertise STA only.
+8. `0008-honor-cfg80211-signed-regdb.patch` — Honor cfg80211 and the signed regulatory database.
+9. `0009-sta-only-change-station.patch` — STA-only `change_station` for the control port.
+10. `0010-rwnx-close-aborts-unanswered-connect.patch` — `rwnx_close` aborts a connect that never got an answer.
+11. `0011-reject-wrapped-rx-lengths.patch` — Reject wrapped SDIO receive lengths and short headers.
+12. `0012-handle-command-allocation-failure.patch` — Handle command allocation failure on the send path.
+
+Why this pin, and how `0006` differs from the shipped driver source, is in `image/patches/aic8800/README.md`. A rebuild of `36ba1ab` matches the shipped modules' `srcversion`. This series does not: it is `4de599c` plus the `pf_mac` fallback edit, without the temporary debug logging.

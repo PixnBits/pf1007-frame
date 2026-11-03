@@ -160,7 +160,7 @@ TMP_WRAP := -Wl,--wrap=mkdtemp -Wl,--wrap=mkstemp -Wl,--wrap=mkostemp \
 	-Wl,--wrap=mkstemps -Wl,--wrap=mkostemps -Wl,--wrap=fopen \
 	-Wl,--wrap=mkdir -Wl,--wrap=creat
 
-.PHONY: all test screenshots screens diff sim sim-build sim-native sim-docker sim-inner frame frame-inner frame-repro frame-dev frame-dev-inner frame-hook-check fonts asan-test jpeg-neon-check print-frame-srcs dev image-toolchain image-kernel image-uboot image-felstub image-userspace image-initramfs image-boot image-sd
+.PHONY: all test screenshots screens diff sim sim-build sim-native sim-docker sim-inner frame frame-inner frame-repro frame-dev frame-dev-inner frame-hook-check fonts asan-test jpeg-neon-check print-frame-srcs dev image-toolchain image-kernel image-uboot image-felstub image-userspace image-initramfs image-boot image-sd wifi-modules
 
 # Host binary with the dev input hook. Not installed by `make frame`.
 dev: out/bin/pf1007-flow
@@ -212,6 +212,7 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/check_image_console.sh
 	./tests/check_image_applets.sh
 	./tests/check_image_tree.sh
+	./tests/check_wifi_modules.sh
 	./tests/check_image_kernel_config.sh
 	$(MAKE) frame-hook-check
 
@@ -747,7 +748,10 @@ image-felstub: image-toolchain
 image-userspace: image-toolchain
 	./image/userspace.sh
 
-image-initramfs: image-kernel image-uboot image-felstub image-userspace
+wifi-modules: image-kernel
+	./image/wifi-modules.sh
+
+image-initramfs: image-kernel image-uboot image-felstub image-userspace wifi-modules
 	$(MAKE) frame
 	./image/initramfs/gen.sh
 	./image/initramfs/pack.sh

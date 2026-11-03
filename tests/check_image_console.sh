@@ -3,6 +3,8 @@
 # in the generated init and in the cpio list.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+# shellcheck disable=SC1091
+. "$ROOT/image/common.sh"
 
 count_word() {
     grep -o -F "$1" "$2" | wc -l | tr -d ' '
@@ -40,7 +42,7 @@ run_one() {
     done
     grep -q "^PF_DEV_CONSOLE=$bwant$" "$info"
     grep -q "^PF_DEV_CONSOLE=$bwant$" "$dir/out/image/initramfs/pf1007-build"
-    if grep -E '\.fw|8800|aic_userconfig|/silead/|\.ko( |$)' "$list"; then
+    if ! image_cpio_forbidden_lines "$list"; then
         echo "firmware path in cpio list" >&2
         exit 1
     fi

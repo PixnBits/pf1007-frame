@@ -24,8 +24,9 @@ dmesg snapshots stay.
 | `pf_measure` / `pfmeasure` | That program is not in this image. |
 | Unconditional serial getty | Built only when `PF_DEV_CONSOLE=1`. |
 
-Diag binaries, vendor firmware, and the out-of-tree Wi-Fi modules are not in
-the cpio list. `regulatory.db` and `regulatory.db.p7s` are the signed files
+Diag binaries and vendor firmware are not in the cpio list. The list installs
+`/lib/modules/aic8800_bsp.ko` and `/lib/modules/aic8800_fdrv.ko`. It does not
+install AIC firmware. `regulatory.db` and `regulatory.db.p7s` are the signed files
 from the pinned wireless-regdb tarball. `install-timeset.sh` is included; on
 the device `pf-standalone.sh` sets the timeset mode itself. `getent` is not a
 busybox applet and is not installed.

@@ -38,8 +38,43 @@ if [ "$mode" = image ]; then
     echo "repro ok"
     exit 0
 fi
+if [ "$mode" = wifi ]; then
+    if [ -n "${SOURCE_DATE_EPOCH:-}" ]; then
+        EPOCH=$SOURCE_DATE_EPOCH
+    else
+        EPOCH=$(git -C "$ROOT" log -1 --format=%ct 2>/dev/null || echo 0)
+    fi
+    CACHE=${PF_SRC_CACHE:-$ROOT/out/src-cache}
+    mkdir -p "$CACHE"
+    # Copies drop .git, so the submodule gitdir is not usable there.
+    # Fill the shared cache from this tree first. Each copy then builds
+    # from aic8800.tar and does not fetch.
+    (cd "$ROOT" && PF_SRC_CACHE="$CACHE" ./image/fetch.sh)
+    BASE=$(mktemp -d)
+    trap 'rm -rf "$BASE"' EXIT
+    unset PF_BUILD_SHA PF_DEV_CONSOLE || true
+    export SOURCE_DATE_EPOCH="$EPOCH" PF_SRC_CACHE="$CACHE" PF_NO_FIRMWARE=1
+    for name in a b; do
+        mkdir -p "$BASE/$name"
+        tar -C "$ROOT" --exclude=out --exclude=.git -cf - . | tar -C "$BASE/$name" -xf -
+        echo "build $BASE/$name"
+        (cd "$BASE/$name" && make wifi-modules)
+    done
+    for ko in aic8800_bsp.ko aic8800_fdrv.ko; do
+        ha=$(sha256sum "$BASE/a/out/image/modules/$ko" | awk '{print $1}')
+        hb=$(sha256sum "$BASE/b/out/image/modules/$ko" | awk '{print $1}')
+        echo "$ko $ha"
+        echo "$ko $hb"
+        if [ "$ha" != "$hb" ]; then
+            echo "repro mismatch"
+            exit 1
+        fi
+    done
+    echo "repro ok"
+    exit 0
+fi
 if [ -n "$mode" ]; then
-    echo "usage: tools/check_repro.sh [image]" >&2
+    echo "usage: tools/check_repro.sh [image|wifi]" >&2
     exit 1
 fi
 if [ -n "${SOURCE_DATE_EPOCH:-}" ]; then

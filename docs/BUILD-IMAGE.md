@@ -55,6 +55,34 @@ that older diff is not applied. The two MMC patches are checked with
 `tools/check_repro.sh image` builds `out/image/p1/SHA256SUMS` twice from clean
 trees with one `SOURCE_DATE_EPOCH` and one `PF_SRC_CACHE`.
 
+## Wi-Fi modules
+
+`make wifi-modules` builds `aic8800_bsp.ko` and `aic8800_fdrv.ko` against
+`out/build/linux` and copies them to `out/image/modules/`. `make image-initramfs`
+depends on that target. The compile step is `image_docker` (`docker run --rm
+--network none`).
+
+The driver commit is the `third_party/aic8800` submodule. `image/sources.lock`
+names it `aic8800-git` (the commit) and `aic8800-tar` (the sha256 of
+`git archive --format=tar --prefix=aic8800/` at that commit). `image/fetch.sh`
+writes the archive to `$PF_SRC_CACHE/aic8800.tar`. It does not curl those two
+lock lines. If that file is already present and matches, or if
+`PF_AIC8800_TARBALL` points at a file with the same sha256, fetch does not use
+the submodule. The module build never fetches. It extracts only
+`src/SDIO/driver_fw/driver/aic8800/{Kconfig,Makefile,aic8800_bsp,aic8800_fdrv}`
+into `out/build/aic8800/`, applies `image/patches/aic8800/series` there, and
+does not copy firmware out of the submodule. `image-kernel` does not build
+in-tree modules, so the module step copies `vmlinux.symvers` to
+`Module.symvers` when that file is absent. `CONFIG_MODVERSIONS` is off, and
+the copy is the vmlinux export list. GCC keeps the last matching prefix map,
+so the module directory, the kernel build tree, and the kernel source are
+mapped after `/src`. `__FILE__` strings do not keep the container path or
+`out/src`.
+
+`tools/check_repro.sh wifi` fills the shared cache from the tree that has the
+submodule, then builds both modules twice from clean copies. Those copies rely
+on `aic8800.tar`, not on a submodule git directory.
+
 Incremental builds keep `out/build/linux.built`, `out/build/uboot.built`, and
 `out/build/userspace.built`. Each stamp includes the source hash, `IMAGE_TAG`,
 `SOURCE_DATE_EPOCH`, the `KBUILD_BUILD_TIMESTAMP` derived from it, and
