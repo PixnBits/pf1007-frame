@@ -1,0 +1,9 @@
+# name url sha256
+# Fetched only by image/fetch.sh. Compile steps do not use the network.
+linux https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.12.113.tar.xz e09b6727e5c521253f0d41694900b9c38fb7604db7d35238a8197aa9f7de2428
+uboot https://github.com/u-boot/u-boot/archive/refs/tags/v2025.10.tar.gz 5414ee86562abc5ed524c6dc5e092511ad281441020a88e7027de6e83fd16116
+busybox https://busybox.net/downloads/busybox-1.37.0.tar.bz2 3311dff32e746499f4df0d5df04d7eb396382d7e108bb9250e7b519b837043a4
+libnl https://github.com/thom311/libnl/releases/download/libnl3_12_0/libnl-3.12.0.tar.gz fc51ca7196f1a3f5fdf6ffd3864b50f4f9c02333be28be4eeca057e103c0dd18
+iw https://mirrors.edge.kernel.org/pub/software/network/iw/iw-6.17.tar.xz 7d182e498289ab39b257da6780d562e415377107f50358ee5b55b8cfe40b1e33
+wpa https://w1.fi/releases/wpa_supplicant-2.12.tar.gz 08e23937e16d0155e55cab2b51f51fbe10d80a1aa91c4e15442645059b737ef6
+regdb https://mirrors.edge.kernel.org/pub/software/network/wireless-regdb/wireless-regdb-2026.09.03.tar.xz b22e0901227b820cd1c280abe681a15b773a5103a5e10dc442e94ebb34cbf58d
