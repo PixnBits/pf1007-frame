@@ -84,7 +84,10 @@ in-tree modules, so the module step copies `vmlinux.symvers` to
 the copy is the vmlinux export list. GCC keeps the last matching prefix map,
 so the module directory, the kernel build tree, and the kernel source are
 mapped after `/src`. `__FILE__` strings do not keep the container path or
-`out/src`.
+`out/src`. The firmware gate rejects a path whose text contains `8800` unless
+the path ends in `.ko`, and any `firmware/*.bin` path at any depth. When
+`pf_mac` is unset and the efuse address is blank, patch `0013` uses a random
+locally administered unicast address.
 
 `tools/check_repro.sh wifi` fills the shared cache from the tree that has the
 submodule, then builds both modules twice from clean copies. Those copies rely

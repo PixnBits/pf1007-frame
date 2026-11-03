@@ -3,6 +3,7 @@
 # This is the only image-build step that uses the network.
 # A cached file whose sha256 does not match is deleted, and the fetch stops.
 # PF_SOURCES_LOCK overrides the lock path for tests.
+# PF_AIC8800_DIR overrides the aic8800 checkout for tests.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 # shellcheck disable=SC1091
@@ -84,15 +85,17 @@ aic8800_fetch() {
     dest=$PF_SRC_CACHE/aic8800.tar
     if [ -f "$dest" ]; then
         got=$(sha256sum "$dest" | awk '{print $1}')
-        if [ "$got" = "$tar_sum" ]; then
-            echo "cached aic8800.tar"
-            return 0
+        # mutation-anchor: aic8800-cached-sha
+        if [ "$got" != "$tar_sum" ]; then
+            echo "sha256 mismatch for aic8800.tar" >&2
+            echo "got  $got" >&2
+            echo "want $tar_sum" >&2
+            rm -f "$dest"
+            exit 1
         fi
-        echo "sha256 mismatch for aic8800.tar" >&2
-        echo "got  $got" >&2
-        echo "want $tar_sum" >&2
-        rm -f "$dest"
-        exit 1
+        # mutation-anchor: aic8800-cached-sha-end
+        echo "cached aic8800.tar"
+        return 0
     fi
     if [ -n "${PF_AIC8800_TARBALL:-}" ]; then
         if [ ! -f "$PF_AIC8800_TARBALL" ]; then
@@ -110,10 +113,11 @@ aic8800_fetch() {
         echo "ok aic8800.tar"
         return 0
     fi
-    if [ ! -e "$ROOT/third_party/aic8800/.git" ]; then
+    aic_dir=${PF_AIC8800_DIR:-$ROOT/third_party/aic8800}
+    if [ ! -e "$aic_dir/.git" ]; then
         git -C "$ROOT" submodule update --init --depth 1 third_party/aic8800
     fi
-    got=$(git -C "$ROOT/third_party/aic8800" rev-parse HEAD)
+    got=$(git -C "$aic_dir" rev-parse HEAD)
     if [ "$got" != "$pin" ]; then
         echo "aic8800 submodule is $got" >&2
         echo "want $pin" >&2
@@ -121,8 +125,9 @@ aic8800_fetch() {
     fi
     tmp=$dest.partial
     rm -f "$tmp"
-    git -C "$ROOT/third_party/aic8800" archive --format=tar --prefix=aic8800/ "$pin" > "$tmp"
+    git -C "$aic_dir" archive --format=tar --prefix=aic8800/ "$pin" > "$tmp"
     got=$(sha256sum "$tmp" | awk '{print $1}')
+    # mutation-anchor: aic8800-archive-sha
     if [ "$got" != "$tar_sum" ]; then
         echo "sha256 mismatch for aic8800.tar" >&2
         echo "got  $got" >&2
@@ -130,6 +135,7 @@ aic8800_fetch() {
         rm -f "$tmp"
         exit 1
     fi
+    # mutation-anchor: aic8800-archive-sha-end
     mv -f "$tmp" "$dest"
     echo "ok aic8800.tar"
 }

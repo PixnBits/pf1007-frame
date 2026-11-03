@@ -2,9 +2,11 @@
 # No docker, no network, and no work at source time.
 
 # $1 is a host path or a cpio target path. Return 0 when it must not ship.
-# Regulatory database files and /lib/modules/*.ko are allowed. A follow-up
-# build installs aic8800_*.ko under /lib/modules; those are drivers, not
-# firmware, so the name check looks for firmware blob names rather than 8800.
+# Regulatory database files are allowed. A path whose text contains 8800 is
+# forbidden unless it ends in .ko, so aic8800_*.ko modules pass and names such
+# as fw_patch_table_8800d80_u02.bin, lmacfw_rf_8800d80_u02.bin, aic8800
+# directories, and aic8800_fdrv.ko.bak do not. A firmware/*.bin path is
+# forbidden at any depth, not only under /lib/firmware.
 image_firmware_path_forbidden() {
     _fw_path=$1
     case "$_fw_path" in
@@ -27,6 +29,17 @@ image_firmware_path_forbidden() {
             return 0
             ;;
     esac
+    # mutation-anchor: fw-8800-name
+    case "$_fw_rel" in
+        *.ko) ;;
+        *8800*) return 0 ;;
+    esac
+    # mutation-anchor: fw-8800-name-end
+    # mutation-anchor: fw-firmware-bin
+    case "$_fw_rel" in
+        firmware/*.bin | */firmware/*.bin) return 0 ;;
+    esac
+    # mutation-anchor: fw-firmware-bin-end
     return 1
 }
 
@@ -136,7 +149,7 @@ image_cpio_forbidden_lines() {
     _cpio_tmp=$(mktemp)
     grep -E '\.fw|aic_userconfig|fmacfw|/silead/|/fw/|driver_fw/fw|third_party/aic8800' \
         "$_cpio_list" > "$_cpio_tmp" || true
-    grep -E '8800|\.ko( |$)' "$_cpio_list" | grep -v -E \
+    grep -E '8800|\.ko(\.[a-z0-9]+)?( |$)' "$_cpio_list" | grep -v -E \
         '^file /lib/modules/aic8800_(bsp|fdrv)\.ko ([^ ]*/)?modules/aic8800_(bsp|fdrv)\.ko 644 0 0$' \
         >> "$_cpio_tmp" || true
     if [ -s "$_cpio_tmp" ]; then

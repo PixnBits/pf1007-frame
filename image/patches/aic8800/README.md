@@ -37,8 +37,14 @@ empty or invalid, the existing efuse path is used if that address is non-zero;
 otherwise the driver keeps the upstream default. `get_random_bytes` still runs,
 and `pf_pick_mac` overwrites the address only when the parameter parses.
 
+`0013` replaces that blank-efuse default with `eth_random_addr` when `pf_mac`
+is unset, so the `aic8800_fdrv` srcversion below is the tree through `0012`;
+a set `pf_mac` and a non-zero efuse address still win. The image gate refuses
+a path that contains `8800` unless it ends in `.ko`, and any `firmware/*.bin`
+path at any depth.
+
 The built modules are therefore the `4de599c` driver plus that fallback
-change. They are not a rebuild of the temporary debug tree.
+change and `0013`. They are not a rebuild of the temporary debug tree.
 
 The same recipe against `out/build/linux` (vermagic `6.12.113 SMP mod_unload ARMv7 p2v8`) gives these `srcversion` values:
 
@@ -64,3 +70,4 @@ The shipped modules match `36ba1ab` on both values. They were built while the te
 | `0010-rwnx-close-aborts-unanswered-connect.patch` | `rwnx_close` aborts a connect that never got an answer. |
 | `0011-reject-wrapped-rx-lengths.patch` | Reject wrapped SDIO receive lengths and short headers. |
 | `0012-handle-command-allocation-failure.patch` | Handle command allocation failure on the send path. |
+| `0013-random-la-mac-fallback.patch` | Random locally administered MAC when `pf_mac` is unset and the efuse address is blank. |

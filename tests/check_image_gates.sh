@@ -52,11 +52,79 @@ EOF
     chmod +x "$bindir/curl"
 }
 
+write_git() {
+    bindir=$1
+    pin=$2
+    body=$3
+    mkdir -p "$bindir"
+    cat > "$bindir/git" << EOF
+#!/bin/sh
+set -eu
+pin='$pin'
+body='$body'
+cmd=
+while [ \$# -gt 0 ]; do
+    case "\$1" in
+        -C)
+            shift
+            if [ \$# -eq 0 ]; then
+                exit 1
+            fi
+            shift
+            ;;
+        -*)
+            shift
+            ;;
+        *)
+            cmd=\$1
+            break
+            ;;
+    esac
+done
+case "\$cmd" in
+    rev-parse)
+        printf '%s\n' "\$pin"
+        exit 0
+        ;;
+    archive)
+        cat "\$body"
+        exit 0
+        ;;
+esac
+exit 1
+EOF
+    chmod +x "$bindir/git"
+}
+
 run_fetch() {
     d=$1
     PATH="$d/bin:$PATH" PF_SRC_CACHE="$d/cache" PF_SOURCES_LOCK="$d/lock" \
         PF_DEV_CONSOLE=0 PF_NO_FIRMWARE=1 \
         "$ROOT/image/fetch.sh" >"$d/out" 2>"$d/err"
+}
+
+run_fetch_aic() {
+    d=$1
+    dir=$2
+    env -u PF_AIC8800_TARBALL \
+        PATH="$d/bin:$PATH" \
+        PF_SRC_CACHE="$d/cache" \
+        PF_SOURCES_LOCK="$d/lock" \
+        PF_AIC8800_DIR="$dir" \
+        PF_DEV_CONSOLE=0 \
+        PF_NO_FIRMWARE=1 \
+        "$ROOT/image/fetch.sh" >"$d/out" 2>"$d/err"
+}
+
+aic_pin=0123456789abcdef0123456789abcdef01234567
+
+write_aic_lock() {
+    d=$1
+    sum=$2
+    printf '%s\n' \
+        "aic8800-git https://example.invalid/aic8800.git $aic_pin" \
+        "aic8800-tar https://example.invalid/aic8800.tar $sum" \
+        > "$d/lock"
 }
 
 fetch_rejects_tampered_cache() {
@@ -161,6 +229,59 @@ fetch_rejects_non_https() {
     rc=0
     run_fetch "$d" || rc=$?
     if [ "$rc" -eq 0 ] || [ -s "$d/curl.log" ] || [ -e "$d/cache/demo" ]; then
+        rm -rf "$d"
+        return 1
+    fi
+    rm -rf "$d"
+    return 0
+}
+
+fetch_rejects_tampered_aic8800_cache() {
+    d=$(mktemp -d)
+    mkdir -p "$d/cache"
+    printf 'tampered-aic\n' > "$d/cache/aic8800.tar"
+    printf 'expected-aic\n' > "$d/good"
+    sum=$(sha256sum "$d/good" | awk '{print $1}')
+    write_aic_lock "$d" "$sum"
+    rc=0
+    run_fetch "$d" || rc=$?
+    if [ "$rc" -eq 0 ] || ! grep -q 'sha256 mismatch for aic8800.tar' "$d/err"; then
+        rm -rf "$d"
+        return 1
+    fi
+    rm -rf "$d"
+    return 0
+}
+
+fetch_rejects_tampered_aic8800_archive() {
+    d=$(mktemp -d)
+    mkdir -p "$d/cache" "$d/third_party/aic8800/.git"
+    printf 'right-archive\n' > "$d/good"
+    printf 'wrong-archive\n' > "$d/body"
+    sum=$(sha256sum "$d/good" | awk '{print $1}')
+    write_aic_lock "$d" "$sum"
+    write_git "$d/bin" "$aic_pin" "$d/body"
+    rc=0
+    run_fetch_aic "$d" "$d/third_party/aic8800" || rc=$?
+    if [ "$rc" -eq 0 ] || ! grep -q 'sha256 mismatch for aic8800.tar' "$d/err"; then
+        rm -rf "$d"
+        return 1
+    fi
+    rm -rf "$d"
+    return 0
+}
+
+fetch_accepts_good_aic8800_archive() {
+    d=$(mktemp -d)
+    mkdir -p "$d/cache" "$d/third_party/aic8800/.git"
+    printf 'right-archive\n' > "$d/body"
+    sum=$(sha256sum "$d/body" | awk '{print $1}')
+    write_aic_lock "$d" "$sum"
+    write_git "$d/bin" "$aic_pin" "$d/body"
+    rc=0
+    run_fetch_aic "$d" "$d/third_party/aic8800" || rc=$?
+    if [ "$rc" -ne 0 ] || [ ! -f "$d/cache/aic8800.tar" ] \
+        || ! cmp -s "$d/cache/aic8800.tar" "$d/body"; then
         rm -rf "$d"
         return 1
     fi
@@ -478,6 +599,121 @@ applets_rejects_telnetd() {
     return 0
 }
 
+plant_p1() {
+    tree=$1
+    mkdir -p "$tree/pfboot"
+    printf 'z\n' > "$tree/zImage"
+    printf 'scr\n' > "$tree/boot.scr"
+}
+
+p1_rejects_8800_fw_patch_table() {
+    d=$(mktemp -d)
+    plant_p1 "$d"
+    printf 'x\n' > "$d/pfboot/fw_patch_table_8800d80_u02.bin"
+    if ! must_reject_tree "$d" 0; then
+        rm -rf "$d"
+        return 1
+    fi
+    rm -rf "$d"
+    return 0
+}
+
+p1_rejects_lmacfw_8800() {
+    d=$(mktemp -d)
+    plant_p1 "$d"
+    printf 'x\n' > "$d/lmacfw_rf_8800d80_u02.bin"
+    if ! must_reject_tree "$d" 0; then
+        rm -rf "$d"
+        return 1
+    fi
+    rm -rf "$d"
+    return 0
+}
+
+p1_rejects_firmware_bin() {
+    d=$(mktemp -d)
+    plant_p1 "$d"
+    mkdir -p "$d/firmware"
+    printf 'x\n' > "$d/firmware/foo.bin"
+    if ! must_reject_tree "$d" 0; then
+        rm -rf "$d"
+        return 1
+    fi
+    rm -rf "$d"
+    return 0
+}
+
+cpio_rejects_8800_fw_name() {
+    d=$(mktemp -d)
+    {
+        regdb_list
+        printf '%s\n' 'file /usr/share/fw_patch_table_8800d80_u02.bin x 644 0 0'
+    } > "$d/list"
+    if ! must_reject_list "$d/list"; then
+        rm -rf "$d"
+        return 1
+    fi
+    rm -rf "$d"
+    return 0
+}
+
+cpio_rejects_firmware_bin() {
+    d=$(mktemp -d)
+    {
+        regdb_list
+        printf '%s\n' 'file /opt/vendor/firmware/foo.bin x 644 0 0'
+    } > "$d/list"
+    if ! must_reject_list "$d/list"; then
+        rm -rf "$d"
+        return 1
+    fi
+    rm -rf "$d"
+    return 0
+}
+
+p1_allows_modules_and_boot() {
+    d=$(mktemp -d)
+    plant_p1 "$d"
+    mkdir -p "$d/modules"
+    printf 'ko\n' > "$d/modules/aic8800_bsp.ko"
+    printf 'ko\n' > "$d/modules/aic8800_fdrv.ko"
+    printf 'u\n' > "$d/pfboot/u-boot-sunxi-with-spl.bin"
+    printf 'f\n' > "$d/pfboot/fel-sdboot.sunxi"
+    if ! image_assert_no_firmware "$d" 0 >/dev/null 2>&1; then
+        rm -rf "$d"
+        return 1
+    fi
+    rm -rf "$d"
+    return 0
+}
+
+cpio_rejects_compressed_ko() {
+    d=$(mktemp -d)
+    for ko in stray.ko.xz stray.ko.gz stray.ko.zst aic8800_fdrv.ko.xz; do
+        printf '%s\n' "file /lib/modules/$ko out/image/modules/$ko 644 0 0" > "$d/list"
+        if image_cpio_forbidden_lines "$d/list" >/dev/null 2>&1; then
+            rm -rf "$d"
+            return 1
+        fi
+    done
+    rm -rf "$d"
+    return 0
+}
+
+gen_runs_cpio_check() {
+    gen=${PF_GENSH:-$ROOT/image/initramfs/gen.sh}
+    if [ ! -f "$gen" ]; then
+        return 1
+    fi
+    awk '
+        $0 == "# mutation-anchor: gen-cpio-check" { inside = 1; next }
+        $0 == "# mutation-anchor: gen-cpio-check-end" { inside = 0; next }
+        inside && index($0, "image_cpio_forbidden_lines") && index($0, "\"$OUT/initramfs/list.txt\"") { call = 1 }
+        inside && $0 ~ /(^|[[:space:]])exit 1([[:space:]]|$)/ { ex = 1 }
+        END { exit (call && ex) ? 0 : 1 }
+    ' "$gen"
+}
+
 run_case fetch_rejects_tampered_cache fetch_rejects_tampered_cache
 run_case fetch_rejects_tampered_download fetch_rejects_tampered_download
 run_case fetch_accepts_good fetch_accepts_good
@@ -498,5 +734,16 @@ run_case bootcmd_keeps_uinitrd_prev bootcmd_keeps_uinitrd_prev
 run_case bootcmd_rejects_missing_prev bootcmd_rejects_missing_prev
 run_case console_rejects_2 console_rejects_2
 run_case applets_rejects_telnetd applets_rejects_telnetd
+run_case fetch_rejects_tampered_aic8800_cache fetch_rejects_tampered_aic8800_cache
+run_case fetch_rejects_tampered_aic8800_archive fetch_rejects_tampered_aic8800_archive
+run_case fetch_accepts_good_aic8800_archive fetch_accepts_good_aic8800_archive
+run_case p1_rejects_8800_fw_patch_table p1_rejects_8800_fw_patch_table
+run_case p1_rejects_lmacfw_8800 p1_rejects_lmacfw_8800
+run_case p1_rejects_firmware_bin p1_rejects_firmware_bin
+run_case cpio_rejects_8800_fw_name cpio_rejects_8800_fw_name
+run_case cpio_rejects_firmware_bin cpio_rejects_firmware_bin
+run_case p1_allows_modules_and_boot p1_allows_modules_and_boot
+run_case cpio_rejects_compressed_ko cpio_rejects_compressed_ko
+run_case gen_runs_cpio_check gen_runs_cpio_check
 
 exit "$failed"

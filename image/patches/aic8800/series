@@ -10,3 +10,4 @@
 0010-rwnx-close-aborts-unanswered-connect.patch
 0011-reject-wrapped-rx-lengths.patch
 0012-handle-command-allocation-failure.patch
+0013-random-la-mac-fallback.patch

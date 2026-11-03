@@ -221,6 +221,7 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	rm -f "$$tmp"
 	./tests/check_image_tree.sh
 	./tests/check_wifi_modules.sh
+	./tests/check_aic8800_patches.sh
 	./tests/check_image_kernel_config.sh
 	$(MAKE) frame-hook-check
 

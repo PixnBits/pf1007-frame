@@ -115,5 +115,30 @@ awk '
 mv "$work/image/boot/boot.cmd.tmp" "$work/image/boot/boot.cmd"
 one uinitrd-prev "$work"
 
+work=$(restore_work)
+sed -i '/# mutation-anchor: fw-8800-name$/,/# mutation-anchor: fw-8800-name-end$/d' \
+    "$work/image/gates.sh"
+one fw-8800-name "$work"
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: fw-firmware-bin$/,/# mutation-anchor: fw-firmware-bin-end$/d' \
+    "$work/image/gates.sh"
+one fw-firmware-bin "$work"
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: gen-cpio-check$/,/# mutation-anchor: gen-cpio-check-end$/d' \
+    "$work/image/initramfs/gen.sh"
+one gen-cpio-check "$work"
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: aic8800-cached-sha$/,/# mutation-anchor: aic8800-cached-sha-end$/d' \
+    "$work/image/fetch.sh"
+one aic8800-cached-sha "$work"
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: aic8800-archive-sha$/,/# mutation-anchor: aic8800-archive-sha-end$/d' \
+    "$work/image/fetch.sh"
+one aic8800-archive-sha "$work"
+
 rm -f "$snap"
 exit "$survived"

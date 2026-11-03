@@ -1,0 +1,28 @@
+Description: Use a random locally administered unicast MAC when pf_mac is unset and the efuse address is blank.
+Author: pf1007
+Origin: vendor-local
+Forwarded: no
+Last-Update: 2026-11-03
+
+diff -ruN -U3 -x .gitignore old/aic8800_fdrv/rwnx_main.c new/aic8800_fdrv/rwnx_main.c
+--- old/aic8800_fdrv/rwnx_main.c	2026-11-03 06:55:48.964158725 -0700
++++ new/aic8800_fdrv/rwnx_main.c	2026-11-03 06:55:49.004195419 -0700
+@@ -6923,7 +6923,8 @@
+ #ifdef PF1007_HARDEN
+ /* PF1007: locally administered unicast MAC from the pf_mac parameter.
+  * A valid value wins over the efuse address. Empty or invalid leaves the
+- * efuse address when it is non-zero, and otherwise the upstream default. */
++ * efuse address when it is non-zero, and otherwise a random locally
++ * administered unicast address. */
+ static char pf_mac[18];
+ module_param_string(pf_mac, pf_mac, sizeof(pf_mac), 0444);
+ MODULE_PARM_DESC(pf_mac, "PF1007 fixed MAC (locally administered unicast), xx:xx:xx:xx:xx:xx");
+@@ -6970,6 +6971,8 @@
+ 	get_random_bytes(&dflt_mac[4], 2);
+ #ifdef PF1007_HARDEN
+ 	pf_pick_mac(dflt_mac);
++	if (!pf_mac_set)
++		eth_random_addr(dflt_mac);
+ #endif
+ 
+ 	/* create a new wiphy for use with cfg80211 */
