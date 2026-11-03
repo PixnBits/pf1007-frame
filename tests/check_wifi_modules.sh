@@ -8,37 +8,61 @@ ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 . "$ROOT/image/common.sh"
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/aic-assert.XXXXXX")
-mkdir -p "$tmp/out/image/modules" "$tmp/out/image/firmware" "$tmp/elsewhere" "$tmp/silead"
+mkdir -p "$tmp/out/image/modules" "$tmp/out/image/firmware"
 : > "$tmp/out/image/modules/aic8800_bsp.ko"
 : > "$tmp/out/image/modules/aic8800_fdrv.ko"
 : > "$tmp/out/image/u-boot-sunxi-with-spl.bin"
-if ! (trap - EXIT; ROOT=$tmp; image_assert_no_firmware "$tmp/out/image") >/dev/null 2>&1; then
+if ! (trap - EXIT; image_assert_no_firmware "$tmp/out/image" 0) >/dev/null 2>&1; then
     echo "allowed module paths were rejected" >&2
     rm -rf "$tmp"
     exit 1
 fi
-: > "$tmp/elsewhere/aic8800_bsp.ko"
-if (trap - EXIT; ROOT=$tmp; image_assert_no_firmware "$tmp/elsewhere") >/dev/null 2>&1; then
-    echo "module outside out/image/modules was allowed" >&2
+if ! (trap - EXIT; image_assert_no_firmware "$tmp/out/image/modules" 0) >/dev/null 2>&1; then
+    echo "modules directory was rejected" >&2
     rm -rf "$tmp"
     exit 1
 fi
-rm -f "$tmp/elsewhere/aic8800_bsp.ko"
-plant() {
+
+list=$tmp/list.txt
+printf '%s\n' \
+    'file /lib/modules/aic8800_bsp.ko out/image/modules/aic8800_bsp.ko 644 0 0' \
+    'file /lib/modules/aic8800_fdrv.ko out/image/modules/aic8800_fdrv.ko 644 0 0' \
+    > "$list"
+if ! image_cpio_forbidden_lines "$list"; then
+    echo "allowed module lines were rejected" >&2
+    rm -rf "$tmp"
+    exit 1
+fi
+reject_line() {
+    printf '%s\n' "$1" > "$list"
+    if image_cpio_forbidden_lines "$list" >/dev/null 2>&1; then
+        echo "cpio line was allowed: $1" >&2
+        exit 1
+    fi
+}
+reject_line 'file /opt/aic8800_bsp.ko out/image/modules/aic8800_bsp.ko 644 0 0'
+reject_line 'file /lib/modules/extra/aic8800_fdrv.ko out/image/modules/aic8800_fdrv.ko 644 0 0'
+reject_line 'file /lib/modules/aic8800_bsp.ko out/build/aic8800_bsp.ko 644 0 0'
+reject_line 'file /lib/modules/aic8800_fdrv.ko third_party/aic8800/aic8800_fdrv.ko 644 0 0'
+reject_line 'file /lib/modules/other.ko out/image/modules/other.ko 644 0 0'
+
+reject_file() {
+    mkdir -p "$(dirname "$1")"
     : > "$1"
-    if (trap - EXIT; ROOT=$tmp; image_assert_no_firmware "$tmp") >/dev/null 2>&1; then
+    if (trap - EXIT; image_assert_no_firmware "$2" 0) >/dev/null 2>&1; then
         echo "firmware file was allowed: $1" >&2
         exit 1
     fi
-    rm -f "$1"
+    rm -rf "$3"
 }
-plant "$tmp/out/image/radio.fw"
-plant "$tmp/out/image/aic_userconfig_8800dc.txt"
-plant "$tmp/out/image/fmacfw_8800dc.bin"
-plant "$tmp/out/image/firmware/extra.bin"
-plant "$tmp/out/image/note8800.txt"
-plant "$tmp/silead/gsl.fw"
-plant "$tmp/out/image/aic8800_bsp.ko"
+fw=$(mktemp -d "${TMPDIR:-/tmp}/aic-fw.XXXXXX")
+reject_file "$fw/lib/firmware/aic8800/fmacfw.bin" "$fw" "$fw"
+blob=$(mktemp -d "${TMPDIR:-/tmp}/aic-blob.XXXXXX")
+reject_file "$blob/aic8800fw.bin" "$blob" "$blob"
+reject_file "$tmp/out/image/radio.fw" "$tmp" "$tmp/out/image/radio.fw"
+reject_file "$tmp/out/image/aic_userconfig_8800dc.txt" "$tmp" "$tmp/out/image/aic_userconfig_8800dc.txt"
+reject_file "$tmp/out/image/fmacfw_8800dc.bin" "$tmp" "$tmp/out/image/fmacfw_8800dc.bin"
+reject_file "$tmp/silead/gsl.fw" "$tmp" "$tmp/silead"
 rm -rf "$tmp"
 echo "firmware assertion ok"
 

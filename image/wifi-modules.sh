@@ -36,7 +36,7 @@ bsp=$ROOT/out/image/modules/aic8800_bsp.ko
 fdrv=$ROOT/out/image/modules/aic8800_fdrv.ko
 if [ -f "$built" ] && [ "$(cat "$built")" = "$stamp_id" ] \
     && [ -f "$bsp" ] && [ -f "$fdrv" ]; then
-    image_assert_no_firmware "$ROOT/out/image/modules"
+    image_assert_no_firmware "$ROOT/out/image/modules" 0
     "$ROOT/tests/check_wifi_modules.sh"
     echo "wifi-modules cached"
     exit 0
@@ -83,7 +83,7 @@ done < "$ROOT/image/patches/aic8800/series"
 rm -f "$built"
 mkdir -p "$ROOT/out/image/modules"
 image_docker sh image/wifi-modules-inner.sh
-image_assert_no_firmware "$ROOT/out/image/modules"
+image_assert_no_firmware "$ROOT/out/image/modules" 0
 "$ROOT/tests/check_wifi_modules.sh"
 printf '%s\n' "$stamp_id" > "$built"
 echo "wifi-modules ok"

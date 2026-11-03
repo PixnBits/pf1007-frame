@@ -102,7 +102,14 @@ fetch_accepts_good() {
     mkdir -p "$d/cache"
     printf 'expected' > "$d/body"
     sum=$(sha256sum "$d/body" | awk '{print $1}')
-    printf '%s\n' "demo https://example.invalid/demo $sum" > "$d/lock"
+    printf 'archive\n' > "$d/cache/aic8800.tar"
+    asum=$(sha256sum "$d/cache/aic8800.tar" | awk '{print $1}')
+    pin=0123456789abcdef0123456789abcdef01234567
+    printf '%s\n' \
+        "demo https://example.invalid/demo $sum" \
+        "aic8800-git https://example.invalid/aic8800.git $pin" \
+        "aic8800-tar https://example.invalid/aic8800.tar $asum" \
+        > "$d/lock"
     : > "$d/curl.log"
     write_curl "$d/bin" "$d/curl.log" "$d/body"
     rc=0
@@ -398,6 +405,17 @@ firmware_allows_module() {
     return 0
 }
 
+cpio_rejects_stray_ko() {
+    d=$(mktemp -d)
+    printf '%s\n' 'file /lib/modules/stray.ko out/image/modules/stray.ko 644 0 0' > "$d/list"
+    if image_cpio_forbidden_lines "$d/list" >/dev/null 2>&1; then
+        rm -rf "$d"
+        return 1
+    fi
+    rm -rf "$d"
+    return 0
+}
+
 console_rejects_2() {
     if PF_DEV_CONSOLE=2 PF_NO_FIRMWARE=1 ROOT="$ROOT" \
         sh -c '. "$ROOT/image/common.sh"' >/dev/null 2>&1; then
@@ -433,6 +451,7 @@ run_case firmware_rejects_silead firmware_rejects_silead
 run_case firmware_rejects_missing_dir firmware_rejects_missing_dir
 run_case firmware_accepts_regdb firmware_accepts_regdb
 run_case firmware_allows_module firmware_allows_module
+run_case cpio_rejects_stray_ko cpio_rejects_stray_ko
 run_case console_rejects_2 console_rejects_2
 run_case applets_rejects_telnetd applets_rejects_telnetd
 

@@ -80,7 +80,7 @@ if ! grep -q 'pass PF_DEV_CONSOLE=1 on the make command line' "$err"; then
     cat "$err" >&2
     exit 1
 fi
-env -u PF_DEV_CONSOLE -u PF_DEV_CONSOLE_CONFIRM \
+env -u PF_DEV_CONSOLE -u PF_DEV_CONSOLE_CONFIRM -u PF_GEN_OUT -u PF_GEN_REL \
     make -C "$ROOT" -n image-gen >"$log"
 if grep -q 'image-devconsole' "$log"; then
     echo "default image-gen names the dev-console directory" >&2
@@ -92,7 +92,8 @@ if ! grep -F "PF_GEN_OUT='$ROOT/out/image'" "$log" >/dev/null; then
     cat "$log" >&2
     exit 1
 fi
-make -C "$ROOT" -n image-gen PF_DEV_CONSOLE=1 >"$log"
+env -u PF_GEN_OUT -u PF_GEN_REL \
+    make -C "$ROOT" -n image-gen PF_DEV_CONSOLE=1 >"$log"
 if ! grep -F "PF_DEV_CONSOLE_CONFIRM='1'" "$log" >/dev/null; then
     echo "command-line image-gen did not confirm" >&2
     cat "$log" >&2

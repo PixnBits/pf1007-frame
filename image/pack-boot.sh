@@ -37,9 +37,9 @@ cp -f "$OUT/initramfs/pf1007-build" "$OUT/p1/BUILDINFO"
     cd "$OUT/p1"
     find . -type f ! -name SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS
 )
-image_assert_no_firmware "$BIN"
+image_assert_no_firmware "$BIN" 0
 if [ "$OUT" != "$BIN" ]; then
-    image_assert_no_firmware "$OUT"
+    image_assert_no_firmware "$OUT" 0
 fi
 image_assert_no_firmware_list "$OUT/initramfs/list.txt"
 echo "image-boot p1 ready"

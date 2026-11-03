@@ -98,5 +98,10 @@ sed -i '/# mutation-anchor: fetch-https$/,/# mutation-anchor: fetch-https-end$/d
     "$work/image/fetch.sh"
 one fetch-https "$work"
 
+work=$(restore_work)
+sed -i '/# mutation-anchor: cpio-forbidden$/,/# mutation-anchor: cpio-forbidden-end$/c\
+    return 0' "$work/image/gates.sh"
+one cpio-forbidden "$work"
+
 rm -f "$snap"
 exit "$survived"
