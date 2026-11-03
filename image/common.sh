@@ -223,5 +223,3 @@ apply_patch() {
         patch -d "$src" -p1 -F0 --forward -i "$pf" >/dev/null
     fi
 }
-
-

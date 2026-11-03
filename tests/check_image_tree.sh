@@ -9,9 +9,16 @@ if [ -n "$found" ]; then
     exit 1
 fi
 if grep -RInE '/home/|psk=|wpa_passphrase|([0-9a-f]{2}:){5}[0-9a-f]{2}' \
-    image docker docs/BUILD-IMAGE.md \
-    docs/plans/2026-11-03-0002-feat-image-build-inputs-plan.md; then
+    image docker docs/BUILD-IMAGE.md docs/THIRD-PARTY.md \
+    docs/plans/2026-11-03-0002-feat-image-build-inputs-plan.md \
+    docs/plans/2026-11-03-0301-feat-aic8800-submodule-plan.md; then
     echo "secret or host-path pattern in image inputs" >&2
+    exit 1
+fi
+# shellcheck disable=SC1091
+. "$ROOT/image/common.sh"
+if ! image_cpio_forbidden_lines image/initramfs/list.txt.in; then
+    echo "firmware path in cpio template" >&2
     exit 1
 fi
 # A later commit must not reuse a zImage, U-Boot, or BusyBox from an older time.
@@ -26,13 +33,13 @@ for key in SOURCE_DATE_EPOCH KBUILD_BUILD_TIMESTAMP PF_BUILD_SHA; do
         exit 1
     fi
 done
-for script in image/kbuild.sh image/ubuild.sh image/userspace.sh; do
+for script in image/kbuild.sh image/ubuild.sh image/userspace.sh image/wifi-modules.sh; do
     if ! grep -q 'image_stamp_suffix' "$script"; then
         echo "$script does not use image_stamp_suffix" >&2
         exit 1
     fi
 done
-for f in image/common.sh image/kbuild-inner.sh; do
+for f in image/common.sh image/kbuild-inner.sh image/wifi-modules-inner.sh; do
     if ! grep -q 'KBUILD_BUILD_VERSION=1' "$f"; then
         echo "$f does not pin KBUILD_BUILD_VERSION at 1" >&2
         exit 1

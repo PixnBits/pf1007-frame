@@ -1,0 +1,13 @@
+0001-sta-only-hardening-and-6.12-compat.patch
+0002-bounds-checks-in-bt-patch-table-parser.patch
+0003-no-bug-on-on-unknown-firmware-freq.patch
+0004-range-check-firmware-supplied-indices.patch
+0005-clamp-cfm-copies-and-validate-lengths.patch
+0006-pf-mac-module-parameter.patch
+0007-advertise-sta-only.patch
+0008-honor-cfg80211-signed-regdb.patch
+0009-sta-only-change-station.patch
+0010-rwnx-close-aborts-unanswered-connect.patch
+0011-reject-wrapped-rx-lengths.patch
+0012-handle-command-allocation-failure.patch
+0013-random-la-mac-fallback.patch

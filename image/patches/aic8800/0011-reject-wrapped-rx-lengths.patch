@@ -1,0 +1,68 @@
+Description: Reject wrapped SDIO receive lengths and short headers.
+Author: pf1007
+Origin: vendor-local
+Forwarded: no
+Last-Update: 2026-10-24
+
+diff -ruN -U3 -x .gitignore old/aic8800_bsp/aicsdio_txrxif.c new/aic8800_bsp/aicsdio_txrxif.c
+--- old/aic8800_bsp/aicsdio_txrxif.c	2026-11-03 03:02:56.968275804 -0700
++++ new/aic8800_bsp/aicsdio_txrxif.c	2026-11-03 03:02:56.994371159 -0700
+@@ -135,7 +135,7 @@
+ 	u8 *data;
+ 	u16 aggr_len = 0;
+ 
+-	if (skb->data == NULL || skb->len == 0) {
++	if (skb->data == NULL || skb->len < 2) {
+ 		return false;
+ 	}
+ 	data = skb->data;
+@@ -154,7 +154,8 @@
+ 	struct sk_buff *skb = NULL;
+ 	u16 pkt_len = 0;
+ 	struct sk_buff *skb_inblock = NULL;
+-	u16 aggr_len = 0, adjust_len = 0;
++	/* u32: pkt_len + RX_HWHRD_LEN and roundup() must not wrap a u16 to 0 */
++	u32 aggr_len = 0, adjust_len = 0;
+ 	u8 *data = NULL;
+ 
+ 	while (1) {
+diff -ruN -U3 -x .gitignore old/aic8800_fdrv/aicwf_txrxif.c new/aic8800_fdrv/aicwf_txrxif.c
+--- old/aic8800_fdrv/aicwf_txrxif.c	2026-11-03 03:02:56.968317512 -0700
++++ new/aic8800_fdrv/aicwf_txrxif.c	2026-11-03 03:02:56.994415192 -0700
+@@ -242,7 +242,7 @@
+ 
+     BUG_ON((read - buffer->start)%4 != 0);
+ 
+-    if(read == NULL || read >= buffer->end) {
++    if(read == NULL || read >= buffer->end || (buffer->end - read) < 2) {
+         return false;
+     }
+ 
+@@ -259,7 +259,7 @@
+ 	u8 *data;
+ 	u16 aggr_len = 0;
+ 
+-	if (skb->data == NULL || skb->len == 0) {
++	if (skb->data == NULL || skb->len < 2) {
+ 		return false;
+ 	}
+ 	data = skb->data;
+@@ -286,7 +286,8 @@
+ #endif
+ 	u16 pkt_len = 0;
+ 	struct sk_buff *skb_inblock = NULL;
+-	u16 aggr_len = 0, adjust_len = 0;
++	/* u32: pkt_len + RX_HWHRD_LEN and roundup() must not wrap a u16 to 0 */
++	u32 aggr_len = 0, adjust_len = 0;
+ 	u8 *data = NULL;
+ 	u8_l *msg = NULL;
+  #ifdef CONFIG_PREALLOC_RX_SKB
+@@ -306,6 +307,8 @@
+ 		}
+ 		while (aicwf_another_ptk_1(buffer)) {
+ 			data = buffer->read;
++			if (data == NULL || data >= buffer->end || (buffer->end - data) < 2)
++				break;
+ 			pkt_len = (*data | (*(data + 1) << 8));
+ 
+ 			if ((data[2] & SDIO_TYPE_CFG) != SDIO_TYPE_CFG) { // type : data

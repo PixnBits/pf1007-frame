@@ -99,6 +99,11 @@ sed -i '/# mutation-anchor: fetch-https$/,/# mutation-anchor: fetch-https-end$/d
 one fetch-https "$work"
 
 work=$(restore_work)
+sed -i '/# mutation-anchor: cpio-forbidden$/,/# mutation-anchor: cpio-forbidden-end$/c\
+    return 0' "$work/image/gates.sh"
+one cpio-forbidden "$work"
+
+work=$(restore_work)
 # This mutation edits boot.cmd. The anchors mark the gate; they are not the edit.
 awk '
     $0 == "if load ${devtype} ${devnum}:${distro_bootpart} 0x43300000 /uInitrd; then echo uInitrd; else load ${devtype} ${devnum}:${distro_bootpart} 0x43300000 /uInitrd.prev; fi" {
@@ -109,6 +114,31 @@ awk '
 ' "$work/image/boot/boot.cmd" > "$work/image/boot/boot.cmd.tmp"
 mv "$work/image/boot/boot.cmd.tmp" "$work/image/boot/boot.cmd"
 one uinitrd-prev "$work"
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: fw-8800-name$/,/# mutation-anchor: fw-8800-name-end$/d' \
+    "$work/image/gates.sh"
+one fw-8800-name "$work"
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: fw-firmware-bin$/,/# mutation-anchor: fw-firmware-bin-end$/d' \
+    "$work/image/gates.sh"
+one fw-firmware-bin "$work"
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: gen-cpio-check$/,/# mutation-anchor: gen-cpio-check-end$/d' \
+    "$work/image/initramfs/gen.sh"
+one gen-cpio-check "$work"
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: aic8800-cached-sha$/,/# mutation-anchor: aic8800-cached-sha-end$/d' \
+    "$work/image/fetch.sh"
+one aic8800-cached-sha "$work"
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: aic8800-archive-sha$/,/# mutation-anchor: aic8800-archive-sha-end$/d' \
+    "$work/image/fetch.sh"
+one aic8800-archive-sha "$work"
 
 rm -f "$snap"
 exit "$survived"

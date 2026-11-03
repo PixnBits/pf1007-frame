@@ -1,0 +1,20 @@
+Description: Do not BUG_ON when firmware reports an unknown channel frequency.
+Author: pf1007
+Origin: vendor-local
+Forwarded: no
+Last-Update: 2026-10-16
+
+diff -ruN -U3 -x .gitignore old/aic8800_fdrv/rwnx_msg_rx.c new/aic8800_fdrv/rwnx_msg_rx.c
+--- old/aic8800_fdrv/rwnx_msg_rx.c	2024-06-13 18:58:38.000000000 -0700
++++ new/aic8800_fdrv/rwnx_msg_rx.c	2026-11-03 03:02:56.959627416 -0700
+@@ -50,7 +50,9 @@
+ 		}
+ 	}
+ 
+-	BUG_ON(1);
++	/* PF1007: firmware-reported freq not in our band tables: warn and use index 0 instead of BUG_ON(1) (cf. radxa-pkg/aic8800#92) */
++	WARN_ONCE(1, "rwnx: unknown freq %d from firmware\n", freq);
++	idx = 0;
+ 
+ exit:
+ 	// Channel has been found, return the index

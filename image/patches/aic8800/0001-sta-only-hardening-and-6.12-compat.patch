@@ -1,0 +1,490 @@
+Description: STA-only hardening and Linux 6.12 compatibility. request_firmware, read-only module parameters, CAP_NET_ADMIN, no private ioctl, no debugfs, and no radar.
+Author: pf1007
+Origin: vendor-local
+Forwarded: no
+Last-Update: 2026-10-16
+
+diff -ruN -U3 -x .gitignore old/aic8800_bsp/Makefile new/aic8800_bsp/Makefile
+--- old/aic8800_bsp/Makefile	2024-06-13 18:58:38.000000000 -0700
++++ new/aic8800_bsp/Makefile	2026-11-03 03:02:56.950471112 -0700
+@@ -1,3 +1,4 @@
++ccflags-y += -DPF1007_HARDEN
+ CONFIG_SDIO_SUPPORT := y
+ CONFIG_SDIO_PWRCTRL := y
+ CONFIG_AIC_FW_PATH = "/vendor/etc/firmware"
+@@ -18,7 +19,7 @@
+ CONFIG_MCU_MESSAGE = n
+ CONFIG_FIRMWARE_ARRAY = n
+ # Need to set fw path in BOARD_KERNEL_CMDLINE
+-CONFIG_USE_FW_REQUEST ?= n
++CONFIG_USE_FW_REQUEST = y
+ CONFIG_FDRV_NO_REG_SDIO = n
+ CONFIG_VRF_DCDC_MODE = y
+ CONFIG_OOB ?= n
+diff -ruN -U3 -x .gitignore old/aic8800_bsp/aic_bsp_driver.c new/aic8800_bsp/aic_bsp_driver.c
+--- old/aic8800_bsp/aic_bsp_driver.c	2024-06-13 18:58:38.000000000 -0700
++++ new/aic8800_bsp/aic_bsp_driver.c	2026-11-03 03:02:56.950540954 -0700
+@@ -508,6 +508,7 @@
+ 
+ 
+ 	buffer = vmalloc(size);
++	if (!buffer) { release_firmware(fw); return -1; }
+ 	memset(buffer, 0, size);
+ 	memcpy(buffer, dst, size);
+ 
+diff -ruN -U3 -x .gitignore old/aic8800_bsp/aic_bsp_main.c new/aic8800_bsp/aic_bsp_main.c
+--- old/aic8800_bsp/aic_bsp_main.c	2024-06-13 18:58:38.000000000 -0700
++++ new/aic8800_bsp/aic_bsp_main.c	2026-11-03 03:02:56.950595006 -0700
+@@ -301,13 +301,13 @@
+ 	return count;
+ }
+ 
+-static DEVICE_ATTR(cpmode, S_IRUGO | S_IWUSR,
++static DEVICE_ATTR(cpmode, S_IRUGO,
+ 		cpmode_show, cpmode_store);
+ 
+-static DEVICE_ATTR(hwinfo, S_IRUGO | S_IWUSR,
++static DEVICE_ATTR(hwinfo, S_IRUGO,
+ 		hwinfo_show, hwinfo_store);
+ 
+-static DEVICE_ATTR(fwdebug, S_IRUGO | S_IWUSR,
++static DEVICE_ATTR(fwdebug, S_IRUGO,
+ 		fwdebug_show, fwdebug_store);
+ 
+ static struct attribute *aicbsp_attributes[] = {
+@@ -324,8 +324,8 @@
+ 
+ int testmode = AICBSP_CPMODE_DEFAULT;
+ int adap_test = 0;
+-module_param(testmode, int, 0660);
+-module_param(adap_test, int, 0660);
++module_param(testmode, int, 0444);
++module_param(adap_test, int, 0444);
+ 
+ 
+ static int __init aicbsp_init(void)
+diff -ruN -U3 -x .gitignore old/aic8800_bsp/aicsdio.c new/aic8800_bsp/aicsdio.c
+--- old/aic8800_bsp/aicsdio.c	2024-06-13 18:58:38.000000000 -0700
++++ new/aic8800_bsp/aicsdio.c	2026-11-03 03:02:56.950650871 -0700
+@@ -61,10 +61,10 @@
+ static const char* aic_default_fw_path = CONFIG_AIC_FW_PATH;
+ //#endif
+ char aic_fw_path[FW_PATH_MAX];
+-module_param_string(aic_fw_path, aic_fw_path, FW_PATH_MAX, 0660);
++module_param_string(aic_fw_path, aic_fw_path, FW_PATH_MAX, 0444);
+ #ifdef CONFIG_M2D_OTA_AUTO_SUPPORT
+ char saved_sdk_ver[64];
+-module_param_string(saved_sdk_ver, saved_sdk_ver,64, 0660);
++module_param_string(saved_sdk_ver, saved_sdk_ver,64, 0444);
+ #endif
+ 
+ extern int testmode;
+diff -ruN -U3 -x .gitignore old/aic8800_fdrv/Makefile new/aic8800_fdrv/Makefile
+--- old/aic8800_fdrv/Makefile	2024-06-13 18:58:38.000000000 -0700
++++ new/aic8800_fdrv/Makefile	2026-11-03 03:02:56.950705564 -0700
+@@ -1,3 +1,4 @@
++ccflags-y += -DPF1007_HARDEN
+ EXTRA_CFLAGS += $(USER_EXTRA_CFLAGS)
+ EXTRA_CFLAGS += -Wno-implicit-fallthrough
+ #EXTRA_CFLAGS += -Wno-unused-function
+@@ -90,7 +91,7 @@
+ CONFIG_PREALLOC_RX_SKB = n
+ CONFIG_WIFI_SUSPEND_FOR_LINUX = n
+ # Need to set fw path in BOARD_KERNEL_CMDLINE
+-CONFIG_USE_FW_REQUEST = n
++CONFIG_USE_FW_REQUEST = y
+ CONFIG_USE_P2P0=n
+ CONFIG_TX_NETIF_FLOWCTRL = n
+ CONFIG_ONE_TXQ = n
+@@ -122,7 +123,7 @@
+ endif
+ 
+ # Enable handling of radar event
+-CONFIG_RWNX_RADAR ?= y
++CONFIG_RWNX_RADAR ?= n
+ 
+ # Enable HW queue for Broadcast/Multicast traffic (need FW support)
+ CONFIG_RWNX_BCMC ?= y
+@@ -133,7 +134,7 @@
+ # extra DEBUG config
+ CONFIG_RWNX_SW_PROFILING ?= n
+ CONFIG_RWNX_DBG ?= y
+-CONFIG_DEBUG_FS ?= n
++override CONFIG_DEBUG_FS := n
+ 
+ obj-$(CONFIG_AIC8800_WLAN_SUPPORT) := $(MODULE_NAME).o
+ $(MODULE_NAME)-y := \
+diff -ruN -U3 -x .gitignore old/aic8800_fdrv/aicwf_sdio.c new/aic8800_fdrv/aicwf_sdio.c
+--- old/aic8800_fdrv/aicwf_sdio.c	2024-06-13 18:58:38.000000000 -0700
++++ new/aic8800_fdrv/aicwf_sdio.c	2026-11-03 03:02:56.950773261 -0700
+@@ -55,14 +55,14 @@
+ #endif//CONFIG_GPIO_WAKEUP
+ 
+ int tx_aggr_counter = 32;
+-module_param_named(tx_aggr_counter, tx_aggr_counter, int, 0644);
++module_param_named(tx_aggr_counter, tx_aggr_counter, int, 0444);
+ 
+ #ifdef CONFIG_TX_NETIF_FLOWCTRL
+ int tx_fc_low_water = AICWF_SDIO_TX_LOW_WATER;
+-module_param_named(tx_fc_low_water, tx_fc_low_water, int, 0644);
++module_param_named(tx_fc_low_water, tx_fc_low_water, int, 0444);
+ 
+ int tx_fc_high_water = AICWF_SDIO_TX_HIGH_WATER;
+-module_param_named(tx_fc_high_water, tx_fc_high_water, int, 0644);
++module_param_named(tx_fc_high_water, tx_fc_high_water, int, 0444);
+ #endif
+ 
+ int aicwf_sdio_readb(struct aic_sdio_dev *sdiodev, uint regaddr, u8 *val)
+@@ -1058,7 +1058,7 @@
+ 
+ #if 0
+ int align_param = 16;
+-module_param(align_param, int, 0660);
++module_param(align_param, int, 0444);
+ #endif
+ 
+ int aicwf_sdio_txpkt(struct aic_sdio_dev *sdiodev, struct sk_buff *pkt)
+@@ -1657,16 +1657,16 @@
+ #endif
+ 
+ int bustx_thread_prio = 1;
+-module_param_named(bustx_thread_prio, bustx_thread_prio, int, 0644);
++module_param_named(bustx_thread_prio, bustx_thread_prio, int, 0444);
+ //module_param(bustx_thread_prio, int, 0);
+ int busrx_thread_prio = 1;
+-module_param_named(busrx_thread_prio, busrx_thread_prio, int, 0644);
++module_param_named(busrx_thread_prio, busrx_thread_prio, int, 0444);
+ //module_param(busrx_thread_prio, int, 0);
+ #endif
+ 
+ #ifdef CONFIG_OOB
+ int rx_thread_wait_to = 1000;
+-module_param_named(rx_thread_wait_to, rx_thread_wait_to, int, 0644);
++module_param_named(rx_thread_wait_to, rx_thread_wait_to, int, 0444);
+ 
+ //new oob feature
+ int sdio_busirq_thread(void *data){
+diff -ruN -U3 -x .gitignore old/aic8800_fdrv/rwnx_main.c new/aic8800_fdrv/rwnx_main.c
+--- old/aic8800_fdrv/rwnx_main.c	2024-06-13 18:58:38.000000000 -0700
++++ new/aic8800_fdrv/rwnx_main.c	2026-11-03 03:02:56.951008625 -0700
+@@ -511,7 +511,7 @@
+ 
+ extern uint8_t scanning;
+ int aicwf_dbg_level = LOGERROR|LOGINFO|LOGDEBUG|LOGTRACE;
+-module_param(aicwf_dbg_level, int, 0660);
++module_param(aicwf_dbg_level, int, 0444);
+ int testmode = 0;
+ char aic_fw_path[200];
+ u8 chip_sub_id = 0;
+@@ -770,8 +770,10 @@
+ 		cfg80211_disconnected(vif->ndev, 0, NULL, 0, 0, GFP_KERNEL);
+ 		#endif
+ 	} else {
++#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 7, 0)
+ 		mutex_lock(&vif->wdev.mtx);
+ 		__acquire(&vif->wdev.mtx);
++#endif
+ 		spin_lock_bh(&rwnx_hw->cb_lock);
+ 		rwnx_chanctx_unlink(vif);
+ 		rwnx_chanctx_link(vif, csa->ch_idx, &csa->chandef);
+@@ -781,15 +783,19 @@
+ 		} else
+ 			rwnx_txq_vif_stop(vif, RWNX_TXQ_STOP_CHAN, rwnx_hw);
+ 		spin_unlock_bh(&rwnx_hw->cb_lock);
+-#if (LINUX_VERSION_CODE >= HIGH_KERNEL_VERSION3)
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 9, 0))
++		cfg80211_ch_switch_notify(vif->ndev, &csa->chandef, 0);
++#elif (LINUX_VERSION_CODE >= HIGH_KERNEL_VERSION3)
+ 		cfg80211_ch_switch_notify(vif->ndev, &csa->chandef, 0, 0);
+ #elif (LINUX_VERSION_CODE >= HIGH_KERNEL_VERSION)
+ 		cfg80211_ch_switch_notify(vif->ndev, &csa->chandef, 0);
+ #else
+ 		cfg80211_ch_switch_notify(vif->ndev, &csa->chandef);
+ #endif
++#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 7, 0)
+ 		mutex_unlock(&vif->wdev.mtx);
+ 		__release(&vif->wdev.mtx);
++#endif
+ 	}
+ 	rwnx_del_csa(vif);
+ }
+@@ -2427,10 +2433,10 @@
+ 	//net_os_wake_lock(net);
+ 
+ 
+-/*	if (!capable(CAP_NET_ADMIN)) {
++	if (!capable(CAP_NET_ADMIN)) {
+ 		ret = -EPERM;
+ 		goto exit;
+-	}*/
++	}
+ 	if (!ifr->ifr_data) {
+ 		ret = -EINVAL;
+ 		goto exit;
+@@ -2662,10 +2668,10 @@
+     //net_os_wake_lock(net);
+ 
+ 
+-/*    if (!capable(CAP_NET_ADMIN)) {
++    if (!capable(CAP_NET_ADMIN)) {
+         ret = -EPERM;
+         goto exit;
+-    }*/
++    }
+     if (!ifr->ifr_data) {
+         ret = -EINVAL;
+         goto exit;
+@@ -2850,8 +2856,10 @@
+ #if LINUX_VERSION_CODE <  KERNEL_VERSION(5, 15, 0)
+ 	.ndo_do_ioctl			= rwnx_do_ioctl,
+ #else
++#ifndef PF1007_HARDEN
+ 	.ndo_siocdevprivate 	= rwnx_do_ioctl,
+ #endif
++#endif
+ 	.ndo_start_xmit         = rwnx_start_xmit,
+ 	.ndo_get_stats          = rwnx_get_stats,
+ #ifndef CONFIG_ONE_TXQ
+@@ -5560,7 +5568,9 @@
+ 		goto end;
+ 	} else {
+ 		INIT_WORK(&csa->work, rwnx_csa_finish);
+-#if LINUX_VERSION_CODE >= HIGH_KERNEL_VERSION4
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 9, 0)
++		cfg80211_ch_switch_started_notify(dev, &csa->chandef, 0, params->count, false);
++#elif LINUX_VERSION_CODE >= HIGH_KERNEL_VERSION4
+ 		cfg80211_ch_switch_started_notify(dev, &csa->chandef, 0, params->count, false, 0);
+ #elif LINUX_VERSION_CODE >= HIGH_KERNEL_VERSION2
+ 		cfg80211_ch_switch_started_notify(dev, &csa->chandef, 0, params->count, false);
+@@ -6525,8 +6535,12 @@
+ 	.add_virtual_intf = rwnx_cfg80211_add_iface,
+ 	.del_virtual_intf = rwnx_cfg80211_del_iface,
+ 	.change_virtual_intf = rwnx_cfg80211_change_iface,
++#ifndef PF1007_HARDEN
+ 	.start_p2p_device = rwnx_cfgp2p_start_p2p_device,
++#endif
++#ifndef PF1007_HARDEN
+ 	.stop_p2p_device = rwnx_cfgp2p_stop_p2p_device,
++#endif
+ 	.scan = rwnx_cfg80211_scan,
+ 	.connect = rwnx_cfg80211_connect,
+ 	.disconnect = rwnx_cfg80211_disconnect,
+@@ -6535,15 +6549,33 @@
+ 	.del_key = rwnx_cfg80211_del_key,
+ 	.set_default_key = rwnx_cfg80211_set_default_key,
+ 	.set_default_mgmt_key = rwnx_cfg80211_set_default_mgmt_key,
++#ifndef PF1007_HARDEN
+ 	.add_station = rwnx_cfg80211_add_station,
++#endif
++#ifndef PF1007_HARDEN
+ 	.del_station = rwnx_cfg80211_del_station_compat,
++#endif
++#ifndef PF1007_HARDEN
+ 	.change_station = rwnx_cfg80211_change_station,
++#endif
++#ifndef PF1007_HARDEN
+ 	.mgmt_tx = rwnx_cfg80211_mgmt_tx,
++#endif
++#ifndef PF1007_HARDEN
+ 	.start_ap = rwnx_cfg80211_start_ap,
++#endif
++#ifndef PF1007_HARDEN
+ 	.change_beacon = rwnx_cfg80211_change_beacon,
++#endif
++#ifndef PF1007_HARDEN
+ 	.stop_ap = rwnx_cfg80211_stop_ap,
++#endif
++#ifndef PF1007_HARDEN
+ 	.set_monitor_channel = rwnx_cfg80211_set_monitor_channel,
++#endif
++#ifndef PF1007_HARDEN
+ 	.probe_client = rwnx_cfg80211_probe_client,
++#endif
+ //	.mgmt_frame_register = rwnx_cfg80211_mgmt_frame_register,
+ 	.set_wiphy_params = rwnx_cfg80211_set_wiphy_params,
+ 	.set_txq_params = rwnx_cfg80211_set_txq_params,
+@@ -6551,23 +6583,41 @@
+ //    .get_tx_power = rwnx_cfg80211_get_tx_power,
+ 	.set_power_mgmt = rwnx_cfg80211_set_power_mgmt,
+ 	.get_station = rwnx_cfg80211_get_station,
++#ifndef PF1007_HARDEN
+ 	.remain_on_channel = rwnx_cfg80211_remain_on_channel,
++#endif
++#ifndef PF1007_HARDEN
+ 	.cancel_remain_on_channel = rwnx_cfg80211_cancel_remain_on_channel,
++#endif
+ 	.dump_survey = rwnx_cfg80211_dump_survey,
+ 	.get_channel = rwnx_cfg80211_get_channel,
++#ifndef PF1007_HARDEN
+ 	.start_radar_detection = rwnx_cfg80211_start_radar_detection,
++#endif
+ 	.update_ft_ies = rwnx_cfg80211_update_ft_ies,
+ 	.set_cqm_rssi_config = rwnx_cfg80211_set_cqm_rssi_config,
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 16, 0)
++#ifndef PF1007_HARDEN
+ 	.channel_switch = rwnx_cfg80211_channel_switch,
+ #endif
++#endif
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 19, 0)
++#ifndef PF1007_HARDEN
+ 	.tdls_channel_switch = rwnx_cfg80211_tdls_channel_switch,
++#endif
++#ifndef PF1007_HARDEN
+ 	.tdls_cancel_channel_switch = rwnx_cfg80211_tdls_cancel_channel_switch,
+ #endif
++#endif
++#ifndef PF1007_HARDEN
+ 	.tdls_mgmt = rwnx_cfg80211_tdls_mgmt,
++#endif
++#ifndef PF1007_HARDEN
+ 	.tdls_oper = rwnx_cfg80211_tdls_oper,
++#endif
++#ifndef PF1007_HARDEN
+ 	.change_bss = rwnx_cfg80211_change_bss,
++#endif
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 17, 0) || defined(CONFIG_WPA3_FOR_OLD_KERNEL)
+ 	.external_auth = rwnx_cfg80211_external_auth,
+ #endif
+diff -ruN -U3 -x .gitignore old/aic8800_fdrv/rwnx_mod_params.c new/aic8800_fdrv/rwnx_mod_params.c
+--- old/aic8800_fdrv/rwnx_mod_params.c	2024-06-13 18:58:38.000000000 -0700
++++ new/aic8800_fdrv/rwnx_mod_params.c	2026-11-03 03:02:56.951221956 -0700
+@@ -113,13 +113,13 @@
+ module_param_named(he_ul_on, rwnx_mod_params.he_ul_on, bool, S_IRUGO);
+ MODULE_PARM_DESC(he_ul_on, "Enable HE OFDMA UL (Default: 0)");
+ 
+-module_param_named(amsdu_maxnb, rwnx_mod_params.amsdu_maxnb, int, S_IRUGO | S_IWUSR);
++module_param_named(amsdu_maxnb, rwnx_mod_params.amsdu_maxnb, int, 0444);
+ MODULE_PARM_DESC(amsdu_maxnb, "Maximum number of MSDUs inside an A-MSDU in TX: (Default: NX_TX_PAYLOAD_MAX)");
+ 
+ module_param_named(ps_on, rwnx_mod_params.ps_on, bool, S_IRUGO);
+ MODULE_PARM_DESC(ps_on, "Enable PowerSaving (Default: 1-Enabled)");
+ 
+-module_param_named(tx_lft, rwnx_mod_params.tx_lft, int, 0644);
++module_param_named(tx_lft, rwnx_mod_params.tx_lft, int, 0444);
+ MODULE_PARM_DESC(tx_lft, "Tx lifetime (ms) - setting it to 0 disables retries "
+ 				 "(Default: "__stringify(RWNX_TX_LIFETIME_MS)")");
+ 
+@@ -136,11 +136,11 @@
+ MODULE_PARM_DESC(phycfg,
+ 				 "0 <= phycfg <= 5 : RF Channel Conf (Default: 2(C0-A1-B2))");
+ 
+-module_param_named(uapsd_timeout, rwnx_mod_params.uapsd_timeout, int, S_IRUGO | S_IWUSR);
++module_param_named(uapsd_timeout, rwnx_mod_params.uapsd_timeout, int, 0444);
+ MODULE_PARM_DESC(uapsd_timeout,
+ 				 "UAPSD Timer timeout, in ms (Default: 300). If 0, UAPSD is disabled");
+ 
+-module_param_named(uapsd_queues, rwnx_mod_params.uapsd_queues, int, S_IRUGO | S_IWUSR);
++module_param_named(uapsd_queues, rwnx_mod_params.uapsd_queues, int, 0444);
+ MODULE_PARM_DESC(uapsd_queues, "UAPSD Queues, integer value, must be seen as a bitfield\n"
+ 				 "        Bit 0 = VO\n"
+ 				 "        Bit 1 = VI\n"
+@@ -197,7 +197,7 @@
+ module_param_named(mutx, rwnx_mod_params.mutx, bool, S_IRUGO);
+ MODULE_PARM_DESC(mutx, "Enable MU-MIMO TX Capability (Default: 1-Enabled)");
+ 
+-module_param_named(mutx_on, rwnx_mod_params.mutx_on, bool, S_IRUGO | S_IWUSR);
++module_param_named(mutx_on, rwnx_mod_params.mutx_on, bool, 0444);
+ MODULE_PARM_DESC(mutx_on, "Enable MU-MIMO transmissions (Default: 1-Enabled)");
+ 
+ module_param_named(roc_dur_max, rwnx_mod_params.roc_dur_max, int, S_IRUGO);
+@@ -215,10 +215,10 @@
+ module_param_named(tdls, rwnx_mod_params.tdls, bool, S_IRUGO);
+ MODULE_PARM_DESC(tdls, "Enable TDLS (Default: 1-Enabled)");
+ 
+-module_param_named(uf, rwnx_mod_params.uf, bool, S_IRUGO | S_IWUSR);
++module_param_named(uf, rwnx_mod_params.uf, bool, 0444);
+ MODULE_PARM_DESC(uf, "Enable Unsupported HT Frame Logging (Default: 0-Disabled)");
+ 
+-module_param_named(auto_reply, rwnx_mod_params.auto_reply, bool, S_IRUGO | S_IWUSR);
++module_param_named(auto_reply, rwnx_mod_params.auto_reply, bool, 0444);
+ MODULE_PARM_DESC(auto_reply, "Enable Monitor MacAddr Auto-Reply (Default: 0-Disabled)");
+ 
+ module_param_named(ftl, rwnx_mod_params.ftl, charp, S_IRUGO);
+@@ -235,7 +235,7 @@
+ #endif
+ 
+ char country_code[4];
+-module_param_string(country_code, country_code, 4, 0600);
++module_param_string(country_code, country_code, 4, 0444);
+ 
+ #if 0
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 14, 0)
+@@ -272,7 +272,7 @@
+ 
+ char ccode_channels[200];
+ int index_for_channel_list = 0;
+-module_param_string(ccode_channels, ccode_channels, 200, 0600);
++module_param_string(ccode_channels, ccode_channels, 200, 0444);
+ 
+ void rwnx_get_countrycode_channels(struct wiphy *wiphy,
+ 		struct ieee80211_regdomain *regdomain){
+@@ -1550,7 +1550,9 @@
+                "\n\n%s: CAUTION: USING PERMISSIVE CUSTOM REGULATORY RULES\n\n",
+                __func__);
+         wiphy->regulatory_flags |= REGULATORY_CUSTOM_REG;
++#ifdef REGULATORY_IGNORE_STALE_KICKOFF
+         wiphy->regulatory_flags |= REGULATORY_IGNORE_STALE_KICKOFF;
++#endif
+         wiphy_apply_custom_regulatory(wiphy, regdomain);
+ #elif (LINUX_VERSION_CODE < KERNEL_VERSION(3, 14, 0))
+         memcpy(country_code, default_ccode, sizeof(default_ccode));
+@@ -1584,7 +1586,9 @@
+ 			   "\n\n%s: CAUTION: USING PERMISSIVE CUSTOM REGULATORY RULES\n\n",
+ 			   __func__);
+ 		wiphy->regulatory_flags |= REGULATORY_CUSTOM_REG;
++#ifdef REGULATORY_IGNORE_STALE_KICKOFF
+ 		wiphy->regulatory_flags |= REGULATORY_IGNORE_STALE_KICKOFF;
++#endif
+ 		wiphy_apply_custom_regulatory(wiphy, &rwnx_regdom);
+ #endif
+ 		// Check if custom channel set shall be enabled. In such case only monitor mode is
+@@ -1727,8 +1731,10 @@
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 0, 0)
+     if (!rwnx_hw->mod_params->custregd)
+         return;
++#ifdef REGULATORY_IGNORE_STALE_KICKOFF
+ 
+     wiphy->regulatory_flags |= REGULATORY_IGNORE_STALE_KICKOFF;
++#endif
+     wiphy->regulatory_flags |= REGULATORY_WIPHY_SELF_MANAGED;
+ 
+     rtnl_lock();
+diff -ruN -U3 -x .gitignore old/aic8800_fdrv/rwnx_platform.c new/aic8800_fdrv/rwnx_platform.c
+--- old/aic8800_fdrv/rwnx_platform.c	2024-06-13 18:58:38.000000000 -0700
++++ new/aic8800_fdrv/rwnx_platform.c	2026-11-03 03:02:56.951317336 -0700
+@@ -305,6 +305,7 @@
+ 
+ 
+ 	buffer = vmalloc(size);
++	if (!buffer) { release_firmware(fw); return -1; }
+ 	memset(buffer, 0, size);
+ 	memcpy(buffer, dst, size);
+ 
+@@ -1365,6 +1366,7 @@
+ 	}
+ 	
+ 	buffer = vmalloc(size);
++	if (!buffer) { release_firmware(fw); return -1; }
+ 	memset(buffer, 0, size);
+ 	memcpy(buffer, dst, size);
+ 		
+@@ -1426,6 +1428,7 @@
+ 
+     /* start to read from firmware file */
+     buffer = vmalloc(size);
++    if (!buffer) { release_firmware(fw); return -1; }
+     memset(buffer, 0, size);
+     if(!buffer){
+             *fw_buf=NULL;
+diff -ruN -U3 -x .gitignore old/aic8800_fdrv/rwnx_rx.c new/aic8800_fdrv/rwnx_rx.c
+--- old/aic8800_fdrv/rwnx_rx.c	2024-06-13 18:58:38.000000000 -0700
++++ new/aic8800_fdrv/rwnx_rx.c	2026-11-03 03:02:56.951414539 -0700
+@@ -1646,7 +1646,7 @@
+ }
+ 
+ int reorder_timeout = REORDER_UPDATE_TIME;
+-module_param(reorder_timeout, int, 0660);
++module_param(reorder_timeout, int, 0444);
+ 
+ 
+ #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 14, 0)

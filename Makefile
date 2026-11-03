@@ -160,7 +160,7 @@ TMP_WRAP := -Wl,--wrap=mkdtemp -Wl,--wrap=mkstemp -Wl,--wrap=mkostemp \
 	-Wl,--wrap=mkstemps -Wl,--wrap=mkostemps -Wl,--wrap=fopen \
 	-Wl,--wrap=mkdir -Wl,--wrap=creat
 
-.PHONY: all test screenshots screens diff sim sim-build sim-native sim-docker sim-inner frame frame-inner frame-repro frame-dev frame-dev-inner frame-hook-check fonts asan-test jpeg-neon-check print-frame-srcs dev image-toolchain image-kernel image-uboot image-felstub image-userspace image-initramfs image-gen image-boot image-boot-body image-sd image-sd-body image-gate-mutations
+.PHONY: all test screenshots screens diff sim sim-build sim-native sim-docker sim-inner frame frame-inner frame-repro frame-dev frame-dev-inner frame-hook-check fonts asan-test jpeg-neon-check print-frame-srcs dev image-toolchain image-kernel image-uboot image-felstub image-userspace image-initramfs image-gen image-boot image-boot-body image-sd image-sd-body image-gate-mutations wifi-modules
 
 # Host binary with the dev input hook. Not installed by `make frame`.
 dev: out/bin/pf1007-flow
@@ -220,6 +220,8 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	fi; \
 	rm -f "$$tmp"
 	./tests/check_image_tree.sh
+	./tests/check_wifi_modules.sh
+	./tests/check_aic8800_patches.sh
 	./tests/check_image_kernel_config.sh
 	$(MAKE) frame-hook-check
 
@@ -778,7 +780,10 @@ image-felstub: image-toolchain
 image-userspace: image-toolchain
 	$(IMAGE_SH_ENV) ./image/userspace.sh
 
-image-initramfs: image-kernel image-uboot image-felstub image-userspace
+wifi-modules: image-kernel
+	$(IMAGE_SH_ENV) ./image/wifi-modules.sh
+
+image-initramfs: image-kernel image-uboot image-felstub image-userspace wifi-modules
 	$(MAKE) frame
 	$(IMAGE_SH_ENV) ./image/initramfs/gen.sh
 	$(IMAGE_SH_ENV) ./image/initramfs/pack.sh

@@ -76,6 +76,12 @@ if [ "$PF_DEV_CONSOLE" = 1 ]; then
 fi
 grep -v '^$' "$list_work" | LC_ALL=C sort > "$OUT/initramfs/list.txt"
 rm -f "$list_work"
+# mutation-anchor: gen-cpio-check
+if ! image_cpio_forbidden_lines "$OUT/initramfs/list.txt"; then
+    echo "firmware path in cpio list" >&2
+    exit 1
+fi
+# mutation-anchor: gen-cpio-check-end
 image_assert_no_firmware_list "$OUT/initramfs/list.txt"
 
 cat > "$OUT/initramfs/pf1007-build" << EOF

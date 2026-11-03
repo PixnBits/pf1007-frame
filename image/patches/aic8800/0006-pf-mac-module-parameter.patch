@@ -1,0 +1,67 @@
+Description: Add the pf_mac module parameter. A valid value wins. Empty or invalid leaves the efuse address when it is non-zero, and otherwise the upstream default.
+Author: pf1007
+Origin: vendor-local
+Forwarded: no
+Last-Update: 2026-11-03
+
+diff -ruN -U3 -x .gitignore old/aic8800_fdrv/rwnx_main.c new/aic8800_fdrv/rwnx_main.c
+--- old/aic8800_fdrv/rwnx_main.c	2026-11-03 03:02:56.951008625 -0700
++++ new/aic8800_fdrv/rwnx_main.c	2026-11-03 03:02:57.005718479 -0700
+@@ -6823,6 +6823,7 @@
+ #endif
+ 
+ #ifdef CONFIG_USE_CUSTOMER_MAC
++
+ int rwnx_get_custom_mac_addr(u8_l *mac_addr_efuse){
+     int ret = 0;
+ 
+@@ -6858,6 +6859,27 @@
+ #endif
+ 
+ extern void *aicwf_prealloc_txq_alloc(size_t size);
++#ifdef PF1007_HARDEN
++/* PF1007: locally administered unicast MAC from the pf_mac parameter.
++ * A valid value wins over the efuse address. Empty or invalid leaves the
++ * efuse address when it is non-zero, and otherwise the upstream default. */
++static char pf_mac[18];
++module_param_string(pf_mac, pf_mac, sizeof(pf_mac), 0444);
++MODULE_PARM_DESC(pf_mac, "PF1007 fixed MAC (locally administered unicast), xx:xx:xx:xx:xx:xx");
++static bool pf_mac_set;
++static void pf_pick_mac(u8 *mac)
++{
++	u8 m[ETH_ALEN];
++
++	if (pf_mac[0] && mac_pton(pf_mac, m)) {
++		m[0] = (m[0] | 0x02) & ~0x01; /* locally administered, unicast */
++		memcpy(mac, m, ETH_ALEN);
++		pf_mac_set = true;
++		pr_info("pf1007: wlan MAC %pM (pf_mac)\n", mac);
++	}
++}
++#endif
++
+ int rwnx_cfg80211_init(struct rwnx_plat *rwnx_plat, void **platform_data)
+ {
+ 	struct rwnx_hw *rwnx_hw;
+@@ -6885,6 +6907,9 @@
+ 	aicbsp_get_feature(&feature, fw_path);
+ 
+ 	get_random_bytes(&dflt_mac[4], 2);
++#ifdef PF1007_HARDEN
++	pf_pick_mac(dflt_mac);
++#endif
+ 
+ 	/* create a new wiphy for use with cfg80211 */
+     AICWFDBG(LOGINFO, "%s sizeof(struct rwnx_hw):%d \r\n", __func__, (int)sizeof(struct rwnx_hw));
+@@ -7126,6 +7151,11 @@
+ 		goto err_lmac_reqs;
+ #endif
+ 
++#ifdef PF1007_HARDEN
++	if (pf_mac_set) {
++		memcpy(init_conf.mac_addr, dflt_mac, ETH_ALEN); /* pinned MAC always wins */
++	} else
++#endif
+ 	if (mac_addr_efuse[0] | mac_addr_efuse[1] | mac_addr_efuse[2] | mac_addr_efuse[3]) {
+ 		memcpy(init_conf.mac_addr, mac_addr_efuse, ETH_ALEN);
+ 	}else{

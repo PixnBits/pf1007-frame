@@ -1,0 +1,4 @@
+[submodule "third_party/aic8800"]
+	path = third_party/aic8800
+	url = https://github.com/PixnBits/aic8800
+	shallow = true

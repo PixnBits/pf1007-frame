@@ -3,6 +3,8 @@
 # in the generated init and in the cpio list.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+# shellcheck disable=SC1091
+. "$ROOT/image/common.sh"
 
 count_word() {
     grep -o -F "$1" "$2" | wc -l | tr -d ' '
@@ -44,7 +46,7 @@ run_one() {
     done
     grep -q "^PF_DEV_CONSOLE=$bwant$" "$info"
     grep -q "^PF_DEV_CONSOLE=$bwant$" "$dir/out/image/initramfs/pf1007-build"
-    if grep -E '\.fw|8800|aic_userconfig|/silead/|\.ko( |$)' "$list"; then
+    if ! image_cpio_forbidden_lines "$list"; then
         echo "firmware path in cpio list" >&2
         exit 1
     fi
@@ -78,7 +80,7 @@ if ! grep -q 'pass PF_DEV_CONSOLE=1 on the make command line' "$err"; then
     cat "$err" >&2
     exit 1
 fi
-env -u PF_DEV_CONSOLE -u PF_DEV_CONSOLE_CONFIRM \
+env -u PF_DEV_CONSOLE -u PF_DEV_CONSOLE_CONFIRM -u PF_GEN_OUT -u PF_GEN_REL \
     make -C "$ROOT" -n image-gen >"$log"
 if grep -q 'image-devconsole' "$log"; then
     echo "default image-gen names the dev-console directory" >&2
@@ -90,7 +92,8 @@ if ! grep -F "PF_GEN_OUT='$ROOT/out/image'" "$log" >/dev/null; then
     cat "$log" >&2
     exit 1
 fi
-make -C "$ROOT" -n image-gen PF_DEV_CONSOLE=1 >"$log"
+env -u PF_GEN_OUT -u PF_GEN_REL \
+    make -C "$ROOT" -n image-gen PF_DEV_CONSOLE=1 >"$log"
 if ! grep -F "PF_DEV_CONSOLE_CONFIRM='1'" "$log" >/dev/null; then
     echo "command-line image-gen did not confirm" >&2
     cat "$log" >&2
