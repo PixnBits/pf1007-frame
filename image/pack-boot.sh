@@ -3,6 +3,25 @@
 # out/image-devconsole when the dev console is on). SHA256SUMS is written last.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+
+# After p1 is assembled. --check-links runs only this and does not write.
+pack_assert_links_after() {
+    # mutation-anchor: tree-links-pack-after
+    if ! pf_assert_tree_no_links "$OUT"; then
+        exit 1
+    fi
+    # mutation-anchor: tree-links-pack-after-end
+}
+
+if [ "${1:-}" = "--check-links" ]; then
+    OUT=${2:?}
+    PF_GEN_OUT=$OUT
+    # shellcheck disable=SC1091
+    . "$ROOT/image/common.sh"
+    pack_assert_links_after
+    exit 0
+fi
+
 # shellcheck disable=SC1091
 . "$ROOT/image/common.sh"
 # Kernel, U-Boot, and the FEL stub do not depend on the dev console. The
@@ -22,8 +41,29 @@ for f in uInitrd initramfs/pf1007-build; do
         exit 1
     fi
 done
+# mutation-anchor: tree-links-pack-before
+if ! pf_assert_tree_no_links "$OUT"; then
+    exit 1
+fi
+# mutation-anchor: tree-links-pack-before-end
+pack_gates_ok=0
+pack_bin_gate_failed=0
+pack_cleanup() {
+    if [ "$pack_gates_ok" = 1 ]; then
+        return 0
+    fi
+    # mutation-anchor: pack-p1-cleanup
+    rm -rf "$OUT/p1"
+    # mutation-anchor: pack-p1-cleanup-end
+    if [ "$pack_bin_gate_failed" = 1 ] && [ "$BIN" != "$OUT" ]; then
+        # mutation-anchor: pack-bin-p1-cleanup
+        rm -rf "$BIN/p1"
+        # mutation-anchor: pack-bin-p1-cleanup-end
+    fi
+}
 rm -rf "$OUT/p1"
 mkdir -p "$OUT/p1/pfboot"
+trap pack_cleanup EXIT
 image_docker mkimage -A arm -O linux -T script -C none -n pf1007-sd \
     -d image/boot/boot.cmd "$PF_GEN_REL/p1/boot.scr"
 cp -f "$BIN/zImage" "$OUT/p1/zImage"
@@ -33,16 +73,54 @@ cp -f "$BIN/fel-sdboot.sunxi" "$OUT/p1/pfboot/fel-sdboot.sunxi"
 cp -f "$BIN/u-boot-sunxi-with-spl.bin" "$OUT/p1/pfboot/u-boot-sunxi-with-spl.bin"
 cp -f "$ROOT/image/boot/boot.cmd" "$OUT/p1/pfboot/boot.cmd"
 cp -f "$OUT/initramfs/pf1007-build" "$OUT/p1/BUILDINFO"
+image_install_dev_firmware "$OUT"
+pack_assert_links_after
 (
     cd "$OUT/p1"
     find . -type f ! -name SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS
 )
-image_assert_no_firmware "$BIN" 0
-if [ "$OUT" != "$BIN" ]; then
-    image_assert_no_firmware "$OUT" 0
+if ! image_assert_no_firmware "$BIN" 0; then
+    pack_bin_gate_failed=1
+    exit 1
 fi
-image_assert_no_firmware_list "$OUT/initramfs/list.txt"
+if [ "$OUT" != "$BIN" ]; then
+    if ! image_assert_no_firmware "$OUT" 0; then
+        exit 1
+    fi
+fi
+if ! image_assert_no_firmware_list "$OUT/initramfs/list.txt"; then
+    exit 1
+fi
+if [ -z "${PF_FIRMWARE_DIR:-}" ]; then
+    # mutation-anchor: pack-boot-manifest-out
+    if ! image_assert_release_manifest "$OUT"; then
+        exit 1
+    fi
+    # mutation-anchor: pack-boot-manifest-out-end
+    # mutation-anchor: pack-boot-uinitrd-out
+    if ! image_assert_release_uinitrd "$OUT/uInitrd"; then
+        exit 1
+    fi
+    # mutation-anchor: pack-boot-uinitrd-out-end
+    if [ "$OUT" != "$BIN" ]; then
+        # mutation-anchor: pack-boot-manifest-bin
+        if ! image_assert_release_manifest "$BIN"; then
+            pack_bin_gate_failed=1
+            exit 1
+        fi
+        # mutation-anchor: pack-boot-manifest-bin-end
+    fi
+    # mutation-anchor: pack-boot-uinitrd-p1
+    if ! image_assert_release_uinitrd "$OUT/p1/uInitrd"; then
+        exit 1
+    fi
+    # mutation-anchor: pack-boot-uinitrd-p1-end
+fi
+pack_gates_ok=1
 echo "image-boot p1 ready"
 if [ "$PF_DEV_CONSOLE" = 1 ]; then
     image_dev_console_banner
+fi
+if [ -n "${PF_FIRMWARE_DIR:-}" ]; then
+    image_firmware_banner
 fi

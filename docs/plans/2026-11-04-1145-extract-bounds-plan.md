@@ -1,0 +1,21 @@
+# Bound in-place ext4 reads
+
+## Goal
+`extract-firmware.sh` still reads a system ext4 in place. A file block, extent index block, or indirect block that points outside that partition is refused before any output file is written. In image mode, a hash that is not in the firmware manifest is a hard error unless the operator opts in. A file larger than 4 MiB, a final inode that is not a regular file, a partition that starts at LBA 0, and an unquoted debugfs output path are refused.
+
+## Wrong if
+`debugfs` is handed a block pointer that reads the next partition, or a dump starts before that pointer is rejected. A full copy of the system partition is made. A loop device, `/dev` node, or mount is used. Image mode still exits 0 on an unknown hash, or the opt-in is on when the environment variable is unset. Directory mode starts failing unknown hashes. A symlink or other non-regular final inode becomes an empty file with exit 0. A primary or logical partition at LBA 0 is accepted. A work path containing a space makes `debugfs` split the dump request. An existing safety check, test, or mutation anchor is removed. The two dead checks are removed only if they cannot run.
+
+## Decisions
+- Installed e2fsprogs 1.47.2 cannot bound the read. `debugfs -h` and the manual page offer no length. `unix_io` `set_option` accepts `offset` and `cache` only. `location = block * block_size + offset` is not clipped to the partition. A copy of a 1 GiB partition is not used.
+- `fwtool ext4map IMG START COUNT PATH` reads the superblock, group descriptors, and inodes inside the partition window. It walks the target and each directory on the path. Extent leaves, extent index blocks, and classic direct and indirect blocks must satisfy `block >= first data block`, `block < filesystem block count`, and `block * block_size + block_size <= partition bytes`, with checked 64-bit arithmetic. A zero classic pointer is a hole. An extent physical block of 0 is a real block. Inline data, an htree directory, meta_bg, bigalloc, a bad extent header, or a map that is too large to walk completely is refused. The check runs before `mkdir` of the output directory and before every `debugfs` dump.
+- The per-file cap is 4 MiB. The files this tool copies are the seven named Wi-Fi blobs, `gslX680new.ko`, and one touch blob. The synthetic blobs are 64 bytes. 4 MiB is above those files and below the old 64 MiB copy cap, so a sparse inode cannot fill the disk. The size is read from the inode and refused before the dump.
+- A final inode whose mode is not a regular file is an error. Intermediate symlinks are not followed.
+- Image mode is a raw image or a gzip backup. `check-firmware.sh` itself still warns and exits 0, which is what directory mode and the image build use. After an image extract, `extract-firmware.sh` turns `unknown firmware hash` into a non-zero exit and deletes the files it placed, unless `PF_ALLOW_UNKNOWN_FIRMWARE=1`. No other value opts in. The warning is still printed when the operator opts in.
+- `fwtool mbr` refuses a primary or logical partition whose start LBA is 0. A logical start of 0 requires an extended entry at LBA 0, so the same check covers it. The unreachable `fw_add_u64` after a successful length check in `bootpkg`, and the unreachable `end > sectors` check after the clamp returns, are removed.
+- debugfs splits `-R` on spaces and keeps a double-quoted argument, with backslash as the escape. The dump path is quoted that way. The image is still `IMAGE?offset=bytes`, opened with `-c` and without `-w`.
+
+Lesson: extract-ext4-bounds. e2fsprogs 1.47.2 has no read length.
+
+## Verify
+Docker-free, serial: `tests/fw/*.sh`, `tests/check_image_gates.sh`, `tools/check_image_gate_mutations.sh`, and `cc -Wall -Wextra -Werror` of `tools/fw/*.c`, including the ASan/UBSan fwtool cases. New fixtures are synthetic. One system file has an extent block in the next partition, which is filled with a marker; extract exits non-zero, the marker is absent from the output and the work directory, and no output file is created. An unknown image hash fails until `PF_ALLOW_UNKNOWN_FIRMWARE=1`, which succeeds and warns. A sparse inode larger than 4 MiB, a symlink inode, an LBA 0 partition, and a work path containing a space each have a test. Each new guard has a mutation anchor caught by one of those tests. Existing mutations stay caught.

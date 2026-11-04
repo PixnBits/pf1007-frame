@@ -1,5 +1,6 @@
 out/
 build/
+tests/fw/out/
 *.o
 *.d
 *.obj

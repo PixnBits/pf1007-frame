@@ -1,6 +1,109 @@
 # Pure image-build checks. image/common.sh sources this file.
 # No docker, no network, and no work at source time.
 
+# Refuse a symlink at an output subdirectory the image scripts read, and
+# refuse anything under p1 or sd-p2 that is not a regular file or a directory.
+# $1 is the output tree. The path is used as given. Links are not followed.
+# Missing entries are allowed. Subdirs: p1, initramfs, sd-p2, sd-work.
+pf_assert_tree_no_links() {
+    _tn_out=$1
+    # mutation-anchor: tree-links-p1
+    if [ -L "$_tn_out/p1" ]; then
+        echo "refuse symlink $_tn_out/p1" >&2
+        return 1
+    fi
+    # mutation-anchor: tree-links-p1-end
+    # mutation-anchor: tree-links-initramfs
+    if [ -L "$_tn_out/initramfs" ]; then
+        echo "refuse symlink $_tn_out/initramfs" >&2
+        return 1
+    fi
+    # mutation-anchor: tree-links-initramfs-end
+    # mutation-anchor: tree-links-sdp2
+    if [ -L "$_tn_out/sd-p2" ]; then
+        echo "refuse symlink $_tn_out/sd-p2" >&2
+        return 1
+    fi
+    # mutation-anchor: tree-links-sdp2-end
+    # mutation-anchor: tree-links-sdwork
+    if [ -L "$_tn_out/sd-work" ]; then
+        echo "refuse symlink $_tn_out/sd-work" >&2
+        return 1
+    fi
+    # mutation-anchor: tree-links-sdwork-end
+    if ! _pf_assert_tree_regular "$_tn_out/p1" tree-links-find-p1; then
+        return 1
+    fi
+    if ! _pf_assert_tree_regular "$_tn_out/sd-p2" tree-links-find-sdp2; then
+        return 1
+    fi
+    return 0
+}
+
+# $1 directory, $2 anchor id (tree-links-find-p1 or tree-links-find-sdp2).
+# The anchors stay next to the find -P predicate so a mutation can see it.
+_pf_assert_tree_regular() {
+    _tr_dir=$1
+    _tr_id=$2
+    if [ ! -d "$_tr_dir" ] || [ -L "$_tr_dir" ]; then
+        return 0
+    fi
+    _tr_list=$(mktemp)
+    case "$_tr_id" in
+        tree-links-find-p1)
+            # mutation-anchor: tree-links-find-p1
+            find -P "$_tr_dir" ! -type f ! -type d -print > "$_tr_list"
+            # mutation-anchor: tree-links-find-p1-end
+            ;;
+        tree-links-find-sdp2)
+            # mutation-anchor: tree-links-find-sdp2
+            find -P "$_tr_dir" ! -type f ! -type d -print > "$_tr_list"
+            # mutation-anchor: tree-links-find-sdp2-end
+            ;;
+        *)
+            rm -f "$_tr_list"
+            echo "refuse non-regular $_tr_dir" >&2
+            return 1
+            ;;
+    esac
+    if [ -s "$_tr_list" ]; then
+        _tr_hit=$(head -n 1 "$_tr_list")
+        rm -f "$_tr_list"
+        if [ -L "$_tr_hit" ]; then
+            echo "refuse symlink $_tr_hit" >&2
+        else
+            echo "refuse non-regular $_tr_hit" >&2
+        fi
+        return 1
+    fi
+    rm -f "$_tr_list"
+    return 0
+}
+
+# $1 canonical parent of the SD target, $2 canonical dev output directory.
+pf_refuse_dev_sd_dir() {
+    # mutation-anchor: mksd-dev-dir-equal
+    if [ "$1" != "$2" ]; then
+        echo "dev firmware image must be in the dev output directory" >&2
+        return 1
+    fi
+    # mutation-anchor: mksd-dev-dir-equal-end
+    return 0
+}
+
+# $1 canonical SD target, $2 canonical out/image, $3 canonical out/image-devconsole.
+pf_refuse_dev_sd_prefix() {
+    # mutation-anchor: mksd-dev-prefix
+    case "$1" in
+        "$2" | "$2"/* | "$3" | "$3"/*)
+            echo "dev firmware image must not be written under a release output" >&2
+            return 1
+            ;;
+    esac
+    # mutation-anchor: mksd-dev-prefix-end
+    return 0
+}
+
 # $1 is a host path or a cpio target path. Return 0 when it must not ship.
 # Regulatory database files are allowed. A path whose text contains 8800 is
 # forbidden unless it ends in .ko, so aic8800_*.ko modules pass and names such
@@ -62,6 +165,11 @@ _image_assert_no_firmware() {
         echo "not a directory: $_fw_root" >&2
         return 1
     fi
+    # mutation-anchor: tree-links-gate-nofw
+    if ! pf_assert_tree_no_links "$_fw_root"; then
+        return 1
+    fi
+    # mutation-anchor: tree-links-gate-nofw-end
     _fw_dir=$_fw_root/lib/firmware
     if [ "$_fw_expect" = 1 ] && [ ! -d "$_fw_dir" ]; then
         echo "missing $_fw_dir" >&2
@@ -97,6 +205,22 @@ _image_assert_no_firmware() {
         [ -n "$_fw_path" ] || continue
         _fw_rel=${_fw_path#"$_fw_root"/}
         [ "$_fw_path" != "$_fw_root" ] && [ -n "$_fw_rel" ] || continue
+        # Dev mode may store caller-supplied firmware only under this output's
+        # p1/firmware. Release mode leaves PF_FIRMWARE_DIR empty, so this is a no-op.
+        _fw_dev_here=0
+        # mutation-anchor: fw-dev-exempt-root
+        if [ -n "${PF_FIRMWARE_DIR:-}" ] && [ -n "${PF_GEN_OUT:-}" ] \
+            && [ "$(realpath -m "$_fw_root")" = "$(realpath -m "$PF_GEN_OUT")" ]; then
+            _fw_dev_here=1
+        fi
+        # mutation-anchor: fw-dev-exempt-root-end
+        # mutation-anchor: fw-dev-exempt-p1
+        if [ "$_fw_dev_here" = 1 ]; then
+            case "$_fw_rel" in
+                p1/firmware | p1/firmware/*) continue ;;
+            esac
+        fi
+        # mutation-anchor: fw-dev-exempt-p1-end
         if image_firmware_path_forbidden "$_fw_rel"; then
             echo "firmware path /$_fw_rel" >&2
             rm -f "$_fw_paths"
@@ -160,4 +284,187 @@ image_cpio_forbidden_lines() {
     rm -f "$_cpio_tmp"
     return 0
     # mutation-anchor: cpio-forbidden-end
+}
+
+# Names from the manifest, or a basename of one of those names.
+_image_release_manifest_names() {
+    _rn_root=$1
+    _rn_man=$2
+    _rn_list=$(mktemp)
+    find -P "$_rn_root" -type f -print > "$_rn_list"
+    if [ -f "$_rn_root/initramfs/list.txt" ]; then
+        awk '
+            $0 ~ /^#/ || NF < 2 { next }
+            { print $2; if (NF >= 3) print $3 }
+        ' "$_rn_root/initramfs/list.txt" >> "$_rn_list"
+    fi
+    while IFS= read -r _rn_path; do
+        [ -n "$_rn_path" ] || continue
+        case "$_rn_path" in
+            "$_rn_root"/*) _rn_rel=${_rn_path#"$_rn_root"/} ;;
+            *) _rn_rel=$_rn_path ;;
+        esac
+        _rn_base=${_rn_rel##*/}
+        if awk -v p="$_rn_rel" -v b="$_rn_base" '
+            $1 ~ /^[0-9a-f]{64}$/ && NF >= 2 {
+                name = $2
+                base = name
+                sub(/.*\//, "", base)
+                if (name == p || base == b) found = 1
+            }
+            END { exit found ? 0 : 1 }
+        ' "$_rn_man"; then
+            echo "firmware manifest name $_rn_rel" >&2
+            rm -f "$_rn_list"
+            return 1
+        fi
+    done < "$_rn_list"
+    rm -f "$_rn_list"
+    return 0
+}
+
+# Any file whose sha256 appears in the manifest.
+_image_release_manifest_hashes() {
+    _rh_root=$1
+    _rh_man=$2
+    _rh_list=$(mktemp)
+    find -P "$_rh_root" -type f -print > "$_rh_list"
+    while IFS= read -r _rh_path; do
+        [ -n "$_rh_path" ] || continue
+        [ -f "$_rh_path" ] || continue
+        _rh_hash=$(sha256sum "$_rh_path" | awk '{ print $1 }')
+        if awk -v h="$_rh_hash" '
+            $1 ~ /^[0-9a-f]{64}$/ && $1 == h { found = 1 }
+            END { exit found ? 0 : 1 }
+        ' "$_rh_man"; then
+            echo "firmware manifest hash $_rh_path" >&2
+            rm -f "$_rh_list"
+            return 1
+        fi
+    done < "$_rh_list"
+    rm -f "$_rh_list"
+    return 0
+}
+
+# Hash column 3 of every `file` line in $1/initramfs/list.txt. Relative
+# sources resolve against ROOT. The path is followed for reading only.
+# A missing source is a failure.
+_image_release_manifest_list_sources() {
+    _ls_root=$1
+    _ls_man=$2
+    _ls_list=$_ls_root/initramfs/list.txt
+    if [ ! -f "$_ls_list" ]; then
+        return 0
+    fi
+    while read -r _ls_kind _ls_target _ls_src _ls_rest; do
+        case "$_ls_kind" in
+            file) ;;
+            *) continue ;;
+        esac
+        [ -n "$_ls_src" ] || continue
+        case "$_ls_src" in
+            /*) _ls_path=$_ls_src ;;
+            *) _ls_path=$ROOT/$_ls_src ;;
+        esac
+        if [ ! -e "$_ls_path" ]; then
+            echo "missing list source $_ls_path" >&2
+            return 1
+        fi
+        _ls_hash=$(sha256sum "$_ls_path" | awk '{ print $1 }')
+        if awk -v h="$_ls_hash" '
+            $1 ~ /^[0-9a-f]{64}$/ && $1 == h { found = 1 }
+            END { exit found ? 0 : 1 }
+        ' "$_ls_man"; then
+            echo "firmware manifest hash $_ls_path" >&2
+            return 1
+        fi
+    done < "$_ls_list"
+    return 0
+}
+
+# Release trees reject manifest names, manifest hashes, list.txt sources,
+# and p1/firmware. $1 root, $2 optional manifest (default image/firmware.sha256).
+image_assert_release_manifest() {
+    _rel_root=$1
+    _rel_manifest=${2:-$ROOT/image/firmware.sha256}
+    if [ ! -d "$_rel_root" ]; then
+        echo "not a directory: $_rel_root" >&2
+        return 1
+    fi
+    # mutation-anchor: tree-links-gate-manifest
+    if ! pf_assert_tree_no_links "$_rel_root"; then
+        return 1
+    fi
+    # mutation-anchor: tree-links-gate-manifest-end
+    if [ ! -f "$_rel_manifest" ]; then
+        echo "missing $_rel_manifest" >&2
+        return 1
+    fi
+    # mutation-anchor: release-manifest-name
+    if ! _image_release_manifest_names "$_rel_root" "$_rel_manifest"; then
+        return 1
+    fi
+    # mutation-anchor: release-manifest-name-end
+    # mutation-anchor: release-manifest-hash
+    if ! _image_release_manifest_hashes "$_rel_root" "$_rel_manifest"; then
+        return 1
+    fi
+    # mutation-anchor: release-manifest-hash-end
+    # mutation-anchor: release-manifest-list-source
+    if ! _image_release_manifest_list_sources "$_rel_root" "$_rel_manifest"; then
+        return 1
+    fi
+    # mutation-anchor: release-manifest-list-source-end
+    if [ -d "$_rel_root/p1/firmware" ]; then
+        echo "firmware directory $_rel_root/p1/firmware" >&2
+        return 1
+    fi
+    return 0
+}
+
+# $1 uInitrd path, $2 optional manifest. Skip the 64-byte mkimage header,
+# gunzip, unpack with cpio, then image_assert_release_manifest on the root.
+# Host tools only. Missing or non-regular input is a failure.
+image_assert_release_uinitrd() {
+    _ui_file=$1
+    _ui_man=${2:-$ROOT/image/firmware.sha256}
+    if [ ! -e "$_ui_file" ]; then
+        echo "missing uInitrd" >&2
+        return 1
+    fi
+    if [ -L "$_ui_file" ] || [ ! -f "$_ui_file" ]; then
+        echo "uInitrd is not a regular file" >&2
+        return 1
+    fi
+    _ui_dir=$(mktemp -d)
+    if ! dd if="$_ui_file" of="$_ui_dir/payload.gz" bs=64 skip=1 status=none; then
+        echo "uInitrd unpack failed" >&2
+        rm -rf "$_ui_dir"
+        return 1
+    fi
+    if ! gzip -dc "$_ui_dir/payload.gz" > "$_ui_dir/initrd.cpio"; then
+        echo "uInitrd unpack failed" >&2
+        rm -rf "$_ui_dir"
+        return 1
+    fi
+    mkdir -p "$_ui_dir/root"
+    set +e
+    (cd "$_ui_dir/root" && cpio -idm --quiet --no-absolute-filenames \
+        < "$_ui_dir/initrd.cpio") >"$_ui_dir/cpio.err" 2>&1
+    _ui_rc=$?
+    set -e
+    if [ "$_ui_rc" -ne 0 ]; then
+        if grep -v -E 'mknod|Operation not permitted|privileged' "$_ui_dir/cpio.err" | grep -q .; then
+            cat "$_ui_dir/cpio.err" >&2
+            echo "uInitrd unpack failed" >&2
+            rm -rf "$_ui_dir"
+            return 1
+        fi
+    fi
+    if ! image_assert_release_manifest "$_ui_dir/root" "$_ui_man"; then
+        rm -rf "$_ui_dir"
+        return 1
+    fi
+    rm -rf "$_ui_dir"
+    return 0
 }
