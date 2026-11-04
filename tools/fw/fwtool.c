@@ -14,6 +14,7 @@ static void usage(void)
         "       fwtool gsl KO --list\n"
         "       fwtool fat IMG PATH [START COUNT]\n"
         "       fwtool ext4 IMG START COUNT\n"
+        "       fwtool ext4map IMG START COUNT PATH\n"
         "       fwtool bootpkg IMG [BYTE_OFFSET]\n");
 }
 
@@ -84,6 +85,13 @@ int main(int argc, char **argv)
             return 2;
         }
         return fw_cmd_ext4(argv[2], start, count);
+    }
+    if (strcmp(argv[1], "ext4map") == 0) {
+        if (argc != 6 || parse_u64(argv[3], &start) != 0 || parse_u64(argv[4], &count) != 0) {
+            usage();
+            return 2;
+        }
+        return fw_cmd_ext4map(argv[2], start, count, argv[5]);
     }
     if (strcmp(argv[1], "bootpkg") == 0) {
         if (argc == 3) {

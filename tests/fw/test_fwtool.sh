@@ -158,6 +158,27 @@ expect_msg "extended chain too long" mbr "$fix/bad/mbr-chain-long.img"
 expect_msg "EBR has extra entries" mbr "$fix/bad/mbr-ebr-extra.img"
 expect_msg "extended link has a data type" mbr "$fix/bad/mbr-ebr-data-link.img"
 expect_msg "bad MBR signature" mbr "$fix/bad/mbr-ebr-bad-sig.img"
+expect_msg "partition overlaps MBR" mbr "$fix/bad/mbr-lba0.img"
+set -- $(cat "$fix/bad/extent-next.txt")
+expect_msg "block map out of range" ext4map "$fix/bad/extent-next.img" "$1" "$2" \
+    /vendor/modules/aic_userconfig_8800dc.txt
+set -- $(cat "$fix/bad/extent-big.txt")
+expect_msg "file is too large" ext4map "$fix/bad/extent-big.img" "$1" "$2" \
+    /vendor/modules/aic_userconfig_8800dc.txt
+set -- $(cat "$fix/bad/symlink.txt")
+expect_msg "not a regular file" ext4map "$fix/bad/symlink.img" "$1" "$2" \
+    /vendor/modules/aic_userconfig_8800dc.txt
+set -- $(awk '$1 == "p7" { print $2, $3 }' "$fix/mbr-got.txt")
+"$FW" ext4map "$fix/emmc-user.img" "$1" "$2" /vendor/modules/fw_adid_8800dc_u02h.bin
+expect_msg "block map out of range" ext4map "$fix/bad/ext4-classic.img" 0 8192 \
+    /vendor/modules/aic_userconfig_8800dc.txt
+expect_msg "inline data" ext4map "$fix/bad/ext4-inline.img" 0 8192 \
+    /vendor/modules/aic_userconfig_8800dc.txt
+expect_msg "bad ext4" ext4map "$fix/bad/ext4-entries.img" 0 8192 \
+    /vendor/modules/aic_userconfig_8800dc.txt
+expect_msg "block map out of range" ext4map "$fix/bad/ext4-index.img" 0 8192 \
+    /vendor/modules/aic_userconfig_8800dc.txt
+expect_msg "bad path" ext4map "$fix/emmc-user.img" "$1" "$2" vendor/modules/fw_adid_8800dc_u02h.bin
 "$FW" mbr "$fix/legacy-shape.img" > "$fix/legacy-mbr.txt"
 cmp "$fix/legacy-mbr.txt" "$fix/legacy-mbr-expect.txt"
 set -- $(cat "$fix/legacy-boot.txt")
@@ -230,6 +251,21 @@ expect_fail bootpkg "$fix/img.link"
 expect_fail mbr "$fix/bad/mbr-start-past.img"
 expect_fail fat "$fix/bad/fat-outside.img" script.bin 128 100
 expect_fail ext4 "$fix/bad/ext4-oversize.img" 64 1
+expect_fail mbr "$fix/bad/mbr-lba0.img"
+expect_fail ext4map "$fix/bad/extent-next.img" 64 8192 /vendor/modules/aic_userconfig_8800dc.txt
+expect_fail ext4map "$fix/bad/extent-big.img" 64 8192 /vendor/modules/aic_userconfig_8800dc.txt
+expect_fail ext4map "$fix/bad/symlink.img" 64 8192 /vendor/modules/aic_userconfig_8800dc.txt
+expect_fail ext4map "$fix/bad/ext4-classic.img" 0 8192 /vendor/modules/aic_userconfig_8800dc.txt
+expect_fail ext4map "$fix/bad/ext4-inline.img" 0 8192 /vendor/modules/aic_userconfig_8800dc.txt
+expect_fail ext4map "$fix/bad/ext4-entries.img" 0 8192 /vendor/modules/aic_userconfig_8800dc.txt
+expect_fail ext4map "$fix/bad/ext4-index.img" 0 8192 /vendor/modules/aic_userconfig_8800dc.txt
+expect_fail ext4map "$fix/bad/ext4-short.img" 0 1 /vendor/modules/aic_userconfig_8800dc.txt
+expect_fail ext4map "$fix/bad/ext4-magic.img" 0 8 /vendor/modules/aic_userconfig_8800dc.txt
+set -- $(awk '$1 == "p7" { print $2, $3 }' "$fix/mbr-got.txt")
+ASAN_OPTIONS=detect_stack_use_after_return=1:halt_on_error=1:detect_leaks=1 \
+    UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+    "$fix/fwtool-asan" ext4map "$fix/emmc-user.img" "$1" "$2" \
+    /vendor/modules/fw_adid_8800dc_u02h.bin
 ASAN_OPTIONS=detect_stack_use_after_return=1:halt_on_error=1:detect_leaks=1 \
     UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
     "$fix/fwtool-asan" bootpkg "$fix/bad/boot-default.img" > "$fix/asan-boot.out"

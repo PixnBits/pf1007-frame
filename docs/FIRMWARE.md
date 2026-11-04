@@ -50,6 +50,7 @@ Unset `PF_NO_FIRMWARE` still means a release build. Any other value is refused.
 `extract-firmware.sh` reads partition bytes in place. It does not copy a
 partition out of the image. A partition whose start is inside the image and
 whose end is past the end of the file is clamped to the image and noted.
+A partition that starts at LBA 0 overlaps the partition table and is refused.
 A partition that starts at or past the end of the file is refused, and so is
 a needed read that would pass the end of the image or leave its own partition.
 
@@ -66,9 +67,29 @@ Sitting inside the extended container is not an overlap.
 
 The system volume is the ext4 filesystem whose superblock label is `system`.
 `fwtool ext4` reads that superblock at byte 1024 of the partition and refuses
-a filesystem larger than the clamped partition. `debugfs -c -R` then opens
-`IMAGE?offset=<bytes>` on that same file. `-w` is never passed. Without `-w`,
-debugfs opens the filesystem read-only. `-c` does not itself block writes.
+a filesystem larger than the clamped partition. Before any file is copied,
+`fwtool ext4map` reads that inode in place and refuses the extract when the
+file is not a regular file, when its size is above 4 MiB, or when any block
+in its map (extent leaves, extent index blocks, and classic direct and
+indirect blocks) is outside the filesystem or the partition. The same check
+covers each directory on the path. e2fsprogs 1.47.2 can open
+`IMAGE?offset=<bytes>` and cannot limit how far a block pointer reads, so
+the map is checked first and the partition is not copied. `debugfs -c -R`
+then dumps only a file that passed that check. The output path in the
+request is double-quoted, with `\` and `"` escaped, so a work directory
+whose path contains a space stays one argument. `-w` is never passed.
+Without `-w`, debugfs opens the filesystem read-only. `-c` does not itself
+block writes. The 4 MiB cap is above the seven Wi-Fi blobs, the touch
+module, and the touch blob this tool copies. Those files are far smaller
+than 1 MiB. A sparse inode cannot grow the output past the cap.
+
+Image mode is a raw image or a gzip backup. After the files are placed,
+`check-firmware.sh` still prints its warnings. An unknown hash is then a
+hard error: the placed files are removed and the command exits non-zero.
+`PF_ALLOW_UNKNOWN_FIRMWARE=1` is the only opt-in. It keeps the warning and
+the files. Directory mode, and any other caller of `check-firmware.sh`,
+still treats an unknown hash as a warning and exits 0. A missing touch
+blob stays a warning in every mode.
 
 `fwtool fat` reads a FAT12 or FAT16 volume. An optional sector start and count
 bound the read to that partition. The BIOS parameter block may claim more
@@ -99,7 +120,7 @@ will use:
 | Case | Result |
 |---|---|
 | Hash matches | silent, exit 0 |
-| Name known, hash unknown | `WARNING: unknown firmware hash <file> <sha256>; continuing`, exit 0, recorded in the report |
+| Name known, hash unknown | `check-firmware.sh` prints `WARNING: unknown firmware hash <file> <sha256>; continuing`, exits 0, and records the warning. Image mode of `extract-firmware.sh` then exits non-zero and removes the files it placed, unless `PF_ALLOW_UNKNOWN_FIRMWARE=1` |
 | Required Wi-Fi file missing | dev build fails |
 | Touch file `silead/gsl_m86_hd.fw` missing | `WARNING: missing touch firmware silead/gsl_m86_hd.fw; continuing`, exit 0 |
 

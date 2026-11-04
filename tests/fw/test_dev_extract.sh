@@ -10,9 +10,23 @@ python3 "$ROOT/tests/fw/make_fixture_emmc.py" "$fix" >/dev/null
 export PF_FWTOOL=$ROOT/out/host/fwtool
 tool=$ROOT/tools/dev/extract-firmware.sh
 before=$(sha256sum "$fix/emmc-user.img" | awk '{ print $1 }')
+man_known=$fix/known.sha256
+: > "$man_known"
+for name in \
+    aic_userconfig_8800dc.txt \
+    fmacfw_calib_8800dc_h_u02.bin \
+    fmacfw_patch_8800dc_h_u02.bin \
+    fmacfw_patch_tbl_8800dc_h_u02.bin \
+    fw_adid_8800dc_u02h.bin \
+    fw_patch_8800dc_u02h.bin \
+    fw_patch_table_8800dc_u02h.bin
+do
+    hash=$(sha256sum "$fix/tree/vendor/modules/$name" | awk '{ print $1 }')
+    printf '%s  %s\n' "$hash" "$name" >> "$man_known"
+done
 
-# (a) raw image
-"$tool" "$fix/emmc-user.img" "$fix/out-a" >"$fix/a.out"
+# (a) raw image. The known manifest keeps image mode off the unknown-hash error.
+PF_FIRMWARE_MANIFEST=$man_known "$tool" "$fix/emmc-user.img" "$fix/out-a" >"$fix/a.out"
 after=$(sha256sum "$fix/emmc-user.img" | awk '{ print $1 }')
 if [ "$before" != "$after" ]; then
     echo "extract wrote the source image" >&2
@@ -33,7 +47,7 @@ cmp "$fix/out-a/silead/test_variant.fw" "$fix/expected/test_variant.fw"
 grep -q '^ctp_name=test_variant$' "$fix/a.out"
 
 # (b) gzip backup
-"$tool" "$fix/emmc-user.img.gz" "$fix/out-b" >"$fix/b.out"
+PF_FIRMWARE_MANIFEST=$man_known "$tool" "$fix/emmc-user.img.gz" "$fix/out-b" >"$fix/b.out"
 cmp "$fix/out-b/silead/test_variant.fw" "$fix/expected/test_variant.fw"
 cmp "$fix/out-b/fw_patch_table_8800dc_u02h.bin" "$fix/tree/vendor/modules/fw_patch_table_8800dc_u02h.bin"
 gz_after=$(sha256sum "$fix/emmc-user.img.gz" | awk '{ print $1 }')
@@ -100,7 +114,7 @@ if [ -s "$fix/c-two.out" ]; then
 fi
 
 # (e) touch variant override
-"$tool" "$fix/emmc-user.img" "$fix/out-e" --touch-variant other >"$fix/e.out"
+PF_FIRMWARE_MANIFEST=$man_known "$tool" "$fix/emmc-user.img" "$fix/out-e" --touch-variant other >"$fix/e.out"
 cmp "$fix/out-e/silead/other.fw" "$fix/expected/other.fw"
 grep -q '^ctp_name=other$' "$fix/e.out"
 if [ -e "$fix/out-e/silead/test_variant.fw" ]; then
@@ -179,7 +193,7 @@ printf '%s\\n' "\$*" >> '$dbglog'
 exec '$real_debugfs' "\$@"
 EOF
 chmod +x "$fix/dbgbin/debugfs"
-PATH="$fix/dbgbin:$PATH" "$tool" "$fix/emmc-user.img" "$fix/out-dbg" >"$fix/dbg.out"
+PATH="$fix/dbgbin:$PATH" PF_FIRMWARE_MANIFEST=$man_known "$tool" "$fix/emmc-user.img" "$fix/out-dbg" >"$fix/dbg.out"
 if [ ! -s "$dbglog" ]; then
     echo "debugfs wrapper was not called" >&2
     exit 1
@@ -281,7 +295,7 @@ refuse "FAT cluster outside partition" "$fix/bad/fat-outside.img" "outside parti
 
 python3 "$ROOT/tests/fw/make_fixture_emmc.py" --real "$fix/real" >/dev/null
 real_before=$(sha256sum "$fix/real/emmc-user.img" | awk '{ print $1 }')
-"$tool" "$fix/real/emmc-user.img" "$fix/out-real" >"$fix/real.out" 2>"$fix/real.err"
+PF_FIRMWARE_MANIFEST=$man_known "$tool" "$fix/real/emmc-user.img" "$fix/out-real" >"$fix/real.out" 2>"$fix/real.err"
 real_after=$(sha256sum "$fix/real/emmc-user.img" | awk '{ print $1 }')
 if [ "$real_before" != "$real_after" ]; then
     echo "real-layout extract wrote the source image" >&2
@@ -315,6 +329,102 @@ if [ -s "$fix/real-fat.out" ]; then
     echo "missing FAT script.bin wrote stdout" >&2
     exit 1
 fi
+
+scan=$(mktemp -d)
+if env -u PF_FIRMWARE_MANIFEST -u PF_ALLOW_UNKNOWN_FIRMWARE TMPDIR="$scan" \
+    "$tool" "$fix/bad/extent-next.img" "$fix/no-next" --touch-variant other \
+    >"$fix/next.out" 2>"$fix/next.err"; then
+    echo "extent into the next partition was accepted" >&2
+    exit 1
+fi
+grep -q 'block map out of range' "$fix/next.err"
+if [ -e "$fix/no-next" ]; then
+    echo "next-partition extent created an output directory" >&2
+    exit 1
+fi
+if grep -R -q -F -a 'PFMARK-NEXT-PART-BOUND' "$scan" "$fix/next.out" "$fix/next.err" 2>/dev/null; then
+    echo "next-partition marker leaked" >&2
+    exit 1
+fi
+rm -rf "$scan"
+
+if env -u PF_FIRMWARE_MANIFEST -u PF_ALLOW_UNKNOWN_FIRMWARE \
+    "$tool" "$fix/bad/extent-big.img" "$fix/no-big" --touch-variant other \
+    >"$fix/big.out" 2>"$fix/big.err"; then
+    echo "oversized inode was accepted" >&2
+    exit 1
+fi
+grep -q 'file is too large' "$fix/big.err"
+if [ -e "$fix/no-big" ]; then
+    echo "oversized inode created an output directory" >&2
+    exit 1
+fi
+
+if env -u PF_FIRMWARE_MANIFEST -u PF_ALLOW_UNKNOWN_FIRMWARE \
+    "$tool" "$fix/bad/symlink.img" "$fix/no-link-ino" --touch-variant other \
+    >"$fix/link-ino.out" 2>"$fix/link-ino.err"; then
+    echo "symlink inode was accepted" >&2
+    exit 1
+fi
+grep -q 'not a regular file' "$fix/link-ino.err"
+if [ -e "$fix/no-link-ino" ]; then
+    echo "symlink inode created an output directory" >&2
+    exit 1
+fi
+
+if env -u PF_FIRMWARE_MANIFEST -u PF_ALLOW_UNKNOWN_FIRMWARE \
+    "$tool" "$fix/emmc-user.img" "$fix/out-unk" >"$fix/unk.out" 2>"$fix/unk.err"; then
+    echo "unknown firmware hash was accepted" >&2
+    exit 1
+fi
+grep -qx 'unknown firmware hash' "$fix/unk.err"
+if [ -e "$fix/out-unk" ]; then
+    echo "unknown firmware hash left an output directory" >&2
+    exit 1
+fi
+if env -u PF_FIRMWARE_MANIFEST -u PF_ALLOW_UNKNOWN_FIRMWARE \
+    "$tool" "$fix/emmc-user.img.gz" "$fix/out-unk-gz" >"$fix/unk-gz.out" 2>"$fix/unk-gz.err"; then
+    echo "unknown firmware hash in a gzip backup was accepted" >&2
+    exit 1
+fi
+grep -qx 'unknown firmware hash' "$fix/unk-gz.err"
+if [ -e "$fix/out-unk-gz" ]; then
+    echo "gzip unknown hash left an output directory" >&2
+    exit 1
+fi
+if env -u PF_FIRMWARE_MANIFEST PF_ALLOW_UNKNOWN_FIRMWARE=0 \
+    "$tool" "$fix/emmc-user.img" "$fix/out-unk0" >"$fix/unk0.out" 2>"$fix/unk0.err"; then
+    echo "PF_ALLOW_UNKNOWN_FIRMWARE=0 was accepted" >&2
+    exit 1
+fi
+grep -qx 'unknown firmware hash' "$fix/unk0.err"
+
+env -u PF_FIRMWARE_MANIFEST PF_ALLOW_UNKNOWN_FIRMWARE=1 \
+    "$tool" "$fix/emmc-user.img" "$fix/out-allow" >"$fix/allow.out" 2>"$fix/allow.err"
+grep -q 'unknown firmware hash' "$fix/allow.out"
+for name in \
+    aic_userconfig_8800dc.txt \
+    fmacfw_calib_8800dc_h_u02.bin \
+    fmacfw_patch_8800dc_h_u02.bin \
+    fmacfw_patch_tbl_8800dc_h_u02.bin \
+    fw_adid_8800dc_u02h.bin \
+    fw_patch_8800dc_u02h.bin \
+    fw_patch_table_8800dc_u02h.bin
+do
+    cmp "$fix/out-allow/$name" "$fix/tree/vendor/modules/$name"
+done
+
+mkdir -p "$fix/work dir"
+old_tmpdir=${TMPDIR:-}
+export TMPDIR="$fix/work dir"
+PF_FIRMWARE_MANIFEST=$man_known "$tool" "$fix/emmc-user.img" "$fix/out-space" >"$fix/space.out"
+if [ -n "$old_tmpdir" ]; then
+    TMPDIR=$old_tmpdir
+    export TMPDIR
+else
+    unset TMPDIR
+fi
+cmp "$fix/out-space/fw_adid_8800dc_u02h.bin" "$fix/tree/vendor/modules/fw_adid_8800dc_u02h.bin"
 
 refuse "real system past EOF" "$fix/real/trunc-system.img" "past end of image"
 refuse "boot bad magic" "$fix/real/neg/bad-magic.img" "bad magic"

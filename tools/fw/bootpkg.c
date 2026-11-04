@@ -131,11 +131,6 @@ int fw_cmd_bootpkg(const char *path, int has_off, uint64_t offset)
         return 1;
     }
     // # mutation-anchor: bootpkg-length-end
-    if (fw_add_u64(offset, length, &pkg_end) != 0) {
-        fprintf(stderr, "bad length\n");
-        close(fd);
-        return 1;
-    }
     // # mutation-anchor: bootpkg-uboot-length
     if ((uboot_length & 3u) != 0 || uboot_length >= length) {
         fprintf(stderr, "bad uboot_length\n");

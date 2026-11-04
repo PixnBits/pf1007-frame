@@ -792,5 +792,40 @@ sed -i '/# mutation-anchor: mbr-ebr-chain$/,/# mutation-anchor: mbr-ebr-chain-en
     "$work/tools/fw/mbr.c"
 run_fw mbr-ebr-chain "$work" test_fwtool.sh
 
+work=$(restore_work)
+sed -i '/# mutation-anchor: ext4-block-bound$/,/# mutation-anchor: ext4-block-bound-end$/d' \
+    "$work/tools/fw/ext4map.c"
+run_fw ext4-block-bound "$work" test_dev_extract.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: ext4-file-cap$/,/# mutation-anchor: ext4-file-cap-end$/d' \
+    "$work/tools/fw/ext4map.c"
+run_fw ext4-file-cap "$work" test_dev_extract.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: ext4-regular$/,/# mutation-anchor: ext4-regular-end$/d' \
+    "$work/tools/fw/ext4map.c"
+run_fw ext4-regular "$work" test_dev_extract.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: extract-unknown-hash$/,/# mutation-anchor: extract-unknown-hash-end$/d' \
+    "$work/tools/dev/extract-firmware.sh"
+run_fw extract-unknown-hash "$work" test_dev_extract.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: extract-allow-unknown$/,/# mutation-anchor: extract-allow-unknown-end$/d' \
+    "$work/tools/dev/extract-firmware.sh"
+run_fw extract-allow-unknown "$work" test_dev_extract.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: extract-debugfs-quote$/,/# mutation-anchor: extract-debugfs-quote-end$/d' \
+    "$work/tools/dev/extract-firmware.sh"
+run_fw extract-debugfs-quote "$work" test_dev_extract.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: mbr-lba0$/,/# mutation-anchor: mbr-lba0-end$/d' \
+    "$work/tools/fw/mbr.c"
+run_fw mbr-lba0 "$work" test_fwtool.sh
+
 rm -f "$snap"
 exit "$survived"

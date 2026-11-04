@@ -90,6 +90,12 @@ static int bound_part(uint32_t start, uint32_t count, uint64_t sectors,
         return -1;
     }
     // # mutation-anchor: mbr-start-past-eof-end
+    // # mutation-anchor: mbr-lba0
+    if (start == 0) {
+        fprintf(stderr, "partition overlaps MBR\n");
+        return -1;
+    }
+    // # mutation-anchor: mbr-lba0-end
     // # mutation-anchor: mbr-clamp-tail
     if (end > sectors) {
         *out_count = (uint32_t)(sectors - (uint64_t)start);
@@ -97,10 +103,6 @@ static int bound_part(uint32_t start, uint32_t count, uint64_t sectors,
         return 0;
     }
     // # mutation-anchor: mbr-clamp-tail-end
-    if (end > sectors) {
-        fprintf(stderr, "partition exceeds image\n");
-        return -1;
-    }
     return 0;
 }
 

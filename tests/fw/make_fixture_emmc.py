@@ -378,6 +378,7 @@ def build(outdir):
     with open(os.path.join(bad, "fat12-sub.img"), "wb") as fh:
         fh.write(build_fat12_sub())
     write_bounds_fixtures(outdir, script, ext4, disk, p7_start)
+    write_guard_fixtures(outdir, ext4)
     print(outdir)
 
 
@@ -559,7 +560,7 @@ def write_bounds_fixtures(outdir, script, ext4, disk, p7_start):
         fh.write(past)
     overlap = bytearray(make_bootpkg(script, 0x1000, 0x1000, 0x200))
     sec = bytearray(overlap[:512])
-    put_ent(sec, 0, 0x06, 0, 8)
+    put_ent(sec, 0, 0x06, 1, 8)
     overlap[:512] = sec
     struct.pack_into("<I", overlap, 12, boot_checksum(overlap))
     with open(os.path.join(bad, "boot-overlap.img"), "wb") as fh:
@@ -1003,6 +1004,208 @@ def build_real(outdir):
         [(0x06, BOOT_SEC, len(full) // 512)], boot_off + len(full))
     os.remove(small_ext4)
     print(outdir)
+
+
+MARKER = b"PFMARK-NEXT-PART-BOUND"
+POISON = "aic_userconfig_8800dc.txt"
+POISON_PATH = "/vendor/modules/" + POISON
+
+
+def debugfs_w(image, request):
+    subprocess.check_call(
+        ["debugfs", "-w", "-R", request, image],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
+def fs_params(data):
+    if len(data) < 2048:
+        raise SystemExit("fixture ext4 is short")
+    magic = struct.unpack_from("<H", data, 1024 + 0x38)[0]
+    if magic != 0xEF53:
+        raise SystemExit("fixture ext4 magic")
+    logb = struct.unpack_from("<I", data, 1024 + 0x18)[0]
+    bsize = 1024 << logb
+    blocks = struct.unpack_from("<I", data, 1024 + 4)[0]
+    ipg = struct.unpack_from("<I", data, 1024 + 0x28)[0]
+    isize = struct.unpack_from("<H", data, 1024 + 0x58)[0]
+    if logb != 2 or bsize != 4096 or blocks != 1024 or ipg == 0 or isize < 128:
+        raise SystemExit("fixture ext4 geometry")
+    itable = struct.unpack_from("<I", data, bsize + 8)[0]
+    return bsize, blocks, ipg, isize, itable
+
+
+def inode_off(data, ino, bsize, ipg, isize, itable):
+    group = (ino - 1) // ipg
+    index = (ino - 1) % ipg
+    if ino < 1 or group != 0:
+        raise SystemExit("fixture inode group")
+    off = itable * bsize + index * isize
+    if off + isize > len(data):
+        raise SystemExit("fixture inode offset")
+    return off
+
+
+def extent_leaf(data, off):
+    magic, entries, _maxe, depth = struct.unpack_from("<HHHH", data, off + 0x28)
+    if magic != 0xF30A or depth != 0 or entries < 1:
+        raise SystemExit("fixture file extent")
+    _logical, elen, hi, lo = struct.unpack_from("<IHHI", data, off + 0x28 + 12)
+    return (lo | (hi << 32)), (elen & 0x7FFF)
+
+
+def dir_lookup(data, ino, name, params):
+    bsize, _blocks, ipg, isize, itable = params
+    off = inode_off(data, ino, bsize, ipg, isize, itable)
+    mode = struct.unpack_from("<H", data, off)[0]
+    if (mode & 0o170000) != 0o040000:
+        raise SystemExit("fixture path is not a directory")
+    size = struct.unpack_from("<I", data, off + 4)[0]
+    phys, elen = extent_leaf(data, off)
+    if elen == 0 or phys * bsize + elen * bsize > len(data):
+        raise SystemExit("fixture directory block")
+    blob = data[phys * bsize:phys * bsize + min(size, elen * bsize)]
+    pos = 0
+    raw = name.encode("ascii")
+    while pos + 8 <= len(blob):
+        ent_ino, rec, name_len = struct.unpack_from("<IHB", blob, pos)
+        if rec < 8 or pos + rec > len(blob):
+            raise SystemExit("fixture directory entry")
+        if ent_ino and name_len == len(raw) and blob[pos + 8:pos + 8 + name_len] == raw:
+            return ent_ino
+        pos += rec
+    raise SystemExit("fixture path missing %s" % name)
+
+
+def find_poison(data):
+    params = fs_params(data)
+    ino = 2
+    for name in ("vendor", "modules", POISON):
+        ino = dir_lookup(data, ino, name, params)
+    bsize, _blocks, ipg, isize, itable = params
+    return inode_off(data, ino, bsize, ipg, isize, itable), params
+
+
+def wrap_system(path, fs_bytes, tail=b""):
+    start = 64
+    fs_sectors = len(fs_bytes) // 512
+    end = start + fs_sectors
+    parts = [(0x83, start, fs_sectors)]
+    chunks = [(start * 512, fs_bytes)]
+    if tail:
+        if len(tail) % 512 != 0:
+            raise SystemExit("fixture tail")
+        parts.append((0x83, end, len(tail) // 512))
+        chunks.append((end * 512, tail))
+        end += len(tail) // 512
+    chunks.insert(0, (0, mbr_bytes(parts)))
+    write_at(path, end * 512, chunks)
+    return start, fs_sectors
+
+
+def write_sidecar(path, start, count):
+    with open(path, "w", encoding="ascii") as fh:
+        fh.write("%d %d\n" % (start, count))
+
+
+def write_bytes(path, blob):
+    with open(path, "wb") as fh:
+        fh.write(blob)
+
+
+def patch_copy(ext4):
+    return bytearray(ext4)
+
+
+def write_guard_fixtures(outdir, ext4):
+    bad = os.path.join(outdir, "bad")
+    os.makedirs(bad, exist_ok=True)
+    params = fs_params(ext4)
+    if params[0] != 4096 or params[1] != 1024:
+        raise SystemExit("poison block is inside the filesystem")
+
+    next_fs = os.path.join(bad, "extent-next.ext4")
+    write_bytes(next_fs, ext4)
+    debugfs_w(next_fs, "bmap %s 0 1024" % POISON_PATH)
+    with open(next_fs, "rb") as fh:
+        nxt = fh.read()
+    off, _params = find_poison(nxt)
+    phys, elen = extent_leaf(nxt, off)
+    size = struct.unpack_from("<I", nxt, off + 4)[0]
+    if phys != 1024 or elen != 1 or size != 64:
+        raise SystemExit("poisoned extent did not stick")
+    marker = (MARKER * (4096 // len(MARKER) + 1))[:4096]
+    start, count = wrap_system(os.path.join(bad, "extent-next.img"), nxt, marker)
+    write_sidecar(os.path.join(bad, "extent-next.txt"), start, count)
+    write_bytes(os.path.join(bad, "next-part.marker"), marker)
+
+    big_fs = os.path.join(bad, "extent-big.ext4")
+    write_bytes(big_fs, ext4)
+    debugfs_w(big_fs, "set_inode_field %s size 4194305" % POISON_PATH)
+    with open(big_fs, "rb") as fh:
+        big = fh.read()
+    off, _params = find_poison(big)
+    size = struct.unpack_from("<I", big, off + 4)[0]
+    phys, elen = extent_leaf(big, off)
+    if size != 4194305 or elen != 1 or phys >= 1024:
+        raise SystemExit("oversized inode did not stick")
+    start, count = wrap_system(os.path.join(bad, "extent-big.img"), big)
+    write_sidecar(os.path.join(bad, "extent-big.txt"), start, count)
+
+    link_fs = os.path.join(bad, "symlink.ext4")
+    write_bytes(link_fs, ext4)
+    debugfs_w(link_fs, "rm %s" % POISON_PATH)
+    debugfs_w(link_fs, "symlink %s short-target" % POISON_PATH)
+    with open(link_fs, "rb") as fh:
+        link = fh.read()
+    off, _params = find_poison(link)
+    mode = struct.unpack_from("<H", link, off)[0]
+    if (mode & 0o170000) != 0o120000:
+        raise SystemExit("symlink inode did not stick")
+    start, count = wrap_system(os.path.join(bad, "symlink.img"), link)
+    write_sidecar(os.path.join(bad, "symlink.txt"), start, count)
+
+    write_bytes(os.path.join(bad, "mbr-lba0.img"), mbr_image_sectors([(0x83, 0, 10)], 100))
+
+    raw = patch_copy(ext4)
+    off, _params = find_poison(raw)
+    flags = struct.unpack_from("<I", raw, off + 0x20)[0]
+    flags &= ~0x80000
+    struct.pack_into("<I", raw, off + 0x20, flags)
+    raw[off + 0x28:off + 0x28 + 60] = b"\x00" * 60
+    struct.pack_into("<I", raw, off + 0x28, 1024)
+    write_bytes(os.path.join(bad, "ext4-classic.img"), raw)
+
+    raw = patch_copy(ext4)
+    off, _params = find_poison(raw)
+    flags = struct.unpack_from("<I", raw, off + 0x20)[0] | 0x10000000
+    struct.pack_into("<I", raw, off + 0x20, flags)
+    write_bytes(os.path.join(bad, "ext4-inline.img"), raw)
+
+    raw = patch_copy(ext4)
+    off, _params = find_poison(raw)
+    struct.pack_into("<HHHH", raw, off + 0x28, 0xF30A, 1000, 1000, 0)
+    write_bytes(os.path.join(bad, "ext4-entries.img"), raw)
+
+    raw = patch_copy(ext4)
+    off, params = find_poison(raw)
+    bsize = params[0]
+    phys, _elen = extent_leaf(bytes(raw), off)
+    leaf = 201
+    leaf_at = leaf * bsize
+    raw[leaf_at:leaf_at + 64] = b"\x00" * 64
+    struct.pack_into("<HHHH", raw, leaf_at, 0xF30A, 1, 4, 0)
+    struct.pack_into("<IHHI", raw, leaf_at + 12, 0, 1, 0, phys)
+    struct.pack_into("<HHHH", raw, off + 0x28, 0xF30A, 2, 4, 1)
+    struct.pack_into("<IIHH", raw, off + 0x28 + 12, 0, leaf, 0, 0)
+    struct.pack_into("<IIHH", raw, off + 0x28 + 24, 1, 1024, 0, 0)
+    write_bytes(os.path.join(bad, "ext4-index.img"), raw)
+
+    write_bytes(os.path.join(bad, "ext4-short.img"), b"\x00" * 100)
+    bad_magic = bytearray(4096)
+    struct.pack_into("<H", bad_magic, 1024 + 0x38, 0x1234)
+    write_bytes(os.path.join(bad, "ext4-magic.img"), bad_magic)
 
 
 def main(argv):

@@ -44,6 +44,8 @@ int fw_script_lookup(const unsigned char *buf, size_t len,
 int fw_cmd_scriptbin(const char *path, const char *section, const char *key);
 int fw_cmd_gsl(const char *path, const char *variant, const char *out_path, int do_list);
 int fw_cmd_ext4(const char *path, uint64_t start_sec, uint64_t count_sec);
+int fw_cmd_ext4map(const char *path, uint64_t start_sec, uint64_t count_sec,
+    const char *inode_path);
 int fw_cmd_bootpkg(const char *path, int has_off, uint64_t offset);
 
 #endif

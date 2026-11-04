@@ -12,7 +12,24 @@ FWTOOL=${PF_FWTOOL:-$ROOT/out/host/fwtool}
 
 usage() {
     printf '%s\n' "usage: extract-firmware.sh SRC OUTDIR [--touch-variant NAME]" >&2
+    printf '%s\n' "Image mode (a raw image or a .gz backup) refuses a firmware hash that is not in the manifest." >&2
+    printf '%s\n' "Set PF_ALLOW_UNKNOWN_FIRMWARE=1 to keep that warning and continue. Directory mode only warns." >&2
+    printf '%s\n' "A regular file larger than 4 MiB is refused. Other inode types are refused." >&2
     exit 2
+}
+
+debugfs_quote() {
+    _dq=$1
+    _do=
+    while [ -n "$_dq" ]; do
+        _dc=${_dq%"${_dq#?}"}
+        _dq=${_dq#?}
+        case "$_dc" in
+            '\'|'"') _do=${_do}\\$_dc ;;
+            *) _do=${_do}$_dc ;;
+        esac
+    done
+    printf '"%s"' "$_do"
 }
 
 src=${1:-}
@@ -161,6 +178,7 @@ hard_read_err() {
 }
 
 from_image() {
+    image_mode=1
     img=$1
     mbr=$work/mbr.txt
     "$FWTOOL" mbr "$img" > "$mbr"
@@ -233,6 +251,19 @@ from_image() {
         printf '%s\n' "script.bin not found" >&2
         exit 1
     fi
+    require_one() {
+        if ! "$FWTOOL" ext4map "$img" "$sys_start" "$sys_size" "/vendor/modules/$1" \
+            >"$work/map.out" 2>"$work/map.err"; then
+            cat "$work/map.err" >&2
+            exit 1
+        fi
+    }
+    each_wifi require_one
+    if ! "$FWTOOL" ext4map "$img" "$sys_start" "$sys_size" \
+        "/vendor/modules/gslX680new.ko" >"$work/map.out" 2>"$work/map.err"; then
+        cat "$work/map.err" >&2
+        exit 1
+    fi
     mkdir -p "$out"
     sys_off=$(awk -v s="$sys_start" 'BEGIN { printf "%.0f\n", s * 512 }')
     _sys_dev=$img
@@ -244,10 +275,17 @@ from_image() {
         debugfs -c -R "$1" "$2"
         # mutation-anchor: extract-debugfs-c-end
     }
+    dump_request() {
+        _qpath=$2
+        # mutation-anchor: extract-debugfs-quote
+        _qpath=$(debugfs_quote "$2")
+        # mutation-anchor: extract-debugfs-quote-end
+        run_debugfs "dump $1 $_qpath" "$_sys_dev"
+    }
     dump_one() {
         _dump=$work/wifi-$1
         rm -f "$_dump"
-        if ! run_debugfs "dump /vendor/modules/$1 $_dump" "$_sys_dev" \
+        if ! dump_request "/vendor/modules/$1" "$_dump" \
             >"$work/debugfs.err" 2>&1; then
             cat "$work/debugfs.err" >&2
             exit 1
@@ -256,7 +294,7 @@ from_image() {
     }
     each_wifi dump_one
     ko=$work/gslX680new.ko
-    if ! run_debugfs "dump /vendor/modules/gslX680new.ko $ko" "$_sys_dev" \
+    if ! dump_request "/vendor/modules/gslX680new.ko" "$ko" \
         >"$work/debugfs.err" 2>&1; then
         cat "$work/debugfs.err" >&2
         exit 1
@@ -296,7 +334,18 @@ from_gz() {
 }
 
 work=$(mktemp -d)
+image_mode=0
 trap 'rm -rf "$work"' EXIT
+
+remove_one() {
+    rm -f "$out/$1"
+}
+
+remove_outputs() {
+    each_wifi remove_one
+    rm -rf "$out/silead"
+    rmdir "$out" 2>/dev/null || true
+}
 
 # mutation-anchor: extract-outdir-link
 if [ -L "$out" ]; then
@@ -323,4 +372,29 @@ else
     exit 1
 fi
 
-"$ROOT/tools/fw/check-firmware.sh" "$out"
+if [ "$image_mode" = 1 ]; then
+    ck=0
+    "$ROOT/tools/fw/check-firmware.sh" "$out" >"$work/fw-check.out" || ck=$?
+    cat "$work/fw-check.out"
+    if [ "$ck" -ne 0 ]; then
+        remove_outputs
+        exit 1
+    fi
+    # mutation-anchor: extract-unknown-hash
+    if grep -q 'unknown firmware hash' "$work/fw-check.out"; then
+        _allow=0
+        # mutation-anchor: extract-allow-unknown
+        if [ "${PF_ALLOW_UNKNOWN_FIRMWARE:-}" = 1 ]; then
+            _allow=1
+        fi
+        # mutation-anchor: extract-allow-unknown-end
+        if [ "$_allow" != 1 ]; then
+            remove_outputs
+            printf '%s\n' "unknown firmware hash" >&2
+            exit 1
+        fi
+    fi
+    # mutation-anchor: extract-unknown-hash-end
+else
+    "$ROOT/tools/fw/check-firmware.sh" "$out"
+fi
