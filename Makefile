@@ -696,7 +696,7 @@ INSTALLER_FRAME_SRCS := src/installer/main.c src/installer/screens.c src/install
 
 out/frame/pf1007-installer: $(INSTALLER_FRAME_SRCS) src/installer/screens.h src/installer/qr.h
 	@mkdir -p $(dir $@)
-	$(CC) -static $(REPRO_CFLAGS) $(REPRO_LDFLAGS) $(FRAME_TIME_CFLAGS) -std=c11 -Wall -Wextra -Werror -Os \
+	$(CC) -static $(REPRO_CFLAGS) $(REPRO_LDFLAGS) $(FRAME_TIME_CFLAGS) -std=c11 -Wall -Wextra -Werror -Wno-error=cpp -Os \
 		-D_GNU_SOURCE -DPF_TARGET_FRAME -DLV_CONF_INCLUDE_SIMPLE -I. -Iui -Iplatform \
 		-Isrc/installer -Ithird_party/lvgl \
 		-o $@ src/installer/main.c src/installer/screens.c src/installer/qr.c \

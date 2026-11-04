@@ -109,28 +109,13 @@ void pf_installer_unavailable_text(char *buf, size_t cap)
 #include <unistd.h>
 
 #ifdef PF_TARGET_FRAME
-#include "../../../third_party/lvgl/src/drivers/display/fb/lv_linux_fbdev.h"
-#include "../../../third_party/lvgl/src/drivers/evdev/lv_evdev.h"
+#include "src/drivers/display/fb/lv_linux_fbdev.h"
+#include "src/drivers/evdev/lv_evdev.h"
 #endif
 
 static char g_decision[16];
 static int g_hold_ms;
 static lv_obj_t *g_hold_btn;
-
-static void dump_labels(lv_obj_t *obj, FILE *fp)
-{
-    uint32_t i, n;
-    if (lv_obj_check_type(obj, &lv_label_class)) {
-        const char *t = lv_label_get_text(obj);
-        if (t) {
-            fprintf(fp, "%s\n", t);
-        }
-    }
-    n = lv_obj_get_child_count(obj);
-    for (i = 0; i < n; i++) {
-        dump_labels(lv_obj_get_child(obj, i), fp);
-    }
-}
 
 static void add_label(lv_obj_t *parent, const char *text, const lv_font_t *font,
     int x, int y, int w)
@@ -233,18 +218,18 @@ int pf_installer_run_consent(const char *sha_short, const char *size_text,
     next = lv_obj_create(lv_screen_active());
     lv_obj_set_size(next, 200, 80);
     lv_obj_set_pos(next, 40, 680);
-    lv_obj_add_flag(next, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_clickable(next, true);
     add_label(next, "Next", &pf_font_title_s, 20, 20, 160);
     /* Screen 2 overlays after Next. Tests drive decisions via env. */
     inst = lv_obj_create(lv_screen_active());
     lv_obj_set_size(inst, 240, 80);
     lv_obj_set_pos(inst, 40, 900);
-    lv_obj_add_flag(inst, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_clickable(inst, true);
     add_label(inst, "Install", &pf_font_title_s, 20, 20, 200);
     nn = lv_obj_create(lv_screen_active());
     lv_obj_set_size(nn, 240, 80);
     lv_obj_set_pos(nn, 300, 900);
-    lv_obj_add_flag(nn, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_clickable(nn, true);
     add_label(nn, "Not now", &pf_font_title_s, 20, 20, 200);
     lv_obj_add_event_cb(nn, on_notnow, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(inst, on_install_press, LV_EVENT_PRESSED, NULL);
