@@ -14,16 +14,16 @@ ref_path = root / "image/kernel/linux-AM.config"
 built_path = root / "out/build/linux/.config"
 text = frag_path.read_text().splitlines()
 silead = [ln for ln in text if ln.startswith("CONFIG_TOUCHSCREEN_SILEAD=") or ln.startswith("# CONFIG_TOUCHSCREEN_SILEAD ")]
-if silead != ["CONFIG_TOUCHSCREEN_SILEAD=y"]:
+if silead != ["CONFIG_TOUCHSCREEN_SILEAD=m"]:
     sys.exit("fragment SILEAD lines: %r" % (silead,))
 rewritten = []
 for ln in text:
-    if ln == "CONFIG_TOUCHSCREEN_SILEAD=y":
-        rewritten.append("CONFIG_TOUCHSCREEN_SILEAD=m")
+    if ln == "CONFIG_TOUCHSCREEN_SILEAD=m":
+        rewritten.append("CONFIG_TOUCHSCREEN_SILEAD=y")
     else:
         rewritten.append(ln)
-if "CONFIG_TOUCHSCREEN_SILEAD=y" in rewritten or rewritten.count("CONFIG_TOUCHSCREEN_SILEAD=m") != 1:
-    sys.exit("PF_SILEAD=m rewrite did not yield a single =m line")
+if "CONFIG_TOUCHSCREEN_SILEAD=m" in rewritten or rewritten.count("CONFIG_TOUCHSCREEN_SILEAD=y") != 1:
+    sys.exit("PF_SILEAD=y rewrite did not yield a single =y line")
 
 def parse(path):
     d = {}
@@ -58,7 +58,7 @@ if not built_path.is_file():
     sys.exit("built config missing: %s" % built_path)
 ref = parse(ref_path)
 got = parse(built_path)
-silead_mode = os.environ.get("PF_SILEAD", "y")
+silead_mode = os.environ.get("PF_SILEAD", "m")
 bad = []
 tool = []
 for k in sorted(set(ref) | set(got)):

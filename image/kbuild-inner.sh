@@ -34,7 +34,15 @@ if [ ! -x "$O/usr/gen_init_cpio" ]; then
 fi
 cp -f "$O/arch/arm/boot/zImage" /src/out/image/zImage
 cp -f "$O/arch/arm/boot/dts/allwinner/sun8i-a33-pf1007-blindAM.dtb" /src/out/image/
+cp -f "$O/arch/arm/boot/dts/allwinner/sun8i-a33-pf1007-installer-ro.dtb" /src/out/image/
 cp -f "$O/arch/arm/boot/dts/allwinner/sun8i-a33-pf1007-emmcE.dtb" /src/out/image/
+PF_SILEAD=${PF_SILEAD:-m}
+if [ "$PF_SILEAD" = m ]; then
+    make -C "$KSRC" O="$O" -j"$(nproc)" KCFLAGS="$KCFLAGS" \
+        drivers/input/touchscreen/silead.ko
+    mkdir -p /src/out/image/modules
+    cp -f "$O/drivers/input/touchscreen/silead.ko" /src/out/image/modules/silead.ko
+fi
 ln -sfn ../../src/linux "$O/source"
 test -x "$O/usr/gen_init_cpio"
 echo "kernel outputs ready"

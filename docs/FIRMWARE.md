@@ -109,7 +109,10 @@ the checksum field replaced by the stamp `0x5F0A6C39`. mtools and mcopy are
 not used.
 
 `fwtool` is a host and frame-static binary for the extract tool and the
-installer. It is not in the release initramfs until issue 63.
+installer. The installer packs it in the initramfs. Image mode of
+`extract-firmware.sh` still turns an unknown hash into a hard error unless
+`PF_ALLOW_UNKNOWN_FIRMWARE=1`. The installer calls `check-firmware.sh` as-is
+(warn, exit 0) and continues.
 
 ## Checks
 

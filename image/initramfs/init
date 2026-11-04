@@ -67,7 +67,12 @@ fi
 # config + photo cache. If it is missing, /tmp is used (RAM only, settings lost at power-off). pf1007-ui is restarted if it exits.
 # SD (pf_standalone): early device build. /usr/lib/pf1007/pf-standalone.sh does F1-F12 (users, /data + /config,
 # devices, Wi-Fi with wpa_supplicant + reapply watcher + root wpa_cli -a DHCP, non-root UI supervisor). Log: /tmp/sd.log
-grep -q pf_standalone /proc/cmdline && /usr/lib/pf1007/pf-standalone.sh &
+# First-boot installer: only when pf_firstboot= is set. Skips pf-standalone (no Wi-Fi).
+if grep -q pf_firstboot= /proc/cmdline; then
+  /usr/lib/pf1007/pf-firstboot.sh
+elif grep -q pf_standalone /proc/cmdline; then
+  /usr/lib/pf1007/pf-standalone.sh &
+fi
 # Group 1: userspace reached (1 long 2 s OFF)
 grep -q pf_standalone /proc/cmdline || { bl 0; sleep 2; bl 1; sleep 3; }
 # wait up to 8 s for UDC

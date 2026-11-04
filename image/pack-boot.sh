@@ -29,6 +29,7 @@ fi
 BIN=$ROOT/out/image
 OUT=$PF_GEN_OUT
 for f in zImage sun8i-a33-pf1007-blindAM.dtb \
+    sun8i-a33-pf1007-installer-ro.dtb \
     u-boot-sunxi-with-spl.bin fel-sdboot.sunxi; do
     if [ ! -f "$BIN/$f" ]; then
         echo "missing $BIN/$f" >&2
@@ -68,6 +69,9 @@ image_docker mkimage -A arm -O linux -T script -C none -n pf1007-sd \
     -d image/boot/boot.cmd "$PF_GEN_REL/p1/boot.scr"
 cp -f "$BIN/zImage" "$OUT/p1/zImage"
 cp -f "$BIN/sun8i-a33-pf1007-blindAM.dtb" "$OUT/p1/sun8i-a33-pf1007-blindAM.dtb"
+cp -f "$BIN/sun8i-a33-pf1007-installer-ro.dtb" "$OUT/p1/sun8i-a33-pf1007-installer-ro.dtb"
+mkdir -p "$OUT/p1/firstboot"
+printf '1\n' > "$OUT/p1/firstboot/.present"
 cp -f "$OUT/uInitrd" "$OUT/p1/uInitrd"
 cp -f "$BIN/fel-sdboot.sunxi" "$OUT/p1/pfboot/fel-sdboot.sunxi"
 cp -f "$BIN/u-boot-sunxi-with-spl.bin" "$OUT/p1/pfboot/u-boot-sunxi-with-spl.bin"

@@ -35,22 +35,23 @@ if [ -f "$built" ] && [ "$(cat "$built")" = "$build_stamp" ] \
     && [ -f "$ROOT/out/image/zImage" ] \
     && [ -f "$ROOT/out/image/sun8i-a33-pf1007-blindAM.dtb" ] \
     && [ -f "$ROOT/out/image/sun8i-a33-pf1007-emmcE.dtb" ] \
+    && [ -f "$ROOT/out/image/sun8i-a33-pf1007-installer-ro.dtb" ] \
     && [ -x "$ROOT/out/build/linux/usr/gen_init_cpio" ]; then
     PF_CHECK_BUILT_CONFIG=1 "$ROOT/tests/check_image_kernel_config.sh"
     exit 0
 fi
 
 cp -f "$ROOT/image/kernel/pf1007.config" "$ROOT/out/build/pf1007.fragment"
-if [ "$PF_SILEAD" = m ]; then
-    grep -q '^CONFIG_TOUCHSCREEN_SILEAD=y$' "$ROOT/out/build/pf1007.fragment"
-    sed -i 's/^CONFIG_TOUCHSCREEN_SILEAD=y$/CONFIG_TOUCHSCREEN_SILEAD=m/' \
-        "$ROOT/out/build/pf1007.fragment"
+if [ "$PF_SILEAD" = y ]; then
     grep -q '^CONFIG_TOUCHSCREEN_SILEAD=m$' "$ROOT/out/build/pf1007.fragment"
-else
+    sed -i 's/^CONFIG_TOUCHSCREEN_SILEAD=m$/CONFIG_TOUCHSCREEN_SILEAD=y/' \
+        "$ROOT/out/build/pf1007.fragment"
     grep -q '^CONFIG_TOUCHSCREEN_SILEAD=y$' "$ROOT/out/build/pf1007.fragment"
+else
+    grep -q '^CONFIG_TOUCHSCREEN_SILEAD=m$' "$ROOT/out/build/pf1007.fragment"
 fi
 # The committed fragment is unchanged.
-grep -q '^CONFIG_TOUCHSCREEN_SILEAD=y$' "$ROOT/image/kernel/pf1007.config"
+grep -q '^CONFIG_TOUCHSCREEN_SILEAD=m$' "$ROOT/image/kernel/pf1007.config"
 
 rm -f "$built"
 image_docker sh image/kbuild-inner.sh

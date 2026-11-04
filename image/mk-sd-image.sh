@@ -1,6 +1,7 @@
 #!/bin/sh
 # Build a regular-file SD image: MBR label-id 0x50f10071, SPL at 8 KiB,
-# p1 1-65 MiB ext2 PFBOOT, p2 65-1089 MiB ext4 PFDATA.
+# p1 1-65 MiB ext2 PFBOOT, p2 65-1089 MiB ext4 PFDATA,
+# p4 1089-1121 MiB FAT16 PFREPORT. First boot adds p3.
 # Refuses /dev paths and block or character devices. Does not use losetup.
 set -eu
 
@@ -74,14 +75,19 @@ if [ "${1:-}" = "--inner" ]; then
     mke2fs -q -t ext4 -b 4096 -L PFDATA -E root_owner=0:0 \
         -O ^orphan_file,^metadata_csum_seed \
         -d "/src/$rel_gen/sd-p2" "$work/p2.img" 1024M
+    [ -f "/src/$rel_gen/p4.fat" ]
     MB=1048576
     rm -f "$img"
-    truncate -s $((1089 * MB)) "$img"
-    printf 'label: dos\nlabel-id: 0x50f10071\nstart=2048, size=131072, type=83, bootable\nstart=133120, size=2097152, type=83\n' \
+    truncate -s $((1121 * MB)) "$img"
+    printf '%s\n' 'label: dos' 'label-id: 0x50f10071' 'unit: sectors' \
+        'img1 : start=2048, size=131072, type=83, bootable' \
+        'img2 : start=133120, size=2097152, type=83' \
+        'img4 : start=2230272, size=65536, type=e' \
         | sfdisk -q "$img"
     dd if="$ub" of="$img" bs=1024 seek=8 conv=notrunc status=none
     dd if="$work/p1.img" of="$img" bs="$MB" seek=1 conv=notrunc,sparse status=none
     dd if="$work/p2.img" of="$img" bs="$MB" seek=65 conv=notrunc,sparse status=none
+    dd if="/src/$rel_gen/p4.fat" of="$img" bs="$MB" seek=1089 conv=notrunc,sparse status=none
     ubs=$(stat -c%s "$ub")
     if [ $((8192 + ubs)) -ge "$MB" ]; then
         echo "SPL reaches partition 1" >&2
@@ -93,6 +99,8 @@ if [ "${1:-}" = "--inner" ]; then
     cmp "$work/p1.got" "$work/p1.img"
     dd if="$img" bs="$MB" skip=65 count=1024 status=none > "$work/p2.got"
     cmp "$work/p2.got" "$work/p2.img"
+    dd if="$img" bs="$MB" skip=1089 count=32 status=none > "$work/p4.got"
+    cmp "$work/p4.got" "/src/$rel_gen/p4.fat"
     sfdisk -d "$img"
     rm -rf "$work"
     echo "sd image $img"
@@ -255,6 +263,15 @@ rm -rf "$p2"
 mkdir -p "$p2/config" "$p2/photos" "$p2/log"
 printf 'setup_done=1\n' > "$p2/config/prefs.txt"
 printf '/data/photos\n' > "$p2/config/photo_dir"
+if [ ! -x "$ROOT/out/host/mkfat16" ]; then
+    mkdir -p "$ROOT/out/host"
+    cc -std=c11 -Wall -Wextra -Werror -O2 -o "$ROOT/out/host/mkfat16" \
+        "$ROOT/tools/fw/mkfat16.c"
+fi
+"$ROOT/out/host/mkfat16" format "$PF_GEN_OUT/p4.fat" $((32 * 1048576))
+note=$PF_GEN_OUT/p4-note.txt
+printf 'PF1007 report will appear here after first boot.\n' > "$note"
+"$ROOT/out/host/mkfat16" put "$PF_GEN_OUT/p4.fat" "$note" README.TXT
 image_docker sh image/mk-sd-image.sh --inner "$rel"
 echo "image-sd ok"
 if [ "$PF_DEV_CONSOLE" = 1 ]; then

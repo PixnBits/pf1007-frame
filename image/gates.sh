@@ -274,7 +274,7 @@ image_cpio_forbidden_lines() {
     grep -E '\.fw|aic_userconfig|fmacfw|/silead/|/fw/|driver_fw/fw|third_party/aic8800' \
         "$_cpio_list" > "$_cpio_tmp" || true
     grep -E '8800|\.ko(\.[a-z0-9]+)?( |$)' "$_cpio_list" | grep -v -E \
-        '^file /lib/modules/aic8800_(bsp|fdrv)\.ko ([^ ]*/)?modules/aic8800_(bsp|fdrv)\.ko 644 0 0$' \
+        '^file /lib/modules/(aic8800_(bsp|fdrv)|silead)\.ko ([^ ]*/)?modules/(aic8800_(bsp|fdrv)|silead)\.ko 644 0 0$' \
         >> "$_cpio_tmp" || true
     if [ -s "$_cpio_tmp" ]; then
         cat "$_cpio_tmp" >&2
