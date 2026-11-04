@@ -5,10 +5,14 @@
 #include <string.h>
 #include <unistd.h>
 
-/* DOS MBR and extended boot records. Logical starts are relative to the
- * current EBR. The next EBR start is relative to the extended partition base.
- * A partition whose start is inside the image and whose end is past EOF is
- * clamped to the image. A start at or past EOF is refused.
+/* DOS MBR and extended boot records. The extended entry only locates EBRs.
+ * The next EBR is extended_start + relative start. A logical start is
+ * EBR_LBA + relative start. Data ranges are non-extended primaries, logicals,
+ * and each EBR's one sector. Those must be pairwise disjoint. Logicals are
+ * not required to lie inside the extended entry's declared size. A primary
+ * may sit inside that declared range. A partition whose start is inside the
+ * image and whose end is past EOF is clamped to the image. A start at or
+ * past EOF is refused. MBR_SEEN_MAX caps the chain and therefore the logicals.
  */
 #define MBR_SEEN_MAX 64
 
@@ -102,7 +106,7 @@ static int bound_part(uint32_t start, uint32_t count, uint64_t sectors,
 
 static int add_part(FwPart *parts, int *n, int cap, int number,
     uint32_t start, uint32_t count, unsigned type, int clamped, int logical,
-    uint32_t ext_base, uint32_t ext_count)
+    int kind)
 {
     int i;
 
@@ -110,16 +114,30 @@ static int add_part(FwPart *parts, int *n, int cap, int number,
         fprintf(stderr, "too many partitions\n");
         return -1;
     }
-    if (logical) {
-        uint64_t end, ext_end;
-        if (fw_add_u64(start, count, &end) != 0
-            || fw_add_u64(ext_base, ext_count, &ext_end) != 0
-            || (uint64_t)start < ext_base || end > ext_end) {
-            fprintf(stderr, "partition overlap\n");
-            return -1;
+    if (kind != FW_KIND_EXT) {
+        // # mutation-anchor: mbr-data-overlap
+        if (kind == FW_KIND_DATA) {
+            for (i = 0; i < *n; i++) {
+                if (parts[i].kind != FW_KIND_DATA) {
+                    continue;
+                }
+                if (ranges_overlap(start, count, parts[i].start, parts[i].count)) {
+                    fprintf(stderr, "partition overlap\n");
+                    return -1;
+                }
+            }
         }
+        // # mutation-anchor: mbr-data-overlap-end
+        // # mutation-anchor: mbr-ebr-overlap
         for (i = 0; i < *n; i++) {
-            if (!parts[i].logical) {
+            int hit = 0;
+            if (kind == FW_KIND_EBR && parts[i].kind != FW_KIND_EXT) {
+                hit = 1;
+            }
+            if (kind == FW_KIND_DATA && parts[i].kind == FW_KIND_EBR) {
+                hit = 1;
+            }
+            if (!hit) {
                 continue;
             }
             if (ranges_overlap(start, count, parts[i].start, parts[i].count)) {
@@ -127,16 +145,7 @@ static int add_part(FwPart *parts, int *n, int cap, int number,
                 return -1;
             }
         }
-    } else {
-        for (i = 0; i < *n; i++) {
-            if (parts[i].logical) {
-                continue;
-            }
-            if (ranges_overlap(start, count, parts[i].start, parts[i].count)) {
-                fprintf(stderr, "partition overlap\n");
-                return -1;
-            }
-        }
+        // # mutation-anchor: mbr-ebr-overlap-end
     }
     parts[*n].start = start;
     parts[*n].count = count;
@@ -144,6 +153,7 @@ static int add_part(FwPart *parts, int *n, int cap, int number,
     parts[*n].clamped = clamped;
     parts[*n].number = number;
     parts[*n].logical = logical;
+    parts[*n].kind = kind;
     (*n)++;
     return 0;
 }
@@ -200,7 +210,8 @@ int fw_mbr_scan(const char *path, FwPart *parts, int cap, int *nparts, uint64_t 
             close(fd);
             return -1;
         }
-        if (add_part(parts, &n, cap, i + 1, start, used, type, clamped, 0, 0, 0) != 0) {
+        if (add_part(parts, &n, cap, i + 1, start, used, type, clamped, 0,
+                is_extended(type) ? FW_KIND_EXT : FW_KIND_DATA) != 0) {
             close(fd);
             return -1;
         }
@@ -226,24 +237,41 @@ int fw_mbr_scan(const char *path, FwPart *parts, int cap, int *nparts, uint64_t 
         unsigned ltype, ntype;
         int s;
         int clamped = 0;
+        int repeated = 0;
+        int nlogical = 0;
         uint64_t logical;
         uint64_t next;
         uint64_t ext_end;
 
-        if (nseen >= MBR_SEEN_MAX) {
-            fprintf(stderr, "extended chain too long\n");
-            close(fd);
-            return -1;
+        for (s = 0; s < n; s++) {
+            if (parts[s].logical) {
+                nlogical++;
+            }
         }
         for (s = 0; s < nseen; s++) {
             if (seen[s] == ebr) {
+                repeated = 1;
+            }
+        }
+        if (nseen >= MBR_SEEN_MAX || nlogical >= MBR_SEEN_MAX || repeated) {
+            int refused = 0;
+            // # mutation-anchor: mbr-ebr-chain
+            if (repeated) {
                 fprintf(stderr, "extended chain loop\n");
+            } else {
+                fprintf(stderr, "extended chain too long\n");
+            }
+            refused = 1;
+            // # mutation-anchor: mbr-ebr-chain-end
+            if (refused) {
                 close(fd);
                 return -1;
             }
+            break;
         }
         seen[nseen++] = ebr;
-        if (fw_add_u64(ext_base, ext_size, &ext_end) != 0
+        if (ebr > UINT32_MAX
+            || fw_add_u64(ext_base, ext_size, &ext_end) != 0
             || ebr < ext_base || ebr >= ext_end) {
             fprintf(stderr, "EBR outside extended partition\n");
             close(fd);
@@ -266,6 +294,10 @@ int fw_mbr_scan(const char *path, FwPart *parts, int cap, int *nparts, uint64_t 
                 return -1;
             }
         }
+        if (add_part(parts, &n, cap, 0, (uint32_t)ebr, 1, 0, 0, 0, FW_KIND_EBR) != 0) {
+            close(fd);
+            return -1;
+        }
         if (entry_at(sec, 0, &lstart, &lcount, &ltype) != 0
             || entry_at(sec, 1, &nstart, &ncount, &ntype) != 0) {
             close(fd);
@@ -282,7 +314,7 @@ int fw_mbr_scan(const char *path, FwPart *parts, int cap, int *nparts, uint64_t 
                 return -1;
             }
             if (add_part(parts, &n, cap, 5 + (nseen - 1), (uint32_t)logical, used,
-                    ltype, clamped, 1, ext_base, ext_size) != 0) {
+                    ltype, clamped, 1, FW_KIND_DATA) != 0) {
                 close(fd);
                 return -1;
             }
@@ -318,6 +350,9 @@ int fw_cmd_mbr(const char *path)
         return 1;
     }
     for (i = 0; i < n; i++) {
+        if (parts[i].kind == FW_KIND_EBR) {
+            continue;
+        }
         if (parts[i].clamped) {
             printf("p%d %" PRIu32 " %" PRIu32 " %02x clamped\n",
                 parts[i].number, parts[i].start, parts[i].count, parts[i].type);

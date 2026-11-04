@@ -268,6 +268,12 @@ refuse() {
 }
 
 refuse "partition start past EOF" "$fix/bad/mbr-start-past.img" "partition exceeds image"
+refuse "two logicals overlap" "$fix/bad/mbr-logical-overlap.img" "partition overlap"
+refuse "logical overlaps primary" "$fix/bad/mbr-logical-primary.img" "partition overlap"
+refuse "logical overlaps EBR" "$fix/bad/mbr-logical-ebr.img" "partition overlap"
+refuse "extended chain loop" "$fix/bad/mbr-loop.img" "extended chain loop"
+refuse "extended chain too long" "$fix/bad/mbr-chain-long.img" "extended chain too long"
+refuse "boot overlaps logical" "$fix/bad/boot-overlap-logical.img" "overlaps partition"
 refuse "truncated system" "$fix/bad/trunc-system.img" "past end of image"
 refuse "ext4 larger than partition" "$fix/bad/ext4-oversize.img" "ext4 exceeds partition"
 refuse "other ext4 label" "$fix/bad/label-other.img" "no ext4 volume named system"

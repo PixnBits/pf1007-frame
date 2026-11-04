@@ -10,7 +10,9 @@
  * platform, uboot_start_address. script.bin is the tail from uboot_length
  * to length. The script header parsed here has no byte length, so the tail
  * is not trimmed. The default location is eMMC sector 38192. This command
- * does not scan for the magic.
+ * does not scan for the magic. The package must not overlap a data range
+ * (a non-extended primary, a logical, or an EBR sector). The extended
+ * container is not a data range.
  */
 #define BOOT_STAMP 0x5F0A6C39u
 #define BOOT_DEFAULT_OFF (38192ull * 512ull)
@@ -150,6 +152,9 @@ int fw_cmd_bootpkg(const char *path, int has_off, uint64_t offset)
         uint64_t part_off = 0;
         uint64_t part_bytes = 0;
         uint64_t part_end = 0;
+        if (parts[i].kind == FW_KIND_EXT) {
+            continue;
+        }
         if (fw_mul_u64(parts[i].start, 512, &part_off) != 0
             || fw_mul_u64(parts[i].count, 512, &part_bytes) != 0
             || fw_add_u64(part_off, part_bytes, &part_end) != 0) {

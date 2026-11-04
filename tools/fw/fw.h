@@ -11,7 +11,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define FW_PART_MAX 72
+/* 4 primaries + one logical and one EBR sector per chain step. */
+#define FW_PART_MAX 136
+#define FW_KIND_DATA 0
+#define FW_KIND_EXT 1
+#define FW_KIND_EBR 2
 
 typedef struct {
     uint32_t start;
@@ -20,6 +24,7 @@ typedef struct {
     int clamped;
     int number;
     int logical;
+    int kind;
 } FwPart;
 
 int fw_u16(const unsigned char *p, size_t n, size_t off, uint16_t *out);

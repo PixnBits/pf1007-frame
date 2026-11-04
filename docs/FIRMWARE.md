@@ -53,6 +53,17 @@ whose end is past the end of the file is clamped to the image and noted.
 A partition that starts at or past the end of the file is refused, and so is
 a needed read that would pass the end of the image or leave its own partition.
 
+The extended entry only locates extended boot records. Its declared size is
+not a data range. Overlap is between data ranges: a primary that is not
+extended, a logical partition, and the single sector of each extended boot
+record. Those ranges must not overlap each other. A logical may start or end
+past the extended entry's declared size. A primary may sit inside that
+declared range. The next boot record is at the extended start plus the link's
+relative start. A logical starts at its boot record's LBA plus that entry's
+relative start. A repeated boot-record LBA is refused, and so is a chain
+longer than the logical cap. The boot package must not overlap a data range.
+Sitting inside the extended container is not an overlap.
+
 The system volume is the ext4 filesystem whose superblock label is `system`.
 `fwtool ext4` reads that superblock at byte 1024 of the partition and refuses
 a filesystem larger than the clamped partition. `debugfs -c -R` then opens

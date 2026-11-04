@@ -777,5 +777,20 @@ sed -i '/# mutation-anchor: extract-debugfs-offset$/,/# mutation-anchor: extract
     "$work/tools/dev/extract-firmware.sh"
 run_fw extract-debugfs-offset "$work" test_dev_extract.sh
 
+work=$(restore_work)
+sed -i '/# mutation-anchor: mbr-data-overlap$/,/# mutation-anchor: mbr-data-overlap-end$/d' \
+    "$work/tools/fw/mbr.c"
+run_fw mbr-data-overlap "$work" test_fwtool.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: mbr-ebr-overlap$/,/# mutation-anchor: mbr-ebr-overlap-end$/d' \
+    "$work/tools/fw/mbr.c"
+run_fw mbr-ebr-overlap "$work" test_fwtool.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: mbr-ebr-chain$/,/# mutation-anchor: mbr-ebr-chain-end$/d' \
+    "$work/tools/fw/mbr.c"
+run_fw mbr-ebr-chain "$work" test_fwtool.sh
+
 rm -f "$snap"
 exit "$survived"

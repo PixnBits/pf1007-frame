@@ -574,6 +574,7 @@ def write_bounds_fixtures(outdir, script, ext4, disk, p7_start):
     align0 = make_bootpkg(script, 0, 0x200, 0x100)
     # align 0 is rejected before the length modulo. Checksum still matches the bytes.
     fix_boot_mbr(os.path.join(bad, "boot-align0.img"), align0)
+    write_layout_fixtures(outdir, script, ext4)
 
 
 def mbr_image_sectors(parts, sectors):
@@ -595,6 +596,255 @@ def fix_boot_mbr(path, pkg, bad_sum=False):
     struct.pack_into("<I", data, 12, csum)
     with open(path, "wb") as fh:
         fh.write(data)
+
+
+def ebr_sector(logical_type, logical_rel, logical_size, link_rel, link_size):
+    """One EBR. Entry 0 is the logical. Entry 1 links the next EBR, or is empty."""
+    sec = bytearray(512)
+    if logical_size:
+        put_ent(sec, 0, logical_type, logical_rel, logical_size)
+    if link_size:
+        put_ent(sec, 1, 0x05, link_rel, link_size)
+    else:
+        sec[510] = 0x55
+        sec[511] = 0xAA
+    return bytes(sec)
+
+
+def chain_ebr_chunks(ext_base, logicals):
+    """EBRs at ext_base, +1, +2, ... logicals are (abs_start, size, type).
+
+    The link's relative start is the next EBR's offset from ext_base. Its size
+    is the next logical's size. The last link is empty. Logical start is
+    EBR_LBA + relative start.
+    """
+    chunks = []
+    n = len(logicals)
+    for i, (abs_start, size, typ) in enumerate(logicals):
+        lba = ext_base + i
+        rel = abs_start - lba
+        if rel < 0:
+            raise SystemExit("logical starts before its EBR")
+        if i + 1 < n:
+            link_rel = i + 1
+            link_size = logicals[i + 1][1]
+        else:
+            link_rel = 0
+            link_size = 0
+        chunks.append((lba * 512, ebr_sector(typ, rel, size, link_rel, link_size)))
+    return chunks
+
+
+def build_chain_long():
+    """65th EBR visit. Records sit at sectors 1..64 and each link steps forward."""
+    sectors = 128
+    disk = bytearray(sectors * 512)
+    mbr = bytearray(512)
+    put_ent(mbr, 0, 0x05, 1, 100)
+    disk[0:512] = mbr
+    for k in range(1, 65):
+        ebr = bytearray(512)
+        put_ent(ebr, 1, 0x05, k, 1)
+        disk[k * 512:(k + 1) * 512] = ebr
+    return bytes(disk)
+
+
+def build_chain_cycle():
+    """EBR at 32 links to 48, and that record links back to 32."""
+    sectors = 128
+    disk = bytearray(sectors * 512)
+    mbr = bytearray(512)
+    put_ent(mbr, 0, 0x05, 32, 64)
+    disk[0:512] = mbr
+    disk[32 * 512:33 * 512] = ebr_sector(0x83, 8, 4, 16, 4)
+    disk[48 * 512:49 * 512] = ebr_sector(0x83, 8, 4, 0, 4)
+    return bytes(disk)
+
+
+def build_ebr_extra():
+    sectors = 64
+    disk = bytearray(sectors * 512)
+    mbr = bytearray(512)
+    put_ent(mbr, 0, 0x05, 16, 32)
+    disk[0:512] = mbr
+    ebr = bytearray(ebr_sector(0x83, 4, 4, 0, 0))
+    put_ent(ebr, 2, 0x83, 1, 1)
+    disk[16 * 512:17 * 512] = ebr
+    return bytes(disk)
+
+
+def build_ebr_data_link():
+    sectors = 64
+    disk = bytearray(sectors * 512)
+    mbr = bytearray(512)
+    put_ent(mbr, 0, 0x05, 16, 32)
+    disk[0:512] = mbr
+    disk[16 * 512:17 * 512] = ebr_sector(0x83, 4, 4, 0, 0)
+    ebr = bytearray(disk[16 * 512:17 * 512])
+    put_ent(ebr, 1, 0x83, 8, 4)
+    disk[16 * 512:17 * 512] = ebr
+    return bytes(disk)
+
+
+def build_ebr_bad_sig():
+    sectors = 64
+    disk = bytearray(sectors * 512)
+    mbr = bytearray(512)
+    put_ent(mbr, 0, 0x05, 16, 32)
+    disk[0:512] = mbr
+    disk[16 * 512:17 * 512] = ebr_sector(0x83, 4, 4, 8, 4)
+    return bytes(disk)
+
+
+def build_logical_overlap():
+    """Two logicals, 40+20 and 50+10, share sectors."""
+    sectors = 128
+    disk = bytearray(sectors * 512)
+    mbr = bytearray(512)
+    put_ent(mbr, 0, 0x05, 10, 100)
+    disk[0:512] = mbr
+    disk[10 * 512:11 * 512] = ebr_sector(0x83, 30, 20, 1, 10)
+    disk[11 * 512:12 * 512] = ebr_sector(0x83, 39, 10, 0, 0)
+    return bytes(disk)
+
+
+def build_logical_primary():
+    """Primary 40+20 sits inside the extended range and meets logical 50+10."""
+    sectors = 128
+    disk = bytearray(sectors * 512)
+    mbr = bytearray(512)
+    put_ent(mbr, 0, 0x05, 10, 100)
+    put_ent(mbr, 1, 0x83, 40, 20)
+    disk[0:512] = mbr
+    disk[10 * 512:11 * 512] = ebr_sector(0x83, 40, 10, 0, 0)
+    return bytes(disk)
+
+
+def build_logical_ebr():
+    """Logical relative start 0 occupies its own EBR sector."""
+    sectors = 80
+    disk = bytearray(sectors * 512)
+    mbr = bytearray(512)
+    put_ent(mbr, 0, 0x05, 10, 50)
+    disk[0:512] = mbr
+    disk[10 * 512:11 * 512] = ebr_sector(0x83, 0, 8, 0, 0)
+    return bytes(disk)
+
+
+def build_legacy_shape(script):
+    """Small table with the same shape as a legacy extended layout.
+
+    Extended entry at sector 1, size 30 (covers 1..31). EBRs at 1 and 2.
+    FAT primary and a one-sector boot package sit inside that range. One
+    logical sits past the declared end. The following primary runs past EOF.
+    """
+    sectors = 50
+    ext_base = 1
+    ext_size = 30
+    fat_start = 8
+    fat_size = 4
+    log_a = 20
+    log_a_size = 4
+    log_b = 40
+    log_b_size = 4
+    p0 = 44
+    claim = 100
+    boot_sec = 16
+    pkg = make_bootpkg(script, 0x100, 0x200, 0x100)
+    if len(pkg) != 512:
+        raise SystemExit("legacy boot package is not one sector")
+    disk = bytearray(sectors * 512)
+    mbr = bytearray(512)
+    put_ent(mbr, 0, 0x0B, p0, claim)
+    put_ent(mbr, 1, 0x06, fat_start, fat_size)
+    put_ent(mbr, 2, 0x05, ext_base, ext_size)
+    disk[0:512] = mbr
+    for off, blob in chain_ebr_chunks(ext_base, [
+        (log_a, log_a_size, 0x83),
+        (log_b, log_b_size, 0x83),
+    ]):
+        disk[off:off + len(blob)] = blob
+    disk[boot_sec * 512:boot_sec * 512 + len(pkg)] = pkg
+    expect = "\n".join([
+        "p1 %d %d 0b clamped" % (p0, sectors - p0),
+        "p2 %d %d 06" % (fat_start, fat_size),
+        "p3 %d %d 05" % (ext_base, ext_size),
+        "p5 %d %d 83" % (log_a, log_a_size),
+        "p6 %d %d 83" % (log_b, log_b_size),
+    ]) + "\n"
+    return bytes(disk), expect, boot_sec * 512
+
+
+def build_boot_overlap_ebr(script):
+    """Package at sector 15 covers the EBR at sector 16. Checksum is not reached."""
+    pkg = bytearray(make_bootpkg(script, 0x200, 0x400, 0x200))
+    sectors = 48
+    disk = bytearray(sectors * 512)
+    mbr = bytearray(512)
+    put_ent(mbr, 0, 0x05, 16, 20)
+    disk[0:512] = mbr
+    disk[15 * 512:15 * 512 + len(pkg)] = pkg
+    disk[16 * 512:17 * 512] = ebr_sector(0x83, 4, 4, 0, 0)
+    return bytes(disk), 15 * 512
+
+
+def write_boot_overlap_logical(path, ext4, script):
+    """System ext4 plus a logical that covers the default boot-package sector."""
+    pkg = make_bootpkg(script, 0x4000, 0x4000, 0x2000)
+    pkg_sectors = len(pkg) // 512
+    sys_start = 64
+    sys_sectors = len(ext4) // 512
+    ext_base = sys_start + sys_sectors + 16
+    if ext_base >= BOOT_SEC:
+        raise SystemExit("extended base covers the boot package")
+    logical_size = pkg_sectors
+    rel = BOOT_SEC - ext_base
+    ext_size = (BOOT_SEC + logical_size) - ext_base
+    end = BOOT_SEC + logical_size
+    mbr = mbr_bytes([
+        (0x83, sys_start, sys_sectors),
+        (0x05, ext_base, ext_size),
+    ])
+    ebr = ebr_sector(0x83, rel, logical_size, 0, 0)
+    write_at(path, end * 512, [
+        (0, mbr),
+        (sys_start * 512, ext4),
+        (ext_base * 512, ebr),
+        (BOOT_SEC * 512, pkg),
+    ])
+
+
+def write_layout_fixtures(outdir, script, ext4):
+    bad = os.path.join(outdir, "bad")
+    with open(os.path.join(bad, "mbr-chain-long.img"), "wb") as fh:
+        fh.write(build_chain_long())
+    with open(os.path.join(bad, "mbr-chain-cycle.img"), "wb") as fh:
+        fh.write(build_chain_cycle())
+    with open(os.path.join(bad, "mbr-ebr-extra.img"), "wb") as fh:
+        fh.write(build_ebr_extra())
+    with open(os.path.join(bad, "mbr-ebr-data-link.img"), "wb") as fh:
+        fh.write(build_ebr_data_link())
+    with open(os.path.join(bad, "mbr-ebr-bad-sig.img"), "wb") as fh:
+        fh.write(build_ebr_bad_sig())
+    with open(os.path.join(bad, "mbr-logical-overlap.img"), "wb") as fh:
+        fh.write(build_logical_overlap())
+    with open(os.path.join(bad, "mbr-logical-primary.img"), "wb") as fh:
+        fh.write(build_logical_primary())
+    with open(os.path.join(bad, "mbr-logical-ebr.img"), "wb") as fh:
+        fh.write(build_logical_ebr())
+    shape, expect, boot_off = build_legacy_shape(script)
+    with open(os.path.join(outdir, "legacy-shape.img"), "wb") as fh:
+        fh.write(shape)
+    with open(os.path.join(outdir, "legacy-mbr-expect.txt"), "w", encoding="ascii") as fh:
+        fh.write(expect)
+    with open(os.path.join(outdir, "legacy-boot.txt"), "w", encoding="ascii") as fh:
+        fh.write("%d\n" % boot_off)
+    ebr_pkg, ebr_off = build_boot_overlap_ebr(script)
+    with open(os.path.join(bad, "boot-overlap-ebr.img"), "wb") as fh:
+        fh.write(ebr_pkg)
+    with open(os.path.join(bad, "boot-overlap-ebr.txt"), "w", encoding="ascii") as fh:
+        fh.write("%d\n" % ebr_off)
+    write_boot_overlap_logical(os.path.join(bad, "boot-overlap-logical.img"), ext4, script)
 
 
 def place_system_boot(path, ext4, boot_off, boot, extra_parts, size):
@@ -627,31 +877,48 @@ def build_real(outdir):
     with open(small_ext4, "rb") as fh:
         ext4 = fh.read()
 
-    fat_start = 65536
+    # Extended container at sector 1. Its declared end is the last logical's
+    # start, so that logical lies past the container. EBRs are the next
+    # consecutive sectors. The FAT primary and the boot package sit inside
+    # the container. The type 0x0b primary starts where the last logical ends.
+    fat_start = 73728
     fat_sectors = 4103
-    ext_base = 131064
-    sys_rel = 8
-    sys_start = 131072
+    ext_base = 1
+    log_a = 131072
+    log_a_size = 8
+    sys_start = 131080
     sys_sectors = 2097152
     sys_end = sys_start + sys_sectors
-    ext_size = sys_end - ext_base
+    log_b = sys_end
+    log_b_size = 8
+    ext_size = log_b - ext_base
+    p0_start = log_b + log_b_size
     tail = 16
-    image_sectors = sys_end + tail
-    if sys_start != ext_base + sys_rel or sys_start % 8 != 0:
+    image_sectors = p0_start + tail
+    logicals = [
+        (log_a, log_a_size, 0x83),
+        (sys_start, sys_sectors, 0x83),
+        (log_b, log_b_size, 0x83),
+    ]
+    if ext_base != 1 or sys_start % 8 != 0:
         raise SystemExit("system start is not aligned")
-    if fat_start + fat_sectors * 4 > ext_base:
-        raise SystemExit("claimed FAT range meets the extended partition")
+    if log_b < ext_base + ext_size or p0_start != log_b + log_b_size:
+        raise SystemExit("last logical is not past the extended entry")
     pkg = make_bootpkg(script, 0x4000, 0x4000, 0x2000)
-    if BOOT_SEC + (len(pkg) // 512) > fat_start:
+    pkg_sectors = len(pkg) // 512
+    fat_end = fat_start + fat_sectors
+    boot_end = BOOT_SEC + pkg_sectors
+    ext_end = ext_base + ext_size
+    if not (ext_end > fat_end and ext_end > boot_end and fat_start > ext_base + 2):
+        raise SystemExit("FAT or boot package is outside the extended entry")
+    if boot_end > fat_start or fat_end > log_a:
         raise SystemExit("boot package meets the FAT partition")
     fat = build_fat16_window(None, fat_sectors, fat_sectors * 4, 2, "SCRIPT  BIN")
     mbr = mbr_bytes([
-        (0x0B, sys_end, 1000000),
+        (0x0B, p0_start, 1000000),
         (0x06, fat_start, fat_sectors),
-        (0, 0, 0),
-        (0x0F, ext_base, ext_size),
+        (0x05, ext_base, ext_size),
     ])
-    ebr = mbr_bytes([(0x83, sys_rel, sys_sectors)])
     big = os.path.join(outdir, "system-1g.ext4")
     subprocess.check_call([
         "mke2fs", "-q", "-F", "-t", "ext4", "-O", "^has_journal", "-L", "system",
@@ -660,12 +927,13 @@ def build_real(outdir):
     if os.path.getsize(big) != 1073741824:
         raise SystemExit("1G ext4 is not the expected size")
     img = os.path.join(outdir, "emmc-user.img")
-    write_at(img, image_sectors * 512, [
+    chunks = [
         (0, mbr),
         (fat_start * 512, fat),
-        (ext_base * 512, ebr),
         (BOOT_SEC * 512, pkg),
-    ])
+    ]
+    chunks.extend(chain_ebr_chunks(ext_base, logicals))
+    write_at(img, image_sectors * 512, chunks)
     subprocess.check_call([
         "dd", "if=%s" % big, "of=%s" % img, "bs=4096",
         "seek=%d" % (sys_start * 512 // 4096),
@@ -674,10 +942,12 @@ def build_real(outdir):
     os.remove(big)
     with open(os.path.join(outdir, "mbr-expect.txt"), "w", encoding="ascii") as fh:
         fh.write("\n".join([
-            "p1 %d %d 0b clamped" % (sys_end, tail),
+            "p1 %d %d 0b clamped" % (p0_start, tail),
             "p2 %d %d 06" % (fat_start, fat_sectors),
-            "p4 %d %d 0f" % (ext_base, ext_size),
-            "p5 %d %d 83" % (sys_start, sys_sectors),
+            "p3 %d %d 05" % (ext_base, ext_size),
+            "p5 %d %d 83" % (log_a, log_a_size),
+            "p6 %d %d 83" % (sys_start, sys_sectors),
+            "p7 %d %d 83" % (log_b, log_b_size),
         ]) + "\n")
     with open(os.path.join(outdir, "layout.txt"), "w", encoding="ascii") as fh:
         fh.write("fat %d %d\n" % (fat_start, fat_sectors))
@@ -688,19 +958,20 @@ def build_real(outdir):
         # The superblock is the first 4 KiB of the placed filesystem.
         src.seek(sys_start * 512)
         head = src.read(65536)
+    # Drop the logical that starts past this short file, and the primary
+    # that follows it. The system logical still claims its full length.
     mbr_trunc = mbr_bytes([
-        (0, 0, 0),
         (0x06, fat_start, fat_sectors),
-        (0, 0, 0),
-        (0x0F, ext_base, ext_size),
+        (0x05, ext_base, ext_size),
     ])
-    write_at(trunc, sys_start * 512 + 65536, [
+    trunc_chunks = [
         (0, mbr_trunc),
         (fat_start * 512, fat),
-        (ext_base * 512, ebr),
         (BOOT_SEC * 512, pkg),
         (sys_start * 512, head),
-    ])
+    ]
+    trunc_chunks.extend(chain_ebr_chunks(ext_base, logicals[:2]))
+    write_at(trunc, sys_start * 512 + 65536, trunc_chunks)
 
     neg = os.path.join(outdir, "neg")
     os.makedirs(neg, exist_ok=True)

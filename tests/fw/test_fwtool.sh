@@ -77,6 +77,14 @@ expect_fail() {
 expect_fail gsl "$fix/bad/trunc.ko" --list
 expect_fail gsl "$fix/bad/badrel.ko" test_variant "$fix/no.fw"
 expect_fail mbr "$fix/bad/mbr-loop.img"
+expect_fail mbr "$fix/bad/mbr-chain-cycle.img"
+expect_fail mbr "$fix/bad/mbr-chain-long.img"
+expect_fail mbr "$fix/bad/mbr-ebr-extra.img"
+expect_fail mbr "$fix/bad/mbr-ebr-data-link.img"
+expect_fail mbr "$fix/bad/mbr-ebr-bad-sig.img"
+expect_fail mbr "$fix/bad/mbr-logical-overlap.img"
+expect_fail mbr "$fix/bad/mbr-logical-primary.img"
+expect_fail mbr "$fix/bad/mbr-logical-ebr.img"
 expect_fail fat "$fix/bad/fat-loop.img" LOOP.BIN
 
 ln -s "$fix/emmc-user.img" "$fix/img.link"
@@ -141,6 +149,20 @@ grep -qx 'p1 90 10 0b clamped' "$fix/clamp.txt"
 expect_msg "partition exceeds image" mbr "$fix/bad/mbr-start-past.img"
 expect_msg "partition exceeds image" mbr "$fix/bad/mbr-at-eof.img"
 expect_msg "partition overlap" mbr "$fix/bad/mbr-overlap.img"
+expect_msg "partition overlap" mbr "$fix/bad/mbr-logical-overlap.img"
+expect_msg "partition overlap" mbr "$fix/bad/mbr-logical-primary.img"
+expect_msg "partition overlap" mbr "$fix/bad/mbr-logical-ebr.img"
+expect_msg "extended chain loop" mbr "$fix/bad/mbr-loop.img"
+expect_msg "extended chain loop" mbr "$fix/bad/mbr-chain-cycle.img"
+expect_msg "extended chain too long" mbr "$fix/bad/mbr-chain-long.img"
+expect_msg "EBR has extra entries" mbr "$fix/bad/mbr-ebr-extra.img"
+expect_msg "extended link has a data type" mbr "$fix/bad/mbr-ebr-data-link.img"
+expect_msg "bad MBR signature" mbr "$fix/bad/mbr-ebr-bad-sig.img"
+"$FW" mbr "$fix/legacy-shape.img" > "$fix/legacy-mbr.txt"
+cmp "$fix/legacy-mbr.txt" "$fix/legacy-mbr-expect.txt"
+set -- $(cat "$fix/legacy-boot.txt")
+"$FW" bootpkg "$fix/legacy-shape.img" "$1" > "$fix/legacy-boot.out"
+printf '%s\n' "$("$FW" scriptbin "$fix/legacy-boot.out" ctp_para ctp_name)" | grep -qx test_variant
 
 set -- $(cat "$fix/bad/ext4-oversize.txt")
 expect_msg "ext4 exceeds partition" ext4 "$fix/bad/ext4-oversize.img" "$1" "$2"
@@ -182,6 +204,9 @@ expect_msg "bad align" bootpkg "$fix/bad/boot-bad-align.img" 0
 expect_msg "bad length" bootpkg "$fix/bad/boot-bad-length.img" 0
 expect_msg "past end of image" bootpkg "$fix/bad/boot-past-eof.img" 0
 expect_msg "overlaps partition" bootpkg "$fix/bad/boot-overlap.img" 0
+expect_msg "overlaps partition" bootpkg "$fix/bad/boot-overlap-logical.img"
+set -- $(cat "$fix/bad/boot-overlap-ebr.txt")
+expect_msg "overlaps partition" bootpkg "$fix/bad/boot-overlap-ebr.img" "$1"
 expect_msg "bad uboot_length" bootpkg "$fix/bad/boot-bad-uboot.img" 0
 expect_msg "bad checksum" bootpkg "$fix/bad/boot-bad-sum.img" 0
 expect_msg "bad section count" bootpkg "$fix/bad/boot-bad-script.img" 0
@@ -193,6 +218,9 @@ expect_fail bootpkg "$fix/bad/boot-bad-align.img" 0
 expect_fail bootpkg "$fix/bad/boot-bad-length.img" 0
 expect_fail bootpkg "$fix/bad/boot-past-eof.img" 0
 expect_fail bootpkg "$fix/bad/boot-overlap.img" 0
+expect_fail bootpkg "$fix/bad/boot-overlap-logical.img"
+set -- $(cat "$fix/bad/boot-overlap-ebr.txt")
+expect_fail bootpkg "$fix/bad/boot-overlap-ebr.img" "$1"
 expect_fail bootpkg "$fix/bad/boot-bad-uboot.img" 0
 expect_fail bootpkg "$fix/bad/boot-bad-sum.img" 0
 expect_fail bootpkg "$fix/bad/boot-bad-script.img" 0
@@ -206,6 +234,11 @@ ASAN_OPTIONS=detect_stack_use_after_return=1:halt_on_error=1:detect_leaks=1 \
     UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
     "$fix/fwtool-asan" bootpkg "$fix/bad/boot-default.img" > "$fix/asan-boot.out"
 printf '%s\n' "$("$fix/fwtool-asan" scriptbin "$fix/asan-boot.out" ctp_para ctp_name)" | grep -qx test_variant
+set -- $(cat "$fix/legacy-boot.txt")
+"$fix/fwtool-asan" mbr "$fix/legacy-shape.img" > "$fix/asan-legacy.txt"
+cmp "$fix/asan-legacy.txt" "$fix/legacy-mbr-expect.txt"
+"$fix/fwtool-asan" bootpkg "$fix/legacy-shape.img" "$1" > "$fix/asan-legacy-boot.out"
+printf '%s\n' "$("$fix/fwtool-asan" scriptbin "$fix/asan-legacy-boot.out" ctp_para ctp_name)" | grep -qx test_variant
 
 if [ -f "$ROOT/out/frame/fwtool" ]; then
     info=$(file "$ROOT/out/frame/fwtool")
