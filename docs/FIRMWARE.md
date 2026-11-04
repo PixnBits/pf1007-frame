@@ -47,8 +47,34 @@ DEV FIRMWARE BUILD: contains vendor firmware. Never publish.
 `PF_FIRMWARE_DIR` together with an explicit `PF_NO_FIRMWARE` is an error.
 Unset `PF_NO_FIRMWARE` still means a release build. Any other value is refused.
 
-`script.bin` is read from the bootloader FAT filesystem with `fwtool fat`.
-mtools and mcopy are not used.
+`extract-firmware.sh` reads partition bytes in place. It does not copy a
+partition out of the image. A partition whose start is inside the image and
+whose end is past the end of the file is clamped to the image and noted.
+A partition that starts at or past the end of the file is refused, and so is
+a needed read that would pass the end of the image or leave its own partition.
+
+The system volume is the ext4 filesystem whose superblock label is `system`.
+`fwtool ext4` reads that superblock at byte 1024 of the partition and refuses
+a filesystem larger than the clamped partition. `debugfs -c -R` then opens
+`IMAGE?offset=<bytes>` on that same file. `-w` is never passed. Without `-w`,
+debugfs opens the filesystem read-only. `-c` does not itself block writes.
+
+`fwtool fat` reads a FAT12 or FAT16 volume. An optional sector start and count
+bound the read to that partition. The BIOS parameter block may claim more
+sectors than the partition. Reserved sectors, the FAT, the root directory, and
+each cluster that is actually read must lie inside the partition. A larger
+claim prints `oversized BPB` and is not by itself an error.
+
+`script.bin` is taken from a FAT file of that name when one is present.
+Otherwise it is the tail of the legacy boot package at sector 38192 (byte
+19554304). `fwtool bootpkg` does not scan for the package. An explicit byte
+offset must be a multiple of 512. The package header carries the magic, a
+power-of-two align size, the total length, and `uboot_length`. The script
+header parsed by `fwtool scriptbin` is a section count and three version
+words, not a byte length, so the bytes from `uboot_length` to the package
+length are the script. The boot checksum is the sum of the package words with
+the checksum field replaced by the stamp `0x5F0A6C39`. mtools and mcopy are
+not used.
 
 `fwtool` is a host and frame-static binary for the extract tool and the
 installer. It is not in the release initramfs until issue 63.

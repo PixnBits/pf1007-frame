@@ -192,6 +192,14 @@ while IFS= read -r line; do
             exit 1
             ;;
     esac
+    if ! printf '%s\n' "$line" | grep -q '?offset='; then
+        echo "debugfs call missing offset: $line" >&2
+        exit 1
+    fi
+    if printf '%s\n' "$line" | grep -q ' -w'; then
+        echo "debugfs call passed -w: $line" >&2
+        exit 1
+    fi
 done < "$dbglog"
 
 # A wifi destination that is already a symlink is replaced. The outside file stays.
@@ -236,5 +244,78 @@ if [ -e "$fix/silead-real/fw_patch_8800dc_u02h.bin" ] || [ -e "$fix/silead-real/
     exit 1
 fi
 printf 'silead-keep\n' | cmp - "$fix/silead-real/marker"
+
+refuse() {
+    _why=$1
+    _img=$2
+    _pat=$3
+    _dir=$fix/no-out
+    rm -rf "$_dir"
+    if "$tool" "$_img" "$_dir" >"$fix/neg.out" 2>"$fix/neg.err"; then
+        echo "$_why was accepted" >&2
+        cat "$fix/neg.out" >&2
+        exit 1
+    fi
+    if ! grep -q "$_pat" "$fix/neg.err"; then
+        echo "$_why missing '$_pat'" >&2
+        cat "$fix/neg.err" >&2
+        exit 1
+    fi
+    if [ -e "$_dir" ]; then
+        echo "$_why created an output directory" >&2
+        exit 1
+    fi
+}
+
+refuse "partition start past EOF" "$fix/bad/mbr-start-past.img" "partition exceeds image"
+refuse "truncated system" "$fix/bad/trunc-system.img" "past end of image"
+refuse "ext4 larger than partition" "$fix/bad/ext4-oversize.img" "ext4 exceeds partition"
+refuse "other ext4 label" "$fix/bad/label-other.img" "no ext4 volume named system"
+refuse "FAT cluster outside partition" "$fix/bad/fat-outside.img" "outside partition"
+
+python3 "$ROOT/tests/fw/make_fixture_emmc.py" --real "$fix/real" >/dev/null
+real_before=$(sha256sum "$fix/real/emmc-user.img" | awk '{ print $1 }')
+"$tool" "$fix/real/emmc-user.img" "$fix/out-real" >"$fix/real.out" 2>"$fix/real.err"
+real_after=$(sha256sum "$fix/real/emmc-user.img" | awk '{ print $1 }')
+if [ "$real_before" != "$real_after" ]; then
+    echo "real-layout extract wrote the source image" >&2
+    exit 1
+fi
+grep -q '^ctp_name=test_variant$' "$fix/real.out"
+grep -qx clamped "$fix/real.out"
+"$PF_FWTOOL" mbr "$fix/real/emmc-user.img" > "$fix/real-mbr.txt"
+cmp "$fix/real-mbr.txt" "$fix/real/mbr-expect.txt"
+for name in \
+    aic_userconfig_8800dc.txt \
+    fmacfw_calib_8800dc_h_u02.bin \
+    fmacfw_patch_8800dc_h_u02.bin \
+    fmacfw_patch_tbl_8800dc_h_u02.bin \
+    fw_adid_8800dc_u02h.bin \
+    fw_patch_8800dc_u02h.bin \
+    fw_patch_table_8800dc_u02h.bin
+do
+    cmp "$fix/out-real/$name" "$fix/real/tree/vendor/modules/$name"
+done
+cmp "$fix/out-real/silead/test_variant.fw" "$fix/real/expected/test_variant.fw"
+set -- $(awk '$1 == "fat" { print $2, $3 }' "$fix/real/layout.txt")
+if "$PF_FWTOOL" fat "$fix/real/emmc-user.img" script.bin "$1" "$2" \
+    >"$fix/real-fat.out" 2>"$fix/real-fat.err"; then
+    echo "real-layout FAT contained script.bin" >&2
+    exit 1
+fi
+grep -q 'path not found' "$fix/real-fat.err"
+grep -q 'oversized BPB' "$fix/real-fat.err"
+if [ -s "$fix/real-fat.out" ]; then
+    echo "missing FAT script.bin wrote stdout" >&2
+    exit 1
+fi
+
+refuse "real system past EOF" "$fix/real/trunc-system.img" "past end of image"
+refuse "boot bad magic" "$fix/real/neg/bad-magic.img" "bad magic"
+refuse "boot bad checksum" "$fix/real/neg/bad-sum.img" "bad checksum"
+refuse "boot length past EOF" "$fix/real/neg/past-eof.img" "past end of image"
+refuse "boot overlaps partition" "$fix/real/neg/overlap.img" "overlaps partition"
+refuse "boot uboot_length" "$fix/real/neg/bad-uboot.img" "bad uboot_length"
+refuse "boot bad script" "$fix/real/neg/bad-script.img" "bad section count"
 
 echo "test_dev_extract ok"

@@ -377,12 +377,369 @@ def build(outdir):
         fh.write(build_fat12_loop())
     with open(os.path.join(bad, "fat12-sub.img"), "wb") as fh:
         fh.write(build_fat12_sub())
+    write_bounds_fixtures(outdir, script, ext4, disk, p7_start)
+    print(outdir)
+
+
+STAMP = 0x5F0A6C39
+BOOT_SEC = 38192
+
+
+def boot_checksum(blob):
+    data = bytearray(blob)
+    if len(data) < 16 or len(data) % 4 != 0:
+        raise SystemExit("boot package length")
+    struct.pack_into("<I", data, 12, STAMP)
+    total = 0
+    for i in range(0, len(data), 4):
+        total = (total + struct.unpack_from("<I", data, i)[0]) & 0xFFFFFFFF
+    return total
+
+
+def make_bootpkg(script, align, length, uboot_length, magic=b"uboot\x00\x00\x00",
+                 bad_sum=False, script_bytes=None):
+    if script_bytes is None:
+        script_bytes = script
+    pkg = bytearray(length)
+    struct.pack_into("<I", pkg, 0, 0xEA000000)
+    pkg[4:12] = magic
+    struct.pack_into("<I", pkg, 16, align)
+    struct.pack_into("<I", pkg, 20, length)
+    struct.pack_into("<I", pkg, 24, uboot_length)
+    pkg[28:36] = b"1.00\x00\x00\x00\x00"
+    pkg[36:44] = b"sun8i\x00\x00\x00"
+    if uboot_length < length and script_bytes:
+        end = uboot_length + len(script_bytes)
+        if end > length:
+            raise SystemExit("script does not fit in boot package")
+        pkg[uboot_length:end] = script_bytes
+    csum = boot_checksum(pkg)
+    if bad_sum:
+        csum = (csum + 1) & 0xFFFFFFFF
+    struct.pack_into("<I", pkg, 12, csum)
+    return bytes(pkg)
+
+
+def write_at(path, size, chunks):
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_TRUNC, 0o644)
+    try:
+        os.ftruncate(fd, size)
+        for off, data in chunks:
+            os.pwrite(fd, data, off)
+    finally:
+        os.close(fd)
+
+
+def mbr_bytes(parts):
+    sec = bytearray(512)
+    for slot, (typ, start, count) in enumerate(parts):
+        put_ent(sec, slot, typ, start, count)
+    if not parts:
+        sec[510] = 0x55
+        sec[511] = 0xAA
+    return bytes(sec)
+
+
+def build_fat16_window(payload, file_sectors, tot32, cluster, name83):
+    vol = bytearray(file_sectors * 512)
+    vol[0:3] = b"\xeb\x3c\x90"
+    vol[3:11] = b"PF1007  "
+    struct.pack_into("<H", vol, 11, 512)
+    vol[13] = 1
+    struct.pack_into("<H", vol, 14, 1)
+    vol[16] = 1
+    struct.pack_into("<H", vol, 17, 16)
+    struct.pack_into("<H", vol, 19, 0)
+    vol[21] = 0xF8
+    struct.pack_into("<H", vol, 22, 16)
+    struct.pack_into("<I", vol, 32, tot32)
+    vol[510] = 0x55
+    vol[511] = 0xAA
+    struct.pack_into("<H", vol, 512 + 0, 0xFFF8)
+    struct.pack_into("<H", vol, 512 + 2, 0xFFFF)
+    struct.pack_into("<H", vol, 512 + cluster * 2, 0xFFFF)
+    if payload is not None:
+        vol[17 * 512:17 * 512 + 32] = dir_ent(name83, 0x20, cluster, len(payload))
+        data_off = (18 + (cluster - 2)) * 512
+        if data_off + len(payload) > len(vol):
+            raise SystemExit("FAT payload is outside the written volume")
+        vol[data_off:data_off + len(payload)] = payload
+    return bytes(vol)
+
+
+def ext4_inflate(ext4):
+    sb = 1024
+    magic = struct.unpack_from("<H", ext4, sb + 0x38)[0]
+    if magic != 0xEF53:
+        raise SystemExit("fixture ext4 magic")
+    logb = struct.unpack_from("<I", ext4, sb + 0x18)[0]
+    bsize = 1024 << logb
+    blocks = struct.unpack_from("<I", ext4, sb + 4)[0]
+    hi = struct.unpack_from("<I", ext4, sb + 0x150)[0]
+    if hi != 0:
+        raise SystemExit("fixture ext4 block count does not fit in 32 bits")
+    if blocks * bsize != len(ext4):
+        raise SystemExit("fixture ext4 size does not match the superblock")
+    patched = bytearray(ext4)
+    struct.pack_into("<I", patched, sb + 4, blocks + 1)
+    return bytes(patched), bsize
+
+
+def write_bounds_fixtures(outdir, script, ext4, disk, p7_start):
+    bad = os.path.join(outdir, "bad")
+    with open(os.path.join(bad, "mbr-clamp.img"), "wb") as fh:
+        fh.write(mbr_image_sectors([(0x0B, 90, 50)], 100))
+    with open(os.path.join(bad, "mbr-start-past.img"), "wb") as fh:
+        fh.write(mbr_image_sectors([(0x83, 150, 10)], 100))
+    with open(os.path.join(bad, "mbr-at-eof.img"), "wb") as fh:
+        fh.write(mbr_image_sectors([(0x83, 100, 5)], 100))
+    with open(os.path.join(bad, "mbr-overlap.img"), "wb") as fh:
+        fh.write(mbr_image_sectors([(0x83, 10, 30), (0x83, 20, 20)], 100))
+
+    outside = build_fat16_window(script, 4103, 16412, 200, "SCRIPT  BIN")
+    outside_sectors = 128 + 4103
+    outside_disk = bytearray(outside_sectors * 512)
+    outside_disk[0:512] = mbr_bytes([(0x06, 128, 100)])
+    outside_disk[128 * 512:128 * 512 + len(outside)] = outside
+    with open(os.path.join(bad, "fat-outside.img"), "wb") as fh:
+        fh.write(outside_disk)
+
+    over = build_fat16_window(script, 4103, 16412, 2, "SCRIPT  BIN")
+    with open(os.path.join(outdir, "fat-oversize.img"), "wb") as fh:
+        fh.write(over)
+
+    patched, bsize = ext4_inflate(ext4)
+    part_sectors = len(ext4) // 512
+    over_start = 64
+    over_size = over_start * 512 + len(patched) + 2 * bsize
+    write_at(os.path.join(bad, "ext4-oversize.img"), over_size, [
+        (0, mbr_bytes([(0x83, over_start, part_sectors)])),
+        (over_start * 512, patched),
+    ])
+    with open(os.path.join(bad, "ext4-oversize.txt"), "w", encoding="ascii") as fh:
+        fh.write("%d %d\n" % (over_start, part_sectors))
+
+    label = bytearray(disk)
+    name_off = p7_start * 512 + 1024 + 0x78
+    if bytes(label[name_off:name_off + 6]) != b"system":
+        raise SystemExit("fixture volume name")
+    label[name_off:name_off + 16] = b"other" + b"\x00" * 11
+    with open(os.path.join(bad, "label-other.img"), "wb") as fh:
+        fh.write(label)
+    trunc_at = p7_start * 512 + 65536
+    with open(os.path.join(bad, "trunc-system.img"), "wb") as fh:
+        fh.write(disk[:trunc_at])
+
+    small = make_bootpkg(script, 0x100, 0x200, 0x100)
+    write_at(os.path.join(bad, "boot-default.img"), BOOT_SEC * 512 + len(small), [
+        (0, mbr_bytes([])),
+        (BOOT_SEC * 512, small),
+    ])
+    write_at(os.path.join(bad, "boot-offset.img"), 65536 + len(small), [
+        (0, mbr_bytes([])),
+        (65536, small),
+    ])
+    write_at(os.path.join(bad, "boot-bad-mbr.img"), BOOT_SEC * 512 + len(small), [
+        (BOOT_SEC * 512, small),
+    ])
+    fix_boot_mbr(
+        os.path.join(bad, "boot-bad-magic.img"),
+        make_bootpkg(script, 0x100, 0x200, 0x100, magic=b"nope\x00\x00\x00\x00"))
+    fix_boot_mbr(
+        os.path.join(bad, "boot-bad-align.img"),
+        make_bootpkg(script, 0x6000, 0x6000, 0x2000))
+    fix_boot_mbr(
+        os.path.join(bad, "boot-bad-length.img"),
+        make_bootpkg(script, 0x1000, 0x1800, 0x1000))
+    past = bytearray(512)
+    past[0:48] = make_bootpkg(script, 0x1000, 0x8000, 0x2000)[:48]
+    past[510] = 0x55
+    past[511] = 0xAA
+    with open(os.path.join(bad, "boot-past-eof.img"), "wb") as fh:
+        fh.write(past)
+    overlap = bytearray(make_bootpkg(script, 0x1000, 0x1000, 0x200))
+    sec = bytearray(overlap[:512])
+    put_ent(sec, 0, 0x06, 0, 8)
+    overlap[:512] = sec
+    struct.pack_into("<I", overlap, 12, boot_checksum(overlap))
+    with open(os.path.join(bad, "boot-overlap.img"), "wb") as fh:
+        fh.write(overlap)
+    uboot_bad = make_bootpkg(script, 0x1000, 0x1000, 0x1000, script_bytes=b"")
+    fix_boot_mbr(os.path.join(bad, "boot-bad-uboot.img"), uboot_bad)
+    fix_boot_mbr(
+        os.path.join(bad, "boot-bad-sum.img"),
+        make_bootpkg(script, 0x100, 0x200, 0x100), bad_sum=True)
+    script_bad = make_bootpkg(script, 0x100, 0x200, 0x100, script_bytes=b"\x00" * 16)
+    fix_boot_mbr(os.path.join(bad, "boot-bad-script.img"), script_bad)
+    align0 = make_bootpkg(script, 0, 0x200, 0x100)
+    # align 0 is rejected before the length modulo. Checksum still matches the bytes.
+    fix_boot_mbr(os.path.join(bad, "boot-align0.img"), align0)
+
+
+def mbr_image_sectors(parts, sectors):
+    disk = bytearray(sectors * 512)
+    disk[0:512] = mbr_bytes(parts)
+    return bytes(disk)
+
+
+def fix_boot_mbr(path, pkg, bad_sum=False):
+    """Keep a signature-only MBR in the first sector and a checksum of those bytes."""
+    data = bytearray(pkg)
+    if len(data) < 512:
+        data.extend(b"\x00" * (512 - len(data)))
+    data[510] = 0x55
+    data[511] = 0xAA
+    csum = boot_checksum(data)
+    if bad_sum:
+        csum = (csum + 1) & 0xFFFFFFFF
+    struct.pack_into("<I", data, 12, csum)
+    with open(path, "wb") as fh:
+        fh.write(data)
+
+
+def place_system_boot(path, ext4, boot_off, boot, extra_parts, size):
+    start = 64
+    parts = [(0x83, start, len(ext4) // 512)]
+    parts.extend(extra_parts)
+    chunks = [(0, mbr_bytes(parts)), (start * 512, ext4)]
+    if boot is not None:
+        chunks.append((boot_off, boot))
+    write_at(path, size, chunks)
+
+
+def build_real(outdir):
+    os.makedirs(outdir, exist_ok=True)
+    script = build_scriptbin()
+    ko = build_elf()
+    tree = os.path.join(outdir, "tree")
+    mod = os.path.join(tree, "vendor", "modules")
+    os.makedirs(mod, exist_ok=True)
+    for name in WIFI:
+        with open(os.path.join(mod, name), "wb") as fh:
+            fh.write(blob(name))
+    with open(os.path.join(mod, "gslX680new.ko"), "wb") as fh:
+        fh.write(ko)
+    os.makedirs(os.path.join(outdir, "expected"), exist_ok=True)
+    with open(os.path.join(outdir, "expected", "test_variant.fw"), "wb") as fh:
+        fh.write(PAIR_TEST)
+    small_ext4 = os.path.join(outdir, "system-small.ext4")
+    write_ext4(small_ext4, tree)
+    with open(small_ext4, "rb") as fh:
+        ext4 = fh.read()
+
+    fat_start = 65536
+    fat_sectors = 4103
+    ext_base = 131064
+    sys_rel = 8
+    sys_start = 131072
+    sys_sectors = 2097152
+    sys_end = sys_start + sys_sectors
+    ext_size = sys_end - ext_base
+    tail = 16
+    image_sectors = sys_end + tail
+    if sys_start != ext_base + sys_rel or sys_start % 8 != 0:
+        raise SystemExit("system start is not aligned")
+    if fat_start + fat_sectors * 4 > ext_base:
+        raise SystemExit("claimed FAT range meets the extended partition")
+    pkg = make_bootpkg(script, 0x4000, 0x4000, 0x2000)
+    if BOOT_SEC + (len(pkg) // 512) > fat_start:
+        raise SystemExit("boot package meets the FAT partition")
+    fat = build_fat16_window(None, fat_sectors, fat_sectors * 4, 2, "SCRIPT  BIN")
+    mbr = mbr_bytes([
+        (0x0B, sys_end, 1000000),
+        (0x06, fat_start, fat_sectors),
+        (0, 0, 0),
+        (0x0F, ext_base, ext_size),
+    ])
+    ebr = mbr_bytes([(0x83, sys_rel, sys_sectors)])
+    big = os.path.join(outdir, "system-1g.ext4")
+    subprocess.check_call([
+        "mke2fs", "-q", "-F", "-t", "ext4", "-O", "^has_journal", "-L", "system",
+        "-d", tree, big, "1G",
+    ])
+    if os.path.getsize(big) != 1073741824:
+        raise SystemExit("1G ext4 is not the expected size")
+    img = os.path.join(outdir, "emmc-user.img")
+    write_at(img, image_sectors * 512, [
+        (0, mbr),
+        (fat_start * 512, fat),
+        (ext_base * 512, ebr),
+        (BOOT_SEC * 512, pkg),
+    ])
+    subprocess.check_call([
+        "dd", "if=%s" % big, "of=%s" % img, "bs=4096",
+        "seek=%d" % (sys_start * 512 // 4096),
+        "conv=notrunc,sparse", "status=none",
+    ])
+    os.remove(big)
+    with open(os.path.join(outdir, "mbr-expect.txt"), "w", encoding="ascii") as fh:
+        fh.write("\n".join([
+            "p1 %d %d 0b clamped" % (sys_end, tail),
+            "p2 %d %d 06" % (fat_start, fat_sectors),
+            "p4 %d %d 0f" % (ext_base, ext_size),
+            "p5 %d %d 83" % (sys_start, sys_sectors),
+        ]) + "\n")
+    with open(os.path.join(outdir, "layout.txt"), "w", encoding="ascii") as fh:
+        fh.write("fat %d %d\n" % (fat_start, fat_sectors))
+        fh.write("system %d %d\n" % (sys_start, sys_sectors))
+
+    trunc = os.path.join(outdir, "trunc-system.img")
+    with open(img, "rb") as src:
+        # The superblock is the first 4 KiB of the placed filesystem.
+        src.seek(sys_start * 512)
+        head = src.read(65536)
+    mbr_trunc = mbr_bytes([
+        (0, 0, 0),
+        (0x06, fat_start, fat_sectors),
+        (0, 0, 0),
+        (0x0F, ext_base, ext_size),
+    ])
+    write_at(trunc, sys_start * 512 + 65536, [
+        (0, mbr_trunc),
+        (fat_start * 512, fat),
+        (ext_base * 512, ebr),
+        (BOOT_SEC * 512, pkg),
+        (sys_start * 512, head),
+    ])
+
+    neg = os.path.join(outdir, "neg")
+    os.makedirs(neg, exist_ok=True)
+    boot_off = BOOT_SEC * 512
+    full = pkg
+    place_system_boot(
+        os.path.join(neg, "bad-magic.img"), ext4, boot_off,
+        make_bootpkg(script, 0x4000, 0x4000, 0x2000, magic=b"nope\x00\x00\x00\x00"),
+        [], boot_off + 0x4000)
+    place_system_boot(
+        os.path.join(neg, "bad-sum.img"), ext4, boot_off,
+        make_bootpkg(script, 0x4000, 0x4000, 0x2000, bad_sum=True),
+        [], boot_off + 0x4000)
+    place_system_boot(
+        os.path.join(neg, "bad-uboot.img"), ext4, boot_off,
+        make_bootpkg(script, 0x4000, 0x4000, 0x4000, script_bytes=b""),
+        [], boot_off + 0x4000)
+    place_system_boot(
+        os.path.join(neg, "bad-script.img"), ext4, boot_off,
+        make_bootpkg(script, 0x4000, 0x4000, 0x2000, script_bytes=b"\x00" * 16),
+        [], boot_off + 0x4000)
+    past_hdr = bytearray(512)
+    past_hdr[0:48] = make_bootpkg(script, 0x1000, 0x8000, 0x2000)[:48]
+    place_system_boot(
+        os.path.join(neg, "past-eof.img"), ext4, boot_off, bytes(past_hdr),
+        [], boot_off + 512)
+    place_system_boot(
+        os.path.join(neg, "overlap.img"), ext4, boot_off, full,
+        [(0x06, BOOT_SEC, len(full) // 512)], boot_off + len(full))
+    os.remove(small_ext4)
     print(outdir)
 
 
 def main(argv):
+    if len(argv) == 3 and argv[1] == "--real":
+        build_real(argv[2])
+        return 0
     if len(argv) != 2:
-        print("usage: make_fixture_emmc.py OUTDIR", file=sys.stderr)
+        print("usage: make_fixture_emmc.py [--real] OUTDIR", file=sys.stderr)
         return 2
     build(argv[1])
     return 0

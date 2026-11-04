@@ -51,8 +51,7 @@ cmp "$fix/list-c.txt" "$fix/list-py.txt"
 
 cc -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined \
     -I"$ROOT/tools/fw" -o "$fix/fwtool-asan" \
-    "$ROOT/tools/fw/fwtool.c" "$ROOT/tools/fw/fwutil.c" "$ROOT/tools/fw/mbr.c" \
-    "$ROOT/tools/fw/fat.c" "$ROOT/tools/fw/script_bin.c" "$ROOT/tools/fw/extract_gsl.c"
+    "$ROOT"/tools/fw/*.c
 ASAN_OPTIONS=detect_stack_use_after_return=1:halt_on_error=1:detect_leaks=1 \
     UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
     "$fix/fwtool-asan" gsl "$fix/gslX680new.ko" test_variant "$fix/asan.fw"
@@ -117,6 +116,96 @@ fi
 grep -q 'open output failed' "$fix/nolink.err"
 printf 'target-keep\n' > "$fix/link-want.fw"
 cmp "$fix/link-target.fw" "$fix/link-want.fw"
+
+expect_msg() {
+    msg=$1
+    shift
+    set +e
+    "$FW" "$@" >"$fix/msg.out" 2>"$fix/msg.err"
+    rc=$?
+    set -e
+    if [ "$rc" -eq 0 ]; then
+        echo "expected failure: $*" >&2
+        cat "$fix/msg.err" >&2
+        exit 1
+    fi
+    if ! grep -q -- "$msg" "$fix/msg.err"; then
+        echo "missing '$msg' for: $*" >&2
+        cat "$fix/msg.err" >&2
+        exit 1
+    fi
+}
+
+"$FW" mbr "$fix/bad/mbr-clamp.img" > "$fix/clamp.txt"
+grep -qx 'p1 90 10 0b clamped' "$fix/clamp.txt"
+expect_msg "partition exceeds image" mbr "$fix/bad/mbr-start-past.img"
+expect_msg "partition exceeds image" mbr "$fix/bad/mbr-at-eof.img"
+expect_msg "partition overlap" mbr "$fix/bad/mbr-overlap.img"
+
+set -- $(cat "$fix/bad/ext4-oversize.txt")
+expect_msg "ext4 exceeds partition" ext4 "$fix/bad/ext4-oversize.img" "$1" "$2"
+"$FW" mbr "$fix/bad/trunc-system.img" > "$fix/trunc-mbr.txt"
+set -- $(awk '$1 == "p7" { print $2, $3, $5 }' "$fix/trunc-mbr.txt")
+if [ "$3" != clamped ]; then
+    echo "truncated system partition was not clamped" >&2
+    cat "$fix/trunc-mbr.txt" >&2
+    exit 1
+fi
+expect_msg "past end of image" ext4 "$fix/bad/trunc-system.img" "$1" "$2"
+set -- $(awk '$1 == "p7" { print $2, $3 }' "$fix/mbr-got.txt")
+label=$("$FW" ext4 "$fix/emmc-user.img" "$1" "$2")
+if [ "$label" != system ]; then
+    echo "in-place ext4 label is '$label'" >&2
+    exit 1
+fi
+
+"$FW" fat "$fix/fat-oversize.img" script.bin > "$fix/fat-over.out" 2>"$fix/fat-over.err"
+cmp "$fix/fat-over.out" "$fix/script.bin"
+grep -q 'oversized BPB' "$fix/fat-over.err"
+"$FW" fat "$fix/fat-oversize.img" script.bin 0 4103 > "$fix/fat-over2.out" 2>"$fix/fat-over2.err"
+cmp "$fix/fat-over2.out" "$fix/script.bin"
+expect_msg "outside partition" fat "$fix/bad/fat-outside.img" script.bin 128 100
+grep -q 'oversized BPB' "$fix/msg.err"
+
+"$FW" bootpkg "$fix/bad/boot-default.img" > "$fix/boot.out" 2>"$fix/boot.err"
+printf '%s\n' "$("$FW" scriptbin "$fix/boot.out" ctp_para ctp_name)" | grep -qx test_variant
+if "$FW" bootpkg "$fix/bad/boot-offset.img" >"$fix/boot-scan.out" 2>"$fix/boot-scan.err"; then
+    echo "boot package scan found a non-default offset" >&2
+    exit 1
+fi
+grep -q 'past end of image' "$fix/boot-scan.err"
+"$FW" bootpkg "$fix/bad/boot-offset.img" 65536 > "$fix/boot-off.out"
+printf '%s\n' "$("$FW" scriptbin "$fix/boot-off.out" ctp_para ctp_name)" | grep -qx test_variant
+expect_msg "bad offset" bootpkg "$fix/bad/boot-offset.img" 65537
+expect_msg "bad magic" bootpkg "$fix/bad/boot-bad-magic.img" 0
+expect_msg "bad align" bootpkg "$fix/bad/boot-bad-align.img" 0
+expect_msg "bad length" bootpkg "$fix/bad/boot-bad-length.img" 0
+expect_msg "past end of image" bootpkg "$fix/bad/boot-past-eof.img" 0
+expect_msg "overlaps partition" bootpkg "$fix/bad/boot-overlap.img" 0
+expect_msg "bad uboot_length" bootpkg "$fix/bad/boot-bad-uboot.img" 0
+expect_msg "bad checksum" bootpkg "$fix/bad/boot-bad-sum.img" 0
+expect_msg "bad section count" bootpkg "$fix/bad/boot-bad-script.img" 0
+expect_msg "bad MBR signature" bootpkg "$fix/bad/boot-bad-mbr.img"
+
+expect_fail bootpkg "$fix/bad/boot-default.img" 1
+expect_fail bootpkg "$fix/bad/boot-bad-magic.img" 0
+expect_fail bootpkg "$fix/bad/boot-bad-align.img" 0
+expect_fail bootpkg "$fix/bad/boot-bad-length.img" 0
+expect_fail bootpkg "$fix/bad/boot-past-eof.img" 0
+expect_fail bootpkg "$fix/bad/boot-overlap.img" 0
+expect_fail bootpkg "$fix/bad/boot-bad-uboot.img" 0
+expect_fail bootpkg "$fix/bad/boot-bad-sum.img" 0
+expect_fail bootpkg "$fix/bad/boot-bad-script.img" 0
+expect_fail bootpkg "$fix/bad/boot-align0.img" 0
+expect_fail bootpkg "$fix/bad/boot-bad-mbr.img"
+expect_fail bootpkg "$fix/img.link"
+expect_fail mbr "$fix/bad/mbr-start-past.img"
+expect_fail fat "$fix/bad/fat-outside.img" script.bin 128 100
+expect_fail ext4 "$fix/bad/ext4-oversize.img" 64 1
+ASAN_OPTIONS=detect_stack_use_after_return=1:halt_on_error=1:detect_leaks=1 \
+    UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+    "$fix/fwtool-asan" bootpkg "$fix/bad/boot-default.img" > "$fix/asan-boot.out"
+printf '%s\n' "$("$fix/fwtool-asan" scriptbin "$fix/asan-boot.out" ctp_para ctp_name)" | grep -qx test_variant
 
 if [ -f "$ROOT/out/frame/fwtool" ]; then
     info=$(file "$ROOT/out/frame/fwtool")

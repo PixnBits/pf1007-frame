@@ -143,7 +143,7 @@ REPRO_CFLAGS := -ffile-prefix-map=$(CURDIR)=. -fdebug-prefix-map=$(CURDIR)=. -fn
 	-frandom-seed=pf1007
 REPRO_LDFLAGS := -Wl,--build-id=none
 FWTOOL_SRCS := tools/fw/fwtool.c tools/fw/fwutil.c tools/fw/mbr.c tools/fw/fat.c \
-	tools/fw/script_bin.c tools/fw/extract_gsl.c
+	tools/fw/script_bin.c tools/fw/extract_gsl.c tools/fw/ext4.c tools/fw/bootpkg.c
 FRAME_DOCKERFILE := docker/frame.Dockerfile
 SIM_DOCKERFILE := docker/sim.Dockerfile
 # Both images build from public inputs only: debian:bookworm pinned by digest

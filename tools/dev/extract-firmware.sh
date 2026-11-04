@@ -81,16 +81,6 @@ fw_adid_8800dc_u02h.bin
 fw_patch_8800dc_u02h.bin
 fw_patch_table_8800dc_u02h.bin"
 
-part_label() {
-    dumpe2fs -h "$1" 2>/dev/null | awk -F: '
-        $1 ~ /^Filesystem volume name$/ {
-            gsub(/^[ \t]+|[ \t]+$/, "", $2)
-            print $2
-            exit
-        }
-    ' || true
-}
-
 each_wifi() {
     printf '%s\n' "$wifi" > "$work/wifi.txt"
     while IFS= read -r _name; do
@@ -163,19 +153,29 @@ from_dir() {
     take_variant "$src/script.bin" "$ko"
 }
 
+hard_read_err() {
+    if grep -E 'past end of image|ext4 exceeds partition|outside partition' "$1" >/dev/null; then
+        cat "$1" >&2
+        exit 1
+    fi
+}
+
 from_image() {
     img=$1
     mbr=$work/mbr.txt
     "$FWTOOL" mbr "$img" > "$mbr"
-    sys=
+    sys_start=
+    sys_size=
     script=$work/script.bin
     rm -f "$script"
     while IFS= read -r line; do
         set -- $line
-        name=$1
         start=$2
         size=$3
         typ=$4
+        case "${5:-}" in
+            clamped) printf '%s\n' "clamped" ;;
+        esac
         case "$typ" in
             05|0f|85) continue ;;
         esac
@@ -185,34 +185,60 @@ from_image() {
         case "$size" in
             ''|*[!0-9]*) printf '%s\n' "bad partition size" >&2; exit 1 ;;
         esac
-        if [ "$size" -gt 131072 ]; then
-            printf '%s\n' "partition is too large" >&2
-            exit 1
-        fi
-        part=$work/$name.img
-        dd if="$img" of="$part" bs=512 skip="$start" count="$size" status=none
-        label=$(part_label "$part" || true)
-        if [ "$label" = "system" ]; then
-            sys=$part
+        ext4_rc=0
+        label=$("$FWTOOL" ext4 "$img" "$start" "$size" 2>"$work/ext4.err") || ext4_rc=$?
+        if [ "$ext4_rc" -ne 0 ]; then
+            hard_read_err "$work/ext4.err"
+        else
+            use_part=1
+            # mutation-anchor: extract-ext4-label
+            if [ "$label" != system ]; then
+                use_part=0
+            fi
+            # mutation-anchor: extract-ext4-label-end
+            if [ "$use_part" = 1 ] && [ -z "$sys_start" ]; then
+                sys_start=$start
+                sys_size=$size
+            fi
         fi
         if [ ! -f "$script" ]; then
-            if "$FWTOOL" fat "$part" script.bin > "$work/script.try" 2>/dev/null; then
+            fat_rc=0
+            "$FWTOOL" fat "$img" script.bin "$start" "$size" >"$work/script.try" 2>"$work/fat.err" || fat_rc=$?
+            if grep -q 'oversized BPB' "$work/fat.err"; then
+                printf '%s\n' "oversized BPB" >&2
+            fi
+            if [ "$fat_rc" -eq 0 ]; then
                 mv "$work/script.try" "$script"
             else
+                hard_read_err "$work/fat.err"
                 rm -f "$work/script.try"
             fi
         fi
     done < "$mbr"
-    if [ -z "$sys" ]; then
+    if [ -z "$sys_start" ]; then
         printf '%s\n' "no ext4 volume named system" >&2
         exit 1
+    fi
+    if [ -z "$variant" ] && [ ! -f "$script" ]; then
+        boot_rc=0
+        "$FWTOOL" bootpkg "$img" >"$script" 2>"$work/boot.err" || boot_rc=$?
+        if [ "$boot_rc" -ne 0 ]; then
+            cat "$work/boot.err" >&2
+            rm -f "$script"
+            exit 1
+        fi
+        cat "$work/boot.err" >&2
     fi
     if [ -z "$variant" ] && [ ! -f "$script" ]; then
         printf '%s\n' "script.bin not found" >&2
         exit 1
     fi
     mkdir -p "$out"
-    _sys=$sys
+    sys_off=$(awk -v s="$sys_start" 'BEGIN { printf "%.0f\n", s * 512 }')
+    _sys_dev=$img
+    # mutation-anchor: extract-debugfs-offset
+    _sys_dev="$img?offset=$sys_off"
+    # mutation-anchor: extract-debugfs-offset-end
     run_debugfs() {
         # mutation-anchor: extract-debugfs-c
         debugfs -c -R "$1" "$2"
@@ -221,7 +247,7 @@ from_image() {
     dump_one() {
         _dump=$work/wifi-$1
         rm -f "$_dump"
-        if ! run_debugfs "dump /vendor/modules/$1 $_dump" "$_sys" \
+        if ! run_debugfs "dump /vendor/modules/$1 $_dump" "$_sys_dev" \
             >"$work/debugfs.err" 2>&1; then
             cat "$work/debugfs.err" >&2
             exit 1
@@ -230,7 +256,7 @@ from_image() {
     }
     each_wifi dump_one
     ko=$work/gslX680new.ko
-    if ! run_debugfs "dump /vendor/modules/gslX680new.ko $ko" "$sys" \
+    if ! run_debugfs "dump /vendor/modules/gslX680new.ko $ko" "$_sys_dev" \
         >"$work/debugfs.err" 2>&1; then
         cat "$work/debugfs.err" >&2
         exit 1

@@ -707,5 +707,75 @@ sed -i 's/^+'"${t6}"'defrag_info = kzalloc(sizeof(struct defrag_ctrl_info), GFP_
     "$work/$p0015"
 one aic8800-gfp "$work"
 
+work=$(restore_work)
+sed -i '/# mutation-anchor: mbr-clamp-tail$/,/# mutation-anchor: mbr-clamp-tail-end$/d' \
+    "$work/tools/fw/mbr.c"
+run_fw mbr-clamp-tail "$work" test_fwtool.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: mbr-start-past-eof$/,/# mutation-anchor: mbr-start-past-eof-end$/d' \
+    "$work/tools/fw/mbr.c"
+run_fw mbr-start-past-eof "$work" test_fwtool.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: ext4-past-eof$/,/# mutation-anchor: ext4-past-eof-end$/d' \
+    "$work/tools/fw/ext4.c"
+run_fw ext4-past-eof "$work" test_fwtool.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: ext4-size-bound$/,/# mutation-anchor: ext4-size-bound-end$/d' \
+    "$work/tools/fw/ext4.c"
+run_fw ext4-size-bound "$work" test_fwtool.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: extract-ext4-label$/,/# mutation-anchor: extract-ext4-label-end$/d' \
+    "$work/tools/dev/extract-firmware.sh"
+run_fw extract-ext4-label "$work" test_dev_extract.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: fat-outside-part$/,/# mutation-anchor: fat-outside-part-end$/d' \
+    "$work/tools/fw/fat.c"
+run_fw fat-outside-part "$work" test_fwtool.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: bootpkg-magic$/,/# mutation-anchor: bootpkg-magic-end$/d' \
+    "$work/tools/fw/bootpkg.c"
+run_fw bootpkg-magic "$work" test_fwtool.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: bootpkg-align$/,/# mutation-anchor: bootpkg-align-end$/d' \
+    "$work/tools/fw/bootpkg.c"
+run_fw bootpkg-align "$work" test_fwtool.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: bootpkg-length$/,/# mutation-anchor: bootpkg-length-end$/d' \
+    "$work/tools/fw/bootpkg.c"
+run_fw bootpkg-length "$work" test_fwtool.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: bootpkg-overlap$/,/# mutation-anchor: bootpkg-overlap-end$/d' \
+    "$work/tools/fw/bootpkg.c"
+run_fw bootpkg-overlap "$work" test_fwtool.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: bootpkg-uboot-length$/,/# mutation-anchor: bootpkg-uboot-length-end$/d' \
+    "$work/tools/fw/bootpkg.c"
+run_fw bootpkg-uboot-length "$work" test_fwtool.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: bootpkg-checksum$/,/# mutation-anchor: bootpkg-checksum-end$/d' \
+    "$work/tools/fw/bootpkg.c"
+run_fw bootpkg-checksum "$work" test_fwtool.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: bootpkg-script$/,/# mutation-anchor: bootpkg-script-end$/d' \
+    "$work/tools/fw/bootpkg.c"
+run_fw bootpkg-script "$work" test_fwtool.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: extract-debugfs-offset$/,/# mutation-anchor: extract-debugfs-offset-end$/d' \
+    "$work/tools/dev/extract-firmware.sh"
+run_fw extract-debugfs-offset "$work" test_dev_extract.sh
+
 rm -f "$snap"
 exit "$survived"

@@ -28,6 +28,8 @@ typedef struct {
     int fat12;
     unsigned char *fat;
     size_t fat_bytes;
+    uint64_t base;
+    uint64_t bound;
 } Fat;
 
 static void fat_close(Fat *f)
@@ -43,6 +45,39 @@ static void fat_close(Fat *f)
 static int pow2_u8(unsigned v)
 {
     return v != 0 && (v & (v - 1)) == 0;
+}
+
+/* rel is a byte offset from the start of the volume. The partition window
+ * is [base, base+bound) in the image. A read outside that window is refused
+ * even when the BPB claims the byte and the image contains it.
+ */
+static int vol_read(Fat *f, void *buf, size_t n, uint64_t rel)
+{
+    uint64_t end;
+    uint64_t abs;
+
+    if (n == 0) {
+        return 0;
+    }
+    if (fw_add_u64(rel, n, &end) != 0) {
+        fprintf(stderr, "outside partition\n");
+        return -1;
+    }
+    // # mutation-anchor: fat-outside-part
+    if (end > f->bound) {
+        fprintf(stderr, "outside partition\n");
+        return -1;
+    }
+    // # mutation-anchor: fat-outside-part-end
+    if (fw_add_u64(f->base, rel, &abs) != 0 || abs > f->size || f->size - abs < n) {
+        fprintf(stderr, "past end of image\n");
+        return -1;
+    }
+    if (fw_pread(f->fd, buf, n, abs) != 0) {
+        fprintf(stderr, "short read\n");
+        return -1;
+    }
+    return 0;
 }
 
 static int fat_entry(const Fat *f, uint32_t clus, uint32_t *next, int *eoc)
@@ -155,20 +190,14 @@ static int read_chain(Fat *f, uint32_t start, uint32_t nbytes, unsigned char *ds
             return -1;
         }
         chunk = left > cluster_bytes ? (uint32_t)cluster_bytes : left;
-        if (off > f->size || f->size - off < chunk) {
-            fprintf(stderr, "cluster data out of range\n");
-            free(seen);
-            return -1;
-        }
         block = malloc(chunk ? chunk : 1);
         if (!block) {
             free(seen);
             return -1;
         }
-        if (fw_pread(f->fd, block, chunk, off) != 0) {
+        if (vol_read(f, block, chunk, off) != 0) {
             free(block);
             free(seen);
-            fprintf(stderr, "cluster read failed\n");
             return -1;
         }
         if (to_stdout) {
@@ -366,7 +395,7 @@ static int load_subdir(Fat *f, uint32_t clus, unsigned char **out, size_t *out_l
     return 0;
 }
 
-static int open_fat(Fat *f, const char *img)
+static int open_fat(Fat *f, const char *img, int window, uint64_t start_sec, uint64_t count_sec)
 {
     unsigned char first[512];
     unsigned char *boot = NULL;
@@ -382,7 +411,7 @@ static int open_fat(Fat *f, const char *img)
     uint32_t root_secs;
     uint32_t data_sec;
     uint64_t fat_bytes;
-    uint64_t root_off;
+    uint64_t fat_off;
     uint64_t vol_bytes;
 
     memset(f, 0, sizeof(*f));
@@ -391,8 +420,21 @@ static int open_fat(Fat *f, const char *img)
     if (f->fd < 0) {
         return -1;
     }
-    if (f->size < 512 || fw_pread(f->fd, first, 512, 0) != 0) {
+    if (window) {
+        if (count_sec == 0 || fw_mul_u64(start_sec, 512, &f->base) != 0
+            || fw_mul_u64(count_sec, 512, &f->bound) != 0) {
+            fprintf(stderr, "bad partition window\n");
+            return -1;
+        }
+    } else {
+        f->base = 0;
+        f->bound = f->size;
+    }
+    if (!window && f->size < 512) {
         fprintf(stderr, "bad BPB\n");
+        return -1;
+    }
+    if (vol_read(f, first, 512, 0) != 0) {
         return -1;
     }
     if (first[0] != 0xeb && first[0] != 0xe9) {
@@ -410,7 +452,11 @@ static int open_fat(Fat *f, const char *img)
     if (!boot) {
         return -1;
     }
-    if (fw_pread(f->fd, boot, bps, 0) != 0 || boot[bps - 2] != 0x55 || boot[bps - 1] != 0xaa) {
+    if (vol_read(f, boot, bps, 0) != 0) {
+        free(boot);
+        return -1;
+    }
+    if (boot[bps - 2] != 0x55 || boot[bps - 1] != 0xaa) {
         fprintf(stderr, "bad BPB signature\n");
         free(boot);
         return -1;
@@ -480,10 +526,13 @@ static int open_fat(Fat *f, const char *img)
         free(boot);
         return -1;
     }
-    if (fw_mul_u64(f->tot, f->bps, &vol_bytes) != 0 || vol_bytes > f->size) {
-        fprintf(stderr, "BPB exceeds image\n");
+    if (fw_mul_u64(f->tot, f->bps, &vol_bytes) != 0) {
+        fprintf(stderr, "bad BPB size\n");
         free(boot);
         return -1;
+    }
+    if (vol_bytes > f->bound) {
+        fprintf(stderr, "oversized BPB\n");
     }
     if (fw_mul_u64(f->fat_sz, f->bps, &fat_bytes) != 0 || fat_bytes > 1024u * 1024u || fat_bytes > SIZE_MAX) {
         fprintf(stderr, "FAT is too large\n");
@@ -496,9 +545,8 @@ static int open_fat(Fat *f, const char *img)
         free(boot);
         return -1;
     }
-    if (fw_mul_u64(f->reserved, f->bps, &root_off) != 0
-        || fw_pread(f->fd, f->fat, f->fat_bytes, root_off) != 0) {
-        fprintf(stderr, "FAT read failed\n");
+    if (fw_mul_u64(f->reserved, f->bps, &fat_off) != 0
+        || vol_read(f, f->fat, f->fat_bytes, fat_off) != 0) {
         free(boot);
         return -1;
     }
@@ -506,7 +554,8 @@ static int open_fat(Fat *f, const char *img)
     return 0;
 }
 
-int fw_cmd_fat(const char *img, const char *want)
+int fw_cmd_fat(const char *img, const char *want, int window,
+    uint64_t start_sec, uint64_t count_sec)
 {
     Fat f;
     unsigned char *dir = NULL;
@@ -522,7 +571,7 @@ int fw_cmd_fat(const char *img, const char *want)
     }
     memset(&f, 0, sizeof(f));
     f.fd = -1;
-    if (open_fat(&f, img) != 0) {
+    if (open_fat(&f, img, window, start_sec, count_sec) != 0) {
         fat_close(&f);
         return 1;
     }
@@ -534,8 +583,12 @@ int fw_cmd_fat(const char *img, const char *want)
         return 1;
     }
     dir = malloc((size_t)root_bytes ? (size_t)root_bytes : 1);
-    if (!dir || fw_pread(f.fd, dir, (size_t)root_bytes, root_off) != 0) {
+    if (!dir) {
         fprintf(stderr, "root read failed\n");
+        fat_close(&f);
+        return 1;
+    }
+    if (vol_read(&f, dir, (size_t)root_bytes, root_off) != 0) {
         free(dir);
         fat_close(&f);
         return 1;
