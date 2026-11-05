@@ -77,17 +77,18 @@ if [ "${1:-}" = "--inner" ]; then
     #    hash_seed  50f10071-0000-4000-8000-000000000011
     # p2 PFDATA UUID 50f10071-0000-4000-8000-000000000002
     #    hash_seed  50f10071-0000-4000-8000-000000000012
+    # lazy_itable_init=0 and lazy_journal_init=0 keep uninitialized tables from holding stale bytes.
     _epoch=${SOURCE_DATE_EPOCH:-0}
     case "$_epoch" in
         ''|*[!0-9]*) _epoch=0 ;;
     esac
     E2FSPROGS_FAKE_TIME=$_epoch mke2fs -q -t ext2 -b 4096 -L PFBOOT \
         -U 50f10071-0000-4000-8000-000000000001 \
-        -E hash_seed=50f10071-0000-4000-8000-000000000011,root_owner=0:0 \
+        -E hash_seed=50f10071-0000-4000-8000-000000000011,root_owner=0:0,lazy_itable_init=0,lazy_journal_init=0 \
         -d "/src/$rel_gen/p1" "$work/p1.img" 64M
     E2FSPROGS_FAKE_TIME=$_epoch mke2fs -q -t ext4 -b 4096 -L PFDATA \
         -U 50f10071-0000-4000-8000-000000000002 \
-        -E hash_seed=50f10071-0000-4000-8000-000000000012,root_owner=0:0 \
+        -E hash_seed=50f10071-0000-4000-8000-000000000012,root_owner=0:0,lazy_itable_init=0,lazy_journal_init=0 \
         -O ^orphan_file,^metadata_csum_seed \
         -d "/src/$rel_gen/sd-p2" "$work/p2.img" 1024M
     [ -f "/src/$rel_gen/p4.fat" ]
