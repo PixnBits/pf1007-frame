@@ -56,28 +56,72 @@ pf_resolve_mmc() {
     printf '%s\n' "$_found"
 }
 
+# mmc2 (eMMC) probes asynchronously; init hwboot waits ~15s. Tests set 0.
+pf_resolve_mmc_wait() {
+    _ctl=$1
+    _typ=$2
+    _limit=${PF_MMC_WAIT_S:-15}
+    _name=$(pf_resolve_mmc "$_ctl" "$_typ") || _name=
+    _i=0
+    while [ -z "$_name" ] && [ "$_i" -lt "$_limit" ]; do
+        sleep 1
+        _name=$(pf_resolve_mmc "$_ctl" "$_typ") || _name=
+        _i=$((_i + 1))
+    done
+    if [ -z "$_name" ]; then
+        return 1
+    fi
+    printf '%s\n' "$_name"
+}
+
+# Bind PFREPORT before eMMC resolve so E-01 still lands on SD p4.
+pf_bind_report() {
+    if pf_is_test; then
+        if [ -z "${PF_REPORT:-}" ]; then
+            PF_REPORT="${PF_P4}/pf1007-report.txt"
+            export PF_REPORT
+        fi
+        return 0
+    fi
+    mkdir -p /report
+    PF_P4=/report
+    PF_REPORT=/report/pf1007-report.txt
+    export PF_P4 PF_REPORT
+    if grep -q ' /report ' /proc/mounts 2>/dev/null; then
+        return 0
+    fi
+    if ! mount -o rw "${PF_SD_DEV}p4" /report; then
+        pf_die E-07 "SD write error or card full" \
+            "the report partition could not be mounted"
+    fi
+}
+
 # mutation-anchor: sysfs-path
 pf_identify() {
     if ! pf_require_real_host; then
         pf_die E-01 "no eMMC found" "this is not a PF1007 frame, or the device tree is missing"
     fi
-    _sys=$(pf_sys)
-    PF_SD_NAME=$(pf_resolve_mmc 1c0f000.mmc SD) || PF_SD_NAME=
-    PF_EMMC_NAME=$(pf_resolve_mmc 1c11000.mmc MMC) || PF_EMMC_NAME=
-    if [ -z "$PF_EMMC_NAME" ]; then
-        pf_die E-01 "no eMMC found" "the eMMC host 1c11000.mmc did not appear"
-    fi
+    PF_SD_NAME=$(pf_resolve_mmc_wait 1c0f000.mmc SD) || PF_SD_NAME=
     if [ -z "$PF_SD_NAME" ]; then
         pf_die E-04 "card is not a fresh release card (layout differs)" \
             "the SD host 1c0f000.mmc did not appear"
     fi
     if pf_is_test; then
         PF_SD_DEV=${PF_SD_NODE:?}
+    else
+        PF_SD_DEV=/dev/$PF_SD_NAME
+    fi
+    export PF_SD_NAME PF_SD_DEV
+    pf_bind_report
+    PF_EMMC_NAME=$(pf_resolve_mmc_wait 1c11000.mmc MMC) || PF_EMMC_NAME=
+    if [ -z "$PF_EMMC_NAME" ]; then
+        pf_die E-01 "no eMMC found" "the eMMC host 1c11000.mmc did not appear"
+    fi
+    if pf_is_test; then
         PF_EMMC_DEV=${PF_EMMC_NODE:?}
         PF_BOOT0_DEV=${PF_BOOT0_NODE:?}
         PF_BOOT1_DEV=${PF_BOOT1_NODE:?}
     else
-        PF_SD_DEV=/dev/$PF_SD_NAME
         PF_EMMC_DEV=/dev/$PF_EMMC_NAME
         PF_BOOT0_DEV=/dev/${PF_EMMC_NAME}boot0
         PF_BOOT1_DEV=/dev/${PF_EMMC_NAME}boot1
@@ -86,21 +130,22 @@ pf_identify() {
     pf_refuse_node "$PF_EMMC_DEV" || pf_die E-01 "no eMMC found" "refused device path"
     pf_refuse_node "$PF_BOOT0_DEV" || true
     pf_refuse_node "$PF_BOOT1_DEV" || true
-    export PF_SD_NAME PF_EMMC_NAME PF_SD_DEV PF_EMMC_DEV PF_BOOT0_DEV PF_BOOT1_DEV
+    export PF_EMMC_NAME PF_EMMC_DEV PF_BOOT0_DEV PF_BOOT1_DEV
     if ! pf_is_test; then
-        mkdir -p /boot /data /report
-        mount -o rw "${PF_SD_DEV}p1" /boot
-        mount -o rw "${PF_SD_DEV}p2" /data
-        mount -o rw "${PF_SD_DEV}p4" /report
+        mkdir -p /boot /data
+        if ! grep -q ' /boot ' /proc/mounts 2>/dev/null; then
+            mount -o rw "${PF_SD_DEV}p1" /boot
+        fi
+        if ! grep -q ' /data ' /proc/mounts 2>/dev/null; then
+            mount -o rw "${PF_SD_DEV}p2" /data
+        fi
         PF_P1=/boot
         PF_P2=/data
-        PF_P4=/report
         PF_FIRMWARE_DEST=/boot/firmware
-        PF_REPORT=/report/pf1007-report.txt
         PF_LOG=/data/log/firstboot.log
         PF_SCREEN=/tmp/pf-screen.txt
         mkdir -p /data/log /boot/firstboot
-        export PF_P1 PF_P2 PF_P4 PF_FIRMWARE_DEST PF_REPORT PF_LOG PF_SCREEN
+        export PF_P1 PF_P2 PF_FIRMWARE_DEST PF_LOG PF_SCREEN
     fi
     pf_log "identify sd=$PF_SD_NAME emmc=$PF_EMMC_NAME"
 }

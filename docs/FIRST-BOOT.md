@@ -10,6 +10,8 @@ issue.
 1. Flash the release image and power on with the card inserted.
 2. While `firstboot/.present` exists, U-Boot loads `sun8i-a33-pf1007-installer-ro.dtb` and sets `pf_firstboot=auto`. `firmware.done` does not change the DTB. Without `.present`, U-Boot loads `blindAM.dtb` and sets `pf_standalone`.
 3. The installer identifies the SD (`1c0f000.mmc`) and eMMC (`1c11000.mmc`),
+   waiting up to 15 s (`PF_MMC_WAIT_S`) for mmc probe, and mounts PFREPORT
+   (SD p4) before the eMMC resolve so an E-01 still lands on the card. It
    checks that every eMMC block node is `ro=1`, adds `PFBACKUP` (p3) on a
    fresh card, reads the eMMC twice, and stores a gzip of the user area plus
    boot0, boot1, and ext_csd. boot0 and boot1 are backed up as block devices.

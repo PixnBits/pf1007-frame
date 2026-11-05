@@ -64,6 +64,7 @@ installer_setup() {
     export PF_BUILDINFO="$T/p1/BUILDINFO"
     export PF_INSTALLER_DECISION=notnow
     export PF_EMMC_TARGET=install
+    export PF_MMC_WAIT_S=0
     unset PF_FAULT PF_TOUCH_FAIL PF_WDT_RESET PF_STEP \
         PF_BACKUP_MP PF_MKFS_LOG PF_BACKUP_SRC_BLOCK PF_EXTRACT_MODE \
         PF_P3_IMG PF_EXTRACT_IMG

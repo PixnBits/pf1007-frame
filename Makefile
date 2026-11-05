@@ -236,6 +236,7 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/fw/test_streamstat.sh
 	./tests/installer/test_resume.sh
 	./tests/installer/test_errors.sh
+	./tests/installer/test_report_on_e01.sh
 	./tests/installer/test_layout.sh
 	./tests/installer/test_no_wifi.sh
 	./tests/installer/test_sanitize.sh
