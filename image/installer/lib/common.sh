@@ -117,7 +117,12 @@ pf_ui() {
     "$_ui" "$@"
 }
 
+# Set by pf_die so the EXIT trap does not show a second error screen.
+PF_DIED=${PF_DIED:-0}
+
 pf_die() {
+    PF_DIED=1
+    export PF_DIED
     PF_ERR_CODE=$1
     PF_ERR_WHAT=$2
     PF_ERR_WHY=$3

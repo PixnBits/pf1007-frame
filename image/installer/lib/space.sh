@@ -3,9 +3,17 @@
 pf_bytes_of() {
     if [ -f "$1" ]; then
         wc -c < "$1" | tr -d ' '
-    else
-        printf '0\n'
+        return 0
     fi
+    if [ -b "$1" ]; then
+        _bn=${1##*/}
+        _secs=$(cat "$(pf_sys)/block/$_bn/size" 2>/dev/null || true)
+        if [ -n "$_secs" ]; then
+            awk -v s="$_secs" 'BEGIN { printf "%.0f\n", (s + 0) * 512 }'
+            return 0
+        fi
+    fi
+    printf '0\n'
 }
 
 # mutation-anchor: space-check

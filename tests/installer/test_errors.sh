@@ -72,8 +72,47 @@ disk[8*512:8*512+len(data)] = data
 open(img, "wb").write(disk)
 ' "$T/emmc.img" "$T/sys.ext4"
 }
+plant_e11() {
+    "$ROOT/out/host/fwtool" mbr "$T/emmc.img" > "$T/mbr.txt"
+    while IFS= read -r _line; do
+        [ -n "$_line" ] || continue
+        set -- $_line
+        _start=$2
+        _size=$3
+        _typ=$4
+        case "$_typ" in
+            04|06|0b|0c|0e)
+                dd if=/dev/zero of="$T/emmc.img" bs=512 seek="$_start" count="$_size" \
+                    conv=notrunc status=none
+                ;;
+        esac
+    done < "$T/mbr.txt"
+}
+plant_e12() {
+    "$ROOT/out/host/fwtool" mbr "$T/emmc.img" > "$T/mbr.txt"
+    while IFS= read -r _line; do
+        [ -n "$_line" ] || continue
+        set -- $_line
+        _start=$2
+        _size=$3
+        _typ=$4
+        case "$_typ" in
+            05|0f|85) continue ;;
+        esac
+        [ "$_size" = 0 ] && continue
+        _label=$("$ROOT/out/host/fwtool" ext4 "$T/emmc.img" "$_start" "$_size" 2>/dev/null) || _label=
+        if [ "$_label" = system ]; then
+            _off=$(awk -v s="$_start" 'BEGIN { printf "%.0f\n", s * 512 }')
+            debugfs -w -R 'rm /vendor/modules/gslX680new.ko' \
+                "$T/emmc.img?offset=$_off" >/dev/null 2>&1 || true
+            return 0
+        fi
+    done < "$T/mbr.txt"
+}
 expect_err E-08 plant_nosys
 expect_err E-09 plant_nowifi
+expect_err E-11 plant_e11
+expect_err E-12 plant_e12
 
 expect_err E-13 '
   sh "$ROOT/image/installer/pf-firstboot.sh" >/dev/null 2>&1 || true

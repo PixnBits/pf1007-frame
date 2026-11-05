@@ -1,0 +1,5 @@
+Prescaled placeholder JPEGs for tools/embed_placeholders.py.
+
+A, B, and C in landscape and portrait. Generated from the first-boot
+design placeholders with prep_screen_photos and pf1007-prescale.
+frame and frame-dev embed these files. They do not need DESIGN_DIR.

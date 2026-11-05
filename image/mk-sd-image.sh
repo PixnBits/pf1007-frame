@@ -47,6 +47,9 @@ if [ "${1:-}" = "--inner" ]; then
     . "$(CDPATH= cd -- "$(dirname "$0")" && pwd)/gates.sh"
     rel_gen=${PF_GEN_REL:-out/image}
     mksd_refuse_tree_links "${PF_INNER_SRC:-/src}/$rel_gen"
+    _mksd_dir=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
+    # shellcheck disable=SC1091
+    . "$_mksd_dir/installer/lib/mbr-layout.env"
     cd /src
     rel=${1:?}
     case "$rel" in
@@ -83,6 +86,7 @@ if [ "${1:-}" = "--inner" ]; then
     pf_stage_sorted() {
         _src=$1
         _dst=$2
+        _st_epoch=${3:-0}
         rm -rf "$_dst"
         mkdir -p "$_dst"
         # files and dirs, parents before children via path sort
@@ -94,31 +98,55 @@ if [ "${1:-}" = "--inner" ]; then
                 cp -a "$_src/$_rel" "$_dst/$_rel"
             fi
         done
+        # Pin atime/mtime so mke2fs -d does not copy the host wall clock.
+        # Ownership 0:0 so the builder uid is not baked into the inode table.
+        find "$_dst" -exec touch -h -d "@$_st_epoch" {} +
+        chown -R 0:0 "$_dst"
+    }
+    # After mke2fs -d, ctime (and ext4 crtime) still follow the host clock.
+    # debugfs rewrites those fields and the inode checksums.
+    pf_pin_fs_times() {
+        _img=$1
+        _src=$2
+        _epoch=$3
+        _cmds=$work/debugfs.cmds
+        {
+            printf 'sif / atime %s\nsif / mtime %s\nsif / ctime %s\n' "$_epoch" "$_epoch" "$_epoch"
+            printf 'sif /lost+found atime %s\nsif /lost+found mtime %s\nsif /lost+found ctime %s\n' \
+                "$_epoch" "$_epoch" "$_epoch"
+            (cd "$_src" && find . -mindepth 1 | sed 's|^\.|/|' | sed 's|^//|/|' | LC_ALL=C sort) | while IFS= read -r _p; do
+                [ -n "$_p" ] || continue
+                printf 'sif %s atime %s\nsif %s mtime %s\nsif %s ctime %s\n' \
+                    "$_p" "$_epoch" "$_p" "$_epoch" "$_p" "$_epoch"
+            done
+        } > "$_cmds"
+        if ! debugfs -w -f "$_cmds" "$_img" >/dev/null; then
+            echo "debugfs inode pin failed on $_img" >&2
+            exit 1
+        fi
     }
     _epoch=${SOURCE_DATE_EPOCH:-0}
     case "$_epoch" in
         ''|*[!0-9]*) _epoch=0 ;;
     esac
-    pf_stage_sorted "/src/$rel_gen/p1" "$work/p1-src"
-    pf_stage_sorted "/src/$rel_gen/sd-p2" "$work/p2-src"
+    pf_stage_sorted "/src/$rel_gen/p1" "$work/p1-src" "$_epoch"
+    pf_stage_sorted "/src/$rel_gen/sd-p2" "$work/p2-src" "$_epoch"
     E2FSPROGS_FAKE_TIME=$_epoch mke2fs -q -t ext2 -b 4096 -L PFBOOT \
         -U 50f10071-0000-4000-8000-000000000001 \
         -E hash_seed=50f10071-0000-4000-8000-000000000011,root_owner=0:0,lazy_itable_init=0,lazy_journal_init=0 \
         -d "$work/p1-src" "$work/p1.img" 64M
+    pf_pin_fs_times "$work/p1.img" "$work/p1-src" "$_epoch"
     E2FSPROGS_FAKE_TIME=$_epoch mke2fs -q -t ext4 -b 4096 -L PFDATA \
         -U 50f10071-0000-4000-8000-000000000002 \
         -E hash_seed=50f10071-0000-4000-8000-000000000012,root_owner=0:0,lazy_itable_init=0,lazy_journal_init=0 \
         -O ^orphan_file,^metadata_csum_seed \
         -d "$work/p2-src" "$work/p2.img" 1024M
+    pf_pin_fs_times "$work/p2.img" "$work/p2-src" "$_epoch"
     [ -f "/src/$rel_gen/p4.fat" ]
     MB=1048576
     rm -f "$img"
     truncate -s $((1121 * MB)) "$img"
-    printf '%s\n' 'label: dos' 'label-id: 0x50f10071' 'unit: sectors' \
-        'img1 : start=2048, size=131072, type=83, bootable' \
-        'img2 : start=133120, size=2097152, type=83' \
-        'img4 : start=2230272, size=65536, type=e' \
-        | sfdisk -q "$img"
+    pf_sfdisk_script | sfdisk -q "$img"
     dd if="$ub" of="$img" bs=1024 seek=8 conv=notrunc status=none
     dd if="$work/p1.img" of="$img" bs="$MB" seek=1 conv=notrunc,sparse status=none
     dd if="$work/p2.img" of="$img" bs="$MB" seek=65 conv=notrunc,sparse status=none

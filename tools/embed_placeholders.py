@@ -9,7 +9,7 @@ KINDS = ("land", "port")
 
 
 def main():
-    root = sys.argv[1] if len(sys.argv) > 1 else "out/screen-photos"
+    root = sys.argv[1] if len(sys.argv) > 1 else "assets/screen-photos"
     dest = sys.argv[2] if len(sys.argv) > 2 else "out/gen/placeholders.c"
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     blobs = []

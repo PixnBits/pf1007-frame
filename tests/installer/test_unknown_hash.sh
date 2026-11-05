@@ -29,6 +29,27 @@ if ! grep -q 'warnings (unknown versions, continuing)' "$T/screen.txt" "$PF_REPO
     cat "$T/screen.txt" >&2
     exit 1
 fi
+if [ ! -f "$T/work/fw-check.out" ]; then
+    echo "fw-check.out missing" >&2
+    exit 1
+fi
+n=$(grep -c 'unknown firmware hash' "$T/work/fw-check.out" || true)
+if [ "$n" -lt 1 ]; then
+    echo "fw-check.out has no unknown-hash lines" >&2
+    cat "$T/work/fw-check.out" >&2
+    exit 1
+fi
+if ! grep -q "$n warnings (unknown versions, continuing)" "$PF_LOG" "$PF_REPORT" 2>/dev/null; then
+    echo "PF_FW_WARN does not match the single-file count ($n)" >&2
+    cat "$PF_LOG" >&2
+    cat "$PF_REPORT" >&2
+    exit 1
+fi
+triple=$((n * 3))
+if grep -q "$triple warnings (unknown versions, continuing)" "$PF_LOG" "$PF_REPORT" 2>/dev/null; then
+    echo "warning count looks tripled ($triple)" >&2
+    exit 1
+fi
 installer_emmc_unchanged
 installer_no_wifi_trace
 echo "test_unknown_hash ok"

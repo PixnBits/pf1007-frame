@@ -21,9 +21,16 @@ release path.
 `make image-sd` writes `out/image/pf1007-sd.img` (a regular file) after
 `image-boot`. With `PF_DEV_CONSOLE=1` the card image is
 `out/image-devconsole/pf1007-sd.img`. It is not part of `make test`.
-The ext filesystems use fixed UUIDs and hash seeds, and inode times follow
-`SOURCE_DATE_EPOCH`. FAT directory timestamps stay zero. Two clean `image-sd`
-builds of the same commit must match on the full `pf1007-sd.img` hash.
+The ext filesystems use fixed UUIDs and hash seeds. Staged trees are
+`touch -d @$SOURCE_DATE_EPOCH` and `chown 0:0` before `mke2fs -d`, then
+debugfs pins inode atime/mtime/ctime. FAT directory timestamps stay zero.
+Two clean `image-sd` builds of the same commit must match on the full
+`pf1007-sd.img` hash.
+
+`frame`, `frame-dev`, and image packaging embed placeholders from
+`assets/screen-photos/` and `assets/standin/`. They do not need `DESIGN_DIR`
+or host Pillow. `tools/check_placeholders.sh` is optional and compares those
+JPEGs to a DESIGN_DIR regen when that directory exists.
 
 ## Flags
 
@@ -32,7 +39,7 @@ builds of the same commit must match on the full `pf1007-sd.img` hash.
 | `PF_NO_FIRMWARE` | Must be `1` when set. Unset means `1`. Release builds contain no vendor firmware. |
 | `PF_DEV_CONSOLE` | Pass `1` on the make command line to add the USB serial root shell. That build is not for release and writes `out/image-devconsole/`. Unset or `0` leaves the shell out and writes `out/image/`. An environment setting of `1` is refused. |
 | `PF_SILEAD` | `m` (default) or `y`. `m` packs `silead.ko` for first-boot load. |
-| `PF_EMMC_TARGET` | `install` (default), `wipe`, or `none`. Written to BUILDINFO. `install` is a stub until issue 64. |
+| `PF_EMMC_TARGET` | `install` (default) or `none`. Written to BUILDINFO. The installer refuses any other value before sourcing a target. `wipe` is issue 64. `install` is a stub until issue 64. |
 | `PF_SRC_CACHE` | Download cache. Default `out/src-cache`. |
 | `SOURCE_DATE_EPOCH` | Timestamp for the kernel, cpio, and images. Default is the last commit time. |
 | `PF_FIRMWARE_DIR` | Absolute path of caller-supplied firmware for a developer image. Pass it on the make command line; an environment value is refused. Unset is the release build. Output goes to `out/image-devfw/`, or `out/image-devconsole-devfw/` when `PF_DEV_CONSOLE=1`. Paths are canonicalized and output-dir symlinks are refused. It cannot be combined with `PF_NO_FIRMWARE`. See `docs/FIRMWARE.md`. |

@@ -506,11 +506,14 @@ out/screen-photos/A.land.jpg: tools/prep_screen_photos.py out/bin/pf1007-prescal
 		$(wildcard $(DESIGN_DIR)/placeholders/photo-*.png)
 	DESIGN_DIR="$(DESIGN_DIR)" python3 tools/prep_screen_photos.py
 
-out/gen/placeholders.c: tools/embed_placeholders.py out/screen-photos/A.land.jpg
-	python3 tools/embed_placeholders.py
+out/gen/placeholders.c: tools/embed_placeholders.py \
+		assets/screen-photos/A.land.jpg assets/screen-photos/A.port.jpg \
+		assets/screen-photos/B.land.jpg assets/screen-photos/B.port.jpg \
+		assets/screen-photos/C.land.jpg assets/screen-photos/C.port.jpg
+	python3 tools/embed_placeholders.py assets/screen-photos out/gen/placeholders.c
 
-out/gen/standin_10.c: tools/embed_standin.py tests/assets/stand-in-10-1280x800.png \
-		tests/assets/stand-in-10-800x500.png
+out/gen/standin_10.c: tools/embed_standin.py assets/standin/land.rgb.z \
+		assets/standin/port.rgb.z assets/standin/size.json
 	python3 tools/embed_standin.py
 
 out/bin/pf1007-prescale: photo/prescale_main.c photo/prescale.c photo/exif.c photo/decoder_jpeg.c $(NATIVE_JPEG)

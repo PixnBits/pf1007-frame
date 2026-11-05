@@ -216,6 +216,14 @@ pf_dd_ro_range() {
     dr_skip=$3
     dr_count=$4
     [ -n "${PF_WORK:-}" ] || pf_die E-08 "stock system partition not found or not ext4" "PF_WORK is unset"
+    # mutation-anchor: dd-ro-numeric
+    case "$dr_skip" in
+        ''|*[!0-9]*) pf_die E-08 "stock system partition not found or not ext4" "dd skip is not a number" ;;
+    esac
+    case "$dr_count" in
+        ''|*[!0-9]*) pf_die E-08 "stock system partition not found or not ext4" "dd count is not a number" ;;
+    esac
+    # mutation-anchor: dd-ro-numeric-end
     pf_under_work "$dr_dest" || pf_die E-08 "stock system partition not found or not ext4" "dd dest is outside PF_WORK"
     if [ "$dr_dest" = "$dr_src" ]; then
         pf_die E-08 "stock system partition not found or not ext4" "dd dest is the source"
@@ -603,38 +611,46 @@ pf_extract() {
         printf x > "$_dest/partial.bin"
         exit 137
     fi
-    # PF_EXTRACT_MODE=real forces the slice path even in tests. fwtool then
-    # sees only regular files under $PF_WORK, never the eMMC node.
+    # PF_EXTRACT_MODE=real keeps the read-only slice path for tests.
+    # Production extracts from the SD p3 backup gzip, not live eMMC p7.
+    # mutation-anchor: extract-from-backup
     if [ "${PF_EXTRACT_MODE:-}" = real ]; then
         pf_extract_real_mount "$_dest"
-    elif pf_is_test; then
-        _src=${PF_EXTRACT_IMG:-$PF_P3/emmc-user.img.gz}
-        if [ -f "$_src" ]; then
-            case "$_src" in
-                *.gz)
-                    gzip -dc "$_src" > "$PF_WORK/emmc-user.img"
-                    pf_extract_from_image "$PF_WORK/emmc-user.img" "$_dest"
-                    ;;
-                *)
-                    pf_extract_from_image "$_src" "$_dest"
-                    ;;
-            esac
-        else
-            pf_extract_from_image "$PF_EMMC_DEV" "$_dest"
-        fi
     else
-        pf_extract_real_mount "$_dest"
+        _src=${PF_EXTRACT_IMG:-$PF_P3/emmc-user.img.gz}
+        if [ ! -f "$_src" ]; then
+            pf_die E-08 "stock system partition not found or not ext4" \
+                "the SD backup image is missing"
+        fi
+        case "$_src" in
+            *.gz)
+                _work_img=$PF_WORK/emmc-user.img
+                if ! pf_is_test; then
+                    _work_img=$PF_P3/emmc-user.img
+                fi
+                gzip -dc "$_src" > "$_work_img"
+                pf_extract_from_image "$_work_img" "$_dest"
+                if [ "$_work_img" = "$PF_P3/emmc-user.img" ]; then
+                    rm -f "$_work_img"
+                fi
+                ;;
+            *)
+                pf_extract_from_image "$_src" "$_dest"
+                ;;
+        esac
     fi
+    # mutation-anchor: extract-from-backup-end
     PF_FW_WARN=0
     if ! pf_check_firmware "$_dest" "$PF_WORK/fw-check.out" >"$PF_WORK/fw-check.full"; then
-        cat "$PF_WORK/fw-check.full" >> "$PF_WORK/fw-check.out" 2>/dev/null || true
-        if grep -q 'missing required firmware' "$PF_WORK/fw-check.full" \
-            "$PF_WORK/fw-check.out" 2>/dev/null; then
+        if grep -q 'missing required firmware' "$PF_WORK/fw-check.full" 2>/dev/null; then
             pf_die E-09 "required Wi-Fi firmware missing" "check-firmware.sh reported a missing Wi-Fi file"
         fi
     fi
-    cat "$PF_WORK/fw-check.full" >> "$PF_WORK/fw-check.out" 2>/dev/null || true
-    PF_FW_WARN=$(grep -c 'unknown firmware hash' "$PF_WORK/fw-check.out" "$PF_WORK/fw-check.full" 2>/dev/null | awk -F: '{s+=$NF} END{print s+0}')
+    # Count once from the report file. check-firmware also prints the same
+    # lines to stdout (fw-check.full); concatenating would triple the count.
+    if [ -f "$PF_WORK/fw-check.out" ]; then
+        PF_FW_WARN=$(grep -c 'unknown firmware hash' "$PF_WORK/fw-check.out" || true)
+    fi
     PF_FW_WARN=${PF_FW_WARN:-0}
     if [ "$PF_FW_WARN" -gt 0 ]; then
         PF_FW_STATUS="$PF_FW_WARN warnings (unknown versions, continuing)"

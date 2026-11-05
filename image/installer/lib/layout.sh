@@ -1,14 +1,13 @@
 # shellcheck shell=sh
 # Release MBR: label-id 0x50f10071, p1/p2/p4 present, p3 empty until first boot.
 
-PF_P1_START=2048
-PF_P1_SIZE=131072
-PF_P2_START=133120
-PF_P2_SIZE=2097152
-PF_P4_START=2230272
-PF_P4_SIZE=65536
-PF_P3_START=2295808
-PF_LABEL_ID_LE=71f10050
+if [ -n "${PF_LIB:-}" ] && [ -f "$PF_LIB/mbr-layout.env" ]; then
+    # shellcheck disable=SC1091
+    . "$PF_LIB/mbr-layout.env"
+elif [ -n "${PF_INSTALLER_ROOT:-}" ] && [ -f "$PF_INSTALLER_ROOT/lib/mbr-layout.env" ]; then
+    # shellcheck disable=SC1091
+    . "$PF_INSTALLER_ROOT/lib/mbr-layout.env"
+fi
 
 pf_le32_bytes() {
     _n=$1
@@ -39,6 +38,20 @@ pf_firstboot_dir() {
     else
         printf '%s\n' /boot/firstboot
     fi
+}
+
+# Mountpoint for PFBACKUP. Production is /backup. Tests use PF_P3 when set,
+# else PF_BACKUP_MP (never the host's /backup).
+pf_p3_mountpoint() {
+    if [ -n "${PF_P3:-}" ]; then
+        printf '%s\n' "$PF_P3"
+        return 0
+    fi
+    if [ -n "${PF_BACKUP_MP:-}" ]; then
+        printf '%s\n' "$PF_BACKUP_MP"
+        return 0
+    fi
+    printf '%s\n' /backup
 }
 
 # mutation-anchor: layout-preconditions
@@ -97,16 +110,43 @@ pf_hash_p124() {
 # mutation-anchor: p124-unchanged-end
 
 pf_mkfs_p3() {
+    if [ -n "${PF_MKFS_LOG:-}" ]; then
+        printf 'mkfs\n' >> "$PF_MKFS_LOG"
+    fi
+    if pf_fault mkfs fail; then
+        false
+    fi
     if pf_is_test; then
-        mkdir -p "$PF_P3"
+        mkdir -p "$(pf_p3_mountpoint)"
         if command -v mke2fs >/dev/null 2>&1 && [ -n "${PF_P3_IMG:-}" ]; then
             dd if=/dev/zero of="$PF_P3_IMG" bs=1024 count=1024 2>/dev/null
             mke2fs -q -F -t ext4 -L PFBACKUP "$PF_P3_IMG" >/dev/null 2>&1 || true
         fi
-        mkdir -p "$PF_P3"
         return 0
     fi
     mke2fs -t ext4 -L PFBACKUP -F "$PF_SD_DEV"p3
+}
+
+# Bind PF_P3 to the backup mountpoint. Never mkfs here.
+# On hardware, mount failure is E-07 (the backup partition is not usable;
+# the installer does not reformat an existing p3).
+pf_mount_p3() {
+    _mp=$(pf_p3_mountpoint)
+    if pf_fault p3mount fail; then
+        false
+    fi
+    mkdir -p "$_mp"
+    if pf_is_test; then
+        PF_P3=$_mp
+        export PF_P3
+        return 0
+    fi
+    if ! mount -o rw "${PF_SD_DEV}p3" "$_mp"; then
+        pf_die E-07 "SD write error or card full" \
+            "the backup partition could not be mounted"
+    fi
+    PF_P3=$_mp
+    export PF_P3
 }
 
 pf_layout() {
@@ -143,24 +183,14 @@ pf_layout() {
                 blockdev --rereadpt "$PF_SD_DEV" 2>/dev/null || true
             fi
             pf_mkfs_p3
-            if ! pf_is_test; then
-                mkdir -p /backup
-                mount -o rw "${PF_SD_DEV}p3" /backup
-                PF_P3=/backup
-                export PF_P3
-            fi
+            pf_mount_p3
             ;;
         *)
-            if [ ! -d "${PF_P3:-/backup}" ]; then
-                pf_mkfs_p3
-            fi
-            mkdir -p "${PF_P3:-/backup}"
-            if ! pf_is_test; then
-                mkdir -p /backup
-                mount -o rw "${PF_SD_DEV}p3" /backup 2>/dev/null || true
-                PF_P3=/backup
-                export PF_P3
-            fi
+            # mutation-anchor: p3-resume-no-mkfs
+            # Resume: p3 slot is already written. Never mkfs from a missing
+            # mountpoint directory. Mount or die (E-07).
+            pf_mount_p3
+            # mutation-anchor: p3-resume-no-mkfs-end
             ;;
     esac
 }

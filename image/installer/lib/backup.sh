@@ -33,6 +33,31 @@ pf_gzip_one() {
     gzip -1 -c "$1" > "$2"
 }
 
+# Regular file, or a block device that passes the identify whitelist.
+# PF_BACKUP_SRC_BLOCK=1 is the test seam: treat an existing non-file path
+# (fifo or other fake) as a readable backup source.
+# mutation-anchor: boot-block-backup
+pf_readable_backup_src() {
+    _src=$1
+    if [ -f "$_src" ] && [ "${PF_BACKUP_SRC_BLOCK:-}" != 1 ]; then
+        return 0
+    fi
+    if [ "${PF_BACKUP_SRC_BLOCK:-}" = 1 ] && [ -e "$_src" ]; then
+        if pf_is_test; then
+            return 0
+        fi
+    fi
+    if [ -b "$_src" ]; then
+        if pf_is_test; then
+            return 1
+        fi
+        pf_refuse_node "$_src"
+        return $?
+    fi
+    return 1
+}
+# mutation-anchor: boot-block-backup-end
+
 pf_backup_pass2() {
     pf_progress pass2
     mkdir -p "$PF_P3"
@@ -44,6 +69,9 @@ pf_backup_pass2() {
     fi
     if pf_fault pass2 full; then
         pf_die E-07 "SD write error or card full" "the backup could not be written to the SD card"
+    fi
+    if pf_fault gzip enospc; then
+        false
     fi
     if pf_fault pass2 ioerr; then
         pf_die E-05 "eMMC read error" "a read of the eMMC failed during pass 2"
@@ -61,10 +89,10 @@ pf_backup_pass2() {
     pf_read_stat "$PF_WORK/pass2.stat"
     PF_PASS2_SHA=$PF_STAT_SHA
     export PF_PASS2_SHA
-    if [ -f "$PF_BOOT0_DEV" ]; then
+    if pf_readable_backup_src "$PF_BOOT0_DEV"; then
         gzip -1 -c "$PF_BOOT0_DEV" > "$PF_P3/boot0.bin.gz"
     fi
-    if [ -f "$PF_BOOT1_DEV" ]; then
+    if pf_readable_backup_src "$PF_BOOT1_DEV"; then
         gzip -1 -c "$PF_BOOT1_DEV" > "$PF_P3/boot1.bin.gz"
     fi
     if [ -n "${PF_EXT_CSD:-}" ] && [ -f "$PF_EXT_CSD" ]; then

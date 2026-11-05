@@ -23,17 +23,12 @@ installer_setup() {
     printf 'xxxxeGON.BT0' | dd of="$T/boot0.bin" bs=1 seek=0 conv=notrunc status=none
     dd if=/dev/zero of="$T/boot1.bin" bs=512 count=8 status=none
     printf '00' > "$T/ext_csd.bin"
-    # Fake SD: 1200 MiB sparse with release MBR (p1, p2, empty p3, p4)
+    # Fake SD: 1200 MiB sparse with the same sfdisk script mk-sd-image uses.
     _mb=1048576
     truncate -s $((1200 * _mb)) "$T/sd.img"
-    # MBR
-    dd if=/dev/zero of="$T/sd.img" bs=512 count=1 conv=notrunc status=none
-    printf '\161\361\000\120' | dd of="$T/sd.img" bs=1 seek=440 conv=notrunc status=none
-    # p1 start 2048 size 131072 type 83 bootable
-    installer_write_part "$T/sd.img" 0 2048 131072 131 128
-    installer_write_part "$T/sd.img" 1 133120 2097152 131 0
-    installer_write_part "$T/sd.img" 3 2230272 65536 14 0
-    printf '\125\252' | dd of="$T/sd.img" bs=1 seek=510 conv=notrunc status=none
+    # shellcheck disable=SC1091
+    . "$ROOT/image/installer/lib/mbr-layout.env"
+    pf_sfdisk_script | sfdisk -q "$T/sd.img"
     mkdir -p "$T/p1/firstboot"
     printf '1\n' > "$T/p1/firstboot/.present"
     export PF_SD_SECTORS=$((1200 * 1024 * 1024 / 512))
@@ -67,10 +62,11 @@ installer_setup() {
     export PF_CHECK_FIRMWARE="$ROOT/image/installer/check-firmware.sh"
     export PF_FIRMWARE_MANIFEST="$ROOT/image/firmware.sha256"
     export PF_BUILDINFO="$T/p1/BUILDINFO"
-    export PF_EXTRACT_IMG="$T/emmc.img"
     export PF_INSTALLER_DECISION=notnow
     export PF_EMMC_TARGET=install
-    unset PF_FAULT PF_TOUCH_FAIL PF_WDT_RESET PF_STEP
+    unset PF_FAULT PF_TOUCH_FAIL PF_WDT_RESET PF_STEP \
+        PF_BACKUP_MP PF_MKFS_LOG PF_BACKUP_SRC_BLOCK PF_EXTRACT_MODE \
+        PF_P3_IMG PF_EXTRACT_IMG
     export PF_SD_FREE_BYTES=$((800 * 1024 * 1024))
     printf 'PF_EMMC_TARGET=install\nPF_DEV_CONSOLE=0\n' > "$PF_BUILDINFO"
     : > "$PF_WATCHDOG"

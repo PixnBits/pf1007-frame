@@ -12,9 +12,12 @@ issue.
 3. The installer identifies the SD (`1c0f000.mmc`) and eMMC (`1c11000.mmc`),
    checks that every eMMC block node is `ro=1`, adds `PFBACKUP` (p3) on a
    fresh card, reads the eMMC twice, and stores a gzip of the user area plus
-   boot0, boot1, and ext_csd.
-4. Firmware is copied to `p1/firmware/`. An unknown hash prints a warning and
-   continues. Wi-Fi is not started.
+   boot0, boot1, and ext_csd. boot0 and boot1 are backed up as block devices.
+   On a later boot, p3 is mounted at `/backup`. A missing mountpoint directory
+   does not reformat p3; a mount failure is E-07.
+4. Firmware is copied from the SD p3 backup (`emmc-user.img.gz`) to
+   `p1/firmware/`. An unknown hash prints a warning and continues. Wi-Fi is
+   not started. `PF_EMMC_TARGET` must be `install` (default) or `none`.
 5. Touch firmware is installed and `silead.ko` is loaded. One automatic reboot
    is allowed if the input device is missing.
 6. Consent: Next, then Install (hold 3 s) or Not now. Install is not available
@@ -22,7 +25,8 @@ issue.
 
 ## Card layout
 
-MBR label-id `0x50f10071`:
+MBR label-id `0x50f10071` (bytes at 440–443: `71 00 f1 50`, checked as
+`7100f150`):
 
 | part | range | fs | label |
 |---|---|---|---|
@@ -61,7 +65,7 @@ is sanitized (MAC, CID/serial, secret key=value, and UDISK names are masked).
 | E-04 | card is not a fresh release card (layout differs) |
 | E-05 | eMMC read error |
 | E-06 | backup passes differ |
-| E-07 | SD write error or card full |
+| E-07 | SD write error or card full; p3 mount failure on resume; unexpected installer exit |
 | E-08 | stock system partition not found or not ext4 |
 | E-09 | required Wi-Fi firmware missing |
 | E-10 | eMMC not read-only (gate) |

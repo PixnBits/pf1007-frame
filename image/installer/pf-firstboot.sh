@@ -51,7 +51,38 @@ fi
 mkdir -p "$PF_WORK"
 export PF_WORK
 
+# mutation-anchor: exit-trap
+PF_DIED=0
+PF_CLEAN_EXIT=0
+export PF_DIED PF_CLEAN_EXIT
+
+pf_exit_trap() {
+    _rc=${1:-1}
+    trap - EXIT
+    trap - ERR 2>/dev/null || true
+    if [ "${PF_DIED:-0}" = 1 ] || [ "${PF_CLEAN_EXIT:-0}" = 1 ]; then
+        exit "$_rc"
+    fi
+    if [ "$_rc" -eq 0 ] || [ "$_rc" -eq 137 ]; then
+        exit "$_rc"
+    fi
+    pf_die E-07 "SD write error or card full" \
+        "an installer step failed unexpectedly"
+}
+
+trap 'pf_exit_trap $?' EXIT
+trap 'pf_exit_trap $?' ERR 2>/dev/null || true
+# mutation-anchor: exit-trap-end
+
+# mutation-anchor: emmc-target-allowlist
 PF_TARGET_NAME=${PF_EMMC_TARGET:-install}
+case "$PF_TARGET_NAME" in
+    install|none) ;;
+    *)
+        pf_die E-04 "card is not a fresh release card (layout differs)" \
+            "PF_EMMC_TARGET is not install or none"
+        ;;
+esac
 if [ -f "$PF_TGT/${PF_TARGET_NAME}.sh" ]; then
     # shellcheck disable=SC1090
     . "$PF_TGT/${PF_TARGET_NAME}.sh"
@@ -59,6 +90,7 @@ else
     # shellcheck disable=SC1091
     . "$PF_TGT/install.sh"
 fi
+# mutation-anchor: emmc-target-allowlist-end
 
 # mutation-anchor: no-wifi
 pf_assert_no_wifi() {
@@ -152,6 +184,7 @@ pf_consent() {
 }
 
 pf_run() {
+    pf_assert_no_wifi
     PF_STEP=identify
     pf_wdt_check
     pf_wdt_feed
@@ -253,4 +286,6 @@ pf_run() {
 
 pf_run
 pf_log "firstboot complete"
+PF_CLEAN_EXIT=1
+export PF_CLEAN_EXIT
 exit 0

@@ -183,11 +183,68 @@ sed -i '/# mutation-anchor: backup-never-upload$/,/# mutation-anchor: backup-nev
     "$work/image/installer/lib/report.sh"
 run_one backup-never-upload "$work" test_issue_form.sh
 
+work=$(copy_tree)
+sed -i 's/PF_LABEL_ID_LE=7100f150/PF_LABEL_ID_LE=71f10050/' \
+    "$work/image/installer/lib/mbr-layout.env"
+run_one label-id "$work" test_layout_mbr_match.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: p3-resume-no-mkfs$/,/# mutation-anchor: p3-resume-no-mkfs-end$/c\
+            if [ ! -d "${PF_P3:-/backup}" ]; then\
+                pf_mkfs_p3\
+            fi\
+            mkdir -p "${PF_P3:-/backup}"\
+            if ! pf_is_test; then\
+                mkdir -p /backup\
+                mount -o rw "${PF_SD_DEV}p3" /backup 2>/dev/null || true\
+                PF_P3=/backup\
+                export PF_P3\
+            fi' \
+    "$work/image/installer/lib/layout.sh"
+run_one p3-resume-no-mkfs "$work" test_p3_resume.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: boot-block-backup$/,/# mutation-anchor: boot-block-backup-end$/c\
+pf_readable_backup_src() { [ -f "$1" ]; }' \
+    "$work/image/installer/lib/backup.sh"
+run_one boot-block-backup "$work" test_boot_block_backup.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: exit-trap$/,/# mutation-anchor: exit-trap-end$/c\
+# trap removed' \
+    "$work/image/installer/pf-firstboot.sh"
+run_one exit-trap "$work" test_exit_trap.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: emmc-target-allowlist$/,/# mutation-anchor: emmc-target-allowlist-end$/c\
+PF_TARGET_NAME=${PF_EMMC_TARGET:-install}\
+if [ -f "$PF_TGT/${PF_TARGET_NAME}.sh" ]; then\
+    . "$PF_TGT/${PF_TARGET_NAME}.sh"\
+else\
+    . "$PF_TGT/install.sh"\
+fi' \
+    "$work/image/installer/pf-firstboot.sh"
+run_one emmc-target-allowlist "$work" test_emmc_target.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: dd-ro-numeric$/,/# mutation-anchor: dd-ro-numeric-end$/c\
+    :' \
+    "$work/image/installer/lib/extract.sh"
+run_one dd-ro-numeric "$work" test_dd_ro.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: extract-from-backup$/,/# mutation-anchor: extract-from-backup-end$/c\
+    pf_extract_real_mount "$_dest"' \
+    "$work/image/installer/lib/extract.sh"
+run_one extract-from-backup "$work" test_extract_from_backup.sh
+
 n=$(printf '%s\n' \
     test-refuse-block real-compatible emmc-ro-gate layout-preconditions \
     p124-unchanged marker-sha pass-hash space-check sanitizer-patterns \
     no-wifi unknown-hash-continue install-stub-write sysfs-path \
     real-fwtool-reg boot-cmd-firstboot init-firstboot-token \
-    refuse-prod-whitelist backup-never-upload | wc -l | tr -d ' ')
+    refuse-prod-whitelist backup-never-upload \
+    label-id p3-resume-no-mkfs boot-block-backup exit-trap \
+    emmc-target-allowlist dd-ro-numeric extract-from-backup | wc -l | tr -d ' ')
 printf 'installer mutations: %s\n' "$n"
 exit "$survived"
