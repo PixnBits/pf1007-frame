@@ -78,19 +78,38 @@ if [ "${1:-}" = "--inner" ]; then
     # p2 PFDATA UUID 50f10071-0000-4000-8000-000000000002
     #    hash_seed  50f10071-0000-4000-8000-000000000012
     # lazy_itable_init=0 and lazy_journal_init=0 keep uninitialized tables from holding stale bytes.
+    # mke2fs -d walks the source with readdir(); stage a copy in LC_ALL=C
+    # path order so inode assignment does not depend on host dentry order.
+    pf_stage_sorted() {
+        _src=$1
+        _dst=$2
+        rm -rf "$_dst"
+        mkdir -p "$_dst"
+        # files and dirs, parents before children via path sort
+        (cd "$_src" && find . -mindepth 1 | sed 's|^\.\/||' ) | LC_ALL=C sort | while IFS= read -r _rel; do
+            if [ -d "$_src/$_rel" ]; then
+                mkdir -p "$_dst/$_rel"
+            elif [ -f "$_src/$_rel" ] || [ -L "$_src/$_rel" ]; then
+                mkdir -p "$_dst/$(dirname "$_rel")"
+                cp -a "$_src/$_rel" "$_dst/$_rel"
+            fi
+        done
+    }
     _epoch=${SOURCE_DATE_EPOCH:-0}
     case "$_epoch" in
         ''|*[!0-9]*) _epoch=0 ;;
     esac
+    pf_stage_sorted "/src/$rel_gen/p1" "$work/p1-src"
+    pf_stage_sorted "/src/$rel_gen/sd-p2" "$work/p2-src"
     E2FSPROGS_FAKE_TIME=$_epoch mke2fs -q -t ext2 -b 4096 -L PFBOOT \
         -U 50f10071-0000-4000-8000-000000000001 \
         -E hash_seed=50f10071-0000-4000-8000-000000000011,root_owner=0:0,lazy_itable_init=0,lazy_journal_init=0 \
-        -d "/src/$rel_gen/p1" "$work/p1.img" 64M
+        -d "$work/p1-src" "$work/p1.img" 64M
     E2FSPROGS_FAKE_TIME=$_epoch mke2fs -q -t ext4 -b 4096 -L PFDATA \
         -U 50f10071-0000-4000-8000-000000000002 \
         -E hash_seed=50f10071-0000-4000-8000-000000000012,root_owner=0:0,lazy_itable_init=0,lazy_journal_init=0 \
         -O ^orphan_file,^metadata_csum_seed \
-        -d "/src/$rel_gen/sd-p2" "$work/p2.img" 1024M
+        -d "$work/p2-src" "$work/p2.img" 1024M
     [ -f "/src/$rel_gen/p4.fat" ]
     MB=1048576
     rm -f "$img"
