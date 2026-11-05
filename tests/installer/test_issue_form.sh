@@ -24,4 +24,26 @@ for u in urls:
         sys.exit("external url %s" % u)
 print("form ok")
 PY
+phrase_a='full eMMC dump'
+phrase_b='must never be uploaded'
+for f in \
+    "$ROOT/docs/FIRST-BOOT.md" \
+    "$ROOT/src/installer/screens.c" \
+    "$ROOT/image/installer/lib/report.sh" \
+    "$ROOT/.github/ISSUE_TEMPLATE/install-failure.yml"
+do
+    grep -q "$phrase_a" "$f" || {
+        echo "missing full eMMC dump wording in $f" >&2
+        exit 1
+    }
+    grep -q "$phrase_b" "$f" || {
+        echo "missing never-upload wording in $f" >&2
+        exit 1
+    }
+done
+grep -q 'pf1007-report.txt' "$ROOT/.github/ISSUE_TEMPLATE/install-failure.yml"
+if grep -q 'curl ' "$ROOT/image/installer/lib/report.sh"; then
+    echo "report.sh grew an upload path" >&2
+    exit 1
+fi
 echo "test_issue_form ok"

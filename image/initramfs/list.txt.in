@@ -47,6 +47,7 @@ file /usr/bin/streamstat @FRAME@/streamstat 755 0 0
 file /usr/bin/pf1007-installer @FRAME@/pf1007-installer 755 0 0
 file /usr/lib/pf1007/pf-firstboot.sh image/installer/pf-firstboot.sh 755 0 0
 file /usr/lib/pf1007/check-firmware.sh image/installer/check-firmware.sh 755 0 0
+file /usr/lib/pf1007/installer/lib/cmdline.sh image/installer/lib/cmdline.sh 644 0 0
 file /usr/lib/pf1007/installer/lib/common.sh image/installer/lib/common.sh 644 0 0
 file /usr/lib/pf1007/installer/lib/identify.sh image/installer/lib/identify.sh 644 0 0
 file /usr/lib/pf1007/installer/lib/layout.sh image/installer/lib/layout.sh 644 0 0

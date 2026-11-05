@@ -6,19 +6,27 @@ pf_is_test() {
 }
 
 pf_sys() {
+    if [ -n "${PF_SYSFS:-}" ]; then
+        printf '%s\n' "$PF_SYSFS"
+        return 0
+    fi
     if pf_is_test; then
         printf '%s\n' "${PF_SYSFS:?}"
-    else
-        printf '%s\n' /sys
+        return 0
     fi
+    printf '%s\n' /sys
 }
 
 pf_proc() {
+    if [ -n "${PF_PROC:-}" ]; then
+        printf '%s\n' "$PF_PROC"
+        return 0
+    fi
     if pf_is_test; then
         printf '%s\n' "${PF_PROC:?}"
-    else
-        printf '%s\n' /proc
+        return 0
     fi
+    printf '%s\n' /proc
 }
 
 pf_log() {
@@ -28,6 +36,35 @@ pf_log() {
         printf '%s\n' "$_pl_msg" >> "$PF_LOG"
     fi
     printf '%s\n' "$_pl_msg" >&2
+}
+
+# Production allow-list: whole disks and boot parts on the PF MMC hosts.
+# Test mode stays stricter (any /dev path or block device is refused) so
+# file-backed fakes keep working. The sysfs device symlink is read from
+# PF_SYSFS when that variable is set.
+pf_refuse_prod() {
+    _rp=$1
+    _disk=
+    case "$_rp" in
+        /dev/mmcblk[0-9] | /dev/mmcblk[0-9][0-9])
+            _disk=${_rp#/dev/}
+            ;;
+        /dev/mmcblk[0-9]boot[01] | /dev/mmcblk[0-9][0-9]boot[01])
+            _disk=${_rp#/dev/}
+            ;;
+        *)
+            pf_log "refuse device path $_rp"
+            return 1
+            ;;
+    esac
+    _link=$(readlink "$(pf_sys)/block/$_disk/device" 2>/dev/null || true)
+    case "$_link" in
+        *1c0f000.mmc* | *1c11000.mmc*)
+            return 0
+            ;;
+    esac
+    pf_log "refuse device path $_rp"
+    return 1
 }
 
 # mutation-anchor: test-refuse-block
@@ -44,7 +81,13 @@ pf_refuse_node() {
             pf_log "refuse block device $_rn"
             return 1
         fi
+        return 0
     fi
+    # mutation-anchor: refuse-prod-whitelist
+    if ! pf_refuse_prod "$_rn"; then
+        return 1
+    fi
+    # mutation-anchor: refuse-prod-whitelist-end
     return 0
 }
 # mutation-anchor: test-refuse-block-end

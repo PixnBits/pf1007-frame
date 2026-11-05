@@ -49,6 +49,7 @@ else
     PF_WORK=${PF_WORK:-/tmp/pf-firstboot}
 fi
 mkdir -p "$PF_WORK"
+export PF_WORK
 
 PF_TARGET_NAME=${PF_EMMC_TARGET:-install}
 if [ -f "$PF_TGT/${PF_TARGET_NAME}.sh" ]; then

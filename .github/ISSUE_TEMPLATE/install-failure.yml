@@ -45,7 +45,7 @@ body:
     id: report
     attributes:
       label: Attach pf1007-report.txt from the PFREPORT drive
-      description: Paste the report or describe the attachment
+      description: Paste pf1007-report.txt only. The p3 backup is a full eMMC dump that stays on the SD card and must never be uploaded. Do not attach or paste the backup.
     validations:
       required: true
   - type: checkboxes
@@ -53,5 +53,5 @@ body:
     attributes:
       label: Privacy
       options:
-        - label: I checked the report contains no personal info (Wi-Fi names/passwords, addresses)
+        - label: I will send only pf1007-report.txt. The p3 backup is a full eMMC dump and must never be uploaded. I checked the report contains no personal info (Wi-Fi names/passwords, addresses).
           required: true

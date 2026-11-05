@@ -8,7 +8,7 @@ issue.
 ## Flow
 
 1. Flash the release image and power on with the card inserted.
-2. U-Boot loads `sun8i-a33-pf1007-installer-ro.dtb` until `firstboot/firmware.done` exists.
+2. While `firstboot/.present` exists, U-Boot loads `sun8i-a33-pf1007-installer-ro.dtb` and sets `pf_firstboot=auto`. `firmware.done` does not change the DTB. Without `.present`, U-Boot loads `blindAM.dtb` and sets `pf_standalone`.
 3. The installer identifies the SD (`1c0f000.mmc`) and eMMC (`1c11000.mmc`),
    checks that every eMMC block node is `ro=1`, adds `PFBACKUP` (p3) on a
    fresh card, reads the eMMC twice, and stores a gzip of the user area plus
@@ -44,10 +44,12 @@ zcat emmc-user.img.gz | dd of=restore.img bs=4M
 
 ## Privacy
 
-The backup contains the original system, which may include saved Wi-Fi
+The p3 backup is a full eMMC dump. It stays on the SD card and must never be uploaded.
+It contains the original system, which may include saved Wi-Fi
 passwords and account data. Anyone with the card can read it. Keep the card
-safe. The PFREPORT file is sanitized (MAC, CID/serial, secret key=value, and
-UDISK names are masked).
+safe. The installer has no upload path. The report and the install-failure
+issue must never include the backup. Copy only `pf1007-report.txt`. That file
+is sanitized (MAC, CID/serial, secret key=value, and UDISK names are masked).
 
 ## Error codes
 

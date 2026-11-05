@@ -268,6 +268,7 @@ static int cmd_format(const char *path, uint64_t size)
     wr16(bpb + 26, 2);
     bpb[36] = 0x80;
     bpb[38] = 0x29;
+    /* Volume id is fixed. No BPB field here is a wall-clock timestamp. */
     wr32(bpb + 39, 0x50F10071u);
     memcpy(bpb + 43, "PFREPORT   ", 11);
     memcpy(bpb + 54, "FAT16   ", 8);
@@ -300,6 +301,9 @@ static int cmd_format(const char *path, uint64_t size)
     root_off = 512ull + (uint64_t)2 * fat_sz * 512;
     {
         unsigned char vol[32];
+        /* Bytes 12-25 are create/access/write times. They stay zero.
+         * mkfat16 does not read the wall clock. A non-zero stamp would
+         * have to come from SOURCE_DATE_EPOCH. */
         memset(vol, 0, sizeof(vol));
         memcpy(vol, "PFREPORT   ", 11);
         vol[11] = 0x08;
@@ -633,6 +637,7 @@ static int cmd_put(const char *img, const char *src, const char *name)
     }
     {
         unsigned char ent[32];
+        /* Directory time fields (offsets 14, 16, 18, 22) stay zero. */
         memset(ent, 0, 32);
         memcpy(ent, alias, 11);
         ent[11] = 0x20;

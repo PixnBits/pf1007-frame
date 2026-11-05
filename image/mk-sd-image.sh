@@ -70,9 +70,24 @@ if [ "${1:-}" = "--inner" ]; then
     work=/src/$rel_gen/sd-work
     rm -rf "$work"
     mkdir -p "$work"
-    mke2fs -q -t ext2 -b 4096 -L PFBOOT -E root_owner=0:0 \
+    # Filesystem UUID and directory hash seed are fixed so two clean
+    # image-sd builds match byte for byte. Inode times follow
+    # SOURCE_DATE_EPOCH (E2FSPROGS_FAKE_TIME), not the wall clock.
+    # p1 PFBOOT UUID 50f10071-0000-4000-8000-000000000001
+    #    hash_seed  50f10071-0000-4000-8000-000000000011
+    # p2 PFDATA UUID 50f10071-0000-4000-8000-000000000002
+    #    hash_seed  50f10071-0000-4000-8000-000000000012
+    _epoch=${SOURCE_DATE_EPOCH:-0}
+    case "$_epoch" in
+        ''|*[!0-9]*) _epoch=0 ;;
+    esac
+    E2FSPROGS_FAKE_TIME=$_epoch mke2fs -q -t ext2 -b 4096 -L PFBOOT \
+        -U 50f10071-0000-4000-8000-000000000001 \
+        -E hash_seed=50f10071-0000-4000-8000-000000000011,root_owner=0:0 \
         -d "/src/$rel_gen/p1" "$work/p1.img" 64M
-    mke2fs -q -t ext4 -b 4096 -L PFDATA -E root_owner=0:0 \
+    E2FSPROGS_FAKE_TIME=$_epoch mke2fs -q -t ext4 -b 4096 -L PFDATA \
+        -U 50f10071-0000-4000-8000-000000000002 \
+        -E hash_seed=50f10071-0000-4000-8000-000000000012,root_owner=0:0 \
         -O ^orphan_file,^metadata_csum_seed \
         -d "/src/$rel_gen/sd-p2" "$work/p2.img" 1024M
     [ -f "/src/$rel_gen/p4.fat" ]

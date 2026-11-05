@@ -15,6 +15,10 @@ pf_report_write() {
     mkdir -p "$(dirname "$_out")" "$PF_WORK"
     {
         printf 'PF1007 installer report\n'
+        # mutation-anchor: backup-never-upload
+        printf '%s\n' 'The p3 backup is a full eMMC dump that stays on the SD card and must never be uploaded.'
+        printf '%s\n' 'This file is pf1007-report.txt only. Do not include the backup.'
+        # mutation-anchor: backup-never-upload-end
         if [ -f "${PF_BUILDINFO:-}" ]; then
             cat "$PF_BUILDINFO"
         elif [ -f /etc/pf1007-build ]; then

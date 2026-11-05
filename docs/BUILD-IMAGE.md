@@ -21,6 +21,9 @@ release path.
 `make image-sd` writes `out/image/pf1007-sd.img` (a regular file) after
 `image-boot`. With `PF_DEV_CONSOLE=1` the card image is
 `out/image-devconsole/pf1007-sd.img`. It is not part of `make test`.
+The ext filesystems use fixed UUIDs and hash seeds, and inode times follow
+`SOURCE_DATE_EPOCH`. FAT directory timestamps stay zero. Two clean `image-sd`
+builds of the same commit must match on the full `pf1007-sd.img` hash.
 
 ## Flags
 

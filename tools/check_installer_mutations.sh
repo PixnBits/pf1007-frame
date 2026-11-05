@@ -41,7 +41,16 @@ copy_tree() {
     # Tests need ROOT to be the copy for installer scripts, but make/fwtool from original.
     # Point ROOT in copied tests by writing a wrapper? tests compute ROOT from script path.
     # Copied tests/installer/*.sh will set ROOT to $work.
-    mkdir -p "$work/image/firmware" "$work/image/kernel"
+    mkdir -p "$work/image/firmware" "$work/image/kernel" \
+        "$work/image/boot" "$work/image/initramfs" \
+        "$work/docs" "$work/.github/ISSUE_TEMPLATE"
+    cp "$ROOT/image/boot/boot.cmd" "$work/image/boot/boot.cmd"
+    cp "$ROOT/image/initramfs/init" "$work/image/initramfs/init"
+    cp "$ROOT/docs/FIRST-BOOT.md" "$work/docs/FIRST-BOOT.md"
+    cp "$ROOT/.github/ISSUE_TEMPLATE/install-failure.yml" \
+        "$work/.github/ISSUE_TEMPLATE/install-failure.yml"
+    cp "$ROOT/.github/ISSUE_TEMPLATE/config.yml" \
+        "$work/.github/ISSUE_TEMPLATE/config.yml"
     cp "$ROOT/image/firmware.sha256" "$work/image/firmware.sha256"
     cp -a "$ROOT/Makefile" "$work/Makefile"
     mkdir -p "$work/out"
@@ -131,9 +140,54 @@ pf_identify() { PF_SD_DEV=$PF_SD_NODE; PF_EMMC_DEV=$PF_EMMC_NODE; PF_BOOT0_DEV=$
     "$work/image/installer/lib/identify.sh"
 run_one sysfs-path "$work" test_errors.sh
 
+work=$(copy_tree)
+sed -i '/# mutation-anchor: real-fwtool-reg$/,/# mutation-anchor: real-fwtool-reg-end$/c\
+pf_extract_real_mount() {\
+    pf_fwtool mbr "$PF_EMMC_DEV" > "$PF_WORK/mbr.txt" || return 1\
+}' \
+    "$work/image/installer/lib/extract.sh"
+run_one real-fwtool-reg "$work" test_real_extract_fwtool_reg.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: boot-cmd-firstboot$/,/# mutation-anchor: boot-cmd-firstboot-end$/c\
+if load ${devtype} ${devnum}:${distro_bootpart} 0x45000000 /firstboot/.present; then\
+  if load ${devtype} ${devnum}:${distro_bootpart} 0x45000000 /firstboot/firmware.done; then\
+    load ${devtype} ${devnum}:${distro_bootpart} 0x43000000 /sun8i-a33-pf1007-blindAM.dtb\
+    setenv bootargs loglevel=4 rdinit=/init clk_ignore_unused pd_ignore_unused regulator_ignore_unused panic=5 pf_bl0=1 pf_stay pf_firstboot=auto\
+  else\
+    load ${devtype} ${devnum}:${distro_bootpart} 0x43000000 /sun8i-a33-pf1007-installer-ro.dtb\
+    setenv bootargs loglevel=4 rdinit=/init clk_ignore_unused pd_ignore_unused regulator_ignore_unused panic=5 pf_bl0=1 pf_stay pf_firstboot=auto\
+  fi\
+else\
+  load ${devtype} ${devnum}:${distro_bootpart} 0x43000000 /sun8i-a33-pf1007-blindAM.dtb\
+  setenv bootargs loglevel=4 rdinit=/init clk_ignore_unused pd_ignore_unused regulator_ignore_unused panic=5 pf_bl0=1 pf_stay pf_standalone\
+fi' \
+    "$work/image/boot/boot.cmd"
+run_one boot-cmd-firstboot "$work" test_boot_cmd_firstboot.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: init-firstboot-token$/,/# mutation-anchor: init-firstboot-token-end$/c\
+pf_cmdline_has_firstboot() { printf "%s\\n" "$1" | grep -q pf_firstboot=; }' \
+    "$work/image/installer/lib/cmdline.sh"
+run_one init-firstboot-token "$work" test_init_firstboot_token.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: refuse-prod-whitelist$/,/# mutation-anchor: refuse-prod-whitelist-end$/c\
+    :' \
+    "$work/image/installer/lib/common.sh"
+run_one refuse-prod-whitelist "$work" test_layout.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: backup-never-upload$/,/# mutation-anchor: backup-never-upload-end$/c\
+        :' \
+    "$work/image/installer/lib/report.sh"
+run_one backup-never-upload "$work" test_issue_form.sh
+
 n=$(printf '%s\n' \
     test-refuse-block real-compatible emmc-ro-gate layout-preconditions \
     p124-unchanged marker-sha pass-hash space-check sanitizer-patterns \
-    no-wifi unknown-hash-continue install-stub-write sysfs-path | wc -l | tr -d ' ')
+    no-wifi unknown-hash-continue install-stub-write sysfs-path \
+    real-fwtool-reg boot-cmd-firstboot init-firstboot-token \
+    refuse-prod-whitelist backup-never-upload | wc -l | tr -d ' ')
 printf 'installer mutations: %s\n' "$n"
 exit "$survived"
