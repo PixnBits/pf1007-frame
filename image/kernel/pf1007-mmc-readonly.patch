@@ -1,21 +1,17 @@
 --- a/drivers/mmc/core/block.c
 +++ b/drivers/mmc/core/block.c
-@@ -20,6 +20,7 @@
- #include <linux/kdev_t.h>
- #include <linux/blkdev.h>
- #include <linux/cdev.h>
-+#include <linux/of.h>
- 
- #include <linux/mmc/ioctl.h>
- #include <linux/mmc/card.h>
-@@ -127,6 +128,32 @@
+@@ -127,6 +127,38 @@
   * The defaults come from config options but can be overriden by module
   * or bootarg options.
   */
++#include <linux/of.h>
++
 +/*
 + * PF1007: when the mmc host DT node has pf1007,force-ro, every block
-+ * device on that host is read-only. Writes, discard, ioctls, and
-+ * force_ro=0 are refused. Hosts without the property are unchanged.
++ * device on that host is read-only. Only REQ_OP_READ and the
++ * GET_CARD_STATUS / GET_EXT_CSD driver ops reach the card. Writes,
++ * discard, MMC_IOC_CMD/MULTI_CMD, power_ro_lock and force_ro=0 are
++ * refused. Hosts without the property are unchanged.
 + */
 +static bool pf1007_card_force_ro(struct mmc_card *card)
 +{
@@ -39,22 +35,28 @@
 +	}
 +	return false;
 +}
- 
++
  static int perdev_minors = CONFIG_MMC_BLOCK_MINORS;
  
-@@ -297,6 +324,11 @@
+ /*
+@@ -297,6 +329,16 @@
  	struct request *req;
  	unsigned long set;
  
-+	if (pf1007_card_force_ro(md->queue.card)) {
-+		pr_err("pf1007-mmc-ro: blocked power_ro_lock\n");
-+		return -EPERM;
-+	}
++	md = mmc_blk_get(dev_to_disk(dev));
++	if (md) {
++		bool pf_ro = pf1007_card_force_ro(md->queue.card);
 +
++		mmc_blk_put(md);
++		if (pf_ro) {
++			pr_err("pf1007-mmc-ro: blocked power_ro_lock\n");
++			return -EPERM;
++		}
++	}
  	if (kstrtoul(buf, 0, &set))
  		return -EINVAL;
  
-@@ -361,6 +393,12 @@
+@@ -361,6 +403,11 @@
  		ret = -EINVAL;
  		goto out;
  	}
@@ -66,31 +68,31 @@
  
  	set_disk_ro(dev_to_disk(dev), set || md->read_only);
  	ret = count;
-@@ -710,8 +748,14 @@
+@@ -710,6 +757,11 @@
  	struct mmc_queue *mq;
  	struct mmc_card *card;
  	int err = 0, ioc_err = 0;
- 	struct request *req;
 +
 +	if (pf1007_card_force_ro(md->queue.card)) {
 +		pr_err("pf1007-mmc-ro: blocked MMC_IOC_CMD\n");
 +		return -EPERM;
 +	}
+ 	struct request *req;
  
  	idata = mmc_blk_ioctl_copy_from_user(ic_ptr);
-@@ -761,9 +805,15 @@
+@@ -761,6 +813,11 @@
  	struct mmc_queue *mq;
  	int err = 0, ioc_err = 0;
  	__u64 num_of_cmds;
- 	unsigned int i, n;
- 	struct request *req;
 +
 +	if (pf1007_card_force_ro(md->queue.card)) {
 +		pr_err("pf1007-mmc-ro: blocked MMC_IOC_MULTI_CMD\n");
 +		return -EPERM;
 +	}
+ 	unsigned int i, n;
+ 	struct request *req;
  
-@@ -2456,6 +2506,14 @@
+@@ -2456,6 +2513,13 @@
  	struct mmc_host *host = card->host;
  	int ret;
  
@@ -104,7 +106,7 @@
  	ret = mmc_blk_part_switch(card, md->part_type);
  	if (ret)
  		return MMC_REQ_FAILED_TO_START;
-@@ -2567,6 +2625,8 @@
+@@ -2567,6 +2631,8 @@
  	 * and the write protect switch.
  	 */
  	md->read_only = mmc_blk_readonly(card);
