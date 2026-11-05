@@ -99,9 +99,9 @@ if [ "${1:-}" = "--inner" ]; then
             fi
         done
         # Pin atime/mtime so mke2fs -d does not copy the host wall clock.
-        # Ownership 0:0 so the builder uid is not baked into the inode table.
+        # Do not chown: image_docker runs as the host uid and cannot
+        # chown 0:0. uid/gid are rewritten in pf_pin_fs_times via debugfs.
         find "$_dst" -exec touch -h -d "@$_st_epoch" {} +
-        chown -R 0:0 "$_dst"
     }
     # After mke2fs -d, ctime (and ext4 crtime) still follow the host clock.
     # debugfs rewrites those fields and the inode checksums.
@@ -111,13 +111,16 @@ if [ "${1:-}" = "--inner" ]; then
         _epoch=$3
         _cmds=$work/debugfs.cmds
         {
-            printf 'sif / atime %s\nsif / mtime %s\nsif / ctime %s\n' "$_epoch" "$_epoch" "$_epoch"
-            printf 'sif /lost+found atime %s\nsif /lost+found mtime %s\nsif /lost+found ctime %s\n' \
-                "$_epoch" "$_epoch" "$_epoch"
-            (cd "$_src" && find . -mindepth 1 | sed 's|^\.|/|' | sed 's|^//|/|' | LC_ALL=C sort) | while IFS= read -r _p; do
-                [ -n "$_p" ] || continue
+            for _path in / /lost+found; do
+                printf 'sif %s uid 0\nsif %s gid 0\n' "$_path" "$_path"
                 printf 'sif %s atime %s\nsif %s mtime %s\nsif %s ctime %s\n' \
-                    "$_p" "$_epoch" "$_p" "$_epoch" "$_p" "$_epoch"
+                    "$_path" "$_epoch" "$_path" "$_epoch" "$_path" "$_epoch"
+            done
+            (cd "$_src" && find . -mindepth 1 | sed 's|^\.|/|' | sed 's|^//|/|' | LC_ALL=C sort) | while IFS= read -r _path; do
+                [ -n "$_path" ] || continue
+                printf 'sif %s uid 0\nsif %s gid 0\n' "$_path" "$_path"
+                printf 'sif %s atime %s\nsif %s mtime %s\nsif %s ctime %s\n' \
+                    "$_path" "$_epoch" "$_path" "$_epoch" "$_path" "$_epoch"
             done
         } > "$_cmds"
         if ! debugfs -w -f "$_cmds" "$_img" >/dev/null; then
