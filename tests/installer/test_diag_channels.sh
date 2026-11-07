@@ -76,6 +76,7 @@ parts = []
 parts.append(stamp(b"mmc0:\terror tab-kept"))
 parts.append(b"[    4.000000] mmc0: error crlf-kept\r\n")
 parts.append(b"[    4.000000] mmc0: error cr-kept\rPFSEC_CR\n")
+parts.extend([stamp(b'mmc0: note="ok\rmmc0: PFSEC_CRQUOTE'), stamp(b'mmc0: note="ok' + ol2(10) + b'mmc0: PFSEC_OLQUOTE')])
 parts.append(stamp(b"mm" + ol2(c) + b"0: error over-" + ol2(k) + b"ept"))
 parts.append(stamp(b"mm" + ol3(c) + b"0: error over3-" + ol3(k) + b"ept"))
 parts.append(stamp(b"mm" + ol4(c) + b"0: error over4-" + ol4(k) + b"ept"))
@@ -234,7 +235,7 @@ fi
 # Rejected bytes must not consume the scan cap (scan-kept follows 161 bad lines).
 diag_files="$work/spool.log $work/stderr $PF_LOG $PF_P4/pf-boot.log \
     $work/kmsg $work/ttyGS0 $PF_REPORT $PF_WORK/report.raw $work/early.txt"
-for _mark in tab-kept crlf-kept cr-kept over-kept over3-kept over4-kept \
+for _mark in tab-kept over-kept over3-kept over4-kept \
     tabover-kept quote-ok quote-esc quote-unterm 'quote-mix note' \
     'quote-mix2 note' quote-etail quote-sq BOUNDEND long-prefix scan-kept \
     '[quoted]'; do

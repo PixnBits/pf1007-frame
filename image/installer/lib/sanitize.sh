@@ -6,7 +6,7 @@
 # shell read cannot discard NUL or other unsafe bytes first.
 
 # mutation-anchor: diag-byte-norm
-# Printable ASCII and LF only. Tab becomes space. CR starts a record.
+# Printable ASCII and LF only. Tab becomes space. CR rejects a record.
 # Overlong UTF-8 of an ASCII byte becomes that byte. Any other unsafe
 # byte drops the current record. This is a byte filter: do not read the
 # raw stream into a shell variable first.
@@ -64,6 +64,7 @@ function walk(    v, cp) {
     buf = ""
     rejected = 0
     while ((v = nextb()) >= 0) {
+        if (v == 13) { rejected = 1; buf = ""; continue }
         if (v == 10 || v == 13) {
             if (v == 13) {
                 cp = nextb()
@@ -77,6 +78,7 @@ function walk(    v, cp) {
         if (v < 32 || v == 127) { rejected = 1; buf = ""; continue }
         if (v < 128) { buf = buf sprintf("%c", v); continue }
         cp = decode(v)
+        if (cp == 10 || cp == 13) { rejected = 1; buf = ""; continue }
         if (cp < 0) {
             rejected = 1
             buf = ""
