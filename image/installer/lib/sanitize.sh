@@ -169,7 +169,7 @@ function mask_line(s,    i, n, out, j, k, key, q, ch, closed, bad) {
         }
         out = out key "=[quoted]"
         i = k
-        if (i <= n && (substr(s, i, 1) == dquote() || substr(s, i, 1) == squote())) {
+        if (i <= n && substr(s, i, 1) != " ") {
             out = out "[quoted]"
             return out
         }
