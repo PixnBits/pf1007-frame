@@ -53,19 +53,29 @@ fi
 
 block=$(mktemp)
 if [ "$PF_DEV_CONSOLE" = 1 ]; then
+    # One ttyGS0 and one getty. The shell is dev-only and needs CISO review.
+    # Opens go through --nbwrite (O_NONBLOCK). Do not redirect onto the tty.
     cat > "$block" << 'EOF'
 (
   c=ttyGS0
-  while [ ! -e /dev/$c ]; do usleep 200000; done
-  usleep 500000
-  {
-    echo
-    echo "PF_EARLY uptime $(cut -d' ' -f1 /proc/uptime) $(cat /proc/device-tree/model 2>/dev/null)"
-    dmesg | tail -60
-    echo PF_EARLY_END
-  } > /dev/$c 2>/dev/null
-  echo "pf-init: console up at $(cut -d' ' -f1 /proc/uptime)" > /dev/kmsg
-  while true; do setsid getty -L 115200 $c vt100 -n -l /bin/sh; sleep 1; done
+  i=0
+  while [ ! -e /dev/$c ] && [ $i -lt 25 ]; do usleep 200000; i=$((i+1)); done
+  if [ -e /dev/$c ]; then
+    {
+      echo
+      echo "PF_EARLY uptime $(cut -d' ' -f1 /proc/uptime)"
+      . /usr/lib/pf1007/installer/lib/sanitize.sh
+      dmesg | tail -60 | while IFS= read -r line; do pf_sanitize_line "$line"; done
+      echo PF_EARLY_END
+    } | /usr/bin/pf1007-installer --nbwrite /dev/$c
+  fi
+  echo "pf-init: console up at $(cut -d' ' -f1 /proc/uptime)" | /usr/bin/pf1007-installer --nbwrite /dev/kmsg
+  while true; do
+    if [ -e /dev/$c ]; then
+      setsid getty -L 115200 $c vt100 -n -l /bin/sh
+    fi
+    sleep 1
+  done
 ) &
 EOF
     awk -v block="$block" -v marker="$marker" '

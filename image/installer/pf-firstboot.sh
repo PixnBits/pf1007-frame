@@ -25,6 +25,10 @@ fi
 # shellcheck disable=SC1091
 . "$PF_LIB/sanitize.sh"
 # shellcheck disable=SC1091
+. "$PF_LIB/trace.sh"
+# shellcheck disable=SC1091
+. "$PF_LIB/wdt.sh"
+# shellcheck disable=SC1091
 . "$PF_LIB/report.sh"
 # shellcheck disable=SC1091
 . "$PF_LIB/markers.sh"
@@ -100,44 +104,6 @@ pf_assert_no_wifi() {
 }
 # mutation-anchor: no-wifi-end
 
-pf_wdt_feed() {
-    _w=${PF_WATCHDOG:-}
-    if [ -z "$_w" ]; then
-        if pf_is_test; then
-            return 0
-        fi
-        _w=/dev/watchdog
-    fi
-    if pf_is_test; then
-        printf 'feed\n' >> "$_w"
-        return 0
-    fi
-    if [ -e "$_w" ]; then
-        printf 'k\n' > "$_w" 2>/dev/null || true
-    fi
-}
-
-pf_wdt_check() {
-    _md=$(pf_marker_dir)
-    _c=$_md/wdt.count
-    _s=$_md/wdt.step
-    if [ "${PF_WDT_RESET:-}" = 1 ]; then
-        _last=$(cat "$_s" 2>/dev/null || true)
-        _n=$(cat "$_c" 2>/dev/null || echo 0)
-        if [ "$_last" = "$PF_STEP" ]; then
-            _n=$((_n + 1))
-        else
-            _n=1
-        fi
-        printf '%s\n' "$_n" | pf_atomic_write "$_c"
-        printf '%s\n' "$PF_STEP" | pf_atomic_write "$_s"
-        if [ "$_n" -ge 3 ]; then
-            pf_die E-14 "repeated watchdog resets" \
-                "the same installer step hit the watchdog three boots in a row"
-        fi
-    fi
-}
-
 pf_consent() {
     _q=
     _r=
@@ -185,8 +151,9 @@ pf_consent() {
 
 pf_run() {
     pf_assert_no_wifi
+    pf_wdt_note_bootstatus
+    pf_wdt_start_feeder
     PF_STEP=identify
-    pf_wdt_check
     pf_wdt_feed
     pf_identify
     pf_gate_ro
@@ -285,7 +252,11 @@ pf_run() {
 # mutation-anchor: no-wifi-runtime-end
 
 pf_run
-pf_log "firstboot complete"
+if ! pf_trace_claim_success; then
+    pf_die E-07 "SD write error or card full" \
+        "the boot log was not stored on the SD card"
+fi
+pf_wdt_disarm
 PF_CLEAN_EXIT=1
 export PF_CLEAN_EXIT
 exit 0

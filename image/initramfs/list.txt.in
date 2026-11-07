@@ -59,6 +59,8 @@ file /usr/lib/pf1007/installer/lib/touch.sh image/installer/lib/touch.sh 644 0 0
 file /usr/lib/pf1007/installer/lib/markers.sh image/installer/lib/markers.sh 644 0 0
 file /usr/lib/pf1007/installer/lib/report.sh image/installer/lib/report.sh 644 0 0
 file /usr/lib/pf1007/installer/lib/sanitize.sh image/installer/lib/sanitize.sh 644 0 0
+file /usr/lib/pf1007/installer/lib/trace.sh image/installer/lib/trace.sh 644 0 0
+file /usr/lib/pf1007/installer/lib/wdt.sh image/installer/lib/wdt.sh 644 0 0
 file /usr/lib/pf1007/installer/targets/none.sh image/installer/targets/none.sh 644 0 0
 file /usr/lib/pf1007/installer/targets/install.sh image/installer/targets/install.sh 644 0 0
 file /usr/share/pf1007/firmware.sha256 image/firmware.sha256 644 0 0

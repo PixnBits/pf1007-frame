@@ -119,11 +119,28 @@ expect_err E-13 '
   printf bad > "$T/p1/firstboot/backup.done"
   printf 1 > "$T/p1/firstboot/verify.fail"
 '
-expect_err E-14 '
-  printf 2 > "$T/p1/firstboot/wdt.count"
-  printf identify > "$T/p1/firstboot/wdt.step"
-  export PF_WDT_RESET=1
-'
+# E-14 is not detected on this SoC. An environment flag must not become a screen.
+if grep -q 'PF_WDT_RESET' "$ROOT/image/installer/pf-firstboot.sh" \
+    "$ROOT/image/installer/lib/"*.sh; then
+    echo "PF_WDT_RESET still present in installer" >&2
+    exit 1
+fi
+installer_cleanup
+installer_setup
+export PF_WDT_RESET=1
+set +e
+installer_run >"$T/out" 2>"$T/err"
+rc=$?
+set -e
+if [ "$rc" -ne 0 ]; then
+    echo "PF_WDT_RESET changed the exit code to $rc" >&2
+    cat "$T/err" >&2
+    exit 1
+fi
+if [ -f "$T/screen.txt" ] && grep -q 'E-14' "$T/screen.txt"; then
+    echo "PF_WDT_RESET produced E-14" >&2
+    exit 1
+fi
 expect_err E-31 '
   export PF_TOUCH_FAIL=1
   printf 1 > "$T/p1/firstboot/touch.reboot"

@@ -65,9 +65,13 @@ installer_setup() {
     export PF_INSTALLER_DECISION=notnow
     export PF_EMMC_TARGET=install
     export PF_MMC_WAIT_S=0
+    export PF_TRACE_SPOOL="$T/pf-boot.log"
+    export PF_WDT_META="$T/wdt-meta"
     unset PF_FAULT PF_TOUCH_FAIL PF_WDT_RESET PF_STEP \
         PF_BACKUP_MP PF_MKFS_LOG PF_BACKUP_SRC_BLOCK PF_EXTRACT_MODE \
-        PF_P3_IMG PF_EXTRACT_IMG
+        PF_P3_IMG PF_EXTRACT_IMG \
+        PF_WDT_CLOCK PF_WDT_HELD PF_WDT_LAST PF_WDT_PID PF_WDT_STOP \
+        PF_MIRROR PF_NBWRITE_ANY PF_DMESG PF_FAIL_CONTEXT
     export PF_SD_FREE_BYTES=$((800 * 1024 * 1024))
     printf 'PF_EMMC_TARGET=install\nPF_DEV_CONSOLE=0\n' > "$PF_BUILDINFO"
     : > "$PF_WATCHDOG"

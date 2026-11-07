@@ -47,6 +47,13 @@ run_one() {
             fi
         done
     done
+    for word in setsid /bin/sh; do
+        n=$(count_word "$word" "$init")
+        if [ "$n" != "$expect" ]; then
+            echo "PF_DEV_CONSOLE=$flag shell route $word count $n want $expect" >&2
+            exit 1
+        fi
+    done
     grep -q "^PF_DEV_CONSOLE=$bwant$" "$info"
     grep -q "^PF_DEV_CONSOLE=$bwant$" "$dir/out/image/initramfs/pf1007-build"
     if ! image_cpio_forbidden_lines "$list"; then

@@ -1,10 +1,77 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include "screens.h"
 #include "qr.h"
 
+#include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+
+/* Drop a short line on a tty or kmsg without waiting for a reader.
+ * Allowed paths are the installer mirror targets. Tests may pass
+ * PF_NBWRITE_ANY=1 for a non-/dev path. A missing node or EAGAIN is
+ * success: the caller must not block. */
+static int nb_path_ok(const char *path)
+{
+#ifdef PF_INSTALLER_TEST
+    /* Host tests must not open the host /dev/kmsg or a tty.
+     * PF_NBWRITE_ANY=1 allows a regular file so a test can read it back.
+     * The frame binary is built without this branch. */
+    if (getenv("PF_NBWRITE_ANY") != NULL && strncmp(path, "/dev/", 5) != 0) {
+        return 1;
+    }
+    return 0;
+#else
+    return strcmp(path, "/dev/kmsg") == 0 || strcmp(path, "/dev/ttyGS0") == 0;
+#endif
+}
+
+static int nbwrite_fd(const char *path)
+{
+    int fd;
+    char buf[512];
+    ssize_t n;
+
+    if (path == NULL || path[0] == '\0' || !nb_path_ok(path)) {
+        return 0;
+    }
+    fd = open(path, O_WRONLY | O_NONBLOCK | O_NOCTTY);
+    if (fd < 0) {
+        return 0;
+    }
+    for (;;) {
+        n = read(STDIN_FILENO, buf, sizeof(buf));
+        if (n == 0) {
+            break;
+        }
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            break;
+        }
+        {
+            ssize_t off = 0;
+            while (off < n) {
+                ssize_t w = write(fd, buf + off, (size_t)(n - off));
+                if (w < 0) {
+                    if (errno == EINTR) {
+                        continue;
+                    }
+                    close(fd);
+                    return 0;
+                }
+                off += w;
+            }
+        }
+    }
+    close(fd);
+    return 0;
+}
 
 static int write_dump(const char *path, const char *text)
 {
@@ -25,7 +92,8 @@ static int write_dump(const char *path, const char *text)
 static void usage(void)
 {
     fprintf(stderr,
-        "usage: pf1007-installer --error CODE --what TEXT --why TEXT [--need TEXT] [--dump FILE]\n"
+        "usage: pf1007-installer --nbwrite DEVICE\n"
+        "       pf1007-installer --error CODE --what TEXT --why TEXT [--need TEXT] [--dump FILE]\n"
         "       pf1007-installer --consent --sha TEXT --size TEXT --fw TEXT --question TEXT [--risk TEXT] [--dump FILE] [--decision VAL]\n"
         "       pf1007-installer --notnow [--dump FILE]\n"
         "       pf1007-installer --unavailable [--dump FILE]\n");
@@ -49,6 +117,14 @@ int main(int argc, char **argv)
     char text[8192];
     int i;
     PfQr qr;
+
+    if (argc >= 2 && strcmp(argv[1], "--nbwrite") == 0) {
+        if (argc != 3) {
+            usage();
+            return 2;
+        }
+        return nbwrite_fd(argv[2]);
+    }
 
     env_dec = getenv("PF_INSTALLER_DECISION");
     for (i = 1; i < argc; i++) {

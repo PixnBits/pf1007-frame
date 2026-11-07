@@ -10,8 +10,9 @@ issue.
 1. Flash the release image and power on with the card inserted.
 2. While `firstboot/.present` exists, U-Boot loads `sun8i-a33-pf1007-installer-ro.dtb` and sets `pf_firstboot=auto`. `firmware.done` does not change the DTB. Without `.present`, U-Boot loads `blindAM.dtb` and sets `pf_standalone`.
 3. The installer identifies the SD (`1c0f000.mmc`) and eMMC (`1c11000.mmc`),
-   waiting up to 15 s (`PF_MMC_WAIT_S`) for mmc probe, and mounts PFREPORT
-   (SD p4) before the eMMC resolve so an E-01 still lands on the card. It
+   waiting up to 15 s (`PF_MMC_WAIT_S`) for mmc probe. That wait feeds one
+   held watchdog fd. It mounts PFREPORT (SD p4, vfat, 20 s bound) before the
+   eMMC resolve so an E-01 still lands on the card. It
    checks that every eMMC block node is `ro=1`, adds `PFBACKUP` (p3) on a
    fresh card, reads the eMMC twice, and stores a gzip of the user area plus
    boot0, boot1, and ext_csd. boot0 and boot1 are backed up as block devices.
@@ -21,7 +22,9 @@ issue.
    `p1/firmware/`. An unknown hash prints a warning and continues. Wi-Fi is
    not started. `PF_EMMC_TARGET` must be `install` (default) or `none`.
 5. Touch firmware is installed and `silead.ko` is loaded. One automatic reboot
-   is allowed if the input device is missing.
+   is allowed if the input device is missing. That reboot writes `V` and
+   closes the watchdog fd first. Any other failure leaves the error screen
+   up and does not reboot.
 6. Consent: Next, then Install (hold 3 s) or Not now. Install is not available
    in this build. Not now writes `decision=notnow` and asks again next boot.
 
@@ -56,6 +59,60 @@ passwords and account data. Anyone with the card can read it. Keep the card
 safe. The installer has no upload path. The report and the install-failure
 issue must never include the backup. Copy only `pf1007-report.txt`. That file
 is sanitized (MAC, CID/serial, secret key=value, and UDISK names are masked).
+`pf-boot.log` on PFREPORT and on p2 `/log` uses the same masking.
+
+## Watchdog
+
+sunxi's hardware timeout is 16 s. `CONFIG_WATCHDOG_NOWAYOUT` is off and
+`WDIOF_MAGICCLOSE` is set, so a close stops the timer only after a write that
+contains `V`. `CONFIG_WATCHDOG_HANDLE_BOOT_ENABLED=y` and
+`CONFIG_WATCHDOG_OPEN_TIMEOUT=0`: if the bootloader left the timer running,
+the kernel feeds it until the first userspace open, then stops, because this
+driver sets no `max_hw_heartbeat_ms`.
+
+First boot opens `/dev/watchdog` once and keeps that fd. A background loop
+writes a keepalive about every 4 s, including while an error screen is up.
+The fd is closed only after `V` is written, and only after the boot log is on
+the card, or just before the one touch reboot. Closing it any other way
+leaves the timer armed.
+
+The `pf_hwboot` deadman in init is a different held fd. It does not start
+when `pf_firstboot=` is its own cmdline token.
+
+E-14 is not detected. This watchdog does not advertise `WDIOF_CARDRESET`,
+`bootstatus` stays 0, and `CONFIG_WATCHDOG_SYSFS` is off. Opening the device
+only to read `bootstatus` would arm it. No environment flag is treated as a
+reset.
+
+## Boot log
+
+`image/initramfs/init` writes a timestamped line to a RAM spool
+(`/tmp/pf-boot.log`) as soon as `/proc` and `/sys` are mounted. Each line has
+a step and a result and is sanitized. The installer logs `/sys/block`, the
+compatible string, the `ro` flags, and every MMC resolve attempt before it
+gives up. It resolves the SD only when the node is under `1c0f000.mmc`, type
+`SD`, on a `pixnbits,pf1007` device tree. It mounts that card's p1, p2, and
+p4. It never mounts the eMMC.
+
+p4 is mounted `-t vfat` with a 20 s bound. vfat and ext4 are built into the
+kernel, so a missing module is not why a mount would fail. After the mount,
+the installer writes `pf-probe.txt`, fsyncs it, and reads it back. The spool
+is then copied to `PFREPORT/pf-boot.log` and to p2 `/log`. The success line is
+written only once that p4 copy is in place. If the card is not there yet, the
+spool stays in RAM and is copied when p4 is. A stuck block read can remain
+stuck (`timeout` does not interrupt uninterruptible sleep); the held watchdog
+fd is what prevents a reboot loop.
+
+Per-file sync is the busybox `fsync` applet, or `busybox sync FILE` with no
+`-f`. `sync -f` is `syncfs`.
+
+## Dev console
+
+`PF_DEV_CONSOLE=1` (make command line, confirmed) starts a root shell on
+`ttyGS0`. That is a privileged console and needs CISO review before a dev
+image is shared. Release builds leave the shell out. Installer progress is
+still mirrored with a nonblocking write to `/dev/kmsg` and `/dev/ttyGS0`. A
+missing gadget does not stall the boot.
 
 ## Error codes
 
@@ -74,7 +131,7 @@ is sanitized (MAC, CID/serial, secret key=value, and UDISK names are masked).
 | E-11 | touch variant (`ctp_name`) not found |
 | E-12 | touch firmware extraction failed |
 | E-13 | marker verification failed twice |
-| E-14 | repeated watchdog resets |
+| E-14 | unsupported on this board (not shown) |
 | E-31 | touch did not start after load and reboot |
 | E-2x | reserved for the eMMC install |
 

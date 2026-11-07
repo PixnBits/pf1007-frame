@@ -8,8 +8,8 @@ pf_sanitize_line() {
     _sl=$(printf '%s\n' "$_sl" | sed -r 's/([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}/[mac]/g')
     # 32-hex CID / serial
     _sl=$(printf '%s\n' "$_sl" | sed -r 's/[0-9A-Fa-f]{32}/[id]/g')
-    # serial keys
-    _sl=$(printf '%s\n' "$_sl" | sed -r 's/(ro\.serialno|serial)[=:][[:space:]]*[^[:space:]]+/\1=[id]/g')
+    # serial keys and MMC identity fields
+    _sl=$(printf '%s\n' "$_sl" | sed -r 's/(ro\.serialno|serial|cid|manfid|oemid)[=:][[:space:]]*[^[:space:]]+/\1=[id]/g')
     # secret key=value
     _sl=$(printf '%s\n' "$_sl" | sed -r 's/(psk|password|passphrase|share|token)=[^[:space:]]+/\1=[secret]/g')
     # UDISK photo names

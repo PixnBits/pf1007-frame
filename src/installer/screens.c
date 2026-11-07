@@ -38,7 +38,8 @@ void pf_installer_error_text(char *buf, size_t cap, const char *code,
     }
     append(buf, cap,
         "\nNEXT Your frame's original software has not been changed.\n"
-        "1. Hold the power button to turn the frame off.\n"
+        "1. This screen stays up. The installer does not reboot on its own. "
+        "Reboot from the dev-console USB shell with reboot, or hold the power button.\n"
         "2. Remove the SD card. (Without the card the frame starts its original software again, and that software may go online.)\n"
         "3. On a computer, open the drive PFREPORT on the card and copy pf1007-report.txt.\n"
         "The p3 backup is a full eMMC dump. It stays on the SD card and must never be uploaded. Attach only pf1007-report.txt.\n"

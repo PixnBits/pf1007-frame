@@ -5,10 +5,14 @@ mount -t devtmpfs dev /dev; mount -t proc proc /proc; mount -t sysfs sys /sys; m
 # Turn on kernel protections for FIFOs, regular files, symlinks and hardlinks in sticky dirs (missing keys ignored), then log the values.
 for kv in protected_fifos=1 protected_regular=2 protected_symlinks=1 protected_hardlinks=1; do echo "${kv#*=}" > "/proc/sys/fs/${kv%%=*}" 2>/dev/null; done
 echo "pf-init fs.protected fifos=$(cat /proc/sys/fs/protected_fifos 2>/dev/null) regular=$(cat /proc/sys/fs/protected_regular 2>/dev/null) symlinks=$(cat /proc/sys/fs/protected_symlinks 2>/dev/null) hardlinks=$(cat /proc/sys/fs/protected_hardlinks 2>/dev/null)" > /dev/kmsg 2>/dev/null
+. /usr/lib/pf1007/installer/lib/cmdline.sh
+. /usr/lib/pf1007/installer/lib/trace.sh
+pf_trace init-mounts ok
 B0=1; grep -q pf_bl0=0 /proc/cmdline && B0=0
 # AH: hardware-watchdog deadman (round 23: a hung eMMC read made `reboot -f` hang, frame stuck until power-cycled). Feed every 4 s
 # until /tmp/pf_reboot exists or uptime ~280 s, then stop feeding: sunxi wdt (16 s) resets the SoC. Nothing is written anywhere.
-if grep -q pf_hwboot /proc/cmdline && [ -e /dev/watchdog ]; then
+# Skipped on pf_firstboot=: that path holds its own fd. A second open gets EBUSY, and this loop must not arm first boot.
+if grep -q pf_hwboot /proc/cmdline && ! pf_cmdline_has_firstboot "$(cat /proc/cmdline)" && [ -e /dev/watchdog ]; then
 ( exec 3>/dev/watchdog; t=0; while [ ! -e /tmp/pf_reboot ] && [ $t -lt 280 ]; do echo k >&3; sleep 4; t=$((t+4)); done
   echo "pfinfo: watchdog feeding stopped t=$t, reset within 16 s" > /dev/kmsg; while true; do sleep 60; done ) &
 fi
@@ -69,9 +73,19 @@ fi
 # devices, Wi-Fi with wpa_supplicant + reapply watcher + root wpa_cli -a DHCP, non-root UI supervisor). Log: /tmp/sd.log
 # First-boot installer: only when pf_firstboot= is its own cmdline token.
 # Skips pf-standalone (no Wi-Fi). The matcher lives in cmdline.sh.
+# Failure and success both stay up. The installer does not fall through to reboot -f.
 . /usr/lib/pf1007/installer/lib/cmdline.sh
 if pf_cmdline_has_firstboot "$(cat /proc/cmdline)"; then
+  pf_trace init-firstboot start
   /usr/lib/pf1007/pf-firstboot.sh
+  _rc=$?
+  pf_trace init-firstboot-return "$_rc"
+  if [ -d /report ]; then
+    PF_P4=/report
+    export PF_P4
+    pf_trace_persist || true
+  fi
+  while true; do sleep 60; done
 elif grep -q pf_standalone /proc/cmdline; then
   /usr/lib/pf1007/pf-standalone.sh &
 fi

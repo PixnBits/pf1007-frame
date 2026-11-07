@@ -46,7 +46,11 @@ pf_touch_load() {
                 | pf_marker_write touch.ok
             return 0
         fi
-        sleep 1
+        if command -v pf_sleep >/dev/null 2>&1; then
+            pf_sleep 1 || return 1
+        else
+            sleep 1
+        fi
         _i=$((_i + 1))
     done
     return 1
@@ -60,6 +64,10 @@ pf_touch_or_reboot() {
     if [ ! -f "$_md/touch.reboot" ]; then
         printf '1\n' | pf_marker_write touch.reboot
         pf_log "touch missing; reboot once"
+        # Magic-close before reboot so the held fd is not dropped armed.
+        if command -v pf_wdt_disarm >/dev/null 2>&1; then
+            pf_wdt_disarm || true
+        fi
         if pf_is_test; then
             printf 'reboot\n' > "$PF_WORK/reboot"
             exit 75

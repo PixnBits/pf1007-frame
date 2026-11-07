@@ -8,6 +8,8 @@ trap 'rm -rf "$work"' EXIT
 printf '%s\n' \
     'mac 00:11:22:33:44:55 ok' \
     'cid abcdef0123456789abcdef0123456789' \
+    'cid=abc123' \
+    'manfid=0x15' \
     'ro.serialno=secretserial' \
     'psk=supersecret' \
     'password=hunter2' \
@@ -15,7 +17,7 @@ printf '%s\n' \
     'UDISK/photo.jpg' \
     > "$work/in.txt"
 pf_sanitize_file "$work/in.txt" "$work/out.txt"
-if grep -E '00:11:22:33:44:55|abcdef0123456789abcdef0123456789|supersecret|hunter2|secretserial' \
+if grep -E '00:11:22:33:44:55|abcdef0123456789abcdef0123456789|abc123|0x15|supersecret|hunter2|secretserial' \
     "$work/out.txt"; then
     echo "sanitizer left a secret" >&2
     cat "$work/out.txt" >&2

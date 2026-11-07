@@ -238,6 +238,13 @@ sed -i '/# mutation-anchor: extract-from-backup$/,/# mutation-anchor: extract-fr
     "$work/image/installer/lib/extract.sh"
 run_one extract-from-backup "$work" test_extract_from_backup.sh
 
+work=$(copy_tree)
+# r3 feed: open, write k, close. The budget test must reject it.
+sed -i '/# mutation-anchor: wdt-feed-held$/,/# mutation-anchor: wdt-feed-held-end$/c\
+pf_wdt_feed() { printf k > "${PF_WATCHDOG:-/dev/watchdog}"; }' \
+    "$work/image/installer/lib/wdt.sh"
+run_one wdt-feed-held "$work" test_wdt_budget.sh
+
 n=$(printf '%s\n' \
     test-refuse-block real-compatible emmc-ro-gate layout-preconditions \
     p124-unchanged marker-sha pass-hash space-check sanitizer-patterns \
@@ -245,6 +252,7 @@ n=$(printf '%s\n' \
     real-fwtool-reg boot-cmd-firstboot init-firstboot-token \
     refuse-prod-whitelist backup-never-upload \
     label-id p3-resume-no-mkfs boot-block-backup exit-trap \
-    emmc-target-allowlist dd-ro-numeric extract-from-backup | wc -l | tr -d ' ')
+    emmc-target-allowlist dd-ro-numeric extract-from-backup \
+    wdt-feed-held | wc -l | tr -d ' ')
 printf 'installer mutations: %s\n' "$n"
 exit "$survived"

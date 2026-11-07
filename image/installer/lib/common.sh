@@ -31,6 +31,10 @@ pf_proc() {
 
 pf_log() {
     _pl_msg=$1
+    if command -v pf_trace >/dev/null 2>&1; then
+        pf_trace log "$_pl_msg"
+        return 0
+    fi
     if [ -n "${PF_LOG:-}" ]; then
         mkdir -p "$(dirname "$PF_LOG")"
         printf '%s\n' "$_pl_msg" >> "$PF_LOG"
@@ -105,7 +109,9 @@ pf_progress() {
     _pg=${PF_PROGRESS:-}
     if [ -n "$_pg" ]; then
         printf '%s\n' "$1" > "$_pg"
-        if command -v fsync >/dev/null 2>&1; then
+        if command -v pf_fsync_file >/dev/null 2>&1; then
+            pf_fsync_file "$_pg" 2>/dev/null || true
+        elif command -v fsync >/dev/null 2>&1; then
             fsync "$_pg" 2>/dev/null || true
         fi
     fi
@@ -121,6 +127,16 @@ pf_ui() {
 PF_DIED=${PF_DIED:-0}
 
 pf_die() {
+    if [ "${PF_FAIL_CONTEXT:-0}" != 1 ]; then
+        PF_FAIL_CONTEXT=1
+        export PF_FAIL_CONTEXT
+        if command -v pf_fail_context >/dev/null 2>&1; then
+            pf_fail_context || true
+        fi
+        if command -v pf_trace_persist >/dev/null 2>&1; then
+            pf_trace_persist || true
+        fi
+    fi
     PF_DIED=1
     export PF_DIED
     PF_ERR_CODE=$1
@@ -128,6 +144,9 @@ pf_die() {
     PF_ERR_WHY=$3
     PF_ERR_NEED=${4:-}
     pf_log "FAIL $PF_ERR_CODE $PF_ERR_WHAT"
+    if command -v pf_trace_persist >/dev/null 2>&1; then
+        pf_trace_persist || true
+    fi
     pf_report_write "$PF_ERR_CODE" || true
     _dump=${PF_SCREEN:-}
     set -- --error "$PF_ERR_CODE" --what "$PF_ERR_WHAT" --why "$PF_ERR_WHY"
@@ -138,5 +157,14 @@ pf_die() {
         set -- "$@" --dump "$_dump"
     fi
     pf_ui "$@" || true
-    exit 1
+    if pf_is_test; then
+        exit 1
+    fi
+    # The screen stays up. Do not reboot. The held watchdog fd keeps being fed.
+    if command -v pf_trace >/dev/null 2>&1; then
+        pf_trace hold "no-automatic-reboot"
+    fi
+    while true; do
+        sleep 60
+    done
 }

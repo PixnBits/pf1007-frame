@@ -56,22 +56,109 @@ pf_resolve_mmc() {
     printf '%s\n' "$_found"
 }
 
-# mmc2 (eMMC) probes asynchronously; init hwboot waits ~15s. Tests set 0.
+pf_id_log() {
+    if command -v pf_trace >/dev/null 2>&1; then
+        pf_trace "$1" "$2"
+        return 0
+    fi
+    if command -v pf_log >/dev/null 2>&1; then
+        pf_log "$1 $2"
+    fi
+}
+
+pf_log_ro_flags() {
+    _sys=$(pf_sys)
+    for _b in "$_sys"/block/*/ro "$_sys"/block/*/*/ro; do
+        [ -f "$_b" ] || continue
+        _name=${_b%/ro}
+        _name=${_name##*/}
+        _r=$(cat "$_b" 2>/dev/null || echo '?')
+        pf_id_log ro "$_name=$_r"
+    done
+}
+
+# Write, fsync, read back on the already-mounted PFREPORT directory.
+# Does not mount the eMMC.
+pf_p4_probe() {
+    _dir=${PF_P4:-}
+    if [ -z "$_dir" ] || [ ! -d "$_dir" ]; then
+        pf_id_log p4-probe missing
+        return 1
+    fi
+    _f=$_dir/pf-probe.txt
+    if ! printf 'probe-ok\n' > "$_f"; then
+        pf_id_log p4-probe write-fail
+        return 1
+    fi
+    if command -v pf_fsync_file >/dev/null 2>&1; then
+        if ! pf_fsync_file "$_f"; then
+            pf_id_log p4-probe fsync-fail
+            return 1
+        fi
+    fi
+    _got=$(cat "$_f" 2>/dev/null || true)
+    if [ "$_got" != "probe-ok" ]; then
+        pf_id_log p4-probe readback-fail
+        return 1
+    fi
+    pf_id_log p4-probe readback-ok
+    return 0
+}
+
+# mmc2 (eMMC) probes asynchronously. Each miss waits through pf_sleep so the
+# held watchdog is fed. Tests set PF_MMC_WAIT_S=0. A long unfed wait is a
+# reset hazard; pf_sleep refuses that on the fake clock.
 pf_resolve_mmc_wait() {
     _ctl=$1
     _typ=$2
     _limit=${PF_MMC_WAIT_S:-15}
     _name=$(pf_resolve_mmc "$_ctl" "$_typ") || _name=
+    pf_id_log resolve "ctl=$_ctl type=$_typ try=0 found=${_name:-none}"
     _i=0
     while [ -z "$_name" ] && [ "$_i" -lt "$_limit" ]; do
-        sleep 1
+        if command -v pf_sleep >/dev/null 2>&1; then
+            pf_sleep 1 || return 1
+        else
+            sleep 1
+        fi
         _name=$(pf_resolve_mmc "$_ctl" "$_typ") || _name=
         _i=$((_i + 1))
+        pf_id_log resolve "ctl=$_ctl type=$_typ try=$_i found=${_name:-none}"
     done
     if [ -z "$_name" ]; then
         return 1
     fi
     printf '%s\n' "$_name"
+}
+
+# Log a mount and bound it. A stuck block read must not sit there with no
+# line in the spool. timeout cannot pull a task out of uninterruptible
+# sleep; the held watchdog fd is what stops a reset loop in that case.
+# vfat and ext4 are built into linux-AM.config. p4 is FAT16, so the type
+# is vfat (MSDOS_FS is off). Callers pass the mount flags.
+pf_mount_logged() {
+    _tag=$1
+    _spec=$2
+    _mp=$3
+    shift 3
+    if grep -q " $_mp " /proc/mounts 2>/dev/null; then
+        pf_id_log "$_tag" already
+        return 0
+    fi
+    if [ -e "$_spec" ]; then
+        pf_id_log "$_tag" node=present
+    else
+        pf_id_log "$_tag" node=missing
+    fi
+    _rc=0
+    _err=$(timeout 20 mount "$@" "$_spec" "$_mp" 2>&1) || _rc=$?
+    _err=$(printf '%s' "$_err" | tr '\n' ' ')
+    if [ "$_rc" -ne 0 ]; then
+        pf_id_log "$_tag" "fail rc=$_rc ${_err:-none}"
+        return 1
+    fi
+    pf_id_log "$_tag" ok
+    return 0
 }
 
 # Bind PFREPORT before eMMC resolve so E-01 still lands on SD p4.
@@ -87,10 +174,7 @@ pf_bind_report() {
     PF_P4=/report
     PF_REPORT=/report/pf1007-report.txt
     export PF_P4 PF_REPORT
-    if grep -q ' /report ' /proc/mounts 2>/dev/null; then
-        return 0
-    fi
-    if ! mount -o rw "${PF_SD_DEV}p4" /report; then
+    if ! pf_mount_logged p4-mount "${PF_SD_DEV}p4" /report -t vfat -o rw; then
         pf_die E-07 "SD write error or card full" \
             "the report partition could not be mounted"
     fi
@@ -98,6 +182,17 @@ pf_bind_report() {
 
 # mutation-anchor: sysfs-path
 pf_identify() {
+    _blocks=$(ls "$(pf_sys)/block" 2>/dev/null || true)
+    _blocks=$(printf '%s\n' "$_blocks" | tr '\n' ' ')
+    pf_id_log blocks "${_blocks:-none}"
+    _comp_path=$(pf_proc)/device-tree/compatible
+    if [ -e "$_comp_path" ]; then
+        _comp=$(tr '\0' ',' < "$_comp_path" 2>/dev/null || true)
+        pf_id_log compatible "$_comp"
+    else
+        pf_id_log compatible missing
+    fi
+    pf_log_ro_flags
     if ! pf_require_real_host; then
         pf_die E-01 "no eMMC found" "this is not a PF1007 frame, or the device tree is missing"
     fi
@@ -113,6 +208,10 @@ pf_identify() {
     fi
     export PF_SD_NAME PF_SD_DEV
     pf_bind_report
+    if ! pf_p4_probe; then
+        pf_die E-07 "SD write error or card full" \
+            "the report partition did not accept a test write"
+    fi
     PF_EMMC_NAME=$(pf_resolve_mmc_wait 1c11000.mmc MMC) || PF_EMMC_NAME=
     if [ -z "$PF_EMMC_NAME" ]; then
         pf_die E-01 "no eMMC found" "the eMMC host 1c11000.mmc did not appear"
@@ -133,12 +232,8 @@ pf_identify() {
     export PF_EMMC_NAME PF_EMMC_DEV PF_BOOT0_DEV PF_BOOT1_DEV
     if ! pf_is_test; then
         mkdir -p /boot /data
-        if ! grep -q ' /boot ' /proc/mounts 2>/dev/null; then
-            mount -o rw "${PF_SD_DEV}p1" /boot
-        fi
-        if ! grep -q ' /data ' /proc/mounts 2>/dev/null; then
-            mount -o rw "${PF_SD_DEV}p2" /data
-        fi
+        pf_mount_logged p1-mount "${PF_SD_DEV}p1" /boot -o rw || true
+        pf_mount_logged p2-mount "${PF_SD_DEV}p2" /data -o rw || true
         PF_P1=/boot
         PF_P2=/data
         PF_FIRMWARE_DEST=/boot/firmware
@@ -146,6 +241,9 @@ pf_identify() {
         PF_SCREEN=/tmp/pf-screen.txt
         mkdir -p /data/log /boot/firstboot
         export PF_P1 PF_P2 PF_FIRMWARE_DEST PF_LOG PF_SCREEN
+    fi
+    if command -v pf_trace_persist >/dev/null 2>&1; then
+        pf_trace_persist || pf_id_log persist deferred
     fi
     pf_log "identify sd=$PF_SD_NAME emmc=$PF_EMMC_NAME"
 }
