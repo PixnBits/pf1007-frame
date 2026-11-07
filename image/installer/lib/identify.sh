@@ -139,9 +139,9 @@ pf_resolve_mmc_wait() {
 pf_mount_logged() {
     _tag=$1
     _spec=$2
-    _mp=$3
+    _ml_mp=$3
     shift 3
-    if grep -q " $_mp " /proc/mounts 2>/dev/null; then
+    if pf_mount_listed "$_ml_mp"; then
         pf_id_log "$_tag" already
         return 0
     fi
@@ -151,7 +151,7 @@ pf_mount_logged() {
         pf_id_log "$_tag" node=missing
     fi
     _rc=0
-    _err=$(timeout 20 mount "$@" "$_spec" "$_mp" 2>&1) || _rc=$?
+    _err=$(timeout 20 mount "$@" "$_spec" "$_ml_mp" 2>&1) || _rc=$?
     _err=$(printf '%s' "$_err" | tr '\n' ' ')
     if [ "$_rc" -ne 0 ]; then
         pf_id_log "$_tag" "fail rc=$_rc ${_err:-none}"
@@ -230,18 +230,29 @@ pf_identify() {
     pf_refuse_node "$PF_BOOT0_DEV" || true
     pf_refuse_node "$PF_BOOT1_DEV" || true
     export PF_EMMC_NAME PF_EMMC_DEV PF_BOOT0_DEV PF_BOOT1_DEV
+    # mutation-anchor: required-mount
     if ! pf_is_test; then
+        # Screen dump is RAM, not card state. Card paths are published only
+        # after both required mounts succeed.
+        PF_SCREEN=${PF_SCREEN:-/tmp/pf-screen.txt}
+        export PF_SCREEN
         mkdir -p /boot /data
-        pf_mount_logged p1-mount "${PF_SD_DEV}p1" /boot -o rw || true
-        pf_mount_logged p2-mount "${PF_SD_DEV}p2" /data -o rw || true
+        if ! pf_mount_logged p1-mount "${PF_SD_DEV}p1" /boot -o rw; then
+            pf_die E-07 "SD write error or card full" \
+                "the boot partition could not be mounted"
+        fi
+        if ! pf_mount_logged p2-mount "${PF_SD_DEV}p2" /data -o rw; then
+            pf_die E-07 "SD write error or card full" \
+                "the data partition could not be mounted"
+        fi
         PF_P1=/boot
         PF_P2=/data
         PF_FIRMWARE_DEST=/boot/firmware
         PF_LOG=/data/log/firstboot.log
-        PF_SCREEN=/tmp/pf-screen.txt
         mkdir -p /data/log /boot/firstboot
         export PF_P1 PF_P2 PF_FIRMWARE_DEST PF_LOG PF_SCREEN
     fi
+    # mutation-anchor: required-mount-end
     if command -v pf_trace_persist >/dev/null 2>&1; then
         pf_trace_persist || pf_id_log persist deferred
     fi

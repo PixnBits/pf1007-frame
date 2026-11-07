@@ -39,7 +39,9 @@ static int nbwrite_fd(const char *path)
     if (path == NULL || path[0] == '\0' || !nb_path_ok(path)) {
         return 0;
     }
-    fd = open(path, O_WRONLY | O_NONBLOCK | O_NOCTTY);
+    /* O_APPEND keeps a regular-file mirror from erasing earlier lines.
+     * A tty or kmsg ignores the offset and still takes one message per write. */
+    fd = open(path, O_WRONLY | O_NONBLOCK | O_NOCTTY | O_APPEND);
     if (fd < 0) {
         return 0;
     }

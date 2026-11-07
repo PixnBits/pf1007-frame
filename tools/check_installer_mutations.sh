@@ -245,6 +245,38 @@ pf_wdt_feed() { printf k > "${PF_WATCHDOG:-/dev/watchdog}"; }' \
     "$work/image/installer/lib/wdt.sh"
 run_one wdt-feed-held "$work" test_wdt_budget.sh
 
+work=$(copy_tree)
+# Ignore required p1/p2 mount errors and publish RAM paths anyway.
+sed -i '/# mutation-anchor: required-mount$/,/# mutation-anchor: required-mount-end$/c\
+        mkdir -p /boot /data\
+        pf_mount_logged p1-mount "${PF_SD_DEV}p1" /boot -o rw || true\
+        pf_mount_logged p2-mount "${PF_SD_DEV}p2" /data -o rw || true\
+        PF_P1=/boot\
+        PF_P2=/data\
+        PF_FIRMWARE_DEST=/boot/firmware\
+        PF_LOG=/data/log/firstboot.log\
+        PF_SCREEN=/tmp/pf-screen.txt\
+        mkdir -p /data/log /boot/firstboot\
+        export PF_P1 PF_P2 PF_FIRMWARE_DEST PF_LOG PF_SCREEN' \
+    "$work/image/installer/lib/identify.sh"
+run_one required-mount "$work" test_mount_required.sh
+
+work=$(copy_tree)
+# Old unbounded copy: no driver allowlist and no redaction.
+sed -i '/# mutation-anchor: dmesg-select$/,/# mutation-anchor: dmesg-select-end$/c\
+pf_dmesg_select() { cat; }\
+pf_dmesg_emit() {\
+    if [ -n "${PF_DMESG:-}" ] && [ -f "$PF_DMESG" ]; then\
+        cat "$PF_DMESG"\
+        return 0\
+    fi\
+    if command -v dmesg >/dev/null 2>&1; then\
+        dmesg 2>/dev/null || true\
+    fi\
+}' \
+    "$work/image/installer/lib/sanitize.sh"
+run_one dmesg-select "$work" test_diag_channels.sh
+
 n=$(printf '%s\n' \
     test-refuse-block real-compatible emmc-ro-gate layout-preconditions \
     p124-unchanged marker-sha pass-hash space-check sanitizer-patterns \
@@ -253,6 +285,6 @@ n=$(printf '%s\n' \
     refuse-prod-whitelist backup-never-upload \
     label-id p3-resume-no-mkfs boot-block-backup exit-trap \
     emmc-target-allowlist dd-ro-numeric extract-from-backup \
-    wdt-feed-held | wc -l | tr -d ' ')
+    wdt-feed-held required-mount dmesg-select | wc -l | tr -d ' ')
 printf 'installer mutations: %s\n' "$n"
 exit "$survived"

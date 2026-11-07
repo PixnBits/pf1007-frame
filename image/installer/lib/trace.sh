@@ -42,16 +42,23 @@ pf_trace_stamp() {
     printf '%s up=%s step=%s result=%s\n' "$_tts" "$_tu" "$1" "$2"
 }
 
+pf_trace_mirror_one() {
+    _nb=$1
+    _path=$2
+    if [ -z "$_path" ] || [ -z "$_nb" ] || [ ! -x "$_nb" ]; then
+        return 0
+    fi
+    printf '%s\n' "$_tm" | "$_nb" --nbwrite "$_path" >/dev/null 2>&1 || true
+}
+
 pf_trace_mirror() {
     _tm=$1
     if command -v pf_is_test >/dev/null 2>&1 && pf_is_test; then
-        if [ -z "${PF_MIRROR:-}" ]; then
-            return 0
-        fi
         _nb=${PF_UI:-}
-        if [ -n "$_nb" ] && [ -x "$_nb" ]; then
-            printf '%s\n' "$_tm" | "$_nb" --nbwrite "$PF_MIRROR" >/dev/null 2>&1 || true
-        fi
+        # Files stand in for the gadget. The host binary must not open /dev.
+        pf_trace_mirror_one "$_nb" "${PF_MIRROR:-}"
+        pf_trace_mirror_one "$_nb" "${PF_MIRROR_KMSG:-}"
+        pf_trace_mirror_one "$_nb" "${PF_MIRROR_TTY:-}"
         return 0
     fi
     _nb=/usr/bin/pf1007-installer
@@ -79,6 +86,36 @@ pf_trace() {
     pf_trace_persist >/dev/null 2>&1 || true
 }
 
+# Test mode keeps the file-only seam: a regular directory is enough.
+# Production accepts a destination only when it is a listed mountpoint.
+pf_card_dir_ok() {
+    _dir=$1
+    [ -n "$_dir" ] && [ -d "$_dir" ] || return 1
+    if command -v pf_is_test >/dev/null 2>&1 && pf_is_test; then
+        return 0
+    fi
+    if ! command -v pf_mount_listed >/dev/null 2>&1; then
+        return 1
+    fi
+    pf_mount_listed "$_dir"
+}
+
+pf_card_log_ok() {
+    [ -n "${PF_LOG:-}" ] || return 1
+    if command -v pf_is_test >/dev/null 2>&1 && pf_is_test; then
+        return 0
+    fi
+    [ -n "${PF_P2:-}" ] || return 1
+    case "$PF_LOG" in
+        "$PF_P2"/*) ;;
+        *) return 1 ;;
+    esac
+    if ! command -v pf_mount_listed >/dev/null 2>&1; then
+        return 1
+    fi
+    pf_mount_listed "$PF_P2"
+}
+
 # Copy the spool onto the SD card. Does not mount anything.
 # Returns 0 only when p4 received the full spool.
 pf_trace_persist() {
@@ -87,7 +124,7 @@ pf_trace_persist() {
         return 1
     fi
     _ok=0
-    if [ -n "${PF_P4:-}" ] && [ -d "$PF_P4" ]; then
+    if pf_card_dir_ok "${PF_P4:-}"; then
         _dest=$PF_P4/pf-boot.log
         if cp "$_spool" "$_dest.tmp" 2>/dev/null; then
             if pf_fsync_file "$_dest.tmp"; then
@@ -98,7 +135,7 @@ pf_trace_persist() {
             fi
         fi
     fi
-    if [ -n "${PF_LOG:-}" ]; then
+    if pf_card_log_ok; then
         mkdir -p "$(dirname "$PF_LOG")" 2>/dev/null || true
         if cp "$_spool" "$PF_LOG.tmp" 2>/dev/null && pf_fsync_file "$PF_LOG.tmp"; then
             mv -f "$PF_LOG.tmp" "$PF_LOG" || true
@@ -142,17 +179,11 @@ pf_fail_context() {
     else
         pf_trace compatible missing
     fi
-    if command -v pf_is_test >/dev/null 2>&1 && pf_is_test; then
-        if [ -n "${PF_DMESG:-}" ] && [ -f "$PF_DMESG" ]; then
-            while IFS= read -r _line || [ -n "$_line" ]; do
-                pf_trace mmc-dmesg "$_line"
-            done < "$PF_DMESG"
-        fi
+    if ! command -v pf_dmesg_emit >/dev/null 2>&1; then
         return 0
     fi
-    if command -v dmesg >/dev/null 2>&1; then
-        dmesg 2>/dev/null | grep -i mmc | while IFS= read -r _line; do
-            pf_trace mmc-dmesg "$_line"
-        done || true
-    fi
+    pf_dmesg_emit | while IFS= read -r _line || [ -n "$_line" ]; do
+        [ -n "$_line" ] || continue
+        pf_trace mmc-dmesg "$_line"
+    done || true
 }

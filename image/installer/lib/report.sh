@@ -42,12 +42,9 @@ pf_report_write() {
             printf 'log:\n'
             cat "$PF_LOG"
         fi
-        if [ -n "${PF_DMESG:-}" ] && [ -f "$PF_DMESG" ]; then
-            printf 'dmesg:\n'
-            cat "$PF_DMESG"
-        elif ! pf_is_test; then
-            printf 'dmesg:\n'
-            dmesg 2>/dev/null | grep -iE 'mmc|silead|installer|pf1007' || true
+        printf 'dmesg:\n'
+        if command -v pf_dmesg_emit >/dev/null 2>&1; then
+            pf_dmesg_emit || true
         fi
     } > "$_raw"
     pf_sanitize_file "$_raw" "$_out"

@@ -249,6 +249,8 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/installer/test_wdt_budget.sh
 	./tests/installer/test_trace.sh
 	./tests/installer/test_fsync.sh
+	./tests/installer/test_mount_required.sh
+	./tests/installer/test_diag_channels.sh
 	./tools/check_installer_mutations.sh
 	$(MAKE) frame-hook-check
 

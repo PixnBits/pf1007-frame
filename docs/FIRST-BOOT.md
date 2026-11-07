@@ -58,8 +58,12 @@ It contains the original system, which may include saved Wi-Fi
 passwords and account data. Anyone with the card can read it. Keep the card
 safe. The installer has no upload path. The report and the install-failure
 issue must never include the backup. Copy only `pf1007-report.txt`. That file
-is sanitized (MAC, CID/serial, secret key=value, and UDISK names are masked).
-`pf-boot.log` on PFREPORT and on p2 `/log` uses the same masking.
+is sanitized (MAC, CID/serial, secret key=value, addresses, and UDISK names are masked).
+`pf-boot.log` on PFREPORT and on p2 `/log` uses the same masking. Kernel excerpts
+are a bounded allowlist of mmc, silead, and pf1007 driver lines (16384 input
+bytes, 240 bytes per line, 32 lines). Command lines, credentials, SSIDs,
+addresses, and identifiers are dropped before that mask. The same selector
+feeds the report, the failure breadcrumb, and the dev-console early dump.
 
 ## Watchdog
 
@@ -92,12 +96,16 @@ a step and a result and is sanitized. The installer logs `/sys/block`, the
 compatible string, the `ro` flags, and every MMC resolve attempt before it
 gives up. It resolves the SD only when the node is under `1c0f000.mmc`, type
 `SD`, on a `pixnbits,pf1007` device tree. It mounts that card's p1, p2, and
-p4. It never mounts the eMMC.
+p4. A failed p1 or p2 mount is E-07. Firmware, log, and marker paths are
+published only after both mounts succeed, and those directories are not
+created on the RAM mountpoint when a mount fails. It never mounts the eMMC.
 
 p4 is mounted `-t vfat` with a 20 s bound. vfat and ext4 are built into the
 kernel, so a missing module is not why a mount would fail. After the mount,
 the installer writes `pf-probe.txt`, fsyncs it, and reads it back. The spool
-is then copied to `PFREPORT/pf-boot.log` and to p2 `/log`. The success line is
+is then copied to `PFREPORT/pf-boot.log` and to p2 `/log`. Production
+treats a directory as card state only when `/proc/mounts` lists it. Test
+mode still accepts a regular directory. The success line is
 written only once that p4 copy is in place. If the card is not there yet, the
 spool stays in RAM and is copied when p4 is. A stuck block read can remain
 stuck (`timeout` does not interrupt uninterruptible sleep); the held watchdog
@@ -124,7 +132,7 @@ missing gadget does not stall the boot.
 | E-04 | card is not a fresh release card (layout differs) |
 | E-05 | eMMC read error |
 | E-06 | backup passes differ |
-| E-07 | SD write error or card full; p3 mount failure on resume; unexpected installer exit |
+| E-07 | SD write error or card full; required p1, p2, or p4 mount failure; p3 mount failure on resume; unexpected installer exit |
 | E-08 | stock system partition not found or not ext4 |
 | E-09 | required Wi-Fi firmware missing |
 | E-10 | eMMC not read-only (gate) |

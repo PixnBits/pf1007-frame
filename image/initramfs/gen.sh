@@ -65,7 +65,7 @@ if [ "$PF_DEV_CONSOLE" = 1 ]; then
       echo
       echo "PF_EARLY uptime $(cut -d' ' -f1 /proc/uptime)"
       . /usr/lib/pf1007/installer/lib/sanitize.sh
-      dmesg | tail -60 | while IFS= read -r line; do pf_sanitize_line "$line"; done
+      pf_dmesg_emit
       echo PF_EARLY_END
     } | /usr/bin/pf1007-installer --nbwrite /dev/$c
   fi

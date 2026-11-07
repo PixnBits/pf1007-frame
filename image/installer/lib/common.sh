@@ -29,6 +29,20 @@ pf_proc() {
     printf '%s\n' /proc
 }
 
+# True when path is a mountpoint in the proc mounts table. Spaces in the
+# mountpoint are stored as \040. A plain directory is not a mount.
+# sed/grep, not awk: awk on this host is an alternatives symlink that is
+# absent in the production-path sandbox, and a miss must fail closed.
+# Do not assign _mp; callers keep the mountpoint in their own name.
+pf_mount_listed() {
+    _listed_mp=$1
+    _listed_mf=$(pf_proc)/mounts
+    [ -n "$_listed_mp" ] && [ -f "$_listed_mf" ] || return 1
+    sed -n 's/^[^ ][^ ]* \([^ ][^ ]*\).*/\1/p' "$_listed_mf" \
+        | sed 's/\\040/ /g' \
+        | grep -F -x -q -- "$_listed_mp"
+}
+
 pf_log() {
     _pl_msg=$1
     if command -v pf_trace >/dev/null 2>&1; then
