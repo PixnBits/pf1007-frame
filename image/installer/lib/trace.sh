@@ -76,6 +76,7 @@ pf_trace() {
     pf_fsync_file "$_spool" || true
     printf '%s\n' "$_tline" >&2
     pf_trace_mirror "$_tline"
+    pf_trace_persist >/dev/null 2>&1 || true
 }
 
 # Copy the spool onto the SD card. Does not mount anything.
