@@ -7,6 +7,7 @@
 # mutation-anchor: sanitizer-patterns
 pf_sanitize_line() {
     _sl=$1
+    _sl=$(printf '%s\n' "$_sl" | sed -r -e 's/([[:alnum:]_.-]+)[[:space:]]*[=:][[:space:]]*"[^"]*"/\1=[quoted]/g' -e "s/([[:alnum:]_.-]+)[[:space:]]*[=:][[:space:]]*'[^']*'/\\1=[quoted]/g")
     # MAC with colon, dash, or dot separators. Same separator is not required.
     _sl=$(printf '%s\n' "$_sl" | sed -r \
         's/(^|[^0-9A-Fa-f])([0-9A-Fa-f]{2}[:.-]){5}[0-9A-Fa-f]{2}([^0-9A-Fa-f]|$)/\1[mac]\3/g')

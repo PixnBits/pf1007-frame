@@ -38,3 +38,4 @@ grep -q '\[secret\]' "$work/out.txt"
 grep -q '\[media\]' "$work/out.txt"
 grep -q '\[addr\]' "$work/out.txt"
 echo "test_sanitize ok"
+! (pf_sanitize_line 'SSID="SYNTHETIC MULTIWORD SECRET" password="SYNTHETIC MULTIWORD PASSWORD"' | grep -q MULTIWORD)
