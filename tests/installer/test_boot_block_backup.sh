@@ -11,7 +11,7 @@ serve_fifo() {
     _src=$1
     _fifo=$2
     while cat "$_src" > "$_fifo" 2>/dev/null; do
-        :
+        break # One payload: reopening before gzip closes can concatenate copies.
     done
 }
 
