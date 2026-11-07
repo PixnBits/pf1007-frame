@@ -30,23 +30,33 @@ pf_report_write() {
         printf 'markers='
         ls "$_md" 2>/dev/null | tr '\n' ' '
         printf '\n'
-        printf 'emmc_size=%s\n' "${PF_EMMC_BYTES:-}"
+        # mutation-anchor: report-fields
+        printf 'emmc_size=%s\n' "${PF_EMMC_BYTES:-unknown}"
         printf 'emmc_name=%s\n' "${PF_EMMC_MANUF:-unknown}"
-        printf 'sd_size=%s\n' "${PF_SD_BYTES:-}"
+        printf 'sd_size=%s\n' "${PF_SD_BYTES:-unknown}"
         if [ -f "$PF_WORK/fw-check.out" ]; then
             printf 'firmware:\n'
             cat "$PF_WORK/fw-check.out"
         fi
-        printf 'firmware_status=%s\n' "${PF_FW_STATUS:-}"
+        printf 'firmware_status=%s\n' "${PF_FW_STATUS:-unavailable}"
+        printf 'report_persist=%s\n' "${PF_REPORT_PERSIST:-unavailable}"
         if [ -n "${PF_LOG:-}" ] && [ -f "$PF_LOG" ]; then
             printf 'log:\n'
             cat "$PF_LOG"
         fi
         printf 'dmesg:\n'
+        _dmout=$PF_WORK/dmesg.sel
+        : > "$_dmout"
         if command -v pf_dmesg_emit >/dev/null 2>&1; then
-            pf_dmesg_emit || true
+            pf_dmesg_emit > "$_dmout" || true
         fi
+        if [ -s "$_dmout" ]; then
+            cat "$_dmout"
+        else
+            printf '%s\n' unavailable
+        fi
+        # mutation-anchor: report-fields-end
     } > "$_raw"
     pf_sanitize_file "$_raw" "$_out"
-    pf_log "report $_out"
+    pf_log "report persist=${PF_REPORT_PERSIST:-unavailable} $_out"
 }

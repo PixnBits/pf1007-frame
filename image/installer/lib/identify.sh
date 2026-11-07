@@ -39,7 +39,7 @@ pf_resolve_mmc() {
         esac
         _typ=$(cat "$_d/device/type")
         [ "$_typ" = "$_want_type" ] || continue
-        _link=$(readlink "$_d/device" 2>/dev/null || true)
+        _link=$(pf_sysfs_target "$_d/device")
         if [ -z "$_link" ]; then
             _link=$(cat "$_d/uevent" 2>/dev/null || true)
         fi
@@ -111,6 +111,11 @@ pf_p4_probe() {
 pf_resolve_mmc_wait() {
     _ctl=$1
     _typ=$2
+    # Fault hits only this wait. An earlier proof of SD p4 must still succeed.
+    if pf_fault resolve fail; then
+        pf_id_log resolve "ctl=$_ctl type=$_typ try=0 found=none"
+        return 1
+    fi
     _limit=${PF_MMC_WAIT_S:-15}
     _name=$(pf_resolve_mmc "$_ctl" "$_typ") || _name=
     pf_id_log resolve "ctl=$_ctl type=$_typ try=0 found=${_name:-none}"
@@ -161,12 +166,84 @@ pf_mount_logged() {
     return 0
 }
 
-# Bind PFREPORT before eMMC resolve so E-01 still lands on SD p4.
+# Exactly one SD disk on 1c0f000.mmc with a p4 node. eMMC, wifi, boot
+# parts, and a second match are not a safe report target.
+pf_prove_one_sd() {
+    _psys=$(pf_sys)
+    _pcount=0
+    _pname=
+    for _psd in "$_psys"/block/mmcblk*; do
+        [ -e "$_psd/device/type" ] || continue
+        case "$_psd" in
+            *boot*) continue ;;
+        esac
+        _pbase=${_psd##*/}
+        case "$_pbase" in
+            mmcblk[0-9] | mmcblk[0-9][0-9]) ;;
+            *) continue ;;
+        esac
+        _ptyp=$(cat "$_psd/device/type" 2>/dev/null || true)
+        [ "$_ptyp" = SD ] || continue
+        _plink=$(pf_sysfs_target "$_psd/device")
+        case "$_plink" in
+            *1c0f000.mmc*) ;;
+            *) continue ;;
+        esac
+        case "$_plink" in
+            *1c11000.mmc* | *1c10000.mmc*) continue ;;
+        esac
+        if [ ! -e "$_psd/${_pbase}p4" ] && [ ! -e "$_psys/block/${_pbase}p4" ]; then
+            continue
+        fi
+        _pcount=$((_pcount + 1))
+        _pname=$_pbase
+    done
+    if [ "$_pcount" -ne 1 ]; then
+        return 1
+    fi
+    printf '%s\n' "$_pname"
+}
+
+# Best-effort SD p4 mount before identify can die. Failure leaves the
+# report on RAM and says persistence is unavailable. Never mounts eMMC.
+pf_prepare_report() {
+    if pf_is_test; then
+        if [ -z "${PF_REPORT_PERSIST:-}" ] && [ -n "${PF_P4:-}" ]; then
+            PF_REPORT_PERSIST=sd-p4
+            export PF_REPORT_PERSIST
+        fi
+        return 0
+    fi
+    mkdir -p /report
+    PF_P4=/report
+    PF_REPORT=/report/pf1007-report.txt
+    PF_REPORT_PERSIST=unavailable
+    export PF_P4 PF_REPORT PF_REPORT_PERSIST
+    _pname=$(pf_prove_one_sd) || _pname=
+    if [ -z "$_pname" ]; then
+        pf_log "report persist=unavailable"
+        return 1
+    fi
+    if ! pf_mount_logged p4-mount "/dev/${_pname}p4" /report -t vfat -o rw; then
+        pf_log "report persist=unavailable"
+        return 1
+    fi
+    PF_REPORT_PERSIST=sd-p4
+    export PF_REPORT_PERSIST
+    pf_log "report persist=sd-p4 dev=$_pname"
+    return 0
+}
+
+# Bind PFREPORT before eMMC resolve so a later E-01 still lands on SD p4.
 pf_bind_report() {
     if pf_is_test; then
         if [ -z "${PF_REPORT:-}" ]; then
             PF_REPORT="${PF_P4}/pf1007-report.txt"
             export PF_REPORT
+        fi
+        if [ -n "${PF_P4:-}" ] && [ -z "${PF_REPORT_PERSIST:-}" ]; then
+            PF_REPORT_PERSIST=sd-p4
+            export PF_REPORT_PERSIST
         fi
         return 0
     fi
@@ -175,9 +252,13 @@ pf_bind_report() {
     PF_REPORT=/report/pf1007-report.txt
     export PF_P4 PF_REPORT
     if ! pf_mount_logged p4-mount "${PF_SD_DEV}p4" /report -t vfat -o rw; then
+        PF_REPORT_PERSIST=unavailable
+        export PF_REPORT_PERSIST
         pf_die E-07 "SD write error or card full" \
             "the report partition could not be mounted"
     fi
+    PF_REPORT_PERSIST=sd-p4
+    export PF_REPORT_PERSIST
 }
 
 # mutation-anchor: sysfs-path
@@ -193,6 +274,9 @@ pf_identify() {
         pf_id_log compatible missing
     fi
     pf_log_ro_flags
+    # mutation-anchor: report-first
+    pf_prepare_report || true
+    # mutation-anchor: report-first-end
     if ! pf_require_real_host; then
         pf_die E-01 "no eMMC found" "this is not a PF1007 frame, or the device tree is missing"
     fi

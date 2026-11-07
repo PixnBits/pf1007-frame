@@ -291,6 +291,74 @@ pf_mask_quoted() { sed -r -e '\''s/([[:alnum:]_.-]+)[[:space:]]*[=:][[:space:]]*
     "$work/image/installer/lib/sanitize.sh"
 run_one diag-quote-mask "$work" test_diag_channels.sh
 
+work=$(copy_tree)
+# Raw readlink of ../.. does not name the controller.
+sed -i '/# mutation-anchor: sysfs-canon$/,/# mutation-anchor: sysfs-canon-end$/c\
+pf_sysfs_target() { readlink "$1" 2>/dev/null || true; }' \
+    "$work/image/installer/lib/common.sh"
+run_one sysfs-canon "$work" test_sysfs_canon.sh
+
+work=$(copy_tree)
+# Skip the early SD p4 mount. The failure report stays off the card.
+sed -i '/# mutation-anchor: report-first$/,/# mutation-anchor: report-first-end$/c\
+    :' \
+    "$work/image/installer/lib/identify.sh"
+run_one report-first "$work" test_report_persist.sh
+
+work=$(copy_tree)
+# Blank sizes and a blank dmesg section.
+sed -i '/# mutation-anchor: report-fields$/,/# mutation-anchor: report-fields-end$/c\
+        printf '\''emmc_size=%s\n'\'' "${PF_EMMC_BYTES:-}"\
+        printf '\''emmc_name=%s\n'\'' "${PF_EMMC_MANUF:-unknown}"\
+        printf '\''sd_size=%s\n'\'' "${PF_SD_BYTES:-}"\
+        if [ -f "$PF_WORK/fw-check.out" ]; then\
+            printf '\''firmware:\n'\''\
+            cat "$PF_WORK/fw-check.out"\
+        fi\
+        printf '\''firmware_status=%s\n'\'' "${PF_FW_STATUS:-}"\
+        if [ -n "${PF_LOG:-}" ] && [ -f "$PF_LOG" ]; then\
+            printf '\''log:\n'\''\
+            cat "$PF_LOG"\
+        fi\
+        printf '\''dmesg:\n'\''\
+        if command -v pf_dmesg_emit >/dev/null 2>&1; then\
+            pf_dmesg_emit || true\
+        fi' \
+    "$work/image/installer/lib/report.sh"
+run_one report-fields "$work" test_diag_mmc_shape.sh
+
+work=$(copy_tree)
+# Every normalized line spends the 160, so early noise hides mmc lines.
+sed -i '/# mutation-anchor: diag-scan-budget$/,/# mutation-anchor: diag-scan-budget-end$/c\
+pf_dmesg_filter() {\
+    _scan=0\
+    _keep=0\
+    while IFS= read -r _line || [ -n "$_line" ]; do\
+        _scan=$((_scan + 1))\
+        if [ "$_scan" -gt 160 ]; then\
+            break\
+        fi\
+        if [ "${#_line}" -gt 240 ]; then\
+            _line=$(printf '\''%s'\'' "$_line" | head -c 240)\
+        fi\
+        if pf_dmesg_line_allowed "$_line"; then\
+            pf_sanitize_line "$_line"\
+            _keep=$((_keep + 1))\
+            if [ "$_keep" -ge 32 ]; then\
+                break\
+            fi\
+        fi\
+    done\
+}' \
+    "$work/image/installer/lib/sanitize.sh"
+run_one diag-scan-budget "$work" test_diag_mmc_shape.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: diag-addr-mask$/,/# mutation-anchor: diag-addr-mask-end$/c\
+        :' \
+    "$work/image/installer/lib/sanitize.sh"
+run_one diag-addr-mask "$work" test_diag_mmc_shape.sh
+
 n=$(printf '%s\n' \
     test-refuse-block real-compatible emmc-ro-gate layout-preconditions \
     p124-unchanged marker-sha pass-hash space-check sanitizer-patterns \
@@ -300,6 +368,8 @@ n=$(printf '%s\n' \
     label-id p3-resume-no-mkfs boot-block-backup exit-trap \
     emmc-target-allowlist dd-ro-numeric extract-from-backup \
     wdt-feed-held required-mount dmesg-select \
-    diag-byte-norm diag-quote-mask | wc -l | tr -d ' ')
+    diag-byte-norm diag-quote-mask \
+    sysfs-canon report-first report-fields diag-scan-budget \
+    diag-addr-mask | wc -l | tr -d ' ')
 printf 'installer mutations: %s\n' "$n"
 exit "$survived"

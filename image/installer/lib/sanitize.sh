@@ -212,6 +212,15 @@ pf_sanitize_line() {
             's/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Pp][Hh][Rr][Aa][Ss][Ee]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ss][Kk]|[Tt][Oo][Kk][Ee][Nn]|[Ss][Ss][Ii][Dd]|[Ss][Hh][Aa][Rr][Ee])[[:space:]]*[=:][[:space:]]*[^[:space:]]+/\1=[secret]/g')
         # UDISK photo names
         _sl=$(printf '%s\n' "$_sl" | sed -r 's#(UDISK|udisk)/[^[:space:]]+#[media]#g')
+        # Dmesg only. Resolve traces name the whitelisted host on purpose.
+        if [ "${PF_DIAG_ADDR:-}" = 1 ]; then
+            # mutation-anchor: diag-addr-mask
+            _sl=$(printf '%s\n' "$_sl" | sed -r \
+                -e 's/[0-9A-Fa-f]{5,8}\.mmc/[addr].mmc/g' \
+                -e 's/(mmc[0-9]+:)[0-9A-Fa-f]{4,8}/\1[id]/g' \
+                -e 's/(address[[:space:]]+)[0-9A-Fa-f]{3,8}/\1[id]/g')
+            # mutation-anchor: diag-addr-mask-end
+        fi
         printf '%s\n' "$_sl"
     done
 }
@@ -234,10 +243,20 @@ pf_sanitize_file() {
 pf_dmesg_body() {
     printf '%s\n' "$1" | sed -r \
         -e 's/\r$//' \
+        -e 's/^[[:space:]]+//' \
         -e 's/^[0-9]+,[0-9]+,[0-9]+,[^;]*;//' \
         -e 's/^(kern|user|daemon|syslog)[[:space:]]*:[[:space:]]*//' \
         -e 's/^(<[0-9]+>)+[[:space:]]*//' \
-        -e 's/^(\[[[:space:]]*[0-9]+\.[0-9]+\][[:space:]]*)+//'
+        -e 's/^(\[[[:space:]]*[0-9]+\.[0-9]+\][[:space:]]*)+//' \
+        -e 's/^[[:space:]]+//'
+}
+
+# Same driver prefix the allowlist keeps. Used so unrelated lines do not
+# spend the candidate budget.
+pf_dmesg_has_driver_prefix() {
+    _body=$(pf_dmesg_body "$1")
+    printf '%s\n' "$_body" | grep -q -i -E \
+        '^(mmc[0-9]+|mmcblk[0-9]+|sunxi-mmc|silead([_-][a-z0-9]+)*|pf1007([_-][a-z0-9]+)*)(:|[[:space:]])'
 }
 
 # Drop a line that is command-line, credential, address, or identity context.
@@ -254,16 +273,20 @@ pf_dmesg_line_allowed() {
     if pf_dmesg_line_sensitive "$1" || pf_dmesg_line_sensitive "$_body"; then
         return 1
     fi
-    printf '%s\n' "$_body" | grep -q -i -E \
-        '^(mmc[0-9]+|mmcblk[0-9]+|sunxi-mmc|silead([_-][a-z0-9]+)*|pf1007([_-][a-z0-9]+)*)(:|[[:space:]])'
+    pf_dmesg_has_driver_prefix "$1"
 }
 
-# Records are already normalized. 160 lines scanned, 240 bytes per
-# normalized line, 32 lines kept. The raw 16384-byte cap is in pf_dmesg_select.
+# Records are already normalized. 160 driver-prefix candidates, 240 bytes
+# per normalized line, 32 lines kept. Unrelated lines do not spend the
+# 160. The raw 16384-byte cap is in pf_dmesg_select.
+# mutation-anchor: diag-scan-budget
 pf_dmesg_filter() {
     _scan=0
     _keep=0
     while IFS= read -r _line || [ -n "$_line" ]; do
+        if ! pf_dmesg_has_driver_prefix "$_line"; then
+            continue
+        fi
         _scan=$((_scan + 1))
         if [ "$_scan" -gt 160 ]; then
             break
@@ -272,7 +295,7 @@ pf_dmesg_filter() {
             _line=$(printf '%s' "$_line" | head -c 240)
         fi
         if pf_dmesg_line_allowed "$_line"; then
-            pf_sanitize_line "$_line"
+            PF_DIAG_ADDR=1 pf_sanitize_line "$_line"
             _keep=$((_keep + 1))
             if [ "$_keep" -ge 32 ]; then
                 break
@@ -280,6 +303,7 @@ pf_dmesg_filter() {
         fi
     done
 }
+# mutation-anchor: diag-scan-budget-end
 
 # mutation-anchor: dmesg-select
 pf_dmesg_select() {

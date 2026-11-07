@@ -56,6 +56,22 @@ pf_log() {
     printf '%s\n' "$_pl_msg" >&2
 }
 
+# Kernel class "device" links are relative (../..). The controller is on
+# the canonical target, not in that raw text. An empty -f result falls
+# back to the raw link so a fixture whose text already names the host
+# still resolves.
+# mutation-anchor: sysfs-canon
+pf_sysfs_target() {
+    _st=$1
+    _got=$(readlink -f "$_st" 2>/dev/null || true)
+    if [ -n "$_got" ]; then
+        printf '%s\n' "$_got"
+        return 0
+    fi
+    readlink "$_st" 2>/dev/null || true
+}
+# mutation-anchor: sysfs-canon-end
+
 # Production allow-list: whole disks and boot parts on the PF MMC hosts.
 # Test mode stays stricter (any /dev path or block device is refused) so
 # file-backed fakes keep working. The sysfs device symlink is read from
@@ -75,7 +91,7 @@ pf_refuse_prod() {
             return 1
             ;;
     esac
-    _link=$(readlink "$(pf_sys)/block/$_disk/device" 2>/dev/null || true)
+    _link=$(pf_sysfs_target "$(pf_sys)/block/$_disk/device")
     case "$_link" in
         *1c0f000.mmc* | *1c11000.mmc*)
             return 0
