@@ -277,6 +277,20 @@ pf_dmesg_emit() {\
     "$work/image/installer/lib/sanitize.sh"
 run_one dmesg-select "$work" test_diag_channels.sh
 
+work=$(copy_tree)
+# Pass bytes through unchanged so shell read sees them before normalization.
+sed -i '/# mutation-anchor: diag-byte-norm$/,/# mutation-anchor: diag-byte-norm-end$/c\
+pf_norm_stream() { cat; }' \
+    "$work/image/installer/lib/sanitize.sh"
+run_one diag-byte-norm "$work" test_diag_channels.sh
+
+work=$(copy_tree)
+# Previous quote mask: no escapes, no unterminated values, no mixed closers.
+sed -i '/# mutation-anchor: diag-quote-mask$/,/# mutation-anchor: diag-quote-mask-end$/c\
+pf_mask_quoted() { sed -r -e '\''s/([[:alnum:]_.-]+)[[:space:]]*[=:][[:space:]]*"[^"]*"/\\1=[quoted]/g'\'' -e "s/([[:alnum:]_.-]+)[[:space:]]*[=:][[:space:]]*'\''[^'\'']*'\''/\\1=[quoted]/g"; }' \
+    "$work/image/installer/lib/sanitize.sh"
+run_one diag-quote-mask "$work" test_diag_channels.sh
+
 n=$(printf '%s\n' \
     test-refuse-block real-compatible emmc-ro-gate layout-preconditions \
     p124-unchanged marker-sha pass-hash space-check sanitizer-patterns \
@@ -285,6 +299,7 @@ n=$(printf '%s\n' \
     refuse-prod-whitelist backup-never-upload \
     label-id p3-resume-no-mkfs boot-block-backup exit-trap \
     emmc-target-allowlist dd-ro-numeric extract-from-backup \
-    wdt-feed-held required-mount dmesg-select | wc -l | tr -d ' ')
+    wdt-feed-held required-mount dmesg-select \
+    diag-byte-norm diag-quote-mask | wc -l | tr -d ' ')
 printf 'installer mutations: %s\n' "$n"
 exit "$survived"
