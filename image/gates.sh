@@ -512,7 +512,7 @@ image_assert_layout_env_cpio() {
     fi
     mkdir -p "$_le_dir/root"
     if ! (cd "$_le_dir/root" && cpio -idm --quiet --no-absolute-filenames \
-        < "$_le_cpio") >"$_le_dir/unpack.err" 2>&1; then
+        'usr/lib/pf1007/installer/lib/mbr-layout.env' './usr/lib/pf1007/installer/lib/mbr-layout.env' '/usr/lib/pf1007/installer/lib/mbr-layout.env' < "$_le_cpio") >"$_le_dir/unpack.err" 2>&1; then
         echo "initrd layout env unpack failed" >&2
         rm -rf "$_le_dir"
         return 1
