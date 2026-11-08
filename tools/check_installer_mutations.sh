@@ -46,6 +46,12 @@ copy_tree() {
         "$work/docs" "$work/.github/ISSUE_TEMPLATE"
     cp "$ROOT/image/boot/boot.cmd" "$work/image/boot/boot.cmd"
     cp "$ROOT/image/initramfs/init" "$work/image/initramfs/init"
+    cp "$ROOT/image/initramfs/gen.sh" "$work/image/initramfs/gen.sh"
+    cp "$ROOT/image/initramfs/pack.sh" "$work/image/initramfs/pack.sh"
+    cp "$ROOT/image/initramfs/list.txt.in" "$work/image/initramfs/list.txt.in"
+    cp "$ROOT/image/common.sh" "$work/image/common.sh"
+    cp "$ROOT/image/gates.sh" "$work/image/gates.sh"
+    ln -s "$ROOT/docker" "$work/docker"
     cp "$ROOT/docs/FIRST-BOOT.md" "$work/docs/FIRST-BOOT.md"
     cp "$ROOT/.github/ISSUE_TEMPLATE/install-failure.yml" \
         "$work/.github/ISSUE_TEMPLATE/install-failure.yml"
@@ -359,6 +365,67 @@ sed -i '/# mutation-anchor: diag-addr-mask$/,/# mutation-anchor: diag-addr-mask-
     "$work/image/installer/lib/sanitize.sh"
 run_one diag-addr-mask "$work" test_diag_mmc_shape.sh
 
+work=$(copy_tree)
+sed -i '/# mutation-anchor: layout-config$/,/# mutation-anchor: layout-config-end$/c\
+pf_layout_require_config() { return 0; }' \
+    "$work/image/installer/lib/layout.sh"
+run_one layout-config "$work" test_layout_config.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: disk-bytes$/,/# mutation-anchor: disk-bytes-end$/c\
+    PF_EMMC_BYTES=$(wc -c < "$PF_EMMC_DEV" | tr -d '\'' '\'')\
+    PF_SD_BYTES=$(wc -c < "$PF_SD_DEV" | tr -d '\'' '\'')\
+    export PF_EMMC_BYTES PF_SD_BYTES' \
+    "$work/image/installer/pf-firstboot.sh"
+run_one disk-bytes "$work" test_disk_bytes.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: block-bytes-meta$/,/# mutation-anchor: block-bytes-meta-end$/c\
+pf_block_bytes_meta() { wc -c < "$2"; }' \
+    "$work/image/installer/lib/common.sh"
+run_one block-bytes-meta "$work" test_disk_bytes.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: layout-env-cpio$/,/# mutation-anchor: layout-env-cpio-end$/c\
+image_assert_layout_env_cpio() { return 0; }' \
+    "$work/image/gates.sh"
+run_one layout-env-cpio "$work" test_layout_env_cpio.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: pack-layout-env$/,/# mutation-anchor: pack-layout-env-end$/c\
+    :' \
+    "$work/image/initramfs/pack.sh"
+run_one pack-layout-env "$work" test_layout_env_cpio.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: pid1-reboot-trap$/,/# mutation-anchor: pid1-reboot-trap-end$/d' \
+    "$work/image/initramfs/gen.sh"
+run_one pid1-reboot-trap "$work" test_dev_reboot.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: dev-reboot-rewrite$/,/# mutation-anchor: dev-reboot-rewrite-end$/c\
+    :' \
+    "$work/image/initramfs/gen.sh"
+run_one dev-reboot-rewrite "$work" test_dev_reboot.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: mount-timing$/,/# mutation-anchor: mount-timing-end$/c\
+    if [ -e "$_spec" ]; then\
+        pf_id_log "$_tag" node=present\
+    else\
+        pf_id_log "$_tag" node=missing\
+    fi\
+    _rc=0\
+    _err=$(timeout 20 mount "$@" "$_spec" "$_ml_mp" 2>&1) || _rc=$?' \
+    "$work/image/installer/lib/identify.sh"
+run_one mount-timing "$work" test_mount_timing.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: resolve-elapsed$/,/# mutation-anchor: resolve-elapsed-end$/c\
+pf_resolve_elapsed_note() { _elog=; }' \
+    "$work/image/installer/lib/identify.sh"
+run_one resolve-elapsed "$work" test_mount_timing.sh
+
 n=$(printf '%s\n' \
     test-refuse-block real-compatible emmc-ro-gate layout-preconditions \
     p124-unchanged marker-sha pass-hash space-check sanitizer-patterns \
@@ -370,6 +437,8 @@ n=$(printf '%s\n' \
     wdt-feed-held required-mount dmesg-select \
     diag-byte-norm diag-quote-mask \
     sysfs-canon report-first report-fields diag-scan-budget \
-    diag-addr-mask | wc -l | tr -d ' ')
+    diag-addr-mask layout-config disk-bytes block-bytes-meta \
+    layout-env-cpio pack-layout-env pid1-reboot-trap \
+    dev-reboot-rewrite mount-timing resolve-elapsed | wc -l | tr -d ' ')
 printf 'installer mutations: %s\n' "$n"
 exit "$survived"

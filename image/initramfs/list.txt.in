@@ -51,6 +51,7 @@ file /usr/lib/pf1007/installer/lib/cmdline.sh image/installer/lib/cmdline.sh 644
 file /usr/lib/pf1007/installer/lib/common.sh image/installer/lib/common.sh 644 0 0
 file /usr/lib/pf1007/installer/lib/identify.sh image/installer/lib/identify.sh 644 0 0
 file /usr/lib/pf1007/installer/lib/layout.sh image/installer/lib/layout.sh 644 0 0
+file /usr/lib/pf1007/installer/lib/mbr-layout.env image/installer/lib/mbr-layout.env 644 0 0
 file /usr/lib/pf1007/installer/lib/space.sh image/installer/lib/space.sh 644 0 0
 file /usr/lib/pf1007/installer/lib/backup.sh image/installer/lib/backup.sh 644 0 0
 file /usr/lib/pf1007/installer/lib/verify.sh image/installer/lib/verify.sh 644 0 0

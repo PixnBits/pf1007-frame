@@ -2,7 +2,7 @@
 
 pf_bytes_of() {
     if [ -f "$1" ]; then
-        wc -c < "$1" | tr -d ' '
+        stat -c %s "$1"
         return 0
     fi
     if [ -b "$1" ]; then

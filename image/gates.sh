@@ -468,3 +468,67 @@ image_assert_release_uinitrd() {
     rm -rf "$_ui_dir"
     return 0
 }
+
+# mutation-anchor: layout-env-cpio
+# $1 cpio archive, $2 tracked mbr-layout.env. The member must occur once
+# and its bytes must match. Names may be relative or absolute. Host cpio
+# only. This is not the release-manifest check.
+image_assert_layout_env_cpio() {
+    _le_cpio=$1
+    _le_want=$2
+    if [ ! -e "$_le_cpio" ] || [ -L "$_le_cpio" ] || [ ! -f "$_le_cpio" ]; then
+        echo "initrd cpio is not a regular file" >&2
+        return 1
+    fi
+    if [ ! -e "$_le_want" ] || [ -L "$_le_want" ] || [ ! -f "$_le_want" ]; then
+        echo "layout env expected file missing" >&2
+        return 1
+    fi
+    _le_dir=$(mktemp -d)
+    if ! cpio -t < "$_le_cpio" > "$_le_dir/names" 2>"$_le_dir/err"; then
+        echo "initrd cpio listing failed" >&2
+        rm -rf "$_le_dir"
+        return 1
+    fi
+    : > "$_le_dir/norm"
+    while IFS= read -r _le_line || [ -n "$_le_line" ]; do
+        _le_n=$_le_line
+        case "$_le_n" in
+            ./*) _le_n=${_le_n#./} ;;
+        esac
+        while :; do
+            case "$_le_n" in
+                /*) _le_n=${_le_n#/} ;;
+                *) break ;;
+            esac
+        done
+        printf '%s\n' "$_le_n" >> "$_le_dir/norm"
+    done < "$_le_dir/names"
+    _le_hits=$(grep -F -x -c 'usr/lib/pf1007/installer/lib/mbr-layout.env' "$_le_dir/norm" || true)
+    if [ "$_le_hits" != 1 ]; then
+        echo "initrd layout env count $_le_hits" >&2
+        rm -rf "$_le_dir"
+        return 1
+    fi
+    mkdir -p "$_le_dir/root"
+    if ! (cd "$_le_dir/root" && cpio -idm --quiet --no-absolute-filenames \
+        < "$_le_cpio") >"$_le_dir/unpack.err" 2>&1; then
+        echo "initrd layout env unpack failed" >&2
+        rm -rf "$_le_dir"
+        return 1
+    fi
+    _le_got=$_le_dir/root/usr/lib/pf1007/installer/lib/mbr-layout.env
+    if [ -L "$_le_got" ] || [ ! -f "$_le_got" ]; then
+        echo "initrd layout env is not a regular file" >&2
+        rm -rf "$_le_dir"
+        return 1
+    fi
+    if ! cmp -s "$_le_got" "$_le_want"; then
+        echo "initrd layout env bytes differ" >&2
+        rm -rf "$_le_dir"
+        return 1
+    fi
+    rm -rf "$_le_dir"
+    return 0
+}
+# mutation-anchor: layout-env-cpio-end

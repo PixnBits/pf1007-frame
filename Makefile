@@ -251,6 +251,11 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/installer/test_fsync.sh
 	./tests/installer/test_mount_required.sh
 	./tests/installer/test_diag_channels.sh
+	./tests/installer/test_layout_config.sh
+	./tests/installer/test_disk_bytes.sh
+	./tests/installer/test_layout_env_cpio.sh
+	./tests/installer/test_dev_reboot.sh
+	./tests/installer/test_mount_timing.sh
 	./tools/check_installer_mutations.sh
 	$(MAKE) frame-hook-check
 

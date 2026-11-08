@@ -157,9 +157,34 @@ pf_run() {
     pf_wdt_feed
     pf_identify
     pf_gate_ro
-    PF_EMMC_BYTES=$(wc -c < "$PF_EMMC_DEV" | tr -d ' ')
-    PF_SD_BYTES=$(wc -c < "$PF_SD_DEV" | tr -d ' ')
+    # mutation-anchor: disk-bytes
+    PF_STEP=size
+    # Call in this shell. A command substitution is a subshell, and its EXIT
+    # trap would report E-07 before this step can report E-16.
+    if ! pf_disk_bytes "$PF_EMMC_DEV" emmc > "$PF_WORK/size.emmc"; then
+        pf_die E-16 "device size unavailable" \
+            "could not read the eMMC size from sysfs or blockdev"
+    fi
+    IFS= read -r PF_EMMC_BYTES < "$PF_WORK/size.emmc" || PF_EMMC_BYTES=
+    case "$PF_EMMC_BYTES" in
+        ''|*[!0-9]*|0|0*)
+            pf_die E-16 "device size unavailable" \
+                "could not read the eMMC size from sysfs or blockdev"
+            ;;
+    esac
+    if ! pf_disk_bytes "$PF_SD_DEV" sd > "$PF_WORK/size.sd"; then
+        pf_die E-16 "device size unavailable" \
+            "could not read the SD size from sysfs or blockdev"
+    fi
+    IFS= read -r PF_SD_BYTES < "$PF_WORK/size.sd" || PF_SD_BYTES=
+    case "$PF_SD_BYTES" in
+        ''|*[!0-9]*|0|0*)
+            pf_die E-16 "device size unavailable" \
+                "could not read the SD size from sysfs or blockdev"
+            ;;
+    esac
     export PF_EMMC_BYTES PF_SD_BYTES
+    # mutation-anchor: disk-bytes-end
 
     PF_STEP=layout
     pf_wdt_feed

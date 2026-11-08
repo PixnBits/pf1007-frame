@@ -198,3 +198,93 @@ pf_die() {
         sleep 60
     done
 }
+
+# Canonical positive integer: digits only, no leading zero, not zero.
+pf_canon_positive() {
+    case "$1" in
+        ''|*[!0-9]*|0|0*) return 1 ;;
+    esac
+    return 0
+}
+
+# mutation-anchor: block-bytes-meta
+# Bytes from class/block size (sectors) or blockdev --getsize64.
+# $1 is the device basename. $2 is passed to blockdev and is not opened here.
+# A bad sysfs value falls through. Nothing is logged; the caller decides.
+pf_block_bytes_meta() {
+    _bb_name=$1
+    _bb_path=$2
+    _bb_secs=
+    _bb_sf=$(pf_sys)/class/block/$_bb_name/size
+    if [ -f "$_bb_sf" ] && [ ! -L "$_bb_sf" ]; then
+        IFS= read -r _bb_secs < "$_bb_sf" || true
+    fi
+    if pf_canon_positive "$_bb_secs"; then
+        _bb_bytes=$(awk -v s="$_bb_secs" 'BEGIN { printf "%.0f\n", (s + 0) * 512 }')
+        _bb_back=$(awk -v b="$_bb_bytes" 'BEGIN { printf "%.0f\n", (b + 0) / 512 }')
+        if [ "$_bb_back" = "$_bb_secs" ] && pf_canon_positive "$_bb_bytes"; then
+            printf '%s\n' "$_bb_bytes"
+            return 0
+        fi
+    fi
+    _bb_bin=$(command -v blockdev 2>/dev/null || true)
+    if [ -n "$_bb_bin" ]; then
+        _bb_bytes=$(blockdev --getsize64 "$_bb_path" 2>/dev/null) || _bb_bytes=
+        if pf_canon_positive "$_bb_bytes"; then
+            _bb_rem=$(awk -v b="$_bb_bytes" 'BEGIN { printf "%.0f\n", (b + 0) % 512 }')
+            if [ "$_bb_rem" = 0 ]; then
+                printf '%s\n' "$_bb_bytes"
+                return 0
+            fi
+        fi
+    fi
+    return 1
+}
+# mutation-anchor: block-bytes-meta-end
+
+# Size of an installer disk. Prints bytes on stdout and returns 0, or
+# returns 1 after a sanitized log. Does not read device contents.
+# Test mode sizes a regular file with stat. Production requires a block
+# device that pf_refuse_node already allows.
+pf_disk_bytes() {
+    _db_path=$1
+    _db_role=$2
+    case "$_db_role" in
+        emmc|sd) ;;
+        *)
+            pf_log "size: role is not emmc or sd"
+            return 1
+            ;;
+    esac
+    if [ -L "$_db_path" ]; then
+        pf_log "size: $_db_role is a symlink"
+        return 1
+    fi
+    if [ -b "$_db_path" ]; then
+        if ! pf_refuse_node "$_db_path"; then
+            return 1
+        fi
+        _db_name=${_db_path##*/}
+        if _db_out=$(pf_block_bytes_meta "$_db_name" "$_db_path"); then
+            printf '%s\n' "$_db_out"
+            return 0
+        fi
+        pf_log "size: $_db_role sysfs and blockdev unavailable"
+        return 1
+    fi
+    if [ -f "$_db_path" ] && pf_is_test; then
+        _db_out=$(stat -c %s "$_db_path" 2>/dev/null) || _db_out=
+        if pf_canon_positive "$_db_out"; then
+            printf '%s\n' "$_db_out"
+            return 0
+        fi
+        pf_log "size: $_db_role file size is not usable"
+        return 1
+    fi
+    if [ -f "$_db_path" ]; then
+        pf_log "size: $_db_role is not a block device"
+        return 1
+    fi
+    pf_log "size: $_db_role sysfs and blockdev unavailable"
+    return 1
+}

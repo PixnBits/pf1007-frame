@@ -1,13 +1,7 @@
 # shellcheck shell=sh
 # Release MBR: label-id 0x50f10071, p1/p2/p4 present, p3 empty until first boot.
-
-if [ -n "${PF_LIB:-}" ] && [ -f "$PF_LIB/mbr-layout.env" ]; then
-    # shellcheck disable=SC1091
-    . "$PF_LIB/mbr-layout.env"
-elif [ -n "${PF_INSTALLER_ROOT:-}" ] && [ -f "$PF_INSTALLER_ROOT/lib/mbr-layout.env" ]; then
-    # shellcheck disable=SC1091
-    . "$PF_INSTALLER_ROOT/lib/mbr-layout.env"
-fi
+# Constants are loaded by pf_layout_require_config, not at source time.
+# Sourcing this file must not touch unset variables before the report exists.
 
 pf_le32_bytes() {
     _n=$1
@@ -149,7 +143,108 @@ pf_mount_p3() {
     export PF_P3
 }
 
+# Path of the packaged layout file. The file is the only source of the
+# constants: callers unset them before reading it.
+pf_layout_env_path() {
+    if [ -n "${PF_LIB:-}" ]; then
+        printf '%s\n' "$PF_LIB/mbr-layout.env"
+        return 0
+    fi
+    if [ -n "${PF_INSTALLER_ROOT:-}" ] && [ -d "$PF_INSTALLER_ROOT/lib" ]; then
+        printf '%s\n' "$PF_INSTALLER_ROOT/lib/mbr-layout.env"
+        return 0
+    fi
+    if [ -n "${PF_INSTALLER_ROOT:-}" ]; then
+        printf '%s\n' "$PF_INSTALLER_ROOT/installer/lib/mbr-layout.env"
+        return 0
+    fi
+    printf '%s\n' /usr/lib/pf1007/installer/lib/mbr-layout.env
+}
+
+pf_layout_note() {
+    pf_log "layout config: $1"
+    pf_die E-15 "installer layout config error" "$1"
+}
+
+# Decimal sector count used by the MBR writer. Reject 0, leading zeros
+# (the shell would treat them as octal), and values above 2147483647.
+pf_layout_sector_ok() {
+    _v=$1
+    case "$_v" in
+        ''|*[!0-9]*|0|0*) return 1 ;;
+    esac
+    case "$_v" in
+        ???????????*) return 1 ;;
+    esac
+    awk -v n="$_v" 'BEGIN { exit !((n + 0) <= 2147483647) }'
+}
+
+# $1 name, $2 "${name+x}", $3 "${name-}", $4 hex|sector.
+# The expansions are done by the caller so this stays safe under set -u.
+pf_layout_need() {
+    _name=$1
+    _isset=$2
+    _val=$3
+    _kind=$4
+    if [ "$_isset" != x ]; then
+        pf_layout_note "$_name is unset"
+    fi
+    if [ -z "$_val" ]; then
+        pf_layout_note "$_name is empty"
+    fi
+    case "$_kind" in
+        hex)
+            case "$_val" in
+                [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
+                *) pf_layout_note "$_name is not an 8-digit hex id" ;;
+            esac
+            ;;
+        sector)
+            if ! pf_layout_sector_ok "$_val"; then
+                pf_layout_note "$_name is not a decimal sector count"
+            fi
+            ;;
+        *)
+            pf_layout_note "$_name is not a decimal sector count"
+            ;;
+    esac
+}
+
+# mutation-anchor: layout-config
+# Fail closed before any partition byte is written. Inherited environment
+# values are dropped so a missing file cannot look configured.
+pf_layout_require_config() {
+    unset PF_LABEL_ID_LE \
+        PF_P1_START PF_P1_SIZE \
+        PF_P2_START PF_P2_SIZE \
+        PF_P4_START PF_P4_SIZE \
+        PF_P3_START
+    _env=$(pf_layout_env_path)
+    if [ ! -f "$_env" ] || [ ! -r "$_env" ]; then
+        pf_layout_note "mbr-layout.env is missing or unreadable"
+    fi
+    # A syntax error in `.` aborts the shell even inside `if`, before pf_die.
+    # Probe in a subshell so a bad file still becomes E-15.
+    # shellcheck disable=SC1090
+    if ! ( . "$_env" ) >/dev/null 2>&1; then
+        pf_layout_note "mbr-layout.env could not be read"
+    fi
+    # shellcheck disable=SC1090
+    . "$_env"
+    pf_layout_need PF_LABEL_ID_LE "${PF_LABEL_ID_LE+x}" "${PF_LABEL_ID_LE-}" hex
+    pf_layout_need PF_P1_START "${PF_P1_START+x}" "${PF_P1_START-}" sector
+    pf_layout_need PF_P1_SIZE "${PF_P1_SIZE+x}" "${PF_P1_SIZE-}" sector
+    pf_layout_need PF_P2_START "${PF_P2_START+x}" "${PF_P2_START-}" sector
+    pf_layout_need PF_P2_SIZE "${PF_P2_SIZE+x}" "${PF_P2_SIZE-}" sector
+    pf_layout_need PF_P4_START "${PF_P4_START+x}" "${PF_P4_START-}" sector
+    pf_layout_need PF_P4_SIZE "${PF_P4_SIZE+x}" "${PF_P4_SIZE-}" sector
+    pf_layout_need PF_P3_START "${PF_P3_START+x}" "${PF_P3_START-}" sector
+}
+# mutation-anchor: layout-config-end
+
 pf_layout() {
+    # Report-first identify has already run. This is before p3 is written.
+    pf_layout_require_config
     _fb=$(pf_firstboot_dir)
     _st=0
     pf_layout_ok_release || _st=$?

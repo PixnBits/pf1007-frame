@@ -100,7 +100,10 @@ p4. A failed p1 or p2 mount is E-07. Firmware, log, and marker paths are
 published only after both mounts succeed, and those directories are not
 created on the RAM mountpoint when a mount fails. It never mounts the eMMC.
 
-p4 is mounted `-t vfat` with a 20 s bound. vfat and ext4 are built into the
+p4 is mounted `-t vfat` with a 20 s bound. The log records node presence
+with `poll=0`, then `cmd=start` when that mount command begins and
+`cmd=return` with the status and elapsed seconds when it returns. MMC
+resolve attempts record elapsed time the same way. vfat and ext4 are built into the
 kernel, so a missing module is not why a mount would fail. After the mount,
 the installer writes `pf-probe.txt`, fsyncs it, and reads it back. The spool
 is then copied to `PFREPORT/pf-boot.log` and to p2 `/log`. Production
@@ -118,7 +121,11 @@ Per-file sync is the busybox `fsync` applet, or `busybox sync FILE` with no
 
 `PF_DEV_CONSOLE=1` (make command line, confirmed) starts a root shell on
 `ttyGS0`. That is a privileged console and needs CISO review before a dev
-image is shared. Release builds leave the shell out. Installer progress is
+image is shared. Release builds leave the shell out. The dev-console init
+is PID1. It traps SIGTERM, syncs, and runs `reboot -f`, because BusyBox
+`reboot` without `-f` only signals PID1 and the kernel drops that signal
+when no handler exists. The handler is generated only when
+`PF_DEV_CONSOLE=1`. Release init does not get it. Installer progress is
 still mirrored with a nonblocking write to `/dev/kmsg` and `/dev/ttyGS0`. A
 missing gadget does not stall the boot.
 
@@ -140,6 +147,8 @@ missing gadget does not stall the boot.
 | E-12 | touch firmware extraction failed |
 | E-13 | marker verification failed twice |
 | E-14 | unsupported on this board (not shown) |
+| E-15 | installer layout config error (missing, unreadable, or invalid MBR layout constants) |
+| E-16 | device size unavailable (sysfs `class/block` size or `blockdev --getsize64`) |
 | E-31 | touch did not start after load and reboot |
 | E-2x | reserved for the eMMC install |
 

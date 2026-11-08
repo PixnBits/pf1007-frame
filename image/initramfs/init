@@ -74,18 +74,25 @@ fi
 # First-boot installer: only when pf_firstboot= is its own cmdline token.
 # Skips pf-standalone (no Wi-Fi). The matcher lives in cmdline.sh.
 # Failure and success both stay up. The installer does not fall through to reboot -f.
+# Dev-console gen.sh inserts a PID1 SIGTERM trap at the console marker and
+# backgrounds the first-boot wait below. The console block is a subshell, so a
+# trap there would not be PID1. Release gen does not add the trap.
 . /usr/lib/pf1007/installer/lib/cmdline.sh
 if pf_cmdline_has_firstboot "$(cat /proc/cmdline)"; then
   pf_trace init-firstboot start
+  # mutation-anchor: firstboot-foreground
   /usr/lib/pf1007/pf-firstboot.sh
   _rc=$?
+  # mutation-anchor: firstboot-foreground-end
   pf_trace init-firstboot-return "$_rc"
   if [ -d /report ]; then
     PF_P4=/report
     export PF_P4
     pf_trace_persist || true
   fi
+  # mutation-anchor: pid1-hold-a
   while true; do sleep 60; done
+  # mutation-anchor: pid1-hold-a-end
 elif grep -q pf_standalone /proc/cmdline; then
   /usr/lib/pf1007/pf-standalone.sh &
 fi
@@ -102,4 +109,6 @@ grep -q pf_standalone /proc/cmdline || blink $G
 if [ $G = 2 ] && ! grep -q pf_standalone /proc/cmdline; then DF=/sys/kernel/debug/devices_deferred
   if grep -q phy $DF; then blink 1; elif grep -q 'usb@1c19000' $DF; then blink 2; else blink 3; fi; fi
 grep -q pf_stay /proc/cmdline || { bl 0; sleep 1; reboot -f; }
+# mutation-anchor: pid1-hold-b
 while true; do sleep 60; done
+# mutation-anchor: pid1-hold-b-end

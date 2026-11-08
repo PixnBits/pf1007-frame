@@ -56,4 +56,11 @@ fi
 pack_refuse_out_mode
 "$ROOT/image/initramfs/gen.sh"
 image_docker sh image/initramfs/pack-inner.sh
+# mutation-anchor: pack-layout-env
+if ! image_assert_layout_env_cpio "$PF_GEN_OUT/initramfs/initrd.cpio" \
+    "$ROOT/image/installer/lib/mbr-layout.env"; then
+    echo "initrd missing mbr-layout.env" >&2
+    exit 1
+fi
+# mutation-anchor: pack-layout-env-end
 echo "image-initramfs packed"

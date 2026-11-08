@@ -105,20 +105,64 @@ pf_p4_probe() {
     return 0
 }
 
+# Monotonic seconds for elapsed breadcrumbs. A test proc root wins when it
+# has an uptime file; otherwise the live /proc clock is used.
+# Host awk is an alternatives symlink through /etc, which the mount sandbox
+# does not have. A missing awk must not abort identify before mount. busybox
+# awk is a real binary and is what the initramfs provides.
+pf_time_awk() {
+    if command -v busybox >/dev/null 2>&1 && busybox awk "$@"; then
+        return 0
+    fi
+    awk "$@"
+}
+
+pf_mono_up() {
+    _upf=
+    if [ -n "${PF_PROC:-}" ] && [ -r "$PF_PROC/uptime" ]; then
+        _upf=$PF_PROC/uptime
+    elif [ -r /proc/uptime ]; then
+        _upf=/proc/uptime
+    fi
+    if [ -n "$_upf" ]; then
+        pf_time_awk '{ printf "%s\n", $1; exit }' "$_upf" || printf '0\n'
+        return 0
+    fi
+    printf '0\n'
+}
+
+pf_elapsed_s() {
+    pf_time_awk -v a="$1" -v b="$2" 'BEGIN {
+        d = (b + 0) - (a + 0)
+        if (d < 0) d = 0
+        printf "%.2f\n", d
+    }' || printf '0.00\n'
+}
+
+# mutation-anchor: resolve-elapsed
+pf_resolve_elapsed_note() {
+    _el=$(pf_elapsed_s "$_pf_up0" "$(pf_mono_up)")
+    _elog=" elapsed=$_el"
+}
+# mutation-anchor: resolve-elapsed-end
+
 # mmc2 (eMMC) probes asynchronously. Each miss waits through pf_sleep so the
 # held watchdog is fed. Tests set PF_MMC_WAIT_S=0. A long unfed wait is a
 # reset hazard; pf_sleep refuses that on the fake clock.
 pf_resolve_mmc_wait() {
     _ctl=$1
     _typ=$2
+    _pf_up0=$(pf_mono_up)
     # Fault hits only this wait. An earlier proof of SD p4 must still succeed.
     if pf_fault resolve fail; then
-        pf_id_log resolve "ctl=$_ctl type=$_typ try=0 found=none"
+        pf_resolve_elapsed_note
+        pf_id_log resolve "ctl=$_ctl type=$_typ try=0 found=none$_elog"
         return 1
     fi
     _limit=${PF_MMC_WAIT_S:-15}
     _name=$(pf_resolve_mmc "$_ctl" "$_typ") || _name=
-    pf_id_log resolve "ctl=$_ctl type=$_typ try=0 found=${_name:-none}"
+    pf_resolve_elapsed_note
+    pf_id_log resolve "ctl=$_ctl type=$_typ try=0 found=${_name:-none}$_elog"
     _i=0
     while [ -z "$_name" ] && [ "$_i" -lt "$_limit" ]; do
         if command -v pf_sleep >/dev/null 2>&1; then
@@ -128,7 +172,8 @@ pf_resolve_mmc_wait() {
         fi
         _name=$(pf_resolve_mmc "$_ctl" "$_typ") || _name=
         _i=$((_i + 1))
-        pf_id_log resolve "ctl=$_ctl type=$_typ try=$_i found=${_name:-none}"
+        pf_resolve_elapsed_note
+        pf_id_log resolve "ctl=$_ctl type=$_typ try=$_i found=${_name:-none}$_elog"
     done
     if [ -z "$_name" ]; then
         return 1
@@ -150,13 +195,18 @@ pf_mount_logged() {
         pf_id_log "$_tag" already
         return 0
     fi
+    # mutation-anchor: mount-timing
     if [ -e "$_spec" ]; then
-        pf_id_log "$_tag" node=present
+        pf_id_log "$_tag" "node=present poll=0"
     else
-        pf_id_log "$_tag" node=missing
+        pf_id_log "$_tag" "node=missing poll=0"
     fi
     _rc=0
+    _pf_up0=$(pf_mono_up)
+    pf_id_log "$_tag" "cmd=start"
     _err=$(timeout 20 mount "$@" "$_spec" "$_ml_mp" 2>&1) || _rc=$?
+    pf_id_log "$_tag" "cmd=return rc=$_rc elapsed=$(pf_elapsed_s "$_pf_up0" "$(pf_mono_up)")"
+    # mutation-anchor: mount-timing-end
     _err=$(printf '%s' "$_err" | tr '\n' ' ')
     if [ "$_rc" -ne 0 ]; then
         pf_id_log "$_tag" "fail rc=$_rc ${_err:-none}"
