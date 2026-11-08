@@ -75,14 +75,67 @@ pf_layout_ok_release() {
 }
 # mutation-anchor: layout-preconditions-end
 
+# mutation-anchor: sd-sectors-derive
+# Production sectors are PF_SD_BYTES / 512. PF_SD_SECTORS is a test fixture
+# only and is never read here.
+pf_sd_sectors() {
+    _sb=${PF_SD_BYTES-}
+    if ! pf_canon_positive "$_sb"; then
+        pf_log "size: sd sectors unavailable"
+        pf_die E-16 "device size unavailable" \
+            "could not derive the SD size in sectors"
+    fi
+    _srem=$(awk -v b="$_sb" 'BEGIN { printf "%.0f\n", (b + 0) % 512 }')
+    _ssec=$(awk -v b="$_sb" 'BEGIN { printf "%.0f\n", (b + 0) / 512 }')
+    _sback=$(awk -v s="$_ssec" 'BEGIN { printf "%.0f\n", (s + 0) * 512 }')
+    if [ "$_srem" != 0 ] || [ "$_sback" != "$_sb" ] || ! pf_canon_positive "$_ssec"; then
+        pf_log "size: sd sectors inconsistent"
+        pf_die E-16 "device size unavailable" \
+            "could not derive the SD size in sectors"
+    fi
+    _sname=${PF_SD_NAME-}
+    if [ -n "$_sname" ]; then
+        _ssf=
+        if [ -f "$(pf_sys)/class/block/$_sname/size" ] \
+            && [ ! -L "$(pf_sys)/class/block/$_sname/size" ]; then
+            _ssf=$(pf_sys)/class/block/$_sname/size
+        elif [ -f "$(pf_sys)/block/$_sname/size" ] \
+            && [ ! -L "$(pf_sys)/block/$_sname/size" ]; then
+            _ssf=$(pf_sys)/block/$_sname/size
+        fi
+        if [ -n "$_ssf" ]; then
+            _ssys=
+            IFS= read -r _ssys < "$_ssf" || _ssys=
+            if pf_canon_positive "$_ssys" && [ "$_ssys" != "$_ssec" ]; then
+                pf_log "size: sd sectors inconsistent"
+                pf_die E-16 "device size unavailable" \
+                    "could not derive the SD size in sectors"
+            fi
+        fi
+    fi
+    printf '%s\n' "$_ssec"
+}
+# mutation-anchor: sd-sectors-derive-end
+
+pf_dev_root() {
+    if [ -n "${PF_DEV_ROOT:-}" ]; then
+        printf '%s\n' "$PF_DEV_ROOT"
+        return 0
+    fi
+    printf '%s\n' /dev
+}
+
 pf_write_p3_mbr() {
     _img=$PF_SD_DEV
-    _secs=${PF_SD_SECTORS:?}
+    _secs=$(pf_sd_sectors)
     if [ "$_secs" -le "$PF_P3_START" ]; then
         pf_die E-03 "SD card too small" "the card has no room for the backup partition" \
             "need more than 1121 MiB"
     fi
     _psz=$((_secs - PF_P3_START))
+    # mutation-anchor: p3-write-crumb
+    pf_log "write_p3 start"
+    # mutation-anchor: p3-write-crumb-end
     # slot 2 at 446+32=478: boot=0, type=0x83, start LE, size LE
     printf '\000\000\000\000\203\000\000\000' > "$PF_WORK/p3ent"
     pf_le32_bytes "$PF_P3_START" >> "$PF_WORK/p3ent"
@@ -91,19 +144,252 @@ pf_write_p3_mbr() {
     if command -v fsync >/dev/null 2>&1; then
         fsync "$_img" 2>/dev/null || true
     fi
+    pf_log "write_p3 ok"
 }
 
 # mutation-anchor: p124-unchanged
 pf_hash_p124() {
     _img=$PF_SD_DEV
-    printf '%s %s %s\n' \
-        "$(pf_range_hash "$_img" "$PF_P1_START" "$PF_P1_SIZE")" \
-        "$(pf_range_hash "$_img" "$PF_P2_START" "$PF_P2_SIZE")" \
-        "$(pf_range_hash "$_img" "$PF_P4_START" "$PF_P4_SIZE")"
+    # mutation-anchor: hash-p124-crumb
+    pf_log "hash_p124 start"
+    if command -v pf_wdt_feed >/dev/null 2>&1; then
+        pf_wdt_feed || true
+    fi
+    _h1=$(pf_range_hash "$_img" "$PF_P1_START" "$PF_P1_SIZE")
+    pf_log "hash_p124 p1"
+    if command -v pf_wdt_feed >/dev/null 2>&1; then
+        pf_wdt_feed || true
+    fi
+    _h2=$(pf_range_hash "$_img" "$PF_P2_START" "$PF_P2_SIZE")
+    pf_log "hash_p124 p2"
+    if command -v pf_wdt_feed >/dev/null 2>&1; then
+        pf_wdt_feed || true
+    fi
+    _h3=$(pf_range_hash "$_img" "$PF_P4_START" "$PF_P4_SIZE")
+    pf_log "hash_p124 p4"
+    # mutation-anchor: hash-p124-crumb-end
+    printf '%s %s %s\n' "$_h1" "$_h2" "$_h3"
 }
 # mutation-anchor: p124-unchanged-end
 
+pf_p3_hex2() {
+    dd if="$1" bs=1 skip="$2" count=2 2>/dev/null | od -An -tx1 | tr -d ' \n'
+}
+
+# Ext superblock magic 0xEF53 lives at byte 1080 of the filesystem.
+pf_p3_has_ext_magic() {
+    _off=$(awk -v s="$PF_P3_START" 'BEGIN { printf "%.0f\n", (s + 0) * 512 + 1080 }')
+    _mg=$(pf_p3_hex2 "$PF_SD_DEV" "$_off")
+    case "$_mg" in
+        53ef|53EF) return 0 ;;
+    esac
+    return 1
+}
+
+pf_p3_has_gzip_magic() {
+    _off=$(awk -v s="$PF_P3_START" 'BEGIN { printf "%.0f\n", (s + 0) * 512 }')
+    _mg=$(pf_p3_hex2 "$PF_SD_DEV" "$_off")
+    case "$_mg" in
+        1f8b|1F8B) return 0 ;;
+    esac
+    return 1
+}
+
+# Conservative: any backup marker or leftover file means do not mkfs.
+pf_p3_has_backup_evidence() {
+    _fb=$(pf_firstboot_dir)
+    if [ -f "$_fb/backup.done" ] || [ -f "$_fb/verify.fail" ]; then
+        return 0
+    fi
+    if pf_p3_has_gzip_magic; then
+        return 0
+    fi
+    _mp=$(pf_p3_mountpoint)
+    if [ -d "$_mp" ]; then
+        if [ -f "$_mp/MANIFEST.txt" ] || [ -f "$_mp/emmc-user.img.gz" ] \
+            || [ -f "$_mp/emmc-user.img.gz.partial" ]; then
+            return 0
+        fi
+    fi
+    return 1
+}
+
+pf_p3_needs_mkfs() {
+    if pf_p3_has_ext_magic; then
+        return 1
+    fi
+    if pf_p3_has_backup_evidence; then
+        return 1
+    fi
+    return 0
+}
+
+# mutation-anchor: addp3-call
+# The helper independently validates SD identity. This passes the resolved
+# path so a mismatch is refused. Never pass an eMMC node.
+pf_add_p3_kernel() {
+    _dev=$PF_SD_DEV
+    _bin=${PF_ADDP3:-/usr/bin/pf1007-addp3}
+    pf_log "p3-node add start"
+    case "$_dev" in
+        *mmcblk*p* | *mmcblk*boot*)
+            pf_log "p3-node add refuse-part"
+            return 1
+            ;;
+    esac
+    if [ ! -x "$_bin" ]; then
+        pf_log "p3-node add missing-helper"
+        return 1
+    fi
+    if ! "$_bin" "$_dev"; then
+        pf_log "p3-node add refuse"
+        return 1
+    fi
+    pf_log "p3-node add ok"
+    return 0
+}
+# mutation-anchor: addp3-call-end
+
+# mutation-anchor: p3-node-wait
+pf_wait_p3_node() {
+    _node=$1
+    _limit=${PF_P3_NODE_WAIT_S:-10}
+    case "$_limit" in
+        ''|*[!0-9]*) _limit=10 ;;
+    esac
+    pf_log "p3-node wait start"
+    _i=0
+    _pf_up0=0
+    if command -v pf_mono_up >/dev/null 2>&1; then
+        _pf_up0=$(pf_mono_up)
+    fi
+    while [ ! -e "$_node" ] && [ "$_i" -lt "$_limit" ]; do
+        if command -v pf_sleep >/dev/null 2>&1; then
+            pf_sleep 1 || true
+        else
+            sleep 1
+            if command -v pf_wdt_feed >/dev/null 2>&1; then
+                pf_wdt_feed || true
+            fi
+        fi
+        _i=$((_i + 1))
+        pf_log "p3-node wait i=$_i"
+    done
+    if [ -e "$_node" ]; then
+        _el=0
+        if command -v pf_elapsed_s >/dev/null 2>&1 && command -v pf_mono_up >/dev/null 2>&1; then
+            _el=$(pf_elapsed_s "$_pf_up0" "$(pf_mono_up)")
+        fi
+        pf_log "p3-node wait ok elapsed=$_el"
+        return 0
+    fi
+    pf_log "p3-node wait missing"
+    return 1
+}
+# mutation-anchor: p3-node-wait-end
+
+# mutation-anchor: p3-node-mknod
+# mknod only <sd>p3 after the disk is type SD on 1c0f000.mmc.
+pf_mknod_p3_from_sysfs() {
+    _disk=$1
+    _root=$(pf_dev_root)
+    _node=$_root/${_disk}p3
+    case "$_disk" in
+        mmcblk[0-9] | mmcblk[0-9][0-9]) ;;
+        *)
+            pf_log "p3-node mknod refuse-name"
+            return 1
+            ;;
+    esac
+    _link=$(pf_sysfs_target "$(pf_sys)/block/$_disk/device")
+    case "$_link" in
+        *1c0f000.mmc*) ;;
+        *)
+            pf_log "p3-node mknod refuse-ctl"
+            return 1
+            ;;
+    esac
+    case "$_link" in
+        *1c11000.mmc* | *1c10000.mmc*)
+            pf_log "p3-node mknod refuse-emmc"
+            return 1
+            ;;
+    esac
+    _typ=$(cat "$(pf_sys)/block/$_disk/device/type" 2>/dev/null || true)
+    if [ "$_typ" != SD ]; then
+        pf_log "p3-node mknod refuse-type"
+        return 1
+    fi
+    _devf=$(pf_sys)/class/block/${_disk}p3/dev
+    if [ ! -f "$_devf" ] || [ -L "$_devf" ]; then
+        _devf=$(pf_sys)/block/${_disk}p3/dev
+    fi
+    if [ ! -f "$_devf" ] || [ -L "$_devf" ]; then
+        pf_log "p3-node mknod missing-sysfs"
+        return 1
+    fi
+    _mm=$(tr -d ' \n' < "$_devf")
+    _maj=${_mm%%:*}
+    _min=${_mm#*:}
+    if ! pf_canon_positive "$_maj" || ! pf_canon_positive "$_min"; then
+        pf_log "p3-node mknod refuse-dev"
+        return 1
+    fi
+    if [ -e "$_node" ]; then
+        return 0
+    fi
+    if ! mknod "$_node" b "$_maj" "$_min"; then
+        pf_log "p3-node mknod fail"
+        return 1
+    fi
+    pf_log "p3-node mknod ok"
+    return 0
+}
+# mutation-anchor: p3-node-mknod-end
+
+# mutation-anchor: p3-node-e17
+pf_ensure_p3_node() {
+    _disk=$PF_SD_NAME
+    _root=$(pf_dev_root)
+    _node=$_root/${_disk}p3
+    case "$_disk" in
+        mmcblk[0-9] | mmcblk[0-9][0-9]) ;;
+        *)
+            pf_log "p3-node refuse-name"
+            return 1
+            ;;
+    esac
+    if ! pf_add_p3_kernel; then
+        return 1
+    fi
+    if pf_wait_p3_node "$_node"; then
+        return 0
+    fi
+    pf_log "p3-node mdev"
+    if command -v mdev >/dev/null 2>&1; then
+        mdev -s >/dev/null 2>&1 || true
+    fi
+    if [ -e "$_node" ]; then
+        pf_log "p3-node wait ok"
+        return 0
+    fi
+    pf_mknod_p3_from_sysfs "$_disk" || true
+    if [ -e "$_node" ]; then
+        return 0
+    fi
+    return 1
+}
+# mutation-anchor: p3-node-e17-end
+
+pf_die_e17() {
+    pf_die E-17 "backup partition node missing" \
+        "the kernel did not create the backup partition device"
+}
+
 pf_mkfs_p3() {
+    # mutation-anchor: mkfs-crumb
+    pf_log "mkfs start"
+    # mutation-anchor: mkfs-crumb-end
     if [ -n "${PF_MKFS_LOG:-}" ]; then
         printf 'mkfs\n' >> "$PF_MKFS_LOG"
     fi
@@ -116,9 +402,11 @@ pf_mkfs_p3() {
             dd if=/dev/zero of="$PF_P3_IMG" bs=1024 count=1024 2>/dev/null
             mke2fs -q -F -t ext4 -L PFBACKUP "$PF_P3_IMG" >/dev/null 2>&1 || true
         fi
+        pf_log "mkfs ok"
         return 0
     fi
-    mke2fs -t ext4 -L PFBACKUP -F "$PF_SD_DEV"p3
+    mke2fs -t ext4 -L PFBACKUP -F "$(pf_dev_root)/${PF_SD_NAME}p3"
+    pf_log "mkfs ok"
 }
 
 # Bind PF_P3 to the backup mountpoint. Never mkfs here.
@@ -274,8 +562,10 @@ pf_layout() {
                 pf_die E-04 "card is not a fresh release card (layout differs)" \
                     "writing p3 changed p1, p2, or p4"
             fi
-            if ! pf_is_test && command -v blockdev >/dev/null 2>&1; then
-                blockdev --rereadpt "$PF_SD_DEV" 2>/dev/null || true
+            if ! pf_is_test; then
+                if ! pf_ensure_p3_node; then
+                    pf_die_e17
+                fi
             fi
             pf_mkfs_p3
             pf_mount_p3
@@ -283,7 +573,22 @@ pf_layout() {
         *)
             # mutation-anchor: p3-resume-no-mkfs
             # Resume: p3 slot is already written. Never mkfs from a missing
-            # mountpoint directory. Mount or die (E-07).
+            # mountpoint directory. Empty slot (no ext magic, no backup
+            # markers) is formatted, then mounted.
+            # mutation-anchor: p3-resume-empty-mkfs
+            if pf_p3_needs_mkfs; then
+                pf_log "p3-resume mkfs"
+                if ! pf_is_test; then
+                    _p3n=$(pf_dev_root)/${PF_SD_NAME}p3
+                    if [ ! -e "$_p3n" ]; then
+                        if ! pf_ensure_p3_node; then
+                            pf_die_e17
+                        fi
+                    fi
+                fi
+                pf_mkfs_p3
+            fi
+            # mutation-anchor: p3-resume-empty-mkfs-end
             pf_mount_p3
             # mutation-anchor: p3-resume-no-mkfs-end
             ;;

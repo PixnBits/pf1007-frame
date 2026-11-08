@@ -426,6 +426,152 @@ pf_resolve_elapsed_note() { _elog=; }' \
     "$work/image/installer/lib/identify.sh"
 run_one resolve-elapsed "$work" test_mount_timing.sh
 
+work=$(copy_tree)
+sed -i '/# mutation-anchor: sd-sectors-derive$/,/# mutation-anchor: sd-sectors-derive-end$/c\
+pf_sd_sectors() { printf "%s\\n" "${PF_SD_SECTORS:?}"; }' \
+    "$work/image/installer/lib/layout.sh"
+run_one sd-sectors-derive "$work" test_sd_sectors.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: addp3-call$/,/# mutation-anchor: addp3-call-end$/c\
+pf_add_p3_kernel() { blockdev --rereadpt "$PF_SD_DEV" 2>/dev/null || true; return 0; }' \
+    "$work/image/installer/lib/layout.sh"
+run_one addp3-call "$work" test_p3_node.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: p3-node-wait$/,/# mutation-anchor: p3-node-wait-end$/c\
+pf_wait_p3_node() { return 0; }' \
+    "$work/image/installer/lib/layout.sh"
+run_one p3-node-wait "$work" test_p3_node.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: p3-node-mknod$/,/# mutation-anchor: p3-node-mknod-end$/c\
+pf_mknod_p3_from_sysfs() { _root=$(pf_dev_root); : > "$_root/${1}p3"; return 0; }' \
+    "$work/image/installer/lib/layout.sh"
+run_one p3-node-mknod "$work" test_p3_node.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: p3-node-e17$/,/# mutation-anchor: p3-node-e17-end$/c\
+pf_ensure_p3_node() { return 0; }' \
+    "$work/image/installer/lib/layout.sh"
+run_one p3-node-e17 "$work" test_p3_node.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: p3-resume-empty-mkfs$/,/# mutation-anchor: p3-resume-empty-mkfs-end$/c\
+            :' \
+    "$work/image/installer/lib/layout.sh"
+run_one p3-resume-empty-mkfs "$work" test_p3_resume.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: addp3-cpio$/,/# mutation-anchor: addp3-cpio-end$/c\
+image_assert_addp3_cpio() { return 0; }' \
+    "$work/image/gates.sh"
+run_one addp3-cpio "$work" test_addp3_cpio.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: pack-addp3$/,/# mutation-anchor: pack-addp3-end$/c\
+    :' \
+    "$work/image/initramfs/pack.sh"
+run_one pack-addp3 "$work" test_addp3_cpio.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: hash-p124-crumb$/,/# mutation-anchor: hash-p124-crumb-end$/c\
+    _h1=$(pf_range_hash "$_img" "$PF_P1_START" "$PF_P1_SIZE")\
+    _h2=$(pf_range_hash "$_img" "$PF_P2_START" "$PF_P2_SIZE")\
+    _h3=$(pf_range_hash "$_img" "$PF_P4_START" "$PF_P4_SIZE")' \
+    "$work/image/installer/lib/layout.sh"
+run_one hash-p124-crumb "$work" test_sd_sectors.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: p3-write-crumb$/,/# mutation-anchor: p3-write-crumb-end$/c\
+    :' \
+    "$work/image/installer/lib/layout.sh"
+run_one p3-write-crumb "$work" test_sd_sectors.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: mkfs-crumb$/,/# mutation-anchor: mkfs-crumb-end$/c\
+    :' \
+    "$work/image/installer/lib/layout.sh"
+run_one mkfs-crumb "$work" test_sd_sectors.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: report-prep-crumb$/,/# mutation-anchor: report-prep-crumb-end$/c\
+    :' \
+    "$work/image/installer/lib/identify.sh"
+run_one report-prep-crumb "$work" test_mount_timing.sh
+
+work=$(copy_tree)
+sed -i '/mutation-anchor: addp3-pno/,/mutation-anchor: addp3-pno-end/c\
+    part.pno = 1;' \
+    "$work/tools/fw/addp3.c"
+run_one addp3-pno "$work" test_addp3.sh
+
+work=$(copy_tree)
+sed -i '/mutation-anchor: addp3-whole-disk/,/mutation-anchor: addp3-whole-disk-end/c\
+    (void)base; return 1;' \
+    "$work/tools/fw/addp3.c"
+run_one addp3-whole-disk "$work" test_addp3.sh
+
+work=$(copy_tree)
+sed -i '/mutation-anchor: addp3-type-sd/,/mutation-anchor: addp3-type-sd-end/c\
+    ;' \
+    "$work/tools/fw/addp3.c"
+run_one addp3-type-sd "$work" test_addp3.sh
+
+work=$(copy_tree)
+sed -i '/mutation-anchor: addp3-ctl-sd/,/mutation-anchor: addp3-ctl-sd-end/c\
+    return 1;' \
+    "$work/tools/fw/addp3.c"
+run_one addp3-ctl-sd "$work" test_addp3.sh
+
+work=$(copy_tree)
+sed -i '/mutation-anchor: addp3-ctl-emmc/,/mutation-anchor: addp3-ctl-emmc-end/c\
+    ;' \
+    "$work/tools/fw/addp3.c"
+run_one addp3-ctl-emmc "$work" test_addp3.sh
+
+work=$(copy_tree)
+sed -i '/mutation-anchor: addp3-dt/,/mutation-anchor: addp3-dt-end/c\
+    return 1;' \
+    "$work/tools/fw/addp3.c"
+run_one addp3-dt "$work" test_addp3.sh
+
+work=$(copy_tree)
+sed -i '/mutation-anchor: addp3-blk/,/mutation-anchor: addp3-blk-end/c\
+    ;' \
+    "$work/tools/fw/addp3.c"
+run_one addp3-blk "$work" test_addp3.sh
+
+work=$(copy_tree)
+sed -i '/mutation-anchor: addp3-mbr-type/,/mutation-anchor: addp3-mbr-type-end/c\
+    ;' \
+    "$work/tools/fw/addp3.c"
+run_one addp3-mbr-type "$work" test_addp3.sh
+
+work=$(copy_tree)
+sed -i '/mutation-anchor: addp3-mbr-start/,/mutation-anchor: addp3-mbr-start-end/c\
+    ;' \
+    "$work/tools/fw/addp3.c"
+run_one addp3-mbr-start "$work" test_addp3.sh
+
+work=$(copy_tree)
+sed -i '/mutation-anchor: addp3-ioctl-add/,/mutation-anchor: addp3-ioctl-add-end/c\
+    arg.op = 2;' \
+    "$work/tools/fw/addp3.c"
+run_one addp3-ioctl-add "$work" test_addp3.sh
+
+work=$(copy_tree)
+sed -i '/mutation-anchor: addp3-resolve-match/,/mutation-anchor: addp3-resolve-match-end/c\
+    ;' \
+    "$work/tools/fw/addp3.c"
+run_one addp3-resolve-match "$work" test_addp3.sh
+
+work=$(copy_tree)
+sed -i '/mutation-anchor: addp3-resolve-one/,/mutation-anchor: addp3-resolve-one-end/c\
+    if (hits == 0) { return -1; }' \
+    "$work/tools/fw/addp3.c"
+run_one addp3-resolve-one "$work" test_addp3.sh
+
 n=$(printf '%s\n' \
     test-refuse-block real-compatible emmc-ro-gate layout-preconditions \
     p124-unchanged marker-sha pass-hash space-check sanitizer-patterns \
@@ -439,6 +585,12 @@ n=$(printf '%s\n' \
     sysfs-canon report-first report-fields diag-scan-budget \
     diag-addr-mask layout-config disk-bytes block-bytes-meta \
     layout-env-cpio pack-layout-env pid1-reboot-trap \
-    dev-reboot-rewrite mount-timing resolve-elapsed | wc -l | tr -d ' ')
+    dev-reboot-rewrite mount-timing resolve-elapsed \
+    sd-sectors-derive addp3-call p3-node-wait p3-node-mknod p3-node-e17 \
+    p3-resume-empty-mkfs addp3-cpio pack-addp3 hash-p124-crumb \
+    p3-write-crumb mkfs-crumb report-prep-crumb \
+    addp3-pno addp3-whole-disk addp3-type-sd addp3-ctl-sd addp3-ctl-emmc \
+    addp3-dt addp3-blk addp3-mbr-type addp3-mbr-start addp3-ioctl-add \
+    addp3-resolve-match addp3-resolve-one | wc -l | tr -d ' ')
 printf 'installer mutations: %s\n' "$n"
 exit "$survived"

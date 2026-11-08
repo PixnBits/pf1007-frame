@@ -100,7 +100,11 @@ installer_le32() {
 
 installer_fake_sys() {
     _emmc_secs=$(wc -c < "$T/emmc.img" | awk '{ print int($1/512) }')
-    _sd_secs=$PF_SD_SECTORS
+    if [ -n "${PF_SD_SECTORS:-}" ]; then
+        _sd_secs=$PF_SD_SECTORS
+    else
+        _sd_secs=$(wc -c < "$T/sd.img" | awk '{ print int($1/512) }')
+    fi
     mkdir -p "$T/sys/devices/platform/soc/1c0f000.mmc/mmc_host/mmc0/mmc0:0001"
     mkdir -p "$T/sys/devices/platform/soc/1c11000.mmc/mmc_host/mmc2/mmc2:0001"
     mkdir -p "$T/sys/block/mmcblk0" "$T/sys/block/mmcblk2"

@@ -532,3 +532,75 @@ image_assert_layout_env_cpio() {
     return 0
 }
 # mutation-anchor: layout-env-cpio-end
+
+# mutation-anchor: addp3-cpio
+# $1 cpio archive, $2 optional expected binary. Member usr/bin/pf1007-addp3
+# must occur once. When $2 is set, extracted bytes must match.
+image_assert_addp3_cpio() {
+    _ap_cpio=$1
+    _ap_want=${2-}
+    if [ ! -e "$_ap_cpio" ] || [ -L "$_ap_cpio" ] || [ ! -f "$_ap_cpio" ]; then
+        echo "initrd cpio is not a regular file" >&2
+        return 1
+    fi
+    _ap_dir=$(mktemp -d)
+    if ! cpio -t < "$_ap_cpio" > "$_ap_dir/names" 2>"$_ap_dir/err"; then
+        echo "initrd cpio listing failed" >&2
+        rm -rf "$_ap_dir"
+        return 1
+    fi
+    : > "$_ap_dir/norm"
+    while IFS= read -r _ap_line || [ -n "$_ap_line" ]; do
+        _ap_n=$_ap_line
+        case "$_ap_n" in
+            ./*) _ap_n=${_ap_n#./} ;;
+        esac
+        while :; do
+            case "$_ap_n" in
+                /*) _ap_n=${_ap_n#/} ;;
+                *) break ;;
+            esac
+        done
+        printf '%s\n' "$_ap_n" >> "$_ap_dir/norm"
+    done < "$_ap_dir/names"
+    _ap_hits=$(grep -F -x -c 'usr/bin/pf1007-addp3' "$_ap_dir/norm" || true)
+    if [ "$_ap_hits" != 1 ]; then
+        echo "initrd addp3 count $_ap_hits" >&2
+        rm -rf "$_ap_dir"
+        return 1
+    fi
+    mkdir -p "$_ap_dir/root"
+    if ! (cd "$_ap_dir/root" && cpio -idm --quiet --no-absolute-filenames \
+        'usr/bin/pf1007-addp3' './usr/bin/pf1007-addp3' '/usr/bin/pf1007-addp3' \
+        < "$_ap_cpio") >"$_ap_dir/unpack.err" 2>&1; then
+        echo "initrd addp3 unpack failed" >&2
+        rm -rf "$_ap_dir"
+        return 1
+    fi
+    _ap_got=$_ap_dir/root/usr/bin/pf1007-addp3
+    if [ -L "$_ap_got" ] || [ ! -f "$_ap_got" ]; then
+        echo "initrd addp3 is not a regular file" >&2
+        rm -rf "$_ap_dir"
+        return 1
+    fi
+    if [ ! -s "$_ap_got" ]; then
+        echo "initrd addp3 is empty" >&2
+        rm -rf "$_ap_dir"
+        return 1
+    fi
+    if [ -n "$_ap_want" ]; then
+        if [ ! -e "$_ap_want" ] || [ -L "$_ap_want" ] || [ ! -f "$_ap_want" ]; then
+            echo "addp3 expected file missing" >&2
+            rm -rf "$_ap_dir"
+            return 1
+        fi
+        if ! cmp -s "$_ap_got" "$_ap_want"; then
+            echo "initrd addp3 bytes differ" >&2
+            rm -rf "$_ap_dir"
+            return 1
+        fi
+    fi
+    rm -rf "$_ap_dir"
+    return 0
+}
+# mutation-anchor: addp3-cpio-end

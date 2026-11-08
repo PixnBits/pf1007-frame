@@ -16,6 +16,9 @@ fail() {
     exit 1
 }
 
+grep -F -q 'report-prep start' "$ROOT/image/installer/lib/identify.sh" \
+    || fail "report-prep breadcrumb missing"
+
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 export PF_INSTALLER_TEST=1

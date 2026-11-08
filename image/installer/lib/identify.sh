@@ -269,7 +269,11 @@ pf_prepare_report() {
     PF_REPORT=/report/pf1007-report.txt
     PF_REPORT_PERSIST=unavailable
     export PF_P4 PF_REPORT PF_REPORT_PERSIST
+    # mutation-anchor: report-prep-crumb
+    pf_id_log report-prep start
+    # mutation-anchor: report-prep-crumb-end
     _pname=$(pf_prove_one_sd) || _pname=
+    pf_id_log report-prep "sd=${_pname:-none}"
     if [ -z "$_pname" ]; then
         pf_log "report persist=unavailable"
         return 1

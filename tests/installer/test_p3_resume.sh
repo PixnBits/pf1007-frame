@@ -48,6 +48,15 @@ installer_setup
 # shellcheck disable=SC1091
 . "$ROOT/image/installer/lib/mbr-layout.env"
 installer_write_part "$T/sd.img" 2 "$PF_P3_START" $((PF_SD_SECTORS - PF_P3_START)) 131 0
+# Plant ext magic on the SD p3 payload so resume sees a filesystem.
+python3 - "$T/sd.img" "$PF_P3_START" << 'PY'
+import sys
+img, start = sys.argv[1], int(sys.argv[2])
+off = start * 512 + 1080
+with open(img, "r+b") as f:
+    f.seek(off)
+    f.write(bytes([0x53, 0xEF]))
+PY
 mkdir -p "$T/p3src"
 printf 'survive\n' > "$T/p3src/keep"
 mke2fs -q -F -t ext4 -L PFBACKUP -d "$T/p3src" "$T/p3.ext4" 1M >/dev/null
@@ -60,6 +69,7 @@ export PF_P3=$T/missing-mp
 export PF_SD_DEV=$T/sd.img
 export PF_WORK=$T/work
 export PF_LIB=$ROOT/image/installer/lib
+export PF_SD_BYTES=$(stat -c %s "$T/sd.img")
 # shellcheck disable=SC1091
 . "$PF_LIB/common.sh"
 # shellcheck disable=SC1091
@@ -77,6 +87,87 @@ if [ "$img_before" != "$img_after" ]; then
 fi
 if ! debugfs -R 'cat /keep' "$T/p3.ext4" 2>/dev/null | grep -q survive; then
     echo "ext4 marker missing after resume layout" >&2
+    exit 1
+fi
+
+# p3 slot written, no magic, no markers: mkfs then continue.
+echo 'p3-resume-empty-mkfs' >&2
+installer_cleanup
+installer_setup
+# shellcheck disable=SC1091
+. "$ROOT/image/installer/lib/mbr-layout.env"
+installer_write_part "$T/sd.img" 2 "$PF_P3_START" $((PF_SD_SECTORS - PF_P3_START)) 131 0
+export PF_P3_IMG=$T/p3.empty
+export PF_MKFS_LOG=$T/mkfs.log
+: > "$PF_MKFS_LOG"
+unset PF_P3
+export PF_BACKUP_MP=$T/p3
+export PF_SD_DEV=$T/sd.img
+export PF_WORK=$T/work
+export PF_LIB=$ROOT/image/installer/lib
+export PF_SD_BYTES=$(stat -c %s "$T/sd.img")
+rm -f "$T/p1/firstboot/backup.done" "$T/p1/firstboot/verify.fail"
+# shellcheck disable=SC1091
+. "$PF_LIB/common.sh"
+# shellcheck disable=SC1091
+. "$PF_LIB/layout.sh"
+pf_layout
+if [ ! -s "$PF_MKFS_LOG" ]; then
+    echo "empty p3 slot did not mkfs" >&2
+    exit 1
+fi
+
+# No magic, but backup.done: do not mkfs (conservative).
+echo 'p3-resume-marker-no-magic' >&2
+installer_cleanup
+installer_setup
+# shellcheck disable=SC1091
+. "$ROOT/image/installer/lib/mbr-layout.env"
+installer_write_part "$T/sd.img" 2 "$PF_P3_START" $((PF_SD_SECTORS - PF_P3_START)) 131 0
+printf 'deadbeef\n' > "$T/p1/firstboot/backup.done"
+export PF_MKFS_LOG=$T/mkfs.log
+: > "$PF_MKFS_LOG"
+unset PF_P3
+export PF_BACKUP_MP=$T/p3
+export PF_SD_DEV=$T/sd.img
+export PF_WORK=$T/work
+export PF_LIB=$ROOT/image/installer/lib
+export PF_SD_BYTES=$(stat -c %s "$T/sd.img")
+# shellcheck disable=SC1091
+. "$PF_LIB/common.sh"
+# shellcheck disable=SC1091
+. "$PF_LIB/layout.sh"
+pf_layout
+if [ -s "$PF_MKFS_LOG" ]; then
+    echo "backup.done did not block mkfs" >&2
+    cat "$PF_MKFS_LOG" >&2
+    exit 1
+fi
+
+# Partial gz without magic: do not mkfs.
+echo 'p3-resume-partial' >&2
+installer_cleanup
+installer_setup
+# shellcheck disable=SC1091
+. "$ROOT/image/installer/lib/mbr-layout.env"
+installer_write_part "$T/sd.img" 2 "$PF_P3_START" $((PF_SD_SECTORS - PF_P3_START)) 131 0
+printf 'partial\n' > "$T/p3/emmc-user.img.gz.partial"
+export PF_MKFS_LOG=$T/mkfs.log
+: > "$PF_MKFS_LOG"
+unset PF_P3
+export PF_BACKUP_MP=$T/p3
+export PF_P3=$T/p3
+export PF_SD_DEV=$T/sd.img
+export PF_WORK=$T/work
+export PF_LIB=$ROOT/image/installer/lib
+export PF_SD_BYTES=$(stat -c %s "$T/sd.img")
+# shellcheck disable=SC1091
+. "$PF_LIB/common.sh"
+# shellcheck disable=SC1091
+. "$PF_LIB/layout.sh"
+pf_layout
+if [ -s "$PF_MKFS_LOG" ]; then
+    echo "partial backup was reformatted" >&2
     exit 1
 fi
 

@@ -17,7 +17,13 @@ issue.
    fresh card, reads the eMMC twice, and stores a gzip of the user area plus
    boot0, boot1, and ext_csd. boot0 and boot1 are backed up as block devices.
    On a later boot, p3 is mounted at `/backup`. A missing mountpoint directory
-   does not reformat p3; a mount failure is E-07.
+   does not reformat p3. If the p3 slot is written but the partition has no
+   ext4 magic and no backup markers, it is formatted and the run continues.
+   A mount failure is E-07. After the p3 MBR write, a first-party helper
+   adds the kernel p3 node with `BLKPG_ADD_PARTITION` (BusyBox has no
+   `partx`/`sfdisk`; `blockdev --rereadpt` returns EBUSY while p1, p2, and
+   p4 stay mounted). SD size for the p3 length comes from sysfs/blockdev
+   bytes divided by 512.
 4. Firmware is copied from the SD p3 backup (`emmc-user.img.gz`) to
    `p1/firmware/`. An unknown hash prints a warning and continues. Wi-Fi is
    not started. `PF_EMMC_TARGET` must be `install` (default) or `none`.
@@ -148,7 +154,8 @@ missing gadget does not stall the boot.
 | E-13 | marker verification failed twice |
 | E-14 | unsupported on this board (not shown) |
 | E-15 | installer layout config error (missing, unreadable, or invalid MBR layout constants) |
-| E-16 | device size unavailable (sysfs `class/block` size or `blockdev --getsize64`) |
+| E-16 | device size unavailable (sysfs `class/block` size or `blockdev --getsize64`); SD sectors missing, nonnumeric, zero, or inconsistent |
+| E-17 | backup partition node missing after the p3 MBR write |
 | E-31 | touch did not start after load and reboot |
 | E-2x | reserved for the eMMC install |
 

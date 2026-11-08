@@ -256,6 +256,11 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/installer/test_layout_env_cpio.sh
 	./tests/installer/test_dev_reboot.sh
 	./tests/installer/test_mount_timing.sh
+	./tests/installer/test_sd_sectors.sh
+	./tests/installer/test_addp3.sh
+	./tests/installer/test_p3_node.sh
+	./tests/installer/test_p3_resume.sh
+	./tests/installer/test_addp3_cpio.sh
 	./tools/check_installer_mutations.sh
 	$(MAKE) frame-hook-check
 
@@ -673,7 +678,7 @@ frame-repro:
 	./tools/check_repro.sh
 
 frame-inner: out/frame/pf1007-ui out/frame/lib/pf1007/pf1007-timeset out/frame/pf1007-prescale \
-	out/frame/fwtool out/frame/streamstat out/frame/pf1007-installer
+	out/frame/fwtool out/frame/streamstat out/frame/addp3 out/frame/pf1007-installer
 
 out/host/fwtool: $(FWTOOL_SRCS) tools/fw/fw.h
 	@mkdir -p $(dir $@)
@@ -686,6 +691,10 @@ out/host/mkfat16: tools/fw/mkfat16.c
 out/host/streamstat: tools/fw/streamstat.c
 	@mkdir -p $(dir $@)
 	$(CC) -std=c11 -Wall -Wextra -Werror -O2 -o $@ tools/fw/streamstat.c
+
+out/host/addp3: tools/fw/addp3.c
+	@mkdir -p $(dir $@)
+	$(CC) -std=c11 -Wall -Wextra -Werror -O2 -D_GNU_SOURCE -o $@ tools/fw/addp3.c
 
 out/bin/pf1007-installer: src/installer/main.c src/installer/screens.c src/installer/qr.c \
 		src/installer/screens.h src/installer/qr.h
@@ -703,6 +712,12 @@ out/frame/streamstat: tools/fw/streamstat.c
 	@mkdir -p $(dir $@)
 	$(CC) -static $(REPRO_CFLAGS) $(REPRO_LDFLAGS) $(FRAME_TIME_CFLAGS) -std=c11 -Wall -Wextra -Werror -Os \
 		-D_GNU_SOURCE -o $@ tools/fw/streamstat.c
+	chmod 0755 $@
+
+out/frame/addp3: tools/fw/addp3.c
+	@mkdir -p $(dir $@)
+	$(CC) -static $(REPRO_CFLAGS) $(REPRO_LDFLAGS) $(FRAME_TIME_CFLAGS) -std=c11 -Wall -Wextra -Werror -Os \
+		-D_GNU_SOURCE -o $@ tools/fw/addp3.c
 	chmod 0755 $@
 
 INSTALLER_FRAME_SRCS := src/installer/main.c src/installer/screens.c src/installer/qr.c \
