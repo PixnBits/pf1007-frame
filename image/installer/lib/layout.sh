@@ -22,10 +22,6 @@ pf_part_bytes() {
     dd if="$_img" bs=1 skip=$((446 + _slot * 16)) count=16 2>/dev/null | od -An -tx1 | tr -d ' \n'
 }
 
-pf_range_hash() {
-    dd if="$1" bs=512 skip="$2" count="$3" 2>/dev/null | sha256sum | awk '{ print $1 }'
-}
-
 pf_firstboot_dir() {
     if [ -n "${PF_P1:-}" ]; then
         printf '%s\n' "$PF_P1/firstboot"
@@ -127,19 +123,23 @@ pf_dev_root() {
 
 pf_write_p3_mbr() {
     _img=$PF_SD_DEV
-    _secs=$(pf_sd_sectors)
-    if [ "$_secs" -le "$PF_P3_START" ]; then
-        pf_die E-03 "SD card too small" "the card has no room for the backup partition" \
-            "need more than 1121 MiB"
+    _psz=$1
+    if ! pf_layout_sector_ok "$_psz"; then
+        pf_die E-04 "card is not a fresh release card (layout differs)" \
+            "the backup partition does not fit on the card"
     fi
-    _psz=$((_secs - PF_P3_START))
     # mutation-anchor: p3-write-crumb
     pf_log "write_p3 start"
     # mutation-anchor: p3-write-crumb-end
-    # slot 2 at 446+32=478: boot=0, type=0x83, start LE, size LE
+    # slot 2 at 446+32=478: boot=0, type=0x83, start LE, size LE. 16 bytes only.
     printf '\000\000\000\000\203\000\000\000' > "$PF_WORK/p3ent"
     pf_le32_bytes "$PF_P3_START" >> "$PF_WORK/p3ent"
     pf_le32_bytes "$_psz" >> "$PF_WORK/p3ent"
+    _nent=$(wc -c < "$PF_WORK/p3ent" | awk '{ print $1 }')
+    if [ "$_nent" != 16 ]; then
+        pf_die E-04 "card is not a fresh release card (layout differs)" \
+            "the backup partition entry is not the release layout"
+    fi
     dd if="$PF_WORK/p3ent" of="$_img" bs=1 seek=478 conv=notrunc 2>/dev/null
     if command -v fsync >/dev/null 2>&1; then
         fsync "$_img" 2>/dev/null || true
@@ -147,30 +147,169 @@ pf_write_p3_mbr() {
     pf_log "write_p3 ok"
 }
 
+# Mounted p1/p2/p4 bytes change under a live filesystem. Compare the MBR
+# fields the 16-byte p3 write must leave untouched. Never hash those partitions.
+pf_mbr_read_hex() {
+    _img=$1
+    _off=$2
+    _len=$3
+    _hex=$(dd if="$_img" bs=1 skip="$_off" count="$_len" 2>/dev/null | LC_ALL=C od -An -tx1 | tr -d ' \t\n' | tr 'A-F' 'a-f')
+    _want=$((_len * 2))
+    if [ "${#_hex}" -ne "$_want" ]; then
+        return 1
+    fi
+    case "$_hex" in
+        *[!0-9a-f]*) return 1 ;;
+    esac
+    printf '%s\n' "$_hex"
+}
+
 # mutation-anchor: p124-unchanged
-pf_hash_p124() {
-    _img=$PF_SD_DEV
-    # mutation-anchor: hash-p124-crumb
-    pf_log "hash_p124 start"
-    if command -v pf_wdt_feed >/dev/null 2>&1; then
-        pf_wdt_feed || true
-    fi
-    _h1=$(pf_range_hash "$_img" "$PF_P1_START" "$PF_P1_SIZE")
-    pf_log "hash_p124 p1"
-    if command -v pf_wdt_feed >/dev/null 2>&1; then
-        pf_wdt_feed || true
-    fi
-    _h2=$(pf_range_hash "$_img" "$PF_P2_START" "$PF_P2_SIZE")
-    pf_log "hash_p124 p2"
-    if command -v pf_wdt_feed >/dev/null 2>&1; then
-        pf_wdt_feed || true
-    fi
-    _h3=$(pf_range_hash "$_img" "$PF_P4_START" "$PF_P4_SIZE")
-    pf_log "hash_p124 p4"
-    # mutation-anchor: hash-p124-crumb-end
-    printf '%s %s %s\n' "$_h1" "$_h2" "$_h3"
+pf_mbr_fixed_fields() {
+    _id=$(pf_mbr_read_hex "$PF_SD_DEV" 440 4) || return 1
+    _p1=$(pf_mbr_read_hex "$PF_SD_DEV" 446 16) || return 1
+    _p2=$(pf_mbr_read_hex "$PF_SD_DEV" 462 16) || return 1
+    _p4=$(pf_mbr_read_hex "$PF_SD_DEV" 494 16) || return 1
+    _sig=$(pf_mbr_read_hex "$PF_SD_DEV" 510 2) || return 1
+    printf '%s\n' "$_id $_p1 $_p2 $_p4 $_sig"
 }
 # mutation-anchor: p124-unchanged-end
+
+pf_mbr_u32() {
+    _hex=$(pf_mbr_read_hex "$1" "$2" 4) || return 1
+    awk -v h="$_hex" 'BEGIN {
+        if (length(h) != 8) exit 1
+        n = 0
+        mult = 1
+        for (i = 0; i < 4; i++) {
+            pair = substr(h, i * 2 + 1, 2)
+            hi = index("0123456789abcdef", substr(pair, 1, 1)) - 1
+            lo = index("0123456789abcdef", substr(pair, 2, 1)) - 1
+            if (hi < 0 || lo < 0) exit 1
+            n += (hi * 16 + lo) * mult
+            mult *= 256
+        }
+        printf "%.0f\n", n
+    }'
+}
+
+pf_slot_lba() {
+    _img=$1
+    _base=$2
+    _hs=$(pf_mbr_u32 "$_img" $((_base + 8))) || return 1
+    _hz=$(pf_mbr_u32 "$_img" $((_base + 12))) || return 1
+    printf '%s %s\n' "$_hs" "$_hz"
+}
+
+# 0 when [start, start+size) is a safe interval and misses p3. 1 otherwise.
+# Size 0 claims nothing. Sums that leave the MBR field width are unsafe.
+pf_p3_range_disjoint() {
+    awk -v a="$1" -v asz="$2" -v b="$PF_P3_START" -v bsz="$3" 'BEGIN {
+        if (a ~ /^0[0-9]/ || asz ~ /^0[0-9]/) exit 1
+        if (a !~ /^[0-9]+$/ || asz !~ /^[0-9]+$/) exit 1
+        if (b !~ /^[1-9][0-9]*$/ || bsz !~ /^[1-9][0-9]*$/) exit 1
+        if (length(a) > 10 || length(asz) > 10 || length(b) > 10 || length(bsz) > 10) exit 1
+        if ((asz + 0) == 0) exit 0
+        if ((a + 0) > 4294967295 || (asz + 0) > 4294967295) exit 1
+        if ((b + 0) > 2147483647 || (bsz + 0) > 2147483647) exit 1
+        aend = (a + 0) + (asz + 0)
+        bend = (b + 0) + (bsz + 0)
+        if (aend > 4294967296 || bend > 4294967296) exit 1
+        if (sprintf("%.0f", aend) + 0 != aend || sprintf("%.0f", bend) + 0 != bend) exit 1
+        if ((a + 0) < bend && (b + 0) < aend) exit 1
+        exit 0
+    }'
+}
+
+pf_p3_ranges_clear() {
+    _psz=$1
+    pf_p3_range_disjoint "$PF_P1_START" "$PF_P1_SIZE" "$_psz" || return 1
+    pf_p3_range_disjoint "$PF_P2_START" "$PF_P2_SIZE" "$_psz" || return 1
+    pf_p3_range_disjoint "$PF_P4_START" "$PF_P4_SIZE" "$_psz" || return 1
+    _img=$PF_SD_DEV
+    for _base in 446 462 494; do
+        _line=$(pf_slot_lba "$_img" "$_base") || return 1
+        case "$_line" in
+            *\ *) ;;
+            *) return 1 ;;
+        esac
+        _a=${_line%% *}
+        _z=${_line#* }
+        pf_p3_range_disjoint "$_a" "$_z" "$_psz" || return 1
+    done
+    return 0
+}
+
+# Sector count for p3, from production bytes. Never reads PF_SD_SECTORS.
+# Writes $PF_WORK/p3.size. E-03 when the card has no room. E-04 on overlap
+# or on a range that is not a safe MBR count.
+pf_p3_assert_geometry() {
+    mkdir -p "$PF_WORK"
+    pf_sd_sectors > "$PF_WORK/sd.secs"
+    IFS= read -r _secs < "$PF_WORK/sd.secs" || _secs=
+    _plan=$(awk -v s="$_secs" -v a="$PF_P3_START" 'BEGIN {
+        if (s !~ /^[1-9][0-9]*$/ || a !~ /^[1-9][0-9]*$/) { print "bad"; exit }
+        if (length(s) > 15 || length(a) > 15) { print "bad"; exit }
+        if (sprintf("%.0f", s + 0) != s || sprintf("%.0f", a + 0) != a) { print "bad"; exit }
+        if ((s + 0) > 2147483647 || (a + 0) > 2147483647) { print "bad"; exit }
+        if ((s + 0) <= (a + 0)) { print "small"; exit }
+        d = (s + 0) - (a + 0)
+        dd = sprintf("%.0f", d)
+        if ((d + 0) <= 0 || (d + 0) > 2147483647) { print "bad"; exit }
+        if (sprintf("%.0f", (d + 0) + (a + 0)) != sprintf("%.0f", s + 0)) { print "bad"; exit }
+        printf "ok %s\n", dd
+    }') || _plan=bad
+    case "$_plan" in
+        small)
+            pf_die E-03 "SD card too small" \
+                "the card has no room for the backup partition" \
+                "need more than 1121 MiB"
+            ;;
+        ok\ *)
+            _psz=${_plan#ok }
+            ;;
+        *)
+            pf_die E-04 "card is not a fresh release card (layout differs)" \
+                "the backup partition does not fit on the card"
+            ;;
+    esac
+    # mutation-anchor: p3-geometry
+    if ! pf_p3_ranges_clear "$_psz"; then
+        pf_die E-04 "card is not a fresh release card (layout differs)" \
+            "the backup partition overlaps another partition"
+    fi
+    # mutation-anchor: p3-geometry-end
+    printf '%s\n' "$_psz" > "$PF_WORK/p3.size"
+}
+
+pf_p3_prepare() {
+    pf_p3_assert_geometry
+    IFS= read -r _psz < "$PF_WORK/p3.size" || _psz=
+    if ! pf_layout_sector_ok "$_psz"; then
+        pf_die E-04 "card is not a fresh release card (layout differs)" \
+            "the backup partition does not fit on the card"
+    fi
+}
+
+# mutation-anchor: mbr-p3-exact
+pf_p3_entry_exact() {
+    _psz=$1
+    _img=$PF_SD_DEV
+    if ! pf_layout_sector_ok "$_psz"; then
+        return 1
+    fi
+    printf '\000\000\000\000\203\000\000\000' > "$PF_WORK/p3exp"
+    pf_le32_bytes "$PF_P3_START" >> "$PF_WORK/p3exp"
+    pf_le32_bytes "$_psz" >> "$PF_WORK/p3exp"
+    _nent=$(wc -c < "$PF_WORK/p3exp" | awk '{ print $1 }')
+    if [ "$_nent" != 16 ]; then
+        return 1
+    fi
+    _want=$(LC_ALL=C od -An -tx1 "$PF_WORK/p3exp" | tr -d ' \t\n' | tr 'A-F' 'a-f')
+    _got=$(pf_mbr_read_hex "$_img" 478 16) || return 1
+    [ -n "$_want" ] && [ "$_want" = "$_got" ]
+}
+# mutation-anchor: mbr-p3-exact-end
 
 pf_p3_hex2() {
     dd if="$1" bs=1 skip="$2" count=2 2>/dev/null | od -An -tx1 | tr -d ' \n'
@@ -551,17 +690,30 @@ pf_layout() {
     _p3=$(pf_part_bytes "$PF_SD_DEV" 2)
     case "$_p3" in
         *00000000000000000000000000000000* | '')
-            _before=$(pf_hash_p124)
-            pf_write_p3_mbr
+            # mutation-anchor: mbr-guard-crumb
+            pf_log "mbr-guard start"
+            # mutation-anchor: mbr-guard-crumb-end
+            pf_p3_prepare
+            _before=$(pf_mbr_fixed_fields) || true
+            if [ -z "$_before" ]; then
+                pf_die E-04 "card is not a fresh release card (layout differs)" \
+                    "could not read the partition table"
+            fi
+            pf_write_p3_mbr "$_psz"
             if pf_fault p3 kill; then
                 pf_log "PF_FAULT p3:kill"
                 exit 137
             fi
-            _after=$(pf_hash_p124)
-            if [ "$_before" != "$_after" ]; then
+            _after=$(pf_mbr_fixed_fields) || true
+            if [ -z "$_after" ] || [ "$_before" != "$_after" ]; then
                 pf_die E-04 "card is not a fresh release card (layout differs)" \
                     "writing p3 changed p1, p2, or p4"
             fi
+            if ! pf_p3_entry_exact "$_psz"; then
+                pf_die E-04 "card is not a fresh release card (layout differs)" \
+                    "the backup partition entry is not the release layout"
+            fi
+            pf_log "mbr-guard ok"
             if ! pf_is_test; then
                 if ! pf_ensure_p3_node; then
                     pf_die_e17
@@ -571,6 +723,12 @@ pf_layout() {
             pf_mount_p3
             ;;
         *)
+            # Exact entry before mkfs, node creation, or mount.
+            pf_p3_prepare
+            if ! pf_p3_entry_exact "$_psz"; then
+                pf_die E-04 "card is not a fresh release card (layout differs)" \
+                    "the backup partition entry is not the release layout"
+            fi
             # mutation-anchor: p3-resume-no-mkfs
             # Resume: p3 slot is already written. Never mkfs from a missing
             # mountpoint directory. Empty slot (no ext magic, no backup

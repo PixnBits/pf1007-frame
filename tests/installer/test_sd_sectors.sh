@@ -47,8 +47,8 @@ _want=$(($(want_secs) - PF_P3_START))
 if grep -q '^error=E-07$' "$PF_REPORT" 2>/dev/null; then
     fail "unset remapped to E-07"
 fi
-grep -F -q 'hash_p124 start' "$PF_TRACE_SPOOL" || fail "hash_p124 start"
-grep -F -q 'hash_p124 p2' "$PF_TRACE_SPOOL" || fail "hash_p124 p2"
+grep -F -q 'mbr-guard start' "$PF_TRACE_SPOOL" || fail "mbr-guard start"
+grep -F -q 'mbr-guard ok' "$PF_TRACE_SPOOL" || fail "mbr-guard ok"
 grep -F -q 'write_p3 start' "$PF_TRACE_SPOOL" || fail "write_p3 start"
 grep -F -q 'write_p3 ok' "$PF_TRACE_SPOOL" || fail "write_p3 ok"
 grep -F -q 'mkfs start' "$PF_TRACE_SPOOL" || fail "mkfs start"

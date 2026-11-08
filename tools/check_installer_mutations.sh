@@ -92,9 +92,9 @@ run_one layout-preconditions "$work" test_layout.sh
 
 work=$(copy_tree)
 sed -i '/# mutation-anchor: p124-unchanged$/,/# mutation-anchor: p124-unchanged-end$/c\
-pf_hash_p124() { printf skip\n; }' \
+pf_mbr_fixed_fields() { printf skip; }' \
     "$work/image/installer/lib/layout.sh"
-run_one p124-unchanged "$work" test_layout.sh
+run_one p124-unchanged "$work" test_mbr_guard.sh
 
 work=$(copy_tree)
 sed -i '/# mutation-anchor: marker-sha$/,/# mutation-anchor: marker-sha-end$/c\
@@ -475,12 +475,22 @@ sed -i '/# mutation-anchor: pack-addp3$/,/# mutation-anchor: pack-addp3-end$/c\
 run_one pack-addp3 "$work" test_addp3_cpio.sh
 
 work=$(copy_tree)
-sed -i '/# mutation-anchor: hash-p124-crumb$/,/# mutation-anchor: hash-p124-crumb-end$/c\
-    _h1=$(pf_range_hash "$_img" "$PF_P1_START" "$PF_P1_SIZE")\
-    _h2=$(pf_range_hash "$_img" "$PF_P2_START" "$PF_P2_SIZE")\
-    _h3=$(pf_range_hash "$_img" "$PF_P4_START" "$PF_P4_SIZE")' \
+sed -i '/# mutation-anchor: mbr-guard-crumb$/,/# mutation-anchor: mbr-guard-crumb-end$/c\
+    :' \
     "$work/image/installer/lib/layout.sh"
-run_one hash-p124-crumb "$work" test_sd_sectors.sh
+run_one mbr-guard-crumb "$work" test_sd_sectors.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: mbr-p3-exact$/,/# mutation-anchor: mbr-p3-exact-end$/c\
+pf_p3_entry_exact() { return 0; }' \
+    "$work/image/installer/lib/layout.sh"
+run_one mbr-p3-exact "$work" test_mbr_guard.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: p3-geometry$/,/# mutation-anchor: p3-geometry-end$/c\
+    :' \
+    "$work/image/installer/lib/layout.sh"
+run_one p3-geometry "$work" test_mbr_guard.sh
 
 work=$(copy_tree)
 sed -i '/# mutation-anchor: p3-write-crumb$/,/# mutation-anchor: p3-write-crumb-end$/c\
@@ -591,7 +601,8 @@ n=$(printf '%s\n' \
     layout-env-cpio pack-layout-env pid1-reboot-trap \
     dev-reboot-rewrite mount-timing resolve-elapsed \
     sd-sectors-derive addp3-call p3-node-wait p3-node-mknod p3-node-e17 \
-    p3-resume-empty-mkfs addp3-cpio pack-addp3 hash-p124-crumb \
+    p3-resume-empty-mkfs addp3-cpio pack-addp3 mbr-guard-crumb \
+    mbr-p3-exact p3-geometry \
     p3-write-crumb mkfs-crumb report-prep-crumb \
     addp3-realpath addp3-pno addp3-whole-disk addp3-type-sd addp3-ctl-sd addp3-ctl-emmc \
     addp3-dt addp3-blk addp3-mbr-type addp3-mbr-start addp3-ioctl-add \
