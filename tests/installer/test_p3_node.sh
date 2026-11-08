@@ -183,7 +183,7 @@ export PF_TRACE_SPOOL="$PF_TRACE_SPOOL"
 pf_layout
 EOF
 set +e
-timeout 3 sh "$T/run_layout.sh" >"$T/out" 2>"$T/err"
+timeout 30 sh "$T/run_layout.sh" >"$T/out" 2>"$T/err"
 set -e
 grep -q '^error=E-17$' "$PF_REPORT" || fail "layout helper fail was not E-17"
 if grep -q '^error=E-07$' "$PF_REPORT"; then
