@@ -501,6 +501,10 @@ sed -i '/# mutation-anchor: report-prep-crumb$/,/# mutation-anchor: report-prep-
 run_one report-prep-crumb "$work" test_mount_timing.sh
 
 work=$(copy_tree)
+sed -i 's/realpath(path, link) == NULL/readlink(path, link, sizeof(link) - 1) < 0/' "$work/tools/fw/addp3.c"
+run_one addp3-realpath "$work" test_addp3.sh
+
+work=$(copy_tree)
 sed -i '/mutation-anchor: addp3-pno/,/mutation-anchor: addp3-pno-end/c\
     part.pno = 1;' \
     "$work/tools/fw/addp3.c"
@@ -589,7 +593,7 @@ n=$(printf '%s\n' \
     sd-sectors-derive addp3-call p3-node-wait p3-node-mknod p3-node-e17 \
     p3-resume-empty-mkfs addp3-cpio pack-addp3 hash-p124-crumb \
     p3-write-crumb mkfs-crumb report-prep-crumb \
-    addp3-pno addp3-whole-disk addp3-type-sd addp3-ctl-sd addp3-ctl-emmc \
+    addp3-realpath addp3-pno addp3-whole-disk addp3-type-sd addp3-ctl-sd addp3-ctl-emmc \
     addp3-dt addp3-blk addp3-mbr-type addp3-mbr-start addp3-ioctl-add \
     addp3-resolve-match addp3-resolve-one | wc -l | tr -d ' ')
 printf 'installer mutations: %s\n' "$n"

@@ -91,6 +91,16 @@ ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 \
     PF_ADDP3_IOCTL_LOG="$d/ok/ioctl-asan.log" PF_ADDP3_ALLOW_REG=1 \
     "$d/addp3-asan" "$d/ok/dev/mmcblk0" || fail "asan run"
 
+# Kernel topology: /sys/block entry is a symlink and device is ../..
+# from the physical block/<disk> directory, not a controller-bearing link.
+physical="$d/ok/sys/devices/platform/soc/1c0f000.mmc/mmc_host/mmc0/mmc0:0001"
+mkdir -p "$physical/block"
+mv "$d/ok/sys/block/mmcblk0" "$physical/block/mmcblk0"
+ln -s ../devices/platform/soc/1c0f000.mmc/mmc_host/mmc0/mmc0:0001/block/mmcblk0 "$d/ok/sys/block/mmcblk0"
+rm "$physical/block/mmcblk0/device"
+ln -s ../.. "$physical/block/mmcblk0/device"
+run_test "$d/addp3" "$d/ok" "$d/ok/dev/mmcblk0" || fail "kernel relative device link refused"
+
 # Regular file is not a block device unless the test seam is set.
 plant "$d/reg"
 write_p3 "$d/reg/dev/mmcblk0"

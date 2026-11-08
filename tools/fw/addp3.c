@@ -7,6 +7,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -189,7 +190,7 @@ static int sysfs_is_sd(const char *base, char *linkbuf, size_t linkcap)
 {
     char path[384];
     char typ[32];
-    char link[256];
+    char link[PATH_MAX];
     int n;
 
     n = snprintf(path, sizeof(path), "%s/block/%s/device/type", sys_root(), base);
@@ -209,7 +210,7 @@ static int sysfs_is_sd(const char *base, char *linkbuf, size_t linkcap)
         return 0;
     }
     memset(link, 0, sizeof(link));
-    if (readlink(path, link, sizeof(link) - 1) < 0) {
+    if (realpath(path, link) == NULL) {
         return 0;
     }
     if (!link_is_sd_host(link)) {
