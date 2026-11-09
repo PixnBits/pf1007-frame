@@ -145,3 +145,100 @@ installer_cleanup() {
         rm -rf "$T"
     fi
 }
+
+# BusyBox 1.37 mke2fs usage, as separate words:
+# [-Fn] [-b BLK] [-i RATIO] [-I BYTES] [-m PCT] [-L LABEL] BLOCKDEV [KBYTES]
+# Rejects -t and every other flag. Never opens /dev or a block device.
+# PF_MKE2FS_STUB_MODE: ok (honor -L), magic, label, rc.
+# PF_MKE2FS_STUB_RC is the status in rc mode. PF_MKE2FS_STUB_LOG records argv.
+installer_busybox_mke2fs_stub() {
+    _stub=$1
+    cat > "$_stub" << 'EOF'
+#!/bin/sh
+set -eu
+if [ -n "${PF_MKE2FS_STUB_LOG:-}" ]; then
+    printf '%s\n' "$*" >> "$PF_MKE2FS_STUB_LOG"
+fi
+dev=
+kb=
+label=
+while [ "$#" -gt 0 ]; do
+    a=$1
+    shift
+    case "$a" in
+        -F|-n|-Fn|-nF) ;;
+        -b|-i|-I|-m)
+            if [ "$#" -eq 0 ]; then
+                echo "missing argument for $a" >&2
+                exit 2
+            fi
+            shift
+            ;;
+        -L)
+            if [ "$#" -eq 0 ]; then
+                echo "missing argument for -L" >&2
+                exit 2
+            fi
+            label=$1
+            shift
+            ;;
+        -*)
+            echo "unsupported flag $a" >&2
+            exit 2
+            ;;
+        *)
+            if [ -z "$dev" ]; then
+                dev=$a
+            elif [ -z "$kb" ]; then
+                case "$a" in
+                    ''|*[!0-9]*)
+                        echo "extra argument" >&2
+                        exit 2
+                        ;;
+                esac
+                kb=$a
+            else
+                echo "extra argument" >&2
+                exit 2
+            fi
+            ;;
+    esac
+done
+if [ -z "$dev" ]; then
+    echo "missing device" >&2
+    exit 2
+fi
+case "$dev" in
+    /dev|/dev/*)
+        echo "refusing /dev mkfs" >&2
+        exit 1
+        ;;
+esac
+if [ -b "$dev" ]; then
+    echo "refusing block mkfs" >&2
+    exit 1
+fi
+mode=${PF_MKE2FS_STUB_MODE:-ok}
+case "$mode" in
+    rc)
+        exit "${PF_MKE2FS_STUB_RC:-1}"
+        ;;
+    ok|magic|label) ;;
+    *)
+        echo "bad stub mode" >&2
+        exit 2
+        ;;
+esac
+case "$mode" in
+    magic) printf '%b' '\004\051' ;;
+    *) printf '%b' '\123\357' ;;
+esac | dd of="$dev" bs=1 seek=1080 conv=notrunc status=none
+dd if=/dev/zero of="$dev" bs=1 seek=1144 count=16 conv=notrunc status=none
+case "$mode" in
+    label) printf '%s' NOTLABEL ;;
+    *) printf '%s' "$label" ;;
+esac | dd of="$dev" bs=1 seek=1144 conv=notrunc count=16 status=none
+exit 0
+EOF
+    chmod 755 "$_stub"
+}

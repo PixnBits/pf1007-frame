@@ -16,10 +16,17 @@ issue.
    checks that every eMMC block node is `ro=1`, adds `PFBACKUP` (p3) on a
    fresh card, reads the eMMC twice, and stores a gzip of the user area plus
    boot0, boot1, and ext_csd. boot0 and boot1 are backed up as block devices.
-   On a later boot, p3 is mounted at `/backup`. A missing mountpoint directory
-   does not reformat p3. If the p3 slot is written but the partition has no
-   ext4 magic and no backup markers, it is formatted and the run continues.
-   A mount failure is E-07. After the p3 MBR write, a first-party helper
+   On a later boot, p3 is mounted at `/backup` with `mount -t ext2 -o rw`.
+   A missing mountpoint directory does not reformat p3. If the p3 slot is
+   written but the partition has no ext superblock and no backup markers,
+   it is formatted with the initrd mke2fs (`-F -b 4096 -L PFBACKUP`, ext2)
+   and the run continues. That mke2fs has no `-t`. The kernel has no
+   separate ext2 driver (`CONFIG_EXT2_FS` is off); ext2 mounts through
+   ext4 (`CONFIG_EXT4_FS` and `CONFIG_EXT4_USE_FOR_EXT2`), the same way
+   PFBOOT does. The format is kept only when magic 0xEF53 is at byte 1080
+   and the 16-byte label at byte 1144 is PFBACKUP. A format or superblock
+   failure is E-18. The log records `mkfs rc=<status>`. A mount failure
+   is E-07. After the p3 MBR write, a first-party helper
    adds the kernel p3 node with `BLKPG_ADD_PARTITION` (BusyBox has no
    `partx`/`sfdisk`; `blockdev --rereadpt` returns EBUSY while p1, p2, and
    p4 stay mounted). SD size for the p3 length comes from sysfs/blockdev
@@ -44,7 +51,7 @@ MBR label-id `0x50f10071` (bytes at 440–443: `71 00 f1 50`, checked as
 | p1 | 1–65 MiB | ext2 | PFBOOT |
 | p2 | 65–1089 MiB | ext4 | PFDATA |
 | p4 | 1089–1121 MiB | FAT16 | PFREPORT |
-| p3 | 1121 MiB–end | ext4 | PFBACKUP (created on first boot) |
+| p3 | 1121 MiB–end | ext2 | PFBACKUP (created on first boot) |
 
 ## Reading the backup on Linux
 
@@ -156,9 +163,12 @@ missing gadget does not stall the boot.
 | E-15 | installer layout config error (missing, unreadable, or invalid MBR layout constants) |
 | E-16 | device size unavailable (sysfs `class/block` size or `blockdev --getsize64`); SD sectors missing, nonnumeric, zero, or inconsistent |
 | E-17 | backup partition node missing after the p3 MBR write |
+| E-18 | backup partition format failed (mke2fs status or superblock check) |
 | E-31 | touch did not start after load and reboot |
 | E-2x | reserved for the eMMC install |
 
 On any of these, the original software on the frame has not been changed.
+`pf1007-report.txt` records the same code in `error=`, including E-18 when
+the backup partition could not be formatted.
 Copy `pf1007-report.txt` from the PFREPORT volume and open an install-failure
 issue at github.com/PixnBits/pf1007-frame.

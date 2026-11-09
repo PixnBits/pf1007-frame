@@ -30,11 +30,16 @@ expect_trap() {
         echo "$_fault missing report" >&2
         exit 1
     fi
+    if ! grep -q "^error=${_code}$" "$PF_REPORT"; then
+        echo "$_fault: report is not $_code" >&2
+        cat "$PF_REPORT" >&2
+        exit 1
+    fi
     installer_emmc_unchanged
 }
 
 expect_trap E-07 gzip:enospc
-expect_trap E-07 mkfs:fail
+expect_trap E-18 mkfs:fail
 expect_trap E-07 p3mount:fail
 
 echo "test_exit_trap ok"

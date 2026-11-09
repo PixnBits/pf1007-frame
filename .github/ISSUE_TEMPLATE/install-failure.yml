@@ -7,7 +7,7 @@ body:
     id: error_code
     attributes:
       label: Error code
-      description: The code on the screen, for example E-03
+      description: The code on the screen, for example E-03 or E-18
       placeholder: E-03
     validations:
       required: true

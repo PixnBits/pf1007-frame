@@ -107,13 +107,40 @@ export PF_WORK=$T/work
 export PF_LIB=$ROOT/image/installer/lib
 export PF_SD_BYTES=$(stat -c %s "$T/sd.img")
 rm -f "$T/p1/firstboot/backup.done" "$T/p1/firstboot/verify.fail"
+mkdir -p "$T/bin"
+installer_busybox_mke2fs_stub "$T/bin/mke2fs"
+export PF_MKE2FS_STUB_MODE=ok
+export PF_MKE2FS_STUB_LOG=$T/mke2fs.args
+: > "$PF_MKE2FS_STUB_LOG"
+_saved_path=$PATH
+export PATH="$T/bin:$PATH"
 # shellcheck disable=SC1091
 . "$PF_LIB/common.sh"
 # shellcheck disable=SC1091
 . "$PF_LIB/layout.sh"
 pf_layout
+export PATH="$_saved_path"
+unset PF_MKE2FS_STUB_MODE PF_MKE2FS_STUB_LOG
 if [ ! -s "$PF_MKFS_LOG" ]; then
     echo "empty p3 slot did not mkfs" >&2
+    exit 1
+fi
+_mg=$(dd if="$T/p3.empty" bs=1 skip=1080 count=2 2>/dev/null | od -An -tx1 | tr -d ' \n')
+case "$_mg" in
+    53ef|53EF) ;;
+    *)
+        echo "empty mkfs did not write ext magic ($_mg)" >&2
+        exit 1
+        ;;
+esac
+set --
+while IFS= read -r _arg; do
+    [ -n "$_arg" ] || continue
+    set -- "$@" "$_arg"
+done < "$PF_WORK/mke2fs.argv"
+if [ "$(cat "$T/mke2fs.args")" != "$* $T/p3.empty" ]; then
+    echo "mkfs argv is not pf_mke2fs_backup_argv" >&2
+    cat "$T/mke2fs.args" >&2
     exit 1
 fi
 

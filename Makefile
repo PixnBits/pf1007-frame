@@ -262,6 +262,8 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/installer/test_p3_resume.sh
 	./tests/installer/test_mbr_guard.sh
 	./tests/installer/test_p3_resume_hw.sh
+	./tests/installer/test_mkfs_format.sh
+	./tests/installer/test_mkfs_busybox.sh
 	./tests/installer/test_addp3_cpio.sh
 	./tools/check_installer_mutations.sh
 	$(MAKE) frame-hook-check

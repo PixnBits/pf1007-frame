@@ -505,6 +505,38 @@ sed -i '/# mutation-anchor: mkfs-crumb$/,/# mutation-anchor: mkfs-crumb-end$/c\
 run_one mkfs-crumb "$work" test_sd_sectors.sh
 
 work=$(copy_tree)
+sed -i '/# mutation-anchor: mkfs-argv$/,/# mutation-anchor: mkfs-argv-end$/c\
+    printf '\''%s\\n'\'' -t ext4 -F -b 4096 -L PFBACKUP' \
+    "$work/image/installer/lib/layout.sh"
+run_one mkfs-argv "$work" test_mkfs_format.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: mkfs-e18$/,/# mutation-anchor: mkfs-e18-end$/c\
+    pf_die E-07 "SD write error or card full" "the backup partition could not be formatted"' \
+    "$work/image/installer/lib/layout.sh"
+run_one mkfs-e18 "$work" test_mkfs_format.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: mkfs-magic$/,/# mutation-anchor: mkfs-magic-end$/c\
+pf_backup_magic_ok() { return 0; }' \
+    "$work/image/installer/lib/layout.sh"
+run_one mkfs-magic "$work" test_mkfs_format.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: mkfs-label$/,/# mutation-anchor: mkfs-label-end$/c\
+pf_backup_label_ok() { return 0; }' \
+    "$work/image/installer/lib/layout.sh"
+run_one mkfs-label "$work" test_mkfs_format.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: p3-mount-ext2$/,/# mutation-anchor: p3-mount-ext2-end$/c\
+    if ! mount -o rw "${PF_SD_DEV}p3" "$_mp"; then\
+        pf_die E-07 "SD write error or card full" "the backup partition could not be mounted"\
+    fi' \
+    "$work/image/installer/lib/layout.sh"
+run_one p3-mount-ext2 "$work" test_p3_resume_hw.sh
+
+work=$(copy_tree)
 sed -i '/# mutation-anchor: report-prep-crumb$/,/# mutation-anchor: report-prep-crumb-end$/c\
     :' \
     "$work/image/installer/lib/identify.sh"
@@ -603,7 +635,8 @@ n=$(printf '%s\n' \
     sd-sectors-derive addp3-call p3-node-wait p3-node-mknod p3-node-e17 \
     p3-resume-empty-mkfs addp3-cpio pack-addp3 mbr-guard-crumb \
     mbr-p3-exact p3-geometry \
-    p3-write-crumb mkfs-crumb report-prep-crumb \
+    p3-write-crumb mkfs-crumb mkfs-argv mkfs-e18 mkfs-magic mkfs-label \
+    p3-mount-ext2 report-prep-crumb \
     addp3-realpath addp3-pno addp3-whole-disk addp3-type-sd addp3-ctl-sd addp3-ctl-emmc \
     addp3-dt addp3-blk addp3-mbr-type addp3-mbr-start addp3-ioctl-add \
     addp3-resolve-match addp3-resolve-one | wc -l | tr -d ' ')

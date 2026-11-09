@@ -525,6 +525,63 @@ pf_die_e17() {
         "the kernel did not create the backup partition device"
 }
 
+# BusyBox 1.37 mke2fs is ext2-only and has no -t. This is the only flag
+# list. Callers append the device path. Tests read this function.
+pf_mke2fs_backup_argv() {
+    # mutation-anchor: mkfs-argv
+    printf '%s\n' -F -b 4096 -L PFBACKUP
+    # mutation-anchor: mkfs-argv-end
+}
+
+# Ext superblock magic 0xEF53 is the little-endian bytes at offset 1080.
+# mutation-anchor: mkfs-magic
+pf_backup_magic_ok() {
+    _mg=$(pf_p3_hex2 "$1" 1080)
+    case "$_mg" in
+        53ef|53EF) return 0 ;;
+    esac
+    return 1
+}
+# mutation-anchor: mkfs-magic-end
+
+# Volume label is 16 bytes at superblock offset 120 (device offset 1144).
+# mutation-anchor: mkfs-label
+pf_backup_label_ok() {
+    _hex=$(dd if="$1" bs=1 skip=1144 count=16 2>/dev/null | od -An -tx1 | tr -d ' \n\t' | tr 'A-F' 'a-f')
+    [ "$_hex" = 50464241434b55500000000000000000 ]
+}
+# mutation-anchor: mkfs-label-end
+
+pf_die_e18() {
+    # mutation-anchor: mkfs-e18
+    pf_die E-18 "backup partition format failed" \
+        "the backup partition could not be formatted"
+    # mutation-anchor: mkfs-e18-end
+}
+
+# Run the shared argv on $1. Log mke2fs's status. E-18 on a non-zero
+# status or a superblock that is not ext magic plus PFBACKUP.
+pf_mke2fs_backup_on() {
+    _mk_dev=$1
+    mkdir -p "$PF_WORK"
+    pf_mke2fs_backup_argv > "$PF_WORK/mke2fs.argv"
+    set --
+    while IFS= read -r _mk_arg; do
+        [ -n "$_mk_arg" ] || continue
+        set -- "$@" "$_mk_arg"
+    done < "$PF_WORK/mke2fs.argv"
+    _mk_rc=0
+    mke2fs "$@" "$_mk_dev" || _mk_rc=$?
+    pf_log "mkfs rc=$_mk_rc"
+    if [ "$_mk_rc" != 0 ]; then
+        pf_die_e18
+    fi
+    if ! pf_backup_magic_ok "$_mk_dev" || ! pf_backup_label_ok "$_mk_dev"; then
+        pf_log "mkfs verify fail"
+        pf_die_e18
+    fi
+}
+
 pf_mkfs_p3() {
     # mutation-anchor: mkfs-crumb
     pf_log "mkfs start"
@@ -533,24 +590,35 @@ pf_mkfs_p3() {
         printf 'mkfs\n' >> "$PF_MKFS_LOG"
     fi
     if pf_fault mkfs fail; then
-        false
+        pf_log "mkfs rc=1"
+        pf_die_e18
     fi
     if pf_is_test; then
         mkdir -p "$(pf_p3_mountpoint)"
-        if command -v mke2fs >/dev/null 2>&1 && [ -n "${PF_P3_IMG:-}" ]; then
-            dd if=/dev/zero of="$PF_P3_IMG" bs=1024 count=1024 2>/dev/null
-            mke2fs -q -F -t ext4 -L PFBACKUP "$PF_P3_IMG" >/dev/null 2>&1 || true
+        # The default fixture has no partition node. Do not open /dev.
+        if [ -z "${PF_P3_IMG:-}" ]; then
+            pf_log "mkfs ok"
+            return 0
         fi
+        if ! dd if=/dev/zero of="$PF_P3_IMG" bs=1024 count=1024 2>/dev/null; then
+            pf_log "mkfs rc=1"
+            pf_die_e18
+        fi
+        if ! command -v mke2fs >/dev/null 2>&1; then
+            pf_log "mkfs rc=127"
+            pf_die_e18
+        fi
+        pf_mke2fs_backup_on "$PF_P3_IMG"
         pf_log "mkfs ok"
         return 0
     fi
-    mke2fs -t ext4 -L PFBACKUP -F "$(pf_dev_root)/${PF_SD_NAME}p3"
+    pf_mke2fs_backup_on "$(pf_dev_root)/${PF_SD_NAME}p3"
     pf_log "mkfs ok"
 }
 
 # Bind PF_P3 to the backup mountpoint. Never mkfs here.
-# On hardware, mount failure is E-07 (the backup partition is not usable;
-# the installer does not reformat an existing p3).
+# Hardware mounts the ext2 backup with -t ext2. Mount failure is E-07.
+# This function does not reformat an existing backup partition.
 pf_mount_p3() {
     _mp=$(pf_p3_mountpoint)
     if pf_fault p3mount fail; then
@@ -562,10 +630,12 @@ pf_mount_p3() {
         export PF_P3
         return 0
     fi
-    if ! mount -o rw "${PF_SD_DEV}p3" "$_mp"; then
+    # mutation-anchor: p3-mount-ext2
+    if ! mount -t ext2 -o rw "${PF_SD_DEV}p3" "$_mp"; then
         pf_die E-07 "SD write error or card full" \
             "the backup partition could not be mounted"
     fi
+    # mutation-anchor: p3-mount-ext2-end
     PF_P3=$_mp
     export PF_P3
 }

@@ -42,6 +42,10 @@ do
     }
 done
 grep -q 'pf1007-report.txt' "$ROOT/.github/ISSUE_TEMPLATE/install-failure.yml"
+grep -q '| E-18 |' "$ROOT/docs/FIRST-BOOT.md"
+grep -q 'backup partition format failed' "$ROOT/docs/FIRST-BOOT.md"
+grep -q 'E-18' "$form"
+grep -q 'error=' "$ROOT/docs/FIRST-BOOT.md"
 if grep -q 'curl ' "$ROOT/image/installer/lib/report.sh"; then
     echo "report.sh grew an upload path" >&2
     exit 1

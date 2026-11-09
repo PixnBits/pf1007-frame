@@ -1,5 +1,5 @@
 #!/bin/sh
-# p3 slot already written, no node, magic is not ext4: add the node, mkfs, mount.
+# p3 slot already written, magic is not ext: mkfs with the initrd argv, mount -t ext2.
 set -eu
 unset PF_SD_SECTORS PF_SD_BYTES PF_INSTALLER_TEST PF_FAULT PF_ADDP3 \
     PF_DEV_ROOT PF_MKFS_LOG PF_P3_IMG PF_SD_DEV PF_SD_NAME PF_SYSFS || true
@@ -76,20 +76,7 @@ done
 : > "\$1"
 exit 0
 EOF
-    cat > "$T/bin/mke2fs" << EOF
-#!/bin/sh
-printf '%s\n' "\$*" >> "$T/mke2fs.args"
-for a in "\$@"; do
-    case "\$a" in
-        /dev/*) echo "refusing /dev mkfs" >&2; exit 1 ;;
-    esac
-    if [ -b "\$a" ]; then
-        echo "refusing block mkfs" >&2
-        exit 1
-    fi
-done
-exit 0
-EOF
+    installer_busybox_mke2fs_stub "$T/bin/mke2fs"
     cat > "$T/bin/mount" << EOF
 #!/bin/sh
 printf '%s\n' "\$*" >> "$T/mount.args"
@@ -140,6 +127,8 @@ export PF_SCREEN="$T/screen.txt"
 export PF_UI="$PF_UI"
 export PF_BUILDINFO="$PF_BUILDINFO"
 export PATH="$T/bin:\$PATH"
+export PF_MKE2FS_STUB_LOG="$T/mke2fs.args"
+export PF_MKE2FS_STUB_MODE=ok
 # shellcheck disable=SC1091
 . "\$PF_LIB/common.sh"
 # shellcheck disable=SC1091
@@ -243,14 +232,128 @@ grep -q -- '-s' "$T/mdev.args" || fail "mdev was not called"
 grep -F -q "$T/dev/mmcblk0p3" "$T/mknod.args" || fail "mknod path"
 grep -q ' b 179 3' "$T/mknod.args" || fail "mknod major/minor"
 grep -F -q "$T/dev/mmcblk0p3" "$T/mke2fs.args" || fail "mkfs path"
-grep -q -- '-t ext4' "$T/mke2fs.args" || fail "mkfs type"
+grep -q -- '-F' "$T/mke2fs.args" || fail "mkfs force"
+grep -q -- '-b' "$T/mke2fs.args" || fail "mkfs block"
+grep -q 4096 "$T/mke2fs.args" || fail "mkfs block size"
+grep -q -- '-L' "$T/mke2fs.args" || fail "mkfs label flag"
 grep -q PFBACKUP "$T/mke2fs.args" || fail "mkfs label"
+if grep -q -- '-t' "$T/mke2fs.args"; then
+    fail "mkfs passed -t"
+fi
 grep -F -q "$T/dev/mmcblk0p3" "$T/mount.args" || fail "mount device"
+grep -q -- '-t' "$T/mount.args" || fail "mount type flag"
+grep -q ext2 "$T/mount.args" || fail "mount ext2"
 grep -q rw "$T/mount.args" || fail "mount mode"
 grep -F -q "$T/p3" "$T/mount.args" || fail "mount point"
+grep -F -q 'mkfs rc=0' "$PF_LOG" || fail "mkfs rc"
 grep -F -q 'p3-resume mkfs' "$PF_LOG" || fail "resume mkfs log"
 grep -F -q 'p3-node mknod ok' "$PF_LOG" || fail "mknod log"
 installer_emmc_unchanged || fail "resume changed eMMC"
+
+echo 'resume-hw-node-present' >&2
+installer_cleanup
+installer_setup
+mkdir -p "$T/dev"
+mv "$T/sd.img" "$T/dev/mmcblk0"
+if [ -b "$T/dev/mmcblk0" ]; then
+    fail "disk image is a block device"
+fi
+# shellcheck disable=SC1091
+. "$ROOT/image/installer/lib/mbr-layout.env"
+[ "$PF_P3_START" = 2295808 ] || fail "p3 start"
+_p3sz=60038144
+_total=$(awk -v a="$PF_P3_START" -v z="$_p3sz" 'BEGIN { printf "%.0f\n", (a + 0) + (z + 0) }')
+[ "$_total" = 62333952 ] || fail "sector total"
+_bytes=$(awk -v s="$_total" 'BEGIN { printf "%.0f\n", (s + 0) * 512 }')
+[ "$_bytes" = 31914983424 ] || fail "byte total"
+truncate -s "$_bytes" "$T/dev/mmcblk0"
+installer_write_part "$T/dev/mmcblk0" 2 "$PF_P3_START" "$_p3sz" 131 0
+python3 - "$T/dev/mmcblk0" "$PF_P3_START" "$_p3sz" << 'PY'
+import sys
+path, start, size = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+if path.startswith("/dev/"):
+    raise SystemExit(1)
+off = start * 512 + 1080
+with open(path, "r+b") as f:
+    f.seek(478)
+    ent = f.read(16)
+    if ent[0] != 0 or ent[4] != 0x83:
+        raise SystemExit("entry flags")
+    if int.from_bytes(ent[8:12], "little") != start:
+        raise SystemExit("start")
+    if int.from_bytes(ent[12:16], "little") != size:
+        raise SystemExit("size")
+    f.seek(off)
+    f.write(bytes([0x04, 0x29]))
+    f.seek(off)
+    got = f.read(2)
+if got != bytes([0x04, 0x29]):
+    raise SystemExit("magic")
+PY
+rm -f "$T/p1/firstboot/backup.done" "$T/p1/firstboot/verify.fail" \
+    "$T/p3/MANIFEST.txt" "$T/p3/emmc-user.img.gz" \
+    "$T/p3/emmc-user.img.gz.partial"
+: > "$T/dev/mmcblk0p3"
+if [ -b "$T/dev/mmcblk0p3" ]; then
+    fail "node is a real block device"
+fi
+plant_kernel
+plant_mocks
+write_runner
+dd if="$T/dev/mmcblk0" of="$T/mbr.before" bs=512 count=1 status=none
+set +e
+timeout 30 sh "$T/run_hw.sh" >"$T/out" 2>"$T/err"
+_rc=$?
+set -e
+if [ "$_rc" -ne 0 ]; then
+    fail "node-present resume did not finish ($_rc)"
+fi
+if [ -f "$PF_REPORT" ] && grep -q '^error=' "$PF_REPORT"; then
+    fail "node-present resume wrote an error"
+fi
+if [ -s "$T/addp3.args" ] || [ -s "$T/mdev.args" ] || [ -s "$T/mknod.args" ]; then
+    fail "node-present resume created a node"
+fi
+[ ! -b "$T/dev/mmcblk0p3" ] || fail "node became a block device"
+_joined=$(tr '\n' ' ' < "$T/work/mke2fs.argv" | sed 's/ *$//')
+_got=$(cat "$T/mke2fs.args")
+[ "$_got" = "$_joined $T/dev/mmcblk0p3" ] || fail "mkfs argv $_got"
+case "$_got" in
+    *"-t"*) fail "mkfs passed -t" ;;
+esac
+grep -q -- '-F' "$T/mke2fs.args" || fail "mkfs force"
+grep -q -- '-b' "$T/mke2fs.args" || fail "mkfs block"
+grep -q 4096 "$T/mke2fs.args" || fail "mkfs block size"
+grep -q -- '-L' "$T/mke2fs.args" || fail "mkfs label flag"
+grep -q PFBACKUP "$T/mke2fs.args" || fail "mkfs label"
+grep -q -- '-t' "$T/mount.args" || fail "mount type flag"
+grep -q ext2 "$T/mount.args" || fail "mount ext2"
+grep -q rw "$T/mount.args" || fail "mount mode"
+grep -F -q "$T/dev/mmcblk0p3" "$T/mount.args" || fail "mount device"
+grep -F -q "$T/p3" "$T/mount.args" || fail "mount point"
+grep -F -q 'mkfs rc=0' "$PF_LOG" || fail "mkfs rc"
+grep -F -q 'p3-resume mkfs' "$PF_LOG" || fail "resume mkfs log"
+dd if="$T/dev/mmcblk0" of="$T/mbr.after" bs=512 count=1 status=none
+cmp "$T/mbr.before" "$T/mbr.after" >/dev/null || fail "MBR changed"
+python3 - "$T/dev/mmcblk0" "$PF_P3_START" << 'PY'
+import sys
+path, start = sys.argv[1], int(sys.argv[2])
+if path.startswith("/dev/"):
+    raise SystemExit(1)
+with open(path, "rb") as f:
+    f.seek(start * 512 + 1080)
+    got = f.read(2)
+if got != bytes([0x04, 0x29]):
+    raise SystemExit("disk magic changed")
+PY
+_mg=$(dd if="$T/dev/mmcblk0p3" bs=1 skip=1080 count=2 2>/dev/null | od -An -tx1 | tr -d ' \n')
+case "$_mg" in
+    53ef|53EF) ;;
+    *) fail "node magic $_mg" ;;
+esac
+_hex=$(dd if="$T/dev/mmcblk0p3" bs=1 skip=1144 count=16 2>/dev/null | od -An -tx1 | tr -d ' \n\t' | tr 'A-F' 'a-f')
+[ "$_hex" = 50464241434b55500000000000000000 ] || fail "node label"
+installer_emmc_unchanged || fail "node-present resume changed eMMC"
 
 echo "test_p3_resume_hw ok"
 installer_cleanup
