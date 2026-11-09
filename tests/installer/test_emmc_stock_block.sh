@@ -97,11 +97,24 @@ start_writer() {
     _fifo=$2
     rm -f "$_fifo"
     mkfifo "$_fifo"
-    (
-        while true; do
-            cat "$_src" > "$_fifo" 2>/dev/null || true
-        done
-    ) &
+    # Block until a reader opens, then write one full payload and close.
+    python3 - "$_src" "$_fifo" <<'PY' &
+import os, sys, signal
+signal.signal(signal.SIGPIPE, signal.SIG_IGN)
+src, fifo = sys.argv[1], sys.argv[2]
+data = open(src, "rb").read()
+while True:
+    fd = os.open(fifo, os.O_WRONLY)
+    try:
+        view = memoryview(data)
+        while len(view):
+            n = os.write(fd, view)
+            view = view[n:]
+    except BrokenPipeError:
+        pass
+    finally:
+        os.close(fd)
+PY
     PIDS="$PIDS $!"
 }
 
@@ -150,6 +163,7 @@ $PF_BOOT1_DEV"
     if [ -f "$PF_EMMC_DEV" ] || [ -f "$PF_BOOT0_DEV" ]; then
         fail "seam path is a regular file"
     fi
+    # Writers block in open(O_WRONLY) until the first reader; nothing else to sync.
 }
 
 prepare_user_8196
