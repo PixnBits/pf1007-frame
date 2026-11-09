@@ -1,7 +1,7 @@
 #!/bin/sh
-# Consent-1 size prefers MANIFEST raw_bytes, then sysfs eMMC size, then
-# gzip-only wording. The third row is the path on the card, never a hash.
-# A backup file never shows the word unavailable.
+# Consent-1 size is MANIFEST raw_bytes with gzip as a second line.
+# The third row is Saved at /backup/emmc-user.img.gz (never a hash).
+# Missing raw_* shows unavailable; old cards need a fresh image.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
 # shellcheck disable=SC1091
@@ -63,12 +63,6 @@ expect_saved_at() {
     fi
 }
 
-expect_no_unavailable() {
-    if grep -q unavailable "$1"; then
-        fail "unavailable on $1 while a backup exists"
-    fi
-}
-
 expect_no_gz_hash() {
     _nh_file=$1
     _nh_sha=$2
@@ -91,7 +85,6 @@ if grep -q '(' "$WORK/pair.txt"; then
     fail "parenthetical compressed size still in dump"
 fi
 expect_saved_at "$WORK/pair.txt"
-expect_no_unavailable "$WORK/pair.txt"
 if ! grep -q 'BUTTON Next' "$WORK/pair.txt"; then
     fail "BUTTON Next missing from dump"
 fi
@@ -110,17 +103,8 @@ if grep -q 'compressed' "$WORK/none.txt"; then
     fail "unavailable size included a compressed size"
 fi
 
-dump_consent "$WORK/gzonly.txt" --gz-size 373200000 --fw OK
-expect_line "Backup size " "Backup size 373.2 MB compressed on this card" \
-    "$WORK/gzonly.txt"
-expect_saved_at "$WORK/gzonly.txt"
-expect_no_unavailable "$WORK/gzonly.txt"
-if grep -q '15.6 GB' "$WORK/gzonly.txt"; then
-    fail "gz-only dump still has a raw size"
-fi
-
 installer_setup
-cat > "$T/uiwrap" << 'EOF'
+cat > "$T/uiwrap" << 'WRAP'
 #!/bin/sh
 set -eu
 printf '%s\n' "$*" >> "${PF_UI_LOG:?}"
@@ -144,7 +128,7 @@ case " $* " in
         ;;
 esac
 exit "$rc"
-EOF
+WRAP
 chmod 0755 "$T/uiwrap"
 export PF_UI="$T/uiwrap"
 export PF_UI_REAL="$ui"
@@ -185,7 +169,6 @@ if [ "$_sz" != "$_esz" ] || [ "$_loc" != "$_eloc" ]; then
     fail "fresh consent size/path [$_sz] [$_loc] want [$_esz] [$_eloc]"
 fi
 expect_saved_at "$T/consent-screen.txt"
-expect_no_unavailable "$T/consent-screen.txt"
 expect_no_gz_hash "$T/consent-screen.txt" "$_gz_sha"
 dump_consent "$T/gzsize.txt" --sha "$_gz_sha" --size "$_gz_bytes" --fw OK
 _gsz=$(line_of "Backup size " "$T/gzsize.txt")
@@ -220,6 +203,8 @@ if ! grep -q -- "--sha $_raw_sha" "$PF_UI_LOG"; then
 fi
 expect_no_gz_hash "$T/consent-screen.txt" "$_gz_sha"
 
+# Old-format MANIFEST (no raw_*): size is unavailable; path still shown.
+# Fresh re-image is required for size; no sysfs/gz fallback.
 awk '!/^raw_/ { print }' "$PF_P3/MANIFEST.txt" > "$T/man.strip"
 mv "$T/man.strip" "$PF_P3/MANIFEST.txt"
 _ms=$(sha256sum "$PF_P3/MANIFEST.txt" | awk '{ print $1 }')
@@ -228,56 +213,24 @@ printf '%s\n' "$_ms" > "$T/p1/firstboot/backup.done"
 if ! installer_run >"$T/out" 2>"$T/err"; then
     fail "stripped installer_run failed"
 fi
-dump_consent "$T/sysfs.txt" --size "$_emmc_bytes" --gz-size "$_gz_bytes" --fw OK
+dump_consent "$T/unavail.txt" --sha unavailable --size unavailable --fw OK
 _sz3=$(line_of "Backup size " "$T/consent-screen.txt")
 _loc3=$(line_of "Saved at " "$T/consent-screen.txt")
-_ssz=$(line_of "Backup size " "$T/sysfs.txt")
-_sloc=$(line_of "Saved at " "$T/sysfs.txt")
-if [ "$_sz3" != "$_ssz" ] || [ "$_loc3" != "$_sloc" ]; then
-    fail "stripped consent [$_sz3] [$_loc3] want sysfs size [$_ssz] [$_sloc]"
+_usz=$(line_of "Backup size " "$T/unavail.txt")
+_uloc=$(line_of "Saved at " "$T/unavail.txt")
+if [ "$_sz3" != "$_usz" ] || [ "$_loc3" != "$_uloc" ]; then
+    fail "stripped consent [$_sz3] [$_loc3] want unavailable [$_usz] [$_uloc]"
 fi
 expect_saved_at "$T/consent-screen.txt"
-expect_no_unavailable "$T/consent-screen.txt"
 expect_no_gz_hash "$T/consent-screen.txt" "$_gz_sha"
 if [ "$_sz3" = "$_gsz" ]; then
     fail "stripped Backup size is the gzip size alone"
 fi
-if ! grep -q -- "--size $_emmc_bytes" "$PF_UI_LOG"; then
-    fail "stripped consent argv missing sysfs bytes"
-fi
-if ! grep -q -- "--gz-size $_gz_bytes" "$PF_UI_LOG"; then
-    fail "stripped consent argv missing gzip bytes"
+if grep -q -- "--gz-size" "$PF_UI_LOG"; then
+    fail "stripped consent passed --gz-size"
 fi
 if grep -q -- "--sha $_gz_sha" "$PF_UI_LOG"; then
     fail "stripped consent passed the gzip hash"
-fi
-
-# disk_bytes missing: drive pf_consent with a broken eMMC path so the
-# display falls back to gz-only wording.
-# shellcheck disable=SC1091
-. "$ROOT/image/installer/lib/common.sh"
-# shellcheck disable=SC1091
-. "$ROOT/image/installer/lib/verify.sh"
-pf_marker_write() { cat >/dev/null; return 0; }
-eval "$(sed -n '/^pf_consent()/,/^}/p' "$ROOT/image/installer/pf-firstboot.sh")"
-PF_EMMC_DEV=$T/missing-emmc
-export PF_EMMC_DEV
-: > "$PF_UI_LOG"
-pf_consent
-dump_consent "$T/gzfb.txt" --gz-size "$_gz_bytes" --fw OK
-_sz4=$(line_of "Backup size " "$T/consent-screen.txt")
-_gzfb=$(line_of "Backup size " "$T/gzfb.txt")
-if [ "$_sz4" != "$_gzfb" ]; then
-    fail "gz-fallback consent [$_sz4] want [$_gzfb]"
-fi
-expect_saved_at "$T/consent-screen.txt"
-expect_no_unavailable "$T/consent-screen.txt"
-expect_no_gz_hash "$T/consent-screen.txt" "$_gz_sha"
-if grep -q -- "--size " "$PF_UI_LOG"; then
-    fail "gz-fallback consent passed --size"
-fi
-if ! grep -q -- "--gz-size $_gz_bytes" "$PF_UI_LOG"; then
-    fail "gz-fallback consent argv missing gzip bytes"
 fi
 
 echo "test_consent_backup_id ok"

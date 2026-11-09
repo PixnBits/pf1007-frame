@@ -123,9 +123,9 @@ pf_consent() {
     _fw=${PF_FW_STATUS:-OK}
     _dump=${PF_SCREEN:-}
     # mutation-anchor: consent-backup-id
-    # Size prefers MANIFEST raw_bytes, then sysfs eMMC size, then gz-only.
-    # A backup file on the card never shows the word unavailable.
-    # The screen shows the path on the card, not the raw hash.
+    # Size from MANIFEST raw_bytes only. The screen shows Saved at path, not
+    # the raw hash (hash stays in argv/logs). Old cards without raw_* need a
+    # fresh image; no sysfs or gz-only size fallback.
     _sha=
     _raw=
     _gz=
@@ -136,27 +136,10 @@ pf_consent() {
     if ! pf_manifest_sha_ok "$_sha"; then
         _sha=unavailable
     fi
-    if [ -f "$PF_P3/emmc-user.img.gz" ]; then
+    if pf_manifest_bytes_ok "$_raw" && [ -f "$PF_P3/emmc-user.img.gz" ]; then
         _gz=$(wc -c < "$PF_P3/emmc-user.img.gz" | tr -d ' ')
         if ! pf_manifest_bytes_ok "$_gz"; then
             _gz=
-        fi
-        if ! pf_manifest_bytes_ok "$_raw"; then
-            _raw=
-            # mutation-anchor: consent-disk-bytes
-            if [ -n "${PF_EMMC_DEV:-}" ]; then
-                if _sys=$(pf_disk_bytes "$PF_EMMC_DEV" emmc); then
-                    if pf_manifest_bytes_ok "$_sys"; then
-                        _raw=$_sys
-                    fi
-                fi
-            fi
-            # mutation-anchor: consent-disk-bytes-end
-        fi
-        if ! pf_manifest_bytes_ok "$_raw"; then
-            # mutation-anchor: consent-gz-fallback
-            :
-            # mutation-anchor: consent-gz-fallback-end
         fi
     else
         if ! pf_manifest_bytes_ok "$_raw"; then
@@ -164,10 +147,7 @@ pf_consent() {
         fi
         _gz=
     fi
-    set -- --consent --sha "$_sha" --fw "$_fw" --question "$_q" --risk "$_r"
-    if [ -n "$_raw" ]; then
-        set -- "$@" --size "$_raw"
-    fi
+    set -- --consent --sha "$_sha" --size "$_raw" --fw "$_fw" --question "$_q" --risk "$_r"
     if [ -n "$_gz" ]; then
         set -- "$@" --gz-size "$_gz"
     fi

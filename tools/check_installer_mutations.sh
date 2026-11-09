@@ -708,18 +708,7 @@ sed -i '/# mutation-anchor: consent-backup-id$/,/# mutation-anchor: consent-back
     "$work/image/installer/pf-firstboot.sh"
 run_one consent-gz-size "$work" test_consent_backup_id.sh
 
-work=$(copy_tree)
-sed -i '/# mutation-anchor: consent-disk-bytes$/,/# mutation-anchor: consent-disk-bytes-end$/c\
-            :' \
-    "$work/image/installer/pf-firstboot.sh"
-run_one consent-skip-disk-bytes "$work" test_consent_backup_id.sh
 
-work=$(copy_tree)
-sed -i '/# mutation-anchor: consent-gz-fallback$/,/# mutation-anchor: consent-gz-fallback-end$/c\
-            _raw=unavailable\
-            _gz=' \
-    "$work/image/installer/pf-firstboot.sh"
-run_one consent-skip-gz-fallback "$work" test_consent_backup_id.sh
 
 n=$(printf '%s\n' \
     test-refuse-block real-compatible emmc-ro-gate layout-preconditions \
@@ -744,7 +733,7 @@ n=$(printf '%s\n' \
     addp3-dt addp3-blk addp3-mbr-type addp3-mbr-start addp3-ioctl-add \
     addp3-resolve-match addp3-resolve-one \
     emmc-egon-block emmc-mbr-exact backup-src-block-gate refuse-block-seam \
-    consent-gz-id consent-gz-size consent-skip-disk-bytes consent-skip-gz-fallback \
+    consent-gz-id consent-gz-size \
     space-free-fallback debugfs-cpio pack-debugfs extract-work-img | wc -l | tr -d ' ')
 printf 'installer mutations: %s\n' "$n"
 exit "$survived"
