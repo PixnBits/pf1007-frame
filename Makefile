@@ -265,6 +265,9 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/installer/test_mkfs_format.sh
 	./tests/installer/test_mkfs_busybox.sh
 	./tests/installer/test_addp3_cpio.sh
+	./tests/installer/test_emmc_stock_block.sh
+	./tests/installer/test_block_whitelist.sh
+	./tests/installer/test_p3_lostfound_resume.sh
 	./tools/check_installer_mutations.sh
 	$(MAKE) frame-hook-check
 

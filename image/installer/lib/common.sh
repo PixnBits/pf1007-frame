@@ -101,10 +101,43 @@ pf_refuse_prod() {
     return 1
 }
 
+# Test-mode seam. Newline-separated paths are treated as block devices
+# so a regular-file check is not how they are accepted. Ignored when
+# PF_INSTALLER_TEST is not 1. The list does not open the path.
+pf_test_block_listed() {
+    _tb=$1
+    if ! pf_is_test; then
+        return 1
+    fi
+    [ -n "${PF_TEST_BLOCK_NODES:-}" ] || return 1
+    [ -n "$_tb" ] || return 1
+    printf '%s\n' "$PF_TEST_BLOCK_NODES" | grep -F -x -q -- "$_tb"
+}
+
+# Seam hits count before [ -f ] and [ -b ], so a listed name is not a file.
+pf_path_is_block() {
+    if pf_test_block_listed "$1"; then
+        return 0
+    fi
+    [ -b "$1" ]
+}
+
 # mutation-anchor: test-refuse-block
 pf_refuse_node() {
     _rn=$1
     if pf_is_test; then
+        if pf_test_block_listed "$_rn"; then
+            case "$_rn" in
+                /dev | /dev/*)
+                    # mutation-anchor: refuse-block-seam
+                    if ! pf_refuse_prod "$_rn"; then
+                        return 1
+                    fi
+                    return 0
+                    # mutation-anchor: refuse-block-seam-end
+                    ;;
+            esac
+        fi
         case "$_rn" in
             /dev | /dev/*)
                 pf_log "refuse device path $_rn"

@@ -425,9 +425,38 @@ pf_gate_ro() {
 }
 # mutation-anchor: emmc-ro-gate-end
 
+# True when $1 is one of the identified eMMC paths. Empty names do not match.
+pf_emmc_named_dev() {
+    _nd=$1
+    [ -n "$_nd" ] || return 1
+    if [ "$_nd" = "${PF_EMMC_DEV-}" ]; then
+        return 0
+    fi
+    if [ "$_nd" = "${PF_BOOT0_DEV-}" ]; then
+        return 0
+    fi
+    if [ "$_nd" = "${PF_BOOT1_DEV-}" ]; then
+        return 0
+    fi
+    return 1
+}
+
+# Read-only. A block node must be PF_EMMC_DEV, PF_BOOT0_DEV, or PF_BOOT1_DEV
+# and pass pf_refuse_node before any dd. Test mode lists fake block paths in
+# PF_TEST_BLOCK_NODES so [ -f ] is not the accept path.
+# mutation-anchor: emmc-egon-block
 pf_emmc_has_egon() {
     _img=$1
-    if [ ! -f "$_img" ]; then
+    if pf_path_is_block "$_img"; then
+        if ! pf_emmc_named_dev "$_img"; then
+            return 1
+        fi
+        if ! pf_refuse_node "$_img"; then
+            return 1
+        fi
+    elif [ -f "$_img" ]; then
+        :
+    else
         return 1
     fi
     _magic=$(dd if="$_img" bs=1 skip=4 count=8 2>/dev/null || true)
@@ -440,13 +469,23 @@ pf_emmc_has_egon() {
     fi
     return 1
 }
+# mutation-anchor: emmc-egon-block-end
 
 pf_emmc_stock_layout() {
-    _mbr=$(dd if="$PF_EMMC_DEV" bs=1 skip=510 count=2 2>/dev/null | od -An -tx1)
-    case "$_mbr" in
-        *55*aa* | *55*AA*) ;;
-        *) return 1 ;;
-    esac
+    # The signature read is the same rule as eGON: a block node is read
+    # only after it is the identified eMMC and pf_refuse_node allows it.
+    if pf_path_is_block "$PF_EMMC_DEV"; then
+        if ! pf_emmc_named_dev "$PF_EMMC_DEV"; then
+            return 1
+        fi
+        if ! pf_refuse_node "$PF_EMMC_DEV"; then
+            return 1
+        fi
+    fi
+    # mutation-anchor: emmc-mbr-exact
+    _hex=$(dd if="$PF_EMMC_DEV" bs=1 skip=510 count=2 2>/dev/null | LC_ALL=C od -An -tx1 | tr -d ' \t\n' | tr 'A-F' 'a-f')
+    [ "$_hex" = "55aa" ] || return 1
+    # mutation-anchor: emmc-mbr-exact-end
     if pf_emmc_has_egon "$PF_EMMC_DEV"; then
         return 0
     fi

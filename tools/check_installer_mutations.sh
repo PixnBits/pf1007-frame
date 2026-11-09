@@ -618,6 +618,48 @@ sed -i '/mutation-anchor: addp3-resolve-one/,/mutation-anchor: addp3-resolve-one
     "$work/tools/fw/addp3.c"
 run_one addp3-resolve-one "$work" test_addp3.sh
 
+work=$(copy_tree)
+sed -i '/# mutation-anchor: emmc-egon-block$/,/# mutation-anchor: emmc-egon-block-end$/c\
+pf_emmc_has_egon() {\
+    _img=$1\
+    if [ ! -f "$_img" ]; then\
+        return 1\
+    fi\
+    _magic=$(dd if="$_img" bs=1 skip=4 count=8 2>/dev/null || true)\
+    if [ "$_magic" = "eGON.BT0" ]; then\
+        return 0\
+    fi\
+    _magic=$(dd if="$_img" bs=1 skip=8196 count=8 2>/dev/null || true)\
+    if [ "$_magic" = "eGON.BT0" ]; then\
+        return 0\
+    fi\
+    return 1\
+}' \
+    "$work/image/installer/lib/identify.sh"
+run_one emmc-egon-block "$work" test_emmc_stock_block.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: emmc-mbr-exact$/,/# mutation-anchor: emmc-mbr-exact-end$/c\
+    _mbr=$(dd if="$PF_EMMC_DEV" bs=1 skip=510 count=2 2>/dev/null | od -An -tx1)\
+    case "$_mbr" in\
+        *55*aa*|*55*AA*) ;;\
+        *) return 1 ;;\
+    esac' \
+    "$work/image/installer/lib/identify.sh"
+run_one emmc-mbr-exact "$work" test_emmc_stock_block.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: backup-src-block-gate$/,/# mutation-anchor: backup-src-block-gate-end$/c\
+        return 1' \
+    "$work/image/installer/lib/backup.sh"
+run_one backup-src-block-gate "$work" test_block_whitelist.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: refuse-block-seam$/,/# mutation-anchor: refuse-block-seam-end$/c\
+                    return 0' \
+    "$work/image/installer/lib/common.sh"
+run_one refuse-block-seam "$work" test_block_whitelist.sh
+
 n=$(printf '%s\n' \
     test-refuse-block real-compatible emmc-ro-gate layout-preconditions \
     p124-unchanged marker-sha pass-hash space-check sanitizer-patterns \
@@ -639,6 +681,7 @@ n=$(printf '%s\n' \
     p3-mount-ext2 report-prep-crumb \
     addp3-realpath addp3-pno addp3-whole-disk addp3-type-sd addp3-ctl-sd addp3-ctl-emmc \
     addp3-dt addp3-blk addp3-mbr-type addp3-mbr-start addp3-ioctl-add \
-    addp3-resolve-match addp3-resolve-one | wc -l | tr -d ' ')
+    addp3-resolve-match addp3-resolve-one \
+    emmc-egon-block emmc-mbr-exact backup-src-block-gate refuse-block-seam | wc -l | tr -d ' ')
 printf 'installer mutations: %s\n' "$n"
 exit "$survived"

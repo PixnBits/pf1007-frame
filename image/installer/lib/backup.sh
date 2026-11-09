@@ -36,9 +36,17 @@ pf_gzip_one() {
 # Regular file, or a block device that passes the identify whitelist.
 # PF_BACKUP_SRC_BLOCK=1 is the test seam: treat an existing non-file path
 # (fifo or other fake) as a readable backup source.
+# PF_TEST_BLOCK_NODES lists paths the test treats as block devices. Those
+# go through pf_refuse_node even in test mode, and [ -f ] is not consulted.
 # mutation-anchor: boot-block-backup
 pf_readable_backup_src() {
     _src=$1
+    if pf_test_block_listed "$_src"; then
+        # mutation-anchor: backup-src-block-gate
+        pf_refuse_node "$_src"
+        return $?
+        # mutation-anchor: backup-src-block-gate-end
+    fi
     if [ -f "$_src" ] && [ "${PF_BACKUP_SRC_BLOCK:-}" != 1 ]; then
         return 0
     fi
