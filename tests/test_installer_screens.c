@@ -595,6 +595,39 @@ static uint32_t bg_rgb(lv_obj_t *obj)
     return lv_color_to_u32(lv_obj_get_style_bg_color(obj, LV_PART_MAIN)) & 0xFFFFFFu;
 }
 
+static uint32_t text_rgb(lv_obj_t *obj)
+{
+    return lv_color_to_u32(lv_obj_get_style_text_color(obj, LV_PART_MAIN)) & 0xFFFFFFu;
+}
+
+static void expect_color(const char *id, const char *text, uint32_t want)
+{
+    lv_obj_t *l = find_label(lv_screen_active(), text);
+    uint32_t got = l ? text_rgb(l) : 0xffffffffu;
+    char detail[96];
+    int ok;
+    want &= 0xFFFFFFu;
+    ok = l != NULL && got == want;
+    detail[0] = 0;
+    if (!ok) {
+        snprintf(detail, sizeof detail, "%s color %06x want %06x",
+            text, got, want);
+    }
+    record(id, "color", ok, detail);
+}
+
+static void check_consent1_style(void)
+{
+    draw_c1();
+    refresh();
+    expect_color("consent-1-style", "15.6 GB", pf_theme_color(PF_C_TEXT));
+    expect_color("consent-1-style", "373.2 MB compressed on this card",
+        pf_theme_color(PF_C_TEXT_2));
+    expect_color("consent-1-style", pf_copy_c1_path, pf_theme_color(PF_C_TEXT_2));
+    expect_color("consent-1-style", pf_copy_c1_fw_ok, pf_theme_color(PF_C_TEXT));
+    expect_y("consent-1-style", "15.6 GB", 375);
+}
+
 static void ptr_read(lv_indev_t *in, lv_indev_data_t *data)
 {
     (void)in;
@@ -697,7 +730,7 @@ static void check_consent1_geom(void)
     expect_y("consent-1-geom", pf_copy_c1_row1, 432);
     expect_y("consent-1-geom", pf_copy_c1_fw_ok, 473);
     expect_y("consent-1-geom", pf_copy_c1_row2, 530);
-    expect_y("consent-1-geom", "3f9a 1c27 b0e4", 571);
+    expect_y("consent-1-geom", pf_copy_c1_path, 571);
     title = find_label(lv_screen_active(), pf_copy_c1_priv_title);
     body = find_label(lv_screen_active(), pf_copy_c1_priv_body);
     panel = title ? lv_obj_get_parent(title) : NULL;
@@ -832,6 +865,41 @@ static void check_press_and_settle(void)
     } else {
         record("settle", "late", 1, "");
     }
+
+    /* Go back uses the same 500 ms arm as consent-2. */
+    pf_installer_debug_reset();
+    g_fake_ms = 40000;
+    draw_locked();
+    refresh();
+    ptr_set(0);
+    {
+        lv_obj_t *back = find_label(lv_screen_active(), pf_copy_confirm_back);
+        back = back ? lv_obj_get_parent(back) : NULL;
+        if (!back) {
+            record("settle", "back", 0, "missing");
+            return;
+        }
+        g_fake_ms = 40499;
+        point_at(back);
+        ptr_set(1);
+        ptr_set(0);
+        if (pf_installer_debug_next() != 0) {
+            record("settle", "back-early", 0, "Go back before 500 ms acted");
+        } else {
+            record("settle", "back-early", 1, "");
+        }
+        pf_installer_debug_reset();
+        g_fake_ms = 40500;
+        point_at(back);
+        ptr_set(1);
+        ptr_set(0);
+        if (pf_installer_debug_next() != 2) {
+            snprintf(detail, sizeof detail, "next %d", pf_installer_debug_next());
+            record("settle", "back-late", 0, detail);
+        } else {
+            record("settle", "back-late", 1, "");
+        }
+    }
 }
 
 int main(int argc, char **argv)
@@ -911,6 +979,7 @@ int main(int argc, char **argv)
 
     check_copy_strings();
     check_consent1_geom();
+    check_consent1_style();
     {
         int ei;
         int nerr = pf_copy_error_count();

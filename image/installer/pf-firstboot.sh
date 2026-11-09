@@ -123,8 +123,9 @@ pf_consent() {
     _fw=${PF_FW_STATUS:-OK}
     _dump=${PF_SCREEN:-}
     # mutation-anchor: consent-backup-id
-    # Backup ID and size come only from MANIFEST raw_sha256 and raw_bytes.
-    # A missing raw hash is the word unavailable, never the gzip hash.
+    # Size prefers MANIFEST raw_bytes, then sysfs eMMC size, then gz-only.
+    # A backup file on the card never shows the word unavailable.
+    # The screen shows the path on the card, not the raw hash.
     _sha=
     _raw=
     _gz=
@@ -135,10 +136,27 @@ pf_consent() {
     if ! pf_manifest_sha_ok "$_sha"; then
         _sha=unavailable
     fi
-    if pf_manifest_bytes_ok "$_raw" && [ -f "$PF_P3/emmc-user.img.gz" ]; then
+    if [ -f "$PF_P3/emmc-user.img.gz" ]; then
         _gz=$(wc -c < "$PF_P3/emmc-user.img.gz" | tr -d ' ')
         if ! pf_manifest_bytes_ok "$_gz"; then
             _gz=
+        fi
+        if ! pf_manifest_bytes_ok "$_raw"; then
+            _raw=
+            # mutation-anchor: consent-disk-bytes
+            if [ -n "${PF_EMMC_DEV:-}" ]; then
+                if _sys=$(pf_disk_bytes "$PF_EMMC_DEV" emmc); then
+                    if pf_manifest_bytes_ok "$_sys"; then
+                        _raw=$_sys
+                    fi
+                fi
+            fi
+            # mutation-anchor: consent-disk-bytes-end
+        fi
+        if ! pf_manifest_bytes_ok "$_raw"; then
+            # mutation-anchor: consent-gz-fallback
+            :
+            # mutation-anchor: consent-gz-fallback-end
         fi
     else
         if ! pf_manifest_bytes_ok "$_raw"; then
@@ -146,7 +164,10 @@ pf_consent() {
         fi
         _gz=
     fi
-    set -- --consent --sha "$_sha" --size "$_raw" --fw "$_fw" --question "$_q" --risk "$_r"
+    set -- --consent --sha "$_sha" --fw "$_fw" --question "$_q" --risk "$_r"
+    if [ -n "$_raw" ]; then
+        set -- "$@" --size "$_raw"
+    fi
     if [ -n "$_gz" ]; then
         set -- "$@" --gz-size "$_gz"
     fi

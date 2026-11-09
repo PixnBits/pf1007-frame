@@ -125,7 +125,9 @@ const char pf_copy_c1_row0[] = "Backup size";
 
 const char pf_copy_c1_row1[] = "Wi-Fi and touch files";
 
-const char pf_copy_c1_row2[] = "Backup ID";
+const char pf_copy_c1_row2[] = "Saved at";
+
+const char pf_copy_c1_path[] = "/backup/emmc-user.img.gz";
 
 const char pf_copy_c1_fw_ok[] = "Copied";
 

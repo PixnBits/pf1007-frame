@@ -29,6 +29,7 @@ extern const char pf_copy_c1_lead[];
 extern const char pf_copy_c1_row0[];
 extern const char pf_copy_c1_row1[];
 extern const char pf_copy_c1_row2[];
+extern const char pf_copy_c1_path[];
 extern const char pf_copy_c1_fw_ok[];
 extern const char pf_copy_c1_priv_title[];
 extern const char pf_copy_c1_priv_body[];

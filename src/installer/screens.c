@@ -1,4 +1,5 @@
 #include "screens.h"
+#include "screens_copy.h"
 
 #include "qr.h"
 
@@ -94,76 +95,45 @@ static void fmt_bytes(char *dst, size_t n, const char *size)
     }
 }
 
-/* Raw size is the main value. Gzip bytes are secondary, and only when raw
- * is a byte count. A word such as unavailable ignores gz. */
+/* Raw size is the main value. Gzip bytes are a second line. A missing raw
+ * count with a gzip size is the compressed line alone, never unavailable. */
 static void fmt_size_pair(char *dst, size_t n, const char *raw, const char *gz)
 {
     char a[64];
     char b[64];
-    if (!all_digits(raw)) {
-        fmt_bytes(dst, n, raw);
-        return;
-    }
-    fmt_bytes(a, sizeof a, raw);
-    if (!all_digits(gz)) {
+    if (all_digits(raw)) {
+        fmt_bytes(a, sizeof a, raw);
+        if (all_digits(gz)) {
+            fmt_bytes(b, sizeof b, gz);
+            snprintf(dst, n, "%s\n%s compressed on this card", a, b);
+            return;
+        }
         snprintf(dst, n, "%s", a);
         return;
     }
-    fmt_bytes(b, sizeof b, gz);
-    snprintf(dst, n, "%s (%s compressed on this card)", a, b);
-}
-
-static int hex_span(const char *hex, int n)
-{
-    int i;
-    for (i = 0; i < n; i++) {
-        char c = hex[i];
-        if ((c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F')) {
-            return 0;
-        }
-    }
-    return 1;
-}
-
-/* First 12 hex digits, in groups of 4. A shorter value, or one that is not
- * hex, is shown as given so a word cannot be formatted like a hash. */
-static void fmt_sha(char *dst, size_t n, const char *sha)
-{
-    char hex[13];
-    int i, j = 0;
-    if (!sha) {
-        sha = "";
-    }
-    for (i = 0; sha[i] && j < 12; i++) {
-        if (sha[i] == ' ') {
-            continue;
-        }
-        hex[j++] = sha[i];
-    }
-    hex[j] = 0;
-    if (j < 12 || !hex_span(hex, j)) {
-        snprintf(dst, n, "%s", sha[0] ? sha : "unavailable");
+    if (all_digits(gz)) {
+        fmt_bytes(b, sizeof b, gz);
+        snprintf(dst, n, "%s compressed on this card", b);
         return;
     }
-    snprintf(dst, n, "%.4s %.4s %.4s", hex, hex + 4, hex + 8);
+    fmt_bytes(dst, n, raw);
 }
 
 void pf_installer_consent1_text(char *buf, size_t cap, const char *sha_short,
     const char *size_text, const char *gz_text, const char *fw_status)
 {
-    char id[48];
     char sz[160];
     char line[256];
     if (buf == NULL || cap == 0) {
         return;
     }
-    fmt_sha(id, sizeof id, sha_short);
+    (void)sha_short;
     fmt_size_pair(sz, sizeof sz, size_text, gz_text);
     buf[0] = 0;
     append(buf, cap, "SCREEN consent-1\n");
     snprintf(line, sizeof line, "Backup size %s\n", sz);
     append(buf, cap, line);
-    snprintf(line, sizeof line, "Backup ID %s\n", id);
+    snprintf(line, sizeof line, "%s %s\n", pf_copy_c1_row2, pf_copy_c1_path);
     append(buf, cap, line);
     append(buf, cap, "FIRMWARE ");
     append(buf, cap, fw_status ? fw_status : "OK");
@@ -210,7 +180,6 @@ void pf_installer_unavailable_text(char *buf, size_t cap)
 }
 
 #ifndef PF_INSTALLER_TEST
-#include "screens_copy.h"
 #include "fonts.h"
 #include "icons_gen.h"
 #include "layout_gen.h"
@@ -516,7 +485,10 @@ static void on_notnow(lv_event_t *e)
 static void on_back(lv_event_t *e)
 {
     (void)e;
-    g_next = VIEW_CONSENT2;
+    if (g_click_armed) {
+        g_next = VIEW_CONSENT2;
+    }
+    g_click_armed = 0;
 }
 
 static void on_yes_pressed(lv_event_t *e)
@@ -547,6 +519,7 @@ static void unlock_cb(lv_timer_t *t)
     lv_obj_set_clickable(g_yes, true);
     lv_obj_set_click_focusable(g_yes, false);
     lv_obj_set_style_bg_color(g_yes, lv_color_hex(C(PF_C_HOLD)), 0);
+    lv_obj_set_style_bg_color(g_yes, lv_color_hex(C(PF_C_HOLD_2)), LV_STATE_PRESSED);
     lab = lv_obj_get_child(g_yes, 0);
     if (lab) {
         lv_obj_set_style_text_color(lab, lv_color_hex(C(PF_C_ON_HOLD)), 0);
@@ -793,7 +766,6 @@ void pf_installer_draw_consent1(const char *sha_short, const char *size_text,
     const char *gz_text, const char *fw_status)
 {
     char size_b[160];
-    char sha_b[48];
     char fw_b[160];
     const char *names[3];
     const char *vals[3];
@@ -805,8 +777,8 @@ void pf_installer_draw_consent1(const char *sha_short, const char *size_text,
     int y;
     int box_h;
 
+    (void)sha_short;
     fmt_size_pair(size_b, sizeof size_b, size_text, gz_text);
-    fmt_sha(sha_b, sizeof sha_b, sha_short);
     fmt_fw(fw_b, sizeof fw_b, fw_status);
     header(scr, pf_copy_c1_title, NULL);
     left = box(scr, 96, 217, 560, 450);
@@ -817,13 +789,15 @@ void pf_installer_draw_consent1(const char *sha_short, const char *size_text,
     names[2] = pf_copy_c1_row2;
     vals[0] = size_b;
     vals[1] = fw_b;
-    vals[2] = sha_b;
+    vals[2] = pf_copy_c1_path;
     /* Rule y 100 puts the first name at screen y 334. Value sits 41 below. */
     y = 100;
     for (i = 0; i < 3; i++) {
         lv_point_t ts;
         int rh;
         int text_h;
+        const char *nl = (i == 0) ? strchr(vals[i], '\n') : NULL;
+        uint32_t vc = C(PF_C_TEXT);
         lv_text_get_size(&ts, vals[i], &pf_font_body, 0, 6, 520, LV_TEXT_FLAG_NONE);
         text_h = (int)ts.y;
         rh = 58 + text_h;
@@ -834,7 +808,33 @@ void pf_installer_draw_consent1(const char *sha_short, const char *size_text,
         }
         rule(left, 0, y, 552);
         para(left, names[i], &pf_font_meta, C(PF_C_TEXT_2), 0, y + 17, 520, 0);
-        para(left, vals[i], &pf_font_body, C(PF_C_TEXT), 0, y + 58, 520, 6);
+        if (i == 2) {
+            vc = C(PF_C_TEXT_2);
+        } else if (i == 0 && nl == NULL
+            && strstr(vals[i], "compressed on this card") != NULL) {
+            vc = C(PF_C_TEXT_2);
+        }
+        if (nl != NULL) {
+            char first[80];
+            lv_obj_t *raw_l;
+            lv_obj_t *gz_l;
+            int pair_h;
+            size_t fl = (size_t)(nl - vals[i]);
+            if (fl >= sizeof first) {
+                fl = sizeof first - 1;
+            }
+            memcpy(first, vals[i], fl);
+            first[fl] = 0;
+            raw_l = para(left, first, &pf_font_body, C(PF_C_TEXT), 0, y + 58, 520, 6);
+            gz_l = para(left, nl + 1, &pf_font_body, C(PF_C_TEXT_2), 0,
+                y + 58 + laid_height(raw_l) + 6, 520, 6);
+            pair_h = laid_height(raw_l) + 6 + laid_height(gz_l);
+            if (58 + pair_h + 8 > rh) {
+                rh = 58 + pair_h + 8;
+            }
+        } else {
+            para(left, vals[i], &pf_font_body, vc, 0, y + 58, 520, 6);
+        }
         y += rh;
     }
     rule(left, 0, y, 552);
@@ -898,6 +898,7 @@ void pf_installer_draw_confirm(int locked)
     header(scr, pf_copy_confirm_title, NULL);
     para(scr, pf_copy_confirm_body, &pf_font_lead, C(PF_C_TEXT), 96, 230, 1088, 13);
     back = btn(scr, BTN_SECONDARY, pf_copy_confirm_back, 96, 680, 334, 96);
+    lv_obj_add_event_cb(back, on_c2_pressed, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(back, on_press_feedback, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(back, on_back, LV_EVENT_CLICKED, NULL);
     yes = btn(scr, locked ? BTN_LOCKED : BTN_DANGER, pf_copy_confirm_yes,
