@@ -1,5 +1,8 @@
 #include "screens.h"
+#include "screens_copy.h"
 #include "pngwrite.h"
+#include "theme.h"
+#include "layout_gen.h"
 
 #include "lvgl.h"
 
@@ -20,6 +23,13 @@ static int g_w, g_h;
 static int g_hard_fail;
 static int g_pass_n;
 static int g_keep_dir;
+static uint32_t g_fake_ms;
+static lv_point_t g_ptr;
+static int g_ptr_down;
+static lv_indev_t *g_in;
+static const char *g_err_code;
+static long g_us_consent2;
+static long g_us_error_max;
 
 /* One full label equals one of these. Tags are gone, so the old
  * "SCREEN <id>" count is not the check. */
@@ -246,14 +256,32 @@ struct box {
     lv_area_t a;
     const char *kind;
     const char *text;
+    lv_obj_t *obj;
 };
 
-static int collect_boxes(lv_obj_t *scr, struct box *boxes, int cap)
+static int obj_is_ancestor(lv_obj_t *anc, lv_obj_t *obj)
 {
-    uint32_t i, n = lv_obj_get_child_count(scr);
-    int nb = 0;
+    if (!anc || !obj) {
+        return 0;
+    }
+    while (obj) {
+        obj = lv_obj_get_parent(obj);
+        if (obj == anc) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int collect_into(lv_obj_t *obj, struct box *boxes, int cap, int nb)
+{
+    uint32_t i, n;
+    if (!obj || lv_obj_is_hidden(obj)) {
+        return nb;
+    }
+    n = lv_obj_get_child_count(obj);
     for (i = 0; i < n; i++) {
-        lv_obj_t *c = lv_obj_get_child(scr, (int32_t)i);
+        lv_obj_t *c = lv_obj_get_child(obj, (int32_t)i);
         const char *lab;
         if (!c || lv_obj_is_hidden(c)) {
             continue;
@@ -263,6 +291,7 @@ static int collect_boxes(lv_obj_t *scr, struct box *boxes, int cap)
                 lv_obj_get_coords(c, &boxes[nb].a);
                 boxes[nb].kind = "label";
                 boxes[nb].text = lv_label_get_text(c);
+                boxes[nb].obj = c;
                 nb++;
             }
             continue;
@@ -273,11 +302,18 @@ static int collect_boxes(lv_obj_t *scr, struct box *boxes, int cap)
                 lv_obj_get_coords(c, &boxes[nb].a);
                 boxes[nb].kind = "button";
                 boxes[nb].text = lab;
+                boxes[nb].obj = c;
                 nb++;
             }
         }
+        nb = collect_into(c, boxes, cap, nb);
     }
     return nb;
+}
+
+static int collect_boxes(lv_obj_t *scr, struct box *boxes, int cap)
+{
+    return collect_into(scr, boxes, cap, 0);
 }
 
 static int areas_overlap(const lv_area_t *a, const lv_area_t *b)
@@ -352,25 +388,35 @@ static void box_name(const struct box *b, char *buf, size_t n)
 
 static void check_bounds(const char *id, int w, int h)
 {
-    struct box boxes[32];
-    int n = collect_boxes(lv_screen_active(), boxes, 32);
+    struct box boxes[64];
+    int n = collect_boxes(lv_screen_active(), boxes, 64);
     char detail[512];
     int i, j, ok = 1;
     detail[0] = 0;
+    if (n >= 64) {
+        ok = 0;
+        snprintf(detail, sizeof detail, "box list full");
+    }
     for (i = 0; i < n; i++) {
         lv_area_t *a = &boxes[i].a;
         char name[32];
-        if (a->x1 < 0 || a->y1 < 0 || a->x2 >= w || a->y2 >= h) {
+        int low = (boxes[i].kind && strcmp(boxes[i].kind, "label") == 0 && a->y2 > 776);
+        if (low || a->x1 < 0 || a->y1 < 0 || a->x2 >= w || a->y2 >= h) {
             ok = 0;
             box_name(&boxes[i], name, sizeof name);
             snprintf(detail + strlen(detail), sizeof detail - strlen(detail),
-                "%s%s [%d,%d]-[%d,%d] outside %dx%d",
+                "%s%s [%d,%d]-[%d,%d]%s",
                 detail[0] ? "; " : "", name,
-                (int)a->x1, (int)a->y1, (int)a->x2, (int)a->y2, w, h);
+                (int)a->x1, (int)a->y1, (int)a->x2, (int)a->y2,
+                low ? " label bottom > 776" : " outside");
         }
     }
     for (i = 0; i < n; i++) {
         for (j = i + 1; j < n; j++) {
+            if (obj_is_ancestor(boxes[i].obj, boxes[j].obj)
+                || obj_is_ancestor(boxes[j].obj, boxes[i].obj)) {
+                continue;
+            }
             if (areas_overlap(&boxes[i].a, &boxes[j].a)) {
                 char a0[32], b0[32];
                 box_name(&boxes[i], a0, sizeof a0);
@@ -452,15 +498,30 @@ static void draw_nn(void) { pf_installer_draw_notnow(); }
 static void draw_un(void) { pf_installer_draw_unavailable(); }
 static void draw_dn(void) { pf_installer_draw_done(); }
 
+static long elapsed_us(const struct timespec *a, const struct timespec *b)
+{
+    return (long)(b->tv_sec - a->tv_sec) * 1000000L
+        + (long)(b->tv_nsec - a->tv_nsec) / 1000L;
+}
+
 static int run_one(const char *dir, const char *id, void (*draw)(void))
 {
     char path[512];
     int wr;
+    struct timespec t0, t1;
+    long ms;
     if (ensure(1280, 800) != 0) {
         fprintf(stderr, "display 1280x800 failed\n");
         return -1;
     }
+    clock_gettime(CLOCK_MONOTONIC, &t0);
     draw();
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    ms = elapsed_us(&t0, &t1);
+    printf("build-us %s %ld\n", id, ms);
+    if (strcmp(id, "10-consent-2") == 0) {
+        g_us_consent2 = ms;
+    }
     refresh();
     assert_all(id, 1280, 800);
     wr = snprintf(path, sizeof path, "%s/%s.land.png", dir, id);
@@ -482,11 +543,308 @@ static int rm_walk(const char *path, const struct stat *st, int type, struct FTW
     return 0;
 }
 
+static lv_obj_t *find_label(lv_obj_t *obj, const char *text)
+{
+    uint32_t i, n;
+    if (!obj || lv_obj_is_hidden(obj) || !text) {
+        return NULL;
+    }
+    if (lv_obj_check_type(obj, &lv_label_class)) {
+        const char *t = lv_label_get_text(obj);
+        if (t && strcmp(t, text) == 0) {
+            return obj;
+        }
+    }
+    n = lv_obj_get_child_count(obj);
+    for (i = 0; i < n; i++) {
+        lv_obj_t *f = find_label(lv_obj_get_child(obj, (int32_t)i), text);
+        if (f) {
+            return f;
+        }
+    }
+    return NULL;
+}
+
+static int label_y(const char *text, int *y)
+{
+    lv_obj_t *l = find_label(lv_screen_active(), text);
+    lv_area_t a;
+    if (!l) {
+        return -1;
+    }
+    lv_obj_get_coords(l, &a);
+    *y = (int)a.y1;
+    return 0;
+}
+
+static void expect_y(const char *id, const char *text, int want)
+{
+    int y = -1;
+    char detail[96];
+    int ok;
+    detail[0] = 0;
+    ok = label_y(text, &y) == 0 && y == want;
+    if (!ok) {
+        snprintf(detail, sizeof detail, "%s y %d want %d", text, y, want);
+    }
+    record(id, "place", ok, detail);
+}
+
+static uint32_t bg_rgb(lv_obj_t *obj)
+{
+    return lv_color_to_u32(lv_obj_get_style_bg_color(obj, LV_PART_MAIN)) & 0xFFFFFFu;
+}
+
+static void ptr_read(lv_indev_t *in, lv_indev_data_t *data)
+{
+    (void)in;
+    data->point = g_ptr;
+    data->state = g_ptr_down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+}
+
+static uint32_t fake_tick(void)
+{
+    return g_fake_ms;
+}
+
+static void point_at(lv_obj_t *obj)
+{
+    lv_area_t a;
+    lv_obj_get_coords(obj, &a);
+    g_ptr.x = (a.x1 + a.x2) / 2;
+    g_ptr.y = (a.y1 + a.y2) / 2;
+}
+
+static void ptr_set(int down)
+{
+    g_ptr_down = down;
+    lv_indev_read(g_in);
+}
+
+static int run_modes(int argc, char **argv)
+{
+    if (argc < 2 || strncmp(argv[1], "--run-", 6) != 0) {
+        return -1;
+    }
+    if (strcmp(argv[1], "--run-notnow") == 0) {
+        return pf_installer_run_notnow();
+    }
+    if (strcmp(argv[1], "--run-unavailable") == 0) {
+        return pf_installer_run_unavailable();
+    }
+    if (strcmp(argv[1], "--run-done") == 0) {
+        return pf_installer_run_done();
+    }
+    if (strcmp(argv[1], "--run-progress") == 0) {
+        if (argc < 3) {
+            return 2;
+        }
+        return pf_installer_run_progress(argv[2]);
+    }
+    fprintf(stderr, "unknown %s\n", argv[1]);
+    return 2;
+}
+
+static void draw_err_code(void)
+{
+    pf_installer_draw_error(g_err_code, NULL, NULL, NULL);
+}
+
+static void check_copy_strings(void)
+{
+    int saw_min = 0;
+    int saw_85 = 0;
+    int saw_url = 0;
+    int saw_done = 0;
+    int saw_keep = 0;
+
+    draw_space();
+    refresh();
+    saw_min = find_label(lv_screen_active(), "About 1 min") != NULL;
+    saw_85 = find_label(lv_screen_active(), pf_copy_keep_body) != NULL;
+    record("copy", "verify-time", saw_min, saw_min ? "" : "About 1 min missing");
+    record("copy", "keep-85", saw_85, saw_85 ? "" : "85 minute line missing");
+
+    g_err_code = "E-05";
+    draw_err_code();
+    refresh();
+    saw_url = find_label(lv_screen_active(), pf_copy_error_step2) != NULL
+        && strstr(pf_copy_error_step2, "\ngithub.com/") != NULL;
+    record("copy", "url-break", saw_url, saw_url ? "" : "github.com line break missing");
+
+    draw_dn();
+    refresh();
+    saw_done = find_label(lv_screen_active(), pf_copy_done_body) != NULL;
+    saw_keep = find_label(lv_screen_active(), pf_copy_done_keep) != NULL;
+    record("copy", "done-body", saw_done, saw_done ? "" : "done body missing");
+    record("copy", "done-keep", saw_keep, saw_keep ? "" : "done keep missing");
+}
+
+static void check_consent1_geom(void)
+{
+    lv_obj_t *title;
+    lv_obj_t *body;
+    lv_obj_t *panel;
+    int y = -1;
+    char detail[64];
+
+    pf_installer_draw_consent1("3f9a1c27b0e4", "1900000000", NULL, "OK");
+    refresh();
+    assert_all("consent-1-geom", 1280, 800);
+    expect_y("consent-1-geom", pf_copy_c1_lead, 221);
+    expect_y("consent-1-geom", pf_copy_c1_row0, 334);
+    expect_y("consent-1-geom", "1.9 GB", 375);
+    expect_y("consent-1-geom", pf_copy_c1_row1, 432);
+    expect_y("consent-1-geom", pf_copy_c1_fw_ok, 473);
+    expect_y("consent-1-geom", pf_copy_c1_row2, 530);
+    expect_y("consent-1-geom", "3f9a 1c27 b0e4", 571);
+    title = find_label(lv_screen_active(), pf_copy_c1_priv_title);
+    body = find_label(lv_screen_active(), pf_copy_c1_priv_body);
+    panel = title ? lv_obj_get_parent(title) : NULL;
+    detail[0] = 0;
+    if (!panel || (int)lv_obj_get_height(panel) != 404 || (int)lv_obj_get_y(panel) != 225) {
+        snprintf(detail, sizeof detail, "panel %d,%d h %d",
+            panel ? (int)lv_obj_get_y(panel) : -1,
+            panel ? (int)lv_obj_get_x(panel) : -1,
+            panel ? (int)lv_obj_get_height(panel) : -1);
+        record("consent-1-geom", "panel", 0, detail);
+    } else {
+        record("consent-1-geom", "panel", 1, "");
+    }
+    y = -1;
+    if (title) {
+        lv_area_t a;
+        lv_obj_get_coords(title, &a);
+        y = (int)a.y1;
+    }
+    record("consent-1-geom", "priv-title", y == 261, y == 261 ? "" : "title y");
+    y = -1;
+    if (body) {
+        lv_area_t a;
+        lv_obj_get_coords(body, &a);
+        y = (int)a.y1;
+    }
+    record("consent-1-geom", "priv-body", y == 320, y == 320 ? "" : "body y");
+}
+
+static void check_press_and_settle(void)
+{
+    lv_obj_t *next;
+    lv_obj_t *install;
+    lv_obj_t *notnow;
+    lv_timer_t *tm;
+    uint32_t idle;
+    uint32_t pressed;
+    uint32_t want;
+    char detail[96];
+
+    g_fake_ms = 10000;
+    lv_tick_set_cb(fake_tick);
+    if (!g_in) {
+        g_in = lv_indev_create();
+        lv_indev_set_type(g_in, LV_INDEV_TYPE_POINTER);
+        lv_indev_set_read_cb(g_in, ptr_read);
+        tm = lv_indev_get_read_timer(g_in);
+        if (tm) {
+            lv_timer_pause(tm);
+        }
+    }
+    g_ptr_down = 0;
+    pf_installer_debug_reset();
+    draw_c1();
+    refresh();
+    /* view_load latches wait-until-release. A release clears it so this
+     * press is a new gesture, not the one the screen change dropped. */
+    ptr_set(0);
+    next = find_label(lv_screen_active(), pf_copy_c1_next);
+    next = next ? lv_obj_get_parent(next) : NULL;
+    detail[0] = 0;
+    if (!next) {
+        record("press", "next", 0, "missing");
+        return;
+    }
+    idle = bg_rgb(next);
+    point_at(next);
+    ptr_set(1);
+    pressed = bg_rgb(next);
+    want = pf_theme_color(PF_C_ACCENT_2) & 0xFFFFFFu;
+    if (!lv_obj_has_state(next, LV_STATE_PRESSED) || pressed != want || pressed == idle) {
+        snprintf(detail, sizeof detail, "state %d color %06x want %06x idle %06x",
+            lv_obj_has_state(next, LV_STATE_PRESSED) ? 1 : 0,
+            pressed, want, idle);
+        record("press", "feedback", 0, detail);
+    } else {
+        record("press", "feedback", 1, "");
+    }
+    ptr_set(0);
+    if (pf_installer_debug_next() != 2) {
+        record("press", "next-click", 0, "consent-2 was not requested");
+    } else {
+        record("press", "next-click", 1, "");
+    }
+
+    /* Finger goes down again before consent-2 exists, then the view loads. */
+    pf_installer_debug_reset();
+    point_at(next);
+    g_ptr_down = 1;
+    g_fake_ms = 20000;
+    draw_c2();
+    refresh();
+    ptr_set(1);
+    ptr_set(0);
+    if (pf_installer_debug_decision()[0] != 0 || pf_installer_debug_next() != 0) {
+        snprintf(detail, sizeof detail, "decision %s next %d",
+            pf_installer_debug_decision(), pf_installer_debug_next());
+        record("transition", "drop", 0, detail);
+    } else {
+        record("transition", "drop", 1, "");
+    }
+
+    notnow = find_label(lv_screen_active(), pf_copy_c2_notnow);
+    notnow = notnow ? lv_obj_get_parent(notnow) : NULL;
+    install = find_label(lv_screen_active(), pf_copy_c2_install);
+    install = install ? lv_obj_get_parent(install) : NULL;
+    if (!notnow || !install) {
+        record("settle", "buttons", 0, "missing");
+        return;
+    }
+    pf_installer_debug_reset();
+    g_fake_ms = 20499;
+    point_at(notnow);
+    ptr_set(1);
+    ptr_set(0);
+    point_at(install);
+    ptr_set(1);
+    ptr_set(0);
+    if (pf_installer_debug_decision()[0] != 0 || pf_installer_debug_next() != 0) {
+        record("settle", "early", 0, "press before 500 ms acted");
+    } else {
+        record("settle", "early", 1, "");
+    }
+    pf_installer_debug_reset();
+    g_fake_ms = 20500;
+    point_at(notnow);
+    ptr_set(1);
+    ptr_set(0);
+    if (strcmp(pf_installer_debug_decision(), "notnow") != 0) {
+        snprintf(detail, sizeof detail, "decision %s", pf_installer_debug_decision());
+        record("settle", "late", 0, detail);
+    } else {
+        record("settle", "late", 1, "");
+    }
+}
+
 int main(int argc, char **argv)
 {
     char dirbuf[512];
     const char *dir;
     size_t i;
+    int mode;
+
+    mode = run_modes(argc, argv);
+    if (mode >= 0) {
+        return mode;
+    }
     struct {
         const char *id;
         void (*draw)(void);
@@ -551,6 +909,36 @@ int main(int argc, char **argv)
     refresh();
     assert_all("consent-1-long", 1280, 800);
 
+    check_copy_strings();
+    check_consent1_geom();
+    {
+        int ei;
+        int nerr = pf_copy_error_count();
+        if (nerr < 1) {
+            record("error-codes", "count", 0, "none");
+        }
+        for (ei = 0; ei < nerr; ei++) {
+            char id[32];
+            struct timespec t0, t1;
+            long ms;
+            g_err_code = pf_copy_error_code(ei);
+            snprintf(id, sizeof id, "error-%s", g_err_code[0] ? g_err_code : "empty");
+            clock_gettime(CLOCK_MONOTONIC, &t0);
+            draw_err_code();
+            clock_gettime(CLOCK_MONOTONIC, &t1);
+            ms = elapsed_us(&t0, &t1);
+            if (ms > g_us_error_max) {
+                g_us_error_max = ms;
+            }
+            printf("build-us %s %ld\n", id, ms);
+            refresh();
+            check_bounds(id, 1280, 800);
+        }
+    }
+    check_press_and_settle();
+
+    printf("build-us consent-2 %ld\n", g_us_consent2);
+    printf("build-us error-max %ld\n", g_us_error_max);
     printf("shots dir %s\n", dir);
     printf("assertion summary: hard-pass=%d expected-fail=0 unexpected-pass=0 fail=%d\n",
         g_pass_n, g_hard_fail);

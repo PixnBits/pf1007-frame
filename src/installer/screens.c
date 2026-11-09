@@ -253,8 +253,11 @@ static char g_decision[16];
 static int g_next;
 static int g_unlocked;
 static int g_yes_armed;
+static int g_click_armed;
+static uint32_t g_view_ms;
 static int g_disp_ready;
 static lv_obj_t *g_yes;
+static lv_obj_t *g_pressed_btn;
 static lv_timer_t *g_unlock_timer;
 /* RGB565 drawing is off in lv_conf. XRGB8888 is the supported opaque format. */
 static uint32_t g_qr_px[QR_PX * QR_PX];
@@ -295,11 +298,26 @@ static lv_obj_t *scr_new(void)
     return scr;
 }
 
+/* A finger already down belongs to the screen that is going away. */
+static void drop_queued_input(void)
+{
+    lv_indev_t *in = NULL;
+    while ((in = lv_indev_get_next(in)) != NULL) {
+        lv_indev_reset(in, NULL);
+        lv_indev_wait_release(in);
+    }
+}
+
 static void view_load(lv_obj_t *scr)
 {
+    g_pressed_btn = NULL;
+    g_click_armed = 0;
+    drop_queued_input();
     lv_screen_load_anim(scr, LV_SCR_LOAD_ANIM_NONE, 0, 0, true);
     lv_obj_invalidate(scr);
     lv_refr_now(NULL);
+    drop_queued_input();
+    g_view_ms = lv_tick_get();
 }
 
 static lv_obj_t *box(lv_obj_t *parent, int x, int y, int w, int h)
@@ -413,6 +431,16 @@ static lv_obj_t *btn(lv_obj_t *scr, int kind, const char *text, int x, int y, in
     lv_obj_set_style_border_width(b, border, 0);
     lv_obj_set_style_border_color(b, lv_color_hex(C(PF_C_TEXT_3)), 0);
     lv_obj_set_style_border_side(b, LV_BORDER_SIDE_FULL, 0);
+    if (kind == BTN_PRIMARY) {
+        lv_obj_set_style_bg_color(b, lv_color_hex(C(PF_C_ACCENT_2)), LV_STATE_PRESSED);
+    } else if (kind == BTN_DANGER) {
+        lv_obj_set_style_bg_color(b, lv_color_hex(C(PF_C_HOLD_2)), LV_STATE_PRESSED);
+    } else if (kind != BTN_LOCKED) {
+        lv_obj_set_style_bg_color(b, lv_color_hex(C(PF_C_SURFACE_2)), LV_STATE_PRESSED);
+        lv_obj_set_style_border_width(b, border, LV_STATE_PRESSED);
+        lv_obj_set_style_border_color(b, lv_color_hex(C(PF_C_TEXT_3)), LV_STATE_PRESSED);
+    }
+    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_PRESSED);
     if (kind == BTN_LOCKED) {
         lv_obj_add_state(b, LV_STATE_DISABLED);
         lv_obj_set_clickable(b, false);
@@ -438,22 +466,51 @@ static lv_obj_t *panel(lv_obj_t *scr, int x, int y, int w, int h)
     return p;
 }
 
+/* Paint the press before the loop builds the next screen. */
+static void on_press_feedback(lv_event_t *e)
+{
+    g_pressed_btn = lv_event_get_target(e);
+    lv_refr_now(NULL);
+}
+
+static void flush_press_before_build(void)
+{
+    if (!g_pressed_btn) {
+        return;
+    }
+    lv_obj_add_state(g_pressed_btn, LV_STATE_PRESSED);
+    lv_refr_now(NULL);
+    g_pressed_btn = NULL;
+}
+
 static void on_next(lv_event_t *e)
 {
     (void)e;
     g_next = VIEW_CONSENT2;
 }
 
+static void on_c2_pressed(lv_event_t *e)
+{
+    (void)e;
+    g_click_armed = (lv_tick_elaps(g_view_ms) >= 500) ? 1 : 0;
+}
+
 static void on_install(lv_event_t *e)
 {
     (void)e;
-    g_next = VIEW_CONFIRM;
+    if (g_click_armed) {
+        g_next = VIEW_CONFIRM;
+    }
+    g_click_armed = 0;
 }
 
 static void on_notnow(lv_event_t *e)
 {
     (void)e;
-    memcpy(g_decision, "notnow", 7);
+    if (g_click_armed) {
+        memcpy(g_decision, "notnow", 7);
+    }
+    g_click_armed = 0;
 }
 
 static void on_back(lv_event_t *e)
@@ -464,7 +521,7 @@ static void on_back(lv_event_t *e)
 
 static void on_yes_pressed(lv_event_t *e)
 {
-    (void)e;
+    on_press_feedback(e);
     g_yes_armed = g_unlocked ? 1 : 0;
 }
 
@@ -604,30 +661,10 @@ static void fmt_what(char *dst, size_t n, const char *code)
     }
 }
 
-static int wrap_lines(const char *s, int per)
+static int laid_height(lv_obj_t *lbl)
 {
-    int lines = 1;
-    int col = 0;
-    int i;
-    if (!s || !s[0]) {
-        return 1;
-    }
-    if (per < 8) {
-        per = 8;
-    }
-    for (i = 0; s[i]; i++) {
-        if (s[i] == '\n') {
-            lines++;
-            col = 0;
-            continue;
-        }
-        col++;
-        if (s[i] == ' ' && col >= per) {
-            lines++;
-            col = 0;
-        }
-    }
-    return lines;
+    lv_obj_update_layout(lbl);
+    return (int)lv_obj_get_height(lbl);
 }
 
 void pf_installer_draw_progress(const char *step)
@@ -687,7 +724,7 @@ void pf_installer_draw_progress(const char *step)
         icon_at(row, icon_id, 32, 0, 20, ic);
         para(row, pf_copy_step_label(i), lf, lc, 56, 16, 620, 0);
         t = para(row, ts, tf, tc, 0, 0, LV_SIZE_CONTENT, 0);
-        lv_obj_align(t, LV_ALIGN_RIGHT_MID, -8, 0);
+        lv_obj_align(t, LV_ALIGN_RIGHT_MID, 0, 0);
         rule(row, 0, 71, 1088);
     }
     keep = panel(scr, 96, 588, 1088, 188);
@@ -723,21 +760,26 @@ void pf_installer_draw_error(const char *code, const char *what, const char *why
     shown = (code && code[0]) ? code : "E-00";
     header(scr, pf_copy_error_title, NULL);
     chip(scr, shown);
-    col = box(scr, 96, 220, 770, 560);
+    col = box(scr, 96, 220, 770, 1);
     fmt_what(body, sizeof body, code);
     y = 0;
-    para(col, body, &pf_font_lead, C(PF_C_TEXT), 0, y, 760, 11);
-    y += wrap_lines(body, 40) * 48 + 28;
+    {
+        lv_obj_t *lead = para(col, body, &pf_font_lead, C(PF_C_TEXT), 0, y, 770, 11);
+        y += laid_height(lead) + 28;
+    }
     steps[0] = pf_copy_error_step0;
     steps[1] = pf_copy_error_step1;
     steps[2] = pf_copy_error_step2;
     for (i = 0; i < 3; i++) {
         char num[8];
+        lv_obj_t *step;
+        int gap = (i + 1 < 3) ? 18 : 0;
         snprintf(num, sizeof num, "%d.", i + 1);
         para(col, num, &pf_font_body, C(PF_C_TEXT), 0, y, 36, 0);
-        para(col, steps[i], &pf_font_body, C(PF_C_TEXT), 40, y, 720, 9);
-        y += wrap_lines(steps[i], 38) * 44 + 18;
+        step = para(col, steps[i], &pf_font_body, C(PF_C_TEXT), 40, y, 730, 9);
+        y += laid_height(step) + gap;
     }
+    lv_obj_set_height(col, y);
     qr_at(scr, 914, 249);
     {
         lv_obj_t *cap = para(scr, pf_copy_qr_caption, &pf_font_meta,
@@ -767,7 +809,7 @@ void pf_installer_draw_consent1(const char *sha_short, const char *size_text,
     fmt_sha(sha_b, sizeof sha_b, sha_short);
     fmt_fw(fw_b, sizeof fw_b, fw_status);
     header(scr, pf_copy_c1_title, NULL);
-    left = box(scr, 96, 210, 560, 450);
+    left = box(scr, 96, 217, 560, 450);
     icon_at(left, PF_ICON_CHECK, 32, 0, 4, C(PF_C_OK));
     para(left, pf_copy_c1_lead, &pf_font_lead, C(PF_C_TEXT), 48, 4, 500, 11);
     names[0] = pf_copy_c1_row0;
@@ -776,18 +818,23 @@ void pf_installer_draw_consent1(const char *sha_short, const char *size_text,
     vals[0] = size_b;
     vals[1] = fw_b;
     vals[2] = sha_b;
+    /* Rule y 100 puts the first name at screen y 334. Value sits 41 below. */
     y = 100;
     for (i = 0; i < 3; i++) {
         lv_point_t ts;
         int rh;
+        int text_h;
         lv_text_get_size(&ts, vals[i], &pf_font_body, 0, 6, 520, LV_TEXT_FLAG_NONE);
-        rh = 44 + (int)ts.y + 16;
-        if (rh < 96) {
-            rh = 96;
+        text_h = (int)ts.y;
+        rh = 58 + text_h;
+        if (rh <= 98) {
+            rh = 98;
+        } else {
+            rh += 8;
         }
         rule(left, 0, y, 552);
-        para(left, names[i], &pf_font_meta, C(PF_C_TEXT_2), 0, y + 10, 520, 0);
-        para(left, vals[i], &pf_font_body, C(PF_C_TEXT), 0, y + 44, 520, 6);
+        para(left, names[i], &pf_font_meta, C(PF_C_TEXT_2), 0, y + 17, 520, 0);
+        para(left, vals[i], &pf_font_body, C(PF_C_TEXT), 0, y + 58, 520, 6);
         y += rh;
     }
     rule(left, 0, y, 552);
@@ -795,16 +842,17 @@ void pf_installer_draw_consent1(const char *sha_short, const char *size_text,
     if (box_h < 450) {
         box_h = 450;
     }
-    /* Stay on the 800-tall screen. 210 + 580 ends at 790. */
-    if (box_h > 580) {
-        box_h = 580;
+    /* Stay on the 800-tall screen. 217 + box ends at or above 790. */
+    if (217 + box_h > 790) {
+        box_h = 790 - 217;
     }
     lv_obj_set_height(left, box_h);
-    priv = panel(scr, 696, 225, 488, 430);
-    icon_at(priv, PF_ICON_ALERT, 28, 32, 28, C(PF_C_TEXT));
-    para(priv, pf_copy_c1_priv_title, &pf_font_label, C(PF_C_TEXT), 72, 24, 380, 0);
-    para(priv, pf_copy_c1_priv_body, &pf_font_meta, C(PF_C_TEXT_2), 32, 80, 424, 11);
+    priv = panel(scr, 696, 225, 488, 404);
+    icon_at(priv, PF_ICON_ALERT, 28, 32, 36, C(PF_C_TEXT));
+    para(priv, pf_copy_c1_priv_title, &pf_font_label, C(PF_C_TEXT), 72, 36, 380, 0);
+    para(priv, pf_copy_c1_priv_body, &pf_font_meta, C(PF_C_TEXT_2), 32, 95, 424, 11);
     next = btn(scr, BTN_PRIMARY, pf_copy_c1_next, 904, 680, 280, 96);
+    lv_obj_add_event_cb(next, on_press_feedback, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(next, on_next, LV_EVENT_CLICKED, NULL);
     view_load(scr);
 }
@@ -829,8 +877,12 @@ void pf_installer_draw_consent2(const char *question, const char *risk)
     para(scr, q, &pf_font_lead, C(PF_C_TEXT), 96, 230, 1088, 13);
     para(scr, r, &pf_font_body, C(PF_C_TEXT_2), 96, 430, 1088, 11);
     b = btn(scr, BTN_SECONDARY, pf_copy_c2_install, 96, 680, 280, 96);
+    lv_obj_add_event_cb(b, on_c2_pressed, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(b, on_press_feedback, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(b, on_install, LV_EVENT_CLICKED, NULL);
     b = btn(scr, BTN_SECONDARY, pf_copy_c2_notnow, 904, 680, 280, 96);
+    lv_obj_add_event_cb(b, on_c2_pressed, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(b, on_press_feedback, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(b, on_notnow, LV_EVENT_CLICKED, NULL);
     view_load(scr);
 }
@@ -846,6 +898,7 @@ void pf_installer_draw_confirm(int locked)
     header(scr, pf_copy_confirm_title, NULL);
     para(scr, pf_copy_confirm_body, &pf_font_lead, C(PF_C_TEXT), 96, 230, 1088, 13);
     back = btn(scr, BTN_SECONDARY, pf_copy_confirm_back, 96, 680, 334, 96);
+    lv_obj_add_event_cb(back, on_press_feedback, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(back, on_back, LV_EVENT_CLICKED, NULL);
     yes = btn(scr, locked ? BTN_LOCKED : BTN_DANGER, pf_copy_confirm_yes,
         850, 680, 334, 96);
@@ -859,9 +912,9 @@ static void info_screen(const char *title, const char *code, int with_icon,
     const char *body, const char *extra1, const char *extra2)
 {
     lv_obj_t *scr = scr_new();
+    lv_obj_t *lbl;
     int x = 96;
     int body_w;
-    int lines;
     int y;
 
     header(scr, title, NULL);
@@ -873,16 +926,11 @@ static void info_screen(const char *title, const char *code, int with_icon,
         x = 144;
     }
     body_w = 1184 - x;
-    para(scr, body, &pf_font_lead, C(PF_C_TEXT), x, 226, body_w, 13);
-    lines = wrap_lines(body, body_w / 18);
-    y = 226 + lines * 50 + 36;
-    if (y < 400) {
-        y = 400;
-    }
+    lbl = para(scr, body, &pf_font_lead, C(PF_C_TEXT), x, 226, body_w, 13);
+    y = 226 + laid_height(lbl) + 36;
     if (extra1) {
-        int el = wrap_lines(extra1, 50);
-        para(scr, extra1, &pf_font_body, C(PF_C_TEXT_2), 96, y, 1088, 11);
-        y += el * 46 + 28;
+        lbl = para(scr, extra1, &pf_font_body, C(PF_C_TEXT_2), 96, y, 1088, 11);
+        y += laid_height(lbl) + 28;
     }
     if (extra2) {
         para(scr, extra2, &pf_font_body, C(PF_C_TEXT_2), 96, y, 1088, 11);
@@ -1030,10 +1078,7 @@ int pf_installer_run_done(void)
         return 1;
     }
     pf_installer_draw_done();
-    for (;;) {
-        lv_timer_handler();
-        usleep(33000);
-    }
+    return 0;
 }
 
 int pf_installer_run_notnow(void)
@@ -1042,10 +1087,7 @@ int pf_installer_run_notnow(void)
         return 1;
     }
     pf_installer_draw_notnow();
-    for (;;) {
-        lv_timer_handler();
-        usleep(33000);
-    }
+    return 0;
 }
 
 int pf_installer_run_unavailable(void)
@@ -1054,10 +1096,7 @@ int pf_installer_run_unavailable(void)
         return 1;
     }
     pf_installer_draw_unavailable();
-    for (;;) {
-        lv_timer_handler();
-        usleep(33000);
-    }
+    return 0;
 }
 
 int pf_installer_run_consent(const char *sha_short, const char *size_text,
@@ -1070,7 +1109,9 @@ int pf_installer_run_consent(const char *sha_short, const char *size_text,
     g_decision[0] = 0;
     g_next = 0;
     g_yes_armed = 0;
+    g_click_armed = 0;
     g_yes = NULL;
+    g_pressed_btn = NULL;
     drop_timer();
     pf_installer_draw_consent1(sha_short, size_text, gz_text, fw_status);
     for (;;) {
@@ -1079,6 +1120,7 @@ int pf_installer_run_consent(const char *sha_short, const char *size_text,
         n = g_next;
         if (n) {
             g_next = 0;
+            flush_press_before_build();
             drop_timer();
             g_yes = NULL;
             if (n == VIEW_CONSENT2) {
@@ -1089,11 +1131,31 @@ int pf_installer_run_consent(const char *sha_short, const char *size_text,
             }
         }
         if (g_decision[0]) {
+            flush_press_before_build();
             copy_decision(decision, decision_cap);
             drop_timer();
             return 0;
         }
         usleep(33000);
     }
+}
+
+const char *pf_installer_debug_decision(void)
+{
+    return g_decision;
+}
+
+int pf_installer_debug_next(void)
+{
+    return g_next;
+}
+
+void pf_installer_debug_reset(void)
+{
+    g_decision[0] = 0;
+    g_next = 0;
+    g_click_armed = 0;
+    g_yes_armed = 0;
+    g_pressed_btn = NULL;
 }
 #endif

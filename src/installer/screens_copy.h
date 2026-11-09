@@ -8,6 +8,8 @@ const char *pf_copy_step_time(int i);
 int pf_copy_step_index(const char *key);
 
 /* Unknown codes return the E-00 sentence. *fix_out is NULL when there is none. */
+int pf_copy_error_count(void);
+const char *pf_copy_error_code(int i);
 const char *pf_copy_error_what(const char *code, const char **fix_out);
 
 extern const char pf_copy_progress_title[];

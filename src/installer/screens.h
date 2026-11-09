@@ -40,6 +40,10 @@ void pf_installer_draw_confirm(int locked);
 void pf_installer_draw_notnow(void);
 void pf_installer_draw_unavailable(void);
 void pf_installer_draw_done(void);
+/* Host screenshot tests read the consent loop. The frame loop does not. */
+const char *pf_installer_debug_decision(void);
+int pf_installer_debug_next(void);
+void pf_installer_debug_reset(void);
 #endif
 
 #endif

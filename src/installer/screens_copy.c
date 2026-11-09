@@ -21,7 +21,7 @@ static const char *const k_step_time[] = {
     "Under a minute",
     "About 20 min",
     "About 50 min",
-    "A few minutes",
+    "About 1 min",
     "About 15 min",
 };
 
@@ -60,6 +60,19 @@ static const struct { const char *code; const char *what; const char *fix; } k_e
     { "E-00", "Something unexpected stopped the installer.", NULL },
 };
 
+int pf_copy_error_count(void)
+{
+    return (int)(sizeof k_err / sizeof k_err[0]);
+}
+
+const char *pf_copy_error_code(int i)
+{
+    if (i < 0 || i >= pf_copy_error_count()) {
+        return "";
+    }
+    return k_err[i].code;
+}
+
 const char *pf_copy_error_what(const char *code, const char **fix_out) {
     int i;
     const char *use = code;
@@ -84,7 +97,7 @@ const char pf_copy_progress_title[] = "Backing up your frame";
 
 const char pf_copy_keep_title[] = "Keep it plugged in, with the card in.";
 
-const char pf_copy_keep_body[] = "About 75 minutes in all. You don\u2019t need to touch anything. If the power goes off, turn the frame on again with the card in: it carries on where it stopped.";
+const char pf_copy_keep_body[] = "About 85 minutes in all. You don\u2019t need to touch anything. If the power goes off, turn the frame on again with the card in: it carries on where it stopped.";
 
 const char pf_copy_keep_body_extract[] = "Almost done. You don\u2019t need to touch anything. The frame may restart once by itself; that\u2019s normal. If the power goes off, turn it on again with the card in.";
 
@@ -100,7 +113,7 @@ const char pf_copy_error_step0[] = "Hold the power button until the screen goes 
 
 const char pf_copy_error_step1[] = "On a computer, open the card\u2019s PFREPORT drive and copy the file pf1007-report.txt.";
 
-const char pf_copy_error_step2[] = "Report the problem at github.com/PixnBits/pf1007-frame/issues and attach only that file, never the backup: it can contain Wi-Fi passwords.";
+const char pf_copy_error_step2[] = "Report the problem at\ngithub.com/PixnBits/pf1007-frame/issues and attach only that file, never the backup: it can contain Wi-Fi passwords.";
 
 const char pf_copy_qr_caption[] = "Scan to report";
 
@@ -154,9 +167,9 @@ const char pf_copy_unavail_next[] = "Hold the power button until the screen goes
 
 const char pf_copy_done_title[] = "PF1007 is installed";
 
-const char pf_copy_done_body[] = "The frame is ready. The backup of its original software stays on this card.";
+const char pf_copy_done_body[] = "Before you use it, turn the frame off and take out the card.";
 
 const char pf_copy_done_next[] = "Hold the power button until the screen goes dark, take out the card, then turn the frame on.";
 
-const char pf_copy_done_keep[] = "Keep the card somewhere safe: it can bring the original software back.";
+const char pf_copy_done_keep[] = "Keep the card somewhere safe: it holds the backup and can bring the original software back.";
 
