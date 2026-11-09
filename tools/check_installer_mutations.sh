@@ -1,0 +1,716 @@
+#!/bin/sh
+# Behavioural mutations for first-boot installer guards. Docker-free.
+set -eu
+ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+survived=0
+
+report() {
+    printf '%s | %s | %s\n' "$1" "$2" "$3"
+    if [ "$3" != caught ]; then
+        survived=1
+    fi
+}
+
+run_one() {
+    mutation=$1
+    work=$2
+    script=$3
+    set +e
+    out=$(PF_INSTALLER_ROOT="$work/image/installer" \
+        "$work/tests/installer/$script" 2>&1)
+    rc=$?
+    set -e
+    if [ "$rc" -ne 0 ]; then
+        report "$mutation" "$script" caught
+    else
+        report "$mutation" "$script" survived
+        printf '%s\n' "$out" >&2
+    fi
+    rm -rf "$work"
+}
+
+copy_tree() {
+    work=$(mktemp -d)
+    mkdir -p "$work/image" "$work/tests" "$work/tools" "$work/src"
+    cp -a "$ROOT/image/installer" "$work/image/installer"
+    cp -a "$ROOT/tests/installer" "$work/tests/installer"
+    cp -a "$ROOT/tests/fw" "$work/tests/fw"
+    cp -a "$ROOT/tools/fw" "$work/tools/fw"
+    cp -a "$ROOT/src/installer" "$work/src/installer"
+    ln -s "$ROOT/image" "$work/image-src"
+    # Tests need ROOT to be the copy for installer scripts, but make/fwtool from original.
+    # Point ROOT in copied tests by writing a wrapper? tests compute ROOT from script path.
+    # Copied tests/installer/*.sh will set ROOT to $work.
+    mkdir -p "$work/image/firmware" "$work/image/kernel" \
+        "$work/image/boot" "$work/image/initramfs" \
+        "$work/docs" "$work/.github/ISSUE_TEMPLATE"
+    cp "$ROOT/image/boot/boot.cmd" "$work/image/boot/boot.cmd"
+    cp "$ROOT/image/initramfs/init" "$work/image/initramfs/init"
+    cp "$ROOT/image/initramfs/gen.sh" "$work/image/initramfs/gen.sh"
+    cp "$ROOT/image/initramfs/pack.sh" "$work/image/initramfs/pack.sh"
+    cp "$ROOT/image/initramfs/list.txt.in" "$work/image/initramfs/list.txt.in"
+    cp "$ROOT/image/common.sh" "$work/image/common.sh"
+    cp "$ROOT/image/gates.sh" "$work/image/gates.sh"
+    ln -s "$ROOT/docker" "$work/docker"
+    cp "$ROOT/docs/FIRST-BOOT.md" "$work/docs/FIRST-BOOT.md"
+    cp "$ROOT/.github/ISSUE_TEMPLATE/install-failure.yml" \
+        "$work/.github/ISSUE_TEMPLATE/install-failure.yml"
+    cp "$ROOT/.github/ISSUE_TEMPLATE/config.yml" \
+        "$work/.github/ISSUE_TEMPLATE/config.yml"
+    cp "$ROOT/image/firmware.sha256" "$work/image/firmware.sha256"
+    cp -a "$ROOT/Makefile" "$work/Makefile"
+    mkdir -p "$work/out"
+    ln -s "$ROOT/out/host" "$work/out/host"
+    ln -s "$ROOT/out/bin" "$work/out/bin"
+    printf '%s\n' "$work"
+}
+
+printf '%s\n' 'mutation | failing test name(s) | result'
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: test-refuse-block$/,/# mutation-anchor: test-refuse-block-end$/c\
+pf_refuse_node() { return 0; }' \
+    "$work/image/installer/lib/common.sh"
+run_one test-refuse-block "$work" test_layout.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: real-compatible$/,/# mutation-anchor: real-compatible-end$/s/return 1/return 0/' \
+    "$work/image/installer/lib/identify.sh"
+run_one real-compatible "$work" test_errors.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: emmc-ro-gate$/,/# mutation-anchor: emmc-ro-gate-end$/c\
+pf_gate_ro() { return 0; }' \
+    "$work/image/installer/lib/identify.sh"
+run_one emmc-ro-gate "$work" test_errors.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: layout-preconditions$/,/# mutation-anchor: layout-preconditions-end$/c\
+pf_layout_ok_release() { return 0; }' \
+    "$work/image/installer/lib/layout.sh"
+run_one layout-preconditions "$work" test_layout.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: p124-unchanged$/,/# mutation-anchor: p124-unchanged-end$/c\
+pf_mbr_fixed_fields() { printf skip; }' \
+    "$work/image/installer/lib/layout.sh"
+run_one p124-unchanged "$work" test_mbr_guard.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: marker-sha$/,/# mutation-anchor: marker-sha-end$/c\
+pf_marker_verify_backup() { return 0; }\
+pf_marker_verify_firmware() { return 0; }\
+pf_marker_write() { cat > "$(pf_marker_dir)/$1"; }' \
+    "$work/image/installer/lib/markers.sh"
+run_one marker-sha "$work" test_resume.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: pass-hash$/,/# mutation-anchor: pass-hash-end$/c\
+pf_verify_backup() { return 0; }' \
+    "$work/image/installer/lib/verify.sh"
+run_one pass-hash "$work" test_errors.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: space-check$/,/# mutation-anchor: space-check-end$/c\
+pf_space_check() { return 0; }' \
+    "$work/image/installer/lib/space.sh"
+run_one space-check "$work" test_errors.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: space-free-fallback$/,/# mutation-anchor: space-free-fallback-end$/c\
+    PF_BACKUP_FREE=${PF_SD_FREE_BYTES:-$PF_BACKUP_FREE}' \
+    "$work/image/installer/lib/space.sh"
+run_one space-free-fallback "$work" test_space_hw.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: sanitizer-patterns$/,/# mutation-anchor: sanitizer-patterns-end$/c\
+pf_sanitize_line() { printf "%s\\n" "$1"; }' \
+    "$work/image/installer/lib/sanitize.sh"
+run_one sanitizer-patterns "$work" test_sanitize.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: no-wifi-runtime$/,/# mutation-anchor: no-wifi-runtime-end$/c\
+pf_wifi_never() { insmod aic8800_fdrv.ko; wpa_supplicant; }' \
+    "$work/image/installer/pf-firstboot.sh"
+run_one no-wifi "$work" test_no_wifi.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: unknown-hash-continue$/,/# mutation-anchor: unknown-hash-continue-end$/c\
+pf_extract() { echo "unknown firmware hash" >&2; exit 1; }' \
+    "$work/image/installer/lib/extract.sh"
+run_one unknown-hash-continue "$work" test_unknown_hash.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: install-stub-write$/,/# mutation-anchor: install-stub-write-end$/c\
+target_apply() { printf written > "${PF_EMMC_DEV:-/tmp/emmc}"; return 0; }' \
+    "$work/image/installer/targets/install.sh"
+run_one install-stub-write "$work" test_resume.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: sysfs-path$/,/# mutation-anchor: sysfs-path-end$/c\
+pf_identify() { PF_SD_DEV=$PF_SD_NODE; PF_EMMC_DEV=$PF_EMMC_NODE; PF_BOOT0_DEV=$PF_BOOT0_NODE; PF_BOOT1_DEV=$PF_BOOT1_NODE; PF_SD_NAME=mmcblk0; PF_EMMC_NAME=mmcblk2; }' \
+    "$work/image/installer/lib/identify.sh"
+run_one sysfs-path "$work" test_errors.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: real-fwtool-reg$/,/# mutation-anchor: real-fwtool-reg-end$/c\
+pf_extract_real_mount() {\
+    pf_fwtool mbr "$PF_EMMC_DEV" > "$PF_WORK/mbr.txt" || return 1\
+}' \
+    "$work/image/installer/lib/extract.sh"
+run_one real-fwtool-reg "$work" test_real_extract_fwtool_reg.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: boot-cmd-firstboot$/,/# mutation-anchor: boot-cmd-firstboot-end$/c\
+if load ${devtype} ${devnum}:${distro_bootpart} 0x45000000 /firstboot/.present; then\
+  if load ${devtype} ${devnum}:${distro_bootpart} 0x45000000 /firstboot/firmware.done; then\
+    load ${devtype} ${devnum}:${distro_bootpart} 0x43000000 /sun8i-a33-pf1007-blindAM.dtb\
+    setenv bootargs loglevel=4 rdinit=/init clk_ignore_unused pd_ignore_unused regulator_ignore_unused panic=5 pf_bl0=1 pf_stay pf_firstboot=auto\
+  else\
+    load ${devtype} ${devnum}:${distro_bootpart} 0x43000000 /sun8i-a33-pf1007-installer-ro.dtb\
+    setenv bootargs loglevel=4 rdinit=/init clk_ignore_unused pd_ignore_unused regulator_ignore_unused panic=5 pf_bl0=1 pf_stay pf_firstboot=auto\
+  fi\
+else\
+  load ${devtype} ${devnum}:${distro_bootpart} 0x43000000 /sun8i-a33-pf1007-blindAM.dtb\
+  setenv bootargs loglevel=4 rdinit=/init clk_ignore_unused pd_ignore_unused regulator_ignore_unused panic=5 pf_bl0=1 pf_stay pf_standalone\
+fi' \
+    "$work/image/boot/boot.cmd"
+run_one boot-cmd-firstboot "$work" test_boot_cmd_firstboot.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: init-firstboot-token$/,/# mutation-anchor: init-firstboot-token-end$/c\
+pf_cmdline_has_firstboot() { printf "%s\\n" "$1" | grep -q pf_firstboot=; }' \
+    "$work/image/installer/lib/cmdline.sh"
+run_one init-firstboot-token "$work" test_init_firstboot_token.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: refuse-prod-whitelist$/,/# mutation-anchor: refuse-prod-whitelist-end$/c\
+    :' \
+    "$work/image/installer/lib/common.sh"
+run_one refuse-prod-whitelist "$work" test_layout.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: backup-never-upload$/,/# mutation-anchor: backup-never-upload-end$/c\
+        :' \
+    "$work/image/installer/lib/report.sh"
+run_one backup-never-upload "$work" test_issue_form.sh
+
+work=$(copy_tree)
+sed -i 's/PF_LABEL_ID_LE=7100f150/PF_LABEL_ID_LE=71f10050/' \
+    "$work/image/installer/lib/mbr-layout.env"
+run_one label-id "$work" test_layout_mbr_match.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: p3-resume-no-mkfs$/,/# mutation-anchor: p3-resume-no-mkfs-end$/c\
+            if [ ! -d "${PF_P3:-/backup}" ]; then\
+                pf_mkfs_p3\
+            fi\
+            mkdir -p "${PF_P3:-/backup}"\
+            if ! pf_is_test; then\
+                mkdir -p /backup\
+                mount -o rw "${PF_SD_DEV}p3" /backup 2>/dev/null || true\
+                PF_P3=/backup\
+                export PF_P3\
+            fi' \
+    "$work/image/installer/lib/layout.sh"
+run_one p3-resume-no-mkfs "$work" test_p3_resume.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: boot-block-backup$/,/# mutation-anchor: boot-block-backup-end$/c\
+pf_readable_backup_src() { [ -f "$1" ]; }' \
+    "$work/image/installer/lib/backup.sh"
+run_one boot-block-backup "$work" test_boot_block_backup.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: exit-trap$/,/# mutation-anchor: exit-trap-end$/c\
+# trap removed' \
+    "$work/image/installer/pf-firstboot.sh"
+run_one exit-trap "$work" test_exit_trap.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: emmc-target-allowlist$/,/# mutation-anchor: emmc-target-allowlist-end$/c\
+PF_TARGET_NAME=${PF_EMMC_TARGET:-install}\
+if [ -f "$PF_TGT/${PF_TARGET_NAME}.sh" ]; then\
+    . "$PF_TGT/${PF_TARGET_NAME}.sh"\
+else\
+    . "$PF_TGT/install.sh"\
+fi' \
+    "$work/image/installer/pf-firstboot.sh"
+run_one emmc-target-allowlist "$work" test_emmc_target.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: dd-ro-numeric$/,/# mutation-anchor: dd-ro-numeric-end$/c\
+    :' \
+    "$work/image/installer/lib/extract.sh"
+run_one dd-ro-numeric "$work" test_dd_ro.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: extract-from-backup$/,/# mutation-anchor: extract-from-backup-end$/c\
+    pf_extract_real_mount "$_dest"' \
+    "$work/image/installer/lib/extract.sh"
+run_one extract-from-backup "$work" test_extract_from_backup.sh
+
+work=$(copy_tree)
+# r3 feed: open, write k, close. The budget test must reject it.
+sed -i '/# mutation-anchor: wdt-feed-held$/,/# mutation-anchor: wdt-feed-held-end$/c\
+pf_wdt_feed() { printf k > "${PF_WATCHDOG:-/dev/watchdog}"; }' \
+    "$work/image/installer/lib/wdt.sh"
+run_one wdt-feed-held "$work" test_wdt_budget.sh
+
+work=$(copy_tree)
+# Ignore required p1/p2 mount errors and publish RAM paths anyway.
+sed -i '/# mutation-anchor: required-mount$/,/# mutation-anchor: required-mount-end$/c\
+        mkdir -p /boot /data\
+        pf_mount_logged p1-mount "${PF_SD_DEV}p1" /boot -o rw || true\
+        pf_mount_logged p2-mount "${PF_SD_DEV}p2" /data -o rw || true\
+        PF_P1=/boot\
+        PF_P2=/data\
+        PF_FIRMWARE_DEST=/boot/firmware\
+        PF_LOG=/data/log/firstboot.log\
+        PF_SCREEN=/tmp/pf-screen.txt\
+        mkdir -p /data/log /boot/firstboot\
+        export PF_P1 PF_P2 PF_FIRMWARE_DEST PF_LOG PF_SCREEN' \
+    "$work/image/installer/lib/identify.sh"
+run_one required-mount "$work" test_mount_required.sh
+
+work=$(copy_tree)
+# Old unbounded copy: no driver allowlist and no redaction.
+sed -i '/# mutation-anchor: dmesg-select$/,/# mutation-anchor: dmesg-select-end$/c\
+pf_dmesg_select() { cat; }\
+pf_dmesg_emit() {\
+    if [ -n "${PF_DMESG:-}" ] && [ -f "$PF_DMESG" ]; then\
+        cat "$PF_DMESG"\
+        return 0\
+    fi\
+    if command -v dmesg >/dev/null 2>&1; then\
+        dmesg 2>/dev/null || true\
+    fi\
+}' \
+    "$work/image/installer/lib/sanitize.sh"
+run_one dmesg-select "$work" test_diag_channels.sh
+
+work=$(copy_tree)
+# Pass bytes through unchanged so shell read sees them before normalization.
+sed -i '/# mutation-anchor: diag-byte-norm$/,/# mutation-anchor: diag-byte-norm-end$/c\
+pf_norm_stream() { cat; }' \
+    "$work/image/installer/lib/sanitize.sh"
+run_one diag-byte-norm "$work" test_diag_channels.sh
+
+work=$(copy_tree)
+# Previous quote mask: no escapes, no unterminated values, no mixed closers.
+sed -i '/# mutation-anchor: diag-quote-mask$/,/# mutation-anchor: diag-quote-mask-end$/c\
+pf_mask_quoted() { sed -r -e '\''s/([[:alnum:]_.-]+)[[:space:]]*[=:][[:space:]]*"[^"]*"/\\1=[quoted]/g'\'' -e "s/([[:alnum:]_.-]+)[[:space:]]*[=:][[:space:]]*'\''[^'\'']*'\''/\\1=[quoted]/g"; }' \
+    "$work/image/installer/lib/sanitize.sh"
+run_one diag-quote-mask "$work" test_diag_channels.sh
+
+work=$(copy_tree)
+# Raw readlink of ../.. does not name the controller.
+sed -i '/# mutation-anchor: sysfs-canon$/,/# mutation-anchor: sysfs-canon-end$/c\
+pf_sysfs_target() { readlink "$1" 2>/dev/null || true; }' \
+    "$work/image/installer/lib/common.sh"
+run_one sysfs-canon "$work" test_sysfs_canon.sh
+
+work=$(copy_tree)
+# Skip the early SD p4 mount. The failure report stays off the card.
+sed -i '/# mutation-anchor: report-first$/,/# mutation-anchor: report-first-end$/c\
+    :' \
+    "$work/image/installer/lib/identify.sh"
+run_one report-first "$work" test_report_persist.sh
+
+work=$(copy_tree)
+# Blank sizes and a blank dmesg section.
+sed -i '/# mutation-anchor: report-fields$/,/# mutation-anchor: report-fields-end$/c\
+        printf '\''emmc_size=%s\n'\'' "${PF_EMMC_BYTES:-}"\
+        printf '\''emmc_name=%s\n'\'' "${PF_EMMC_MANUF:-unknown}"\
+        printf '\''sd_size=%s\n'\'' "${PF_SD_BYTES:-}"\
+        if [ -f "$PF_WORK/fw-check.out" ]; then\
+            printf '\''firmware:\n'\''\
+            cat "$PF_WORK/fw-check.out"\
+        fi\
+        printf '\''firmware_status=%s\n'\'' "${PF_FW_STATUS:-}"\
+        if [ -n "${PF_LOG:-}" ] && [ -f "$PF_LOG" ]; then\
+            printf '\''log:\n'\''\
+            cat "$PF_LOG"\
+        fi\
+        printf '\''dmesg:\n'\''\
+        if command -v pf_dmesg_emit >/dev/null 2>&1; then\
+            pf_dmesg_emit || true\
+        fi' \
+    "$work/image/installer/lib/report.sh"
+run_one report-fields "$work" test_diag_mmc_shape.sh
+
+work=$(copy_tree)
+# Every normalized line spends the 160, so early noise hides mmc lines.
+sed -i '/# mutation-anchor: diag-scan-budget$/,/# mutation-anchor: diag-scan-budget-end$/c\
+pf_dmesg_filter() {\
+    _scan=0\
+    _keep=0\
+    while IFS= read -r _line || [ -n "$_line" ]; do\
+        _scan=$((_scan + 1))\
+        if [ "$_scan" -gt 160 ]; then\
+            break\
+        fi\
+        if [ "${#_line}" -gt 240 ]; then\
+            _line=$(printf '\''%s'\'' "$_line" | head -c 240)\
+        fi\
+        if pf_dmesg_line_allowed "$_line"; then\
+            pf_sanitize_line "$_line"\
+            _keep=$((_keep + 1))\
+            if [ "$_keep" -ge 32 ]; then\
+                break\
+            fi\
+        fi\
+    done\
+}' \
+    "$work/image/installer/lib/sanitize.sh"
+run_one diag-scan-budget "$work" test_diag_mmc_shape.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: diag-addr-mask$/,/# mutation-anchor: diag-addr-mask-end$/c\
+        :' \
+    "$work/image/installer/lib/sanitize.sh"
+run_one diag-addr-mask "$work" test_diag_mmc_shape.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: layout-config$/,/# mutation-anchor: layout-config-end$/c\
+pf_layout_require_config() { return 0; }' \
+    "$work/image/installer/lib/layout.sh"
+run_one layout-config "$work" test_layout_config.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: disk-bytes$/,/# mutation-anchor: disk-bytes-end$/c\
+    PF_EMMC_BYTES=$(wc -c < "$PF_EMMC_DEV" | tr -d '\'' '\'')\
+    PF_SD_BYTES=$(wc -c < "$PF_SD_DEV" | tr -d '\'' '\'')\
+    export PF_EMMC_BYTES PF_SD_BYTES' \
+    "$work/image/installer/pf-firstboot.sh"
+run_one disk-bytes "$work" test_disk_bytes.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: block-bytes-meta$/,/# mutation-anchor: block-bytes-meta-end$/c\
+pf_block_bytes_meta() { wc -c < "$2"; }' \
+    "$work/image/installer/lib/common.sh"
+run_one block-bytes-meta "$work" test_disk_bytes.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: layout-env-cpio$/,/# mutation-anchor: layout-env-cpio-end$/c\
+image_assert_layout_env_cpio() { return 0; }' \
+    "$work/image/gates.sh"
+run_one layout-env-cpio "$work" test_layout_env_cpio.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: pack-layout-env$/,/# mutation-anchor: pack-layout-env-end$/c\
+    :' \
+    "$work/image/initramfs/pack.sh"
+run_one pack-layout-env "$work" test_layout_env_cpio.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: pid1-reboot-trap$/,/# mutation-anchor: pid1-reboot-trap-end$/d' \
+    "$work/image/initramfs/gen.sh"
+run_one pid1-reboot-trap "$work" test_dev_reboot.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: dev-reboot-rewrite$/,/# mutation-anchor: dev-reboot-rewrite-end$/c\
+    :' \
+    "$work/image/initramfs/gen.sh"
+run_one dev-reboot-rewrite "$work" test_dev_reboot.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: mount-timing$/,/# mutation-anchor: mount-timing-end$/c\
+    if [ -e "$_spec" ]; then\
+        pf_id_log "$_tag" node=present\
+    else\
+        pf_id_log "$_tag" node=missing\
+    fi\
+    _rc=0\
+    _err=$(timeout 20 mount "$@" "$_spec" "$_ml_mp" 2>&1) || _rc=$?' \
+    "$work/image/installer/lib/identify.sh"
+run_one mount-timing "$work" test_mount_timing.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: resolve-elapsed$/,/# mutation-anchor: resolve-elapsed-end$/c\
+pf_resolve_elapsed_note() { _elog=; }' \
+    "$work/image/installer/lib/identify.sh"
+run_one resolve-elapsed "$work" test_mount_timing.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: sd-sectors-derive$/,/# mutation-anchor: sd-sectors-derive-end$/c\
+pf_sd_sectors() { printf "%s\\n" "${PF_SD_SECTORS:?}"; }' \
+    "$work/image/installer/lib/layout.sh"
+run_one sd-sectors-derive "$work" test_sd_sectors.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: addp3-call$/,/# mutation-anchor: addp3-call-end$/c\
+pf_add_p3_kernel() { blockdev --rereadpt "$PF_SD_DEV" 2>/dev/null || true; return 0; }' \
+    "$work/image/installer/lib/layout.sh"
+run_one addp3-call "$work" test_p3_node.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: p3-node-wait$/,/# mutation-anchor: p3-node-wait-end$/c\
+pf_wait_p3_node() { return 0; }' \
+    "$work/image/installer/lib/layout.sh"
+run_one p3-node-wait "$work" test_p3_node.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: p3-node-mknod$/,/# mutation-anchor: p3-node-mknod-end$/c\
+pf_mknod_p3_from_sysfs() { _root=$(pf_dev_root); : > "$_root/${1}p3"; return 0; }' \
+    "$work/image/installer/lib/layout.sh"
+run_one p3-node-mknod "$work" test_p3_node.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: p3-node-e17$/,/# mutation-anchor: p3-node-e17-end$/c\
+pf_ensure_p3_node() { return 0; }' \
+    "$work/image/installer/lib/layout.sh"
+run_one p3-node-e17 "$work" test_p3_node.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: p3-resume-empty-mkfs$/,/# mutation-anchor: p3-resume-empty-mkfs-end$/c\
+            :' \
+    "$work/image/installer/lib/layout.sh"
+run_one p3-resume-empty-mkfs "$work" test_p3_resume.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: addp3-cpio$/,/# mutation-anchor: addp3-cpio-end$/c\
+image_assert_addp3_cpio() { return 0; }' \
+    "$work/image/gates.sh"
+run_one addp3-cpio "$work" test_addp3_cpio.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: pack-addp3$/,/# mutation-anchor: pack-addp3-end$/c\
+    :' \
+    "$work/image/initramfs/pack.sh"
+run_one pack-addp3 "$work" test_addp3_cpio.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: debugfs-cpio$/,/# mutation-anchor: debugfs-cpio-end$/c\
+image_assert_debugfs_cpio() { return 0; }' \
+    "$work/image/gates.sh"
+run_one debugfs-cpio "$work" test_debugfs_cpio.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: pack-debugfs$/,/# mutation-anchor: pack-debugfs-end$/c\
+    :' \
+    "$work/image/initramfs/pack.sh"
+run_one pack-debugfs "$work" test_debugfs_cpio.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: extract-work-img$/,/# mutation-anchor: extract-work-img-end$/c\
+                gzip -dc "$_src" > "$_work_img"\
+                pf_extract_from_image "$_work_img" "$_dest"\
+                if [ "$_work_img" = "$PF_P3/emmc-user.img" ]; then\
+                    rm -f "$_work_img"\
+                fi' \
+    "$work/image/installer/lib/extract.sh"
+run_one extract-work-img "$work" test_extract_cleanup.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: mbr-guard-crumb$/,/# mutation-anchor: mbr-guard-crumb-end$/c\
+    :' \
+    "$work/image/installer/lib/layout.sh"
+run_one mbr-guard-crumb "$work" test_sd_sectors.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: mbr-p3-exact$/,/# mutation-anchor: mbr-p3-exact-end$/c\
+pf_p3_entry_exact() { return 0; }' \
+    "$work/image/installer/lib/layout.sh"
+run_one mbr-p3-exact "$work" test_mbr_guard.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: p3-geometry$/,/# mutation-anchor: p3-geometry-end$/c\
+    :' \
+    "$work/image/installer/lib/layout.sh"
+run_one p3-geometry "$work" test_mbr_guard.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: p3-write-crumb$/,/# mutation-anchor: p3-write-crumb-end$/c\
+    :' \
+    "$work/image/installer/lib/layout.sh"
+run_one p3-write-crumb "$work" test_sd_sectors.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: mkfs-crumb$/,/# mutation-anchor: mkfs-crumb-end$/c\
+    :' \
+    "$work/image/installer/lib/layout.sh"
+run_one mkfs-crumb "$work" test_sd_sectors.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: mkfs-argv$/,/# mutation-anchor: mkfs-argv-end$/c\
+    printf '\''%s\\n'\'' -t ext4 -F -b 4096 -L PFBACKUP' \
+    "$work/image/installer/lib/layout.sh"
+run_one mkfs-argv "$work" test_mkfs_format.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: mkfs-e18$/,/# mutation-anchor: mkfs-e18-end$/c\
+    pf_die E-07 "SD write error or card full" "the backup partition could not be formatted"' \
+    "$work/image/installer/lib/layout.sh"
+run_one mkfs-e18 "$work" test_mkfs_format.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: mkfs-magic$/,/# mutation-anchor: mkfs-magic-end$/c\
+pf_backup_magic_ok() { return 0; }' \
+    "$work/image/installer/lib/layout.sh"
+run_one mkfs-magic "$work" test_mkfs_format.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: mkfs-label$/,/# mutation-anchor: mkfs-label-end$/c\
+pf_backup_label_ok() { return 0; }' \
+    "$work/image/installer/lib/layout.sh"
+run_one mkfs-label "$work" test_mkfs_format.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: p3-mount-ext2$/,/# mutation-anchor: p3-mount-ext2-end$/c\
+    if ! mount -o rw "${PF_SD_DEV}p3" "$_mp"; then\
+        pf_die E-07 "SD write error or card full" "the backup partition could not be mounted"\
+    fi' \
+    "$work/image/installer/lib/layout.sh"
+run_one p3-mount-ext2 "$work" test_p3_resume_hw.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: report-prep-crumb$/,/# mutation-anchor: report-prep-crumb-end$/c\
+    :' \
+    "$work/image/installer/lib/identify.sh"
+run_one report-prep-crumb "$work" test_mount_timing.sh
+
+work=$(copy_tree)
+sed -i 's/realpath(path, link) == NULL/readlink(path, link, sizeof(link) - 1) < 0/' "$work/tools/fw/addp3.c"
+run_one addp3-realpath "$work" test_addp3.sh
+
+work=$(copy_tree)
+sed -i '/mutation-anchor: addp3-pno/,/mutation-anchor: addp3-pno-end/c\
+    part.pno = 1;' \
+    "$work/tools/fw/addp3.c"
+run_one addp3-pno "$work" test_addp3.sh
+
+work=$(copy_tree)
+sed -i '/mutation-anchor: addp3-whole-disk/,/mutation-anchor: addp3-whole-disk-end/c\
+    (void)base; return 1;' \
+    "$work/tools/fw/addp3.c"
+run_one addp3-whole-disk "$work" test_addp3.sh
+
+work=$(copy_tree)
+sed -i '/mutation-anchor: addp3-type-sd/,/mutation-anchor: addp3-type-sd-end/c\
+    ;' \
+    "$work/tools/fw/addp3.c"
+run_one addp3-type-sd "$work" test_addp3.sh
+
+work=$(copy_tree)
+sed -i '/mutation-anchor: addp3-ctl-sd/,/mutation-anchor: addp3-ctl-sd-end/c\
+    return 1;' \
+    "$work/tools/fw/addp3.c"
+run_one addp3-ctl-sd "$work" test_addp3.sh
+
+work=$(copy_tree)
+sed -i '/mutation-anchor: addp3-ctl-emmc/,/mutation-anchor: addp3-ctl-emmc-end/c\
+    ;' \
+    "$work/tools/fw/addp3.c"
+run_one addp3-ctl-emmc "$work" test_addp3.sh
+
+work=$(copy_tree)
+sed -i '/mutation-anchor: addp3-dt/,/mutation-anchor: addp3-dt-end/c\
+    return 1;' \
+    "$work/tools/fw/addp3.c"
+run_one addp3-dt "$work" test_addp3.sh
+
+work=$(copy_tree)
+sed -i '/mutation-anchor: addp3-blk/,/mutation-anchor: addp3-blk-end/c\
+    ;' \
+    "$work/tools/fw/addp3.c"
+run_one addp3-blk "$work" test_addp3.sh
+
+work=$(copy_tree)
+sed -i '/mutation-anchor: addp3-mbr-type/,/mutation-anchor: addp3-mbr-type-end/c\
+    ;' \
+    "$work/tools/fw/addp3.c"
+run_one addp3-mbr-type "$work" test_addp3.sh
+
+work=$(copy_tree)
+sed -i '/mutation-anchor: addp3-mbr-start/,/mutation-anchor: addp3-mbr-start-end/c\
+    ;' \
+    "$work/tools/fw/addp3.c"
+run_one addp3-mbr-start "$work" test_addp3.sh
+
+work=$(copy_tree)
+sed -i '/mutation-anchor: addp3-ioctl-add/,/mutation-anchor: addp3-ioctl-add-end/c\
+    arg.op = 2;' \
+    "$work/tools/fw/addp3.c"
+run_one addp3-ioctl-add "$work" test_addp3.sh
+
+work=$(copy_tree)
+sed -i '/mutation-anchor: addp3-resolve-match/,/mutation-anchor: addp3-resolve-match-end/c\
+    ;' \
+    "$work/tools/fw/addp3.c"
+run_one addp3-resolve-match "$work" test_addp3.sh
+
+work=$(copy_tree)
+sed -i '/mutation-anchor: addp3-resolve-one/,/mutation-anchor: addp3-resolve-one-end/c\
+    if (hits == 0) { return -1; }' \
+    "$work/tools/fw/addp3.c"
+run_one addp3-resolve-one "$work" test_addp3.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: emmc-egon-block$/,/# mutation-anchor: emmc-egon-block-end$/c\
+pf_emmc_has_egon() {\
+    _img=$1\
+    if [ ! -f "$_img" ]; then\
+        return 1\
+    fi\
+    _magic=$(dd if="$_img" bs=1 skip=4 count=8 2>/dev/null || true)\
+    if [ "$_magic" = "eGON.BT0" ]; then\
+        return 0\
+    fi\
+    _magic=$(dd if="$_img" bs=1 skip=8196 count=8 2>/dev/null || true)\
+    if [ "$_magic" = "eGON.BT0" ]; then\
+        return 0\
+    fi\
+    return 1\
+}' \
+    "$work/image/installer/lib/identify.sh"
+run_one emmc-egon-block "$work" test_emmc_stock_block.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: emmc-mbr-exact$/,/# mutation-anchor: emmc-mbr-exact-end$/c\
+    _mbr=$(dd if="$PF_EMMC_DEV" bs=1 skip=510 count=2 2>/dev/null | od -An -tx1)\
+    case "$_mbr" in\
+        *55*aa*|*55*AA*) ;;\
+        *) return 1 ;;\
+    esac' \
+    "$work/image/installer/lib/identify.sh"
+run_one emmc-mbr-exact "$work" test_emmc_stock_block.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: backup-src-block-gate$/,/# mutation-anchor: backup-src-block-gate-end$/c\
+        return 1' \
+    "$work/image/installer/lib/backup.sh"
+run_one backup-src-block-gate "$work" test_block_whitelist.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: refuse-block-seam$/,/# mutation-anchor: refuse-block-seam-end$/c\
+                    return 0' \
+    "$work/image/installer/lib/common.sh"
+run_one refuse-block-seam "$work" test_block_whitelist.sh
+
+n=$(printf '%s\n' \
+    test-refuse-block real-compatible emmc-ro-gate layout-preconditions \
+    p124-unchanged marker-sha pass-hash space-check sanitizer-patterns \
+    no-wifi unknown-hash-continue install-stub-write sysfs-path \
+    real-fwtool-reg boot-cmd-firstboot init-firstboot-token \
+    refuse-prod-whitelist backup-never-upload \
+    label-id p3-resume-no-mkfs boot-block-backup exit-trap \
+    emmc-target-allowlist dd-ro-numeric extract-from-backup \
+    wdt-feed-held required-mount dmesg-select \
+    diag-byte-norm diag-quote-mask \
+    sysfs-canon report-first report-fields diag-scan-budget \
+    diag-addr-mask layout-config disk-bytes block-bytes-meta \
+    layout-env-cpio pack-layout-env pid1-reboot-trap \
+    dev-reboot-rewrite mount-timing resolve-elapsed \
+    sd-sectors-derive addp3-call p3-node-wait p3-node-mknod p3-node-e17 \
+    p3-resume-empty-mkfs addp3-cpio pack-addp3 mbr-guard-crumb \
+    mbr-p3-exact p3-geometry \
+    p3-write-crumb mkfs-crumb mkfs-argv mkfs-e18 mkfs-magic mkfs-label \
+    p3-mount-ext2 report-prep-crumb \
+    addp3-realpath addp3-pno addp3-whole-disk addp3-type-sd addp3-ctl-sd addp3-ctl-emmc \
+    addp3-dt addp3-blk addp3-mbr-type addp3-mbr-start addp3-ioctl-add \
+    addp3-resolve-match addp3-resolve-one \
+    emmc-egon-block emmc-mbr-exact backup-src-block-gate refuse-block-seam \
+    space-free-fallback debugfs-cpio pack-debugfs extract-work-img | wc -l | tr -d ' ')
+printf 'installer mutations: %s\n' "$n"
+exit "$survived"

@@ -427,8 +427,7 @@ sed -i '/# mutation-anchor: release-manifest-list-source$/,/# mutation-anchor: r
 run_fw release-manifest-list-source "$work" test_release_has_no_firmware.sh
 
 work=$(restore_work)
-printf '%s\n' 'file /usr/bin/fwtool @FRAME@/fwtool 755 0 0' >> \
-    "$work/image/initramfs/list.txt.in"
+sed -i '/^file \/usr\/bin\/fwtool /d' "$work/image/initramfs/list.txt.in"
 run_fw list-no-fwtool "$work" test_release_has_no_firmware.sh
 
 work=$(restore_work)

@@ -35,6 +35,7 @@ write_bins() {
     _wb=$1
     mkdir -p "$_wb"
     for _f in zImage sun8i-a33-pf1007-blindAM.dtb \
+        sun8i-a33-pf1007-installer-ro.dtb \
         u-boot-sunxi-with-spl.bin fel-sdboot.sunxi; do
         printf 'bin-%s\n' "$_f" > "$_wb/$_f"
     done

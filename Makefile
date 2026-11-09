@@ -180,7 +180,7 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 		out/bin/pf1007-frame-host out/bin/pf1007-timeset out/bin/pf1007-timeset-prod \
 		out/bin/pf1007-screens out/bin/pf1007-asan out/bin/pf1007-flow \
 		out/fit-photos/A.land.rgb out/obj/stub/backend_stub.o out/obj/mbedtls-client-check.o \
-		out/host/fwtool
+		out/host/fwtool out/host/mkfat16 out/host/streamstat out/bin/pf1007-installer
 	@mkdir -p out
 	@sh tests/tmp_leak_scan.sh > out/tmp-before.txt
 	./out/bin/pf1007-test
@@ -232,6 +232,47 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/fw/test_release_has_no_firmware.sh
 	./tests/fw/test_firmware_modes.sh
 	./tests/fw/test_release_pipeline.sh
+	./tests/fw/test_mkfat16.sh
+	./tests/fw/test_streamstat.sh
+	./tests/installer/test_resume.sh
+	./tests/installer/test_errors.sh
+	./tests/installer/test_report_on_e01.sh
+	./tests/installer/test_layout.sh
+	./tests/installer/test_no_wifi.sh
+	./tests/installer/test_sanitize.sh
+	./tests/installer/test_issue_form.sh
+	./tests/installer/test_unknown_hash.sh
+	./tests/installer/test_qr.sh
+	./tests/installer/test_real_extract_fwtool_reg.sh
+	./tests/installer/test_boot_cmd_firstboot.sh
+	./tests/installer/test_init_firstboot_token.sh
+	./tests/installer/test_wdt_budget.sh
+	./tests/installer/test_trace.sh
+	./tests/installer/test_fsync.sh
+	./tests/installer/test_mount_required.sh
+	./tests/installer/test_diag_channels.sh
+	./tests/installer/test_layout_config.sh
+	./tests/installer/test_disk_bytes.sh
+	./tests/installer/test_layout_env_cpio.sh
+	./tests/installer/test_dev_reboot.sh
+	./tests/installer/test_mount_timing.sh
+	./tests/installer/test_sd_sectors.sh
+	./tests/installer/test_addp3.sh
+	./tests/installer/test_p3_node.sh
+	./tests/installer/test_p3_resume.sh
+	./tests/installer/test_mbr_guard.sh
+	./tests/installer/test_p3_resume_hw.sh
+	./tests/installer/test_mkfs_format.sh
+	./tests/installer/test_mkfs_busybox.sh
+	./tests/installer/test_addp3_cpio.sh
+	./tests/installer/test_emmc_stock_block.sh
+	./tests/installer/test_block_whitelist.sh
+	./tests/installer/test_p3_lostfound_resume.sh
+	./tests/installer/test_space_hw.sh
+	./tests/installer/test_extract_cleanup.sh
+	./tests/installer/test_debugfs_cpio.sh
+	./tests/installer/test_debugfs_host.sh
+	./tools/check_installer_mutations.sh
 	$(MAKE) frame-hook-check
 
 asan-test: out/bin/pf1007-asan out/bin/pf1007-timeset out/bin/pf1007-timeset-prod out/test-photos/wide.jpg
@@ -492,11 +533,14 @@ out/screen-photos/A.land.jpg: tools/prep_screen_photos.py out/bin/pf1007-prescal
 		$(wildcard $(DESIGN_DIR)/placeholders/photo-*.png)
 	DESIGN_DIR="$(DESIGN_DIR)" python3 tools/prep_screen_photos.py
 
-out/gen/placeholders.c: tools/embed_placeholders.py out/screen-photos/A.land.jpg
-	python3 tools/embed_placeholders.py
+out/gen/placeholders.c: tools/embed_placeholders.py \
+		assets/screen-photos/A.land.jpg assets/screen-photos/A.port.jpg \
+		assets/screen-photos/B.land.jpg assets/screen-photos/B.port.jpg \
+		assets/screen-photos/C.land.jpg assets/screen-photos/C.port.jpg
+	python3 tools/embed_placeholders.py assets/screen-photos out/gen/placeholders.c
 
-out/gen/standin_10.c: tools/embed_standin.py tests/assets/stand-in-10-1280x800.png \
-		tests/assets/stand-in-10-800x500.png
+out/gen/standin_10.c: tools/embed_standin.py assets/standin/land.rgb.z \
+		assets/standin/port.rgb.z assets/standin/size.json
 	python3 tools/embed_standin.py
 
 out/bin/pf1007-prescale: photo/prescale_main.c photo/prescale.c photo/exif.c photo/decoder_jpeg.c $(NATIVE_JPEG)
@@ -645,16 +689,64 @@ frame-repro:
 	./tools/check_repro.sh
 
 frame-inner: out/frame/pf1007-ui out/frame/lib/pf1007/pf1007-timeset out/frame/pf1007-prescale \
-	out/frame/fwtool
+	out/frame/fwtool out/frame/streamstat out/frame/addp3 out/frame/pf1007-installer
 
 out/host/fwtool: $(FWTOOL_SRCS) tools/fw/fw.h
 	@mkdir -p $(dir $@)
 	$(CC) -std=c11 -Wall -Wextra -Werror -O2 -Itools/fw -o $@ $(FWTOOL_SRCS)
 
+out/host/mkfat16: tools/fw/mkfat16.c
+	@mkdir -p $(dir $@)
+	$(CC) -std=c11 -Wall -Wextra -Werror -O2 -o $@ tools/fw/mkfat16.c
+
+out/host/streamstat: tools/fw/streamstat.c
+	@mkdir -p $(dir $@)
+	$(CC) -std=c11 -Wall -Wextra -Werror -O2 -o $@ tools/fw/streamstat.c
+
+out/host/addp3: tools/fw/addp3.c
+	@mkdir -p $(dir $@)
+	$(CC) -std=c11 -Wall -Wextra -Werror -O2 -D_GNU_SOURCE -o $@ tools/fw/addp3.c
+
+out/bin/pf1007-installer: src/installer/main.c src/installer/screens.c src/installer/qr.c \
+		src/installer/screens.h src/installer/qr.h
+	@mkdir -p $(dir $@)
+	$(CC) -std=c11 -Wall -Wextra -Werror -O2 -DPF_INSTALLER_TEST -Isrc/installer \
+		-o $@ src/installer/main.c src/installer/screens.c src/installer/qr.c
+
 out/frame/fwtool: $(FWTOOL_SRCS) tools/fw/fw.h
 	@mkdir -p $(dir $@)
 	$(CC) -static $(REPRO_CFLAGS) $(REPRO_LDFLAGS) $(FRAME_TIME_CFLAGS) -std=c11 -Wall -Wextra -Werror -Os \
 		-D_GNU_SOURCE -Itools/fw -o $@ $(FWTOOL_SRCS)
+	chmod 0755 $@
+
+out/frame/streamstat: tools/fw/streamstat.c
+	@mkdir -p $(dir $@)
+	$(CC) -static $(REPRO_CFLAGS) $(REPRO_LDFLAGS) $(FRAME_TIME_CFLAGS) -std=c11 -Wall -Wextra -Werror -Os \
+		-D_GNU_SOURCE -o $@ tools/fw/streamstat.c
+	chmod 0755 $@
+
+out/frame/addp3: tools/fw/addp3.c
+	@mkdir -p $(dir $@)
+	$(CC) -static $(REPRO_CFLAGS) $(REPRO_LDFLAGS) $(FRAME_TIME_CFLAGS) -std=c11 -Wall -Wextra -Werror -Os \
+		-D_GNU_SOURCE -o $@ tools/fw/addp3.c
+	chmod 0755 $@
+
+INSTALLER_FRAME_SRCS := src/installer/main.c src/installer/screens.c src/installer/qr.c \
+	ui/fonts/pf_font_body.c ui/fonts/pf_font_title.c ui/fonts/pf_font_title_s.c \
+	platform/rotate270.c $(LVGL_SRCS) \
+	third_party/lvgl/src/drivers/display/fb/lv_linux_fbdev.c \
+	third_party/lvgl/src/drivers/evdev/lv_evdev.c
+
+out/frame/pf1007-installer: $(INSTALLER_FRAME_SRCS) src/installer/screens.h src/installer/qr.h
+	@mkdir -p $(dir $@)
+	$(CC) -static $(REPRO_CFLAGS) $(REPRO_LDFLAGS) $(FRAME_TIME_CFLAGS) -std=c11 -Wall -Wextra -Werror -Wno-error=cpp -Os \
+		-D_GNU_SOURCE -DPF_TARGET_FRAME -DLV_CONF_INCLUDE_SIMPLE -I. -Iui -Iplatform \
+		-Isrc/installer -Ithird_party/lvgl \
+		-o $@ src/installer/main.c src/installer/screens.c src/installer/qr.c \
+		ui/fonts/pf_font_body.c ui/fonts/pf_font_title.c ui/fonts/pf_font_title_s.c \
+		platform/rotate270.c $(LVGL_SRCS) \
+		third_party/lvgl/src/drivers/display/fb/lv_linux_fbdev.c \
+		third_party/lvgl/src/drivers/evdev/lv_evdev.c -lm
 	chmod 0755 $@
 
 # Static armhf prescaler. No PF_BUILD_SHA and no SOURCE_DATE_EPOCH: those would
@@ -813,7 +905,8 @@ PF_GEN_OUT ?= $(CURDIR)/out/image-devconsole
 else
 PF_GEN_OUT ?= $(CURDIR)/out/image
 endif
-IMAGE_SH_ENV = PF_DEV_CONSOLE='$(PF_DEV_CONSOLE)' PF_DEV_CONSOLE_CONFIRM='$(PF_DEV_CONSOLE_CONFIRM)' PF_GEN_OUT='$(PF_GEN_OUT)' PF_FIRMWARE_DIR='$(PF_FIRMWARE_DIR)' PF_FIRMWARE_CONFIRM='$(PF_FIRMWARE_CONFIRM)'
+PF_EMMC_TARGET ?= install
+IMAGE_SH_ENV = PF_DEV_CONSOLE='$(PF_DEV_CONSOLE)' PF_DEV_CONSOLE_CONFIRM='$(PF_DEV_CONSOLE_CONFIRM)' PF_GEN_OUT='$(PF_GEN_OUT)' PF_FIRMWARE_DIR='$(PF_FIRMWARE_DIR)' PF_FIRMWARE_CONFIRM='$(PF_FIRMWARE_CONFIRM)' PF_EMMC_TARGET='$(PF_EMMC_TARGET)'
 pf_dev_console_banner = printf '%s\n' '' '========' 'DEV CONSOLE BUILD: root shell on USB serial. Not for release.' '========' '' >&2
 
 image-toolchain:

@@ -56,4 +56,25 @@ fi
 pack_refuse_out_mode
 "$ROOT/image/initramfs/gen.sh"
 image_docker sh image/initramfs/pack-inner.sh
+# mutation-anchor: pack-layout-env
+if ! image_assert_layout_env_cpio "$PF_GEN_OUT/initramfs/initrd.cpio" \
+    "$ROOT/image/installer/lib/mbr-layout.env"; then
+    echo "initrd missing mbr-layout.env" >&2
+    exit 1
+fi
+# mutation-anchor: pack-layout-env-end
+# mutation-anchor: pack-addp3
+if ! image_assert_addp3_cpio "$PF_GEN_OUT/initramfs/initrd.cpio" \
+    "$ROOT/out/frame/addp3"; then
+    echo "initrd missing pf1007-addp3" >&2
+    exit 1
+fi
+# mutation-anchor: pack-addp3-end
+# mutation-anchor: pack-debugfs
+if ! image_assert_debugfs_cpio "$PF_GEN_OUT/initramfs/initrd.cpio" \
+    "$ROOT/out/image/debugfs"; then
+    echo "initrd missing debugfs" >&2
+    exit 1
+fi
+# mutation-anchor: pack-debugfs-end
 echo "image-initramfs packed"

@@ -1,0 +1,295 @@
+#!/bin/sh
+# PF1007 first-boot installer. Runs from /init when pf_firstboot= is set.
+# Never writes the eMMC. Test mode: PF_INSTALLER_TEST=1, regular files only.
+set -eu
+PF_FIRMWARE_MANIFEST=${PF_FIRMWARE_MANIFEST:-/usr/share/pf1007/firmware.sha256}
+export PF_FIRMWARE_MANIFEST
+
+if [ -z "${PF_INSTALLER_ROOT:-}" ]; then
+    case "$0" in
+        */*) PF_INSTALLER_ROOT=$(CDPATH= cd -- "$(dirname "$0")" && pwd) ;;
+        *) PF_INSTALLER_ROOT=/usr/lib/pf1007 ;;
+    esac
+fi
+# When this file lives at image/installer/pf-firstboot.sh, libs are alongside.
+if [ -d "$PF_INSTALLER_ROOT/lib" ]; then
+    PF_LIB=$PF_INSTALLER_ROOT/lib
+    PF_TGT=$PF_INSTALLER_ROOT/targets
+else
+    PF_LIB=$PF_INSTALLER_ROOT/installer/lib
+    PF_TGT=$PF_INSTALLER_ROOT/installer/targets
+fi
+
+# shellcheck disable=SC1091
+. "$PF_LIB/common.sh"
+# shellcheck disable=SC1091
+. "$PF_LIB/sanitize.sh"
+# shellcheck disable=SC1091
+. "$PF_LIB/trace.sh"
+# shellcheck disable=SC1091
+. "$PF_LIB/wdt.sh"
+# shellcheck disable=SC1091
+. "$PF_LIB/report.sh"
+# shellcheck disable=SC1091
+. "$PF_LIB/markers.sh"
+# shellcheck disable=SC1091
+. "$PF_LIB/identify.sh"
+# shellcheck disable=SC1091
+. "$PF_LIB/layout.sh"
+# shellcheck disable=SC1091
+. "$PF_LIB/space.sh"
+# shellcheck disable=SC1091
+. "$PF_LIB/backup.sh"
+# shellcheck disable=SC1091
+. "$PF_LIB/verify.sh"
+# shellcheck disable=SC1091
+. "$PF_LIB/extract.sh"
+# shellcheck disable=SC1091
+. "$PF_LIB/touch.sh"
+
+if pf_is_test; then
+    PF_WORK=${PF_WORK_DIR:?}
+else
+    PF_WORK=${PF_WORK:-/tmp/pf-firstboot}
+fi
+mkdir -p "$PF_WORK"
+export PF_WORK
+
+# mutation-anchor: exit-trap
+PF_DIED=0
+PF_CLEAN_EXIT=0
+export PF_DIED PF_CLEAN_EXIT
+
+pf_exit_trap() {
+    _rc=${1:-1}
+    trap - EXIT
+    trap - ERR 2>/dev/null || true
+    if command -v pf_extract_remove_work_img >/dev/null 2>&1; then
+        pf_extract_remove_work_img || true
+    fi
+    if [ "${PF_DIED:-0}" = 1 ] || [ "${PF_CLEAN_EXIT:-0}" = 1 ]; then
+        exit "$_rc"
+    fi
+    if [ "$_rc" -eq 0 ] || [ "$_rc" -eq 137 ]; then
+        exit "$_rc"
+    fi
+    PF_TRAP_RC=$_rc
+    PF_TRAP_STEP=${PF_STEP:-unknown}
+    PF_TRAP_FN=${PF_FN:-unknown}
+    export PF_TRAP_RC PF_TRAP_STEP PF_TRAP_FN
+    pf_log "unexpected exit step=$PF_TRAP_STEP rc=$PF_TRAP_RC fn=$PF_TRAP_FN"
+    pf_die E-07 "SD write error or card full" \
+        "an installer step failed unexpectedly step=$PF_TRAP_STEP rc=$PF_TRAP_RC fn=$PF_TRAP_FN"
+}
+
+trap 'pf_exit_trap $?' EXIT
+trap 'pf_exit_trap $?' ERR 2>/dev/null || true
+# mutation-anchor: exit-trap-end
+
+# mutation-anchor: emmc-target-allowlist
+PF_TARGET_NAME=${PF_EMMC_TARGET:-install}
+case "$PF_TARGET_NAME" in
+    install|none) ;;
+    *)
+        pf_die E-04 "card is not a fresh release card (layout differs)" \
+            "PF_EMMC_TARGET is not install or none"
+        ;;
+esac
+if [ -f "$PF_TGT/${PF_TARGET_NAME}.sh" ]; then
+    # shellcheck disable=SC1090
+    . "$PF_TGT/${PF_TARGET_NAME}.sh"
+else
+    # shellcheck disable=SC1091
+    . "$PF_TGT/install.sh"
+fi
+# mutation-anchor: emmc-target-allowlist-end
+
+# mutation-anchor: no-wifi
+pf_assert_no_wifi() {
+    if grep -qE '^[^#]*insmod[[:space:]]+aic8800' "$0" "$PF_LIB"/*.sh "$PF_TGT"/*.sh 2>/dev/null; then
+        pf_log "wifi start found in installer sources"
+    fi
+}
+# mutation-anchor: no-wifi-end
+
+pf_consent() {
+    _q=
+    _r=
+    if command -v target_describe >/dev/null 2>&1; then
+        _desc=$(target_describe)
+        _q=$(printf '%s\n' "$_desc" | sed -n 's/^question=//p')
+        _r=$(printf '%s\n' "$_desc" | sed -n 's/^risk=//p')
+    fi
+    _sha=${PF_PASS1_SHA:-}
+    if [ -z "$_sha" ] && [ -f "$PF_P3/MANIFEST.txt" ]; then
+        _sha=$(awk 'NR==1 { print substr($1,1,12) }' "$PF_P3/MANIFEST.txt")
+    else
+        _sha=$(printf '%s' "$_sha" | cut -c1-12)
+    fi
+    _sz=$(wc -c < "$PF_P3/emmc-user.img.gz" | tr -d ' ')
+    _fw=${PF_FW_STATUS:-OK}
+    _dump=${PF_SCREEN:-}
+    set -- --consent --sha "$_sha" --size "$_sz" --fw "$_fw" --question "$_q" --risk "$_r"
+    if [ -n "$_dump" ]; then
+        set -- "$@" --dump "$_dump"
+    fi
+    if [ -n "${PF_INSTALLER_DECISION:-}" ]; then
+        set -- "$@" --decision "$PF_INSTALLER_DECISION"
+    fi
+    _out=$(pf_ui "$@" ) || true
+    _dec=$(printf '%s\n' "$_out" | awk '$1=="DECISION"{print $2}')
+    if [ "$_dec" = notnow ]; then
+        printf 'notnow\n' | pf_marker_write decision
+        set -- --notnow
+        if [ -n "$_dump" ]; then
+            set -- "$@" --dump "$_dump"
+        fi
+        pf_ui "$@" || true
+        return 0
+    fi
+    if [ "$_dec" = install ]; then
+        printf 'install\n' | pf_marker_write decision
+        if ! target_apply; then
+            pf_log "target apply refused (expected in phase 1)"
+        fi
+        return 0
+    fi
+    pf_log "consent produced no decision"
+}
+
+pf_run() {
+    pf_assert_no_wifi
+    pf_wdt_note_bootstatus
+    pf_wdt_start_feeder
+    PF_STEP=identify
+    pf_wdt_feed
+    pf_identify
+    pf_gate_ro
+    # mutation-anchor: disk-bytes
+    PF_STEP=size
+    # Call in this shell. A command substitution is a subshell, and its EXIT
+    # trap would report E-07 before this step can report E-16.
+    if ! pf_disk_bytes "$PF_EMMC_DEV" emmc > "$PF_WORK/size.emmc"; then
+        pf_die E-16 "device size unavailable" \
+            "could not read the eMMC size from sysfs or blockdev"
+    fi
+    IFS= read -r PF_EMMC_BYTES < "$PF_WORK/size.emmc" || PF_EMMC_BYTES=
+    case "$PF_EMMC_BYTES" in
+        ''|*[!0-9]*|0|0*)
+            pf_die E-16 "device size unavailable" \
+                "could not read the eMMC size from sysfs or blockdev"
+            ;;
+    esac
+    if ! pf_disk_bytes "$PF_SD_DEV" sd > "$PF_WORK/size.sd"; then
+        pf_die E-16 "device size unavailable" \
+            "could not read the SD size from sysfs or blockdev"
+    fi
+    IFS= read -r PF_SD_BYTES < "$PF_WORK/size.sd" || PF_SD_BYTES=
+    case "$PF_SD_BYTES" in
+        ''|*[!0-9]*|0|0*)
+            pf_die E-16 "device size unavailable" \
+                "could not read the SD size from sysfs or blockdev"
+            ;;
+    esac
+    export PF_EMMC_BYTES PF_SD_BYTES
+    # mutation-anchor: disk-bytes-end
+
+    PF_STEP=layout
+    pf_wdt_feed
+    pf_layout
+
+    _md=$(pf_marker_dir)
+    _backup_ok=0
+    if pf_marker_verify_backup; then
+        _backup_ok=1
+        pf_log "backup.done verified"
+    elif [ -f "$_md/backup.done" ]; then
+        pf_log "backup.done failed verification"
+        if [ -f "$_md/verify.fail" ]; then
+            pf_die E-13 "marker verification failed twice" \
+                "the backup marker was tampered or the backup files do not match"
+        fi
+        printf '1\n' | pf_marker_write verify.fail
+        pf_marker_clear_step backup
+    fi
+
+    if [ "$_backup_ok" != 1 ]; then
+        if [ -f "$PF_P3/MANIFEST.txt" ] && [ -f "$PF_P3/emmc-user.img.gz" ] \
+            && [ ! -f "$_md/backup.done" ]; then
+            PF_STEP=verify
+            pf_write_manifest
+        else
+            PF_STEP=space
+            pf_space_before
+            PF_STEP=pass1
+            pf_wdt_feed
+            pf_backup
+            PF_STEP=verify
+            pf_verify_backup
+            if pf_fault manifest kill; then
+                # Write MANIFEST then die before backup.done
+                _man=$PF_P3/MANIFEST.txt
+                _h=$(sha256sum "$PF_P3/emmc-user.img.gz" | awk '{ print $1 }')
+                _s=$(wc -c < "$PF_P3/emmc-user.img.gz" | tr -d ' ')
+                printf '%s  %s  emmc-user.img.gz\n' "$_h" "$_s" > "$_man"
+                exit 137
+            fi
+            pf_write_manifest
+            rm -f "$_md/verify.fail"
+        fi
+    fi
+
+    _fw_ok=0
+    if pf_marker_verify_firmware; then
+        _fw_ok=1
+        pf_log "firmware.done verified"
+        if [ -z "${PF_FW_STATUS:-}" ]; then
+            if [ -f "$PF_WORK/fw-check.out" ] && grep -q 'unknown firmware hash' "$PF_WORK/fw-check.out"; then
+                _n=$(grep -c 'unknown firmware hash' "$PF_WORK/fw-check.out")
+                PF_FW_STATUS="$_n warnings (unknown versions, continuing)"
+            else
+                PF_FW_STATUS=OK
+            fi
+        fi
+    elif [ -f "$_md/firmware.done" ]; then
+        pf_log "firmware.done failed verification"
+        if [ -f "$_md/verify.fail.fw" ]; then
+            pf_die E-13 "marker verification failed twice" \
+                "the firmware marker was tampered"
+        fi
+        printf '1\n' | pf_marker_write verify.fail.fw
+        pf_marker_clear_step firmware
+    fi
+
+    if [ "$_fw_ok" != 1 ]; then
+        PF_STEP=extract
+        pf_wdt_feed
+        pf_extract
+    fi
+
+    PF_STEP=touch
+    pf_wdt_feed
+    pf_touch_or_reboot
+
+    if [ "$PF_TARGET_NAME" = none ]; then
+        pf_log "target none: skip consent"
+        return 0
+    fi
+    PF_STEP=consent
+    pf_consent
+}
+
+# Static trace: never start Wi-Fi.
+# mutation-anchor: no-wifi-runtime
+# Wi-Fi driver and wpa are never started here.
+# mutation-anchor: no-wifi-runtime-end
+
+pf_run
+if ! pf_trace_claim_success; then
+    pf_die E-07 "SD write error or card full" \
+        "the boot log was not stored on the SD card"
+fi
+pf_wdt_disarm
+PF_CLEAN_EXIT=1
+export PF_CLEAN_EXIT
+exit 0

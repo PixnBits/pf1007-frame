@@ -1,0 +1,57 @@
+name: Install failure
+description: Report a first-boot installer error
+title: "install: "
+labels: ["install-failure", "triage"]
+body:
+  - type: input
+    id: error_code
+    attributes:
+      label: Error code
+      description: The code on the screen, for example E-03 or E-18
+      placeholder: E-03
+    validations:
+      required: true
+  - type: input
+    id: installer_version
+    attributes:
+      label: Installer version
+      description: From the screen or from pf1007-report.txt (BUILDINFO)
+    validations:
+      required: true
+  - type: input
+    id: sd_card
+    attributes:
+      label: SD card size and brand
+      placeholder: 32 GB, example brand
+    validations:
+      required: false
+  - type: textarea
+    id: screen
+    attributes:
+      label: What the screen said
+    validations:
+      required: true
+  - type: dropdown
+    id: original_software
+    attributes:
+      label: Did you remove the card and is the frame back on its original software?
+      options:
+        - "Yes"
+        - "No"
+        - "Not sure"
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Attach pf1007-report.txt from the PFREPORT drive
+      description: Paste pf1007-report.txt only. The p3 backup is a full eMMC dump that stays on the SD card and must never be uploaded. Do not attach or paste the backup.
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy
+      options:
+        - label: I will send only pf1007-report.txt. The p3 backup is a full eMMC dump and must never be uploaded. I checked the report contains no personal info (Wi-Fi names/passwords, addresses).
+          required: true

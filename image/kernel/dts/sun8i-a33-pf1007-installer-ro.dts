@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/* installer-ro: blindAM + mmc2 enabled, 4-bit SDR, no-DDR, pf1007,force-ro.
+ * First-boot backup and extract only. SD remains writable. */
+#include "sun8i-a33-pf1007-blindAM.dts"
+
+&mmc2 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&mmc2_8bit_pins>;
+	vmmc-supply = <&reg_dcdc1>;
+	bus-width = <4>;
+	non-removable;
+	pf1007,no-ddr;
+	pf1007,force-ro;
+	status = "okay";
+};
+
+/ {
+	model = "PF1007 photo frame (A33) installer-ro";
+	aliases {
+		mmc0 = &mmc0;
+		mmc2 = &mmc2;
+	};
+};

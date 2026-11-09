@@ -1,6 +1,7 @@
 #!/bin/sh
 # Build a regular-file SD image: MBR label-id 0x50f10071, SPL at 8 KiB,
-# p1 1-65 MiB ext2 PFBOOT, p2 65-1089 MiB ext4 PFDATA.
+# p1 1-65 MiB ext2 PFBOOT, p2 65-1089 MiB ext4 PFDATA,
+# p4 1089-1121 MiB FAT16 PFREPORT. First boot adds p3.
 # Refuses /dev paths and block or character devices. Does not use losetup.
 set -eu
 
@@ -46,6 +47,9 @@ if [ "${1:-}" = "--inner" ]; then
     . "$(CDPATH= cd -- "$(dirname "$0")" && pwd)/gates.sh"
     rel_gen=${PF_GEN_REL:-out/image}
     mksd_refuse_tree_links "${PF_INNER_SRC:-/src}/$rel_gen"
+    _mksd_dir=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
+    # shellcheck disable=SC1091
+    . "$_mksd_dir/installer/lib/mbr-layout.env"
     cd /src
     rel=${1:?}
     case "$rel" in
@@ -69,19 +73,87 @@ if [ "${1:-}" = "--inner" ]; then
     work=/src/$rel_gen/sd-work
     rm -rf "$work"
     mkdir -p "$work"
-    mke2fs -q -t ext2 -b 4096 -L PFBOOT -E root_owner=0:0 \
-        -d "/src/$rel_gen/p1" "$work/p1.img" 64M
-    mke2fs -q -t ext4 -b 4096 -L PFDATA -E root_owner=0:0 \
+    # Filesystem UUID and directory hash seed are fixed so two clean
+    # image-sd builds match byte for byte. Inode times follow
+    # SOURCE_DATE_EPOCH (E2FSPROGS_FAKE_TIME), not the wall clock.
+    # p1 PFBOOT UUID 50f10071-0000-4000-8000-000000000001
+    #    hash_seed  50f10071-0000-4000-8000-000000000011
+    # p2 PFDATA UUID 50f10071-0000-4000-8000-000000000002
+    #    hash_seed  50f10071-0000-4000-8000-000000000012
+    # lazy_itable_init=0 and lazy_journal_init=0 keep uninitialized tables from holding stale bytes.
+    # mke2fs -d walks the source with readdir(); stage a copy in LC_ALL=C
+    # path order so inode assignment does not depend on host dentry order.
+    pf_stage_sorted() {
+        _src=$1
+        _dst=$2
+        _st_epoch=${3:-0}
+        rm -rf "$_dst"
+        mkdir -p "$_dst"
+        # files and dirs, parents before children via path sort
+        (cd "$_src" && find . -mindepth 1 | sed 's|^\.\/||' ) | LC_ALL=C sort | while IFS= read -r _rel; do
+            if [ -d "$_src/$_rel" ]; then
+                mkdir -p "$_dst/$_rel"
+            elif [ -f "$_src/$_rel" ] || [ -L "$_src/$_rel" ]; then
+                mkdir -p "$_dst/$(dirname "$_rel")"
+                cp -a "$_src/$_rel" "$_dst/$_rel"
+            fi
+        done
+        # Pin atime/mtime so mke2fs -d does not copy the host wall clock.
+        # Do not chown: image_docker runs as the host uid and cannot
+        # chown 0:0. uid/gid are rewritten in pf_pin_fs_times via debugfs.
+        find "$_dst" -exec touch -h -d "@$_st_epoch" {} +
+    }
+    # After mke2fs -d, ctime (and ext4 crtime) still follow the host clock.
+    # debugfs rewrites those fields and the inode checksums.
+    pf_pin_fs_times() {
+        _img=$1
+        _src=$2
+        _epoch=$3
+        _cmds=$work/debugfs.cmds
+        {
+            for _path in / /lost+found; do
+                printf 'sif %s uid 0\nsif %s gid 0\n' "$_path" "$_path"
+                printf 'sif %s atime %s\nsif %s mtime %s\nsif %s ctime %s\n' \
+                    "$_path" "$_epoch" "$_path" "$_epoch" "$_path" "$_epoch"
+            done
+            (cd "$_src" && find . -mindepth 1 | sed 's|^\.|/|' | sed 's|^//|/|' | LC_ALL=C sort) | while IFS= read -r _path; do
+                [ -n "$_path" ] || continue
+                printf 'sif %s uid 0\nsif %s gid 0\n' "$_path" "$_path"
+                printf 'sif %s atime %s\nsif %s mtime %s\nsif %s ctime %s\n' \
+                    "$_path" "$_epoch" "$_path" "$_epoch" "$_path" "$_epoch"
+            done
+        } > "$_cmds"
+        if ! debugfs -w -f "$_cmds" "$_img" >/dev/null; then
+            echo "debugfs inode pin failed on $_img" >&2
+            exit 1
+        fi
+    }
+    _epoch=${SOURCE_DATE_EPOCH:-0}
+    case "$_epoch" in
+        ''|*[!0-9]*) _epoch=0 ;;
+    esac
+    pf_stage_sorted "/src/$rel_gen/p1" "$work/p1-src" "$_epoch"
+    pf_stage_sorted "/src/$rel_gen/sd-p2" "$work/p2-src" "$_epoch"
+    E2FSPROGS_FAKE_TIME=$_epoch mke2fs -q -t ext2 -b 4096 -L PFBOOT \
+        -U 50f10071-0000-4000-8000-000000000001 \
+        -E hash_seed=50f10071-0000-4000-8000-000000000011,root_owner=0:0,lazy_itable_init=0,lazy_journal_init=0 \
+        -d "$work/p1-src" "$work/p1.img" 64M
+    pf_pin_fs_times "$work/p1.img" "$work/p1-src" "$_epoch"
+    E2FSPROGS_FAKE_TIME=$_epoch mke2fs -q -t ext4 -b 4096 -L PFDATA \
+        -U 50f10071-0000-4000-8000-000000000002 \
+        -E hash_seed=50f10071-0000-4000-8000-000000000012,root_owner=0:0,lazy_itable_init=0,lazy_journal_init=0 \
         -O ^orphan_file,^metadata_csum_seed \
-        -d "/src/$rel_gen/sd-p2" "$work/p2.img" 1024M
+        -d "$work/p2-src" "$work/p2.img" 1024M
+    pf_pin_fs_times "$work/p2.img" "$work/p2-src" "$_epoch"
+    [ -f "/src/$rel_gen/p4.fat" ]
     MB=1048576
     rm -f "$img"
-    truncate -s $((1089 * MB)) "$img"
-    printf 'label: dos\nlabel-id: 0x50f10071\nstart=2048, size=131072, type=83, bootable\nstart=133120, size=2097152, type=83\n' \
-        | sfdisk -q "$img"
+    truncate -s $((1121 * MB)) "$img"
+    pf_sfdisk_script | sfdisk -q "$img"
     dd if="$ub" of="$img" bs=1024 seek=8 conv=notrunc status=none
     dd if="$work/p1.img" of="$img" bs="$MB" seek=1 conv=notrunc,sparse status=none
     dd if="$work/p2.img" of="$img" bs="$MB" seek=65 conv=notrunc,sparse status=none
+    dd if="/src/$rel_gen/p4.fat" of="$img" bs="$MB" seek=1089 conv=notrunc,sparse status=none
     ubs=$(stat -c%s "$ub")
     if [ $((8192 + ubs)) -ge "$MB" ]; then
         echo "SPL reaches partition 1" >&2
@@ -93,6 +165,8 @@ if [ "${1:-}" = "--inner" ]; then
     cmp "$work/p1.got" "$work/p1.img"
     dd if="$img" bs="$MB" skip=65 count=1024 status=none > "$work/p2.got"
     cmp "$work/p2.got" "$work/p2.img"
+    dd if="$img" bs="$MB" skip=1089 count=32 status=none > "$work/p4.got"
+    cmp "$work/p4.got" "/src/$rel_gen/p4.fat"
     sfdisk -d "$img"
     rm -rf "$work"
     echo "sd image $img"
@@ -255,6 +329,15 @@ rm -rf "$p2"
 mkdir -p "$p2/config" "$p2/photos" "$p2/log"
 printf 'setup_done=1\n' > "$p2/config/prefs.txt"
 printf '/data/photos\n' > "$p2/config/photo_dir"
+if [ ! -x "$ROOT/out/host/mkfat16" ]; then
+    mkdir -p "$ROOT/out/host"
+    cc -std=c11 -Wall -Wextra -Werror -O2 -o "$ROOT/out/host/mkfat16" \
+        "$ROOT/tools/fw/mkfat16.c"
+fi
+"$ROOT/out/host/mkfat16" format "$PF_GEN_OUT/p4.fat" $((32 * 1048576))
+note=$PF_GEN_OUT/p4-note.txt
+printf 'PF1007 report will appear here after first boot.\n' > "$note"
+"$ROOT/out/host/mkfat16" put "$PF_GEN_OUT/p4.fat" "$note" README.TXT
 image_docker sh image/mk-sd-image.sh --inner "$rel"
 echo "image-sd ok"
 if [ "$PF_DEV_CONSOLE" = 1 ]; then

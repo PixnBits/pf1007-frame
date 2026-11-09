@@ -13,6 +13,7 @@ sha256 pin and accepts only https URLs.
 | wpa_supplicant-2.12.tar.gz | `.asc` | good signature from Jouni Malinen, EC4A A0A9 91A5 F246 4582 D52D 2B6E F432 EFC8 95FA |
 | wireless-regdb-2026.09.03 | `.tar.sign` over the `.tar` | good signature from Chen-Yu Tsai, primary B3F2 469D 78D7 8BD0 9D36 6F37 C940 35C2 1B4F 2AEB |
 | libnl-3.12.0 | none | no upstream signature; sha256 pin only |
+| e2fsprogs-1.47.0.tar.xz | `e2fsprogs-1.47.0.tar.sign` over the uncompressed `.tar`; `sha256sums.asc` | good signature from Theodore Ts'o, primary 3AB0 57B7 E78D 945C 8C55 91FB D36F 769B C118 04F0 |
 | U-Boot | none on the archive | commit e50b1e8715011def8aff1588081a2649a2c6cd47 (the v2025.10 tag commit), commit-pinned archive from source.denx.de, sha256 pin |
 
 To re-check, download the signature published next to each tarball and run:
@@ -23,6 +24,7 @@ gpg --verify busybox-1.37.0.tar.bz2.sig busybox-1.37.0.tar.bz2
 xz -dc iw-6.17.tar.xz | gpg --verify iw-6.17.tar.sign -
 gpg --verify wpa_supplicant-2.12.tar.gz.asc wpa_supplicant-2.12.tar.gz
 xz -dc wireless-regdb-2026.09.03.tar.xz | gpg --verify wireless-regdb-2026.09.03.tar.sign -
+xz -dc e2fsprogs-1.47.0.tar.xz | gpg --verify e2fsprogs-1.47.0.tar.sign -
 ```
 
 Those commands are not part of `make image-boot`.

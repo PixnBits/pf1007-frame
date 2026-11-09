@@ -24,6 +24,61 @@ gen_cleanup() {
     fi
 }
 trap gen_cleanup EXIT
+
+# Dev init only. BusyBox delivers a trap after the foreground command
+# returns, so first-boot is waited on in one-second steps and the two PID1
+# hold loops are shortened the same way. Release init is not rewritten.
+gen_install_dev_reboot_wait() {
+    _rw_init=$1
+    _rw_block=$(mktemp)
+    cat > "$_rw_block" << 'EOF'
+  /usr/lib/pf1007/pf-firstboot.sh &
+  _fb=$!
+  _rc=1
+  # mutation-anchor: dev-reboot-wait
+  while true; do
+    if [ ! -d "/proc/$_fb" ]; then
+      if wait "$_fb"; then _rc=0; else _rc=$?; fi
+      break
+    fi
+    _st=$(awk '/^State:/ { print $2; exit }' "/proc/$_fb/status" 2>/dev/null || true)
+    if [ "$_st" = Z ]; then
+      if wait "$_fb"; then _rc=0; else _rc=$?; fi
+      break
+    fi
+    sleep 1
+  done
+  # mutation-anchor: dev-reboot-wait-end
+EOF
+    _rw_tmp=$(mktemp)
+    awk -v block="$_rw_block" '
+        $0 == "  # mutation-anchor: firstboot-foreground" {
+            print
+            while ((getline line < block) > 0) print line
+            close(block)
+            skip = 1
+            next
+        }
+        skip && $0 == "  # mutation-anchor: firstboot-foreground-end" {
+            print
+            skip = 0
+            next
+        }
+        skip { next }
+        $0 == "  # mutation-anchor: pid1-hold-a" || $0 == "# mutation-anchor: pid1-hold-b" {
+            print
+            if ((getline) > 0) {
+                gsub(/sleep 60/, "sleep 1")
+                print
+            }
+            next
+        }
+        { print }
+    ' "$_rw_init" > "$_rw_tmp"
+    mv "$_rw_tmp" "$_rw_init"
+    rm -f "$_rw_block"
+}
+
 case "$OUT" in
     "$ROOT"/*) IMAGE_REL=${OUT#"$ROOT"/} ;;
     *) IMAGE_REL=$OUT ;;
@@ -53,19 +108,36 @@ fi
 
 block=$(mktemp)
 if [ "$PF_DEV_CONSOLE" = 1 ]; then
+    # One ttyGS0 and one getty. The shell is dev-only and needs CISO review.
+    # Opens go through --nbwrite (O_NONBLOCK). Do not redirect onto the tty.
     cat > "$block" << 'EOF'
+# PID1 trap. BusyBox reboot without -f signals PID1 with SIGTERM. The kernel
+# drops that signal unless a handler exists. This script is PID1. BusyBox runs
+# the trap only after the foreground command returns, so dev init waits for
+# first-boot in one-second steps. Release init does not get this trap.
+# mutation-anchor: pid1-reboot-trap
+trap 'sync; reboot -f' TERM
+# mutation-anchor: pid1-reboot-trap-end
 (
   c=ttyGS0
-  while [ ! -e /dev/$c ]; do usleep 200000; done
-  usleep 500000
-  {
-    echo
-    echo "PF_EARLY uptime $(cut -d' ' -f1 /proc/uptime) $(cat /proc/device-tree/model 2>/dev/null)"
-    dmesg | tail -60
-    echo PF_EARLY_END
-  } > /dev/$c 2>/dev/null
-  echo "pf-init: console up at $(cut -d' ' -f1 /proc/uptime)" > /dev/kmsg
-  while true; do setsid getty -L 115200 $c vt100 -n -l /bin/sh; sleep 1; done
+  i=0
+  while [ ! -e /dev/$c ] && [ $i -lt 25 ]; do usleep 200000; i=$((i+1)); done
+  if [ -e /dev/$c ]; then
+    {
+      echo
+      echo "PF_EARLY uptime $(cut -d' ' -f1 /proc/uptime)"
+      . /usr/lib/pf1007/installer/lib/sanitize.sh
+      pf_dmesg_emit
+      echo PF_EARLY_END
+    } | /usr/bin/pf1007-installer --nbwrite /dev/$c
+  fi
+  echo "pf-init: console up at $(cut -d' ' -f1 /proc/uptime)" | /usr/bin/pf1007-installer --nbwrite /dev/kmsg
+  while true; do
+    if [ -e /dev/$c ]; then
+      setsid getty -L 115200 $c vt100 -n -l /bin/sh
+    fi
+    sleep 1
+  done
 ) &
 EOF
     awk -v block="$block" -v marker="$marker" '
@@ -81,6 +153,22 @@ else
 fi
 if grep -x -F -q "$marker" "$OUT/initramfs/init"; then
     echo "console marker left in generated init" >&2
+    exit 1
+fi
+if [ "$PF_DEV_CONSOLE" = 1 ]; then
+    # mutation-anchor: dev-reboot-rewrite
+    gen_install_dev_reboot_wait "$OUT/initramfs/init"
+    # mutation-anchor: dev-reboot-rewrite-end
+    if ! grep -F -x -q "trap 'sync; reboot -f' TERM" "$OUT/initramfs/init"; then
+        echo "dev init missing reboot trap" >&2
+        exit 1
+    fi
+    if ! grep -F -x -q "  /usr/lib/pf1007/pf-firstboot.sh &" "$OUT/initramfs/init"; then
+        echo "dev init missing background first-boot" >&2
+        exit 1
+    fi
+elif grep -F -q "trap 'sync; reboot -f' TERM" "$OUT/initramfs/init"; then
+    echo "release init gained a reboot trap" >&2
     exit 1
 fi
 sh -n "$OUT/initramfs/init"
@@ -112,6 +200,7 @@ PF_DEV_CONSOLE=$PF_DEV_CONSOLE
 PF_BUILD_SHA=$PF_BUILD_SHA
 SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH
 PF_FIRMWARE=dev-supplied
+PF_EMMC_TARGET=$PF_EMMC_TARGET
 EOF
 else
     cat > "$OUT/initramfs/pf1007-build" << EOF
@@ -119,6 +208,7 @@ PF_NO_FIRMWARE=$PF_NO_FIRMWARE
 PF_DEV_CONSOLE=$PF_DEV_CONSOLE
 PF_BUILD_SHA=$PF_BUILD_SHA
 SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH
+PF_EMMC_TARGET=$PF_EMMC_TARGET
 EOF
     # mutation-anchor: gen-release-manifest
     image_assert_release_manifest "$OUT"

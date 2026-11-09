@@ -1,0 +1,5 @@
+Zlib-compressed RGB888 blobs for tools/embed_standin.py.
+
+land is 1280x800, port is 800x500, tightly packed, no JPEG round trip.
+Converted from tests/assets/stand-in-10-*.png. size.json records the
+dimensions. embed_standin.py uses the Python stdlib only.

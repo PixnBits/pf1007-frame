@@ -274,7 +274,7 @@ image_cpio_forbidden_lines() {
     grep -E '\.fw|aic_userconfig|fmacfw|/silead/|/fw/|driver_fw/fw|third_party/aic8800' \
         "$_cpio_list" > "$_cpio_tmp" || true
     grep -E '8800|\.ko(\.[a-z0-9]+)?( |$)' "$_cpio_list" | grep -v -E \
-        '^file /lib/modules/aic8800_(bsp|fdrv)\.ko ([^ ]*/)?modules/aic8800_(bsp|fdrv)\.ko 644 0 0$' \
+        '^file /lib/modules/(aic8800_(bsp|fdrv)|silead)\.ko ([^ ]*/)?modules/(aic8800_(bsp|fdrv)|silead)\.ko 644 0 0$' \
         >> "$_cpio_tmp" || true
     if [ -s "$_cpio_tmp" ]; then
         cat "$_cpio_tmp" >&2
@@ -468,3 +468,211 @@ image_assert_release_uinitrd() {
     rm -rf "$_ui_dir"
     return 0
 }
+
+# mutation-anchor: layout-env-cpio
+# $1 cpio archive, $2 tracked mbr-layout.env. The member must occur once
+# and its bytes must match. Names may be relative or absolute. Host cpio
+# only. This is not the release-manifest check.
+image_assert_layout_env_cpio() {
+    _le_cpio=$1
+    _le_want=$2
+    if [ ! -e "$_le_cpio" ] || [ -L "$_le_cpio" ] || [ ! -f "$_le_cpio" ]; then
+        echo "initrd cpio is not a regular file" >&2
+        return 1
+    fi
+    if [ ! -e "$_le_want" ] || [ -L "$_le_want" ] || [ ! -f "$_le_want" ]; then
+        echo "layout env expected file missing" >&2
+        return 1
+    fi
+    _le_dir=$(mktemp -d)
+    if ! cpio -t < "$_le_cpio" > "$_le_dir/names" 2>"$_le_dir/err"; then
+        echo "initrd cpio listing failed" >&2
+        rm -rf "$_le_dir"
+        return 1
+    fi
+    : > "$_le_dir/norm"
+    while IFS= read -r _le_line || [ -n "$_le_line" ]; do
+        _le_n=$_le_line
+        case "$_le_n" in
+            ./*) _le_n=${_le_n#./} ;;
+        esac
+        while :; do
+            case "$_le_n" in
+                /*) _le_n=${_le_n#/} ;;
+                *) break ;;
+            esac
+        done
+        printf '%s\n' "$_le_n" >> "$_le_dir/norm"
+    done < "$_le_dir/names"
+    _le_hits=$(grep -F -x -c 'usr/lib/pf1007/installer/lib/mbr-layout.env' "$_le_dir/norm" || true)
+    if [ "$_le_hits" != 1 ]; then
+        echo "initrd layout env count $_le_hits" >&2
+        rm -rf "$_le_dir"
+        return 1
+    fi
+    mkdir -p "$_le_dir/root"
+    if ! (cd "$_le_dir/root" && cpio -idm --quiet --no-absolute-filenames \
+        'usr/lib/pf1007/installer/lib/mbr-layout.env' './usr/lib/pf1007/installer/lib/mbr-layout.env' '/usr/lib/pf1007/installer/lib/mbr-layout.env' < "$_le_cpio") >"$_le_dir/unpack.err" 2>&1; then
+        echo "initrd layout env unpack failed" >&2
+        rm -rf "$_le_dir"
+        return 1
+    fi
+    _le_got=$_le_dir/root/usr/lib/pf1007/installer/lib/mbr-layout.env
+    if [ -L "$_le_got" ] || [ ! -f "$_le_got" ]; then
+        echo "initrd layout env is not a regular file" >&2
+        rm -rf "$_le_dir"
+        return 1
+    fi
+    if ! cmp -s "$_le_got" "$_le_want"; then
+        echo "initrd layout env bytes differ" >&2
+        rm -rf "$_le_dir"
+        return 1
+    fi
+    rm -rf "$_le_dir"
+    return 0
+}
+# mutation-anchor: layout-env-cpio-end
+
+# mutation-anchor: addp3-cpio
+# $1 cpio archive, $2 optional expected binary. Member usr/bin/pf1007-addp3
+# must occur once. When $2 is set, extracted bytes must match.
+image_assert_addp3_cpio() {
+    _ap_cpio=$1
+    _ap_want=${2-}
+    if [ ! -e "$_ap_cpio" ] || [ -L "$_ap_cpio" ] || [ ! -f "$_ap_cpio" ]; then
+        echo "initrd cpio is not a regular file" >&2
+        return 1
+    fi
+    _ap_dir=$(mktemp -d)
+    if ! cpio -t < "$_ap_cpio" > "$_ap_dir/names" 2>"$_ap_dir/err"; then
+        echo "initrd cpio listing failed" >&2
+        rm -rf "$_ap_dir"
+        return 1
+    fi
+    : > "$_ap_dir/norm"
+    while IFS= read -r _ap_line || [ -n "$_ap_line" ]; do
+        _ap_n=$_ap_line
+        case "$_ap_n" in
+            ./*) _ap_n=${_ap_n#./} ;;
+        esac
+        while :; do
+            case "$_ap_n" in
+                /*) _ap_n=${_ap_n#/} ;;
+                *) break ;;
+            esac
+        done
+        printf '%s\n' "$_ap_n" >> "$_ap_dir/norm"
+    done < "$_ap_dir/names"
+    _ap_hits=$(grep -F -x -c 'usr/bin/pf1007-addp3' "$_ap_dir/norm" || true)
+    if [ "$_ap_hits" != 1 ]; then
+        echo "initrd addp3 count $_ap_hits" >&2
+        rm -rf "$_ap_dir"
+        return 1
+    fi
+    mkdir -p "$_ap_dir/root"
+    if ! (cd "$_ap_dir/root" && cpio -idm --quiet --no-absolute-filenames \
+        'usr/bin/pf1007-addp3' './usr/bin/pf1007-addp3' '/usr/bin/pf1007-addp3' \
+        < "$_ap_cpio") >"$_ap_dir/unpack.err" 2>&1; then
+        echo "initrd addp3 unpack failed" >&2
+        rm -rf "$_ap_dir"
+        return 1
+    fi
+    _ap_got=$_ap_dir/root/usr/bin/pf1007-addp3
+    if [ -L "$_ap_got" ] || [ ! -f "$_ap_got" ]; then
+        echo "initrd addp3 is not a regular file" >&2
+        rm -rf "$_ap_dir"
+        return 1
+    fi
+    if [ ! -s "$_ap_got" ]; then
+        echo "initrd addp3 is empty" >&2
+        rm -rf "$_ap_dir"
+        return 1
+    fi
+    if [ -n "$_ap_want" ]; then
+        if [ ! -e "$_ap_want" ] || [ -L "$_ap_want" ] || [ ! -f "$_ap_want" ]; then
+            echo "addp3 expected file missing" >&2
+            rm -rf "$_ap_dir"
+            return 1
+        fi
+        if ! cmp -s "$_ap_got" "$_ap_want"; then
+            echo "initrd addp3 bytes differ" >&2
+            rm -rf "$_ap_dir"
+            return 1
+        fi
+    fi
+    rm -rf "$_ap_dir"
+    return 0
+}
+# mutation-anchor: addp3-cpio-end
+
+# mutation-anchor: debugfs-cpio
+# $1 cpio archive, $2 optional expected binary. Member usr/sbin/debugfs
+# must occur once. When $2 is set, extracted bytes must match.
+image_assert_debugfs_cpio() {
+    _df_cpio=$1
+    _df_want=${2-}
+    if [ ! -e "$_df_cpio" ] || [ -L "$_df_cpio" ] || [ ! -f "$_df_cpio" ]; then
+        echo "initrd cpio is not a regular file" >&2
+        return 1
+    fi
+    _df_dir=$(mktemp -d)
+    if ! cpio -t < "$_df_cpio" > "$_df_dir/names" 2>"$_df_dir/err"; then
+        echo "initrd cpio listing failed" >&2
+        rm -rf "$_df_dir"
+        return 1
+    fi
+    : > "$_df_dir/norm"
+    while IFS= read -r _df_line || [ -n "$_df_line" ]; do
+        _df_n=$_df_line
+        case "$_df_n" in
+            ./*) _df_n=${_df_n#./} ;;
+        esac
+        while :; do
+            case "$_df_n" in
+                /*) _df_n=${_df_n#/} ;;
+                *) break ;;
+            esac
+        done
+        printf '%s\n' "$_df_n" >> "$_df_dir/norm"
+    done < "$_df_dir/names"
+    _df_hits=$(grep -F -x -c 'usr/sbin/debugfs' "$_df_dir/norm" || true)
+    if [ "$_df_hits" != 1 ]; then
+        echo "initrd debugfs count $_df_hits" >&2
+        rm -rf "$_df_dir"
+        return 1
+    fi
+    mkdir -p "$_df_dir/root"
+    if ! (cd "$_df_dir/root" && cpio -idm --quiet --no-absolute-filenames \
+        'usr/sbin/debugfs' './usr/sbin/debugfs' '/usr/sbin/debugfs' \
+        < "$_df_cpio") >"$_df_dir/unpack.err" 2>&1; then
+        echo "initrd debugfs unpack failed" >&2
+        rm -rf "$_df_dir"
+        return 1
+    fi
+    _df_got=$_df_dir/root/usr/sbin/debugfs
+    if [ -L "$_df_got" ] || [ ! -f "$_df_got" ]; then
+        echo "initrd debugfs is not a regular file" >&2
+        rm -rf "$_df_dir"
+        return 1
+    fi
+    if [ ! -s "$_df_got" ]; then
+        echo "initrd debugfs is empty" >&2
+        rm -rf "$_df_dir"
+        return 1
+    fi
+    if [ -n "$_df_want" ]; then
+        if [ ! -e "$_df_want" ] || [ -L "$_df_want" ] || [ ! -f "$_df_want" ]; then
+            echo "debugfs expected file missing" >&2
+            rm -rf "$_df_dir"
+            return 1
+        fi
+        if ! cmp -s "$_df_got" "$_df_want"; then
+            echo "initrd debugfs bytes differ" >&2
+            rm -rf "$_df_dir"
+            return 1
+        fi
+    fi
+    rm -rf "$_df_dir"
+    return 0
+}
+# mutation-anchor: debugfs-cpio-end

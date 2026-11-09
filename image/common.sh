@@ -88,15 +88,26 @@ case "${PF_DEV_CONSOLE:-0}" in
 esac
 export PF_DEV_CONSOLE
 
-# Touch controller. The committed fragment says =y. m is the #63 module build.
-case "${PF_SILEAD:-y}" in
-    y|m) PF_SILEAD=${PF_SILEAD:-y} ;;
+# Touch controller. The committed fragment says =m so first-boot can insmod
+# after firmware is extracted.
+case "${PF_SILEAD:-m}" in
+    y|m) PF_SILEAD=${PF_SILEAD:-m} ;;
     *)
         echo "PF_SILEAD must be y or m" >&2
         exit 1
         ;;
 esac
 export PF_SILEAD
+
+# eMMC target name recorded in BUILDINFO. wipe is owned by #64.
+case "${PF_EMMC_TARGET:-install}" in
+    install|wipe|none) PF_EMMC_TARGET=${PF_EMMC_TARGET:-install} ;;
+    *)
+        echo "PF_EMMC_TARGET must be install, wipe, or none" >&2
+        exit 1
+        ;;
+esac
+export PF_EMMC_TARGET
 
 if [ -n "${SOURCE_DATE_EPOCH:-}" ]; then
     :
@@ -341,6 +352,7 @@ image_docker() {
         -e PF_DEV_CONSOLE_CONFIRM="${PF_DEV_CONSOLE_CONFIRM:-}" \
         -e PF_GEN_REL="$PF_GEN_REL" \
         -e PF_SILEAD="$PF_SILEAD" \
+        -e PF_EMMC_TARGET="$PF_EMMC_TARGET" \
         -e KBUILD_BUILD_TIMESTAMP="$KBUILD_BUILD_TIMESTAMP" \
         -e KBUILD_BUILD_USER="$KBUILD_BUILD_USER" \
         -e KBUILD_BUILD_HOST="$KBUILD_BUILD_HOST" \

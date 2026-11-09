@@ -25,8 +25,8 @@ apply_one() {
     echo "patch ok $pf"
 }
 
-apply_one /src/image/kernel/sunxi-mmc-no-ddr.patch dry
-apply_one /src/image/kernel/pf1007-mmc-readonly.patch dry
+apply_one /src/image/kernel/sunxi-mmc-no-ddr.patch apply
+apply_one /src/image/kernel/pf1007-mmc-readonly.patch apply
 while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in
         '' | \#*) continue ;;

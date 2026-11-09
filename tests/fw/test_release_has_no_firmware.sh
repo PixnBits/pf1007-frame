@@ -13,9 +13,9 @@ cd "$ROOT"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# fwtool returns with its caller in issue 63.
-if grep -E '^file /usr/bin/fwtool ' "$ROOT/image/initramfs/list.txt.in"; then
-    echo "fwtool must not be in the release initramfs list" >&2
+# fwtool ships in the initramfs from issue 63. It must not look like vendor firmware.
+if ! grep -qE '^file /usr/bin/fwtool ' "$ROOT/image/initramfs/list.txt.in"; then
+    echo "fwtool missing from the release initramfs list" >&2
     exit 1
 fi
 
