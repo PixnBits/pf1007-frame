@@ -180,7 +180,8 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 		out/bin/pf1007-frame-host out/bin/pf1007-timeset out/bin/pf1007-timeset-prod \
 		out/bin/pf1007-screens out/bin/pf1007-asan out/bin/pf1007-flow \
 		out/fit-photos/A.land.rgb out/obj/stub/backend_stub.o out/obj/mbedtls-client-check.o \
-		out/host/fwtool out/host/mkfat16 out/host/streamstat out/bin/pf1007-installer
+		out/host/fwtool out/host/mkfat16 out/host/streamstat out/bin/pf1007-installer \
+		out/bin/pf1007-installer-screens
 	@mkdir -p out
 	@sh tests/tmp_leak_scan.sh > out/tmp-before.txt
 	./out/bin/pf1007-test
@@ -202,6 +203,7 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	T=$$(mktemp -d "$${TMPDIR:-/tmp}/rebootf-run.XXXXXX") && TMPDIR=$$T sh tools/frame/tests/reboot-f/run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
 	T=$$(mktemp -d "$${TMPDIR:-/tmp}/uilock-run.XXXXXX") && TMPDIR=$$T sh tools/frame/tests/ui-lock/run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
 	DESIGN_DIR="$(DESIGN_DIR)" ./out/bin/pf1007-screens --match
+	./out/bin/pf1007-installer-screens
 	ASAN_OPTIONS=detect_stack_use_after_return=1:halt_on_error=1:detect_leaks=0 \
 		UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
 		./out/bin/pf1007-asan
@@ -713,6 +715,24 @@ out/bin/pf1007-installer: src/installer/main.c src/installer/screens.c src/insta
 	$(CC) -std=c11 -Wall -Wextra -Werror -O2 -DPF_INSTALLER_TEST -Isrc/installer \
 		-o $@ src/installer/main.c src/installer/screens.c src/installer/qr.c
 
+# Host LVGL shots of current installer screens. Not linked into frame/frame-dev.
+INSTALLER_SCREENS_SRCS := src/installer/screens.c src/installer/qr.c \
+	tests/test_installer_screens.c
+INSTALLER_SCREENS_OBJS := $(patsubst %.c,out/obj/installer-screens/%.o,$(INSTALLER_SCREENS_SRCS))
+INSTALLER_SCREENS_LVGL_OBJS := $(patsubst %.c,out/obj/screen/%.o,$(LVGL_SRCS)) \
+	out/obj/screen/ui/fonts/pf_font_body.o \
+	out/obj/screen/ui/fonts/pf_font_title_s.o \
+	out/obj/screen/platform/pngwrite.o \
+	out/obj/screen/platform/rotate270.o
+
+out/bin/pf1007-installer-screens: $(INSTALLER_SCREENS_OBJS) $(INSTALLER_SCREENS_LVGL_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) -o $@ $(INSTALLER_SCREENS_OBJS) $(INSTALLER_SCREENS_LVGL_OBJS) -lm -pthread
+
+out/obj/installer-screens/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_LV) -Isrc/installer -MMD -MP -c $< -o $@
+
 out/frame/fwtool: $(FWTOOL_SRCS) tools/fw/fw.h
 	@mkdir -p $(dir $@)
 	$(CC) -static $(REPRO_CFLAGS) $(REPRO_LDFLAGS) $(FRAME_TIME_CFLAGS) -std=c11 -Wall -Wextra -Werror -Os \
@@ -964,7 +984,7 @@ image-gate-mutations:
 
 -include $(TEST_OBJS:.o=.d) $(SCREEN_OBJS:.o=.d) $(SIM_OBJS:.o=.d) $(FRAME_OBJS:.o=.d) $(ASAN_OBJS:.o=.d) \
 	$(FLOW_EXTRA_OBJS:.o=.d) $(FRAME_DEV_OBJS:.o=.d) $(FRAME_HOST_OBJS:.o=.d) \
-	$(ASAN_UNIT_OBJS:.o=.d) $(TSAN_OBJS:.o=.d) \
+	$(ASAN_UNIT_OBJS:.o=.d) $(TSAN_OBJS:.o=.d) $(INSTALLER_SCREENS_OBJS:.o=.d) \
 	out/obj/stub/backend_stub.d out/obj/test/platform/dev_hook.d \
 	out/obj/asan-unit/platform/dev_hook.d out/obj/tsan/platform/dev_hook.d \
 	out/obj/test/platform/fbdev_main.d out/obj/test/tests/fbdev_lock_stubs.d \

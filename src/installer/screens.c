@@ -175,14 +175,26 @@ static int setup_disp(void)
     return 0;
 }
 
-int pf_installer_run_error(const char *code, const char *what, const char *why,
+void pf_installer_draw_text(const char *text)
+{
+    lv_obj_set_style_bg_color(lv_screen_active(), lv_color_hex(0xf7f4ee), 0);
+    add_label(lv_screen_active(), text, &pf_font_body, 24, 24, 1230);
+}
+
+void pf_installer_draw_error(const char *code, const char *what, const char *why,
     const char *need)
 {
     char text[4096];
     pf_installer_error_text(text, sizeof(text), code, what, why, need);
-    setup_disp();
-    add_label(lv_screen_active(), text, &pf_font_body, 24, 24, 1230);
+    pf_installer_draw_text(text);
     draw_qr(lv_screen_active(), 900, 900);
+}
+
+int pf_installer_run_error(const char *code, const char *what, const char *why,
+    const char *need)
+{
+    setup_disp();
+    pf_installer_draw_error(code, what, why, need);
     for (;;) {
         lv_timer_handler();
         usleep(33000);
@@ -207,15 +219,14 @@ static void on_install_release(lv_event_t *e)
     g_hold_ms = 0;
 }
 
-int pf_installer_run_consent(const char *sha_short, const char *size_text,
-    const char *fw_status, const char *question, const char *risk,
-    char *decision, size_t decision_cap)
+void pf_installer_draw_consent(const char *sha_short, const char *size_text,
+    const char *fw_status, const char *question, const char *risk)
 {
     char t1[2048], t2[2048];
     lv_obj_t *next, *inst, *nn;
     pf_installer_consent1_text(t1, sizeof(t1), sha_short, size_text, fw_status);
     pf_installer_consent2_text(t2, sizeof(t2), question, risk);
-    setup_disp();
+    lv_obj_set_style_bg_color(lv_screen_active(), lv_color_hex(0xf7f4ee), 0);
     add_label(lv_screen_active(), t1, &pf_font_body, 24, 24, 1230);
     next = lv_obj_create(lv_screen_active());
     lv_obj_set_size(next, 200, 80);
@@ -241,6 +252,14 @@ int pf_installer_run_consent(const char *sha_short, const char *size_text,
     add_label(lv_screen_active(), t2, &pf_font_body, 24, 780, 1230);
     g_decision[0] = 0;
     g_hold_ms = 0;
+}
+
+int pf_installer_run_consent(const char *sha_short, const char *size_text,
+    const char *fw_status, const char *question, const char *risk,
+    char *decision, size_t decision_cap)
+{
+    setup_disp();
+    pf_installer_draw_consent(sha_short, size_text, fw_status, question, risk);
     for (;;) {
         lv_timer_handler();
         if (g_hold_ms > 0) {

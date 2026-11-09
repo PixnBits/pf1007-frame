@@ -21,6 +21,12 @@ int pf_installer_run_error(const char *code, const char *what, const char *why,
 int pf_installer_run_consent(const char *sha_short, const char *size_text,
     const char *fw_status, const char *question, const char *risk,
     char *decision, size_t decision_cap);
+/* Draw once onto the active screen. run_* calls these then loops. */
+void pf_installer_draw_text(const char *text);
+void pf_installer_draw_error(const char *code, const char *what, const char *why,
+    const char *need);
+void pf_installer_draw_consent(const char *sha_short, const char *size_text,
+    const char *fw_status, const char *question, const char *risk);
 #endif
 
 #endif
