@@ -61,8 +61,9 @@ The backup is `PFBACKUP/emmc-user.img.gz`, a gzip of the raw eMMC user area.
 zcat emmc-user.img.gz | dd of=restore.img bs=4M
 ```
 
-`MANIFEST.txt` lists sha256, size, and name for each backup file.
-`backup.done` is the sha256 of that manifest.
+`MANIFEST.txt` lists sha256, size, and name for each backup file. Later lines
+may record `raw_sha256=` (the uncompressed eMMC image) and `raw_bytes=` (its
+size). `backup.done` is the sha256 of that manifest.
 
 ## Privacy
 

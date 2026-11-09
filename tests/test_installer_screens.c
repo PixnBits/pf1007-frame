@@ -419,13 +419,21 @@ static void draw_e03(void)
 
 static void draw_c1(void)
 {
-    pf_installer_draw_consent1("3f9a1c27b0e4", "1900000000", "OK");
+    pf_installer_draw_consent1("3f9a1c27b0e4", "15600000000", "373200000", "OK");
 }
 
 static void draw_c1fw(void)
 {
-    pf_installer_draw_consent1("3f9a1c27b0e4", "1900000000",
+    pf_installer_draw_consent1("3f9a1c27b0e4", "15600000000", "373200000",
         "2 warnings (unknown versions, continuing)");
+}
+
+static void draw_c1_long(void)
+{
+    pf_installer_draw_consent1("3f9a1c27b0e4deadbeef", "999000000000000",
+        "888000000000000",
+        "Copied (12 files newer than expected; usually fine). "
+        "The original backup stays on this card.");
 }
 
 static void draw_c2(void)
@@ -533,6 +541,15 @@ int main(int argc, char **argv)
             return 1;
         }
     }
+
+    /* Long size and firmware values. Bounds only; not a saved shot. */
+    if (ensure(1280, 800) != 0) {
+        fprintf(stderr, "display 1280x800 failed\n");
+        return 1;
+    }
+    draw_c1_long();
+    refresh();
+    assert_all("consent-1-long", 1280, 800);
 
     printf("shots dir %s\n", dir);
     printf("assertion summary: hard-pass=%d expected-fail=0 unexpected-pass=0 fail=%d\n",

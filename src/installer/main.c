@@ -97,7 +97,7 @@ static void usage(void)
     fprintf(stderr,
         "usage: pf1007-installer --nbwrite DEVICE\n"
         "       pf1007-installer --error CODE --what TEXT --why TEXT [--need TEXT] [--dump FILE]\n"
-        "       pf1007-installer --consent --sha TEXT --size TEXT --fw TEXT --question TEXT [--risk TEXT] [--dump FILE] [--decision VAL]\n"
+        "       pf1007-installer --consent --sha TEXT --size TEXT [--gz-size TEXT] --fw TEXT --question TEXT [--risk TEXT] [--dump FILE] [--decision VAL]\n"
         "       pf1007-installer --notnow [--dump FILE]\n"
         "       pf1007-installer --unavailable [--dump FILE]\n"
         "       pf1007-installer --progress STEP\n"
@@ -113,6 +113,7 @@ int main(int argc, char **argv)
     const char *need = NULL;
     const char *sha = NULL;
     const char *size = NULL;
+    const char *gz = NULL;
     const char *fw = NULL;
     const char *question = NULL;
     const char *risk = NULL;
@@ -158,6 +159,8 @@ int main(int argc, char **argv)
             sha = argv[++i];
         } else if (strcmp(argv[i], "--size") == 0 && i + 1 < argc) {
             size = argv[++i];
+        } else if (strcmp(argv[i], "--gz-size") == 0 && i + 1 < argc) {
+            gz = argv[++i];
         } else if (strcmp(argv[i], "--fw") == 0 && i + 1 < argc) {
             fw = argv[++i];
         } else if (strcmp(argv[i], "--question") == 0 && i + 1 < argc) {
@@ -229,7 +232,7 @@ int main(int argc, char **argv)
 #endif
     }
     if (strcmp(mode, "consent") == 0) {
-        pf_installer_consent1_text(text, sizeof(text), sha, size, fw);
+        pf_installer_consent1_text(text, sizeof(text), sha, size, gz, fw);
         pf_installer_consent2_text(text + strlen(text),
             sizeof(text) - strlen(text), question, risk);
         if (write_dump(dump, text) != 0) {
@@ -250,7 +253,7 @@ int main(int argc, char **argv)
             {
                 char dbuf[16];
                 dbuf[0] = 0;
-                if (pf_installer_run_consent(sha, size, fw, question, risk,
+                if (pf_installer_run_consent(sha, size, gz, fw, question, risk,
                         dbuf, sizeof(dbuf)) != 0) {
                     return 1;
                 }

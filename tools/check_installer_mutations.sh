@@ -688,6 +688,26 @@ sed -i '/# mutation-anchor: refuse-block-seam$/,/# mutation-anchor: refuse-block
     "$work/image/installer/lib/common.sh"
 run_one refuse-block-seam "$work" test_block_whitelist.sh
 
+work=$(copy_tree)
+sed -i '/# mutation-anchor: consent-backup-id$/,/# mutation-anchor: consent-backup-id-end$/c\
+    _sha=$(awk '\''NR==1 { print $1 }'\'' "$PF_P3/MANIFEST.txt")\
+    _raw=$(awk -F= '\''$1=="raw_bytes" { print $2; exit }'\'' "$PF_P3/MANIFEST.txt")\
+    _gz=$(wc -c < "$PF_P3/emmc-user.img.gz" | tr -d '\'' '\'')\
+    set -- --consent --sha "$_sha" --size "$_raw" --fw "$_fw" --question "$_q" --risk "$_r"\
+    if [ -n "$_gz" ]; then\
+        set -- "$@" --gz-size "$_gz"\
+    fi' \
+    "$work/image/installer/pf-firstboot.sh"
+run_one consent-gz-id "$work" test_consent_backup_id.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: consent-backup-id$/,/# mutation-anchor: consent-backup-id-end$/c\
+    _sha=$(awk -F= '\''$1=="raw_sha256" { print $2; exit }'\'' "$PF_P3/MANIFEST.txt")\
+    _raw=$(wc -c < "$PF_P3/emmc-user.img.gz" | tr -d '\'' '\'')\
+    set -- --consent --sha "$_sha" --size "$_raw" --fw "$_fw" --question "$_q" --risk "$_r"' \
+    "$work/image/installer/pf-firstboot.sh"
+run_one consent-gz-size "$work" test_consent_backup_id.sh
+
 n=$(printf '%s\n' \
     test-refuse-block real-compatible emmc-ro-gate layout-preconditions \
     p124-unchanged marker-sha pass-hash space-check sanitizer-patterns \
@@ -711,6 +731,7 @@ n=$(printf '%s\n' \
     addp3-dt addp3-blk addp3-mbr-type addp3-mbr-start addp3-ioctl-add \
     addp3-resolve-match addp3-resolve-one \
     emmc-egon-block emmc-mbr-exact backup-src-block-gate refuse-block-seam \
+    consent-gz-id consent-gz-size \
     space-free-fallback debugfs-cpio pack-debugfs extract-work-img | wc -l | tr -d ' ')
 printf 'installer mutations: %s\n' "$n"
 exit "$survived"

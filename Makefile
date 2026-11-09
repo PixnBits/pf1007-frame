@@ -246,6 +246,7 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/installer/test_unknown_hash.sh
 	./tests/installer/test_qr.sh
 	./tests/installer/test_progress_ui.sh
+	./tests/installer/test_consent_backup_id.sh
 	./tests/installer/test_real_extract_fwtool_reg.sh
 	./tests/installer/test_boot_cmd_firstboot.sh
 	./tests/installer/test_init_firstboot_token.sh

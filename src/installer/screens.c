@@ -3,6 +3,7 @@
 #include "qr.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static void append(char *buf, size_t cap, const char *s)
@@ -47,19 +48,124 @@ void pf_installer_error_text(char *buf, size_t cap, const char *code,
         "URL " PF_INSTALL_URL "\n");
 }
 
-void pf_installer_consent1_text(char *buf, size_t cap, const char *sha_short,
-    const char *size_text, const char *fw_status)
+static int all_digits(const char *s)
 {
+    if (!s || !s[0]) {
+        return 0;
+    }
+    for (; *s; s++) {
+        if (*s < '0' || *s > '9') {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static void fmt_unit(char *dst, size_t n, unsigned long long b,
+    unsigned long long unit, unsigned long long round_add,
+    unsigned long long div, const char *name)
+{
+    unsigned long long tenths = (b + round_add) / div;
+    (void)unit;
+    snprintf(dst, n, "%llu.%llu %s", tenths / 10ull, tenths % 10ull, name);
+}
+
+/* Empty is the word unavailable. A non-digit string is shown as given. */
+static void fmt_bytes(char *dst, size_t n, const char *size)
+{
+    unsigned long long b;
+    if (!size || !size[0]) {
+        snprintf(dst, n, "unavailable");
+        return;
+    }
+    if (!all_digits(size)) {
+        snprintf(dst, n, "%s", size);
+        return;
+    }
+    b = strtoull(size, NULL, 10);
+    if (b >= 1000000000ull) {
+        fmt_unit(dst, n, b, 1000000000ull, 50000000ull, 100000000ull, "GB");
+    } else if (b >= 1000000ull) {
+        fmt_unit(dst, n, b, 1000000ull, 50000ull, 100000ull, "MB");
+    } else if (b >= 1000ull) {
+        fmt_unit(dst, n, b, 1000ull, 50ull, 100ull, "KB");
+    } else {
+        snprintf(dst, n, "%llu B", b);
+    }
+}
+
+/* Raw size is the main value. Gzip bytes are secondary, and only when raw
+ * is a byte count. A word such as unavailable ignores gz. */
+static void fmt_size_pair(char *dst, size_t n, const char *raw, const char *gz)
+{
+    char a[64];
+    char b[64];
+    if (!all_digits(raw)) {
+        fmt_bytes(dst, n, raw);
+        return;
+    }
+    fmt_bytes(a, sizeof a, raw);
+    if (!all_digits(gz)) {
+        snprintf(dst, n, "%s", a);
+        return;
+    }
+    fmt_bytes(b, sizeof b, gz);
+    snprintf(dst, n, "%s (%s compressed on this card)", a, b);
+}
+
+static int hex_span(const char *hex, int n)
+{
+    int i;
+    for (i = 0; i < n; i++) {
+        char c = hex[i];
+        if ((c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F')) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* First 12 hex digits, in groups of 4. A shorter value, or one that is not
+ * hex, is shown as given so a word cannot be formatted like a hash. */
+static void fmt_sha(char *dst, size_t n, const char *sha)
+{
+    char hex[13];
+    int i, j = 0;
+    if (!sha) {
+        sha = "";
+    }
+    for (i = 0; sha[i] && j < 12; i++) {
+        if (sha[i] == ' ') {
+            continue;
+        }
+        hex[j++] = sha[i];
+    }
+    hex[j] = 0;
+    if (j < 12 || !hex_span(hex, j)) {
+        snprintf(dst, n, "%s", sha[0] ? sha : "unavailable");
+        return;
+    }
+    snprintf(dst, n, "%.4s %.4s %.4s", hex, hex + 4, hex + 8);
+}
+
+void pf_installer_consent1_text(char *buf, size_t cap, const char *sha_short,
+    const char *size_text, const char *gz_text, const char *fw_status)
+{
+    char id[48];
+    char sz[160];
+    char line[256];
     if (buf == NULL || cap == 0) {
         return;
     }
+    fmt_sha(id, sizeof id, sha_short);
+    fmt_size_pair(sz, sizeof sz, size_text, gz_text);
     buf[0] = 0;
     append(buf, cap, "SCREEN consent-1\n");
-    append(buf, cap, "Backup of your frame's original software complete and verified (2 passes, sha256 ");
-    append(buf, cap, sha_short ? sha_short : "unknown");
-    append(buf, cap, "...), size ");
-    append(buf, cap, size_text ? size_text : "?");
-    append(buf, cap, ", stored on this SD card (PFBACKUP).\nFIRMWARE ");
+    snprintf(line, sizeof line, "Backup size %s\n", sz);
+    append(buf, cap, line);
+    snprintf(line, sizeof line, "Backup ID %s\n", id);
+    append(buf, cap, line);
+    append(buf, cap, "FIRMWARE ");
     append(buf, cap, fw_status ? fw_status : "OK");
     append(buf, cap,
         "\nPRIVACY The backup on this SD card is a full eMMC dump. It stays on the card and must never be uploaded. It may include saved Wi-Fi passwords and account data. Anyone with this card can read it. Keep the card safe.\n"
@@ -458,72 +564,6 @@ static void qr_at(lv_obj_t *scr, int x, int y)
     lv_obj_set_clickable(img, false);
 }
 
-static int all_digits(const char *s)
-{
-    if (!s || !s[0]) {
-        return 0;
-    }
-    for (; *s; s++) {
-        if (*s < '0' || *s > '9') {
-            return 0;
-        }
-    }
-    return 1;
-}
-
-static void fmt_unit(char *dst, size_t n, unsigned long long b,
-    unsigned long long unit, unsigned long long round_add,
-    unsigned long long div, const char *name)
-{
-    unsigned long long tenths = (b + round_add) / div;
-    (void)unit;
-    snprintf(dst, n, "%llu.%llu %s", tenths / 10ull, tenths % 10ull, name);
-}
-
-static void fmt_size(char *dst, size_t n, const char *size)
-{
-    unsigned long long b;
-    if (!size || !size[0]) {
-        snprintf(dst, n, "?");
-        return;
-    }
-    if (!all_digits(size)) {
-        snprintf(dst, n, "%s", size);
-        return;
-    }
-    b = strtoull(size, NULL, 10);
-    if (b >= 1000000000ull) {
-        fmt_unit(dst, n, b, 1000000000ull, 50000000ull, 100000000ull, "GB");
-    } else if (b >= 1000000ull) {
-        fmt_unit(dst, n, b, 1000000ull, 50000ull, 100000ull, "MB");
-    } else if (b >= 1000ull) {
-        fmt_unit(dst, n, b, 1000ull, 50ull, 100ull, "KB");
-    } else {
-        snprintf(dst, n, "%llu B", b);
-    }
-}
-
-static void fmt_sha(char *dst, size_t n, const char *sha)
-{
-    char hex[13];
-    int i, j = 0;
-    if (!sha) {
-        sha = "";
-    }
-    for (i = 0; sha[i] && j < 12; i++) {
-        if (sha[i] == ' ') {
-            continue;
-        }
-        hex[j++] = sha[i];
-    }
-    hex[j] = 0;
-    if (j < 12) {
-        snprintf(dst, n, "%s", sha[0] ? sha : "unknown");
-        return;
-    }
-    snprintf(dst, n, "%.4s %.4s %.4s", hex, hex + 4, hex + 8);
-}
-
 static void fmt_fw(char *dst, size_t n, const char *fw)
 {
     int num = 0;
@@ -708,10 +748,10 @@ void pf_installer_draw_error(const char *code, const char *what, const char *why
 }
 
 void pf_installer_draw_consent1(const char *sha_short, const char *size_text,
-    const char *fw_status)
+    const char *gz_text, const char *fw_status)
 {
-    char size_b[64];
-    char sha_b[32];
+    char size_b[160];
+    char sha_b[48];
     char fw_b[160];
     const char *names[3];
     const char *vals[3];
@@ -721,8 +761,9 @@ void pf_installer_draw_consent1(const char *sha_short, const char *size_text,
     lv_obj_t *next;
     int i;
     int y;
+    int box_h;
 
-    fmt_size(size_b, sizeof size_b, size_text);
+    fmt_size_pair(size_b, sizeof size_b, size_text, gz_text);
     fmt_sha(sha_b, sizeof sha_b, sha_short);
     fmt_fw(fw_b, sizeof fw_b, fw_status);
     header(scr, pf_copy_c1_title, NULL);
@@ -737,13 +778,28 @@ void pf_installer_draw_consent1(const char *sha_short, const char *size_text,
     vals[2] = sha_b;
     y = 100;
     for (i = 0; i < 3; i++) {
-        int rh = (i == 1 && strlen(fw_b) > 24) ? 120 : 96;
+        lv_point_t ts;
+        int rh;
+        lv_text_get_size(&ts, vals[i], &pf_font_body, 0, 6, 520, LV_TEXT_FLAG_NONE);
+        rh = 44 + (int)ts.y + 16;
+        if (rh < 96) {
+            rh = 96;
+        }
         rule(left, 0, y, 552);
         para(left, names[i], &pf_font_meta, C(PF_C_TEXT_2), 0, y + 10, 520, 0);
         para(left, vals[i], &pf_font_body, C(PF_C_TEXT), 0, y + 44, 520, 6);
         y += rh;
     }
     rule(left, 0, y, 552);
+    box_h = y + 12;
+    if (box_h < 450) {
+        box_h = 450;
+    }
+    /* Stay on the 800-tall screen. 210 + 580 ends at 790. */
+    if (box_h > 580) {
+        box_h = 580;
+    }
+    lv_obj_set_height(left, box_h);
     priv = panel(scr, 696, 225, 488, 430);
     icon_at(priv, PF_ICON_ALERT, 28, 32, 28, C(PF_C_TEXT));
     para(priv, pf_copy_c1_priv_title, &pf_font_label, C(PF_C_TEXT), 72, 24, 380, 0);
@@ -754,11 +810,12 @@ void pf_installer_draw_consent1(const char *sha_short, const char *size_text,
 }
 
 void pf_installer_draw_consent(const char *sha_short, const char *size_text,
-    const char *fw_status, const char *question, const char *risk)
+    const char *gz_text, const char *fw_status, const char *question,
+    const char *risk)
 {
     (void)question;
     (void)risk;
-    pf_installer_draw_consent1(sha_short, size_text, fw_status);
+    pf_installer_draw_consent1(sha_short, size_text, gz_text, fw_status);
 }
 
 void pf_installer_draw_consent2(const char *question, const char *risk)
@@ -1004,8 +1061,8 @@ int pf_installer_run_unavailable(void)
 }
 
 int pf_installer_run_consent(const char *sha_short, const char *size_text,
-    const char *fw_status, const char *question, const char *risk,
-    char *decision, size_t decision_cap)
+    const char *gz_text, const char *fw_status, const char *question,
+    const char *risk, char *decision, size_t decision_cap)
 {
     if (setup_disp() != 0) {
         return 1;
@@ -1015,7 +1072,7 @@ int pf_installer_run_consent(const char *sha_short, const char *size_text,
     g_yes_armed = 0;
     g_yes = NULL;
     drop_timer();
-    pf_installer_draw_consent1(sha_short, size_text, fw_status);
+    pf_installer_draw_consent1(sha_short, size_text, gz_text, fw_status);
     for (;;) {
         int n;
         lv_timer_handler();

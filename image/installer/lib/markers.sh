@@ -40,6 +40,7 @@ pf_marker_verify_backup() {
     _got=$(pf_marker_sha_file "$_man")
     [ "$_want" = "$_got" ] || return 1
     while read -r _h _sz _fn; do
+        # No filename: metadata such as raw_sha256= or raw_bytes=, not a file.
         [ -n "$_fn" ] || continue
         [ -f "$PF_P3/$_fn" ] || return 1
         _fsz=$(wc -c < "$PF_P3/$_fn" | tr -d ' ')

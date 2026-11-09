@@ -15,8 +15,10 @@ symlinked output directory or a symlinked `silead/` is refused. A symlink
 already sitting on a destination name is replaced, not followed. The header
 in that script says the installer does this on the frame for end users.
 
-`MANIFEST.txt` for a gzip backup is one line: the sha256 of the gzip file,
-two spaces, and the gzip basename.
+`MANIFEST.txt` for a gzip backup starts with the sha256 of the gzip file,
+two spaces, the gzip size, two spaces, and the gzip basename. Later lines
+may be `raw_sha256=` and `raw_bytes=` for the uncompressed image. The gzip
+check matches the basename line only.
 
 Pass the output directory as `PF_FIRMWARE_DIR` on the make command line
 (an absolute path). An environment value is refused. The build checks it
