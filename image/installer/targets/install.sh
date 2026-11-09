@@ -2,8 +2,8 @@
 # Phase 1 stub. The eMMC install is issue 64.
 
 target_describe() {
-    printf '%s\n' "question=Install PF1007 on the frame's internal storage? This permanently replaces the original software (it can only come back from the backup on this card). Afterwards the frame starts without the card; keep the card as your backup and recovery card."
-    printf '%s\n' "risk=Your frame stays recoverable with this SD card if anything goes wrong."
+    printf '%s\n' "question=This replaces the frame’s original software with PF1007. The original can only come back from the backup on this card. Afterwards the frame starts without the card."
+    printf '%s\n' "risk=Keep the card: it’s your backup. If anything goes wrong, it can bring the frame back."
 }
 
 target_preflight() {

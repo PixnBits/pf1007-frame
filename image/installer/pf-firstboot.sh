@@ -217,14 +217,17 @@ pf_run() {
         if [ -f "$PF_P3/MANIFEST.txt" ] && [ -f "$PF_P3/emmc-user.img.gz" ] \
             && [ ! -f "$_md/backup.done" ]; then
             PF_STEP=verify
+            pf_show_progress verify
             pf_write_manifest
         else
             PF_STEP=space
+            pf_show_progress space
             pf_space_before
             PF_STEP=pass1
             pf_wdt_feed
             pf_backup
             PF_STEP=verify
+            pf_show_progress verify
             pf_verify_backup
             if pf_fault manifest kill; then
                 # Write MANIFEST then die before backup.done
@@ -263,6 +266,7 @@ pf_run() {
 
     if [ "$_fw_ok" != 1 ]; then
         PF_STEP=extract
+        pf_show_progress extract
         pf_wdt_feed
         pf_extract
     fi

@@ -21,12 +21,24 @@ int pf_installer_run_error(const char *code, const char *what, const char *why,
 int pf_installer_run_consent(const char *sha_short, const char *size_text,
     const char *fw_status, const char *question, const char *risk,
     char *decision, size_t decision_cap);
-/* Draw once onto the active screen. run_* calls these then loops. */
+int pf_installer_run_progress(const char *step);
+int pf_installer_run_done(void);
+int pf_installer_run_notnow(void);
+int pf_installer_run_unavailable(void);
+/* Draw once onto its own screen. run_* calls these. */
 void pf_installer_draw_text(const char *text);
 void pf_installer_draw_error(const char *code, const char *what, const char *why,
     const char *need);
+void pf_installer_draw_progress(const char *step);
 void pf_installer_draw_consent(const char *sha_short, const char *size_text,
     const char *fw_status, const char *question, const char *risk);
+void pf_installer_draw_consent1(const char *sha_short, const char *size_text,
+    const char *fw_status);
+void pf_installer_draw_consent2(const char *question, const char *risk);
+void pf_installer_draw_confirm(int locked);
+void pf_installer_draw_notnow(void);
+void pf_installer_draw_unavailable(void);
+void pf_installer_draw_done(void);
 #endif
 
 #endif

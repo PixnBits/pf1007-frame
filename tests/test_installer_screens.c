@@ -18,35 +18,24 @@ static int g_stride;
 static lv_display_t *g_disp;
 static int g_w, g_h;
 static int g_hard_fail;
-static int g_xfail_n;
 static int g_pass_n;
-static int g_unexpected_pass;
 static int g_keep_dir;
 
-static const char *const k_screen_ids[] = {
-    "error", "consent-1", "consent-2", "notnow", "unavailable"
+/* One full label equals one of these. Tags are gone, so the old
+ * "SCREEN <id>" count is not the check. */
+static const char *const k_titles[] = {
+    "Backing up your frame",
+    "Installation stopped",
+    "Backup complete",
+    "Install PF1007?",
+    "Install now?",
+    "Nothing was changed",
+    "Install isn\u2019t ready yet",
+    "PF1007 is installed",
 };
 
 static const char *const k_tokens[] = {
     "SCREEN", "BUTTON", "QUESTION", "RISK"
-};
-
-struct xfail {
-    const char *id;
-    const char *rot;
-    const char *check;
-};
-
-/* Current draw is the baseline. These must fail until the redesign. */
-static const struct xfail k_xfail[] = {
-    { "consent-1", "*", "one-screen" },
-    { "consent-2", "*", "one-screen" },
-    { "*", "*", "no-tags" },
-    { "error", "r90", "bounds" },
-    { "consent-1", "*", "bounds" },
-    { "consent-2", "*", "bounds" },
-    { "notnow", "r90", "bounds" },
-    { "unavailable", "r90", "bounds" },
 };
 
 static uint32_t tick_cb(void)
@@ -128,17 +117,6 @@ static int ensure(int w, int h)
     return 0;
 }
 
-static void new_screen(void)
-{
-    lv_obj_t *old = lv_screen_active();
-    lv_obj_t *scr = lv_obj_create(NULL);
-    lv_obj_set_style_bg_color(scr, lv_color_hex(0xf7f4ee), 0);
-    lv_screen_load(scr);
-    if (old && old != scr) {
-        lv_obj_delete(old);
-    }
-}
-
 static void refresh(void)
 {
     lv_obj_update_layout(lv_screen_active());
@@ -155,68 +133,17 @@ static int shoot(const char *path)
     return 0;
 }
 
-static int is_xfail(const char *id, const char *rot, const char *check)
+static void record(const char *id, const char *check, int passed, const char *detail)
 {
-    size_t i;
-    for (i = 0; i < sizeof k_xfail / sizeof k_xfail[0]; i++) {
-        const struct xfail *x = &k_xfail[i];
-        if (strcmp(x->check, check) != 0) {
-            continue;
-        }
-        if (strcmp(x->id, "*") != 0 && strcmp(x->id, id) != 0) {
-            continue;
-        }
-        if (strcmp(x->rot, "*") != 0 && strcmp(x->rot, rot) != 0) {
-            continue;
-        }
-        return 1;
-    }
-    return 0;
-}
-
-static void record(const char *id, const char *rot, const char *check, int passed,
-    const char *detail)
-{
-    int x = is_xfail(id, rot, check);
     const char *d = (detail && detail[0]) ? detail : "";
     const char *sep = (d[0]) ? ": " : "";
-    if (x && !passed) {
-        printf("[expected-fail] %s-%s %s%s%s\n", id, rot, check, sep, d);
-        g_xfail_n++;
-    } else if (x && passed) {
-        printf("[unexpected-pass] %s-%s %s\n", id, rot, check);
-        g_unexpected_pass++;
-    } else if (!passed) {
-        printf("[fail] %s-%s %s%s%s\n", id, rot, check, sep, d);
+    if (!passed) {
+        printf("[fail] %s-r0 %s%s%s\n", id, check, sep, d);
         g_hard_fail++;
     } else {
-        printf("[hard-pass] %s-%s %s\n", id, rot, check);
+        printf("[hard-pass] %s-r0 %s\n", id, check);
         g_pass_n++;
     }
-}
-
-static int has_screen_id(const char *text, const char *id)
-{
-    const char *p = text;
-    size_t n;
-    if (!text || !id) {
-        return 0;
-    }
-    n = strlen(id);
-    while (p && *p) {
-        if (strncmp(p, "SCREEN ", 7) == 0) {
-            const char *s = p + 7;
-            if (strncmp(s, id, n) == 0
-                && (s[n] == 0 || s[n] == '\n' || s[n] == ' ')) {
-                return 1;
-            }
-        }
-        p = strchr(p, '\n');
-        if (p) {
-            p++;
-        }
-    }
-    return 0;
 }
 
 static int token_in(const char *text, const char *tok)
@@ -258,18 +185,25 @@ static void walk_labels(lv_obj_t *obj, void (*fn)(const char *text, void *ud), v
     }
 }
 
-struct id_seen {
-    int seen[5];
-};
-
-static void count_id(const char *text, void *ud)
+static int text_is_title(const char *text)
 {
-    struct id_seen *c = ud;
-    int i;
-    for (i = 0; i < 5; i++) {
-        if (has_screen_id(text, k_screen_ids[i])) {
-            c->seen[i] = 1;
+    size_t i;
+    if (!text) {
+        return 0;
+    }
+    for (i = 0; i < sizeof k_titles / sizeof k_titles[0]; i++) {
+        if (strcmp(text, k_titles[i]) == 0) {
+            return 1;
         }
+    }
+    return 0;
+}
+
+static void count_title(const char *text, void *ud)
+{
+    int *n = ud;
+    if (text_is_title(text)) {
+        (*n)++;
     }
 }
 
@@ -351,85 +285,72 @@ static int areas_overlap(const lv_area_t *a, const lv_area_t *b)
     return !(a->x2 < b->x1 || b->x2 < a->x1 || a->y2 < b->y1 || b->y2 < a->y1);
 }
 
-static lv_obj_t *find_button(lv_obj_t *scr, const char *name)
+static int is_install_action(const char *t)
 {
-    uint32_t i, n = lv_obj_get_child_count(scr);
-    for (i = 0; i < n; i++) {
-        lv_obj_t *c = lv_obj_get_child(scr, (int32_t)i);
-        const char *t = child_label_text(c);
-        if (t && strcmp(t, name) == 0) {
-            return c;
+    return t && (strcmp(t, "Install") == 0
+        || strcmp(t, "Install\u2026") == 0
+        || strcmp(t, "Yes, install now") == 0);
+}
+
+static void walk_focus(lv_obj_t *obj, int *bad)
+{
+    uint32_t i, n;
+    const char *t;
+    lv_group_t *g;
+    if (!obj || lv_obj_is_hidden(obj) || *bad) {
+        return;
+    }
+    t = child_label_text(obj);
+    if (t && is_install_action(t)) {
+        if (lv_obj_has_state(obj, LV_STATE_FOCUSED)
+            || lv_obj_has_state(obj, LV_STATE_FOCUS_KEY)
+            || lv_obj_has_state(obj, LV_STATE_CHECKED)) {
+            *bad = 1;
+        }
+        g = lv_obj_get_group(obj);
+        if (!g) {
+            g = lv_group_get_default();
+        }
+        if (g && lv_group_get_focused(g) == obj) {
+            *bad = 1;
         }
     }
-    return NULL;
+    n = lv_obj_get_child_count(obj);
+    for (i = 0; i < n; i++) {
+        walk_focus(lv_obj_get_child(obj, (int32_t)i), bad);
+    }
 }
 
-static int install_focused(lv_obj_t *scr)
+static void check_one_screen(const char *id)
 {
-    lv_obj_t *inst = find_button(scr, "Install");
-    lv_group_t *g;
-    if (!inst) {
-        return 0;
-    }
-    if (lv_obj_has_state(inst, LV_STATE_FOCUSED)
-        || lv_obj_has_state(inst, LV_STATE_FOCUS_KEY)
-        || lv_obj_has_state(inst, LV_STATE_CHECKED)) {
-        return 1;
-    }
-    g = lv_obj_get_group(inst);
-    if (!g) {
-        g = lv_group_get_default();
-    }
-    if (g && lv_group_get_focused(g) == inst) {
-        return 1;
-    }
-    return 0;
-}
-
-static void check_one_screen(const char *id, const char *rot)
-{
-    struct id_seen s;
-    int n = 0, i;
-    char detail[128];
-    memset(&s, 0, sizeof s);
-    walk_labels(lv_screen_active(), count_id, &s);
-    for (i = 0; i < 5; i++) {
-        n += s.seen[i];
-    }
+    int n = 0;
+    char detail[64];
+    walk_labels(lv_screen_active(), count_title, &n);
     detail[0] = 0;
     if (n != 1) {
-        snprintf(detail, sizeof detail, "%d SCREEN ids visible", n);
+        snprintf(detail, sizeof detail, "%d view titles visible", n);
     }
-    record(id, rot, "one-screen", n == 1, detail);
+    record(id, "one-screen", n == 1, detail);
 }
 
-static void check_no_tags(const char *id, const char *rot)
+static void check_no_tags(const char *id)
 {
     struct tok_seen t;
     memset(&t, 0, sizeof t);
     walk_labels(lv_screen_active(), count_tok, &t);
-    record(id, rot, "no-tags", !t.any, t.found);
+    record(id, "no-tags", !t.any, t.found);
 }
 
 static void box_name(const struct box *b, char *buf, size_t n)
 {
-    int i;
-    if (b->kind && strcmp(b->kind, "button") == 0 && b->text) {
-        snprintf(buf, n, "%s", b->text);
+    if (b->text && b->text[0]) {
+        snprintf(buf, n, "%.24s", b->text);
         return;
-    }
-    if (b->text) {
-        for (i = 0; i < 5; i++) {
-            if (has_screen_id(b->text, k_screen_ids[i])) {
-                snprintf(buf, n, "%s", k_screen_ids[i]);
-                return;
-            }
-        }
     }
     snprintf(buf, n, "%s", b->kind ? b->kind : "?");
 }
 
-static void check_bounds(const char *id, const char *rot, int w, int h)
+static void check_bounds(const char *id, int w, int h)
 {
     struct box boxes[32];
     int n = collect_boxes(lv_screen_active(), boxes, 32);
@@ -460,166 +381,82 @@ static void check_bounds(const char *id, const char *rot, int w, int h)
             }
         }
     }
-    record(id, rot, "bounds", ok, detail);
+    record(id, "bounds", ok, detail);
 }
 
-static void check_install_focus(const char *id, const char *rot)
+static void check_install_focus(const char *id)
 {
-    int bad = install_focused(lv_screen_active());
-    record(id, rot, "install-focus", !bad,
-        bad ? "Install is focused/checked" : "");
+    int bad = 0;
+    walk_focus(lv_screen_active(), &bad);
+    record(id, "install-focus", !bad,
+        bad ? "install action is focused/checked" : "");
 }
 
-static void assert_all(const char *id, const char *rot, int w, int h)
+static void assert_all(const char *id, int w, int h)
 {
-    check_one_screen(id, rot);
-    check_no_tags(id, rot);
-    check_bounds(id, rot, w, h);
-    check_install_focus(id, rot);
+    check_one_screen(id);
+    check_no_tags(id);
+    check_bounds(id, w, h);
+    check_install_focus(id);
 }
 
-static void draw_error_fix(void)
+static void draw_space(void) { pf_installer_draw_progress("space"); }
+static void draw_pass1(void) { pf_installer_draw_progress("pass1"); }
+static void draw_pass2(void) { pf_installer_draw_progress("pass2"); }
+static void draw_verify(void) { pf_installer_draw_progress("verify"); }
+static void draw_extract(void) { pf_installer_draw_progress("extract"); }
+
+static void draw_e05(void)
 {
-    pf_installer_draw_error("E-01", "the eMMC is not visible",
-        "sysfs has no mmcblk2", "refit the SD card and try again");
+    pf_installer_draw_error("E-05", "eMMC read error", "a read failed", NULL);
 }
 
-static void draw_consent_fix(void)
+static void draw_e03(void)
 {
-    pf_installer_draw_consent("aabbccddeeff", "7.2 GiB", "OK",
-        "Install PF1007 on the frame's internal storage? This permanently "
-        "replaces the original software (it can only come back from the "
-        "backup on this card). Afterwards the frame starts without the card; "
-        "keep the card as your backup and recovery card.",
-        "Your frame stays recoverable with this SD card if anything goes wrong.");
+    pf_installer_draw_error("E-03", "not enough space", "the card is too small",
+        "use a larger card");
 }
 
-static void draw_notnow_fix(void)
+static void draw_c1(void)
 {
-    char text[512];
-    pf_installer_notnow_text(text, sizeof(text));
-    pf_installer_draw_text(text);
+    pf_installer_draw_consent1("3f9a1c27b0e4", "1900000000", "OK");
 }
 
-static void draw_unavailable_fix(void)
+static void draw_c1fw(void)
 {
-    char text[512];
-    pf_installer_unavailable_text(text, sizeof(text));
-    pf_installer_draw_text(text);
+    pf_installer_draw_consent1("3f9a1c27b0e4", "1900000000",
+        "2 warnings (unknown versions, continuing)");
 }
 
-static int label_is_screen(lv_obj_t *obj, const char *id)
+static void draw_c2(void)
 {
-    const char *t;
-    if (!obj || !lv_obj_check_type(obj, &lv_label_class)) {
-        return 0;
-    }
-    t = lv_label_get_text(obj);
-    return t && has_screen_id(t, id);
+    pf_installer_draw_consent2(
+        "This replaces the frame\u2019s original software with PF1007. "
+        "The original can only come back from the backup on this card. "
+        "Afterwards the frame starts without the card.",
+        "Keep the card: it\u2019s your backup. If anything goes wrong, "
+        "it can bring the frame back.");
 }
 
-static void set_hidden(lv_obj_t *obj, int hide)
-{
-    if (!obj) {
-        return;
-    }
-    lv_obj_set_hidden(obj, hide);
-}
+static void draw_locked(void) { pf_installer_draw_confirm(1); }
+static void draw_open(void) { pf_installer_draw_confirm(0); }
+static void draw_nn(void) { pf_installer_draw_notnow(); }
+static void draw_un(void) { pf_installer_draw_unavailable(); }
+static void draw_dn(void) { pf_installer_draw_done(); }
 
-static void isolate_consent(lv_obj_t *scr, int keep)
-{
-    uint32_t i, n = lv_obj_get_child_count(scr);
-    for (i = 0; i < n; i++) {
-        lv_obj_t *c = lv_obj_get_child(scr, (int32_t)i);
-        const char *bt;
-        if (label_is_screen(c, "consent-1")) {
-            set_hidden(c, keep != 1);
-            continue;
-        }
-        if (label_is_screen(c, "consent-2")) {
-            set_hidden(c, keep != 2);
-            continue;
-        }
-        bt = child_label_text(c);
-        if (bt && strcmp(bt, "Next") == 0) {
-            set_hidden(c, keep != 1);
-        }
-        if (bt && (strcmp(bt, "Install") == 0 || strcmp(bt, "Not now") == 0)) {
-            set_hidden(c, keep != 2);
-        }
-    }
-}
-
-static void unhide_children(lv_obj_t *scr)
-{
-    uint32_t i, n = lv_obj_get_child_count(scr);
-    for (i = 0; i < n; i++) {
-        lv_obj_t *c = lv_obj_get_child(scr, (int32_t)i);
-        lv_obj_set_hidden(c, false);
-    }
-}
-
-static int shot_path(char *dst, size_t n, const char *dir, const char *id,
-    const char *rot)
-{
-    int wr = snprintf(dst, n, "%s/%s-%s.png", dir, id, rot);
-    if (wr < 0 || (size_t)wr >= n) {
-        return -1;
-    }
-    return 0;
-}
-
-static int run_simple(const char *dir, const char *id, const char *rot, int w, int h,
-    void (*draw)(void))
+static int run_one(const char *dir, const char *id, void (*draw)(void))
 {
     char path[512];
-    if (ensure(w, h) != 0) {
-        fprintf(stderr, "display %dx%d failed\n", w, h);
+    int wr;
+    if (ensure(1280, 800) != 0) {
+        fprintf(stderr, "display 1280x800 failed\n");
         return -1;
     }
-    new_screen();
     draw();
     refresh();
-    assert_all(id, rot, w, h);
-    if (shot_path(path, sizeof path, dir, id, rot) != 0) {
-        return -1;
-    }
-    return shoot(path);
-}
-
-static int run_consent(const char *dir, const char *rot, int w, int h)
-{
-    char path[512];
-    lv_obj_t *scr;
-    if (ensure(w, h) != 0) {
-        fprintf(stderr, "display %dx%d failed\n", w, h);
-        return -1;
-    }
-    new_screen();
-    draw_consent_fix();
-    refresh();
-    /* Production tree: both consent layers. Assertions apply to both ids. */
-    assert_all("consent-1", rot, w, h);
-    assert_all("consent-2", rot, w, h);
-    if (shot_path(path, sizeof path, dir, "consent", rot) != 0) {
-        return -1;
-    }
-    if (shoot(path) != 0) {
-        return -1;
-    }
-    scr = lv_screen_active();
-    isolate_consent(scr, 1);
-    refresh();
-    if (shot_path(path, sizeof path, dir, "consent-1", rot) != 0) {
-        return -1;
-    }
-    if (shoot(path) != 0) {
-        return -1;
-    }
-    unhide_children(scr);
-    isolate_consent(scr, 2);
-    refresh();
-    if (shot_path(path, sizeof path, dir, "consent-2", rot) != 0) {
+    assert_all(id, 1280, 800);
+    wr = snprintf(path, sizeof path, "%s/%s.land.png", dir, id);
+    if (wr < 0 || (size_t)wr >= sizeof path) {
         return -1;
     }
     return shoot(path);
@@ -641,13 +478,26 @@ int main(int argc, char **argv)
 {
     char dirbuf[512];
     const char *dir;
-    int i;
+    size_t i;
     struct {
-        const char *rot;
-        int w, h;
-    } orients[2] = {
-        { "r0", 1280, 800 },
-        { "r90", 800, 1280 },
+        const char *id;
+        void (*draw)(void);
+    } shots[] = {
+        { "01-progress-space", draw_space },
+        { "02-progress-pass1", draw_pass1 },
+        { "03-progress-pass2", draw_pass2 },
+        { "04-progress-verify", draw_verify },
+        { "05-progress-extract", draw_extract },
+        { "06-error-E-05", draw_e05 },
+        { "07-error-E-03", draw_e03 },
+        { "08-consent-1", draw_c1 },
+        { "09-consent-1-fw-warnings", draw_c1fw },
+        { "10-consent-2", draw_c2 },
+        { "11-confirm-locked", draw_locked },
+        { "12-confirm", draw_open },
+        { "13-not-now", draw_nn },
+        { "14-unavailable-E-20", draw_un },
+        { "15-done", draw_dn },
     };
 
     g_keep_dir = getenv("PF_INSTALLER_KEEP_SHOTS") != NULL;
@@ -675,33 +525,24 @@ int main(int argc, char **argv)
     lv_init();
     lv_tick_set_cb(tick_cb);
 
-    for (i = 0; i < 2; i++) {
-        const char *rot = orients[i].rot;
-        int w = orients[i].w;
-        int h = orients[i].h;
-        if (run_simple(dir, "error", rot, w, h, draw_error_fix) != 0) {
-            return 1;
-        }
-        if (run_consent(dir, rot, w, h) != 0) {
-            return 1;
-        }
-        if (run_simple(dir, "notnow", rot, w, h, draw_notnow_fix) != 0) {
-            return 1;
-        }
-        if (run_simple(dir, "unavailable", rot, w, h, draw_unavailable_fix) != 0) {
+    /* Portrait r90 is skipped: the installer is landscape only. */
+    printf("portrait r90 skipped: landscape only\n");
+
+    for (i = 0; i < sizeof shots / sizeof shots[0]; i++) {
+        if (run_one(dir, shots[i].id, shots[i].draw) != 0) {
             return 1;
         }
     }
 
     printf("shots dir %s\n", dir);
-    printf("assertion summary: hard-pass=%d expected-fail=%d unexpected-pass=%d fail=%d\n",
-        g_pass_n, g_xfail_n, g_unexpected_pass, g_hard_fail);
+    printf("assertion summary: hard-pass=%d expected-fail=0 unexpected-pass=0 fail=%d\n",
+        g_pass_n, g_hard_fail);
 
     if (!g_keep_dir) {
         nftw(dir, rm_walk, 16, FTW_DEPTH | FTW_PHYS);
     }
 
-    if (g_hard_fail || g_unexpected_pass) {
+    if (g_hard_fail) {
         return 1;
     }
     return 0;

@@ -245,6 +245,7 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/installer/test_issue_form.sh
 	./tests/installer/test_unknown_hash.sh
 	./tests/installer/test_qr.sh
+	./tests/installer/test_progress_ui.sh
 	./tests/installer/test_real_extract_fwtool_reg.sh
 	./tests/installer/test_boot_cmd_firstboot.sh
 	./tests/installer/test_init_firstboot_token.sh
@@ -709,19 +710,28 @@ out/host/addp3: tools/fw/addp3.c
 	@mkdir -p $(dir $@)
 	$(CC) -std=c11 -Wall -Wextra -Werror -O2 -D_GNU_SOURCE -o $@ tools/fw/addp3.c
 
-out/bin/pf1007-installer: src/installer/main.c src/installer/screens.c src/installer/qr.c \
-		src/installer/screens.h src/installer/qr.h
+out/bin/pf1007-installer: src/installer/main.c src/installer/screens.c \
+		src/installer/screens_copy.c src/installer/qr.c \
+		src/installer/screens.h src/installer/screens_copy.h src/installer/qr.h
 	@mkdir -p $(dir $@)
 	$(CC) -std=c11 -Wall -Wextra -Werror -O2 -DPF_INSTALLER_TEST -Isrc/installer \
-		-o $@ src/installer/main.c src/installer/screens.c src/installer/qr.c
+		-o $@ src/installer/main.c src/installer/screens.c \
+		src/installer/screens_copy.c src/installer/qr.c
 
-# Host LVGL shots of current installer screens. Not linked into frame/frame-dev.
-INSTALLER_SCREENS_SRCS := src/installer/screens.c src/installer/qr.c \
-	tests/test_installer_screens.c
+# Host LVGL shots of installer screens. Not linked into frame/frame-dev.
+INSTALLER_SCREENS_SRCS := src/installer/screens.c src/installer/screens_copy.c \
+	src/installer/qr.c tests/test_installer_screens.c
 INSTALLER_SCREENS_OBJS := $(patsubst %.c,out/obj/installer-screens/%.o,$(INSTALLER_SCREENS_SRCS))
 INSTALLER_SCREENS_LVGL_OBJS := $(patsubst %.c,out/obj/screen/%.o,$(LVGL_SRCS)) \
 	out/obj/screen/ui/fonts/pf_font_body.o \
+	out/obj/screen/ui/fonts/pf_font_title.o \
 	out/obj/screen/ui/fonts/pf_font_title_s.o \
+	out/obj/screen/ui/fonts/pf_font_lead.o \
+	out/obj/screen/ui/fonts/pf_font_label.o \
+	out/obj/screen/ui/fonts/pf_font_meta.o \
+	out/obj/screen/ui/fonts/pf_font_action.o \
+	out/obj/screen/ui/icons_gen.o \
+	out/obj/screen/ui/theme.o \
 	out/obj/screen/platform/pngwrite.o \
 	out/obj/screen/platform/rotate270.o
 
@@ -751,22 +761,22 @@ out/frame/addp3: tools/fw/addp3.c
 		-D_GNU_SOURCE -o $@ tools/fw/addp3.c
 	chmod 0755 $@
 
-INSTALLER_FRAME_SRCS := src/installer/main.c src/installer/screens.c src/installer/qr.c \
+INSTALLER_FRAME_SRCS := src/installer/main.c src/installer/screens.c \
+	src/installer/screens_copy.c src/installer/qr.c \
 	ui/fonts/pf_font_body.c ui/fonts/pf_font_title.c ui/fonts/pf_font_title_s.c \
+	ui/fonts/pf_font_lead.c ui/fonts/pf_font_label.c ui/fonts/pf_font_meta.c \
+	ui/fonts/pf_font_action.c ui/icons_gen.c ui/theme.c \
 	platform/rotate270.c $(LVGL_SRCS) \
 	third_party/lvgl/src/drivers/display/fb/lv_linux_fbdev.c \
 	third_party/lvgl/src/drivers/evdev/lv_evdev.c
 
-out/frame/pf1007-installer: $(INSTALLER_FRAME_SRCS) src/installer/screens.h src/installer/qr.h
+out/frame/pf1007-installer: $(INSTALLER_FRAME_SRCS) src/installer/screens.h \
+		src/installer/screens_copy.h src/installer/qr.h
 	@mkdir -p $(dir $@)
 	$(CC) -static $(REPRO_CFLAGS) $(REPRO_LDFLAGS) $(FRAME_TIME_CFLAGS) -std=c11 -Wall -Wextra -Werror -Wno-error=cpp -Os \
 		-D_GNU_SOURCE -DPF_TARGET_FRAME -DLV_CONF_INCLUDE_SIMPLE -I. -Iui -Iplatform \
 		-Isrc/installer -Ithird_party/lvgl \
-		-o $@ src/installer/main.c src/installer/screens.c src/installer/qr.c \
-		ui/fonts/pf_font_body.c ui/fonts/pf_font_title.c ui/fonts/pf_font_title_s.c \
-		platform/rotate270.c $(LVGL_SRCS) \
-		third_party/lvgl/src/drivers/display/fb/lv_linux_fbdev.c \
-		third_party/lvgl/src/drivers/evdev/lv_evdev.c -lm
+		-o $@ $(INSTALLER_FRAME_SRCS) -lm
 	chmod 0755 $@
 
 # Static armhf prescaler. No PF_BUILD_SHA and no SOURCE_DATE_EPOCH: those would

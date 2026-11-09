@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #endif
 #include "screens.h"
+#include "screens_copy.h"
 #include "qr.h"
 
 #include <errno.h>
@@ -98,7 +99,9 @@ static void usage(void)
         "       pf1007-installer --error CODE --what TEXT --why TEXT [--need TEXT] [--dump FILE]\n"
         "       pf1007-installer --consent --sha TEXT --size TEXT --fw TEXT --question TEXT [--risk TEXT] [--dump FILE] [--decision VAL]\n"
         "       pf1007-installer --notnow [--dump FILE]\n"
-        "       pf1007-installer --unavailable [--dump FILE]\n");
+        "       pf1007-installer --unavailable [--dump FILE]\n"
+        "       pf1007-installer --progress STEP\n"
+        "       pf1007-installer --done\n");
 }
 
 int main(int argc, char **argv)
@@ -115,6 +118,7 @@ int main(int argc, char **argv)
     const char *risk = NULL;
     const char *dump = NULL;
     const char *decision = NULL;
+    const char *step = NULL;
     const char *env_dec;
     char text[8192];
     int i;
@@ -139,6 +143,11 @@ int main(int argc, char **argv)
             mode = "notnow";
         } else if (strcmp(argv[i], "--unavailable") == 0) {
             mode = "unavailable";
+        } else if (strcmp(argv[i], "--progress") == 0 && i + 1 < argc) {
+            mode = "progress";
+            step = argv[++i];
+        } else if (strcmp(argv[i], "--done") == 0) {
+            mode = "done";
         } else if (strcmp(argv[i], "--what") == 0 && i + 1 < argc) {
             what = argv[++i];
         } else if (strcmp(argv[i], "--why") == 0 && i + 1 < argc) {
@@ -167,6 +176,32 @@ int main(int argc, char **argv)
     if (mode == NULL) {
         usage();
         return 2;
+    }
+    /* Progress and done paint once and leave. They do not encode a QR,
+     * print DECISION, or write --dump. */
+    if (strcmp(mode, "progress") == 0) {
+        if (pf_copy_step_index(step) < 0) {
+            usage();
+            return 2;
+        }
+#ifdef PF_INSTALLER_TEST
+        return 0;
+#else
+        if (getenv("PF_INSTALLER_TEST")) {
+            return 0;
+        }
+        return pf_installer_run_progress(step);
+#endif
+    }
+    if (strcmp(mode, "done") == 0) {
+#ifdef PF_INSTALLER_TEST
+        return 0;
+#else
+        if (getenv("PF_INSTALLER_TEST")) {
+            return 0;
+        }
+        return pf_installer_run_done();
+#endif
     }
     if (pf_qr_encode(&qr, (const unsigned char *)PF_INSTALL_URL,
             strlen(PF_INSTALL_URL)) != 0) {
@@ -233,11 +268,31 @@ int main(int argc, char **argv)
     }
     if (strcmp(mode, "notnow") == 0) {
         pf_installer_notnow_text(text, sizeof(text));
-        return write_dump(dump, text) == 0 ? 0 : 1;
+        if (write_dump(dump, text) != 0) {
+            return 1;
+        }
+#ifdef PF_INSTALLER_TEST
+        return 0;
+#else
+        if (getenv("PF_INSTALLER_TEST")) {
+            return 0;
+        }
+        return pf_installer_run_notnow();
+#endif
     }
     if (strcmp(mode, "unavailable") == 0) {
         pf_installer_unavailable_text(text, sizeof(text));
-        return write_dump(dump, text) == 0 ? 0 : 1;
+        if (write_dump(dump, text) != 0) {
+            return 1;
+        }
+#ifdef PF_INSTALLER_TEST
+        return 0;
+#else
+        if (getenv("PF_INSTALLER_TEST")) {
+            return 0;
+        }
+        return pf_installer_run_unavailable();
+#endif
     }
     usage();
     return 2;
