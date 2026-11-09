@@ -1,5 +1,5 @@
 #!/bin/sh
-# Static busybox, libnl, iw, wpa_supplicant, and wpa_cli.
+# Static busybox, libnl, iw, wpa_supplicant, wpa_cli, and debugfs.
 set -eu
 cd /src
 umask 022
@@ -92,4 +92,30 @@ for b in wpa_supplicant wpa_cli; do
         exit 1
     fi
 done
+
+echo "debugfs"
+EO=/src/out/build/e2fsprogs
+rm -rf "$EO"
+mkdir -p "$EO"
+cd "$EO"
+# Cross: BUILD_CC compiles subst/mk_cmds on the docker host. CC is the
+# armhf toolchain. Only debugfs.static is linked; e2fsck and friends stay off.
+env CC="$CC" BUILD_CC=gcc \
+    CFLAGS="$CFLAGS" \
+    LDFLAGS="-static $LDFLAGS_MAP" \
+    /src/out/src/e2fsprogs/configure \
+    --build=x86_64-linux-gnu --host=arm-linux-gnueabihf \
+    --enable-libuuid --enable-libblkid \
+    --disable-nls --disable-tls --disable-uuidd --disable-tdb \
+    --disable-imager --disable-resizer --disable-defrag --disable-fuse2fs \
+    --disable-fsck --disable-elf-shlibs --disable-backtrace \
+    --disable-e2initrd-helper
+make -j"$(nproc)" libs
+make -C debugfs debugfs.static
+"$STRIP" -o /src/out/image/debugfs debugfs/debugfs.static
+if "$READELF" -d /src/out/image/debugfs | grep -q NEEDED; then
+    echo "debugfs is not static" >&2
+    "$READELF" -d /src/out/image/debugfs >&2
+    exit 1
+fi
 echo "userspace outputs ready"

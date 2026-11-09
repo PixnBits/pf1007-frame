@@ -13,6 +13,8 @@ pf_read_stat() {
 }
 
 pf_backup_pass1() {
+    PF_FN=pf_backup_pass1
+    export PF_FN
     pf_progress pass1
     if pf_fault pass1 kill; then
         exit 137
@@ -30,7 +32,7 @@ pf_backup_pass1() {
 }
 
 pf_gzip_one() {
-    gzip -1 -c "$1" > "$2"
+    gzip -c "$1" > "$2"
 }
 
 # Regular file, or a block device that passes the identify whitelist.
@@ -67,6 +69,8 @@ pf_readable_backup_src() {
 # mutation-anchor: boot-block-backup-end
 
 pf_backup_pass2() {
+    PF_FN=pf_backup_pass2
+    export PF_FN
     pf_progress pass2
     mkdir -p "$PF_P3"
     _gz=$PF_P3/emmc-user.img.gz
@@ -87,21 +91,21 @@ pf_backup_pass2() {
     if pf_fault pass2 corrupt; then
         pf_streamstat -s "$PF_WORK/pass2.stat" -o "$PF_WORK/pass2.raw" < "$PF_EMMC_DEV"
         printf 'X' | dd of="$PF_WORK/pass2.raw" bs=1 seek=0 conv=notrunc 2>/dev/null
-        gzip -1 -c "$PF_WORK/pass2.raw" > "$_gz"
+        gzip -c "$PF_WORK/pass2.raw" > "$_gz"
         pf_read_stat "$PF_WORK/pass2.stat"
         PF_PASS2_SHA=$PF_STAT_SHA
         export PF_PASS2_SHA
         return 0
     fi
-    pf_streamstat -s "$PF_WORK/pass2.stat" < "$PF_EMMC_DEV" | gzip -1 > "$_gz"
+    pf_streamstat -s "$PF_WORK/pass2.stat" < "$PF_EMMC_DEV" | gzip > "$_gz"
     pf_read_stat "$PF_WORK/pass2.stat"
     PF_PASS2_SHA=$PF_STAT_SHA
     export PF_PASS2_SHA
     if pf_readable_backup_src "$PF_BOOT0_DEV"; then
-        gzip -1 -c "$PF_BOOT0_DEV" > "$PF_P3/boot0.bin.gz"
+        gzip -c "$PF_BOOT0_DEV" > "$PF_P3/boot0.bin.gz"
     fi
     if pf_readable_backup_src "$PF_BOOT1_DEV"; then
-        gzip -1 -c "$PF_BOOT1_DEV" > "$PF_P3/boot1.bin.gz"
+        gzip -c "$PF_BOOT1_DEV" > "$PF_P3/boot1.bin.gz"
     fi
     if [ -n "${PF_EXT_CSD:-}" ] && [ -f "$PF_EXT_CSD" ]; then
         cp "$PF_EXT_CSD" "$PF_P3/ext_csd.bin"

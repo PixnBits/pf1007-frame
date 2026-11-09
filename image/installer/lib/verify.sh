@@ -2,12 +2,12 @@
 
 # mutation-anchor: pass-hash
 pf_verify_backup() {
+    PF_FN=pf_verify_backup
+    export PF_FN
     _gz=$PF_P3/emmc-user.img.gz
     if [ ! -f "$_gz" ]; then
         pf_die E-06 "backup passes differ" "the compressed backup is missing"
     fi
-    pf_streamstat -s "$PF_WORK/zcat.stat" -o /dev/null < "$_gz" 2>/dev/null || true
-    # zcat then hash the raw stream
     gzip -dc "$_gz" | pf_streamstat -s "$PF_WORK/zcat.stat" -o /dev/null
     pf_read_stat "$PF_WORK/zcat.stat"
     PF_ZCAT_SHA=$PF_STAT_SHA

@@ -604,3 +604,75 @@ image_assert_addp3_cpio() {
     return 0
 }
 # mutation-anchor: addp3-cpio-end
+
+# mutation-anchor: debugfs-cpio
+# $1 cpio archive, $2 optional expected binary. Member usr/sbin/debugfs
+# must occur once. When $2 is set, extracted bytes must match.
+image_assert_debugfs_cpio() {
+    _df_cpio=$1
+    _df_want=${2-}
+    if [ ! -e "$_df_cpio" ] || [ -L "$_df_cpio" ] || [ ! -f "$_df_cpio" ]; then
+        echo "initrd cpio is not a regular file" >&2
+        return 1
+    fi
+    _df_dir=$(mktemp -d)
+    if ! cpio -t < "$_df_cpio" > "$_df_dir/names" 2>"$_df_dir/err"; then
+        echo "initrd cpio listing failed" >&2
+        rm -rf "$_df_dir"
+        return 1
+    fi
+    : > "$_df_dir/norm"
+    while IFS= read -r _df_line || [ -n "$_df_line" ]; do
+        _df_n=$_df_line
+        case "$_df_n" in
+            ./*) _df_n=${_df_n#./} ;;
+        esac
+        while :; do
+            case "$_df_n" in
+                /*) _df_n=${_df_n#/} ;;
+                *) break ;;
+            esac
+        done
+        printf '%s\n' "$_df_n" >> "$_df_dir/norm"
+    done < "$_df_dir/names"
+    _df_hits=$(grep -F -x -c 'usr/sbin/debugfs' "$_df_dir/norm" || true)
+    if [ "$_df_hits" != 1 ]; then
+        echo "initrd debugfs count $_df_hits" >&2
+        rm -rf "$_df_dir"
+        return 1
+    fi
+    mkdir -p "$_df_dir/root"
+    if ! (cd "$_df_dir/root" && cpio -idm --quiet --no-absolute-filenames \
+        'usr/sbin/debugfs' './usr/sbin/debugfs' '/usr/sbin/debugfs' \
+        < "$_df_cpio") >"$_df_dir/unpack.err" 2>&1; then
+        echo "initrd debugfs unpack failed" >&2
+        rm -rf "$_df_dir"
+        return 1
+    fi
+    _df_got=$_df_dir/root/usr/sbin/debugfs
+    if [ -L "$_df_got" ] || [ ! -f "$_df_got" ]; then
+        echo "initrd debugfs is not a regular file" >&2
+        rm -rf "$_df_dir"
+        return 1
+    fi
+    if [ ! -s "$_df_got" ]; then
+        echo "initrd debugfs is empty" >&2
+        rm -rf "$_df_dir"
+        return 1
+    fi
+    if [ -n "$_df_want" ]; then
+        if [ ! -e "$_df_want" ] || [ -L "$_df_want" ] || [ ! -f "$_df_want" ]; then
+            echo "debugfs expected file missing" >&2
+            rm -rf "$_df_dir"
+            return 1
+        fi
+        if ! cmp -s "$_df_got" "$_df_want"; then
+            echo "initrd debugfs bytes differ" >&2
+            rm -rf "$_df_dir"
+            return 1
+        fi
+    fi
+    rm -rf "$_df_dir"
+    return 0
+}
+# mutation-anchor: debugfs-cpio-end

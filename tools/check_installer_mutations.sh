@@ -117,6 +117,12 @@ pf_space_check() { return 0; }' \
 run_one space-check "$work" test_errors.sh
 
 work=$(copy_tree)
+sed -i '/# mutation-anchor: space-free-fallback$/,/# mutation-anchor: space-free-fallback-end$/c\
+    PF_BACKUP_FREE=${PF_SD_FREE_BYTES:-$PF_BACKUP_FREE}' \
+    "$work/image/installer/lib/space.sh"
+run_one space-free-fallback "$work" test_space_hw.sh
+
+work=$(copy_tree)
 sed -i '/# mutation-anchor: sanitizer-patterns$/,/# mutation-anchor: sanitizer-patterns-end$/c\
 pf_sanitize_line() { printf "%s\\n" "$1"; }' \
     "$work/image/installer/lib/sanitize.sh"
@@ -475,6 +481,28 @@ sed -i '/# mutation-anchor: pack-addp3$/,/# mutation-anchor: pack-addp3-end$/c\
 run_one pack-addp3 "$work" test_addp3_cpio.sh
 
 work=$(copy_tree)
+sed -i '/# mutation-anchor: debugfs-cpio$/,/# mutation-anchor: debugfs-cpio-end$/c\
+image_assert_debugfs_cpio() { return 0; }' \
+    "$work/image/gates.sh"
+run_one debugfs-cpio "$work" test_debugfs_cpio.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: pack-debugfs$/,/# mutation-anchor: pack-debugfs-end$/c\
+    :' \
+    "$work/image/initramfs/pack.sh"
+run_one pack-debugfs "$work" test_debugfs_cpio.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: extract-work-img$/,/# mutation-anchor: extract-work-img-end$/c\
+                gzip -dc "$_src" > "$_work_img"\
+                pf_extract_from_image "$_work_img" "$_dest"\
+                if [ "$_work_img" = "$PF_P3/emmc-user.img" ]; then\
+                    rm -f "$_work_img"\
+                fi' \
+    "$work/image/installer/lib/extract.sh"
+run_one extract-work-img "$work" test_extract_cleanup.sh
+
+work=$(copy_tree)
 sed -i '/# mutation-anchor: mbr-guard-crumb$/,/# mutation-anchor: mbr-guard-crumb-end$/c\
     :' \
     "$work/image/installer/lib/layout.sh"
@@ -682,6 +710,7 @@ n=$(printf '%s\n' \
     addp3-realpath addp3-pno addp3-whole-disk addp3-type-sd addp3-ctl-sd addp3-ctl-emmc \
     addp3-dt addp3-blk addp3-mbr-type addp3-mbr-start addp3-ioctl-add \
     addp3-resolve-match addp3-resolve-one \
-    emmc-egon-block emmc-mbr-exact backup-src-block-gate refuse-block-seam | wc -l | tr -d ' ')
+    emmc-egon-block emmc-mbr-exact backup-src-block-gate refuse-block-seam \
+    space-free-fallback debugfs-cpio pack-debugfs extract-work-img | wc -l | tr -d ' ')
 printf 'installer mutations: %s\n' "$n"
 exit "$survived"

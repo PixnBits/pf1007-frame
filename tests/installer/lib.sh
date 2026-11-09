@@ -58,6 +58,10 @@ installer_setup() {
     export PF_SD_FREE_BYTES=$((800 * 1024 * 1024))
     export PF_FWTOOL="$ROOT/out/host/fwtool"
     export PF_STREAMSTAT="$ROOT/out/host/streamstat"
+    if [ -z "${PF_DEBUGFS:-}" ]; then
+        PF_DEBUGFS=$(command -v debugfs || true)
+        export PF_DEBUGFS
+    fi
     export PF_UI="$ROOT/out/bin/pf1007-installer"
     export PF_CHECK_FIRMWARE="$ROOT/image/installer/check-firmware.sh"
     export PF_FIRMWARE_MANIFEST="$ROOT/image/firmware.sha256"
@@ -69,7 +73,8 @@ installer_setup() {
     export PF_WDT_META="$T/wdt-meta"
     unset PF_FAULT PF_TOUCH_FAIL PF_WDT_RESET PF_STEP \
         PF_BACKUP_MP PF_MKFS_LOG PF_BACKUP_SRC_BLOCK PF_TEST_BLOCK_NODES PF_EXTRACT_MODE \
-        PF_P3_IMG PF_EXTRACT_IMG \
+        PF_P3_IMG PF_EXTRACT_IMG PF_EXTRACT_WORK_IMG \
+        PF_TRAP_RC PF_TRAP_STEP PF_TRAP_FN PF_FN \
         PF_WDT_CLOCK PF_WDT_HELD PF_WDT_LAST PF_WDT_PID PF_WDT_STOP \
         PF_MIRROR PF_NBWRITE_ANY PF_DMESG PF_FAIL_CONTEXT
     export PF_SD_FREE_BYTES=$((800 * 1024 * 1024))

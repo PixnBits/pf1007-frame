@@ -35,6 +35,23 @@ expect_trap() {
         cat "$PF_REPORT" >&2
         exit 1
     fi
+    if [ "$_fault" = gzip:enospc ]; then
+        if ! grep -q '^trap_rc=[1-9]' "$PF_REPORT"; then
+            echo "$_fault: missing trap_rc" >&2
+            cat "$PF_REPORT" >&2
+            exit 1
+        fi
+        if ! grep -q '^trap_fn=.' "$PF_REPORT"; then
+            echo "$_fault: missing trap_fn" >&2
+            cat "$PF_REPORT" >&2
+            exit 1
+        fi
+        if ! grep -q 'unexpected exit step=' "$T/err" "$PF_LOG" 2>/dev/null; then
+            echo "$_fault: missing unexpected-exit breadcrumb on tty/log" >&2
+            cat "$T/err" >&2
+            exit 1
+        fi
+    fi
     installer_emmc_unchanged
 }
 

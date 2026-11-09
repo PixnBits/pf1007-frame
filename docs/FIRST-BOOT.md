@@ -148,7 +148,7 @@ missing gadget does not stall the boot.
 |---|---|
 | E-01 | no eMMC found |
 | E-02 | eMMC is not the expected stock layout (no MBR, or no eGON) |
-| E-03 | SD card too small (the screen shows the size needed) |
+| E-03 | SD card too small (the screen shows the size needed); free space on the backup partition could not be measured |
 | E-04 | card is not a fresh release card (layout differs) |
 | E-05 | eMMC read error |
 | E-06 | backup passes differ |

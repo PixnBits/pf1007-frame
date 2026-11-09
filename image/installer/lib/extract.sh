@@ -9,6 +9,28 @@ pf_check_firmware() {
     "${PF_CHECK_FIRMWARE:-/usr/lib/pf1007/check-firmware.sh}" "$@"
 }
 
+pf_debugfs() {
+    "${PF_DEBUGFS:-/usr/sbin/debugfs}" "$@"
+}
+
+# Only the installer's gunzip work copy. Never other p3 or PF_WORK files.
+pf_extract_remove_work_img() {
+    _ei=${PF_EXTRACT_WORK_IMG:-}
+    [ -n "$_ei" ] || return 0
+    _ok=0
+    if [ -n "${PF_P3:-}" ] && [ "$_ei" = "$PF_P3/emmc-user.img" ]; then
+        _ok=1
+    fi
+    if [ -n "${PF_WORK:-}" ] && [ "$_ei" = "$PF_WORK/emmc-user.img" ]; then
+        _ok=1
+    fi
+    if [ "$_ok" = 1 ]; then
+        rm -f -- "$_ei" || true
+    fi
+    PF_EXTRACT_WORK_IMG=
+    export PF_EXTRACT_WORK_IMG
+}
+
 pf_debugfs_quote() {
     _dq=$1
     _do=
@@ -91,7 +113,7 @@ pf_extract_from_image() {
         _dump=$PF_WORK/wifi-$_name
         rm -f "$_dump"
         _q=$(pf_debugfs_quote "$_dump")
-        if ! debugfs -c -R "dump /vendor/modules/$_name $_q" "$_sys_dev" \
+        if ! pf_debugfs -c -R "dump /vendor/modules/$_name $_q" "$_sys_dev" \
             >/dev/null 2>"$PF_WORK/debugfs.err"; then
             pf_die E-09 "required Wi-Fi firmware missing" "could not copy $_name"
         fi
@@ -103,7 +125,7 @@ pf_extract_from_image() {
     fi
     _ko=$PF_WORK/gslX680new.ko
     _q=$(pf_debugfs_quote "$_ko")
-    if ! debugfs -c -R "dump /vendor/modules/gslX680new.ko $_q" "$_sys_dev" \
+    if ! pf_debugfs -c -R "dump /vendor/modules/gslX680new.ko $_q" "$_sys_dev" \
         >/dev/null 2>"$PF_WORK/debugfs.err"; then
         pf_die E-12 "touch firmware extraction failed" "could not copy gslX680new.ko"
     fi
@@ -412,7 +434,7 @@ pf_real_copy_modules_from_ext4() {
         cm_dump=$PF_WORK/wifi-$cm_name
         rm -f "$cm_dump"
         cm_q=$(pf_debugfs_quote "$cm_dump")
-        if ! debugfs -c -R "dump /vendor/modules/$cm_name $cm_q" "$cm_img" \
+        if ! pf_debugfs -c -R "dump /vendor/modules/$cm_name $cm_q" "$cm_img" \
             >/dev/null 2>"$PF_WORK/debugfs.err"; then
             pf_die E-09 "required Wi-Fi firmware missing" "could not copy $cm_name"
         fi
@@ -425,7 +447,7 @@ pf_real_copy_modules_from_ext4() {
     cm_ko=$PF_WORK/gslX680new.ko
     rm -f "$cm_ko"
     cm_q=$(pf_debugfs_quote "$cm_ko")
-    if ! debugfs -c -R "dump /vendor/modules/gslX680new.ko $cm_q" "$cm_img" \
+    if ! pf_debugfs -c -R "dump /vendor/modules/gslX680new.ko $cm_q" "$cm_img" \
         >/dev/null 2>"$PF_WORK/debugfs.err"; then
         pf_die E-12 "touch firmware extraction failed" "could not copy gslX680new.ko"
     fi
@@ -604,6 +626,8 @@ pf_extract_real_mount() {
 
 # mutation-anchor: unknown-hash-continue
 pf_extract() {
+    PF_FN=pf_extract
+    export PF_FN
     _dest=${PF_FIRMWARE_DEST:?}
     mkdir -p "$_dest" "$PF_WORK"
     if pf_fault firmware kill; then
@@ -617,7 +641,11 @@ pf_extract() {
     if [ "${PF_EXTRACT_MODE:-}" = real ]; then
         pf_extract_real_mount "$_dest"
     else
-        _src=${PF_EXTRACT_IMG:-$PF_P3/emmc-user.img.gz}
+        if [ -n "${PF_EXTRACT_IMG:-}" ]; then
+            _src=$PF_EXTRACT_IMG
+        else
+            _src=${PF_P3:?}/emmc-user.img.gz
+        fi
         if [ ! -f "$_src" ]; then
             pf_die E-08 "stock system partition not found or not ext4" \
                 "the SD backup image is missing"
@@ -628,11 +656,14 @@ pf_extract() {
                 if ! pf_is_test; then
                     _work_img=$PF_P3/emmc-user.img
                 fi
+                # mutation-anchor: extract-work-img
+                PF_EXTRACT_WORK_IMG=$_work_img
+                export PF_EXTRACT_WORK_IMG
+                rm -f "$_work_img"
                 gzip -dc "$_src" > "$_work_img"
                 pf_extract_from_image "$_work_img" "$_dest"
-                if [ "$_work_img" = "$PF_P3/emmc-user.img" ]; then
-                    rm -f "$_work_img"
-                fi
+                pf_extract_remove_work_img
+                # mutation-anchor: extract-work-img-end
                 ;;
             *)
                 pf_extract_from_image "$_src" "$_dest"

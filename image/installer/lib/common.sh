@@ -169,6 +169,9 @@ pf_fault() {
 }
 
 pf_progress() {
+    PF_STEP=$1
+    PF_FN=$1
+    export PF_STEP PF_FN
     _pg=${PF_PROGRESS:-}
     if [ -n "$_pg" ]; then
         printf '%s\n' "$1" > "$_pg"
@@ -190,6 +193,9 @@ pf_ui() {
 PF_DIED=${PF_DIED:-0}
 
 pf_die() {
+    if command -v pf_extract_remove_work_img >/dev/null 2>&1; then
+        pf_extract_remove_work_img || true
+    fi
     if [ "${PF_FAIL_CONTEXT:-0}" != 1 ]; then
         PF_FAIL_CONTEXT=1
         export PF_FAIL_CONTEXT

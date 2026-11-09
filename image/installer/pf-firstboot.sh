@@ -64,14 +64,22 @@ pf_exit_trap() {
     _rc=${1:-1}
     trap - EXIT
     trap - ERR 2>/dev/null || true
+    if command -v pf_extract_remove_work_img >/dev/null 2>&1; then
+        pf_extract_remove_work_img || true
+    fi
     if [ "${PF_DIED:-0}" = 1 ] || [ "${PF_CLEAN_EXIT:-0}" = 1 ]; then
         exit "$_rc"
     fi
     if [ "$_rc" -eq 0 ] || [ "$_rc" -eq 137 ]; then
         exit "$_rc"
     fi
+    PF_TRAP_RC=$_rc
+    PF_TRAP_STEP=${PF_STEP:-unknown}
+    PF_TRAP_FN=${PF_FN:-unknown}
+    export PF_TRAP_RC PF_TRAP_STEP PF_TRAP_FN
+    pf_log "unexpected exit step=$PF_TRAP_STEP rc=$PF_TRAP_RC fn=$PF_TRAP_FN"
     pf_die E-07 "SD write error or card full" \
-        "an installer step failed unexpectedly"
+        "an installer step failed unexpectedly step=$PF_TRAP_STEP rc=$PF_TRAP_RC fn=$PF_TRAP_FN"
 }
 
 trap 'pf_exit_trap $?' EXIT

@@ -80,7 +80,11 @@ pf_marker_clear_step() {
         firmware)
             rm -f "$_md/firmware.done"
             rm -rf "${PF_FIRMWARE_DEST:-/nonexistent}"
-            mkdir -p "${PF_FIRMWARE_DEST:-$PF_P1/firmware}"
+            if [ -n "${PF_FIRMWARE_DEST:-}" ]; then
+                mkdir -p "$PF_FIRMWARE_DEST"
+            elif [ -n "${PF_P1:-}" ]; then
+                mkdir -p "$PF_P1/firmware"
+            fi
             ;;
     esac
 }

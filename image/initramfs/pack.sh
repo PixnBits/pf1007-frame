@@ -70,4 +70,11 @@ if ! image_assert_addp3_cpio "$PF_GEN_OUT/initramfs/initrd.cpio" \
     exit 1
 fi
 # mutation-anchor: pack-addp3-end
+# mutation-anchor: pack-debugfs
+if ! image_assert_debugfs_cpio "$PF_GEN_OUT/initramfs/initrd.cpio" \
+    "$ROOT/out/image/debugfs"; then
+    echo "initrd missing debugfs" >&2
+    exit 1
+fi
+# mutation-anchor: pack-debugfs-end
 echo "image-initramfs packed"

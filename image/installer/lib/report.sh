@@ -26,6 +26,8 @@ pf_report_write() {
         fi
         printf 'error=%s\n' "$_code"
         printf 'step=%s\n' "${PF_STEP:-}"
+        printf 'trap_rc=%s\n' "${PF_TRAP_RC:-}"
+        printf 'trap_fn=%s\n' "${PF_TRAP_FN:-}"
         _md=$(pf_marker_dir)
         printf 'markers='
         ls "$_md" 2>/dev/null | tr '\n' ' '
