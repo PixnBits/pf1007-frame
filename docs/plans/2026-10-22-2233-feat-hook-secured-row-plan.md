@@ -23,4 +23,4 @@ Wrong outcome: hook code in the frame binary or the install manifest, `fault wif
 ## Out
 
 - tls, timepol, timeset, install manifest and script, `backend/wpa_ctrl.c`, secrets, `source_live.c`, `synology.c`, `known-failing.txt`.
-- Network, adb, fastboot, anything under `~/pf1007`. Push.
+- Network, adb, fastboot, anything under `<pf1007-workspace>`. Push.

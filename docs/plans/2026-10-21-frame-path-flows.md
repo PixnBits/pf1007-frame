@@ -1,6 +1,6 @@
 # Frame path for F08, F22, F25, F27
 
-Spec: `/tmp/pr8/FLOWS.md`, RULINGS v6.9. Logs: `~/pf1007/logs/flows-8360bea/`. Do not commit. Keep the uncommitted CISO rundir work. Do not touch a device.
+Spec: `/tmp/pr8/FLOWS.md`, RULINGS v6.9. Logs: `<logs-dir>/flows-8360bea/`. Do not commit. Keep the uncommitted CISO rundir work. Do not touch a device.
 
 Wrong: a host-only fake, a different event loop than `fbdev_main`, or dropping the CISO diff.
 

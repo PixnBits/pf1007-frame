@@ -17,4 +17,4 @@ The change is wrong if `make frame` output differs from the previous `out/frame/
 
 ## Out of scope
 
-Flashing, adb, fastboot, sunxi-fel, block devices, `~/pf1007`, commits, and pushes.
+Flashing, adb, fastboot, sunxi-fel, block devices, `<pf1007-workspace>`, commits, and pushes.
