@@ -120,16 +120,38 @@ pf_consent() {
         _q=$(printf '%s\n' "$_desc" | sed -n 's/^question=//p')
         _r=$(printf '%s\n' "$_desc" | sed -n 's/^risk=//p')
     fi
-    _sha=${PF_PASS1_SHA:-}
-    if [ -z "$_sha" ] && [ -f "$PF_P3/MANIFEST.txt" ]; then
-        _sha=$(awk 'NR==1 { print substr($1,1,12) }' "$PF_P3/MANIFEST.txt")
-    else
-        _sha=$(printf '%s' "$_sha" | cut -c1-12)
-    fi
-    _sz=$(wc -c < "$PF_P3/emmc-user.img.gz" | tr -d ' ')
     _fw=${PF_FW_STATUS:-OK}
     _dump=${PF_SCREEN:-}
-    set -- --consent --sha "$_sha" --size "$_sz" --fw "$_fw" --question "$_q" --risk "$_r"
+    # mutation-anchor: consent-backup-id
+    # Size from MANIFEST raw_bytes only. The screen shows Saved at path, not
+    # the raw hash (hash stays in argv/logs). Old cards without raw_* need a
+    # fresh image; no sysfs or gz-only size fallback.
+    _sha=
+    _raw=
+    _gz=
+    if [ -f "$PF_P3/MANIFEST.txt" ]; then
+        _sha=$(awk -F= '$1=="raw_sha256" { print $2; exit }' "$PF_P3/MANIFEST.txt")
+        _raw=$(awk -F= '$1=="raw_bytes" { print $2; exit }' "$PF_P3/MANIFEST.txt")
+    fi
+    if ! pf_manifest_sha_ok "$_sha"; then
+        _sha=unavailable
+    fi
+    if pf_manifest_bytes_ok "$_raw" && [ -f "$PF_P3/emmc-user.img.gz" ]; then
+        _gz=$(wc -c < "$PF_P3/emmc-user.img.gz" | tr -d ' ')
+        if ! pf_manifest_bytes_ok "$_gz"; then
+            _gz=
+        fi
+    else
+        if ! pf_manifest_bytes_ok "$_raw"; then
+            _raw=unavailable
+        fi
+        _gz=
+    fi
+    set -- --consent --sha "$_sha" --size "$_raw" --fw "$_fw" --question "$_q" --risk "$_r"
+    if [ -n "$_gz" ]; then
+        set -- "$@" --gz-size "$_gz"
+    fi
+    # mutation-anchor: consent-backup-id-end
     if [ -n "$_dump" ]; then
         set -- "$@" --dump "$_dump"
     fi
@@ -217,21 +239,23 @@ pf_run() {
         if [ -f "$PF_P3/MANIFEST.txt" ] && [ -f "$PF_P3/emmc-user.img.gz" ] \
             && [ ! -f "$_md/backup.done" ]; then
             PF_STEP=verify
+            pf_show_progress verify
             pf_write_manifest
         else
             PF_STEP=space
+            pf_show_progress space
             pf_space_before
             PF_STEP=pass1
             pf_wdt_feed
             pf_backup
             PF_STEP=verify
+            pf_show_progress verify
             pf_verify_backup
             if pf_fault manifest kill; then
-                # Write MANIFEST then die before backup.done
-                _man=$PF_P3/MANIFEST.txt
-                _h=$(sha256sum "$PF_P3/emmc-user.img.gz" | awk '{ print $1 }')
-                _s=$(wc -c < "$PF_P3/emmc-user.img.gz" | tr -d ' ')
-                printf '%s  %s  emmc-user.img.gz\n' "$_h" "$_s" > "$_man"
+                # Write MANIFEST then die before backup.done. Same raw_* lines
+                # as pf_write_manifest so the following rewrite can keep them.
+                pf_manifest_lines "${PF_PASS1_SHA:-}" "${PF_EMMC_BYTES:-}" \
+                    > "$PF_P3/MANIFEST.txt"
                 exit 137
             fi
             pf_write_manifest
@@ -263,6 +287,7 @@ pf_run() {
 
     if [ "$_fw_ok" != 1 ]; then
         PF_STEP=extract
+        pf_show_progress extract
         pf_wdt_feed
         pf_extract
     fi

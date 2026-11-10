@@ -8,6 +8,8 @@ ROOT=$(realpath -m "$ROOT")
 cd "$ROOT"
 # shellcheck disable=SC1091
 . "$ROOT/image/gates.sh"
+# shellcheck disable=SC1091
+. "$ROOT/image/modes.sh"
 
 pf_strip_slashes() {
     _ps=$1
@@ -305,7 +307,13 @@ image_install_dev_firmware() {
         if [ -f "$_idf_src" ]; then
             _idf_dest=$_idf_out/p1/firmware/$_idf_name
             mkdir -p "${_idf_dest%/*}"
+            _idf_dir=${_idf_dest%/*}
+            while [ "$_idf_dir" != "$_idf_out/p1" ] && [ -n "$_idf_dir" ]; do
+                pf_populate_chmod 0755 "$_idf_dir"
+                _idf_dir=${_idf_dir%/*}
+            done
             cp "$_idf_src" "$_idf_dest"
+            pf_populate_chmod 0644 "$_idf_dest"
         fi
     done
 }

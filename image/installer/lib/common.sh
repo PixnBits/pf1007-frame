@@ -182,11 +182,22 @@ pf_progress() {
         fi
     fi
     pf_log "step $1"
+    pf_show_progress "$1"
 }
 
 pf_ui() {
     _ui=${PF_UI:-/usr/bin/pf1007-installer}
     "$_ui" "$@"
+}
+
+# Paint one progress view and return. The framebuffer keeps the image.
+# Unknown names are ignored so a log-only step cannot fail the install.
+pf_show_progress() {
+    case "$1" in
+        space|pass1|pass2|verify|extract)
+            pf_ui --progress "$1" || true
+            ;;
+    esac
 }
 
 # Set by pf_die so the EXIT trap does not show a second error screen.
