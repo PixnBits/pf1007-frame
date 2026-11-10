@@ -236,6 +236,7 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/fw/test_release_pipeline.sh
 	./tests/fw/test_mkfat16.sh
 	./tests/fw/test_streamstat.sh
+	./tests/fw/test_image_modes.sh
 	./tests/installer/test_resume.sh
 	./tests/installer/test_errors.sh
 	./tests/installer/test_report_on_e01.sh
