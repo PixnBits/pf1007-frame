@@ -113,6 +113,14 @@ impl=neon ok
 
 A CPU without NEON prints `impl=neon skipped (no HWCAP_NEON)` and still exits 0. Any `FAIL` line means the hash path is not usable. How the assembly is generated, and how to time a few hundred megabytes on the frame, is in `third_party/sha256-armv4/README.md`.
 
+### Step time hints
+
+The progress screen shows a time hint for each step, and the keep-plugged-in
+line says about 55 minutes in all. They come from a timed run on the frame:
+ready 28 s, pass 1 11 min 54 s, pass 2 23 min 45 s, verify 11 min 44 s,
+manifest 36 s, extract 2 min 52 s, 51 min 41 s in all. The hints are 1, 12, 24,
+12 and 3 minutes. Re-time them if the backup path changes again.
+
 ## Privacy
 
 The p3 backup is a full eMMC dump. It stays on the SD card and must never be uploaded.

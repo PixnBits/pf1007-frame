@@ -3,11 +3,11 @@
 
 #include <string.h>
 
-/* r13 measured pass1 at 19.8 min (drops once streamstat SHA-256 is faster),
- * pass2 about 28 min (gzip bound), verify about 20 min, and extract at
- * 14.7 min (about 1-2 min once only a prefix is decompressed). Step 1 is
- * identify, layout, and formatting. Re-measure on the frame after #76.
- * The five hints sum to about 70 minutes. */
+/* Timed frame run (backup speed branch): ready 28 s, pass 1 11 min 54 s,
+ * pass 2 23 min 45 s, verify 11 min 44 s, manifest 36 s, and extract
+ * 2 min 52 s; 51 min 41 s in all. The hints round up from that run.
+ * Step 1 is identify, layout, and formatting. The five hints sum to
+ * about 52 minutes; the keep line says about 55 to leave a margin. */
 static const char *const k_step_key[] = {
     "ready",
     "pass1",
@@ -24,10 +24,10 @@ static const char *const k_step_label[] = {
 };
 static const char *const k_step_time[] = {
     "About 1 min",
-    "About 15 min",
-    "About 30 min",
-    "About 20 min",
-    "About 2 min",
+    "About 12 min",
+    "About 24 min",
+    "About 12 min",
+    "About 3 min",
 };
 
 int pf_copy_step_count(void) { return 5; }
@@ -102,7 +102,7 @@ const char pf_copy_progress_title[] = "Backing up your frame";
 
 const char pf_copy_keep_title[] = "Keep it plugged in, with the card in.";
 
-const char pf_copy_keep_body[] = "About 70 minutes in all. You don\u2019t need to touch anything. If the power goes off, turn the frame on again with the card in: it carries on where it stopped.";
+const char pf_copy_keep_body[] = "About 55 minutes in all. You don\u2019t need to touch anything. If the power goes off, turn the frame on again with the card in: it carries on where it stopped.";
 
 const char pf_copy_keep_body_extract[] = "Almost done. You don\u2019t need to touch anything. The frame may restart once by itself; that\u2019s normal. If the power goes off, turn it on again with the card in.";
 

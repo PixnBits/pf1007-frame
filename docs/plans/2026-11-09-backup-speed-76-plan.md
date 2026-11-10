@@ -6,7 +6,7 @@ Fail closed. Do not gunzip the whole user image, do not drop pass1 == pass2 == z
 
 2. **Step 1 is Getting ready.** Progress key `ready`, painted with `pf_progress ready` before identify and layout. `pf_space_before` and `PF_STEP=space` stay. The manifest-without-backup.done path still paints verify and still skips pass1 and pass2.
 
-3. **Time hints.** ready about 1 min, pass1 about 15 min, pass2 about 30 min, verify about 20 min, extract about 2 min. The keep line says about 70 minutes. Re-measure on the frame after this lands. r13 was pass1 19.8 min, pass2 about 28 min, verify about 20 min, extract 14.7 min.
+3. **Time hints.** ready about 1 min, pass1 about 12 min, pass2 about 24 min, verify about 12 min, extract about 3 min. The keep line says about 55 minutes. Measured on the frame (timed USB run on this branch): ready 28 s, pass1 11 min 54 s, pass2 23 min 45 s, verify 11 min 44 s, manifest 36 s, extract 2 min 52 s, total 51 min 41 s. Earlier r13 run: pass1 19.8 min, pass2 about 28 min, verify about 20 min, extract 14.7 min.
 
 4. **Recorded gzip hash.** Verify hashes the gzip on the way into `gzip -dc` by omitting streamstat `-o` (stdout). `-o -` is a file named `-` and is not used. `PF_GZ_SHA` / `PF_GZ_BYTES` are exported only when the stat sha is 64 lowercase hex and the byte count equals `wc -c`. The manifest uses those values only after the same check, and records `gz_hashed_mtime`. Otherwise it runs sha256sum. Later boots skip sha256sum of the gzip only when that mtime still matches, the size matches, `PF_FORCE_REHASH` is not 1, and `verify.fail` is absent. Silent bit-rot that keeps size and mtime is the residual risk.
 

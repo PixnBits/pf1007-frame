@@ -842,7 +842,7 @@ static void check_copy_strings(void)
 {
     int saw_ready = 0;
     int saw_times = 0;
-    int saw_70 = 0;
+    int saw_55 = 0;
     int saw_url = 0;
     int saw_done = 0;
     int saw_keep = 0;
@@ -850,15 +850,19 @@ static void check_copy_strings(void)
     draw_ready();
     refresh();
     saw_ready = find_label(lv_screen_active(), "Getting ready") != NULL;
-    saw_times = find_label(lv_screen_active(), "About 15 min") != NULL
-        && find_label(lv_screen_active(), "About 30 min") != NULL
-        && find_label(lv_screen_active(), "About 20 min") != NULL
-        && find_label(lv_screen_active(), "About 2 min") != NULL;
-    saw_70 = find_label(lv_screen_active(), pf_copy_keep_body) != NULL
-        && strstr(pf_copy_keep_body, "About 70 minutes") != NULL;
+    saw_times = find_label(lv_screen_active(), "About 12 min") != NULL
+        && find_label(lv_screen_active(), "About 24 min") != NULL
+        && find_label(lv_screen_active(), "About 3 min") != NULL
+        && strcmp(pf_copy_step_time(0), "About 1 min") == 0
+        && strcmp(pf_copy_step_time(1), "About 12 min") == 0
+        && strcmp(pf_copy_step_time(2), "About 24 min") == 0
+        && strcmp(pf_copy_step_time(3), "About 12 min") == 0
+        && strcmp(pf_copy_step_time(4), "About 3 min") == 0;
+    saw_55 = find_label(lv_screen_active(), pf_copy_keep_body) != NULL
+        && strstr(pf_copy_keep_body, "About 55 minutes") != NULL;
     record("copy", "ready-label", saw_ready, saw_ready ? "" : "Getting ready missing");
     record("copy", "step-times", saw_times, saw_times ? "" : "step time hint missing");
-    record("copy", "keep-70", saw_70, saw_70 ? "" : "70 minute line missing");
+    record("copy", "keep-55", saw_55, saw_55 ? "" : "55 minute line missing");
 
     g_err_code = "E-05";
     draw_err_code();
