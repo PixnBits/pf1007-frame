@@ -189,7 +189,7 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 		out/bin/pf1007-screens out/bin/pf1007-asan out/bin/pf1007-flow \
 		out/fit-photos/A.land.rgb out/obj/stub/backend_stub.o out/obj/mbedtls-client-check.o \
 		out/host/fwtool out/host/mkfat16 out/host/streamstat out/bin/pf1007-installer \
-		out/bin/pf1007-update-verify
+		out/bin/pf1007-installer-screens out/bin/pf1007-update-verify
 	@mkdir -p out
 	@sh tests/tmp_leak_scan.sh > out/tmp-before.txt
 	./out/bin/pf1007-test
@@ -216,6 +216,7 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/update/test_static_no_blockwrite.sh
 	./tests/update/test_sign_sh.sh
 	DESIGN_DIR="$(DESIGN_DIR)" ./out/bin/pf1007-screens --match
+	./out/bin/pf1007-installer-screens
 	ASAN_OPTIONS=detect_stack_use_after_return=1:halt_on_error=1:detect_leaks=0 \
 		UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
 		./out/bin/pf1007-asan
@@ -248,6 +249,7 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/fw/test_release_pipeline.sh
 	./tests/fw/test_mkfat16.sh
 	./tests/fw/test_streamstat.sh
+	./tests/fw/test_image_modes.sh
 	./tests/installer/test_resume.sh
 	./tests/installer/test_errors.sh
 	./tests/installer/test_report_on_e01.sh
@@ -257,6 +259,12 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/installer/test_issue_form.sh
 	./tests/installer/test_unknown_hash.sh
 	./tests/installer/test_qr.sh
+	./tests/installer/test_progress_ui.sh
+	./tests/installer/test_ui_return.sh
+	./tests/installer/test_consent_backup_id.sh
+	# LVGL objects are already built by out/bin/pf1007-installer-screens above.
+	./tests/installer/test_manifest_raw.sh
+	./tests/installer/test_confirm_lock.sh
 	./tests/installer/test_real_extract_fwtool_reg.sh
 	./tests/installer/test_boot_cmd_firstboot.sh
 	./tests/installer/test_init_firstboot_token.sh
@@ -762,11 +770,38 @@ out/host/addp3: tools/fw/addp3.c
 	@mkdir -p $(dir $@)
 	$(CC) -std=c11 -Wall -Wextra -Werror -O2 -D_GNU_SOURCE -o $@ tools/fw/addp3.c
 
-out/bin/pf1007-installer: src/installer/main.c src/installer/screens.c src/installer/qr.c \
-		src/installer/screens.h src/installer/qr.h
+out/bin/pf1007-installer: src/installer/main.c src/installer/screens.c \
+		src/installer/screens_copy.c src/installer/qr.c \
+		src/installer/screens.h src/installer/screens_copy.h src/installer/qr.h
 	@mkdir -p $(dir $@)
 	$(CC) -std=c11 -Wall -Wextra -Werror -O2 -DPF_INSTALLER_TEST -Isrc/installer \
-		-o $@ src/installer/main.c src/installer/screens.c src/installer/qr.c
+		-o $@ src/installer/main.c src/installer/screens.c \
+		src/installer/screens_copy.c src/installer/qr.c
+
+# Host LVGL shots of installer screens. Not linked into frame/frame-dev.
+INSTALLER_SCREENS_SRCS := src/installer/screens.c src/installer/screens_copy.c \
+	src/installer/qr.c tests/test_installer_screens.c
+INSTALLER_SCREENS_OBJS := $(patsubst %.c,out/obj/installer-screens/%.o,$(INSTALLER_SCREENS_SRCS))
+INSTALLER_SCREENS_LVGL_OBJS := $(patsubst %.c,out/obj/screen/%.o,$(LVGL_SRCS)) \
+	out/obj/screen/ui/fonts/pf_font_body.o \
+	out/obj/screen/ui/fonts/pf_font_title.o \
+	out/obj/screen/ui/fonts/pf_font_title_s.o \
+	out/obj/screen/ui/fonts/pf_font_lead.o \
+	out/obj/screen/ui/fonts/pf_font_label.o \
+	out/obj/screen/ui/fonts/pf_font_meta.o \
+	out/obj/screen/ui/fonts/pf_font_action.o \
+	out/obj/screen/ui/icons_gen.o \
+	out/obj/screen/ui/theme.o \
+	out/obj/screen/platform/pngwrite.o \
+	out/obj/screen/platform/rotate270.o
+
+out/bin/pf1007-installer-screens: $(INSTALLER_SCREENS_OBJS) $(INSTALLER_SCREENS_LVGL_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) -o $@ $(INSTALLER_SCREENS_OBJS) $(INSTALLER_SCREENS_LVGL_OBJS) -lm -pthread
+
+out/obj/installer-screens/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_LV) -Isrc/installer -MMD -MP -c $< -o $@
 
 out/frame/fwtool: $(FWTOOL_SRCS) tools/fw/fw.h
 	@mkdir -p $(dir $@)
@@ -786,22 +821,22 @@ out/frame/addp3: tools/fw/addp3.c
 		-D_GNU_SOURCE -o $@ tools/fw/addp3.c
 	chmod 0755 $@
 
-INSTALLER_FRAME_SRCS := src/installer/main.c src/installer/screens.c src/installer/qr.c \
+INSTALLER_FRAME_SRCS := src/installer/main.c src/installer/screens.c \
+	src/installer/screens_copy.c src/installer/qr.c \
 	ui/fonts/pf_font_body.c ui/fonts/pf_font_title.c ui/fonts/pf_font_title_s.c \
+	ui/fonts/pf_font_lead.c ui/fonts/pf_font_label.c ui/fonts/pf_font_meta.c \
+	ui/fonts/pf_font_action.c ui/icons_gen.c ui/theme.c \
 	platform/rotate270.c $(LVGL_SRCS) \
 	third_party/lvgl/src/drivers/display/fb/lv_linux_fbdev.c \
 	third_party/lvgl/src/drivers/evdev/lv_evdev.c
 
-out/frame/pf1007-installer: $(INSTALLER_FRAME_SRCS) src/installer/screens.h src/installer/qr.h
+out/frame/pf1007-installer: $(INSTALLER_FRAME_SRCS) src/installer/screens.h \
+		src/installer/screens_copy.h src/installer/qr.h
 	@mkdir -p $(dir $@)
 	$(CC) -static $(REPRO_CFLAGS) $(REPRO_LDFLAGS) $(FRAME_TIME_CFLAGS) -std=c11 -Wall -Wextra -Werror -Wno-error=cpp -Os \
 		-D_GNU_SOURCE -DPF_TARGET_FRAME -DLV_CONF_INCLUDE_SIMPLE -I. -Iui -Iplatform \
 		-Isrc/installer -Ithird_party/lvgl \
-		-o $@ src/installer/main.c src/installer/screens.c src/installer/qr.c \
-		ui/fonts/pf_font_body.c ui/fonts/pf_font_title.c ui/fonts/pf_font_title_s.c \
-		platform/rotate270.c $(LVGL_SRCS) \
-		third_party/lvgl/src/drivers/display/fb/lv_linux_fbdev.c \
-		third_party/lvgl/src/drivers/evdev/lv_evdev.c -lm
+		-o $@ $(INSTALLER_FRAME_SRCS) -lm
 	chmod 0755 $@
 
 # Offline slot writer. The initramfs list installs it as /usr/sbin/pf1007-apply mode 0700.
@@ -1037,7 +1072,7 @@ image-gate-mutations:
 
 -include $(TEST_OBJS:.o=.d) $(SCREEN_OBJS:.o=.d) $(SIM_OBJS:.o=.d) $(FRAME_OBJS:.o=.d) $(ASAN_OBJS:.o=.d) \
 	$(FLOW_EXTRA_OBJS:.o=.d) $(FRAME_DEV_OBJS:.o=.d) $(FRAME_HOST_OBJS:.o=.d) \
-	$(ASAN_UNIT_OBJS:.o=.d) $(TSAN_OBJS:.o=.d) \
+	$(ASAN_UNIT_OBJS:.o=.d) $(TSAN_OBJS:.o=.d) $(INSTALLER_SCREENS_OBJS:.o=.d) \
 	out/obj/stub/backend_stub.d out/obj/test/platform/dev_hook.d \
 	out/obj/asan-unit/platform/dev_hook.d out/obj/tsan/platform/dev_hook.d \
 	out/obj/test/platform/fbdev_main.d out/obj/test/tests/fbdev_lock_stubs.d \

@@ -182,28 +182,15 @@ static const unsigned FORMAT_MASK0_M = 0x5412;
 static void place_format(PfQr *q, unsigned bits)
 {
     int i;
-    for (i = 0; i < 15; i++) {
-        int bit = (int)((bits >> (14 - i)) & 1);
-        int x1, y1, x2, y2;
-        if (i < 6) {
-            x1 = i;
-            y1 = 8;
-        } else if (i < 8) {
-            x1 = i + 1;
-            y1 = 8;
-        } else {
-            x1 = 8;
-            y1 = 14 - i;
-        }
-        if (i < 8) {
-            x2 = 8;
-            y2 = q->size - 1 - i;
-        } else {
-            x2 = q->size - 15 + i;
-            y2 = 8;
-        }
-        setf(q, x1, y1, bit);
-        setf(q, x2, y2, bit);
+    for (i = 0; i < 15; i++) {          /* reference placement (ISO 18004 / Nayuki), bit i = LSB first */
+        int bit = (int)((bits >> i) & 1);
+        if (i < 6) setf(q, 8, i, bit);
+        else if (i == 6) setf(q, 8, 7, bit);
+        else if (i == 7) setf(q, 8, 8, bit);
+        else if (i == 8) setf(q, 7, 8, bit);
+        else setf(q, 14 - i, 8, bit);
+        if (i < 8) setf(q, q->size - 1 - i, 8, bit);
+        else setf(q, 8, q->size - 15 + i, bit);
     }
 }
 
