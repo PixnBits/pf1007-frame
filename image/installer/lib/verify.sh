@@ -75,20 +75,36 @@ pf_manifest_sha_ok() {
     return 1
 }
 
-# Positive decimal. Empty, non-digits, and a leading zero fail.
+# Positive decimal at most 9223372036854775807.
+# Empty, non-digits, a leading zero, more than 19 digits, and a larger
+# 19-digit value fail. The 19-digit bound is a string compare: shell
+# arithmetic is 32-bit on the device, and a numeric awk compare rounds.
 pf_manifest_bytes_ok() {
     _mbytes=$1
     case "$_mbytes" in
         ''|*[!0-9]*|0*) return 1 ;;
     esac
+    # mutation-anchor: manifest-bytes-len
+    if [ "${#_mbytes}" -gt 19 ]; then
+        return 1
+    fi
+    # mutation-anchor: manifest-bytes-len-end
+    # mutation-anchor: manifest-bytes-max
+    if [ "${#_mbytes}" -eq 19 ]; then
+        if ! awk -v b="$_mbytes" 'BEGIN{ exit !((b "") <= "9223372036854775807") }'; then
+            return 1
+        fi
+    fi
+    # mutation-anchor: manifest-bytes-max-end
     return 0
 }
 
-# File lines first, so line 1 stays the gzip hash. raw_sha256= and raw_bytes=
-# follow only when the arguments are valid. gz_hashed_mtime= is the mtime of
-# the gzip at the moment its hash was taken. A line with no filename is
-# skipped by pf_marker_verify_backup. The recorded hash is used only when
-# this process just verified it and the byte count still matches the file.
+# File lines first, so line 1 stays the gzip hash. raw_sha256 and raw_bytes
+# are one pair: both arguments valid, or neither line. gz_hashed_mtime= is
+# the mtime of the gzip at the moment its hash was taken. A line with no
+# filename is skipped by pf_marker_verify_backup. The recorded gzip hash is
+# used only when this process just verified it and the byte count still
+# matches the file.
 pf_manifest_lines() {
     _ml_sha=$1
     _ml_bytes=$2
@@ -126,12 +142,20 @@ pf_manifest_lines() {
         _ml_s=$(wc -c < "$PF_P3/ext_csd.bin" | tr -d ' ')
         printf '%s  %s  ext_csd.bin\n' "$_ml_h" "$_ml_s"
     fi
-    if pf_manifest_sha_ok "$_ml_sha"; then
+    # mutation-anchor: manifest-raw-pair
+    _ml_emit=0
+    if pf_manifest_sha_ok "$_ml_sha" && pf_manifest_bytes_ok "$_ml_bytes"; then
+        _ml_emit=1
+    fi
+    # mutation-anchor: manifest-raw-pair-end
+    if [ "$_ml_emit" -eq 1 ]; then
         printf 'raw_sha256=%s\n' "$_ml_sha"
     fi
-    if pf_manifest_bytes_ok "$_ml_bytes"; then
+    # mutation-anchor: manifest-no-lone-bytes
+    if [ "$_ml_emit" -eq 1 ]; then
         printf 'raw_bytes=%s\n' "$_ml_bytes"
     fi
+    # mutation-anchor: manifest-no-lone-bytes-end
     case "$_ml_mtime" in
         ''|*[!0-9]*) ;;
         *) printf 'gz_hashed_mtime=%s\n' "$_ml_mtime" ;;
@@ -140,25 +164,24 @@ pf_manifest_lines() {
 
 pf_write_manifest() {
     _man=$PF_P3/MANIFEST.txt
-    # A valid pass-1 hash means this process just read the raw image, and
-    # PF_EMMC_BYTES is that stream length. Otherwise keep raw_* already in
-    # the manifest. A rewrite must not invent them from the gzip hash, and
-    # must not replace a recorded stream length with the sysfs size.
-    _wm_sha=${PF_PASS1_SHA:-}
-    _wm_bytes=${PF_EMMC_BYTES:-}
-    if ! pf_manifest_sha_ok "$_wm_sha"; then
-        _wm_sha=
-        _wm_bytes=
-        if [ -f "$_man" ]; then
-            _wm_sha=$(awk -F= '$1=="raw_sha256" { print $2; exit }' "$_man")
-            _wm_bytes=$(awk -F= '$1=="raw_bytes" { print $2; exit }' "$_man")
-        fi
-        if ! pf_manifest_sha_ok "$_wm_sha"; then
+    # raw_sha256 and raw_bytes are written only as a pair: a valid pass 1
+    # in this process (PF_PASS1_SHA and PF_EMMC_BYTES both valid), or both
+    # lines already valid in the manifest. Otherwise neither. Never fill a
+    # missing side from the sysfs size.
+    _wm_sha=
+    _wm_bytes=
+    if pf_manifest_sha_ok "${PF_PASS1_SHA:-}" && pf_manifest_bytes_ok "${PF_EMMC_BYTES:-}"; then
+        _wm_sha=$PF_PASS1_SHA
+        _wm_bytes=$PF_EMMC_BYTES
+    elif [ -f "$_man" ]; then
+        _wm_sha=$(awk -F= '$1=="raw_sha256" { print $2; exit }' "$_man")
+        _wm_bytes=$(awk -F= '$1=="raw_bytes" { print $2; exit }' "$_man")
+        # mutation-anchor: manifest-sysfs-fallback
+        if ! pf_manifest_sha_ok "$_wm_sha" || ! pf_manifest_bytes_ok "$_wm_bytes"; then
             _wm_sha=
+            _wm_bytes=
         fi
-        if ! pf_manifest_bytes_ok "$_wm_bytes"; then
-            _wm_bytes=${PF_EMMC_BYTES:-}
-        fi
+        # mutation-anchor: manifest-sysfs-fallback-end
     fi
     pf_manifest_lines "$_wm_sha" "$_wm_bytes" > "$_man"
     _ms=$(pf_marker_sha_file "$_man")

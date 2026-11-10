@@ -3,6 +3,7 @@
 
 #include "qr.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -62,6 +63,33 @@ static int all_digits(const char *s)
     return 1;
 }
 
+/* Digits that fit in a signed 64-bit byte count. A longer digit string is
+ * not a size: strtoull would saturate and fmt_bytes would print that. */
+static int size_ok(const char *s)
+{
+    if (!all_digits(s)) {
+        return 0;
+    }
+    // # mutation-anchor: size-ok
+    {
+        unsigned long long v;
+        char *end;
+        if (strlen(s) > 19) {
+            return 0;
+        }
+        errno = 0;
+        v = strtoull(s, &end, 10);
+        if (end == s || *end != '\0' || errno == ERANGE) {
+            return 0;
+        }
+        if (v > 9223372036854775807ULL) {
+            return 0;
+        }
+    }
+    // # mutation-anchor: size-ok-end
+    return 1;
+}
+
 static void fmt_unit(char *dst, size_t n, unsigned long long b,
     unsigned long long unit, unsigned long long round_add,
     unsigned long long div, const char *name)
@@ -83,6 +111,10 @@ static void fmt_bytes(char *dst, size_t n, const char *size)
         snprintf(dst, n, "%s", size);
         return;
     }
+    if (!size_ok(size)) {
+        snprintf(dst, n, "unavailable");
+        return;
+    }
     b = strtoull(size, NULL, 10);
     if (b >= 1000000000ull) {
         fmt_unit(dst, n, b, 1000000000ull, 50000000ull, 100000000ull, "GB");
@@ -101,9 +133,9 @@ static void fmt_size_pair(char *dst, size_t n, const char *raw, const char *gz)
 {
     char a[64];
     char b[64];
-    if (all_digits(raw)) {
+    if (size_ok(raw)) {
         fmt_bytes(a, sizeof a, raw);
-        if (all_digits(gz)) {
+        if (size_ok(gz)) {
             fmt_bytes(b, sizeof b, gz);
             snprintf(dst, n, "%s\n%s compressed on this card", a, b);
             return;
@@ -111,7 +143,7 @@ static void fmt_size_pair(char *dst, size_t n, const char *raw, const char *gz)
         snprintf(dst, n, "%s", a);
         return;
     }
-    if (all_digits(gz)) {
+    if (size_ok(gz)) {
         fmt_bytes(b, sizeof b, gz);
         snprintf(dst, n, "%s compressed on this card", b);
         return;
@@ -271,17 +303,23 @@ static lv_obj_t *scr_new(void)
 /* A finger already down belongs to the screen that is going away. */
 static void drop_queued_input(void)
 {
+    // # mutation-anchor: drop-queued-input-empty
     lv_indev_t *in = NULL;
     while ((in = lv_indev_get_next(in)) != NULL) {
         lv_indev_reset(in, NULL);
         lv_indev_wait_release(in);
     }
+    // # mutation-anchor: drop-queued-input-empty-end
 }
 
 static void view_load(lv_obj_t *scr)
 {
+    // # mutation-anchor: view-load-press-clear
     g_pressed_btn = NULL;
+    // # mutation-anchor: view-load-press-clear-end
+    // # mutation-anchor: click-armed-not-reset
     g_click_armed = 0;
+    // # mutation-anchor: click-armed-not-reset-end
     drop_queued_input();
     lv_screen_load_anim(scr, LV_SCR_LOAD_ANIM_NONE, 0, 0, true);
     lv_obj_invalidate(scr);
@@ -468,7 +506,9 @@ static void on_next(lv_event_t *e)
 static void on_c2_pressed(lv_event_t *e)
 {
     (void)e;
+    // # mutation-anchor: arm-guard-500
     g_click_armed = (lv_tick_elaps(g_view_ms) >= 500) ? 1 : 0;
+    // # mutation-anchor: arm-guard-500-end
 }
 
 static void on_install(lv_event_t *e)
@@ -503,16 +543,30 @@ static void on_yes_pressed(lv_event_t *e)
 {
     on_press_feedback(e);
     pf_ui_yes_hold(g_unlocked);
+    // # mutation-anchor: yes-press-always-arms
     g_yes_armed = g_unlocked ? 1 : 0;
+    // # mutation-anchor: yes-press-always-arms-end
 }
 
 static void on_yes_clicked(lv_event_t *e)
 {
     (void)e;
-    if (pf_ui_yes_click(g_unlocked, g_yes_armed)) {
-        memcpy(g_decision, "install", 8);
+    if (!g_unlocked) {
+        (void)pf_ui_yes_click(0, g_yes_armed);
+        g_yes_armed = 0;
+        return;
     }
+    // # mutation-anchor: yes-click-ignores-armed
+    if (!g_yes_armed) {
+        (void)pf_ui_yes_click(1, 0);
+        return;
+    }
+    // # mutation-anchor: yes-click-ignores-armed-end
+    (void)pf_ui_yes_click(1, 1);
+    memcpy(g_decision, "install", 8);
+    // # mutation-anchor: armed-not-cleared
     g_yes_armed = 0;
+    // # mutation-anchor: armed-not-cleared-end
 }
 
 static void unlock_cb(lv_timer_t *t)
@@ -520,7 +574,9 @@ static void unlock_cb(lv_timer_t *t)
     lv_obj_t *lab;
     (void)t;
     g_unlock_timer = NULL;
+    // # mutation-anchor: unlock-never
     g_unlocked = 1;
+    // # mutation-anchor: unlock-never-end
     pf_ui_confirm_lock("unlocked");
     if (!g_yes) {
         return;
@@ -540,7 +596,9 @@ static void arm_confirm_timer(void)
 {
     pf_ui_confirm_lock("armed");
     drop_timer();
-    g_unlock_timer = lv_timer_create(unlock_cb, 1000, NULL);
+    // # mutation-anchor: confirm-lock-ms
+    g_unlock_timer = lv_timer_create(unlock_cb, PF_CONFIRM_LOCK_MS, NULL);
+    // # mutation-anchor: confirm-lock-ms-end
     if (!g_unlock_timer) {
         return;
     }
@@ -916,8 +974,14 @@ void pf_installer_draw_confirm(int locked)
     lv_obj_t *back;
     lv_obj_t *yes;
 
+    /* A new confirm screen does not keep a timer aimed at the previous Yes. */
+    drop_timer();
+    // # mutation-anchor: confirm-lock-removed
     g_unlocked = locked ? 0 : 1;
+    // # mutation-anchor: confirm-lock-removed-end
+    // # mutation-anchor: draw-confirm-armed-reset
     g_yes_armed = 0;
+    // # mutation-anchor: draw-confirm-armed-reset-end
     header(scr, pf_copy_confirm_title, NULL);
     para(scr, pf_copy_confirm_body, &pf_font_lead, C(PF_C_TEXT), 96, 230, 1088, 13);
     back = btn(scr, BTN_SECONDARY, pf_copy_confirm_back, 96, 680, 334, 96);
@@ -1186,5 +1250,35 @@ void pf_installer_debug_reset(void)
     g_click_armed = 0;
     g_yes_armed = 0;
     g_pressed_btn = NULL;
+}
+
+void pf_installer_debug_arm_confirm(void)
+{
+    arm_confirm_timer();
+}
+
+int pf_installer_debug_unlocked(void)
+{
+    return g_unlocked;
+}
+
+int pf_installer_debug_yes_armed(void)
+{
+    return g_yes_armed;
+}
+
+int pf_installer_debug_click_armed(void)
+{
+    return g_click_armed;
+}
+
+int pf_installer_debug_press_pending(void)
+{
+    return g_pressed_btn != NULL;
+}
+
+void pf_installer_debug_clear_decision(void)
+{
+    g_decision[0] = 0;
 }
 #endif

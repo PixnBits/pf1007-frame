@@ -215,6 +215,11 @@ want_mode "$work/stage-077/p1/BUILDINFO" 644
 want_mode "$work/stage-077/p1/pfboot/boot.cmd" 644
 want_mode "$work/stage-077/p2/config/prefs.txt" 644
 want_mode "$work/stage-077/p2/config/photo_dir" 644
+want_mode "$work/stage-002/p1" 755
+want_mode "$work/stage-002/p2" 755
+want_mode "$work/stage-002/hostile" 755
+want_mode "$work/stage-077/p1" 755
+want_mode "$work/stage-077/p2" 755
 want_mode "$work/stage-077/hostile" 755
 want_mode "$work/stage-077/hostile/zImage" 755
 want_mode "$work/stage-077/hostile/note" 644
@@ -244,5 +249,7 @@ if [ "$(umask_lines "$ROOT/image/mk-sd-image.sh")" -lt 2 ]; then
 fi
 # shellcheck disable=SC2016 # the needle is the chmod text, not an expansion
 anchor_has "$ROOT/image/modes.sh" populate-file-mode 'chmod "$_pc_mode"'
+# shellcheck disable=SC2016 # the needle is the chmod text, not an expansion
+anchor_has "$ROOT/image/modes.sh" stage-root-mode 'pf_populate_chmod 0755 "$_dst"'
 
 echo "test_image_modes ok"

@@ -40,10 +40,19 @@ void pf_installer_draw_confirm(int locked);
 void pf_installer_draw_notnow(void);
 void pf_installer_draw_unavailable(void);
 void pf_installer_draw_done(void);
+/* Yes stays locked for this long after the confirm screen is shown. */
+#define PF_CONFIRM_LOCK_MS 1000
 /* Host screenshot tests read the consent loop. The frame loop does not. */
 const char *pf_installer_debug_decision(void);
 int pf_installer_debug_next(void);
 void pf_installer_debug_reset(void);
+/* Arm the confirm unlock timer. The real loop draws locked, then arms. */
+void pf_installer_debug_arm_confirm(void);
+int pf_installer_debug_unlocked(void);
+int pf_installer_debug_yes_armed(void);
+int pf_installer_debug_click_armed(void);
+int pf_installer_debug_press_pending(void);
+void pf_installer_debug_clear_decision(void);
 #endif
 
 #endif

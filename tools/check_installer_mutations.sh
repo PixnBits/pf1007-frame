@@ -37,6 +37,7 @@ copy_tree() {
     cp -a "$ROOT/tests/fw" "$work/tests/fw"
     cp -a "$ROOT/tools/fw" "$work/tools/fw"
     cp -a "$ROOT/src/installer" "$work/src/installer"
+    cp "$ROOT/tests/test_installer_screens.c" "$work/tests/test_installer_screens.c"
     ln -s "$ROOT/image" "$work/image-src"
     # Tests need ROOT to be the copy for installer scripts, but make/fwtool from original.
     # Point ROOT in copied tests by writing a wrapper? tests compute ROOT from script path.
@@ -62,6 +63,7 @@ copy_tree() {
     mkdir -p "$work/out"
     ln -s "$ROOT/out/host" "$work/out/host"
     ln -s "$ROOT/out/bin" "$work/out/bin"
+    ln -s "$ROOT/out/obj" "$work/out/obj"
     printf '%s\n' "$work"
 }
 
@@ -708,6 +710,131 @@ sed -i '/# mutation-anchor: consent-backup-id$/,/# mutation-anchor: consent-back
     "$work/image/installer/pf-firstboot.sh"
 run_one consent-gz-size "$work" test_consent_backup_id.sh
 
+work=$(copy_tree)
+sed -i '/# mutation-anchor: manifest-bytes-len$/,/# mutation-anchor: manifest-bytes-len-end$/c\
+    :' \
+    "$work/image/installer/lib/verify.sh"
+run_one manifest-bytes-len "$work" test_manifest_raw.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: manifest-bytes-max$/,/# mutation-anchor: manifest-bytes-max-end$/s/<=/</' \
+    "$work/image/installer/lib/verify.sh"
+run_one manifest-bytes-lt "$work" test_manifest_raw.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: manifest-bytes-max$/,/# mutation-anchor: manifest-bytes-max-end$/c\
+    :' \
+    "$work/image/installer/lib/verify.sh"
+run_one manifest-bytes-nocmp "$work" test_manifest_raw.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: manifest-raw-pair$/,/# mutation-anchor: manifest-raw-pair-end$/s/&&/||/' \
+    "$work/image/installer/lib/verify.sh"
+run_one manifest-raw-pair "$work" test_manifest_raw.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: manifest-no-lone-bytes$/,/# mutation-anchor: manifest-no-lone-bytes-end$/c\
+    if pf_manifest_bytes_ok "$_ml_bytes"; then\
+        printf '\''raw_bytes=%s\n'\'' "$_ml_bytes"\
+    fi' \
+    "$work/image/installer/lib/verify.sh"
+run_one manifest-no-lone-bytes "$work" test_manifest_raw.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: manifest-sysfs-fallback$/,/# mutation-anchor: manifest-sysfs-fallback-end$/c\
+        if pf_manifest_sha_ok "$_wm_sha" && ! pf_manifest_bytes_ok "$_wm_bytes"; then\
+            _wm_bytes=${PF_EMMC_BYTES:-}\
+        fi' \
+    "$work/image/installer/lib/verify.sh"
+run_one manifest-sysfs-fallback "$work" test_manifest_raw.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: size-ok$/,/# mutation-anchor: size-ok-end$/c\
+    (void)0;' \
+    "$work/src/installer/screens.c"
+run_one size-ok "$work" test_confirm_lock.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: confirm-lock-removed$/,/# mutation-anchor: confirm-lock-removed-end$/c\
+    g_unlocked = 1;' \
+    "$work/src/installer/screens.c"
+run_one confirm-lock-removed "$work" test_confirm_lock.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: yes-click-ignores-armed$/,/# mutation-anchor: yes-click-ignores-armed-end$/c\
+    ;' \
+    "$work/src/installer/screens.c"
+run_one yes-click-ignores-armed "$work" test_confirm_lock.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: yes-press-always-arms$/,/# mutation-anchor: yes-press-always-arms-end$/c\
+    g_yes_armed = 1;' \
+    "$work/src/installer/screens.c"
+run_one yes-press-always-arms "$work" test_confirm_lock.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: unlock-never$/,/# mutation-anchor: unlock-never-end$/c\
+    ;' \
+    "$work/src/installer/screens.c"
+run_one unlock-never "$work" test_confirm_lock.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: confirm-lock-ms$/,/# mutation-anchor: confirm-lock-ms-end$/s/PF_CONFIRM_LOCK_MS/999/' \
+    "$work/src/installer/screens.c"
+run_one lock-ms-short "$work" test_confirm_lock.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: confirm-lock-ms$/,/# mutation-anchor: confirm-lock-ms-end$/s/PF_CONFIRM_LOCK_MS/1001/' \
+    "$work/src/installer/screens.c"
+run_one lock-ms-long "$work" test_confirm_lock.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: armed-not-cleared$/,/# mutation-anchor: armed-not-cleared-end$/c\
+    ;' \
+    "$work/src/installer/screens.c"
+run_one armed-not-cleared "$work" test_confirm_lock.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: draw-confirm-armed-reset$/,/# mutation-anchor: draw-confirm-armed-reset-end$/c\
+    ;' \
+    "$work/src/installer/screens.c"
+run_one draw-confirm-armed-not-reset "$work" test_confirm_lock.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: drop-queued-input-empty$/,/# mutation-anchor: drop-queued-input-empty-end$/c\
+    (void)0;' \
+    "$work/src/installer/screens.c"
+run_one drop-queued-input-empty "$work" test_confirm_lock.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: click-armed-not-reset$/,/# mutation-anchor: click-armed-not-reset-end$/c\
+    ;' \
+    "$work/src/installer/screens.c"
+run_one click-armed-not-reset "$work" test_confirm_lock.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: arm-guard-500$/,/# mutation-anchor: arm-guard-500-end$/c\
+    g_click_armed = 1;' \
+    "$work/src/installer/screens.c"
+run_one arm-guard-500 "$work" test_confirm_lock.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: arm-guard-500$/,/# mutation-anchor: arm-guard-500-end$/s/>= 500/>= 499/' \
+    "$work/src/installer/screens.c"
+run_one arm-guard-499 "$work" test_confirm_lock.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: arm-guard-500$/,/# mutation-anchor: arm-guard-500-end$/s/>= 500/>= 501/' \
+    "$work/src/installer/screens.c"
+run_one arm-guard-501 "$work" test_confirm_lock.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: view-load-press-clear$/,/# mutation-anchor: view-load-press-clear-end$/c\
+    ;' \
+    "$work/src/installer/screens.c"
+run_one view-load-press-clear "$work" test_confirm_lock.sh
+
+
 
 work=$(copy_tree)
 sed -i '/# mutation-anchor: extract-prefix-limit$/,/# mutation-anchor: extract-prefix-limit-end$/c\
@@ -875,6 +1002,14 @@ n=$(printf '%s\n' \
     addp3-resolve-match addp3-resolve-one \
     emmc-egon-block emmc-mbr-exact backup-src-block-gate refuse-block-seam \
     consent-gz-id consent-gz-size \
+    manifest-bytes-len manifest-bytes-lt manifest-bytes-nocmp \
+    manifest-raw-pair manifest-no-lone-bytes manifest-sysfs-fallback \
+    size-ok confirm-lock-removed \
+    yes-click-ignores-armed yes-press-always-arms unlock-never \
+    lock-ms-short lock-ms-long armed-not-cleared \
+    draw-confirm-armed-not-reset drop-queued-input-empty \
+    click-armed-not-reset \
+    arm-guard-500 arm-guard-499 arm-guard-501 view-load-press-clear \
     space-free-fallback debugfs-cpio pack-debugfs extract-work-img \
     extract-prefix-limit extract-prefix-size extract-prefix-space extract-raw-bytes \
     progress-ready-first \
