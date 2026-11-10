@@ -477,16 +477,9 @@ void test_update_svc(int *n, int *fail) {
     tzset();
     memset(&sk, 0, sizeof sk);
     memset(&sk2, 0, sizeof sk2);
-    {
-        struct tm tm;
-        memset(&tm, 0, sizeof tm);
-        tm.tm_year = 2026 - 1900;
-        tm.tm_mon = 10;
-        tm.tm_mday = 10;
-        tm.tm_hour = 2;
-        tm.tm_min = 30;
-        g_now = timegm(&tm);
-    }
+    /* 02:30 UTC two days after the build epoch. The epoch is the head
+       commit time, so a fixed calendar date would fall behind it. */
+    g_now = (time_t)(((long long)PF_SOURCE_DATE_EPOCH / 86400 + 2) * 86400 + 2 * 3600 + 1800);
     pf_clock_test_hooks(hook_now, hook_set);
     pf_clock_test_set_trusted(0);
     pf_update_test_idle_hook(idle_yes);
