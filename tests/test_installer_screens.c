@@ -446,7 +446,7 @@ static void assert_all(const char *id, int w, int h)
     check_install_focus(id);
 }
 
-static void draw_space(void) { pf_installer_draw_progress("space"); }
+static void draw_ready(void) { pf_installer_draw_progress("ready"); }
 static void draw_pass1(void) { pf_installer_draw_progress("pass1"); }
 static void draw_pass2(void) { pf_installer_draw_progress("pass2"); }
 static void draw_verify(void) { pf_installer_draw_progress("verify"); }
@@ -685,18 +685,25 @@ static void draw_err_code(void)
 
 static void check_copy_strings(void)
 {
-    int saw_min = 0;
-    int saw_85 = 0;
+    int saw_ready = 0;
+    int saw_times = 0;
+    int saw_70 = 0;
     int saw_url = 0;
     int saw_done = 0;
     int saw_keep = 0;
 
-    draw_space();
+    draw_ready();
     refresh();
-    saw_min = find_label(lv_screen_active(), "About 1 min") != NULL;
-    saw_85 = find_label(lv_screen_active(), pf_copy_keep_body) != NULL;
-    record("copy", "verify-time", saw_min, saw_min ? "" : "About 1 min missing");
-    record("copy", "keep-85", saw_85, saw_85 ? "" : "85 minute line missing");
+    saw_ready = find_label(lv_screen_active(), "Getting ready") != NULL;
+    saw_times = find_label(lv_screen_active(), "About 15 min") != NULL
+        && find_label(lv_screen_active(), "About 30 min") != NULL
+        && find_label(lv_screen_active(), "About 20 min") != NULL
+        && find_label(lv_screen_active(), "About 2 min") != NULL;
+    saw_70 = find_label(lv_screen_active(), pf_copy_keep_body) != NULL
+        && strstr(pf_copy_keep_body, "About 70 minutes") != NULL;
+    record("copy", "ready-label", saw_ready, saw_ready ? "" : "Getting ready missing");
+    record("copy", "step-times", saw_times, saw_times ? "" : "step time hint missing");
+    record("copy", "keep-70", saw_70, saw_70 ? "" : "70 minute line missing");
 
     g_err_code = "E-05";
     draw_err_code();
@@ -917,7 +924,7 @@ int main(int argc, char **argv)
         const char *id;
         void (*draw)(void);
     } shots[] = {
-        { "01-progress-space", draw_space },
+        { "01-progress-ready", draw_ready },
         { "02-progress-pass1", draw_pass1 },
         { "03-progress-pass2", draw_pass2 },
         { "04-progress-verify", draw_verify },

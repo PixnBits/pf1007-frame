@@ -39,17 +39,59 @@ pf_marker_verify_backup() {
     [ -f "$_man" ] || return 1
     _got=$(pf_marker_sha_file "$_man")
     [ "$_want" = "$_got" ] || return 1
+    # One-field metadata. sha256sum of the gzip is skipped only when this
+    # mtime still matches, the size matches, rehash is not forced, and
+    # verify.fail is absent. Any other case hashes the file again.
+    _gz_mt=$(awk -F= '$1=="gz_hashed_mtime" { print $2; exit }' "$_man")
+    _gz_rehash=0
+    _gz_seen=0
     while read -r _h _sz _fn; do
-        # No filename: metadata such as raw_sha256= or raw_bytes=, not a file.
+        # No filename: metadata such as raw_sha256=, raw_bytes=, or
+        # gz_hashed_mtime=, not a file.
         [ -n "$_fn" ] || continue
         [ -f "$PF_P3/$_fn" ] || return 1
         _fsz=$(wc -c < "$PF_P3/$_fn" | tr -d ' ')
+        # mutation-anchor: gz-size-check
         [ "$_fsz" = "$_sz" ] || return 1
+        # mutation-anchor: gz-size-check-end
         if [ "$_fn" = emmc-user.img.gz ]; then
-            _gh=$(sha256sum "$PF_P3/$_fn" | awk '{ print $1 }')
-            [ "$_gh" = "$_h" ] || return 1
+            _gz_seen=1
+            _gz_fast=0
+            case "$_gz_mt" in
+                ''|*[!0-9]*) ;;
+                *)
+                    _gz_now=$(stat -c %Y "$PF_P3/$_fn" 2>/dev/null || true)
+                    # mutation-anchor: gz-mtime-check
+                    if [ "$_gz_now" = "$_gz_mt" ]; then
+                        _gz_fast=1
+                    fi
+                    # mutation-anchor: gz-mtime-check-end
+                    ;;
+            esac
+            # mutation-anchor: gz-force-rehash
+            if [ "${PF_FORCE_REHASH:-}" = 1 ]; then
+                _gz_fast=0
+            fi
+            # mutation-anchor: gz-force-rehash-end
+            # mutation-anchor: gz-verify-fail
+            if [ -f "$_md/verify.fail" ]; then
+                _gz_fast=0
+            fi
+            # mutation-anchor: gz-verify-fail-end
+            if [ "$_gz_fast" != 1 ]; then
+                _gz_rehash=1
+                _gh=$(sha256sum "$PF_P3/$_fn" | awk '{ print $1 }')
+                [ "$_gh" = "$_h" ] || return 1
+            fi
         fi
     done < "$_man"
+    if [ "$_gz_seen" = 1 ]; then
+        if [ "$_gz_rehash" = 1 ]; then
+            pf_log "backup.done verified (rehashed)"
+        else
+            pf_log "backup.done verified (recorded hash, mtime unchanged)"
+        fi
+    fi
     return 0
 }
 

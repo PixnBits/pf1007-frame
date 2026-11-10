@@ -709,6 +709,81 @@ sed -i '/# mutation-anchor: consent-backup-id$/,/# mutation-anchor: consent-back
 run_one consent-gz-size "$work" test_consent_backup_id.sh
 
 
+work=$(copy_tree)
+sed -i '/# mutation-anchor: extract-prefix-limit$/,/# mutation-anchor: extract-prefix-limit-end$/c\
+                gzip -dc "$_src" > "$_work_img"' \
+    "$work/image/installer/lib/extract.sh"
+run_one extract-prefix-limit "$work" test_extract_prefix.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: extract-prefix-size$/,/# mutation-anchor: extract-prefix-size-end$/c\
+                :' \
+    "$work/image/installer/lib/extract.sh"
+run_one extract-prefix-size "$work" test_extract_prefix.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: extract-prefix-space$/,/# mutation-anchor: extract-prefix-space-end$/c\
+                :' \
+    "$work/image/installer/lib/extract.sh"
+run_one extract-prefix-space "$work" test_extract_prefix.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: extract-raw-bytes$/,/# mutation-anchor: extract-raw-bytes-end$/c\
+    printf "%s\\n" "$_erb"; return 0' \
+    "$work/image/installer/lib/extract.sh"
+run_one extract-raw-bytes "$work" test_extract_prefix.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: progress-ready-first$/,/# mutation-anchor: progress-ready-first-end$/c\
+    :' \
+    "$work/image/installer/pf-firstboot.sh"
+run_one progress-ready-first "$work" test_progress_ui.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: gz-mtime-check$/,/# mutation-anchor: gz-mtime-check-end$/c\
+                        _gz_fast=1' \
+    "$work/image/installer/lib/markers.sh"
+run_one gz-mtime-check "$work" test_gz_hash_skip.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: gz-size-check$/,/# mutation-anchor: gz-size-check-end$/c\
+        :' \
+    "$work/image/installer/lib/markers.sh"
+run_one gz-size-check "$work" test_gz_hash_skip.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: gz-bytes-validate$/,/# mutation-anchor: gz-bytes-validate-end$/c\
+    :' \
+    "$work/image/installer/lib/verify.sh"
+run_one gz-bytes-validate "$work" test_gz_hash_skip.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: gz-verify-fail$/,/# mutation-anchor: gz-verify-fail-end$/c\
+            :' \
+    "$work/image/installer/lib/markers.sh"
+run_one gz-verify-fail "$work" test_gz_hash_skip.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: gz-force-rehash$/,/# mutation-anchor: gz-force-rehash-end$/c\
+            :' \
+    "$work/image/installer/lib/markers.sh"
+run_one gz-force-rehash "$work" test_gz_hash_skip.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: gz-manifest-var$/,/# mutation-anchor: gz-manifest-var-end$/c\
+        _ml_h=${PF_PASS1_SHA:-}\
+        _ml_s=${PF_GZ_BYTES:-}' \
+    "$work/image/installer/lib/verify.sh"
+run_one gz-manifest-var "$work" test_gz_hash_skip.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: mkfs-inodes$/,/# mutation-anchor: mkfs-inodes-end$/c\
+    :' \
+    "$work/image/installer/lib/layout.sh"
+run_one mkfs-inodes "$work" test_mkfs_format.sh
+
+
+
 
 n=$(printf '%s\n' \
     test-refuse-block real-compatible emmc-ro-gate layout-preconditions \
@@ -734,6 +809,11 @@ n=$(printf '%s\n' \
     addp3-resolve-match addp3-resolve-one \
     emmc-egon-block emmc-mbr-exact backup-src-block-gate refuse-block-seam \
     consent-gz-id consent-gz-size \
-    space-free-fallback debugfs-cpio pack-debugfs extract-work-img | wc -l | tr -d ' ')
+    space-free-fallback debugfs-cpio pack-debugfs extract-work-img \
+    extract-prefix-limit extract-prefix-size extract-prefix-space extract-raw-bytes \
+    progress-ready-first \
+    gz-mtime-check gz-size-check gz-bytes-validate gz-verify-fail \
+    gz-force-rehash gz-manifest-var \
+    mkfs-inodes | wc -l | tr -d ' ')
 printf 'installer mutations: %s\n' "$n"
 exit "$survived"

@@ -19,7 +19,7 @@ issue.
    On a later boot, p3 is mounted at `/backup` with `mount -t ext2 -o rw`.
    A missing mountpoint directory does not reformat p3. If the p3 slot is
    written but the partition has no ext superblock and no backup markers,
-   it is formatted with the initrd mke2fs (`-F -b 4096 -L PFBACKUP`, ext2)
+   it is formatted with the initrd mke2fs (`-F -b 4096 -i 8388608 -L PFBACKUP`, ext2)
    and the run continues. That mke2fs has no `-t`. The kernel has no
    separate ext2 driver (`CONFIG_EXT2_FS` is off); ext2 mounts through
    ext4 (`CONFIG_EXT4_FS` and `CONFIG_EXT4_USE_FOR_EXT2`), the same way
@@ -32,7 +32,10 @@ issue.
    p4 stay mounted). SD size for the p3 length comes from sysfs/blockdev
    bytes divided by 512.
 4. Firmware is copied from the SD p3 backup (`emmc-user.img.gz`) to
-   `p1/firmware/`. An unknown hash prints a warning and continues. Wi-Fi is
+   `p1/firmware/`. Only a prefix of that gzip is decompressed (default
+   1280 MiB, past the end of the stock system partition). The work file is
+   sparse-extended to `raw_bytes` and then removed. An unknown hash prints a
+   warning and continues. Wi-Fi is
    not started. `PF_EMMC_TARGET` must be `install` (default) or `none`.
 5. Touch firmware is installed and `silead.ko` is loaded. One automatic reboot
    is allowed if the input device is missing. That reboot writes `V` and
@@ -62,8 +65,31 @@ zcat emmc-user.img.gz | dd of=restore.img bs=4M
 ```
 
 `MANIFEST.txt` lists sha256, size, and name for each backup file. Later lines
-may record `raw_sha256=` (the uncompressed eMMC image) and `raw_bytes=` (its
-size). `backup.done` is the sha256 of that manifest.
+may record `raw_sha256=` (the uncompressed eMMC image), `raw_bytes=` (its
+size), and `gz_hashed_mtime=` (the gzip file's mtime when that hash was
+taken). `backup.done` is the sha256 of that manifest.
+
+## Why integrity is preserved
+
+The gzip hash in `MANIFEST.txt` is the SHA-256 of the bytes that were just
+decompressed and compared with both independent raw eMMC reads in that same
+run. pass1, pass2, and the decompressed stream have to be equal. That check
+is stronger than hashing the gzip again after the fact. `backup.done` binds
+the manifest, so the recorded hash is bound to the marker.
+
+On a later boot every listed file must exist and have the listed size. For
+`emmc-user.img.gz` the installer skips a new SHA-256 only when the manifest
+has a `gz_hashed_mtime` line, `stat` of the gzip still equals that value,
+`PF_FORCE_REHASH` is not 1, and no `verify.fail` marker is in the firstboot
+directory. Any other case (an old manifest with no mtime line, a different
+mtime, a forced rehash, or `verify.fail`) hashes the gzip and compares it
+to the manifest.
+
+Residual risk, stated as it is: silent bit-rot that preserves size and
+mtime is not detected on later boots. A full hash runs again when the mtime
+changes, when `PF_FORCE_REHASH=1`, or when `verify.fail` is present. Before
+any eMMC write, #64 has to decompress the gzip and check SHA-256 against
+`raw_sha256`.
 
 ## Privacy
 

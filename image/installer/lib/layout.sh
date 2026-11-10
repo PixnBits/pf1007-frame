@@ -525,11 +525,21 @@ pf_die_e17() {
         "the kernel did not create the backup partition device"
 }
 
-# BusyBox 1.37 mke2fs is ext2-only and has no -t. This is the only flag
-# list. Callers append the device path. Tests read this function.
+# BusyBox 1.37 mke2fs is ext2-only and has no -t. It accepts -N and ignores
+# it, so the inode table is set with -i. 8388608 bytes per inode, with
+# -b 4096, is 16 inodes per group before the clamp: one 4 KiB block of
+# 256-byte inodes, which is the busybox minimum. blocks_per_group stays
+# 32768, so the count does not grow inside a group from 4 GiB through
+# 64 GiB (4 GiB = 512 inodes, 28 GiB = 3584, 64 GiB = 8192). The default
+# ratio on a volume >= 512 MiB is 16384 and is about 1.8e6 inodes on 28 GiB.
+# This is the only flag list. Callers append the device path. Tests read
+# this function.
 pf_mke2fs_backup_argv() {
     # mutation-anchor: mkfs-argv
     printf '%s\n' -F -b 4096 -L PFBACKUP
+    # mutation-anchor: mkfs-inodes
+    printf '%s\n' -i 8388608
+    # mutation-anchor: mkfs-inodes-end
     # mutation-anchor: mkfs-argv-end
 }
 

@@ -11,6 +11,15 @@ fail() {
     exit 1
 }
 
+_argv=$(pf_mke2fs_backup_argv | tr '\n' ' ')
+case "$_argv" in
+    *"-i 8388608"*) ;;
+    *) fail "argv missing -i 8388608: $_argv" ;;
+esac
+case "$_argv" in
+    *"-N"*) fail "argv passed -N" ;;
+esac
+
 _sum=$(awk '$1 == "busybox" { print $3; exit }' "$ROOT/image/sources.lock")
 [ -n "$_sum" ] || fail "sources.lock has no busybox entry"
 _tarball=

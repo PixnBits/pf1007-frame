@@ -91,8 +91,11 @@ pf_extract_from_image() {
         fi
     done < "$_mbr"
     if [ -z "$_sys_start" ]; then
-        pf_die E-08 "stock system partition not found or not ext4" \
-            "no ext4 volume named system"
+        _why="no ext4 volume named system"
+        if [ -n "${PF_EXTRACT_PREFIX_BYTES_USED:-}" ]; then
+            _why="$_why (prefix ${PF_EXTRACT_PREFIX_BYTES_USED} bytes)"
+        fi
+        pf_die E-08 "stock system partition not found or not ext4" "$_why"
     fi
     if [ ! -f "$_script" ]; then
         pf_fwtool bootpkg "$_img" > "$_script" 2>/dev/null || true
@@ -624,10 +627,31 @@ pf_extract_real_mount() {
 }
 # mutation-anchor: real-fwtool-reg-end
 
+# Positive raw_bytes= from MANIFEST.txt, else PF_EMMC_BYTES. Else fail closed.
+pf_extract_raw_bytes() {
+    _erb=
+    if [ -n "${PF_P3:-}" ] && [ -f "$PF_P3/MANIFEST.txt" ]; then
+        _erb=$(awk -F= '$1=="raw_bytes" { print $2; exit }' "$PF_P3/MANIFEST.txt")
+    fi
+    # mutation-anchor: extract-raw-bytes
+    if pf_manifest_bytes_ok "$_erb"; then
+        printf '%s\n' "$_erb"
+        return 0
+    fi
+    _erb=${PF_EMMC_BYTES:-}
+    if pf_manifest_bytes_ok "$_erb"; then
+        printf '%s\n' "$_erb"
+        return 0
+    fi
+    return 1
+    # mutation-anchor: extract-raw-bytes-end
+}
+
 # mutation-anchor: unknown-hash-continue
 pf_extract() {
     PF_FN=pf_extract
     export PF_FN
+    unset PF_EXTRACT_PREFIX_BYTES_USED
     _dest=${PF_FIRMWARE_DEST:?}
     mkdir -p "$_dest" "$PF_WORK"
     if pf_fault firmware kill; then
@@ -660,7 +684,38 @@ pf_extract() {
                 PF_EXTRACT_WORK_IMG=$_work_img
                 export PF_EXTRACT_WORK_IMG
                 rm -f "$_work_img"
-                gzip -dc "$_src" > "$_work_img"
+                # Decompress only the prefix. A sparse hole out to raw_bytes
+                # keeps fwtool's length checks. Nothing larger than the
+                # prefix is written. Stock system p7 ends at byte 1195376640;
+                # the default cap is 1280 MiB.
+                _raw=$(pf_extract_raw_bytes) || pf_die E-08 \
+                    "stock system partition not found or not ext4" \
+                    "raw image size is missing or invalid"
+                _cap=${PF_EXTRACT_PREFIX_BYTES:-1342177280}
+                if ! pf_manifest_bytes_ok "$_cap"; then
+                    pf_die E-08 "stock system partition not found or not ext4" \
+                        "extract prefix is missing or invalid"
+                fi
+                _n=$(pf_awk_min "$_raw" "$_cap")
+                PF_EXTRACT_PREFIX_BYTES_USED=$_n
+                export PF_EXTRACT_PREFIX_BYTES_USED
+                _need=$(pf_awk_add "$_n" 67108864)
+                # mutation-anchor: extract-prefix-space
+                pf_space_check "$_need"
+                # mutation-anchor: extract-prefix-space-end
+                # gzip is stopped with SIGPIPE once head has N bytes.
+                # The pipeline status is head's. A short stream is E-08 below.
+                # mutation-anchor: extract-prefix-limit
+                gzip -dc "$_src" | head -c "$_n" > "$_work_img"
+                # mutation-anchor: extract-prefix-limit-end
+                _got=$(wc -c < "$_work_img" | tr -d ' ')
+                # mutation-anchor: extract-prefix-size
+                if [ "$_got" != "$_n" ]; then
+                    pf_die E-08 "stock system partition not found or not ext4" \
+                        "short read of the backup"
+                fi
+                # mutation-anchor: extract-prefix-size-end
+                truncate -s "$_raw" "$_work_img"
                 pf_extract_from_image "$_work_img" "$_dest"
                 pf_extract_remove_work_img
                 # mutation-anchor: extract-work-img-end

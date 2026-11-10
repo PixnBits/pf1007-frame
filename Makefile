@@ -276,6 +276,8 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/installer/test_p3_lostfound_resume.sh
 	./tests/installer/test_space_hw.sh
 	./tests/installer/test_extract_cleanup.sh
+	./tests/installer/test_extract_prefix.sh
+	./tests/installer/test_gz_hash_skip.sh
 	./tests/installer/test_debugfs_cpio.sh
 	./tests/installer/test_debugfs_host.sh
 	./tools/check_installer_mutations.sh
