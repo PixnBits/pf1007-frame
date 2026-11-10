@@ -826,5 +826,10 @@ sed -i '/# mutation-anchor: mbr-lba0$/,/# mutation-anchor: mbr-lba0-end$/d' \
     "$work/tools/fw/mbr.c"
 run_fw mbr-lba0 "$work" test_fwtool.sh
 
+work=$(restore_work)
+sed -i '/# mutation-anchor: populate-file-mode$/,/# mutation-anchor: populate-file-mode-end$/d' \
+    "$work/image/modes.sh"
+run_fw populate-file-mode "$work" test_image_modes.sh
+
 rm -f "$snap"
 exit "$survived"

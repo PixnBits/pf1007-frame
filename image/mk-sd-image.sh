@@ -4,6 +4,8 @@
 # p4 1089-1121 MiB FAT16 PFREPORT. First boot adds p3.
 # Refuses /dev paths and block or character devices. Does not use losetup.
 set -eu
+# Belt for the outer populate and for --inner. chmod is the record.
+umask 022
 
 # Allowlisted PF_GEN_REL. --check-rel-gen runs only this and does not write.
 mksd_refuse_rel_gen() {
@@ -42,12 +44,15 @@ fi
 
 if [ "${1:-}" = "--inner" ]; then
     shift
+    umask 022
     mksd_refuse_rel_gen
     # shellcheck disable=SC1091
     . "$(CDPATH= cd -- "$(dirname "$0")" && pwd)/gates.sh"
     rel_gen=${PF_GEN_REL:-out/image}
     mksd_refuse_tree_links "${PF_INNER_SRC:-/src}/$rel_gen"
     _mksd_dir=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
+    # shellcheck disable=SC1091
+    . "$_mksd_dir/modes.sh"
     # shellcheck disable=SC1091
     . "$_mksd_dir/installer/lib/mbr-layout.env"
     cd /src
@@ -83,26 +88,9 @@ if [ "${1:-}" = "--inner" ]; then
     # lazy_itable_init=0 and lazy_journal_init=0 keep uninitialized tables from holding stale bytes.
     # mke2fs -d walks the source with readdir(); stage a copy in LC_ALL=C
     # path order so inode assignment does not depend on host dentry order.
-    pf_stage_sorted() {
-        _src=$1
-        _dst=$2
-        _st_epoch=${3:-0}
-        rm -rf "$_dst"
-        mkdir -p "$_dst"
-        # files and dirs, parents before children via path sort
-        (cd "$_src" && find . -mindepth 1 | sed 's|^\.\/||' ) | LC_ALL=C sort | while IFS= read -r _rel; do
-            if [ -d "$_src/$_rel" ]; then
-                mkdir -p "$_dst/$_rel"
-            elif [ -f "$_src/$_rel" ] || [ -L "$_src/$_rel" ]; then
-                mkdir -p "$_dst/$(dirname "$_rel")"
-                cp -a "$_src/$_rel" "$_dst/$_rel"
-            fi
-        done
-        # Pin atime/mtime so mke2fs -d does not copy the host wall clock.
-        # Do not chown: image_docker runs as the host uid and cannot
-        # chown 0:0. uid/gid are rewritten in pf_pin_fs_times via debugfs.
-        find "$_dst" -exec touch -h -d "@$_st_epoch" {} +
-    }
+    # pf_stage_sorted (image/modes.sh) also sets directory and file modes.
+    # Do not chown: image_docker runs as the host uid and cannot
+    # chown 0:0. uid/gid are rewritten in pf_pin_fs_times via debugfs.
     # After mke2fs -d, ctime (and ext4 crtime) still follow the host clock.
     # debugfs rewrites those fields and the inode checksums.
     pf_pin_fs_times() {
@@ -327,8 +315,11 @@ fi
 p2=$PF_GEN_OUT/sd-p2
 rm -rf "$p2"
 mkdir -p "$p2/config" "$p2/photos" "$p2/log"
+pf_populate_chmod 0755 "$p2" "$p2/config" "$p2/photos" "$p2/log"
 printf 'setup_done=1\n' > "$p2/config/prefs.txt"
+pf_populate_chmod 0644 "$p2/config/prefs.txt"
 printf '/data/photos\n' > "$p2/config/photo_dir"
+pf_populate_chmod 0644 "$p2/config/photo_dir"
 if [ ! -x "$ROOT/out/host/mkfat16" ]; then
     mkdir -p "$ROOT/out/host"
     cc -std=c11 -Wall -Wextra -Werror -O2 -o "$ROOT/out/host/mkfat16" \

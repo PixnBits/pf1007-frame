@@ -2,6 +2,9 @@
 # Assemble the boot partition under PF_GEN_OUT (out/image, or
 # out/image-devconsole when the dev console is on). SHA256SUMS is written last.
 set -eu
+# Belt. Each path below is also chmod'd so the caller umask cannot
+# change a p1 inode. umask cannot add bits a copied source lacks.
+umask 022
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 
 # After p1 is assembled. --check-links runs only this and does not write.
@@ -64,25 +67,39 @@ pack_cleanup() {
 }
 rm -rf "$OUT/p1"
 mkdir -p "$OUT/p1/pfboot"
+pf_populate_chmod 0755 "$OUT/p1" "$OUT/p1/pfboot"
 trap pack_cleanup EXIT
 image_docker mkimage -A arm -O linux -T script -C none -n pf1007-sd \
     -d image/boot/boot.cmd "$PF_GEN_REL/p1/boot.scr"
+pf_populate_chmod 0644 "$OUT/p1/boot.scr"
 cp -f "$BIN/zImage" "$OUT/p1/zImage"
+# The boot partition stores the kernel image executable.
+pf_populate_chmod 0755 "$OUT/p1/zImage"
 cp -f "$BIN/sun8i-a33-pf1007-blindAM.dtb" "$OUT/p1/sun8i-a33-pf1007-blindAM.dtb"
+pf_populate_chmod 0644 "$OUT/p1/sun8i-a33-pf1007-blindAM.dtb"
 cp -f "$BIN/sun8i-a33-pf1007-installer-ro.dtb" "$OUT/p1/sun8i-a33-pf1007-installer-ro.dtb"
+pf_populate_chmod 0644 "$OUT/p1/sun8i-a33-pf1007-installer-ro.dtb"
 mkdir -p "$OUT/p1/firstboot"
+pf_populate_chmod 0755 "$OUT/p1/firstboot"
 printf '1\n' > "$OUT/p1/firstboot/.present"
+pf_populate_chmod 0644 "$OUT/p1/firstboot/.present"
 cp -f "$OUT/uInitrd" "$OUT/p1/uInitrd"
+pf_populate_chmod 0644 "$OUT/p1/uInitrd"
 cp -f "$BIN/fel-sdboot.sunxi" "$OUT/p1/pfboot/fel-sdboot.sunxi"
+pf_populate_chmod 0644 "$OUT/p1/pfboot/fel-sdboot.sunxi"
 cp -f "$BIN/u-boot-sunxi-with-spl.bin" "$OUT/p1/pfboot/u-boot-sunxi-with-spl.bin"
+pf_populate_chmod 0644 "$OUT/p1/pfboot/u-boot-sunxi-with-spl.bin"
 cp -f "$ROOT/image/boot/boot.cmd" "$OUT/p1/pfboot/boot.cmd"
+pf_populate_chmod 0644 "$OUT/p1/pfboot/boot.cmd"
 cp -f "$OUT/initramfs/pf1007-build" "$OUT/p1/BUILDINFO"
+pf_populate_chmod 0644 "$OUT/p1/BUILDINFO"
 image_install_dev_firmware "$OUT"
 pack_assert_links_after
 (
     cd "$OUT/p1"
     find . -type f ! -name SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS
 )
+pf_populate_chmod 0644 "$OUT/p1/SHA256SUMS"
 if ! image_assert_no_firmware "$BIN" 0; then
     pack_bin_gate_failed=1
     exit 1

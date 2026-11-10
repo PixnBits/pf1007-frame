@@ -9,7 +9,7 @@
 void pf_installer_error_text(char *buf, size_t cap, const char *code,
     const char *what, const char *why, const char *need);
 void pf_installer_consent1_text(char *buf, size_t cap, const char *sha_short,
-    const char *size_text, const char *fw_status);
+    const char *size_text, const char *gz_text, const char *fw_status);
 void pf_installer_consent2_text(char *buf, size_t cap, const char *question,
     const char *risk);
 void pf_installer_notnow_text(char *buf, size_t cap);
@@ -19,8 +19,40 @@ void pf_installer_unavailable_text(char *buf, size_t cap);
 int pf_installer_run_error(const char *code, const char *what, const char *why,
     const char *need);
 int pf_installer_run_consent(const char *sha_short, const char *size_text,
-    const char *fw_status, const char *question, const char *risk,
-    char *decision, size_t decision_cap);
+    const char *gz_text, const char *fw_status, const char *question,
+    const char *risk, char *decision, size_t decision_cap);
+int pf_installer_run_progress(const char *step);
+int pf_installer_run_done(void);
+int pf_installer_run_notnow(void);
+int pf_installer_run_unavailable(void);
+/* Draw once onto its own screen. run_* calls these. */
+void pf_installer_draw_text(const char *text);
+void pf_installer_draw_error(const char *code, const char *what, const char *why,
+    const char *need);
+void pf_installer_draw_progress(const char *step);
+void pf_installer_draw_consent(const char *sha_short, const char *size_text,
+    const char *gz_text, const char *fw_status, const char *question,
+    const char *risk);
+void pf_installer_draw_consent1(const char *sha_short, const char *size_text,
+    const char *gz_text, const char *fw_status);
+void pf_installer_draw_consent2(const char *question, const char *risk);
+void pf_installer_draw_confirm(int locked);
+void pf_installer_draw_notnow(void);
+void pf_installer_draw_unavailable(void);
+void pf_installer_draw_done(void);
+/* Yes stays locked for this long after the confirm screen is shown. */
+#define PF_CONFIRM_LOCK_MS 1000
+/* Host screenshot tests read the consent loop. The frame loop does not. */
+const char *pf_installer_debug_decision(void);
+int pf_installer_debug_next(void);
+void pf_installer_debug_reset(void);
+/* Arm the confirm unlock timer. The real loop draws locked, then arms. */
+void pf_installer_debug_arm_confirm(void);
+int pf_installer_debug_unlocked(void);
+int pf_installer_debug_yes_armed(void);
+int pf_installer_debug_click_armed(void);
+int pf_installer_debug_press_pending(void);
+void pf_installer_debug_clear_decision(void);
 #endif
 
 #endif
