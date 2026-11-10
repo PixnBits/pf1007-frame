@@ -5582,6 +5582,9 @@ static int share_flow_cases(const char *user, int *inited) {
 }
 
 void test_net(int *n, int *fail);
+void test_update(int *n, int *fail);
+void test_update_svc(int *n, int *fail);
+void test_apply(int *n, int *fail);
 void test_sec(int *n, int *fail);
 int test_live_text(void);
 
@@ -7193,6 +7196,9 @@ int main(void) {
     }
 
     test_net(&sec_n, &sec_fail);
+    test_update(&sec_n, &sec_fail);
+    test_update_svc(&sec_n, &sec_fail);
+    test_apply(&sec_n, &sec_fail);
     test_sec(&sec_n, &sec_fail);
     test_source_photos(&sec_n, &sec_fail);
     if (sec_fail) {

@@ -1,0 +1,363 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include "state.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "mbedtls/sha256.h"
+
+enum { PF_UPD_COUNT_MAX = 1000000, PF_UPD_PATH_MAX = 512, PF_UPD_MANIFEST_CAP = 4096 };
+
+static int parse_u64(const char *s, size_t n, uint64_t *out, uint64_t max) {
+    uint64_t v = 0;
+    size_t i;
+    if (!s || n == 0 || !out) return -1;
+    if (s[0] == '0' && n != 1) return -1;
+    for (i = 0; i < n; i++) {
+        unsigned d;
+        if (s[i] < '0' || s[i] > '9') return -1;
+        d = (unsigned)(s[i] - '0');
+        if (v > max / 10ull || (v == max / 10ull && (uint64_t)d > max % 10ull)) return -1;
+        v = v * 10ull + d;
+    }
+    *out = v;
+    return 0;
+}
+
+static int join2(char *dst, size_t n, const char *dir, const char *name) {
+    int k;
+    if (!dst || n < 2 || !dir || !dir[0] || !name || !name[0] || strchr(name, '/')) return -1;
+    if (strlen(dir) + 1 + strlen(name) + 1 > n) return -1;
+    k = snprintf(dst, n, "%s/%s", dir, name);
+    if (k < 0 || (size_t)k >= n) return -1;
+    return 0;
+}
+
+static int fsync_dir(const char *dir) {
+    int d = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    int rc;
+    if (d < 0) return -1;
+    rc = fsync(d);
+    close(d);
+    return rc == 0 ? 0 : -1;
+}
+
+static int read_reg(const char *path, unsigned char *buf, size_t cap, size_t *n, int *missing) {
+    struct stat st;
+    size_t got = 0;
+    int fd;
+    *n = 0;
+    *missing = 0;
+    fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) {
+        if (errno == ENOENT) {
+            *missing = 1;
+            return 0;
+        }
+        return -1;
+    }
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0 ||
+        (uint64_t)st.st_size > (uint64_t)cap) {
+        close(fd);
+        return -1;
+    }
+    while (got < (size_t)st.st_size) {
+        ssize_t r = read(fd, buf + got, (size_t)st.st_size - got);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            return -1;
+        }
+        if (r == 0) break;
+        got += (size_t)r;
+    }
+    close(fd);
+    if (got != (size_t)st.st_size) return -1;
+    *n = got;
+    return 0;
+}
+
+static int one_line(const unsigned char *buf, size_t n, const char **a, size_t *an) {
+    if (n < 2 || buf[n - 1] != '\n') return -1;
+    if (memchr(buf, '\r', n) || memchr(buf, '\0', n - 1) || memchr(buf, '\n', n - 1)) return -1;
+    *a = (const char *)buf;
+    *an = n - 1;
+    return *an ? 0 : -1;
+}
+
+static int two_lines(const unsigned char *buf, size_t n, const char **a, size_t *an, const char **b,
+                     size_t *bn) {
+    const unsigned char *nl;
+    if (n < 4 || memchr(buf, '\r', n)) return -1;
+    nl = memchr(buf, '\n', n);
+    if (!nl || nl == buf) return -1;
+    *a = (const char *)buf;
+    *an = (size_t)(nl - buf);
+    *b = (const char *)nl + 1;
+    *bn = n - (*an + 1);
+    if (*bn < 2 || (*b)[*bn - 1] != '\n') return -1;
+    *bn -= 1;
+    if (*bn == 0 || memchr(*b, '\n', *bn) || memchr(buf, '\0', n)) return -1;
+    return 0;
+}
+
+static int load_u64_file(const char *path, int pair, uint64_t *a, uint64_t *b, uint64_t amax,
+                         uint64_t bmax) {
+    unsigned char buf[128];
+    size_t n = 0;
+    int missing = 0;
+    const char *as, *bs;
+    size_t an, bn;
+    if (read_reg(path, buf, sizeof buf - 1, &n, &missing) != 0) return -1;
+    if (missing) {
+        *a = 0;
+        if (pair) *b = 0;
+        return 0;
+    }
+    if (pair) {
+        if (two_lines(buf, n, &as, &an, &bs, &bn) != 0) return -1;
+        if (parse_u64(as, an, a, amax) != 0 || parse_u64(bs, bn, b, bmax) != 0) return -1;
+        return 0;
+    }
+    if (one_line(buf, n, &as, &an) != 0 || parse_u64(as, an, a, amax) != 0) return -1;
+    return 0;
+}
+
+static int hex_ok(const char *s, size_t n) {
+    size_t i;
+    if (n != 64) return 0;
+    for (i = 0; i < n; i++) {
+        char c = s[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return 0;
+    }
+    return 1;
+}
+
+static int load_rejected(const char *path, char *hex) {
+    unsigned char buf[80];
+    size_t n = 0;
+    int missing = 0;
+    hex[0] = 0;
+    if (read_reg(path, buf, sizeof buf - 1, &n, &missing) != 0) return -1;
+    if (missing) return 0;
+    if (n != 65 || buf[64] != '\n' || memchr(buf, '\r', n) || memchr(buf, '\0', 64)) return -1;
+    if (!hex_ok((const char *)buf, 64)) return -1;
+    memcpy(hex, buf, 64);
+    hex[64] = 0;
+    return 0;
+}
+
+static int load_marker(const char *path, int *present, size_t cap) {
+    unsigned char buf[64];
+    size_t n = 0;
+    int missing = 0;
+    if (cap > sizeof buf) cap = sizeof buf;
+    if (read_reg(path, buf, cap, &n, &missing) != 0) return -1;
+    *present = missing ? 0 : 1;
+    return 0;
+}
+
+static int load_manifest_sha(const char *path, unsigned char dig[32], int *have) {
+    unsigned char buf[PF_UPD_MANIFEST_CAP];
+    size_t n = 0;
+    int missing = 0;
+    *have = 0;
+    memset(dig, 0, 32);
+    if (read_reg(path, buf, sizeof buf, &n, &missing) != 0) return -1;
+    if (missing) return 0;
+    if (mbedtls_sha256(buf, n, dig, 0) != 0) return -1;
+    *have = 1;
+    return 0;
+}
+
+static int load_build(const char *path, uint32_t *out) {
+    unsigned char buf[4096];
+    size_t n = 0, i = 0;
+    int missing = 0, seen = 0;
+    uint32_t val = 0;
+    *out = 0;
+    if (!path || !path[0]) return 0;
+    if (read_reg(path, buf, sizeof buf, &n, &missing) != 0) return -1;
+    if (missing) return 0;
+    if (memchr(buf, '\r', n)) return -1;
+    while (i < n) {
+        size_t start = i, len;
+        const char *line;
+        while (i < n && buf[i] != '\n') i++;
+        len = i - start;
+        line = (const char *)buf + start;
+        if (i < n && buf[i] == '\n') i++;
+        if (len >= 13 && memcmp(line, "PF_BUILD_NUM=", 13) == 0) {
+            uint64_t v = 0;
+            if (seen) return -1;
+            if (parse_u64(line + 13, len - 13, &v, 0xffffffffull) != 0) return -1;
+            val = (uint32_t)v;
+            seen = 1;
+        }
+    }
+    *out = val;
+    return 0;
+}
+
+int pf_upd_state_load(const pf_upd_state_paths *p, pf_upd_state *out) {
+    pf_upd_state tmp;
+    char path[PF_UPD_PATH_MAX];
+    uint64_t a = 0, b = 0;
+    int present = 0;
+    if (!out || !p || !p->update_dir || !p->update_dir[0] || !p->floor_dir || !p->floor_dir[0])
+        return -1;
+    memset(&tmp, 0, sizeof tmp);
+    if (join2(path, sizeof path, p->update_dir, "last_check") != 0) return -1;
+    if (load_u64_file(path, 1, &a, &b, (uint64_t)INT64_MAX, (uint64_t)INT64_MAX) != 0) return -1;
+    tmp.last_check_wall = (int64_t)a;
+    tmp.last_ok_wall = (int64_t)b;
+    if (join2(path, sizeof path, p->update_dir, "backoff") != 0) return -1;
+    a = 0;
+    b = 0;
+    if (load_u64_file(path, 1, &a, &b, PF_UPD_COUNT_MAX, (uint64_t)INT64_MAX) != 0) return -1;
+    tmp.fail_count = (int)a;
+    tmp.next_check_mono = (int64_t)b;
+    if (join2(path, sizeof path, p->update_dir, "apply.attempts") != 0) return -1;
+    a = 0;
+    if (load_u64_file(path, 0, &a, NULL, PF_UPD_COUNT_MAX, 0) != 0) return -1;
+    tmp.apply_attempts = (int)a;
+    if (join2(path, sizeof path, p->update_dir, "rejected") != 0) return -1;
+    if (load_rejected(path, tmp.rejected_hex) != 0) return -1;
+    if (join2(path, sizeof path, p->update_dir, "rollback_notice") != 0) return -1;
+    if (load_marker(path, &present, 64) != 0) return -1;
+    tmp.rollback_notice = present;
+    if (join2(path, sizeof path, p->floor_dir, "update.floor") != 0) return -1;
+    a = 0;
+    if (load_u64_file(path, 0, &a, NULL, 0xffffffffull, 0) != 0) return -1;
+    tmp.floor = (uint32_t)a;
+    if (join2(path, sizeof path, p->floor_dir, "bad_build") != 0) return -1;
+    a = 0;
+    if (load_u64_file(path, 0, &a, NULL, 0xffffffffull, 0) != 0) return -1;
+    tmp.bad_build = (uint32_t)a;
+    if (load_build(p->build_file, &tmp.running_build) != 0) return -1;
+    {
+        char staged[PF_UPD_PATH_MAX];
+        if (join2(staged, sizeof staged, p->update_dir, "staged") != 0) return -1;
+        if (join2(path, sizeof path, staged, "READY") != 0) return -1;
+        if (load_marker(path, &present, 64) != 0) return -1;
+        tmp.staged_ready = present;
+        if (join2(path, sizeof path, staged, "update-manifest.txt") != 0) return -1;
+        if (load_manifest_sha(path, tmp.staged_manifest_sha, &tmp.have_manifest_sha) != 0)
+            return -1;
+    }
+    *out = tmp;
+    return 0;
+}
+
+static int seq_tmp;
+
+static int write_atomic(const char *dir, const char *name, const void *data, size_t n) {
+    char final[PF_UPD_PATH_MAX];
+    char tmp[PF_UPD_PATH_MAX];
+    char leaf[64];
+    struct stat st;
+    int fd = -1;
+    size_t off = 0;
+    if (join2(final, sizeof final, dir, name) != 0) return -1;
+    if (lstat(final, &st) == 0) {
+        if (!S_ISREG(st.st_mode)) return -1;
+    } else if (errno != ENOENT) {
+        return -1;
+    }
+    snprintf(leaf, sizeof leaf, ".pfupd-%d-%d.tmp", (int)getpid(), ++seq_tmp);
+    if (join2(tmp, sizeof tmp, dir, leaf) != 0) return -1;
+    fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
+    if (fd < 0) return -1;
+    if (fchmod(fd, 0644) != 0) {
+        close(fd);
+        unlink(tmp);
+        return -1;
+    }
+    while (off < n) {
+        ssize_t w = write(fd, (const unsigned char *)data + off, n - off);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            unlink(tmp);
+            return -1;
+        }
+        off += (size_t)w;
+    }
+    if (fsync(fd) != 0) {
+        close(fd);
+        unlink(tmp);
+        return -1;
+    }
+    if (close(fd) != 0) {
+        unlink(tmp);
+        return -1;
+    }
+    if (rename(tmp, final) != 0) {
+        unlink(tmp);
+        return -1;
+    }
+    return fsync_dir(dir);
+}
+
+static int remove_reg(const char *dir, const char *name) {
+    char path[PF_UPD_PATH_MAX];
+    struct stat st;
+    if (join2(path, sizeof path, dir, name) != 0) return -1;
+    if (lstat(path, &st) != 0) return errno == ENOENT ? 0 : -1;
+    if (!S_ISREG(st.st_mode)) return -1;
+    if (unlink(path) != 0 && errno != ENOENT) return -1;
+    return fsync_dir(dir);
+}
+
+static int fmt_num(char *dst, size_t n, uint64_t v) {
+    int k = snprintf(dst, n, "%llu\n", (unsigned long long)v);
+    if (k < 0 || (size_t)k >= n) return -1;
+    return k;
+}
+
+int pf_upd_state_save(const pf_upd_state_paths *p, const pf_upd_state *in) {
+    char buf[160];
+    int n;
+    if (!p || !in || !p->update_dir || !p->update_dir[0] || !p->floor_dir || !p->floor_dir[0])
+        return -1;
+    if (in->last_check_wall < 0 || in->last_ok_wall < 0 || in->next_check_mono < 0) return -1;
+    if (in->fail_count < 0 || in->fail_count > PF_UPD_COUNT_MAX) return -1;
+    if (in->apply_attempts < 0 || in->apply_attempts > PF_UPD_COUNT_MAX) return -1;
+    if (in->rejected_hex[0] &&
+        (in->rejected_hex[64] != 0 || !hex_ok(in->rejected_hex, 64)))
+        return -1;
+    n = snprintf(buf, sizeof buf, "%lld\n%lld\n", (long long)in->last_check_wall,
+                 (long long)in->last_ok_wall);
+    if (n < 0 || (size_t)n >= sizeof buf) return -1;
+    if (write_atomic(p->update_dir, "last_check", buf, (size_t)n) != 0) return -1;
+    n = snprintf(buf, sizeof buf, "%d\n%lld\n", in->fail_count, (long long)in->next_check_mono);
+    if (n < 0 || (size_t)n >= sizeof buf) return -1;
+    if (write_atomic(p->update_dir, "backoff", buf, (size_t)n) != 0) return -1;
+    n = fmt_num(buf, sizeof buf, (uint64_t)in->apply_attempts);
+    if (n < 0 || write_atomic(p->update_dir, "apply.attempts", buf, (size_t)n) != 0) return -1;
+    n = fmt_num(buf, sizeof buf, in->floor);
+    if (n < 0 || write_atomic(p->floor_dir, "update.floor", buf, (size_t)n) != 0) return -1;
+    n = fmt_num(buf, sizeof buf, in->bad_build);
+    if (n < 0 || write_atomic(p->floor_dir, "bad_build", buf, (size_t)n) != 0) return -1;
+    if (in->rejected_hex[0]) {
+        char hex[66];
+        memcpy(hex, in->rejected_hex, 64);
+        hex[64] = '\n';
+        hex[65] = 0;
+        if (write_atomic(p->update_dir, "rejected", hex, 65) != 0) return -1;
+    } else if (remove_reg(p->update_dir, "rejected") != 0) {
+        return -1;
+    }
+    if (in->rollback_notice) {
+        if (write_atomic(p->update_dir, "rollback_notice", "1\n", 2) != 0) return -1;
+    } else if (remove_reg(p->update_dir, "rollback_notice") != 0) {
+        return -1;
+    }
+    return 0;
+}

@@ -18,6 +18,20 @@ if ! grep -qE '^file /usr/bin/fwtool ' "$ROOT/image/initramfs/list.txt.in"; then
     echo "fwtool missing from the release initramfs list" >&2
     exit 1
 fi
+for _upd in \
+    '^file /usr/sbin/pf1007-apply .* 700 0 0$' \
+    '^file /usr/sbin/fw_printenv ' \
+    '^file /usr/sbin/fw_setenv @IMAGE@/fw_printenv ' \
+    '^file /etc/fw_env.config ' \
+    '^file /usr/share/pf1007/update-pub.pem ' \
+    '^file /usr/share/pfboot/boot-emmc.cmd ' \
+    '^file /usr/lib/pf1007/pf-update-commit.sh '
+do
+    if ! grep -qE "$_upd" "$ROOT/image/initramfs/list.txt.in"; then
+        echo "update entry missing from the release initramfs list: $_upd" >&2
+        exit 1
+    fi
+done
 
 mkdir -p "$work/clean/p1" "$work/clean/sd-p2/config" "$work/clean/initramfs"
 printf 'clean\n' > "$work/clean/p1/BUILDINFO"

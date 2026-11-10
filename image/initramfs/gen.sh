@@ -188,6 +188,9 @@ if ! image_cpio_forbidden_lines "$OUT/initramfs/list.txt"; then
     echo "firmware path in cpio list" >&2
     exit 1
 fi
+if ! image_assert_update_cpio_list "$OUT/initramfs/list.txt"; then
+    exit 1
+fi
 # mutation-anchor: gen-cpio-check-end
 image_assert_no_firmware_list "$OUT/initramfs/list.txt"
 
@@ -198,6 +201,7 @@ if [ -n "${PF_FIRMWARE_DIR:-}" ]; then
 PF_NO_FIRMWARE=0
 PF_DEV_CONSOLE=$PF_DEV_CONSOLE
 PF_BUILD_SHA=$PF_BUILD_SHA
+PF_BUILD_NUM=$PF_BUILD_NUM
 SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH
 PF_FIRMWARE=dev-supplied
 PF_EMMC_TARGET=$PF_EMMC_TARGET
@@ -207,6 +211,7 @@ else
 PF_NO_FIRMWARE=$PF_NO_FIRMWARE
 PF_DEV_CONSOLE=$PF_DEV_CONSOLE
 PF_BUILD_SHA=$PF_BUILD_SHA
+PF_BUILD_NUM=$PF_BUILD_NUM
 SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH
 PF_EMMC_TARGET=$PF_EMMC_TARGET
 EOF

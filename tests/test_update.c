@@ -1,0 +1,939 @@
+#define _GNU_SOURCE
+#include "src/net/clock.h"
+#include "src/update/manifest.h"
+#include "src/update/pubkey.h"
+#include "src/update/sched.h"
+#include "src/update/state.h"
+#include "tmp_sweep.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "mbedtls/ecp.h"
+#include "mbedtls/md.h"
+#include "mbedtls/pk.h"
+#include "mbedtls/sha256.h"
+
+static int *g_n;
+static int *g_fail;
+
+#define CHECK(cond) do { \
+    (*g_n)++; \
+    if (!(cond)) { \
+        fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #cond); \
+        (*g_fail)++; \
+    } \
+} while (0)
+
+static const char *k_logical[3] = {
+    "zImage",
+    "sun8i-a33-pf1007-emmc.dtb",
+    "uInitrd"
+};
+
+static int rng_cb(void *ud, unsigned char *buf, size_t n) {
+    (void)ud;
+    return pf_random(buf, n);
+}
+
+static int make_p256(mbedtls_pk_context *pk) {
+    const mbedtls_pk_info_t *info;
+    mbedtls_ecp_keypair *ec;
+    int rc;
+    mbedtls_pk_init(pk);
+    info = mbedtls_pk_info_from_type(MBEDTLS_PK_ECKEY);
+    if (!info) return -1;
+    rc = mbedtls_pk_setup(pk, info);
+    if (rc != 0) return rc;
+    ec = mbedtls_pk_ec(*pk);
+    if (!ec) return -1;
+    return mbedtls_ecp_gen_key(MBEDTLS_ECP_DP_SECP256R1, ec, rng_cb, NULL);
+}
+
+static int appendf(char *dst, size_t cap, size_t *n, const char *fmt, ...) {
+    va_list ap;
+    int k;
+    if (*n >= cap) return -1;
+    va_start(ap, fmt);
+    k = vsnprintf(dst + *n, cap - *n, fmt, ap);
+    va_end(ap);
+    if (k < 0 || (size_t)k >= cap - *n) return -1;
+    *n += (size_t)k;
+    return 0;
+}
+
+/* Canonical manifest. sizes NULL is 12, 34, 56. hex0/name0/asset0 override
+   file 0 only. tail is appended raw. */
+static size_t man_text(char *dst, size_t cap, int with_sde, uint32_t build, uint32_t min_from,
+                       const char *board, const char *version, const char *tag,
+                       const uint64_t sizes[3], const char *hex0, const char *name0,
+                       const char *asset0, const char *tail) {
+    char hexdef[65];
+    char asset[96];
+    size_t n = 0;
+    int i;
+    uint64_t defsz[3] = {12, 34, 56};
+    if (!board) board = "pf1007";
+    if (!version) version = "1.2.3";
+    if (!tag) tag = "v1.2.3";
+    if (!build) build = 7;
+    memset(hexdef, 'a', 64);
+    hexdef[64] = 0;
+    if (appendf(dst, cap, &n, "pf1007-update=1\nboard=%s\nversion=%s\nbuild=%u\n", board, version,
+                build) != 0)
+        return 0;
+    if (with_sde && appendf(dst, cap, &n, "sde=1700000000\n") != 0) return 0;
+    if (appendf(dst, cap, &n, "min_from=%u\ntag=%s\n", min_from, tag) != 0) return 0;
+    for (i = 0; i < 3; i++) {
+        const char *name = (i == 0 && name0) ? name0 : k_logical[i];
+        const char *hex = (i == 0 && hex0) ? hex0 : hexdef;
+        const char *as;
+        uint64_t sz = sizes ? sizes[i] : defsz[i];
+        int k;
+        if (i == 0 && asset0) {
+            as = asset0;
+        } else {
+            k = snprintf(asset, sizeof asset, "pf1007-b%u-%s", build, name);
+            if (k < 0 || (size_t)k >= sizeof asset) return 0;
+            as = asset;
+        }
+        if (appendf(dst, cap, &n, "file %s %s %llu %s\n", name, hex, (unsigned long long)sz, as) != 0)
+            return 0;
+    }
+    if (tail && appendf(dst, cap, &n, "%s", tail) != 0) return 0;
+    return n;
+}
+
+static int sign_bytes(mbedtls_pk_context *sk, const void *msg, size_t n, unsigned char *sig,
+                      size_t *sig_len) {
+    unsigned char hash[32];
+    int rc = mbedtls_sha256((const unsigned char *)msg, n, hash, 0);
+    if (rc != 0) return rc;
+    return mbedtls_pk_sign(sk, MBEDTLS_MD_SHA256, hash, 32, sig, 128, sig_len, rng_cb, NULL);
+}
+
+static int check_signed(mbedtls_pk_context *sk, pf_upd_key *pub, const void *text, size_t n,
+                        const pf_upd_decide *dec, pf_upd_manifest *out) {
+    unsigned char sig[128];
+    size_t sig_len = 0;
+    pf_upd_manifest tmp;
+    int rc;
+    if (!out) out = &tmp;
+    memset(out, 0x5a, sizeof *out);
+    rc = sign_bytes(sk, text, n, sig, &sig_len);
+    if (rc != 0) {
+        fprintf(stderr, "sign %d\n", rc);
+        CHECK(rc == 0);
+        return -1;
+    }
+    CHECK(sig_len > 0 && sig_len <= PF_UPD_SIG_MAX);
+    if (sig_len == 0 || sig_len > PF_UPD_SIG_MAX) return -1;
+    return pf_upd_manifest_check(pub, text, n, sig, sig_len, dec, out);
+}
+
+static int write_file(const char *path, const void *data, size_t n) {
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    size_t off = 0;
+    if (fd < 0) return -1;
+    while (off < n) {
+        ssize_t w = write(fd, (const char *)data + off, n - off);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            return -1;
+        }
+        off += (size_t)w;
+    }
+    return close(fd) == 0 ? 0 : -1;
+}
+
+static int read_all(const char *path, char *dst, size_t cap, size_t *n) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    size_t off = 0;
+    if (fd < 0) return -1;
+    while (off + 1 < cap) {
+        ssize_t r = read(fd, dst + off, cap - 1 - off);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            return -1;
+        }
+        if (r == 0) break;
+        off += (size_t)r;
+    }
+    close(fd);
+    dst[off] = 0;
+    if (n) *n = off;
+    return 0;
+}
+
+static int join2(char *dst, size_t n, const char *a, const char *b) {
+    int k = snprintf(dst, n, "%s/%s", a, b);
+    return (k < 0 || (size_t)k >= n) ? -1 : 0;
+}
+
+static pf_upd_decide mkdec(uint32_t run, uint32_t floor, uint32_t bad) {
+    pf_upd_decide d;
+    d.running_build = run;
+    d.floor = floor;
+    d.bad_build = bad;
+    return d;
+}
+
+static void test_manifests(void) {
+    mbedtls_pk_context sk, sk2;
+    pf_upd_key *pub = NULL, *other = NULL, *ph = NULL, *tmpk = NULL;
+    char pem_path[512], miss[512], garb[512], mark[512];
+    char text[4600];
+    unsigned char pem[512], der[512];
+    unsigned char sig[128];
+    unsigned char upper[65];
+    size_t n, sig_len;
+    int have1 = 0, have2 = 0, der_len, rc;
+    pf_upd_manifest out;
+    pf_upd_decide dec;
+    uint64_t sizes[3];
+    char root[256];
+
+    mbedtls_pk_init(&sk);
+    mbedtls_pk_init(&sk2);
+    have1 = 1;
+    have2 = 1;
+    if (pf_tmp_template(root, sizeof root, "pf1007-upd-XXXXXX") != 0 || !mkdtemp(root)) {
+        CHECK(0);
+        goto out_keys;
+    }
+    CHECK(join2(pem_path, sizeof pem_path, root, "pub.pem") == 0);
+    CHECK(join2(miss, sizeof miss, root, "missing.pem") == 0);
+    CHECK(join2(garb, sizeof garb, root, "garbage.pem") == 0);
+    CHECK(join2(mark, sizeof mark, root, "marker.pem") == 0);
+
+    rc = make_p256(&sk);
+    if (rc != 0) {
+        fprintf(stderr, "keygen %d\n", rc);
+        CHECK(rc == 0);
+        goto out_keys;
+    }
+    rc = make_p256(&sk2);
+    if (rc != 0) {
+        fprintf(stderr, "keygen2 %d\n", rc);
+        CHECK(rc == 0);
+        goto out_keys;
+    }
+    rc = mbedtls_pk_write_pubkey_pem(&sk, pem, sizeof pem);
+    CHECK(rc == 0);
+    der_len = mbedtls_pk_write_pubkey_der(&sk, der, sizeof der);
+    CHECK(der_len > 0 && der_len < (int)sizeof der);
+    CHECK(write_file(pem_path, pem, strlen((char *)pem)) == 0);
+    CHECK(pf_upd_key_load(pem_path, &pub) == PF_UPD_OK);
+    CHECK(pf_upd_key_usable(pub) == 1);
+    CHECK(pf_upd_key_placeholder(pub) == 0);
+
+    n = man_text(text, sizeof text, 1, 7, 1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+    CHECK(n > 0 && text[n - 1] == '\n');
+    dec = mkdec(6, 5, 0);
+    rc = check_signed(&sk, pub, text, n, &dec, &out);
+    CHECK(rc == PF_UPD_OK);
+    CHECK(strcmp(out.board, "pf1007") == 0);
+    CHECK(strcmp(out.version, "1.2.3") == 0);
+    CHECK(strcmp(out.tag, "v1.2.3") == 0);
+    CHECK(out.build == 7);
+    CHECK(out.have_sde == 1 && out.sde == 1700000000ull);
+    CHECK(out.min_from == 1);
+    CHECK(strcmp(out.file[0].name, "zImage") == 0);
+    CHECK(strcmp(out.file[0].asset, "pf1007-b7-zImage") == 0);
+    CHECK(out.file[0].size == 12 && out.file[0].sha256[0] == 0xaa && out.file[0].sha256[31] == 0xaa);
+    CHECK(strcmp(out.file[1].name, "sun8i-a33-pf1007-emmc.dtb") == 0);
+    CHECK(strcmp(out.file[1].asset, "pf1007-b7-sun8i-a33-pf1007-emmc.dtb") == 0);
+    CHECK(out.file[1].size == 34);
+    CHECK(strcmp(out.file[2].name, "uInitrd") == 0);
+    CHECK(strcmp(out.file[2].asset, "pf1007-b7-uInitrd") == 0);
+    CHECK(out.file[2].size == 56);
+    CHECK(pf_upd_file_match(&out, 0, out.file[0].sha256, 12) == 1);
+    CHECK(pf_upd_file_match(&out, 1, out.file[1].sha256, 34) == 1);
+    {
+        unsigned char dig[32];
+        memcpy(dig, out.file[0].sha256, 32);
+        dig[3] ^= 0x01;
+        CHECK(pf_upd_file_match(&out, 0, dig, 12) == 0);
+        CHECK(pf_upd_file_match(&out, 0, out.file[0].sha256, 11) == 0);
+        CHECK(pf_upd_file_match(&out, -1, out.file[0].sha256, 12) == 0);
+        CHECK(pf_upd_file_match(&out, 3, out.file[0].sha256, 12) == 0);
+        CHECK(pf_upd_file_match(NULL, 0, out.file[0].sha256, 12) == 0);
+    }
+    CHECK(strcmp(pf_upd_err_str(PF_UPD_OK), "OK") == 0);
+    CHECK(strcmp(pf_upd_err_str(PF_UPD_BADSIG), "BADSIG") == 0);
+    CHECK(strcmp(pf_upd_err_str(99), "ERR") == 0);
+
+    n = man_text(text, sizeof text, 0, 7, 1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+    CHECK(n > 0);
+    rc = check_signed(&sk, pub, text, n, &dec, &out);
+    CHECK(rc == PF_UPD_OK && out.have_sde == 0 && out.sde == 0 && out.build == 7);
+
+    memset(upper, 'A', 64);
+    upper[64] = 0;
+    n = man_text(text, sizeof text, 1, 7, 1, NULL, NULL, NULL, NULL, (char *)upper, NULL, NULL, NULL);
+    rc = check_signed(&sk, pub, text, n, &dec, &out);
+    CHECK(rc == PF_UPD_OK && out.file[0].sha256[0] == 0xaa);
+
+    n = man_text(text, sizeof text, 1, 7, 1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+    sig_len = 0;
+    CHECK(sign_bytes(&sk, text, n, sig, &sig_len) == 0);
+    CHECK(sig_len > 0 && sig_len <= PF_UPD_SIG_MAX);
+    text[40] ^= 0x01;
+    memset(&out, 0x5a, sizeof out);
+    rc = pf_upd_manifest_check(pub, text, n, sig, sig_len, &dec, &out);
+    CHECK(rc == PF_UPD_BADSIG);
+    CHECK(out.build == 0 && out.board[0] == 0 && out.file[0].size == 0);
+
+    text[40] ^= 0x01;
+    sig[0] ^= 0x01;
+    memset(&out, 0x5a, sizeof out);
+    rc = pf_upd_manifest_check(pub, text, n, sig, sig_len, &dec, &out);
+    CHECK(rc == PF_UPD_BADSIG && out.build == 0 && out.version[0] == 0);
+
+    CHECK(mbedtls_pk_write_pubkey_pem(&sk2, pem, sizeof pem) == 0);
+    CHECK(write_file(pem_path, pem, strlen((char *)pem)) == 0);
+    CHECK(pf_upd_key_load(pem_path, &other) == PF_UPD_OK);
+    sig[0] ^= 0x01;
+    memset(&out, 0x5a, sizeof out);
+    rc = pf_upd_manifest_check(other, text, n, sig, sig_len, &dec, &out);
+    CHECK(rc == PF_UPD_BADSIG && out.build == 0);
+
+    n = man_text(text, sizeof text, 1, 7, 1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+    CHECK(n > 8);
+    rc = check_signed(&sk, pub, text, n / 2, &dec, &out);
+    CHECK(rc == PF_UPD_PARSE && out.build == 0);
+
+    n = man_text(text, sizeof text, 1, 7, 1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, "note=no\n");
+    rc = check_signed(&sk, pub, text, n, &dec, &out);
+    CHECK(rc == PF_UPD_PARSE && out.build == 0);
+
+    n = man_text(text, sizeof text, 1, 7, 1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+    CHECK(n > 1 && text[n - 1] == '\n');
+    rc = check_signed(&sk, pub, text, n - 1, &dec, &out);
+    CHECK(rc == PF_UPD_PARSE);
+
+    n = man_text(text, sizeof text, 1, 7, 1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+    CHECK(n > 12);
+    text[12] = '\r';
+    rc = check_signed(&sk, pub, text, n, &dec, &out);
+    CHECK(rc == PF_UPD_PARSE);
+
+    n = man_text(text, sizeof text, 1, 7, 1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+    text[15] = 0;
+    rc = check_signed(&sk, pub, text, n, &dec, &out);
+    CHECK(rc == PF_UPD_PARSE);
+
+    n = man_text(text, sizeof text, 1, 7, 1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+    CHECK(n > 16);
+    memmove(text + 28, text + 16, n - 16);
+    memcpy(text + 16, "board=pf1007\n", 12);
+    n += 12;
+    rc = check_signed(&sk, pub, text, n, &dec, &out);
+    CHECK(rc == PF_UPD_PARSE);
+
+    n = man_text(text, sizeof text, 1, 7, 1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+    {
+        char *at = strstr(text, "min_from=");
+        size_t off;
+        CHECK(at != NULL);
+        off = (size_t)(at - text);
+        memmove(at + 6, at, n - off);
+        memcpy(at, "foo=1\n", 6);
+        n += 6;
+    }
+    rc = check_signed(&sk, pub, text, n, &dec, &out);
+    CHECK(rc == PF_UPD_PARSE);
+
+    n = man_text(text, sizeof text, 1, 7, 1, NULL, NULL, NULL, NULL, NULL, "../zImage", NULL, NULL);
+    rc = check_signed(&sk, pub, text, n, &dec, &out);
+    CHECK(rc == PF_UPD_PARSE);
+    n = man_text(text, sizeof text, 1, 7, 1, NULL, NULL, NULL, NULL, NULL, NULL, "pf1007-b7-zImage/x",
+                 NULL);
+    rc = check_signed(&sk, pub, text, n, &dec, &out);
+    CHECK(rc == PF_UPD_PARSE);
+
+    n = man_text(text, sizeof text, 1, 7, 1, NULL, NULL, NULL, NULL, "gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg",
+                 NULL, NULL, NULL);
+    rc = check_signed(&sk, pub, text, n, &dec, &out);
+    CHECK(rc == PF_UPD_PARSE);
+
+    sizes[0] = 0;
+    sizes[1] = 34;
+    sizes[2] = 56;
+    n = man_text(text, sizeof text, 1, 7, 1, NULL, NULL, NULL, sizes, NULL, NULL, NULL, NULL);
+    rc = check_signed(&sk, pub, text, n, &dec, &out);
+    CHECK(rc == PF_UPD_PARSE);
+
+    sizes[0] = (uint64_t)PF_UPD_FILE_MAX + 1ull;
+    sizes[1] = 1;
+    sizes[2] = 1;
+    n = man_text(text, sizeof text, 1, 7, 1, NULL, NULL, NULL, sizes, NULL, NULL, NULL, NULL);
+    rc = check_signed(&sk, pub, text, n, &dec, &out);
+    CHECK(rc == PF_UPD_PARSE);
+
+    sizes[0] = PF_UPD_FILE_MAX;
+    sizes[1] = 1;
+    sizes[2] = 1;
+    n = man_text(text, sizeof text, 1, 7, 1, NULL, NULL, NULL, sizes, NULL, NULL, NULL, NULL);
+    rc = check_signed(&sk, pub, text, n, &dec, &out);
+    CHECK(rc == PF_UPD_OK && out.file[0].size == PF_UPD_FILE_MAX);
+
+    sizes[0] = sizes[1] = sizes[2] = 33554432ull;
+    n = man_text(text, sizeof text, 1, 7, 1, NULL, NULL, NULL, sizes, NULL, NULL, NULL, NULL);
+    rc = check_signed(&sk, pub, text, n, &dec, &out);
+    CHECK(rc == PF_UPD_OK);
+
+    sizes[0] = sizes[1] = sizes[2] = 41943040ull;
+    n = man_text(text, sizeof text, 1, 7, 1, NULL, NULL, NULL, sizes, NULL, NULL, NULL, NULL);
+    rc = check_signed(&sk, pub, text, n, &dec, &out);
+    CHECK(rc == PF_UPD_PARSE && out.build == 0);
+
+    n = man_text(text, sizeof text, 1, 7, 1, "pf1007", "1.2.3", "v9.9.9", NULL, NULL, NULL, NULL, NULL);
+    rc = check_signed(&sk, pub, text, n, &dec, &out);
+    CHECK(rc == PF_UPD_TAG && out.build == 7 && strcmp(out.tag, "v9.9.9") == 0);
+    CHECK(strcmp(out.version, "1.2.3") == 0);
+    CHECK(strcmp(pf_upd_err_str(rc), "TAG") == 0);
+
+    n = man_text(text, sizeof text, 1, 7, 1, "other", NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+    rc = check_signed(&sk, pub, text, n, &dec, &out);
+    CHECK(rc == PF_UPD_BOARD && strcmp(out.board, "other") == 0 && out.build == 7);
+
+    n = man_text(text, sizeof text, 1, 7, 1, "pf/1007", NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+    rc = check_signed(&sk, pub, text, n, &dec, &out);
+    CHECK(rc == PF_UPD_PARSE && out.board[0] == 0);
+
+    n = man_text(text, sizeof text, 1, 7, 1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+    dec = mkdec(7, 0, 0);
+    rc = check_signed(&sk, pub, text, n, &dec, &out);
+    CHECK(rc == PF_UPD_OLD && out.build == 7);
+    dec = mkdec(8, 0, 0);
+    rc = check_signed(&sk, pub, text, n, &dec, &out);
+    CHECK(rc == PF_UPD_OLD && out.build == 7);
+
+    dec = mkdec(5, 8, 0);
+    rc = check_signed(&sk, pub, text, n, &dec, &out);
+    CHECK(rc == PF_UPD_FLOOR && out.build == 7);
+    dec = mkdec(5, 7, 0);
+    rc = check_signed(&sk, pub, text, n, &dec, &out);
+    CHECK(rc == PF_UPD_FLOOR && out.build == 7);
+
+    dec = mkdec(5, 0, 7);
+    rc = check_signed(&sk, pub, text, n, &dec, &out);
+    CHECK(rc == PF_UPD_BAD && out.build == 7);
+    dec = mkdec(5, 0, 9);
+    rc = check_signed(&sk, pub, text, n, &dec, &out);
+    CHECK(rc == PF_UPD_OK && out.build == 7);
+
+    n = man_text(text, sizeof text, 1, 7, 6, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+    dec = mkdec(5, 0, 0);
+    rc = check_signed(&sk, pub, text, n, &dec, &out);
+    CHECK(rc == PF_UPD_MINFROM && out.min_from == 6 && out.build == 7);
+
+    n = man_text(text, sizeof text, 1, 7, 1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+    dec = mkdec(0, 100, 0);
+    rc = check_signed(&sk, pub, text, n, &dec, &out);
+    CHECK(rc == PF_UPD_UNNUMBERED && out.build == 7);
+
+    {
+        const char *marker_line = PF_UPD_KEY_PLACEHOLDER "\n";
+        CHECK(write_file(mark, marker_line, strlen(marker_line)) == 0);
+    }
+    CHECK(pf_upd_key_load(mark, &ph) == PF_UPD_OK);
+    CHECK(pf_upd_key_placeholder(ph) == 1 && pf_upd_key_usable(ph) == 0);
+    dec = mkdec(6, 5, 0);
+    memset(&out, 0x5a, sizeof out);
+    sig_len = 0;
+    CHECK(sign_bytes(&sk, text, n, sig, &sig_len) == 0);
+    rc = pf_upd_manifest_check(ph, text, n, sig, sig_len, &dec, &out);
+    CHECK(rc == PF_UPD_NOKEY && out.build == 0 && out.board[0] == 0);
+    pf_upd_key_free(ph);
+    ph = NULL;
+    CHECK(pf_upd_key_load("image/update/update-pub.pem", &ph) == PF_UPD_OK);
+    CHECK(pf_upd_key_placeholder(ph) == 1 && pf_upd_key_usable(ph) == 0);
+    memset(&out, 0x5a, sizeof out);
+    rc = pf_upd_manifest_check(ph, text, n, sig, sig_len, &dec, &out);
+    CHECK(rc == PF_UPD_NOKEY && out.build == 0);
+
+    CHECK(pf_upd_key_load(miss, &tmpk) == PF_UPD_NOFILE && tmpk == NULL);
+    CHECK(pf_upd_key_load(NULL, &tmpk) == PF_UPD_NOKEY && tmpk == NULL);
+    CHECK(write_file(garb, "hello\n", 6) == 0);
+    CHECK(pf_upd_key_load(garb, &tmpk) == PF_UPD_NOKEY && tmpk == NULL);
+
+    memset(&out, 0x5a, sizeof out);
+    CHECK(pf_upd_manifest_check(pub, "", 0, sig, sig_len, &dec, &out) == PF_UPD_PARSE);
+    CHECK(out.build == 0);
+    CHECK(pf_upd_manifest_check(pub, text, 4097, sig, 1, &dec, &out) == PF_UPD_PARSE);
+    CHECK(pf_upd_manifest_check(pub, NULL, 4, sig, sig_len, &dec, &out) == PF_UPD_PARSE);
+    CHECK(pf_upd_manifest_check(pub, text, n, NULL, sig_len, &dec, &out) == PF_UPD_BADSIG);
+    CHECK(pf_upd_manifest_check(pub, text, n, sig, 0, &dec, &out) == PF_UPD_BADSIG);
+    CHECK(pf_upd_manifest_check(pub, text, n, sig, 81, &dec, &out) == PF_UPD_BADSIG);
+    CHECK(pf_upd_manifest_check(pub, text, n, sig, sig_len, NULL, &out) == PF_UPD_PARSE);
+    CHECK(pf_upd_manifest_check(pub, text, n, sig, sig_len, &dec, NULL) == PF_UPD_PARSE);
+    CHECK(strcmp(pf_upd_err_str(PF_UPD_NOFILE), "NOFILE") == 0);
+    CHECK(strcmp(pf_upd_err_str(PF_UPD_MINFROM), "MINFROM") == 0);
+    CHECK(strcmp(pf_upd_err_str(PF_UPD_UNNUMBERED), "UNNUMBERED") == 0);
+
+out_keys:
+    pf_upd_key_free(pub);
+    pf_upd_key_free(other);
+    pf_upd_key_free(ph);
+    pf_upd_key_free(tmpk);
+    if (have1) mbedtls_pk_free(&sk);
+    if (have2) mbedtls_pk_free(&sk2);
+}
+
+static uint32_t load_u32(const unsigned char *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static uint32_t jitter_span(uint32_t v, uint32_t span) {
+    if (span == 0) return 0;
+    return (uint32_t)(((uint64_t)v * (uint64_t)span) / 4294967295ull);
+}
+
+static uint32_t window_start(int64_t wall, const unsigned char *j) {
+    int64_t day = wall < 0 ? 0 : wall / 86400;
+    uint32_t boot = load_u32(j + 4);
+    uint32_t mix = (uint32_t)day ^ (uint32_t)((uint64_t)day >> 32) ^ boot;
+    return 120u + (mix % 60u);
+}
+
+static void sched_ready(pf_upd_sched_in *in) {
+    memset(in, 0, sizeof *in);
+    in->now_mono_ms = 5000000;
+    in->now_wall = 864000;
+    in->local_hour = 12;
+    in->local_min = 0;
+    in->clock_trusted = 1;
+    in->link_up = 1;
+    in->sync_busy = 0;
+    in->ui_idle = 1;
+    in->settings.check_on = 1;
+    in->settings.tap_only = 0;
+    in->state.last_check_wall = 10;
+    in->state.next_check_mono = 1;
+    in->check_now = 1;
+}
+
+static pf_upd_action action_at(int64_t wall, int hour, int min, int tap_only, const unsigned char *j) {
+    pf_upd_sched_in in;
+    pf_upd_sched_out out;
+    memset(&in, 0, sizeof in);
+    in.now_mono_ms = 1000;
+    in.now_wall = wall;
+    in.local_hour = hour;
+    in.local_min = min;
+    in.clock_trusted = 1;
+    in.link_up = 1;
+    in.ui_idle = 1;
+    in.settings.check_on = 1;
+    in.settings.tap_only = tap_only;
+    in.state.staged_ready = 1;
+    in.state.last_check_wall = 1;
+    in.state.next_check_mono = 1;
+    in.jitter = j;
+    pf_upd_sched(&in, &out);
+    return out.action;
+}
+
+static void test_sched(void) {
+    pf_upd_sched_in in;
+    pf_upd_sched_out out;
+    unsigned char j[8];
+    unsigned char day_a[1440], day_b[1440], day_c[1440];
+    int m, installs, offers;
+    uint32_t start;
+    int64_t span_j;
+
+    memset(&in, 0, sizeof in);
+    memset(j, 0, sizeof j);
+    pf_upd_sched(&in, &out);
+    CHECK(out.action == PF_UPD_WAIT);
+    CHECK(out.interval_ms == PF_UPD_FIRST_MS);
+
+    sched_ready(&in);
+    pf_upd_sched(&in, &out);
+    CHECK(out.action == PF_UPD_CHECK && out.wait_ms == 0);
+
+    sched_ready(&in);
+    in.clock_trusted = 0;
+    pf_upd_sched(&in, &out);
+    CHECK(out.action == PF_UPD_WAIT);
+    sched_ready(&in);
+    in.link_up = 0;
+    pf_upd_sched(&in, &out);
+    CHECK(out.action == PF_UPD_WAIT);
+    sched_ready(&in);
+    in.sync_busy = 1;
+    pf_upd_sched(&in, &out);
+    CHECK(out.action == PF_UPD_WAIT);
+    sched_ready(&in);
+    in.ui_idle = 0;
+    pf_upd_sched(&in, &out);
+    CHECK(out.action == PF_UPD_WAIT);
+    sched_ready(&in);
+    in.settings.check_on = 0;
+    in.state.staged_ready = 1;
+    in.local_hour = 2;
+    in.local_min = 30;
+    pf_upd_sched(&in, &out);
+    CHECK(out.action == PF_UPD_WAIT);
+
+    sched_ready(&in);
+    in.check_now = 0;
+    in.state.next_check_mono = 0;
+    in.state.last_check_wall = 0;
+    in.state.fail_count = 0;
+    in.now_mono_ms = 5000;
+    in.jitter = j;
+    pf_upd_sched(&in, &out);
+    CHECK(out.action == PF_UPD_WAIT);
+    CHECK(out.interval_ms == PF_UPD_FIRST_MS);
+    CHECK(out.wait_ms == PF_UPD_FIRST_MS);
+    CHECK(out.next_check_mono == 5000 + PF_UPD_FIRST_MS);
+
+    memset(j, 0xff, 4);
+    pf_upd_sched(&in, &out);
+    CHECK(out.action == PF_UPD_WAIT);
+    CHECK(out.wait_ms == (int64_t)PF_UPD_FIRST_MS + PF_UPD_FIRST_JITTER_MS);
+    CHECK(out.interval_ms == out.wait_ms);
+    CHECK(out.next_check_mono == 5000 + out.wait_ms);
+
+    j[0] = 0x00;
+    j[1] = 0x00;
+    j[2] = 0x00;
+    j[3] = 0x80;
+    span_j = jitter_span(load_u32(j), PF_UPD_FIRST_JITTER_MS);
+    CHECK(span_j > 0 && span_j < PF_UPD_FIRST_JITTER_MS);
+    pf_upd_sched(&in, &out);
+    CHECK(out.wait_ms == (int64_t)PF_UPD_FIRST_MS + span_j);
+    CHECK(out.wait_ms >= PF_UPD_FIRST_MS && out.wait_ms <= (int64_t)PF_UPD_FIRST_MS + PF_UPD_FIRST_JITTER_MS);
+
+    in.check_now = 1;
+    pf_upd_sched(&in, &out);
+    CHECK(out.action == PF_UPD_CHECK && out.wait_ms == 0);
+
+    memset(j, 0, sizeof j);
+    in.check_now = 0;
+    in.state.last_check_wall = 50;
+    in.state.fail_count = 0;
+    in.jitter = j;
+    pf_upd_sched(&in, &out);
+    CHECK(out.action == PF_UPD_WAIT);
+    CHECK(out.interval_ms == PF_UPD_DAY_MS && out.wait_ms == PF_UPD_DAY_MS);
+
+    memset(j, 0xff, 4);
+    pf_upd_sched(&in, &out);
+    CHECK(out.wait_ms == (int64_t)PF_UPD_DAY_MS + PF_UPD_DAY_JITTER_MS);
+    CHECK(out.interval_ms == out.wait_ms);
+
+    memset(j, 0xff, sizeof j);
+    in.state.fail_count = 1;
+    pf_upd_sched(&in, &out);
+    CHECK(out.interval_ms == PF_UPD_BACKOFF_15M_MS && out.wait_ms == PF_UPD_BACKOFF_15M_MS);
+    in.state.fail_count = 2;
+    pf_upd_sched(&in, &out);
+    CHECK(out.interval_ms == PF_UPD_BACKOFF_1H_MS && out.wait_ms == PF_UPD_BACKOFF_1H_MS);
+    in.state.fail_count = 3;
+    pf_upd_sched(&in, &out);
+    CHECK(out.interval_ms == PF_UPD_BACKOFF_6H_MS && out.wait_ms == PF_UPD_BACKOFF_6H_MS);
+    in.state.fail_count = 4;
+    memset(j, 0, 4);
+    pf_upd_sched(&in, &out);
+    CHECK(out.interval_ms == PF_UPD_DAY_MS);
+    memset(j, 0xff, 4);
+    pf_upd_sched(&in, &out);
+    CHECK(out.interval_ms == (int64_t)PF_UPD_DAY_MS + PF_UPD_DAY_JITTER_MS);
+    in.state.fail_count = -3;
+    in.state.last_check_wall = 0;
+    memset(j, 0, sizeof j);
+    pf_upd_sched(&in, &out);
+    CHECK(out.interval_ms == PF_UPD_FIRST_MS);
+
+    sched_ready(&in);
+    in.check_now = 0;
+    in.state.next_check_mono = in.now_mono_ms + 999999;
+    pf_upd_sched(&in, &out);
+    CHECK(out.action == PF_UPD_WAIT && out.wait_ms == 999999);
+    in.check_now = 1;
+    pf_upd_sched(&in, &out);
+    CHECK(out.action == PF_UPD_CHECK && out.wait_ms == 0);
+    in.clock_trusted = 0;
+    pf_upd_sched(&in, &out);
+    CHECK(out.action == PF_UPD_WAIT);
+    in.clock_trusted = 1;
+    in.link_up = 0;
+    pf_upd_sched(&in, &out);
+    CHECK(out.action == PF_UPD_WAIT);
+
+    sched_ready(&in);
+    in.check_now = 0;
+    in.need_download = 1;
+    in.state.next_check_mono = in.now_mono_ms + 999999;
+    pf_upd_sched(&in, &out);
+    CHECK(out.action == PF_UPD_DOWNLOAD && out.wait_ms == 0);
+    in.link_up = 0;
+    pf_upd_sched(&in, &out);
+    CHECK(out.action == PF_UPD_WAIT);
+    in.link_up = 1;
+    in.sync_busy = 1;
+    pf_upd_sched(&in, &out);
+    CHECK(out.action == PF_UPD_WAIT);
+
+    memset(j, 0, sizeof j);
+    j[4] = 10;
+    start = window_start(864000, j);
+    CHECK(start == 120);
+    installs = 0;
+    for (m = 0; m < 1440; m++) {
+        pf_upd_action a = action_at(864000, m / 60, m % 60, 0, j);
+        day_a[m] = (unsigned char)(a == PF_UPD_INSTALL_NOW);
+        if (day_a[m]) installs++;
+        if (m >= (int)start && m < (int)start + 120) CHECK(a == PF_UPD_INSTALL_NOW);
+        else CHECK(a == PF_UPD_OFFER_ONLY);
+    }
+    CHECK(installs == 120);
+    CHECK(action_at(864000, 0, 0, 0, j) == PF_UPD_OFFER_ONLY);
+    CHECK(action_at(864000, 12, 0, 0, j) == PF_UPD_OFFER_ONLY);
+    CHECK(action_at(864000, 1, 59, 0, j) == PF_UPD_OFFER_ONLY);
+    CHECK(action_at(864000, 2, 0, 0, j) == PF_UPD_INSTALL_NOW);
+    CHECK(action_at(864000, 3, 59, 0, j) == PF_UPD_INSTALL_NOW);
+    CHECK(action_at(864000, 4, 0, 0, j) == PF_UPD_OFFER_ONLY);
+    for (m = 0; m < 1440; m++) {
+        day_b[m] = (unsigned char)(action_at(864000 + 1000, m / 60, m % 60, 0, j) == PF_UPD_INSTALL_NOW);
+    }
+    CHECK(memcmp(day_a, day_b, sizeof day_a) == 0);
+    CHECK(window_start(11 * 86400, j) == 121);
+    for (m = 0; m < 1440; m++) {
+        day_c[m] = (unsigned char)(action_at(11 * 86400, m / 60, m % 60, 0, j) == PF_UPD_INSTALL_NOW);
+    }
+    CHECK(memcmp(day_a, day_c, sizeof day_a) != 0);
+    CHECK(action_at(11 * 86400, 2, 0, 0, j) == PF_UPD_OFFER_ONLY);
+    CHECK(action_at(11 * 86400, 2, 1, 0, j) == PF_UPD_INSTALL_NOW);
+    CHECK(action_at(864000, 24, 0, 0, j) == PF_UPD_OFFER_ONLY);
+    CHECK(action_at(864000, 2, 60, 0, j) == PF_UPD_OFFER_ONLY);
+
+    offers = 0;
+    for (m = 0; m < 1440; m++) {
+        pf_upd_action a = action_at(864000, m / 60, m % 60, 1, j);
+        CHECK(a != PF_UPD_INSTALL_NOW);
+        if (a == PF_UPD_OFFER_ONLY) offers++;
+    }
+    CHECK(offers == 1440);
+
+    sched_ready(&in);
+    in.jitter = j;
+    in.local_hour = 2;
+    in.local_min = 0;
+    in.now_wall = 864000;
+    in.state.staged_ready = 1;
+    in.link_up = 0;
+    in.sync_busy = 1;
+    in.check_now = 0;
+    pf_upd_sched(&in, &out);
+    CHECK(out.action == PF_UPD_INSTALL_NOW);
+    in.settings.tap_only = 1;
+    pf_upd_sched(&in, &out);
+    CHECK(out.action == PF_UPD_OFFER_ONLY);
+    in.local_hour = 12;
+    pf_upd_sched(&in, &out);
+    CHECK(out.action == PF_UPD_OFFER_ONLY);
+
+    memset(&in, 0, sizeof in);
+    in.tap = 1;
+    in.ui_idle = 1;
+    in.state.staged_ready = 1;
+    in.settings.tap_only = 1;
+    in.settings.check_on = 0;
+    in.clock_trusted = 0;
+    in.link_up = 0;
+    in.local_hour = 12;
+    in.jitter = j;
+    pf_upd_sched(&in, &out);
+    CHECK(out.action == PF_UPD_INSTALL_NOW && out.wait_ms == 0);
+
+    sched_ready(&in);
+    in.tap = 1;
+    in.ui_idle = 0;
+    in.state.staged_ready = 1;
+    pf_upd_sched(&in, &out);
+    CHECK(out.action == PF_UPD_WAIT);
+
+    sched_ready(&in);
+    in.tap = 1;
+    in.state.staged_ready = 0;
+    pf_upd_sched(&in, &out);
+    CHECK(out.action == PF_UPD_CHECK);
+}
+
+static void expect_unchanged(const pf_upd_state_paths *p) {
+    pf_upd_state poison, got;
+    memset(&poison, 0x5a, sizeof poison);
+    got = poison;
+    CHECK(pf_upd_state_load(p, &got) == -1);
+    CHECK(memcmp(&got, &poison, sizeof got) == 0);
+}
+
+static void test_state(void) {
+    char root[256], upd[512], floor[512], staged[512], buildp[512], path[512];
+    pf_upd_state_paths paths;
+    pf_upd_state in, got;
+    unsigned char dig[32];
+    const char *body = "hello-manifest\n";
+    char file[128];
+    size_t fn = 0;
+    int i;
+
+    if (pf_tmp_template(root, sizeof root, "pf1007-upds-XXXXXX") != 0 || !mkdtemp(root)) {
+        CHECK(0);
+        return;
+    }
+    CHECK(join2(upd, sizeof upd, root, "update") == 0);
+    CHECK(join2(floor, sizeof floor, root, "floor") == 0);
+    CHECK(join2(staged, sizeof staged, upd, "staged") == 0);
+    CHECK(join2(buildp, sizeof buildp, root, "pf1007-build") == 0);
+    CHECK(mkdir(upd, 0755) == 0);
+    CHECK(mkdir(floor, 0755) == 0);
+    CHECK(mkdir(staged, 0755) == 0);
+    memset(&paths, 0, sizeof paths);
+    paths.update_dir = upd;
+    paths.floor_dir = floor;
+    paths.build_file = buildp;
+
+    CHECK(pf_upd_state_load(&paths, &got) == 0);
+    CHECK(got.running_build == 0 && got.last_check_wall == 0 && got.fail_count == 0);
+    CHECK(got.staged_ready == 0 && got.have_manifest_sha == 0 && got.rejected_hex[0] == 0);
+    CHECK(got.rollback_notice == 0 && got.floor == 0 && got.bad_build == 0);
+
+    memset(&in, 0, sizeof in);
+    in.last_check_wall = 1700000000;
+    in.last_ok_wall = 1700000100;
+    in.fail_count = 2;
+    in.next_check_mono = 123456789;
+    in.rollback_notice = 1;
+    in.apply_attempts = 1;
+    in.floor = 4;
+    in.bad_build = 9;
+    for (i = 0; i < 64; i++) in.rejected_hex[i] = (i % 2) ? 'b' : 'a';
+    in.rejected_hex[64] = 0;
+    CHECK(write_file(buildp, "other=1\nPF_BUILD_NUM=42\ncomment\n", strlen("other=1\nPF_BUILD_NUM=42\ncomment\n")) == 0);
+    CHECK(join2(path, sizeof path, staged, "READY") == 0);
+    CHECK(write_file(path, "1\n", 2) == 0);
+    CHECK(join2(path, sizeof path, staged, "update-manifest.txt") == 0);
+    CHECK(write_file(path, body, strlen(body)) == 0);
+    CHECK(mbedtls_sha256((const unsigned char *)body, strlen(body), dig, 0) == 0);
+    CHECK(pf_upd_state_save(&paths, &in) == 0);
+    CHECK(pf_upd_state_load(&paths, &got) == 0);
+    CHECK(got.last_check_wall == in.last_check_wall);
+    CHECK(got.last_ok_wall == in.last_ok_wall);
+    CHECK(got.fail_count == 2 && got.next_check_mono == 123456789);
+    CHECK(got.apply_attempts == 1 && got.floor == 4 && got.bad_build == 9);
+    CHECK(got.rollback_notice == 1 && got.staged_ready == 1);
+    CHECK(got.running_build == 42);
+    CHECK(strcmp(got.rejected_hex, in.rejected_hex) == 0);
+    CHECK(got.have_manifest_sha == 1);
+    CHECK(memcmp(got.staged_manifest_sha, dig, 32) == 0);
+
+    CHECK(join2(path, sizeof path, upd, "rollback_notice") == 0);
+    CHECK(read_all(path, file, sizeof file, &fn) == 0 && fn == 2 && strcmp(file, "1\n") == 0);
+    CHECK(join2(path, sizeof path, upd, "rejected") == 0);
+    CHECK(read_all(path, file, sizeof file, &fn) == 0 && fn == 65 && file[64] == '\n');
+    CHECK(join2(path, sizeof path, upd, "last_check") == 0);
+    CHECK(read_all(path, file, sizeof file, &fn) == 0);
+    CHECK(strcmp(file, "1700000000\n1700000100\n") == 0);
+
+    CHECK(write_file(buildp, "PF_BUILD_NUM=7", 14) == 0);
+    CHECK(pf_upd_state_load(&paths, &got) == 0 && got.running_build == 7);
+
+    CHECK(write_file(buildp, "PF_BUILD_NUM=1\nPF_BUILD_NUM=2\n", strlen("PF_BUILD_NUM=1\nPF_BUILD_NUM=2\n")) == 0);
+    expect_unchanged(&paths);
+    CHECK(write_file(buildp, "PF_BUILD_NUM=01\n", strlen("PF_BUILD_NUM=01\n")) == 0);
+    expect_unchanged(&paths);
+    CHECK(write_file(buildp, "PF_BUILD_NUM=3\r\n", 16) == 0);
+    expect_unchanged(&paths);
+
+    CHECK(join2(path, sizeof path, floor, "update.floor") == 0);
+    CHECK(write_file(path, "nope\n", 5) == 0);
+    expect_unchanged(&paths);
+    CHECK(write_file(path, "4\n", 2) == 0);
+
+    CHECK(join2(path, sizeof path, upd, "rejected") == 0);
+    CHECK(write_file(path, "abc\n", 4) == 0);
+    expect_unchanged(&paths);
+    {
+        char up[66];
+        memset(up, 'A', 64);
+        up[64] = '\n';
+        up[65] = 0;
+        CHECK(write_file(path, up, 65) == 0);
+    }
+    expect_unchanged(&paths);
+    CHECK(write_file(path, "", 0) == 0);
+    expect_unchanged(&paths);
+
+    CHECK(write_file(buildp, "PF_BUILD_NUM=42\n", 16) == 0);
+    in.rejected_hex[0] = 0;
+    CHECK(pf_upd_state_save(&paths, &in) == 0);
+    CHECK(join2(path, sizeof path, upd, "rejected") == 0);
+    CHECK(access(path, F_OK) != 0);
+    CHECK(pf_upd_state_load(&paths, &got) == 0);
+    CHECK(got.rejected_hex[0] == 0 && got.running_build == 42 && got.floor == 4);
+
+    in.rollback_notice = 0;
+    CHECK(pf_upd_state_save(&paths, &in) == 0);
+    CHECK(join2(path, sizeof path, upd, "rollback_notice") == 0);
+    CHECK(access(path, F_OK) != 0);
+    CHECK(pf_upd_state_load(&paths, &got) == 0 && got.rollback_notice == 0);
+
+    CHECK(join2(path, sizeof path, staged, "READY") == 0);
+    CHECK(unlink(path) == 0);
+    CHECK(pf_upd_state_save(&paths, &in) == 0);
+    CHECK(access(path, F_OK) != 0);
+    CHECK(pf_upd_state_load(&paths, &got) == 0 && got.staged_ready == 0);
+
+    CHECK(join2(path, sizeof path, upd, "rollback_notice") == 0);
+    {
+        char big[80];
+        memset(big, 'x', 65);
+        CHECK(write_file(path, big, 65) == 0);
+    }
+    expect_unchanged(&paths);
+    CHECK(unlink(path) == 0);
+
+    CHECK(unlink(buildp) == 0);
+    CHECK(pf_upd_state_load(&paths, &got) == 0 && got.running_build == 0 && got.floor == 4);
+    paths.build_file = NULL;
+    CHECK(pf_upd_state_load(&paths, &got) == 0 && got.running_build == 0);
+
+    {
+        pf_upd_state poison, kept;
+        pf_upd_state_paths bad = paths;
+        memset(&poison, 0x5a, sizeof poison);
+        kept = poison;
+        bad.update_dir = NULL;
+        CHECK(pf_upd_state_load(&bad, &kept) == -1);
+        CHECK(memcmp(&kept, &poison, sizeof kept) == 0);
+        CHECK(pf_upd_state_save(&bad, &in) == -1);
+        bad = paths;
+        bad.floor_dir = NULL;
+        kept = poison;
+        CHECK(pf_upd_state_load(&bad, &kept) == -1);
+        CHECK(memcmp(&kept, &poison, sizeof kept) == 0);
+    }
+}
+
+void test_update(int *n, int *fail) {
+    g_n = n;
+    g_fail = fail;
+    test_manifests();
+    test_sched();
+    test_state();
+}

@@ -48,6 +48,7 @@ struct pf_mock {
     int tids[8];
     int n_tids;
     pf_mock_stats stats;
+    pf_mock_release rel;
     int list_101_left;
     int cert_which;
     char dir[512];
@@ -274,6 +275,23 @@ static int dns_answer(const uint8_t *q, int qlen, uint8_t *out, int cap, int *tc
     if (strcmp(name, "nx.test.local") == 0) {
         wr16(out + 6, 0);
         return nlen;
+    }
+    /* Release-server names. Explicit so a later default cannot drop them.
+       gh and evil are refused before a dial; they still resolve here. */
+    if (strcmp(name, "assets.test.local") == 0 || strcmp(name, "objects.test.local") == 0 ||
+        strcmp(name, "gh.test.local") == 0 || strcmp(name, "evil.test.local") == 0) {
+        if (nlen + 16 > cap) return -1;
+        wr16(out + nlen, 0xC00C);
+        wr16(out + nlen + 2, 1);
+        wr16(out + nlen + 4, 1);
+        wr32(out + nlen + 6, 99999);
+        wr16(out + nlen + 10, 4);
+        out[nlen + 12] = 127;
+        out[nlen + 13] = 0;
+        out[nlen + 14] = 0;
+        out[nlen + 15] = 1;
+        wr16(out + 6, 1);
+        return nlen + 16;
     }
     if (strcmp(name, "hidden.local") == 0 || strcmp(name, "outside.example.com") == 0) {
         if (nlen + 16 > cap) return -1;
@@ -664,13 +682,157 @@ static int reply(mbedtls_ssl_context *ssl, int status, const char *extra, const 
     return 0;
 }
 
-static int handle_request(pf_mock *m, mbedtls_ssl_context *ssl, const char *method, const char *path, const char *hdr, const char *body) {
+static int wait_hangup(pf_mock *m, int fd, int ms) {
+    int left = ms;
+    while (left > 0) {
+        struct pollfd p;
+        int slice = left > 100 ? 100 : left;
+        int pr;
+        if (mock_stopping(m)) return -1;
+        p.fd = fd;
+        p.events = POLLIN | POLLHUP | POLLERR;
+        pr = poll(&p, 1, slice);
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (pr > 0) {
+            char b;
+            if (p.revents & (POLLHUP | POLLERR | POLLNVAL)) return 0;
+            if (p.revents & POLLIN) {
+                int n = (int)recv(fd, &b, 1, MSG_PEEK | MSG_DONTWAIT);
+                if (n == 0) return 0;
+                if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) return -1;
+            }
+        }
+        left -= slice;
+    }
+    return -1;
+}
+
+static void nap_ms(pf_mock *m, int ms) {
+    int left = ms;
+    while (left > 0) {
+        int slice = left > 200 ? 200 : left;
+        if (mock_stopping(m)) return;
+        poll(NULL, 0, slice);
+        left -= slice;
+    }
+}
+
+static int write_fill(mbedtls_ssl_context *ssl, unsigned char fill, int n) {
+    unsigned char buf[512];
+    if (n < 0) return -1;
+    memset(buf, fill ? fill : 'B', sizeof buf);
+    while (n > 0) {
+        int chunk = n > (int)sizeof buf ? (int)sizeof buf : n;
+        if (ssl_write_full(ssl, buf, (size_t)chunk) != 0) return -1;
+        n -= chunk;
+    }
+    return 0;
+}
+
+static int write_span(mbedtls_ssl_context *ssl, const unsigned char *p, int n) {
+    if (n < 0 || (n > 0 && !p)) return -1;
+    while (n > 0) {
+        int chunk = n > 512 ? 512 : n;
+        if (ssl_write_full(ssl, p, (size_t)chunk) != 0) return -1;
+        p += chunk;
+        n -= chunk;
+    }
+    return 0;
+}
+
+static int stream_release_body(pf_mock *m, mbedtls_ssl_context *ssl, int fd, const pf_mock_rel_route *rt) {
+    int total = rt->body_len < 0 ? 0 : rt->body_len;
+    int slice = rt->slice > 0 ? rt->slice : 512;
+    int sent = 0;
+    int send_n = total;
+    int status = rt->status > 0 ? rt->status : 200;
+    char hdr[256];
+    int h;
+    if (slice > 4096) slice = 4096;
+    if (rt->truncate_at >= 0 && rt->truncate_at < send_n) send_n = rt->truncate_at;
+    if (rt->stall_after >= 0 && rt->stall_after < send_n) send_n = rt->stall_after;
+    if (rt->chunked) {
+        h = snprintf(hdr, sizeof hdr,
+                     "HTTP/1.1 %d x\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n"
+                     "Content-Type: application/octet-stream\r\n\r\n",
+                     status);
+    } else {
+        h = snprintf(hdr, sizeof hdr,
+                     "HTTP/1.1 %d x\r\nContent-Length: %d\r\nConnection: keep-alive\r\n"
+                     "Content-Type: application/octet-stream\r\n\r\n",
+                     status, total);
+    }
+    if (h < 0 || (size_t)h >= sizeof hdr) return -1;
+    if (ssl_write_full(ssl, hdr, (size_t)h) != 0) return -1;
+    while (sent < send_n) {
+        int n = send_n - sent;
+        if (n > slice) n = slice;
+        if (rt->chunked) {
+            char ch[32];
+            int cn = snprintf(ch, sizeof ch, "%x\r\n", n);
+            if (cn < 0 || (size_t)cn >= sizeof ch || ssl_write_full(ssl, ch, (size_t)cn) != 0) return -1;
+        }
+        if (rt->body) {
+            if (write_span(ssl, rt->body + sent, n) != 0) return -1;
+        } else if (write_fill(ssl, rt->fill, n) != 0) return -1;
+        if (rt->chunked && ssl_write_full(ssl, "\r\n", 2) != 0) return -1;
+        sent += n;
+        if (sent < send_n && rt->gap_ms > 0) nap_ms(m, rt->gap_ms);
+    }
+    if (rt->stall_after >= 0) {
+        wait_hangup(m, fd, 5000);
+        return -1;
+    }
+    if (rt->truncate_at >= 0 && rt->truncate_at < total) return -1;
+    if (rt->chunked && ssl_write_full(ssl, "0\r\n\r\n", 5) != 0) return -1;
+    return 0;
+}
+
+/* 1 handled, 0 no route, -1 the connection should drop. */
+static int release_serve(pf_mock *m, mbedtls_ssl_context *ssl, int fd, const pf_mock_release *rel,
+                         const char *path) {
+    int i, n = rel->n_routes;
+    if (n < 0) return 0;
+    if (n > PF_MOCK_REL_ROUTES) n = PF_MOCK_REL_ROUTES;
+    for (i = 0; i < n; i++) {
+        const pf_mock_rel_route *rt = &rel->route[i];
+        if (!rt->path[0] || strcmp(rt->path, path) != 0) continue;
+        pthread_mutex_lock(&m->mu);
+        m->stats.hit_rel++;
+        if (rt->kind == 2) m->stats.hit_rel_body++;
+        pthread_mutex_unlock(&m->mu);
+        if (rt->kind == 1) {
+            char extra[420];
+            int status = rt->status > 0 ? rt->status : 302;
+            int kn = snprintf(extra, sizeof extra, "Location: %s\r\n", rt->location);
+            if (kn < 0 || (size_t)kn >= sizeof extra) return -1;
+            return reply(ssl, status, extra, "", 0, "text/plain") == 0 ? 1 : -1;
+        }
+        if (rt->kind == 2) return stream_release_body(m, ssl, fd, rt) == 0 ? 1 : -1;
+        if (rt->status == 404 || rt->status == 429)
+            return reply(ssl, rt->status, NULL, "", 0, "text/plain") == 0 ? 1 : -1;
+        return 0;
+    }
+    return 0;
+}
+
+static int handle_request(pf_mock *m, mbedtls_ssl_context *ssl, int fd, const char *method, const char *path, const char *hdr, const char *body) {
     pf_mock_opt opt;
+    pf_mock_release rel;
     char cookie[160], sharing[80], expect_pw[300], expect_id[80];
     pthread_mutex_lock(&m->mu);
     opt = m->opt;
+    rel = m->rel;
     g_reply_date = opt.http_date;
     pthread_mutex_unlock(&m->mu);
+    if (rel.on && method && strcmp(method, "GET") == 0) {
+        int hr = release_serve(m, ssl, fd, &rel, path);
+        if (hr < 0) return -1;
+        if (hr > 0) return 0;
+    }
     if (strcmp(path, "/cl-junk") == 0) {
         const char *s = "HTTP/1.1 200 x\r\nContent-Length: 1abc\r\n\r\nZ";
         return ssl_write_full(ssl, s, strlen(s));
@@ -1136,7 +1298,7 @@ static void serve_fd(pf_mock *m, int fd) {
                 /* POST entry.cgi has no query. */
             }
             (void)pathonly;
-            if (handle_request(m, &ssl, method, path, hdr, body) != 0) {
+            if (handle_request(m, &ssl, fd, method, path, hdr, body) != 0) {
                 free(hdr);
                 free(body);
                 break;
@@ -1216,7 +1378,7 @@ static int write_custom_certs(FILE *f, const pf_mock *m) {
             "-addext basicConstraints=critical,CA:TRUE -out other.crt\n"
             "openssl ecparam -name prime256v1 -genkey -noout -out good.key\n"
             "openssl req -new -key good.key -subj /CN=qc.test.local "
-            "-addext subjectAltName=DNS:qc.test.local,DNS:relay.test.local,DNS:share1.box.quickconnect.to,DNS:global.quickconnect.to "
+            "-addext subjectAltName=DNS:qc.test.local,DNS:relay.test.local,DNS:share1.box.quickconnect.to,DNS:global.quickconnect.to,DNS:assets.test.local,DNS:objects.test.local "
             "-addext keyUsage=digitalSignature -addext extendedKeyUsage=serverAuth -out good.csr\n",
             f) < 0)
         return -1;
@@ -1253,7 +1415,7 @@ static int write_custom_certs(FILE *f, const pf_mock *m) {
     if (fputs(
             "openssl ecparam -name prime256v1 -genkey -noout -out exp.key\n"
             "openssl req -new -key exp.key -subj /CN=qc.test.local "
-            "-addext subjectAltName=DNS:qc.test.local,DNS:relay.test.local,DNS:share1.box.quickconnect.to,DNS:global.quickconnect.to "
+            "-addext subjectAltName=DNS:qc.test.local,DNS:relay.test.local,DNS:share1.box.quickconnect.to,DNS:global.quickconnect.to,DNS:assets.test.local,DNS:objects.test.local "
             "-addext keyUsage=digitalSignature -addext extendedKeyUsage=serverAuth -out exp.csr\n"
             "openssl x509 -req -in exp.csr -CA ca.crt -CAkey ca.key -CAcreateserial -sha256 "
             "-not_before 20190101000000Z -not_after 20200102000000Z -copy_extensions copy -out exp.crt\n"
@@ -1287,13 +1449,13 @@ static int make_certs(pf_mock *m) {
         "-addext basicConstraints=critical,CA:TRUE -out other.crt\n"
         "openssl ecparam -name prime256v1 -genkey -noout -out good.key\n"
         "openssl req -new -key good.key -subj /CN=qc.test.local "
-        "-addext subjectAltName=DNS:qc.test.local,DNS:relay.test.local,DNS:share1.box.quickconnect.to,DNS:global.quickconnect.to "
+        "-addext subjectAltName=DNS:qc.test.local,DNS:relay.test.local,DNS:share1.box.quickconnect.to,DNS:global.quickconnect.to,DNS:assets.test.local,DNS:objects.test.local "
         "-addext keyUsage=digitalSignature -addext extendedKeyUsage=serverAuth -out good.csr\n"
         "openssl x509 -req -in good.csr -CA ca.crt -CAkey ca.key -CAcreateserial -sha256 "
         "-not_before 20200101000000Z -not_after 20350101000000Z -copy_extensions copy -out good.crt\n"
         "openssl ecparam -name prime256v1 -genkey -noout -out exp.key\n"
         "openssl req -new -key exp.key -subj /CN=qc.test.local "
-        "-addext subjectAltName=DNS:qc.test.local,DNS:relay.test.local,DNS:share1.box.quickconnect.to,DNS:global.quickconnect.to "
+        "-addext subjectAltName=DNS:qc.test.local,DNS:relay.test.local,DNS:share1.box.quickconnect.to,DNS:global.quickconnect.to,DNS:assets.test.local,DNS:objects.test.local "
         "-addext keyUsage=digitalSignature -addext extendedKeyUsage=serverAuth -out exp.csr\n"
         "openssl x509 -req -in exp.csr -CA ca.crt -CAkey ca.key -CAcreateserial -sha256 "
         "-not_before 20190101000000Z -not_after 20200102000000Z -copy_extensions copy -out exp.crt\n"
@@ -1463,6 +1625,14 @@ void pf_mock_update(pf_mock *m, const pf_mock_opt *opt) {
     pthread_mutex_lock(&m->mu);
     m->opt = *opt;
     m->list_101_left = opt->list_101 == 1 ? 1 : (opt->list_101 == 2 ? 1000000 : 0);
+    pthread_mutex_unlock(&m->mu);
+}
+
+void pf_mock_set_release(pf_mock *m, const pf_mock_release *rel) {
+    if (!m) return;
+    pthread_mutex_lock(&m->mu);
+    if (rel) m->rel = *rel;
+    else memset(&m->rel, 0, sizeof m->rel);
     pthread_mutex_unlock(&m->mu);
 }
 

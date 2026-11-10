@@ -4778,6 +4778,12 @@ int pf_app_past_splash(void) {
     return g_boot_ready && !g_splashing;
 }
 
+/* Past the splash and out of first-boot setup. The installer is a
+   separate binary, so it never reaches this. */
+int pf_app_update_idle(void) {
+    return pf_app_past_splash() && g_setup_done;
+}
+
 void pf_app_boot_begin(void) {
     const pf_layout_t *L;
     pf_render_opts_t opt;

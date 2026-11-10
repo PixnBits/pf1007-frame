@@ -2,8 +2,9 @@
 # Build the vendored Mbed TLS 3.6.7 static libraries.
 # Usage: tools/build_mbedtls.sh native|testsrv|armhf
 # native and armhf use the client-only config (src/net/pf_mbedtls_config.h).
-# testsrv is the same config plus MBEDTLS_SSL_SRV_C, for the host test
-# binary's mock HTTPS server. It is not the frame image.
+# testsrv is the same config plus MBEDTLS_SSL_SRV_C, MBEDTLS_PK_WRITE_C,
+# and MBEDTLS_PEM_WRITE_C, for the host test binary's mock HTTPS server
+# and the in-process update-key test. It is not the frame image.
 # The tarball is third_party/mbedtls/mbedtls-3.6.7.tar.bz2.
 # Nothing here downloads, and nothing touches a device.
 set -eu

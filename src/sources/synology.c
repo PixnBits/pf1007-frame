@@ -5,6 +5,7 @@
 #include "src/net/http.h"
 #include "src/net/log.h"
 #include "src/net/dns.h"
+#include "src/net/netjob.h"
 #include "src/net/netup.h"
 #include "src/net/sntp.h"
 #include "src/sources/png_jpeg.h"
@@ -2162,9 +2163,19 @@ int pf_synology_sync_once(pf_sy_cfg *cfg) {
     int st;
     if (!cfg) return PF_SY_FAIL;
     if (cfg->photo_dir[0] && cfg->qc_id[0]) (void)backfill_sy_index(cfg);
+    /* One TLS job. Uncontended trylock does not sleep and does not
+       change the pass result. Cancel while waiting does not start it. */
+    while (pf_netjob_trylock() != 0) {
+        if (cfg->cancel && cfg->cancel()) {
+            pf_wipe(cfg->password, sizeof cfg->password);
+            return PF_SY_CANCELLED;
+        }
+        poll(NULL, 0, 200);
+    }
     g_pass_busy = 1;
     st = sync_inner(cfg);
     g_pass_busy = 0;
+    pf_netjob_unlock();
     pf_wipe(cfg->password, sizeof cfg->password);
     return st;
 }

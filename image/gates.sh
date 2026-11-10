@@ -286,6 +286,62 @@ image_cpio_forbidden_lines() {
     # mutation-anchor: cpio-forbidden-end
 }
 
+# Update members: root-only apply, two copies of fw_printenv, the public
+# placeholder, the eMMC boot script source, and the health-commit script.
+# /run/pf-p1 is created at boot and is not a cpio entry.
+image_assert_update_cpio_list() {
+    _ul=$1
+    _ul_print=
+    _ul_set=
+    if [ ! -f "$_ul" ]; then
+        echo "missing $_ul" >&2
+        return 1
+    fi
+    if ! grep -q '^file /usr/sbin/pf1007-apply .* 700 0 0$' "$_ul"; then
+        echo "pf1007-apply must be mode 700 root" >&2
+        return 1
+    fi
+    if ! grep -q '^file /usr/sbin/fw_printenv .* 755 0 0$' "$_ul"; then
+        echo "fw_printenv missing from $_ul" >&2
+        return 1
+    fi
+    if ! grep -q '^file /usr/sbin/fw_setenv .* 755 0 0$' "$_ul"; then
+        echo "fw_setenv missing from $_ul" >&2
+        return 1
+    fi
+    if grep -q '^slink /usr/sbin/fw_' "$_ul"; then
+        echo "fw_printenv tools must be file copies, not symlinks" >&2
+        return 1
+    fi
+    _ul_print=$(awk '$1 == "file" && $2 == "/usr/sbin/fw_printenv" { print $3 }' "$_ul")
+    _ul_set=$(awk '$1 == "file" && $2 == "/usr/sbin/fw_setenv" { print $3 }' "$_ul")
+    if [ -z "$_ul_print" ] || [ "$_ul_print" != "$_ul_set" ]; then
+        echo "fw_setenv must be a second copy of fw_printenv" >&2
+        return 1
+    fi
+    if ! grep -q '^file /etc/fw_env.config .* 644 0 0$' "$_ul"; then
+        echo "fw_env.config missing from $_ul" >&2
+        return 1
+    fi
+    if ! grep -q '^file /usr/share/pf1007/update-pub.pem .* 644 0 0$' "$_ul"; then
+        echo "update-pub.pem missing from $_ul" >&2
+        return 1
+    fi
+    if ! grep -q '^file /usr/share/pfboot/boot-emmc.cmd .* 644 0 0$' "$_ul"; then
+        echo "boot-emmc.cmd missing from $_ul" >&2
+        return 1
+    fi
+    if ! grep -q '^file /usr/lib/pf1007/pf-update-commit.sh .* 755 0 0$' "$_ul"; then
+        echo "pf-update-commit.sh missing from $_ul" >&2
+        return 1
+    fi
+    if grep -q '/run/pf-p1' "$_ul"; then
+        echo "cpio list must not contain /run/pf-p1" >&2
+        return 1
+    fi
+    return 0
+}
+
 # Names from the manifest, or a basename of one of those names.
 _image_release_manifest_names() {
     _rn_root=$1

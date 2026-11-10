@@ -88,5 +88,23 @@ grep -F -q \
     "$ROOT/image/initramfs/list.txt.in" || fail "list.txt.in does not package the env"
 grep -F -q 'image_assert_layout_env_cpio' "$ROOT/image/initramfs/pack.sh" \
     || fail "pack.sh does not check the cpio payload"
+grep -F -q \
+    'file /usr/sbin/pf1007-apply @FRAME@/pf1007-apply 700 0 0' \
+    "$ROOT/image/initramfs/list.txt.in" || fail "list.txt.in does not package pf1007-apply"
+grep -F -q \
+    'file /usr/sbin/fw_setenv @IMAGE@/fw_printenv 755 0 0' \
+    "$ROOT/image/initramfs/list.txt.in" || fail "list.txt.in does not copy fw_setenv"
+grep -F -q \
+    'file /etc/fw_env.config image/update/fw_env.config 644 0 0' \
+    "$ROOT/image/initramfs/list.txt.in" || fail "list.txt.in does not package fw_env.config"
+grep -F -q \
+    'file /usr/share/pf1007/update-pub.pem image/update/update-pub.pem 644 0 0' \
+    "$ROOT/image/initramfs/list.txt.in" || fail "list.txt.in does not package the update key"
+grep -F -q \
+    'file /usr/share/pfboot/boot-emmc.cmd image/boot/boot-emmc.cmd 644 0 0' \
+    "$ROOT/image/initramfs/list.txt.in" || fail "list.txt.in does not package boot-emmc.cmd"
+grep -F -q \
+    'file /usr/lib/pf1007/pf-update-commit.sh tools/frame/pf-update-commit.sh 755 0 0' \
+    "$ROOT/image/initramfs/list.txt.in" || fail "list.txt.in does not package the commit script"
 
 echo "test_layout_env_cpio ok"

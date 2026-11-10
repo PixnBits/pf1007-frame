@@ -88,10 +88,44 @@ typedef struct {
     char seen_land_host[128];
     char seen_land_body[192];
     int seen_land_len;
+    /* Release-server routes. Existing handlers do not touch these. */
+    int hit_rel;
+    int hit_rel_body;
 } pf_mock_stats;
+
+enum { PF_MOCK_REL_ROUTES = 16 };
+
+/* One exact-path GET route. stall_after < 0 and truncate_at < 0 are off.
+   Zero those two after memset: 0 means "stall after the headers" and
+   "send no body". kind 0 is unused, 1 is a redirect (location is the
+   raw URL, status 0 means 302), 2 is a body. slice 0 means 512. */
+typedef struct {
+    char path[160];
+    int kind;
+    int status;
+    char location[384];
+    int body_len;
+    int chunked;
+    int stall_after;
+    int truncate_at;
+    int gap_ms;
+    int slice;
+    unsigned char fill;
+    /* NULL repeats fill for body_len bytes. Non-NULL is body_len bytes,
+       not copied. The caller keeps them valid. memset leaves this NULL. */
+    const unsigned char *body;
+} pf_mock_rel_route;
+
+typedef struct {
+    int on;
+    int n_routes;
+    pf_mock_rel_route route[PF_MOCK_REL_ROUTES];
+} pf_mock_release;
 
 int pf_mock_start(pf_mock **out, const char *dir, const pf_mock_opt *opt);
 void pf_mock_update(pf_mock *m, const pf_mock_opt *opt);
+/* NULL clears release mode. pf_mock_update does not. */
+void pf_mock_set_release(pf_mock *m, const pf_mock_release *rel);
 void pf_mock_reset_stats(pf_mock *m);
 void pf_mock_copy_stats(pf_mock *m, pf_mock_stats *out);
 void pf_mock_use_cert(pf_mock *m, int which); /* 0 good, 1 expired, 2 wrong name */
