@@ -841,10 +841,10 @@ out/frame/pf1007-installer: $(INSTALLER_FRAME_SRCS) src/installer/screens.h \
 
 # Offline slot writer. The initramfs list installs it as /usr/sbin/pf1007-apply mode 0700.
 APPLY_FRAME_SRCS := tools/update/apply_main.c tools/update/apply.c tools/update/envops.c \
-	src/update/manifest.c src/update/pubkey.c
+	src/update/manifest.c src/update/pubkey.c src/update/state.c
 
 out/frame/pf1007-apply: $(APPLY_FRAME_SRCS) tools/update/apply.h tools/update/envops.h \
-		src/update/manifest.h src/update/pubkey.h | $(MBEDTLS_ARM)
+		src/update/manifest.h src/update/pubkey.h src/update/state.h | $(MBEDTLS_ARM)
 	@mkdir -p $(dir $@)
 	$(CC) -static $(REPRO_CFLAGS) $(REPRO_LDFLAGS) $(FRAME_TIME_CFLAGS) -std=c11 -Wall -Wextra -Werror -Wno-error=cpp -Os \
 		-D_GNU_SOURCE -DPF_TARGET_FRAME \
