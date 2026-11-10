@@ -26,7 +26,9 @@ pf_stage_sorted() {
     _st_epoch=${3:-0}
     rm -rf "$_dst"
     mkdir -p "$_dst"
+    # mutation-anchor: stage-root-mode
     pf_populate_chmod 0755 "$_dst" || exit 1
+    # mutation-anchor: stage-root-mode-end
     # files and dirs, parents before children via path sort
     (cd "$_src" && find . -mindepth 1 | sed 's|^\.\/||' ) | LC_ALL=C sort | while IFS= read -r _rel; do
         if [ -d "$_src/$_rel" ]; then

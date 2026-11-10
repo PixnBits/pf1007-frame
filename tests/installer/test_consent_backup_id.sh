@@ -103,6 +103,23 @@ if grep -q 'compressed' "$WORK/none.txt"; then
     fail "unavailable size included a compressed size"
 fi
 
+dump_consent "$WORK/over26.txt" --sha "$_sha" --size 99999999999999999999999999 --fw OK
+expect_line "Backup size " "Backup size unavailable" "$WORK/over26.txt"
+if grep -F '99999999999999999999999999' "$WORK/over26.txt" >/dev/null; then
+    fail "26-digit size rendered in dump"
+fi
+if line_of "Backup size " "$WORK/over26.txt" | grep -E '[0-9]' >/dev/null; then
+    fail "26-digit Backup size line contains a digit"
+fi
+dump_consent "$WORK/overu64.txt" --sha "$_sha" --size 18446744073709551615 --fw OK
+expect_line "Backup size " "Backup size unavailable" "$WORK/overu64.txt"
+if grep -F '18446744073709551615' "$WORK/overu64.txt" >/dev/null; then
+    fail "u64 size rendered in dump"
+fi
+if line_of "Backup size " "$WORK/overu64.txt" | grep -E '[0-9]' >/dev/null; then
+    fail "u64 Backup size line contains a digit"
+fi
+
 installer_setup
 cat > "$T/uiwrap" << 'WRAP'
 #!/bin/sh
@@ -202,6 +219,42 @@ if ! grep -q -- "--sha $_raw_sha" "$PF_UI_LOG"; then
     fail "resume consent argv missing raw sha"
 fi
 expect_no_gz_hash "$T/consent-screen.txt" "$_gz_sha"
+
+cp "$PF_P3/MANIFEST.txt" "$T/manifest.fresh"
+cp "$T/p1/firstboot/backup.done" "$T/backup.fresh"
+
+oversize_raw() {
+    _or=$1
+    awk -F= -v b="$_or" 'BEGIN{OFS="="} $1=="raw_bytes" {$2=b} {print}' \
+        "$T/manifest.fresh" > "$PF_P3/MANIFEST.txt"
+    _ms=$(sha256sum "$PF_P3/MANIFEST.txt" | awk '{ print $1 }')
+    printf '%s\n' "$_ms" > "$T/p1/firstboot/backup.done"
+    : > "$PF_UI_LOG"
+    if ! installer_run >"$T/out" 2>"$T/err"; then
+        fail "oversize $_or installer_run failed"
+    fi
+    if ! grep -q -- '--size unavailable' "$PF_UI_LOG"; then
+        fail "oversize $_or did not pass --size unavailable"
+    fi
+    if grep -q -- '--gz-size' "$PF_UI_LOG"; then
+        fail "oversize $_or passed --gz-size"
+    fi
+    if grep -F "$_or" "$PF_UI_LOG" >/dev/null; then
+        fail "oversize $_or leaked into ui argv"
+    fi
+    if grep -F "$_or" "$T/consent-screen.txt" >/dev/null; then
+        fail "oversize $_or leaked into consent text"
+    fi
+    _osz=$(line_of "Backup size " "$T/consent-screen.txt")
+    if [ "$_osz" != "Backup size unavailable" ]; then
+        fail "oversize consent [$_osz]"
+    fi
+}
+
+oversize_raw 99999999999999999999999999
+oversize_raw 18446744073709551615
+cp "$T/manifest.fresh" "$PF_P3/MANIFEST.txt"
+cp "$T/backup.fresh" "$T/p1/firstboot/backup.done"
 
 # Old-format MANIFEST (no raw_*): size is unavailable; path still shown.
 # Fresh re-image is required for size; no sysfs/gz fallback.

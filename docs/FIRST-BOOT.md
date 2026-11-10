@@ -173,3 +173,20 @@ On any of these, the original software on the frame has not been changed.
 the backup partition could not be formatted.
 Copy `pf1007-report.txt` from the PFREPORT volume and open an install-failure
 issue at github.com/PixnBits/pf1007-frame.
+
+## Running the tests from a fresh clone
+
+`make test` includes `tests/installer/test_mkfs_busybox.sh` and
+`tests/installer/test_debugfs_host.sh`. Those read the pinned busybox and
+e2fsprogs tarballs. If `PF_SRC_CACHE` is set and the file is in that
+directory, the test uses it. Otherwise it uses `out/src-cache`. It does not
+download. A missing tarball fails the test. `image/fetch.sh` is the step that
+fills `PF_SRC_CACHE` (default `out/src-cache`). `test_mkfs_busybox.sh` also
+fails when the pinned image-build container is not already present.
+
+`tools/check_repro.sh image` and `tools/check_repro.sh wifi` use the same
+cache (`PF_SRC_CACHE`, default `out/src-cache`). The wifi mode runs
+`image/fetch.sh` before the two builds. The image mode runs `make image-boot`
+and does not fetch. `make frame-repro` is `tools/check_repro.sh` with no mode.
+That mode does not read `PF_SRC_CACHE`. None of these repro checks are part
+of `make test`.

@@ -494,6 +494,16 @@ static void draw_c2(void)
 
 static void draw_locked(void) { pf_installer_draw_confirm(1); }
 static void draw_open(void) { pf_installer_draw_confirm(0); }
+static void draw_c1_over_raw(void)
+{
+    pf_installer_draw_consent1("3f9a1c27b0e4", "99999999999999999999999999",
+        NULL, "OK");
+}
+static void draw_c1_over_u64(void)
+{
+    pf_installer_draw_consent1("3f9a1c27b0e4", "18446744073709551615",
+        NULL, "OK");
+}
 static void draw_nn(void) { pf_installer_draw_notnow(); }
 static void draw_un(void) { pf_installer_draw_unavailable(); }
 static void draw_dn(void) { pf_installer_draw_done(); }
@@ -902,6 +912,446 @@ static void check_press_and_settle(void)
     }
 }
 
+static int prep_pointer(void)
+{
+    lv_timer_t *tm;
+
+    if (ensure(1280, 800) != 0) {
+        return -1;
+    }
+    g_fake_ms = 1000;
+    lv_tick_set_cb(fake_tick);
+    if (!g_in) {
+        g_in = lv_indev_create();
+        lv_indev_set_type(g_in, LV_INDEV_TYPE_POINTER);
+        lv_indev_set_read_cb(g_in, ptr_read);
+        tm = lv_indev_get_read_timer(g_in);
+        if (tm) {
+            lv_timer_pause(tm);
+        }
+    }
+    g_ptr_down = 0;
+    return 0;
+}
+
+static lv_obj_t *button_named(const char *text)
+{
+    lv_obj_t *l = find_label(lv_screen_active(), text);
+    if (!l) {
+        return NULL;
+    }
+    return lv_obj_get_parent(l);
+}
+
+static void pump_to(uint32_t ms)
+{
+    g_fake_ms = ms;
+    lv_timer_handler();
+}
+
+static void tap(lv_obj_t *obj)
+{
+    point_at(obj);
+    ptr_set(1);
+    ptr_set(0);
+}
+
+static void show_locked(uint32_t base)
+{
+    g_fake_ms = base;
+    g_ptr_down = 0;
+    pf_installer_debug_reset();
+    pf_installer_draw_confirm(1);
+    refresh();
+    /* view_load latches wait-until-release. A release clears it. */
+    ptr_set(0);
+    pf_installer_debug_arm_confirm();
+}
+
+static void expect_decision(const char *id, const char *check, const char *want)
+{
+    const char *got = pf_installer_debug_decision();
+    char detail[96];
+    if (strcmp(got, want) != 0) {
+        snprintf(detail, sizeof detail, "decision [%s] want [%s]", got, want);
+        record(id, check, 0, detail);
+    } else {
+        record(id, check, 1, "");
+    }
+}
+
+static void expect_flag(const char *id, const char *check, int got, int want)
+{
+    char detail[64];
+    if (got != want) {
+        snprintf(detail, sizeof detail, "got %d want %d", got, want);
+        record(id, check, 0, detail);
+    } else {
+        record(id, check, 1, "");
+    }
+}
+
+/* Finger is already down at `at` before the next screen is drawn. The first
+ * read is after the load, so a missing wait-until-release is a new press. */
+static void hold_across(uint32_t base, lv_point_t at, void (*draw)(void))
+{
+    g_fake_ms = base;
+    g_ptr_down = 0;
+    pf_installer_debug_reset();
+    g_ptr = at;
+    g_ptr_down = 1;
+    draw();
+    refresh();
+}
+
+static int learn_point(void (*draw)(void), const char *label, lv_point_t *out)
+{
+    lv_obj_t *b;
+    g_ptr_down = 0;
+    pf_installer_debug_reset();
+    g_fake_ms = 1000;
+    draw();
+    refresh();
+    ptr_set(0);
+    b = button_named(label);
+    if (!b) {
+        return -1;
+    }
+    point_at(b);
+    *out = g_ptr;
+    return 0;
+}
+
+static void check_confirm_lock(void)
+{
+    lv_obj_t *yes;
+    lv_obj_t *back;
+    lv_obj_t *install;
+    lv_obj_t *notnow;
+    lv_point_t yes_at;
+    lv_point_t install_at;
+    lv_point_t notnow_at;
+    lv_point_t back_at;
+
+    if (prep_pointer() != 0) {
+        record("confirm-lock", "display", 0, "no display");
+        return;
+    }
+
+    /* (a) A tap at +999 ms is ignored. The screen is still locked. */
+    show_locked(10000);
+    pump_to(10999);
+    expect_flag("confirm-lock", "locked-999", pf_installer_debug_unlocked(), 0);
+    yes = button_named(pf_copy_confirm_yes);
+    if (!yes) {
+        record("confirm-lock", "yes", 0, "missing");
+        return;
+    }
+    tap(yes);
+    expect_decision("confirm-lock", "tap-999", "");
+    expect_flag("confirm-lock", "still-locked", pf_installer_debug_unlocked(), 0);
+
+    /* (b) A fresh timeline. A tap at +1000 ms installs. */
+    show_locked(20000);
+    pump_to(21000);
+    expect_flag("confirm-lock", "unlocked-1000", pf_installer_debug_unlocked(), 1);
+    yes = button_named(pf_copy_confirm_yes);
+    if (!yes) {
+        record("confirm-lock", "yes-open", 0, "missing");
+        return;
+    }
+    tap(yes);
+    expect_decision("confirm-lock", "tap-1000", "install");
+    expect_flag("confirm-lock", "armed-cleared", pf_installer_debug_yes_armed(), 0);
+
+    /* (d) A second click without a new press does not install again. */
+    pf_installer_debug_clear_decision();
+    lv_obj_send_event(yes, LV_EVENT_CLICKED, NULL);
+    expect_decision("confirm-lock", "second-click", "");
+
+    /* (c) Press while locked, hold across the unlock, release: no install. */
+    show_locked(30000);
+    yes = button_named(pf_copy_confirm_yes);
+    if (!yes) {
+        record("confirm-lock", "yes-hold", 0, "missing");
+        return;
+    }
+    pump_to(30999);
+    point_at(yes);
+    ptr_set(1);
+    expect_flag("confirm-lock", "armed-before-unlock",
+        pf_installer_debug_yes_armed(), 0);
+    pump_to(31000);
+    expect_flag("confirm-lock", "armed-at-unlock",
+        pf_installer_debug_yes_armed(), 0);
+    g_fake_ms = 31001;
+    ptr_set(0);
+    expect_decision("confirm-lock", "held-across-unlock", "");
+    expect_flag("confirm-lock", "armed-after-release",
+        pf_installer_debug_yes_armed(), 0);
+
+    /* Locked Yes does not arm from a press event while g_unlocked is 0.
+     * The pointer does not deliver PRESSED to the disabled button. */
+    show_locked(35000);
+    yes = button_named(pf_copy_confirm_yes);
+    if (!yes) {
+        record("confirm-lock", "yes-direct", 0, "missing");
+        return;
+    }
+    lv_obj_send_event(yes, LV_EVENT_PRESSED, NULL);
+    expect_flag("confirm-lock", "press-while-locked",
+        pf_installer_debug_yes_armed(), 0);
+    expect_flag("confirm-lock", "press-stays-locked",
+        pf_installer_debug_unlocked(), 0);
+    lv_obj_send_event(yes, LV_EVENT_CLICKED, NULL);
+    expect_decision("confirm-lock", "click-while-locked", "");
+
+    /* Armed from an open confirm is cleared when the next confirm is drawn. */
+    g_fake_ms = 36000;
+    g_ptr_down = 0;
+    pf_installer_debug_reset();
+    pf_installer_draw_confirm(0);
+    refresh();
+    ptr_set(0);
+    yes = button_named(pf_copy_confirm_yes);
+    if (!yes) {
+        record("confirm-lock", "yes-open-draw", 0, "missing");
+        return;
+    }
+    point_at(yes);
+    ptr_set(1);
+    expect_flag("confirm-lock", "armed-on-open", pf_installer_debug_yes_armed(), 1);
+    pf_installer_draw_confirm(1);
+    refresh();
+    expect_flag("confirm-lock", "armed-reset-on-draw",
+        pf_installer_debug_yes_armed(), 0);
+
+    if (learn_point(draw_open, pf_copy_confirm_yes, &yes_at) != 0
+        || learn_point(draw_c2, pf_copy_c2_install, &install_at) != 0
+        || learn_point(draw_c2, pf_copy_c2_notnow, &notnow_at) != 0
+        || learn_point(draw_locked, pf_copy_confirm_back, &back_at) != 0) {
+        record("confirm-lock", "learn", 0, "button missing");
+        return;
+    }
+
+    /* (e) Finger already down on Yes when confirm loads. Release after
+     * unlock must not install. A later fresh tap must. */
+    hold_across(40000, yes_at, draw_locked);
+    pf_installer_debug_arm_confirm();
+    pump_to(41000);
+    ptr_set(1);
+    ptr_set(0);
+    expect_decision("confirm-lock", "queued-yes", "");
+    yes = button_named(pf_copy_confirm_yes);
+    if (!yes) {
+        record("confirm-lock", "yes-after-queue", 0, "missing");
+        return;
+    }
+    tap(yes);
+    expect_decision("confirm-lock", "fresh-yes-after-queue", "install");
+
+    /* (f) The same held finger on consent-2 and Go back. */
+    hold_across(50000, install_at, draw_c2);
+    g_fake_ms = 50500;
+    ptr_set(1);
+    ptr_set(0);
+    expect_flag("confirm-lock", "queued-install", pf_installer_debug_next(), 0);
+    expect_decision("confirm-lock", "queued-install-decision", "");
+
+    hold_across(51000, notnow_at, draw_c2);
+    g_fake_ms = 51500;
+    ptr_set(1);
+    ptr_set(0);
+    expect_decision("confirm-lock", "queued-notnow", "");
+
+    hold_across(52000, back_at, draw_locked);
+    g_fake_ms = 52500;
+    ptr_set(1);
+    ptr_set(0);
+    expect_flag("confirm-lock", "queued-back", pf_installer_debug_next(), 0);
+
+    /* (g) Already-unlocked confirm still ignores a finger held across load. */
+    hold_across(60000, yes_at, draw_open);
+    ptr_set(1);
+    ptr_set(0);
+    expect_decision("confirm-lock", "queued-open-yes", "");
+    yes = button_named(pf_copy_confirm_yes);
+    if (!yes) {
+        record("confirm-lock", "yes-open-queue", 0, "missing");
+        return;
+    }
+    tap(yes);
+    expect_decision("confirm-lock", "fresh-open-yes", "install");
+
+    /* 500 ms arm on Not now and Go back. 499 misses, 500 hits. */
+    g_fake_ms = 70000;
+    g_ptr_down = 0;
+    pf_installer_debug_reset();
+    draw_c2();
+    refresh();
+    ptr_set(0);
+    notnow = button_named(pf_copy_c2_notnow);
+    if (!notnow) {
+        record("confirm-lock", "notnow", 0, "missing");
+        return;
+    }
+    g_fake_ms = 70499;
+    tap(notnow);
+    expect_decision("confirm-lock", "notnow-499", "");
+    g_fake_ms = 80000;
+    pf_installer_debug_reset();
+    draw_c2();
+    refresh();
+    ptr_set(0);
+    notnow = button_named(pf_copy_c2_notnow);
+    if (!notnow) {
+        record("confirm-lock", "notnow-late", 0, "missing");
+        return;
+    }
+    g_fake_ms = 80500;
+    tap(notnow);
+    expect_decision("confirm-lock", "notnow-500", "notnow");
+
+    g_fake_ms = 90000;
+    g_ptr_down = 0;
+    pf_installer_debug_reset();
+    draw_locked();
+    refresh();
+    ptr_set(0);
+    back = button_named(pf_copy_confirm_back);
+    if (!back) {
+        record("confirm-lock", "back", 0, "missing");
+        return;
+    }
+    g_fake_ms = 90499;
+    tap(back);
+    expect_flag("confirm-lock", "back-499", pf_installer_debug_next(), 0);
+    g_fake_ms = 100000;
+    pf_installer_debug_reset();
+    draw_locked();
+    refresh();
+    ptr_set(0);
+    back = button_named(pf_copy_confirm_back);
+    if (!back) {
+        record("confirm-lock", "back-late", 0, "missing");
+        return;
+    }
+    g_fake_ms = 100500;
+    tap(back);
+    expect_flag("confirm-lock", "back-500", pf_installer_debug_next(), 2);
+
+    /* view_load clears a click arm and a press target from the screen leaving. */
+    g_fake_ms = 110000;
+    g_ptr_down = 0;
+    pf_installer_debug_reset();
+    draw_c2();
+    refresh();
+    ptr_set(0);
+    install = button_named(pf_copy_c2_install);
+    if (!install) {
+        record("confirm-lock", "install", 0, "missing");
+        return;
+    }
+    g_fake_ms = 110500;
+    point_at(install);
+    ptr_set(1);
+    expect_flag("confirm-lock", "click-armed-set",
+        pf_installer_debug_click_armed(), 1);
+    expect_flag("confirm-lock", "press-set",
+        pf_installer_debug_press_pending(), 1);
+    draw_locked();
+    refresh();
+    expect_flag("confirm-lock", "click-armed-cleared",
+        pf_installer_debug_click_armed(), 0);
+    expect_flag("confirm-lock", "press-cleared",
+        pf_installer_debug_press_pending(), 0);
+}
+
+struct size_hit {
+    int gb;
+    int num;
+};
+
+static void see_size_text(const char *text, void *ud)
+{
+    struct size_hit *h = ud;
+    const char *p;
+    if (!text) {
+        return;
+    }
+    if (strstr(text, "GB") || strstr(text, "MB") || strstr(text, "KB")
+        || strstr(text, " B")) {
+        h->gb = 1;
+    }
+    for (p = text; *p; p++) {
+        if (*p >= '0' && *p <= '9') {
+            h->num = 1;
+            break;
+        }
+    }
+}
+
+static void expect_size_word(const char *id, const char *raw, const char *want,
+    int digits_ok)
+{
+    struct size_hit hit;
+    char detail[96];
+
+    pf_installer_draw_consent1("3f9a1c27b0e4", raw, NULL, "OK");
+    refresh();
+    if (!find_label(lv_screen_active(), want)) {
+        snprintf(detail, sizeof detail, "missing [%s]", want);
+        record(id, "label", 0, detail);
+    } else {
+        record(id, "label", 1, "");
+    }
+    hit.gb = 0;
+    hit.num = 0;
+    walk_labels(lv_screen_active(), see_size_text, &hit);
+    if (!digits_ok && (hit.gb || hit.num)) {
+        record(id, "no-number", 0, "rendered a number");
+    } else if (digits_ok && !hit.num) {
+        record(id, "has-number", 0, "rendered no number");
+    } else {
+        record(id, digits_ok ? "has-number" : "no-number", 1, "");
+    }
+}
+
+static void check_size_bounds(void)
+{
+    if (ensure(1280, 800) != 0) {
+        record("size-bounds", "display", 0, "no display");
+        return;
+    }
+    expect_size_word("size-bounds", "9223372036854775807", "9223372036.9 GB", 1);
+    expect_size_word("size-bounds", "9223372036854775808", "unavailable", 0);
+    expect_size_word("size-bounds", "9999999999999999999", "unavailable", 0);
+    expect_size_word("size-bounds", "99999999999999999999999999", "unavailable", 0);
+    expect_size_word("size-bounds", "18446744073709551615", "unavailable", 0);
+    expect_size_word("size-bounds", "0", "0 B", 1);
+    expect_size_word("size-bounds", "01", "1 B", 1);
+    expect_size_word("size-bounds", "n/a", "n/a", 0);
+    expect_size_word("size-bounds", "", "unavailable", 0);
+}
+
+static int run_confirm_lock_mode(void)
+{
+    lv_init();
+    check_confirm_lock();
+    printf("assertion summary: hard-pass=%d expected-fail=0 unexpected-pass=0 fail=%d\n",
+        g_pass_n, g_hard_fail);
+    return g_hard_fail ? 1 : 0;
+}
+
+static int run_size_bounds_mode(void)
+{
+    lv_init();
+    check_size_bounds();
+    printf("assertion summary: hard-pass=%d expected-fail=0 unexpected-pass=0 fail=%d\n",
+        g_pass_n, g_hard_fail);
+    return g_hard_fail ? 1 : 0;
+}
+
 int main(int argc, char **argv)
 {
     char dirbuf[512];
@@ -909,6 +1359,12 @@ int main(int argc, char **argv)
     size_t i;
     int mode;
 
+    if (argc >= 2 && strcmp(argv[1], "--confirm-lock-only") == 0) {
+        return run_confirm_lock_mode();
+    }
+    if (argc >= 2 && strcmp(argv[1], "--size-bounds-only") == 0) {
+        return run_size_bounds_mode();
+    }
     mode = run_modes(argc, argv);
     if (mode >= 0) {
         return mode;
@@ -932,6 +1388,8 @@ int main(int argc, char **argv)
         { "13-not-now", draw_nn },
         { "14-unavailable-E-20", draw_un },
         { "15-done", draw_dn },
+        { "16-consent-1-oversize-raw", draw_c1_over_raw },
+        { "17-consent-1-oversize-u64", draw_c1_over_u64 },
     };
 
     g_keep_dir = getenv("PF_INSTALLER_KEEP_SHOTS") != NULL;
@@ -1005,6 +1463,8 @@ int main(int argc, char **argv)
         }
     }
     check_press_and_settle();
+    check_confirm_lock();
+    check_size_bounds();
 
     printf("build-us consent-2 %ld\n", g_us_consent2);
     printf("build-us error-max %ld\n", g_us_error_max);
