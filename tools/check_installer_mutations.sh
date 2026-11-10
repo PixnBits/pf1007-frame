@@ -782,8 +782,74 @@ sed -i '/# mutation-anchor: mkfs-inodes$/,/# mutation-anchor: mkfs-inodes-end$/c
     "$work/image/installer/lib/layout.sh"
 run_one mkfs-inodes "$work" test_mkfs_format.sh
 
+work=$(copy_tree)
+sed -i '/mutation-anchor: ui-arm-guard-log$/,/mutation-anchor: ui-arm-guard-log-end$/c\
+        /* arm guard log removed */' \
+    "$work/src/installer/ui_log.c"
+run_one ui-arm-guard-log "$work" test_ui_event_log.sh
 
+work=$(copy_tree)
+sed -i '/mutation-anchor: ui-locked-log$/,/mutation-anchor: ui-locked-log-end$/c\
+        /* locked click log removed */' \
+    "$work/src/installer/ui_log.c"
+run_one ui-locked-log "$work" test_ui_event_log.sh
 
+work=$(copy_tree)
+sed -i '/mutation-anchor: ui-log-path$/,/mutation-anchor: ui-log-path-end$/c\
+    path = "/dev/kmsg";\
+    (void)envname;' \
+    "$work/src/installer/ui_log.c"
+run_one ui-log-path "$work" test_ui_event_log.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: boot-log-append$/,/# mutation-anchor: boot-log-append-end$/c\
+    if ! cp "$_st_spool" "$_st_dest.tmp" 2>/dev/null; then\
+        return 1\
+    fi' \
+    "$work/image/installer/lib/trace.sh"
+run_one boot-log-append "$work" test_boot_log_append.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: boot-log-sep$/,/# mutation-anchor: boot-log-sep-end$/c\
+        : > "$_bp_sep"' \
+    "$work/image/installer/lib/trace.sh"
+run_one boot-log-sep "$work" test_boot_log_append.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: boot-log-counter$/,/# mutation-anchor: boot-log-counter-end$/c\
+        _bp_n=1' \
+    "$work/image/installer/lib/trace.sh"
+run_one boot-log-counter "$work" test_boot_log_append.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: boot-log-rotate$/,/# mutation-anchor: boot-log-rotate-end$/c\
+        :' \
+    "$work/image/installer/lib/trace.sh"
+run_one boot-log-rotate "$work" test_boot_log_append.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: boot-log-rotate-two$/,/# mutation-anchor: boot-log-rotate-two-end$/c\
+        cp "$_rdest.1" "$_rdest.2"' \
+    "$work/image/installer/lib/trace.sh"
+run_one boot-log-rotate-two "$work" test_boot_log_append.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: boot-log-rotate-none$/,/# mutation-anchor: boot-log-rotate-none-end$/c\
+        rm -f "$_rdest.1"' \
+    "$work/image/installer/lib/trace.sh"
+run_one boot-log-rotate-none "$work" test_boot_log_append.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: boot-log-cap$/,/# mutation-anchor: boot-log-cap-end$/c\
+pf_trace_over_cap() { return 1; }' \
+    "$work/image/installer/lib/trace.sh"
+run_one boot-log-cap "$work" test_boot_log_append.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: claim-this-boot$/,/# mutation-anchor: claim-this-boot-end$/c\
+    grep -q "step=firstboot-complete result=ok" "$PF_P4/pf-boot.log"' \
+    "$work/image/installer/lib/trace.sh"
+run_one claim-this-boot "$work" test_boot_log_append.sh
 
 n=$(printf '%s\n' \
     test-refuse-block real-compatible emmc-ro-gate layout-preconditions \
@@ -814,6 +880,10 @@ n=$(printf '%s\n' \
     progress-ready-first \
     gz-mtime-check gz-size-check gz-bytes-validate gz-verify-fail \
     gz-force-rehash gz-manifest-var \
-    mkfs-inodes | wc -l | tr -d ' ')
+    mkfs-inodes \
+    ui-arm-guard-log ui-locked-log ui-log-path \
+    boot-log-append boot-log-sep boot-log-counter \
+    boot-log-rotate boot-log-rotate-two boot-log-rotate-none \
+    boot-log-cap claim-this-boot | wc -l | tr -d ' ')
 printf 'installer mutations: %s\n' "$n"
 exit "$survived"

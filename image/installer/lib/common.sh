@@ -187,7 +187,39 @@ pf_progress() {
 
 pf_ui() {
     _ui=${PF_UI:-/usr/bin/pf1007-installer}
-    "$_ui" "$@"
+    _uipaint=0
+    _uiconsent=0
+    _uirc=0
+    for _uia in "$@"; do
+        case $_uia in
+            --consent)
+                _uipaint=1
+                _uiconsent=1
+                ;;
+            --progress|--error|--notnow|--unavailable|--done)
+                _uipaint=1
+                ;;
+        esac
+    done
+    if [ "$_uipaint" = 1 ]; then
+        if [ "$_uiconsent" = 1 ] && command -v pf_ui_events_prepare >/dev/null 2>&1; then
+            pf_ui_events_prepare
+        elif command -v pf_card_dir_ok >/dev/null 2>&1 && pf_card_dir_ok "${PF_P4:-}"; then
+            PF_UI_LOG_PERSIST=$PF_P4/pf-ui-events.log
+            export PF_UI_LOG_PERSIST
+        else
+            unset PF_UI_LOG_PERSIST
+        fi
+    fi
+    if [ -z "${PF_TRACE_SPOOL:-}" ]; then
+        PF_TRACE_SPOOL=/tmp/pf-boot.log "$_ui" "$@" || _uirc=$?
+    else
+        "$_ui" "$@" || _uirc=$?
+    fi
+    if [ "$_uipaint" = 1 ] && command -v pf_trace_persist >/dev/null 2>&1; then
+        pf_trace_persist || true
+    fi
+    return $_uirc
 }
 
 # Paint one progress view and return. The framebuffer keeps the image.

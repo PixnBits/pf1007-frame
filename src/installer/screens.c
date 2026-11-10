@@ -184,6 +184,7 @@ void pf_installer_unavailable_text(char *buf, size_t cap)
 #include "icons_gen.h"
 #include "layout_gen.h"
 #include "theme.h"
+#include "ui_log.h"
 #include "lvgl.h"
 
 #include <stdlib.h>
@@ -452,9 +453,15 @@ static void flush_press_before_build(void)
     g_pressed_btn = NULL;
 }
 
+static unsigned view_elapsed(void)
+{
+    return (unsigned)lv_tick_elaps(g_view_ms);
+}
+
 static void on_next(lv_event_t *e)
 {
     (void)e;
+    pf_ui_log("click", "button=next", 0);
     g_next = VIEW_CONSENT2;
 }
 
@@ -467,7 +474,7 @@ static void on_c2_pressed(lv_event_t *e)
 static void on_install(lv_event_t *e)
 {
     (void)e;
-    if (g_click_armed) {
+    if (pf_ui_guarded_click("install", g_click_armed, view_elapsed())) {
         g_next = VIEW_CONFIRM;
     }
     g_click_armed = 0;
@@ -476,8 +483,9 @@ static void on_install(lv_event_t *e)
 static void on_notnow(lv_event_t *e)
 {
     (void)e;
-    if (g_click_armed) {
+    if (pf_ui_guarded_click("notnow", g_click_armed, view_elapsed())) {
         memcpy(g_decision, "notnow", 7);
+        pf_ui_decision("notnow");
     }
     g_click_armed = 0;
 }
@@ -485,7 +493,7 @@ static void on_notnow(lv_event_t *e)
 static void on_back(lv_event_t *e)
 {
     (void)e;
-    if (g_click_armed) {
+    if (pf_ui_guarded_click("back", g_click_armed, view_elapsed())) {
         g_next = VIEW_CONSENT2;
     }
     g_click_armed = 0;
@@ -494,13 +502,14 @@ static void on_back(lv_event_t *e)
 static void on_yes_pressed(lv_event_t *e)
 {
     on_press_feedback(e);
+    pf_ui_yes_hold(g_unlocked);
     g_yes_armed = g_unlocked ? 1 : 0;
 }
 
 static void on_yes_clicked(lv_event_t *e)
 {
     (void)e;
-    if (g_unlocked && g_yes_armed) {
+    if (pf_ui_yes_click(g_unlocked, g_yes_armed)) {
         memcpy(g_decision, "install", 8);
     }
     g_yes_armed = 0;
@@ -512,6 +521,7 @@ static void unlock_cb(lv_timer_t *t)
     (void)t;
     g_unlock_timer = NULL;
     g_unlocked = 1;
+    pf_ui_confirm_lock("unlocked");
     if (!g_yes) {
         return;
     }
@@ -528,6 +538,7 @@ static void unlock_cb(lv_timer_t *t)
 
 static void arm_confirm_timer(void)
 {
+    pf_ui_confirm_lock("armed");
     drop_timer();
     g_unlock_timer = lv_timer_create(unlock_cb, 1000, NULL);
     if (!g_unlock_timer) {
@@ -706,6 +717,11 @@ void pf_installer_draw_progress(const char *step)
     para(keep, (cur == 4) ? pf_copy_keep_body_extract : pf_copy_keep_body,
         &pf_font_meta, C(PF_C_TEXT_2), 32, 96, 1024, 11);
     view_load(scr);
+    {
+        char kv[64];
+        snprintf(kv, sizeof kv, "step=%s", (step != NULL && step[0] != 0) ? step : "none");
+        pf_ui_screen("progress", kv);
+    }
 }
 
 void pf_installer_draw_text(const char *text)
@@ -760,6 +776,11 @@ void pf_installer_draw_error(const char *code, const char *what, const char *why
         lv_obj_set_style_text_align(cap, LV_TEXT_ALIGN_CENTER, 0);
     }
     view_load(scr);
+    {
+        char kv[64];
+        snprintf(kv, sizeof kv, "code=%s", shown);
+        pf_ui_screen("error", kv);
+    }
 }
 
 void pf_installer_draw_consent1(const char *sha_short, const char *size_text,
@@ -855,6 +876,7 @@ void pf_installer_draw_consent1(const char *sha_short, const char *size_text,
     lv_obj_add_event_cb(next, on_press_feedback, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(next, on_next, LV_EVENT_CLICKED, NULL);
     view_load(scr);
+    pf_ui_screen("consent-1", NULL);
 }
 
 void pf_installer_draw_consent(const char *sha_short, const char *size_text,
@@ -885,6 +907,7 @@ void pf_installer_draw_consent2(const char *question, const char *risk)
     lv_obj_add_event_cb(b, on_press_feedback, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(b, on_notnow, LV_EVENT_CLICKED, NULL);
     view_load(scr);
+    pf_ui_screen("consent-2", NULL);
 }
 
 void pf_installer_draw_confirm(int locked)
@@ -907,6 +930,7 @@ void pf_installer_draw_confirm(int locked)
     lv_obj_add_event_cb(yes, on_yes_clicked, LV_EVENT_CLICKED, NULL);
     g_yes = yes;
     view_load(scr);
+    pf_ui_screen("confirm", NULL);
 }
 
 static void info_screen(const char *title, const char *code, int with_icon,
@@ -943,18 +967,21 @@ void pf_installer_draw_notnow(void)
 {
     info_screen(pf_copy_notnow_title, NULL, 0, pf_copy_notnow_body,
         pf_copy_notnow_later, NULL);
+    pf_ui_screen("notnow", NULL);
 }
 
 void pf_installer_draw_unavailable(void)
 {
     info_screen(pf_copy_unavail_title, "E-20", 0, pf_copy_unavail_body,
         pf_copy_unavail_next, NULL);
+    pf_ui_screen("unavailable", NULL);
 }
 
 void pf_installer_draw_done(void)
 {
     info_screen(pf_copy_done_title, NULL, 1, pf_copy_done_body,
         pf_copy_done_next, pf_copy_done_keep);
+    pf_ui_screen("done", NULL);
 }
 
 #ifdef PF_TARGET_FRAME
@@ -996,6 +1023,7 @@ static int setup_disp(void)
     if (g_disp_ready) {
         return 0;
     }
+    pf_ui_log_init();
     lv_init();
     lv_tick_set_cb(tick_cb);
 #ifdef PF_TARGET_FRAME

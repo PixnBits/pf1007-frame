@@ -168,13 +168,45 @@ with `poll=0`, then `cmd=start` when that mount command begins and
 resolve attempts record elapsed time the same way. vfat and ext4 are built into the
 kernel, so a missing module is not why a mount would fail. After the mount,
 the installer writes `pf-probe.txt`, fsyncs it, and reads it back. The spool
-is then copied to `PFREPORT/pf-boot.log` and to p2 `/log`. Production
+is then appended to `PFREPORT/pf-boot.log` and to p2 `/log`. The first
+persist of a boot writes one separator,
+`=== boot id=<boot_id or none> up=<uptime s> n=<counter> ===`,
+then this boot's spool. Later persists in that boot reuse that separator.
+`id` is `/proc/sys/kernel/random/boot_id` when the file is readable, otherwise
+`none`. The counter is one plus the separator lines already in the previous
+file, and it stops at 9999. The replace stays atomic: copy to `.tmp`, fsync,
+rename, fsync. `PF_BOOT_LOG_CAP` defaults to 262144 bytes. When the next file
+would pass the cap, the current log is renamed once per boot to
+`pf-boot.log.1` (that rename replaces any older `.1`) and the new file starts
+from this boot's separator and spool. A spool that still does not fit keeps a
+head and a tail with a `... truncated N bytes ...` line, and the stored file
+stays within the cap plus 1 KiB. p2 `/log` uses the same rules on its own
+previous file. `pf_trace_claim_success` matches
+`step=firstboot-complete result=ok` only after the last separator.
+Production
 treats a directory as card state only when `/proc/mounts` lists it. Test
 mode still accepts a regular directory. The success line is
 written only once that p4 copy is in place. If the card is not there yet, the
 spool stays in RAM and is copied when p4 is. A stuck block read can remain
 stuck (`timeout` does not interrupt uninterruptible sleep); the held watchdog
 fd is what prevents a reboot loop.
+
+### UI events
+
+The installer UI appends one line per screen, confirm-lock change, tap,
+ignored tap, Yes hold, and decision:
+`ui t=<ms> boot=<s> event=<name> key=value`.
+`t` is monotonic milliseconds since the UI process started. `boot` is seconds
+since boot. Characters outside `[A-Za-z0-9_=.:,/ -]` are dropped. The line is
+written to stderr and, when `PF_TRACE_SPOOL` is set, to that RAM spool. The
+first-boot shell passes `PF_TRACE_SPOOL` (default `/tmp/pf-boot.log`) into the
+UI process, so the persist above carries the lines onto PFREPORT and p2. When `PF_UI_LOG_PERSIST` is
+set, the same line is appended there and `fsync`'d. The shell sets that path
+to `PFREPORT/pf-ui-events.log` only when the report directory is accepted card
+state. Before each consent screen, a file already at 256 KiB is renamed to
+`pf-ui-events.log.1` (one old copy). An ignored tap logs `event=click_ignored`
+with `reason=arm_guard` during the 500 ms settle, or `reason=locked` while
+confirm is still locked. The UI does not open a `/dev` node for this log.
 
 Per-file sync is the busybox `fsync` applet, or `busybox sync FILE` with no
 `-f`. `sync -f` is `syncfs`.
