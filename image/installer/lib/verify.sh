@@ -13,9 +13,11 @@ pf_verify_backup() {
     # Hash the gzip bytes while they are read for the decompress check.
     # streamstat copies the hashed bytes to stdout when -o is omitted.
     # -o - would create a file named "-" and would not feed gzip.
+    # mutation-anchor: verify-single-read
     pf_streamstat -s "$PF_WORK/gz.stat" < "$_gz" \
         | gzip -dc \
         | pf_streamstat -s "$PF_WORK/zcat.stat" -o /dev/null
+    # mutation-anchor: verify-single-read-end
     pf_read_stat "$PF_WORK/zcat.stat"
     PF_ZCAT_SHA=$PF_STAT_SHA
     if [ -z "${PF_PASS1_SHA:-}" ] || [ -z "${PF_PASS2_SHA:-}" ]; then

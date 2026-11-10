@@ -897,6 +897,13 @@ sed -i '/# mutation-anchor: gz-force-rehash$/,/# mutation-anchor: gz-force-rehas
 run_one gz-force-rehash "$work" test_gz_hash_skip.sh
 
 work=$(copy_tree)
+sed -i '/# mutation-anchor: verify-single-read$/,/# mutation-anchor: verify-single-read-end$/c\
+    sha256sum "$_gz" > "$PF_WORK/gz.second"\
+    gzip -dc "$_gz" | pf_streamstat -s "$PF_WORK/zcat.stat" -o /dev/null' \
+    "$work/image/installer/lib/verify.sh"
+run_one verify-single-read "$work" test_space_hw.sh
+
+work=$(copy_tree)
 sed -i '/# mutation-anchor: gz-manifest-var$/,/# mutation-anchor: gz-manifest-var-end$/c\
         _ml_h=${PF_PASS1_SHA:-}\
         _ml_s=${PF_GZ_BYTES:-}' \
@@ -1014,7 +1021,7 @@ n=$(printf '%s\n' \
     extract-prefix-limit extract-prefix-size extract-prefix-space extract-raw-bytes \
     progress-ready-first \
     gz-mtime-check gz-size-check gz-bytes-validate gz-verify-fail \
-    gz-force-rehash gz-manifest-var \
+    gz-force-rehash gz-manifest-var verify-single-read \
     mkfs-inodes \
     ui-arm-guard-log ui-locked-log ui-log-path \
     boot-log-append boot-log-sep boot-log-counter \
