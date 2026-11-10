@@ -31,3 +31,17 @@ Patches, in order:
 15. `0015-rx-defrag-ownership-and-amsdu-bounds.patch` — One owner for each RX reassembly entry. The side that unlinks the entry frees it. Bound each A-MSDU subframe before the copy, and use `GFP_ATOMIC` for allocations taken under the reassembly lock. This fixes reassembly ownership and A-MSDU bounds found in review.
 
 Why this pin, and how `0006` differs from the shipped driver source, is in `image/patches/aic8800/README.md`. A rebuild of `36ba1ab` matches the shipped modules' `srcversion`. This series does not: it is `4de599c` plus the `pf_mac` fallback edit, `0013`, the reassembly length check in `0014`, and the reassembly ownership and A-MSDU bounds in `0015`, without the temporary debug logging.
+
+## SHA-256 block function (frame streamstat)
+
+| | |
+|---|---|
+| Upstream | Linux 6.12.113 `arch/arm/crypto/sha256-armv4.pl` (Andy Polyakov, CRYPTOGAMS, relicensed GPL-2.0) |
+| Tarball | `linux` in `image/sources.lock`, sha256 `e09b6727e5c521253f0d41694900b9c38fb7604db7d35238a8197aa9f7de2428` |
+| Member sha256 | `f11c3219afa4b775112b56c3511ec19a4159b575120e3703e7a768dc69b1ede1` |
+| Vendored | `third_party/sha256-armv4/sha256-armv4.pl` |
+| Licence | GPL-2.0. SPDX header and the original OpenSSL/CRYPTOGAMS headers stay in the file |
+
+The frame build generates assembly from that script and links it into `streamstat` only. The initramfs does not ship the script. The portable C hash remains the reference. See `third_party/sha256-armv4/README.md`.
+
+**CISO REVIEW REQUIRED: third-party assembly in an install-gating hash.**

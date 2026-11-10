@@ -79,6 +79,7 @@ The simulator keeps config under `out/sim-config`. The frame binary uses `/confi
 | `third_party/lvgl` | LVGL v9.6.0, subset recorded in `third_party/LOCK` |
 | `third_party/fonts` | OFL texts. The variable fonts stay in the font cache |
 | `third_party/libjpeg-turbo` | Vendored 3.2.0 tarball. Recorded in `third_party/LOCK` |
+| `third_party/sha256-armv4` | Linux 6.12.113 SHA-256 block asm for frame `streamstat`. Recorded in `third_party/LOCK` |
 | `lv_conf.h` | Shared. `PF_TARGET_SIM` and `PF_TARGET_FRAME` turn drivers on |
 
 ## Decisions

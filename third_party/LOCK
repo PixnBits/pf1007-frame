@@ -83,3 +83,15 @@ checks stay on. SHA-1 is parsed so those roots load; the verify profile does not
 trust SHA-1.
 third_party/certs/ca-certificates-20260601.crt
 sha256 80eedd808e4cbd6fd42e125da2ea225fd1365d8e29edef8bcc45ff8bc7044ce2
+
+Linux 6.12.113 SHA-256 block function (ARMv4 integer and ARMv7 NEON).
+image/sources.lock name: linux
+tarball https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.12.113.tar.xz
+tarball_sha256 e09b6727e5c521253f0d41694900b9c38fb7604db7d35238a8197aa9f7de2428
+member linux-6.12.113/arch/arm/crypto/sha256-armv4.pl
+third_party/sha256-armv4/sha256-armv4.pl
+sha256 f11c3219afa4b775112b56c3511ec19a4159b575120e3703e7a768dc69b1ede1
+Licence GPL-2.0. The file keeps its SPDX header and the original
+OpenSSL/CRYPTOGAMS headers. Generated assembly is not vendored.
+See third_party/sha256-armv4/README.md.
+CISO REVIEW REQUIRED: third-party assembly in an install-gating hash.

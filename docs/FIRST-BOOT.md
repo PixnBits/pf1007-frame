@@ -91,6 +91,28 @@ changes, when `PF_FORCE_REHASH=1`, or when `verify.fail` is present. Before
 any eMMC write, #64 has to decompress the gzip and check SHA-256 against
 `raw_sha256`.
 
+## SHA-256 speed
+
+Pass 1 and verify spend their time in `streamstat`. The frame binary uses the ARMv7 SHA-256 block function from Linux `arch/arm/crypto/sha256-armv4.pl` (vendored under `third_party/sha256-armv4`, GPL-2.0). The digest is SHA-256, bit for bit the same value as the portable C implementation, so an existing backup and its `MANIFEST.txt` stay valid. The host tool used by tests stays on the C implementation.
+
+At runtime the frame picks NEON when the kernel reports `HWCAP_NEON`, otherwise the integer ARMv7 block function. If that implementation fails its in-process self-check, `streamstat` writes one warning to stderr naming the failed `impl` and continues with the C function. It does not emit a digest from an implementation that failed the check. The stat file gains a last line `impl=c`, `impl=arm`, or `impl=neon`. Pass 1 logs that line when it is present (`pass1 impl=neon`).
+
+On the frame, from the installer dev console (`PF_DEV_CONSOLE=1`, shell on `ttyGS0`; release builds have no shell), run:
+
+```sh
+/usr/bin/streamstat --selftest
+```
+
+`/usr/bin/streamstat` is the initramfs path in `image/initramfs/list.txt.in`. The command does not read stdin and does not write a file. On the A33 the expected stdout is:
+
+```text
+impl=c ok
+impl=arm ok
+impl=neon ok
+```
+
+A CPU without NEON prints `impl=neon skipped (no HWCAP_NEON)` and still exits 0. Any `FAIL` line means the hash path is not usable. How the assembly is generated, and how to time a few hundred megabytes on the frame, is in `third_party/sha256-armv4/README.md`.
+
 ## Privacy
 
 The p3 backup is a full eMMC dump. It stays on the SD card and must never be uploaded.

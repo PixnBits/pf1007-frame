@@ -26,4 +26,11 @@ cmp "$d/in.bin" "$d/-"
 rm -f "$d/-"
 "$SS" -s "$d/st4" < "$d/in.bin" > "$d/stdout.bin"
 cmp "$d/in.bin" "$d/stdout.bin"
+tail -n 1 "$d/st" | grep -qx 'impl=c'
+# --selftest does not read stdin and does not write a stat file.
+printf 'not-hashed' | "$SS" --selftest > "$d/self.out"
+[ "$(cat "$d/self.out")" = "impl=c ok" ]
+[ ! -e "$d/self.stat" ]
+printf 'not-hashed' | "$d/ss-asan" --selftest > "$d/self-asan.out"
+[ "$(cat "$d/self-asan.out")" = "impl=c ok" ]
 echo "test_streamstat ok"
