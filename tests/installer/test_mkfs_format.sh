@@ -100,6 +100,10 @@ _got=$(cat "$T/mke2fs.args")
 case "$_got" in
     *"-t"*) fail "argv passed -t" ;;
 esac
+case "$_got" in
+    *"-i 8388608"*) ;;
+    *) fail "argv missing -i 8388608: $_got" ;;
+esac
 installer_emmc_unchanged || fail "format changed eMMC"
 
 echo 'mkfs-stub-usage' >&2
@@ -158,6 +162,64 @@ export PF_FAULT=mkfs:fail
 run_mkfs
 expect_e18 "fault"
 grep -F -q 'mkfs rc=1' "$PF_LOG" || fail "fault breadcrumb"
+
+# Host mke2fs on sparse files. BusyBox 1.37 ignores -N; -i 8388608 is the
+# flag the frame uses. Inode counts: 4 GiB = 512, 28 GiB = 3584, 64 GiB = 8192.
+echo 'mkfs-inodes-sparse' >&2
+PATH=$ORIG_PATH
+export PATH
+_mkfs=
+if command -v busybox >/dev/null 2>&1 && busybox --list 2>/dev/null | grep -qx mke2fs; then
+    _mkfs='busybox mke2fs'
+elif command -v mke2fs >/dev/null 2>&1; then
+    _mkfs='mke2fs'
+fi
+if [ -z "$_mkfs" ] || ! command -v dumpe2fs >/dev/null 2>&1; then
+    echo "host mke2fs or dumpe2fs missing; argv check only" >&2
+else
+    _inode_case() {
+        _label=$1
+        _bytes=$2
+        _want=$3
+        _img=$T/sparse-$_label.img
+        rm -f "$_img"
+        truncate -s "$_bytes" "$_img"
+        set --
+        while IFS= read -r _arg; do
+            [ -n "$_arg" ] || continue
+            set -- "$@" "$_arg"
+        done << EOF
+$(pf_mke2fs_backup_argv)
+EOF
+        set +e
+        # shellcheck disable=SC2086
+        $_mkfs "$@" "$_img" >"$T/sparse.out" 2>"$T/sparse.err"
+        _mrc=$?
+        set -e
+        if [ "$_mrc" -ne 0 ]; then
+            cat "$T/sparse.err" >&2 || true
+            fail "$_label mke2fs rc $_mrc"
+        fi
+        _mg=$(magic_hex "$_img")
+        case "$_mg" in
+            53ef|53EF) ;;
+            *) fail "$_label magic $_mg" ;;
+        esac
+        [ "$(label_hex "$_img")" = 50464241434b55500000000000000000 ] \
+            || fail "$_label label"
+        _inodes=$(dumpe2fs -h "$_img" 2>/dev/null | awk -F: '
+            $1 ~ /^Inode count/ { gsub(/ /, "", $2); print $2; exit }')
+        [ -n "$_inodes" ] || fail "$_label inode count missing"
+        if [ "$_inodes" -ge 20000 ]; then
+            fail "$_label inode count $_inodes is the default table"
+        fi
+        [ "$_inodes" = "$_want" ] || fail "$_label inodes $_inodes want $_want"
+        rm -f "$_img"
+    }
+    _inode_case 4g 4294967296 512
+    _inode_case 28g 30064771072 3584
+    _inode_case 64g 68719476736 8192
+fi
 
 echo "test_mkfs_format ok"
 installer_cleanup

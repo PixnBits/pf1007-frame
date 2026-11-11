@@ -56,6 +56,25 @@ pf_wifi_names() {
         fw_patch_table_8800dc_u02h.bin
 }
 
+# Fail closed if a dumped firmware file is missing or all zero bytes.
+# busybox tr/head/wc: a file of only NUL compresses to empty, so wc is 0.
+pf_extract_nonzero_file() {
+    _nz_path=$1
+    _nz_code=$2
+    _nz_what=$3
+    _nz_detail=$4
+    # mutation-anchor: extract-nonzero
+    if [ ! -f "$_nz_path" ]; then
+        pf_die "$_nz_code" "$_nz_what" "$_nz_detail"
+    fi
+    _nz_n=$(tr -d '\000' < "$_nz_path" | head -c 1 | wc -c)
+    _nz_n=$(printf '%s' "$_nz_n" | tr -d ' \n')
+    if [ "$_nz_n" = 0 ]; then
+        pf_die "$_nz_code" "$_nz_what" "$_nz_detail"
+    fi
+    # mutation-anchor: extract-nonzero-end
+}
+
 pf_extract_from_image() {
     _img=$1
     _out=$2
@@ -91,9 +110,22 @@ pf_extract_from_image() {
         fi
     done < "$_mbr"
     if [ -z "$_sys_start" ]; then
-        pf_die E-08 "stock system partition not found or not ext4" \
-            "no ext4 volume named system"
+        _why="no ext4 volume named system"
+        if [ -n "${PF_EXTRACT_PREFIX_BYTES_USED:-}" ]; then
+            _why="$_why (prefix ${PF_EXTRACT_PREFIX_BYTES_USED} bytes)"
+        fi
+        pf_die E-08 "stock system partition not found or not ext4" "$_why"
     fi
+    # mutation-anchor: extract-sys-end
+    if [ -n "${PF_EXTRACT_PREFIX_BYTES_USED:-}" ]; then
+        _sys_end_sec=$(pf_awk_add "$_sys_start" "$_sys_size")
+        _sys_end_b=$(pf_awk_mul "$_sys_end_sec" 512)
+        if ! pf_awk_cmp "$_sys_end_b" le "$PF_EXTRACT_PREFIX_BYTES_USED"; then
+            pf_die E-08 "stock system partition not found or not ext4" \
+                "system volume extends past the extract prefix (prefix ${PF_EXTRACT_PREFIX_BYTES_USED} bytes)"
+        fi
+    fi
+    # mutation-anchor: extract-sys-end-end
     if [ ! -f "$_script" ]; then
         pf_fwtool bootpkg "$_img" > "$_script" 2>/dev/null || true
     fi
@@ -118,6 +150,8 @@ pf_extract_from_image() {
             pf_die E-09 "required Wi-Fi firmware missing" "could not copy $_name"
         fi
         mv -f "$_dump" "$_out/$_name"
+        pf_extract_nonzero_file "$_out/$_name" E-09 \
+            "required Wi-Fi firmware missing" "$_name is all zero bytes"
     done < "$PF_WORK/wifi.txt"
     if ! pf_fwtool ext4map "$_img" "$_sys_start" "$_sys_size" \
         "/vendor/modules/gslX680new.ko" >/dev/null 2>"$PF_WORK/map.err"; then
@@ -129,6 +163,8 @@ pf_extract_from_image() {
         >/dev/null 2>"$PF_WORK/debugfs.err"; then
         pf_die E-12 "touch firmware extraction failed" "could not copy gslX680new.ko"
     fi
+    pf_extract_nonzero_file "$_ko" E-12 \
+        "touch firmware extraction failed" "gslX680new.ko is all zero bytes"
     _variant=$(pf_fwtool scriptbin "$_script" ctp_para ctp_name) || _variant=
     if [ -z "$_variant" ]; then
         pf_die E-11 "touch variant (ctp_name) not found" "script.bin has no ctp_name"
@@ -138,9 +174,15 @@ pf_extract_from_image() {
     if ! pf_fwtool gsl "$_ko" "$_variant" "$_out/silead/$_variant.fw"; then
         pf_die E-12 "touch firmware extraction failed" "fwtool gsl failed for $_variant"
     fi
+    pf_extract_nonzero_file "$_out/silead/$_variant.fw" E-12 \
+        "touch firmware extraction failed" "$_variant.fw is all zero bytes"
     # The shipping touch blob name.
     if [ "$_variant" != gsl_m86_hd ] && [ -f "$_out/silead/$_variant.fw" ]; then
         cp "$_out/silead/$_variant.fw" "$_out/silead/gsl_m86_hd.fw" 2>/dev/null || true
+    fi
+    if [ -f "$_out/silead/gsl_m86_hd.fw" ]; then
+        pf_extract_nonzero_file "$_out/silead/gsl_m86_hd.fw" E-12 \
+            "touch firmware extraction failed" "gsl_m86_hd.fw is all zero bytes"
     fi
 }
 
@@ -621,13 +663,48 @@ pf_extract_real_mount() {
     if [ "$rx_variant" != gsl_m86_hd ] && [ -f "$rx_out/silead/$rx_variant.fw" ]; then
         cp "$rx_out/silead/$rx_variant.fw" "$rx_out/silead/gsl_m86_hd.fw" 2>/dev/null || true
     fi
+    for rx_f in "$rx_out"/* "$rx_out"/silead/*; do
+        [ -f "$rx_f" ] || continue
+        rx_base=${rx_f##*/}
+        case "$rx_f" in
+            *.fw)
+                pf_extract_nonzero_file "$rx_f" E-12 \
+                    "touch firmware extraction failed" "$rx_base is all zero bytes"
+                ;;
+            *)
+                pf_extract_nonzero_file "$rx_f" E-09 \
+                    "required Wi-Fi firmware missing" "$rx_base is all zero bytes"
+                ;;
+        esac
+    done
 }
 # mutation-anchor: real-fwtool-reg-end
+
+# Positive raw_bytes= from MANIFEST.txt, else PF_EMMC_BYTES. Else fail closed.
+pf_extract_raw_bytes() {
+    _erb=
+    if [ -n "${PF_P3:-}" ] && [ -f "$PF_P3/MANIFEST.txt" ]; then
+        _erb=$(awk -F= '$1=="raw_bytes" { print $2; exit }' "$PF_P3/MANIFEST.txt")
+    fi
+    # mutation-anchor: extract-raw-bytes
+    if pf_manifest_bytes_ok "$_erb"; then
+        printf '%s\n' "$_erb"
+        return 0
+    fi
+    _erb=${PF_EMMC_BYTES:-}
+    if pf_manifest_bytes_ok "$_erb"; then
+        printf '%s\n' "$_erb"
+        return 0
+    fi
+    return 1
+    # mutation-anchor: extract-raw-bytes-end
+}
 
 # mutation-anchor: unknown-hash-continue
 pf_extract() {
     PF_FN=pf_extract
     export PF_FN
+    unset PF_EXTRACT_PREFIX_BYTES_USED
     _dest=${PF_FIRMWARE_DEST:?}
     mkdir -p "$_dest" "$PF_WORK"
     if pf_fault firmware kill; then
@@ -660,7 +737,38 @@ pf_extract() {
                 PF_EXTRACT_WORK_IMG=$_work_img
                 export PF_EXTRACT_WORK_IMG
                 rm -f "$_work_img"
-                gzip -dc "$_src" > "$_work_img"
+                # Decompress only the prefix. A sparse hole out to raw_bytes
+                # keeps fwtool's length checks. Nothing larger than the
+                # prefix is written. Stock system p7 ends at byte 1195376640;
+                # the default cap is 1280 MiB.
+                _raw=$(pf_extract_raw_bytes) || pf_die E-08 \
+                    "stock system partition not found or not ext4" \
+                    "raw image size is missing or invalid"
+                _cap=${PF_EXTRACT_PREFIX_BYTES:-1342177280}
+                if ! pf_manifest_bytes_ok "$_cap"; then
+                    pf_die E-08 "stock system partition not found or not ext4" \
+                        "extract prefix is missing or invalid"
+                fi
+                _n=$(pf_awk_min "$_raw" "$_cap")
+                PF_EXTRACT_PREFIX_BYTES_USED=$_n
+                export PF_EXTRACT_PREFIX_BYTES_USED
+                _need=$(pf_awk_add "$_n" 67108864)
+                # mutation-anchor: extract-prefix-space
+                pf_space_check "$_need"
+                # mutation-anchor: extract-prefix-space-end
+                # gzip is stopped with SIGPIPE once head has N bytes.
+                # The pipeline status is head's. A short stream is E-08 below.
+                # mutation-anchor: extract-prefix-limit
+                gzip -dc "$_src" | head -c "$_n" > "$_work_img"
+                # mutation-anchor: extract-prefix-limit-end
+                _got=$(wc -c < "$_work_img" | tr -d ' ')
+                # mutation-anchor: extract-prefix-size
+                if [ "$_got" != "$_n" ]; then
+                    pf_die E-08 "stock system partition not found or not ext4" \
+                        "short read of the backup"
+                fi
+                # mutation-anchor: extract-prefix-size-end
+                truncate -s "$_raw" "$_work_img"
                 pf_extract_from_image "$_work_img" "$_dest"
                 pf_extract_remove_work_img
                 # mutation-anchor: extract-work-img-end

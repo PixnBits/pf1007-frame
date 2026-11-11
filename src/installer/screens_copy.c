@@ -3,26 +3,31 @@
 
 #include <string.h>
 
+/* Timed frame run (backup speed branch): ready 28 s, pass 1 11 min 54 s,
+ * pass 2 23 min 45 s, verify 11 min 44 s, manifest 36 s, and extract
+ * 2 min 52 s; 51 min 41 s in all. The hints round up from that run.
+ * Step 1 is identify, layout, and formatting. The five hints sum to
+ * about 52 minutes; the keep line says about 55 to leave a margin. */
 static const char *const k_step_key[] = {
-    "space",
+    "ready",
     "pass1",
     "pass2",
     "verify",
     "extract",
 };
 static const char *const k_step_label[] = {
-    "Checking space on the card",
+    "Getting ready",
     "Reading the original software",
     "Saving the backup to the card",
     "Checking the backup",
     "Copying Wi-Fi and touch files",
 };
 static const char *const k_step_time[] = {
-    "Under a minute",
-    "About 20 min",
-    "About 50 min",
     "About 1 min",
-    "About 15 min",
+    "About 12 min",
+    "About 24 min",
+    "About 12 min",
+    "About 3 min",
 };
 
 int pf_copy_step_count(void) { return 5; }
@@ -97,7 +102,7 @@ const char pf_copy_progress_title[] = "Backing up your frame";
 
 const char pf_copy_keep_title[] = "Keep it plugged in, with the card in.";
 
-const char pf_copy_keep_body[] = "About 85 minutes in all. You don\u2019t need to touch anything. If the power goes off, turn the frame on again with the card in: it carries on where it stopped.";
+const char pf_copy_keep_body[] = "About 55 minutes in all. You don\u2019t need to touch anything. If the power goes off, turn the frame on again with the card in: it carries on where it stopped.";
 
 const char pf_copy_keep_body_extract[] = "Almost done. You don\u2019t need to touch anything. The frame may restart once by itself; that\u2019s normal. If the power goes off, turn it on again with the card in.";
 

@@ -1,6 +1,6 @@
 #!/bin/sh
-# Progress views are painted at space, pass1, pass2, verify, and extract.
-# Exit codes and the backup result stay the same.
+# Progress views are painted at ready, pass1, pass2, verify, and extract.
+# ready is the first paint, before identify. Exit codes stay the same.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
 # shellcheck disable=SC1091
@@ -34,11 +34,12 @@ expect_rc() {
 
 expect_rc 2 "$ui_real" --progress no-such
 expect_rc 2 "$ui_real" --progress
-expect_rc 0 "$ui_real" --progress space
+expect_rc 2 "$ui_real" --progress space
+expect_rc 0 "$ui_real" --progress ready
 expect_rc 0 "$ui_real" --done
 _dump=$(mktemp)
 rm -f "$_dump"
-if "$ui_real" --progress space --dump "$_dump"; then
+if "$ui_real" --progress ready --dump "$_dump"; then
     :
 else
     fail "progress with dump flag failed"
@@ -73,19 +74,37 @@ progress_lines() {
     awk '$1=="--progress" { print $2 }' "$T/ui.log"
 }
 
-check_five() {
+check_seq() {
     _got=$(progress_lines)
-    _want='space
-pass1
-pass2
-verify
-extract'
-    if [ "$_got" != "$_want" ]; then
+    if [ "$_got" != "$1" ]; then
         echo "progress calls:" >&2
         printf '%s\n' "$_got" >&2
         echo "--- ui.log ---" >&2
         cat "$T/ui.log" >&2 || true
         fail "progress sequence"
+    fi
+}
+
+check_five() {
+    check_seq 'ready
+pass1
+pass2
+verify
+extract'
+}
+
+# step ready must be logged before identify. Moving the paint later still
+# lists ready in the UI call order, so the log order is the check.
+check_ready_before_identify() {
+    _ok=$(awk '
+        /result=step ready/ && !r { r = NR }
+        /result=identify sd=/ && !i { i = NR }
+        END { if (r && i && r < i) print "ok" }
+    ' "$PF_LOG")
+    if [ "$_ok" != ok ]; then
+        echo "--- log ---" >&2
+        cat "$PF_LOG" >&2 || true
+        fail "ready was not painted before identify"
     fi
 }
 
@@ -115,6 +134,7 @@ run_fresh() {
     fi
     installer_emmc_unchanged || fail "eMMC changed for $_dec"
     check_five
+    check_ready_before_identify
 }
 
 run_fresh notnow
@@ -135,5 +155,52 @@ if ! grep -q 'not available' "$T/screen.txt" "$T/err" "$PF_LOG" 2>/dev/null; the
     cat "$PF_LOG" >&2 || true
     fail "install stub did not refuse"
 fi
+
+# Crash between MANIFEST and backup.done still paints verify and skips the
+# two copy passes. ready stays the first paint.
+if [ -n "${T:-}" ]; then
+    installer_cleanup
+    unset T
+fi
+installer_setup
+trap installer_cleanup EXIT
+wrap_ui
+export PF_FAULT=manifest:kill
+set +e
+installer_run >"$T/out" 2>"$T/err"
+_rc=$?
+set -e
+if [ "$_rc" != 137 ]; then
+    echo "--- err ---" >&2
+    cat "$T/err" >&2 || true
+    fail "manifest kill rc $_rc"
+fi
+check_ready_before_identify
+if [ ! -f "$T/p3/MANIFEST.txt" ] || [ -f "$T/p1/firstboot/backup.done" ]; then
+    fail "manifest kill did not leave a resume point"
+fi
+: > "$T/ui.log"
+: > "$PF_TRACE_SPOOL"
+: > "$PF_LOG"
+unset PF_FAULT
+set +e
+installer_run >"$T/out" 2>"$T/err"
+_rc=$?
+set -e
+if [ "$_rc" != 0 ]; then
+    echo "--- err ---" >&2
+    cat "$T/err" >&2 || true
+    echo "--- log ---" >&2
+    cat "$PF_LOG" >&2 || true
+    fail "resume rc $_rc"
+fi
+check_seq 'ready
+verify
+extract'
+check_ready_before_identify
+if progress_lines | grep -qx pass1 || progress_lines | grep -qx pass2; then
+    fail "resume painted a copy pass"
+fi
+installer_emmc_unchanged || fail "resume changed eMMC"
 
 echo "test_progress_ui ok"

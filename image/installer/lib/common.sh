@@ -187,14 +187,46 @@ pf_progress() {
 
 pf_ui() {
     _ui=${PF_UI:-/usr/bin/pf1007-installer}
-    "$_ui" "$@"
+    _uipaint=0
+    _uiconsent=0
+    _uirc=0
+    for _uia in "$@"; do
+        case $_uia in
+            --consent)
+                _uipaint=1
+                _uiconsent=1
+                ;;
+            --progress|--error|--notnow|--unavailable|--done)
+                _uipaint=1
+                ;;
+        esac
+    done
+    if [ "$_uipaint" = 1 ]; then
+        if [ "$_uiconsent" = 1 ] && command -v pf_ui_events_prepare >/dev/null 2>&1; then
+            pf_ui_events_prepare
+        elif command -v pf_card_dir_ok >/dev/null 2>&1 && pf_card_dir_ok "${PF_P4:-}"; then
+            PF_UI_LOG_PERSIST=$PF_P4/pf-ui-events.log
+            export PF_UI_LOG_PERSIST
+        else
+            unset PF_UI_LOG_PERSIST
+        fi
+    fi
+    if [ -z "${PF_TRACE_SPOOL:-}" ]; then
+        PF_TRACE_SPOOL=/tmp/pf-boot.log "$_ui" "$@" || _uirc=$?
+    else
+        "$_ui" "$@" || _uirc=$?
+    fi
+    if [ "$_uipaint" = 1 ] && command -v pf_trace_persist >/dev/null 2>&1; then
+        pf_trace_persist || true
+    fi
+    return $_uirc
 }
 
 # Paint one progress view and return. The framebuffer keeps the image.
 # Unknown names are ignored so a log-only step cannot fail the install.
 pf_show_progress() {
     case "$1" in
-        space|pass1|pass2|verify|extract)
+        ready|pass1|pass2|verify|extract)
             pf_ui --progress "$1" || true
             ;;
     esac
@@ -338,3 +370,11 @@ pf_disk_bytes() {
     pf_log "size: $_db_role sysfs and blockdev unavailable"
     return 1
 }
+
+# Never called. The mutation inserts an eMMC write so the tripwire can
+# fail closed if a write path appears before #64.
+# mutation-anchor: emmc-write-tripwire
+pf_emmc_write_tripwire_never() {
+    :
+}
+# mutation-anchor: emmc-write-tripwire-end

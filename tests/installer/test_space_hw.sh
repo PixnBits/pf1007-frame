@@ -69,8 +69,29 @@ if grep -R -n -- 'gzip -1' "$ROOT/image/installer" >/dev/null; then
     fail "gzip -1 remains in installer"
 fi
 
-if grep -n 'pf_streamstat' "$ROOT/image/installer/lib/verify.sh" | grep -v 'gzip -dc'; then
-    fail "verify still streamstats the .gz"
+# verify hashes the DECOMPRESSED stream (the zcat hash that must equal both
+# raw reads). The gzip bytes may be hashed too, but only by the same single
+# read that feeds gzip -dc: `pf_streamstat -s gz.stat < "$_gz" | gzip -dc | ...`.
+# A second full read of the .gz (sha256sum, a second gzip -dc, cat, dd) is a
+# regression of the old rule that verify reads the file once.
+_vbody=$(awk '/^pf_verify_backup\(\)/{p=1} p{print} p&&/^}/{exit}' "$ROOT/image/installer/lib/verify.sh")
+[ -n "$_vbody" ] || fail "pf_verify_backup body not found"
+if ! printf '%s\n' "$_vbody" | grep -q '| pf_streamstat -s "\$PF_WORK/zcat.stat"'; then
+    fail "verify does not hash the decompressed stream"
+fi
+printf '%s\n' "$_vbody" | grep -n 'pf_streamstat' | grep -v 'gzip -dc' > "$T/ss.lines" || true
+while IFS= read -r _l; do
+    case "$_l" in
+        *'pf_streamstat -s "$PF_WORK/gz.stat" < "$_gz"'*|*'| pf_streamstat -s "$PF_WORK/zcat.stat"'*) ;;
+        *) fail "verify streamstats the .gz outside the single read: $_l" ;;
+    esac
+done < "$T/ss.lines"
+if printf '%s\n' "$_vbody" | grep -q 'sha256sum'; then
+    fail "verify hashes the .gz with sha256sum (second read)"
+fi
+_reads=$(printf '%s\n' "$_vbody" | grep -Ec '(<|gzip -dc|cat|dd if=|zcat) *"?\$_gz')
+if [ "$_reads" -ne 1 ]; then
+    fail "verify reads the .gz $_reads times, want exactly one pass"
 fi
 
 need=$(

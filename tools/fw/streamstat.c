@@ -1,12 +1,21 @@
 /* Stream stdin to stdout while hashing and counting non-zero bytes.
- * First-party SHA-256 (FIPS 180-4). No third-party crypto.
+ * SHA-256 (FIPS 180-4). The portable C block function is the reference.
+ * PF_SHA256_ARMV7 also links sha256_block_data_order[_neon] from
+ * third_party/sha256-armv4 (Linux sha256-armv4.pl, GPL-2.0).
  */
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
+#ifdef PF_SHA256_ARMV7
+#include <sys/auxv.h>
+#ifndef HWCAP_NEON
+#define HWCAP_NEON (1u << 12)
+#endif
+void sha256_block_data_order(uint32_t state[8], const unsigned char *data, size_t nblocks);
+void sha256_block_data_order_neon(uint32_t state[8], const unsigned char *data, size_t nblocks);
+#endif
 
 static const uint32_t SHA_K[64] = {
     0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u,
@@ -22,33 +31,33 @@ static const uint32_t SHA_K[64] = {
     0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u,
 };
 
+enum {
+    IMPL_C = 0,
+    IMPL_ARM = 1,
+    IMPL_NEON = 2
+};
+
+typedef void (*sha256_block_fn)(uint32_t state[8], const unsigned char *data, size_t nblocks);
+
 typedef struct {
     uint64_t bitlen;
     uint32_t state[8];
     unsigned char buf[64];
     size_t n;
+    sha256_block_fn block;
 } Sha256;
+
+#ifdef PF_SHA256_ARMV7
+static int g_drill;
+static int g_fallback_quiet;
+#endif
 
 static uint32_t rotr32(uint32_t x, unsigned n)
 {
     return (x >> n) | (x << (32u - n));
 }
 
-static void sha256_init(Sha256 *s)
-{
-    s->bitlen = 0;
-    s->n = 0;
-    s->state[0] = 0x6a09e667u;
-    s->state[1] = 0xbb67ae85u;
-    s->state[2] = 0x3c6ef372u;
-    s->state[3] = 0xa54ff53au;
-    s->state[4] = 0x510e527fu;
-    s->state[5] = 0x9b05688cu;
-    s->state[6] = 0x1f83d9abu;
-    s->state[7] = 0x5be0cd19u;
-}
-
-static void sha256_block(Sha256 *s, const unsigned char *p)
+static void sha256_compress(uint32_t state[8], const unsigned char *p)
 {
     uint32_t w[64];
     uint32_t a, b, c, d, e, f, g, h;
@@ -63,14 +72,14 @@ static void sha256_block(Sha256 *s, const unsigned char *p)
         uint32_t s1 = rotr32(w[i - 2], 17) ^ rotr32(w[i - 2], 19) ^ (w[i - 2] >> 10);
         w[i] = w[i - 16] + s0 + w[i - 7] + s1;
     }
-    a = s->state[0];
-    b = s->state[1];
-    c = s->state[2];
-    d = s->state[3];
-    e = s->state[4];
-    f = s->state[5];
-    g = s->state[6];
-    h = s->state[7];
+    a = state[0];
+    b = state[1];
+    c = state[2];
+    d = state[3];
+    e = state[4];
+    f = state[5];
+    g = state[6];
+    h = state[7];
     for (i = 0; i < 64; i++) {
         uint32_t S1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
         uint32_t ch = (e & f) ^ ((~e) & g);
@@ -87,30 +96,73 @@ static void sha256_block(Sha256 *s, const unsigned char *p)
         b = a;
         a = t1 + t2;
     }
-    s->state[0] += a;
-    s->state[1] += b;
-    s->state[2] += c;
-    s->state[3] += d;
-    s->state[4] += e;
-    s->state[5] += f;
-    s->state[6] += g;
-    s->state[7] += h;
+    state[0] += a;
+    state[1] += b;
+    state[2] += c;
+    state[3] += d;
+    state[4] += e;
+    state[5] += f;
+    state[6] += g;
+    state[7] += h;
+}
+
+static void sha256_block_c(uint32_t state[8], const unsigned char *data, size_t nblocks)
+{
+    size_t i;
+    for (i = 0; i < nblocks; i++) {
+        sha256_compress(state, data + i * 64u);
+    }
+}
+
+#ifdef PF_SHA256_ARMV7
+static void sha256_block_bad(uint32_t state[8], const unsigned char *data, size_t nblocks)
+{
+    (void)data;
+    (void)nblocks;
+    memset(state, 0, sizeof(uint32_t) * 8u);
+}
+#endif
+
+static void sha256_init(Sha256 *s, sha256_block_fn block)
+{
+    s->bitlen = 0;
+    s->n = 0;
+    s->block = block;
+    s->state[0] = 0x6a09e667u;
+    s->state[1] = 0xbb67ae85u;
+    s->state[2] = 0x3c6ef372u;
+    s->state[3] = 0xa54ff53au;
+    s->state[4] = 0x510e527fu;
+    s->state[5] = 0x9b05688cu;
+    s->state[6] = 0x1f83d9abu;
+    s->state[7] = 0x5be0cd19u;
 }
 
 static void sha256_update(Sha256 *s, const unsigned char *p, size_t n)
 {
-    while (n > 0) {
-        size_t room = 64 - s->n;
+    if (s->n > 0) {
+        size_t room = 64u - s->n;
         size_t take = n < room ? n : room;
         memcpy(s->buf + s->n, p, take);
         s->n += take;
         p += take;
         n -= take;
-        if (s->n == 64) {
-            sha256_block(s, s->buf);
+        if (s->n == 64u) {
+            s->block(s->state, s->buf, 1);
             s->bitlen += 512;
             s->n = 0;
         }
+    }
+    if (n >= 64u) {
+        size_t nblocks = n / 64u;
+        s->block(s->state, p, nblocks);
+        s->bitlen += (uint64_t)nblocks * 512u;
+        p += nblocks * 64u;
+        n -= nblocks * 64u;
+    }
+    if (n > 0) {
+        memcpy(s->buf, p, n);
+        s->n = n;
     }
 }
 
@@ -123,7 +175,7 @@ static void sha256_final(Sha256 *s, unsigned char out[32])
         while (s->n < 64) {
             s->buf[s->n++] = 0;
         }
-        sha256_block(s, s->buf);
+        s->block(s->state, s->buf, 1);
         s->n = 0;
     }
     while (s->n < 56) {
@@ -132,7 +184,7 @@ static void sha256_final(Sha256 *s, unsigned char out[32])
     for (i = 0; i < 8; i++) {
         s->buf[56 + i] = (unsigned char)(s->bitlen >> (56 - 8 * i));
     }
-    sha256_block(s, s->buf);
+    s->block(s->state, s->buf, 1);
     for (i = 0; i < 8; i++) {
         out[i * 4] = (unsigned char)(s->state[i] >> 24);
         out[i * 4 + 1] = (unsigned char)(s->state[i] >> 16);
@@ -150,9 +202,604 @@ static int add_u64(uint64_t a, uint64_t b, uint64_t *out)
     return 0;
 }
 
+static int consume(Sha256 *s, const unsigned char *p, size_t n,
+                   uint64_t *bytes, uint64_t *nonzero)
+{
+    size_t k;
+    uint64_t next;
+    if (add_u64(*bytes, (uint64_t)n, &next) != 0) {
+        return -1;
+    }
+    *bytes = next;
+    for (k = 0; k < n; k++) {
+        if (p[k] != 0) {
+            if (add_u64(*nonzero, 1, nonzero) != 0) {
+                return -2;
+            }
+        }
+    }
+    sha256_update(s, p, n);
+    return 0;
+}
+
+static int hash_mem(sha256_block_fn fn, const unsigned char *p, size_t n,
+                    unsigned char dig[32], uint64_t *nonzero)
+{
+    Sha256 s;
+    uint64_t bytes = 0;
+    uint64_t nz = 0;
+    sha256_init(&s, fn);
+    if (n > 0 && consume(&s, p, n, &bytes, &nz) != 0) {
+        return -1;
+    }
+    sha256_final(&s, dig);
+    if (nonzero != NULL) {
+        *nonzero = nz;
+    }
+    return 0;
+}
+
+static void digest_hex(const unsigned char dig[32], char hex[65])
+{
+    static const char *hexd = "0123456789abcdef";
+    int i;
+    for (i = 0; i < 32; i++) {
+        hex[i * 2] = hexd[dig[i] >> 4];
+        hex[i * 2 + 1] = hexd[dig[i] & 0xf];
+    }
+    hex[64] = 0;
+}
+
+static int hex_eq(const unsigned char dig[32], const char *want)
+{
+    char hex[65];
+    digest_hex(dig, hex);
+    return strcmp(hex, want) == 0;
+}
+
+static const char HEX_EMPTY[] =
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+static const char HEX_ABC[] =
+    "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+static const char HEX_TWO[] =
+    "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1";
+static const char HEX_MILLION[] =
+    "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0";
+static const char TWO_BLOCK[] =
+    "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+
+/* 64 MiB KAT stream. Seed 0xC0FFEE01, xorshift32, zero when index % 9973 < 2500.
+ * Host check: the same loop piped to sha256sum. Digest and non-zero count below.
+ * Chunk fingerprint mixes (take + (offset & 63)) so a 64-byte schedule cannot pass.
+ */
+static const uint64_t KAT_TOTAL = 64ull * 1024ull * 1024ull;
+static const uint64_t KAT_NONZERO = 50089733ull;
+static const uint64_t KAT_CHUNK_FP = 1796076323489055008ull;
+
+static const char *kat_large_hex(void)
+{
+    const char *hex;
+    /* mutation-anchor: kat-expected-digest */
+    hex = "1046642938b3953ffdebcc09046cfe21c76b49c418254b64593a1b47c9bd2852";
+    /* mutation-anchor: kat-expected-digest-end */
+    return hex;
+}
+
+static size_t kat_chunk0(void)
+{
+    size_t chunk;
+    /* mutation-anchor: kat-chunk-schedule */
+    chunk = 1;
+    /* mutation-anchor: kat-chunk-schedule-end */
+    return chunk;
+}
+
+static const char *impl_name(int impl)
+{
+    if (impl == IMPL_NEON) {
+        return "neon";
+    }
+    if (impl == IMPL_ARM) {
+        return "arm";
+    }
+    return "c";
+}
+
+static void pattern_4096(unsigned char pat[4096])
+{
+    size_t i;
+    for (i = 0; i < 4096; i++) {
+        pat[i] = (unsigned char)(i * 131u + 7u);
+    }
+}
+
+static int cheap_selfcheck(sha256_block_fn fn)
+{
+    unsigned char dig[32], dig_c[32];
+    unsigned char pat[4096];
+    uint64_t nz = 0;
+    if (sizeof TWO_BLOCK - 1u != 56u) {
+        return -1;
+    }
+    if (hash_mem(fn, NULL, 0, dig, &nz) != 0 || nz != 0 || !hex_eq(dig, HEX_EMPTY)) {
+        return -1;
+    }
+    if (hash_mem(fn, (const unsigned char *)"abc", 3, dig, &nz) != 0
+        || nz != 3 || !hex_eq(dig, HEX_ABC)) {
+        return -1;
+    }
+    if (hash_mem(fn, (const unsigned char *)TWO_BLOCK, 56, dig, &nz) != 0
+        || nz != 56 || !hex_eq(dig, HEX_TWO)) {
+        return -1;
+    }
+    pattern_4096(pat);
+    if (hash_mem(fn, pat, sizeof pat, dig, &nz) != 0
+        || hash_mem(sha256_block_c, pat, sizeof pat, dig_c, NULL) != 0
+        || memcmp(dig, dig_c, 32) != 0) {
+        return -1;
+    }
+    return 0;
+}
+
+static int pf_sha256_select(int *impl, sha256_block_fn *fn)
+{
+#ifdef PF_SHA256_ARMV7
+    /* Address kept so deleting the fallback still compiles. The drill checks it. */
+    (void)cheap_selfcheck;
+    if (g_drill) {
+        *impl = IMPL_ARM;
+        *fn = sha256_block_bad;
+    } else {
+        unsigned long hw = getauxval(AT_HWCAP);
+        /* mutation-anchor: impl-select */
+        if ((hw & HWCAP_NEON) != 0) {
+            *impl = IMPL_NEON;
+        } else {
+            *impl = IMPL_ARM;
+        }
+        /* mutation-anchor: impl-select-end */
+        /* mutation-anchor: impl-dispatch */
+        if (*impl == IMPL_NEON) {
+            *fn = sha256_block_data_order_neon;
+        } else {
+            *fn = sha256_block_data_order;
+        }
+        /* mutation-anchor: impl-dispatch-end */
+    }
+    /* mutation-anchor: selfcheck-fallback */
+    if (cheap_selfcheck(*fn) != 0) {
+        if (!g_fallback_quiet) {
+            fprintf(stderr,
+                "streamstat: self-check failed for impl=%s; falling back to c\n",
+                impl_name(*impl));
+        }
+        *fn = sha256_block_c;
+        *impl = IMPL_C;
+        if (cheap_selfcheck(*fn) != 0) {
+            fprintf(stderr, "streamstat: self-check failed for impl=c\n");
+            return -1;
+        }
+    }
+    /* mutation-anchor: selfcheck-fallback-end */
+    return 0;
+#else
+    *impl = IMPL_C;
+    *fn = sha256_block_c;
+    if (cheap_selfcheck(*fn) != 0) {
+        fprintf(stderr, "streamstat: self-check failed for impl=c\n");
+        return -1;
+    }
+    return 0;
+#endif
+}
+
+static int kat_fail(const char *name, const char *vector)
+{
+    printf("impl=%s FAIL %s\n", name, vector);
+    return -1;
+}
+
+static int expect_hex(const char *name, sha256_block_fn fn, const void *p, size_t n,
+                      const char *hex, const char *vector, uint64_t want_nz)
+{
+    unsigned char dig[32];
+    uint64_t nz = 0;
+    if (hash_mem(fn, (const unsigned char *)p, n, dig, &nz) != 0
+        || nz != want_nz || !hex_eq(dig, hex)) {
+        return kat_fail(name, vector);
+    }
+    return 0;
+}
+
+static int kat_pattern(const char *name, sha256_block_fn fn)
+{
+    unsigned char pat[4096];
+    unsigned char dig[32], dig_c[32];
+    uint64_t nz = 0, nz_c = 0, nz_ref = 0;
+    size_t i;
+    pattern_4096(pat);
+    for (i = 0; i < sizeof pat; i++) {
+        if (pat[i] != 0) {
+            nz_ref++;
+        }
+    }
+    if (hash_mem(fn, pat, sizeof pat, dig, &nz) != 0
+        || hash_mem(sha256_block_c, pat, sizeof pat, dig_c, &nz_c) != 0
+        || memcmp(dig, dig_c, 32) != 0 || nz != nz_ref || nz_c != nz_ref) {
+        return kat_fail(name, "pattern-4096");
+    }
+    return 0;
+}
+
+static int kat_million(const char *name, sha256_block_fn fn)
+{
+    unsigned char buf[4096];
+    unsigned char dig[32];
+    Sha256 s;
+    uint64_t left = 1000000ull;
+    uint64_t bytes = 0;
+    uint64_t nz = 0;
+    memset(buf, 'a', sizeof buf);
+    sha256_init(&s, fn);
+    while (left > 0) {
+        size_t take = left < sizeof buf ? (size_t)left : sizeof buf;
+        if (consume(&s, buf, take, &bytes, &nz) != 0) {
+            return kat_fail(name, "million-a");
+        }
+        left -= take;
+    }
+    sha256_final(&s, dig);
+    if (!hex_eq(dig, HEX_MILLION) || nz != 1000000ull || bytes != 1000000ull) {
+        return kat_fail(name, "million-a");
+    }
+    return 0;
+}
+
+static int kat_len_sweep(const char *name, sha256_block_fn fn)
+{
+    int did = 0;
+    (void)fn; /* kept when the sweep body is deleted */
+    /* mutation-anchor: kat-len-sweep */
+    {
+        int len;
+        for (len = 0; len <= 130; len++) {
+            unsigned char msg[130];
+            unsigned char dig_a[32], dig_c[32];
+            uint64_t nz_a = 0, nz_c = 0, nz_ref = 0;
+            int i;
+            for (i = 0; i < len; i++) {
+                msg[i] = (unsigned char)(i * 3 + 1);
+                if (msg[i] != 0) {
+                    nz_ref++;
+                }
+            }
+            if (hash_mem(fn, msg, (size_t)len, dig_a, &nz_a) != 0
+                || hash_mem(sha256_block_c, msg, (size_t)len, dig_c, &nz_c) != 0
+                || memcmp(dig_a, dig_c, 32) != 0
+                || nz_a != nz_ref || nz_c != nz_ref) {
+                printf("impl=%s FAIL len=%d\n", name, len);
+                return -1;
+            }
+        }
+        did = 1;
+    }
+    /* mutation-anchor: kat-len-sweep-end */
+    if (!did) {
+        return kat_fail(name, "len-sweep-missing");
+    }
+    return 0;
+}
+
+static uint64_t kat_fingerprint(void)
+{
+    uint64_t fp = 0;
+    uint64_t offset = 0;
+    size_t chunk = kat_chunk0();
+    while (offset < KAT_TOTAL) {
+        size_t take = chunk;
+        if ((uint64_t)take > KAT_TOTAL - offset) {
+            take = (size_t)(KAT_TOTAL - offset);
+        }
+        fp = fp * 1315423911ull + (uint64_t)take + (offset & 63ull);
+        offset += take;
+        chunk++;
+        if (chunk > 300007u) {
+            chunk = 1;
+        }
+    }
+    return fp;
+}
+
+static int kat_stream(sha256_block_fn fn, unsigned char dig[32],
+                      uint64_t *nonzero, uint64_t *filled_nz)
+{
+    unsigned char *buf;
+    Sha256 s;
+    uint32_t x = 0xC0FFEE01u;
+    uint64_t idx = 0;
+    uint64_t bytes = 0;
+    uint64_t nz = 0;
+    uint64_t filled = 0;
+    size_t chunk = kat_chunk0();
+    buf = malloc(300007);
+    if (buf == NULL) {
+        return -1;
+    }
+    sha256_init(&s, fn);
+    while (idx < KAT_TOTAL) {
+        size_t take = chunk;
+        size_t i;
+        if ((uint64_t)take > KAT_TOTAL - idx) {
+            take = (size_t)(KAT_TOTAL - idx);
+        }
+        for (i = 0; i < take; i++) {
+            unsigned char b;
+            if ((idx % 9973ull) < 2500ull) {
+                b = 0;
+            } else {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                b = (unsigned char)x;
+            }
+            if (b != 0) {
+                filled++;
+            }
+            buf[i] = b;
+            idx++;
+        }
+        if (consume(&s, buf, take, &bytes, &nz) != 0) {
+            free(buf);
+            return -1;
+        }
+        chunk++;
+        if (chunk > 300007u) {
+            chunk = 1;
+        }
+    }
+    free(buf);
+    sha256_final(&s, dig);
+    if (bytes != KAT_TOTAL) {
+        return -1;
+    }
+    *nonzero = nz;
+    if (filled_nz != NULL) {
+        *filled_nz = filled;
+    }
+    return 0;
+}
+
+static int kat_large(const char *name, sha256_block_fn fn)
+{
+    int did = 0;
+    /* mutation-anchor: kat-large */
+    {
+        unsigned char dig[32];
+        unsigned char dig_c[32];
+        uint64_t nz = 0;
+        uint64_t filled = 0;
+        uint64_t nz_c = 0;
+        static unsigned char cached[32];
+        static uint64_t cached_nz;
+        static int cached_ready;
+        if (kat_fingerprint() != KAT_CHUNK_FP) {
+            return kat_fail(name, "chunk-schedule");
+        }
+        if (kat_stream(fn, dig, &nz, &filled) != 0) {
+            return kat_fail(name, "large");
+        }
+        if (fn == sha256_block_c) {
+            memcpy(cached, dig, 32);
+            cached_nz = nz;
+            cached_ready = 1;
+            memcpy(dig_c, dig, 32);
+            nz_c = nz;
+        } else if (!cached_ready) {
+            uint64_t filled_c = 0;
+            if (kat_stream(sha256_block_c, cached, &cached_nz, &filled_c) != 0) {
+                return kat_fail(name, "large");
+            }
+            cached_ready = 1;
+            memcpy(dig_c, cached, 32);
+            nz_c = cached_nz;
+        } else {
+            memcpy(dig_c, cached, 32);
+            nz_c = cached_nz;
+        }
+        if (nz != KAT_NONZERO || nz != filled || nz_c != KAT_NONZERO) {
+            return kat_fail(name, "large-nonzero");
+        }
+        if (memcmp(dig, dig_c, 32) != 0 || !hex_eq(dig, kat_large_hex())) {
+            return kat_fail(name, "large");
+        }
+        did = 1;
+    }
+    /* mutation-anchor: kat-large-end */
+    if (!did) {
+        /* Addresses kept so deleting the body still compiles. did is the check. */
+        (void)fn;
+        (void)kat_fingerprint;
+        (void)kat_stream;
+        (void)kat_large_hex;
+        (void)KAT_NONZERO;
+        (void)KAT_CHUNK_FP;
+        return kat_fail(name, "large-missing");
+    }
+    return 0;
+}
+
+static int kat_short(const char *name, sha256_block_fn fn)
+{
+    if (expect_hex(name, fn, NULL, 0, HEX_EMPTY, "empty", 0) != 0) {
+        return -1;
+    }
+    if (expect_hex(name, fn, "abc", 3, HEX_ABC, "abc", 3) != 0) {
+        return -1;
+    }
+    if (expect_hex(name, fn, TWO_BLOCK, sizeof TWO_BLOCK - 1u, HEX_TWO, "two-block", 56) != 0) {
+        return -1;
+    }
+    if (kat_pattern(name, fn) != 0 || kat_million(name, fn) != 0 || kat_len_sweep(name, fn) != 0) {
+        return -1;
+    }
+    return 0;
+}
+
+static int drill_fallback(void)
+{
+#ifdef PF_SHA256_ARMV7
+    int impl = IMPL_C;
+    sha256_block_fn fn = sha256_block_c;
+    int rc;
+    g_drill = 1;
+    g_fallback_quiet = 1;
+    rc = pf_sha256_select(&impl, &fn);
+    g_drill = 0;
+    g_fallback_quiet = 0;
+    if (rc != 0 || impl != IMPL_C || fn != sha256_block_c) {
+        return -1;
+    }
+#else
+    return 0;
+#endif
+    return 0;
+}
+
 static void usage(void)
 {
     fprintf(stderr, "usage: streamstat [-s STATFILE] [-o OUTFILE]\n");
+    fprintf(stderr, "       streamstat --selftest [c|arm|neon]\n");
+}
+
+static int want_name(const char *which, const char *name)
+{
+    if (which == NULL) {
+#ifndef PF_SHA256_ARMV7
+        if (strcmp(name, "c") != 0) {
+            return 0;
+        }
+#endif
+        return 1;
+    }
+    return strcmp(which, name) == 0;
+}
+
+static int run_selftest(const char *which)
+{
+    int rc = 0;
+#ifdef PF_SHA256_ARMV7
+    int fallback_bad = 0;
+    int arm_dispatch_bad = 0;
+    int neon_dispatch_bad = 0;
+    int did_arm = 0;
+    int did_neon = 0;
+    int neon_skipped = 0;
+#endif
+
+    if (which != NULL && strcmp(which, "c") != 0 && strcmp(which, "arm") != 0
+        && strcmp(which, "neon") != 0) {
+        usage();
+        return 2;
+    }
+    if (drill_fallback() != 0) {
+#ifdef PF_SHA256_ARMV7
+        fallback_bad = 1;
+#endif
+        rc = 1;
+    }
+#ifdef PF_SHA256_ARMV7
+    {
+        int impl = IMPL_C;
+        sha256_block_fn fn = sha256_block_c;
+        if (pf_sha256_select(&impl, &fn) != 0) {
+            printf("impl=c FAIL self-check\n");
+            return 1;
+        }
+        if (impl == IMPL_NEON && fn != sha256_block_data_order_neon) {
+            neon_dispatch_bad = 1;
+            rc = 1;
+        }
+        if (impl == IMPL_ARM && fn != sha256_block_data_order) {
+            arm_dispatch_bad = 1;
+            rc = 1;
+        }
+        if (impl == IMPL_C && fn != sha256_block_c) {
+            printf("impl=c FAIL dispatch\n");
+            rc = 1;
+        }
+    }
+#endif
+    if (want_name(which, "c")) {
+        if (kat_short("c", sha256_block_c) != 0) {
+            rc = 1;
+        }
+    }
+#ifdef PF_SHA256_ARMV7
+    if (want_name(which, "arm")) {
+        did_arm = 1;
+        if (fallback_bad) {
+            printf("impl=arm FAIL selfcheck-fallback\n");
+        } else if (arm_dispatch_bad) {
+            printf("impl=arm FAIL dispatch\n");
+        } else if (kat_short("arm", sha256_block_data_order) != 0) {
+            rc = 1;
+        }
+    }
+    if (want_name(which, "neon")) {
+        did_neon = 1;
+        if ((getauxval(AT_HWCAP) & HWCAP_NEON) == 0) {
+            neon_skipped = 1;
+        } else if (neon_dispatch_bad) {
+            printf("impl=neon FAIL dispatch\n");
+        } else if (kat_short("neon", sha256_block_data_order_neon) != 0) {
+            rc = 1;
+        }
+    }
+    if (which == NULL && (!did_arm || !did_neon)) {
+        rc = 1;
+    }
+#else
+    if (which != NULL && strcmp(which, "arm") == 0) {
+        printf("impl=arm FAIL not in this build\n");
+        rc = 1;
+    }
+    if (which != NULL && strcmp(which, "neon") == 0) {
+        printf("impl=neon FAIL not in this build\n");
+        rc = 1;
+    }
+#endif
+    if (rc != 0) {
+        return 1;
+    }
+    if (want_name(which, "c") && kat_large("c", sha256_block_c) != 0) {
+        return 1;
+    }
+#ifdef PF_SHA256_ARMV7
+    if (want_name(which, "arm") && !fallback_bad && !arm_dispatch_bad
+        && kat_large("arm", sha256_block_data_order) != 0) {
+        return 1;
+    }
+    if (want_name(which, "neon") && !neon_skipped && !neon_dispatch_bad
+        && kat_large("neon", sha256_block_data_order_neon) != 0) {
+        return 1;
+    }
+#endif
+    if (want_name(which, "c")) {
+        printf("impl=c ok\n");
+    }
+#ifdef PF_SHA256_ARMV7
+    if (want_name(which, "arm")) {
+        printf("impl=arm ok\n");
+    }
+    if (want_name(which, "neon")) {
+        if (neon_skipped) {
+            printf("impl=neon skipped (no HWCAP_NEON)\n");
+        } else {
+            printf("impl=neon ok\n");
+        }
+    }
+#endif
+    return 0;
 }
 
 int main(int argc, char **argv)
@@ -162,6 +809,8 @@ int main(int argc, char **argv)
     FILE *out = stdout;
     FILE *stf;
     Sha256 sha;
+    sha256_block_fn block = sha256_block_c;
+    int impl = IMPL_C;
     unsigned char dig[32];
     unsigned char buf[1 << 16];
     uint64_t bytes = 0;
@@ -170,6 +819,13 @@ int main(int argc, char **argv)
     int i;
     int close_out = 0;
 
+    if (argc >= 2 && strcmp(argv[1], "--selftest") == 0) {
+        if (argc > 3) {
+            usage();
+            return 2;
+        }
+        return run_selftest(argc == 3 ? argv[2] : NULL);
+    }
     for (i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-s") == 0 && i + 1 < argc) {
             stat_path = argv[++i];
@@ -180,6 +836,9 @@ int main(int argc, char **argv)
             return 2;
         }
     }
+    if (pf_sha256_select(&impl, &block) != 0) {
+        return 1;
+    }
     if (out_path != NULL) {
         out = fopen(out_path, "wb");
         if (out == NULL) {
@@ -188,12 +847,11 @@ int main(int argc, char **argv)
         }
         close_out = 1;
     }
-    sha256_init(&sha);
+    sha256_init(&sha, block);
     for (;;) {
         size_t n = fread(buf, 1, sizeof(buf), stdin);
         size_t w;
-        size_t k;
-        uint64_t next;
+        int crc;
         if (n == 0) {
             if (ferror(stdin)) {
                 fprintf(stderr, "read error\n");
@@ -204,26 +862,14 @@ int main(int argc, char **argv)
             }
             break;
         }
-        if (add_u64(bytes, (uint64_t)n, &next) != 0) {
-            fprintf(stderr, "length overflow\n");
+        crc = consume(&sha, buf, n, &bytes, &nonzero);
+        if (crc != 0) {
+            fprintf(stderr, "%s\n", crc == -2 ? "count overflow" : "length overflow");
             if (close_out) {
                 fclose(out);
             }
             return 1;
         }
-        bytes = next;
-        for (k = 0; k < n; k++) {
-            if (buf[k] != 0) {
-                if (add_u64(nonzero, 1, &nonzero) != 0) {
-                    fprintf(stderr, "count overflow\n");
-                    if (close_out) {
-                        fclose(out);
-                    }
-                    return 1;
-                }
-            }
-        }
-        sha256_update(&sha, buf, n);
         w = fwrite(buf, 1, n, out);
         if (w != n) {
             fprintf(stderr, "write error\n");
@@ -244,12 +890,7 @@ int main(int argc, char **argv)
         fclose(out);
     }
     sha256_final(&sha, dig);
-    for (i = 0; i < 32; i++) {
-        static const char *hexd = "0123456789abcdef";
-        hex[i * 2] = hexd[dig[i] >> 4];
-        hex[i * 2 + 1] = hexd[dig[i] & 0xf];
-    }
-    hex[64] = 0;
+    digest_hex(dig, hex);
     if (stat_path == NULL) {
         stf = stderr;
     } else {
@@ -259,8 +900,8 @@ int main(int argc, char **argv)
             return 1;
         }
     }
-    fprintf(stf, "bytes=%llu\nnonzero=%llu\nsha256=%s\n",
-        (unsigned long long)bytes, (unsigned long long)nonzero, hex);
+    fprintf(stf, "bytes=%llu\nnonzero=%llu\nsha256=%s\nimpl=%s\n",
+        (unsigned long long)bytes, (unsigned long long)nonzero, hex, impl_name(impl));
     if (stat_path != NULL) {
         fclose(stf);
     }
