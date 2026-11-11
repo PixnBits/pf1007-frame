@@ -18,6 +18,7 @@
 #include "mbedtls/md.h"
 #include "mbedtls/pk.h"
 #include "mbedtls/sha256.h"
+#include "tests/upd_low_s.h"
 
 static int *g_n;
 static int *g_fail;
@@ -115,8 +116,11 @@ static int sha_buf(const void *p, size_t n, unsigned char out[32]) {
 static int sign_bytes(mbedtls_pk_context *sk, const void *msg, size_t n, unsigned char *sig,
                       size_t *sig_len) {
     unsigned char hash[32];
+    int rc;
     if (sha_buf(msg, n, hash) != 0) return -1;
-    return mbedtls_pk_sign(sk, MBEDTLS_MD_SHA256, hash, 32, sig, 128, sig_len, rng_cb, NULL);
+    rc = mbedtls_pk_sign(sk, MBEDTLS_MD_SHA256, hash, 32, sig, 128, sig_len, rng_cb, NULL);
+    if (rc != 0) return rc;
+    return pf_test_low_s(sk, sig, sig_len);
 }
 
 static int write_pem(mbedtls_pk_context *pk, const char *path) {
@@ -499,10 +503,10 @@ static void expect_final(struct world *w, char target) {
     CHECK(result_is(w, "OK\n"));
     {
         char pend[512], ptmp[640];
-        int pk = snprintf(pend, sizeof pend, "%s/pending_build", w->update);
+        int pk = snprintf(pend, sizeof pend, "%s/pending_build", w->floor);
         CHECK(pk > 0 && pk < (int)sizeof pend);
         expect_pending_at(w, pend);
-        CHECK(snprintf(ptmp, sizeof ptmp, "%s.tmp", pend) < (int)sizeof ptmp);
+        CHECK(snprintf(ptmp, sizeof ptmp, "%s/.pending_build.tmp", w->floor) < (int)sizeof ptmp);
         CHECK(access(ptmp, F_OK) != 0);
     }
 }
@@ -614,11 +618,11 @@ static void test_kills(const char *root, mbedtls_pk_context *sk, const char *pem
         else CHECK(w.env.flips == 0);
         {
             char pend[512], ptmp[640];
-            int pk = snprintf(pend, sizeof pend, "%s/pending_build", w.update);
+            int pk = snprintf(pend, sizeof pend, "%s/pending_build", w.floor);
             CHECK(pk > 0 && pk < (int)sizeof pend);
             if (step >= 8) {
                 expect_pending_at(&w, pend);
-                CHECK(snprintf(ptmp, sizeof ptmp, "%s.tmp", pend) < (int)sizeof ptmp);
+                CHECK(snprintf(ptmp, sizeof ptmp, "%s/.pending_build.tmp", w.floor) < (int)sizeof ptmp);
                 CHECK(access(ptmp, F_OK) != 0);
             } else {
                 CHECK(access(pend, F_OK) != 0);
@@ -778,7 +782,7 @@ static void test_space_and_cut(const char *root, mbedtls_pk_context *sk, const c
     CHECK(env_unchanged(&w, env0, en));
     CHECK(join2(path, sizeof path, w.update, "apply.attempts") == 0);
     CHECK(access(path, F_OK) != 0);
-    CHECK(snprintf(path, sizeof path, "%s/pending_build", w.update) < (int)sizeof path);
+    CHECK(snprintf(path, sizeof path, "%s/pending_build", w.floor) < (int)sizeof path);
     CHECK(access(path, F_OK) != 0);
     CHECK(result_is(&w, "SPACE\n"));
 
@@ -790,7 +794,7 @@ static void test_space_and_cut(const char *root, mbedtls_pk_context *sk, const c
     CHECK(env_unchanged(&w, env0, en));
     CHECK(w.env.flips == 0);
     CHECK(w.env.calls == 1);
-    CHECK(snprintf(path, sizeof path, "%s/pending_build", w.update) < (int)sizeof path);
+    CHECK(snprintf(path, sizeof path, "%s/pending_build", w.floor) < (int)sizeof path);
     expect_pending_at(&w, path);
 }
 
@@ -815,9 +819,9 @@ static void test_pending_kept(const char *root, mbedtls_pk_context *sk, const ch
     CHECK(env_unchanged(&w, env0, en));
     CHECK(w.env.flips == 0);
     expect_pending_at(&w, custom);
-    CHECK(snprintf(def, sizeof def, "%s/pending_build", w.update) < (int)sizeof def);
+    CHECK(snprintf(def, sizeof def, "%s/pending_build", w.floor) < (int)sizeof def);
     CHECK(access(def, F_OK) != 0);
-    CHECK(snprintf(ptmp, sizeof ptmp, "%s.tmp", custom) < (int)sizeof ptmp);
+    CHECK(snprintf(ptmp, sizeof ptmp, "%s/.pending_build.tmp", side) < (int)sizeof ptmp);
     CHECK(access(ptmp, F_OK) != 0);
     cfg.fault = NULL;
     cfg.fault_ctx = NULL;
@@ -829,13 +833,186 @@ static void test_pending_kept(const char *root, mbedtls_pk_context *sk, const ch
     CHECK(access(ptmp, F_OK) != 0);
 }
 
+static int attempts_is(const struct world *w, int count) {
+    char path[512], hex[65], body[96];
+    int kn;
+    hex32(w->man_sha, hex);
+    kn = snprintf(body, sizeof body, "%d %s\n", count, hex);
+    if (kn < 0 || kn >= (int)sizeof body) return 0;
+    if (join2(path, sizeof path, w->update, "apply.attempts") != 0) return 0;
+    return file_is(path, body, (size_t)kn);
+}
+
+static int restage(struct world *w, mbedtls_pk_context *sk, uint32_t build) {
+    unsigned char digs[3][32];
+    char hex[3][65];
+    int i, k;
+    if (ensure_dir(w->staged) != 0) return -1;
+    w->build = build;
+    for (i = 0; i < 3; i++) {
+        if (sha_buf(w->pay[i], w->pay_n[i], digs[i]) != 0) return -1;
+        hex32(digs[i], hex[i]);
+        if (put_named(w->staged, k_leaf[i], w->pay[i], w->pay_n[i]) != 0) return -1;
+    }
+    k = snprintf((char *)w->man, sizeof w->man,
+                 "pf1007-update=1\nboard=pf1007\nversion=1.2.3\nbuild=%u\nmin_from=1\ntag=v1.2.3\n"
+                 "file zImage %s %llu pf1007-b%u-zImage\n"
+                 "file sun8i-a33-pf1007-emmc.dtb %s %llu pf1007-b%u-sun8i-a33-pf1007-emmc.dtb\n"
+                 "file uInitrd %s %llu pf1007-b%u-uInitrd\n",
+                 build, hex[0], (unsigned long long)w->pay_n[0], build, hex[1],
+                 (unsigned long long)w->pay_n[1], build, hex[2], (unsigned long long)w->pay_n[2],
+                 build);
+    if (k < 0 || (size_t)k >= sizeof w->man) return -1;
+    w->man_n = (size_t)k;
+    if (sha_buf(w->man, w->man_n, w->man_sha) != 0) return -1;
+    if (sign_bytes(sk, w->man, w->man_n, w->sig, &w->sig_n) != 0) return -1;
+    if (put_named(w->staged, "update-manifest.txt", w->man, w->man_n) != 0) return -1;
+    if (put_named(w->staged, "update-manifest.sig", w->sig, w->sig_n) != 0) return -1;
+    if (put_named(w->staged, "READY", "1\n", 2) != 0) return -1;
+    if (put_named(w->staged, "INSTALL", "1\n", 2) != 0) return -1;
+    return 0;
+}
+
+/* Same effect as the commit script removing apply.attempts: the next
+   manifest starts at zero. The slot just written becomes the active one. */
+static int commit_sim(struct world *w, char now_active) {
+    char path[512];
+    char slot[2];
+    if (join2(path, sizeof path, w->update, "apply.attempts") != 0) return -1;
+    if (unlink(path) != 0 && errno != ENOENT) return -1;
+    w->active = now_active;
+    w->env.flips = 0;
+    w->env.calls = 0;
+    slot[0] = now_active;
+    slot[1] = 0;
+    return env_write(&w->env, slot, "0", "0");
+}
+
+static void test_three_cycles(const char *root, mbedtls_pk_context *sk, const char *pem) {
+    struct world w;
+    pf_upd_apply_cfg cfg;
+    char active = 'a';
+    uint32_t build;
+    int cycle;
+    CHECK(setup_world(&w, root, "cycles", active, sk, 7, 1) == 0);
+    for (cycle = 0; cycle < 3; cycle++) {
+        char target = (active == 'a') ? 'b' : 'a';
+        build = 7u + (uint32_t)cycle;
+        if (cycle > 0) CHECK(restage(&w, sk, build) == 0);
+        fill_cfg(&cfg, &w, pem, 1);
+        CHECK(pf_upd_apply(&cfg) == PF_UPA_OK);
+        expect_final(&w, target);
+        CHECK(commit_sim(&w, target) == 0);
+        active = target;
+    }
+}
+
+/* Two failures on one manifest reach the cap. A different manifest
+   does not inherit that count. */
+static void test_attempts_keyed(const char *root, mbedtls_pk_context *sk, const char *pem) {
+    struct world w;
+    pf_upd_apply_cfg cfg;
+    struct rbf rb;
+    unsigned char before[32], after[32];
+    CHECK(setup_world(&w, root, "keyed", 'a', sk, 7, 1) == 0);
+    snprintf(rb.path, sizeof rb.path, "%s/slot-b/zImage.new", w.p1);
+    fill_cfg(&cfg, &w, pem, 1);
+    cfg.fault = fault_readback;
+    cfg.fault_ctx = &rb;
+    CHECK(pf_upd_apply(&cfg) == PF_UPA_READBACK);
+    CHECK(attempts_is(&w, 1));
+    CHECK(pf_upd_apply(&cfg) == PF_UPA_READBACK);
+    CHECK(attempts_is(&w, 2));
+    CHECK(w.env.flips == 0);
+    /* tree_hash skips the named directory. Slot b is the one written. */
+    CHECK(tree_hash(w.p1, "slot-b", before) == 0);
+    cfg.fault = NULL;
+    cfg.fault_ctx = NULL;
+    CHECK(restage(&w, sk, 8) == 0);
+    CHECK(pf_upd_apply(&cfg) == PF_UPA_OK);
+    expect_final(&w, 'b');
+    CHECK(tree_hash(w.p1, "slot-b", after) == 0);
+    CHECK(memcmp(before, after, 32) == 0);
+}
+
+static int sentinel_ok(const char *path) {
+    return file_is(path, "KEEP\n", 5);
+}
+
+static void test_apply_symlinks(const char *root, mbedtls_pk_context *sk, const char *pem) {
+    struct world w;
+    pf_upd_apply_cfg cfg;
+    char sent[512], path[512], real[512];
+    unsigned char full[32], after[32], env0[128];
+    size_t en = 0;
+    struct stat st;
+
+    CHECK(setup_world(&w, root, "sym-result", 'a', sk, 7, 1) == 0);
+    CHECK(join2(sent, sizeof sent, w.base, "sentinel") == 0);
+    CHECK(write_file(sent, "KEEP\n", 5) == 0);
+    CHECK(join2(path, sizeof path, w.update, "apply.result") == 0);
+    CHECK(symlink(sent, path) == 0);
+    w.sig[0] ^= 0x01;
+    CHECK(put_named(w.staged, "update-manifest.sig", w.sig, w.sig_n) == 0);
+    CHECK(tree_hash(w.p1, NULL, full) == 0);
+    fill_cfg(&cfg, &w, pem, 1);
+    CHECK(pf_upd_apply(&cfg) == PF_UPA_VERIFY);
+    CHECK(sentinel_ok(sent));
+    CHECK(lstat(path, &st) == 0 && S_ISLNK(st.st_mode));
+    CHECK(tree_hash(w.p1, NULL, after) == 0 && memcmp(full, after, 32) == 0);
+
+    CHECK(setup_world(&w, root, "sym-attempts", 'a', sk, 7, 1) == 0);
+    CHECK(join2(sent, sizeof sent, w.base, "sentinel") == 0);
+    CHECK(write_file(sent, "KEEP\n", 5) == 0);
+    CHECK(join2(path, sizeof path, w.update, "apply.attempts") == 0);
+    CHECK(symlink(sent, path) == 0);
+    CHECK(tree_hash(w.p1, NULL, full) == 0);
+    CHECK(read_file(w.env.path, env0, sizeof env0, &en) == 0);
+    fill_cfg(&cfg, &w, pem, 1);
+    CHECK(pf_upd_apply(&cfg) == PF_UPA_IO);
+    CHECK(sentinel_ok(sent));
+    CHECK(lstat(path, &st) == 0 && S_ISLNK(st.st_mode));
+    CHECK(tree_hash(w.p1, NULL, after) == 0 && memcmp(full, after, 32) == 0);
+    CHECK(env_unchanged(&w, env0, en));
+    CHECK(w.env.flips == 0);
+
+    CHECK(setup_world(&w, root, "sym-tmp", 'a', sk, 7, 1) == 0);
+    CHECK(join2(sent, sizeof sent, w.base, "sentinel") == 0);
+    CHECK(write_file(sent, "KEEP\n", 5) == 0);
+    CHECK(join2(path, sizeof path, w.update, ".apply.result.tmp") == 0);
+    CHECK(symlink(sent, path) == 0);
+    w.sig[0] ^= 0x01;
+    CHECK(put_named(w.staged, "update-manifest.sig", w.sig, w.sig_n) == 0);
+    fill_cfg(&cfg, &w, pem, 1);
+    CHECK(pf_upd_apply(&cfg) == PF_UPA_VERIFY);
+    CHECK(sentinel_ok(sent));
+    CHECK(lstat(path, &st) == 0 && S_ISLNK(st.st_mode));
+
+    CHECK(setup_world(&w, root, "sym-dir", 'a', sk, 7, 1) == 0);
+    CHECK(join2(real, sizeof real, w.base, "upd-real") == 0);
+    CHECK(rename(w.update, real) == 0);
+    CHECK(symlink(real, w.update) == 0);
+    CHECK(join2(sent, sizeof sent, real, "sentinel") == 0);
+    CHECK(write_file(sent, "KEEP\n", 5) == 0);
+    CHECK(tree_hash(w.p1, NULL, full) == 0);
+    CHECK(read_file(w.env.path, env0, sizeof env0, &en) == 0);
+    fill_cfg(&cfg, &w, pem, 1);
+    CHECK(pf_upd_apply(&cfg) == PF_UPA_IO);
+    CHECK(sentinel_ok(sent));
+    CHECK(join2(path, sizeof path, real, "apply.result") == 0);
+    CHECK(access(path, F_OK) != 0);
+    CHECK(join2(path, sizeof path, real, "apply.attempts") == 0);
+    CHECK(access(path, F_OK) != 0);
+    CHECK(tree_hash(w.p1, NULL, after) == 0 && memcmp(full, after, 32) == 0);
+    CHECK(env_unchanged(&w, env0, en));
+}
+
 static void test_readback(const char *root, mbedtls_pk_context *sk, const char *pem) {
     struct world w;
     pf_upd_apply_cfg cfg;
     struct rbf rb;
     char path[512];
     unsigned char active[32], after[32];
-    int i;
     CHECK(setup_world(&w, root, "rb", 'a', sk, 7, 1) == 0);
     CHECK(tree_hash(w.p1, "slot-b", active) == 0);
     snprintf(rb.path, sizeof rb.path, "%s/slot-b/zImage.new", w.p1);
@@ -844,21 +1021,18 @@ static void test_readback(const char *root, mbedtls_pk_context *sk, const char *
     cfg.fault_ctx = &rb;
     CHECK(pf_upd_apply(&cfg) == PF_UPA_READBACK);
     CHECK(w.env.flips == 0);
-    CHECK(snprintf(path, sizeof path, "%s/pending_build", w.update) < (int)sizeof path);
+    CHECK(snprintf(path, sizeof path, "%s/pending_build", w.floor) < (int)sizeof path);
     CHECK(access(path, F_OK) != 0);
     CHECK(tree_hash(w.p1, "slot-b", after) == 0 && memcmp(active, after, 32) == 0);
     CHECK(join2(path, sizeof path, w.update, "apply.attempts") == 0);
-    CHECK(file_is(path, "1\n", 2));
+    CHECK(attempts_is(&w, 1));
     CHECK(pf_upd_apply(&cfg) == PF_UPA_READBACK);
-    CHECK(file_is(path, "2\n", 2));
+    CHECK(attempts_is(&w, 2));
     CHECK(w.env.flips == 0);
     CHECK(pf_upd_apply(&cfg) == PF_UPA_ATTEMPTS);
     CHECK(access(w.staged, F_OK) != 0);
     CHECK(result_is(&w, "ATTEMPTS\n"));
     CHECK(w.env.flips == 0);
-    for (i = 0; i < 3; i++) {
-        (void)i;
-    }
 }
 
 void test_apply(int *n, int *fail) {
@@ -888,6 +1062,9 @@ void test_apply(int *n, int *fail) {
     test_refuse(root, &sk, &sk2, pem, pem2, place);
     test_space_and_cut(root, &sk, pem);
     test_readback(root, &sk, pem);
+    test_three_cycles(root, &sk, pem);
+    test_attempts_keyed(root, &sk, pem);
+    test_apply_symlinks(root, &sk, pem);
 out:
     if (have1) mbedtls_pk_free(&sk);
     if (have2) mbedtls_pk_free(&sk2);

@@ -177,6 +177,21 @@ sh_commit() {
     run_captured "$_name" "$work/tools/frame/tests/update-commit/run.sh"
 }
 
+sh_apply_prod() {
+    _name=$1
+    _old=$2
+    _new=$3
+    work=$(mktemp -d "${TMPDIR:-/tmp}/updmut.XXXXXX")
+    cp "$ROOT/tools/update/apply_main.c" "$work/apply_main.c"
+    apply_edit "$work/apply_main.c" "$_old" "$_new"
+    if cmp -s "$ROOT/tools/update/apply_main.c" "$work/apply_main.c"; then
+        echo "mutation $_name did not change apply_main.c" >&2
+        exit 1
+    fi
+    run_captured "$_name" "$ROOT/tests/update/test_apply_prod_flags.sh" \
+        env PF_APPLY_MAIN="$work/apply_main.c"
+}
+
 sh_boot() {
     _name=$1
     _old=$2
@@ -197,11 +212,7 @@ sh_boot() {
 
 printf '%s\n' 'mutation | failing test name(s) | result'
 
-sig_old=$(cat << 'EOF'
-    rc = mbedtls_pk_verify((mbedtls_pk_context *)&key->pk, MBEDTLS_MD_SHA256, hash, 32,
-                           (const unsigned char *)sig, sig_len);
-EOF
-)
+sig_old='    rc = mbedtls_ecdsa_verify(&grp, hash, 32, &Q, &r, &s);'
 c_one upd-sig-verify src/update/pubkey.c out/obj/test/src/update/pubkey.o \
     src/update 'update,update' "$sig_old" '    rc = 0;'
 
@@ -259,6 +270,79 @@ sh_commit health-commit 'upgrade_available 0' 'upgrade_available 1'
 sh_boot boot-slot-select '  setenv pf_try fallback' '  setenv pf_try ${upgrade_available}'
 sh_boot boot-rollback '    run altbootcmd' '    :'
 
+sh_commit attempts-reset-on-commit \
+    '    pf_update_clear_attempts "$UPDATE_DIR" commit' '    :'
+sh_commit attempts-reset-on-rollback \
+    '    pf_update_clear_attempts "$UPDATE_DIR" rollback' '    :'
+c_one attempts-keyed-by-manifest tools/update/apply.c out/obj/test/tools/update/apply.o \
+    tools/update 'apply,apply' \
+    '    if (!st.have_attempts_sha || memcmp(st.attempts_sha, man_sha, 32) != 0)
+        attempts = 0;
+    else
+        attempts = st.apply_attempts;' \
+    '    attempts = st.apply_attempts;'
+
+zone_old='    if (pf_zone_local(zone[0] ? zone : NULL, wall, &tm, &utc_label) != 0) {'
+zone_new='    if (gmtime_r(&wall, &tm) == NULL) {'
+c_one window-uses-zone src/update/service.c out/obj/test/src/update/service.o \
+    src/update 'svc,svc' "$zone_old" "$zone_new"
+c_one touch-blocks-install src/update/sched.c out/obj/test/src/update/sched.o \
+    src/update 'update,update' \
+    'in->ms_since_input >= (int64_t)PF_UPD_TOUCH_IDLE_MS' '1'
+
+sh_commit giveup-reboot '    "$SYNC"
+    "$REBOOT" -f' '    :'
+sh_commit giveup-bootcount-bound \
+    '    if [ "$_bc" -ge "$BOOTLIMIT" ]; then' '    if false; then'
+sh_commit notice-in-root-dir \
+    'NOTICE_DIR=/data/var/lib/pf1007' 'NOTICE_DIR=/data/update'
+
+c_one write-atomic-nofollow src/update/state.c out/obj/test/src/update/state.o \
+    src/update 'update,update' \
+    'O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644' \
+    'O_WRONLY | O_CREAT | O_CLOEXEC, 0644'
+c_one ack-clears-notice src/update/state.c out/obj/test/src/update/state.o \
+    src/update 'update,update' \
+    '    if (!in->rollback_notice && in->have_rollback_build) {' \
+    '    if (0) {'
+
+pin_old='        if (!ec || mbedtls_pk_get_type(&k->pk) != MBEDTLS_PK_ECKEY ||
+            mbedtls_ecp_keypair_get_group_id(ec) != MBEDTLS_ECP_DP_SECP256R1) {'
+c_one key-pin-p256 src/update/pubkey.c out/obj/test/src/update/pubkey.o \
+    src/update 'update,update' "$pin_old" '        if (!ec) {'
+
+key_old='    code = pf_upd_key_load(cfg->pubkey_path, &key);
+    if (code == PF_UPD_NOFILE) return PF_UPF_NOFILE;
+    if (code != PF_UPD_OK || !key || !pf_upd_key_usable(key)) {
+        pf_upd_key_free(key);
+        return PF_UPF_NOKEY;
+    }'
+c_one key-before-fetch src/update/fetch.c out/obj/test/src/update/fetch.o \
+    src/update 'svc,svc' "$key_old" ''
+
+c_one sig-reject-high-s src/update/pubkey.c out/obj/test/src/update/pubkey.o \
+    src/update 'update,update' \
+    '    if (mbedtls_mpi_cmp_mpi(&s, &half) > 0) goto done;' \
+    '    if (0) goto done;'
+c_one sig-reject-nonminimal-der src/update/pubkey.c out/obj/test/src/update/pubkey.o \
+    src/update 'update,update' \
+    '    if (p[0] < 0x80) return -1;' \
+    '    if (0) return -1;'
+c_one space-preflight src/update/fetch.c out/obj/test/src/update/fetch.o \
+    src/update 'svc,svc' \
+    '        if (freeb < need) return PF_UPF_SPACE;' \
+    '        if (0) return PF_UPF_SPACE;'
+
+prod_old='        if (strcmp(argv[i], "--pubkey") == 0 || strcmp(argv[i], "--floor") == 0 ||
+            strcmp(argv[i], "--p1") == 0 || strcmp(argv[i], "--staged") == 0 ||
+            strcmp(argv[i], "--build") == 0)
+            return PF_UPA_USAGE;'
+sh_apply_prod apply-prod-no-overrides "$prod_old" '        if (0) return PF_UPA_USAGE;'
+
+c_one build-ceiling src/update/manifest.c out/obj/test/src/update/manifest.o \
+    src/update 'update,update' '4294967294ull' '0xffffffffull'
+
+printf '%s\n' '30 mutations'
 if [ "$survived" -ne 0 ]; then
     exit 1
 fi

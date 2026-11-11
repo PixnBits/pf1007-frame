@@ -215,6 +215,7 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/update/test_boot_emmc.sh
 	./tests/update/test_static_no_blockwrite.sh
 	./tests/update/test_sign_sh.sh
+	./tests/update/test_apply_prod_flags.sh
 	DESIGN_DIR="$(DESIGN_DIR)" ./out/bin/pf1007-screens --match
 	./out/bin/pf1007-installer-screens
 	ASAN_OPTIONS=detect_stack_use_after_return=1:halt_on_error=1:detect_leaks=0 \
@@ -250,6 +251,7 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/fw/test_mkfat16.sh
 	./tests/fw/test_streamstat.sh
 	./tests/fw/test_image_modes.sh
+	./tests/check_no_repo_stubs.sh
 	./tests/installer/test_resume.sh
 	./tests/installer/test_errors.sh
 	./tests/installer/test_report_on_e01.sh
@@ -716,6 +718,12 @@ frame-dev: out/gen/placeholders.c out/gen/standin_10.c
 	sha256sum out/frame-dev/pf1007-ui
 
 frame-hook-check:
+	@if [ -e out/frame/pf1007-ui ]; then \
+		bytes=$$(stat -c %s out/frame/pf1007-ui); \
+		if [ "$$bytes" -lt 100000 ] || ! nm out/frame/pf1007-ui >/dev/null 2>&1; then \
+			rm -f out/frame/pf1007-ui; \
+		fi; \
+	fi
 	$(MAKE) frame
 	$(MAKE) frame-dev
 	./tests/check_frame_hook.sh

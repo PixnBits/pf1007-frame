@@ -161,7 +161,9 @@ static int parse_manifest(const char *s, size_t n, pf_upd_manifest *m) {
         } else if (state == W_BUILD) {
             uint64_t v = 0;
             if (take_key(line, len, "build", &val, &vn) != 0 ||
-                parse_u64(val, vn, &v, 0xffffffffull) != 0 || v < 1)
+                /* mutation-anchor: build-ceiling */
+                parse_u64(val, vn, &v, 4294967294ull) != 0 || v < 1)
+                /* mutation-anchor: build-ceiling-end */
                 return -1;
             m->build = (uint32_t)v;
             state = W_OPT;

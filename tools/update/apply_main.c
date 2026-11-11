@@ -2,15 +2,17 @@
 #define _GNU_SOURCE
 #endif
 /* pf1007-apply: offline writer for the inactive slot. No network.
-   Root only. A non-root uid returns 2 before argv is read and before
-   any file is opened. The only accepted arguments are separate tokens
-   (not --p1=dir):
+   Root only. The production binary (no PF_APPLY_TEST) rejects
+   --p1, --staged, --floor, --pubkey, and --build as usage before the
+   root check and before any file is opened. A host test build defines
+   PF_APPLY_TEST and then accepts those separate tokens (not --p1=dir):
      --p1 dir      default /run/pf-p1
      --staged dir  default /data/update/staged
      --floor dir   default /data/var/lib/pf1007
      --pubkey path default /usr/share/pf1007/update-pub.pem
      --build n     canonical decimal 0..4294967295; omitted reads
                    PF_BUILD_NUM from /etc/pf1007-build
+   A non-root uid returns 2 when no rejected flag was present.
    The slot is pf_slot= in /proc/cmdline. Anything else is usage.
    Exit codes match pf_upd_apply:
      0 OK
@@ -100,6 +102,16 @@ int main(int argc, char **argv) {
     char slot;
     int i;
 
+#ifndef PF_APPLY_TEST
+    /* mutation-anchor: apply-prod-no-overrides */
+    for (i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--pubkey") == 0 || strcmp(argv[i], "--floor") == 0 ||
+            strcmp(argv[i], "--p1") == 0 || strcmp(argv[i], "--staged") == 0 ||
+            strcmp(argv[i], "--build") == 0)
+            return PF_UPA_USAGE;
+    }
+    /* mutation-anchor: apply-prod-no-overrides-end */
+#endif
     if (geteuid() != 0) return PF_UPA_NOTROOT;
     for (i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--p1") == 0) {

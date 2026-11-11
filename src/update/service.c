@@ -12,6 +12,9 @@
 
 #include "config.h"
 #include "priv.h"
+#include "ui/zone.h"
+
+#include <time.h>
 
 #include <errno.h>
 #include <fcntl.h>
@@ -65,9 +68,19 @@ static int g_jitter_set;
 enum { HIST_MAX = 32 };
 static int g_hist[HIST_MAX];
 static int g_hist_n;
+static int g_input_age_set;
+static int64_t g_input_age;
 
 void pf_update_test_wait_hook(void (*fn)(int ms)) { g_wait_hook = fn; }
 void pf_update_test_idle_hook(int (*fn)(void)) { g_idle_hook = fn; }
+void pf_update_test_input_age(int64_t ms) {
+    if (ms < 0) {
+        g_input_age_set = 0;
+        return;
+    }
+    g_input_age = ms;
+    g_input_age_set = 1;
+}
 void pf_update_test_jitter(const unsigned char j[8]) {
     if (!j) {
         g_jitter_set = 0;
@@ -94,6 +107,66 @@ void pf_update_test_history_clear(void) {
 #endif
 
 __attribute__((weak)) int pf_app_update_idle(void) { return 1; }
+
+__attribute__((weak)) int64_t pf_app_ms_since_input(void) { return PF_UPD_TOUCH_IDLE_MS; }
+
+static int64_t ms_since_input(void) {
+#ifdef PF_TEST
+    if (g_input_age_set) return g_input_age;
+#endif
+    return pf_app_ms_since_input();
+}
+
+static int zone_token_ok(const char *s) {
+    size_t n = 0;
+    if (!s || !s[0] || s[0] == '/' || strstr(s, "..")) return 0;
+    for (; s[n]; n++) {
+        char c = s[n];
+        int ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+                 c == '_' || c == '+' || c == '/' || c == '-';
+        if (!ok || n >= 63) return 0;
+    }
+    return n > 0;
+}
+
+static void read_zone_token(char *dst, size_t n) {
+    char buf[256];
+    size_t got = 0;
+    char *p;
+    if (!dst || n < 2) return;
+    dst[0] = 0;
+    if (pf_config_read("time.txt", buf, sizeof buf - 1, &got) != 0 || got >= sizeof buf) return;
+    buf[got] = 0;
+    p = buf;
+    while (*p) {
+        char *nl = strchr(p, '\n');
+        size_t len;
+        if (nl) *nl = 0;
+        len = strlen(p);
+        if (len && p[len - 1] == '\r') p[len - 1] = 0;
+        if (strncmp(p, "zone=", 5) == 0 && zone_token_ok(p + 5)) snprintf(dst, n, "%s", p + 5);
+        if (!nl) break;
+        p = nl + 1;
+    }
+}
+
+/* Missing or unknown zone is UTC. pf_zone_local says so with utc_label. */
+static void local_hm(time_t wall, int *hour, int *min) {
+    char zone[64];
+    struct tm tm;
+    int utc_label = 1;
+    read_zone_token(zone, sizeof zone);
+    /* mutation-anchor: window-uses-zone */
+    if (pf_zone_local(zone[0] ? zone : NULL, wall, &tm, &utc_label) != 0) {
+        *hour = -1;
+        *min = -1;
+        return;
+    }
+    *hour = tm.tm_hour;
+    *min = tm.tm_min;
+    /* mutation-anchor: window-uses-zone-end */
+    (void)utc_label;
+}
 
 int pf_update_service_allowed(uid_t uid) { return uid != 0; }
 
@@ -307,6 +380,7 @@ static int failure_code(int code) {
     case PF_UPF_NOFILE:
     case PF_UPF_REJECTED:
     case PF_UPF_IO:
+    case PF_UPF_SPACE:
         return 1;
     default:
         return 0;
@@ -317,17 +391,10 @@ static void reschedule(pf_upd_state *st, int failed) {
     pf_upd_sched_in in;
     pf_upd_sched_out out;
     time_t wall = pf_clock_now();
-    struct tm tm;
     memset(&in, 0, sizeof in);
     in.now_mono_ms = pf_mono_ms();
     in.now_wall = (int64_t)wall;
-    if (localtime_r(&wall, &tm)) {
-        in.local_hour = tm.tm_hour;
-        in.local_min = tm.tm_min;
-    } else {
-        in.local_hour = -1;
-        in.local_min = -1;
-    }
+    local_hm(wall, &in.local_hour, &in.local_min);
     in.clock_trusted = pf_clock_trusted();
     in.link_up = pf_net_link_up();
     in.ui_idle = 1;
@@ -363,18 +430,12 @@ static void reschedule(pf_upd_state *st, int failed) {
 
 static void fill_sched(pf_upd_sched_in *in, const pf_upd_state *st, const pf_upd_settings *set) {
     time_t wall = pf_clock_now();
-    struct tm tm;
     int tap = __atomic_load_n(&g_tap, __ATOMIC_ACQUIRE);
     memset(in, 0, sizeof *in);
     in->now_mono_ms = pf_mono_ms();
     in->now_wall = (int64_t)wall;
-    if (localtime_r(&wall, &tm)) {
-        in->local_hour = tm.tm_hour;
-        in->local_min = tm.tm_min;
-    } else {
-        in->local_hour = -1;
-        in->local_min = -1;
-    }
+    local_hm(wall, &in->local_hour, &in->local_min);
+    in->ms_since_input = ms_since_input();
     in->clock_trusted = pf_clock_trusted();
     in->link_up = pf_net_link_up();
     in->sync_busy = pf_synology_pass_busy() || pf_netjob_busy();

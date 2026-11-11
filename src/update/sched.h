@@ -20,7 +20,9 @@ enum {
     PF_UPD_DAY_JITTER_MS = 3600000,
     PF_UPD_BACKOFF_15M_MS = 900000,
     PF_UPD_BACKOFF_1H_MS = 3600000,
-    PF_UPD_BACKOFF_6H_MS = 21600000
+    PF_UPD_BACKOFF_6H_MS = 21600000,
+    /* Automatic install waits until the UI has been quiet this long. */
+    PF_UPD_TOUCH_IDLE_MS = 600000
 };
 
 typedef enum {
@@ -57,6 +59,9 @@ typedef struct {
     int link_up;
     int sync_busy;
     int ui_idle;
+    /* Monotonic milliseconds since the last touch or key. A recent touch
+       keeps an automatic install at OFFER_ONLY. A tap is not gated by this. */
+    int64_t ms_since_input;
     int check_now; /* bypasses the timer only */
     int tap;
     int need_download;

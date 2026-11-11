@@ -10,6 +10,9 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "mbedtls/bignum.h"
+#include "mbedtls/ecdsa.h"
+#include "mbedtls/ecp.h"
 #include "mbedtls/md.h"
 #include "mbedtls/pk.h"
 #include "mbedtls/platform_util.h"
@@ -83,9 +86,57 @@ int pf_upd_key_load(const char *path, pf_upd_key **out) {
         return PF_UPD_NOKEY;
     }
     mbedtls_platform_zeroize(buf, sizeof buf);
+    {
+        mbedtls_ecp_keypair *ec = mbedtls_pk_ec(k->pk);
+        /* mutation-anchor: key-pin-p256 */
+        if (!ec || mbedtls_pk_get_type(&k->pk) != MBEDTLS_PK_ECKEY ||
+            mbedtls_ecp_keypair_get_group_id(ec) != MBEDTLS_ECP_DP_SECP256R1) {
+            /* mutation-anchor: key-pin-p256-end */
+            mbedtls_pk_free(&k->pk);
+            free(k);
+            return PF_UPD_NOKEY;
+        }
+    }
     k->usable = 1;
     *out = k;
     return PF_UPD_OK;
+}
+
+/* Strict DER length. Short form only when the value fits in one byte.
+   0x81 <n> with n < 128 is the non-minimal BER form and is refused. */
+static int der_len(const unsigned char **pp, const unsigned char *end, size_t *out) {
+    const unsigned char *p = *pp;
+    unsigned char b;
+    if (p >= end) return -1;
+    b = *p++;
+    if (b == 0x80) return -1;
+    if (b < 0x80) {
+        *out = b;
+        *pp = p;
+        return 0;
+    }
+    if (b != 0x81 || p >= end) return -1;
+    /* mutation-anchor: sig-reject-nonminimal-der */
+    if (p[0] < 0x80) return -1;
+    /* mutation-anchor: sig-reject-nonminimal-der-end */
+    *out = p[0];
+    *pp = p + 1;
+    return 0;
+}
+
+static int der_mpi(const unsigned char **pp, const unsigned char *end, mbedtls_mpi *x) {
+    const unsigned char *p;
+    size_t len = 0;
+    if (*pp >= end || **pp != 0x02) return -1;
+    (*pp)++;
+    if (der_len(pp, end, &len) != 0) return -1;
+    p = *pp;
+    if (len < 1 || p + len > end) return -1;
+    if ((p[0] & 0x80) != 0) return -1;
+    if (p[0] == 0x00 && (len == 1 || (p[1] & 0x80) == 0)) return -1;
+    if (mbedtls_mpi_read_binary(x, p, len) != 0) return -1;
+    *pp = p + len;
+    return 0;
 }
 
 int pf_upd_key_usable(const pf_upd_key *k) {
@@ -104,12 +155,44 @@ void pf_upd_key_free(pf_upd_key *k) {
 
 int pf_upd_sig_ok(const pf_upd_key *key, const unsigned char hash[32], const void *sig,
                   size_t sig_len) {
+    mbedtls_ecp_keypair *ec;
+    mbedtls_ecp_group grp;
+    mbedtls_ecp_point Q;
+    mbedtls_mpi r, s, half;
+    const unsigned char *p, *end;
+    size_t seq_len = 0;
     int rc = -1;
+    int ok = 0;
     if (!pf_upd_key_usable(key) || !hash || !sig || sig_len == 0 || sig_len > PF_UPD_SIG_MAX)
         return 0;
+    ec = mbedtls_pk_ec(*(mbedtls_pk_context *)&key->pk);
+    if (!ec) return 0;
+    p = (const unsigned char *)sig;
+    end = p + sig_len;
+    if (*p++ != 0x30) return 0;
+    if (der_len(&p, end, &seq_len) != 0 || p + seq_len != end) return 0;
+    mbedtls_ecp_group_init(&grp);
+    mbedtls_ecp_point_init(&Q);
+    mbedtls_mpi_init(&r);
+    mbedtls_mpi_init(&s);
+    mbedtls_mpi_init(&half);
+    if (der_mpi(&p, end, &r) != 0 || der_mpi(&p, end, &s) != 0 || p != end) goto done;
+    if (mbedtls_ecp_export(ec, &grp, NULL, &Q) != 0) goto done;
+    if (mbedtls_mpi_cmp_int(&r, 1) < 0 || mbedtls_mpi_cmp_int(&s, 1) < 0) goto done;
+    if (mbedtls_mpi_cmp_mpi(&r, &grp.N) >= 0 || mbedtls_mpi_cmp_mpi(&s, &grp.N) >= 0) goto done;
+    if (mbedtls_mpi_copy(&half, &grp.N) != 0 || mbedtls_mpi_shift_r(&half, 1) != 0) goto done;
+    /* mutation-anchor: sig-reject-high-s */
+    if (mbedtls_mpi_cmp_mpi(&s, &half) > 0) goto done;
+    /* mutation-anchor: sig-reject-high-s-end */
     /* mutation-anchor: upd-sig-verify */
-    rc = mbedtls_pk_verify((mbedtls_pk_context *)&key->pk, MBEDTLS_MD_SHA256, hash, 32,
-                           (const unsigned char *)sig, sig_len);
+    rc = mbedtls_ecdsa_verify(&grp, hash, 32, &Q, &r, &s);
     /* mutation-anchor: upd-sig-verify-end */
-    return rc == 0;
+    ok = (rc == 0);
+done:
+    mbedtls_ecp_group_free(&grp);
+    mbedtls_ecp_point_free(&Q);
+    mbedtls_mpi_free(&r);
+    mbedtls_mpi_free(&s);
+    mbedtls_mpi_free(&half);
+    return ok;
 }

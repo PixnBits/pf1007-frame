@@ -30,8 +30,8 @@ typedef struct {
     const char *p1_dir;
     const char *staged_dir;
     const char *floor_dir;
-    /* Full path of the new build number. NULL writes pending_build next
-       to staged/. Step 9 removes staging and leaves this file. */
+    /* Full path of the new build number. NULL writes pending_build in
+       floor_dir. Step 9 removes staging and leaves this file. */
     const char *pending_path;
     const char *pubkey_path;
     const char *build_file;

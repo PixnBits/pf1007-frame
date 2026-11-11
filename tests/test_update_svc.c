@@ -25,6 +25,7 @@
 #include "mbedtls/md.h"
 #include "mbedtls/pk.h"
 #include "mbedtls/sha256.h"
+#include "tests/upd_low_s.h"
 
 static int *g_n;
 static int *g_fail;
@@ -130,8 +131,11 @@ static int sha_buf(const void *p, size_t n, unsigned char out[32]) {
 static int sign_bytes(mbedtls_pk_context *sk, const void *msg, size_t n, unsigned char *sig,
                       size_t *sig_len) {
     unsigned char hash[32];
+    int rc;
     if (sha_buf(msg, n, hash) != 0) return -1;
-    return mbedtls_pk_sign(sk, MBEDTLS_MD_SHA256, hash, 32, sig, 128, sig_len, rng_cb, NULL);
+    rc = mbedtls_pk_sign(sk, MBEDTLS_MD_SHA256, hash, 32, sig, 128, sig_len, rng_cb, NULL);
+    if (rc != 0) return rc;
+    return pf_test_low_s(sk, sig, sig_len);
 }
 
 static int write_pem(mbedtls_pk_context *pk, const char *path) {
@@ -330,6 +334,12 @@ static int rejected_absent(const char *dir) {
 
 static int idle_yes(void) { return 1; }
 
+static int tiny_free(const char *path, uint64_t *free_bytes) {
+    (void)path;
+    *free_bytes = 100;
+    return 0;
+}
+
 enum { W_UNSUP = 1, W_DIS, W_TAP, W_INST, W_ROLL, W_NOW, W_GOOD };
 
 static struct {
@@ -483,6 +493,7 @@ void test_update_svc(int *n, int *fail) {
     pf_clock_test_hooks(hook_now, hook_set);
     pf_clock_test_set_trusted(0);
     pf_update_test_idle_hook(idle_yes);
+    pf_update_test_input_age(PF_UPD_TOUCH_IDLE_MS);
     test_netjob_and_cancel();
     if (pf_tmp_template(root, sizeof root, "pf1007-upd-XXXXXX") != 0 || !mkdtemp(root)) {
         CHECK(0);
@@ -661,7 +672,27 @@ void test_update_svc(int *n, int *fail) {
         CHECK(pf_upd_fetch(&fc, &fr) == PF_UPF_NOKEY);
         CHECK(rejected_absent(dir));
         pf_mock_copy_stats(mock, &st);
+        CHECK(st.accepts == 0 && st.hit_rel == 0 && st.hit_rel_body == 0);
+    }
+
+    {
+        char dir[512], buildp[512], path[512];
+        pf_upd_fetch_cfg fc;
+        pf_upd_fetch_result fr;
+        pf_mock_stats st;
+        one_case_dir(root, "space", dir, sizeof dir);
+        snprintf(buildp, sizeof buildp, "%s/build", dir);
+        write_build(buildp, 1);
+        arm_direct(mock, &rel, 200, 1, 1, -1, 0);
+        pf_mock_reset_stats(mock);
+        pf_update_test_space_free(tiny_free);
+        fill_fetch(&fc, mock, resolv, dir, floor, pub, buildp);
+        CHECK(pf_upd_fetch(&fc, &fr) == PF_UPF_SPACE);
+        pf_update_test_space_free(NULL);
+        pf_mock_copy_stats(mock, &st);
         CHECK(st.hit_rel_body == 2);
+        snprintf(path, sizeof path, "%s/staged/zImage", dir);
+        CHECK(access(path, F_OK) != 0);
     }
 
     {
@@ -923,12 +954,119 @@ void test_update_svc(int *n, int *fail) {
             CHECK(access(path, F_OK) == 0);
         }
 
+        /* A touch inside the idle gap offers the bundle and does not install. */
+        snprintf(up, sizeof up, "%s/touch1", root);
+        snprintf(fl, sizeof fl, "%s/touch1floor", root);
+        CHECK(ensure_dir(up) == 0 && ensure_dir(fl) == 0);
+        {
+            char staged[512], path[512];
+            snprintf(staged, sizeof staged, "%s/staged", up);
+            CHECK(ensure_dir(staged) == 0);
+            snprintf(path, sizeof path, "%s/READY", staged);
+            CHECK(write_file(path, "1\n", 2) == 0);
+            snprintf(path, sizeof path, "%s/update-manifest.txt", staged);
+            CHECK(write_file(path, rel.man, rel.man_n) == 0);
+        }
+        pf_update_test_input_age(60000);
+        memset(&gw, 0, sizeof gw);
+        gw.mode = W_INST;
+        sc.update_dir = up;
+        sc.floor_dir = fl;
+        sc.install_reboot = on_reboot;
+        sc.install_ctx = &gw.installs;
+        pf_update_test_history_clear();
+        pf_update_service_start_cfg(cfgdir, &sc);
+        CHECK(wait_svc() == 1);
+        CHECK(gw.installs == 0);
+        CHECK(gw.st0 == PF_UPD_ST_READY);
+
+        snprintf(up, sizeof up, "%s/touch11", root);
+        snprintf(fl, sizeof fl, "%s/touch11floor", root);
+        CHECK(ensure_dir(up) == 0 && ensure_dir(fl) == 0);
+        {
+            char staged[512], path[512];
+            snprintf(staged, sizeof staged, "%s/staged", up);
+            CHECK(ensure_dir(staged) == 0);
+            snprintf(path, sizeof path, "%s/READY", staged);
+            CHECK(write_file(path, "1\n", 2) == 0);
+            snprintf(path, sizeof path, "%s/update-manifest.txt", staged);
+            CHECK(write_file(path, rel.man, rel.man_n) == 0);
+        }
+        pf_update_test_input_age(11 * 60 * 1000);
+        memset(&gw, 0, sizeof gw);
+        gw.mode = W_INST;
+        sc.update_dir = up;
+        sc.floor_dir = fl;
+        pf_update_test_history_clear();
+        pf_update_service_start_cfg(cfgdir, &sc);
+        CHECK(wait_svc() == 1);
+        CHECK(gw.installs == 1);
+        CHECK(gw.st0 == PF_UPD_ST_INSTALLING);
+        pf_update_test_input_age(PF_UPD_TOUCH_IDLE_MS);
+
+        /* America/Phoenix is UTC-7 with no DST. 09:30 UTC is 02:30 there. */
+        {
+            char zonep[512];
+            snprintf(zonep, sizeof zonep, "%s/time.txt", cfgdir);
+            CHECK(write_file(zonep, "zone=America/Phoenix\n", 21) == 0);
+            g_now = (time_t)(((long long)PF_SOURCE_DATE_EPOCH / 86400 + 2) * 86400 + 9 * 3600 + 1800);
+        }
+        snprintf(up, sizeof up, "%s/phx-in", root);
+        snprintf(fl, sizeof fl, "%s/phx-in-floor", root);
+        CHECK(ensure_dir(up) == 0 && ensure_dir(fl) == 0);
+        {
+            char staged[512], path[512];
+            snprintf(staged, sizeof staged, "%s/staged", up);
+            CHECK(ensure_dir(staged) == 0);
+            snprintf(path, sizeof path, "%s/READY", staged);
+            CHECK(write_file(path, "1\n", 2) == 0);
+            snprintf(path, sizeof path, "%s/update-manifest.txt", staged);
+            CHECK(write_file(path, rel.man, rel.man_n) == 0);
+        }
+        memset(&gw, 0, sizeof gw);
+        gw.mode = W_INST;
+        sc.update_dir = up;
+        sc.floor_dir = fl;
+        pf_update_test_history_clear();
+        pf_update_service_start_cfg(cfgdir, &sc);
+        CHECK(wait_svc() == 1);
+        CHECK(gw.installs == 1);
+        CHECK(gw.st0 == PF_UPD_ST_INSTALLING);
+
+        g_now = (time_t)(((long long)PF_SOURCE_DATE_EPOCH / 86400 + 2) * 86400 + 2 * 3600 + 1800);
+        snprintf(up, sizeof up, "%s/phx-out", root);
+        snprintf(fl, sizeof fl, "%s/phx-out-floor", root);
+        CHECK(ensure_dir(up) == 0 && ensure_dir(fl) == 0);
+        {
+            char staged[512], path[512];
+            snprintf(staged, sizeof staged, "%s/staged", up);
+            CHECK(ensure_dir(staged) == 0);
+            snprintf(path, sizeof path, "%s/READY", staged);
+            CHECK(write_file(path, "1\n", 2) == 0);
+            snprintf(path, sizeof path, "%s/update-manifest.txt", staged);
+            CHECK(write_file(path, rel.man, rel.man_n) == 0);
+        }
+        memset(&gw, 0, sizeof gw);
+        gw.mode = W_INST;
+        sc.update_dir = up;
+        sc.floor_dir = fl;
+        pf_update_test_history_clear();
+        pf_update_service_start_cfg(cfgdir, &sc);
+        CHECK(wait_svc() == 1);
+        CHECK(gw.installs == 0);
+        CHECK(gw.st0 == PF_UPD_ST_READY);
+        {
+            char zonep[512];
+            snprintf(zonep, sizeof zonep, "%s/time.txt", cfgdir);
+            CHECK(unlink(zonep) == 0);
+        }
+
         snprintf(up, sizeof up, "%s/roll", root);
         snprintf(fl, sizeof fl, "%s/rollfloor", root);
         CHECK(ensure_dir(up) == 0 && ensure_dir(fl) == 0);
         {
             char path[512];
-            snprintf(path, sizeof path, "%s/rollback_notice", up);
+            snprintf(path, sizeof path, "%s/rollback_notice", fl);
             CHECK(write_file(path, "1\n", 2) == 0);
         }
         memset(&gw, 0, sizeof gw);
@@ -1019,6 +1157,8 @@ out:
     if (have2) mbedtls_pk_free(&sk2);
     pf_update_test_wait_hook(NULL);
     pf_update_test_idle_hook(NULL);
+    pf_update_test_input_age(-1);
+    pf_update_test_space_free(NULL);
     pf_update_test_jitter(NULL);
     pf_ca_test_hook(NULL, NULL, 0);
     pf_net_test_paths(NULL, NULL);

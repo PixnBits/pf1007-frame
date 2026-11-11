@@ -13,9 +13,11 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 
 #include "mbedtls/sha256.h"
@@ -33,6 +35,24 @@ static const char *k_names[3] = {
     "sun8i-a33-pf1007-emmc.dtb",
     "uInitrd"
 };
+
+enum { PF_UPF_SPACE_SLACK = 8 * 1024 * 1024 };
+
+#ifdef PF_TEST
+static int (*g_space_free)(const char *path, uint64_t *free_bytes);
+void pf_update_test_space_free(int (*fn)(const char *path, uint64_t *free_bytes)) { g_space_free = fn; }
+#endif
+
+static int dir_free_bytes(const char *dir, uint64_t *out) {
+    struct statvfs sv;
+#ifdef PF_TEST
+    if (g_space_free) return g_space_free(dir, out);
+#endif
+    if (statvfs(dir, &sv) != 0 || sv.f_frsize == 0) return -1;
+    if ((uint64_t)sv.f_bavail > UINT64_MAX / (uint64_t)sv.f_frsize) return -1;
+    *out = (uint64_t)sv.f_bavail * (uint64_t)sv.f_frsize;
+    return 0;
+}
 
 static int join2(char *dst, size_t n, const char *a, const char *b) {
     int k;
@@ -396,34 +416,68 @@ static int fetch_locked(const pf_upd_fetch_cfg *cfg, pf_upd_fetch_result *out) {
     paths.build_file = cfg->build_file;
     if (pf_upd_state_load(&paths, &st) != 0) return PF_UPF_IO;
 
+    /* mutation-anchor: key-before-fetch */
+    code = pf_upd_key_load(cfg->pubkey_path, &key);
+    if (code == PF_UPD_NOFILE) return PF_UPF_NOFILE;
+    if (code != PF_UPD_OK || !key || !pf_upd_key_usable(key)) {
+        pf_upd_key_free(key);
+        return PF_UPF_NOKEY;
+    }
+    /* mutation-anchor: key-before-fetch-end */
+
     if (cfg->phase) cfg->phase(PF_UPF_PHASE_CHECK, cfg->phase_ctx);
-    if (cfg->cancel && cfg->cancel()) return PF_UPF_CANCEL;
+    if (cfg->cancel && cfg->cancel()) {
+        pf_upd_key_free(key);
+        return PF_UPF_CANCEL;
+    }
     if (snprintf(url, sizeof url, "/%s/releases/latest/download/update-manifest.txt", repo) < 0 ||
-        strlen(url) >= sizeof url)
+        strlen(url) >= sizeof url) {
+        pf_upd_key_free(key);
         return PF_UPF_IO;
+    }
     code = https_get(cfg, host, hosts, url, 0, NULL, (char *)man_buf, sizeof man_buf,
                      PF_UPD_MANIFEST_MAX, &resp);
-    if (code != PF_UPF_OK) return code;
+    if (code != PF_UPF_OK) {
+        pf_upd_key_free(key);
+        return code;
+    }
     man_n = resp.body_len;
-    if (man_n == 0 || man_n > PF_UPD_MANIFEST_MAX) return PF_UPF_HTTP;
-    if (sha256_buf(man_buf, man_n, sha) != 0) return PF_UPF_IO;
+    if (man_n == 0 || man_n > PF_UPD_MANIFEST_MAX) {
+        pf_upd_key_free(key);
+        return PF_UPF_HTTP;
+    }
+    if (sha256_buf(man_buf, man_n, sha) != 0) {
+        pf_upd_key_free(key);
+        return PF_UPF_IO;
+    }
     memcpy(out->manifest_sha, sha, 32);
     out->have_sha = 1;
     hex32(sha, got_hex);
-    if (st.rejected_hex[0] && strcmp(st.rejected_hex, got_hex) == 0) return PF_UPF_REJECTED;
+    if (st.rejected_hex[0] && strcmp(st.rejected_hex, got_hex) == 0) {
+        pf_upd_key_free(key);
+        return PF_UPF_REJECTED;
+    }
 
-    if (cfg->cancel && cfg->cancel()) return PF_UPF_CANCEL;
-    if (snprintf(url, sizeof url, "/%s/releases/latest/download/update-manifest.sig", repo) < 0)
+    if (cfg->cancel && cfg->cancel()) {
+        pf_upd_key_free(key);
+        return PF_UPF_CANCEL;
+    }
+    if (snprintf(url, sizeof url, "/%s/releases/latest/download/update-manifest.sig", repo) < 0) {
+        pf_upd_key_free(key);
         return PF_UPF_IO;
+    }
     code = https_get(cfg, host, hosts, url, 0, NULL, (char *)sig_buf, sizeof sig_buf, PF_UPD_SIG_MAX,
                      &resp);
-    if (code != PF_UPF_OK) return code;
+    if (code != PF_UPF_OK) {
+        pf_upd_key_free(key);
+        return code;
+    }
     sig_n = resp.body_len;
-    if (sig_n == 0 || sig_n > PF_UPD_SIG_MAX) return PF_UPF_HTTP;
+    if (sig_n == 0 || sig_n > PF_UPD_SIG_MAX) {
+        pf_upd_key_free(key);
+        return PF_UPF_HTTP;
+    }
 
-    code = pf_upd_key_load(cfg->pubkey_path, &key);
-    if (code == PF_UPD_NOFILE) return PF_UPF_NOFILE;
-    if (code != PF_UPD_OK || !key) return PF_UPF_NOKEY;
     if (!pf_upd_key_usable(key)) {
         pf_upd_key_free(key);
         return PF_UPF_NOKEY;
@@ -447,6 +501,18 @@ static int fetch_locked(const pf_upd_fetch_cfg *cfg, pf_upd_fetch_result *out) {
     if (!token_ok(man.tag, 33)) return PF_UPF_TAG;
 
     if (cfg->phase) cfg->phase(PF_UPF_PHASE_DOWNLOAD, cfg->phase_ctx);
+    {
+        uint64_t need = (uint64_t)PF_UPF_SPACE_SLACK;
+        uint64_t freeb = 0;
+        for (i = 0; i < 3; i++) {
+            if (need + man.file[i].size < need) return PF_UPF_SPACE;
+            need += man.file[i].size;
+        }
+        /* mutation-anchor: space-preflight */
+        if (dir_free_bytes(cfg->update_dir, &freeb) != 0) return PF_UPF_IO;
+        if (freeb < need) return PF_UPF_SPACE;
+        /* mutation-anchor: space-preflight-end */
+    }
     for (i = 0; i < 3; i++) {
         FILE *fp = NULL;
         unsigned char dig[32];
@@ -565,6 +631,7 @@ const char *pf_upd_fetch_str(int code) {
     case PF_UPF_REJECTED: return "REJECTED";
     case PF_UPF_IO: return "IO";
     case PF_UPF_CANCEL: return "CANCEL";
+    case PF_UPF_SPACE: return "SPACE";
     default: return "HTTP";
     }
 }

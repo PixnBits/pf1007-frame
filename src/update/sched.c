@@ -1,4 +1,5 @@
-#include "sched.h"
+/* Rooted so a copied translation unit does not pick up the C library header. */
+#include "src/update/sched.h"
 
 #include <stdint.h>
 #include <string.h>
@@ -87,7 +88,10 @@ void pf_upd_sched(const pf_upd_sched_in *in, pf_upd_sched_out *out) {
     if (!in->settings.check_on) return;
 
     if (in->state.staged_ready && in->ui_idle && in->clock_trusted) {
-        if (!in->settings.tap_only && in_window(in, load_u32(j + 4))) {
+        if (!in->settings.tap_only && in_window(in, load_u32(j + 4)) &&
+            /* mutation-anchor: touch-blocks-install */
+            in->ms_since_input >= (int64_t)PF_UPD_TOUCH_IDLE_MS) {
+            /* mutation-anchor: touch-blocks-install-end */
             out->action = PF_UPD_INSTALL_NOW;
             out->wait_ms = 0;
             return;

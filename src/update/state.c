@@ -39,15 +39,6 @@ static int join2(char *dst, size_t n, const char *dir, const char *name) {
     return 0;
 }
 
-static int fsync_dir(const char *dir) {
-    int d = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    int rc;
-    if (d < 0) return -1;
-    rc = fsync(d);
-    close(d);
-    return rc == 0 ? 0 : -1;
-}
-
 static int read_reg(const char *path, unsigned char *buf, size_t cap, size_t *n, int *missing) {
     struct stat st;
     size_t got = 0;
@@ -163,6 +154,95 @@ static int load_marker(const char *path, int *present, size_t cap) {
     return 0;
 }
 
+static int hex_nibble(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    return -1;
+}
+
+static int parse_hex32(const char *s, unsigned char out[32]) {
+    size_t i;
+    for (i = 0; i < 32; i++) {
+        int hi = hex_nibble(s[i * 2]);
+        int lo = hex_nibble(s[i * 2 + 1]);
+        if (hi < 0 || lo < 0) return -1;
+        out[i] = (unsigned char)((hi << 4) | lo);
+    }
+    return 0;
+}
+
+static void hex32(const unsigned char dig[32], char out[65]) {
+    static const char *hexd = "0123456789abcdef";
+    size_t i;
+    for (i = 0; i < 32; i++) {
+        out[i * 2] = hexd[dig[i] >> 4];
+        out[i * 2 + 1] = hexd[dig[i] & 0x0f];
+    }
+    out[64] = 0;
+}
+
+/* 0 missing, 1 canonical build, 2 present but not a build, -1 hard I/O.
+   Oversize and non-canonical text are 2 so a bad notice does not wedge load. */
+static int load_canon_u32(const char *path, uint32_t *out) {
+    unsigned char buf[32];
+    size_t n = 0;
+    int missing = 0;
+    const char *as;
+    size_t an;
+    uint64_t v = 0;
+    struct stat st;
+    int fd;
+    *out = 0;
+    fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) {
+        if (errno == ENOENT || errno == ELOOP) return 0;
+        return -1;
+    }
+    if (fstat(fd, &st) != 0) {
+        close(fd);
+        return -1;
+    }
+    if (!S_ISREG(st.st_mode) || st.st_size < 0 || st.st_size > 16) {
+        close(fd);
+        return 2;
+    }
+    close(fd);
+    if (read_reg(path, buf, sizeof buf - 1, &n, &missing) != 0) return 2;
+    if (missing) return 0;
+    if (one_line(buf, n, &as, &an) != 0 || parse_u64(as, an, &v, 0xffffffffull) != 0) return 2;
+    *out = (uint32_t)v;
+    return 1;
+}
+
+/* Old one-number files count as 0 for an unknown hash. */
+static int load_attempts(const char *path, int *count, unsigned char sha[32], int *have) {
+    unsigned char buf[96];
+    size_t n = 0, i;
+    int missing = 0;
+    const char *as;
+    size_t an;
+    uint64_t v = 0;
+    *count = 0;
+    *have = 0;
+    memset(sha, 0, 32);
+    if (read_reg(path, buf, sizeof buf - 1, &n, &missing) != 0) return -1;
+    if (missing) return 0;
+    if (one_line(buf, n, &as, &an) != 0) return -1;
+    for (i = 0; i < an; i++) {
+        if (as[i] == ' ') break;
+    }
+    if (i == an) {
+        if (parse_u64(as, an, &v, PF_UPD_COUNT_MAX) != 0) return -1;
+        return 0;
+    }
+    if (parse_u64(as, i, &v, PF_UPD_COUNT_MAX) != 0) return -1;
+    if (an != i + 1 + 64 || !hex_ok(as + i + 1, 64)) return -1;
+    if (parse_hex32(as + i + 1, sha) != 0) return -1;
+    *count = (int)v;
+    *have = 1;
+    return 0;
+}
+
 static int load_manifest_sha(const char *path, unsigned char dig[32], int *have) {
     unsigned char buf[PF_UPD_MANIFEST_CAP];
     size_t n = 0;
@@ -224,14 +304,25 @@ int pf_upd_state_load(const pf_upd_state_paths *p, pf_upd_state *out) {
     tmp.fail_count = (int)a;
     tmp.next_check_mono = (int64_t)b;
     if (join2(path, sizeof path, p->update_dir, "apply.attempts") != 0) return -1;
-    a = 0;
-    if (load_u64_file(path, 0, &a, NULL, PF_UPD_COUNT_MAX, 0) != 0) return -1;
-    tmp.apply_attempts = (int)a;
+    if (load_attempts(path, &tmp.apply_attempts, tmp.attempts_sha, &tmp.have_attempts_sha) != 0)
+        return -1;
     if (join2(path, sizeof path, p->update_dir, "rejected") != 0) return -1;
     if (load_rejected(path, tmp.rejected_hex) != 0) return -1;
-    if (join2(path, sizeof path, p->update_dir, "rollback_notice") != 0) return -1;
-    if (load_marker(path, &present, 64) != 0) return -1;
-    tmp.rollback_notice = present;
+    {
+        uint32_t notice = 0, ack = 0;
+        int nr, ar;
+        if (join2(path, sizeof path, p->floor_dir, "rollback_notice") != 0) return -1;
+        nr = load_canon_u32(path, &notice);
+        if (nr < 0) return -1;
+        if (join2(path, sizeof path, p->update_dir, "rollback_ack") != 0) return -1;
+        ar = load_canon_u32(path, &ack);
+        if (ar < 0) return -1;
+        if (nr == 1) {
+            tmp.have_rollback_build = 1;
+            tmp.rollback_build = notice;
+            tmp.rollback_notice = !(ar == 1 && ack == notice);
+        }
+    }
     if (join2(path, sizeof path, p->floor_dir, "update.floor") != 0) return -1;
     a = 0;
     if (load_u64_file(path, 0, &a, NULL, 0xffffffffull, 0) != 0) return -1;
@@ -255,28 +346,55 @@ int pf_upd_state_load(const pf_upd_state_paths *p, pf_upd_state *out) {
     return 0;
 }
 
-static int seq_tmp;
-
-static int write_atomic(const char *dir, const char *name, const void *data, size_t n) {
-    char final[PF_UPD_PATH_MAX];
-    char tmp[PF_UPD_PATH_MAX];
-    char leaf[64];
+int pf_upd_write_atomic(const char *dir, const char *name, const void *data, size_t n) {
+    char leaf[80];
     struct stat st;
-    int fd = -1;
+    int dfd = -1, fd = -1, tries;
     size_t off = 0;
-    if (join2(final, sizeof final, dir, name) != 0) return -1;
-    if (lstat(final, &st) == 0) {
-        if (!S_ISREG(st.st_mode)) return -1;
+    int kn;
+    if (!dir || !dir[0] || !name || !name[0] || strchr(name, '/') || (n > 0 && !data)) return -1;
+    kn = snprintf(leaf, sizeof leaf, ".%s.tmp", name);
+    if (kn < 0 || (size_t)kn >= sizeof leaf) return -1;
+    dfd = open(dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dfd < 0) return -1;
+    if (fstatat(dfd, name, &st, AT_SYMLINK_NOFOLLOW) == 0) {
+        if (!S_ISREG(st.st_mode)) {
+            close(dfd);
+            return -1;
+        }
     } else if (errno != ENOENT) {
+        close(dfd);
         return -1;
     }
-    snprintf(leaf, sizeof leaf, ".pfupd-%d-%d.tmp", (int)getpid(), ++seq_tmp);
-    if (join2(tmp, sizeof tmp, dir, leaf) != 0) return -1;
-    fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
-    if (fd < 0) return -1;
+    for (tries = 0; tries < 2; tries++) {
+        /* mutation-anchor: write-atomic-nofollow */
+        fd = openat(dfd, leaf, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
+        /* mutation-anchor: write-atomic-nofollow-end */
+        if (fd >= 0) break;
+        if (errno != EEXIST) {
+            close(dfd);
+            return -1;
+        }
+        /* A regular leftover may be replaced once. A symlink fails closed.
+           That check runs only after EEXIST, so dropping O_EXCL|O_NOFOLLOW
+           follows the temp symlink instead of landing here. */
+        if (fstatat(dfd, leaf, &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISREG(st.st_mode)) {
+            close(dfd);
+            return -1;
+        }
+        if (unlinkat(dfd, leaf, 0) != 0) {
+            close(dfd);
+            return -1;
+        }
+    }
+    if (fd < 0) {
+        close(dfd);
+        return -1;
+    }
     if (fchmod(fd, 0644) != 0) {
         close(fd);
-        unlink(tmp);
+        unlinkat(dfd, leaf, 0);
+        close(dfd);
         return -1;
     }
     while (off < n) {
@@ -284,35 +402,69 @@ static int write_atomic(const char *dir, const char *name, const void *data, siz
         if (w < 0) {
             if (errno == EINTR) continue;
             close(fd);
-            unlink(tmp);
+            unlinkat(dfd, leaf, 0);
+            close(dfd);
             return -1;
         }
         off += (size_t)w;
     }
-    if (fsync(fd) != 0) {
-        close(fd);
-        unlink(tmp);
+    if (fsync(fd) != 0 || close(fd) != 0) {
+        unlinkat(dfd, leaf, 0);
+        close(dfd);
         return -1;
     }
-    if (close(fd) != 0) {
-        unlink(tmp);
+    fd = -1;
+    if (fstatat(dfd, name, &st, AT_SYMLINK_NOFOLLOW) == 0) {
+        if (!S_ISREG(st.st_mode)) {
+            unlinkat(dfd, leaf, 0);
+            close(dfd);
+            return -1;
+        }
+    } else if (errno != ENOENT) {
+        unlinkat(dfd, leaf, 0);
+        close(dfd);
         return -1;
     }
-    if (rename(tmp, final) != 0) {
-        unlink(tmp);
+    if (renameat(dfd, leaf, dfd, name) != 0) {
+        unlinkat(dfd, leaf, 0);
+        close(dfd);
         return -1;
     }
-    return fsync_dir(dir);
+    if (fsync(dfd) != 0) {
+        close(dfd);
+        return -1;
+    }
+    return close(dfd) == 0 ? 0 : -1;
+}
+
+static int write_atomic(const char *dir, const char *name, const void *data, size_t n) {
+    return pf_upd_write_atomic(dir, name, data, n);
 }
 
 static int remove_reg(const char *dir, const char *name) {
-    char path[PF_UPD_PATH_MAX];
     struct stat st;
-    if (join2(path, sizeof path, dir, name) != 0) return -1;
-    if (lstat(path, &st) != 0) return errno == ENOENT ? 0 : -1;
-    if (!S_ISREG(st.st_mode)) return -1;
-    if (unlink(path) != 0 && errno != ENOENT) return -1;
-    return fsync_dir(dir);
+    int dfd;
+    if (!dir || !name || strchr(name, '/')) return -1;
+    dfd = open(dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dfd < 0) return -1;
+    if (fstatat(dfd, name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+        int e = errno;
+        close(dfd);
+        return e == ENOENT ? 0 : -1;
+    }
+    if (!S_ISREG(st.st_mode)) {
+        close(dfd);
+        return -1;
+    }
+    if (unlinkat(dfd, name, 0) != 0 && errno != ENOENT) {
+        close(dfd);
+        return -1;
+    }
+    if (fsync(dfd) != 0) {
+        close(dfd);
+        return -1;
+    }
+    return close(dfd) == 0 ? 0 : -1;
 }
 
 static int fmt_num(char *dst, size_t n, uint64_t v) {
@@ -339,8 +491,16 @@ int pf_upd_state_save(const pf_upd_state_paths *p, const pf_upd_state *in) {
     n = snprintf(buf, sizeof buf, "%d\n%lld\n", in->fail_count, (long long)in->next_check_mono);
     if (n < 0 || (size_t)n >= sizeof buf) return -1;
     if (write_atomic(p->update_dir, "backoff", buf, (size_t)n) != 0) return -1;
-    n = fmt_num(buf, sizeof buf, (uint64_t)in->apply_attempts);
-    if (n < 0 || write_atomic(p->update_dir, "apply.attempts", buf, (size_t)n) != 0) return -1;
+    if (in->have_attempts_sha) {
+        char hex[65];
+        hex32(in->attempts_sha, hex);
+        n = snprintf(buf, sizeof buf, "%d %s\n", in->apply_attempts, hex);
+        if (n < 0 || (size_t)n >= sizeof buf ||
+            write_atomic(p->update_dir, "apply.attempts", buf, (size_t)n) != 0)
+            return -1;
+    } else if (remove_reg(p->update_dir, "apply.attempts") != 0) {
+        return -1;
+    }
     n = fmt_num(buf, sizeof buf, in->floor);
     if (n < 0 || write_atomic(p->floor_dir, "update.floor", buf, (size_t)n) != 0) return -1;
     n = fmt_num(buf, sizeof buf, in->bad_build);
@@ -354,10 +514,13 @@ int pf_upd_state_save(const pf_upd_state_paths *p, const pf_upd_state *in) {
     } else if (remove_reg(p->update_dir, "rejected") != 0) {
         return -1;
     }
-    if (in->rollback_notice) {
-        if (write_atomic(p->update_dir, "rollback_notice", "1\n", 2) != 0) return -1;
-    } else if (remove_reg(p->update_dir, "rollback_notice") != 0) {
-        return -1;
+    /* The notice lives in the floor directory and is written by root.
+       A cleared pending flag with a known build is the UI acknowledgement. */
+    /* mutation-anchor: ack-clears-notice */
+    if (!in->rollback_notice && in->have_rollback_build) {
+        n = fmt_num(buf, sizeof buf, in->rollback_build);
+        if (n < 0 || write_atomic(p->update_dir, "rollback_ack", buf, (size_t)n) != 0) return -1;
     }
+    /* mutation-anchor: ack-clears-notice-end */
     return 0;
 }

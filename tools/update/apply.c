@@ -231,43 +231,22 @@ static void wipe_staged(const char *staged) {
         "READY", "INSTALL", "update-manifest.txt", "update-manifest.sig",
         "zImage", "sun8i-a33-pf1007-emmc.dtb", "uInitrd", NULL
     };
-    int i;
-    for (i = 0; names[i]; i++) {
-        char path[512];
-        if (join2(path, sizeof path, staged, names[i]) != 0) continue;
-        unlink(path);
-    }
+    int dfd, i;
+    dfd = open(staged, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dfd < 0) return;
+    for (i = 0; names[i]; i++) unlinkat(dfd, names[i], 0);
+    close(dfd);
     rmdir(staged);
 }
 
 static int write_result(const char *update_dir, int rc) {
-    char path[512], tmp[512];
     char line[32];
-    int n, fd;
+    int n;
     const char *name = pf_upd_apply_name(rc);
     if (!update_dir || !update_dir[0]) return -1;
     n = snprintf(line, sizeof line, "%s\n", name);
     if (n < 0 || (size_t)n >= sizeof line) return -1;
-    if (snprintf(path, sizeof path, "%s/apply.result", update_dir) < 0) return -1;
-    if (strlen(path) >= sizeof path) return -1;
-    n = snprintf(tmp, sizeof tmp, "%s/.apply.result.tmp", update_dir);
-    if (n < 0 || (size_t)n >= sizeof tmp) return -1;
-    fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0644);
-    if (fd < 0) return -1;
-    if (write_full(fd, line, strlen(line)) != 0 || fsync_fd(fd) != 0) {
-        close(fd);
-        unlink(tmp);
-        return -1;
-    }
-    if (close(fd) != 0) {
-        unlink(tmp);
-        return -1;
-    }
-    if (rename(tmp, path) != 0) {
-        unlink(tmp);
-        return -1;
-    }
-    return 0;
+    return pf_upd_write_atomic(update_dir, "apply.result", line, (size_t)n);
 }
 
 static int parse_sums(const unsigned char *text, size_t n, unsigned char digs[3][32]) {
@@ -326,7 +305,7 @@ static int active_ok(const char *dir) {
     return 0;
 }
 
-static int bump_attempts(const char *update_dir, const char *floor_dir) {
+static int bump_attempts(const char *update_dir, const char *floor_dir, const unsigned char sha[32]) {
     pf_upd_state_paths p;
     pf_upd_state st;
     memset(&p, 0, sizeof p);
@@ -334,20 +313,14 @@ static int bump_attempts(const char *update_dir, const char *floor_dir) {
     p.floor_dir = floor_dir;
     p.build_file = NULL;
     if (pf_upd_state_load(&p, &st) != 0) return -1;
+    if (!st.have_attempts_sha || memcmp(st.attempts_sha, sha, 32) != 0) {
+        st.apply_attempts = 0;
+        memcpy(st.attempts_sha, sha, 32);
+        st.have_attempts_sha = 1;
+    }
     if (st.apply_attempts >= 1000000) return -1;
     st.apply_attempts++;
     return pf_upd_state_save(&p, &st);
-}
-
-static int load_attempts(const char *update_dir, const char *floor_dir, int *out) {
-    pf_upd_state_paths p;
-    pf_upd_state st;
-    memset(&p, 0, sizeof p);
-    p.update_dir = update_dir;
-    p.floor_dir = floor_dir;
-    if (pf_upd_state_load(&p, &st) != 0) return -1;
-    *out = st.apply_attempts;
-    return 0;
 }
 
 static char read_cmdline_slot(const char *path) {
@@ -383,20 +356,9 @@ static char read_cmdline_slot(const char *path) {
     return slot;
 }
 
-static int fsync_parent(const char *path) {
-    char dir[512];
-    int dfd, rc;
-    if (parent_of(path, dir, sizeof dir) != 0) return -1;
-    dfd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (dfd < 0) return -1;
-    rc = fsync(dfd);
-    if (close(dfd) != 0) return -1;
-    return rc == 0 ? 0 : -1;
-}
-
 /* The rolled-back boot has no copy of the failed build number. Write it
    before the env flip. tmp + fsync + rename + directory fsync. */
-static int pending_dest(const pf_upd_apply_cfg *cfg, const char *update_dir, char *out, size_t n) {
+static int pending_dest(const pf_upd_apply_cfg *cfg, char *out, size_t n) {
     size_t len;
     int k;
     if (cfg->pending_path && cfg->pending_path[0]) {
@@ -405,42 +367,22 @@ static int pending_dest(const pf_upd_apply_cfg *cfg, const char *update_dir, cha
         memcpy(out, cfg->pending_path, len + 1);
         return 0;
     }
-    k = snprintf(out, n, "%s/pending_build", update_dir);
+    k = snprintf(out, n, "%s/pending_build", cfg->floor_dir);
     if (k < 0 || (size_t)k >= n) return -1;
     return 0;
 }
 
 static int write_pending(const char *path, uint32_t build) {
-    char tmp[640];
+    char dir[512];
     char line[16];
-    struct stat st;
-    int ln, tn, fd;
+    const char *base;
+    int ln;
     ln = snprintf(line, sizeof line, "%u\n", build);
     if (ln < 0 || (size_t)ln >= sizeof line) return -1;
-    if (lstat(path, &st) == 0) {
-        if (!S_ISREG(st.st_mode)) return -1;
-    } else if (errno != ENOENT) {
-        return -1;
-    }
-    tn = snprintf(tmp, sizeof tmp, "%s.tmp", path);
-    if (tn < 0 || (size_t)tn >= sizeof tmp) return -1;
-    if (lstat(tmp, &st) == 0 && !S_ISREG(st.st_mode)) return -1;
-    fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0644);
-    if (fd < 0) return -1;
-    if (write_full(fd, line, (size_t)ln) != 0 || fsync_fd(fd) != 0) {
-        close(fd);
-        unlink(tmp);
-        return -1;
-    }
-    if (close(fd) != 0) {
-        unlink(tmp);
-        return -1;
-    }
-    if (rename(tmp, path) != 0) {
-        unlink(tmp);
-        return -1;
-    }
-    return fsync_parent(path);
+    if (parent_of(path, dir, sizeof dir) != 0) return -1;
+    base = strrchr(path, '/');
+    if (!base || !base[1] || strchr(base + 1, '/')) return -1;
+    return pf_upd_write_atomic(dir, base + 1, line, (size_t)ln);
 }
 
 static int space_ok(const pf_upd_apply_cfg *cfg, const pf_upd_manifest *man) {
@@ -528,15 +470,6 @@ int pf_upd_apply(const pf_upd_apply_cfg *cfg) {
         rc = PF_UPA_OK;
         goto out;
     }
-    if (load_attempts(update_dir, cfg->floor_dir, &attempts) != 0) {
-        rc = PF_UPA_IO;
-        goto out;
-    }
-    if (attempts >= 2) {
-        wipe_staged(cfg->staged_dir);
-        rc = PF_UPA_ATTEMPTS;
-        goto out;
-    }
     if (active != 'a' && active != 'b') {
         rc = PF_UPA_NOSLOT;
         goto out;
@@ -576,6 +509,19 @@ int pf_upd_apply(const pf_upd_apply_cfg *cfg) {
     if (pf_upd_state_load(&sp, &st) != 0) {
         pf_upd_key_free(key);
         rc = PF_UPA_IO;
+        goto out;
+    }
+    /* mutation-anchor: attempts-keyed-by-manifest */
+    if (!st.have_attempts_sha || memcmp(st.attempts_sha, man_sha, 32) != 0)
+        attempts = 0;
+    else
+        attempts = st.apply_attempts;
+    /* mutation-anchor: attempts-keyed-by-manifest-end */
+    if (attempts >= 2) {
+        pf_upd_key_free(key);
+        key = NULL;
+        wipe_staged(cfg->staged_dir);
+        rc = PF_UPA_ATTEMPTS;
         goto out;
     }
     memset(&dec, 0, sizeof dec);
@@ -663,7 +609,7 @@ int pf_upd_apply(const pf_upd_apply_cfg *cfg) {
         rc = PF_UPA_KILLED;
         goto out;
     }
-    if (bump_attempts(update_dir, cfg->floor_dir) != 0) {
+    if (bump_attempts(update_dir, cfg->floor_dir, man_sha) != 0) {
         rc = PF_UPA_IO;
         goto out;
     }
@@ -784,7 +730,7 @@ int pf_upd_apply(const pf_upd_apply_cfg *cfg) {
 
     {
         char pend[512];
-        if (pending_dest(cfg, update_dir, pend, sizeof pend) != 0 ||
+        if (pending_dest(cfg, pend, sizeof pend) != 0 ||
             write_pending(pend, man.build) != 0) {
             rc = PF_UPA_IO;
             goto out;

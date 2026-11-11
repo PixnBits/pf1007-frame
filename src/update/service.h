@@ -63,16 +63,22 @@ void pf_update_check_now(void);
 void pf_update_request_install(void);
 int pf_update_settings_get(pf_upd_settings *out);
 int pf_update_settings_set(const pf_upd_settings *in);
-/* Drops the one-time rollback notice. 0 on success. */
+/* Records rollback_ack for the current notice. 0 on success. */
 int pf_update_clear_rollback(void);
 
 /* 1 when the UI is past the splash and not in first-boot setup.
    The weak default is 1. The installer is a separate binary. */
 int pf_app_update_idle(void);
+/* Monotonic milliseconds since the last touch or key. The weak default
+   is PF_UPD_TOUCH_IDLE_MS, so a binary that does not link the UI is idle.
+   The UI returns 0 until an input has been seen. */
+int64_t pf_app_ms_since_input(void);
 
 #ifdef PF_TEST
 void pf_update_test_wait_hook(void (*fn)(int ms));
 void pf_update_test_idle_hook(int (*fn)(void));
+/* Negative clears the override. Otherwise this age replaces the UI clock. */
+void pf_update_test_input_age(int64_t ms);
 /* NULL clears the override and the next start draws pf_random again. */
 void pf_update_test_jitter(const unsigned char j[8]);
 void pf_update_test_cancel(void);

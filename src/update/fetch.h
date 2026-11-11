@@ -34,8 +34,14 @@ enum {
     PF_UPF_NOFILE = 20,
     PF_UPF_REJECTED = 21,
     PF_UPF_IO = 22,
-    PF_UPF_CANCEL = 23
+    PF_UPF_CANCEL = 23,
+    PF_UPF_SPACE = 24
 };
+
+#ifdef PF_TEST
+/* 0 and *free_bytes set. Non-zero is an I/O error. NULL uses statvfs. */
+void pf_update_test_space_free(int (*fn)(const char *path, uint64_t *free_bytes));
+#endif
 
 enum { PF_UPF_PHASE_CHECK = 1, PF_UPF_PHASE_DOWNLOAD = 2 };
 

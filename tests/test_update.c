@@ -19,6 +19,7 @@
 #include "mbedtls/md.h"
 #include "mbedtls/pk.h"
 #include "mbedtls/sha256.h"
+#include "tests/upd_low_s.h"
 
 static int *g_n;
 static int *g_fail;
@@ -115,7 +116,9 @@ static int sign_bytes(mbedtls_pk_context *sk, const void *msg, size_t n, unsigne
     unsigned char hash[32];
     int rc = mbedtls_sha256((const unsigned char *)msg, n, hash, 0);
     if (rc != 0) return rc;
-    return mbedtls_pk_sign(sk, MBEDTLS_MD_SHA256, hash, 32, sig, 128, sig_len, rng_cb, NULL);
+    rc = mbedtls_pk_sign(sk, MBEDTLS_MD_SHA256, hash, 32, sig, 128, sig_len, rng_cb, NULL);
+    if (rc != 0) return rc;
+    return pf_test_low_s(sk, sig, sig_len);
 }
 
 static int check_signed(mbedtls_pk_context *sk, pf_upd_key *pub, const void *text, size_t n,
@@ -516,6 +519,7 @@ static void sched_ready(pf_upd_sched_in *in) {
     in->link_up = 1;
     in->sync_busy = 0;
     in->ui_idle = 1;
+    in->ms_since_input = PF_UPD_TOUCH_IDLE_MS;
     in->settings.check_on = 1;
     in->settings.tap_only = 0;
     in->state.last_check_wall = 10;
@@ -534,6 +538,7 @@ static pf_upd_action action_at(int64_t wall, int hour, int min, int tap_only, co
     in.clock_trusted = 1;
     in.link_up = 1;
     in.ui_idle = 1;
+    in.ms_since_input = PF_UPD_TOUCH_IDLE_MS;
     in.settings.check_on = 1;
     in.settings.tap_only = tap_only;
     in.state.staged_ready = 1;
@@ -740,6 +745,13 @@ static void test_sched(void) {
     in.check_now = 0;
     pf_upd_sched(&in, &out);
     CHECK(out.action == PF_UPD_INSTALL_NOW);
+    in.ms_since_input = 60000;
+    pf_upd_sched(&in, &out);
+    CHECK(out.action == PF_UPD_OFFER_ONLY);
+    in.ms_since_input = 11 * 60 * 1000;
+    pf_upd_sched(&in, &out);
+    CHECK(out.action == PF_UPD_INSTALL_NOW);
+    in.ms_since_input = PF_UPD_TOUCH_IDLE_MS;
     in.settings.tap_only = 1;
     pf_upd_sched(&in, &out);
     CHECK(out.action == PF_UPD_OFFER_ONLY);
@@ -818,8 +830,10 @@ static void test_state(void) {
     in.last_ok_wall = 1700000100;
     in.fail_count = 2;
     in.next_check_mono = 123456789;
-    in.rollback_notice = 1;
+    in.rollback_notice = 0;
     in.apply_attempts = 1;
+    in.have_attempts_sha = 1;
+    memset(in.attempts_sha, 0xab, 32);
     in.floor = 4;
     in.bad_build = 9;
     for (i = 0; i < 64; i++) in.rejected_hex[i] = (i % 2) ? 'b' : 'a';
@@ -835,15 +849,20 @@ static void test_state(void) {
     CHECK(got.last_check_wall == in.last_check_wall);
     CHECK(got.last_ok_wall == in.last_ok_wall);
     CHECK(got.fail_count == 2 && got.next_check_mono == 123456789);
-    CHECK(got.apply_attempts == 1 && got.floor == 4 && got.bad_build == 9);
-    CHECK(got.rollback_notice == 1 && got.staged_ready == 1);
+    CHECK(got.apply_attempts == 1 && got.have_attempts_sha == 1);
+    CHECK(memcmp(got.attempts_sha, in.attempts_sha, 32) == 0);
+    CHECK(got.floor == 4 && got.bad_build == 9);
+    CHECK(got.rollback_notice == 0 && got.staged_ready == 1);
     CHECK(got.running_build == 42);
     CHECK(strcmp(got.rejected_hex, in.rejected_hex) == 0);
     CHECK(got.have_manifest_sha == 1);
     CHECK(memcmp(got.staged_manifest_sha, dig, 32) == 0);
 
-    CHECK(join2(path, sizeof path, upd, "rollback_notice") == 0);
-    CHECK(read_all(path, file, sizeof file, &fn) == 0 && fn == 2 && strcmp(file, "1\n") == 0);
+    CHECK(join2(path, sizeof path, upd, "apply.attempts") == 0);
+    CHECK(read_all(path, file, sizeof file, &fn) == 0);
+    CHECK(fn == 67 && memcmp(file, "1 ", 2) == 0 && file[66] == '\n');
+    CHECK(join2(path, sizeof path, floor, "rollback_notice") == 0);
+    CHECK(access(path, F_OK) != 0);
     CHECK(join2(path, sizeof path, upd, "rejected") == 0);
     CHECK(read_all(path, file, sizeof file, &fn) == 0 && fn == 65 && file[64] == '\n');
     CHECK(join2(path, sizeof path, upd, "last_check") == 0);
@@ -887,10 +906,23 @@ static void test_state(void) {
     CHECK(pf_upd_state_load(&paths, &got) == 0);
     CHECK(got.rejected_hex[0] == 0 && got.running_build == 42 && got.floor == 4);
 
+    CHECK(join2(path, sizeof path, floor, "rollback_notice") == 0);
+    CHECK(write_file(path, "7\n", 2) == 0);
+    CHECK(pf_upd_state_load(&paths, &got) == 0);
+    CHECK(got.rollback_notice == 1 && got.have_rollback_build == 1 && got.rollback_build == 7);
+    in.rollback_notice = 1;
+    in.have_rollback_build = 1;
+    in.rollback_build = 7;
+    CHECK(pf_upd_state_save(&paths, &in) == 0);
+    CHECK(join2(path, sizeof path, upd, "rollback_ack") == 0);
+    CHECK(access(path, F_OK) != 0);
+    CHECK(pf_upd_state_load(&paths, &got) == 0 && got.rollback_notice == 1);
     in.rollback_notice = 0;
     CHECK(pf_upd_state_save(&paths, &in) == 0);
-    CHECK(join2(path, sizeof path, upd, "rollback_notice") == 0);
-    CHECK(access(path, F_OK) != 0);
+    CHECK(join2(path, sizeof path, upd, "rollback_ack") == 0);
+    CHECK(read_all(path, file, sizeof file, &fn) == 0 && fn == 2 && strcmp(file, "7\n") == 0);
+    CHECK(join2(path, sizeof path, floor, "rollback_notice") == 0);
+    CHECK(read_all(path, file, sizeof file, &fn) == 0 && strcmp(file, "7\n") == 0);
     CHECK(pf_upd_state_load(&paths, &got) == 0 && got.rollback_notice == 0);
 
     CHECK(join2(path, sizeof path, staged, "READY") == 0);
@@ -899,14 +931,19 @@ static void test_state(void) {
     CHECK(access(path, F_OK) != 0);
     CHECK(pf_upd_state_load(&paths, &got) == 0 && got.staged_ready == 0);
 
-    CHECK(join2(path, sizeof path, upd, "rollback_notice") == 0);
+    CHECK(join2(path, sizeof path, floor, "rollback_notice") == 0);
     {
         char big[80];
         memset(big, 'x', 65);
         CHECK(write_file(path, big, 65) == 0);
     }
-    expect_unchanged(&paths);
+    CHECK(pf_upd_state_load(&paths, &got) == 0 && got.rollback_notice == 0 &&
+          got.have_rollback_build == 0);
     CHECK(unlink(path) == 0);
+    CHECK(join2(path, sizeof path, upd, "apply.attempts") == 0);
+    CHECK(write_file(path, "2\n", 2) == 0);
+    CHECK(pf_upd_state_load(&paths, &got) == 0 && got.apply_attempts == 0 &&
+          got.have_attempts_sha == 0);
 
     CHECK(unlink(buildp) == 0);
     CHECK(pf_upd_state_load(&paths, &got) == 0 && got.running_build == 0 && got.floor == 4);
@@ -930,10 +967,167 @@ static void test_state(void) {
     }
 }
 
+static int sentinel_is(const char *path, const char *text) {
+    char buf[64];
+    size_t n = 0;
+    if (read_all(path, buf, sizeof buf, &n) != 0) return 0;
+    return n == strlen(text) && memcmp(buf, text, n) == 0;
+}
+
+static void test_write_symlinks(void) {
+    char root[256], dir[512], real[512], linkdir[512], sent[512], path[512];
+    const char *keep = "KEEP\n";
+    struct stat st;
+    if (pf_tmp_template(root, sizeof root, "pf1007-updw-XXXXXX") != 0 || !mkdtemp(root)) {
+        CHECK(0);
+        return;
+    }
+    CHECK(join2(dir, sizeof dir, root, "dir") == 0);
+    CHECK(join2(real, sizeof real, root, "real") == 0);
+    CHECK(join2(linkdir, sizeof linkdir, root, "linkdir") == 0);
+    CHECK(join2(sent, sizeof sent, root, "sentinel") == 0);
+    CHECK(mkdir(dir, 0755) == 0);
+    CHECK(mkdir(real, 0755) == 0);
+    CHECK(write_file(sent, keep, strlen(keep)) == 0);
+    CHECK(join2(path, sizeof path, dir, "apply.result") == 0);
+    CHECK(symlink(sent, path) == 0);
+    CHECK(pf_upd_write_atomic(dir, "apply.result", "OK\n", 3) != 0);
+    CHECK(sentinel_is(sent, keep));
+    CHECK(lstat(path, &st) == 0 && S_ISLNK(st.st_mode));
+    CHECK(join2(path, sizeof path, dir, "apply.attempts") == 0);
+    CHECK(symlink(sent, path) == 0);
+    CHECK(pf_upd_write_atomic(dir, "apply.attempts", "1\n", 2) != 0);
+    CHECK(sentinel_is(sent, keep));
+    /* Fresh directory. apply.result from the case above is still a symlink,
+       and that check returns before the temp leaf is opened. */
+    CHECK(join2(dir, sizeof dir, root, "dir-tmp") == 0);
+    CHECK(mkdir(dir, 0755) == 0);
+    CHECK(join2(path, sizeof path, dir, ".apply.result.tmp") == 0);
+    CHECK(symlink(sent, path) == 0);
+    CHECK(pf_upd_write_atomic(dir, "apply.result", "OK\n", 3) != 0);
+    CHECK(sentinel_is(sent, keep));
+    CHECK(lstat(path, &st) == 0 && S_ISLNK(st.st_mode));
+    CHECK(symlink(real, linkdir) == 0);
+    CHECK(pf_upd_write_atomic(linkdir, "apply.result", "OK\n", 3) != 0);
+    CHECK(join2(path, sizeof path, real, "apply.result") == 0);
+    CHECK(access(path, F_OK) != 0);
+    CHECK(sentinel_is(sent, keep));
+}
+
+/* Throwaway TEST key. RSA-512 public only. Not a release key. */
+static const char k_test_rsa_pem[] =
+    "-----BEGIN PUBLIC KEY-----\n"
+    "MFwwDQYJKoZIhvcNAQEBBQADSwAwSAJBAJ9O82nUVnsvQIt7u9OBzqEpHYVcz1eq\n"
+    "QRn/u8L7rNOl2rkMtxjm8uYX7MXejHd3X3ZPMenaI6QWwAN6usKK1ckCAwEAAQ==\n"
+    "-----END PUBLIC KEY-----\n";
+
+static int widen_short_len(const unsigned char *sig, size_t n, unsigned char *out, size_t *out_n) {
+    if (n < 6 || n + 1 > 96 || sig[0] != 0x30 || sig[1] >= 0x80 || sig[1] + 1 >= 128) return -1;
+    if (sig[2] != 0x02 || sig[3] >= 0x80) return -1;
+    out[0] = 0x30;
+    out[1] = (unsigned char)(sig[1] + 1);
+    out[2] = 0x02;
+    out[3] = 0x81;
+    out[4] = sig[3];
+    memcpy(out + 5, sig + 4, n - 4);
+    *out_n = n + 1;
+    return 0;
+}
+
+static void test_sig_and_ceiling(void) {
+    mbedtls_pk_context sk, p384;
+    pf_upd_key *pub = NULL, *bad = NULL;
+    char root[256], pem_path[512], text[1024];
+    unsigned char pem[900], sig[128], high[128], wide[128], hash[32];
+    unsigned char msg[] = "sig-edge";
+    size_t sig_n = 0, high_n = 0, wide_n = 0, n;
+    const unsigned char zero_r[] = {0x30, 0x06, 0x02, 0x01, 0x00, 0x02, 0x01, 0x01};
+    const unsigned char zero_s[] = {0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x00};
+    unsigned char trunc[128], trail[128], over[PF_UPD_SIG_MAX + 1];
+    pf_upd_manifest out;
+    pf_upd_decide dec;
+    int rc, have_sk = 0, have_384 = 0;
+    const mbedtls_pk_info_t *info;
+    mbedtls_ecp_keypair *ec;
+
+    mbedtls_pk_init(&sk);
+    mbedtls_pk_init(&p384);
+    if (pf_tmp_template(root, sizeof root, "pf1007-upde-XXXXXX") != 0 || !mkdtemp(root)) {
+        CHECK(0);
+        return;
+    }
+    CHECK(join2(pem_path, sizeof pem_path, root, "rsa.pem") == 0);
+    CHECK(write_file(pem_path, k_test_rsa_pem, strlen(k_test_rsa_pem)) == 0);
+    bad = (pf_upd_key *)1;
+    CHECK(pf_upd_key_load(pem_path, &bad) == PF_UPD_NOKEY && bad == NULL);
+
+    rc = make_p256(&sk);
+    CHECK(rc == 0);
+    if (rc != 0) return;
+    have_sk = 1;
+    CHECK(mbedtls_pk_write_pubkey_pem(&sk, pem, sizeof pem) == 0);
+    CHECK(join2(pem_path, sizeof pem_path, root, "p256.pem") == 0);
+    CHECK(write_file(pem_path, pem, strlen((char *)pem)) == 0);
+    CHECK(pf_upd_key_load(pem_path, &pub) == PF_UPD_OK);
+    CHECK(pf_upd_key_usable(pub) == 1);
+
+    info = mbedtls_pk_info_from_type(MBEDTLS_PK_ECKEY);
+    CHECK(info != NULL);
+    rc = mbedtls_pk_setup(&p384, info);
+    CHECK(rc == 0);
+    if (rc == 0) have_384 = 1;
+    ec = mbedtls_pk_ec(p384);
+    CHECK(ec != NULL);
+    rc = mbedtls_ecp_gen_key(MBEDTLS_ECP_DP_SECP384R1, ec, rng_cb, NULL);
+    CHECK(rc == 0);
+    if (rc == 0 && have_384) {
+        CHECK(mbedtls_pk_write_pubkey_pem(&p384, pem, sizeof pem) == 0);
+        CHECK(join2(pem_path, sizeof pem_path, root, "p384.pem") == 0);
+        CHECK(write_file(pem_path, pem, strlen((char *)pem)) == 0);
+        bad = (pf_upd_key *)1;
+        CHECK(pf_upd_key_load(pem_path, &bad) == PF_UPD_NOKEY && bad == NULL);
+    }
+
+    CHECK(mbedtls_sha256(msg, sizeof msg - 1, hash, 0) == 0);
+    CHECK(sign_bytes(&sk, msg, sizeof msg - 1, sig, &sig_n) == 0);
+    CHECK(pf_upd_sig_ok(pub, hash, sig, sig_n) == 1);
+    CHECK(pf_test_high_s(&sk, sig, sig_n, high, &high_n) == 0);
+    CHECK(pf_upd_sig_ok(pub, hash, high, high_n) == 0);
+    CHECK(widen_short_len(sig, sig_n, wide, &wide_n) == 0);
+    CHECK(pf_upd_sig_ok(pub, hash, wide, wide_n) == 0);
+    memcpy(trail, sig, sig_n);
+    trail[sig_n] = 0x00;
+    CHECK(pf_upd_sig_ok(pub, hash, trail, sig_n + 1) == 0);
+    CHECK(pf_upd_sig_ok(pub, hash, zero_r, sizeof zero_r) == 0);
+    CHECK(pf_upd_sig_ok(pub, hash, zero_s, sizeof zero_s) == 0);
+    memcpy(trunc, sig, sig_n - 1);
+    CHECK(pf_upd_sig_ok(pub, hash, trunc, sig_n - 1) == 0);
+    memset(over, 0x30, sizeof over);
+    CHECK(pf_upd_sig_ok(pub, hash, over, sizeof over) == 0);
+
+    n = man_text(text, sizeof text, 0, 4294967295u, 1, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+                 NULL);
+    CHECK(n > 0);
+    dec = mkdec(4294967294u, 0, 0);
+    CHECK(check_signed(&sk, pub, text, n, &dec, &out) == PF_UPD_PARSE);
+    n = man_text(text, sizeof text, 0, 4294967294u, 1, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+                 NULL);
+    CHECK(n > 0);
+    dec = mkdec(4294967293u, 0, 0);
+    CHECK(check_signed(&sk, pub, text, n, &dec, &out) == PF_UPD_OK);
+    CHECK(out.build == 4294967294u);
+
+    pf_upd_key_free(pub);
+    if (have_384) mbedtls_pk_free(&p384);
+    if (have_sk) mbedtls_pk_free(&sk);
+}
+
 void test_update(int *n, int *fail) {
     g_n = n;
     g_fail = fail;
     test_manifests();
     test_sched();
     test_state();
+    test_write_symlinks();
+    test_sig_and_ceiling();
 }

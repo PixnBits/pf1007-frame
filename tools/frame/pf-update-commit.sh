@@ -20,11 +20,19 @@ INPUT_ROOT=/sys/class/input
 NET=/sys/class/net/wlan0
 PIDOF=pidof
 FW_SETENV=/usr/sbin/fw_setenv
+FW_PRINTENV=/usr/sbin/fw_printenv
+REBOOT=reboot
+SYNC=sync
 FLOOR_DIR=/data/var/lib/pf1007
-NOTICE_DIR=/data/update
+# Notice and pending_build are root-owned. The UI directory only loses
+# apply.attempts and a stale rollback_ack, and only when that directory
+# itself is not a symlink. rm -f of a symlink removes the link.
+NOTICE_DIR=/data/var/lib/pf1007
+UPDATE_DIR=/data/update
 BUILD_FILE=/etc/pf1007-build
 POLL_S=2
 GIVEUP_S=1200
+BOOTLIMIT=3
 
 if [ "${PF_UPDATE_TEST:-}" = 1 ] && [ "$_self" != "$IMAGE_COPY" ]; then
     if [ -n "${PF_UPDATE_CMDLINE:-}" ]; then CMDLINE=$PF_UPDATE_CMDLINE; fi
@@ -33,8 +41,12 @@ if [ "${PF_UPDATE_TEST:-}" = 1 ] && [ "$_self" != "$IMAGE_COPY" ]; then
     if [ -n "${PF_UPDATE_NET:-}" ]; then NET=$PF_UPDATE_NET; fi
     if [ -n "${PF_UPDATE_PIDOF:-}" ]; then PIDOF=$PF_UPDATE_PIDOF; fi
     if [ -n "${PF_UPDATE_FW_SETENV:-}" ]; then FW_SETENV=$PF_UPDATE_FW_SETENV; fi
+    if [ -n "${PF_UPDATE_FW_PRINTENV:-}" ]; then FW_PRINTENV=$PF_UPDATE_FW_PRINTENV; fi
+    if [ -n "${PF_UPDATE_REBOOT:-}" ]; then REBOOT=$PF_UPDATE_REBOOT; fi
+    if [ -n "${PF_UPDATE_SYNC:-}" ]; then SYNC=$PF_UPDATE_SYNC; fi
     if [ -n "${PF_UPDATE_FLOOR_DIR:-}" ]; then FLOOR_DIR=$PF_UPDATE_FLOOR_DIR; fi
     if [ -n "${PF_UPDATE_NOTICE_DIR:-}" ]; then NOTICE_DIR=$PF_UPDATE_NOTICE_DIR; fi
+    if [ -n "${PF_UPDATE_UPDATE_DIR:-}" ]; then UPDATE_DIR=$PF_UPDATE_UPDATE_DIR; fi
     if [ -n "${PF_UPDATE_BUILD_FILE:-}" ]; then BUILD_FILE=$PF_UPDATE_BUILD_FILE; fi
     if [ -n "${PF_UPDATE_POLL_S:-}" ]; then POLL_S=$PF_UPDATE_POLL_S; fi
     if [ -n "${PF_UPDATE_GIVEUP_S:-}" ]; then GIVEUP_S=$PF_UPDATE_GIVEUP_S; fi
@@ -136,9 +148,69 @@ pf_update_pending() {
 }
 
 pf_update_atomic() {
+    if [ -L "$1" ] || [ -L "$1/$2" ] || [ -L "$1/$2.tmp" ]; then
+        echo "refusing symlink write" >&2
+        return 1
+    fi
     mkdir -p "$1"
     printf '%s\n' "$3" > "$1/$2.tmp"
     mv -f "$1/$2.tmp" "$1/$2"
+}
+
+# $2 is a call-site label. It is not a path.
+pf_update_clear_attempts() {
+    if [ -L "$1" ]; then
+        echo "refusing attempts reset: directory is a symlink" >&2
+        return 0
+    fi
+    rm -f "$1/apply.attempts"
+}
+
+pf_update_clear_ack() {
+    if [ -L "$1" ]; then
+        echo "refusing ack removal: directory is a symlink" >&2
+        return 0
+    fi
+    rm -f "$1/rollback_ack"
+}
+
+pf_update_env_val() {
+    _name=$1
+    _blob=$2
+    printf '%s\n' "$_blob" | awk -F= -v n="$_name" '$1 == n { print substr($0, length(n) + 2); exit }'
+}
+
+# Trial give-up only. Reboot when U-Boot would still count this boot.
+# bootlimit is 3 in image/boot/boot-emmc.cmd: counts 1, 2, 3, then rollback.
+# Unreadable values do not reboot.
+pf_update_maybe_reboot() {
+    _env=
+    _ua=
+    _bc=
+    if ! _env=$("$FW_PRINTENV" 2>/dev/null); then
+        echo "give-up: fw_printenv failed" >&2
+        return 0
+    fi
+    _ua=$(pf_update_env_val upgrade_available "$_env")
+    _bc=$(pf_update_env_val bootcount "$_env")
+    if [ "$_ua" != 1 ]; then
+        echo "give-up: upgrade_available is not 1" >&2
+        return 0
+    fi
+    if ! _bc=$(pf_update_canon "$_bc"); then
+        echo "give-up: bootcount unreadable" >&2
+        return 0
+    fi
+    # mutation-anchor: giveup-bootcount-bound
+    if [ "$_bc" -ge "$BOOTLIMIT" ]; then
+        echo "give-up: bootcount at limit" >&2
+        return 0
+    fi
+    # mutation-anchor: giveup-bootcount-bound-end
+    # mutation-anchor: giveup-reboot
+    "$SYNC"
+    "$REBOOT" -f
+    # mutation-anchor: giveup-reboot-end
 }
 
 _try=0
@@ -157,6 +229,9 @@ _start=$(date +%s)
 while ! pf_update_ready; do
     _now=$(date +%s)
     if [ $((_now - _start)) -ge "$GIVEUP_S" ]; then
+        if [ "$_try" = 1 ] && [ "$_roll" != 1 ]; then
+            pf_update_maybe_reboot
+        fi
         exit 0
     fi
     sleep "$POLL_S"
@@ -180,11 +255,14 @@ EOF
 # mutation-anchor: health-commit-end
 if [ "$_try" = 1 ]; then
     pf_update_atomic "$FLOOR_DIR" update.floor "$_build"
+    pf_update_clear_attempts "$UPDATE_DIR" commit
 fi
 if [ "$_roll" = 1 ]; then
+    pf_update_clear_ack "$UPDATE_DIR"
     pf_update_atomic "$NOTICE_DIR" rollback_notice "$_build"
     if _pend=$(pf_update_pending) && pf_update_greater "$_pend" "$_build"; then
         pf_update_atomic "$FLOOR_DIR" bad_build "$_pend"
     fi
+    pf_update_clear_attempts "$UPDATE_DIR" rollback
 fi
 rm -f "$NOTICE_DIR/pending_build"
