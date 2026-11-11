@@ -542,12 +542,9 @@ static int take_eq(const char *s, size_t n, const char *key, const char **val, s
     return 0;
 }
 
-static int key_from_b64(const char *s, size_t n, pf_upd_key **out) {
-    unsigned char der[512];
-    size_t der_n = 0;
+static int key_from_der(const unsigned char *der, size_t der_n, pf_upd_key **out) {
     pf_upd_key *k;
     *out = NULL;
-    if (b64_strict(s, n, der, sizeof der, &der_n) != 0) return -1;
     k = key_new();
     if (!k) return -1;
     if (mbedtls_pk_parse_public_key(&k->pk, der, der_n) != 0 || keep_p256(k) != 0) {
@@ -556,6 +553,44 @@ static int key_from_b64(const char *s, size_t n, pf_upd_key **out) {
     }
     *out = k;
     return 0;
+}
+
+static int key_from_b64(const char *s, size_t n, pf_upd_key **out) {
+    unsigned char der[512];
+    size_t der_n = 0;
+    *out = NULL;
+    if (b64_strict(s, n, der, sizeof der, &der_n) != 0) return -1;
+    return key_from_der(der, der_n, out);
+}
+
+/* DER SubjectPublicKeyInfo of a P-256 key: fixed 26 byte header, then the
+   65 byte uncompressed point. Built from the point so the frame's Mbed TLS
+   needs no PK writer or PEM writer. */
+#define PF_UPD_SPKI_P256_LEN 91
+static int spki_der_p256(const pf_upd_key *k, unsigned char out[PF_UPD_SPKI_P256_LEN]) {
+    static const unsigned char hdr[26] = {
+        0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01,
+        0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00};
+    mbedtls_ecp_keypair *pair;
+    mbedtls_ecp_group grp;
+    mbedtls_ecp_point q;
+    size_t olen = 0;
+    int rc = -1;
+    if (!k || !spki_is_p256((mbedtls_pk_context *)&k->pk)) return -1;
+    pair = mbedtls_pk_ec(k->pk);
+    if (!pair) return -1;
+    mbedtls_ecp_group_init(&grp);
+    mbedtls_ecp_point_init(&q);
+    if (mbedtls_ecp_export(pair, &grp, NULL, &q) == 0 &&
+        mbedtls_ecp_point_write_binary(&grp, &q, MBEDTLS_ECP_PF_UNCOMPRESSED, &olen, out + 26,
+                                       65) == 0 &&
+        olen == 65) {
+        memcpy(out, hdr, sizeof hdr);
+        rc = 0;
+    }
+    mbedtls_ecp_point_free(&q);
+    mbedtls_ecp_group_free(&grp);
+    return rc;
 }
 
 int pf_upd_keyset_parse(const void *text, size_t n, pf_upd_keyset **out) {
@@ -677,9 +712,15 @@ static pf_upd_keyset *persisted_set(const pf_upd_keyset *image, const char *floo
         return NULL;
     }
     if (image && image->count > 1 && pf_upd_sig_ok(image->key[1], hash, sig, sn)) ok = 1;
-    if (!ok && join_floor(path, sizeof path, floor_dir, "keyset.signer") == 0 &&
-        pf_upd_key_load(path, &signer) == PF_UPD_OK && pf_upd_sig_ok(signer, hash, sig, sn))
-        ok = 1;
+    if (!ok && join_floor(path, sizeof path, floor_dir, "keyset.signer") == 0) {
+        unsigned char sder[PF_UPD_SPKI_P256_LEN + 1];
+        size_t sdn = 0;
+        int smiss = 0;
+        if (read_capped(path, sder, sizeof sder, &sdn, &smiss) == 0 && !smiss &&
+            sdn == PF_UPD_SPKI_P256_LEN && key_from_der(sder, sdn, &signer) == 0 &&
+            pf_upd_sig_ok(signer, hash, sig, sn))
+            ok = 1;
+    }
     pf_upd_key_free(signer);
     if (!ok) {
         pf_upd_keyset_free(parsed);
@@ -710,10 +751,9 @@ int pf_upd_keyset_store(const char *pinned, const char *floor_dir, const pf_upd_
                         const void *text, size_t n, const void *sig, size_t sig_len) {
     pf_upd_keyset *obj = NULL;
     pf_upd_keyset *disk = NULL;
-    unsigned char pem[1024];
+    unsigned char sder[PF_UPD_SPKI_P256_LEN];
     unsigned char hash[32];
     uint32_t have = 0, num = 0;
-    size_t pem_n;
     int rc;
     if (!pinned || !floor_dir || !floor_dir[0] || !trust || trust->count < 2 || !trust->key[1])
         return PF_UPD_KEYSET;
@@ -732,9 +772,8 @@ int pf_upd_keyset_store(const char *pinned, const char *floor_dir, const pf_upd_
     /* mutation-anchor: keyset-persist-never-lowers-end */
     if (pf_upd_hash_keyset(text, n, hash) != 0 || !pf_upd_sig_ok(trust->key[1], hash, sig, sig_len))
         return PF_UPD_BADSIG;
-    if (mbedtls_pk_write_pubkey_pem(&trust->key[1]->pk, pem, sizeof pem) != 0) return PF_UPD_NOKEY;
-    pem_n = strlen((char *)pem);
-    if (pem_n == 0 || pf_upd_write_atomic(floor_dir, "keyset.signer", pem, pem_n) != 0)
+    if (spki_der_p256(trust->key[1], sder) != 0) return PF_UPD_NOKEY;
+    if (pf_upd_write_atomic(floor_dir, "keyset.signer", sder, sizeof sder) != 0)
         return PF_UPD_NOFILE;
     if (pf_upd_write_atomic(floor_dir, "keyset", text, n) != 0) return PF_UPD_NOFILE;
     if (pf_upd_write_atomic(floor_dir, "keyset.sig", sig, sig_len) != 0) return PF_UPD_NOFILE;

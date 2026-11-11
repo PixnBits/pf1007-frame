@@ -1379,6 +1379,12 @@ static void test_hardening(void) {
     loaded = NULL;
     CHECK(pf_upd_keyset_load_effective(path, floor, &loaded) == PF_UPD_OK);
     CHECK(loaded && pf_upd_keyset_number(loaded) == 6);
+    {
+        struct stat sst;
+        char sp[512];
+        CHECK(join2(sp, sizeof sp, floor, "keyset.signer") == 0);
+        CHECK(stat(sp, &sst) == 0 && sst.st_size == 91);
+    }
     kn = keyset_text(text, sizeof text, 3, bC, bD);
     sig_n = 0;
     CHECK(sign_ks(&skB, text, kn, sig, &sig_n) == 0);

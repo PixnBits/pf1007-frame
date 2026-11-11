@@ -93,7 +93,7 @@ The persisted copy lives in the root-owned floor directory `/data/var/lib/pf1007
 |---|---|
 | `keyset` | the key-set text |
 | `keyset.sig` | the backup signature |
-| `keyset.signer` | the public PEM of the backup key that signed it |
+| `keyset.signer` | the DER public key (91 bytes) of the backup key that signed it |
 
 `keyset.signer` is not a lineage. It exists so a later set can be checked again after reboot, including a set that the image backup no longer signs. Root writes it with the same symlink-safe atomic writer as the other floor files, in the order signer, text, signature. The UI reads the directory and does not write it. On load, a missing file, a parse failure, a non-P-256 key, number 0, a symlink, an oversized file, or a bad signature is ignored. The files are not deleted, and the effective set falls back to the pinned image set with number 0. A one-key pinned image ignores any persisted files. Apply refuses a store that would lower the number already trusted on disk, including when the in-memory trust set is the image set and the disk already holds a higher set.
 
