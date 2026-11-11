@@ -1,6 +1,6 @@
 # F13 and F27 host equals frame
 
-Spec: `/tmp/pr8/FLOWS.md`, `/tmp/pr8/RULINGS-v6.9.md`. Head `b710c82`. Frame logs: `~/pf1007/logs/flows-b710c82/`.
+Spec: `/tmp/pr8/FLOWS.md`, `/tmp/pr8/RULINGS-v6.9.md`. Head `b710c82`. Frame logs: `<logs-dir>/flows-b710c82/`.
 
 Wrong outcome: production (non-`PF_DEV_HOOK`) chip or source status changes, `synology.c` / `wpa_ctrl.c` / wpa-gen / timeset are edited, the frame binary gains `pf_type_bounds_test` or a dev hook, or the host runner still passes F13/F27 while the frame fails them.
 

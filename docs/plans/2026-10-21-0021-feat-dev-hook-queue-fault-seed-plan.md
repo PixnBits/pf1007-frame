@@ -34,7 +34,7 @@ The change is wrong if any of that is in `make frame`, if `src/sources/synology.
 
 ## Out of scope
 
-Hardware, adb, fastboot, sunxi-fel, `~/pf1007`, push, edits to `synology.c` or TLS or secrets, and changing product screens to satisfy a known-failing flow.
+Hardware, adb, fastboot, sunxi-fel, `<pf1007-workspace>`, push, edits to `synology.c` or TLS or secrets, and changing product screens to satisfy a known-failing flow.
 
 ## Lesson
 

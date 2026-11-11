@@ -1,6 +1,6 @@
 # Batch 1 flows
 
-Spec of record: `/home/pixnbits/pfb1_spec/FLOWS.md` and `RULINGS-v6.9.md`. Do not commit those files. Update only the batch-1 sections of `docs/flows/FLOWS.md` plus the tokens the runner needs.
+Spec of record: `<spec-dir>/FLOWS.md` and `RULINGS-v6.9.md`. Do not commit those files. Update only the batch-1 sections of `docs/flows/FLOWS.md` plus the tokens the runner needs.
 
 Wrong outcome: a flow diverges from that spec, `known-failing.txt` grows, `make frame` contains the dev hook, household data lands in the repo, or a device is touched.
 
