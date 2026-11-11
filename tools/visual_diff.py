@@ -211,8 +211,9 @@ def main(argv=None):
     if argv:
         sys.stderr.write("usage: visual_diff.py [--self-test]\n")
         return 2
+    # DESIGN_DIR: design assets directory (env override)
     design = os.environ.get(
-        "DESIGN_DIR", os.path.expanduser("~/pf1007/design/first-boot-v6.8-full")
+        "DESIGN_DIR", os.path.join(os.environ.get("HOME", os.path.expanduser("~")), "pf1007", "design", "first-boot-v6.8-full")
     )
     lines = []
     compare_tree(os.path.join("out", "screens"), design, "night", lines)

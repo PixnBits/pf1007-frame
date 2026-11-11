@@ -15,7 +15,7 @@ Automatic rotation must not stall the main loop, must reach all four poses, and 
 
 ## Out of scope
 
-IRQ, stage2, `tools/frame/pf-standalone.proposed.sh`, `mkrd*.sh`, `~/pf1007`, third-party trees, push or rebase.
+IRQ, stage2, `tools/frame/pf-standalone.proposed.sh`, `mkrd*.sh`, `<pf1007-workspace>`, third-party trees, push or rebase.
 
 ## Tests
 

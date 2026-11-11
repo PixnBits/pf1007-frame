@@ -1,7 +1,7 @@
 /*******************************************************************************
  * Size: 40 px
  * Bpp: 4
- * Opts: --font /tmp/tmp.j2EzFoRT9P/k-pf_font_code.ttf --autohint-strong --size 40 --bpp 4 --no-compress --format lvgl --lv-font-name pf_font_code --lv-include lvgl.h -o /home/pixnbits/projects/pf1007-frame/ui/fonts/pf_font_code.c --symbols 0123456789ABCDEFabcdef 
+ * Opts: --font /tmp/tmp.j2EzFoRT9P/k-pf_font_code.ttf --autohint-strong --size 40 --bpp 4 --no-compress --format lvgl --lv-font-name pf_font_code --lv-include lvgl.h -o <repo>/ui/fonts/pf_font_code.c --symbols 0123456789ABCDEFabcdef 
  ******************************************************************************/
 
 #ifdef LV_LVGL_H_INCLUDE_SIMPLE
