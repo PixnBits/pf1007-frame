@@ -12,6 +12,11 @@
 #define PF_UPD_FILE_MAX (48u * 1024u * 1024u)
 #define PF_UPD_TOTAL_MAX (96u * 1024u * 1024u)
 #define PF_UPD_BUILD_JUMP_MAX 10000
+/* Two years in seconds. Covers any sane release cadence and rejects a
+   millisecond-for-second issued_at (those jump by ~1e12). */
+#define PF_UPD_ISSUED_JUMP_MAX 63072000ull
+/* When no issued_at is stored, refuse a value above 2100-01-01 00:00:00 UTC. */
+#define PF_UPD_ISSUED_CEILING 4102444800ull
 /* Device model. Not PF_UPD_BOARD: that enumerator is the mismatch code. */
 #define PF_UPD_MODEL "pf1007"
 /* Newest issued_at is a canonical decimal in this range. 0 means none. */
@@ -32,7 +37,8 @@ enum {
     PF_UPD_UNNUMBERED = 11,
     PF_UPD_JUMP = 12,
     PF_UPD_STALE = 13,
-    PF_UPD_KEYSET = 14
+    PF_UPD_KEYSET = 14,
+    PF_UPD_ISSUED = 15
 };
 
 typedef struct pf_upd_key pf_upd_key;

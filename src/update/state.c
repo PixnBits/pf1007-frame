@@ -41,20 +41,38 @@ static int join2(char *dst, size_t n, const char *dir, const char *name) {
     return 0;
 }
 
-static int read_reg(const char *path, unsigned char *buf, size_t cap, size_t *n, int *missing) {
+int pf_upd_open_reg(const char *path, int *missing) {
+    struct stat st;
+    int fd, fl;
+    if (missing) *missing = 0;
+    if (!path || !path[0]) return -1;
+    /* mutation-anchor: nonreg-open */
+    fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    /* mutation-anchor: nonreg-open-end */
+    if (fd < 0) {
+        if (missing && errno == ENOENT) *missing = 1;
+        return -1;
+    }
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0) {
+        close(fd);
+        return -1;
+    }
+    fl = fcntl(fd, F_GETFL);
+    if (fl < 0 || fcntl(fd, F_SETFL, fl & ~O_NONBLOCK) != 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+int pf_upd_read_reg(const char *path, unsigned char *buf, size_t cap, size_t *n, int *missing) {
     struct stat st;
     size_t got = 0;
     int fd;
-    *n = 0;
-    *missing = 0;
-    fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-    if (fd < 0) {
-        if (errno == ENOENT) {
-            *missing = 1;
-            return 0;
-        }
-        return -1;
-    }
+    if (n) *n = 0;
+    if (missing) *missing = 0;
+    fd = pf_upd_open_reg(path, missing);
+    if (fd < 0) return (missing && *missing) ? 0 : -1;
     if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0 ||
         (uint64_t)st.st_size > (uint64_t)cap) {
         close(fd);
@@ -72,8 +90,12 @@ static int read_reg(const char *path, unsigned char *buf, size_t cap, size_t *n,
     }
     close(fd);
     if (got != (size_t)st.st_size) return -1;
-    *n = got;
+    if (n) *n = got;
     return 0;
+}
+
+static int read_reg(const char *path, unsigned char *buf, size_t cap, size_t *n, int *missing) {
+    return pf_upd_read_reg(path, buf, cap, n, missing);
 }
 
 static int one_line(const unsigned char *buf, size_t n, const char **a, size_t *an) {
@@ -184,7 +206,8 @@ static void hex32(const unsigned char dig[32], char out[65]) {
 }
 
 /* 0 missing, 1 canonical build, 2 present but not a build, -1 hard I/O.
-   Oversize and non-canonical text are 2 so a bad notice does not wedge load. */
+   Oversize, non-regular, and non-canonical text are 2 so a bad notice
+   does not wedge load. */
 static int load_canon_u32(const char *path, uint32_t *out) {
     unsigned char buf[32];
     size_t n = 0;
@@ -192,24 +215,8 @@ static int load_canon_u32(const char *path, uint32_t *out) {
     const char *as;
     size_t an;
     uint64_t v = 0;
-    struct stat st;
-    int fd;
     *out = 0;
-    fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-    if (fd < 0) {
-        if (errno == ENOENT || errno == ELOOP) return 0;
-        return -1;
-    }
-    if (fstat(fd, &st) != 0) {
-        close(fd);
-        return -1;
-    }
-    if (!S_ISREG(st.st_mode) || st.st_size < 0 || st.st_size > 16) {
-        close(fd);
-        return 2;
-    }
-    close(fd);
-    if (read_reg(path, buf, sizeof buf - 1, &n, &missing) != 0) return 2;
+    if (read_reg(path, buf, 16, &n, &missing) != 0) return 2;
     if (missing) return 0;
     if (one_line(buf, n, &as, &an) != 0 || parse_u64(as, an, &v, 0xffffffffull) != 0) return 2;
     *out = (uint32_t)v;
@@ -507,10 +514,14 @@ int pf_upd_state_save(const pf_upd_state_paths *p, const pf_upd_state *in) {
     } else if (remove_reg(p->update_dir, "apply.attempts") != 0) {
         return -1;
     }
-    n = fmt_num(buf, sizeof buf, in->floor);
-    if (n < 0 || write_atomic(p->floor_dir, "update.floor", buf, (size_t)n) != 0) return -1;
-    n = fmt_num(buf, sizeof buf, in->bad_build);
-    if (n < 0 || write_atomic(p->floor_dir, "bad_build", buf, (size_t)n) != 0) return -1;
+    /* mutation-anchor: ui-no-floor-write */
+    if (0) {
+        n = fmt_num(buf, sizeof buf, in->floor);
+        if (n < 0 || write_atomic(p->floor_dir, "update.floor", buf, (size_t)n) != 0) return -1;
+        n = fmt_num(buf, sizeof buf, in->bad_build);
+        if (n < 0 || write_atomic(p->floor_dir, "bad_build", buf, (size_t)n) != 0) return -1;
+    }
+    /* mutation-anchor: ui-no-floor-write-end */
     if (in->rejected_hex[0]) {
         char hex[66];
         memcpy(hex, in->rejected_hex, 64);

@@ -150,14 +150,17 @@ static void read_zone_token(char *dst, size_t n) {
     }
 }
 
-/* Missing or unknown zone is UTC. pf_zone_local says so with utc_label. */
+/* A missing zone token uses America/Phoenix, the product default. A
+   non-empty unknown token stays UTC-labelled via pf_zone_local. */
 static void local_hm(time_t wall, int *hour, int *min) {
     char zone[64];
     struct tm tm;
     int utc_label = 1;
+    const char *use;
     read_zone_token(zone, sizeof zone);
+    use = zone[0] ? zone : "America/Phoenix";
     /* mutation-anchor: window-uses-zone */
-    if (pf_zone_local(zone[0] ? zone : NULL, wall, &tm, &utc_label) != 0) {
+    if (pf_zone_local(use, wall, &tm, &utc_label) != 0) {
         *hour = -1;
         *min = -1;
         return;

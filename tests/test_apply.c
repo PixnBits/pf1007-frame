@@ -8,6 +8,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,6 +24,7 @@
 
 static int *g_n;
 static int *g_fail;
+static void apply_fail_hang(int sig);
 
 #define CHECK(cond) do { \
     (*g_n)++; \
@@ -1192,6 +1194,21 @@ static void test_keyset_apply(const char *root) {
     fill_cfg(&cfg, &w, one, 1);
     CHECK(pf_upd_apply(&cfg) == PF_UPA_VERIFY);
 
+    CHECK(setup_world(&w, root, "ks-fifo", 'a', &c, 7, 1) == 0);
+    CHECK(restage_ks(&w, &c, 7, 2) == 0);
+    CHECK(snprintf(path, sizeof path, "%s/update-keyset.txt", w.staged) < (int)sizeof path);
+    unlink(path);
+    CHECK(mkfifo(path, 0644) == 0);
+    CHECK(tree_hash(w.p1, NULL, full) == 0);
+    fill_cfg(&cfg, &w, pem, 1);
+    signal(SIGALRM, apply_fail_hang);
+    alarm(2);
+    CHECK(pf_upd_apply(&cfg) == PF_UPA_VERIFY);
+    alarm(0);
+    signal(SIGALRM, SIG_DFL);
+    CHECK(tree_hash(w.p1, NULL, after) == 0 && memcmp(full, after, 32) == 0);
+    unlink(path);
+
     CHECK(setup_world(&w, root, "wrong-slot", 'a', &a, 7, 1) == 0);
     CHECK(sign_slot(&a, 'a', w.man, w.man_n, w.sig, &w.sig_n) == 0);
     CHECK(put_named(w.staged, "update-manifest.sig", w.sig, w.sig_n) == 0);
@@ -1207,6 +1224,56 @@ done:
         mbedtls_pk_free(&c);
         mbedtls_pk_free(&d);
     }
+}
+
+static void apply_fail_hang(int sig) {
+    (void)sig;
+    fprintf(stderr, "FAIL apply hung on non-regular file\n");
+    _exit(2);
+}
+
+static void test_apply_nonreg(const char *root, mbedtls_pk_context *sk, const char *pem) {
+    struct world w;
+    pf_upd_apply_cfg cfg;
+    char path[512];
+    unsigned char full[32], after[32];
+    const char *names[] = { "update-manifest.txt", "update-manifest.sig", NULL };
+    int i;
+    for (i = 0; names[i]; i++) {
+        CHECK(setup_world(&w, root, names[i], 'a', sk, 7, 1) == 0);
+        CHECK(join2(path, sizeof path, w.staged, names[i]) == 0);
+        unlink(path);
+        CHECK(mkfifo(path, 0644) == 0);
+        CHECK(tree_hash(w.p1, NULL, full) == 0);
+        fill_cfg(&cfg, &w, pem, 1);
+        signal(SIGALRM, apply_fail_hang);
+        alarm(2);
+        CHECK(pf_upd_apply(&cfg) == PF_UPA_VERIFY);
+        alarm(0);
+        signal(SIGALRM, SIG_DFL);
+        CHECK(tree_hash(w.p1, NULL, after) == 0 && memcmp(full, after, 32) == 0);
+        unlink(path);
+    }
+    CHECK(setup_world(&w, root, "fifo-attempts", 'a', sk, 7, 1) == 0);
+    CHECK(join2(path, sizeof path, w.update, "apply.attempts") == 0);
+    CHECK(mkfifo(path, 0644) == 0);
+    fill_cfg(&cfg, &w, pem, 1);
+    signal(SIGALRM, apply_fail_hang);
+    alarm(2);
+    {
+        int rc = pf_upd_apply(&cfg);
+        CHECK(rc == PF_UPA_IO || rc == PF_UPA_VERIFY);
+    }
+    alarm(0);
+    signal(SIGALRM, SIG_DFL);
+    unlink(path);
+    CHECK(setup_world(&w, root, "issued-jump", 'a', sk, 7, 1) == 0);
+    CHECK(join2(path, sizeof path, w.floor, "update.issued_at") == 0);
+    CHECK(write_file(path, "1\n", 2) == 0);
+    CHECK(tree_hash(w.p1, NULL, full) == 0);
+    fill_cfg(&cfg, &w, pem, 1);
+    CHECK(pf_upd_apply(&cfg) == PF_UPA_VERIFY);
+    CHECK(tree_hash(w.p1, NULL, after) == 0 && memcmp(full, after, 32) == 0);
 }
 
 void test_apply(int *n, int *fail) {
@@ -1240,6 +1307,7 @@ void test_apply(int *n, int *fail) {
     test_three_cycles(root, &sk, pem);
     test_attempts_keyed(root, &sk, pem);
     test_apply_symlinks(root, &sk, pem);
+    test_apply_nonreg(root, &sk, pem);
 out:
     if (have1) mbedtls_pk_free(&sk);
     if (have2) mbedtls_pk_free(&sk2);

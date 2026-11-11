@@ -23,10 +23,14 @@ int pf_upd_sig_ok(const pf_upd_key *key, const unsigned char hash[32], const voi
 typedef struct pf_upd_keyset pf_upd_keyset;
 
 /* 0 and *out set. Placeholder anywhere in the file is a placeholder set.
-   Zero keys, more than two, or a non-P-256 key is NOKEY. */
+   Zero keys, more than two, a non-P-256 key, or two identical keys is NOKEY.
+   One key is allowed in the pinned image file. */
 int pf_upd_keyset_load(const char *path, pf_upd_keyset **out);
 
-/* Persisted floor keyset when it still verifies, otherwise the image set. */
+/* Persisted floor keyset when all three files exist and fully verify.
+   If any of keyset, keyset.sig, or keyset.signer exists and the set does
+   not fully verify, NOKEY: no fallback to the image set. Only when none
+   of the three exist does the image set apply. */
 int pf_upd_keyset_load_effective(const char *pinned, const char *floor_dir, pf_upd_keyset **out);
 
 /* Parse a key-set object. Does not check a signature. */

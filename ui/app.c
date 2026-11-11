@@ -188,8 +188,8 @@ static int g_portrait;
    fixed=R90 in orientation.txt is the kickstand pose, which is R270. */
 static int g_rot;
 static uint64_t g_accel_seen;
-/* time.txt. Defaults are the spec example until the user picks another. */
-static char g_zone[64] = "Europe/Berlin";
+/* time.txt. Default is the product zone until the user picks another. */
+static char g_zone[64] = "America/Phoenix";
 static int g_format_24;
 static int g_time_loaded;
 static int g_orient_r90;
@@ -1087,7 +1087,7 @@ static void load_time_file(void) {
     snprintf(g_time_dir, sizeof g_time_dir, "%s", dir);
     g_time_have = rd == 0;
     snprintf(g_time_bytes, sizeof g_time_bytes, "%s", rd == 0 ? buf : "");
-    snprintf(g_zone, sizeof g_zone, "Europe/Berlin");
+    snprintf(g_zone, sizeof g_zone, "America/Phoenix");
     g_format_24 = 0;
     if (rd != 0) return;
     p = buf;

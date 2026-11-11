@@ -306,7 +306,7 @@ c_one attempts-keyed-by-manifest tools/update/apply.c out/obj/test/tools/update/
         attempts = st.apply_attempts;' \
     '    attempts = st.apply_attempts;'
 
-zone_old='    if (pf_zone_local(zone[0] ? zone : NULL, wall, &tm, &utc_label) != 0) {'
+zone_old='    if (pf_zone_local(use, wall, &tm, &utc_label) != 0) {'
 zone_new='    if (gmtime_r(&wall, &tm) == NULL) {'
 c_one window-uses-zone src/update/service.c out/obj/test/src/update/service.o \
     src/update 'svc,svc' "$zone_old" "$zone_new"
@@ -423,7 +423,45 @@ sh_sign sign-self-verify-slots "$sign_old" 'true'
 sh_commit commit-moves-issued-at \
     '    pf_update_move_issued' '    :'
 
-printf '%s\n' '42 mutations'
+c_one nonreg-open src/update/state.c out/obj/test/src/update/state.o \
+    src/update 'update,update' \
+    '    fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);' \
+    '    fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);'
+issued_jump_old=$(cat << 'EOF'
+    if (dec->issued_at == 0) {
+        if (m->issued_at > PF_UPD_ISSUED_CEILING) return PF_UPD_ISSUED;
+    } else if (m->issued_at > dec->issued_at &&
+               m->issued_at - dec->issued_at > PF_UPD_ISSUED_JUMP_MAX) {
+        return PF_UPD_ISSUED;
+    }
+EOF
+)
+c_one issued-jump-cap src/update/manifest.c out/obj/test/src/update/manifest.o \
+    src/update 'update,update' "$issued_jump_old" '    if (0) return PF_UPD_ISSUED;'
+c_one ui-no-floor-write src/update/state.c out/obj/test/src/update/state.o \
+    src/update 'update,update' \
+    '    /* mutation-anchor: ui-no-floor-write */
+    if (0) {' \
+    '    /* mutation-anchor: ui-no-floor-write */
+    if (1) {'
+c_one keyset-corrupt-fails-closed src/update/pubkey.c out/obj/test/src/update/pubkey.o \
+    src/update 'update,update' \
+    '    if (any) {
+        pf_upd_keyset_free(image);
+        return PF_UPD_NOKEY;
+    }' \
+    '    if (0) {
+        pf_upd_keyset_free(image);
+        return PF_UPD_NOKEY;
+    }'
+c_one keyset-two-distinct src/update/pubkey.c out/obj/test/src/update/pubkey.o \
+    src/update 'update,update' \
+    '    if (!keys_distinct(ks->key[0], ks->key[1])) {' \
+    '    if (0) {'
+sh_commit commit-ack-clears-notice \
+    '        rm -f "$_notice" "$_ack"' '        :'
+
+printf '%s\n' '48 mutations'
 if [ "$survived" -ne 0 ]; then
     exit 1
 fi

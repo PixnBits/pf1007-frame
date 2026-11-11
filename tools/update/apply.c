@@ -71,27 +71,6 @@ static int write_full(int fd, const void *data, size_t n) {
     return 0;
 }
 
-static int read_fd_all(int fd, unsigned char *buf, size_t cap, size_t *n) {
-    size_t got = 0;
-    while (got < cap) {
-        ssize_t r = read(fd, buf + got, cap - got);
-        if (r < 0) {
-            if (errno == EINTR) continue;
-            return -1;
-        }
-        if (r == 0) break;
-        got += (size_t)r;
-    }
-    if (got == cap) {
-        unsigned char extra;
-        ssize_t r = read(fd, &extra, 1);
-        if (r > 0) return -1;
-        if (r < 0 && errno != EINTR) return -1;
-    }
-    *n = got;
-    return 0;
-}
-
 static int is_reg(const char *path) {
     struct stat st;
     if (lstat(path, &st) != 0) return 0;
@@ -99,21 +78,9 @@ static int is_reg(const char *path) {
 }
 
 static int read_reg(const char *path, unsigned char *buf, size_t cap, size_t *n) {
-    struct stat st;
-    int fd;
+    int missing = 0;
     *n = 0;
-    fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-    if (fd < 0) return -1;
-    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0 ||
-        (uint64_t)st.st_size > (uint64_t)cap) {
-        close(fd);
-        return -1;
-    }
-    if (read_fd_all(fd, buf, (size_t)st.st_size, n) != 0 || *n != (size_t)st.st_size) {
-        close(fd);
-        return -1;
-    }
-    close(fd);
+    if (pf_upd_read_reg(path, buf, cap, n, &missing) != 0 || missing) return -1;
     return 0;
 }
 
@@ -167,7 +134,8 @@ out:
 }
 
 static int sha_file(const char *path, unsigned char out[32], uint64_t *nbytes) {
-    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    int missing = 0;
+    int fd = pf_upd_open_reg(path, &missing);
     int rc;
     if (fd < 0) return -1;
     rc = sha_fd(fd, out, nbytes);
@@ -692,7 +660,10 @@ int pf_upd_apply(const pf_upd_apply_cfg *cfg) {
             rc = PF_UPA_IO;
             goto out;
         }
-        sfd = open(staged_file, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+        {
+            int missing = 0;
+            sfd = pf_upd_open_reg(staged_file, &missing);
+        }
         if (sfd < 0) {
             rc = PF_UPA_VERIFY;
             goto out;

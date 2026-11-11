@@ -62,7 +62,9 @@ pf_update_boot() {
     if [ -n "$pfub_em" ]; then
       mkdir -p /run/pf-p1
       if mount -t ext4 -o rw,nosuid,nodev,noexec /dev/${pfub_em}p1 /run/pf-p1; then
-        if /usr/sbin/pf1007-apply; then
+        # 120s is well above a healthy apply and bounds a hang on a
+        # non-regular file in /data/update. timeout is a busybox applet.
+        if timeout 120 /usr/sbin/pf1007-apply; then
           umount /run/pf-p1
           sync; reboot -f
         else

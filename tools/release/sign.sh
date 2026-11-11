@@ -6,8 +6,8 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
 
 usage() {
-    echo "usage: sign.sh --key KEY --version X.Y.Z --build N --min-from N --zimage PATH --dtb PATH --initrd PATH --out DIR [--sde N] [--issued-at N] [--keyset N] [--prev-build N]" >&2
-    echo "       sign.sh --keyset-sign --key BACKUP_KEY --keyset N --pub1 PUB.PEM [--pub2 PUB.PEM] --out DIR" >&2
+    echo "usage: sign.sh --key KEY --version X.Y.Z --build N --min-from N --zimage PATH --dtb PATH --initrd PATH --out DIR [--sde N] [--issued-at N] [--keyset N] [--prev-build N] [--prev-issued-at N]" >&2
+    echo "       sign.sh --keyset-sign --key BACKUP_KEY --keyset N --pub1 PUB.PEM --pub2 PUB.PEM --out DIR" >&2
     exit 2
 }
 
@@ -23,10 +23,13 @@ sde=
 issued=
 ksline=
 prev_build=
+prev_issued=
 pub1=
 pub2=
 mode=manifest
 key_real=
+PF_ISSUED_JUMP_MAX=63072000
+PF_ISSUED_CEILING=4102444800
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -42,6 +45,7 @@ while [ $# -gt 0 ]; do
         --issued-at) issued=${2:?}; shift 2 ;;
         --keyset) ksline=${2:?}; shift 2 ;;
         --prev-build) prev_build=${2:?}; shift 2 ;;
+        --prev-issued-at) prev_issued=${2:?}; shift 2 ;;
         --pub1) pub1=${2:?}; shift 2 ;;
         --pub2) pub2=${2:?}; shift 2 ;;
         --keyset-sign) mode=keyset; shift ;;
@@ -286,13 +290,29 @@ pf_sign_spki_b64() {
     rm -f "$_der"
 }
 
+# Longer digit strings are larger. Same length uses C byte order.
+pf_sign_greater() {
+    _ga=$1
+    _gb=$2
+    _gla=${#_ga}
+    _glb=${#_gb}
+    if [ "$_gla" -gt "$_glb" ]; then
+        return 0
+    fi
+    if [ "$_gla" -lt "$_glb" ]; then
+        return 1
+    fi
+    _top=$(printf '%s\n%s\n' "$_ga" "$_gb" | LC_ALL=C sort | tail -n 1)
+    [ "$_top" = "$_ga" ] && [ "$_ga" != "$_gb" ]
+}
+
 if [ "$mode" = keyset ]; then
     if [ -n "$version" ] || [ -n "$build" ] || [ -n "$min_from" ] || [ -n "$zimage" ] \
         || [ -n "$dtb" ] || [ -n "$initrd" ] || [ -n "$sde" ] || [ -n "$issued" ] \
-        || [ -n "$prev_build" ]; then
+        || [ -n "$prev_build" ] || [ -n "$prev_issued" ]; then
         usage
     fi
-    if [ -z "$key" ] || [ -z "$ksline" ] || [ -z "$pub1" ] || [ -z "$out" ]; then
+    if [ -z "$key" ] || [ -z "$ksline" ] || [ -z "$pub1" ] || [ -z "$pub2" ] || [ -z "$out" ]; then
         usage
     fi
     if ! pf_sign_u32 "$ksline" 1 || [ "$ksline" = 4294967295 ]; then
@@ -301,9 +321,10 @@ if [ "$mode" = keyset ]; then
     fi
     pf_sign_refuse_repo_key "$key"
     b1=$(pf_sign_spki_b64 "$pub1")
-    b2=
-    if [ -n "$pub2" ]; then
-        b2=$(pf_sign_spki_b64 "$pub2")
+    b2=$(pf_sign_spki_b64 "$pub2")
+    if [ "$b1" = "$b2" ]; then
+        echo "key1 and key2 must be distinct" >&2
+        exit 1
     fi
     mkdir -p "$out"
     ktxt=$out/update-keyset.txt
@@ -312,9 +333,7 @@ if [ "$mode" = keyset ]; then
         printf '%s\n' "pf1007-keyset-v1"
         printf '%s\n' "keyset=$ksline"
         printf '%s\n' "key1=$b1"
-        if [ -n "$b2" ]; then
-            printf '%s\n' "key2=$b2"
-        fi
+        printf '%s\n' "key2=$b2"
     } > "$ktxt"
     kmsg=$(mktemp)
     kpub=$(mktemp)
@@ -374,6 +393,10 @@ if [ -n "$sde" ]; then
             fi
             ;;
     esac
+    if [ "${#sde}" -gt 10 ]; then
+        echo "sde must be at most 10 digits" >&2
+        exit 1
+    fi
 fi
 if [ -z "$issued" ]; then
     if [ -n "${SOURCE_DATE_EPOCH:-}" ]; then
@@ -386,6 +409,27 @@ fi
 if ! pf_sign_issued "$issued"; then
     echo "bad issued_at" >&2
     exit 1
+fi
+if pf_sign_greater "$issued" "$PF_ISSUED_CEILING"; then
+    echo "issued_at is above the year-2100 ceiling" >&2
+    exit 1
+fi
+if [ -n "$prev_issued" ]; then
+    if ! pf_sign_issued "$prev_issued" && [ "$prev_issued" != 0 ]; then
+        echo "bad prev-issued-at" >&2
+        exit 1
+    fi
+    if [ "$prev_issued" != 0 ]; then
+        _cap=$(BC_LINE_LENGTH=0 bc << EOF
+$prev_issued + $PF_ISSUED_JUMP_MAX
+EOF
+)
+        _cap=$(printf '%s' "$_cap" | tr -d '[:space:]')
+        if pf_sign_greater "$issued" "$_cap"; then
+            echo "issued_at jumps more than two years" >&2
+            exit 1
+        fi
+    fi
 fi
 if [ -n "$ksline" ]; then
     if ! pf_sign_u32 "$ksline" 1 || [ "$ksline" = 4294967295 ]; then

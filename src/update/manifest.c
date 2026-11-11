@@ -278,6 +278,14 @@ static int decide(const pf_upd_manifest *m, const pf_upd_decide *dec) {
     /* mutation-anchor: issued-at-monotonic */
     if (dec->issued_at != 0 && m->issued_at < dec->issued_at) return PF_UPD_STALE;
     /* mutation-anchor: issued-at-monotonic-end */
+    /* mutation-anchor: issued-jump-cap */
+    if (dec->issued_at == 0) {
+        if (m->issued_at > PF_UPD_ISSUED_CEILING) return PF_UPD_ISSUED;
+    } else if (m->issued_at > dec->issued_at &&
+               m->issued_at - dec->issued_at > PF_UPD_ISSUED_JUMP_MAX) {
+        return PF_UPD_ISSUED;
+    }
+    /* mutation-anchor: issued-jump-cap-end */
     return PF_UPD_OK;
 }
 
@@ -348,6 +356,7 @@ const char *pf_upd_err_str(int err) {
     case PF_UPD_JUMP: return "JUMP";
     case PF_UPD_STALE: return "STALE";
     case PF_UPD_KEYSET: return "KEYSET";
+    case PF_UPD_ISSUED: return "ISSUED";
     default: return "ERR";
     }
 }

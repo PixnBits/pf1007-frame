@@ -51,6 +51,11 @@ EOF
     cat > "$_d/fw_setenv" << EOF
 #!/bin/sh
 printf '%s\n' "ARGS \$*" >> "$_d/fw.log"
+if [ -f "$_d/floor/update.floor" ]; then
+    printf '%s\n' FLOOR_AT_ENV >> "$_d/fw.log"
+else
+    printf '%s\n' FLOOR_MISSING_AT_ENV >> "$_d/fw.log"
+fi
 if [ "\$1" = "-s" ]; then
     cat >> "$_d/fw.log"
 fi
@@ -271,6 +276,11 @@ if grep -q rollback "$d/fw.log"; then
 fi
 if [ "$(cat "$d/floor/update.floor")" != 12 ]; then
     echo "success floor mismatch" >&2
+    exit 1
+fi
+if ! grep -q FLOOR_AT_ENV "$d/fw.log"; then
+    echo "floor was not written before the env commit" >&2
+    cat "$d/fw.log" >&2
     exit 1
 fi
 if [ -e "$d/floor/pending_build" ] || [ -e "$d/floor/bad_build" ] || [ -e "$d/floor/rollback_notice" ]; then
@@ -696,5 +706,71 @@ if [ ! -f "$d/floor/pending_issued_at" ] || [ -e "$d/floor/update.issued_at" ]; 
     echo "pf_try=0 touched issued_at" >&2
     exit 1
 fi
+
+# Matching ack on a quiet boot clears notice and ack.
+d=$T/ack-match
+ready_world "$d"
+printf '%s\n' 12 > "$d/floor/rollback_notice"
+printf '%s\n' 12 > "$d/update/rollback_ack"
+printf '%s\n' "pf_slot=a" > "$d/cmdline"
+PF_POLL=1 PF_GIVE=0 run_copy "$d"
+if [ -e "$d/floor/rollback_notice" ] || [ -e "$d/update/rollback_ack" ]; then
+    echo "FAIL commit-ack-clears-notice" >&2
+    exit 1
+fi
+if [ -s "$d/fw.log" ]; then
+    echo "quiet ack boot wrote the environment" >&2
+    exit 1
+fi
+
+# Mismatching ack is removed; notice stays.
+d=$T/ack-miss
+ready_world "$d"
+printf '%s\n' 12 > "$d/floor/rollback_notice"
+printf '%s\n' 7 > "$d/update/rollback_ack"
+printf '%s\n' "pf_slot=a" > "$d/cmdline"
+PF_POLL=1 PF_GIVE=0 run_copy "$d"
+if [ "$(cat "$d/floor/rollback_notice")" != 12 ]; then
+    echo "mismatching ack cleared the notice" >&2
+    exit 1
+fi
+if [ -e "$d/update/rollback_ack" ]; then
+    echo "mismatching ack was kept" >&2
+    exit 1
+fi
+
+# Symlink ack is ignored.
+d=$T/ack-sym
+ready_world "$d"
+printf '%s\n' KEEP > "$d/sentinel"
+printf '%s\n' 12 > "$d/floor/rollback_notice"
+ln -s "$d/sentinel" "$d/update/rollback_ack"
+printf '%s\n' "pf_slot=a" > "$d/cmdline"
+PF_POLL=1 PF_GIVE=0 run_copy "$d"
+if [ "$(cat "$d/floor/rollback_notice")" != 12 ]; then
+    echo "symlink ack cleared the notice" >&2
+    exit 1
+fi
+if [ ! -L "$d/update/rollback_ack" ] || [ "$(cat "$d/sentinel")" != KEEP ]; then
+    echo "symlink ack was followed or replaced" >&2
+    exit 1
+fi
+
+# FIFO ack is ignored and must not hang.
+d=$T/ack-fifo
+ready_world "$d"
+printf '%s\n' 12 > "$d/floor/rollback_notice"
+mkfifo "$d/update/rollback_ack"
+printf '%s\n' "pf_slot=a" > "$d/cmdline"
+PF_POLL=1 PF_GIVE=0 run_copy "$d"
+if [ "$(cat "$d/floor/rollback_notice")" != 12 ]; then
+    echo "FIFO ack cleared the notice" >&2
+    exit 1
+fi
+if [ ! -p "$d/update/rollback_ack" ]; then
+    echo "FIFO ack was removed" >&2
+    exit 1
+fi
+rm -f "$d/update/rollback_ack"
 
 echo "update-commit ok"

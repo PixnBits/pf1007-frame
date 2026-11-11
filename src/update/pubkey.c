@@ -3,12 +3,9 @@
 #endif
 #include "pubkey.h"
 
-#include <errno.h>
-#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 #include <unistd.h>
 
 #include "state.h"
@@ -42,34 +39,13 @@ static int has_marker(const unsigned char *b, size_t n) {
 int pf_upd_key_load(const char *path, pf_upd_key **out) {
     unsigned char buf[4097];
     pf_upd_key *k;
-    struct stat st;
     size_t got = 0;
-    int fd;
+    int missing = 0;
     if (out) *out = NULL;
     if (!out || !path || !path[0]) return PF_UPD_NOKEY;
-    fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-    if (fd < 0) return errno == ENOENT ? PF_UPD_NOFILE : PF_UPD_NOKEY;
-    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
-        (uint64_t)st.st_size > 4096) {
-        close(fd);
-        return PF_UPD_NOKEY;
-    }
-    while (got < (size_t)st.st_size) {
-        ssize_t r = read(fd, buf + got, (size_t)st.st_size - got);
-        if (r < 0) {
-            if (errno == EINTR) continue;
-            close(fd);
-            mbedtls_platform_zeroize(buf, sizeof buf);
-            return PF_UPD_NOKEY;
-        }
-        if (r == 0) break;
-        got += (size_t)r;
-    }
-    close(fd);
-    if (got != (size_t)st.st_size) {
-        mbedtls_platform_zeroize(buf, sizeof buf);
-        return PF_UPD_NOKEY;
-    }
+    if (pf_upd_read_reg(path, buf, 4096, &got, &missing) != 0) return PF_UPD_NOKEY;
+    if (missing) return PF_UPD_NOFILE;
+    if (got == 0) return PF_UPD_NOKEY;
     buf[got] = 0;
     k = (pf_upd_key *)calloc(1, sizeof *k);
     if (!k) {
@@ -244,39 +220,17 @@ static int is_ws(unsigned char c) {
 }
 
 static int read_capped(const char *path, unsigned char *buf, size_t cap, size_t *n, int *missing) {
-    struct stat st;
-    size_t got = 0;
-    int fd;
-    *n = 0;
-    if (missing) *missing = 0;
-    fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-    if (fd < 0) {
-        if (missing && errno == ENOENT) {
-            *missing = 1;
-            return 0;
-        }
-        return -1;
-    }
-    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0 ||
-        (uint64_t)st.st_size > (uint64_t)cap) {
-        close(fd);
-        return -1;
-    }
-    while (got < (size_t)st.st_size) {
-        ssize_t r = read(fd, buf + got, (size_t)st.st_size - got);
-        if (r < 0) {
-            if (errno == EINTR) continue;
-            close(fd);
-            return -1;
-        }
-        if (r == 0) break;
-        got += (size_t)r;
-    }
-    close(fd);
-    if (got != (size_t)st.st_size) return -1;
-    *n = got;
-    return 0;
+    return pf_upd_read_reg(path, buf, cap, n, missing);
 }
+
+static int path_present(const char *path) {
+    int missing = 0;
+    int fd = pf_upd_open_reg(path, &missing);
+    if (fd >= 0) close(fd);
+    return !missing;
+}
+
+static int keys_distinct(const pf_upd_key *a, const pf_upd_key *b);
 
 static int join_floor(char *dst, size_t n, const char *dir, const char *name) {
     int k;
@@ -379,6 +333,10 @@ int pf_upd_keyset_load(const char *path, pf_upd_keyset **out) {
     mbedtls_platform_zeroize(buf, sizeof buf);
     mbedtls_platform_zeroize(pem, sizeof pem);
     if (off != got || ks->count < 1) {
+        pf_upd_keyset_free(ks);
+        return PF_UPD_NOKEY;
+    }
+    if (ks->count == 2 && !keys_distinct(ks->key[0], ks->key[1])) {
         pf_upd_keyset_free(ks);
         return PF_UPD_NOKEY;
     }
@@ -593,6 +551,13 @@ static int spki_der_p256(const pf_upd_key *k, unsigned char out[PF_UPD_SPKI_P256
     return rc;
 }
 
+static int keys_distinct(const pf_upd_key *a, const pf_upd_key *b) {
+    unsigned char da[PF_UPD_SPKI_P256_LEN], db[PF_UPD_SPKI_P256_LEN];
+    if (!a || !b) return 0;
+    if (spki_der_p256(a, da) != 0 || spki_der_p256(b, db) != 0) return 0;
+    return memcmp(da, db, PF_UPD_SPKI_P256_LEN) != 0;
+}
+
 int pf_upd_keyset_parse(const void *text, size_t n, pf_upd_keyset **out) {
     const char *s;
     pf_upd_keyset *ks;
@@ -652,10 +617,16 @@ int pf_upd_keyset_parse(const void *text, size_t n, pf_upd_keyset **out) {
             state++;
         }
     }
-    if (state < 3) {
+    if (state != 4) {
         pf_upd_keyset_free(ks);
         return PF_UPD_PARSE;
     }
+    /* mutation-anchor: keyset-two-distinct */
+    if (!keys_distinct(ks->key[0], ks->key[1])) {
+        pf_upd_keyset_free(ks);
+        return PF_UPD_PARSE;
+    }
+    /* mutation-anchor: keyset-two-distinct-end */
     *out = ks;
     return PF_UPD_OK;
 }
@@ -688,61 +659,69 @@ int pf_upd_keyset_object_ok(const pf_upd_keyset *trust, const void *text, size_t
     return PF_UPD_OK;
 }
 
-static pf_upd_keyset *persisted_set(const pf_upd_keyset *image, const char *floor_dir) {
+static pf_upd_keyset *persisted_set(const char *floor_dir) {
     char path[512];
     unsigned char text[PF_UPD_KEYSET_MAX];
     unsigned char sig[PF_UPD_SIG_MAX];
+    unsigned char sder[PF_UPD_SPKI_P256_LEN + 1];
     unsigned char hash[32];
     pf_upd_keyset *parsed = NULL;
     pf_upd_key *signer = NULL;
-    size_t tn = 0, sn = 0;
+    size_t tn = 0, sn = 0, sdn = 0;
     int missing = 0;
-    int ok = 0;
     if (join_floor(path, sizeof path, floor_dir, "keyset") != 0) return NULL;
     if (read_capped(path, text, sizeof text, &tn, &missing) != 0 || missing || tn == 0) return NULL;
     if (join_floor(path, sizeof path, floor_dir, "keyset.sig") != 0) return NULL;
     missing = 0;
     if (read_capped(path, sig, sizeof sig, &sn, &missing) != 0 || missing || sn == 0) return NULL;
+    if (join_floor(path, sizeof path, floor_dir, "keyset.signer") != 0) return NULL;
+    missing = 0;
+    if (read_capped(path, sder, sizeof sder, &sdn, &missing) != 0 || missing ||
+        sdn != PF_UPD_SPKI_P256_LEN)
+        return NULL;
     if (pf_upd_keyset_parse(text, tn, &parsed) != PF_UPD_OK || !parsed || parsed->number == 0) {
         pf_upd_keyset_free(parsed);
         return NULL;
     }
-    if (pf_upd_hash_keyset(text, tn, hash) != 0) {
+    if (pf_upd_hash_keyset(text, tn, hash) != 0 || key_from_der(sder, sdn, &signer) != 0 ||
+        !pf_upd_sig_ok(signer, hash, sig, sn)) {
+        pf_upd_key_free(signer);
         pf_upd_keyset_free(parsed);
         return NULL;
-    }
-    if (image && image->count > 1 && pf_upd_sig_ok(image->key[1], hash, sig, sn)) ok = 1;
-    if (!ok && join_floor(path, sizeof path, floor_dir, "keyset.signer") == 0) {
-        unsigned char sder[PF_UPD_SPKI_P256_LEN + 1];
-        size_t sdn = 0;
-        int smiss = 0;
-        if (read_capped(path, sder, sizeof sder, &sdn, &smiss) == 0 && !smiss &&
-            sdn == PF_UPD_SPKI_P256_LEN && key_from_der(sder, sdn, &signer) == 0 &&
-            pf_upd_sig_ok(signer, hash, sig, sn))
-            ok = 1;
     }
     pf_upd_key_free(signer);
-    if (!ok) {
-        pf_upd_keyset_free(parsed);
-        return NULL;
-    }
     return parsed;
+}
+
+static int floor_keyset_present(const char *floor_dir) {
+    char path[512];
+    if (join_floor(path, sizeof path, floor_dir, "keyset") == 0 && path_present(path)) return 1;
+    if (join_floor(path, sizeof path, floor_dir, "keyset.sig") == 0 && path_present(path)) return 1;
+    if (join_floor(path, sizeof path, floor_dir, "keyset.signer") == 0 && path_present(path)) return 1;
+    return 0;
 }
 
 int pf_upd_keyset_load_effective(const char *pinned, const char *floor_dir, pf_upd_keyset **out) {
     pf_upd_keyset *image = NULL;
     pf_upd_keyset *pers = NULL;
     int rc;
+    int any = 0;
     if (out) *out = NULL;
     rc = pf_upd_keyset_load(pinned, &image);
     if (rc != PF_UPD_OK) return rc;
-    if (image->count >= 2 && !image->placeholder && floor_dir && floor_dir[0])
-        pers = persisted_set(image, floor_dir);
+    if (floor_dir && floor_dir[0]) any = floor_keyset_present(floor_dir);
+    if (any) pers = persisted_set(floor_dir);
     if (pers) {
         pf_upd_keyset_free(image);
         *out = pers;
         return PF_UPD_OK;
     }
+    /* mutation-anchor: keyset-corrupt-fails-closed */
+    if (any) {
+        pf_upd_keyset_free(image);
+        return PF_UPD_NOKEY;
+    }
+    /* mutation-anchor: keyset-corrupt-fails-closed-end */
     *out = image;
     return PF_UPD_OK;
 }
@@ -773,6 +752,8 @@ int pf_upd_keyset_store(const char *pinned, const char *floor_dir, const pf_upd_
     if (pf_upd_hash_keyset(text, n, hash) != 0 || !pf_upd_sig_ok(trust->key[1], hash, sig, sig_len))
         return PF_UPD_BADSIG;
     if (spki_der_p256(trust->key[1], sder) != 0) return PF_UPD_NOKEY;
+    /* signer, then keyset, then keyset.sig. A cut between these renames is a
+       partial set: load_effective returns NOKEY until recovery clears them. */
     if (pf_upd_write_atomic(floor_dir, "keyset.signer", sder, sizeof sder) != 0)
         return PF_UPD_NOFILE;
     if (pf_upd_write_atomic(floor_dir, "keyset", text, n) != 0) return PF_UPD_NOFILE;

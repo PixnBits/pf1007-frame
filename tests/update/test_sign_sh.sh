@@ -174,7 +174,7 @@ if [ -e "$T/badverify/update-manifest.a.sig" ] || [ -e "$T/badverify/update-mani
     exit 1
 fi
 if PATH="$T/bin:$PATH" "$SIGN" --keyset-sign --key "$T/key.pem" --keyset 3 \
-    --pub1 "$T/k1.pub" --out "$T/ksbad"; then
+    --pub1 "$T/k1.pub" --pub2 "$T/k2.pub" --out "$T/ksbad"; then
     echo "keyset self-verify accepted a failing openssl" >&2
     exit 1
 fi
@@ -182,4 +182,72 @@ if [ -e "$T/ksbad/update-keyset.sig" ] || [ -e "$T/ksbad/update-keyset.txt" ]; t
     echo "failed keyset self-verify left an output" >&2
     exit 1
 fi
+
+if "$SIGN" --keyset-sign --key "$T/key.pem" --keyset 4 --pub1 "$T/k1.pub" --out "$T/ksone"; then
+    echo "keyset-sign without --pub2 was accepted" >&2
+    exit 1
+fi
+if "$SIGN" --keyset-sign --key "$T/key.pem" --keyset 4 --pub1 "$T/k1.pub" --pub2 "$T/k1.pub" \
+    --out "$T/kssame"; then
+    echo "identical keyset keys were accepted" >&2
+    exit 1
+fi
+
+"$SIGN" --key "$T/key.pem" --version 1.2.3 --build 8 --min-from 1 \
+    --issued-at 1700000000 --prev-issued-at 1636928000 \
+    --zimage "$T/zImage" --dtb "$T/dtb" --initrd "$T/uInitrd" \
+    --out "$T/jumpok-iss"
+if "$SIGN" --key "$T/key.pem" --version 1.2.3 --build 8 --min-from 1 \
+    --issued-at 1700000001 --prev-issued-at 1636928000 \
+    --zimage "$T/zImage" --dtb "$T/dtb" --initrd "$T/uInitrd" \
+    --out "$T/jumpbad-iss"; then
+    echo "issued_at over the two-year cap was signed" >&2
+    exit 1
+fi
+if "$SIGN" --key "$T/key.pem" --version 1.2.3 --build 8 --min-from 1 \
+    --issued-at 4102444801 \
+    --zimage "$T/zImage" --dtb "$T/dtb" --initrd "$T/uInitrd" \
+    --out "$T/ceilbad"; then
+    echo "issued_at above the year-2100 ceiling was signed" >&2
+    exit 1
+fi
+"$SIGN" --key "$T/key.pem" --version 1.2.3 --build 8 --min-from 1 \
+    --issued-at 4102444800 \
+    --zimage "$T/zImage" --dtb "$T/dtb" --initrd "$T/uInitrd" \
+    --out "$T/ceilok"
+if ! grep -qx 'issued_at=4102444800' "$T/ceilok/update-manifest.txt"; then
+    echo "ceiling issued_at was not signed" >&2
+    exit 1
+fi
+if "$SIGN" --key "$T/key.pem" --version 1.2.3 --build 8 --min-from 1 \
+    --issued-at 1700000000000 \
+    --zimage "$T/zImage" --dtb "$T/dtb" --initrd "$T/uInitrd" \
+    --out "$T/msiss"; then
+    echo "millisecond issued_at was signed" >&2
+    exit 1
+fi
+
+if "$SIGN" --key "$T/key.pem" --version 1.2.3 --build 8 --min-from 1 --sde 12345678901 \
+    --issued-at 1700000000 \
+    --zimage "$T/zImage" --dtb "$T/dtb" --initrd "$T/uInitrd" \
+    --out "$T/sde11"; then
+    echo "11-digit sde was signed" >&2
+    exit 1
+fi
+if "$SIGN" --key "$T/key.pem" --version 1.2.3 --build 8 --min-from 1 --sde 01 \
+    --issued-at 1700000000 \
+    --zimage "$T/zImage" --dtb "$T/dtb" --initrd "$T/uInitrd" \
+    --out "$T/sde01"; then
+    echo "non-canonical sde was signed" >&2
+    exit 1
+fi
+"$SIGN" --key "$T/key.pem" --version 1.2.3 --build 8 --min-from 1 --sde 1234567890 \
+    --issued-at 1700000000 \
+    --zimage "$T/zImage" --dtb "$T/dtb" --initrd "$T/uInitrd" \
+    --out "$T/sde10"
+if ! grep -qx 'sde=1234567890' "$T/sde10/update-manifest.txt"; then
+    echo "10-digit sde was not signed" >&2
+    exit 1
+fi
+
 echo "test_sign_sh ok"

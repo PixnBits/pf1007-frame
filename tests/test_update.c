@@ -8,6 +8,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,6 +25,10 @@
 
 static int *g_n;
 static int *g_fail;
+
+static void arm_hang(void);
+static void disarm_hang(void);
+static int plant_fifo(const char *path);
 
 #define CHECK(cond) do { \
     (*g_n)++; \
@@ -868,6 +873,10 @@ static void test_state(void) {
     CHECK(join2(path, sizeof path, staged, "update-manifest.txt") == 0);
     CHECK(write_file(path, body, strlen(body)) == 0);
     CHECK(mbedtls_sha256((const unsigned char *)body, strlen(body), dig, 0) == 0);
+    CHECK(join2(path, sizeof path, floor, "update.floor") == 0);
+    CHECK(write_file(path, "4\n", 2) == 0);
+    CHECK(join2(path, sizeof path, floor, "bad_build") == 0);
+    CHECK(write_file(path, "9\n", 2) == 0);
     CHECK(pf_upd_state_save(&paths, &in) == 0);
     CHECK(pf_upd_state_load(&paths, &got) == 0);
     CHECK(got.last_check_wall == in.last_check_wall);
@@ -1401,20 +1410,99 @@ static void test_hardening(void) {
     one = NULL;
     CHECK(join2(path, sizeof path, root, "a.pem") == 0);
     CHECK(pf_upd_keyset_load_effective(path, floor, &one) == PF_UPD_OK);
-    CHECK(one && pf_upd_keyset_count(one) == 1 && pf_upd_keyset_number(one) == 0);
+    CHECK(one && pf_upd_keyset_number(one) == 6);
     {
-        char body[4096], kpath[512];
-        size_t bn = 0;
+        char body[4096], kpath[512], sigp[512], spath[512];
+        char goodk[4096], goodsig[128], goods[128];
+        size_t bn = 0, sn = 0, gn = 0;
         CHECK(join2(kpath, sizeof kpath, floor, "keyset") == 0);
-        CHECK(read_all(kpath, body, sizeof body, &bn) == 0 && bn > 8);
+        CHECK(join2(sigp, sizeof sigp, floor, "keyset.sig") == 0);
+        CHECK(join2(spath, sizeof spath, floor, "keyset.signer") == 0);
+        CHECK(read_all(kpath, goodk, sizeof goodk, &bn) == 0 && bn > 8);
+        CHECK(read_all(sigp, goodsig, sizeof goodsig, &sn) == 0 && sn > 0);
+        CHECK(read_all(spath, goods, sizeof goods, &gn) == 0 && gn == 91);
+        CHECK(join2(path, sizeof path, root, "two.pem") == 0);
+        memcpy(body, goodk, bn);
         body[0] = 'q';
         CHECK(write_file(kpath, body, bn) == 0);
         pf_upd_keyset_free(loaded);
         loaded = NULL;
-        CHECK(join2(path, sizeof path, root, "two.pem") == 0);
+        rc = pf_upd_keyset_load_effective(path, floor, &loaded);
+        if (rc != PF_UPD_NOKEY || loaded != NULL) fprintf(stderr, "FAIL keyset-corrupt-fails-closed\n");
+        CHECK(rc == PF_UPD_NOKEY && loaded == NULL);
+        CHECK(write_file(kpath, goodk, bn) == 0);
+        CHECK(write_file(kpath, "", 0) == 0);
+        rc = pf_upd_keyset_load_effective(path, floor, &loaded);
+        CHECK(rc == PF_UPD_NOKEY && loaded == NULL);
+        CHECK(write_file(kpath, goodk, bn) == 0);
+        CHECK(unlink(kpath) == 0);
+        rc = pf_upd_keyset_load_effective(path, floor, &loaded);
+        if (rc != PF_UPD_NOKEY) fprintf(stderr, "FAIL keyset-corrupt-fails-closed\n");
+        CHECK(rc == PF_UPD_NOKEY && loaded == NULL);
+        CHECK(write_file(kpath, goodk, bn) == 0);
+        CHECK(write_file(sigp, "xxxx", 4) == 0);
+        CHECK(pf_upd_keyset_load_effective(path, floor, &loaded) == PF_UPD_NOKEY && loaded == NULL);
+        CHECK(write_file(sigp, goodsig, sn) == 0);
+        CHECK(write_file(sigp, "", 0) == 0);
+        CHECK(pf_upd_keyset_load_effective(path, floor, &loaded) == PF_UPD_NOKEY && loaded == NULL);
+        CHECK(write_file(sigp, goodsig, sn) == 0);
+        CHECK(unlink(sigp) == 0);
+        CHECK(pf_upd_keyset_load_effective(path, floor, &loaded) == PF_UPD_NOKEY && loaded == NULL);
+        CHECK(write_file(sigp, goodsig, sn) == 0);
+        CHECK(write_file(spath, goods, 90) == 0);
+        CHECK(pf_upd_keyset_load_effective(path, floor, &loaded) == PF_UPD_NOKEY && loaded == NULL);
+        CHECK(write_file(spath, goods, gn) == 0);
+        CHECK(unlink(spath) == 0);
+        CHECK(pf_upd_keyset_load_effective(path, floor, &loaded) == PF_UPD_NOKEY && loaded == NULL);
+        CHECK(write_file(spath, goods, gn) == 0);
+        {
+            char junk[91];
+            memset(junk, 'x', sizeof junk);
+            CHECK(write_file(spath, junk, sizeof junk) == 0);
+        }
+        CHECK(pf_upd_keyset_load_effective(path, floor, &loaded) == PF_UPD_NOKEY && loaded == NULL);
+        CHECK(write_file(spath, goods, gn) == 0);
+        CHECK(unlink(kpath) == 0);
+        CHECK(plant_fifo(kpath) == 0);
+        arm_hang();
+        rc = pf_upd_keyset_load_effective(path, floor, &loaded);
+        disarm_hang();
+        CHECK(rc == PF_UPD_NOKEY && loaded == NULL);
+        unlink(kpath);
+        CHECK(write_file(kpath, goodk, bn) == 0);
+        CHECK(unlink(sigp) == 0);
+        CHECK(symlink(kpath, sigp) == 0);
+        arm_hang();
+        CHECK(pf_upd_keyset_load_effective(path, floor, &loaded) == PF_UPD_NOKEY && loaded == NULL);
+        disarm_hang();
+        unlink(sigp);
+        CHECK(write_file(sigp, goodsig, sn) == 0);
+        CHECK(unlink(spath) == 0);
+        CHECK(mkdir(spath, 0755) == 0);
+        arm_hang();
+        CHECK(pf_upd_keyset_load_effective(path, floor, &loaded) == PF_UPD_NOKEY && loaded == NULL);
+        disarm_hang();
+        rmdir(spath);
+        CHECK(write_file(spath, goods, gn) == 0);
         CHECK(pf_upd_keyset_load_effective(path, floor, &loaded) == PF_UPD_OK);
-        CHECK(loaded && pf_upd_keyset_number(loaded) == 0 && pf_upd_keyset_count(loaded) == 2);
-        CHECK(access(kpath, F_OK) == 0);
+        CHECK(loaded && pf_upd_keyset_number(loaded) == 6);
+        kn = keyset_text(text, sizeof text, 7, bC, NULL);
+        CHECK(kn > 0);
+        CHECK(pf_upd_keyset_parse(text, kn, &tmp) == PF_UPD_PARSE && tmp == NULL);
+        kn = keyset_text(text, sizeof text, 7, bC, bC);
+        CHECK(kn > 0);
+        rc = pf_upd_keyset_parse(text, kn, &tmp);
+        if (rc != PF_UPD_PARSE) fprintf(stderr, "FAIL keyset-two-distinct\n");
+        CHECK(rc == PF_UPD_PARSE && tmp == NULL);
+        pair[0] = &skA;
+        pair[1] = &skA;
+        CHECK(join2(path, sizeof path, root, "same.pem") == 0);
+        CHECK(write_pem_list(path, pair, 2) == 0);
+        tmp = (pf_upd_keyset *)1;
+        rc = pf_upd_keyset_load(path, &tmp);
+        if (rc != PF_UPD_NOKEY || tmp != NULL) fprintf(stderr, "FAIL keyset-two-distinct\n");
+        CHECK(rc == PF_UPD_NOKEY && tmp == NULL);
+        CHECK(join2(path, sizeof path, root, "two.pem") == 0);
     }
 
     n = man_build(text, sizeof text, 0, 10100, 1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
@@ -1450,6 +1538,35 @@ static void test_hardening(void) {
     n = man_build(text, sizeof text, 0, 7, 1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 101, 0,
                   0);
     CHECK(check_signed(&skA, pub, text, n, &dec, &out) == PF_UPD_OK);
+    dec = mkdec(6, 0, 0);
+    dec.issued_at = 100;
+    n = man_build(text, sizeof text, 0, 7, 1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+                  100ull + PF_UPD_ISSUED_JUMP_MAX, 0, 0);
+    rc = check_signed(&skA, pub, text, n, &dec, &out);
+    if (rc != PF_UPD_OK) fprintf(stderr, "FAIL issued-jump-cap\n");
+    CHECK(rc == PF_UPD_OK);
+    n = man_build(text, sizeof text, 0, 7, 1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+                  100ull + PF_UPD_ISSUED_JUMP_MAX + 1ull, 0, 0);
+    rc = check_signed(&skA, pub, text, n, &dec, &out);
+    if (rc != PF_UPD_ISSUED) fprintf(stderr, "FAIL issued-jump-cap\n");
+    CHECK(rc == PF_UPD_ISSUED && out.issued_at == 100ull + PF_UPD_ISSUED_JUMP_MAX + 1ull);
+    dec.issued_at = 0;
+    n = man_build(text, sizeof text, 0, 7, 1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+                  PF_UPD_ISSUED_CEILING, 0, 0);
+    rc = check_signed(&skA, pub, text, n, &dec, &out);
+    if (rc != PF_UPD_OK) fprintf(stderr, "FAIL issued-jump-cap\n");
+    CHECK(rc == PF_UPD_OK);
+    n = man_build(text, sizeof text, 0, 7, 1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+                  PF_UPD_ISSUED_CEILING + 1ull, 0, 0);
+    rc = check_signed(&skA, pub, text, n, &dec, &out);
+    if (rc != PF_UPD_ISSUED) fprintf(stderr, "FAIL issued-jump-cap\n");
+    CHECK(rc == PF_UPD_ISSUED);
+    n = man_build(text, sizeof text, 0, 7, 1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+                  1700000000000ull, 0, 0);
+    rc = check_signed(&skA, pub, text, n, &dec, &out);
+    if (rc != PF_UPD_ISSUED) fprintf(stderr, "FAIL issued-jump-cap\n");
+    CHECK(rc == PF_UPD_ISSUED);
+    CHECK(strcmp(pf_upd_err_str(PF_UPD_ISSUED), "ISSUED") == 0);
     pf_update_test_time_hook(NULL);
     n = man_build(text, sizeof text, 0, 7, 1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
                   1700000000ull, 1, 4);
@@ -1489,6 +1606,135 @@ done:
     }
 }
 
+static void fail_hang(int sig) {
+    (void)sig;
+    fprintf(stderr, "FAIL hang on non-regular open\n");
+    _exit(2);
+}
+
+static void arm_hang(void) {
+    signal(SIGALRM, fail_hang);
+    alarm(2);
+}
+
+static void disarm_hang(void) {
+    alarm(0);
+    signal(SIGALRM, SIG_DFL);
+}
+
+static int plant_fifo(const char *path) {
+    unlink(path);
+    return mkfifo(path, 0644);
+}
+
+static int plant_dir(const char *path) {
+    unlink(path);
+    return mkdir(path, 0755);
+}
+
+static void test_ui_no_floor_write(void) {
+    char root[256], upd[512], floorf[512], path[512], file[32];
+    pf_upd_state_paths paths;
+    pf_upd_state in;
+    size_t fn = 0;
+    if (pf_tmp_template(root, sizeof root, "pf1007-updf-XXXXXX") != 0 || !mkdtemp(root)) {
+        CHECK(0);
+        return;
+    }
+    CHECK(join2(upd, sizeof upd, root, "update") == 0);
+    CHECK(join2(floorf, sizeof floorf, root, "floor-as-file") == 0);
+    CHECK(mkdir(upd, 0755) == 0);
+    CHECK(write_file(floorf, "not-a-dir\n", 10) == 0);
+    memset(&paths, 0, sizeof paths);
+    paths.update_dir = upd;
+    paths.floor_dir = floorf;
+    paths.build_file = NULL;
+    memset(&in, 0, sizeof in);
+    in.have_rollback_build = 1;
+    in.rollback_build = 7;
+    in.rollback_notice = 0;
+    in.floor = 4;
+    in.bad_build = 9;
+    {
+        int rc = pf_upd_state_save(&paths, &in);
+        if (rc != 0) fprintf(stderr, "FAIL ui-no-floor-write\n");
+        CHECK(rc == 0);
+    }
+    CHECK(join2(path, sizeof path, upd, "rollback_ack") == 0);
+    CHECK(read_all(path, file, sizeof file, &fn) == 0 && fn == 2 && strcmp(file, "7\n") == 0);
+}
+
+static void test_nonreg_open(void) {
+    char root[256], upd[512], floor[512], path[512], staged[512];
+    pf_upd_state_paths paths;
+    pf_upd_state got;
+    const char *upd_names[] = {
+        "last_check", "backoff", "apply.attempts", "rejected", "rollback_ack", NULL
+    };
+    const char *floor_names[] = {
+        "update.floor", "bad_build", "update.issued_at", "rollback_notice",
+        "keyset", "keyset.sig", "keyset.signer", NULL
+    };
+    int i;
+    if (pf_tmp_template(root, sizeof root, "pf1007-updn-XXXXXX") != 0 || !mkdtemp(root)) {
+        CHECK(0);
+        return;
+    }
+    CHECK(join2(upd, sizeof upd, root, "update") == 0);
+    CHECK(join2(floor, sizeof floor, root, "floor") == 0);
+    CHECK(join2(staged, sizeof staged, upd, "staged") == 0);
+    CHECK(mkdir(upd, 0755) == 0);
+    CHECK(mkdir(floor, 0755) == 0);
+    CHECK(mkdir(staged, 0755) == 0);
+    memset(&paths, 0, sizeof paths);
+    paths.update_dir = upd;
+    paths.floor_dir = floor;
+    paths.build_file = NULL;
+    for (i = 0; upd_names[i]; i++) {
+        int ack = strcmp(upd_names[i], "rollback_ack") == 0;
+        int lrc;
+        CHECK(join2(path, sizeof path, upd, upd_names[i]) == 0);
+        CHECK(plant_fifo(path) == 0);
+        arm_hang();
+        lrc = pf_upd_state_load(&paths, &got);
+        disarm_hang();
+        CHECK(ack ? lrc == 0 : lrc != 0);
+        unlink(path);
+        CHECK(plant_dir(path) == 0);
+        arm_hang();
+        lrc = pf_upd_state_load(&paths, &got);
+        disarm_hang();
+        CHECK(ack ? lrc == 0 : lrc != 0);
+        rmdir(path);
+        CHECK(symlink("/tmp", path) == 0);
+        arm_hang();
+        lrc = pf_upd_state_load(&paths, &got);
+        disarm_hang();
+        CHECK(ack ? lrc == 0 : lrc != 0);
+        unlink(path);
+    }
+    for (i = 0; floor_names[i]; i++) {
+        CHECK(join2(path, sizeof path, floor, floor_names[i]) == 0);
+        CHECK(plant_fifo(path) == 0);
+        arm_hang();
+        if (strcmp(floor_names[i], "rollback_notice") == 0) {
+            CHECK(pf_upd_state_load(&paths, &got) == 0 && got.rollback_notice == 0);
+        } else if (strncmp(floor_names[i], "keyset", 6) == 0) {
+            CHECK(pf_upd_state_load(&paths, &got) == 0);
+        } else {
+            CHECK(pf_upd_state_load(&paths, &got) != 0);
+        }
+        disarm_hang();
+        unlink(path);
+    }
+    CHECK(join2(path, sizeof path, staged, "update-manifest.txt") == 0);
+    CHECK(plant_fifo(path) == 0);
+    arm_hang();
+    CHECK(pf_upd_state_load(&paths, &got) != 0);
+    disarm_hang();
+    unlink(path);
+}
+
 void test_update(int *n, int *fail) {
     g_n = n;
     g_fail = fail;
@@ -1496,6 +1742,8 @@ void test_update(int *n, int *fail) {
     test_sched();
     test_state();
     test_write_symlinks();
+    test_ui_no_floor_write();
+    test_nonreg_open();
     test_sig_and_ceiling();
     test_hardening();
 }

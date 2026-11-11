@@ -2,11 +2,15 @@
 # Commit a trial eMMC boot after the UI is healthy, or record a rollback
 # when the command line has pf_rollback=1. altbootcmd clears
 # upgrade_available, so that boot has pf_try=0. One fw_setenv call. The
-# floor moves only on a pf_try=1 commit. bad_build is pending_build when
-# that number is newer than the build now running. update.issued_at moves
-# on that same commit, and only when pending_issued_at is greater.
-# The image copy is /usr/lib/pf1007/pf-update-commit.sh. Path and timing
-# overrides apply only when PF_UPDATE_TEST=1 and this file is not that copy.
+# floor and pending_issued_at move before that env write on a pf_try=1
+# commit, so a crash never leaves the floor behind the running build. A
+# remaining window is floor ahead of env: the trial is still running and
+# a later rollback leaves the floor at the failed build. bad_build is
+# pending_build when that number is newer than the build now running.
+# A matching regular rollback_ack clears rollback_notice even on a quiet
+# boot. The image copy is /usr/lib/pf1007/pf-update-commit.sh. Path and
+# timing overrides apply only when PF_UPDATE_TEST=1 and this file is not
+# that copy.
 set -eu
 
 IMAGE_COPY=/usr/lib/pf1007/pf-update-commit.sh
@@ -231,6 +235,47 @@ pf_update_clear_ack() {
     rm -f "$1/rollback_ack"
 }
 
+# Matching regular canonical ack dismisses the floor notice. A symlink
+# or FIFO ack is ignored. A stale or mismatching regular ack is removed.
+pf_update_consume_ack() {
+    _notice=$NOTICE_DIR/rollback_notice
+    _ack=$UPDATE_DIR/rollback_ack
+    _nv=
+    _av=
+    _raw=
+    if [ -L "$NOTICE_DIR" ] || [ -L "$UPDATE_DIR" ]; then
+        return 0
+    fi
+    if [ -L "$_notice" ] || [ ! -f "$_notice" ]; then
+        if [ ! -L "$_ack" ] && [ -f "$_ack" ]; then
+            rm -f "$_ack"
+        fi
+        return 0
+    fi
+    _raw=$(tr -d '\r' < "$_notice")
+    if ! _nv=$(pf_update_canon "$_raw"); then
+        return 0
+    fi
+    if [ -L "$_ack" ]; then
+        return 0
+    fi
+    if [ ! -f "$_ack" ]; then
+        return 0
+    fi
+    _raw=$(tr -d '\r' < "$_ack")
+    if ! _av=$(pf_update_canon "$_raw"); then
+        rm -f "$_ack"
+        return 0
+    fi
+    if [ "$_av" = "$_nv" ]; then
+        # mutation-anchor: commit-ack-clears-notice
+        rm -f "$_notice" "$_ack"
+        # mutation-anchor: commit-ack-clears-notice-end
+    else
+        rm -f "$_ack"
+    fi
+}
+
 pf_update_env_val() {
     _name=$1
     _blob=$2
@@ -278,6 +323,7 @@ fi
 if pf_update_has_token "$CMDLINE" pf_rollback=1; then
     _roll=1
 fi
+pf_update_consume_ack
 if [ "$_try" = 0 ] && [ "$_roll" = 0 ]; then
     exit 0
 fi
@@ -298,6 +344,11 @@ if ! _build=$(pf_update_build_num); then
     exit 0
 fi
 
+if [ "$_try" = 1 ]; then
+    pf_update_atomic "$FLOOR_DIR" update.floor "$_build"
+    pf_update_move_issued
+fi
+
 # mutation-anchor: health-commit
 "$FW_SETENV" -s - << EOF
 $(
@@ -311,9 +362,7 @@ $(
 EOF
 # mutation-anchor: health-commit-end
 if [ "$_try" = 1 ]; then
-    pf_update_atomic "$FLOOR_DIR" update.floor "$_build"
     pf_update_clear_attempts "$UPDATE_DIR" commit
-    pf_update_move_issued
 fi
 if [ "$_roll" = 1 ]; then
     pf_update_clear_ack "$UPDATE_DIR"

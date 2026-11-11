@@ -37,7 +37,8 @@ enum {
     PF_UPF_CANCEL = 23,
     PF_UPF_SPACE = 24,
     PF_UPF_JUMP = 25,
-    PF_UPF_STALE = 26
+    PF_UPF_STALE = 26,
+    PF_UPF_ISSUED = 27
 };
 
 #ifdef PF_TEST

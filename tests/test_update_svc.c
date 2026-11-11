@@ -568,9 +568,10 @@ void test_update_svc(int *n, int *fail) {
     tzset();
     memset(&sk, 0, sizeof sk);
     memset(&sk2, 0, sizeof sk2);
-    /* 02:30 UTC two days after the build epoch. The epoch is the head
-       commit time, so a fixed calendar date would fall behind it. */
-    g_now = (time_t)(((long long)PF_SOURCE_DATE_EPOCH / 86400 + 2) * 86400 + 2 * 3600 + 1800);
+    /* 09:30 UTC two days after the build epoch is 02:30 in America/Phoenix,
+       the product default when time.txt has no zone token. The epoch is the
+       head commit time, so a fixed calendar date would fall behind it. */
+    g_now = (time_t)(((long long)PF_SOURCE_DATE_EPOCH / 86400 + 2) * 86400 + 9 * 3600 + 1800);
     pf_clock_test_hooks(hook_now, hook_set);
     pf_clock_test_set_trusted(0);
     pf_update_test_idle_hook(idle_yes);
@@ -991,6 +992,20 @@ void test_update_svc(int *n, int *fail) {
             snprintf(path, sizeof path, "%s/staged/update-keyset.txt", dir);
             CHECK(access(path, F_OK) != 0);
 
+            one_case_dir(root, "kscorrupt", dir, sizeof dir);
+            snprintf(buildp, sizeof buildp, "%s/build", dir);
+            snprintf(fl, sizeof fl, "%s/floor", dir);
+            write_build(buildp, 1);
+            CHECK(ensure_dir(fl) == 0);
+            snprintf(path, sizeof path, "%s/keyset", fl);
+            CHECK(write_file(path, "garbage\n", 8) == 0);
+            arm_direct(mock, &rel, 200, 1, 1, -1, 0);
+            pf_mock_reset_stats(mock);
+            fill_fetch(&fc, mock, resolv, dir, fl, twopem, buildp);
+            CHECK(pf_upd_fetch(&fc, &fr) == PF_UPF_NOKEY);
+            pf_mock_copy_stats(mock, &st);
+            CHECK(st.hit_rel_body == 0);
+
             one_case_dir(root, "stale", dir, sizeof dir);
             snprintf(buildp, sizeof buildp, "%s/build", dir);
             snprintf(fl, sizeof fl, "%s/floor", dir);
@@ -1227,6 +1242,30 @@ void test_update_svc(int *n, int *fail) {
             snprintf(zonep, sizeof zonep, "%s/time.txt", cfgdir);
             CHECK(unlink(zonep) == 0);
         }
+
+        /* Missing zone token uses America/Phoenix. 09:30 UTC is 02:30 there. */
+        g_now = (time_t)(((long long)PF_SOURCE_DATE_EPOCH / 86400 + 2) * 86400 + 9 * 3600 + 1800);
+        snprintf(up, sizeof up, "%s/phx-default", root);
+        snprintf(fl, sizeof fl, "%s/phx-default-floor", root);
+        CHECK(ensure_dir(up) == 0 && ensure_dir(fl) == 0);
+        {
+            char staged[512], path[512];
+            snprintf(staged, sizeof staged, "%s/staged", up);
+            CHECK(ensure_dir(staged) == 0);
+            snprintf(path, sizeof path, "%s/READY", staged);
+            CHECK(write_file(path, "1\n", 2) == 0);
+            snprintf(path, sizeof path, "%s/update-manifest.txt", staged);
+            CHECK(write_file(path, rel.man, rel.man_n) == 0);
+        }
+        memset(&gw, 0, sizeof gw);
+        gw.mode = W_INST;
+        sc.update_dir = up;
+        sc.floor_dir = fl;
+        pf_update_test_history_clear();
+        pf_update_service_start_cfg(cfgdir, &sc);
+        CHECK(wait_svc() == 1);
+        CHECK(gw.installs == 1);
+        CHECK(gw.st0 == PF_UPD_ST_INSTALLING);
 
         snprintf(up, sizeof up, "%s/roll", root);
         snprintf(fl, sizeof fl, "%s/rollfloor", root);

@@ -202,15 +202,10 @@ static int sha256_buf(const void *p, size_t n, unsigned char out[32]) {
 static int sha256_file(const char *path, unsigned char out[32], uint64_t *nbytes) {
     mbedtls_sha256_context ctx;
     unsigned char buf[8192];
-    struct stat st;
     uint64_t n = 0;
-    int fd, rc = -1;
-    fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    int fd, rc = -1, missing = 0;
+    fd = pf_upd_open_reg(path, &missing);
     if (fd < 0) return -1;
-    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
-        close(fd);
-        return -1;
-    }
     mbedtls_sha256_init(&ctx);
     if (mbedtls_sha256_starts(&ctx, 0) != 0) {
         mbedtls_sha256_free(&ctx);
@@ -361,6 +356,7 @@ static int map_decide(int rc) {
     case PF_UPD_UNNUMBERED: return PF_UPF_UNNUMBERED;
     case PF_UPD_JUMP: return PF_UPF_JUMP;
     case PF_UPD_STALE: return PF_UPF_STALE;
+    case PF_UPD_ISSUED: return PF_UPF_ISSUED;
     case PF_UPD_KEYSET: return PF_UPF_BADSIG;
     default: return PF_UPF_HTTP;
     }
@@ -708,6 +704,7 @@ const char *pf_upd_fetch_str(int code) {
     case PF_UPF_SPACE: return "SPACE";
     case PF_UPF_JUMP: return "JUMP";
     case PF_UPF_STALE: return "STALE";
+    case PF_UPF_ISSUED: return "ISSUED";
     default: return "HTTP";
     }
 }

@@ -39,7 +39,7 @@ file uInitrd <64 hex> <bytes> pf1007-b<build>-uInitrd
 
 `board` is the device model. The verifier compares it with `PF_UPD_MODEL` (`pf1007`). A mismatch is `BOARD` (`PF_UPD_BOARD`). The model string is not named `PF_UPD_BOARD` because that identifier is the existing error code.
 
-`issued_at` is required. It is a canonical decimal from 1 through 2^63-1. It is compared only with the newest accepted value in the floor directory. A smaller value is `STALE`. An equal value is a re-offer of the same release and is allowed. A greater value is allowed. The check does not read the device clock, does not expire a release, and does not compare `issued_at` with wall time. A missing `update.issued_at` is 0, which is no constraint.
+`issued_at` is required. It is a canonical decimal from 1 through 2^63-1. It is compared only with the newest accepted value in the floor directory. A smaller value is `STALE`. An equal value is a re-offer of the same release and is allowed. A greater value is allowed only when it is at most `PF_UPD_ISSUED_JUMP_MAX` (63072000, two years in seconds) above the stored value. That cap covers any sane release cadence and rejects a millisecond-for-second mistake. When nothing is stored (0), a value above 4102444800 (2100-01-01 00:00:00 UTC) is `ISSUED`. The check does not read the device clock, does not expire a release, and does not compare `issued_at` with wall time. Apply re-verifies the same cap. There is no in-band reset: if a too-high value was committed, a new image or recovery SD card is required, then the operator clears `/data/var/lib/pf1007/update.issued_at` only.
 
 `keyset`, when present, is a canonical decimal from 1 through 4294967294. It is part of the signed manifest bytes.
 
@@ -78,10 +78,10 @@ Released as `update-keyset.txt` and `update-keyset.sig`. The text is LF-terminat
 pf1007-keyset-v1
 keyset=<n>
 key1=<base64 of the DER SubjectPublicKeyInfo>
-key2=<same>            (optional)
+key2=<base64 of a different DER SubjectPublicKeyInfo>
 ```
 
-`n` is a canonical decimal from 1 through 4294967294. `key1` and `key2` are one line of standard base64, no whitespace, and each must be an EC P-256 key. Duplicates, unknown lines, bad base64, and a non-P-256 key are `PARSE`.
+`n` is a canonical decimal from 1 through 4294967294. `key1` and `key2` are both required, one line of standard base64, no whitespace, and each must be an EC P-256 key. The two keys must not be the same DER bytes. A one-key object, identical keys, duplicates, unknown lines, bad base64, and a non-P-256 key are `PARSE`. A pinned image file may still hold one key. Two identical keys in the pinned file are `NOKEY`.
 
 The signature is checked against the backup key (index 1) of the current effective set only. Then `n` must be greater than the effective set's number. An equal or lower number is rejected. A one-key set cannot adopt an object.
 
@@ -95,7 +95,7 @@ The persisted copy lives in the root-owned floor directory `/data/var/lib/pf1007
 | `keyset.sig` | the backup signature |
 | `keyset.signer` | the DER public key (91 bytes) of the backup key that signed it |
 
-`keyset.signer` is not a lineage. It exists so a later set can be checked again after reboot, including a set that the image backup no longer signs. Root writes it with the same symlink-safe atomic writer as the other floor files, in the order signer, text, signature. The UI reads the directory and does not write it. On load, a missing file, a parse failure, a non-P-256 key, number 0, a symlink, an oversized file, or a bad signature is ignored. The files are not deleted, and the effective set falls back to the pinned image set with number 0. A one-key pinned image ignores any persisted files. Apply refuses a store that would lower the number already trusted on disk, including when the in-memory trust set is the image set and the disk already holds a higher set.
+`keyset.signer` is not a lineage. It exists so a later set can be checked again after reboot, including a set that the image backup no longer signs. Root writes it with the same symlink-safe atomic writer as the other floor files, in the order signer, text, signature. A cut between those three renames is a partial set. The UI reads the directory and does not write it. On load, if none of the three files exist, the image set (number 0) applies. If any of the three exists and the set does not fully verify, fetch and apply return `NOKEY` and do not fall back to the image set. The files are left in place. Recovery is a physical action: a new image or recovery SD card, then the operator clears `keyset`, `keyset.sig`, and `keyset.signer` from `/data/var/lib/pf1007`. A new image that pins different keys does not override a persisted set. Apply refuses a store that would lower the number already trusted on disk, including when the in-memory trust set is the image set and the disk already holds a higher set.
 
 A key-set change is not a release by itself. A keyset-only update, with no new build, is later work. The crash window between persisting a new set and finishing the slot write is accepted: a cut there leaves the new set in place and the active slot unchanged.
 
@@ -106,15 +106,15 @@ A key-set change is not a release by itself. A keyset-only update, with no new b
 ```
 sign.sh --key KEY --version X.Y.Z --build N --min-from N \
     --zimage PATH --dtb PATH --initrd PATH --out DIR \
-    --issued-at N [--sde N] [--keyset N] [--prev-build N]
+    --issued-at N [--sde N] [--keyset N] [--prev-build N] [--prev-issued-at N]
 ```
 
-`--issued-at` is required unless `SOURCE_DATE_EPOCH` is a canonical value in range. The flag wins when both are set. 0 is refused.
+`--issued-at` is required unless `SOURCE_DATE_EPOCH` is a canonical value in range. The flag wins when both are set. 0 is refused. A value above 4102444800 is always refused. `--prev-issued-at N` is optional and refuses an `issued_at` more than 63072000 above `N`. Always pass `--prev-issued-at` of the previous release. `--sde` is a canonical decimal of at most 10 digits.
 
 A key-set object is signed with the backup key:
 
 ```
-sign.sh --keyset-sign --key BACKUP_KEY --keyset N --pub1 PUB.PEM [--pub2 PUB.PEM] --out DIR
+sign.sh --keyset-sign --key BACKUP_KEY --keyset N --pub1 PUB.PEM --pub2 PUB.PEM --out DIR
 ```
 
 That mode writes `update-keyset.txt` and `update-keyset.sig`. Mixing it with manifest flags is a usage error.
