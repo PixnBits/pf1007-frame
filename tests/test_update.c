@@ -15,6 +15,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "mbedtls/base64.h"
 #include "mbedtls/ecp.h"
 #include "mbedtls/md.h"
 #include "mbedtls/pk.h"
@@ -70,11 +71,13 @@ static int appendf(char *dst, size_t cap, size_t *n, const char *fmt, ...) {
 }
 
 /* Canonical manifest. sizes NULL is 12, 34, 56. hex0/name0/asset0 override
-   file 0 only. tail is appended raw. */
-static size_t man_text(char *dst, size_t cap, int with_sde, uint32_t build, uint32_t min_from,
-                       const char *board, const char *version, const char *tag,
-                       const uint64_t sizes[3], const char *hex0, const char *name0,
-                       const char *asset0, const char *tail) {
+   file 0 only. tail is appended raw. issued_at is required. have_ks adds
+   keyset= before the file lines. */
+static size_t man_build(char *dst, size_t cap, int with_sde, uint32_t build, uint32_t min_from,
+                        const char *board, const char *version, const char *tag,
+                        const uint64_t sizes[3], const char *hex0, const char *name0,
+                        const char *asset0, const char *tail, uint64_t issued, int have_ks,
+                        uint32_t ksnum) {
     char hexdef[65];
     char asset[96];
     size_t n = 0;
@@ -86,11 +89,12 @@ static size_t man_text(char *dst, size_t cap, int with_sde, uint32_t build, uint
     if (!build) build = 7;
     memset(hexdef, 'a', 64);
     hexdef[64] = 0;
-    if (appendf(dst, cap, &n, "pf1007-update=1\nboard=%s\nversion=%s\nbuild=%u\n", board, version,
-                build) != 0)
+    if (appendf(dst, cap, &n, "pf1007-update=1\nboard=%s\nversion=%s\nbuild=%u\nissued_at=%llu\n",
+                board, version, build, (unsigned long long)issued) != 0)
         return 0;
     if (with_sde && appendf(dst, cap, &n, "sde=1700000000\n") != 0) return 0;
     if (appendf(dst, cap, &n, "min_from=%u\ntag=%s\n", min_from, tag) != 0) return 0;
+    if (have_ks && appendf(dst, cap, &n, "keyset=%u\n", ksnum) != 0) return 0;
     for (i = 0; i < 3; i++) {
         const char *name = (i == 0 && name0) ? name0 : k_logical[i];
         const char *hex = (i == 0 && hex0) ? hex0 : hexdef;
@@ -111,10 +115,28 @@ static size_t man_text(char *dst, size_t cap, int with_sde, uint32_t build, uint
     return n;
 }
 
+static size_t man_text(char *dst, size_t cap, int with_sde, uint32_t build, uint32_t min_from,
+                       const char *board, const char *version, const char *tag,
+                       const uint64_t sizes[3], const char *hex0, const char *name0,
+                       const char *asset0, const char *tail) {
+    return man_build(dst, cap, with_sde, build, min_from, board, version, tag, sizes, hex0, name0,
+                     asset0, tail, 1700000000ull, 0, 0);
+}
+
 static int sign_bytes(mbedtls_pk_context *sk, const void *msg, size_t n, unsigned char *sig,
                       size_t *sig_len) {
     unsigned char hash[32];
     int rc = mbedtls_sha256((const unsigned char *)msg, n, hash, 0);
+    if (rc != 0) return rc;
+    rc = mbedtls_pk_sign(sk, MBEDTLS_MD_SHA256, hash, 32, sig, 128, sig_len, rng_cb, NULL);
+    if (rc != 0) return rc;
+    return pf_test_low_s(sk, sig, sig_len);
+}
+
+static int sign_slot(mbedtls_pk_context *sk, char slot, const void *msg, size_t n,
+                     unsigned char *sig, size_t *sig_len) {
+    unsigned char hash[32];
+    int rc = pf_upd_hash_update(slot, msg, n, hash);
     if (rc != 0) return rc;
     rc = mbedtls_pk_sign(sk, MBEDTLS_MD_SHA256, hash, 32, sig, 128, sig_len, rng_cb, NULL);
     if (rc != 0) return rc;
@@ -129,7 +151,7 @@ static int check_signed(mbedtls_pk_context *sk, pf_upd_key *pub, const void *tex
     int rc;
     if (!out) out = &tmp;
     memset(out, 0x5a, sizeof *out);
-    rc = sign_bytes(sk, text, n, sig, &sig_len);
+    rc = sign_slot(sk, 'b', text, n, sig, &sig_len);
     if (rc != 0) {
         fprintf(stderr, "sign %d\n", rc);
         CHECK(rc == 0);
@@ -137,7 +159,7 @@ static int check_signed(mbedtls_pk_context *sk, pf_upd_key *pub, const void *tex
     }
     CHECK(sig_len > 0 && sig_len <= PF_UPD_SIG_MAX);
     if (sig_len == 0 || sig_len > PF_UPD_SIG_MAX) return -1;
-    return pf_upd_manifest_check(pub, text, n, sig, sig_len, dec, out);
+    return pf_upd_manifest_check(pub, text, n, sig, sig_len, 'b', dec, out);
 }
 
 static int write_file(const char *path, const void *data, size_t n) {
@@ -183,6 +205,7 @@ static int join2(char *dst, size_t n, const char *a, const char *b) {
 
 static pf_upd_decide mkdec(uint32_t run, uint32_t floor, uint32_t bad) {
     pf_upd_decide d;
+    memset(&d, 0, sizeof d);
     d.running_build = run;
     d.floor = floor;
     d.bad_build = bad;
@@ -287,18 +310,18 @@ static void test_manifests(void) {
 
     n = man_text(text, sizeof text, 1, 7, 1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
     sig_len = 0;
-    CHECK(sign_bytes(&sk, text, n, sig, &sig_len) == 0);
+    CHECK(sign_slot(&sk, 'b', text, n, sig, &sig_len) == 0);
     CHECK(sig_len > 0 && sig_len <= PF_UPD_SIG_MAX);
     text[40] ^= 0x01;
     memset(&out, 0x5a, sizeof out);
-    rc = pf_upd_manifest_check(pub, text, n, sig, sig_len, &dec, &out);
+    rc = pf_upd_manifest_check(pub, text, n, sig, sig_len, 'b', &dec, &out);
     CHECK(rc == PF_UPD_BADSIG);
     CHECK(out.build == 0 && out.board[0] == 0 && out.file[0].size == 0);
 
     text[40] ^= 0x01;
     sig[0] ^= 0x01;
     memset(&out, 0x5a, sizeof out);
-    rc = pf_upd_manifest_check(pub, text, n, sig, sig_len, &dec, &out);
+    rc = pf_upd_manifest_check(pub, text, n, sig, sig_len, 'b', &dec, &out);
     CHECK(rc == PF_UPD_BADSIG && out.build == 0 && out.version[0] == 0);
 
     CHECK(mbedtls_pk_write_pubkey_pem(&sk2, pem, sizeof pem) == 0);
@@ -306,7 +329,7 @@ static void test_manifests(void) {
     CHECK(pf_upd_key_load(pem_path, &other) == PF_UPD_OK);
     sig[0] ^= 0x01;
     memset(&out, 0x5a, sizeof out);
-    rc = pf_upd_manifest_check(other, text, n, sig, sig_len, &dec, &out);
+    rc = pf_upd_manifest_check(other, text, n, sig, sig_len, 'b', &dec, &out);
     CHECK(rc == PF_UPD_BADSIG && out.build == 0);
 
     n = man_text(text, sizeof text, 1, 7, 1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
@@ -407,6 +430,7 @@ static void test_manifests(void) {
 
     n = man_text(text, sizeof text, 1, 7, 1, "other", NULL, NULL, NULL, NULL, NULL, NULL, NULL);
     rc = check_signed(&sk, pub, text, n, &dec, &out);
+    if (rc != PF_UPD_BOARD) fprintf(stderr, "FAIL board-checked\n");
     CHECK(rc == PF_UPD_BOARD && strcmp(out.board, "other") == 0 && out.build == 7);
 
     n = man_text(text, sizeof text, 1, 7, 1, "pf/1007", NULL, NULL, NULL, NULL, NULL, NULL, NULL);
@@ -454,15 +478,15 @@ static void test_manifests(void) {
     dec = mkdec(6, 5, 0);
     memset(&out, 0x5a, sizeof out);
     sig_len = 0;
-    CHECK(sign_bytes(&sk, text, n, sig, &sig_len) == 0);
-    rc = pf_upd_manifest_check(ph, text, n, sig, sig_len, &dec, &out);
+    CHECK(sign_slot(&sk, 'b', text, n, sig, &sig_len) == 0);
+    rc = pf_upd_manifest_check(ph, text, n, sig, sig_len, 'b', &dec, &out);
     CHECK(rc == PF_UPD_NOKEY && out.build == 0 && out.board[0] == 0);
     pf_upd_key_free(ph);
     ph = NULL;
     CHECK(pf_upd_key_load("image/update/update-pub.pem", &ph) == PF_UPD_OK);
     CHECK(pf_upd_key_placeholder(ph) == 1 && pf_upd_key_usable(ph) == 0);
     memset(&out, 0x5a, sizeof out);
-    rc = pf_upd_manifest_check(ph, text, n, sig, sig_len, &dec, &out);
+    rc = pf_upd_manifest_check(ph, text, n, sig, sig_len, 'b', &dec, &out);
     CHECK(rc == PF_UPD_NOKEY && out.build == 0);
 
     CHECK(pf_upd_key_load(miss, &tmpk) == PF_UPD_NOFILE && tmpk == NULL);
@@ -471,15 +495,15 @@ static void test_manifests(void) {
     CHECK(pf_upd_key_load(garb, &tmpk) == PF_UPD_NOKEY && tmpk == NULL);
 
     memset(&out, 0x5a, sizeof out);
-    CHECK(pf_upd_manifest_check(pub, "", 0, sig, sig_len, &dec, &out) == PF_UPD_PARSE);
+    CHECK(pf_upd_manifest_check(pub, "", 0, sig, sig_len, 'b', &dec, &out) == PF_UPD_PARSE);
     CHECK(out.build == 0);
-    CHECK(pf_upd_manifest_check(pub, text, 4097, sig, 1, &dec, &out) == PF_UPD_PARSE);
-    CHECK(pf_upd_manifest_check(pub, NULL, 4, sig, sig_len, &dec, &out) == PF_UPD_PARSE);
-    CHECK(pf_upd_manifest_check(pub, text, n, NULL, sig_len, &dec, &out) == PF_UPD_BADSIG);
-    CHECK(pf_upd_manifest_check(pub, text, n, sig, 0, &dec, &out) == PF_UPD_BADSIG);
-    CHECK(pf_upd_manifest_check(pub, text, n, sig, 81, &dec, &out) == PF_UPD_BADSIG);
-    CHECK(pf_upd_manifest_check(pub, text, n, sig, sig_len, NULL, &out) == PF_UPD_PARSE);
-    CHECK(pf_upd_manifest_check(pub, text, n, sig, sig_len, &dec, NULL) == PF_UPD_PARSE);
+    CHECK(pf_upd_manifest_check(pub, text, 4097, sig, 1, 'b', &dec, &out) == PF_UPD_PARSE);
+    CHECK(pf_upd_manifest_check(pub, NULL, 4, sig, sig_len, 'b', &dec, &out) == PF_UPD_PARSE);
+    CHECK(pf_upd_manifest_check(pub, text, n, NULL, sig_len, 'b', &dec, &out) == PF_UPD_BADSIG);
+    CHECK(pf_upd_manifest_check(pub, text, n, sig, 0, 'b', &dec, &out) == PF_UPD_BADSIG);
+    CHECK(pf_upd_manifest_check(pub, text, n, sig, 81, 'b', &dec, &out) == PF_UPD_BADSIG);
+    CHECK(pf_upd_manifest_check(pub, text, n, sig, sig_len, 'b', NULL, &out) == PF_UPD_PARSE);
+    CHECK(pf_upd_manifest_check(pub, text, n, sig, sig_len, 'b', &dec, NULL) == PF_UPD_PARSE);
     CHECK(strcmp(pf_upd_err_str(PF_UPD_NOFILE), "NOFILE") == 0);
     CHECK(strcmp(pf_upd_err_str(PF_UPD_MINFROM), "MINFROM") == 0);
     CHECK(strcmp(pf_upd_err_str(PF_UPD_UNNUMBERED), "UNNUMBERED") == 0);
@@ -1015,6 +1039,11 @@ static void test_write_symlinks(void) {
 }
 
 /* Throwaway TEST key. RSA-512 public only. Not a release key. */
+static const char k_test_ed25519_pem[] =
+    "-----BEGIN PUBLIC KEY-----\n"
+    "MCowBQYDK2VwAyEAn0OSjWlKMsePNSGGj9yapAdZFZaZavR+TJGa5yqnHmI=\n"
+    "-----END PUBLIC KEY-----\n";
+
 static const char k_test_rsa_pem[] =
     "-----BEGIN PUBLIC KEY-----\n"
     "MFwwDQYJKoZIhvcNAQEBBQADSwAwSAJBAJ9O82nUVnsvQIt7u9OBzqEpHYVcz1eq\n"
@@ -1122,6 +1151,338 @@ static void test_sig_and_ceiling(void) {
     if (have_sk) mbedtls_pk_free(&sk);
 }
 
+static void issued_clock_boom(void) {
+    fprintf(stderr, "FAIL issued-at-no-clock\n");
+    abort();
+}
+
+static int spki_b64(mbedtls_pk_context *pk, char *dst, size_t cap) {
+    unsigned char der[256];
+    unsigned char b64[400];
+    size_t olen = 0;
+    int n = mbedtls_pk_write_pubkey_der(pk, der, sizeof der);
+    if (n <= 0) return -1;
+    if (mbedtls_base64_encode(b64, sizeof b64, &olen, der + sizeof der - n, (size_t)n) != 0)
+        return -1;
+    if (olen + 1 > cap) return -1;
+    memcpy(dst, b64, olen);
+    dst[olen] = 0;
+    return 0;
+}
+
+static size_t keyset_text(char *dst, size_t cap, uint32_t num, const char *k1, const char *k2) {
+    int k;
+    if (k2 && k2[0])
+        k = snprintf(dst, cap, "pf1007-keyset-v1\nkeyset=%u\nkey1=%s\nkey2=%s\n", num, k1, k2);
+    else
+        k = snprintf(dst, cap, "pf1007-keyset-v1\nkeyset=%u\nkey1=%s\n", num, k1);
+    if (k < 0 || (size_t)k >= cap) return 0;
+    return (size_t)k;
+}
+
+static int sign_ks(mbedtls_pk_context *sk, const void *msg, size_t n, unsigned char *sig,
+                   size_t *sig_len) {
+    unsigned char hash[32];
+    int rc = pf_upd_hash_keyset(msg, n, hash);
+    if (rc != 0) return rc;
+    rc = mbedtls_pk_sign(sk, MBEDTLS_MD_SHA256, hash, 32, sig, 128, sig_len, rng_cb, NULL);
+    if (rc != 0) return rc;
+    return pf_test_low_s(sk, sig, sig_len);
+}
+
+static int write_pem_list(const char *path, mbedtls_pk_context **pks, int count) {
+    char buf[2048];
+    size_t off = 0;
+    int i;
+    for (i = 0; i < count; i++) {
+        unsigned char pem[512];
+        size_t L;
+        if (mbedtls_pk_write_pubkey_pem(pks[i], pem, sizeof pem) != 0) return -1;
+        L = strlen((char *)pem);
+        if (off + L >= sizeof buf) return -1;
+        memcpy(buf + off, pem, L);
+        off += L;
+    }
+    return write_file(path, buf, off);
+}
+
+static void test_hardening(void) {
+    mbedtls_pk_context skA, skB, skC, skD, skE, p384;
+    pf_upd_key *pub = NULL;
+    pf_upd_keyset *image = NULL, *one = NULL, *adopted = NULL, *loaded = NULL, *tmp = NULL;
+    char root[256], path[512], floor[512], text[2048], text2[2048], bA[400], bB[400], bC[400], bD[400];
+    unsigned char sig[128], pem[900];
+    size_t n = 0, sig_n = 0, kn = 0;
+    int rc, have = 0;
+    pf_upd_manifest out;
+    pf_upd_decide dec;
+    const mbedtls_pk_info_t *info;
+    mbedtls_ecp_keypair *ec;
+    mbedtls_pk_context *pair[3];
+
+    mbedtls_pk_init(&skA);
+    mbedtls_pk_init(&skB);
+    mbedtls_pk_init(&skC);
+    mbedtls_pk_init(&skD);
+    mbedtls_pk_init(&skE);
+    mbedtls_pk_init(&p384);
+    have = 1;
+    if (pf_tmp_template(root, sizeof root, "pf1007-updh-XXXXXX") != 0 || !mkdtemp(root)) {
+        CHECK(0);
+        goto done;
+    }
+    CHECK(join2(floor, sizeof floor, root, "floor") == 0);
+    CHECK(mkdir(floor, 0755) == 0);
+    if (make_p256(&skA) != 0 || make_p256(&skB) != 0 || make_p256(&skC) != 0 || make_p256(&skD) != 0 ||
+        make_p256(&skE) != 0) {
+        CHECK(0);
+        goto done;
+    }
+    pair[0] = &skA;
+    pair[1] = &skB;
+    CHECK(join2(path, sizeof path, root, "two.pem") == 0);
+    CHECK(write_pem_list(path, pair, 2) == 0);
+    CHECK(pf_upd_keyset_load(path, &image) == PF_UPD_OK);
+    CHECK(pf_upd_keyset_count(image) == 2);
+    CHECK(pf_upd_keyset_number(image) == 0);
+    CHECK(pf_upd_keyset_primary(image) != NULL && pf_upd_keyset_backup(image) != NULL);
+    CHECK(mbedtls_pk_write_pubkey_pem(&skA, pem, sizeof pem) == 0);
+    CHECK(join2(path, sizeof path, root, "a.pem") == 0);
+    CHECK(write_file(path, pem, strlen((char *)pem)) == 0);
+    CHECK(pf_upd_key_load(path, &pub) == PF_UPD_OK);
+
+    n = man_text(text, sizeof text, 0, 7, 1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+    dec = mkdec(6, 0, 0);
+    sig_n = 0;
+    CHECK(sign_slot(&skA, 'b', text, n, sig, &sig_n) == 0);
+    CHECK(pf_upd_manifest_check_set(image, text, n, sig, sig_n, 'b', &dec, &out) == PF_UPD_OK);
+    sig_n = 0;
+    CHECK(sign_slot(&skB, 'b', text, n, sig, &sig_n) == 0);
+    rc = pf_upd_manifest_check_set(image, text, n, sig, sig_n, 'b', &dec, &out);
+    if (rc != PF_UPD_OK) fprintf(stderr, "FAIL multikey-either-accepts\n");
+    CHECK(rc == PF_UPD_OK);
+    sig_n = 0;
+    CHECK(sign_slot(&skE, 'b', text, n, sig, &sig_n) == 0);
+    CHECK(pf_upd_manifest_check_set(image, text, n, sig, sig_n, 'b', &dec, &out) == PF_UPD_BADSIG);
+
+    sig_n = 0;
+    CHECK(sign_slot(&skA, 'b', text, n, sig, &sig_n) == 0);
+    rc = pf_upd_manifest_check(pub, text, n, sig, sig_n, 'b', &dec, &out);
+    if (rc != PF_UPD_OK) fprintf(stderr, "FAIL slot-in-signed-bytes\n");
+    CHECK(rc == PF_UPD_OK);
+    sig_n = 0;
+    CHECK(sign_slot(&skA, 'a', text, n, sig, &sig_n) == 0);
+    rc = pf_upd_manifest_check(pub, text, n, sig, sig_n, 'b', &dec, &out);
+    if (rc != PF_UPD_BADSIG) fprintf(stderr, "FAIL slot-in-signed-bytes\n");
+    CHECK(rc == PF_UPD_BADSIG);
+
+    info = mbedtls_pk_info_from_type(MBEDTLS_PK_ECKEY);
+    CHECK(info != NULL && mbedtls_pk_setup(&p384, info) == 0);
+    ec = mbedtls_pk_ec(p384);
+    CHECK(ec != NULL && mbedtls_ecp_gen_key(MBEDTLS_ECP_DP_SECP384R1, ec, rng_cb, NULL) == 0);
+    CHECK(mbedtls_pk_write_pubkey_pem(&p384, pem, sizeof pem) == 0);
+    CHECK(join2(path, sizeof path, root, "p384.pem") == 0);
+    CHECK(write_file(path, pem, strlen((char *)pem)) == 0);
+    tmp = (pf_upd_keyset *)1;
+    rc = pf_upd_keyset_load(path, &tmp);
+    if (rc != PF_UPD_NOKEY || tmp != NULL) fprintf(stderr, "FAIL p256-only-all-keys\n");
+    CHECK(rc == PF_UPD_NOKEY && tmp == NULL);
+    CHECK(join2(path, sizeof path, root, "rsa.pem") == 0);
+    CHECK(write_file(path, k_test_rsa_pem, strlen(k_test_rsa_pem)) == 0);
+    tmp = (pf_upd_keyset *)1;
+    rc = pf_upd_keyset_load(path, &tmp);
+    if (rc != PF_UPD_NOKEY || tmp != NULL) fprintf(stderr, "FAIL p256-only-all-keys\n");
+    CHECK(rc == PF_UPD_NOKEY && tmp == NULL);
+    CHECK(join2(path, sizeof path, root, "ed.pem") == 0);
+    CHECK(write_file(path, k_test_ed25519_pem, strlen(k_test_ed25519_pem)) == 0);
+    tmp = (pf_upd_keyset *)1;
+    CHECK(pf_upd_keyset_load(path, &tmp) == PF_UPD_NOKEY && tmp == NULL);
+
+    pair[0] = &skA;
+    pair[1] = &skB;
+    pair[2] = &skC;
+    CHECK(join2(path, sizeof path, root, "three.pem") == 0);
+    CHECK(write_pem_list(path, pair, 3) == 0);
+    tmp = (pf_upd_keyset *)1;
+    CHECK(pf_upd_keyset_load(path, &tmp) == PF_UPD_NOKEY && tmp == NULL);
+    CHECK(join2(path, sizeof path, root, "empty.pem") == 0);
+    CHECK(write_file(path, "", 0) == 0);
+    tmp = (pf_upd_keyset *)1;
+    CHECK(pf_upd_keyset_load(path, &tmp) == PF_UPD_NOKEY && tmp == NULL);
+    CHECK(join2(path, sizeof path, root, "miss.pem") == 0);
+    tmp = (pf_upd_keyset *)1;
+    CHECK(pf_upd_keyset_load(path, &tmp) == PF_UPD_NOFILE && tmp == NULL);
+    {
+        char mixed[1200];
+        size_t L;
+        CHECK(mbedtls_pk_write_pubkey_pem(&skA, pem, sizeof pem) == 0);
+        L = strlen((char *)pem);
+        CHECK(L + strlen(PF_UPD_KEY_PLACEHOLDER) + 2 < sizeof mixed);
+        memcpy(mixed, pem, L);
+        memcpy(mixed + L, PF_UPD_KEY_PLACEHOLDER "\n", strlen(PF_UPD_KEY_PLACEHOLDER) + 1);
+        CHECK(join2(path, sizeof path, root, "mark.pem") == 0);
+        CHECK(write_file(path, mixed, L + strlen(PF_UPD_KEY_PLACEHOLDER) + 1) == 0);
+        CHECK(pf_upd_keyset_load(path, &tmp) == PF_UPD_OK);
+        CHECK(pf_upd_keyset_placeholder(tmp) == 1 && pf_upd_keyset_usable(tmp) == 0);
+        pf_upd_keyset_free(tmp);
+        tmp = NULL;
+    }
+
+    CHECK(spki_b64(&skA, bA, sizeof bA) == 0);
+    CHECK(spki_b64(&skB, bB, sizeof bB) == 0);
+    CHECK(spki_b64(&skC, bC, sizeof bC) == 0);
+    CHECK(spki_b64(&skD, bD, sizeof bD) == 0);
+    kn = keyset_text(text, sizeof text, 5, bC, bD);
+    CHECK(kn > 0);
+    sig_n = 0;
+    CHECK(sign_ks(&skB, text, kn, sig, &sig_n) == 0);
+    rc = pf_upd_keyset_object_ok(image, text, kn, sig, sig_n, &adopted);
+    if (rc != PF_UPD_OK) fprintf(stderr, "FAIL keyset-backup-only\n");
+    CHECK(rc == PF_UPD_OK && adopted && pf_upd_keyset_number(adopted) == 5);
+    sig_n = 0;
+    CHECK(sign_ks(&skA, text, kn, sig, &sig_n) == 0);
+    rc = pf_upd_keyset_object_ok(image, text, kn, sig, sig_n, NULL);
+    if (rc != PF_UPD_BADSIG) fprintf(stderr, "FAIL keyset-backup-only\n");
+    CHECK(rc == PF_UPD_BADSIG);
+    CHECK(join2(path, sizeof path, root, "a.pem") == 0);
+    CHECK(pf_upd_keyset_load(path, &one) == PF_UPD_OK);
+    CHECK(pf_upd_keyset_count(one) == 1);
+    sig_n = 0;
+    CHECK(sign_ks(&skA, text, kn, sig, &sig_n) == 0);
+    CHECK(pf_upd_keyset_object_ok(one, text, kn, sig, sig_n, NULL) == PF_UPD_KEYSET);
+
+    kn = keyset_text(text2, sizeof text2, 5, bC, bD);
+    sig_n = 0;
+    CHECK(sign_ks(&skD, text2, kn, sig, &sig_n) == 0);
+    rc = pf_upd_keyset_object_ok(adopted, text2, kn, sig, sig_n, NULL);
+    if (rc != PF_UPD_KEYSET) fprintf(stderr, "FAIL keyset-monotonic\n");
+    CHECK(rc == PF_UPD_KEYSET);
+    kn = keyset_text(text2, sizeof text2, 4, bC, bD);
+    sig_n = 0;
+    CHECK(sign_ks(&skD, text2, kn, sig, &sig_n) == 0);
+    CHECK(pf_upd_keyset_object_ok(adopted, text2, kn, sig, sig_n, NULL) == PF_UPD_KEYSET);
+
+    CHECK(join2(path, sizeof path, root, "two.pem") == 0);
+    kn = keyset_text(text, sizeof text, 5, bC, bD);
+    sig_n = 0;
+    CHECK(sign_ks(&skB, text, kn, sig, &sig_n) == 0);
+    CHECK(pf_upd_keyset_store(path, floor, image, text, kn, sig, sig_n) == PF_UPD_OK);
+    pf_upd_keyset_free(loaded);
+    loaded = NULL;
+    CHECK(pf_upd_keyset_load_effective(path, floor, &loaded) == PF_UPD_OK);
+    CHECK(loaded && pf_upd_keyset_number(loaded) == 5);
+    kn = keyset_text(text2, sizeof text2, 6, bC, bD);
+    sig_n = 0;
+    CHECK(sign_ks(&skD, text2, kn, sig, &sig_n) == 0);
+    CHECK(pf_upd_keyset_store(path, floor, loaded, text2, kn, sig, sig_n) == PF_UPD_OK);
+    pf_upd_keyset_free(loaded);
+    loaded = NULL;
+    CHECK(pf_upd_keyset_load_effective(path, floor, &loaded) == PF_UPD_OK);
+    CHECK(loaded && pf_upd_keyset_number(loaded) == 6);
+    kn = keyset_text(text, sizeof text, 3, bC, bD);
+    sig_n = 0;
+    CHECK(sign_ks(&skB, text, kn, sig, &sig_n) == 0);
+    rc = pf_upd_keyset_store(path, floor, image, text, kn, sig, sig_n);
+    if (rc != PF_UPD_KEYSET) fprintf(stderr, "FAIL keyset-persist-never-lowers\n");
+    CHECK(rc == PF_UPD_KEYSET);
+    pf_upd_keyset_free(loaded);
+    loaded = NULL;
+    CHECK(pf_upd_keyset_load_effective(path, floor, &loaded) == PF_UPD_OK);
+    if (!loaded || pf_upd_keyset_number(loaded) != 6)
+        fprintf(stderr, "FAIL keyset-persist-never-lowers\n");
+    CHECK(loaded && pf_upd_keyset_number(loaded) == 6);
+    pf_upd_keyset_free(one);
+    one = NULL;
+    CHECK(join2(path, sizeof path, root, "a.pem") == 0);
+    CHECK(pf_upd_keyset_load_effective(path, floor, &one) == PF_UPD_OK);
+    CHECK(one && pf_upd_keyset_count(one) == 1 && pf_upd_keyset_number(one) == 0);
+    {
+        char body[4096], kpath[512];
+        size_t bn = 0;
+        CHECK(join2(kpath, sizeof kpath, floor, "keyset") == 0);
+        CHECK(read_all(kpath, body, sizeof body, &bn) == 0 && bn > 8);
+        body[0] = 'q';
+        CHECK(write_file(kpath, body, bn) == 0);
+        pf_upd_keyset_free(loaded);
+        loaded = NULL;
+        CHECK(join2(path, sizeof path, root, "two.pem") == 0);
+        CHECK(pf_upd_keyset_load_effective(path, floor, &loaded) == PF_UPD_OK);
+        CHECK(loaded && pf_upd_keyset_number(loaded) == 0 && pf_upd_keyset_count(loaded) == 2);
+        CHECK(access(kpath, F_OK) == 0);
+    }
+
+    n = man_build(text, sizeof text, 0, 10100, 1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+                  1700000000ull, 0, 0);
+    dec = mkdec(100, 50, 0);
+    CHECK(check_signed(&skA, pub, text, n, &dec, &out) == PF_UPD_OK && out.build == 10100);
+    n = man_build(text, sizeof text, 0, 10101, 1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+                  1700000000ull, 0, 0);
+    rc = check_signed(&skA, pub, text, n, &dec, &out);
+    if (rc != PF_UPD_JUMP) fprintf(stderr, "FAIL jump-cap\n");
+    CHECK(rc == PF_UPD_JUMP && out.build == 10101);
+    n = man_build(text, sizeof text, 0, 10200, 1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+                  1700000000ull, 0, 0);
+    dec = mkdec(10, 200, 0);
+    CHECK(check_signed(&skA, pub, text, n, &dec, &out) == PF_UPD_OK);
+    n = man_build(text, sizeof text, 0, 10201, 1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+                  1700000000ull, 0, 0);
+    CHECK(check_signed(&skA, pub, text, n, &dec, &out) == PF_UPD_JUMP);
+    n = man_text(text, sizeof text, 0, 4294967295u, 1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+    dec = mkdec(1, 0, 0);
+    CHECK(check_signed(&skA, pub, text, n, &dec, &out) == PF_UPD_PARSE);
+
+    pf_update_test_time_hook(issued_clock_boom);
+    dec = mkdec(6, 0, 0);
+    dec.issued_at = 100;
+    n = man_build(text, sizeof text, 0, 7, 1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 99, 0, 0);
+    rc = check_signed(&skA, pub, text, n, &dec, &out);
+    if (rc != PF_UPD_STALE) fprintf(stderr, "FAIL issued-at-monotonic\n");
+    CHECK(rc == PF_UPD_STALE && out.issued_at == 99);
+    n = man_build(text, sizeof text, 0, 7, 1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 100, 0,
+                  0);
+    CHECK(check_signed(&skA, pub, text, n, &dec, &out) == PF_UPD_OK);
+    n = man_build(text, sizeof text, 0, 7, 1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 101, 0,
+                  0);
+    CHECK(check_signed(&skA, pub, text, n, &dec, &out) == PF_UPD_OK);
+    pf_update_test_time_hook(NULL);
+    n = man_build(text, sizeof text, 0, 7, 1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+                  1700000000ull, 1, 4);
+    dec = mkdec(6, 0, 0);
+    CHECK(check_signed(&skA, pub, text, n, &dec, &out) == PF_UPD_OK);
+    CHECK(out.have_keyset == 1 && out.keyset == 4 && out.issued_at == 1700000000ull);
+    CHECK(strcmp(pf_upd_err_str(PF_UPD_JUMP), "JUMP") == 0);
+    CHECK(strcmp(pf_upd_err_str(PF_UPD_STALE), "STALE") == 0);
+    CHECK(strcmp(pf_upd_err_str(PF_UPD_KEYSET), "KEYSET") == 0);
+    {
+        const char *bare =
+            "pf1007-update=1\nboard=pf1007\nversion=1.2.3\nbuild=7\nmin_from=1\ntag=v1.2.3\n"
+            "file zImage aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 12 "
+            "pf1007-b7-zImage\n"
+            "file sun8i-a33-pf1007-emmc.dtb aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 34 "
+            "pf1007-b7-sun8i-a33-pf1007-emmc.dtb\n"
+            "file uInitrd aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 56 "
+            "pf1007-b7-uInitrd\n";
+        pf_upd_manifest parsed;
+        CHECK(pf_upd_manifest_parse(bare, strlen(bare), &parsed) != 0);
+    }
+
+done:
+    pf_upd_key_free(pub);
+    pf_upd_keyset_free(image);
+    pf_upd_keyset_free(one);
+    pf_upd_keyset_free(adopted);
+    pf_upd_keyset_free(loaded);
+    pf_upd_keyset_free(tmp);
+    if (have) {
+        mbedtls_pk_free(&skA);
+        mbedtls_pk_free(&skB);
+        mbedtls_pk_free(&skC);
+        mbedtls_pk_free(&skD);
+        mbedtls_pk_free(&skE);
+        mbedtls_pk_free(&p384);
+    }
+}
+
 void test_update(int *n, int *fail) {
     g_n = n;
     g_fail = fail;
@@ -1130,4 +1491,5 @@ void test_update(int *n, int *fail) {
     test_state();
     test_write_symlinks();
     test_sig_and_ceiling();
+    test_hardening();
 }

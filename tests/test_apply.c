@@ -14,6 +14,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "mbedtls/base64.h"
 #include "mbedtls/ecp.h"
 #include "mbedtls/md.h"
 #include "mbedtls/pk.h"
@@ -113,11 +114,11 @@ static int sha_buf(const void *p, size_t n, unsigned char out[32]) {
     return mbedtls_sha256((const unsigned char *)p, n, out, 0);
 }
 
-static int sign_bytes(mbedtls_pk_context *sk, const void *msg, size_t n, unsigned char *sig,
-                      size_t *sig_len) {
+static int sign_slot(mbedtls_pk_context *sk, char slot, const void *msg, size_t n,
+                     unsigned char *sig, size_t *sig_len) {
     unsigned char hash[32];
     int rc;
-    if (sha_buf(msg, n, hash) != 0) return -1;
+    if (pf_upd_hash_update(slot, msg, n, hash) != 0) return -1;
     rc = mbedtls_pk_sign(sk, MBEDTLS_MD_SHA256, hash, 32, sig, 128, sig_len, rng_cb, NULL);
     if (rc != 0) return rc;
     return pf_test_low_s(sk, sig, sig_len);
@@ -417,7 +418,8 @@ static int setup_world(struct world *w, const char *root, const char *name, char
         if (put_named(w->staged, k_leaf[i], w->pay[i], w->pay_n[i]) != 0) return -1;
     }
     k = snprintf((char *)w->man, sizeof w->man,
-                 "pf1007-update=1\nboard=pf1007\nversion=1.2.3\nbuild=%u\nmin_from=%u\ntag=v1.2.3\n"
+                 "pf1007-update=1\nboard=pf1007\nversion=1.2.3\nbuild=%u\nissued_at=1700000000\n"
+                 "min_from=%u\ntag=v1.2.3\n"
                  "file zImage %s %llu pf1007-b%u-zImage\n"
                  "file sun8i-a33-pf1007-emmc.dtb %s %llu pf1007-b%u-sun8i-a33-pf1007-emmc.dtb\n"
                  "file uInitrd %s %llu pf1007-b%u-uInitrd\n",
@@ -426,7 +428,8 @@ static int setup_world(struct world *w, const char *root, const char *name, char
     if (k < 0 || (size_t)k >= sizeof w->man) return -1;
     w->man_n = (size_t)k;
     if (sha_buf(w->man, w->man_n, w->man_sha) != 0) return -1;
-    if (sign_bytes(sk, w->man, w->man_n, w->sig, &w->sig_n) != 0) return -1;
+    if (sign_slot(sk, (active == 'a') ? 'b' : 'a', w->man, w->man_n, w->sig, &w->sig_n) != 0)
+        return -1;
     if (put_named(w->staged, "update-manifest.txt", w->man, w->man_n) != 0) return -1;
     if (put_named(w->staged, "update-manifest.sig", w->sig, w->sig_n) != 0) return -1;
     if (put_named(w->staged, "READY", "1\n", 2) != 0) return -1;
@@ -573,6 +576,13 @@ static void test_good(const char *root, mbedtls_pk_context *sk, const char *pem)
         expect_final(&w, target);
         CHECK(tree_hash(w.p1, skip, after) == 0);
         CHECK(memcmp(outside, after, 32) == 0);
+        {
+            char ip[512], iss[512];
+            CHECK(snprintf(ip, sizeof ip, "%s/pending_issued_at", w.floor) < (int)sizeof ip);
+            CHECK(file_is(ip, "1700000000\n", 11));
+            CHECK(snprintf(iss, sizeof iss, "%s/update.issued_at", w.floor) < (int)sizeof iss);
+            CHECK(access(iss, F_OK) != 0);
+        }
     }
 }
 
@@ -855,7 +865,8 @@ static int restage(struct world *w, mbedtls_pk_context *sk, uint32_t build) {
         if (put_named(w->staged, k_leaf[i], w->pay[i], w->pay_n[i]) != 0) return -1;
     }
     k = snprintf((char *)w->man, sizeof w->man,
-                 "pf1007-update=1\nboard=pf1007\nversion=1.2.3\nbuild=%u\nmin_from=1\ntag=v1.2.3\n"
+                 "pf1007-update=1\nboard=pf1007\nversion=1.2.3\nbuild=%u\nissued_at=1700000000\n"
+                 "min_from=1\ntag=v1.2.3\n"
                  "file zImage %s %llu pf1007-b%u-zImage\n"
                  "file sun8i-a33-pf1007-emmc.dtb %s %llu pf1007-b%u-sun8i-a33-pf1007-emmc.dtb\n"
                  "file uInitrd %s %llu pf1007-b%u-uInitrd\n",
@@ -865,7 +876,8 @@ static int restage(struct world *w, mbedtls_pk_context *sk, uint32_t build) {
     if (k < 0 || (size_t)k >= sizeof w->man) return -1;
     w->man_n = (size_t)k;
     if (sha_buf(w->man, w->man_n, w->man_sha) != 0) return -1;
-    if (sign_bytes(sk, w->man, w->man_n, w->sig, &w->sig_n) != 0) return -1;
+    if (sign_slot(sk, (w->active == 'a') ? 'b' : 'a', w->man, w->man_n, w->sig, &w->sig_n) != 0)
+        return -1;
     if (put_named(w->staged, "update-manifest.txt", w->man, w->man_n) != 0) return -1;
     if (put_named(w->staged, "update-manifest.sig", w->sig, w->sig_n) != 0) return -1;
     if (put_named(w->staged, "READY", "1\n", 2) != 0) return -1;
@@ -1035,6 +1047,168 @@ static void test_readback(const char *root, mbedtls_pk_context *sk, const char *
     CHECK(w.env.flips == 0);
 }
 
+static int spki_b64(mbedtls_pk_context *pk, char *dst, size_t cap) {
+    unsigned char der[256];
+    unsigned char b64[400];
+    size_t olen = 0;
+    int n = mbedtls_pk_write_pubkey_der(pk, der, sizeof der);
+    if (n <= 0) return -1;
+    if (mbedtls_base64_encode(b64, sizeof b64, &olen, der + sizeof der - n, (size_t)n) != 0)
+        return -1;
+    if (olen + 1 > cap) return -1;
+    memcpy(dst, b64, olen);
+    dst[olen] = 0;
+    return 0;
+}
+
+static int sign_ks(mbedtls_pk_context *sk, const void *msg, size_t n, unsigned char *sig,
+                   size_t *sig_len) {
+    unsigned char hash[32];
+    int rc = pf_upd_hash_keyset(msg, n, hash);
+    if (rc != 0) return rc;
+    rc = mbedtls_pk_sign(sk, MBEDTLS_MD_SHA256, hash, 32, sig, 128, sig_len, rng_cb, NULL);
+    if (rc != 0) return rc;
+    return pf_test_low_s(sk, sig, sig_len);
+}
+
+static int restage_ks(struct world *w, mbedtls_pk_context *sk, uint32_t build, uint32_t ksnum) {
+    unsigned char digs[3][32];
+    char hex[3][65];
+    int i, k;
+    char slot = (w->active == 'a') ? 'b' : 'a';
+    if (ensure_dir(w->staged) != 0) return -1;
+    w->build = build;
+    for (i = 0; i < 3; i++) {
+        if (sha_buf(w->pay[i], w->pay_n[i], digs[i]) != 0) return -1;
+        hex32(digs[i], hex[i]);
+        if (put_named(w->staged, k_leaf[i], w->pay[i], w->pay_n[i]) != 0) return -1;
+    }
+    k = snprintf((char *)w->man, sizeof w->man,
+                 "pf1007-update=1\nboard=pf1007\nversion=1.2.3\nbuild=%u\nissued_at=1700000000\n"
+                 "min_from=1\ntag=v1.2.3\nkeyset=%u\n"
+                 "file zImage %s %llu pf1007-b%u-zImage\n"
+                 "file sun8i-a33-pf1007-emmc.dtb %s %llu pf1007-b%u-sun8i-a33-pf1007-emmc.dtb\n"
+                 "file uInitrd %s %llu pf1007-b%u-uInitrd\n",
+                 build, ksnum, hex[0], (unsigned long long)w->pay_n[0], build, hex[1],
+                 (unsigned long long)w->pay_n[1], build, hex[2], (unsigned long long)w->pay_n[2],
+                 build);
+    if (k < 0 || (size_t)k >= sizeof w->man) return -1;
+    w->man_n = (size_t)k;
+    if (sha_buf(w->man, w->man_n, w->man_sha) != 0) return -1;
+    if (sign_slot(sk, slot, w->man, w->man_n, w->sig, &w->sig_n) != 0) return -1;
+    if (put_named(w->staged, "update-manifest.txt", w->man, w->man_n) != 0) return -1;
+    if (put_named(w->staged, "update-manifest.sig", w->sig, w->sig_n) != 0) return -1;
+    if (put_named(w->staged, "READY", "1\n", 2) != 0) return -1;
+    if (put_named(w->staged, "INSTALL", "1\n", 2) != 0) return -1;
+    return 0;
+}
+
+static int stage_keyset(struct world *w, mbedtls_pk_context *signer, uint32_t num,
+                        const char *k1, const char *k2) {
+    char text[2048];
+    unsigned char sig[128];
+    size_t sig_n = 0;
+    int k = snprintf(text, sizeof text, "pf1007-keyset-v1\nkeyset=%u\nkey1=%s\nkey2=%s\n", num, k1, k2);
+    if (k < 0 || (size_t)k >= sizeof text) return -1;
+    if (sign_ks(signer, text, (size_t)k, sig, &sig_n) != 0) return -1;
+    if (put_named(w->staged, "update-keyset.txt", text, (size_t)k) != 0) return -1;
+    if (put_named(w->staged, "update-keyset.sig", sig, sig_n) != 0) return -1;
+    return 0;
+}
+
+static void test_keyset_apply(const char *root) {
+    mbedtls_pk_context a, b, c, d;
+    struct world w;
+    pf_upd_apply_cfg cfg;
+    pf_upd_keyset *eff = NULL;
+    char pem[512], one[512], bC[400], bD[400], path[512];
+    unsigned char full[32], after[32];
+    int have = 0;
+    mbedtls_pk_init(&a);
+    mbedtls_pk_init(&b);
+    mbedtls_pk_init(&c);
+    mbedtls_pk_init(&d);
+    have = 1;
+    if (make_p256(&a) != 0 || make_p256(&b) != 0 || make_p256(&c) != 0 || make_p256(&d) != 0) {
+        CHECK(0);
+        goto done;
+    }
+    CHECK(spki_b64(&c, bC, sizeof bC) == 0);
+    CHECK(spki_b64(&d, bD, sizeof bD) == 0);
+    CHECK(snprintf(pem, sizeof pem, "%s/ks-two.pem", root) < (int)sizeof pem);
+    CHECK(snprintf(one, sizeof one, "%s/ks-one.pem", root) < (int)sizeof one);
+    {
+        unsigned char p1[512], p2[512];
+        char buf[1200];
+        size_t n1, n2;
+        CHECK(mbedtls_pk_write_pubkey_pem(&a, p1, sizeof p1) == 0);
+        CHECK(mbedtls_pk_write_pubkey_pem(&b, p2, sizeof p2) == 0);
+        n1 = strlen((char *)p1);
+        n2 = strlen((char *)p2);
+        memcpy(buf, p1, n1);
+        memcpy(buf + n1, p2, n2);
+        CHECK(write_file(pem, buf, n1 + n2) == 0);
+        CHECK(write_file(one, p1, n1) == 0);
+    }
+
+    CHECK(setup_world(&w, root, "ks-ok", 'a', &c, 7, 1) == 0);
+    CHECK(restage_ks(&w, &c, 7, 2) == 0);
+    CHECK(stage_keyset(&w, &b, 2, bC, bD) == 0);
+    fill_cfg(&cfg, &w, pem, 1);
+    CHECK(pf_upd_apply(&cfg) == PF_UPA_OK);
+    expect_final(&w, 'b');
+    CHECK(pf_upd_keyset_load_effective(pem, w.floor, &eff) == PF_UPD_OK);
+    CHECK(eff && pf_upd_keyset_number(eff) == 2);
+    pf_upd_keyset_free(eff);
+    eff = NULL;
+    CHECK(snprintf(path, sizeof path, "%s/pending_issued_at", w.floor) < (int)sizeof path);
+    CHECK(file_is(path, "1700000000\n", 11));
+    CHECK(snprintf(path, sizeof path, "%s/update.issued_at", w.floor) < (int)sizeof path);
+    CHECK(access(path, F_OK) != 0);
+
+    CHECK(setup_world(&w, root, "ks-miss", 'a', &c, 7, 1) == 0);
+    CHECK(restage_ks(&w, &c, 7, 2) == 0);
+    CHECK(tree_hash(w.p1, NULL, full) == 0);
+    fill_cfg(&cfg, &w, pem, 1);
+    CHECK(pf_upd_apply(&cfg) == PF_UPA_VERIFY);
+    CHECK(result_is(&w, "VERIFY\n"));
+    CHECK(tree_hash(w.p1, NULL, after) == 0 && memcmp(full, after, 32) == 0);
+    CHECK(snprintf(path, sizeof path, "%s/keyset", w.floor) < (int)sizeof path);
+    CHECK(access(path, F_OK) != 0);
+
+    CHECK(setup_world(&w, root, "ks-primary", 'a', &c, 7, 1) == 0);
+    CHECK(restage_ks(&w, &c, 7, 2) == 0);
+    CHECK(stage_keyset(&w, &a, 2, bC, bD) == 0);
+    CHECK(tree_hash(w.p1, NULL, full) == 0);
+    fill_cfg(&cfg, &w, pem, 1);
+    CHECK(pf_upd_apply(&cfg) == PF_UPA_VERIFY);
+    CHECK(tree_hash(w.p1, NULL, after) == 0 && memcmp(full, after, 32) == 0);
+    CHECK(snprintf(path, sizeof path, "%s/keyset", w.floor) < (int)sizeof path);
+    CHECK(access(path, F_OK) != 0);
+
+    CHECK(setup_world(&w, root, "ks-one", 'a', &c, 7, 1) == 0);
+    CHECK(restage_ks(&w, &c, 7, 1) == 0);
+    CHECK(stage_keyset(&w, &a, 1, bC, bD) == 0);
+    fill_cfg(&cfg, &w, one, 1);
+    CHECK(pf_upd_apply(&cfg) == PF_UPA_VERIFY);
+
+    CHECK(setup_world(&w, root, "wrong-slot", 'a', &a, 7, 1) == 0);
+    CHECK(sign_slot(&a, 'a', w.man, w.man_n, w.sig, &w.sig_n) == 0);
+    CHECK(put_named(w.staged, "update-manifest.sig", w.sig, w.sig_n) == 0);
+    CHECK(tree_hash(w.p1, NULL, full) == 0);
+    fill_cfg(&cfg, &w, one, 1);
+    CHECK(pf_upd_apply(&cfg) == PF_UPA_VERIFY);
+    CHECK(tree_hash(w.p1, NULL, after) == 0 && memcmp(full, after, 32) == 0);
+
+done:
+    if (have) {
+        mbedtls_pk_free(&a);
+        mbedtls_pk_free(&b);
+        mbedtls_pk_free(&c);
+        mbedtls_pk_free(&d);
+    }
+}
+
 void test_apply(int *n, int *fail) {
     char root[384], pem[512], pem2[512], place[512];
     mbedtls_pk_context sk, sk2;
@@ -1062,6 +1236,7 @@ void test_apply(int *n, int *fail) {
     test_refuse(root, &sk, &sk2, pem, pem2, place);
     test_space_and_cut(root, &sk, pem);
     test_readback(root, &sk, pem);
+    test_keyset_apply(root);
     test_three_cycles(root, &sk, pem);
     test_attempts_keyed(root, &sk, pem);
     test_apply_symlinks(root, &sk, pem);

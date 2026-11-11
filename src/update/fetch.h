@@ -35,7 +35,9 @@ enum {
     PF_UPF_REJECTED = 21,
     PF_UPF_IO = 22,
     PF_UPF_CANCEL = 23,
-    PF_UPF_SPACE = 24
+    PF_UPF_SPACE = 24,
+    PF_UPF_JUMP = 25,
+    PF_UPF_STALE = 26
 };
 
 #ifdef PF_TEST
@@ -50,6 +52,7 @@ typedef struct {
     const char *floor_dir;
     const char *pubkey_path;
     const char *build_file; /* NULL -> running build 0 */
+    char target_slot;       /* inactive slot, 'a' or 'b' */
     const char *host;
     int port;
     const char *const *allow_hosts;

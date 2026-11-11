@@ -3,7 +3,8 @@
 # when the command line has pf_rollback=1. altbootcmd clears
 # upgrade_available, so that boot has pf_try=0. One fw_setenv call. The
 # floor moves only on a pf_try=1 commit. bad_build is pending_build when
-# that number is newer than the build now running.
+# that number is newer than the build now running. update.issued_at moves
+# on that same commit, and only when pending_issued_at is greater.
 # The image copy is /usr/lib/pf1007/pf-update-commit.sh. Path and timing
 # overrides apply only when PF_UPDATE_TEST=1 and this file is not that copy.
 set -eu
@@ -121,6 +122,32 @@ pf_update_build_num() {
     pf_update_canon "$_raw"
 }
 
+# Canonical decimal, 0 .. 2^63-1. Length, then C byte order at 19 digits.
+pf_update_canon64() {
+    _b=$1
+    case "$_b" in
+        ""|*[!0-9]*) return 1 ;;
+    esac
+    case "$_b" in
+        0*)
+            if [ "$_b" != 0 ]; then
+                return 1
+            fi
+            ;;
+    esac
+    _len=${#_b}
+    if [ "$_len" -gt 19 ]; then
+        return 1
+    fi
+    if [ "$_len" -eq 19 ]; then
+        _first=$(printf '%s\n%s\n' "$_b" 9223372036854775807 | LC_ALL=C sort | head -n 1)
+        if [ "$_first" != "$_b" ]; then
+            return 1
+        fi
+    fi
+    printf '%s\n' "$_b"
+}
+
 # Longer digit strings are larger. Same length uses C byte order.
 pf_update_greater() {
     _ga=$1
@@ -135,6 +162,36 @@ pf_update_greater() {
     fi
     _top=$(printf '%s\n%s\n' "$_ga" "$_gb" | LC_ALL=C sort | tail -n 1)
     [ "$_top" = "$_ga" ] && [ "$_ga" != "$_gb" ]
+}
+
+# Healthy trial commit only. A missing or corrupt stored value is not a
+# reason to install a pending number, except a missing file, which is 0.
+# 0 is not installed. An equal or smaller pending value is left unmoved.
+pf_update_move_issued() {
+    _pendf=$NOTICE_DIR/pending_issued_at
+    _curf=$FLOOR_DIR/update.issued_at
+    _pv=
+    _cv=0
+    _rawi=
+    if [ ! -f "$_pendf" ]; then
+        return 0
+    fi
+    _rawi=$(tr -d '\r' < "$_pendf")
+    if ! _pv=$(pf_update_canon64 "$_rawi"); then
+        return 0
+    fi
+    if [ "$_pv" = 0 ]; then
+        return 0
+    fi
+    if [ -f "$_curf" ]; then
+        _rawi=$(tr -d '\r' < "$_curf")
+        if ! _cv=$(pf_update_canon64 "$_rawi"); then
+            return 0
+        fi
+    fi
+    if pf_update_greater "$_pv" "$_cv"; then
+        pf_update_atomic "$FLOOR_DIR" update.issued_at "$_pv"
+    fi
 }
 
 pf_update_pending() {
@@ -256,6 +313,7 @@ EOF
 if [ "$_try" = 1 ]; then
     pf_update_atomic "$FLOOR_DIR" update.floor "$_build"
     pf_update_clear_attempts "$UPDATE_DIR" commit
+    pf_update_move_issued
 fi
 if [ "$_roll" = 1 ]; then
     pf_update_clear_ack "$UPDATE_DIR"
@@ -265,4 +323,4 @@ if [ "$_roll" = 1 ]; then
     fi
     pf_update_clear_attempts "$UPDATE_DIR" rollback
 fi
-rm -f "$NOTICE_DIR/pending_build"
+rm -f "$NOTICE_DIR/pending_build" "$NOTICE_DIR/pending_issued_at"

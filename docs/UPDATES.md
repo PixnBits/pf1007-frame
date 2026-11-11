@@ -6,23 +6,28 @@ The running build is `PF_BUILD_NUM` in `/etc/pf1007-build`. `0` is unnumbered. A
 
 ## Assets and manifest
 
-The manifest format, the size caps, and the signature are in `docs/SIGNING.md`. Logical names, in order, are `zImage`, `sun8i-a33-pf1007-emmc.dtb`, and `uInitrd`. The signature is checked over the exact manifest bytes, then the text is parsed. Unknown keys, duplicate keys, a bad asset name, or trailing junk are `PARSE`. Decisions use the signed fields and local state only, not the wall clock:
+The manifest format, the size caps, the key-set object, and the signature are in `docs/SIGNING.md`. Logical names, in order, are `zImage`, `sun8i-a33-pf1007-emmc.dtb`, and `uInitrd`. The signature is checked over `PF1007-UPDATE-V2`, a `slot=<a|b>` line, and the manifest bytes. `COMPLETE` and the attempt counter hash the manifest bytes alone. Unknown keys, duplicate keys, a bad asset name, or trailing junk are `PARSE`. Decisions use the signed fields and local state only. `issued_at` is not compared with the wall clock:
 
 | code | when |
 |---|---|
-| NOKEY | placeholder public key, or the file is not a usable key |
+| NOKEY | placeholder public key, an empty set, more than two keys, or a key that is not P-256 |
 | NOFILE | key path missing |
-| BADSIG | signature does not match the manifest bytes |
+| BADSIG | signature does not match the slot-bound digest, or it was made by a key outside the set |
 | PARSE | manifest shape, size, hash text, or a build of 4294967295 or more |
 | BOARD | `board` is not `pf1007` |
 | TAG | `tag` is not `v` plus `version` |
 | UNNUMBERED | running build is below 1 |
 | OLD | `build` is not greater than the running build |
 | FLOOR | `build` is not greater than `update.floor` (a floor of 0 is no floor) |
+| JUMP | `build` is more than 10000 above `max(running build, floor)` |
 | BAD | `build` equals `bad_build` |
 | MINFROM | `min_from` is greater than the running build |
+| STALE | `issued_at` is lower than the stored `update.issued_at` (equal is allowed) |
+| KEYSET | a key-set object has no backup to sign against, or its number is not greater |
 
-`update.floor` is the highest committed build, at `/data/var/lib/pf1007/update.floor`. `bad_build` is `/data/var/lib/pf1007/bad_build`.
+The device downloads `update-manifest.<target>.sig` for the inactive slot and stages it as `update-manifest.sig`. A manifest line `keyset=<n>` greater than the effective number also fetches `update-keyset.txt` and `update-keyset.sig`. Fetch maps `KEYSET` to `BADSIG`. `JUMP` and `STALE` are not stored as a permanent reject and do not add backoff beyond the ordinary failure wait.
+
+`update.floor` is the highest committed build, at `/data/var/lib/pf1007/update.floor`. `bad_build` is `/data/var/lib/pf1007/bad_build`. `update.issued_at` is the newest accepted `issued_at`. A missing file is 0. The effective key set is `keyset` plus `keyset.sig` in that directory when those files still verify, otherwise the image set (number 0). `keyset.signer` is the public backup key that signed the persisted object. A file that fails re-verification is left in place and ignored.
 
 ## Hosts
 
@@ -42,11 +47,11 @@ Before the three payload files are downloaded, the update directory's filesystem
 
 Early in `pf-standalone`, after `/data` is mounted and before Wi-Fi, an eMMC boot with `pf_slot=` and a regular `staged/INSTALL` mounts boot-partition 1 and runs `/usr/sbin/pf1007-apply`. The device is the MMC disk under `1c11000.mmc`, partition 1, mounted `rw,nosuid,nodev,noexec` at `/run/pf-p1`. That directory is created at runtime and is not in the initramfs. The SD card (`1c0f000.mmc`) is never that mount. Apply does not open a block device. It writes only inside `slot-<target>/` and through `fw_setenv`.
 
-Apply steps, each fatal on its own exit code: the request and `READY` exist and fewer than two attempts have been used for this manifest (otherwise staging is dropped); the manifest verifies; `boot_slot` is `a` or `b` and `upgrade_available` is not 1; the active slot still matches its own `SHA256SUMS` and `COMPLETE`; free space covers the new files plus 8 MiB; each file is written as `<name>.new`, fsynced, read back, and renamed; `SHA256SUMS` then `COMPLETE` (the manifest hash) are last; `/data/var/lib/pf1007/pending_build` is written next (the new build number, decimal, temporary file, fsync, rename, directory fsync) before one `fw_setenv -s` writes `boot_slot=<target>`, `bootcount=0`, `upgrade_available=1`. Removing `staged/` does not remove `pending_build`. A successful health commit removes it. A kill after the env write only cleans staging on the next run and leaves `pending_build`.
+Apply steps, each fatal on its own exit code: the request and `READY` exist and fewer than two attempts have been used for this manifest (otherwise staging is dropped); the manifest verifies, and when it names a newer key set the staged key-set object verifies against the current backup and the manifest then verifies against the new set; the new key set is persisted before any slot write; `boot_slot` is `a` or `b` and `upgrade_available` is not 1; the active slot still matches its own `SHA256SUMS` and `COMPLETE`; free space covers the new files plus 8 MiB; each file is written as `<name>.new`, fsynced, read back, and renamed; `SHA256SUMS` then `COMPLETE` (the hash of the manifest bytes, not the slot-bound digest) are last; `/data/var/lib/pf1007/pending_build` and `pending_issued_at` are written next (decimal, temporary file, fsync, rename, directory fsync) before one `fw_setenv -s` writes `boot_slot=<target>`, `bootcount=0`, `upgrade_available=1`. A manifest that requires key set `n` without a valid staged object exits 3 and does not write the slot. Removing `staged/` does not remove `pending_build` or `pending_issued_at`. A successful health commit removes both. A kill after the env write only cleans staging on the next run and leaves both pending files. A kill after the key set is persisted and before the slot is finished leaves the new key set and the old slot. That window is accepted. The floor directory is root-owned; the UI service only reads it.
 
 `apply.attempts` is one line, `<count> <manifest-sha256-hex>`. A count stored for a different manifest counts as 0. An older file that is only a number also counts as 0. The health commit and the rollback path remove the file. That removal refuses a symlinked update directory, then uses `rm -f`, which removes a symlink instead of the file it names.
 
-Root writes into the UI-owned update directory (`apply.result`, `apply.attempts`, and staging cleanup) open the directory with `O_DIRECTORY|O_NOFOLLOW` and create the temporary file with `O_CREAT|O_EXCL|O_NOFOLLOW`. A symlink, or anything that is not a regular file, fails closed and is not followed. `pending_build` and `rollback_notice` are not written in that directory. They live in the root-owned floor directory `/data/var/lib/pf1007` (`root:pf1007`, mode 0750).
+Root writes into the UI-owned update directory (`apply.result`, `apply.attempts`, and staging cleanup) open the directory with `O_DIRECTORY|O_NOFOLLOW` and create the temporary file with `O_CREAT|O_EXCL|O_NOFOLLOW`. A symlink, or anything that is not a regular file, fails closed and is not followed. `pending_build`, `pending_issued_at`, `rollback_notice`, `update.issued_at`, and the key-set files are not written in that directory. They live in the root-owned floor directory `/data/var/lib/pf1007` (`root:pf1007`, mode 0750).
 
 The highest build that can be installed is 4294967294. A manifest build of 4294967295 or more is `PARSE`, so the floor can never be pinned at the top of the range.
 
@@ -60,9 +65,9 @@ The script loads `zImage`, `sun8i-a33-pf1007-emmc.dtb`, and `uInitrd` from `/slo
 
 `tools/frame/pf-update-commit.sh` runs in the background after that mount attempt, on a boot that has `pf_slot=`. It acts when the command line has `pf_try=1` or `pf_rollback=1`. Both paths wait until `/run/pf1007/pf1007-ui.healthy` exists, a `silead_ts` input device exists, `/sys/class/net/wlan0` exists, and `wpa_supplicant` is running. It polls every 2 seconds and gives up after 20 minutes. A give-up writes no floor and no notice. On a trial boot (`pf_try=1` and not `pf_rollback=1`) it then runs `sync` and `reboot -f` only when `fw_printenv` shows `upgrade_available=1` and a canonical `bootcount` below `bootlimit` (3, the same constant as `image/boot/boot-emmc.cmd`). `bootcount` 3 does not reboot, so U-Boot's own counter still reaches `altbootcmd`. If `fw_printenv` fails or the values are not readable, give-up does not reboot. A rollback give-up does not reboot. A healthy boot does not reboot.
 
-A `pf_try=1` commit is one `fw_setenv -s` that sets `upgrade_available=0` and `bootcount=0`. `update.floor` becomes the running `PF_BUILD_NUM` through a temporary file and `rename`. That commit also removes `/data/var/lib/pf1007/pending_build` and `/data/update/apply.attempts`.
+A `pf_try=1` commit is one `fw_setenv -s` that sets `upgrade_available=0` and `bootcount=0`. `update.floor` becomes the running `PF_BUILD_NUM` through a temporary file and `rename`. On that same commit, `pending_issued_at` moves to `update.issued_at` only when it is a canonical decimal greater than the stored value. The compare is by length, then by C byte order, so it stays inside 64-bit range without shell arithmetic. An equal or smaller value is not written. A missing stored file is 0. A corrupt stored file is left unchanged. Pending `0` is not installed. That commit also removes `/data/var/lib/pf1007/pending_build`, `pending_issued_at`, and `/data/update/apply.attempts`. A `pf_try=0` boot does not remove `pending_issued_at`.
 
-A command line with `pf_rollback=1` is the boot after `altbootcmd`, which has `pf_try=0`. The same health wait applies. One `fw_setenv -s` sets `rollback=0`. The script writes `/data/var/lib/pf1007/rollback_notice` and, when `pending_build` in that same directory is a canonical decimal greater than the running build, writes that number to `bad_build`. The running build is never stored as `bad_build`. A missing, empty, non-canonical, or older `pending_build` still writes the notice and leaves `bad_build` alone. This boot leaves `update.floor` unchanged. It removes `pending_build` after the notice is written, and it removes `/data/update/apply.attempts` and a stale `/data/update/rollback_ack`. When both tokens are present, that same single `fw_setenv -s` sets `upgrade_available=0`, `bootcount=0`, and `rollback=0`, and the floor is updated.
+A command line with `pf_rollback=1` is the boot after `altbootcmd`, which has `pf_try=0`. The same health wait applies. One `fw_setenv -s` sets `rollback=0`. The script writes `/data/var/lib/pf1007/rollback_notice` and, when `pending_build` in that same directory is a canonical decimal greater than the running build, writes that number to `bad_build`. The running build is never stored as `bad_build`. A missing, empty, non-canonical, or older `pending_build` still writes the notice and leaves `bad_build` alone. This boot leaves `update.floor` and `update.issued_at` unchanged. It removes `pending_build` and `pending_issued_at` after the notice is written, and it removes `/data/update/apply.attempts` and a stale `/data/update/rollback_ack`. When both tokens are present, that same single `fw_setenv -s` sets `upgrade_available=0`, `bootcount=0`, and `rollback=0`, and the floor is updated.
 
 The UI cannot delete the floor directory. It acknowledges a notice by writing `/data/update/rollback_ack` with that notice's build number. The notice is pending only while the floor file exists, parses as a canonical build, and differs from the ack. The next root commit or rollback removes the ack when it writes a new notice. The screen copy for that notice is still owned by the screen design.
 
@@ -109,11 +114,11 @@ No frame test of this environment is meaningful before the eMMC install. The SD-
 Host checks, all under `make test`:
 
 - `tests/update/test_boot_emmc.sh` sources `boot-emmc.cmd` under dash and busybox ash. Cases: normal, empty and invalid environment, a missing `COMPLETE` (`pf_try=fallback`, no save), and a pending slot counted 1, 2, 3 then rolled back onto the other slot with `pf_rollback=1`.
-- `tools/frame/tests/update-commit/run.sh` covers a non-trial boot, a late healthy file, a missing touch device, `wlan0`, or `wpa_supplicant`, the 20 minute give-up through a test-only tick, one `fw_setenv` on success, removal of `apply.attempts` on commit and on rollback, a trial give-up that reboots only while `bootcount` is below 3, a rolled-back boot (`pf_try=0` `pf_rollback=1`) that writes the notice and `bad_build` from `pending_build` in the floor directory and clears `rollback` in that same call without moving the floor, and a missing or unusable `pending_build` that still writes the notice.
+- `tools/frame/tests/update-commit/run.sh` covers a non-trial boot, a late healthy file, a missing touch device, `wlan0`, or `wpa_supplicant`, the 20 minute give-up through a test-only tick, one `fw_setenv` on success, removal of `apply.attempts` on commit and on rollback, a trial give-up that reboots only while `bootcount` is below 3, a rolled-back boot (`pf_try=0` `pf_rollback=1`) that writes the notice and `bad_build` from `pending_build` in the floor directory and clears `rollback` in that same call without moving the floor, a missing or unusable `pending_build` that still writes the notice, and `pending_issued_at` moving only when greater.
 - `tools/check_update_mutations.sh` flips each update anchor and requires the matching suite to fail.
 - `tools/frame/tests/update-glue/run.sh` checks that no `pf_slot` does nothing, and that a staged `INSTALL` mounts partition 1 of the identified eMMC, runs apply, unmounts, and reboots only on success.
 - `tests/update/test_static_no_blockwrite.sh` rejects `/dev/mmcblk`, `BLKDISCARD`, `BLKZEROOUT`, `ioctl`, and `O_DIRECT` under `src/update` and `tools/update`, and checks `fw_env.config`.
-- `tests/update/test_sign_sh.sh` signs with a throwaway key in the test directory and checks `out/bin/pf1007-update-verify`. It also refuses build 4294967295, signs an encrypted throwaway key, and deletes a signature whose self-check fails.
+- `tests/update/test_sign_sh.sh` signs with a throwaway key in the test directory and checks `out/bin/pf1007-update-verify` for the matching slot only. It also refuses build 4294967295, refuses a build more than 10000 above `--prev-build`, requires `--issued-at` or `SOURCE_DATE_EPOCH`, signs an encrypted throwaway key, signs a key-set object with the backup key, and deletes signature outputs whose self-check fails.
 - `tests/update/test_apply_prod_flags.sh` compiles apply without the host test flag and rejects `--pubkey`, `--floor`, `--p1`, `--staged`, and `--build`.
 - Manifest, fetch, scheduler, and apply checks from the earlier implementation runs stay in `make test`.
 
@@ -121,7 +126,7 @@ Host checks, all under `make test`:
 
 ## What remains
 
-The eMMC install and its U-Boot configuration are #64, including the environment values in the table above and `CONFIG_BOOTCOUNT_LIMIT` left off. A frame test of a real trial boot waits until that install exists. Settings screens are the designer's. The release process is still a person running `tools/release/sign.sh` with a key that is not in this tree, then publishing the manifest, the signature, and the three assets. CI does not sign.
+The eMMC install and its U-Boot configuration are #64, including the environment values in the table above and `CONFIG_BOOTCOUNT_LIMIT` left off. A frame test of a real trial boot waits until that install exists. Settings screens are the designer's. The release process is in `docs/SIGNING.md`. CI publishes unsigned draft assets and does not sign. A keyset-only update, PKCS#11, and the key ceremony are later work.
 
 ## Supersedes #59 Phase 4: 64 MiB p1, api.github.com, signed FIT
 

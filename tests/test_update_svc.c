@@ -21,6 +21,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "mbedtls/base64.h"
 #include "mbedtls/ecp.h"
 #include "mbedtls/md.h"
 #include "mbedtls/pk.h"
@@ -128,14 +129,38 @@ static int sha_buf(const void *p, size_t n, unsigned char out[32]) {
     return mbedtls_sha256((const unsigned char *)p, n, out, 0);
 }
 
-static int sign_bytes(mbedtls_pk_context *sk, const void *msg, size_t n, unsigned char *sig,
-                      size_t *sig_len) {
+static int sign_slot(mbedtls_pk_context *sk, char slot, const void *msg, size_t n,
+                     unsigned char *sig, size_t *sig_len) {
     unsigned char hash[32];
     int rc;
-    if (sha_buf(msg, n, hash) != 0) return -1;
+    if (pf_upd_hash_update(slot, msg, n, hash) != 0) return -1;
     rc = mbedtls_pk_sign(sk, MBEDTLS_MD_SHA256, hash, 32, sig, 128, sig_len, rng_cb, NULL);
     if (rc != 0) return rc;
     return pf_test_low_s(sk, sig, sig_len);
+}
+
+static int sign_ks(mbedtls_pk_context *sk, const void *msg, size_t n, unsigned char *sig,
+                   size_t *sig_len) {
+    unsigned char hash[32];
+    int rc = pf_upd_hash_keyset(msg, n, hash);
+    if (rc != 0) return rc;
+    rc = mbedtls_pk_sign(sk, MBEDTLS_MD_SHA256, hash, 32, sig, 128, sig_len, rng_cb, NULL);
+    if (rc != 0) return rc;
+    return pf_test_low_s(sk, sig, sig_len);
+}
+
+static int spki_b64(mbedtls_pk_context *pk, char *dst, size_t cap) {
+    unsigned char der[256];
+    unsigned char b64[400];
+    size_t olen = 0;
+    int n = mbedtls_pk_write_pubkey_der(pk, der, sizeof der);
+    if (n <= 0) return -1;
+    if (mbedtls_base64_encode(b64, sizeof b64, &olen, der + sizeof der - n, (size_t)n) != 0)
+        return -1;
+    if (olen + 1 > cap) return -1;
+    memcpy(dst, b64, olen);
+    dst[olen] = 0;
+    return 0;
 }
 
 static int write_pem(mbedtls_pk_context *pk, const char *path) {
@@ -204,7 +229,8 @@ static int build_release(struct release *r, mbedtls_pk_context *sk, uint32_t bui
         hex32(dig[i], hex[i]);
     }
     k = snprintf(r->man, sizeof r->man,
-                 "pf1007-update=1\nboard=pf1007\nversion=1.2.3\nbuild=%u\nmin_from=%u\ntag=v1.2.3\n"
+                 "pf1007-update=1\nboard=pf1007\nversion=1.2.3\nbuild=%u\nissued_at=1700000000\n"
+                 "min_from=%u\ntag=v1.2.3\n"
                  "file zImage %s %llu pf1007-b%u-zImage\n"
                  "file sun8i-a33-pf1007-emmc.dtb %s %llu pf1007-b%u-sun8i-a33-pf1007-emmc.dtb\n"
                  "file uInitrd %s %llu pf1007-b%u-uInitrd\n",
@@ -214,9 +240,39 @@ static int build_release(struct release *r, mbedtls_pk_context *sk, uint32_t bui
     if (k < 0 || (size_t)k >= sizeof r->man) return -1;
     r->man_n = (size_t)k;
     if (sha_buf(r->man, r->man_n, r->sha) != 0) return -1;
-    if (sign_bytes(sk, r->man, r->man_n, r->sig, &r->sig_n) != 0) return -1;
+    if (sign_slot(sk, 'b', r->man, r->man_n, r->sig, &r->sig_n) != 0) return -1;
     if (r->sig_n == 0 || r->sig_n > sizeof r->sig) return -1;
     if (flip_sig) r->sig[0] ^= 0x01;
+    return 0;
+}
+
+static int build_release_ks(struct release *r, mbedtls_pk_context *sk, uint32_t build,
+                            uint32_t ksnum) {
+    unsigned char dig[3][32];
+    char hex[3][65];
+    const char *text[3] = {"new-zImage-payload", "new-dtb-payload!!", "new-uInitrd-pay"};
+    int i, k;
+    memset(r, 0, sizeof *r);
+    for (i = 0; i < 3; i++) {
+        r->pay_n[i] = strlen(text[i]);
+        memcpy(r->pay[i], text[i], r->pay_n[i]);
+        if (sha_buf(r->pay[i], r->pay_n[i], dig[i]) != 0) return -1;
+        hex32(dig[i], hex[i]);
+    }
+    k = snprintf(r->man, sizeof r->man,
+                 "pf1007-update=1\nboard=pf1007\nversion=1.2.3\nbuild=%u\nissued_at=1700000000\n"
+                 "min_from=1\ntag=v1.2.3\nkeyset=%u\n"
+                 "file zImage %s %llu pf1007-b%u-zImage\n"
+                 "file sun8i-a33-pf1007-emmc.dtb %s %llu pf1007-b%u-sun8i-a33-pf1007-emmc.dtb\n"
+                 "file uInitrd %s %llu pf1007-b%u-uInitrd\n",
+                 build, ksnum, hex[0], (unsigned long long)r->pay_n[0], build, hex[1],
+                 (unsigned long long)r->pay_n[1], build, hex[2], (unsigned long long)r->pay_n[2],
+                 build);
+    if (k < 0 || (size_t)k >= sizeof r->man) return -1;
+    r->man_n = (size_t)k;
+    if (sha_buf(r->man, r->man_n, r->sha) != 0) return -1;
+    if (sign_slot(sk, 'b', r->man, r->man_n, r->sig, &r->sig_n) != 0) return -1;
+    if (r->sig_n == 0 || r->sig_n > sizeof r->sig) return -1;
     return 0;
 }
 
@@ -258,7 +314,7 @@ static void arm_good(pf_mock *m, struct release *rb) {
     snprintf(loc, sizeof loc, "https://assets.test.local:%d/b/man", port);
     add_route(&rel, path, 1, 302, loc, NULL, 0);
     add_route(&rel, "/b/man", 2, 200, NULL, (const unsigned char *)rb->man, (int)rb->man_n);
-    snprintf(path, sizeof path, "/r/p/releases/latest/download/update-manifest.sig");
+    snprintf(path, sizeof path, "/r/p/releases/latest/download/update-manifest.b.sig");
     snprintf(loc, sizeof loc, "https://assets.test.local:%d/b/sig", port);
     add_route(&rel, path, 1, 302, loc, NULL, 0);
     add_route(&rel, "/b/sig", 2, 200, NULL, rb->sig, (int)rb->sig_n);
@@ -284,7 +340,7 @@ static void arm_direct(pf_mock *m, struct release *rb, int man_status, int with_
     else
         add_route(&rel, path, 0, man_status, NULL, NULL, 0);
     if (with_sig) {
-        snprintf(path, sizeof path, "/r/p/releases/latest/download/update-manifest.sig");
+        snprintf(path, sizeof path, "/r/p/releases/latest/download/update-manifest.b.sig");
         add_route(&rel, path, 2, 200, NULL, rb->sig, (int)rb->sig_n);
     }
     if (with_pay) {
@@ -295,6 +351,30 @@ static void arm_direct(pf_mock *m, struct release *rb, int man_status, int with_
             add_route(&rel, path, 2, 200, NULL, rb->pay[i], grow && i == 0 ? len + 8 : len);
             if (trunc_at >= 0 && i == 0) rel.route[rel.n_routes - 1].truncate_at = trunc_at;
         }
+    }
+    pf_mock_set_release(m, &rel);
+}
+
+static void arm_keyset(pf_mock *m, struct release *rb, const unsigned char *kst, int kst_n,
+                       const unsigned char *kss, int kss_n) {
+    pf_mock_release rel;
+    char path[160], asset[96];
+    int i;
+    rel_clear(&rel);
+    snprintf(path, sizeof path, "/r/p/releases/latest/download/update-manifest.txt");
+    add_route(&rel, path, 2, 200, NULL, (const unsigned char *)rb->man, (int)rb->man_n);
+    snprintf(path, sizeof path, "/r/p/releases/latest/download/update-manifest.b.sig");
+    add_route(&rel, path, 2, 200, NULL, rb->sig, (int)rb->sig_n);
+    if (kst && kst_n > 0) {
+        snprintf(path, sizeof path, "/r/p/releases/latest/download/update-keyset.txt");
+        add_route(&rel, path, 2, 200, NULL, kst, kst_n);
+        snprintf(path, sizeof path, "/r/p/releases/latest/download/update-keyset.sig");
+        add_route(&rel, path, 2, 200, NULL, kss, kss_n);
+    }
+    for (i = 0; i < 3; i++) {
+        snprintf(asset, sizeof asset, "pf1007-b7-%s", k_leaf[i]);
+        snprintf(path, sizeof path, "/r/p/releases/download/v1.2.3/%s", asset);
+        add_route(&rel, path, 2, 200, NULL, rb->pay[i], (int)rb->pay_n[i]);
     }
     pf_mock_set_release(m, &rel);
 }
@@ -315,6 +395,7 @@ static void fill_fetch(pf_upd_fetch_cfg *c, pf_mock *m, const char *resolv, cons
     c->read_ms = 5000;
     c->manifest_total_ms = 15000;
     c->payload_total_ms = 20000;
+    c->target_slot = 'b';
 }
 
 static int rejected_is(const char *dir, const unsigned char sha[32]) {
@@ -735,7 +816,7 @@ void test_update_svc(int *n, int *fail) {
             rel_clear(&routes);
             snprintf(path, sizeof path, "/r/p/releases/latest/download/update-manifest.txt");
             add_route(&routes, path, 2, 200, NULL, (const unsigned char *)grown.man, (int)grown.man_n);
-            snprintf(path, sizeof path, "/r/p/releases/latest/download/update-manifest.sig");
+            snprintf(path, sizeof path, "/r/p/releases/latest/download/update-manifest.b.sig");
             add_route(&routes, path, 2, 200, NULL, grown.sig, (int)grown.sig_n);
             for (i = 0; i < 3; i++) {
                 snprintf(asset, sizeof asset, "pf1007-b7-%s", k_leaf[i]);
@@ -842,6 +923,92 @@ void test_update_svc(int *n, int *fail) {
             CHECK(st.hit_rel_body == 2);
             if (run == 7) break;
         }
+    }
+
+    /* A manifest that names a newer key set fetches the object before payloads.
+       A manifest at the current number does not. issued_at is not the clock. */
+    {
+        mbedtls_pk_context kb, kc, kd;
+        struct release ksrel;
+        char bC[400], bD[400], text[2048], twopem[512], fl[512], dir[512], buildp[512], path[512];
+        unsigned char ksig[128];
+        size_t kn = 0, ksig_n = 0;
+        int k;
+        pf_upd_keyset *image = NULL;
+        pf_upd_fetch_cfg fc;
+        pf_upd_fetch_result fr;
+        pf_mock_stats st;
+        mbedtls_pk_init(&kb);
+        mbedtls_pk_init(&kc);
+        mbedtls_pk_init(&kd);
+        if (make_p256(&kb) != 0 || make_p256(&kc) != 0 || make_p256(&kd) != 0 ||
+            spki_b64(&kc, bC, sizeof bC) != 0 || spki_b64(&kd, bD, sizeof bD) != 0) {
+            CHECK(0);
+        } else {
+            unsigned char p0[512], p1[512];
+            char buf[1200];
+            size_t n0, n1;
+            CHECK(mbedtls_pk_write_pubkey_pem(&sk, p0, sizeof p0) == 0);
+            CHECK(mbedtls_pk_write_pubkey_pem(&kb, p1, sizeof p1) == 0);
+            n0 = strlen((char *)p0);
+            n1 = strlen((char *)p1);
+            memcpy(buf, p0, n0);
+            memcpy(buf + n0, p1, n1);
+            snprintf(twopem, sizeof twopem, "%s/two.pem", root);
+            CHECK(write_file(twopem, buf, n0 + n1) == 0);
+            k = snprintf(text, sizeof text, "pf1007-keyset-v1\nkeyset=2\nkey1=%s\nkey2=%s\n", bC, bD);
+            CHECK(k > 0 && (size_t)k < sizeof text);
+            kn = (size_t)k;
+            CHECK(sign_ks(&kb, text, kn, ksig, &ksig_n) == 0);
+            CHECK(build_release_ks(&ksrel, &kc, 7, 2) == 0);
+            one_case_dir(root, "ksrot", dir, sizeof dir);
+            snprintf(buildp, sizeof buildp, "%s/build", dir);
+            snprintf(fl, sizeof fl, "%s/floor", dir);
+            write_build(buildp, 1);
+            CHECK(ensure_dir(fl) == 0);
+            arm_keyset(mock, &ksrel, (const unsigned char *)text, (int)kn, ksig, (int)ksig_n);
+            pf_mock_reset_stats(mock);
+            fill_fetch(&fc, mock, resolv, dir, fl, twopem, buildp);
+            CHECK(pf_upd_fetch(&fc, &fr) == PF_UPF_OK);
+            snprintf(path, sizeof path, "%s/staged/update-keyset.txt", dir);
+            CHECK(access(path, F_OK) == 0);
+            snprintf(path, sizeof path, "%s/staged/update-keyset.sig", dir);
+            CHECK(access(path, F_OK) == 0);
+
+            CHECK(pf_upd_keyset_load(twopem, &image) == PF_UPD_OK);
+            one_case_dir(root, "kssame", dir, sizeof dir);
+            snprintf(buildp, sizeof buildp, "%s/build", dir);
+            snprintf(fl, sizeof fl, "%s/floor", dir);
+            write_build(buildp, 1);
+            CHECK(ensure_dir(fl) == 0);
+            CHECK(pf_upd_keyset_store(twopem, fl, image, text, kn, ksig, ksig_n) == PF_UPD_OK);
+            pf_upd_keyset_free(image);
+            image = NULL;
+            arm_keyset(mock, &ksrel, NULL, 0, NULL, 0);
+            pf_mock_reset_stats(mock);
+            fill_fetch(&fc, mock, resolv, dir, fl, twopem, buildp);
+            CHECK(pf_upd_fetch(&fc, &fr) == PF_UPF_OK);
+            snprintf(path, sizeof path, "%s/staged/update-keyset.txt", dir);
+            CHECK(access(path, F_OK) != 0);
+
+            one_case_dir(root, "stale", dir, sizeof dir);
+            snprintf(buildp, sizeof buildp, "%s/build", dir);
+            snprintf(fl, sizeof fl, "%s/floor", dir);
+            write_build(buildp, 1);
+            CHECK(ensure_dir(fl) == 0);
+            snprintf(path, sizeof path, "%s/update.issued_at", fl);
+            CHECK(write_file(path, "2000000000\n", 11) == 0);
+            arm_direct(mock, &rel, 200, 1, 1, -1, 0);
+            pf_mock_reset_stats(mock);
+            fill_fetch(&fc, mock, resolv, dir, fl, pub, buildp);
+            CHECK(pf_upd_fetch(&fc, &fr) == PF_UPF_STALE);
+            pf_mock_copy_stats(mock, &st);
+            CHECK(st.hit_rel_body == 2);
+        }
+        pf_upd_keyset_free(image);
+        mbedtls_pk_free(&kb);
+        mbedtls_pk_free(&kc);
+        mbedtls_pk_free(&kd);
     }
 
     /* Service thread. */

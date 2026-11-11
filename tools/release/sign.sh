@@ -1,11 +1,13 @@
 #!/bin/sh
-# Build a pf1007 update manifest from three files and sign those exact bytes.
-# This script does not create a key. A key path inside this repository is refused.
+# Build a pf1007 update manifest from three files and sign the slot-bound
+# message for both slots. This script does not create a key and does not
+# read the clock. A private-key path inside this repository is refused.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
 
 usage() {
-    echo "usage: sign.sh --key KEY --version X.Y.Z --build N --min-from N --zimage PATH --dtb PATH --initrd PATH --out DIR [--sde N]" >&2
+    echo "usage: sign.sh --key KEY --version X.Y.Z --build N --min-from N --zimage PATH --dtb PATH --initrd PATH --out DIR [--sde N] [--issued-at N] [--keyset N] [--prev-build N]" >&2
+    echo "       sign.sh --keyset-sign --key BACKUP_KEY --keyset N --pub1 PUB.PEM [--pub2 PUB.PEM] --out DIR" >&2
     exit 2
 }
 
@@ -18,6 +20,13 @@ dtb=
 initrd=
 out=
 sde=
+issued=
+ksline=
+prev_build=
+pub1=
+pub2=
+mode=manifest
+key_real=
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -30,14 +39,15 @@ while [ $# -gt 0 ]; do
         --initrd) initrd=${2:?}; shift 2 ;;
         --out) out=${2:?}; shift 2 ;;
         --sde) sde=${2:?}; shift 2 ;;
+        --issued-at) issued=${2:?}; shift 2 ;;
+        --keyset) ksline=${2:?}; shift 2 ;;
+        --prev-build) prev_build=${2:?}; shift 2 ;;
+        --pub1) pub1=${2:?}; shift 2 ;;
+        --pub2) pub2=${2:?}; shift 2 ;;
+        --keyset-sign) mode=keyset; shift ;;
         *) usage ;;
     esac
 done
-
-if [ -z "$key" ] || [ -z "$version" ] || [ -z "$build" ] || [ -z "$min_from" ] \
-    || [ -z "$zimage" ] || [ -z "$dtb" ] || [ -z "$initrd" ] || [ -z "$out" ]; then
-    usage
-fi
 
 pf_sign_version() {
     _v=$1
@@ -80,99 +90,53 @@ pf_sign_u32() {
     return 0
 }
 
-if ! pf_sign_version "$version"; then
-    echo "bad version" >&2
-    exit 1
-fi
-if ! pf_sign_u32 "$build" 1; then
-    echo "bad build" >&2
-    exit 1
-fi
-# 4294967295 would pin the floor so no later build can install.
-if [ "$build" = 4294967295 ]; then
-    echo "bad build" >&2
-    exit 1
-fi
-if ! pf_sign_u32 "$min_from" 0; then
-    echo "bad min-from" >&2
-    exit 1
-fi
-if [ -n "$sde" ]; then
-    case "$sde" in
-        ""|*[!0-9]*) echo "bad sde" >&2; exit 1 ;;
+# Canonical decimal, 0 .. 2^63-1. Length, then C byte order at 19 digits.
+pf_sign_issued() {
+    _v=$1
+    _n=${#_v}
+    case "$_v" in
+        ""|*[!0-9]*) return 1 ;;
     esac
-    case "$sde" in
+    case "$_v" in
         0*)
-            if [ "$sde" != 0 ]; then
-                echo "bad sde" >&2
-                exit 1
+            if [ "$_v" != 0 ]; then
+                return 1
             fi
             ;;
     esac
-fi
-
-root_real=$(readlink -f "$ROOT")
-case "$key" in
-    "$ROOT"|"$ROOT"/*|"$root_real"|"$root_real"/*)
-        echo "refusing a key path inside the repository" >&2
-        exit 1
-        ;;
-esac
-if [ ! -f "$key" ]; then
-    echo "key is not a regular file" >&2
-    exit 1
-fi
-key_real=$(readlink -f "$key")
-case "$key_real" in
-    "$ROOT"|"$ROOT"/*|"$root_real"|"$root_real"/*)
-        echo "refusing a key path inside the repository" >&2
-        exit 1
-        ;;
-esac
-
-pf_sign_file() {
-    _path=$1
-    _sz=$(wc -c < "$_path" | tr -d ' ')
-    if [ "$_sz" -lt 1 ] || [ "$_sz" -gt 50331648 ]; then
-        echo "size out of range: $_path" >&2
-        exit 1
+    if [ "$_n" -gt 19 ] || [ "$_v" = 0 ]; then
+        return 1
     fi
-    _hex=$(sha256sum "$_path" | awk '{print $1}')
-    printf '%s %s\n' "$_hex" "$_sz"
+    if [ "$_n" -eq 19 ]; then
+        _first=$(printf '%s\n%s\n' "$_v" 9223372036854775807 | LC_ALL=C sort | head -n 1)
+        if [ "$_first" != "$_v" ]; then
+            return 1
+        fi
+    fi
+    return 0
 }
 
-z_meta=$(pf_sign_file "$zimage")
-d_meta=$(pf_sign_file "$dtb")
-i_meta=$(pf_sign_file "$initrd")
-z_hex=${z_meta%% *}
-z_sz=${z_meta##* }
-d_hex=${d_meta%% *}
-d_sz=${d_meta##* }
-i_hex=${i_meta%% *}
-i_sz=${i_meta##* }
-total=$((z_sz + d_sz + i_sz))
-if [ "$total" -gt 100663296 ]; then
-    echo "files exceed 96 MiB" >&2
-    exit 1
-fi
-
-mkdir -p "$out"
-man=$out/update-manifest.txt
-sig=$out/update-manifest.sig
-{
-    printf '%s\n' "pf1007-update=1"
-    printf '%s\n' "board=pf1007"
-    printf '%s\n' "version=$version"
-    printf '%s\n' "build=$build"
-    if [ -n "$sde" ]; then
-        printf '%s\n' "sde=$sde"
+pf_sign_refuse_repo_key() {
+    _key=$1
+    root_real=$(readlink -f "$ROOT")
+    case "$_key" in
+        "$ROOT"|"$ROOT"/*|"$root_real"|"$root_real"/*)
+            echo "refusing a key path inside the repository" >&2
+            exit 1
+            ;;
+    esac
+    if [ ! -f "$_key" ]; then
+        echo "key is not a regular file" >&2
+        exit 1
     fi
-    printf '%s\n' "min_from=$min_from"
-    printf '%s\n' "tag=v$version"
-    printf '%s\n' "file zImage $z_hex $z_sz pf1007-b${build}-zImage"
-    printf '%s\n' "file sun8i-a33-pf1007-emmc.dtb $d_hex $d_sz pf1007-b${build}-sun8i-a33-pf1007-emmc.dtb"
-    printf '%s\n' "file uInitrd $i_hex $i_sz pf1007-b${build}-uInitrd"
-} > "$man"
+    key_real=$(readlink -f "$_key")
+    case "$key_real" in
+        "$ROOT"|"$ROOT"/*|"$root_real"|"$root_real"/*)
+            echo "refusing a key path inside the repository" >&2
+            exit 1
+            ;;
+    esac
+}
 
 # P-256 order. A high S is replaced with n-s and re-encoded as minimal DER.
 PF_P256_N=FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
@@ -279,32 +243,247 @@ EOF
     rm -f "$_out"
 }
 
-if [ -n "${PF_SIGN_PASS:-}" ]; then
-    openssl dgst -sha256 -sign "$key_real" -passin env:PF_SIGN_PASS -out "$sig" "$man"
-else
-    openssl dgst -sha256 -sign "$key_real" -out "$sig" "$man"
+pf_sign_raw() {
+    _msg=$1
+    _sig=$2
+    if [ -n "${PF_SIGN_PASS:-}" ]; then
+        openssl dgst -sha256 -sign "$key_real" -passin env:PF_SIGN_PASS -out "$_sig" "$_msg"
+    else
+        openssl dgst -sha256 -sign "$key_real" -out "$_sig" "$_msg"
+    fi
+    if ! pf_sign_low_s "$_sig"; then
+        return 1
+    fi
+    _sz=$(wc -c < "$_sig" | tr -d ' ')
+    if [ "$_sz" -lt 1 ] || [ "$_sz" -gt 80 ]; then
+        echo "signature length $_sz is outside 1..80" >&2
+        return 1
+    fi
+    return 0
+}
+
+pf_sign_selfcheck() {
+    _pub=$1
+    _msg=$2
+    _sig=$3
+    openssl dgst -sha256 -verify "$_pub" -signature "$_sig" "$_msg" >/dev/null
+}
+
+pf_sign_pub_from_key() {
+    _dest=$1
+    if [ -n "${PF_SIGN_PASS:-}" ]; then
+        openssl pkey -in "$key_real" -passin env:PF_SIGN_PASS -pubout -out "$_dest"
+    else
+        openssl pkey -in "$key_real" -pubout -out "$_dest"
+    fi
+}
+
+pf_sign_spki_b64() {
+    _pem=$1
+    _der=$(mktemp)
+    openssl pkey -pubin -in "$_pem" -outform DER -out "$_der"
+    openssl base64 -A -in "$_der"
+    rm -f "$_der"
+}
+
+if [ "$mode" = keyset ]; then
+    if [ -n "$version" ] || [ -n "$build" ] || [ -n "$min_from" ] || [ -n "$zimage" ] \
+        || [ -n "$dtb" ] || [ -n "$initrd" ] || [ -n "$sde" ] || [ -n "$issued" ] \
+        || [ -n "$prev_build" ]; then
+        usage
+    fi
+    if [ -z "$key" ] || [ -z "$ksline" ] || [ -z "$pub1" ] || [ -z "$out" ]; then
+        usage
+    fi
+    if ! pf_sign_u32 "$ksline" 1 || [ "$ksline" = 4294967295 ]; then
+        echo "bad keyset" >&2
+        exit 1
+    fi
+    pf_sign_refuse_repo_key "$key"
+    b1=$(pf_sign_spki_b64 "$pub1")
+    b2=
+    if [ -n "$pub2" ]; then
+        b2=$(pf_sign_spki_b64 "$pub2")
+    fi
+    mkdir -p "$out"
+    ktxt=$out/update-keyset.txt
+    ksig=$out/update-keyset.sig
+    {
+        printf '%s\n' "pf1007-keyset-v1"
+        printf '%s\n' "keyset=$ksline"
+        printf '%s\n' "key1=$b1"
+        if [ -n "$b2" ]; then
+            printf '%s\n' "key2=$b2"
+        fi
+    } > "$ktxt"
+    kmsg=$(mktemp)
+    kpub=$(mktemp)
+    {
+        printf '%s\n' "PF1007-KEYSET-V1"
+        cat "$ktxt"
+    } > "$kmsg"
+    if ! pf_sign_raw "$kmsg" "$ksig"; then
+        echo "could not sign the key-set object" >&2
+        rm -f "$ksig" "$ktxt" "$kmsg" "$kpub"
+        exit 1
+    fi
+    pf_sign_pub_from_key "$kpub"
+    if ! pf_sign_selfcheck "$kpub" "$kmsg" "$ksig"; then
+        echo "key-set signature did not verify" >&2
+        rm -f "$ksig" "$ktxt" "$kmsg" "$kpub"
+        exit 1
+    fi
+    sha256sum "$ktxt" "$ksig"
+    rm -f "$kmsg" "$kpub"
+    echo "signed $ktxt"
+    exit 0
 fi
-if ! pf_sign_low_s "$sig"; then
-    echo "could not normalise the signature" >&2
-    rm -f "$sig"
+
+if [ -z "$key" ] || [ -z "$version" ] || [ -z "$build" ] || [ -z "$min_from" ] \
+    || [ -z "$zimage" ] || [ -z "$dtb" ] || [ -z "$initrd" ] || [ -z "$out" ] \
+    || [ -n "$pub1" ] || [ -n "$pub2" ]; then
+    usage
+fi
+
+if ! pf_sign_version "$version"; then
+    echo "bad version" >&2
     exit 1
 fi
-sig_sz=$(wc -c < "$sig" | tr -d ' ')
-if [ "$sig_sz" -lt 1 ] || [ "$sig_sz" -gt 80 ]; then
-    echo "signature length $sig_sz is outside 1..80" >&2
-    rm -f "$sig"
+if ! pf_sign_u32 "$build" 1; then
+    echo "bad build" >&2
     exit 1
 fi
+# 4294967295 would pin the floor so no later build can install.
+if [ "$build" = 4294967295 ]; then
+    echo "bad build" >&2
+    exit 1
+fi
+if ! pf_sign_u32 "$min_from" 0; then
+    echo "bad min-from" >&2
+    exit 1
+fi
+if [ -n "$sde" ]; then
+    case "$sde" in
+        ""|*[!0-9]*) echo "bad sde" >&2; exit 1 ;;
+    esac
+    case "$sde" in
+        0*)
+            if [ "$sde" != 0 ]; then
+                echo "bad sde" >&2
+                exit 1
+            fi
+            ;;
+    esac
+fi
+if [ -z "$issued" ]; then
+    if [ -n "${SOURCE_DATE_EPOCH:-}" ]; then
+        issued=$SOURCE_DATE_EPOCH
+    else
+        echo "issued_at is required" >&2
+        exit 1
+    fi
+fi
+if ! pf_sign_issued "$issued"; then
+    echo "bad issued_at" >&2
+    exit 1
+fi
+if [ -n "$ksline" ]; then
+    if ! pf_sign_u32 "$ksline" 1 || [ "$ksline" = 4294967295 ]; then
+        echo "bad keyset" >&2
+        exit 1
+    fi
+fi
+if [ -n "$prev_build" ]; then
+    if ! pf_sign_u32 "$prev_build" 0; then
+        echo "bad prev-build" >&2
+        exit 1
+    fi
+    _over=$(BC_LINE_LENGTH=0 bc << EOF
+$build - $prev_build > 10000
+EOF
+)
+    if [ "$_over" = 1 ]; then
+        echo "build jumps more than 10000" >&2
+        exit 1
+    fi
+fi
+
+pf_sign_refuse_repo_key "$key"
+
+pf_sign_file() {
+    _path=$1
+    _sz=$(wc -c < "$_path" | tr -d ' ')
+    if [ "$_sz" -lt 1 ] || [ "$_sz" -gt 50331648 ]; then
+        echo "size out of range: $_path" >&2
+        exit 1
+    fi
+    _hex=$(sha256sum "$_path" | awk '{print $1}')
+    printf '%s %s\n' "$_hex" "$_sz"
+}
+
+z_meta=$(pf_sign_file "$zimage")
+d_meta=$(pf_sign_file "$dtb")
+i_meta=$(pf_sign_file "$initrd")
+z_hex=${z_meta%% *}
+z_sz=${z_meta##* }
+d_hex=${d_meta%% *}
+d_sz=${d_meta##* }
+i_hex=${i_meta%% *}
+i_sz=${i_meta##* }
+total=$((z_sz + d_sz + i_sz))
+if [ "$total" -gt 100663296 ]; then
+    echo "files exceed 96 MiB" >&2
+    exit 1
+fi
+
+mkdir -p "$out"
+man=$out/update-manifest.txt
+siga=$out/update-manifest.a.sig
+sigb=$out/update-manifest.b.sig
+msga=$(mktemp)
+msgb=$(mktemp)
 pub=$(mktemp)
-if [ -n "${PF_SIGN_PASS:-}" ]; then
-    openssl pkey -in "$key_real" -passin env:PF_SIGN_PASS -pubout -out "$pub"
-else
-    openssl pkey -in "$key_real" -pubout -out "$pub"
-fi
-if ! openssl dgst -sha256 -verify "$pub" -signature "$sig" "$man" >/dev/null; then
-    echo "signature did not verify" >&2
-    rm -f "$sig" "$pub"
+{
+    printf '%s\n' "pf1007-update=1"
+    printf '%s\n' "board=pf1007"
+    printf '%s\n' "version=$version"
+    printf '%s\n' "build=$build"
+    printf '%s\n' "issued_at=$issued"
+    if [ -n "$sde" ]; then
+        printf '%s\n' "sde=$sde"
+    fi
+    printf '%s\n' "min_from=$min_from"
+    printf '%s\n' "tag=v$version"
+    if [ -n "$ksline" ]; then
+        printf '%s\n' "keyset=$ksline"
+    fi
+    printf '%s\n' "file zImage $z_hex $z_sz pf1007-b${build}-zImage"
+    printf '%s\n' "file sun8i-a33-pf1007-emmc.dtb $d_hex $d_sz pf1007-b${build}-sun8i-a33-pf1007-emmc.dtb"
+    printf '%s\n' "file uInitrd $i_hex $i_sz pf1007-b${build}-uInitrd"
+} > "$man"
+{
+    printf '%s\n' "PF1007-UPDATE-V2"
+    printf '%s\n' "slot=a"
+    cat "$man"
+} > "$msga"
+{
+    printf '%s\n' "PF1007-UPDATE-V2"
+    printf '%s\n' "slot=b"
+    cat "$man"
+} > "$msgb"
+if ! pf_sign_raw "$msga" "$siga" || ! pf_sign_raw "$msgb" "$sigb"; then
+    echo "could not sign the manifest" >&2
+    rm -f "$siga" "$sigb" "$msga" "$msgb" "$pub"
     exit 1
 fi
-rm -f "$pub"
+pf_sign_pub_from_key "$pub"
+# mutation-anchor: sign-self-verify-slots
+if ! pf_sign_selfcheck "$pub" "$msga" "$siga" || ! pf_sign_selfcheck "$pub" "$msgb" "$sigb"; then
+    echo "signature did not verify" >&2
+    rm -f "$siga" "$sigb" "$pub" "$msga" "$msgb"
+    exit 1
+fi
+# mutation-anchor: sign-self-verify-slots-end
+sha256sum "$man" "$siga" "$sigb"
+rm -f "$msga" "$msgb" "$pub"
 echo "signed $man"

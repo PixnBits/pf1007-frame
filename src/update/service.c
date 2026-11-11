@@ -541,6 +541,7 @@ static void *svc_main(void *arg) {
             fc.read_ms = g_read_ms;
             fc.manifest_total_ms = g_man_ms;
             fc.payload_total_ms = g_pay_ms;
+            fc.target_slot = (slot == 'a') ? 'b' : 'a';
             fc.cancel = svc_cancel;
             fc.phase = on_phase;
             fc.phase_ctx = &st;

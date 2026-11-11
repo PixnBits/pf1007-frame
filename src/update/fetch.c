@@ -114,6 +114,8 @@ static void wipe_dir_names(const char *dir) {
         "uInitrd",
         "update-manifest.txt",
         "update-manifest.sig",
+        "update-keyset.txt",
+        "update-keyset.sig",
         "zImage.new",
         "sun8i-a33-pf1007-emmc.dtb.new",
         "uInitrd.new",
@@ -357,15 +359,26 @@ static int map_decide(int rc) {
     case PF_UPD_BAD: return PF_UPF_BAD;
     case PF_UPD_MINFROM: return PF_UPF_MINFROM;
     case PF_UPD_UNNUMBERED: return PF_UPF_UNNUMBERED;
+    case PF_UPD_JUMP: return PF_UPF_JUMP;
+    case PF_UPD_STALE: return PF_UPF_STALE;
+    case PF_UPD_KEYSET: return PF_UPF_BADSIG;
     default: return PF_UPF_HTTP;
     }
 }
 
+static void drop_keys(pf_upd_keyset *a, pf_upd_keyset *b) {
+    pf_upd_keyset_free(a);
+    pf_upd_keyset_free(b);
+}
+
 static int commit_staged(const char *update_dir, const char *tmp, const char *staged,
-                         const void *man, size_t man_n, const void *sig, size_t sig_n) {
+                         const void *man, size_t man_n, const void *sig, size_t sig_n,
+                         const void *ks, size_t ks_n, const void *ksig, size_t ksig_n) {
     char from[512], to[512], ready[512];
     int i;
     unlink_name(staged, "READY");
+    unlink_name(staged, "update-keyset.txt");
+    unlink_name(staged, "update-keyset.sig");
     for (i = 0; i < 3; i++) {
         if (join2(from, sizeof from, tmp, k_names[i]) != 0) return -1;
         if (join2(to, sizeof to, staged, k_names[i]) != 0) return -1;
@@ -375,6 +388,12 @@ static int commit_staged(const char *update_dir, const char *tmp, const char *st
     if (write_reg(to, man, man_n) != 0) return -1;
     if (join2(to, sizeof to, staged, "update-manifest.sig") != 0) return -1;
     if (write_reg(to, sig, sig_n) != 0) return -1;
+    if (ks && ks_n > 0) {
+        if (join2(to, sizeof to, staged, "update-keyset.txt") != 0) return -1;
+        if (write_reg(to, ks, ks_n) != 0) return -1;
+        if (join2(to, sizeof to, staged, "update-keyset.sig") != 0) return -1;
+        if (write_reg(to, ksig, ksig_n) != 0) return -1;
+    }
     if (fsync_dir(staged) != 0) return -1;
     if (join2(ready, sizeof ready, staged, "READY") != 0) return -1;
     if (write_reg(ready, "1\n", 2) != 0) return -1;
@@ -392,16 +411,20 @@ static int fetch_locked(const pf_upd_fetch_cfg *cfg, pf_upd_fetch_result *out) {
     pf_upd_state st;
     pf_upd_decide dec;
     pf_upd_manifest man;
-    pf_upd_key *key = NULL;
+    pf_upd_keyset *ks = NULL;
+    pf_upd_keyset *next = NULL;
     pf_http_resp resp;
     unsigned char man_buf[PF_UPD_MANIFEST_MAX];
     unsigned char sig_buf[PF_UPD_SIG_MAX];
+    unsigned char ks_buf[PF_UPD_KEYSET_MAX];
+    unsigned char ks_sig[PF_UPD_SIG_MAX];
     unsigned char sha[32];
     char tmp[512], staged[512], url[512], path[512];
     char got_hex[65];
     int code = PF_UPF_IO;
     int i;
-    size_t man_n = 0, sig_n = 0;
+    int have_ks = 0;
+    size_t man_n = 0, sig_n = 0, ks_n = 0, ks_sig_n = 0;
 
     memset(out, 0, sizeof *out);
     if (!repo_ok(repo) || !host_ok(host)) return PF_UPF_IO;
@@ -417,77 +440,126 @@ static int fetch_locked(const pf_upd_fetch_cfg *cfg, pf_upd_fetch_result *out) {
     if (pf_upd_state_load(&paths, &st) != 0) return PF_UPF_IO;
 
     /* mutation-anchor: key-before-fetch */
-    code = pf_upd_key_load(cfg->pubkey_path, &key);
+    code = pf_upd_keyset_load_effective(cfg->pubkey_path, cfg->floor_dir, &ks);
     if (code == PF_UPD_NOFILE) return PF_UPF_NOFILE;
-    if (code != PF_UPD_OK || !key || !pf_upd_key_usable(key)) {
-        pf_upd_key_free(key);
+    if (code != PF_UPD_OK || !ks || !pf_upd_keyset_usable(ks)) {
+        pf_upd_keyset_free(ks);
         return PF_UPF_NOKEY;
     }
     /* mutation-anchor: key-before-fetch-end */
+    if (cfg->target_slot != 'a' && cfg->target_slot != 'b') {
+        drop_keys(ks, next);
+        return PF_UPF_IO;
+    }
 
     if (cfg->phase) cfg->phase(PF_UPF_PHASE_CHECK, cfg->phase_ctx);
     if (cfg->cancel && cfg->cancel()) {
-        pf_upd_key_free(key);
+        drop_keys(ks, next); ks = NULL; next = NULL;
         return PF_UPF_CANCEL;
     }
     if (snprintf(url, sizeof url, "/%s/releases/latest/download/update-manifest.txt", repo) < 0 ||
         strlen(url) >= sizeof url) {
-        pf_upd_key_free(key);
+        drop_keys(ks, next); ks = NULL; next = NULL;
         return PF_UPF_IO;
     }
     code = https_get(cfg, host, hosts, url, 0, NULL, (char *)man_buf, sizeof man_buf,
                      PF_UPD_MANIFEST_MAX, &resp);
     if (code != PF_UPF_OK) {
-        pf_upd_key_free(key);
+        drop_keys(ks, next); ks = NULL; next = NULL;
         return code;
     }
     man_n = resp.body_len;
     if (man_n == 0 || man_n > PF_UPD_MANIFEST_MAX) {
-        pf_upd_key_free(key);
+        drop_keys(ks, next); ks = NULL; next = NULL;
         return PF_UPF_HTTP;
     }
     if (sha256_buf(man_buf, man_n, sha) != 0) {
-        pf_upd_key_free(key);
+        drop_keys(ks, next); ks = NULL; next = NULL;
         return PF_UPF_IO;
     }
     memcpy(out->manifest_sha, sha, 32);
     out->have_sha = 1;
     hex32(sha, got_hex);
     if (st.rejected_hex[0] && strcmp(st.rejected_hex, got_hex) == 0) {
-        pf_upd_key_free(key);
+        drop_keys(ks, next); ks = NULL; next = NULL;
         return PF_UPF_REJECTED;
     }
 
     if (cfg->cancel && cfg->cancel()) {
-        pf_upd_key_free(key);
+        drop_keys(ks, next); ks = NULL; next = NULL;
         return PF_UPF_CANCEL;
     }
-    if (snprintf(url, sizeof url, "/%s/releases/latest/download/update-manifest.sig", repo) < 0) {
-        pf_upd_key_free(key);
+    if (snprintf(url, sizeof url, "/%s/releases/latest/download/update-manifest.%c.sig", repo,
+                 cfg->target_slot) < 0) {
+        drop_keys(ks, next); ks = NULL; next = NULL;
         return PF_UPF_IO;
     }
     code = https_get(cfg, host, hosts, url, 0, NULL, (char *)sig_buf, sizeof sig_buf, PF_UPD_SIG_MAX,
                      &resp);
     if (code != PF_UPF_OK) {
-        pf_upd_key_free(key);
+        drop_keys(ks, next); ks = NULL; next = NULL;
         return code;
     }
     sig_n = resp.body_len;
     if (sig_n == 0 || sig_n > PF_UPD_SIG_MAX) {
-        pf_upd_key_free(key);
+        drop_keys(ks, next); ks = NULL; next = NULL;
         return PF_UPF_HTTP;
     }
 
-    if (!pf_upd_key_usable(key)) {
-        pf_upd_key_free(key);
-        return PF_UPF_NOKEY;
+    {
+        pf_upd_manifest peek;
+        const pf_upd_keyset *use = ks;
+        memset(&peek, 0, sizeof peek);
+        if (pf_upd_manifest_parse(man_buf, man_n, &peek) == 0 && peek.have_keyset &&
+            peek.keyset > pf_upd_keyset_number(ks)) {
+            if (snprintf(url, sizeof url, "/%s/releases/latest/download/update-keyset.txt", repo) < 0) {
+                drop_keys(ks, next); ks = NULL; next = NULL;
+                return PF_UPF_IO;
+            }
+            code = https_get(cfg, host, hosts, url, 0, NULL, (char *)ks_buf, sizeof ks_buf,
+                             PF_UPD_KEYSET_MAX, &resp);
+            if (code != PF_UPF_OK) {
+                drop_keys(ks, next); ks = NULL; next = NULL;
+                return code;
+            }
+            ks_n = resp.body_len;
+            if (ks_n == 0 || ks_n > PF_UPD_KEYSET_MAX) {
+                drop_keys(ks, next); ks = NULL; next = NULL;
+                return PF_UPF_HTTP;
+            }
+            if (snprintf(url, sizeof url, "/%s/releases/latest/download/update-keyset.sig", repo) < 0) {
+                drop_keys(ks, next); ks = NULL; next = NULL;
+                return PF_UPF_IO;
+            }
+            code = https_get(cfg, host, hosts, url, 0, NULL, (char *)ks_sig, sizeof ks_sig,
+                             PF_UPD_SIG_MAX, &resp);
+            if (code != PF_UPF_OK) {
+                drop_keys(ks, next); ks = NULL; next = NULL;
+                return code;
+            }
+            ks_sig_n = resp.body_len;
+            if (ks_sig_n == 0 || ks_sig_n > PF_UPD_SIG_MAX) {
+                drop_keys(ks, next); ks = NULL; next = NULL;
+                return PF_UPF_HTTP;
+            }
+            code = pf_upd_keyset_object_ok(ks, ks_buf, ks_n, ks_sig, ks_sig_n, &next);
+            if (code != PF_UPD_OK || !next || pf_upd_keyset_number(next) != peek.keyset) {
+                int mapped = (code == PF_UPD_OK) ? PF_UPF_BADSIG : map_decide(code);
+                drop_keys(ks, next); ks = NULL; next = NULL;
+                return mapped;
+            }
+            use = next;
+            have_ks = 1;
+        }
+        memset(&dec, 0, sizeof dec);
+        dec.running_build = st.running_build;
+        dec.floor = st.floor;
+        dec.bad_build = st.bad_build;
+        dec.issued_at = st.issued_at;
+        code = map_decide(pf_upd_manifest_check_set(use, man_buf, man_n, sig_buf, sig_n,
+                                                    cfg->target_slot, &dec, &man));
     }
-    memset(&dec, 0, sizeof dec);
-    dec.running_build = st.running_build;
-    dec.floor = st.floor;
-    dec.bad_build = st.bad_build;
-    code = map_decide(pf_upd_manifest_check(key, man_buf, man_n, sig_buf, sig_n, &dec, &man));
-    pf_upd_key_free(key);
+    drop_keys(ks, next); ks = NULL; next = NULL;
     if (code != PF_UPF_OK) {
         if (man.version[0] && strlen(man.version) < sizeof out->version)
             memcpy(out->version, man.version, strlen(man.version) + 1);
@@ -569,7 +641,9 @@ static int fetch_locked(const pf_upd_fetch_cfg *cfg, pf_upd_fetch_result *out) {
             return PF_UPF_HASH;
         }
     }
-    if (commit_staged(cfg->update_dir, tmp, staged, man_buf, man_n, sig_buf, sig_n) != 0) {
+    if (commit_staged(cfg->update_dir, tmp, staged, man_buf, man_n, sig_buf, sig_n,
+                      have_ks ? ks_buf : NULL, have_ks ? ks_n : 0, have_ks ? ks_sig : NULL,
+                      have_ks ? ks_sig_n : 0) != 0) {
         wipe_dir_names(tmp);
         wipe_dir_names(staged);
         return PF_UPF_IO;
@@ -632,6 +706,8 @@ const char *pf_upd_fetch_str(int code) {
     case PF_UPF_IO: return "IO";
     case PF_UPF_CANCEL: return "CANCEL";
     case PF_UPF_SPACE: return "SPACE";
+    case PF_UPF_JUMP: return "JUMP";
+    case PF_UPF_STALE: return "STALE";
     default: return "HTTP";
     }
 }

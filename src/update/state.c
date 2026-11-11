@@ -3,6 +3,8 @@
 #endif
 #include "state.h"
 
+#include "manifest.h"
+
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -331,6 +333,10 @@ int pf_upd_state_load(const pf_upd_state_paths *p, pf_upd_state *out) {
     a = 0;
     if (load_u64_file(path, 0, &a, NULL, 0xffffffffull, 0) != 0) return -1;
     tmp.bad_build = (uint32_t)a;
+    if (join2(path, sizeof path, p->floor_dir, "update.issued_at") != 0) return -1;
+    a = 0;
+    if (load_u64_file(path, 0, &a, NULL, PF_UPD_ISSUED_MAX, 0) != 0) return -1;
+    tmp.issued_at = a;
     if (load_build(p->build_file, &tmp.running_build) != 0) return -1;
     {
         char staged[PF_UPD_PATH_MAX];

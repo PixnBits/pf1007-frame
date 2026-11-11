@@ -586,4 +586,115 @@ if [ -e "$d/floor/pending_build" ]; then
     exit 1
 fi
 
+# issued_at advances only on a healthy trial commit, and only when greater.
+d=$T/issued-move
+ready_world "$d"
+printf '%s\n' 1700000001 > "$d/floor/pending_issued_at"
+printf '%s\n' "pf_try=1" > "$d/cmdline"
+PF_POLL=1 PF_GIVE=0 run_copy "$d"
+if [ "$(cat "$d/floor/update.issued_at" 2>/dev/null || true)" != 1700000001 ]; then
+    echo "FAIL commit-moves-issued-at" >&2
+    exit 1
+fi
+if [ -e "$d/floor/pending_issued_at" ]; then
+    echo "commit left pending_issued_at" >&2
+    exit 1
+fi
+
+d=$T/issued-equal
+ready_world "$d"
+printf '%s\n' 100 > "$d/floor/update.issued_at"
+printf '%s\n' 100 > "$d/floor/pending_issued_at"
+printf '%s\n' "pf_try=1" > "$d/cmdline"
+PF_POLL=1 PF_GIVE=0 run_copy "$d"
+if [ "$(cat "$d/floor/update.issued_at")" != 100 ] || [ -e "$d/floor/pending_issued_at" ]; then
+    echo "equal issued_at changed or pending stayed" >&2
+    exit 1
+fi
+
+d=$T/issued-older
+ready_world "$d"
+printf '%s\n' 200 > "$d/floor/update.issued_at"
+printf '%s\n' 100 > "$d/floor/pending_issued_at"
+printf '%s\n' "pf_try=1" > "$d/cmdline"
+PF_POLL=1 PF_GIVE=0 run_copy "$d"
+if [ "$(cat "$d/floor/update.issued_at")" != 200 ]; then
+    echo "older issued_at replaced the stored value" >&2
+    exit 1
+fi
+
+d=$T/issued-len
+ready_world "$d"
+printf '%s\n' 99 > "$d/floor/update.issued_at"
+printf '%s\n' 100 > "$d/floor/pending_issued_at"
+printf '%s\n' "pf_try=1" > "$d/cmdline"
+PF_POLL=1 PF_GIVE=0 run_copy "$d"
+if [ "$(cat "$d/floor/update.issued_at")" != 100 ]; then
+    echo "length order rejected 100 over 99" >&2
+    exit 1
+fi
+
+d=$T/issued-len2
+ready_world "$d"
+printf '%s\n' 999 > "$d/floor/update.issued_at"
+printf '%s\n' 1000 > "$d/floor/pending_issued_at"
+printf '%s\n' "pf_try=1" > "$d/cmdline"
+PF_POLL=1 PF_GIVE=0 run_copy "$d"
+if [ "$(cat "$d/floor/update.issued_at")" != 1000 ]; then
+    echo "length order rejected 1000 over 999" >&2
+    exit 1
+fi
+
+d=$T/issued-max
+ready_world "$d"
+printf '%s\n' 9223372036854775806 > "$d/floor/update.issued_at"
+printf '%s\n' 9223372036854775807 > "$d/floor/pending_issued_at"
+printf '%s\n' "pf_try=1" > "$d/cmdline"
+PF_POLL=1 PF_GIVE=0 run_copy "$d"
+if [ "$(cat "$d/floor/update.issued_at")" != 9223372036854775807 ]; then
+    echo "max issued_at was not stored" >&2
+    exit 1
+fi
+
+d=$T/issued-corrupt
+ready_world "$d"
+printf '%s\n' abc > "$d/floor/update.issued_at"
+printf '%s\n' 50 > "$d/floor/pending_issued_at"
+printf '%s\n' "pf_try=1" > "$d/cmdline"
+PF_POLL=1 PF_GIVE=0 run_copy "$d"
+if [ "$(cat "$d/floor/update.issued_at")" != abc ] || [ -e "$d/floor/pending_issued_at" ]; then
+    echo "corrupt issued_at was replaced or pending stayed" >&2
+    exit 1
+fi
+
+d=$T/issued-zero
+ready_world "$d"
+printf '%s\n' 0 > "$d/floor/pending_issued_at"
+printf '%s\n' "pf_try=1" > "$d/cmdline"
+PF_POLL=1 PF_GIVE=0 run_copy "$d"
+if [ -e "$d/floor/update.issued_at" ] || [ -e "$d/floor/pending_issued_at" ]; then
+    echo "pending 0 wrote issued_at or stayed" >&2
+    exit 1
+fi
+
+d=$T/issued-rollback
+ready_world "$d"
+printf '%s\n' 42 > "$d/floor/pending_issued_at"
+printf '%s\n' "pf_rollback=1" > "$d/cmdline"
+PF_POLL=1 PF_GIVE=0 run_copy "$d"
+if [ -e "$d/floor/update.issued_at" ] || [ -e "$d/floor/pending_issued_at" ]; then
+    echo "rollback moved or kept pending_issued_at" >&2
+    exit 1
+fi
+
+d=$T/issued-nottry
+ready_world "$d"
+printf '%s\n' 42 > "$d/floor/pending_issued_at"
+printf '%s\n' "pf_try=0" > "$d/cmdline"
+PF_POLL=1 PF_GIVE=0 run_copy "$d"
+if [ ! -f "$d/floor/pending_issued_at" ] || [ -e "$d/floor/update.issued_at" ]; then
+    echo "pf_try=0 touched issued_at" >&2
+    exit 1
+fi
+
 echo "update-commit ok"

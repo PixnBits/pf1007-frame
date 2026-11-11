@@ -7,6 +7,18 @@
 
 #include "mbedtls/sha256.h"
 
+#ifdef PF_TEST
+static void (*g_time_hook)(void);
+
+static void pf_upd_time_read(void) {
+    if (g_time_hook) g_time_hook();
+}
+
+void pf_update_test_time_hook(void (*fn)(void)) {
+    g_time_hook = fn;
+}
+#endif
+
 static const char *k_logical[3] = {
     "zImage",
     "sun8i-a33-pf1007-emmc.dtb",
@@ -121,7 +133,21 @@ static int parse_file_line(const char *s, size_t n, uint32_t build, int index, p
     return 0;
 }
 
-enum { W_UPD, W_BOARD, W_VER, W_BUILD, W_OPT, W_MIN, W_TAG, W_F0, W_F1, W_F2, W_END };
+enum {
+    W_UPD,
+    W_BOARD,
+    W_VER,
+    W_BUILD,
+    W_ISSUED,
+    W_OPT,
+    W_MIN,
+    W_TAG,
+    W_KS,
+    W_F0,
+    W_F1,
+    W_F2,
+    W_END
+};
 
 static int parse_manifest(const char *s, size_t n, pf_upd_manifest *m) {
     size_t i = 0;
@@ -166,6 +192,13 @@ static int parse_manifest(const char *s, size_t n, pf_upd_manifest *m) {
                 /* mutation-anchor: build-ceiling-end */
                 return -1;
             m->build = (uint32_t)v;
+            state = W_ISSUED;
+        } else if (state == W_ISSUED) {
+            uint64_t v = 0;
+            if (take_key(line, len, "issued_at", &val, &vn) != 0 ||
+                parse_u64(val, vn, &v, PF_UPD_ISSUED_MAX) != 0 || v < 1)
+                return -1;
+            m->issued_at = v;
             state = W_OPT;
         } else if (state == W_OPT) {
             uint64_t v = 0;
@@ -192,14 +225,20 @@ static int parse_manifest(const char *s, size_t n, pf_upd_manifest *m) {
             if (take_key(line, len, "tag", &val, &vn) != 0 || vn < 2 || vn > 33 || val[0] != 'v' ||
                 !version_ok(val + 1, vn - 1) || copy_span(m->tag, sizeof m->tag, val, vn) != 0)
                 return -1;
+            state = W_KS;
+        } else if (state == W_KS && take_key(line, len, "keyset", &val, &vn) == 0) {
+            uint64_t v = 0;
+            if (parse_u64(val, vn, &v, 4294967294u) != 0 || v < 1) return -1;
+            m->keyset = (uint32_t)v;
+            m->have_keyset = 1;
             state = W_F0;
-        } else if (state == W_F0 || state == W_F1 || state == W_F2) {
-            int idx = state - W_F0;
+        } else if (state == W_KS || state == W_F0 || state == W_F1 || state == W_F2) {
+            int idx = (state == W_KS) ? 0 : state - W_F0;
             if (parse_file_line(line, len, m->build, idx, &m->file[idx]) != 0) return -1;
             if (total + m->file[idx].size < total || total + m->file[idx].size > PF_UPD_TOTAL_MAX)
                 return -1;
             total += m->file[idx].size;
-            state = (state == W_F2) ? W_END : state + 1;
+            state = (state == W_KS) ? W_F1 : (state == W_F2) ? W_END : state + 1;
         } else {
             return -1;
         }
@@ -209,8 +248,16 @@ static int parse_manifest(const char *s, size_t n, pf_upd_manifest *m) {
 
 static int decide(const pf_upd_manifest *m, const pf_upd_decide *dec) {
     char expect[36];
+    uint32_t base;
     int n;
-    if (strcmp(m->board, "pf1007") != 0) return PF_UPD_BOARD;
+#ifdef PF_TEST
+    /* mutation-anchor: issued-at-no-clock */
+    if (0) pf_upd_time_read();
+    /* mutation-anchor: issued-at-no-clock-end */
+#endif
+    /* mutation-anchor: board-checked */
+    if (strcmp(m->board, PF_UPD_MODEL) != 0) return PF_UPD_BOARD;
+    /* mutation-anchor: board-checked-end */
     n = snprintf(expect, sizeof expect, "v%s", m->version);
     if (n < 0 || (size_t)n >= sizeof expect || strcmp(m->tag, expect) != 0) return PF_UPD_TAG;
     if (dec->running_build < 1) return PF_UPD_UNNUMBERED;
@@ -220,30 +267,58 @@ static int decide(const pf_upd_manifest *m, const pf_upd_decide *dec) {
     /* mutation-anchor: upd-floor */
     if (m->build <= dec->floor) return PF_UPD_FLOOR;
     /* mutation-anchor: upd-floor-end */
+    base = dec->running_build > dec->floor ? dec->running_build : dec->floor;
+    /* mutation-anchor: jump-cap */
+    if (m->build > base && m->build - base > (uint32_t)PF_UPD_BUILD_JUMP_MAX) return PF_UPD_JUMP;
+    /* mutation-anchor: jump-cap-end */
     if (dec->bad_build != 0 && m->build == dec->bad_build) return PF_UPD_BAD;
     /* mutation-anchor: upd-min-from */
     if (m->min_from > dec->running_build) return PF_UPD_MINFROM;
     /* mutation-anchor: upd-min-from-end */
+    /* mutation-anchor: issued-at-monotonic */
+    if (dec->issued_at != 0 && m->issued_at < dec->issued_at) return PF_UPD_STALE;
+    /* mutation-anchor: issued-at-monotonic-end */
     return PF_UPD_OK;
 }
 
-int pf_upd_manifest_check(const pf_upd_key *key, const void *manifest, size_t manifest_len,
-                          const void *sig, size_t sig_len, const pf_upd_decide *dec,
-                          pf_upd_manifest *out) {
+int pf_upd_manifest_parse(const void *manifest, size_t manifest_len, pf_upd_manifest *out) {
+    if (!out) return -1;
+    memset(out, 0, sizeof *out);
+    if (!manifest || manifest_len == 0 || manifest_len > PF_UPD_MANIFEST_MAX) return -1;
+    return parse_manifest((const char *)manifest, manifest_len, out);
+}
+
+int pf_upd_manifest_check_set(const pf_upd_keyset *ks, const void *manifest, size_t manifest_len,
+                              const void *sig, size_t sig_len, char slot, const pf_upd_decide *dec,
+                              pf_upd_manifest *out) {
     unsigned char hash[32];
     pf_upd_manifest parsed;
     if (out) memset(out, 0, sizeof *out);
     if (!out) return PF_UPD_PARSE;
-    if (!pf_upd_key_usable(key)) return PF_UPD_NOKEY;
+    if (!ks || pf_upd_keyset_placeholder(ks) || !pf_upd_keyset_usable(ks)) return PF_UPD_NOKEY;
     if (!manifest || manifest_len == 0 || manifest_len > PF_UPD_MANIFEST_MAX) return PF_UPD_PARSE;
     if (!sig || sig_len == 0 || sig_len > PF_UPD_SIG_MAX) return PF_UPD_BADSIG;
     if (!dec) return PF_UPD_PARSE;
-    if (mbedtls_sha256((const unsigned char *)manifest, manifest_len, hash, 0) != 0)
-        return PF_UPD_BADSIG;
-    if (!pf_upd_sig_ok(key, hash, sig, sig_len)) return PF_UPD_BADSIG;
-    if (parse_manifest((const char *)manifest, manifest_len, &parsed) != 0) return PF_UPD_PARSE;
+    if (slot != 'a' && slot != 'b') return PF_UPD_BADSIG;
+    if (pf_upd_hash_update(slot, manifest, manifest_len, hash) != 0) return PF_UPD_BADSIG;
+    if (!pf_upd_keyset_sig_ok(ks, hash, sig, sig_len)) return PF_UPD_BADSIG;
+    if (pf_upd_manifest_parse(manifest, manifest_len, &parsed) != 0) return PF_UPD_PARSE;
     *out = parsed;
     return decide(&parsed, dec);
+}
+
+int pf_upd_manifest_check(const pf_upd_key *key, const void *manifest, size_t manifest_len,
+                          const void *sig, size_t sig_len, char slot, const pf_upd_decide *dec,
+                          pf_upd_manifest *out) {
+    pf_upd_keyset *ks = NULL;
+    int rc;
+    if (pf_upd_keyset_borrow(key, &ks) != PF_UPD_OK) {
+        if (out) memset(out, 0, sizeof *out);
+        return PF_UPD_NOKEY;
+    }
+    rc = pf_upd_manifest_check_set(ks, manifest, manifest_len, sig, sig_len, slot, dec, out);
+    pf_upd_keyset_free(ks);
+    return rc;
 }
 
 int pf_upd_file_match(const pf_upd_manifest *m, int index, const unsigned char digest[32],
@@ -270,6 +345,9 @@ const char *pf_upd_err_str(int err) {
     case PF_UPD_BAD: return "BAD";
     case PF_UPD_MINFROM: return "MINFROM";
     case PF_UPD_UNNUMBERED: return "UNNUMBERED";
+    case PF_UPD_JUMP: return "JUMP";
+    case PF_UPD_STALE: return "STALE";
+    case PF_UPD_KEYSET: return "KEYSET";
     default: return "ERR";
     }
 }

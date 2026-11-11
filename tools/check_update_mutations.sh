@@ -210,6 +210,30 @@ sh_boot() {
     run_captured "$_name" "$work/tests/update/test_boot_emmc.sh"
 }
 
+# sign.sh computes its repository root as dirname/../.., so the copy has to
+# sit two levels under that root. out/ is the build tree.
+sh_sign() {
+    _name=$1
+    _old=$2
+    _new=$3
+    if [ ! -x "$ROOT/out/bin/pf1007-update-verify" ]; then
+        echo "missing out/bin/pf1007-update-verify" >&2
+        exit 1
+    fi
+    mkdir -p "$ROOT/out"
+    work=$(mktemp -d "$ROOT/out/updmut-sign.XXXXXX")
+    mkdir -p "$work/holder"
+    cp "$ROOT/tools/release/sign.sh" "$work/holder/sign.sh"
+    chmod 755 "$work/holder/sign.sh"
+    apply_edit "$work/holder/sign.sh" "$_old" "$_new"
+    if cmp -s "$ROOT/tools/release/sign.sh" "$work/holder/sign.sh"; then
+        echo "mutation $_name did not change sign.sh" >&2
+        exit 1
+    fi
+    run_captured "$_name" "$ROOT/tests/update/test_sign_sh.sh" \
+        env PF_SIGN_SH="$work/holder/sign.sh"
+}
+
 printf '%s\n' 'mutation | failing test name(s) | result'
 
 sig_old='    rc = mbedtls_ecdsa_verify(&grp, hash, 32, &Q, &r, &s);'
@@ -311,10 +335,10 @@ pin_old='        if (!ec || mbedtls_pk_get_type(&k->pk) != MBEDTLS_PK_ECKEY ||
 c_one key-pin-p256 src/update/pubkey.c out/obj/test/src/update/pubkey.o \
     src/update 'update,update' "$pin_old" '        if (!ec) {'
 
-key_old='    code = pf_upd_key_load(cfg->pubkey_path, &key);
+key_old='    code = pf_upd_keyset_load_effective(cfg->pubkey_path, cfg->floor_dir, &ks);
     if (code == PF_UPD_NOFILE) return PF_UPF_NOFILE;
-    if (code != PF_UPD_OK || !key || !pf_upd_key_usable(key)) {
-        pf_upd_key_free(key);
+    if (code != PF_UPD_OK || !ks || !pf_upd_keyset_usable(ks)) {
+        pf_upd_keyset_free(ks);
         return PF_UPF_NOKEY;
     }'
 c_one key-before-fetch src/update/fetch.c out/obj/test/src/update/fetch.o \
@@ -342,7 +366,64 @@ sh_apply_prod apply-prod-no-overrides "$prod_old" '        if (0) return PF_UPA_
 c_one build-ceiling src/update/manifest.c out/obj/test/src/update/manifest.o \
     src/update 'update,update' '4294967294ull' '0xffffffffull'
 
-printf '%s\n' '30 mutations'
+c_one p256-only-all-keys src/update/pubkey.c out/obj/test/src/update/pubkey.o \
+    src/update 'update,update' \
+    '    if (!pinned) return 0;' \
+    '    if (0) return 0;'
+c_one multikey-either-accepts src/update/pubkey.c out/obj/test/src/update/pubkey.o \
+    src/update 'update,update' \
+    '    for (i = 0; i < ks->count; i++) {' \
+    '    for (i = 0; i < 1; i++) {'
+c_one keyset-backup-only src/update/pubkey.c out/obj/test/src/update/pubkey.o \
+    src/update 'update,update' \
+    '    bk = (trust && trust->count > 1) ? trust->key[1] : NULL;' \
+    '    bk = (trust && trust->count > 1) ? trust->key[0] : NULL;'
+c_one keyset-monotonic src/update/pubkey.c out/obj/test/src/update/pubkey.o \
+    src/update 'update,update' \
+    '    if (parsed->number == 0 || parsed->number <= trust->number) {' \
+    '    if (parsed->number == 0 || parsed->number < trust->number) {'
+c_one keyset-persist-never-lowers src/update/pubkey.c out/obj/test/src/update/pubkey.o \
+    src/update 'update,update' \
+    '    if (have != 0 && num <= have) return PF_UPD_KEYSET;' \
+    '    if (0) return PF_UPD_KEYSET;'
+slot_old=$(cat << 'EOF'
+    if (mbedtls_sha256_update(&ctx, (const unsigned char *)prefix, sizeof prefix - 1) != 0 ||
+        mbedtls_sha256_update(&ctx, (const unsigned char *)slotln, (size_t)sn) != 0)
+        goto bad;
+EOF
+)
+c_one slot-in-signed-bytes src/update/pubkey.c out/obj/test/src/update/pubkey.o \
+    src/update 'update,update' "$slot_old" '    if (0) goto bad;'
+c_one jump-cap src/update/manifest.c out/obj/test/src/update/manifest.o \
+    src/update 'update,update' \
+    '    if (m->build > base && m->build - base > (uint32_t)PF_UPD_BUILD_JUMP_MAX) return PF_UPD_JUMP;' \
+    '    if (0) return PF_UPD_JUMP;'
+c_one issued-at-monotonic src/update/manifest.c out/obj/test/src/update/manifest.o \
+    src/update 'update,update' \
+    '    if (dec->issued_at != 0 && m->issued_at < dec->issued_at) return PF_UPD_STALE;' \
+    '    if (dec->issued_at != 0 && m->issued_at > dec->issued_at) return PF_UPD_STALE;'
+c_one issued-at-no-clock src/update/manifest.c out/obj/test/src/update/manifest.o \
+    src/update 'update,update' \
+    '    if (0) pf_upd_time_read();' \
+    '    if (1) pf_upd_time_read();'
+c_one board-checked src/update/manifest.c out/obj/test/src/update/manifest.o \
+    src/update 'update,update' \
+    '    if (strcmp(m->board, PF_UPD_MODEL) != 0) return PF_UPD_BOARD;' \
+    '    if (0) return PF_UPD_BOARD;'
+
+sign_old=$(cat << 'EOF'
+if ! pf_sign_selfcheck "$pub" "$msga" "$siga" || ! pf_sign_selfcheck "$pub" "$msgb" "$sigb"; then
+    echo "signature did not verify" >&2
+    rm -f "$siga" "$sigb" "$pub" "$msga" "$msgb"
+    exit 1
+fi
+EOF
+)
+sh_sign sign-self-verify-slots "$sign_old" 'true'
+sh_commit commit-moves-issued-at \
+    '    pf_update_move_issued' '    :'
+
+printf '%s\n' '42 mutations'
 if [ "$survived" -ne 0 ]; then
     exit 1
 fi

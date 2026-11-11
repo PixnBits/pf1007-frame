@@ -229,6 +229,7 @@ static int write_at(int dfd, const char *name, const void *data, size_t n) {
 static void wipe_staged(const char *staged) {
     static const char *names[] = {
         "READY", "INSTALL", "update-manifest.txt", "update-manifest.sig",
+        "update-keyset.txt", "update-keyset.sig",
         "zImage", "sun8i-a33-pf1007-emmc.dtb", "uInitrd", NULL
     };
     int dfd, i;
@@ -385,6 +386,16 @@ static int write_pending(const char *path, uint32_t build) {
     return pf_upd_write_atomic(dir, base + 1, line, (size_t)ln);
 }
 
+static int write_pending_issued(const pf_upd_apply_cfg *cfg, uint64_t issued) {
+    char pend[512], dir[512], line[32];
+    int ln;
+    if (pending_dest(cfg, pend, sizeof pend) != 0) return -1;
+    if (parent_of(pend, dir, sizeof dir) != 0) return -1;
+    ln = snprintf(line, sizeof line, "%llu\n", (unsigned long long)issued);
+    if (ln < 0 || (size_t)ln >= sizeof line) return -1;
+    return pf_upd_write_atomic(dir, "pending_issued_at", line, (size_t)ln);
+}
+
 static int space_ok(const pf_upd_apply_cfg *cfg, const pf_upd_manifest *man) {
     uint64_t need = (uint64_t)SLACK;
     uint64_t freeb = 0;
@@ -441,8 +452,11 @@ int pf_upd_apply(const pf_upd_apply_cfg *cfg) {
     pf_upd_state st;
     pf_upd_decide dec;
     pf_upd_manifest man;
-    pf_upd_key *key = NULL;
-    size_t man_n = 0, sig_n = 0;
+    pf_upd_keyset *ks = NULL;
+    pf_upd_keyset *next = NULL;
+    unsigned char ks_buf[PF_UPD_KEYSET_MAX];
+    unsigned char ks_sig[PF_UPD_SIG_MAX];
+    size_t man_n = 0, sig_n = 0, ks_n = 0, ks_sig_n = 0;
     int dfd = -1;
     int rc = PF_UPA_IO;
     int silent = 0;
@@ -474,6 +488,7 @@ int pf_upd_apply(const pf_upd_apply_cfg *cfg) {
         rc = PF_UPA_NOSLOT;
         goto out;
     }
+    target = (active == 'a') ? 'b' : 'a';
 
     if (APPLY_FAULT(cfg, 1)) {
         rc = PF_UPA_KILLED;
@@ -496,9 +511,8 @@ int pf_upd_apply(const pf_upd_apply_cfg *cfg) {
         rc = PF_UPA_IO;
         goto out;
     }
-    rc = pf_upd_key_load(cfg->pubkey_path, &key);
-    if (rc != PF_UPD_OK || !key || !pf_upd_key_usable(key)) {
-        pf_upd_key_free(key);
+    rc = pf_upd_keyset_load_effective(cfg->pubkey_path, cfg->floor_dir, &ks);
+    if (rc != PF_UPD_OK || !ks || !pf_upd_keyset_usable(ks)) {
         rc = PF_UPA_VERIFY;
         goto out;
     }
@@ -507,7 +521,6 @@ int pf_upd_apply(const pf_upd_apply_cfg *cfg) {
     sp.floor_dir = cfg->floor_dir;
     sp.build_file = cfg->running_build_set ? NULL : cfg->build_file;
     if (pf_upd_state_load(&sp, &st) != 0) {
-        pf_upd_key_free(key);
         rc = PF_UPA_IO;
         goto out;
     }
@@ -518,8 +531,6 @@ int pf_upd_apply(const pf_upd_apply_cfg *cfg) {
         attempts = st.apply_attempts;
     /* mutation-anchor: attempts-keyed-by-manifest-end */
     if (attempts >= 2) {
-        pf_upd_key_free(key);
-        key = NULL;
         wipe_staged(cfg->staged_dir);
         rc = PF_UPA_ATTEMPTS;
         goto out;
@@ -528,12 +539,52 @@ int pf_upd_apply(const pf_upd_apply_cfg *cfg) {
     dec.running_build = cfg->running_build_set ? cfg->running_build : st.running_build;
     dec.floor = st.floor;
     dec.bad_build = st.bad_build;
-    rc = pf_upd_manifest_check(key, man_buf, man_n, sig_buf, sig_n, &dec, &man);
-    pf_upd_key_free(key);
-    key = NULL;
-    if (rc != PF_UPD_OK) {
-        rc = PF_UPA_VERIFY;
-        goto out;
+    dec.issued_at = st.issued_at;
+    {
+        pf_upd_manifest peek;
+        const pf_upd_keyset *use = ks;
+        int need = 0;
+        memset(&peek, 0, sizeof peek);
+        if (pf_upd_manifest_parse(man_buf, man_n, &peek) == 0 && peek.have_keyset &&
+            peek.keyset > pf_upd_keyset_number(ks))
+            need = 1;
+        if (need) {
+            char kp[512], spth[512];
+            if (join2(kp, sizeof kp, cfg->staged_dir, "update-keyset.txt") != 0 ||
+                join2(spth, sizeof spth, cfg->staged_dir, "update-keyset.sig") != 0) {
+                rc = PF_UPA_IO;
+                goto out;
+            }
+            if (read_reg(kp, ks_buf, sizeof ks_buf, &ks_n) != 0 || ks_n == 0 ||
+                read_reg(spth, ks_sig, sizeof ks_sig, &ks_sig_n) != 0 || ks_sig_n == 0 ||
+                ks_sig_n > PF_UPD_SIG_MAX) {
+                rc = PF_UPA_VERIFY;
+                goto out;
+            }
+            rc = pf_upd_keyset_object_ok(ks, ks_buf, ks_n, ks_sig, ks_sig_n, &next);
+            if (rc != PF_UPD_OK || !next || pf_upd_keyset_number(next) != peek.keyset) {
+                rc = PF_UPA_VERIFY;
+                goto out;
+            }
+            use = next;
+        }
+        rc = pf_upd_manifest_check_set(use, man_buf, man_n, sig_buf, sig_n, target, &dec, &man);
+        if (rc != PF_UPD_OK) {
+            rc = PF_UPA_VERIFY;
+            goto out;
+        }
+        if (next) {
+            rc = pf_upd_keyset_store(cfg->pubkey_path, cfg->floor_dir, ks, ks_buf, ks_n, ks_sig,
+                                     ks_sig_n);
+            if (rc == PF_UPD_KEYSET || rc == PF_UPD_BADSIG || rc == PF_UPD_PARSE) {
+                rc = PF_UPA_VERIFY;
+                goto out;
+            }
+            if (rc != PF_UPD_OK) {
+                rc = PF_UPA_IO;
+                goto out;
+            }
+        }
     }
     for (i = 0; i < 3; i++) {
         unsigned char dig[32];
@@ -731,7 +782,8 @@ int pf_upd_apply(const pf_upd_apply_cfg *cfg) {
     {
         char pend[512];
         if (pending_dest(cfg, pend, sizeof pend) != 0 ||
-            write_pending(pend, man.build) != 0) {
+            write_pending(pend, man.build) != 0 ||
+            write_pending_issued(cfg, man.issued_at) != 0) {
             rc = PF_UPA_IO;
             goto out;
         }
@@ -768,6 +820,8 @@ int pf_upd_apply(const pf_upd_apply_cfg *cfg) {
     rc = PF_UPA_OK;
 
 out:
+    pf_upd_keyset_free(ks);
+    pf_upd_keyset_free(next);
     if (dfd >= 0) close(dfd);
     if (!silent) write_result(update_dir, rc);
     return rc;

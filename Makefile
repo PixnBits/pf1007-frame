@@ -332,10 +332,11 @@ out/bin/pf1007-timeset-prod: src/net/timeset_main.c src/net/timepol.c src/net/ti
 
 # Host check for tools/release/sign.sh. Not installed on the frame.
 out/bin/pf1007-update-verify: tests/update/verify_main.c src/update/manifest.c \
-		src/update/pubkey.c src/update/manifest.h src/update/pubkey.h | $(MBEDTLS_TESTSRV)
+		src/update/pubkey.c src/update/state.c src/update/manifest.h \
+		src/update/pubkey.h src/update/state.h | $(MBEDTLS_TESTSRV)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_TEST) -o $@ tests/update/verify_main.c src/update/manifest.c \
-		src/update/pubkey.c \
+		src/update/pubkey.c src/update/state.c \
 		-Wl,--start-group $(MBEDTLS_TESTSRV_LIBS) -Wl,--end-group -lm
 
 # Network objects need the test mbedtls config and the build epoch.

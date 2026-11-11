@@ -6,8 +6,11 @@
 
 /* Paths come from the caller. update_dir holds last_check, backoff,
    rejected, apply.attempts, rollback_ack, and staged/. floor_dir holds
-   update.floor, bad_build, rollback_notice, and pending_build. The UI
-   reads the notice and writes only the ack. build_file is the
+   update.floor, bad_build, rollback_notice, pending_build,
+   pending_issued_at, update.issued_at, keyset, keyset.sig, and
+   keyset.signer. The UI reads the floor directory and writes only the
+   ack. Save does not write update.issued_at, pending_issued_at, or the
+   keyset files. build_file is the
    pf1007-build text (PF_BUILD_NUM). NULL build_file is running build 0.
    Missing files are zeros. A garbage counter or floor file returns -1
    and does not write *out. A non-canonical rollback_notice is not
@@ -47,6 +50,7 @@ typedef struct {
     uint32_t floor;
     uint32_t bad_build;
     uint32_t running_build;
+    uint64_t issued_at;
 } pf_upd_state;
 
 int pf_upd_state_load(const pf_upd_state_paths *p, pf_upd_state *out);
