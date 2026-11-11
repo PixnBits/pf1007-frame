@@ -370,3 +370,11 @@ pf_disk_bytes() {
     pf_log "size: $_db_role sysfs and blockdev unavailable"
     return 1
 }
+
+# Never called. The mutation inserts an eMMC write so the tripwire can
+# fail closed if a write path appears before #64.
+# mutation-anchor: emmc-write-tripwire
+pf_emmc_write_tripwire_never() {
+    :
+}
+# mutation-anchor: emmc-write-tripwire-end

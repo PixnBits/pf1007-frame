@@ -985,6 +985,53 @@ sed -i '/# mutation-anchor: claim-this-boot$/,/# mutation-anchor: claim-this-boo
     "$work/image/installer/lib/trace.sh"
 run_one claim-this-boot "$work" test_boot_log_append.sh
 
+work=$(copy_tree)
+sed -i '/# mutation-anchor: extract-sys-end$/,/# mutation-anchor: extract-sys-end-end$/c\
+    :' \
+    "$work/image/installer/lib/extract.sh"
+run_one extract-sys-end "$work" test_extract_prefix.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: extract-nonzero$/,/# mutation-anchor: extract-nonzero-end$/c\
+    :' \
+    "$work/image/installer/lib/extract.sh"
+run_one extract-nonzero "$work" test_extract_prefix.sh
+
+work=$(copy_tree)
+sed -i '/mutation-anchor: ui-log-cap$/,/mutation-anchor: ui-log-cap-end$/c\
+    ;' \
+    "$work/src/installer/ui_log.c"
+run_one ui-log-cap "$work" test_ui_event_log.sh
+
+work=$(copy_tree)
+sed -i '/mutation-anchor: ui-log-ratelimit$/,/mutation-anchor: ui-log-ratelimit-end$/c\
+    ;' \
+    "$work/src/installer/ui_log.c"
+run_one ui-log-ratelimit "$work" test_ui_event_log.sh
+
+work=$(copy_tree)
+sed -i '/mutation-anchor: ui-log-fsync$/,/mutation-anchor: ui-log-fsync-end$/c\
+    if (fd >= 0) {\
+        fsync(fd);\
+    }' \
+    "$work/src/installer/ui_log.c"
+run_one ui-log-fsync "$work" test_ui_event_log.sh
+
+work=$(copy_tree)
+sed -i '/mutation-anchor: ui-log-nofollow$/,/mutation-anchor: ui-log-nofollow-end$/c\
+    extra = 0;\
+    need_reg = 0;' \
+    "$work/src/installer/ui_log.c"
+run_one ui-log-nofollow "$work" test_ui_event_log.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: emmc-write-tripwire$/,/# mutation-anchor: emmc-write-tripwire-end$/c\
+pf_emmc_write_tripwire_never() {\
+    dd if=/dev/zero of="$PF_EMMC_DEV"\
+}' \
+    "$work/image/installer/lib/common.sh"
+run_one emmc-write-tripwire "$work" test_emmc_write_tripwire.sh
+
 n=$(printf '%s\n' \
     test-refuse-block real-compatible emmc-ro-gate layout-preconditions \
     p124-unchanged marker-sha pass-hash space-check sanitizer-patterns \
@@ -1026,6 +1073,9 @@ n=$(printf '%s\n' \
     ui-arm-guard-log ui-locked-log ui-log-path \
     boot-log-append boot-log-sep boot-log-counter \
     boot-log-rotate boot-log-rotate-two boot-log-rotate-none \
-    boot-log-cap claim-this-boot | wc -l | tr -d ' ')
+    boot-log-cap claim-this-boot \
+    extract-sys-end extract-nonzero \
+    ui-log-cap ui-log-ratelimit ui-log-fsync ui-log-nofollow \
+    emmc-write-tripwire | wc -l | tr -d ' ')
 printf 'installer mutations: %s\n' "$n"
 exit "$survived"

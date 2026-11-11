@@ -142,6 +142,29 @@ int main(int argc, char **argv)
         return 2;
 #endif
     }
+    if (argc >= 3 && strcmp(argv[1], "--ui-spam") == 0) {
+#ifdef PF_INSTALLER_TEST
+        {
+            char *end = NULL;
+            unsigned long n;
+            int clicks_only = 0;
+
+            errno = 0;
+            n = strtoul(argv[2], &end, 10);
+            if (errno != 0 || end == argv[2] || *end != '\0' || n > 100000ul) {
+                usage();
+                return 2;
+            }
+            if (argc >= 4 && strcmp(argv[3], "clicks") == 0) {
+                clicks_only = 1;
+            }
+            return pf_ui_spam((int)n, clicks_only);
+        }
+#else
+        usage();
+        return 2;
+#endif
+    }
 
     env_dec = getenv("PF_INSTALLER_DECISION");
     for (i = 1; i < argc; i++) {

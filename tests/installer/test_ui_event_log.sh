@@ -3,7 +3,9 @@
 # Lines stay in the RAM spool and PF_UI_LOG_PERSIST. No /dev node.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
-work=$(mktemp -d)
+# Persist/spool paths must pass the production allowlist (/tmp/...).
+# mktemp without a template follows TMPDIR, which is not always /tmp.
+work=$(mktemp -d /tmp/pf-ui-log.XXXXXX)
 trap 'rm -rf "$work"' EXIT
 
 fail() {
@@ -382,5 +384,148 @@ elif [ "$(cksum /tmp/pf-boot.log)" != "$_tmp_sig" ]; then
     fail "unset spool changed /tmp/pf-boot.log"
 fi
 export PF_TRACE_SPOOL=$saved_spool
+
+count_sync() {
+    grep -cE 'fsync\(|fdatasync\(' "$1" 2>/dev/null || true
+}
+
+count_ci() {
+    grep -c 'event=click_ignored ' "$1" 2>/dev/null || true
+}
+
+# Byte cap: small override, then the default 64 KiB bound.
+echo 'ui-log-byte-cap' >&2
+_capdir=$work/cap
+mkdir -p "$_capdir"
+env PF_TRACE_SPOOL="$_capdir/spool.log" PF_UI_LOG_PERSIST="$_capdir/ui-events.log" \
+    PF_UI_LOG_CAP_BYTES=600 \
+    "$UI" --ui-spam 80 >"$_capdir/stdout.txt" 2>"$_capdir/stderr.txt" \
+    || fail "ui-spam cap run failed"
+_psz=$(wc -c < "$_capdir/ui-events.log" | tr -d ' ')
+if [ "$_psz" -gt $((600 + 4096 + 512)) ]; then
+    fail "persist size $_psz exceeds cap+reserve"
+fi
+_nc=$(grep -c 'event=log_capped ' "$_capdir/ui-events.log" || true)
+if [ "$_nc" -ne 1 ]; then
+    fail "expected one log_capped, got $_nc"
+fi
+grep -q 'event=decision value=install' "$_capdir/ui-events.log" \
+    || fail "capped persist dropped the decision"
+grep -q 'event=log_capped bytes=600' "$_capdir/ui-events.log" \
+    || fail "log_capped missing bytes="
+
+echo 'ui-log-byte-cap-default' >&2
+_flood=$work/flood
+mkdir -p "$_flood"
+env PF_TRACE_SPOOL="$_flood/spool.log" PF_UI_LOG_PERSIST="$_flood/ui-events.log" \
+    "$UI" --ui-spam 5000 >"$_flood/stdout.txt" 2>"$_flood/stderr.txt" \
+    || fail "ui-spam flood failed"
+_psz=$(wc -c < "$_flood/ui-events.log" | tr -d ' ')
+if [ "$_psz" -gt $((65536 + 4096 + 512)) ]; then
+    fail "default-cap persist size $_psz exceeds 64KiB+reserve"
+fi
+_nc=$(grep -c 'event=log_capped ' "$_flood/ui-events.log" || true)
+if [ "$_nc" -ne 1 ]; then
+    fail "flood expected one log_capped, got $_nc"
+fi
+grep -q 'event=decision value=install' "$_flood/ui-events.log" \
+    || fail "flood persist dropped the decision"
+
+# Rate limit: 100 click_ignored in a tight loop.
+echo 'ui-log-rate-limit' >&2
+_ratedir=$work/rate
+mkdir -p "$_ratedir"
+_t0=$(date +%s)
+env PF_TRACE_SPOOL="$_ratedir/spool.log" PF_UI_LOG_PERSIST="$_ratedir/ui-events.log" \
+    "$UI" --ui-spam 100 clicks >"$_ratedir/stdout.txt" 2>"$_ratedir/stderr.txt" \
+    || fail "ui-spam clicks failed"
+_t1=$(date +%s)
+_elapsed=$((_t1 - _t0))
+if [ "$_elapsed" -lt 0 ]; then
+    _elapsed=0
+fi
+_ci=$(count_ci "$_ratedir/ui-events.log")
+if [ "$_ci" -gt 64 ]; then
+    fail "click_ignored total $_ci exceeds process cap 64"
+fi
+_win=$((8 * (_elapsed + 1)))
+if [ "$_ci" -gt "$_win" ]; then
+    fail "click_ignored $_ci exceeds 8*(${_elapsed}+1)=$_win"
+fi
+if [ "$_elapsed" -le 1 ] && [ "$_ci" -gt 8 ]; then
+    fail "click_ignored $_ci exceeds 8 in ${_elapsed}s"
+fi
+grep -q 'event=click_ignored_suppressed ' "$_ratedir/ui-events.log" \
+    || fail "missing click_ignored_suppressed"
+
+# fsync only on the decision (one persist, one spool).
+echo 'ui-log-fsync' >&2
+_fsdir=$work/fsync
+mkdir -p "$_fsdir"
+strace -f -o "$_fsdir/events.strace" -e trace=fsync,fdatasync \
+    env PF_TRACE_SPOOL="$_fsdir/spool.log" PF_UI_LOG_PERSIST="$_fsdir/ui-events.log" \
+        "$UI" --ui-events >"$_fsdir/stdout.txt" 2>"$_fsdir/stderr.txt" \
+    || fail "ui-events fsync run failed"
+_ns=$(count_sync "$_fsdir/events.strace")
+if [ "$_ns" -ne 2 ]; then
+    fail "ui-events fsync count $_ns want 2"
+fi
+strace -f -o "$_fsdir/clicks.strace" -e trace=fsync,fdatasync \
+    env PF_TRACE_SPOOL="$_fsdir/clicks-spool.log" PF_UI_LOG_PERSIST="$_fsdir/clicks-persist.log" \
+        "$UI" --ui-spam 40 clicks >"$_fsdir/clicks-out.txt" 2>"$_fsdir/clicks-err.txt" \
+    || fail "click-only spam failed"
+_ns=$(count_sync "$_fsdir/clicks.strace")
+if [ "$_ns" -ne 0 ]; then
+    fail "click_ignored-only fsync count $_ns want 0"
+fi
+
+# Allowlist: /dev/null is never opened. Symlink is not followed. `..` is rejected.
+echo 'ui-log-allowlist' >&2
+: > "$work/dev-mark"
+_aldir=$work/allow
+mkdir -p "$_aldir"
+strace -o "$work/strace-devnull.txt" -e trace=open,openat,openat2 \
+    env LD_PRELOAD="$work/devguard.so" PF_UI_DEV_MARK="$work/dev-mark" \
+        PF_TRACE_SPOOL="$_aldir/spool.log" PF_UI_LOG_PERSIST=/dev/null \
+        "$UI" --ui-events >"$_aldir/stdout.txt" 2>"$_aldir/stderr.txt" \
+    || fail "persist=/dev/null ui-events failed"
+if [ -s "$work/dev-mark" ]; then
+    fail "persist=/dev/null opened a /dev path"
+fi
+if grep -F '"/dev/' "$work/strace-devnull.txt"; then
+    fail "strace saw a /dev open for persist=/dev/null"
+fi
+[ -s "$_aldir/stderr.txt" ] || fail "stderr empty with persist=/dev/null"
+
+echo 'ui-log-nofollow' >&2
+_nfdir=$work/nofollow
+mkdir -p "$_nfdir"
+printf 'KEEP\n' > "$_nfdir/target"
+ln -s "$_nfdir/target" "$_nfdir/link"
+env PF_TRACE_SPOOL="$_nfdir/spool.log" PF_UI_LOG_PERSIST="$_nfdir/link" \
+    "$UI" --ui-events >"$_nfdir/stdout.txt" 2>"$_nfdir/stderr.txt" \
+    || fail "symlink persist ui-events failed"
+if grep -q 'event=' "$_nfdir/target"; then
+    fail "symlink persist was followed"
+fi
+grep -q 'KEEP' "$_nfdir/target" || fail "symlink target was clobbered"
+[ -s "$_nfdir/stderr.txt" ] || fail "stderr empty with symlink persist"
+
+echo 'ui-log-dotdot' >&2
+: > "$work/dev-mark"
+_ddir=$work/dotdot
+mkdir -p "$_ddir"
+strace -o "$work/strace-dotdot.txt" -e trace=open,openat,openat2 \
+    env LD_PRELOAD="$work/devguard.so" PF_UI_DEV_MARK="$work/dev-mark" \
+        PF_TRACE_SPOOL="$_ddir/spool.log" \
+        PF_UI_LOG_PERSIST=/tmp/pf-ui-escape/../../dev/null \
+        "$UI" --ui-events >"$_ddir/stdout.txt" 2>"$_ddir/stderr.txt" \
+    || fail "dotdot persist ui-events failed"
+if [ -s "$work/dev-mark" ]; then
+    fail "dotdot persist opened a /dev path"
+fi
+if grep -F '"/dev/' "$work/strace-dotdot.txt"; then
+    fail "strace saw a /dev open for dotdot persist"
+fi
 
 echo "test_ui_event_log ok"

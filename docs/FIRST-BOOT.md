@@ -34,7 +34,9 @@ issue.
 4. Firmware is copied from the SD p3 backup (`emmc-user.img.gz`) to
    `p1/firmware/`. Only a prefix of that gzip is decompressed (default
    1280 MiB, past the end of the stock system partition). The work file is
-   sparse-extended to `raw_bytes` and then removed. An unknown hash prints a
+   sparse-extended to `raw_bytes` and then removed. Extract fails with E-08
+   if the system volume ends past the prefix, and with E-09/E-12 if a dumped
+   firmware file is all zero bytes. An unknown hash prints a
    warning and continues. Wi-Fi is
    not started. `PF_EMMC_TARGET` must be `install` (default) or `none`.
 5. Touch firmware is installed and `silead.ko` is loaded. One automatic reboot
@@ -89,7 +91,8 @@ Residual risk, stated as it is: silent bit-rot that preserves size and
 mtime is not detected on later boots. A full hash runs again when the mtime
 changes, when `PF_FORCE_REHASH=1`, or when `verify.fail` is present. Before
 any eMMC write, #64 has to decompress the gzip and check SHA-256 against
-`raw_sha256`.
+`raw_sha256`. tests/installer/test_emmc_write_tripwire.sh fails if an eMMC
+write path appears before #64 adds the forced rehash.
 
 ## SHA-256 speed
 
@@ -111,7 +114,7 @@ impl=arm ok
 impl=neon ok
 ```
 
-A CPU without NEON prints `impl=neon skipped (no HWCAP_NEON)` and still exits 0. Any `FAIL` line means the hash path is not usable. How the assembly is generated, and how to time a few hundred megabytes on the frame, is in `third_party/sha256-armv4/README.md`.
+A CPU without NEON prints `impl=neon skipped (no HWCAP_NEON)` and still exits 0. Any `FAIL` line means the hash path is not usable. How the assembly is generated, and how to time a few hundred megabytes on the frame, is in `third_party/sha256-armv4/README.md`. `make test` runs the ARMv7 known-answer test and SHA mutations with `PF_REQUIRE_KAT=1` so a skip is a failure.
 
 ### Step time hints
 
@@ -209,12 +212,20 @@ since boot. Characters outside `[A-Za-z0-9_=.:,/ -]` are dropped. The line is
 written to stderr and, when `PF_TRACE_SPOOL` is set, to that RAM spool. The
 first-boot shell passes `PF_TRACE_SPOOL` (default `/tmp/pf-boot.log`) into the
 UI process, so the persist above carries the lines onto PFREPORT and p2. When `PF_UI_LOG_PERSIST` is
-set, the same line is appended there and `fsync`'d. The shell sets that path
-to `PFREPORT/pf-ui-events.log` only when the report directory is accepted card
-state. Before each consent screen, a file already at 256 KiB is renamed to
-`pf-ui-events.log.1` (one old copy). An ignored tap logs `event=click_ignored`
-with `reason=arm_guard` during the 500 ms settle, or `reason=locked` while
-confirm is still locked. The UI does not open a `/dev` node for this log.
+set, the same line is appended there. Persist and spool are `fsync`'d only
+on `event=decision`. Each process caps persist and spool at 64 KiB (one
+`event=log_capped` line, then only `event=decision` until a hard stop of
+cap+4096). Repeated `click_ignored` lines are limited to 8 per 1000 ms and
+64 per process; further taps are dropped and one
+`event=click_ignored_suppressed` line is written per window. The shell sets
+that path to `PFREPORT/pf-ui-events.log` only when the report directory is
+accepted card state. Before each consent screen, a file already at 256 KiB
+is renamed to `pf-ui-events.log.1` (one old copy). An ignored tap logs
+`event=click_ignored` with `reason=arm_guard` during the 500 ms settle, or
+`reason=locked` while confirm is still locked. The UI does not open a `/dev`
+node for this log. Paths must be absolute, contain no `..`, start with an
+allowlisted prefix (`/tmp/`, `/run/`, `/var/`, `/mnt/`, `/media/`,
+`/report/`), and open `O_NOFOLLOW` as a regular file.
 
 Per-file sync is the busybox `fsync` applet, or `busybox sync FILE` with no
 `-f`. `sync -f` is `syncfs`.

@@ -56,6 +56,25 @@ pf_wifi_names() {
         fw_patch_table_8800dc_u02h.bin
 }
 
+# Fail closed if a dumped firmware file is missing or all zero bytes.
+# busybox tr/head/wc: a file of only NUL compresses to empty, so wc is 0.
+pf_extract_nonzero_file() {
+    _nz_path=$1
+    _nz_code=$2
+    _nz_what=$3
+    _nz_detail=$4
+    # mutation-anchor: extract-nonzero
+    if [ ! -f "$_nz_path" ]; then
+        pf_die "$_nz_code" "$_nz_what" "$_nz_detail"
+    fi
+    _nz_n=$(tr -d '\000' < "$_nz_path" | head -c 1 | wc -c)
+    _nz_n=$(printf '%s' "$_nz_n" | tr -d ' \n')
+    if [ "$_nz_n" = 0 ]; then
+        pf_die "$_nz_code" "$_nz_what" "$_nz_detail"
+    fi
+    # mutation-anchor: extract-nonzero-end
+}
+
 pf_extract_from_image() {
     _img=$1
     _out=$2
@@ -97,6 +116,16 @@ pf_extract_from_image() {
         fi
         pf_die E-08 "stock system partition not found or not ext4" "$_why"
     fi
+    # mutation-anchor: extract-sys-end
+    if [ -n "${PF_EXTRACT_PREFIX_BYTES_USED:-}" ]; then
+        _sys_end_sec=$(pf_awk_add "$_sys_start" "$_sys_size")
+        _sys_end_b=$(pf_awk_mul "$_sys_end_sec" 512)
+        if ! pf_awk_cmp "$_sys_end_b" le "$PF_EXTRACT_PREFIX_BYTES_USED"; then
+            pf_die E-08 "stock system partition not found or not ext4" \
+                "system volume extends past the extract prefix (prefix ${PF_EXTRACT_PREFIX_BYTES_USED} bytes)"
+        fi
+    fi
+    # mutation-anchor: extract-sys-end-end
     if [ ! -f "$_script" ]; then
         pf_fwtool bootpkg "$_img" > "$_script" 2>/dev/null || true
     fi
@@ -121,6 +150,8 @@ pf_extract_from_image() {
             pf_die E-09 "required Wi-Fi firmware missing" "could not copy $_name"
         fi
         mv -f "$_dump" "$_out/$_name"
+        pf_extract_nonzero_file "$_out/$_name" E-09 \
+            "required Wi-Fi firmware missing" "$_name is all zero bytes"
     done < "$PF_WORK/wifi.txt"
     if ! pf_fwtool ext4map "$_img" "$_sys_start" "$_sys_size" \
         "/vendor/modules/gslX680new.ko" >/dev/null 2>"$PF_WORK/map.err"; then
@@ -132,6 +163,8 @@ pf_extract_from_image() {
         >/dev/null 2>"$PF_WORK/debugfs.err"; then
         pf_die E-12 "touch firmware extraction failed" "could not copy gslX680new.ko"
     fi
+    pf_extract_nonzero_file "$_ko" E-12 \
+        "touch firmware extraction failed" "gslX680new.ko is all zero bytes"
     _variant=$(pf_fwtool scriptbin "$_script" ctp_para ctp_name) || _variant=
     if [ -z "$_variant" ]; then
         pf_die E-11 "touch variant (ctp_name) not found" "script.bin has no ctp_name"
@@ -141,9 +174,15 @@ pf_extract_from_image() {
     if ! pf_fwtool gsl "$_ko" "$_variant" "$_out/silead/$_variant.fw"; then
         pf_die E-12 "touch firmware extraction failed" "fwtool gsl failed for $_variant"
     fi
+    pf_extract_nonzero_file "$_out/silead/$_variant.fw" E-12 \
+        "touch firmware extraction failed" "$_variant.fw is all zero bytes"
     # The shipping touch blob name.
     if [ "$_variant" != gsl_m86_hd ] && [ -f "$_out/silead/$_variant.fw" ]; then
         cp "$_out/silead/$_variant.fw" "$_out/silead/gsl_m86_hd.fw" 2>/dev/null || true
+    fi
+    if [ -f "$_out/silead/gsl_m86_hd.fw" ]; then
+        pf_extract_nonzero_file "$_out/silead/gsl_m86_hd.fw" E-12 \
+            "touch firmware extraction failed" "gsl_m86_hd.fw is all zero bytes"
     fi
 }
 
@@ -624,6 +663,20 @@ pf_extract_real_mount() {
     if [ "$rx_variant" != gsl_m86_hd ] && [ -f "$rx_out/silead/$rx_variant.fw" ]; then
         cp "$rx_out/silead/$rx_variant.fw" "$rx_out/silead/gsl_m86_hd.fw" 2>/dev/null || true
     fi
+    for rx_f in "$rx_out"/* "$rx_out"/silead/*; do
+        [ -f "$rx_f" ] || continue
+        rx_base=${rx_f##*/}
+        case "$rx_f" in
+            *.fw)
+                pf_extract_nonzero_file "$rx_f" E-12 \
+                    "touch firmware extraction failed" "$rx_base is all zero bytes"
+                ;;
+            *)
+                pf_extract_nonzero_file "$rx_f" E-09 \
+                    "required Wi-Fi firmware missing" "$rx_base is all zero bytes"
+                ;;
+        esac
+    done
 }
 # mutation-anchor: real-fwtool-reg-end
 

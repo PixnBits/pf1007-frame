@@ -16,6 +16,7 @@ int pf_ui_yes_click(int unlocked, int yes_armed);
 
 #ifdef PF_INSTALLER_TEST
 int pf_ui_events_script(void);
+int pf_ui_spam(int n, int clicks_only);
 #endif
 
 #endif

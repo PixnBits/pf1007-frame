@@ -237,7 +237,7 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/fw/test_mkfat16.sh
 	./tests/fw/test_streamstat.sh
 	./tests/check_sha256_asm_pin.sh
-	./tests/fw/test_streamstat_armv7.sh
+	PF_REQUIRE_KAT=1 ./tests/fw/test_streamstat_armv7.sh
 	./tests/fw/test_image_modes.sh
 	./tests/installer/test_resume.sh
 	./tests/installer/test_errors.sh
@@ -285,10 +285,11 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/installer/test_extract_cleanup.sh
 	./tests/installer/test_extract_prefix.sh
 	./tests/installer/test_gz_hash_skip.sh
+	./tests/installer/test_emmc_write_tripwire.sh
 	./tests/installer/test_debugfs_cpio.sh
 	./tests/installer/test_debugfs_host.sh
 	./tools/check_installer_mutations.sh
-	./tools/check_sha_mutations.sh
+	PF_REQUIRE_KAT=1 ./tools/check_sha_mutations.sh
 	$(MAKE) frame-hook-check
 
 asan-test: out/bin/pf1007-asan out/bin/pf1007-timeset out/bin/pf1007-timeset-prod out/test-photos/wide.jpg

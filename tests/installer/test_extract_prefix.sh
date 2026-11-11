@@ -1,7 +1,9 @@
 #!/bin/sh
 # Prefix extract: only N bytes are written, then the work file is sparse
 # out to raw_bytes. A short stream, a bad raw_bytes, and a small card fail
-# closed. Corruption past the prefix still extracts.
+# closed. Corruption past the prefix is not read; the full-stream hash was
+# already checked at backup verify time, and the extract only trusts bytes
+# it read and requires the system volume to end inside them.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
 # shellcheck disable=SC1091
@@ -63,6 +65,37 @@ expect_fail() {
     if [ -e "$T/work/emmc-user.img" ] || [ -e "$T/p3/emmc-user.img" ]; then
         fail "$_name left a work image"
     fi
+}
+
+# Extracted blobs must match the fixture and must not be all-zero.
+assert_fw_eq() {
+    _dest=$T/p1/firmware
+    _src=$T/fix/tree/vendor/modules
+    _n=
+    for _n in \
+        aic_userconfig_8800dc.txt \
+        fmacfw_calib_8800dc_h_u02.bin \
+        fmacfw_patch_8800dc_h_u02.bin \
+        fmacfw_patch_tbl_8800dc_h_u02.bin \
+        fw_adid_8800dc_u02h.bin \
+        fw_patch_8800dc_u02h.bin \
+        fw_patch_table_8800dc_u02h.bin
+    do
+        [ -f "$_dest/$_n" ] || fail "$1 missing $_n"
+        _got=$(sha256sum "$_dest/$_n" | awk '{ print $1 }')
+        _want=$(sha256sum "$_src/$_n" | awk '{ print $1 }')
+        [ "$_got" = "$_want" ] || fail "$1 $_n hash mismatch"
+        _nz=$(tr -d '\000' < "$_dest/$_n" | head -c 1 | wc -c)
+        _nz=$(printf '%s' "$_nz" | tr -d ' \n')
+        [ "$_nz" != 0 ] || fail "$1 $_n is all zero"
+    done
+    [ -f "$_dest/silead/test_variant.fw" ] || fail "$1 missing test_variant.fw"
+    _got=$(sha256sum "$_dest/silead/test_variant.fw" | awk '{ print $1 }')
+    _want=$(sha256sum "$T/fix/expected/test_variant.fw" | awk '{ print $1 }')
+    [ "$_got" = "$_want" ] || fail "$1 test_variant.fw hash mismatch"
+    _nz=$(tr -d '\000' < "$_dest/silead/test_variant.fw" | head -c 1 | wc -c)
+    _nz=$(printf '%s' "$_nz" | tr -d ' \n')
+    [ "$_nz" != 0 ] || fail "$1 test_variant.fw is all zero"
 }
 
 set_raw_bytes() {
@@ -187,6 +220,7 @@ if [ "$_rc" -ne 0 ]; then
     fail "large tail extract rc $_rc"
 fi
 [ -f "$T/p1/firstboot/firmware.done" ] || fail "firmware.done missing"
+assert_fw_eq "large tail"
 if [ -e "$T/work/emmc-user.img" ] || [ -e "$T/p3/emmc-user.img" ]; then
     fail "work image left after success"
 fi
@@ -225,11 +259,14 @@ if [ "$_rc" -ne 0 ]; then
     fail "truncated-after-prefix rc $_rc (cut $_cut of $_gzbytes)"
 fi
 [ -f "$T/p1/firstboot/firmware.done" ] || fail "truncated extract wrote no firmware.done"
+assert_fw_eq "truncated-after-prefix"
 if [ -e "$T/work/emmc-user.img" ]; then
     fail "truncated extract left the work image"
 fi
 
 echo 'prefix-corrupt-after' >&2
+# The system volume end is inside the prefix, so this must still extract
+# the fixture bytes. Corruption past the prefix is not read.
 cp -a "$T/man.full" "$T/p3/MANIFEST.txt"
 head -c "$base" "$T/emmc.img" > "$T/pref.img"
 tail -c +"$((base + 1))" "$T/emmc.img" > "$T/tail.img"
@@ -244,6 +281,7 @@ if [ "$_rc" -ne 0 ]; then
     fail "corrupt-after-prefix rc $_rc"
 fi
 [ -f "$T/p1/firstboot/firmware.done" ] || fail "corrupt-after wrote no firmware.done"
+assert_fw_eq "corrupt-after-prefix"
 
 echo 'prefix-corrupt-inside' >&2
 cp -a "$T/man.full" "$T/p3/MANIFEST.txt"
@@ -295,6 +333,7 @@ if [ "$_rc" -ne 0 ]; then
     fail "PF_EMMC_BYTES fallback rc $_rc"
 fi
 [ -f "$T/p1/firstboot/firmware.done" ] || fail "fallback wrote no firmware.done"
+assert_fw_eq "raw-bytes fallback"
 if [ -e "$T/work/emmc-user.img" ]; then
     fail "fallback left the work image"
 fi
@@ -336,6 +375,97 @@ fi
 export PF_EXTRACT_PREFIX_BYTES=$_beyond
 run_extract
 expect_fail "no ext4 volume named system (prefix $_beyond bytes)" E-08 "system beyond prefix"
+
+echo 'prefix-system-extents-past-cap' >&2
+cp -a "$T/gz.full" "$T/p3/emmc-user.img.gz"
+cp -a "$T/man.full" "$T/p3/MANIFEST.txt"
+rm -f "$T/p1/firstboot/firmware.done"
+_sys_sec=
+_sys_n=
+while IFS= read -r _pline; do
+    set -- $_pline
+    _lab=$("$PF_FWTOOL" ext4 "$T/emmc.img" "$2" "$3" 2>/dev/null) || _lab=
+    if [ "$_lab" = system ]; then
+        _sys_sec=$2
+        _sys_n=$3
+        break
+    fi
+done << EOF
+$("$PF_FWTOOL" mbr "$T/emmc.img")
+EOF
+[ -n "$_sys_sec" ] && [ -n "$_sys_n" ] || fail "fixture has no system partition"
+_sys_start_b=$(awk -v s="$_sys_sec" 'BEGIN { printf "%.0f\n", s * 512 }')
+_sys_end_b=$(awk -v s="$_sys_sec" -v n="$_sys_n" 'BEGIN { printf "%.0f\n", (s + n) * 512 }')
+# Superblock is at offset 1024. Keep the start inside the prefix and the
+# volume end past it.
+_past=$(awk -v s="$_sys_start_b" 'BEGIN { printf "%.0f\n", s + 4096 }')
+if awk -v p="$_past" -v e="$_sys_end_b" 'BEGIN { exit (p < e) ? 0 : 1 }'; then
+    :
+else
+    fail "system volume end $_sys_end_b is not past prefix $_past"
+fi
+export PF_EXTRACT_PREFIX_BYTES=$_past
+run_extract
+expect_fail "extends past the extract prefix" E-08 "system extents past cap"
+grep -F -q "prefix $_past bytes" "$T/screen.txt" \
+    || fail "system extents past cap missing prefix size"
+if [ -e "$T/p1/firstboot/firmware.done" ]; then
+    fail "system extents past cap wrote firmware.done"
+fi
+
+echo 'prefix-zero-firmware' >&2
+cp -a "$T/gz.full" "$T/p3/emmc-user.img.gz"
+cp -a "$T/man.full" "$T/p3/MANIFEST.txt"
+rm -f "$T/p1/firstboot/firmware.done"
+REAL_DEBUGFS=${PF_DEBUGFS:-$(command -v debugfs)}
+cat > "$T/bin/debugfs-zero" << EOF
+#!/bin/sh
+real="$REAL_DEBUGFS"
+zero=\${PF_DEBUGFS_ZERO_NAME:-}
+cmd=
+prev=
+for a in "\$@"; do
+    if [ "\$prev" = -R ]; then
+        cmd=\$a
+    fi
+    prev=\$a
+done
+prefix="dump /vendor/modules/\${zero} "
+case "\$cmd" in
+    "\$prefix"*)
+        out=\$(printf '%s\\n' "\$cmd" | sed -n 's/^dump [^ ][^ ]* "\\(.*\\)"\$/\\1/p')
+        if [ -z "\$out" ]; then
+            out=\$(printf '%s\\n' "\$cmd" | awk '{ print \$3 }')
+        fi
+        dd if=/dev/zero of="\$out" bs=64 count=1 status=none
+        exit 0
+        ;;
+esac
+exec "\$real" "\$@"
+EOF
+chmod 755 "$T/bin/debugfs-zero"
+export PF_DEBUGFS=$T/bin/debugfs-zero
+export PF_DEBUGFS_ZERO_NAME=aic_userconfig_8800dc.txt
+export PF_EXTRACT_PREFIX_BYTES=$base
+run_extract
+expect_fail "aic_userconfig_8800dc.txt is all zero bytes" E-09 "zero wifi firmware"
+if [ -e "$T/p1/firstboot/firmware.done" ]; then
+    fail "zero wifi firmware wrote firmware.done"
+fi
+
+echo 'prefix-zero-touch' >&2
+cp -a "$T/gz.full" "$T/p3/emmc-user.img.gz"
+cp -a "$T/man.full" "$T/p3/MANIFEST.txt"
+rm -f "$T/p1/firstboot/firmware.done"
+export PF_DEBUGFS_ZERO_NAME=gslX680new.ko
+export PF_EXTRACT_PREFIX_BYTES=$base
+run_extract
+expect_fail "gslX680new.ko is all zero bytes" E-12 "zero touch firmware"
+if [ -e "$T/p1/firstboot/firmware.done" ]; then
+    fail "zero touch firmware wrote firmware.done"
+fi
+unset PF_DEBUGFS_ZERO_NAME
+export PF_DEBUGFS=$REAL_DEBUGFS
 
 echo "test_extract_prefix ok"
 installer_cleanup
