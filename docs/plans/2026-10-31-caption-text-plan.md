@@ -47,4 +47,4 @@ A visible album plus a colon-form date does draw. Headless canvases on the devic
 
 ## Out of scope
 
-Device present, framebuffer, serial, and block devices. Mainline init, `mkrd-blind.sh`, `third_party`. Design PNGs under `~/pf1007`.
+Device present, framebuffer, serial, and block devices. Mainline init, `mkrd-blind.sh`, `third_party`. Design PNGs under `<design-dir>`.

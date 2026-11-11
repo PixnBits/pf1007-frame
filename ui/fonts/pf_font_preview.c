@@ -1,7 +1,7 @@
 /*******************************************************************************
  * Size: 60 px
  * Bpp: 4
- * Opts: --font /tmp/tmp.j2EzFoRT9P/k-pf_font_preview.ttf --autohint-strong --size 60 --bpp 4 --no-compress --format lvgl --lv-font-name pf_font_preview --lv-include lvgl.h -o /home/pixnbits/projects/pf1007-frame/ui/fonts/pf_font_preview.c --symbols  !"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\]^_`abcdefghijklmnopqrstuvwxyz{|}~
+ * Opts: --font /tmp/tmp.j2EzFoRT9P/k-pf_font_preview.ttf --autohint-strong --size 60 --bpp 4 --no-compress --format lvgl --lv-font-name pf_font_preview --lv-include lvgl.h -o <repo>/ui/fonts/pf_font_preview.c --symbols  !"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\]^_`abcdefghijklmnopqrstuvwxyz{|}~
  ******************************************************************************/
 
 #ifdef LV_LVGL_H_INCLUDE_SIMPLE

@@ -36,7 +36,7 @@ The non-dev frame binary grep also rejects `pf_dev_` and `PF_DEV_SEED`. Docs des
 
 ## Out of scope
 
-Commits, pushes, rebases, `~/pf1007`, `adb`, `fastboot`, `sunxi-fel`. Flow run directories stay mode 0750. Sim's unset default stays `out/sim-run`.
+Commits, pushes, rebases, `<pf1007-workspace>`, `adb`, `fastboot`, `sunxi-fel`. Flow run directories stay mode 0750. Sim's unset default stays `out/sim-run`.
 
 ## Done when
 

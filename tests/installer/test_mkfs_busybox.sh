@@ -18,10 +18,8 @@ if [ -n "${PF_SRC_CACHE:-}" ] && [ -f "$PF_SRC_CACHE/busybox" ]; then
     _tarball=$PF_SRC_CACHE/busybox
 elif [ -f "$ROOT/out/src-cache/busybox" ]; then
     _tarball=$ROOT/out/src-cache/busybox
-elif [ -f /home/pixnbits/projects/lgb-reviews/pf-installer/63-r6/src-cache/busybox ]; then
-    _tarball=/home/pixnbits/projects/lgb-reviews/pf-installer/63-r6/src-cache/busybox
 else
-    fail "pinned busybox tarball is missing"
+    fail "pinned busybox tarball is missing (PF_SRC_CACHE or out/src-cache)"
 fi
 _got=$(sha256sum "$_tarball" | awk '{ print $1 }')
 [ "$_got" = "$_sum" ] || fail "busybox tarball hash mismatch"
