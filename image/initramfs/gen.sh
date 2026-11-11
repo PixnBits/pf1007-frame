@@ -176,7 +176,7 @@ sh -n "$OUT/initramfs/init"
 list_work=$(mktemp)
 sed -e "s|@IMAGE@/initramfs/|${GEN_REL}/initramfs/|g" \
     -e "s|@IMAGE@|${BIN_REL}|g" \
-    -e "s|@FRAME@|out/frame|g" \
+    -e "s|@FRAME@|${PF_FRAME_DIR:-out/frame}|g" \
     "$ROOT/image/initramfs/list.txt.in" > "$list_work"
 if [ "$PF_DEV_CONSOLE" = 1 ]; then
     echo '# dev console ttyGS0 getty' >> "$list_work"

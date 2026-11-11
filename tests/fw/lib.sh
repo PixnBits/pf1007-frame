@@ -10,6 +10,9 @@ stub_list_sources() {
         _sl_frame=$3
     else
         _sl_frame=$(mktemp -d "${TMPDIR:-/tmp}/frame-list.XXXXXX")
+        # gen.sh resolves @FRAME@ from this, so the stubs are found there.
+        PF_FRAME_DIR=$_sl_frame
+        export PF_FRAME_DIR
     fi
     mkdir -p "$_sl_image" "$_sl_frame"
     while read -r _sl_kind _sl_tgt _sl_src _sl_rest; do

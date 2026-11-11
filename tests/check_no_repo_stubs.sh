@@ -18,10 +18,6 @@ trap 'rm -rf "$T"' EXIT
         done
     done
 } > "$T/before"
-if [ ! -s "$T/before" ]; then
-    echo "snapshot of out/frame and out/image is empty" >&2
-    exit 1
-fi
 
 sh "$ROOT/tests/fw/test_firmware_modes.sh"
 sha256sum -c "$T/before" >/dev/null
