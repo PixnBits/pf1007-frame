@@ -1,5 +1,7 @@
 # Third-party components
 
+The repository is GPL-2.0; see the top-level `LICENSE`. Code under `third_party/` keeps its own licence and notices.
+
 ## AIC8800 SDIO driver
 
 | | |
@@ -42,6 +44,6 @@ Why this pin, and how `0006` differs from the shipped driver source, is in `imag
 | Vendored | `third_party/sha256-armv4/sha256-armv4.pl` |
 | Licence | GPL-2.0. SPDX header and the original OpenSSL/CRYPTOGAMS headers stay in the file |
 
-The frame build generates assembly from that script and links it into `streamstat` only. The initramfs does not ship the script. The portable C hash remains the reference. See `third_party/sha256-armv4/README.md`.
+The frame build generates assembly from that script and links it into `streamstat` only. It is GPL-2.0, the same licence as the top-level `LICENSE`, so the linked `streamstat` is a combined work under GPL-2.0. The initramfs does not ship the script. The portable C hash remains the reference. See `third_party/sha256-armv4/README.md`.
 
 **CISO REVIEW REQUIRED: third-party assembly in an install-gating hash.**
