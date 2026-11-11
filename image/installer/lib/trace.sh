@@ -116,8 +116,295 @@ pf_card_log_ok() {
     pf_mount_listed "$PF_P2"
 }
 
-# Copy the spool onto the SD card. Does not mount anything.
-# Returns 0 only when p4 received the full spool.
+pf_trace_bytes() {
+    if [ ! -f "$1" ]; then
+        printf '0\n'
+        return 0
+    fi
+    wc -c < "$1" | tr -d ' \t\r'
+}
+
+pf_trace_state_dir() {
+    if [ -n "${PF_TRACE_STATE:-}" ]; then
+        printf '%s\n' "$PF_TRACE_STATE"
+        return 0
+    fi
+    _std_spool=${PF_TRACE_SPOOL:-/tmp/pf-boot.log}
+    printf '%s\n' "$(dirname "$_std_spool")/pf-trace-state"
+}
+
+pf_trace_boot_id() {
+    _bid=none
+    if [ -r /proc/sys/kernel/random/boot_id ]; then
+        _bid=$(tr -cd 'A-Za-z0-9-' < /proc/sys/kernel/random/boot_id 2>/dev/null || true)
+    fi
+    if [ -z "$_bid" ]; then
+        _bid=none
+    fi
+    _bid=$(printf '%s\n' "$_bid" | cut -c1-64)
+    printf '%s\n' "$_bid"
+}
+
+pf_trace_up_s() {
+    _tup=0
+    if [ -r /proc/uptime ]; then
+        _tup=$(cut -d' ' -f1 /proc/uptime 2>/dev/null || echo 0)
+    elif [ -n "${PF_PROC:-}" ] && [ -r "$PF_PROC/uptime" ]; then
+        _tup=$(cut -d' ' -f1 "$PF_PROC/uptime" 2>/dev/null || echo 0)
+    fi
+    case $_tup in
+        ''|*[!0-9.]*) _tup=0 ;;
+    esac
+    printf '%s\n' "$_tup"
+}
+
+pf_trace_sep_count() {
+    _scf=$1
+    if [ ! -f "$_scf" ] || [ ! -s "$_scf" ]; then
+        printf '0\n'
+        return 0
+    fi
+    _scn=$(grep -c '^=== boot ' "$_scf" 2>/dev/null || true)
+    case $_scn in
+        ''|*[!0-9]*) _scn=0 ;;
+    esac
+    printf '%s\n' "$_scn"
+}
+
+# mutation-anchor: boot-log-cap
+pf_trace_over_cap() {
+    _oc_b=$(pf_trace_bytes "$1")
+    _oc_s=$(pf_trace_bytes "$2")
+    _oc_p=$(pf_trace_bytes "$3")
+    _oc_cap=$4
+    _oc_n=$((_oc_b + _oc_s + _oc_p))
+    [ "$_oc_n" -gt "$_oc_cap" ]
+}
+# mutation-anchor: boot-log-cap-end
+
+pf_trace_rotate_dest() {
+    _rdest=$1
+    _rbase=$2
+    _rflag=$3
+    if [ -f "$_rflag" ]; then
+        return 0
+    fi
+    if [ -f "$_rdest" ]; then
+        # mutation-anchor: boot-log-rotate
+        mv -f "$_rdest" "$_rdest.1"
+        pf_fsync_file "$(dirname "$_rdest")" || true
+        # mutation-anchor: boot-log-rotate-end
+        # mutation-anchor: boot-log-rotate-two
+        :
+        # mutation-anchor: boot-log-rotate-two-end
+        # mutation-anchor: boot-log-rotate-none
+        :
+        # mutation-anchor: boot-log-rotate-none-end
+    fi
+    : > "$_rbase"
+    : > "$_rflag"
+}
+
+# Keep a head and a tail. $1 is the output, $2 is the byte budget, $3 is the spool.
+pf_trace_bound_spool() {
+    _bout=$1
+    _blim=$2
+    _bsp=$3
+    _bcap=${PF_BOOT_LOG_CAP:-262144}
+    _bss=$(pf_trace_bytes "$_bsp")
+    if [ "$_blim" -lt 1 ]; then
+        : > "$_bout"
+        return 0
+    fi
+    if [ "$_bss" -le "$_blim" ]; then
+        cp "$_bsp" "$_bout"
+        return 0
+    fi
+    _bpay=$((_blim - 40))
+    if [ "$_bpay" -lt 2 ]; then
+        _bpay=2
+        if [ "$_blim" -lt 2 ]; then
+            head -c "$_blim" "$_bsp" > "$_bout"
+            return 0
+        fi
+    fi
+    _bhead=32768
+    _btail=$((_bcap - 65536))
+    if [ "$_btail" -lt 1 ] || [ $((_bhead + _btail)) -gt "$_bpay" ]; then
+        _bhead=$((_bpay / 2))
+        _btail=$((_bpay - _bhead))
+    fi
+    if [ "$_bhead" -lt 1 ]; then
+        _bhead=1
+    fi
+    if [ "$_btail" -lt 1 ]; then
+        _btail=1
+    fi
+    _bguard=0
+    while [ "$_bguard" -lt 40 ]; do
+        _bguard=$((_bguard + 1))
+        if [ $((_bhead + _btail)) -ge "$_bss" ]; then
+            cp "$_bsp" "$_bout"
+            return 0
+        fi
+        _bomit=$((_bss - _bhead - _btail))
+        _bmark="... truncated ${_bomit} bytes ..."
+        # A raw head may not end on a newline. The extra leading newline
+        # makes the marker its own line. It is counted in the budget.
+        _bml=$(printf '\n%s\n' "$_bmark" | wc -c | tr -d ' \t\r')
+        if [ $((_bhead + _btail + _bml)) -le "$_blim" ]; then
+            head -c "$_bhead" "$_bsp" > "$_bout"
+            printf '\n%s\n' "$_bmark" >> "$_bout"
+            tail -c "$_btail" "$_bsp" >> "$_bout"
+            return 0
+        fi
+        if [ "$_bhead" -ge "$_btail" ] && [ "$_bhead" -gt 1 ]; then
+            _bhead=$((_bhead / 2))
+            if [ "$_bhead" -lt 1 ]; then
+                _bhead=1
+            fi
+        elif [ "$_btail" -gt 1 ]; then
+            _btail=$((_btail / 2))
+            if [ "$_btail" -lt 1 ]; then
+                _btail=1
+            fi
+        else
+            break
+        fi
+    done
+    _bomit=$((_bss - _bhead - _btail))
+    if [ "$_bomit" -lt 1 ]; then
+        cp "$_bsp" "$_bout"
+        return 0
+    fi
+    _bmark="... truncated ${_bomit} bytes ..."
+    _bml=$(printf '\n%s\n' "$_bmark" | wc -c | tr -d ' \t\r')
+    if [ $((_bhead + _btail + _bml)) -gt "$_blim" ]; then
+        head -c "$_blim" "$_bsp" > "$_bout"
+        return 0
+    fi
+    head -c "$_bhead" "$_bsp" > "$_bout"
+    printf '\n%s\n' "$_bmark" >> "$_bout"
+    tail -c "$_btail" "$_bsp" >> "$_bout"
+}
+
+# Snapshot the previous boots once, and rotate once if this boot will not fit.
+pf_trace_base_prepare() {
+    _bp_dest=$1
+    _bp_key=$2
+    _bp_state=$(pf_trace_state_dir)
+    _bp_spool=${PF_TRACE_SPOOL:-/tmp/pf-boot.log}
+    _bp_cap=${PF_BOOT_LOG_CAP:-262144}
+    case $_bp_cap in
+        ''|*[!0-9]*) _bp_cap=262144 ;;
+    esac
+    mkdir -p "$_bp_state" || return 1
+    _bp_base=$_bp_state/$_bp_key.base
+    _bp_sep=$_bp_state/$_bp_key.sep
+    _bp_rot=$_bp_state/$_bp_key.rotated
+    if [ ! -f "$_bp_sep" ]; then
+        if [ -f "$_bp_dest" ]; then
+            cp "$_bp_dest" "$_bp_base" || return 1
+        else
+            : > "$_bp_base"
+        fi
+        _bp_cnt=$(pf_trace_sep_count "$_bp_base")
+        # mutation-anchor: boot-log-counter
+        _bp_n=$((_bp_cnt + 1))
+        if [ "$_bp_n" -gt 9999 ]; then
+            _bp_n=9999
+        fi
+        # mutation-anchor: boot-log-counter-end
+        _bp_id=$(pf_trace_boot_id)
+        _bp_up=$(pf_trace_up_s)
+        # mutation-anchor: boot-log-sep
+        printf '=== boot id=%s up=%s n=%s ===\n' "$_bp_id" "$_bp_up" "$_bp_n" > "$_bp_sep"
+        # mutation-anchor: boot-log-sep-end
+    fi
+    if [ ! -f "$_bp_rot" ] && pf_trace_over_cap "$_bp_base" "$_bp_sep" "$_bp_spool" "$_bp_cap"; then
+        pf_trace_rotate_dest "$_bp_dest" "$_bp_base" "$_bp_rot"
+    fi
+    return 0
+}
+
+# base + this boot's separator + the spool, truncated when it still exceeds the cap.
+pf_trace_assemble() {
+    _as_key=$1
+    _as_state=$(pf_trace_state_dir)
+    _as_spool=${PF_TRACE_SPOOL:-/tmp/pf-boot.log}
+    _as_cap=${PF_BOOT_LOG_CAP:-262144}
+    case $_as_cap in
+        ''|*[!0-9]*) _as_cap=262144 ;;
+    esac
+    _as_base=$_as_state/$_as_key.base
+    _as_sep=$_as_state/$_as_key.sep
+    _as_piece=$_as_state/$_as_key.piece
+    _as_out=$_as_state/$_as_key.out
+    if pf_trace_over_cap "$_as_base" "$_as_sep" "$_as_spool" "$_as_cap"; then
+        _as_b=$(pf_trace_bytes "$_as_base")
+        _as_s=$(pf_trace_bytes "$_as_sep")
+        _as_room=$((_as_cap - _as_b - _as_s))
+        if [ "$_as_room" -lt 1 ]; then
+            _as_room=$((_as_cap + 1024 - _as_b - _as_s))
+        fi
+        if [ "$_as_room" -lt 1 ]; then
+            _as_room=1
+        fi
+        pf_trace_bound_spool "$_as_piece" "$_as_room" "$_as_spool" || return 1
+    else
+        cp "$_as_spool" "$_as_piece" || return 1
+    fi
+    cat "$_as_base" "$_as_sep" "$_as_piece" > "$_as_out" || return 1
+    return 0
+}
+
+# 256 KiB append-only UI event log. One previous copy. Consent calls this.
+pf_ui_events_prepare() {
+    unset PF_UI_LOG_PERSIST
+    if ! pf_card_dir_ok "${PF_P4:-}"; then
+        return 0
+    fi
+    _ue=$PF_P4/pf-ui-events.log
+    if [ -f "$_ue" ]; then
+        _usz=$(pf_trace_bytes "$_ue")
+        if [ "$_usz" -ge 262144 ]; then
+            mv -f "$_ue" "$_ue.1"
+            pf_fsync_file "$(dirname "$_ue")" || true
+        fi
+    fi
+    PF_UI_LOG_PERSIST=$_ue
+    export PF_UI_LOG_PERSIST
+}
+
+# Copy this boot onto the card. Does not mount anything.
+# Returns 0 only when p4 received the assembled log.
+pf_trace_store() {
+    _st_dest=$1
+    _st_key=$2
+    _st_spool=${PF_TRACE_SPOOL:-/tmp/pf-boot.log}
+    _st_out=
+    # mutation-anchor: boot-log-append
+    if ! pf_trace_base_prepare "$_st_dest" "$_st_key"; then
+        return 1
+    fi
+    if ! pf_trace_assemble "$_st_key"; then
+        return 1
+    fi
+    _st_out=$(pf_trace_state_dir)/$_st_key.out
+    if ! cp "$_st_out" "$_st_dest.tmp" 2>/dev/null; then
+        return 1
+    fi
+    # mutation-anchor: boot-log-append-end
+    if ! pf_fsync_file "$_st_dest.tmp"; then
+        return 1
+    fi
+    if ! mv -f "$_st_dest.tmp" "$_st_dest"; then
+        return 1
+    fi
+    pf_fsync_file "$_st_dest" || true
+    return 0
+}
+
 pf_trace_persist() {
     _spool=${PF_TRACE_SPOOL:-/tmp/pf-boot.log}
     if [ ! -f "$_spool" ]; then
@@ -125,27 +412,18 @@ pf_trace_persist() {
     fi
     _ok=0
     if pf_card_dir_ok "${PF_P4:-}"; then
-        _dest=$PF_P4/pf-boot.log
-        if cp "$_spool" "$_dest.tmp" 2>/dev/null; then
-            if pf_fsync_file "$_dest.tmp"; then
-                if mv -f "$_dest.tmp" "$_dest"; then
-                    pf_fsync_file "$_dest" || true
-                    _ok=1
-                fi
-            fi
+        if pf_trace_store "$PF_P4/pf-boot.log" p4; then
+            _ok=1
         fi
     fi
     if pf_card_log_ok; then
         mkdir -p "$(dirname "$PF_LOG")" 2>/dev/null || true
-        if cp "$_spool" "$PF_LOG.tmp" 2>/dev/null && pf_fsync_file "$PF_LOG.tmp"; then
-            mv -f "$PF_LOG.tmp" "$PF_LOG" || true
-            pf_fsync_file "$PF_LOG" || true
-        fi
+        pf_trace_store "$PF_LOG" p2 || true
     fi
     [ "$_ok" = 1 ]
 }
 
-# Success is claimed only after the line is on p4.
+# Success is claimed only from this boot's section on p4.
 pf_trace_claim_success() {
     pf_trace firstboot-complete ok
     if ! pf_trace_persist; then
@@ -154,7 +432,18 @@ pf_trace_claim_success() {
     if [ -z "${PF_P4:-}" ] || [ ! -f "$PF_P4/pf-boot.log" ]; then
         return 1
     fi
-    grep -q 'step=firstboot-complete result=ok' "$PF_P4/pf-boot.log"
+    # mutation-anchor: claim-this-boot
+    awk '
+        BEGIN { seen = 0 }
+        /^=== boot / { buf = ""; seen = 1; next }
+        { buf = buf $0 ORS }
+        END {
+            if (!seen) exit 1
+            if (index(buf, "step=firstboot-complete result=ok") > 0) exit 0
+            exit 1
+        }
+    ' "$PF_P4/pf-boot.log"
+    # mutation-anchor: claim-this-boot-end
 }
 
 pf_fail_context() {

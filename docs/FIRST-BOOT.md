@@ -19,7 +19,7 @@ issue.
    On a later boot, p3 is mounted at `/backup` with `mount -t ext2 -o rw`.
    A missing mountpoint directory does not reformat p3. If the p3 slot is
    written but the partition has no ext superblock and no backup markers,
-   it is formatted with the initrd mke2fs (`-F -b 4096 -L PFBACKUP`, ext2)
+   it is formatted with the initrd mke2fs (`-F -b 4096 -i 8388608 -L PFBACKUP`, ext2)
    and the run continues. That mke2fs has no `-t`. The kernel has no
    separate ext2 driver (`CONFIG_EXT2_FS` is off); ext2 mounts through
    ext4 (`CONFIG_EXT4_FS` and `CONFIG_EXT4_USE_FOR_EXT2`), the same way
@@ -32,7 +32,12 @@ issue.
    p4 stay mounted). SD size for the p3 length comes from sysfs/blockdev
    bytes divided by 512.
 4. Firmware is copied from the SD p3 backup (`emmc-user.img.gz`) to
-   `p1/firmware/`. An unknown hash prints a warning and continues. Wi-Fi is
+   `p1/firmware/`. Only a prefix of that gzip is decompressed (default
+   1280 MiB, past the end of the stock system partition). The work file is
+   sparse-extended to `raw_bytes` and then removed. Extract fails with E-08
+   if the system volume ends past the prefix, and with E-09/E-12 if a dumped
+   firmware file is all zero bytes. An unknown hash prints a
+   warning and continues. Wi-Fi is
    not started. `PF_EMMC_TARGET` must be `install` (default) or `none`.
 5. Touch firmware is installed and `silead.ko` is loaded. One automatic reboot
    is allowed if the input device is missing. That reboot writes `V` and
@@ -62,8 +67,62 @@ zcat emmc-user.img.gz | dd of=restore.img bs=4M
 ```
 
 `MANIFEST.txt` lists sha256, size, and name for each backup file. Later lines
-may record `raw_sha256=` (the uncompressed eMMC image) and `raw_bytes=` (its
-size). `backup.done` is the sha256 of that manifest.
+may record `raw_sha256=` (the uncompressed eMMC image), `raw_bytes=` (its
+size), and `gz_hashed_mtime=` (the gzip file's mtime when that hash was
+taken). `backup.done` is the sha256 of that manifest.
+
+## Why integrity is preserved
+
+The gzip hash in `MANIFEST.txt` is the SHA-256 of the bytes that were just
+decompressed and compared with both independent raw eMMC reads in that same
+run. pass1, pass2, and the decompressed stream have to be equal. That check
+is stronger than hashing the gzip again after the fact. `backup.done` binds
+the manifest, so the recorded hash is bound to the marker.
+
+On a later boot every listed file must exist and have the listed size. For
+`emmc-user.img.gz` the installer skips a new SHA-256 only when the manifest
+has a `gz_hashed_mtime` line, `stat` of the gzip still equals that value,
+`PF_FORCE_REHASH` is not 1, and no `verify.fail` marker is in the firstboot
+directory. Any other case (an old manifest with no mtime line, a different
+mtime, a forced rehash, or `verify.fail`) hashes the gzip and compares it
+to the manifest.
+
+Residual risk, stated as it is: silent bit-rot that preserves size and
+mtime is not detected on later boots. A full hash runs again when the mtime
+changes, when `PF_FORCE_REHASH=1`, or when `verify.fail` is present. Before
+any eMMC write, #64 has to decompress the gzip and check SHA-256 against
+`raw_sha256`. tests/installer/test_emmc_write_tripwire.sh fails if an eMMC
+write path appears before #64 adds the forced rehash.
+
+## SHA-256 speed
+
+Pass 1 and verify spend their time in `streamstat`. The frame binary uses the ARMv7 SHA-256 block function from Linux `arch/arm/crypto/sha256-armv4.pl` (vendored under `third_party/sha256-armv4`, GPL-2.0). The digest is SHA-256, bit for bit the same value as the portable C implementation, so an existing backup and its `MANIFEST.txt` stay valid. The host tool used by tests stays on the C implementation.
+
+At runtime the frame picks NEON when the kernel reports `HWCAP_NEON`, otherwise the integer ARMv7 block function. If that implementation fails its in-process self-check, `streamstat` writes one warning to stderr naming the failed `impl` and continues with the C function. It does not emit a digest from an implementation that failed the check. The stat file gains a last line `impl=c`, `impl=arm`, or `impl=neon`. Pass 1 logs that line when it is present (`pass1 impl=neon`).
+
+On the frame, from the installer dev console (`PF_DEV_CONSOLE=1`, shell on `ttyGS0`; release builds have no shell), run:
+
+```sh
+/usr/bin/streamstat --selftest
+```
+
+`/usr/bin/streamstat` is the initramfs path in `image/initramfs/list.txt.in`. The command does not read stdin and does not write a file. On the A33 the expected stdout is:
+
+```text
+impl=c ok
+impl=arm ok
+impl=neon ok
+```
+
+A CPU without NEON prints `impl=neon skipped (no HWCAP_NEON)` and still exits 0. Any `FAIL` line means the hash path is not usable. How the assembly is generated, and how to time a few hundred megabytes on the frame, is in `third_party/sha256-armv4/README.md`. `make test` runs the ARMv7 known-answer test and SHA mutations with `PF_REQUIRE_KAT=1` so a skip is a failure.
+
+### Step time hints
+
+The progress screen shows a time hint for each step, and the keep-plugged-in
+line says about 55 minutes in all. They come from a timed run on the frame:
+ready 28 s, pass 1 11 min 54 s, pass 2 23 min 45 s, verify 11 min 44 s,
+manifest 36 s, extract 2 min 52 s, 51 min 41 s in all. The hints are 1, 12, 24,
+12 and 3 minutes. Re-time them if the backup path changes again.
 
 ## Privacy
 
@@ -120,13 +179,53 @@ with `poll=0`, then `cmd=start` when that mount command begins and
 resolve attempts record elapsed time the same way. vfat and ext4 are built into the
 kernel, so a missing module is not why a mount would fail. After the mount,
 the installer writes `pf-probe.txt`, fsyncs it, and reads it back. The spool
-is then copied to `PFREPORT/pf-boot.log` and to p2 `/log`. Production
+is then appended to `PFREPORT/pf-boot.log` and to p2 `/log`. The first
+persist of a boot writes one separator,
+`=== boot id=<boot_id or none> up=<uptime s> n=<counter> ===`,
+then this boot's spool. Later persists in that boot reuse that separator.
+`id` is `/proc/sys/kernel/random/boot_id` when the file is readable, otherwise
+`none`. The counter is one plus the separator lines already in the previous
+file, and it stops at 9999. The replace stays atomic: copy to `.tmp`, fsync,
+rename, fsync. `PF_BOOT_LOG_CAP` defaults to 262144 bytes. When the next file
+would pass the cap, the current log is renamed once per boot to
+`pf-boot.log.1` (that rename replaces any older `.1`) and the new file starts
+from this boot's separator and spool. A spool that still does not fit keeps a
+head and a tail with a `... truncated N bytes ...` line, and the stored file
+stays within the cap plus 1 KiB. p2 `/log` uses the same rules on its own
+previous file. `pf_trace_claim_success` matches
+`step=firstboot-complete result=ok` only after the last separator.
+Production
 treats a directory as card state only when `/proc/mounts` lists it. Test
 mode still accepts a regular directory. The success line is
 written only once that p4 copy is in place. If the card is not there yet, the
 spool stays in RAM and is copied when p4 is. A stuck block read can remain
 stuck (`timeout` does not interrupt uninterruptible sleep); the held watchdog
 fd is what prevents a reboot loop.
+
+### UI events
+
+The installer UI appends one line per screen, confirm-lock change, tap,
+ignored tap, Yes hold, and decision:
+`ui t=<ms> boot=<s> event=<name> key=value`.
+`t` is monotonic milliseconds since the UI process started. `boot` is seconds
+since boot. Characters outside `[A-Za-z0-9_=.:,/ -]` are dropped. The line is
+written to stderr and, when `PF_TRACE_SPOOL` is set, to that RAM spool. The
+first-boot shell passes `PF_TRACE_SPOOL` (default `/tmp/pf-boot.log`) into the
+UI process, so the persist above carries the lines onto PFREPORT and p2. When `PF_UI_LOG_PERSIST` is
+set, the same line is appended there. Persist and spool are `fsync`'d only
+on `event=decision`. Each process caps persist and spool at 64 KiB (one
+`event=log_capped` line, then only `event=decision` until a hard stop of
+cap+4096). Repeated `click_ignored` lines are limited to 8 per 1000 ms and
+64 per process; further taps are dropped and one
+`event=click_ignored_suppressed` line is written per window. The shell sets
+that path to `PFREPORT/pf-ui-events.log` only when the report directory is
+accepted card state. Before each consent screen, a file already at 256 KiB
+is renamed to `pf-ui-events.log.1` (one old copy). An ignored tap logs
+`event=click_ignored` with `reason=arm_guard` during the 500 ms settle, or
+`reason=locked` while confirm is still locked. The UI does not open a `/dev`
+node for this log. Paths must be absolute, contain no `..`, start with an
+allowlisted prefix (`/tmp/`, `/run/`, `/var/`, `/mnt/`, `/media/`,
+`/report/`), and open `O_NOFOLLOW` as a regular file.
 
 Per-file sync is the busybox `fsync` applet, or `busybox sync FILE` with no
 `-f`. `sync -f` is `syncfs`.

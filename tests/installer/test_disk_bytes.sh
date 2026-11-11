@@ -200,8 +200,15 @@ mkdir -p "$T/wcbin"
 cat > "$T/wcbin/wc" << EOF
 #!/bin/sh
 printf '%s\n' "\$*" >> "$T/wc.log"
+# Only a wc -c that reads the fifo node counts (argument or stdin). Other
+# files (the boot log size cap, the backup gzip) are fine to size.
+_in=\$(readlink /proc/self/fd/0 2>/dev/null || true)
 case " \$* " in
-    *" -c "*|*" -c ") printf 'wc-c\n' >> "$T/wc.flag" ;;
+    *" -c "*|*" -c ")
+        case "\$* \$_in" in
+            *emmc.fifo*) printf 'wc-c\n' >> "$T/wc.flag" ;;
+        esac
+        ;;
 esac
 exec /usr/bin/wc "\$@"
 EOF

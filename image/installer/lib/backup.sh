@@ -29,6 +29,10 @@ pf_backup_pass1() {
     PF_EMMC_BYTES=$PF_STAT_BYTES
     export PF_PASS1_SHA PF_NONZERO PF_EMMC_BYTES
     pf_log "pass1 sha=$PF_PASS1_SHA nonzero=$PF_NONZERO bytes=$PF_EMMC_BYTES"
+    _impl=$(awk -F= '$1=="impl"{print $2; exit}' "$PF_WORK/pass1.stat")
+    if [ -n "${_impl}" ]; then
+        pf_log "pass1 impl=${_impl}"
+    fi
 }
 
 pf_gzip_one() {

@@ -180,6 +180,9 @@ pf_consent() {
 }
 
 pf_run() {
+    # mutation-anchor: progress-ready-first
+    pf_progress ready
+    # mutation-anchor: progress-ready-first-end
     pf_assert_no_wifi
     pf_wdt_note_bootstatus
     pf_wdt_start_feeder
@@ -243,7 +246,6 @@ pf_run() {
             pf_write_manifest
         else
             PF_STEP=space
-            pf_show_progress space
             pf_space_before
             PF_STEP=pass1
             pf_wdt_feed

@@ -236,6 +236,8 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/fw/test_release_pipeline.sh
 	./tests/fw/test_mkfat16.sh
 	./tests/fw/test_streamstat.sh
+	./tests/check_sha256_asm_pin.sh
+	PF_REQUIRE_KAT=1 ./tests/fw/test_streamstat_armv7.sh
 	./tests/fw/test_image_modes.sh
 	./tests/installer/test_resume.sh
 	./tests/installer/test_errors.sh
@@ -257,6 +259,8 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/installer/test_init_firstboot_token.sh
 	./tests/installer/test_wdt_budget.sh
 	./tests/installer/test_trace.sh
+	./tests/installer/test_ui_event_log.sh
+	./tests/installer/test_boot_log_append.sh
 	./tests/installer/test_fsync.sh
 	./tests/installer/test_mount_required.sh
 	./tests/installer/test_diag_channels.sh
@@ -279,9 +283,13 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/installer/test_p3_lostfound_resume.sh
 	./tests/installer/test_space_hw.sh
 	./tests/installer/test_extract_cleanup.sh
+	./tests/installer/test_extract_prefix.sh
+	./tests/installer/test_gz_hash_skip.sh
+	./tests/installer/test_emmc_write_tripwire.sh
 	./tests/installer/test_debugfs_cpio.sh
 	./tests/installer/test_debugfs_host.sh
 	./tools/check_installer_mutations.sh
+	PF_REQUIRE_KAT=1 ./tools/check_sha_mutations.sh
 	$(MAKE) frame-hook-check
 
 asan-test: out/bin/pf1007-asan out/bin/pf1007-timeset out/bin/pf1007-timeset-prod out/test-photos/wide.jpg
@@ -712,21 +720,70 @@ out/host/streamstat: tools/fw/streamstat.c
 	@mkdir -p $(dir $@)
 	$(CC) -std=c11 -Wall -Wextra -Werror -O2 -o $@ tools/fw/streamstat.c
 
+# sha256-armv4.pl only accepts a basename (word.ext). A directory in the
+# argument is discarded and the script writes to stdout. Generate twice
+# and keep the file only when the two outputs match.
+SHA256_PL := third_party/sha256-armv4/sha256-armv4.pl
+STREAMSTAT_ASM_CFLAGS := -D__KERNEL__ -D__LINUX_ARM_ARCH__=7 \
+	-march=armv7-a -marm -mfpu=neon -mfloat-abi=hard -Wa,--noexecstack
+
+out/gen/sha256-core.S: $(SHA256_PL)
+	@mkdir -p out/gen
+	cd out/gen && perl ../../$(SHA256_PL) sha256-core.A
+	cd out/gen && perl ../../$(SHA256_PL) sha256-core.B
+	cmp out/gen/sha256-core.A out/gen/sha256-core.B
+	mv out/gen/sha256-core.A out/gen/sha256-core.S
+	rm -f out/gen/sha256-core.B
+
+define BUILD_STREAMSTAT_ARM
+	@mkdir -p $(dir $@) out/gen
+	$(CC) -c $(REPRO_CFLAGS) $(STREAMSTAT_ASM_CFLAGS) \
+		-o out/gen/sha256-core.o out/gen/sha256-core.S
+	$(CC) -static $(REPRO_CFLAGS) $(REPRO_LDFLAGS) $(FRAME_TIME_CFLAGS) \
+		-Wl,-z,noexecstack \
+		-std=c11 -Wall -Wextra -Werror -Os -D_GNU_SOURCE -DPF_SHA256_ARMV7 \
+		-march=armv7-a -marm -mfpu=neon -mfloat-abi=hard \
+		-o $@ tools/fw/streamstat.c out/gen/sha256-core.o
+	chmod 0755 $@
+	@rd=$$(printf '%s\n' '$(CC)' | sed 's/gcc$$/readelf/'); \
+	obj=out/gen/sha256-core.o; bin=$@; \
+	$$rd -S -W "$$obj" | grep -q '[.]note[.]GNU-stack' || { echo "missing .note.GNU-stack"; exit 1; }; \
+	if $$rd -S -W "$$obj" | awk '/\.note\.GNU-stack/ { print }' | grep -q 'X'; then \
+		echo "executable .note.GNU-stack"; exit 1; \
+	fi; \
+	if $$rd -l -W "$$bin" | awk '/GNU_STACK/ { print }' | grep -Eq 'RWE'; then \
+		echo "executable GNU_STACK in $$bin"; exit 1; \
+	fi; \
+	if $$rd -s -W "$$bin" | grep -q OPENSSL; then echo "unexpected OPENSSL symbol"; exit 1; fi; \
+	$$rd -s -W "$$obj" | grep -w -q sha256_block_data_order || { echo "missing integer symbol"; exit 1; }; \
+	$$rd -s -W "$$obj" | grep -w -q sha256_block_data_order_neon || { echo "missing neon symbol"; exit 1; }; \
+	if $$rd -S -W "$$bin" | grep -E ' \.(debug|interp)' ; then \
+		echo "unexpected section in $$bin"; exit 1; \
+	fi
+endef
+
+out/frame/streamstat: tools/fw/streamstat.c out/gen/sha256-core.S
+	$(BUILD_STREAMSTAT_ARM)
+
+out/kat/streamstat-arm: tools/fw/streamstat.c out/gen/sha256-core.S
+	$(BUILD_STREAMSTAT_ARM)
+
 out/host/addp3: tools/fw/addp3.c
 	@mkdir -p $(dir $@)
 	$(CC) -std=c11 -Wall -Wextra -Werror -O2 -D_GNU_SOURCE -o $@ tools/fw/addp3.c
 
 out/bin/pf1007-installer: src/installer/main.c src/installer/screens.c \
-		src/installer/screens_copy.c src/installer/qr.c \
-		src/installer/screens.h src/installer/screens_copy.h src/installer/qr.h
+		src/installer/screens_copy.c src/installer/qr.c src/installer/ui_log.c \
+		src/installer/screens.h src/installer/screens_copy.h src/installer/qr.h \
+		src/installer/ui_log.h
 	@mkdir -p $(dir $@)
-	$(CC) -std=c11 -Wall -Wextra -Werror -O2 -DPF_INSTALLER_TEST -Isrc/installer \
+	$(CC) -std=c11 -Wall -Wextra -Werror -O2 -D_GNU_SOURCE -DPF_INSTALLER_TEST -Isrc/installer \
 		-o $@ src/installer/main.c src/installer/screens.c \
-		src/installer/screens_copy.c src/installer/qr.c
+		src/installer/screens_copy.c src/installer/qr.c src/installer/ui_log.c
 
 # Host LVGL shots of installer screens. Not linked into frame/frame-dev.
 INSTALLER_SCREENS_SRCS := src/installer/screens.c src/installer/screens_copy.c \
-	src/installer/qr.c tests/test_installer_screens.c
+	src/installer/qr.c src/installer/ui_log.c tests/test_installer_screens.c
 INSTALLER_SCREENS_OBJS := $(patsubst %.c,out/obj/installer-screens/%.o,$(INSTALLER_SCREENS_SRCS))
 INSTALLER_SCREENS_LVGL_OBJS := $(patsubst %.c,out/obj/screen/%.o,$(LVGL_SRCS)) \
 	out/obj/screen/ui/fonts/pf_font_body.o \
@@ -755,12 +812,6 @@ out/frame/fwtool: $(FWTOOL_SRCS) tools/fw/fw.h
 		-D_GNU_SOURCE -Itools/fw -o $@ $(FWTOOL_SRCS)
 	chmod 0755 $@
 
-out/frame/streamstat: tools/fw/streamstat.c
-	@mkdir -p $(dir $@)
-	$(CC) -static $(REPRO_CFLAGS) $(REPRO_LDFLAGS) $(FRAME_TIME_CFLAGS) -std=c11 -Wall -Wextra -Werror -Os \
-		-D_GNU_SOURCE -o $@ tools/fw/streamstat.c
-	chmod 0755 $@
-
 out/frame/addp3: tools/fw/addp3.c
 	@mkdir -p $(dir $@)
 	$(CC) -static $(REPRO_CFLAGS) $(REPRO_LDFLAGS) $(FRAME_TIME_CFLAGS) -std=c11 -Wall -Wextra -Werror -Os \
@@ -768,7 +819,7 @@ out/frame/addp3: tools/fw/addp3.c
 	chmod 0755 $@
 
 INSTALLER_FRAME_SRCS := src/installer/main.c src/installer/screens.c \
-	src/installer/screens_copy.c src/installer/qr.c \
+	src/installer/screens_copy.c src/installer/qr.c src/installer/ui_log.c \
 	ui/fonts/pf_font_body.c ui/fonts/pf_font_title.c ui/fonts/pf_font_title_s.c \
 	ui/fonts/pf_font_lead.c ui/fonts/pf_font_label.c ui/fonts/pf_font_meta.c \
 	ui/fonts/pf_font_action.c ui/icons_gen.c ui/theme.c \
@@ -777,7 +828,7 @@ INSTALLER_FRAME_SRCS := src/installer/main.c src/installer/screens.c \
 	third_party/lvgl/src/drivers/evdev/lv_evdev.c
 
 out/frame/pf1007-installer: $(INSTALLER_FRAME_SRCS) src/installer/screens.h \
-		src/installer/screens_copy.h src/installer/qr.h
+		src/installer/screens_copy.h src/installer/qr.h src/installer/ui_log.h
 	@mkdir -p $(dir $@)
 	$(CC) -static $(REPRO_CFLAGS) $(REPRO_LDFLAGS) $(FRAME_TIME_CFLAGS) -std=c11 -Wall -Wextra -Werror -Wno-error=cpp -Os \
 		-D_GNU_SOURCE -DPF_TARGET_FRAME -DLV_CONF_INCLUDE_SIMPLE -I. -Iui -Iplatform \

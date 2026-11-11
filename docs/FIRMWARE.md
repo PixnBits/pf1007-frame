@@ -17,7 +17,8 @@ in that script says the installer does this on the frame for end users.
 
 `MANIFEST.txt` for a gzip backup starts with the sha256 of the gzip file,
 two spaces, the gzip size, two spaces, and the gzip basename. Later lines
-may be `raw_sha256=` and `raw_bytes=` for the uncompressed image. The gzip
+may be `raw_sha256=` and `raw_bytes=` for the uncompressed image, and
+`gz_hashed_mtime=` for the mtime of the gzip when that hash was taken. The gzip
 check matches the basename line only.
 
 Pass the output directory as `PF_FIRMWARE_DIR` on the make command line

@@ -446,7 +446,7 @@ static void assert_all(const char *id, int w, int h)
     check_install_focus(id);
 }
 
-static void draw_space(void) { pf_installer_draw_progress("space"); }
+static void draw_ready(void) { pf_installer_draw_progress("ready"); }
 static void draw_pass1(void) { pf_installer_draw_progress("pass1"); }
 static void draw_pass2(void) { pf_installer_draw_progress("pass2"); }
 static void draw_verify(void) { pf_installer_draw_progress("verify"); }
@@ -664,8 +664,153 @@ static void ptr_set(int down)
     lv_indev_read(g_in);
 }
 
+static void draw_err_code(void);
+
+static int ui_fail(const char *msg)
+{
+    fprintf(stderr, "ui-events: %s\n", msg);
+    return 2;
+}
+
+static lv_obj_t *button_named(const char *text)
+{
+    lv_obj_t *label = find_label(lv_screen_active(), text);
+    return label ? lv_obj_get_parent(label) : NULL;
+}
+
+static void tap_button(lv_obj_t *obj)
+{
+    point_at(obj);
+    ptr_set(1);
+    ptr_set(0);
+}
+
+/* Real handlers. Production still decides what is acted on. */
+static int run_ui_events(void)
+{
+    lv_obj_t *btn;
+    lv_timer_t *tm;
+
+    lv_init();
+    g_fake_ms = 10000;
+    lv_tick_set_cb(fake_tick);
+    if (ensure(1280, 800) != 0) {
+        return ui_fail("display failed");
+    }
+    if (!g_in) {
+        g_in = lv_indev_create();
+        lv_indev_set_type(g_in, LV_INDEV_TYPE_POINTER);
+        lv_indev_set_read_cb(g_in, ptr_read);
+        tm = lv_indev_get_read_timer(g_in);
+        if (tm) {
+            lv_timer_pause(tm);
+        }
+    }
+    g_ptr_down = 0;
+    pf_installer_debug_reset();
+
+    draw_ready();
+    draw_pass1();
+    draw_pass2();
+    draw_verify();
+    draw_extract();
+    g_err_code = "E-01";
+    draw_err_code();
+    draw_nn();
+    draw_dn();
+    draw_un();
+
+    draw_c1();
+    refresh();
+    ptr_set(0);
+    btn = button_named(pf_copy_c1_next);
+    if (!btn) {
+        return ui_fail("next missing");
+    }
+    tap_button(btn);
+    if (pf_installer_debug_next() != 2 || pf_installer_debug_decision()[0] != 0) {
+        return ui_fail("next did not advance");
+    }
+
+    pf_installer_debug_reset();
+    g_fake_ms = 20000;
+    draw_c2();
+    refresh();
+    ptr_set(0);
+    btn = button_named(pf_copy_c2_install);
+    if (!btn) {
+        return ui_fail("install missing");
+    }
+    g_fake_ms = 20499;
+    tap_button(btn);
+    if (pf_installer_debug_next() != 0 || pf_installer_debug_decision()[0] != 0) {
+        return ui_fail("install before 500 ms acted");
+    }
+    g_fake_ms = 20500;
+    tap_button(btn);
+    if (pf_installer_debug_next() != 3 || pf_installer_debug_decision()[0] != 0) {
+        return ui_fail("install after 500 ms did not advance");
+    }
+
+    pf_installer_debug_reset();
+    g_fake_ms = 30000;
+    draw_locked();
+    refresh();
+    ptr_set(0);
+    btn = button_named(pf_copy_confirm_back);
+    if (!btn) {
+        return ui_fail("back missing");
+    }
+    g_fake_ms = 30499;
+    tap_button(btn);
+    if (pf_installer_debug_next() != 0 || pf_installer_debug_decision()[0] != 0) {
+        return ui_fail("go back before 500 ms acted");
+    }
+    g_fake_ms = 30500;
+    tap_button(btn);
+    if (pf_installer_debug_next() != 2) {
+        return ui_fail("go back after 500 ms did not return");
+    }
+
+    pf_installer_debug_reset();
+    g_fake_ms = 40000;
+    draw_locked();
+    refresh();
+    ptr_set(0);
+    btn = button_named(pf_copy_confirm_yes);
+    if (!btn) {
+        return ui_fail("locked yes missing");
+    }
+    /* The locked control is not clickable. Deliver the handler directly. */
+    lv_obj_send_event(btn, LV_EVENT_PRESSED, NULL);
+    lv_obj_send_event(btn, LV_EVENT_CLICKED, NULL);
+    if (pf_installer_debug_decision()[0] != 0 || pf_installer_debug_next() != 0) {
+        return ui_fail("locked yes acted");
+    }
+
+    pf_installer_debug_reset();
+    g_fake_ms = 50000;
+    draw_open();
+    refresh();
+    ptr_set(0);
+    btn = button_named(pf_copy_confirm_yes);
+    if (!btn) {
+        return ui_fail("open yes missing");
+    }
+    tap_button(btn);
+    if (strcmp(pf_installer_debug_decision(), "install") != 0) {
+        fprintf(stderr, "ui-events: accept decision %s\n",
+            pf_installer_debug_decision());
+        return 2;
+    }
+    return 0;
+}
+
 static int run_modes(int argc, char **argv)
 {
+    if (argc >= 2 && strcmp(argv[1], "--ui-events") == 0) {
+        return run_ui_events();
+    }
     if (argc < 2 || strncmp(argv[1], "--run-", 6) != 0) {
         return -1;
     }
@@ -695,18 +840,29 @@ static void draw_err_code(void)
 
 static void check_copy_strings(void)
 {
-    int saw_min = 0;
-    int saw_85 = 0;
+    int saw_ready = 0;
+    int saw_times = 0;
+    int saw_55 = 0;
     int saw_url = 0;
     int saw_done = 0;
     int saw_keep = 0;
 
-    draw_space();
+    draw_ready();
     refresh();
-    saw_min = find_label(lv_screen_active(), "About 1 min") != NULL;
-    saw_85 = find_label(lv_screen_active(), pf_copy_keep_body) != NULL;
-    record("copy", "verify-time", saw_min, saw_min ? "" : "About 1 min missing");
-    record("copy", "keep-85", saw_85, saw_85 ? "" : "85 minute line missing");
+    saw_ready = find_label(lv_screen_active(), "Getting ready") != NULL;
+    saw_times = find_label(lv_screen_active(), "About 12 min") != NULL
+        && find_label(lv_screen_active(), "About 24 min") != NULL
+        && find_label(lv_screen_active(), "About 3 min") != NULL
+        && strcmp(pf_copy_step_time(0), "About 1 min") == 0
+        && strcmp(pf_copy_step_time(1), "About 12 min") == 0
+        && strcmp(pf_copy_step_time(2), "About 24 min") == 0
+        && strcmp(pf_copy_step_time(3), "About 12 min") == 0
+        && strcmp(pf_copy_step_time(4), "About 3 min") == 0;
+    saw_55 = find_label(lv_screen_active(), pf_copy_keep_body) != NULL
+        && strstr(pf_copy_keep_body, "About 55 minutes") != NULL;
+    record("copy", "ready-label", saw_ready, saw_ready ? "" : "Getting ready missing");
+    record("copy", "step-times", saw_times, saw_times ? "" : "step time hint missing");
+    record("copy", "keep-55", saw_55, saw_55 ? "" : "55 minute line missing");
 
     g_err_code = "E-05";
     draw_err_code();
@@ -932,15 +1088,6 @@ static int prep_pointer(void)
     }
     g_ptr_down = 0;
     return 0;
-}
-
-static lv_obj_t *button_named(const char *text)
-{
-    lv_obj_t *l = find_label(lv_screen_active(), text);
-    if (!l) {
-        return NULL;
-    }
-    return lv_obj_get_parent(l);
 }
 
 static void pump_to(uint32_t ms)
@@ -1373,7 +1520,7 @@ int main(int argc, char **argv)
         const char *id;
         void (*draw)(void);
     } shots[] = {
-        { "01-progress-space", draw_space },
+        { "01-progress-ready", draw_ready },
         { "02-progress-pass1", draw_pass1 },
         { "03-progress-pass2", draw_pass2 },
         { "04-progress-verify", draw_verify },

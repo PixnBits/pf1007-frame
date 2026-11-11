@@ -42,6 +42,7 @@ cflags() {
 cflags "$ROOT/src/installer/screens.c" "$TD/screens.o"
 cflags "$ROOT/src/installer/screens_copy.c" "$TD/screens_copy.o"
 cflags "$ROOT/src/installer/qr.c" "$TD/qr.o"
+cflags "$ROOT/src/installer/ui_log.c" "$TD/ui_log.o"
 cflags "$ROOT/tests/test_installer_screens.c" "$TD/test.o"
 
 find "$ORIG/third_party/lvgl/src" -name '*.c' \
@@ -106,7 +107,7 @@ do
 done
 
 {
-    printf '%s\n' "$TD/screens.o" "$TD/screens_copy.o" "$TD/qr.o" "$TD/test.o"
+    printf '%s\n' "$TD/screens.o" "$TD/screens_copy.o" "$TD/qr.o" "$TD/ui_log.o" "$TD/test.o"
     cat "$TD/objs"
 } > "$TD/link.rsp"
 "$CC" -o "$TD/bin" @"$TD/link.rsp" -lm -pthread

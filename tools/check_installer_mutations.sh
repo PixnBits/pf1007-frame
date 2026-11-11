@@ -836,6 +836,201 @@ run_one view-load-press-clear "$work" test_confirm_lock.sh
 
 
 
+work=$(copy_tree)
+sed -i '/# mutation-anchor: extract-prefix-limit$/,/# mutation-anchor: extract-prefix-limit-end$/c\
+                gzip -dc "$_src" > "$_work_img"' \
+    "$work/image/installer/lib/extract.sh"
+run_one extract-prefix-limit "$work" test_extract_prefix.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: extract-prefix-size$/,/# mutation-anchor: extract-prefix-size-end$/c\
+                :' \
+    "$work/image/installer/lib/extract.sh"
+run_one extract-prefix-size "$work" test_extract_prefix.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: extract-prefix-space$/,/# mutation-anchor: extract-prefix-space-end$/c\
+                :' \
+    "$work/image/installer/lib/extract.sh"
+run_one extract-prefix-space "$work" test_extract_prefix.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: extract-raw-bytes$/,/# mutation-anchor: extract-raw-bytes-end$/c\
+    printf "%s\\n" "$_erb"; return 0' \
+    "$work/image/installer/lib/extract.sh"
+run_one extract-raw-bytes "$work" test_extract_prefix.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: progress-ready-first$/,/# mutation-anchor: progress-ready-first-end$/c\
+    :' \
+    "$work/image/installer/pf-firstboot.sh"
+run_one progress-ready-first "$work" test_progress_ui.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: gz-mtime-check$/,/# mutation-anchor: gz-mtime-check-end$/c\
+                        _gz_fast=1' \
+    "$work/image/installer/lib/markers.sh"
+run_one gz-mtime-check "$work" test_gz_hash_skip.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: gz-size-check$/,/# mutation-anchor: gz-size-check-end$/c\
+        :' \
+    "$work/image/installer/lib/markers.sh"
+run_one gz-size-check "$work" test_gz_hash_skip.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: gz-bytes-validate$/,/# mutation-anchor: gz-bytes-validate-end$/c\
+    :' \
+    "$work/image/installer/lib/verify.sh"
+run_one gz-bytes-validate "$work" test_gz_hash_skip.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: gz-verify-fail$/,/# mutation-anchor: gz-verify-fail-end$/c\
+            :' \
+    "$work/image/installer/lib/markers.sh"
+run_one gz-verify-fail "$work" test_gz_hash_skip.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: gz-force-rehash$/,/# mutation-anchor: gz-force-rehash-end$/c\
+            :' \
+    "$work/image/installer/lib/markers.sh"
+run_one gz-force-rehash "$work" test_gz_hash_skip.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: verify-single-read$/,/# mutation-anchor: verify-single-read-end$/c\
+    sha256sum "$_gz" > "$PF_WORK/gz.second"\
+    gzip -dc "$_gz" | pf_streamstat -s "$PF_WORK/zcat.stat" -o /dev/null' \
+    "$work/image/installer/lib/verify.sh"
+run_one verify-single-read "$work" test_space_hw.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: gz-manifest-var$/,/# mutation-anchor: gz-manifest-var-end$/c\
+        _ml_h=${PF_PASS1_SHA:-}\
+        _ml_s=${PF_GZ_BYTES:-}' \
+    "$work/image/installer/lib/verify.sh"
+run_one gz-manifest-var "$work" test_gz_hash_skip.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: mkfs-inodes$/,/# mutation-anchor: mkfs-inodes-end$/c\
+    :' \
+    "$work/image/installer/lib/layout.sh"
+run_one mkfs-inodes "$work" test_mkfs_format.sh
+
+work=$(copy_tree)
+sed -i '/mutation-anchor: ui-arm-guard-log$/,/mutation-anchor: ui-arm-guard-log-end$/c\
+        /* arm guard log removed */' \
+    "$work/src/installer/ui_log.c"
+run_one ui-arm-guard-log "$work" test_ui_event_log.sh
+
+work=$(copy_tree)
+sed -i '/mutation-anchor: ui-locked-log$/,/mutation-anchor: ui-locked-log-end$/c\
+        /* locked click log removed */' \
+    "$work/src/installer/ui_log.c"
+run_one ui-locked-log "$work" test_ui_event_log.sh
+
+work=$(copy_tree)
+sed -i '/mutation-anchor: ui-log-path$/,/mutation-anchor: ui-log-path-end$/c\
+    path = "/dev/kmsg";\
+    (void)envname;' \
+    "$work/src/installer/ui_log.c"
+run_one ui-log-path "$work" test_ui_event_log.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: boot-log-append$/,/# mutation-anchor: boot-log-append-end$/c\
+    if ! cp "$_st_spool" "$_st_dest.tmp" 2>/dev/null; then\
+        return 1\
+    fi' \
+    "$work/image/installer/lib/trace.sh"
+run_one boot-log-append "$work" test_boot_log_append.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: boot-log-sep$/,/# mutation-anchor: boot-log-sep-end$/c\
+        : > "$_bp_sep"' \
+    "$work/image/installer/lib/trace.sh"
+run_one boot-log-sep "$work" test_boot_log_append.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: boot-log-counter$/,/# mutation-anchor: boot-log-counter-end$/c\
+        _bp_n=1' \
+    "$work/image/installer/lib/trace.sh"
+run_one boot-log-counter "$work" test_boot_log_append.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: boot-log-rotate$/,/# mutation-anchor: boot-log-rotate-end$/c\
+        :' \
+    "$work/image/installer/lib/trace.sh"
+run_one boot-log-rotate "$work" test_boot_log_append.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: boot-log-rotate-two$/,/# mutation-anchor: boot-log-rotate-two-end$/c\
+        cp "$_rdest.1" "$_rdest.2"' \
+    "$work/image/installer/lib/trace.sh"
+run_one boot-log-rotate-two "$work" test_boot_log_append.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: boot-log-rotate-none$/,/# mutation-anchor: boot-log-rotate-none-end$/c\
+        rm -f "$_rdest.1"' \
+    "$work/image/installer/lib/trace.sh"
+run_one boot-log-rotate-none "$work" test_boot_log_append.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: boot-log-cap$/,/# mutation-anchor: boot-log-cap-end$/c\
+pf_trace_over_cap() { return 1; }' \
+    "$work/image/installer/lib/trace.sh"
+run_one boot-log-cap "$work" test_boot_log_append.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: claim-this-boot$/,/# mutation-anchor: claim-this-boot-end$/c\
+    grep -q "step=firstboot-complete result=ok" "$PF_P4/pf-boot.log"' \
+    "$work/image/installer/lib/trace.sh"
+run_one claim-this-boot "$work" test_boot_log_append.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: extract-sys-end$/,/# mutation-anchor: extract-sys-end-end$/c\
+    :' \
+    "$work/image/installer/lib/extract.sh"
+run_one extract-sys-end "$work" test_extract_prefix.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: extract-nonzero$/,/# mutation-anchor: extract-nonzero-end$/c\
+    :' \
+    "$work/image/installer/lib/extract.sh"
+run_one extract-nonzero "$work" test_extract_prefix.sh
+
+work=$(copy_tree)
+sed -i '/mutation-anchor: ui-log-cap$/,/mutation-anchor: ui-log-cap-end$/c\
+    ;' \
+    "$work/src/installer/ui_log.c"
+run_one ui-log-cap "$work" test_ui_event_log.sh
+
+work=$(copy_tree)
+sed -i '/mutation-anchor: ui-log-ratelimit$/,/mutation-anchor: ui-log-ratelimit-end$/c\
+    ;' \
+    "$work/src/installer/ui_log.c"
+run_one ui-log-ratelimit "$work" test_ui_event_log.sh
+
+work=$(copy_tree)
+sed -i '/mutation-anchor: ui-log-fsync$/,/mutation-anchor: ui-log-fsync-end$/c\
+    if (fd >= 0) {\
+        fsync(fd);\
+    }' \
+    "$work/src/installer/ui_log.c"
+run_one ui-log-fsync "$work" test_ui_event_log.sh
+
+work=$(copy_tree)
+sed -i '/mutation-anchor: ui-log-nofollow$/,/mutation-anchor: ui-log-nofollow-end$/c\
+    extra = 0;\
+    need_reg = 0;' \
+    "$work/src/installer/ui_log.c"
+run_one ui-log-nofollow "$work" test_ui_event_log.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: emmc-write-tripwire$/,/# mutation-anchor: emmc-write-tripwire-end$/c\
+pf_emmc_write_tripwire_never() {\
+    dd if=/dev/zero of="$PF_EMMC_DEV"\
+}' \
+    "$work/image/installer/lib/common.sh"
+run_one emmc-write-tripwire "$work" test_emmc_write_tripwire.sh
 
 n=$(printf '%s\n' \
     test-refuse-block real-compatible emmc-ro-gate layout-preconditions \
@@ -869,6 +1064,18 @@ n=$(printf '%s\n' \
     draw-confirm-armed-not-reset drop-queued-input-empty \
     click-armed-not-reset \
     arm-guard-500 arm-guard-499 arm-guard-501 view-load-press-clear \
-    space-free-fallback debugfs-cpio pack-debugfs extract-work-img | wc -l | tr -d ' ')
+    space-free-fallback debugfs-cpio pack-debugfs extract-work-img \
+    extract-prefix-limit extract-prefix-size extract-prefix-space extract-raw-bytes \
+    progress-ready-first \
+    gz-mtime-check gz-size-check gz-bytes-validate gz-verify-fail \
+    gz-force-rehash gz-manifest-var verify-single-read \
+    mkfs-inodes \
+    ui-arm-guard-log ui-locked-log ui-log-path \
+    boot-log-append boot-log-sep boot-log-counter \
+    boot-log-rotate boot-log-rotate-two boot-log-rotate-none \
+    boot-log-cap claim-this-boot \
+    extract-sys-end extract-nonzero \
+    ui-log-cap ui-log-ratelimit ui-log-fsync ui-log-nofollow \
+    emmc-write-tripwire | wc -l | tr -d ' ')
 printf 'installer mutations: %s\n' "$n"
 exit "$survived"

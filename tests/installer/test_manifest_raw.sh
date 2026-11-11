@@ -98,7 +98,9 @@ canon() {
 
 assert_manifest() {
     canon "$1" "$2" "$WORK/expect.txt"
-    if ! cmp -s "$WORK/expect.txt" "$PF_P3/MANIFEST.txt"; then
+    # gz_hashed_mtime= is the #76 reuse hint; it is not part of what this test pins.
+    grep -v '^gz_hashed_mtime=' "$PF_P3/MANIFEST.txt" > "$WORK/man.cmp"
+    if ! cmp -s "$WORK/expect.txt" "$WORK/man.cmp"; then
         printf '%s\n' '--- expect ---' >&2
         cat "$WORK/expect.txt" >&2
         fail "$3"
@@ -116,7 +118,8 @@ assert_manifest() {
 assert_lines() {
     pf_manifest_lines "$1" "$2" > "$WORK/lines.out"
     canon "$3" "$4" "$WORK/expect.txt"
-    if ! cmp -s "$WORK/expect.txt" "$WORK/lines.out"; then
+    grep -v '^gz_hashed_mtime=' "$WORK/lines.out" > "$WORK/lines.cmp"
+    if ! cmp -s "$WORK/expect.txt" "$WORK/lines.cmp"; then
         printf '%s\n' '--- lines ---' >&2
         cat "$WORK/lines.out" >&2
         fail "$5"
@@ -167,7 +170,8 @@ clear_pass
 canon "$sha_a" "$bytes_a" "$PF_P3/MANIFEST.txt"
 cp "$PF_P3/MANIFEST.txt" "$WORK/kept.txt"
 pf_write_manifest
-if ! cmp -s "$WORK/kept.txt" "$PF_P3/MANIFEST.txt"; then
+grep -v '^gz_hashed_mtime=' "$PF_P3/MANIFEST.txt" > "$WORK/kept.cmp"
+if ! cmp -s "$WORK/kept.txt" "$WORK/kept.cmp"; then
     fail "valid pair was not kept byte for byte"
 fi
 assert_manifest "$sha_a" "$bytes_a" "valid pair"
