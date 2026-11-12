@@ -23,6 +23,7 @@
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static const char *k_update_dir = "/data/update";
@@ -332,9 +333,13 @@ int pf_update_clear_rollback(void) {
 }
 
 static int write_install_marker(void) {
-    char path[512];
+    char path[512], staged[512];
+    struct stat st;
     int fd, k;
-    k = snprintf(path, sizeof path, "%s/staged/INSTALL", g_update);
+    k = snprintf(staged, sizeof staged, "%s/staged", g_update);
+    if (k < 0 || (size_t)k >= sizeof staged) return -1;
+    if (lstat(staged, &st) != 0 || !S_ISDIR(st.st_mode)) return -1;
+    k = snprintf(path, sizeof path, "%s/INSTALL", staged);
     if (k < 0 || (size_t)k >= sizeof path) return -1;
     fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0644);
     if (fd < 0) return -1;

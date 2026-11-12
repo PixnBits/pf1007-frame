@@ -438,12 +438,17 @@ EOF
 )
 c_one issued-jump-cap src/update/manifest.c out/obj/test/src/update/manifest.o \
     src/update 'update,update' "$issued_jump_old" '    if (0) return PF_UPD_ISSUED;'
+ui_floor_new=$(cat << 'EOF'
+    /* mutation-anchor: ui-no-floor-write */
+    n = fmt_num(buf, sizeof buf, in->floor);
+    if (n < 0 || write_atomic(p->floor_dir, "update.floor", buf, (size_t)n) != 0) return -1;
+    n = fmt_num(buf, sizeof buf, in->bad_build);
+    if (n < 0 || write_atomic(p->floor_dir, "bad_build", buf, (size_t)n) != 0) return -1;
+EOF
+)
 c_one ui-no-floor-write src/update/state.c out/obj/test/src/update/state.o \
     src/update 'update,update' \
-    '    /* mutation-anchor: ui-no-floor-write */
-    if (0) {' \
-    '    /* mutation-anchor: ui-no-floor-write */
-    if (1) {'
+    '    /* mutation-anchor: ui-no-floor-write */' "$ui_floor_new"
 c_one keyset-corrupt-fails-closed src/update/pubkey.c out/obj/test/src/update/pubkey.o \
     src/update 'update,update' \
     '    if (any) {
@@ -461,7 +466,64 @@ c_one keyset-two-distinct src/update/pubkey.c out/obj/test/src/update/pubkey.o \
 sh_commit commit-ack-clears-notice \
     '        rm -f "$_notice" "$_ack"' '        :'
 
-printf '%s\n' '48 mutations'
+ack_bound_old=$(cat << 'EOF'
+    _sz=$(stat -c %s -- "$_ack" 2>/dev/null) || _sz=
+    case "$_sz" in
+        ''|*[!0-9]*)
+            rm -f "$_ack"
+            return 0
+            ;;
+    esac
+    if [ "$_sz" -gt 16 ]; then
+        rm -f "$_ack"
+        return 0
+    fi
+    _got=$(timeout 2 head -c 17 -- "$_ack" && printf .) || {
+        rm -f "$_ack"
+        return 0
+    }
+    _raw=${_got%.}
+    if [ "${#_raw}" -gt 16 ]; then
+        rm -f "$_ack"
+        return 0
+    fi
+    _raw=$(printf '%s' "$_raw" | tr -d '\r')
+EOF
+)
+ack_bound_new=$(cat << 'EOF'
+    _raw=$(tr -d '\r' < "$_ack")
+EOF
+)
+sh_commit ack-size-bound "$ack_bound_old" "$ack_bound_new"
+
+staged_old=$(cat << 'EOF'
+    /* mutation-anchor: staged-not-symlink */
+    {
+        struct stat staged_st;
+        if (lstat(cfg->staged_dir, &staged_st) == 0 && !S_ISDIR(staged_st.st_mode)) {
+            rc = PF_UPA_IO;
+            goto out;
+        }
+    }
+    /* mutation-anchor: staged-not-symlink-end */
+EOF
+)
+staged_new=$(cat << 'EOF'
+    /* mutation-anchor: staged-not-symlink */
+    /* mutation-anchor: staged-not-symlink-end */
+EOF
+)
+c_one staged-not-symlink tools/update/apply.c out/obj/test/tools/update/apply.o \
+    tools/update 'apply,apply' "$staged_old" "$staged_new"
+
+c_one nonreg-isreg src/update/state.c out/obj/test/src/update/state.o \
+    src/update 'update,update' \
+    '    /* mutation-anchor: nonreg-isreg */
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0) {' \
+    '    /* mutation-anchor: nonreg-isreg */
+    if (fstat(fd, &st) != 0 || st.st_size < 0) {'
+
+printf '%s\n' '51 mutations'
 if [ "$survived" -ne 0 ]; then
     exit 1
 fi

@@ -236,13 +236,18 @@ pf_update_clear_ack() {
 }
 
 # Matching regular canonical ack dismisses the floor notice. A symlink
-# or FIFO ack is ignored. A stale or mismatching regular ack is removed.
+# or FIFO ack is ignored (test -f is false for a FIFO, and the FIFO is
+# never opened for reading). A stale, mismatching, oversized, or
+# non-canonical regular ack is removed. Size is checked before the
+# read (at most 16 bytes) and the read itself is timeout 2 head -c 17.
 pf_update_consume_ack() {
     _notice=$NOTICE_DIR/rollback_notice
     _ack=$UPDATE_DIR/rollback_ack
     _nv=
     _av=
     _raw=
+    _sz=
+    _got=
     if [ -L "$NOTICE_DIR" ] || [ -L "$UPDATE_DIR" ]; then
         return 0
     fi
@@ -262,7 +267,29 @@ pf_update_consume_ack() {
     if [ ! -f "$_ack" ]; then
         return 0
     fi
-    _raw=$(tr -d '\r' < "$_ack")
+    # mutation-anchor: ack-size-bound
+    _sz=$(stat -c %s -- "$_ack" 2>/dev/null) || _sz=
+    case "$_sz" in
+        ''|*[!0-9]*)
+            rm -f "$_ack"
+            return 0
+            ;;
+    esac
+    if [ "$_sz" -gt 16 ]; then
+        rm -f "$_ack"
+        return 0
+    fi
+    _got=$(timeout 2 head -c 17 -- "$_ack" && printf .) || {
+        rm -f "$_ack"
+        return 0
+    }
+    _raw=${_got%.}
+    if [ "${#_raw}" -gt 16 ]; then
+        rm -f "$_ack"
+        return 0
+    fi
+    _raw=$(printf '%s' "$_raw" | tr -d '\r')
+    # mutation-anchor: ack-size-bound-end
     if ! _av=$(pf_update_canon "$_raw"); then
         rm -f "$_ack"
         return 0

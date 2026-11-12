@@ -122,8 +122,10 @@ static void wipe_dir_names(const char *dir) {
         "READY",
         NULL
     };
+    struct stat st;
     int i;
     if (!dir) return;
+    if (lstat(dir, &st) != 0 || !S_ISDIR(st.st_mode)) return;
     for (i = 0; names[i]; i++) unlink_name(dir, names[i]);
 }
 

@@ -1733,6 +1733,30 @@ static void test_nonreg_open(void) {
     CHECK(pf_upd_state_load(&paths, &got) != 0);
     disarm_hang();
     unlink(path);
+    {
+        char dpath[512];
+        int missing = 0, fd;
+        CHECK(join2(dpath, sizeof dpath, root, "as-dir") == 0);
+        CHECK(mkdir(dpath, 0755) == 0);
+        fd = pf_upd_open_reg(dpath, &missing);
+        if (fd >= 0) {
+            fprintf(stderr, "FAIL nonreg-isreg\n");
+            close(fd);
+        }
+        CHECK(fd < 0 && missing == 0);
+    }
+    {
+        struct stat st;
+        int missing = 0, fd;
+        if (lstat("/dev/null", &st) == 0 && S_ISCHR(st.st_mode)) {
+            fd = pf_upd_open_reg("/dev/null", &missing);
+            if (fd >= 0) {
+                fprintf(stderr, "FAIL nonreg-isreg\n");
+                close(fd);
+            }
+            CHECK(fd < 0 && missing == 0);
+        }
+    }
 }
 
 void test_update(int *n, int *fail) {

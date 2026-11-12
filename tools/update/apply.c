@@ -200,7 +200,9 @@ static void wipe_staged(const char *staged) {
         "update-keyset.txt", "update-keyset.sig",
         "zImage", "sun8i-a33-pf1007-emmc.dtb", "uInitrd", NULL
     };
+    struct stat st;
     int dfd, i;
+    if (lstat(staged, &st) != 0 || !S_ISDIR(st.st_mode)) return;
     dfd = open(staged, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (dfd < 0) return;
     for (i = 0; names[i]; i++) unlinkat(dfd, names[i], 0);
@@ -442,6 +444,15 @@ int pf_upd_apply(const pf_upd_apply_cfg *cfg) {
         rc = PF_UPA_KILLED;
         goto out;
     }
+    /* mutation-anchor: staged-not-symlink */
+    {
+        struct stat staged_st;
+        if (lstat(cfg->staged_dir, &staged_st) == 0 && !S_ISDIR(staged_st.st_mode)) {
+            rc = PF_UPA_IO;
+            goto out;
+        }
+    }
+    /* mutation-anchor: staged-not-symlink-end */
     if (join2(install, sizeof install, cfg->staged_dir, "INSTALL") != 0 ||
         join2(ready, sizeof ready, cfg->staged_dir, "READY") != 0) {
         rc = PF_UPA_IO;

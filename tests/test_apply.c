@@ -1276,6 +1276,59 @@ static void test_apply_nonreg(const char *root, mbedtls_pk_context *sk, const ch
     CHECK(tree_hash(w.p1, NULL, after) == 0 && memcmp(full, after, 32) == 0);
 }
 
+static int drop_staged_names(const char *dir) {
+    static const char *names[] = {
+        "zImage", "sun8i-a33-pf1007-emmc.dtb", "uInitrd", "READY", "INSTALL",
+        "update-manifest.txt", "update-manifest.sig", "update-keyset.txt",
+        "update-keyset.sig", NULL
+    };
+    char path[512];
+    int i;
+    for (i = 0; names[i]; i++) {
+        if (join2(path, sizeof path, dir, names[i]) != 0) return -1;
+        unlink(path);
+    }
+    return rmdir(dir) == 0 ? 0 : -1;
+}
+
+static void test_staged_not_symlink(const char *root, mbedtls_pk_context *sk, const char *pem) {
+    struct world w;
+    pf_upd_apply_cfg cfg;
+    char real[512], path[512];
+    unsigned char full[32], after[32], env0[128];
+    size_t en = 0;
+    int rc;
+
+    CHECK(setup_world(&w, root, "staged-symlink", 'a', sk, 7, 1) == 0);
+    CHECK(join2(real, sizeof real, w.base, "staged-real") == 0);
+    CHECK(rename(w.staged, real) == 0);
+    CHECK(symlink(real, w.staged) == 0);
+    CHECK(tree_hash(w.p1, NULL, full) == 0);
+    CHECK(read_file(w.env.path, env0, sizeof env0, &en) == 0);
+    fill_cfg(&cfg, &w, pem, 1);
+    rc = pf_upd_apply(&cfg);
+    if (rc != PF_UPA_IO && rc != PF_UPA_VERIFY) fprintf(stderr, "FAIL staged-not-symlink\n");
+    CHECK(rc == PF_UPA_IO || rc == PF_UPA_VERIFY);
+    CHECK(tree_hash(w.p1, NULL, after) == 0 && memcmp(full, after, 32) == 0);
+    CHECK(env_unchanged(&w, env0, en));
+    CHECK(w.env.flips == 0);
+
+    CHECK(setup_world(&w, root, "staged-file", 'a', sk, 7, 1) == 0);
+    CHECK(drop_staged_names(w.staged) == 0);
+    CHECK(write_file(w.staged, "not-a-dir\n", 10) == 0);
+    CHECK(tree_hash(w.p1, NULL, full) == 0);
+    CHECK(read_file(w.env.path, env0, sizeof env0, &en) == 0);
+    fill_cfg(&cfg, &w, pem, 1);
+    rc = pf_upd_apply(&cfg);
+    if (rc != PF_UPA_IO && rc != PF_UPA_VERIFY) fprintf(stderr, "FAIL staged-not-symlink\n");
+    CHECK(rc == PF_UPA_IO || rc == PF_UPA_VERIFY);
+    CHECK(tree_hash(w.p1, NULL, after) == 0 && memcmp(full, after, 32) == 0);
+    CHECK(env_unchanged(&w, env0, en));
+    CHECK(w.env.flips == 0);
+    CHECK(join2(path, sizeof path, w.p1, "slot-b/zImage") == 0);
+    CHECK(file_is(path, "target-old-z", strlen("target-old-z")));
+}
+
 void test_apply(int *n, int *fail) {
     char root[384], pem[512], pem2[512], place[512];
     mbedtls_pk_context sk, sk2;
@@ -1308,6 +1361,7 @@ void test_apply(int *n, int *fail) {
     test_attempts_keyed(root, &sk, pem);
     test_apply_symlinks(root, &sk, pem);
     test_apply_nonreg(root, &sk, pem);
+    test_staged_not_symlink(root, &sk, pem);
 out:
     if (have1) mbedtls_pk_free(&sk);
     if (have2) mbedtls_pk_free(&sk2);

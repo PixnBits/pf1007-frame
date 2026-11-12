@@ -762,15 +762,78 @@ ready_world "$d"
 printf '%s\n' 12 > "$d/floor/rollback_notice"
 mkfifo "$d/update/rollback_ack"
 printf '%s\n' "pf_slot=a" > "$d/cmdline"
-PF_POLL=1 PF_GIVE=0 run_copy "$d"
+if ! PF_POLL=1 PF_GIVE=0 run_copy "$d" timeout 5; then
+    echo "FAIL ack-size-bound FIFO ack hung" >&2
+    exit 1
+fi
 if [ "$(cat "$d/floor/rollback_notice")" != 12 ]; then
-    echo "FIFO ack cleared the notice" >&2
+    echo "FAIL ack-size-bound FIFO ack cleared the notice" >&2
     exit 1
 fi
 if [ ! -p "$d/update/rollback_ack" ]; then
-    echo "FIFO ack was removed" >&2
+    echo "FAIL ack-size-bound FIFO ack was removed" >&2
     exit 1
 fi
 rm -f "$d/update/rollback_ack"
+
+write_padded_ack() {
+    python3 - "$1" "$2" "$3" << 'PY'
+import sys
+path, prefix, n = sys.argv[1], sys.argv[2].encode("ascii"), int(sys.argv[3])
+if n < len(prefix):
+    raise SystemExit("padded ack is shorter than the prefix")
+open(path, "wb").write(prefix + b"\n" * (n - len(prefix)))
+PY
+}
+
+# 16-byte matching canonical ack is still accepted.
+d=$T/ack-16
+ready_world "$d"
+printf '%s\n' 12 > "$d/floor/rollback_notice"
+write_padded_ack "$d/update/rollback_ack" 12 16
+printf '%s\n' "pf_slot=a" > "$d/cmdline"
+PF_POLL=1 PF_GIVE=0 run_copy "$d"
+if [ -e "$d/floor/rollback_notice" ] || [ -e "$d/update/rollback_ack" ]; then
+    echo "FAIL ack-size-bound 16-byte canonical ack was refused" >&2
+    exit 1
+fi
+
+# 17-byte matching-looking ack is stale; notice stays and the ack is not consumed.
+d=$T/ack-17
+ready_world "$d"
+printf '%s\n' 12 > "$d/floor/rollback_notice"
+write_padded_ack "$d/update/rollback_ack" 12 17
+printf '%s\n' "pf_slot=a" > "$d/cmdline"
+if ! PF_POLL=1 PF_GIVE=0 run_copy "$d" timeout 5; then
+    echo "FAIL ack-size-bound 17-byte ack hung" >&2
+    exit 1
+fi
+if [ "$(cat "$d/floor/rollback_notice")" != 12 ]; then
+    echo "FAIL ack-size-bound" >&2
+    exit 1
+fi
+if [ -e "$d/update/rollback_ack" ]; then
+    echo "FAIL ack-size-bound 17-byte ack was kept" >&2
+    exit 1
+fi
+
+# 1 MiB matching-looking ack is stale; notice stays.
+d=$T/ack-1m
+ready_world "$d"
+printf '%s\n' 12 > "$d/floor/rollback_notice"
+write_padded_ack "$d/update/rollback_ack" 12 1048576
+printf '%s\n' "pf_slot=a" > "$d/cmdline"
+if ! PF_POLL=1 PF_GIVE=0 run_copy "$d" timeout 5; then
+    echo "FAIL ack-size-bound 1 MiB ack hung" >&2
+    exit 1
+fi
+if [ "$(cat "$d/floor/rollback_notice")" != 12 ]; then
+    echo "FAIL ack-size-bound" >&2
+    exit 1
+fi
+if [ -e "$d/update/rollback_ack" ]; then
+    echo "FAIL ack-size-bound 1 MiB ack was kept" >&2
+    exit 1
+fi
 
 echo "update-commit ok"

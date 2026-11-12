@@ -53,10 +53,12 @@ int pf_upd_open_reg(const char *path, int *missing) {
         if (missing && errno == ENOENT) *missing = 1;
         return -1;
     }
+    /* mutation-anchor: nonreg-isreg */
     if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0) {
         close(fd);
         return -1;
     }
+    /* mutation-anchor: nonreg-isreg-end */
     fl = fcntl(fd, F_GETFL);
     if (fl < 0 || fcntl(fd, F_SETFL, fl & ~O_NONBLOCK) != 0) {
         close(fd);
@@ -347,7 +349,9 @@ int pf_upd_state_load(const pf_upd_state_paths *p, pf_upd_state *out) {
     if (load_build(p->build_file, &tmp.running_build) != 0) return -1;
     {
         char staged[PF_UPD_PATH_MAX];
+        struct stat stg;
         if (join2(staged, sizeof staged, p->update_dir, "staged") != 0) return -1;
+        if (lstat(staged, &stg) == 0 && !S_ISDIR(stg.st_mode)) return -1;
         if (join2(path, sizeof path, staged, "READY") != 0) return -1;
         if (load_marker(path, &present, 64) != 0) return -1;
         tmp.staged_ready = present;
@@ -515,12 +519,6 @@ int pf_upd_state_save(const pf_upd_state_paths *p, const pf_upd_state *in) {
         return -1;
     }
     /* mutation-anchor: ui-no-floor-write */
-    if (0) {
-        n = fmt_num(buf, sizeof buf, in->floor);
-        if (n < 0 || write_atomic(p->floor_dir, "update.floor", buf, (size_t)n) != 0) return -1;
-        n = fmt_num(buf, sizeof buf, in->bad_build);
-        if (n < 0 || write_atomic(p->floor_dir, "bad_build", buf, (size_t)n) != 0) return -1;
-    }
     /* mutation-anchor: ui-no-floor-write-end */
     if (in->rejected_hex[0]) {
         char hex[66];
