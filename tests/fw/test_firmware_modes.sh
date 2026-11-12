@@ -231,14 +231,38 @@ if grep -q '^PF_FIRMWARE=' "$work/release/p1/BUILDINFO"; then
     exit 1
 fi
 lines=$(wc -l < "$work/release/p1/BUILDINFO" | tr -d ' ')
-if [ "$lines" != 5 ]; then
+if [ "$lines" != 6 ]; then
     echo "release BUILDINFO has $lines lines" >&2
+    exit 1
+fi
+if ! grep -q '^PF_BUILD_NUM=0$' "$work/release/p1/BUILDINFO"; then
+    echo "release BUILDINFO missing PF_BUILD_NUM=0" >&2
     exit 1
 fi
 if ! grep -q '/usr/bin/fwtool' "$work/release/initramfs/list.txt"; then
     echo "release list.txt missing fwtool" >&2
     exit 1
 fi
+for _upd in /usr/sbin/pf1007-apply /usr/sbin/fw_printenv /usr/sbin/fw_setenv \
+    /etc/fw_env.config /usr/share/pf1007/update-pub.pem \
+    /usr/share/pfboot/boot-emmc.cmd /usr/lib/pf1007/pf-update-commit.sh
+do
+    if ! grep -q "$_upd" "$work/release/initramfs/list.txt"; then
+        echo "release list.txt missing $_upd" >&2
+        exit 1
+    fi
+done
+if grep -q '/run/pf-p1' "$work/release/initramfs/list.txt"; then
+    echo "release list.txt contains /run/pf-p1" >&2
+    exit 1
+fi
+if env -u PF_FIRMWARE_DIR PF_BUILD_NUM=01 PF_NO_FIRMWARE=1 PF_DEV_CONSOLE=0 \
+    PF_GEN_OUT="$work/badnum" "$ROOT/image/initramfs/gen.sh" \
+    >"$work/badnum.out" 2>"$work/badnum.err"; then
+    echo "PF_BUILD_NUM=01 was accepted" >&2
+    exit 1
+fi
+grep -q 'PF_BUILD_NUM must be a decimal integer' "$work/badnum.err"
 
 rm -f "$abs/fw_patch_8800dc_u02h.bin"
 if env -u PF_NO_FIRMWARE -u PF_DEV_CONSOLE PF_FIRMWARE_DIR="$abs" \

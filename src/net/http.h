@@ -28,7 +28,18 @@
    put back and the move stays spent. A move that finishes sticks for
    later requests on that handle. A refused hop is not dialed. A 1xx
    status is not the final response. Set-Cookie is parsed only for the
-   name sharing_sid. */
+   name sharing_sid. get_hosts NULL keeps that GET rule, and
+   max_get_redirects is ignored. When get_hosts is set, a GET may follow
+   a redirect onto another host only if the name is on that list. The
+   match is exact: ASCII case and one trailing dot are the same host,
+   and there is no wildcard. The target must be an LDH hostname, https,
+   with no userinfo, and the handle's port. At most two host changes are
+   followed in one request, and a request never returns to a host it
+   already left. A miss returns PF_HTTP_REDIRECT before any dial. The
+   list pointer must stay valid until pf_https_close. With the list set,
+   at most four redirects are followed. max_get_redirects of 1..4 lowers
+   that cap. 0 and any value above 4 mean four. The list does not change
+   non-GET redirects. */
 
 enum {
     PF_HTTP_OK = 0,
@@ -66,6 +77,14 @@ typedef struct {
        pointer must stay valid until pf_https_close. */
     int (*redirect_host_ok)(const char *host, void *ctx);
     void *redirect_ctx;
+    /* NULL: GET stays on the open host (at most three same-host
+       redirects). Non-NULL: NULL-terminated exact-match hostnames a GET
+       may move to. See the comment above. The pointer must stay valid
+       until pf_https_close. */
+    const char *const *get_hosts;
+    /* Used only when get_hosts is set. 0 means four redirects. 1..4
+       lowers the cap. Above 4 is four. Ignored when get_hosts is NULL. */
+    int max_get_redirects;
 } pf_https_cfg;
 
 typedef struct {

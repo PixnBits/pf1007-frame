@@ -4,7 +4,16 @@
 stub_list_sources() {
     _sl_root=$1
     _sl_image=$2
-    _sl_frame=${3:-$_sl_root/out/frame}
+    # Callers that omit the frame directory get a private temp tree.
+    # The default must not be the repository out/frame.
+    if [ -n "${3:-}" ]; then
+        _sl_frame=$3
+    else
+        _sl_frame=$(mktemp -d "${TMPDIR:-/tmp}/frame-list.XXXXXX")
+        # gen.sh resolves @FRAME@ from this, so the stubs are found there.
+        PF_FRAME_DIR=$_sl_frame
+        export PF_FRAME_DIR
+    fi
     mkdir -p "$_sl_image" "$_sl_frame"
     while read -r _sl_kind _sl_tgt _sl_src _sl_rest; do
         case "$_sl_kind" in

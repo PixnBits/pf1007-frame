@@ -22,6 +22,9 @@ if ! image_cpio_forbidden_lines image/initramfs/list.txt.in; then
     echo "firmware path in cpio template" >&2
     exit 1
 fi
+if ! image_assert_update_cpio_list image/initramfs/list.txt.in; then
+    exit 1
+fi
 # A later commit must not reuse a zImage, U-Boot, or BusyBox from an older time.
 suffix_fn=$(sed -n '/^image_stamp_suffix()/,/^}/p' image/common.sh)
 if [ -z "$suffix_fn" ]; then
@@ -34,7 +37,7 @@ for key in SOURCE_DATE_EPOCH KBUILD_BUILD_TIMESTAMP PF_BUILD_SHA; do
         exit 1
     fi
 done
-for script in image/kbuild.sh image/ubuild.sh image/userspace.sh image/wifi-modules.sh; do
+for script in image/kbuild.sh image/ubuild.sh image/userspace.sh image/wifi-modules.sh image/envtools.sh; do
     if ! grep -q 'image_stamp_suffix' "$script"; then
         echo "$script does not use image_stamp_suffix" >&2
         exit 1

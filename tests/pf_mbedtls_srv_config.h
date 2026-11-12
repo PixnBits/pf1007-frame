@@ -11,4 +11,9 @@
 
 #define MBEDTLS_SSL_SRV_C
 
+/* Host tests generate a throwaway P-256 key and write PEM and DER.
+   The frame config parses and verifies only. */
+#define MBEDTLS_PK_WRITE_C
+#define MBEDTLS_PEM_WRITE_C
+
 #endif

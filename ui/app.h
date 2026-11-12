@@ -29,6 +29,8 @@ void pf_app_harden(void);
 void pf_app_wipe_secrets(void);
 /* action: 1 short press, 2 long press (SPEC §13.1). */
 void pf_app_power(int action);
+/* Monotonic milliseconds since the last touch or key. 0 until one is seen. */
+int64_t pf_app_ms_since_input(void);
 /* Show one layout by its design name. Unknown names are ignored. */
 void pf_app_jump(const char *id);
 /* Soonest app deadline in ms. UINT32_MAX means none. 0 means due. */

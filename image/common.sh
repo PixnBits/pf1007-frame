@@ -125,6 +125,41 @@ else
 fi
 export PF_BUILD_SHA
 
+# Decimal build stamped into /etc/pf1007-build. 0 means unnumbered: updates refuse.
+if [ -n "${PF_BUILD_NUM:-}" ]; then
+    :
+else
+    PF_BUILD_NUM=0
+fi
+case "$PF_BUILD_NUM" in
+    ""|*[!0-9]*)
+        echo "PF_BUILD_NUM must be a decimal integer" >&2
+        exit 1
+        ;;
+esac
+case "$PF_BUILD_NUM" in
+    0*)
+        if [ "$PF_BUILD_NUM" != 0 ]; then
+            echo "PF_BUILD_NUM must be a decimal integer" >&2
+            exit 1
+        fi
+        ;;
+esac
+_pf_build_len=${#PF_BUILD_NUM}
+if [ "$_pf_build_len" -gt 10 ]; then
+    echo "PF_BUILD_NUM must be a decimal integer" >&2
+    exit 1
+fi
+if [ "$_pf_build_len" -eq 10 ]; then
+    _pf_build_first=$(printf '%s\n%s\n' "$PF_BUILD_NUM" 4294967295 | LC_ALL=C sort | head -n 1)
+    if [ "$_pf_build_first" != "$PF_BUILD_NUM" ]; then
+        echo "PF_BUILD_NUM must be a decimal integer" >&2
+        exit 1
+    fi
+fi
+unset _pf_build_len _pf_build_first
+export PF_BUILD_NUM
+
 PF_SRC_CACHE=${PF_SRC_CACHE:-$ROOT/out/src-cache}
 # Release files stay in out/image. A dev-console build uses a sibling directory
 # so its init, uInitrd, and SD image cannot replace the release artifacts.
@@ -355,6 +390,7 @@ image_docker() {
     docker run --rm --network none -u "$(id -u):$(id -g)" \
         -e SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" \
         -e PF_BUILD_SHA="$PF_BUILD_SHA" \
+        -e PF_BUILD_NUM="$PF_BUILD_NUM" \
         -e PF_NO_FIRMWARE="$PF_NO_FIRMWARE" \
         -e PF_DEV_CONSOLE="$PF_DEV_CONSOLE" \
         -e PF_DEV_CONSOLE_CONFIRM="${PF_DEV_CONSOLE_CONFIRM:-}" \

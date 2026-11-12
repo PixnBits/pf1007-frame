@@ -176,7 +176,7 @@ sh -n "$OUT/initramfs/init"
 list_work=$(mktemp)
 sed -e "s|@IMAGE@/initramfs/|${GEN_REL}/initramfs/|g" \
     -e "s|@IMAGE@|${BIN_REL}|g" \
-    -e "s|@FRAME@|out/frame|g" \
+    -e "s|@FRAME@|${PF_FRAME_DIR:-out/frame}|g" \
     "$ROOT/image/initramfs/list.txt.in" > "$list_work"
 if [ "$PF_DEV_CONSOLE" = 1 ]; then
     echo '# dev console ttyGS0 getty' >> "$list_work"
@@ -186,6 +186,9 @@ rm -f "$list_work"
 # mutation-anchor: gen-cpio-check
 if ! image_cpio_forbidden_lines "$OUT/initramfs/list.txt"; then
     echo "firmware path in cpio list" >&2
+    exit 1
+fi
+if ! image_assert_update_cpio_list "$OUT/initramfs/list.txt"; then
     exit 1
 fi
 # mutation-anchor: gen-cpio-check-end
@@ -198,6 +201,7 @@ if [ -n "${PF_FIRMWARE_DIR:-}" ]; then
 PF_NO_FIRMWARE=0
 PF_DEV_CONSOLE=$PF_DEV_CONSOLE
 PF_BUILD_SHA=$PF_BUILD_SHA
+PF_BUILD_NUM=$PF_BUILD_NUM
 SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH
 PF_FIRMWARE=dev-supplied
 PF_EMMC_TARGET=$PF_EMMC_TARGET
@@ -207,6 +211,7 @@ else
 PF_NO_FIRMWARE=$PF_NO_FIRMWARE
 PF_DEV_CONSOLE=$PF_DEV_CONSOLE
 PF_BUILD_SHA=$PF_BUILD_SHA
+PF_BUILD_NUM=$PF_BUILD_NUM
 SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH
 PF_EMMC_TARGET=$PF_EMMC_TARGET
 EOF

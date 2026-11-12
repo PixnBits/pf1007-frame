@@ -72,6 +72,9 @@ trap pack_cleanup EXIT
 image_docker mkimage -A arm -O linux -T script -C none -n pf1007-sd \
     -d image/boot/boot.cmd "$PF_GEN_REL/p1/boot.scr"
 pf_populate_chmod 0644 "$OUT/p1/boot.scr"
+image_docker mkimage -A arm -O linux -T script -C none -n pf1007-emmc \
+    -d image/boot/boot-emmc.cmd out/image/boot-emmc.scr
+chmod 0644 out/image/boot-emmc.scr
 cp -f "$BIN/zImage" "$OUT/p1/zImage"
 # The boot partition stores the kernel image executable.
 pf_populate_chmod 0755 "$OUT/p1/zImage"

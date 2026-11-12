@@ -810,6 +810,99 @@ out:
     return rc;
 }
 
+static int host_on_list(const char *const *list, const char *host) {
+    size_t i;
+    if (!list || !host) return 0;
+    for (i = 0; list[i]; i++) {
+        if (host_same(list[i], host)) return 1;
+    }
+    return 0;
+}
+
+/* ldh_hostname rejects a trailing dot. One trailing dot is stripped
+   first. Two trailing dots stay a refusal. */
+static int ldh_host_token(const char *host) {
+    char tmp[256];
+    size_t n;
+    if (!host || !host[0]) return 0;
+    n = strlen(host);
+    if (n >= sizeof tmp) return 0;
+    memcpy(tmp, host, n + 1);
+    if (tmp[n - 1] == '.') {
+        tmp[--n] = 0;
+        if (n == 0 || tmp[n - 1] == '.') return 0;
+    }
+    return ldh_hostname(tmp);
+}
+
+static int already_left(char left[][256], int nleft, const char *host) {
+    int i;
+    for (i = 0; i < nleft; i++) {
+        if (host_same(left[i], host)) return 1;
+    }
+    return 0;
+}
+
+/* GET allowlist follow. Does not touch cross_moves. On success the path
+   is updated and, for a host change, the connection is closed. */
+static int get_allow_follow(pf_https *c, const pf_http_req *req, int hop, int follow_cap,
+                            char left[][256], int *nleft, int *get_moves, char *path, size_t path_n,
+                            const char *location, int port, int *moved) {
+    char nhost[256];
+    const char *pathpart = NULL;
+    int nport = 0, kind, cross = 0, prc = 0;
+    nhost[0] = 0;
+    if (hop >= follow_cap) {
+        pf_logf("http redirect cap");
+        return PF_HTTP_REDIRECT;
+    }
+    kind = split_location(location, nhost, sizeof nhost, &nport, &pathpart);
+    if (kind < 0 || (kind == 1 && nport != port)) {
+        pf_logf("http redirect refused");
+        prc = PF_HTTP_REDIRECT;
+    } else if (kind == 1 && !host_same(nhost, c->host)) {
+        if (!ldh_host_token(nhost) || *get_moves >= 2 || already_left(left, *nleft, nhost) ||
+            strlen(nhost) + 1 > sizeof c->host) {
+            pf_logf("http redirect refused");
+            prc = PF_HTTP_REDIRECT;
+        } else {
+            /* mutation-anchor: redirect-allowlist */
+            if (!host_on_list(c->cfg.get_hosts, nhost)) {
+                pf_logf("http redirect refused");
+                prc = PF_HTTP_REDIRECT;
+            }
+            /* mutation-anchor: redirect-allowlist-end */
+            if (!prc) cross = 1;
+        }
+    }
+    if (!prc && copy_loc_path(pathpart, path, path_n) != 0) {
+        pf_logf("http redirect refused");
+        prc = PF_HTTP_REDIRECT;
+    }
+    if (prc) {
+        pf_wipe(nhost, sizeof nhost);
+        return prc;
+    }
+    if (cross) {
+        if (*nleft < 2) {
+            size_t hn = strlen(c->host);
+            memcpy(left[*nleft], c->host, hn + 1);
+            (*nleft)++;
+        }
+        close_conn(c);
+        pf_wipe(c->host, sizeof c->host);
+        memcpy(c->host, nhost, strlen(nhost) + 1);
+        (*get_moves)++;
+        *moved = 1;
+    }
+    pf_wipe(nhost, sizeof nhost);
+    if (req->out_file) {
+        rewind(req->out_file);
+        if (ftruncate(fileno(req->out_file), 0) != 0) return PF_HTTP_IO;
+    }
+    return PF_HTTP_OK;
+}
+
 /* Close first. A failed move puts the handle back on the open host and
    leaves cross_moves spent. A failure that did not move only closes. */
 static int fail_request(pf_https *c, int moved, int rc) {
@@ -824,7 +917,9 @@ static int fail_request(pf_https *c, int moved, int rc) {
 int pf_https_request(pf_https *c, const pf_http_req *req, pf_http_resp *resp) {
     char path[1024];
     char location[1024];
-    int hop, port, moved = 0;
+    char left_host[2][256];
+    int hop, port, moved = 0, nleft = 0, get_moves = 0;
+    int follow_cap = 4, hop_lim = 4;
     if (!c || !req || !resp || !req->method || !req->path || req->path[0] != '/') return PF_HTTP_PROTO;
     memset(resp, 0, sizeof *resp);
     if (!pf_clock_ready()) return PF_HTTP_CLOCK;
@@ -832,7 +927,14 @@ int pf_https_request(pf_https *c, const pf_http_req *req, pf_http_resp *resp) {
     snprintf(path, sizeof path, "%s", req->path);
     port = c->cfg.port > 0 ? c->cfg.port : 443;
     c->total_end = pf_mono_ms() + (c->cfg.total_ms > 0 ? c->cfg.total_ms : 60000);
-    for (hop = 0; hop < 4; hop++) {
+    /* Zero get_hosts keeps hop_lim at 4, which is the old three-follow cap. */
+    if (c->cfg.get_hosts) {
+        if (c->cfg.max_get_redirects >= 1 && c->cfg.max_get_redirects <= 4)
+            follow_cap = c->cfg.max_get_redirects;
+        hop_lim = follow_cap + 1;
+    }
+    memset(left_host, 0, sizeof left_host);
+    for (hop = 0; hop < hop_lim; hop++) {
         pf_http_req one = *req;
         int close_after = 0;
         int r;
@@ -900,6 +1002,13 @@ int pf_https_request(pf_https *c, const pf_http_req *req, pf_http_resp *resp) {
                 if (ftruncate(fileno(req->out_file), 0) != 0)
                     return fail_request(c, moved, PF_HTTP_IO);
             }
+            continue;
+        }
+        if (c->cfg.get_hosts) {
+            int gr = get_allow_follow(c, req, hop, follow_cap, left_host, &nleft, &get_moves, path,
+                                      sizeof path, location, port, &moved);
+            if (gr != PF_HTTP_OK) return fail_request(c, moved, gr);
+            resp->body_len = 0;
             continue;
         }
         if (hop == 3) {

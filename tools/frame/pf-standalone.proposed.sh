@@ -1,6 +1,6 @@
 #!/bin/sh
 # PF1007 standalone boot (pf_standalone), early device build: F1-F12 + Coder constraints 1-4 (docs/pf1007_early_build.md,
-# docs/INIT-HOOKS-TODO.md). Root only. Never touches the eMMC (it is disabled in the DTB; nothing here opens mmc2).
+# docs/INIT-HOOKS-TODO.md). Root only. The eMMC is opened only by pf_update_boot, and only when the cmdline has pf_slot=.
 exec > /tmp/sd.log 2>&1; up() { cut -d' ' -f1 /proc/uptime; }; echo "sd start t=$(up)"
 U=pf1007; UID_=1007
 for g in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do echo performance > $g; done
@@ -26,6 +26,57 @@ chown root:root / /var /var/lib /data /data/var /data/var/lib; chmod go-w / /var
 chown root:$U /data/var/lib/pf1007; chmod 0750 /data/var/lib/pf1007; chown root:root /data/log; chmod 755 /data/log
 mount --bind /data/config /config; [ -L /var/lib/pf1007 ] && rm -f /var/lib/pf1007; mkdir -p /var/lib/pf1007; mount --bind /data/var/lib/pf1007 /var/lib/pf1007
 echo "config=/config ($(stat -c '%U %a' /config)) secrets=$(stat -c '%U %a' /config/secrets) varlib=$(stat -c '%U:%G %a' /var/lib/pf1007)"
+# PF_UPDATE_GLUE_BEGIN
+# eMMC slot apply. No pf_slot means an SD boot: do not mount, apply, or commit.
+pf_update_boot() {
+  pfub_cl=$(cat /proc/cmdline 2>/dev/null || true)
+  pfub_slot=
+  for pfub_w in $pfub_cl; do
+    case $pfub_w in
+      pf_slot=*) pfub_slot=${pfub_w#pf_slot=} ;;
+    esac
+  done
+  if [ -z "$pfub_slot" ]; then
+    return 0
+  fi
+  echo "update slot=$pfub_slot"
+  mkdir -p /data/update
+  chown $U:$U /data/update
+  chmod 0700 /data/update
+  rm -rf /data/update/tmp
+  mkdir -p /data/update/tmp
+  chown $U:$U /data/update/tmp
+  chmod 0700 /data/update/tmp
+  if [ -f /data/update/staged/INSTALL ] && [ ! -L /data/update/staged/INSTALL ]; then
+    pfub_em=
+    for pfub_b in /sys/block/mmcblk*; do
+      [ -e $pfub_b/device/type ] || continue
+      case "$(readlink -f $pfub_b/device)" in
+        *1c11000.mmc*)
+          if [ "$(cat $pfub_b/device/type)" = MMC ]; then
+            pfub_em=${pfub_b##*/}
+          fi
+          ;;
+      esac
+    done
+    if [ -n "$pfub_em" ]; then
+      mkdir -p /run/pf-p1
+      if mount -t ext4 -o rw,nosuid,nodev,noexec /dev/${pfub_em}p1 /run/pf-p1; then
+        # 120s is well above a healthy apply and bounds a hang on a
+        # non-regular file in /data/update. timeout is a busybox applet.
+        if timeout 120 /usr/sbin/pf1007-apply; then
+          umount /run/pf-p1
+          sync; reboot -f
+        else
+          umount /run/pf-p1
+        fi
+      fi
+    fi
+  fi
+  /usr/lib/pf1007/pf-update-commit.sh &
+}
+# PF_UPDATE_GLUE_END
+pf_update_boot
 # F10: entropy. Kernel CRNG (jitter) plus a persistent seed on /data (root 0600), refreshed each boot.
 SEED=/data/var/lib/random-seed; [ -f $SEED ] && cat $SEED > /dev/urandom; head -c 512 /dev/urandom > $SEED.tmp && chmod 600 $SEED.tmp && mv -f $SEED.tmp $SEED
 echo "entropy_avail=$(cat /proc/sys/kernel/random/entropy_avail) seed=$( [ -f $SEED ] && echo ok)"

@@ -5582,6 +5582,9 @@ static int share_flow_cases(const char *user, int *inited) {
 }
 
 void test_net(int *n, int *fail);
+void test_update(int *n, int *fail);
+void test_update_svc(int *n, int *fail);
+void test_apply(int *n, int *fail);
 void test_sec(int *n, int *fail);
 int test_live_text(void);
 
@@ -5612,7 +5615,7 @@ static int zone_case(const char *dir, const char *zone, const char *want) {
     return expect_text("set.slideshow.value", want);
 }
 
-/* A bad zone= stays Europe/Berlin. A real IANA name is shown. */
+/* A bad zone= stays America/Phoenix. A real IANA name is shown. */
 static int zone_display(const char *saved_dir) {
     char bad[384];
     if (pf_tmp_template(bad, sizeof bad, "pf1007-asan-zone-XXXXXX") != 0) bad[0] = 0;
@@ -5632,12 +5635,12 @@ static int zone_display(const char *saved_dir) {
     if (!mkdtemp(bad) || !mkdtemp(dot) || !mkdtemp(longz) || !mkdtemp(good) ||
         !mkdtemp(back) || !mkdtemp(slash))
         return -1;
-    if (zone_case(bad, "Europe/../Berlin", "Berlin") != 0) return -1;
-    if (zone_case(slash, "/Europe/Berlin", "Berlin") != 0) return -1;
-    if (zone_case(dot, "Foo.Bar", "Berlin") != 0) return -1;
+    if (zone_case(bad, "Europe/../Berlin", "Arizona") != 0) return -1;
+    if (zone_case(slash, "/Europe/Berlin", "Arizona") != 0) return -1;
+    if (zone_case(dot, "Foo.Bar", "Arizona") != 0) return -1;
     memset(over, 'A', 64);
     over[64] = 0;
-    if (zone_case(longz, over, "Berlin") != 0) return -1;
+    if (zone_case(longz, over, "Arizona") != 0) return -1;
     if (zone_case(good, "America/New_York", "Eastern Time") != 0) return -1;
     if (zone_case(back, "Europe/Berlin", "Berlin") != 0) return -1;
     if (keep[0]) pf_config_set_dir(keep);
@@ -7193,6 +7196,9 @@ int main(void) {
     }
 
     test_net(&sec_n, &sec_fail);
+    test_update(&sec_n, &sec_fail);
+    test_update_svc(&sec_n, &sec_fail);
+    test_apply(&sec_n, &sec_fail);
     test_sec(&sec_n, &sec_fail);
     test_source_photos(&sec_n, &sec_fail);
     if (sec_fail) {

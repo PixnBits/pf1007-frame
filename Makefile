@@ -61,10 +61,17 @@ PHOTO_SRCS := photo/exif.c photo/decoder_jpeg.c photo/decoder_pipe.c photo/presc
 	photo/prescale_run.c photo/panel.c photo/worker.c photo/slide.c photo/catalog.c photo/show.c
 NET_SRCS := src/net/log.c src/net/clock.c src/net/udp_ephemeral.c src/net/dns.c \
 	src/net/netup.c src/net/sntp.c src/net/timesync.c src/net/tls.c src/net/http.c src/net/ca.c src/net/timepol.c \
+	src/net/netjob.c \
 	src/sources/synology.c src/sources/png_jpeg.c
+UPDATE_CORE_SRCS := src/update/manifest.c src/update/pubkey.c src/update/sched.c src/update/state.c \
+	src/update/fetch.c src/update/service.c
+NET_SRCS += $(UPDATE_CORE_SRCS)
+# Root-side slot writer sources. Never linked into pf1007-ui (the priv-syscall scan covers src/).
+UPDATE_ROOT_SRCS := tools/update/envops.c tools/update/apply.c
 TEST_SRCS := tests/test_main.c tests/test_task2.c tests/test_task3.c tests/test_follow.c \
-	tests/test_task4.c tests/test_task5.c tests/test_sun.c tests/test_net.c tests/test_sec.c tests/test_status.c \
-	tests/mock_net.c \
+	tests/test_task4.c tests/test_task5.c tests/test_sun.c tests/test_net.c tests/test_update.c \
+	tests/test_update_svc.c tests/test_apply.c tests/test_sec.c tests/test_status.c \
+	tests/mock_net.c $(UPDATE_ROOT_SRCS) \
 	tests/fuzz_dns.c tests/fuzz_json.c tests/fuzz_url.c tests/fuzz_wpa.c tests/test_source.c \
 	tests/test_wpa.c config/config.c input/input.c input/mt.c \
 	backend/backend_fake.c backend/share_secret.c backend/share_link.c backend/source_flow.c \
@@ -103,7 +110,8 @@ ASAN_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/backlight
 	out/gen/placeholders.c out/gen/standin_10.c tests/test_touch_asan.c \
 	tests/test_remove_ui.c \
 	platform/trace.c platform/rotate270.c $(NET_SRCS) \
-	tests/test_net.c tests/test_sec.c tests/test_live_text.c tests/mock_net.c \
+	tests/test_net.c tests/test_update.c tests/test_update_svc.c tests/test_apply.c $(UPDATE_ROOT_SRCS) \
+	tests/test_sec.c tests/test_live_text.c tests/mock_net.c \
 	tests/fuzz_dns.c tests/fuzz_json.c tests/fuzz_url.c tests/fuzz_wpa.c \
 	backend/wpa_ctrl.c backend/network.c \
 	backend/source_live.c tests/tmp_sweep.c tests/test_source_photos.c
@@ -163,7 +171,7 @@ TMP_WRAP := -Wl,--wrap=mkdtemp -Wl,--wrap=mkstemp -Wl,--wrap=mkostemp \
 	-Wl,--wrap=mkstemps -Wl,--wrap=mkostemps -Wl,--wrap=fopen \
 	-Wl,--wrap=mkdir -Wl,--wrap=creat
 
-.PHONY: all test screenshots screens diff sim sim-build sim-native sim-docker sim-inner frame frame-inner frame-repro frame-dev frame-dev-inner frame-hook-check fonts asan-test jpeg-neon-check print-frame-srcs dev image-toolchain image-kernel image-uboot image-felstub image-userspace image-initramfs image-gen image-boot image-boot-body image-sd image-sd-body image-gate-mutations wifi-modules
+.PHONY: all test screenshots screens diff sim sim-build sim-native sim-docker sim-inner frame frame-inner frame-repro frame-dev frame-dev-inner frame-hook-check fonts asan-test jpeg-neon-check print-frame-srcs dev image-toolchain image-kernel image-uboot image-felstub image-userspace image-envtools image-initramfs image-gen image-boot image-boot-body image-sd image-sd-body image-gate-mutations wifi-modules
 
 # Host binary with the dev input hook. Not installed by `make frame`.
 dev: out/bin/pf1007-flow
@@ -181,7 +189,7 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 		out/bin/pf1007-screens out/bin/pf1007-asan out/bin/pf1007-flow \
 		out/fit-photos/A.land.rgb out/obj/stub/backend_stub.o out/obj/mbedtls-client-check.o \
 		out/host/fwtool out/host/mkfat16 out/host/streamstat out/bin/pf1007-installer \
-		out/bin/pf1007-installer-screens
+		out/bin/pf1007-installer-screens out/bin/pf1007-update-verify
 	@mkdir -p out
 	@sh tests/tmp_leak_scan.sh > out/tmp-before.txt
 	./out/bin/pf1007-test
@@ -202,6 +210,12 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	T=$$(mktemp -d "$${TMPDIR:-/tmp}/wpa-action-run.XXXXXX") && TMPDIR=$$T sh tools/frame/tests/wpa-action/run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
 	T=$$(mktemp -d "$${TMPDIR:-/tmp}/rebootf-run.XXXXXX") && TMPDIR=$$T sh tools/frame/tests/reboot-f/run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
 	T=$$(mktemp -d "$${TMPDIR:-/tmp}/uilock-run.XXXXXX") && TMPDIR=$$T sh tools/frame/tests/ui-lock/run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
+	T=$$(mktemp -d "$${TMPDIR:-/tmp}/updcommit-run.XXXXXX") && TMPDIR=$$T sh tools/frame/tests/update-commit/run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
+	T=$$(mktemp -d "$${TMPDIR:-/tmp}/updglue-run.XXXXXX") && TMPDIR=$$T sh tools/frame/tests/update-glue/run.sh; rc=$$?; rm -rf "$$T"; exit $$rc
+	./tests/update/test_boot_emmc.sh
+	./tests/update/test_static_no_blockwrite.sh
+	./tests/update/test_sign_sh.sh
+	./tests/update/test_apply_prod_flags.sh
 	DESIGN_DIR="$(DESIGN_DIR)" ./out/bin/pf1007-screens --match
 	./out/bin/pf1007-installer-screens
 	ASAN_OPTIONS=detect_stack_use_after_return=1:halt_on_error=1:detect_leaks=0 \
@@ -239,6 +253,7 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/check_sha256_asm_pin.sh
 	PF_REQUIRE_KAT=1 ./tests/fw/test_streamstat_armv7.sh
 	./tests/fw/test_image_modes.sh
+	./tests/check_no_repo_stubs.sh
 	./tests/installer/test_resume.sh
 	./tests/installer/test_errors.sh
 	./tests/installer/test_report_on_e01.sh
@@ -289,6 +304,7 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/installer/test_debugfs_cpio.sh
 	./tests/installer/test_debugfs_host.sh
 	./tools/check_installer_mutations.sh
+	./tools/check_update_mutations.sh
 	PF_REQUIRE_KAT=1 ./tools/check_sha_mutations.sh
 	$(MAKE) frame-hook-check
 
@@ -314,6 +330,15 @@ out/bin/pf1007-timeset-prod: src/net/timeset_main.c src/net/timepol.c src/net/ti
 		-DPF_SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) \
 		-o $@ src/net/timeset_main.c src/net/timepol.c
 
+# Host check for tools/release/sign.sh. Not installed on the frame.
+out/bin/pf1007-update-verify: tests/update/verify_main.c src/update/manifest.c \
+		src/update/pubkey.c src/update/state.c src/update/manifest.h \
+		src/update/pubkey.h src/update/state.h | $(MBEDTLS_TESTSRV)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_TEST) -o $@ tests/update/verify_main.c src/update/manifest.c \
+		src/update/pubkey.c src/update/state.c \
+		-Wl,--start-group $(MBEDTLS_TESTSRV_LIBS) -Wl,--end-group -lm
+
 # Network objects need the test mbedtls config and the build epoch.
 # The UI objects stay on CFLAGS_LV. A shorter stem wins over out/obj/asan/%.o.
 out/obj/asan/src/net/%.o: src/net/%.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
@@ -327,6 +352,32 @@ out/obj/asan/src/sources/%.o: src/sources/%.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV
 		-MMD -MP -c $< -o $@
 
 out/obj/asan/tests/test_net.o: tests/test_net.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_TEST) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+		-MMD -MP -c $< -o $@
+
+# Update objects and test_update.c call mbedtls. The generic asan rule does not.
+out/obj/asan/tools/update/%.o: tools/update/%.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_TEST) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+		-MMD -MP -c $< -o $@
+
+out/obj/asan/src/update/%.o: src/update/%.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_TEST) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+		-MMD -MP -c $< -o $@
+
+out/obj/asan/tests/test_update.o: tests/test_update.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_TEST) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+		-MMD -MP -c $< -o $@
+
+out/obj/asan/tests/test_update_svc.o: tests/test_update_svc.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_TEST) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+		-MMD -MP -c $< -o $@
+
+out/obj/asan/tests/test_apply.o: tests/test_apply.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_TEST) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
 		-MMD -MP -c $< -o $@
@@ -467,6 +518,11 @@ out/obj/framehost/backend/wpa_ctrl.o: backend/wpa_ctrl.c | $(NATIVE_JPEG) $(MBED
 # epoch and the host mbedtls config, not PF_TARGET_FRAME. A shorter stem wins
 # over out/obj/framehost/%.o.
 out/obj/framehost/src/net/%.o: src/net/%.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_TEST) -MMD -MP -c $< -o $@
+
+# Same mbedtls flags as src/net. The generic framehost rule has no mbedtls headers.
+out/obj/framehost/src/update/%.o: src/update/%.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_TEST) -MMD -MP -c $< -o $@
 
@@ -671,6 +727,12 @@ frame-dev: out/gen/placeholders.c out/gen/standin_10.c
 	sha256sum out/frame-dev/pf1007-ui
 
 frame-hook-check:
+	@if [ -e out/frame/pf1007-ui ]; then \
+		bytes=$$(stat -c %s out/frame/pf1007-ui); \
+		if [ "$$bytes" -lt 100000 ] || ! nm out/frame/pf1007-ui >/dev/null 2>&1; then \
+			rm -f out/frame/pf1007-ui; \
+		fi; \
+	fi
 	$(MAKE) frame
 	$(MAKE) frame-dev
 	./tests/check_frame_hook.sh
@@ -706,7 +768,8 @@ frame-repro:
 	./tools/check_repro.sh
 
 frame-inner: out/frame/pf1007-ui out/frame/lib/pf1007/pf1007-timeset out/frame/pf1007-prescale \
-	out/frame/fwtool out/frame/streamstat out/frame/addp3 out/frame/pf1007-installer
+	out/frame/fwtool out/frame/streamstat out/frame/addp3 out/frame/pf1007-installer \
+	out/frame/pf1007-apply
 
 out/host/fwtool: $(FWTOOL_SRCS) tools/fw/fw.h
 	@mkdir -p $(dir $@)
@@ -834,6 +897,21 @@ out/frame/pf1007-installer: $(INSTALLER_FRAME_SRCS) src/installer/screens.h \
 		-D_GNU_SOURCE -DPF_TARGET_FRAME -DLV_CONF_INCLUDE_SIMPLE -I. -Iui -Iplatform \
 		-Isrc/installer -Ithird_party/lvgl \
 		-o $@ $(INSTALLER_FRAME_SRCS) -lm
+	chmod 0755 $@
+
+# Offline slot writer. The initramfs list installs it as /usr/sbin/pf1007-apply mode 0700.
+APPLY_FRAME_SRCS := tools/update/apply_main.c tools/update/apply.c tools/update/envops.c \
+	src/update/manifest.c src/update/pubkey.c src/update/state.c
+
+out/frame/pf1007-apply: $(APPLY_FRAME_SRCS) tools/update/apply.h tools/update/envops.h \
+		src/update/manifest.h src/update/pubkey.h src/update/state.h | $(MBEDTLS_ARM)
+	@mkdir -p $(dir $@)
+	$(CC) -static $(REPRO_CFLAGS) $(REPRO_LDFLAGS) $(FRAME_TIME_CFLAGS) -std=c11 -Wall -Wextra -Werror -Wno-error=cpp -Os \
+		-D_GNU_SOURCE -DPF_TARGET_FRAME \
+		-DMBEDTLS_CONFIG_FILE=\"src/net/pf_mbedtls_config.h\" \
+		-I. -I$(CURDIR)/out/mbedtls/armhf/include \
+		-o $@ $(APPLY_FRAME_SRCS) \
+		-Wl,--start-group $(MBEDTLS_ARM_LIBS) -Wl,--end-group -lm -pthread
 	chmod 0755 $@
 
 # Static armhf prescaler. No PF_BUILD_SHA and no SOURCE_DATE_EPOCH: those would
@@ -1013,10 +1091,13 @@ image-felstub: image-toolchain
 image-userspace: image-toolchain
 	$(IMAGE_SH_ENV) ./image/userspace.sh
 
+image-envtools: image-toolchain
+	$(IMAGE_SH_ENV) ./image/envtools.sh
+
 wifi-modules: image-kernel
 	$(IMAGE_SH_ENV) ./image/wifi-modules.sh
 
-image-initramfs: image-kernel image-uboot image-felstub image-userspace wifi-modules
+image-initramfs: image-kernel image-uboot image-felstub image-userspace image-envtools wifi-modules
 	$(MAKE) frame
 	$(IMAGE_SH_ENV) ./image/initramfs/gen.sh
 	$(IMAGE_SH_ENV) ./image/initramfs/pack.sh

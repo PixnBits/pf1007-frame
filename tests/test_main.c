@@ -34,6 +34,10 @@ static int g_fail;
 void test_follow(int *n, int *fail);
 void test_task4(int *n, int *fail);
 void test_net(int *n, int *fail);
+void test_net_get_allowlist(int *n, int *fail);
+void test_update(int *n, int *fail);
+void test_update_svc(int *n, int *fail);
+void test_apply(int *n, int *fail);
 void test_wpa(int *n, int *fail);
 /* PF_REAPPLY_MARKER_DIR: write one marker and return. run.sh reads that file. */
 int test_wpa_write_reapply_marker(const char *dir);
@@ -1415,6 +1419,66 @@ static void test_tmp_sweep_foreign(void) {
     rmdir(foreign);
 }
 
+#ifdef PF_TEST
+static int list_has(const char *list, const char *tok) {
+    size_t n = strlen(tok);
+    const char *p = list;
+    while (p && *p) {
+        const char *comma = strchr(p, ',');
+        size_t len = comma ? (size_t)(comma - p) : strlen(p);
+        if (len == n && memcmp(p, tok, n) == 0) return 1;
+        if (!comma) break;
+        p = comma + 1;
+    }
+    return 0;
+}
+
+static int pieces_ok(const char *list) {
+    const char *p = list;
+    if (!list || !list[0]) return 0;
+    while (*p) {
+        const char *comma = strchr(p, ',');
+        size_t len = comma ? (size_t)(comma - p) : strlen(p);
+        int known = (len == 6 && memcmp(p, "update", 6) == 0) ||
+                    (len == 3 && memcmp(p, "svc", 3) == 0) ||
+                    (len == 5 && memcmp(p, "apply", 5) == 0) ||
+                    (len == 8 && memcmp(p, "redirect", 8) == 0);
+        if (!known) return 0;
+        if (!comma) break;
+        p = comma + 1;
+    }
+    return 1;
+}
+
+static void print_tally(void) {
+    if (test_skip_count() > 0)
+        printf("%d tests, %d failures, %d skipped\n", g_n, g_fail, test_skip_count());
+    else
+        printf("%d tests, %d failures\n", g_n, g_fail);
+}
+
+/* PF_TEST_ONLY selects suites. Unset runs the full main.
+   The exact value "update" runs test_update, test_update_svc, test_apply,
+   and the GET allowlist cases. A comma list runs the named pieces
+   (update, svc, apply, redirect). "update" inside a list is only
+   test_update. An unknown token fails closed. */
+static int pf_run_test_only(void) {
+    const char *only = getenv("PF_TEST_ONLY");
+    int bundle;
+    if (!pieces_ok(only)) {
+        fprintf(stderr, "PF_TEST_ONLY unknown: %s\n", only ? only : "");
+        return 1;
+    }
+    bundle = strcmp(only, "update") == 0;
+    if (bundle || list_has(only, "update")) test_update(&g_n, &g_fail);
+    if (bundle || list_has(only, "svc")) test_update_svc(&g_n, &g_fail);
+    if (bundle || list_has(only, "apply")) test_apply(&g_n, &g_fail);
+    if (bundle || list_has(only, "redirect")) test_net_get_allowlist(&g_n, &g_fail);
+    print_tally();
+    return g_fail ? 1 : 0;
+}
+#endif
+
 int main(void) {
     const char *marker_dir = getenv("PF_REAPPLY_MARKER_DIR");
     char dir[384];
@@ -1424,6 +1488,12 @@ int main(void) {
         umask(022);
         return test_wpa_write_reapply_marker(marker_dir) == 0 ? 0 : 1;
     }
+#ifdef PF_TEST
+    {
+        const char *only = getenv("PF_TEST_ONLY");
+        if (only && only[0]) return pf_run_test_only();
+    }
+#endif
     test_tmp_sweep_foreign();
     test_tmp_leak_scan();
     if (!mkdtemp(dir)) {
@@ -1446,6 +1516,9 @@ int main(void) {
     test_task5(&g_n, &g_fail);
     test_sun(&g_n, &g_fail);
     test_net(&g_n, &g_fail);
+    test_update(&g_n, &g_fail);
+    test_update_svc(&g_n, &g_fail);
+    test_apply(&g_n, &g_fail);
     test_sec(&g_n, &g_fail);
     snprintf(sub, sizeof sub, "%s/ready", dir);
     mkdir(sub, 0755);

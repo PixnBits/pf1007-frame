@@ -14,6 +14,7 @@
 #include "frame_wait.h"
 #include "src/net/timesync.h"
 #include "src/sources/synology.h"
+#include "src/update/service.h"
 
 #include <fcntl.h>
 #include <poll.h>
@@ -296,6 +297,10 @@ int main(int argc, char **argv)
             fprintf(stderr, "pf1007: ui is uid 0; clock sync not started\n");
         else
             pf_timesync_service_start(pf_config_dir());
+        if (!pf_update_service_allowed(getuid()))
+            fprintf(stderr, "pf1007: ui is uid 0; update check not started\n");
+        else
+            pf_update_service_start(pf_config_dir());
     }
     if (cli.screen) pf_app_jump(cli.screen);
     else {
@@ -314,6 +319,7 @@ int main(int argc, char **argv)
             pf_app_shutdown();
             pf_synology_service_stop();
             pf_timesync_service_stop();
+            pf_update_service_stop();
             pf_supervise_free(sup);
             return fail_line(PF_EXIT_FATAL);
         }
@@ -322,6 +328,7 @@ int main(int argc, char **argv)
             pf_app_shutdown();
             pf_synology_service_stop();
             pf_timesync_service_stop();
+            pf_update_service_stop();
             pf_supervise_free(sup);
             return fail_line(PF_EXIT_FATAL);
         }
@@ -331,6 +338,7 @@ int main(int argc, char **argv)
             pf_app_shutdown();
             pf_synology_service_stop();
             pf_timesync_service_stop();
+            pf_update_service_stop();
             pf_supervise_shutdown(sup);
             pf_supervise_free(sup);
             return PF_EXIT_FATAL;
@@ -420,6 +428,7 @@ int main(int argc, char **argv)
     pf_app_shutdown();
     pf_synology_service_stop();
     pf_timesync_service_stop();
+    pf_update_service_stop();
     pf_supervise_shutdown(sup);
     pf_supervise_free(sup);
 #ifdef PF_DEV_HOOK

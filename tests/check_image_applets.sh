@@ -47,4 +47,24 @@ done
 if [ "$missing" != 0 ]; then
     exit 1
 fi
+# fw_printenv is a real file from U-Boot, not a busybox applet. The cpio list
+# installs two copies of that file. This check does not enable an applet.
+if grep -q '^CONFIG_.*FW_PRINTENV.*=y$' "$cfg"; then
+    echo "busybox config enables an fw_printenv applet" >&2
+    exit 1
+fi
+if ! grep -q '^file /usr/sbin/fw_printenv ' "$ROOT/image/initramfs/list.txt.in"; then
+    echo "fw_printenv missing from the cpio list" >&2
+    exit 1
+fi
+if ! grep -q '^file /usr/sbin/fw_setenv @IMAGE@/fw_printenv 755 0 0$' \
+    "$ROOT/image/initramfs/list.txt.in"; then
+    echo "fw_setenv is not a second copy of fw_printenv" >&2
+    exit 1
+fi
+if ! grep -q '^file /usr/sbin/pf1007-apply .* 700 0 0$' \
+    "$ROOT/image/initramfs/list.txt.in"; then
+    echo "pf1007-apply is not root-only in the cpio list" >&2
+    exit 1
+fi
 echo "check_image_applets ok"

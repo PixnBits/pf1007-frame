@@ -188,8 +188,8 @@ static int g_portrait;
    fixed=R90 in orientation.txt is the kickstand pose, which is R270. */
 static int g_rot;
 static uint64_t g_accel_seen;
-/* time.txt. Defaults are the spec example until the user picks another. */
-static char g_zone[64] = "Europe/Berlin";
+/* time.txt. Default is the product zone until the user picks another. */
+static char g_zone[64] = "America/Phoenix";
 static int g_format_24;
 static int g_time_loaded;
 static int g_orient_r90;
@@ -1087,7 +1087,7 @@ static void load_time_file(void) {
     snprintf(g_time_dir, sizeof g_time_dir, "%s", dir);
     g_time_have = rd == 0;
     snprintf(g_time_bytes, sizeof g_time_bytes, "%s", rd == 0 ? buf : "");
-    snprintf(g_zone, sizeof g_zone, "Europe/Berlin");
+    snprintf(g_zone, sizeof g_zone, "America/Phoenix");
     g_format_24 = 0;
     if (rd != 0) return;
     p = buf;
@@ -4462,9 +4462,12 @@ static void hold_tick(int64_t t_ms, int allow_partial) {
     if (allow_partial && !g_dirty) pf_render_hold_fill(px);
 }
 
+static void note_input(void);
+
 void pf_app_mt_frame(int64_t t_ms, const pf_mt_edge_t *edges, int nedges,
                      int n_down, int primary_down, int lx, int ly) {
     int i;
+    note_input();
     int was;
     int cancelled = 0;
     pf_gest_kind_t kind;
@@ -4778,6 +4781,34 @@ int pf_app_past_splash(void) {
     return g_boot_ready && !g_splashing;
 }
 
+/* Past the splash and out of first-boot setup. The installer is a
+   separate binary, so it never reaches this. */
+int pf_app_update_idle(void) {
+    return pf_app_past_splash() && g_setup_done;
+}
+
+static int64_t g_input_mono;
+static int g_input_seen;
+
+static void note_input(void) {
+    __atomic_store_n(&g_input_mono, pf_mono_ms(), __ATOMIC_RELAXED);
+    __atomic_store_n(&g_input_seen, 1, __ATOMIC_RELEASE);
+}
+
+int64_t pf_app_ms_since_input(void) {
+    int64_t now, then;
+    if (!__atomic_load_n(&g_input_seen, __ATOMIC_ACQUIRE)) {
+        now = pf_mono_ms();
+        __atomic_store_n(&g_input_mono, now, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_input_seen, 1, __ATOMIC_RELEASE);
+        return 0;
+    }
+    now = pf_mono_ms();
+    then = __atomic_load_n(&g_input_mono, __ATOMIC_RELAXED);
+    if (now < then) return 0;
+    return now - then;
+}
+
 void pf_app_boot_begin(void) {
     const pf_layout_t *L;
     pf_render_opts_t opt;
@@ -4805,6 +4836,7 @@ void pf_app_boot_begin(void) {
 }
 
 void pf_app_boot_seed(int64_t t_ms, int id, int x, int y, int down) {
+    note_input();
     if (g_splash) pf_splash_fingers(g_splash, t_ms, id, x, y, down);
 }
 
@@ -5610,6 +5642,7 @@ void pf_app_idle(void) {
 }
 
 void pf_app_power(int action) {
+    note_input();
     if (g_act == ACT_BUSY) return;
     if (action == 2) {
         if (g_blank) {

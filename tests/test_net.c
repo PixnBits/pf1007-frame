@@ -2210,6 +2210,242 @@ static void test_clock_one_sntp_with_synology(pf_mock *mock, const char *root, c
     pf_mock_update(mock, &opt);
 }
 
+static const char *const k_rel_hosts[] = {
+    "qc.test.local", "assets.test.local", "objects.test.local", "gh.test.local", NULL
+};
+
+static void rel_reset(pf_mock_release *r) {
+    int i;
+    memset(r, 0, sizeof *r);
+    r->on = 1;
+    for (i = 0; i < PF_MOCK_REL_ROUTES; i++) {
+        r->route[i].stall_after = -1;
+        r->route[i].truncate_at = -1;
+    }
+}
+
+static void rel_loc(char *dst, size_t n, const char *host, int port, const char *path) {
+    snprintf(dst, n, "https://%s:%d%s", host, port, path);
+}
+
+static pf_https *open_rel(pf_mock *m, const char *resolv, int allow, int read_ms, int total_ms) {
+    pf_https *h = NULL;
+    pf_https_cfg hc;
+    pf_dns_cfg d;
+    dns_cfg(&d, resolv, 1000, 1);
+    memset(&hc, 0, sizeof hc);
+    hc.host = "qc.test.local";
+    hc.port = pf_mock_https_port(m);
+    hc.dns = &d;
+    hc.connect_ms = 5000;
+    hc.read_ms = read_ms;
+    hc.total_ms = total_ms;
+    if (allow) hc.get_hosts = k_rel_hosts;
+    arm_ca(pf_mock_ca_path(m));
+    if (pf_https_open(&h, &hc) != PF_HTTP_OK) return NULL;
+    return h;
+}
+
+static int get_mem(pf_https *h, const char *path, char *mem, size_t cap, size_t max_body,
+                   pf_http_resp *resp) {
+    pf_http_req req;
+    memset(&req, 0, sizeof req);
+    memset(resp, 0, sizeof *resp);
+    req.method = "GET";
+    req.path = path;
+    req.out_mem = mem;
+    req.out_cap = cap;
+    req.max_body = max_body;
+    return pf_https_request(h, &req, resp);
+}
+
+static void test_update_fetch(pf_mock *m, const char *resolv) {
+    pf_mock_release rel;
+    pf_mock_stats st;
+    pf_http_resp resp;
+    pf_https *h;
+    char body[256];
+    char bad[4][384];
+    int port = pf_mock_https_port(m);
+    int i;
+    rel_reset(&rel);
+    rel.n_routes = 1;
+    snprintf(rel.route[0].path, sizeof rel.route[0].path, "%s", "/rel/no");
+    rel.route[0].kind = 1;
+    rel.route[0].status = 302;
+    rel_loc(rel.route[0].location, sizeof rel.route[0].location, "evil.test.local", port, "/rel/body");
+    pf_mock_set_release(m, &rel);
+    h = open_rel(m, resolv, 1, 2000, 8000);
+    CHECK(h != NULL);
+    pf_mock_reset_stats(m);
+    if (h) {
+        CHECK(get_mem(h, "/rel/no", body, sizeof body, 0, &resp) == PF_HTTP_REDIRECT);
+        pf_https_close(h);
+    }
+    pf_mock_copy_stats(m, &st);
+    CHECK(st.accepts == 1 && st.hit_rel == 1 && st.hit_rel_body == 0);
+
+    rel_reset(&rel);
+    rel.n_routes = 2;
+    snprintf(rel.route[0].path, sizeof rel.route[0].path, "%s", "/rel/latest");
+    rel.route[0].kind = 1;
+    rel.route[0].status = 302;
+    rel_loc(rel.route[0].location, sizeof rel.route[0].location, "assets.test.local", port, "/rel/body");
+    snprintf(rel.route[1].path, sizeof rel.route[1].path, "%s", "/rel/body");
+    rel.route[1].kind = 2;
+    rel.route[1].status = 200;
+    rel.route[1].body_len = 11;
+    rel.route[1].fill = 'Z';
+    pf_mock_set_release(m, &rel);
+    h = open_rel(m, resolv, 1, 2000, 8000);
+    CHECK(h != NULL);
+    pf_mock_reset_stats(m);
+    memset(body, 0, sizeof body);
+    if (h) {
+        CHECK(get_mem(h, "/rel/latest", body, sizeof body, 0, &resp) == PF_HTTP_OK);
+        CHECK(resp.status == 200 && resp.body_len == 11 && memcmp(body, "ZZZZZZZZZZZ", 11) == 0);
+        pf_https_close(h);
+    }
+    pf_mock_copy_stats(m, &st);
+    CHECK(st.accepts == 2 && st.hit_rel == 2 && st.hit_rel_body == 1);
+
+    rel_reset(&rel);
+    rel.n_routes = 1;
+    snprintf(rel.route[0].path, sizeof rel.route[0].path, "%s", "/rel/big");
+    rel.route[0].kind = 2;
+    rel.route[0].status = 200;
+    rel.route[0].body_len = 200;
+    rel.route[0].fill = 'L';
+    pf_mock_set_release(m, &rel);
+    h = open_rel(m, resolv, 1, 2000, 8000);
+    CHECK(h != NULL);
+    pf_mock_reset_stats(m);
+    if (h) {
+        CHECK(get_mem(h, "/rel/big", body, sizeof body, 50, &resp) == PF_HTTP_TOO_LARGE);
+        pf_https_close(h);
+    }
+    pf_mock_copy_stats(m, &st);
+    CHECK(st.accepts == 1);
+
+    rel.route[0].chunked = 1;
+    rel.route[0].body_len = 80;
+    rel.route[0].slice = 80;
+    pf_mock_set_release(m, &rel);
+    h = open_rel(m, resolv, 1, 2000, 8000);
+    CHECK(h != NULL);
+    pf_mock_reset_stats(m);
+    if (h) {
+        CHECK(get_mem(h, "/rel/big", body, sizeof body, 40, &resp) == PF_HTTP_TOO_LARGE);
+        pf_https_close(h);
+    }
+    pf_mock_copy_stats(m, &st);
+    CHECK(st.accepts == 1);
+
+    rel_reset(&rel);
+    rel.n_routes = 1;
+    snprintf(rel.route[0].path, sizeof rel.route[0].path, "%s", "/rel/stall");
+    rel.route[0].kind = 2;
+    rel.route[0].status = 200;
+    rel.route[0].body_len = 64;
+    rel.route[0].stall_after = 8;
+    rel.route[0].fill = 'S';
+    pf_mock_set_release(m, &rel);
+    h = open_rel(m, resolv, 1, 600, 20000);
+    CHECK(h != NULL);
+    pf_mock_reset_stats(m);
+    if (h) {
+        int64_t t0 = pf_mono_ms();
+        int64_t elapsed;
+        CHECK(get_mem(h, "/rel/stall", body, sizeof body, 0, &resp) == PF_HTTP_TIMEOUT);
+        elapsed = pf_mono_ms() - t0;
+        CHECK(elapsed >= 400 && elapsed < 5000);
+        pf_https_close(h);
+    }
+
+    rel_reset(&rel);
+    rel.n_routes = 1;
+    snprintf(rel.route[0].path, sizeof rel.route[0].path, "%s", "/rel/slow");
+    rel.route[0].kind = 2;
+    rel.route[0].status = 200;
+    rel.route[0].body_len = 40;
+    rel.route[0].slice = 8;
+    rel.route[0].gap_ms = 150;
+    rel.route[0].fill = 'Q';
+    pf_mock_set_release(m, &rel);
+    h = open_rel(m, resolv, 1, 250, 15000);
+    CHECK(h != NULL);
+    memset(body, 0, sizeof body);
+    if (h) {
+        CHECK(get_mem(h, "/rel/slow", body, sizeof body, 0, &resp) == PF_HTTP_OK);
+        CHECK(resp.body_len == 40 && memcmp(body, "QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ", 40) == 0);
+        pf_https_close(h);
+    }
+
+    rel_reset(&rel);
+    rel.n_routes = 4;
+    snprintf(bad[0], sizeof bad[0], "http://assets.test.local:%d/x", port);
+    snprintf(bad[1], sizeof bad[1], "https://user:pw@assets.test.local:%d/x", port);
+    snprintf(bad[2], sizeof bad[2], "https://assets.test.local:0%d/x", port);
+    snprintf(bad[3], sizeof bad[3], "https://assets.test.local:%d/x", port + 1);
+    for (i = 0; i < 4; i++) {
+        snprintf(rel.route[i].path, sizeof rel.route[i].path, "/rel/bad%d", i);
+        rel.route[i].kind = 1;
+        rel.route[i].status = 302;
+        snprintf(rel.route[i].location, sizeof rel.route[i].location, "%s", bad[i]);
+    }
+    pf_mock_set_release(m, &rel);
+    for (i = 0; i < 4; i++) {
+        char path[32];
+        snprintf(path, sizeof path, "/rel/bad%d", i);
+        h = open_rel(m, resolv, 1, 2000, 8000);
+        CHECK(h != NULL);
+        pf_mock_reset_stats(m);
+        if (h) {
+            CHECK(get_mem(h, path, body, sizeof body, 0, &resp) == PF_HTTP_REDIRECT);
+            pf_https_close(h);
+        }
+        pf_mock_copy_stats(m, &st);
+        CHECK(st.accepts == 1);
+    }
+
+    pf_mock_set_release(m, NULL);
+    h = open_rel(m, resolv, 0, 2000, 8000);
+    CHECK(h != NULL);
+    pf_mock_reset_stats(m);
+    if (h) {
+        CHECK(get_mem(h, "/get-cross", body, sizeof body, 0, &resp) == PF_HTTP_REDIRECT);
+        pf_https_close(h);
+    }
+    pf_mock_copy_stats(m, &st);
+    CHECK(st.accepts == 1);
+
+    rel_reset(&rel);
+    rel.n_routes = 3;
+    snprintf(rel.route[0].path, sizeof rel.route[0].path, "%s", "/hop0");
+    rel.route[0].kind = 1;
+    rel.route[0].status = 302;
+    rel_loc(rel.route[0].location, sizeof rel.route[0].location, "assets.test.local", port, "/hop1");
+    snprintf(rel.route[1].path, sizeof rel.route[1].path, "%s", "/hop1");
+    rel.route[1].kind = 1;
+    rel.route[1].status = 302;
+    rel_loc(rel.route[1].location, sizeof rel.route[1].location, "objects.test.local", port, "/hop2");
+    snprintf(rel.route[2].path, sizeof rel.route[2].path, "%s", "/hop2");
+    rel.route[2].kind = 1;
+    rel.route[2].status = 302;
+    rel_loc(rel.route[2].location, sizeof rel.route[2].location, "gh.test.local", port, "/hop3");
+    pf_mock_set_release(m, &rel);
+    h = open_rel(m, resolv, 1, 2000, 8000);
+    CHECK(h != NULL);
+    pf_mock_reset_stats(m);
+    if (h) {
+        CHECK(get_mem(h, "/hop0", body, sizeof body, 0, &resp) == PF_HTTP_REDIRECT);
+        pf_https_close(h);
+    }
+    pf_mock_copy_stats(m, &st);
+    CHECK(st.accepts == 3 && st.hit_rel == 3 && st.hit_rel_body == 0);
+    pf_mock_set_release(m, NULL);
+}
+
 void test_net(int *n, int *fail) {
     char root[384];
     if (pf_tmp_template(root, sizeof root, "pf1007-net-XXXXXX") != 0) root[0] = 0;
@@ -2294,6 +2530,8 @@ void test_net(int *n, int *fail) {
     test_post_redirects(mock, resolv);
     test_redirect_guards(mock, resolv);
     test_case_cross_host(mock, resolv);
+    test_update_fetch(mock, resolv);
+    pf_mock_set_release(mock, NULL);
 
     snprintf(photo, sizeof photo, "%s/ph-ok", root);
     pf_mock_reset_stats(mock);
@@ -2766,6 +3004,53 @@ void test_net(int *n, int *fail) {
     pf_synology_storage_test_hook(0, 0, 0);
     pf_ca_test_hook(NULL, NULL, 0);
     pf_time_test_floor_path(NULL);
+    pf_clock_test_hooks(NULL, NULL);
+    pf_log_set(NULL, NULL);
+}
+
+void test_net_get_allowlist(int *n, int *fail) {
+    char root[384], resolv[512];
+    pf_mock *mock = NULL;
+    pf_mock_opt opt;
+    g_n = n;
+    g_fail = fail;
+    g_now = (time_t)PF_SOURCE_DATE_EPOCH + 100000;
+    if (g_now < (time_t)1577836800LL || g_now >= (time_t)2051222400LL) {
+        fprintf(stderr,
+                "FAIL %s:%d PF_SOURCE_DATE_EPOCH+100000 (%lld) is outside the default leaf "
+                "window [2020-01-01, 2035-01-01)\n",
+                __FILE__, __LINE__, (long long)g_now);
+        (*g_n)++;
+        (*g_fail)++;
+        return;
+    }
+    g_allow_set = 1;
+    g_sets = 0;
+    g_log_n = 0;
+    g_log[0] = 0;
+    pf_clock_test_hooks(hook_now, hook_set);
+    pf_time_test_verify(0);
+    pf_time_restart();
+    pf_log_set(on_log, NULL);
+    if (pf_tmp_template(root, sizeof root, "pf1007-rel-XXXXXX") != 0 || !mkdtemp(root)) {
+        CHECK(0);
+        pf_clock_test_hooks(NULL, NULL);
+        pf_log_set(NULL, NULL);
+        return;
+    }
+    snprintf(resolv, sizeof resolv, "%s/resolv.conf", root);
+    opt_reset(&opt);
+    if (pf_mock_start(&mock, root, &opt) != 0) {
+        CHECK(0);
+        pf_clock_test_hooks(NULL, NULL);
+        pf_log_set(NULL, NULL);
+        return;
+    }
+    write_resolv(resolv, pf_mock_dns_port(mock));
+    test_update_fetch(mock, resolv);
+    pf_mock_set_release(mock, NULL);
+    pf_mock_stop(mock);
+    pf_ca_test_hook(NULL, NULL, 0);
     pf_clock_test_hooks(NULL, NULL);
     pf_log_set(NULL, NULL);
 }
