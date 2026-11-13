@@ -6,7 +6,47 @@ target_describe() {
     printf '%s\n' "risk=Keep the card: it’s your backup. If anything goes wrong, it can bring the frame back."
 }
 
+# No eMMC write. Refuse unless MANIFEST.txt has one valid raw pair, then
+# force a full gzip read and decompress. The later-boot size and mtime
+# skip is a different check and is not used here.
 target_preflight() {
+    _pf_man=$PF_P3/MANIFEST.txt
+    if [ ! -f "$_pf_man" ]; then
+        pf_log "install preflight refused: MANIFEST.txt missing"
+        return 1
+    fi
+    _pf_sha_n=$(awk -F= '$1=="raw_sha256" { n++ } END { print n+0 }' "$_pf_man")
+    _pf_raw_n=$(awk -F= '$1=="raw_bytes" { n++ } END { print n+0 }' "$_pf_man")
+    _pf_nf=$(awk -F= '
+        $1=="raw_sha256" || $1=="raw_bytes" { if (NF != 2) b=1 }
+        END { print b+0 }
+    ' "$_pf_man")
+    if [ "$_pf_sha_n" != 1 ] || [ "$_pf_raw_n" != 1 ] || [ "$_pf_nf" != 0 ]; then
+        pf_log "install preflight refused: raw pair"
+        return 1
+    fi
+    _pf_sha=$(awk -F= '$1=="raw_sha256" { print $2; exit }' "$_pf_man")
+    _pf_raw=$(awk -F= '$1=="raw_bytes" { print $2; exit }' "$_pf_man")
+    # mutation-anchor: preflight-sha
+    if ! pf_manifest_sha_ok "$_pf_sha"; then
+        pf_log "install preflight refused: raw_sha256"
+        return 1
+    fi
+    # mutation-anchor: preflight-sha-end
+    # mutation-anchor: preflight-bytes
+    if ! pf_manifest_bytes_ok "$_pf_raw"; then
+        pf_log "install preflight refused: raw_bytes"
+        return 1
+    fi
+    # mutation-anchor: preflight-bytes-end
+    _pf_gz=$(awk 'NR==1 { print $1; exit }' "$_pf_man")
+    if [ "$_pf_sha" = "$_pf_gz" ]; then
+        pf_log "install preflight refused: raw hash matches gzip hash"
+        return 1
+    fi
+    if ! pf_install_full_verify; then
+        return 1
+    fi
     return 0
 }
 

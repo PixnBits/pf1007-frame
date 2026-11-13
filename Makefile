@@ -301,6 +301,9 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/installer/test_extract_prefix.sh
 	./tests/installer/test_gz_hash_skip.sh
 	./tests/installer/test_emmc_write_tripwire.sh
+	./tests/installer/test_frame_no_env_seams.sh
+	./tests/installer/test_install_preflight.sh
+	./tests/installer/test_install_full_verify.sh
 	./tests/installer/test_debugfs_cpio.sh
 	./tests/installer/test_debugfs_host.sh
 	./tools/check_installer_mutations.sh

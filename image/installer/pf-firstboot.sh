@@ -155,7 +155,9 @@ pf_consent() {
     if [ -n "$_dump" ]; then
         set -- "$@" --dump "$_dump"
     fi
-    if [ -n "${PF_INSTALLER_DECISION:-}" ]; then
+    # The frame binary ignores a decision override. Pass one only in test mode
+    # so a stray environment value cannot choose Install outside the tests.
+    if pf_is_test && [ -n "${PF_INSTALLER_DECISION:-}" ]; then
         set -- "$@" --decision "$PF_INSTALLER_DECISION"
     fi
     _out=$(pf_ui "$@" ) || true
@@ -171,6 +173,17 @@ pf_consent() {
     fi
     if [ "$_dec" = install ]; then
         printf 'install\n' | pf_marker_write decision
+        # mutation-anchor: install-preflight-call
+        if ! target_preflight; then
+            pf_log "install preflight refused"
+            set -- --unavailable
+            if [ -n "$_dump" ]; then
+                set -- "$@" --dump "$_dump"
+            fi
+            pf_ui "$@" || true
+            return 0
+        fi
+        # mutation-anchor: install-preflight-call-end
         if ! target_apply; then
             pf_log "target apply refused (expected in phase 1)"
         fi

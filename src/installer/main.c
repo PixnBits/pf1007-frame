@@ -98,7 +98,11 @@ static void usage(void)
     fprintf(stderr,
         "usage: pf1007-installer --nbwrite DEVICE\n"
         "       pf1007-installer --error CODE --what TEXT --why TEXT [--need TEXT] [--dump FILE]\n"
+#ifdef PF_TARGET_FRAME
+        "       pf1007-installer --consent --sha TEXT --size TEXT [--gz-size TEXT] --fw TEXT --question TEXT [--risk TEXT] [--dump FILE]\n"
+#else
         "       pf1007-installer --consent --sha TEXT --size TEXT [--gz-size TEXT] --fw TEXT --question TEXT [--risk TEXT] [--dump FILE] [--decision VAL]\n"
+#endif
         "       pf1007-installer --notnow [--dump FILE]\n"
         "       pf1007-installer --unavailable [--dump FILE]\n"
         "       pf1007-installer --progress STEP\n"
@@ -119,9 +123,11 @@ int main(int argc, char **argv)
     const char *question = NULL;
     const char *risk = NULL;
     const char *dump = NULL;
+#ifndef PF_TARGET_FRAME
     const char *decision = NULL;
-    const char *step = NULL;
     const char *env_dec;
+#endif
+    const char *step = NULL;
     char text[8192];
     int i;
     PfQr qr;
@@ -166,7 +172,9 @@ int main(int argc, char **argv)
 #endif
     }
 
+#ifndef PF_TARGET_FRAME
     env_dec = getenv("PF_INSTALLER_DECISION");
+#endif
     for (i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--error") == 0 && i + 1 < argc) {
             mode = "error";
@@ -202,8 +210,10 @@ int main(int argc, char **argv)
             risk = argv[++i];
         } else if (strcmp(argv[i], "--dump") == 0 && i + 1 < argc) {
             dump = argv[++i];
+#ifndef PF_TARGET_FRAME
         } else if (strcmp(argv[i], "--decision") == 0 && i + 1 < argc) {
             decision = argv[++i];
+#endif
         } else {
             usage();
             return 2;
@@ -220,7 +230,9 @@ int main(int argc, char **argv)
             usage();
             return 2;
         }
-#ifdef PF_INSTALLER_TEST
+#if defined(PF_TARGET_FRAME)
+        return pf_installer_run_progress(step);
+#elif defined(PF_INSTALLER_TEST)
         return 0;
 #else
         if (getenv("PF_INSTALLER_TEST")) {
@@ -230,7 +242,9 @@ int main(int argc, char **argv)
 #endif
     }
     if (strcmp(mode, "done") == 0) {
-#ifdef PF_INSTALLER_TEST
+#if defined(PF_TARGET_FRAME)
+        return pf_installer_run_done();
+#elif defined(PF_INSTALLER_TEST)
         return 0;
 #else
         if (getenv("PF_INSTALLER_TEST")) {
@@ -255,7 +269,9 @@ int main(int argc, char **argv)
         if (write_dump(dump, text) != 0) {
             return 1;
         }
-#ifdef PF_INSTALLER_TEST
+#if defined(PF_TARGET_FRAME)
+        return pf_installer_run_error(code, what, why, need);
+#elif defined(PF_INSTALLER_TEST)
         return 0;
 #else
         if (getenv("PF_INSTALLER_TEST")) {
@@ -271,6 +287,24 @@ int main(int argc, char **argv)
         if (write_dump(dump, text) != 0) {
             return 1;
         }
+#ifdef PF_TARGET_FRAME
+        /* Touch UI only. No environment or argv decision override. */
+        {
+            char dbuf[16];
+            const char *env_dec = NULL;
+
+            // mutation-anchor: frame-no-env
+            (void)env_dec;
+            // mutation-anchor: frame-no-env-end
+            dbuf[0] = 0;
+            if (pf_installer_run_consent(sha, size, gz, fw, question, risk,
+                    dbuf, sizeof(dbuf)) != 0) {
+                return 1;
+            }
+            printf("DECISION %s\n", dbuf);
+            return 0;
+        }
+#else
         if (decision == NULL) {
             decision = env_dec;
         }
@@ -301,13 +335,16 @@ int main(int argc, char **argv)
         }
         printf("DECISION %s\n", decision);
         return 0;
+#endif
     }
     if (strcmp(mode, "notnow") == 0) {
         pf_installer_notnow_text(text, sizeof(text));
         if (write_dump(dump, text) != 0) {
             return 1;
         }
-#ifdef PF_INSTALLER_TEST
+#if defined(PF_TARGET_FRAME)
+        return pf_installer_run_notnow();
+#elif defined(PF_INSTALLER_TEST)
         return 0;
 #else
         if (getenv("PF_INSTALLER_TEST")) {
@@ -321,7 +358,9 @@ int main(int argc, char **argv)
         if (write_dump(dump, text) != 0) {
             return 1;
         }
-#ifdef PF_INSTALLER_TEST
+#if defined(PF_TARGET_FRAME)
+        return pf_installer_run_unavailable();
+#elif defined(PF_INSTALLER_TEST)
         return 0;
 #else
         if (getenv("PF_INSTALLER_TEST")) {

@@ -1,0 +1,398 @@
+# eMMC and U-Boot contract (#64)
+
+This document is the contract between the installer (Linux), the U-Boot
+"emmc" variant, `image/boot/boot-emmc.cmd`, and the update path, for
+issue #64.
+
+Nothing in this change writes the eMMC. `target_apply` for `install` still
+stops and shows the unavailable screen. Every statement below about an
+eMMC write, a hardware boot0 write, a new DTB, or a recovery screen is a
+design for #64. It is not implemented here. A frame test that writes the
+eMMC needs the owner's explicit yes for that frame and that run.
+
+The update path that already exists (slot files, `fw_setenv`,
+`image/boot/boot-emmc.cmd`) is host-tested. It has not been frame-tested
+on an eMMC, because the install that would put it there is #64. See
+[UPDATES.md](UPDATES.md) and [SIGNING.md](SIGNING.md).
+
+## 1 Scope and non-goals
+
+In scope for #64, later, with the owner's yes:
+
+- Install our system onto the eMMC user area and keep SD boot for recovery.
+- One U-Boot "emmc" variant, the same DRAM and device tree as the SD U-Boot.
+- Option A for hardware boot0: `PF_EMMC_BOOT0=uboot` (default) or `skip`.
+- The error screen and codes E-20 through E-24.
+- File-backed tests under `tests/emmc/`. Those tests must not open a real
+  block device.
+
+Non-goals, including for #64:
+
+- This tree does not write the eMMC, hardware boot0, boot1, RPMB, EXT_CSD,
+  or eFuses. There is no `linux` value of `PF_EMMC_BOOT0` and no Linux path
+  that writes boot0.
+- No vendor firmware bytes, no signing keys, and no eFuse or SID operation.
+  [SIGNING.md](SIGNING.md) records that no release private key is created
+  by this repository, by CI, or on a frame. The shipped
+  `update-pub.pem` is a placeholder. Signing covers the update manifest,
+  not a physical SD boot.
+- Restore-to-stock from the backup is a later issue.
+- The signed raw-FIT layout (a later reinstall from the recovery card) is
+  not this layout. [UPDATES.md](UPDATES.md) is the layout the update path
+  uses: 256 MiB boot partition, slot directories, text manifest.
+- Repartitioning, EXT_CSD changes, and fastboot or UMS are out of scope.
+- Nothing here migrates Wi-Fi settings or secrets from the card. After
+  install, `/config` and `/data` live on eMMC p2 and start empty.
+
+## 2 Boot chain and who reads what
+
+| stage | what it reads | what it does not trust |
+|---|---|---|
+| BROM (mask ROM) | SD at 8 KiB, then eMMC at 8 KiB | nothing we can change; eFuses stay untouched |
+| SPL and U-Boot, emmc variant | eMMC user area at 8 KiB (SPL) and at 40 KiB (U-Boot proper); env at the offsets in section 4 | an environment value that fails the checks in section 4 |
+| `boot-emmc.cmd` (installed later as the eMMC `boot.scr`) | the eMMC environment, then `/slot-${boot_slot}/` on that same boot partition | `bootlimit`, `altbootcmd`, and `pf_try` from Linux or from an SD card; see section 4 |
+| kernel and initrd | `zImage`, `sun8i-a33-pf1007-emmc.dtb`, `uInitrd` loaded by the script; command line `pf_boot=mmc2`, `pf_slot`, `pf_try`, and `pf_rollback` when set | a slot directory with no `COMPLETE` file |
+
+Order:
+
+1. The BROM tries an SD card at 8 KiB before the eMMC at 8 KiB. That order
+   was checked on one unit. The BROM is mask ROM, so this tree cannot
+   change it. While a card that contains our SPL is inserted, the frame
+   boots the card, not the eMMC.
+2. Today's SD script is `image/boot/boot.cmd`. With `firstboot/.present` it
+   loads `sun8i-a33-pf1007-installer-ro.dtb` and sets `pf_firstboot=auto`.
+   Otherwise it loads `blindAM.dtb` and sets `pf_standalone`. It does not
+   select an eMMC slot.
+3. `image/boot/boot-emmc.cmd` is the eMMC slot script. It is not copied
+   onto the SD boot partition. The image build compiles it to
+   `out/image/boot-emmc.scr` and ships the source at
+   `/usr/share/pfboot/boot-emmc.cmd` in the initramfs. Installing that
+   script as the eMMC `boot.scr` is #64.
+4. The script loads the three slot files only when
+   `/slot-${boot_slot}/COMPLETE` exists. Otherwise it switches to the other
+   slot in RAM, does not save, and sets `pf_try=fallback`. The load uses
+   `${devtype} ${devnum}:${distro_bootpart}`. It does not try an SD
+   `boot.scr` first. That SD-override boot command from the issue is not
+   in this script. It remains an untested #64 item.
+5. The kernel command line is the SD standalone line plus
+   `pf_boot=mmc2 pf_slot=<slot> pf_try=<value>`, and `pf_rollback=1` when
+   `rollback=1`. `pf_boot=mmc2` is a fixed token.
+
+Today's first-boot kernel uses `sun8i-a33-pf1007-installer-ro.dts`: mmc2
+enabled, 4-bit, `pf1007,no-ddr`, `pf1007,force-ro`. `blindAM` still leaves
+mmc2 disabled. A read-write DTS, `sun8i-a33-pf1007-emmcE.dts`, is in the
+tree (4-bit, no-DDR, non-removable, no `pf1007,force-ro`). The slot script
+asks for `sun8i-a33-pf1007-emmc.dtb`. #64 still has to provide that name,
+the installer-rw DTB (mmc2 enabled, no force-ro, SD mmc0 kept writable),
+and the initramfs choice of which disk's p2 to mount from `pf_boot=`.
+Those are not in this change. `image/initramfs/init` is unchanged.
+
+DDR52 hung this eMMC. The link that has been read, read-only, is SDR.
+The design stays SDR, no DDR, no HS200. Write stability at SDR is untested.
+
+## 3 eMMC regions and offsets
+
+Sizes of the two Linux partitions come from sysfs at install time. The
+offsets below are the #64 layout. This tree does not write them.
+
+| region | offset / place | content | who may write it |
+|---|---|---|---|
+| user area head | 0 .. 16 MiB | MBR (disk id `0x50f1007e`), zeros elsewhere in this window except the rows below | Linux, in #64, and only in the order in section 5 |
+| user area | 8 KiB | U-Boot emmc variant: eGON SPL, U-Boot proper at 40 KiB | Linux, last, in #64 |
+| user area | p1 starts at sector 32768 (16 MiB), type 0x83, 256 MiB | ext4 `PFBOOT`: `slot-a/`, `slot-b/`, each with zImage, `sun8i-a33-pf1007-emmc.dtb`, uInitrd, SHA256SUMS, `COMPLETE`; plus `uInitrd.prev`, `boot.scr`, `VERSION`, `firmware/` | Linux install, then the update path inside `slot-<target>/` only |
+| user area | p2 from sector 557056 to the end, type 0x83 | ext4 `PFDATA` (`/data`, with `/config` bind-mounted from `/data/config`) | Linux install (create and seed), then the running system |
+| user area env | `0xF0000` and redundant `0xF8000`, each `0x8000` | U-Boot environment, CRC on each copy | U-Boot `saveenv`, and Linux only through `fw_setenv` |
+| rest of the 16 MiB head | outside the SPL, U-Boot, and the two env blocks | zeros | Linux, in #64, before the final head write |
+| hardware boot0 | offset 0, then zeros | the same SPL plus U-Boot image as the user area at 8 KiB | one-shot U-Boot step only, and only when `PF_EMMC_BOOT0=uboot` |
+| hardware boot1 | — | untouched; the stock copy stays | nobody |
+| RPMB | — | untouched | nobody |
+| EXT_CSD | `PARTITION_CONFIG` stays as found | untouched; no `mmc extcsd write` | nobody |
+
+p1 also holds `firmware/` copied from the SD card's `p1/firmware/`, with
+the hash checked. The update path does not write `firmware/`. The stock
+Android partitions are not kept on the eMMC. The stock bootloader and
+Android remain only in `PFBACKUP` on the SD card.
+
+`image/update/fw_env.config` already names `/dev/mmcblk2` at `0xF0000` and
+`0xF8000`, each `0x8000`. That file is the Linux view of the env. It is not
+a write.
+
+## 4 U-Boot configuration contract
+
+The emmc variant is still #64 (`image/uboot/emmc.config` does not exist
+yet). The required configuration, when that variant is built:
+
+| setting | value |
+|---|---|
+| `BOOTDELAY` | `-2` (no wait, no prompt for a UART command) |
+| fastboot, UMS | off |
+| `SUPPORT_EMMC_BOOT` | off |
+| `CONFIG_BOOTCOUNT_LIMIT` | off. `boot-emmc.cmd` counts. Turning the U-Boot counter on as well counts one boot twice and rolls back early |
+| `CONFIG_ENV_IS_IN_MMC` | `y` |
+| `CONFIG_ENV_REDUNDANT` | `y` (two copies, each with its own CRC) |
+| `CONFIG_ENV_OFFSET` | `0xF0000` |
+| `CONFIG_ENV_OFFSET_REDUND` | `0xF8000` |
+| `CONFIG_ENV_SIZE` | `0x8000`. The sunxi default `0x10000` must not be left in place: a 64 KiB block at `0xF0000` overlaps the copy at `0xF8000` |
+| `CONFIG_ENV_MMC_EMMC_HW_PARTITION` | unset or 0 (user area, not a hardware boot partition) |
+| `CONFIG_ENV_MMC_USE_DT` | off, so the offsets above are the ones used |
+| `CONFIG_ENV_MMC_DEVICE_INDEX` | the eMMC that Linux calls `mmcblk2`, not the SD card. This tree does not choose that index |
+
+`boot-emmc.cmd` reads and writes these environment names. The script's own
+assignments win over a value left by Linux or by an SD card:
+
+| name | what the script does | trusted from Linux or from the SD card? |
+|---|---|---|
+| `boot_slot` | keeps `a` or `b`; any other value becomes `a` in RAM | Linux may store `a` or `b` only through `fw_setenv` in the update apply path. Any other value is ignored. An SD `boot.scr` is not the source |
+| `bootcount` | empty becomes 0; while `upgrade_available=1` the script adds 1 and `saveenv` | Linux may store 0 through `fw_setenv` when it starts a trial or commits. The script's add is the counter |
+| `bootlimit` | set to 3 in RAM on every boot, before the compare | no. A stored value is overwritten |
+| `upgrade_available` | only `1` is kept; anything else becomes 0 in RAM, and that correction is not saved by itself | Linux may store `1` (apply) or `0` (health commit) through `fw_setenv`. Any other value is ignored |
+| `altbootcmd` | the script defines it every boot. The command flips `boot_slot`, sets `upgrade_available=0`, `bootcount=0`, `rollback=1`, clears itself, and `saveenv`. After `run`, the script defines it again in RAM | no. It is not left as a saved command for the next boot, and it is not taken from Linux or from the SD card |
+| `rollback` | when it is `1`, the command line gains `pf_rollback=1` | set by the script's own `altbootcmd`. The health-commit path clears it through `fw_setenv`. A value from the SD card is not a source |
+| `pf_try` | set by the script to the current `upgrade_available`, or to the literal `fallback` when the chosen slot has no `COMPLETE`. It is not an environment input | no. Linux and the SD card do not supply it |
+
+A fourth boot with `upgrade_available=1` is the one that runs
+`altbootcmd` (counts 1, 2, 3, then the compare `bootcount > bootlimit`).
+Details of apply and of the health commit are in [UPDATES.md](UPDATES.md).
+The commit runs only on a boot whose command line has `pf_slot=`, and only
+for `pf_try=1` or `pf_rollback=1`. It waits until the UI healthy file, the
+touch device, `wlan0`, and `wpa_supplicant` are all present, and it gives
+up after 20 minutes without writing the environment. The UI healthy file
+itself is 120 seconds of UI uptime. That frame path is untested until #64
+has installed the eMMC.
+
+## 4b What U-Boot may write
+
+U-Boot may write:
+
+- The environment, only via `saveenv`, and only the two user-area copies
+  in section 3. `boot-emmc.cmd` does this when it counts a trial boot and
+  when `altbootcmd` runs.
+- Hardware boot0, once, in the #64 one-shot step, and only when
+  `PF_EMMC_BOOT0=uboot`. That step is a `boot.scr` mode on the SD card. It
+  loads `p1/install/boot0.bin`, writes hardware boot0, reads it back, and
+  returns to Linux. Linux then checks with a read-only read. `boot0.bin`
+  is the same image as the user area at 8 KiB. `skip` does not write.
+  There is no Linux boot0 write.
+
+U-Boot must not write:
+
+- hardware boot1, RPMB, or EXT_CSD
+- eFuses or SID
+- the user area outside `saveenv` (the install writes to the user area are
+  Linux, in #64, not U-Boot)
+- the SD card, except the read of the one-shot script and `boot0.bin`
+
+Linux must not write hardware boot0, boot1, RPMB, EXT_CSD, or eFuses.
+`tests/update/test_static_no_blockwrite.sh` already rejects block writes
+under the update sources. The installer tripwire rejects an installer
+write to the eMMC device nodes. #64 adds `tests/emmc/test_no_never_list.sh`
+for the same rule on the install sources.
+
+## 5 Linux-side contract
+
+Two layers. Only the first exists in this tree.
+
+### Installed now: install preflight, no write
+
+Choosing Install on the `install` target runs `target_preflight` before
+`target_apply`. `none` still skips consent, and its preflight returns
+success. The frame installer binary has no environment or argv override
+for the decision. The shell passes `--decision` only when
+`PF_INSTALLER_TEST=1`.
+
+Preflight returns failure unless all of the following hold. A failure logs
+a reason with no secrets and no path beyond a basename, shows the existing
+unavailable screen, does not call `target_apply`, and returns 0 from
+consent. The real E-20..E-24 screen is #64.
+
+1. `MANIFEST.txt` has one `raw_sha256` line and one `raw_bytes` line, each
+   a single field. A missing file, a missing line, a duplicate, or an
+   extra `=` refuses.
+2. `raw_sha256` passes `pf_manifest_sha_ok` (64 lowercase hex) and
+   `raw_bytes` passes `pf_manifest_bytes_ok` (no leading zero, at most
+   9223372036854775807). `raw_sha256` must not equal the hash on line 1
+   (that line is the gzip).
+3. `pf_install_full_verify` then runs. It does not look at markers, at
+   `gz_hashed_mtime`, at `stat` mtime, or at `PF_FORCE_REHASH`. It always
+   hashes. It refuses unless:
+   - line 1 names `emmc-user.img.gz`, and the file's size and SHA-256
+     equal that line;
+   - a full decompress
+     (`pf_streamstat` of the gzip, then `gzip -dc`, then `pf_streamstat`
+     to `/dev/null`) yields SHA-256 equal to `raw_sha256` and a byte count
+     equal to `raw_bytes`;
+   - both stat files exist and parse, and `gzip`'s own status is 0. There
+     is no `pipefail`; the gzip status is saved inside the subshell.
+
+The size-and-mtime shortcut stays only in `pf_marker_verify_backup`, for
+later boots, and only while nothing writes the eMMC. That is a different
+function. Preflight does not call it.
+
+### Design for #64: the write, after that gate
+
+#64's preflight adds these checks before any write. They are not
+implemented. A failure is E-20 and must not write:
+
+- `backup.done` verifies.
+- The eMMC identity (size, manfid name, ext_csd hash) matches the manifest.
+- The eMMC is still the stock layout or our own partial-install layout.
+- Battery check does not apply (mains frame). A free-space check is not
+  required.
+
+Write order. Each step is idempotent and resumable. Markers live in
+`p1/firstboot/install.*` with a sha256. The screen shows one progress
+line. At most one automatic retry of a write per boot. A second failure
+stops.
+
+1. Preflight, as above. No write.
+2. Stage on the SD card: `p1/install/head16m.img`, `boot0.bin`,
+   `pfboot.ext4.img`, and SHA256SUMS, built on the frame from the release
+   files.
+3. Zero user area 0..16 MiB first, so a half-installed eMMC has no stock
+   eGON at 8 KiB. Then zero from 16 MiB to the end. Try `blkdiscard -z`,
+   then `dd`.
+4. Write p1 (the ext4 image). `mke2fs -t ext4 -L PFDATA` on p2. Seed
+   `/data` empty.
+5. Write the first 16 MiB last (MBR, U-Boot at 8 KiB, environment). A
+   power loss before or during this step leaves no bootable eMMC. The
+   BROM boots the SD card again and the installer resumes.
+6. Read back every written region and compare SHA-256. A mismatch stops
+   with E-22. No further write.
+7. Boot0 step from `PF_EMMC_BOOT0`. Default `uboot`: reboot into the
+   one-shot U-Boot step, then Linux reads boot0 back. `skip` writes
+   nothing and is only for development and tests. The value is recorded
+   in BUILDINFO. There is no `linux` value.
+8. `install.done`, then the "remove the card" screen. The card keeps the
+   backup and `decision=install`. Booted again with `install.done`, it is
+   the recovery card: reinstall only after the same 3 second hold, or
+   remove the card to start from the eMMC. No automatic action.
+
+Error screen for E-20..E-24, when #64 adds it: the internal storage was
+partly changed; the frame still starts from this card; the backup on the
+card is safe; leave the card in and report. Same report and sanitizer as
+the installer. Codes:
+
+| code | when |
+|---|---|
+| E-20 | eMMC is not the stock layout or our partial-install layout; no write |
+| E-21 | a write failed |
+| E-22 | read-back mismatch; stop; no later step |
+| E-23 | boot0 step failed |
+| E-24 | power loss seen on resume; resume, do not start over blindly |
+
+## 6 Failure and recovery matrix
+
+Rows marked "design" are #64 and are not implemented. Rows marked "now"
+are the current update and installer behaviour.
+
+| event | result |
+|---|---|
+| Install preflight fails (bad raw pair, or full gzip check fails) (now) | log the reason, unavailable screen, no `target_apply`, no eMMC write |
+| Power loss before #64 step 5 (design) | no new eGON at eMMC 8 KiB; next boot is the SD card; installer resumes from the markers |
+| Power loss during step 5 (design) | eMMC is not bootable; SD card still boots; installer resumes |
+| Read-back mismatch (design) | E-22, stop, no later write, one retry at most on a later boot |
+| Boot0 step fails (design) | E-23; Linux does not write boot0 to "finish" it |
+| Card left inserted after a successful install (design) | BROM boots the card; recovery screen; no automatic reinstall |
+| Card removed (design) | BROM boots the eMMC |
+| Trial slot does not become healthy within 20 minutes (now, host-tested; frame-untested) | no commit; the script reboots only while `bootcount` is below 3 and `upgrade_available` is 1; the fourth boot runs `altbootcmd` |
+| `altbootcmd` (now, in `boot-emmc.cmd`) | other slot, `upgrade_available=0`, `bootcount=0`, `rollback=1`, saveenv |
+| Both slots lack `COMPLETE` (now, in the script) | nothing to load; repair is the recovery card |
+| Cut during an env `saveenv` (design of the redundant CRC) | one of the two copies still has a valid CRC; the other may be the old or the new block |
+| SD card with our SPL inserted at any time (verified on one unit) | BROM boots the SD card, not the eMMC |
+
+The recovery card is the repair for a bad install and for a bad update.
+Signing does not stop a person with the card from booting their own SPL.
+That is the accepted physical limit.
+
+## 7 What is verified vs untested today
+
+Verified on a host, in this tree:
+
+- Install preflight refuses a bad raw pair and a gzip whose bytes, size,
+  or decompressed image do not match the manifest, including when the
+  later-boot check would skip hashing.
+- The frame build of the installer does not contain the decision
+  environment names, and `--decision` is a usage error there.
+- `boot-emmc.cmd` slot choice, the count 1, 2, 3, then rollback, and the
+  `COMPLETE` fallback. This is a host shell test, not a frame boot.
+- The update apply and commit tools, against files, including "no block
+  write" under the update sources.
+- The installer does not open the eMMC device nodes for write
+  (`tests/installer/test_emmc_write_tripwire.sh`).
+
+Checked on one unit, read-only, before this tree's install work:
+
+- BROM boots an SD card at 8 KiB before the eMMC. One unit only.
+- eMMC reads at SDR. DDR52 hung this eMMC.
+- FEL and UMS read. UMS write was not tried.
+
+Not tested, and not implemented here:
+
+- Any Linux write to the eMMC user area.
+- Any U-Boot write to the eMMC, including `saveenv` on the real env blocks
+  and the one-shot boot0 write.
+- Whether this unit's BROM actually boots hardware boot0 ahead of the user
+  area at 8 KiB. Option A (write both copies) is an inference from a public
+  boot-ROM image, not a measurement on this unit. `PARTITION_CONFIG` on
+  the unit that was read was the boot-ack / boot-from-boot0 setting. This
+  document does not repeat the probe sequence.
+- The SD-override boot command (eMMC U-Boot trying an SD `boot.scr` before
+  its own p1). Not in `boot-emmc.cmd` today.
+- A forced bootcount fallback on a frame.
+- Write stability at SDR.
+- The 20 minute health commit on a frame.
+- `CONFIG_ENV_MMC_DEVICE_INDEX` (not chosen in this tree).
+- The SPL size limit for the emmc variant.
+
+## 8 Acceptance checklist for #64
+
+- [ ] `make test` passes, including every `tests/emmc/` script below.
+- [ ] `PF_EMMC_BOOT0` defaults to `uboot`. `skip` writes nothing. There is
+      no `linux` value and no Linux boot0 write.
+- [ ] After install, the hardware boot0 hash and the user-area image at
+      8 KiB both match the built image.
+- [ ] `tests/emmc/test_install_layout.sh`: MBR id and partitions, U-Boot at
+      8 KiB, both env copies have valid CRCs, zeros through 16 MiB, p1
+      contents and `firmware/` match the SD card, p2 label, boot0 matches
+      for `uboot` and is unchanged for `skip`, boot1 unchanged.
+- [ ] `tests/emmc/test_install_resume.sh`: kill at each of steps 2..8 and
+      re-run; the result matches a clean run. A kill before step 5 leaves
+      no eGON at 8 KiB on the fake eMMC.
+- [ ] `tests/emmc/test_install_errors.sh`: E-20 writes nothing; E-21; E-22
+      stops and does not run a later step; E-23; the report is sanitized.
+- [ ] `tests/emmc/test_standalone_medium.sh`: p2 of mmc2 when
+      `pf_boot=mmc2`, otherwise p2 of mmc0.
+- [ ] `tests/emmc/test_no_never_list.sh`: no write to `mmcblk*boot1`, RPMB,
+      `force_ro`, `mmc extcsd write`, or eFuse/SID.
+- [ ] `tests/emmc/test_dts.sh`: installer-rw and emmc DTBs have mmc2 okay,
+      no-DDR, and no DDR or HS200 flags. blindAM still has mmc2 disabled.
+- [ ] Frame test, owner's explicit yes: full install, card removed, boot
+      from the eMMC, UI and Wi-Fi, `/data` on eMMC p2, health commit, card
+      reinserted shows the recovery screen, power loss during the zero
+      step resumes. Record timings and any mmc errors.
+- [ ] Frame test, owner's explicit yes: forced bootcount fallback to the
+      previous slot.
+- [ ] The pull request lists each untested item and its result, including
+      U-Boot writes, Linux writes, the SD-override boot command, and
+      whether this unit boots from hardware boot0.
+
+Tests use a regular file as the fake eMMC and the fake SD card. They never
+open a real block device. `make test` must not be able to reach a write.
+
+## 9 Open questions
+
+- Does this unit's BROM boot hardware boot0 before the user area at 8 KiB?
+  Option A assumes yes, from a public ROM image, not from this unit.
+- Which MMC index is `CONFIG_ENV_MMC_DEVICE_INDEX` for the emmc U-Boot, so
+  that it is the disk Linux calls `mmcblk2`?
+- Does #64 rename `sun8i-a33-pf1007-emmcE.dts` to the
+  `sun8i-a33-pf1007-emmc.dtb` name `boot-emmc.cmd` loads, or ship a second
+  DTS? installer-rw is not in the tree yet.
+- Should the untested SD-override boot command (try SD `boot.scr`, then
+  eMMC p1) be added to `boot-emmc.cmd`? It is not required for recovery.
+  A card with our SPL already wins in the BROM.
+- What is the SPL size limit for the emmc variant? It stays with #64.
+- Is one automatic write retry per boot the right cap once a frame has
+  shown real SDR write errors? The design starts at one.
+- The signed raw-FIT re-layout stays a later reinstall. This contract does
+  not start that layout early.

@@ -1032,6 +1032,62 @@ pf_emmc_write_tripwire_never() {\
     "$work/image/installer/lib/common.sh"
 run_one emmc-write-tripwire "$work" test_emmc_write_tripwire.sh
 
+work=$(copy_tree)
+sed -i '/mutation-anchor: frame-no-env$/,/mutation-anchor: frame-no-env-end$/c\
+            env_dec = getenv("PF_INSTALLER_DECISION");\
+            if (env_dec != NULL && env_dec[0] != 0) {\
+                printf("DECISION %s\\n", env_dec);\
+                return 0;\
+            }' \
+    "$work/src/installer/main.c"
+run_one frame-no-env "$work" test_frame_no_env_seams.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: preflight-sha$/,/# mutation-anchor: preflight-sha-end$/c\
+    :' \
+    "$work/image/installer/targets/install.sh"
+run_one preflight-sha "$work" test_install_preflight.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: preflight-bytes$/,/# mutation-anchor: preflight-bytes-end$/c\
+    :' \
+    "$work/image/installer/targets/install.sh"
+run_one preflight-bytes "$work" test_install_preflight.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: install-preflight-call$/,/# mutation-anchor: install-preflight-call-end$/c\
+        :' \
+    "$work/image/installer/pf-firstboot.sh"
+run_one install-preflight-call "$work" test_install_preflight.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: full-verify-raw-hash$/,/# mutation-anchor: full-verify-raw-hash-end$/c\
+    :' \
+    "$work/image/installer/lib/verify.sh"
+run_one full-verify-raw-hash "$work" test_install_full_verify.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: full-verify-raw-bytes$/,/# mutation-anchor: full-verify-raw-bytes-end$/c\
+    :' \
+    "$work/image/installer/lib/verify.sh"
+run_one full-verify-raw-bytes "$work" test_install_full_verify.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: full-verify-gz-hash$/,/# mutation-anchor: full-verify-gz-hash-end$/c\
+    :' \
+    "$work/image/installer/lib/verify.sh"
+run_one full-verify-gz-hash "$work" test_install_full_verify.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: full-verify-no-mtime$/,/# mutation-anchor: full-verify-no-mtime-end$/c\
+    _fv_mt=$(awk -F= '"'"'$1=="gz_hashed_mtime" { print $2; exit }'"'"' "$_fv_man")\
+    _fv_now=$(stat -c %Y "$_fv_gz" 2>/dev/null || true)\
+    if [ "$_fv_mt" = "$_fv_now" ] && [ "${PF_FORCE_REHASH:-}" != 1 ]; then\
+        return 0\
+    fi' \
+    "$work/image/installer/lib/verify.sh"
+run_one full-verify-no-mtime "$work" test_install_full_verify.sh
+
 n=$(printf '%s\n' \
     test-refuse-block real-compatible emmc-ro-gate layout-preconditions \
     p124-unchanged marker-sha pass-hash space-check sanitizer-patterns \
@@ -1076,6 +1132,9 @@ n=$(printf '%s\n' \
     boot-log-cap claim-this-boot \
     extract-sys-end extract-nonzero \
     ui-log-cap ui-log-ratelimit ui-log-fsync ui-log-nofollow \
-    emmc-write-tripwire | wc -l | tr -d ' ')
+    emmc-write-tripwire \
+    frame-no-env preflight-sha preflight-bytes install-preflight-call \
+    full-verify-raw-hash full-verify-raw-bytes full-verify-gz-hash \
+    full-verify-no-mtime | wc -l | tr -d ' ')
 printf 'installer mutations: %s\n' "$n"
 exit "$survived"
