@@ -113,6 +113,10 @@ the hash checked. The update path does not write `firmware/`. The stock
 Android partitions are not kept on the eMMC. The stock bootloader and
 Android remain only in `PFBACKUP` on the SD card.
 
+In the running system, eMMC p1 is not left mounted. The update path mounts
+it only for apply, `rw,nosuid,nodev,noexec` at `/run/pf-p1`, then unmounts.
+#64 keeps that policy. See [UPDATES.md](UPDATES.md).
+
 `image/update/fw_env.config` already names `/dev/mmcblk2` at `0xF0000` and
 `0xF8000`, each `0x8000`. That file is the Linux view of the env. It is not
 a write.
@@ -149,6 +153,10 @@ assignments win over a value left by Linux or by an SD card:
 | `altbootcmd` | the script defines it every boot. The command flips `boot_slot`, sets `upgrade_available=0`, `bootcount=0`, `rollback=1`, clears itself, and `saveenv`. After `run`, the script defines it again in RAM | no. It is not left as a saved command for the next boot, and it is not taken from Linux or from the SD card |
 | `rollback` | when it is `1`, the command line gains `pf_rollback=1` | set by the script's own `altbootcmd`. The health-commit path clears it through `fw_setenv`. A value from the SD card is not a source |
 | `pf_try` | set by the script to the current `upgrade_available`, or to the literal `fallback` when the chosen slot has no `COMPLETE`. It is not an environment input | no. Linux and the SD card do not supply it |
+
+The U-Boot image uses its built-in default environment for boot commands;
+from the stored environment, only the variables in that table are honoured,
+and a stored `bootcmd`, `bootargs`, or `preboot` is not used. #64 tests this.
 
 A fourth boot with `upgrade_available=1` is the one that runs
 `altbootcmd` (counts 1, 2, 3, then the compare `bootcount > bootlimit`).
@@ -230,27 +238,52 @@ function. Preflight does not call it.
 
 ### Design for #64: the write, after that gate
 
-#64's preflight adds these checks before any write. They are not
-implemented. A failure is E-20 and must not write:
+#64's write path runs a full `target_preflight` before any write. That is
+the same function the consent path uses today, so the raw-pair rule and
+`pf_install_full_verify` both apply. It also runs the list below. Those
+checks are not implemented. A failure of `target_preflight`, or of the
+`boot0.bin.gz` check, the `raw_bytes` bound, the identity check, or the
+layout check, is E-20 and must not write.
 
-- `backup.done` verifies.
+The full `target_preflight`, plus that list, runs in the same boot,
+immediately before the first destructive step (zeroing the user area in
+step 3), and again on every resume, immediately before the next write.
+Markers, including `backup.done`, never replace this check. The
+size-and-mtime shortcut in `pf_marker_verify_backup` is not used here.
+Markers record progress only.
+
+- `boot0.bin.gz` exists. Its size and SHA-256 match its manifest line. A
+  full decompress succeeds, with the hash and byte count matching the
+  manifest. Otherwise the result is E-20 and there is no write.
+  `boot1.bin.gz` and `ext_csd.bin` stay in the backup for a later restore
+  issue. They are not a write precondition for #64.
+- `raw_bytes` must not exceed the eMMC user-area size, and the verify has
+  a wall-clock cap.
 - The eMMC identity (size, manfid name, ext_csd hash) matches the manifest.
 - The eMMC is still the stock layout or our own partial-install layout.
+- Before any hardware boot0 write, this unit has the read-only proof in
+  section 2: its BROM boots an SD card that contains our SPL before the
+  eMMC. Otherwise there is no boot0 write.
 - Battery check does not apply (mains frame). A free-space check is not
   required.
 
 Write order. Each step is idempotent and resumable. Markers live in
 `p1/firstboot/install.*` with a sha256. The screen shows one progress
 line. At most one automatic retry of a write per boot. A second failure
-stops.
+stops. Markers record progress only.
 
-1. Preflight, as above. No write.
+1. Full `target_preflight` in this boot, plus the list above. No write.
+   This is not `backup.done`, and it does not use `pf_marker_verify_backup`.
 2. Stage on the SD card: `p1/install/head16m.img`, `boot0.bin`,
    `pfboot.ext4.img`, and SHA256SUMS, built on the frame from the release
    files.
-3. Zero user area 0..16 MiB first, so a half-installed eMMC has no stock
-   eGON at 8 KiB. Then zero from 16 MiB to the end. Try `blkdiscard -z`,
-   then `dd`.
+3. After staging, run the full `target_preflight` plus the list above
+   again in this same boot, immediately before zeroing. Step 2 only
+   stages files on the SD card and does not replace that check. Zero
+   0..16 MiB first, so a half-installed eMMC has no stock eGON at
+   8 KiB. Then zero from 16 MiB to the end. Try `blkdiscard -z`, then
+   `dd`. On resume, the full `target_preflight` runs again in that boot,
+   immediately before the next write.
 4. Write p1 (the ext4 image). `mke2fs -t ext4 -L PFDATA` on p2. Seed
    `/data` empty.
 5. Write the first 16 MiB last (MBR, U-Boot at 8 KiB, environment). A
@@ -259,9 +292,10 @@ stops.
 6. Read back every written region and compare SHA-256. A mismatch stops
    with E-22. No further write.
 7. Boot0 step from `PF_EMMC_BOOT0`. Default `uboot`: reboot into the
-   one-shot U-Boot step, then Linux reads boot0 back. `skip` writes
-   nothing and is only for development and tests. The value is recorded
-   in BUILDINFO. There is no `linux` value.
+   one-shot U-Boot step, then Linux reads boot0 back. Without the section
+   2 proof on this unit there is no boot0 write. `skip` writes nothing
+   and is only for development and tests. The value is recorded in
+   BUILDINFO. There is no `linux` value.
 8. `install.done`, then the "remove the card" screen. The card keeps the
    backup and `decision=install`. Booted again with `install.done`, it is
    the recovery card: reinstall only after the same 3 second hold, or
@@ -274,7 +308,7 @@ the installer. Codes:
 
 | code | when |
 |---|---|
-| E-20 | eMMC is not the stock layout or our partial-install layout; no write |
+| E-20 | preflight failure, including a missing or bad `boot0.bin.gz`, or the eMMC is not the stock layout or our partial-install layout; no write |
 | E-21 | a write failed |
 | E-22 | read-back mismatch; stop; no later step |
 | E-23 | boot0 step failed |
@@ -288,8 +322,8 @@ are the current update and installer behaviour.
 | event | result |
 |---|---|
 | Install preflight fails (bad raw pair, or full gzip check fails) (now) | log the reason, unavailable screen, no `target_apply`, no eMMC write |
-| Power loss before #64 step 5 (design) | no new eGON at eMMC 8 KiB; next boot is the SD card; installer resumes from the markers |
-| Power loss during step 5 (design) | eMMC is not bootable; SD card still boots; installer resumes |
+| Power loss before #64 step 5 (design) | no new eGON at eMMC 8 KiB; next boot is the SD card; installer resumes from the markers only after a full `target_preflight` in that boot |
+| Power loss during step 5 (design) | eMMC is not bootable; SD card still boots; installer resumes from the markers only after a full `target_preflight` in that boot |
 | Read-back mismatch (design) | E-22, stop, no later write, one retry at most on a later boot |
 | Boot0 step fails (design) | E-23; Linux does not write boot0 to "finish" it |
 | Card left inserted after a successful install (design) | BROM boots the card; recovery screen; no automatic reinstall |
@@ -363,9 +397,37 @@ Not tested, and not implemented here:
 - [ ] `tests/emmc/test_standalone_medium.sh`: p2 of mmc2 when
       `pf_boot=mmc2`, otherwise p2 of mmc0.
 - [ ] `tests/emmc/test_no_never_list.sh`: no write to `mmcblk*boot1`, RPMB,
-      `force_ro`, `mmc extcsd write`, or eFuse/SID.
+      `force_ro`, `mmc extcsd write`, or eFuse/SID. #64 also runs a dynamic
+      check on the install path, not only a static search of the shell
+      sources.
 - [ ] `tests/emmc/test_dts.sh`: installer-rw and emmc DTBs have mmc2 okay,
       no-DDR, and no DDR or HS200 flags. blindAM still has mmc2 disabled.
+- [ ] `boot0.bin.gz` exists. Its size and SHA-256 match its manifest line.
+      A full decompress succeeds, with the hash and byte count matching
+      the manifest. Otherwise the result is E-20 and there is no write.
+- [ ] The write path runs a full `target_preflight`, the same function the
+      consent path uses, so the raw-pair rule and `pf_install_full_verify`
+      both apply, plus the #64 checks in section 5. It runs in the same
+      boot, immediately before zeroing the user area in step 3, and again
+      on every resume, immediately before the next write. Markers,
+      including `backup.done`, never replace this check. The size-and-mtime
+      shortcut in `pf_marker_verify_backup` is not used.
+- [ ] Before any hardware boot0 write, this unit has the section 2
+      read-only proof: its BROM boots an SD card that contains our SPL
+      before the eMMC. Otherwise there is no boot0 write.
+- [ ] Build-time check of the produced U-Boot `.config`: `CONFIG_ENV_SIZE`
+      is `0x8000`, `CONFIG_ENV_OFFSET` is `0xF0000`,
+      `CONFIG_ENV_OFFSET_REDUND` is `0xF8000`, `CONFIG_BOOTCOUNT_LIMIT` is
+      off, and `CONFIG_ENV_MMC_DEVICE_INDEX` is the eMMC that Linux calls
+      `mmcblk2`.
+- [ ] Boot test: `fw_printenv` and U-Boot read each other's environment.
+- [ ] The U-Boot image uses its built-in default environment for boot
+      commands. From the stored environment, only the variables in the
+      section 4 table are honoured. A stored `bootcmd`, `bootargs`, or
+      `preboot` is not used. #64 tests this.
+- [ ] In the running system, eMMC p1 is not left mounted. The update path
+      mounts it only for apply, `rw,nosuid,nodev,noexec` at `/run/pf-p1`,
+      then unmounts. #64 keeps that policy.
 - [ ] Frame test, owner's explicit yes: full install, card removed, boot
       from the eMMC, UI and Wi-Fi, `/data` on eMMC p2, health commit, card
       reinserted shows the recovery screen, power loss during the zero
