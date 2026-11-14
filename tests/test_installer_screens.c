@@ -2146,7 +2146,7 @@ static int run_check_rules(void)
     pf_installer_draw_progress("extract");
     if (!find_label(lv_screen_active(), "Copying Wi-Fi and touch files")
         || !find_label(lv_screen_active(),
-            "Almost done. You don\u2019t need to touch anything. The frame may restart once by itself; that\u2019s normal. If the power goes off, turn it on again with the card in.")
+            "Next, it will ask before installing. The frame may restart once by itself; that\u2019s normal. If the power goes off, turn it back on with the card in.")
         || find_label(lv_screen_active(), pf_copy_check_hint_done) != NULL
         || label_contains(lv_screen_active(), "Checking your backup")) {
         fprintf(stderr, "extract screen changed\n");

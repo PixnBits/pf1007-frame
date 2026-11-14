@@ -108,7 +108,7 @@ const char pf_copy_keep_title[] = "Keep it plugged in, with the card in.";
 const char pf_copy_keep_body[] = "About 55 minutes in all. You don\u2019t need to touch anything. If the power goes off, turn the frame on again with the card in: it carries on where it stopped.";
 
 // # mutation-anchor: check-extract-copy
-const char pf_copy_keep_body_extract[] = "Almost done. You don\u2019t need to touch anything. The frame may restart once by itself; that\u2019s normal. If the power goes off, turn it on again with the card in.";
+const char pf_copy_keep_body_extract[] = "Next, it will ask before installing. The frame may restart once by itself; that\u2019s normal. If the power goes off, turn it back on with the card in.";
 // # mutation-anchor: check-extract-copy-end
 
 const char pf_copy_now[] = "Now";
