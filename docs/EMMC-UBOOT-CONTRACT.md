@@ -209,9 +209,11 @@ for the decision. The shell passes `--decision` only when
 `PF_INSTALLER_TEST=1`.
 
 Preflight returns failure unless all of the following hold. A failure logs
-a reason with no secrets and no path beyond a basename, shows the existing
-unavailable screen, does not call `target_apply`, and returns 0 from
-consent. The real E-20..E-24 screen is #64.
+a reason with no secrets and no path beyond a basename, shows E-21 or E-22,
+does not call `target_apply`, and does not return success. E-21 means the
+backup failed its check. E-22 means the backup is missing or incomplete.
+E-20 is the screen when the check passed and this build cannot install yet.
+The #64 write-failure codes stay in the table below.
 
 1. `MANIFEST.txt` has one `raw_sha256` line and one `raw_bytes` line, each
    a single field. A missing file, a missing line, a duplicate, or an
@@ -243,7 +245,9 @@ the same function the consent path uses today, so the raw-pair rule and
 `pf_install_full_verify` both apply. It also runs the list below. Those
 checks are not implemented. A failure of `target_preflight`, or of the
 `boot0.bin.gz` check, the `raw_bytes` bound, the identity check, or the
-layout check, is E-20 and must not write.
+layout check, is E-20 and must not write. Until that write path exists,
+a consent-time failure is E-21 or E-22 and writes nothing. A result from a
+background check at consent time is not a write precondition.
 
 The full `target_preflight`, plus that list, runs in the same boot,
 immediately before the first destructive step (zeroing the user area in
@@ -321,7 +325,7 @@ are the current update and installer behaviour.
 
 | event | result |
 |---|---|
-| Install preflight fails (bad raw pair, or full gzip check fails) (now) | log the reason, unavailable screen, no `target_apply`, no eMMC write |
+| Install preflight fails (bad raw pair, or full gzip check fails) (now) | log the reason, error screen E-21 or E-22, no `target_apply`, no eMMC write |
 | Power loss before #64 step 5 (design) | no new eGON at eMMC 8 KiB; next boot is the SD card; installer resumes from the markers only after a full `target_preflight` in that boot |
 | Power loss during step 5 (design) | eMMC is not bootable; SD card still boots; installer resumes from the markers only after a full `target_preflight` in that boot |
 | Read-back mismatch (design) | E-22, stop, no later write, one retry at most on a later boot |
@@ -411,7 +415,8 @@ Not tested, and not implemented here:
       boot, immediately before zeroing the user area in step 3, and again
       on every resume, immediately before the next write. Markers,
       including `backup.done`, never replace this check. The size-and-mtime
-      shortcut in `pf_marker_verify_backup` is not used.
+      shortcut in `pf_marker_verify_backup` is not used. A result from a
+      background check at consent time is not a write precondition.
 - [ ] Before any hardware boot0 write, this unit has the section 2
       read-only proof: its BROM boots an SD card that contains our SPL
       before the eMMC. Otherwise there is no boot0 write.

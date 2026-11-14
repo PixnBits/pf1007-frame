@@ -81,6 +81,16 @@ gz_calls() {
     grep -c 'emmc-user.img.gz' "$PF_SHA_LOG" || true
 }
 
+ss_gz1_calls() {
+    grep -c 'gz1.stat' "$PF_SS_LOG" || true
+}
+
+expect_code() {
+    if [ "${PF_VERIFY_CODE:-}" != "$1" ]; then
+        fail "code ${PF_VERIFY_CODE:-unset} want $1"
+    fi
+}
+
 digest() {
     $REAL_SHA "$1" | awk '{ print $1 }'
 }
@@ -118,6 +128,7 @@ write_pair() {
 
 run_preflight() {
     : > "$PF_LOG"
+    unset PF_VERIFY_CODE
     if target_preflight; then
         _rp=0
     else
@@ -143,20 +154,21 @@ run_preflight
 if [ "$_rp" -ne 0 ]; then
     fail "good backup was refused"
 fi
-if [ "$(gz_calls)" -lt 1 ]; then
-    fail "good backup did not sha256 the gzip"
+if [ "$(gz_calls)" -ne 0 ]; then
+    fail "phase 1 still hashed the gzip with sha256sum"
+fi
+if [ "$(ss_gz1_calls)" -lt 1 ]; then
+    fail "phase 1 did not streamstat the gzip"
 fi
 if ! grep -F -q "$RAW1" "$PF_SS_LOG"; then
     fail "decompress hash was not recorded"
 fi
 GZ1=$(digest "$PF_P3/emmc-user.img.gz")
-if ! grep -F -q "$GZ1" "$PF_SHA_LOG"; then
-    fail "gzip digest was not recorded"
-fi
 if ! grep -F -q "$GZ1" "$PF_SS_LOG"; then
     fail "streamstat did not hash the gzip"
 fi
-if [ -e "$PF_WORK/gz.stat" ] || [ -e "$PF_WORK/zcat.stat" ] || [ -e "$PF_WORK/gz.rc" ]; then
+if [ -e "$PF_WORK/gz.stat" ] || [ -e "$PF_WORK/zcat.stat" ] || [ -e "$PF_WORK/gz.rc" ] \
+    || [ -e "$PF_WORK/gz1.stat" ]; then
     fail "stat files were left behind"
 fi
 
@@ -173,9 +185,10 @@ run_preflight
 if [ "$_rp" -eq 0 ]; then
     fail "flipped gzip was accepted"
 fi
-if ! grep -F -q 'install full verify refused' "$PF_LOG"; then
+if ! grep -F -q 'install full verify refused: gzip hash' "$PF_LOG"; then
     fail "flipped gzip was not logged"
 fi
+expect_code E-21
 
 echo 'full-verify-other-raw' >&2
 gzip -c -n < "$T/raw2" > "$PF_P3/emmc-user.img.gz"
@@ -188,6 +201,7 @@ fi
 if ! grep -F -q 'install full verify refused: raw hash' "$PF_LOG"; then
     fail "different raw image was not a raw-hash refusal"
 fi
+expect_code E-21
 
 echo 'full-verify-raw-bytes' >&2
 cp -a "$T/gz1" "$PF_P3/emmc-user.img.gz"
@@ -199,6 +213,7 @@ fi
 if ! grep -F -q 'install full verify refused: raw bytes' "$PF_LOG"; then
     fail "wrong raw_bytes was not a byte-count refusal"
 fi
+expect_code E-21
 
 echo 'full-verify-truncated' >&2
 cp -a "$T/gz1" "$T/gz.trunc"
@@ -223,6 +238,7 @@ fi
 if ! grep -x -F -q 'install full verify refused: gzip' "$PF_LOG"; then
     fail "truncated gzip was not a gzip refusal"
 fi
+expect_code E-21
 
 echo 'full-verify-bad-gz-hash' >&2
 cp -a "$T/gz1" "$PF_P3/emmc-user.img.gz"
@@ -239,6 +255,7 @@ fi
 if ! grep -F -q 'install full verify refused: gzip hash' "$PF_LOG"; then
     fail "wrong gzip hash was not a gzip-hash refusal"
 fi
+expect_code E-21
 
 echo 'full-verify-fast-path-still-hashes' >&2
 cp -a "$T/gz1" "$PF_P3/emmc-user.img.gz"
@@ -254,13 +271,46 @@ if [ "$(gz_calls)" -ne 0 ]; then
     fail "backup.done hashed the gzip on the fast path"
 fi
 : > "$PF_SHA_LOG"
+: > "$PF_SS_LOG"
 run_preflight
 if [ "$_rp" -ne 0 ]; then
     fail "preflight refused a backup the fast path accepted"
 fi
-if [ "$(gz_calls)" -lt 1 ]; then
-    fail "preflight did not hash the gzip after the fast path"
+if [ "$(gz_calls)" -ne 0 ]; then
+    fail "preflight hashed the gzip with sha256sum after the fast path"
 fi
+if [ "$(ss_gz1_calls)" -lt 1 ]; then
+    fail "preflight did not streamstat the gzip after the fast path"
+fi
+
+echo 'full-verify-missing-gz' >&2
+write_pair "$T/gz1" "$RAW1" "$N1" ""
+rm -f "$PF_P3/emmc-user.img.gz"
+run_preflight
+if [ "$_rp" -eq 0 ]; then
+    fail "missing gzip was accepted"
+fi
+if ! grep -F -q 'install full verify refused: emmc-user.img.gz missing' "$PF_LOG"; then
+    fail "missing gzip was not logged"
+fi
+expect_code E-22
+
+echo 'full-verify-gzip-size' >&2
+cp -a "$T/gz1" "$PF_P3/emmc-user.img.gz"
+write_pair "$PF_P3/emmc-user.img.gz" "$RAW1" "$N1" ""
+_sz=$(bytes "$PF_P3/emmc-user.img.gz")
+_h=$(awk 'NR==1 { print $1 }' "$PF_P3/MANIFEST.txt")
+awk -v h="$_h" -v s="$((_sz + 1))" 'NR==1 { printf "%s  %s  emmc-user.img.gz\n", h, s; next } { print }' \
+    "$PF_P3/MANIFEST.txt" > "$T/man.tmp"
+mv "$T/man.tmp" "$PF_P3/MANIFEST.txt"
+run_preflight
+if [ "$_rp" -eq 0 ]; then
+    fail "wrong gzip size was accepted"
+fi
+if ! grep -F -q 'install full verify refused: gzip size' "$PF_LOG"; then
+    fail "wrong gzip size was not logged"
+fi
+expect_code E-22
 
 # The two raw images differ, so a skipped raw-hash compare is the only way
 # this case would pass. Checked above. The byte and gzip-hash cases are the

@@ -90,6 +90,21 @@ int pf_installer_run_progress(const char *step)
     return 0;
 }
 
+void pf_installer_set_check_status(const char *path, unsigned long long raw_bytes,
+    unsigned long long gz_bytes)
+{
+    (void)path;
+    (void)raw_bytes;
+    (void)gz_bytes;
+}
+
+int pf_installer_run_checking(const char *phase, int pct, const char *hint)
+{
+    fprintf(stderr, "STUB run_checking %s %d %s\n",
+        phase != NULL ? phase : "", pct, hint != NULL ? hint : "");
+    return 0;
+}
+
 int pf_installer_run_done(void)
 {
     note("run_done");

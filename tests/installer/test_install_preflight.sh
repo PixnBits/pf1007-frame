@@ -158,6 +158,15 @@ raw_sha256=${SHA}=extra
 raw_bytes=4096"
 expect_no "garbage sha field" "install preflight refused: raw pair"
 
+write_man "$line1
+raw_sha256=$SHA
+raw_bytes=4096"
+printf '\000' >> "$PF_P3/MANIFEST.txt"
+expect_no "nul byte" "install preflight refused: raw pair"
+if [ "${PF_VERIFY_CODE:-}" != E-22 ]; then
+    fail "nul byte code ${PF_VERIFY_CODE:-unset}"
+fi
+
 (
     # shellcheck disable=SC1091
     . "$ROOT/image/installer/targets/none.sh"
@@ -208,12 +217,15 @@ set +e
 installer_run >"$T/out" 2>"$T/err"
 _rc=$?
 set -e
-if [ "$_rc" -ne 0 ]; then
+if [ "$_rc" -eq 0 ]; then
     fail "missing pair run rc $_rc"
 fi
 # stderr is this run. The p2 log keeps earlier boots, including a good apply.
 if ! grep -F -q 'install preflight refused' "$T/err"; then
     fail "missing pair did not refuse"
+fi
+if ! grep -F -q 'E-22' "$T/screen.txt"; then
+    fail "missing pair screen was not E-22"
 fi
 if grep -F -q 'install target is not available in this build' "$T/err"; then
     fail "missing pair reached target_apply"

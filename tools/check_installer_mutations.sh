@@ -15,9 +15,13 @@ run_one() {
     mutation=$1
     work=$2
     script=$3
+    case $script in
+        */*) runner="$work/tests/$script" ;;
+        *) runner="$work/tests/installer/$script" ;;
+    esac
     set +e
     out=$(PF_INSTALLER_ROOT="$work/image/installer" \
-        "$work/tests/installer/$script" 2>&1)
+        "$runner" 2>&1)
     rc=$?
     set -e
     if [ "$rc" -ne 0 ]; then
@@ -1088,6 +1092,169 @@ sed -i '/# mutation-anchor: full-verify-no-mtime$/,/# mutation-anchor: full-veri
     "$work/image/installer/lib/verify.sh"
 run_one full-verify-no-mtime "$work" test_install_full_verify.sh
 
+work=$(copy_tree)
+sed -i '/# mutation-anchor: verify-code-gzip$/,/# mutation-anchor: verify-code-gzip-end$/c\
+        pf_verify_set E-22 "install full verify refused: gzip hash"' \
+    "$work/image/installer/lib/verify.sh"
+run_one verify-code-gzip "$work" test_install_full_verify.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: preflight-nul$/,/# mutation-anchor: preflight-nul-end$/c\
+    :' \
+    "$work/image/installer/targets/install.sh"
+run_one preflight-nul "$work" test_install_preflight.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-pct-max$/,/# mutation-anchor: check-pct-max-end$/c\
+            pct = pct' \
+    "$work/image/installer/lib/check.sh"
+run_one check-pct-max "$work" test_checking_flow.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-pct-mono$/,/# mutation-anchor: check-pct-mono-end$/c\
+            pct = pct' \
+    "$work/image/installer/lib/check.sh"
+run_one check-pct-mono "$work" test_checking_flow.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-eta-down$/,/# mutation-anchor: check-eta-down-end$/c\
+    :' \
+    "$work/image/installer/lib/check.sh"
+run_one check-eta-down "$work" test_checking_flow.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-eta-up$/,/# mutation-anchor: check-eta-up-end$/c\
+    :' \
+    "$work/image/installer/lib/check.sh"
+run_one check-eta-up "$work" test_checking_flow.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-repaint-gap$/,/# mutation-anchor: check-repaint-gap-end$/c\
+    :' \
+    "$work/image/installer/lib/check.sh"
+run_one check-repaint-gap "$work" test_checking_flow.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-paint-after-join$/,/# mutation-anchor: check-paint-after-join-end$/c\
+    :' \
+    "$work/image/installer/lib/check.sh"
+run_one check-paint-after-join "$work" test_checking_flow.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-ticker-stop$/,/# mutation-anchor: check-ticker-stop-end$/c\
+    :' \
+    "$work/image/installer/lib/check.sh"
+run_one check-ticker-stop "$work" test_checking_flow.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-exit-stop$/,/# mutation-anchor: check-exit-stop-end$/c\
+    :' \
+    "$work/image/installer/lib/check.sh"
+run_one check-exit-stop "$work" test_checking_flow.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-die-stop$/,/# mutation-anchor: check-die-stop-end$/c\
+    :' \
+    "$work/image/installer/lib/common.sh"
+run_one check-die-stop "$work" test_checking_flow.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-install-needs-pass$/,/# mutation-anchor: check-install-needs-pass-end$/c\
+    return 0' \
+    "$work/image/installer/lib/check.sh"
+run_one check-install-needs-pass "$work" test_checking_flow.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-notnow-stop$/,/# mutation-anchor: check-notnow-stop-end$/c\
+        :' \
+    "$work/image/installer/pf-firstboot.sh"
+run_one check-notnow-stop "$work" test_checking_flow.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-job-stop$/,/# mutation-anchor: check-job-stop-end$/c\
+    :' \
+    "$work/image/installer/lib/check.sh"
+run_one check-job-stop "$work" test_checking_flow.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-nice$/,/# mutation-anchor: check-nice-end$/c\
+    setsid sh "$PF_LIB/check-job.sh" </dev/null >>"$PF_WORK/chk.joblog" 2>\&1 \&\
+    _ck_pid=$!' \
+    "$work/image/installer/lib/check.sh"
+run_one check-nice "$work" test_checking_flow.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-skip-no-job$/,/# mutation-anchor: check-skip-no-job-end$/c\
+        pf_check_start || true' \
+    "$work/image/installer/pf-firstboot.sh"
+run_one check-skip-no-job "$work" test_checking_flow.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-tmpfs-guard$/,/# mutation-anchor: check-tmpfs-guard-end$/c\
+    :' \
+    "$work/image/installer/lib/check.sh"
+run_one check-tmpfs-guard "$work" test_checking_flow.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-success-100$/,/# mutation-anchor: check-success-100-end$/c\
+        pf_checking_write_status pass 99 done 2 ""' \
+    "$work/image/installer/lib/check.sh"
+run_one check-success-100 "$work" test_checking_flow.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-no-persist$/,/# mutation-anchor: check-no-persist-end$/c\
+        :' \
+    "$work/image/installer/lib/common.sh"
+run_one check-no-persist "$work" test_checking_ui.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: no-unplug-claim$/,/# mutation-anchor: no-unplug-claim-end$/c\
+const char pf_copy_check_panel_title[] = "It is safe if the power goes off.";' \
+    "$work/src/installer/screens_copy.c"
+run_one no-unplug-claim "$work" test_checking_ui.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-pct-cap$/,/# mutation-anchor: check-pct-cap-end$/c\
+    return pct;' \
+    "$work/src/installer/screens_copy.c"
+run_one check-pct-cap "$work" test_frame_no_env_seams.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: dump-path-prefix$/,/# mutation-anchor: dump-path-prefix-end$/c\
+        if (0) return -1;' \
+    "$work/src/installer/main.c"
+run_one dump-path-prefix "$work" test_frame_no_env_seams.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-poll-frame$/,/# mutation-anchor: check-poll-frame-end$/c\
+    return getenv("PF_CHECK_POLL_MS") != NULL ? 50u : 1000u;' \
+    "$work/src/installer/screens.c"
+run_one check-poll-frame "$work" test_frame_no_env_seams.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-yes-reread$/,/# mutation-anchor: check-yes-reread-end$/c\
+    g_yes_reread = 0;' \
+    "$work/src/installer/screens.c"
+run_one check-yes-reread "$work" test_checking_screens.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-honor-quiet$/,/# mutation-anchor: check-honor-quiet-end$/c\
+    g_honor_quiet = 0;' \
+    "$work/src/installer/screens.c"
+run_one check-honor-quiet "$work" test_checking_screens.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-hint-pct-only$/,/# mutation-anchor: check-hint-pct-only-end$/c\
+    g_hint_pct_only = 0;' \
+    "$work/src/installer/screens.c"
+run_one check-hint-pct-only "$work" test_checking_screens.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: streamstat-progress-rename$/,/# mutation-anchor: streamstat-progress-rename-end$/c\
+    unlink(tmp);' \
+    "$work/tools/fw/streamstat.c"
+run_one streamstat-progress-rename "$work" fw/test_streamstat_progress.sh
+
 n=$(printf '%s\n' \
     test-refuse-block real-compatible emmc-ro-gate layout-preconditions \
     p124-unchanged marker-sha pass-hash space-check sanitizer-patterns \
@@ -1135,6 +1302,16 @@ n=$(printf '%s\n' \
     emmc-write-tripwire \
     frame-no-env preflight-sha preflight-bytes install-preflight-call \
     full-verify-raw-hash full-verify-raw-bytes full-verify-gz-hash \
-    full-verify-no-mtime | wc -l | tr -d ' ')
+    full-verify-no-mtime \
+    verify-code-gzip preflight-nul \
+    check-pct-max check-pct-mono check-eta-down check-eta-up \
+    check-repaint-gap check-paint-after-join check-ticker-stop \
+    check-exit-stop check-die-stop check-install-needs-pass \
+    check-notnow-stop check-job-stop check-nice check-skip-no-job \
+    check-tmpfs-guard check-success-100 \
+    check-no-persist no-unplug-claim \
+    check-pct-cap dump-path-prefix check-poll-frame \
+    check-yes-reread check-honor-quiet check-hint-pct-only \
+    streamstat-progress-rename | wc -l | tr -d ' ')
 printf 'installer mutations: %s\n' "$n"
 exit "$survived"

@@ -189,8 +189,18 @@ pf_ui() {
     _ui=${PF_UI:-/usr/bin/pf1007-installer}
     _uipaint=0
     _uiconsent=0
+    _uichecklive=0
+    _uiprev=
     _uirc=0
     for _uia in "$@"; do
+        case $_uiprev in
+            --checking)
+                case $_uia in
+                    1|2) _uichecklive=1 ;;
+                    done) _uipaint=1 ;;
+                esac
+                ;;
+        esac
         case $_uia in
             --consent)
                 _uipaint=1
@@ -200,7 +210,15 @@ pf_ui() {
                 _uipaint=1
                 ;;
         esac
+        _uiprev=$_uia
     done
+    if [ "$_uichecklive" = 1 ]; then
+        # mutation-anchor: check-no-persist
+        unset PF_UI_LOG_PERSIST
+        env -u PF_TRACE_SPOOL -u PF_UI_LOG_PERSIST "$_ui" "$@" || _uirc=$?
+        return $_uirc
+        # mutation-anchor: check-no-persist-end
+    fi
     if [ "$_uipaint" = 1 ]; then
         if [ "$_uiconsent" = 1 ] && command -v pf_ui_events_prepare >/dev/null 2>&1; then
             pf_ui_events_prepare
@@ -236,6 +254,11 @@ pf_show_progress() {
 PF_DIED=${PF_DIED:-0}
 
 pf_die() {
+    # mutation-anchor: check-die-stop
+    if command -v pf_check_stop >/dev/null 2>&1; then
+        pf_check_stop || true
+    fi
+    # mutation-anchor: check-die-stop-end
     if command -v pf_extract_remove_work_img >/dev/null 2>&1; then
         pf_extract_remove_work_img || true
     fi

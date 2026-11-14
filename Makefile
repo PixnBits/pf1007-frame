@@ -250,6 +250,7 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/fw/test_release_pipeline.sh
 	./tests/fw/test_mkfat16.sh
 	./tests/fw/test_streamstat.sh
+	./tests/fw/test_streamstat_progress.sh
 	./tests/check_sha256_asm_pin.sh
 	PF_REQUIRE_KAT=1 ./tests/fw/test_streamstat_armv7.sh
 	./tests/fw/test_image_modes.sh
@@ -264,11 +265,16 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/installer/test_unknown_hash.sh
 	./tests/installer/test_qr.sh
 	./tests/installer/test_progress_ui.sh
+	./tests/installer/test_checking_ui.sh
+	./tests/installer/test_lib_in_initramfs.sh
 	./tests/installer/test_ui_return.sh
 	./tests/installer/test_consent_backup_id.sh
 	# LVGL objects are already built by out/bin/pf1007-installer-screens above.
 	./tests/installer/test_manifest_raw.sh
 	./tests/installer/test_confirm_lock.sh
+	./tests/installer/test_checking_screens.sh
+	./tests/installer/test_checking_cases.sh
+	./tests/installer/test_checking_flow.sh
 	./tests/installer/test_real_extract_fwtool_reg.sh
 	./tests/installer/test_boot_cmd_firstboot.sh
 	./tests/installer/test_init_firstboot_token.sh

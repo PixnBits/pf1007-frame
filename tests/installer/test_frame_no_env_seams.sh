@@ -166,4 +166,43 @@ if grep -F -q -- '--decision' "$T/args-prod"; then
     fail "non-test mode forwarded a decision"
 fi
 
+# Frame builds cap a live percent at 99 and refuse a dump outside /tmp and /run.
+if grep -a -q 'checking-est' "$BIN"; then
+    fail "frame binary has the estimate seam"
+fi
+run_bin --checking-est 1000 100
+if [ "$_rc" -ne 2 ]; then
+    fail "checking-est rc $_rc"
+fi
+dump=/tmp/pf-seam-check-dump.txt
+rm -f "$dump"
+run_bin --checking 2 100 left:1 --dump "$dump"
+if [ "$_rc" -ne 0 ]; then
+    fail "checking dump rc $_rc"
+fi
+if ! grep -q 'PCT 99' "$dump"; then
+    fail "frame checking percent was not capped"
+fi
+if ! grep -q 'STUB run_checking 2 99 left:1' "$T/err"; then
+    fail "checking did not call the UI"
+fi
+rm -f "$dump"
+out=/home/pixnbits/projects/lgb-reviews/tmp/q/seam-outside-dump.txt
+mkdir -p /home/pixnbits/projects/lgb-reviews/tmp/q
+rm -f "$out"
+run_bin --checking 2 40 left:6 --dump "$out"
+if [ "$_rc" -eq 0 ] || [ -f "$out" ]; then
+    rm -f "$out"
+    fail "frame dump accepted a path outside /tmp and /run"
+fi
+
+# The frame poll period is fixed. The test override stays in the other branch.
+awk '
+    /check_poll_period/ { fn = 1 }
+    fn && /#ifdef PF_TARGET_FRAME/ { frame = 1 }
+    frame && /PF_CHECK_POLL_MS/ { bad = 1 }
+    frame && /#else/ { frame = 0; fn = 0 }
+    END { exit bad ? 1 : 0 }
+' "$ROOT/src/installer/screens.c" || fail "frame poll reads PF_CHECK_POLL_MS"
+
 echo "test_frame_no_env_seams ok"

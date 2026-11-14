@@ -97,8 +97,11 @@ That shortcut is only this later-boot check.
 
 ## Install
 
-This phase does not write the eMMC. Choosing Install runs the preflight
-below and then stops. The write path is a design for issue #64 in
+This phase does not write the eMMC. While the consent screens are up, a
+check of the backup runs in the background. It only reads the backup. The
+screen shows how far that check has got. Choosing Install after the check
+has passed goes on to the install step. A failed check shows E-21 or E-22.
+The write path is a design for issue #64 in
 [EMMC-UBOOT-CONTRACT.md](EMMC-UBOOT-CONTRACT.md). It is not implemented in
 this tree. A frame test that writes the eMMC needs the owner's explicit yes.
 
@@ -109,7 +112,11 @@ and one valid `raw_bytes`. It then always reads the whole `emmc-user.img.gz`,
 checks that hash and size against the first manifest line, and decompresses
 the gzip to check the raw hash and the raw byte count. It does not use size
 and mtime, and it does not look at `PF_FORCE_REHASH`. The size and mtime
-shortcut is only the later-boot `backup.done` check.
+shortcut is only the later-boot `backup.done` check. A failed check is
+E-21 when the backup fails its check, or E-22 when the backup is missing
+or incomplete. E-20 is only the screen after a check that passed, when this
+build cannot install yet. The check does not write the card. A result from
+the background check is not kept for a later boot.
 tests/installer/test_emmc_write_tripwire.sh fails if an eMMC write path
 appears.
 
@@ -284,7 +291,10 @@ missing gadget does not stall the boot.
 | E-17 | backup partition node missing after the p3 MBR write |
 | E-18 | backup partition format failed (mke2fs status or superblock check) |
 | E-31 | touch did not start after load and reboot |
-| E-20..E-24 | named in [EMMC-UBOOT-CONTRACT.md](EMMC-UBOOT-CONTRACT.md) for the eMMC install; not implemented in this phase |
+| E-20 | the backup check passed and this build cannot install yet |
+| E-21 | the backup failed its check |
+| E-22 | the backup is missing or incomplete |
+| E-23..E-24 | named in [EMMC-UBOOT-CONTRACT.md](EMMC-UBOOT-CONTRACT.md) for the eMMC write; not implemented in this phase |
 
 On any of these, the original software on the frame has not been changed.
 `pf1007-report.txt` records the same code in `error=`, including E-18 when

@@ -43,6 +43,8 @@ fi
 # shellcheck disable=SC1091
 . "$PF_LIB/verify.sh"
 # shellcheck disable=SC1091
+. "$PF_LIB/check.sh"
+# shellcheck disable=SC1091
 . "$PF_LIB/extract.sh"
 # shellcheck disable=SC1091
 . "$PF_LIB/touch.sh"
@@ -62,6 +64,9 @@ export PF_DIED PF_CLEAN_EXIT
 
 pf_exit_trap() {
     _rc=${1:-1}
+    if command -v pf_on_exit >/dev/null 2>&1; then
+        pf_on_exit || true
+    fi
     trap - EXIT
     trap - ERR 2>/dev/null || true
     if command -v pf_extract_remove_work_img >/dev/null 2>&1; then
@@ -155,14 +160,27 @@ pf_consent() {
     if [ -n "$_dump" ]; then
         set -- "$@" --dump "$_dump"
     fi
+    PF_CHECK_UI_PAINTED=0
+    if command -v target_preflight >/dev/null 2>&1 && command -v pf_check_start >/dev/null 2>&1; then
+        pf_check_start || true
+        if [ -f "$PF_WORK/chk.pgid" ]; then
+            set -- "$@" --check-status "$PF_WORK/chk.status"
+            PF_CHECK_UI_PAINTED=1
+        fi
+    fi
+    export PF_CHECK_UI_PAINTED
     # The frame binary ignores a decision override. Pass one only in test mode
     # so a stray environment value cannot choose Install outside the tests.
     if pf_is_test && [ -n "${PF_INSTALLER_DECISION:-}" ]; then
         set -- "$@" --decision "$PF_INSTALLER_DECISION"
     fi
     _out=$(pf_ui "$@" ) || true
-    _dec=$(printf '%s\n' "$_out" | awk '$1=="DECISION"{print $2}')
+    _dec=$(printf '%s\n' "$_out" | awk '$1=="DECISION"{print $2; exit}')
+    _dcode=$(printf '%s\n' "$_out" | awk '$1=="DECISION" && $2=="checkfail"{print $3; exit}')
     if [ "$_dec" = notnow ]; then
+        # mutation-anchor: check-notnow-stop
+        pf_check_stop || true
+        # mutation-anchor: check-notnow-stop-end
         printf 'notnow\n' | pf_marker_write decision
         set -- --notnow
         if [ -n "$_dump" ]; then
@@ -171,16 +189,15 @@ pf_consent() {
         pf_ui "$@" || true
         return 0
     fi
+    if [ "$_dec" = checkfail ]; then
+        pf_check_stop || true
+        pf_verify_die "${_dcode:-E-22}"
+        return 0
+    fi
     if [ "$_dec" = install ]; then
         printf 'install\n' | pf_marker_write decision
         # mutation-anchor: install-preflight-call
-        if ! target_preflight; then
-            pf_log "install preflight refused"
-            set -- --unavailable
-            if [ -n "$_dump" ]; then
-                set -- "$@" --dump "$_dump"
-            fi
-            pf_ui "$@" || true
+        if ! pf_consent_install_gate; then
             return 0
         fi
         # mutation-anchor: install-preflight-call-end
@@ -189,6 +206,7 @@ pf_consent() {
         fi
         return 0
     fi
+    pf_check_stop || true
     pf_log "consent produced no decision"
 }
 
@@ -312,6 +330,9 @@ pf_run() {
     pf_touch_or_reboot
 
     if [ "$PF_TARGET_NAME" = none ]; then
+        # mutation-anchor: check-skip-no-job
+        # Skip does not start the backup check.
+        # mutation-anchor: check-skip-no-job-end
         pf_log "target none: skip consent"
         return 0
     fi

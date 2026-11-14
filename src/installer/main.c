@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 /* Drop a short line on a tty or kmsg without waiting for a reader.
@@ -77,6 +78,23 @@ static int nbwrite_fd(const char *path)
     return 0;
 }
 
+static int tmp_or_run_path(const char *path)
+{
+    if (path == NULL || path[0] != '/') {
+        return 0;
+    }
+    if (strstr(path, "..") != NULL) {
+        return 0;
+    }
+    if (strncmp(path, "/tmp/", 5) == 0 || strcmp(path, "/tmp") == 0) {
+        return 1;
+    }
+    if (strncmp(path, "/run/", 5) == 0 || strcmp(path, "/run") == 0) {
+        return 1;
+    }
+    return 0;
+}
+
 static int write_dump(const char *path, const char *text)
 {
     FILE *fp;
@@ -84,6 +102,38 @@ static int write_dump(const char *path, const char *text)
         fputs(text, stdout);
         return 0;
     }
+#ifdef PF_TARGET_FRAME
+    {
+        int fd;
+        struct stat st;
+        // # mutation-anchor: dump-path-prefix
+        if (!tmp_or_run_path(path)) {
+            return -1;
+        }
+        // # mutation-anchor: dump-path-prefix-end
+        fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0644);
+        if (fd < 0) {
+            return -1;
+        }
+        if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+            close(fd);
+            return -1;
+        }
+        fp = fdopen(fd, "w");
+        if (fp == NULL) {
+            close(fd);
+            return -1;
+        }
+        if (fputs(text, fp) < 0) {
+            fclose(fp);
+            return -1;
+        }
+        if (fclose(fp) != 0) {
+            return -1;
+        }
+        return 0;
+    }
+#else
     fp = fopen(path, "w");
     if (fp == NULL) {
         return -1;
@@ -91,7 +141,43 @@ static int write_dump(const char *path, const char *text)
     fputs(text, fp);
     fclose(fp);
     return 0;
+#endif
 }
+
+static int parse_u64(const char *s, unsigned long long *out)
+{
+    char *end = NULL;
+    unsigned long long v;
+    if (s == NULL || s[0] < '0' || s[0] > '9') {
+        return -1;
+    }
+    errno = 0;
+    v = strtoull(s, &end, 10);
+    if (errno != 0 || end == s || *end != '\0') {
+        return -1;
+    }
+    *out = v;
+    return 0;
+}
+
+#if !defined(PF_INSTALLER_TEST)
+static void apply_check_status(const char *path, const char *raw_s, const char *gz_s)
+{
+    unsigned long long raw = 0;
+    unsigned long long gz = 0;
+    if (path == NULL || path[0] == 0) {
+        pf_installer_set_check_status(NULL, 0, 0);
+        return;
+    }
+    if (parse_u64(raw_s, &raw) != 0) {
+        raw = 0;
+    }
+    if (parse_u64(gz_s, &gz) != 0) {
+        gz = 0;
+    }
+    pf_installer_set_check_status(path, raw, gz);
+}
+#endif
 
 static void usage(void)
 {
@@ -106,6 +192,10 @@ static void usage(void)
         "       pf1007-installer --notnow [--dump FILE]\n"
         "       pf1007-installer --unavailable [--dump FILE]\n"
         "       pf1007-installer --progress STEP\n"
+        "       pf1007-installer --checking PHASE PCT HINT [--dump FILE]\n"
+#ifndef PF_TARGET_FRAME
+        "       pf1007-installer --checking-est RAW [GZ]\n"
+#endif
         "       pf1007-installer --done\n");
 }
 
@@ -128,11 +218,36 @@ int main(int argc, char **argv)
     const char *env_dec;
 #endif
     const char *step = NULL;
+    const char *check_phase = NULL;
+    const char *check_pct = NULL;
+    const char *check_hint = NULL;
+    const char *check_status = NULL;
     char text[8192];
     int i;
     PfQr qr;
 
     pf_ui_log_init();
+#ifndef PF_TARGET_FRAME
+    if (argc >= 3 && strcmp(argv[1], "--checking-est") == 0) {
+        unsigned long long raw = 0;
+        unsigned long long gz = 0;
+        if (parse_u64(argv[2], &raw) != 0) {
+            usage();
+            return 2;
+        }
+        if (argc == 4) {
+            if (parse_u64(argv[3], &gz) != 0) {
+                usage();
+                return 2;
+            }
+        } else if (argc != 3) {
+            usage();
+            return 2;
+        }
+        printf("%d\n", pf_copy_check_est_minutes(raw, gz));
+        return 0;
+    }
+#endif
     if (argc >= 2 && strcmp(argv[1], "--nbwrite") == 0) {
         if (argc != 3) {
             usage();
@@ -188,6 +303,13 @@ int main(int argc, char **argv)
         } else if (strcmp(argv[i], "--progress") == 0 && i + 1 < argc) {
             mode = "progress";
             step = argv[++i];
+        } else if (strcmp(argv[i], "--checking") == 0 && i + 3 < argc) {
+            mode = "checking";
+            check_phase = argv[++i];
+            check_pct = argv[++i];
+            check_hint = argv[++i];
+        } else if (strcmp(argv[i], "--check-status") == 0 && i + 1 < argc) {
+            check_status = argv[++i];
         } else if (strcmp(argv[i], "--done") == 0) {
             mode = "done";
         } else if (strcmp(argv[i], "--what") == 0 && i + 1 < argc) {
@@ -223,6 +345,14 @@ int main(int argc, char **argv)
         usage();
         return 2;
     }
+    if (check_status != NULL && strcmp(mode, "consent") != 0) {
+        usage();
+        return 2;
+    }
+    if (check_status != NULL && !tmp_or_run_path(check_status)) {
+        usage();
+        return 2;
+    }
     /* Progress and done paint once and leave. They do not encode a QR,
      * print DECISION, or write --dump. */
     if (strcmp(mode, "progress") == 0) {
@@ -239,6 +369,52 @@ int main(int argc, char **argv)
             return 0;
         }
         return pf_installer_run_progress(step);
+#endif
+    }
+    if (strcmp(mode, "checking") == 0) {
+        char hintbuf[128];
+        char *end = NULL;
+        long pct;
+        int phase_done;
+        int show;
+        if (check_phase == NULL || check_pct == NULL || check_hint == NULL) {
+            usage();
+            return 2;
+        }
+        if (strcmp(check_phase, "1") != 0 && strcmp(check_phase, "2") != 0
+            && strcmp(check_phase, "done") != 0) {
+            usage();
+            return 2;
+        }
+        errno = 0;
+        pct = strtol(check_pct, &end, 10);
+        if (errno != 0 || end == check_pct || *end != '\0' || pct < 0 || pct > 100) {
+            usage();
+            return 2;
+        }
+        if (pf_copy_check_hint_text(hintbuf, sizeof hintbuf, check_hint) != 0) {
+            usage();
+            return 2;
+        }
+        phase_done = strcmp(check_phase, "done") == 0;
+        show = pf_copy_check_show_pct(phase_done, (int)pct);
+        if (pf_installer_checking_text(text, sizeof text, check_phase, show,
+                check_hint) != 0) {
+            usage();
+            return 2;
+        }
+        if (write_dump(dump, text) != 0) {
+            return 1;
+        }
+#if defined(PF_TARGET_FRAME)
+        return pf_installer_run_checking(check_phase, show, check_hint);
+#elif defined(PF_INSTALLER_TEST)
+        return 0;
+#else
+        if (getenv("PF_INSTALLER_TEST")) {
+            return 0;
+        }
+        return pf_installer_run_checking(check_phase, show, check_hint);
 #endif
     }
     if (strcmp(mode, "done") == 0) {
@@ -290,13 +466,14 @@ int main(int argc, char **argv)
 #ifdef PF_TARGET_FRAME
         /* Touch UI only. No environment or argv decision override. */
         {
-            char dbuf[16];
+            char dbuf[32];
             const char *env_dec = NULL;
 
             // mutation-anchor: frame-no-env
             (void)env_dec;
             // mutation-anchor: frame-no-env-end
             dbuf[0] = 0;
+            apply_check_status(check_status, size, gz);
             if (pf_installer_run_consent(sha, size, gz, fw, question, risk,
                     dbuf, sizeof(dbuf)) != 0) {
                 return 1;
@@ -318,8 +495,9 @@ int main(int argc, char **argv)
                 return 2;
             }
             {
-                char dbuf[16];
+                char dbuf[32];
                 dbuf[0] = 0;
+                apply_check_status(check_status, size, gz);
                 if (pf_installer_run_consent(sha, size, gz, fw, question, risk,
                         dbuf, sizeof(dbuf)) != 0) {
                     return 1;

@@ -22,6 +22,7 @@ int pf_installer_run_consent(const char *sha_short, const char *size_text,
     const char *gz_text, const char *fw_status, const char *question,
     const char *risk, char *decision, size_t decision_cap);
 int pf_installer_run_progress(const char *step);
+int pf_installer_run_checking(const char *phase, int pct, const char *hint);
 int pf_installer_run_done(void);
 int pf_installer_run_notnow(void);
 int pf_installer_run_unavailable(void);
@@ -30,6 +31,10 @@ void pf_installer_draw_text(const char *text);
 void pf_installer_draw_error(const char *code, const char *what, const char *why,
     const char *need);
 void pf_installer_draw_progress(const char *step);
+void pf_installer_draw_checking(const char *phase, int pct, const char *hint);
+/* path NULL turns the consent check off. Sizes feed the first estimate. */
+void pf_installer_set_check_status(const char *path, unsigned long long raw_bytes,
+    unsigned long long gz_bytes);
 void pf_installer_draw_consent(const char *sha_short, const char *size_text,
     const char *gz_text, const char *fw_status, const char *question,
     const char *risk);
@@ -53,6 +58,13 @@ int pf_installer_debug_yes_armed(void);
 int pf_installer_debug_click_armed(void);
 int pf_installer_debug_press_pending(void);
 void pf_installer_debug_clear_decision(void);
+#ifndef PF_TARGET_FRAME
+void pf_installer_set_pump(void (*fn)(int phase));
+void pf_installer_debug_pointer(int down, int x, int y);
+int pf_installer_debug_button_center(const char *label, int *x, int *y);
+const char *pf_installer_debug_view(void);
+void pf_installer_debug_force_decision(const char *text);
+#endif
 #endif
 
 #endif
