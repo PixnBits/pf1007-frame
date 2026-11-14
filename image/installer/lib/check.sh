@@ -80,8 +80,12 @@ pf_checking_load_sizes() {
     case ${_ls_gz:-} in
         ''|*[!0-9]*) _ls_gz=0 ;;
     esac
-    PF_CHECK_RAW_BYTES=${PF_CHECK_RAW_BYTES:-$_ls_raw}
-    PF_CHECK_GZ_BYTES=${PF_CHECK_GZ_BYTES:-$_ls_gz}
+    if [ -z "${PF_CHECK_RAW_BYTES:-}" ]; then
+        PF_CHECK_RAW_BYTES=$_ls_raw
+    fi
+    if [ -z "${PF_CHECK_GZ_BYTES:-}" ]; then
+        PF_CHECK_GZ_BYTES=$_ls_gz
+    fi
     export PF_CHECK_RAW_BYTES PF_CHECK_GZ_BYTES
 }
 
