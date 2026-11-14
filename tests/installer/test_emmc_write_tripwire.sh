@@ -118,9 +118,25 @@ _ver=$(fn_body "$ROOT/image/installer/lib/verify.sh" pf_install_full_verify)
 if ! printf '%s\n' "$_pre" | grep -q 'pf_install_full_verify'; then
     fail "target_preflight does not call pf_install_full_verify"
 fi
-if ! printf '%s\n' "$_ver" | grep -q 'sha256sum'; then
+if ! printf '%s\n' "$_ver" | grep -q 'pf_streamstat'; then
     fail "pf_install_full_verify body was not found"
 fi
+# The full verify must still hash the whole gzip and the whole decompressed
+# stream and compare both with the manifest. Phase 1 reads the gzip through
+# streamstat (the hash comes from its stat file); phase 2 hashes the raw stream.
+for _need in \
+    'pf_streamstat -s "$_fv_work/gz1.stat"' \
+    'pf_read_stat "$_fv_work/gz1.stat"' \
+    '"$_fv_gsha" != "$_fv_gh"' \
+    '"$_fv_gstat_sha" != "$_fv_gsha"' \
+    'pf_streamstat -s "$_fv_work/zcat.stat"' \
+    '"$_fv_zsha" != "$_fv_sha"' \
+    '"$_fv_zbytes" != "$_fv_bytes"'
+do
+    if ! printf '%s\n' "$_ver" | grep -F -q -- "$_need"; then
+        fail "pf_install_full_verify lost a full-stream hash check: $_need"
+    fi
+done
 if printf '%s\n' "$_pre" "$_ver" | grep -q 'PF_FORCE_REHASH'; then
     fail "install gate references PF_FORCE_REHASH"
 fi
