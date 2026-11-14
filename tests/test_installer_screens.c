@@ -614,6 +614,27 @@ static lv_obj_t *find_label(lv_obj_t *obj, const char *text)
     return NULL;
 }
 
+static int label_contains(lv_obj_t *obj, const char *frag)
+{
+    uint32_t i, n;
+    if (!obj || lv_obj_is_hidden(obj) || !frag) {
+        return 0;
+    }
+    if (lv_obj_check_type(obj, &lv_label_class)) {
+        const char *t = lv_label_get_text(obj);
+        if (t && strstr(t, frag) != NULL) {
+            return 1;
+        }
+    }
+    n = lv_obj_get_child_count(obj);
+    for (i = 0; i < n; i++) {
+        if (label_contains(lv_obj_get_child(obj, (int32_t)i), frag)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static int label_y(const char *text, int *y)
 {
     lv_obj_t *l = find_label(lv_screen_active(), text);
@@ -1915,6 +1936,38 @@ static void case_pump(int phase)
             pf_installer_debug_force_decision("hint-done");
         }
     }
+    if (g_script == 93 && g_hold == 0) {
+        int hinted = find_label(lv_screen_active(), pf_copy_check_hint_done) != NULL;
+        int at = pf_installer_debug_hint_at_present();
+        if (hinted && at) {
+            pf_installer_debug_force_decision("pass-hint");
+        } else if (hinted) {
+            pf_installer_debug_force_decision("late-hint");
+        } else if (label_contains(lv_screen_active(), "Checking your backup")) {
+            pf_installer_debug_force_decision("percent-flash");
+        } else {
+            pf_installer_debug_force_decision("no-hint");
+        }
+        g_hold = 1;
+    }
+    if (g_script == 94 && g_hold == 0) {
+        char want[80];
+        int hinted;
+        int done;
+        int at;
+        snprintf(want, sizeof want, pf_copy_check_hint_running_fmt, 4);
+        hinted = find_label(lv_screen_active(), want) != NULL;
+        done = find_label(lv_screen_active(), pf_copy_check_hint_done) != NULL;
+        at = pf_installer_debug_hint_at_present();
+        if (hinted && at && !done) {
+            pf_installer_debug_force_decision("running-hint");
+        } else if (hinted && !at) {
+            pf_installer_debug_force_decision("late-hint");
+        } else {
+            pf_installer_debug_force_decision("no-hint");
+        }
+        g_hold = 1;
+    }
 }
 
 static int run_scripted(int script, const char *state, int phase, int pct,
@@ -2078,6 +2131,27 @@ static int run_check_rules(void)
         fprintf(stderr, "hint updates %d want 1\n", hints);
         bad = 1;
     }
+    g_case_no = 93;
+    run_scripted(93, "pass", 2, 100, "done", NULL, 0, dec, sizeof dec);
+    if (strcmp(dec, "pass-hint") != 0) {
+        fprintf(stderr, "pass first paint %s\n", dec);
+        bad = 1;
+    }
+    g_case_no = 94;
+    run_scripted(94, "running", 1, 4, "est:12", NULL, 0, dec, sizeof dec);
+    if (strcmp(dec, "running-hint") != 0) {
+        fprintf(stderr, "running first paint %s\n", dec);
+        bad = 1;
+    }
+    pf_installer_draw_progress("extract");
+    if (!find_label(lv_screen_active(), "Copying Wi-Fi and touch files")
+        || !find_label(lv_screen_active(),
+            "Almost done. You don\u2019t need to touch anything. The frame may restart once by itself; that\u2019s normal. If the power goes off, turn it on again with the card in.")
+        || find_label(lv_screen_active(), pf_copy_check_hint_done) != NULL
+        || label_contains(lv_screen_active(), "Checking your backup")) {
+        fprintf(stderr, "extract screen changed\n");
+        bad = 1;
+    }
     printf("check-rules %s\n", bad ? "fail" : "ok");
     return bad ? 1 : 0;
 }
@@ -2103,6 +2177,29 @@ static int run_check_lag(void)
     return 0;
 }
 
+static int run_time_extract(void)
+{
+    struct timespec t0, t1;
+    long sum = 0;
+    int i;
+    /* This entry does not go through setup_disp(), which is what calls lv_init. */
+    lv_init();
+    lv_tick_set_cb(tick_cb);
+    if (ensure(1280, 800) != 0) {
+        fprintf(stderr, "display 1280x800 failed\n");
+        return 1;
+    }
+    draw_extract();
+    for (i = 0; i < 5; i++) {
+        clock_gettime(CLOCK_MONOTONIC, &t0);
+        draw_extract();
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        sum += elapsed_us(&t0, &t1);
+    }
+    printf("extract_paint_us %ld\n", sum / 5);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     char dirbuf[512];
@@ -2110,6 +2207,9 @@ int main(int argc, char **argv)
     size_t i;
     int mode;
 
+    if (argc >= 2 && strcmp(argv[1], "--time-extract") == 0) {
+        return run_time_extract();
+    }
     if (argc >= 2 && strcmp(argv[1], "--check-cases") == 0) {
         return run_check_cases();
     }

@@ -246,8 +246,8 @@ the same function the consent path uses today, so the raw-pair rule and
 checks are not implemented. A failure of `target_preflight`, or of the
 `boot0.bin.gz` check, the `raw_bytes` bound, the identity check, or the
 layout check, is E-20 and must not write. Until that write path exists,
-a consent-time failure is E-21 or E-22 and writes nothing. A result from a
-background check at consent time is not a write precondition.
+a consent-time failure is E-21 or E-22 and writes nothing. A result from
+the background backup check is not a write precondition.
 
 The full `target_preflight`, plus that list, runs in the same boot,
 immediately before the first destructive step (zeroing the user area in
@@ -415,8 +415,8 @@ Not tested, and not implemented here:
       boot, immediately before zeroing the user area in step 3, and again
       on every resume, immediately before the next write. Markers,
       including `backup.done`, never replace this check. The size-and-mtime
-      shortcut in `pf_marker_verify_backup` is not used. A result from a
-      background check at consent time is not a write precondition.
+      shortcut in `pf_marker_verify_backup` is not used. A result from the
+      background backup check is not a write precondition.
 - [ ] Before any hardware boot0 write, this unit has the section 2
       read-only proof: its BROM boots an SD card that contains our SPL
       before the eMMC. Otherwise there is no boot0 write.

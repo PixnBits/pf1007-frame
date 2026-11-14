@@ -275,6 +275,7 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/installer/test_checking_screens.sh
 	./tests/installer/test_checking_cases.sh
 	./tests/installer/test_checking_flow.sh
+	./tests/installer/test_checking_r3.sh
 	./tests/installer/test_real_extract_fwtool_reg.sh
 	./tests/installer/test_boot_cmd_firstboot.sh
 	./tests/installer/test_init_firstboot_token.sh

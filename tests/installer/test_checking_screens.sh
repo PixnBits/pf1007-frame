@@ -111,4 +111,38 @@ done
 } > "$TD/link.rsp"
 "$CC" -o "$TD/bin" @"$TD/link.rsp" -lm -pthread
 "$TD/bin" --check-rules
-printf '%s\n' "test_checking_screens ok"
+
+NOTE=${PF_CHECK_TIMING:-/home/pixnbits/projects/lgb-reviews/pre64/r3/timing.txt}
+mkdir -p "$(dirname "$NOTE")"
+extract_us() {
+    "$TD/bin" --time-extract | awk '/^extract_paint_us / { print $2; exit }'
+}
+idle_us=$(extract_us)
+[ -n "${idle_us:-}" ] || {
+    printf '%s\n' "test_checking_screens: extract paint missing" >&2
+    exit 1
+}
+busy=$(mktemp -d /tmp/pf-exjob.XXXXXX)
+setsid nice -n 19 sh -c 'while :; do :; done' >/dev/null 2>&1 &
+busy_pid=$!
+sleep 0.1
+loaded_us=$(extract_us)
+kill -TERM -"$busy_pid" 2>/dev/null || true
+kill -TERM "$busy_pid" 2>/dev/null || true
+wait "$busy_pid" 2>/dev/null || true
+rm -rf "$busy"
+[ -n "${loaded_us:-}" ] || {
+    printf '%s\n' "test_checking_screens: loaded extract paint missing" >&2
+    exit 1
+}
+# A wait on the check would be seconds. Host paint noise is larger than a
+# couple of milliseconds, so the gate only rejects a real stall.
+if [ "$loaded_us" -gt $((idle_us * 10 + 20000)) ]; then
+    printf '%s\n' "test_checking_screens: extract paint stalled idle=$idle_us loaded=$loaded_us" >&2
+    exit 1
+fi
+{
+    printf 'host extract_paint_us idle %s\n' "$idle_us"
+    printf 'host extract_paint_us with nice-19 spinner %s\n' "$loaded_us"
+} >> "$NOTE"
+printf '%s\n' "test_checking_screens ok extract_us=$idle_us loaded=$loaded_us"

@@ -398,7 +398,7 @@ if [ -n "${pg:-}" ] && kill -0 "$pg" 2>/dev/null; then
     pf_check_stop || true
 fi
 
-# Not now, through the consent function, kills the job group.
+# Not now, through the consent function, kills a job started before consent.
 reset_work "$W"
 export PF_CHECK_JOB_SLEEP=30
 export PF_EMMC_TARGET=install
@@ -438,9 +438,22 @@ sed '/^pf_run$/,$d' "$ROOT/image/installer/pf-firstboot.sh" > "$T/fb.sh"
     . "$T/fb.sh"
     PF_TGT=$T/tgt
     export PF_TGT
+    # shellcheck disable=SC1091
+    . "$T/tgt/install.sh"
     : > "$PF_UI_LOG"
+    # Consent only reads a job that is already running.
+    pf_check_start || {
+        printf '%s\n' 'no-start'
+        exit 1
+    }
+    if [ ! -f "$W/chk.pgid" ]; then
+        printf '%s\n' 'no-job'
+        exit 1
+    fi
+    # Match this job, not every command line on the machine that mentions the script.
+    pg=$(cat "$W/chk.pgid")
     pf_consent
-    if pgrep -f "check-job.sh" >/dev/null 2>&1; then
+    if kill -0 -"$pg" 2>/dev/null; then
         printf '%s\n' still-running
         exit 1
     fi

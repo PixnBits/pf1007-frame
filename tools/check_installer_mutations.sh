@@ -1255,6 +1255,147 @@ sed -i '/# mutation-anchor: streamstat-progress-rename$/,/# mutation-anchor: str
     "$work/tools/fw/streamstat.c"
 run_one streamstat-progress-rename "$work" fw/test_streamstat_progress.sh
 
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-start-constant$/,/# mutation-anchor: check-start-constant-end$/c\
+PF_CHECK_START=consent' \
+    "$work/image/installer/lib/check.sh"
+run_one check-start-constant "$work" test_checking_r3.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-start-constant$/,/# mutation-anchor: check-start-constant-end$/c\
+PF_CHECK_START=${PF_CHECK_START:-backup-verified}' \
+    "$work/image/installer/lib/check.sh"
+run_one check-start-constant-env "$work" test_checking_r3.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-start-after-backup$/,/# mutation-anchor: check-start-after-backup-end$/c\
+    :' \
+    "$work/image/installer/pf-firstboot.sh"
+run_one check-start-after-backup "$work" test_checking_r3.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-start-target$/,/# mutation-anchor: check-start-target-end$/c\
+    if [ "$PF_CHECK_START" = backup-verified ]; then' \
+    "$work/image/installer/pf-firstboot.sh"
+run_one check-start-target "$work" test_checking_r3.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-fail-before-consent$/,/# mutation-anchor: check-fail-before-consent-end$/c\
+    :' \
+    "$work/image/installer/pf-firstboot.sh"
+run_one check-fail-before-consent "$work" test_checking_r3.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-reboot-stop$/,/# mutation-anchor: check-reboot-stop-end$/c\
+        :' \
+    "$work/image/installer/lib/touch.sh"
+run_one check-reboot-stop "$work" test_checking_r3.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-one-job$/,/# mutation-anchor: check-one-job-end$/c\
+    :' \
+    "$work/image/installer/lib/check.sh"
+run_one check-one-job "$work" test_checking_r3.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-drop-stale$/,/# mutation-anchor: check-drop-stale-end$/c\
+    :' \
+    "$work/image/installer/lib/check.sh"
+run_one check-drop-stale "$work" test_checking_r3.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-consent-start$/,/# mutation-anchor: check-consent-start-end$/c\
+    :' \
+    "$work/image/installer/pf-firstboot.sh"
+run_one check-consent-start "$work" test_checking_r3.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-consent-start$/,/# mutation-anchor: check-consent-start-end$/c\
+    pf_check_start || true' \
+    "$work/image/installer/pf-firstboot.sh"
+run_one check-consent-always-start "$work" test_checking_r3.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-consent-status$/,/# mutation-anchor: check-consent-status-end$/c\
+    :' \
+    "$work/image/installer/pf-firstboot.sh"
+run_one check-consent-status "$work" test_checking_r3.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-no-wallclock$/,/# mutation-anchor: check-no-wallclock-end$/c\
+        _to=0\
+        while :; do\
+            _to=$((_to + 1))\
+            if [ "$_to" -gt 1 ]; then\
+                # TIMEOUT\
+                pf_verify_die E-22\
+            fi\
+            _cg_res=$(pf_check_result | awk '"'"'NR==1 { print; exit }'"'"')\
+            _cg_code=$(pf_check_result | awk '"'"'NR==2 { print; exit }'"'"')\
+            if [ "$_cg_res" = pass ]; then\
+                pf_checking_paint done 100 done\
+                sleep 2\
+                return 0\
+            fi\
+            if [ "$_cg_res" = fail ]; then\
+                pf_verify_die "${_cg_code:-E-22}"\
+            fi\
+            if ! pf_check_job_alive; then\
+                break\
+            fi\
+            sleep 1\
+        done' \
+    "$work/image/installer/lib/check.sh"
+run_one check-no-wallclock "$work" test_checking_r3.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-headstart$/,/# mutation-anchor: check-headstart-end$/c\
+_delay=2\
+if pf_is_test && [ -n "${PF_CHECK_START_DELAY:-}" ]; then\
+    _delay=$PF_CHECK_START_DELAY\
+fi\
+sleep "$_delay"' \
+    "$work/image/installer/lib/check-job.sh"
+run_one check-headstart-always "$work" test_checking_r3.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-headstart$/,/# mutation-anchor: check-headstart-end$/c\
+    :' \
+    "$work/image/installer/lib/check-job.sh"
+run_one check-headstart-removed "$work" test_checking_r3.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-preflight-guard$/,/# mutation-anchor: check-preflight-guard-end$/c\
+    :' \
+    "$work/image/installer/lib/check.sh"
+run_one check-preflight-guard "$work" test_checking_r3.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-pause-cont$/,/# mutation-anchor: check-pause-cont-end$/c\
+            :' \
+    "$work/image/installer/lib/check.sh"
+run_one check-pause-cont "$work" test_checking_r3.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-pause-stop$/,/# mutation-anchor: check-pause-stop-end$/c\
+    return 0' \
+    "$work/image/installer/lib/check.sh"
+run_one check-pause-stop "$work" test_checking_r3.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-hint-before-present$/,/# mutation-anchor: check-hint-before-present-end$/c\
+    view_present();\
+    check_refresh_hint();\
+    g_hold_present = 0;' \
+    "$work/src/installer/screens.c"
+run_one check-hint-before-present "$work" test_checking_screens.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-extract-copy$/,/# mutation-anchor: check-extract-copy-end$/c\
+const char pf_copy_keep_body_extract[] = "Changed extract body.";' \
+    "$work/src/installer/screens_copy.c"
+run_one check-extract-copy "$work" test_checking_screens.sh
+
 n=$(printf '%s\n' \
     test-refuse-block real-compatible emmc-ro-gate layout-preconditions \
     p124-unchanged marker-sha pass-hash space-check sanitizer-patterns \
@@ -1312,6 +1453,12 @@ n=$(printf '%s\n' \
     check-no-persist no-unplug-claim \
     check-pct-cap dump-path-prefix check-poll-frame \
     check-yes-reread check-honor-quiet check-hint-pct-only \
-    streamstat-progress-rename | wc -l | tr -d ' ')
+    streamstat-progress-rename \
+    check-start-constant check-start-constant-env check-start-after-backup \
+    check-start-target check-fail-before-consent check-reboot-stop \
+    check-one-job check-drop-stale check-consent-start check-consent-always-start \
+    check-consent-status check-no-wallclock check-headstart-always \
+    check-headstart-removed check-preflight-guard check-pause-cont \
+    check-pause-stop check-hint-before-present check-extract-copy | wc -l | tr -d ' ')
 printf 'installer mutations: %s\n' "$n"
 exit "$survived"

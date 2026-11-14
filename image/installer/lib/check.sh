@@ -2,6 +2,13 @@
 # Background backup check. Scratch files stay under $PF_WORK.
 # The result is a flow shortcut only. It is not a write precondition.
 
+# Build-time start point. Assigned here so a stray environment value is ignored.
+# backup-verified: pf_run, after the backup block, no head-start sleep.
+# consent: top of pf_consent, with a 2 second head start (the previous flow).
+# mutation-anchor: check-start-constant
+PF_CHECK_START=backup-verified
+# mutation-anchor: check-start-constant-end
+
 # Longest mount of PF_WORK is tmpfs or ramfs. Tests point PF_WORK wherever
 # they need; this looks at /proc/mounts, not a stand-in proc tree.
 pf_work_is_tmpfs() {
@@ -377,8 +384,57 @@ pf_check_result() {
     printf '%s\n' none
 }
 
+# Continue a group that was stopped for the consent-1 paint, and drop the
+# sleeper that would continue it later. Safe to call more than once.
+pf_check_resume() {
+    _cr_pid=
+    _cr_pg=
+    if [ -n "${PF_WORK:-}" ] && [ -f "$PF_WORK/chk.contpid" ]; then
+        IFS= read -r _cr_pid < "$PF_WORK/chk.contpid" || _cr_pid=
+        rm -f "$PF_WORK/chk.contpid"
+        if [ -n "$_cr_pid" ]; then
+            kill -TERM "$_cr_pid" 2>/dev/null || true
+            wait "$_cr_pid" 2>/dev/null || true
+        fi
+    fi
+    if [ -n "${PF_WORK:-}" ] && [ -f "$PF_WORK/chk.pgid" ]; then
+        IFS= read -r _cr_pg < "$PF_WORK/chk.pgid" || _cr_pg=
+        if [ -n "$_cr_pg" ]; then
+            # mutation-anchor: check-pause-cont
+            kill -CONT -"$_cr_pg" 2>/dev/null || true
+            # mutation-anchor: check-pause-cont-end
+        fi
+    fi
+    return 0
+}
+
+# Stop the job for about 2 seconds so consent-1's first paint is not fighting
+# it. The status file stays inside the 5 second stale limit. The sleeper is
+# not in the job's process group, so the stop does not freeze the continue.
+pf_check_pause_for_paint() {
+    _pp_res=
+    _pp_pg=
+    [ "${PF_CHECK_START:-}" = backup-verified ] || return 0
+    pf_check_job_alive || return 0
+    _pp_res=$(pf_check_result | awk 'NR==1 { print; exit }')
+    [ "$_pp_res" = running ] || return 0
+    IFS= read -r _pp_pg < "$PF_WORK/chk.pgid" || return 0
+    [ -n "$_pp_pg" ] || return 0
+    # mutation-anchor: check-pause-stop
+    kill -STOP -"$_pp_pg" 2>/dev/null || return 0
+    # mutation-anchor: check-pause-stop-end
+    (
+        sleep 2
+        kill -CONT -"$_pp_pg" 2>/dev/null || true
+    ) &
+    printf '%s\n' "$!" > "$PF_WORK/chk.contpid"
+    return 0
+}
+
 pf_check_stop() {
     _cs_pg=
+    pf_check_resume || true
+    PF_CHECK_STARTED=0
     # mutation-anchor: check-job-stop
     if [ -n "${PF_WORK:-}" ] && [ -f "$PF_WORK/chk.pgid" ]; then
         IFS= read -r _cs_pg < "$PF_WORK/chk.pgid" || _cs_pg=
@@ -404,7 +460,7 @@ pf_check_stop() {
             "$PF_WORK"/chk.reason "$PF_WORK"/chk.phase \
             "$PF_WORK"/chk.tick "$PF_WORK"/chk.tick.tmp \
             "$PF_WORK"/chk.paints "$PF_WORK"/chk.ticker \
-            "$PF_WORK"/chk.joblog "$PF_WORK"/gz1.p \
+            "$PF_WORK"/chk.contpid "$PF_WORK"/chk.joblog "$PF_WORK"/gz1.p \
             "$PF_WORK"/gz.p "$PF_WORK"/zcat.p
     fi
     # mutation-anchor: check-job-stop-end
@@ -420,17 +476,32 @@ pf_on_exit() {
 
 pf_check_start() {
     [ -n "${PF_WORK:-}" ] || return 0
+    # mutation-anchor: check-preflight-guard
     command -v target_preflight >/dev/null 2>&1 || return 0
+    # mutation-anchor: check-preflight-guard-end
     # mutation-anchor: check-tmpfs-guard
     if ! pf_work_is_tmpfs; then
         return 0
     fi
     # mutation-anchor: check-tmpfs-guard-end
     command -v setsid >/dev/null 2>&1 || return 0
-    rm -f "$PF_WORK"/chk.status "$PF_WORK"/chk.result "$PF_WORK"/chk.joined \
+    # mutation-anchor: check-one-job
+    if pf_check_job_alive; then
+        return 0
+    fi
+    if [ "${PF_CHECK_STARTED:-0}" = 1 ] && [ -f "$PF_WORK/chk.result" ]; then
+        return 0
+    fi
+    # mutation-anchor: check-one-job-end
+    # mutation-anchor: check-drop-stale
+    rm -f "$PF_WORK"/chk.status "$PF_WORK"/chk.status.tmp \
+        "$PF_WORK"/chk.result "$PF_WORK"/chk.result.tmp \
+        "$PF_WORK"/chk.joined \
         "$PF_WORK"/chk.pgid "$PF_WORK"/chk.reason "$PF_WORK"/chk.phase \
-        "$PF_WORK"/chk.tick "$PF_WORK"/chk.paints "$PF_WORK"/chk.ticker \
-        "$PF_WORK"/chk.joblog
+        "$PF_WORK"/chk.tick "$PF_WORK"/chk.tick.tmp \
+        "$PF_WORK"/chk.paints "$PF_WORK"/chk.ticker \
+        "$PF_WORK"/chk.contpid "$PF_WORK"/chk.joblog
+    # mutation-anchor: check-drop-stale-end
     export PF_P3 PF_WORK PF_LIB PF_TGT
     [ -n "${PF_UI:-}" ] && export PF_UI
     [ -n "${PF_STREAMSTAT:-}" ] && export PF_STREAMSTAT
@@ -455,6 +526,7 @@ pf_check_start() {
     _ck_pid=$!
     # mutation-anchor: check-nice-end
     printf '%s\n' "$_ck_pid" > "$PF_WORK/chk.pgid"
+    PF_CHECK_STARTED=1
     return 0
 }
 
@@ -503,6 +575,7 @@ pf_consent_install_gate() {
     # mutation-anchor: check-install-needs-pass-end
     if [ "$_cg_res" = running ] || pf_check_job_alive; then
         : > "$PF_WORK/chk.joined"
+        # mutation-anchor: check-no-wallclock
         while :; do
             _cg_res=$(pf_check_result | awk 'NR==1 { print; exit }')
             _cg_code=$(pf_check_result | awk 'NR==2 { print; exit }')
@@ -519,6 +592,7 @@ pf_consent_install_gate() {
             fi
             sleep 1
         done
+        # mutation-anchor: check-no-wallclock-end
     fi
     pf_check_stop || true
     if [ "${PF_CHECK_UI_PAINTED:-0}" != 1 ]; then

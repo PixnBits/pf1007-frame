@@ -118,6 +118,22 @@ pf_assert_no_wifi() {
 # mutation-anchor: no-wifi-end
 
 pf_consent() {
+    # mutation-anchor: check-consent-start
+    if [ "$PF_CHECK_START" = consent ] && [ "$PF_TARGET_NAME" != none ]; then
+        if command -v target_preflight >/dev/null 2>&1; then
+            pf_check_start || true
+        fi
+    fi
+    # mutation-anchor: check-consent-start-end
+    # mutation-anchor: check-fail-before-consent
+    _cf_out=$(pf_check_result)
+    _cf_res=$(printf '%s\n' "$_cf_out" | awk 'NR==1 { print; exit }')
+    _cf_code=$(printf '%s\n' "$_cf_out" | awk 'NR==2 { print; exit }')
+    if [ "$_cf_res" = fail ]; then
+        pf_verify_die "${_cf_code:-E-22}"
+        return 0
+    fi
+    # mutation-anchor: check-fail-before-consent-end
     _q=
     _r=
     if command -v target_describe >/dev/null 2>&1; then
@@ -161,20 +177,23 @@ pf_consent() {
         set -- "$@" --dump "$_dump"
     fi
     PF_CHECK_UI_PAINTED=0
-    if command -v target_preflight >/dev/null 2>&1 && command -v pf_check_start >/dev/null 2>&1; then
-        pf_check_start || true
-        if [ -f "$PF_WORK/chk.pgid" ]; then
-            set -- "$@" --check-status "$PF_WORK/chk.status"
-            PF_CHECK_UI_PAINTED=1
-        fi
+    # mutation-anchor: check-consent-status
+    if [ -f "$PF_WORK/chk.pgid" ] || [ -f "$PF_WORK/chk.result" ]; then
+        set -- "$@" --check-status "$PF_WORK/chk.status"
+        PF_CHECK_UI_PAINTED=1
     fi
+    # mutation-anchor: check-consent-status-end
     export PF_CHECK_UI_PAINTED
     # The frame binary ignores a decision override. Pass one only in test mode
     # so a stray environment value cannot choose Install outside the tests.
     if pf_is_test && [ -n "${PF_INSTALLER_DECISION:-}" ]; then
         set -- "$@" --decision "$PF_INSTALLER_DECISION"
     fi
+    pf_check_pause_for_paint || true
     _out=$(pf_ui "$@" ) || true
+    # mutation-anchor: check-pause-resume
+    pf_check_resume || true
+    # mutation-anchor: check-pause-resume-end
     _dec=$(printf '%s\n' "$_out" | awk '$1=="DECISION"{print $2; exit}')
     _dcode=$(printf '%s\n' "$_out" | awk '$1=="DECISION" && $2=="checkfail"{print $3; exit}')
     if [ "$_dec" = notnow ]; then
@@ -295,6 +314,16 @@ pf_run() {
             rm -f "$_md/verify.fail"
         fi
     fi
+
+    # mutation-anchor: check-start-after-backup
+    # mutation-anchor: check-start-target
+    if [ "$PF_TARGET_NAME" != none ] && [ "$PF_CHECK_START" = backup-verified ]; then
+    # mutation-anchor: check-start-target-end
+        if command -v target_preflight >/dev/null 2>&1; then
+            pf_check_start || true
+        fi
+    fi
+    # mutation-anchor: check-start-after-backup-end
 
     _fw_ok=0
     if pf_marker_verify_firmware; then

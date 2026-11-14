@@ -63,6 +63,7 @@ void pf_installer_set_pump(void (*fn)(int phase));
 void pf_installer_debug_pointer(int down, int x, int y);
 int pf_installer_debug_button_center(const char *label, int *x, int *y);
 const char *pf_installer_debug_view(void);
+int pf_installer_debug_hint_at_present(void);
 void pf_installer_debug_force_decision(const char *text);
 #endif
 #endif

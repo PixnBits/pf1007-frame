@@ -97,9 +97,10 @@ That shortcut is only this later-boot check.
 
 ## Install
 
-This phase does not write the eMMC. While the consent screens are up, a
-check of the backup runs in the background. It only reads the backup. The
-screen shows how far that check has got. Choosing Install after the check
+This phase does not write the eMMC. Once the backup is verified, a check of
+the backup starts in the background, while Wi-Fi and touch files are copied
+and before the consent screens. It only reads the backup. The consent
+screens show how far that check has got. Choosing Install after the check
 has passed goes on to the install step. A failed check shows E-21 or E-22.
 The write path is a design for issue #64 in
 [EMMC-UBOOT-CONTRACT.md](EMMC-UBOOT-CONTRACT.md). It is not implemented in

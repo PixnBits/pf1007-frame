@@ -45,11 +45,18 @@ pf_die() {
     exit 1
 }
 
-_delay=2
-if pf_is_test && [ -n "${PF_CHECK_START_DELAY:-}" ]; then
-    _delay=$PF_CHECK_START_DELAY
+# The 2 second head start belongs to the consent-1 start only. When the job
+# starts after the backup is verified, consent-1 is minutes later and the
+# sleep would only steal time from the check.
+# mutation-anchor: check-headstart
+if [ "$PF_CHECK_START" = consent ]; then
+    _delay=2
+    if pf_is_test && [ -n "${PF_CHECK_START_DELAY:-}" ]; then
+        _delay=$PF_CHECK_START_DELAY
+    fi
+    sleep "$_delay"
 fi
-sleep "$_delay"
+# mutation-anchor: check-headstart-end
 pf_checking_init
 pf_checking_ticker_start
 _rc=0

@@ -301,6 +301,8 @@ static char g_fail_code[8];
 static int g_yes_reread;
 static int g_honor_quiet;
 static int g_hint_pct_only;
+static int g_hold_present;
+static int g_hint_at_present;
 static int g_pass_seen;
 static uint32_t g_pass_seen_ms;
 static lv_timer_t *g_poll_timer;
@@ -375,6 +377,16 @@ static void drop_queued_input(void)
     // # mutation-anchor: drop-queued-input-empty-end
 }
 
+static void view_present(void)
+{
+    if ((g_scr == SCR_C1 || g_scr == SCR_C2) && g_hint != NULL) {
+        g_hint_at_present = 1;
+    }
+    lv_refr_now(NULL);
+    drop_queued_input();
+    g_view_ms = lv_tick_get();
+}
+
 static void view_load(lv_obj_t *scr)
 {
     g_hint = NULL;
@@ -382,6 +394,7 @@ static void view_load(lv_obj_t *scr)
     g_confirm_body = NULL;
     g_shown_pct = -1;
     g_shown_state = CHK_NONE;
+    g_hint_at_present = 0;
     // # mutation-anchor: view-load-press-clear
     g_pressed_btn = NULL;
     // # mutation-anchor: view-load-press-clear-end
@@ -391,9 +404,10 @@ static void view_load(lv_obj_t *scr)
     drop_queued_input();
     lv_screen_load_anim(scr, LV_SCR_LOAD_ANIM_NONE, 0, 0, true);
     lv_obj_invalidate(scr);
-    lv_refr_now(NULL);
-    drop_queued_input();
-    g_view_ms = lv_tick_get();
+    if (g_hold_present) {
+        return;
+    }
+    view_present();
 }
 
 static lv_obj_t *box(lv_obj_t *parent, int x, int y, int w, int h)
@@ -1003,10 +1017,16 @@ void pf_installer_draw_consent1(const char *sha_short, const char *size_text,
     next = btn(scr, BTN_PRIMARY, pf_copy_c1_next, 904, 680, 280, 96);
     lv_obj_add_event_cb(next, on_press_feedback, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(next, on_next, LV_EVENT_CLICKED, NULL);
+    g_hint_at_present = 0;
+    g_hold_present = 1;
     view_load(scr);
     g_scr = SCR_C1;
-    pf_ui_screen("consent-1", NULL);
+    // # mutation-anchor: check-hint-before-present
     check_refresh_hint();
+    g_hold_present = 0;
+    view_present();
+    // # mutation-anchor: check-hint-before-present-end
+    pf_ui_screen("consent-1", NULL);
 }
 
 void pf_installer_draw_consent(const char *sha_short, const char *size_text,
@@ -1036,10 +1056,14 @@ void pf_installer_draw_consent2(const char *question, const char *risk)
     lv_obj_add_event_cb(b, on_c2_pressed, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(b, on_press_feedback, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(b, on_notnow, LV_EVENT_CLICKED, NULL);
+    g_hint_at_present = 0;
+    g_hold_present = 1;
     view_load(scr);
     g_scr = SCR_C2;
-    pf_ui_screen("consent-2", NULL);
     check_refresh_hint();
+    g_hold_present = 0;
+    view_present();
+    pf_ui_screen("consent-2", NULL);
 }
 
 void pf_installer_draw_confirm(int locked)
@@ -2143,6 +2167,11 @@ int pf_installer_debug_button_center(const char *label, int *x, int *y)
         return -1;
     }
     return 0;
+}
+
+int pf_installer_debug_hint_at_present(void)
+{
+    return g_hint_at_present;
 }
 
 const char *pf_installer_debug_view(void)

@@ -53,9 +53,54 @@ rm -rf "$busy"
     printf '%s\n' "test_checking_cases: loaded lag missing" >&2
     exit 1
 }
+# Test-mode touch load does not probe the controller. Time a short loop
+# idle and beside a niced spinner. The real 15 second probe is not run here.
+touch_ns() {
+    _t0=$(date +%s%N)
+    _n=0
+    while [ "$_n" -lt 30 ]; do
+        pf_touch_load || return 1
+        _n=$((_n + 1))
+    done
+    _t1=$(date +%s%N)
+    printf '%s\n' $((_t1 - _t0))
+}
+# shellcheck disable=SC1091
+. "$ROOT/image/installer/lib/common.sh"
+# shellcheck disable=SC1091
+. "$ROOT/image/installer/lib/touch.sh"
+export PF_INSTALLER_TEST=1
+busy=$(mktemp -d /tmp/pf-touchjob.XXXXXX)
+export PF_FIRMWARE_DEST=$busy
+mkdir -p "$busy/silead"
+export PF_TOUCH_NODE=$busy/ev
+idle_touch=$(touch_ns) || {
+    printf '%s\n' "test_checking_cases: touch loop failed" >&2
+    exit 1
+}
+setsid nice -n 19 sh -c 'while :; do :; done' >/dev/null 2>&1 &
+touch_busy=$!
+sleep 0.1
+loaded_touch=$(touch_ns) || {
+    kill -TERM -"$touch_busy" 2>/dev/null || true
+    kill -TERM "$touch_busy" 2>/dev/null || true
+    wait "$touch_busy" 2>/dev/null || true
+    printf '%s\n' "test_checking_cases: loaded touch loop failed" >&2
+    exit 1
+}
+kill -TERM -"$touch_busy" 2>/dev/null || true
+kill -TERM "$touch_busy" 2>/dev/null || true
+wait "$touch_busy" 2>/dev/null || true
+if [ "$loaded_touch" -gt $((idle_touch * 10 + 50000000)) ]; then
+    printf '%s\n' "test_checking_cases: touch loop stalled idle=$idle_touch loaded=$loaded_touch" >&2
+    exit 1
+fi
+rm -rf "$busy"
 {
     printf 'host lag_ms idle %s\n' "$idle"
     printf 'host lag_ms with niced streamstat|gzip %s\n' "$loaded"
-    printf '%s\n' 'host cannot measure card fsync, fbdev, silead, or the 716s device budget'
+    printf 'host touch_load_ns idle %s\n' "$idle_touch"
+    printf 'host touch_load_ns with nice-19 spinner %s\n' "$loaded_touch"
+    printf '%s\n' 'host cannot measure card fsync, fbdev, silead, the 15s touch probe, or the 716s device budget'
 } >> "$NOTE"
-printf '%s\n' "test_checking_cases ok idle=$idle loaded=$loaded"
+printf '%s\n' "test_checking_cases ok idle=$idle loaded=$loaded touch_ns=$idle_touch loaded_touch=$loaded_touch"
