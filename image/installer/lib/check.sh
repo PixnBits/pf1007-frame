@@ -9,37 +9,145 @@
 PF_CHECK_START=backup-verified
 # mutation-anchor: check-start-constant-end
 
-# Longest mount of PF_WORK is tmpfs or ramfs. Tests point PF_WORK wherever
-# they need; this looks at /proc/mounts, not a stand-in proc tree.
-pf_work_is_tmpfs() {
-    _wt=${PF_WORK:-}
-    [ -n "$_wt" ] || return 1
-    [ -d "$_wt" ] || return 1
-    case $_wt in
+# Longest covering mount of the canonical PF_WORK path must be RAM-backed
+# (tmpfs, ramfs, or the initramfs rootfs at /). Otherwise the check is
+# skipped and one line is written to the log. Tests may set PF_MOUNTS_FILE
+# when PF_INSTALLER_TEST=1; production reads /proc/mounts.
+
+pf_mounts_file() {
+    # mutation-anchor: check-ram-seam-test-only
+    if pf_is_test && [ -n "${PF_MOUNTS_FILE:-}" ] && [ -r "$PF_MOUNTS_FILE" ]; then
+        printf '%s\n' "$PF_MOUNTS_FILE"
+        return 0
+    fi
+    # mutation-anchor: check-ram-seam-test-only-end
+    printf '%s\n' /proc/mounts
+}
+
+# Sets _pf_wfs and _pf_wmp from the covering mount. Empty when unknown.
+pf_work_lookup() {
+    _pf_wfs=
+    _pf_wmp=
+    if pf_is_test && [ -n "${PF_MOUNTS_FILE:-}" ] && [ ! -r "$PF_MOUNTS_FILE" ]; then
+        return 1
+    fi
+    _pf_wc=${PF_WORK:-}
+    [ -n "$_pf_wc" ] || return 1
+    [ -d "$_pf_wc" ] || return 1
+    case "$_pf_wc" in
         /*) ;;
         *) return 1 ;;
     esac
-    _wfs=$(awk -v p="$_wt" '
-        function mlen(mp, path,    pref) {
-            if (mp == path) return length(mp)
+    # mutation-anchor: check-ram-canon
+    _pf_wc=$( ( cd -P -- "$_pf_wc" && pwd -P ) ) || return 1
+    # mutation-anchor: check-ram-canon-end
+    [ -n "$_pf_wc" ] || return 1
+    case "$_pf_wc" in
+        /*) ;;
+        *) return 1 ;;
+    esac
+    case "$_pf_wc" in
+        *'
+'*) return 1 ;;
+    esac
+    _pf_mf=$(pf_mounts_file)
+    [ -n "$_pf_mf" ] || return 1
+    [ -r "$_pf_mf" ] || return 1
+    _pf_out=$(awk -v p="$_pf_wc" '
+        function unescape(s,    out, i, n, c, oct, v) {
+            out = ""
+            i = 1
+            n = length(s)
+            while (i <= n) {
+                c = substr(s, i, 1)
+                if (c == "\\" && i + 3 <= n) {
+                    oct = substr(s, i + 1, 3)
+                    if (oct ~ /^[0-7][0-7][0-7]$/) {
+                        v = (substr(oct, 1, 1) + 0) * 64 + (substr(oct, 2, 1) + 0) * 8 + (substr(oct, 3, 1) + 0)
+                        out = out sprintf("%c", v)
+                        i += 4
+                        continue
+                    }
+                }
+                out = out c
+                i++
+            }
+            return out
+        }
+        function covers(mp, path,    pref) {
+            if (mp == path) return 1
             if (mp == "/") return 1
             pref = mp "/"
-            if (substr(path, 1, length(pref)) == pref) return length(mp)
-            return -1
+            if (substr(path, 1, length(pref)) == pref) return 1
+            return 0
         }
-        BEGIN { best = -1; fs = "" }
+        BEGIN { best = -1; fs = ""; mpbest = "" }
+        NF < 4 { next }
         {
             mp = $2
-            gsub(/\\040/, " ", mp)
-            n = mlen(mp, p)
-            if (n > best) { best = n; fs = $3 }
+            # mutation-anchor: check-ram-octal
+            mp = unescape(mp)
+            # mutation-anchor: check-ram-octal-end
+            if (substr(mp, 1, 1) != "/") next
+            if (!covers(mp, p)) next
+            n = length(mp)
+            # mutation-anchor: check-ram-longest
+            if (n > best) { best = n; fs = $3; mpbest = mp }
+            # mutation-anchor: check-ram-longest-end
+            # mutation-anchor: check-ram-later-wins
+            if (n == best && n >= 0) { fs = $3; mpbest = mp }
+            # mutation-anchor: check-ram-later-wins-end
         }
-        END { print fs }
-    ' /proc/mounts 2>/dev/null || true)
-    case $_wfs in
+        END {
+            print fs
+            print mpbest
+        }
+    ' "$_pf_mf" 2>/dev/null || true)
+    _pf_wfs=$(printf '%s\n' "$_pf_out" | awk 'NR==1 { print; exit }')
+    _pf_wmp=$(printf '%s\n' "$_pf_out" | awk 'NR==2 { print; exit }')
+    [ -n "$_pf_wfs" ]
+}
+
+pf_work_fstype() {
+    pf_work_lookup || true
+    printf '%s\n' "$_pf_wfs"
+}
+
+pf_work_is_tmpfs() {
+    pf_work_lookup || true
+    # mutation-anchor: check-ram-fail-closed
+    [ -n "$_pf_wfs" ] || return 1
+    # mutation-anchor: check-ram-fail-closed-end
+    # mutation-anchor: check-ram-any-fstype
+    case "$_pf_wfs" in
         tmpfs|ramfs) return 0 ;;
+        rootfs)
+            # mutation-anchor: check-ram-rootfs-root
+            [ "$_pf_wmp" = / ] || return 1
+            # mutation-anchor: check-ram-rootfs-root-end
+            # mutation-anchor: check-ram-rootfs
+            return 0
+            # mutation-anchor: check-ram-rootfs-end
+            ;;
     esac
     return 1
+    # mutation-anchor: check-ram-any-fstype-end
+}
+
+pf_check_skip_log() {
+    if command -v pf_log >/dev/null 2>&1; then
+        pf_log "$1" || true
+    fi
+}
+
+pf_check_skip_fstype() {
+    _sf=$(pf_work_fstype 2>/dev/null || true)
+    # mutation-anchor: check-skip-fstype-word
+    case "$_sf" in
+        ''|*[!A-Za-z0-9._-]*) _sf=unknown ;;
+    esac
+    printf '%s\n' "$_sf"
+    # mutation-anchor: check-skip-fstype-word-end
 }
 
 # Minutes from the size rule. gz 0 uses raw only, with the 1.03 factor.
@@ -479,16 +587,34 @@ pf_on_exit() {
 }
 
 pf_check_start() {
-    [ -n "${PF_WORK:-}" ] || return 0
+    if [ -z "${PF_WORK:-}" ]; then
+        # mutation-anchor: check-skip-no-work
+        pf_check_skip_log "event=check-skip reason=no-work"
+        # mutation-anchor: check-skip-no-work-end
+        return 0
+    fi
     # mutation-anchor: check-preflight-guard
-    command -v target_preflight >/dev/null 2>&1 || return 0
+    if ! command -v target_preflight >/dev/null 2>&1; then
+        # mutation-anchor: check-skip-no-preflight
+        pf_check_skip_log "event=check-skip reason=no-preflight"
+        # mutation-anchor: check-skip-no-preflight-end
+        return 0
+    fi
     # mutation-anchor: check-preflight-guard-end
     # mutation-anchor: check-tmpfs-guard
     if ! pf_work_is_tmpfs; then
+        # mutation-anchor: check-skip-work-not-ram
+        pf_check_skip_log "event=check-skip reason=work-not-ram fstype=$(pf_check_skip_fstype)"
+        # mutation-anchor: check-skip-work-not-ram-end
         return 0
     fi
     # mutation-anchor: check-tmpfs-guard-end
-    command -v setsid >/dev/null 2>&1 || return 0
+    if ! command -v setsid >/dev/null 2>&1; then
+        # mutation-anchor: check-skip-no-setsid
+        pf_check_skip_log "event=check-skip reason=no-setsid"
+        # mutation-anchor: check-skip-no-setsid-end
+        return 0
+    fi
     # mutation-anchor: check-one-job
     if pf_check_job_alive; then
         return 0

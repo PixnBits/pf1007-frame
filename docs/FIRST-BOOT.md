@@ -99,7 +99,9 @@ That shortcut is only this later-boot check.
 
 This phase does not write the eMMC. Once the backup is verified, a check of
 the backup starts in the background, while Wi-Fi and touch files are copied
-and before the consent screens. It only reads the backup. The consent
+and before the consent screens, when the work directory is RAM-backed (tmpfs,
+ramfs, or the initramfs root). Otherwise the check is skipped and one line is
+written to the log. It only reads the backup. The consent
 screens show how far that check has got. Choosing Install after the check
 has passed goes on to the install step. A failed check shows E-21 or E-22.
 The write path is a design for issue #64 in
@@ -117,7 +119,8 @@ shortcut is only the later-boot `backup.done` check. A failed check is
 E-21 when the backup fails its check, or E-22 when the backup is missing
 or incomplete. E-20 is only the screen after a check that passed, when this
 build cannot install yet. The check does not write the card. A result from
-the background check is not kept for a later boot.
+the background check is not kept for a later boot and is not a write
+precondition.
 tests/installer/test_emmc_write_tripwire.sh fails if an eMMC write path
 appears.
 

@@ -1396,6 +1396,94 @@ const char pf_copy_keep_body_extract[] = "Changed extract body.";' \
     "$work/src/installer/screens_copy.c"
 run_one check-extract-copy "$work" test_checking_screens.sh
 
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-ram-rootfs$/,/# mutation-anchor: check-ram-rootfs-end$/c\
+            return 1' \
+    "$work/image/installer/lib/check.sh"
+run_one check-ram-rootfs "$work" test_check_work_ram.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-ram-rootfs-root$/,/# mutation-anchor: check-ram-rootfs-root-end$/c\
+            :' \
+    "$work/image/installer/lib/check.sh"
+run_one check-ram-rootfs-root "$work" test_check_work_ram.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-ram-longest$/,/# mutation-anchor: check-ram-longest-end$/c\
+            if (best < 0 && n >= 0) { best = n; fs = $3; mpbest = mp }' \
+    "$work/image/installer/lib/check.sh"
+run_one check-ram-longest "$work" test_check_work_ram.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-ram-later-wins$/,/# mutation-anchor: check-ram-later-wins-end$/c\
+            :' \
+    "$work/image/installer/lib/check.sh"
+run_one check-ram-later-wins "$work" test_check_work_ram.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-ram-octal$/,/# mutation-anchor: check-ram-octal-end$/c\
+            :' \
+    "$work/image/installer/lib/check.sh"
+run_one check-ram-octal "$work" test_check_work_ram.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-ram-canon$/,/# mutation-anchor: check-ram-canon-end$/c\
+    :' \
+    "$work/image/installer/lib/check.sh"
+run_one check-ram-canon "$work" test_check_work_ram.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-ram-seam-test-only$/,/# mutation-anchor: check-ram-seam-test-only-end$/c\
+    if [ -n "${PF_MOUNTS_FILE:-}" ] \&\& [ -r "$PF_MOUNTS_FILE" ]; then\
+        printf "%s\\n" "$PF_MOUNTS_FILE"\
+        return 0\
+    fi' \
+    "$work/image/installer/lib/check.sh"
+run_one check-ram-seam-test-only "$work" test_check_work_ram.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-ram-fail-closed$/,/# mutation-anchor: check-ram-fail-closed-end$/c\
+    [ -n "$_pf_wfs" ] || return 0' \
+    "$work/image/installer/lib/check.sh"
+run_one check-ram-fail-closed "$work" test_check_work_ram.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-ram-any-fstype$/,/# mutation-anchor: check-ram-any-fstype-end$/c\
+    [ -n "$_pf_wfs" ] \&\& return 0\
+    return 1' \
+    "$work/image/installer/lib/check.sh"
+run_one check-ram-any-fstype "$work" test_check_work_ram.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-skip-work-not-ram$/,/# mutation-anchor: check-skip-work-not-ram-end$/c\
+        :' \
+    "$work/image/installer/lib/check.sh"
+run_one check-skip-work-not-ram "$work" test_check_work_ram.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-skip-no-preflight$/,/# mutation-anchor: check-skip-no-preflight-end$/c\
+        :' \
+    "$work/image/installer/lib/check.sh"
+run_one check-skip-no-preflight "$work" test_check_work_ram.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-skip-no-work$/,/# mutation-anchor: check-skip-no-work-end$/c\
+        :' \
+    "$work/image/installer/lib/check.sh"
+run_one check-skip-no-work "$work" test_check_work_ram.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-skip-no-setsid$/,/# mutation-anchor: check-skip-no-setsid-end$/c\
+        :' \
+    "$work/image/installer/lib/check.sh"
+run_one check-skip-no-setsid "$work" test_check_work_ram.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-skip-fstype-word$/,/# mutation-anchor: check-skip-fstype-word-end$/c\
+    printf "%s\\n" fixed' \
+    "$work/image/installer/lib/check.sh"
+run_one check-skip-fstype-word "$work" test_check_work_ram.sh
+
 n=$(printf '%s\n' \
     test-refuse-block real-compatible emmc-ro-gate layout-preconditions \
     p124-unchanged marker-sha pass-hash space-check sanitizer-patterns \
@@ -1459,6 +1547,11 @@ n=$(printf '%s\n' \
     check-one-job check-drop-stale check-consent-start check-consent-always-start \
     check-consent-status check-no-wallclock check-headstart-always \
     check-headstart-removed check-preflight-guard check-pause-cont \
-    check-pause-stop check-hint-before-present check-extract-copy | wc -l | tr -d ' ')
+    check-pause-stop check-hint-before-present check-extract-copy \
+    check-ram-rootfs check-ram-rootfs-root check-ram-longest \
+    check-ram-later-wins check-ram-octal check-ram-canon \
+    check-ram-seam-test-only check-ram-fail-closed check-ram-any-fstype \
+    check-skip-work-not-ram check-skip-no-preflight check-skip-no-work \
+    check-skip-no-setsid check-skip-fstype-word | wc -l | tr -d ' ')
 printf 'installer mutations: %s\n' "$n"
 exit "$survived"
