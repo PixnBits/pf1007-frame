@@ -1,2 +1,6 @@
 jadard-jd9365da-h3.patch
 dts-makefile.patch
+pf1007-lradc-light.patch
+pf1007-sun8i-codec-analog-hp-diff.patch
+pf1007-simple-amplifier-order.patch
+pf1007-speaker-defaults.patch

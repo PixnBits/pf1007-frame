@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: (GPL-2.0+ OR MIT)
 /* AM: measurement variant = AC (eMMC disabled) + SC7A20 accelerometer on twi1 @0x19 (fex [gsensor_para] twi_id 1, addr 0x19,
- * int1 PB6 not wired here: polled raw reads only). LRADC stays disabled in DT; pflradc reads it directly (read + LRADC_CTRL setup only). */
+ * int1 PB6 not wired here: polled raw reads only). Light and the speaker are described in pf1007-sensors-audio.dtsi. */
 #include "sun8i-a33-pf1007-blindAC.dts"
+#include "pf1007-sensors-audio.dtsi"
 
 &i2c1 {
 	accelerometer@19 {

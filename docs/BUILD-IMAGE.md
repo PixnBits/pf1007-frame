@@ -37,7 +37,7 @@ JPEGs to a DESIGN_DIR regen when that directory exists.
 | Name | Meaning |
 |---|---|
 | `PF_NO_FIRMWARE` | Must be `1` when set. Unset means `1`. Release builds contain no vendor firmware. |
-| `PF_DEV_CONSOLE` | Pass `1` on the make command line to add the USB serial root shell. That build is not for release and writes `out/image-devconsole/`. Unset or `0` leaves the shell out and writes `out/image/`. An environment setting of `1` is refused. |
+| `PF_DEV_CONSOLE` | Pass `1` on the make command line to add the USB serial root shell, plus `/usr/bin/pf1007-snd` and `/usr/bin/pf-hw-test`. `list.txt.in` does not name those two tools. That build is not for release and writes `out/image-devconsole/`. Unset or `0` leaves the shell and the tools out and writes `out/image/`. An environment setting of `1` is refused. |
 | `PF_SILEAD` | `m` (default) or `y`. `m` packs `silead.ko` for first-boot load. |
 | `PF_EMMC_TARGET` | `install` (default) or `none`. Written to BUILDINFO. The installer refuses any other value before sourcing a target. `wipe` is issue 64. `install` is a stub until issue 64. |
 | `PF_SRC_CACHE` | Download cache. Default `out/src-cache`. |
