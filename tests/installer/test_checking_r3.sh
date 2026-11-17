@@ -3,6 +3,8 @@
 # and touch. Consent only reads the result. Host-only and deterministic.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+# shellcheck disable=SC1091
+. "$ROOT/tests/installer/lib.sh"
 INST=${PF_INSTALLER_ROOT:-$ROOT/image/installer}
 NOTE=${PF_CHECK_TIMING:-/home/pixnbits/projects/lgb-reviews/pre64/r3/timing.txt}
 
@@ -137,6 +139,9 @@ reset_work() {
     mkdir -p "$W"
     export PF_WORK=$W
 }
+
+# $W is tmpfs. $T/ext is covered only by the ext4 root line.
+installer_pin_work_fs tmpfs "$W"
 
 # Not tmpfs: no job.
 reset_work
@@ -673,12 +678,14 @@ set +e
     rm -rf "$W"
     mkdir -p "$W" "$T/p1/firstboot"
     rm -f "$T/p1/firstboot/touch.reboot" "$T/reboot.log"
-    unset PF_INSTALLER_TEST
     if [ "$(command -v reboot)" != "$T/stubbin/reboot" ]; then
         printf '%s\n' 'reboot-not-stub' >> "$T/reboot.log"
         exit 1
     fi
+    # The mounts pin is visible only in test mode. Start the job, then
+    # drop test mode so this path calls reboot -f.
     pf_check_start || exit 1
+    unset PF_INSTALLER_TEST
     pf_touch_or_reboot
 ) >"$T/reboot.out" 2>"$T/reboot.err"
 rc=$?

@@ -256,6 +256,9 @@ if kill -0 "$tp" 2>/dev/null; then
     fail "ticker still running"
 fi
 
+# $W is tmpfs. $T/ext and $T/work are covered only by the ext4 root line.
+installer_pin_work_fs tmpfs "$W"
+
 # Non-tmpfs work directory does not start a job.
 reset_work "$T/ext"
 if pf_work_is_tmpfs; then
