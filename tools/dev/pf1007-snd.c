@@ -4,7 +4,7 @@
  *   pf1007-snd set NAME V [V2]
  *   pf1007-snd speaker [HPVOL]
  *   pf1007-snd mute
- *   pf1007-snd tone [--raw FILE] [--hardstop] [HZ [MS [PCT]]]
+ *   pf1007-snd tone [--raw FILE] [--hardstop] [--keep-route] [HZ [MS [PCT]]]
  *   pf1007-snd silence [--raw FILE] [MS]
  *
  * --raw may sit before, between, or after the numbers. It writes S16_LE
@@ -12,8 +12,11 @@
  * 10 percent. That is the clean diag tone: 100 ms of zeros, a 10 ms linear
  * attack, a 60 ms linear release that ends on 0, then 100 ms of zeros.
  * --hardstop is the control: the same sine cut at a non-zero sample, with
- * no lead, attack, release, or tail. silence defaults to 3000 ms of zeros
- * (100..10000) through the same open and drain path.
+ * no lead, attack, release, or tail. --keep-route skips the in-stream analog
+ * mute so diag can play several tones on one speaker() setup. silence
+ * defaults to 3000 ms of zeros (100..10000) through the same open and drain
+ * path. Standalone tone and silence mute the analog route while zeros are
+ * still being written, then drain.
  * speaker volume defaults to 32 and is refused above 44.
  * tone peak percent is refused above 30. HZ is 50..4000. MS is 50..5000.
  * Refusals exit 2 before any device is opened and before --raw creates FILE.
@@ -51,7 +54,7 @@ static void usage(void) {
 		"       pf1007-snd set NAME V [V2]\n"
 		"       pf1007-snd speaker [HPVOL]\n"
 		"       pf1007-snd mute\n"
-		"       pf1007-snd tone [--raw FILE] [--hardstop] [HZ [MS [PCT]]]\n"
+		"       pf1007-snd tone [--raw FILE] [--hardstop] [--keep-route] [HZ [MS [PCT]]]\n"
 		"       pf1007-snd silence [--raw FILE] [MS]\n"
 		"HPVOL default 32, refused above 44.\n"
 		"tone defaults 1000 1000 10. PCT max 30. HZ 50..4000. MS 50..5000.\n"
@@ -59,6 +62,7 @@ static void usage(void) {
 		"release ending at 0, %d ms zeros. MS is the sounding part.\n"
 		"--hardstop cuts the sine on a non-zero sample (no lead, attack,\n"
 		"release, or tail) and prints CONTROL TONE, never ship.\n"
+		"--keep-route skips analog mute so a later tone can reuse the route.\n"
 		"silence defaults to 3000 ms, bounds 100..10000.\n"
 		"--raw writes S16_LE stereo PCM, including lead and tail, and\n"
 		"does not open /dev/snd.\n",
@@ -274,9 +278,9 @@ static int cmd_speaker(long hp) {
 	if (!rc)
 		rc = set_named(f, "Headphone Playback Switch", 1, 0);
 	if (!rc)
-		rc = set_named(f, "Headphone Left-to-Right Negative Playback Switch", 1, 1);
+		rc = set_named(f, "Headphone L-to-R Negative Playback Switch", 1, 1);
 	if (!rc)
-		rc = set_named(f, "Headphone Right-to-Left Negative Playback Switch", 0, 0);
+		rc = set_named(f, "Headphone R-to-L Negative Playback Switch", 0, 0);
 	close(f);
 	return rc;
 }
@@ -288,9 +292,9 @@ static int cmd_mute(void) {
 	if (!rc)
 		rc = set_named(f, "Headphone Playback Volume", 0, 0);
 	if (!rc)
-		rc = set_named(f, "Headphone Left-to-Right Negative Playback Switch", 0, 0);
+		rc = set_named(f, "Headphone L-to-R Negative Playback Switch", 0, 0);
 	if (!rc)
-		rc = set_named(f, "Headphone Right-to-Left Negative Playback Switch", 0, 0);
+		rc = set_named(f, "Headphone R-to-L Negative Playback Switch", 0, 0);
 	if (!rc)
 		rc = set_named(f, "DAC Playback Switch", 0, 0);
 	if (!rc)
@@ -440,7 +444,44 @@ static void i_set(struct snd_pcm_hw_params *p, int par, unsigned int v) {
 	iv->openmax = 0;
 }
 
-static int play_pcm(int kind, int hz, int ms, int pct) {
+/* Write one full period. Short WRITEI results are retried; xruns rewrite it. */
+static int write_period(int fd, int16_t *frames, unsigned int per, int *retries,
+			long at)
+{
+	unsigned int off = 0;
+
+	while (off < per) {
+		struct snd_xferi x;
+
+		memset(&x, 0, sizeof x);
+		x.buf = frames + (size_t)off * 2;
+		x.frames = per - off;
+		if (ioctl(fd, SNDRV_PCM_IOCTL_WRITEI_FRAMES, &x) != 0) {
+			if (errno == EPIPE && *retries < 3) {
+				(*retries)++;
+				if (ioctl(fd, SNDRV_PCM_IOCTL_PREPARE, NULL) != 0) {
+					perror("prepare");
+					return -1;
+				}
+				off = 0;
+				continue;
+			}
+			fprintf(stderr, "writei at frame %ld: %s (%d)\n",
+				at, strerror(errno), errno);
+			return -1;
+		}
+		if (x.result <= 0 || (unsigned int)x.result > per - off) {
+			fprintf(stderr, "writei at frame %ld: result %ld want %u\n",
+				at, (long)x.result, per - off);
+			return -1;
+		}
+		*retries = 0;
+		off += (unsigned int)x.result;
+	}
+	return 0;
+}
+
+static int play_pcm(int kind, int hz, int ms, int pct, int keep_route) {
 	int f = open("/dev/snd/pcmC0D0p", O_RDWR);
 	struct snd_pcm_hw_params p;
 	struct snd_pcm_sw_params s;
@@ -453,6 +494,8 @@ static int play_pcm(int kind, int hz, int ms, int pct) {
 	double amp;
 	int16_t *frames;
 	int retries;
+	int mute_rc = 0;
+	size_t period_bytes;
 
 	if (f < 0) {
 		perror("pcmC0D0p");
@@ -511,42 +554,42 @@ static int play_pcm(int kind, int hz, int ms, int pct) {
 		close(f);
 		return 1;
 	}
+	period_bytes = (size_t)per * 2 * sizeof *frames;
 	done = 0;
 	retries = 0;
 	while (done < total) {
 		unsigned int n = per;
 		unsigned int k;
-		struct snd_xferi x;
 		if ((long)n > total - done)
 			n = (unsigned int)(total - done);
-		memset(frames, 0, (size_t)per * 2 * sizeof *frames);
+		memset(frames, 0, period_bytes);
 		for (k = 0; k < n; k++) {
 			int16_t sample = pcm_sample(kind, done + (long)k, hz, ms, amp);
 			frames[2 * k] = sample;
 			frames[2 * k + 1] = sample;
 		}
-		memset(&x, 0, sizeof x);
-		x.buf = frames;
-		x.frames = per;
-		if (ioctl(f, SNDRV_PCM_IOCTL_WRITEI_FRAMES, &x) != 0) {
-			if (errno == EPIPE && retries < 3) {
-				retries++;
-				if (ioctl(f, SNDRV_PCM_IOCTL_PREPARE, NULL) != 0) {
-					perror("prepare");
-					free(frames);
-					close(f);
-					return 5;
-				}
-				continue;
-			}
-			fprintf(stderr, "writei at frame %ld: %s (%d)\n",
-				done, strerror(errno), errno);
+		if (write_period(f, frames, per, &retries, done) != 0) {
 			free(frames);
 			close(f);
 			return 5;
 		}
-		retries = 0;
 		done += (long)n;
+	}
+	/* Extra period of zeros so the last audio period is in flight. */
+	memset(frames, 0, period_bytes);
+	if (write_period(f, frames, per, &retries, done) != 0) {
+		free(frames);
+		close(f);
+		return 5;
+	}
+	if (!keep_route) {
+		mute_rc = cmd_mute(); /* mute while zeros play */
+		memset(frames, 0, period_bytes);
+		if (write_period(f, frames, per, &retries, done) != 0) {
+			free(frames);
+			close(f);
+			return 5;
+		}
 	}
 	free(frames);
 	if (ioctl(f, SNDRV_PCM_IOCTL_DRAIN, NULL) != 0) {
@@ -555,6 +598,8 @@ static int play_pcm(int kind, int hz, int ms, int pct) {
 		return 5;
 	}
 	close(f);
+	if (mute_rc != 0)
+		return mute_rc;
 	if (kind == PCM_SILENCE)
 		printf("silence %d ms period %u buffer %u OK\n", ms, per, bufsz);
 	else if (kind == PCM_HARD)
@@ -566,12 +611,13 @@ static int play_pcm(int kind, int hz, int ms, int pct) {
 	return 0;
 }
 
-static int run_pcm(int kind, const char *raw, int hz, int ms, int pct) {
+static int run_pcm(int kind, const char *raw, int hz, int ms, int pct,
+		   int keep_route) {
 	if (kind == PCM_HARD)
 		fprintf(stderr, "CONTROL TONE, never ship\n");
 	if (raw)
 		return write_raw(raw, kind, hz, ms, pct);
-	return play_pcm(kind, hz, ms, pct);
+	return play_pcm(kind, hz, ms, pct, keep_route);
 }
 
 static int cmd_tone(int argc, char **argv) {
@@ -579,6 +625,7 @@ static int cmd_tone(int argc, char **argv) {
 	const char *num[3];
 	int nn = 0;
 	int hard = 0;
+	int keep_route = 0;
 	int i;
 	long hz = 1000;
 	long ms = 1000;
@@ -595,6 +642,10 @@ static int cmd_tone(int argc, char **argv) {
 		}
 		if (strcmp(argv[i], "--hardstop") == 0) {
 			hard = 1;
+			continue;
+		}
+		if (strcmp(argv[i], "--keep-route") == 0) {
+			keep_route = 1;
 			continue;
 		}
 		if (argv[i][0] == '-') {
@@ -631,7 +682,8 @@ static int cmd_tone(int argc, char **argv) {
 		fprintf(stderr, "tone: PCT %ld refused (max 30)\n", pct);
 		return 2;
 	}
-	return run_pcm(hard ? PCM_HARD : PCM_CLEAN, raw, (int)hz, (int)ms, (int)pct);
+	return run_pcm(hard ? PCM_HARD : PCM_CLEAN, raw, (int)hz, (int)ms,
+		       (int)pct, keep_route);
 }
 
 static int cmd_silence(int argc, char **argv) {
@@ -663,7 +715,7 @@ static int cmd_silence(int argc, char **argv) {
 		fprintf(stderr, "silence: MS %ld refused (100..10000)\n", ms);
 		return 2;
 	}
-	return run_pcm(PCM_SILENCE, raw, 0, (int)ms, 0);
+	return run_pcm(PCM_SILENCE, raw, 0, (int)ms, 0, 0);
 }
 
 int main(int argc, char **argv) {

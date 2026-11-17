@@ -37,7 +37,11 @@ on top of this. Each point is how this tree meets it.
    `simple-audio-amplifier` node (lines 14–18) gives `enable-gpios` as
    `<&pio 7 9 GPIO_ACTIVE_HIGH>`. `simple-amplifier.c` requests that GPIO
    with `GPIOD_OUT_LOW` and drives it only from `drv_event`: 1 on
-   `POST_PMU`, 0 on `PRE_PMD`. No userspace program toggles the pin.
+   `POST_PMU`, 0 on `PRE_PMD`. The gpiolib consumer label is
+   `dev_name(dev)`, which is `audio-amplifier`. `sound-name-prefix =
+   "Speaker Amp"` is an ALSA widget prefix, not a GPIO label.
+   `pf-hw-test amp` greps debugfs for `audio-amplifier`, `Speaker Amp`,
+   or `PH9`. No userspace program toggles the pin.
    `pf1007-simple-amplifier-order.patch` sets the DRV widget `subseq` to 1
    so the headphone driver is up before the pin goes high.
 
@@ -189,8 +193,13 @@ A player that expects the boot route sets the controls again.
 | DAC Playback Switch | `LOMIXSC` 0x01, `ROMIXSC` 0x02 | bit 1 on each (`LOMIXSC_DACL` / `ROMIXSC_DACR`) | 1, 0 |
 | Headphone Source Playback Route | `SUN8I_ADDA_DAC_PA_SRC` 0x03 | `LHPIS` bit 0, `RHPIS` bit 1 | 1 (Mixer), 0 (DAC) |
 | Headphone Playback Switch | same 0x03 | `LHPPAMUTE` bit 2, `RHPPAMUTE` bit 3 | 1, 0 |
-| Headphone Left-to-Right Negative Playback Switch | `SUN8I_ADDA_PAEN_HP_CTRL` 0x07 | `LTRNMUTE` bit 1 | 1 |
-| Headphone Right-to-Left Negative Playback Switch | same 0x07 | `RTLNMUTE` bit 0 | 0 |
+| Headphone L-to-R Negative Playback Switch | `SUN8I_ADDA_PAEN_HP_CTRL` 0x07 | `LTRNMUTE` bit 1 | 1 |
+| Headphone R-to-L Negative Playback Switch | same 0x07 | `RTLNMUTE` bit 0 | 0 |
+
+ALSA `snd_ctl_elem_id.name` is 44 bytes (`SNDRV_CTL_ELEM_ID_NAME_MAXLEN`):
+43 usable characters plus a NUL. The two negative-switch names are 41
+characters so they fit. The kernel `strscpy`s a longer name into that
+field and warns; userspace `copy_name()` then never reaches the ioctl.
 
 `SOC_DOUBLE(..., max, 0)` and `SOC_SINGLE(..., max, 0)` store the switch
 value in the register bit. The headphone source enum text is `"DAC"`,
@@ -236,26 +245,35 @@ On the USB serial shell of a dev-console image:
    quiet again after it.
 5. Crackle check: `pf-hw-test diag` (optional count N, default 10, bounds
    1..20). It runs `speaker`, then N clean 1 kHz tones with a 1 second gap
-   between them, then one hard-stop control, then `silence 3000`. Mute
-   always runs at the end. Frame listens and reports to Nick. The tool
-   prints the pass condition and does not decide: 0 of N with a crackle
-   at the end; the control crackles at least once; the silence pop is
-   Nick's judgement.
+   between them, then one hard-stop control, then `silence 3000`. The
+   clean tones and the hard-stop pass `--keep-route` so they do not mute
+   the analog path between plays. `silence` mutes that path while zeros
+   are still being written, then drains. Mute always runs at the end.
+   Frame listens and reports to Nick. The tool prints the pass condition
+   and does not decide only when the full sequence finishes: 0 of N with
+   a crackle at the end; the control crackles at least once; the silence
+   pop is Nick's judgement. If playback never starts, it prints
+   `diag: playback never started` and no pass text. If a later step
+   fails, it prints `diag: aborted after N of M tones`.
 
 The clean tone (`tools/dev/pf1007-snd.c`, `LEAD_MS` 100, `ATTACK_MS` 10,
 `RELEASE_MS` 60, `TAIL_MS` 100) is 1000 Hz by default. The sounding part
 defaults to 1000 ms (clamped 50..5000). In front of that are 100 ms of
 zeros and a 10 ms linear attack. A 60 ms linear release ends on exactly
-0. Then 100 ms of zeros, a drain, and close. `--raw` includes the lead
-and the tail in the file length. Peak level is refused above 30 percent
-of full scale. Frequency must be 50..4000 Hz.
+0. Then 100 ms of zeros. Playback writes one extra full period of zeros
+after those samples, applies the analog mute while zeros are still in
+flight (unless `--keep-route`), writes one more zero period, then drains
+and closes. `--raw` includes the lead and the tail in the file length
+and does not mute. Peak level is refused above 30 percent of full scale.
+Frequency must be 50..4000 Hz.
 
 `tone --hardstop` is the control. It has no lead, no attack, no release,
 and no tail. The sine is cut on a non-zero sample (a quarter-period
 boundary when the rate divides evenly). It prints `CONTROL TONE, never
 ship`. `silence` (default 3000 ms, bounds 100..10000) opens the PCM,
-writes zeros, drains, and closes, so the amplifier walks through on and
-off with no signal.
+writes zeros, mutes the analog route while zeros are still playing,
+writes one more zero period, then drains and closes, so the amplifier
+walks through on and off with no signal.
 
 ## Crackle
 
@@ -309,6 +327,10 @@ is a source reading, not a measurement on this tree.
   is the click is unknown (low, as a named cause).
 - A hardware DAC-off step. Lower. The clean tone ends on sample 0 and
   then holds 100 ms of zeros, which shrinks the step into the stop.
+  Standalone `tone` and `silence` then mute the analog controls while
+  extra zeros are still being written, so DAPM PRE_PMD runs on a muted
+  path. Diag clean tones and the hard-stop pass `--keep-route` and still
+  drain with the route up; that is the crackle check.
 - A hard cut in the file itself. The clean envelope excludes that when
   the clean tones are quiet at the end and the hard-stop control
   crackles. If the clean tones and the control both crackle, the cause
@@ -323,8 +345,10 @@ These items are not confirmed on hardware with this tree:
 - The light device appears under the new name and the dark and flashlight
   readings match the range above.
 - Auto brightness follows `pf-hw-test light-watch`.
-- `pf-hw-test amp` shows PH9 low before a tone and low again after it,
-  and low at idle after boot with no playback.
+- `pf-hw-test amp` shows the PH9 line low before a tone and low again
+  after it, and low at idle after boot with no playback. The match is
+  the gpiolib consumer `audio-amplifier` (the DTS node name). `Speaker
+  Amp` is the ALSA widget prefix, not the GPIO label.
 - The boot preset is audible on the first tone with no `speaker` command
   before it, and the speaker is silent at idle.
 - `pf-hw-test diag`: how many of the clean tones crackle at the end,

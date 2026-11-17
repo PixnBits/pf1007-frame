@@ -239,6 +239,14 @@ fi
 check_pcm 1000 1000 10 "$tmp/tone.pcm"
 
 rm -f "$tmp/tone.pcm"
+expect_rc 0 tone --keep-route --raw "$tmp/tone.pcm"
+check_pcm 1000 1000 10 "$tmp/tone.pcm"
+if grep -q 'blocked-snd' "$tmp/err"; then
+    echo "--keep-route --raw opened a sound device" >&2
+    exit 1
+fi
+
+rm -f "$tmp/tone.pcm"
 expect_rc 0 tone 440 1000 10 --raw "$tmp/tone.pcm"
 check_pcm 1000 440 10 "$tmp/tone.pcm"
 
@@ -338,5 +346,28 @@ if ! grep -q 'controlC0' "$tmp/err"; then
     echo "set missing controlC0 message" >&2
     exit 1
 fi
+
+python3 - "$ROOT/tools/dev/pf1007-snd.c" << 'PY'
+import sys
+text = open(sys.argv[1]).read()
+if "x.result" not in text:
+    raise SystemExit("play_pcm does not check x.result")
+if "--keep-route" not in text:
+    raise SystemExit("missing --keep-route")
+play = text.split("static int play_pcm", 1)
+if len(play) != 2:
+    raise SystemExit("play_pcm missing")
+body = play[1].split("static int run_pcm", 1)[0]
+if "cmd_mute(); /* mute while zeros play */" not in body:
+    raise SystemExit("play_pcm does not mute while zeros play")
+if "if (!keep_route)" not in body:
+    raise SystemExit("play_pcm does not skip mute on --keep-route")
+raw = text.split("static int write_raw", 1)
+if len(raw) != 2:
+    raise SystemExit("write_raw missing")
+raw_body = raw[1].split("static void hp_any", 1)[0]
+if "cmd_mute" in raw_body:
+    raise SystemExit("--raw path mutes")
+PY
 
 echo "test_pf1007_snd ok"

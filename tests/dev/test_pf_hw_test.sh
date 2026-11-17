@@ -165,8 +165,8 @@ cmp -s "$tmp/want" "$tmp/calls" || fail "success order"
 
 : > "$tmp/calls"
 out=$(run_hw diag 1)
-printf '%s\n' "speaker" "tone 1000 1000 10" \
-    "tone 1000 1000 10 --hardstop" "silence 3000" "mute" > "$tmp/want"
+printf '%s\n' "speaker" "tone 1000 1000 10 --keep-route" \
+    "tone 1000 1000 10 --hardstop --keep-route" "silence 3000" "mute" > "$tmp/want"
 cmp -s "$tmp/want" "$tmp/calls" || {
     echo "diag call order:" >&2
     cat "$tmp/calls" >&2
@@ -186,13 +186,44 @@ run_hw diag 1 >"$tmp/o.out" 2>"$tmp/o.err"
 rc=$?
 set -e
 [ "$rc" -eq 9 ] || fail "diag tone failure exit $rc"
-printf '%s\n' "speaker" "tone 1000 1000 10" "mute" > "$tmp/want"
+printf '%s\n' "speaker" "tone 1000 1000 10 --keep-route" "mute" > "$tmp/want"
 cmp -s "$tmp/want" "$tmp/calls" || {
     echo "diag failure call order:" >&2
     cat "$tmp/calls" >&2
     fail "diag failure order"
 }
-grep -q 'does not decide' "$tmp/o.out" || fail "diag failure missing pass text"
+if grep -q 'does not decide' "$tmp/o.out"; then
+    fail "diag failure still prints pass text"
+fi
+if grep -q 'pass condition:' "$tmp/o.out"; then
+    fail "diag failure still prints pass condition"
+fi
+if ! grep -q 'playback never started' "$tmp/o.err" && \
+   ! grep -q 'aborted after' "$tmp/o.err"; then
+    fail "diag failure missing abort"
+fi
+
+: > "$tmp/calls"
+PF_FAIL_CMD=speaker PF_FAIL_RC=3
+export PF_FAIL_CMD PF_FAIL_RC
+set +e
+run_hw diag 1 >"$tmp/o.out" 2>"$tmp/o.err"
+rc=$?
+set -e
+[ "$rc" -eq 3 ] || fail "diag speaker failure exit $rc"
+printf '%s\n' "speaker" "mute" > "$tmp/want"
+cmp -s "$tmp/want" "$tmp/calls" || {
+    echo "diag speaker-failure order:" >&2
+    cat "$tmp/calls" >&2
+    fail "diag speaker failure order"
+}
+if grep -q 'PLAY ' "$tmp/o.out"; then
+    fail "diag speaker failure printed PLAY"
+fi
+if grep -q 'does not decide' "$tmp/o.out"; then
+    fail "diag speaker failure still prints pass text"
+fi
+grep -q 'playback never started' "$tmp/o.err" || fail "diag speaker failure missing never-started"
 
 : > "$tmp/calls"
 PF_FAIL_CMD=silence PF_FAIL_RC=4
@@ -202,13 +233,17 @@ run_hw diag 1 >"$tmp/o.out" 2>"$tmp/o.err"
 rc=$?
 set -e
 [ "$rc" -eq 4 ] || fail "diag silence failure exit $rc"
-printf '%s\n' "speaker" "tone 1000 1000 10" \
-    "tone 1000 1000 10 --hardstop" "silence 3000" "mute" > "$tmp/want"
+printf '%s\n' "speaker" "tone 1000 1000 10 --keep-route" \
+    "tone 1000 1000 10 --hardstop --keep-route" "silence 3000" "mute" > "$tmp/want"
 cmp -s "$tmp/want" "$tmp/calls" || {
     echo "diag silence-failure order:" >&2
     cat "$tmp/calls" >&2
     fail "diag silence failure order"
 }
+if grep -q 'does not decide' "$tmp/o.out"; then
+    fail "diag silence failure still prints pass text"
+fi
+grep -q 'aborted after 1 of 1 tones' "$tmp/o.err" || fail "diag silence failure missing abort"
 
 unset PF_FAIL_CMD PF_FAIL_RC
 mkdir -p "$tmp/bin"
@@ -225,9 +260,9 @@ export PF_SLEEP_LOG
 # busybox ash keeps its own sleep applet, so the PATH stub would never run.
 # The host shell honors PATH. The call order above already ran under ash.
 PATH="$tmp/bin:$PATH" sh "$SCRIPT" diag >"$tmp/o.out"
-clean=$(grep -c '^tone 1000 1000 10$' "$tmp/calls" || true)
+clean=$(grep -c '^tone 1000 1000 10 --keep-route$' "$tmp/calls" || true)
 [ "$clean" = 10 ] || fail "diag default clean count $clean"
-grep -q 'tone 1000 1000 10 --hardstop' "$tmp/calls" || fail "diag default missing hardstop"
+grep -q 'tone 1000 1000 10 --hardstop --keep-route' "$tmp/calls" || fail "diag default missing hardstop"
 grep -q '^silence 3000$' "$tmp/calls" || fail "diag default missing silence"
 grep -q '^mute$' "$tmp/calls" || fail "diag default missing mute"
 [ "$(wc -l < "$tmp/sleeps" | tr -d ' ')" = 9 ] || fail "diag default gap count"
@@ -260,5 +295,13 @@ printf '%s\n' " gpio-1 (PH8 |other ) out lo" \
 out=$(run_hw amp)
 printf '%s\n' "$out" | grep -q "Speaker Amp" || fail "amp line: $out"
 printf '%s\n' "$out" | grep -q '^amp ' || fail "amp prefix: $out"
+
+printf '%s\n' " gpio-1 (PH8 |other ) out lo" \
+    " gpio-233 (                    |audio-amplifier     ) out lo" \
+    > "$sys/kernel/debug/gpio"
+out=$(run_hw amp)
+printf '%s\n' "$out" | grep -q "audio-amplifier" || fail "amp consumer line: $out"
+printf '%s\n' "$out" | grep -q "out lo" || fail "amp consumer level: $out"
+printf '%s\n' "$out" | grep -q '^amp ' || fail "amp consumer prefix: $out"
 
 echo "test_pf_hw_test ok"

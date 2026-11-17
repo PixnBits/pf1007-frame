@@ -71,8 +71,24 @@ elif kind == "drop-subseq":
             lambda t: once(t, ".subseq = 1,", ".on_val = 1,"))
 elif kind == "drop-negative":
     rewrite("image/kernel/patches/pf1007-sun8i-codec-analog-hp-diff.patch",
-            lambda t: once(t, "Headphone Right-to-Left Negative Playback Switch",
-                           "Headphone Right-to-Left Playback Switch"))
+            lambda t: once(t, "Headphone R-to-L Negative Playback Switch",
+                           "Headphone R-to-L Playback Switch"))
+elif kind == "long-name":
+    rewrite("tools/dev/pf1007-snd.c",
+            lambda t: once(t,
+                           'set_named(f, "Headphone L-to-R Negative Playback Switch", 1, 1);',
+                           'set_named(f, "Headphone Left-to-Right Negative Playback Switch", 1, 1);'))
+elif kind == "no-keep-route":
+    rewrite("tools/dev/pf-hw-test.sh",
+            lambda t: once(t, '"$PF_SND_BIN" tone 1000 1000 10 --keep-route || _rc=$?\n',
+                           '"$PF_SND_BIN" tone 1000 1000 10 || _rc=$?\n'))
+elif kind == "no-mute-drain":
+    rewrite("tools/dev/pf1007-snd.c",
+            lambda t: once(t, "mute_rc = cmd_mute(); /* mute while zeros play */",
+                           "mute_rc = 0;"))
+elif kind == "drop-amp-consumer":
+    rewrite("tools/dev/pf-hw-test.sh",
+            lambda t: once(t, ' -e "audio-amplifier"', ""))
 elif kind == "lradc-typo":
     rewrite("image/kernel/dts/pf1007-sensors-audio.dtsi",
             lambda t: once(t, "pf1007,a33-lradc-light", "pf1007,a33-lradc-lite"))
@@ -162,6 +178,10 @@ expect_fail "drop one patch" drop-patch tests/check_image_sensors_audio.sh
 expect_fail "swap series order" swap-series tests/check_image_sensors_audio.sh
 expect_fail "remove .subseq" drop-subseq tests/check_image_sensors_audio.sh
 expect_fail "remove negative switch" drop-negative tests/check_image_sensors_audio.sh
+expect_fail "ALSA control name too long" long-name tests/check_image_sensors_audio.sh
+expect_fail "diag tones mute the route" no-keep-route tests/dev/test_pf_hw_test.sh
+expect_fail "mute-before-drain skipped" no-mute-drain tests/dev/test_pf1007_snd.sh
+expect_fail "amp grep drops audio-amplifier" drop-amp-consumer tests/dev/test_pf_hw_test.sh
 expect_fail "lradc compatible typo" lradc-typo tests/check_image_sensors_audio.sh
 expect_fail "dev lines in list.txt.in" list-in tests/check_image_sensors_audio.sh
 expect_fail "dev lines not gated" ungated tests/check_image_sensors_audio.sh

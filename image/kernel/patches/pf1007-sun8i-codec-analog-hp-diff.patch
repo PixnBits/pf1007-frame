@@ -14,10 +14,10 @@
 +	 * with has_headphone (A23/A33 and V3s). H3 does not. Other boards
 +	 * keep the reset values.
 +	 */
-+	SOC_SINGLE("Headphone Left-to-Right Negative Playback Switch",
++	SOC_SINGLE("Headphone L-to-R Negative Playback Switch",
 +		   SUN8I_ADDA_PAEN_HP_CTRL,
 +		   SUN8I_ADDA_PAEN_HP_CTRL_LTRNMUTE, 1, 0),
-+	SOC_SINGLE("Headphone Right-to-Left Negative Playback Switch",
++	SOC_SINGLE("Headphone R-to-L Negative Playback Switch",
 +		   SUN8I_ADDA_PAEN_HP_CTRL,
 +		   SUN8I_ADDA_PAEN_HP_CTRL_RTLNMUTE, 1, 0),
  };

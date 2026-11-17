@@ -58,10 +58,12 @@ Frame test, on a PF_DEV_CONSOLE=1 image, from the USB serial shell:
   5. Crackle check (Frame listens; this tool does not decide):
      pf-hw-test diag
      N clean 1 kHz tones (default 10, bounds 1..20) with 1 second gaps,
-     then one hard-stop control, then 3 seconds of silence. Mute always runs
+     then one hard-stop control, then 3 seconds of silence. Mid-diag plays
+     keep the analog route up; silence mutes before drain. Mute always runs
      at the end. Pass condition, for Nick: 0 of N with a crackle at the end;
      the control must crackle at least once; the silence pop is Nick's judgement.
-     Frame reports that. This tool does not decide.
+     Frame reports that. This tool does not decide. Those two lines print
+     only when the full sequence finishes.
 
 The clean tone is 1000 Hz, 100 ms of leading zeros, a 10 ms linear attack,
 a 60 ms linear release that ends on zero, and 100 ms of trailing zeros.
@@ -221,7 +223,7 @@ cmd_amp() {
         echo "amp state unknown (debugfs not mounted)"
         return 0
     fi
-    _line=$(grep -F -e "Speaker Amp" -e "PH9" "$_g" 2>/dev/null | head -n 1 || true)
+    _line=$(grep -F -e "Speaker Amp" -e "PH9" -e "audio-amplifier" "$_g" 2>/dev/null | head -n 1 || true)
     if [ -z "$_line" ]; then
         echo "amp state unknown (Speaker Amp gpio not listed)"
         return 0
@@ -254,6 +256,8 @@ cmd_diag() {
     _n=${1:-10}
     _rc=0
     _i=1
+    _done=0
+    _play_seen=0
     if [ $# -gt 1 ]; then
         usage >&2
         return 1
@@ -271,20 +275,30 @@ cmd_diag() {
     "$PF_SND_BIN" speaker || _rc=$?
     while [ "$_rc" -eq 0 ] && [ "$_i" -le "$_n" ]; do
         echo "PLAY $_i/$_n"
-        "$PF_SND_BIN" tone 1000 1000 10 || _rc=$?
-        if [ "$_rc" -eq 0 ] && [ "$_i" -lt "$_n" ]; then
-            sleep 1
+        _play_seen=1
+        "$PF_SND_BIN" tone 1000 1000 10 --keep-route || _rc=$?
+        if [ "$_rc" -eq 0 ]; then
+            _done=$((_done + 1))
+            if [ "$_i" -lt "$_n" ]; then
+                sleep 1
+            fi
         fi
         _i=$((_i + 1))
     done
     if [ "$_rc" -eq 0 ]; then
-        "$PF_SND_BIN" tone 1000 1000 10 --hardstop || _rc=$?
+        "$PF_SND_BIN" tone 1000 1000 10 --hardstop --keep-route || _rc=$?
     fi
     if [ "$_rc" -eq 0 ]; then
         "$PF_SND_BIN" silence 3000 || _rc=$?
     fi
-    echo "pass condition: 0 of $_n with a crackle at the end; control must crackle at least once; silence pop judged by Nick"
-    echo "Frame reports to Nick. This tool does not decide."
+    if [ "$_rc" -eq 0 ]; then
+        echo "pass condition: 0 of $_n with a crackle at the end; control must crackle at least once; silence pop judged by Nick"
+        echo "Frame reports to Nick. This tool does not decide."
+    elif [ "$_play_seen" -eq 0 ]; then
+        echo "diag: playback never started" >&2
+    else
+        echo "diag: aborted after $_done of $_n tones" >&2
+    fi
     return "$_rc"
 }
 

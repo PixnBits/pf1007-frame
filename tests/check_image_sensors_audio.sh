@@ -41,10 +41,35 @@ awk '
 ' "$series" || fail "series order"
 
 hp=$ROOT/image/kernel/patches/pf1007-sun8i-codec-analog-hp-diff.patch
-grep -F -q 'Headphone Left-to-Right Negative Playback Switch' "$hp" \
+grep -F -q 'Headphone L-to-R Negative Playback Switch' "$hp" \
     || fail "missing left-to-right switch"
-grep -F -q 'Headphone Right-to-Left Negative Playback Switch' "$hp" \
+grep -F -q 'Headphone R-to-L Negative Playback Switch' "$hp" \
     || fail "missing right-to-left switch"
+# ALSA snd_ctl_elem_id.name is 44 bytes (43 usable + NUL).
+python3 - "$ROOT/tools/dev/pf1007-snd.c" "$hp" << 'PY' || fail "ALSA control name length"
+import re, sys
+snd = open(sys.argv[1]).read()
+hp = open(sys.argv[2]).read()
+MAXN = 43
+names = re.findall(r'set_named\s*\(\s*[^,]+,\s*"([^"]*)"', snd)
+if not names:
+    raise SystemExit("no set_named string literals")
+for n in names:
+    if len(n) > MAXN:
+        raise SystemExit("set_named name too long (%d): %s" % (len(n), n))
+want = [
+    "Headphone L-to-R Negative Playback Switch",
+    "Headphone R-to-L Negative Playback Switch",
+]
+knames = re.findall(r'SOC_SINGLE\("([^"]*)"', hp)
+if knames != want:
+    raise SystemExit("kernel switch names: %r" % (knames,))
+for n in want:
+    if len(n) > MAXN:
+        raise SystemExit("kernel name too long (%d): %s" % (len(n), n))
+    if n not in snd:
+        raise SystemExit("userspace missing %s" % n)
+PY
 amp=$ROOT/image/kernel/patches/pf1007-simple-amplifier-order.patch
 grep -F -q '.subseq = 1,' "$amp" || fail "missing .subseq = 1"
 defs=$ROOT/image/kernel/patches/pf1007-speaker-defaults.patch
