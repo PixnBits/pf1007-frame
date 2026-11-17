@@ -32,6 +32,11 @@ stub_list_sources() {
         mkdir -p "$(dirname "$_sl_path")"
         printf 'stub\n' > "$_sl_path"
     done < "$_sl_root/image/initramfs/list.txt.in"
+    # Dev-console gen.sh appends this binary. It is not in list.txt.in.
+    # A missing source fails the release-manifest check on a dev list.
+    if [ ! -e "$_sl_frame/pf1007-snd" ]; then
+        printf 'stub\n' > "$_sl_frame/pf1007-snd"
+    fi
 }
 
 make_uinitrd() {

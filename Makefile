@@ -243,6 +243,10 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/check_wifi_modules.sh
 	./tests/check_aic8800_patches.sh
 	./tests/check_image_kernel_config.sh
+	./tests/check_image_sensors_audio.sh
+	./tests/dev/test_pf1007_snd.sh
+	./tests/dev/test_pf_hw_test.sh
+	./tools/check_sensors_audio_mutations.sh
 	./tests/fw/test_fwtool.sh
 	./tests/fw/test_dev_extract.sh
 	./tests/fw/test_release_has_no_firmware.sh
@@ -769,7 +773,7 @@ frame-repro:
 
 frame-inner: out/frame/pf1007-ui out/frame/lib/pf1007/pf1007-timeset out/frame/pf1007-prescale \
 	out/frame/fwtool out/frame/streamstat out/frame/addp3 out/frame/pf1007-installer \
-	out/frame/pf1007-apply
+	out/frame/pf1007-apply out/frame/pf1007-snd
 
 out/host/fwtool: $(FWTOOL_SRCS) tools/fw/fw.h
 	@mkdir -p $(dir $@)
@@ -879,6 +883,12 @@ out/frame/addp3: tools/fw/addp3.c
 	@mkdir -p $(dir $@)
 	$(CC) -static $(REPRO_CFLAGS) $(REPRO_LDFLAGS) $(FRAME_TIME_CFLAGS) -std=c11 -Wall -Wextra -Werror -Os \
 		-D_GNU_SOURCE -o $@ tools/fw/addp3.c
+	chmod 0755 $@
+
+out/frame/pf1007-snd: tools/dev/pf1007-snd.c
+	@mkdir -p $(dir $@)
+	$(CC) -static $(REPRO_CFLAGS) $(REPRO_LDFLAGS) $(FRAME_TIME_CFLAGS) -std=c11 -Wall -Wextra -Werror -O2 \
+		-D_GNU_SOURCE -o $@ tools/dev/pf1007-snd.c -lm
 	chmod 0755 $@
 
 INSTALLER_FRAME_SRCS := src/installer/main.c src/installer/screens.c \
