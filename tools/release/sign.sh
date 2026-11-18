@@ -2,12 +2,22 @@
 # Build a pf1007 update manifest from three files and sign the slot-bound
 # message for both slots. This script does not create a key and does not
 # read the clock. A private-key path inside this repository is refused.
+# --pkcs11 signs through the OpenSSL pkcs11 provider. The PIN is PF_SIGN_PIN
+# only. --normalize-sig rewrites raw r||s or DER to low-S DER. It is a format
+# helper, not part of the release ceremony.
+# PF_SIGN_PKCS11_SIGN_HELPER, when set, replaces the token openssl sign: helper MSG SIG.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_PKCS11_PROVIDER=/usr/lib/x86_64-linux-gnu/ossl-modules/pkcs11.so
 
 usage() {
     echo "usage: sign.sh --key KEY --version X.Y.Z --build N --min-from N --zimage PATH --dtb PATH --initrd PATH --out DIR [--sde N] [--issued-at N] [--keyset N] [--prev-build N] [--prev-issued-at N]" >&2
+    echo "       sign.sh --pkcs11 URI --pub PUB.PEM [--module PATH] --version X.Y.Z --build N --min-from N --zimage PATH --dtb PATH --initrd PATH --out DIR [--sde N] [--issued-at N] [--keyset N] [--prev-build N] [--prev-issued-at N]" >&2
     echo "       sign.sh --keyset-sign --key BACKUP_KEY --keyset N --pub1 PUB.PEM --pub2 PUB.PEM --out DIR" >&2
+    echo "       sign.sh --keyset-sign --pkcs11 URI --pub PUB.PEM [--module PATH] --keyset N --pub1 PUB.PEM --pub2 PUB.PEM --out DIR" >&2
+    echo "       sign.sh --normalize-sig IN OUT" >&2
+    echo "       --key and --pkcs11 are mutually exclusive. --pub is required with --pkcs11." >&2
+    echo "       The PKCS#11 PIN is PF_SIGN_PIN. It is not a flag. --module defaults to PF_SIGN_PKCS11_MODULE or /usr/lib/x86_64-linux-gnu/libykcs11.so." >&2
     exit 2
 }
 
@@ -28,6 +38,15 @@ pub1=
 pub2=
 mode=manifest
 key_real=
+pkcs11=
+pub_arg=
+module=
+pub_real=
+use_pkcs11=0
+norm_in=
+norm_out=
+pf_pkcs11_pin=
+pf_pkcs11_conf=
 PF_ISSUED_JUMP_MAX=63072000
 PF_ISSUED_CEILING=4102444800
 
@@ -48,7 +67,28 @@ while [ $# -gt 0 ]; do
         --prev-issued-at) prev_issued=${2:?}; shift 2 ;;
         --pub1) pub1=${2:?}; shift 2 ;;
         --pub2) pub2=${2:?}; shift 2 ;;
-        --keyset-sign) mode=keyset; shift ;;
+        --keyset-sign)
+            if [ "$mode" != manifest ]; then
+                usage
+            fi
+            mode=keyset
+            shift
+            ;;
+        --pkcs11) pkcs11=${2:?}; use_pkcs11=1; shift 2 ;;
+        --pub) pub_arg=${2:?}; shift 2 ;;
+        --module) module=${2:?}; shift 2 ;;
+        --normalize-sig)
+            if [ "$mode" != manifest ]; then
+                usage
+            fi
+            if [ $# -lt 3 ]; then
+                usage
+            fi
+            norm_in=$2
+            norm_out=$3
+            shift 3
+            mode=normalize
+            ;;
         *) usage ;;
     esac
 done
@@ -222,15 +262,28 @@ EOF
 )
         _s=$(printf '%s' "$_s" | tr -d '[:space:]\\')
     fi
+    _out=$(mktemp)
+    if ! pf_sign_write_seq "$_r" "$_s" "$_out"; then
+        rm -f "$_out"
+        return 1
+    fi
+    cat "$_out" > "$_sig"
+    rm -f "$_out"
+}
+
+# SEQUENCE { INTEGER r, INTEGER s }. r and s are hex magnitudes.
+pf_sign_write_seq() {
+    _r=$1
+    _s=$2
+    _dest=$3
     _rder=$(mktemp)
     _sder=$(mktemp)
-    _out=$(mktemp)
     if ! pf_sign_encode_int "$_r" > "$_rder"; then
-        rm -f "$_rder" "$_sder" "$_out"
+        rm -f "$_rder" "$_sder"
         return 1
     fi
     if ! pf_sign_encode_int "$_s" > "$_sder"; then
-        rm -f "$_rder" "$_sder" "$_out"
+        rm -f "$_rder" "$_sder"
         return 1
     fi
     _clen=$(( $(wc -c < "$_rder" | tr -d ' ') + $(wc -c < "$_sder" | tr -d ' ') ))
@@ -241,10 +294,179 @@ EOF
         fi
         pf_sign_emit_dec "$_clen"
         cat "$_rder" "$_sder"
-    } > "$_out"
+    } > "$_dest"
     rm -f "$_rder" "$_sder"
-    cat "$_out" > "$_sig"
-    rm -f "$_out"
+}
+
+# One SEQUENCE of two INTEGERs that consumes the whole file.
+pf_sign_is_der_seq() {
+    _sig=$1
+    _parse=$(openssl asn1parse -inform DER -in "$_sig" 2>/dev/null) || return 1
+    _sz=$(wc -c < "$_sig" | tr -d '[:space:]')
+    printf '%s\n' "$_parse" | awk -v sz="$_sz" '
+        BEGIN { seq = 0; ints = 0; other = 0; total = -1 }
+        {
+            if ($0 ~ /:d=0[ \t]+hl=[0-9]+[ \t]+l=[ \t]*[0-9]+[ \t]+cons:[ \t]+SEQUENCE[ \t]*$/) {
+                seq++
+                hl = 0
+                l = 0
+                rest = $0
+                if (match(rest, /hl=[0-9]+/)) {
+                    hl = substr(rest, RSTART + 3, RLENGTH - 3) + 0
+                    sub(/hl=[0-9]+/, "", rest)
+                }
+                if (match(rest, /l=[ \t]*[0-9]+/)) {
+                    lstr = substr(rest, RSTART, RLENGTH)
+                    gsub(/[^0-9]/, "", lstr)
+                    l = lstr + 0
+                }
+                total = hl + l
+            } else if ($0 ~ /:d=1[ \t]+hl=[0-9]+[ \t]+l=[ \t]*[0-9]+[ \t]+prim:[ \t]+INTEGER/) {
+                ints++
+            } else {
+                other++
+            }
+        }
+        END {
+            if (seq == 1 && ints == 2 && other == 0 && total == sz + 0) exit 0
+            exit 1
+        }
+    ' && return 0
+    return 1
+}
+
+# In-place: 32-byte r followed by 32-byte s, big-endian.
+pf_sign_raw_rs_to_der() {
+    _sig=$1
+    _hex=$(od -An -tx1 "$_sig" | tr -d '[:space:]' | tr 'a-f' 'A-F')
+    if [ "${#_hex}" -ne 128 ]; then
+        echo "raw signature is not 64 bytes" >&2
+        return 1
+    fi
+    _r=$(printf '%s' "$_hex" | cut -c 1-64)
+    _s=$(printf '%s' "$_hex" | cut -c 65-128)
+    _der=$(mktemp)
+    if ! pf_sign_write_seq "$_r" "$_s" "$_der"; then
+        rm -f "$_der"
+        return 1
+    fi
+    cat "$_der" > "$_sig"
+    rm -f "$_der"
+}
+
+# DER, or exactly 64 bytes of raw r||s, then low-S and the 1..80 cap.
+pf_sign_normalize_file() {
+    _sig=$1
+    if pf_sign_is_der_seq "$_sig"; then
+        :
+    else
+        _sz=$(wc -c < "$_sig" | tr -d '[:space:]')
+        if [ "$_sz" != 64 ]; then
+            echo "signature is not DER ECDSA or 64-byte raw r||s" >&2
+            return 1
+        fi
+        pf_sign_raw_rs_to_der "$_sig" || return 1
+    fi
+    pf_sign_low_s "$_sig" || return 1
+    _sz=$(wc -c < "$_sig" | tr -d '[:space:]')
+    if [ "$_sz" -lt 1 ] || [ "$_sz" -gt 80 ]; then
+        echo "signature length $_sz is outside 1..80" >&2
+        return 1
+    fi
+    return 0
+}
+
+pf_sign_pkcs11_cleanup() {
+    if [ -n "${pf_pkcs11_pin:-}" ]; then
+        rm -f "$pf_pkcs11_pin"
+        pf_pkcs11_pin=
+    fi
+    if [ -n "${pf_pkcs11_conf:-}" ]; then
+        rm -f "$pf_pkcs11_conf"
+        pf_pkcs11_conf=
+    fi
+}
+
+pf_sign_pkcs11_prepare() {
+    if [ -z "${PF_SIGN_PIN:-}" ]; then
+        echo "PF_SIGN_PIN is required for --pkcs11" >&2
+        exit 1
+    fi
+    case "$PF_SIGN_PIN" in
+        *'
+'*)
+            echo "PF_SIGN_PIN must be a single line" >&2
+            exit 1
+            ;;
+    esac
+    case "$pkcs11" in
+        *'
+'*)
+            echo "refusing a PKCS#11 URI that contains a newline" >&2
+            exit 1
+            ;;
+    esac
+    _uri_fold=$(printf '%s' "$pkcs11" | tr '[:upper:]' '[:lower:]')
+    case "$_uri_fold" in
+        *pin-value*)
+            echo "refusing a PKCS#11 URI that contains pin-value" >&2
+            exit 1
+            ;;
+    esac
+    if [ -z "$module" ]; then
+        if [ -n "${PF_SIGN_PKCS11_MODULE:-}" ]; then
+            module=$PF_SIGN_PKCS11_MODULE
+        else
+            module=/usr/lib/x86_64-linux-gnu/libykcs11.so
+        fi
+    fi
+    if [ -z "${PF_SIGN_PKCS11_SIGN_HELPER:-}" ]; then
+        if [ ! -f "$module" ]; then
+            echo "PKCS#11 module not found: $module" >&2
+            exit 1
+        fi
+        if [ ! -f "$PF_PKCS11_PROVIDER" ]; then
+            echo "OpenSSL pkcs11 provider not found: $PF_PKCS11_PROVIDER" >&2
+            exit 1
+        fi
+    fi
+    trap pf_sign_pkcs11_cleanup EXIT
+    trap 'pf_sign_pkcs11_cleanup; exit 1' INT TERM
+    pf_pkcs11_pin=$(mktemp)
+    chmod 0600 "$pf_pkcs11_pin"
+    printf '%s\n' "$PF_SIGN_PIN" > "$pf_pkcs11_pin"
+    pf_pkcs11_conf=$(mktemp)
+    chmod 0600 "$pf_pkcs11_conf"
+    {
+        printf '%s\n' \
+            'openssl_conf = openssl_init' \
+            '[openssl_init]' \
+            'providers = provider_sect' \
+            '[provider_sect]' \
+            'default = default_sect' \
+            'pkcs11 = pkcs11_sect' \
+            '[default_sect]' \
+            'activate = 1' \
+            '[pkcs11_sect]' \
+            "module = $PF_PKCS11_PROVIDER" \
+            "pkcs11-module-path = $module" \
+            "pkcs11-module-token-pin = file:$pf_pkcs11_pin" \
+            'pkcs11-module-quirks = no-deinit' \
+            'activate = 1'
+    } > "$pf_pkcs11_conf"
+}
+
+# Test seam: helper MSG SIG writes the signature. Not a release feature.
+pf_sign_token() {
+    _msg=$1
+    _sig=$2
+    if [ -n "${PF_SIGN_PKCS11_SIGN_HELPER:-}" ]; then
+        "$PF_SIGN_PKCS11_SIGN_HELPER" "$_msg" "$_sig" || return 1
+    else
+        OPENSSL_CONF="$pf_pkcs11_conf" PKCS11_PROVIDER_MODULE="$module" \
+            openssl dgst -sha256 -sign "$pkcs11" -out "$_sig" "$_msg" || return 1
+    fi
+    pf_sign_normalize_file "$_sig" || return 1
 }
 
 pf_sign_raw() {
@@ -264,6 +486,16 @@ pf_sign_raw() {
         return 1
     fi
     return 0
+}
+
+pf_sign_message() {
+    _msg=$1
+    _sig=$2
+    if [ "$use_pkcs11" -eq 1 ]; then
+        pf_sign_token "$_msg" "$_sig" || return 1
+    else
+        pf_sign_raw "$_msg" "$_sig" || return 1
+    fi
 }
 
 pf_sign_selfcheck() {
@@ -306,20 +538,70 @@ pf_sign_greater() {
     [ "$_top" = "$_ga" ] && [ "$_ga" != "$_gb" ]
 }
 
+pf_sign_use_pkcs11_or_key() {
+    if [ "$use_pkcs11" -eq 1 ]; then
+        if [ -n "$key" ] || [ -z "$pub_arg" ] || [ -z "$pkcs11" ]; then
+            usage
+        fi
+        pf_sign_refuse_repo_key "$pub_arg"
+        pub_real=$key_real
+        key_real=
+        pf_sign_pkcs11_prepare
+    else
+        if [ -z "$key" ] || [ -n "$pub_arg" ] || [ -n "$module" ]; then
+            usage
+        fi
+        pf_sign_refuse_repo_key "$key"
+    fi
+}
+
+if [ "$mode" = normalize ]; then
+    if [ -n "$key" ] || [ -n "$version" ] || [ -n "$build" ] || [ -n "$min_from" ] \
+        || [ -n "$zimage" ] || [ -n "$dtb" ] || [ -n "$initrd" ] || [ -n "$out" ] \
+        || [ -n "$sde" ] || [ -n "$issued" ] || [ -n "$ksline" ] || [ -n "$prev_build" ] \
+        || [ -n "$prev_issued" ] || [ -n "$pub1" ] || [ -n "$pub2" ] || [ -n "$pkcs11" ] \
+        || [ -n "$pub_arg" ] || [ -n "$module" ] || [ "$use_pkcs11" -eq 1 ]; then
+        usage
+    fi
+    if [ -z "$norm_in" ] || [ -z "$norm_out" ]; then
+        usage
+    fi
+    if [ ! -f "$norm_in" ]; then
+        echo "signature is not a regular file" >&2
+        exit 1
+    fi
+    _norm=$(mktemp)
+    cat "$norm_in" > "$_norm"
+    if ! pf_sign_normalize_file "$_norm"; then
+        rm -f "$_norm"
+        exit 1
+    fi
+    cat "$_norm" > "$norm_out"
+    rm -f "$_norm"
+    exit 0
+fi
+
 if [ "$mode" = keyset ]; then
     if [ -n "$version" ] || [ -n "$build" ] || [ -n "$min_from" ] || [ -n "$zimage" ] \
         || [ -n "$dtb" ] || [ -n "$initrd" ] || [ -n "$sde" ] || [ -n "$issued" ] \
         || [ -n "$prev_build" ] || [ -n "$prev_issued" ]; then
         usage
     fi
-    if [ -z "$key" ] || [ -z "$ksline" ] || [ -z "$pub1" ] || [ -z "$pub2" ] || [ -z "$out" ]; then
+    if [ "$use_pkcs11" -eq 1 ]; then
+        if [ -n "$key" ] || [ -z "$pub_arg" ] || [ -z "$pkcs11" ]; then
+            usage
+        fi
+    elif [ -z "$key" ] || [ -n "$pub_arg" ] || [ -n "$module" ]; then
+        usage
+    fi
+    if [ -z "$ksline" ] || [ -z "$pub1" ] || [ -z "$pub2" ] || [ -z "$out" ]; then
         usage
     fi
     if ! pf_sign_u32 "$ksline" 1 || [ "$ksline" = 4294967295 ]; then
         echo "bad keyset" >&2
         exit 1
     fi
-    pf_sign_refuse_repo_key "$key"
+    pf_sign_use_pkcs11_or_key
     b1=$(pf_sign_spki_b64 "$pub1")
     b2=$(pf_sign_spki_b64 "$pub2")
     if [ "$b1" = "$b2" ]; then
@@ -341,12 +623,16 @@ if [ "$mode" = keyset ]; then
         printf '%s\n' "PF1007-KEYSET-V1"
         cat "$ktxt"
     } > "$kmsg"
-    if ! pf_sign_raw "$kmsg" "$ksig"; then
+    if ! pf_sign_message "$kmsg" "$ksig"; then
         echo "could not sign the key-set object" >&2
         rm -f "$ksig" "$ktxt" "$kmsg" "$kpub"
         exit 1
     fi
-    pf_sign_pub_from_key "$kpub"
+    if [ "$use_pkcs11" -eq 1 ]; then
+        cp "$pub_real" "$kpub"
+    else
+        pf_sign_pub_from_key "$kpub"
+    fi
     if ! pf_sign_selfcheck "$kpub" "$kmsg" "$ksig"; then
         echo "key-set signature did not verify" >&2
         rm -f "$ksig" "$ktxt" "$kmsg" "$kpub"
@@ -358,7 +644,14 @@ if [ "$mode" = keyset ]; then
     exit 0
 fi
 
-if [ -z "$key" ] || [ -z "$version" ] || [ -z "$build" ] || [ -z "$min_from" ] \
+if [ "$use_pkcs11" -eq 1 ]; then
+    if [ -n "$key" ] || [ -z "$pub_arg" ] || [ -z "$pkcs11" ]; then
+        usage
+    fi
+elif [ -z "$key" ] || [ -n "$pub_arg" ] || [ -n "$module" ]; then
+    usage
+fi
+if [ -z "$version" ] || [ -z "$build" ] || [ -z "$min_from" ] \
     || [ -z "$zimage" ] || [ -z "$dtb" ] || [ -z "$initrd" ] || [ -z "$out" ] \
     || [ -n "$pub1" ] || [ -n "$pub2" ]; then
     usage
@@ -452,7 +745,7 @@ EOF
     fi
 fi
 
-pf_sign_refuse_repo_key "$key"
+pf_sign_use_pkcs11_or_key
 
 pf_sign_file() {
     _path=$1
@@ -515,12 +808,16 @@ pub=$(mktemp)
     printf '%s\n' "slot=b"
     cat "$man"
 } > "$msgb"
-if ! pf_sign_raw "$msga" "$siga" || ! pf_sign_raw "$msgb" "$sigb"; then
+if ! pf_sign_message "$msga" "$siga" || ! pf_sign_message "$msgb" "$sigb"; then
     echo "could not sign the manifest" >&2
     rm -f "$siga" "$sigb" "$msga" "$msgb" "$pub"
     exit 1
 fi
-pf_sign_pub_from_key "$pub"
+if [ "$use_pkcs11" -eq 1 ]; then
+    cp "$pub_real" "$pub"
+else
+    pf_sign_pub_from_key "$pub"
+fi
 # mutation-anchor: sign-self-verify-slots
 if ! pf_sign_selfcheck "$pub" "$msga" "$siga" || ! pf_sign_selfcheck "$pub" "$msgb" "$sigb"; then
     echo "signature did not verify" >&2

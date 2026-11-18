@@ -1,0 +1,433 @@
+#!/bin/sh
+# PKCS#11 sign.sh checks. Throwaway keys stay in this temp dir.
+# The mock path always runs. SoftHSM2 runs when the module is usable.
+# This test does not talk to a YubiKey.
+set -eu
+unset SOURCE_DATE_EPOCH OPENSSL_CONF PKCS11_PROVIDER_MODULE
+unset PF_SIGN_PIN PF_SIGN_PASS PF_SIGN_PKCS11_MODULE PF_SIGN_PKCS11_SIGN_HELPER
+ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+SIGN=${PF_SIGN_SH:-$ROOT/tools/release/sign.sh}
+VERIFY=$ROOT/out/bin/pf1007-update-verify
+T=$(mktemp -d -p /tmp sign-pkcs11.XXXXXX)
+export TMPDIR=$T
+trap 'rm -rf "$T"' EXIT
+
+case "$T" in
+    "$ROOT"|"$ROOT"/*)
+        echo "temp dir is inside the repository" >&2
+        exit 1
+        ;;
+esac
+
+if grep -E 'genpkey|ecparam|genrsa' "$SIGN"; then
+    echo "sign.sh must not generate a key" >&2
+    exit 1
+fi
+if [ ! -x "$VERIFY" ]; then
+    echo "build out/bin/pf1007-update-verify first" >&2
+    exit 1
+fi
+
+# pkcs11-provider reads the PIN file and logs in. A user PIN longer than
+# 32 bytes makes `openssl storeutl` exit 0 and list no keys. softhsm2-util
+# still accepts that PIN for init and import, so the failure looks like a
+# missing URI. Keep both test PINs at most 32 bytes.
+PIN=$(python3 -c 'import secrets; print("t"+secrets.token_hex(12))')
+SO_PIN=$(python3 -c 'import secrets; print("s"+secrets.token_hex(12))')
+
+N=FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
+HALF=7FFFFFFF800000007FFFFFFFFFFFFFFFDE737D56D38BCF4279DCE5617E3192A8
+
+assert_low_s_der() {
+    _sig=$1
+    _parse=$(openssl asn1parse -inform DER -in "$_sig") || {
+        echo "signature is not DER" >&2
+        exit 1
+    }
+    _ints=$(printf '%s\n' "$_parse" | awk '
+        /prim: *INTEGER/ {
+            line = $0
+            sub(/^.*:/, "", line)
+            gsub(/[^0-9A-Fa-f]/, "", line)
+            if (line != "") print toupper(line)
+        }')
+    _s=$(printf '%s\n' "$_ints" | sed -n '2p')
+    _n=$(printf '%s\n' "$_ints" | grep -c .)
+    if [ "$_n" -ne 2 ] || [ -z "$_s" ]; then
+        echo "signature is not one ECDSA sequence" >&2
+        exit 1
+    fi
+    _hi=$(BC_LINE_LENGTH=0 bc << EOF
+ibase=16
+$_s > $HALF
+EOF
+)
+    if [ "$_hi" = 1 ]; then
+        echo "signature S is high" >&2
+        exit 1
+    fi
+    _sz=$(wc -c < "$_sig" | tr -d '[:space:]')
+    if [ "$_sz" -lt 1 ] || [ "$_sz" -gt 80 ]; then
+        echo "signature length $_sz is outside 1..80" >&2
+        exit 1
+    fi
+}
+
+no_pin_leak() {
+    _file=$1
+    if [ -f "$_file" ] && grep -F -q -- "$PIN" "$_file"; then
+        echo "PIN leaked into command output" >&2
+        rm -f "$_file"
+        exit 1
+    fi
+    if [ -f "$_file" ] && grep -F -q -- "$SO_PIN" "$_file"; then
+        echo "PIN leaked into command output" >&2
+        rm -f "$_file"
+        exit 1
+    fi
+    rm -f "$_file"
+}
+
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$T/key.pem"
+openssl pkey -in "$T/key.pem" -pubout -out "$T/pub.pem"
+printf 'z\n' > "$T/zImage"
+printf 'd\n' > "$T/dtb"
+printf 'i\n' > "$T/uInitrd"
+
+cat > "$T/raw-sign" << 'EOF'
+#!/bin/sh
+# Test helper: write raw high-S r||s (32 + 32) for MSG to SIG.
+set -eu
+msg=$1
+sig=$2
+if [ -z "${PF_TEST_KEY:-}" ]; then
+    echo "PF_TEST_KEY is required" >&2
+    exit 1
+fi
+N=FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
+HALF=7FFFFFFF800000007FFFFFFFFFFFFFFFDE737D56D38BCF4279DCE5617E3192A8
+pad32() {
+    h=$(printf '%s' "$1" | tr 'a-f' 'A-F' | tr -cd '0-9A-F')
+    while [ "${#h}" -gt 2 ]; do
+        case "$h" in
+            00*) h=${h#00} ;;
+            *) break ;;
+        esac
+    done
+    while [ "${#h}" -lt 64 ]; do
+        h=00$h
+    done
+    if [ "${#h}" -ne 64 ]; then
+        echo "integer does not fit in 32 bytes" >&2
+        exit 1
+    fi
+    printf '%s' "$h"
+}
+try=0
+while [ "$try" -lt 8 ]; do
+    der=$(mktemp)
+    openssl dgst -sha256 -sign "$PF_TEST_KEY" -out "$der" "$msg"
+    parse=$(openssl asn1parse -inform DER -in "$der")
+    ints=$(printf '%s\n' "$parse" | awk '
+        /prim: *INTEGER/ {
+            line = $0
+            sub(/^.*:/, "", line)
+            gsub(/[^0-9A-Fa-f]/, "", line)
+            if (line != "") print toupper(line)
+        }')
+    rm -f "$der"
+    r=$(printf '%s\n' "$ints" | sed -n '1p')
+    s=$(printf '%s\n' "$ints" | sed -n '2p')
+    r=$(pad32 "$r")
+    s=$(pad32 "$s")
+    hi=$(BC_LINE_LENGTH=0 bc << END
+ibase=16
+$s > $HALF
+END
+)
+    if [ "$hi" != 1 ]; then
+        s=$(BC_LINE_LENGTH=0 bc << END
+obase=16
+ibase=16
+$N - $s
+END
+)
+        s=$(printf '%s' "$s" | tr -d '[:space:]\\')
+        s=$(pad32 "$s")
+    fi
+    case "$r" in
+        30*)
+            try=$((try + 1))
+            continue
+            ;;
+    esac
+    python3 -c 'import sys; sys.stdout.buffer.write(bytes.fromhex(sys.argv[1]))' "$r$s" > "$sig"
+    exit 0
+done
+echo "could not build a raw signature" >&2
+exit 1
+EOF
+chmod 755 "$T/raw-sign"
+
+export PF_TEST_KEY=$T/key.pem
+printf 'normalize-me\n' > "$T/norm.msg"
+"$T/raw-sign" "$T/norm.msg" "$T/norm.raw"
+raw_sz=$(wc -c < "$T/norm.raw" | tr -d '[:space:]')
+if [ "$raw_sz" -ne 64 ]; then
+    echo "helper did not write 64 bytes" >&2
+    exit 1
+fi
+"$SIGN" --normalize-sig "$T/norm.raw" "$T/norm.der"
+openssl dgst -sha256 -verify "$T/pub.pem" -signature "$T/norm.der" "$T/norm.msg" >/dev/null
+assert_low_s_der "$T/norm.der"
+
+# A real DER signature stays DER and still verifies.
+openssl dgst -sha256 -sign "$T/key.pem" -out "$T/norm-der-in.sig" "$T/norm.msg"
+"$SIGN" --normalize-sig "$T/norm-der-in.sig" "$T/norm-der-out.sig"
+openssl dgst -sha256 -verify "$T/pub.pem" -signature "$T/norm-der-out.sig" "$T/norm.msg" >/dev/null
+assert_low_s_der "$T/norm-der-out.sig"
+
+# A 64-byte well-formed DER sequence is not treated as raw r||s.
+python3 - << PY
+from pathlib import Path
+r = bytes([0x01]) + b"\x11" * 28
+s = bytes([0x02]) + b"\x22" * 28
+body = b"\x02\x1d" + r + b"\x02\x1d" + s
+der = b"\x30" + bytes([len(body)]) + body
+assert len(der) == 64
+Path("$T/sig64.der").write_bytes(der)
+PY
+"$SIGN" --normalize-sig "$T/sig64.der" "$T/sig64.out"
+if ! cmp -s "$T/sig64.der" "$T/sig64.out"; then
+    echo "64-byte DER was not kept as DER" >&2
+    exit 1
+fi
+
+if "$SIGN" --normalize-sig "$T/zImage" "$T/bad-norm.out"; then
+    echo "short non-DER signature was accepted" >&2
+    exit 1
+fi
+
+manifest_args="--version 1.2.3 --build 2 --min-from 1 --issued-at 1700000000 \
+    --zimage $T/zImage --dtb $T/dtb --initrd $T/uInitrd"
+
+if env PF_SIGN_PIN="$PIN" PF_SIGN_PKCS11_SIGN_HELPER="$T/raw-sign" \
+    "$SIGN" --pkcs11 'pkcs11:object=mock;type=private' --pub "$ROOT/image/update/update-pub.pem" \
+    --module /dev/null $manifest_args --out "$T/repo-pub" >"$T/repo.out" 2>"$T/repo.err"; then
+    echo "a public key inside the repository was accepted" >&2
+    exit 1
+fi
+if ! grep -q 'repository' "$T/repo.err"; then
+    echo "repository public key was not refused" >&2
+    exit 1
+fi
+no_pin_leak "$T/repo.err"
+no_pin_leak "$T/repo.out"
+
+if env PF_SIGN_PIN="$PIN" \
+    "$SIGN" --key "$T/key.pem" --pkcs11 'pkcs11:object=mock;type=private' \
+    --pub "$T/pub.pem" --module /dev/null $manifest_args --out "$T/mixed" \
+    >"$T/mixed.out" 2>"$T/mixed.err"; then
+    echo "mixed --key and --pkcs11 was accepted" >&2
+    exit 1
+fi
+no_pin_leak "$T/mixed.err"
+no_pin_leak "$T/mixed.out"
+
+if env -u PF_SIGN_PIN PF_SIGN_PKCS11_SIGN_HELPER="$T/raw-sign" \
+    "$SIGN" --pkcs11 'pkcs11:object=mock;type=private' --pub "$T/pub.pem" \
+    --module /dev/null $manifest_args --out "$T/nopin" >"$T/nopin.out" 2>"$T/nopin.err"; then
+    echo "missing PF_SIGN_PIN was accepted" >&2
+    exit 1
+fi
+if ! grep -q 'PF_SIGN_PIN' "$T/nopin.err"; then
+    echo "missing PIN error was not clear" >&2
+    exit 1
+fi
+rm -f "$T/nopin.out" "$T/nopin.err"
+
+if env PF_SIGN_PIN="$PIN" \
+    "$SIGN" --pkcs11 'pkcs11:pin-value=nope;type=private' --pub "$T/pub.pem" \
+    --module /dev/null $manifest_args --out "$T/pinuri" >"$T/pinuri.out" 2>"$T/pinuri.err"; then
+    echo "URI pin-value was accepted" >&2
+    exit 1
+fi
+if grep -q 'nope' "$T/pinuri.err" || grep -q 'nope' "$T/pinuri.out"; then
+    echo "URI containing pin-value was echoed" >&2
+    exit 1
+fi
+no_pin_leak "$T/pinuri.err"
+no_pin_leak "$T/pinuri.out"
+
+if env PF_SIGN_PIN="$PIN" \
+    "$SIGN" --pkcs11 'pkcs11:object=mock;type=private' --pub "$T/pub.pem" \
+    --module "$T/no-such-module" $manifest_args --out "$T/nomod" \
+    >"$T/nomod.out" 2>"$T/nomod.err"; then
+    echo "missing PKCS#11 module was accepted" >&2
+    exit 1
+fi
+if ! grep -q 'module not found' "$T/nomod.err"; then
+    echo "missing module error was not clear" >&2
+    exit 1
+fi
+no_pin_leak "$T/nomod.err"
+no_pin_leak "$T/nomod.out"
+
+if ! env PF_SIGN_PIN="$PIN" PF_SIGN_PKCS11_SIGN_HELPER="$T/raw-sign" \
+    "$SIGN" --pkcs11 'pkcs11:object=mock;type=private' --pub "$T/pub.pem" \
+    --module /dev/null $manifest_args --out "$T/mock" >"$T/mock.out" 2>"$T/mock.err"; then
+    echo "mock sign failed" >&2
+    sed -e "s/${PIN}/PIN/g" "$T/mock.err" >&2 || true
+    exit 1
+fi
+no_pin_leak "$T/mock.err"
+no_pin_leak "$T/mock.out"
+assert_low_s_der "$T/mock/update-manifest.a.sig"
+assert_low_s_der "$T/mock/update-manifest.b.sig"
+got=$("$VERIFY" "$T/pub.pem" "$T/mock/update-manifest.txt" "$T/mock/update-manifest.b.sig" b 1 0 0)
+if [ "$got" != OK ]; then
+    echo "mock verifier returned $got for slot b" >&2
+    exit 1
+fi
+got=$("$VERIFY" "$T/pub.pem" "$T/mock/update-manifest.txt" "$T/mock/update-manifest.a.sig" a 1 0 0)
+if [ "$got" != OK ]; then
+    echo "mock verifier returned $got for slot a" >&2
+    exit 1
+fi
+echo "test_sign_pkcs11: mock ok"
+if grep -R -F -q -- "$PIN" "$T"; then
+    echo "PIN leaked into the temp dir after the mock path" >&2
+    exit 1
+fi
+
+if ! command -v softhsm2-util >/dev/null 2>&1 \
+    || [ ! -f /usr/lib/softhsm/libsofthsm2.so ] \
+    || [ ! -f /usr/lib/x86_64-linux-gnu/ossl-modules/pkcs11.so ]; then
+    echo "test_sign_pkcs11: softhsm skipped"
+    exit 0
+fi
+
+mkdir -p "$T/tokens"
+cat > "$T/softhsm2.conf" << EOF
+directories.tokendir = $T/tokens
+objectstore.backend = file
+log.level = ERROR
+EOF
+export SOFTHSM2_CONF=$T/softhsm2.conf
+if ! softhsm2-util --init-token --free --label pf1007test \
+    --so-pin "$SO_PIN" --pin "$PIN" >"$T/hsm-init.out" 2>"$T/hsm-init.err"; then
+    echo "softhsm init failed" >&2
+    exit 1
+fi
+rm -f "$T/hsm-init.out" "$T/hsm-init.err"
+openssl pkcs8 -topk8 -nocrypt -in "$T/key.pem" -out "$T/key.pk8"
+if ! softhsm2-util --import "$T/key.pk8" --token pf1007test \
+    --label primary --id 01 --pin "$PIN" >"$T/hsm-imp.out" 2>"$T/hsm-imp.err"; then
+    echo "softhsm import failed" >&2
+    exit 1
+fi
+rm -f "$T/hsm-imp.out" "$T/hsm-imp.err" "$T/key.pk8"
+
+pinfile=$T/pinfile
+printf '%s\n' "$PIN" > "$pinfile"
+chmod 600 "$pinfile"
+conf=$T/ossl.cnf
+cat > "$conf" << EOF
+openssl_conf = openssl_init
+[openssl_init]
+providers = provider_sect
+[provider_sect]
+default = default_sect
+pkcs11 = pkcs11_sect
+[default_sect]
+activate = 1
+[pkcs11_sect]
+module = /usr/lib/x86_64-linux-gnu/ossl-modules/pkcs11.so
+pkcs11-module-path = /usr/lib/softhsm/libsofthsm2.so
+pkcs11-module-token-pin = file:$pinfile
+pkcs11-module-quirks = no-deinit
+activate = 1
+EOF
+chmod 600 "$conf"
+if ! PKCS11_PROVIDER_MODULE=/usr/lib/softhsm/libsofthsm2.so OPENSSL_CONF="$conf" \
+    openssl storeutl -keys -text 'pkcs11:' >"$T/uris.txt" 2>"$T/uris.err"; then
+    echo "storeutl failed" >&2
+    exit 1
+fi
+URI=$(awk '
+    /URI pkcs11:/ && /type=private/ {
+        line = $0
+        sub(/^.*URI /, "", line)
+        print line
+        exit
+    }
+' "$T/uris.txt")
+if [ -z "$URI" ]; then
+    _ubytes=$(wc -c < "$T/uris.txt" | tr -d '[:space:]')
+    echo "could not find a private key URI (storeutl wrote ${_ubytes} bytes)" >&2
+    exit 1
+fi
+case "$URI" in
+    *pin-value*|*pin-source*)
+        echo "discovered URI contains a PIN attribute" >&2
+        exit 1
+        ;;
+esac
+rm -f "$pinfile" "$conf" "$T/uris.txt" "$T/uris.err"
+
+if ! env PF_SIGN_PIN="$PIN" \
+    "$SIGN" --pkcs11 "$URI" --pub "$T/pub.pem" \
+    --module /usr/lib/softhsm/libsofthsm2.so \
+    $manifest_args --out "$T/hsm" >"$T/hsm.out" 2>"$T/hsm.err"; then
+    echo "softhsm sign failed" >&2
+    sed -e "s/${PIN}/PIN/g" -e "s/${SO_PIN}/PIN/g" "$T/hsm.err" >&2 || true
+    exit 1
+fi
+no_pin_leak "$T/hsm.err"
+no_pin_leak "$T/hsm.out"
+assert_low_s_der "$T/hsm/update-manifest.a.sig"
+assert_low_s_der "$T/hsm/update-manifest.b.sig"
+got=$("$VERIFY" "$T/pub.pem" "$T/hsm/update-manifest.txt" "$T/hsm/update-manifest.b.sig" b 1 0 0)
+if [ "$got" != OK ]; then
+    echo "softhsm verifier returned $got for slot b" >&2
+    exit 1
+fi
+got=$("$VERIFY" "$T/pub.pem" "$T/hsm/update-manifest.txt" "$T/hsm/update-manifest.a.sig" a 1 0 0)
+if [ "$got" != OK ]; then
+    echo "softhsm verifier returned $got for slot a" >&2
+    exit 1
+fi
+cp "$T/hsm/update-manifest.txt" "$T/hsm-tampered.txt"
+printf 'x' >> "$T/hsm-tampered.txt"
+got=$("$VERIFY" "$T/pub.pem" "$T/hsm-tampered.txt" "$T/hsm/update-manifest.b.sig" b 1 0 0 || true)
+if [ "$got" != BADSIG ]; then
+    echo "tampered softhsm manifest returned $got" >&2
+    exit 1
+fi
+
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$T/other.pem"
+openssl pkey -in "$T/other.pem" -pubout -out "$T/other.pub"
+cat "$T/other.pub" "$T/pub.pem" > "$T/trust.pem"
+if ! env PF_SIGN_PIN="$PIN" \
+    "$SIGN" --keyset-sign --pkcs11 "$URI" --pub "$T/pub.pem" \
+    --module /usr/lib/softhsm/libsofthsm2.so \
+    --keyset 2 --pub1 "$T/other.pub" --pub2 "$T/pub.pem" \
+    --out "$T/ks" >"$T/ks.out" 2>"$T/ks.err"; then
+    echo "softhsm key-set sign failed" >&2
+    sed -e "s/${PIN}/PIN/g" -e "s/${SO_PIN}/PIN/g" "$T/ks.err" >&2 || true
+    exit 1
+fi
+no_pin_leak "$T/ks.err"
+no_pin_leak "$T/ks.out"
+assert_low_s_der "$T/ks/update-keyset.sig"
+got=$("$VERIFY" --keyset "$T/trust.pem" "$T/ks/update-keyset.txt" "$T/ks/update-keyset.sig")
+if [ "$got" != OK ]; then
+    echo "softhsm key-set verifier returned $got" >&2
+    exit 1
+fi
+
+if grep -R -F -q --exclude-dir=tokens -- "$PIN" "$T"; then
+    echo "PIN leaked into the temp dir" >&2
+    exit 1
+fi
+echo "test_sign_pkcs11: softhsm ok"
