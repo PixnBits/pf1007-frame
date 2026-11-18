@@ -3,7 +3,9 @@
 # message for both slots. This script does not create a key and does not
 # read the clock. A private-key path inside this repository is refused.
 # --pkcs11 signs through the OpenSSL pkcs11 provider. The PIN is PF_SIGN_PIN
-# only. --normalize-sig rewrites raw r||s or DER to low-S DER. It is a format
+# only. sign.sh writes it on a tmpfs, unlinks the name, and passes the inode
+# as /proc/self/fd/N. It does not leave a named PIN file on persistent disk.
+# --normalize-sig rewrites raw r||s or DER to low-S DER. It is a format
 # helper, not part of the release ceremony.
 # PF_SIGN_PKCS11_SIGN_HELPER, when set, replaces the token openssl sign: helper MSG SIG.
 set -eu
@@ -376,15 +378,56 @@ pf_sign_normalize_file() {
     return 0
 }
 
+# Close the PIN and conf descriptors and drop this process's tmpfs directory.
+# Safe to run twice. exec redirections do not set close-on-exec; openssl
+# inherits fd 8 and fd 9 and reads them through /proc/self/fd/N.
 pf_sign_pkcs11_cleanup() {
-    if [ -n "${pf_pkcs11_pin:-}" ]; then
-        rm -f "$pf_pkcs11_pin"
-        pf_pkcs11_pin=
+    exec 8<&- 2>/dev/null || true
+    exec 9<&- 2>/dev/null || true
+    if [ -n "${pf_pkcs11_runtime:-}" ]; then
+        rm -rf "$pf_pkcs11_runtime/pf-sign.$$"
     fi
-    if [ -n "${pf_pkcs11_conf:-}" ]; then
-        rm -f "$pf_pkcs11_conf"
-        pf_pkcs11_conf=
-    fi
+    pf_pkcs11_runtime=
+    pf_pkcs11_pin=
+    pf_pkcs11_conf=
+}
+
+pf_sign_fstype() {
+    _fst=$(stat -f -c %T "$1" 2>/dev/null) || _fst=
+    printf '%s\n' "$_fst"
+}
+
+# Drop pf-sign.<pid> when <pid> is all digits and the process is gone.
+# Leave every other name alone. pf-sign.$$ is removed by the caller even
+# though this process is live, so a reused pid cannot keep an old directory.
+pf_sign_pkcs11_sweep() {
+    _rt=$1
+    _uid=$(id -u)
+    for _dir in "$_rt"/pf-sign.*; do
+        [ -d "$_dir" ] || continue
+        _base=${_dir##*/}
+        _pid=${_base#pf-sign.}
+        case "$_pid" in
+            ''|*[!0-9]*)
+                continue
+                ;;
+        esac
+        if [ "$_pid" = "$$" ]; then
+            continue
+        fi
+        # kill -0 also fails with EPERM when the pid is live and not ours.
+        if kill -0 "$_pid" 2>/dev/null; then
+            continue
+        fi
+        if [ -d "/proc/$_pid" ]; then
+            continue
+        fi
+        _owner=$(stat -c %u "$_dir" 2>/dev/null || true)
+        if [ "$_owner" != "$_uid" ]; then
+            continue
+        fi
+        rm -rf "$_dir"
+    done
 }
 
 pf_sign_pkcs11_prepare() {
@@ -430,13 +473,45 @@ pf_sign_pkcs11_prepare() {
             exit 1
         fi
     fi
+    # Stay in this process. A command substitution would swallow exit.
+    pf_pkcs11_runtime=
+    if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "$XDG_RUNTIME_DIR" ]; then
+        if [ "$(pf_sign_fstype "$XDG_RUNTIME_DIR")" = tmpfs ]; then
+            pf_pkcs11_runtime=$XDG_RUNTIME_DIR
+        fi
+    fi
+    if [ -z "$pf_pkcs11_runtime" ] && [ -d /dev/shm ]; then
+        if [ "$(pf_sign_fstype /dev/shm)" = tmpfs ]; then
+            pf_pkcs11_runtime=/dev/shm
+        fi
+    fi
+    if [ -z "$pf_pkcs11_runtime" ]; then
+        echo "refusing PKCS#11: no tmpfs runtime directory; the PIN will not be written to persistent disk" >&2
+        exit 1
+    fi
+    if [ ! -d /proc/self/fd ]; then
+        echo "refusing PKCS#11: /proc/self/fd is missing; the PIN will not be written to a named file" >&2
+        exit 1
+    fi
     trap pf_sign_pkcs11_cleanup EXIT
     trap 'pf_sign_pkcs11_cleanup; exit 1' INT TERM
-    pf_pkcs11_pin=$(mktemp)
-    chmod 0600 "$pf_pkcs11_pin"
+    pf_sign_pkcs11_sweep "$pf_pkcs11_runtime"
+    rm -rf "$pf_pkcs11_runtime/pf-sign.$$"
+    mkdir -m 700 "$pf_pkcs11_runtime/pf-sign.$$"
+    # Mode 0600, then unlink. Until unlink, SIGKILL can leave the name on
+    # tmpfs; the next start removes it when the pid is dead. While this
+    # process is alive, a local reader of /proc/<pid>/fd/8 can read the PIN.
+    # The bytes are not written to persistent disk. Both descriptors stay
+    # open for the two manifest slots.
+    _pf_umask=$(umask)
+    umask 077
+    pf_pkcs11_pin=$pf_pkcs11_runtime/pf-sign.$$/pin
     printf '%s\n' "$PF_SIGN_PIN" > "$pf_pkcs11_pin"
-    pf_pkcs11_conf=$(mktemp)
-    chmod 0600 "$pf_pkcs11_conf"
+    chmod 0600 "$pf_pkcs11_pin"
+    exec 8< "$pf_pkcs11_pin"
+    rm -f "$pf_pkcs11_pin"
+    pf_pkcs11_pin=
+    pf_pkcs11_conf=$pf_pkcs11_runtime/pf-sign.$$/conf
     {
         printf '%s\n' \
             'openssl_conf = openssl_init' \
@@ -450,10 +525,15 @@ pf_sign_pkcs11_prepare() {
             '[pkcs11_sect]' \
             "module = $PF_PKCS11_PROVIDER" \
             "pkcs11-module-path = $module" \
-            "pkcs11-module-token-pin = file:$pf_pkcs11_pin" \
+            'pkcs11-module-token-pin = file:/proc/self/fd/8' \
             'pkcs11-module-quirks = no-deinit' \
             'activate = 1'
     } > "$pf_pkcs11_conf"
+    chmod 0600 "$pf_pkcs11_conf"
+    exec 9< "$pf_pkcs11_conf"
+    rm -f "$pf_pkcs11_conf"
+    pf_pkcs11_conf=
+    umask "$_pf_umask"
 }
 
 # Test seam: helper MSG SIG writes the signature. Not a release feature.
@@ -463,7 +543,7 @@ pf_sign_token() {
     if [ -n "${PF_SIGN_PKCS11_SIGN_HELPER:-}" ]; then
         "$PF_SIGN_PKCS11_SIGN_HELPER" "$_msg" "$_sig" || return 1
     else
-        OPENSSL_CONF="$pf_pkcs11_conf" PKCS11_PROVIDER_MODULE="$module" \
+        OPENSSL_CONF=/proc/self/fd/9 PKCS11_PROVIDER_MODULE="$module" \
             openssl dgst -sha256 -sign "$pkcs11" -out "$_sig" "$_msg" || return 1
     fi
     pf_sign_normalize_file "$_sig" || return 1

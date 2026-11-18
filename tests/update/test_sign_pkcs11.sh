@@ -10,7 +10,20 @@ SIGN=${PF_SIGN_SH:-$ROOT/tools/release/sign.sh}
 VERIFY=$ROOT/out/bin/pf1007-update-verify
 T=$(mktemp -d -p /tmp sign-pkcs11.XXXXXX)
 export TMPDIR=$T
-trap 'rm -rf "$T"' EXIT
+saved_xdg=${XDG_RUNTIME_DIR-}
+trap 'rm -rf "$T" ${XDG_RT:+"$XDG_RT"}; if [ -n "${saved_xdg:-}" ]; then export XDG_RUNTIME_DIR="$saved_xdg"; else unset XDG_RUNTIME_DIR; fi' EXIT
+if [ "$(stat -f -c %T "$T" 2>/dev/null || printf '%s' no)" = tmpfs ]; then
+    XDG_RT=$T/xdg-runtime
+    mkdir -m 700 "$XDG_RT"
+else
+    if [ "$(stat -f -c %T /dev/shm 2>/dev/null || printf '%s' no)" != tmpfs ]; then
+        echo "no tmpfs for a private XDG_RUNTIME_DIR" >&2
+        exit 1
+    fi
+    XDG_RT=$(mktemp -d -p /dev/shm pf-sign-rt.XXXXXX)
+    chmod 700 "$XDG_RT"
+fi
+export XDG_RUNTIME_DIR=$XDG_RT
 
 case "$T" in
     "$ROOT"|"$ROOT"/*)
@@ -273,7 +286,72 @@ fi
 no_pin_leak "$T/nomod.err"
 no_pin_leak "$T/nomod.out"
 
-if ! env PF_SIGN_PIN="$PIN" PF_SIGN_PKCS11_SIGN_HELPER="$T/raw-sign" \
+# Stale pf-sign.<dead-pid> is removed on the next sign. A non-pid name stays.
+CANARY=pf-sign-stale-canary-not-the-live-pin
+dead=
+_i=0
+while [ "$_i" -lt 40 ]; do
+    _cand=$(sh -c 'echo $$')
+    case "$_cand" in
+        ''|*[!0-9]*|1) ;;
+        *)
+            if ! kill -0 "$_cand" 2>/dev/null && [ ! -d "/proc/$_cand" ]; then
+                dead=$_cand
+                break
+            fi
+            ;;
+    esac
+    _i=$((_i + 1))
+done
+if [ -z "$dead" ]; then
+    echo "could not find a dead pid for the stale-dir test" >&2
+    exit 1
+fi
+mkdir -m 700 "$XDG_RUNTIME_DIR/pf-sign.$dead"
+printf '%s\n' "$CANARY" > "$XDG_RUNTIME_DIR/pf-sign.$dead/pin"
+chmod 600 "$XDG_RUNTIME_DIR/pf-sign.$dead/pin"
+printf '%s\n' "pkcs11-module-token-pin = $CANARY" > "$XDG_RUNTIME_DIR/pf-sign.$dead/conf"
+chmod 600 "$XDG_RUNTIME_DIR/pf-sign.$dead/conf"
+mkdir -m 700 "$XDG_RUNTIME_DIR/pf-sign.notdigits"
+printf 'keep\n' > "$XDG_RUNTIME_DIR/pf-sign.notdigits/marker"
+
+cat > "$T/probe-sign" << 'EOF'
+#!/bin/sh
+# While sign.sh is inside the helper, the PIN name is already unlinked.
+set -eu
+rt=${XDG_RUNTIME_DIR:?}
+for d in "$rt"/pf-sign.*; do
+    [ -d "$d" ] || continue
+    base=${d##*/}
+    pid=${base#pf-sign.}
+    case "$pid" in
+        ''|*[!0-9]*) continue ;;
+    esac
+    if find "$d" -type f | grep -q .; then
+        echo "named file still visible under a pf-sign pid directory" >&2
+        exit 1
+    fi
+done
+ok=0
+for fd in /proc/$PPID/fd/*; do
+    target=$(readlink "$fd" 2>/dev/null || true)
+    case $target in
+        *pf-sign.*' (deleted)')
+            ok=1
+            ;;
+    esac
+done
+if [ "$ok" -ne 1 ]; then
+    echo "parent has no unlinked pf-sign fd" >&2
+    ls -l /proc/$PPID/fd >&2 || true
+    exit 1
+fi
+exec "$PF_PROBE_RAW" "$@"
+EOF
+chmod 755 "$T/probe-sign"
+
+if ! env PF_SIGN_PIN="$PIN" PF_SIGN_PKCS11_SIGN_HELPER="$T/probe-sign" \
+    PF_PROBE_RAW="$T/raw-sign" \
     "$SIGN" --pkcs11 'pkcs11:object=mock;type=private' --pub "$T/pub.pem" \
     --module /dev/null $manifest_args --out "$T/mock" >"$T/mock.out" 2>"$T/mock.err"; then
     echo "mock sign failed" >&2
@@ -295,8 +373,33 @@ if [ "$got" != OK ]; then
     exit 1
 fi
 echo "test_sign_pkcs11: mock ok"
+if [ -d "$XDG_RUNTIME_DIR/pf-sign.$dead" ]; then
+    echo "stale pf-sign directory was not removed" >&2
+    exit 1
+fi
+if [ ! -f "$XDG_RUNTIME_DIR/pf-sign.notdigits/marker" ]; then
+    echo "unrelated pf-sign name was removed" >&2
+    exit 1
+fi
+if grep -R -F -q -- "$CANARY" "$XDG_RUNTIME_DIR"; then
+    echo "stale canary remains under XDG_RUNTIME_DIR" >&2
+    exit 1
+fi
+for _left in "$XDG_RUNTIME_DIR"/pf-sign.*; do
+    [ -e "$_left" ] || continue
+    _base=${_left##*/}
+    case "$_base" in
+        pf-sign.notdigits) continue ;;
+    esac
+    echo "pf-sign directory remains after mock sign: $_base" >&2
+    exit 1
+done
 if grep -R -F -q -- "$PIN" "$T"; then
     echo "PIN leaked into the temp dir after the mock path" >&2
+    exit 1
+fi
+if grep -R -F -q -- "$PIN" "$XDG_RUNTIME_DIR"; then
+    echo "PIN leaked into XDG_RUNTIME_DIR after the mock path" >&2
     exit 1
 fi
 
@@ -428,6 +531,10 @@ fi
 
 if grep -R -F -q --exclude-dir=tokens -- "$PIN" "$T"; then
     echo "PIN leaked into the temp dir" >&2
+    exit 1
+fi
+if grep -R -F -q -- "$PIN" "$XDG_RUNTIME_DIR"; then
+    echo "PIN leaked into XDG_RUNTIME_DIR" >&2
     exit 1
 fi
 echo "test_sign_pkcs11: softhsm ok"

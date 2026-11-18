@@ -139,7 +139,7 @@ That mode writes `update-keyset.txt` and `update-keyset.sig`. Mixing it with man
 
 The script refuses a `--key` or `--pub` path inside this repository, including a path that resolves into it. `image/update/update-pub.pem` is the placeholder and must not be passed as `--pub`.
 
-The token PIN is the environment variable `PF_SIGN_PIN`. It is not a flag. A URI that contains `pin-value` is refused, because that value would be visible in the process arguments. If `--pkcs11` is set and `PF_SIGN_PIN` is unset or empty, `sign.sh` exits. It does not prompt. It writes the PIN to a mode-0600 temporary file, one line plus a newline, points a temporary `OPENSSL_CONF` at that file, and deletes both files on every exit, including errors. `OPENSSL_CONF` and `PKCS11_PROVIDER_MODULE` are set only on the token `openssl dgst -sign` command. `asn1parse`, file-key signing, and `dgst -verify` of the PEM stay on the default provider.
+The token PIN is the environment variable `PF_SIGN_PIN`. It is not a flag. A URI that contains `pin-value` is refused, because that value would be visible in the process arguments. If `--pkcs11` is set and `PF_SIGN_PIN` is unset or empty, `sign.sh` exits. It does not prompt. `PF_SIGN_PIN` must be a single line. The provider requires that line plus a newline. `sign.sh` does not put the PIN in argv, in logs, or in the repository. It uses `$XDG_RUNTIME_DIR` when that variable is set, names a directory, and `stat -f -c %T` reports `tmpfs`. Otherwise it uses `/dev/shm` when that directory is tmpfs. If neither is a tmpfs directory, the PKCS#11 path refuses to start and does not write the PIN to persistent disk. At start it removes stale `pf-sign.<pid>` directories under that tmpfs whose `<pid>` is all digits and is not a live process, then creates `pf-sign.<own-pid>` mode 0700. It writes the PIN to a mode-0600 file there, opens the file, and unlinks the name immediately, so only the unlinked inode remains. It writes `OPENSSL_CONF` the same way, with `pkcs11-module-token-pin = file:/proc/self/fd/N` aimed at the PIN descriptor, then unlinks that name too. The token `openssl dgst -sign` command is the only command that receives `OPENSSL_CONF=/proc/self/fd/N` and `PKCS11_PROVIDER_MODULE`. The descriptors stay open until cleanup, because a manifest signs two slots. `asn1parse`, file-key signing, and `dgst -verify` of the PEM stay on the default provider. EXIT, INT, and TERM close the descriptors and remove `pf-sign.<own-pid>`. After the names are unlinked, SIGKILL leaves no named PIN or conf file: the kernel drops the inodes when the process dies. The empty `pf-sign.<pid>` directory can remain on tmpfs until the next start, which removes it. Two residual risks remain. (a) SIGKILL in the brief window between create and unlink can leave a mode-0600 file on tmpfs; the next `sign.sh` start removes that directory when the pid is dead. (b) While `sign.sh` or openssl is running, a local reader who can open `/proc/<pid>/fd/N` can read the PIN. The PIN is never written to persistent disk.
 
 OpenSSL is asked for a SHA-256 signature with the same `dgst -sign` shape as the file-key path. A PKCS#11 module sometimes returns raw `r||s` (64 bytes for P-256) and sometimes DER. After the signature is written, a well-formed DER `ECDSA-Sig-Value` (one SEQUENCE of two INTEGERs covering the whole file) is kept. Otherwise a file of exactly 64 bytes is raw big-endian `r||s` and is encoded as `SEQUENCE { INTEGER r, INTEGER s }`. A short DER signature can be 64 bytes, so the DER parse is tried first. Anything else is an error. A high `S` is then rewritten to `n - s`. The result must be 1..80 bytes.
 
@@ -337,15 +337,110 @@ tools/release/sign.sh --keyset-sign \
 
 `PF_SIGN_PIN` is the second card's PIN, in the environment, as in the release step below. The URI is the one `storeutl` prints for that card.
 
-Option B is a passphrase-encrypted file in two offline places. Nick generates the P-256 key himself, with OpenSSL, not in this repository and not by an agent. Encrypt it, for example with AES-256-CBC, store the file in two offline places, and never keep it on the desktop that publishes. `sign.sh` does not create this key. There is no passphrase in the tree:
+Option B is a passphrase-encrypted file in two offline places. Nick generates the P-256 key himself, with OpenSSL, on a computer that is not the publishing desktop. This repository does not generate it. An agent does not generate it. `sign.sh` does not create this key. There is no passphrase in the tree. Do not pass the passphrase on a command line, and do not pass `-pass`, `-passin`, or `-passout`. Let OpenSSL prompt. When `sign.sh` uses the key, `PF_SIGN_PASS` is that passphrase in the environment.
+
+The backup key stays off the publishing desktop. That is a hard constraint. The plaintext private key and the encrypted file are never stored on, copied to, or kept on the desktop that publishes a release. Run the whole Option B ceremony on the other computer: generate, encrypt, verify, store, restore, and `sign.sh --keyset-sign --key ...`. Only the public key and the signed key-set artifacts (`update-keyset.txt`, `update-keyset.sig`) are copied to the publishing desktop.
+
+If the publishing desktop is the only computer available, Option B cannot be used without putting the backup key on that desktop. Use Option A (a second YubiKey stored off the desktop) instead.
+
+The plaintext private key must never touch a persistent disk. Use a tmpfs (this ceremony uses `/dev/shm`) or a pipe. Do not write an unencrypted private key file, on tmpfs or on any other filesystem. `openssl genpkey -aes-256-cbc` keeps the plaintext in memory and writes only the passphrase-encrypted PEM. `openssl pkey -in` on that file decrypts in memory and writes only the public key.
+
+Turn swap off on that computer before generate and before restore. Decrypting the key puts the plaintext in process memory, and the kernel can write that memory to a swap file or partition. This host has a swap file (`/swap.img`). `sudo swapoff -a` closes that path for the session.
+
+On the offline computer, check the work filesystem before continuing. Stop if this prints anything other than `tmpfs`. Do not fall back to the publishing desktop.
 
 ```
-tools/release/sign.sh --keyset-sign --key BACKUP_KEY \
-    --keyset N --pub1 path/to/primary-pub.pem --pub2 path/to/backup-pub.pem \
-    --out DIR
+stat -f -c %T /dev/shm
 ```
 
-`PF_SIGN_PASS` is the passphrase, in the environment.
+Generate the encrypted key, export the public key, and check the curve. OpenSSL prompts for the new passphrase and asks for it again to verify. Each `pkey -in` of the encrypted file prompts again to decrypt. The last command reads only the public key and must show `ASN1 OID: prime256v1` and `NIST CURVE: P-256`.
+
+```
+if [ "$(stat -f -c %T /dev/shm)" != tmpfs ]; then
+    echo "/dev/shm is not tmpfs; stop" >&2
+    exit 1
+fi
+sudo swapoff -a
+umask 077
+WORK=$(mktemp -d -p /dev/shm pf-backup.XXXXXX)
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -aes-256-cbc \
+    -out "$WORK/backup-enc.pem"
+openssl pkey -in "$WORK/backup-enc.pem" -pubout -out "$WORK/backup-pub.pem"
+openssl pkey -in "$WORK/backup-enc.pem" -pubout -out "$WORK/backup-pub-again.pem"
+cmp "$WORK/backup-pub.pem" "$WORK/backup-pub-again.pem"
+openssl pkey -in "$WORK/backup-pub.pem" -pubout -text -noout
+```
+
+Store the encrypted file on two offline volumes. Replace `/mnt/offline-a` and `/mnt/offline-b` with the real mount points. `cmp` each copy against the tmpfs original. The public key may also be copied. It is not secret. The encrypted file is not copied to the publishing desktop.
+
+```
+cp "$WORK/backup-enc.pem" /mnt/offline-a/backup-enc.pem
+cp "$WORK/backup-enc.pem" /mnt/offline-b/backup-enc.pem
+cmp "$WORK/backup-enc.pem" /mnt/offline-a/backup-enc.pem
+cmp "$WORK/backup-enc.pem" /mnt/offline-b/backup-enc.pem
+cp "$WORK/backup-pub.pem" /mnt/offline-a/backup-pub.pem
+cp "$WORK/backup-pub.pem" /mnt/offline-b/backup-pub.pem
+```
+
+Remove the tmpfs work directory. `shred` on tmpfs does not overwrite a disk. Removing the directory and ending the session is the cleanup. The encrypted file remains only on the two offline volumes.
+
+```
+rm -rf "$WORK"
+unset WORK
+```
+
+Restore and use, still on a computer that is not the publishing desktop. Mount one offline volume. Turn swap off again. Check `/dev/shm` again and stop unless it prints `tmpfs`. Either copy the encrypted file into a tmpfs directory and point `--key` there, or point `--key` at the encrypted file on the volume. Do not write a plaintext private key.
+
+Copy into tmpfs, then sign:
+
+```
+if [ "$(stat -f -c %T /dev/shm)" != tmpfs ]; then
+    echo "/dev/shm is not tmpfs; stop" >&2
+    exit 1
+fi
+sudo swapoff -a
+umask 077
+WORK=$(mktemp -d -p /dev/shm pf-backup.XXXXXX)
+cp /mnt/offline-a/backup-enc.pem "$WORK/backup-enc.pem"
+cmp /mnt/offline-a/backup-enc.pem "$WORK/backup-enc.pem"
+cp /mnt/offline-a/backup-pub.pem "$WORK/backup-pub.pem"
+IFS= read -rs PF_SIGN_PASS
+export PF_SIGN_PASS
+tools/release/sign.sh --keyset-sign --key "$WORK/backup-enc.pem" \
+    --keyset N --pub1 path/to/primary-pub.pem --pub2 "$WORK/backup-pub.pem" \
+    --out "$WORK/out"
+unset PF_SIGN_PASS
+```
+
+Or leave the encrypted file on the volume and point `--key` at that path. The output directory is still on the offline computer.
+
+```
+if [ "$(stat -f -c %T /dev/shm)" != tmpfs ]; then
+    echo "/dev/shm is not tmpfs; stop" >&2
+    exit 1
+fi
+sudo swapoff -a
+umask 077
+WORK=$(mktemp -d -p /dev/shm pf-backup.XXXXXX)
+IFS= read -rs PF_SIGN_PASS
+export PF_SIGN_PASS
+tools/release/sign.sh --keyset-sign --key /mnt/offline-a/backup-enc.pem \
+    --keyset N --pub1 path/to/primary-pub.pem --pub2 /mnt/offline-a/backup-pub.pem \
+    --out "$WORK/out"
+unset PF_SIGN_PASS
+```
+
+After use, copy only the signed artifacts and the public keys to the publishing desktop. Leave the encrypted file on the offline volume. Wipe the tmpfs directory and unmount every offline volume this ceremony mounted. Skip an `umount` whose volume is not mounted. Ending the session drops the rest of the tmpfs. `shred` is not the cleanup.
+
+```
+cp "$WORK/out/update-keyset.txt" path/to/publish/update-keyset.txt
+cp "$WORK/out/update-keyset.sig" path/to/publish/update-keyset.sig
+cp /mnt/offline-a/backup-pub.pem path/to/publish/backup-pub.pem
+rm -rf "$WORK"
+unset WORK PF_SIGN_PASS
+sudo umount /mnt/offline-a
+sudo umount /mnt/offline-b
+```
 
 ### 6. How the public keys get pinned
 
@@ -401,7 +496,7 @@ unset CONF PINFILE
 
 Use the `URI pkcs11:...` line that `storeutl` prints for the key. Do not invent a URI, and do not put `pin-value` in it. Slot `9c` is typically `id=%02` in ykcs11. `9a` is `%01`, `9d` is `%03`, and `9e` is `%04`. The printed URI is the one that matters.
 
-`sign.sh` builds that same configuration itself at sign time. Set the PIN in the environment, then run the command. Do not type the PIN into the command line:
+`sign.sh` builds this provider configuration itself at sign time. The PIN and the conf are unlinked tmpfs descriptors, as described above, not the named files in the `storeutl` example. Set the PIN in the environment, then run the command. Do not type the PIN into the command line:
 
 ```
 IFS= read -rs PF_SIGN_PIN
