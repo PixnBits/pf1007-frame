@@ -1181,6 +1181,9 @@ sed -i '/# mutation-anchor: check-nice$/,/# mutation-anchor: check-nice-end$/c\
     setsid sh "$PF_LIB/check-job.sh" </dev/null >>"$PF_WORK/chk.joblog" 2>\&1 \&\
     _ck_pid=$!' \
     "$work/image/installer/lib/check.sh"
+# Flow test compares job ni to the parent (>= min(19, parent ni + 10)).
+# At parent ni 19 the nice cap cannot catch this mutant; the test then
+# requires ionice idle when ionice -c3 works.
 run_one check-nice "$work" test_checking_flow.sh
 
 work=$(copy_tree)
