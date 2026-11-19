@@ -318,8 +318,23 @@ printf 'keep\n' > "$XDG_RUNTIME_DIR/pf-sign.notdigits/marker"
 cat > "$T/probe-sign" << 'EOF'
 #!/bin/sh
 # While sign.sh is inside the helper, the PIN name is already unlinked.
+# Record only whether PF_SIGN_PIN is in this process environment. Never
+# write or print the PIN value.
 set -eu
 rt=${XDG_RUNTIME_DIR:?}
+marker=${PF_PIN_ENV_MARKER:?}
+# /proc/self/environ reports size 0, so tr stops before reading it.
+# Ask the interpreter whether this process inherited the name.
+pin_in_env=0
+if python3 -c 'import os, sys; sys.exit(0 if "PF_SIGN_PIN" in os.environ else 1)'; then
+    pin_in_env=1
+fi
+if [ "$pin_in_env" -eq 1 ]; then
+    printf 'present\n' > "$marker"
+    echo "PF_SIGN_PIN is present in the helper environment" >&2
+    exit 1
+fi
+printf 'absent\n' > "$marker"
 for d in "$rt"/pf-sign.*; do
     [ -d "$d" ] || continue
     base=${d##*/}
@@ -352,12 +367,36 @@ chmod 755 "$T/probe-sign"
 
 if ! env PF_SIGN_PIN="$PIN" PF_SIGN_PKCS11_SIGN_HELPER="$T/probe-sign" \
     PF_PROBE_RAW="$T/raw-sign" \
+    PF_PIN_ENV_MARKER="$T/pin-env-marker" \
     "$SIGN" --pkcs11 'pkcs11:object=mock;type=private' --pub "$T/pub.pem" \
     --module /dev/null $manifest_args --out "$T/mock" >"$T/mock.out" 2>"$T/mock.err"; then
+    pin_env=
+    if [ -f "$T/pin-env-marker" ]; then
+        pin_env=$(tr -d '[:space:]' < "$T/pin-env-marker")
+    fi
+    if [ "$pin_env" = present ]; then
+        echo "PF_SIGN_PIN is present in the helper environment" >&2
+        exit 1
+    fi
     echo "mock sign failed" >&2
     sed -e "s/${PIN}/PIN/g" "$T/mock.err" >&2 || true
     exit 1
 fi
+pin_env=
+if [ -f "$T/pin-env-marker" ]; then
+    pin_env=$(tr -d '[:space:]' < "$T/pin-env-marker")
+fi
+case "$pin_env" in
+    absent) ;;
+    present)
+        echo "PF_SIGN_PIN was present in the helper environment" >&2
+        exit 1
+        ;;
+    *)
+        echo "PF_SIGN_PIN environment marker was not absent" >&2
+        exit 1
+        ;;
+esac
 no_pin_leak "$T/mock.err"
 no_pin_leak "$T/mock.out"
 assert_low_s_der "$T/mock/update-manifest.a.sig"

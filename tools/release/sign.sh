@@ -3,8 +3,9 @@
 # message for both slots. This script does not create a key and does not
 # read the clock. A private-key path inside this repository is refused.
 # --pkcs11 signs through the OpenSSL pkcs11 provider. The PIN is PF_SIGN_PIN
-# only. sign.sh writes it on a tmpfs, unlinks the name, and passes the inode
-# as /proc/self/fd/N. It does not leave a named PIN file on persistent disk.
+# only. sign.sh writes it on a tmpfs, unlinks the name, passes the inode
+# as /proc/self/fd/N, and unsets PF_SIGN_PIN so children do not inherit it.
+# It does not leave a named PIN file on persistent disk.
 # --normalize-sig rewrites raw r||s or DER to low-S DER. It is a format
 # helper, not part of the release ceremony.
 # PF_SIGN_PKCS11_SIGN_HELPER, when set, replaces the token openssl sign: helper MSG SIG.
@@ -534,6 +535,9 @@ pf_sign_pkcs11_prepare() {
     rm -f "$pf_pkcs11_conf"
     pf_pkcs11_conf=
     umask "$_pf_umask"
+    # The PIN now lives only on the unlinked descriptor. Drop the environment
+    # copy before the sign helper or openssl is started.
+    unset PF_SIGN_PIN
 }
 
 # Test seam: helper MSG SIG writes the signature. Not a release feature.
