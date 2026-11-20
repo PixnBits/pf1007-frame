@@ -22,8 +22,44 @@ fail() {
         cat "$T/ui.log" >&2 || true
         echo '--- err ---' >&2
         cat "$T/err" >&2 || true
+        echo '--- PF_LOG ---' >&2
+        cat "${PF_LOG:-/dev/null}" >&2 || true
     fi
     exit 1
+}
+
+# Install decision on a bad manifest must die E-22 before target_apply.
+# $1 labels the failure. $2 is a number that must not appear in UI argv.
+# $3, when set, must appear in PF_LOG. The ext4 pin takes the foreground
+# gate, which logs the preflight sentence. The tmpfs pin's check finishes
+# first; pf_consent dies from that result and pf_die removes the job spool,
+# so the sentence is not in PF_LOG. Requiring it there would be a race.
+expect_install_e22() {
+    _ee_label=$1
+    _ee_bad=${2:-}
+    _ee_why=${3:-}
+    : > "$PF_UI_LOG"
+    : > "$PF_LOG"
+    : > "$PF_TRACE_SPOOL"
+    rm -rf "$(dirname "$PF_TRACE_SPOOL")/pf-trace-state"
+    if installer_run >"$T/out" 2>"$T/err"; then
+        fail "$_ee_label install decision returned 0"
+    fi
+    if ! grep -F -q 'FAIL E-22' "$PF_LOG"; then
+        fail "$_ee_label missing FAIL E-22"
+    fi
+    if [ -n "$_ee_why" ] && ! grep -F -q "$_ee_why" "$PF_LOG"; then
+        fail "$_ee_label missing [$_ee_why]"
+    fi
+    if ! installer_emmc_unchanged; then
+        fail "$_ee_label wrote the emmc image"
+    fi
+    if grep -F -q 'install target is not available in this build' "$PF_LOG"; then
+        fail "$_ee_label reached target_apply"
+    fi
+    if [ -n "$_ee_bad" ] && grep -F -q -- "$_ee_bad" "$PF_UI_LOG"; then
+        fail "$_ee_label leaked $_ee_bad into ui argv"
+    fi
 }
 
 cleanup() {
@@ -223,13 +259,22 @@ expect_no_gz_hash "$T/consent-screen.txt" "$_gz_sha"
 cp "$PF_P3/MANIFEST.txt" "$T/manifest.fresh"
 cp "$T/p1/firstboot/backup.done" "$T/backup.fresh"
 
-oversize_raw() {
-    _or=$1
-    awk -F= -v b="$_or" 'BEGIN{OFS="="} $1=="raw_bytes" {$2=b} {print}' \
+stage_oversize() {
+    _so=$1
+    awk -F= -v b="$_so" 'BEGIN{OFS="="} $1=="raw_bytes" {$2=b} {print}' \
         "$T/manifest.fresh" > "$PF_P3/MANIFEST.txt"
     _ms=$(sha256sum "$PF_P3/MANIFEST.txt" | awk '{ print $1 }')
     printf '%s\n' "$_ms" > "$T/p1/firstboot/backup.done"
+}
+
+oversize_raw() {
+    _or=$1
+    installer_pin_work_fs ext4
+    export PF_INSTALLER_DECISION=notnow
+    stage_oversize "$_or"
     : > "$PF_UI_LOG"
+    _skip_before=$(grep -c -F 'event=check-skip reason=work-not-ram fstype=ext4' "$PF_LOG" 2>/dev/null || true)
+    _skip_before=${_skip_before:-0}
     if ! installer_run >"$T/out" 2>"$T/err"; then
         fail "oversize $_or installer_run failed"
     fi
@@ -249,6 +294,31 @@ oversize_raw() {
     if [ "$_osz" != "Backup size unavailable" ]; then
         fail "oversize consent [$_osz]"
     fi
+    _skip_after=$(grep -c -F 'event=check-skip reason=work-not-ram fstype=ext4' "$PF_LOG" 2>/dev/null || true)
+    _skip_after=${_skip_after:-0}
+    if [ "$_skip_after" -le "$_skip_before" ]; then
+        fail "oversize $_or missing check-skip on ext4"
+    fi
+    cp "$PF_P3/MANIFEST.txt" "$T/man.e22"
+    cp "$T/p1/firstboot/backup.done" "$T/bak.e22"
+
+    installer_pin_work_fs tmpfs
+    export PF_INSTALLER_DECISION=install
+    cp "$T/man.e22" "$PF_P3/MANIFEST.txt"
+    cp "$T/bak.e22" "$T/p1/firstboot/backup.done"
+    expect_install_e22 "oversize $_or tmpfs" "$_or"
+
+    installer_pin_work_fs ext4
+    export PF_INSTALLER_DECISION=install
+    cp "$T/man.e22" "$PF_P3/MANIFEST.txt"
+    cp "$T/bak.e22" "$T/p1/firstboot/backup.done"
+    expect_install_e22 "oversize $_or ext4" "$_or" \
+        "install preflight refused: raw_bytes"
+
+    cp "$T/man.e22" "$PF_P3/MANIFEST.txt"
+    cp "$T/bak.e22" "$T/p1/firstboot/backup.done"
+    installer_pin_work_fs ext4
+    export PF_INSTALLER_DECISION=notnow
 }
 
 oversize_raw 99999999999999999999999999
@@ -258,11 +328,15 @@ cp "$T/backup.fresh" "$T/p1/firstboot/backup.done"
 
 # Old-format MANIFEST (no raw_*): size is unavailable; path still shown.
 # Fresh re-image is required for size; no sysfs/gz fallback.
+installer_pin_work_fs ext4
+export PF_INSTALLER_DECISION=notnow
 awk '!/^raw_/ { print }' "$PF_P3/MANIFEST.txt" > "$T/man.strip"
 mv "$T/man.strip" "$PF_P3/MANIFEST.txt"
 _ms=$(sha256sum "$PF_P3/MANIFEST.txt" | awk '{ print $1 }')
 printf '%s\n' "$_ms" > "$T/p1/firstboot/backup.done"
 : > "$PF_UI_LOG"
+_skip_before=$(grep -c -F 'event=check-skip reason=work-not-ram fstype=ext4' "$PF_LOG" 2>/dev/null || true)
+_skip_before=${_skip_before:-0}
 if ! installer_run >"$T/out" 2>"$T/err"; then
     fail "stripped installer_run failed"
 fi
@@ -285,5 +359,29 @@ fi
 if grep -q -- "--sha $_gz_sha" "$PF_UI_LOG"; then
     fail "stripped consent passed the gzip hash"
 fi
+_skip_after=$(grep -c -F 'event=check-skip reason=work-not-ram fstype=ext4' "$PF_LOG" 2>/dev/null || true)
+_skip_after=${_skip_after:-0}
+if [ "$_skip_after" -le "$_skip_before" ]; then
+    fail "stripped missing check-skip on ext4"
+fi
+cp "$PF_P3/MANIFEST.txt" "$T/man.e22"
+cp "$T/p1/firstboot/backup.done" "$T/bak.e22"
+
+installer_pin_work_fs tmpfs
+export PF_INSTALLER_DECISION=install
+cp "$T/man.e22" "$PF_P3/MANIFEST.txt"
+cp "$T/bak.e22" "$T/p1/firstboot/backup.done"
+expect_install_e22 "stripped tmpfs"
+
+installer_pin_work_fs ext4
+export PF_INSTALLER_DECISION=install
+cp "$T/man.e22" "$PF_P3/MANIFEST.txt"
+cp "$T/bak.e22" "$T/p1/firstboot/backup.done"
+expect_install_e22 "stripped ext4" "" "install preflight refused: raw pair"
+
+cp "$T/man.e22" "$PF_P3/MANIFEST.txt"
+cp "$T/bak.e22" "$T/p1/firstboot/backup.done"
+installer_pin_work_fs ext4
+export PF_INSTALLER_DECISION=notnow
 
 echo "test_consent_backup_id ok"

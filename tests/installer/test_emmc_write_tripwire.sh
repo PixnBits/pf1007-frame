@@ -1,6 +1,7 @@
 #!/bin/sh
-# #64 tripwire: later-boot gzip skip stays, PF_FORCE_REHASH hashes, and no
-# installer eMMC write path exists yet.
+# #64 tripwire: later-boot gzip skip stays, and PF_FORCE_REHASH still hashes.
+# Install preflight calls pf_install_full_verify. That gate does not use the
+# mtime shortcut or PF_FORCE_REHASH. No installer eMMC write path exists.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
 # shellcheck disable=SC1091
@@ -14,7 +15,7 @@ fail() {
     exit 1
 }
 
-TRIP_MSG='eMMC write path found: #64 must force PF_FORCE_REHASH=1 and a full decompress+sha256 against raw_sha256 before any eMMC write; update this tripwire with that gate'
+TRIP_MSG='eMMC write path found: install preflight calls pf_install_full_verify (valid raw pair and a forced full decompress and sha256) and this phase still must not write the eMMC'
 
 scan_writes() {
     _pat_of='of=[[:space:]]*["'"'"']?(\$\{PF_EMMC_DEV\}|\$PF_EMMC_DEV|\$\{PF_BOOT0_DEV\}|\$PF_BOOT0_DEV|/dev/mmcblk2)'
@@ -100,6 +101,48 @@ if [ "$(gz_calls)" -ne 1 ]; then
     fail "PF_FORCE_REHASH hashed emmc-user.img.gz $(gz_calls) times, want 1"
 fi
 unset PF_FORCE_REHASH
+
+fn_body() {
+    _fb_file=$1
+    _fb_fn=$2
+    awk -v fn="$_fb_fn" '
+        $0 ~ "^" fn "\\(\\) \\{" { on = 1 }
+        on && /^[A-Za-z_][A-Za-z0-9_]*\(\) \{/ && $0 !~ "^" fn "\\(\\) \\{" { exit }
+        on { print }
+    ' "$_fb_file"
+}
+
+echo 'emmc-write-gate' >&2
+_pre=$(fn_body "$ROOT/image/installer/targets/install.sh" target_preflight)
+_ver=$(fn_body "$ROOT/image/installer/lib/verify.sh" pf_install_full_verify)
+if ! printf '%s\n' "$_pre" | grep -q 'pf_install_full_verify'; then
+    fail "target_preflight does not call pf_install_full_verify"
+fi
+if ! printf '%s\n' "$_ver" | grep -q 'pf_streamstat'; then
+    fail "pf_install_full_verify body was not found"
+fi
+# The full verify must still hash the whole gzip and the whole decompressed
+# stream and compare both with the manifest. Phase 1 reads the gzip through
+# streamstat (the hash comes from its stat file); phase 2 hashes the raw stream.
+for _need in \
+    'pf_streamstat -s "$_fv_work/gz1.stat"' \
+    'pf_read_stat "$_fv_work/gz1.stat"' \
+    '"$_fv_gsha" != "$_fv_gh"' \
+    '"$_fv_gstat_sha" != "$_fv_gsha"' \
+    'pf_streamstat -s "$_fv_work/zcat.stat"' \
+    '"$_fv_zsha" != "$_fv_sha"' \
+    '"$_fv_zbytes" != "$_fv_bytes"'
+do
+    if ! printf '%s\n' "$_ver" | grep -F -q -- "$_need"; then
+        fail "pf_install_full_verify lost a full-stream hash check: $_need"
+    fi
+done
+if printf '%s\n' "$_pre" "$_ver" | grep -q 'PF_FORCE_REHASH'; then
+    fail "install gate references PF_FORCE_REHASH"
+fi
+if printf '%s\n' "$_pre" "$_ver" | grep -F -q 'stat -c %Y'; then
+    fail "install gate references stat -c %Y"
+fi
 
 echo 'emmc-write-static' >&2
 if scan_writes; then

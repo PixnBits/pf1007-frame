@@ -190,3 +190,143 @@ pf_write_manifest() {
     printf '%s\n' "$_ms" | pf_marker_write backup.done
     pf_log "backup.done $_ms"
 }
+
+# Record a refusal code for the consent screen. The log line stays the
+# same string the older tests match. Returns 0 so set -e does not abort.
+pf_verify_set() {
+    PF_VERIFY_CODE=$1
+    export PF_VERIFY_CODE
+    pf_log "$2"
+}
+
+pf_verify_cleanup() {
+    _vc=${PF_WORK:-}
+    [ -n "$_vc" ] || return 0
+    rm -f "$_vc/gz.stat" "$_vc/zcat.stat" "$_vc/gz.rc" \
+        "$_vc/gz1.stat" "$_vc/gz1.p" "$_vc/gz.p" "$_vc/zcat.p"
+}
+
+# Forced check before any eMMC write. Always reads the gzip and always
+# decompresses it. Does not consult markers or the later-boot skip.
+# A background result is not this check.
+pf_install_full_verify() {
+    _fv_man=${PF_P3:?}/MANIFEST.txt
+    _fv_gz=$PF_P3/emmc-user.img.gz
+    _fv_work=${PF_WORK:?}
+    pf_verify_cleanup
+    if [ ! -f "$_fv_man" ]; then
+        pf_verify_set E-22 "install full verify refused: MANIFEST.txt missing"
+        return 1
+    fi
+    if [ ! -f "$_fv_gz" ]; then
+        pf_verify_set E-22 "install full verify refused: emmc-user.img.gz missing"
+        return 1
+    fi
+    _fv_gh=$(awk 'NR==1 { print $1; exit }' "$_fv_man")
+    _fv_gs=$(awk 'NR==1 { print $2; exit }' "$_fv_man")
+    _fv_fn=$(awk 'NR==1 { print $3; exit }' "$_fv_man")
+    if [ "$_fv_fn" != emmc-user.img.gz ]; then
+        pf_verify_set E-22 "install full verify refused: gzip manifest line"
+        return 1
+    fi
+    _fv_sz=$(wc -c < "$_fv_gz" | tr -d ' ')
+    if [ "$_fv_sz" != "$_fv_gs" ]; then
+        pf_verify_set E-22 "install full verify refused: gzip size"
+        return 1
+    fi
+    _fv_sha=$(awk -F= '$1=="raw_sha256" { print $2; exit }' "$_fv_man")
+    _fv_bytes=$(awk -F= '$1=="raw_bytes" { print $2; exit }' "$_fv_man")
+    # mutation-anchor: full-verify-no-mtime
+    :
+    # mutation-anchor: full-verify-no-mtime-end
+    printf '1\n' > "$_fv_work/chk.phase"
+    _fv_ss1=0
+    pf_streamstat -s "$_fv_work/gz1.stat" -p "$_fv_work/gz1.p" -o /dev/null < "$_fv_gz" \
+        || _fv_ss1=$?
+    if [ "$_fv_ss1" != 0 ]; then
+        pf_verify_set E-21 "install full verify refused: gzip"
+        pf_verify_cleanup
+        return 1
+    fi
+    if [ ! -f "$_fv_work/gz1.stat" ]; then
+        pf_verify_set E-22 "install full verify refused: stat"
+        pf_verify_cleanup
+        return 1
+    fi
+    pf_read_stat "$_fv_work/gz1.stat"
+    _fv_gsha=$PF_STAT_SHA
+    if ! pf_manifest_sha_ok "$_fv_gsha"; then
+        pf_verify_set E-21 "install full verify refused: stat"
+        pf_verify_cleanup
+        return 1
+    fi
+    # mutation-anchor: full-verify-gz-hash
+    if [ "$_fv_gsha" != "$_fv_gh" ]; then
+        # mutation-anchor: verify-code-gzip
+        pf_verify_set E-21 "install full verify refused: gzip hash"
+        # mutation-anchor: verify-code-gzip-end
+        pf_verify_cleanup
+        return 1
+    fi
+    # mutation-anchor: full-verify-gz-hash-end
+    # gzip's status is saved in the subshell. This shell has no pipefail,
+    # so the pipeline status is the last streamstat. A failure of either
+    # is a refusal, and the || keeps set -e from leaving the function first.
+    printf '2\n' > "$_fv_work/chk.phase"
+    _fv_pipe=0
+    pf_streamstat -s "$_fv_work/gz.stat" -p "$_fv_work/gz.p" < "$_fv_gz" \
+        | (
+            set +e
+            gzip -dc
+            echo $? > "$_fv_work/gz.rc"
+        ) \
+        | pf_streamstat -s "$_fv_work/zcat.stat" -p "$_fv_work/zcat.p" -o /dev/null \
+        || _fv_pipe=$?
+    _fv_grc=
+    if [ -f "$_fv_work/gz.rc" ]; then
+        IFS= read -r _fv_grc < "$_fv_work/gz.rc" || _fv_grc=
+    fi
+    if [ "$_fv_grc" != 0 ] || [ "$_fv_pipe" != 0 ]; then
+        pf_verify_set E-21 "install full verify refused: gzip"
+        pf_verify_cleanup
+        return 1
+    fi
+    if [ ! -f "$_fv_work/gz.stat" ] || [ ! -f "$_fv_work/zcat.stat" ]; then
+        pf_verify_set E-22 "install full verify refused: stat"
+        pf_verify_cleanup
+        return 1
+    fi
+    pf_read_stat "$_fv_work/gz.stat"
+    _fv_gstat_sha=$PF_STAT_SHA
+    _fv_gstat_bytes=$PF_STAT_BYTES
+    pf_read_stat "$_fv_work/zcat.stat"
+    _fv_zsha=$PF_STAT_SHA
+    _fv_zbytes=$PF_STAT_BYTES
+    if ! pf_manifest_sha_ok "$_fv_gstat_sha" || ! pf_manifest_bytes_ok "$_fv_gstat_bytes" \
+        || ! pf_manifest_sha_ok "$_fv_zsha" || ! pf_manifest_bytes_ok "$_fv_zbytes"; then
+        pf_verify_set E-21 "install full verify refused: stat"
+        pf_verify_cleanup
+        return 1
+    fi
+    if [ "$_fv_gstat_sha" != "$_fv_gsha" ] || [ "$_fv_gstat_bytes" != "$_fv_sz" ]; then
+        pf_verify_set E-21 "install full verify refused: gzip hash"
+        pf_verify_cleanup
+        return 1
+    fi
+    # mutation-anchor: full-verify-raw-hash
+    if [ "$_fv_zsha" != "$_fv_sha" ]; then
+        pf_verify_set E-21 "install full verify refused: raw hash"
+        pf_verify_cleanup
+        return 1
+    fi
+    # mutation-anchor: full-verify-raw-hash-end
+    # mutation-anchor: full-verify-raw-bytes
+    if [ "$_fv_zbytes" != "$_fv_bytes" ]; then
+        pf_verify_set E-21 "install full verify refused: raw bytes"
+        pf_verify_cleanup
+        return 1
+    fi
+    # mutation-anchor: full-verify-raw-bytes-end
+    pf_verify_cleanup
+    return 0
+}

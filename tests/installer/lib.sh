@@ -80,6 +80,48 @@ installer_setup() {
     export PF_SD_FREE_BYTES=$((800 * 1024 * 1024))
     printf 'PF_EMMC_TARGET=install\nPF_DEV_CONSOLE=0\n' > "$PF_BUILDINFO"
     : > "$PF_WATCHDOG"
+    # Check stays skipped unless a test opts in. Production ignores this file.
+    installer_pin_work_fs ext4
+}
+
+# Pin the background-check mount table. KIND is ext4 (check skipped) or
+# tmpfs (check may run). WORKDIR defaults to $PF_WORK_DIR, then $T/work.
+# Honored only when PF_INSTALLER_TEST=1. A space in the path is \040.
+installer_pin_work_fs() {
+    _pin_kind=$1
+    _pin_wd=${2:-}
+    if [ -z "$_pin_wd" ]; then
+        _pin_wd=${PF_WORK_DIR:-}
+    fi
+    if [ -z "$_pin_wd" ]; then
+        _pin_wd=${T:?}/work
+    fi
+    case $_pin_kind in
+        ext4|tmpfs) ;;
+        *)
+            printf '%s\n' "installer_pin_work_fs: bad kind $_pin_kind" >&2
+            return 1
+            ;;
+    esac
+    if [ "${PF_INSTALLER_TEST:-}" != 1 ]; then
+        printf '%s\n' "installer_pin_work_fs: requires PF_INSTALLER_TEST=1" >&2
+        return 1
+    fi
+    if [ -z "${T:-}" ]; then
+        printf '%s\n' "installer_pin_work_fs: T is unset" >&2
+        return 1
+    fi
+    _pin_canon=$(cd -P -- "$_pin_wd" && pwd -P) || return 1
+    _pin_mf=$T/mounts.pinned
+    {
+        printf '%s\n' '/dev/root / ext4 rw 0 0'
+        if [ "$_pin_kind" = tmpfs ]; then
+            _pin_enc=$(printf '%s\n' "$_pin_canon" | sed 's/ /\\040/g')
+            printf '%s\n' "tmpfs ${_pin_enc} tmpfs rw 0 0"
+        fi
+    } > "$_pin_mf"
+    PF_MOUNTS_FILE=$_pin_mf
+    export PF_MOUNTS_FILE
 }
 
 installer_write_part() {

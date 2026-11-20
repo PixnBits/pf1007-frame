@@ -15,9 +15,13 @@ run_one() {
     mutation=$1
     work=$2
     script=$3
+    case $script in
+        */*) runner="$work/tests/$script" ;;
+        *) runner="$work/tests/installer/$script" ;;
+    esac
     set +e
     out=$(PF_INSTALLER_ROOT="$work/image/installer" \
-        "$work/tests/installer/$script" 2>&1)
+        "$runner" 2>&1)
     rc=$?
     set -e
     if [ "$rc" -ne 0 ]; then
@@ -1032,6 +1036,454 @@ pf_emmc_write_tripwire_never() {\
     "$work/image/installer/lib/common.sh"
 run_one emmc-write-tripwire "$work" test_emmc_write_tripwire.sh
 
+work=$(copy_tree)
+sed -i '/mutation-anchor: frame-no-env$/,/mutation-anchor: frame-no-env-end$/c\
+            env_dec = getenv("PF_INSTALLER_DECISION");\
+            if (env_dec != NULL && env_dec[0] != 0) {\
+                printf("DECISION %s\\n", env_dec);\
+                return 0;\
+            }' \
+    "$work/src/installer/main.c"
+run_one frame-no-env "$work" test_frame_no_env_seams.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: preflight-sha$/,/# mutation-anchor: preflight-sha-end$/c\
+    :' \
+    "$work/image/installer/targets/install.sh"
+run_one preflight-sha "$work" test_install_preflight.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: preflight-bytes$/,/# mutation-anchor: preflight-bytes-end$/c\
+    :' \
+    "$work/image/installer/targets/install.sh"
+run_one preflight-bytes "$work" test_install_preflight.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: install-preflight-call$/,/# mutation-anchor: install-preflight-call-end$/c\
+        :' \
+    "$work/image/installer/pf-firstboot.sh"
+run_one install-preflight-call "$work" test_install_preflight.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: full-verify-raw-hash$/,/# mutation-anchor: full-verify-raw-hash-end$/c\
+    :' \
+    "$work/image/installer/lib/verify.sh"
+run_one full-verify-raw-hash "$work" test_install_full_verify.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: full-verify-raw-bytes$/,/# mutation-anchor: full-verify-raw-bytes-end$/c\
+    :' \
+    "$work/image/installer/lib/verify.sh"
+run_one full-verify-raw-bytes "$work" test_install_full_verify.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: full-verify-gz-hash$/,/# mutation-anchor: full-verify-gz-hash-end$/c\
+    :' \
+    "$work/image/installer/lib/verify.sh"
+run_one full-verify-gz-hash "$work" test_install_full_verify.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: full-verify-no-mtime$/,/# mutation-anchor: full-verify-no-mtime-end$/c\
+    _fv_mt=$(awk -F= '"'"'$1=="gz_hashed_mtime" { print $2; exit }'"'"' "$_fv_man")\
+    _fv_now=$(stat -c %Y "$_fv_gz" 2>/dev/null || true)\
+    if [ "$_fv_mt" = "$_fv_now" ] && [ "${PF_FORCE_REHASH:-}" != 1 ]; then\
+        return 0\
+    fi' \
+    "$work/image/installer/lib/verify.sh"
+run_one full-verify-no-mtime "$work" test_install_full_verify.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: verify-code-gzip$/,/# mutation-anchor: verify-code-gzip-end$/c\
+        pf_verify_set E-22 "install full verify refused: gzip hash"' \
+    "$work/image/installer/lib/verify.sh"
+run_one verify-code-gzip "$work" test_install_full_verify.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: preflight-nul$/,/# mutation-anchor: preflight-nul-end$/c\
+    :' \
+    "$work/image/installer/targets/install.sh"
+run_one preflight-nul "$work" test_install_preflight.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-pct-max$/,/# mutation-anchor: check-pct-max-end$/c\
+            pct = pct' \
+    "$work/image/installer/lib/check.sh"
+run_one check-pct-max "$work" test_checking_flow.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-pct-mono$/,/# mutation-anchor: check-pct-mono-end$/c\
+            pct = pct' \
+    "$work/image/installer/lib/check.sh"
+run_one check-pct-mono "$work" test_checking_flow.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-eta-down$/,/# mutation-anchor: check-eta-down-end$/c\
+    :' \
+    "$work/image/installer/lib/check.sh"
+run_one check-eta-down "$work" test_checking_flow.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-eta-up$/,/# mutation-anchor: check-eta-up-end$/c\
+    :' \
+    "$work/image/installer/lib/check.sh"
+run_one check-eta-up "$work" test_checking_flow.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-repaint-gap$/,/# mutation-anchor: check-repaint-gap-end$/c\
+    :' \
+    "$work/image/installer/lib/check.sh"
+run_one check-repaint-gap "$work" test_checking_flow.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-paint-after-join$/,/# mutation-anchor: check-paint-after-join-end$/c\
+    :' \
+    "$work/image/installer/lib/check.sh"
+run_one check-paint-after-join "$work" test_checking_flow.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-ticker-stop$/,/# mutation-anchor: check-ticker-stop-end$/c\
+    :' \
+    "$work/image/installer/lib/check.sh"
+run_one check-ticker-stop "$work" test_checking_flow.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-exit-stop$/,/# mutation-anchor: check-exit-stop-end$/c\
+    :' \
+    "$work/image/installer/lib/check.sh"
+run_one check-exit-stop "$work" test_checking_flow.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-die-stop$/,/# mutation-anchor: check-die-stop-end$/c\
+    :' \
+    "$work/image/installer/lib/common.sh"
+run_one check-die-stop "$work" test_checking_flow.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-install-needs-pass$/,/# mutation-anchor: check-install-needs-pass-end$/c\
+    return 0' \
+    "$work/image/installer/lib/check.sh"
+run_one check-install-needs-pass "$work" test_checking_flow.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-notnow-stop$/,/# mutation-anchor: check-notnow-stop-end$/c\
+        :' \
+    "$work/image/installer/pf-firstboot.sh"
+run_one check-notnow-stop "$work" test_checking_flow.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-job-stop$/,/# mutation-anchor: check-job-stop-end$/c\
+    :' \
+    "$work/image/installer/lib/check.sh"
+run_one check-job-stop "$work" test_checking_flow.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-nice$/,/# mutation-anchor: check-nice-end$/c\
+    setsid sh "$PF_LIB/check-job.sh" </dev/null >>"$PF_WORK/chk.joblog" 2>\&1 \&\
+    _ck_pid=$!' \
+    "$work/image/installer/lib/check.sh"
+run_one check-nice "$work" test_checking_flow.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-skip-no-job$/,/# mutation-anchor: check-skip-no-job-end$/c\
+        pf_check_start || true' \
+    "$work/image/installer/pf-firstboot.sh"
+run_one check-skip-no-job "$work" test_checking_flow.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-tmpfs-guard$/,/# mutation-anchor: check-tmpfs-guard-end$/c\
+    :' \
+    "$work/image/installer/lib/check.sh"
+run_one check-tmpfs-guard "$work" test_checking_flow.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-success-100$/,/# mutation-anchor: check-success-100-end$/c\
+        pf_checking_write_status pass 99 done 2 ""' \
+    "$work/image/installer/lib/check.sh"
+run_one check-success-100 "$work" test_checking_flow.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-no-persist$/,/# mutation-anchor: check-no-persist-end$/c\
+        :' \
+    "$work/image/installer/lib/common.sh"
+run_one check-no-persist "$work" test_checking_ui.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: no-unplug-claim$/,/# mutation-anchor: no-unplug-claim-end$/c\
+const char pf_copy_check_panel_title[] = "It is safe if the power goes off.";' \
+    "$work/src/installer/screens_copy.c"
+run_one no-unplug-claim "$work" test_checking_ui.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-pct-cap$/,/# mutation-anchor: check-pct-cap-end$/c\
+    return pct;' \
+    "$work/src/installer/screens_copy.c"
+run_one check-pct-cap "$work" test_frame_no_env_seams.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: dump-path-prefix$/,/# mutation-anchor: dump-path-prefix-end$/c\
+        if (0) return -1;' \
+    "$work/src/installer/main.c"
+run_one dump-path-prefix "$work" test_frame_no_env_seams.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-poll-frame$/,/# mutation-anchor: check-poll-frame-end$/c\
+    return getenv("PF_CHECK_POLL_MS") != NULL ? 50u : 1000u;' \
+    "$work/src/installer/screens.c"
+run_one check-poll-frame "$work" test_frame_no_env_seams.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-yes-reread$/,/# mutation-anchor: check-yes-reread-end$/c\
+    g_yes_reread = 0;' \
+    "$work/src/installer/screens.c"
+run_one check-yes-reread "$work" test_checking_screens.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-honor-quiet$/,/# mutation-anchor: check-honor-quiet-end$/c\
+    g_honor_quiet = 0;' \
+    "$work/src/installer/screens.c"
+run_one check-honor-quiet "$work" test_checking_screens.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-hint-pct-only$/,/# mutation-anchor: check-hint-pct-only-end$/c\
+    g_hint_pct_only = 0;' \
+    "$work/src/installer/screens.c"
+run_one check-hint-pct-only "$work" test_checking_screens.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: streamstat-progress-rename$/,/# mutation-anchor: streamstat-progress-rename-end$/c\
+    unlink(tmp);' \
+    "$work/tools/fw/streamstat.c"
+run_one streamstat-progress-rename "$work" fw/test_streamstat_progress.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-start-constant$/,/# mutation-anchor: check-start-constant-end$/c\
+PF_CHECK_START=consent' \
+    "$work/image/installer/lib/check.sh"
+run_one check-start-constant "$work" test_checking_r3.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-start-constant$/,/# mutation-anchor: check-start-constant-end$/c\
+PF_CHECK_START=${PF_CHECK_START:-backup-verified}' \
+    "$work/image/installer/lib/check.sh"
+run_one check-start-constant-env "$work" test_checking_r3.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-start-after-backup$/,/# mutation-anchor: check-start-after-backup-end$/c\
+    :' \
+    "$work/image/installer/pf-firstboot.sh"
+run_one check-start-after-backup "$work" test_checking_r3.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-start-target$/,/# mutation-anchor: check-start-target-end$/c\
+    if [ "$PF_CHECK_START" = backup-verified ]; then' \
+    "$work/image/installer/pf-firstboot.sh"
+run_one check-start-target "$work" test_checking_r3.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-fail-before-consent$/,/# mutation-anchor: check-fail-before-consent-end$/c\
+    :' \
+    "$work/image/installer/pf-firstboot.sh"
+run_one check-fail-before-consent "$work" test_checking_r3.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-reboot-stop$/,/# mutation-anchor: check-reboot-stop-end$/c\
+        :' \
+    "$work/image/installer/lib/touch.sh"
+run_one check-reboot-stop "$work" test_checking_r3.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-one-job$/,/# mutation-anchor: check-one-job-end$/c\
+    :' \
+    "$work/image/installer/lib/check.sh"
+run_one check-one-job "$work" test_checking_r3.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-drop-stale$/,/# mutation-anchor: check-drop-stale-end$/c\
+    :' \
+    "$work/image/installer/lib/check.sh"
+run_one check-drop-stale "$work" test_checking_r3.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-consent-start$/,/# mutation-anchor: check-consent-start-end$/c\
+    :' \
+    "$work/image/installer/pf-firstboot.sh"
+run_one check-consent-start "$work" test_checking_r3.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-consent-start$/,/# mutation-anchor: check-consent-start-end$/c\
+    pf_check_start || true' \
+    "$work/image/installer/pf-firstboot.sh"
+run_one check-consent-always-start "$work" test_checking_r3.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-consent-status$/,/# mutation-anchor: check-consent-status-end$/c\
+    :' \
+    "$work/image/installer/pf-firstboot.sh"
+run_one check-consent-status "$work" test_checking_r3.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-no-wallclock$/,/# mutation-anchor: check-no-wallclock-end$/c\
+        _to=0\
+        while :; do\
+            _to=$((_to + 1))\
+            if [ "$_to" -gt 1 ]; then\
+                # TIMEOUT\
+                pf_verify_die E-22\
+            fi\
+            _cg_res=$(pf_check_result | awk '"'"'NR==1 { print; exit }'"'"')\
+            _cg_code=$(pf_check_result | awk '"'"'NR==2 { print; exit }'"'"')\
+            if [ "$_cg_res" = pass ]; then\
+                pf_checking_paint done 100 done\
+                sleep 2\
+                return 0\
+            fi\
+            if [ "$_cg_res" = fail ]; then\
+                pf_verify_die "${_cg_code:-E-22}"\
+            fi\
+            if ! pf_check_job_alive; then\
+                break\
+            fi\
+            sleep 1\
+        done' \
+    "$work/image/installer/lib/check.sh"
+run_one check-no-wallclock "$work" test_checking_r3.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-headstart$/,/# mutation-anchor: check-headstart-end$/c\
+_delay=2\
+if pf_is_test && [ -n "${PF_CHECK_START_DELAY:-}" ]; then\
+    _delay=$PF_CHECK_START_DELAY\
+fi\
+sleep "$_delay"' \
+    "$work/image/installer/lib/check-job.sh"
+run_one check-headstart-always "$work" test_checking_r3.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-headstart$/,/# mutation-anchor: check-headstart-end$/c\
+    :' \
+    "$work/image/installer/lib/check-job.sh"
+run_one check-headstart-removed "$work" test_checking_r3.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-preflight-guard$/,/# mutation-anchor: check-preflight-guard-end$/c\
+    :' \
+    "$work/image/installer/lib/check.sh"
+run_one check-preflight-guard "$work" test_checking_r3.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-pause-cont$/,/# mutation-anchor: check-pause-cont-end$/c\
+            :' \
+    "$work/image/installer/lib/check.sh"
+run_one check-pause-cont "$work" test_checking_r3.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-pause-stop$/,/# mutation-anchor: check-pause-stop-end$/c\
+    return 0' \
+    "$work/image/installer/lib/check.sh"
+run_one check-pause-stop "$work" test_checking_r3.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-hint-before-present$/,/# mutation-anchor: check-hint-before-present-end$/c\
+    view_present();\
+    check_refresh_hint();\
+    g_hold_present = 0;' \
+    "$work/src/installer/screens.c"
+run_one check-hint-before-present "$work" test_checking_screens.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-extract-copy$/,/# mutation-anchor: check-extract-copy-end$/c\
+const char pf_copy_keep_body_extract[] = "Changed extract body.";' \
+    "$work/src/installer/screens_copy.c"
+run_one check-extract-copy "$work" test_checking_screens.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-ram-rootfs$/,/# mutation-anchor: check-ram-rootfs-end$/c\
+            return 1' \
+    "$work/image/installer/lib/check.sh"
+run_one check-ram-rootfs "$work" test_check_work_ram.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-ram-rootfs-root$/,/# mutation-anchor: check-ram-rootfs-root-end$/c\
+            :' \
+    "$work/image/installer/lib/check.sh"
+run_one check-ram-rootfs-root "$work" test_check_work_ram.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-ram-longest$/,/# mutation-anchor: check-ram-longest-end$/c\
+            if (best < 0 && n >= 0) { best = n; fs = $3; mpbest = mp }' \
+    "$work/image/installer/lib/check.sh"
+run_one check-ram-longest "$work" test_check_work_ram.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-ram-later-wins$/,/# mutation-anchor: check-ram-later-wins-end$/c\
+            :' \
+    "$work/image/installer/lib/check.sh"
+run_one check-ram-later-wins "$work" test_check_work_ram.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-ram-octal$/,/# mutation-anchor: check-ram-octal-end$/c\
+            :' \
+    "$work/image/installer/lib/check.sh"
+run_one check-ram-octal "$work" test_check_work_ram.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-ram-canon$/,/# mutation-anchor: check-ram-canon-end$/c\
+    :' \
+    "$work/image/installer/lib/check.sh"
+run_one check-ram-canon "$work" test_check_work_ram.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-ram-seam-test-only$/,/# mutation-anchor: check-ram-seam-test-only-end$/c\
+    if [ -n "${PF_MOUNTS_FILE:-}" ] \&\& [ -r "$PF_MOUNTS_FILE" ]; then\
+        printf "%s\\n" "$PF_MOUNTS_FILE"\
+        return 0\
+    fi' \
+    "$work/image/installer/lib/check.sh"
+run_one check-ram-seam-test-only "$work" test_check_work_ram.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-ram-fail-closed$/,/# mutation-anchor: check-ram-fail-closed-end$/c\
+    [ -n "$_pf_wfs" ] || return 0' \
+    "$work/image/installer/lib/check.sh"
+run_one check-ram-fail-closed "$work" test_check_work_ram.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-ram-any-fstype$/,/# mutation-anchor: check-ram-any-fstype-end$/c\
+    [ -n "$_pf_wfs" ] \&\& return 0\
+    return 1' \
+    "$work/image/installer/lib/check.sh"
+run_one check-ram-any-fstype "$work" test_check_work_ram.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-skip-work-not-ram$/,/# mutation-anchor: check-skip-work-not-ram-end$/c\
+        :' \
+    "$work/image/installer/lib/check.sh"
+run_one check-skip-work-not-ram "$work" test_check_work_ram.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-skip-no-preflight$/,/# mutation-anchor: check-skip-no-preflight-end$/c\
+        :' \
+    "$work/image/installer/lib/check.sh"
+run_one check-skip-no-preflight "$work" test_check_work_ram.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-skip-no-work$/,/# mutation-anchor: check-skip-no-work-end$/c\
+        :' \
+    "$work/image/installer/lib/check.sh"
+run_one check-skip-no-work "$work" test_check_work_ram.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-skip-no-setsid$/,/# mutation-anchor: check-skip-no-setsid-end$/c\
+        :' \
+    "$work/image/installer/lib/check.sh"
+run_one check-skip-no-setsid "$work" test_check_work_ram.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: check-skip-fstype-word$/,/# mutation-anchor: check-skip-fstype-word-end$/c\
+    printf "%s\\n" fixed' \
+    "$work/image/installer/lib/check.sh"
+run_one check-skip-fstype-word "$work" test_check_work_ram.sh
+
 n=$(printf '%s\n' \
     test-refuse-block real-compatible emmc-ro-gate layout-preconditions \
     p124-unchanged marker-sha pass-hash space-check sanitizer-patterns \
@@ -1076,6 +1528,30 @@ n=$(printf '%s\n' \
     boot-log-cap claim-this-boot \
     extract-sys-end extract-nonzero \
     ui-log-cap ui-log-ratelimit ui-log-fsync ui-log-nofollow \
-    emmc-write-tripwire | wc -l | tr -d ' ')
+    emmc-write-tripwire \
+    frame-no-env preflight-sha preflight-bytes install-preflight-call \
+    full-verify-raw-hash full-verify-raw-bytes full-verify-gz-hash \
+    full-verify-no-mtime \
+    verify-code-gzip preflight-nul \
+    check-pct-max check-pct-mono check-eta-down check-eta-up \
+    check-repaint-gap check-paint-after-join check-ticker-stop \
+    check-exit-stop check-die-stop check-install-needs-pass \
+    check-notnow-stop check-job-stop check-nice check-skip-no-job \
+    check-tmpfs-guard check-success-100 \
+    check-no-persist no-unplug-claim \
+    check-pct-cap dump-path-prefix check-poll-frame \
+    check-yes-reread check-honor-quiet check-hint-pct-only \
+    streamstat-progress-rename \
+    check-start-constant check-start-constant-env check-start-after-backup \
+    check-start-target check-fail-before-consent check-reboot-stop \
+    check-one-job check-drop-stale check-consent-start check-consent-always-start \
+    check-consent-status check-no-wallclock check-headstart-always \
+    check-headstart-removed check-preflight-guard check-pause-cont \
+    check-pause-stop check-hint-before-present check-extract-copy \
+    check-ram-rootfs check-ram-rootfs-root check-ram-longest \
+    check-ram-later-wins check-ram-octal check-ram-canon \
+    check-ram-seam-test-only check-ram-fail-closed check-ram-any-fstype \
+    check-skip-work-not-ram check-skip-no-preflight check-skip-no-work \
+    check-skip-no-setsid check-skip-fstype-word | wc -l | tr -d ' ')
 printf 'installer mutations: %s\n' "$n"
 exit "$survived"

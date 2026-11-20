@@ -219,7 +219,9 @@ void pf_installer_unavailable_text(char *buf, size_t cap)
 #include "ui_log.h"
 #include "lvgl.h"
 
+#include <fcntl.h>
 #include <stdlib.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -239,6 +241,22 @@ enum {
 };
 
 enum {
+    SCR_NONE = 0,
+    SCR_C1 = 1,
+    SCR_C2 = 2,
+    SCR_CONFIRM = 3,
+    SCR_CHECK = 4,
+    SCR_ERR = 5
+};
+
+enum {
+    CHK_NONE = 0,
+    CHK_RUNNING = 1,
+    CHK_PASS = 2,
+    CHK_FAIL = 3
+};
+
+enum {
     BTN_PRIMARY = 0,
     BTN_SECONDARY,
     BTN_DANGER,
@@ -251,7 +269,7 @@ enum {
     QR_QUIET = 4
 };
 
-static char g_decision[16];
+static char g_decision[32];
 static int g_next;
 static int g_unlocked;
 static int g_yes_armed;
@@ -265,6 +283,53 @@ static lv_timer_t *g_unlock_timer;
 static uint32_t g_qr_px[QR_PX * QR_PX];
 static lv_image_dsc_t g_qr_dsc;
 static int g_qr_ready;
+static int g_scr;
+static int g_check_on;
+static char g_check_path[384];
+static int g_est_min;
+static lv_obj_t *g_hint;
+static lv_obj_t *g_hint_icon;
+static lv_obj_t *g_confirm_body;
+static int g_body_variant;
+static int g_shown_pct;
+static int g_shown_state;
+static int g_ptr_down;
+static uint32_t g_last_ptr;
+static int g_fail_latched;
+static uint32_t g_fail_latch_ms;
+static char g_fail_code[8];
+static int g_yes_reread;
+static int g_honor_quiet;
+static int g_hint_pct_only;
+static int g_hold_present;
+static int g_hint_at_present;
+static int g_pass_seen;
+static uint32_t g_pass_seen_ms;
+static lv_timer_t *g_poll_timer;
+#ifndef PF_TARGET_FRAME
+static void (*g_pump)(int phase);
+static int g_host_down;
+static int g_host_x;
+static int g_host_y;
+static void host_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px);
+static void host_ptr_read(lv_indev_t *in, lv_indev_data_t *data);
+#endif
+
+struct chk_snap {
+    int state;
+    int phase;
+    int pct;
+    char hint[24];
+    char code[8];
+};
+
+static void check_refresh_hint(void);
+static void confirm_text_now(char *dst, size_t n);
+static void fail_swap(void);
+static void yes_take(void);
+static void read_status(struct chk_snap *out);
+static void note_pointer(void);
+static int setup_disp(void);
 
 static uint32_t tick_cb(void)
 {
@@ -312,8 +377,24 @@ static void drop_queued_input(void)
     // # mutation-anchor: drop-queued-input-empty-end
 }
 
+static void view_present(void)
+{
+    if ((g_scr == SCR_C1 || g_scr == SCR_C2) && g_hint != NULL) {
+        g_hint_at_present = 1;
+    }
+    lv_refr_now(NULL);
+    drop_queued_input();
+    g_view_ms = lv_tick_get();
+}
+
 static void view_load(lv_obj_t *scr)
 {
+    g_hint = NULL;
+    g_hint_icon = NULL;
+    g_confirm_body = NULL;
+    g_shown_pct = -1;
+    g_shown_state = CHK_NONE;
+    g_hint_at_present = 0;
     // # mutation-anchor: view-load-press-clear
     g_pressed_btn = NULL;
     // # mutation-anchor: view-load-press-clear-end
@@ -323,9 +404,10 @@ static void view_load(lv_obj_t *scr)
     drop_queued_input();
     lv_screen_load_anim(scr, LV_SCR_LOAD_ANIM_NONE, 0, 0, true);
     lv_obj_invalidate(scr);
-    lv_refr_now(NULL);
-    drop_queued_input();
-    g_view_ms = lv_tick_get();
+    if (g_hold_present) {
+        return;
+    }
+    view_present();
 }
 
 static lv_obj_t *box(lv_obj_t *parent, int x, int y, int w, int h)
@@ -364,12 +446,12 @@ static void rule(lv_obj_t *parent, int x, int y, int w)
     lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
 }
 
-static void icon_at(lv_obj_t *parent, int id, int size, int x, int y, uint32_t color)
+static lv_obj_t *icon_at(lv_obj_t *parent, int id, int size, int x, int y, uint32_t color)
 {
     const lv_image_dsc_t *dsc = pf_icon_dsc(id, size, -1);
     lv_obj_t *img;
     if (!dsc) {
-        return;
+        return NULL;
     }
     img = lv_image_create(parent);
     lv_image_set_src(img, dsc);
@@ -377,6 +459,7 @@ static void icon_at(lv_obj_t *parent, int id, int size, int x, int y, uint32_t c
     lv_obj_set_style_image_recolor(img, lv_color_hex(color), 0);
     lv_obj_set_style_image_recolor_opa(img, LV_OPA_COVER, 0);
     lv_obj_set_clickable(img, false);
+    return img;
 }
 
 static void header(lv_obj_t *scr, const char *title, const char *step)
@@ -563,7 +646,7 @@ static void on_yes_clicked(lv_event_t *e)
     }
     // # mutation-anchor: yes-click-ignores-armed-end
     (void)pf_ui_yes_click(1, 1);
-    memcpy(g_decision, "install", 8);
+    yes_take();
     // # mutation-anchor: armed-not-cleared
     g_yes_armed = 0;
     // # mutation-anchor: armed-not-cleared-end
@@ -839,6 +922,7 @@ void pf_installer_draw_error(const char *code, const char *what, const char *why
         snprintf(kv, sizeof kv, "code=%s", shown);
         pf_ui_screen("error", kv);
     }
+    g_scr = SCR_ERR;
 }
 
 void pf_installer_draw_consent1(const char *sha_short, const char *size_text,
@@ -933,7 +1017,15 @@ void pf_installer_draw_consent1(const char *sha_short, const char *size_text,
     next = btn(scr, BTN_PRIMARY, pf_copy_c1_next, 904, 680, 280, 96);
     lv_obj_add_event_cb(next, on_press_feedback, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(next, on_next, LV_EVENT_CLICKED, NULL);
+    g_hint_at_present = 0;
+    g_hold_present = 1;
     view_load(scr);
+    g_scr = SCR_C1;
+    // # mutation-anchor: check-hint-before-present
+    check_refresh_hint();
+    g_hold_present = 0;
+    view_present();
+    // # mutation-anchor: check-hint-before-present-end
     pf_ui_screen("consent-1", NULL);
 }
 
@@ -964,7 +1056,13 @@ void pf_installer_draw_consent2(const char *question, const char *risk)
     lv_obj_add_event_cb(b, on_c2_pressed, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(b, on_press_feedback, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(b, on_notnow, LV_EVENT_CLICKED, NULL);
+    g_hint_at_present = 0;
+    g_hold_present = 1;
     view_load(scr);
+    g_scr = SCR_C2;
+    check_refresh_hint();
+    g_hold_present = 0;
+    view_present();
     pf_ui_screen("consent-2", NULL);
 }
 
@@ -983,7 +1081,19 @@ void pf_installer_draw_confirm(int locked)
     g_yes_armed = 0;
     // # mutation-anchor: draw-confirm-armed-reset-end
     header(scr, pf_copy_confirm_title, NULL);
-    para(scr, pf_copy_confirm_body, &pf_font_lead, C(PF_C_TEXT), 96, 230, 1088, 13);
+    {
+        char body[640];
+        lv_obj_t *lbl;
+        g_body_variant = -1;
+        g_pass_seen = 0;
+        if (g_check_on) {
+            confirm_text_now(body, sizeof body);
+        } else {
+            snprintf(body, sizeof body, "%s", pf_copy_confirm_body);
+        }
+        lbl = para(scr, body, &pf_font_lead, C(PF_C_TEXT), 96, 230, 1088, 13);
+        g_confirm_body = lbl;
+    }
     back = btn(scr, BTN_SECONDARY, pf_copy_confirm_back, 96, 680, 334, 96);
     lv_obj_add_event_cb(back, on_c2_pressed, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(back, on_press_feedback, LV_EVENT_PRESSED, NULL);
@@ -993,7 +1103,12 @@ void pf_installer_draw_confirm(int locked)
     lv_obj_add_event_cb(yes, on_yes_pressed, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(yes, on_yes_clicked, LV_EVENT_CLICKED, NULL);
     g_yes = yes;
-    view_load(scr);
+    {
+        lv_obj_t *lbl = g_confirm_body;
+        view_load(scr);
+        g_confirm_body = lbl;
+    }
+    g_scr = SCR_CONFIRM;
     pf_ui_screen("confirm", NULL);
 }
 
@@ -1082,6 +1197,644 @@ static int find_silead(char *path, size_t n)
 }
 #endif
 
+static int status_path_ok(const char *path)
+{
+    if (path == NULL || path[0] != '/') {
+        return 0;
+    }
+    if (strstr(path, "..") != NULL) {
+        return 0;
+    }
+    if (strcmp(path, "/tmp") == 0 || strncmp(path, "/tmp/", 5) == 0) {
+        return 1;
+    }
+    if (strcmp(path, "/run") == 0 || strncmp(path, "/run/", 5) == 0) {
+        return 1;
+    }
+    return 0;
+}
+
+static int line_value(const char *line, const char *key, char *dst, size_t n)
+{
+    size_t klen = strlen(key);
+    if (strncmp(line, key, klen) != 0 || line[klen] != '=') {
+        return -1;
+    }
+    snprintf(dst, n, "%s", line + klen + 1);
+    return 0;
+}
+
+static int hint_number(const char *hint, const char *prefix)
+{
+    const char *p;
+    int num = 0;
+    size_t n = strlen(prefix);
+    if (strncmp(hint, prefix, n) != 0) {
+        return -1;
+    }
+    p = hint + n;
+    if (*p < '1' || *p > '9') {
+        return -1;
+    }
+    for (; *p != 0; p++) {
+        if (*p < '0' || *p > '9') {
+            return -1;
+        }
+        num = num * 10 + (*p - '0');
+        if (num > 999) {
+            return -1;
+        }
+    }
+    return num;
+}
+
+static void read_status(struct chk_snap *out)
+{
+    char buf[1800];
+    char line[96];
+    char tmp[32];
+    struct stat st;
+    ssize_t nread;
+    size_t i;
+    size_t start;
+    int fd;
+    int saw_v = 0;
+    int saw_state = 0;
+    int saw_phase = 0;
+    int saw_pct = 0;
+    int saw_hint = 0;
+    int saw_t = 0;
+    int saw_code = 0;
+    long stamp = 0;
+    time_t now;
+    char hint_text[64];
+
+    memset(out, 0, sizeof *out);
+    out->state = CHK_NONE;
+    if (!g_check_on || !status_path_ok(g_check_path)) {
+        return;
+    }
+    fd = open(g_check_path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) {
+        return;
+    }
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0
+        || st.st_size > (off_t)(sizeof buf - 1)) {
+        close(fd);
+        return;
+    }
+    nread = read(fd, buf, sizeof buf - 1);
+    close(fd);
+    if (nread <= 0) {
+        return;
+    }
+    if (memchr(buf, '\0', (size_t)nread) != NULL) {
+        return;
+    }
+    buf[nread] = 0;
+    start = 0;
+    for (i = 0; i <= (size_t)nread; i++) {
+        size_t len;
+        if (i < (size_t)nread && buf[i] != '\n') {
+            continue;
+        }
+        len = i - start;
+        if (len == 0) {
+            start = i + 1;
+            continue;
+        }
+        if (len >= sizeof line) {
+            return;
+        }
+        memcpy(line, buf + start, len);
+        line[len] = 0;
+        if (line[len - 1] == '\r') {
+            line[len - 1] = 0;
+        }
+        start = i + 1;
+        if (line_value(line, "v", tmp, sizeof tmp) == 0) {
+            if (strcmp(tmp, "1") != 0) {
+                return;
+            }
+            saw_v = 1;
+        } else if (line_value(line, "state", tmp, sizeof tmp) == 0) {
+            if (strcmp(tmp, "running") == 0) {
+                out->state = CHK_RUNNING;
+            } else if (strcmp(tmp, "pass") == 0) {
+                out->state = CHK_PASS;
+            } else if (strcmp(tmp, "fail") == 0) {
+                out->state = CHK_FAIL;
+            } else {
+                return;
+            }
+            saw_state = 1;
+        } else if (line_value(line, "phase", tmp, sizeof tmp) == 0) {
+            if (strcmp(tmp, "1") == 0) {
+                out->phase = 1;
+            } else if (strcmp(tmp, "2") == 0) {
+                out->phase = 2;
+            } else {
+                return;
+            }
+            saw_phase = 1;
+        } else if (line_value(line, "pct", tmp, sizeof tmp) == 0) {
+            char *end = NULL;
+            long pct = strtol(tmp, &end, 10);
+            if (end == tmp || *end != 0 || pct < 0 || pct > 100) {
+                return;
+            }
+            out->pct = (int)pct;
+            saw_pct = 1;
+        } else if (line_value(line, "hint", tmp, sizeof tmp) == 0) {
+            if (pf_copy_check_hint_text(hint_text, sizeof hint_text, tmp) != 0) {
+                return;
+            }
+            if (strlen(tmp) >= sizeof out->hint) {
+                return;
+            }
+            memcpy(out->hint, tmp, strlen(tmp) + 1);
+            saw_hint = 1;
+        } else if (line_value(line, "t", tmp, sizeof tmp) == 0) {
+            char *end = NULL;
+            stamp = strtol(tmp, &end, 10);
+            if (end == tmp || *end != 0 || stamp < 0) {
+                return;
+            }
+            saw_t = 1;
+        } else if (line_value(line, "code", tmp, sizeof tmp) == 0) {
+            if (strcmp(tmp, "E-21") != 0 && strcmp(tmp, "E-22") != 0) {
+                return;
+            }
+            memcpy(out->code, tmp, 5);
+            saw_code = 1;
+        }
+    }
+    if (!saw_v || !saw_state || !saw_phase || !saw_pct || !saw_hint || !saw_t) {
+        memset(out, 0, sizeof *out);
+        out->state = CHK_NONE;
+        return;
+    }
+    if (out->state == CHK_FAIL && !saw_code) {
+        memset(out, 0, sizeof *out);
+        out->state = CHK_NONE;
+        return;
+    }
+    if (out->state != CHK_FAIL && saw_code) {
+        memset(out, 0, sizeof *out);
+        out->state = CHK_NONE;
+        return;
+    }
+    now = time(NULL);
+    if (stamp > (long)now + 2 || (long)now > stamp + 5) {
+        memset(out, 0, sizeof *out);
+        out->state = CHK_NONE;
+    }
+}
+
+static void note_pointer(void)
+{
+    lv_indev_t *in = NULL;
+    int down = 0;
+    while ((in = lv_indev_get_next(in)) != NULL) {
+        if (lv_indev_get_type(in) != LV_INDEV_TYPE_POINTER) {
+            continue;
+        }
+        if (lv_indev_get_state(in) == LV_INDEV_STATE_PRESSED) {
+            down = 1;
+        }
+    }
+#ifndef PF_TARGET_FRAME
+    if (g_host_down) {
+        down = 1;
+    }
+#endif
+    if (down != g_ptr_down) {
+        g_ptr_down = down;
+        g_last_ptr = lv_tick_get();
+        if (g_last_ptr == 0) {
+            g_last_ptr = 1;
+        }
+    }
+}
+
+static int pointer_recent(uint32_t window_ms)
+{
+    if (g_ptr_down) {
+        return 1;
+    }
+    if (g_last_ptr == 0) {
+        return 0;
+    }
+    return lv_tick_elaps(g_last_ptr) < window_ms;
+}
+
+static int quiet_moment(void)
+{
+    if (!g_honor_quiet) {
+        return 1;
+    }
+    return !pointer_recent(800);
+}
+
+static int fail_forced(void)
+{
+    if (!g_fail_latched) {
+        return 0;
+    }
+    if (!g_honor_quiet) {
+        return 1;
+    }
+    return lv_tick_elaps(g_fail_latch_ms) >= 3000;
+}
+
+static int hint_base_x(void)
+{
+    if (g_scr == SCR_C2) {
+        return 408;
+    }
+    return 96;
+}
+
+static void hint_hide(void)
+{
+    if (g_hint != NULL) {
+        lv_obj_set_hidden(g_hint, true);
+    }
+    if (g_hint_icon != NULL) {
+        lv_obj_set_hidden(g_hint_icon, true);
+    }
+}
+
+static void check_refresh_hint(void)
+{
+    struct chk_snap s;
+    char text[80];
+    char kv[64];
+    int base;
+    int pass;
+    int show_pct;
+    int text_x;
+    int text_w;
+
+    if (!g_check_on || (g_scr != SCR_C1 && g_scr != SCR_C2)) {
+        return;
+    }
+    read_status(&s);
+    if (s.state != CHK_RUNNING && s.state != CHK_PASS) {
+        if (!pointer_recent(400)) {
+            hint_hide();
+            g_shown_pct = -1;
+            g_shown_state = CHK_NONE;
+        }
+        return;
+    }
+    if (pointer_recent(400)) {
+        return;
+    }
+    pass = s.state == CHK_PASS;
+    show_pct = pass ? 100 : s.pct;
+    if (g_hint_pct_only && show_pct == g_shown_pct && s.state == g_shown_state) {
+        return;
+    }
+    if (pass) {
+        snprintf(text, sizeof text, "%s", pf_copy_check_hint_done);
+    } else {
+        snprintf(text, sizeof text, pf_copy_check_hint_running_fmt, s.pct);
+    }
+    base = hint_base_x();
+    text_x = pass ? base + 40 : base;
+    text_w = pass ? 280 : (g_scr == SCR_C2 ? 470 : 760);
+    if (g_hint == NULL) {
+        g_hint = para(lv_screen_active(), text, &pf_font_meta, C(PF_C_TEXT_2),
+            text_x, 716, text_w, 0);
+        lv_obj_set_clickable(g_hint, false);
+    } else {
+        lv_obj_set_pos(g_hint, text_x, 716);
+        lv_obj_set_width(g_hint, text_w);
+        lv_label_set_text(g_hint, text);
+        lv_obj_set_hidden(g_hint, false);
+        lv_obj_invalidate(g_hint);
+    }
+    if (pass) {
+        if (g_hint_icon == NULL) {
+            g_hint_icon = icon_at(lv_screen_active(), PF_ICON_CHECK, 28, base, 713,
+                C(PF_C_OK));
+        } else {
+            lv_obj_set_pos(g_hint_icon, base, 713);
+            lv_obj_set_hidden(g_hint_icon, false);
+            lv_obj_invalidate(g_hint_icon);
+        }
+    } else if (g_hint_icon != NULL) {
+        lv_obj_set_hidden(g_hint_icon, true);
+    }
+    g_shown_pct = show_pct;
+    g_shown_state = s.state;
+    snprintf(kv, sizeof kv, "pct=%d state=%s", show_pct, pass ? "pass" : "running");
+    pf_ui_log("hint", kv, 0);
+}
+
+static int variant_of(const struct chk_snap *s, int *minutes)
+{
+    int n;
+    *minutes = g_est_min > 0 ? g_est_min : 1;
+    if (s->state == CHK_PASS) {
+        return 3;
+    }
+    if (s->state != CHK_RUNNING) {
+        return 0;
+    }
+    if (strncmp(s->hint, "est:", 4) == 0) {
+        n = hint_number(s->hint, "est:");
+        if (n > 0) {
+            *minutes = n;
+        }
+        return 0;
+    }
+    if (strcmp(s->hint, "almost") == 0) {
+        return 2;
+    }
+    n = hint_number(s->hint, "left:");
+    if (n > 0) {
+        *minutes = n;
+    }
+    return 1;
+}
+
+static void confirm_text_now(char *dst, size_t n)
+{
+    struct chk_snap s;
+    int minutes = 1;
+    int variant;
+    read_status(&s);
+    variant = variant_of(&s, &minutes);
+    pf_copy_confirm_variant(dst, n, variant, minutes);
+    g_body_variant = variant;
+}
+
+static void confirm_maybe_swap(void)
+{
+    struct chk_snap s;
+    char body[640];
+    int allow;
+    if (g_scr != SCR_CONFIRM || g_confirm_body == NULL || !g_check_on) {
+        return;
+    }
+    if (g_body_variant == 3) {
+        return;
+    }
+    read_status(&s);
+    if (s.state != CHK_PASS) {
+        g_pass_seen = 0;
+        return;
+    }
+    if (!g_pass_seen) {
+        g_pass_seen = 1;
+        g_pass_seen_ms = lv_tick_get();
+        if (g_pass_seen_ms == 0) {
+            g_pass_seen_ms = 1;
+        }
+    }
+    allow = quiet_moment();
+    if (!allow && lv_tick_elaps(g_pass_seen_ms) >= 3000) {
+        allow = 1;
+    }
+    if (!allow) {
+        return;
+    }
+    pf_copy_confirm_variant(body, sizeof body, 3, g_est_min > 0 ? g_est_min : 1);
+    lv_label_set_text(g_confirm_body, body);
+    lv_obj_invalidate(g_confirm_body);
+    g_body_variant = 3;
+}
+
+static void fail_swap(void)
+{
+    char code[8];
+    if (g_fail_code[0] == 0) {
+        snprintf(g_fail_code, sizeof g_fail_code, "E-22");
+    }
+    snprintf(code, sizeof code, "%s", g_fail_code);
+    g_next = 0;
+    g_yes_armed = 0;
+    g_click_armed = 0;
+    pf_installer_draw_error(code, NULL, NULL, NULL);
+    g_scr = SCR_ERR;
+    snprintf(g_decision, sizeof g_decision, "checkfail %s", code);
+}
+
+static void try_quiet_swap(void)
+{
+    if (!g_fail_latched || g_decision[0] != 0) {
+        return;
+    }
+    if (g_scr == SCR_ERR || g_scr == SCR_CHECK) {
+        return;
+    }
+    if (!quiet_moment() && !fail_forced()) {
+        return;
+    }
+    fail_swap();
+}
+
+static void check_poll_once(void)
+{
+    struct chk_snap s;
+    if (!g_check_on || g_scr == SCR_ERR || g_scr == SCR_CHECK) {
+        return;
+    }
+    note_pointer();
+    read_status(&s);
+    if (s.state == CHK_FAIL && !g_fail_latched) {
+        g_fail_latched = 1;
+        g_fail_latch_ms = lv_tick_get();
+        if (g_fail_latch_ms == 0) {
+            g_fail_latch_ms = 1;
+        }
+        snprintf(g_fail_code, sizeof g_fail_code, "%s", s.code[0] ? s.code : "E-22");
+    }
+    check_refresh_hint();
+    confirm_maybe_swap();
+}
+
+static void check_poll_cb(lv_timer_t *t)
+{
+    (void)t;
+    check_poll_once();
+}
+
+static void drop_poll(void)
+{
+    if (g_poll_timer != NULL) {
+        lv_timer_delete(g_poll_timer);
+        g_poll_timer = NULL;
+    }
+}
+
+static uint32_t check_poll_period(void)
+{
+#ifdef PF_TARGET_FRAME
+    // # mutation-anchor: check-poll-frame
+    return 1000;
+    // # mutation-anchor: check-poll-frame-end
+#else
+    const char *env = getenv("PF_CHECK_POLL_MS");
+    char *end = NULL;
+    unsigned long v;
+    if (env == NULL || env[0] == 0) {
+        return 1000;
+    }
+    errno = 0;
+    v = strtoul(env, &end, 10);
+    if (errno != 0 || end == env || *end != 0 || v < 10ul || v > 5000ul) {
+        return 1000;
+    }
+    return (uint32_t)v;
+#endif
+}
+
+static void yes_take(void)
+{
+    struct chk_snap s;
+    char est[16];
+    if (!g_check_on || !g_yes_reread) {
+        memcpy(g_decision, "install", 8);
+        return;
+    }
+    read_status(&s);
+    if (s.state == CHK_FAIL) {
+        g_fail_latched = 1;
+        snprintf(g_fail_code, sizeof g_fail_code, "%s", s.code[0] ? s.code : "E-22");
+        fail_swap();
+        return;
+    }
+    if (s.state == CHK_PASS) {
+        memcpy(g_decision, "install", 8);
+        return;
+    }
+    if (s.state == CHK_RUNNING) {
+        pf_installer_draw_checking(s.phase == 2 ? "2" : "1", s.pct, s.hint);
+        memcpy(g_decision, "install", 8);
+        return;
+    }
+    snprintf(est, sizeof est, "est:%d", g_est_min > 0 ? g_est_min : 1);
+    pf_installer_draw_checking("1", 0, est);
+    memcpy(g_decision, "install", 8);
+}
+
+static void place_right_text(lv_obj_t *label, const char *text, const lv_font_t *font,
+    int right, int y)
+{
+    lv_point_t ts;
+    int w;
+    lv_text_get_size(&ts, text, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    w = (int)ts.x;
+    if (w < 1) {
+        w = 1;
+    }
+    lv_obj_set_width(label, w);
+    lv_obj_set_pos(label, right - w, y);
+}
+
+static void check_bar(lv_obj_t *scr, int pct, int ok_green)
+{
+    lv_obj_t *track = box(scr, 96, 452, 1088, 32);
+    int inner = 1080;
+    int fw;
+    lv_obj_set_style_bg_color(track, lv_color_hex(C(PF_C_SURFACE_2)), 0);
+    lv_obj_set_style_bg_opa(track, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(track, 6, 0);
+    lv_obj_set_style_border_width(track, 2, 0);
+    lv_obj_set_style_border_color(track, lv_color_hex(C(PF_C_TEXT_3)), 0);
+    lv_obj_set_style_border_side(track, LV_BORDER_SIDE_FULL, 0);
+    lv_obj_set_style_clip_corner(track, true, 0);
+    if (pct <= 0) {
+        return;
+    }
+    fw = (pct * inner) / 100;
+    if (fw < 8) {
+        fw = 8;
+    }
+    if (fw > inner) {
+        fw = inner;
+    }
+    {
+        lv_obj_t *fill = box(track, 4, 4, fw, 24);
+        lv_obj_set_style_bg_color(fill,
+            lv_color_hex(C(ok_green ? PF_C_OK : PF_C_ACCENT)), 0);
+        lv_obj_set_style_bg_opa(fill, LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(fill, 3, 0);
+    }
+}
+
+void pf_installer_draw_checking(const char *phase, int pct, const char *hint)
+{
+    int done = phase != NULL && strcmp(phase, "done") == 0;
+    int phase2 = phase != NULL && phase[0] == '2';
+    int show = pf_copy_check_show_pct(done, pct);
+    char hint_text[128];
+    char pct_text[16];
+    char kv[96];
+    lv_obj_t *scr = scr_new();
+    lv_obj_t *pct_l;
+    uint32_t hint_color = C(done ? PF_C_OK : PF_C_ACCENT);
+
+    if (pf_copy_check_hint_text(hint_text, sizeof hint_text, hint) != 0) {
+        snprintf(hint_text, sizeof hint_text, "%s", hint != NULL ? hint : "");
+    }
+    snprintf(pct_text, sizeof pct_text, "%d%%", show);
+    if (done) {
+        header(scr, pf_copy_check_ok_title, NULL);
+        icon_at(scr, PF_ICON_CHECK, 32, 96, 226, C(PF_C_OK));
+        para(scr, pf_copy_check_ok_lead, &pf_font_lead, C(PF_C_TEXT), 144, 226, 1040, 13);
+    } else {
+        header(scr, pf_copy_check_title, phase2 ? "Step 2 of 2" : "Step 1 of 2");
+        para(scr, pf_copy_check_lead, &pf_font_lead, C(PF_C_TEXT), 96, 231, 1088, 13);
+        para(scr, phase2 ? pf_copy_check_cap2 : pf_copy_check_cap1,
+            &pf_font_label, C(PF_C_TEXT), 96, 403, 900, 0);
+        {
+            lv_obj_t *note = panel(scr, 96, 588, 1088, 188);
+            icon_at(note, PF_ICON_DOTS, 28, 32, 39, C(PF_C_ACCENT));
+            para(note, pf_copy_check_panel_title, &pf_font_label, C(PF_C_TEXT),
+                76, 36, 960, 0);
+            para(note, pf_copy_check_panel_body, &pf_font_meta, C(PF_C_TEXT_2),
+                32, 100, 1024, 11);
+        }
+    }
+    pct_l = para(scr, pct_text, &pf_font_title, done ? C(PF_C_OK) : C(PF_C_TEXT),
+        900, 396, 280, 0);
+    place_right_text(pct_l, pct_text, &pf_font_title, 1184, 396);
+    check_bar(scr, show, done);
+    para(scr, hint_text, &pf_font_action, hint_color, 96, 523, 1088, 0);
+    view_load(scr);
+    g_scr = SCR_CHECK;
+    snprintf(kv, sizeof kv, "phase=%s pct=%d hint=%s",
+        done ? "done" : (phase2 ? "2" : "1"), show,
+        hint != NULL ? hint : "");
+    pf_ui_screen("checking", kv);
+}
+
+int pf_installer_run_checking(const char *phase, int pct, const char *hint)
+{
+    if (setup_disp() != 0) {
+        return 1;
+    }
+    pf_installer_draw_checking(phase, pct, hint);
+    return 0;
+}
+
+void pf_installer_set_check_status(const char *path, unsigned long long raw_bytes,
+    unsigned long long gz_bytes)
+{
+    g_est_min = pf_copy_check_est_minutes(raw_bytes, gz_bytes);
+    if (path == NULL || !status_path_ok(path)) {
+        g_check_on = 0;
+        g_check_path[0] = 0;
+        return;
+    }
+    snprintf(g_check_path, sizeof g_check_path, "%s", path);
+    g_check_on = 1;
+}
+
 static int setup_disp(void)
 {
     if (g_disp_ready) {
@@ -1112,13 +1865,16 @@ static int setup_disp(void)
     }
 #else
     {
-        /* Same pixel count as 1280x800. Physical 800x1280 plus rotation 270
-         * is the logical 1280x800 canvas. */
+        /* Host tests use the logical landscape canvas directly. */
         static uint8_t buf[1280 * 800 * 4];
-        lv_display_t *d = lv_display_create(800, 1280);
+        lv_display_t *d = lv_display_create(1280, 800);
+        lv_indev_t *in;
         lv_display_set_color_format(d, LV_COLOR_FORMAT_XRGB8888);
         lv_display_set_buffers(d, buf, NULL, sizeof buf, LV_DISPLAY_RENDER_MODE_FULL);
-        lv_display_set_rotation(d, LV_DISPLAY_ROTATION_270);
+        lv_display_set_flush_cb(d, host_flush);
+        in = lv_indev_create();
+        lv_indev_set_type(in, LV_INDEV_TYPE_POINTER);
+        lv_indev_set_read_cb(in, host_ptr_read);
     }
 #endif
     pf_theme_set(0);
@@ -1205,11 +1961,62 @@ int pf_installer_run_consent(const char *sha_short, const char *size_text,
     g_click_armed = 0;
     g_yes = NULL;
     g_pressed_btn = NULL;
+    g_fail_latched = 0;
+    g_fail_code[0] = 0;
+    g_ptr_down = 0;
+    g_last_ptr = 0;
+    g_shown_pct = -1;
+    g_shown_state = CHK_NONE;
+    g_pass_seen = 0;
     drop_timer();
+    drop_poll();
+    // # mutation-anchor: check-yes-reread
+    g_yes_reread = 1;
+    // # mutation-anchor: check-yes-reread-end
+    // # mutation-anchor: check-honor-quiet
+    g_honor_quiet = 1;
+    // # mutation-anchor: check-honor-quiet-end
+    // # mutation-anchor: check-hint-pct-only
+    g_hint_pct_only = 1;
+    // # mutation-anchor: check-hint-pct-only-end
     pf_installer_draw_consent1(sha_short, size_text, gz_text, fw_status);
+    if (g_check_on) {
+        g_poll_timer = lv_timer_create(check_poll_cb, check_poll_period(), NULL);
+    }
     for (;;) {
         int n;
+#ifndef PF_TARGET_FRAME
+        if (g_pump != NULL) {
+            g_pump(0);
+        }
+#endif
         lv_timer_handler();
+#ifndef PF_TARGET_FRAME
+        if (g_pump != NULL) {
+            g_pump(1);
+        }
+#endif
+        note_pointer();
+        if (g_yes_reread && g_check_on && strcmp(g_decision, "install") == 0) {
+            struct chk_snap s;
+            read_status(&s);
+            if (s.state == CHK_FAIL) {
+                if (!g_fail_latched) {
+                    g_fail_latched = 1;
+                    g_fail_latch_ms = lv_tick_get();
+                    snprintf(g_fail_code, sizeof g_fail_code, "%s",
+                        s.code[0] ? s.code : "E-22");
+                }
+                fail_swap();
+            }
+        }
+        if (g_decision[0]) {
+            flush_press_before_build();
+            copy_decision(decision, decision_cap);
+            drop_timer();
+            drop_poll();
+            return 0;
+        }
         n = g_next;
         if (n) {
             g_next = 0;
@@ -1223,10 +2030,12 @@ int pf_installer_run_consent(const char *sha_short, const char *size_text,
                 arm_confirm_timer();
             }
         }
+        try_quiet_swap();
         if (g_decision[0]) {
             flush_press_before_build();
             copy_decision(decision, decision_cap);
             drop_timer();
+            drop_poll();
             return 0;
         }
         usleep(33000);
@@ -1281,4 +2090,100 @@ void pf_installer_debug_clear_decision(void)
 {
     g_decision[0] = 0;
 }
+
+#ifndef PF_TARGET_FRAME
+static void host_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px)
+{
+    (void)area;
+    (void)px;
+    lv_display_flush_ready(disp);
+}
+
+static void host_ptr_read(lv_indev_t *in, lv_indev_data_t *data)
+{
+    (void)in;
+    data->point.x = g_host_x;
+    data->point.y = g_host_y;
+    data->state = g_host_down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+}
+
+static int center_of_label(lv_obj_t *obj, const char *label, int *x, int *y)
+{
+    uint32_t i;
+    uint32_t n;
+    if (obj == NULL) {
+        return 0;
+    }
+    if (lv_obj_check_type(obj, &lv_label_class)) {
+        const char *text = lv_label_get_text(obj);
+        if (text != NULL && strcmp(text, label) == 0) {
+            lv_area_t a;
+            lv_obj_t *parent = lv_obj_get_parent(obj);
+            if (parent == NULL) {
+                parent = obj;
+            }
+            lv_obj_get_coords(parent, &a);
+            *x = (int)((a.x1 + a.x2) / 2);
+            *y = (int)((a.y1 + a.y2) / 2);
+            return 1;
+        }
+    }
+    n = lv_obj_get_child_count(obj);
+    for (i = 0; i < n; i++) {
+        if (center_of_label(lv_obj_get_child(obj, (int32_t)i), label, x, y)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+void pf_installer_set_pump(void (*fn)(int phase))
+{
+    g_pump = fn;
+}
+
+void pf_installer_debug_pointer(int down, int x, int y)
+{
+    g_host_down = down ? 1 : 0;
+    g_host_x = x;
+    g_host_y = y;
+}
+
+void pf_installer_debug_force_decision(const char *text)
+{
+    if (text == NULL) {
+        g_decision[0] = 0;
+        return;
+    }
+    snprintf(g_decision, sizeof g_decision, "%s", text);
+}
+
+int pf_installer_debug_button_center(const char *label, int *x, int *y)
+{
+    if (label == NULL || x == NULL || y == NULL) {
+        return -1;
+    }
+    if (!center_of_label(lv_screen_active(), label, x, y)) {
+        return -1;
+    }
+    return 0;
+}
+
+int pf_installer_debug_hint_at_present(void)
+{
+    return g_hint_at_present;
+}
+
+const char *pf_installer_debug_view(void)
+{
+    switch (g_scr) {
+    case SCR_C1: return "consent-1";
+    case SCR_C2: return "consent-2";
+    case SCR_CONFIRM: return "confirm";
+    case SCR_CHECK: return "checking";
+    case SCR_ERR: return "error";
+    default: return "other";
+    }
+}
+#endif
 #endif

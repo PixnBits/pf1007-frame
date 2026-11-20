@@ -1,13 +1,17 @@
+#define _POSIX_C_SOURCE 200809L
 /* Stream stdin to stdout while hashing and counting non-zero bytes.
  * SHA-256 (FIPS 180-4). The portable C block function is the reference.
  * PF_SHA256_ARMV7 also links sha256_block_data_order[_neon] from
  * third_party/sha256-armv4 (Linux sha256-armv4.pl, GPL-2.0).
  */
 #include <errno.h>
+#include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <unistd.h>
 #ifdef PF_SHA256_ARMV7
 #include <sys/auxv.h>
 #ifndef HWCAP_NEON
@@ -667,8 +671,68 @@ static int drill_fallback(void)
 
 static void usage(void)
 {
-    fprintf(stderr, "usage: streamstat [-s STATFILE] [-o OUTFILE]\n");
+    fprintf(stderr, "usage: streamstat [-s STATFILE] [-o OUTFILE] [-p PROGFILE]\n");
     fprintf(stderr, "       streamstat --selftest [c|arm|neon]\n");
+}
+
+/* Rewrite PROGFILE as bytes=N. A failed write must not fail the copy.
+ * The temp file is in the same directory and replaces PROGFILE by rename. */
+static void write_progress(const char *path, uint64_t n)
+{
+    char tmp[512];
+    char body[64];
+    int fd;
+    int len;
+    size_t plen;
+
+    if (path == NULL || path[0] == 0) {
+        return;
+    }
+    plen = strlen(path);
+    if (plen + 5 >= sizeof tmp) {
+        return;
+    }
+    memcpy(tmp, path, plen);
+    memcpy(tmp + plen, ".tmp", 5);
+    fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) {
+        return;
+    }
+    len = snprintf(body, sizeof body, "bytes=%llu\n", (unsigned long long)n);
+    if (len < 0 || len >= (int)sizeof body || write(fd, body, (size_t)len) != len) {
+        close(fd);
+        unlink(tmp);
+        return;
+    }
+    if (close(fd) != 0) {
+        unlink(tmp);
+        return;
+    }
+    // # mutation-anchor: streamstat-progress-rename
+    if (rename(tmp, path) != 0) {
+        unlink(tmp);
+    }
+    // # mutation-anchor: streamstat-progress-rename-end
+}
+
+static int progress_due(struct timespec *last, int *have_last)
+{
+    struct timespec now;
+
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) {
+        return 0;
+    }
+    if (!*have_last) {
+        *last = now;
+        *have_last = 1;
+        return 1;
+    }
+    if ((now.tv_sec - last->tv_sec) > 1
+        || ((now.tv_sec - last->tv_sec) == 1 && now.tv_nsec >= last->tv_nsec)) {
+        *last = now;
+        return 1;
+    }
+    return 0;
 }
 
 static int want_name(const char *which, const char *name)
@@ -806,6 +870,11 @@ int main(int argc, char **argv)
 {
     const char *stat_path = NULL;
     const char *out_path = NULL;
+    const char *prog_path = NULL;
+    struct timespec prog_last;
+    int prog_have = 0;
+
+    memset(&prog_last, 0, sizeof prog_last);
     FILE *out = stdout;
     FILE *stf;
     Sha256 sha;
@@ -831,6 +900,12 @@ int main(int argc, char **argv)
             stat_path = argv[++i];
         } else if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) {
             out_path = argv[++i];
+        } else if (strcmp(argv[i], "-p") == 0 && i + 1 < argc) {
+            prog_path = argv[++i];
+            if (prog_path[0] == 0) {
+                usage();
+                return 2;
+            }
         } else {
             usage();
             return 2;
@@ -849,19 +924,27 @@ int main(int argc, char **argv)
     }
     sha256_init(&sha, block);
     for (;;) {
-        size_t n = fread(buf, 1, sizeof(buf), stdin);
+        ssize_t nread;
+        size_t n;
         size_t w;
         int crc;
-        if (n == 0) {
-            if (ferror(stdin)) {
-                fprintf(stderr, "read error\n");
-                if (close_out) {
-                    fclose(out);
-                }
-                return 1;
+        /* read(2) returns as soon as a pipe has any bytes. fread waits
+         * until the whole buffer is full, so a slow pipe would not publish
+         * progress until 64 KiB had arrived. */
+        do {
+            nread = read(STDIN_FILENO, buf, sizeof buf);
+        } while (nread < 0 && errno == EINTR);
+        if (nread < 0) {
+            fprintf(stderr, "read error\n");
+            if (close_out) {
+                fclose(out);
             }
+            return 1;
+        }
+        if (nread == 0) {
             break;
         }
+        n = (size_t)nread;
         crc = consume(&sha, buf, n, &bytes, &nonzero);
         if (crc != 0) {
             fprintf(stderr, "%s\n", crc == -2 ? "count overflow" : "length overflow");
@@ -878,6 +961,12 @@ int main(int argc, char **argv)
             }
             return 1;
         }
+        if (prog_path != NULL && progress_due(&prog_last, &prog_have)) {
+            write_progress(prog_path, bytes);
+        }
+    }
+    if (prog_path != NULL) {
+        write_progress(prog_path, bytes);
     }
     if (fflush(out) != 0) {
         fprintf(stderr, "flush error\n");

@@ -45,6 +45,9 @@ issue.
    up and does not reboot.
 6. Consent: Next, then Install (hold 3 s) or Not now. Install is not available
    in this build. Not now writes `decision=notnow` and asks again next boot.
+   The frame installer binary does not read an environment variable or a
+   command-line flag to choose Install or Not now. That choice comes from
+   the touch UI.
 
 ## Card layout
 
@@ -89,10 +92,37 @@ to the manifest.
 
 Residual risk, stated as it is: silent bit-rot that preserves size and
 mtime is not detected on later boots. A full hash runs again when the mtime
-changes, when `PF_FORCE_REHASH=1`, or when `verify.fail` is present. Before
-any eMMC write, #64 has to decompress the gzip and check SHA-256 against
-`raw_sha256`. tests/installer/test_emmc_write_tripwire.sh fails if an eMMC
-write path appears before #64 adds the forced rehash.
+changes, when `PF_FORCE_REHASH=1`, or when `verify.fail` is present.
+That shortcut is only this later-boot check.
+
+## Install
+
+This phase does not write the eMMC. Once the backup is verified, a check of
+the backup starts in the background, while Wi-Fi and touch files are copied
+and before the consent screens, when the work directory is RAM-backed (tmpfs,
+ramfs, or the initramfs root). Otherwise the check is skipped and one line is
+written to the log. It only reads the backup. The consent
+screens show how far that check has got. Choosing Install after the check
+has passed goes on to the install step. A failed check shows E-21 or E-22.
+The write path is a design for issue #64 in
+[EMMC-UBOOT-CONTRACT.md](EMMC-UBOOT-CONTRACT.md). It is not implemented in
+this tree. A frame test that writes the eMMC needs the owner's explicit yes.
+
+## Before an eMMC write
+
+Install preflight refuses unless `MANIFEST.txt` has one valid `raw_sha256`
+and one valid `raw_bytes`. It then always reads the whole `emmc-user.img.gz`,
+checks that hash and size against the first manifest line, and decompresses
+the gzip to check the raw hash and the raw byte count. It does not use size
+and mtime, and it does not look at `PF_FORCE_REHASH`. The size and mtime
+shortcut is only the later-boot `backup.done` check. A failed check is
+E-21 when the backup fails its check, or E-22 when the backup is missing
+or incomplete. E-20 is only the screen after a check that passed, when this
+build cannot install yet. The check does not write the card. A result from
+the background check is not kept for a later boot and is not a write
+precondition.
+tests/installer/test_emmc_write_tripwire.sh fails if an eMMC write path
+appears.
 
 ## SHA-256 speed
 
@@ -265,7 +295,10 @@ missing gadget does not stall the boot.
 | E-17 | backup partition node missing after the p3 MBR write |
 | E-18 | backup partition format failed (mke2fs status or superblock check) |
 | E-31 | touch did not start after load and reboot |
-| E-2x | reserved for the eMMC install |
+| E-20 | the backup check passed and this build cannot install yet |
+| E-21 | the backup failed its check |
+| E-22 | the backup is missing or incomplete |
+| E-23..E-24 | named in [EMMC-UBOOT-CONTRACT.md](EMMC-UBOOT-CONTRACT.md) for the eMMC write; not implemented in this phase |
 
 On any of these, the original software on the frame has not been changed.
 `pf1007-report.txt` records the same code in `error=`, including E-18 when
@@ -289,3 +322,9 @@ cache (`PF_SRC_CACHE`, default `out/src-cache`). The wifi mode runs
 and does not fetch. `make frame-repro` is `tools/check_repro.sh` with no mode.
 That mode does not read `PF_SRC_CACHE`. None of these repro checks are part
 of `make test`.
+
+## See also
+
+- [EMMC-UBOOT-CONTRACT.md](EMMC-UBOOT-CONTRACT.md) — design for issue #64. This tree does not write the eMMC.
+- [UPDATES.md](UPDATES.md) — slot boot and the eMMC environment the update path already uses.
+- [SIGNING.md](SIGNING.md) — update manifests. Signing does not cover the physical SD boot path, and this tree does not program eFuses.

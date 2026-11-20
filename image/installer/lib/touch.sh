@@ -68,6 +68,11 @@ pf_touch_or_reboot() {
         if command -v pf_wdt_disarm >/dev/null 2>&1; then
             pf_wdt_disarm || true
         fi
+        # mutation-anchor: check-reboot-stop
+        if command -v pf_check_stop >/dev/null 2>&1; then
+            pf_check_stop || true
+        fi
+        # mutation-anchor: check-reboot-stop-end
         if pf_is_test; then
             printf 'reboot\n' > "$PF_WORK/reboot"
             exit 75

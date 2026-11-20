@@ -42,6 +42,8 @@ static const char *const k_titles[] = {
     "Nothing was changed",
     "Install isn\u2019t ready yet",
     "PF1007 is installed",
+    "Checking your backup",
+    "Backup checked",
 };
 
 static const char *const k_tokens[] = {
@@ -357,11 +359,34 @@ static void walk_focus(lv_obj_t *obj, int *bad)
     }
 }
 
+static void count_header_title(lv_obj_t *obj, int *n)
+{
+    uint32_t i, c;
+    lv_area_t a;
+    const char *t;
+
+    if (!obj || lv_obj_is_hidden(obj)) {
+        return;
+    }
+    if (lv_obj_check_type(obj, &lv_label_class)) {
+        t = lv_label_get_text(obj);
+        lv_obj_get_coords(obj, &a);
+        /* The footer repeats a title word. Only the header band counts. */
+        if (text_is_title(t) && a.y1 < 200) {
+            (*n)++;
+        }
+    }
+    c = lv_obj_get_child_count(obj);
+    for (i = 0; i < c; i++) {
+        count_header_title(lv_obj_get_child(obj, (int32_t)i), n);
+    }
+}
+
 static void check_one_screen(const char *id)
 {
     int n = 0;
     char detail[64];
-    walk_labels(lv_screen_active(), count_title, &n);
+    count_header_title(lv_screen_active(), &n);
     detail[0] = 0;
     if (n != 1) {
         snprintf(detail, sizeof detail, "%d view titles visible", n);
@@ -451,6 +476,20 @@ static void draw_pass1(void) { pf_installer_draw_progress("pass1"); }
 static void draw_pass2(void) { pf_installer_draw_progress("pass2"); }
 static void draw_verify(void) { pf_installer_draw_progress("verify"); }
 static void draw_extract(void) { pf_installer_draw_progress("extract"); }
+static void draw_chk_start(void) { pf_installer_draw_checking("1", 0, "est:12"); }
+static void draw_chk_step1(void) { pf_installer_draw_checking("1", 46, "left:6"); }
+static void draw_chk_mid(void) { pf_installer_draw_checking("2", 46, "left:6"); }
+static void draw_chk_1min(void) { pf_installer_draw_checking("2", 90, "left:1"); }
+static void draw_chk_almost(void) { pf_installer_draw_checking("2", 97, "almost"); }
+static void draw_chk_done(void) { pf_installer_draw_checking("done", 100, "done"); }
+static void draw_e21(void)
+{
+    pf_installer_draw_error("E-21", NULL, NULL, NULL);
+}
+static void draw_e22(void)
+{
+    pf_installer_draw_error("E-22", NULL, NULL, NULL);
+}
 
 static void draw_e05(void)
 {
@@ -573,6 +612,27 @@ static lv_obj_t *find_label(lv_obj_t *obj, const char *text)
         }
     }
     return NULL;
+}
+
+static int label_contains(lv_obj_t *obj, const char *frag)
+{
+    uint32_t i, n;
+    if (!obj || lv_obj_is_hidden(obj) || !frag) {
+        return 0;
+    }
+    if (lv_obj_check_type(obj, &lv_label_class)) {
+        const char *t = lv_label_get_text(obj);
+        if (t && strstr(t, frag) != NULL) {
+            return 1;
+        }
+    }
+    n = lv_obj_get_child_count(obj);
+    for (i = 0; i < n; i++) {
+        if (label_contains(lv_obj_get_child(obj, (int32_t)i), frag)) {
+            return 1;
+        }
+    }
+    return 0;
 }
 
 static int label_y(const char *text, int *y)
@@ -1499,6 +1559,647 @@ static int run_size_bounds_mode(void)
     return g_hard_fail ? 1 : 0;
 }
 
+static void check_label_edges(lv_obj_t *obj, int *bad)
+{
+    uint32_t i, n;
+    lv_area_t a;
+    if (!obj || lv_obj_is_hidden(obj)) {
+        return;
+    }
+    if (lv_obj_check_type(obj, &lv_label_class)) {
+        lv_obj_get_coords(obj, &a);
+        if (a.x1 < 96 || a.x2 > 1184) {
+            *bad = 1;
+        }
+    }
+    n = lv_obj_get_child_count(obj);
+    for (i = 0; i < n; i++) {
+        check_label_edges(lv_obj_get_child(obj, (int32_t)i), bad);
+    }
+}
+
+static void check_bar_fill(lv_obj_t *obj, int *width)
+{
+    uint32_t i, n;
+    lv_area_t a;
+    int w;
+    if (!obj) {
+        return;
+    }
+    lv_obj_get_coords(obj, &a);
+    w = (int)(a.x2 - a.x1 + 1);
+    if (a.y1 >= 450 && a.y1 <= 470 && w >= 8 && w < 1080) {
+        if (w > *width) {
+            *width = w;
+        }
+    }
+    n = lv_obj_get_child_count(obj);
+    for (i = 0; i < n; i++) {
+        check_bar_fill(lv_obj_get_child(obj, (int32_t)i), width);
+    }
+}
+
+static void check_checking_geom(void)
+{
+    lv_obj_t *hint;
+    lv_obj_t *panel;
+    lv_area_t ha;
+    lv_area_t pa;
+    int bad = 0;
+    int fill = 0;
+    int overlap;
+    char detail[160];
+
+    draw_chk_mid();
+    refresh();
+    check_label_edges(lv_screen_active(), &bad);
+    check_bar_fill(lv_screen_active(), &fill);
+    hint = find_label(lv_screen_active(), "About 6 minutes left");
+    panel = find_label(lv_screen_active(), pf_copy_check_panel_title);
+    detail[0] = 0;
+    if (!hint || !panel) {
+        snprintf(detail, sizeof detail, "hint or panel missing");
+        overlap = 1;
+    } else {
+        lv_obj_get_coords(hint, &ha);
+        lv_obj_get_coords(panel, &pa);
+        overlap = !(ha.x2 < pa.x1 || pa.x2 < ha.x1 || ha.y2 < pa.y1 || pa.y2 < ha.y1);
+        if (ha.y2 >= pa.y1) {
+            overlap = 1;
+        }
+    }
+    record("checking-geom", "edges", !bad, bad ? "label outside 96..1184" : "");
+    record("checking-geom", "fill", fill >= 8, fill >= 8 ? "" : "bar fill under 8");
+    record("checking-geom", "hint-panel", !overlap, overlap ? detail : "");
+
+    draw_chk_start();
+    refresh();
+    fill = 0;
+    check_bar_fill(lv_screen_active(), &fill);
+    record("checking-geom", "empty-bar", fill == 0, fill ? "fill at 0%" : "");
+
+    draw_chk_done();
+    refresh();
+    record("checking-geom", "done-title",
+        find_label(lv_screen_active(), pf_copy_check_ok_title) != NULL, "");
+    record("checking-geom", "done-no-panel",
+        find_label(lv_screen_active(), pf_copy_check_panel_title) == NULL, "");
+}
+
+static long mono_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long)ts.tv_sec * 1000L + (long)(ts.tv_nsec / 1000000L);
+}
+
+static char g_status_path[256];
+static FILE *g_timing;
+static int g_case_no;
+static long g_case_t0;
+static char g_seen_view[32];
+static int g_nav;
+static long g_nav_mark;
+static long g_confirm_at;
+static int g_hold;
+static int g_yes_stage;
+static int g_script;
+static long g_lag_from;
+static long g_lag_ms;
+
+static void timing_view(void)
+{
+    const char *v = pf_installer_debug_view();
+    if (strcmp(v, g_seen_view) == 0) {
+        return;
+    }
+    snprintf(g_seen_view, sizeof g_seen_view, "%s", v);
+    printf("case %d t=%ld view=%s\n", g_case_no, mono_ms() - g_case_t0, v);
+    if (g_timing) {
+        fprintf(g_timing, "case %d t=%ld view=%s\n",
+            g_case_no, mono_ms() - g_case_t0, v);
+        fflush(g_timing);
+    }
+}
+
+static void write_status(const char *state, int phase, int pct, const char *hint,
+    const char *code, time_t when)
+{
+    char tmp[300];
+    FILE *fp;
+    snprintf(tmp, sizeof tmp, "%s.tmp", g_status_path);
+    fp = fopen(tmp, "w");
+    if (!fp) {
+        return;
+    }
+    fprintf(fp, "v=1\nstate=%s\nphase=%d\npct=%d\nhint=%s\nt=%ld\n",
+        state, phase, pct, hint, (long)when);
+    if (code && code[0]) {
+        fprintf(fp, "code=%s\n", code);
+    }
+    fclose(fp);
+    rename(tmp, g_status_path);
+}
+
+static int press_name(const char *label)
+{
+    int x = 0;
+    int y = 0;
+    if (pf_installer_debug_button_center(label, &x, &y) != 0) {
+        pf_installer_debug_force_decision("no-button");
+        return -1;
+    }
+    pf_installer_debug_pointer(1, x, y);
+    return 0;
+}
+
+/* 0 idle, 1 next down, 2 next up, 3 wait c2, 4 install down, 5 install up, 6 on confirm. */
+static int nav_confirm(long t)
+{
+    const char *view = pf_installer_debug_view();
+    if (g_nav == 0 && t >= 60) {
+        if (press_name(pf_copy_c1_next) != 0) {
+            return -1;
+        }
+        g_nav = 1;
+        g_nav_mark = t;
+    } else if (g_nav == 1 && t >= g_nav_mark + 50) {
+        pf_installer_debug_pointer(0, 0, 0);
+        g_nav = 2;
+    } else if (g_nav == 2 && strcmp(view, "consent-2") == 0) {
+        g_nav = 3;
+        g_nav_mark = t;
+    } else if (g_nav == 3 && t >= g_nav_mark + 650) {
+        if (press_name(pf_copy_c2_install) != 0) {
+            return -1;
+        }
+        g_nav = 4;
+        g_nav_mark = t;
+    } else if (g_nav == 4 && t >= g_nav_mark + 50) {
+        pf_installer_debug_pointer(0, 0, 0);
+        g_nav = 5;
+    } else if (g_nav == 5 && strcmp(view, "confirm") == 0) {
+        g_nav = 6;
+        g_confirm_at = t;
+    }
+    return g_nav == 6;
+}
+
+static void yes_click(long t, long at, int *stage)
+{
+    if (*stage == 0 && t >= at) {
+        if (press_name(pf_copy_confirm_yes) == 0) {
+            *stage = 1;
+            g_nav_mark = t;
+        }
+    } else if (*stage == 1 && t >= g_nav_mark + 50) {
+        pf_installer_debug_pointer(0, 0, 0);
+        *stage = 2;
+    }
+}
+
+static void case_pump(int phase)
+{
+    long t = mono_ms() - g_case_t0;
+    timing_view();
+    if (phase != 0) {
+        /* Order B: the click handler already ran while the file still said running. */
+        if (g_script == 14 && g_hold == 2) {
+            write_status("fail", 2, 46, "left:6", "E-21", time(NULL));
+            g_hold = 3;
+        }
+        return;
+    }
+    if (t > 20000) {
+        pf_installer_debug_force_decision("timeout");
+        return;
+    }
+    if (g_script == 1 && t >= 3000 && g_hold == 0) {
+        write_status("fail", 1, 20, "est:12", "E-21", time(NULL));
+        g_hold = 1;
+    }
+    if (g_script == 2) {
+        if (t >= 2900 && g_hold == 0) {
+            press_name(pf_copy_c1_next);
+            g_hold = 1;
+        } else if (t >= 3000 && g_hold == 1) {
+            write_status("fail", 1, 20, "est:12", "E-22", time(NULL));
+            g_hold = 2;
+        } else if (g_hold == 1 || g_hold == 2) {
+            press_name(pf_copy_c1_next);
+        }
+        if (t >= 4200 && g_hold == 2) {
+            pf_installer_debug_pointer(0, 0, 0);
+            g_hold = 3;
+        }
+    }
+    if (g_script == 12) {
+        if (t >= 200 && g_hold == 0) {
+            press_name(pf_copy_c1_next);
+            g_hold = 1;
+        } else if (t >= 1000 && g_hold == 1) {
+            write_status("fail", 1, 20, "est:12", "E-21", time(NULL));
+            g_hold = 2;
+        } else if (g_hold == 1 || g_hold == 2) {
+            press_name(pf_copy_c1_next);
+        }
+    }
+    if (g_script == 3 || g_script == 4 || g_script == 5 || g_script == 6
+        || g_script == 7 || g_script == 9 || g_script == 14) {
+        if (!nav_confirm(t) && g_nav < 6) {
+            return;
+        }
+    }
+    if (g_script == 3 && g_nav == 6) {
+        long age = t - g_confirm_at;
+        if (age >= 400 && g_hold == 0) {
+            write_status("fail", 1, 10, "left:4", "E-21", time(NULL));
+            g_hold = 1;
+            g_yes_stage = 0;
+        }
+        if (g_hold == 1) {
+            yes_click(t, g_confirm_at + 700, &g_yes_stage);
+            if (g_yes_stage == 2) {
+                g_hold = 2;
+                g_yes_stage = 0;
+            }
+        } else if (g_hold == 2) {
+            yes_click(t, g_confirm_at + 1300, &g_yes_stage);
+        }
+    }
+    if (g_script == 4 && g_nav == 6 && t >= g_confirm_at + 1100) {
+        if (g_hold == 0) {
+            press_name(pf_copy_confirm_yes);
+            g_hold = 1;
+            g_nav_mark = t;
+        } else if (g_hold == 1 && t >= g_nav_mark + 40) {
+            write_status("fail", 2, 46, "left:6", "E-21", time(NULL));
+            pf_installer_debug_pointer(0, 0, 0);
+            g_hold = 2;
+        }
+    }
+    if (g_script == 5 && g_nav == 6) {
+        if (t >= 5000 && g_hold == 0) {
+            write_status("pass", 2, 100, "done", NULL, time(NULL));
+            g_hold = 1;
+            g_yes_stage = 0;
+            g_nav_mark = t;
+        }
+        /* A live job rewrites t every second. One write at 5s is stale by 12s. */
+        if (g_hold >= 1 && (t - g_nav_mark) >= 1000) {
+            write_status("pass", 2, 100, "done", NULL, time(NULL));
+            g_nav_mark = t;
+        }
+        if (g_hold >= 1 && t >= 12000) {
+            yes_click(t, 12000, &g_yes_stage);
+        }
+    }
+    if (g_script == 14 && g_nav == 6 && t >= g_confirm_at + 1100) {
+        if (g_hold == 0) {
+            press_name(pf_copy_confirm_yes);
+            g_hold = 1;
+            g_nav_mark = t;
+        } else if (g_hold == 1 && t >= g_nav_mark + 40) {
+            pf_installer_debug_pointer(0, 0, 0);
+            g_hold = 2;
+        }
+    }
+    if ((g_script == 6 || g_script == 7 || g_script == 9) && g_nav == 6) {
+        if (g_hold < 2) {
+            yes_click(t, g_confirm_at + 1100, &g_hold);
+        }
+    }
+    if (g_script == 8) {
+        const char *view = pf_installer_debug_view();
+        if (g_nav == 0 && t >= 60) {
+            press_name(pf_copy_c1_next);
+            g_nav = 1;
+            g_nav_mark = t;
+        } else if (g_nav == 1 && t >= g_nav_mark + 50) {
+            pf_installer_debug_pointer(0, 0, 0);
+            g_nav = 2;
+        } else if (g_nav == 2 && strcmp(view, "consent-2") == 0) {
+            g_nav = 3;
+            g_nav_mark = t;
+        } else if (g_nav == 3 && t >= g_nav_mark + 650) {
+            press_name(pf_copy_c2_notnow);
+            g_nav = 4;
+            g_nav_mark = t;
+        } else if (g_nav == 4 && t >= g_nav_mark + 50) {
+            pf_installer_debug_pointer(0, 0, 0);
+            g_nav = 5;
+        }
+    }
+    if (g_script == 90) {
+        if (t >= 120 && g_hold == 0) {
+            g_lag_from = mono_ms();
+            press_name(pf_copy_c1_next);
+            g_hold = 1;
+            g_nav_mark = t;
+        } else if (g_hold == 1 && t >= g_nav_mark + 40) {
+            pf_installer_debug_pointer(0, 0, 0);
+            g_hold = 2;
+        }
+        if (g_hold == 2 && strcmp(pf_installer_debug_view(), "consent-2") == 0) {
+            g_lag_ms = mono_ms() - g_lag_from;
+            pf_installer_debug_force_decision("lag");
+        }
+        if (g_lag_ms < 0 && t >= 3000) {
+            pf_installer_debug_force_decision("lag-timeout");
+        }
+    }
+    if (g_script == 91) {
+        if (t >= 40 && g_hold == 0) {
+            if (press_name(pf_copy_c1_next) == 0) {
+                g_hold = 1;
+            }
+        } else if (g_hold >= 1) {
+            press_name(pf_copy_c1_next);
+        }
+        if (t >= 200 && g_hold == 1) {
+            write_status("fail", 1, 4, "est:12", "E-21", time(NULL));
+            g_hold = 2;
+        }
+        if (t >= 900 && g_hold == 2) {
+            const char *d = pf_installer_debug_decision();
+            if (d == NULL || d[0] == 0) {
+                pf_installer_debug_force_decision("held");
+            }
+        }
+    }
+    if (g_script == 92) {
+        if (t >= 250 && g_hold == 0) {
+            write_status("running", 2, 46, "left:5", NULL, time(NULL));
+            g_hold = 1;
+            g_nav_mark = t;
+        } else if (g_hold == 1 && t >= g_nav_mark + 300) {
+            pf_installer_debug_force_decision("hint-done");
+        }
+    }
+    if (g_script == 93 && g_hold == 0) {
+        int hinted = find_label(lv_screen_active(), pf_copy_check_hint_done) != NULL;
+        int at = pf_installer_debug_hint_at_present();
+        if (hinted && at) {
+            pf_installer_debug_force_decision("pass-hint");
+        } else if (hinted) {
+            pf_installer_debug_force_decision("late-hint");
+        } else if (label_contains(lv_screen_active(), "Checking your backup")) {
+            pf_installer_debug_force_decision("percent-flash");
+        } else {
+            pf_installer_debug_force_decision("no-hint");
+        }
+        g_hold = 1;
+    }
+    if (g_script == 94 && g_hold == 0) {
+        char want[80];
+        int hinted;
+        int done;
+        int at;
+        snprintf(want, sizeof want, pf_copy_check_hint_running_fmt, 4);
+        hinted = find_label(lv_screen_active(), want) != NULL;
+        done = find_label(lv_screen_active(), pf_copy_check_hint_done) != NULL;
+        at = pf_installer_debug_hint_at_present();
+        if (hinted && at && !done) {
+            pf_installer_debug_force_decision("running-hint");
+        } else if (hinted && !at) {
+            pf_installer_debug_force_decision("late-hint");
+        } else {
+            pf_installer_debug_force_decision("no-hint");
+        }
+        g_hold = 1;
+    }
+}
+
+static int run_scripted(int script, const char *state, int phase, int pct,
+    const char *hint, const char *code, int stale, char *dec, size_t dec_n)
+{
+    time_t when = time(NULL);
+    g_script = script;
+    g_nav = 0;
+    g_hold = 0;
+    g_yes_stage = 0;
+    g_confirm_at = 0;
+    g_seen_view[0] = 0;
+    g_case_t0 = mono_ms();
+    if (stale) {
+        when -= 30;
+    }
+    write_status(state, phase, pct, hint, code, when);
+    pf_installer_set_check_status(g_status_path, 15600000000ull, 373200000ull);
+    pf_installer_set_pump(case_pump);
+    pf_installer_debug_pointer(0, 0, 0);
+    {
+        int rc = pf_installer_run_consent("abcd", "15600000000", "373200000", "OK",
+            "Question", "Risk", dec, dec_n);
+        timing_view();
+        return rc;
+    }
+}
+
+static int expect_has(const char *dec, const char *frag)
+{
+    if (!dec || !frag || !strstr(dec, frag)) {
+        fprintf(stderr, "case %d decision [%s] missing [%s]\n",
+            g_case_no, dec ? dec : "", frag ? frag : "");
+        return 1;
+    }
+    return 0;
+}
+
+static int run_check_cases(void)
+{
+    char dec[32];
+    char dir[] = "/tmp/pf-cc.XXXXXX";
+    const char *timing = getenv("PF_CHECK_TIMING");
+    int bad = 0;
+    if (!mkdtemp(dir)) {
+        perror("mkdtemp");
+        return 1;
+    }
+    snprintf(g_status_path, sizeof g_status_path, "%s/chk.status", dir);
+    if (timing) {
+        g_timing = fopen(timing, "a");
+    }
+    setenv("PF_CHECK_POLL_MS", "50", 1);
+    g_case_no = 1;
+    run_scripted(1, "running", 1, 10, "est:12", NULL, 0, dec, sizeof dec);
+    bad |= expect_has(dec, "checkfail E-21");
+    g_case_no = 2;
+    run_scripted(2, "running", 1, 10, "est:12", NULL, 0, dec, sizeof dec);
+    bad |= expect_has(dec, "checkfail E-22");
+    g_case_no = 12;
+    run_scripted(12, "running", 1, 10, "est:12", NULL, 0, dec, sizeof dec);
+    bad |= expect_has(dec, "checkfail E-21");
+    g_case_no = 3;
+    run_scripted(3, "running", 2, 40, "left:4", NULL, 0, dec, sizeof dec);
+    bad |= expect_has(dec, "checkfail E-21");
+    g_case_no = 4;
+    run_scripted(4, "running", 2, 46, "left:6", NULL, 0, dec, sizeof dec);
+    bad |= expect_has(dec, "checkfail E-21");
+    g_case_no = 14;
+    run_scripted(14, "running", 2, 46, "left:6", NULL, 0, dec, sizeof dec);
+    bad |= expect_has(dec, "checkfail E-21");
+    g_case_no = 5;
+    run_scripted(5, "running", 2, 20, "left:8", NULL, 0, dec, sizeof dec);
+    bad |= expect_has(dec, "install");
+    if (strcmp(pf_installer_debug_view(), "confirm") != 0) {
+        fprintf(stderr, "case 5 view %s\n", pf_installer_debug_view());
+        bad = 1;
+    }
+    g_case_no = 6;
+    run_scripted(6, "running", 2, 46, "left:6", NULL, 0, dec, sizeof dec);
+    bad |= expect_has(dec, "install");
+    if (!find_label(lv_screen_active(), "About 6 minutes left")
+        || !find_label(lv_screen_active(), "46%")) {
+        fprintf(stderr, "case 6 checking copy missing\n");
+        bad = 1;
+    }
+    g_case_no = 7;
+    run_scripted(7, "running", 1, 4, "est:12", NULL, 0, dec, sizeof dec);
+    bad |= expect_has(dec, "install");
+    if (!find_label(lv_screen_active(), "Usually about 12 minutes")) {
+        fprintf(stderr, "case 7 estimate copy missing\n");
+        bad = 1;
+    }
+    g_case_no = 8;
+    run_scripted(8, "running", 1, 4, "est:12", NULL, 0, dec, sizeof dec);
+    bad |= expect_has(dec, "notnow");
+    g_case_no = 9;
+    run_scripted(9, "running", 2, 46, "left:6", NULL, 1, dec, sizeof dec);
+    bad |= expect_has(dec, "install");
+    if (!find_label(lv_screen_active(), "0%")
+        || !find_label(lv_screen_active(), "Usually about 12 minutes")) {
+        fprintf(stderr, "case 9 did not open Checking at 0\n");
+        bad = 1;
+    }
+    if (g_timing) {
+        fclose(g_timing);
+    }
+    printf("check-cases %s\n", bad ? "fail" : "ok");
+    return bad ? 1 : 0;
+}
+
+static int hint_lines(const char *path)
+{
+    FILE *fp = fopen(path, "r");
+    char line[512];
+    int n = 0;
+    if (!fp) {
+        return 0;
+    }
+    while (fgets(line, sizeof line, fp)) {
+        if (strstr(line, "event=hint")) {
+            n++;
+        }
+    }
+    fclose(fp);
+    return n;
+}
+
+static int run_check_rules(void)
+{
+    char dec[32];
+    char dir[] = "/tmp/pf-cr.XXXXXX";
+    char spool[256];
+    int hints;
+    int bad = 0;
+    if (!mkdtemp(dir)) {
+        perror("mkdtemp");
+        return 1;
+    }
+    snprintf(g_status_path, sizeof g_status_path, "%s/chk.status", dir);
+    snprintf(spool, sizeof spool, "%s/ui.log", dir);
+    setenv("PF_TRACE_SPOOL", spool, 1);
+    setenv("PF_CHECK_POLL_MS", "50", 1);
+    g_case_no = 91;
+    run_scripted(91, "running", 1, 8, "est:12", NULL, 0, dec, sizeof dec);
+    if (strcmp(dec, "held") != 0) {
+        fprintf(stderr, "quiet rule decision %s\n", dec);
+        bad = 1;
+    }
+    g_case_no = 4;
+    run_scripted(4, "running", 2, 46, "left:6", NULL, 0, dec, sizeof dec);
+    if (strstr(dec, "checkfail E-21") == NULL) {
+        fprintf(stderr, "yes reread decision %s\n", dec);
+        bad = 1;
+    }
+    g_case_no = 92;
+    hints = hint_lines(spool);
+    run_scripted(92, "running", 2, 46, "left:6", NULL, 0, dec, sizeof dec);
+    hints = hint_lines(spool) - hints;
+    if (hints != 1) {
+        fprintf(stderr, "hint updates %d want 1\n", hints);
+        bad = 1;
+    }
+    g_case_no = 93;
+    run_scripted(93, "pass", 2, 100, "done", NULL, 0, dec, sizeof dec);
+    if (strcmp(dec, "pass-hint") != 0) {
+        fprintf(stderr, "pass first paint %s\n", dec);
+        bad = 1;
+    }
+    g_case_no = 94;
+    run_scripted(94, "running", 1, 4, "est:12", NULL, 0, dec, sizeof dec);
+    if (strcmp(dec, "running-hint") != 0) {
+        fprintf(stderr, "running first paint %s\n", dec);
+        bad = 1;
+    }
+    pf_installer_draw_progress("extract");
+    if (!find_label(lv_screen_active(), "Copying Wi-Fi and touch files")
+        || !find_label(lv_screen_active(),
+            "Next, it will ask before installing. The frame may restart once by itself; that\u2019s normal. If the power goes off, turn it back on with the card in.")
+        || find_label(lv_screen_active(), pf_copy_check_hint_done) != NULL
+        || label_contains(lv_screen_active(), "Checking your backup")) {
+        fprintf(stderr, "extract screen changed\n");
+        bad = 1;
+    }
+    printf("check-rules %s\n", bad ? "fail" : "ok");
+    return bad ? 1 : 0;
+}
+
+static int run_check_lag(void)
+{
+    char dec[32];
+    char dir[] = "/tmp/pf-lag.XXXXXX";
+    if (!mkdtemp(dir)) {
+        perror("mkdtemp");
+        return 1;
+    }
+    snprintf(g_status_path, sizeof g_status_path, "%s/chk.status", dir);
+    setenv("PF_CHECK_POLL_MS", "50", 1);
+    g_case_no = 90;
+    g_lag_ms = -1;
+    run_scripted(90, "running", 1, 1, "est:12", NULL, 0, dec, sizeof dec);
+    if (g_lag_ms < 0) {
+        fprintf(stderr, "lag did not complete (%s)\n", dec);
+        return 1;
+    }
+    printf("lag_ms %ld\n", g_lag_ms);
+    return 0;
+}
+
+static int run_time_extract(void)
+{
+    struct timespec t0, t1;
+    long sum = 0;
+    int i;
+    /* This entry does not go through setup_disp(), which is what calls lv_init. */
+    lv_init();
+    lv_tick_set_cb(tick_cb);
+    if (ensure(1280, 800) != 0) {
+        fprintf(stderr, "display 1280x800 failed\n");
+        return 1;
+    }
+    draw_extract();
+    for (i = 0; i < 5; i++) {
+        clock_gettime(CLOCK_MONOTONIC, &t0);
+        draw_extract();
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        sum += elapsed_us(&t0, &t1);
+    }
+    printf("extract_paint_us %ld\n", sum / 5);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     char dirbuf[512];
@@ -1506,6 +2207,18 @@ int main(int argc, char **argv)
     size_t i;
     int mode;
 
+    if (argc >= 2 && strcmp(argv[1], "--time-extract") == 0) {
+        return run_time_extract();
+    }
+    if (argc >= 2 && strcmp(argv[1], "--check-cases") == 0) {
+        return run_check_cases();
+    }
+    if (argc >= 2 && strcmp(argv[1], "--check-rules") == 0) {
+        return run_check_rules();
+    }
+    if (argc >= 2 && strcmp(argv[1], "--check-lag") == 0) {
+        return run_check_lag();
+    }
     if (argc >= 2 && strcmp(argv[1], "--confirm-lock-only") == 0) {
         return run_confirm_lock_mode();
     }
@@ -1537,6 +2250,14 @@ int main(int argc, char **argv)
         { "15-done", draw_dn },
         { "16-consent-1-oversize-raw", draw_c1_over_raw },
         { "17-consent-1-oversize-u64", draw_c1_over_u64 },
+        { "18-checking-start", draw_chk_start },
+        { "19-checking-step1", draw_chk_step1 },
+        { "20-checking-mid", draw_chk_mid },
+        { "21-checking-1min", draw_chk_1min },
+        { "22-checking-almost", draw_chk_almost },
+        { "23-checking-done", draw_chk_done },
+        { "24-error-E-21", draw_e21 },
+        { "25-error-E-22", draw_e22 },
     };
 
     g_keep_dir = getenv("PF_INSTALLER_KEEP_SHOTS") != NULL;
@@ -1583,6 +2304,7 @@ int main(int argc, char **argv)
     assert_all("consent-1-long", 1280, 800);
 
     check_copy_strings();
+    check_checking_geom();
     check_consent1_geom();
     check_consent1_style();
     {

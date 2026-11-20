@@ -58,6 +58,8 @@ file /usr/lib/pf1007/installer/lib/mbr-layout.env image/installer/lib/mbr-layout
 file /usr/lib/pf1007/installer/lib/space.sh image/installer/lib/space.sh 644 0 0
 file /usr/lib/pf1007/installer/lib/backup.sh image/installer/lib/backup.sh 644 0 0
 file /usr/lib/pf1007/installer/lib/verify.sh image/installer/lib/verify.sh 644 0 0
+file /usr/lib/pf1007/installer/lib/check.sh image/installer/lib/check.sh 644 0 0
+file /usr/lib/pf1007/installer/lib/check-job.sh image/installer/lib/check-job.sh 644 0 0
 file /usr/lib/pf1007/installer/lib/extract.sh image/installer/lib/extract.sh 644 0 0
 file /usr/lib/pf1007/installer/lib/touch.sh image/installer/lib/touch.sh 644 0 0
 file /usr/lib/pf1007/installer/lib/markers.sh image/installer/lib/markers.sh 644 0 0
