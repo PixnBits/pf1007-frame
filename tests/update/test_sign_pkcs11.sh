@@ -259,18 +259,122 @@ if ! grep -q 'PF_SIGN_PIN' "$T/nopin.err"; then
 fi
 rm -f "$T/nopin.out" "$T/nopin.err"
 
-if env PF_SIGN_PIN="$PIN" \
-    "$SIGN" --pkcs11 'pkcs11:pin-value=nope;type=private' --pub "$T/pub.pem" \
-    --module /dev/null $manifest_args --out "$T/pinuri" >"$T/pinuri.out" 2>"$T/pinuri.err"; then
-    echo "URI pin-value was accepted" >&2
+# Marker-only helper. A refused URI must exit before this file exists.
+cat > "$T/marker-sign" << 'EOF'
+#!/bin/sh
+set -eu
+: > "${PF_SIGN_CHILD_MARKER:?}"
+exit 0
+EOF
+chmod 755 "$T/marker-sign"
+
+uri_fail=0
+expect_pin_uri_refused() {
+    _label=$1
+    _uri=$2
+    rm -f "$T/child-marker"
+    if env PF_SIGN_PIN="$PIN" \
+        PF_SIGN_PKCS11_SIGN_HELPER="$T/marker-sign" \
+        PF_SIGN_CHILD_MARKER="$T/child-marker" \
+        "$SIGN" --pkcs11 "$_uri" --pub "$T/pub.pem" \
+        --module /dev/null $manifest_args --out "$T/pinuri" \
+        >"$T/pinuri.out" 2>"$T/pinuri.err"; then
+        echo "$_label was accepted" >&2
+        uri_fail=1
+    fi
+    if [ -e "$T/child-marker" ]; then
+        echo "$_label started a child" >&2
+        uri_fail=1
+    fi
+    if grep -F -q -- nope "$T/pinuri.err" 2>/dev/null \
+        || grep -F -q -- nope "$T/pinuri.out" 2>/dev/null; then
+        echo "URI secret was echoed" >&2
+        uri_fail=1
+    fi
+    no_pin_leak "$T/pinuri.err"
+    no_pin_leak "$T/pinuri.out"
+    unset _uri _label
+}
+
+# Names, not values. nope is the stand-in secret and must not be echoed.
+expect_pin_uri_refused "literal pin-value" \
+    'pkcs11:pin-value=nope;type=private'
+expect_pin_uri_refused "literal pin-source" \
+    'pkcs11:pin-source=nope;type=private'
+expect_pin_uri_refused "query pin-source" \
+    'pkcs11:type=private?pin-source=nope'
+expect_pin_uri_refused "encoded pin-value hyphen" \
+    'pkcs11:pin%2Dvalue=nope;type=private'
+expect_pin_uri_refused "encoded pin-value hyphen lower" \
+    'pkcs11:pin%2dvalue=nope;type=private'
+expect_pin_uri_refused "encoded pin-source lead" \
+    'pkcs11:%70in-source=nope;type=private'
+expect_pin_uri_refused "encoded pin-value lead" \
+    'pkcs11:%70in-value=nope'
+expect_pin_uri_refused "mixed PIN-VALUE" \
+    'pkcs11:PIN-VALUE=nope;type=private'
+expect_pin_uri_refused "mixed Pin-Source" \
+    'pkcs11:Pin-Source=nope;type=private'
+expect_pin_uri_refused "encoded mixed PIN-VALUE" \
+    'pkcs11:%50in-%56ALUE=nope;type=private'
+expect_pin_uri_refused "encoded mixed Pin-Source" \
+    'pkcs11:Pin-%53ource=nope'
+expect_pin_uri_refused "query encoded pin-value" \
+    'pkcs11:object=mock;type=private?pin%2Dvalue=nope'
+expect_pin_uri_refused "fully encoded pin-source" \
+    'pkcs11:%70%69%6E-%73%6F%75%72%63%65=nope'
+expect_pin_uri_refused "trailing percent" \
+    'pkcs11:token%=nope'
+expect_pin_uri_refused "truncated percent" \
+    'pkcs11:id%2=nope'
+expect_pin_uri_refused "non-hex percent" \
+    'pkcs11:%ZZ=nope'
+expect_pin_uri_refused "non-hex percent digit" \
+    'pkcs11:zz%2G=nope'
+expect_pin_uri_refused "percent-encoded NUL truncates the name" \
+    'pkcs11:pin-value%00extra=nope'
+if [ "$uri_fail" -ne 0 ]; then
+    echo "PKCS#11 URI guard failed" >&2
     exit 1
 fi
-if grep -q 'nope' "$T/pinuri.err" || grep -q 'nope' "$T/pinuri.out"; then
-    echo "URI containing pin-value was echoed" >&2
+
+# A value that only spells those names is not itself an attribute name.
+# A broken percent sequence in a value is not a name either.
+expect_pin_uri_allowed() {
+    _label=$1
+    _uri=$2
+    rm -f "$T/child-marker"
+    env PF_SIGN_PIN="$PIN" \
+        PF_SIGN_PKCS11_SIGN_HELPER="$T/marker-sign" \
+        PF_SIGN_CHILD_MARKER="$T/child-marker" \
+        "$SIGN" --pkcs11 "$_uri" --pub "$T/pub.pem" \
+        --module /dev/null $manifest_args --out "$T/pinok" \
+        >"$T/pinok.out" 2>"$T/pinok.err" || true
+    if [ ! -e "$T/child-marker" ]; then
+        echo "$_label did not start a child" >&2
+        uri_fail=1
+    fi
+    if grep -F -q -- nope "$T/pinok.err" 2>/dev/null \
+        || grep -F -q -- nope "$T/pinok.out" 2>/dev/null; then
+        echo "URI secret was echoed" >&2
+        uri_fail=1
+    fi
+    no_pin_leak "$T/pinok.err"
+    no_pin_leak "$T/pinok.out"
+    rm -f "$T/child-marker"
+    unset _uri _label
+}
+expect_pin_uri_allowed "value contains pin-value" \
+    'pkcs11:object=pin-value;type=private'
+expect_pin_uri_allowed "value contains pin-source" \
+    'pkcs11:object=pin-source;type=private?vendor=pin-value'
+expect_pin_uri_allowed "malformed percent in value" \
+    'pkcs11:object=%;type=private'
+if [ "$uri_fail" -ne 0 ]; then
+    echo "PKCS#11 URI guard failed" >&2
     exit 1
 fi
-no_pin_leak "$T/pinuri.err"
-no_pin_leak "$T/pinuri.out"
+echo "test_sign_pkcs11: uri guard ok"
 
 if env PF_SIGN_PIN="$PIN" \
     "$SIGN" --pkcs11 'pkcs11:object=mock;type=private' --pub "$T/pub.pem" \
@@ -335,6 +439,25 @@ if [ "$pin_in_env" -eq 1 ]; then
     exit 1
 fi
 printf 'absent\n' > "$marker"
+# argv and /proc/self/cmdline must not carry the PIN. Do not print it.
+if [ -n "${PF_PIN_CHECK_FILE:-}" ] && [ -r "$PF_PIN_CHECK_FILE" ]; then
+    pin_check=$(tr -d '\n' < "$PF_PIN_CHECK_FILE")
+    if [ -n "$pin_check" ]; then
+        for _arg in "$@"; do
+            case "$_arg" in
+                *"$pin_check"*)
+                    echo "PIN appeared on helper argv" >&2
+                    exit 1
+                    ;;
+            esac
+        done
+        if tr '\0' '\n' < /proc/self/cmdline | grep -F -q -- "$pin_check"; then
+            echo "PIN appeared on helper cmdline" >&2
+            exit 1
+        fi
+    fi
+    unset pin_check
+fi
 for d in "$rt"/pf-sign.*; do
     [ -d "$d" ] || continue
     base=${d##*/}
@@ -365,11 +488,15 @@ exec "$PF_PROBE_RAW" "$@"
 EOF
 chmod 755 "$T/probe-sign"
 
+printf '%s\n' "$PIN" > "$T/pin-check"
+chmod 600 "$T/pin-check"
 if ! env PF_SIGN_PIN="$PIN" PF_SIGN_PKCS11_SIGN_HELPER="$T/probe-sign" \
     PF_PROBE_RAW="$T/raw-sign" \
     PF_PIN_ENV_MARKER="$T/pin-env-marker" \
+    PF_PIN_CHECK_FILE="$T/pin-check" \
     "$SIGN" --pkcs11 'pkcs11:object=mock;type=private' --pub "$T/pub.pem" \
     --module /dev/null $manifest_args --out "$T/mock" >"$T/mock.out" 2>"$T/mock.err"; then
+    rm -f "$T/pin-check"
     pin_env=
     if [ -f "$T/pin-env-marker" ]; then
         pin_env=$(tr -d '[:space:]' < "$T/pin-env-marker")
@@ -397,6 +524,7 @@ case "$pin_env" in
         exit 1
         ;;
 esac
+rm -f "$T/pin-check"
 no_pin_leak "$T/mock.err"
 no_pin_leak "$T/mock.out"
 assert_low_s_der "$T/mock/update-manifest.a.sig"

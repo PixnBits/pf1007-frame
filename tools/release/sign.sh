@@ -431,6 +431,110 @@ pf_sign_pkcs11_sweep() {
     done
 }
 
+# Decode one attribute name into $_pf_decoded. Letters that cannot spell
+# pin-value or pin-source become '.'. A %00 ends the name the way a C
+# string does. Malformed % returns 1. No child process.
+pf_sign_pkcs11_decode_name() {
+    _src=$1
+    _pf_decoded=
+    while [ -n "$_src" ]; do
+        _c=${_src%"${_src#?}"}
+        _src=${_src#?}
+        if [ "$_c" = "%" ]; then
+            _h1=${_src%"${_src#?}"}
+            if [ -z "$_h1" ]; then
+                return 1
+            fi
+            _src=${_src#?}
+            _h2=${_src%"${_src#?}"}
+            if [ -z "$_h2" ]; then
+                return 1
+            fi
+            _src=${_src#?}
+            case "$_h1$_h2" in
+                00)
+                    return 0
+                    ;;
+                41|61) _pf_decoded="${_pf_decoded}a" ;;
+                43|63) _pf_decoded="${_pf_decoded}c" ;;
+                45|65) _pf_decoded="${_pf_decoded}e" ;;
+                49|69) _pf_decoded="${_pf_decoded}i" ;;
+                4[cC]|6[cC]) _pf_decoded="${_pf_decoded}l" ;;
+                4[eE]|6[eE]) _pf_decoded="${_pf_decoded}n" ;;
+                4[fF]|6[fF]) _pf_decoded="${_pf_decoded}o" ;;
+                50|70) _pf_decoded="${_pf_decoded}p" ;;
+                52|72) _pf_decoded="${_pf_decoded}r" ;;
+                53|73) _pf_decoded="${_pf_decoded}s" ;;
+                55|75) _pf_decoded="${_pf_decoded}u" ;;
+                56|76) _pf_decoded="${_pf_decoded}v" ;;
+                2[dD]) _pf_decoded="${_pf_decoded}-" ;;
+                *)
+                    case "$_h1" in
+                        [0-9A-Fa-f]) ;;
+                        *) return 1 ;;
+                    esac
+                    case "$_h2" in
+                        [0-9A-Fa-f]) ;;
+                        *) return 1 ;;
+                    esac
+                    _pf_decoded="${_pf_decoded}."
+                    ;;
+            esac
+        else
+            case "$_c" in
+                A|a) _pf_decoded="${_pf_decoded}a" ;;
+                C|c) _pf_decoded="${_pf_decoded}c" ;;
+                E|e) _pf_decoded="${_pf_decoded}e" ;;
+                I|i) _pf_decoded="${_pf_decoded}i" ;;
+                L|l) _pf_decoded="${_pf_decoded}l" ;;
+                N|n) _pf_decoded="${_pf_decoded}n" ;;
+                O|o) _pf_decoded="${_pf_decoded}o" ;;
+                P|p) _pf_decoded="${_pf_decoded}p" ;;
+                R|r) _pf_decoded="${_pf_decoded}r" ;;
+                S|s) _pf_decoded="${_pf_decoded}s" ;;
+                U|u) _pf_decoded="${_pf_decoded}u" ;;
+                V|v) _pf_decoded="${_pf_decoded}v" ;;
+                -) _pf_decoded="${_pf_decoded}-" ;;
+                *) _pf_decoded="${_pf_decoded}." ;;
+            esac
+        fi
+    done
+    return 0
+}
+
+# Path and query attribute names only. Values are not decoded, so a value
+# that merely contains these letters is not a PIN attribute.
+pf_sign_pkcs11_refuse_pin_attrs() {
+    _body=$1
+    case "$_body" in
+        [pP][kK][cC][sS]11:*)
+            _body=${_body#???????}
+            ;;
+    esac
+    _rest=$_body
+    while [ -n "$_rest" ]; do
+        _attr=${_rest%%[;&?]*}
+        if [ "$_attr" = "$_rest" ]; then
+            _rest=
+        else
+            _rest=${_rest#"$_attr"}
+            _rest=${_rest#?}
+        fi
+        _name=${_attr%%=*}
+        if ! pf_sign_pkcs11_decode_name "$_name"; then
+            echo "refusing a PKCS#11 URI with malformed percent-encoding" >&2
+            exit 1
+        fi
+        case "$_pf_decoded" in
+            pin-value|pin-source)
+                echo "refusing a PKCS#11 URI that contains pin-value or pin-source" >&2
+                exit 1
+                ;;
+        esac
+    done
+    unset _body _rest _attr _name _pf_decoded _src _c _h1 _h2
+}
+
 pf_sign_pkcs11_prepare() {
     if [ -z "${PF_SIGN_PIN:-}" ]; then
         echo "PF_SIGN_PIN is required for --pkcs11" >&2
@@ -450,13 +554,7 @@ pf_sign_pkcs11_prepare() {
             exit 1
             ;;
     esac
-    _uri_fold=$(printf '%s' "$pkcs11" | tr '[:upper:]' '[:lower:]')
-    case "$_uri_fold" in
-        *pin-value*)
-            echo "refusing a PKCS#11 URI that contains pin-value" >&2
-            exit 1
-            ;;
-    esac
+    pf_sign_pkcs11_refuse_pin_attrs "$pkcs11"
     if [ -z "$module" ]; then
         if [ -n "${PF_SIGN_PKCS11_MODULE:-}" ]; then
             module=$PF_SIGN_PKCS11_MODULE
