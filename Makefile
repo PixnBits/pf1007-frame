@@ -215,6 +215,7 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/update/test_boot_emmc.sh
 	./tests/update/test_static_no_blockwrite.sh
 	./tests/update/test_sign_sh.sh
+	./tests/update/test_sign_pkcs11.sh
 	./tests/update/test_apply_prod_flags.sh
 	DESIGN_DIR="$(DESIGN_DIR)" ./out/bin/pf1007-screens --match
 	./out/bin/pf1007-installer-screens
