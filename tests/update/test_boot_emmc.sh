@@ -11,7 +11,7 @@ fi
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
 SCRIPT=$ROOT/image/boot/boot-emmc.cmd
 SD=$ROOT/image/boot/boot.cmd
-WANT_SD=6721bcaded911a2fbd71dd2e138be60e87765c52ddb0f0b719b17befb47d01a6
+WANT_SD=4331255f907e3b03edcb766216b13676c4139aa4da9e6ce4618fb080c9dfd9a1
 got_sd=$(sha256sum "$SD" | awk '{print $1}')
 
 BASE='loglevel=4 rdinit=/init clk_ignore_unused pd_ignore_unused regulator_ignore_unused panic=5 pf_bl0=1 pf_stay pf_standalone'
@@ -133,9 +133,16 @@ mmc() {
     fi
     case "$1" in
         dev)
+            if [ "${PF_MMC_DEV_FAIL:-}" = 1 ]; then
+                return 1
+            fi
             return 0
             ;;
         write)
+            # Fail before any copy so the boot0 node stays unchanged.
+            if [ "${PF_MMC_WRITE_FAIL:-}" = 1 ]; then
+                return 1
+            fi
             _ma=$2
             _mb=$4
             if [ -z "${PF_BOOT0_NODE:-}" ] || [ -z "${PF_RAM:-}" ]; then
@@ -147,12 +154,14 @@ mmc() {
                 return 1
             fi
             _mblocks=$(printf '%d' "0x$_mb") || return 1
-            _mbytes=$((_mblocks * 512))
-            dd if="$_msrc" of="$PF_RAM/boot0-write.bin" bs=1 count="$_mbytes" status=none
-            sh "$ROOT/tests/emmc/boot0-sim.sh" "$PF_RAM/boot0-write.bin"
+            dd if="$_msrc" of="$PF_RAM/boot0-write.bin" bs=512 count="$_mblocks" status=none
+            sh "$ROOT/tests/emmc/boot0-sim.sh" "$PF_RAM/boot0-write.bin" || return 1
             return 0
             ;;
         read)
+            if [ "${PF_MMC_READ_FAIL:-}" = 1 ]; then
+                return 1
+            fi
             _ma=$2
             _mb=$4
             if [ -z "${PF_BOOT0_NODE:-}" ] || [ -z "${PF_RAM:-}" ]; then
@@ -162,11 +171,10 @@ mmc() {
             mkdir -p "$PF_RAM"
             _mdst=$PF_RAM/$_ma
             _mblocks=$(printf '%d' "0x$_mb") || return 1
-            _mbytes=$((_mblocks * 512))
             if [ -n "${PF_BOOT0_SIM_READBACK:-}" ] && [ -f "$PF_BOOT0_SIM_READBACK" ]; then
-                dd if="$PF_BOOT0_SIM_READBACK" of="$_mdst" bs=1 count="$_mbytes" status=none
+                dd if="$PF_BOOT0_SIM_READBACK" of="$_mdst" bs=512 count="$_mblocks" status=none
             else
-                dd if="$PF_BOOT0_NODE" of="$_mdst" bs=1 count="$_mbytes" status=none
+                dd if="$PF_BOOT0_NODE" of="$_mdst" bs=512 count="$_mblocks" status=none
                 if [ "${PF_BOOT0_SIM_MISMATCH:-}" = 1 ]; then
                     _flip=$(dd if="$_mdst" bs=1 count=1 status=none)
                     if [ "$_flip" = X ]; then
@@ -260,9 +268,15 @@ boot_once() {
 boot_sd_once() {
     reset_logs
     set +u
+    # U-Boot runs the next command when a bare mmc fails. errexit would abort
+    # the script and hide a write that follows a failed mmc dev.
+    set +e
     # shellcheck disable=SC1090
     . "$SD"
+    _boot_rc=$?
+    set -e
     set -u
+    return $_boot_rc
 }
 
 prepare_sd_tree() {
@@ -284,6 +298,132 @@ mmc_wrote() {
         return 0
     fi
     return 1
+}
+
+# Print nothing and return 0 when the one-shot cap fits between the buffers.
+# On failure print the reason. Cap is the largest accepted filesize (DIV-1).
+# 0x42000000, 0x43000000, and 0x44000000 are 0x1000000 bytes (16 MiB) apart.
+boot0_cap_fits_buffers() {
+    _geom=$(awk '
+        function grab(    i, f) {
+            for (i = 1; i <= NF; i++) {
+                f = $i
+                gsub(/[^0-9A-Fa-fxX]/, "", f)
+                if (f ~ /^0[xX][0-9A-Fa-f]+$/) {
+                    return f
+                }
+            }
+            return ""
+        }
+        {
+            if ($0 ~ /setexpr[[:space:]]+pf_emmc_boot0_over/) {
+                if (match($0, /\/[[:space:]]*[0-9A-Fa-f]+/)) {
+                    div = substr($0, RSTART, RLENGTH)
+                    gsub(/[^0-9A-Fa-f]/, "", div)
+                }
+            }
+            if ($0 ~ /mmc[[:space:]]+write[[:space:]]/) {
+                write_addr = grab()
+            }
+            if ($0 ~ /mmc[[:space:]]+read[[:space:]]/) {
+                read_addr = grab()
+            }
+            if ($0 ~ /\/install\/boot0\.bin/) {
+                nload = nload + 1
+                loads[nload] = grab()
+            }
+        }
+        END {
+            if (nload < 2 || write_addr == "" || read_addr == "" || loads[2] == "" || div == "") {
+                printf "%s\n", "PARSE"
+                exit 0
+            }
+            printf "%s %s %s %s\n", write_addr, read_addr, loads[2], div
+        }
+    ' "$SD")
+    if [ "$_geom" = PARSE ] || [ -z "$_geom" ]; then
+        printf '%s\n' "boot0 buffer cap parse failed"
+        return 1
+    fi
+    _w=${_geom%% *}
+    _rest=${_geom#* }
+    _r=${_rest%% *}
+    _rest=${_rest#* }
+    _s=${_rest%% *}
+    _div=${_rest#* }
+    _max=$((0x$_div - 1))
+    _sp1=$((_w - _r))
+    if [ "$_sp1" -lt 0 ]; then
+        _sp1=$((0 - _sp1))
+    fi
+    _sp2=$((_w - _s))
+    if [ "$_sp2" -lt 0 ]; then
+        _sp2=$((0 - _sp2))
+    fi
+    _sp3=$((_r - _s))
+    if [ "$_sp3" -lt 0 ]; then
+        _sp3=$((0 - _sp3))
+    fi
+    _min=$_sp1
+    if [ "$_sp2" -lt "$_min" ]; then
+        _min=$_sp2
+    fi
+    if [ "$_sp3" -lt "$_min" ]; then
+        _min=$_sp3
+    fi
+    if [ "$_min" -le 0 ] || [ "$_max" -gt "$_min" ]; then
+        printf '%s\n' "cap $_max spacing $_min write $_w read $_r load $_s div $_div"
+        return 1
+    fi
+    return 0
+}
+
+prepare_sd_boot0() {
+    _case=$1
+    PF_TREE=$WORK/sd-$_case
+    PF_ENV_DISK=$WORK/sd-$_case-disk
+    PF_LOAD_LOG=$WORK/sd-$_case.load
+    PF_ENV_SAVES=$WORK/sd-$_case.saves
+    PF_BOOTARGS=$WORK/sd-$_case.args
+    PF_BOOT_LOG=$WORK/sd-$_case.boot
+    PF_RAM=$WORK/sd-$_case-ram
+    PF_MMC_LOG=$WORK/sd-$_case.mmc
+    PF_GPIO_LOG=$WORK/sd-$_case.gpio
+    PF_BOOT0_NODE=$WORK/sd-$_case-boot0
+    PF_EMMC_BOOT0_SIM=$ROOT/tests/emmc/boot0-sim.sh
+    unset PF_BOOT0_SIM_MISMATCH PF_BOOT0_SIM_READBACK
+    unset PF_MMC_DEV_FAIL PF_MMC_WRITE_FAIL PF_MMC_READ_FAIL
+    export PF_TREE PF_ENV_DISK PF_LOAD_LOG PF_ENV_SAVES PF_BOOTARGS PF_BOOT_LOG
+    export PF_RAM PF_MMC_LOG PF_GPIO_LOG PF_BOOT0_NODE PF_EMMC_BOOT0_SIM
+    mkdir -p "$PF_ENV_DISK" "$PF_RAM"
+    dd if=/dev/zero of="$PF_BOOT0_NODE" bs=1024 count=4 status=none
+    prepare_sd_tree "$PF_TREE"
+    unset pf_emmc_boot0_blocks pf_emmc_boot0_mod pf_emmc_boot0_expect
+    unset pf_emmc_boot0_over filesize
+    pf_emmc_boot0=1
+    export pf_emmc_boot0
+}
+
+sd_boot_continued() {
+    [ -f "$PF_BOOT_LOG" ] || return 1
+    [ "$(cat "$PF_BOOT_LOG")" = "0x42000000 0x43300000 0x43000000" ] || return 1
+    [ -f "$PF_GPIO_LOG" ] || return 1
+    grep -q 'set PH0' "$PF_GPIO_LOG" || return 1
+    grep -q '0x42000000 /zImage' "$PF_LOAD_LOG" || return 1
+}
+
+boot0_flag_stays() {
+    [ "${pf_emmc_boot0:-}" = 1 ] || return 1
+    [ "$(saves)" = 0 ] || return 1
+    [ ! -f "$PF_ENV_DISK/pf_emmc_boot0" ] || return 1
+}
+
+boot0_load_count() {
+    if [ ! -f "$PF_LOAD_LOG" ]; then
+        echo 0
+        return 0
+    fi
+    grep -c '/install/boot0.bin' "$PF_LOAD_LOG" || true
 }
 
 export devtype=mmc devnum=0 distro_bootpart=1
@@ -318,8 +458,13 @@ fi
 if ! grep -q 'setexpr pf_emmc_boot0_mod ${filesize} % 200' "$SD"; then
     say "boot.cmd alignment is not hex setexpr % 200"
 fi
-if ! grep -q 'setexpr pf_emmc_boot0_over ${filesize} / 200001' "$SD"; then
-    say "boot.cmd 2MiB cap is not hex setexpr / 200001"
+if ! grep -q 'setexpr pf_emmc_boot0_over ${filesize} / 100001' "$SD"; then
+    say "boot.cmd 1MiB cap is not hex setexpr / 100001"
+fi
+# Max accepted size is DIV-1: filesize / DIV is 0 only while filesize < DIV.
+# That size must fit in the gap between the write, read, and second-load buffers.
+if ! _cap_why=$(boot0_cap_fits_buffers); then
+    say "boot0 size cap overlaps one-shot buffers" "$_cap_why"
 fi
 if grep -q 2097152 "$SD"; then
     say "boot.cmd still uses decimal 2097152"
@@ -360,8 +505,8 @@ esac
 if [ ! -f "$fa" ] || [ ! -f "$fb" ]; then
     exit 1
 fi
-ha=$(dd if="$fa" bs=1 count="$n" status=none | sha256sum | awk '{print $1}')
-hb=$(dd if="$fb" bs=1 count="$n" status=none | sha256sum | awk '{print $1}')
+ha=$(head -c "$n" "$fa" | sha256sum | awk '{print $1}')
+hb=$(head -c "$n" "$fb" | sha256sum | awk '{print $1}')
 [ "$ha" = "$hb" ]
 EOF
 chmod 755 "$WORK/bin/cmp.b"
@@ -587,6 +732,18 @@ export PATH
     if sh "$ROOT/tests/emmc/boot0-sim.sh" "$src" 2>/dev/null; then
         exit 1
     fi
+    unset PF_BOOT0_SIM_READBACK
+    PF_BOOT0_NODE=$dest
+    export PF_BOOT0_NODE
+    _before=$(sha256sum "$dest" | awk '{print $1}')
+    PF_MMC_WRITE_FAIL=1
+    export PF_MMC_WRITE_FAIL
+    if sh "$ROOT/tests/emmc/boot0-sim.sh" "$src" 2>/dev/null; then
+        exit 1
+    fi
+    _after=$(sha256sum "$dest" | awk '{print $1}')
+    [ "$_before" = "$_after" ] || exit 1
+    unset PF_MMC_WRITE_FAIL
 ) || say "boot0-sim refuse"
 
 # boot.cmd one-shot: load failure. No mmc write. Flag stays 1. SD boot continues.
@@ -749,19 +906,154 @@ export PATH
     if mmc_wrote; then
         exit 1
     fi
-    write_boot0_bytes 2097664
-    unset pf_emmc_boot0_blocks pf_emmc_boot0_mod pf_emmc_boot0_expect filesize
-    unset pf_emmc_boot0_over
-    pf_emmc_boot0=1
-    export pf_emmc_boot0
-    boot_sd_once
-    [ "${pf_emmc_boot0:-}" = 1 ] || exit 1
-    [ "$(saves)" = 0 ] || exit 1
+    [ -f "$PF_BOOT_LOG" ] || exit 1
+) || say "boot0 insane size"
+
+# Failed mmc dev must not be followed by mmc write. Flag stays. SD boot continues.
+(
+    set +u
+    prepare_sd_boot0 devfail
+    printf 'B' | dd of="$PF_TREE/install/boot0.bin" bs=512 conv=sync status=none
+    _node=$(sha256sum "$PF_BOOT0_NODE" | awk '{print $1}')
+    PF_MMC_DEV_FAIL=1
+    export PF_MMC_DEV_FAIL
+    boot_sd_once || {
+        echo "sd boot script aborted after failed mmc dev" >&2
+        exit 1
+    }
+    if [ "$(cat "$PF_MMC_LOG")" != "dev 1 1" ]; then
+        echo "failed mmc dev was followed by another mmc command" >&2
+        cat "$PF_MMC_LOG" >&2
+        exit 1
+    fi
+    if mmc_wrote; then
+        echo "failed mmc dev was followed by mmc write" >&2
+        exit 1
+    fi
+    boot0_flag_stays || exit 1
+    sd_boot_continued || exit 1
+    [ "$(boot0_load_count)" = 1 ] || exit 1
+    if grep -q '0x44000000 /install/boot0.bin' "$PF_LOAD_LOG"; then
+        echo "failed mmc dev still loaded the compare buffer" >&2
+        exit 1
+    fi
+    [ "$(sha256sum "$PF_BOOT0_NODE" | awk '{print $1}')" = "$_node" ] || exit 1
+) || say "boot0 mmc dev failure"
+
+# Failed mmc write: dev succeeded, write was attempted, no read, node unchanged.
+(
+    set +u
+    prepare_sd_boot0 writefail
+    printf 'B' | dd of="$PF_TREE/install/boot0.bin" bs=512 conv=sync status=none
+    _node=$(sha256sum "$PF_BOOT0_NODE" | awk '{print $1}')
+    PF_MMC_WRITE_FAIL=1
+    export PF_MMC_WRITE_FAIL
+    boot_sd_once || {
+        echo "sd boot script aborted after failed mmc write" >&2
+        exit 1
+    }
+    if [ "$(cat "$PF_MMC_LOG")" != "dev 1 1
+write 0x42000000 0 1" ]; then
+        echo "mmc write failure log was not dev-then-write" >&2
+        cat "$PF_MMC_LOG" >&2
+        exit 1
+    fi
+    if grep -q 'read' "$PF_MMC_LOG"; then
+        echo "failed mmc write was followed by mmc read" >&2
+        exit 1
+    fi
+    boot0_flag_stays || exit 1
+    sd_boot_continued || exit 1
+    [ "$(boot0_load_count)" = 1 ] || exit 1
+    if grep -q '0x44000000 /install/boot0.bin' "$PF_LOAD_LOG"; then
+        echo "failed mmc write still loaded the compare buffer" >&2
+        exit 1
+    fi
+    [ "$(sha256sum "$PF_BOOT0_NODE" | awk '{print $1}')" = "$_node" ] || exit 1
+) || say "boot0 mmc write failure"
+
+# Failed mmc read: write happened, no compare load, flag stays, SD boot continues.
+(
+    set +u
+    prepare_sd_boot0 readfail
+    printf 'B' | dd of="$PF_TREE/install/boot0.bin" bs=512 conv=sync status=none
+    _node=$(sha256sum "$PF_BOOT0_NODE" | awk '{print $1}')
+    PF_MMC_READ_FAIL=1
+    export PF_MMC_READ_FAIL
+    boot_sd_once || exit 1
+    boot0_flag_stays || exit 1
+    sd_boot_continued || exit 1
+    if [ "$(boot0_load_count)" != 1 ]; then
+        echo "failed mmc read continued to the compare load" >&2
+        cat "$PF_LOAD_LOG" >&2
+        exit 1
+    fi
+    if grep -q '0x44000000 /install/boot0.bin' "$PF_LOAD_LOG"; then
+        echo "failed mmc read still loaded the compare buffer" >&2
+        exit 1
+    fi
+    if [ "$(cat "$PF_MMC_LOG")" != "dev 1 1
+write 0x42000000 0 1
+read 0x43000000 0 1" ]; then
+        echo "mmc read failure log was not dev-write-read" >&2
+        cat "$PF_MMC_LOG" >&2
+        exit 1
+    fi
+    [ "$(sha256sum "$PF_BOOT0_NODE" | awk '{print $1}')" != "$_node" ] || exit 1
+    _b0=$(dd if="$PF_BOOT0_NODE" bs=1 count=1 status=none)
+    [ "$_b0" = B ] || exit 1
+) || say "boot0 mmc read failure"
+
+# Exactly 1 MiB is accepted and clears the flag. 1 MiB + 512 is the next case.
+(
+    set +u
+    prepare_sd_boot0 onemib
+    dd if=/dev/zero of="$PF_TREE/install/boot0.bin" bs=512 count=2048 status=none
+    boot_sd_once || exit 1
+    eval "_set=\${pf_emmc_boot0+x}"
+    [ "$_set" != x ] || exit 1
+    [ "$(saves)" = 1 ] || exit 1
+    [ ! -f "$PF_ENV_DISK/pf_emmc_boot0" ] || exit 1
+    sd_boot_continued || exit 1
+    [ "$(boot0_load_count)" = 2 ] || exit 1
+    if [ "$(cat "$PF_MMC_LOG")" != "dev 1 1
+write 0x42000000 0 800
+read 0x43000000 0 800" ]; then
+        echo "1MiB mmc log mismatch" >&2
+        cat "$PF_MMC_LOG" >&2
+        exit 1
+    fi
+    cmp -s "$PF_TREE/install/boot0.bin" "$PF_BOOT0_NODE" || exit 1
+    import_disk
+    eval "_set=\${pf_emmc_boot0+x}"
+    [ "$_set" != x ] || exit 1
+    boot_sd_once || exit 1
     if mmc_wrote; then
         exit 1
     fi
-    [ -f "$PF_BOOT_LOG" ] || exit 1
-) || say "boot0 insane size"
+    sd_boot_continued || exit 1
+) || say "boot0 exact 1MiB"
+
+# 1 MiB + 512 must be rejected before any mmc write. Replaces the 2 MiB + 512 case.
+(
+    set +u
+    prepare_sd_boot0 justover
+    dd if=/dev/zero of="$PF_TREE/install/boot0.bin" bs=512 count=2049 status=none
+    _node=$(sha256sum "$PF_BOOT0_NODE" | awk '{print $1}')
+    boot_sd_once || {
+        echo "sd boot script aborted on 1MiB+512 boot0" >&2
+        exit 1
+    }
+    if mmc_wrote; then
+        echo "1MiB+512 boot0 was written" >&2
+        cat "$PF_MMC_LOG" >&2
+        exit 1
+    fi
+    boot0_flag_stays || exit 1
+    sd_boot_continued || exit 1
+    [ "$(boot0_load_count)" = 1 ] || exit 1
+    [ "$(sha256sum "$PF_BOOT0_NODE" | awk '{print $1}')" = "$_node" ] || exit 1
+) || say "boot0 just over 1MiB"
 
 if [ "$got_sd" != "$WANT_SD" ]; then
     say "image/boot/boot.cmd changed ($got_sd)"

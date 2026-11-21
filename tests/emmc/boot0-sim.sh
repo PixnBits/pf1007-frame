@@ -23,6 +23,11 @@ if [ -L "$src" ] || [ ! -f "$src" ]; then
     printf '%s\n' "boot0-sim: bad image" >&2
     exit 1
 fi
+# Simulated mmc write failure: leave the node untouched. Default copy is unchanged.
+if [ "${PF_MMC_WRITE_FAIL:-}" = 1 ]; then
+    printf '%s\n' "boot0-sim: write failed" >&2
+    exit 1
+fi
 if [ -n "${PF_EMMC_BOOT0_SIM_MARK:-}" ]; then
     : > "$PF_EMMC_BOOT0_SIM_MARK"
 fi
