@@ -101,6 +101,7 @@ populate_once() {
         > "$_po_gen/initramfs/pf1007-build"
     for _po_f in zImage sun8i-a33-pf1007-blindAM.dtb \
         sun8i-a33-pf1007-installer-ro.dtb \
+        sun8i-a33-pf1007-emmc.dtb \
         u-boot-sunxi-with-spl.bin fel-sdboot.sunxi; do
         printf 'bin-%s\n' "$_po_f" > "$_po_gen/$_po_f"
     done
@@ -203,6 +204,7 @@ want_mode "$snap/p1/pfboot/fel-sdboot.sunxi" 644
 want_mode "$snap/p1/pfboot/u-boot-sunxi-with-spl.bin" 644
 want_mode "$snap/p1/sun8i-a33-pf1007-blindAM.dtb" 644
 want_mode "$snap/p1/sun8i-a33-pf1007-installer-ro.dtb" 644
+want_mode "$snap/p1/sun8i-a33-pf1007-emmc.dtb" 644
 want_mode "$snap/p1/uInitrd" 644
 want_mode "$snap/p2" 755
 want_mode "$snap/p2/config" 755

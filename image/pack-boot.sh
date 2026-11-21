@@ -33,6 +33,7 @@ BIN=$ROOT/out/image
 OUT=$PF_GEN_OUT
 for f in zImage sun8i-a33-pf1007-blindAM.dtb \
     sun8i-a33-pf1007-installer-ro.dtb \
+    sun8i-a33-pf1007-emmc.dtb \
     u-boot-sunxi-with-spl.bin fel-sdboot.sunxi; do
     if [ ! -f "$BIN/$f" ]; then
         echo "missing $BIN/$f" >&2
@@ -82,6 +83,8 @@ cp -f "$BIN/sun8i-a33-pf1007-blindAM.dtb" "$OUT/p1/sun8i-a33-pf1007-blindAM.dtb"
 pf_populate_chmod 0644 "$OUT/p1/sun8i-a33-pf1007-blindAM.dtb"
 cp -f "$BIN/sun8i-a33-pf1007-installer-ro.dtb" "$OUT/p1/sun8i-a33-pf1007-installer-ro.dtb"
 pf_populate_chmod 0644 "$OUT/p1/sun8i-a33-pf1007-installer-ro.dtb"
+cp -f "$BIN/sun8i-a33-pf1007-emmc.dtb" "$OUT/p1/sun8i-a33-pf1007-emmc.dtb"
+pf_populate_chmod 0644 "$OUT/p1/sun8i-a33-pf1007-emmc.dtb"
 mkdir -p "$OUT/p1/firstboot"
 pf_populate_chmod 0755 "$OUT/p1/firstboot"
 printf '1\n' > "$OUT/p1/firstboot/.present"

@@ -26,6 +26,8 @@ eMMC p1 is ext4, label `PFBOOT`, type `0x83`, start sector 32768 (16 MiB),
 - shared `boot.scr`, `VERSION`, and `firmware/`
 - `uInitrd.prev` at the p1 root
 
+The SD image stages `sun8i-a33-pf1007-emmc.dtb` on card `p1` for that payload.
+
 `firmware/` is copied from the SD card's `p1/firmware/` and the hash is
 checked. The update path does not write `firmware/`. `boot.scr` is shared
 and changes only through the recovery card.

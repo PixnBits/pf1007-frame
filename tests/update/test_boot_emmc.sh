@@ -11,12 +11,8 @@ fi
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
 SCRIPT=$ROOT/image/boot/boot-emmc.cmd
 SD=$ROOT/image/boot/boot.cmd
-WANT_SD=4c9886256cece3c25a851e8dd3dc7f7d93a4c75e1ee08c1d274d11a6c4c48a3f
+WANT_SD=6721bcaded911a2fbd71dd2e138be60e87765c52ddb0f0b719b17befb47d01a6
 got_sd=$(sha256sum "$SD" | awk '{print $1}')
-if [ "$got_sd" != "$WANT_SD" ]; then
-    echo "image/boot/boot.cmd changed ($got_sd)" >&2
-    exit 1
-fi
 
 BASE='loglevel=4 rdinit=/init clk_ignore_unused pd_ignore_unused regulator_ignore_unused panic=5 pf_bl0=1 pf_stay pf_standalone'
 fail=0
@@ -56,14 +52,20 @@ setenv() {
 
 setexpr() {
     _se_name=$1
-    _se_a=$2
+    _se_a=${2:-0}
     _se_op=$3
-    _se_b=$4
+    _se_b=${4:-0}
+    # U-Boot setexpr parses operands as hexadecimal and stores hex.
+    _se_a=$(printf '%d' "0x${_se_a}") || return 1
+    _se_b=$(printf '%d' "0x${_se_b}") || return 1
     case "$_se_op" in
         +) _se_r=$((_se_a + _se_b)) ;;
+        /) _se_r=$((_se_a / _se_b)) ;;
+        %) _se_r=$((_se_a % _se_b)) ;;
         *) echo "bad setexpr $_se_op" >&2; return 1 ;;
     esac
-    eval "$_se_name=\$_se_r"
+    _se_hex=$(printf '%x' "$_se_r")
+    eval "$_se_name=\$_se_hex"
     export "$_se_name"
 }
 
@@ -76,8 +78,10 @@ saveenv() {
     rm -f "$PF_ENV_DISK/boot_slot" "$PF_ENV_DISK/bootcount" \
         "$PF_ENV_DISK/bootlimit" "$PF_ENV_DISK/upgrade_available" \
         "$PF_ENV_DISK/rollback" "$PF_ENV_DISK/altbootcmd" \
-        "$PF_ENV_DISK/bootargs" "$PF_ENV_DISK/pf_try"
-    for _k in boot_slot bootcount bootlimit upgrade_available rollback; do
+        "$PF_ENV_DISK/bootargs" "$PF_ENV_DISK/pf_try" \
+        "$PF_ENV_DISK/pf_emmc_boot0"
+    for _k in boot_slot bootcount bootlimit upgrade_available rollback \
+        pf_emmc_boot0; do
         eval "_set=\${$_k+x}"
         if [ "$_set" = x ]; then
             eval "_v=\$$_k"
@@ -88,12 +92,96 @@ saveenv() {
 }
 
 load() {
+    _laddr=$3
     _lp=$4
     printf '%s\n' "$*" >> "$PF_LOAD_LOG"
     if [ -f "$PF_TREE$_lp" ]; then
+        filesize=$(stat -c %s "$PF_TREE$_lp")
+        filesize=$(printf '%x' "$filesize")
+        export filesize
+        if [ -n "${PF_RAM:-}" ]; then
+            mkdir -p "$PF_RAM"
+            cp "$PF_TREE$_lp" "$PF_RAM/$_laddr"
+        fi
         return 0
     fi
     return 1
+}
+
+gpio() {
+    if [ -n "${PF_GPIO_LOG:-}" ]; then
+        printf '%s\n' "$*" >> "$PF_GPIO_LOG"
+    fi
+    return 0
+}
+
+_boot0_refuse() {
+    case "$1" in
+        /dev|/dev/*|*mmcblk*)
+            return 1
+            ;;
+    esac
+    if [ -L "$1" ] || [ -b "$1" ] || [ ! -f "$1" ]; then
+        return 1
+    fi
+    return 0
+}
+
+mmc() {
+    if [ -n "${PF_MMC_LOG:-}" ]; then
+        printf '%s\n' "$*" >> "$PF_MMC_LOG"
+    fi
+    case "$1" in
+        dev)
+            return 0
+            ;;
+        write)
+            _ma=$2
+            _mb=$4
+            if [ -z "${PF_BOOT0_NODE:-}" ] || [ -z "${PF_RAM:-}" ]; then
+                return 1
+            fi
+            _boot0_refuse "$PF_BOOT0_NODE" || return 1
+            _msrc=$PF_RAM/$_ma
+            if [ ! -f "$_msrc" ]; then
+                return 1
+            fi
+            _mblocks=$(printf '%d' "0x$_mb") || return 1
+            _mbytes=$((_mblocks * 512))
+            dd if="$_msrc" of="$PF_RAM/boot0-write.bin" bs=1 count="$_mbytes" status=none
+            sh "$ROOT/tests/emmc/boot0-sim.sh" "$PF_RAM/boot0-write.bin"
+            return 0
+            ;;
+        read)
+            _ma=$2
+            _mb=$4
+            if [ -z "${PF_BOOT0_NODE:-}" ] || [ -z "${PF_RAM:-}" ]; then
+                return 1
+            fi
+            _boot0_refuse "$PF_BOOT0_NODE" || return 1
+            mkdir -p "$PF_RAM"
+            _mdst=$PF_RAM/$_ma
+            _mblocks=$(printf '%d' "0x$_mb") || return 1
+            _mbytes=$((_mblocks * 512))
+            if [ -n "${PF_BOOT0_SIM_READBACK:-}" ] && [ -f "$PF_BOOT0_SIM_READBACK" ]; then
+                dd if="$PF_BOOT0_SIM_READBACK" of="$_mdst" bs=1 count="$_mbytes" status=none
+            else
+                dd if="$PF_BOOT0_NODE" of="$_mdst" bs=1 count="$_mbytes" status=none
+                if [ "${PF_BOOT0_SIM_MISMATCH:-}" = 1 ]; then
+                    _flip=$(dd if="$_mdst" bs=1 count=1 status=none)
+                    if [ "$_flip" = X ]; then
+                        printf 'Y'
+                    else
+                        printf 'X'
+                    fi | dd of="$_mdst" bs=1 count=1 conv=notrunc status=none
+                fi
+            fi
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
 }
 
 run() {
@@ -138,12 +226,21 @@ reset_logs() {
     : > "$PF_LOAD_LOG"
     : > "$PF_ENV_SAVES"
     rm -f "$PF_BOOTARGS" "$PF_BOOT_LOG"
+    if [ -n "${PF_MMC_LOG:-}" ]; then
+        : > "$PF_MMC_LOG"
+    fi
+    if [ -n "${PF_GPIO_LOG:-}" ]; then
+        : > "$PF_GPIO_LOG"
+    fi
+    unset filesize
 }
 
 import_disk() {
     unset boot_slot bootcount bootlimit upgrade_available rollback altbootcmd
-    unset bootargs pf_try fdt_high initrd_high
-    for _k in boot_slot bootcount bootlimit upgrade_available rollback; do
+    unset bootargs pf_try fdt_high initrd_high pf_emmc_boot0 filesize
+    unset pf_emmc_boot0_blocks pf_emmc_boot0_mod pf_emmc_boot0_expect
+    for _k in boot_slot bootcount bootlimit upgrade_available rollback \
+        pf_emmc_boot0; do
         if [ -f "$PF_ENV_DISK/$_k" ]; then
             _v=$(cat "$PF_ENV_DISK/$_k")
             eval "$_k=\$_v"
@@ -158,6 +255,35 @@ boot_once() {
     # shellcheck disable=SC1090
     . "$SCRIPT"
     set -u
+}
+
+boot_sd_once() {
+    reset_logs
+    set +u
+    # shellcheck disable=SC1090
+    . "$SD"
+    set -u
+}
+
+prepare_sd_tree() {
+    PF_TREE=$1
+    mkdir -p "$PF_TREE/firstboot" "$PF_TREE/install"
+    printf '%s\n' "z" > "$PF_TREE/zImage"
+    printf '%s\n' "d-ro" > "$PF_TREE/sun8i-a33-pf1007-installer-ro.dtb"
+    printf '%s\n' "d-am" > "$PF_TREE/sun8i-a33-pf1007-blindAM.dtb"
+    printf '%s\n' "i" > "$PF_TREE/uInitrd"
+    printf '1\n' > "$PF_TREE/firstboot/.present"
+}
+
+write_boot0_bytes() {
+    dd if=/dev/zero of="$PF_TREE/install/boot0.bin" bs=1 count="$1" status=none
+}
+
+mmc_wrote() {
+    if [ -f "$PF_MMC_LOG" ] && grep -q 'write' "$PF_MMC_LOG"; then
+        return 0
+    fi
+    return 1
 }
 
 export devtype=mmc devnum=0 distro_bootpart=1
@@ -177,9 +303,70 @@ fi
 if grep -v '^#' "$SCRIPT" | grep -q 'gpio'; then
     say "boot-emmc.cmd uses gpio"
 fi
+if grep -nE 'mmc write|mmc dev' "$SCRIPT" >/dev/null; then
+    say "boot-emmc.cmd writes hardware boot0"
+fi
+if ! grep -q 'if load .* /install/boot0.bin' "$SD"; then
+    say "boot.cmd does not check boot0.bin load"
+fi
+if ! grep -q 'cmp.b' "$SD"; then
+    say "boot.cmd has no cmp.b readback"
+fi
+if ! grep -q saveenv "$SD"; then
+    say "boot.cmd has no saveenv"
+fi
+if ! grep -q 'setexpr pf_emmc_boot0_mod ${filesize} % 200' "$SD"; then
+    say "boot.cmd alignment is not hex setexpr % 200"
+fi
+if ! grep -q 'setexpr pf_emmc_boot0_over ${filesize} / 200001' "$SD"; then
+    say "boot.cmd 2MiB cap is not hex setexpr / 200001"
+fi
+if grep -q 2097152 "$SD"; then
+    say "boot.cmd still uses decimal 2097152"
+fi
+if grep -q '% 512' "$SD"; then
+    say "boot.cmd still uses decimal setexpr % 512"
+fi
+if grep -v '^#' "$SD" | grep -q reset; then
+    say "boot.cmd uses reset"
+fi
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/boot-emmc.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
+mkdir -p "$WORK/bin"
+cat > "$WORK/bin/cmp.b" << 'EOF'
+#!/bin/sh
+set -eu
+if [ "$#" -lt 3 ]; then
+    exit 1
+fi
+a=$1
+b=$2
+n=$(printf '%d' "0x$3") || exit 1
+case "$a$b$3" in
+    /dev*|*mmcblk*) exit 1 ;;
+esac
+if [ -z "${PF_RAM:-}" ]; then
+    exit 1
+fi
+fa=$PF_RAM/$a
+fb=$PF_RAM/$b
+case "$fa" in
+    /dev|/dev/*|*mmcblk*) exit 1 ;;
+esac
+case "$fb" in
+    /dev|/dev/*|*mmcblk*) exit 1 ;;
+esac
+if [ ! -f "$fa" ] || [ ! -f "$fb" ]; then
+    exit 1
+fi
+ha=$(dd if="$fa" bs=1 count="$n" status=none | sha256sum | awk '{print $1}')
+hb=$(dd if="$fb" bs=1 count="$n" status=none | sha256sum | awk '{print $1}')
+[ "$ha" = "$hb" ]
+EOF
+chmod 755 "$WORK/bin/cmp.b"
+PATH="$WORK/bin:$PATH"
+export PATH
 
 # Normal: slot a, upgrade unset, both slots complete. No saveenv.
 (
@@ -373,6 +560,212 @@ trap 'rm -rf "$WORK"' EXIT
     esac
     [ "$(cat "$PF_BOOTARGS")" = "$BASE pf_boot=mmc2 pf_slot=a pf_try=0" ]
 ) || say "stored bootcmd bootargs preboot"
+
+(
+    src=$WORK/sim-src
+    dest=$WORK/sim-dest
+    printf 'img\n' > "$src"
+    cp "$src" "$dest"
+    PF_BOOT0_NODE=/dev/null
+    export PF_BOOT0_NODE
+    if sh "$ROOT/tests/emmc/boot0-sim.sh" "$src" 2>/dev/null; then
+        exit 1
+    fi
+    PF_BOOT0_NODE=$WORK/fake-mmcblk2
+    : > "$PF_BOOT0_NODE"
+    export PF_BOOT0_NODE
+    if sh "$ROOT/tests/emmc/boot0-sim.sh" "$src" 2>/dev/null; then
+        exit 1
+    fi
+    PF_BOOT0_NODE=$dest
+    unset PF_BOOT0_SIM_READBACK PF_BOOT0_SIM_MISMATCH
+    export PF_BOOT0_NODE
+    sh "$ROOT/tests/emmc/boot0-sim.sh" "$src" || exit 1
+    cmp -s "$src" "$dest" || exit 1
+    PF_BOOT0_SIM_READBACK=/dev/null
+    export PF_BOOT0_SIM_READBACK
+    if sh "$ROOT/tests/emmc/boot0-sim.sh" "$src" 2>/dev/null; then
+        exit 1
+    fi
+) || say "boot0-sim refuse"
+
+# boot.cmd one-shot: load failure. No mmc write. Flag stays 1. SD boot continues.
+(
+    set +u
+    PF_TREE=$WORK/sd-loadfail
+    PF_ENV_DISK=$WORK/sd-loadfail-disk
+    PF_LOAD_LOG=$WORK/sd-loadfail.load
+    PF_ENV_SAVES=$WORK/sd-loadfail.saves
+    PF_BOOTARGS=$WORK/sd-loadfail.args
+    PF_BOOT_LOG=$WORK/sd-loadfail.boot
+    PF_RAM=$WORK/sd-loadfail-ram
+    PF_MMC_LOG=$WORK/sd-loadfail.mmc
+    PF_GPIO_LOG=$WORK/sd-loadfail.gpio
+    PF_BOOT0_NODE=$WORK/sd-loadfail-boot0
+    PF_EMMC_BOOT0_SIM=$ROOT/tests/emmc/boot0-sim.sh
+    export PF_TREE PF_ENV_DISK PF_LOAD_LOG PF_ENV_SAVES PF_BOOTARGS PF_BOOT_LOG
+    export PF_RAM PF_MMC_LOG PF_GPIO_LOG PF_BOOT0_NODE PF_EMMC_BOOT0_SIM
+    mkdir -p "$PF_ENV_DISK" "$PF_RAM"
+    dd if=/dev/zero of="$PF_BOOT0_NODE" bs=1024 count=4 status=none
+    prepare_sd_tree "$PF_TREE"
+    unset pf_emmc_boot0_blocks pf_emmc_boot0_mod pf_emmc_boot0_expect filesize
+    pf_emmc_boot0=1
+    export pf_emmc_boot0
+    boot_sd_once
+    [ "${pf_emmc_boot0:-}" = 1 ] || exit 1
+    [ "$(saves)" = 0 ] || exit 1
+    [ ! -f "$PF_ENV_DISK/pf_emmc_boot0" ] || exit 1
+    [ -f "$PF_BOOT_LOG" ] || exit 1
+    [ "$(cat "$PF_BOOT_LOG")" = "0x42000000 0x43300000 0x43000000" ] || exit 1
+    if mmc_wrote; then
+        exit 1
+    fi
+) || say "boot0 load failure"
+
+# boot.cmd one-shot: readback mismatch. Write happens. Flag stays 1. No saveenv.
+(
+    set +u
+    PF_TREE=$WORK/sd-mismatch
+    PF_ENV_DISK=$WORK/sd-mismatch-disk
+    PF_LOAD_LOG=$WORK/sd-mismatch.load
+    PF_ENV_SAVES=$WORK/sd-mismatch.saves
+    PF_BOOTARGS=$WORK/sd-mismatch.args
+    PF_BOOT_LOG=$WORK/sd-mismatch.boot
+    PF_RAM=$WORK/sd-mismatch-ram
+    PF_MMC_LOG=$WORK/sd-mismatch.mmc
+    PF_GPIO_LOG=$WORK/sd-mismatch.gpio
+    PF_BOOT0_NODE=$WORK/sd-mismatch-boot0
+    PF_BOOT0_SIM_READBACK=$WORK/sd-mismatch-readback
+    PF_BOOT0_SIM_MISMATCH=1
+    PF_EMMC_BOOT0_SIM=$ROOT/tests/emmc/boot0-sim.sh
+    export PF_TREE PF_ENV_DISK PF_LOAD_LOG PF_ENV_SAVES PF_BOOTARGS PF_BOOT_LOG
+    export PF_RAM PF_MMC_LOG PF_GPIO_LOG PF_BOOT0_NODE PF_EMMC_BOOT0_SIM
+    export PF_BOOT0_SIM_READBACK PF_BOOT0_SIM_MISMATCH
+    mkdir -p "$PF_ENV_DISK" "$PF_RAM"
+    dd if=/dev/zero of="$PF_BOOT0_NODE" bs=1024 count=4 status=none
+    prepare_sd_tree "$PF_TREE"
+    write_boot0_bytes 512
+    unset pf_emmc_boot0_blocks pf_emmc_boot0_mod pf_emmc_boot0_expect filesize
+    pf_emmc_boot0=1
+    export pf_emmc_boot0
+    boot_sd_once
+    [ "${pf_emmc_boot0:-}" = 1 ] || exit 1
+    [ "$(saves)" = 0 ] || exit 1
+    [ ! -f "$PF_ENV_DISK/pf_emmc_boot0" ] || exit 1
+    [ -f "$PF_BOOT_LOG" ] || exit 1
+    mmc_wrote || exit 1
+) || say "boot0 readback mismatch"
+
+# boot.cmd one-shot: success. Flag cleared in RAM and on disk. Second boot does not write.
+(
+    set +u
+    PF_TREE=$WORK/sd-ok
+    PF_ENV_DISK=$WORK/sd-ok-disk
+    PF_LOAD_LOG=$WORK/sd-ok.load
+    PF_ENV_SAVES=$WORK/sd-ok.saves
+    PF_BOOTARGS=$WORK/sd-ok.args
+    PF_BOOT_LOG=$WORK/sd-ok.boot
+    PF_RAM=$WORK/sd-ok-ram
+    PF_MMC_LOG=$WORK/sd-ok.mmc
+    PF_GPIO_LOG=$WORK/sd-ok.gpio
+    PF_BOOT0_NODE=$WORK/sd-ok-boot0
+    PF_EMMC_BOOT0_SIM=$ROOT/tests/emmc/boot0-sim.sh
+    unset PF_BOOT0_SIM_MISMATCH PF_BOOT0_SIM_READBACK
+    export PF_TREE PF_ENV_DISK PF_LOAD_LOG PF_ENV_SAVES PF_BOOTARGS PF_BOOT_LOG
+    export PF_RAM PF_MMC_LOG PF_GPIO_LOG PF_BOOT0_NODE PF_EMMC_BOOT0_SIM
+    mkdir -p "$PF_ENV_DISK" "$PF_RAM"
+    dd if=/dev/zero of="$PF_BOOT0_NODE" bs=1024 count=4 status=none
+    prepare_sd_tree "$PF_TREE"
+    write_boot0_bytes 512
+    unset pf_emmc_boot0_blocks pf_emmc_boot0_mod pf_emmc_boot0_expect filesize
+    pf_emmc_boot0=1
+    export pf_emmc_boot0
+    boot_sd_once
+    eval "_set=\${pf_emmc_boot0+x}"
+    [ "$_set" != x ] || exit 1
+    [ "$(saves)" = 1 ] || exit 1
+    [ ! -f "$PF_ENV_DISK/pf_emmc_boot0" ] || exit 1
+    [ -f "$PF_BOOT_LOG" ] || exit 1
+    mmc_wrote || exit 1
+    import_disk
+    eval "_set=\${pf_emmc_boot0+x}"
+    [ "$_set" != x ] || exit 1
+    boot_sd_once
+    if mmc_wrote; then
+        exit 1
+    fi
+    [ -f "$PF_BOOT_LOG" ] || exit 1
+) || say "boot0 success persistence"
+
+# boot.cmd one-shot: insane sizes. No mmc write. Flag stays 1.
+(
+    set +u
+    PF_TREE=$WORK/sd-insane
+    PF_ENV_DISK=$WORK/sd-insane-disk
+    PF_LOAD_LOG=$WORK/sd-insane.load
+    PF_ENV_SAVES=$WORK/sd-insane.saves
+    PF_BOOTARGS=$WORK/sd-insane.args
+    PF_BOOT_LOG=$WORK/sd-insane.boot
+    PF_RAM=$WORK/sd-insane-ram
+    PF_MMC_LOG=$WORK/sd-insane.mmc
+    PF_GPIO_LOG=$WORK/sd-insane.gpio
+    PF_BOOT0_NODE=$WORK/sd-insane-boot0
+    PF_EMMC_BOOT0_SIM=$ROOT/tests/emmc/boot0-sim.sh
+    unset PF_BOOT0_SIM_MISMATCH PF_BOOT0_SIM_READBACK
+    export PF_TREE PF_ENV_DISK PF_LOAD_LOG PF_ENV_SAVES PF_BOOTARGS PF_BOOT_LOG
+    export PF_RAM PF_MMC_LOG PF_GPIO_LOG PF_BOOT0_NODE PF_EMMC_BOOT0_SIM
+    mkdir -p "$PF_ENV_DISK" "$PF_RAM"
+    dd if=/dev/zero of="$PF_BOOT0_NODE" bs=1024 count=4 status=none
+    prepare_sd_tree "$PF_TREE"
+    : > "$PF_TREE/install/boot0.bin"
+    unset pf_emmc_boot0_blocks pf_emmc_boot0_mod pf_emmc_boot0_expect filesize
+    pf_emmc_boot0=1
+    export pf_emmc_boot0
+    boot_sd_once
+    [ "${pf_emmc_boot0:-}" = 1 ] || exit 1
+    [ "$(saves)" = 0 ] || exit 1
+    [ -f "$PF_BOOT_LOG" ] || exit 1
+    if mmc_wrote; then
+        exit 1
+    fi
+    write_boot0_bytes 100
+    unset pf_emmc_boot0_blocks pf_emmc_boot0_mod pf_emmc_boot0_expect filesize
+    pf_emmc_boot0=1
+    export pf_emmc_boot0
+    boot_sd_once
+    [ "${pf_emmc_boot0:-}" = 1 ] || exit 1
+    [ "$(saves)" = 0 ] || exit 1
+    if mmc_wrote; then
+        exit 1
+    fi
+    write_boot0_bytes 512
+    unset pf_emmc_boot0_mod pf_emmc_boot0_expect filesize
+    pf_emmc_boot0=1
+    pf_emmc_boot0_blocks=99
+    export pf_emmc_boot0 pf_emmc_boot0_blocks
+    boot_sd_once
+    [ "${pf_emmc_boot0:-}" = 1 ] || exit 1
+    [ "$(saves)" = 0 ] || exit 1
+    if mmc_wrote; then
+        exit 1
+    fi
+    write_boot0_bytes 2097664
+    unset pf_emmc_boot0_blocks pf_emmc_boot0_mod pf_emmc_boot0_expect filesize
+    unset pf_emmc_boot0_over
+    pf_emmc_boot0=1
+    export pf_emmc_boot0
+    boot_sd_once
+    [ "${pf_emmc_boot0:-}" = 1 ] || exit 1
+    [ "$(saves)" = 0 ] || exit 1
+    if mmc_wrote; then
+        exit 1
+    fi
+    [ -f "$PF_BOOT_LOG" ] || exit 1
+) || say "boot0 insane size"
+
+if [ "$got_sd" != "$WANT_SD" ]; then
+    say "image/boot/boot.cmd changed ($got_sd)"
+fi
 
 if [ "$fail" != 0 ]; then
     exit 1

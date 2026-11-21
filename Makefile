@@ -316,6 +316,7 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/emmc/test_standalone_medium.sh
 	./tests/emmc/test_no_never_list.sh
 	./tests/emmc/test_dts.sh
+	./tests/emmc/test_payload_dtb.sh
 	./tests/installer/test_frame_no_env_seams.sh
 	./tests/installer/test_install_preflight.sh
 	./tests/installer/test_install_full_verify.sh

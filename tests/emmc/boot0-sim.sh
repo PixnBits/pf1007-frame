@@ -32,4 +32,29 @@ dd if="$src" of="$dest" bs=4096 conv=notrunc status=none
 if [ "$_dest_len" -gt "$_len" ]; then
     dd if=/dev/zero of="$dest" bs=1 seek="$_len" count=$((_dest_len - _len)) conv=notrunc status=none
 fi
+if [ -n "${PF_BOOT0_SIM_READBACK:-}" ]; then
+    case "$PF_BOOT0_SIM_READBACK" in
+        /dev|/dev/*|*mmcblk*)
+            printf '%s\n' "boot0-sim: refuse device path" >&2
+            exit 1
+            ;;
+    esac
+    if [ -L "$PF_BOOT0_SIM_READBACK" ] || [ -b "$PF_BOOT0_SIM_READBACK" ]; then
+        printf '%s\n' "boot0-sim: refuse non-file" >&2
+        exit 1
+    fi
+    if [ -e "$PF_BOOT0_SIM_READBACK" ] && [ ! -f "$PF_BOOT0_SIM_READBACK" ]; then
+        printf '%s\n' "boot0-sim: refuse non-file" >&2
+        exit 1
+    fi
+    dd if="$dest" of="$PF_BOOT0_SIM_READBACK" bs=4096 status=none
+    if [ "${PF_BOOT0_SIM_MISMATCH:-}" = 1 ]; then
+        _flip=$(dd if="$PF_BOOT0_SIM_READBACK" bs=1 count=1 status=none)
+        if [ "$_flip" = X ]; then
+            printf 'Y'
+        else
+            printf 'X'
+        fi | dd of="$PF_BOOT0_SIM_READBACK" bs=1 count=1 conv=notrunc status=none
+    fi
+fi
 exit 0

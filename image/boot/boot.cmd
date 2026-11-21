@@ -4,12 +4,35 @@
 # firmware.done does not select the DTB or the bootargs.
 # pf_emmc_boot0: one-shot hardware boot0 write. Linux never writes boot0.
 # boot-emmc.cmd does not contain this mode.
+# Load and size must succeed before mmc write. Compare must succeed
+# before clearing the flag. Failure continues SD boot.
+# setexpr literals are hexadecimal (200=512, 200001=2MiB+1).
 if test "${pf_emmc_boot0}" = 1; then
-  load ${devtype} ${devnum}:${distro_bootpart} 0x42000000 /install/boot0.bin
-  mmc dev 1 1
-  mmc write 0x42000000 0 ${pf_emmc_boot0_blocks}
-  mmc read 0x43000000 0 ${pf_emmc_boot0_blocks}
-  setenv pf_emmc_boot0
+  if load ${devtype} ${devnum}:${distro_bootpart} 0x42000000 /install/boot0.bin; then
+    setexpr pf_emmc_boot0_mod ${filesize} % 200
+    setexpr pf_emmc_boot0_expect ${filesize} / 200
+    setexpr pf_emmc_boot0_over ${filesize} / 200001
+    if test ${filesize} -gt 0; then
+      if test ${pf_emmc_boot0_over} -eq 0; then
+        if test ${pf_emmc_boot0_mod} -eq 0; then
+          if test -z "${pf_emmc_boot0_blocks}"; then
+            setexpr pf_emmc_boot0_blocks ${filesize} / 200
+          fi
+          if test "${pf_emmc_boot0_blocks}" = "${pf_emmc_boot0_expect}"; then
+            mmc dev 1 1
+            mmc write 0x42000000 0 ${pf_emmc_boot0_blocks}
+            mmc read 0x43000000 0 ${pf_emmc_boot0_blocks}
+            if load ${devtype} ${devnum}:${distro_bootpart} 0x44000000 /install/boot0.bin; then
+              if cmp.b 0x43000000 0x44000000 ${filesize}; then
+                setenv pf_emmc_boot0
+                saveenv
+              fi
+            fi
+          fi
+        fi
+      fi
+    fi
+  fi
 fi
 gpio set PH0
 setenv fdt_high 0xffffffff

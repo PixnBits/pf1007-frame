@@ -80,8 +80,9 @@ different compiler does not fail the build for those keys alone. `image-kernel`
 fails if any other line differs. The shipped `sun6i_mipi_dsi.c` matches Linux 6.12.113, so
 that older diff is not applied. The two MMC patches are applied.
 `pf1007-mmc-readonly.patch` is gated on `pf1007,force-ro`. The shipping
-DTB set includes `sun8i-a33-pf1007-installer-ro.dtb`. The SD image is 1121 MiB
-with FAT16 `PFREPORT` as p4.
+DTB set includes `sun8i-a33-pf1007-installer-ro.dtb`.
+`sun8i-a33-pf1007-emmc.dtb` is staged on `p1` for the eMMC payload.
+The SD image is 1121 MiB with FAT16 `PFREPORT` as p4.
 
 `tools/check_repro.sh image` builds `out/image/p1/SHA256SUMS` twice from clean
 trees with one `SOURCE_DATE_EPOCH` and one `PF_SRC_CACHE`.
