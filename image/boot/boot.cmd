@@ -2,6 +2,15 @@
 # File presence uses load (U-Boot CMD_TEST with fs support is unverified).
 # installer-ro stays for the whole lifetime of firstboot/.present.
 # firmware.done does not select the DTB or the bootargs.
+# pf_emmc_boot0: one-shot hardware boot0 write. Linux never writes boot0.
+# boot-emmc.cmd does not contain this mode.
+if test "${pf_emmc_boot0}" = 1; then
+  load ${devtype} ${devnum}:${distro_bootpart} 0x42000000 /install/boot0.bin
+  mmc dev 1 1
+  mmc write 0x42000000 0 ${pf_emmc_boot0_blocks}
+  mmc read 0x43000000 0 ${pf_emmc_boot0_blocks}
+  setenv pf_emmc_boot0
+fi
 gpio set PH0
 setenv fdt_high 0xffffffff
 setenv initrd_high 0xffffffff

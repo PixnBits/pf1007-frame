@@ -11,7 +11,7 @@ fi
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
 SCRIPT=$ROOT/image/boot/boot-emmc.cmd
 SD=$ROOT/image/boot/boot.cmd
-WANT_SD=664f5cb0821dd2aa8a70ab89591938c148c3e1b8a17904067a179464459e690e
+WANT_SD=4c9886256cece3c25a851e8dd3dc7f7d93a4c75e1ee08c1d274d11a6c4c48a3f
 got_sd=$(sha256sum "$SD" | awk '{print $1}')
 if [ "$got_sd" != "$WANT_SD" ]; then
     echo "image/boot/boot.cmd changed ($got_sd)" >&2
@@ -338,6 +338,41 @@ trap 'rm -rf "$WORK"' EXIT
     [ "$(disk_get boot_slot)" = a ]
     [ "$(cat "$PF_BOOTARGS")" = "$BASE pf_boot=mmc2 pf_slot=a pf_try=0 pf_rollback=1" ]
 ) || say "pending counts and rollback"
+
+# A stored bootcmd, bootargs, preboot, or altbootcmd is not used.
+(
+    set +u
+    PF_TREE=$WORK/evil
+    PF_ENV_DISK=$WORK/evil-disk
+    PF_LOAD_LOG=$WORK/evil.load
+    PF_ENV_SAVES=$WORK/evil.saves
+    PF_BOOTARGS=$WORK/evil.args
+    PF_BOOT_LOG=$WORK/evil.boot
+    prepare_tree "$PF_TREE"
+    mkdir -p "$PF_ENV_DISK"
+    unset boot_slot bootcount upgrade_available rollback pf_try
+    bootcmd='echo EVIL_BOOTCMD'
+    preboot='echo EVIL_PREBOOT'
+    bootargs='EVIL_BOOTARGS'
+    altbootcmd='echo EVIL_ALT'
+    export bootcmd preboot bootargs altbootcmd
+    boot_once >"$WORK/evil.out" 2>&1 || true
+    out=$(cat "$WORK/evil.out")
+    case "$bootargs" in
+        *EVIL*) exit 1 ;;
+        *"pf_boot=mmc2 pf_slot=a pf_try=0"*) ;;
+        *) exit 1 ;;
+    esac
+    case "$altbootcmd" in
+        *EVIL*) exit 1 ;;
+        *'setenv boot_slot'*) ;;
+        *) exit 1 ;;
+    esac
+    case "$out" in
+        *EVIL_*) exit 1 ;;
+    esac
+    [ "$(cat "$PF_BOOTARGS")" = "$BASE pf_boot=mmc2 pf_slot=a pf_try=0" ]
+) || say "stored bootcmd bootargs preboot"
 
 if [ "$fail" != 0 ]; then
     exit 1

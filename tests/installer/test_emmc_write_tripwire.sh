@@ -1,7 +1,8 @@
 #!/bin/sh
 # #64 tripwire: later-boot gzip skip stays, and PF_FORCE_REHASH still hashes.
 # Install preflight calls pf_install_full_verify. That gate does not use the
-# mtime shortcut or PF_FORCE_REHASH. No installer eMMC write path exists.
+# mtime shortcut or PF_FORCE_REHASH. A file-backed write under the test
+# gate is allowed. An unguarded device or boot0 write is not.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
 # shellcheck disable=SC1091
@@ -15,7 +16,7 @@ fail() {
     exit 1
 }
 
-TRIP_MSG='eMMC write path found: install preflight calls pf_install_full_verify (valid raw pair and a forced full decompress and sha256) and this phase still must not write the eMMC'
+TRIP_MSG='unguarded eMMC write path found: a device node or boot0 write is reachable from the installer'
 
 scan_writes() {
     _pat_of='of=[[:space:]]*["'"'"']?(\$\{PF_EMMC_DEV\}|\$PF_EMMC_DEV|\$\{PF_BOOT0_DEV\}|\$PF_BOOT0_DEV|/dev/mmcblk2)'
@@ -149,6 +150,37 @@ if scan_writes; then
     printf '%s\n' "$TRIP_MSG" >&2
     fail "$TRIP_MSG"
 fi
+
+echo 'emmc-write-file-gate' >&2
+# shellcheck disable=SC1091
+. "$ROOT/image/installer/lib/emmc-write.sh"
+export PF_INSTALLER_TEST=1
+export PF_EMMC_NODE=/dev/mmcblk2
+if pf_emmc_user_path >/dev/null 2>&1; then
+    fail "accepted /dev/mmcblk2"
+fi
+if [ -e /dev/mmcblk2 ]; then
+    fail "/dev/mmcblk2 exists"
+fi
+_gate=$(mktemp -d)
+printf 'x\n' > "$_gate/real"
+ln -s "$_gate/real" "$_gate/link"
+export PF_EMMC_NODE=$_gate/link
+if pf_emmc_user_path >/dev/null 2>&1; then
+    fail "accepted a symlink"
+fi
+export PF_EMMC_NODE=$_gate/real
+export PF_TEST_BLOCK_NODES=$_gate/real
+if pf_emmc_user_path >/dev/null 2>&1; then
+    fail "accepted a block-listed file"
+fi
+unset PF_TEST_BLOCK_NODES
+export PF_EMMC_DEV=$_gate/real
+_got=$(pf_emmc_user_path) || fail "regular file refused"
+if [ "$_got" != "$_gate/real" ]; then
+    fail "path $_got"
+fi
+rm -rf "$_gate"
 
 echo "test_emmc_write_tripwire ok"
 installer_cleanup

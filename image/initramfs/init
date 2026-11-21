@@ -94,6 +94,14 @@ if pf_cmdline_has_firstboot "$(cat /proc/cmdline)"; then
   while true; do sleep 60; done
   # mutation-anchor: pid1-hold-a-end
 elif grep -q pf_standalone /proc/cmdline; then
+  if [ -f /usr/lib/pf1007/pf-boot-medium.sh ]; then
+    . /usr/lib/pf1007/pf-boot-medium.sh
+    _pf_disk=$(pf_select_boot_disk) || _pf_disk=
+    if [ -n "$_pf_disk" ]; then
+      PF_DATA_DISK=$_pf_disk
+      export PF_DATA_DISK
+    fi
+  fi
   /usr/lib/pf1007/pf-standalone.sh &
 fi
 # Group 1: userspace reached (1 long 2 s OFF)

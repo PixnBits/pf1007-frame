@@ -50,6 +50,8 @@ copy_tree() {
         "$work/image/boot" "$work/image/initramfs" \
         "$work/docs" "$work/.github/ISSUE_TEMPLATE"
     cp "$ROOT/image/boot/boot.cmd" "$work/image/boot/boot.cmd"
+    cp "$ROOT/image/boot/boot-emmc.cmd" "$work/image/boot/boot-emmc.cmd"
+    cp -a "$ROOT/tests/emmc" "$work/tests/emmc"
     cp "$ROOT/image/initramfs/init" "$work/image/initramfs/init"
     cp "$ROOT/image/initramfs/gen.sh" "$work/image/initramfs/gen.sh"
     cp "$ROOT/image/initramfs/pack.sh" "$work/image/initramfs/pack.sh"
@@ -70,6 +72,70 @@ copy_tree() {
     ln -s "$ROOT/out/obj" "$work/out/obj"
     printf '%s\n' "$work"
 }
+
+pf_mut_wanted() {
+    _name=$1
+    if [ -z "${PF_MUTATION_ONLY:-}" ]; then
+        return 0
+    fi
+    case " ${PF_MUTATION_ONLY} " in
+        *" $_name "*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+run_emmc_mutants() {
+    emmc_mut_ran=0
+    if pf_mut_wanted emmc-skip-preflight; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-preflight-call$/,/# mutation-anchor: emmc-preflight-call-end$/c\
+pf_emmc_run_preflight() { return 0; }' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one emmc-skip-preflight "$work" emmc/test_install_errors.sh
+    fi
+    if pf_mut_wanted emmc-skip-layout; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-layout-call$/,/# mutation-anchor: emmc-layout-call-end$/c\
+pf_emmc_run_layout() { return 0; }' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one emmc-skip-layout "$work" emmc/test_install_errors.sh
+    fi
+    if pf_mut_wanted emmc-wrong-offset; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-p1-start$/,/# mutation-anchor: emmc-p1-start-end$/c\
+PF_EMMC_P1_START=2048' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one emmc-wrong-offset "$work" emmc/test_install_layout.sh
+    fi
+    if pf_mut_wanted emmc-skip-readback; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-readback$/,/# mutation-anchor: emmc-readback-end$/c\
+pf_emmc_readback() { return 0; }' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one emmc-skip-readback "$work" emmc/test_install_errors.sh
+    fi
+    if pf_mut_wanted emmc-linux-boot0; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-linux-boot0$/,/# mutation-anchor: emmc-linux-boot0-end$/c\
+pf_emmc_linux_boot0_never() {\
+    dd if=/dev/zero of="$PF_BOOT0_DEV"\
+}' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one emmc-linux-boot0 "$work" test_emmc_write_tripwire.sh
+    fi
+}
+
+if [ -n "${PF_MUTATION_ONLY:-}" ]; then
+    printf '%s\n' 'mutation | failing test name(s) | result'
+    run_emmc_mutants
+    printf 'installer mutations: %s\n' "$emmc_mut_ran"
+    exit "$survived"
+fi
 
 printf '%s\n' 'mutation | failing test name(s) | result'
 
@@ -1484,6 +1550,8 @@ sed -i '/# mutation-anchor: check-skip-fstype-word$/,/# mutation-anchor: check-s
     "$work/image/installer/lib/check.sh"
 run_one check-skip-fstype-word "$work" test_check_work_ram.sh
 
+run_emmc_mutants
+
 n=$(printf '%s\n' \
     test-refuse-block real-compatible emmc-ro-gate layout-preconditions \
     p124-unchanged marker-sha pass-hash space-check sanitizer-patterns \
@@ -1529,6 +1597,8 @@ n=$(printf '%s\n' \
     extract-sys-end extract-nonzero \
     ui-log-cap ui-log-ratelimit ui-log-fsync ui-log-nofollow \
     emmc-write-tripwire \
+    emmc-skip-preflight emmc-skip-layout emmc-wrong-offset \
+    emmc-skip-readback emmc-linux-boot0 \
     frame-no-env preflight-sha preflight-bytes install-preflight-call \
     full-verify-raw-hash full-verify-raw-bytes full-verify-gz-hash \
     full-verify-no-mtime \

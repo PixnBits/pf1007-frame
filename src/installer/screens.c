@@ -883,7 +883,6 @@ void pf_installer_draw_error(const char *code, const char *what, const char *why
     int y;
     const char *shown;
 
-    (void)what;
     (void)why;
     (void)need;
     scr = scr_new();
@@ -891,7 +890,11 @@ void pf_installer_draw_error(const char *code, const char *what, const char *why
     header(scr, pf_copy_error_title, NULL);
     chip(scr, shown);
     col = box(scr, 96, 220, 770, 1);
-    fmt_what(body, sizeof body, code);
+    if (what != NULL && strstr(what, "partly changed") != NULL) {
+        snprintf(body, sizeof body, "%s", what);
+    } else {
+        fmt_what(body, sizeof body, code);
+    }
     y = 0;
     {
         lv_obj_t *lead = para(col, body, &pf_font_lead, C(PF_C_TEXT), 0, y, 770, 11);

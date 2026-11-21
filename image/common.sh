@@ -111,6 +111,17 @@ case "${PF_EMMC_TARGET:-install}" in
 esac
 export PF_EMMC_TARGET
 
+# Hardware boot0 mode recorded in BUILDINFO. linux is not a value.
+# An empty setting is the default, uboot.
+case "${PF_EMMC_BOOT0:-uboot}" in
+    uboot|skip) PF_EMMC_BOOT0=${PF_EMMC_BOOT0:-uboot} ;;
+    *)
+        echo "PF_EMMC_BOOT0 must be uboot or skip" >&2
+        exit 1
+        ;;
+esac
+export PF_EMMC_BOOT0
+
 if [ -n "${SOURCE_DATE_EPOCH:-}" ]; then
     :
 else
@@ -397,6 +408,7 @@ image_docker() {
         -e PF_GEN_REL="$PF_GEN_REL" \
         -e PF_SILEAD="$PF_SILEAD" \
         -e PF_EMMC_TARGET="$PF_EMMC_TARGET" \
+        -e PF_EMMC_BOOT0="$PF_EMMC_BOOT0" \
         -e KBUILD_BUILD_TIMESTAMP="$KBUILD_BUILD_TIMESTAMP" \
         -e KBUILD_BUILD_USER="$KBUILD_BUILD_USER" \
         -e KBUILD_BUILD_HOST="$KBUILD_BUILD_HOST" \

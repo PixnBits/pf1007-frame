@@ -97,16 +97,19 @@ That shortcut is only this later-boot check.
 
 ## Install
 
-This phase does not write the eMMC. Once the backup is verified, a check of
-the backup starts in the background, while Wi-Fi and touch files are copied
-and before the consent screens, when the work directory is RAM-backed (tmpfs,
-ramfs, or the initramfs root). Otherwise the check is skipped and one line is
-written to the log. It only reads the backup. The consent
-screens show how far that check has got. Choosing Install after the check
-has passed goes on to the install step. A failed check shows E-21 or E-22.
-The write path is a design for issue #64 in
-[EMMC-UBOOT-CONTRACT.md](EMMC-UBOOT-CONTRACT.md). It is not implemented in
-this tree. A frame test that writes the eMMC needs the owner's explicit yes.
+The file-backed install writes a regular file only when the test gate
+allows it (`PF_INSTALLER_TEST=1` and `PF_EMMC_NODE` is that regular file).
+A block device stays refused, including from `make test`. Once the backup
+is verified, a check of the backup starts in the background, while Wi-Fi
+and touch files are copied and before the consent screens, when the work
+directory is RAM-backed (tmpfs, ramfs, or the initramfs root). Otherwise
+the check is skipped and one line is written to the log. It only reads the
+backup. The consent screens show how far that check has got. Choosing
+Install after the check has passed goes on to the install step. A failed
+check shows E-21 or E-22. The write order is in
+[EMMC-INSTALL.md](EMMC-INSTALL.md) and
+[EMMC-UBOOT-CONTRACT.md](EMMC-UBOOT-CONTRACT.md). A frame test that writes
+the eMMC needs the owner's explicit yes.
 
 ## Before an eMMC write
 
@@ -117,12 +120,13 @@ the gzip to check the raw hash and the raw byte count. It does not use size
 and mtime, and it does not look at `PF_FORCE_REHASH`. The size and mtime
 shortcut is only the later-boot `backup.done` check. A failed check is
 E-21 when the backup fails its check, or E-22 when the backup is missing
-or incomplete. E-20 is only the screen after a check that passed, when this
-build cannot install yet. The check does not write the card. A result from
-the background check is not kept for a later boot and is not a write
-precondition.
-tests/installer/test_emmc_write_tripwire.sh fails if an eMMC write path
-appears.
+or incomplete. E-20 on the consent path is the screen after a check that
+passed when this boot cannot install. The write path maps a failed
+preflight to E-20 and does not write. The check does not write the card.
+A result from the background check is not kept for a later boot and is
+not a write precondition.
+tests/installer/test_emmc_write_tripwire.sh fails if an unguarded write to
+an eMMC device node or to hardware boot0 is reachable from the installer.
 
 ## SHA-256 speed
 

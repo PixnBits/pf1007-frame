@@ -1,0 +1,3 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/* Name boot-emmc.cmd loads. Same mmc2 node as emmcE. The emmcE name stays. */
+#include "sun8i-a33-pf1007-emmcE.dts"
