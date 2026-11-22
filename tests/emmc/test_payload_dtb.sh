@@ -15,6 +15,12 @@ fail() {
     exit 1
 }
 
+gaps=0
+note() {
+    printf '%s\n' "test_payload_dtb: $*" >&2
+    gaps=1
+}
+
 # A. Static contract
 grep -F -q "$DTB" "$ROOT/image/kernel/patches/dts-makefile.patch" || \
     fail "dts-makefile.patch does not list $DTB"
@@ -106,6 +112,14 @@ fi
 if [ ! -f "$pipe/out/image/p1/$DTB" ]; then
     fail "pack-boot did not write p1/$DTB"
 fi
+if [ ! -f "$pipe/out/image/p1/boot-emmc.scr" ]; then
+    note "pack-boot did not stage p1/boot-emmc.scr"
+elif [ "$(stat -c '%a' "$pipe/out/image/p1/boot-emmc.scr")" != 644 ]; then
+    note "p1/boot-emmc.scr mode $(stat -c '%a' "$pipe/out/image/p1/boot-emmc.scr") want 644"
+fi
+if [ ! -f "$pipe/out/image/boot-emmc.scr" ]; then
+    note "pack-boot did not write OUT/boot-emmc.scr"
+fi
 cmp -s "$pipe/out/image/$DTB" "$pipe/out/image/p1/$DTB" || \
     fail "p1/$DTB content does not match BIN"
 _mode=$(stat -c '%a' "$pipe/out/image/p1/$DTB")
@@ -133,9 +147,12 @@ fi
 src=$work/payload-src
 dest=$work/payload-dest
 mkdir -p "$src/firmware"
-for _f in zImage uInitrd boot.scr VERSION u-boot-emmc.bin; do
+for _f in zImage uInitrd VERSION u-boot-emmc.bin; do
     printf 'p-%s\n' "$_f" > "$src/$_f"
 done
+# SD boot.scr is the one-shot. The eMMC script is boot-emmc.scr.
+printf 'mmc write\n' > "$src/boot.scr"
+printf 'boot_slot\naltbootcmd\n/slot-${boot_slot}/\n' > "$src/boot-emmc.scr"
 printf 'fw\n' > "$src/firmware/a.bin"
 rm -rf "$dest"
 set +e
@@ -161,5 +178,31 @@ PF_EMMC_PAYLOAD_DIR=$src PF_EMMC_PAYLOAD_OUT=$dest \
 grep -q 'emmc-payload: staged' "$work/pay-ok.out" || \
     fail "emmc-payload.sh did not report staged"
 cmp -s "$src/$DTB" "$dest/$DTB" || fail "payload dest $DTB mismatch"
+cmp -s "$src/boot-emmc.scr" "$dest/boot.scr" || \
+    note "payload dest/boot.scr is not boot-emmc.scr"
+if cmp -s "$src/boot.scr" "$dest/boot.scr"; then
+    note "payload copied the SD boot.scr"
+fi
+if grep -q 'mmc write' "$dest/boot.scr"; then
+    note "payload boot.scr contains mmc write"
+fi
 
+# boot.scr alone is not a substitute for boot-emmc.scr.
+rm -f "$src/boot-emmc.scr"
+rm -rf "$dest"
+set +e
+PF_EMMC_PAYLOAD_DIR=$src PF_EMMC_PAYLOAD_OUT=$dest \
+    "$ROOT/image/emmc-payload.sh" >"$work/pay-noscr.out" 2>"$work/pay-noscr.err"
+pay_noscr_rc=$?
+set -e
+if [ "$pay_noscr_rc" -eq 0 ]; then
+    note "emmc-payload.sh staged without boot-emmc.scr"
+fi
+if [ -f "$dest/boot.scr" ] && cmp -s "$src/boot.scr" "$dest/boot.scr"; then
+    note "emmc-payload.sh copied SD boot.scr when boot-emmc.scr was missing"
+fi
+
+if [ "$gaps" -ne 0 ]; then
+    fail "boot-emmc.scr was not staged onto the eMMC boot script"
+fi
 echo "test_payload_dtb ok"

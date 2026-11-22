@@ -128,6 +128,90 @@ pf_emmc_linux_boot0_never() {\
             "$work/image/installer/lib/emmc-write.sh"
         run_one emmc-linux-boot0 "$work" test_emmc_write_tripwire.sh
     fi
+    if pf_mut_wanted emmc-path-u1; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-path-u1$/,/# mutation-anchor: emmc-path-u1-end$/c\
+:' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one emmc-path-u1 "$work" test_emmc_path_gate.sh
+    fi
+    if pf_mut_wanted emmc-path-u2; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i 's#\*mmcblk\*|##' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one emmc-path-u2 "$work" test_emmc_path_gate.sh
+    fi
+    if pf_mut_wanted emmc-path-u3; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i 's#|/dev|/dev/\*##' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one emmc-path-u3 "$work" test_emmc_path_gate.sh
+    fi
+    if pf_mut_wanted emmc-path-u4; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-path-u4$/,/# mutation-anchor: emmc-path-u4-end$/c\
+:' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one emmc-path-u4 "$work" test_emmc_path_gate.sh
+    fi
+    if pf_mut_wanted emmc-path-u5; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-path-u5$/,/# mutation-anchor: emmc-path-u5-end$/c\
+:' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one emmc-path-u5 "$work" test_emmc_path_gate.sh
+    fi
+    if pf_mut_wanted emmc-path-u6; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-path-u6$/,/# mutation-anchor: emmc-path-u6-end$/c\
+:' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one emmc-path-u6 "$work" test_emmc_path_gate.sh
+    fi
+    if pf_mut_wanted emmc-path-u7; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-path-u7$/,/# mutation-anchor: emmc-path-u7-end$/c\
+:' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one emmc-path-u7 "$work" test_emmc_path_gate.sh
+    fi
+    if pf_mut_wanted emmc-path-u8; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-dd-user$/,/# mutation-anchor: emmc-dd-user-end$/c\
+pf_emmc_dd_user() {\
+    _try=0\
+    while [ "$_try" -lt 2 ]; do\
+        _try=$((_try + 1))\
+        if pf_fault emmc ioerr; then\
+            pf_log "user-area copy failed"\
+            continue\
+        fi\
+        if dd "$@" of="$PF_EMMC_NODE" conv=notrunc status=none; then\
+            return 0\
+        fi\
+        pf_log "user-area copy failed"\
+    done\
+    return 1\
+}' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one emmc-path-u8 "$work" test_emmc_path_gate.sh
+    fi
+    if pf_mut_wanted emmc-path-u9; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-path-u9$/,/# mutation-anchor: emmc-path-u9-end$/c\
+:' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one emmc-path-u9 "$work" test_emmc_path_gate.sh
+    fi
 }
 
 if [ -n "${PF_MUTATION_ONLY:-}" ]; then
@@ -1599,6 +1683,8 @@ n=$(printf '%s\n' \
     emmc-write-tripwire \
     emmc-skip-preflight emmc-skip-layout emmc-wrong-offset \
     emmc-skip-readback emmc-linux-boot0 \
+    emmc-path-u1 emmc-path-u2 emmc-path-u3 emmc-path-u4 emmc-path-u5 \
+    emmc-path-u6 emmc-path-u7 emmc-path-u8 emmc-path-u9 \
     frame-no-env preflight-sha preflight-bytes install-preflight-call \
     full-verify-raw-hash full-verify-raw-bytes full-verify-gz-hash \
     full-verify-no-mtime \

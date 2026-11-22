@@ -24,8 +24,9 @@ for entry in "$ROOT/image"/*; do
     ln -s "$entry" "$pipe/image/$base"
 done
 cp "$ROOT/image/boot/boot.cmd" "$pipe/image/boot/boot.cmd"
+cp "$ROOT/image/boot/boot-emmc.cmd" "$pipe/image/boot/boot-emmc.cmd"
 # 0600 is not repaired by umask 022. The populate chmod must add the bits.
-chmod 0600 "$pipe/image/boot/boot.cmd"
+chmod 0600 "$pipe/image/boot/boot.cmd" "$pipe/image/boot/boot-emmc.cmd"
 
 real_boot=$(stat -c '%a' "$ROOT/image/boot/boot.cmd")
 if [ -d "$ROOT/out/image/p1" ]; then
@@ -194,12 +195,27 @@ snap=$work/snap-077
 want_mode "$snap/p1" 755
 want_mode "$snap/p1/zImage" 755
 want_mode "$snap/p1/boot.scr" 644
+if [ ! -f "$snap/p1/boot-emmc.scr" ]; then
+    echo "p1/boot-emmc.scr was not staged" >&2
+    exit 1
+fi
+want_mode "$snap/p1/boot-emmc.scr" 644
+if [ ! -f "$pipe/out/image/boot-emmc.scr" ]; then
+    echo "OUT/boot-emmc.scr was not written" >&2
+    exit 1
+fi
+want_mode "$pipe/out/image/boot-emmc.scr" 644
 want_mode "$snap/p1/BUILDINFO" 644
 want_mode "$snap/p1/SHA256SUMS" 644
 want_mode "$snap/p1/firstboot" 755
 want_mode "$snap/p1/firstboot/.present" 644
 want_mode "$snap/p1/pfboot" 755
 want_mode "$snap/p1/pfboot/boot.cmd" 644
+if [ ! -f "$snap/p1/pfboot/boot-emmc.cmd" ]; then
+    echo "p1/pfboot/boot-emmc.cmd was not staged" >&2
+    exit 1
+fi
+want_mode "$snap/p1/pfboot/boot-emmc.cmd" 644
 want_mode "$snap/p1/pfboot/fel-sdboot.sunxi" 644
 want_mode "$snap/p1/pfboot/u-boot-sunxi-with-spl.bin" 644
 want_mode "$snap/p1/sun8i-a33-pf1007-blindAM.dtb" 644
@@ -215,6 +231,8 @@ want_mode "$snap/p2/config/photo_dir" 644
 want_mode "$work/stage-077/p1/zImage" 755
 want_mode "$work/stage-077/p1/BUILDINFO" 644
 want_mode "$work/stage-077/p1/pfboot/boot.cmd" 644
+want_mode "$work/stage-077/p1/boot-emmc.scr" 644
+want_mode "$work/stage-077/p1/pfboot/boot-emmc.cmd" 644
 want_mode "$work/stage-077/p2/config/prefs.txt" 644
 want_mode "$work/stage-077/p2/config/photo_dir" 644
 want_mode "$work/stage-002/p1" 755
@@ -233,6 +251,8 @@ printf '1\n' | cmp - "$snap/p1/firstboot/.present"
 printf 'setup_done=1\n' | cmp - "$snap/p2/config/prefs.txt"
 printf '/data/photos\n' | cmp - "$snap/p2/config/photo_dir"
 cmp "$pipe/image/boot/boot.cmd" "$snap/p1/pfboot/boot.cmd"
+cmp "$pipe/image/boot/boot-emmc.cmd" "$snap/p1/pfboot/boot-emmc.cmd"
+cmp "$pipe/out/image/boot-emmc.scr" "$snap/p1/boot-emmc.scr"
 printf 'PF_NO_FIRMWARE=1\nPF_DEV_CONSOLE=0\nPF_BUILD_SHA=x\nSOURCE_DATE_EPOCH=0\n' \
     | cmp - "$snap/p1/BUILDINFO"
 printf 'bin-zImage\n' | cmp - "$snap/p1/zImage"

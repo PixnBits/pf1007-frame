@@ -112,7 +112,9 @@ emmc_prepare() {
     printf 'zimage-fixture\n' > "$T/p1/zImage"
     printf 'dtb-fixture\n' > "$T/p1/sun8i-a33-pf1007-emmc.dtb"
     printf 'uinitrd-fixture\n' > "$T/p1/uInitrd"
-    cp "$ROOT/image/boot/boot-emmc.cmd" "$T/p1/boot.scr"
+    # SD p1/boot.scr is the one-shot script. The eMMC script is a separate file.
+    cp "$ROOT/image/boot/boot.cmd" "$T/p1/boot.scr"
+    cp "$ROOT/image/boot/boot-emmc.cmd" "$T/p1/boot-emmc.scr"
     printf '0\n' > "$T/p1/VERSION"
     python3 -c 'import sys
 p = sys.argv[1]
@@ -267,7 +269,19 @@ PY
     cmp "$T/p1/uInitrd" "$_dump/slot-a/uInitrd" || emmc_fail "slot-a uInitrd"
     cmp "$T/p1/uInitrd" "$_dump/slot-b/uInitrd" || emmc_fail "slot-b uInitrd"
     cmp "$T/p1/uInitrd" "$_dump/uInitrd.prev" || emmc_fail "uInitrd.prev"
-    cmp "$T/p1/boot.scr" "$_dump/boot.scr" || emmc_fail "boot.scr"
+    if grep -q 'mmc write' "$_dump/boot.scr"; then
+        emmc_fail "eMMC boot.scr contains mmc write"
+    fi
+    if grep -q 'mmc dev' "$_dump/boot.scr"; then
+        emmc_fail "eMMC boot.scr contains mmc dev"
+    fi
+    if cmp -s "$T/p1/boot.scr" "$_dump/boot.scr"; then
+        emmc_fail "eMMC boot.scr is the SD script"
+    fi
+    grep -q 'boot_slot' "$_dump/boot.scr" || emmc_fail "eMMC boot.scr has no boot_slot"
+    grep -q 'altbootcmd' "$_dump/boot.scr" || emmc_fail "eMMC boot.scr has no altbootcmd"
+    grep -q '/slot-${boot_slot}/' "$_dump/boot.scr" || emmc_fail "eMMC boot.scr has no slot path"
+    cmp "$T/p1/boot-emmc.scr" "$_dump/boot.scr" || emmc_fail "boot.scr is not boot-emmc.scr"
     cmp "$T/p1/VERSION" "$_dump/VERSION" || emmc_fail "VERSION"
     cmp "$T/p1/firmware/fw-a.bin" "$_dump/firmware/fw-a.bin" || emmc_fail "fw-a"
     cmp "$T/p1/firmware/fw-b.bin" "$_dump/firmware/fw-b.bin" || emmc_fail "fw-b"
@@ -308,6 +322,13 @@ if any(x != 0x5A for x in b):
     [ -f "$T/p1/install/pfboot.ext4.img" ] || emmc_fail "staged pfboot missing"
     [ -f "$T/p1/install/SHA256SUMS" ] || emmc_fail "staged sums missing"
     cmp "$T/p1/u-boot-emmc.bin" "$T/p1/install/boot0.bin" || emmc_fail "staged boot0 bytes"
+    [ -f "$T/p1/install/boot0.sha256" ] || emmc_fail "staged boot0.sha256 missing"
+    python3 -c 'import hashlib, sys
+digest = hashlib.sha256(open(sys.argv[1], "rb").read()).digest()
+got = open(sys.argv[2], "rb").read()
+if got != digest or len(got) != 32:
+    sys.exit("boot0.sha256")
+' "$T/p1/install/boot0.bin" "$T/p1/install/boot0.sha256" || emmc_fail "staged boot0.sha256"
     dd if="$T/emmc.img" of="$T/head-read.img" bs=1M count=16 status=none
     cmp "$T/p1/install/head16m.img" "$T/head-read.img" || emmc_fail "head readback"
 }

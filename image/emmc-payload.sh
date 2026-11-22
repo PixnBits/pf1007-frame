@@ -7,7 +7,7 @@ ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 SRC=${PF_EMMC_PAYLOAD_DIR:-${PF_GEN_OUT:-$ROOT/out/image}/p1}
 DEST=${PF_EMMC_PAYLOAD_OUT:-${PF_GEN_OUT:-$ROOT/out/image}/emmc-payload}
 missing=0
-for f in zImage sun8i-a33-pf1007-emmc.dtb uInitrd boot.scr VERSION u-boot-emmc.bin; do
+for f in zImage sun8i-a33-pf1007-emmc.dtb uInitrd boot-emmc.scr VERSION u-boot-emmc.bin; do
     if [ ! -f "$SRC/$f" ]; then
         echo "emmc-payload: missing $f" >&2
         missing=1
@@ -22,9 +22,11 @@ if [ "$missing" = 1 ]; then
     exit 1
 fi
 mkdir -p "$DEST/firmware"
-for f in zImage sun8i-a33-pf1007-emmc.dtb uInitrd boot.scr VERSION u-boot-emmc.bin; do
+for f in zImage sun8i-a33-pf1007-emmc.dtb uInitrd VERSION u-boot-emmc.bin; do
     cp "$SRC/$f" "$DEST/$f"
 done
+# eMMC /boot.scr is the slot script. The SD one-shot stays on SRC/boot.scr.
+cp "$SRC/boot-emmc.scr" "$DEST/boot.scr"
 find "$SRC/firmware" -type f | sort | while IFS= read -r src; do
     rel=${src#"$SRC/firmware/"}
     mkdir -p "$DEST/firmware/$(dirname "$rel")"

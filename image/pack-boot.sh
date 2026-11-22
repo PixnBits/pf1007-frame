@@ -74,8 +74,10 @@ image_docker mkimage -A arm -O linux -T script -C none -n pf1007-sd \
     -d image/boot/boot.cmd "$PF_GEN_REL/p1/boot.scr"
 pf_populate_chmod 0644 "$OUT/p1/boot.scr"
 image_docker mkimage -A arm -O linux -T script -C none -n pf1007-emmc \
-    -d image/boot/boot-emmc.cmd out/image/boot-emmc.scr
-chmod 0644 out/image/boot-emmc.scr
+    -d image/boot/boot-emmc.cmd "$PF_GEN_REL/boot-emmc.scr"
+chmod 0644 "$OUT/boot-emmc.scr"
+cp -f "$OUT/boot-emmc.scr" "$OUT/p1/boot-emmc.scr"
+pf_populate_chmod 0644 "$OUT/p1/boot-emmc.scr"
 cp -f "$BIN/zImage" "$OUT/p1/zImage"
 # The boot partition stores the kernel image executable.
 pf_populate_chmod 0755 "$OUT/p1/zImage"
@@ -97,6 +99,8 @@ cp -f "$BIN/u-boot-sunxi-with-spl.bin" "$OUT/p1/pfboot/u-boot-sunxi-with-spl.bin
 pf_populate_chmod 0644 "$OUT/p1/pfboot/u-boot-sunxi-with-spl.bin"
 cp -f "$ROOT/image/boot/boot.cmd" "$OUT/p1/pfboot/boot.cmd"
 pf_populate_chmod 0644 "$OUT/p1/pfboot/boot.cmd"
+cp -f "$ROOT/image/boot/boot-emmc.cmd" "$OUT/p1/pfboot/boot-emmc.cmd"
+pf_populate_chmod 0644 "$OUT/p1/pfboot/boot-emmc.cmd"
 cp -f "$OUT/initramfs/pf1007-build" "$OUT/p1/BUILDINFO"
 pf_populate_chmod 0644 "$OUT/p1/BUILDINFO"
 image_install_dev_firmware "$OUT"

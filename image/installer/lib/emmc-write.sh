@@ -1,6 +1,6 @@
 # shellcheck shell=sh
-# File-backed eMMC user-area install. A block device, /dev path, or
-# mmcblk name is refused. Hardware boot0 is not written here.
+# File-backed eMMC user-area install. A block device, /dev path, /proc
+# path, /sys path, or mmcblk name is refused. Hardware boot0 is not written here.
 
 PF_EMMC_HEAD_SECTORS=32768
 PF_EMMC_P1_SECTORS=524288
@@ -25,33 +25,48 @@ pf_emmc_progress() {
 # Prints the only path this script may write. Anything else returns 1
 # and does not open it.
 pf_emmc_user_path() {
+    # mutation-anchor: emmc-path-u1
     if ! pf_is_test; then
         pf_log "refuse eMMC write: not a test file"
         return 1
     fi
+    # mutation-anchor: emmc-path-u1-end
     _p=${PF_EMMC_NODE:-}
     if [ -z "$_p" ]; then
         pf_log "refuse eMMC write: node unset"
         return 1
     fi
+    # One pattern, mmcblk first, then /proc, /sys, and /dev.
     case "$_p" in
-        /dev|/dev/*|*mmcblk*)
+        *mmcblk*|/proc|/proc/*|/sys|/sys/*|/dev|/dev/*)
             pf_log "refuse eMMC write: device path"
             return 1
             ;;
     esac
+    # mutation-anchor: emmc-path-u4
     if pf_path_is_block "$_p"; then
         pf_log "refuse eMMC write: block device"
         return 1
     fi
-    if [ -L "$_p" ] || [ ! -f "$_p" ]; then
+    # mutation-anchor: emmc-path-u4-end
+    # mutation-anchor: emmc-path-u5
+    if [ -L "$_p" ]; then
         pf_log "refuse eMMC write: not a regular file"
         return 1
     fi
+    # mutation-anchor: emmc-path-u5-end
+    # mutation-anchor: emmc-path-u6
+    if [ ! -f "$_p" ]; then
+        pf_log "refuse eMMC write: not a regular file"
+        return 1
+    fi
+    # mutation-anchor: emmc-path-u6-end
+    # mutation-anchor: emmc-path-u7
     if [ -n "${PF_EMMC_DEV:-}" ] && [ "$_p" != "$PF_EMMC_DEV" ]; then
         pf_log "refuse eMMC write: node mismatch"
         return 1
     fi
+    # mutation-anchor: emmc-path-u7-end
     printf '%s\n' "$_p"
 }
 
@@ -68,17 +83,50 @@ pf_emmc_geometry_ok() {
     return 0
 }
 
+# BusyBox 1.37 dd rejects oflag=nofollow. Host dd accepts it and will not
+# follow a symlink swapped in after the path check. Probe a private file,
+# never the install node.
+pf_emmc_dd_nofollow_ok() {
+    if [ -n "${PF_DD_NOFOLLOW:-}" ]; then
+        [ "$PF_DD_NOFOLLOW" = 1 ]
+        return
+    fi
+    _probe=$(mktemp "${TMPDIR:-/tmp}/pf-dd-probe.XXXXXX" 2>/dev/null) || {
+        PF_DD_NOFOLLOW=0
+        export PF_DD_NOFOLLOW
+        return 1
+    }
+    if dd if=/dev/null of="$_probe" bs=1 count=0 conv=notrunc oflag=nofollow status=none 2>/dev/null; then
+        PF_DD_NOFOLLOW=1
+    else
+        PF_DD_NOFOLLOW=0
+    fi
+    export PF_DD_NOFOLLOW
+    rm -f "$_probe"
+    [ "$PF_DD_NOFOLLOW" = 1 ]
+}
+
+pf_emmc_dd_once() {
+    _once_path=$1
+    shift
+    if pf_emmc_dd_nofollow_ok; then
+        dd "$@" of="$_once_path" conv=notrunc oflag=nofollow status=none
+        return
+    fi
+    dd "$@" of="$_once_path" conv=notrunc status=none
+}
+
 # mutation-anchor: emmc-dd-user
 pf_emmc_dd_user() {
-    _path=$(pf_emmc_user_path) || return 1
     _try=0
     while [ "$_try" -lt 2 ]; do
         _try=$((_try + 1))
+        _path=$(pf_emmc_user_path) || return 1
         if pf_fault emmc ioerr; then
             pf_log "user-area copy failed"
             continue
         fi
-        if dd "$@" of="$_path" conv=notrunc status=none; then
+        if pf_emmc_dd_once "$_path" "$@"; then
             return 0
         fi
         pf_log "user-area copy failed"
@@ -257,7 +305,7 @@ pf_emmc_preflight_write() {
 }
 
 pf_emmc_need_release() {
-    for _rel in zImage sun8i-a33-pf1007-emmc.dtb uInitrd boot.scr VERSION u-boot-emmc.bin; do
+    for _rel in zImage sun8i-a33-pf1007-emmc.dtb uInitrd boot.scr boot-emmc.scr VERSION u-boot-emmc.bin; do
         [ -f "$PF_P1/$_rel" ] || return 1
     done
     [ -d "$PF_P1/firmware" ] || return 1
@@ -356,7 +404,7 @@ pf_emmc_stage() {
             _slotn=
         fi
     done
-    cp "$PF_P1/boot.scr" "$_tree/boot.scr"
+    cp "$PF_P1/boot-emmc.scr" "$_tree/boot.scr"
     cp "$PF_P1/VERSION" "$_tree/VERSION"
     cp "$PF_P1/uInitrd" "$_tree/uInitrd.prev"
     _p1img=$PF_WORK/pfboot.ext4.img
@@ -395,22 +443,31 @@ pf_emmc_stage() {
     mkdir -p "$PF_P1/install"
     cp "$_head" "$PF_P1/install/head16m.img"
     cp "$PF_P1/u-boot-emmc.bin" "$PF_P1/install/boot0.bin"
+    if ! python3 - "$PF_P1/install/boot0.bin" "$PF_P1/install/boot0.sha256" << 'PY'
+import hashlib, sys
+src, dst = sys.argv[1], sys.argv[2]
+digest = hashlib.sha256(open(src, "rb").read()).digest()
+if len(digest) != 32:
+    sys.exit(1)
+open(dst, "wb").write(digest)
+PY
+    then
+        pf_emmc_fail E-20 "boot0.sha256"
+    fi
     cp "$_p1img" "$PF_P1/install/pfboot.ext4.img"
     cp "$_p2img" "$PF_P1/install/pfdata.ext4.img"
     (
         cd "$PF_P1/install" \
-            && sha256sum head16m.img boot0.bin pfboot.ext4.img pfdata.ext4.img
+            && sha256sum head16m.img boot0.bin boot0.sha256 pfboot.ext4.img pfdata.ext4.img
     ) > "$PF_P1/install/SHA256SUMS"
 }
 
 pf_emmc_zero_range() {
     _off=$1
     _len=$2
-    _path=$(pf_emmc_user_path) || return 1
+    # blkdiscard follows symlinks and has no nofollow flag. Skip it and
+    # zero through pf_emmc_dd_user, which re-checks the path on each try.
     if [ $((_off % 1048576)) -eq 0 ] && [ $((_len % 1048576)) -eq 0 ]; then
-        if blkdiscard -z -o "$_off" -l "$_len" "$_path" >/dev/null 2>&1; then
-            return 0
-        fi
         if pf_emmc_dd_user if=/dev/zero bs=1048576 seek=$((_off / 1048576)) count=$((_len / 1048576)); then
             return 0
         fi
@@ -592,9 +649,11 @@ pf_emmc_step_boot0() {
     fi
     sha256sum "$PF_P1/install/boot0.bin" | awk '{ print $1 }' \
         | pf_marker_write install.boot0.req
+    # mutation-anchor: emmc-path-u9
     if ! pf_is_test || [ -z "${PF_EMMC_BOOT0_SIM:-}" ]; then
         pf_emmc_fail E-23 "boot0 step"
     fi
+    # mutation-anchor: emmc-path-u9-end
     if [ ! -f "$PF_EMMC_BOOT0_SIM" ]; then
         pf_emmc_fail E-23 "boot0 step"
     fi

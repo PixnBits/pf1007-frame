@@ -11,7 +11,7 @@ fi
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
 SCRIPT=$ROOT/image/boot/boot-emmc.cmd
 SD=$ROOT/image/boot/boot.cmd
-WANT_SD=4331255f907e3b03edcb766216b13676c4139aa4da9e6ce4618fb080c9dfd9a1
+WANT_SD=78c7d71c3d7720e894683f273deb4e4934252a1959d303687e6d13e296996bcc
 got_sd=$(sha256sum "$SD" | awk '{print $1}')
 
 BASE='loglevel=4 rdinit=/init clk_ignore_unused pd_ignore_unused regulator_ignore_unused panic=5 pf_bl0=1 pf_stay pf_standalone'
@@ -48,6 +48,33 @@ setenv() {
     shift
     # One quoted assignment: bootargs contains spaces and equals signs.
     export "$_sn=$1"
+}
+
+hash() {
+    if [ "$1" != sha256 ]; then
+        echo "bad hash $1" >&2
+        return 1
+    fi
+    _haddr=$2
+    _hlen=$(printf '%d' "0x$3") || return 1
+    _hdest=$4
+    if [ -z "${PF_RAM:-}" ] || [ ! -f "$PF_RAM/$_haddr" ]; then
+        return 1
+    fi
+    _hhex=$(dd if="$PF_RAM/$_haddr" bs=1 count="$_hlen" status=none | sha256sum | awk '{ print $1 }')
+    case "$_hdest" in
+        \**)
+            _hvar=${_hdest#\*}
+            eval "$_hvar=\$_hhex"
+            export "$_hvar"
+            ;;
+        *)
+            mkdir -p "$PF_RAM"
+            python3 -c 'import sys
+open(sys.argv[1], "wb").write(bytes.fromhex(sys.argv[2]))
+' "$PF_RAM/$_hdest" "$_hhex"
+            ;;
+    esac
 }
 
 setexpr() {
@@ -293,6 +320,13 @@ write_boot0_bytes() {
     dd if=/dev/zero of="$PF_TREE/install/boot0.bin" bs=1 count="$1" status=none
 }
 
+# Raw 32-byte SHA-256 of the boot0 image. U-Boot compares this with cmp.b.
+seal_boot0_sha() {
+    python3 -c 'import hashlib, sys
+open(sys.argv[2], "wb").write(hashlib.sha256(open(sys.argv[1], "rb").read()).digest())
+' "$PF_TREE/install/boot0.bin" "$PF_TREE/install/boot0.sha256"
+}
+
 mmc_wrote() {
     if [ -f "$PF_MMC_LOG" ] && grep -q 'write' "$PF_MMC_LOG"; then
         return 0
@@ -474,6 +508,25 @@ if grep -q '% 512' "$SD"; then
 fi
 if grep -v '^#' "$SD" | grep -q reset; then
     say "boot.cmd uses reset"
+fi
+if ! grep -q 'hash sha256' "$SD"; then
+    say "boot.cmd does not hash boot0 before mmc"
+fi
+if ! grep -q '/install/boot0.sha256' "$SD"; then
+    say "boot.cmd does not load boot0.sha256"
+fi
+# The digest check has to sit after the size checks and before mmc dev.
+if ! awk '
+    /^[[:space:]]*#/ { next }
+    /hash sha256/ && !seen_hash { seen_hash = NR }
+    /\/install\/boot0\.sha256/ && !seen_sum { seen_sum = NR }
+    /mmc dev/ && !seen_mmc { seen_mmc = NR }
+    END {
+        if (seen_hash == 0 || seen_sum == 0 || seen_mmc == 0) exit 1
+        if (seen_hash > seen_mmc || seen_sum > seen_mmc) exit 1
+    }
+' "$SD"; then
+    say "boot.cmd hash check is not before mmc dev"
 fi
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/boot-emmc.XXXXXX")
@@ -802,6 +855,7 @@ export PATH
     dd if=/dev/zero of="$PF_BOOT0_NODE" bs=1024 count=4 status=none
     prepare_sd_tree "$PF_TREE"
     write_boot0_bytes 512
+    seal_boot0_sha
     unset pf_emmc_boot0_blocks pf_emmc_boot0_mod pf_emmc_boot0_expect filesize
     pf_emmc_boot0=1
     export pf_emmc_boot0
@@ -834,6 +888,7 @@ export PATH
     dd if=/dev/zero of="$PF_BOOT0_NODE" bs=1024 count=4 status=none
     prepare_sd_tree "$PF_TREE"
     write_boot0_bytes 512
+    seal_boot0_sha
     unset pf_emmc_boot0_blocks pf_emmc_boot0_mod pf_emmc_boot0_expect filesize
     pf_emmc_boot0=1
     export pf_emmc_boot0
@@ -914,6 +969,7 @@ export PATH
     set +u
     prepare_sd_boot0 devfail
     printf 'B' | dd of="$PF_TREE/install/boot0.bin" bs=512 conv=sync status=none
+    seal_boot0_sha
     _node=$(sha256sum "$PF_BOOT0_NODE" | awk '{print $1}')
     PF_MMC_DEV_FAIL=1
     export PF_MMC_DEV_FAIL
@@ -945,6 +1001,7 @@ export PATH
     set +u
     prepare_sd_boot0 writefail
     printf 'B' | dd of="$PF_TREE/install/boot0.bin" bs=512 conv=sync status=none
+    seal_boot0_sha
     _node=$(sha256sum "$PF_BOOT0_NODE" | awk '{print $1}')
     PF_MMC_WRITE_FAIL=1
     export PF_MMC_WRITE_FAIL
@@ -977,6 +1034,7 @@ write 0x42000000 0 1" ]; then
     set +u
     prepare_sd_boot0 readfail
     printf 'B' | dd of="$PF_TREE/install/boot0.bin" bs=512 conv=sync status=none
+    seal_boot0_sha
     _node=$(sha256sum "$PF_BOOT0_NODE" | awk '{print $1}')
     PF_MMC_READ_FAIL=1
     export PF_MMC_READ_FAIL
@@ -1009,6 +1067,7 @@ read 0x43000000 0 1" ]; then
     set +u
     prepare_sd_boot0 onemib
     dd if=/dev/zero of="$PF_TREE/install/boot0.bin" bs=512 count=2048 status=none
+    seal_boot0_sha
     boot_sd_once || exit 1
     eval "_set=\${pf_emmc_boot0+x}"
     [ "$_set" != x ] || exit 1
@@ -1054,6 +1113,104 @@ read 0x43000000 0 800" ]; then
     [ "$(boot0_load_count)" = 1 ] || exit 1
     [ "$(sha256sum "$PF_BOOT0_NODE" | awk '{print $1}')" = "$_node" ] || exit 1
 ) || say "boot0 just over 1MiB"
+
+# Hash mismatch: no mmc, flag stays, SD boot continues.
+(
+    set +u
+    prepare_sd_boot0 hashbad
+    printf 'B' | dd of="$PF_TREE/install/boot0.bin" bs=512 conv=sync status=none
+    dd if=/dev/zero of="$PF_TREE/install/boot0.sha256" bs=1 count=32 status=none
+    _node=$(sha256sum "$PF_BOOT0_NODE" | awk '{print $1}')
+    boot_sd_once || {
+        echo "sd boot script aborted on boot0 hash mismatch" >&2
+        exit 1
+    }
+    if [ -s "$PF_MMC_LOG" ]; then
+        echo "hash mismatch still ran mmc" >&2
+        cat "$PF_MMC_LOG" >&2
+        exit 1
+    fi
+    boot0_flag_stays || exit 1
+    sd_boot_continued || exit 1
+    [ "$(boot0_load_count)" = 1 ] || exit 1
+    if grep -q '0x44000000 /install/boot0.bin' "$PF_LOAD_LOG"; then
+        echo "hash mismatch still loaded the compare buffer" >&2
+        exit 1
+    fi
+    [ "$(sha256sum "$PF_BOOT0_NODE" | awk '{print $1}')" = "$_node" ] || exit 1
+) || say "boot0 hash mismatch"
+
+# Missing checksum file: same refusal. No write, flag stays.
+(
+    set +u
+    prepare_sd_boot0 hashmiss
+    printf 'B' | dd of="$PF_TREE/install/boot0.bin" bs=512 conv=sync status=none
+    rm -f "$PF_TREE/install/boot0.sha256"
+    _node=$(sha256sum "$PF_BOOT0_NODE" | awk '{print $1}')
+    boot_sd_once || {
+        echo "sd boot script aborted on missing boot0.sha256" >&2
+        exit 1
+    }
+    if [ -s "$PF_MMC_LOG" ]; then
+        echo "missing boot0.sha256 still ran mmc" >&2
+        cat "$PF_MMC_LOG" >&2
+        exit 1
+    fi
+    boot0_flag_stays || exit 1
+    sd_boot_continued || exit 1
+    [ "$(boot0_load_count)" = 1 ] || exit 1
+    [ "$(sha256sum "$PF_BOOT0_NODE" | awk '{print $1}')" = "$_node" ] || exit 1
+) || say "boot0 hash missing"
+
+# Matching digest still writes, reads back, and clears the flag.
+(
+    set +u
+    prepare_sd_boot0 hashok
+    printf 'H' | dd of="$PF_TREE/install/boot0.bin" bs=512 conv=sync status=none
+    seal_boot0_sha
+    boot_sd_once || {
+        echo "hash match boot aborted" >&2
+        exit 1
+    }
+    if ! grep -q '0x41100000 /install/boot0.sha256' "$PF_LOAD_LOG"; then
+        echo "hash match did not load boot0.sha256" >&2
+        cat "$PF_LOAD_LOG" >&2
+        exit 1
+    fi
+    eval "_set=\${pf_emmc_boot0+x}"
+    if [ "$_set" = x ]; then
+        echo "hash match flag stayed [${pf_emmc_boot0:-}]" >&2
+        exit 1
+    fi
+    if [ "$(saves)" != 1 ]; then
+        echo "hash match saves $(saves)" >&2
+        exit 1
+    fi
+    if [ -f "$PF_ENV_DISK/pf_emmc_boot0" ]; then
+        echo "hash match env flag file" >&2
+        exit 1
+    fi
+    if ! mmc_wrote; then
+        echo "hash match did not write" >&2
+        cat "$PF_MMC_LOG" >&2
+        exit 1
+    fi
+    if ! sd_boot_continued; then
+        echo "hash match sd boot did not continue" >&2
+        exit 1
+    fi
+    if [ "$(boot0_load_count)" != 2 ]; then
+        echo "hash match load count $(boot0_load_count)" >&2
+        cat "$PF_LOAD_LOG" >&2
+        exit 1
+    fi
+    _len=$(stat -c %s "$PF_TREE/install/boot0.bin")
+    if ! dd if="$PF_BOOT0_NODE" bs=1 count="$_len" status=none \
+        | cmp -s - "$PF_TREE/install/boot0.bin"; then
+        echo "hash match node mismatch" >&2
+        exit 1
+    fi
+) || say "boot0 hash match"
 
 if [ "$got_sd" != "$WANT_SD" ]; then
     say "image/boot/boot.cmd changed ($got_sd)"
