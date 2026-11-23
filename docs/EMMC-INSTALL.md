@@ -1,0 +1,117 @@
+# eMMC install
+
+This is the public write-up for installing our system onto the eMMC user
+area and leaving the SD card as recovery. Layout B is the one in force.
+No unit serial, no CID, and no key material belong here. The offsets below
+are the documented unit layout. A running install reads the live disk size
+from sysfs.
+
+A block device stays refused. The write path runs only when
+`PF_INSTALLER_TEST=1` and `PF_EMMC_NODE` is a regular file that is not a
+symlink, not under `/dev`, and not named like `mmcblk`. `make test` cannot
+reach a real eMMC. A frame write needs the owner's explicit yes for that
+frame and that run. This tree does not perform that write.
+
+`PF_EMMC_TARGET` defaults to `install`. `wipe` is still refused by the
+first-boot allowlist. Write helpers live in `image/installer/lib/emmc-write.sh`
+so a later wipe can reuse them.
+
+## Layout B
+
+eMMC p1 is ext4, label `PFBOOT`, type `0x83`, start sector 32768 (16 MiB),
+256 MiB. It holds:
+
+- `slot-a/` and `slot-b/`. Each slot has `zImage`,
+  `sun8i-a33-pf1007-emmc.dtb`, `uInitrd`, `SHA256SUMS`, and `COMPLETE`.
+- shared `boot.scr`, `VERSION`, and `firmware/`
+- `uInitrd.prev` at the p1 root
+
+The SD image stages `sun8i-a33-pf1007-emmc.dtb` on card `p1` for that payload.
+
+`firmware/` is copied from the SD card's `p1/firmware/` and the hash is
+checked. The update path does not write `firmware/`. `boot.scr` is shared
+and changes only through the recovery card.
+
+U-Boot env `boot_slot` selects the slot. `bootcount`, `bootlimit=3`,
+`upgrade_available`, and `altbootcmd` flip to the other slot on fallback.
+That bootcount fallback is the `.prev` fallback. It is not a return to a
+single set of files.
+
+eMMC p2 is ext4, label `PFDATA`, type `0x83`, from sector 557056 to the
+end. The installer seeds empty `/data` (`config/.keep` and `photos/.keep`).
+It does not copy Wi-Fi settings or other secrets from the card. The running
+system bind-mounts `/config` from `/data/config`.
+
+The MBR disk id is `0x50f1007e`. That is not the SD card id `0x50f10071`.
+The SD p1/p2 layout is unchanged.
+
+The user area at 8 KiB holds the eMMC U-Boot image (eGON SPL, U-Boot proper
+at 40 KiB). The environment is two copies, at `0xF0000` and `0xF8000`, each
+`0x8000`, in the user area. The rest of the 16 MiB head is zeros. The
+stored environment does not carry `bootcmd`, `bootargs`, or `preboot`.
+
+## boot0 option A
+
+`PF_EMMC_BOOT0` defaults to `uboot` and is written to BUILDINFO. The same
+image is placed in the user area at 8 KiB by Linux, last among the
+user-area writes, and at offset 0 of hardware boot0 with zeros after it.
+Hardware boot0 is written only by a one-shot step in `image/boot/boot.cmd`.
+Linux does not write `mmcblk*boot0`, boot1, RPMB, `force_ro`, or EXT_CSD.
+There is no `linux` value. `skip` does nothing and is for development and
+tests. Missing the BROM SD-before-eMMC proof means no boot0 write.
+
+`image/boot/boot-emmc.cmd` does not contain that one-shot. It counts trials
+and selects the slot. `CONFIG_BOOTCOUNT_LIMIT` stays off so a boot is not
+counted twice.
+
+## Write order
+
+Markers live in SD `p1/firstboot/install.*`. Each step records a sha256.
+The screen shows `progress install N name`. A write is retried at most
+once inside the dd helper, and not again in the same boot.
+
+1. Full `target_preflight` in this boot, plus the extra checks: eMMC
+   identity against the manifest, stock or our partial-install layout,
+   `boot0.bin.gz` present and fully verified, `raw_bytes` not beyond the
+   user-area size, and the wall-clock cap. No write. Markers, including
+   `backup.done`, do not replace this check. The later-boot mtime shortcut
+   is not used. A background backup-check result is not a precondition.
+   Failure is E-20 and must not write. Consent-time E-21 and E-22 stay as
+   they are.
+2. Stage on the SD card: `p1/install/head16m.img`, `boot0.bin`,
+   `pfboot.ext4.img`, `pfdata.ext4.img`, and `SHA256SUMS`. This step does
+   not change the eMMC.
+3. Run the full preflight again immediately before the next destructive
+   step. Zero user area 0–16 MiB first, then 16 MiB to the end. Try
+   `blkdiscard -z`, then `dd`. A stop after this zero and before step 5
+   leaves no eGON at 8 KiB.
+4. Write p1. Build `PFDATA` with `mke2fs` as a file and write that file.
+   Seed `/data`.
+5. Write the first 16 MiB last (MBR, U-Boot at 8 KiB, environment).
+6. Read back and compare the sha256 of every written region. A mismatch
+   is E-22. Stop. No later step.
+7. Boot0 step. `uboot` asks the one-shot to run when the proof is present,
+   then Linux reads boot0 back. `skip` does nothing to boot0. Failure is
+   E-23. Linux does not write boot0 to finish the step.
+8. `install.done`, then the remove-the-card screen.
+
+On a later boot with `install.done`, the SD card is the recovery card.
+Reinstall only after the same three-second hold. There is no automatic
+write. The screen says to remove the card to start from internal storage.
+
+E-24 means a previous boot stopped inside a step. The installer resumes
+from the markers. It does not start over past a finished step.
+
+The error sentence for E-20 through E-23 is: the internal storage was
+partly changed; the frame still starts from this card; the backup on the
+card is safe; leave the card in and report. The same report sanitizer
+applies.
+
+## What stays open
+
+Whether this unit's BROM boots hardware boot0 before the user area at
+8 KiB, which MMC index the eMMC U-Boot should use, the SPL size limit,
+and whether one write retry is enough after real SDR errors, are still
+open. The SD-override boot command is not added. The produced U-Boot
+`.config` is not checked here because this tree does not build U-Boot.
+`image/uboot/emmc.config` is the fragment that build must apply.

@@ -231,12 +231,16 @@ if grep -q '^PF_FIRMWARE=' "$work/release/p1/BUILDINFO"; then
     exit 1
 fi
 lines=$(wc -l < "$work/release/p1/BUILDINFO" | tr -d ' ')
-if [ "$lines" != 6 ]; then
+if [ "$lines" != 7 ]; then
     echo "release BUILDINFO has $lines lines" >&2
     exit 1
 fi
 if ! grep -q '^PF_BUILD_NUM=0$' "$work/release/p1/BUILDINFO"; then
     echo "release BUILDINFO missing PF_BUILD_NUM=0" >&2
+    exit 1
+fi
+if ! grep -q '^PF_EMMC_BOOT0=uboot$' "$work/release/p1/BUILDINFO"; then
+    echo "release BUILDINFO missing PF_EMMC_BOOT0=uboot" >&2
     exit 1
 fi
 if ! grep -q '/usr/bin/fwtool' "$work/release/initramfs/list.txt"; then

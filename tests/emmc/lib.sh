@@ -1,0 +1,334 @@
+# shellcheck shell=sh
+# Shared fixtures for the file-backed eMMC install tests.
+# Source after ROOT is set. Never opens a real block device.
+
+emmc_fail() {
+    printf '%s\n' "emmc: $*" >&2
+    if [ -n "${PF_LOG:-}" ] && [ -f "$PF_LOG" ]; then
+        printf '%s\n' '--- log ---' >&2
+        cat "$PF_LOG" >&2 || true
+    fi
+    if [ -n "${T:-}" ] && [ -f "$T/apply.err" ]; then
+        printf '%s\n' '--- apply.err ---' >&2
+        cat "$T/apply.err" >&2 || true
+    fi
+    if [ -n "${PF_SCREEN:-}" ] && [ -f "$PF_SCREEN" ]; then
+        printf '%s\n' '--- screen ---' >&2
+        cat "$PF_SCREEN" >&2 || true
+    fi
+    exit 1
+}
+
+emmc_source() {
+    # shellcheck disable=SC1091
+    . "$ROOT/image/installer/lib/common.sh"
+    # shellcheck disable=SC1091
+    . "$ROOT/image/installer/lib/sanitize.sh"
+    # shellcheck disable=SC1091
+    . "$ROOT/image/installer/lib/markers.sh"
+    # shellcheck disable=SC1091
+    . "$ROOT/image/installer/lib/identify.sh"
+    # shellcheck disable=SC1091
+    . "$ROOT/image/installer/lib/layout.sh"
+    # shellcheck disable=SC1091
+    . "$ROOT/image/installer/lib/backup.sh"
+    # shellcheck disable=SC1091
+    . "$ROOT/image/installer/lib/verify.sh"
+    # shellcheck disable=SC1091
+    . "$ROOT/image/installer/lib/report.sh"
+    export PF_LIB=$ROOT/image/installer/lib
+    export PF_TGT=$ROOT/image/installer/targets
+    # shellcheck disable=SC1091
+    . "$ROOT/image/installer/targets/install.sh"
+    export PF_WORK=$PF_WORK_DIR
+}
+
+emmc_fill() {
+    _ef_path=$1
+    _ef_byte=$2
+    _ef_len=$3
+    python3 -c 'import sys
+p, b, n = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+open(p, "wb").write(bytes([b]) * n)
+' "$_ef_path" "$_ef_byte" "$_ef_len"
+}
+
+emmc_prepare() {
+    installer_build
+    installer_setup
+    export PF_WORK=$PF_WORK_DIR
+    # Backup is the small fixture. The live user image is replaced below.
+    gzip -c -n "$T/emmc.img" > "$T/p3/emmc-user.img.gz"
+    _raw_sha=$(sha256sum "$T/emmc.img" | awk '{ print $1 }')
+    _raw_bytes=$(stat -c %s "$T/emmc.img")
+    gzip -c -n "$T/boot0.bin" > "$T/p3/boot0.bin.gz"
+    _b0_raw_sha=$(sha256sum "$T/boot0.bin" | awk '{ print $1 }')
+    _b0_raw_bytes=$(stat -c %s "$T/boot0.bin")
+    cp "$T/ext_csd.bin" "$T/p3/ext_csd.bin"
+    _ext_sha=$(sha256sum "$T/ext_csd.bin" | awk '{ print $1 }')
+
+    # 512 MiB sparse user area. Stock: 55aa and eGON.BT0 at 8 KiB + 4.
+    rm -f "$T/emmc.img"
+    truncate -s 536870912 "$T/emmc.img"
+    printf '\125\252' | dd of="$T/emmc.img" bs=1 seek=510 conv=notrunc status=none
+    printf 'eGON.BT0' | dd of="$T/emmc.img" bs=1 seek=8196 conv=notrunc status=none
+    printf '%s\n' 1048576 > "$T/sys/block/mmcblk2/size"
+
+    emmc_fill "$T/boot0.bin" 165 262144
+    emmc_fill "$T/boot1.bin" 90 65536
+
+    _gz_sha=$(sha256sum "$T/p3/emmc-user.img.gz" | awk '{ print $1 }')
+    _gz_sz=$(stat -c %s "$T/p3/emmc-user.img.gz")
+    _gz_mt=$(stat -c %Y "$T/p3/emmc-user.img.gz")
+    _b0_sha=$(sha256sum "$T/p3/boot0.bin.gz" | awk '{ print $1 }')
+    _b0_sz=$(stat -c %s "$T/p3/boot0.bin.gz")
+    _ext_file_sha=$(sha256sum "$T/p3/ext_csd.bin" | awk '{ print $1 }')
+    _ext_sz=$(stat -c %s "$T/p3/ext_csd.bin")
+    {
+        printf '%s  %s  emmc-user.img.gz\n' "$_gz_sha" "$_gz_sz"
+        printf '%s  %s  boot0.bin.gz\n' "$_b0_sha" "$_b0_sz"
+        printf '%s  %s  ext_csd.bin\n' "$_ext_file_sha" "$_ext_sz"
+        printf 'raw_sha256=%s\n' "$_raw_sha"
+        printf 'raw_bytes=%s\n' "$_raw_bytes"
+        printf 'gz_hashed_mtime=%s\n' "$_gz_mt"
+        printf 'boot0_raw_sha256=%s\n' "$_b0_raw_sha"
+        printf 'boot0_raw_bytes=%s\n' "$_b0_raw_bytes"
+        printf 'emmc_bytes=%s\n' 536870912
+        printf 'emmc_name=%s\n' goodman
+        printf 'ext_csd_sha256=%s\n' "$_ext_sha"
+    } > "$T/p3/MANIFEST.txt"
+    sha256sum "$T/p3/MANIFEST.txt" | awk '{ print $1 }' > "$T/p1/firstboot/backup.done"
+    printf 'install\n' > "$T/p1/firstboot/decision"
+    printf 'sd-before-emmc\n' > "$T/p1/firstboot/brom-sd-first"
+
+    mkdir -p "$T/p1/firmware" "$T/p1/install"
+    printf 'fw-a\n' > "$T/p1/firmware/fw-a.bin"
+    printf 'fw-b\n' > "$T/p1/firmware/fw-b.bin"
+    {
+        sha256sum "$T/p1/firmware/fw-a.bin" | awk '{ print $1 "  fw-a.bin" }'
+        sha256sum "$T/p1/firmware/fw-b.bin" | awk '{ print $1 "  fw-b.bin" }'
+    } > "$T/p1/firstboot/firmware.done"
+
+    printf 'zimage-fixture\n' > "$T/p1/zImage"
+    printf 'dtb-fixture\n' > "$T/p1/sun8i-a33-pf1007-emmc.dtb"
+    printf 'uinitrd-fixture\n' > "$T/p1/uInitrd"
+    # SD p1/boot.scr is the one-shot script. The eMMC script is a separate file.
+    cp "$ROOT/image/boot/boot.cmd" "$T/p1/boot.scr"
+    cp "$ROOT/image/boot/boot-emmc.cmd" "$T/p1/boot-emmc.scr"
+    printf '0\n' > "$T/p1/VERSION"
+    python3 -c 'import sys
+p = sys.argv[1]
+b = bytearray(65536)
+b[0:4] = b"SPL\x00"
+b[4:12] = b"eGON.BT0"
+for i in range(12, 65536):
+    b[i] = i & 0xff
+open(p, "wb").write(b)
+' "$T/p1/u-boot-emmc.bin"
+
+    EMMC_SHA=$(sha256sum "$T/emmc.img" | awk '{ print $1 }')
+    export EMMC_SHA
+    export PF_EMMC_DEV=$PF_EMMC_NODE
+    export PF_BOOT0_DEV=$PF_BOOT0_NODE
+    export PF_BOOT1_DEV=$PF_BOOT1_NODE
+    export PF_EMMC_NAME=mmcblk2
+    export PF_SD_NAME=mmcblk0
+    export PF_SD_DEV=$PF_SD_NODE
+    export PF_EMMC_BOOT0=uboot
+    export PF_BROM_SD_FIRST=1
+    export PF_EMMC_BOOT0_SIM=$ROOT/tests/emmc/boot0-sim.sh
+    export PF_EMMC_BOOT0_SIM_MARK=$T/boot0-sim.ran
+    export PF_INSTALLER_DECISION=install
+    printf 'PF_EMMC_TARGET=install\nPF_EMMC_BOOT0=uboot\nPF_DEV_CONSOLE=0\n' > "$PF_BUILDINFO"
+    : > "$PF_LOG"
+    : > "$PF_SCREEN"
+    rm -f "$T/boot0-sim.ran"
+}
+
+emmc_apply() {
+    emmc_source
+    (
+        target_apply
+    ) >"$T/apply.out" 2>"$T/apply.err"
+}
+
+emmc_sha_now() {
+    sha256sum "$T/emmc.img" | awk '{ print $1 }'
+}
+
+emmc_has_egon() {
+    _mag=$(dd if="$T/emmc.img" bs=1 skip=8196 count=8 2>/dev/null || true)
+    [ "$_mag" = "eGON.BT0" ]
+}
+
+# Structural checks. Offsets are the contract values, not the writer's variables.
+emmc_assert_layout() {
+    _mode=${1:-uboot}
+    python3 - "$T/emmc.img" "$T/p1/u-boot-emmc.bin" << 'PY'
+import struct, sys, zlib
+img = open(sys.argv[1], "rb").read(16 * 1024 * 1024)
+uboot = open(sys.argv[2], "rb").read()
+if img[440:444] != bytes([0x7e, 0x00, 0xf1, 0x50]):
+    sys.exit("disk id %s" % img[440:444].hex())
+if img[510:512] != b"\x55\xaa":
+    sys.exit("no 55aa")
+def part(n):
+    e = img[446 + 16 * n:446 + 16 * n + 16]
+    return e[0], e[4], struct.unpack_from("<II", e, 8)
+b0, t0, (s0, n0) = part(0)
+b1, t1, (s1, n1) = part(1)
+disk = len(open(sys.argv[1], "rb").read()) // 512
+if (b0, t0, s0, n0) != (0, 0x83, 32768, 524288):
+    sys.exit("p1 %s %s %s %s" % (b0, t0, s0, n0))
+if (b1, t1, s1) != (0, 0x83, 557056):
+    sys.exit("p2 %s %s %s" % (b1, t1, s1))
+if n1 != disk - 557056:
+    sys.exit("p2 size %s want %s" % (n1, disk - 557056))
+if img[8192:8192 + len(uboot)] != uboot:
+    sys.exit("uboot mismatch")
+if uboot[4:12] != b"eGON.BT0":
+    sys.exit("fixture has no eGON")
+# Zeros: 512..8192, after the image until the env, and after the env pair.
+end = 8192 + len(uboot)
+if end > 0xF0000:
+    sys.exit("uboot overlaps env")
+if any(img[512:8192]):
+    sys.exit("gap before uboot")
+if any(img[end:0xF0000]):
+    sys.exit("gap before env")
+if any(img[0x100000:]):
+    sys.exit("tail of head")
+env_size = 0x8000
+data_len = env_size - 5
+for off in (0xF0000, 0xF8000):
+    blk = img[off:off + env_size]
+    crc = struct.unpack_from("<I", blk, 0)[0]
+    flags = blk[4]
+    body = blk[5:]
+    if flags != 1:
+        sys.exit("flags %s at %s" % (flags, hex(off)))
+    if zlib.crc32(body) & 0xFFFFFFFF != crc:
+        sys.exit("crc at %s" % hex(off))
+    if body[data_len:] != b"":
+        sys.exit("body length")
+    text = body.split(b"\x00\x00", 1)[0]
+    pairs = {}
+    for rec in text.split(b"\x00"):
+        if not rec:
+            continue
+        k, v = rec.split(b"=", 1)
+        pairs[k.decode()] = v.decode()
+    for banned in ("bootcmd", "bootargs", "preboot"):
+        if banned in pairs:
+            sys.exit("stored %s" % banned)
+    if pairs.get("boot_slot") != "a":
+        sys.exit("boot_slot")
+    if pairs.get("bootcount") != "0":
+        sys.exit("bootcount")
+    if pairs.get("bootlimit") != "3":
+        sys.exit("bootlimit")
+    if pairs.get("upgrade_available") != "0":
+        sys.exit("upgrade_available")
+    alt = pairs.get("altbootcmd", "")
+    if "setenv boot_slot" not in alt or "saveenv" not in alt:
+        sys.exit("altbootcmd")
+print("head-ok")
+PY
+    _p1=$T/check-p1.img
+    _p2=$T/check-p2.img
+    dd if="$T/emmc.img" of="$_p1" bs=512 skip=32768 count=524288 status=none
+    _disk_secs=$(($(stat -c %s "$T/emmc.img") / 512))
+    _p2_secs=$((_disk_secs - 557056))
+    dd if="$T/emmc.img" of="$_p2" bs=512 skip=557056 count="$_p2_secs" status=none
+    tune2fs -l "$_p1" | grep -q 'volume name:[[:space:]]*PFBOOT' || emmc_fail "p1 label"
+    tune2fs -l "$_p2" | grep -q 'volume name:[[:space:]]*PFDATA' || emmc_fail "p2 label"
+    _dump=$T/dump
+    rm -rf "$_dump"
+    mkdir -p "$_dump"
+    _f=
+    for _f in \
+        slot-a/zImage slot-a/sun8i-a33-pf1007-emmc.dtb slot-a/uInitrd \
+        slot-a/SHA256SUMS slot-a/COMPLETE \
+        slot-b/zImage slot-b/sun8i-a33-pf1007-emmc.dtb slot-b/uInitrd \
+        slot-b/SHA256SUMS slot-b/COMPLETE \
+        boot.scr VERSION uInitrd.prev firmware/fw-a.bin firmware/fw-b.bin
+    do
+        mkdir -p "$_dump/$(dirname "$_f")"
+        debugfs -R "dump $_f $_dump/$_f" "$_p1" >/dev/null || emmc_fail "dump $_f"
+    done
+    # p2 seed lives on the data filesystem.
+    debugfs -R "dump config/.keep $_dump/p2-config.keep" "$_p2" >/dev/null || emmc_fail "p2 config"
+    debugfs -R "dump photos/.keep $_dump/p2-photos.keep" "$_p2" >/dev/null || emmc_fail "p2 photos"
+    if debugfs -R "ls -p /" "$_p2" 2>/dev/null | grep -q 'wifi.conf'; then
+        emmc_fail "p2 has wifi.conf"
+    fi
+    cmp "$T/p1/zImage" "$_dump/slot-a/zImage" || emmc_fail "slot-a zImage"
+    cmp "$T/p1/zImage" "$_dump/slot-b/zImage" || emmc_fail "slot-b zImage"
+    cmp "$T/p1/sun8i-a33-pf1007-emmc.dtb" "$_dump/slot-a/sun8i-a33-pf1007-emmc.dtb" || emmc_fail "slot-a dtb"
+    cmp "$T/p1/sun8i-a33-pf1007-emmc.dtb" "$_dump/slot-b/sun8i-a33-pf1007-emmc.dtb" || emmc_fail "slot-b dtb"
+    cmp "$T/p1/uInitrd" "$_dump/slot-a/uInitrd" || emmc_fail "slot-a uInitrd"
+    cmp "$T/p1/uInitrd" "$_dump/slot-b/uInitrd" || emmc_fail "slot-b uInitrd"
+    cmp "$T/p1/uInitrd" "$_dump/uInitrd.prev" || emmc_fail "uInitrd.prev"
+    if grep -q 'mmc write' "$_dump/boot.scr"; then
+        emmc_fail "eMMC boot.scr contains mmc write"
+    fi
+    if grep -q 'mmc dev' "$_dump/boot.scr"; then
+        emmc_fail "eMMC boot.scr contains mmc dev"
+    fi
+    if cmp -s "$T/p1/boot.scr" "$_dump/boot.scr"; then
+        emmc_fail "eMMC boot.scr is the SD script"
+    fi
+    grep -q 'boot_slot' "$_dump/boot.scr" || emmc_fail "eMMC boot.scr has no boot_slot"
+    grep -q 'altbootcmd' "$_dump/boot.scr" || emmc_fail "eMMC boot.scr has no altbootcmd"
+    grep -q '/slot-${boot_slot}/' "$_dump/boot.scr" || emmc_fail "eMMC boot.scr has no slot path"
+    cmp "$T/p1/boot-emmc.scr" "$_dump/boot.scr" || emmc_fail "boot.scr is not boot-emmc.scr"
+    cmp "$T/p1/VERSION" "$_dump/VERSION" || emmc_fail "VERSION"
+    cmp "$T/p1/firmware/fw-a.bin" "$_dump/firmware/fw-a.bin" || emmc_fail "fw-a"
+    cmp "$T/p1/firmware/fw-b.bin" "$_dump/firmware/fw-b.bin" || emmc_fail "fw-b"
+    printf 'ok\n' | cmp - "$_dump/slot-a/COMPLETE" || emmc_fail "COMPLETE"
+    _slot=$T/slot-check
+    rm -rf "$_slot"
+    mkdir -p "$_slot"
+    cp "$_dump/slot-a/zImage" "$_dump/slot-a/sun8i-a33-pf1007-emmc.dtb" \
+        "$_dump/slot-a/uInitrd" "$_dump/slot-a/COMPLETE" "$_slot/"
+    (cd "$_slot" && sha256sum zImage sun8i-a33-pf1007-emmc.dtb uInitrd COMPLETE) \
+        | cmp - "$_dump/slot-a/SHA256SUMS" || emmc_fail "slot-a SHA256SUMS"
+    if [ "$_mode" = uboot ]; then
+        python3 -c 'import sys
+img=open(sys.argv[1],"rb").read()
+b0=open(sys.argv[2],"rb").read()
+if b0[:len(img)] != img or any(b0[len(img):]):
+    sys.exit("boot0")
+' "$T/p1/u-boot-emmc.bin" "$T/boot0.bin" || emmc_fail "boot0 image"
+        [ -f "$T/boot0-sim.ran" ] || emmc_fail "boot0 sim did not run"
+    else
+        python3 -c 'import sys
+b=open(sys.argv[1],"rb").read()
+if any(x != 0xA5 for x in b):
+    sys.exit("boot0 changed")
+' "$T/boot0.bin" || emmc_fail "skip wrote boot0"
+        [ ! -f "$T/boot0-sim.ran" ] || emmc_fail "skip called boot0 sim"
+    fi
+    python3 -c 'import sys
+b=open(sys.argv[1],"rb").read()
+if any(x != 0x5A for x in b):
+    sys.exit("boot1")
+' "$T/boot1.bin" || emmc_fail "boot1 changed"
+    [ -f "$T/p1/firstboot/install.done" ] || emmc_fail "install.done missing"
+    grep -q 'Remove the card to start from internal storage.' "$PF_SCREEN" "$PF_LOG" \
+        || emmc_fail "remove-card screen"
+    [ -f "$T/p1/install/head16m.img" ] || emmc_fail "staged head missing"
+    [ -f "$T/p1/install/boot0.bin" ] || emmc_fail "staged boot0 missing"
+    [ -f "$T/p1/install/pfboot.ext4.img" ] || emmc_fail "staged pfboot missing"
+    [ -f "$T/p1/install/SHA256SUMS" ] || emmc_fail "staged sums missing"
+    cmp "$T/p1/u-boot-emmc.bin" "$T/p1/install/boot0.bin" || emmc_fail "staged boot0 bytes"
+    [ -f "$T/p1/install/boot0.sha256" ] || emmc_fail "staged boot0.sha256 missing"
+    python3 -c 'import hashlib, sys
+digest = hashlib.sha256(open(sys.argv[1], "rb").read()).digest()
+got = open(sys.argv[2], "rb").read()
+if got != digest or len(got) != 32:
+    sys.exit("boot0.sha256")
+' "$T/p1/install/boot0.bin" "$T/p1/install/boot0.sha256" || emmc_fail "staged boot0.sha256"
+    dd if="$T/emmc.img" of="$T/head-read.img" bs=1M count=16 status=none
+    cmp "$T/p1/install/head16m.img" "$T/head-read.img" || emmc_fail "head readback"
+}

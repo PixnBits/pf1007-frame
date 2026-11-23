@@ -171,7 +171,7 @@ TMP_WRAP := -Wl,--wrap=mkdtemp -Wl,--wrap=mkstemp -Wl,--wrap=mkostemp \
 	-Wl,--wrap=mkstemps -Wl,--wrap=mkostemps -Wl,--wrap=fopen \
 	-Wl,--wrap=mkdir -Wl,--wrap=creat
 
-.PHONY: all test screenshots screens diff sim sim-build sim-native sim-docker sim-inner frame frame-inner frame-repro frame-dev frame-dev-inner frame-hook-check fonts asan-test jpeg-neon-check print-frame-srcs dev image-toolchain image-kernel image-uboot image-felstub image-userspace image-envtools image-initramfs image-gen image-boot image-boot-body image-sd image-sd-body image-gate-mutations wifi-modules
+.PHONY: all test screenshots screens diff sim sim-build sim-native sim-docker sim-inner frame frame-inner frame-repro frame-dev frame-dev-inner frame-hook-check fonts asan-test jpeg-neon-check print-frame-srcs dev image-toolchain image-kernel image-uboot image-felstub image-userspace image-envtools image-initramfs image-gen image-boot image-boot-body image-sd image-sd-body image-gate-mutations image-emmc-payload wifi-modules
 
 # Host binary with the dev input hook. Not installed by `make frame`.
 dev: out/bin/pf1007-flow
@@ -310,6 +310,15 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/installer/test_extract_prefix.sh
 	./tests/installer/test_gz_hash_skip.sh
 	./tests/installer/test_emmc_write_tripwire.sh
+	./tests/installer/test_emmc_path_gate.sh
+	./tests/installer/test_init_unset_env.sh
+	./tests/emmc/test_install_layout.sh
+	./tests/emmc/test_install_resume.sh
+	./tests/emmc/test_install_errors.sh
+	./tests/emmc/test_standalone_medium.sh
+	./tests/emmc/test_no_never_list.sh
+	./tests/emmc/test_dts.sh
+	./tests/emmc/test_payload_dtb.sh
 	./tests/installer/test_frame_no_env_seams.sh
 	./tests/installer/test_install_preflight.sh
 	./tests/installer/test_install_full_verify.sh
@@ -1083,7 +1092,8 @@ else
 PF_GEN_OUT ?= $(CURDIR)/out/image
 endif
 PF_EMMC_TARGET ?= install
-IMAGE_SH_ENV = PF_DEV_CONSOLE='$(PF_DEV_CONSOLE)' PF_DEV_CONSOLE_CONFIRM='$(PF_DEV_CONSOLE_CONFIRM)' PF_GEN_OUT='$(PF_GEN_OUT)' PF_FIRMWARE_DIR='$(PF_FIRMWARE_DIR)' PF_FIRMWARE_CONFIRM='$(PF_FIRMWARE_CONFIRM)' PF_EMMC_TARGET='$(PF_EMMC_TARGET)'
+PF_EMMC_BOOT0 ?= uboot
+IMAGE_SH_ENV = PF_DEV_CONSOLE='$(PF_DEV_CONSOLE)' PF_DEV_CONSOLE_CONFIRM='$(PF_DEV_CONSOLE_CONFIRM)' PF_GEN_OUT='$(PF_GEN_OUT)' PF_FIRMWARE_DIR='$(PF_FIRMWARE_DIR)' PF_FIRMWARE_CONFIRM='$(PF_FIRMWARE_CONFIRM)' PF_EMMC_TARGET='$(PF_EMMC_TARGET)' PF_EMMC_BOOT0='$(PF_EMMC_BOOT0)'
 pf_dev_console_banner = printf '%s\n' '' '========' 'DEV CONSOLE BUILD: root shell on USB serial. Not for release.' '========' '' >&2
 
 image-toolchain:
@@ -1096,6 +1106,9 @@ image-kernel: image-toolchain
 
 image-uboot: image-toolchain
 	$(IMAGE_SH_ENV) ./image/ubuild.sh
+
+image-emmc-payload:
+	PF_EMMC_BOOT0='$(PF_EMMC_BOOT0)' ./image/emmc-payload.sh
 
 image-felstub: image-toolchain
 	$(IMAGE_SH_ENV) ./image/felbuild.sh

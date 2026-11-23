@@ -2,6 +2,11 @@
 # Phase 1 stub. The eMMC install is issue 64.
 
 target_describe() {
+    if [ -n "${PF_P1:-}" ] && [ -f "$PF_P1/firstboot/install.done" ]; then
+        printf '%s\n' "question=Remove the card to start from internal storage."
+        printf '%s\n' "risk=Keep the card in the frame. Hold for three seconds to reinstall."
+        return 0
+    fi
     printf '%s\n' "question=This replaces the frame’s original software with PF1007. The original can only come back from the backup on this card. Afterwards the frame starts without the card."
     printf '%s\n' "risk=Keep the card: it’s your backup. If anything goes wrong, it can bring the frame back."
 }
@@ -76,6 +81,10 @@ target_preflight() {
 
 # mutation-anchor: install-stub-write
 target_apply() {
+    if pf_emmc_file_ok && pf_emmc_geometry_ok; then
+        pf_emmc_install_apply
+        return 0
+    fi
     pf_log "install target is not available in this build"
     _dump=${PF_SCREEN:-}
     set -- --unavailable
@@ -98,3 +107,12 @@ target_resume() {
 target_error_screen() {
     printf 'Install is not available in this build.\n'
 }
+
+if [ -n "${PF_LIB:-}" ] && [ -f "$PF_LIB/emmc-write.sh" ]; then
+    # shellcheck disable=SC1091
+    . "$PF_LIB/emmc-write.sh"
+fi
+if [ -n "${PF_LIB:-}" ] && [ -f "$(dirname "$PF_LIB")/recovery.sh" ]; then
+    # shellcheck disable=SC1091
+    . "$(dirname "$PF_LIB")/recovery.sh"
+fi

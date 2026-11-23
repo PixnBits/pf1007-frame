@@ -10,10 +10,14 @@ printf 'root:x:0:0:root:/root:/bin/sh\npf1007:x:1007:1007:pf1007 ui:/nonexistent
 printf 'root:x:0:\npf1007:x:1007:\n' > /etc/group; chmod 644 /etc/passwd /etc/group
 mkdir -p /run; mount -t tmpfs -o mode=755,nosuid,nodev run /run; mkdir -p /run/pf1007/wpa /run/wpa_supplicant /run/wpa
 chown $U:$U /run/pf1007 /run/pf1007/wpa; chmod 700 /run/pf1007 /run/pf1007/wpa; chmod 700 /run/wpa
-# F3: SD data partition found by identity (type SD under 1c0f000.mmc), never the eMMC
+# F3: data partition. PF_DATA_DISK is the disk chosen from pf_boot=. Otherwise SD under 1c0f000.mmc.
+if [ -n "${PF_DATA_DISK:-}" ]; then
+D=$PF_DATA_DISK; echo "sd dev=${D:-none}"
+else
 D=""; i=0; while [ -z "$D" ] && [ $i -lt 15 ]; do for b in /sys/block/mmcblk*; do [ -e $b/device/type ] || continue
     case "$(readlink -f $b/device)" in *1c0f000.mmc*) [ "$(cat $b/device/type)" = SD ] && D=${b##*/};; esac; done
   [ -z "$D" ] && sleep 1; i=$((i+1)); done; echo "sd dev=${D:-none}"
+fi
 mkdir -p /data /config /var/lib/pf1007
 if [ -n "$D" ] && [ -b /dev/${D}p2 ] && mount -t ext4 -o nosuid,nodev,noexec,noatime /dev/${D}p2 /data; then echo "data=/data (sd p2)"
 else echo "data=RAM (p2 missing): settings lost at power-off"; mount -t tmpfs -o mode=755 data /data; fi

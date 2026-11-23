@@ -1,0 +1,173 @@
+#!/bin/sh
+# Write-path errors. A bad manifest or an unknown layout must not write.
+set -eu
+ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+# shellcheck disable=SC1091
+. "$ROOT/tests/installer/lib.sh"
+# shellcheck disable=SC1091
+. "$ROOT/tests/emmc/lib.sh"
+installer_build
+trap installer_cleanup EXIT
+
+SENTENCE="The internal storage was partly changed. Your frame still starts from this card, and your original-software backup on this card is safe. Leave the card in and report the problem."
+
+expect_e20_unchanged() {
+    _name=$1
+    set +e
+    emmc_apply
+    _rc=$?
+    set -e
+    if [ "$_rc" -eq 0 ]; then
+        emmc_fail "$_name apply returned 0"
+    fi
+    if [ "$(emmc_sha_now)" != "$EMMC_SHA" ]; then
+        emmc_fail "$_name wrote the user image"
+    fi
+    if ! grep -q 'E-20' "$PF_SCREEN" "$PF_LOG"; then
+        emmc_fail "$_name missing E-20"
+    fi
+    if grep -q 'install target is not available in this build' "$PF_LOG" "$T/apply.err"; then
+        emmc_fail "$_name stayed on the stub"
+    fi
+    if ! grep -F -q "$SENTENCE" "$PF_SCREEN"; then
+        emmc_fail "$_name screen"
+    fi
+    [ ! -f "$T/p1/firstboot/install.done" ] || emmc_fail "$_name wrote install.done"
+}
+
+# Unknown layout: 55aa, no eGON, foreign disk id, and a progress marker.
+emmc_prepare
+dd if=/dev/zero of="$T/emmc.img" bs=1 seek=8196 count=8 conv=notrunc status=none
+printf '\021\021\021\021' | dd of="$T/emmc.img" bs=1 seek=440 conv=notrunc status=none
+printf 'started\n' > "$T/p1/firstboot/install.step3.started"
+EMMC_SHA=$(emmc_sha_now)
+export EMMC_SHA
+expect_e20_unchanged "unknown layout"
+
+# Blank image, no marker, is not stock and not ours.
+emmc_prepare
+rm -f "$T/emmc.img"
+truncate -s 536870912 "$T/emmc.img"
+EMMC_SHA=$(emmc_sha_now)
+export EMMC_SHA
+expect_e20_unchanged "blank layout"
+
+# Gzip bytes change, mtime restored so the later-boot shortcut would pass.
+emmc_prepare
+emmc_source
+printf X | dd of="$T/p3/emmc-user.img.gz" bs=1 seek=20 conv=notrunc status=none
+_mt=$(awk -F= '$1=="gz_hashed_mtime" { print $2; exit }' "$T/p3/MANIFEST.txt")
+touch -d "@$_mt" "$T/p3/emmc-user.img.gz"
+if ! pf_marker_verify_backup; then
+    emmc_fail "mtime shortcut did not pass; the write path would not be proving anything"
+fi
+: > "$PF_LOG"
+: > "$PF_SCREEN"
+expect_e20_unchanged "corrupt gzip"
+
+# Missing raw pair. Rewrite backup.done so the shortcut still matches.
+emmc_prepare
+grep -v -E '^(raw_sha256|raw_bytes)=' "$T/p3/MANIFEST.txt" > "$T/man.tmp"
+mv "$T/man.tmp" "$T/p3/MANIFEST.txt"
+sha256sum "$T/p3/MANIFEST.txt" | awk '{ print $1 }' > "$T/p1/firstboot/backup.done"
+expect_e20_unchanged "missing raw pair"
+
+# Missing boot0.gz.
+emmc_prepare
+rm -f "$T/p3/boot0.bin.gz"
+expect_e20_unchanged "missing boot0.gz"
+
+# Verify cap 0 fails after a good verify and does not write.
+emmc_prepare
+export PF_EMMC_VERIFY_CAP_S=0
+expect_e20_unchanged "verify cap"
+unset PF_EMMC_VERIFY_CAP_S
+
+# Identity name does not match the live sysfs name.
+emmc_prepare
+sed -i 's/^emmc_name=.*/emmc_name=other/' "$T/p3/MANIFEST.txt"
+sha256sum "$T/p3/MANIFEST.txt" | awk '{ print $1 }' > "$T/p1/firstboot/backup.done"
+expect_e20_unchanged "identity"
+
+# E-21: every write attempt fails. No later step.
+emmc_prepare
+export PF_FAULT=emmc:ioerr
+printf '%s\n' 'wifi mac 02:11:22:33:44:55' 'psk=not-a-real-secret' > "$PF_LOG"
+set +e
+emmc_apply
+_rc=$?
+set -e
+if [ "$_rc" -eq 0 ]; then
+    emmc_fail "ioerr returned 0"
+fi
+if ! grep -q 'E-21' "$PF_SCREEN" "$PF_LOG"; then
+    emmc_fail "ioerr missing E-21"
+fi
+if ! grep -F -q "$SENTENCE" "$PF_SCREEN"; then
+    emmc_fail "ioerr screen"
+fi
+[ ! -f "$T/p1/firstboot/install.done" ] || emmc_fail "ioerr wrote install.done"
+[ ! -f "$T/boot0-sim.ran" ] || emmc_fail "ioerr ran boot0"
+if ! grep -q '\[mac\]' "$PF_REPORT"; then
+    emmc_fail "report missing [mac]"
+fi
+if ! grep -q 'psk=\[secret\]' "$PF_REPORT"; then
+    emmc_fail "report missing [secret]"
+fi
+if grep -q '02:11:22:33:44:55' "$PF_REPORT"; then
+    emmc_fail "report kept the mac"
+fi
+if grep -q '/home/' "$PF_REPORT"; then
+    emmc_fail "report contains a home path"
+fi
+unset PF_FAULT
+
+# E-22: readback mismatch stops. boot0 and install.done stay untouched.
+emmc_prepare
+export PF_FAULT=readback:corrupt
+set +e
+emmc_apply
+_rc=$?
+set -e
+if [ "$_rc" -eq 0 ]; then
+    emmc_fail "readback returned 0"
+fi
+if ! grep -q 'E-22' "$PF_SCREEN" "$PF_LOG"; then
+    emmc_fail "readback missing E-22"
+fi
+if ! grep -F -q "$SENTENCE" "$PF_SCREEN"; then
+    emmc_fail "readback screen"
+fi
+[ ! -f "$T/p1/firstboot/install.done" ] || emmc_fail "readback wrote install.done"
+[ ! -f "$T/boot0-sim.ran" ] || emmc_fail "readback ran boot0"
+if grep -q 'progress install 7' "$PF_LOG"; then
+    emmc_fail "readback continued to boot0"
+fi
+unset PF_FAULT
+
+# E-23: no BROM SD-first proof, so the sim is not called.
+emmc_prepare
+unset PF_BROM_SD_FIRST
+rm -f "$T/p1/firstboot/brom-sd-first"
+set +e
+emmc_apply
+_rc=$?
+set -e
+if [ "$_rc" -eq 0 ]; then
+    emmc_fail "boot0 proof returned 0"
+fi
+if ! grep -q 'E-23' "$PF_SCREEN" "$PF_LOG"; then
+    emmc_fail "boot0 proof missing E-23"
+fi
+if ! grep -F -q "$SENTENCE" "$PF_SCREEN"; then
+    emmc_fail "boot0 proof screen"
+fi
+[ ! -f "$T/boot0-sim.ran" ] || emmc_fail "proof called the sim"
+python3 -c 'import sys
+b=open(sys.argv[1],"rb").read()
+if any(x != 0xA5 for x in b):
+    sys.exit("boot0")
+' "$T/boot0.bin" || emmc_fail "E-23 wrote boot0"
+[ ! -f "$T/p1/firstboot/install.done" ] || emmc_fail "E-23 wrote install.done"
+
+echo "test_install_errors ok"

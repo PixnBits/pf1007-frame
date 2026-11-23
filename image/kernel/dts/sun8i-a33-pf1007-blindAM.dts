@@ -9,3 +9,8 @@
 		reg = <0x19>;
 	};
 };
+
+/* eMMC stays off on the measurement image. installer-rw and emmc enable it. */
+&mmc2 {
+	status = "disabled";
+};

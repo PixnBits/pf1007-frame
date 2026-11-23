@@ -1,6 +1,7 @@
 #!/bin/sh
 # PF1007 first-boot installer. Runs from /init when pf_firstboot= is set.
-# Never writes the eMMC. Test mode: PF_INSTALLER_TEST=1, regular files only.
+# File-backed install writes only when the test gate allows a regular file.
+# Block devices stay refused. Test mode: PF_INSTALLER_TEST=1.
 set -eu
 PF_FIRMWARE_MANIFEST=${PF_FIRMWARE_MANIFEST:-/usr/share/pf1007/firmware.sha256}
 export PF_FIRMWARE_MANIFEST
@@ -364,6 +365,9 @@ pf_run() {
         # mutation-anchor: check-skip-no-job-end
         pf_log "target none: skip consent"
         return 0
+    fi
+    if command -v pf_emmc_recovery_boot >/dev/null 2>&1; then
+        pf_emmc_recovery_boot || true
     fi
     PF_STEP=consent
     pf_consent

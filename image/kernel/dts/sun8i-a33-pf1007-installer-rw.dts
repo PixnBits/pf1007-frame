@@ -1,0 +1,4 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/* installer-rw: emmcE enables mmc2 (4-bit, no-DDR, non-removable, no force-ro).
+ * Do not include installer-ro: that node keeps pf1007,force-ro. SD mmc0 stays writable. */
+#include "sun8i-a33-pf1007-emmcE.dts"

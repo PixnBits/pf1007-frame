@@ -1,4 +1,6 @@
 # PF1007 eMMC slot boot. image/boot/boot.cmd is the SD script and is not this file.
+# pf_emmc_boot0 one-shot lives on the SD script image/boot/boot.cmd.
+# This file does not write hardware boot0.
 # Counting runs only while upgrade_available=1. CONFIG_BOOTCOUNT_LIMIT must stay
 # off in the eMMC U-Boot, or the same boot is counted twice.
 # No gpio command: the slot contract does not use PH0, and the host test has no gpio.

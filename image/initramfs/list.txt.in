@@ -69,6 +69,9 @@ file /usr/lib/pf1007/installer/lib/trace.sh image/installer/lib/trace.sh 644 0 0
 file /usr/lib/pf1007/installer/lib/wdt.sh image/installer/lib/wdt.sh 644 0 0
 file /usr/lib/pf1007/installer/targets/none.sh image/installer/targets/none.sh 644 0 0
 file /usr/lib/pf1007/installer/targets/install.sh image/installer/targets/install.sh 644 0 0
+file /usr/lib/pf1007/installer/lib/emmc-write.sh image/installer/lib/emmc-write.sh 644 0 0
+file /usr/lib/pf1007/installer/recovery.sh image/installer/recovery.sh 644 0 0
+file /usr/lib/pf1007/pf-boot-medium.sh image/initramfs/pf-boot-medium.sh 644 0 0
 file /usr/share/pf1007/firmware.sha256 image/firmware.sha256 644 0 0
 file /usr/bin/pf1007-prescale @FRAME@/pf1007-prescale 755 0 0
 file /usr/bin/pf1007-ui @FRAME@/pf1007-ui 755 0 0

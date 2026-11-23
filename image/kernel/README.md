@@ -13,5 +13,7 @@ used as the reference. Toolchain version and capability lines are the expected
 difference.
 
 The DTB set is the blindAM include chain plus `pf1007-blind-common.dtsi`,
-`sun8i-a33-pf1007-installer-ro.dts`, and `sun8i-a33-pf1007-emmcE.dts`.
-installer-ro is copied to `p1`. emmcE is built and is not copied to `p1`.
+`sun8i-a33-pf1007-installer-ro.dts`, `sun8i-a33-pf1007-emmcE.dts`, and
+`sun8i-a33-pf1007-emmc.dts`. installer-ro is copied to `p1`. emmcE is
+built. `sun8i-a33-pf1007-emmc.dtb` is the name staged on `p1` and in the
+eMMC payload.

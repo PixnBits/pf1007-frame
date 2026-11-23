@@ -4,11 +4,12 @@ This document is the contract between the installer (Linux), the U-Boot
 "emmc" variant, `image/boot/boot-emmc.cmd`, and the update path, for
 issue #64.
 
-Nothing in this change writes the eMMC. `target_apply` for `install` still
-stops and shows the unavailable screen. Every statement below about an
-eMMC write, a hardware boot0 write, a new DTB, or a recovery screen is a
-design for #64. It is not implemented here. A frame test that writes the
-eMMC needs the owner's explicit yes for that frame and that run.
+The file-backed install writes a regular file when `PF_INSTALLER_TEST=1`
+and `PF_EMMC_NODE` is that file. A block device, `/dev/mmcblk*`, hardware
+boot0 from Linux, boot1, RPMB, EXT_CSD, and eFuses stay refused. `make test`
+cannot reach a real eMMC write. A frame test that writes the eMMC needs the
+owner's explicit yes for that frame and that run. That frame write is not
+what this tree runs.
 
 The update path that already exists (slot files, `fw_setenv`,
 `image/boot/boot-emmc.cmd`) is host-tested. It has not been frame-tested
@@ -28,8 +29,9 @@ In scope for #64, later, with the owner's yes:
 
 Non-goals, including for #64:
 
-- This tree does not write the eMMC, hardware boot0, boot1, RPMB, EXT_CSD,
-  or eFuses. There is no `linux` value of `PF_EMMC_BOOT0` and no Linux path
+- Linux writes the eMMC user area only through the file-backed gate. It
+  does not write a block device, hardware boot0, boot1, RPMB, EXT_CSD, or
+  eFuses. There is no `linux` value of `PF_EMMC_BOOT0` and no Linux path
   that writes boot0.
 - No vendor firmware bytes, no signing keys, and no eFuse or SID operation.
   [SIGNING.md](SIGNING.md) records that no release private key is created
@@ -82,10 +84,13 @@ Today's first-boot kernel uses `sun8i-a33-pf1007-installer-ro.dts`: mmc2
 enabled, 4-bit, `pf1007,no-ddr`, `pf1007,force-ro`. `blindAM` still leaves
 mmc2 disabled. A read-write DTS, `sun8i-a33-pf1007-emmcE.dts`, is in the
 tree (4-bit, no-DDR, non-removable, no `pf1007,force-ro`). The slot script
-asks for `sun8i-a33-pf1007-emmc.dtb`. #64 still has to provide that name,
-the installer-rw DTB (mmc2 enabled, no force-ro, SD mmc0 kept writable),
-and the initramfs choice of which disk's p2 to mount from `pf_boot=`.
-Those are not in this change. `image/initramfs/init` is unchanged.
+asks for `sun8i-a33-pf1007-emmc.dtb`. That name is
+`sun8i-a33-pf1007-emmc.dts`, which includes emmcE. `installer-rw` includes
+emmcE and does not include installer-ro, so mmc2 is enabled without
+`pf1007,force-ro` and SD mmc0 stays writable. On a `pf_standalone` boot,
+`image/initramfs/init` sources `pf-boot-medium.sh` and exports
+`PF_DATA_DISK` when that helper names a disk. The DTBs in this tree are
+source. This change does not compile or boot a kernel.
 
 DDR52 hung this eMMC. The link that has been read, read-only, is SDR.
 The design stays SDR, no DDR, no HS200. Write stability at SDR is untested.
@@ -93,7 +98,8 @@ The design stays SDR, no DDR, no HS200. Write stability at SDR is untested.
 ## 3 eMMC regions and offsets
 
 Sizes of the two Linux partitions come from sysfs at install time. The
-offsets below are the #64 layout. This tree does not write them.
+offsets below are the layout the file-backed installer writes. A block
+device is still refused.
 
 | region | offset / place | content | who may write it |
 |---|---|---|---|
@@ -123,8 +129,9 @@ a write.
 
 ## 4 U-Boot configuration contract
 
-The emmc variant is still #64 (`image/uboot/emmc.config` does not exist
-yet). The required configuration, when that variant is built:
+`image/uboot/emmc.config` is the fragment for that variant. This tree does
+not build U-Boot, so the produced `.config` is not checked here. The
+required configuration, when that variant is built:
 
 | setting | value |
 |---|---|
@@ -198,7 +205,7 @@ for the same rule on the install sources.
 
 ## 5 Linux-side contract
 
-Two layers. Only the first exists in this tree.
+Two layers. The file-backed path runs both. A block device is still refused.
 
 ### Installed now: install preflight, no write
 
@@ -238,16 +245,19 @@ The size-and-mtime shortcut stays only in `pf_marker_verify_backup`, for
 later boots, and only while nothing writes the eMMC. That is a different
 function. Preflight does not call it.
 
-### Design for #64: the write, after that gate
+### File-backed write, after that gate
 
-#64's write path runs a full `target_preflight` before any write. That is
-the same function the consent path uses today, so the raw-pair rule and
-`pf_install_full_verify` both apply. It also runs the list below. Those
-checks are not implemented. A failure of `target_preflight`, or of the
-`boot0.bin.gz` check, the `raw_bytes` bound, the identity check, or the
-layout check, is E-20 and must not write. Until that write path exists,
-a consent-time failure is E-21 or E-22 and writes nothing. A result from
-the background backup check is not a write precondition.
+The write path runs a full `target_preflight` before any write. That is
+the same function the consent path uses, so the raw-pair rule and
+`pf_install_full_verify` both apply. It also runs the list below. A
+failure of `target_preflight`, or of the `boot0.bin.gz` check, the
+`raw_bytes` bound, the identity check, the layout check, or the
+wall-clock cap, is E-20 on the write path and must not write. A
+consent-time failure stays E-21 or E-22 and writes nothing. The write
+path does not call `pf_marker_verify_backup`. A result from the
+background backup check is not a write precondition. The target is a
+regular file that passed the gate. A block device is refused before
+this function runs.
 
 The full `target_preflight`, plus that list, runs in the same boot,
 immediately before the first destructive step (zeroing the user area in
@@ -305,7 +315,7 @@ stops. Markers record progress only.
    the recovery card: reinstall only after the same 3 second hold, or
    remove the card to start from the eMMC. No automatic action.
 
-Error screen for E-20..E-24, when #64 adds it: the internal storage was
+Error screen for E-20..E-24: the internal storage was
 partly changed; the frame still starts from this card; the backup on the
 card is safe; leave the card in and report. Same report and sanitizer as
 the installer. Codes:
@@ -320,8 +330,9 @@ the installer. Codes:
 
 ## 6 Failure and recovery matrix
 
-Rows marked "design" are #64 and are not implemented. Rows marked "now"
-are the current update and installer behaviour.
+Rows marked "design" are the file-backed host path. They are not a frame
+block write. Rows marked "now" are the current update and installer
+behaviour.
 
 | event | result |
 |---|---|
@@ -364,11 +375,13 @@ Checked on one unit, read-only, before this tree's install work:
 - eMMC reads at SDR. DDR52 hung this eMMC.
 - FEL and UMS read. UMS write was not tried.
 
-Not tested, and not implemented here:
+Not tested on a frame, and not run by this tree:
 
-- Any Linux write to the eMMC user area.
+- Any Linux write to a real eMMC block device. The host tests write a
+  regular file only.
 - Any U-Boot write to the eMMC, including `saveenv` on the real env blocks
-  and the one-shot boot0 write.
+  and the one-shot boot0 write. The SD script contains the one-shot. It
+  was not executed on a frame. The host boot0 step is a test double.
 - Whether this unit's BROM actually boots hardware boot0 ahead of the user
   area at 8 KiB. Option A (write both copies) is an inference from a public
   boot-ROM image, not a measurement on this unit. `PARTITION_CONFIG` on
@@ -452,9 +465,9 @@ open a real block device. `make test` must not be able to reach a write.
   Option A assumes yes, from a public ROM image, not from this unit.
 - Which MMC index is `CONFIG_ENV_MMC_DEVICE_INDEX` for the emmc U-Boot, so
   that it is the disk Linux calls `mmcblk2`?
-- Does #64 rename `sun8i-a33-pf1007-emmcE.dts` to the
-  `sun8i-a33-pf1007-emmc.dtb` name `boot-emmc.cmd` loads, or ship a second
-  DTS? installer-rw is not in the tree yet.
+- Does #64 rename `sun8i-a33-pf1007-emmcE.dts`? This tree ships a second
+  DTS, `sun8i-a33-pf1007-emmc.dts`, and keeps the emmcE name. installer-rw
+  is in the tree and includes emmcE.
 - Should the untested SD-override boot command (try SD `boot.scr`, then
   eMMC p1) be added to `boot-emmc.cmd`? It is not required for recovery.
   A card with our SPL already wins in the BROM.
