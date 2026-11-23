@@ -312,6 +312,7 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/installer/test_gz_hash_skip.sh
 	./tests/installer/test_emmc_write_tripwire.sh
 	./tests/installer/test_emmc_path_gate.sh
+	./tests/installer/test_ofd_sync.sh
 	./tests/installer/test_init_unset_env.sh
 	./tests/emmc/test_install_layout.sh
 	./tests/emmc/test_install_resume.sh

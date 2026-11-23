@@ -34,6 +34,12 @@ for _sym in CONFIG_CMD_HASH=y CONFIG_SHA256=y CONFIG_HASH_VERIFY=y; do
         note "defconfig patch missing +$_sym"
     fi
 done
+# v2025.10 cmd/Kconfig defaults CMD_MEMORY to y. The patch must not add
+# it. Omitting it from the defconfig is allowed; generated .config is
+# checked below.
+if grep -qx '+CONFIG_CMD_MEMORY=y' "$PATCH"; then
+    note "defconfig patch adds +CONFIG_CMD_MEMORY=y"
+fi
 
 lock_sha=$(awk '$1=="uboot" { print $3; exit }' "$ROOT/image/sources.lock")
 if [ "$lock_sha" != "$WANT_SHA" ]; then
@@ -84,6 +90,11 @@ fi
 for _sym in CONFIG_CMD_HASH=y CONFIG_SHA256=y CONFIG_HASH_VERIFY=y; do
     need_line "$def" "$_sym"
 done
+# The patched defconfig may omit CONFIG_CMD_MEMORY. That omission is the
+# proof the symbol is not selected here. Do not require the line.
+if grep -qx 'CONFIG_CMD_MEMORY=y' "$def"; then
+    note "patched defconfig sets CONFIG_CMD_MEMORY=y"
+fi
 
 IMAGE_TAG=$(cat "$ROOT/docker/image.Dockerfile" "$ROOT/docker/snapshot.sources" | sha256sum | awk '{ print $1 }')
 IMAGE=pf1007-image-build:$IMAGE_TAG

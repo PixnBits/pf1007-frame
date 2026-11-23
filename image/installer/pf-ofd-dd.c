@@ -49,6 +49,16 @@ static int write_full(int fd, const unsigned char *buf, size_t n)
 	return 0;
 }
 
+static int fsync_full(int fd)
+{
+	for (;;) {
+		if (fsync(fd) == 0)
+			return 0;
+		if (errno != EINTR)
+			return -1;
+	}
+}
+
 static int read_full(int fd, unsigned char *buf, size_t n, size_t *got)
 {
 	size_t off = 0;
@@ -163,14 +173,22 @@ int main(int argc, char **argv)
 				goto out;
 		}
 	}
+	// # mutation-anchor: ofd-fsync
+	if (fsync_full(ofd) != 0)
+		goto out;
+	// # mutation-anchor: ofd-fsync-end
 	rc = 0;
 out:
-	if (rc != 0)
-		fprintf(stderr, "pf-ofd-dd: write failed\n");
 	free(buf);
 	if (ifd >= 0)
 		close(ifd);
-	if (ofd >= 0)
-		close(ofd);
+	if (ofd >= 0) {
+		// # mutation-anchor: ofd-close
+		if (close(ofd) != 0)
+			rc = 1;
+		// # mutation-anchor: ofd-close-end
+	}
+	if (rc != 0)
+		fprintf(stderr, "pf-ofd-dd: write failed\n");
 	return rc;
 }

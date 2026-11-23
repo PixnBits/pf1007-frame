@@ -248,6 +248,33 @@ pf_emmc_dd_once() {\
             "$work/image/installer/lib/emmc-write.sh"
         run_one emmc-dd-follow "$work" test_emmc_path_gate.sh
     fi
+    if pf_mut_wanted ofd-no-fsync; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: ofd-fsync$/,/# mutation-anchor: ofd-fsync-end$/c\
+	// # mutation-anchor: ofd-fsync\
+	// # mutation-anchor: ofd-fsync-end' \
+            "$work/image/installer/pf-ofd-dd.c"
+        if grep -q 'fsync_full(ofd)' "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-no-fsync: fsync_full(ofd) remains" >&2
+            exit 1
+        fi
+        run_one ofd-no-fsync "$work" test_ofd_sync.sh
+    fi
+    if pf_mut_wanted ofd-ignore-close; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: ofd-close$/,/# mutation-anchor: ofd-close-end$/c\
+		// # mutation-anchor: ofd-close\
+		close(ofd);\
+		// # mutation-anchor: ofd-close-end' \
+            "$work/image/installer/pf-ofd-dd.c"
+        if grep -q 'close(ofd) != 0' "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-ignore-close: close(ofd) is still checked" >&2
+            exit 1
+        fi
+        run_one ofd-ignore-close "$work" test_ofd_sync.sh
+    fi
 }
 
 if [ -n "${PF_MUTATION_ONLY:-}" ]; then
@@ -1722,6 +1749,7 @@ n=$(printf '%s\n' \
     emmc-path-u1 emmc-path-u2 emmc-path-u3 emmc-path-u4 emmc-path-u5 \
     emmc-path-u6 emmc-path-u7 emmc-path-u8 emmc-path-u9 \
     boot-cmd-missing-star emmc-dd-follow \
+    ofd-no-fsync ofd-ignore-close \
     frame-no-env preflight-sha preflight-bytes install-preflight-call \
     full-verify-raw-hash full-verify-raw-bytes full-verify-gz-hash \
     full-verify-no-mtime \
