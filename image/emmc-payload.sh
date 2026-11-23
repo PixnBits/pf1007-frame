@@ -27,6 +27,7 @@ for f in zImage sun8i-a33-pf1007-emmc.dtb uInitrd VERSION u-boot-emmc.bin; do
 done
 # eMMC /boot.scr is the slot script. The SD one-shot stays on SRC/boot.scr.
 cp "$SRC/boot-emmc.scr" "$DEST/boot.scr"
+"$ROOT/image/pin-boot0.sh" "$DEST/u-boot-emmc.bin" "$DEST/boot0.sha256"
 find "$SRC/firmware" -type f | sort | while IFS= read -r src; do
     rel=${src#"$SRC/firmware/"}
     mkdir -p "$DEST/firmware/$(dirname "$rel")"

@@ -35,6 +35,12 @@ export KCFLAGS
 O=/src/out/build/uboot
 mkdir -p "$O" /src/out/image
 make -C "$src" O="$O" pf1007l_backup_defconfig
+for _sym in CONFIG_CMD_HASH=y CONFIG_SHA256=y CONFIG_HASH_VERIFY=y CONFIG_CMD_MEMORY=y; do
+    if ! grep -qx "$_sym" "$O/.config"; then
+        echo "uboot .config missing $_sym" >&2
+        exit 1
+    fi
+done
 make -C "$src" O="$O" -j"$(nproc)" KCFLAGS="$KCFLAGS"
 cp -f "$O/u-boot-sunxi-with-spl.bin" /src/out/image/u-boot-sunxi-with-spl.bin
 python3 - << 'PY'

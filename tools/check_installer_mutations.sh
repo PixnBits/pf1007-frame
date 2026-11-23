@@ -212,6 +212,42 @@ pf_emmc_dd_user() {\
             "$work/image/installer/lib/emmc-write.sh"
         run_one emmc-path-u9 "$work" test_emmc_path_gate.sh
     fi
+    if pf_mut_wanted boot-cmd-missing-star; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        mkdir -p "$work/tests/update"
+        cp "$ROOT/tests/update/test_boot_emmc.sh" "$work/tests/update/test_boot_emmc.sh"
+        chmod 755 "$work/tests/update/test_boot_emmc.sh"
+        sed -i 's/hash sha256 0x42000000 ${filesize} \*0x41000000/hash sha256 0x42000000 ${filesize} 0x41000000/' \
+            "$work/image/boot/boot.cmd"
+        if ! grep -F -q 'hash sha256 0x42000000 ${filesize} 0x41000000' \
+            "$work/image/boot/boot.cmd"; then
+            echo "boot-cmd-missing-star: sed did not change boot.cmd" >&2
+            exit 1
+        fi
+        if grep -F -q 'hash sha256 0x42000000 ${filesize} *0x41000000' \
+            "$work/image/boot/boot.cmd"; then
+            echo "boot-cmd-missing-star: star dest remains" >&2
+            exit 1
+        fi
+        run_one boot-cmd-missing-star "$work" update/test_boot_emmc.sh
+    fi
+    if pf_mut_wanted emmc-dd-follow; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-dd-once$/,/# mutation-anchor: emmc-dd-once-end$/c\
+pf_emmc_dd_once() {\
+    _once_path=$1\
+    shift\
+    if pf_emmc_dd_nofollow_ok; then\
+        dd "$@" of="$_once_path" conv=notrunc oflag=nofollow status=none\
+        return\
+    fi\
+    dd "$@" of="$_once_path" conv=notrunc status=none\
+}' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one emmc-dd-follow "$work" test_emmc_path_gate.sh
+    fi
 }
 
 if [ -n "${PF_MUTATION_ONLY:-}" ]; then
@@ -1685,6 +1721,7 @@ n=$(printf '%s\n' \
     emmc-skip-readback emmc-linux-boot0 \
     emmc-path-u1 emmc-path-u2 emmc-path-u3 emmc-path-u4 emmc-path-u5 \
     emmc-path-u6 emmc-path-u7 emmc-path-u8 emmc-path-u9 \
+    boot-cmd-missing-star emmc-dd-follow \
     frame-no-env preflight-sha preflight-bytes install-preflight-call \
     full-verify-raw-hash full-verify-raw-bytes full-verify-gz-hash \
     full-verify-no-mtime \

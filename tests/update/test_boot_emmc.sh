@@ -11,7 +11,7 @@ fi
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
 SCRIPT=$ROOT/image/boot/boot-emmc.cmd
 SD=$ROOT/image/boot/boot.cmd
-WANT_SD=78c7d71c3d7720e894683f273deb4e4934252a1959d303687e6d13e296996bcc
+WANT_SD=e541906c5a5593a753a3037fdc8164ed70e27f8a110f383ec4832905c83d39b0
 got_sd=$(sha256sum "$SD" | awk '{print $1}')
 
 BASE='loglevel=4 rdinit=/init clk_ignore_unused pd_ignore_unused regulator_ignore_unused panic=5 pf_bl0=1 pf_stay pf_standalone'
@@ -50,6 +50,9 @@ setenv() {
     export "$_sn=$1"
 }
 
+# U-Boot v2025.10 store_result: with HASH_FLAG_ENV, a dest that starts with
+# '*' is a memory address (the '*' is stripped). Any other dest is an
+# environment variable name and is not written to RAM.
 hash() {
     if [ "$1" != sha256 ]; then
         echo "bad hash $1" >&2
@@ -64,18 +67,57 @@ hash() {
     _hhex=$(dd if="$PF_RAM/$_haddr" bs=1 count="$_hlen" status=none | sha256sum | awk '{ print $1 }')
     case "$_hdest" in
         \**)
-            _hvar=${_hdest#\*}
-            eval "$_hvar=\$_hhex"
-            export "$_hvar"
-            ;;
-        *)
+            _hmem=${_hdest#\*}
             mkdir -p "$PF_RAM"
             python3 -c 'import sys
 open(sys.argv[1], "wb").write(bytes.fromhex(sys.argv[2]))
-' "$PF_RAM/$_hdest" "$_hhex"
+' "$PF_RAM/$_hmem" "$_hhex"
+            ;;
+        [A-Za-z_]*)
+            export "$_hdest=$_hhex" || return 1
+            ;;
+        *)
             ;;
     esac
 }
+
+# Sim self-check. A star dest writes 32 raw bytes. A bare dest does not.
+_sim_ram=$(mktemp -d "${TMPDIR:-/tmp}/boot-hash-sim.XXXXXX")
+printf 'abc' > "$_sim_ram/0x10"
+PF_RAM=$_sim_ram
+hash sha256 0x10 3 '*0x20' || {
+    echo "star dest hash failed" >&2
+    exit 1
+}
+_sim_expect=$(dd if="$_sim_ram/0x10" bs=1 count=3 status=none | sha256sum | awk '{ print $1 }')
+_sim_got=$(python3 -c 'import sys; print(open(sys.argv[1],"rb").read().hex())' "$_sim_ram/0x20")
+if [ "$_sim_got" != "$_sim_expect" ]; then
+    echo "star dest did not write the digest to RAM" >&2
+    exit 1
+fi
+hash sha256 0x10 3 pf_sim_digest || {
+    echo "bare dest hash failed" >&2
+    exit 1
+}
+if [ "${pf_sim_digest:-}" != "$_sim_expect" ]; then
+    echo "bare dest did not export the digest" >&2
+    exit 1
+fi
+if [ -e "$_sim_ram/pf_sim_digest" ]; then
+    echo "bare dest wrote RAM at the variable name" >&2
+    exit 1
+fi
+hash sha256 0x10 3 0x99 || {
+    echo "numeric bare dest hash failed" >&2
+    exit 1
+}
+if [ -e "$_sim_ram/0x99" ]; then
+    echo "numeric bare dest wrote RAM" >&2
+    exit 1
+fi
+unset pf_sim_digest PF_RAM
+rm -rf "$_sim_ram"
+unset _sim_ram _sim_expect _sim_got
 
 setexpr() {
     _se_name=$1
@@ -1140,6 +1182,29 @@ read 0x43000000 0 800" ]; then
     [ "$(sha256sum "$PF_BOOT0_NODE" | awk '{print $1}')" = "$_node" ] || exit 1
 ) || say "boot0 hash mismatch"
 
+# Good pin, then the image bytes change. The one-shot must not write.
+(
+    set +u
+    prepare_sd_boot0 hashflip
+    printf 'B' | dd of="$PF_TREE/install/boot0.bin" bs=512 conv=sync status=none
+    seal_boot0_sha
+    printf 'X' | dd of="$PF_TREE/install/boot0.bin" bs=1 seek=3 conv=notrunc status=none
+    _node=$(sha256sum "$PF_BOOT0_NODE" | awk '{print $1}')
+    boot_sd_once || {
+        echo "sd boot script aborted on flipped boot0.bin" >&2
+        exit 1
+    }
+    if [ -s "$PF_MMC_LOG" ]; then
+        echo "flipped boot0.bin still ran mmc" >&2
+        cat "$PF_MMC_LOG" >&2
+        exit 1
+    fi
+    boot0_flag_stays || exit 1
+    sd_boot_continued || exit 1
+    [ "$(boot0_load_count)" = 1 ] || exit 1
+    [ "$(sha256sum "$PF_BOOT0_NODE" | awk '{print $1}')" = "$_node" ] || exit 1
+) || say "boot0 image flipped under pin"
+
 # Missing checksum file: same refusal. No write, flag stays.
 (
     set +u
@@ -1214,6 +1279,9 @@ read 0x43000000 0 800" ]; then
 
 if [ "$got_sd" != "$WANT_SD" ]; then
     say "image/boot/boot.cmd changed ($got_sd)"
+fi
+if ! grep -F -q 'hash sha256 0x42000000 ${filesize} *0x41000000' "$SD"; then
+    say "boot.cmd hash dest is not *0x41000000"
 fi
 
 if [ "$fail" != 0 ]; then

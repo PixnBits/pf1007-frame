@@ -23,7 +23,7 @@ if test "${pf_emmc_boot0}" = 1; then
             setexpr pf_emmc_boot0_blocks ${filesize} / 200
           fi
           if test "${pf_emmc_boot0_blocks}" = "${pf_emmc_boot0_expect}"; then
-            if hash sha256 0x42000000 ${filesize} 0x41000000; then
+            if hash sha256 0x42000000 ${filesize} *0x41000000; then
               if load ${devtype} ${devnum}:${distro_bootpart} 0x41100000 /install/boot0.sha256; then
                 if test ${filesize} = 20; then
                   if cmp.b 0x41000000 0x41100000 20; then

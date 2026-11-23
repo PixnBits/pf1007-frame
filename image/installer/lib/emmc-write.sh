@@ -106,15 +106,33 @@ pf_emmc_dd_nofollow_ok() {
     [ "$PF_DD_NOFOLLOW" = 1 ]
 }
 
+# One opened fd. BusyBox dd has no oflag=nofollow, and a following fallback
+# can be redirected by a path swap. The helper opens of= with O_NOFOLLOW.
+pf_emmc_ofd_bin() {
+    if pf_is_test && [ -n "${PF_OFD_DD:-}" ]; then
+        if [ -x "$PF_OFD_DD" ] && [ ! -L "$PF_OFD_DD" ]; then
+            printf '%s\n' "$PF_OFD_DD"
+            return 0
+        fi
+        return 1
+    fi
+    for _b in /usr/bin/pf-ofd-dd /usr/lib/pf1007/pf-ofd-dd; do
+        if [ -x "$_b" ] && [ ! -L "$_b" ]; then
+            printf '%s\n' "$_b"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# mutation-anchor: emmc-dd-once
 pf_emmc_dd_once() {
     _once_path=$1
     shift
-    if pf_emmc_dd_nofollow_ok; then
-        dd "$@" of="$_once_path" conv=notrunc oflag=nofollow status=none
-        return
-    fi
-    dd "$@" of="$_once_path" conv=notrunc status=none
+    _ofd=$(pf_emmc_ofd_bin) || return 1
+    "$_ofd" "$@" of="$_once_path" conv=notrunc status=none
 }
+# mutation-anchor: emmc-dd-once-end
 
 # mutation-anchor: emmc-dd-user
 pf_emmc_dd_user() {
@@ -363,13 +381,44 @@ pf_emmc_build_mbr() {
     printf '%s\n' "$_mbr"
 }
 
+# Raw 32-byte release pin. A self-hash of the local binary is not a pin.
+pf_emmc_boot0_pin_match() {
+    _bin=$1
+    _pin=$2
+    if [ -L "$_bin" ] || [ ! -f "$_bin" ]; then
+        return 1
+    fi
+    if [ -L "$_pin" ] || [ ! -f "$_pin" ]; then
+        return 1
+    fi
+    _pin_len=$(stat -c %s "$_pin" 2>/dev/null) || return 1
+    if [ "$_pin_len" -ne 32 ]; then
+        return 1
+    fi
+    _got=$(sha256sum "$_bin" | awk '{ print $1 }') || return 1
+    _want=$(od -An -tx1 "$_pin" | tr -d ' \n\t' | tr 'A-F' 'a-f') || return 1
+    [ "${#_want}" -eq 64 ] || return 1
+    [ "$_got" = "$_want" ]
+}
+
 pf_emmc_stage() {
     if ! pf_emmc_need_release; then
         pf_emmc_fail E-20 "release files"
     fi
-    _ub_len=$(stat -c %s "$PF_P1/u-boot-emmc.bin")
+    mkdir -p "$PF_WORK"
+    rm -f "$PF_WORK/boot0.pinned.bin" "$PF_WORK/boot0.pinned.sha256"
+    if [ -L "$PF_P1/u-boot-emmc.bin" ] || [ ! -f "$PF_P1/u-boot-emmc.bin" ] \
+        || [ -L "$PF_P1/boot0.sha256" ] || [ ! -f "$PF_P1/boot0.sha256" ]; then
+        pf_emmc_fail E-20 "boot0 pin"
+    fi
+    cp "$PF_P1/u-boot-emmc.bin" "$PF_WORK/boot0.pinned.bin"
+    cp "$PF_P1/boot0.sha256" "$PF_WORK/boot0.pinned.sha256"
+    _ub_len=$(stat -c %s "$PF_WORK/boot0.pinned.bin")
     if [ "$_ub_len" -gt $((0xF0000 - 8192)) ]; then
         pf_emmc_fail E-20 "uboot size"
+    fi
+    if ! pf_emmc_boot0_pin_match "$PF_WORK/boot0.pinned.bin" "$PF_WORK/boot0.pinned.sha256"; then
+        pf_emmc_fail E-20 "boot0 pin"
     fi
     _tree=$PF_WORK/pfboot-tree
     rm -rf "$_tree"
@@ -434,7 +483,7 @@ pf_emmc_stage() {
     truncate -s 16777216 "$_head"
     _mbr=$(pf_emmc_build_mbr "$_psecs")
     dd if="$_mbr" of="$_head" bs=512 conv=notrunc status=none
-    dd if="$PF_P1/u-boot-emmc.bin" of="$_head" bs=1 seek=8192 conv=notrunc status=none
+    dd if="$PF_WORK/boot0.pinned.bin" of="$_head" bs=1 seek=8192 conv=notrunc status=none
     if ! pf_emmc_build_env "$PF_WORK/emmc.env"; then
         pf_emmc_fail E-20 "env"
     fi
@@ -442,17 +491,10 @@ pf_emmc_stage() {
     dd if="$PF_WORK/emmc.env" of="$_head" bs=1 seek=$((0xF8000)) conv=notrunc status=none
     mkdir -p "$PF_P1/install"
     cp "$_head" "$PF_P1/install/head16m.img"
-    cp "$PF_P1/u-boot-emmc.bin" "$PF_P1/install/boot0.bin"
-    if ! python3 - "$PF_P1/install/boot0.bin" "$PF_P1/install/boot0.sha256" << 'PY'
-import hashlib, sys
-src, dst = sys.argv[1], sys.argv[2]
-digest = hashlib.sha256(open(src, "rb").read()).digest()
-if len(digest) != 32:
-    sys.exit(1)
-open(dst, "wb").write(digest)
-PY
-    then
-        pf_emmc_fail E-20 "boot0.sha256"
+    cp "$PF_WORK/boot0.pinned.bin" "$PF_P1/install/boot0.bin"
+    cp "$PF_WORK/boot0.pinned.sha256" "$PF_P1/install/boot0.sha256"
+    if ! pf_emmc_boot0_pin_match "$PF_P1/install/boot0.bin" "$PF_P1/install/boot0.sha256"; then
+        pf_emmc_fail E-20 "boot0 pin"
     fi
     cp "$_p1img" "$PF_P1/install/pfboot.ext4.img"
     cp "$_p2img" "$PF_P1/install/pfdata.ext4.img"
