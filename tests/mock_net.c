@@ -113,11 +113,15 @@ static int bind_udp(int port, int *out_port) {
     in.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     in.sin_port = htons((uint16_t)port);
     if (bind(fd, (struct sockaddr *)&in, sizeof in) != 0) {
+        int err = errno;
         close(fd);
+        errno = err;
         return -1;
     }
     if (getsockname(fd, (struct sockaddr *)&in, &sl) != 0) {
+        int err = errno;
         close(fd);
+        errno = err;
         return -1;
     }
     set_nb(fd);
@@ -136,18 +140,70 @@ static int bind_tcp(int port) {
     in.sin_family = AF_INET;
     in.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     in.sin_port = htons((uint16_t)port);
-    if (bind(fd, (struct sockaddr *)&in, sizeof in) != 0 || listen(fd, 16) != 0) {
+    if (bind(fd, (struct sockaddr *)&in, sizeof in) != 0) {
+        int err = errno;
         close(fd);
+        errno = err;
+        return -1;
+    }
+    if (listen(fd, 16) != 0) {
+        int err = errno;
+        close(fd);
+        errno = err;
         return -1;
     }
     set_nb(fd);
     if (port == 0) {
         if (getsockname(fd, (struct sockaddr *)&in, &sl) != 0) {
+            int err = errno;
             close(fd);
+            errno = err;
             return -1;
         }
     }
     return fd;
+}
+
+/* EADDRINUSE on the TCP listen (the UDP port can already be a live TCP
+   port) retries with a new ephemeral port. Other errors fail immediately. */
+int pf_mock_bind_dns_pair(int prefer_port, int *udp_fd, int *tcp_fd, int *out_port) {
+    int attempt;
+    int port;
+    if (!udp_fd || !tcp_fd || !out_port) return -1;
+    if (prefer_port < 0 || prefer_port > 65535) return -1;
+    *udp_fd = -1;
+    *tcp_fd = -1;
+    *out_port = 0;
+    port = prefer_port;
+    for (attempt = 0; attempt < 8; attempt++) {
+        int udp, tcp, got = 0, err;
+        udp = bind_udp(port, &got);
+        if (udp < 0) {
+            err = errno;
+            if (err != EADDRINUSE) {
+                fprintf(stderr, "pf_mock_start: dns bind: %s\n", strerror(err));
+                return -1;
+            }
+            port = 0;
+            continue;
+        }
+        tcp = bind_tcp(got);
+        if (tcp >= 0) {
+            *udp_fd = udp;
+            *tcp_fd = tcp;
+            *out_port = got;
+            return 0;
+        }
+        err = errno;
+        close(udp);
+        if (err != EADDRINUSE) {
+            fprintf(stderr, "pf_mock_start: dns bind: %s\n", strerror(err));
+            return -1;
+        }
+        port = 0;
+    }
+    fprintf(stderr, "pf_mock_start: dns bind: %s\n", strerror(EADDRINUSE));
+    return -1;
 }
 
 static int put_name(uint8_t *dst, int cap, const char *name) {
@@ -1579,8 +1635,16 @@ int pf_mock_start(pf_mock **out, const char *dir, const pf_mock_opt *opt) {
         return -1;
     }
     m->ssl_ready = 1;
-    fd_store(&m->dns_udp, bind_udp(0, &m->dns_port));
-    fd_store(&m->dns_tcp, bind_tcp(m->dns_port));
+    {
+        int udp = -1, tcp = -1, port = 0;
+        if (pf_mock_bind_dns_pair(0, &udp, &tcp, &port) != 0) {
+            pf_mock_stop(m);
+            return -1;
+        }
+        fd_store(&m->dns_udp, udp);
+        fd_store(&m->dns_tcp, tcp);
+        m->dns_port = port;
+    }
     fd_store(&m->sntp_udp, bind_udp(0, &m->sntp_port));
     fd_store(&m->https_fd, bind_tcp(0));
     if (fd_load(&m->dns_udp) < 0 || fd_load(&m->dns_tcp) < 0 || fd_load(&m->sntp_udp) < 0 ||

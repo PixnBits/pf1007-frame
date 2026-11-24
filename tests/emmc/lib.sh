@@ -125,6 +125,7 @@ for i in range(12, 65536):
     b[i] = i & 0xff
 open(p, "wb").write(b)
 ' "$T/p1/u-boot-emmc.bin"
+    "$ROOT/image/pin-boot0.sh" "$T/p1/u-boot-emmc.bin" "$T/p1/boot0.sha256"
 
     EMMC_SHA=$(sha256sum "$T/emmc.img" | awk '{ print $1 }')
     export EMMC_SHA
@@ -140,6 +141,14 @@ open(p, "wb").write(b)
     export PF_EMMC_BOOT0_SIM_MARK=$T/boot0-sim.ran
     export PF_INSTALLER_DECISION=install
     printf 'PF_EMMC_TARGET=install\nPF_EMMC_BOOT0=uboot\nPF_DEV_CONSOLE=0\n' > "$PF_BUILDINFO"
+    if [ -f "$ROOT/image/installer/pf-ofd-dd.c" ]; then
+        mkdir -p "$ROOT/out/host"
+        if [ ! -x "$ROOT/out/host/pf-ofd-dd" ] \
+            || [ "$ROOT/image/installer/pf-ofd-dd.c" -nt "$ROOT/out/host/pf-ofd-dd" ]; then
+            gcc -O2 -o "$ROOT/out/host/pf-ofd-dd" "$ROOT/image/installer/pf-ofd-dd.c"
+        fi
+        export PF_OFD_DD=$ROOT/out/host/pf-ofd-dd
+    fi
     : > "$PF_LOG"
     : > "$PF_SCREEN"
     rm -f "$T/boot0-sim.ran"
@@ -329,6 +338,7 @@ got = open(sys.argv[2], "rb").read()
 if got != digest or len(got) != 32:
     sys.exit("boot0.sha256")
 ' "$T/p1/install/boot0.bin" "$T/p1/install/boot0.sha256" || emmc_fail "staged boot0.sha256"
+    cmp "$T/p1/boot0.sha256" "$T/p1/install/boot0.sha256" || emmc_fail "staged boot0 pin"
     dd if="$T/emmc.img" of="$T/head-read.img" bs=1M count=16 status=none
     cmp "$T/p1/install/head16m.img" "$T/head-read.img" || emmc_fail "head readback"
 }

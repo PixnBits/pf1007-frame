@@ -27,6 +27,24 @@ for f in zImage sun8i-a33-pf1007-emmc.dtb uInitrd VERSION u-boot-emmc.bin; do
 done
 # eMMC /boot.scr is the slot script. The SD one-shot stays on SRC/boot.scr.
 cp "$SRC/boot-emmc.scr" "$DEST/boot.scr"
+# Pin the verified build output, then require the staged copy to match.
+"$ROOT/image/pin-boot0.sh" "$SRC/u-boot-emmc.bin" "$DEST/boot0.sha256"
+if ! python3 - "$SRC/u-boot-emmc.bin" "$DEST/u-boot-emmc.bin" "$DEST/boot0.sha256" << 'PY'
+import hashlib, sys
+src, dest, pin_path = sys.argv[1:]
+pin = open(pin_path, "rb").read()
+
+def digest(path):
+    return hashlib.sha256(open(path, "rb").read()).digest()
+
+if len(pin) != 32 or pin != digest(src) or pin != digest(dest):
+    sys.exit(1)
+PY
+then
+    echo "emmc-payload: u-boot-emmc.bin does not match the SRC pin" >&2
+    rm -f "$DEST/boot0.sha256"
+    exit 1
+fi
 find "$SRC/firmware" -type f | sort | while IFS= read -r src; do
     rel=${src#"$SRC/firmware/"}
     mkdir -p "$DEST/firmware/$(dirname "$rel")"

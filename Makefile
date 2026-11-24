@@ -244,6 +244,7 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/check_wifi_modules.sh
 	./tests/check_aic8800_patches.sh
 	./tests/check_image_kernel_config.sh
+	./tests/check_uboot_backup_defconfig.sh
 	./tests/fw/test_fwtool.sh
 	./tests/fw/test_dev_extract.sh
 	./tests/fw/test_release_has_no_firmware.sh
@@ -311,6 +312,8 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/installer/test_gz_hash_skip.sh
 	./tests/installer/test_emmc_write_tripwire.sh
 	./tests/installer/test_emmc_path_gate.sh
+	./tests/installer/test_ofd_sync.sh
+	./tests/installer/test_ofd_guards.sh
 	./tests/installer/test_init_unset_env.sh
 	./tests/emmc/test_install_layout.sh
 	./tests/emmc/test_install_resume.sh
@@ -319,6 +322,7 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/emmc/test_no_never_list.sh
 	./tests/emmc/test_dts.sh
 	./tests/emmc/test_payload_dtb.sh
+	./tests/emmc/test_boot0_pin.sh
 	./tests/installer/test_frame_no_env_seams.sh
 	./tests/installer/test_install_preflight.sh
 	./tests/installer/test_install_full_verify.sh

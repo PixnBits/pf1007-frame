@@ -186,6 +186,23 @@ fi
 if grep -q 'mmc write' "$dest/boot.scr"; then
     note "payload boot.scr contains mmc write"
 fi
+if [ "$(stat -c '%s' "$dest/boot0.sha256" 2>/dev/null || echo 0)" != 32 ]; then
+    fail "good payload boot0.sha256 is not 32 bytes"
+fi
+python3 - "$src/u-boot-emmc.bin" "$dest/u-boot-emmc.bin" "$dest/boot0.sha256" << 'PY' || \
+    fail "good payload boot0 pin is not sha256 of SRC and DEST"
+import hashlib, sys
+src, dest, pin_path = sys.argv[1:]
+pin = open(pin_path, "rb").read()
+
+def digest(path):
+    return hashlib.sha256(open(path, "rb").read()).digest()
+
+if len(pin) != 32 or pin != digest(src) or pin != digest(dest):
+    sys.exit(1)
+PY
+cmp -s "$src/u-boot-emmc.bin" "$dest/u-boot-emmc.bin" || \
+    fail "good payload DEST u-boot-emmc.bin differs from SRC"
 
 # boot.scr alone is not a substitute for boot-emmc.scr.
 rm -f "$src/boot-emmc.scr"
@@ -200,6 +217,62 @@ if [ "$pay_noscr_rc" -eq 0 ]; then
 fi
 if [ -f "$dest/boot.scr" ] && cmp -s "$src/boot.scr" "$dest/boot.scr"; then
     note "emmc-payload.sh copied SD boot.scr when boot-emmc.scr was missing"
+fi
+
+# A cp that corrupts only DEST/u-boot-emmc.bin must not mint a self-pin.
+badcp=$work/badcp
+baddest=$work/payload-dest-bad
+mkdir -p "$badcp"
+cat > "$badcp/cp" << 'EOF'
+#!/bin/sh
+set -eu
+/bin/cp "$@"
+last=
+for a in "$@"; do
+    last=$a
+done
+case ${last##*/} in
+    u-boot-emmc.bin)
+        printf 'X' >> "$last"
+        ;;
+esac
+EOF
+chmod 755 "$badcp/cp"
+printf 'boot_slot\naltbootcmd\n/slot-${boot_slot}/\n' > "$src/boot-emmc.scr"
+rm -rf "$baddest"
+set +e
+PATH="$badcp:$PATH" PF_EMMC_PAYLOAD_DIR=$src PF_EMMC_PAYLOAD_OUT=$baddest \
+    "$ROOT/image/emmc-payload.sh" >"$work/pay-bad.out" 2>"$work/pay-bad.err"
+pay_bad_rc=$?
+set -e
+bad_pin=0
+if [ -f "$baddest/boot0.sha256" ] && [ -f "$baddest/u-boot-emmc.bin" ]; then
+    if python3 - "$src/u-boot-emmc.bin" "$baddest/u-boot-emmc.bin" "$baddest/boot0.sha256" << 'PY'
+import hashlib, sys
+src, dest, pin_path = sys.argv[1:]
+pin = open(pin_path, "rb").read()
+d_src = hashlib.sha256(open(src, "rb").read()).digest()
+d_dest = hashlib.sha256(open(dest, "rb").read()).digest()
+sys.exit(0 if pin == d_dest and pin != d_src else 1)
+PY
+    then
+        bad_pin=1
+    fi
+fi
+if [ "$pay_bad_rc" -eq 0 ] || [ "$bad_pin" -eq 1 ] || \
+    grep -q 'emmc-payload: staged' "$work/pay-bad.out" "$work/pay-bad.err"
+then
+    printf '%s\n' "---- pay-bad stdout ----" >&2
+    cat "$work/pay-bad.out" >&2
+    printf '%s\n' "---- pay-bad stderr ----" >&2
+    cat "$work/pay-bad.err" >&2
+    fail "corrupted DEST u-boot-emmc.bin was pinned as staged (rc=$pay_bad_rc bad_pin=$bad_pin)"
+fi
+if ! grep -F 'pin-boot0.sh' "$ROOT/image/emmc-payload.sh" | grep -F -q '$SRC/u-boot-emmc.bin'; then
+    fail "pin-boot0.sh is not invoked on SRC/u-boot-emmc.bin"
+fi
+if grep -F 'pin-boot0.sh' "$ROOT/image/emmc-payload.sh" | grep -F -q '$DEST/u-boot-emmc.bin'; then
+    fail "pin-boot0.sh reads the staged DEST u-boot-emmc.bin"
 fi
 
 if [ "$gaps" -ne 0 ]; then

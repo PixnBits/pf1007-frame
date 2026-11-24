@@ -48,6 +48,7 @@ file /usr/bin/streamstat @FRAME@/streamstat 755 0 0
 file /usr/sbin/debugfs @IMAGE@/debugfs 755 0 0
 file /usr/bin/pf1007-addp3 @FRAME@/addp3 755 0 0
 file /usr/bin/pf1007-installer @FRAME@/pf1007-installer 755 0 0
+file /usr/bin/pf-ofd-dd @IMAGE@/pf-ofd-dd 755 0 0
 file /usr/lib/pf1007/pf-firstboot.sh image/installer/pf-firstboot.sh 755 0 0
 file /usr/lib/pf1007/check-firmware.sh image/installer/check-firmware.sh 755 0 0
 file /usr/lib/pf1007/installer/lib/cmdline.sh image/installer/lib/cmdline.sh 644 0 0

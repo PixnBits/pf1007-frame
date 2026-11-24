@@ -241,63 +241,167 @@ for _s4 in /proc/uptime /sys/kernel/uevent_seqnum; do
     expect_refuse "S4 $_s4" "device path"
 done
 
-# S1. After a good gate, a symlink swapped in at dd time must not be followed.
-printf 'NODE\n' > "$T/race-node"
-printf 'SAFE\n' > "$T/race-victim"
-printf 'PAYLOAD\n' > "$T/race-payload"
-export PF_EMMC_NODE=$T/race-node
-export PF_EMMC_DEV=$T/race-node
-: > "$PF_LOG"
-if ! _got=$(pf_emmc_user_path); then
-    note_fail "S1 setup: gate refused the regular file"
-elif [ "$_got" != "$T/race-node" ]; then
-    note_fail "S1 setup: path $_got"
-else
-    _real_dd=$(command -v dd)
-    mkdir -p "$T/bin"
-    cat > "$T/bin/dd" << 'EOF'
-#!/bin/sh
-# Swap the accepted regular file for a symlink, then run the real dd.
-# oflag=nofollow must fail the open. A stored path must not be followed.
-set -eu
-dest=
-prev=
-for a in "$@"; do
-    case "$a" in
-        of=*) dest=${a#of=} ;;
-    esac
-    if [ "$prev" = of ]; then
-        dest=$a
-    fi
-    prev=$a
-done
-if [ -n "${PF_RACE_NODE:-}" ] && [ "$dest" = "$PF_RACE_NODE" ] \
-    && [ -f "$dest" ] && [ ! -L "$dest" ]; then
-    mv "$dest" "$dest.was"
-    ln -s "$PF_RACE_VICTIM" "$dest"
-fi
-exec "$PF_REAL_DD" "$@"
+# Swap the accepted regular file for a symlink on the write open.
+# open/openat in the writer (dd or pf-ofd-dd) sees the link. O_NOFOLLOW
+# must fail the open. A following open changes the symlink target.
+cat > "$T/race-open.c" << 'EOF'
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static int swapped;
+
+static int should_swap(const char *path) {
+    const char *race = getenv("PF_RACE_NODE");
+    if (!race || !path || swapped)
+        return 0;
+    return strcmp(path, race) == 0;
+}
+
+static void do_swap(void) {
+    const char *race = getenv("PF_RACE_NODE");
+    const char *victim = getenv("PF_RACE_VICTIM");
+    char was[4096];
+    if (!race || !victim)
+        return;
+    if (snprintf(was, sizeof was, "%s.was", race) >= (int)sizeof was)
+        return;
+    if (rename(race, was) != 0)
+        return;
+    if (symlink(victim, race) != 0)
+        return;
+    swapped = 1;
+}
+
+static int real_open_fd(int dirfd, const char *path, int flags, mode_t mode) {
+    static int (*real_openat)(int, const char *, int, ...) = NULL;
+    if (!real_openat)
+        real_openat = dlsym(RTLD_NEXT, "openat");
+    if (should_swap(path))
+        do_swap();
+    if (flags & O_CREAT)
+        return real_openat(dirfd, path, flags, mode);
+    return real_openat(dirfd, path, flags);
+}
+
+int open(const char *path, int flags, ...) {
+    mode_t mode = 0;
+    if (flags & O_CREAT) {
+        va_list ap;
+        va_start(ap, flags);
+        mode = va_arg(ap, mode_t);
+        va_end(ap);
+    }
+    return real_open_fd(AT_FDCWD, path, flags, mode);
+}
+
+int open64(const char *path, int flags, ...) {
+    mode_t mode = 0;
+    if (flags & O_CREAT) {
+        va_list ap;
+        va_start(ap, flags);
+        mode = va_arg(ap, mode_t);
+        va_end(ap);
+    }
+    return real_open_fd(AT_FDCWD, path, flags, mode);
+}
+
+int openat(int fd, const char *path, int flags, ...) {
+    mode_t mode = 0;
+    if (flags & O_CREAT) {
+        va_list ap;
+        va_start(ap, flags);
+        mode = va_arg(ap, mode_t);
+        va_end(ap);
+    }
+    return real_open_fd(fd, path, flags, mode);
+}
+
+int openat64(int fd, const char *path, int flags, ...) {
+    mode_t mode = 0;
+    if (flags & O_CREAT) {
+        va_list ap;
+        va_start(ap, flags);
+        mode = va_arg(ap, mode_t);
+        va_end(ap);
+    }
+    return real_open_fd(fd, path, flags, mode);
+}
 EOF
-    chmod 755 "$T/bin/dd"
-    PF_REAL_DD=$_real_dd
-    PF_RACE_NODE=$T/race-node
-    PF_RACE_VICTIM=$T/race-victim
-    export PF_REAL_DD PF_RACE_NODE PF_RACE_VICTIM
-    PATH="$T/bin:$PATH"
-    export PATH
+gcc -shared -fPIC -o "$T/race-open.so" "$T/race-open.c" -ldl
+
+# Host tests compile the same nofollow-fd helper the installer calls, once
+# the source is in the tree. Until then the legacy dd path is what runs.
+if [ -f "$ROOT/image/installer/pf-ofd-dd.c" ]; then
+    mkdir -p "$ROOT/out/host"
+    if [ ! -x "$ROOT/out/host/pf-ofd-dd" ] \
+        || [ "$ROOT/image/installer/pf-ofd-dd.c" -nt "$ROOT/out/host/pf-ofd-dd" ]; then
+        gcc -O2 -o "$ROOT/out/host/pf-ofd-dd" "$ROOT/image/installer/pf-ofd-dd.c"
+    fi
+    PF_OFD_DD=$ROOT/out/host/pf-ofd-dd
+    export PF_OFD_DD
+fi
+
+# $1 label. The gate must accept the regular file. The write open swaps it.
+run_swap_write() {
+    _sw_label=$1
+    rm -f "$T/race-node" "$T/race-node.was"
+    printf 'NODE\n' > "$T/race-node"
+    printf 'SAFE\n' > "$T/race-victim"
+    printf 'PAYLOAD\n' > "$T/race-payload"
+    # The payload must fit in both files. A followed write then changes
+    # the victim, so a refusal is the nofollow open rather than a short of=.
+    _sw_need=$(stat -c %s "$T/race-payload")
+    _sw_node=$(stat -c %s "$T/race-node")
+    if [ "$_sw_node" -lt "$_sw_need" ]; then
+        dd if=/dev/zero bs=1 count=$((_sw_need - _sw_node)) status=none >> "$T/race-node"
+    fi
+    _sw_vic=$(stat -c %s "$T/race-victim")
+    if [ "$_sw_vic" -lt "$_sw_need" ]; then
+        dd if=/dev/zero bs=1 count=$((_sw_need - _sw_vic)) status=none >> "$T/race-victim"
+    fi
+    cp "$T/race-victim" "$T/race-victim.exp"
+    export PF_EMMC_NODE=$T/race-node
+    export PF_EMMC_DEV=$T/race-node
+    export PF_RACE_NODE=$T/race-node
+    export PF_RACE_VICTIM=$T/race-victim
     : > "$PF_LOG"
-    if pf_emmc_dd_user if="$T/race-payload" bs=1; then
-        note_fail "S1: pf_emmc_dd_user returned 0 after the swap"
+    if ! _got=$(pf_emmc_user_path); then
+        note_fail "$_sw_label setup: gate refused the regular file"
+        return 0
     fi
-    if ! cmp -s "$T/race-victim" - << 'EOF'
-SAFE
-EOF
-    then
-        note_fail "S1: write followed the swapped symlink"
+    if [ "$_got" != "$T/race-node" ]; then
+        note_fail "$_sw_label setup: path $_got"
+        return 0
+    fi
+    : > "$PF_LOG"
+    LD_PRELOAD=$T/race-open.so \
+        pf_emmc_dd_user if="$T/race-payload" bs=1 && _sw_rc=0 || _sw_rc=$?
+    if [ "$_sw_rc" -eq 0 ]; then
+        note_fail "$_sw_label: pf_emmc_dd_user returned 0 after the swap"
+    fi
+    if ! cmp -s "$T/race-victim" "$T/race-victim.exp"; then
+        note_fail "$_sw_label: write followed the swapped symlink"
     else
-        printf '%s\n' "ok S1"
+        printf '%s\n' "ok $_sw_label"
     fi
-fi
+}
+
+# S1. Probe left on. oflag=nofollow, or the nofollow fd, must refuse.
+unset PF_DD_NOFOLLOW || true
+run_swap_write "S1"
+
+# S1 nofollow-off. BusyBox rejects oflag=nofollow and the old fallback
+# follows the swap. The write must still fail closed.
+PF_DD_NOFOLLOW=0
+export PF_DD_NOFOLLOW
+run_swap_write "S1 nofollow-off"
+unset PF_DD_NOFOLLOW || true
 
 if [ "$bad" -ne 0 ]; then
     printf '%s\n' "test_emmc_path_gate failed" >&2

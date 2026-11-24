@@ -1,0 +1,421 @@
+#!/bin/sh
+# Direct checks for pf-ofd-dd guards. No block device is opened.
+# of= targets are pre-sized. A write that would grow the file must fail.
+set -eu
+umask 022
+ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+T=$(mktemp -d /tmp/ofd-guard.XXXXXX)
+cleanup() {
+    rm -rf "$T"
+}
+trap cleanup EXIT
+
+fail() {
+    printf '%s\n' "test_ofd_guards: $*" >&2
+    exit 1
+}
+
+gcc -O2 -o "$T/pf-ofd-dd" "$ROOT/image/installer/pf-ofd-dd.c" || \
+    fail "compile pf-ofd-dd"
+cat > "$T/shim.c" << 'EOF'
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static int (*real_open)(const char *, int, ...);
+static int (*real_open64)(const char *, int, ...);
+static int (*real_fstat64)(int, struct stat64 *);
+static ssize_t (*real_write)(int, const void *, size_t);
+static int out_fd = -1;
+static int short_left = 1;
+static int eintr_left = 1;
+
+static void init_syms(void) {
+    if (real_write)
+        return;
+    real_open = dlsym(RTLD_NEXT, "open");
+    real_open64 = dlsym(RTLD_NEXT, "open64");
+    real_fstat64 = dlsym(RTLD_NEXT, "fstat64");
+    real_write = dlsym(RTLD_NEXT, "write");
+}
+
+static int mode_is(const char *want) {
+    const char *v = getenv("PF_OFD_MODE");
+    return v && strcmp(v, want) == 0;
+}
+
+static int is_out(const char *path) {
+    const char *want = getenv("PF_OFD_OUT");
+    return want && path && strcmp(path, want) == 0;
+}
+
+static void note_out(const char *path, int fd) {
+    if (fd >= 0 && is_out(path))
+        out_fd = fd;
+}
+
+static int call_open(const char *path, int flags, mode_t mode, int is64) {
+    int fd;
+    init_syms();
+    if (mode_is("unlink") && is_out(path))
+        unlink(path);
+    if (is64) {
+        if (flags & O_CREAT)
+            fd = real_open64(path, flags, mode);
+        else
+            fd = real_open64(path, flags);
+    } else if (flags & O_CREAT) {
+        fd = real_open(path, flags, mode);
+    } else {
+        fd = real_open(path, flags);
+    }
+    note_out(path, fd);
+    return fd;
+}
+
+int open(const char *path, int flags, ...) {
+    mode_t mode = 0;
+    if (flags & O_CREAT) {
+        va_list ap;
+        va_start(ap, flags);
+        mode = va_arg(ap, mode_t);
+        va_end(ap);
+    }
+    return call_open(path, flags, mode, 0);
+}
+
+int open64(const char *path, int flags, ...) {
+    mode_t mode = 0;
+    if (flags & O_CREAT) {
+        va_list ap;
+        va_start(ap, flags);
+        mode = va_arg(ap, mode_t);
+        va_end(ap);
+    }
+    return call_open(path, flags, mode, 1);
+}
+
+int fstat64(int fd, struct stat64 *st) {
+    int rc;
+    init_syms();
+    rc = real_fstat64(fd, st);
+    if (rc == 0 && st && mode_is("fifo") && fd == out_fd) {
+        st->st_mode = (st->st_mode & ~S_IFMT) | S_IFIFO;
+    }
+    return rc;
+}
+
+ssize_t write(int fd, const void *buf, size_t n) {
+    init_syms();
+    if (fd == out_fd && mode_is("short") && short_left && n > 1) {
+        short_left = 0;
+        return real_write(fd, buf, 1);
+    }
+    if (fd == out_fd && mode_is("eintr") && eintr_left) {
+        eintr_left = 0;
+        errno = EINTR;
+        return -1;
+    }
+    return real_write(fd, buf, n);
+}
+EOF
+gcc -shared -fPIC -o "$T/shim.so" "$T/shim.c" -ldl || fail "compile shim.so"
+
+fill() {
+    dd if=/dev/zero bs=1 count="$3" status=none | tr '\000' "$2" > "$1"
+}
+
+bad=0
+note_fail() {
+    printf '%s\n' "FAIL $*" >&2
+    if [ -s "$T/dd.err" ]; then
+        cat "$T/dd.err" >&2
+    fi
+    bad=1
+}
+
+run_of() {
+    set +e
+    env "$@" >"$T/dd.out" 2>"$T/dd.err"
+    _run_rc=$?
+    set -e
+    return "$_run_rc"
+}
+
+# Refuse, and leave an existing target byte-for-byte unchanged.
+expect_keep() {
+    _ek_name=$1
+    _ek_out=$2
+    shift 2
+    rm -f "$T/snap" "$T/snap.miss"
+    if [ -e "$_ek_out" ]; then
+        cp "$_ek_out" "$T/snap"
+        _ek_sz=$(stat -c %s "$_ek_out")
+    else
+        : > "$T/snap.miss"
+        _ek_sz=
+    fi
+    if run_of "$@"; then
+        note_fail "$_ek_name: returned 0"
+        return 0
+    fi
+    if [ -f "$T/snap.miss" ]; then
+        if [ -e "$_ek_out" ]; then
+            note_fail "$_ek_name: created $_ek_out"
+        else
+            printf '%s\n' "ok $_ek_name"
+        fi
+        return 0
+    fi
+    if ! cmp -s "$_ek_out" "$T/snap"; then
+        note_fail "$_ek_name: target bytes changed"
+        return 0
+    fi
+    if [ "$(stat -c %s "$_ek_out")" != "$_ek_sz" ]; then
+        note_fail "$_ek_name: target size changed"
+        return 0
+    fi
+    if ! grep -q 'pf-ofd-dd: write failed' "$T/dd.err"; then
+        note_fail "$_ek_name: missing write-failed message"
+        return 0
+    fi
+    if [ -s "$T/dd.out" ]; then
+        note_fail "$_ek_name: wrote stdout"
+        return 0
+    fi
+    printf '%s\n' "ok $_ek_name"
+}
+
+# Refuse, and leave the path absent. Used when of= must not be created,
+# including after a shim unlinks a file that lstat already accepted.
+expect_absent() {
+    _ea_name=$1
+    _ea_out=$2
+    shift 2
+    if run_of "$@"; then
+        note_fail "$_ea_name: returned 0"
+        return 0
+    fi
+    if [ -e "$_ea_out" ]; then
+        note_fail "$_ea_name: path exists"
+        return 0
+    fi
+    if ! grep -q 'pf-ofd-dd: write failed' "$T/dd.err"; then
+        note_fail "$_ea_name: missing write-failed message"
+        return 0
+    fi
+    printf '%s\n' "ok $_ea_name"
+}
+
+expect_ok_file() {
+    _eo_name=$1
+    _eo_out=$2
+    _eo_exp=$3
+    shift 3
+    if ! run_of "$@"; then
+        note_fail "$_eo_name: returned $_run_rc"
+        return 0
+    fi
+    if ! cmp -s "$_eo_out" "$_eo_exp"; then
+        note_fail "$_eo_name: output mismatch"
+        return 0
+    fi
+    if [ -s "$T/dd.out" ] || [ -s "$T/dd.err" ]; then
+        note_fail "$_eo_name: unexpected output"
+        return 0
+    fi
+    printf '%s\n' "ok $_eo_name"
+}
+
+BIN=$T/pf-ofd-dd
+SHIM=$T/shim.so
+
+fill "$T/in16" B 16
+fill "$T/in32" B 32
+fill "$T/in100" B 100
+fill "$T/in512" B 512
+printf '01234567' > "$T/in8"
+printf 'hello-ofd\n' > "$T/in10"
+
+# Post-open fstat must see a fifo even when lstat saw a regular file.
+fill "$T/fifo-of" A 64
+expect_keep "fstat-fifo" "$T/fifo-of" \
+    LD_PRELOAD="$SHIM" PF_OFD_MODE=fifo PF_OFD_OUT="$T/fifo-of" \
+    "$BIN" if="$T/in16" of="$T/fifo-of" bs=512 conv=notrunc status=none
+
+# A short write is retried. Every input byte lands.
+fill "$T/short-of" A 32
+cp "$T/in32" "$T/short-exp"
+expect_ok_file "short-write" "$T/short-of" "$T/short-exp" \
+    LD_PRELOAD="$SHIM" PF_OFD_MODE=short PF_OFD_OUT="$T/short-of" \
+    "$BIN" if="$T/in32" of="$T/short-of" bs=512 conv=notrunc status=none
+
+# One EINTR is retried. Every input byte lands.
+fill "$T/eintr-of" A 32
+cp "$T/in32" "$T/eintr-exp"
+expect_ok_file "eintr-write" "$T/eintr-of" "$T/eintr-exp" \
+    LD_PRELOAD="$SHIM" PF_OFD_MODE=eintr PF_OFD_OUT="$T/eintr-of" \
+    "$BIN" if="$T/in32" of="$T/eintr-of" bs=512 conv=notrunc status=none
+
+# count= asks for more bytes than the input has. Target stays intact.
+fill "$T/count-of" A 1024
+expect_keep "count-short" "$T/count-of" \
+    "$BIN" if="$T/in100" of="$T/count-of" bs=512 count=2 conv=notrunc status=none
+
+# seek*bs wraps to 0 in uint64 and would otherwise write at offset 0.
+fill "$T/ovf-of" A 64
+expect_keep "seek-overflow" "$T/ovf-of" \
+    "$BIN" if="$T/in16" of="$T/ovf-of" bs=512 seek=36028797018963968 \
+    conv=notrunc status=none
+
+fill "$T/unk-of" A 64
+expect_keep "unknown-skip" "$T/unk-of" \
+    "$BIN" if="$T/in16" of="$T/unk-of" bs=512 skip=1 conv=notrunc status=none
+expect_keep "unknown-oflag" "$T/unk-of" \
+    "$BIN" if="$T/in16" of="$T/unk-of" bs=512 oflag=direct conv=notrunc status=none
+
+# Missing path: refuse, and do not create it.
+expect_absent "missing-of" "$T/missing-of" \
+    "$BIN" if="$T/in16" of="$T/missing-of" bs=512 conv=notrunc status=none
+
+# lstat sees a regular file. open unlinks it. O_CREAT would recreate it.
+fill "$T/creat-of" A 64
+expect_absent "nocreat-unlink" "$T/creat-of" \
+    LD_PRELOAD="$SHIM" PF_OFD_MODE=unlink PF_OFD_OUT="$T/creat-of" \
+    "$BIN" if="$T/in16" of="$T/creat-of" bs=512 conv=notrunc status=none
+
+# Digits only. A leading plus or a leading space is not a number.
+# The target is large enough that accepting the number would change it.
+fill "$T/plus-of" A 2048
+expect_keep "seek-plus" "$T/plus-of" \
+    "$BIN" if="$T/in16" of="$T/plus-of" bs=512 seek=+1 conv=notrunc status=none
+expect_keep "seek-space" "$T/plus-of" \
+    "$BIN" if="$T/in16" of="$T/plus-of" bs=512 "seek= 1" conv=notrunc status=none
+expect_keep "bs-plus" "$T/plus-of" \
+    "$BIN" if="$T/in16" of="$T/plus-of" bs=+512 conv=notrunc status=none
+fill "$T/count-plus-of" A 1024
+expect_keep "count-plus" "$T/count-plus-of" \
+    "$BIN" if="$T/in512" of="$T/count-plus-of" bs=512 count=+1 \
+    conv=notrunc status=none
+
+# 0x is not decimal. Already refused; keep it that way.
+expect_keep "bs-hex" "$T/plus-of" \
+    "$BIN" if="$T/in16" of="$T/plus-of" bs=0x200 conv=notrunc status=none
+
+# Duplicate keys are refused. Last-wins would change the last target.
+fill "$T/dup-a" A 64
+fill "$T/dup-b" A 64
+expect_keep "dup-of" "$T/dup-b" \
+    "$BIN" if="$T/in16" of="$T/dup-a" of="$T/dup-b" bs=512 conv=notrunc status=none
+fill "$T/dup-a-exp" A 64
+if ! cmp -s "$T/dup-a" "$T/dup-a-exp"; then
+    note_fail "dup-of: first of= was written"
+fi
+fill "$T/dup-seek" A 2048
+expect_keep "dup-seek" "$T/dup-seek" \
+    "$BIN" if="$T/in16" of="$T/dup-seek" bs=512 seek=0 seek=1 \
+    conv=notrunc status=none
+fill "$T/dup-if-a" C 16
+fill "$T/dup-if-b" D 16
+fill "$T/dup-if-of" A 64
+expect_keep "dup-if" "$T/dup-if-of" \
+    "$BIN" if="$T/dup-if-a" if="$T/dup-if-b" of="$T/dup-if-of" bs=512 \
+    conv=notrunc status=none
+fill "$T/dup-bs" A 64
+expect_keep "dup-bs" "$T/dup-bs" \
+    "$BIN" if="$T/in16" of="$T/dup-bs" bs=8 bs=16 conv=notrunc status=none
+fill "$T/dup-count" A 1024
+expect_keep "dup-count" "$T/dup-count" \
+    "$BIN" if="$T/in512" of="$T/dup-count" bs=512 count=1 count=2 \
+    conv=notrunc status=none
+fill "$T/dup-conv" A 64
+expect_keep "dup-conv" "$T/dup-conv" \
+    "$BIN" if="$T/in16" of="$T/dup-conv" bs=512 conv=notrunc conv=notrunc \
+    status=none
+
+# A seek or write past EOF must not grow the file.
+fill "$T/past" A 32
+expect_keep "seek-past-eof" "$T/past" \
+    "$BIN" if="$T/in16" of="$T/past" bs=64 seek=1 conv=notrunc status=none
+fill "$T/at-eof" A 512
+expect_keep "seek-at-eof" "$T/at-eof" \
+    "$BIN" if="$T/in16" of="$T/at-eof" bs=512 seek=1 conv=notrunc status=none
+fill "$T/extend" A 16
+expect_keep "write-extends" "$T/extend" \
+    "$BIN" if="$T/in32" of="$T/extend" bs=512 conv=notrunc status=none
+
+# A write that fits entirely inside a pre-sized target succeeds.
+fill "$T/fit" A 32
+fill "$T/fit-exp" A 32
+printf '01234567' | dd of="$T/fit-exp" bs=1 seek=8 conv=notrunc status=none
+expect_ok_file "in-bounds" "$T/fit" "$T/fit-exp" \
+    "$BIN" if="$T/in8" of="$T/fit" bs=8 seek=1 conv=notrunc status=none
+
+# Leading zeros are decimal. seek=0 is a lone zero.
+fill "$T/zero" A 64
+fill "$T/zero-exp" A 64
+dd if="$T/in16" of="$T/zero-exp" bs=1 conv=notrunc status=none
+expect_ok_file "leading-zero" "$T/zero" "$T/zero-exp" \
+    "$BIN" if="$T/in16" of="$T/zero" bs=0512 seek=0 conv=notrunc status=none
+
+# count*bs must not wrap. bs=2 and count=2^63 multiply to 2^64, which is 0
+# in uint64, so the write loop would not stop. timeout is the hang backstop.
+# ulimit -f is 512-byte blocks in dash: 256 blocks is 128 KiB, above this
+# pre-sized target, so a deleted guard cannot fill tmpfs. SIGXFSZ is
+# ignored so the over-limit write returns EFBIG instead of dumping core.
+# A grown target is not a refusal.
+fill "$T/cbs-of" A 4096
+expect_keep "count-bs-overflow" "$T/cbs-of" \
+    sh -c 'trap "" XFSZ; ulimit -c 0; ulimit -f 256; exec timeout 3 "$@"' sh \
+    "$BIN" if=/dev/zero of="$T/cbs-of" bs=2 \
+    count=9223372036854775808 conv=notrunc status=none
+
+# Count mode must refuse a write that would end past the current EOF.
+fill "$T/cgrow-of" A 4096
+expect_keep "count-no-grow" "$T/cgrow-of" \
+    "$BIN" if=/dev/zero of="$T/cgrow-of" bs=512 count=16 \
+    conv=notrunc status=none
+
+# No count= copies the whole input. /dev/zero has no length. Same backstop.
+fill "$T/nreg-of" A 4096
+expect_keep "nocount-nonreg" "$T/nreg-of" \
+    sh -c 'trap "" XFSZ; ulimit -c 0; ulimit -f 256; exec timeout 3 "$@"' sh \
+    "$BIN" if=/dev/zero of="$T/nreg-of" bs=512 \
+    conv=notrunc status=none
+
+# 2^64+1 is not a uint64. Without the overflow check it wraps to 1, and
+# these targets are large enough for that write to succeed.
+fill "$T/pseek-of" A 64
+expect_keep "seek-parse-overflow" "$T/pseek-of" \
+    "$BIN" if="$T/in16" of="$T/pseek-of" bs=1 \
+    seek=18446744073709551617 conv=notrunc status=none
+fill "$T/pcount-of" A 64
+expect_keep "count-parse-overflow" "$T/pcount-of" \
+    "$BIN" if="$T/in16" of="$T/pcount-of" bs=1 \
+    count=18446744073709551617 conv=notrunc status=none
+
+# An empty value is not a number. seek= must not write at offset 0.
+# count= must not succeed as a zero-length copy.
+fill "$T/bs-empty-of" A 64
+expect_keep "bs-empty" "$T/bs-empty-of" \
+    "$BIN" if="$T/in16" of="$T/bs-empty-of" "bs=" \
+    conv=notrunc status=none
+fill "$T/seek-empty-of" A 64
+expect_keep "seek-empty" "$T/seek-empty-of" \
+    "$BIN" if="$T/in16" of="$T/seek-empty-of" bs=512 "seek=" \
+    conv=notrunc status=none
+fill "$T/count-empty-of" A 64
+expect_keep "count-empty" "$T/count-empty-of" \
+    "$BIN" if="$T/in16" of="$T/count-empty-of" bs=512 "count=" \
+    conv=notrunc status=none
+
+if [ "$bad" -ne 0 ]; then
+    fail "one or more guards failed"
+fi
+echo "test_ofd_guards ok"
