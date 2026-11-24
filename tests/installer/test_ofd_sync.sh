@@ -115,7 +115,8 @@ printf 'hello-ofd\n' > "$T/in"
 run_dd() {
     _out=$1
     shift
-    : > "$_out"
+    # hello-ofd is 10 bytes. of= must already be that long.
+    dd if=/dev/zero of="$_out" bs=1 count=10 status=none
     set +e
     env "$@" "$T/pf-ofd-dd" \
         if="$T/in" of="$_out" bs=512 conv=notrunc status=none \

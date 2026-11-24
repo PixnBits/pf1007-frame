@@ -275,6 +275,167 @@ pf_emmc_dd_once() {\
         fi
         run_one ofd-ignore-close "$work" test_ofd_sync.sh
     fi
+    if pf_mut_wanted ofd-no-fstat-reg; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: ofd-fstat-reg$/,/# mutation-anchor: ofd-fstat-reg-end$/c\
+	// # mutation-anchor: ofd-fstat-reg\
+	(void)fstat(ofd, &st);\
+	// # mutation-anchor: ofd-fstat-reg-end' \
+            "$work/image/installer/pf-ofd-dd.c"
+        if sed -n '/# mutation-anchor: ofd-fstat-reg$/,/# mutation-anchor: ofd-fstat-reg-end$/p' \
+            "$work/image/installer/pf-ofd-dd.c" | grep -q 'S_ISREG'; then
+            echo "ofd-no-fstat-reg: S_ISREG remains" >&2
+            exit 1
+        fi
+        if ! grep -q '(void)fstat(ofd, &st);' "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-no-fstat-reg: fstat was not rewritten" >&2
+            exit 1
+        fi
+        run_one ofd-no-fstat-reg "$work" test_ofd_guards.sh
+    fi
+    if pf_mut_wanted ofd-ignore-short-write; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: ofd-short$/,/# mutation-anchor: ofd-short-end$/c\
+		// # mutation-anchor: ofd-short\
+		return 0;\
+		// # mutation-anchor: ofd-short-end' \
+            "$work/image/installer/pf-ofd-dd.c"
+        if sed -n '/# mutation-anchor: ofd-short$/,/# mutation-anchor: ofd-short-end$/p' \
+            "$work/image/installer/pf-ofd-dd.c" | grep -q 'off +='; then
+            echo "ofd-ignore-short-write: short write still accumulates" >&2
+            exit 1
+        fi
+        run_one ofd-ignore-short-write "$work" test_ofd_guards.sh
+    fi
+    if pf_mut_wanted ofd-no-eintr; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: ofd-eintr$/,/# mutation-anchor: ofd-eintr-end$/c\
+			// # mutation-anchor: ofd-eintr\
+			// # mutation-anchor: ofd-eintr-end' \
+            "$work/image/installer/pf-ofd-dd.c"
+        if sed -n '/# mutation-anchor: ofd-eintr$/,/# mutation-anchor: ofd-eintr-end$/p' \
+            "$work/image/installer/pf-ofd-dd.c" | grep -q 'EINTR'; then
+            echo "ofd-no-eintr: EINTR retry remains" >&2
+            exit 1
+        fi
+        run_one ofd-no-eintr "$work" test_ofd_guards.sh
+    fi
+    if pf_mut_wanted ofd-accept-short-read; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: ofd-short-read$/,/# mutation-anchor: ofd-short-read-end$/c\
+			// # mutation-anchor: ofd-short-read\
+			// # mutation-anchor: ofd-short-read-end' \
+            "$work/image/installer/pf-ofd-dd.c"
+        if grep -q 'got != (size_t)bs' "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-accept-short-read: short read is still refused" >&2
+            exit 1
+        fi
+        run_one ofd-accept-short-read "$work" test_ofd_guards.sh
+    fi
+    if pf_mut_wanted ofd-no-seek-overflow; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: ofd-seek-overflow$/,/# mutation-anchor: ofd-seek-overflow-end$/c\
+		// # mutation-anchor: ofd-seek-overflow\
+		// # mutation-anchor: ofd-seek-overflow-end' \
+            "$work/image/installer/pf-ofd-dd.c"
+        if grep -q 'seek_blocks > (unsigned long long)LLONG_MAX / bs' \
+            "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-no-seek-overflow: overflow check remains" >&2
+            exit 1
+        fi
+        run_one ofd-no-seek-overflow "$work" test_ofd_guards.sh
+    fi
+    if pf_mut_wanted ofd-o-creat; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: ofd-o-creat$/,/# mutation-anchor: ofd-o-creat-end$/c\
+	// # mutation-anchor: ofd-o-creat\
+	ofd = open(out_path, O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_CREAT, 0644);\
+	// # mutation-anchor: ofd-o-creat-end' \
+            "$work/image/installer/pf-ofd-dd.c"
+        if grep -q 'O_RDWR | O_NOFOLLOW | O_CLOEXEC);' \
+            "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-o-creat: open without O_CREAT remains" >&2
+            exit 1
+        fi
+        if ! grep -q 'O_CREAT' "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-o-creat: O_CREAT was not added" >&2
+            exit 1
+        fi
+        run_one ofd-o-creat "$work" test_ofd_guards.sh
+    fi
+    if pf_mut_wanted ofd-accept-unknown; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: ofd-unknown$/,/# mutation-anchor: ofd-unknown-end$/c\
+			// # mutation-anchor: ofd-unknown\
+			;\
+			// # mutation-anchor: ofd-unknown-end' \
+            "$work/image/installer/pf-ofd-dd.c"
+        if grep -q 'bad arg' "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-accept-unknown: unknown args are still refused" >&2
+            exit 1
+        fi
+        run_one ofd-accept-unknown "$work" test_ofd_guards.sh
+    fi
+    if pf_mut_wanted ofd-parse-sign; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: ofd-parse$/,/# mutation-anchor: ofd-parse-end$/c\
+	// # mutation-anchor: ofd-parse\
+	char *end = NULL;\
+	if (s == NULL || *s == 0)\
+		return -1;\
+	errno = 0;\
+	v = strtoull(s, \&end, 10);\
+	if (errno != 0 || end == s || *end != 0)\
+		return -1;\
+	*out = v;\
+	(void)p;\
+	return 0;\
+	// # mutation-anchor: ofd-parse-end' \
+            "$work/image/installer/pf-ofd-dd.c"
+        if grep -F -q "*p < '0'" "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-parse-sign: digit check remains" >&2
+            exit 1
+        fi
+        if ! grep -q 'strtoull' "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-parse-sign: strtoull was not restored" >&2
+            exit 1
+        fi
+        run_one ofd-parse-sign "$work" test_ofd_guards.sh
+    fi
+    if pf_mut_wanted ofd-dup-last; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: ofd-dup$/,/# mutation-anchor: ofd-dup-end$/c\
+	// # mutation-anchor: ofd-dup\
+	// # mutation-anchor: ofd-dup-end' \
+            "$work/image/installer/pf-ofd-dd.c"
+        if grep -F -q 'if (*seen)' "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-dup-last: duplicate check remains" >&2
+            exit 1
+        fi
+        run_one ofd-dup-last "$work" test_ofd_guards.sh
+    fi
+    if pf_mut_wanted ofd-allow-grow; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: ofd-grow$/,/# mutation-anchor: ofd-grow-end$/c\
+	// # mutation-anchor: ofd-grow\
+	// # mutation-anchor: ofd-grow-end' \
+            "$work/image/installer/pf-ofd-dd.c"
+        if grep -q 'nbytes > size - start' "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-allow-grow: size check remains" >&2
+            exit 1
+        fi
+        run_one ofd-allow-grow "$work" test_ofd_guards.sh
+    fi
 }
 
 if [ -n "${PF_MUTATION_ONLY:-}" ]; then
@@ -1750,6 +1911,9 @@ n=$(printf '%s\n' \
     emmc-path-u6 emmc-path-u7 emmc-path-u8 emmc-path-u9 \
     boot-cmd-missing-star emmc-dd-follow \
     ofd-no-fsync ofd-ignore-close \
+    ofd-no-fstat-reg ofd-ignore-short-write ofd-no-eintr \
+    ofd-accept-short-read ofd-no-seek-overflow ofd-o-creat \
+    ofd-accept-unknown ofd-parse-sign ofd-dup-last ofd-allow-grow \
     frame-no-env preflight-sha preflight-bytes install-preflight-call \
     full-verify-raw-hash full-verify-raw-bytes full-verify-gz-hash \
     full-verify-no-mtime \

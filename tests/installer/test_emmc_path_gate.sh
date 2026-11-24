@@ -354,6 +354,18 @@ run_swap_write() {
     printf 'NODE\n' > "$T/race-node"
     printf 'SAFE\n' > "$T/race-victim"
     printf 'PAYLOAD\n' > "$T/race-payload"
+    # The payload must fit in both files. A followed write then changes
+    # the victim, so a refusal is the nofollow open rather than a short of=.
+    _sw_need=$(stat -c %s "$T/race-payload")
+    _sw_node=$(stat -c %s "$T/race-node")
+    if [ "$_sw_node" -lt "$_sw_need" ]; then
+        dd if=/dev/zero bs=1 count=$((_sw_need - _sw_node)) status=none >> "$T/race-node"
+    fi
+    _sw_vic=$(stat -c %s "$T/race-victim")
+    if [ "$_sw_vic" -lt "$_sw_need" ]; then
+        dd if=/dev/zero bs=1 count=$((_sw_need - _sw_vic)) status=none >> "$T/race-victim"
+    fi
+    cp "$T/race-victim" "$T/race-victim.exp"
     export PF_EMMC_NODE=$T/race-node
     export PF_EMMC_DEV=$T/race-node
     export PF_RACE_NODE=$T/race-node
@@ -373,10 +385,7 @@ run_swap_write() {
     if [ "$_sw_rc" -eq 0 ]; then
         note_fail "$_sw_label: pf_emmc_dd_user returned 0 after the swap"
     fi
-    if ! cmp -s "$T/race-victim" - << 'EOF'
-SAFE
-EOF
-    then
+    if ! cmp -s "$T/race-victim" "$T/race-victim.exp"; then
         note_fail "$_sw_label: write followed the swapped symlink"
     else
         printf '%s\n' "ok $_sw_label"
