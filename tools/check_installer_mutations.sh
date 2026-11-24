@@ -436,6 +436,128 @@ pf_emmc_dd_once() {\
         fi
         run_one ofd-allow-grow "$work" test_ofd_guards.sh
     fi
+    if pf_mut_wanted ofd-count-bs-overflow; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/count > ULLONG_MAX \/ bs/,/goto out;/d' \
+            "$work/image/installer/pf-ofd-dd.c"
+        if grep -F -q 'count > ULLONG_MAX / bs' \
+            "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-count-bs-overflow: count*bs overflow check remains" >&2
+            exit 1
+        fi
+        if ! grep -F -q 'seek_blocks > (unsigned long long)LLONG_MAX / bs' \
+            "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-count-bs-overflow: seek overflow check disappeared" >&2
+            exit 1
+        fi
+        if ! grep -F -q 'v > (ULLONG_MAX - d) / 10' \
+            "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-count-bs-overflow: parse overflow check disappeared" >&2
+            exit 1
+        fi
+        run_one ofd-count-bs-overflow "$work" test_ofd_guards.sh
+    fi
+    if pf_mut_wanted ofd-count-grow; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/nbytes = count \* bs;/,/while (count > 0) {/{
+  /if (!fits(off_u, nbytes, size_u, 0))/d
+  /goto out;/d
+}' \
+            "$work/image/installer/pf-ofd-dd.c"
+        _ofd="$work/image/installer/pf-ofd-dd.c"
+        _next=$(sed -n '/nbytes = count \* bs;/{n;p;q;}' "$_ofd")
+        case "$_next" in
+            *'while (count > 0)'*) ;;
+            *)
+                echo "ofd-count-grow: count-mode fits() call remains" >&2
+                exit 1
+                ;;
+        esac
+        _next=$(sed -n '/nbytes = (unsigned long long)in_st.st_size;/{n;p;q;}' "$_ofd")
+        case "$_next" in
+            *'if (!fits(off_u, nbytes, size_u, 0))'*) ;;
+            *)
+                echo "ofd-count-grow: no-count fits() call disappeared" >&2
+                exit 1
+                ;;
+        esac
+        if ! grep -F -q 'nbytes > size - start' "$_ofd"; then
+            echo "ofd-count-grow: fits() body disappeared" >&2
+            exit 1
+        fi
+        run_one ofd-count-grow "$work" test_ofd_guards.sh
+    fi
+    if pf_mut_wanted ofd-nocount-reg; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/fstat(ifd, &in_st)/,/goto out;/d' \
+            "$work/image/installer/pf-ofd-dd.c"
+        if grep -F -q 'fstat(ifd, &in_st)' \
+            "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-nocount-reg: no-count input check remains" >&2
+            exit 1
+        fi
+        if grep -F -q 'S_ISREG(in_st.st_mode)' \
+            "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-nocount-reg: input S_ISREG remains" >&2
+            exit 1
+        fi
+        if ! grep -F -q 'fstat(ofd, &st) != 0 || !S_ISREG(st.st_mode)' \
+            "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-nocount-reg: of= fstat S_ISREG check disappeared" >&2
+            exit 1
+        fi
+        run_one ofd-nocount-reg "$work" test_ofd_guards.sh
+    fi
+    if pf_mut_wanted ofd-parse-overflow; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/v > (ULLONG_MAX - d) \/ 10/,/return -1;/d' \
+            "$work/image/installer/pf-ofd-dd.c"
+        if grep -F -q 'v > (ULLONG_MAX - d) / 10' \
+            "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-parse-overflow: overflow check remains" >&2
+            exit 1
+        fi
+        if ! grep -F -q "s == NULL || *s == '\\0'" \
+            "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-parse-overflow: empty-value check disappeared" >&2
+            exit 1
+        fi
+        if ! grep -F -q "*p < '0'" \
+            "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-parse-overflow: digit check disappeared" >&2
+            exit 1
+        fi
+        run_one ofd-parse-overflow "$work" test_ofd_guards.sh
+    fi
+    if pf_mut_wanted ofd-parse-empty; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/s == NULL ||/{
+N
+/return -1;/d
+}' \
+            "$work/image/installer/pf-ofd-dd.c"
+        if grep -F -q "s == NULL || *s == '\\0'" \
+            "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-parse-empty: empty-value check remains" >&2
+            exit 1
+        fi
+        if ! grep -F -q 'v > (ULLONG_MAX - d) / 10' \
+            "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-parse-empty: overflow check disappeared" >&2
+            exit 1
+        fi
+        if ! grep -F -q "*p < '0'" \
+            "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-parse-empty: digit check disappeared" >&2
+            exit 1
+        fi
+        run_one ofd-parse-empty "$work" test_ofd_guards.sh
+    fi
 }
 
 if [ -n "${PF_MUTATION_ONLY:-}" ]; then
@@ -1914,6 +2036,8 @@ n=$(printf '%s\n' \
     ofd-no-fstat-reg ofd-ignore-short-write ofd-no-eintr \
     ofd-accept-short-read ofd-no-seek-overflow ofd-o-creat \
     ofd-accept-unknown ofd-parse-sign ofd-dup-last ofd-allow-grow \
+    ofd-count-bs-overflow ofd-count-grow ofd-nocount-reg \
+    ofd-parse-overflow ofd-parse-empty \
     frame-no-env preflight-sha preflight-bytes install-preflight-call \
     full-verify-raw-hash full-verify-raw-bytes full-verify-gz-hash \
     full-verify-no-mtime \

@@ -364,6 +364,57 @@ dd if="$T/in16" of="$T/zero-exp" bs=1 conv=notrunc status=none
 expect_ok_file "leading-zero" "$T/zero" "$T/zero-exp" \
     "$BIN" if="$T/in16" of="$T/zero" bs=0512 seek=0 conv=notrunc status=none
 
+# count*bs must not wrap. bs=2 and count=2^63 multiply to 2^64, which is 0
+# in uint64, so the write loop would not stop. timeout is the hang backstop.
+# ulimit -f is 512-byte blocks in dash: 256 blocks is 128 KiB, above this
+# pre-sized target, so a deleted guard cannot fill tmpfs. SIGXFSZ is
+# ignored so the over-limit write returns EFBIG instead of dumping core.
+# A grown target is not a refusal.
+fill "$T/cbs-of" A 4096
+expect_keep "count-bs-overflow" "$T/cbs-of" \
+    sh -c 'trap "" XFSZ; ulimit -c 0; ulimit -f 256; exec timeout 3 "$@"' sh \
+    "$BIN" if=/dev/zero of="$T/cbs-of" bs=2 \
+    count=9223372036854775808 conv=notrunc status=none
+
+# Count mode must refuse a write that would end past the current EOF.
+fill "$T/cgrow-of" A 4096
+expect_keep "count-no-grow" "$T/cgrow-of" \
+    "$BIN" if=/dev/zero of="$T/cgrow-of" bs=512 count=16 \
+    conv=notrunc status=none
+
+# No count= copies the whole input. /dev/zero has no length. Same backstop.
+fill "$T/nreg-of" A 4096
+expect_keep "nocount-nonreg" "$T/nreg-of" \
+    sh -c 'trap "" XFSZ; ulimit -c 0; ulimit -f 256; exec timeout 3 "$@"' sh \
+    "$BIN" if=/dev/zero of="$T/nreg-of" bs=512 \
+    conv=notrunc status=none
+
+# 2^64+1 is not a uint64. Without the overflow check it wraps to 1, and
+# these targets are large enough for that write to succeed.
+fill "$T/pseek-of" A 64
+expect_keep "seek-parse-overflow" "$T/pseek-of" \
+    "$BIN" if="$T/in16" of="$T/pseek-of" bs=1 \
+    seek=18446744073709551617 conv=notrunc status=none
+fill "$T/pcount-of" A 64
+expect_keep "count-parse-overflow" "$T/pcount-of" \
+    "$BIN" if="$T/in16" of="$T/pcount-of" bs=1 \
+    count=18446744073709551617 conv=notrunc status=none
+
+# An empty value is not a number. seek= must not write at offset 0.
+# count= must not succeed as a zero-length copy.
+fill "$T/bs-empty-of" A 64
+expect_keep "bs-empty" "$T/bs-empty-of" \
+    "$BIN" if="$T/in16" of="$T/bs-empty-of" "bs=" \
+    conv=notrunc status=none
+fill "$T/seek-empty-of" A 64
+expect_keep "seek-empty" "$T/seek-empty-of" \
+    "$BIN" if="$T/in16" of="$T/seek-empty-of" bs=512 "seek=" \
+    conv=notrunc status=none
+fill "$T/count-empty-of" A 64
+expect_keep "count-empty" "$T/count-empty-of" \
+    "$BIN" if="$T/in16" of="$T/count-empty-of" bs=512 "count=" \
+    conv=notrunc status=none
+
 if [ "$bad" -ne 0 ]; then
     fail "one or more guards failed"
 fi
