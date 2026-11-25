@@ -621,6 +621,13 @@ run_fw_load_mutants() {
             "$work/image/initramfs/init"
         run_one fw-load-seam-unset "$work" installer/test_init_firmware_gate.sh
     fi
+    if pf_mut_wanted fw-load-tmpdir-unset; then
+        fw_mut_ran=$((fw_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: fw-load-seam-unset$/,/# mutation-anchor: fw-load-seam-unset-end$/s/ TMPDIR//' \
+            "$work/image/initramfs/init"
+        run_one fw-load-tmpdir-unset "$work" installer/test_init_firmware_gate.sh
+    fi
 }
 
 if [ -n "${PF_MUTATION_ONLY:-}" ]; then
@@ -2129,6 +2136,6 @@ n=$(printf '%s\n' \
     check-skip-no-setsid check-skip-fstype-word \
     fw-load-mount-flags fw-load-mount-p2 fw-load-disk-name \
     fw-load-umount fw-load-error-return fw-load-init-or-true \
-    fw-load-seam-unset | wc -l | tr -d ' ')
+    fw-load-seam-unset fw-load-tmpdir-unset | wc -l | tr -d ' ')
 printf 'installer mutations: %s\n' "$n"
 exit "$survived"
