@@ -23,7 +23,54 @@ pf_emmc_progress() {
 }
 
 # Prints the only path this script may write. Anything else returns 1
-# and does not open it.
+# and does not open it. pf-ofd-dd can open a block device; that is not
+# arming. This gate still refuses one. A user-area write still requires
+# PF_INSTALLER_TEST=1, which /init leaves unset.
+pf_emmc_path_nosym() {
+    _np=$1
+    case $_np in
+        /*) ;;
+        *) return 1 ;;
+    esac
+    case $_np in
+        /proc|/proc/*|/sys|/sys/*) return 1 ;;
+    esac
+    _parent=${_np%/*}
+    if [ -z "$_parent" ]; then
+        _parent=/
+    fi
+    _rest=${_parent#/}
+    _pre=
+    while [ -n "$_rest" ]; do
+        _comp=${_rest%%/*}
+        case $_comp in
+            ''|.) ;;
+            ..) return 1 ;;
+            *)
+                _pre="${_pre}/${_comp}"
+                if [ -L "$_pre" ]; then
+                    return 1
+                fi
+                if [ ! -d "$_pre" ]; then
+                    return 1
+                fi
+                ;;
+        esac
+        case $_rest in
+            */*) _rest=${_rest#*/} ;;
+            *) _rest= ;;
+        esac
+    done
+    _real=$(realpath "$_parent" 2>/dev/null) || return 1
+    if [ "$_real" != "$_parent" ]; then
+        return 1
+    fi
+    case $_real in
+        /proc|/proc/*|/sys|/sys/*) return 1 ;;
+    esac
+    return 0
+}
+
 pf_emmc_user_path() {
     # mutation-anchor: emmc-path-u1
     if ! pf_is_test; then
@@ -67,6 +114,37 @@ pf_emmc_user_path() {
         return 1
     fi
     # mutation-anchor: emmc-path-u7-end
+    # mutation-anchor: emmc-path-parent
+    if ! pf_emmc_path_nosym "$_p"; then
+        pf_log "refuse eMMC write: path identity"
+        return 1
+    fi
+    # mutation-anchor: emmc-path-parent-end
+    # mutation-anchor: emmc-path-devino
+    _bind_dev=$(stat -c %d "$_p" 2>/dev/null) || {
+        pf_log "refuse eMMC write: path identity"
+        return 1
+    }
+    _bind_ino=$(stat -c %i "$_p" 2>/dev/null) || {
+        pf_log "refuse eMMC write: path identity"
+        return 1
+    }
+    case $_bind_dev in
+        ''|*[!0-9]*)
+            pf_log "refuse eMMC write: path identity"
+            return 1
+            ;;
+    esac
+    case $_bind_ino in
+        ''|*[!0-9]*)
+            pf_log "refuse eMMC write: path identity"
+            return 1
+            ;;
+    esac
+    PF_EMMC_BIND_DEV=$_bind_dev
+    PF_EMMC_BIND_INO=$_bind_ino
+    export PF_EMMC_BIND_DEV PF_EMMC_BIND_INO
+    # mutation-anchor: emmc-path-devino-end
     printf '%s\n' "$_p"
 }
 
@@ -130,7 +208,22 @@ pf_emmc_dd_once() {
     _once_path=$1
     shift
     _ofd=$(pf_emmc_ofd_bin) || return 1
-    "$_ofd" "$@" of="$_once_path" conv=notrunc status=none
+    # Restate here. user_path often runs in a command substitution, so its
+    # exports do not reach this shell. The wrapper swap happens after this.
+    _bind_dev=$(stat -c %d "$_once_path" 2>/dev/null) || return 1
+    _bind_ino=$(stat -c %i "$_once_path" 2>/dev/null) || return 1
+    case $_bind_dev in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    case $_bind_ino in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    PF_EMMC_BIND_DEV=$_bind_dev
+    PF_EMMC_BIND_INO=$_bind_ino
+    export PF_EMMC_BIND_DEV PF_EMMC_BIND_INO
+    # mutation-anchor: emmc-path-devino-pass
+    "$_ofd" "$@" of="$_once_path" dev="$PF_EMMC_BIND_DEV" ino="$PF_EMMC_BIND_INO" conv=notrunc status=none
+    # mutation-anchor: emmc-path-devino-pass-end
 }
 # mutation-anchor: emmc-dd-once-end
 
@@ -382,6 +475,46 @@ pf_emmc_build_mbr() {
 }
 
 # Raw 32-byte release pin. A self-hash of the local binary is not a pin.
+# The external anchor is PF_BOOT0_PIN, else $PF_LIB/boot0.sha256.
+# Raw 32 bytes, or 64 hex digits with optional trailing whitespace.
+pf_emmc_boot0_external_match() {
+    _got=$1
+    _ext=${PF_BOOT0_PIN:-}
+    _hex=
+    _want=
+    _have=
+    _esz=
+    if [ -z "$_ext" ]; then
+        if [ -z "${PF_LIB:-}" ]; then
+            return 1
+        fi
+        _ext=$PF_LIB/boot0.sha256
+    fi
+    if [ -L "$_ext" ] || [ ! -f "$_ext" ]; then
+        return 1
+    fi
+    if [ -L "$_got" ] || [ ! -f "$_got" ]; then
+        return 1
+    fi
+    _esz=$(stat -c %s "$_ext" 2>/dev/null) || return 1
+    if [ "$_esz" -eq 32 ]; then
+        if cmp -s "$_got" "$_ext"; then
+            return 0
+        fi
+        return 1
+    fi
+    _hex=$(tr -d ' \n\r\t' < "$_ext") || return 1
+    if [ "${#_hex}" -ne 64 ]; then
+        return 1
+    fi
+    case $_hex in
+        *[!0-9A-Fa-f]*) return 1 ;;
+    esac
+    _want=$(printf '%s' "$_hex" | tr 'A-F' 'a-f')
+    _have=$(od -An -tx1 "$_got" | tr -d ' \n\t' | tr 'A-F' 'a-f') || return 1
+    [ "$_have" = "$_want" ]
+}
+
 pf_emmc_boot0_pin_match() {
     _bin=$1
     _pin=$2
@@ -420,6 +553,11 @@ pf_emmc_stage() {
     if ! pf_emmc_boot0_pin_match "$PF_WORK/boot0.pinned.bin" "$PF_WORK/boot0.pinned.sha256"; then
         pf_emmc_fail E-20 "boot0 pin"
     fi
+    # mutation-anchor: boot0-external-pin
+    if ! pf_emmc_boot0_external_match "$PF_WORK/boot0.pinned.sha256"; then
+        pf_emmc_fail E-20 "boot0 pin"
+    fi
+    # mutation-anchor: boot0-external-pin-end
     _tree=$PF_WORK/pfboot-tree
     rm -rf "$_tree"
     mkdir -p "$_tree/firmware"

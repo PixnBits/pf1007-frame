@@ -65,6 +65,8 @@ copy_tree() {
     cp "$ROOT/.github/ISSUE_TEMPLATE/config.yml" \
         "$work/.github/ISSUE_TEMPLATE/config.yml"
     cp "$ROOT/image/firmware.sha256" "$work/image/firmware.sha256"
+    cp "$ROOT/image/emmc-payload.sh" "$work/image/emmc-payload.sh"
+    cp "$ROOT/image/pin-boot0.sh" "$work/image/pin-boot0.sh"
     cp -a "$ROOT/Makefile" "$work/Makefile"
     mkdir -p "$work/out"
     ln -s "$ROOT/out/host" "$work/out/host"
@@ -557,6 +559,176 @@ N
             exit 1
         fi
         run_one ofd-parse-empty "$work" test_ofd_guards.sh
+    fi
+    if pf_mut_wanted ofd-follow-parent; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: ofd-follow-parent$/,/# mutation-anchor: ofd-follow-parent-end$/c\
+	// # mutation-anchor: ofd-follow-parent\
+	// # mutation-anchor: ofd-follow-parent-end' \
+            "$work/image/installer/pf-ofd-dd.c"
+        if grep -F -q 'path_identity_ok(out_path)' \
+            "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-follow-parent: parent walk remains" >&2
+            exit 1
+        fi
+        if ! grep -F -q 'O_RDWR | O_NOFOLLOW | O_CLOEXEC);' \
+            "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-follow-parent: nofollow open disappeared" >&2
+            exit 1
+        fi
+        run_one ofd-follow-parent "$work" test_ofd_guards.sh
+    fi
+    if pf_mut_wanted ofd-no-devino; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: ofd-devino$/,/# mutation-anchor: ofd-devino-end$/c\
+	// # mutation-anchor: ofd-devino\
+	// # mutation-anchor: ofd-devino-end' \
+            "$work/image/installer/pf-ofd-dd.c"
+        if grep -F -q 'lst.st_dev' "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-no-devino: dev/ino compare remains" >&2
+            exit 1
+        fi
+        if ! grep -F -q 'path_identity_ok(out_path)' \
+            "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-no-devino: parent walk disappeared" >&2
+            exit 1
+        fi
+        if ! grep -F -q 'fstatfs(ofd, &ofs)' \
+            "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-no-devino: fstatfs disappeared" >&2
+            exit 1
+        fi
+        if ! grep -F -q '_IOR(0x12, 114, size_t)' \
+            "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-no-devino: block size ioctl disappeared" >&2
+            exit 1
+        fi
+        run_one ofd-no-devino "$work" test_ofd_guards.sh
+    fi
+    if pf_mut_wanted ofd-no-blk-size; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: ofd-blk-size$/,/# mutation-anchor: ofd-blk-size-end$/c\
+	// # mutation-anchor: ofd-blk-size\
+	if (S_ISBLK(st.st_mode)) {\
+		size_u = 0;\
+	} else\
+	// # mutation-anchor: ofd-blk-size-end' \
+            "$work/image/installer/pf-ofd-dd.c"
+        if grep -F -q '_IOR(0x12, 114, size_t)' \
+            "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-no-blk-size: BLKGETSIZE64 remains" >&2
+            exit 1
+        fi
+        if ! grep -F -q 'size_u = 0' \
+            "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-no-blk-size: size was not cleared" >&2
+            exit 1
+        fi
+        if ! grep -F -q 'fstat(ofd, &st) != 0 || !S_ISREG(st.st_mode)' \
+            "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-no-blk-size: regular fstat disappeared" >&2
+            exit 1
+        fi
+        run_one ofd-no-blk-size "$work" test_ofd_guards.sh
+    fi
+    if pf_mut_wanted ofd-allow-proc; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: ofd-allow-proc$/,/# mutation-anchor: ofd-allow-proc-end$/c\
+	// # mutation-anchor: ofd-allow-proc\
+	// # mutation-anchor: ofd-allow-proc-end' \
+            "$work/image/installer/pf-ofd-dd.c"
+        if grep -F -q '0x9fa0' "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-allow-proc: procfs check remains" >&2
+            exit 1
+        fi
+        if ! grep -F -q 'path_identity_ok(out_path)' \
+            "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-allow-proc: parent walk disappeared" >&2
+            exit 1
+        fi
+        if ! grep -F -q 'lst.st_dev' "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-allow-proc: dev/ino compare disappeared" >&2
+            exit 1
+        fi
+        if ! grep -F -q '_IOR(0x12, 114, size_t)' \
+            "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-allow-proc: block size ioctl disappeared" >&2
+            exit 1
+        fi
+        run_one ofd-allow-proc "$work" test_ofd_guards.sh
+    fi
+    if pf_mut_wanted path-follow-parent; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-path-parent$/,/# mutation-anchor: emmc-path-parent-end$/c\
+:' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q 'pf_emmc_path_nosym "$_p"' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "path-follow-parent: parent walk remains" >&2
+            exit 1
+        fi
+        if ! grep -F -q '[ -L "$_p" ]' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "path-follow-parent: final symlink check disappeared" >&2
+            exit 1
+        fi
+        run_one path-follow-parent "$work" test_emmc_path_gate.sh
+    fi
+    if pf_mut_wanted path-no-devino; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-path-devino-pass$/,/# mutation-anchor: emmc-path-devino-pass-end$/c\
+    # mutation-anchor: emmc-path-devino-pass\
+    "$_ofd" "$@" of="$_once_path" conv=notrunc status=none\
+    # mutation-anchor: emmc-path-devino-pass-end' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q 'dev="$PF_EMMC_BIND_DEV"' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "path-no-devino: dev/ino args remain" >&2
+            exit 1
+        fi
+        if ! grep -F -q 'of="$_once_path"' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "path-no-devino: of= path disappeared" >&2
+            exit 1
+        fi
+        run_one path-no-devino "$work" test_emmc_path_gate.sh
+    fi
+    if pf_mut_wanted boot0-self-pin; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: boot0-external-pin$/,/# mutation-anchor: boot0-external-pin-end$/c\
+:' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q 'pf_emmc_boot0_external_match "$PF_WORK/boot0.pinned.sha256"' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "boot0-self-pin: external pin check remains" >&2
+            exit 1
+        fi
+        if ! grep -F -q 'pf_emmc_boot0_pin_match' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "boot0-self-pin: binary pin compare disappeared" >&2
+            exit 1
+        fi
+        sed -i '/# mutation-anchor: boot0-payload-pin$/,/# mutation-anchor: boot0-payload-pin-end$/c\
+# mutation-anchor: boot0-payload-pin\
+"$ROOT/image/pin-boot0.sh" "$SRC/u-boot-emmc.bin" "$DEST/boot0.sha256"\
+# mutation-anchor: boot0-payload-pin-end' \
+            "$work/image/emmc-payload.sh"
+        if ! grep -F -q 'pin-boot0.sh' "$work/image/emmc-payload.sh"; then
+            echo "boot0-self-pin: payload self-pin was not restored" >&2
+            exit 1
+        fi
+        if grep -F -q 'PF_BOOT0_PIN' "$work/image/emmc-payload.sh"; then
+            echo "boot0-self-pin: payload still reads the external pin" >&2
+            exit 1
+        fi
+        run_one boot0-self-pin "$work" emmc/test_boot0_pin.sh
     fi
 }
 
@@ -2038,6 +2210,8 @@ n=$(printf '%s\n' \
     ofd-accept-unknown ofd-parse-sign ofd-dup-last ofd-allow-grow \
     ofd-count-bs-overflow ofd-count-grow ofd-nocount-reg \
     ofd-parse-overflow ofd-parse-empty \
+    ofd-follow-parent ofd-no-devino ofd-no-blk-size ofd-allow-proc \
+    path-follow-parent path-no-devino boot0-self-pin \
     frame-no-env preflight-sha preflight-bytes install-preflight-call \
     full-verify-raw-hash full-verify-raw-bytes full-verify-gz-hash \
     full-verify-no-mtime \

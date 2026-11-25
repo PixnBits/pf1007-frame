@@ -126,6 +126,9 @@ for i in range(12, 65536):
 open(p, "wb").write(b)
 ' "$T/p1/u-boot-emmc.bin"
     "$ROOT/image/pin-boot0.sh" "$T/p1/u-boot-emmc.bin" "$T/p1/boot0.sha256"
+    # Separate from p1/boot0.sha256 so a swapped payload pin is not the anchor.
+    cp "$T/p1/boot0.sha256" "$T/boot0.external.pin"
+    export PF_BOOT0_PIN=$T/boot0.external.pin
 
     EMMC_SHA=$(sha256sum "$T/emmc.img" | awk '{ print $1 }')
     export EMMC_SHA
@@ -142,12 +145,8 @@ open(p, "wb").write(b)
     export PF_INSTALLER_DECISION=install
     printf 'PF_EMMC_TARGET=install\nPF_EMMC_BOOT0=uboot\nPF_DEV_CONSOLE=0\n' > "$PF_BUILDINFO"
     if [ -f "$ROOT/image/installer/pf-ofd-dd.c" ]; then
-        mkdir -p "$ROOT/out/host"
-        if [ ! -x "$ROOT/out/host/pf-ofd-dd" ] \
-            || [ "$ROOT/image/installer/pf-ofd-dd.c" -nt "$ROOT/out/host/pf-ofd-dd" ]; then
-            gcc -O2 -o "$ROOT/out/host/pf-ofd-dd" "$ROOT/image/installer/pf-ofd-dd.c"
-        fi
-        export PF_OFD_DD=$ROOT/out/host/pf-ofd-dd
+        gcc -O2 -o "$T/pf-ofd-dd" "$ROOT/image/installer/pf-ofd-dd.c"
+        export PF_OFD_DD=$T/pf-ofd-dd
     fi
     : > "$PF_LOG"
     : > "$PF_SCREEN"

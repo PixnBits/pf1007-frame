@@ -23,27 +23,24 @@ cat > "$T/shim.c" << 'EOF'
 #include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/vfs.h>
 #include <unistd.h>
 
 static int (*real_open)(const char *, int, ...);
 static int (*real_open64)(const char *, int, ...);
+static int (*real_openat64)(int, const char *, int, ...);
 static int (*real_fstat64)(int, struct stat64 *);
+static int (*real_lstat64)(const char *, struct stat64 *);
+static int (*real_fstatfs64)(int, struct statfs64 *);
+static int (*real_ioctl)(int, unsigned long, void *);
 static ssize_t (*real_write)(int, const void *, size_t);
 static int out_fd = -1;
 static int short_left = 1;
 static int eintr_left = 1;
-
-static void init_syms(void) {
-    if (real_write)
-        return;
-    real_open = dlsym(RTLD_NEXT, "open");
-    real_open64 = dlsym(RTLD_NEXT, "open64");
-    real_fstat64 = dlsym(RTLD_NEXT, "fstat64");
-    real_write = dlsym(RTLD_NEXT, "write");
-}
 
 static int mode_is(const char *want) {
     const char *v = getenv("PF_OFD_MODE");
@@ -55,6 +52,40 @@ static int is_out(const char *path) {
     return want && path && strcmp(path, want) == 0;
 }
 
+static void init_syms(void) {
+    if (real_write)
+        return;
+    real_open = dlsym(RTLD_NEXT, "open");
+    real_open64 = dlsym(RTLD_NEXT, "open64");
+    real_openat64 = dlsym(RTLD_NEXT, "openat64");
+    real_fstat64 = dlsym(RTLD_NEXT, "fstat64");
+    real_lstat64 = dlsym(RTLD_NEXT, "lstat64");
+    real_fstatfs64 = dlsym(RTLD_NEXT, "fstatfs64");
+    real_ioctl = dlsym(RTLD_NEXT, "ioctl");
+    real_write = dlsym(RTLD_NEXT, "write");
+}
+
+/* Record a path that resolves under /proc or /sys and refuse the open.
+ * realpath is only used so the red case does not open that file itself. */
+static int block_proc(const char *path) {
+    char resolved[4096];
+    const char *mark;
+    int fd;
+    if (!mode_is("procopen") || path == NULL || realpath(path, resolved) == NULL)
+        return 0;
+    if (strcmp(resolved, "/proc") != 0 && strncmp(resolved, "/proc/", 6) != 0 &&
+        strcmp(resolved, "/sys") != 0 && strncmp(resolved, "/sys/", 5) != 0)
+        return 0;
+    mark = getenv("PF_OFD_PROCMARK");
+    if (mark != NULL) {
+        fd = real_open(mark, O_CREAT | O_WRONLY | O_TRUNC, 0644);
+        if (fd >= 0)
+            close(fd);
+    }
+    errno = EPERM;
+    return 1;
+}
+
 static void note_out(const char *path, int fd) {
     if (fd >= 0 && is_out(path))
         out_fd = fd;
@@ -63,6 +94,8 @@ static void note_out(const char *path, int fd) {
 static int call_open(const char *path, int flags, mode_t mode, int is64) {
     int fd;
     init_syms();
+    if (block_proc(path))
+        return -1;
     if (mode_is("unlink") && is_out(path))
         unlink(path);
     if (is64) {
@@ -76,6 +109,24 @@ static int call_open(const char *path, int flags, mode_t mode, int is64) {
         fd = real_open(path, flags);
     }
     note_out(path, fd);
+    return fd;
+}
+
+int openat64(int dirfd, const char *path, int flags, ...) {
+    mode_t mode = 0;
+    int fd;
+    init_syms();
+    if (block_proc(path))
+        return -1;
+    if (flags & O_CREAT) {
+        va_list ap;
+        va_start(ap, flags);
+        mode = va_arg(ap, mode_t);
+        va_end(ap);
+        fd = real_openat64(dirfd, path, flags, mode);
+    } else {
+        fd = real_openat64(dirfd, path, flags);
+    }
     return fd;
 }
 
@@ -101,14 +152,72 @@ int open64(const char *path, int flags, ...) {
     return call_open(path, flags, mode, 1);
 }
 
+static void force_kind(struct stat64 *st, const char *path, int fd, int use_fd) {
+    mode_t kind = 0;
+    if (st == NULL)
+        return;
+    if (use_fd) {
+        if (fd != out_fd)
+            return;
+    } else if (!is_out(path)) {
+        return;
+    }
+    if (mode_is("blk"))
+        kind = S_IFBLK;
+    else if (!use_fd && mode_is("chr"))
+        kind = S_IFCHR;
+    else if (!use_fd && mode_is("sock"))
+        kind = S_IFSOCK;
+    else if (use_fd && mode_is("fifo"))
+        kind = S_IFIFO;
+    if (kind != 0)
+        st->st_mode = (st->st_mode & ~S_IFMT) | kind;
+    if (use_fd && mode_is("ino"))
+        st->st_ino += 1;
+}
+
+int lstat64(const char *path, struct stat64 *st) {
+    int rc;
+    init_syms();
+    rc = real_lstat64(path, st);
+    if (rc == 0)
+        force_kind(st, path, -1, 0);
+    return rc;
+}
+
 int fstat64(int fd, struct stat64 *st) {
     int rc;
     init_syms();
     rc = real_fstat64(fd, st);
-    if (rc == 0 && st && mode_is("fifo") && fd == out_fd) {
-        st->st_mode = (st->st_mode & ~S_IFMT) | S_IFIFO;
-    }
+    if (rc == 0)
+        force_kind(st, NULL, fd, 1);
     return rc;
+}
+
+int fstatfs64(int fd, struct statfs64 *st) {
+    int rc;
+    init_syms();
+    rc = real_fstatfs64(fd, st);
+    if (rc == 0 && st && fd == out_fd && mode_is("procfs"))
+        st->f_type = 0x9fa0;
+    if (rc == 0 && st && fd == out_fd && mode_is("sysfs"))
+        st->f_type = 0x62656572;
+    return rc;
+}
+
+int ioctl(int fd, unsigned long req, ...) {
+    void *arg;
+    va_list ap;
+    init_syms();
+    va_start(ap, req);
+    arg = va_arg(ap, void *);
+    va_end(ap);
+    if (fd == out_fd && mode_is("blk") && arg != NULL) {
+        unsigned long long sz = strtoull(getenv("PF_OFD_BLKSIZE") ? getenv("PF_OFD_BLKSIZE") : "0", NULL, 10);
+        memcpy(arg, &sz, sizeof sz);
+        return 0;
+    }
+    return real_ioctl(fd, req, arg);
 }
 
 ssize_t write(int fd, const void *buf, size_t n) {
@@ -414,6 +523,126 @@ fill "$T/count-empty-of" A 64
 expect_keep "count-empty" "$T/count-empty-of" \
     "$BIN" if="$T/in16" of="$T/count-empty-of" bs=512 "count=" \
     conv=notrunc status=none
+
+# Parent directory is a symlink to another regular file. Following it
+# writes the elsewhere node. Both nodes must stay unchanged.
+mkdir -p "$T/base/sub" "$T/elsewhere"
+fill "$T/base/sub/node" A 64
+fill "$T/elsewhere/node" A 64
+mv "$T/base/sub" "$T/base/sub.real"
+ln -s "$T/elsewhere" "$T/base/sub"
+expect_keep "parent-symlink" "$T/elsewhere/node" \
+    "$BIN" if="$T/in16" of="$T/base/sub/node" bs=512 conv=notrunc status=none
+if ! cmp -s "$T/base/sub.real/node" "$T/elsewhere/node.keep" 2>/dev/null; then
+    fill "$T/parent-exp" A 64
+    if ! cmp -s "$T/base/sub.real/node" "$T/parent-exp"; then
+        note_fail "parent-symlink: intended node changed"
+    fi
+fi
+
+# p → /proc/self. Refusal must not open the proc file.
+mkdir -p "$T/pbase"
+ln -s /proc/self "$T/pbase/p"
+rm -f "$T/proc-opened"
+if run_of env LD_PRELOAD="$SHIM" PF_OFD_MODE=procopen PF_OFD_PROCMARK="$T/proc-opened" \
+    sh -c 'trap "" XFSZ; ulimit -c 0; ulimit -f 256; exec timeout 3 "$@"' sh \
+    "$BIN" if="$T/in16" of="$T/pbase/p/status" bs=512 conv=notrunc status=none
+then
+    note_fail "parent-proc: returned 0"
+elif [ -f "$T/proc-opened" ]; then
+    note_fail "parent-proc: opened a proc or sys path"
+elif ! grep -q 'pf-ofd-dd: write failed' "$T/dd.err"; then
+    note_fail "parent-proc: missing write-failed message"
+else
+    printf '%s\n' "ok parent-proc"
+fi
+
+# fstat inode disagrees with lstat. Passing dev= on the old helper is an
+# unknown arg and would refuse without a write, so this case does not.
+fill "$T/ino-of" A 64
+expect_keep "fstat-ino" "$T/ino-of" \
+    LD_PRELOAD="$SHIM" PF_OFD_MODE=ino PF_OFD_OUT="$T/ino-of" \
+    "$BIN" if="$T/in16" of="$T/ino-of" bs=512 conv=notrunc status=none
+
+# A supplied identity that matches still writes. A wrong ino does not.
+fill "$T/bind-of" A 32
+fill "$T/bind-exp" A 32
+printf '01234567' | dd of="$T/bind-exp" bs=1 conv=notrunc status=none
+_bind_dev=$(stat -c %d "$T/bind-of")
+_bind_ino=$(stat -c %i "$T/bind-of")
+expect_ok_file "devino-match" "$T/bind-of" "$T/bind-exp" \
+    "$BIN" if="$T/in8" of="$T/bind-of" bs=8 dev="$_bind_dev" ino="$_bind_ino" \
+    conv=notrunc status=none
+fill "$T/bind-bad" A 64
+expect_keep "devino-wrong" "$T/bind-bad" \
+    "$BIN" if="$T/in16" of="$T/bind-bad" bs=512 dev="$_bind_dev" ino=1 \
+    conv=notrunc status=none
+expect_keep "devino-half" "$T/bind-bad" \
+    "$BIN" if="$T/in16" of="$T/bind-bad" bs=512 dev="$_bind_dev" \
+    conv=notrunc status=none
+
+# Block size is the ioctl size. The happy path is the one the old helper
+# refuses, because lstat of a block node is not a regular file.
+fill "$T/blk-of" A 64
+fill "$T/blk-exp" A 64
+printf '01234567' | dd of="$T/blk-exp" bs=1 conv=notrunc status=none
+_blk_sz=$(stat -c %s "$T/blk-of")
+expect_ok_file "blk-size-write" "$T/blk-of" "$T/blk-exp" \
+    LD_PRELOAD="$SHIM" PF_OFD_MODE=blk PF_OFD_OUT="$T/blk-of" \
+    PF_OFD_BLKSIZE="$_blk_sz" \
+    "$BIN" if="$T/in8" of="$T/blk-of" bs=8 conv=notrunc status=none
+# st_size is large. The ioctl size is smaller than the write. Using st_size
+# would change the file. A timeout is the hang backstop.
+fill "$T/blk-small" A 4096
+expect_keep "blk-size-small" "$T/blk-small" \
+    sh -c 'trap "" XFSZ; ulimit -c 0; ulimit -f 256; exec timeout 3 "$@"' sh \
+    env LD_PRELOAD="$SHIM" PF_OFD_MODE=blk PF_OFD_OUT="$T/blk-small" \
+    PF_OFD_BLKSIZE=8 \
+    "$BIN" if="$T/in16" of="$T/blk-small" bs=512 conv=notrunc status=none
+
+# procfs magic on a regular file whose path is not under /proc or /sys.
+fill "$T/procfs-of" A 64
+expect_keep "fstatfs-proc" "$T/procfs-of" \
+    LD_PRELOAD="$SHIM" PF_OFD_MODE=procfs PF_OFD_OUT="$T/procfs-of" \
+    "$BIN" if="$T/in16" of="$T/procfs-of" bs=512 conv=notrunc status=none
+fill "$T/sysfs-of" A 64
+expect_keep "fstatfs-sys" "$T/sysfs-of" \
+    LD_PRELOAD="$SHIM" PF_OFD_MODE=sysfs PF_OFD_OUT="$T/sysfs-of" \
+    "$BIN" if="$T/in16" of="$T/sysfs-of" bs=512 conv=notrunc status=none
+
+# Not a regular file and not a block device.
+mkdir -p "$T/dir-of"
+printf 'keep\n' > "$T/dir-of/sentinel"
+if run_of "$BIN" if="$T/in16" of="$T/dir-of" bs=512 conv=notrunc status=none; then
+    note_fail "dir-of: returned 0"
+elif ! cmp -s "$T/dir-of/sentinel" - << 'EOF'
+keep
+EOF
+then
+    note_fail "dir-of: sentinel changed"
+elif ! grep -q 'pf-ofd-dd: write failed' "$T/dd.err"; then
+    note_fail "dir-of: missing write-failed message"
+else
+    printf '%s\n' "ok dir-of"
+fi
+mkfifo "$T/fifo-node"
+if run_of "$BIN" if="$T/in16" of="$T/fifo-node" bs=512 conv=notrunc status=none; then
+    note_fail "fifo-of: returned 0"
+elif [ ! -p "$T/fifo-node" ]; then
+    note_fail "fifo-of: fifo disappeared"
+elif ! grep -q 'pf-ofd-dd: write failed' "$T/dd.err"; then
+    note_fail "fifo-of: missing write-failed message"
+else
+    printf '%s\n' "ok fifo-of"
+fi
+fill "$T/chr-of" A 64
+expect_keep "chr-of" "$T/chr-of" \
+    LD_PRELOAD="$SHIM" PF_OFD_MODE=chr PF_OFD_OUT="$T/chr-of" \
+    "$BIN" if="$T/in16" of="$T/chr-of" bs=512 conv=notrunc status=none
+fill "$T/sock-of" A 64
+expect_keep "sock-of" "$T/sock-of" \
+    LD_PRELOAD="$SHIM" PF_OFD_MODE=sock PF_OFD_OUT="$T/sock-of" \
+    "$BIN" if="$T/in16" of="$T/sock-of" bs=512 conv=notrunc status=none
 
 if [ "$bad" -ne 0 ]; then
     fail "one or more guards failed"

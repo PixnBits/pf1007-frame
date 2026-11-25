@@ -335,15 +335,12 @@ int openat64(int fd, const char *path, int flags, ...) {
 EOF
 gcc -shared -fPIC -o "$T/race-open.so" "$T/race-open.c" -ldl
 
-# Host tests compile the same nofollow-fd helper the installer calls, once
-# the source is in the tree. Until then the legacy dd path is what runs.
+# Compile into this test's temp dir. A shared out/host binary is rebuilt
+# from whichever tree last had a newer .c, which lets one mutant poison
+# the next. The helper is optional until the source exists.
 if [ -f "$ROOT/image/installer/pf-ofd-dd.c" ]; then
-    mkdir -p "$ROOT/out/host"
-    if [ ! -x "$ROOT/out/host/pf-ofd-dd" ] \
-        || [ "$ROOT/image/installer/pf-ofd-dd.c" -nt "$ROOT/out/host/pf-ofd-dd" ]; then
-        gcc -O2 -o "$ROOT/out/host/pf-ofd-dd" "$ROOT/image/installer/pf-ofd-dd.c"
-    fi
-    PF_OFD_DD=$ROOT/out/host/pf-ofd-dd
+    gcc -O2 -o "$T/pf-ofd-dd" "$ROOT/image/installer/pf-ofd-dd.c"
+    PF_OFD_DD=$T/pf-ofd-dd
     export PF_OFD_DD
 fi
 
@@ -402,6 +399,115 @@ PF_DD_NOFOLLOW=0
 export PF_DD_NOFOLLOW
 run_swap_write "S1 nofollow-off"
 unset PF_DD_NOFOLLOW || true
+
+# Parent symlink. The gate itself must refuse. A later helper refusal is
+# not this check: deleting only the shell walk would still fail the write.
+mkdir -p "$T/id-base/sub" "$T/id-else"
+printf 'INTENDED\n' > "$T/id-base/sub/node"
+printf 'VICTIM\n' > "$T/id-else/node"
+mv "$T/id-base/sub" "$T/id-base/sub.real"
+ln -s "$T/id-else" "$T/id-base/sub"
+export PF_EMMC_NODE=$T/id-base/sub/node
+export PF_EMMC_DEV=$T/id-base/sub/node
+: > "$PF_LOG"
+if pf_emmc_user_path >/dev/null 2>"$T/path.err"; then
+    note_fail "parent-symlink: gate accepted the path"
+else
+    if ! grep -q 'path identity' "$PF_LOG"; then
+        note_fail "parent-symlink: log missing path identity"
+    else
+        printf '%s\n' "ok parent-symlink"
+    fi
+fi
+if ! cmp -s "$T/id-base/sub.real/node" - << 'EOF'
+INTENDED
+EOF
+then
+    note_fail "parent-symlink: intended node changed"
+fi
+if ! cmp -s "$T/id-else/node" - << 'EOF'
+VICTIM
+EOF
+then
+    note_fail "parent-symlink: victim changed"
+fi
+
+# p → /proc/self. The gate must refuse before any write.
+mkdir -p "$T/id-proc"
+ln -s /proc/self "$T/id-proc/p"
+export PF_EMMC_NODE=$T/id-proc/p/status
+export PF_EMMC_DEV=$T/id-proc/p/status
+expect_refuse "parent-proc" "path identity"
+
+# Control still accepts a regular file in a real directory.
+export PF_EMMC_NODE=$T/plain
+export PF_EMMC_DEV=$T/plain
+: > "$PF_LOG"
+if ! _got=$(pf_emmc_user_path); then
+    note_fail "parent-control: regular file refused"
+elif [ "$_got" != "$T/plain" ]; then
+    note_fail "parent-control: path $_got"
+else
+    printf '%s\n' "ok parent-control"
+fi
+
+# The shell stat runs, then the helper is swapped for a wrapper that
+# replaces the inode and execs the real helper. Without dev= and ino=
+# the new inode is written. With them the write is refused.
+if [ -x "$T/pf-ofd-dd" ]; then
+    cat > "$T/swap-ofd" << EOF
+#!/bin/sh
+set -eu
+path=
+for a in "\$@"; do
+    case \$a in
+        of=*) path=\${a#of=} ;;
+    esac
+done
+if [ -n "\$path" ] && [ -f "\$path" ] && [ ! -L "\$path" ]; then
+    n=0
+    if [ -f "$T/swap.count" ]; then
+        n=\$(cat "$T/swap.count")
+    fi
+    n=\$((n + 1))
+    printf '%s\\n' "\$n" > "$T/swap.count"
+    sz=\$(stat -c %s "\$path")
+    mv "\$path" "\$path.was.\$n"
+    dd if=/dev/zero bs=1 count="\$sz" status=none | tr '\\000' 'Z' > "\$path"
+fi
+exec "$T/pf-ofd-dd" "\$@"
+EOF
+    chmod 755 "$T/swap-ofd"
+    printf 'ORIGINAL-NODE\n' > "$T/bind-node"
+    printf 'PAYLOAD\n' > "$T/bind-payload"
+    _need=$(stat -c %s "$T/bind-payload")
+    _have=$(stat -c %s "$T/bind-node")
+    if [ "$_have" -lt "$_need" ]; then
+        dd if=/dev/zero bs=1 count=$((_need - _have)) status=none >> "$T/bind-node"
+    fi
+    cp "$T/bind-node" "$T/bind-node.exp"
+    export PF_EMMC_NODE=$T/bind-node
+    export PF_EMMC_DEV=$T/bind-node
+    export PF_OFD_DD=$T/swap-ofd
+    rm -f "$T/swap.count"
+    : > "$PF_LOG"
+    if pf_emmc_dd_user if="$T/bind-payload" bs=1; then
+        note_fail "devino-swap: pf_emmc_dd_user returned 0"
+    elif [ ! -f "$T/bind-node.was.1" ]; then
+        note_fail "devino-swap: original inode was not preserved"
+    elif ! cmp -s "$T/bind-node.was.1" "$T/bind-node.exp"; then
+        note_fail "devino-swap: original inode changed"
+    else
+        _landed=$(dd if="$T/bind-node" bs=1 count="$_need" status=none 2>/dev/null || true)
+        _pay=$(dd if="$T/bind-payload" bs=1 count="$_need" status=none)
+        if [ "$_landed" = "$_pay" ]; then
+            note_fail "devino-swap: payload landed on the new inode"
+        else
+            printf '%s\n' "ok devino-swap"
+        fi
+    fi
+    export PF_OFD_DD=$T/pf-ofd-dd
+fi
 
 if [ "$bad" -ne 0 ]; then
     printf '%s\n' "test_emmc_path_gate failed" >&2
