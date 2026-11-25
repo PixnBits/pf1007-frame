@@ -188,6 +188,17 @@ if ! grep -q 'STUB run_checking 2 99 left:1' "$T/err"; then
 fi
 rm -f "$dump"
 out=$ROOT/tests/installer/seam-outside-dump.txt
+case $out in
+    /tmp/* | /run/*)
+        if [ -L "$ROOT/image-src" ]; then
+            _src=$(readlink -f "$ROOT/image-src") || _src=
+            _src=${_src%/*}
+            if [ -n "$_src" ]; then
+                out=$_src/tests/installer/seam-outside-dump.txt
+            fi
+        fi
+        ;;
+esac
 rm -f "$out"
 run_bin --checking 2 40 left:6 --dump "$out"
 if [ "$_rc" -eq 0 ] || [ -f "$out" ]; then
