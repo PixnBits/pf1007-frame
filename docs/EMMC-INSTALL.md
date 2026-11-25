@@ -30,7 +30,10 @@ The SD image stages `sun8i-a33-pf1007-emmc.dtb` on card `p1` for that payload.
 
 `firmware/` is copied from the SD card's `p1/firmware/` and the hash is
 checked. The update path does not write `firmware/`. `boot.scr` is shared
-and changes only through the recovery card.
+and changes only through the recovery card. After the card is removed, each
+boot from internal storage loads that directory before the product UI. A
+missing directory or a hash mismatch stops on E-32 and does not start the
+UI. See [FRESH-INSTALL.md](FRESH-INSTALL.md).
 
 U-Boot env `boot_slot` selects the slot. `bootcount`, `bootlimit=3`,
 `upgrade_available`, and `altbootcmd` flip to the other slot on fallback.

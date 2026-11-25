@@ -22,7 +22,7 @@ mkdir -p /data /config /var/lib/pf1007
 if [ -n "$D" ] && [ -b /dev/${D}p2 ] && mount -t ext4 -o nosuid,nodev,noexec,noatime /dev/${D}p2 /data; then echo "data=/data (sd p2)"
 else echo "data=RAM (p2 missing): settings lost at power-off"; mount -t tmpfs -o mode=755 data /data; fi
 mkdir -p /data/config/secrets /data/photos /data/log /data/var/lib/pf1007
-[ -e /data/config/photo_dir ] || echo /data/photos > /data/config/photo_dir; [ -e /data/config/prefs.txt ] || printf 'setup_done=1\n' > /data/config/prefs.txt
+[ -e /data/config/photo_dir ] || echo /data/photos > /data/config/photo_dir
 chown -R $U:$U /data/config /data/photos; chmod 755 /data/config; chmod 700 /data/config/secrets; [ -f /data/config/secrets/wifi.conf ] && chmod 600 /data/config/secrets/wifi.conf
 # /var/lib/pf1007 (clock.floor) is a bind of /data/var/lib/pf1007, 0750 root:pf1007 (install.manifest). pf1007-timeset
 # walks /, /var, /var/lib, /var/lib/pf1007 with O_NOFOLLOW and needs each root-owned without group/other write.

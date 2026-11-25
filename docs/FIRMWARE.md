@@ -117,6 +117,14 @@ installer. The installer packs it in the initramfs. Image mode of
 `PF_ALLOW_UNKNOWN_FIRMWARE=1`. The installer calls `check-firmware.sh` as-is
 (warn, exit 0) and continues.
 
+## Installed system
+
+After the card is removed, `pf-firmware-load.sh` loads `p1/firmware/` from
+the boot disk before `pf-standalone.sh` starts. A missing touch blob is a
+failure here, not a warning. An unknown hash, or any non-zero result from
+`check-firmware.sh`, is also a failure. The screen is E-32 and the product
+UI does not start. The checklist is [FRESH-INSTALL.md](FRESH-INSTALL.md).
+
 ## Checks
 
 `image/firmware.sha256` lists known file hashes. A name may have more than
