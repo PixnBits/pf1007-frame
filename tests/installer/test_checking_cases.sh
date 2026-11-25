@@ -5,8 +5,8 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
 BIN=$ROOT/out/bin/pf1007-installer-screens
 SS=$ROOT/out/host/streamstat
-NOTE=${PF_CHECK_TIMING:-/home/pixnbits/projects/lgb-reviews/pre64/r3/timing.txt}
-mkdir -p "$(dirname "$NOTE")" /home/pixnbits/projects/lgb-reviews/tmp/q
+NOTE=${PF_CHECK_TIMING:-${TMPDIR:-/tmp}/pf-check-timing.txt}
+mkdir -p "$(dirname "$NOTE")"
 
 if [ ! -x "$BIN" ]; then
     printf '%s\n' "missing $BIN" >&2
@@ -16,7 +16,6 @@ if [ ! -x "$SS" ]; then
     make -C "$ROOT" out/host/streamstat >/dev/null
 fi
 
-export TMPDIR=/home/pixnbits/projects/lgb-reviews/tmp/q
 export PF_CHECK_TIMING=$NOTE
 "$BIN" --check-cases
 

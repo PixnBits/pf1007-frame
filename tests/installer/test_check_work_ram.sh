@@ -28,8 +28,6 @@ stop_left() {
     fi
 }
 
-mkdir -p /home/pixnbits/projects/lgb-reviews/tmp/q
-export TMPDIR=/home/pixnbits/projects/lgb-reviews/tmp/q
 T=$(mktemp -d)
 trap 'stop_left; rm -rf "$T"' EXIT
 mkdir -p "$T/work" "$T/p3" "$T/p4"
