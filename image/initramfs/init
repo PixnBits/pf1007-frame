@@ -4,6 +4,7 @@
 mount -t devtmpfs dev /dev; mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t debugfs d /sys/kernel/debug
 # Installer seams must not arrive from the environment or the kernel cmdline.
 unset PF_INSTALLER_TEST PF_EMMC_NODE PF_DATA_DISK
+unset PF_FIRMWARE_LOAD_TEST PF_FIRMWARE_SRC PF_FIRMWARE_DEST_LIB PF_FIRMWARE_MOUNTPOINT PF_FIRMWARE_MANIFEST PF_CHECK_FIRMWARE PF_TOUCH_NODE PF_TOUCH_FAIL PF_SILEAD_KO PF_UI
 # Turn on kernel protections for FIFOs, regular files, symlinks and hardlinks in sticky dirs (missing keys ignored), then log the values.
 for kv in protected_fifos=1 protected_regular=2 protected_symlinks=1 protected_hardlinks=1; do echo "${kv#*=}" > "/proc/sys/fs/${kv%%=*}" 2>/dev/null; done
 echo "pf-init fs.protected fifos=$(cat /proc/sys/fs/protected_fifos 2>/dev/null) regular=$(cat /proc/sys/fs/protected_regular 2>/dev/null) symlinks=$(cat /proc/sys/fs/protected_symlinks 2>/dev/null) hardlinks=$(cat /proc/sys/fs/protected_hardlinks 2>/dev/null)" > /dev/kmsg 2>/dev/null
@@ -104,7 +105,12 @@ elif grep -q pf_standalone /proc/cmdline; then
       export PF_DATA_DISK
     fi
   fi
-  /usr/lib/pf1007/pf-standalone.sh &
+  # mutation-anchor: firmware-load-gate
+  # A missing helper or a failed load does not start the product UI.
+  if [ -x /usr/lib/pf1007/pf-firmware-load.sh ] && /usr/lib/pf1007/pf-firmware-load.sh; then
+    /usr/lib/pf1007/pf-standalone.sh &
+  fi
+  # mutation-anchor: firmware-load-gate-end
 fi
 # Group 1: userspace reached (1 long 2 s OFF)
 grep -q pf_standalone /proc/cmdline || { bl 0; sleep 2; bl 1; sleep 3; }

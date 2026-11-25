@@ -779,6 +779,15 @@ static void fmt_what(char *dst, size_t n, const char *code)
 {
     const char *fix = NULL;
     const char *what = pf_copy_error_what(code, &fix);
+    /* E-32 is after the install. Do not say nothing on the frame was changed. */
+    if (code != NULL && strcmp(code, "E-32") == 0) {
+        if (fix && fix[0]) {
+            snprintf(dst, n, "%s %s", what, fix);
+        } else {
+            snprintf(dst, n, "%s", what);
+        }
+        return;
+    }
     if (fix && fix[0]) {
         snprintf(dst, n, "%s %s %s", what, fix, pf_copy_error_safe);
     } else {

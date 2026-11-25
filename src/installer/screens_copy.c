@@ -63,6 +63,7 @@ static const struct { const char *code; const char *what; const char *fix; } k_e
     { "E-17", "The backup space on the card couldn\u2019t be found.", NULL },
     { "E-18", "The backup space on the card couldn\u2019t be prepared.", "Try again with another card." },
     { "E-31", "The touch screen didn\u2019t start, even after one restart.", NULL },
+    { "E-32", "The touch or Wi-Fi files on the frame\u2019s internal storage could not be loaded.", "Leave the frame as it is and report this. The installer card can start it." },
     { "E-21", "The backup on this card failed its last check.", "Write the installer onto the card again, then start again." },
     { "E-22", "The backup on this card is missing or incomplete.", "Write the installer onto the card again, then start again." },
     { "E-00", "Something unexpected stopped the installer.", NULL },

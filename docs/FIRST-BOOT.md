@@ -299,16 +299,23 @@ missing gadget does not stall the boot.
 | E-17 | backup partition node missing after the p3 MBR write |
 | E-18 | backup partition format failed (mke2fs status or superblock check) |
 | E-31 | touch did not start after load and reboot |
+| E-32 | installed system could not load touch or Wi-Fi files from internal storage |
 | E-20 | the backup check passed and this build cannot install yet |
 | E-21 | the backup failed its check |
 | E-22 | the backup is missing or incomplete |
 | E-23..E-24 | named in [EMMC-UBOOT-CONTRACT.md](EMMC-UBOOT-CONTRACT.md) for the eMMC write; not implemented in this phase |
 
-On any of these, the original software on the frame has not been changed.
+On any of these except E-32, the original software on the frame has not been changed.
 `pf1007-report.txt` records the same code in `error=`, including E-18 when
 the backup partition could not be formatted.
 Copy `pf1007-report.txt` from the PFREPORT volume and open an install-failure
 issue at github.com/PixnBits/pf1007-frame.
+
+E-32 is later. The frame is already running from internal storage, the card
+is out, and the touch or Wi-Fi files on that storage could not be loaded.
+The screen stays up and the normal UI does not start. Leave the frame as it
+is. The load path and the on-frame checklist are in
+[FRESH-INSTALL.md](FRESH-INSTALL.md).
 
 ## Running the tests from a fresh clone
 
