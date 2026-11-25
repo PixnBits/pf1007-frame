@@ -10,17 +10,20 @@ _mounted=0
 _mnt=${PF_FIRMWARE_MOUNTPOINT:-/run/pf-firmware}
 _list=
 _src=
+_stage=
 
 pf_fw_cleanup() {
+    if [ -n "${_stage:-}" ]; then
+        rm -rf "$_stage"
+        _stage=
+    fi
     if [ "${_mounted:-0}" != 1 ]; then
         return 0
     fi
     _mounted=0
-    if [ "${PF_FIRMWARE_LOAD_TEST:-}" = 1 ]; then
-        printf '%s\n' "umount $_mnt" >> "$PF_WORK/umount.log" 2>/dev/null || true
-        return 0
-    fi
+    # mutation-anchor: fw-load-umount
     umount "$_mnt" 2>/dev/null || true
+    # mutation-anchor: fw-load-umount-end
 }
 
 trap pf_fw_cleanup EXIT
@@ -118,19 +121,6 @@ pf_fw_show_error() {
     _ui=${PF_UI:-/usr/bin/pf1007-installer}
     pf_fw_backlight_on
     pf_fw_wait_fb0
-    if [ "${PF_FIRMWARE_LOAD_TEST:-}" = 1 ]; then
-        pf_fw_log "pf-firmware-load: E-32 ${_why}"
-        if [ -n "$_detail" ]; then
-            pf_fw_log "pf-firmware-load: ${_detail}"
-        fi
-        printf '%s\n' "E-32" > "$PF_WORK/error-code"
-        printf '%s\n' "$_what" > "$PF_WORK/error-what"
-        printf '%s\n' "$_why" > "$PF_WORK/error-why"
-        printf '%s\n' "$_need" > "$PF_WORK/error-need"
-        printf '%s\n' "--error E-32" >> "$PF_WORK/actions.log"
-        printf 'E-32\nWHAT %s\nWHY %s\nNEED %s\n' "$_what" "$_why" "$_need"
-        exit 1
-    fi
     # The error screen is backgrounded so pid1 can stay up. Ignore HUP so
     # this script's exit does not stop that screen.
     trap '' HUP
@@ -139,29 +129,32 @@ pf_fw_show_error() {
     if [ -n "$_detail" ]; then
         pf_fw_log "pf-firmware-load: ${_detail}"
     fi
+    # mutation-anchor: fw-load-error-return
     exit 1
+    # mutation-anchor: fw-load-error-return-end
 }
 
 pf_fw_mount_p1() {
     _disk=$1
+    # mutation-anchor: fw-load-disk-name
     case $_disk in
         mmcblk[0-9] | mmcblk[0-9][0-9]) ;;
         *) return 1 ;;
     esac
+    # mutation-anchor: fw-load-disk-name-end
     if pf_fw_bad_path "$_mnt"; then
         return 1
     fi
     mkdir -p "$_mnt" || return 1
-    if [ "${PF_FIRMWARE_LOAD_TEST:-}" = 1 ]; then
-        printf '%s\n' "mount -t ext4 -o ro,nosuid,nodev,noexec,noatime /dev/${_disk}p1 $_mnt" >> "$PF_WORK/mount.log"
-        _mounted=1
-        return 0
-    fi
+    # mutation-anchor: fw-load-mount-p2
+    # mutation-anchor: fw-load-mount-flags
     if mount -t ext4 -o ro,nosuid,nodev,noexec,noatime "/dev/${_disk}p1" "$_mnt"; then
         _mounted=1
         return 0
     fi
     return 1
+    # mutation-anchor: fw-load-mount-flags-end
+    # mutation-anchor: fw-load-mount-p2-end
 }
 
 pf_fw_resolve_src() {
@@ -248,8 +241,20 @@ pf_fw_scan_dir() {
         fi
         case $_rel in
             regulatory.db | regulatory.db.p7s) continue ;;
+            aic_userconfig_8800dc.txt | \
+                fmacfw_calib_8800dc_h_u02.bin | \
+                fmacfw_patch_8800dc_h_u02.bin | \
+                fmacfw_patch_tbl_8800dc_h_u02.bin | \
+                fw_adid_8800dc_u02h.bin | \
+                fw_patch_8800dc_u02h.bin | \
+                fw_patch_table_8800dc_u02h.bin | \
+                silead/gsl_m86_hd.fw)
+                printf '%s\n' "$_rel" >> "$_list"
+                ;;
+            *)
+                pf_fw_show_error "A firmware file on the frame’s internal storage is not one of the expected files." "$_rel"
+                ;;
         esac
-        printf '%s\n' "$_rel" >> "$_list"
     done
 }
 
@@ -273,7 +278,29 @@ pf_fw_check_dests() {
     done < "$_list"
 }
 
+pf_fw_stage_begin() {
+    _stage=$(mktemp -d "${TMPDIR:-/tmp}/pf-fw-stage.XXXXXX") || \
+        pf_fw_show_error "The firmware files could not be copied into place."
+    chmod 0700 "$_stage" || \
+        pf_fw_show_error "The firmware files could not be copied into place."
+}
+
 pf_fw_copy_list() {
+    _rel=
+    _dst=
+    _parent=
+    while IFS= read -r _rel; do
+        [ -n "$_rel" ] || continue
+        _dst=$_stage/$_rel
+        _parent=${_dst%/*}
+        if [ "$_parent" != "$_dst" ]; then
+            mkdir -p "$_parent" || pf_fw_show_error "The firmware files could not be copied into place."
+        fi
+        cp "$_src/$_rel" "$_dst" || pf_fw_show_error "The firmware files could not be copied into place."
+    done < "$_list"
+}
+
+pf_fw_move_list() {
     _rel=
     _dst=
     _parent=
@@ -284,7 +311,7 @@ pf_fw_copy_list() {
         if [ "$_parent" != "$_dst" ]; then
             mkdir -p "$_parent" || pf_fw_show_error "The firmware files could not be copied into place."
         fi
-        cp "$_src/$_rel" "$_dst" || pf_fw_show_error "The firmware files could not be copied into place."
+        mv "$_stage/$_rel" "$_dst" || pf_fw_show_error "The firmware files could not be copied into place."
     done < "$_list"
 }
 
@@ -294,7 +321,7 @@ pf_fw_check_hashes() {
     _msg=
     PF_FIRMWARE_MANIFEST=${PF_FIRMWARE_MANIFEST:-/usr/share/pf1007/firmware.sha256}
     export PF_FIRMWARE_MANIFEST
-    _msg=$("$_checker" "$_src" 2>&1) || _rc=$?
+    _msg=$("$_checker" "$_stage" 2>&1) || _rc=$?
     case "$_msg" in
         *"unknown firmware hash"*)
             pf_fw_show_error "A firmware file on the frame’s internal storage does not match the expected copy." "$_msg"
@@ -415,13 +442,15 @@ fi
 
 pf_fw_scan_dir "$_src" ""
 pf_fw_require_files
+pf_fw_stage_begin
+pf_fw_copy_list
 pf_fw_check_hashes
 
 if [ ! -d "$_dest" ]; then
     mkdir -p "$_dest" || pf_fw_show_error "The firmware files could not be copied into place."
 fi
 pf_fw_check_dests
-pf_fw_copy_list
+pf_fw_move_list
 
 if ! pf_fw_touch_load; then
     pf_fw_show_error "The touch screen did not start."
