@@ -550,9 +550,11 @@ static int spki_der_p256(const pf_upd_key *k, unsigned char out[PF_UPD_SPKI_P256
     return rc;
 }
 
+#ifdef PF_TEST
 int pf_upd_key_spki_der(const pf_upd_key *k, unsigned char out[PF_UPD_SPKI_P256_LEN]) {
     return spki_der_p256(k, out);
 }
+#endif
 
 static int keys_distinct(const pf_upd_key *a, const pf_upd_key *b) {
     unsigned char da[PF_UPD_SPKI_P256_LEN], db[PF_UPD_SPKI_P256_LEN];

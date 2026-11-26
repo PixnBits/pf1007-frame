@@ -286,8 +286,44 @@ image_cpio_forbidden_lines() {
     # mutation-anchor: cpio-forbidden-end
 }
 
+# $1 path to update-pub.pem. Text check only: exactly two
+# "-----BEGIN PUBLIC KEY-----" lines, no PRIVATE text, and no
+# PF1007-UPDATE-KEY-PLACEHOLDER marker (PF_UPD_KEY_PLACEHOLDER).
+image_assert_update_pub_pem() {
+    _up=$1
+    if [ ! -e "$_up" ]; then
+        echo "missing $_up" >&2
+        return 1
+    fi
+    if [ -L "$_up" ] || [ ! -f "$_up" ]; then
+        echo "update-pub.pem is not a regular file: $_up" >&2
+        return 1
+    fi
+    # mutation-anchor: upd-pub-two-blocks
+    _up_blocks=$(grep -F -x -c -- '-----BEGIN PUBLIC KEY-----' "$_up" || true)
+    if [ "$_up_blocks" != 2 ]; then
+        echo "update-pub.pem public key blocks $_up_blocks" >&2
+        return 1
+    fi
+    # mutation-anchor: upd-pub-two-blocks-end
+    # mutation-anchor: upd-pub-no-private
+    if grep -F -q -- PRIVATE "$_up"; then
+        echo "update-pub.pem contains PRIVATE" >&2
+        return 1
+    fi
+    # mutation-anchor: upd-pub-no-private-end
+    # mutation-anchor: upd-pub-no-placeholder
+    if grep -F -q -- PF1007-UPDATE-KEY-PLACEHOLDER "$_up"; then
+        echo "update-pub.pem contains placeholder" >&2
+        return 1
+    fi
+    # mutation-anchor: upd-pub-no-placeholder-end
+    return 0
+}
+
 # Update members: root-only apply, two copies of fw_printenv, the public
 # key set, the eMMC boot script source, and the health-commit script.
+# The public key file must pass image_assert_update_pub_pem.
 # /run/pf-p1 is created at boot and is not a cpio entry.
 image_assert_update_cpio_list() {
     _ul=$1
@@ -327,6 +363,20 @@ image_assert_update_cpio_list() {
         echo "update-pub.pem missing from $_ul" >&2
         return 1
     fi
+    # mutation-anchor: upd-pub-list-call
+    _ul_pub=$(awk '$1 == "file" && $2 == "/usr/share/pf1007/update-pub.pem" { print $3 }' "$_ul")
+    if [ -z "$_ul_pub" ]; then
+        echo "update-pub.pem source missing from $_ul" >&2
+        return 1
+    fi
+    case "$_ul_pub" in
+        /*) _ul_pub_path=$_ul_pub ;;
+        *) _ul_pub_path=$ROOT/$_ul_pub ;;
+    esac
+    if ! image_assert_update_pub_pem "$_ul_pub_path"; then
+        return 1
+    fi
+    # mutation-anchor: upd-pub-list-call-end
     if ! grep -q '^file /usr/share/pfboot/boot-emmc.cmd .* 644 0 0$' "$_ul"; then
         echo "boot-emmc.cmd missing from $_ul" >&2
         return 1

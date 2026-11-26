@@ -10,8 +10,11 @@
 /* Named-curve P-256 SubjectPublicKeyInfo length. */
 #define PF_UPD_SPKI_P256_LEN 91
 
-/* Write the 91-byte named-curve P-256 SubjectPublicKeyInfo. 0 on success. */
+/* Write the 91-byte named-curve P-256 SubjectPublicKeyInfo. 0 on success.
+   Declared only when PF_TEST is set. */
+#ifdef PF_TEST
 int pf_upd_key_spki_der(const pf_upd_key *k, unsigned char out[PF_UPD_SPKI_P256_LEN]);
+#endif
 
 /* 0 and *out set: a usable key, or the placeholder (usable is 0).
    PF_UPD_NOFILE when the path does not exist. PF_UPD_NOKEY for every
