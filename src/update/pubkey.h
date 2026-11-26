@@ -3,9 +3,15 @@
 
 #include "manifest.h"
 
-/* The shipped slot. It is not a PEM key. A file that contains this text
+/* Marker text. A file that contains this text is a placeholder set and
    is refused before any signature check. */
 #define PF_UPD_KEY_PLACEHOLDER "PF1007-UPDATE-KEY-PLACEHOLDER"
+
+/* Named-curve P-256 SubjectPublicKeyInfo length. */
+#define PF_UPD_SPKI_P256_LEN 91
+
+/* Write the 91-byte named-curve P-256 SubjectPublicKeyInfo. 0 on success. */
+int pf_upd_key_spki_der(const pf_upd_key *k, unsigned char out[PF_UPD_SPKI_P256_LEN]);
 
 /* 0 and *out set: a usable key, or the placeholder (usable is 0).
    PF_UPD_NOFILE when the path does not exist. PF_UPD_NOKEY for every
