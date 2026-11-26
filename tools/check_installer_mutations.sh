@@ -357,16 +357,20 @@ pf_emmc_dd_once() {\
         work=$(copy_tree)
         sed -i '/# mutation-anchor: ofd-o-creat$/,/# mutation-anchor: ofd-o-creat-end$/c\
 	// # mutation-anchor: ofd-o-creat\
-	ofd = open(out_path, O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_CREAT, 0644);\
+	ofd = openat(dfd, leaf, oflags | O_CREAT, 0644);\
 	// # mutation-anchor: ofd-o-creat-end' \
             "$work/image/installer/pf-ofd-dd.c"
-        if grep -q 'O_RDWR | O_NOFOLLOW | O_CLOEXEC);' \
+        if grep -F -q 'openat(dfd, leaf, oflags);' \
             "$work/image/installer/pf-ofd-dd.c"; then
-            echo "ofd-o-creat: open without O_CREAT remains" >&2
+            echo "ofd-o-creat: openat without O_CREAT remains" >&2
             exit 1
         fi
         if ! grep -q 'O_CREAT' "$work/image/installer/pf-ofd-dd.c"; then
             echo "ofd-o-creat: O_CREAT was not added" >&2
+            exit 1
+        fi
+        if grep -F -q 'open(out_path' "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-o-creat: path-based of= open was restored" >&2
             exit 1
         fi
         run_one ofd-o-creat "$work" test_ofd_guards.sh
@@ -565,16 +569,20 @@ N
         work=$(copy_tree)
         sed -i '/# mutation-anchor: ofd-follow-parent$/,/# mutation-anchor: ofd-follow-parent-end$/c\
 	// # mutation-anchor: ofd-follow-parent\
+	dfd = AT_FDCWD;\
+	if (strlen(lex) + 1 > sizeof leaf)\
+		goto out;\
+	memcpy(leaf, lex, strlen(lex) + 1);\
 	// # mutation-anchor: ofd-follow-parent-end' \
             "$work/image/installer/pf-ofd-dd.c"
-        if grep -F -q 'path_identity_ok(out_path)' \
+        if grep -F -q 'walk_bind(lex' \
             "$work/image/installer/pf-ofd-dd.c"; then
             echo "ofd-follow-parent: parent walk remains" >&2
             exit 1
         fi
-        if ! grep -F -q 'O_RDWR | O_NOFOLLOW | O_CLOEXEC);' \
+        if ! grep -F -q 'openat(dfd, leaf, oflags);' \
             "$work/image/installer/pf-ofd-dd.c"; then
-            echo "ofd-follow-parent: nofollow open disappeared" >&2
+            echo "ofd-follow-parent: nofollow openat disappeared" >&2
             exit 1
         fi
         run_one ofd-follow-parent "$work" test_ofd_guards.sh
@@ -590,7 +598,7 @@ N
             echo "ofd-no-devino: dev/ino compare remains" >&2
             exit 1
         fi
-        if ! grep -F -q 'path_identity_ok(out_path)' \
+        if ! grep -F -q 'walk_bind(lex' \
             "$work/image/installer/pf-ofd-dd.c"; then
             echo "ofd-no-devino: parent walk disappeared" >&2
             exit 1
@@ -641,11 +649,11 @@ N
 	// # mutation-anchor: ofd-allow-proc\
 	// # mutation-anchor: ofd-allow-proc-end' \
             "$work/image/installer/pf-ofd-dd.c"
-        if grep -F -q '0x9fa0' "$work/image/installer/pf-ofd-dd.c"; then
-            echo "ofd-allow-proc: procfs check remains" >&2
+        if grep -F -q 'fstatfs(ofd, &ofs)' "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-allow-proc: fstatfs allowlist remains" >&2
             exit 1
         fi
-        if ! grep -F -q 'path_identity_ok(out_path)' \
+        if ! grep -F -q 'walk_bind(lex' \
             "$work/image/installer/pf-ofd-dd.c"; then
             echo "ofd-allow-proc: parent walk disappeared" >&2
             exit 1
@@ -687,7 +695,7 @@ N
     "$_ofd" "$@" of="$_once_path" conv=notrunc status=none\
     # mutation-anchor: emmc-path-devino-pass-end' \
             "$work/image/installer/lib/emmc-write.sh"
-        if grep -F -q 'dev="$PF_EMMC_BIND_DEV"' \
+        if grep -F -q 'dev="$_once_dev"' \
             "$work/image/installer/lib/emmc-write.sh"; then
             echo "path-no-devino: dev/ino args remain" >&2
             exit 1
@@ -729,6 +737,170 @@ N
             exit 1
         fi
         run_one boot0-self-pin "$work" emmc/test_boot0_pin.sh
+    fi
+    if pf_mut_wanted ofd-skip-dev; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: ofd-skip-dev$/,/# mutation-anchor: ofd-skip-dev-end$/c\
+	// # mutation-anchor: ofd-skip-dev\
+	// # mutation-anchor: ofd-skip-dev-end' \
+            "$work/image/installer/pf-ofd-dd.c"
+        if grep -F -q 'st.st_dev != exp_dev' \
+            "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-skip-dev: exp_dev compare remains" >&2
+            exit 1
+        fi
+        if ! grep -F -q 'st.st_ino != exp_ino' \
+            "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-skip-dev: exp_ino compare disappeared" >&2
+            exit 1
+        fi
+        run_one ofd-skip-dev "$work" test_ofd_guards.sh
+    fi
+    if pf_mut_wanted ofd-ino-only; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: ofd-ino-only$/,/# mutation-anchor: ofd-ino-only-end$/c\
+	// # mutation-anchor: ofd-ino-only\
+	if (have_dev \&\& !have_ino)\
+		goto out;\
+	// # mutation-anchor: ofd-ino-only-end' \
+            "$work/image/installer/pf-ofd-dd.c"
+        sed -i '/# mutation-anchor: ofd-skip-dev$/,/# mutation-anchor: ofd-devino-end$/c\
+	// # mutation-anchor: ofd-skip-dev\
+	if (have_dev) {\
+		if ((unsigned long long)st.st_dev != exp_dev)\
+			goto out;\
+		if ((unsigned long long)st.st_ino != exp_ino)\
+			goto out;\
+	}\
+	// # mutation-anchor: ofd-skip-dev-end\
+	// # mutation-anchor: ofd-devino-end' \
+            "$work/image/installer/pf-ofd-dd.c"
+        if grep -F -q '!have_dev || !have_ino' \
+            "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-ino-only: both-required check remains" >&2
+            exit 1
+        fi
+        if ! grep -F -q 'have_dev && !have_ino' \
+            "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-ino-only: ino-only skip was not restored" >&2
+            exit 1
+        fi
+        run_one ofd-ino-only "$work" test_ofd_guards.sh
+    fi
+    if pf_mut_wanted ofd-skip-rdev; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: ofd-rdev$/,/# mutation-anchor: ofd-rdev-end$/c\
+	// # mutation-anchor: ofd-rdev\
+	// # mutation-anchor: ofd-rdev-end' \
+            "$work/image/installer/pf-ofd-dd.c"
+        if grep -F -q 'st.st_rdev' "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-skip-rdev: rdev compare remains" >&2
+            exit 1
+        fi
+        if ! grep -F -q 'walk_bind(lex' \
+            "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-skip-rdev: parent walk disappeared" >&2
+            exit 1
+        fi
+        run_one ofd-skip-rdev "$work" test_ofd_guards.sh
+    fi
+    if pf_mut_wanted ofd-no-oexcl; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: ofd-oexcl$/,/# mutation-anchor: ofd-oexcl-end$/c\
+	// # mutation-anchor: ofd-oexcl\
+	// # mutation-anchor: ofd-oexcl-end' \
+            "$work/image/installer/pf-ofd-dd.c"
+        if grep -F -q 'oflags |= O_EXCL' \
+            "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-no-oexcl: O_EXCL remains" >&2
+            exit 1
+        fi
+        if ! grep -F -q 'openat(dfd, leaf, oflags);' \
+            "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-no-oexcl: openat disappeared" >&2
+            exit 1
+        fi
+        run_one ofd-no-oexcl "$work" test_ofd_guards.sh
+    fi
+    if pf_mut_wanted boot0-pin-true; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: boot0-pin-true$/,/# mutation-anchor: boot0-pin-true-end$/c\
+    # mutation-anchor: boot0-pin-true\
+    true\
+    # mutation-anchor: boot0-pin-true-end' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q '[ "$_have" = "$_want" ]' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "boot0-pin-true: hex compare remains" >&2
+            exit 1
+        fi
+        run_one boot0-pin-true "$work" emmc/test_boot0_pin.sh
+    fi
+    if pf_mut_wanted boot0-pin-symlink; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: boot0-pin-symlink$/,/# mutation-anchor: boot0-pin-symlink-end$/c\
+    # mutation-anchor: boot0-pin-symlink\
+    if [ ! -f "$_ext" ]; then\
+        return 1\
+    fi\
+    # mutation-anchor: boot0-pin-symlink-end' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q '[ -L "$_ext" ]' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "boot0-pin-symlink: symlink refuse remains" >&2
+            exit 1
+        fi
+        run_one boot0-pin-symlink "$work" emmc/test_boot0_pin.sh
+    fi
+    if pf_mut_wanted boot0-no-pflib; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: boot0-no-pflib$/,/# mutation-anchor: boot0-no-pflib-end$/c\
+        # mutation-anchor: boot0-no-pflib\
+        if [ -z "${PF_LIB:-}" ]; then\
+            return 0\
+        fi\
+        # mutation-anchor: boot0-no-pflib-end' \
+            "$work/image/installer/lib/emmc-write.sh"
+        _pflib=$(sed -n '/# mutation-anchor: boot0-no-pflib$/,/# mutation-anchor: boot0-no-pflib-end$/p' \
+            "$work/image/installer/lib/emmc-write.sh")
+        case $_pflib in
+            *'return 1'*)
+                echo "boot0-no-pflib: PF_LIB refuse remains" >&2
+                exit 1
+                ;;
+        esac
+        case $_pflib in
+            *'return 0'*) ;;
+            *)
+                echo "boot0-no-pflib: return 0 was not restored" >&2
+                exit 1
+                ;;
+        esac
+        run_one boot0-no-pflib "$work" emmc/test_boot0_pin.sh
+    fi
+    if pf_mut_wanted boot0-payload-pin-symlink; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i 's/if \[ -L "\$_pin" \] || \[ ! -f "\$_pin" \]; then/if [ ! -f "$_pin" ]; then/' \
+            "$work/image/emmc-payload.sh"
+        if grep -F -q '[ -L "$_pin" ]' \
+            "$work/image/emmc-payload.sh"; then
+            echo "boot0-payload-pin-symlink: symlink refuse remains" >&2
+            exit 1
+        fi
+        if ! grep -F -q '[ ! -f "$_pin" ]' \
+            "$work/image/emmc-payload.sh"; then
+            echo "boot0-payload-pin-symlink: regular-file check disappeared" >&2
+            exit 1
+        fi
+        run_one boot0-payload-pin-symlink "$work" emmc/test_boot0_pin.sh
     fi
 }
 
@@ -2212,6 +2384,8 @@ n=$(printf '%s\n' \
     ofd-parse-overflow ofd-parse-empty \
     ofd-follow-parent ofd-no-devino ofd-no-blk-size ofd-allow-proc \
     path-follow-parent path-no-devino boot0-self-pin \
+    ofd-skip-dev ofd-ino-only ofd-skip-rdev ofd-no-oexcl \
+    boot0-pin-true boot0-pin-symlink boot0-no-pflib boot0-payload-pin-symlink \
     frame-no-env preflight-sha preflight-bytes install-preflight-call \
     full-verify-raw-hash full-verify-raw-bytes full-verify-gz-hash \
     full-verify-no-mtime \

@@ -32,7 +32,8 @@ awk '
         if (unset_at == 0 && index(line, "unset") > 0 \
             && index(line, "PF_INSTALLER_TEST") > 0 \
             && index(line, "PF_EMMC_NODE") > 0 \
-            && index(line, "PF_DATA_DISK") > 0) {
+            && index(line, "PF_DATA_DISK") > 0 \
+            && index(line, "PF_BOOT0_PIN") > 0) {
             unset_at = NR
         }
         if (index(line, "unset") > 0 && index(line, "PF_INSTALLER_TEST") > 0 && u_test == 0) {
@@ -43,6 +44,9 @@ awk '
         }
         if (index(line, "unset") > 0 && index(line, "PF_DATA_DISK") > 0 && u_disk == 0) {
             u_disk = NR
+        }
+        if (index(line, "unset") > 0 && index(line, "PF_BOOT0_PIN") > 0 && u_pin == 0) {
+            u_pin = NR
         }
         if (firstboot == 0 && index(line, "pf-firstboot.sh") > 0) {
             firstboot = NR
@@ -56,11 +60,13 @@ awk '
     }
     END {
         if (unset_at == 0) {
-            if (u_test > 0 && u_node > 0 && u_disk > 0) {
+            if (u_test > 0 && u_node > 0 && u_disk > 0 && u_pin > 0) {
                 unset_at = u_test
                 if (u_node > unset_at) unset_at = u_node
                 if (u_disk > unset_at) unset_at = u_disk
-                if (u_test > firstboot || u_node > firstboot || u_disk > firstboot) {
+                if (u_pin > unset_at) unset_at = u_pin
+                if (u_test > firstboot || u_node > firstboot || u_disk > firstboot \
+                    || u_pin > firstboot) {
                     print "unset is split across the firstboot launch"
                     exit 1
                 }
@@ -71,7 +77,7 @@ awk '
             exit 1
         }
         if (unset_at == 0) {
-            print "PF_INSTALLER_TEST PF_EMMC_NODE PF_DATA_DISK are not unset"
+            print "PF_INSTALLER_TEST PF_EMMC_NODE PF_DATA_DISK PF_BOOT0_PIN are not unset"
             exit 1
         }
         if (unset_at < install || unset_at < mounts) {
@@ -108,7 +114,8 @@ awk '
         if (unset_at == 0 && index($0, "unset") > 0 \
             && index($0, "PF_INSTALLER_TEST") > 0 \
             && index($0, "PF_EMMC_NODE") > 0 \
-            && index($0, "PF_DATA_DISK") > 0) {
+            && index($0, "PF_DATA_DISK") > 0 \
+            && index($0, "PF_BOOT0_PIN") > 0) {
             unset_at = NR
         }
         if (unset_at == 0 && (index($0, "PF_INSTALLER_TEST=") > 0 \

@@ -256,11 +256,18 @@ cat > "$T/race-open.c" << 'EOF'
 
 static int swapped;
 
-static int should_swap(const char *path) {
+static int should_swap(const char *path, int flags) {
     const char *race = getenv("PF_RACE_NODE");
+    const char *base;
     if (!race || !path || swapped)
         return 0;
-    return strcmp(path, race) == 0;
+    if ((flags & O_ACCMODE) != O_RDWR || (flags & O_DIRECTORY))
+        return 0;
+    if (strcmp(path, race) == 0)
+        return 1;
+    base = strrchr(race, '/');
+    base = base ? base + 1 : race;
+    return strcmp(path, base) == 0;
 }
 
 static void do_swap(void) {
@@ -282,7 +289,7 @@ static int real_open_fd(int dirfd, const char *path, int flags, mode_t mode) {
     static int (*real_openat)(int, const char *, int, ...) = NULL;
     if (!real_openat)
         real_openat = dlsym(RTLD_NEXT, "openat");
-    if (should_swap(path))
+    if (should_swap(path, flags))
         do_swap();
     if (flags & O_CREAT)
         return real_openat(dirfd, path, flags, mode);
@@ -331,6 +338,10 @@ int openat64(int fd, const char *path, int flags, ...) {
         va_end(ap);
     }
     return real_open_fd(fd, path, flags, mode);
+}
+
+int __openat64_2(int fd, const char *path, int flags) {
+    return real_open_fd(fd, path, flags, 0);
 }
 EOF
 gcc -shared -fPIC -o "$T/race-open.so" "$T/race-open.c" -ldl
@@ -459,11 +470,18 @@ if [ -x "$T/pf-ofd-dd" ]; then
 #!/bin/sh
 set -eu
 path=
+_has_dev=0
+_has_ino=0
 for a in "\$@"; do
     case \$a in
         of=*) path=\${a#of=} ;;
+        dev=*) _has_dev=1 ;;
+        ino=*) _has_ino=1 ;;
     esac
 done
+if [ "\$_has_dev" != 1 ] || [ "\$_has_ino" != 1 ]; then
+    printf 'missing\\n' > "$T/ident.missing"
+fi
 if [ -n "\$path" ] && [ -f "\$path" ] && [ ! -L "\$path" ]; then
     n=0
     if [ -f "$T/swap.count" ]; then
@@ -489,10 +507,12 @@ EOF
     export PF_EMMC_NODE=$T/bind-node
     export PF_EMMC_DEV=$T/bind-node
     export PF_OFD_DD=$T/swap-ofd
-    rm -f "$T/swap.count"
+    rm -f "$T/swap.count" "$T/ident.missing"
     : > "$PF_LOG"
     if pf_emmc_dd_user if="$T/bind-payload" bs=1; then
         note_fail "devino-swap: pf_emmc_dd_user returned 0"
+    elif [ -f "$T/ident.missing" ]; then
+        note_fail "devino-swap: helper invoked without identity"
     elif [ ! -f "$T/bind-node.was.1" ]; then
         note_fail "devino-swap: original inode was not preserved"
     elif ! cmp -s "$T/bind-node.was.1" "$T/bind-node.exp"; then
@@ -508,6 +528,28 @@ EOF
     fi
     export PF_OFD_DD=$T/pf-ofd-dd
 fi
+
+# SHOULD-2: rdev is derived from the identified user-area node only.
+rdev_refuse() {
+    _rr_name=$1
+    _rr_node=$2
+    if ! type pf_emmc_user_rdev >/dev/null 2>&1; then
+        note_fail "$_rr_name: pf_emmc_user_rdev missing"
+        return 0
+    fi
+    if pf_emmc_user_rdev "$_rr_node" >/dev/null 2>"$T/rdev.err"; then
+        note_fail "$_rr_name: accepted $_rr_node"
+        return 0
+    fi
+    printf '%s\n' "ok $_rr_name"
+}
+rdev_refuse "rdev-boot0" "/tmp/mmcblk2boot0"
+rdev_refuse "rdev-boot1" "/tmp/mmcblk2boot1"
+rdev_refuse "rdev-boot" "/tmp/mmcblk2boot"
+rdev_refuse "rdev-rpmb" "/tmp/mmcblk2rpmb"
+rdev_refuse "rdev-not-mmc" "$T/plain"
+printf 'x\n' > "$T/mmcblk2"
+rdev_refuse "rdev-regular-mmcblk" "$T/mmcblk2"
 
 if [ "$bad" -ne 0 ]; then
     printf '%s\n' "test_emmc_path_gate failed" >&2

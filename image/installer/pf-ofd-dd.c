@@ -1,8 +1,9 @@
-/* Write if= to of= through one O_NOFOLLOW fd.
+/* Write if= to of= through one O_NOFOLLOW fd bound to the walked parent.
  * A symlink swapped in at open time is not followed.
  * Parent-directory symlinks are not followed either.
  * dd-shaped args: if= of= bs= seek= count= conv=notrunc status=none
- * Optional dev= and ino= bind the inode the caller already stated.
+ * Caller-supplied dev= and ino= bind the inode the caller already stated.
+ * A block of= also needs rdev=MAJ:MIN and is opened with O_EXCL.
  * No O_CREAT and no O_TRUNC. count is in blocks of bs.
  * Numbers are decimal digits. A repeated key is refused.
  * The write must end at or before the current end of of=.
@@ -19,10 +20,13 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/vfs.h>
 #include <unistd.h>
 
 #define BS_MAX (16u * 1024u * 1024u)
+#define EXT4_MAGIC 0xEF53UL
+#define TMPFS_MAGIC 0x01021994UL
 
 static int parse_u64(const char *s, unsigned long long *out)
 {
@@ -45,6 +49,33 @@ static int parse_u64(const char *s, unsigned long long *out)
 	*out = v;
 	return 0;
 	// # mutation-anchor: ofd-parse-end
+}
+
+static int parse_rdev(const char *s, unsigned long long *out)
+{
+	const char *colon;
+	char majbuf[32];
+	unsigned long long maj, min;
+	size_t n;
+
+	if (s == NULL)
+		return -1;
+	colon = strchr(s, ':');
+	if (colon == NULL || colon == s || colon[1] == '\0')
+		return -1;
+	n = (size_t)(colon - s);
+	if (n >= sizeof majbuf)
+		return -1;
+	memcpy(majbuf, s, n);
+	majbuf[n] = '\0';
+	if (parse_u64(majbuf, &maj) != 0)
+		return -1;
+	if (parse_u64(colon + 1, &min) != 0)
+		return -1;
+	if (maj > 0xffffffffULL || min > 0xffffffffULL)
+		return -1;
+	*out = (unsigned long long)makedev((unsigned int)maj, (unsigned int)min);
+	return 0;
 }
 
 static int claim(int *seen)
@@ -135,6 +166,15 @@ static int is_proc_or_sys(const char *p)
 	return 0;
 }
 
+static int fs_magic_ok(unsigned long magic, int is_blk)
+{
+	if (magic == EXT4_MAGIC)
+		return is_blk ? 0 : 1;
+	if (magic == TMPFS_MAGIC)
+		return 1;
+	return 0;
+}
+
 /* Absolute path with empty, "." and repeated slashes removed.
  * ".." is refused. Symlinks are not followed. */
 static int lexical_abs(const char *in, char *out, size_t outsz)
@@ -219,71 +259,80 @@ static int parent_of(const char *path, char *out, size_t outsz)
 	return 0;
 }
 
-/* Open each ancestor with O_NOFOLLOW. ELOOP means a symlink. */
-static int walk_nofollow(const char *dir)
+/* Open each ancestor with O_NOFOLLOW. Leave the parent dirfd in *dfd_out.
+ * Write the final component into leaf. The parent path must still name
+ * that dirfd after the walk. */
+static int walk_bind(const char *lex, int *dfd_out, char *leaf, size_t leafsz)
 {
-	int dfd;
+	char parent[PATH_MAX];
+	const char *slash;
 	const char *s;
+	int dfd;
+	struct stat pst;
+	struct stat pst_path;
+	size_t leaf_len;
 
-	if (dir == NULL || dir[0] != '/')
+	if (lex == NULL || lex[0] != '/' || dfd_out == NULL || leaf == NULL)
 		return -1;
+	if (is_proc_or_sys(lex))
+		return -1;
+	if (parent_of(lex, parent, sizeof parent) != 0)
+		return -1;
+	if (is_proc_or_sys(parent))
+		return -1;
+	slash = strrchr(lex, '/');
+	if (slash == NULL || slash[1] == '\0')
+		return -1;
+	leaf_len = strlen(slash + 1);
+	if (leaf_len + 1 > leafsz)
+		return -1;
+	memcpy(leaf, slash + 1, leaf_len + 1);
+
 	dfd = open("/", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
 	if (dfd < 0)
 		return -1;
-	s = dir + 1;
-	while (*s != '\0') {
-		char comp[NAME_MAX + 1];
-		const char *e = s;
-		size_t len;
-		int nfd;
+	if (parent[1] != '\0') {
+		s = parent + 1;
+		while (*s != '\0') {
+			char comp[NAME_MAX + 1];
+			const char *e = s;
+			size_t len;
+			int nfd;
 
-		while (*e != '\0' && *e != '/')
-			e++;
-		len = (size_t)(e - s);
-		if (len == 0 || len > NAME_MAX) {
+			while (*e != '\0' && *e != '/')
+				e++;
+			len = (size_t)(e - s);
+			if (len == 0 || len > NAME_MAX) {
+				close(dfd);
+				return -1;
+			}
+			memcpy(comp, s, len);
+			comp[len] = '\0';
+			nfd = openat(dfd, comp,
+				     O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+			if (nfd < 0) {
+				close(dfd);
+				return -1;
+			}
 			close(dfd);
-			return -1;
+			dfd = nfd;
+			s = e;
+			while (*s == '/')
+				s++;
 		}
-		memcpy(comp, s, len);
-		comp[len] = '\0';
-		nfd = openat(dfd, comp, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-		if (nfd < 0) {
-			close(dfd);
-			return -1;
-		}
-		close(dfd);
-		dfd = nfd;
-		s = e;
-		while (*s == '/')
-			s++;
 	}
-	close(dfd);
+	if (fstat(dfd, &pst) != 0 || !S_ISDIR(pst.st_mode)) {
+		close(dfd);
+		return -1;
+	}
+	if (fstatat(AT_FDCWD, parent, &pst_path, AT_SYMLINK_NOFOLLOW) != 0 ||
+	    !S_ISDIR(pst_path.st_mode) ||
+	    pst.st_dev != pst_path.st_dev || pst.st_ino != pst_path.st_ino) {
+		close(dfd);
+		return -1;
+	}
+	*dfd_out = dfd;
 	return 0;
-}
-
-static int path_identity_ok(const char *in)
-{
-	char lex[PATH_MAX];
-	char parent[PATH_MAX];
-	char resolved[PATH_MAX];
-	char *rp;
-
-	if (lexical_abs(in, lex, sizeof lex) != 0)
-		return 0;
-	if (is_proc_or_sys(lex))
-		return 0;
-	if (parent_of(lex, parent, sizeof parent) != 0)
-		return 0;
-	if (is_proc_or_sys(parent))
-		return 0;
-	if (walk_nofollow(parent) != 0)
-		return 0;
-	rp = realpath(parent, resolved);
-	if (rp == NULL || strcmp(resolved, parent) != 0)
-		return 0;
-	if (is_proc_or_sys(resolved))
-		return 0;
-	return 1;
 }
 
 int main(int argc, char **argv)
@@ -307,16 +356,23 @@ int main(int argc, char **argv)
 	int seen_oflag = 0;
 	int seen_dev = 0;
 	int seen_ino = 0;
+	int seen_rdev = 0;
 	int have_dev = 0;
 	int have_ino = 0;
+	int have_rdev = 0;
 	unsigned long long exp_dev = 0;
 	unsigned long long exp_ino = 0;
+	unsigned long long exp_rdev = 0;
 	int i;
 	struct stat st;
 	struct stat lst;
 	struct stat in_st;
+	char lex[PATH_MAX];
+	char leaf[PATH_MAX];
+	int dfd = -1;
 	int ofd = -1;
 	int ifd = -1;
+	int oflags;
 	unsigned char *buf = NULL;
 	unsigned long long off_u;
 	off_t off;
@@ -371,6 +427,12 @@ int main(int argc, char **argv)
 			if (parse_u64(argv[i] + 4, &exp_ino) != 0)
 				goto out;
 			have_ino = 1;
+		} else if (strncmp(argv[i], "rdev=", 5) == 0) {
+			if (claim(&seen_rdev) != 0)
+				goto out;
+			if (parse_rdev(argv[i] + 5, &exp_rdev) != 0)
+				goto out;
+			have_rdev = 1;
 		} else {
 			// # mutation-anchor: ofd-unknown
 			fprintf(stderr, "pf-ofd-dd: bad arg\n");
@@ -380,8 +442,10 @@ int main(int argc, char **argv)
 	}
 	if (in_path == NULL || in_path[0] == '\0' || out_path == NULL || out_path[0] == '\0')
 		goto out;
-	if (have_dev != have_ino)
+	// # mutation-anchor: ofd-ino-only
+	if (!have_dev || !have_ino)
 		goto out;
+	// # mutation-anchor: ofd-ino-only-end
 	if (bs > (unsigned long long)LLONG_MAX)
 		goto out;
 	if (have_seek) {
@@ -395,39 +459,57 @@ int main(int argc, char **argv)
 	}
 	off = (off_t)off_u;
 
+	if (lexical_abs(out_path, lex, sizeof lex) != 0)
+		goto out;
 	// # mutation-anchor: ofd-follow-parent
-	if (!path_identity_ok(out_path))
+	if (walk_bind(lex, &dfd, leaf, sizeof leaf) != 0)
 		goto out;
 	// # mutation-anchor: ofd-follow-parent-end
-	if (lstat(out_path, &lst) != 0)
+	if (fstatat(dfd, leaf, &lst, AT_SYMLINK_NOFOLLOW) != 0)
 		goto out;
 	if (!S_ISREG(lst.st_mode) && !S_ISBLK(lst.st_mode))
 		goto out;
+	oflags = O_RDWR | O_NOFOLLOW | O_CLOEXEC;
+	// # mutation-anchor: ofd-oexcl
+	if (S_ISBLK(lst.st_mode))
+		oflags |= O_EXCL;
+	// # mutation-anchor: ofd-oexcl-end
 	// # mutation-anchor: ofd-o-creat
-	ofd = open(out_path, O_RDWR | O_NOFOLLOW | O_CLOEXEC);
+	ofd = openat(dfd, leaf, oflags);
 	// # mutation-anchor: ofd-o-creat-end
 	if (ofd < 0)
 		goto out;
+	close(dfd);
+	dfd = -1;
 	if (fstat(ofd, &st) != 0)
 		goto out;
 	// # mutation-anchor: ofd-devino
 	if (lst.st_dev != st.st_dev || lst.st_ino != st.st_ino)
 		goto out;
-	if (have_dev) {
-		if ((unsigned long long)st.st_dev != exp_dev)
-			goto out;
-		if ((unsigned long long)st.st_ino != exp_ino)
-			goto out;
-	}
+	// # mutation-anchor: ofd-skip-dev
+	if ((unsigned long long)st.st_dev != exp_dev)
+		goto out;
+	// # mutation-anchor: ofd-skip-dev-end
+	if ((unsigned long long)st.st_ino != exp_ino)
+		goto out;
 	// # mutation-anchor: ofd-devino-end
+	// # mutation-anchor: ofd-rdev
+	if (S_ISBLK(st.st_mode)) {
+		if (!have_rdev)
+			goto out;
+		if ((unsigned long long)st.st_rdev != exp_rdev)
+			goto out;
+	} else if (have_rdev) {
+		goto out;
+	}
+	// # mutation-anchor: ofd-rdev-end
 	// # mutation-anchor: ofd-allow-proc
 	{
 		struct statfs ofs;
 
 		if (fstatfs(ofd, &ofs) != 0)
 			goto out;
-		if ((unsigned long)ofs.f_type == 0x9fa0UL ||
-		    (unsigned long)ofs.f_type == 0x62656572UL)
+		if (!fs_magic_ok((unsigned long)ofs.f_type, S_ISBLK(st.st_mode)))
 			goto out;
 	}
 	// # mutation-anchor: ofd-allow-proc-end
@@ -508,6 +590,8 @@ out:
 	free(buf);
 	if (ifd >= 0)
 		close(ifd);
+	if (dfd >= 0)
+		close(dfd);
 	if (ofd >= 0) {
 		// # mutation-anchor: ofd-close
 		if (close(ofd) != 0)

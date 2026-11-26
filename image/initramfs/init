@@ -3,7 +3,7 @@
 /bin/busybox --install -s /bin
 mount -t devtmpfs dev /dev; mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t debugfs d /sys/kernel/debug
 # Installer seams must not arrive from the environment or the kernel cmdline.
-unset PF_INSTALLER_TEST PF_EMMC_NODE PF_DATA_DISK
+unset PF_INSTALLER_TEST PF_EMMC_NODE PF_DATA_DISK PF_BOOT0_PIN
 # Turn on kernel protections for FIFOs, regular files, symlinks and hardlinks in sticky dirs (missing keys ignored), then log the values.
 for kv in protected_fifos=1 protected_regular=2 protected_symlinks=1 protected_hardlinks=1; do echo "${kv#*=}" > "/proc/sys/fs/${kv%%=*}" 2>/dev/null; done
 echo "pf-init fs.protected fifos=$(cat /proc/sys/fs/protected_fifos 2>/dev/null) regular=$(cat /proc/sys/fs/protected_regular 2>/dev/null) symlinks=$(cat /proc/sys/fs/protected_symlinks 2>/dev/null) hardlinks=$(cat /proc/sys/fs/protected_hardlinks 2>/dev/null)" > /dev/kmsg 2>/dev/null

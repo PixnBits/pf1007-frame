@@ -199,4 +199,73 @@ if grep -F 'pin-boot0.sh' "$ROOT/image/emmc-payload.sh"; then
     emmc_fail "payload mints a pin with pin-boot0.sh"
 fi
 printf '%s\n' "ok payload does not self-pin"
+
+# 64-hex external pin of the wrong digest. Replacing the compare with true
+# would stage.
+emmc_prepare
+printf '%s\n' '0000000000000000000000000000000000000000000000000000000000000000' \
+    > "$T/boot0.external.hex.bad"
+export PF_BOOT0_PIN=$T/boot0.external.hex.bad
+expect_pin_refuse "hex pin mismatch"
+
+# A symlinked external pin is not an anchor.
+emmc_prepare
+ln -s "$T/boot0.external.pin" "$T/boot0.pin.link"
+export PF_BOOT0_PIN=$T/boot0.pin.link
+expect_pin_refuse "symlink pin"
+
+# PF_BOOT0_PIN is a test-only override. Production ignores it even when
+# the pin file matches, and then requires PF_LIB.
+emmc_prepare
+emmc_source
+unset PF_INSTALLER_TEST || true
+export PF_BOOT0_PIN=$T/boot0.external.pin
+unset PF_LIB || true
+if pf_emmc_boot0_external_match "$T/p1/boot0.sha256"; then
+    emmc_fail "production PF_BOOT0_PIN was honored"
+fi
+printf '%s\n' "ok production ignores PF_BOOT0_PIN"
+export PF_INSTALLER_TEST=1
+
+# No PF_LIB and no (or ignored) PF_BOOT0_PIN must fail closed.
+emmc_prepare
+_sha=$(emmc_sha_now)
+emmc_source
+set +e
+(
+    unset PF_BOOT0_PIN || true
+    unset PF_LIB || true
+    pf_emmc_stage
+) >"$T/stage.out" 2>"$T/stage.err"
+_rc=$?
+set -e
+if [ "$_rc" -eq 0 ]; then
+    emmc_fail "no PF_LIB stage returned 0"
+fi
+if [ "$(emmc_sha_now)" != "$_sha" ]; then
+    emmc_fail "no PF_LIB wrote the user image"
+fi
+if [ -f "$T/p1/install/boot0.bin" ] || [ -f "$T/p1/install/boot0.sha256" ]; then
+    emmc_fail "no PF_LIB staged boot0"
+fi
+if ! grep -q 'E-20' "$PF_LOG" "$T/stage.err" "$T/stage.out"; then
+    emmc_fail "no PF_LIB missing E-20"
+fi
+printf '%s\n' "ok no PF_LIB"
+
+# Payload must refuse a symlinked pin even when the target bytes match.
+make_payload
+"$ROOT/image/pin-boot0.sh" "$payload_src/u-boot-emmc.bin" "$T/payload.good.pin"
+ln -s "$T/payload.good.pin" "$T/payload.pin.link"
+PF_BOOT0_PIN=$T/payload.pin.link
+export PF_BOOT0_PIN
+_prc=$(run_payload)
+if [ "$_prc" -eq 0 ] || grep -q 'emmc-payload: staged' "$T/pay.out" "$T/pay.err"; then
+    emmc_fail "payload staged a symlinked pin"
+fi
+if [ -f "$payload_dest/boot0.sha256" ]; then
+    emmc_fail "payload left a pin after a symlink pin"
+fi
+printf '%s\n' "ok payload symlink pin"
+
 echo "test_boot0_pin ok"

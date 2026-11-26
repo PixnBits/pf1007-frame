@@ -173,6 +173,43 @@ elif grep -F -q "trap 'sync; reboot -f' TERM" "$OUT/initramfs/init"; then
 fi
 sh -n "$OUT/initramfs/init"
 
+# Production pin, packed at /usr/lib/pf1007/boot0.sha256. Generated from
+# the just-built u-boot-emmc.bin. Fail closed if that binary is missing.
+image_ship_boot0_pin() {
+    _ship_bin=$1
+    _ship_pin=$2
+    if [ -L "$_ship_bin" ] || [ ! -f "$_ship_bin" ]; then
+        echo "boot0 pin: missing u-boot-emmc.bin" >&2
+        return 1
+    fi
+    if ! "$ROOT/image/pin-boot0.sh" "$_ship_bin" "$_ship_pin"; then
+        echo "boot0 pin: pin-boot0.sh failed" >&2
+        return 1
+    fi
+    if [ -L "$_ship_pin" ] || [ ! -f "$_ship_pin" ]; then
+        echo "boot0 pin: pin missing after pin-boot0.sh" >&2
+        return 1
+    fi
+    _ship_sz=$(stat -c %s "$_ship_pin") || return 1
+    if [ "$_ship_sz" -ne 32 ]; then
+        echo "boot0 pin: pin is not 32 bytes" >&2
+        return 1
+    fi
+    return 0
+}
+if [ "${BIN_REL#/}" != "$BIN_REL" ]; then
+    _host_image=$BIN_REL
+else
+    _host_image=$ROOT/$BIN_REL
+fi
+_boot0_bin=$OUT/u-boot-emmc.bin
+if [ -L "$_boot0_bin" ] || [ ! -f "$_boot0_bin" ]; then
+    _boot0_bin=$_host_image/u-boot-emmc.bin
+fi
+if ! image_ship_boot0_pin "$_boot0_bin" "$_host_image/boot0.sha256"; then
+    exit 1
+fi
+
 list_work=$(mktemp)
 sed -e "s|@IMAGE@/initramfs/|${GEN_REL}/initramfs/|g" \
     -e "s|@IMAGE@|${BIN_REL}|g" \
