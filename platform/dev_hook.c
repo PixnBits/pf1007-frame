@@ -1006,7 +1006,7 @@ static int cmd_update_state(const char *rest, char *reply, size_t cap) {
     return 0;
 }
 
-static int cmd_update_reboot(const char *rest, char *reply, size_t cap) {
+static int cmd_upd_restart_fail(const char *rest, char *reply, size_t cap) {
     while (*rest == ' ' || *rest == '\t') rest++;
     if (strcmp(rest, "on") == 0) g_reboot_block = 1;
     else if (strcmp(rest, "off") == 0) g_reboot_block = 0;
@@ -1100,7 +1100,7 @@ int pf_dev_hook_exec(const char *line, char *reply, size_t cap) {
         return cmd_update_state(line + 12, reply, cap);
     if (strncmp(line, "update-reboot-fail", 18) == 0 &&
         (line[18] == 0 || line[18] == ' ' || line[18] == '\t'))
-        return cmd_update_reboot(line + 18, reply, cap);
+        return cmd_upd_restart_fail(line + 18, reply, cap);
     snprintf(reply, cap, "err");
     return -1;
 }
