@@ -315,10 +315,13 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/installer/test_ofd_sync.sh
 	./tests/installer/test_ofd_guards.sh
 	./tests/installer/test_init_unset_env.sh
+	./tests/installer/test_init_firmware_gate.sh
 	./tests/emmc/test_install_layout.sh
 	./tests/emmc/test_install_resume.sh
 	./tests/emmc/test_install_errors.sh
 	./tests/emmc/test_standalone_medium.sh
+	./tests/emmc/test_firmware_load.sh
+	./tests/emmc/test_standalone_seed.sh
 	./tests/emmc/test_no_never_list.sh
 	./tests/emmc/test_dts.sh
 	./tests/emmc/test_payload_dtb.sh

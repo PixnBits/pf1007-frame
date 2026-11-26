@@ -6,7 +6,7 @@ ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
 . "$ROOT/tests/installer/lib.sh"
 installer_build
 UI=$ROOT/out/bin/pf1007-installer
-NOTE=${PF_CHECK_TIMING:-/home/pixnbits/projects/lgb-reviews/pre64/r3/timing.txt}
+NOTE=${PF_CHECK_TIMING:-${TMPDIR:-/tmp}/pf-check-timing.txt}
 mkdir -p "$(dirname "$NOTE")"
 
 fail() {

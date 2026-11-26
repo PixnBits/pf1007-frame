@@ -53,6 +53,10 @@ copy_tree() {
     cp "$ROOT/image/boot/boot-emmc.cmd" "$work/image/boot/boot-emmc.cmd"
     cp -a "$ROOT/tests/emmc" "$work/tests/emmc"
     cp "$ROOT/image/initramfs/init" "$work/image/initramfs/init"
+    cp "$ROOT/image/initramfs/pf-firmware-load.sh" \
+        "$work/image/initramfs/pf-firmware-load.sh"
+    cp "$ROOT/image/initramfs/pf-boot-medium.sh" \
+        "$work/image/initramfs/pf-boot-medium.sh"
     cp "$ROOT/image/initramfs/gen.sh" "$work/image/initramfs/gen.sh"
     cp "$ROOT/image/initramfs/pack.sh" "$work/image/initramfs/pack.sh"
     cp "$ROOT/image/initramfs/list.txt.in" "$work/image/initramfs/list.txt.in"
@@ -904,10 +908,95 @@ N
     fi
 }
 
+run_fw_load_mutants() {
+    fw_mut_ran=0
+    if pf_mut_wanted fw-load-mount-flags; then
+        fw_mut_ran=$((fw_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: fw-load-mount-flags$/,/# mutation-anchor: fw-load-mount-flags-end$/s/-o ro,nosuid,nodev,noexec,noatime //' \
+            "$work/image/initramfs/pf-firmware-load.sh"
+        run_one fw-load-mount-flags "$work" emmc/test_firmware_load.sh
+    fi
+    if pf_mut_wanted fw-load-mount-p2; then
+        fw_mut_ran=$((fw_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: fw-load-mount-p2$/,/# mutation-anchor: fw-load-mount-p2-end$/s/\${_disk}p1/${_disk}p2/' \
+            "$work/image/initramfs/pf-firmware-load.sh"
+        run_one fw-load-mount-p2 "$work" emmc/test_firmware_load.sh
+    fi
+    if pf_mut_wanted fw-load-disk-name; then
+        fw_mut_ran=$((fw_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: fw-load-disk-name$/,/# mutation-anchor: fw-load-disk-name-end$/c\
+    :' \
+            "$work/image/initramfs/pf-firmware-load.sh"
+        run_one fw-load-disk-name "$work" emmc/test_firmware_load.sh
+    fi
+    if pf_mut_wanted fw-load-umount; then
+        fw_mut_ran=$((fw_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: fw-load-umount$/,/# mutation-anchor: fw-load-umount-end$/c\
+    :' \
+            "$work/image/initramfs/pf-firmware-load.sh"
+        run_one fw-load-umount "$work" emmc/test_firmware_load.sh
+    fi
+    if pf_mut_wanted fw-load-error-return; then
+        fw_mut_ran=$((fw_mut_ran + 1))
+        work=$(copy_tree)
+        # Bare return, not return 1. dash set -e treats return 1 like exit,
+        # including inside an || list, so that edit would not keep going.
+        sed -i '/# mutation-anchor: fw-load-error-return$/,/# mutation-anchor: fw-load-error-return-end$/c\
+    return' \
+            "$work/image/initramfs/pf-firmware-load.sh"
+        run_one fw-load-error-return "$work" emmc/test_firmware_load.sh
+    fi
+    if pf_mut_wanted fw-load-init-or-true; then
+        fw_mut_ran=$((fw_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: firmware-load-gate$/,/# mutation-anchor: firmware-load-gate-end$/s/pf-firmware-load.sh; then/pf-firmware-load.sh || true; then/' \
+            "$work/image/initramfs/init"
+        run_one fw-load-init-or-true "$work" installer/test_init_firmware_gate.sh
+    fi
+    if pf_mut_wanted fw-load-seam-unset; then
+        fw_mut_ran=$((fw_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: fw-load-seam-unset$/,/# mutation-anchor: fw-load-seam-unset-end$/c\
+:' \
+            "$work/image/initramfs/init"
+        run_one fw-load-seam-unset "$work" installer/test_init_firmware_gate.sh
+    fi
+    if pf_mut_wanted fw-load-tmpdir-unset; then
+        fw_mut_ran=$((fw_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: fw-load-seam-unset$/,/# mutation-anchor: fw-load-seam-unset-end$/s/ TMPDIR//' \
+            "$work/image/initramfs/init"
+        run_one fw-load-tmpdir-unset "$work" installer/test_init_firmware_gate.sh
+    fi
+}
+
+# Selectable in isolation via PF_MUTATION_ONLY. The full suite still runs
+# this mutant from the main body below; do not call this in the full path.
+run_check_ram_seam_test_only() {
+    ram_mut_ran=0
+    if pf_mut_wanted check-ram-seam-test-only; then
+        ram_mut_ran=$((ram_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: check-ram-seam-test-only$/,/# mutation-anchor: check-ram-seam-test-only-end$/c\
+    if [ -n "${PF_MOUNTS_FILE:-}" ] \&\& [ -r "$PF_MOUNTS_FILE" ]; then\
+        printf "%s\\n" "$PF_MOUNTS_FILE"\
+        return 0\
+    fi' \
+            "$work/image/installer/lib/check.sh"
+        run_one check-ram-seam-test-only "$work" test_check_work_ram.sh
+    fi
+}
+
 if [ -n "${PF_MUTATION_ONLY:-}" ]; then
     printf '%s\n' 'mutation | failing test name(s) | result'
     run_emmc_mutants
-    printf 'installer mutations: %s\n' "$emmc_mut_ran"
+    run_fw_load_mutants
+    run_check_ram_seam_test_only
+    printf 'installer mutations: %s\n' "$((emmc_mut_ran + fw_mut_ran + ram_mut_ran))"
     exit "$survived"
 fi
 
@@ -2325,6 +2414,7 @@ sed -i '/# mutation-anchor: check-skip-fstype-word$/,/# mutation-anchor: check-s
 run_one check-skip-fstype-word "$work" test_check_work_ram.sh
 
 run_emmc_mutants
+run_fw_load_mutants
 
 n=$(printf '%s\n' \
     test-refuse-block real-compatible emmc-ro-gate layout-preconditions \
@@ -2409,6 +2499,9 @@ n=$(printf '%s\n' \
     check-ram-later-wins check-ram-octal check-ram-canon \
     check-ram-seam-test-only check-ram-fail-closed check-ram-any-fstype \
     check-skip-work-not-ram check-skip-no-preflight check-skip-no-work \
-    check-skip-no-setsid check-skip-fstype-word | wc -l | tr -d ' ')
+    check-skip-no-setsid check-skip-fstype-word \
+    fw-load-mount-flags fw-load-mount-p2 fw-load-disk-name \
+    fw-load-umount fw-load-error-return fw-load-init-or-true \
+    fw-load-seam-unset fw-load-tmpdir-unset | wc -l | tr -d ' ')
 printf 'installer mutations: %s\n' "$n"
 exit "$survived"
