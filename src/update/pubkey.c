@@ -524,7 +524,6 @@ static int key_from_b64(const char *s, size_t n, pf_upd_key **out) {
 /* DER SubjectPublicKeyInfo of a P-256 key: fixed 26 byte header, then the
    65 byte uncompressed point. Built from the point so the frame's Mbed TLS
    needs no PK writer or PEM writer. */
-#define PF_UPD_SPKI_P256_LEN 91
 static int spki_der_p256(const pf_upd_key *k, unsigned char out[PF_UPD_SPKI_P256_LEN]) {
     static const unsigned char hdr[26] = {
         0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01,
@@ -549,6 +548,10 @@ static int spki_der_p256(const pf_upd_key *k, unsigned char out[PF_UPD_SPKI_P256
     mbedtls_ecp_point_free(&q);
     mbedtls_ecp_group_free(&grp);
     return rc;
+}
+
+int pf_upd_key_spki_der(const pf_upd_key *k, unsigned char out[PF_UPD_SPKI_P256_LEN]) {
+    return spki_der_p256(k, out);
 }
 
 static int keys_distinct(const pf_upd_key *a, const pf_upd_key *b) {

@@ -287,7 +287,7 @@ image_cpio_forbidden_lines() {
 }
 
 # Update members: root-only apply, two copies of fw_printenv, the public
-# placeholder, the eMMC boot script source, and the health-commit script.
+# key set, the eMMC boot script source, and the health-commit script.
 # /run/pf-p1 is created at boot and is not a cpio entry.
 image_assert_update_cpio_list() {
     _ul=$1

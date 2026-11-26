@@ -36,7 +36,7 @@ Non-goals, including for #64:
 - No vendor firmware bytes, no signing keys, and no eFuse or SID operation.
   [SIGNING.md](SIGNING.md) records that no release private key is created
   by this repository, by CI, or on a frame. The shipped
-  `update-pub.pem` is a placeholder. Signing covers the update manifest,
+  `update-pub.pem` holds the pinned public key set. Signing covers the update manifest,
   not a physical SD boot.
 - Restore-to-stock from the backup is a later issue.
 - The signed raw-FIT layout (a later reinstall from the recovery card) is

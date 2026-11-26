@@ -488,7 +488,7 @@ static void test_manifests(void) {
     CHECK(rc == PF_UPD_NOKEY && out.build == 0 && out.board[0] == 0);
     pf_upd_key_free(ph);
     ph = NULL;
-    CHECK(pf_upd_key_load("image/update/update-pub.pem", &ph) == PF_UPD_OK);
+    CHECK(pf_upd_key_load("tests/update/fixtures/update-pub-placeholder.pem", &ph) == PF_UPD_OK);
     CHECK(pf_upd_key_placeholder(ph) == 1 && pf_upd_key_usable(ph) == 0);
     memset(&out, 0x5a, sizeof out);
     rc = pf_upd_manifest_check(ph, text, n, sig, sig_len, 'b', &dec, &out);
@@ -1759,9 +1759,46 @@ static void test_nonreg_open(void) {
     }
 }
 
+static int sha256_hex91(const unsigned char der[PF_UPD_SPKI_P256_LEN], char out[65]) {
+    unsigned char h[32];
+    size_t i;
+    if (mbedtls_sha256(der, PF_UPD_SPKI_P256_LEN, h, 0) != 0) return -1;
+    for (i = 0; i < 32; i++) {
+        static const char *hex = "0123456789abcdef";
+        out[2 * i] = hex[h[i] >> 4];
+        out[2 * i + 1] = hex[h[i] & 0xf];
+    }
+    out[64] = 0;
+    return 0;
+}
+
+/* The shipped image file is an ordered two-key set: primary, then backup. */
+static void test_shipped_update_keys(void) {
+    pf_upd_keyset *ks = NULL;
+    unsigned char der[PF_UPD_SPKI_P256_LEN];
+    char hex[65];
+
+    CHECK(pf_upd_keyset_load("image/update/update-pub.pem", &ks) == PF_UPD_OK);
+    CHECK(ks != NULL);
+    CHECK(pf_upd_keyset_count(ks) == 2);
+    CHECK(pf_upd_keyset_usable(ks) == 1);
+    CHECK(pf_upd_keyset_placeholder(ks) == 0);
+    CHECK(pf_upd_keyset_primary(ks) != NULL);
+    CHECK(pf_upd_keyset_backup(ks) != NULL);
+    CHECK(pf_upd_keyset_primary(ks) != pf_upd_keyset_backup(ks));
+    CHECK(pf_upd_key_spki_der(pf_upd_keyset_primary(ks), der) == 0);
+    CHECK(sha256_hex91(der, hex) == 0);
+    CHECK(strcmp(hex, "b4b6ee5019b26143eb9fdda6af86a1267338a696d67903faa8ead8cc4fa5395e") == 0);
+    CHECK(pf_upd_key_spki_der(pf_upd_keyset_backup(ks), der) == 0);
+    CHECK(sha256_hex91(der, hex) == 0);
+    CHECK(strcmp(hex, "79524d9d4be2f636f9c82448a5005144b4c3fe4bd9e6cd96cad01eee19a66aa0") == 0);
+    pf_upd_keyset_free(ks);
+}
+
 void test_update(int *n, int *fail) {
     g_n = n;
     g_fail = fail;
+    test_shipped_update_keys();
     test_manifests();
     test_sched();
     test_state();
