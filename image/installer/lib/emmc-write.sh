@@ -211,8 +211,10 @@ pf_emmc_dd_once() {
     _once_ino=$3
     shift 3
     _ofd=$(pf_emmc_ofd_bin) || return 1
+    # mutation-anchor: emmc-dd-once-ident
     # Use the identity the gate already validated. Do not re-stat the path:
     # a swapped parent would bind the wrong inode.
+    # mutation-anchor: emmc-dd-once-ident-end
     case $_once_dev in
         ''|*[!0-9]*) return 1 ;;
     esac

@@ -529,6 +529,94 @@ EOF
     export PF_OFD_DD=$T/pf-ofd-dd
 fi
 
+# The gate's dev/ino must be what dd_once passes. Swap the node on the
+# first emmc ioerr, which runs after the gate and before dd_once, and
+# return 1 so that call still uses the first identity. A later emmc
+# ioerr returns 0: the retry would re-run the gate on the new file and
+# write it, which is not this interval.
+if [ ! -x "${PF_OFD_DD:-}" ] || [ "$PF_OFD_DD" != "$T/pf-ofd-dd" ]; then
+    note_fail "restat-dd-once: pf-ofd-dd missing from the temp dir"
+else
+    printf 'PAYLOAD\n' > "$T/restat-payload"
+    printf 'ORIGINAL-NODE\n' > "$T/restat-node"
+    printf 'SWAPPED-NODE\n' > "$T/restat-swapexp"
+    _need=$(stat -c %s "$T/restat-payload")
+    _have=$(stat -c %s "$T/restat-node")
+    if [ "$_have" -lt "$_need" ]; then
+        dd if=/dev/zero bs=1 count=$((_need - _have)) status=none >> "$T/restat-node"
+    fi
+    _have=$(stat -c %s "$T/restat-swapexp")
+    if [ "$_have" -lt "$_need" ]; then
+        dd if=/dev/zero bs=1 count=$((_need - _have)) status=none >> "$T/restat-swapexp"
+    fi
+    cp "$T/restat-node" "$T/restat-node.exp"
+    _orig_dev=$(stat -c %d "$T/restat-node")
+    _orig_ino=$(stat -c %i "$T/restat-node")
+    export PF_INSTALLER_TEST=1
+    export PF_EMMC_NODE=$T/restat-node
+    export PF_EMMC_DEV=$T/restat-node
+    export PF_OFD_DD=$T/pf-ofd-dd
+    unset PF_FAULT || true
+    printf '0\n' > "$T/restat.faults"
+    pf_fault() {
+        _fs=$1
+        _fk=$2
+        if [ "$_fs" = emmc ] && [ "$_fk" = ioerr ]; then
+            _rf_n=$(cat "$T/restat.faults")
+            _rf_n=$((_rf_n + 1))
+            printf '%s\n' "$_rf_n" > "$T/restat.faults"
+            if [ "$_rf_n" -eq 1 ]; then
+                mv "$T/restat-node" "$T/restat-node.orig"
+                cp "$T/restat-swapexp" "$T/restat-node"
+                return 1
+            fi
+            return 0
+        fi
+        case "${PF_FAULT:-}" in
+            "$_fs:$_fk") return 0 ;;
+            *) return 1 ;;
+        esac
+    }
+    : > "$PF_LOG"
+    # timeout(1) cannot exec a shell function. ulimit -f is the write
+    # backstop, same idea as the ofd cases that can be made to write.
+    (
+        trap '' XFSZ
+        ulimit -c 0
+        ulimit -f 256
+        pf_emmc_dd_user if="$T/restat-payload" bs=1
+    ) && _rs_rc=0 || _rs_rc=$?
+    pf_fault() {
+        _fs=$1
+        _fk=$2
+        case "${PF_FAULT:-}" in
+            "$_fs:$_fk") return 0 ;;
+            *) return 1 ;;
+        esac
+    }
+    _rf_seen=$(cat "$T/restat.faults")
+    if [ "$_rs_rc" -eq 0 ]; then
+        note_fail "restat-dd-once: pf_emmc_dd_user returned 0"
+    elif [ "$_rf_seen" != 2 ]; then
+        note_fail "restat-dd-once: expected 2 emmc ioerr faults, got $_rf_seen"
+    elif [ ! -f "$T/restat-node.orig" ]; then
+        note_fail "restat-dd-once: original inode was not preserved"
+    elif [ "$(stat -c %d "$T/restat-node.orig")" != "$_orig_dev" ] || \
+        [ "$(stat -c %i "$T/restat-node.orig")" != "$_orig_ino" ]; then
+        note_fail "restat-dd-once: original inode identity changed"
+    elif ! cmp -s "$T/restat-node.orig" "$T/restat-node.exp"; then
+        note_fail "restat-dd-once: original inode changed"
+    elif [ ! -f "$T/restat-node" ] || [ -L "$T/restat-node" ]; then
+        note_fail "restat-dd-once: swapped-in node is not a regular file"
+    elif [ "$(stat -c %i "$T/restat-node")" = "$_orig_ino" ]; then
+        note_fail "restat-dd-once: swap did not replace the inode"
+    elif ! cmp -s "$T/restat-node" "$T/restat-swapexp"; then
+        note_fail "restat-dd-once: swapped-in node changed"
+    else
+        printf '%s\n' "ok restat-dd-once"
+    fi
+fi
+
 # SHOULD-2: rdev is derived from the identified user-area node only.
 rdev_refuse() {
     _rr_name=$1

@@ -308,8 +308,10 @@ static int walk_bind(const char *lex, int *dfd_out, char *leaf, size_t leafsz)
 			}
 			memcpy(comp, s, len);
 			comp[len] = '\0';
+			// # mutation-anchor: ofd-walk-nofollow
 			nfd = openat(dfd, comp,
 				     O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+			// # mutation-anchor: ofd-walk-nofollow-end
 			if (nfd < 0) {
 				close(dfd);
 				return -1;

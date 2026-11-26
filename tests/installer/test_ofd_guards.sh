@@ -651,6 +651,23 @@ if ! cmp -s "$T/base/sub.real/node" "$T/elsewhere/node.keep" 2>/dev/null; then
     fi
 fi
 
+# Middle component is a symlink. The final parent component is a real
+# directory, so fstatat(AT_FDCWD, parent, AT_SYMLINK_NOFOLLOW) still sees
+# that directory. Only O_NOFOLLOW on the walk's component openat refuses
+# this. Following it writes the real node.
+mkdir -p "$T/mid-real/sub"
+fill "$T/mid-real/sub/node" A 64
+ln -s "$T/mid-real" "$T/mid-link"
+if [ ! -L "$T/mid-link" ] || [ -L "$T/mid-link/sub" ] || \
+    [ ! -d "$T/mid-link/sub" ] || [ ! -f "$T/mid-real/sub/node" ]; then
+    note_fail "walk-nofollow setup: need a symlinked middle directory"
+else
+    expect_keep "walk-nofollow" "$T/mid-real/sub/node" \
+        sh -c 'trap "" XFSZ; ulimit -c 0; ulimit -f 256; exec timeout 3 "$@"' sh \
+        "$BIN" if="$T/in16" of="$T/mid-link/sub/node" bs=512 \
+        conv=notrunc status=none
+fi
+
 # p → /proc/self. Refusal must not open the proc file.
 mkdir -p "$T/pbase"
 ln -s /proc/self "$T/pbase/p"
