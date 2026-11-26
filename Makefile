@@ -47,7 +47,7 @@ FONT_SRCS := $(wildcard ui/fonts/*.c)
 UI_SRCS := ui/fonts.c ui/layout_gen.c ui/icons_gen.c ui/theme.c ui/render.c ui/kit.c \
 	ui/kbd.c ui/screen_names.c ui/shot.c ui/type.c ui/room_chip.c ui/specbits.c ui/zone.c \
 	ui/sun.c ui/tz_places.c
-APP_SRCS := ui/app.c ui/interval_steps.c ui/clock_fmt.c backend/backend_fake.c backend/share_secret.c \
+APP_SRCS := ui/app.c ui/update_ui.c ui/interval_steps.c ui/clock_fmt.c backend/backend_fake.c backend/share_secret.c \
 	backend/share_link.c backend/source_flow.c backend/store.c backend/source_photos.c backend/status.c \
 	config/config.c backend/wifi_saved.c \
 	backend/wifi_sched.c platform/boot.c platform/light.c platform/accel.c \
@@ -83,7 +83,8 @@ TEST_SRCS := tests/test_main.c tests/test_task2.c tests/test_task3.c tests/test_
 	platform/trace.c platform/rotate270.c ui/interval_steps.c ui/clock_fmt.c $(NET_SRCS) \
 	tests/tmp_sweep.c tests/fake_wpa.c tests/test_fake_wpa.c \
 	tests/flow_parse.c tests/test_flow_parse.c tests/test_dev_hook.c \
-	tests/test_single.c tests/test_accel.c tests/test_source_photos.c
+	tests/test_single.c tests/test_accel.c tests/test_source_photos.c \
+	tests/test_update_ui.c ui/update_ui.c
 SCREEN_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/pngwrite.c \
 	platform/headless.c platform/backlight.c platform/fb_present.c tests/test_present.c \
 	tests/test_remove_ui.c \
@@ -215,6 +216,7 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/update/test_boot_emmc.sh
 	./tests/update/test_static_no_blockwrite.sh
 	./tests/update/test_sign_sh.sh
+	./tests/update/test_pf_version.sh
 	./tests/update/test_sign_pkcs11.sh
 	./tests/update/test_apply_prod_flags.sh
 	DESIGN_DIR="$(DESIGN_DIR)" ./out/bin/pf1007-screens --match

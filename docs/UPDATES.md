@@ -2,7 +2,7 @@
 
 An eMMC frame downloads a signed text manifest and three boot files, keeps them under `/data/update/staged/`, and installs them on a later boot into the inactive slot of the boot partition. The SD card is not an update target. `boot.scr` and U-Boot are not in an update. A recovery card is the way to change those.
 
-The running build is `PF_BUILD_NUM` in `/etc/pf1007-build`. `0` is unnumbered. An unnumbered build never installs an update (`UNNUMBERED`).
+The running build is `PF_VERSION` and `PF_BUILD_NUM` in `/etc/pf1007-build`. `PF_VERSION` for this release is `1.0.0`. `PF_BUILD_NUM` `0` is unnumbered. An unnumbered build never installs an update (`UNNUMBERED`). The UI reads the running pair with `pf_update_running`. While an update is `READY`, `st.version` and `st.build` are the offer, not the running build.
 
 ## Assets and manifest
 
@@ -36,7 +36,7 @@ Update fetches use the GET allowlist in `docs/NETWORK.md`: `github.com`, `releas
 
 ## Schedule
 
-No network action runs unless update checks are on, the clock is trusted, the link is up, photo sync is idle, and the UI is idle. A "check now" request bypasses only the timer. The first check is 10 minutes plus up to 10 minutes of jitter after the clock becomes trusted, then every 24 hours plus up to 60 minutes. Failures wait 15 minutes, 1 hour, 6 hours, then a day.
+No automatic network action runs unless update checks are on, the clock is trusted, the link is up, photo sync is idle, and the UI is idle. A "check now" request bypasses the timer and also runs when checks are off. That manual check still waits for a trusted clock, a link, an idle sync, and an idle UI. It offers a staged update and does not install it. With checks off and no manual check, a staged update is still published as ready and a rollback notice is still published. `DISABLED` keeps the previous `last_check`. The first check is 10 minutes plus up to 10 minutes of jitter after the clock becomes trusted, then every 24 hours plus up to 60 minutes. Failures wait 15 minutes, 1 hour, 6 hours, then a day.
 
 Automatic install runs only when a verified bundle is ready, tap-only install is off, the UI is idle, at least 10 minutes have passed since the last touch, and local time is inside a 2 hour window that starts at 02:00 plus 0 to 59 minutes of per-day jitter. A more recent touch offers install and does not start it. Outside that window the UI can offer install. A tap installs when the UI is idle and does not wait for the 10 minutes or the window. The frame has no timezone. The window uses the zone token stored for the UI in `time.txt` (`zone=`), converted with the same rules as the clock screen. A missing token is America/Phoenix, the product default, the same default the UI uses. A non-empty token that the zone table does not know is UTC-labelled. Settings keys are `update_check` (default on) and `update_tap_install` (default off). The settings screens are not in this tree.
 

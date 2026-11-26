@@ -1,0 +1,49 @@
+# Install tap, the 60 s refusal, the rollback notice, and quiet hours.
+set state READY
+set offer 1.1.0
+set run 1.0.0
+set build 1
+set link 1
+set clock 1
+set check_on 1
+set tap_only 0
+set player 1
+set quiet 0
+tap install
+expect screen 32i-update-installing
+expect sound restart
+expect called request 0
+expect delay 1140
+tick 1139
+expect called request 0
+tick 1
+expect called request 1
+tick 59999
+expect screen 32i-update-installing
+tick 1
+expect screen 32x-update-restart-failed
+expect sound failure
+expect called request 1
+tap try
+expect screen 32i-update-installing
+expect sound restart
+expect called request 1
+tick 1140
+expect called request 2
+
+set quiet 1
+set player 1
+set state READY
+tap install
+expect sound none
+expect delay 0
+expect called request 3
+
+set state ROLLED_BACK
+set opening 1
+set phase browse
+tap back
+expect called clear 0
+expect screen 32b-update-rolled-back
+tap ok
+expect called clear 1

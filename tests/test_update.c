@@ -613,11 +613,36 @@ static void test_sched(void) {
     in.ui_idle = 0;
     pf_upd_sched(&in, &out);
     CHECK(out.action == PF_UPD_WAIT);
+    /* check_now stays set from sched_ready. Off still offers a staged update. */
     sched_ready(&in);
     in.settings.check_on = 0;
     in.state.staged_ready = 1;
     in.local_hour = 2;
     in.local_min = 30;
+    pf_upd_sched(&in, &out);
+    CHECK(out.action == PF_UPD_OFFER_ONLY);
+
+    /* Off with no manual check does not install or offer on its own. */
+    sched_ready(&in);
+    in.settings.check_on = 0;
+    in.check_now = 0;
+    in.state.staged_ready = 1;
+    in.local_hour = 2;
+    in.local_min = 30;
+    pf_upd_sched(&in, &out);
+    CHECK(out.action == PF_UPD_WAIT);
+
+    sched_ready(&in);
+    in.settings.check_on = 0;
+    in.check_now = 1;
+    in.state.staged_ready = 0;
+    pf_upd_sched(&in, &out);
+    CHECK(out.action == PF_UPD_CHECK);
+
+    sched_ready(&in);
+    in.settings.check_on = 0;
+    in.check_now = 1;
+    in.link_up = 0;
     pf_upd_sched(&in, &out);
     CHECK(out.action == PF_UPD_WAIT);
 
@@ -997,6 +1022,31 @@ static void test_state(void) {
         kept = poison;
         CHECK(pf_upd_state_load(&bad, &kept) == -1);
         CHECK(memcmp(&kept, &poison, sizeof kept) == 0);
+    }
+
+    {
+        char ver[40];
+        uint32_t b = 99;
+        CHECK(pf_upd_build_file_read("/no/such/pf1007-build", ver, sizeof ver, &b) == 0);
+        CHECK(ver[0] == 0 && b == 0);
+        CHECK(write_file(buildp, "PF_VERSION=1.0.0\nPF_BUILD_NUM=1\n",
+                         strlen("PF_VERSION=1.0.0\nPF_BUILD_NUM=1\n")) == 0);
+        CHECK(pf_upd_build_file_read(buildp, ver, sizeof ver, &b) == 0);
+        CHECK(strcmp(ver, "1.0.0") == 0 && b == 1);
+        CHECK(write_file(buildp, "PF_VERSION=10.10.10.10x\nPF_BUILD_NUM=2\n",
+                         strlen("PF_VERSION=10.10.10.10x\nPF_BUILD_NUM=2\n")) == 0);
+        CHECK(pf_upd_build_file_read(buildp, ver, sizeof ver, &b) == 0);
+        CHECK(ver[0] == 0 && b == 2);
+        CHECK(write_file(buildp, "PF_VERSION=1.0.0\nPF_VERSION=1.0.1\nPF_BUILD_NUM=3\n",
+                         strlen("PF_VERSION=1.0.0\nPF_VERSION=1.0.1\nPF_BUILD_NUM=3\n")) == 0);
+        CHECK(pf_upd_build_file_read(buildp, ver, sizeof ver, &b) == -1);
+        CHECK(write_file(buildp, "PF_BUILD_NUM=0\n", 14) == 0);
+        CHECK(pf_upd_build_file_read(buildp, ver, sizeof ver, &b) == 0);
+        CHECK(ver[0] == 0 && b == 0);
+        CHECK(write_file(buildp, "PF_VERSION=1.2.3.4\nPF_BUILD_NUM=9\n",
+                         strlen("PF_VERSION=1.2.3.4\nPF_BUILD_NUM=9\n")) == 0);
+        CHECK(pf_upd_build_file_read(buildp, ver, sizeof ver, &b) == 0);
+        CHECK(strcmp(ver, "1.2.3.4") == 0 && b == 9);
     }
 }
 

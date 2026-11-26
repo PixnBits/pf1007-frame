@@ -8,6 +8,7 @@
 #include "prescale.h"
 #include "screen_names.h"
 #include "shot.h"
+#include "src/update/service.h"
 
 #include <poll.h>
 #include <stdio.h>
@@ -124,19 +125,46 @@ static int copy_named(const char *name, char *buf, size_t n) {
     return 1;
 }
 
+static int dotted_version(const char *s) {
+    int dots = 0;
+    int digits = 0;
+    if (!s || !s[0]) return 0;
+    while (*s) {
+        if (*s >= '0' && *s <= '9') {
+            digits++;
+            s++;
+            continue;
+        }
+        if (*s == '.' && digits > 0) {
+            dots++;
+            digits = 0;
+            s++;
+            continue;
+        }
+        return 0;
+    }
+    return dots >= 1 && dots <= 3 && digits > 0;
+}
+
+/* Unknown, or a dotted version and a build number. A bare git sha fails. */
 static int version_ok(const char *s) {
-    size_t i, n;
+    const char *p;
+    char ver[40];
+    unsigned build = 0;
+    size_t n;
+    int used = 0;
     if (!s || !s[0]) return 0;
     if (strcmp(s, "Unknown") == 0) return 1;
-    n = strlen(s);
-    if (n != 12) return 0;
-    for (i = 0; i < n; i++) {
-        char c = s[i];
-        int hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
-                  (c >= 'A' && c <= 'F');
-        if (!hex) return 0;
-    }
-    return 1;
+    if (strstr(s, "1.4.2") || strstr(s, "slot")) return 0;
+    p = strstr(s, " (build ");
+    if (!p) return 0;
+    n = (size_t)(p - s);
+    if (n == 0 || n >= sizeof ver) return 0;
+    memcpy(ver, s, n);
+    ver[n] = 0;
+    if (!dotted_version(ver)) return 0;
+    if (sscanf(p, " (build %u)%n", &build, &used) != 1) return 0;
+    return p[used] == 0;
 }
 
 static int require_hidden(const char *id, int portrait, const char *name) {
@@ -202,6 +230,12 @@ static int test_32_offline(void) {
     require_hidden("32-settings-about", 0, "about[1].value");
     require_hidden("32-settings-about", 0, "update.status");
     require_hidden("32-settings-about", 0, "update.check");
+    if (visible_has("32-settings-about", 0, "Previous version") ||
+        visible_has("32-settings-about", 0, "6:00 AM") ||
+        !visible_has("32-settings-about", 0, "own storage")) {
+        fprintf(stderr, "FAIL test_32_offline_and_connected update row\n");
+        g_fail++;
+    }
     if (g_fail == bad) printf("test_32_offline_and_connected offline ok\n");
     return 0;
 }
@@ -1207,8 +1241,17 @@ static int test_clock_format_follows(void) {
     return 0;
 }
 
+static void pin_update_unsupported(void) {
+    pf_update_status_t st;
+    pf_update_service_stop();
+    memset(&st, 0, sizeof st);
+    st.state = PF_UPD_ST_UNSUPPORTED;
+    pf_update_test_status(&st);
+}
+
 int test_live_text(void) {
     char cfg[384];
+    pin_update_unsupported();
     if (pf_tmp_template(cfg, sizeof cfg, "pf1007-livet-XXXXXX") != 0) cfg[0] = 0;
     char photos[384];
     if (pf_tmp_template(photos, sizeof photos, "pf1007-liveu-XXXXXX") != 0) photos[0] = 0;

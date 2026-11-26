@@ -31,6 +31,7 @@
 #include "worker.h"
 #include "src/net/ca.h"
 #include "src/net/timepol.h"
+#include "src/update/service.h"
 
 #include "lvgl.h"
 
@@ -2774,10 +2775,38 @@ static int open_back(const char *row, const char *screen) {
     return 0;
 }
 
+static int dotted_version(const char *s) {
+    int dots = 0;
+    int digits = 0;
+    if (!s || !s[0]) return 0;
+    while (*s) {
+        if (*s >= '0' && *s <= '9') {
+            digits++;
+            s++;
+            continue;
+        }
+        if (*s == '.' && digits > 0) {
+            dots++;
+            digits = 0;
+            s++;
+            continue;
+        }
+        return 0;
+    }
+    return dots >= 1 && dots <= 3 && digits > 0;
+}
+
 static int expect_version(const char *el) {
     const char *s = pf_app_test_text(el);
-    if (!s || strncmp(s, "Version ", 8) != 0 || s[8] == 0 ||
-        strcmp(s, "Version 1.4.2") == 0) {
+    int ok = 0;
+    if (s && strcmp(s, "Version 1.4.2") != 0) {
+        if (strcmp(s, "Test build") == 0 || strcmp(s, "Update ready") == 0 ||
+            strcmp(s, "Update didn't work") == 0)
+            ok = 1;
+        else if (strncmp(s, "Version ", 8) == 0 && dotted_version(s + 8))
+            ok = 1;
+    }
+    if (!ok) {
         fprintf(stderr, "version %s got \"%s\"\n", el, s ? s : "(null)");
         g_fail++;
         return -1;
@@ -7199,6 +7228,13 @@ int main(void) {
     test_update(&sec_n, &sec_fail);
     test_update_svc(&sec_n, &sec_fail);
     test_apply(&sec_n, &sec_fail);
+    {
+        pf_update_status_t st;
+        pf_update_service_stop();
+        memset(&st, 0, sizeof st);
+        st.state = PF_UPD_ST_UNSUPPORTED;
+        pf_update_test_status(&st);
+    }
     test_sec(&sec_n, &sec_fail);
     test_source_photos(&sec_n, &sec_fail);
     if (sec_fail) {

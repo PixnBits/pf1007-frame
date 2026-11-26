@@ -677,9 +677,15 @@ One pump has one `CLOCK_MONOTONIC` deadline, 100 ms from the start of `pf_dev_ho
 | `seed source synology` | `ok` |
 | `seed photo` | `ok` |
 | `release` | `ok` |
+| `update-state STATE [code] [version] [last_check]` | `ok` |
+| `update-state off` | `ok` |
+| `update-reboot-fail on` | `ok` |
+| `update-reboot-fail off` | `ok` |
 | `text` plus more than the queue can hold | `err overflow` |
 | `hold` or `hold2` while one hold is active | `err busy` |
 | anything else | `err` |
+
+`update-state` overrides the status the UI reads from `pf_update_status` until `update-state off`. `STATE` is `UNSUPPORTED`, `DISABLED`, `UPTODATE`, `CHECKING`, `DOWNLOADING`, `READY`, `INSTALLING`, `FAILED`, or `ROLLED_BACK`. An optional code is a `PF_UPF` name or a decimal 0..27. A token with a dot is the version. The last all-digit token after the code is `last_check` (wall seconds). `update-reboot-fail on` makes `pf_update_request_install` a no-op so the install screen can reach the restart-failed state. `off` restores the request. The release binary has neither command.
 
 `tap X Y` is a layout point of the current orientation, not a raw panel pixel. Landscape is 1280×800. Portrait is 800×1280. `query` reports the live screen: `10` while the settings-hold panel is up, `20d-dark-off-note` while the night note is up, otherwise the live id (`20t` over the slideshow, and so on). `key` is `up` until a power command, then `short` or `long`. On `02-wifi-list`, `02-wifi-list-scanning`, `02-wifi-list-looking`, and `36-settings-wifi` the reply also lists the visible rows in display order: `{"screen":"02-wifi-list","key":"up","wifi":[{"i":0,"ssid":"Example Net","sec":1}]}`. `sec` is 1 for a secured row and 0 for an open row. SSIDs are JSON-escaped. Other screens omit `wifi`. An empty list is `"wifi":[]`.
 

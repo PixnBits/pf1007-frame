@@ -60,7 +60,6 @@ day/1280x800/20x-sample-photos-bar.png
 day/1280x800/20x-sample-photos.png
 day/1280x800/30-settings.png
 day/1280x800/31-settings-slideshow.png
-day/1280x800/32-settings-about.png
 day/1280x800/33-settings-screen.png
 day/1280x800/34-settings-rotation.png
 day/1280x800/35-settings-restart-reset.png
@@ -123,7 +122,6 @@ day/800x1280/20x-sample-photos-bar.png
 day/800x1280/20x-sample-photos.png
 day/800x1280/30-settings.png
 day/800x1280/31-settings-slideshow.png
-day/800x1280/32-settings-about.png
 day/800x1280/33-settings-screen.png
 day/800x1280/34-settings-rotation.png
 day/800x1280/35-settings-restart-reset.png
@@ -186,7 +184,6 @@ night/1280x800/20x-sample-photos-bar.png
 night/1280x800/20x-sample-photos.png
 night/1280x800/30-settings.png
 night/1280x800/31-settings-slideshow.png
-night/1280x800/32-settings-about.png
 night/1280x800/33-settings-screen.png
 night/1280x800/34-settings-rotation.png
 night/1280x800/35-settings-restart-reset.png
@@ -249,7 +246,6 @@ night/800x1280/20x-sample-photos-bar.png
 night/800x1280/20x-sample-photos.png
 night/800x1280/30-settings.png
 night/800x1280/31-settings-slideshow.png
-night/800x1280/32-settings-about.png
 night/800x1280/33-settings-screen.png
 night/800x1280/34-settings-rotation.png
 night/800x1280/35-settings-restart-reset.png

@@ -36451,9 +36451,9 @@
 "kind": "text",
 "x": 456,
 "y": 228,
-"w": 173,
+"w": 192,
 "h": 31,
-"text": "1.4.2 (slot A)",
+"text": "1.0.0 (build 1)",
 "style": "body",
 "font": "sourcesans",
 "size": 34,
@@ -36477,60 +36477,10 @@
 "weight": 1
 },
 {
-"name": "about[1].label",
-"kind": "text",
-"x": 96,
-"y": 292,
-"w": 252,
-"h": 25,
-"text": "Previous version",
-"style": "label",
-"font": "sourcesans",
-"size": 36,
-"weight": 500,
-"color": "text",
-"on": "bg",
-"anchor": "ls",
-"at": [
-96,
-317
-]
-},
-{
-"name": "about[1].value",
-"kind": "text",
-"x": 456,
-"y": 292,
-"w": 174,
-"h": 31,
-"text": "1.4.1 (slot B)",
-"style": "body",
-"font": "sourcesans",
-"size": 34,
-"weight": 400,
-"color": "text-2",
-"on": "bg",
-"anchor": "ls",
-"at": [
-456,
-317
-]
-},
-{
-"name": "about[1].rule",
-"kind": "rule",
-"x": 96,
-"y": 337,
-"w": 1088,
-"h": 1,
-"color": "line",
-"weight": 1
-},
-{
 "name": "about[2].label",
 "kind": "text",
 "x": 96,
-"y": 356,
+"y": 292,
 "w": 76,
 "h": 25,
 "text": "Wi-Fi",
@@ -36543,14 +36493,14 @@
 "anchor": "ls",
 "at": [
 96,
-381
+317
 ]
 },
 {
 "name": "about[2].value",
 "kind": "text",
 "x": 456,
-"y": 357,
+"y": 293,
 "w": 370,
 "h": 30,
 "text": "Smith Home, 192.168.1.42",
@@ -36563,14 +36513,14 @@
 "anchor": "ls",
 "at": [
 456,
-381
+317
 ]
 },
 {
 "name": "about[2].rule",
 "kind": "rule",
 "x": 96,
-"y": 401,
+"y": 337,
 "w": 1088,
 "h": 1,
 "color": "line",
@@ -36580,7 +36530,7 @@
 "name": "about[3].label",
 "kind": "text",
 "x": 96,
-"y": 421,
+"y": 357,
 "w": 160,
 "h": 31,
 "text": "Free space",
@@ -36593,14 +36543,14 @@
 "anchor": "ls",
 "at": [
 96,
-445
+381
 ]
 },
 {
 "name": "about[3].value",
 "kind": "text",
 "x": 456,
-"y": 420,
+"y": 356,
 "w": 284,
 "h": 25,
 "text": "5.1 GB free of 7.3 GB",
@@ -36613,14 +36563,14 @@
 "anchor": "ls",
 "at": [
 456,
-445
+381
 ]
 },
 {
 "name": "about[3].rule",
 "kind": "rule",
 "x": 96,
-"y": 465,
+"y": 401,
 "w": 1088,
 "h": 1,
 "color": "line",
@@ -36630,7 +36580,7 @@
 "name": "about[4].label",
 "kind": "text",
 "x": 96,
-"y": 484,
+"y": 420,
 "w": 206,
 "h": 32,
 "text": "Saved photos",
@@ -36643,14 +36593,14 @@
 "anchor": "ls",
 "at": [
 96,
-509
+445
 ]
 },
 {
 "name": "about[4].value",
 "kind": "text",
 "x": 456,
-"y": 484,
+"y": 420,
 "w": 193,
 "h": 31,
 "text": "1,284 (3.2 GB)",
@@ -36663,14 +36613,14 @@
 "anchor": "ls",
 "at": [
 456,
-509
+445
 ]
 },
 {
 "name": "about[4].rule",
 "kind": "rule",
 "x": 96,
-"y": 529,
+"y": 465,
 "w": 1088,
 "h": 1,
 "color": "line",
@@ -36680,7 +36630,7 @@
 "name": "about[5].label",
 "kind": "text",
 "x": 96,
-"y": 549,
+"y": 485,
 "w": 140,
 "h": 31,
 "text": "Last sync",
@@ -36693,14 +36643,14 @@
 "anchor": "ls",
 "at": [
 96,
-573
+509
 ]
 },
 {
 "name": "about[5].value",
 "kind": "text",
 "x": 456,
-"y": 549,
+"y": 485,
 "w": 210,
 "h": 31,
 "text": "Today, 9:12 AM",
@@ -36713,14 +36663,165 @@
 "anchor": "ls",
 "at": [
 456,
-573
+509
 ]
 },
 {
 "name": "about[5].rule",
 "kind": "rule",
 "x": 96,
-"y": 593,
+"y": 529,
+"w": 1088,
+"h": 1,
+"color": "line",
+"weight": 1
+},
+{
+"name": "update.mode.label",
+"kind": "text",
+"x": 96,
+"y": 546,
+"w": 127,
+"h": 32,
+"text": "Updates",
+"style": "label",
+"font": "sourcesans",
+"size": 36,
+"weight": 500,
+"color": "text",
+"on": "bg",
+"anchor": "ls",
+"at": [
+96,
+571
+]
+},
+{
+"name": "update.mode.value",
+"kind": "text",
+"x": 96,
+"y": 586,
+"w": 409,
+"h": 30,
+"text": "Checks daily, installs overnight",
+"style": "meta",
+"font": "sourcesans",
+"size": 32,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "ls",
+"at": [
+96,
+609
+]
+},
+{
+"name": "update.mode[0].label",
+"kind": "text",
+"x": 755,
+"y": 565,
+"w": 152,
+"h": 24,
+"text": "Automatic",
+"style": "action",
+"font": "sourcesans",
+"size": 34,
+"weight": 600,
+"color": "text",
+"on": "bg",
+"anchor": "ms",
+"at": [
+831,
+589
+]
+},
+{
+"name": "update.mode[0].bar",
+"kind": "bar",
+"x": 756,
+"y": 603,
+"w": 151,
+"h": 3
+},
+{
+"name": "update.mode[0]",
+"kind": "hit",
+"x": 736,
+"y": 529,
+"w": 191,
+"h": 96,
+"target": "option",
+"label": "Automatic",
+"selected": true
+},
+{
+"name": "update.mode[1].label",
+"kind": "text",
+"x": 949,
+"y": 564,
+"w": 113,
+"h": 25,
+"text": "Ask first",
+"style": "body",
+"font": "sourcesans",
+"size": 34,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "ms",
+"at": [
+1005,
+589
+]
+},
+{
+"name": "update.mode[1]",
+"kind": "hit",
+"x": 927,
+"y": 529,
+"w": 157,
+"h": 96,
+"target": "option",
+"label": "Ask first",
+"selected": false
+},
+{
+"name": "update.mode[2].label",
+"kind": "text",
+"x": 1123,
+"y": 564,
+"w": 44,
+"h": 25,
+"text": "Off",
+"style": "body",
+"font": "sourcesans",
+"size": 34,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "ms",
+"at": [
+1144,
+589
+]
+},
+{
+"name": "update.mode[2]",
+"kind": "hit",
+"x": 1084,
+"y": 529,
+"w": 120,
+"h": 96,
+"target": "option",
+"label": "Off",
+"selected": false
+},
+{
+"name": "update.mode.rule",
+"kind": "rule",
+"x": 96,
+"y": 624,
 "w": 1088,
 "h": 1,
 "color": "line",
@@ -36730,7 +36831,7 @@
 "name": "update.status[0]",
 "kind": "text",
 "x": 96,
-"y": 626,
+"y": 717,
 "w": 559,
 "h": 30,
 "text": "Up to date. Last checked today at 6:00 AM.",
@@ -36743,7 +36844,7 @@
 "anchor": "ls",
 "at": [
 96,
-649
+740
 ]
 },
 {
@@ -36775,6 +36876,114 @@
 "h": 96,
 "label": "Check for updates",
 "variant": "primary"
+},
+{
+"name": "update.status.busy",
+"kind": "icon",
+"x": 96,
+"y": 713,
+"w": 32,
+"h": 32,
+"icon": "dots",
+"color": "accent",
+"stroke": 2.5
+},
+{
+"name": "update.status[1]",
+"kind": "text",
+"x": 144,
+"y": 732,
+"w": 86,
+"h": 24,
+"text": "frame.",
+"style": "meta",
+"font": "sourcesans",
+"size": 32,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "ls",
+"at": [
+144,
+756
+]
+},
+{
+"name": "update.install.label",
+"kind": "text",
+"x": 870,
+"y": 716,
+"w": 258,
+"h": 24,
+"text": "Install and restart",
+"style": "action",
+"font": "sourcesans",
+"size": 34,
+"weight": 600,
+"color": "on-accent",
+"on": "accent",
+"anchor": "ms",
+"at": [
+999,
+740
+]
+},
+{
+"name": "update.install",
+"kind": "button",
+"x": 815,
+"y": 680,
+"w": 369,
+"h": 96,
+"label": "Install and restart",
+"variant": "primary"
+},
+{
+"name": "update.mode[1].bar",
+"kind": "bar",
+"x": 947,
+"y": 603,
+"w": 117,
+"h": 3
+},
+{
+"name": "update.mode[2].bar",
+"kind": "bar",
+"x": 1122,
+"y": 603,
+"w": 44,
+"h": 3
+},
+{
+"name": "update.status.icon",
+"kind": "icon",
+"x": 96,
+"y": 689,
+"w": 32,
+"h": 32,
+"icon": "alert",
+"color": "err",
+"stroke": 2.5
+},
+{
+"name": "update.status[2]",
+"kind": "text",
+"x": 144,
+"y": 772,
+"w": 86,
+"h": 24,
+"text": "",
+"style": "meta",
+"font": "sourcesans",
+"size": 32,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "ls",
+"at": [
+144,
+756
+]
 }
 ],
 "32-settings-about@portrait": [
@@ -36874,9 +37083,9 @@
 "kind": "text",
 "x": 56,
 "y": 298,
-"w": 173,
+"w": 192,
 "h": 31,
-"text": "1.4.2 (slot A)",
+"text": "1.0.0 (build 1)",
 "style": "body",
 "font": "sourcesans",
 "size": 34,
@@ -36900,13 +37109,13 @@
 "weight": 1
 },
 {
-"name": "about[1].label",
+"name": "about[2].label",
 "kind": "text",
 "x": 56,
 "y": 358,
-"w": 252,
+"w": 76,
 "h": 25,
-"text": "Previous version",
+"text": "Wi-Fi",
 "style": "label",
 "font": "sourcesans",
 "size": 36,
@@ -36920,13 +37129,13 @@
 ]
 },
 {
-"name": "about[1].value",
+"name": "about[2].value",
 "kind": "text",
 "x": 56,
-"y": 398,
-"w": 174,
-"h": 31,
-"text": "1.4.1 (slot B)",
+"y": 399,
+"w": 370,
+"h": 30,
+"text": "Smith Home, 192.168.1.42",
 "style": "body",
 "font": "sourcesans",
 "size": 34,
@@ -36940,7 +37149,7 @@
 ]
 },
 {
-"name": "about[1].rule",
+"name": "about[2].rule",
 "kind": "rule",
 "x": 56,
 "y": 441,
@@ -36950,13 +37159,13 @@
 "weight": 1
 },
 {
-"name": "about[2].label",
+"name": "about[3].label",
 "kind": "text",
 "x": 56,
-"y": 458,
-"w": 76,
-"h": 25,
-"text": "Wi-Fi",
+"y": 459,
+"w": 160,
+"h": 31,
+"text": "Free space",
 "style": "label",
 "font": "sourcesans",
 "size": 36,
@@ -36970,13 +37179,13 @@
 ]
 },
 {
-"name": "about[2].value",
+"name": "about[3].value",
 "kind": "text",
 "x": 56,
-"y": 499,
-"w": 370,
-"h": 30,
-"text": "Smith Home, 192.168.1.42",
+"y": 498,
+"w": 284,
+"h": 25,
+"text": "5.1 GB free of 7.3 GB",
 "style": "body",
 "font": "sourcesans",
 "size": 34,
@@ -36990,7 +37199,7 @@
 ]
 },
 {
-"name": "about[2].rule",
+"name": "about[3].rule",
 "kind": "rule",
 "x": 56,
 "y": 541,
@@ -37000,13 +37209,13 @@
 "weight": 1
 },
 {
-"name": "about[3].label",
+"name": "about[4].label",
 "kind": "text",
 "x": 56,
-"y": 559,
-"w": 160,
-"h": 31,
-"text": "Free space",
+"y": 558,
+"w": 206,
+"h": 32,
+"text": "Saved photos",
 "style": "label",
 "font": "sourcesans",
 "size": 36,
@@ -37020,13 +37229,13 @@
 ]
 },
 {
-"name": "about[3].value",
+"name": "about[4].value",
 "kind": "text",
 "x": 56,
 "y": 598,
-"w": 284,
-"h": 25,
-"text": "5.1 GB free of 7.3 GB",
+"w": 193,
+"h": 31,
+"text": "1,284 (3.2 GB)",
 "style": "body",
 "font": "sourcesans",
 "size": 34,
@@ -37040,7 +37249,7 @@
 ]
 },
 {
-"name": "about[3].rule",
+"name": "about[4].rule",
 "kind": "rule",
 "x": 56,
 "y": 641,
@@ -37050,13 +37259,13 @@
 "weight": 1
 },
 {
-"name": "about[4].label",
+"name": "about[5].label",
 "kind": "text",
 "x": 56,
-"y": 658,
-"w": 206,
-"h": 32,
-"text": "Saved photos",
+"y": 659,
+"w": 140,
+"h": 31,
+"text": "Last sync",
 "style": "label",
 "font": "sourcesans",
 "size": 36,
@@ -37070,13 +37279,13 @@
 ]
 },
 {
-"name": "about[4].value",
+"name": "about[5].value",
 "kind": "text",
 "x": 56,
-"y": 698,
-"w": 193,
+"y": 699,
+"w": 210,
 "h": 31,
-"text": "1,284 (3.2 GB)",
+"text": "Today, 9:12 AM",
 "style": "body",
 "font": "sourcesans",
 "size": 34,
@@ -37090,7 +37299,7 @@
 ]
 },
 {
-"name": "about[4].rule",
+"name": "about[5].rule",
 "kind": "rule",
 "x": 56,
 "y": 741,
@@ -37100,13 +37309,13 @@
 "weight": 1
 },
 {
-"name": "about[5].label",
+"name": "update.mode.label",
 "kind": "text",
 "x": 56,
-"y": 759,
-"w": 140,
-"h": 31,
-"text": "Last sync",
+"y": 768,
+"w": 127,
+"h": 32,
+"text": "Updates",
 "style": "label",
 "font": "sourcesans",
 "size": 36,
@@ -37116,34 +37325,135 @@
 "anchor": "ls",
 "at": [
 56,
-783
+793
 ]
 },
 {
-"name": "about[5].value",
+"name": "update.mode[0].label",
 "kind": "text",
+"x": 75,
+"y": 853,
+"w": 152,
+"h": 24,
+"text": "Automatic",
+"style": "action",
+"font": "sourcesans",
+"size": 34,
+"weight": 600,
+"color": "text",
+"on": "bg",
+"anchor": "ms",
+"at": [
+151,
+877
+]
+},
+{
+"name": "update.mode[0].bar",
+"kind": "bar",
+"x": 76,
+"y": 891,
+"w": 151,
+"h": 3
+},
+{
+"name": "update.mode[0]",
+"kind": "hit",
 "x": 56,
-"y": 799,
-"w": 210,
-"h": 31,
-"text": "Today, 9:12 AM",
+"y": 817,
+"w": 191,
+"h": 96,
+"target": "option",
+"label": "Automatic",
+"selected": true
+},
+{
+"name": "update.mode[1].label",
+"kind": "text",
+"x": 269,
+"y": 852,
+"w": 113,
+"h": 25,
+"text": "Ask first",
 "style": "body",
 "font": "sourcesans",
 "size": 34,
 "weight": 400,
 "color": "text-2",
 "on": "bg",
-"anchor": "ls",
+"anchor": "ms",
 "at": [
-56,
-823
+325,
+877
 ]
 },
 {
-"name": "about[5].rule",
+"name": "update.mode[1]",
+"kind": "hit",
+"x": 247,
+"y": 817,
+"w": 157,
+"h": 96,
+"target": "option",
+"label": "Ask first",
+"selected": false
+},
+{
+"name": "update.mode[2].label",
+"kind": "text",
+"x": 443,
+"y": 852,
+"w": 44,
+"h": 25,
+"text": "Off",
+"style": "body",
+"font": "sourcesans",
+"size": 34,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "ms",
+"at": [
+463,
+877
+]
+},
+{
+"name": "update.mode[2]",
+"kind": "hit",
+"x": 404,
+"y": 817,
+"w": 120,
+"h": 96,
+"target": "option",
+"label": "Off",
+"selected": false
+},
+{
+"name": "update.mode.value",
+"kind": "text",
+"x": 56,
+"y": 918,
+"w": 409,
+"h": 30,
+"text": "Checks daily, installs overnight",
+"style": "meta",
+"font": "sourcesans",
+"size": 32,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "ls",
+"at": [
+56,
+941
+]
+},
+{
+"name": "update.mode.rule",
 "kind": "rule",
 "x": 56,
-"y": 841,
+"y": 965,
 "w": 688,
 "h": 1,
 "color": "line",
@@ -37153,7 +37463,7 @@
 "name": "update.status[0]",
 "kind": "text",
 "x": 56,
-"y": 874,
+"y": 1006,
 "w": 559,
 "h": 30,
 "text": "Up to date. Last checked today at 6:00 AM.",
@@ -37166,7 +37476,7 @@
 "anchor": "ls",
 "at": [
 56,
-897
+1029
 ]
 },
 {
@@ -37197,6 +37507,1096 @@
 "w": 688,
 "h": 96,
 "label": "Check for updates",
+"variant": "primary"
+},
+{
+"name": "update.status.busy",
+"kind": "icon",
+"x": 56,
+"y": 1002,
+"w": 32,
+"h": 32,
+"icon": "dots",
+"color": "accent",
+"stroke": 2.5
+},
+{
+"name": "update.status[1]",
+"kind": "text",
+"x": 104,
+"y": 1049,
+"w": 86,
+"h": 24,
+"text": "frame.",
+"style": "meta",
+"font": "sourcesans",
+"size": 32,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "ls",
+"at": [
+104,
+1073
+]
+},
+{
+"name": "update.install.label",
+"kind": "text",
+"x": 271,
+"y": 1196,
+"w": 258,
+"h": 24,
+"text": "Install and restart",
+"style": "action",
+"font": "sourcesans",
+"size": 34,
+"weight": 600,
+"color": "on-accent",
+"on": "accent",
+"anchor": "ms",
+"at": [
+400,
+1220
+]
+},
+{
+"name": "update.install",
+"kind": "button",
+"x": 56,
+"y": 1160,
+"w": 688,
+"h": 96,
+"label": "Install and restart",
+"variant": "primary"
+},
+{
+"name": "update.mode[1].bar",
+"kind": "bar",
+"x": 267,
+"y": 891,
+"w": 117,
+"h": 3
+},
+{
+"name": "update.mode[2].bar",
+"kind": "bar",
+"x": 442,
+"y": 891,
+"w": 44,
+"h": 3
+},
+{
+"name": "update.status.icon",
+"kind": "icon",
+"x": 56,
+"y": 1002,
+"w": 32,
+"h": 32,
+"icon": "alert",
+"color": "err",
+"stroke": 2.5
+},
+{
+"name": "update.status[2]",
+"kind": "text",
+"x": 104,
+"y": 1093,
+"w": 86,
+"h": 24,
+"text": "",
+"style": "meta",
+"font": "sourcesans",
+"size": 32,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "ls",
+"at": [
+104,
+1073
+]
+}
+],
+"32i-update-installing@landscape": [
+{
+"name": "title",
+"kind": "text",
+"x": 96,
+"y": 114,
+"w": 452,
+"h": 55,
+"text": "Installing update",
+"style": "title",
+"font": "literata",
+"size": 56,
+"weight": 400,
+"color": "text",
+"on": "bg",
+"anchor": "ls",
+"at": [
+96,
+156
+]
+},
+{
+"name": "title-rule",
+"kind": "rule",
+"x": 96,
+"y": 192,
+"w": 1088,
+"h": 1,
+"color": "line",
+"weight": 1
+},
+{
+"name": "msg.icon",
+"kind": "icon",
+"x": 96,
+"y": 225,
+"w": 44,
+"h": 44,
+"icon": "dots",
+"color": "accent",
+"stroke": 2.5
+},
+{
+"name": "msg.title",
+"kind": "text",
+"x": 160,
+"y": 232,
+"w": 489,
+"h": 43,
+"text": "Restarting in a moment",
+"style": "title-s",
+"font": "literata",
+"size": 44,
+"weight": 400,
+"color": "text",
+"on": "bg",
+"anchor": "ls",
+"at": [
+160,
+265
+]
+},
+{
+"name": "msg.body[0]",
+"kind": "text",
+"x": 96,
+"y": 312,
+"w": 787,
+"h": 32,
+"text": "The frame restarts by itself and is back in a few minutes.",
+"style": "body",
+"font": "sourcesans",
+"size": 34,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "ls",
+"at": [
+96,
+337
+]
+},
+{
+"name": "msg.body[1]",
+"kind": "text",
+"x": 96,
+"y": 361,
+"w": 690,
+"h": 31,
+"text": "Keep it plugged in. Your photos and settings stay.",
+"style": "body",
+"font": "sourcesans",
+"size": 34,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "ls",
+"at": [
+96,
+385
+]
+}
+],
+"32i-update-installing@portrait": [
+{
+"name": "title",
+"kind": "text",
+"x": 56,
+"y": 142,
+"w": 452,
+"h": 55,
+"text": "Installing update",
+"style": "title",
+"font": "literata",
+"size": 56,
+"weight": 400,
+"color": "text",
+"on": "bg",
+"anchor": "ls",
+"at": [
+56,
+184
+]
+},
+{
+"name": "title-rule",
+"kind": "rule",
+"x": 56,
+"y": 224,
+"w": 688,
+"h": 1,
+"color": "line",
+"weight": 1
+},
+{
+"name": "msg.icon",
+"kind": "icon",
+"x": 56,
+"y": 281,
+"w": 44,
+"h": 44,
+"icon": "dots",
+"color": "accent",
+"stroke": 2.5
+},
+{
+"name": "msg.title",
+"kind": "text",
+"x": 120,
+"y": 288,
+"w": 489,
+"h": 43,
+"text": "Restarting in a moment",
+"style": "title-s",
+"font": "literata",
+"size": 44,
+"weight": 400,
+"color": "text",
+"on": "bg",
+"anchor": "ls",
+"at": [
+120,
+321
+]
+},
+{
+"name": "msg.body[0]",
+"kind": "text",
+"x": 56,
+"y": 368,
+"w": 656,
+"h": 32,
+"text": "The frame restarts by itself and is back in a few",
+"style": "body",
+"font": "sourcesans",
+"size": 34,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "ls",
+"at": [
+56,
+393
+]
+},
+{
+"name": "msg.body[1]",
+"kind": "text",
+"x": 56,
+"y": 417,
+"w": 632,
+"h": 31,
+"text": "minutes. Keep it plugged in. Your photos and",
+"style": "body",
+"font": "sourcesans",
+"size": 34,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "ls",
+"at": [
+56,
+441
+]
+},
+{
+"name": "msg.body[2]",
+"kind": "text",
+"x": 56,
+"y": 465,
+"w": 183,
+"h": 31,
+"text": "settings stay.",
+"style": "body",
+"font": "sourcesans",
+"size": 34,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "ls",
+"at": [
+56,
+489
+]
+}
+],
+"32x-update-restart-failed@landscape": [
+{
+"name": "back.icon",
+"kind": "icon",
+"x": 84,
+"y": 32,
+"w": 32,
+"h": 32,
+"icon": "back",
+"color": "text-2",
+"stroke": 2.5
+},
+{
+"name": "back.label",
+"kind": "text",
+"x": 120,
+"y": 36,
+"w": 72,
+"h": 24,
+"text": "Back",
+"style": "action",
+"font": "sourcesans",
+"size": 34,
+"weight": 600,
+"color": "text-2",
+"on": "bg",
+"anchor": "ls",
+"at": [
+120,
+60
+]
+},
+{
+"name": "back",
+"kind": "hit",
+"x": 0,
+"y": 0,
+"w": 223,
+"h": 96,
+"target": "text-action",
+"label": "Back"
+},
+{
+"name": "title",
+"kind": "text",
+"x": 96,
+"y": 114,
+"w": 452,
+"h": 55,
+"text": "Installing update",
+"style": "title",
+"font": "literata",
+"size": 56,
+"weight": 400,
+"color": "text",
+"on": "bg",
+"anchor": "ls",
+"at": [
+96,
+156
+]
+},
+{
+"name": "title-rule",
+"kind": "rule",
+"x": 96,
+"y": 192,
+"w": 1088,
+"h": 1,
+"color": "line",
+"weight": 1
+},
+{
+"name": "msg.icon",
+"kind": "icon",
+"x": 96,
+"y": 225,
+"w": 44,
+"h": 44,
+"icon": "alert",
+"color": "err",
+"stroke": 2.5
+},
+{
+"name": "msg.title",
+"kind": "text",
+"x": 160,
+"y": 231,
+"w": 328,
+"h": 35,
+"text": "Couldn't restart",
+"style": "title-s",
+"font": "literata",
+"size": 44,
+"weight": 400,
+"color": "text",
+"on": "bg",
+"anchor": "ls",
+"at": [
+160,
+265
+]
+},
+{
+"name": "msg.body[0]",
+"kind": "text",
+"x": 96,
+"y": 312,
+"w": 776,
+"h": 32,
+"text": "The update is still ready. Try again, or it installs by itself",
+"style": "body",
+"font": "sourcesans",
+"size": 34,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "ls",
+"at": [
+96,
+337
+]
+},
+{
+"name": "msg.body[1]",
+"kind": "text",
+"x": 96,
+"y": 361,
+"w": 145,
+"h": 31,
+"text": "overnight.",
+"style": "body",
+"font": "sourcesans",
+"size": 34,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "ls",
+"at": [
+96,
+385
+]
+},
+{
+"name": "update.install.label",
+"kind": "text",
+"x": 977,
+"y": 716,
+"w": 134,
+"h": 31,
+"text": "Try again",
+"style": "action",
+"font": "sourcesans",
+"size": 34,
+"weight": 600,
+"color": "on-accent",
+"on": "accent",
+"anchor": "ms",
+"at": [
+1044,
+740
+]
+},
+{
+"name": "update.install",
+"kind": "button",
+"x": 904,
+"y": 680,
+"w": 280,
+"h": 96,
+"label": "Try again",
+"variant": "primary"
+}
+],
+"32x-update-restart-failed@portrait": [
+{
+"name": "back.icon",
+"kind": "icon",
+"x": 44,
+"y": 32,
+"w": 32,
+"h": 32,
+"icon": "back",
+"color": "text-2",
+"stroke": 2.5
+},
+{
+"name": "back.label",
+"kind": "text",
+"x": 80,
+"y": 36,
+"w": 72,
+"h": 24,
+"text": "Back",
+"style": "action",
+"font": "sourcesans",
+"size": 34,
+"weight": 600,
+"color": "text-2",
+"on": "bg",
+"anchor": "ls",
+"at": [
+80,
+60
+]
+},
+{
+"name": "back",
+"kind": "hit",
+"x": 0,
+"y": 0,
+"w": 183,
+"h": 96,
+"target": "text-action",
+"label": "Back"
+},
+{
+"name": "title",
+"kind": "text",
+"x": 56,
+"y": 142,
+"w": 452,
+"h": 55,
+"text": "Installing update",
+"style": "title",
+"font": "literata",
+"size": 56,
+"weight": 400,
+"color": "text",
+"on": "bg",
+"anchor": "ls",
+"at": [
+56,
+184
+]
+},
+{
+"name": "title-rule",
+"kind": "rule",
+"x": 56,
+"y": 224,
+"w": 688,
+"h": 1,
+"color": "line",
+"weight": 1
+},
+{
+"name": "msg.icon",
+"kind": "icon",
+"x": 56,
+"y": 305,
+"w": 44,
+"h": 44,
+"icon": "alert",
+"color": "err",
+"stroke": 2.5
+},
+{
+"name": "msg.title",
+"kind": "text",
+"x": 120,
+"y": 311,
+"w": 328,
+"h": 35,
+"text": "Couldn't restart",
+"style": "title-s",
+"font": "literata",
+"size": 44,
+"weight": 400,
+"color": "text",
+"on": "bg",
+"anchor": "ls",
+"at": [
+120,
+345
+]
+},
+{
+"name": "msg.body[0]",
+"kind": "text",
+"x": 56,
+"y": 393,
+"w": 657,
+"h": 31,
+"text": "The update is still ready. Try again, or it installs",
+"style": "body",
+"font": "sourcesans",
+"size": 34,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "ls",
+"at": [
+56,
+417
+]
+},
+{
+"name": "msg.body[1]",
+"kind": "text",
+"x": 56,
+"y": 440,
+"w": 263,
+"h": 32,
+"text": "by itself overnight.",
+"style": "body",
+"font": "sourcesans",
+"size": 34,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "ls",
+"at": [
+56,
+465
+]
+},
+{
+"name": "update.install.label",
+"kind": "text",
+"x": 333,
+"y": 1196,
+"w": 134,
+"h": 31,
+"text": "Try again",
+"style": "action",
+"font": "sourcesans",
+"size": 34,
+"weight": 600,
+"color": "on-accent",
+"on": "accent",
+"anchor": "ms",
+"at": [
+400,
+1220
+]
+},
+{
+"name": "update.install",
+"kind": "button",
+"x": 56,
+"y": 1160,
+"w": 688,
+"h": 96,
+"label": "Try again",
+"variant": "primary"
+}
+],
+"32b-update-rolled-back@landscape": [
+{
+"name": "back.icon",
+"kind": "icon",
+"x": 84,
+"y": 32,
+"w": 32,
+"h": 32,
+"icon": "back",
+"color": "text-2",
+"stroke": 2.5
+},
+{
+"name": "back.label",
+"kind": "text",
+"x": 120,
+"y": 36,
+"w": 72,
+"h": 24,
+"text": "Back",
+"style": "action",
+"font": "sourcesans",
+"size": 34,
+"weight": 600,
+"color": "text-2",
+"on": "bg",
+"anchor": "ls",
+"at": [
+120,
+60
+]
+},
+{
+"name": "back",
+"kind": "hit",
+"x": 0,
+"y": 0,
+"w": 223,
+"h": 96,
+"target": "text-action",
+"label": "Back"
+},
+{
+"name": "title",
+"kind": "text",
+"x": 96,
+"y": 114,
+"w": 436,
+"h": 54,
+"text": "About & updates",
+"style": "title",
+"font": "literata",
+"size": 56,
+"weight": 400,
+"color": "text",
+"on": "bg",
+"anchor": "ls",
+"at": [
+96,
+156
+]
+},
+{
+"name": "title-rule",
+"kind": "rule",
+"x": 96,
+"y": 192,
+"w": 1088,
+"h": 1,
+"color": "line",
+"weight": 1
+},
+{
+"name": "msg.icon",
+"kind": "icon",
+"x": 96,
+"y": 225,
+"w": 44,
+"h": 44,
+"icon": "alert",
+"color": "err",
+"stroke": 2.5
+},
+{
+"name": "msg.title",
+"kind": "text",
+"x": 160,
+"y": 231,
+"w": 476,
+"h": 43,
+"text": "The update didn't work",
+"style": "title-s",
+"font": "literata",
+"size": 44,
+"weight": 400,
+"color": "text",
+"on": "bg",
+"anchor": "ls",
+"at": [
+160,
+265
+]
+},
+{
+"name": "msg.body[0]",
+"kind": "text",
+"x": 96,
+"y": 312,
+"w": 791,
+"h": 32,
+"text": "The new version didn't start properly, so the frame went",
+"style": "body",
+"font": "sourcesans",
+"size": 34,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "ls",
+"at": [
+96,
+337
+]
+},
+{
+"name": "msg.body[1]",
+"kind": "text",
+"x": 96,
+"y": 360,
+"w": 821,
+"h": 32,
+"text": "back to version 1.0.0 by itself. Your photos and settings are",
+"style": "body",
+"font": "sourcesans",
+"size": 34,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "ls",
+"at": [
+96,
+385
+]
+},
+{
+"name": "msg.body[2]",
+"kind": "text",
+"x": 96,
+"y": 409,
+"w": 599,
+"h": 31,
+"text": "unchanged. It won't try that version again.",
+"style": "body",
+"font": "sourcesans",
+"size": 34,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "ls",
+"at": [
+96,
+433
+]
+},
+{
+"name": "update.ack.label",
+"kind": "text",
+"x": 1022,
+"y": 718,
+"w": 44,
+"h": 22,
+"text": "OK",
+"style": "action",
+"font": "sourcesans",
+"size": 34,
+"weight": 600,
+"color": "on-accent",
+"on": "accent",
+"anchor": "ms",
+"at": [
+1044,
+740
+]
+},
+{
+"name": "update.ack",
+"kind": "button",
+"x": 904,
+"y": 680,
+"w": 280,
+"h": 96,
+"label": "OK",
+"variant": "primary"
+}
+],
+"32b-update-rolled-back@portrait": [
+{
+"name": "back.icon",
+"kind": "icon",
+"x": 44,
+"y": 32,
+"w": 32,
+"h": 32,
+"icon": "back",
+"color": "text-2",
+"stroke": 2.5
+},
+{
+"name": "back.label",
+"kind": "text",
+"x": 80,
+"y": 36,
+"w": 72,
+"h": 24,
+"text": "Back",
+"style": "action",
+"font": "sourcesans",
+"size": 34,
+"weight": 600,
+"color": "text-2",
+"on": "bg",
+"anchor": "ls",
+"at": [
+80,
+60
+]
+},
+{
+"name": "back",
+"kind": "hit",
+"x": 0,
+"y": 0,
+"w": 183,
+"h": 96,
+"target": "text-action",
+"label": "Back"
+},
+{
+"name": "title",
+"kind": "text",
+"x": 56,
+"y": 142,
+"w": 436,
+"h": 54,
+"text": "About & updates",
+"style": "title",
+"font": "literata",
+"size": 56,
+"weight": 400,
+"color": "text",
+"on": "bg",
+"anchor": "ls",
+"at": [
+56,
+184
+]
+},
+{
+"name": "title-rule",
+"kind": "rule",
+"x": 56,
+"y": 224,
+"w": 688,
+"h": 1,
+"color": "line",
+"weight": 1
+},
+{
+"name": "msg.icon",
+"kind": "icon",
+"x": 56,
+"y": 305,
+"w": 44,
+"h": 44,
+"icon": "alert",
+"color": "err",
+"stroke": 2.5
+},
+{
+"name": "msg.title",
+"kind": "text",
+"x": 120,
+"y": 311,
+"w": 476,
+"h": 43,
+"text": "The update didn't work",
+"style": "title-s",
+"font": "literata",
+"size": 44,
+"weight": 400,
+"color": "text",
+"on": "bg",
+"anchor": "ls",
+"at": [
+120,
+345
+]
+},
+{
+"name": "msg.body[0]",
+"kind": "text",
+"x": 56,
+"y": 393,
+"w": 622,
+"h": 31,
+"text": "The new version didn't start properly, so the",
+"style": "body",
+"font": "sourcesans",
+"size": 34,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "ls",
+"at": [
+56,
+417
+]
+},
+{
+"name": "msg.body[1]",
+"kind": "text",
+"x": 56,
+"y": 440,
+"w": 653,
+"h": 32,
+"text": "frame went back to version 1.0.0 by itself. Your",
+"style": "body",
+"font": "sourcesans",
+"size": 34,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "ls",
+"at": [
+56,
+465
+]
+},
+{
+"name": "msg.body[2]",
+"kind": "text",
+"x": 56,
+"y": 489,
+"w": 667,
+"h": 31,
+"text": "photos and settings are unchanged. It won't try",
+"style": "body",
+"font": "sourcesans",
+"size": 34,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "ls",
+"at": [
+56,
+513
+]
+},
+{
+"name": "msg.body[3]",
+"kind": "text",
+"x": 56,
+"y": 537,
+"w": 262,
+"h": 31,
+"text": "that version again.",
+"style": "body",
+"font": "sourcesans",
+"size": 34,
+"weight": 400,
+"color": "text-2",
+"on": "bg",
+"anchor": "ls",
+"at": [
+56,
+561
+]
+},
+{
+"name": "update.ack.label",
+"kind": "text",
+"x": 378,
+"y": 1198,
+"w": 44,
+"h": 22,
+"text": "OK",
+"style": "action",
+"font": "sourcesans",
+"size": 34,
+"weight": 600,
+"color": "on-accent",
+"on": "accent",
+"anchor": "ms",
+"at": [
+400,
+1220
+]
+},
+{
+"name": "update.ack",
+"kind": "button",
+"x": 56,
+"y": 1160,
+"w": 688,
+"h": 96,
+"label": "OK",
 "variant": "primary"
 }
 ],

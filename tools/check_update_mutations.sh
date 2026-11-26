@@ -313,6 +313,18 @@ c_one window-uses-zone src/update/service.c out/obj/test/src/update/service.o \
 c_one touch-blocks-install src/update/sched.c out/obj/test/src/update/sched.o \
     src/update 'update,update' \
     'in->ms_since_input >= (int64_t)PF_UPD_TOUCH_IDLE_MS' '1'
+c_one off-check-now src/update/sched.c out/obj/test/src/update/sched.o \
+    src/update 'update,update' \
+    'if (!in->check_now) return; /* off-check-now */' \
+    'if (1) return; /* off-check-now */'
+c_one disabled-keeps-last-check src/update/service.c out/obj/test/src/update/service.o \
+    src/update 'svc,svc' \
+    'publish(PF_UPD_ST_DISABLED, st.running_build, st.last_check_wall, 0); /* disabled-keeps-last-check */' \
+    'publish(PF_UPD_ST_DISABLED, st.running_build, 0, 0); /* disabled-keeps-last-check */'
+c_one off-shows-ready src/update/service.c out/obj/test/src/update/service.o \
+    src/update 'svc,svc' \
+    'if (st.staged_ready) { /* off-shows-ready */' \
+    'if (0) { /* off-shows-ready */'
 
 sh_commit giveup-reboot '    "$SYNC"
     "$REBOOT" -f' '    :'
