@@ -3,7 +3,7 @@
 # The list may only shrink. A differing sheet that is not listed fails.
 # A sheet with no reference fails unless it is listed.
 # A listed sheet that later matches (0 px) may be removed.
-pin 252
+pin 248
 day/1280x800/01-welcome.png
 day/1280x800/02-wifi-list-looking.png
 day/1280x800/02-wifi-list-scanning.png
