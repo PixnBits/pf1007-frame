@@ -6,7 +6,7 @@ ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
 # shellcheck disable=SC1091
 . "$ROOT/tests/installer/lib.sh"
 INST=${PF_INSTALLER_ROOT:-$ROOT/image/installer}
-NOTE=${PF_CHECK_TIMING:-/home/pixnbits/projects/lgb-reviews/pre64/r3/timing.txt}
+NOTE=${PF_CHECK_TIMING:-${TMPDIR:-/tmp}/pf-check-timing.txt}
 
 fail() {
     printf '%s\n' "test_checking_r3: $*" >&2

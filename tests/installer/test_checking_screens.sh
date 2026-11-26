@@ -112,7 +112,7 @@ done
 "$CC" -o "$TD/bin" @"$TD/link.rsp" -lm -pthread
 "$TD/bin" --check-rules
 
-NOTE=${PF_CHECK_TIMING:-/home/pixnbits/projects/lgb-reviews/pre64/r3/timing.txt}
+NOTE=${PF_CHECK_TIMING:-${TMPDIR:-/tmp}/pf-check-timing.txt}
 mkdir -p "$(dirname "$NOTE")"
 extract_us() {
     "$TD/bin" --time-extract | awk '/^extract_paint_us / { print $2; exit }'

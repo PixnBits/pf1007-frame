@@ -42,7 +42,8 @@ awk '
             && index($0, "PF_FIRMWARE_SRC") > 0 \
             && index($0, "PF_SYSFS") > 0 && index($0, "PF_CMDLINE") > 0 \
             && index($0, "PF_BOOT_MEDIUM_WAIT") > 0 \
-            && index($0, "PF_TOUCH_WAIT") > 0) {
+            && index($0, "PF_TOUCH_WAIT") > 0 \
+            && index($0, "TMPDIR") > 0) {
             unset_fw = ncode
         }
     }
@@ -189,7 +190,7 @@ if grep -E -q '/dev/fb0|devtmpfs|reboot -f|devmem' "$T/run-init"; then
     fail "init runner still contains a device or reboot line"
 fi
 
-seams="PF_SYSFS PF_CMDLINE PF_BOOT_MEDIUM_WAIT PF_TOUCH_WAIT
+seams="PF_SYSFS PF_CMDLINE PF_BOOT_MEDIUM_WAIT PF_TOUCH_WAIT TMPDIR
 PF_FIRMWARE_LOAD_TEST PF_FIRMWARE_SRC PF_FIRMWARE_DEST_LIB
 PF_FIRMWARE_MOUNTPOINT PF_FIRMWARE_MANIFEST PF_CHECK_FIRMWARE
 PF_TOUCH_NODE PF_TOUCH_FAIL PF_SILEAD_KO PF_UI"
@@ -209,6 +210,7 @@ run_gate() {
         PF_CMDLINE=leaked \
         PF_BOOT_MEDIUM_WAIT=leaked \
         PF_TOUCH_WAIT=leaked \
+        TMPDIR=leaked \
         PF_FIRMWARE_LOAD_TEST=1 \
         PF_FIRMWARE_SRC=leaked \
         PF_FIRMWARE_DEST_LIB=leaked \

@@ -621,13 +621,38 @@ run_fw_load_mutants() {
             "$work/image/initramfs/init"
         run_one fw-load-seam-unset "$work" installer/test_init_firmware_gate.sh
     fi
+    if pf_mut_wanted fw-load-tmpdir-unset; then
+        fw_mut_ran=$((fw_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: fw-load-seam-unset$/,/# mutation-anchor: fw-load-seam-unset-end$/s/ TMPDIR//' \
+            "$work/image/initramfs/init"
+        run_one fw-load-tmpdir-unset "$work" installer/test_init_firmware_gate.sh
+    fi
+}
+
+# Selectable in isolation via PF_MUTATION_ONLY. The full suite still runs
+# this mutant from the main body below; do not call this in the full path.
+run_check_ram_seam_test_only() {
+    ram_mut_ran=0
+    if pf_mut_wanted check-ram-seam-test-only; then
+        ram_mut_ran=$((ram_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: check-ram-seam-test-only$/,/# mutation-anchor: check-ram-seam-test-only-end$/c\
+    if [ -n "${PF_MOUNTS_FILE:-}" ] \&\& [ -r "$PF_MOUNTS_FILE" ]; then\
+        printf "%s\\n" "$PF_MOUNTS_FILE"\
+        return 0\
+    fi' \
+            "$work/image/installer/lib/check.sh"
+        run_one check-ram-seam-test-only "$work" test_check_work_ram.sh
+    fi
 }
 
 if [ -n "${PF_MUTATION_ONLY:-}" ]; then
     printf '%s\n' 'mutation | failing test name(s) | result'
     run_emmc_mutants
     run_fw_load_mutants
-    printf 'installer mutations: %s\n' "$((emmc_mut_ran + fw_mut_ran))"
+    run_check_ram_seam_test_only
+    printf 'installer mutations: %s\n' "$((emmc_mut_ran + fw_mut_ran + ram_mut_ran))"
     exit "$survived"
 fi
 
@@ -2129,6 +2154,6 @@ n=$(printf '%s\n' \
     check-skip-no-setsid check-skip-fstype-word \
     fw-load-mount-flags fw-load-mount-p2 fw-load-disk-name \
     fw-load-umount fw-load-error-return fw-load-init-or-true \
-    fw-load-seam-unset | wc -l | tr -d ' ')
+    fw-load-seam-unset fw-load-tmpdir-unset | wc -l | tr -d ' ')
 printf 'installer mutations: %s\n' "$n"
 exit "$survived"

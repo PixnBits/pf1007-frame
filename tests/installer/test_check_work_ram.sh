@@ -28,10 +28,8 @@ stop_left() {
     fi
 }
 
-mkdir -p /home/pixnbits/projects/lgb-reviews/tmp/q
-export TMPDIR=/home/pixnbits/projects/lgb-reviews/tmp/q
 T=$(mktemp -d)
-trap 'stop_left; rm -rf "$T"' EXIT
+trap 'stop_left; rm -rf "$T" "${DISK:-}"' EXIT
 mkdir -p "$T/work" "$T/p3" "$T/p4"
 W=$T/work
 MF=$T/mounts
@@ -307,7 +305,36 @@ PF_WORK=$W
 export PF_WORK
 
 # --- production ignores the seam ---
-DISK=$T/diskwork
+# diskwork must be disk-backed. $T follows $TMPDIR, which is often tmpfs,
+# and mutation copies of this test also live on tmpfs. Prefer $ROOT/out
+# when the work tree is on disk; otherwise the source tree via image-src.
+pf_test_fstype() {
+    df -T "$1" 2>/dev/null | awk 'NR==2 { print $2 }'
+}
+pf_test_is_ram() {
+    case $(pf_test_fstype "$1") in
+        tmpfs | ramfs | rootfs) return 0 ;;
+    esac
+    return 1
+}
+DISK=
+_src=
+if [ -L "$ROOT/image-src" ]; then
+    _src=$(readlink -f "$ROOT/image-src") || _src=
+    _src=${_src%/*}
+fi
+for _base in "$ROOT" "$_src"; do
+    [ -n "$_base" ] || continue
+    _cand=$_base/out/pf-check-diskwork
+    mkdir -p "$_cand" || continue
+    if ! pf_test_is_ram "$_cand"; then
+        DISK=$_cand/diskwork
+        break
+    fi
+done
+if [ -z "$DISK" ]; then
+    DISK=$T/diskwork
+fi
 mkdir -p "$DISK"
 DISKC=$(canon_of "$DISK")
 write_mf << EOF
