@@ -305,7 +305,7 @@ static int version_dotted(const char *s, size_t n) {
     for (i = 0; i < n; i++) {
         char c = s[i];
         if (c == '.') {
-            if (clen == 0 || clen > 1 && s[start] == '0') return 0;
+            if (clen == 0 || (clen > 1 && s[start] == '0')) return 0;
             dots++;
             if (dots > 3) return 0;
             clen = 0;
