@@ -256,11 +256,18 @@ cat > "$T/race-open.c" << 'EOF'
 
 static int swapped;
 
-static int should_swap(const char *path) {
+static int should_swap(const char *path, int flags) {
     const char *race = getenv("PF_RACE_NODE");
+    const char *base;
     if (!race || !path || swapped)
         return 0;
-    return strcmp(path, race) == 0;
+    if ((flags & O_ACCMODE) != O_RDWR || (flags & O_DIRECTORY))
+        return 0;
+    if (strcmp(path, race) == 0)
+        return 1;
+    base = strrchr(race, '/');
+    base = base ? base + 1 : race;
+    return strcmp(path, base) == 0;
 }
 
 static void do_swap(void) {
@@ -282,7 +289,7 @@ static int real_open_fd(int dirfd, const char *path, int flags, mode_t mode) {
     static int (*real_openat)(int, const char *, int, ...) = NULL;
     if (!real_openat)
         real_openat = dlsym(RTLD_NEXT, "openat");
-    if (should_swap(path))
+    if (should_swap(path, flags))
         do_swap();
     if (flags & O_CREAT)
         return real_openat(dirfd, path, flags, mode);
@@ -332,18 +339,19 @@ int openat64(int fd, const char *path, int flags, ...) {
     }
     return real_open_fd(fd, path, flags, mode);
 }
+
+int __openat64_2(int fd, const char *path, int flags) {
+    return real_open_fd(fd, path, flags, 0);
+}
 EOF
 gcc -shared -fPIC -o "$T/race-open.so" "$T/race-open.c" -ldl
 
-# Host tests compile the same nofollow-fd helper the installer calls, once
-# the source is in the tree. Until then the legacy dd path is what runs.
+# Compile into this test's temp dir. A shared out/host binary is rebuilt
+# from whichever tree last had a newer .c, which lets one mutant poison
+# the next. The helper is optional until the source exists.
 if [ -f "$ROOT/image/installer/pf-ofd-dd.c" ]; then
-    mkdir -p "$ROOT/out/host"
-    if [ ! -x "$ROOT/out/host/pf-ofd-dd" ] \
-        || [ "$ROOT/image/installer/pf-ofd-dd.c" -nt "$ROOT/out/host/pf-ofd-dd" ]; then
-        gcc -O2 -o "$ROOT/out/host/pf-ofd-dd" "$ROOT/image/installer/pf-ofd-dd.c"
-    fi
-    PF_OFD_DD=$ROOT/out/host/pf-ofd-dd
+    gcc -O2 -o "$T/pf-ofd-dd" "$ROOT/image/installer/pf-ofd-dd.c"
+    PF_OFD_DD=$T/pf-ofd-dd
     export PF_OFD_DD
 fi
 
@@ -402,6 +410,234 @@ PF_DD_NOFOLLOW=0
 export PF_DD_NOFOLLOW
 run_swap_write "S1 nofollow-off"
 unset PF_DD_NOFOLLOW || true
+
+# Parent symlink. The gate itself must refuse. A later helper refusal is
+# not this check: deleting only the shell walk would still fail the write.
+mkdir -p "$T/id-base/sub" "$T/id-else"
+printf 'INTENDED\n' > "$T/id-base/sub/node"
+printf 'VICTIM\n' > "$T/id-else/node"
+mv "$T/id-base/sub" "$T/id-base/sub.real"
+ln -s "$T/id-else" "$T/id-base/sub"
+export PF_EMMC_NODE=$T/id-base/sub/node
+export PF_EMMC_DEV=$T/id-base/sub/node
+: > "$PF_LOG"
+if pf_emmc_user_path >/dev/null 2>"$T/path.err"; then
+    note_fail "parent-symlink: gate accepted the path"
+else
+    if ! grep -q 'path identity' "$PF_LOG"; then
+        note_fail "parent-symlink: log missing path identity"
+    else
+        printf '%s\n' "ok parent-symlink"
+    fi
+fi
+if ! cmp -s "$T/id-base/sub.real/node" - << 'EOF'
+INTENDED
+EOF
+then
+    note_fail "parent-symlink: intended node changed"
+fi
+if ! cmp -s "$T/id-else/node" - << 'EOF'
+VICTIM
+EOF
+then
+    note_fail "parent-symlink: victim changed"
+fi
+
+# p → /proc/self. The gate must refuse before any write.
+mkdir -p "$T/id-proc"
+ln -s /proc/self "$T/id-proc/p"
+export PF_EMMC_NODE=$T/id-proc/p/status
+export PF_EMMC_DEV=$T/id-proc/p/status
+expect_refuse "parent-proc" "path identity"
+
+# Control still accepts a regular file in a real directory.
+export PF_EMMC_NODE=$T/plain
+export PF_EMMC_DEV=$T/plain
+: > "$PF_LOG"
+if ! _got=$(pf_emmc_user_path); then
+    note_fail "parent-control: regular file refused"
+elif [ "$_got" != "$T/plain" ]; then
+    note_fail "parent-control: path $_got"
+else
+    printf '%s\n' "ok parent-control"
+fi
+
+# The shell stat runs, then the helper is swapped for a wrapper that
+# replaces the inode and execs the real helper. Without dev= and ino=
+# the new inode is written. With them the write is refused.
+if [ -x "$T/pf-ofd-dd" ]; then
+    cat > "$T/swap-ofd" << EOF
+#!/bin/sh
+set -eu
+path=
+_has_dev=0
+_has_ino=0
+for a in "\$@"; do
+    case \$a in
+        of=*) path=\${a#of=} ;;
+        dev=*) _has_dev=1 ;;
+        ino=*) _has_ino=1 ;;
+    esac
+done
+if [ "\$_has_dev" != 1 ] || [ "\$_has_ino" != 1 ]; then
+    printf 'missing\\n' > "$T/ident.missing"
+fi
+if [ -n "\$path" ] && [ -f "\$path" ] && [ ! -L "\$path" ]; then
+    n=0
+    if [ -f "$T/swap.count" ]; then
+        n=\$(cat "$T/swap.count")
+    fi
+    n=\$((n + 1))
+    printf '%s\\n' "\$n" > "$T/swap.count"
+    sz=\$(stat -c %s "\$path")
+    mv "\$path" "\$path.was.\$n"
+    dd if=/dev/zero bs=1 count="\$sz" status=none | tr '\\000' 'Z' > "\$path"
+fi
+exec "$T/pf-ofd-dd" "\$@"
+EOF
+    chmod 755 "$T/swap-ofd"
+    printf 'ORIGINAL-NODE\n' > "$T/bind-node"
+    printf 'PAYLOAD\n' > "$T/bind-payload"
+    _need=$(stat -c %s "$T/bind-payload")
+    _have=$(stat -c %s "$T/bind-node")
+    if [ "$_have" -lt "$_need" ]; then
+        dd if=/dev/zero bs=1 count=$((_need - _have)) status=none >> "$T/bind-node"
+    fi
+    cp "$T/bind-node" "$T/bind-node.exp"
+    export PF_EMMC_NODE=$T/bind-node
+    export PF_EMMC_DEV=$T/bind-node
+    export PF_OFD_DD=$T/swap-ofd
+    rm -f "$T/swap.count" "$T/ident.missing"
+    : > "$PF_LOG"
+    if pf_emmc_dd_user if="$T/bind-payload" bs=1; then
+        note_fail "devino-swap: pf_emmc_dd_user returned 0"
+    elif [ -f "$T/ident.missing" ]; then
+        note_fail "devino-swap: helper invoked without identity"
+    elif [ ! -f "$T/bind-node.was.1" ]; then
+        note_fail "devino-swap: original inode was not preserved"
+    elif ! cmp -s "$T/bind-node.was.1" "$T/bind-node.exp"; then
+        note_fail "devino-swap: original inode changed"
+    else
+        _landed=$(dd if="$T/bind-node" bs=1 count="$_need" status=none 2>/dev/null || true)
+        _pay=$(dd if="$T/bind-payload" bs=1 count="$_need" status=none)
+        if [ "$_landed" = "$_pay" ]; then
+            note_fail "devino-swap: payload landed on the new inode"
+        else
+            printf '%s\n' "ok devino-swap"
+        fi
+    fi
+    export PF_OFD_DD=$T/pf-ofd-dd
+fi
+
+# The gate's dev/ino must be what dd_once passes. Swap the node on the
+# first emmc ioerr, which runs after the gate and before dd_once, and
+# return 1 so that call still uses the first identity. A later emmc
+# ioerr returns 0: the retry would re-run the gate on the new file and
+# write it, which is not this interval.
+if [ ! -x "${PF_OFD_DD:-}" ] || [ "$PF_OFD_DD" != "$T/pf-ofd-dd" ]; then
+    note_fail "restat-dd-once: pf-ofd-dd missing from the temp dir"
+else
+    printf 'PAYLOAD\n' > "$T/restat-payload"
+    printf 'ORIGINAL-NODE\n' > "$T/restat-node"
+    printf 'SWAPPED-NODE\n' > "$T/restat-swapexp"
+    _need=$(stat -c %s "$T/restat-payload")
+    _have=$(stat -c %s "$T/restat-node")
+    if [ "$_have" -lt "$_need" ]; then
+        dd if=/dev/zero bs=1 count=$((_need - _have)) status=none >> "$T/restat-node"
+    fi
+    _have=$(stat -c %s "$T/restat-swapexp")
+    if [ "$_have" -lt "$_need" ]; then
+        dd if=/dev/zero bs=1 count=$((_need - _have)) status=none >> "$T/restat-swapexp"
+    fi
+    cp "$T/restat-node" "$T/restat-node.exp"
+    _orig_dev=$(stat -c %d "$T/restat-node")
+    _orig_ino=$(stat -c %i "$T/restat-node")
+    export PF_INSTALLER_TEST=1
+    export PF_EMMC_NODE=$T/restat-node
+    export PF_EMMC_DEV=$T/restat-node
+    export PF_OFD_DD=$T/pf-ofd-dd
+    unset PF_FAULT || true
+    printf '0\n' > "$T/restat.faults"
+    pf_fault() {
+        _fs=$1
+        _fk=$2
+        if [ "$_fs" = emmc ] && [ "$_fk" = ioerr ]; then
+            _rf_n=$(cat "$T/restat.faults")
+            _rf_n=$((_rf_n + 1))
+            printf '%s\n' "$_rf_n" > "$T/restat.faults"
+            if [ "$_rf_n" -eq 1 ]; then
+                mv "$T/restat-node" "$T/restat-node.orig"
+                cp "$T/restat-swapexp" "$T/restat-node"
+                return 1
+            fi
+            return 0
+        fi
+        case "${PF_FAULT:-}" in
+            "$_fs:$_fk") return 0 ;;
+            *) return 1 ;;
+        esac
+    }
+    : > "$PF_LOG"
+    # timeout(1) cannot exec a shell function. ulimit -f is the write
+    # backstop, same idea as the ofd cases that can be made to write.
+    (
+        trap '' XFSZ
+        ulimit -c 0
+        ulimit -f 256
+        pf_emmc_dd_user if="$T/restat-payload" bs=1
+    ) && _rs_rc=0 || _rs_rc=$?
+    pf_fault() {
+        _fs=$1
+        _fk=$2
+        case "${PF_FAULT:-}" in
+            "$_fs:$_fk") return 0 ;;
+            *) return 1 ;;
+        esac
+    }
+    _rf_seen=$(cat "$T/restat.faults")
+    if [ "$_rs_rc" -eq 0 ]; then
+        note_fail "restat-dd-once: pf_emmc_dd_user returned 0"
+    elif [ "$_rf_seen" != 2 ]; then
+        note_fail "restat-dd-once: expected 2 emmc ioerr faults, got $_rf_seen"
+    elif [ ! -f "$T/restat-node.orig" ]; then
+        note_fail "restat-dd-once: original inode was not preserved"
+    elif [ "$(stat -c %d "$T/restat-node.orig")" != "$_orig_dev" ] || \
+        [ "$(stat -c %i "$T/restat-node.orig")" != "$_orig_ino" ]; then
+        note_fail "restat-dd-once: original inode identity changed"
+    elif ! cmp -s "$T/restat-node.orig" "$T/restat-node.exp"; then
+        note_fail "restat-dd-once: original inode changed"
+    elif [ ! -f "$T/restat-node" ] || [ -L "$T/restat-node" ]; then
+        note_fail "restat-dd-once: swapped-in node is not a regular file"
+    elif [ "$(stat -c %i "$T/restat-node")" = "$_orig_ino" ]; then
+        note_fail "restat-dd-once: swap did not replace the inode"
+    elif ! cmp -s "$T/restat-node" "$T/restat-swapexp"; then
+        note_fail "restat-dd-once: swapped-in node changed"
+    else
+        printf '%s\n' "ok restat-dd-once"
+    fi
+fi
+
+# SHOULD-2: rdev is derived from the identified user-area node only.
+rdev_refuse() {
+    _rr_name=$1
+    _rr_node=$2
+    if ! type pf_emmc_user_rdev >/dev/null 2>&1; then
+        note_fail "$_rr_name: pf_emmc_user_rdev missing"
+        return 0
+    fi
+    if pf_emmc_user_rdev "$_rr_node" >/dev/null 2>"$T/rdev.err"; then
+        note_fail "$_rr_name: accepted $_rr_node"
+        return 0
+    fi
+    printf '%s\n' "ok $_rr_name"
+}
+rdev_refuse "rdev-boot0" "/tmp/mmcblk2boot0"
+rdev_refuse "rdev-boot1" "/tmp/mmcblk2boot1"
+rdev_refuse "rdev-boot" "/tmp/mmcblk2boot"
+rdev_refuse "rdev-rpmb" "/tmp/mmcblk2rpmb"
+rdev_refuse "rdev-not-mmc" "$T/plain"
+printf 'x\n' > "$T/mmcblk2"
+rdev_refuse "rdev-regular-mmcblk" "$T/mmcblk2"
 
 if [ "$bad" -ne 0 ]; then
     printf '%s\n' "test_emmc_path_gate failed" >&2

@@ -15,7 +15,7 @@ fail() {
     exit 1
 }
 
-gcc -O2 -o "$T/pf-ofd-dd" "$ROOT/image/installer/pf-ofd-dd.c" || \
+gcc -O2 -Wall -Wextra -o "$T/pf-ofd-dd" "$ROOT/image/installer/pf-ofd-dd.c" || \
     fail "compile pf-ofd-dd"
 cat > "$T/shim.c" << 'EOF'
 #define _GNU_SOURCE
@@ -23,27 +23,27 @@ cat > "$T/shim.c" << 'EOF'
 #include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/sysmacros.h>
+#include <sys/vfs.h>
 #include <unistd.h>
 
 static int (*real_open)(const char *, int, ...);
 static int (*real_open64)(const char *, int, ...);
+static int (*real_openat64)(int, const char *, int, ...);
 static int (*real_fstat64)(int, struct stat64 *);
+static int (*real_lstat64)(const char *, struct stat64 *);
+static int (*real_fstatat64)(int, const char *, struct stat64 *, int);
+static int (*real_fstatfs64)(int, struct statfs64 *);
+static int (*real_ioctl)(int, unsigned long, void *);
 static ssize_t (*real_write)(int, const void *, size_t);
 static int out_fd = -1;
 static int short_left = 1;
 static int eintr_left = 1;
-
-static void init_syms(void) {
-    if (real_write)
-        return;
-    real_open = dlsym(RTLD_NEXT, "open");
-    real_open64 = dlsym(RTLD_NEXT, "open64");
-    real_fstat64 = dlsym(RTLD_NEXT, "fstat64");
-    real_write = dlsym(RTLD_NEXT, "write");
-}
 
 static int mode_is(const char *want) {
     const char *v = getenv("PF_OFD_MODE");
@@ -55,6 +55,41 @@ static int is_out(const char *path) {
     return want && path && strcmp(path, want) == 0;
 }
 
+static void init_syms(void) {
+    if (real_write)
+        return;
+    real_open = dlsym(RTLD_NEXT, "open");
+    real_open64 = dlsym(RTLD_NEXT, "open64");
+    real_openat64 = dlsym(RTLD_NEXT, "openat64");
+    real_fstat64 = dlsym(RTLD_NEXT, "fstat64");
+    real_lstat64 = dlsym(RTLD_NEXT, "lstat64");
+    real_fstatat64 = dlsym(RTLD_NEXT, "fstatat64");
+    real_fstatfs64 = dlsym(RTLD_NEXT, "fstatfs64");
+    real_ioctl = dlsym(RTLD_NEXT, "ioctl");
+    real_write = dlsym(RTLD_NEXT, "write");
+}
+
+/* Record a path that resolves under /proc or /sys and refuse the open.
+ * realpath is only used so the red case does not open that file itself. */
+static int block_proc(const char *path) {
+    char resolved[4096];
+    const char *mark;
+    int fd;
+    if (!mode_is("procopen") || path == NULL || realpath(path, resolved) == NULL)
+        return 0;
+    if (strcmp(resolved, "/proc") != 0 && strncmp(resolved, "/proc/", 6) != 0 &&
+        strcmp(resolved, "/sys") != 0 && strncmp(resolved, "/sys/", 5) != 0)
+        return 0;
+    mark = getenv("PF_OFD_PROCMARK");
+    if (mark != NULL) {
+        fd = real_open(mark, O_CREAT | O_WRONLY | O_TRUNC, 0644);
+        if (fd >= 0)
+            close(fd);
+    }
+    errno = EPERM;
+    return 1;
+}
+
 static void note_out(const char *path, int fd) {
     if (fd >= 0 && is_out(path))
         out_fd = fd;
@@ -63,6 +98,13 @@ static void note_out(const char *path, int fd) {
 static int call_open(const char *path, int flags, mode_t mode, int is64) {
     int fd;
     init_syms();
+    if (block_proc(path))
+        return -1;
+    if (mode_is("blkbusy") && (flags & O_EXCL) &&
+        ((flags & O_ACCMODE) == O_RDWR) && is_out(path)) {
+        errno = EBUSY;
+        return -1;
+    }
     if (mode_is("unlink") && is_out(path))
         unlink(path);
     if (is64) {
@@ -77,6 +119,80 @@ static int call_open(const char *path, int flags, mode_t mode, int is64) {
     }
     note_out(path, fd);
     return fd;
+}
+
+#ifndef RENAME_EXCHANGE
+#define RENAME_EXCHANGE 2
+#endif
+
+static int is_out_base(const char *path) {
+    const char *want = getenv("PF_OFD_OUT");
+    const char *base;
+
+    if (!want || !path)
+        return 0;
+    if (is_out(path))
+        return 1;
+    base = strrchr(want, '/');
+    base = base ? base + 1 : want;
+    return strcmp(path, base) == 0;
+}
+
+static int is_parent_base(const char *path) {
+    const char *parent = getenv("PF_OFD_PARENT");
+    const char *base;
+
+    if (!parent || !path)
+        return 0;
+    base = strrchr(parent, '/');
+    base = base ? base + 1 : parent;
+    return strcmp(path, base) == 0;
+}
+
+int openat64(int dirfd, const char *path, int flags, ...) {
+    mode_t mode = 0;
+    int fd;
+    init_syms();
+    if (block_proc(path))
+        return -1;
+    if (mode_is("unlink") && is_out_base(path) &&
+        ((flags & O_ACCMODE) == O_RDWR) && !(flags & O_DIRECTORY)) {
+        if (dirfd == AT_FDCWD)
+            unlink(path);
+        else
+            unlinkat(dirfd, path, 0);
+    }
+    if (mode_is("blkbusy") && (flags & O_EXCL) &&
+        ((flags & O_ACCMODE) == O_RDWR) && is_out_base(path)) {
+        errno = EBUSY;
+        return -1;
+    }
+    if (flags & O_CREAT) {
+        va_list ap;
+        va_start(ap, flags);
+        mode = va_arg(ap, mode_t);
+        va_end(ap);
+        fd = real_openat64(dirfd, path, flags, mode);
+    } else {
+        fd = real_openat64(dirfd, path, flags);
+    }
+    if (fd >= 0 && mode_is("parentswap") && (flags & O_DIRECTORY) &&
+        is_parent_base(path)) {
+        const char *parent = getenv("PF_OFD_PARENT");
+        const char *elsep = getenv("PF_OFD_ELSEWHERE");
+        if (parent && elsep)
+            syscall(SYS_renameat2, AT_FDCWD, parent, AT_FDCWD, elsep,
+                    RENAME_EXCHANGE);
+    }
+    if (fd >= 0 && ((flags & O_ACCMODE) == O_RDWR) && !(flags & O_DIRECTORY) &&
+        is_out_base(path))
+        out_fd = fd;
+    return fd;
+}
+
+/* glibc fortify: openat without O_CREAT is redirected here. */
+int __openat64_2(int dirfd, const char *path, int flags) {
+    return openat64(dirfd, path, flags);
 }
 
 int open(const char *path, int flags, ...) {
@@ -101,14 +217,85 @@ int open64(const char *path, int flags, ...) {
     return call_open(path, flags, mode, 1);
 }
 
+static void force_kind(struct stat64 *st, const char *path, int fd, int use_fd) {
+    mode_t kind = 0;
+    if (st == NULL)
+        return;
+    if (use_fd) {
+        if (fd != out_fd)
+            return;
+    } else if (!is_out_base(path)) {
+        return;
+    }
+    if (mode_is("blk") || mode_is("blkbusy"))
+        kind = S_IFBLK;
+    else if (!use_fd && mode_is("chr"))
+        kind = S_IFCHR;
+    else if (!use_fd && mode_is("sock"))
+        kind = S_IFSOCK;
+    else if (use_fd && mode_is("fifo"))
+        kind = S_IFIFO;
+    if (kind != 0)
+        st->st_mode = (st->st_mode & ~S_IFMT) | kind;
+    if (kind == S_IFBLK)
+        st->st_rdev = makedev(179, 0);
+    if (use_fd && mode_is("ino"))
+        st->st_ino += 1;
+}
+
+int lstat64(const char *path, struct stat64 *st) {
+    int rc;
+    init_syms();
+    rc = real_lstat64(path, st);
+    if (rc == 0)
+        force_kind(st, path, -1, 0);
+    return rc;
+}
+
+int fstatat64(int dirfd, const char *path, struct stat64 *st, int flags) {
+    int rc;
+    init_syms();
+    rc = real_fstatat64(dirfd, path, st, flags);
+    if (rc == 0 && is_out_base(path))
+        force_kind(st, path, -1, 0);
+    return rc;
+}
+
 int fstat64(int fd, struct stat64 *st) {
     int rc;
     init_syms();
     rc = real_fstat64(fd, st);
-    if (rc == 0 && st && mode_is("fifo") && fd == out_fd) {
-        st->st_mode = (st->st_mode & ~S_IFMT) | S_IFIFO;
-    }
+    if (rc == 0)
+        force_kind(st, NULL, fd, 1);
     return rc;
+}
+
+int fstatfs64(int fd, struct statfs64 *st) {
+    int rc;
+    init_syms();
+    rc = real_fstatfs64(fd, st);
+    if (rc == 0 && st && fd == out_fd && mode_is("procfs"))
+        st->f_type = 0x9fa0;
+    if (rc == 0 && st && fd == out_fd && mode_is("sysfs"))
+        st->f_type = 0x62656572;
+    if (rc == 0 && st && fd == out_fd && mode_is("debugfs"))
+        st->f_type = 0x64626720;
+    return rc;
+}
+
+int ioctl(int fd, unsigned long req, ...) {
+    void *arg;
+    va_list ap;
+    init_syms();
+    va_start(ap, req);
+    arg = va_arg(ap, void *);
+    va_end(ap);
+    if (fd == out_fd && (mode_is("blk") || mode_is("blkbusy")) && arg != NULL) {
+        unsigned long long sz = strtoull(getenv("PF_OFD_BLKSIZE") ? getenv("PF_OFD_BLKSIZE") : "0", NULL, 10);
+        memcpy(arg, &sz, sizeof sz);
+        return 0;
+    }
+    return real_ioctl(fd, req, arg);
 }
 
 ssize_t write(int fd, const void *buf, size_t n) {
@@ -161,6 +348,17 @@ expect_keep() {
         : > "$T/snap.miss"
         _ek_sz=
     fi
+    if [ "${PF_OFD_NOIDENT:-}" != 1 ]; then
+        _ek_has=0
+        for _ek_a in "$@"; do
+            case $_ek_a in
+                dev=*|ino=*) _ek_has=1 ;;
+            esac
+        done
+        if [ "$_ek_has" = 0 ] && [ -e "$_ek_out" ]; then
+            set -- "$@" "dev=$(stat -c %d "$_ek_out")" "ino=$(stat -c %i "$_ek_out")"
+        fi
+    fi
     if run_of "$@"; then
         note_fail "$_ek_name: returned 0"
         return 0
@@ -198,6 +396,17 @@ expect_absent() {
     _ea_name=$1
     _ea_out=$2
     shift 2
+    if [ "${PF_OFD_NOIDENT:-}" != 1 ]; then
+        _ea_has=0
+        for _ea_a in "$@"; do
+            case $_ea_a in
+                dev=*|ino=*) _ea_has=1 ;;
+            esac
+        done
+        if [ "$_ea_has" = 0 ] && [ -e "$_ea_out" ]; then
+            set -- "$@" "dev=$(stat -c %d "$_ea_out")" "ino=$(stat -c %i "$_ea_out")"
+        fi
+    fi
     if run_of "$@"; then
         note_fail "$_ea_name: returned 0"
         return 0
@@ -218,6 +427,17 @@ expect_ok_file() {
     _eo_out=$2
     _eo_exp=$3
     shift 3
+    if [ "${PF_OFD_NOIDENT:-}" != 1 ]; then
+        _eo_has=0
+        for _eo_a in "$@"; do
+            case $_eo_a in
+                dev=*|ino=*) _eo_has=1 ;;
+            esac
+        done
+        if [ "$_eo_has" = 0 ] && [ -e "$_eo_out" ]; then
+            set -- "$@" "dev=$(stat -c %d "$_eo_out")" "ino=$(stat -c %i "$_eo_out")"
+        fi
+    fi
     if ! run_of "$@"; then
         note_fail "$_eo_name: returned $_run_rc"
         return 0
@@ -414,6 +634,288 @@ fill "$T/count-empty-of" A 64
 expect_keep "count-empty" "$T/count-empty-of" \
     "$BIN" if="$T/in16" of="$T/count-empty-of" bs=512 "count=" \
     conv=notrunc status=none
+
+# Parent directory is a symlink to another regular file. Following it
+# writes the elsewhere node. Both nodes must stay unchanged.
+mkdir -p "$T/base/sub" "$T/elsewhere"
+fill "$T/base/sub/node" A 64
+fill "$T/elsewhere/node" A 64
+mv "$T/base/sub" "$T/base/sub.real"
+ln -s "$T/elsewhere" "$T/base/sub"
+expect_keep "parent-symlink" "$T/elsewhere/node" \
+    "$BIN" if="$T/in16" of="$T/base/sub/node" bs=512 conv=notrunc status=none
+if ! cmp -s "$T/base/sub.real/node" "$T/elsewhere/node.keep" 2>/dev/null; then
+    fill "$T/parent-exp" A 64
+    if ! cmp -s "$T/base/sub.real/node" "$T/parent-exp"; then
+        note_fail "parent-symlink: intended node changed"
+    fi
+fi
+
+# Middle component is a symlink. The final parent component is a real
+# directory, so fstatat(AT_FDCWD, parent, AT_SYMLINK_NOFOLLOW) still sees
+# that directory. Only O_NOFOLLOW on the walk's component openat refuses
+# this. Following it writes the real node.
+mkdir -p "$T/mid-real/sub"
+fill "$T/mid-real/sub/node" A 64
+ln -s "$T/mid-real" "$T/mid-link"
+if [ ! -L "$T/mid-link" ] || [ -L "$T/mid-link/sub" ] || \
+    [ ! -d "$T/mid-link/sub" ] || [ ! -f "$T/mid-real/sub/node" ]; then
+    note_fail "walk-nofollow setup: need a symlinked middle directory"
+else
+    expect_keep "walk-nofollow" "$T/mid-real/sub/node" \
+        sh -c 'trap "" XFSZ; ulimit -c 0; ulimit -f 256; exec timeout 3 "$@"' sh \
+        "$BIN" if="$T/in16" of="$T/mid-link/sub/node" bs=512 \
+        conv=notrunc status=none
+fi
+
+# p → /proc/self. Refusal must not open the proc file.
+mkdir -p "$T/pbase"
+ln -s /proc/self "$T/pbase/p"
+rm -f "$T/proc-opened"
+_pproc_dev=$(stat -c %d "$T/pbase/p/status" 2>/dev/null || printf '%s' 0)
+_pproc_ino=$(stat -c %i "$T/pbase/p/status" 2>/dev/null || printf '%s' 0)
+if run_of env LD_PRELOAD="$SHIM" PF_OFD_MODE=procopen PF_OFD_PROCMARK="$T/proc-opened" \
+    sh -c 'trap "" XFSZ; ulimit -c 0; ulimit -f 256; exec timeout 3 "$@"' sh \
+    "$BIN" if="$T/in16" of="$T/pbase/p/status" bs=512 \
+    dev="$_pproc_dev" ino="$_pproc_ino" conv=notrunc status=none
+then
+    note_fail "parent-proc: returned 0"
+elif [ -f "$T/proc-opened" ]; then
+    note_fail "parent-proc: opened a proc or sys path"
+elif ! grep -q 'pf-ofd-dd: write failed' "$T/dd.err"; then
+    note_fail "parent-proc: missing write-failed message"
+else
+    printf '%s\n' "ok parent-proc"
+fi
+
+# fstat inode disagrees with lstat. Passing dev= on the old helper is an
+# unknown arg and would refuse without a write, so this case does not.
+fill "$T/ino-of" A 64
+expect_keep "fstat-ino" "$T/ino-of" \
+    LD_PRELOAD="$SHIM" PF_OFD_MODE=ino PF_OFD_OUT="$T/ino-of" \
+    "$BIN" if="$T/in16" of="$T/ino-of" bs=512 conv=notrunc status=none
+
+# A supplied identity that matches still writes. A wrong ino does not.
+fill "$T/bind-of" A 32
+fill "$T/bind-exp" A 32
+printf '01234567' | dd of="$T/bind-exp" bs=1 conv=notrunc status=none
+_bind_dev=$(stat -c %d "$T/bind-of")
+_bind_ino=$(stat -c %i "$T/bind-of")
+expect_ok_file "devino-match" "$T/bind-of" "$T/bind-exp" \
+    "$BIN" if="$T/in8" of="$T/bind-of" bs=8 dev="$_bind_dev" ino="$_bind_ino" \
+    conv=notrunc status=none
+fill "$T/bind-bad" A 64
+expect_keep "devino-wrong" "$T/bind-bad" \
+    "$BIN" if="$T/in16" of="$T/bind-bad" bs=512 dev="$_bind_dev" ino=1 \
+    conv=notrunc status=none
+expect_keep "devino-half" "$T/bind-bad" \
+    "$BIN" if="$T/in16" of="$T/bind-bad" bs=512 dev="$_bind_dev" \
+    conv=notrunc status=none
+
+# Block size is the ioctl size. The happy path is the one the old helper
+# refuses, because lstat of a block node is not a regular file.
+fill "$T/blk-of" A 64
+fill "$T/blk-exp" A 64
+printf '01234567' | dd of="$T/blk-exp" bs=1 conv=notrunc status=none
+_blk_sz=$(stat -c %s "$T/blk-of")
+expect_ok_file "blk-size-write" "$T/blk-of" "$T/blk-exp" \
+    LD_PRELOAD="$SHIM" PF_OFD_MODE=blk PF_OFD_OUT="$T/blk-of" \
+    PF_OFD_BLKSIZE="$_blk_sz" \
+    "$BIN" if="$T/in8" of="$T/blk-of" bs=8 rdev=179:0 \
+    conv=notrunc status=none
+# st_size is large. The ioctl size is smaller than the write. Using st_size
+# would change the file. A timeout is the hang backstop.
+fill "$T/blk-small" A 4096
+expect_keep "blk-size-small" "$T/blk-small" \
+    sh -c 'trap "" XFSZ; ulimit -c 0; ulimit -f 256; exec timeout 3 "$@"' sh \
+    env LD_PRELOAD="$SHIM" PF_OFD_MODE=blk PF_OFD_OUT="$T/blk-small" \
+    PF_OFD_BLKSIZE=8 \
+    "$BIN" if="$T/in16" of="$T/blk-small" bs=512 rdev=179:0 \
+    conv=notrunc status=none
+
+# procfs magic on a regular file whose path is not under /proc or /sys.
+fill "$T/procfs-of" A 64
+expect_keep "fstatfs-proc" "$T/procfs-of" \
+    LD_PRELOAD="$SHIM" PF_OFD_MODE=procfs PF_OFD_OUT="$T/procfs-of" \
+    "$BIN" if="$T/in16" of="$T/procfs-of" bs=512 conv=notrunc status=none
+fill "$T/sysfs-of" A 64
+expect_keep "fstatfs-sys" "$T/sysfs-of" \
+    LD_PRELOAD="$SHIM" PF_OFD_MODE=sysfs PF_OFD_OUT="$T/sysfs-of" \
+    "$BIN" if="$T/in16" of="$T/sysfs-of" bs=512 conv=notrunc status=none
+
+# Not a regular file and not a block device.
+mkdir -p "$T/dir-of"
+printf 'keep\n' > "$T/dir-of/sentinel"
+_dir_dev=$(stat -c %d "$T/dir-of")
+_dir_ino=$(stat -c %i "$T/dir-of")
+if run_of "$BIN" if="$T/in16" of="$T/dir-of" bs=512 \
+    dev="$_dir_dev" ino="$_dir_ino" conv=notrunc status=none; then
+    note_fail "dir-of: returned 0"
+elif ! cmp -s "$T/dir-of/sentinel" - << 'EOF'
+keep
+EOF
+then
+    note_fail "dir-of: sentinel changed"
+elif ! grep -q 'pf-ofd-dd: write failed' "$T/dd.err"; then
+    note_fail "dir-of: missing write-failed message"
+else
+    printf '%s\n' "ok dir-of"
+fi
+mkfifo "$T/fifo-node"
+_fifo_dev=$(stat -c %d "$T/fifo-node")
+_fifo_ino=$(stat -c %i "$T/fifo-node")
+if run_of "$BIN" if="$T/in16" of="$T/fifo-node" bs=512 \
+    dev="$_fifo_dev" ino="$_fifo_ino" conv=notrunc status=none; then
+    note_fail "fifo-of: returned 0"
+elif [ ! -p "$T/fifo-node" ]; then
+    note_fail "fifo-of: fifo disappeared"
+elif ! grep -q 'pf-ofd-dd: write failed' "$T/dd.err"; then
+    note_fail "fifo-of: missing write-failed message"
+else
+    printf '%s\n' "ok fifo-of"
+fi
+fill "$T/chr-of" A 64
+expect_keep "chr-of" "$T/chr-of" \
+    LD_PRELOAD="$SHIM" PF_OFD_MODE=chr PF_OFD_OUT="$T/chr-of" \
+    "$BIN" if="$T/in16" of="$T/chr-of" bs=512 conv=notrunc status=none
+fill "$T/sock-of" A 64
+expect_keep "sock-of" "$T/sock-of" \
+    LD_PRELOAD="$SHIM" PF_OFD_MODE=sock PF_OFD_OUT="$T/sock-of" \
+    "$BIN" if="$T/in16" of="$T/sock-of" bs=512 conv=notrunc status=none
+
+# SHOULD-1: both halves of the identity are required. A missing pair used
+# to write. ino= alone and a wrong dev= with the right ino= must refuse.
+fill "$T/noid-of" A 64
+PF_OFD_NOIDENT=1 expect_keep "devino-omitted" "$T/noid-of" \
+    "$BIN" if="$T/in16" of="$T/noid-of" bs=512 conv=notrunc status=none
+fill "$T/ino-only-of" A 64
+_ino_only_ino=$(stat -c %i "$T/ino-only-of")
+expect_keep "devino-ino-only" "$T/ino-only-of" \
+    "$BIN" if="$T/in16" of="$T/ino-only-of" bs=512 ino="$_ino_only_ino" \
+    conv=notrunc status=none
+fill "$T/skip-dev-of" A 64
+_skip_dev_ino=$(stat -c %i "$T/skip-dev-of")
+expect_keep "devino-wrong-dev" "$T/skip-dev-of" \
+    "$BIN" if="$T/in16" of="$T/skip-dev-of" bs=512 dev=1 ino="$_skip_dev_ino" \
+    conv=notrunc status=none
+
+# SHOULD-1: parent directory exchanged after the last walk openat, with
+# no identity. The current path-based open writes the victim.
+mkdir -p "$T/swap0/int/dir" "$T/swap0/vic/dir"
+fill "$T/swap0/int/dir/node" A 64
+fill "$T/swap0/vic/dir/node" V 64
+if run_of \
+    LD_PRELOAD="$SHIM" PF_OFD_MODE=parentswap \
+    PF_OFD_OUT="$T/swap0/int/dir/node" \
+    PF_OFD_PARENT="$T/swap0/int/dir" \
+    PF_OFD_ELSEWHERE="$T/swap0/vic/dir" \
+    "$BIN" if="$T/in16" of="$T/swap0/int/dir/node" bs=512 \
+    conv=notrunc status=none
+then
+    note_fail "parent-swap-noid: returned 0"
+elif grep -q BBBBBBBBBBBBBBBB "$T/swap0/int/dir/node" "$T/swap0/vic/dir/node" \
+    2>/dev/null
+then
+    note_fail "parent-swap-noid: input bytes landed outside the intended dir"
+elif ! grep -q 'pf-ofd-dd: write failed' "$T/dd.err"; then
+    note_fail "parent-swap-noid: missing write-failed message"
+else
+    printf '%s\n' "ok parent-swap-noid"
+fi
+
+# SHOULD-1: parent directory exchanged after the last walk openat. The
+# write must not land on the victim, and the helper must refuse.
+# expect_keep cannot snapshot the path: RENAME_EXCHANGE moves the inodes.
+mkdir -p "$T/swap/int/dir" "$T/swap/vic/dir"
+fill "$T/swap/int/dir/node" A 64
+fill "$T/swap/vic/dir/node" V 64
+cp "$T/swap/int/dir/node" "$T/swap/int.node.exp"
+cp "$T/swap/vic/dir/node" "$T/swap/vic.node.exp"
+_swap_dev=$(stat -c %d "$T/swap/int/dir/node")
+_swap_ino=$(stat -c %i "$T/swap/int/dir/node")
+if run_of \
+    LD_PRELOAD="$SHIM" PF_OFD_MODE=parentswap \
+    PF_OFD_OUT="$T/swap/int/dir/node" \
+    PF_OFD_PARENT="$T/swap/int/dir" \
+    PF_OFD_ELSEWHERE="$T/swap/vic/dir" \
+    "$BIN" if="$T/in16" of="$T/swap/int/dir/node" bs=512 \
+    dev="$_swap_dev" ino="$_swap_ino" conv=notrunc status=none
+then
+    note_fail "parent-swap: returned 0"
+elif ! grep -q 'pf-ofd-dd: write failed' "$T/dd.err"; then
+    note_fail "parent-swap: missing write-failed message"
+elif grep -q BBBBBBBBBBBBBBBB "$T/swap/int/dir/node" "$T/swap/vic/dir/node" \
+    2>/dev/null
+then
+    note_fail "parent-swap: input bytes landed outside the intended dir"
+else
+    _int_now=$(cat "$T/swap/int/dir/node")
+    _vic_now=$(cat "$T/swap/vic/dir/node")
+    _int_exp=$(cat "$T/swap/int.node.exp")
+    _vic_exp=$(cat "$T/swap/vic.node.exp")
+    case "$_int_now$_vic_now" in
+        "$_int_exp$_vic_exp"|"$_vic_exp$_int_exp")
+            printf '%s\n' "ok parent-swap"
+            ;;
+        *)
+            note_fail "parent-swap: an inode was written"
+            ;;
+    esac
+fi
+
+# SHOULD-2: a block of= needs matching rdev=MAJ:MIN. Missing or wrong
+# rdev is a refusal. O_EXCL EBUSY is a refusal.
+fill "$T/blk-nordv" A 64
+_nordv_sz=$(stat -c %s "$T/blk-nordv")
+expect_keep "blk-rdev-missing" "$T/blk-nordv" \
+    sh -c 'trap "" XFSZ; ulimit -c 0; ulimit -f 256; exec timeout 3 "$@"' sh \
+    env LD_PRELOAD="$SHIM" PF_OFD_MODE=blk PF_OFD_OUT="$T/blk-nordv" \
+    PF_OFD_BLKSIZE="$_nordv_sz" \
+    "$BIN" if="$T/in16" of="$T/blk-nordv" bs=512 conv=notrunc status=none
+fill "$T/blk-badrdv" A 64
+_badrdv_sz=$(stat -c %s "$T/blk-badrdv")
+_badrdv_dev=$(stat -c %d "$T/blk-badrdv")
+_badrdv_ino=$(stat -c %i "$T/blk-badrdv")
+expect_keep "blk-rdev-wrong" "$T/blk-badrdv" \
+    sh -c 'trap "" XFSZ; ulimit -c 0; ulimit -f 256; exec timeout 3 "$@"' sh \
+    env LD_PRELOAD="$SHIM" PF_OFD_MODE=blk PF_OFD_OUT="$T/blk-badrdv" \
+    PF_OFD_BLKSIZE="$_badrdv_sz" \
+    "$BIN" if="$T/in16" of="$T/blk-badrdv" bs=512 \
+    dev="$_badrdv_dev" ino="$_badrdv_ino" rdev=179:1 \
+    conv=notrunc status=none
+fill "$T/blk-okrdv" A 32
+fill "$T/blk-okrdv-exp" A 32
+printf '01234567' | dd of="$T/blk-okrdv-exp" bs=1 conv=notrunc status=none
+_okrdv_sz=$(stat -c %s "$T/blk-okrdv")
+_okrdv_dev=$(stat -c %d "$T/blk-okrdv")
+_okrdv_ino=$(stat -c %i "$T/blk-okrdv")
+expect_ok_file "blk-rdev-match" "$T/blk-okrdv" "$T/blk-okrdv-exp" \
+    sh -c 'trap "" XFSZ; ulimit -c 0; ulimit -f 256; exec timeout 3 "$@"' sh \
+    env LD_PRELOAD="$SHIM" PF_OFD_MODE=blk PF_OFD_OUT="$T/blk-okrdv" \
+    PF_OFD_BLKSIZE="$_okrdv_sz" \
+    "$BIN" if="$T/in8" of="$T/blk-okrdv" bs=8 \
+    dev="$_okrdv_dev" ino="$_okrdv_ino" rdev=179:0 \
+    conv=notrunc status=none
+fill "$T/blk-busy" A 64
+_busy_sz=$(stat -c %s "$T/blk-busy")
+_busy_dev=$(stat -c %d "$T/blk-busy")
+_busy_ino=$(stat -c %i "$T/blk-busy")
+expect_keep "blk-oexcl-ebusy" "$T/blk-busy" \
+    sh -c 'trap "" XFSZ; ulimit -c 0; ulimit -f 256; exec timeout 3 "$@"' sh \
+    env LD_PRELOAD="$SHIM" PF_OFD_MODE=blkbusy PF_OFD_OUT="$T/blk-busy" \
+    PF_OFD_BLKSIZE="$_busy_sz" \
+    "$BIN" if="$T/in16" of="$T/blk-busy" bs=512 \
+    dev="$_busy_dev" ino="$_busy_ino" rdev=179:0 \
+    conv=notrunc status=none
+
+# SOFT-1: debugfs magic on a path outside /proc and /sys.
+fill "$T/debugfs-of" A 64
+_dbg_dev=$(stat -c %d "$T/debugfs-of")
+_dbg_ino=$(stat -c %i "$T/debugfs-of")
+expect_keep "fstatfs-debugfs" "$T/debugfs-of" \
+    LD_PRELOAD="$SHIM" PF_OFD_MODE=debugfs PF_OFD_OUT="$T/debugfs-of" \
+    "$BIN" if="$T/in16" of="$T/debugfs-of" bs=512 \
+    dev="$_dbg_dev" ino="$_dbg_ino" conv=notrunc status=none
 
 if [ "$bad" -ne 0 ]; then
     fail "one or more guards failed"

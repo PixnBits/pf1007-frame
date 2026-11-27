@@ -171,8 +171,9 @@ if [ -f "$dest/$DTB" ]; then
 fi
 
 printf 'dtb-emmc\n' > "$src/$DTB"
+"$ROOT/image/pin-boot0.sh" "$src/u-boot-emmc.bin" "$work/ext.pin"
 rm -rf "$dest"
-PF_EMMC_PAYLOAD_DIR=$src PF_EMMC_PAYLOAD_OUT=$dest \
+PF_BOOT0_PIN=$work/ext.pin PF_EMMC_PAYLOAD_DIR=$src PF_EMMC_PAYLOAD_OUT=$dest \
     "$ROOT/image/emmc-payload.sh" >"$work/pay-ok.out" 2>"$work/pay-ok.err" || \
     fail "emmc-payload.sh failed with $DTB present"
 grep -q 'emmc-payload: staged' "$work/pay-ok.out" || \
@@ -241,7 +242,8 @@ chmod 755 "$badcp/cp"
 printf 'boot_slot\naltbootcmd\n/slot-${boot_slot}/\n' > "$src/boot-emmc.scr"
 rm -rf "$baddest"
 set +e
-PATH="$badcp:$PATH" PF_EMMC_PAYLOAD_DIR=$src PF_EMMC_PAYLOAD_OUT=$baddest \
+PATH="$badcp:$PATH" PF_BOOT0_PIN=$work/ext.pin \
+    PF_EMMC_PAYLOAD_DIR=$src PF_EMMC_PAYLOAD_OUT=$baddest \
     "$ROOT/image/emmc-payload.sh" >"$work/pay-bad.out" 2>"$work/pay-bad.err"
 pay_bad_rc=$?
 set -e
@@ -268,11 +270,19 @@ then
     cat "$work/pay-bad.err" >&2
     fail "corrupted DEST u-boot-emmc.bin was pinned as staged (rc=$pay_bad_rc bad_pin=$bad_pin)"
 fi
-if ! grep -F 'pin-boot0.sh' "$ROOT/image/emmc-payload.sh" | grep -F -q '$SRC/u-boot-emmc.bin'; then
-    fail "pin-boot0.sh is not invoked on SRC/u-boot-emmc.bin"
+rm -rf "$dest"
+set +e
+env -u PF_BOOT0_PIN PF_EMMC_PAYLOAD_DIR=$src PF_EMMC_PAYLOAD_OUT=$dest \
+    "$ROOT/image/emmc-payload.sh" >"$work/pay-nopin.out" 2>"$work/pay-nopin.err"
+pay_nopin_rc=$?
+set -e
+if [ "$pay_nopin_rc" -eq 0 ] || \
+    grep -q 'emmc-payload: staged' "$work/pay-nopin.out" "$work/pay-nopin.err"
+then
+    fail "emmc-payload.sh staged with no external pin"
 fi
-if grep -F 'pin-boot0.sh' "$ROOT/image/emmc-payload.sh" | grep -F -q '$DEST/u-boot-emmc.bin'; then
-    fail "pin-boot0.sh reads the staged DEST u-boot-emmc.bin"
+if grep -F 'pin-boot0.sh' "$ROOT/image/emmc-payload.sh"; then
+    fail "emmc-payload.sh mints a pin with pin-boot0.sh"
 fi
 
 if [ "$gaps" -ne 0 ]; then
