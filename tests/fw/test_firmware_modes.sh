@@ -269,6 +269,8 @@ fi
 grep -q 'PF_BUILD_NUM must be a decimal integer' "$work/badnum.err"
 
 rm -f "$abs/fw_patch_8800dc_u02h.bin"
+mkdir -p "$work/missing"
+printf 'u-boot-emmc-fixture\n' > "$work/missing/u-boot-emmc.bin"
 if env -u PF_NO_FIRMWARE -u PF_DEV_CONSOLE PF_FIRMWARE_DIR="$abs" \
     PF_FIRMWARE_CONFIRM=1 PF_GEN_OUT="$work/missing" \
     "$ROOT/image/initramfs/gen.sh" >"$work/miss.out" 2>"$work/miss.err"; then

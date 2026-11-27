@@ -15,7 +15,7 @@ fail() {
     exit 1
 }
 
-gcc -O2 -o "$T/pf-ofd-dd" "$ROOT/image/installer/pf-ofd-dd.c" || \
+gcc -O2 -Wall -Wextra -o "$T/pf-ofd-dd" "$ROOT/image/installer/pf-ofd-dd.c" || \
     fail "compile pf-ofd-dd"
 cat > "$T/fail.c" << 'EOF'
 #define _GNU_SOURCE
@@ -30,6 +30,7 @@ cat > "$T/fail.c" << 'EOF'
 
 static int (*real_open)(const char *, int, ...);
 static int (*real_open64)(const char *, int, ...);
+static int (*real_openat64)(int, const char *, int, ...);
 static int (*real_fsync)(int);
 static int (*real_close)(int);
 static int out_fd = -1;
@@ -39,6 +40,7 @@ static void init_syms(void) {
         return;
     real_open = dlsym(RTLD_NEXT, "open");
     real_open64 = dlsym(RTLD_NEXT, "open64");
+    real_openat64 = dlsym(RTLD_NEXT, "openat64");
     real_fsync = dlsym(RTLD_NEXT, "fsync");
     real_close = dlsym(RTLD_NEXT, "close");
 }
@@ -48,10 +50,43 @@ static int mode_is(const char *want) {
     return v && strcmp(v, want) == 0;
 }
 
-static void note_out(const char *path, int fd) {
+static int is_out_base(const char *path) {
     const char *want = getenv("PF_OFD_FAIL_PATH");
-    if (fd >= 0 && want && path && strcmp(path, want) == 0)
+    const char *base;
+    if (!want || !path)
+        return 0;
+    if (strcmp(path, want) == 0)
+        return 1;
+    base = strrchr(want, '/');
+    base = base ? base + 1 : want;
+    return strcmp(path, base) == 0;
+}
+
+static void note_out(const char *path, int fd) {
+    if (fd >= 0 && is_out_base(path))
         out_fd = fd;
+}
+
+int openat64(int dirfd, const char *path, int flags, ...) {
+    mode_t mode = 0;
+    int fd;
+    init_syms();
+    if (flags & O_CREAT) {
+        va_list ap;
+        va_start(ap, flags);
+        mode = va_arg(ap, mode_t);
+        va_end(ap);
+        fd = real_openat64(dirfd, path, flags, mode);
+    } else {
+        fd = real_openat64(dirfd, path, flags);
+    }
+    if (fd >= 0 && ((flags & O_ACCMODE) == O_RDWR) && !(flags & O_DIRECTORY))
+        note_out(path, fd);
+    return fd;
+}
+
+int __openat64_2(int dirfd, const char *path, int flags) {
+    return openat64(dirfd, path, flags);
 }
 
 int open(const char *path, int flags, ...) {
@@ -117,9 +152,12 @@ run_dd() {
     shift
     # hello-ofd is 10 bytes. of= must already be that long.
     dd if=/dev/zero of="$_out" bs=1 count=10 status=none
+    _sync_dev=$(stat -c %d "$_out")
+    _sync_ino=$(stat -c %i "$_out")
     set +e
     env "$@" "$T/pf-ofd-dd" \
-        if="$T/in" of="$_out" bs=512 conv=notrunc status=none \
+        if="$T/in" of="$_out" bs=512 \
+        dev="$_sync_dev" ino="$_sync_ino" conv=notrunc status=none \
         >"$T/dd.out" 2>"$T/dd.err"
     _rc=$?
     set -e
