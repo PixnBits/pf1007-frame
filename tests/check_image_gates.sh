@@ -714,6 +714,112 @@ gen_runs_cpio_check() {
     ' "$gen"
 }
 
+must_reject_pub() {
+    pem=$1
+    if image_assert_update_pub_pem "$pem" >/dev/null 2>&1; then
+        return 1
+    fi
+    return 0
+}
+
+# Dummy text only. count is the number of fake public blocks.
+write_pub_blocks() {
+    path=$1
+    count=$2
+    n=0
+    : > "$path"
+    while [ "$n" -lt "$count" ]; do
+        printf '%s\n' '-----BEGIN PUBLIC KEY-----' 'NOT-A-KEY' '-----END PUBLIC KEY-----' >> "$path"
+        n=$((n + 1))
+    done
+}
+
+upd_pub_accepts_tracked() {
+    image_assert_update_pub_pem "$ROOT/image/update/update-pub.pem"
+}
+
+upd_pub_rejects_zero_blocks() {
+    d=$(mktemp -d)
+    : > "$d/empty.pem"
+    printf '%s\n' '# NOT-A-KEY' > "$d/comment.pem"
+    ok=0
+    if must_reject_pub "$d/empty.pem" && must_reject_pub "$d/comment.pem"; then
+        ok=1
+    fi
+    rm -rf "$d"
+    [ "$ok" = 1 ]
+}
+
+upd_pub_rejects_one_block() {
+    d=$(mktemp -d)
+    write_pub_blocks "$d/pem" 1
+    ok=0
+    if must_reject_pub "$d/pem"; then
+        ok=1
+    fi
+    rm -rf "$d"
+    [ "$ok" = 1 ]
+}
+
+upd_pub_rejects_three_blocks() {
+    d=$(mktemp -d)
+    write_pub_blocks "$d/pem" 3
+    ok=0
+    if must_reject_pub "$d/pem"; then
+        ok=1
+    fi
+    rm -rf "$d"
+    [ "$ok" = 1 ]
+}
+
+upd_pub_rejects_private() {
+    d=$(mktemp -d)
+    write_pub_blocks "$d/pem" 2
+    printf '%s\n' '-----BEGIN PRIVATE KEY-----' 'NOT-A-KEY' '-----END PRIVATE KEY-----' >> "$d/pem"
+    ok=0
+    if must_reject_pub "$d/pem"; then
+        ok=1
+    fi
+    rm -rf "$d"
+    [ "$ok" = 1 ]
+}
+
+# The tracked placeholder fixture is the marker alone, so a block-count
+# check refuses it too. The second file has exactly two dummy public blocks
+# plus that fixture text, which only the placeholder check refuses.
+upd_pub_rejects_placeholder() {
+    fixture=$ROOT/tests/update/fixtures/update-pub-placeholder.pem
+    d=$(mktemp -d)
+    write_pub_blocks "$d/pem" 2
+    cat "$fixture" >> "$d/pem"
+    ok=0
+    if must_reject_pub "$fixture" && must_reject_pub "$d/pem"; then
+        ok=1
+    fi
+    rm -rf "$d"
+    [ "$ok" = 1 ]
+}
+
+upd_pub_list_rejects_zero_blocks() {
+    d=$(mktemp -d)
+    : > "$d/empty.pem"
+    cat > "$d/list" << EOF
+file /usr/sbin/pf1007-apply bin/pf1007-apply 700 0 0
+file /usr/sbin/fw_printenv bin/fw_printenv 755 0 0
+file /usr/sbin/fw_setenv bin/fw_printenv 755 0 0
+file /etc/fw_env.config image/update/fw_env.config 644 0 0
+file /usr/share/pf1007/update-pub.pem $d/empty.pem 644 0 0
+file /usr/share/pfboot/boot-emmc.cmd image/boot/boot-emmc.cmd 644 0 0
+file /usr/lib/pf1007/pf-update-commit.sh tools/frame/pf-update-commit.sh 755 0 0
+EOF
+    ok=0
+    if ! image_assert_update_cpio_list "$d/list" >/dev/null 2>&1; then
+        ok=1
+    fi
+    rm -rf "$d"
+    [ "$ok" = 1 ]
+}
+
 run_case fetch_rejects_tampered_cache fetch_rejects_tampered_cache
 run_case fetch_rejects_tampered_download fetch_rejects_tampered_download
 run_case fetch_accepts_good fetch_accepts_good
@@ -745,5 +851,12 @@ run_case cpio_rejects_firmware_bin cpio_rejects_firmware_bin
 run_case p1_allows_modules_and_boot p1_allows_modules_and_boot
 run_case cpio_rejects_compressed_ko cpio_rejects_compressed_ko
 run_case gen_runs_cpio_check gen_runs_cpio_check
+run_case upd_pub_accepts_tracked upd_pub_accepts_tracked
+run_case upd_pub_rejects_zero_blocks upd_pub_rejects_zero_blocks
+run_case upd_pub_rejects_one_block upd_pub_rejects_one_block
+run_case upd_pub_rejects_three_blocks upd_pub_rejects_three_blocks
+run_case upd_pub_rejects_private upd_pub_rejects_private
+run_case upd_pub_rejects_placeholder upd_pub_rejects_placeholder
+run_case upd_pub_list_rejects_zero_blocks upd_pub_list_rejects_zero_blocks
 
 exit "$failed"

@@ -831,5 +831,25 @@ sed -i '/# mutation-anchor: populate-file-mode$/,/# mutation-anchor: populate-fi
     "$work/image/modes.sh"
 run_fw populate-file-mode "$work" test_image_modes.sh
 
+work=$(restore_work)
+sed -i '/# mutation-anchor: upd-pub-two-blocks$/,/# mutation-anchor: upd-pub-two-blocks-end$/d' \
+    "$work/image/gates.sh"
+one upd-pub-two-blocks "$work"
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: upd-pub-no-private$/,/# mutation-anchor: upd-pub-no-private-end$/d' \
+    "$work/image/gates.sh"
+one upd-pub-no-private "$work"
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: upd-pub-no-placeholder$/,/# mutation-anchor: upd-pub-no-placeholder-end$/d' \
+    "$work/image/gates.sh"
+one upd-pub-no-placeholder "$work"
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: upd-pub-list-call$/,/# mutation-anchor: upd-pub-list-call-end$/d' \
+    "$work/image/gates.sh"
+one upd-pub-list-call "$work"
+
 rm -f "$snap"
 exit "$survived"
