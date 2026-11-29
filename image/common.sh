@@ -171,6 +171,53 @@ fi
 unset _pf_build_len _pf_build_first
 export PF_BUILD_NUM
 
+# Product version stamped next to PF_BUILD_NUM. A release sign must use this
+# string. Digits and dots only: 2 to 4 components, no leading zero.
+PF_VERSION_STAMP=1.0.0
+PF_VERSION=${PF_VERSION:-$PF_VERSION_STAMP}
+_pf_ver=$PF_VERSION
+case "$_pf_ver" in
+    ""|.*|*.|*..*|*[!0-9.]*)
+        echo "PF_VERSION must be a dotted version" >&2
+        exit 1
+        ;;
+esac
+case "$_pf_ver" in
+    *.*) ;;
+    *)
+        echo "PF_VERSION must be a dotted version" >&2
+        exit 1
+        ;;
+esac
+_pf_rest=$_pf_ver
+_pf_ncomp=0
+while [ -n "$_pf_rest" ]; do
+    _pf_comp=${_pf_rest%%.*}
+    case "$_pf_rest" in
+        *.*) _pf_rest=${_pf_rest#*.} ;;
+        *) _pf_rest= ;;
+    esac
+    _pf_ncomp=$((_pf_ncomp + 1))
+    if [ "$_pf_ncomp" -gt 4 ]; then
+        echo "PF_VERSION must be a dotted version" >&2
+        exit 1
+    fi
+    case "$_pf_comp" in
+        ""|*[!0-9]*)
+            echo "PF_VERSION must be a dotted version" >&2
+            exit 1
+            ;;
+        0*)
+            if [ "$_pf_comp" != 0 ]; then
+                echo "PF_VERSION must be a dotted version" >&2
+                exit 1
+            fi
+            ;;
+    esac
+done
+unset _pf_ver _pf_rest _pf_comp _pf_ncomp
+export PF_VERSION
+
 PF_SRC_CACHE=${PF_SRC_CACHE:-$ROOT/out/src-cache}
 # Release files stay in out/image. A dev-console build uses a sibling directory
 # so its init, uInitrd, and SD image cannot replace the release artifacts.
@@ -402,6 +449,7 @@ image_docker() {
         -e SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" \
         -e PF_BUILD_SHA="$PF_BUILD_SHA" \
         -e PF_BUILD_NUM="$PF_BUILD_NUM" \
+        -e PF_VERSION="$PF_VERSION" \
         -e PF_NO_FIRMWARE="$PF_NO_FIRMWARE" \
         -e PF_DEV_CONSOLE="$PF_DEV_CONSOLE" \
         -e PF_DEV_CONSOLE_CONFIRM="${PF_DEV_CONSOLE_CONFIRM:-}" \

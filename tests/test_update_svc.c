@@ -421,7 +421,7 @@ static int tiny_free(const char *path, uint64_t *free_bytes) {
     return 0;
 }
 
-enum { W_UNSUP = 1, W_DIS, W_TAP, W_INST, W_ROLL, W_NOW, W_GOOD };
+enum { W_UNSUP = 1, W_DIS, W_TAP, W_INST, W_ROLL, W_NOW, W_GOOD, W_OFFNOW, W_OFFKEEP };
 
 static struct {
     int mode;
@@ -429,6 +429,7 @@ static struct {
     int ms0, ms1;
     int st0, st1;
     int err;
+    int64_t lc0;
     int installs;
     int done;
 } gw;
@@ -459,12 +460,14 @@ static void on_wait(int ms) {
         gw.ms0 = ms;
         gw.st0 = st.state;
         gw.err = st.error;
+        gw.lc0 = st.last_check;
     } else if (n == 2) {
         gw.ms1 = ms;
         gw.st1 = st.state;
         gw.err = st.error;
     }
-    if ((gw.mode == W_NOW || gw.mode == W_GOOD || gw.mode == W_ROLL) && n == 1) {
+    if ((gw.mode == W_NOW || gw.mode == W_GOOD || gw.mode == W_ROLL || gw.mode == W_OFFNOW) &&
+        n == 1) {
         if (gw.mode == W_ROLL)
             pf_update_clear_rollback();
         else
@@ -1351,6 +1354,119 @@ void test_update_svc(int *n, int *fail) {
             CHECK(gw.st1 == PF_UPD_ST_READY);
             CHECK(gw.installs == 0);
             CHECK(hist_seq(PF_UPD_ST_CHECKING, PF_UPD_ST_DOWNLOADING, PF_UPD_ST_READY));
+        }
+
+        /* Off keeps last_check, and a staged update or a rollback still shows. */
+        set.check_on = 0;
+        set.tap_only = 0;
+        CHECK(pf_update_settings_set(&set) == 0);
+        snprintf(up, sizeof up, "%s/offkeep", root);
+        snprintf(fl, sizeof fl, "%s/offkeepfloor", root);
+        CHECK(ensure_dir(up) == 0 && ensure_dir(fl) == 0);
+        {
+            char path[512], buildp[512];
+            const char *lc = "1700000000\n0\n";
+            snprintf(path, sizeof path, "%s/last_check", up);
+            CHECK(write_file(path, lc, strlen(lc)) == 0);
+            snprintf(buildp, sizeof buildp, "%s/build", up);
+            write_build(buildp, 1);
+            memset(&gw, 0, sizeof gw);
+            gw.mode = W_OFFKEEP;
+            memset(&sc, 0, sizeof sc);
+            sc.cmdline_path = cmd_slot;
+            sc.update_dir = up;
+            sc.floor_dir = fl;
+            sc.build_file = buildp;
+            sc.pubkey_path = pub;
+            pf_update_test_history_clear();
+            pf_update_service_start_cfg(cfgdir, &sc);
+            CHECK(wait_svc() == 1);
+            CHECK(gw.st0 == PF_UPD_ST_DISABLED);
+            CHECK(gw.lc0 == 1700000000);
+        }
+        snprintf(up, sizeof up, "%s/offready", root);
+        snprintf(fl, sizeof fl, "%s/offreadyfloor", root);
+        CHECK(ensure_dir(up) == 0 && ensure_dir(fl) == 0);
+        {
+            char path[512], staged[512], buildp[512];
+            const char *lc = "1700000000\n0\n";
+            snprintf(staged, sizeof staged, "%s/staged", up);
+            CHECK(ensure_dir(staged) == 0);
+            snprintf(path, sizeof path, "%s/READY", staged);
+            CHECK(write_file(path, "1\n", 2) == 0);
+            snprintf(path, sizeof path, "%s/last_check", up);
+            CHECK(write_file(path, lc, strlen(lc)) == 0);
+            snprintf(buildp, sizeof buildp, "%s/build", up);
+            write_build(buildp, 1);
+            memset(&gw, 0, sizeof gw);
+            gw.mode = W_OFFKEEP;
+            sc.update_dir = up;
+            sc.floor_dir = fl;
+            sc.build_file = buildp;
+            pf_update_test_history_clear();
+            pf_update_service_start_cfg(cfgdir, &sc);
+            CHECK(wait_svc() == 1);
+            CHECK(gw.st0 == PF_UPD_ST_READY);
+            CHECK(gw.lc0 == 1700000000);
+        }
+        snprintf(up, sizeof up, "%s/offroll", root);
+        snprintf(fl, sizeof fl, "%s/offrollfloor", root);
+        CHECK(ensure_dir(up) == 0 && ensure_dir(fl) == 0);
+        {
+            char path[512], buildp[512];
+            const char *lc = "1700000000\n0\n";
+            snprintf(path, sizeof path, "%s/rollback_notice", fl);
+            CHECK(write_file(path, "1\n", 2) == 0);
+            snprintf(path, sizeof path, "%s/last_check", up);
+            CHECK(write_file(path, lc, strlen(lc)) == 0);
+            snprintf(buildp, sizeof buildp, "%s/build", up);
+            write_build(buildp, 1);
+            memset(&gw, 0, sizeof gw);
+            gw.mode = W_OFFKEEP;
+            sc.update_dir = up;
+            sc.floor_dir = fl;
+            sc.build_file = buildp;
+            pf_update_test_history_clear();
+            pf_update_service_start_cfg(cfgdir, &sc);
+            CHECK(wait_svc() == 1);
+            CHECK(gw.st0 == PF_UPD_ST_ROLLED_BACK);
+            CHECK(gw.lc0 == 1700000000);
+        }
+
+        /* A manual check while Off still runs. The first publish stays DISABLED. */
+        snprintf(up, sizeof up, "%s/offnow", root);
+        snprintf(fl, sizeof fl, "%s/offnowfloor", root);
+        CHECK(ensure_dir(up) == 0 && ensure_dir(fl) == 0);
+        {
+            char buildp[512];
+            snprintf(buildp, sizeof buildp, "%s/build", up);
+            write_build(buildp, 1);
+            arm_direct(mock, &rel, 404, 0, 0, -1, 0);
+            memset(&gw, 0, sizeof gw);
+            gw.mode = W_OFFNOW;
+            memset(&sc, 0, sizeof sc);
+            sc.cmdline_path = cmd_slot;
+            sc.update_dir = up;
+            sc.floor_dir = fl;
+            sc.pubkey_path = pub;
+            sc.build_file = buildp;
+            sc.host = "qc.test.local";
+            sc.port = pf_mock_https_port(mock);
+            sc.allow_hosts = k_hosts;
+            sc.repo = "r/p";
+            sc.resolv_path = resolv;
+            sc.connect_ms = 5000;
+            sc.read_ms = 5000;
+            sc.manifest_total_ms = 15000;
+            sc.payload_total_ms = 20000;
+            pf_update_test_history_clear();
+            pf_update_service_start_cfg(cfgdir, &sc);
+            CHECK(wait_svc() == 1);
+            CHECK(gw.ms0 == 1000);
+            CHECK(gw.st0 == PF_UPD_ST_DISABLED);
+            CHECK(gw.st1 == PF_UPD_ST_FAILED);
+            CHECK(gw.err == PF_UPF_NOTFOUND);
+            CHECK(hist_has(PF_UPD_ST_CHECKING));
         }
         pf_update_test_wait_hook(NULL);
     }

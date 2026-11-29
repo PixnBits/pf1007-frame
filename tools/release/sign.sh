@@ -927,6 +927,20 @@ EOF
     fi
 fi
 
+# A release stamp is compared before any key is opened. Unset PF_SIGN_RELEASE
+# leaves ordinary test signs (any dotted --version) on the old path.
+if [ "${PF_SIGN_RELEASE:-}" = 1 ]; then
+    _stamp=${PF_VERSION:-}
+    if [ -z "$_stamp" ]; then
+        _stamp=$(sed -n 's/^PF_VERSION_STAMP=//p' "$ROOT/image/common.sh" | head -n 1)
+    fi
+    if [ -z "$_stamp" ] || [ "$version" != "$_stamp" ]; then
+        echo "PF_VERSION does not match --version" >&2
+        exit 1
+    fi
+    unset _stamp
+fi
+
 pf_sign_use_pkcs11_or_key
 
 pf_sign_file() {

@@ -1,0 +1,29 @@
+# 30's About value is decided by the same mapper. This script is 32 after that open.
+set state UPTODATE
+set link 1
+set clock 1
+set check_on 1
+set tap_only 0
+set last_check 0
+set run 1.0.0
+set build 1
+set now_wall 1700000000
+set zone Etc/UTC
+expect key never
+expect button check
+expect screen 32-settings-about
+expect settings30 Version 1.0.0
+tap check
+expect called check_now 1
+set state CHECKING
+set pending 1
+expect key checking
+expect button check-off
+expect sound none
+set state UPTODATE
+set pending 0
+set user 1
+set last_check 1700003600
+expect key uptodate
+expect sound none
+expect button check

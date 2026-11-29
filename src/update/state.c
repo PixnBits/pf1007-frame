@@ -296,6 +296,71 @@ static int load_build(const char *path, uint32_t *out) {
     return 0;
 }
 
+/* Dotted version: 2 to 4 components, digits only, no leading zero. */
+static int version_dotted(const char *s, size_t n) {
+    size_t i = 0, clen = 0, start = 0;
+    int dots = 0;
+    if (n < 3 || n > 32) return 0;
+    if (s[0] == '.' || s[n - 1] == '.') return 0;
+    for (i = 0; i < n; i++) {
+        char c = s[i];
+        if (c == '.') {
+            if (clen == 0 || (clen > 1 && s[start] == '0')) return 0;
+            dots++;
+            if (dots > 3) return 0;
+            clen = 0;
+            start = i + 1;
+            continue;
+        }
+        if (c < '0' || c > '9') return 0;
+        clen++;
+        if (clen > 10) return 0;
+    }
+    if (dots < 1 || clen == 0 || (clen > 1 && s[start] == '0')) return 0;
+    return 1;
+}
+
+int pf_upd_build_file_read(const char *path, char *ver, size_t nver, uint32_t *build) {
+    unsigned char buf[4096];
+    size_t n = 0, i = 0;
+    int missing = 0, seen_b = 0, seen_v = 0, bad_ver = 0;
+    uint32_t val = 0;
+    if (ver && nver) ver[0] = 0;
+    if (build) *build = 0;
+    if (!path || !path[0]) return 0;
+    if (read_reg(path, buf, sizeof buf, &n, &missing) != 0) return -1;
+    if (missing) return 0;
+    if (memchr(buf, '\r', n)) return -1;
+    while (i < n) {
+        size_t start = i, len;
+        const char *line;
+        while (i < n && buf[i] != '\n') i++;
+        len = i - start;
+        line = (const char *)buf + start;
+        if (i < n && buf[i] == '\n') i++;
+        if (len >= 13 && memcmp(line, "PF_BUILD_NUM=", 13) == 0) {
+            uint64_t v = 0;
+            if (seen_b) return -1;
+            if (parse_u64(line + 13, len - 13, &v, 0xffffffffull) != 0) return -1;
+            val = (uint32_t)v;
+            seen_b = 1;
+        } else if (len >= 11 && memcmp(line, "PF_VERSION=", 11) == 0) {
+            size_t vn = len - 11;
+            if (seen_v) return -1;
+            seen_v = 1;
+            if (!ver || nver < 2 || !version_dotted(line + 11, vn) || vn >= nver) {
+                bad_ver = 1;
+            } else {
+                memcpy(ver, line + 11, vn);
+                ver[vn] = 0;
+            }
+        }
+    }
+    if (build) *build = val;
+    if (bad_ver && ver && nver) ver[0] = 0;
+    return 0;
+}
+
 int pf_upd_state_load(const pf_upd_state_paths *p, pf_upd_state *out) {
     pf_upd_state tmp;
     char path[PF_UPD_PATH_MAX];

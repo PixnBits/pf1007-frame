@@ -9,7 +9,9 @@
    maps to the full span, inclusive. That span is 0..10 min on the first
    check and 0..60 min on a daily interval. Bytes 4..7 are the boot value
    mixed into the install window. The window does not use bytes 0..3.
-   A zeroed check_on waits. The product default (check on, tap-only off)
+   A zeroed check_on waits unless check_now is set. A manual check while
+   Off still needs the clock, the link, and an idle UI. It offers a staged
+   update and does not install it. The product default (check on, tap-only off)
    is applied by the service when the setting is absent, not by a zeroed
    struct here. */
 

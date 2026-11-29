@@ -65,6 +65,11 @@ int pf_update_settings_get(pf_upd_settings *out);
 int pf_update_settings_set(const pf_upd_settings *in);
 /* Records rollback_ack for the current notice. 0 on success. */
 int pf_update_clear_rollback(void);
+/* Running version and PF_BUILD_NUM from the build file. Not the offer. */
+int pf_update_running(char *ver, size_t n, uint32_t *build);
+/* Release builds keep these weak no-ops. The dev hook supplies the strong ones. */
+int pf_update_dev_apply(pf_update_status_t *st);
+int pf_update_dev_reboot_blocked(void);
 
 /* 1 when the UI is past the splash and not in first-boot setup.
    The weak default is 1. The installer is a separate binary. */
@@ -84,6 +89,9 @@ void pf_update_test_jitter(const unsigned char j[8]);
 void pf_update_test_cancel(void);
 void pf_update_test_history(int *out, int cap, int *n);
 void pf_update_test_history_clear(void);
+/* Stops nothing. Copies st over the published status. NULL zeroes it.
+   Not in the frame or frame-dev binaries. */
+void pf_update_test_status(const pf_update_status_t *st);
 #endif
 
 #endif

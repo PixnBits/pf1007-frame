@@ -32,6 +32,9 @@
 #include "zone.h"
 #include "sun.h"
 #include "tz_places.h"
+#include "update_ui.h"
+#include "src/update/service.h"
+#include "src/net/netup.h"
 
 #include "lvgl.h"
 #include "src/indev/lv_indev_private.h"
@@ -57,6 +60,7 @@
 
 static void present_now(void);
 static int live_hide(const char *name);
+static int update_installing_screen(void);
 static void fill_wifi_marks(const pf_layout_t *L, pf_render_opts_t *opt);
 static void wipe_pw(void);
 static int share_flow_screen(const char *id);
@@ -1560,6 +1564,7 @@ static void on_press(const pf_el_t *el, void *ud) {
     int x, y;
     (void)ud;
     if (g_blank || !name || g_act == ACT_BUSY) return;
+    if (update_installing_screen()) return;
     if (strcmp(g_screen, "11-recovery-confirm") == 0) g_idle_at = now_ms();
     if (el->kind == PF_EL_KEY) {
         on_key_down(el);
@@ -1595,6 +1600,7 @@ static void on_release(const pf_el_t *el, void *ud) {
     const char *name = pf_str(el->name);
     (void)ud;
     if (!name) return;
+    if (update_installing_screen()) return;
     if (el->kind == PF_EL_KEY) {
         g_preview[0] = 0;
         g_preview_el = NULL;
@@ -1621,6 +1627,7 @@ static void on_cancel(const pf_el_t *el, void *ud) {
     int x, y;
     (void)ud;
     if (!name) return;
+    if (update_installing_screen()) return;
     if (el->kind == PF_EL_KEY) {
         g_preview[0] = 0;
         g_preview_el = NULL;
@@ -1676,7 +1683,9 @@ static void ui_timer_cb(lv_timer_t *tm) {
 static int settings_screen(void) {
     return strcmp(g_screen, "30-settings") == 0 ||
            strcmp(g_screen, "31-settings-slideshow") == 0 ||
-           strcmp(g_screen, "32-settings-about") == 0;
+           strcmp(g_screen, "32-settings-about") == 0 ||
+           strcmp(g_screen, "32b-update-rolled-back") == 0 ||
+           strcmp(g_screen, "32x-update-restart-failed") == 0;
 }
 
 /* 33, 34, and 35 reuse 08's option names. They stay out of settings_screen()
@@ -1816,6 +1825,464 @@ static void close_power_menu(void) {
     go(g_back[0] ? g_back : "01-welcome");
 }
 
+/* About & updates. The mapper in update_ui.c owns the copy. This block
+   only reads the service, paints, and sends the taps. */
+static int g_run_loaded;
+static char g_run_ver[40];
+static uint32_t g_run_build;
+static pf_update_status_t g_upd_st;
+static pf_upd_settings g_upd_set = {1, 0};
+static pf_upd_ui_out g_upd_view;
+static pf_upd_ui_inst g_upd_inst;
+static int g_upd_user;
+static int g_upd_pending;
+static int64_t g_upd_t0;
+static int64_t g_upd_deadline;
+static int g_upd_precheck;
+static int g_upd_opening;
+static int g_upd_ack_done;
+static int g_upd_show_updated;
+static int g_upd_latch_seen;
+static int64_t g_upd_latch_check;
+static int64_t g_upd_read_at;
+static int g_upd_sound_sent;
+static int g_upd_portrait;
+static pf_el_t g_upd_els[96];
+static pf_layout_t g_upd_layout;
+
+static int update_screen_is(const char *id) {
+    return id && strcmp(g_screen, id) == 0;
+}
+
+static int update_installing_screen(void) {
+    return update_screen_is("32i-update-installing");
+}
+
+static int update_on_screen(void) {
+    return update_screen_is("32-settings-about") ||
+           update_screen_is("32b-update-rolled-back") ||
+           update_screen_is("32i-update-installing") ||
+           update_screen_is("32x-update-restart-failed");
+}
+
+static int update_phase_now(void) {
+    if (update_installing_screen()) return PF_UPD_UI_PHASE_INSTALLING;
+    if (update_screen_is("32x-update-restart-failed")) return PF_UPD_UI_PHASE_RESTART_FAILED;
+    if (update_screen_is("32b-update-rolled-back")) return PF_UPD_UI_PHASE_NOTICE;
+    return PF_UPD_UI_PHASE_BROWSE;
+}
+
+static void update_portrait_if_layout(void) {
+    const char *id;
+    if (!g_L) return;
+    id = pf_str(g_L->id);
+    if (!id || strcmp(id, g_screen) != 0) return;
+    g_upd_portrait = g_L->portrait ? 1 : 0;
+}
+
+static void update_load_running(void) {
+    if (g_run_loaded) return;
+    g_run_loaded = 1;
+    g_run_ver[0] = 0;
+    g_run_build = 0;
+    if (pf_update_running(g_run_ver, sizeof g_run_ver, &g_run_build) != 0) {
+        g_run_ver[0] = 0;
+        g_run_build = 0;
+    }
+}
+
+static int update_ended(const pf_update_status_t *st) {
+    if (!st) return 1;
+    if (st->state == PF_UPD_ST_READY || st->state == PF_UPD_ST_FAILED ||
+        st->state == PF_UPD_ST_DOWNLOADING)
+        return 1;
+    return st->last_check != g_upd_t0;
+}
+
+static void update_read_inputs(int force) {
+    int64_t now;
+    pf_update_status_t st;
+    update_load_running();
+    load_time_file();
+    now = now_ms();
+    if (!force && g_upd_read_at > 0 && now >= g_upd_read_at && now - g_upd_read_at < 500)
+        return;
+    g_upd_read_at = now;
+    if (pf_update_status(&st) != 0) memset(&st, 0, sizeof st);
+    g_upd_st = st;
+    if (pf_update_settings_get(&g_upd_set) != 0) {
+        g_upd_set.check_on = 1;
+        g_upd_set.tap_only = 0;
+    }
+    if (st.state != PF_UPD_ST_ROLLED_BACK) g_upd_ack_done = 0;
+    if (g_upd_show_updated) {
+        if (!g_upd_latch_seen) {
+            g_upd_latch_seen = 1;
+            g_upd_latch_check = st.last_check;
+        } else if (st.last_check != g_upd_latch_check) {
+            g_upd_show_updated = 0;
+        }
+    }
+    if (g_upd_pending && update_ended(&st)) {
+        g_upd_pending = 0;
+        g_upd_user = 1;
+        g_upd_precheck = PF_UPD_UI_GATE_OK;
+    }
+}
+
+static void update_ensure(void) {
+    pf_upd_ui_in in;
+    memset(&in, 0, sizeof in);
+    update_load_running();
+    load_time_file();
+    in.state = g_upd_st.state;
+    snprintf(in.offer, sizeof in.offer, "%s", g_upd_st.version);
+    in.last_check = g_upd_st.last_check;
+    in.error = g_upd_st.error;
+    in.link_up = pf_net_link_up();
+    in.clock_trusted = pf_clock_trusted();
+    in.check_on = g_upd_set.check_on;
+    in.tap_only = g_upd_set.tap_only;
+    snprintf(in.run_ver, sizeof in.run_ver, "%s", g_run_ver);
+    in.run_build = g_run_build;
+    in.show_updated = g_upd_show_updated;
+    in.user = g_upd_user;
+    in.user_pending = g_upd_pending;
+    in.user_t0 = g_upd_t0;
+    in.now_mono_ms = now_ms();
+    in.deadline_mono = g_upd_deadline;
+    in.phase = update_phase_now();
+    in.opening = g_upd_opening;
+    in.ack_done = g_upd_ack_done;
+    in.precheck = g_upd_precheck;
+    in.format_24 = g_format_24;
+    in.now_wall = (int64_t)pf_clock_now();
+    in.zone = g_zone;
+    in.portrait = g_upd_portrait;
+    pf_upd_ui_view(&in, &g_upd_view);
+}
+
+static void update_refresh(void) {
+    update_portrait_if_layout();
+    update_read_inputs(0);
+    update_ensure();
+}
+
+static int update_name_is(const char *name, const char *base) {
+    size_t n;
+    if (!name || !base) return 0;
+    n = strlen(base);
+    if (strncmp(name, base, n) != 0) return 0;
+    return name[n] == 0 || name[n] == '.';
+}
+
+static int update_mode_index(const char *name) {
+    if (!name || strncmp(name, "update.mode[", 12) != 0) return -1;
+    if (name[12] < '0' || name[12] > '2' || name[13] != ']') return -1;
+    if (name[14] != 0 && name[14] != '.') return -1;
+    return name[12] - '0';
+}
+
+static int update_body_slot(const char *name) {
+    const char *p;
+    if (!name) return -1;
+    p = strstr(name, "msg.body");
+    if (!p) return -1;
+    p += 8;
+    if (*p == 0) return 0;
+    if (*p == '[' && p[1] >= '0' && p[1] <= '4' && p[2] == ']') return p[1] - '0';
+    return -1;
+}
+
+static void update_on_mode(int tapped) {
+    pf_upd_settings cur, next;
+    int check_on, tap_only;
+    if (pf_update_settings_get(&cur) != 0) {
+        cur.check_on = 1;
+        cur.tap_only = 0;
+    }
+    if (!pf_upd_ui_option_write(cur.check_on, cur.tap_only, tapped, &check_on, &tap_only))
+        return;
+    next.check_on = check_on;
+    next.tap_only = tap_only;
+    if (pf_update_settings_set(&next) != 0) {
+        fprintf(stderr, "pf1007: update setting was not saved\n");
+        return;
+    }
+    if (pf_update_settings_get(&g_upd_set) != 0) {
+        g_upd_set.check_on = 1;
+        g_upd_set.tap_only = 0;
+    }
+    update_ensure();
+    g_dirty = 1;
+}
+
+static void update_on_check(void) {
+    int gate;
+    if (g_upd_view.button != PF_UPD_UI_BTN_CHECK) return;
+    g_upd_user = 1;
+    g_upd_sound_sent = 0;
+    update_read_inputs(1);
+    gate = pf_upd_ui_check_gate(pf_net_link_up(), pf_clock_trusted());
+    if (gate != PF_UPD_UI_GATE_OK) {
+        g_upd_precheck = gate;
+        g_upd_pending = 0;
+        update_ensure();
+        g_dirty = 1;
+        return;
+    }
+    g_upd_t0 = g_upd_st.last_check;
+    g_upd_pending = 1;
+    g_upd_deadline = now_ms() + PF_UPD_UI_CHECK_MS;
+    g_upd_precheck = PF_UPD_UI_GATE_OK;
+    pf_update_check_now();
+    update_read_inputs(1);
+    update_ensure();
+    g_dirty = 1;
+}
+
+static void update_on_install(void) {
+    int played;
+    if (update_screen_is("32x-update-restart-failed")) {
+        /* Try again. The button stays a hit on this screen. */
+    } else if (update_screen_is("32-settings-about") &&
+               g_upd_view.button == PF_UPD_UI_BTN_INSTALL) {
+        /* Install and restart. */
+    } else {
+        return;
+    }
+    go("32i-update-installing");
+    present_now();
+    played = pf_sound_play("restart") == 0;
+    pf_upd_ui_inst_begin(&g_upd_inst, now_ms(), 0, played);
+}
+
+static void update_on_ack(void) {
+    if (!update_screen_is("32b-update-rolled-back")) return;
+    if (!pf_upd_ui_ack(1)) return;
+    if (pf_update_clear_rollback() == 0) {
+        g_upd_ack_done = 1;
+        g_upd_opening = 0;
+        update_read_inputs(1);
+        go("32-settings-about");
+        return;
+    }
+    fprintf(stderr, "pf1007: rollback ack failed\n");
+}
+
+static void open_about(void) {
+    g_upd_user = 0;
+    g_upd_pending = 0;
+    g_upd_precheck = PF_UPD_UI_GATE_OK;
+    g_upd_sound_sent = 0;
+    g_upd_opening = 1;
+    update_read_inputs(1);
+    update_ensure();
+    if (g_upd_st.state == PF_UPD_ST_INSTALLING) {
+        g_upd_opening = 0;
+        memset(&g_upd_inst, 0, sizeof g_upd_inst);
+        go("32i-update-installing");
+        return;
+    }
+    if (g_upd_st.state == PF_UPD_ST_ROLLED_BACK && !g_upd_ack_done) {
+        go("32b-update-rolled-back");
+        return;
+    }
+    g_upd_opening = 0;
+    go("32-settings-about");
+}
+
+static void update_play_edge(void) {
+    int sound;
+    if (!update_screen_is("32-settings-about")) {
+        g_upd_sound_sent = 0;
+        return;
+    }
+    sound = g_upd_view.sound;
+    if (sound == PF_UPD_UI_SOUND_NONE) {
+        g_upd_sound_sent = 0;
+        return;
+    }
+    if (g_upd_sound_sent == sound) return;
+    g_upd_sound_sent = sound;
+    if (sound == PF_UPD_UI_SOUND_SUCCESS) pf_sound_play("success");
+    else if (sound == PF_UPD_UI_SOUND_FAILURE) pf_sound_play("failure");
+}
+
+static void update_pump(void) {
+    pf_upd_ui_out prev;
+    int force;
+    int64_t now;
+    if (g_pin || !update_on_screen()) {
+        g_upd_sound_sent = 0;
+        return;
+    }
+    now = now_ms();
+    if (update_installing_screen()) {
+        if (pf_upd_ui_inst_poll(&g_upd_inst, now)) pf_update_request_install();
+        if (pf_upd_ui_inst_expired(&g_upd_inst, now)) {
+            if (g_upd_inst.failure_sound) pf_sound_play("failure");
+            go("32x-update-restart-failed");
+            return;
+        }
+    }
+    force = (g_upd_read_at == 0 || now < g_upd_read_at || now - g_upd_read_at >= 500);
+    if (g_upd_pending && g_upd_deadline > 0 && now >= g_upd_deadline) force = 1;
+    if (force) update_read_inputs(1);
+    update_portrait_if_layout();
+    prev = g_upd_view;
+    update_ensure();
+    if ((update_screen_is("32-settings-about") ||
+         update_screen_is("32b-update-rolled-back")) &&
+        g_upd_st.state == PF_UPD_ST_INSTALLING) {
+        memset(&g_upd_inst, 0, sizeof g_upd_inst);
+        go("32i-update-installing");
+        return;
+    }
+    if (memcmp(&prev, &g_upd_view, sizeof prev) != 0) g_dirty = 1;
+    update_play_edge();
+}
+
+static int update_hide(const char *name) {
+    const pf_upd_ui_out *v = &g_upd_view;
+    if (!name) return 0;
+    if (v->updates_hidden) {
+        if (strncmp(name, "update.mode", 11) == 0) return 1;
+        if (strncmp(name, "update.check", 12) == 0) return 1;
+        if (strncmp(name, "update.install", 14) == 0) return 1;
+    }
+    if (strncmp(name, "update.status.busy", 18) == 0)
+        return v->kind != PF_UPD_UI_KIND_BUSY;
+    if (strncmp(name, "update.status.icon", 18) == 0)
+        return v->kind != PF_UPD_UI_KIND_ALERT;
+    if (strncmp(name, "update.status[1]", 16) == 0) return v->lines < 2;
+    if (strncmp(name, "update.status[2]", 16) == 0) return v->lines < 3;
+    if (strcmp(name, "update.check") == 0) return v->button != PF_UPD_UI_BTN_CHECK;
+    if (strncmp(name, "update.check", 12) == 0) {
+        if (v->button == PF_UPD_UI_BTN_CHECK || v->button == PF_UPD_UI_BTN_CHECK_OFF) return 0;
+        return 1;
+    }
+    if (strncmp(name, "update.install", 14) == 0)
+        return v->button != PF_UPD_UI_BTN_INSTALL;
+    return 0;
+}
+
+static const char *update_status_line(const char *name) {
+    int i;
+    if (!name || strncmp(name, "update.status[", 14) != 0) return NULL;
+    if (name[14] < '0' || name[14] > '2' || name[15] != ']' || name[16] != 0) return NULL;
+    i = name[14] - '0';
+    if (i < g_upd_view.lines) return g_upd_view.line[i];
+    return "";
+}
+
+static const char *update_about_text(const char *name) {
+    const char *line;
+    if (!name) return NULL;
+    if (strcmp(name, "about[0].value") == 0) return g_upd_view.about_value;
+    if (strncmp(name, "about[1]", 8) == 0) return "";
+    if (strcmp(name, "update.mode.value") == 0) return g_upd_view.mode_value;
+    line = update_status_line(name);
+    if (line) return line;
+    if (strcmp(name, "update.check.label") == 0 || strcmp(name, "update.install.label") == 0)
+        return g_upd_view.button_label;
+    return NULL;
+}
+
+static const char *update_notice_text(const char *name) {
+    int bi;
+    if (!name || strcmp(g_upd_view.screen, g_screen) != 0) return NULL;
+    if (strcmp(name, "title") == 0) return g_upd_view.title;
+    if (strcmp(name, "msg.title") == 0 || strcmp(name, "msg.title[0]") == 0)
+        return g_upd_view.headline;
+    bi = update_body_slot(name);
+    if (bi >= 0) {
+        if (bi < g_upd_view.body_n) return g_upd_view.body[bi];
+        return "";
+    }
+    if (strcmp(name, "update.install.label") == 0 || strcmp(name, "update.ack.label") == 0)
+        return g_upd_view.button_label;
+    return NULL;
+}
+
+static void update_place_text(pf_el_t *el, int x, int y, int w) {
+    int base;
+    if (!el) return;
+    base = (int)el->at_y - (int)el->y;
+    if (base < 16 || base > 40) base = 23;
+    el->x = (int16_t)x;
+    el->y = (int16_t)y;
+    el->w = (int16_t)w;
+    if (el->anchor) {
+        el->at_x = (int16_t)x;
+        el->at_y = (int16_t)(y + base);
+    }
+}
+
+static const pf_layout_t *update_layout_live(const pf_layout_t *src) {
+    int i;
+    if (!src || !update_screen_is("32-settings-about")) return src;
+    if (src->n <= 0 || src->n > (int)(sizeof g_upd_els / sizeof g_upd_els[0])) return src;
+    memcpy(g_upd_els, src->els, (size_t)src->n * sizeof g_upd_els[0]);
+    g_upd_layout = *src;
+    g_upd_layout.els = g_upd_els;
+    g_upd_portrait = src->portrait ? 1 : 0;
+    update_read_inputs(0);
+    update_ensure();
+    for (i = 0; i < src->n; i++) {
+        const char *name = pf_str(g_upd_els[i].name);
+        int x = 0, y = 0, w = 0;
+        if (!name) continue;
+        if (strcmp(name, "update.status[0]") == 0 || strcmp(name, "update.status[1]") == 0 ||
+            strcmp(name, "update.status[2]") == 0) {
+            pf_upd_ui_status_geom(g_upd_portrait, g_upd_view.kind, g_upd_view.lines,
+                                  g_upd_view.button, g_upd_view.updates_hidden,
+                                  name[14] - '0', &x, &y, &w);
+            update_place_text(&g_upd_els[i], x, y, w);
+        } else if (strcmp(name, "update.status.busy") == 0 ||
+                   strcmp(name, "update.status.icon") == 0) {
+            pf_upd_ui_mark_geom(g_upd_portrait, g_upd_view.kind, g_upd_view.lines, &x, &y);
+            g_upd_els[i].x = (int16_t)x;
+            g_upd_els[i].y = (int16_t)y;
+        }
+    }
+    return &g_upd_layout;
+}
+
+static int update_parse_u32(const char *s, uint32_t *out) {
+    uint32_t v = 0;
+    int any = 0;
+    if (!s || !out) return -1;
+    while (*s == ' ' || *s == '\t') s++;
+    while (*s >= '0' && *s <= '9') {
+        uint32_t d = (uint32_t)(*s - '0');
+        if (v > (0xffffffffu - d) / 10u) return -1;
+        v = v * 10u + d;
+        any = 1;
+        s++;
+    }
+    if (*s == '\n' || *s == '\r') s++;
+    while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r') s++;
+    if (*s || !any) return -1;
+    *out = v;
+    return 0;
+}
+
+static void update_remember_build(void) {
+    char buf[64];
+    char line[32];
+    size_t n = 0;
+    uint32_t old = 0;
+    int nwrite;
+    update_load_running();
+    if (pf_config_read("ui/last_build", buf, sizeof buf, &n) == 0 && n < sizeof buf) {
+        buf[n] = 0;
+        if (update_parse_u32(buf, &old) == 0 && g_run_build > old) g_upd_show_updated = 1;
+    }
+    nwrite = snprintf(line, sizeof line, "%u\n", (unsigned)g_run_build);
+    if (nwrite > 0) pf_config_write("ui/last_build", line, (size_t)nwrite, 0);
+}
+
 static void on_settings_click(const char *name) {
     be_prefs_t p;
     g_opened = now_ms();
@@ -1846,7 +2313,7 @@ static void on_settings_click(const char *name) {
        while automatic is on. The asan suite sets g_portrait without choosing
        rotation, and still pages. */
     if (strcmp(g_screen, "30-settings") == 0 && g_set_page > 0 && !settings_list_portrait()) {
-        if (strcmp(name, "set.sources") == 0) { go("32-settings-about"); return; }
+        if (strcmp(name, "set.sources") == 0) { open_about(); return; }
         if (strcmp(name, "set.wifi") == 0) { go("35-settings-restart-reset"); return; }
         if (strcmp(name, "set.slideshow") == 0) {
             g_tz_page = 0;
@@ -1855,7 +2322,7 @@ static void on_settings_click(const char *name) {
         }
     }
     if (strcmp(name, "set.slideshow") == 0) { go("31-settings-slideshow"); return; }
-    if (strcmp(name, "set.about") == 0) { go("32-settings-about"); return; }
+    if (strcmp(name, "set.about") == 0) { open_about(); return; }
     if (strcmp(name, "set.screen") == 0) { go("33-settings-screen"); return; }
     if (strcmp(name, "set.rotation") == 0) { go("34-settings-rotation"); return; }
     if (strcmp(name, "set.power") == 0) { go("35-settings-restart-reset"); return; }
@@ -1894,7 +2361,32 @@ static void on_settings_click(const char *name) {
         g_dirty = 1;
         return;
     }
-    if (strncmp(name, "set.", 4) == 0 || strcmp(name, "update.check") == 0) {
+    if (strcmp(g_screen, "32-settings-about") == 0) {
+        int mode = update_mode_index(name);
+        if (mode >= 0) {
+            update_on_mode(mode);
+            return;
+        }
+        if (update_name_is(name, "update.check")) {
+            update_on_check();
+            return;
+        }
+        if (update_name_is(name, "update.install")) {
+            update_on_install();
+            return;
+        }
+    }
+    if (strcmp(g_screen, "32x-update-restart-failed") == 0 &&
+        update_name_is(name, "update.install")) {
+        update_on_install();
+        return;
+    }
+    if (strcmp(g_screen, "32b-update-rolled-back") == 0 &&
+        update_name_is(name, "update.ack")) {
+        update_on_ack();
+        return;
+    }
+    if (strncmp(name, "set.", 4) == 0 || strncmp(name, "update.", 7) == 0) {
         fprintf(stderr, "pf1007: %s is not opened from here\n", name);
         return;
     }
@@ -2103,6 +2595,7 @@ static void on_click(const pf_el_t *el, void *ud) {
     const char *name = pf_str(el->name);
     (void)ud;
     if (g_blank || !name || g_act == ACT_BUSY) return;
+    if (update_installing_screen()) return;
     g_colors_idle_at = now_ms();
     if (strcmp(g_screen, "11-recovery-confirm") == 0) g_idle_at = now_ms();
     g_clicks++;
@@ -2807,6 +3300,10 @@ static int layout_selected(const char *group) {
 
 static int live_option(const char *group) {
     if (!group) return -1;
+    if (strcmp(group, "update.mode") == 0) {
+        update_refresh();
+        return g_upd_view.mode;
+    }
     if (strcmp(group, "rot") == 0) {
         if (g_orient_auto) return 0;
         return g_orient_r90 ? 2 : 1;
@@ -3045,6 +3542,11 @@ static int text_color_cb(const pf_el_t *el, void *ud) {
     int name_c, meta_c;
     (void)ud;
     if (!name || g_pin) return -1;
+    if (strcmp(g_screen, "32-settings-about") == 0 &&
+        strncmp(name, "update.check", 12) == 0 && strstr(name, ".label")) {
+        update_refresh();
+        if (g_upd_view.button == PF_UPD_UI_BTN_CHECK_OFF) return PF_C_TEXT_3;
+    }
     if (source_rows_screen() && strstr(name, ".status") && !strstr(name, "icon")) {
         slot = -1;
         if (src_index(name, &slot) && slot >= 0 && slot < g_src_n)
@@ -3243,8 +3745,9 @@ static int live_hide(const char *name) {
     cap = caption_text_for(name);
     if (cap && !cap[0]) return 1;
     if (strcmp(g_screen, "32-settings-about") == 0) {
+        update_refresh();
         if (strncmp(name, "about[1]", 8) == 0) return 1;
-        if (strncmp(name, "update.", 7) == 0) return 1;
+        if (strncmp(name, "update.", 7) == 0) return update_hide(name);
         if (usage_failed() &&
             (strncmp(name, "about[3]", 8) == 0 || strncmp(name, "about[4]", 8) == 0))
             return 1;
@@ -3662,17 +4165,6 @@ static const char *sleep_window_text(const be_prefs_t *p) {
     return buf;
 }
 
-#ifndef PF_BUILD_SHA
-#define PF_BUILD_SHA "unknown"
-#endif
-
-static const char *version_line(void) {
-    static char ver[48];
-    /* The ready-file writer stays out of the screenshot and asan binaries. */
-    snprintf(ver, sizeof ver, "Version %.12s", PF_BUILD_SHA);
-    return ver;
-}
-
 static const char *screen_value_text(void) {
     static char buf[64];
     const char *theme = "Auto";
@@ -3700,7 +4192,10 @@ static const char *settings_live_text(const char *name) {
         snprintf(page, sizeof page, "%d of 2", g_set_page + 1);
         return page;
     }
-    if (strcmp(name, "set.about.value") == 0) return version_line();
+    if (strcmp(name, "set.about.value") == 0) {
+        update_refresh();
+        return g_upd_view.settings30;
+    }
     if (strcmp(name, "set.timezone.value") == 0) {
         load_time_file();
         return zone_short(g_zone);
@@ -3710,7 +4205,10 @@ static const char *settings_live_text(const char *name) {
     if (g_set_page > 0 && !settings_list_portrait()) {
         load_time_file();
         if (strcmp(name, "set.sources.label") == 0) return "About & updates";
-        if (strcmp(name, "set.sources.value") == 0) return version_line();
+        if (strcmp(name, "set.sources.value") == 0) {
+            update_refresh();
+            return g_upd_view.settings30;
+        }
         if (strcmp(name, "set.wifi.label") == 0) return "Restart or reset";
         if (strcmp(name, "set.wifi.value") == 0) return "";
         if (strcmp(name, "set.slideshow.label") == 0) return "Time zone";
@@ -3908,12 +4406,6 @@ static int wlan0_ipv4(char *out, size_t n) {
     return -1;
 }
 
-static const char *about_version_value(void) {
-    if (strcmp(PF_BUILD_SHA, "unknown") == 0) return "Unknown";
-    snprintf(g_live, sizeof g_live, "%.12s", PF_BUILD_SHA);
-    return g_live;
-}
-
 static const char *about_wifi_value(void) {
     int on = 0;
     char ssid[64];
@@ -4074,10 +4566,20 @@ static const char *live_screen_text(const char *name, const char *layout) {
     host = fact_host(&facts);
 
     if (strcmp(g_screen, "32-settings-about") == 0) {
-        if (strcmp(name, "about[0].value") == 0) return about_version_value();
+        const char *upd;
+        update_refresh();
+        upd = update_about_text(name);
+        if (upd) return upd;
         if (strcmp(name, "about[2].value") == 0) return about_wifi_value();
         if (strcmp(name, "about[5].value") == 0) return about_sync_value();
-        if (strncmp(name, "about[1]", 8) == 0 || strncmp(name, "update.", 7) == 0) return "";
+    }
+    if (strcmp(g_screen, "32i-update-installing") == 0 ||
+        strcmp(g_screen, "32x-update-restart-failed") == 0 ||
+        strcmp(g_screen, "32b-update-rolled-back") == 0) {
+        const char *upd;
+        update_refresh();
+        upd = update_notice_text(name);
+        if (upd) return upd;
     }
     if (strcmp(g_screen, "06s-synology-added") == 0) {
         bi = body_index(name);
@@ -4876,6 +5378,7 @@ void pf_app_boot_finish(void) {
     colors_sync(0, 0);
     if (!g_splash) {
         leave_splash();
+        update_remember_build();
         return;
     }
 #ifdef PF_DEV_HOOK
@@ -4886,6 +5389,7 @@ void pf_app_boot_finish(void) {
     if (pf_splash_phase(g_splash) == PF_SPLASH_DONE ||
         pf_splash_phase(g_splash) == PF_SPLASH_RECOVERY)
         leave_splash();
+    update_remember_build();
 }
 
 void pf_app_start(void) {
@@ -4936,6 +5440,17 @@ uint32_t pf_app_next_ms(void) {
         w = sooner_ms(w, g_idle_at + 60000, t);
     if (settings_tree())
         w = sooner_ms(w, g_opened + 120000, t);
+    if (!g_pin && update_on_screen()) {
+        w = sooner_ms(w, t + 500, t);
+        if (update_installing_screen() && g_upd_inst.active) {
+            if (!g_upd_inst.requested)
+                w = sooner_ms(w, g_upd_inst.begin_mono + g_upd_inst.delay_ms, t);
+            else
+                w = sooner_ms(w, g_upd_inst.request_mono + PF_UPD_UI_INSTALL_MS, t);
+        }
+        if (g_upd_pending && g_upd_deadline > 0)
+            w = sooner_ms(w, g_upd_deadline, t);
+    }
     if (g_show_until > 0)
         w = sooner_ms(w, g_show_until, t);
     if (!g_pin && g_wifi) {
@@ -5173,6 +5688,8 @@ void pf_app_render(void) {
         mark_drawn(g_screen);
         L = pf_layout_get(layout_id(g_screen), use_portrait_layout(g_screen) ? 1 : 0);
     }
+    if (strcmp(g_screen, "32-settings-about") == 0)
+        L = update_layout_live(L);
     g_L = L;
     if (!L) {
         fprintf(stderr, "pf1007: missing layout %s\n", g_screen);
@@ -5401,6 +5918,7 @@ static void splash_hold_sync(void) {
    candidate is dropped so blocked time is not counted as stable. */
 static int orient_blocked(void) {
     const char *id;
+    if (update_installing_screen()) return 1;
     if (g_pin || g_blank || g_splashing || !g_boot_ready || !g_setup_done) return 1;
     if (keyboard_screen() || strcmp(g_screen, "03-wifi-password-symbols") == 0) return 1;
     if (finger_down_now() || g_mt_down > 0 || g_hold_on || g_hold_owns) return 1;
@@ -5627,6 +6145,7 @@ void pf_app_idle(void) {
             watch_user_dir();
         }
     }
+    if (!g_pin) update_pump();
     if (settings_tree() && t - g_opened > 120000)
         return_to_slideshow(finger_down_now());
     accel_poll(t);

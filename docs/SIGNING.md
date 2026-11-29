@@ -516,7 +516,7 @@ No agent, CI job, or frame generates, reads, holds, or uses the release private 
 
 ## Release process
 
-CI builds unsigned assets and attaches them to a draft release. It does not sign. On the maintainer's desktop, `git tag -v` checks that the signed tag points at the reviewed main head. The desktop rebuilds, compares those hashes with the draft assets, signs with `sign.sh`, and publishes. The desktop does not keep the backup key. The dry run in the ceremony is the rehearsal before that desktop signs with the YubiKey.
+CI builds unsigned assets and attaches them to a draft release. It does not sign. On the maintainer's desktop, `git tag -v` checks that the signed tag points at the reviewed main head. The desktop rebuilds, compares those hashes with the draft assets, then signs. Before any key is opened, `PF_SIGN_RELEASE=1` makes `sign.sh` require `--version` to equal `PF_VERSION` (or `PF_VERSION_STAMP` in `image/common.sh` when the variable is unset). A mismatch exits 1 and writes nothing. For 1.0.0 that stamp is `1.0.0`. The desktop then signs with `sign.sh` and publishes. The desktop does not keep the backup key. The dry run in the ceremony is the rehearsal before that desktop signs with the YubiKey.
 
 ## Later work (out of scope here)
 
