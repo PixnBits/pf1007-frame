@@ -247,6 +247,9 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/check_aic8800_patches.sh
 	./tests/check_image_kernel_config.sh
 	./tests/check_uboot_backup_defconfig.sh
+	./tests/uboot/test_emmc_config_check.sh
+	./tests/uboot/test_emmc_spl_check.sh
+	./tests/uboot/test_emmc_fixture_leak.sh
 	./tests/fw/test_fwtool.sh
 	./tests/fw/test_dev_extract.sh
 	./tests/fw/test_release_has_no_firmware.sh
@@ -1134,11 +1137,11 @@ wifi-modules: image-kernel
 
 image-initramfs: image-kernel image-uboot image-felstub image-userspace image-envtools wifi-modules
 	$(MAKE) frame
-	$(IMAGE_SH_ENV) ./image/initramfs/gen.sh
+	PF_REQUIRE_REAL_UBOOT_EMMC=1 $(IMAGE_SH_ENV) ./image/initramfs/gen.sh
 	$(IMAGE_SH_ENV) ./image/initramfs/pack.sh
 
 image-gen:
-	$(IMAGE_SH_ENV) ./image/initramfs/gen.sh
+	PF_REQUIRE_REAL_UBOOT_EMMC=1 $(IMAGE_SH_ENV) ./image/initramfs/gen.sh
 
 ifeq ($(PF_DEV_CONSOLE),1)
 image-boot:

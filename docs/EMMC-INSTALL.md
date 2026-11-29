@@ -113,8 +113,11 @@ applies.
 ## What stays open
 
 Whether this unit's BROM boots hardware boot0 before the user area at
-8 KiB, which MMC index the eMMC U-Boot should use, the SPL size limit,
-and whether one write retry is enough after real SDR errors, are still
-open. The SD-override boot command is not added. The produced U-Boot
-`.config` is not checked here because this tree does not build U-Boot.
-`image/uboot/emmc.config` is the fragment that build must apply.
+8 KiB, and whether one write retry is enough after real SDR errors, are
+still open. The SD-override boot command is not added.
+`CONFIG_ENV_MMC_DEVICE_INDEX` is 1 (eMMC = U-Boot mmc 1 = Linux mmcblk2).
+The eMMC SPL must end at or before `0x5e00`, the same SRAM limit as the
+SD build, and the eGON length must stay at or before `0x8000` so SPL ends
+before U-Boot proper at 40 KiB. `make image-uboot` applies
+`image/uboot/emmc.config` and `image/uboot/check-emmc-config.sh` checks
+the produced `.config`.

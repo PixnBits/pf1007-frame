@@ -206,6 +206,22 @@ _boot0_bin=$OUT/u-boot-emmc.bin
 if [ -L "$_boot0_bin" ] || [ ! -f "$_boot0_bin" ]; then
     _boot0_bin=$_host_image/u-boot-emmc.bin
 fi
+# mutation-anchor: boot0-real-uboot
+case "${PF_REQUIRE_REAL_UBOOT_EMMC:-}" in
+    ''|0)
+        ;;
+    1)
+        if ! python3 "$ROOT/image/uboot/check-emmc-spl.py" "$_boot0_bin"; then
+            echo "boot0 pin: u-boot-emmc.bin is not a real eMMC U-Boot" >&2
+            exit 1
+        fi
+        ;;
+    *)
+        echo "boot0 pin: PF_REQUIRE_REAL_UBOOT_EMMC must be unset, empty, 0, or 1" >&2
+        exit 1
+        ;;
+esac
+# mutation-anchor: boot0-real-uboot-end
 if ! image_ship_boot0_pin "$_boot0_bin" "$_host_image/boot0.sha256"; then
     exit 1
 fi

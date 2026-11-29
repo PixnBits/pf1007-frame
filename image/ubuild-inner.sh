@@ -55,4 +55,16 @@ if 8192 + len(p) >= 1024 * 1024:
     sys.exit("u-boot-sunxi-with-spl.bin reaches the first partition")
 print("u-boot-sunxi-with-spl.bin bytes %d" % len(p))
 PY
+
+# Second build: same patched tree, separate O dir, eMMC fragment.
+O_EMMC=/src/out/build/uboot-emmc
+mkdir -p "$O_EMMC"
+make -C "$src" O="$O_EMMC" pf1007l_backup_defconfig
+"$src/scripts/kconfig/merge_config.sh" -m -O "$O_EMMC" \
+    "$O_EMMC/.config" /src/image/uboot/emmc.config
+make -C "$src" O="$O_EMMC" olddefconfig
+/src/image/uboot/check-emmc-config.sh "$O_EMMC/.config"
+make -C "$src" O="$O_EMMC" -j"$(nproc)" KCFLAGS="$KCFLAGS"
+cp -f "$O_EMMC/u-boot-sunxi-with-spl.bin" /src/out/image/u-boot-emmc.bin
+python3 /src/image/uboot/check-emmc-spl.py /src/out/image/u-boot-emmc.bin
 echo "image-uboot output ready"

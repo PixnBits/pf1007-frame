@@ -129,9 +129,10 @@ a write.
 
 ## 4 U-Boot configuration contract
 
-`image/uboot/emmc.config` is the fragment for that variant. This tree does
-not build U-Boot, so the produced `.config` is not checked here. The
-required configuration, when that variant is built:
+`image/uboot/emmc.config` is the fragment for that variant. `make image-uboot`
+merges it onto `pf1007l_backup_defconfig` and
+`image/uboot/check-emmc-config.sh` checks the produced `.config` before
+compile. The required configuration:
 
 | setting | value |
 |---|---|
@@ -146,7 +147,7 @@ required configuration, when that variant is built:
 | `CONFIG_ENV_SIZE` | `0x8000`. The sunxi default `0x10000` must not be left in place: a 64 KiB block at `0xF0000` overlaps the copy at `0xF8000` |
 | `CONFIG_ENV_MMC_EMMC_HW_PARTITION` | unset or 0 (user area, not a hardware boot partition) |
 | `CONFIG_ENV_MMC_USE_DT` | off, so the offsets above are the ones used |
-| `CONFIG_ENV_MMC_DEVICE_INDEX` | the eMMC that Linux calls `mmcblk2`, not the SD card. This tree does not choose that index |
+| `CONFIG_ENV_MMC_DEVICE_INDEX` | `1`. eMMC is U-Boot mmc 1 and Linux `mmcblk2`. Matches `image/update/fw_env.config`. On MMC boot, `mmc_get_env_dev()` already returns 1 for `BOOT_DEVICE_MMC2`; this index is the FEL/RAM fallback |
 
 `boot-emmc.cmd` reads and writes these environment names. The script's own
 assignments win over a value left by Linux or by an SD card:
@@ -392,8 +393,6 @@ Not tested on a frame, and not run by this tree:
 - A forced bootcount fallback on a frame.
 - Write stability at SDR.
 - The 20 minute health commit on a frame.
-- `CONFIG_ENV_MMC_DEVICE_INDEX` (not chosen in this tree).
-- The SPL size limit for the emmc variant.
 
 ## 8 Acceptance checklist for #64
 
@@ -433,11 +432,11 @@ Not tested on a frame, and not run by this tree:
 - [ ] Before any hardware boot0 write, this unit has the section 2
       read-only proof: its BROM boots an SD card that contains our SPL
       before the eMMC. Otherwise there is no boot0 write.
-- [ ] Build-time check of the produced U-Boot `.config`: `CONFIG_ENV_SIZE`
+- [x] Build-time check of the produced U-Boot `.config`: `CONFIG_ENV_SIZE`
       is `0x8000`, `CONFIG_ENV_OFFSET` is `0xF0000`,
       `CONFIG_ENV_OFFSET_REDUND` is `0xF8000`, `CONFIG_BOOTCOUNT_LIMIT` is
-      off, and `CONFIG_ENV_MMC_DEVICE_INDEX` is the eMMC that Linux calls
-      `mmcblk2`.
+      off, and `CONFIG_ENV_MMC_DEVICE_INDEX` is `1` (Linux `mmcblk2`).
+      `image/uboot/check-emmc-config.sh` runs before the eMMC compile.
 - [ ] Boot test: `fw_printenv` and U-Boot read each other's environment.
 - [ ] The U-Boot image uses its built-in default environment for boot
       commands. From the stored environment, only the variables in the
@@ -463,15 +462,17 @@ open a real block device. `make test` must not be able to reach a write.
 
 - Does this unit's BROM boot hardware boot0 before the user area at 8 KiB?
   Option A assumes yes, from a public ROM image, not from this unit.
-- Which MMC index is `CONFIG_ENV_MMC_DEVICE_INDEX` for the emmc U-Boot, so
-  that it is the disk Linux calls `mmcblk2`?
+- `CONFIG_ENV_MMC_DEVICE_INDEX` is 1 (eMMC = U-Boot mmc 1 = Linux
+  `mmcblk2`).
 - Does #64 rename `sun8i-a33-pf1007-emmcE.dts`? This tree ships a second
   DTS, `sun8i-a33-pf1007-emmc.dts`, and keeps the emmcE name. installer-rw
   is in the tree and includes emmcE.
 - Should the untested SD-override boot command (try SD `boot.scr`, then
   eMMC p1) be added to `boot-emmc.cmd`? It is not required for recovery.
   A card with our SPL already wins in the BROM.
-- What is the SPL size limit for the emmc variant? It stays with #64.
+- The eMMC SPL size limit is `0x5e00` (same SRAM limit as the SD build).
+  The eGON length must be at or below `0x8000` so SPL ends before U-Boot
+  proper at 40 KiB.
 - Is one automatic write retry per boot the right cap once a frame has
   shown real SDR write errors? The design starts at one.
 - The signed raw-FIT re-layout stays a later reinstall. This contract does

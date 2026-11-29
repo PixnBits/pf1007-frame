@@ -1,0 +1,175 @@
+#!/bin/sh
+# Mutation tests for image/uboot/check-emmc-config.sh. No docker, no network,
+# no block device. mktemp under ${TMPDIR:-/tmp}.
+set -eu
+ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+CHECK=$ROOT/image/uboot/check-emmc-config.sh
+T=$(mktemp -d "${TMPDIR:-/tmp}/emmc-cfg.XXXXXX")
+cleanup() {
+    rm -rf "$T"
+}
+trap cleanup EXIT
+
+fail() {
+    printf '%s\n' "test_emmc_config_check: $*" >&2
+    exit 1
+}
+
+# Known-good synthetic .config covering every line the checker requires.
+cat > "$T/good.config" << 'EOF'
+CONFIG_ENV_IS_IN_MMC=y
+# CONFIG_ENV_IS_IN_FAT is not set
+# CONFIG_ENV_IS_IN_EXT4 is not set
+# CONFIG_ENV_IS_NOWHERE is not set
+# CONFIG_ENV_IS_IN_UBI is not set
+CONFIG_ENV_MMC_DEVICE_INDEX=1
+CONFIG_ENV_OFFSET=0xF0000
+CONFIG_ENV_OFFSET_REDUND=0xF8000
+CONFIG_ENV_SIZE=0x8000
+CONFIG_ENV_REDUNDANT=y
+CONFIG_ENV_MMC_EMMC_HW_PARTITION=0
+# CONFIG_ENV_MMC_USE_DT is not set
+# CONFIG_ENV_MMC_USE_SW_PARTITION is not set
+# CONFIG_BOOTCOUNT_LIMIT is not set
+CONFIG_CMD_SAVEENV=y
+CONFIG_CMD_SETEXPR=y
+CONFIG_CMD_ITEST=y
+CONFIG_CMD_RUN=y
+CONFIG_HUSH_PARSER=y
+CONFIG_CMD_EDITENV=y
+CONFIG_BOOTDELAY=-2
+# CONFIG_CMD_FASTBOOT is not set
+# CONFIG_CMD_USB_MASS_STORAGE is not set
+# CONFIG_SUPPORT_EMMC_BOOT is not set
+CONFIG_CMD_HASH=y
+CONFIG_SHA256=y
+CONFIG_HASH_VERIFY=y
+CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_USE_SECTOR=y
+CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_SECTOR=0x40
+CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_DATA_PART_OFFSET=0x10
+EOF
+
+if ! "$CHECK" "$T/good.config" >"$T/good.out" 2>"$T/good.err"; then
+    cat "$T/good.err" >&2
+    fail "known-good .config was rejected"
+fi
+
+caught=0
+total=0
+survived=
+
+run_mut() {
+    _name=$1
+    _file=$2
+    total=$((total + 1))
+    set +e
+    "$CHECK" "$_file" >"$T/mut.out" 2>"$T/mut.err"
+    _rc=$?
+    set -e
+    if [ "$_rc" -eq 0 ]; then
+        survived="$survived $_name"
+        printf '%s\n' "SURVIVED $_name" >&2
+        return 0
+    fi
+    caught=$((caught + 1))
+}
+
+delete_line() {
+    _pat=$1
+    _out=$2
+    grep -v -x -F "$_pat" "$T/good.config" > "$_out"
+}
+
+replace_line() {
+    _old=$1
+    _new=$2
+    _out=$3
+    sed "s|^${_old}\$|${_new}|" "$T/good.config" > "$_out"
+}
+
+# Required =y: delete the line, flip y -> not set.
+for _sym in \
+    CONFIG_ENV_IS_IN_MMC \
+    CONFIG_ENV_REDUNDANT \
+    CONFIG_CMD_SAVEENV \
+    CONFIG_CMD_SETEXPR \
+    CONFIG_CMD_ITEST \
+    CONFIG_CMD_RUN \
+    CONFIG_HUSH_PARSER \
+    CONFIG_CMD_EDITENV \
+    CONFIG_CMD_HASH \
+    CONFIG_SHA256 \
+    CONFIG_HASH_VERIFY \
+    CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_USE_SECTOR
+do
+    delete_line "${_sym}=y" "$T/del.config"
+    run_mut "delete ${_sym}=y" "$T/del.config"
+    replace_line "${_sym}=y" "# ${_sym} is not set" "$T/flip.config"
+    run_mut "unset $_sym" "$T/flip.config"
+done
+
+# Required values: delete, wrong value.
+delete_line "CONFIG_ENV_MMC_DEVICE_INDEX=1" "$T/del.config"
+run_mut "delete CONFIG_ENV_MMC_DEVICE_INDEX" "$T/del.config"
+replace_line "CONFIG_ENV_MMC_DEVICE_INDEX=1" "CONFIG_ENV_MMC_DEVICE_INDEX=0" "$T/val.config"
+run_mut "CONFIG_ENV_MMC_DEVICE_INDEX=0" "$T/val.config"
+
+delete_line "CONFIG_ENV_OFFSET=0xF0000" "$T/del.config"
+run_mut "delete CONFIG_ENV_OFFSET" "$T/del.config"
+replace_line "CONFIG_ENV_OFFSET=0xF0000" "CONFIG_ENV_OFFSET=0xE0000" "$T/val.config"
+run_mut "CONFIG_ENV_OFFSET=0xE0000" "$T/val.config"
+
+delete_line "CONFIG_ENV_OFFSET_REDUND=0xF8000" "$T/del.config"
+run_mut "delete CONFIG_ENV_OFFSET_REDUND" "$T/del.config"
+replace_line "CONFIG_ENV_OFFSET_REDUND=0xF8000" "CONFIG_ENV_OFFSET_REDUND=0xE0000" "$T/val.config"
+run_mut "CONFIG_ENV_OFFSET_REDUND=0xE0000" "$T/val.config"
+
+delete_line "CONFIG_ENV_SIZE=0x8000" "$T/del.config"
+run_mut "delete CONFIG_ENV_SIZE" "$T/del.config"
+replace_line "CONFIG_ENV_SIZE=0x8000" "CONFIG_ENV_SIZE=0x10000" "$T/val.config"
+run_mut "CONFIG_ENV_SIZE=0x10000" "$T/val.config"
+
+delete_line "CONFIG_BOOTDELAY=-2" "$T/del.config"
+run_mut "delete CONFIG_BOOTDELAY" "$T/del.config"
+replace_line "CONFIG_BOOTDELAY=-2" "CONFIG_BOOTDELAY=2" "$T/val.config"
+run_mut "CONFIG_BOOTDELAY=2" "$T/val.config"
+
+delete_line "CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_SECTOR=0x40" "$T/del.config"
+run_mut "delete CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_SECTOR" "$T/del.config"
+# 0x50 + DATA_PART_OFFSET 0x10 loads 0x60.
+replace_line "CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_SECTOR=0x40" "CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_SECTOR=0x50" "$T/val.config"
+run_mut "CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_SECTOR=0x50" "$T/val.config"
+
+delete_line "CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_DATA_PART_OFFSET=0x10" "$T/del.config"
+run_mut "delete DATA_PART_OFFSET" "$T/del.config"
+replace_line "CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_DATA_PART_OFFSET=0x10" "CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_DATA_PART_OFFSET=0x0" "$T/val.config"
+run_mut "DATA_PART_OFFSET=0x0" "$T/val.config"
+
+replace_line "CONFIG_ENV_MMC_EMMC_HW_PARTITION=0" "CONFIG_ENV_MMC_EMMC_HW_PARTITION=1" "$T/val.config"
+run_mut "CONFIG_ENV_MMC_EMMC_HW_PARTITION=1" "$T/val.config"
+
+# Required not-set: flip to y.
+for _sym in \
+    CONFIG_ENV_IS_IN_FAT \
+    CONFIG_ENV_IS_IN_EXT4 \
+    CONFIG_ENV_IS_NOWHERE \
+    CONFIG_ENV_IS_IN_UBI \
+    CONFIG_ENV_MMC_USE_DT \
+    CONFIG_ENV_MMC_USE_SW_PARTITION \
+    CONFIG_BOOTCOUNT_LIMIT \
+    CONFIG_CMD_FASTBOOT \
+    CONFIG_CMD_USB_MASS_STORAGE \
+    CONFIG_SUPPORT_EMMC_BOOT
+do
+    replace_line "# ${_sym} is not set" "${_sym}=y" "$T/flip.config"
+    run_mut "enable $_sym" "$T/flip.config"
+done
+
+printf 'emmc config mutations: %s/%s caught\n' "$caught" "$total"
+if [ -n "$survived" ]; then
+    fail "mutations survived:$survived"
+fi
+if [ "$caught" -ne "$total" ] || [ "$total" -eq 0 ]; then
+    fail "caught $caught of $total"
+fi
+echo "test_emmc_config_check ok"

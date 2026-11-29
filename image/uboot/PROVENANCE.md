@@ -19,3 +19,13 @@ The build target is `pf1007l_backup_defconfig`. The SPL image must end at or
 before `0x5e00`. A binary built earlier with a different toolchain has sha256
 `fb6bfff13f0cd4257716a9dc6dd1041192eda9ac998b7b080639a8d60be76d26`. This tree's
 toolchain is the pinned bookworm cross compiler, so the hash differs.
+
+`make image-uboot` also builds an eMMC variant from the same patched tree
+into `out/build/uboot-emmc`. After `pf1007l_backup_defconfig` it merges
+`image/uboot/emmc.config` (`scripts/kconfig/merge_config.sh -m`, then
+`olddefconfig`). `image/uboot/check-emmc-config.sh` runs on that `.config`
+before compile. The output is `out/image/u-boot-emmc.bin`.
+`image/uboot/check-emmc-spl.py` checks the eGON header, the SRAM SPL limit
+`0x5e00`, U-Boot proper at `0x8000`, and that `0x2000` plus the file size
+stays at or before the env at `0xF0000`. The SD binary is still
+`out/image/u-boot-sunxi-with-spl.bin`.
