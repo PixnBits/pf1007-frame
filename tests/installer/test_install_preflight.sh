@@ -4,6 +4,9 @@
 # The end-to-end run uses the real check.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 # shellcheck disable=SC1091
 . "$ROOT/tests/installer/lib.sh"
 
@@ -26,6 +29,7 @@ SHA_UP=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 SHA_G=gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg
 
 U=$(mktemp -d)
+pf_tmp_register "$U"
 cleanup_u() {
     rm -rf "$U"
     if [ -n "${T:-}" ]; then

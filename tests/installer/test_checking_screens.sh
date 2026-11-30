@@ -3,6 +3,9 @@
 # LVGL objects come from the original out/obj/screen.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 if [ -L "$ROOT/out/obj" ]; then
     _obj=$(readlink -f "$ROOT/out/obj")
     ORIG=$(CDPATH= cd -- "$(dirname "$_obj")/.." && pwd)
@@ -15,6 +18,7 @@ if [ ! -d "$ORIG/out/obj/screen/third_party/lvgl" ]; then
 fi
 
 TD=$(mktemp -d "${TMPDIR:-/tmp}/checking-screens.XXXXXX")
+pf_tmp_register "$TD"
 trap 'rm -rf "$TD"' EXIT
 CC=${CC:-gcc}
 SHA=$(git -C "$ORIG" rev-parse HEAD 2>/dev/null || printf '%s' unknown)
@@ -123,6 +127,7 @@ idle_us=$(extract_us)
     exit 1
 }
 busy=$(mktemp -d /tmp/pf-exjob.XXXXXX)
+pf_tmp_register "$busy"
 setsid nice -n 19 sh -c 'while :; do :; done' >/dev/null 2>&1 &
 busy_pid=$!
 sleep 0.1

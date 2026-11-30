@@ -2,6 +2,9 @@
 # RAM-backed work dir for the background check (tmpfs, ramfs, initramfs root).
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 INST=${PF_INSTALLER_ROOT:-$ROOT/image/installer}
 
 fail() {
@@ -29,6 +32,7 @@ stop_left() {
 }
 
 T=$(mktemp -d)
+pf_tmp_register "$T"
 trap 'stop_left; rm -rf "$T" "${DISK:-}"' EXIT
 mkdir -p "$T/work" "$T/p3" "$T/p4"
 W=$T/work

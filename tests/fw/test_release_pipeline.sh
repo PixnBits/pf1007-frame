@@ -3,11 +3,15 @@
 # outer part against an isolated ROOT. Fake docker never builds an SD image.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 cd "$ROOT"
 # shellcheck disable=SC1091
 . "$ROOT/tests/fw/lib.sh"
 
 work=$(mktemp -d)
+pf_tmp_register "$work"
 trap 'rm -rf "$work"' EXIT
 
 pipe=$work/root

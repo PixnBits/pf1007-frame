@@ -4,6 +4,9 @@
 # out/obj/screen. This script does not build LVGL.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 if [ -L "$ROOT/out/obj" ]; then
     _obj=$(readlink -f "$ROOT/out/obj")
     ORIG=$(CDPATH= cd -- "$(dirname "$_obj")/.." && pwd)
@@ -16,6 +19,7 @@ if [ ! -d "$ORIG/out/obj/screen/third_party/lvgl" ]; then
 fi
 
 TD=$(mktemp -d "${TMPDIR:-/tmp}/confirm-lock.XXXXXX")
+pf_tmp_register "$TD"
 trap 'rm -rf "$TD"' EXIT
 CC=${CC:-gcc}
 SHA=$(git -C "$ORIG" rev-parse HEAD 2>/dev/null || printf '%s' unknown)

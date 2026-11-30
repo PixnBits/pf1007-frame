@@ -3,10 +3,14 @@
 # Never creates or deletes $ROOT/out/image-devfw or image-devconsole-devfw.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 cd "$ROOT"
 # shellcheck disable=SC1091
 . "$ROOT/tests/fw/lib.sh"
 work=$(mktemp -d)
+pf_tmp_register "$work"
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/bin"
 printf '%s\n' '#!/bin/sh' 'echo fake-docker >&2' 'exit 1' > "$work/bin/docker"

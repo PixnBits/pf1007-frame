@@ -2,6 +2,9 @@
 # The packed cpio payload, not the manifest, must contain mbr-layout.env.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 # shellcheck disable=SC1091
 . "$ROOT/image/gates.sh"
 
@@ -13,6 +16,7 @@ fail() {
 good=$ROOT/image/installer/lib/mbr-layout.env
 [ -f "$good" ] || fail "tracked layout env missing"
 work=$(mktemp -d)
+pf_tmp_register "$work"
 trap 'rm -rf "$work"' EXIT
 
 # Relative newc archive, the shape gen_init_cpio's directory members use

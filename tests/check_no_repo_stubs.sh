@@ -5,8 +5,12 @@
 # An empty snapshot (clean checkout, no out/frame or out/image) is ok.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 cd "$ROOT"
 T=$(mktemp -d "${TMPDIR:-/tmp}/no-repo-stubs.XXXXXX")
+pf_tmp_register "$T"
 trap 'rm -rf "$T"' EXIT
 
 snapshot_trees() {

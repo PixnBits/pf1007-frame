@@ -2,9 +2,13 @@
 # Extract pf_update_boot and run it against a fake sysfs. The eMMC is the
 # MMC device under 1c11000.mmc. mmcblk0 is the SD card. mmcblk2 is a decoy.
 set -eu
+PF_TMP_HELPER=$(CDPATH= cd -- "$(dirname "$0")/../../../.." && pwd)/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 H=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 PROP=$H/../../pf-standalone.proposed.sh
 T=$(mktemp -d "${TMPDIR:-/tmp}/update-glue.XXXXXX")
+pf_tmp_register "$T"
 trap 'rm -rf "$T"' EXIT
 RAW=$T/raw.sh
 FAKE=$T/fake.sh

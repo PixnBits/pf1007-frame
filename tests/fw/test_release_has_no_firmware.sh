@@ -4,6 +4,9 @@
 # and then the PF_GEN_OUT image tree when one is present.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 cd "$ROOT"
 # shellcheck disable=SC1091
 . "$ROOT/image/gates.sh"
@@ -11,6 +14,7 @@ cd "$ROOT"
 . "$ROOT/tests/fw/lib.sh"
 
 work=$(mktemp -d)
+pf_tmp_register "$work"
 trap 'rm -rf "$work"' EXIT
 
 # fwtool ships in the initramfs from issue 63. It must not look like vendor firmware.

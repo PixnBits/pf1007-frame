@@ -2,6 +2,9 @@
 # Fresh /data must not be seeded with setup_done=1. SD images still are.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 PROP=$ROOT/tools/frame/pf-standalone.proposed.sh
 MK=$ROOT/image/mk-sd-image.sh
 
@@ -63,6 +66,7 @@ if [ "$run" = "$want" ]; then
 fi
 
 T=$(mktemp -d)
+pf_tmp_register "$T"
 trap 'rm -rf "$T"' EXIT
 SEED=$T/data
 mkdir -p "$SEED/config"

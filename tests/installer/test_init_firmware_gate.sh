@@ -4,6 +4,9 @@
 # Code lines only. Do not execute /init, mount, or reboot.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 INIT=$ROOT/image/initramfs/init
 LIST=$ROOT/image/initramfs/list.txt.in
 
@@ -92,6 +95,7 @@ awk '
 # The copy only rewrites helper/standalone paths and the cmdline file.
 # It does not execute PID1, mount, reboot, or open /dev.
 T=$(mktemp -d)
+pf_tmp_register "$T"
 trap 'rm -rf "$T"' EXIT
 BIN=$T/bin
 LIB=$T/lib

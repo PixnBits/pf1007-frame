@@ -4,6 +4,9 @@
 # must pass. Docker uses --network none and the pinned local images only.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 cd "$ROOT"
 
 skip() {
@@ -44,6 +47,7 @@ if printf '%s\n' "$self" | grep -q 'FAIL'; then
 fi
 
 d=$(mktemp -d)
+pf_tmp_register "$d"
 trap 'rm -rf "$d"' EXIT
 cat > "$d/gen.c" << 'EOF'
 #include <stdint.h>

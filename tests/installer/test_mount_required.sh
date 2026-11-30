@@ -5,6 +5,9 @@
 # required-mount anchor to "|| true" plus path publish. That must fail here.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 # shellcheck disable=SC1091
 . "$ROOT/tests/installer/lib.sh"
 installer_build
@@ -27,6 +30,7 @@ fi
 # shellcheck disable=SC1091
 . "$ROOT/image/installer/lib/trace.sh"
 P=$(mktemp -d)
+pf_tmp_register "$P"
 trap 'rm -rf "$P"' EXIT
 export PF_INSTALLER_TEST=0
 export PF_PROC=$P/proc
@@ -83,6 +87,7 @@ plant_sys() {
 run_part() {
     _part=$1
     _work=$(mktemp -d)
+    pf_tmp_register "$_work"
     CASE_LOG=$_work/outer.log
     mkdir -p \
         "$_work/root/boot" "$_work/root/data" "$_work/root/report" \

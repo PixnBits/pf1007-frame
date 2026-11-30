@@ -4,11 +4,15 @@
 # dir). Unset, empty, and 0 keep the text fixture for direct callers.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 cd "$ROOT"
 # shellcheck disable=SC1091
 . "$ROOT/tests/fw/lib.sh"
 
 T=$(mktemp -d "${TMPDIR:-/tmp}/emmc-leak.XXXXXX")
+pf_tmp_register "$T"
 cleanup() {
     rm -rf "$T"
 }

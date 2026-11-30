@@ -4,6 +4,9 @@
 # No Docker and no network. Skip only when the submodule is not checked out.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 pin=55d82dd8c78861cf034a22cc29ebdd21d93b7349
 repo=${PF_AIC8800_REPO:-$ROOT/third_party/aic8800}
 
@@ -23,6 +26,7 @@ if ! grep -qx '0015-rx-defrag-ownership-and-amsdu-bounds.patch' "$ROOT/image/pat
 fi
 
 tmp=$(mktemp -d)
+pf_tmp_register "$tmp"
 trap 'rm -rf "$tmp"' EXIT
 git -C "$repo" archive "$pin" src/SDIO/driver_fw/driver/aic8800 \
     | tar -x -C "$tmp"

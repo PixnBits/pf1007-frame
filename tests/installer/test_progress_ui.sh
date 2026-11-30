@@ -3,6 +3,9 @@
 # ready is the first paint, before identify. Exit codes stay the same.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 # shellcheck disable=SC1091
 . "$ROOT/tests/installer/lib.sh"
 installer_build
@@ -18,7 +21,9 @@ expect_rc() {
     _want=$1
     shift
     _out=$(mktemp)
+    pf_tmp_register "$_out"
     _err=$(mktemp)
+    pf_tmp_register "$_err"
     set +e
     "$@" >"$_out" 2>"$_err"
     _rc=$?
@@ -38,6 +43,7 @@ expect_rc 2 "$ui_real" --progress space
 expect_rc 0 "$ui_real" --progress ready
 expect_rc 0 "$ui_real" --done
 _dump=$(mktemp)
+pf_tmp_register "$_dump"
 rm -f "$_dump"
 if "$ui_real" --progress ready --dump "$_dump"; then
     :

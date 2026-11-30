@@ -3,6 +3,9 @@
 # ext4 shaped like the stock system volume. No vendor firmware bytes.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 
 fail() {
     printf '%s\n' "$1" >&2
@@ -33,6 +36,7 @@ _dbg=$ROOT/out/host/debugfs
 _stamp=$ROOT/out/host/debugfs.stamp
 if [ ! -x "$_dbg" ] || [ ! -f "$_stamp" ] || [ "$(cat "$_stamp")" != "$_sum" ]; then
     _tmp=$(mktemp -d "${TMPDIR:-/tmp}/e2fsprogs-host.XXXXXX")
+    pf_tmp_register "$_tmp"
     _src=$_tmp/src
     _obj=$_tmp/obj
     mkdir -p "$_src" "$_obj"
@@ -64,6 +68,7 @@ fi
 . "$ROOT/image/installer/lib/extract.sh"
 
 work=$(mktemp -d)
+pf_tmp_register "$work"
 trap 'rm -rf "$work"' EXIT
 tree=$work/tree
 mkdir -p "$tree/vendor/modules"

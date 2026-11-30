@@ -4,8 +4,12 @@
 # what this script compiles.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 MAIN=${PF_APPLY_MAIN:-$ROOT/tools/update/apply_main.c}
 T=$(mktemp -d "${TMPDIR:-/tmp}/apply-prod.XXXXXX")
+pf_tmp_register "$T"
 trap 'rm -rf "$T"' EXIT
 
 gcc -std=c11 -Wall -Wextra -Wno-unused-parameter -O2 -D_GNU_SOURCE \

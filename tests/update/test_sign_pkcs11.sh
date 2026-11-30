@@ -6,9 +6,13 @@ set -eu
 unset SOURCE_DATE_EPOCH OPENSSL_CONF PKCS11_PROVIDER_MODULE
 unset PF_SIGN_PIN PF_SIGN_PASS PF_SIGN_PKCS11_MODULE PF_SIGN_PKCS11_SIGN_HELPER
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 SIGN=${PF_SIGN_SH:-$ROOT/tools/release/sign.sh}
 VERIFY=$ROOT/out/bin/pf1007-update-verify
 T=$(mktemp -d -p /tmp sign-pkcs11.XXXXXX)
+pf_tmp_register "$T"
 export TMPDIR=$T
 saved_xdg=${XDG_RUNTIME_DIR-}
 trap 'rm -rf "$T" ${XDG_RT:+"$XDG_RT"}; if [ -n "${saved_xdg:-}" ]; then export XDG_RUNTIME_DIR="$saved_xdg"; else unset XDG_RUNTIME_DIR; fi' EXIT

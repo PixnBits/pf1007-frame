@@ -2,9 +2,13 @@
 # Dev extract tool against a synthetic image. No block devices are opened.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 cd "$ROOT"
 make -C "$ROOT" out/host/fwtool >/dev/null
 fix=$(mktemp -d)
+pf_tmp_register "$fix"
 trap 'rm -rf "$fix"' EXIT
 python3 "$ROOT/tests/fw/make_fixture_emmc.py" "$fix" >/dev/null
 export PF_FWTOOL=$ROOT/out/host/fwtool
@@ -331,6 +335,7 @@ if [ -s "$fix/real-fat.out" ]; then
 fi
 
 scan=$(mktemp -d)
+pf_tmp_register "$scan"
 if env -u PF_FIRMWARE_MANIFEST -u PF_ALLOW_UNKNOWN_FIRMWARE TMPDIR="$scan" \
     "$tool" "$fix/bad/extent-next.img" "$fix/no-next" --touch-variant other \
     >"$fix/next.out" 2>"$fix/next.err"; then

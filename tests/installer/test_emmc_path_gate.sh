@@ -3,6 +3,9 @@
 # Each case must fail when that one check is removed. No block device is opened.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 # shellcheck disable=SC1091
 . "$ROOT/image/installer/lib/common.sh"
 pf_firstboot_dir() {
@@ -20,6 +23,7 @@ pf_die() {
 }
 
 T=$(mktemp -d "${TMPDIR:-/tmp}/emmc-path-gate.XXXXXX")
+pf_tmp_register "$T"
 SHM=/dev/shm/pf-emmc-r4-$$
 cleanup() {
     rm -f "$SHM"

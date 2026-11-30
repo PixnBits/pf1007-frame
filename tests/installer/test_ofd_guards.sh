@@ -4,7 +4,11 @@
 set -eu
 umask 022
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 T=$(mktemp -d /tmp/ofd-guard.XXXXXX)
+pf_tmp_register "$T"
 cleanup() {
     rm -rf "$T"
 }

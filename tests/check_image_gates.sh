@@ -3,6 +3,9 @@
 # Sources image/common.sh the same way the image scripts do. No network.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 PF_DEV_CONSOLE=0
 PF_NO_FIRMWARE=1
 export PF_DEV_CONSOLE PF_NO_FIRMWARE
@@ -129,6 +132,7 @@ write_aic_lock() {
 
 fetch_rejects_tampered_cache() {
     d=$(mktemp -d)
+    pf_tmp_register "$d"
     mkdir -p "$d/cache"
     printf 'tampered' > "$d/cache/demo"
     printf 'expected' > "$d/body"
@@ -148,6 +152,7 @@ fetch_rejects_tampered_cache() {
 
 fetch_rejects_tampered_download() {
     d=$(mktemp -d)
+    pf_tmp_register "$d"
     mkdir -p "$d/cache"
     printf 'expected' > "$d/good"
     printf 'wrong' > "$d/body"
@@ -167,6 +172,7 @@ fetch_rejects_tampered_download() {
 
 fetch_accepts_good() {
     d=$(mktemp -d)
+    pf_tmp_register "$d"
     mkdir -p "$d/cache"
     printf 'expected' > "$d/body"
     sum=$(sha256sum "$d/body" | awk '{print $1}')
@@ -196,6 +202,7 @@ fetch_accepts_good() {
 
 fetch_rejects_bad_lock_line() {
     d=$(mktemp -d)
+    pf_tmp_register "$d"
     mkdir -p "$d/cache"
     : > "$d/curl.log"
     write_curl "$d/bin" "$d/curl.log" ""
@@ -220,6 +227,7 @@ fetch_rejects_bad_lock_line() {
 
 fetch_rejects_non_https() {
     d=$(mktemp -d)
+    pf_tmp_register "$d"
     mkdir -p "$d/cache"
     printf 'expected' > "$d/body"
     sum=$(sha256sum "$d/body" | awk '{print $1}')
@@ -238,6 +246,7 @@ fetch_rejects_non_https() {
 
 fetch_rejects_tampered_aic8800_cache() {
     d=$(mktemp -d)
+    pf_tmp_register "$d"
     mkdir -p "$d/cache"
     printf 'tampered-aic\n' > "$d/cache/aic8800.tar"
     printf 'expected-aic\n' > "$d/good"
@@ -255,6 +264,7 @@ fetch_rejects_tampered_aic8800_cache() {
 
 fetch_rejects_tampered_aic8800_archive() {
     d=$(mktemp -d)
+    pf_tmp_register "$d"
     mkdir -p "$d/cache" "$d/third_party/aic8800/.git"
     printf 'right-archive\n' > "$d/good"
     printf 'wrong-archive\n' > "$d/body"
@@ -273,6 +283,7 @@ fetch_rejects_tampered_aic8800_archive() {
 
 fetch_accepts_good_aic8800_archive() {
     d=$(mktemp -d)
+    pf_tmp_register "$d"
     mkdir -p "$d/cache" "$d/third_party/aic8800/.git"
     printf 'right-archive\n' > "$d/body"
     sum=$(sha256sum "$d/body" | awk '{print $1}')
@@ -292,6 +303,7 @@ fetch_accepts_good_aic8800_archive() {
 make_tar() {
     out=$1
     top=$(mktemp -d)
+    pf_tmp_register "$top"
     mkdir -p "$top/payload"
     printf 'hello\n' > "$top/payload/hello.txt"
     tar -C "$top" -czf "$out" payload
@@ -300,6 +312,7 @@ make_tar() {
 
 extract_rejects_tampered() {
     d=$(mktemp -d)
+    pf_tmp_register "$d"
     mkdir -p "$d/cache"
     make_tar "$d/cache/sample"
     sum=0000000000000000000000000000000000000000000000000000000000000000
@@ -320,6 +333,7 @@ extract_rejects_tampered() {
 
 extract_accepts_good() {
     d=$(mktemp -d)
+    pf_tmp_register "$d"
     mkdir -p "$d/cache"
     make_tar "$d/cache/sample"
     sum=$(sha256sum "$d/cache/sample" | awk '{print $1}')
@@ -370,6 +384,7 @@ regdb_list() {
 
 firmware_rejects_fw() {
     d=$(mktemp -d)
+    pf_tmp_register "$d"
     mkdir -p "$d/root/boot"
     plant_regdb "$d/root"
     printf 'fw\n' > "$d/root/boot/chip.fw"
@@ -391,6 +406,7 @@ firmware_rejects_fw() {
 
 firmware_rejects_aic8800() {
     d=$(mktemp -d)
+    pf_tmp_register "$d"
     mkdir -p "$d/root/opt"
     plant_regdb "$d/root"
     printf 'blob\n' > "$d/root/opt/aic8800fw.bin"
@@ -412,6 +428,7 @@ firmware_rejects_aic8800() {
 
 firmware_rejects_renamed_blob() {
     d=$(mktemp -d)
+    pf_tmp_register "$d"
     plant_regdb "$d/root"
     printf 'blob\n' > "$d/root/lib/firmware/foo.bin"
     if ! must_reject_tree "$d/root" 1; then
@@ -432,6 +449,7 @@ firmware_rejects_renamed_blob() {
 
 firmware_rejects_brcm() {
     d=$(mktemp -d)
+    pf_tmp_register "$d"
     plant_regdb "$d/root"
     mkdir -p "$d/root/lib/firmware/brcm"
     printf 'x\n' > "$d/root/lib/firmware/brcm/x.txt"
@@ -453,6 +471,7 @@ firmware_rejects_brcm() {
 
 firmware_rejects_silead() {
     d=$(mktemp -d)
+    pf_tmp_register "$d"
     plant_regdb "$d/root"
     mkdir -p "$d/root/lib/firmware/silead"
     printf 'blob\n' > "$d/root/lib/firmware/silead/gsl1680.bin"
@@ -474,6 +493,7 @@ firmware_rejects_silead() {
 
 firmware_rejects_missing_dir() {
     d=$(mktemp -d)
+    pf_tmp_register "$d"
     mkdir -p "$d/root/bin"
     printf 'sh\n' > "$d/root/bin/sh"
     if ! must_reject_tree "$d/root" 1; then
@@ -491,6 +511,7 @@ firmware_rejects_missing_dir() {
 
 firmware_accepts_regdb() {
     d=$(mktemp -d)
+    pf_tmp_register "$d"
     plant_regdb "$d/root"
     if ! image_assert_no_firmware "$d/root" 1; then
         rm -rf "$d"
@@ -507,6 +528,7 @@ firmware_accepts_regdb() {
 
 firmware_allows_module() {
     d=$(mktemp -d)
+    pf_tmp_register "$d"
     plant_regdb "$d/root"
     mkdir -p "$d/root/lib/modules"
     printf 'ko\n' > "$d/root/lib/modules/aic8800_fdrv.ko"
@@ -528,6 +550,7 @@ firmware_allows_module() {
 
 cpio_rejects_stray_ko() {
     d=$(mktemp -d)
+    pf_tmp_register "$d"
     printf '%s\n' 'file /lib/modules/stray.ko out/image/modules/stray.ko 644 0 0' > "$d/list"
     if image_cpio_forbidden_lines "$d/list" >/dev/null 2>&1; then
         rm -rf "$d"
@@ -564,6 +587,7 @@ bootcmd_keeps_uinitrd_prev() {
 
 bootcmd_rejects_missing_prev() {
     tmp=$(mktemp)
+    pf_tmp_register "$tmp"
     if ! awk -v from="$bootcmd_uinitrd_fallback" -v to="$bootcmd_uinitrd_plain" '
         $0 == from { print to; next }
         { print }
@@ -589,6 +613,7 @@ console_rejects_2() {
 
 applets_rejects_telnetd() {
     tmp=$(mktemp)
+    pf_tmp_register "$tmp"
     sed 's/^# CONFIG_TELNETD is not set$/CONFIG_TELNETD=y/' \
         "$ROOT/image/initramfs/busybox.config" > "$tmp"
     if "$ROOT/tests/check_image_applets.sh" "$tmp" >/dev/null 2>&1; then
@@ -608,6 +633,7 @@ plant_p1() {
 
 p1_rejects_8800_fw_patch_table() {
     d=$(mktemp -d)
+    pf_tmp_register "$d"
     plant_p1 "$d"
     printf 'x\n' > "$d/pfboot/fw_patch_table_8800d80_u02.bin"
     if ! must_reject_tree "$d" 0; then
@@ -620,6 +646,7 @@ p1_rejects_8800_fw_patch_table() {
 
 p1_rejects_lmacfw_8800() {
     d=$(mktemp -d)
+    pf_tmp_register "$d"
     plant_p1 "$d"
     printf 'x\n' > "$d/lmacfw_rf_8800d80_u02.bin"
     if ! must_reject_tree "$d" 0; then
@@ -632,6 +659,7 @@ p1_rejects_lmacfw_8800() {
 
 p1_rejects_firmware_bin() {
     d=$(mktemp -d)
+    pf_tmp_register "$d"
     plant_p1 "$d"
     mkdir -p "$d/firmware"
     printf 'x\n' > "$d/firmware/foo.bin"
@@ -645,6 +673,7 @@ p1_rejects_firmware_bin() {
 
 cpio_rejects_8800_fw_name() {
     d=$(mktemp -d)
+    pf_tmp_register "$d"
     {
         regdb_list
         printf '%s\n' 'file /usr/share/fw_patch_table_8800d80_u02.bin x 644 0 0'
@@ -659,6 +688,7 @@ cpio_rejects_8800_fw_name() {
 
 cpio_rejects_firmware_bin() {
     d=$(mktemp -d)
+    pf_tmp_register "$d"
     {
         regdb_list
         printf '%s\n' 'file /opt/vendor/firmware/foo.bin x 644 0 0'
@@ -673,6 +703,7 @@ cpio_rejects_firmware_bin() {
 
 p1_allows_modules_and_boot() {
     d=$(mktemp -d "${TMPDIR:-/tmp}/aic8800-root.XXXXXX")
+    pf_tmp_register "$d"
     plant_p1 "$d"
     mkdir -p "$d/modules"
     printf 'ko\n' > "$d/modules/aic8800_bsp.ko"
@@ -689,6 +720,7 @@ p1_allows_modules_and_boot() {
 
 cpio_rejects_compressed_ko() {
     d=$(mktemp -d)
+    pf_tmp_register "$d"
     for ko in stray.ko.xz stray.ko.gz stray.ko.zst aic8800_fdrv.ko.xz; do
         printf '%s\n' "file /lib/modules/$ko out/image/modules/$ko 644 0 0" > "$d/list"
         if image_cpio_forbidden_lines "$d/list" >/dev/null 2>&1; then
@@ -740,6 +772,7 @@ upd_pub_accepts_tracked() {
 
 upd_pub_rejects_zero_blocks() {
     d=$(mktemp -d)
+    pf_tmp_register "$d"
     : > "$d/empty.pem"
     printf '%s\n' '# NOT-A-KEY' > "$d/comment.pem"
     ok=0
@@ -752,6 +785,7 @@ upd_pub_rejects_zero_blocks() {
 
 upd_pub_rejects_one_block() {
     d=$(mktemp -d)
+    pf_tmp_register "$d"
     write_pub_blocks "$d/pem" 1
     ok=0
     if must_reject_pub "$d/pem"; then
@@ -763,6 +797,7 @@ upd_pub_rejects_one_block() {
 
 upd_pub_rejects_three_blocks() {
     d=$(mktemp -d)
+    pf_tmp_register "$d"
     write_pub_blocks "$d/pem" 3
     ok=0
     if must_reject_pub "$d/pem"; then
@@ -774,6 +809,7 @@ upd_pub_rejects_three_blocks() {
 
 upd_pub_rejects_private() {
     d=$(mktemp -d)
+    pf_tmp_register "$d"
     write_pub_blocks "$d/pem" 2
     printf '%s\n' '-----BEGIN PRIVATE KEY-----' 'NOT-A-KEY' '-----END PRIVATE KEY-----' >> "$d/pem"
     ok=0
@@ -790,6 +826,7 @@ upd_pub_rejects_private() {
 upd_pub_rejects_placeholder() {
     fixture=$ROOT/tests/update/fixtures/update-pub-placeholder.pem
     d=$(mktemp -d)
+    pf_tmp_register "$d"
     write_pub_blocks "$d/pem" 2
     cat "$fixture" >> "$d/pem"
     ok=0
@@ -802,6 +839,7 @@ upd_pub_rejects_placeholder() {
 
 upd_pub_list_rejects_zero_blocks() {
     d=$(mktemp -d)
+    pf_tmp_register "$d"
     : > "$d/empty.pem"
     cat > "$d/list" << EOF
 file /usr/sbin/pf1007-apply bin/pf1007-apply 700 0 0

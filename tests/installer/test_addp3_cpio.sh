@@ -2,6 +2,9 @@
 # Packed cpio must contain usr/bin/pf1007-addp3. list.txt.in and pack.sh gate it.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 # shellcheck disable=SC1091
 . "$ROOT/image/gates.sh"
 
@@ -11,6 +14,7 @@ fail() {
 }
 
 work=$(mktemp -d)
+pf_tmp_register "$work"
 trap 'rm -rf "$work"' EXIT
 printf 'fake-addp3\n' > "$work/addp3"
 chmod 755 "$work/addp3"

@@ -4,6 +4,9 @@
 # the copied shell test. A mutation that still exits 0 has survived.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 cd "$ROOT"
 survived=0
 work=
@@ -83,6 +86,7 @@ c_one() {
     _old=$6
     _new=$7
     work=$(mktemp -d "${TMPDIR:-/tmp}/updmut.XXXXXX")
+    pf_tmp_register "$work"
     cp "$ROOT/$_src" "$work/src.c"
     apply_edit "$work/src.c" "$_old" "$_new"
     if cmp -s "$ROOT/$_src" "$work/src.c"; then
@@ -163,6 +167,7 @@ sh_commit() {
     _old=$2
     _new=$3
     work=$(mktemp -d "${TMPDIR:-/tmp}/updmut.XXXXXX")
+    pf_tmp_register "$work"
     mkdir -p "$work/tools/frame/tests/update-commit"
     cp "$ROOT/tools/frame/pf-update-commit.sh" "$work/tools/frame/pf-update-commit.sh"
     cp "$ROOT/tools/frame/tests/update-commit/run.sh" \
@@ -182,6 +187,7 @@ sh_apply_prod() {
     _old=$2
     _new=$3
     work=$(mktemp -d "${TMPDIR:-/tmp}/updmut.XXXXXX")
+    pf_tmp_register "$work"
     cp "$ROOT/tools/update/apply_main.c" "$work/apply_main.c"
     apply_edit "$work/apply_main.c" "$_old" "$_new"
     if cmp -s "$ROOT/tools/update/apply_main.c" "$work/apply_main.c"; then
@@ -197,6 +203,7 @@ sh_boot() {
     _old=$2
     _new=$3
     work=$(mktemp -d "${TMPDIR:-/tmp}/updmut.XXXXXX")
+    pf_tmp_register "$work"
     mkdir -p "$work/tests/update" "$work/image/boot"
     cp "$ROOT/tests/update/test_boot_emmc.sh" "$work/tests/update/test_boot_emmc.sh"
     cp "$ROOT/image/boot/boot-emmc.cmd" "$work/image/boot/boot-emmc.cmd"

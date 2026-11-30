@@ -2,6 +2,9 @@
 # Installed-system firmware load. No block devices, no real mount, no insmod.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 HELPER=$ROOT/image/initramfs/pf-firmware-load.sh
 CHECKER=$ROOT/image/installer/check-firmware.sh
 ORIG_PATH=$PATH
@@ -15,6 +18,7 @@ fail() {
 [ -x "$CHECKER" ] || fail "checker missing"
 
 T=$(mktemp -d)
+pf_tmp_register "$T"
 trap 'rm -rf "$T"' EXIT
 BIN=$T/bin
 mkdir -p "$BIN"

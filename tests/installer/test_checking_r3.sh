@@ -3,6 +3,9 @@
 # and touch. Consent only reads the result. Host-only and deterministic.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 # shellcheck disable=SC1091
 . "$ROOT/tests/installer/lib.sh"
 INST=${PF_INSTALLER_ROOT:-$ROOT/image/installer}
@@ -47,7 +50,9 @@ stop_left() {
 }
 
 T=$(mktemp -d)
+pf_tmp_register "$T"
 W=$(mktemp -d /tmp/pf-r3.XXXXXX)
+pf_tmp_register "$W"
 trap 'stop_left; rm -rf "$T" "$W"' EXIT
 mkdir -p "$T/p1/firstboot" "$T/p3" "$T/p4" "$T/tgt" "$T/ext" "$W"
 export PF_INSTALLER_TEST=1

@@ -2,8 +2,12 @@
 # PF_VERSION stamp and the release sign check. Does not open a key.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 SIGN=$ROOT/tools/release/sign.sh
 T=$(mktemp -d "${TMPDIR:-/tmp}/pfver.XXXXXX")
+pf_tmp_register "$T"
 cleanup() { rm -rf "$T"; }
 trap cleanup EXIT
 

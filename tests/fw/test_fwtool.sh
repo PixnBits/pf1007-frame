@@ -2,10 +2,14 @@
 # Host fwtool checks. Fixtures are generated under TMPDIR. No firmware is committed.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 cd "$ROOT"
 make -C "$ROOT" out/host/fwtool >/dev/null
 FW=$ROOT/out/host/fwtool
 fix=$(mktemp -d)
+pf_tmp_register "$fix"
 trap 'rm -rf "$fix"' EXIT
 python3 "$ROOT/tests/fw/make_fixture_emmc.py" "$fix" >/dev/null
 

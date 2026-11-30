@@ -193,6 +193,8 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 		out/bin/pf1007-installer-screens out/bin/pf1007-update-verify
 	@mkdir -p out
 	@sh tests/tmp_leak_scan.sh > out/tmp-before.txt
+	./tests/lib/test_tmp_audit.sh
+	./tests/lib/test_tmpclean.sh
 	./out/bin/pf1007-test
 	ASAN_OPTIONS=detect_stack_use_after_return=1:halt_on_error=1:detect_leaks=1 \
 		UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
