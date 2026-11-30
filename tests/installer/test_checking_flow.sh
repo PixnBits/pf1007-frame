@@ -286,8 +286,29 @@ ni=$(ps -o ni= -p "$pg" 2>/dev/null | tr -d ' ')
 case ${ni:-} in
     ''|*[!0-9-]*) fail "no niceness for $pg" ;;
 esac
-if [ "$ni" -lt 10 ]; then
-    fail "niceness $ni"
+parent_ni=$(ps -o ni= -p $$ 2>/dev/null | tr -d ' ')
+case ${parent_ni:-} in
+    ''|*[!0-9-]*) fail "no parent niceness for $$" ;;
+esac
+# Product adds at least 10 (nice -n 19 when allowed, else nice -n 10).
+# Linux caps niceness at 19, so require job ni >= min(19, parent_ni + 10).
+want=$((parent_ni + 10))
+if [ "$want" -gt 19 ]; then
+    want=19
+fi
+if [ "$ni" -lt "$want" ]; then
+    fail "niceness $ni (parent_ni $parent_ni want $want)"
+fi
+# At parent ni 19 the cap cannot discriminate check-nice without ionice
+# (job and parent both sit at 19). When ionice -c3 works, require idle.
+if [ "$parent_ni" -ge 19 ]; then
+    if command -v ionice >/dev/null 2>&1 && ionice -c3 true >/dev/null 2>&1; then
+        ioc=$(ionice -p "$pg" 2>/dev/null || true)
+        case ${ioc:-} in
+            idle|idle:*) ;;
+            *) fail "ionice ${ioc:-missing} (parent_ni $parent_ni want $want)" ;;
+        esac
+    fi
 fi
 pf_check_stop || fail "stop"
 if kill -0 "$pg" 2>/dev/null; then
