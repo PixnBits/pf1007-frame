@@ -138,6 +138,25 @@ else
     : > "$dir/dev-before"
 fi
 stub_list_sources "$ROOT" "$dir/genout"
+# image-gen passes PF_REQUIRE_REAL_UBOOT_EMMC=1. The text fixture is not an eMMC U-Boot.
+python3 - "$dir/genout/u-boot-emmc.bin" << 'PY'
+import struct, sys
+STAMP = 0x5F0A6C39
+length = 0x2000
+p = bytearray(0x8010)
+p[4:12] = b"eGON.BT0"
+struct.pack_into("<I", p, 0x10, length)
+p[0x20] = 1
+for i in range(length, 0x8000):
+    p[i] = 0xFF
+struct.pack_into(">I", p, 0x8000, 0x27051956)
+total = 0
+for off in range(0, length, 4):
+    word = STAMP if off == 0xC else struct.unpack_from("<I", p, off)[0]
+    total = (total + word) & 0xFFFFFFFF
+struct.pack_into("<I", p, 0xC, total)
+open(sys.argv[1], "wb").write(p)
+PY
 make -C "$ROOT" image-gen PF_DEV_CONSOLE=1 PF_NO_FIRMWARE=1 PF_GEN_OUT="$dir/genout"
 if ! grep -q getty "$dir/genout/initramfs/init"; then
     echo "image-gen did not write a getty init under PF_GEN_OUT" >&2

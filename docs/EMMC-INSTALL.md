@@ -51,7 +51,9 @@ The SD p1/p2 layout is unchanged.
 The user area at 8 KiB holds the eMMC U-Boot image (eGON SPL, U-Boot proper
 at 40 KiB). The environment is two copies, at `0xF0000` and `0xF8000`, each
 `0x8000`, in the user area. The rest of the 16 MiB head is zeros. The
-stored environment does not carry `bootcmd`, `bootargs`, or `preboot`.
+built-in default `bootcmd` loads only the eMMC p1 script
+(`image/uboot/emmc-bootcmd.txt`). A `bootcmd` stored in this environment
+is not ignored by U-Boot itself. #64 tests that.
 
 ## boot0 option A
 
@@ -113,8 +115,17 @@ applies.
 ## What stays open
 
 Whether this unit's BROM boots hardware boot0 before the user area at
-8 KiB, which MMC index the eMMC U-Boot should use, the SPL size limit,
-and whether one write retry is enough after real SDR errors, are still
-open. The SD-override boot command is not added. The produced U-Boot
-`.config` is not checked here because this tree does not build U-Boot.
-`image/uboot/emmc.config` is the fragment that build must apply.
+8 KiB, and whether one write retry is enough after real SDR errors, are
+still open. The eMMC U-Boot has no SD or network fallback. Recovery is
+the SD card winning in the BROM, the same order as before. The built-in
+`bootcmd` is the line in `image/uboot/emmc-bootcmd.txt`. A `bootcmd`
+stored in the MMC environment is not ignored by U-Boot; #64 tests that.
+`CONFIG_ENV_MMC_DEVICE_INDEX` is 1 (eMMC = U-Boot mmc 1 = Linux mmcblk2).
+The eMMC SPL must end at or before `0x5e00`, the same SRAM limit as the
+SD build, and the eGON length must stay at or before `0x8000` so SPL ends
+before U-Boot proper at 40 KiB. `make image-uboot` applies
+`image/uboot/emmc.config`. `image/uboot/check-emmc-config.sh` checks the
+produced `.config`. `image/uboot/check-emmc-env.sh` checks the compiled
+default environment. `image/uboot/check-emmc-spl.py` checks the eGON
+checksum, the `0x2000` length alignment, and the `0xff` pad through
+`0x8000`.

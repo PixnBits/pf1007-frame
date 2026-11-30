@@ -132,6 +132,8 @@ or an overridden epoch rebuilds those three. The kernel stores the timestamp
 in its UTS version and pins `KBUILD_BUILD_VERSION` at 1, so a later relink
 stays `#1`. U-Boot stores the same instant, and BusyBox stores it in
 `AUTOCONF_TIMESTAMP`. The FEL stub embeds no clock and is rebuilt every time.
+`image-uboot` writes `out/image/u-boot-sunxi-with-spl.bin` (SD) and
+`out/image/u-boot-emmc.bin` (eMMC fragment). The stamp covers both outputs.
 Initramfs packing and p1 assembly run on every `make image-boot`; packing
 records `PF_NO_FIRMWARE`, `PF_DEV_CONSOLE`, `PF_BUILD_SHA`, and
 `SOURCE_DATE_EPOCH` in `pf1007-build`. A dev firmware build records

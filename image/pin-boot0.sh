@@ -1,8 +1,8 @@
 #!/bin/sh
 # Release-pipeline pin. Read a verified u-boot-emmc.bin and write the raw
-# 32-byte SHA-256. This tree does not build that binary; the caller supplies
-# one that was already verified. The installer copies this file. It does not
-# hash the staged boot0 itself.
+# 32-byte SHA-256. image-uboot writes that binary to out/image/u-boot-emmc.bin
+# and check-emmc-spl.py verifies it. The installer copies this pin file. It
+# does not hash the staged boot0 itself.
 set -eu
 umask 022
 if [ $# -ne 2 ]; then
