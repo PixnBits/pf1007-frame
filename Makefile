@@ -252,6 +252,7 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/uboot/test_emmc_spl_check.sh
 	./tests/uboot/test_emmc_fixture_leak.sh
 	./tests/uboot/test_emmc_env_flags_source.sh
+	./tests/uboot/test_emmc_env_override_sandbox.sh
 	./tests/uboot/test_boot0_pin_file.sh
 	./tests/uboot/test_boot0_pin_commit.sh
 	./tests/fw/test_fwtool.sh

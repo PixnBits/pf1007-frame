@@ -484,9 +484,9 @@ Not tested on a frame, and not run by this tree:
 - [x] Source reading: a stored MMC `bootcmd` is rejected on import
       (`CONFIG_ENV_WRITEABLE_LIST`, `H_EXTERNAL` in `env/flags.c`). The
       built-in default stays the line in `image/uboot/emmc-bootcmd.txt`.
-      Frame test of that import is still open.
-      `tests/uboot/test_emmc_env_override_sandbox.sh` is an optional host
-      harness, not a frame result, and is not in `make test`.
+      `tests/uboot/test_emmc_env_override_sandbox.sh` compiles that
+      rejection and is part of `make test`. It is not a frame result.
+      A frame test of a hostile stored env is still open.
 - [ ] In the running system, eMMC p1 is not left mounted. The update path
       mounts it only for apply, `rw,nosuid,nodev,noexec` at `/run/pf-p1`,
       then unmounts. #64 keeps that policy.

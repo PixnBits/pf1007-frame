@@ -90,6 +90,46 @@ if ! "$CHECK" "$T/good.config" >"$T/good.out" 2>"$T/good.err"; then
     fail "known-good .config was rejected"
 fi
 
+# Stored-env guard. check-emmc-config.sh req_y both of these. The mutant
+# loop below must keep catching a deleted line and an unset line for each.
+for _sym in CONFIG_ENV_WRITEABLE_LIST CONFIG_ENV_APPEND; do
+    if ! grep -qx "${_sym}=y" "$T/good.config"; then
+        fail "known-good .config missing ${_sym}=y"
+    fi
+done
+echo "ok CONFIG_ENV_WRITEABLE_LIST=y CONFIG_ENV_APPEND=y"
+
+# CFG_ENV_FLAGS_LIST_STATIC is the eMMC -include list. Stored bootcmd stays off it.
+_flags_list='boot_slot:sw,bootcount:sw,upgrade_available:sw,rollback:sw'
+if ! grep -q 'CFG_ENV_FLAGS_LIST_STATIC' "$ROOT/image/uboot/emmc-env-flags.h"; then
+    fail "emmc-env-flags.h missing CFG_ENV_FLAGS_LIST_STATIC"
+fi
+if ! grep -q "$_flags_list" "$ROOT/image/uboot/emmc-env-flags.h"; then
+    fail "emmc-env-flags.h static list is not $_flags_list"
+fi
+for _bad in bootcmd preboot bootlimit altbootcmd pf_try; do
+    if grep -E -q "(^|[,\" ])${_bad}:" "$ROOT/image/uboot/emmc-env-flags.h"; then
+        fail "emmc-env-flags.h lists ${_bad}"
+    fi
+done
+echo "ok flags list $_flags_list"
+
+# A previous image-uboot may have left a real .config. make test does not
+# rebuild U-Boot to create one. When the file is there, check that too.
+_built=$ROOT/out/build/uboot-emmc/.config
+if [ -f "$_built" ] && [ ! -L "$_built" ]; then
+    if ! "$CHECK" "$_built" >"$T/built.out" 2>"$T/built.err"; then
+        cat "$T/built.err" >&2
+        fail "built uboot-emmc .config was rejected"
+    fi
+    for _sym in CONFIG_ENV_WRITEABLE_LIST CONFIG_ENV_APPEND; do
+        if ! grep -qx "${_sym}=y" "$_built"; then
+            fail "built .config missing ${_sym}=y"
+        fi
+    done
+    echo "ok built uboot-emmc .config"
+fi
+
 # SECTOR 0x50 with an explicit OFFSET of 0 is the other accepted pair.
 sed \
     -e 's|^CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_SECTOR=0x40$|CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_SECTOR=0x50|' \
@@ -141,6 +181,7 @@ replace_line() {
 }
 
 # Required =y: delete the line, flip y -> not set.
+# CONFIG_ENV_WRITEABLE_LIST and CONFIG_ENV_APPEND are the stored-env guard.
 for _sym in \
     CONFIG_ENV_IS_IN_MMC \
     CONFIG_ENV_REDUNDANT \
@@ -330,6 +371,30 @@ cp "$ROOT/image/uboot/emmc-env-flags.h" "$T/chk/emmc-env-flags.h"
 printf '%s\n' '#define CFG_ENV_FLAGS_LIST_STATIC "bootcount:sw,upgrade_available:sw,rollback:sw"' \
     > "$T/chk/emmc-env-flags.h"
 run_hdr "flags list missing boot_slot"
+cp "$ROOT/image/uboot/emmc-env-flags.h" "$T/chk/emmc-env-flags.h"
+printf '%s\n' '#define CFG_ENV_FLAGS_LIST_STATIC "boot_slot:sw,upgrade_available:sw,rollback:sw"' \
+    > "$T/chk/emmc-env-flags.h"
+run_hdr "flags list missing bootcount"
+cp "$ROOT/image/uboot/emmc-env-flags.h" "$T/chk/emmc-env-flags.h"
+printf '%s\n' '#define CFG_ENV_FLAGS_LIST_STATIC "boot_slot:sw,bootcount:sw,rollback:sw"' \
+    > "$T/chk/emmc-env-flags.h"
+run_hdr "flags list missing upgrade_available"
+cp "$ROOT/image/uboot/emmc-env-flags.h" "$T/chk/emmc-env-flags.h"
+printf '%s\n' '#define CFG_ENV_FLAGS_LIST_STATIC "boot_slot:sw,bootcount:sw,upgrade_available:sw"' \
+    > "$T/chk/emmc-env-flags.h"
+run_hdr "flags list missing rollback"
+cp "$ROOT/image/uboot/emmc-env-flags.h" "$T/chk/emmc-env-flags.h"
+printf '%s\n' '#define CFG_ENV_FLAGS_LIST_STATIC "bootlimit:sw,boot_slot:sw,bootcount:sw,upgrade_available:sw,rollback:sw"' \
+    > "$T/chk/emmc-env-flags.h"
+run_hdr "flags list includes bootlimit"
+cp "$ROOT/image/uboot/emmc-env-flags.h" "$T/chk/emmc-env-flags.h"
+printf '%s\n' '#define CFG_ENV_FLAGS_LIST_STATIC "altbootcmd:sw,boot_slot:sw,bootcount:sw,upgrade_available:sw,rollback:sw"' \
+    > "$T/chk/emmc-env-flags.h"
+run_hdr "flags list includes altbootcmd"
+cp "$ROOT/image/uboot/emmc-env-flags.h" "$T/chk/emmc-env-flags.h"
+printf '%s\n' '#define CFG_ENV_FLAGS_LIST_STATIC "pf_try:sw,boot_slot:sw,bootcount:sw,upgrade_available:sw,rollback:sw"' \
+    > "$T/chk/emmc-env-flags.h"
+run_hdr "flags list includes pf_try"
 cp "$ROOT/image/uboot/emmc-env-flags.h" "$T/chk/emmc-env-flags.h"
 printf '%s\n' '#define SOMETHING_ELSE 1' > "$T/chk/emmc-env-flags.h"
 run_hdr "flags header missing CFG_ENV_FLAGS_LIST_STATIC"
