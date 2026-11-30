@@ -2,8 +2,27 @@
 # Mutation tests for image/uboot/check-emmc-config.sh. No docker, no network,
 # no block device. mktemp under ${TMPDIR:-/tmp}.
 set -eu
+export PYTHONDONTWRITEBYTECODE=1
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
 CHECK=$ROOT/image/uboot/check-emmc-config.sh
+BOOT=$(cat "$ROOT/image/uboot/emmc-bootcmd.txt")
+if [ -z "$BOOT" ]; then
+    printf '%s\n' "test_emmc_config_check: emmc-bootcmd.txt is empty" >&2
+    exit 1
+fi
+# The fragment and the txt file are the two copies. They must match.
+_frag=$(grep -E '^CONFIG_BOOTCOMMAND=' "$ROOT/image/uboot/emmc.config" || true)
+_frag=${_frag#CONFIG_BOOTCOMMAND=}
+if [ "${_frag#\"}" != "$_frag" ] && [ "${_frag%\"}" != "$_frag" ]; then
+    _frag=${_frag#\"}
+    _frag=${_frag%\"}
+fi
+if [ "$_frag" != "$BOOT" ]; then
+    printf '%s\n' "test_emmc_config_check: emmc.config BOOTCOMMAND drifted from emmc-bootcmd.txt" >&2
+    printf '%s\n' "fragment: $_frag" >&2
+    printf '%s\n' "txt: $BOOT" >&2
+    exit 1
+fi
 T=$(mktemp -d "${TMPDIR:-/tmp}/emmc-cfg.XXXXXX")
 cleanup() {
     rm -rf "$T"
@@ -47,11 +66,37 @@ CONFIG_HASH_VERIFY=y
 CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_USE_SECTOR=y
 CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_SECTOR=0x40
 CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_DATA_PART_OFFSET=0x10
+CONFIG_USE_BOOTCOMMAND=y
+CONFIG_CMD_FS_GENERIC=y
+CONFIG_CMD_EXT4=y
+CONFIG_FS_EXT4=y
+CONFIG_CMD_SOURCE=y
+CONFIG_CMD_MMC=y
+CONFIG_CMD_BOOTZ=y
+CONFIG_DOS_PARTITION=y
 EOF
+printf 'CONFIG_BOOTCOMMAND="%s"\n' "$BOOT" >> "$T/good.config"
 
 if ! "$CHECK" "$T/good.config" >"$T/good.out" 2>"$T/good.err"; then
     cat "$T/good.err" >&2
     fail "known-good .config was rejected"
+fi
+
+# SECTOR 0x50 with an explicit OFFSET of 0 is the other accepted pair.
+sed \
+    -e 's|^CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_SECTOR=0x40$|CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_SECTOR=0x50|' \
+    -e 's|^CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_DATA_PART_OFFSET=0x10$|CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_DATA_PART_OFFSET=0x0|' \
+    "$T/good.config" > "$T/pair50.config"
+if ! "$CHECK" "$T/pair50.config" >"$T/pair50.out" 2>"$T/pair50.err"; then
+    cat "$T/pair50.err" >&2
+    fail "SECTOR=0x50 with explicit OFFSET=0x0 was rejected"
+fi
+sed \
+    's|^CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_DATA_PART_OFFSET=0x0$|CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_DATA_PART_OFFSET=0|' \
+    "$T/pair50.config" > "$T/pair50b.config"
+if ! "$CHECK" "$T/pair50b.config" >"$T/pair50b.out" 2>"$T/pair50b.err"; then
+    cat "$T/pair50b.err" >&2
+    fail "SECTOR=0x50 with explicit OFFSET=0 was rejected"
 fi
 
 caught=0
@@ -100,7 +145,15 @@ for _sym in \
     CONFIG_CMD_HASH \
     CONFIG_SHA256 \
     CONFIG_HASH_VERIFY \
-    CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_USE_SECTOR
+    CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_USE_SECTOR \
+    CONFIG_USE_BOOTCOMMAND \
+    CONFIG_CMD_FS_GENERIC \
+    CONFIG_CMD_EXT4 \
+    CONFIG_FS_EXT4 \
+    CONFIG_CMD_SOURCE \
+    CONFIG_CMD_MMC \
+    CONFIG_CMD_BOOTZ \
+    CONFIG_DOS_PARTITION
 do
     delete_line "${_sym}=y" "$T/del.config"
     run_mut "delete ${_sym}=y" "$T/del.config"
@@ -142,8 +195,17 @@ run_mut "CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_SECTOR=0x50" "$T/val.config"
 
 delete_line "CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_DATA_PART_OFFSET=0x10" "$T/del.config"
 run_mut "delete DATA_PART_OFFSET" "$T/del.config"
+run_mut "SECTOR=0x40 with OFFSET deleted" "$T/del.config"
 replace_line "CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_DATA_PART_OFFSET=0x10" "CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_DATA_PART_OFFSET=0x0" "$T/val.config"
 run_mut "DATA_PART_OFFSET=0x0" "$T/val.config"
+run_mut "OFFSET=0x0 with SECTOR=0x40" "$T/val.config"
+replace_line "CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_DATA_PART_OFFSET=0x10" "CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_DATA_PART_OFFSET=0x20" "$T/val.config"
+run_mut "DATA_PART_OFFSET=0x20" "$T/val.config"
+# SECTOR 0x50 and no OFFSET line. Missing must not be read as 0.
+grep -v -x -F "CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_DATA_PART_OFFSET=0x10" "$T/good.config" \
+    | sed 's|^CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_SECTOR=0x40$|CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_SECTOR=0x50|' \
+    > "$T/val.config"
+run_mut "SECTOR=0x50 with OFFSET deleted" "$T/val.config"
 
 replace_line "CONFIG_ENV_MMC_EMMC_HW_PARTITION=0" "CONFIG_ENV_MMC_EMMC_HW_PARTITION=1" "$T/val.config"
 run_mut "CONFIG_ENV_MMC_EMMC_HW_PARTITION=1" "$T/val.config"
@@ -164,6 +226,40 @@ do
     replace_line "# ${_sym} is not set" "${_sym}=y" "$T/flip.config"
     run_mut "enable $_sym" "$T/flip.config"
 done
+
+cp "$T/good.config" "$T/flip.config"
+printf '%s\n' 'CONFIG_DISTRO_DEFAULTS=y' >> "$T/flip.config"
+run_mut "enable CONFIG_DISTRO_DEFAULTS" "$T/flip.config"
+
+set_boot() {
+    _val=$1
+    _out=$2
+    grep -v -E '^CONFIG_BOOTCOMMAND=' "$T/good.config" > "$_out"
+    printf 'CONFIG_BOOTCOMMAND="%s"\n' "$_val" >> "$_out"
+}
+
+set_boot "run distro_bootcmd" "$T/val.config"
+run_mut "BOOTCOMMAND=run distro_bootcmd" "$T/val.config"
+grep -v -E '^CONFIG_BOOTCOMMAND=' "$T/good.config" > "$T/del.config"
+run_mut "delete CONFIG_BOOTCOMMAND" "$T/del.config"
+set_boot "$(printf '%s' "$BOOT" | sed 's/mmc 1:1/mmc 0:1/')" "$T/val.config"
+run_mut "bootcmd mmc 0" "$T/val.config"
+set_boot "${BOOT}; mmc dev mmc0" "$T/val.config"
+run_mut "bootcmd mmc0" "$T/val.config"
+set_boot "${BOOT}; usb start" "$T/val.config"
+run_mut "bootcmd usb" "$T/val.config"
+set_boot "${BOOT}; pxe get" "$T/val.config"
+run_mut "bootcmd pxe" "$T/val.config"
+set_boot "${BOOT}; dhcp" "$T/val.config"
+run_mut "bootcmd dhcp" "$T/val.config"
+set_boot "${BOOT}; fel" "$T/val.config"
+run_mut "bootcmd fel" "$T/val.config"
+set_boot "${BOOT}; run bootcmd_mmc0" "$T/val.config"
+run_mut "bootcmd run bootcmd_mmc0" "$T/val.config"
+set_boot "${BOOT} || run distro_bootcmd" "$T/val.config"
+run_mut "bootcmd || run distro_bootcmd" "$T/val.config"
+set_boot "${BOOT%?}]" "$T/val.config"
+run_mut "bootcmd one-character change" "$T/val.config"
 
 printf 'emmc config mutations: %s/%s caught\n' "$caught" "$total"
 if [ -n "$survived" ]; then

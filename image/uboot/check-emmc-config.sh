@@ -96,6 +96,19 @@ req_hex() {
     fi
 }
 
+# Name each banned token. The fixed command must not contain any of them.
+# "mmc 0" and "mmc0" are the SD device. "sd" is a substring check; the
+# fixed command in emmc-bootcmd.txt does not contain it.
+forbid_boot() {
+    _what=$1
+    _val=$2
+    for _bad in distro_bootcmd boot_targets "mmc 0" mmc0 sd usb pxe dhcp tftp fel bootcmd_; do
+        case "$_val" in
+            *"$_bad"*) note "${_what} contains forbidden '${_bad}'" ;;
+        esac
+    done
+}
+
 # docs/EMMC-UBOOT-CONTRACT.md section 4: CONFIG_ENV_IS_IN_MMC=y
 req_y CONFIG_ENV_IS_IN_MMC "docs/EMMC-UBOOT-CONTRACT.md:143"
 
@@ -130,6 +143,49 @@ req_not_set CONFIG_ENV_MMC_USE_DT "docs/EMMC-UBOOT-CONTRACT.md:149; env/Kconfig:
 
 # image/boot/boot-emmc.cmd:4-5; docs/EMMC-UBOOT-CONTRACT.md:142
 req_not_set CONFIG_BOOTCOUNT_LIMIT "image/boot/boot-emmc.cmd:4-5; docs/EMMC-UBOOT-CONTRACT.md:142"
+
+# arch/arm/Kconfig implies DISTRO_DEFAULTS. That selects the distro boot
+# command and, via BOOT_DEFAULTS, DOS_PARTITION. The fixed bootcmd does not
+# use distro_bootcmd. boot_targets still lives in sunxi-common.h.
+req_not_set CONFIG_DISTRO_DEFAULTS "boot/Kconfig:1156; fixed eMMC bootcmd has no SD or network fallback"
+
+# image/uboot/emmc-bootcmd.txt is the only copy of the built-in bootcmd.
+# boot-emmc.cmd uses ${devtype} ${devnum}:${distro_bootpart} and does not
+# set them (image/boot/boot-emmc.cmd:38). docs/EMMC-UBOOT-CONTRACT.md: the
+# eMMC command loads only mmc 1:1 /boot.scr. Hush && skips source when load
+# fails (common/cli_hush.c:1913-1915). Nothing follows that command.
+_here=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
+_boot_want=$(cat "$_here/emmc-bootcmd.txt")
+if [ -z "$_boot_want" ]; then
+    note "image/uboot/emmc-bootcmd.txt is empty"
+fi
+req_y CONFIG_USE_BOOTCOMMAND "boot/Kconfig:1941; fixed eMMC bootcmd"
+_boot=$(cfg_val CONFIG_BOOTCOMMAND)
+if [ "${_boot#\"}" != "$_boot" ] && [ "${_boot%\"}" != "$_boot" ]; then
+    _boot=${_boot#\"}
+    _boot=${_boot%\"}
+fi
+if [ -z "$_boot" ]; then
+    note "CONFIG_BOOTCOMMAND must equal image/uboot/emmc-bootcmd.txt; missing"
+else
+    if [ "$_boot" != "$_boot_want" ]; then
+        note "CONFIG_BOOTCOMMAND must equal image/uboot/emmc-bootcmd.txt; got ${_boot}"
+    fi
+    forbid_boot "CONFIG_BOOTCOMMAND" "$_boot"
+fi
+
+# boot-emmc.cmd:59 bootz. load is CMD_FS_GENERIC (cmd/Kconfig:2843).
+# p1 is ext4 (CMD_EXT4 selects FS_EXT4). source is cmd/Kconfig:1811.
+# load mmc needs CMD_MMC (cmd/Kconfig:1427; arch/arm/Kconfig:1201).
+req_y CONFIG_CMD_FS_GENERIC "load; cmd/Kconfig:2843; image/boot/boot-emmc.cmd:38"
+req_y CONFIG_CMD_EXT4 "ext4 p1; cmd/Kconfig:2818"
+req_y CONFIG_FS_EXT4 "fs/ext4/Kconfig:1; load of /boot.scr and slot files"
+req_y CONFIG_CMD_SOURCE "source; cmd/Kconfig:1811; image/uboot/emmc-bootcmd.txt"
+req_y CONFIG_CMD_MMC "load mmc; cmd/Kconfig:1427"
+req_y CONFIG_CMD_BOOTZ "image/boot/boot-emmc.cmd:59; cmd/Kconfig:361"
+# disk/Kconfig:64 defaults DOS_PARTITION y only if BOOT_DEFAULTS.
+# eMMC p1 is an MBR partition (docs/EMMC-INSTALL.md). load mmc 1:1 needs it.
+req_y CONFIG_DOS_PARTITION "disk/Kconfig:62; load mmc 1:1"
 
 # boot-emmc.cmd rollback: saveenv (25,28), setexpr (24), itest (30), run (31).
 # cmd/Kconfig:697 CMD_SAVEENV, 1817 CMD_SETEXPR, 1805 CMD_ITEST, 566 CMD_RUN.
@@ -167,17 +223,17 @@ if ! has_line "CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_USE_SECTOR=y"; then
     note "CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_USE_SECTOR=y required (common/spl/Kconfig:561)"
 elif [ -z "$_sec" ]; then
     note "CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_SECTOR required (docs/EMMC-INSTALL.md:51-52; common/spl/Kconfig:584); missing"
+elif [ -z "$_off" ]; then
+    # Missing is not 0. The sunxi default is 0x10 (common/spl/Kconfig:601),
+    # so SECTOR 0x50 with no OFFSET line would load 0x60.
+    note "CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_DATA_PART_OFFSET must be set (missing is not 0; sunxi default 0x10; common/spl/Kconfig:601)"
 else
     _sec_n=$(hex_norm "$_sec")
-    if [ -n "$_off" ]; then
-        _off_n=$(hex_norm "$_off")
-    else
-        _off_n=0
-    fi
+    _off_n=$(hex_norm "$_off")
     case "${_sec_n}+${_off_n}" in
         40+10|50+0) ;;
         *)
-            note "SPL user-area U-Boot sector must be 0x50 (SECTOR $_sec + DATA_PART_OFFSET ${_off:-0}; docs/EMMC-INSTALL.md:51-52; common/spl/spl_mmc.c:407-409)"
+            note "SPL user-area U-Boot sector must be 0x50 (SECTOR $_sec + DATA_PART_OFFSET $_off; accepted 0x40+0x10 or 0x50+0; docs/EMMC-INSTALL.md:51-52; common/spl/spl_mmc.c:407-409)"
             ;;
     esac
 fi

@@ -20,13 +20,24 @@ fail() {
 }
 
 write_good() {
+    # Same eGON rules as image/uboot/check-emmc-spl.py: length 0x2000,
+    # checksum with stamp 0x5F0A6C39, 0xff pad through 0x8000.
     python3 - "$1" << 'PY'
 import struct, sys
+STAMP = 0x5F0A6C39
+length = 0x2000
 p = bytearray(0x8010)
 p[4:12] = b"eGON.BT0"
-struct.pack_into("<I", p, 0x10, 0x1000)
+struct.pack_into("<I", p, 0x10, length)
 p[0x20] = 1
+for i in range(length, 0x8000):
+    p[i] = 0xFF
 struct.pack_into(">I", p, 0x8000, 0x27051956)
+total = 0
+for off in range(0, length, 4):
+    word = STAMP if off == 0xC else struct.unpack_from("<I", p, off)[0]
+    total = (total + word) & 0xFFFFFFFF
+struct.pack_into("<I", p, 0xC, total)
 open(sys.argv[1], "wb").write(p)
 PY
 }

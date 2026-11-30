@@ -24,8 +24,14 @@ toolchain is the pinned bookworm cross compiler, so the hash differs.
 into `out/build/uboot-emmc`. After `pf1007l_backup_defconfig` it merges
 `image/uboot/emmc.config` (`scripts/kconfig/merge_config.sh -m`, then
 `olddefconfig`). `image/uboot/check-emmc-config.sh` runs on that `.config`
-before compile. The output is `out/image/u-boot-emmc.bin`.
-`image/uboot/check-emmc-spl.py` checks the eGON header, the SRAM SPL limit
-`0x5e00`, U-Boot proper at `0x8000`, and that `0x2000` plus the file size
-stays at or before the env at `0xF0000`. The SD binary is still
+before compile. The built-in `bootcmd` is the single line in
+`image/uboot/emmc-bootcmd.txt` (load and source only `mmc 1:1 /boot.scr`).
+After compile, `image/uboot/check-emmc-env.sh` checks `u-boot-initial-env`.
+The output is `out/image/u-boot-emmc.bin`.
+`image/uboot/check-emmc-spl.py` checks the eGON magic and checksum (stamp
+`0x5F0A6C39`), the length (at least `0x200`, a multiple of `0x2000`, and
+no larger than the file), the `0xff` pad from that length through
+`0x8000`, the SRAM SPL limit `0x5e00`, U-Boot proper at `0x8000`, and
+that `0x2000` plus the file size stays at or before the env at `0xF0000`.
+It runs on the eMMC binary and on the SD binary
 `out/image/u-boot-sunxi-with-spl.bin`.

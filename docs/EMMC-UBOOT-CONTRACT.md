@@ -73,9 +73,13 @@ Order:
 4. The script loads the three slot files only when
    `/slot-${boot_slot}/COMPLETE` exists. Otherwise it switches to the other
    slot in RAM, does not save, and sets `pf_try=fallback`. The load uses
-   `${devtype} ${devnum}:${distro_bootpart}`. It does not try an SD
-   `boot.scr` first. That SD-override boot command from the issue is not
-   in this script. It remains an untested #64 item.
+   `${devtype} ${devnum}:${distro_bootpart}`. The built-in eMMC `bootcmd`
+   sets those to `mmc`, `1`, and `1`, then loads and sources only
+   `/boot.scr` on that partition (`image/uboot/emmc-bootcmd.txt`). If that
+   load fails, or the script fails, nothing else runs. There is no SD,
+   USB, PXE, DHCP, TFTP, or FEL fallback in this U-Boot. Recovery is an
+   SD card that wins in the BROM (item 1). The script does not try an SD
+   `boot.scr`.
 5. The kernel command line is the SD standalone line plus
    `pf_boot=mmc2 pf_slot=<slot> pf_try=<value>`, and `pf_rollback=1` when
    `rollback=1`. `pf_boot=mmc2` is a fixed token.
@@ -148,6 +152,7 @@ compile. The required configuration:
 | `CONFIG_ENV_MMC_EMMC_HW_PARTITION` | unset or 0 (user area, not a hardware boot partition) |
 | `CONFIG_ENV_MMC_USE_DT` | off, so the offsets above are the ones used |
 | `CONFIG_ENV_MMC_DEVICE_INDEX` | `1`. eMMC is U-Boot mmc 1 and Linux `mmcblk2`. Matches `image/update/fw_env.config`. On MMC boot, `mmc_get_env_dev()` already returns 1 for `BOOT_DEVICE_MMC2`; this index is the FEL/RAM fallback |
+| `CONFIG_BOOTCOMMAND` | the single line in `image/uboot/emmc-bootcmd.txt`, with `CONFIG_USE_BOOTCOMMAND=y`. It sets `devtype=mmc`, `devnum=1`, `distro_bootpart=1`, then loads and sources only `mmc 1:1` `/boot.scr`. `CONFIG_DISTRO_DEFAULTS` is off. `boot_targets` may still exist in the sunxi header and is not this command |
 
 `boot-emmc.cmd` reads and writes these environment names. The script's own
 assignments win over a value left by Linux or by an SD card:
@@ -162,9 +167,15 @@ assignments win over a value left by Linux or by an SD card:
 | `rollback` | when it is `1`, the command line gains `pf_rollback=1` | set by the script's own `altbootcmd`. The health-commit path clears it through `fw_setenv`. A value from the SD card is not a source |
 | `pf_try` | set by the script to the current `upgrade_available`, or to the literal `fallback` when the chosen slot has no `COMPLETE`. It is not an environment input | no. Linux and the SD card do not supply it |
 
-The U-Boot image uses its built-in default environment for boot commands;
-from the stored environment, only the variables in that table are honoured,
-and a stored `bootcmd`, `bootargs`, or `preboot` is not used. #64 tests this.
+The built-in default `bootcmd` is the fixed eMMC command in
+`image/uboot/emmc-bootcmd.txt`. `image/uboot/check-emmc-env.sh` checks
+that line in the compiled default environment (`u-boot-initial-env`)
+after the eMMC compile, and it rejects a built-in `preboot`.
+
+A `bootcmd` stored in the saved MMC environment is not ignored by U-Boot
+itself. A valid stored environment replaces the built-in default,
+including `bootcmd`, `bootargs`, and `preboot`. #64 tests that. This
+tree does not claim the binary ignores a stored `bootcmd`.
 
 A fourth boot with `upgrade_available=1` is the one that runs
 `altbootcmd` (counts 1, 2, 3, then the compare `bootcount > bootlimit`).
@@ -388,8 +399,9 @@ Not tested on a frame, and not run by this tree:
   boot-ROM image, not a measurement on this unit. `PARTITION_CONFIG` on
   the unit that was read was the boot-ack / boot-from-boot0 setting. This
   document does not repeat the probe sequence.
-- The SD-override boot command (eMMC U-Boot trying an SD `boot.scr` before
-  its own p1). Not in `boot-emmc.cmd` today.
+- The eMMC U-Boot has no SD or network fallback, by design. Recovery is
+  the SD card winning in the BROM. A frame boot of that path is still
+  untested.
 - A forced bootcount fallback on a frame.
 - Write stability at SDR.
 - The 20 minute health commit on a frame.
@@ -438,10 +450,11 @@ Not tested on a frame, and not run by this tree:
       off, and `CONFIG_ENV_MMC_DEVICE_INDEX` is `1` (Linux `mmcblk2`).
       `image/uboot/check-emmc-config.sh` runs before the eMMC compile.
 - [ ] Boot test: `fw_printenv` and U-Boot read each other's environment.
-- [ ] The U-Boot image uses its built-in default environment for boot
-      commands. From the stored environment, only the variables in the
-      section 4 table are honoured. A stored `bootcmd`, `bootargs`, or
-      `preboot` is not used. #64 tests this.
+- [ ] A `bootcmd` stored in the MMC environment is not ignored by
+      U-Boot itself. The built-in default is the fixed command in
+      `image/uboot/emmc-bootcmd.txt` (only `mmc 1:1` `/boot.scr`). #64
+      tests whether a stored `bootcmd`, `bootargs`, or `preboot`
+      overrides that default on a frame.
 - [ ] In the running system, eMMC p1 is not left mounted. The update path
       mounts it only for apply, `rw,nosuid,nodev,noexec` at `/run/pf-p1`,
       then unmounts. #64 keeps that policy.
@@ -452,8 +465,9 @@ Not tested on a frame, and not run by this tree:
 - [ ] Frame test, owner's explicit yes: forced bootcount fallback to the
       previous slot.
 - [ ] The pull request lists each untested item and its result, including
-      U-Boot writes, Linux writes, the SD-override boot command, and
-      whether this unit boots from hardware boot0.
+      U-Boot writes, Linux writes, a stored `bootcmd` overriding the
+      built-in eMMC command, and whether this unit boots from hardware
+      boot0.
 
 Tests use a regular file as the fake eMMC and the fake SD card. They never
 open a real block device. `make test` must not be able to reach a write.
@@ -467,9 +481,9 @@ open a real block device. `make test` must not be able to reach a write.
 - Does #64 rename `sun8i-a33-pf1007-emmcE.dts`? This tree ships a second
   DTS, `sun8i-a33-pf1007-emmc.dts`, and keeps the emmcE name. installer-rw
   is in the tree and includes emmcE.
-- Should the untested SD-override boot command (try SD `boot.scr`, then
-  eMMC p1) be added to `boot-emmc.cmd`? It is not required for recovery.
-  A card with our SPL already wins in the BROM.
+- The eMMC U-Boot does not try an SD `boot.scr`, USB, PXE, DHCP, TFTP,
+  or FEL. That fallback is not added. Recovery is an SD card that wins
+  in the BROM, which already boots the card before the eMMC.
 - The eMMC SPL size limit is `0x5e00` (same SRAM limit as the SD build).
   The eGON length must be at or below `0x8000` so SPL ends before U-Boot
   proper at 40 KiB.

@@ -10,8 +10,11 @@ stamp=$(hash_files "$PF_SRC_CACHE/uboot" \
     "$ROOT/image/uboot/pf1007l-uboot.patch" \
     "$ROOT/image/uboot/pf1007l-v2025.10-no-mmc-hs.patch" \
     "$ROOT/image/uboot/emmc.config" \
+    "$ROOT/image/uboot/emmc-bootcmd.txt" \
     "$ROOT/image/uboot/check-emmc-config.sh" \
-    "$ROOT/image/uboot/check-emmc-spl.py")
+    "$ROOT/image/uboot/check-emmc-env.sh" \
+    "$ROOT/image/uboot/check-emmc-spl.py" \
+    "$ROOT/image/ubuild-inner.sh")
 stamp_id="$stamp $IMAGE_TAG $(image_stamp_suffix)"
 built=$ROOT/out/build/uboot.built
 if [ -f "$built" ] && [ "$(cat "$built")" = "$stamp_id" ] \

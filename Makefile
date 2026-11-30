@@ -248,6 +248,7 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/check_image_kernel_config.sh
 	./tests/check_uboot_backup_defconfig.sh
 	./tests/uboot/test_emmc_config_check.sh
+	./tests/uboot/test_emmc_env_check.sh
 	./tests/uboot/test_emmc_spl_check.sh
 	./tests/uboot/test_emmc_fixture_leak.sh
 	./tests/fw/test_fwtool.sh

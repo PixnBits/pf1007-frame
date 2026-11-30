@@ -3,6 +3,7 @@
 set -eu
 cd /src
 umask 022
+export PYTHONDONTWRITEBYTECODE=1
 src=/src/out/src/u-boot
 [ -d "$src" ]
 
@@ -43,6 +44,7 @@ for _sym in CONFIG_CMD_HASH=y CONFIG_SHA256=y CONFIG_HASH_VERIFY=y CONFIG_CMD_ME
 done
 make -C "$src" O="$O" -j"$(nproc)" KCFLAGS="$KCFLAGS"
 cp -f "$O/u-boot-sunxi-with-spl.bin" /src/out/image/u-boot-sunxi-with-spl.bin
+python3 /src/image/uboot/check-emmc-spl.py /src/out/image/u-boot-sunxi-with-spl.bin
 python3 - << 'PY'
 import pathlib, sys
 p = pathlib.Path("/src/out/image/u-boot-sunxi-with-spl.bin").read_bytes()
@@ -65,6 +67,14 @@ make -C "$src" O="$O_EMMC" pf1007l_backup_defconfig
 make -C "$src" O="$O_EMMC" olddefconfig
 /src/image/uboot/check-emmc-config.sh "$O_EMMC/.config"
 make -C "$src" O="$O_EMMC" -j"$(nproc)" KCFLAGS="$KCFLAGS"
+make -C "$src" O="$O_EMMC" u-boot-initial-env
+/src/image/uboot/check-emmc-env.sh "$O_EMMC/u-boot-initial-env"
+echo "eMMC default env bootcmd:"
+grep '^bootcmd=' "$O_EMMC/u-boot-initial-env"
+echo "eMMC default env scriptaddr:"
+grep '^scriptaddr=' "$O_EMMC/u-boot-initial-env" || true
+echo "eMMC default env boot_targets:"
+grep '^boot_targets=' "$O_EMMC/u-boot-initial-env" || true
 cp -f "$O_EMMC/u-boot-sunxi-with-spl.bin" /src/out/image/u-boot-emmc.bin
 python3 /src/image/uboot/check-emmc-spl.py /src/out/image/u-boot-emmc.bin
 echo "image-uboot output ready"

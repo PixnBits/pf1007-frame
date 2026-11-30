@@ -19,3 +19,10 @@ The SD `u-boot-sunxi-with-spl.bin` bytes change. Env is FAT (or anywhere but MMC
 - U2 ubuild inner/outer + initramfs recipe
 - U3 tests + defconfig drift
 - U4 docs
+
+## r2
+Built-in eMMC `bootcmd` loads only `mmc 1:1` `/boot.scr` and sources it. No `distro_bootcmd`, SD, USB, PXE, DHCP, TFTP, or FEL fallback. The string lives once in `image/uboot/emmc-bootcmd.txt`.
+
+Wrong if that string can drift between the fragment, the `.config` check, and the compiled default env; if a missing `DATA_PART_OFFSET` is treated as 0; or if the SPL check accepts a bad eGON checksum, a short or unaligned length, or nonzero bytes after an understated length.
+
+`CONFIG_DISTRO_DEFAULTS` goes off only when the merged config still has the commands the script needs (`load`, ext4, `source`, `mmc`, `bootz`, hush, DOS partition). `boot_targets` stays in the sunxi header. A stored MMC `bootcmd` is still used by U-Boot; #64 tests that. eGON length aligns to `0x2000`, pad is `0xff`, checksum stamp is `0x5F0A6C39`.
