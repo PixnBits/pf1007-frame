@@ -131,6 +131,34 @@ if grep -qx '# CONFIG_CMD_MEMORY is not set' "$cfg"; then
     note "generated .config has CONFIG_CMD_MEMORY unset"
 fi
 
+# eMMC variant: same pinned source, merge image/uboot/emmc.config, no compile.
+emmc_o=$WORK/O-emmc
+mkdir -p "$emmc_o"
+if ! docker run --rm --network none -u "$(id -u):$(id -g)" \
+    -e HOME=/tmp -e LC_ALL=C \
+    -v "$ROOT":/src -w /src \
+    "$IMAGE" \
+    sh -c 'set -eu
+export ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf-
+src=/src/out/build/uboot-defconfig-check/src
+o=/src/out/build/uboot-defconfig-check/O-emmc
+make -C "$src" O="$o" pf1007l_backup_defconfig
+"$src/scripts/kconfig/merge_config.sh" -m -O "$o" \
+    "$o/.config" /src/image/uboot/emmc.config
+make -C "$src" O="$o" olddefconfig
+' >"$WORK/emmc-defconfig.log" 2>&1; then
+    cat "$WORK/emmc-defconfig.log" >&2
+    note "eMMC defconfig merge failed"
+    exit 1
+fi
+if [ ! -f "$emmc_o/.config" ]; then
+    note "eMMC generated .config missing"
+    exit 1
+fi
+if ! "$ROOT/image/uboot/check-emmc-config.sh" "$emmc_o/.config"; then
+    note "eMMC .config failed check-emmc-config.sh"
+fi
+
 if [ "$fail" -ne 0 ]; then
     exit 1
 fi

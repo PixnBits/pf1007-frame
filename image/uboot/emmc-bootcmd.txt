@@ -1,0 +1,1 @@
+setenv devtype mmc; setenv devnum 1; setenv distro_bootpart 1; load mmc 1:1 ${scriptaddr} /boot.scr && source ${scriptaddr}
