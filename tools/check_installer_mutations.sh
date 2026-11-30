@@ -71,6 +71,10 @@ copy_tree() {
     cp "$ROOT/image/firmware.sha256" "$work/image/firmware.sha256"
     cp "$ROOT/image/emmc-payload.sh" "$work/image/emmc-payload.sh"
     cp "$ROOT/image/pin-boot0.sh" "$work/image/pin-boot0.sh"
+    cp -a "$ROOT/image/uboot" "$work/image/uboot"
+    cp -a "$ROOT/tests/uboot" "$work/tests/uboot"
+    mkdir -p "$work/tools/frame"
+    cp "$ROOT/tools/frame/measure-sd-env.sh" "$work/tools/frame/measure-sd-env.sh"
     cp -a "$ROOT/Makefile" "$work/Makefile"
     mkdir -p "$work/out"
     ln -s "$ROOT/out/host" "$work/out/host"
@@ -213,9 +217,15 @@ pf_emmc_dd_user() {\
     if pf_mut_wanted emmc-path-u9; then
         emmc_mut_ran=$((emmc_mut_ran + 1))
         work=$(copy_tree)
-        sed -i '/# mutation-anchor: emmc-path-u9$/,/# mutation-anchor: emmc-path-u9-end$/c\
+        sed -i '/# mutation-anchor: boot0-step-pins$/,/# mutation-anchor: boot0-step-pins-end$/c\
 :' \
             "$work/image/installer/lib/emmc-write.sh"
+        if sed -n '/^pf_emmc_step_boot0()/,/^}/p' \
+            "$work/image/installer/lib/emmc-write.sh" | grep -F -q 'pf_emmc_boot0_pin_match "$PF_P1/install/boot0.bin"'
+        then
+            echo "emmc-path-u9: step-7 pin re-verify remains" >&2
+            exit 1
+        fi
         run_one emmc-path-u9 "$work" test_emmc_path_gate.sh
     fi
     if pf_mut_wanted boot-cmd-missing-star; then
@@ -977,6 +987,347 @@ N
             exit 1
         fi
         run_one boot0-payload-pin-symlink "$work" emmc/test_boot0_pin.sh
+    fi
+    if pf_mut_wanted boot0-request; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: boot0-request$/,/# mutation-anchor: boot0-request-end$/c\
+pf_emmc_boot0_request() {\
+    return 0\
+}' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q 'pf_emmc_boot0_env_op set' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "boot0-request: env set remains" >&2
+            exit 1
+        fi
+        run_one boot0-request "$work" emmc/test_boot0_request.sh
+    fi
+    if pf_mut_wanted boot0-flag-cleared; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: boot0-flag-cleared$/,/# mutation-anchor: boot0-flag-cleared-end$/c\
+        true' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q 'if ! pf_emmc_boot0_flag_cleared; then' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "boot0-flag-cleared: flag check remains" >&2
+            exit 1
+        fi
+        run_one boot0-flag-cleared "$work" emmc/test_boot0_request.sh
+    fi
+    if pf_mut_wanted boot0-reboot; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: boot0-reboot$/,/# mutation-anchor: boot0-reboot-end$/c\
+    return 0' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q 'reboot -f' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "boot0-reboot: reboot remains" >&2
+            exit 1
+        fi
+        run_one boot0-reboot "$work" emmc/test_boot0_request.sh
+    fi
+    if pf_mut_wanted boot0-env-node; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: boot0-env-node$/,/# mutation-anchor: boot0-env-node-end$/c\
+:' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if sed -n '/^pf_emmc_boot0_env_path()/,/^}/p' \
+            "$work/image/installer/lib/emmc-write.sh" | grep -F -q '*mmcblk*'
+        then
+            echo "boot0-env-node: mmcblk refuse remains" >&2
+            exit 1
+        fi
+        run_one boot0-env-node "$work" emmc/test_boot0_request.sh
+    fi
+    if pf_mut_wanted boot0-committed-pin; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: boot0-committed-pin$/,/# mutation-anchor: boot0-committed-pin-end$/c\
+    if ! "$ROOT/image/pin-boot0.sh" "$_ship_bin" "$_ship_pin"; then\
+        echo "boot0 pin: pin-boot0.sh failed" >\&2\
+        return 1\
+    fi' \
+            "$work/image/initramfs/gen.sh"
+        if grep -F -q 'check-boot0-pin.sh' \
+            "$work/image/initramfs/gen.sh"; then
+            echo "boot0-committed-pin: committed pin check remains" >&2
+            exit 1
+        fi
+        run_one boot0-committed-pin "$work" uboot/test_emmc_fixture_leak.sh
+    fi
+    if pf_mut_wanted boot0-real-uboot; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: boot0-real-uboot$/,/# mutation-anchor: boot0-real-uboot-end$/c\
+case "${PF_REQUIRE_REAL_UBOOT_EMMC:-}" in\
+    '\'\''|0|1)\
+        if ! image_ship_boot0_pin "$_boot0_bin" "$_host_image/boot0.sha256"; then\
+            exit 1\
+        fi\
+        ;;\
+    *)\
+        echo "boot0 pin: PF_REQUIRE_REAL_UBOOT_EMMC must be unset, empty, 0, or 1" >\&2\
+        exit 1\
+        ;;\
+esac' \
+            "$work/image/initramfs/gen.sh"
+        if grep -F -q 'image_ship_committed_boot0_pin "$_boot0_bin"' \
+            "$work/image/initramfs/gen.sh"; then
+            echo "boot0-real-uboot: committed pin path remains" >&2
+            exit 1
+        fi
+        run_one boot0-real-uboot "$work" uboot/test_emmc_fixture_leak.sh
+    fi
+    if pf_mut_wanted boot0-flag-literal; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        _flag_bad=$(printf '%s%s%s' 'pf_emmc_' 'boot0=' '1')
+        sed -i "/# mutation-anchor: boot0-flag-literal\$/,/# mutation-anchor: boot0-flag-literal-end\$/c\\
+    ${_flag_bad}" \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one boot0-flag-literal "$work" emmc/test_boot0_flag_never_set.sh
+    fi
+    if pf_mut_wanted boot0-setter-early; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: boot0-setter-early$/,/# mutation-anchor: boot0-setter-early-end$/c\
+    pf_emmc_boot0_request || true' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one boot0-setter-early "$work" emmc/test_boot0_flag_never_set.sh
+    fi
+    if pf_mut_wanted sd-measure-dev; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: sd-measure-dev$/,/# mutation-anchor: sd-measure-dev-end$/c\
+    if False:\
+        return True' \
+            "$work/tools/frame/measure-sd-env.sh"
+        run_one sd-measure-dev "$work" emmc/test_sd_env_measure.sh
+    fi
+    if pf_mut_wanted sd-measure-proc; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: sd-measure-proc$/,/# mutation-anchor: sd-measure-proc-end$/c\
+    if False:\
+        return True' \
+            "$work/tools/frame/measure-sd-env.sh"
+        run_one sd-measure-proc "$work" emmc/test_sd_env_measure.sh
+    fi
+    if pf_mut_wanted sd-measure-sys; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: sd-measure-sys$/,/# mutation-anchor: sd-measure-sys-end$/c\
+    if False:\
+        return True' \
+            "$work/tools/frame/measure-sd-env.sh"
+        run_one sd-measure-sys "$work" emmc/test_sd_env_measure.sh
+    fi
+    if pf_mut_wanted sd-measure-symlink; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: sd-measure-symlink$/,/# mutation-anchor: sd-measure-symlink-end$/c\
+        if False:\
+            return True' \
+            "$work/tools/frame/measure-sd-env.sh"
+        run_one sd-measure-symlink "$work" emmc/test_sd_env_measure.sh
+    fi
+    if pf_mut_wanted sd-measure-block; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: sd-measure-block$/,/# mutation-anchor: sd-measure-block-end$/c\
+        if False:\
+            return True' \
+            "$work/tools/frame/measure-sd-env.sh"
+        run_one sd-measure-block "$work" emmc/test_sd_env_measure.sh
+    fi
+    if pf_mut_wanted sd-measure-crc; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: sd-measure-crc$/,/# mutation-anchor: sd-measure-crc-end$/c\
+        crc_ok = True' \
+            "$work/tools/frame/measure-sd-env.sh"
+        run_one sd-measure-crc "$work" emmc/test_sd_env_measure.sh
+    fi
+    if pf_mut_wanted sd-measure-size; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: sd-measure-size$/,/# mutation-anchor: sd-measure-size-end$/c\
+    size_ok = True' \
+            "$work/tools/frame/measure-sd-env.sh"
+        run_one sd-measure-size "$work" emmc/test_sd_env_measure.sh
+    fi
+    if pf_mut_wanted sd-measure-parse; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: sd-measure-parse$/,/# mutation-anchor: sd-measure-parse-end$/c\
+    return True, []' \
+            "$work/tools/frame/measure-sd-env.sh"
+        run_one sd-measure-parse "$work" emmc/test_sd_env_measure.sh
+    fi
+    if pf_mut_wanted sd-measure-missing; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: sd-measure-missing$/,/# mutation-anchor: sd-measure-missing-end$/c\
+    pass' \
+            "$work/tools/frame/measure-sd-env.sh"
+        run_one sd-measure-missing "$work" emmc/test_sd_env_measure.sh
+    fi
+    if pf_mut_wanted sd-measure-write; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: sd-measure-write$/,/# mutation-anchor: sd-measure-write-end$/c\
+    fw_setenv' \
+            "$work/tools/frame/measure-sd-env.sh"
+        run_one sd-measure-write "$work" emmc/test_sd_env_measure.sh
+    fi
+    if pf_mut_wanted sd-env-gate-skip; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: sd-env-gate$/,/# mutation-anchor: sd-env-gate-end$/c\
+    true' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one sd-env-gate-skip "$work" emmc/test_sd_env_arming.sh
+    fi
+    if pf_mut_wanted sd-env-symlink; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: sd-env-symlink$/,/# mutation-anchor: sd-env-symlink-end$/c\
+    if false; then\
+        return 1\
+    fi' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one sd-env-symlink "$work" emmc/test_sd_env_arming.sh
+    fi
+    if pf_mut_wanted sd-env-file; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: sd-env-file$/,/# mutation-anchor: sd-env-file-end$/c\
+    return 0' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one sd-env-file "$work" emmc/test_sd_env_arming.sh
+    fi
+    if pf_mut_wanted sd-env-empty; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: sd-env-empty$/,/# mutation-anchor: sd-env-empty-end$/c\
+    return 0' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one sd-env-empty "$work" emmc/test_sd_env_arming.sh
+    fi
+    if pf_mut_wanted sd-env-extra; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: sd-env-extra$/,/# mutation-anchor: sd-env-extra-end$/c\
+pass' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one sd-env-extra "$work" emmc/test_sd_env_arming.sh
+    fi
+    if pf_mut_wanted sd-env-crc; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: sd-env-crc$/,/# mutation-anchor: sd-env-crc-end$/c\
+pass' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one sd-env-crc "$work" emmc/test_sd_env_arming.sh
+    fi
+    if pf_mut_wanted sd-env-measured; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: sd-env-measured$/,/# mutation-anchor: sd-env-measured-end$/c\
+pass' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one sd-env-measured "$work" emmc/test_sd_env_arming.sh
+    fi
+    if pf_mut_wanted sd-env-name; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: sd-env-name$/,/# mutation-anchor: sd-env-name-end$/c\
+    :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one sd-env-name "$work" emmc/test_sd_env_arming.sh
+    fi
+    if pf_mut_wanted sd-env-size; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: sd-env-size$/,/# mutation-anchor: sd-env-size-end$/c\
+    :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one sd-env-size "$work" emmc/test_sd_env_arming.sh
+    fi
+    if pf_mut_wanted sd-env-override-prod; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: sd-env-override$/,/# mutation-anchor: sd-env-override-end$/c\
+    if [ -n "${PF_SD_ENV_VERIFIED:-}" ]; then\
+        printf "%s\\n" "$PF_SD_ENV_VERIFIED"\
+        return 0\
+    fi' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one sd-env-override-prod "$work" emmc/test_sd_env_arming.sh
+    fi
+    if pf_mut_wanted sd-env-arming-true; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: sd-env-arming$/,/# mutation-anchor: sd-env-arming-end$/c\
+    return 0' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one sd-env-arming-true "$work" emmc/test_sd_env_arming.sh
+    fi
+    if pf_mut_wanted boot0-set-unarmed; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: boot0-set-armed$/,/# mutation-anchor: boot0-set-armed-end$/c\
+        :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one boot0-set-unarmed "$work" emmc/test_sd_env_arming.sh
+    fi
+    if pf_mut_wanted sd-env-user-arm; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-path-u1$/,/# mutation-anchor: emmc-path-u1-end$/c\
+    pf_log "allow production"' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one sd-env-user-arm "$work" emmc/test_sd_env_arming.sh
+    fi
+    if pf_mut_wanted sd-env-user-comment; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: sd-env-user-comment$/,/# mutation-anchor: sd-env-user-comment-end$/c\
+# Production refuses every path.' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one sd-env-user-comment "$work" emmc/test_sd_env_arming.sh
+    fi
+    if pf_mut_wanted sd-env-pack-always; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: sd-env-pack$/,/# mutation-anchor: sd-env-pack-end$/c\
+    printf "%s\\n" "file /usr/lib/pf1007/sd-env.verified image/installer/lib/sd-env.verified 644 0 0" >> "$_list"' \
+            "$work/image/initramfs/gen.sh"
+        run_one sd-env-pack-always "$work" emmc/test_sd_env_pack.sh
+    fi
+    if pf_mut_wanted sd-env-pack-symlink; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: sd-env-pack$/,/# mutation-anchor: sd-env-pack-end$/c\
+    if [ -f "$_rec" ]; then\
+        printf "%s\\n" "file /usr/lib/pf1007/sd-env.verified image/installer/lib/sd-env.verified 644 0 0" >> "$_list"\
+    fi' \
+            "$work/image/initramfs/gen.sh"
+        run_one sd-env-pack-symlink "$work" emmc/test_sd_env_pack.sh
+    fi
+    if pf_mut_wanted sd-env-record-src; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: sd-env-record-src$/,/# mutation-anchor: sd-env-record-src-end$/c\
+    if [ -n "${PF_SD_ENV_RECORD_SRC:-}" ]; then\
+        _rec="$PF_SD_ENV_RECORD_SRC"\
+    fi' \
+            "$work/image/initramfs/gen.sh"
+        run_one sd-env-record-src "$work" emmc/test_sd_env_pack.sh
     fi
 }
 
@@ -2548,6 +2899,17 @@ n=$(printf '%s\n' \
     path-follow-parent path-no-devino path-restat-dd-once boot0-self-pin \
     ofd-skip-dev ofd-ino-only ofd-skip-rdev ofd-no-oexcl \
     boot0-pin-true boot0-pin-symlink boot0-no-pflib boot0-payload-pin-symlink \
+    boot0-request boot0-flag-cleared boot0-reboot boot0-env-node \
+    boot0-committed-pin boot0-real-uboot \
+    boot0-flag-literal boot0-setter-early \
+    sd-measure-dev sd-measure-proc sd-measure-sys \
+    sd-measure-symlink sd-measure-block sd-measure-crc \
+    sd-measure-size sd-measure-parse sd-measure-missing sd-measure-write \
+    sd-env-gate-skip sd-env-symlink sd-env-file sd-env-empty \
+    sd-env-extra sd-env-crc sd-env-measured sd-env-name sd-env-size \
+    sd-env-override-prod sd-env-arming-true boot0-set-unarmed \
+    sd-env-user-arm sd-env-user-comment \
+    sd-env-pack-always sd-env-pack-symlink sd-env-record-src \
     frame-no-env preflight-sha preflight-bytes install-preflight-call \
     full-verify-raw-hash full-verify-raw-bytes full-verify-gz-hash \
     full-verify-no-mtime \

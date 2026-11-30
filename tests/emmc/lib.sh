@@ -53,6 +53,33 @@ open(p, "wb").write(bytes([b]) * n)
 ' "$_ef_path" "$_ef_byte" "$_ef_len"
 }
 
+# Test-only verification record. Production ignores PF_SD_ENV_VERIFIED
+# unless PF_INSTALLER_TEST=1. This file is not the one-shot flag.
+emmc_sd_env_record() {
+    _rec_dest=$1
+    _rec_cfg=${2:-$ROOT/image/installer/lib/sd-fw_env.config}
+    python3 - "$_rec_cfg" "$_rec_dest" << 'PY'
+import sys
+cfg, dest = sys.argv[1], sys.argv[2]
+name = None
+size = None
+for line in open(cfg):
+    s = line.split("#", 1)[0].strip()
+    if not s:
+        continue
+    parts = s.split()
+    if len(parts) < 3:
+        sys.exit(1)
+    name = parts[0]
+    size = str(int(parts[2], 0))
+    break
+if not name or not size:
+    sys.exit(1)
+with open(dest, "w") as fh:
+    fh.write("name=%s\nsize=%s\ncrc=ok\nmeasured_by=owner\n" % (name, size))
+PY
+}
+
 emmc_prepare() {
     installer_build
     installer_setup
@@ -148,6 +175,8 @@ open(p, "wb").write(b)
         gcc -O2 -o "$T/pf-ofd-dd" "$ROOT/image/installer/pf-ofd-dd.c"
         export PF_OFD_DD=$T/pf-ofd-dd
     fi
+    emmc_sd_env_record "$T/sd-env.verified"
+    export PF_SD_ENV_VERIFIED="$T/sd-env.verified"
     : > "$PF_LOG"
     : > "$PF_SCREEN"
     rm -f "$T/boot0-sim.ran"

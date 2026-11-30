@@ -173,8 +173,8 @@ elif grep -F -q "trap 'sync; reboot -f' TERM" "$OUT/initramfs/init"; then
 fi
 sh -n "$OUT/initramfs/init"
 
-# Production pin, packed at /usr/lib/pf1007/boot0.sha256. Generated from
-# the just-built u-boot-emmc.bin. Fail closed if that binary is missing.
+# Fixture pin: hash of the binary in this run. Used when the real-U-Boot
+# flag is unset. Production derives the packed pin from the committed file.
 image_ship_boot0_pin() {
     _ship_bin=$1
     _ship_pin=$2
@@ -197,6 +197,34 @@ image_ship_boot0_pin() {
     fi
     return 0
 }
+
+# Packed /usr/lib/pf1007/boot0.sha256 is the committed pin, decoded to
+# 32 raw bytes. The binary must match that pin. Do not hash the binary.
+image_ship_committed_boot0_pin() {
+    _ship_bin=$1
+    _ship_pin=$2
+    _committed=$ROOT/image/uboot/boot0.sha256
+    # mutation-anchor: boot0-committed-pin
+    if [ -L "$_ship_bin" ] || [ ! -f "$_ship_bin" ]; then
+        echo "boot0 pin: missing u-boot-emmc.bin" >&2
+        return 1
+    fi
+    if ! "$ROOT/image/uboot/check-boot0-pin.sh" "$_ship_bin" "$_committed" "$_ship_pin"; then
+        echo "boot0 pin: committed pin does not match u-boot-emmc.bin" >&2
+        return 1
+    fi
+    # mutation-anchor: boot0-committed-pin-end
+    if [ -L "$_ship_pin" ] || [ ! -f "$_ship_pin" ]; then
+        echo "boot0 pin: packed pin missing after committed decode" >&2
+        return 1
+    fi
+    _ship_sz=$(stat -c %s "$_ship_pin") || return 1
+    if [ "$_ship_sz" -ne 32 ]; then
+        echo "boot0 pin: pin is not 32 bytes" >&2
+        return 1
+    fi
+    return 0
+}
 if [ "${BIN_REL#/}" != "$BIN_REL" ]; then
     _host_image=$BIN_REL
 else
@@ -209,10 +237,16 @@ fi
 # mutation-anchor: boot0-real-uboot
 case "${PF_REQUIRE_REAL_UBOOT_EMMC:-}" in
     ''|0)
+        if ! image_ship_boot0_pin "$_boot0_bin" "$_host_image/boot0.sha256"; then
+            exit 1
+        fi
         ;;
     1)
         if ! python3 "$ROOT/image/uboot/check-emmc-spl.py" "$_boot0_bin"; then
             echo "boot0 pin: u-boot-emmc.bin is not a real eMMC U-Boot" >&2
+            exit 1
+        fi
+        if ! image_ship_committed_boot0_pin "$_boot0_bin" "$_host_image/boot0.sha256"; then
             exit 1
         fi
         ;;
@@ -222,9 +256,30 @@ case "${PF_REQUIRE_REAL_UBOOT_EMMC:-}" in
         ;;
 esac
 # mutation-anchor: boot0-real-uboot-end
-if ! image_ship_boot0_pin "$_boot0_bin" "$_host_image/boot0.sha256"; then
-    exit 1
-fi
+
+# Pack the SD env location record only when that file is a regular file.
+# This tree does not contain it, so the initramfs does not gain an arming
+# record. PF_SD_ENV_RECORD_SRC is a test-only stand-in for the existence
+# check. Production image builds leave PF_INSTALLER_TEST unset. The list
+# line keeps the repo-relative source path.
+image_pack_sd_env_record() {
+    _list=$1
+    _rec=$ROOT/image/installer/lib/sd-env.verified
+    _src=image/installer/lib/sd-env.verified
+    # mutation-anchor: sd-env-record-src
+    if [ "${PF_INSTALLER_TEST:-}" = 1 ] && [ -n "${PF_SD_ENV_RECORD_SRC:-}" ]; then
+        _rec="$PF_SD_ENV_RECORD_SRC"
+        case "$PF_SD_ENV_RECORD_SRC" in
+            /*) _src="$PF_SD_ENV_RECORD_SRC" ;;
+        esac
+    fi
+    # mutation-anchor: sd-env-record-src-end
+    # mutation-anchor: sd-env-pack
+    if [ -f "$_rec" ] && [ ! -L "$_rec" ]; then
+        printf '%s\n' "file /usr/lib/pf1007/sd-env.verified ${_src} 644 0 0" >> "$_list"
+    fi
+    # mutation-anchor: sd-env-pack-end
+}
 
 list_work=$(mktemp)
 sed -e "s|@IMAGE@/initramfs/|${GEN_REL}/initramfs/|g" \
@@ -234,6 +289,7 @@ sed -e "s|@IMAGE@/initramfs/|${GEN_REL}/initramfs/|g" \
 if [ "$PF_DEV_CONSOLE" = 1 ]; then
     echo '# dev console ttyGS0 getty' >> "$list_work"
 fi
+image_pack_sd_env_record "$list_work"
 grep -v '^$' "$list_work" | LC_ALL=C sort > "$OUT/initramfs/list.txt"
 rm -f "$list_work"
 # mutation-anchor: gen-cpio-check

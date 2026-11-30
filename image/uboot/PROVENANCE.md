@@ -28,6 +28,18 @@ before compile. The built-in `bootcmd` is the single line in
 `image/uboot/emmc-bootcmd.txt` (load and source only `mmc 1:1 /boot.scr`).
 After compile, `image/uboot/check-emmc-env.sh` checks `u-boot-initial-env`.
 The output is `out/image/u-boot-emmc.bin`.
+
+The eMMC make uses a committed `SOURCE_DATE_EPOCH` from
+`image/uboot/emmc-epoch.txt` (1759708800, 2025-10-06T00:00:00Z, the
+v2025.10 release day) so `u-boot-emmc.bin` does not follow `PF_BUILD_SHA`.
+The SD make keeps the epoch from `image/common.sh`. The eMMC make also
+passes `KCFLAGS -include image/uboot/emmc-env-flags.h` so
+`CFG_ENV_FLAGS_LIST_STATIC` is set only for that variant
+(`CONFIG_ENV_WRITEABLE_LIST=y` in `emmc.config`). Network boot commands
+are off in the same fragment. After the eMMC binary is built, its sha256
+must equal `image/uboot/boot0.sha256` (64 lowercase hex digits plus a
+newline). `PF_BOOT0_REPIN=1` prints a new hash and exits without writing
+that file. See `image/uboot/BOOT0-PIN.md`.
 `image/uboot/check-emmc-spl.py` checks the eGON magic and checksum (stamp
 `0x5F0A6C39`), the length (at least `0x200`, a multiple of `0x2000`, and
 no larger than the file), the `0xff` pad from that length through

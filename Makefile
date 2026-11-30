@@ -251,6 +251,9 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/uboot/test_emmc_env_check.sh
 	./tests/uboot/test_emmc_spl_check.sh
 	./tests/uboot/test_emmc_fixture_leak.sh
+	./tests/uboot/test_emmc_env_flags_source.sh
+	./tests/uboot/test_boot0_pin_file.sh
+	./tests/uboot/test_boot0_pin_commit.sh
 	./tests/fw/test_fwtool.sh
 	./tests/fw/test_dev_extract.sh
 	./tests/fw/test_release_has_no_firmware.sh
@@ -332,6 +335,11 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/emmc/test_dts.sh
 	./tests/emmc/test_payload_dtb.sh
 	./tests/emmc/test_boot0_pin.sh
+	./tests/emmc/test_boot0_request.sh
+	./tests/emmc/test_boot0_flag_never_set.sh
+	./tests/emmc/test_sd_env_measure.sh
+	./tests/emmc/test_sd_env_arming.sh
+	./tests/emmc/test_sd_env_pack.sh
 	./tests/installer/test_boot0_pin_ship.sh
 	./tests/installer/test_frame_no_env_seams.sh
 	./tests/installer/test_install_preflight.sh

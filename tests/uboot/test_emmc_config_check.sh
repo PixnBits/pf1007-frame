@@ -74,6 +74,14 @@ CONFIG_CMD_SOURCE=y
 CONFIG_CMD_MMC=y
 CONFIG_CMD_BOOTZ=y
 CONFIG_DOS_PARTITION=y
+CONFIG_ENV_WRITEABLE_LIST=y
+CONFIG_ENV_APPEND=y
+# CONFIG_CMD_NET is not set
+# CONFIG_CMD_PXE is not set
+# CONFIG_CMD_BOOTP is not set
+# CONFIG_CMD_TFTPBOOT is not set
+# CONFIG_CMD_DHCP is not set
+# CONFIG_CMD_NFS is not set
 EOF
 printf 'CONFIG_BOOTCOMMAND="%s"\n' "$BOOT" >> "$T/good.config"
 
@@ -153,7 +161,9 @@ for _sym in \
     CONFIG_CMD_SOURCE \
     CONFIG_CMD_MMC \
     CONFIG_CMD_BOOTZ \
-    CONFIG_DOS_PARTITION
+    CONFIG_DOS_PARTITION \
+    CONFIG_ENV_WRITEABLE_LIST \
+    CONFIG_ENV_APPEND
 do
     delete_line "${_sym}=y" "$T/del.config"
     run_mut "delete ${_sym}=y" "$T/del.config"
@@ -221,7 +231,13 @@ for _sym in \
     CONFIG_BOOTCOUNT_LIMIT \
     CONFIG_CMD_FASTBOOT \
     CONFIG_CMD_USB_MASS_STORAGE \
-    CONFIG_SUPPORT_EMMC_BOOT
+    CONFIG_SUPPORT_EMMC_BOOT \
+    CONFIG_CMD_NET \
+    CONFIG_CMD_PXE \
+    CONFIG_CMD_BOOTP \
+    CONFIG_CMD_TFTPBOOT \
+    CONFIG_CMD_DHCP \
+    CONFIG_CMD_NFS
 do
     replace_line "# ${_sym} is not set" "${_sym}=y" "$T/flip.config"
     run_mut "enable $_sym" "$T/flip.config"
@@ -260,6 +276,69 @@ set_boot "${BOOT} || run distro_bootcmd" "$T/val.config"
 run_mut "bootcmd || run distro_bootcmd" "$T/val.config"
 set_boot "${BOOT%?}]" "$T/val.config"
 run_mut "bootcmd one-character change" "$T/val.config"
+
+# -include of emmc-env-flags.h is eMMC-only. The SD make must not gain it.
+if ! grep -q 'EMMC_KCFLAGS=.*-include /src/image/uboot/emmc-env-flags.h' \
+    "$ROOT/image/ubuild-inner.sh"
+then
+    fail "ubuild-inner.sh eMMC KCFLAGS missing -include emmc-env-flags.h"
+fi
+if grep -n 'make -C "$src" O="$O" ' "$ROOT/image/ubuild-inner.sh" \
+    | grep -v O_EMMC | grep -q emmc-env-flags
+then
+    fail "SD U-Boot make gained emmc-env-flags.h"
+fi
+
+# Flags header mutations. The checker reads emmc-env-flags.h next to itself.
+mkdir -p "$T/chk"
+cp "$CHECK" "$T/chk/check-emmc-config.sh"
+cp "$ROOT/image/uboot/emmc-bootcmd.txt" "$T/chk/emmc-bootcmd.txt"
+cp "$ROOT/image/uboot/emmc-env-flags.h" "$T/chk/emmc-env-flags.h"
+chmod 755 "$T/chk/check-emmc-config.sh"
+if ! "$T/chk/check-emmc-config.sh" "$T/good.config" \
+    >"$T/chk.out" 2>"$T/chk.err"
+then
+    cat "$T/chk.err" >&2
+    fail "copied checker rejected the known-good .config"
+fi
+
+run_hdr() {
+    _name=$1
+    total=$((total + 1))
+    set +e
+    "$T/chk/check-emmc-config.sh" "$T/good.config" \
+        >"$T/mut.out" 2>"$T/mut.err"
+    _rc=$?
+    set -e
+    if [ "$_rc" -eq 0 ]; then
+        survived="$survived $_name"
+        printf '%s\n' "SURVIVED $_name" >&2
+        return 0
+    fi
+    caught=$((caught + 1))
+}
+
+cp "$ROOT/image/uboot/emmc-env-flags.h" "$T/chk/emmc-env-flags.h"
+printf '%s\n' '#define CFG_ENV_FLAGS_LIST_STATIC "bootcmd:sw,boot_slot:sw,bootcount:sw,upgrade_available:sw,rollback:sw"' \
+    > "$T/chk/emmc-env-flags.h"
+run_hdr "flags list includes bootcmd"
+cp "$ROOT/image/uboot/emmc-env-flags.h" "$T/chk/emmc-env-flags.h"
+printf '%s\n' '#define CFG_ENV_FLAGS_LIST_STATIC "preboot:sw,boot_slot:sw,bootcount:sw,upgrade_available:sw,rollback:sw"' \
+    > "$T/chk/emmc-env-flags.h"
+run_hdr "flags list includes preboot"
+cp "$ROOT/image/uboot/emmc-env-flags.h" "$T/chk/emmc-env-flags.h"
+printf '%s\n' '#define CFG_ENV_FLAGS_LIST_STATIC "bootcount:sw,upgrade_available:sw,rollback:sw"' \
+    > "$T/chk/emmc-env-flags.h"
+run_hdr "flags list missing boot_slot"
+cp "$ROOT/image/uboot/emmc-env-flags.h" "$T/chk/emmc-env-flags.h"
+printf '%s\n' '#define SOMETHING_ELSE 1' > "$T/chk/emmc-env-flags.h"
+run_hdr "flags header missing CFG_ENV_FLAGS_LIST_STATIC"
+rm -f "$T/chk/emmc-env-flags.h"
+run_hdr "flags header missing"
+ln -s "$ROOT/image/uboot/emmc-env-flags.h" "$T/chk/emmc-env-flags.h"
+run_hdr "flags header is a symlink"
+rm -f "$T/chk/emmc-env-flags.h"
+cp "$ROOT/image/uboot/emmc-env-flags.h" "$T/chk/emmc-env-flags.h"
 
 printf 'emmc config mutations: %s/%s caught\n' "$caught" "$total"
 if [ -n "$survived" ]; then

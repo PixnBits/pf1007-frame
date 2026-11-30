@@ -146,13 +146,55 @@ printf '%s\n' "ok fixture allowed when the flag is 0"
 
 prepare_out "$T/good"
 write_good "$T/good/u-boot-emmc.bin"
+rm -f "$T/good/boot0.sha256"
 run_gen "$T/good" PF_REQUIRE_REAL_UBOOT_EMMC=1
-if [ "$_rc" -ne 0 ]; then
-    cat "$T/gen.err" >&2
-    fail "gen.sh rejected a synthetic valid image"
+if [ "$_rc" -eq 0 ]; then
+    fail "gen.sh accepted a synthetic image that is not the committed pin"
 fi
-expect_pin "$T/good"
-printf '%s\n' "ok synthetic image accepted when the flag is 1"
+if [ -e "$T/good/boot0.sha256" ]; then
+    fail "synthetic mismatch left boot0.sha256"
+fi
+printf '%s\n' "ok synthetic image refused when it is not the committed pin"
+
+# Matching pin: copy image/ so the committed file can be the synthetic hash.
+match=$T/match-root
+make_script_root "$match"
+rm -f "$match/image"
+mkdir -p "$match/image"
+cp -a "$ROOT/image/." "$match/image/"
+mkdir -p "$match/out/image"
+write_good "$match/out/image/u-boot-emmc.bin"
+python3 - "$match/out/image/u-boot-emmc.bin" "$match/image/uboot/boot0.sha256" << 'PY'
+import hashlib, sys
+digest = hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest()
+open(sys.argv[2], "w").write(digest + "\n")
+PY
+stub_list_sources "$match" "$match/out/image"
+write_good "$match/out/image/u-boot-emmc.bin"
+rm -f "$match/out/image/boot0.sha256"
+set +e
+env -u PF_FIRMWARE_DIR -u PF_FIRMWARE_CONFIRM -u PF_DEV_CONSOLE_CONFIRM \
+    -u PF_REQUIRE_REAL_UBOOT_EMMC -u PF_GEN_REL \
+    PF_NO_FIRMWARE=1 PF_DEV_CONSOLE=0 \
+    PF_GEN_OUT="$match/out/image" \
+    PF_REQUIRE_REAL_UBOOT_EMMC=1 \
+    "$match/image/initramfs/gen.sh" >"$T/match.out" 2>"$T/match.err"
+_rc=$?
+set -e
+if [ "$_rc" -ne 0 ]; then
+    cat "$T/match.err" >&2
+    fail "gen.sh rejected a synthetic image that matches the committed pin"
+fi
+expect_pin "$match/out/image"
+python3 - "$match/image/uboot/boot0.sha256" "$match/out/image/boot0.sha256" << 'PY' \
+    || fail "packed pin was not decoded from the committed file"
+import sys
+hex_s = open(sys.argv[1], "r", encoding="ascii").read().strip()
+raw = open(sys.argv[2], "rb").read()
+if bytes.fromhex(hex_s) != raw or len(raw) != 32:
+    sys.exit(1)
+PY
+printf '%s\n' "ok matching committed pin is packed as raw 32 bytes"
 
 prepare_out "$T/garbage"
 rm -f "$T/garbage/boot0.sha256"

@@ -29,7 +29,7 @@ write_env() {
     _extra=$3
     {
         printf '%s\n' 'scriptaddr=0x43100000'
-        printf '%s\n' 'boot_targets=fel mmc_auto pxe dhcp'
+        printf '%s\n' 'boot_targets=fel mmc_auto '
         printf '%s\n' "distro_bootcmd=for target in \${boot_targets}; do run bootcmd_\${target}; done"
         printf '%s\n' 'bootcmd_mmc0=devnum=0; run mmc_boot'
         if [ -n "$_boot" ]; then
@@ -95,6 +95,26 @@ write_env "$BOOT" "$T/mut.env" "bootcmd=echo override"
 run_mut "duplicate bootcmd line" "$T/mut.env"
 write_env "$BOOT" "$T/mut.env" "preboot=usb start"
 run_mut "preboot line" "$T/mut.env"
+
+write_env "$BOOT" "$T/mut.env" ""
+sed -i 's/^boot_targets=.*/boot_targets=fel mmc_auto pxe dhcp /' "$T/mut.env"
+run_mut "boot_targets pxe dhcp" "$T/mut.env"
+write_env "$BOOT" "$T/mut.env" ""
+sed -i 's/^boot_targets=.*/boot_targets=usb /' "$T/mut.env"
+run_mut "boot_targets usb" "$T/mut.env"
+write_env "$BOOT" "$T/mut.env" ""
+sed -i 's/^boot_targets=.*/boot_targets=sd /' "$T/mut.env"
+run_mut "boot_targets sd" "$T/mut.env"
+write_env "$BOOT" "$T/mut.env" ""
+sed -i 's/^boot_targets=.*/boot_targets=tftp /' "$T/mut.env"
+run_mut "boot_targets tftp" "$T/mut.env"
+write_env "$BOOT" "$T/mut.env" ""
+sed -i 's/^boot_targets=.*/boot_targets=fel dhcp /' "$T/mut.env"
+run_mut "boot_targets dhcp" "$T/mut.env"
+write_env "$BOOT" "$T/mut.env" ""
+grep -v '^boot_targets=' "$T/mut.env" > "$T/mut2.env"
+mv "$T/mut2.env" "$T/mut.env"
+run_mut "missing boot_targets" "$T/mut.env"
 
 printf 'emmc env mutations: %s/%s caught\n' "$caught" "$total"
 if [ -n "$survived" ]; then

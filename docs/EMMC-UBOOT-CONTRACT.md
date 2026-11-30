@@ -152,7 +152,9 @@ compile. The required configuration:
 | `CONFIG_ENV_MMC_EMMC_HW_PARTITION` | unset or 0 (user area, not a hardware boot partition) |
 | `CONFIG_ENV_MMC_USE_DT` | off, so the offsets above are the ones used |
 | `CONFIG_ENV_MMC_DEVICE_INDEX` | `1`. eMMC is U-Boot mmc 1 and Linux `mmcblk2`. Matches `image/update/fw_env.config`. On MMC boot, `mmc_get_env_dev()` already returns 1 for `BOOT_DEVICE_MMC2`; this index is the FEL/RAM fallback |
-| `CONFIG_BOOTCOMMAND` | the single line in `image/uboot/emmc-bootcmd.txt`, with `CONFIG_USE_BOOTCOMMAND=y`. It sets `devtype=mmc`, `devnum=1`, `distro_bootpart=1`, then loads and sources only `mmc 1:1` `/boot.scr`. `CONFIG_DISTRO_DEFAULTS` is off. `boot_targets` may still exist in the sunxi header and is not this command |
+| `CONFIG_BOOTCOMMAND` | the single line in `image/uboot/emmc-bootcmd.txt`, with `CONFIG_USE_BOOTCOMMAND=y`. It sets `devtype=mmc`, `devnum=1`, `distro_bootpart=1`, then loads and sources only `mmc 1:1` `/boot.scr`. `CONFIG_DISTRO_DEFAULTS` is off. `boot_targets` still exists in `include/configs/sunxi-common.h` (`BOOTENV`) and is not this command. With `CMD_PXE` and `CMD_DHCP` off the leftover string is `fel mmc_auto ` (trailing space). `check-emmc-env.sh` asserts that exact value and forbids `pxe`/`dhcp`/`tftp`/`usb`/`sd` |
+| `CONFIG_ENV_WRITEABLE_LIST` | `y`. `ENV_APPEND` is selected. The static list is `image/uboot/emmc-env-flags.h` (`boot_slot:sw`, `bootcount:sw`, `upgrade_available:sw`, `rollback:sw`), applied with eMMC-only `KCFLAGS -include`. `bootcmd`, `preboot`, `bootlimit`, `altbootcmd`, and `pf_try` are not in the list |
+| `CMD_NET`, `CMD_PXE`, `CMD_BOOTP`, `CMD_TFTPBOOT`, `CMD_DHCP`, `CMD_NFS` | off. `boot-emmc.cmd` does not use them |
 
 `boot-emmc.cmd` reads and writes these environment names. The script's own
 assignments win over a value left by Linux or by an SD card:
@@ -172,10 +174,18 @@ The built-in default `bootcmd` is the fixed eMMC command in
 that line in the compiled default environment (`u-boot-initial-env`)
 after the eMMC compile, and it rejects a built-in `preboot`.
 
-A `bootcmd` stored in the saved MMC environment is not ignored by U-Boot
-itself. A valid stored environment replaces the built-in default,
-including `bootcmd`, `bootargs`, and `preboot`. #64 tests that. This
-tree does not claim the binary ignores a stored `bootcmd`.
+A valid stored MMC environment is imported with `H_EXTERNAL` after the
+built-in default is loaded (`env/env.c`, `env/mmc.c`). With
+`CONFIG_ENV_WRITEABLE_LIST`, `env_flags_validate` rejects that import
+unless the name has `ENV_FLAGS_VARACCESS_WRITEABLE` (`env/flags.c`).
+Unlisted names, including `bootcmd` and `preboot`, stay at the built-in
+default. This is proven by reading that source. It is not proven on a
+frame. Kconfig help for `ENV_WRITEABLE_LIST` is stronger than the
+implementation: CLI `setenv` is `H_INTERACTIVE` (`cmd/nvedit.c`) and
+`env_set` is `H_PROGRAMMATIC` (`env/common.c`), so `boot-emmc.cmd` can
+still `setenv` names that are not in the static list. Host `fw_setenv`
+writes the env blob and does not apply the `H_EXTERNAL` check; the next
+U-Boot load is what rejects an unlisted stored `bootcmd`.
 
 A fourth boot with `upgrade_available=1` is the one that runs
 `altbootcmd` (counts 1, 2, 3, then the compare `bootcount > bootlimit`).
@@ -194,12 +204,20 @@ U-Boot may write:
 - The environment, only via `saveenv`, and only the two user-area copies
   in section 3. `boot-emmc.cmd` does this when it counts a trial boot and
   when `altbootcmd` runs.
-- Hardware boot0, once, in the #64 one-shot step, and only when
+- Hardware boot0, once, in the SD U-Boot one-shot, and only when
   `PF_EMMC_BOOT0=uboot`. That step is a `boot.scr` mode on the SD card. It
   loads `p1/install/boot0.bin`, writes hardware boot0, reads it back, and
   returns to Linux. Linux then checks with a read-only read. `boot0.bin`
   is the same image as the user area at 8 KiB. `skip` does not write.
-  There is no Linux boot0 write.
+  There is no Linux boot0 write. Linux would request the one-shot by
+  setting the variable pf_emmc_boot0 to the value 1 in the SD card's
+  FAT env file (`uboot.env` on SD p1, `env_t` CRC32 + `ENV_SIZE-4`,
+  sunxi `ENV_SIZE` 0x10000, not redundant). That store stays unreachable
+  until `pf_emmc_arming_allowed` is true. The file name and location
+  come from the pinned v2025.10 SD config (`ENV_IS_IN_FAT` default y,
+  `ENV_FAT_FILE=uboot.env`, `ENV_FAT_INTERFACE=mmc`,
+  `ENV_FAT_DEVICE_AND_PART=:auto`). They are unmeasured on a frame.
+  This tree does not ship `sd-env.verified`, so arming is blocked.
 
 U-Boot must not write:
 
@@ -317,11 +335,24 @@ stops. Markers record progress only.
    BROM boots the SD card again and the installer resumes.
 6. Read back every written region and compare SHA-256. A mismatch stops
    with E-22. No further write.
-7. Boot0 step from `PF_EMMC_BOOT0`. Default `uboot`: reboot into the
-   one-shot U-Boot step, then Linux reads boot0 back. Without the section
-   2 proof on this unit there is no boot0 write. `skip` writes nothing
-   and is only for development and tests. The value is recorded in
-   BUILDINFO. There is no `linux` value.
+7. Boot0 step from `PF_EMMC_BOOT0`. Default `uboot` is option A: Linux
+   never writes boot0/boot1/RPMB/EXT_CSD. It re-verifies staged
+   `install/boot0.bin` against both pins. Before any one-shot request,
+   marker, or reboot, `pf_emmc_sd_env_verified` must be true. That
+   record is absent in this tree, so the step fails closed with E-23
+   `sd env unverified`. There is no production writer for the one-shot
+   flag. `pf_emmc_arming_allowed` is false unless that record verifies,
+   and it is the only predicate a future user-area arming change may
+   call. Today `pf_emmc_user_path` still refuses every path outside a
+   test. On the next boot (E-24 resume) the step checks that
+   `pf_emmc_boot0` is cleared and does a read-only readback of the
+   hardware boot0 node against the pin. Resume does not request again.
+   Without the section 2 proof (`brom-sd-first`) there is no request.
+   This tree has no production producer for that proof marker; the
+   proof gate still blocks the step. `skip` writes nothing and is only
+   for development and tests. There is no `linux` value. Step 7 is only
+   reachable after steps 1-6, which stay blocked in production.
+   Frame-untested. The SD env location is unmeasured.
 8. `install.done`, then the "remove the card" screen. The card keeps the
    backup and `decision=install`. Booted again with `install.done`, it is
    the recovery card: reinstall only after the same 3 second hold, or
@@ -450,11 +481,12 @@ Not tested on a frame, and not run by this tree:
       off, and `CONFIG_ENV_MMC_DEVICE_INDEX` is `1` (Linux `mmcblk2`).
       `image/uboot/check-emmc-config.sh` runs before the eMMC compile.
 - [ ] Boot test: `fw_printenv` and U-Boot read each other's environment.
-- [ ] A `bootcmd` stored in the MMC environment is not ignored by
-      U-Boot itself. The built-in default is the fixed command in
-      `image/uboot/emmc-bootcmd.txt` (only `mmc 1:1` `/boot.scr`). #64
-      tests whether a stored `bootcmd`, `bootargs`, or `preboot`
-      overrides that default on a frame.
+- [x] Source reading: a stored MMC `bootcmd` is rejected on import
+      (`CONFIG_ENV_WRITEABLE_LIST`, `H_EXTERNAL` in `env/flags.c`). The
+      built-in default stays the line in `image/uboot/emmc-bootcmd.txt`.
+      Frame test of that import is still open.
+      `tests/uboot/test_emmc_env_override_sandbox.sh` is an optional host
+      harness, not a frame result, and is not in `make test`.
 - [ ] In the running system, eMMC p1 is not left mounted. The update path
       mounts it only for apply, `rw,nosuid,nodev,noexec` at `/run/pf-p1`,
       then unmounts. #64 keeps that policy.
@@ -484,6 +516,17 @@ open a real block device. `make test` must not be able to reach a write.
 - The eMMC U-Boot does not try an SD `boot.scr`, USB, PXE, DHCP, TFTP,
   or FEL. That fallback is not added. Recovery is an SD card that wins
   in the BROM, which already boots the card before the eMMC.
+- Production producer for the `brom-sd-first` proof marker. The boot0
+  step stays blocked without it.
+- Frame measurement of the SD FAT env file name and location.
+  This tree implements `uboot.env` on SD p1 from the pinned SD
+  defconfig and does not claim that path was observed on a unit.
+  `tools/frame/measure-sd-env.sh` is read-only and runs only after the
+  owner's explicit yes for that frame (`docs/SD-ENV-MEASURE.md`).
+  Arming stays blocked until the owner commits
+  `image/installer/lib/sd-env.verified` from that report.
+- Frame test of option A (one-shot `pf_emmc_boot0`, readback) and of
+  WRITEABLE_LIST against a hostile stored env.
 - The eMMC SPL size limit is `0x5e00` (same SRAM limit as the SD build).
   The eGON length must be at or below `0x8000` so SPL ends before U-Boot
   proper at 40 KiB.
