@@ -31,17 +31,45 @@ The output is `out/image/u-boot-emmc.bin`.
 
 The SD build uses the same defconfig in `out/build/uboot`, then merges
 `image/uboot/sd.config` (`merge_config.sh -m`, then `olddefconfig`).
-That fragment sets `CONFIG_ENV_FAT_DEVICE_AND_PART=":4"`. It is not
-merged into `out/build/uboot-emmc`.
+That fragment sets `CONFIG_ENV_FAT_DEVICE_AND_PART=":4"`,
+`CONFIG_ENV_WRITEABLE_LIST=y`, and `CONFIG_ENV_APPEND=y`. `ENV_APPEND`
+is also selected by `ENV_WRITEABLE_LIST`. `image/ubuild-inner.sh`
+asserts both after `olddefconfig`. The fragment is not merged into
+`out/build/uboot-emmc`.
+
+The SD compile passes `KCFLAGS -include image/uboot/sd-env-flags.h`.
+`CFG_ENV_FLAGS_LIST_STATIC` there is `pf_emmc_boot0:sw` (string,
+writeable). That is the only listed name. `image/boot/boot.cmd` reads
+`${pf_emmc_boot0}` and, after the one-shot succeeds, deletes the name
+and runs `saveenv`. The Linux writer stores that name in `uboot.env`
+with value 1. FAT import is `H_EXTERNAL` (`env/fat.c`), so the name has
+to be writeable or the request is dropped.
+
+These names are not on the SD list. `bootcmd`, `preboot`, `bootargs`,
+and `boot_targets` are boot policy. The compiled-in default is
+`bootcmd=run distro_bootcmd`, and `boot.cmd` sets `bootargs` in RAM on
+every boot. `ENV_APPEND` keeps that default when an unlisted stored
+name is rejected. `bootlimit`, `altbootcmd`, and `pf_try` are eMMC
+trial-boot names. `boot.cmd` does not read or save them.
+`pf_emmc_boot0_mod`, `pf_emmc_boot0_expect`, `pf_emmc_boot0_over`, and
+`pf_emmc_boot0_blocks` are `setexpr` scratch in `boot.cmd`, recomputed
+in RAM. `pf_emmc_boot0_request` is a shell function in
+`image/installer/lib/emmc-write.sh`, not a U-Boot environment name.
+`boot_slot`, `bootcount`, `upgrade_available`, and `rollback` stay on
+the eMMC list. The SD FAT file is not that store.
+
+`uboot.env` is still packed from the SD `u-boot-initial-env` text so
+the file is measurable and first boot is not an empty environment. The
+packed file is not the source of `bootcmd`.
 
 The eMMC make uses a committed `SOURCE_DATE_EPOCH` from
 `image/uboot/emmc-epoch.txt` (1759708800, 2025-10-06T00:00:00Z, the
 v2025.10 release day) so `u-boot-emmc.bin` does not follow `PF_BUILD_SHA`.
-The SD make keeps the epoch from `image/common.sh`. The eMMC make also
-passes `KCFLAGS -include image/uboot/emmc-env-flags.h` so
-`CFG_ENV_FLAGS_LIST_STATIC` is set only for that variant
-(`CONFIG_ENV_WRITEABLE_LIST=y` in `emmc.config`). Network boot commands
-are off in the same fragment. After the eMMC binary is built, its sha256
+The SD make keeps the epoch from `image/common.sh`. The eMMC make
+passes `KCFLAGS -include image/uboot/emmc-env-flags.h` and does not use
+the SD header. `CONFIG_ENV_WRITEABLE_LIST=y` in `emmc.config` applies
+to that variant only. Network boot commands are off in the same
+fragment. After the eMMC binary is built, its sha256
 must equal `image/uboot/boot0.sha256` (64 lowercase hex digits plus a
 newline). `PF_BOOT0_REPIN=1` prints a new hash and exits without writing
 that file. See `image/uboot/BOOT0-PIN.md`.

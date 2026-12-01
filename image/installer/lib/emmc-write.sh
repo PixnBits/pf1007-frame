@@ -1059,6 +1059,7 @@ pf_emmc_boot0_env_path() {
 # mode store is the only writer. op set is the only place the one-shot
 # flag is assigned, and store of that op requires pf_emmc_arming_allowed.
 # op clear deletes the name. op check is 0 when the name is absent or 0.
+# A present file with a bad CRC is refused. store does not replace it.
 pf_emmc_boot0_env_py() {
     python3 - "$1" "$2" "$3" "$4" << 'PY'
 import os, sys, zlib
@@ -1079,9 +1080,7 @@ def load_pairs(require_crc):
     crc = int.from_bytes(blob[:4], "little")
     data = blob[4:]
     if (zlib.crc32(data) & 0xFFFFFFFF) != crc:
-        if require_crc:
-            sys.exit(1)
-        return out
+        sys.exit(1)
     for item in data.split(b"\0"):
         if not item or b"=" not in item:
             continue

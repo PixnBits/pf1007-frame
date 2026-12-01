@@ -187,6 +187,57 @@ still `setenv` names that are not in the static list. Host `fw_setenv`
 writes the env blob and does not apply the `H_EXTERNAL` check; the next
 U-Boot load is what rejects an unlisted stored `bootcmd`.
 
+### SD FAT environment
+
+The SD build merges `image/uboot/sd.config` only. That fragment sets
+`CONFIG_ENV_WRITEABLE_LIST=y` and `CONFIG_ENV_APPEND=y`. `ENV_APPEND` is
+also selected by `ENV_WRITEABLE_LIST`. `image/ubuild-inner.sh` asserts
+both after `olddefconfig`. The SD compile passes
+`KCFLAGS -include image/uboot/sd-env-flags.h`. The eMMC compile still
+uses `image/uboot/emmc-env-flags.h` and does not use the SD header.
+
+`CFG_ENV_FLAGS_LIST_STATIC` for the SD build is `pf_emmc_boot0:sw`
+(string, writeable). That is the only listed name.
+
+`pf_emmc_boot0` is listed because `image/boot/boot.cmd` reads
+`${pf_emmc_boot0}` and, after the one-shot succeeds, runs
+`setenv pf_emmc_boot0` and `saveenv`. The Linux writer stores
+that name in `uboot.env` with value 1. The FAT import is `H_EXTERNAL`
+(`env/fat.c`). Without the writeable flag the request would be rejected
+and the one-shot would never see it.
+
+These names are not listed:
+
+- `bootcmd`, `preboot`, `bootargs`, `boot_targets`. They are boot policy.
+  The compiled-in default is `bootcmd=run distro_bootcmd`. `boot.cmd`
+  sets `bootargs` in RAM on every boot. A stored value must not replace
+  them. `ENV_APPEND` keeps the compiled-in default when the import
+  rejects an unlisted name.
+- `bootlimit`, `altbootcmd`, `pf_try`. They belong to the eMMC trial
+  boot. `boot.cmd` does not read or save them.
+- `pf_emmc_boot0_mod`, `pf_emmc_boot0_expect`, `pf_emmc_boot0_over`,
+  `pf_emmc_boot0_blocks`. `boot.cmd` computes them with `setexpr` in
+  RAM. They are not a stored contract.
+- `pf_emmc_boot0_request`. It is a shell function in
+  `image/installer/lib/emmc-write.sh`, not a U-Boot environment name.
+- `boot_slot`, `bootcount`, `upgrade_available`, `rollback`. The eMMC
+  update path stores those in the eMMC environment. They are on the
+  eMMC flags list, not this one.
+
+CLI `setenv` is still `H_INTERACTIVE`, so `boot.cmd` can `setenv` names
+that are not in the list. The Kconfig help is stronger than that. The
+FAT load is what rejects an unlisted stored name.
+`tests/uboot/test_sd_env_override_sandbox.sh` compiles that rejection
+and is part of `make test`. It is not a frame result.
+
+`uboot.env` is still packed from the SD `u-boot-initial-env` text so
+the file is measurable and first boot is not an empty environment. That
+file is not the source of `bootcmd`.
+
+A present `uboot.env` whose CRC does not match is left unchanged.
+`store` of set or clear fails. A missing file may still be created on
+a successful set. `check` fails closed on a bad CRC.
+
 A fourth boot with `upgrade_available=1` is the one that runs
 `altbootcmd` (counts 1, 2, 3, then the compare `bootcount > bootlimit`).
 Details of apply and of the health commit are in [UPDATES.md](UPDATES.md).
@@ -219,6 +270,9 @@ U-Boot may write:
   `ENV_FAT_DEVICE_AND_PART=:4`, which SD boot resolves to mmc 0:4).
   They are unmeasured on a frame.
   This tree does not ship `sd-env.verified`, so arming is blocked.
+  FAT import of that file uses `H_EXTERNAL`. Only `pf_emmc_boot0` is
+  writeable (`image/uboot/sd-env-flags.h`). A bad CRC is not rewritten
+  by the Linux store. See the SD FAT environment section above.
 
 U-Boot must not write:
 
@@ -490,6 +544,12 @@ Not tested on a frame, and not run by this tree:
       `tests/uboot/test_emmc_env_override_sandbox.sh` compiles that
       rejection and is part of `make test`. It is not a frame result.
       A frame test of a hostile stored env is still open.
+- [x] Source reading: a stored SD `bootcmd` and `preboot` are rejected
+      on FAT import (`CONFIG_ENV_WRITEABLE_LIST`, `H_EXTERNAL` in
+      `env/fat.c` and `env/flags.c`). The static list is
+      `pf_emmc_boot0:sw` in `image/uboot/sd-env-flags.h`.
+      `tests/uboot/test_sd_env_override_sandbox.sh` compiles that
+      rejection and is part of `make test`. It is not a frame result.
 - [ ] In the running system, eMMC p1 is not left mounted. The update path
       mounts it only for apply, `rw,nosuid,nodev,noexec` at `/run/pf-p1`,
       then unmounts. #64 keeps that policy.
@@ -530,7 +590,9 @@ open a real block device. `make test` must not be able to reach a write.
   Arming stays blocked until the owner commits
   `image/installer/lib/sd-env.verified` from that report.
 - Frame test of option A (one-shot `pf_emmc_boot0`, readback) and of
-  WRITEABLE_LIST against a hostile stored env.
+  a hostile stored env on a unit. The SD import guard is checked by
+  `tests/uboot/test_sd_env_override_sandbox.sh`. That check is not a
+  frame result.
 - The eMMC SPL size limit is `0x5e00` (same SRAM limit as the SD build).
   The eGON length must be at or below `0x8000` so SPL ends before U-Boot
   proper at 40 KiB.

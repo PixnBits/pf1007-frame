@@ -45,7 +45,9 @@ for _sym in \
     'CONFIG_ENV_FAT_INTERFACE="mmc"' \
     'CONFIG_ENV_FAT_DEVICE_AND_PART=":4"' \
     'CONFIG_ENV_FAT_FILE="uboot.env"' \
-    CONFIG_ENV_SIZE=0x10000
+    CONFIG_ENV_SIZE=0x10000 \
+    CONFIG_ENV_WRITEABLE_LIST=y \
+    CONFIG_ENV_APPEND=y
 do
     if ! grep -qx "$_sym" "$O/.config"; then
         echo "sd uboot .config missing $_sym" >&2
@@ -62,7 +64,9 @@ for _sym in CONFIG_CMD_HASH=y CONFIG_SHA256=y CONFIG_HASH_VERIFY=y CONFIG_CMD_ME
         exit 1
     fi
 done
-make -C "$src" O="$O" -j"$(nproc)" KCFLAGS="$KCFLAGS"
+# SD flags header only. The eMMC make below uses its own header.
+SD_KCFLAGS="$KCFLAGS -include /src/image/uboot/sd-env-flags.h"
+make -C "$src" O="$O" -j"$(nproc)" KCFLAGS="$SD_KCFLAGS"
 cp -f "$O/u-boot-sunxi-with-spl.bin" /src/out/image/u-boot-sunxi-with-spl.bin
 python3 /src/image/uboot/check-emmc-spl.py /src/out/image/u-boot-sunxi-with-spl.bin
 python3 - << 'PY'
@@ -78,8 +82,10 @@ if 8192 + len(p) >= 1024 * 1024:
 print("u-boot-sunxi-with-spl.bin bytes %d" % len(p))
 PY
 # Text form of the compiled-in SD default env. Packed into p4 as uboot.env
-# so a FAT load keeps bootcmd (run distro_bootcmd) and the distro helpers.
-# A valid empty env_t would clear those defaults on the first SD boot.
+# so the file is measurable and first boot is not an empty env.
+# bootcmd is this compiled-in text (run distro_bootcmd). A stored copy
+# in the FAT file is not the source: WRITEABLE_LIST rejects it on import
+# and ENV_APPEND keeps this default.
 make -C "$src" O="$O" u-boot-initial-env
 cp -f "$O/u-boot-initial-env" /src/out/image/sd-uboot-initial-env
 if ! grep -qx "bootcmd=run distro_bootcmd" /src/out/image/sd-uboot-initial-env; then
@@ -103,8 +109,9 @@ esac
 SOURCE_DATE_EPOCH=$_emmc_epoch
 KBUILD_BUILD_TIMESTAMP=$(date -u -d "@$_emmc_epoch" '+%Y-%m-%d %H:%M:%S')
 export SOURCE_DATE_EPOCH KBUILD_BUILD_TIMESTAMP
-# CFG_ENV_FLAGS_LIST_STATIC is -include'd only here. The SD objects above
-# keep the injected SOURCE_DATE_EPOCH and no extra header.
+# CFG_ENV_FLAGS_LIST_STATIC for this variant is -include'd only here.
+# The SD objects above keep the caller SOURCE_DATE_EPOCH and use the
+# SD flags header, not this one.
 EMMC_KCFLAGS="$KCFLAGS -include /src/image/uboot/emmc-env-flags.h"
 O_EMMC=/src/out/build/uboot-emmc
 mkdir -p "$O_EMMC"

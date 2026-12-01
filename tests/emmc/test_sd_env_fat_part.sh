@@ -186,6 +186,94 @@ sd_window = inner[max(0, sd_at - 400):sd_at]
 if "O_EMMC" in sd_window:
     fail("SD fragment merge is inside the eMMC build")
 
+
+def code_lines(text):
+    kept = []
+    for line in text.splitlines():
+        if line.strip().startswith("#"):
+            continue
+        kept.append(line)
+    return "\n".join(kept)
+
+
+frag_lines = [ln.strip() for ln in read_text(frag_path).splitlines()]
+for sym in ("CONFIG_ENV_WRITEABLE_LIST=y", "CONFIG_ENV_APPEND=y"):
+    if sym not in frag_lines:
+        fail("sd.config missing %s" % sym)
+
+hdr_path = os.path.join(root, "image/uboot/sd-env-flags.h")
+if (not os.path.isfile(hdr_path)) or os.path.islink(hdr_path):
+    fail("missing image/uboot/sd-env-flags.h")
+header = read_text(hdr_path)
+defines = re.findall(
+    r'^\s*#define\s+CFG_ENV_FLAGS_LIST_STATIC\s+"(.*)"\s*$', header, re.M
+)
+if len(defines) != 1:
+    fail("sd-env-flags.h CFG_ENV_FLAGS_LIST_STATIC count is %s" % len(defines))
+raw_list = defines[0]
+names = []
+for item in raw_list.split(","):
+    if not item or ":" not in item:
+        fail("SD flags entry %r" % item)
+    name, _attr = item.split(":", 1)
+    names.append(name)
+forbidden = (
+    "bootcmd",
+    "preboot",
+    "bootargs",
+    "boot_targets",
+    "bootlimit",
+    "altbootcmd",
+    "pf_try",
+    "pf_emmc_boot0_mod",
+    "pf_emmc_boot0_expect",
+    "pf_emmc_boot0_over",
+    "pf_emmc_boot0_blocks",
+    "pf_emmc_boot0_request",
+)
+for name in names:
+    if name in forbidden:
+        fail("SD flags list contains %s" % name)
+if raw_list != "pf_emmc_boot0:sw":
+    fail("SD flags list is %r; want pf_emmc_boot0:sw" % raw_list)
+
+mark = 'EMMC_KCFLAGS="$KCFLAGS -include /src/image/uboot/emmc-env-flags.h"'
+if mark not in inner:
+    fail("eMMC KCFLAGS lost emmc-env-flags.h")
+pre, post = inner.split(mark, 1)
+post = mark + post
+loop_at = pre.find("for _sym in")
+loop_end = pre.find("\ndone", loop_at)
+if loop_at < 0 or loop_end < 0:
+    fail("SD .config symbol loop missing")
+loop = pre[loop_at:loop_end]
+for sym in (
+    'CONFIG_ENV_FAT_DEVICE_AND_PART=":4"',
+    "CONFIG_ENV_WRITEABLE_LIST=y",
+    "CONFIG_ENV_APPEND=y",
+):
+    if sym not in loop:
+        fail("SD .config symbol loop missing %s" % sym)
+pre_code = code_lines(pre)
+post_code = code_lines(post)
+if (
+    'SD_KCFLAGS="$KCFLAGS -include /src/image/uboot/sd-env-flags.h"'
+    not in pre_code
+):
+    fail("SD KCFLAGS does not -include sd-env-flags.h")
+if 'KCFLAGS="$SD_KCFLAGS"' not in pre_code:
+    fail("SD make does not use SD_KCFLAGS")
+if "emmc-env-flags.h" in pre_code:
+    fail("SD build compiles with the eMMC flags header")
+if mark not in post_code:
+    fail("eMMC KCFLAGS lost emmc-env-flags.h")
+if "sd-env-flags.h" in post_code:
+    fail("eMMC build compiles with the SD flags header")
+
+ubuild = read_text(os.path.join(root, "image/ubuild.sh"))
+if ubuild.count("$ROOT/image/uboot/sd-env-flags.h") != 2:
+    fail("ubuild.sh stamp lists do not name sd-env-flags.h in both branches")
+
 sys.stdout.write(
     "test_sd_env_fat_part ok %s -> %s\n" % (raw, describe(chosen))
 )

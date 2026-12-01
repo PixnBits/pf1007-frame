@@ -17,8 +17,9 @@ d=$(mktemp -d)
 pf_tmp_register "$d"
 trap 'rm -rf "$d"' EXIT
 mkdir -p "$d/a" "$d/b" "$d/tree"
-# Fixture stands in for out/image/sd-uboot-initial-env. Must include bootcmd
-# so a valid load does not wipe the compiled-in default.
+# Fixture stands in for out/image/sd-uboot-initial-env. It includes
+# bootcmd because the packer checks that the compiled-default text has
+# one. The packed file is not the source of bootcmd.
 printf '%s\n' \
     'bootcmd=run distro_bootcmd' \
     'bootdelay=-2' \

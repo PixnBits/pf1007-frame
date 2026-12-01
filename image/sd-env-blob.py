@@ -4,8 +4,11 @@
 # INITIAL_ENV is the u-boot-initial-env text (one key=value per line).
 # CRC32 covers the data bytes. Pairs are NUL-separated and end in a
 # double NUL, then zeros out to ENV_SIZE-4. No flags byte. No timestamps.
-# An empty pair list is refused: a valid empty env_t would import and
-# clear the compiled-in default, including bootcmd.
+# The packed file is a measurable non-empty env. It is not the source of
+# bootcmd: WRITEABLE_LIST rejects unlisted names on FAT import, and
+# ENV_APPEND keeps the compiled-in default. An empty pair list is refused.
+# The text must still contain bootcmd so the packed bytes are that
+# compiled default text, not an empty environment.
 import os
 import stat
 import sys

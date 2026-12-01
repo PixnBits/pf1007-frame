@@ -21,6 +21,7 @@ if [ -f "$_pin" ]; then
         "$ROOT/image/uboot/pf1007l-v2025.10-no-mmc-hs.patch" \
         "$ROOT/image/uboot/emmc.config" \
         "$ROOT/image/uboot/sd.config" \
+        "$ROOT/image/uboot/sd-env-flags.h" \
         "$ROOT/image/uboot/emmc-bootcmd.txt" \
         "$ROOT/image/uboot/emmc-epoch.txt" \
         "$ROOT/image/uboot/emmc-env-flags.h" \
@@ -36,6 +37,7 @@ else
         "$ROOT/image/uboot/pf1007l-v2025.10-no-mmc-hs.patch" \
         "$ROOT/image/uboot/emmc.config" \
         "$ROOT/image/uboot/sd.config" \
+        "$ROOT/image/uboot/sd-env-flags.h" \
         "$ROOT/image/uboot/emmc-bootcmd.txt" \
         "$ROOT/image/uboot/emmc-epoch.txt" \
         "$ROOT/image/uboot/emmc-env-flags.h" \

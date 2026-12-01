@@ -1,9 +1,10 @@
 #!/bin/sh
 # Pack the PFREPORT FAT16 image: README.TXT and a deterministic uboot.env.
 # Regular files only. No loop device.
-# The env blob is built from a u-boot-initial-env text file so a valid
-# FAT load keeps the compiled-in defaults (including bootcmd). An empty
-# env_t would import successfully and clear those defaults.
+# The env blob is built from the SD u-boot-initial-env text so the file
+# is measurable and first boot is not an empty env. bootcmd comes from
+# the compiled-in default. The packed file is not that source once
+# WRITEABLE_LIST and ENV_APPEND are on.
 set -eu
 export PYTHONDONTWRITEBYTECODE=1
 if [ $# -ne 4 ]; then
