@@ -4,7 +4,7 @@
 
 ## What it does
 
-`tools/frame/measure-sd-env.sh` reads one directory. That directory is the SD card boot partition, mounted read-only, or a file tree that stands in for it. The script lists the names and sizes in that directory only. It looks for `uboot.env` and any other `*.env` file in that same directory.
+`tools/frame/measure-sd-env.sh` reads one directory. That directory is the FAT report partition (MBR partition 4, PFREPORT), mounted read-only, or a file tree that stands in for it. The script lists the names and sizes in that directory only. It looks for `uboot.env` and any other `*.env` file in that same directory.
 
 For each env file it reports:
 
@@ -29,7 +29,7 @@ Exit 0 means `uboot.env` was found, the size is 65536, the CRC matches, and the 
 ## How the owner runs it on a frame later
 
 1. The owner gives an explicit yes for this measurement on this frame. Until that yes, nobody runs the script against the frame.
-2. The owner mounts the installer card's boot partition read-only, at a directory the owner chooses. This repository does not name the block device, and an agent does not mount the card or open the device.
+2. The owner mounts the installer card's FAT report partition (p4, PFREPORT) read-only, at a directory the owner chooses. This repository does not name the block device, and an agent does not mount the card or open the device.
 3. The owner runs, with that directory as the argument (the directory itself, not a symlink):
 
 ```text

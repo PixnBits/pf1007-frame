@@ -44,6 +44,7 @@ write_bins() {
         u-boot-sunxi-with-spl.bin fel-sdboot.sunxi; do
         printf 'bin-%s\n' "$_f" > "$_wb/$_f"
     done
+    printf 'bootcmd=run distro_bootcmd\n' > "$_wb/sd-uboot-initial-env"
 }
 
 write_uinitrd() {

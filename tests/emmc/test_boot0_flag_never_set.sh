@@ -3,6 +3,9 @@
 # setter, and production apply / step 7 never call that setter.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 fail() {
     printf '%s\n' "test_boot0_flag_never_set: $*" >&2
     exit 1
@@ -74,16 +77,18 @@ PY
 printf '%s\n' "ok static scan"
 
 T=$(mktemp -d /tmp/boot0-never.XXXXXX)
+pf_tmp_register "$T"
 cleanup() {
     rm -rf "$T"
 }
 trap cleanup EXIT
 export T
 export PF_P1="$T/p1"
+export PF_P4="$T/p4"
 export PF_LOG="$T/log"
 export PF_SCREEN="$T/screen"
 export PF_WORK_DIR="$T/work"
-mkdir -p "$PF_P1/install" "$PF_P1/firstboot" "$T/work" "$T/packed/installer/lib"
+mkdir -p "$PF_P1/install" "$PF_P1/firstboot" "$PF_P4" "$T/work" "$T/packed/installer/lib"
 : > "$PF_LOG"
 : > "$PF_SCREEN"
 export PF_INSTALLER_TEST=1
@@ -148,7 +153,7 @@ printf '%s\n' "ok production apply does not reach the setter"
 
 : > "$PF_LOG"
 : > "$T/setter.log"
-rm -f "$PF_P1/uboot.env"
+rm -f "$PF_P4/uboot.env"
 set +e
 (
     unset PF_INSTALLER_TEST || true
@@ -164,7 +169,7 @@ if [ -s "$T/setter.log" ]; then
     cat "$T/setter.log" >&2
     fail "production step reached the setter"
 fi
-if [ -e "$PF_P1/uboot.env" ]; then
+if [ -e "$PF_P4/uboot.env" ]; then
     fail "production step created an env file"
 fi
 if ! grep -q 'sd env unverified' "$PF_LOG" "$T/step.err" "$T/step.out"; then

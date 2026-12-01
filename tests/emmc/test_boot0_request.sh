@@ -54,12 +54,12 @@ run_step() {
 emmc_prepare
 emmc_source
 stage_boot0
-rm -f "$PF_P1/uboot.env"
+rm -f "$PF_P4/uboot.env"
 # Pure payload. render prints bytes and does not create the env file.
 if ! pf_emmc_boot0_env_render set - 65536 > "$T/render.env"; then
     emmc_fail "render returned nonzero"
 fi
-if [ -e "$PF_P1/uboot.env" ]; then
+if [ -e "$PF_P4/uboot.env" ]; then
     emmc_fail "render created an env file"
 fi
 python3 - "$T/render.env" << 'PY' || emmc_fail "render blob"
@@ -101,16 +101,19 @@ fi
 if [ -z "${PF_SD_ENV_VERIFIED:-}" ] || [ ! -f "$PF_SD_ENV_VERIFIED" ]; then
     emmc_fail "FIXTURE request requires the test verification record"
 fi
-rm -f "$PF_P1/uboot.env"
+rm -f "$PF_P4/uboot.env"
 if ! pf_emmc_boot0_request; then
     emmc_fail "FIXTURE request returned nonzero"
 fi
-if [ -L "$PF_P1/uboot.env" ] || [ ! -f "$PF_P1/uboot.env" ]; then
+if [ -L "$PF_P4/uboot.env" ] || [ ! -f "$PF_P4/uboot.env" ]; then
     emmc_fail "FIXTURE request did not write a regular SD env file"
 fi
-_flag=$(env_flag "$PF_P1/uboot.env") || emmc_fail "FIXTURE request wrote a bad env CRC"
+_flag=$(env_flag "$PF_P4/uboot.env") || emmc_fail "FIXTURE request wrote a bad env CRC"
 if [ "$_flag" != 1 ]; then
     emmc_fail "FIXTURE request flag value $_flag"
+fi
+if [ -e "$PF_P1/uboot.env" ]; then
+    emmc_fail "FIXTURE request wrote the env on p1"
 fi
 # Request must not touch the hardware boot0 node or the user image.
 if [ "$(emmc_sha_now)" != "$EMMC_SHA" ]; then
@@ -158,7 +161,7 @@ emmc_prepare
 emmc_source
 stage_boot0
 dd if=/dev/zero of="$PF_P1/install/boot0.sha256" bs=1 count=32 status=none
-rm -f "$PF_P1/uboot.env" "$PF_WORK/reboot"
+rm -f "$PF_P4/uboot.env" "$PF_WORK/reboot"
 _rc=$(run_step)
 if [ "$_rc" -eq 0 ]; then
     emmc_fail "wrong pin step returned 0"
@@ -166,7 +169,7 @@ fi
 if ! grep -q 'E-23' "$PF_LOG" "$T/step.err" "$T/step.out"; then
     emmc_fail "wrong pin missing E-23"
 fi
-if [ -f "$PF_P1/uboot.env" ]; then
+if [ -f "$PF_P4/uboot.env" ]; then
     emmc_fail "wrong pin wrote the SD env"
 fi
 if [ -f "$PF_WORK/reboot" ]; then
@@ -183,7 +186,7 @@ emmc_source
 stage_boot0
 unset PF_BROM_SD_FIRST
 rm -f "$T/p1/firstboot/brom-sd-first"
-rm -f "$PF_P1/uboot.env"
+rm -f "$PF_P4/uboot.env"
 _rc=$(run_step)
 if [ "$_rc" -eq 0 ]; then
     emmc_fail "missing proof step returned 0"
@@ -191,7 +194,7 @@ fi
 if ! grep -q 'E-23' "$PF_LOG" "$T/step.err" "$T/step.out"; then
     emmc_fail "missing proof missing E-23"
 fi
-if [ -f "$PF_P1/uboot.env" ]; then
+if [ -f "$PF_P4/uboot.env" ]; then
     emmc_fail "missing proof wrote the SD env"
 fi
 if [ -f "$T/boot0-sim.ran" ]; then
@@ -204,7 +207,7 @@ emmc_prepare
 emmc_source
 stage_boot0
 unset PF_EMMC_BOOT0_SIM
-rm -f "$PF_P1/uboot.env" "$PF_WORK/reboot"
+rm -f "$PF_P4/uboot.env" "$PF_WORK/reboot"
 : > "$PF_LOG"
 _rc=$(run_step)
 if [ "$_rc" -ne 75 ]; then
@@ -217,7 +220,7 @@ fi
 if [ ! -f "$T/p1/firstboot/install.boot0.req" ]; then
     emmc_fail "no-sim missing install.boot0.req"
 fi
-_flag=$(env_flag "$PF_P1/uboot.env") || emmc_fail "no-sim env CRC"
+_flag=$(env_flag "$PF_P4/uboot.env") || emmc_fail "no-sim env CRC"
 if [ "$_flag" != 1 ]; then
     emmc_fail "no-sim flag value $_flag"
 fi
@@ -229,7 +232,7 @@ dd if="$PF_P1/install/boot0.bin" of="$PF_BOOT0_NODE" conv=notrunc status=none
 if ! pf_emmc_boot0_clear_flag; then
     emmc_fail "sim one-shot clear_flag"
 fi
-_flag=$(env_flag "$PF_P1/uboot.env") || emmc_fail "cleared env CRC"
+_flag=$(env_flag "$PF_P4/uboot.env") || emmc_fail "cleared env CRC"
 if [ -n "$_flag" ] && [ "$_flag" != 0 ]; then
     emmc_fail "cleared flag value $_flag"
 fi
@@ -252,7 +255,7 @@ emmc_prepare
 emmc_source
 stage_boot0
 dd if="$PF_P1/install/boot0.bin" of="$PF_BOOT0_NODE" conv=notrunc status=none
-if ! pf_emmc_boot0_env_render set - 65536 > "$PF_P1/uboot.env"; then
+if ! pf_emmc_boot0_env_render set - 65536 > "$PF_P4/uboot.env"; then
     emmc_fail "flag-set payload"
 fi
 sha256sum "$PF_P1/install/boot0.bin" | awk '{ print $1 }' \
@@ -272,7 +275,7 @@ printf '%s\n' "ok flag still set is E-23"
 emmc_prepare
 emmc_source
 stage_boot0
-if ! pf_emmc_boot0_env_render clear - 65536 > "$PF_P1/uboot.env"; then
+if ! pf_emmc_boot0_env_render clear - 65536 > "$PF_P4/uboot.env"; then
     emmc_fail "readback payload"
 fi
 sha256sum "$PF_P1/install/boot0.bin" | awk '{ print $1 }' \
@@ -292,7 +295,7 @@ printf '%s\n' "ok readback mismatch is E-23"
 emmc_prepare
 emmc_source
 stage_boot0
-rm -f "$PF_P1/uboot.env"
+rm -f "$PF_P4/uboot.env"
 pf_die() {
     pf_log "FAIL $1 $2"
     exit 1
@@ -307,7 +310,7 @@ set -e
 if [ "$_prc" -eq 0 ]; then
     emmc_fail "production apply returned 0"
 fi
-if [ -f "$PF_P1/uboot.env" ]; then
+if [ -f "$PF_P4/uboot.env" ]; then
     emmc_fail "production apply wrote the SD env"
 fi
 if [ "$(emmc_sha_now)" != "$EMMC_SHA" ]; then
