@@ -212,6 +212,9 @@ exit 0
 EOF
 chmod 755 "$T/boot0-mark.sh"
 rm -f "$PF_EMMC_BOOT0_SIM_MARK" "$PF_P4/uboot.env"
+# Production ignores PF_BROM_SD_FIRST. The marker passes the proof so the
+# pin re-verify is the guard that must stop the step.
+printf 'sd-before-emmc\n' > "$PF_P1/firstboot/brom-sd-first"
 : > "$PF_LOG"
 _u9_bad=$bad
 _u9_rc=0
@@ -246,6 +249,10 @@ fi
 if grep -q 'sd env unverified' "$PF_LOG"; then
     note_fail "U9: pin re-verify did not stop the step"
 fi
+if grep -q 'boot0 proof' "$PF_LOG"; then
+    note_fail "U9: stopped at the proof, not the pin re-verify"
+fi
+rm -f "$PF_P1/firstboot/brom-sd-first"
 if [ "$bad" -eq "$_u9_bad" ]; then
     printf '%s\n' "ok U9"
 fi
