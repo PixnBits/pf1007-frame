@@ -1,5 +1,5 @@
 #!/bin/sh
-# Read-only look at a directory that stands in for an SD boot partition.
+# Read-only look at a directory that stands in for the FAT report partition (PFREPORT, p4).
 # Prints a text report. Does not create or replace files.
 # The owner runs this later, only after an explicit yes for that frame.
 # See docs/SD-ENV-MEASURE.md. Agents do not run it on a frame.

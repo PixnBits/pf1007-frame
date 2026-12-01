@@ -2,6 +2,9 @@
 # Fixture trees only. Does not measure /boot and does not open a device.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 MEASURE=$ROOT/tools/frame/measure-sd-env.sh
 fail() {
     printf '%s\n' "test_sd_env_measure: $*" >&2
@@ -37,6 +40,7 @@ PY
 printf '%s\n' "ok measure script has no write path"
 
 T=$(mktemp -d /tmp/sd-env-measure.XXXXXX)
+pf_tmp_register "$T"
 cleanup() {
     chmod -R u+w "$T" 2>/dev/null || true
     rm -rf "$T"

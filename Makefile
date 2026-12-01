@@ -263,6 +263,7 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/fw/test_firmware_modes.sh
 	./tests/fw/test_release_pipeline.sh
 	./tests/fw/test_mkfat16.sh
+	./tests/fw/test_sd_env_fat_image.sh
 	./tests/fw/test_streamstat.sh
 	./tests/fw/test_streamstat_progress.sh
 	./tests/check_sha256_asm_pin.sh
@@ -343,6 +344,7 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/emmc/test_sd_env_measure.sh
 	./tests/emmc/test_sd_env_arming.sh
 	./tests/emmc/test_sd_env_pack.sh
+	./tests/emmc/test_sd_env_fat_part.sh
 	./tests/installer/test_boot0_pin_ship.sh
 	./tests/installer/test_frame_no_env_seams.sh
 	./tests/installer/test_install_preflight.sh

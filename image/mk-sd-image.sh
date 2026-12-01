@@ -312,6 +312,10 @@ if [ ! -f "$PF_GEN_OUT/p1/boot.scr" ] || [ ! -f "$ROOT/out/image/u-boot-sunxi-wi
     echo "run make image-boot first" >&2
     exit 1
 fi
+if [ -L "$ROOT/out/image/sd-uboot-initial-env" ] || [ ! -f "$ROOT/out/image/sd-uboot-initial-env" ]; then
+    echo "run make image-uboot first (need out/image/sd-uboot-initial-env)" >&2
+    exit 1
+fi
 p2=$PF_GEN_OUT/sd-p2
 rm -rf "$p2"
 mkdir -p "$p2/config" "$p2/photos" "$p2/log"
@@ -325,10 +329,9 @@ if [ ! -x "$ROOT/out/host/mkfat16" ]; then
     cc -std=c11 -Wall -Wextra -Werror -O2 -o "$ROOT/out/host/mkfat16" \
         "$ROOT/tools/fw/mkfat16.c"
 fi
-"$ROOT/out/host/mkfat16" format "$PF_GEN_OUT/p4.fat" $((32 * 1048576))
-note=$PF_GEN_OUT/p4-note.txt
-printf 'PF1007 report will appear here after first boot.\n' > "$note"
-"$ROOT/out/host/mkfat16" put "$PF_GEN_OUT/p4.fat" "$note" README.TXT
+"$ROOT/image/pack-p4-fat.sh" "$ROOT/out/host/mkfat16" \
+    "$PF_GEN_OUT/p4.fat" "$PF_GEN_OUT" \
+    "$ROOT/out/image/sd-uboot-initial-env"
 image_docker sh image/mk-sd-image.sh --inner "$rel"
 echo "image-sd ok"
 if [ "$PF_DEV_CONSOLE" = 1 ]; then

@@ -106,8 +106,8 @@ once inside the dd helper, and not again in the same boot.
    before any one-shot request, marker, or reboot. There is no
    production writer for the one-shot flag. When a later measured record
    allows it, the request sets the one-shot variable pf_emmc_boot0 to
-   the value 1 in the SD FAT env file (`p1/uboot.env`, from the pinned
-   SD defconfig, not from a frame measurement), records
+   the value 1 in the SD FAT env file (`p4/uboot.env` on PFREPORT, from
+   `image/uboot/sd.config`, not from a frame measurement), records
    `install.boot0.req`, and reboots. On resume it checks the flag is
    cleared and reads hardware boot0 back. The BROM SD-first proof still
    gates the step; this tree has no production producer for that

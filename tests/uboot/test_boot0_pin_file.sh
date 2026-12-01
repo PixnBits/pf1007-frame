@@ -5,8 +5,12 @@
 set -eu
 export PYTHONDONTWRITEBYTECODE=1
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 CHECK=$ROOT/image/uboot/check-boot0-pin.sh
 T=$(mktemp -d "${TMPDIR:-/tmp}/boot0-pin-file.XXXXXX")
+pf_tmp_register "$T"
 cleanup() {
     rm -rf "$T"
 }

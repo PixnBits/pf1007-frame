@@ -3,6 +3,9 @@
 # does not ship it. It is added only after the owner measures a frame.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 # shellcheck disable=SC1091
 . "$ROOT/tests/fw/lib.sh"
 fail() {
@@ -20,6 +23,7 @@ fi
 printf '%s\n' "ok repo has no sd env record"
 
 T=$(mktemp -d /tmp/sd-env-pack.XXXXXX)
+pf_tmp_register "$T"
 cleanup() {
     rm -rf "$T"
 }

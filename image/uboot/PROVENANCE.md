@@ -29,6 +29,11 @@ before compile. The built-in `bootcmd` is the single line in
 After compile, `image/uboot/check-emmc-env.sh` checks `u-boot-initial-env`.
 The output is `out/image/u-boot-emmc.bin`.
 
+The SD build uses the same defconfig in `out/build/uboot`, then merges
+`image/uboot/sd.config` (`merge_config.sh -m`, then `olddefconfig`).
+That fragment sets `CONFIG_ENV_FAT_DEVICE_AND_PART=":4"`. It is not
+merged into `out/build/uboot-emmc`.
+
 The eMMC make uses a committed `SOURCE_DATE_EPOCH` from
 `image/uboot/emmc-epoch.txt` (1759708800, 2025-10-06T00:00:00Z, the
 v2025.10 release day) so `u-boot-emmc.bin` does not follow `PF_BUILD_SHA`.

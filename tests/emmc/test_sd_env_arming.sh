@@ -4,12 +4,16 @@
 # and the unarmed request must not create an env file.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 fail() {
     printf '%s\n' "test_sd_env_arming: $*" >&2
     exit 1
 }
 
 T=$(mktemp -d /tmp/sd-env-arming.XXXXXX)
+pf_tmp_register "$T"
 cleanup() {
     rm -rf "$T"
 }
@@ -18,8 +22,9 @@ export T
 export PF_LOG="$T/log"
 export PF_SCREEN="$T/screen"
 export PF_P1="$T/p1"
+export PF_P4="$T/p4"
 export PF_WORK_DIR="$T/work"
-mkdir -p "$PF_P1/install" "$PF_P1/firstboot" "$T/work" "$T/norec/installer/lib"
+mkdir -p "$PF_P1/install" "$PF_P1/firstboot" "$PF_P4" "$T/work" "$T/norec/installer/lib"
 : > "$PF_LOG"
 : > "$PF_SCREEN"
 export PF_INSTALLER_TEST=1
@@ -202,12 +207,12 @@ export PF_INSTALLER_TEST=1
 if pf_emmc_arming_allowed; then
     fail "refusing to call request while arming is true"
 fi
-rm -f "$PF_P1/uboot.env"
+rm -f "$PF_P4/uboot.env"
 unset PF_SD_ENV_FILE || true
 if pf_emmc_boot0_request; then
     fail "unarmed request returned 0"
 fi
-if [ -e "$PF_P1/uboot.env" ]; then
+if [ -e "$PF_P4/uboot.env" ]; then
     fail "unarmed request created an env file"
 fi
 printf '%s\n' "ok unarmed request does not create an env file"
@@ -257,7 +262,7 @@ export PF_EMMC_BOOT0=uboot
 export PF_BROM_SD_FIRST=1
 export PF_INSTALLER_TEST=1
 unset PF_SD_ENV_VERIFIED || true
-rm -f "$PF_P1/uboot.env"
+rm -f "$PF_P4/uboot.env"
 : > "$PF_LOG"
 pf_die() {
     pf_log "FAIL $1 $2"
@@ -272,7 +277,7 @@ set -e
 if [ "$_src" -eq 0 ]; then
     fail "step without a record returned 0"
 fi
-if [ -e "$PF_P1/uboot.env" ]; then
+if [ -e "$PF_P4/uboot.env" ]; then
     fail "step without a record created an env file"
 fi
 if ! grep -q 'sd env unverified' "$PF_LOG" "$T/step.err" "$T/step.out"; then

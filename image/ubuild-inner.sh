@@ -36,6 +36,26 @@ export KCFLAGS
 O=/src/out/build/uboot
 mkdir -p "$O" /src/out/image
 make -C "$src" O="$O" pf1007l_backup_defconfig
+# SD env location. This O dir only; the eMMC build below does not merge it.
+"$src/scripts/kconfig/merge_config.sh" -m -O "$O" \
+    "$O/.config" /src/image/uboot/sd.config
+make -C "$src" O="$O" olddefconfig
+for _sym in \
+    CONFIG_ENV_IS_IN_FAT=y \
+    'CONFIG_ENV_FAT_INTERFACE="mmc"' \
+    'CONFIG_ENV_FAT_DEVICE_AND_PART=":4"' \
+    'CONFIG_ENV_FAT_FILE="uboot.env"' \
+    CONFIG_ENV_SIZE=0x10000
+do
+    if ! grep -qx "$_sym" "$O/.config"; then
+        echo "sd uboot .config missing $_sym" >&2
+        exit 1
+    fi
+done
+if grep -qx 'CONFIG_ENV_FAT_DEVICE_AND_PART=":auto"' "$O/.config"; then
+    echo "sd uboot .config still has :auto" >&2
+    exit 1
+fi
 for _sym in CONFIG_CMD_HASH=y CONFIG_SHA256=y CONFIG_HASH_VERIFY=y CONFIG_CMD_MEMORY=y; do
     if ! grep -qx "$_sym" "$O/.config"; then
         echo "uboot .config missing $_sym" >&2
@@ -57,6 +77,19 @@ if 8192 + len(p) >= 1024 * 1024:
     sys.exit("u-boot-sunxi-with-spl.bin reaches the first partition")
 print("u-boot-sunxi-with-spl.bin bytes %d" % len(p))
 PY
+# Text form of the compiled-in SD default env. Packed into p4 as uboot.env
+# so a FAT load keeps bootcmd (run distro_bootcmd) and the distro helpers.
+# A valid empty env_t would clear those defaults on the first SD boot.
+make -C "$src" O="$O" u-boot-initial-env
+cp -f "$O/u-boot-initial-env" /src/out/image/sd-uboot-initial-env
+if ! grep -qx "bootcmd=run distro_bootcmd" /src/out/image/sd-uboot-initial-env; then
+    echo "sd u-boot-initial-env missing bootcmd=run distro_bootcmd" >&2
+    exit 1
+fi
+if grep -q "bootcmd=setenv devtype mmc" /src/out/image/sd-uboot-initial-env; then
+    echo "sd u-boot-initial-env looks like the eMMC bootcmd" >&2
+    exit 1
+fi
 
 # Second build: same patched tree, separate O dir, eMMC fragment.
 # Epoch is a committed integer so u-boot-emmc.bin does not follow PF_BUILD_SHA.

@@ -14,7 +14,7 @@ PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
 . "$PF_TMP_HELPER"
 SCRIPT=$ROOT/image/boot/boot-emmc.cmd
 SD=$ROOT/image/boot/boot.cmd
-WANT_SD=e541906c5a5593a753a3037fdc8164ed70e27f8a110f383ec4832905c83d39b0
+WANT_SD=191950dceb76b6ab59c2492ae452ee7e9fad0629440f61f3a75d5f071f009b82
 got_sd=$(sha256sum "$SD" | awk '{print $1}')
 
 BASE='loglevel=4 rdinit=/init clk_ignore_unused pd_ignore_unused regulator_ignore_unused panic=5 pf_bl0=1 pf_stay pf_standalone'

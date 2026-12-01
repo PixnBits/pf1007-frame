@@ -35,10 +35,11 @@ bad=0
 PF_LOG=$T/gate.log
 PF_SCREEN=$T/screen.txt
 PF_P1=$T/p1
-export PF_LOG PF_SCREEN PF_P1
+PF_P4=$T/p4
+export PF_LOG PF_SCREEN PF_P1 PF_P4
 : > "$PF_LOG"
 : > "$PF_SCREEN"
-mkdir -p "$PF_P1/install" "$PF_P1/firstboot"
+mkdir -p "$PF_P1/install" "$PF_P1/firstboot" "$PF_P4"
 
 note_fail() {
     printf '%s\n' "FAIL $*" >&2
@@ -210,7 +211,7 @@ printf 'WROTE\n' > "$PF_BOOT0_NODE"
 exit 0
 EOF
 chmod 755 "$T/boot0-mark.sh"
-rm -f "$PF_EMMC_BOOT0_SIM_MARK" "$PF_P1/uboot.env"
+rm -f "$PF_EMMC_BOOT0_SIM_MARK" "$PF_P4/uboot.env"
 : > "$PF_LOG"
 _u9_bad=$bad
 _u9_rc=0
@@ -230,7 +231,7 @@ fi
 if [ -f "$T/u9-reboot" ]; then
     note_fail "U9: reboot was invoked"
 fi
-if [ -f "$PF_P1/uboot.env" ]; then
+if [ -f "$PF_P4/uboot.env" ]; then
     note_fail "U9: SD env request was written"
 fi
 if ! cmp -s "$T/boot0-node" - << 'EOF'

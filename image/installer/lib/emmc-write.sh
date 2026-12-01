@@ -1004,7 +1004,7 @@ pf_emmc_arming_allowed() {
     # mutation-anchor: sd-env-arming-end
 }
 
-# SD FAT env file. Location unmeasured on a frame. Never a device node.
+# SD FAT env file on PFREPORT (p4). Unmeasured on a frame. Never a device node.
 pf_emmc_boot0_env_cfg() {
     _cfg=${PF_SD_FW_ENV_CONFIG:-}
     if [ -z "$_cfg" ]; then
@@ -1032,8 +1032,8 @@ pf_emmc_boot0_env_size() {
 pf_emmc_boot0_env_path() {
     _p=${PF_SD_ENV_FILE:-}
     if [ -z "$_p" ]; then
-        [ -n "${PF_P1:-}" ] || return 1
-        _p=$PF_P1/uboot.env
+        [ -n "${PF_P4:-}" ] || return 1
+        _p=$PF_P4/uboot.env
     fi
     case $_p in
         /*) ;;

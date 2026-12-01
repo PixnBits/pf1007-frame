@@ -3,6 +3,7 @@
 # installer-ro stays for the whole lifetime of firstboot/.present.
 # firmware.done does not select the DTB or the bootargs.
 # pf_emmc_boot0: one-shot hardware boot0 write. Linux never writes boot0.
+# FAT env is uboot.env on mmc :4 (partition 4, PFREPORT). saveenv writes it.
 # boot-emmc.cmd does not contain this mode.
 # Load, size, and the raw boot0.sha256 digest must succeed before mmc dev.
 # Each mmc step must succeed before the next one. A failed dev does not

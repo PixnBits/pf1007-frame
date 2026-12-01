@@ -18,6 +18,9 @@
 set -eu
 export PYTHONDONTWRITEBYTECODE=1
 ROOT=$(CDPATH='' cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 CACHE=${PF_SRC_CACHE:-$ROOT/out/src-cache}
 ARCHIVE=$CACHE/uboot
 WANT_SHA=930c0db37adedb1b7939f6c7099ab8b6209c165b426066cd11e81f830242aac0
@@ -57,6 +60,7 @@ if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
 fi
 
 T=$(mktemp -d "${TMPDIR:-/tmp}/emmc-env-sandbox.XXXXXX")
+pf_tmp_register "$T"
 cleanup() {
     rm -rf "$T"
 }

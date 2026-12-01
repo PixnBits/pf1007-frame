@@ -110,6 +110,7 @@ populate_once() {
         u-boot-sunxi-with-spl.bin fel-sdboot.sunxi; do
         printf 'bin-%s\n' "$_po_f" > "$_po_gen/$_po_f"
     done
+    printf 'bootcmd=run distro_bootcmd\n' > "$_po_gen/sd-uboot-initial-env"
     cp "$work/uinitrd.master" "$_po_gen/uInitrd"
     if ! run_as "$pipe/image/pack-boot.sh" >"$work/pack.out" 2>"$work/pack.err"; then
         echo "pack-boot failed under umask $_po_mask" >&2

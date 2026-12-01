@@ -211,12 +211,13 @@ U-Boot may write:
   is the same image as the user area at 8 KiB. `skip` does not write.
   There is no Linux boot0 write. Linux would request the one-shot by
   setting the variable pf_emmc_boot0 to the value 1 in the SD card's
-  FAT env file (`uboot.env` on SD p1, `env_t` CRC32 + `ENV_SIZE-4`,
-  sunxi `ENV_SIZE` 0x10000, not redundant). That store stays unreachable
-  until `pf_emmc_arming_allowed` is true. The file name and location
-  come from the pinned v2025.10 SD config (`ENV_IS_IN_FAT` default y,
+  FAT env file (`uboot.env` on PFREPORT, MBR p4, `env_t` CRC32 +
+  `ENV_SIZE-4`, sunxi `ENV_SIZE` 0x10000, not redundant). That store
+  stays unreachable until `pf_emmc_arming_allowed` is true. The file
+  name and location come from `image/uboot/sd.config` (`ENV_IS_IN_FAT`,
   `ENV_FAT_FILE=uboot.env`, `ENV_FAT_INTERFACE=mmc`,
-  `ENV_FAT_DEVICE_AND_PART=:auto`). They are unmeasured on a frame.
+  `ENV_FAT_DEVICE_AND_PART=:4`, which SD boot resolves to mmc 0:4).
+  They are unmeasured on a frame.
   This tree does not ship `sd-env.verified`, so arming is blocked.
 
 U-Boot must not write:
@@ -225,7 +226,9 @@ U-Boot must not write:
 - eFuses or SID
 - the user area outside `saveenv` (the install writes to the user area are
   Linux, in #64, not U-Boot)
-- the SD card, except the read of the one-shot script and `boot0.bin`
+- the SD card, except `saveenv` of `uboot.env` on the FAT report partition
+  (p4, PFREPORT). The one-shot only reads the script and `boot0.bin` from
+  the card.
 
 Linux must not write hardware boot0, boot1, RPMB, EXT_CSD, or eFuses.
 `tests/update/test_static_no_blockwrite.sh` already rejects block writes
@@ -519,8 +522,9 @@ open a real block device. `make test` must not be able to reach a write.
 - Production producer for the `brom-sd-first` proof marker. The boot0
   step stays blocked without it.
 - Frame measurement of the SD FAT env file name and location.
-  This tree implements `uboot.env` on SD p1 from the pinned SD
-  defconfig and does not claim that path was observed on a unit.
+  This tree implements `uboot.env` on SD p4 (PFREPORT) from
+  `image/uboot/sd.config` (`:4`) and does not claim that path was
+  observed on a unit.
   `tools/frame/measure-sd-env.sh` is read-only and runs only after the
   owner's explicit yes for that frame (`docs/SD-ENV-MEASURE.md`).
   Arming stays blocked until the owner commits
