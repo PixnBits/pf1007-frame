@@ -210,6 +210,44 @@ req_y CONFIG_CMD_HASH "image/ubuild-inner.sh:38; cmd/Kconfig:2683"
 req_y CONFIG_SHA256 "image/ubuild-inner.sh:38; lib/Kconfig:574"
 req_y CONFIG_HASH_VERIFY "image/ubuild-inner.sh:38; cmd/Kconfig:2706"
 
+# env/Kconfig:812 ENV_WRITEABLE_LIST; env/flags.c:553-563 H_EXTERNAL.
+# ENV_APPEND is selected by WRITEABLE_LIST (env/Kconfig:814).
+req_y CONFIG_ENV_WRITEABLE_LIST "env/Kconfig:812; stored env must not override bootcmd"
+req_y CONFIG_ENV_APPEND "env/Kconfig:804; selected by ENV_WRITEABLE_LIST"
+
+# cmd/Kconfig:1842 CMD_NET, 1850 CMD_BOOTP, 2039 CMD_NFS, 2112 CMD_DHCP,
+# 2160 CMD_TFTPBOOT, 2216 CMD_PXE. boot-emmc.cmd does not use them.
+req_not_set CONFIG_CMD_NET "cmd/Kconfig:1842; eMMC boot has no network fallback"
+req_not_set CONFIG_CMD_PXE "cmd/Kconfig:2216; include/configs/sunxi-common.h:199"
+req_not_set CONFIG_CMD_BOOTP "cmd/Kconfig:1850"
+req_not_set CONFIG_CMD_TFTPBOOT "cmd/Kconfig:2160"
+req_not_set CONFIG_CMD_DHCP "cmd/Kconfig:2112; include/configs/sunxi-common.h:205"
+req_not_set CONFIG_CMD_NFS "cmd/Kconfig:2039"
+
+# Static writeable list. CFG_ENV_FLAGS_LIST_STATIC is a C define, not a
+# Kconfig symbol. image/uboot/emmc-env-flags.h is -include'd for eMMC only.
+_flags=$_here/emmc-env-flags.h
+if [ -L "$_flags" ] || [ ! -f "$_flags" ]; then
+    note "image/uboot/emmc-env-flags.h missing"
+else
+    if ! grep -q 'CFG_ENV_FLAGS_LIST_STATIC' "$_flags"; then
+        note "emmc-env-flags.h must define CFG_ENV_FLAGS_LIST_STATIC"
+    fi
+    if ! grep -q 'boot_slot:sw' "$_flags" \
+        || ! grep -q 'bootcount:sw' "$_flags" \
+        || ! grep -q 'upgrade_available:sw' "$_flags" \
+        || ! grep -q 'rollback:sw' "$_flags"; then
+        note "emmc-env-flags.h must list boot_slot, bootcount, upgrade_available, rollback as :sw"
+    fi
+    if grep -E -q '(^|[,\" ])bootcmd:' "$_flags" \
+        || grep -E -q '(^|[,\" ])preboot:' "$_flags" \
+        || grep -E -q '(^|[,\" ])bootlimit:' "$_flags" \
+        || grep -E -q '(^|[,\" ])altbootcmd:' "$_flags" \
+        || grep -E -q '(^|[,\" ])pf_try:' "$_flags"; then
+        note "emmc-env-flags.h must not list bootcmd, preboot, bootlimit, altbootcmd, or pf_try"
+    fi
+fi
+
 # User-area U-Boot proper is at 40 KiB = sector 0x50 (docs/EMMC-INSTALL.md:51-52).
 # common/spl/Kconfig:584 SECTOR default 0x40 if ARCH_SUNXI.
 # common/spl/Kconfig:601 DATA_PART_OFFSET default 0x10 if ARCH_SUNXI.

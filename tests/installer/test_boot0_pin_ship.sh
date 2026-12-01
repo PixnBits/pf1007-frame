@@ -84,4 +84,64 @@ then
 fi
 printf '%s\n' "ok gen.sh ships a matching pin"
 
+# Flag=1 derives the packed pin from the committed file, not from a self-hash.
+# A fixture that is not the committed pin must fail and must not write a pin.
+mkdir -p "$T/flag1"
+stub_list_sources "$ROOT" "$T/flag1"
+printf 'u-boot-emmc-fixture\n' > "$T/flag1/u-boot-emmc.bin"
+rm -f "$T/flag1/boot0.sha256"
+set +e
+env -u PF_FIRMWARE_DIR PF_NO_FIRMWARE=1 PF_DEV_CONSOLE=0 \
+    PF_GEN_OUT="$T/flag1" \
+    PF_REQUIRE_REAL_UBOOT_EMMC=1 \
+    "$ROOT/image/initramfs/gen.sh" >"$T/flag1.out" 2>"$T/flag1.err"
+_rc=$?
+set -e
+if [ "$_rc" -eq 0 ]; then
+    fail "flag=1 accepted a fixture that is not the committed pin"
+fi
+if [ -f "$T/flag1/boot0.sha256" ]; then
+    fail "flag=1 wrote a pin for a fixture mismatch"
+fi
+printf '%s\n' "ok flag=1 refuses a fixture that is not the committed pin"
+
+# Packed pin is the committed file decoded to 32 raw bytes. Needs a binary
+# that matches the pin (the real eMMC U-Boot from image-uboot).
+if [ -f "$ROOT/image/uboot/boot0.sha256" ] \
+    && [ -f "$ROOT/out/image/u-boot-emmc.bin" ]
+then
+    mkdir -p "$T/committed"
+    stub_list_sources "$ROOT" "$T/committed"
+    cp "$ROOT/out/image/u-boot-emmc.bin" "$T/committed/u-boot-emmc.bin"
+    rm -f "$T/committed/boot0.sha256"
+    env -u PF_FIRMWARE_DIR PF_NO_FIRMWARE=1 PF_DEV_CONSOLE=0 \
+        PF_GEN_OUT="$T/committed" \
+        PF_REQUIRE_REAL_UBOOT_EMMC=1 \
+        "$ROOT/image/initramfs/gen.sh" >"$T/committed.out" 2>"$T/committed.err" \
+        || {
+            cat "$T/committed.err" >&2
+            fail "flag=1 failed with the real eMMC binary"
+        }
+    python3 - "$ROOT/image/uboot/boot0.sha256" "$T/committed/boot0.sha256" \
+        << 'PY' || fail "packed pin was not decoded from the committed file"
+import sys
+hex_s = open(sys.argv[1], "rb").read()
+if not hex_s.endswith(b"\n") or hex_s.count(b"\n") != 1:
+    sys.exit(1)
+raw = open(sys.argv[2], "rb").read()
+if bytes.fromhex(hex_s[:-1].decode("ascii")) != raw or len(raw) != 32:
+    sys.exit(1)
+PY
+    printf '%s\n' "ok flag=1 packed pin is the committed file"
+else
+    printf '%s\n' "ok flag=1 packed pin check deferred (no real binary yet)"
+fi
+
+if grep -n 'image_ship_committed_boot0_pin' -A20 "$ROOT/image/initramfs/gen.sh" \
+    | grep -q 'pin-boot0.sh'
+then
+    fail "committed pin path still calls pin-boot0.sh"
+fi
+printf '%s\n' "ok committed pin path does not self-hash"
+
 echo "test_boot0_pin_ship ok"

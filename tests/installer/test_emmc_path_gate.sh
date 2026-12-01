@@ -181,7 +181,10 @@ printf 'shm-orig\n' > "$SHM"
 dd_unchanged "U8 /dev/shm" "$SHM"
 rm -f "$SHM"
 
-# U9. Boot0 step with test mode off must not run the sim and must not write.
+# U9. Boot0 step with test mode off must stop at the pin re-verify.
+# It must not run the sim and must not write. A later E-23 from the
+# unverified SD env is a different guard. Reaching it means the pin
+# re-verify was skipped. The one-shot request must not run.
 printf 'boot0-bytes\n' > "$PF_P1/install/boot0.bin"
 printf 'ORIG\n' > "$T/boot0-node"
 export PF_BOOT0_NODE=$T/boot0-node
@@ -189,6 +192,13 @@ export PF_EMMC_BOOT0=uboot
 export PF_BROM_SD_FIRST=1
 export PF_EMMC_BOOT0_SIM=$T/boot0-mark.sh
 export PF_EMMC_BOOT0_SIM_MARK=$T/boot0-mark.ran
+mkdir -p "$T/bin"
+cat > "$T/bin/reboot" << 'EOF'
+#!/bin/sh
+printf 'U9 reboot invoked\n' > "${PF_U9_REBOOT_MARK:-/tmp/u9-reboot}"
+exit 99
+EOF
+chmod 755 "$T/bin/reboot"
 cat > "$T/boot0-mark.sh" << 'EOF'
 #!/bin/sh
 printf 'ran\n' > "$PF_EMMC_BOOT0_SIM_MARK"
@@ -196,12 +206,15 @@ printf 'WROTE\n' > "$PF_BOOT0_NODE"
 exit 0
 EOF
 chmod 755 "$T/boot0-mark.sh"
-rm -f "$PF_EMMC_BOOT0_SIM_MARK"
+rm -f "$PF_EMMC_BOOT0_SIM_MARK" "$PF_P1/uboot.env"
 : > "$PF_LOG"
 _u9_bad=$bad
 _u9_rc=0
+PF_U9_REBOOT_MARK=$T/u9-reboot
+export PF_U9_REBOOT_MARK
 (
     unset PF_INSTALLER_TEST || true
+    PATH="$T/bin:$PATH"
     pf_emmc_step_boot0
 ) || _u9_rc=$?
 if [ "$_u9_rc" -eq 0 ]; then
@@ -209,6 +222,12 @@ if [ "$_u9_rc" -eq 0 ]; then
 fi
 if [ -f "$PF_EMMC_BOOT0_SIM_MARK" ]; then
     note_fail "U9: boot0 sim ran"
+fi
+if [ -f "$T/u9-reboot" ]; then
+    note_fail "U9: reboot was invoked"
+fi
+if [ -f "$PF_P1/uboot.env" ]; then
+    note_fail "U9: SD env request was written"
 fi
 if ! cmp -s "$T/boot0-node" - << 'EOF'
 ORIG
@@ -218,6 +237,9 @@ then
 fi
 if ! grep -q 'FAIL E-23' "$PF_LOG"; then
     note_fail "U9: log missing FAIL E-23"
+fi
+if grep -q 'sd env unverified' "$PF_LOG"; then
+    note_fail "U9: pin re-verify did not stop the step"
 fi
 if [ "$bad" -eq "$_u9_bad" ]; then
     printf '%s\n' "ok U9"

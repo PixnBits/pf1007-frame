@@ -24,7 +24,7 @@ note() {
 }
 
 # Same banned tokens as check-emmc-config.sh. Applied only to the bootcmd
-# value. boot_targets in the sunxi header may still name fel/pxe/dhcp.
+# value. leftover boot_targets is checked exactly below.
 forbid_boot() {
     _val=$1
     for _bad in distro_bootcmd boot_targets "mmc 0" mmc0 sd usb pxe dhcp tftp fel bootcmd_; do
@@ -34,6 +34,11 @@ forbid_boot() {
     done
 }
 
+# sunxi-common.h BOOT_TARGET_DEVICES: FEL always, MMC_AUTO when SLOT_EXTRA,
+# PXE/DHCP only when those commands are on. With CMD_PXE/CMD_DHCP off the
+# compiled string is "fel mmc_auto " (trailing space from BOOTENV_DEV_NAME).
+BOOT_TARGETS_WANT='fel mmc_auto '
+
 _here=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 _boot_want=$(cat "$_here/emmc-bootcmd.txt")
 if [ -z "$_boot_want" ]; then
@@ -42,6 +47,8 @@ fi
 
 boot_n=0
 boot_val=
+targets_n=0
+targets_val=
 while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in
         bootcmd=*)
@@ -50,6 +57,10 @@ while IFS= read -r line || [ -n "$line" ]; do
             ;;
         preboot=*)
             note "preboot is set (${line})"
+            ;;
+        boot_targets=*)
+            targets_n=$((targets_n + 1))
+            targets_val=${line#boot_targets=}
             ;;
     esac
 done < "$env"
@@ -65,6 +76,22 @@ else
     # Also when the value matches. A poisoned emmc-bootcmd.txt must fail.
     forbid_boot "$boot_val"
 fi
+
+if [ "$targets_n" -eq 0 ]; then
+    note "boot_targets line missing"
+elif [ "$targets_n" -ne 1 ]; then
+    note "duplicate boot_targets line (${targets_n})"
+elif [ "$targets_val" != "$BOOT_TARGETS_WANT" ]; then
+    note "boot_targets must be exactly '${BOOT_TARGETS_WANT}'; got ${targets_val}"
+fi
+# Word check even when the exact string matches, so a drifted want fails.
+for _bad in pxe dhcp tftp usb sd; do
+    for _word in $targets_val; do
+        if [ "$_word" = "$_bad" ]; then
+            note "boot_targets contains forbidden '${_bad}'"
+        fi
+    done
+done
 
 if [ "$fail" -ne 0 ]; then
     exit 1

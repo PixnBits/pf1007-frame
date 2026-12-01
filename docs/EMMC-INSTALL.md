@@ -53,15 +53,18 @@ at 40 KiB). The environment is two copies, at `0xF0000` and `0xF8000`, each
 `0x8000`, in the user area. The rest of the 16 MiB head is zeros. The
 built-in default `bootcmd` loads only the eMMC p1 script
 (`image/uboot/emmc-bootcmd.txt`). A `bootcmd` stored in this environment
-is not ignored by U-Boot itself. #64 tests that.
+is rejected on import (`CONFIG_ENV_WRITEABLE_LIST`). That is proven by
+reading the pinned U-Boot source. It is not proven on a frame.
 
 ## boot0 option A
 
 `PF_EMMC_BOOT0` defaults to `uboot` and is written to BUILDINFO. The same
 image is placed in the user area at 8 KiB by Linux, last among the
-user-area writes, and at offset 0 of hardware boot0 with zeros after it.
-Hardware boot0 is written only by a one-shot step in `image/boot/boot.cmd`.
-Linux does not write `mmcblk*boot0`, boot1, RPMB, `force_ro`, or EXT_CSD.
+user-area writes, and at offset 0 of hardware boot0 by the SD one-shot
+(`mmc write` of `filesize/512` blocks; the rest of the node is left as
+it was). Hardware boot0 is written only by that step in
+`image/boot/boot.cmd`. Linux does not write `mmcblk*boot0`, boot1, RPMB,
+`force_ro`, or EXT_CSD.
 There is no `linux` value. `skip` does nothing and is for development and
 tests. Missing the BROM SD-before-eMMC proof means no boot0 write.
 
@@ -95,9 +98,25 @@ once inside the dd helper, and not again in the same boot.
 5. Write the first 16 MiB last (MBR, U-Boot at 8 KiB, environment).
 6. Read back and compare the sha256 of every written region. A mismatch
    is E-22. Stop. No later step.
-7. Boot0 step. `uboot` asks the one-shot to run when the proof is present,
-   then Linux reads boot0 back. `skip` does nothing to boot0. Failure is
-   E-23. Linux does not write boot0 to finish the step.
+7. Boot0 step. `uboot` is option A: Linux re-verifies the staged image
+   against both pins. The SD env location is unmeasured. Arming stays
+   blocked until the owner commits `image/installer/lib/sd-env.verified`
+   after a frame measurement (`docs/SD-ENV-MEASURE.md`). Until that
+   record is present, step 7 fails closed with E-23 `sd env unverified`
+   before any one-shot request, marker, or reboot. There is no
+   production writer for the one-shot flag. When a later measured record
+   allows it, the request sets the one-shot variable pf_emmc_boot0 to
+   the value 1 in the SD FAT env file (`p1/uboot.env`, from the pinned
+   SD defconfig, not from a frame measurement), records
+   `install.boot0.req`, and reboots. On resume it checks the flag is
+   cleared and reads hardware boot0 back. The BROM SD-first proof still
+   gates the step; this tree has no production producer for that
+   marker. `skip` does nothing to boot0. Failure is E-23. Linux does
+   not write boot0 to finish the step. The user-area write path is
+   unchanged and still refuses every path in production.
+   `pf_emmc_arming_allowed` is the predicate a future allow must call.
+   Steps 1-6 stay blocked in production, so step 7 is not reachable
+   through apply without those gates.
 8. `install.done`, then the remove-the-card screen.
 
 On a later boot with `install.done`, the SD card is the recovery card.
@@ -118,8 +137,14 @@ Whether this unit's BROM boots hardware boot0 before the user area at
 8 KiB, and whether one write retry is enough after real SDR errors, are
 still open. The eMMC U-Boot has no SD or network fallback. Recovery is
 the SD card winning in the BROM, the same order as before. The built-in
-`bootcmd` is the line in `image/uboot/emmc-bootcmd.txt`. A `bootcmd`
-stored in the MMC environment is not ignored by U-Boot; #64 tests that.
+`bootcmd` is the line in `image/uboot/emmc-bootcmd.txt`. A stored
+`bootcmd` is rejected on import (`CONFIG_ENV_WRITEABLE_LIST`, source
+reading). Frame test of that import is still open. The SD FAT env file
+used to request the one-shot is unmeasured on a frame. Arming stays
+blocked until the owner commits the verification record from
+`docs/SD-ENV-MEASURE.md`. There is no production producer for the
+`brom-sd-first` proof marker, and no production writer for the one-shot
+flag. Frame test of option A is still open.
 `CONFIG_ENV_MMC_DEVICE_INDEX` is 1 (eMMC = U-Boot mmc 1 = Linux mmcblk2).
 The eMMC SPL must end at or before `0x5e00`, the same SRAM limit as the
 SD build, and the eGON length must stay at or before `0x8000` so SPL ends

@@ -138,7 +138,7 @@ else
     : > "$dir/dev-before"
 fi
 stub_list_sources "$ROOT" "$dir/genout"
-# image-gen passes PF_REQUIRE_REAL_UBOOT_EMMC=1. The text fixture is not an eMMC U-Boot.
+# Synthetic eMMC U-Boot: valid SPL header and checksum, not a real build.
 python3 - "$dir/genout/u-boot-emmc.bin" << 'PY'
 import struct, sys
 STAMP = 0x5F0A6C39
@@ -157,7 +157,12 @@ for off in range(0, length, 4):
 struct.pack_into("<I", p, 0xC, total)
 open(sys.argv[1], "wb").write(p)
 PY
-make -C "$ROOT" image-gen PF_DEV_CONSOLE=1 PF_NO_FIRMWARE=1 PF_GEN_OUT="$dir/genout"
+# Run gen.sh directly with the env the make rule passes (the checks above
+# cover the make wiring). The make rule also requires the committed boot0 pin,
+# which a synthetic fixture can never match; the fixture is hashed instead.
+PF_DEV_CONSOLE=1 PF_DEV_CONSOLE_CONFIRM=1 PF_GEN_OUT="$dir/genout" \
+    PF_FIRMWARE_DIR='' PF_FIRMWARE_CONFIRM='' PF_EMMC_TARGET=install \
+    PF_EMMC_BOOT0=uboot "$ROOT/image/initramfs/gen.sh"
 if ! grep -q getty "$dir/genout/initramfs/init"; then
     echo "image-gen did not write a getty init under PF_GEN_OUT" >&2
     exit 1

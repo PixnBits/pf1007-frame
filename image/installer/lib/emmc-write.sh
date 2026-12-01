@@ -1,6 +1,9 @@
 # shellcheck shell=sh
 # File-backed eMMC user-area install. A block device, /dev path, /proc
-# path, /sys path, or mmcblk name is refused. Hardware boot0 is not written here.
+# path, /sys path, or mmcblk name is refused. Hardware boot0 is not written
+# here. Option A can request the SD U-Boot one-shot via a regular FAT env
+# file. That store stays unreachable until pf_emmc_arming_allowed is true.
+# This tree does not ship the SD env verification record, so it stays false.
 
 PF_EMMC_HEAD_SECTORS=32768
 PF_EMMC_P1_SECTORS=524288
@@ -71,6 +74,11 @@ pf_emmc_path_nosym() {
     return 0
 }
 
+# mutation-anchor: sd-env-user-comment
+# Production refuses every path. There is no production allow branch.
+# A future production allow must call pf_emmc_arming_allowed and must
+# fail closed when that function returns false.
+# mutation-anchor: sd-env-user-comment-end
 pf_emmc_user_path() {
     # mutation-anchor: emmc-path-u1
     if ! pf_is_test; then
@@ -872,7 +880,325 @@ pf_emmc_proof() {
     [ "$_txt" = "sd-before-emmc" ]
 }
 
+# SD env location record. Production reads $PF_LIB/sd-env.verified, or the
+# parent of $PF_LIB when that path ends in /installer/lib (the packed pin
+# uses the same parent). PF_SD_ENV_VERIFIED is a fixture path and is
+# ignored unless pf_is_test. There is no record in this tree.
+pf_emmc_sd_env_record_path() {
+    # mutation-anchor: sd-env-override
+    if pf_is_test && [ -n "${PF_SD_ENV_VERIFIED:-}" ]; then
+        printf '%s\n' "$PF_SD_ENV_VERIFIED"
+        return 0
+    fi
+    # mutation-anchor: sd-env-override-end
+    if [ -z "${PF_LIB:-}" ]; then
+        return 1
+    fi
+    case $PF_LIB in
+        */installer/lib)
+            printf '%s\n' "${PF_LIB%/installer/lib}/sd-env.verified"
+            ;;
+        *)
+            printf '%s\n' "$PF_LIB/sd-env.verified"
+            ;;
+    esac
+}
+
+# True only when the record is a regular file in the exact four-line form
+# and its name and decimal size match the SD env config the request uses.
+pf_emmc_sd_env_verified() {
+    _rec=$(pf_emmc_sd_env_record_path) || return 1
+    # mutation-anchor: sd-env-symlink
+    if [ -L "$_rec" ]; then
+        return 1
+    fi
+    # mutation-anchor: sd-env-symlink-end
+    # mutation-anchor: sd-env-file
+    if [ ! -f "$_rec" ]; then
+        return 1
+    fi
+    # mutation-anchor: sd-env-file-end
+    # mutation-anchor: sd-env-empty
+    if [ ! -s "$_rec" ]; then
+        return 1
+    fi
+    # mutation-anchor: sd-env-empty-end
+    _cfg=$(pf_emmc_boot0_env_cfg) || return 1
+    if [ -L "$_cfg" ] || [ ! -f "$_cfg" ]; then
+        return 1
+    fi
+    _parsed=$(python3 - "$_rec" "$_cfg" << 'PY'
+import sys
+rec_path, cfg_path = sys.argv[1], sys.argv[2]
+
+def config_expect(path):
+    for line in open(path):
+        s = line.split("#", 1)[0].strip()
+        if not s:
+            continue
+        parts = s.split()
+        if len(parts) < 3:
+            sys.exit(1)
+        return parts[0], str(int(parts[2], 0))
+    sys.exit(1)
+
+cfg_name, cfg_size = config_expect(cfg_path)
+raw = open(rec_path).read()
+if "\x00" in raw:
+    sys.exit(1)
+text = raw
+if text.endswith("\n"):
+    text = text[:-1]
+if text == "" or text.endswith("\n") or "\n\n" in text:
+    sys.exit(1)
+keys = []
+vals = {}
+for line in text.split("\n"):
+    if (not line) or (" " in line) or ("\t" in line) or ("=" not in line):
+        sys.exit(1)
+    k, v = line.split("=", 1)
+    if (not k) or (not v) or (k in vals):
+        sys.exit(1)
+    keys.append(k)
+    vals[k] = v
+# mutation-anchor: sd-env-extra
+if keys != ["name", "size", "crc", "measured_by"]:
+    sys.exit(1)
+# mutation-anchor: sd-env-extra-end
+# mutation-anchor: sd-env-crc
+if vals.get("crc") != "ok":
+    sys.exit(1)
+# mutation-anchor: sd-env-crc-end
+# mutation-anchor: sd-env-measured
+if vals.get("measured_by") != "owner":
+    sys.exit(1)
+# mutation-anchor: sd-env-measured-end
+if not vals.get("size", "").isdigit():
+    sys.exit(1)
+sys.stdout.write("%s %s %s %s\n" % (vals["name"], vals["size"], cfg_name, cfg_size))
+PY
+    ) || return 1
+    _rec_name=${_parsed%% *}
+    _parsed_rest=${_parsed#* }
+    _rec_size=${_parsed_rest%% *}
+    _parsed_rest=${_parsed_rest#* }
+    _cfg_name=${_parsed_rest%% *}
+    _cfg_size=${_parsed_rest#* }
+    # mutation-anchor: sd-env-name
+    [ "$_rec_name" = "$_cfg_name" ] || return 1
+    # mutation-anchor: sd-env-name-end
+    # mutation-anchor: sd-env-size
+    [ "$_rec_size" = "$_cfg_size" ] || return 1
+    # mutation-anchor: sd-env-size-end
+    return 0
+}
+
+# The only predicate a future user-area arming change may call.
+# False until the SD env location record verifies. False in this tree.
+pf_emmc_arming_allowed() {
+    # mutation-anchor: sd-env-arming
+    if pf_emmc_sd_env_verified; then
+        return 0
+    fi
+    return 1
+    # mutation-anchor: sd-env-arming-end
+}
+
+# SD FAT env file. Location unmeasured on a frame. Never a device node.
+pf_emmc_boot0_env_cfg() {
+    _cfg=${PF_SD_FW_ENV_CONFIG:-}
+    if [ -z "$_cfg" ]; then
+        if [ -n "${PF_LIB:-}" ] && [ -f "$PF_LIB/sd-fw_env.config" ]; then
+            _cfg=$PF_LIB/sd-fw_env.config
+        else
+            _cfg=$ROOT/image/installer/lib/sd-fw_env.config
+        fi
+    fi
+    printf '%s\n' "$_cfg"
+}
+
+pf_emmc_boot0_env_size() {
+    _cfg=$(pf_emmc_boot0_env_cfg)
+    if [ -L "$_cfg" ] || [ ! -f "$_cfg" ]; then
+        return 1
+    fi
+    _line=$(grep -v '^[[:space:]]*#' "$_cfg" | grep -v '^[[:space:]]*$' | head -n 1) || return 1
+    # name offset size
+    set -- $_line
+    [ $# -ge 3 ] || return 1
+    printf '%s\n' "$3"
+}
+
+pf_emmc_boot0_env_path() {
+    _p=${PF_SD_ENV_FILE:-}
+    if [ -z "$_p" ]; then
+        [ -n "${PF_P1:-}" ] || return 1
+        _p=$PF_P1/uboot.env
+    fi
+    case $_p in
+        /*) ;;
+        *) return 1 ;;
+    esac
+    # mutation-anchor: boot0-env-node
+    case $_p in
+        *mmcblk*|/dev|/dev/*|/proc|/proc/*|/sys|/sys/*)
+            return 1
+            ;;
+    esac
+    # mutation-anchor: boot0-env-node-end
+    if [ -L "$_p" ] || [ -b "$_p" ]; then
+        return 1
+    fi
+    if [ -e "$_p" ] && [ ! -f "$_p" ]; then
+        return 1
+    fi
+    printf '%s\n' "$_p"
+}
+
+# mode render prints the env blob and does not create the env file.
+# mode store is the only writer. op set is the only place the one-shot
+# flag is assigned, and store of that op requires pf_emmc_arming_allowed.
+# op clear deletes the name. op check is 0 when the name is absent or 0.
+pf_emmc_boot0_env_py() {
+    python3 - "$1" "$2" "$3" "$4" << 'PY'
+import os, sys, zlib
+mode, op, path, size_s = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+size = int(size_s, 0)
+if size < 16 or size > 0x100000:
+    sys.exit(1)
+body_len = size - 4
+def load_pairs(require_crc):
+    out = {}
+    if (not path) or path == "-" or (not os.path.isfile(path)) or os.path.getsize(path) != size:
+        if require_crc:
+            sys.exit(1)
+        return out
+    if os.path.islink(path):
+        sys.exit(1)
+    blob = open(path, "rb").read()
+    crc = int.from_bytes(blob[:4], "little")
+    data = blob[4:]
+    if (zlib.crc32(data) & 0xFFFFFFFF) != crc:
+        if require_crc:
+            sys.exit(1)
+        return out
+    for item in data.split(b"\0"):
+        if not item or b"=" not in item:
+            continue
+        k, v = item.split(b"=", 1)
+        if k:
+            out[k.decode("ascii", "replace")] = v.decode("ascii", "replace")
+    return out
+if op == "check":
+    val = load_pairs(True).get("pf_emmc_boot0", "")
+    sys.exit(0 if val in ("", "0") else 1)
+if path and path != "-" and (os.path.islink(path) or (os.path.exists(path) and not os.path.isfile(path))):
+    sys.exit(1)
+pairs = load_pairs(False)
+if op == "set":
+    pairs["pf_emmc_boot0"] = "1"
+elif op == "clear":
+    pairs.pop("pf_emmc_boot0", None)
+else:
+    sys.exit(1)
+raw = b"\0".join(("%s=%s" % (k, pairs[k])).encode() for k in sorted(pairs)) + b"\0"
+if len(raw) > body_len:
+    sys.exit(1)
+body = bytearray(body_len)
+body[:len(raw)] = raw
+crc = zlib.crc32(body) & 0xFFFFFFFF
+blob = crc.to_bytes(4, "little") + bytes(body)
+if mode == "render":
+    sys.stdout.buffer.write(blob)
+    sys.exit(0)
+if mode != "store":
+    sys.exit(1)
+if (not path) or path == "-" or os.path.islink(path):
+    sys.exit(1)
+d = os.path.dirname(path) or "."
+os.makedirs(d, exist_ok=True)
+tmp = path + ".tmp"
+fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
+try:
+    os.write(fd, blob)
+    os.fsync(fd)
+finally:
+    os.close(fd)
+os.replace(tmp, path)
+PY
+}
+
+# Print the env blob for op. Does not create or replace the env file.
+pf_emmc_boot0_env_render() {
+    pf_emmc_boot0_env_py render "$1" "$2" "$3"
+}
+
+pf_emmc_boot0_env_op() {
+    _op=$1
+    _path=$(pf_emmc_boot0_env_path) || return 1
+    _sz=$(pf_emmc_boot0_env_size) || return 1
+    if [ "$_op" = set ]; then
+        # mutation-anchor: boot0-set-armed
+        if ! pf_emmc_arming_allowed; then
+            return 1
+        fi
+        # mutation-anchor: boot0-set-armed-end
+        pf_emmc_boot0_env_py store set "$_path" "$_sz"
+        return $?
+    fi
+    if [ "$_op" = clear ]; then
+        pf_emmc_boot0_env_py store clear "$_path" "$_sz"
+        return $?
+    fi
+    if [ "$_op" = check ]; then
+        pf_emmc_boot0_env_py render check "$_path" "$_sz"
+        return $?
+    fi
+    return 1
+}
+
+# mutation-anchor: boot0-request
+pf_emmc_boot0_request() {
+    # mutation-anchor: boot0-flag-literal
+    :
+    # mutation-anchor: boot0-flag-literal-end
+    pf_emmc_boot0_env_op set
+}
+# mutation-anchor: boot0-request-end
+
+pf_emmc_boot0_clear_flag() {
+    pf_emmc_boot0_env_op clear
+}
+
+pf_emmc_boot0_flag_cleared() {
+    pf_emmc_boot0_env_op check
+}
+
+# Compare only the pinned image length. The SD one-shot mmc-writes
+# filesize/512 blocks (image/boot/boot.cmd) and does not zero the rest
+# of the hardware boot0 node. Read-only. PF_BOOT0_DEV is the production
+# node; tests set it equal to PF_BOOT0_NODE.
+pf_emmc_boot0_readback() {
+    _node=${PF_BOOT0_DEV:-${PF_BOOT0_NODE:-}}
+    [ -n "$_node" ] || return 1
+    python3 - "$PF_P1/install/boot0.bin" "$_node" << 'PY'
+import os, sys
+img_path, node_path = sys.argv[1], sys.argv[2]
+if os.path.islink(img_path) or not os.path.isfile(img_path):
+    sys.exit(1)
+img = open(img_path, "rb").read()
+if not img:
+    sys.exit(1)
+with open(node_path, "rb") as fh:
+    got = fh.read(len(img))
+sys.exit(0 if got == img else 1)
+PY
+}
+
 pf_emmc_step_boot0() {
+    # mutation-anchor: boot0-setter-early
+    :
+    # mutation-anchor: boot0-setter-early-end
     if pf_emmc_step_complete 7; then
         return 0
     fi
@@ -889,38 +1215,75 @@ pf_emmc_step_boot0() {
     if ! pf_emmc_proof; then
         pf_emmc_fail E-23 "boot0 proof"
     fi
+    # mutation-anchor: boot0-step-pins
+    if [ -L "$PF_P1/install/boot0.bin" ] || [ ! -f "$PF_P1/install/boot0.bin" ] \
+        || [ -L "$PF_P1/install/boot0.sha256" ] || [ ! -f "$PF_P1/install/boot0.sha256" ]; then
+        pf_emmc_fail E-23 "boot0 pin"
+    fi
+    if ! pf_emmc_boot0_pin_match "$PF_P1/install/boot0.bin" "$PF_P1/install/boot0.sha256"; then
+        pf_emmc_fail E-23 "boot0 pin"
+    fi
+    if ! pf_emmc_boot0_external_match "$PF_P1/install/boot0.sha256"; then
+        pf_emmc_fail E-23 "boot0 pin"
+    fi
+    # mutation-anchor: boot0-step-pins-end
+    _req=$(pf_marker_dir)/install.boot0.req
+    if [ -f "$_req" ]; then
+        # mutation-anchor: boot0-flag-cleared
+        if ! pf_emmc_boot0_flag_cleared; then
+            pf_emmc_fail E-23 "boot0 flag"
+        fi
+        # mutation-anchor: boot0-flag-cleared-end
+        if ! pf_emmc_boot0_readback; then
+            pf_emmc_fail E-23 "boot0 readback"
+        fi
+        if pf_fault install kill7; then
+            exit 137
+        fi
+        pf_emmc_step_end 7
+        return 0
+    fi
+    # mutation-anchor: sd-env-gate
+    if ! pf_emmc_sd_env_verified; then
+        pf_log "E-23 sd env unverified"
+        pf_emmc_fail E-23 "sd env unverified"
+    fi
+    # mutation-anchor: sd-env-gate-end
+    if ! pf_emmc_boot0_request; then
+        pf_emmc_fail E-23 "boot0 request"
+    fi
     sha256sum "$PF_P1/install/boot0.bin" | awk '{ print $1 }' \
         | pf_marker_write install.boot0.req
-    # mutation-anchor: emmc-path-u9
-    if ! pf_is_test || [ -z "${PF_EMMC_BOOT0_SIM:-}" ]; then
-        pf_emmc_fail E-23 "boot0 step"
-    fi
-    # mutation-anchor: emmc-path-u9-end
-    if [ ! -f "$PF_EMMC_BOOT0_SIM" ]; then
-        pf_emmc_fail E-23 "boot0 step"
-    fi
-    PF_EMMC_BOOT0_IMAGE=$PF_P1/install/boot0.bin
-    export PF_EMMC_BOOT0_IMAGE
-    if ! sh "$PF_EMMC_BOOT0_SIM" "$PF_EMMC_BOOT0_IMAGE"; then
-        pf_emmc_fail E-23 "boot0 step"
-    fi
-    _img_len=$(stat -c %s "$PF_P1/install/boot0.bin")
-    _node_len=$(stat -c %s "$PF_BOOT0_NODE")
-    _got=$(dd if="$PF_BOOT0_NODE" bs=1 count="$_img_len" status=none | sha256sum | awk '{ print $1 }')
-    _want=$(sha256sum "$PF_P1/install/boot0.bin" | awk '{ print $1 }')
-    if [ "$_got" != "$_want" ]; then
-        pf_emmc_fail E-23 "boot0 readback"
-    fi
-    if [ "$_node_len" -gt "$_img_len" ]; then
-        _tail=$(dd if="$PF_BOOT0_NODE" bs=1 skip="$_img_len" status=none | tr -d '\000' | wc -c | tr -d ' ')
-        if [ "$_tail" != 0 ]; then
-            pf_emmc_fail E-23 "boot0 tail"
+    if pf_is_test && [ -n "${PF_EMMC_BOOT0_SIM:-}" ]; then
+        if [ ! -f "$PF_EMMC_BOOT0_SIM" ]; then
+            pf_emmc_fail E-23 "boot0 step"
         fi
+        PF_EMMC_BOOT0_IMAGE=$PF_P1/install/boot0.bin
+        export PF_EMMC_BOOT0_IMAGE
+        if ! sh "$PF_EMMC_BOOT0_SIM" "$PF_EMMC_BOOT0_IMAGE"; then
+            pf_emmc_fail E-23 "boot0 step"
+        fi
+        if ! pf_emmc_boot0_clear_flag; then
+            pf_emmc_fail E-23 "boot0 flag"
+        fi
+        if ! pf_emmc_boot0_readback; then
+            pf_emmc_fail E-23 "boot0 readback"
+        fi
+        if pf_fault install kill7; then
+            exit 137
+        fi
+        pf_emmc_step_end 7
+        return 0
     fi
-    if pf_fault install kill7; then
-        exit 137
+    # mutation-anchor: boot0-reboot
+    if pf_is_test; then
+        mkdir -p "${PF_WORK:-/tmp}"
+        printf 'reboot\n' > "$PF_WORK/reboot"
+        exit 75
     fi
-    pf_emmc_step_end 7
+    reboot -f
+    exit 75
+    # mutation-anchor: boot0-reboot-end
 }
 
 pf_emmc_step_done() {

@@ -59,6 +59,20 @@ print("u-boot-sunxi-with-spl.bin bytes %d" % len(p))
 PY
 
 # Second build: same patched tree, separate O dir, eMMC fragment.
+# Epoch is a committed integer so u-boot-emmc.bin does not follow PF_BUILD_SHA.
+_emmc_epoch=$(tr -d ' \n\t\r' < /src/image/uboot/emmc-epoch.txt)
+case $_emmc_epoch in
+    ''|*[!0-9]*)
+        echo "emmc-epoch.txt must be a decimal integer" >&2
+        exit 1
+        ;;
+esac
+SOURCE_DATE_EPOCH=$_emmc_epoch
+KBUILD_BUILD_TIMESTAMP=$(date -u -d "@$_emmc_epoch" '+%Y-%m-%d %H:%M:%S')
+export SOURCE_DATE_EPOCH KBUILD_BUILD_TIMESTAMP
+# CFG_ENV_FLAGS_LIST_STATIC is -include'd only here. The SD objects above
+# keep the injected SOURCE_DATE_EPOCH and no extra header.
+EMMC_KCFLAGS="$KCFLAGS -include /src/image/uboot/emmc-env-flags.h"
 O_EMMC=/src/out/build/uboot-emmc
 mkdir -p "$O_EMMC"
 make -C "$src" O="$O_EMMC" pf1007l_backup_defconfig
@@ -66,7 +80,7 @@ make -C "$src" O="$O_EMMC" pf1007l_backup_defconfig
     "$O_EMMC/.config" /src/image/uboot/emmc.config
 make -C "$src" O="$O_EMMC" olddefconfig
 /src/image/uboot/check-emmc-config.sh "$O_EMMC/.config"
-make -C "$src" O="$O_EMMC" -j"$(nproc)" KCFLAGS="$KCFLAGS"
+make -C "$src" O="$O_EMMC" -j"$(nproc)" KCFLAGS="$EMMC_KCFLAGS"
 make -C "$src" O="$O_EMMC" u-boot-initial-env
 /src/image/uboot/check-emmc-env.sh "$O_EMMC/u-boot-initial-env"
 echo "eMMC default env bootcmd:"
@@ -77,4 +91,15 @@ echo "eMMC default env boot_targets:"
 grep '^boot_targets=' "$O_EMMC/u-boot-initial-env" || true
 cp -f "$O_EMMC/u-boot-sunxi-with-spl.bin" /src/out/image/u-boot-emmc.bin
 python3 /src/image/uboot/check-emmc-spl.py /src/out/image/u-boot-emmc.bin
+_emmc_hash=$(sha256sum /src/out/image/u-boot-emmc.bin | awk '{ print $1 }')
+if [ "${PF_BOOT0_REPIN:-}" = 1 ]; then
+    echo "boot0 pin: new hash ${_emmc_hash}"
+    echo "boot0 pin: write image/uboot/boot0.sha256 after review (see image/uboot/BOOT0-PIN.md)"
+    exit 1
+fi
+if ! /src/image/uboot/check-boot0-pin.sh \
+    /src/out/image/u-boot-emmc.bin /src/image/uboot/boot0.sha256; then
+    echo "boot0 pin: set PF_BOOT0_REPIN=1 to print a new hash without writing the pin" >&2
+    exit 1
+fi
 echo "image-uboot output ready"

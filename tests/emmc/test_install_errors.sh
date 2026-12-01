@@ -169,5 +169,36 @@ if any(x != 0xA5 for x in b):
     sys.exit("boot0")
 ' "$T/boot0.bin" || emmc_fail "E-23 wrote boot0"
 [ ! -f "$T/p1/firstboot/install.done" ] || emmc_fail "E-23 wrote install.done"
+[ ! -f "$T/p1/uboot.env" ] || emmc_fail "E-23 wrote the SD env"
+
+# After steps 1-6, a swapped staged pin is E-23 and does not request.
+emmc_prepare
+export PF_FAULT=install:kill6
+set +e
+emmc_apply
+_rc=$?
+set -e
+if [ "$_rc" -ne 137 ]; then
+    emmc_fail "kill6 rc $_rc"
+fi
+unset PF_FAULT
+dd if=/dev/zero of="$T/p1/install/boot0.sha256" bs=1 count=32 status=none
+rm -f "$T/p1/uboot.env" "$T/boot0-sim.ran"
+: > "$PF_LOG"
+: > "$PF_SCREEN"
+set +e
+emmc_apply
+_rc=$?
+set -e
+if [ "$_rc" -eq 0 ]; then
+    emmc_fail "swapped pin after kill6 returned 0"
+fi
+if ! grep -q 'E-23' "$PF_SCREEN" "$PF_LOG"; then
+    emmc_fail "swapped pin after kill6 missing E-23"
+fi
+[ ! -f "$T/p1/uboot.env" ] || emmc_fail "swapped pin wrote the SD env"
+[ ! -f "$T/boot0-sim.ran" ] || emmc_fail "swapped pin ran the sim"
+[ ! -f "$T/p1/firstboot/install.done" ] || emmc_fail "swapped pin wrote install.done"
+printf '%s\n' "ok swapped pin after kill6"
 
 echo "test_install_errors ok"
