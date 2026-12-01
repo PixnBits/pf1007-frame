@@ -37,6 +37,12 @@
 # trap is set for that signal. Bash does. A trap that only names EXIT is
 # not enough on /bin/sh.
 #
+# A non-interactive shell that is entered with SIGHUP already ignored
+# cannot install a HUP trap. HUP then does not exit, and the directory
+# stays until a later EXIT, INT, or TERM, or until the sentinel runs
+# after a hard kill. EXIT, INT (exit 130), and TERM (exit 143) cleanup
+# still run.
+#
 # Dash clears traps in a subshell. Bash keeps them. A subshell that
 # registers a path therefore sees these handlers already installed and
 # must not chain them: chaining pf_tmp_on_exit calls it again until the

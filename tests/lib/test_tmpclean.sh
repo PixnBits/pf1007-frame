@@ -106,18 +106,157 @@ run_fg() {
     set -e
 }
 
-run_bg() {
+# Foreground subject entered with SIGHUP ignored and INT/QUIT at default.
+# The shell under test cannot install a HUP trap. EXIT still can.
+run_fg_hup_ign() {
     _shell=$1
     _script=$2
     rm -f "$PARENT/out" "$PARENT/err" "$PARENT/dir" "$PARENT/decoy" "$PARENT/ready"
-    # A background job inherits SIGINT ignored, and a shell cannot un-ignore
-    # it. Python resets the disposition, then execs the shell, so an INT
-    # trap in the subject can run. The pid stays the session leader.
-    setsid python3 -c 'import os, signal, sys
+    set +e
+    if command -v python3 >/dev/null 2>&1; then
+        python3 -c 'import os, signal, sys
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+signal.signal(signal.SIGQUIT, signal.SIG_DFL)
+signal.signal(signal.SIGHUP, signal.SIG_IGN)
+os.execv(sys.argv[1], sys.argv[1:])' \
+            "$_shell" "$_script" >"$PARENT/out" 2>"$PARENT/err"
+    else
+        # shellcheck disable=SC2016
+        perl -e '$SIG{INT}="DEFAULT"; $SIG{QUIT}="DEFAULT"; $SIG{HUP}="IGNORE"; exec @ARGV' \
+            "$_shell" "$_script" >"$PARENT/out" 2>"$PARENT/err"
+    fi
+    fg_rc=$?
+    set -e
+}
+
+# 0 when this shell is ignoring SIGHUP. SigIgn's bit 0 is signal 1
+# (mask 0x1). Mask 0x2 is SIGINT, not SIGHUP. The shell reads its own
+# status; an external command's /proc/self would be that command.
+hup_is_ignored() {
+    _ign=
+    while IFS= read -r _line || [ -n "${_line:-}" ]; do
+        case $_line in
+            SigIgn:*)
+                _ign=${_line#SigIgn:}
+                ;;
+        esac
+    done < /proc/self/status
+    _ign=${_ign#"${_ign%%[![:space:]]*}"}
+    _ign=${_ign%"${_ign##*[![:space:]]}"}
+    _last=${_ign#"${_ign%?}"}
+    case $_last in
+        1|3|5|7|9|b|d|f|B|D|F) return 0 ;;
+    esac
+    return 1
+}
+
+# 0 when /usr/bin/env --default-signal=HUP clears an ignored SIGHUP.
+hup_env_can_reset() {
+    _hex=$(/bin/sh -c 'trap "" HUP; exec /usr/bin/env --default-signal=HUP awk "/^SigIgn:/ { print \$2; exit }" /proc/self/status' 2>/dev/null) || true
+    [ -n "${_hex:-}" ] || return 1
+    _last=${_hex#"${_hex%?}"}
+    case $_last in
+        1|3|5|7|9|b|d|f|B|D|F) return 1 ;;
+    esac
+    return 0
+}
+
+hup_python_can_reset() {
+    python3 -c 'import signal, sys
+signal.signal(signal.SIGHUP, signal.SIG_IGN)
+signal.signal(signal.SIGHUP, signal.SIG_DFL)
+mask = None
+for line in open("/proc/self/status"):
+    if line.startswith("SigIgn:"):
+        mask = int(line.split()[1], 16)
+        break
+sys.exit(0 if mask is not None and (mask & 1) == 0 else 1)
+' && return 0
+    return 1
+}
+
+hup_perl_can_reset() {
+    # shellcheck disable=SC2016
+    perl -e '$SIG{HUP}="IGNORE"; $SIG{HUP}="DEFAULT";
+open my $f, "<", "/proc/self/status" or exit 1;
+while (<$f>) {
+  if (/^SigIgn:\s*([0-9a-fA-F]+)/) {
+    exit((hex($1) & 1) == 0 ? 0 : 1);
+  }
+}
+exit 1;' && return 0
+    return 1
+}
+
+# env when that flag clears the bit, else python, else perl.
+# none: a shell still cannot un-ignore SIGHUP.
+hup_reset='none'
+if hup_env_can_reset; then
+    hup_reset='env'
+elif hup_python_can_reset; then
+    hup_reset='python'
+elif hup_perl_can_reset; then
+    hup_reset='perl'
+fi
+
+run_bg() {
+    _shell=$1
+    _script=$2
+    _mode=${3:-dfl}
+    rm -f "$PARENT/out" "$PARENT/err" "$PARENT/dir" "$PARENT/decoy" "$PARENT/ready"
+    # A background job inherits SIGINT and SIGQUIT ignored, and a shell
+    # cannot un-ignore them. The runner may also have been entered with
+    # SIGHUP ignored, which a shell cannot reset either. Reset those,
+    # then exec the shell, so the subject's traps can run. The pid stays
+    # the session leader. Mode ign forces SIGHUP ignored and still resets
+    # INT and QUIT, for the case that checks the other traps.
+    case "$_mode" in
+        ign)
+            if command -v python3 >/dev/null 2>&1; then
+                setsid python3 -c 'import os, signal, sys
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+signal.signal(signal.SIGQUIT, signal.SIG_DFL)
+signal.signal(signal.SIGHUP, signal.SIG_IGN)
+os.execv(sys.argv[1], sys.argv[1:])' \
+                    "$_shell" "$_script" >"$PARENT/out" 2>"$PARENT/err" &
+            else
+                # shellcheck disable=SC2016
+                setsid perl -e '$SIG{INT}="DEFAULT"; $SIG{QUIT}="DEFAULT"; $SIG{HUP}="IGNORE"; exec @ARGV' \
+                    "$_shell" "$_script" >"$PARENT/out" 2>"$PARENT/err" &
+            fi
+            ;;
+        *)
+            case "$hup_reset" in
+                env)
+                    setsid /usr/bin/env --default-signal=HUP python3 -c 'import os, signal, sys
 signal.signal(signal.SIGINT, signal.SIG_DFL)
 signal.signal(signal.SIGQUIT, signal.SIG_DFL)
 os.execv(sys.argv[1], sys.argv[1:])' \
-        "$_shell" "$_script" >"$PARENT/out" 2>"$PARENT/err" &
+                        "$_shell" "$_script" >"$PARENT/out" 2>"$PARENT/err" &
+                    ;;
+                perl)
+                    # shellcheck disable=SC2016
+                    setsid perl -e '$SIG{INT}="DEFAULT"; $SIG{QUIT}="DEFAULT"; $SIG{HUP}="DEFAULT"; exec @ARGV' \
+                        "$_shell" "$_script" >"$PARENT/out" 2>"$PARENT/err" &
+                    ;;
+                python)
+                    setsid python3 -c 'import os, signal, sys
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+signal.signal(signal.SIGQUIT, signal.SIG_DFL)
+signal.signal(signal.SIGHUP, signal.SIG_DFL)
+os.execv(sys.argv[1], sys.argv[1:])' \
+                        "$_shell" "$_script" >"$PARENT/out" 2>"$PARENT/err" &
+                    ;;
+                *)
+                    setsid python3 -c 'import os, signal, sys
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+signal.signal(signal.SIGQUIT, signal.SIG_DFL)
+os.execv(sys.argv[1], sys.argv[1:])' \
+                        "$_shell" "$_script" >"$PARENT/out" 2>"$PARENT/err" &
+                    ;;
+            esac
+            ;;
+    esac
     bg_pid=$!
     printf '%s\n' "$bg_pid" >> "$kids"
     _i=0
@@ -153,6 +292,42 @@ signal_child() {
     wait "$bg_pid"
     fg_rc=$?
     set -e
+}
+
+# HUP the shell and require it to exit on its own.
+# The subject blocks in the shell, not in an external sleep. Dash does
+# not run a HUP trap while it waits for that sleep, and signaling the
+# whole group kills the sleep so set -e then exits through the EXIT trap.
+# A handler that does not exit would still remove the directory. Here
+# that handler stays blocked, which is reported as status 0.
+# _hup_dir_exists is sampled when wait returns. With no HUP trap, dash
+# dies with status 129 and does not run EXIT, and the sentinel has not
+# removed the path yet.
+signal_child_hup() {
+    rm -f "$PARENT/hup-timeout"
+    kill -HUP "$bg_pid" 2>/dev/null || true
+    # shellcheck disable=SC2016
+    setsid sh -c 'sleep 3; printf x > "$1"; kill -KILL "$2" 2>/dev/null || true' \
+        sh "$PARENT/hup-timeout" "$bg_pid" </dev/null >/dev/null 2>&1 &
+    _wd=$!
+    set +e
+    wait "$bg_pid"
+    fg_rc=$?
+    set -e
+    _hup_dir=
+    _hup_dir_exists=0
+    if [ -f "$PARENT/dir" ]; then
+        _hup_dir=$(cat "$PARENT/dir")
+        if [ -e "$_hup_dir" ]; then
+            _hup_dir_exists=1
+        fi
+    fi
+    kill -KILL -"$_wd" 2>/dev/null || true
+    wait "$_wd" 2>/dev/null || true
+    kill -KILL -"$bg_pid" 2>/dev/null || true
+    if [ -f "$PARENT/hup-timeout" ]; then
+        fail "hup status 0"
+    fi
 }
 
 expect_gone() {
@@ -385,12 +560,77 @@ for sh in /bin/dash /bin/bash; do
     ok "$name kill rc=$fg_rc"
 done
 
-# HUP on dash: exit 129 and the directory is gone.
-run_bg /bin/dash "$PARENT/sleep.sh" || fail "hup ready"
-signal_child HUP
-if [ "$fg_rc" -eq 0 ]; then fail "hup status 0"; fi
-expect_gone "hup"
-ok "dash hup rc=$fg_rc"
+# HUP on dash. The handler must exit and remove the directory itself.
+# The subject blocks in a shell builtin. Status 0 means the handler did
+# not end the process. The directory must already be gone when wait
+# returns; a missing HUP trap still kills dash (status 129) and leaves
+# the directory until the sentinel runs.
+# Skip only this case when SIGHUP was ignored on entry and nothing here
+# can reset it. Do not skip when the disposition is the default.
+cat > "$PARENT/hup-wait.sh" << EOF
+#!/bin/sh
+set -eu
+PF_TMP_HELPER=$HELPER
+. "\$PF_TMP_HELPER"
+d=\$(mktemp -d)
+decoy=\$(mktemp -d)
+pf_tmp_register "\$d"
+printf '%s\n' "\$d" > $PARENT/dir
+printf '%s\n' "\$decoy" > $PARENT/decoy
+echo ready > $PARENT/ready
+# Block in the shell so a HUP trap runs at once. An external sleep would
+# hold the trap until that sleep returned.
+while :; do
+    read _pf_hup_hold < $PARENT/hup-fifo || true
+done
+EOF
+rm -f "$PARENT/hup-fifo"
+mkfifo "$PARENT/hup-fifo"
+if hup_is_ignored && [ "$hup_reset" = none ]; then
+    printf 'SKIP dash hup: SIGHUP is ignored on entry and cannot be reset\n'
+else
+    run_bg /bin/dash "$PARENT/hup-wait.sh" || fail "hup ready"
+    signal_child_hup
+    if [ "$fg_rc" -eq 0 ]; then fail "hup status 0"; fi
+    if [ ! -f "$PARENT/dir" ]; then fail "hup: no dir path"; fi
+    if [ "$_hup_dir_exists" != 0 ]; then
+        fail "hup: dir remains ${_hup_dir:-}"
+    fi
+    expect_gone "hup"
+    ok "dash hup rc=$fg_rc"
+fi
+
+# Entered with SIGHUP ignored: this shell cannot install a HUP trap.
+# EXIT, TERM, and INT still remove the directory. HUP does not end the
+# process and does not remove the directory; TERM then does.
+for sh in /bin/dash /bin/bash; do
+    name=$(basename "$sh")
+    run_fg_hup_ign "$sh" "$PARENT/exit1.sh"
+    if [ "$fg_rc" -eq 0 ]; then fail "$name hup-ign exit status 0"; fi
+    expect_gone "$name hup-ign exit"
+    ok "$name hup-ign exit rc=$fg_rc"
+
+    run_bg "$sh" "$PARENT/sleep.sh" ign || fail "$name hup-ign term ready"
+    kill -HUP "$bg_pid" 2>/dev/null || true
+    sleep 0.3
+    if ! kill -0 "$bg_pid" 2>/dev/null; then
+        fail "$name hup-ign: HUP ended the process"
+    fi
+    _hup_dir=$(cat "$PARENT/dir")
+    if [ ! -d "$_hup_dir" ]; then
+        fail "$name hup-ign: HUP removed the directory"
+    fi
+    signal_child TERM
+    if [ "$fg_rc" -eq 0 ]; then fail "$name hup-ign term status 0"; fi
+    expect_gone "$name hup-ign term"
+    ok "$name hup-ign term rc=$fg_rc"
+
+    run_bg "$sh" "$PARENT/sleep.sh" ign || fail "$name hup-ign int ready"
+    signal_child INT
+    if [ "$fg_rc" -eq 0 ]; then fail "$name hup-ign int status 0"; fi
+    expect_gone "$name hup-ign int"
+    ok "$name hup-ign int rc=$fg_rc"
+done
 
 cat > "$PARENT/inst-exit.sh" << EOF
 #!/bin/sh
