@@ -38,6 +38,13 @@ run_one() {
         report "$mutation" "$script" survived
         printf '%s\n' "$out" >&2
     fi
+    # A test's exit sentinel sources the helper under $work. Let it finish
+    # before $work goes, or its registry files stay in TMPDIR.
+    _sw=0
+    while [ "$_sw" -lt 40 ] && pgrep -f -- "$work/tests/lib/tmpclean.sh" >/dev/null 2>&1; do
+        sleep 0.25
+        _sw=$((_sw + 1))
+    done
     rm -rf "$work"
 }
 
@@ -67,7 +74,7 @@ copy_tree() {
     cp "$ROOT/image/boot/boot.cmd" "$work/image/boot/boot.cmd"
     cp "$ROOT/image/boot/boot-emmc.cmd" "$work/image/boot/boot-emmc.cmd"
     cp -a "$ROOT/tests/emmc" "$work/tests/emmc"
-    cp -a "$ROOT/tests/lib" "$work/tests/lib"
+    ln -s "$ROOT/tests/lib" "$work/tests/lib"
     if [ -f "$ROOT/tools/emmc-arming-status.sh" ]; then
         cp "$ROOT/tools/emmc-arming-status.sh" "$work/tools/emmc-arming-status.sh"
         chmod 755 "$work/tools/emmc-arming-status.sh"
