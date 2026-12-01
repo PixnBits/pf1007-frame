@@ -67,6 +67,11 @@ copy_tree() {
     cp "$ROOT/image/boot/boot.cmd" "$work/image/boot/boot.cmd"
     cp "$ROOT/image/boot/boot-emmc.cmd" "$work/image/boot/boot-emmc.cmd"
     cp -a "$ROOT/tests/emmc" "$work/tests/emmc"
+    cp -a "$ROOT/tests/lib" "$work/tests/lib"
+    if [ -f "$ROOT/tools/emmc-arming-status.sh" ]; then
+        cp "$ROOT/tools/emmc-arming-status.sh" "$work/tools/emmc-arming-status.sh"
+        chmod 755 "$work/tools/emmc-arming-status.sh"
+    fi
     cp "$ROOT/image/initramfs/init" "$work/image/initramfs/init"
     cp "$ROOT/image/initramfs/pf-firmware-load.sh" \
         "$work/image/initramfs/pf-firmware-load.sh"
@@ -748,7 +753,7 @@ N
         sed -i '/# mutation-anchor: emmc-path-parent$/,/# mutation-anchor: emmc-path-parent-end$/c\
 :' \
             "$work/image/installer/lib/emmc-write.sh"
-        if grep -F -q 'pf_emmc_path_nosym "$_p"' \
+        if grep -F -q '# mutation-anchor: emmc-path-parent' \
             "$work/image/installer/lib/emmc-write.sh"; then
             echo "path-follow-parent: parent walk remains" >&2
             exit 1
@@ -1318,6 +1323,110 @@ pass' \
 # Production refuses every path.' \
             "$work/image/installer/lib/emmc-write.sh"
         run_one sd-env-user-comment "$work" emmc/test_sd_env_arming.sh
+    fi
+    if pf_mut_wanted arming-ignores-pin; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: sd-env-arming$/,/# mutation-anchor: sd-env-arming-end$/c\
+    if pf_emmc_sd_env_verified; then\
+        return 0\
+    fi\
+    return 1' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one arming-ignores-pin "$work" emmc/test_arming_requires_record_and_pin.sh
+    fi
+    if pf_mut_wanted arming-ignores-record; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: sd-env-arming$/,/# mutation-anchor: sd-env-arming-end$/c\
+    if pf_emmc_boot0_pin_armed; then\
+        return 0\
+    fi\
+    return 1' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one arming-ignores-record "$work" emmc/test_arming_requires_record_and_pin.sh
+    fi
+    if pf_mut_wanted prod-honours-arm-pin; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: boot0-arm-pin-override$/,/# mutation-anchor: boot0-arm-pin-override-end$/c\
+    if [ -n "${PF_BOOT0_ARM_PIN:-}" ]; then\
+        _e=$PF_BOOT0_ARM_PIN\
+        case $_e in\
+            *[!0-9A-Fa-f]*) return 1 ;;\
+        esac\
+        [ "${#_e}" -eq 64 ] || return 1\
+        printf "%s\\n" "$_e" | tr "A-F" "a-f"\
+        return 0\
+    fi' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one prod-honours-arm-pin "$work" emmc/test_arming_requires_record_and_pin.sh
+    fi
+    if pf_mut_wanted emmc-prod-skip-arm; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-prod-arm$/,/# mutation-anchor: emmc-prod-arm-end$/c\
+        :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one emmc-prod-skip-arm "$work" test_emmc_prod_gate.sh
+    fi
+    if pf_mut_wanted emmc-prod-skip-proof; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-prod-proof$/,/# mutation-anchor: emmc-prod-proof-end$/c\
+        :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one emmc-prod-skip-proof "$work" test_emmc_prod_gate.sh
+    fi
+    if pf_mut_wanted emmc-prod-accept-nonblock; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-prod-block$/,/# mutation-anchor: emmc-prod-block-end$/c\
+        :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one emmc-prod-accept-nonblock "$work" test_emmc_prod_gate.sh
+    fi
+    if pf_mut_wanted emmc-prod-skip-name; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-prod-name$/,/# mutation-anchor: emmc-prod-name-end$/c\
+        :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one emmc-prod-skip-name "$work" test_emmc_prod_gate.sh
+    fi
+    if pf_mut_wanted emmc-dd-drop-rdev; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-dd-rdev$/,/# mutation-anchor: emmc-dd-rdev-end$/c\
+        :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one emmc-dd-drop-rdev "$work" test_emmc_prod_gate.sh
+    fi
+    if pf_mut_wanted brom-sd-first-prod; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: brom-sd-first-env$/,/# mutation-anchor: brom-sd-first-env-end$/c\
+    if [ "${PF_BROM_SD_FIRST:-}" = 1 ]; then\
+        return 0\
+    fi' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one brom-sd-first-prod "$work" test_emmc_prod_gate.sh
+    fi
+    if pf_mut_wanted arming-status-always-0; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: arming-status-danger$/,/# mutation-anchor: arming-status-danger-end$/c\
+printf "ARMING_DANGEROUS=0\\n"' \
+            "$work/tools/emmc-arming-status.sh"
+        run_one arming-status-always-0 "$work" emmc/test_arming_status.sh
+    fi
+    if pf_mut_wanted arming-status-always-1; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: arming-status-danger$/,/# mutation-anchor: arming-status-danger-end$/c\
+printf "ARMING_DANGEROUS=1\\n"' \
+            "$work/tools/emmc-arming-status.sh"
+        run_one arming-status-always-1 "$work" emmc/test_arming_status.sh
     fi
     if pf_mut_wanted sd-env-pack-always; then
         emmc_mut_ran=$((emmc_mut_ran + 1))
@@ -2934,6 +3043,10 @@ n=$(printf '%s\n' \
     sd-env-extra sd-env-crc sd-env-measured sd-env-name sd-env-size \
     sd-env-override-prod sd-env-arming-true boot0-set-unarmed \
     sd-env-user-arm sd-env-user-comment \
+    arming-ignores-pin arming-ignores-record prod-honours-arm-pin \
+    emmc-prod-skip-arm emmc-prod-skip-proof emmc-prod-accept-nonblock \
+    emmc-prod-skip-name emmc-dd-drop-rdev brom-sd-first-prod \
+    arming-status-always-0 arming-status-always-1 \
     sd-env-pack-always sd-env-pack-symlink sd-env-record-src \
     frame-no-env preflight-sha preflight-bytes install-preflight-call \
     full-verify-raw-hash full-verify-raw-bytes full-verify-gz-hash \

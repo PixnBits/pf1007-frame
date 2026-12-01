@@ -326,6 +326,7 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/installer/test_gz_hash_skip.sh
 	./tests/installer/test_emmc_write_tripwire.sh
 	./tests/installer/test_emmc_path_gate.sh
+	./tests/installer/test_emmc_prod_gate.sh
 	./tests/installer/test_ofd_sync.sh
 	./tests/installer/test_ofd_guards.sh
 	./tests/installer/test_init_unset_env.sh
@@ -345,6 +346,8 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/emmc/test_boot0_flag_never_set.sh
 	./tests/emmc/test_sd_env_measure.sh
 	./tests/emmc/test_sd_env_arming.sh
+	./tests/emmc/test_arming_requires_record_and_pin.sh
+	./tests/emmc/test_arming_status.sh
 	./tests/emmc/test_sd_env_pack.sh
 	./tests/emmc/test_sd_env_fat_part.sh
 	./tests/installer/test_boot0_pin_ship.sh

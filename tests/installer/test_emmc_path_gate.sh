@@ -70,9 +70,9 @@ export PF_EMMC_NODE=$T/plain
 export PF_EMMC_DEV=$T/plain
 unset PF_INSTALLER_TEST || true
 unset PF_TEST_BLOCK_NODES || true
-expect_refuse "U1 unset" "not a test file"
+expect_refuse "U1 unset" "not armed"
 export PF_INSTALLER_TEST=0
-expect_refuse "U1 zero" "not a test file"
+expect_refuse "U1 zero" "not armed"
 export PF_INSTALLER_TEST=1
 
 # U2. The name contains mmcblk and the file is not under /dev.

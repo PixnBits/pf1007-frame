@@ -25,6 +25,7 @@ export PF_P1="$T/p1"
 export PF_P4="$T/p4"
 export PF_WORK_DIR="$T/work"
 mkdir -p "$PF_P1/install" "$PF_P1/firstboot" "$PF_P4" "$T/work" "$T/norec/installer/lib"
+cp "$ROOT/image/uboot/boot0.sha256" "$T/norec/boot0.sha256"
 : > "$PF_LOG"
 : > "$PF_SCREEN"
 export PF_INSTALLER_TEST=1
@@ -60,9 +61,11 @@ gate = block(
     "# mutation-anchor: emmc-path-u1",
     "# mutation-anchor: emmc-path-u1-end",
 )
-refuses = ("if ! pf_is_test" in gate) and ("return 1" in gate)
-arms = ("pf_emmc_arming_allowed" in gate) and ("return" in gate)
-if not (refuses or arms):
+if "if ! pf_is_test" not in gate:
+    sys.exit("production branch")
+if "pf_emmc_arming_allowed" not in gate:
+    sys.exit("production branch")
+if "return 1" not in gate:
     sys.exit("production branch")
 PY
 printf '%s\n' "ok user path comment and production branch"
@@ -229,6 +232,7 @@ unset PF_SD_ENV_VERIFIED || true
 mkdir -p "$T/usr/lib/pf1007/installer/lib"
 cp "$ROOT/image/installer/lib/sd-fw_env.config" \
     "$T/usr/lib/pf1007/installer/lib/sd-fw_env.config"
+cp "$ROOT/image/uboot/boot0.sha256" "$T/usr/lib/pf1007/boot0.sha256"
 write_record "$T/usr/lib/pf1007/sd-env.verified" "$_cfg_name" "$_cfg_size"
 export PF_LIB="$T/usr/lib/pf1007/installer/lib"
 if ! pf_emmc_sd_env_verified; then

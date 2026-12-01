@@ -159,6 +159,8 @@ open(p, "wb").write(b)
     # Separate from p1/boot0.sha256 so a swapped payload pin is not the anchor.
     cp "$T/p1/boot0.sha256" "$T/boot0.external.pin"
     export PF_BOOT0_PIN=$T/boot0.external.pin
+    PF_BOOT0_ARM_PIN=$(od -An -tx1 "$T/boot0.external.pin" | tr -d ' \n\t' | tr 'A-F' 'a-f')
+    export PF_BOOT0_ARM_PIN
 
     EMMC_SHA=$(sha256sum "$T/emmc.img" | awk '{ print $1 }')
     export EMMC_SHA

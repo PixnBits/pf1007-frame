@@ -316,7 +316,7 @@ fi
 if [ "$(emmc_sha_now)" != "$EMMC_SHA" ]; then
     emmc_fail "production apply wrote the user image"
 fi
-if ! grep -q 'not a test file\|FAIL E-20\|FAIL E-23' "$PF_LOG" "$T/prod.err" "$T/prod.out"; then
+if ! grep -q 'not armed\|not a test file\|FAIL E-20\|FAIL E-23' "$PF_LOG" "$T/prod.err" "$T/prod.out"; then
     cat "$PF_LOG" >&2
     cat "$T/prod.err" >&2
     emmc_fail "production apply missing gate log"

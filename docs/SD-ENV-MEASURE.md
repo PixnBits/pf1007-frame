@@ -52,10 +52,10 @@ crc=ok
 measured_by=owner
 ```
 
-`name` and `size` must match that RESULT line and `image/installer/lib/sd-fw_env.config`. `gen.sh` packs the file to `/usr/lib/pf1007/sd-env.verified` only after it exists in the tree. This tree does not contain it, so the installer initramfs does not contain it, and `pf_emmc_arming_allowed` stays false. Step 7 of the install fails closed with E-23 `sd env unverified` before any one-shot request.
+`name` and `size` must match that RESULT line and `image/installer/lib/sd-fw_env.config`. `gen.sh` packs the file to `/usr/lib/pf1007/sd-env.verified` only after it exists in the tree. This tree does not contain it, so the installer initramfs does not contain it, and `pf_emmc_arming_allowed` stays false. Step 7 of the install fails closed with E-23 `sd env unverified` before any one-shot request. Arming also requires the boot0 pin to match; see [EMMC-ARMING.md](EMMC-ARMING.md). `tools/emmc-arming-status.sh` prints `ARMING_DANGEROUS=1` only after that commit. Do not invent the record.
 
 That commit is a later change. It is not part of the measurement command, and the measurement command does not write the file.
 
 ## What a good report does not mean
 
-The script does not set the one-shot flag. It does not write `uboot.env`. It does not show that the frame boots, that the BROM prefers the card, or that a later install may write internal storage. Those stay untested until a separate frame test the owner has explicitly allowed. There is still no production writer for the `brom-sd-first` proof marker.
+The script does not set the one-shot flag. It does not write `uboot.env`. It does not show that the frame boots, that the BROM prefers the card, or that a later install may write internal storage. Those stay untested until a separate frame test the owner has explicitly allowed. There is still no production writer for the `brom-sd-first` proof marker. Production user-area write stays refused until that producer exists or the mode is skip.

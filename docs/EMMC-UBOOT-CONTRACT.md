@@ -270,6 +270,9 @@ U-Boot may write:
   `ENV_FAT_DEVICE_AND_PART=:4`, which SD boot resolves to mmc 0:4).
   They are unmeasured on a frame.
   This tree does not ship `sd-env.verified`, so arming is blocked.
+  `pf_emmc_arming_allowed` also requires the boot0 pin to match.
+  Production `pf_emmc_user_path` calls that predicate. See
+  [EMMC-ARMING.md](EMMC-ARMING.md).
   FAT import of that file uses `H_EXTERNAL`. Only `pf_emmc_boot0` is
   writeable (`image/uboot/sd-env-flags.h`). A bad CRC is not rewritten
   by the Linux store. See the SD FAT environment section above.
@@ -292,7 +295,12 @@ for the same rule on the install sources.
 
 ## 5 Linux-side contract
 
-Two layers. The file-backed path runs both. A block device is still refused.
+Two layers. The file-backed path runs both. Production may bind the
+identified user-area block node when `pf_emmc_arming_allowed` is true,
+the BROM SD-first proof holds or the mode is skip, and the node identity
+checks pass. This tree does not ship `sd-env.verified`, so production
+still refuses every path. The test path (`PF_INSTALLER_TEST=1`) still
+refuses a block device and writes only a regular file.
 
 ### Installed now: install preflight, no write
 
@@ -398,18 +406,22 @@ stops. Markers record progress only.
    marker, or reboot, `pf_emmc_sd_env_verified` must be true. That
    record is absent in this tree, so the step fails closed with E-23
    `sd env unverified`. There is no production writer for the one-shot
-   flag. `pf_emmc_arming_allowed` is false unless that record verifies,
-   and it is the only predicate a future user-area arming change may
-   call. Today `pf_emmc_user_path` still refuses every path outside a
-   test. On the next boot (E-24 resume) the step checks that
+   flag. `pf_emmc_arming_allowed` is true only when that record verifies
+   and the boot0 pin matches. Production `pf_emmc_user_path` calls that
+   predicate and also requires the BROM SD-first proof (or skip mode)
+   and the identified user-area node. This tree has no verification
+   record, so arming is false and production still refuses every path.
+   On the next boot (E-24 resume) the step checks that
    `pf_emmc_boot0` is cleared and does a read-only readback of the
    hardware boot0 node against the pin. Resume does not request again.
    Without the section 2 proof (`brom-sd-first`) there is no request.
    This tree has no production producer for that proof marker; the
-   proof gate still blocks the step. `skip` writes nothing and is only
-   for development and tests. There is no `linux` value. Step 7 is only
-   reachable after steps 1-6, which stay blocked in production.
-   Frame-untested. The SD env location is unmeasured.
+   proof gate still blocks the step and the user-area write. `skip`
+   writes nothing to boot0 and is only for development and tests.
+   There is no `linux` value. Step 7 is only reachable after steps 1-6.
+   After a later record commit those steps stay refused until a proof
+   producer exists or the mode is skip. Frame-untested. The SD env
+   location is unmeasured. See [EMMC-ARMING.md](EMMC-ARMING.md).
 8. `install.done`, then the "remove the card" screen. The card keeps the
    backup and `decision=install`. Booted again with `install.done`, it is
    the recovery card: reinstall only after the same 3 second hold, or
@@ -580,7 +592,8 @@ open a real block device. `make test` must not be able to reach a write.
   or FEL. That fallback is not added. Recovery is an SD card that wins
   in the BROM, which already boots the card before the eMMC.
 - Production producer for the `brom-sd-first` proof marker. The boot0
-  step stays blocked without it.
+  step stays blocked without it. Production user-area write also stays
+  refused without it unless the mode is skip. Do not invent a producer.
 - Frame measurement of the SD FAT env file name and location.
   This tree implements `uboot.env` on SD p4 (PFREPORT) from
   `image/uboot/sd.config` (`:4`) and does not claim that path was
@@ -589,6 +602,8 @@ open a real block device. `make test` must not be able to reach a write.
   owner's explicit yes for that frame (`docs/SD-ENV-MEASURE.md`).
   Arming stays blocked until the owner commits
   `image/installer/lib/sd-env.verified` from that report.
+  `tools/emmc-arming-status.sh` prints `ARMING_DANGEROUS=1` only after
+  that commit. See [EMMC-ARMING.md](EMMC-ARMING.md).
 - Frame test of option A (one-shot `pf_emmc_boot0`, readback) and of
   a hostile stored env on a unit. The SD import guard is checked by
   `tests/uboot/test_sd_env_override_sandbox.sh`. That check is not a

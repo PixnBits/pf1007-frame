@@ -154,10 +154,14 @@ printf '%s\n' "ok production apply does not reach the setter"
 : > "$PF_LOG"
 : > "$T/setter.log"
 rm -f "$PF_P4/uboot.env"
+# Production ignores PF_BROM_SD_FIRST. A marker lets the step reach the
+# sd-env gate instead of failing closed at the proof check.
+printf 'sd-before-emmc\n' > "$PF_P1/firstboot/brom-sd-first"
 set +e
 (
     unset PF_INSTALLER_TEST || true
     unset PF_SD_ENV_VERIFIED || true
+    unset PF_BROM_SD_FIRST || true
     pf_emmc_step_boot0
 ) >"$T/step.out" 2>"$T/step.err"
 _src=$?
