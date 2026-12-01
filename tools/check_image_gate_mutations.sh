@@ -6,13 +6,21 @@
 # Not part of make test.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 snap=$(mktemp)
+pf_tmp_register "$snap"
 tar -C "$ROOT" --exclude=out --exclude=.git -cf "$snap" .
 survived=0
 
 restore_work() {
     work=$(mktemp -d)
+    pf_tmp_register "$work"
     tar -C "$work" -xf "$snap"
+    # Keep the directory for the caller. A failure before this line still
+    # removes it when the subshell exits.
+    pf_tmp_handoff "$work"
     printf '%s\n' "$work"
 }
 
@@ -62,6 +70,7 @@ one() {
     extra=0
     if [ "$mutation" = applet-deny ]; then
         tmp=$(mktemp)
+        pf_tmp_register "$tmp"
         sed 's/^# CONFIG_TELNETD is not set$/CONFIG_TELNETD=y/' \
             "$work/image/initramfs/busybox.config" > "$tmp"
         set +e

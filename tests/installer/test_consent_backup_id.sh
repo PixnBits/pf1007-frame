@@ -4,12 +4,16 @@
 # Missing raw_* shows unavailable; old cards need a fresh image.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 # shellcheck disable=SC1091
 . "$ROOT/tests/installer/lib.sh"
 installer_build
 
 ui=$ROOT/out/bin/pf1007-installer
 WORK=$(mktemp -d)
+pf_tmp_register "$WORK"
 
 fail() {
     echo "test_consent_backup_id: $*" >&2

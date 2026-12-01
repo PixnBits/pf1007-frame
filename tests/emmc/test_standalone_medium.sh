@@ -2,12 +2,16 @@
 # The boot-medium helper mounts p2 of mmc2 when pf_boot=mmc2, else p2 of mmc0.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 helper=$ROOT/image/initramfs/pf-boot-medium.sh
 if [ ! -f "$helper" ]; then
     printf '%s\n' "test_standalone_medium: helper missing" >&2
     exit 1
 fi
 T=$(mktemp -d)
+pf_tmp_register "$T"
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/sys/devices/platform/soc/1c0f000.mmc/mmc_host/mmc0/mmc0:0001"
 mkdir -p "$T/sys/devices/platform/soc/1c11000.mmc/mmc_host/mmc2/mmc2:0001"

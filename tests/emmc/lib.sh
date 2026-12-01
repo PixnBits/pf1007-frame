@@ -1,6 +1,9 @@
 # shellcheck shell=sh
 # Shared fixtures for the file-backed eMMC install tests.
 # Source after ROOT is set. Never opens a real block device.
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 
 emmc_fail() {
     printf '%s\n' "emmc: $*" >&2

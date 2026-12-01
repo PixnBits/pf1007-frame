@@ -3,6 +3,9 @@
 # compile, stage, and pack that exact file. emmcE may still be built.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 cd "$ROOT"
 # shellcheck disable=SC1091
 . "$ROOT/tests/fw/lib.sh"
@@ -56,6 +59,7 @@ fi
 
 # B. pack-boot output
 work=$(mktemp -d "${TMPDIR:-/tmp}/payload-dtb.XXXXXX")
+pf_tmp_register "$work"
 trap 'rm -rf "$work"' EXIT
 pipe=$work/root
 make_script_root "$pipe"

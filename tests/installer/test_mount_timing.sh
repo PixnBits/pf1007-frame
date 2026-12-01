@@ -2,6 +2,9 @@
 # p4 mount and MMC resolve logs show the wait. The mount command is unchanged.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 # shellcheck disable=SC1091
 . "$ROOT/image/installer/lib/common.sh"
 # shellcheck disable=SC1091
@@ -20,6 +23,7 @@ grep -F -q 'report-prep start' "$ROOT/image/installer/lib/identify.sh" \
     || fail "report-prep breadcrumb missing"
 
 work=$(mktemp -d)
+pf_tmp_register "$work"
 trap 'rm -rf "$work"' EXIT
 export PF_INSTALLER_TEST=1
 export PF_SYSFS=$work/sys

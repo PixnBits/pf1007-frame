@@ -3,6 +3,9 @@
 # Regular files in test mode use stat. No block-device nodes are created.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 # shellcheck disable=SC1091
 . "$ROOT/tests/installer/lib.sh"
 
@@ -22,6 +25,7 @@ awk '
 ' "$COMMON" || fail "whitelist is not before the size read"
 
 WORK=$(mktemp -d)
+pf_tmp_register "$WORK"
 trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$WORK/mocks" "$WORK/sys/class/block"
 printf 'not-the-size\n' > "$WORK/dummy"

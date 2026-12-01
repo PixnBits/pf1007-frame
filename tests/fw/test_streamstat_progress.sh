@@ -3,7 +3,11 @@
 # A failed progress write does not change the copy or the exit status.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 d=$(mktemp -d)
+pf_tmp_register "$d"
 trap 'rm -rf "$d"' EXIT
 cc -std=c11 -Wall -Wextra -Werror -O2 -o "$d/streamstat" "$ROOT/tools/fw/streamstat.c"
 SS=$d/streamstat

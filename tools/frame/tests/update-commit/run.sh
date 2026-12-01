@@ -3,8 +3,12 @@
 # before any path override is honored. The image path is not installed here.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../../../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 SRC=$ROOT/tools/frame/pf-update-commit.sh
 T=$(mktemp -d "${TMPDIR:-/tmp}/update-commit.XXXXXX")
+pf_tmp_register "$T"
 trap 'rm -rf "$T"' EXIT
 cp "$SRC" "$T/pf-update-commit.sh"
 chmod 755 "$T/pf-update-commit.sh"

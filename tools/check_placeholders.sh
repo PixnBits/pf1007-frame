@@ -20,6 +20,9 @@ fi
 work=${TMPDIR:-/tmp}/pf-ph-check.$$
 mkdir -p "$work"
 trap 'rm -rf "$work"' EXIT
+trap 'rm -rf "$work"; exit 130' INT
+trap 'rm -rf "$work"; exit 143' TERM
+trap 'rm -rf "$work"; exit 129' HUP
 DESIGN_DIR=$DESIGN python3 - "$ROOT" "$DESIGN" "$work" << 'PY'
 import os, subprocess, sys
 from PIL import Image

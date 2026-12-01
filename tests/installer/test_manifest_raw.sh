@@ -3,6 +3,9 @@
 # of at most 19 digits and at most 9223372036854775807.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 # shellcheck disable=SC1091
 . "$ROOT/image/installer/lib/common.sh"
 # shellcheck disable=SC1091
@@ -22,6 +25,7 @@ fail() {
 }
 
 WORK=$(mktemp -d)
+pf_tmp_register "$WORK"
 trap 'rm -rf "$WORK"' EXIT
 PF_P3=$WORK/p3
 PF_P1=$WORK/p1

@@ -9,6 +9,9 @@ if [ "${PF_BOOT_INNER:-}" != 1 ]; then
 fi
 
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 SCRIPT=$ROOT/image/boot/boot-emmc.cmd
 SD=$ROOT/image/boot/boot.cmd
 WANT_SD=e541906c5a5593a753a3037fdc8164ed70e27f8a110f383ec4832905c83d39b0
@@ -83,6 +86,7 @@ open(sys.argv[1], "wb").write(bytes.fromhex(sys.argv[2]))
 
 # Sim self-check. A star dest writes 32 raw bytes. A bare dest does not.
 _sim_ram=$(mktemp -d "${TMPDIR:-/tmp}/boot-hash-sim.XXXXXX")
+pf_tmp_register "$_sim_ram"
 printf 'abc' > "$_sim_ram/0x10"
 PF_RAM=$_sim_ram
 hash sha256 0x10 3 '*0x20' || {
@@ -572,6 +576,7 @@ if ! awk '
 fi
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/boot-emmc.XXXXXX")
+pf_tmp_register "$WORK"
 trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$WORK/bin"
 cat > "$WORK/bin/cmp.b" << 'EOF'

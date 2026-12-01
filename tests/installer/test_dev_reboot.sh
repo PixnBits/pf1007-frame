@@ -6,6 +6,9 @@
 # from /sbin or /bin is invoked, and the host PID 1 is never signaled.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 # shellcheck disable=SC1091
 . "$ROOT/tests/fw/lib.sh"
 
@@ -27,6 +30,9 @@ cleanup() {
     done
 }
 trap cleanup EXIT
+# gen_one runs under $(...). Arm after the EXIT trap above so that trap
+# still runs first, and the returned directory stays on this list.
+pf_tmp_arm
 
 count_word() {
     grep -o -F "$1" "$2" | wc -l | tr -d ' '
@@ -35,6 +41,7 @@ count_word() {
 gen_one() {
     _flag=$1
     _dir=$(mktemp -d)
+    pf_tmp_register "$_dir"
     stub_list_sources "$ROOT" "$_dir/out/image"
     if [ "$_flag" = 1 ]; then
         env PF_DEV_CONSOLE=1 PF_DEV_CONSOLE_CONFIRM=1 PF_NO_FIRMWARE=1 \
@@ -45,6 +52,9 @@ gen_one() {
             PF_GEN_OUT="$_dir/out/image" \
             "$ROOT/image/initramfs/gen.sh" >/dev/null
     fi
+    # The frame list temp is still removed with this subshell. The
+    # returned directory has to outlive it.
+    pf_tmp_handoff "$_dir"
     printf '%s\n' "$_dir"
 }
 
@@ -87,6 +97,7 @@ grep -F -q 'mutation-anchor: dev-reboot-wait' "$dev" || fail "dev wait markers m
 
 # Harness below. The generated trap text is not executed.
 work=$(mktemp -d)
+pf_tmp_register "$work"
 awk '
     $0 == "  # mutation-anchor: dev-reboot-wait" { p = 1; next }
     $0 == "  # mutation-anchor: dev-reboot-wait-end" { p = 0; next }

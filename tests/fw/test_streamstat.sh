@@ -1,9 +1,13 @@
 #!/bin/sh
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 make -C "$ROOT" -s out/host/streamstat >/dev/null
 SS=$ROOT/out/host/streamstat
 d=$(mktemp -d)
+pf_tmp_register "$d"
 trap 'rm -rf "$d"' EXIT
 printf 'abc\000def' > "$d/in.bin"
 "$SS" -s "$d/st" -o "$d/out.bin" < "$d/in.bin"

@@ -7,8 +7,12 @@
 # Per case: exit code, network count, whitelist, exact 3-line header (country=US; no update_config line), exact
 # block layout, per-block skip log line, no input values in logs/output. Exit non-zero on any failure.
 set -u
+PF_TMP_HELPER=$(CDPATH= cd -- "$(dirname "$0")/../../../.." && pwd)/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 H=$(cd "$(dirname "$0")" && pwd); GEN=$H/../../wpa-gen.sh; ME=$(id -u)
 T=$(mktemp -d "${TMPDIR:-/tmp}/wpagen.XXXXXX"); trap 'rm -rf "$T"' EXIT
+pf_tmp_register "$T"
 fail=0; pass=0
 # (1) Frame suite
 mkdir "$T/frame" && cp "$H/run.sh" "$H/check.sh" "$T/frame/" && cp -r "$H/fixtures" "$T/frame/" && chmod 600 "$T/frame/fixtures/"*
@@ -29,6 +33,7 @@ P=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef; S=746573742d
 while IFS='|' read -r n rc nets lg; do
   case $n in ''|'#'*) continue;; esac
   d=$(mktemp -d "$T/c.XXXXXX"); chmod 700 "$d"; in=$d/wifi.conf; out=$d/wpa.conf; why=""
+  pf_tmp_register "$d"
   [ -f "$H/hooks-cases/$n" ] && { cp "$H/hooks-cases/$n" "$in"; chmod 600 "$in"; }
   timeout 5 sh "$T/wg.sh" "$in" "$out" > "$d/log" 2>&1; r=$?
   [ "$r" = "$rc" ] || why="$why exit=$r/want$rc"
@@ -77,15 +82,19 @@ P1=$H/hooks-cases/h01-valid-psk
 xc() { # name ok-condition
   if eval "$2"; then pass=$((pass+1)); echo "ok   $1"; else fail=$((fail+1)); echo "FAIL $1"; fi; }
 d=$(mktemp -d "$T/x.XXXXXX"); chmod 700 "$d"; mkfifo "$d/wifi.conf"; t0=$(date +%s%N)
+pf_tmp_register "$d"
 timeout 5 sh "$T/wg.sh" "$d/wifi.conf" "$d/wpa.conf" > "$d/log" 2>&1; r=$?; ms=$(( ($(date +%s%N) - t0) / 1000000 ))
 xc "x1-fifo-refused-fast (rc=$r ${ms}ms)" '[ "$r" = 1 ] && [ "$ms" -lt 2000 ] && [ "$(cat "$d/wpa.conf")" = "$HDR" ] && grep -q "not-regular" "$d/log"'
 d=$(mktemp -d "$T/x.XXXXXX"); chmod 700 "$d"; cp "$P1" "$d/wifi.conf"; chmod 600 "$d/wifi.conf"; echo PREVIOUS > "$d/wpa.conf"; chmod 770 "$d"
+pf_tmp_register "$d"
 timeout 5 sh "$T/wg.sh" "$d/wifi.conf" "$d/wpa.conf" > "$d/log" 2>&1; r=$?; chmod 700 "$d"
 xc "x2-exit2-keeps-previous-config (rc=$r)" '[ "$r" = 2 ] && [ "$(cat "$d/wpa.conf")" = PREVIOUS ] && [ "$(ls "$d" | wc -l)" = 3 ]'
 d=$(mktemp -d "$T/x.XXXXXX"); chmod 700 "$d"; echo PREVIOUS > "$d/wpa.conf"
+pf_tmp_register "$d"
 timeout 5 sh "$T/wg.sh" "$d/wpa.conf" > "$d/log" 2>&1; r=$?
 xc "x3-usage-exit2-keeps-previous (rc=$r)" '[ "$r" = 2 ] && [ "$(cat "$d/wpa.conf")" = PREVIOUS ]'
 d=$(mktemp -d "$T/x.XXXXXX"); chmod 700 "$d"; cp "$P1" "$d/wifi.conf"; chmod 600 "$d/wifi.conf"
+pf_tmp_register "$d"
 timeout 5 sh "$T/wg-bad.sh" "$d/wifi.conf" "$d/wpa.conf" > "$d/log" 2>&1; r=$?
 xc "x4-non-numeric-uid-refused (rc=$r)" '[ "$r" = 1 ] && [ "$(cat "$d/wpa.conf")" = "$HDR" ] && grep -q "uid-lookup" "$d/log"'
 # Output check self-test: any update_config line (0 or 1) in a generated config is rejected by the whitelist,

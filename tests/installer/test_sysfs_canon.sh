@@ -4,6 +4,9 @@
 # the controller. Resolve must still return the SD and must not use eMMC.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 BB=/bin/busybox
 
 fail() {
@@ -14,6 +17,7 @@ fail() {
 [ -x "$BB" ] || fail "busybox is required"
 
 work=$(mktemp -d)
+pf_tmp_register "$work"
 trap 'rm -rf "$work"' EXIT
 sys=$work/sys
 mkdir -p "$work/bin"

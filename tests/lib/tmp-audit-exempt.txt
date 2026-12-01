@@ -1,0 +1,8 @@
+# Exact repo-relative path, tab, reason.
+# This list may only shrink. A new line fails tests/lib/test_tmp_audit.sh.
+tools/frame/pf-standalone-reapply.sh	atomic mktemp beside the config path in a shipped snippet; not a host scratch directory
+tools/frame/pf-standalone.proposed.sh	atomic mktemp beside the config path in a proposed shipped snippet; not a host scratch directory
+tools/build_jpeg.sh	build tooling for pinned third-party code; left unchanged so shipped outputs cannot move; tracked as a follow-up
+tools/build_mbedtls.sh	build tooling for pinned third-party code; left unchanged so shipped outputs cannot move; tracked as a follow-up
+tools/fonts.sh	font staging tooling that feeds shipped assets; left unchanged; tracked as a follow-up
+tools/dev/extract-firmware.sh	dev extraction tool; its test runs it with a TMPDIR containing a space, which the temp helper does not support; left unchanged; tracked as a follow-up

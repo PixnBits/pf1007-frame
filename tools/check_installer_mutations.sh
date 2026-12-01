@@ -1,7 +1,15 @@
 #!/bin/sh
 # Behavioural mutations for first-boot installer guards. Docker-free.
 set -eu
-ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+if [ "${PF_MUTATIONS_SOURCE_ONLY:-}" != 1 ] || [ -z "${ROOT:-}" ]; then
+    ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+fi
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
+# copy_tree runs under $(...). Arm here so the work directory stays on
+# this shell's list after the function returns.
+pf_tmp_arm
 survived=0
 
 report() {
@@ -35,6 +43,13 @@ run_one() {
 
 copy_tree() {
     work=$(mktemp -d)
+    pf_tmp_register "$work"
+    # Tests set PF_COPY_TREE_HOLD to a marker path. The copy then waits so a
+    # signal can land after the work directory exists. Unset, this is a no-op.
+    if [ -n "${PF_COPY_TREE_HOLD:-}" ]; then
+        printf 'ready\n' > "$PF_COPY_TREE_HOLD"
+        sleep 30
+    fi
     mkdir -p "$work/image" "$work/tests" "$work/tools" "$work/src"
     cp -a "$ROOT/image/installer" "$work/image/installer"
     cp -a "$ROOT/tests/installer" "$work/tests/installer"
@@ -80,6 +95,9 @@ copy_tree() {
     ln -s "$ROOT/out/host" "$work/out/host"
     ln -s "$ROOT/out/bin" "$work/out/bin"
     ln -s "$ROOT/out/obj" "$work/out/obj"
+    # Keep the directory for the caller. A failure before this line still
+    # removes it when the subshell exits.
+    pf_tmp_handoff "$work"
     printf '%s\n' "$work"
 }
 
@@ -1413,6 +1431,10 @@ run_check_ram_seam_test_only() {
         run_one check-ram-seam-test-only "$work" test_check_work_ram.sh
     fi
 }
+
+if [ "${PF_MUTATIONS_SOURCE_ONLY:-}" = 1 ]; then
+    return 0 2>/dev/null || exit 0
+fi
 
 if [ -n "${PF_MUTATION_ONLY:-}" ]; then
     printf '%s\n' 'mutation | failing test name(s) | result'

@@ -5,6 +5,9 @@
 # exists there. A missing file at the baseline is the initial list.
 # No environment variable skips this. Missing git or origin/main fails.
 set -eu
+PF_TMP_HELPER=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 
 list_rel=tests/visual-diff-allow.txt
 
@@ -48,7 +51,9 @@ well_formed() {
     names=$1
     pin=$2
     sorted=$(mktemp "${TMPDIR:-/tmp}/pf1007-vdsort.XXXXXX")
+    pf_tmp_register "$sorted"
     uniq=$(mktemp "${TMPDIR:-/tmp}/pf1007-vduniq.XXXXXX")
+    pf_tmp_register "$uniq"
     LC_ALL=C sort "$names" > "$sorted"
     LC_ALL=C sort -u "$names" > "$uniq"
     count=$(wc -l < "$names" | tr -d ' ')
@@ -99,8 +104,11 @@ compare_blob() {
         return 0
     fi
     base_names=$(mktemp "${TMPDIR:-/tmp}/pf1007-vdbase.XXXXXX")
+    pf_tmp_register "$base_names"
     base_pinfile=$(mktemp "${TMPDIR:-/tmp}/pf1007-vdpin.XXXXXX")
+    pf_tmp_register "$base_pinfile"
     blob=$(mktemp "${TMPDIR:-/tmp}/pf1007-vdblob.XXXXXX")
+    pf_tmp_register "$blob"
     git -C "$root" show "$rev:$list_rel" > "$blob"
     if ! parse_list "$blob" "$base_names" "$base_pinfile"; then
         echo "visual allow baseline $label is malformed" >&2
@@ -124,7 +132,9 @@ growth_check() {
     root=$1
     list=$root/$list_rel
     now_names=$(mktemp "${TMPDIR:-/tmp}/pf1007-vdnow.XXXXXX")
+    pf_tmp_register "$now_names"
     now_pinfile=$(mktemp "${TMPDIR:-/tmp}/pf1007-vdpinnow.XXXXXX")
+    pf_tmp_register "$now_pinfile"
     cleanup() {
         rm -f "$now_names" "$now_pinfile"
     }
@@ -191,6 +201,7 @@ write_allow() {
 
 self_test() {
     scratch=$(mktemp -d "${TMPDIR:-/tmp}/pf1007-vdallow-XXXXXX")
+    pf_tmp_register "$scratch"
     trap 'rm -rf "$scratch"' EXIT INT TERM
     err=$scratch/err
     repo=$scratch/repo

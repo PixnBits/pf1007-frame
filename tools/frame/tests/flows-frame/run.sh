@@ -7,10 +7,14 @@ set -u
 : "${TMPDIR:=/tmp}"
 H=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd) || exit 1
 ROOT=$(CDPATH='' cd -- "$H/../../../.." && pwd) || exit 1
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 RUN=$ROOT/tools/frame/flows-frame/run.sh
 [ -f "$RUN" ] || { echo "missing $RUN" >&2; exit 1; }
 
 D=$(mktemp -d "$TMPDIR/flowsframe-cfg.XXXXXX") || exit 1
+pf_tmp_register "$D"
 trap 'rm -rf "$D"' EXIT
 MARKER=$D/marker
 

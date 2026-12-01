@@ -2,6 +2,9 @@
 # Background check: ticker rules, tmpfs guard, job stop, and the install gate.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 # shellcheck disable=SC1091
 . "$ROOT/tests/installer/lib.sh"
 installer_build
@@ -37,7 +40,9 @@ stop_left() {
 }
 
 T=$(mktemp -d)
+pf_tmp_register "$T"
 W=$(mktemp -d /tmp/pf-chk.XXXXXX)
+pf_tmp_register "$W"
 trap 'stop_left; rm -rf "$T" "$W"' EXIT
 mkdir -p "$T/p3" "$T/p4" "$T/work" "$T/tgt" "$T/ext"
 export PF_INSTALLER_TEST=1

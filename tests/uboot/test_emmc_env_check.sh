@@ -4,6 +4,9 @@
 set -eu
 export PYTHONDONTWRITEBYTECODE=1
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 CHECK=$ROOT/image/uboot/check-emmc-env.sh
 BOOT=$(cat "$ROOT/image/uboot/emmc-bootcmd.txt")
 if [ -z "$BOOT" ]; then
@@ -11,6 +14,7 @@ if [ -z "$BOOT" ]; then
     exit 1
 fi
 T=$(mktemp -d "${TMPDIR:-/tmp}/emmc-env.XXXXXX")
+pf_tmp_register "$T"
 cleanup() {
     rm -rf "$T"
 }

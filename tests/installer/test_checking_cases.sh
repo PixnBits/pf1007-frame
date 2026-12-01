@@ -3,6 +3,9 @@
 # The host number is not a frame measurement.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 BIN=$ROOT/out/bin/pf1007-installer-screens
 SS=$ROOT/out/host/streamstat
 NOTE=${PF_CHECK_TIMING:-${TMPDIR:-/tmp}/pf-check-timing.txt}
@@ -36,6 +39,7 @@ idle=$(lag_of)
     exit 1
 }
 busy=$(mktemp -d /tmp/pf-lagjob.XXXXXX)
+pf_tmp_register "$busy"
 setsid nice -n 10 sh -c 'while :; do :; done' >/dev/null 2>&1 &
 busy_pid=$!
 setsid sh -c 'dd if=/dev/zero bs=1048576 count=32 2>/dev/null | nice -n 10 gzip -c | nice -n 10 "$1" -p "$2" -o /dev/null' \
@@ -70,6 +74,7 @@ touch_ns() {
 . "$ROOT/image/installer/lib/touch.sh"
 export PF_INSTALLER_TEST=1
 busy=$(mktemp -d /tmp/pf-touchjob.XXXXXX)
+pf_tmp_register "$busy"
 export PF_FIRMWARE_DEST=$busy
 mkdir -p "$busy/silead"
 export PF_TOUCH_NODE=$busy/ev

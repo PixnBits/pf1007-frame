@@ -1,6 +1,9 @@
 # shellcheck shell=sh
 # Shared installer test helpers. Source after ROOT is set.
 
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 installer_build() {
     _mb=${PF_MAKE_ROOT:-$ROOT}
     if [ ! -x "$_mb/out/bin/pf1007-installer" ]; then
@@ -11,6 +14,7 @@ installer_build() {
 
 installer_setup() {
     T=$(mktemp -d)
+    pf_tmp_register "$T"
     export T
     mkdir -p "$T/sys/block" "$T/proc/device-tree" "$T/p1/firstboot" "$T/p2/log" \
         "$T/p3" "$T/p4" "$T/work" "$T/firmware"
@@ -133,6 +137,7 @@ installer_write_part() {
     _boot=$6
     _off=$((446 + _slot * 16))
     _tmp=$(mktemp)
+    pf_tmp_register "$_tmp"
     printf "\\$(printf '%03o' "$_boot")\\000\\000\\000\\$(printf '%03o' "$_type")\\000\\000\\000" > "$_tmp"
     installer_le32 "$_start" >> "$_tmp"
     installer_le32 "$_size" >> "$_tmp"
@@ -191,6 +196,9 @@ installer_cleanup() {
     if [ -n "${T:-}" ]; then
         rm -rf "$T"
     fi
+    # Also drop every path registered with the temp helper. Tests that
+    # replace the EXIT trap with this function still remove those paths.
+    pf_tmp_cleanup || true
 }
 
 # BusyBox 1.37 mke2fs usage, as separate words:

@@ -4,6 +4,9 @@
 # eMMC is never the report disk. RAM is not described as persistent.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 # shellcheck disable=SC1091
 . "$ROOT/tests/installer/lib.sh"
 installer_build
@@ -84,6 +87,7 @@ run_case() {
     _want=$6
     rm -rf "$WORK"
     WORK=$(mktemp -d)
+    pf_tmp_register "$WORK"
     mkdir -p "$WORK/root/tmp" "$WORK/ram" "$WORK/card" "$WORK/bin" \
         "$WORK/w" "$WORK/sys" "$WORK/proc/device-tree"
     # /report starts as RAM. A successful fake mount retargets the symlink

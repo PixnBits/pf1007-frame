@@ -3,6 +3,9 @@
 # No block devices. The host installer binary must not open /dev/kmsg.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 # shellcheck disable=SC1091
 . "$ROOT/image/installer/lib/common.sh"
 # shellcheck disable=SC1091
@@ -11,6 +14,7 @@ ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
 . "$ROOT/image/installer/lib/trace.sh"
 
 work=$(mktemp -d)
+pf_tmp_register "$work"
 trap 'rm -rf "$work"' EXIT
 export PF_INSTALLER_TEST=1
 export PF_TRACE_SPOOL=$work/spool.log

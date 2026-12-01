@@ -3,6 +3,9 @@
 # The U-Boot one-shot in image/boot/boot.cmd is the only boot0 write.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 fail() {
     printf '%s\n' "test_no_never_list: $*" >&2
     exit 1
@@ -60,6 +63,7 @@ if [ -e /dev/mmcblk2 ]; then
     fail "/dev/mmcblk2 exists"
 fi
 T=$(mktemp -d)
+pf_tmp_register "$T"
 trap 'rm -rf "$T"' EXIT
 printf 'x\n' > "$T/real"
 ln -s "$T/real" "$T/link"

@@ -3,9 +3,13 @@
 # Lines stay in the RAM spool and PF_UI_LOG_PERSIST. No /dev node.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 # Persist/spool paths must pass the production allowlist (/tmp/...).
 # mktemp without a template follows TMPDIR, which is not always /tmp.
 work=$(mktemp -d /tmp/pf-ui-log.XXXXXX)
+pf_tmp_register "$work"
 trap 'rm -rf "$work"' EXIT
 
 fail() {

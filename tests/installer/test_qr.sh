@@ -1,7 +1,11 @@
 #!/bin/sh
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 d=$(mktemp -d)
+pf_tmp_register "$d"
 trap 'rm -rf "$d"' EXIT
 cc -std=c11 -Wall -Wextra -Werror -O2 -I"$ROOT/src/installer" \
     -o "$d/qr" "$ROOT/tests/installer/test_qr.c" "$ROOT/src/installer/qr.c"

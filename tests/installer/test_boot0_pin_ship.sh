@@ -4,6 +4,9 @@
 # not commit vendor firmware or a made-up pin.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 # shellcheck disable=SC1091
 . "$ROOT/tests/fw/lib.sh"
 
@@ -26,6 +29,7 @@ fi
 printf '%s\n' "ok signed manifest has no boot0 field"
 
 T=$(mktemp -d /tmp/boot0-pin-ship.XXXXXX)
+pf_tmp_register "$T"
 cleanup() {
     rm -rf "$T"
 }

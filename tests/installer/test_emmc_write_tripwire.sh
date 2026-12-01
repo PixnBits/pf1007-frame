@@ -5,6 +5,9 @@
 # gate is allowed. An unguarded device or boot0 write is not.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 # shellcheck disable=SC1091
 . "$ROOT/tests/installer/lib.sh"
 installer_build
@@ -163,6 +166,7 @@ if [ -e /dev/mmcblk2 ]; then
     fail "/dev/mmcblk2 exists"
 fi
 _gate=$(mktemp -d)
+pf_tmp_register "$_gate"
 printf 'x\n' > "$_gate/real"
 ln -s "$_gate/real" "$_gate/link"
 export PF_EMMC_NODE=$_gate/link

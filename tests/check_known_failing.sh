@@ -5,6 +5,9 @@
 # Shrinking or staying the same is fine. No environment variable skips this.
 # Missing git, a missing origin/main, or a failed merge-base fails the check.
 set -eu
+PF_TMP_HELPER=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 
 ids_of() {
     file=$1
@@ -46,10 +49,15 @@ growth_check() {
         return 1
     }
     basefile=$(mktemp "${TMPDIR:-/tmp}/pf1007-kfbase.XXXXXX")
+    pf_tmp_register "$basefile"
     nowraw=$(mktemp "${TMPDIR:-/tmp}/pf1007-kfnow.XXXXXX")
+    pf_tmp_register "$nowraw"
     baseraw=$(mktemp "${TMPDIR:-/tmp}/pf1007-kfraw.XXXXXX")
+    pf_tmp_register "$baseraw"
     nowids=$(mktemp "${TMPDIR:-/tmp}/pf1007-kfids.XXXXXX")
+    pf_tmp_register "$nowids"
     baseids=$(mktemp "${TMPDIR:-/tmp}/pf1007-kfbaseids.XXXXXX")
+    pf_tmp_register "$baseids"
     if git -C "$root" cat-file -e "$base:tests/flows/known-failing.txt" 2>/dev/null; then
         git -C "$root" show "$base:tests/flows/known-failing.txt" > "$basefile"
     else
@@ -84,6 +92,7 @@ repo_id() {
 
 self_test() {
     scratch=$(mktemp -d "${TMPDIR:-/tmp}/pf1007-kf-XXXXXX")
+    pf_tmp_register "$scratch"
     trap 'rm -rf "$scratch"' EXIT INT TERM
     err=$scratch/err
     oldpath=$PATH

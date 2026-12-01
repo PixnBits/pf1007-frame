@@ -3,6 +3,9 @@
 # in the generated init and in the cpio list.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 # shellcheck disable=SC1091
 . "$ROOT/image/common.sh"
 # shellcheck disable=SC1091
@@ -15,6 +18,7 @@ count_word() {
 run_one() {
     flag=$1
     dir=$(mktemp -d)
+    pf_tmp_register "$dir"
     stub_list_sources "$ROOT" "$dir/out/image"
     if [ "$flag" = unset ]; then
         env -u PF_DEV_CONSOLE -u PF_DEV_CONSOLE_CONFIRM PF_NO_FIRMWARE=1 \
@@ -79,7 +83,9 @@ run_one 1
 # Environment-only 1 is refused at parse time. The command line is allowed
 # and names the dev-console output directory. image-gen only runs gen.sh.
 err=$(mktemp)
+pf_tmp_register "$err"
 log=$(mktemp)
+pf_tmp_register "$log"
 if env -u PF_DEV_CONSOLE_CONFIRM PF_DEV_CONSOLE=1 \
     make -C "$ROOT" -n image-gen >"$log" 2>"$err"; then
     echo "env PF_DEV_CONSOLE=1 was allowed" >&2
@@ -116,6 +122,7 @@ if ! grep -F "PF_GEN_OUT='$ROOT/out/image-devconsole'" "$log" >/dev/null; then
 fi
 
 dir=$(mktemp -d)
+pf_tmp_register "$dir"
 if env -u PF_DEV_CONSOLE_CONFIRM PF_DEV_CONSOLE=1 PF_NO_FIRMWARE=1 \
     PF_GEN_OUT="$dir/direct" "$ROOT/image/initramfs/gen.sh" >"$log" 2>"$err"; then
     echo "direct PF_DEV_CONSOLE=1 without confirm was allowed" >&2
