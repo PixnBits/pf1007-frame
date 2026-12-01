@@ -9,8 +9,6 @@ PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
 . "$ROOT/tests/installer/lib.sh"
 installer_build
 UI=$ROOT/out/bin/pf1007-installer
-NOTE=${PF_CHECK_TIMING:-${TMPDIR:-/tmp}/pf-check-timing.txt}
-mkdir -p "$(dirname "$NOTE")"
 
 fail() {
     printf '%s\n' "test_checking_flow: $*" >&2
@@ -41,9 +39,15 @@ stop_left() {
 
 T=$(mktemp -d)
 pf_tmp_register "$T"
-W=$(mktemp -d /tmp/pf-chk.XXXXXX)
+W=$(mktemp -d "${TMPDIR:-/tmp}/pf-chk.XXXXXX")
 pf_tmp_register "$W"
-trap 'stop_left; rm -rf "$T" "$W"' EXIT
+if [ -n "${PF_CHECK_TIMING:-}" ]; then
+    NOTE=$PF_CHECK_TIMING
+    mkdir -p "$(dirname "$NOTE")"
+else
+    NOTE=$T/pf-check-timing.txt
+fi
+trap 'stop_left; rm -rf "$T" "$W"; pf_tmp_shutdown' EXIT
 mkdir -p "$T/p3" "$T/p4" "$T/work" "$T/tgt" "$T/ext"
 export PF_INSTALLER_TEST=1
 export PF_P3=$T/p3

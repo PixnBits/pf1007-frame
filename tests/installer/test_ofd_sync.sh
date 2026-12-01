@@ -7,10 +7,11 @@ ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
 PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
 # shellcheck disable=SC1090
 . "$PF_TMP_HELPER"
-T=$(mktemp -d /tmp/ofd-sync.XXXXXX)
+T=$(mktemp -d "${TMPDIR:-/tmp}/ofd-sync.XXXXXX")
 pf_tmp_register "$T"
 cleanup() {
     rm -rf "$T"
+    pf_tmp_shutdown
 }
 trap cleanup EXIT
 

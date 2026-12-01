@@ -9,7 +9,6 @@ PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
 # shellcheck disable=SC1091
 . "$ROOT/tests/installer/lib.sh"
 INST=${PF_INSTALLER_ROOT:-$ROOT/image/installer}
-NOTE=${PF_CHECK_TIMING:-${TMPDIR:-/tmp}/pf-check-timing.txt}
 
 fail() {
     printf '%s\n' "test_checking_r3: $*" >&2
@@ -51,9 +50,15 @@ stop_left() {
 
 T=$(mktemp -d)
 pf_tmp_register "$T"
-W=$(mktemp -d /tmp/pf-r3.XXXXXX)
+W=$(mktemp -d "${TMPDIR:-/tmp}/pf-r3.XXXXXX")
 pf_tmp_register "$W"
-trap 'stop_left; rm -rf "$T" "$W"' EXIT
+if [ -n "${PF_CHECK_TIMING:-}" ]; then
+    NOTE=$PF_CHECK_TIMING
+    mkdir -p "$(dirname "$NOTE")"
+else
+    NOTE=$T/pf-check-timing.txt
+fi
+trap 'stop_left; rm -rf "$T" "$W"; pf_tmp_shutdown' EXIT
 mkdir -p "$T/p1/firstboot" "$T/p3" "$T/p4" "$T/tgt" "$T/ext" "$W"
 export PF_INSTALLER_TEST=1
 export PF_INSTALLER_ROOT=$INST

@@ -28,6 +28,7 @@ SHM=/dev/shm/pf-emmc-r4-$$
 cleanup() {
     rm -f "$SHM"
     rm -rf "$T"
+    pf_tmp_shutdown
 }
 trap cleanup EXIT
 
@@ -200,7 +201,7 @@ export PF_EMMC_BOOT0_SIM_MARK=$T/boot0-mark.ran
 mkdir -p "$T/bin"
 cat > "$T/bin/reboot" << 'EOF'
 #!/bin/sh
-printf 'U9 reboot invoked\n' > "${PF_U9_REBOOT_MARK:-/tmp/u9-reboot}"
+printf 'U9 reboot invoked\n' > "${PF_U9_REBOOT_MARK:-${TMPDIR:-/tmp}/u9-reboot}"
 exit 99
 EOF
 chmod 755 "$T/bin/reboot"

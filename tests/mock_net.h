@@ -140,6 +140,8 @@ int pf_mock_https_port(const pf_mock *m);
 int pf_mock_dns_port(const pf_mock *m);
 int pf_mock_sntp_port(const pf_mock *m);
 const char *pf_mock_ca_path(const pf_mock *m);
+/* openssl transcript for make_certs. Under TMPDIR, swept with the test. */
+const char *pf_mock_openssl_log(void);
 /* Points the CA hook at this mock's CA and its sha256. 0 armed, -1 failed. */
 int pf_mock_arm_ca(const pf_mock *m);
 const char *pf_mock_wrong_ca_path(const pf_mock *m);

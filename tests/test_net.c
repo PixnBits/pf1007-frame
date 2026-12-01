@@ -2514,7 +2514,7 @@ void test_net(int *n, int *fail) {
     fclose(jf);
     opt_reset(&opt);
     if (pf_mock_start(&mock, root, &opt) != 0) {
-        fprintf(stderr, "mock start failed; see /tmp/pf1007-mock-openssl.log\n");
+        fprintf(stderr, "mock start failed; see %s\n", pf_mock_openssl_log());
         CHECK(0);
         free(g_jpeg);
         pf_clock_test_hooks(NULL, NULL);

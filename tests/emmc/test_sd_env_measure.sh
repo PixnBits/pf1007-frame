@@ -39,11 +39,12 @@ if "O_RDONLY" not in text:
 PY
 printf '%s\n' "ok measure script has no write path"
 
-T=$(mktemp -d /tmp/sd-env-measure.XXXXXX)
+T=$(mktemp -d "${TMPDIR:-/tmp}/sd-env-measure.XXXXXX")
 pf_tmp_register "$T"
 cleanup() {
     chmod -R u+w "$T" 2>/dev/null || true
     rm -rf "$T"
+    pf_tmp_shutdown
 }
 trap cleanup EXIT
 
