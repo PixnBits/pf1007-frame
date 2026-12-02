@@ -10,8 +10,9 @@ Arming is that record and the boot0 pin. A production user-area write
 also requires the runtime SD-boot proof (or boot0 mode `skip`). The
 proof is derived from this boot's command line, the SD sysfs host, and
 the p1 mount. A `p1/firstboot/brom-sd-first` file is not proof. The
-installer boot still loads the read-only DTB, so the kernel still
-refuses an eMMC write. See
+installer boot still loads the read-only DTB. The kernel can open the
+main user area for the rest of that boot only through the one-way
+release in [Trust boundary](#trust-boundary). See
 [EMMC-UBOOT-CONTRACT.md](EMMC-UBOOT-CONTRACT.md).
 
 ## What arms
@@ -94,25 +95,27 @@ tools/emmc-arming-status.sh [repo-root]
 ```
 
 Read-only. Stages a device-shaped layout in mktemp and sources the real
-installer helpers. Writes nothing in the tree. Prints four lines:
+installer helpers. Writes nothing in the tree. Prints five lines:
 
 ```text
 sd_env_record=absent|invalid|ok
 boot0_pin=ok|mismatch
 brom_proof_producer=runtime
 ARMING_DANGEROUS=0|1
+rw_release=kernel-one-way
 ```
 
 `brom_proof_producer=runtime` is static. This tree contains the runtime
-producer. The tool does not inspect a boot.
+producer. The tool does not inspect a boot. `rw_release=kernel-one-way`
+is also static. The tool does not read a device or a sysfs knob.
 
 Exit 0 unless the tool itself errors. This tree prints
-`sd_env_record=ok`, `boot0_pin=ok`, `brom_proof_producer=runtime`, and
-`ARMING_DANGEROUS=1`.
+`sd_env_record=ok`, `boot0_pin=ok`, `brom_proof_producer=runtime`,
+`ARMING_DANGEROUS=1`, and `rw_release=kernel-one-way`.
 
 `ARMING_DANGEROUS=1` means the record and pin both match. It does not
 mean a user-area write will proceed. The proof can still fail, and the
-installer boot still loads the read-only DTB.
+kernel release below is a separate check.
 
 ## Clean-build hashes
 
@@ -120,18 +123,63 @@ When taking the record commit, rebuild under `umask 022` and `umask 002`
 and confirm the image hashes match. This document does not record those
 hashes.
 
+## Trust boundary
+
+The installer boot loads `sun8i-a33-pf1007-installer-ro.dtb`, so mmc2
+stays `pf1007,force-ro`. U-Boot always loads that DTB. It does not
+select the read-write DTB. U-Boot cannot verify the arming record (only
+inside the uInitrd cpio) or the pin (any reference would be another
+card file).
+
+A write to the main user area is possible only after the kernel accepts
+a store of `release` on `/sys/block/$PF_EMMC_NAME/pf1007_release`. The
+kernel allows that store only when all of these hold:
+
+- The host device tree has `pf1007,force-ro`.
+- The attribute is the main user area. It is hidden on boot0, boot1,
+  and RPMB.
+- The writer is root and has `CAP_SYS_ADMIN`.
+- The buffer is `release`, or `release` plus one newline.
+- The kernel command line has exactly one `pf_firstboot=auto`, exactly
+  one `pf_uboot_bootdev=0`, and exactly one `pf_uboot_script=mmc:0`.
+- This boot has not already released. The commit is one atomic swap.
+  A second store returns `-EALREADY` and changes nothing.
+
+The flag is memory only. It is not stored on the card or the eMMC.
+The next boot starts closed. Nothing in the kernel clears the flag
+before reboot.
+
+These stay blocked on a force-ro host after a release: boot0, boot1,
+RPMB, `MMC_IOC_CMD`, `MMC_IOC_MULTI_CMD`, and `power_ro_lock`.
+`force_ro=0` stays blocked on the boot areas, and on the main area
+until that release.
+
+The installer writes the knob only on the production user-area path,
+after `pf_emmc_user_path` (record, pin, runtime proof, and node
+identity) and before the first write. If the knob already reads `rw`
+in this boot, it does not write again. A failed check leaves the knob
+unchanged and does not write the user area.
+
+Standalone, eMMC, and FEL boots lack those three command-line tokens,
+so the kernel refuses the store. The standalone DTB leaves mmc2
+disabled. On the installer boot the only userspace is init's fixed
+script, its fixed watchdog loops, and the installer. There is no
+network and no login.
+
+Anyone who can edit the SD card can forge the command-line tokens, the
+arming record, and the installer. There is no signature. The tokens
+are evidence of how this boot was started, not authentication. A
+dev-console build (`PF_DEV_CONSOLE=1`, not a release build) exposes a
+root shell that could write the knob.
+
+kexec into the read-write DTB, a two-boot environment request, and a
+device-tree overlay are not implemented.
+
 ## Still open
 
-- The read-write DTB is not selected. The installer boot always loads
-  `sun8i-a33-pf1007-installer-ro.dtb`, so mmc2 stays `pf1007,force-ro`
-  and no eMMC write can succeed yet. U-Boot cannot verify the arming
-  record (only inside the uInitrd cpio) or the pin (any reference would
-  be another card file). Fail closed: U-Boot always loads the read-only
-  DTB. The choices, not implemented here, are: a kernel one-way release
-  of `pf1007,force-ro` after the installer's checks (recommended); kexec
-  into the read-write DTB; a two-boot environment request (needs an
-  environment write; not recommended); a device-tree overlay (not
-  recommended).
+- The read-write DTB is not selected. U-Boot always loads
+  `sun8i-a33-pf1007-installer-ro.dtb`. The main user area opens for the
+  rest of that installer boot only through the kernel release above.
 - The runtime proof is one boot. It does not show that the BROM prefers
   the SD card on the next boot, or after boot0 or user-area contents
   change. It does not show that the card stays inserted. `boot.scr` is

@@ -13,9 +13,9 @@ record is committed, and arming is true when the pin matches. The proof
 is this boot's command line (`pf_uboot_bootdev=0` and
 `pf_uboot_script=mmc:0`, one of each), the SD disk on `1c0f000.mmc`,
 and p1 of that disk mounted at `/boot`. A `brom-sd-first` file is not
-proof. The installer boot still loads the read-only DTB, so the kernel
-still refuses an eMMC write. See
-[EMMC-ARMING.md](EMMC-ARMING.md).
+proof. The installer boot still loads the read-only DTB. The kernel
+can open the main user area for the rest of that boot only through the
+one-way release in [EMMC-ARMING.md](EMMC-ARMING.md).
 
 The test path runs when `PF_INSTALLER_TEST=1` and `PF_EMMC_NODE` is a
 regular file that is not a symlink, not under `/dev`, and not named like
@@ -128,7 +128,8 @@ once inside the dd helper, and not again in the same boot.
    step. Production `pf_emmc_user_path` calls `pf_emmc_arming_allowed`
    (record and pin) and also requires the proof (or skip mode) and the
    identified user-area node. The installer boot still loads the
-   read-only DTB, so the kernel still refuses an eMMC write. See
+   read-only DTB. The kernel can open the main user area for the rest
+   of that boot only through the one-way release in
    [EMMC-ARMING.md](EMMC-ARMING.md).
 8. `install.done`, then the remove-the-card screen.
 

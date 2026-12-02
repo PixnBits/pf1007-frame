@@ -128,11 +128,47 @@ console (physical serial access can change the environment
 interactively). FEL boots are refused because `mmc_bootdev` is unset.
 
 The installer boot still always loads
-`sun8i-a33-pf1007-installer-ro.dtb` (`pf1007,force-ro` on mmc2), so no
-eMMC write can succeed yet. The read-write DTB choice is not
-implemented. U-Boot cannot verify the arming record (it exists only
-inside the uInitrd cpio) or the pin (any reference would be another
-card file). See [EMMC-ARMING.md](EMMC-ARMING.md).
+`sun8i-a33-pf1007-installer-ro.dtb` (`pf1007,force-ro` on mmc2). The
+read-write DTB is not selected. U-Boot cannot verify the arming record
+(it exists only inside the uInitrd cpio) or the pin (any reference
+would be another card file). The main user area can open for the rest
+of that boot only through the kernel release in
+[Trust boundary](#trust-boundary). See
+[EMMC-ARMING.md](EMMC-ARMING.md).
+
+### Trust boundary
+
+The kernel keeps a `pf1007,force-ro` host read-only until a store of
+`release` on the main-area attribute `/sys/block/<disk>/pf1007_release`.
+The store is allowed only when the host has `pf1007,force-ro`, the
+attribute is the main user area (hidden on boot0, boot1, and RPMB), the
+writer is root with `CAP_SYS_ADMIN`, the buffer is `release` or
+`release` plus one newline, and the command line has exactly one
+`pf_firstboot=auto`, one `pf_uboot_bootdev=0`, and one
+`pf_uboot_script=mmc:0`. The commit is one in-memory atomic. A second
+store returns `-EALREADY`. The flag is not on disk. The next boot
+starts closed.
+
+Boot0, boot1, RPMB, `MMC_IOC_CMD`, `MMC_IOC_MULTI_CMD`, and
+`power_ro_lock` stay blocked on that host after the release.
+`force_ro=0` stays blocked outside the main area, and on the main area
+until the release.
+
+The installer writes that knob only after `pf_emmc_user_path` (record,
+pin, this proof, and node identity) and before the first user-area
+write. It does not write the knob on any other path. If the knob
+already reads `rw` in this boot, it does not write again.
+
+Standalone, eMMC, and FEL boots lack the three tokens, so the kernel
+refuses. The standalone DTB leaves mmc2 disabled. On the installer boot
+the only userspace is init's fixed script, its fixed watchdog loops,
+and the installer: no network and no login.
+
+Anyone who can edit the SD card can forge the tokens, the record, and
+the installer. There is no signature. The tokens are evidence of how
+this boot was started, not authentication. A dev-console build
+(`PF_DEV_CONSOLE=1`, not a release build) exposes a root shell that
+could write the knob.
 
 Today's first-boot kernel uses `sun8i-a33-pf1007-installer-ro.dts`: mmc2
 enabled, 4-bit, `pf1007,no-ddr`, `pf1007,force-ro`. `blindAM` still leaves
@@ -353,8 +389,9 @@ identified user-area block node when `pf_emmc_arming_allowed` is true,
 the BROM SD-first proof holds or the mode is skip, and the node identity
 checks pass. The record is committed and arming is true when the pin
 matches. The proof is the runtime SD-boot check in section 2. A marker
-file is not proof. The installer boot still loads the read-only DTB,
-so the kernel still refuses an eMMC write. The test path
+file is not proof. The installer boot still loads the read-only DTB.
+The kernel can open the main user area for the rest of that boot only
+through the [trust boundary](#trust-boundary). The test path
 (`PF_INSTALLER_TEST=1`) still refuses a block device and writes only a
 regular file.
 
@@ -468,17 +505,19 @@ stops. Markers record progress only.
    `pf_emmc_user_path` calls that predicate and also requires the BROM
    SD-first proof (or skip mode) and the identified user-area node.
    That proof is the runtime check in section 2. A marker file is not
-   proof. The installer boot still loads the read-only DTB, so the
-   kernel still refuses an eMMC write.
+   proof. The installer boot still loads the read-only DTB. The kernel
+   can open the main user area for the rest of that boot only through
+   the [trust boundary](#trust-boundary).
    On the next boot (E-24 resume) the step checks that
    `pf_emmc_boot0` is cleared and does a read-only readback of the
    hardware boot0 node against the pin. Resume does not request again.
    Without the section 2 proof there is no request. `skip`
    writes nothing to boot0 and is only for development and tests.
    There is no `linux` value. Step 7 is only reachable after steps 1-6.
-   With the record committed, steps 1-6 still do not write: the
-   read-only DTB keeps mmc2 forced read-only, and a boot that fails
-   the section 2 proof is refused unless the mode is skip. Frame test of
+   With the record committed, steps 1-6 write the user area only after
+   the section 2 proof (unless the mode is skip) and the kernel release
+   in the [trust boundary](#trust-boundary). A boot that fails the proof
+   is refused unless the mode is skip. Frame test of
    option A is still open. The U-Boot-side load of the SD FAT env file during boot is
    still not independently captured. See [EMMC-ARMING.md](EMMC-ARMING.md).
 8. `install.done`, then the "remove the card" screen. The card keeps the
@@ -493,7 +532,7 @@ the installer. Codes:
 
 | code | when |
 |---|---|
-| E-20 | preflight failure, including a missing or bad `boot0.bin.gz`, or the eMMC is not the stock layout or our partial-install layout; no write |
+| E-20 | preflight failure, including a missing or bad `boot0.bin.gz`, the eMMC is not the stock layout or our partial-install layout, or the one-way kernel release was refused; no user-area write |
 | E-21 | a write failed |
 | E-22 | read-back mismatch; stop; no later step |
 | E-23 | boot0 step failed |
@@ -657,7 +696,8 @@ open a real block device. `make test` must not be able to reach a write.
   the one-unit BROM order after boot0 or user-area contents change,
   whether the card is still inserted on the next boot, and any
   signature over `boot.scr` (out of scope). A marker file is not proof.
-  Choosing the read-write DTB is not implemented; see
+  Choosing the read-write DTB is not implemented. The kernel one-way
+  release is the trust boundary in section 2. See
   [EMMC-ARMING.md](EMMC-ARMING.md).
 - Frame measurement of the SD FAT env file name and location is
   answered for the stand-in copy. On 2026-12-01, between 9:54 and
