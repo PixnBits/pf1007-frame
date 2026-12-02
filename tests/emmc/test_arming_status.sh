@@ -22,7 +22,7 @@ if [ ! -f "$TOOL" ]; then
     fail "missing tools/emmc-arming-status.sh"
 fi
 
-T=$(mktemp -d /tmp/arming-status.XXXXXX)
+T=$(mktemp -d "${TMPDIR:-/tmp}/arming-status.XXXXXX")
 pf_tmp_register "$T"
 cleanup() {
     rm -rf "$T"

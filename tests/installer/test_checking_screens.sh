@@ -19,7 +19,7 @@ fi
 
 TD=$(mktemp -d "${TMPDIR:-/tmp}/checking-screens.XXXXXX")
 pf_tmp_register "$TD"
-trap 'rm -rf "$TD"' EXIT
+trap 'rm -rf "$TD"; pf_tmp_shutdown' EXIT
 CC=${CC:-gcc}
 SHA=$(git -C "$ORIG" rev-parse HEAD 2>/dev/null || printf '%s' unknown)
 
@@ -116,8 +116,12 @@ done
 "$CC" -o "$TD/bin" @"$TD/link.rsp" -lm -pthread
 "$TD/bin" --check-rules
 
-NOTE=${PF_CHECK_TIMING:-${TMPDIR:-/tmp}/pf-check-timing.txt}
-mkdir -p "$(dirname "$NOTE")"
+if [ -n "${PF_CHECK_TIMING:-}" ]; then
+    NOTE=$PF_CHECK_TIMING
+    mkdir -p "$(dirname "$NOTE")"
+else
+    NOTE=$TD/pf-check-timing.txt
+fi
 extract_us() {
     "$TD/bin" --time-extract | awk '/^extract_paint_us / { print $2; exit }'
 }
@@ -126,7 +130,7 @@ idle_us=$(extract_us)
     printf '%s\n' "test_checking_screens: extract paint missing" >&2
     exit 1
 }
-busy=$(mktemp -d /tmp/pf-exjob.XXXXXX)
+busy=$(mktemp -d "${TMPDIR:-/tmp}/pf-exjob.XXXXXX")
 pf_tmp_register "$busy"
 setsid nice -n 19 sh -c 'while :; do :; done' >/dev/null 2>&1 &
 busy_pid=$!

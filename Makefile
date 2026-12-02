@@ -172,7 +172,7 @@ TMP_WRAP := -Wl,--wrap=mkdtemp -Wl,--wrap=mkstemp -Wl,--wrap=mkostemp \
 	-Wl,--wrap=mkstemps -Wl,--wrap=mkostemps -Wl,--wrap=fopen \
 	-Wl,--wrap=mkdir -Wl,--wrap=creat
 
-.PHONY: all test screenshots screens diff sim sim-build sim-native sim-docker sim-inner frame frame-inner frame-repro frame-dev frame-dev-inner frame-hook-check fonts asan-test jpeg-neon-check print-frame-srcs dev image-toolchain image-kernel image-uboot image-felstub image-userspace image-envtools image-initramfs image-gen image-boot image-boot-body image-sd image-sd-body image-gate-mutations image-emmc-payload wifi-modules
+.PHONY: all test test-body screenshots screens diff sim sim-build sim-native sim-docker sim-inner frame frame-inner frame-repro frame-dev frame-dev-inner frame-hook-check fonts asan-test jpeg-neon-check print-frame-srcs dev image-toolchain image-kernel image-uboot image-felstub image-userspace image-envtools image-initramfs image-gen image-boot image-boot-body image-sd image-sd-body image-gate-mutations image-emmc-payload wifi-modules
 
 # Host binary with the dev input hook. Not installed by `make frame`.
 dev: out/bin/pf1007-flow
@@ -191,10 +191,14 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 		out/fit-photos/A.land.rgb out/obj/stub/backend_stub.o out/obj/mbedtls-client-check.o \
 		out/host/fwtool out/host/mkfat16 out/host/streamstat out/bin/pf1007-installer \
 		out/bin/pf1007-installer-screens out/bin/pf1007-update-verify
+	@sh tests/lib/run_clean_tmp.sh $(MAKE) --no-print-directory test-body
+
+test-body:
 	@mkdir -p out
 	@sh tests/tmp_leak_scan.sh > out/tmp-before.txt
 	./tests/lib/test_tmp_audit.sh
 	./tests/lib/test_tmpclean.sh
+	./tests/lib/test_run_clean_tmp.sh
 	./out/bin/pf1007-test
 	ASAN_OPTIONS=detect_stack_use_after_return=1:halt_on_error=1:detect_leaks=1 \
 		UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \

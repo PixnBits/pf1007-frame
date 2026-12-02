@@ -15,7 +15,7 @@ fail() {
 PIN_HEX=5ec2cdd96ca54378f55a161a6a59626de926ee8dcec18c565162c4b8490a3f6b
 OTHER_HEX=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 
-T=$(mktemp -d /tmp/arming-record-pin.XXXXXX)
+T=$(mktemp -d "${TMPDIR:-/tmp}/arming-record-pin.XXXXXX")
 pf_tmp_register "$T"
 cleanup() {
     rm -rf "$T"

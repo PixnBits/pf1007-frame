@@ -11,11 +11,12 @@ PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
 . "$PF_TMP_HELPER"
 SIGN=${PF_SIGN_SH:-$ROOT/tools/release/sign.sh}
 VERIFY=$ROOT/out/bin/pf1007-update-verify
-T=$(mktemp -d -p /tmp sign-pkcs11.XXXXXX)
+saved_tmpdir=${TMPDIR-}
+T=$(mktemp -d -p "${TMPDIR:-/tmp}" sign-pkcs11.XXXXXX)
 pf_tmp_register "$T"
 export TMPDIR=$T
 saved_xdg=${XDG_RUNTIME_DIR-}
-trap 'rm -rf "$T" ${XDG_RT:+"$XDG_RT"}; if [ -n "${saved_xdg:-}" ]; then export XDG_RUNTIME_DIR="$saved_xdg"; else unset XDG_RUNTIME_DIR; fi' EXIT
+trap 'rm -rf "$T" ${XDG_RT:+"$XDG_RT"}; if [ -n "${saved_xdg:-}" ]; then export XDG_RUNTIME_DIR="$saved_xdg"; else unset XDG_RUNTIME_DIR; fi; if [ -n "${saved_tmpdir:-}" ]; then export TMPDIR="$saved_tmpdir"; else unset TMPDIR; fi; pf_tmp_shutdown' EXIT
 if [ "$(stat -f -c %T "$T" 2>/dev/null || printf '%s' no)" = tmpfs ]; then
     XDG_RT=$T/xdg-runtime
     mkdir -m 700 "$XDG_RT"

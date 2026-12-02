@@ -15,10 +15,11 @@ fail() {
     exit 1
 }
 
-T=$(mktemp -d /tmp/sd-env-pack.XXXXXX)
+T=$(mktemp -d "${TMPDIR:-/tmp}/sd-env-pack.XXXXXX")
 pf_tmp_register "$T"
 cleanup() {
     rm -rf "$T"
+    pf_tmp_shutdown
 }
 trap cleanup EXIT
 

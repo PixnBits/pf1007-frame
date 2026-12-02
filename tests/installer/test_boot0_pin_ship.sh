@@ -28,10 +28,11 @@ if grep -n 'k_logical' -A5 "$ROOT/src/update/manifest.c" | grep -q boot0; then
 fi
 printf '%s\n' "ok signed manifest has no boot0 field"
 
-T=$(mktemp -d /tmp/boot0-pin-ship.XXXXXX)
+T=$(mktemp -d "${TMPDIR:-/tmp}/boot0-pin-ship.XXXXXX")
 pf_tmp_register "$T"
 cleanup() {
     rm -rf "$T"
+    pf_tmp_shutdown
 }
 trap cleanup EXIT
 
