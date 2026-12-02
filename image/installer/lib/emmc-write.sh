@@ -7,8 +7,10 @@
 # node. The SD env verification record is committed. Arming is true
 # when that record verifies and the boot0 pin matches. pf_emmc_proof
 # derives the proof from this boot. A brom-sd-first file is not proof.
-# The installer boot still loads the read-only DTB, so the kernel
-# still refuses an eMMC write.
+# The installer boot still loads the read-only DTB. Before the first
+# user-area write of a boot, pf_emmc_rw_release stores "release" on the
+# main-area knob. The kernel opens that area for the rest of the boot
+# only when its own checks pass. Boot areas stay closed.
 
 PF_EMMC_HEAD_SECTORS=32768
 PF_EMMC_P1_SECTORS=524288
@@ -342,6 +344,69 @@ pf_emmc_dd_once() {
 }
 # mutation-anchor: emmc-dd-once-end
 
+# Whole-file token of the one-way knob. "rw" is the kernel show value.
+pf_emmc_rw_knob_token() {
+    _kt=$1
+    if [ -z "$_kt" ] || [ -L "$_kt" ] || [ ! -f "$_kt" ]; then
+        return 1
+    fi
+    _khex=$(od -An -tx1 "$_kt" | tr -d ' \n\t' | tr 'A-F' 'a-f')
+    case $_khex in
+        72770a|7277) printf '%s\n' rw ;;
+        *) printf '%s\n' other ;;
+    esac
+}
+
+pf_emmc_rw_knob_put() {
+    # mutation-anchor: rw-release-write
+    if [ -L "$1" ] || [ ! -f "$1" ]; then
+        return 1
+    fi
+    printf '%s\n' release > "$1"
+    # mutation-anchor: rw-release-write-end
+}
+
+# Re-check arming, proof, and the node, then ask the kernel to open the
+# main user area for the rest of this boot. A second call in the same
+# boot sees "rw" and does not store again. Any failure leaves the knob.
+pf_emmc_rw_release() {
+    _knob=$(pf_sys)/block/${PF_EMMC_NAME}/pf1007_release
+    # mutation-anchor: rw-release-arming
+    if ! pf_emmc_arming_allowed; then
+        pf_emmc_fail E-20 "rw release"
+    fi
+    # mutation-anchor: rw-release-arming-end
+    # mutation-anchor: rw-release-proof
+    _mode=$(pf_emmc_mode) || pf_emmc_fail E-20 "rw release"
+    if [ "$_mode" != skip ] && ! pf_emmc_proof; then
+        pf_emmc_fail E-20 "rw release"
+    fi
+    # mutation-anchor: rw-release-proof-end
+    # mutation-anchor: rw-release-node
+    if ! pf_emmc_prod_node_ok; then
+        pf_emmc_fail E-20 "rw release"
+    fi
+    # mutation-anchor: rw-release-node-end
+    # mutation-anchor: rw-release-user-path
+    if ! pf_emmc_user_path >/dev/null; then
+        pf_emmc_fail E-20 "rw release"
+    fi
+    # mutation-anchor: rw-release-user-path-end
+    _tok=$(pf_emmc_rw_knob_token "$_knob") || pf_emmc_fail E-20 "rw release"
+    # mutation-anchor: rw-release-already
+    if [ "$_tok" = rw ]; then
+        return 0
+    fi
+    # mutation-anchor: rw-release-already-end
+    pf_emmc_rw_knob_put "$_knob" || pf_emmc_fail E-20 "rw release"
+    # mutation-anchor: rw-release-readback
+    _tok=$(pf_emmc_rw_knob_token "$_knob") || pf_emmc_fail E-20 "rw release"
+    if [ "$_tok" != rw ]; then
+        pf_emmc_fail E-20 "rw release"
+    fi
+    # mutation-anchor: rw-release-readback-end
+}
+
 # mutation-anchor: emmc-dd-user
 pf_emmc_dd_user() {
     _try=0
@@ -355,6 +420,11 @@ pf_emmc_dd_user() {
         _path=$PF_EMMC_BIND_PATH
         _dev=$PF_EMMC_BIND_DEV
         _ino=$PF_EMMC_BIND_INO
+        # mutation-anchor: rw-release-call
+        if ! pf_is_test; then
+            pf_emmc_rw_release || return 1
+        fi
+        # mutation-anchor: rw-release-call-end
         if pf_fault emmc ioerr; then
             pf_log "user-area copy failed"
             continue

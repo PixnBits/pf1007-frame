@@ -17,6 +17,7 @@ stamp=$(hash_files "$PF_SRC_CACHE/linux" \
     "$ROOT"/image/kernel/dts/* \
     "$ROOT/image/kernel/sunxi-mmc-no-ddr.patch" \
     "$ROOT/image/kernel/pf1007-mmc-readonly.patch" \
+    "$ROOT/image/kernel/pf1007_rw_release.h" \
     "$ROOT/image/kernel/pf1007.config")
 prepared=$ROOT/out/src/linux.prepared
 if [ ! -d "$ROOT/out/src/linux/arch/arm" ] \

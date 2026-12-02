@@ -1,0 +1,121 @@
+--- a/drivers/mmc/core/block.c
++++ b/drivers/mmc/core/block.c
+@@ -62,6 +62,7 @@
+ #include "mmc_ops.h"
+ #include "quirks.h"
+ #include "sd_ops.h"
++#include "pf1007_rw_release.h"
+ 
+ MODULE_ALIAS("mmc:block");
+ #ifdef MODULE_PARAM_PREFIX
+@@ -217,6 +218,20 @@
+ 	struct dentry *ext_csd_dentry;
+ };
+ 
++/* One-way for this boot. Nothing stores 0. The next boot starts closed. */
++static atomic_t pf1007_rw_released = ATOMIC_INIT(0);
++
++static inline int mmc_blk_readonly(struct mmc_card *card);
++
++static bool pf1007_md_force_ro(struct mmc_blk_data *md)
++{
++	struct mmc_card *card = md->queue.card;
++
++	return pf1007_card_force_ro(card) &&
++		!(md->area_type == MMC_BLK_DATA_AREA_MAIN &&
++		  atomic_read(&pf1007_rw_released));
++}
++
+ /* Device type for RPMB character devices */
+ static dev_t mmc_rpmb_devt;
+ 
+@@ -403,7 +418,7 @@
+ 		ret = -EINVAL;
+ 		goto out;
+ 	}
+-	if (!set && pf1007_card_force_ro(md->queue.card)) {
++	if (!set && pf1007_md_force_ro(md)) {
+ 		pr_err("pf1007-mmc-ro: blocked force_ro=0\n");
+ 		ret = -EPERM;
+ 		goto out;
+@@ -418,9 +433,59 @@
+ 
+ static DEVICE_ATTR(force_ro, 0644, force_ro_show, force_ro_store);
+ 
++static ssize_t pf1007_release_show(struct device *dev,
++		struct device_attribute *attr, char *buf)
++{
++	struct mmc_blk_data *md;
++	ssize_t ret;
++
++	md = mmc_blk_get(dev_to_disk(dev));
++	if (!md)
++		return -ENODEV;
++	if (atomic_read(&pf1007_rw_released) &&
++	    md->area_type == MMC_BLK_DATA_AREA_MAIN)
++		ret = sysfs_emit(buf, "rw\n");
++	else
++		ret = sysfs_emit(buf, "ro\n");
++	mmc_blk_put(md);
++	return ret;
++}
++
++static ssize_t pf1007_release_store(struct device *dev,
++		struct device_attribute *attr, const char *buf, size_t count)
++{
++	struct mmc_blk_data *md;
++	ssize_t ret;
++
++	md = mmc_blk_get(dev_to_disk(dev));
++	if (!md)
++		return -ENODEV;
++	ret = pf1007_rw_release_check(saved_command_line,
++			pf1007_card_force_ro(md->queue.card),
++			md->area_type == MMC_BLK_DATA_AREA_MAIN,
++			atomic_read(&pf1007_rw_released),
++			capable(CAP_SYS_ADMIN),
++			buf, (unsigned long)count);
++	if (!ret && atomic_cmpxchg(&pf1007_rw_released, 0, 1) != 0)
++		ret = -EALREADY;
++	if (!ret) {
++		md->read_only = mmc_blk_readonly(md->queue.card);
++		set_disk_ro(md->disk, md->read_only);
++		pr_info("pf1007-mmc-ro: released main area %s\n",
++			md->disk->disk_name);
++		ret = count;
++	}
++	mmc_blk_put(md);
++	return ret;
++}
++
++static DEVICE_ATTR(pf1007_release, 0600, pf1007_release_show,
++		pf1007_release_store);
++
+ static struct attribute *mmc_disk_attrs[] = {
+ 	&dev_attr_force_ro.attr,
+ 	&dev_attr_ro_lock_until_next_power_on.attr,
++	&dev_attr_pf1007_release.attr,
+ 	NULL,
+ };
+ 
+@@ -440,6 +505,11 @@
+ 			mode |= S_IWUSR;
+ 	}
+ 
++	if (a == &dev_attr_pf1007_release.attr &&
++	    !(pf1007_card_force_ro(md->queue.card) &&
++	      md->area_type == MMC_BLK_DATA_AREA_MAIN))
++		mode = 0;
++
+ 	mmc_blk_put(md);
+ 	return mode;
+ }
+@@ -2513,7 +2583,7 @@
+ 	struct mmc_host *host = card->host;
+ 	int ret;
+ 
+-	if (pf1007_card_force_ro(card) && !pf_mmc_ro_allowed(req)) {
++	if (pf1007_md_force_ro(md) && !pf_mmc_ro_allowed(req)) {
+ 		pr_err_ratelimited("pf1007-mmc-ro: blocked op %d on %s\n",
+ 				   req_op(req), req->q->disk ? req->q->disk->disk_name : "?");
+ 		blk_mq_end_request(req, BLK_STS_IOERR);

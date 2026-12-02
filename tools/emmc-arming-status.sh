@@ -104,4 +104,6 @@ else
     printf 'ARMING_DANGEROUS=0\n'
 fi
 # mutation-anchor: arming-status-danger-end
+# Static. This tree's kernel release is one-way and in memory only.
+printf 'rw_release=kernel-one-way\n'
 exit 0
