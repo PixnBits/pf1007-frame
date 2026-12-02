@@ -4,13 +4,15 @@
 file, mode 644, with the four lines in
 [Record: what was measured](#record-what-was-measured).
 `tools/emmc-arming-status.sh` on this tree prints `sd_env_record=ok`,
-`boot0_pin=ok`, `brom_proof_producer=none`, and `ARMING_DANGEROUS=1`.
+`boot0_pin=ok`, `brom_proof_producer=runtime`, and `ARMING_DANGEROUS=1`.
 
 Arming is that record and the boot0 pin. A production user-area write
-also requires the BROM SD-first proof marker
-(`p1/firstboot/brom-sd-first` containing `sd-before-emmc`) or boot0
-mode `skip`. Nothing in this tree produces that marker, so production
-still refuses every eMMC write.
+also requires the runtime SD-boot proof (or boot0 mode `skip`). The
+proof is derived from this boot's command line, the SD sysfs host, and
+the p1 mount. A `p1/firstboot/brom-sd-first` file is not proof. The
+installer boot still loads the read-only DTB, so the kernel still
+refuses an eMMC write. See
+[EMMC-UBOOT-CONTRACT.md](EMMC-UBOOT-CONTRACT.md).
 
 ## What arms
 
@@ -24,10 +26,10 @@ still refuses every eMMC write.
    [BOOT0-PIN.md](../image/uboot/BOOT0-PIN.md)). On the device that file is
    `/usr/lib/pf1007/boot0.sha256`.
 
-A production user-area write also needs the BROM SD-first proof marker
-(`p1/firstboot/brom-sd-first` containing `sd-before-emmc`) or boot0 mode
-`skip`. There is no production producer for that marker. Do not invent
-one.
+A production user-area write also needs the runtime SD-boot proof or
+boot0 mode `skip`. Production derives that proof from this boot. It
+does not read a `brom-sd-first` file. Test mode still accepts
+`PF_BROM_SD_FIRST=1` and that marker.
 
 `PF_BROM_SD_FIRST=1`, `PF_BOOT0_ARM_PIN`, `PF_BOOT0_PIN`, and
 `PF_SD_ENV_VERIFIED` are test-only. Production ignores them.
@@ -97,17 +99,20 @@ installer helpers. Writes nothing in the tree. Prints four lines:
 ```text
 sd_env_record=absent|invalid|ok
 boot0_pin=ok|mismatch
-brom_proof_producer=none
+brom_proof_producer=runtime
 ARMING_DANGEROUS=0|1
 ```
 
+`brom_proof_producer=runtime` is static. This tree contains the runtime
+producer. The tool does not inspect a boot.
+
 Exit 0 unless the tool itself errors. This tree prints
-`sd_env_record=ok`, `boot0_pin=ok`, and `ARMING_DANGEROUS=1`.
+`sd_env_record=ok`, `boot0_pin=ok`, `brom_proof_producer=runtime`, and
+`ARMING_DANGEROUS=1`.
 
 `ARMING_DANGEROUS=1` means the record and pin both match. It does not
-mean a user-area write will proceed. The proof marker still has no
-production producer, so production user-area write stays refused until
-one exists or the mode is skip.
+mean a user-area write will proceed. The proof can still fail, and the
+installer boot still loads the read-only DTB.
 
 ## Clean-build hashes
 
@@ -117,8 +122,20 @@ hashes.
 
 ## Still open
 
-- No production producer of the `brom-sd-first` marker. Production
-  user-area write stays refused until one exists or `PF_EMMC_BOOT0=skip`.
+- The read-write DTB is not selected. The installer boot always loads
+  `sun8i-a33-pf1007-installer-ro.dtb`, so mmc2 stays `pf1007,force-ro`
+  and no eMMC write can succeed yet. U-Boot cannot verify the arming
+  record (only inside the uInitrd cpio) or the pin (any reference would
+  be another card file). Fail closed: U-Boot always loads the read-only
+  DTB. The choices, not implemented here, are: a kernel one-way release
+  of `pf1007,force-ro` after the installer's checks (recommended); kexec
+  into the read-write DTB; a two-boot environment request (needs an
+  environment write; not recommended); a device-tree overlay (not
+  recommended).
+- The runtime proof is one boot. It does not show that the BROM prefers
+  the SD card on the next boot, or after boot0 or user-area contents
+  change. It does not show that the card stays inserted. `boot.scr` is
+  not signed.
 - A U-Boot UART log of the FAT load of `uboot.env` during boot. The
   measurement above used a stand-in copy of the frame's p4 file.
 - Frame test of option A. Linux never writes hardware boot0.

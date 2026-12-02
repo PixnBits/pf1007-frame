@@ -7,11 +7,14 @@ are the documented unit layout. A running install reads the live disk size
 from sysfs.
 
 Production user-area writes require `pf_emmc_arming_allowed` (SD env
-record and boot0 pin), the BROM SD-first proof (or skip mode), and the
+record and boot0 pin), the runtime SD-boot proof (or skip mode), and the
 identified eMMC user-area node (`/dev/$PF_EMMC_NAME`, `mmcblkN`). The
-record is committed, and arming is true when the pin matches. Nothing
-produces the proof marker, so production still refuses every eMMC
-write unless the mode is skip. See
+record is committed, and arming is true when the pin matches. The proof
+is this boot's command line (`pf_uboot_bootdev=0` and
+`pf_uboot_script=mmc:0`, one of each), the SD disk on `1c0f000.mmc`,
+and p1 of that disk mounted at `/boot`. A `brom-sd-first` file is not
+proof. The installer boot still loads the read-only DTB, so the kernel
+still refuses an eMMC write. See
 [EMMC-ARMING.md](EMMC-ARMING.md).
 
 The test path runs when `PF_INSTALLER_TEST=1` and `PF_EMMC_NODE` is a
@@ -119,14 +122,13 @@ once inside the dd helper, and not again in the same boot.
    stand-in copy of the frame's p4 file. A U-Boot UART log of the FAT
    load was not available. The request records `install.boot0.req` and
    reboots. On resume it checks the flag is cleared and reads hardware
-   boot0 back. The BROM SD-first proof still gates the step; this tree
-   has no production producer for that marker. `skip` does nothing to
+   boot0 back. The runtime SD-boot proof still gates the step. A
+   `brom-sd-first` file is not that proof. `skip` does nothing to
    boot0. Failure is E-23. Linux does not write boot0 to finish the
    step. Production `pf_emmc_user_path` calls `pf_emmc_arming_allowed`
    (record and pin) and also requires the proof (or skip mode) and the
-   identified user-area node. Nothing produces the proof marker, so
-   production still refuses every path unless the mode is skip. Steps
-   1-6 stay refused for the same reason. See
+   identified user-area node. The installer boot still loads the
+   read-only DTB, so the kernel still refuses an eMMC write. See
    [EMMC-ARMING.md](EMMC-ARMING.md).
 8. `install.done`, then the remove-the-card screen.
 
@@ -155,9 +157,9 @@ used to request the one-shot was observed through a stand-in copy of
 the frame's p4 file (`docs/SD-ENV-MEASURE.md`). The verification record
 is committed. `tools/emmc-arming-status.sh` prints `ARMING_DANGEROUS=1`
 on this tree. A U-Boot UART log of the FAT load was not available.
-There is no production producer for the `brom-sd-first` proof marker,
-so production user-area write stays refused until one exists or the
-mode is skip, and no production writer for the one-shot flag. Frame
+The runtime SD-boot proof is implemented. A marker file is not proof.
+The read-only DTB still blocks an eMMC write, and there is no production
+writer for the one-shot flag. Frame
 test of option A is still open.
 `CONFIG_ENV_MMC_DEVICE_INDEX` is 1 (eMMC = U-Boot mmc 1 = Linux mmcblk2).
 The eMMC SPL must end at or before `0x5e00`, the same SRAM limit as the
