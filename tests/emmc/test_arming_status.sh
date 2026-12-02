@@ -64,9 +64,12 @@ expect_lines() {
     if ! grep -F -x -q "ARMING_DANGEROUS=$_danger" "$T/status.out"; then
         fail "$_name: want ARMING_DANGEROUS=$_danger"
     fi
+    if ! grep -F -x -q "rw_release=kernel-one-way" "$T/status.out"; then
+        fail "$_name: want rw_release=kernel-one-way"
+    fi
     _n=$(wc -l < "$T/status.out" | tr -d ' ')
-    if [ "$_n" -ne 4 ]; then
-        fail "$_name: want 4 lines, got $_n"
+    if [ "$_n" -ne 5 ]; then
+        fail "$_name: want 5 lines, got $_n"
     fi
     printf '%s\n' "ok $_name"
 }

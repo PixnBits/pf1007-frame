@@ -248,6 +248,8 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/check_wifi_modules.sh
 	./tests/check_aic8800_patches.sh
 	./tests/check_image_kernel_config.sh
+	./tests/kernel/test_rw_release_gate.sh
+	./tests/kernel/test_rw_release_patch.sh
 	./tests/check_uboot_backup_defconfig.sh
 	./tests/uboot/test_emmc_config_check.sh
 	./tests/uboot/test_emmc_env_check.sh
@@ -328,6 +330,7 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/installer/test_emmc_path_gate.sh
 	./tests/installer/test_emmc_prod_gate.sh
 	./tests/installer/test_emmc_boot_proof.sh
+	./tests/installer/test_emmc_rw_release.sh
 	./tests/installer/test_ofd_sync.sh
 	./tests/installer/test_ofd_guards.sh
 	./tests/installer/test_init_unset_env.sh
@@ -358,6 +361,7 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/installer/test_debugfs_cpio.sh
 	./tests/installer/test_debugfs_host.sh
 	./tools/check_installer_mutations.sh
+	./tools/check_rw_release_mutations.sh
 	./tools/check_update_mutations.sh
 	PF_REQUIRE_KAT=1 ./tools/check_sha_mutations.sh
 	$(MAKE) frame-hook-check

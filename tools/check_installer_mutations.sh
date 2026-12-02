@@ -1544,6 +1544,110 @@ printf "ARMING_DANGEROUS=1\\n"' \
             "$work/image/initramfs/gen.sh"
         run_one sd-env-record-src "$work" emmc/test_sd_env_pack.sh
     fi
+    if pf_mut_wanted rw-release-arming; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: rw-release-arming$/,/# mutation-anchor: rw-release-arming-end$/c\
+    :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q '# mutation-anchor: rw-release-arming' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "rw-release-arming: sed did not change the file" >&2
+            exit 1
+        fi
+        run_one rw-release-arming "$work" test_emmc_rw_release.sh
+    fi
+    if pf_mut_wanted rw-release-proof; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: rw-release-proof$/,/# mutation-anchor: rw-release-proof-end$/c\
+    :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q '# mutation-anchor: rw-release-proof' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "rw-release-proof: sed did not change the file" >&2
+            exit 1
+        fi
+        run_one rw-release-proof "$work" test_emmc_rw_release.sh
+    fi
+    if pf_mut_wanted rw-release-node; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: rw-release-node$/,/# mutation-anchor: rw-release-node-end$/c\
+    :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q '# mutation-anchor: rw-release-node' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "rw-release-node: sed did not change the file" >&2
+            exit 1
+        fi
+        run_one rw-release-node "$work" test_emmc_rw_release.sh
+    fi
+    if pf_mut_wanted rw-release-user-path; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: rw-release-user-path$/,/# mutation-anchor: rw-release-user-path-end$/c\
+    :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q '# mutation-anchor: rw-release-user-path' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "rw-release-user-path: sed did not change the file" >&2
+            exit 1
+        fi
+        run_one rw-release-user-path "$work" test_emmc_rw_release.sh
+    fi
+    if pf_mut_wanted rw-release-already; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: rw-release-already$/,/# mutation-anchor: rw-release-already-end$/c\
+    :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q '# mutation-anchor: rw-release-already' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "rw-release-already: sed did not change the file" >&2
+            exit 1
+        fi
+        run_one rw-release-already "$work" test_emmc_rw_release.sh
+    fi
+    if pf_mut_wanted rw-release-write; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: rw-release-write$/,/# mutation-anchor: rw-release-write-end$/c\
+    :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q '# mutation-anchor: rw-release-write' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "rw-release-write: sed did not change the file" >&2
+            exit 1
+        fi
+        run_one rw-release-write "$work" test_emmc_rw_release.sh
+    fi
+    if pf_mut_wanted rw-release-readback; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: rw-release-readback$/,/# mutation-anchor: rw-release-readback-end$/c\
+    :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q '# mutation-anchor: rw-release-readback' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "rw-release-readback: sed did not change the file" >&2
+            exit 1
+        fi
+        run_one rw-release-readback "$work" test_emmc_rw_release.sh
+    fi
+    if pf_mut_wanted rw-release-call; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: rw-release-call$/,/# mutation-anchor: rw-release-call-end$/c\
+        :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q '# mutation-anchor: rw-release-call' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "rw-release-call: sed did not change the file" >&2
+            exit 1
+        fi
+        run_one rw-release-call "$work" test_emmc_rw_release.sh
+    fi
 }
 
 run_fw_load_mutants() {
@@ -3171,6 +3275,9 @@ n=$(printf '%s\n' \
     check-ram-seam-test-only check-ram-fail-closed check-ram-any-fstype \
     check-skip-work-not-ram check-skip-no-preflight check-skip-no-work \
     check-skip-no-setsid check-skip-fstype-word \
+    rw-release-arming rw-release-proof rw-release-node \
+    rw-release-user-path rw-release-already rw-release-write \
+    rw-release-readback rw-release-call \
     fw-load-mount-flags fw-load-mount-p2 fw-load-disk-name \
     fw-load-umount fw-load-error-return fw-load-init-or-true \
     fw-load-seam-unset fw-load-tmpdir-unset init-keep-pf-proc | wc -l | tr -d ' ')
