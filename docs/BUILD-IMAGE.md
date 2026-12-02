@@ -39,7 +39,7 @@ JPEGs to a DESIGN_DIR regen when that directory exists.
 | `PF_NO_FIRMWARE` | Must be `1` when set. Unset means `1`. Release builds contain no vendor firmware. |
 | `PF_DEV_CONSOLE` | Pass `1` on the make command line to add the USB serial root shell. That build is not for release and writes `out/image-devconsole/`. Unset or `0` leaves the shell out and writes `out/image/`. An environment setting of `1` is refused. |
 | `PF_SILEAD` | `m` (default) or `y`. `m` packs `silead.ko` for first-boot load. |
-| `PF_EMMC_TARGET` | `install` (default) or `none`. Written to BUILDINFO. The installer refuses any other value before sourcing a target. `wipe` is still refused there (E-04). `install` writes a regular file only when the test gate allows it. The eMMC block device is written only when armed (`docs/EMMC-ARMING.md`); this tree is not armed. |
+| `PF_EMMC_TARGET` | `install` (default) or `none`. Written to BUILDINFO. The installer refuses any other value before sourcing a target. `wipe` is still refused there (E-04). `install` writes a regular file only when the test gate allows it. The eMMC block device is written only when armed (`docs/EMMC-ARMING.md`). The record and the boot0 pin match, so arming is true. A production user-area write still requires the BROM SD-first proof marker, and nothing produces that marker, so production still refuses. |
 | `PF_EMMC_BOOT0` | `uboot` (default) or `skip`. Written to BUILDINFO. `uboot` is the one-shot U-Boot boot0 step. `skip` writes nothing and is for development and tests. There is no `linux` value. Linux does not write hardware boot0. |
 | `PF_SRC_CACHE` | Download cache. Default `out/src-cache`. |
 | `SOURCE_DATE_EPOCH` | Timestamp for the kernel, cpio, and images. Default is the last commit time. |

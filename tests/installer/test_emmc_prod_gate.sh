@@ -1,6 +1,8 @@
 #!/bin/sh
 # Production user-path allow: armed + proof + identified block node.
-# Tests use regular files, stubs, and /dev/null (stat only). No real eMMC.
+# The staged record and pin are fixtures. Dropping the record or changing
+# the pin leaves the path unarmed. Tests use regular files, stubs, and
+# /dev/null (stat only). No real eMMC.
 set -eu
 umask 022
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
@@ -95,6 +97,16 @@ mv "$T/lib/sd-env.verified" "$T/lib/sd-env.verified.off"
 export PF_EMMC_DEV=$T/node
 expect_refuse "unarmed" "not armed"
 mv "$T/lib/sd-env.verified.off" "$T/lib/sd-env.verified"
+
+# Pin mismatch with the record present stays closed.
+printf '%s\n' "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" \
+    > "$T/lib/boot0.sha256"
+export PF_EMMC_DEV=$T/node
+expect_refuse "altered pin" "not armed"
+cp "$ROOT/image/uboot/boot0.sha256" "$T/lib/boot0.sha256"
+if ! pf_emmc_arming_allowed; then
+    fail "restored pin did not arm"
+fi
 
 # Armed, no proof marker, mode uboot.
 rm -f "$PF_P1/firstboot/brom-sd-first"

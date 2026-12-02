@@ -1,6 +1,8 @@
 # SD env location measurement
 
-**This runs only when the owner has given an explicit yes for that specific frame test.** No agent runs it. It is read-only. It does not use a serial console, adb, fastboot, a block device, or eFuses. The SD env location is unmeasured until the owner does this and keeps the report. Arming stays blocked until the owner commits the verification record described below.
+**This runs only when the owner has given an explicit yes for that specific frame test.** No agent runs it. It is read-only. It does not use a serial console, adb, fastboot, a block device, or eFuses.
+
+The owner ran this measurement on a frame on 2026-12-01. The verification record is committed. The procedure below is what that measurement followed. A later measurement uses the same procedure. A non-zero result does not replace the committed record.
 
 ## What it does
 
@@ -26,7 +28,7 @@ RESULT unmeasured <reason>
 
 Exit 0 means `uboot.env` was found, the size is 65536, the CRC matches, and the pairs parse. Anything else exits non-zero. A bad CRC still prints the `sd-env-location` line with `crc=bad` and exits non-zero. A refused or missing path prints `RESULT unmeasured`.
 
-## How the owner runs it on a frame later
+## How the owner runs it
 
 1. The owner gives an explicit yes for this measurement on this frame. Until that yes, nobody runs the script against the frame.
 2. The owner mounts the installer card's FAT report partition (p4, PFREPORT) read-only, at a directory the owner chooses. This repository does not name the block device, and an agent does not mount the card or open the device.
@@ -37,13 +39,31 @@ tools/frame/measure-sd-env.sh /that/directory
 ```
 
 4. The owner reads the trailing `RESULT` line and keeps the whole report with the frame notes.
-5. If the script exits non-zero, or the line is `RESULT unmeasured`, the location is still unmeasured. Do not invent a record.
+5. If the script exits non-zero, or the line is `RESULT unmeasured`, that run did not confirm the location. Do not invent a record.
 
-## What a human does after a good report
+## Record: what was committed
 
-Only the owner does this, and only when the trailing line is exactly a found file with `size=65536`, `crc=ok`, and `name=uboot.env`.
+The owner measured a frame on 2026-12-01 between 9:54 and 9:56 PM America/Phoenix (MST). The installer SD card booted the #103 image:
 
-Commit a new regular file `image/installer/lib/sd-env.verified` with these four lines and no others:
+- build `PF_BUILD_SHA` `64547447e945b8293e88ee608584e0201e1c50b0`
+- tree identical to main `0687c84ebacefbf475b7cc52387e6667e1a2de4c`
+- `SOURCE_DATE_EPOCH=1796118592`
+- `PF_EMMC_TARGET=install`
+- `PF_EMMC_BOOT0=uboot`
+
+The SD FAT report partition (p4, PFREPORT) was mounted at `/report` on the frame (vfat). It held `uboot.env` of 65536 bytes. The sha256 of that file is `357b4f73751f1664a8b61ebefebb8b1cd0bc226859ac134de8eb7d428bdb23e8`, which matches the packed p4 env from the #103 image build.
+
+The file was copied off the frame into a stand-in directory (a read-only pull). On the host, `tools/frame/measure-sd-env.sh` was run against that stand-in. It exited 0 and printed:
+
+```text
+RESULT sd-env-location=<standin>/uboot.env size=65536 crc=ok name=uboot.env
+```
+
+eMMC sysfs ro flags were 1 for the user area, boot0, and boot1. Nothing was written to the frame. The measurement did not run `fw_setenv` or `saveenv`.
+
+Evidence stays with the owner's frame logs: the owner's sd-env-measure/boot2 log directory, `RESULT.txt`, and the measurement notes.
+
+The committed regular file `image/installer/lib/sd-env.verified` (mode 644) is these four lines and no others:
 
 ```text
 name=uboot.env
@@ -52,9 +72,11 @@ crc=ok
 measured_by=owner
 ```
 
-`name` and `size` must match that RESULT line and `image/installer/lib/sd-fw_env.config`. `gen.sh` packs the file to `/usr/lib/pf1007/sd-env.verified` only after it exists in the tree. This tree does not contain it, so the installer initramfs does not contain it, and `pf_emmc_arming_allowed` stays false. Step 7 of the install fails closed with E-23 `sd env unverified` before any one-shot request. Arming also requires the boot0 pin to match; see [EMMC-ARMING.md](EMMC-ARMING.md). `tools/emmc-arming-status.sh` prints `ARMING_DANGEROUS=1` only after that commit. Do not invent the record.
+`name` and `size` match that RESULT line and `image/installer/lib/sd-fw_env.config`. `gen.sh` packs the file to `/usr/lib/pf1007/sd-env.verified`. `image/initramfs/list.txt.in` does not name it. `pf_emmc_arming_allowed` is true when this record verifies and the boot0 pin matches. See [EMMC-ARMING.md](EMMC-ARMING.md). `tools/emmc-arming-status.sh` on this tree prints `ARMING_DANGEROUS=1`.
 
-That commit is a later change. It is not part of the measurement command, and the measurement command does not write the file.
+The record states this location was observed through a stand-in copy of the frame's p4 file. The U-Boot-side load of that file during boot is still not independently captured. A U-Boot UART log of the FAT load was not available.
+
+The measurement command does not write the record. A later good report is still the only reason to replace these four lines, and only the owner does that.
 
 ## What a good report does not mean
 

@@ -49,6 +49,24 @@ if ! grep -F -q "$PIN_HEX" "$ROOT/image/uboot/BOOT0-PIN.md"; then
 fi
 printf '%s\n' "ok constant matches boot0.sha256 and BOOT0-PIN.md"
 
+_committed=$ROOT/image/installer/lib/sd-env.verified
+if [ -L "$_committed" ]; then
+    fail "committed record is a symlink"
+fi
+if [ ! -f "$_committed" ]; then
+    fail "committed record is not a regular file"
+fi
+{
+    printf 'name=uboot.env\n'
+    printf 'size=65536\n'
+    printf 'crc=ok\n'
+    printf 'measured_by=owner\n'
+} > "$T/four"
+if ! cmp -s "$_committed" "$T/four"; then
+    fail "committed record is not the four-line form"
+fi
+printf '%s\n' "ok committed record is the four-line form"
+
 write_record() {
     _dest=$1
     {
@@ -86,6 +104,7 @@ expect_arm() {
 }
 
 # (i) no record + real pin -> false. Production mode.
+# Fixture only. The committed record is not copied into this stage.
 stage_lib "$T/i"
 cp "$ROOT/image/uboot/boot0.sha256" "$T/i/boot0.sha256"
 export PF_LIB="$T/i/installer/lib"
@@ -151,5 +170,22 @@ export PF_BOOT0_ARM_PIN=$OTHER_HEX
 expect_arm "vi test honours ARM_PIN" 1
 unset PF_INSTALLER_TEST || true
 unset PF_BOOT0_ARM_PIN || true
+
+# (vii) committed record bytes + real pin -> true. Delete the record ->
+# false. Restore the record and alter the pin -> false.
+stage_lib "$T/vii"
+cp "$ROOT/image/uboot/boot0.sha256" "$T/vii/boot0.sha256"
+cp "$ROOT/image/installer/lib/sd-env.verified" "$T/vii/sd-env.verified"
+export PF_LIB="$T/vii/installer/lib"
+unset PF_INSTALLER_TEST || true
+unset PF_SD_ENV_VERIFIED || true
+unset PF_BOOT0_ARM_PIN || true
+unset PF_BOOT0_PIN || true
+expect_arm "vii committed record+pin" 1
+rm -f "$T/vii/sd-env.verified"
+expect_arm "vii record deleted" 0
+cp "$ROOT/image/installer/lib/sd-env.verified" "$T/vii/sd-env.verified"
+printf '%s\n' "$OTHER_HEX" > "$T/vii/boot0.sha256"
+expect_arm "vii pin altered" 0
 
 echo "test_arming_requires_record_and_pin ok"

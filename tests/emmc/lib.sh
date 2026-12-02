@@ -57,7 +57,8 @@ open(p, "wb").write(bytes([b]) * n)
 }
 
 # Test-only verification record. Production ignores PF_SD_ENV_VERIFIED
-# unless PF_INSTALLER_TEST=1. This file is not the one-shot flag.
+# unless PF_INSTALLER_TEST=1. This file is not the committed
+# image/installer/lib/sd-env.verified and is not the one-shot flag.
 emmc_sd_env_record() {
     _rec_dest=$1
     _rec_cfg=${2:-$ROOT/image/installer/lib/sd-fw_env.config}

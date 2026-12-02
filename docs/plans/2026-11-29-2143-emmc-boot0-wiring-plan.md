@@ -1,5 +1,7 @@
 # eMMC boot0 wiring (out-of-band pin, unarmed option A, env/net)
 
+Later, on 2026-12-01, the owner committed `image/installer/lib/sd-env.verified`. Sentences below that say the file is absent, or that the initramfs list omits it, describe the tree this plan was written against. Production `gen.sh` now packs the file. See `docs/EMMC-ARMING.md`.
+
 ## Goal
 Commit an out-of-band SHA-256 pin of a commit-independent eMMC U-Boot binary; ship that pin (not a self-hash) into the installer; implement the documented option A boot0 step while every write stays unarmed; stop a stored MMC env from overriding the built-in bootcmd; drop unused net boot commands from the eMMC fragment.
 
@@ -77,8 +79,8 @@ Any test, script, or device action stores the flag outside one labelled fixture 
 - D9. `pf_emmc_step_boot0`'s request branch checks the verification gate before any request, marker, or reboot. Failure is E-23 `sd env unverified`. Resume does not request.
 - D10. The record is a regular file, not a symlink: `name`, `size`, `crc=ok`, `measured_by=owner`, and the name and decimal size match `sd-fw_env.config`. Production path is `$PF_LIB/sd-env.verified`, or the parent of `$PF_LIB` when `$PF_LIB` ends in `/installer/lib` (same shape as the boot0 pin). `PF_SD_ENV_VERIFIED` is honored only when `pf_is_test`.
 - D11. `pf_emmc_arming_allowed` is the only predicate a future production allow may call. Today `pf_emmc_user_path` still refuses every path when not a test, and its comment names that predicate.
-- D12. `gen.sh` packs `/usr/lib/pf1007/sd-env.verified` only when `image/installer/lib/sd-env.verified` is a regular file. It is not packed in this tree.
-- D13. `tools/frame/measure-sd-env.sh` is read-only and is not run here. The owner runs it later, only with an explicit yes for that frame. A human commits the record from a good RESULT line. Agents do not.
+- D12. `gen.sh` packs `/usr/lib/pf1007/sd-env.verified` only when `image/installer/lib/sd-env.verified` is a regular file. It was not packed when this plan was written. The file is now committed, and a production `gen.sh` packs it.
+- D13. `tools/frame/measure-sd-env.sh` is read-only and was not run by this plan. The owner later ran it, with an explicit yes, and committed the record from the RESULT line. Agents do not run it. See `docs/SD-ENV-MEASURE.md`.
 
 ### Units
 - U5. Audit and unreachability: static scan plus a production stub that fails if the setter is called. One labelled fixture serialisation. Bad paths use the path check, not the setter.
@@ -86,11 +88,11 @@ Any test, script, or device action stores the flag outside one labelled fixture 
 - U7. Verification gate, arming predicate, pack rule, tests, mutants.
 
 ### Tests
-Fixture trees only. Production (`PF_INSTALLER_TEST` unset, record absent) never calls the setter from `target_apply` or step 7. Gate rejects missing, symlink, empty, extra keys, bad crc, wrong measured_by, name mismatch, size mismatch, and a test override used outside test mode. `PF_SD_ENV_VERIFIED` passes only in test mode. A regular record at the production path passes in any mode; this tree does not contain that file. Repo and generated initramfs list omit the record. Measurement fixtures cover good CRC, bad CRC, wrong size, missing file, symlink, `/dev`, and a block-device-like directory, plus an unchanged tree hash.
+Fixture trees only. Production (`PF_INSTALLER_TEST` unset, record absent from the staged `PF_LIB`) never calls the setter from `target_apply` or step 7. Gate rejects missing, symlink, empty, extra keys, bad crc, wrong measured_by, name mismatch, size mismatch, and a test override used outside test mode. `PF_SD_ENV_VERIFIED` passes only in test mode. A regular record at the production path passes in any mode. The committed file is `image/installer/lib/sd-env.verified`. `list.txt.in` still does not name it; `gen.sh` adds the pack line when the file is a regular non-symlink. Measurement fixtures cover good CRC, bad CRC, wrong size, missing file, symlink, `/dev`, and a block-device-like directory, plus an unchanged tree hash.
 
 ### Open (stay open)
 - No production producer for `brom-sd-first`.
-- SD env location is still unmeasured. Arming stays blocked until the owner commits the record after a frame measurement.
+- The SD env location was measured on 2026-12-01 through a stand-in copy of the frame's p4 file, and the record is committed. A U-Boot UART log of the FAT load is still open. See `docs/EMMC-ARMING.md`.
 - Frame test of option A and of WRITEABLE_LIST is still open.
 - `sd-fw_env.config` is not in the initramfs list. The request fails closed without it. Packing it is out of this round.
 

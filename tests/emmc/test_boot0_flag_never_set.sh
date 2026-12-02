@@ -155,7 +155,9 @@ printf '%s\n' "ok production apply does not reach the setter"
 : > "$T/setter.log"
 rm -f "$PF_P4/uboot.env"
 # Production ignores PF_BROM_SD_FIRST. A marker lets the step reach the
-# sd-env gate instead of failing closed at the proof check.
+# sd-env gate instead of failing closed at the proof check. This fixture
+# PF_LIB has no verification record. The committed tree record is not
+# staged here, so the step stays closed.
 printf 'sd-before-emmc\n' > "$PF_P1/firstboot/brom-sd-first"
 set +e
 (

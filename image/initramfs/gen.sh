@@ -258,10 +258,11 @@ esac
 # mutation-anchor: boot0-real-uboot-end
 
 # Pack the SD env location record only when that file is a regular file.
-# This tree does not contain it, so the initramfs does not gain an arming
-# record. PF_SD_ENV_RECORD_SRC is a test-only stand-in for the existence
-# check. Production image builds leave PF_INSTALLER_TEST unset. The list
-# line keeps the repo-relative source path.
+# The committed record is image/installer/lib/sd-env.verified. Production
+# image builds leave PF_INSTALLER_TEST unset and pack that repo path.
+# PF_SD_ENV_RECORD_SRC is a test-only stand-in for the existence check
+# and, when it is absolute, for the list source column. The list line
+# keeps the repo-relative source path unless that stand-in applies.
 image_pack_sd_env_record() {
     _list=$1
     _rec=$ROOT/image/installer/lib/sd-env.verified

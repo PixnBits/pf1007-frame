@@ -1,5 +1,7 @@
 #!/bin/sh
-# tools/emmc-arming-status.sh is read-only. The real tree is unarmed.
+# tools/emmc-arming-status.sh is read-only. The committed record and the
+# boot0 pin arm the real tree. A fixture with the record removed, a bad
+# pin, or an invalid record stays unarmed.
 set -eu
 umask 022
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
@@ -26,6 +28,13 @@ cleanup() {
     rm -rf "$T"
 }
 trap cleanup EXIT
+
+{
+    printf 'name=uboot.env\n'
+    printf 'size=65536\n'
+    printf 'crc=ok\n'
+    printf 'measured_by=owner\n'
+} > "$T/four"
 
 run_status() {
     _tree=$1
@@ -74,31 +83,48 @@ copy_needed() {
     chmod 755 "$_dest/tools/emmc-arming-status.sh"
 }
 
-write_record() {
-    {
-        printf 'name=uboot.env\n'
-        printf 'size=65536\n'
-        printf 'crc=ok\n'
-        printf 'measured_by=owner\n'
-    } > "$1"
+assert_committed_record() {
+    _path=$ROOT/image/installer/lib/sd-env.verified
+    if [ -L "$_path" ]; then
+        fail "committed record is a symlink"
+    fi
+    if [ ! -f "$_path" ]; then
+        fail "committed record is not a regular file"
+    fi
+    _mode=$(stat -c %a "$_path")
+    if [ "$_mode" != 644 ]; then
+        fail "committed record mode $_mode, want 644"
+    fi
+    if ! cmp -s "$_path" "$T/four"; then
+        fail "committed record is not the four-line form"
+    fi
+    printf '%s\n' "ok committed record"
 }
 
-# Real tree: no record, pin present, unarmed.
+# Real tree: committed record, pin present, armed.
+assert_committed_record
 run_status "$ROOT"
-expect_lines "real tree" absent ok 0
-if [ -e "$ROOT/image/installer/lib/sd-env.verified" ]; then
-    fail "real tree now contains sd-env.verified"
-fi
+expect_lines "real tree" ok ok 1
 
-# Minimal copy with a fixture record -> armed.
+# Fixture: copy the committed record, then remove it. Armed stays false.
+copy_needed "$T/removed"
+cp "$ROOT/image/installer/lib/sd-env.verified" \
+    "$T/removed/image/installer/lib/sd-env.verified"
+rm -f "$T/removed/image/installer/lib/sd-env.verified"
+run_status "$T/removed"
+expect_lines "record removed" absent ok 0
+
+# Record and pin both present in a fixture copy -> armed.
 copy_needed "$T/ok"
-write_record "$T/ok/image/installer/lib/sd-env.verified"
+cp "$ROOT/image/installer/lib/sd-env.verified" \
+    "$T/ok/image/installer/lib/sd-env.verified"
 run_status "$T/ok"
-expect_lines "fixture record" ok ok 1
+expect_lines "record and pin" ok ok 1
 
-# Same with an altered pin -> unarmed.
+# Same record with an altered pin -> unarmed.
 copy_needed "$T/badpin"
-write_record "$T/badpin/image/installer/lib/sd-env.verified"
+cp "$ROOT/image/installer/lib/sd-env.verified" \
+    "$T/badpin/image/installer/lib/sd-env.verified"
 printf '%s\n' "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" \
     > "$T/badpin/image/uboot/boot0.sha256"
 run_status "$T/badpin"

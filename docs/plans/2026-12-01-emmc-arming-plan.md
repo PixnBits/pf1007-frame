@@ -1,4 +1,6 @@
-# eMMC production arming (record + pin, still unarmed in tree)
+# eMMC production arming (record + pin)
+
+The sections above the follow-up describe the plan before the record commit. The record is now committed. See [Follow-up: record commit (2026-12-01)](#follow-up-record-commit-2026-12-01).
 
 ## Goal
 
@@ -53,4 +55,8 @@ Files: `tools/check_installer_mutations.sh`, `Makefile`, `docs/EMMC-ARMING.md`, 
 
 ## Out of scope
 
-Committing `sd-env.verified`. A production brom-sd-first producer. Frame measurement. Image builds. Full `make test`. Git commit/push.
+Committing `sd-env.verified` was out of scope for the work above. A production brom-sd-first producer. Image builds. Full `make test`. Git commit/push.
+
+## Follow-up: record commit (2026-12-01)
+
+The owner measured the SD FAT env on a frame and the record `image/installer/lib/sd-env.verified` is now in the tree (four lines, mode 644). D7's "this tree still does not contain the record" is superseded. `tools/emmc-arming-status.sh` prints `sd_env_record=ok`, `boot0_pin=ok`, `ARMING_DANGEROUS=1`. Production `gen.sh` packs the file. `list.txt.in` does not name it. Tests that need the record absent use a fixture copy under mktemp and do not edit the committed file. Production user-area write stays refused: nothing produces the brom-sd-first marker. The U-Boot UART log of the FAT load is still not captured. Facts are in `docs/SD-ENV-MEASURE.md` and `docs/EMMC-ARMING.md`.

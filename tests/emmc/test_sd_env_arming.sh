@@ -1,7 +1,9 @@
 #!/bin/sh
-# Arming stays false until a verification record matches the SD env config.
-# This test does not call the setter unless the store guard is present,
-# and the unarmed request must not create an env file.
+# Arming is false unless the verification record matches the SD env config
+# and the boot0 pin matches. The no-record case is a fixture: the tree
+# record is not staged here. This test does not call the setter unless
+# the store guard is present, and the unarmed request must not create
+# an env file.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
 PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
@@ -249,6 +251,16 @@ if [ "$_prc2" -ne 0 ]; then
     fail "production path record did not verify outside test mode"
 fi
 export PF_INSTALLER_TEST=1
+printf '%s\n' "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" \
+    > "$T/usr/lib/pf1007/boot0.sha256"
+if pf_emmc_arming_allowed; then
+    fail "altered pin with a matching record stayed armed"
+fi
+cp "$ROOT/image/uboot/boot0.sha256" "$T/usr/lib/pf1007/boot0.sha256"
+if ! pf_emmc_arming_allowed; then
+    fail "restored pin did not arm"
+fi
+printf '%s\n' "ok record and pin are both required"
 rm -f "$T/usr/lib/pf1007/sd-env.verified"
 unset PF_SD_ENV_VERIFIED || true
 export PF_LIB="$T/norec/installer/lib"

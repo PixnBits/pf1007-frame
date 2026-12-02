@@ -4,8 +4,10 @@
 # That store stays unreachable until pf_emmc_arming_allowed is true.
 # Production user-area writes require pf_emmc_arming_allowed, the BROM
 # SD-first proof (or skip mode), and the identified user-area node.
-# This tree does not ship the SD env verification record, so arming stays
-# false and production still refuses every eMMC write.
+# The SD env verification record is committed. Arming is true when that
+# record verifies and the boot0 pin matches. Nothing produces the BROM
+# SD-first proof marker, so a production user-area write is still refused
+# unless the mode is skip.
 
 PF_EMMC_HEAD_SECTORS=32768
 PF_EMMC_P1_SECTORS=524288
@@ -987,7 +989,8 @@ pf_emmc_proof() {
 # SD env location record. Production reads $PF_LIB/sd-env.verified, or the
 # parent of $PF_LIB when that path ends in /installer/lib (the packed pin
 # uses the same parent). PF_SD_ENV_VERIFIED is a fixture path and is
-# ignored unless pf_is_test. There is no record in this tree.
+# ignored unless pf_is_test. The committed record is
+# image/installer/lib/sd-env.verified.
 pf_emmc_sd_env_record_path() {
     # mutation-anchor: sd-env-override
     if pf_is_test && [ -n "${PF_SD_ENV_VERIFIED:-}" ]; then
@@ -1171,7 +1174,7 @@ pf_emmc_boot0_pin_armed() {
 
 # The only predicate a production user-area allow may call.
 # True only when the SD env record verifies AND the boot0 pin matches.
-# False in this tree (no verification record).
+# True in this tree when the committed record and the boot0 pin match.
 pf_emmc_arming_allowed() {
     # mutation-anchor: sd-env-arming
     if pf_emmc_sd_env_verified && pf_emmc_boot0_pin_armed; then
@@ -1181,7 +1184,9 @@ pf_emmc_arming_allowed() {
     # mutation-anchor: sd-env-arming-end
 }
 
-# SD FAT env file on PFREPORT (p4). Unmeasured on a frame. Never a device node.
+# SD FAT env config path. The frame p4 file was observed through a
+# stand-in copy. A U-Boot log of the FAT load was not captured.
+# Never a device node.
 pf_emmc_boot0_env_cfg() {
     _cfg=${PF_SD_FW_ENV_CONFIG:-}
     if [ -z "$_cfg" ]; then
