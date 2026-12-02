@@ -58,8 +58,8 @@ expect_lines() {
     if ! grep -F -x -q "boot0_pin=$_pin" "$T/status.out"; then
         fail "$_name: want boot0_pin=$_pin"
     fi
-    if ! grep -F -x -q "brom_proof_producer=none" "$T/status.out"; then
-        fail "$_name: want brom_proof_producer=none"
+    if ! grep -F -x -q "brom_proof_producer=runtime" "$T/status.out"; then
+        fail "$_name: want brom_proof_producer=runtime"
     fi
     if ! grep -F -x -q "ARMING_DANGEROUS=$_danger" "$T/status.out"; then
         fail "$_name: want ARMING_DANGEROUS=$_danger"

@@ -18,7 +18,7 @@ pf_firstboot_dir() {
 
 # pf_die sleeps forever outside test mode. The boot0 case needs a nonzero exit.
 pf_die() {
-    pf_log "FAIL $1 $2"
+    pf_log "FAIL $1 $2 $3"
     exit 1
 }
 
@@ -212,8 +212,14 @@ exit 0
 EOF
 chmod 755 "$T/boot0-mark.sh"
 rm -f "$PF_EMMC_BOOT0_SIM_MARK" "$PF_P4/uboot.env"
-# Production ignores PF_BROM_SD_FIRST. The marker passes the proof so the
-# pin re-verify is the guard that must stop the step.
+# shellcheck disable=SC1091
+. "$ROOT/tests/emmc/lib.sh"
+# Production ignores PF_BROM_SD_FIRST. A marker alone is not proof.
+# Runtime cmdline, sysfs, and the p1 mount pass the proof so the pin
+# re-verify is the guard that must stop the step.
+if ! pf_boot_proof_none "$T/proof"; then
+    note_fail "U9 setup: proof none"
+fi
 printf 'sd-before-emmc\n' > "$PF_P1/firstboot/brom-sd-first"
 : > "$PF_LOG"
 _u9_bad=$bad
@@ -222,6 +228,41 @@ PF_U9_REBOOT_MARK=$T/u9-reboot
 export PF_U9_REBOOT_MARK
 (
     unset PF_INSTALLER_TEST || true
+    unset PF_BROM_SD_FIRST || true
+    PATH="$T/bin:$PATH"
+    pf_emmc_step_boot0
+) || _u9_rc=$?
+if [ "$_u9_rc" -eq 0 ]; then
+    note_fail "U9 marker: boot0 step returned 0"
+fi
+if [ -f "$PF_EMMC_BOOT0_SIM_MARK" ]; then
+    note_fail "U9 marker: boot0 sim ran"
+fi
+if [ -f "$T/u9-reboot" ]; then
+    note_fail "U9 marker: reboot was invoked"
+fi
+if [ -f "$PF_P4/uboot.env" ]; then
+    note_fail "U9 marker: SD env request was written"
+fi
+if ! cmp -s "$T/boot0-node" - << 'EOF'
+ORIG
+EOF
+then
+    note_fail "U9 marker: boot0 node was written"
+fi
+if ! grep -q 'boot0 proof' "$PF_LOG"; then
+    note_fail "U9 marker: log missing boot0 proof"
+fi
+rm -f "$PF_P1/firstboot/brom-sd-first"
+if ! pf_boot_proof_plant "$T/proof"; then
+    note_fail "U9 setup: proof plant"
+fi
+rm -f "$PF_EMMC_BOOT0_SIM_MARK" "$PF_P4/uboot.env" "$T/u9-reboot"
+: > "$PF_LOG"
+_u9_rc=0
+(
+    unset PF_INSTALLER_TEST || true
+    unset PF_BROM_SD_FIRST || true
     PATH="$T/bin:$PATH"
     pf_emmc_step_boot0
 ) || _u9_rc=$?
@@ -252,7 +293,6 @@ fi
 if grep -q 'boot0 proof' "$PF_LOG"; then
     note_fail "U9: stopped at the proof, not the pin re-verify"
 fi
-rm -f "$PF_P1/firstboot/brom-sd-first"
 if [ "$bad" -eq "$_u9_bad" ]; then
     printf '%s\n' "ok U9"
 fi

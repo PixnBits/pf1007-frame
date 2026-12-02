@@ -95,7 +95,8 @@ fi
 
 printf 'sd_env_record=%s\n' "$rec"
 printf 'boot0_pin=%s\n' "$pin"
-printf 'brom_proof_producer=none\n'
+# Static: this tree derives the SD-boot proof at runtime.
+printf 'brom_proof_producer=runtime\n'
 # mutation-anchor: arming-status-danger
 if pf_emmc_arming_allowed; then
     printf 'ARMING_DANGEROUS=1\n'

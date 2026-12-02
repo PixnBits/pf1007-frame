@@ -76,7 +76,7 @@ if bad:
 PY
 printf '%s\n' "ok static scan"
 
-T=$(mktemp -d /tmp/boot0-never.XXXXXX)
+T=$(mktemp -d "${TMPDIR:-/tmp}/boot0-never.XXXXXX")
 pf_tmp_register "$T"
 cleanup() {
     rm -rf "$T"
@@ -102,6 +102,8 @@ export PF_INSTALLER_TEST=1
 . "$ROOT/image/installer/lib/emmc-write.sh"
 # shellcheck disable=SC1091
 . "$ROOT/image/installer/targets/install.sh"
+# shellcheck disable=SC1091
+. "$ROOT/tests/emmc/lib.sh"
 export PF_LIB="$T/packed/installer/lib"
 cp "$ROOT/image/installer/lib/sd-fw_env.config" "$PF_LIB/sd-fw_env.config"
 unset PF_SD_ENV_VERIFIED || true
@@ -118,7 +120,7 @@ pf_ui() {
     return 0
 }
 pf_die() {
-    pf_log "FAIL $1 $2"
+    pf_log "FAIL $1 $2 $3"
     exit 1
 }
 pf_emmc_boot0_request() {
@@ -134,10 +136,14 @@ pf_emmc_boot0_env_py() {
     return 1
 }
 
+if ! pf_boot_proof_none "$T/proof"; then
+    fail "proof none"
+fi
 set +e
 (
     unset PF_INSTALLER_TEST || true
     unset PF_SD_ENV_VERIFIED || true
+    unset PF_BROM_SD_FIRST || true
     target_apply
 ) >"$T/apply.out" 2>"$T/apply.err"
 _arc=$?
@@ -154,11 +160,42 @@ printf '%s\n' "ok production apply does not reach the setter"
 : > "$PF_LOG"
 : > "$T/setter.log"
 rm -f "$PF_P4/uboot.env"
-# Production ignores PF_BROM_SD_FIRST. A marker lets the step reach the
-# sd-env gate instead of failing closed at the proof check. This fixture
-# PF_LIB has no verification record. The committed tree record is not
-# staged here, so the step stays closed.
+# A marker alone is not proof. The step stops before the setter.
 printf 'sd-before-emmc\n' > "$PF_P1/firstboot/brom-sd-first"
+set +e
+(
+    unset PF_INSTALLER_TEST || true
+    unset PF_SD_ENV_VERIFIED || true
+    unset PF_BROM_SD_FIRST || true
+    pf_emmc_step_boot0
+) >"$T/step.out" 2>"$T/step.err"
+_src=$?
+set -e
+if [ "$_src" -eq 0 ]; then
+    fail "marker step returned 0"
+fi
+if [ -s "$T/setter.log" ]; then
+    cat "$T/setter.log" >&2
+    fail "marker step reached the setter"
+fi
+if [ -e "$PF_P4/uboot.env" ]; then
+    fail "marker step created an env file"
+fi
+if ! grep -q 'boot0 proof' "$PF_LOG" "$T/step.err" "$T/step.out"; then
+    cat "$PF_LOG" >&2
+    fail "marker step missing boot0 proof"
+fi
+printf '%s\n' "ok marker alone stops at boot0 proof"
+
+: > "$PF_LOG"
+: > "$T/setter.log"
+rm -f "$PF_P4/uboot.env" "$PF_P1/firstboot/brom-sd-first"
+# Runtime evidence passes the proof. This fixture PF_LIB has no
+# verification record, so the step stays closed at the sd-env gate.
+if ! pf_boot_proof_plant "$T/proof"; then
+    fail "proof plant"
+fi
+rm -f "$PF_P1/firstboot/brom-sd-first"
 set +e
 (
     unset PF_INSTALLER_TEST || true

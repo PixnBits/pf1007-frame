@@ -1419,6 +1419,87 @@ pass' \
             "$work/image/installer/lib/emmc-write.sh"
         run_one brom-sd-first-prod "$work" test_emmc_prod_gate.sh
     fi
+    if pf_mut_wanted boot-proof-skip-bootdev; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: boot-proof-bootdev$/,/# mutation-anchor: boot-proof-bootdev-end$/c\
+    :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one boot-proof-skip-bootdev "$work" test_emmc_boot_proof.sh
+    fi
+    if pf_mut_wanted boot-proof-accept-bootdev-1; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: boot-proof-bootdev$/,/# mutation-anchor: boot-proof-bootdev-end$/c\
+    _bp_vals=$(printf "%s\\n" "$_bp_line" | tr " \\t" "\\n" | sed -n "s/^pf_uboot_bootdev=//p")\
+    if [ "$_bp_vals" != 0 ] && [ "$_bp_vals" != 1 ]; then\
+        pf_log "boot proof: fail bootdev"\
+        return 1\
+    fi' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one boot-proof-accept-bootdev-1 "$work" test_emmc_boot_proof.sh
+    fi
+    if pf_mut_wanted boot-proof-skip-script; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: boot-proof-script$/,/# mutation-anchor: boot-proof-script-end$/c\
+    :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one boot-proof-skip-script "$work" test_emmc_boot_proof.sh
+    fi
+    if pf_mut_wanted boot-proof-skip-sysfs; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: boot-proof-sysfs$/,/# mutation-anchor: boot-proof-sysfs-end$/c\
+    :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one boot-proof-skip-sysfs "$work" test_emmc_boot_proof.sh
+    fi
+    if pf_mut_wanted boot-proof-skip-mount; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: boot-proof-mount$/,/# mutation-anchor: boot-proof-mount-end$/c\
+    :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one boot-proof-skip-mount "$work" test_emmc_boot_proof.sh
+    fi
+    if pf_mut_wanted boot-proof-read-marker-prod; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: boot-proof-marker$/,/# mutation-anchor: boot-proof-marker-end$/c\
+    if grep -F -x -q sd-before-emmc "$(pf_marker_dir)/brom-sd-first"; then\
+        return 0\
+    fi' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one boot-proof-read-marker-prod "$work" test_emmc_boot_proof.sh
+    fi
+    if pf_mut_wanted boot-proof-allow-dup; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: boot-proof-bootdev$/,/# mutation-anchor: boot-proof-bootdev-end$/c\
+    if ! printf "%s\\n" "$_bp_line" | tr " \\t" "\\n" | grep -F -x -q "pf_uboot_bootdev=0"; then\
+        pf_log "boot proof: fail bootdev"\
+        return 1\
+    fi' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one boot-proof-allow-dup "$work" test_emmc_boot_proof.sh
+    fi
+    if pf_mut_wanted boot-cmd-drop-bootdev; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: boot-cmd-bootdev$/,/# mutation-anchor: boot-cmd-bootdev-end$/c\
+  setenv bootargs loglevel=4 rdinit=/init clk_ignore_unused pd_ignore_unused regulator_ignore_unused panic=5 pf_bl0=1 pf_stay pf_firstboot=auto' \
+            "$work/image/boot/boot.cmd"
+        run_one boot-cmd-drop-bootdev "$work" test_boot_cmd_firstboot.sh
+    fi
+    if pf_mut_wanted boot-cmd-load-rw; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: boot-cmd-dtb$/,/# mutation-anchor: boot-cmd-dtb-end$/c\
+  load ${devtype} ${devnum}:${distro_bootpart} 0x43000000 /sun8i-a33-pf1007-installer-rw.dtb' \
+            "$work/image/boot/boot.cmd"
+        run_one boot-cmd-load-rw "$work" test_boot_cmd_firstboot.sh
+    fi
     if pf_mut_wanted arming-status-always-0; then
         emmc_mut_ran=$((emmc_mut_ran + 1))
         work=$(copy_tree)
@@ -1528,6 +1609,13 @@ run_fw_load_mutants() {
         sed -i '/# mutation-anchor: fw-load-seam-unset$/,/# mutation-anchor: fw-load-seam-unset-end$/s/ TMPDIR//' \
             "$work/image/initramfs/init"
         run_one fw-load-tmpdir-unset "$work" installer/test_init_firmware_gate.sh
+    fi
+    if pf_mut_wanted init-keep-pf-proc; then
+        fw_mut_ran=$((fw_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: fw-load-seam-unset$/,/# mutation-anchor: fw-load-seam-unset-end$/s/ PF_PROC//' \
+            "$work/image/initramfs/init"
+        run_one init-keep-pf-proc "$work" installer/test_init_unset_env.sh
     fi
 }
 
@@ -3053,6 +3141,10 @@ n=$(printf '%s\n' \
     arming-ignores-pin arming-ignores-record prod-honours-arm-pin \
     emmc-prod-skip-arm emmc-prod-skip-proof emmc-prod-accept-nonblock \
     emmc-prod-skip-name emmc-dd-drop-rdev brom-sd-first-prod \
+    boot-proof-skip-bootdev boot-proof-accept-bootdev-1 \
+    boot-proof-skip-script boot-proof-skip-sysfs boot-proof-skip-mount \
+    boot-proof-read-marker-prod boot-proof-allow-dup \
+    boot-cmd-drop-bootdev boot-cmd-load-rw \
     arming-status-always-0 arming-status-always-1 \
     sd-env-pack-always sd-env-pack-symlink sd-env-record-src \
     frame-no-env preflight-sha preflight-bytes install-preflight-call \
@@ -3081,6 +3173,6 @@ n=$(printf '%s\n' \
     check-skip-no-setsid check-skip-fstype-word \
     fw-load-mount-flags fw-load-mount-p2 fw-load-disk-name \
     fw-load-umount fw-load-error-return fw-load-init-or-true \
-    fw-load-seam-unset fw-load-tmpdir-unset | wc -l | tr -d ' ')
+    fw-load-seam-unset fw-load-tmpdir-unset init-keep-pf-proc | wc -l | tr -d ' ')
 printf 'installer mutations: %s\n' "$n"
 exit "$survived"

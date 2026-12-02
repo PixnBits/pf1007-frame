@@ -2,12 +2,13 @@
 # File-backed eMMC user-area install. Hardware boot0 is not written here.
 # Option A can request the SD U-Boot one-shot via a regular FAT env file.
 # That store stays unreachable until pf_emmc_arming_allowed is true.
-# Production user-area writes require pf_emmc_arming_allowed, the BROM
-# SD-first proof (or skip mode), and the identified user-area node.
-# The SD env verification record is committed. Arming is true when that
-# record verifies and the boot0 pin matches. Nothing produces the BROM
-# SD-first proof marker, so a production user-area write is still refused
-# unless the mode is skip.
+# Production user-area writes require pf_emmc_arming_allowed, the
+# runtime SD-boot proof (or skip mode), and the identified user-area
+# node. The SD env verification record is committed. Arming is true
+# when that record verifies and the boot0 pin matches. pf_emmc_proof
+# derives the proof from this boot. A brom-sd-first file is not proof.
+# The installer boot still loads the read-only DTB, so the kernel
+# still refuses an eMMC write.
 
 PF_EMMC_HEAD_SECTORS=32768
 PF_EMMC_P1_SECTORS=524288
@@ -100,8 +101,9 @@ pf_emmc_prod_node_ok() {
 
 # mutation-anchor: sd-env-user-comment
 # Production allow calls pf_emmc_arming_allowed and fails closed when
-# that function returns false. It also requires the BROM SD-first proof
-# (or skip mode) and the identified user-area node.
+# that function returns false. It also requires the runtime SD-boot
+# proof (or skip mode) and the identified user-area node. A
+# brom-sd-first file is not that proof.
 # mutation-anchor: sd-env-user-comment-end
 pf_emmc_user_path() {
     # mutation-anchor: emmc-path-u1
@@ -974,16 +976,109 @@ pf_emmc_step_readback() {
     pf_emmc_step_end 6
 }
 
+# Runtime SD-boot proof. Production reads the kernel command line, the
+# identified SD sysfs node, and the p1 mount. It does not read or write
+# a brom-sd-first file. Test mode still accepts PF_BROM_SD_FIRST=1 and
+# that marker, and otherwise uses the same derivation.
 pf_emmc_proof() {
     # mutation-anchor: brom-sd-first-env
     if pf_is_test && [ "${PF_BROM_SD_FIRST:-}" = 1 ]; then
         return 0
     fi
+    if pf_is_test; then
+        _proof=$(pf_marker_dir)/brom-sd-first
+        if [ -f "$_proof" ]; then
+            _txt=$(tr -d '\n' < "$_proof")
+            if [ "$_txt" = "sd-before-emmc" ]; then
+                return 0
+            fi
+        fi
+    fi
     # mutation-anchor: brom-sd-first-env-end
-    _proof=$(pf_marker_dir)/brom-sd-first
-    [ -f "$_proof" ] || return 1
-    _txt=$(tr -d '\n' < "$_proof")
-    [ "$_txt" = "sd-before-emmc" ]
+    # mutation-anchor: boot-proof-marker
+    :
+    # mutation-anchor: boot-proof-marker-end
+    _bp_line=
+    if [ -n "${PF_PROC:-}" ] || ! pf_is_test; then
+        _bp_cmd=$(pf_proc)/cmdline
+        if [ -f "$_bp_cmd" ]; then
+            _bp_line=$(tr '\t' ' ' < "$_bp_cmd")
+        fi
+    fi
+    # mutation-anchor: boot-proof-bootdev
+    _bp_vals=$(printf '%s\n' "$_bp_line" | tr ' \t' '\n' | sed -n 's/^pf_uboot_bootdev=//p')
+    if [ "$_bp_vals" != 0 ]; then
+        pf_log "boot proof: fail bootdev"
+        return 1
+    fi
+    # mutation-anchor: boot-proof-bootdev-end
+    # mutation-anchor: boot-proof-script
+    _bp_vals=$(printf '%s\n' "$_bp_line" | tr ' \t' '\n' | sed -n 's/^pf_uboot_script=//p')
+    if [ "$_bp_vals" != "mmc:0" ]; then
+        pf_log "boot proof: fail script"
+        return 1
+    fi
+    # mutation-anchor: boot-proof-script-end
+    # mutation-anchor: boot-proof-sysfs
+    if pf_is_test && [ -z "${PF_SYSFS:-}" ]; then
+        pf_log "boot proof: fail sysfs"
+        return 1
+    fi
+    _bp_name=${PF_SD_NAME:-}
+    case $_bp_name in
+        mmcblk[0-9]|mmcblk[0-9][0-9]) ;;
+        *)
+            pf_log "boot proof: fail sysfs"
+            return 1
+            ;;
+    esac
+    if [ -n "${PF_EMMC_NAME:-}" ] && [ "$PF_EMMC_NAME" = "$_bp_name" ]; then
+        pf_log "boot proof: fail sysfs"
+        return 1
+    fi
+    _bp_type_path=$(pf_sys)/block/$_bp_name/device/type
+    if [ ! -f "$_bp_type_path" ]; then
+        pf_log "boot proof: fail sysfs"
+        return 1
+    fi
+    _bp_type=$(tr -d '\r' < "$_bp_type_path")
+    if [ "$_bp_type" != SD ]; then
+        pf_log "boot proof: fail sysfs"
+        return 1
+    fi
+    _bp_host=$(pf_sysfs_target "$(pf_sys)/block/$_bp_name/device")
+    case $_bp_host in
+        *1c11000.mmc*|*1c10000.mmc*)
+            pf_log "boot proof: fail sysfs"
+            return 1
+            ;;
+        *1c0f000.mmc*) ;;
+        *)
+            pf_log "boot proof: fail sysfs"
+            return 1
+            ;;
+    esac
+    # mutation-anchor: boot-proof-sysfs-end
+    # mutation-anchor: boot-proof-mount
+    if pf_is_test && [ -z "${PF_PROC:-}" ]; then
+        pf_log "boot proof: fail mount"
+        return 1
+    fi
+    _bp_mf=$(pf_proc)/mounts
+    _bp_src=${PF_SD_DEV:-}p1
+    _bp_mp=${PF_P1:-}
+    _bp_want=$(printf '%s %s\n' "$_bp_src" "$_bp_mp")
+    if [ -z "${PF_SD_DEV:-}" ] || [ -z "$_bp_mp" ] || [ ! -f "$_bp_mf" ] \
+        || ! sed -n 's/^\([^ ][^ ]*\) \([^ ][^ ]*\).*/\1 \2/p' "$_bp_mf" \
+            | sed 's/\\040/ /g' \
+            | grep -F -x -q -- "$_bp_want"
+    then
+        pf_log "boot proof: fail mount"
+        return 1
+    fi
+    # mutation-anchor: boot-proof-mount-end
+    pf_log "boot proof: ok"
+    return 0
 }
 
 # SD env location record. Production reads $PF_LIB/sd-env.verified, or the
@@ -1376,6 +1471,8 @@ sys.exit(0 if got == img else 1)
 PY
 }
 
+# Step 7 calls pf_emmc_proof. Production does not treat a brom-sd-first
+# file as that proof.
 pf_emmc_step_boot0() {
     # mutation-anchor: boot0-setter-early
     :

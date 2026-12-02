@@ -126,4 +126,27 @@ awk '
     }
 ' "$INIT" || fail "installer env is taken before unset"
 
+# A kernel command line PF_PROC= must not reach the installer.
+awk '
+    function code(s) {
+        sub(/^[ \t]+/, "", s)
+        return s !~ /^#/
+    }
+    {
+        if (!code($0)) next
+        if (index($0, "unset") > 0 && index($0, "PF_PROC") > 0 && found == 0) {
+            found = NR
+        }
+        if (firstboot == 0 && index($0, "pf-firstboot.sh") > 0) {
+            firstboot = NR
+        }
+    }
+    END {
+        if (found == 0 || firstboot == 0 || found > firstboot) {
+            print "PF_PROC is not unset before the installer"
+            exit 1
+        }
+    }
+' "$INIT" || fail "PF_PROC is not unset before the installer"
+
 echo "test_init_unset_env ok"

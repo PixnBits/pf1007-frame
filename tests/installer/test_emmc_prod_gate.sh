@@ -9,6 +9,8 @@ ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
 PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
 # shellcheck disable=SC1090
 . "$PF_TMP_HELPER"
+# shellcheck disable=SC1091
+. "$ROOT/tests/emmc/lib.sh"
 
 fail() {
     printf '%s\n' "test_emmc_prod_gate: $*" >&2
@@ -18,7 +20,7 @@ fail() {
     exit 1
 }
 
-T=$(mktemp -d /tmp/emmc-prod-gate.XXXXXX)
+T=$(mktemp -d "${TMPDIR:-/tmp}/emmc-prod-gate.XXXXXX")
 pf_tmp_register "$T"
 cleanup() {
     rm -rf "$T"
@@ -108,20 +110,33 @@ if ! pf_emmc_arming_allowed; then
     fail "restored pin did not arm"
 fi
 
-# Armed, no proof marker, mode uboot.
+# Production must not read the host proc or sysfs.
+if ! pf_boot_proof_none "$T/proof"; then
+    fail "proof none"
+fi
+
+# Armed, no runtime proof, mode uboot.
 rm -f "$PF_P1/firstboot/brom-sd-first"
 export PF_EMMC_BOOT0=uboot
 unset PF_BROM_SD_FIRST || true
 export PF_EMMC_DEV=$T/node
-expect_refuse "armed no-proof uboot"
+expect_refuse "armed no-proof uboot" "no proof"
 
 # PF_BROM_SD_FIRST=1 env alone does not count in production.
 export PF_BROM_SD_FIRST=1
-expect_refuse "brom env alone"
+expect_refuse "brom env alone" "no proof"
 unset PF_BROM_SD_FIRST || true
 
-# Armed + proof, but the node is not a production block device.
+# A pre-existing marker is not proof.
 printf 'sd-before-emmc\n' > "$PF_P1/firstboot/brom-sd-first"
+expect_refuse "marker alone" "no proof"
+rm -f "$PF_P1/firstboot/brom-sd-first"
+
+# Armed + runtime proof, but the node is not a production block device.
+if ! pf_boot_proof_plant "$T/proof"; then
+    fail "proof plant"
+fi
+rm -f "$PF_P1/firstboot/brom-sd-first"
 
 export PF_EMMC_DEV=$T/node
 export PF_EMMC_NAME=mmcblk2
@@ -225,15 +240,22 @@ mv "$T/lib/sd-env.verified" "$T/lib/sd-env.verified.off"
 expect_refuse "unarmed with stubs" "not armed"
 mv "$T/lib/sd-env.verified.off" "$T/lib/sd-env.verified"
 
+# Drop the runtime evidence. A marker must not satisfy the proof.
+if ! pf_boot_proof_none "$T/proof"; then
+    fail "proof none for killers"
+fi
 rm -f "$PF_P1/firstboot/brom-sd-first"
-expect_refuse "no proof with stubs"
-printf 'sd-before-emmc\n' > "$PF_P1/firstboot/brom-sd-first"
+expect_refuse "no proof with stubs" "no proof"
 
-rm -f "$PF_P1/firstboot/brom-sd-first"
 export PF_BROM_SD_FIRST=1
-expect_refuse "brom env with stubs"
+expect_refuse "brom env with stubs" "no proof"
 unset PF_BROM_SD_FIRST || true
-printf 'sd-before-emmc\n' > "$PF_P1/firstboot/brom-sd-first"
+
+# Name and block killers must already be past the proof.
+if ! pf_boot_proof_plant "$T/proof"; then
+    fail "proof plant for name"
+fi
+rm -f "$PF_P1/firstboot/brom-sd-first"
 
 # skip-name: real name check, block+rdev stubs, regular-file stand-in.
 # shellcheck disable=SC1091

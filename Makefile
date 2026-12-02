@@ -327,6 +327,7 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/installer/test_emmc_write_tripwire.sh
 	./tests/installer/test_emmc_path_gate.sh
 	./tests/installer/test_emmc_prod_gate.sh
+	./tests/installer/test_emmc_boot_proof.sh
 	./tests/installer/test_ofd_sync.sh
 	./tests/installer/test_ofd_guards.sh
 	./tests/installer/test_init_unset_env.sh
