@@ -22,10 +22,11 @@ if grep -n 'sd-env.verified' "$ROOT/image/initramfs/list.txt.in"; then
 fi
 printf '%s\n' "ok repo has no sd env record"
 
-T=$(mktemp -d /tmp/sd-env-pack.XXXXXX)
+T=$(mktemp -d "${TMPDIR:-/tmp}/sd-env-pack.XXXXXX")
 pf_tmp_register "$T"
 cleanup() {
     rm -rf "$T"
+    pf_tmp_shutdown
 }
 trap cleanup EXIT
 

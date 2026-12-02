@@ -1486,9 +1486,22 @@ static int write_custom_certs(FILE *f, const pf_mock *m) {
     return 0;
 }
 
+const char *pf_mock_openssl_log(void) {
+    static char path[384];
+    if (!path[0]) {
+        if (pf_tmp_template(path, sizeof path, "pf1007-mock-openssl.log") != 0) {
+            path[0] = 0;
+            return "";
+        }
+    }
+    return path;
+}
+
 static int make_certs(pf_mock *m) {
     char script[640];
-    char cmd[700];
+    char cmd[1600];
+    const char *log_path;
+    int nw;
     int custom = m->opt.leaf_not_before || m->opt.leaf_not_after || m->opt.mid_not_before ||
                  m->opt.extra_not_before;
     /* Fixed window. req -x509 -days stamps notBefore from the wall clock, and
@@ -1533,8 +1546,11 @@ static int make_certs(pf_mock *m) {
         }
         if (fclose(cf) != 0) return -1;
     }
-    snprintf(cmd, sizeof cmd, "cd '%s' && sh mkcert.sh >/tmp/pf1007-mock-openssl.log 2>&1", m->dir);
-    pf_tmp_note("/tmp/pf1007-mock-openssl.log");
+    log_path = pf_mock_openssl_log();
+    if (!log_path[0]) return -1;
+    nw = snprintf(cmd, sizeof cmd, "cd '%s' && sh mkcert.sh >'%s' 2>&1", m->dir, log_path);
+    if (nw < 0 || (size_t)nw >= sizeof cmd) return -1;
+    pf_tmp_note(log_path);
     if (system(cmd) != 0) return -1;
     snprintf(m->ca_path, sizeof m->ca_path, "%s/ca.crt", m->dir);
     snprintf(m->wrong_ca, sizeof m->wrong_ca, "%s/other.crt", m->dir);

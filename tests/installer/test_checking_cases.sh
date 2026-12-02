@@ -8,8 +8,13 @@ PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
 . "$PF_TMP_HELPER"
 BIN=$ROOT/out/bin/pf1007-installer-screens
 SS=$ROOT/out/host/streamstat
-NOTE=${PF_CHECK_TIMING:-${TMPDIR:-/tmp}/pf-check-timing.txt}
-mkdir -p "$(dirname "$NOTE")"
+if [ -n "${PF_CHECK_TIMING:-}" ]; then
+    NOTE=$PF_CHECK_TIMING
+    mkdir -p "$(dirname "$NOTE")"
+else
+    NOTE=$(mktemp "${TMPDIR:-/tmp}/pf-check-timing.XXXXXX")
+    pf_tmp_register "$NOTE"
+fi
 
 if [ ! -x "$BIN" ]; then
     printf '%s\n' "missing $BIN" >&2
@@ -38,7 +43,7 @@ idle=$(lag_of)
     printf '%s\n' "test_checking_cases: idle lag missing" >&2
     exit 1
 }
-busy=$(mktemp -d /tmp/pf-lagjob.XXXXXX)
+busy=$(mktemp -d "${TMPDIR:-/tmp}/pf-lagjob.XXXXXX")
 pf_tmp_register "$busy"
 setsid nice -n 10 sh -c 'while :; do :; done' >/dev/null 2>&1 &
 busy_pid=$!
@@ -73,7 +78,7 @@ touch_ns() {
 # shellcheck disable=SC1091
 . "$ROOT/image/installer/lib/touch.sh"
 export PF_INSTALLER_TEST=1
-busy=$(mktemp -d /tmp/pf-touchjob.XXXXXX)
+busy=$(mktemp -d "${TMPDIR:-/tmp}/pf-touchjob.XXXXXX")
 pf_tmp_register "$busy"
 export PF_FIRMWARE_DEST=$busy
 mkdir -p "$busy/silead"

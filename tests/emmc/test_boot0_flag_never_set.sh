@@ -76,10 +76,11 @@ if bad:
 PY
 printf '%s\n' "ok static scan"
 
-T=$(mktemp -d /tmp/boot0-never.XXXXXX)
+T=$(mktemp -d "${TMPDIR:-/tmp}/boot0-never.XXXXXX")
 pf_tmp_register "$T"
 cleanup() {
     rm -rf "$T"
+    pf_tmp_shutdown
 }
 trap cleanup EXIT
 export T

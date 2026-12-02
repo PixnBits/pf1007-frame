@@ -1,8 +1,13 @@
 # Exact repo-relative path, tab, reason.
-# This list may only shrink. A new line fails tests/lib/test_tmp_audit.sh.
+# A cleanup exemption has no prefix. It may only shrink, and the path must
+# stay in the frozen allow-list inside tests/lib/test_tmp_audit.sh.
+# A literal-tmp exemption starts with "literal-tmp:" and a non-empty reason.
+# It is only for a scratch path that must be created with a literal /tmp or
+# /var/tmp mktemp template.
 tools/frame/pf-standalone-reapply.sh	atomic mktemp beside the config path in a shipped snippet; not a host scratch directory
 tools/frame/pf-standalone.proposed.sh	atomic mktemp beside the config path in a proposed shipped snippet; not a host scratch directory
 tools/build_jpeg.sh	build tooling for pinned third-party code; left unchanged so shipped outputs cannot move; tracked as a follow-up
 tools/build_mbedtls.sh	build tooling for pinned third-party code; left unchanged so shipped outputs cannot move; tracked as a follow-up
 tools/fonts.sh	font staging tooling that feeds shipped assets; left unchanged; tracked as a follow-up
 tools/dev/extract-firmware.sh	dev extraction tool; its test runs it with a TMPDIR containing a space, which the temp helper does not support; left unchanged; tracked as a follow-up
+tests/installer/test_frame_no_env_seams.sh	literal-tmp: frame --dump allowlist accepts only /tmp and /run; the success-path file is created under /tmp and removed on EXIT INT TERM HUP

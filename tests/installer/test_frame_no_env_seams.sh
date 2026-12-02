@@ -9,7 +9,10 @@ PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
 CC=${CC:-gcc}
 T=$(mktemp -d)
 pf_tmp_register "$T"
-trap 'rm -rf "$T"' EXIT
+# Frame --dump accepts only /tmp and /run, not a TMPDIR outside those.
+dump=$(mktemp /tmp/pf-seam-check-dump.XXXXXX)
+pf_tmp_register "$dump"
+trap 'rm -rf "$T"; rm -f "$dump"; pf_tmp_shutdown' EXIT
 
 fail() {
     printf '%s\n' "test_frame_no_env_seams: $*" >&2
@@ -178,7 +181,6 @@ run_bin --checking-est 1000 100
 if [ "$_rc" -ne 2 ]; then
     fail "checking-est rc $_rc"
 fi
-dump=/tmp/pf-seam-check-dump.txt
 rm -f "$dump"
 run_bin --checking 2 100 left:1 --dump "$dump"
 if [ "$_rc" -ne 0 ]; then

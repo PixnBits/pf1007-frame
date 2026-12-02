@@ -12,10 +12,11 @@ fail() {
     exit 1
 }
 
-T=$(mktemp -d /tmp/sd-env-arming.XXXXXX)
+T=$(mktemp -d "${TMPDIR:-/tmp}/sd-env-arming.XXXXXX")
 pf_tmp_register "$T"
 cleanup() {
     rm -rf "$T"
+    pf_tmp_shutdown
 }
 trap cleanup EXIT
 export T

@@ -61,8 +61,9 @@ run_captured() {
     _name=$1
     _script=$2
     shift 2
+    mkdir -p "$work/tmp"
     set +e
-    _out=$(timeout 180 "$@" "$_script" 2>&1)
+    _out=$(timeout 180 env TMPDIR="$work/tmp" "$@" "$_script" 2>&1)
     _rc=$?
     set -e
     if [ "$_rc" -ne 0 ]; then
