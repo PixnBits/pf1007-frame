@@ -1648,6 +1648,74 @@ printf "ARMING_DANGEROUS=1\\n"' \
         fi
         run_one rw-release-call "$work" test_emmc_rw_release.sh
     fi
+    if pf_mut_wanted emmc-mode-env-prod; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-mode-env-prod$/,/# mutation-anchor: emmc-mode-env-prod-end$/c\
+    case ${PF_EMMC_BOOT0:-uboot} in\
+        uboot|skip) printf '\''%s\n'\'' "${PF_EMMC_BOOT0:-uboot}" ;;\
+        *) return 1 ;;\
+    esac' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q '# mutation-anchor: emmc-mode-env-prod' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "emmc-mode-env-prod: sed did not change the file" >&2
+            exit 1
+        fi
+        run_one emmc-mode-env-prod "$work" test_emmc_prod_env_seams.sh
+    fi
+    if pf_mut_wanted emmc-mode-packed-path; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-mode-packed-path$/,/# mutation-anchor: emmc-mode-packed-path-end$/c\
+    _em_info=${PF_P1:-}/BUILDINFO' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q '# mutation-anchor: emmc-mode-packed-path' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "emmc-mode-packed-path: sed did not change the file" >&2
+            exit 1
+        fi
+        run_one emmc-mode-packed-path "$work" test_emmc_prod_env_seams.sh
+    fi
+    if pf_mut_wanted sd-fw-env-cfg-prod; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: sd-fw-env-cfg-prod$/,/# mutation-anchor: sd-fw-env-cfg-prod-end$/c\
+    _cfg=${PF_SD_FW_ENV_CONFIG:-}' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q '# mutation-anchor: sd-fw-env-cfg-prod' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "sd-fw-env-cfg-prod: sed did not change the file" >&2
+            exit 1
+        fi
+        run_one sd-fw-env-cfg-prod "$work" test_emmc_prod_env_seams.sh
+    fi
+    if pf_mut_wanted installer-root-prod; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: installer-root-prod$/,/# mutation-anchor: installer-root-prod-end$/c\
+:' \
+            "$work/image/installer/pf-firstboot.sh"
+        if grep -F -q '# mutation-anchor: installer-root-prod' \
+            "$work/image/installer/pf-firstboot.sh"; then
+            echo "installer-root-prod: sed did not change the file" >&2
+            exit 1
+        fi
+        run_one installer-root-prod "$work" test_emmc_prod_env_seams.sh
+    fi
+    if pf_mut_wanted boot-proof-host-default; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: boot-proof-host-default$/,/# mutation-anchor: boot-proof-host-default-end$/c\
+        *) ;;' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q '# mutation-anchor: boot-proof-host-default' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "boot-proof-host-default: sed did not change the file" >&2
+            exit 1
+        fi
+        run_one boot-proof-host-default "$work" test_emmc_boot_proof.sh
+    fi
 }
 
 run_fw_load_mutants() {
@@ -1720,6 +1788,21 @@ run_fw_load_mutants() {
         sed -i '/# mutation-anchor: fw-load-seam-unset$/,/# mutation-anchor: fw-load-seam-unset-end$/s/ PF_PROC//' \
             "$work/image/initramfs/init"
         run_one init-keep-pf-proc "$work" installer/test_init_unset_env.sh
+    fi
+    if pf_mut_wanted init-seam-unset-r7; then
+        fw_mut_ran=$((fw_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/^unset PF_INSTALLER_TEST /{
+            s/ PF_EMMC_BOOT0//
+            s/ PF_SD_FW_ENV_CONFIG//
+            s/ PF_INSTALLER_ROOT//
+            s/ PF_BUILDINFO//
+        }' "$work/image/initramfs/init"
+        if grep -F -q 'PF_EMMC_BOOT0' "$work/image/initramfs/init"; then
+            echo "init-seam-unset-r7: sed did not change the file" >&2
+            exit 1
+        fi
+        run_one init-seam-unset-r7 "$work" installer/test_init_unset_env.sh
     fi
 }
 
@@ -3278,8 +3361,12 @@ n=$(printf '%s\n' \
     rw-release-arming rw-release-proof rw-release-node \
     rw-release-user-path rw-release-already rw-release-write \
     rw-release-readback rw-release-call \
+    emmc-mode-env-prod emmc-mode-packed-path sd-fw-env-cfg-prod \
+    installer-root-prod \
+    boot-proof-host-default \
     fw-load-mount-flags fw-load-mount-p2 fw-load-disk-name \
     fw-load-umount fw-load-error-return fw-load-init-or-true \
-    fw-load-seam-unset fw-load-tmpdir-unset init-keep-pf-proc | wc -l | tr -d ' ')
+    fw-load-seam-unset fw-load-tmpdir-unset init-keep-pf-proc \
+    init-seam-unset-r7 | wc -l | tr -d ' ')
 printf 'installer mutations: %s\n' "$n"
 exit "$survived"

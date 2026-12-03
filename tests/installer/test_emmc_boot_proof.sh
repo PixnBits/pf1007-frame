@@ -31,6 +31,7 @@ PF_P1=$T/p1
 PF_P4=$T/p4
 export PF_LOG PF_SCREEN PF_P1 PF_P4
 mkdir -p "$PF_P1/firstboot" "$PF_P1/install" "$PF_P4"
+printf 'PF_EMMC_BOOT0=uboot\n' > "$PF_P1/BUILDINFO"
 : > "$PF_LOG"
 : > "$PF_SCREEN"
 
@@ -168,6 +169,11 @@ if pf_boot_proof_plant "$T/proof" 0 mmc:0 SD 1c11000.mmc mounted; then
     expect_no "sysfs host 1c11000"
 else
     note "plant host 1c11000"
+fi
+if pf_boot_proof_plant "$T/proof" 0 mmc:0 SD 1c12000.mmc mounted; then
+    expect_no "sysfs host 1c12000"
+else
+    note "plant host 1c12000"
 fi
 if pf_boot_proof_plant "$T/proof"; then
     PF_EMMC_NAME=$PF_SD_NAME

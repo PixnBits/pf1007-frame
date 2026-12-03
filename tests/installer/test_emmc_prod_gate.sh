@@ -46,6 +46,7 @@ export PF_LOG PF_SCREEN PF_P1 PF_P4
 : > "$PF_LOG"
 : > "$PF_SCREEN"
 mkdir -p "$PF_P1/firstboot" "$PF_P4" "$T/lib/installer/lib"
+printf 'PF_EMMC_BOOT0=uboot\n' > "$PF_P1/BUILDINFO"
 
 write_record() {
     {

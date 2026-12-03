@@ -480,14 +480,39 @@ pf_emmc_note_resume() {
 }
 
 pf_emmc_mode() {
-    if [ -z "${PF_EMMC_BOOT0:-}" ] && [ -n "${PF_BUILDINFO:-}" ] && [ -f "$PF_BUILDINFO" ]; then
-        PF_EMMC_BOOT0=$(awk -F= '$1=="PF_EMMC_BOOT0" { print $2; exit }' "$PF_BUILDINFO")
-        export PF_EMMC_BOOT0
+    # mutation-anchor: emmc-mode-env-prod
+    if pf_is_test; then
+        if [ -z "${PF_EMMC_BOOT0:-}" ] && [ -n "${PF_BUILDINFO:-}" ] && [ -f "$PF_BUILDINFO" ]; then
+            PF_EMMC_BOOT0=$(awk -F= '$1=="PF_EMMC_BOOT0" { print $2; exit }' "$PF_BUILDINFO")
+            export PF_EMMC_BOOT0
+        fi
+        case ${PF_EMMC_BOOT0:-uboot} in
+            uboot|skip) printf '%s\n' "${PF_EMMC_BOOT0:-uboot}" ;;
+            *) return 1 ;;
+        esac
+        return 0
     fi
-    case ${PF_EMMC_BOOT0:-uboot} in
-        uboot|skip) printf '%s\n' "${PF_EMMC_BOOT0:-uboot}" ;;
+    # Production reads only the copy packed in the initramfs,
+    # /etc/pf1007-build, found from the fixed installer path. The boot
+    # partition BUILDINFO and the environment are ignored. No packed file
+    # means uboot, which requires the proof.
+    _em_info=
+    # mutation-anchor: emmc-mode-packed-path
+    case ${PF_LIB:-} in
+        */usr/lib/pf1007/installer/lib)
+            _em_info=${PF_LIB%/usr/lib/pf1007/installer/lib}/etc/pf1007-build
+            ;;
+    esac
+    # mutation-anchor: emmc-mode-packed-path-end
+    _em_packed=
+    if [ -n "$_em_info" ] && [ ! -L "$_em_info" ] && [ -f "$_em_info" ]; then
+        _em_packed=$(awk -F= '$1=="PF_EMMC_BOOT0" { print $2; exit }' "$_em_info")
+    fi
+    case ${_em_packed:-uboot} in
+        uboot|skip) printf '%s\n' "${_em_packed:-uboot}" ;;
         *) return 1 ;;
     esac
+    # mutation-anchor: emmc-mode-env-prod-end
 }
 
 pf_emmc_layout_ok() {
@@ -1123,10 +1148,12 @@ pf_emmc_proof() {
             return 1
             ;;
         *1c0f000.mmc*) ;;
+        # mutation-anchor: boot-proof-host-default
         *)
             pf_log "boot proof: fail sysfs"
             return 1
             ;;
+        # mutation-anchor: boot-proof-host-default-end
     esac
     # mutation-anchor: boot-proof-sysfs-end
     # mutation-anchor: boot-proof-mount
@@ -1353,7 +1380,12 @@ pf_emmc_arming_allowed() {
 # stand-in copy. A U-Boot log of the FAT load was not captured.
 # Never a device node.
 pf_emmc_boot0_env_cfg() {
-    _cfg=${PF_SD_FW_ENV_CONFIG:-}
+    # mutation-anchor: sd-fw-env-cfg-prod
+    _cfg=
+    if pf_is_test; then
+        _cfg=${PF_SD_FW_ENV_CONFIG:-}
+    fi
+    # mutation-anchor: sd-fw-env-cfg-prod-end
     if [ -z "$_cfg" ]; then
         if [ -n "${PF_LIB:-}" ] && [ -f "$PF_LIB/sd-fw_env.config" ]; then
             _cfg=$PF_LIB/sd-fw_env.config

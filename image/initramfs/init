@@ -3,7 +3,7 @@
 /bin/busybox --install -s /bin
 mount -t devtmpfs dev /dev; mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t debugfs d /sys/kernel/debug
 # Installer seams must not arrive from the environment or the kernel cmdline.
-unset PF_INSTALLER_TEST PF_EMMC_NODE PF_DATA_DISK PF_BOOT0_PIN
+unset PF_INSTALLER_TEST PF_EMMC_NODE PF_DATA_DISK PF_BOOT0_PIN PF_EMMC_BOOT0 PF_SD_FW_ENV_CONFIG PF_INSTALLER_ROOT PF_BUILDINFO
 # mutation-anchor: fw-load-seam-unset
 unset PF_FIRMWARE_LOAD_TEST PF_FIRMWARE_SRC PF_FIRMWARE_DEST_LIB PF_FIRMWARE_MOUNTPOINT PF_FIRMWARE_MANIFEST PF_CHECK_FIRMWARE PF_TOUCH_NODE PF_TOUCH_FAIL PF_SILEAD_KO PF_UI PF_SYSFS PF_PROC PF_CMDLINE PF_BOOT_MEDIUM_WAIT PF_TOUCH_WAIT TMPDIR
 # mutation-anchor: fw-load-seam-unset-end
