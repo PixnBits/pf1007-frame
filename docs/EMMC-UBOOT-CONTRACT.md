@@ -145,8 +145,10 @@ attribute is the main user area (hidden on boot0, boot1, and RPMB), the
 writer is root with `CAP_SYS_ADMIN`, the buffer is `release` or
 `release` plus one newline, and the command line has exactly one
 `pf_firstboot=auto`, one `pf_uboot_bootdev=0`, and one
-`pf_uboot_script=mmc:0`. The commit is one in-memory atomic. A second
-store returns `-EALREADY`. The flag is not on disk. The next boot
+`pf_uboot_script=mmc:0`. The commit is one in-memory atomic on that
+card's main `mmc_blk_data`, not a module-global flag. A second store
+on that card returns `-EALREADY`. Nothing stores 0 after allocation.
+The flag is not on disk. A new probe starts closed. The next boot
 starts closed.
 
 Boot0, boot1, RPMB, `MMC_IOC_CMD`, `MMC_IOC_MULTI_CMD`, and
@@ -158,6 +160,14 @@ The installer writes that knob only after `pf_emmc_user_path` (record,
 pin, this proof, and node identity) and before the first user-area
 write. It does not write the knob on any other path. If the knob
 already reads `rw` in this boot, it does not write again.
+
+In production the installer ignores `PF_EMMC_BOOT0`, `PF_BUILDINFO`,
+`PF_SD_FW_ENV_CONFIG`, and `PF_INSTALLER_ROOT` from the environment,
+and `/init` unsets them before the installer runs. The boot0 mode comes
+only from the packed `/etc/pf1007-build` in the initramfs, not from the
+boot-partition `BUILDINFO`. A missing packed file means `uboot`, which
+requires the runtime proof. The kernel splits its command line on space,
+tab, and newline, and a standalone `--` ends the scan.
 
 Standalone, eMMC, and FEL boots lack the three tokens, so the kernel
 refuses. The standalone DTB leaves mmc2 disabled. On the installer boot

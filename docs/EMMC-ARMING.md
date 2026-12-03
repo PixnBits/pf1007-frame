@@ -142,12 +142,14 @@ kernel allows that store only when all of these hold:
 - The buffer is `release`, or `release` plus one newline.
 - The kernel command line has exactly one `pf_firstboot=auto`, exactly
   one `pf_uboot_bootdev=0`, and exactly one `pf_uboot_script=mmc:0`.
-- This boot has not already released. The commit is one atomic swap.
-  A second store returns `-EALREADY` and changes nothing.
+- This card has not already released. The commit is one atomic swap
+  on that card's main `mmc_blk_data`. A second store on that card
+  returns `-EALREADY` and changes nothing.
 
-The flag is memory only. It is not stored on the card or the eMMC.
-The next boot starts closed. Nothing in the kernel clears the flag
-before reboot.
+The flag is memory only, one per card, on that card's main
+`mmc_blk_data`. It is not a module-global flag and it is not stored
+on the card or the eMMC. Nothing stores 0 after allocation. A new
+probe starts closed. The next boot starts closed.
 
 These stay blocked on a force-ro host after a release: boot0, boot1,
 RPMB, `MMC_IOC_CMD`, `MMC_IOC_MULTI_CMD`, and `power_ro_lock`.
@@ -159,6 +161,14 @@ after `pf_emmc_user_path` (record, pin, runtime proof, and node
 identity) and before the first write. If the knob already reads `rw`
 in this boot, it does not write again. A failed check leaves the knob
 unchanged and does not write the user area.
+
+In production the installer ignores `PF_EMMC_BOOT0`, `PF_BUILDINFO`,
+`PF_SD_FW_ENV_CONFIG`, and `PF_INSTALLER_ROOT` from the environment,
+and `/init` unsets them before the installer runs. The boot0 mode comes
+only from the packed `/etc/pf1007-build` in the initramfs, not from the
+boot-partition `BUILDINFO`. A missing packed file means `uboot`, which
+requires the runtime proof. The kernel splits its command line on space,
+tab, and newline, and a standalone `--` ends the scan.
 
 Standalone, eMMC, and FEL boots lack those three command-line tokens,
 so the kernel refuses the store. The standalone DTB leaves mmc2
