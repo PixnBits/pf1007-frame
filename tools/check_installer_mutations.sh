@@ -1677,6 +1677,42 @@ printf "ARMING_DANGEROUS=1\\n"' \
         fi
         run_one emmc-mode-packed-path "$work" test_emmc_prod_env_seams.sh
     fi
+    if pf_mut_wanted emmc-mode-packed-case; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-mode-packed-case$/,/# mutation-anchor: emmc-mode-packed-case-end$/c\
+        *)' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q '# mutation-anchor: emmc-mode-packed-case' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "emmc-mode-packed-case: sed did not change the file" >&2
+            exit 1
+        fi
+        if cmp -s "$ROOT/image/installer/lib/emmc-write.sh" \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "emmc-mode-packed-case: sed did not change the file" >&2
+            exit 1
+        fi
+        run_one emmc-mode-packed-case "$work" test_emmc_prod_env_seams.sh
+    fi
+    if pf_mut_wanted emmc-mode-packed-case-loose; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-mode-packed-case$/,/# mutation-anchor: emmc-mode-packed-case-end$/c\
+        */installer/lib)' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q '# mutation-anchor: emmc-mode-packed-case' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "emmc-mode-packed-case-loose: sed did not change the file" >&2
+            exit 1
+        fi
+        if cmp -s "$ROOT/image/installer/lib/emmc-write.sh" \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "emmc-mode-packed-case-loose: sed did not change the file" >&2
+            exit 1
+        fi
+        run_one emmc-mode-packed-case-loose "$work" test_emmc_prod_env_seams.sh
+    fi
     if pf_mut_wanted sd-fw-env-cfg-prod; then
         emmc_mut_ran=$((emmc_mut_ran + 1))
         work=$(copy_tree)
@@ -3361,7 +3397,8 @@ n=$(printf '%s\n' \
     rw-release-arming rw-release-proof rw-release-node \
     rw-release-user-path rw-release-already rw-release-write \
     rw-release-readback rw-release-call \
-    emmc-mode-env-prod emmc-mode-packed-path sd-fw-env-cfg-prod \
+    emmc-mode-env-prod emmc-mode-packed-path emmc-mode-packed-case \
+    emmc-mode-packed-case-loose sd-fw-env-cfg-prod \
     installer-root-prod \
     boot-proof-host-default \
     fw-load-mount-flags fw-load-mount-p2 fw-load-disk-name \

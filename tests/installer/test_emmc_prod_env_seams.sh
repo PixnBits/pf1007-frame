@@ -130,6 +130,38 @@ fi
 PF_LIB=$_lib_save
 printf '%s\n' "ok production reads only packed /etc/pf1007-build"
 
+# A skip file outside the fixed installer path is not production mode.
+mkdir -p "$T/odd/lib/etc"
+printf 'PF_EMMC_BOOT0=skip\n' > "$T/odd/lib/etc/pf1007-build"
+PF_LIB=$T/odd/lib
+_mode=$(pf_emmc_mode) || fail "odd lib mode failed"
+if [ "$_mode" != uboot ]; then
+    fail "odd lib accepted packed skip (got ${_mode})"
+fi
+mkdir -p "$T/root2/etc"
+printf 'PF_EMMC_BOOT0=skip\n' > "$T/root2/etc/pf1007-build"
+PF_LIB=$T/root2/usr/lib/pf1007/installer/lib2
+_mode=$(pf_emmc_mode) || fail "lib2 mode failed"
+if [ "$_mode" != uboot ]; then
+    fail "lib2 suffix accepted packed skip (got ${_mode})"
+fi
+# The fixed tail is the whole /usr/lib/pf1007/installer/lib suffix.
+# A shorter installer/lib tail, with its own skip file, is still uboot.
+mkdir -p "$T/side/installer/lib/etc"
+printf 'PF_EMMC_BOOT0=skip\n' > "$T/side/installer/lib/etc/pf1007-build"
+PF_LIB=$T/side/installer/lib
+_mode=$(pf_emmc_mode) || fail "short installer lib mode failed"
+if [ "$_mode" != uboot ]; then
+    fail "short installer lib accepted packed skip (got ${_mode})"
+fi
+unset PF_LIB
+_mode=$(pf_emmc_mode) || fail "unset PF_LIB mode failed"
+if [ "$_mode" != uboot ]; then
+    fail "unset PF_LIB read as ${_mode}"
+fi
+export PF_LIB=$_lib_save
+printf '%s\n' "ok production ignores packed files outside the fixed path"
+
 export PF_INSTALLER_TEST=1
 _mode=$(pf_emmc_mode) || fail "test mode failed"
 if [ "$_mode" != skip ]; then

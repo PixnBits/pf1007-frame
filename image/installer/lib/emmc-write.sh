@@ -499,7 +499,9 @@ pf_emmc_mode() {
     _em_info=
     # mutation-anchor: emmc-mode-packed-path
     case ${PF_LIB:-} in
+        # mutation-anchor: emmc-mode-packed-case
         */usr/lib/pf1007/installer/lib)
+        # mutation-anchor: emmc-mode-packed-case-end
             _em_info=${PF_LIB%/usr/lib/pf1007/installer/lib}/etc/pf1007-build
             ;;
     esac
