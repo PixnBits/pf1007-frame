@@ -39,9 +39,14 @@ fi
 if [ ! -f "$_repo" ]; then
     fail "image/installer/lib/sd-env.verified is not a regular file"
 fi
-_mode=$(stat -c %a "$_repo")
-if [ "$_mode" != 644 ]; then
-    fail "record mode $_mode, want 644"
+if [ -e "$ROOT/.git" ]; then
+    _idx=$(git -C "$ROOT" ls-files -s -- image/installer/lib/sd-env.verified)
+    _mode=${_idx%% *}
+    if [ "$_mode" != 100644 ]; then
+        fail "record index mode ${_mode:-missing}, want 100644"
+    fi
+else
+    printf '%s\n' "note: not a git checkout, skipping sd-env.verified index mode"
 fi
 if ! cmp -s "$_repo" "$T/four"; then
     fail "record is not the four-line form"

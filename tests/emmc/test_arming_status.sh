@@ -94,9 +94,14 @@ assert_committed_record() {
     if [ ! -f "$_path" ]; then
         fail "committed record is not a regular file"
     fi
-    _mode=$(stat -c %a "$_path")
-    if [ "$_mode" != 644 ]; then
-        fail "committed record mode $_mode, want 644"
+    if [ -e "$ROOT/.git" ]; then
+        _idx=$(git -C "$ROOT" ls-files -s -- image/installer/lib/sd-env.verified)
+        _mode=${_idx%% *}
+        if [ "$_mode" != 100644 ]; then
+            fail "committed record index mode ${_mode:-missing}, want 100644"
+        fi
+    else
+        printf '%s\n' "note: not a git checkout, skipping sd-env.verified index mode"
     fi
     if ! cmp -s "$_path" "$T/four"; then
         fail "committed record is not the four-line form"
