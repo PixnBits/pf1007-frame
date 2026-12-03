@@ -38,17 +38,8 @@ printf '%s\n' "$paths" | while IFS= read -r line; do
 done
 
 added=$(grep -E '^\+' "$PATCH" | grep -v -E '^\+\+\+' || true)
-if printf '%s\n' "$added" | grep -E 'atomic_(set|dec|sub|xchg|and|or|fetch)' >/dev/null; then
-    fail "patch clears or mutates the release flag with atomic_set/dec"
-fi
-if ! printf '%s\n' "$added" | grep -F -q 'ATOMIC_INIT(0)'; then
-    fail "patch does not initialise pf1007_rw_released to 0"
-fi
-if ! printf '%s\n' "$added" | grep -F -q 'atomic_cmpxchg(&pf1007_rw_released, 0, 1)'; then
-    fail "patch does not commit with atomic_cmpxchg"
-fi
-if printf '%s\n' "$added" | grep -E 'pf1007_rw_released[[:space:]]*=' | grep -v ATOMIC_INIT >/dev/null; then
-    fail "patch assigns pf1007_rw_released"
+if printf '%s\n' "$added" | grep -E 'atomic_(dec|sub|xchg|and|or|fetch)' >/dev/null; then
+    fail "patch clears or mutates the release flag"
 fi
 if ! printf '%s\n' "$added" | grep -F -q '0600'; then
     fail "attribute mode 0600 missing"
@@ -90,6 +81,120 @@ awk '
 if ! grep -F -q 'image/kernel/pf1007_rw_release.h' "$KBUILD"; then
     fail "kbuild.sh stamp does not include the header"
 fi
+
+python3 - "$PATCH" << 'PY' || fail "release patch wiring"
+import re, sys
+patch = open(sys.argv[1], encoding="utf-8").read()
+added = []
+for line in patch.splitlines():
+    if line.startswith("+") and not line.startswith("+++"):
+        added.append(line[1:])
+text = "\n".join(added)
+
+def die(msg):
+    sys.stderr.write("test_rw_release_patch: %s\n" % msg)
+    sys.exit(1)
+
+if "static atomic_t" in text or "&pf1007_rw_released" in text:
+    die("module-global pf1007_rw_released remains")
+if "ATOMIC_INIT" in text:
+    die("patch still uses ATOMIC_INIT")
+if re.search(r"pf1007_rw_released\s*=", text):
+    die("patch assigns pf1007_rw_released")
+if not re.search(r"atomic_t\s+pf1007_rw_released\s*;", text):
+    die("struct field pf1007_rw_released missing")
+
+sets = re.findall(r"atomic_set\s*\([^;]*\)", text)
+if sets != ["atomic_set(&md->pf1007_rw_released, 0)"]:
+    die("store of 0 is not exactly the alloc init: %s" % sets)
+
+def hunk_around(pred):
+    lines = patch.splitlines()
+    for i, line in enumerate(lines):
+        body = line[1:] if line.startswith("+") and not line.startswith("+++") else ""
+        if body and pred(body):
+            start = i
+            while start > 0 and not lines[start].startswith("@@"):
+                start -= 1
+            end = i + 1
+            while end < len(lines) and not lines[end].startswith("@@"):
+                end += 1
+            return "\n".join(lines[start:end])
+    return ""
+
+field_hunk = hunk_around(lambda s: re.search(r"atomic_t\s+pf1007_rw_released\s*;", s))
+if "ext_csd_dentry" not in field_hunk and "mmc_blk_data" not in field_hunk:
+    die("release flag is not a field of struct mmc_blk_data")
+alloc_hunk = hunk_around(lambda s: "atomic_set(&md->pf1007_rw_released, 0)" in s)
+if "kzalloc" not in alloc_hunk and "mmc_blk_alloc_req" not in alloc_hunk:
+    die("zero init is not in the alloc path")
+
+def extract(name):
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        if name + "(" in line:
+            depth = 0
+            seen = False
+            out = []
+            for line2 in lines[i:]:
+                out.append(line2)
+                depth += line2.count("{") - line2.count("}")
+                if "{" in line2:
+                    seen = True
+                if seen and depth <= 0:
+                    return "\n".join(out)
+    return ""
+
+force = extract("pf1007_md_force_ro")
+if "MMC_BLK_DATA_AREA_MAIN" not in force or "atomic_read(&md->pf1007_rw_released)" not in force:
+    die("pf1007_md_force_ro does not combine MAIN with the per-md flag")
+if not re.search(r"MMC_BLK_DATA_AREA_MAIN\s*&&", force):
+    die("MAIN check in pf1007_md_force_ro is not the gate on the released state")
+
+store = extract("pf1007_release_store")
+key = "pf1007_rw_release_check("
+at = store.find(key)
+if at < 0:
+    die("store does not call pf1007_rw_release_check")
+end = store.find(");", at)
+call = store[at:end if end >= 0 else len(store)]
+need = [
+    "saved_command_line",
+    "pf1007_card_force_ro(md->queue.card)",
+    "md->area_type == MMC_BLK_DATA_AREA_MAIN",
+    "atomic_read(&md->pf1007_rw_released)",
+    "capable(CAP_SYS_ADMIN)",
+]
+pos = 0
+for item in need:
+    nxt = call.find(item, pos)
+    if nxt < 0:
+        die("store check missing or reordered: %s" % item)
+    pos = nxt + len(item)
+if "atomic_cmpxchg(&md->pf1007_rw_released, 0, 1)" not in store or "-EALREADY" not in store:
+    die("store does not commit with per-md cmpxchg")
+
+show = extract("pf1007_release_show")
+if "atomic_read(&md->pf1007_rw_released)" not in show:
+    die("show does not read the per-md flag")
+
+found_vis = False
+start = 0
+needle = "dev_attr_pf1007_release.attr"
+while True:
+    i = text.find(needle, start)
+    if i < 0:
+        break
+    window = text[max(0, i - 180):i + 220]
+    if ("mode = 0" in window and "MMC_BLK_DATA_AREA_MAIN" in window
+            and "pf1007_card_force_ro(md->queue.card)" in window
+            and "if" in window):
+        found_vis = True
+        break
+    start = i + len(needle)
+if not found_vis:
+    die("is_visible does not hide unless force-ro host and MAIN")
+PY
 
 src=$ROOT/out/src/linux/drivers/mmc/core/block.c
 if [ -f "$src" ] && ! grep -q 'pf1007_rw_released' "$src"; then

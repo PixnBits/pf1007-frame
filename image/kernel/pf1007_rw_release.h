@@ -1,6 +1,7 @@
 /* One-way release gate for a pf1007,force-ro MMC host.
  * Plain C. The caller supplies errno values. No libc and no kernel headers.
- * A token is a whole space-delimited word. key includes the trailing '='.
+ * A token is a whole word separated by space, tab, or newline.
+ * A standalone "--" ends the scan. key includes the trailing '='.
  */
 #ifndef PF1007_RW_RELEASE_H
 #define PF1007_RW_RELEASE_H
@@ -14,6 +15,11 @@ static inline int pf1007_rw_span(const char *s)
 	while (*p)
 		p++;
 	return (int)(p - s);
+}
+
+static inline int pf1007_rw_is_sep(char c)
+{
+	return c == ' ' || c == '\t' || c == '\n';
 }
 
 /* Count tokens that begin with key. *nexact counts those whose value is want. */
@@ -38,14 +44,18 @@ static inline void pf1007_rw_token_count(const char *cmdline, const char *key,
 		const char *start;
 		int tlen, i, match, ok;
 
-		while (*s == ' ')
+		while (pf1007_rw_is_sep(*s))
 			s++;
 		if (*s == '\0')
 			break;
 		start = s;
-		while (*s != '\0' && *s != ' ')
+		while (*s != '\0' && !pf1007_rw_is_sep(*s))
 			s++;
 		tlen = (int)(s - start);
+		/* mutation-anchor: rel-dashdash */
+		if (tlen == 2 && start[0] == '-' && start[1] == '-')
+			break;
+		/* mutation-anchor: rel-dashdash-end */
 		if (tlen < klen)
 			continue;
 		match = 1;

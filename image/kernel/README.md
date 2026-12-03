@@ -9,8 +9,9 @@ that to `=y` on a copy at build time.
 no sun6i patch is applied. `sunxi-mmc-no-ddr.patch` and
 `pf1007-mmc-readonly.patch` are applied, then `patches/series`.
 `pf1007-mmc-rw-release.patch` is in that series. The read-only patch is gated
-on the host DT property `pf1007,force-ro`. The release patch can open the main
-user area for the rest of one installer boot. `kbuild-patch.sh` copies
+on the host DT property `pf1007,force-ro`. The release patch can open one
+card's main user area for the rest of one installer boot. The flag is per
+card, on that card's `mmc_blk_data`, not a module-global flag. `kbuild-patch.sh` copies
 `pf1007_rw_release.h` into `drivers/mmc/core/` before the series. `linux-AM.config` is the shipped `.config`
 used as the reference. Toolchain version and capability lines are the expected
 difference.

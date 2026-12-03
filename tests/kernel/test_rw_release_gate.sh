@@ -193,6 +193,22 @@ int main(void)
     expect_eq("race flag", flag, 1);
     expect_eq("race effects", effects, 1);
 
+    expect_eq("tokens after dashdash",
+            check("-- pf_firstboot=auto pf_uboot_bootdev=0 pf_uboot_script=mmc:0",
+                    1, 1, 0, 1, rel, 7), -EPERM);
+    expect_eq("junk after dashdash",
+            check("pf_firstboot=auto pf_uboot_bootdev=0 pf_uboot_script=mmc:0 -- pf_firstboot=no",
+                    1, 1, 0, 1, rel, 7), 0);
+    expect_eq("tab separated",
+            check("pf_firstboot=auto\tpf_uboot_bootdev=0\tpf_uboot_script=mmc:0",
+                    1, 1, 0, 1, rel, 7), 0);
+    expect_eq("newline separated",
+            check("pf_firstboot=auto\npf_uboot_bootdev=0\npf_uboot_script=mmc:0",
+                    1, 1, 0, 1, rel, 7), 0);
+    expect_eq("dashdash prefix",
+            check("pf_firstboot=auto pf_uboot_bootdev=0 pf_uboot_script=mmc:0 --x pf_firstboot=no",
+                    1, 1, 0, 1, rel, 7), -EPERM);
+
     if (fails) {
         fprintf(stderr, "test_rw_release_gate: %d failure(s)\n", fails);
         return 1;
