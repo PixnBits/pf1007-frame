@@ -47,10 +47,10 @@ fi
 if ! printf '%s\n' "$added" | grep -F -q 'pf1007_md_force_ro(md)'; then
     fail "released helper is not used"
 fi
-if printf '%s\n' "$PATCH" | grep -F -q 'power_ro_lock'; then
+if grep -F -q 'power_ro_lock' "$PATCH"; then
     fail "patch touches power_ro_lock"
 fi
-if printf '%s\n' "$PATCH" | grep -E 'MMC_IOC' >/dev/null; then
+if grep -q 'MMC_IOC' "$PATCH"; then
     fail "patch touches MMC_IOC paths"
 fi
 if ! grep -F -q 'pf1007_card_force_ro' "$ROOT/image/kernel/pf1007-mmc-readonly.patch"; then
