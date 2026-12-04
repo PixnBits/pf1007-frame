@@ -56,8 +56,17 @@ setenv initrd_high 0xffffffff
 load ${devtype} ${devnum}:${distro_bootpart} 0x42000000 /zImage
 # mutation-anchor: boot-cmd-firstboot
 if load ${devtype} ${devnum}:${distro_bootpart} 0x45000000 /firstboot/.present; then
+# mutation-anchor: boot-cmd-dtb
   load ${devtype} ${devnum}:${distro_bootpart} 0x43000000 /sun8i-a33-pf1007-installer-ro.dtb
-  setenv bootargs loglevel=4 rdinit=/init clk_ignore_unused pd_ignore_unused regulator_ignore_unused panic=5 pf_bl0=1 pf_stay pf_firstboot=auto
+# mutation-anchor: boot-cmd-dtb-end
+# pf_uboot_bootdev is mmc_bootdev. U-Boot misc_init_r sets it from the
+# BROM boot header in SRAM. A stored environment cannot set it: only
+# the one-shot name may be imported.
+# pf_uboot_script is the distro boot script device (devtype and devnum).
+# U-Boot writes no environment for this.
+# mutation-anchor: boot-cmd-bootdev
+  setenv bootargs loglevel=4 rdinit=/init clk_ignore_unused pd_ignore_unused regulator_ignore_unused panic=5 pf_bl0=1 pf_stay pf_firstboot=auto pf_uboot_bootdev=${mmc_bootdev} pf_uboot_script=${devtype}:${devnum}
+# mutation-anchor: boot-cmd-bootdev-end
 else
   load ${devtype} ${devnum}:${distro_bootpart} 0x43000000 /sun8i-a33-pf1007-blindAM.dtb
   setenv bootargs loglevel=4 rdinit=/init clk_ignore_unused pd_ignore_unused regulator_ignore_unused panic=5 pf_bl0=1 pf_stay pf_standalone

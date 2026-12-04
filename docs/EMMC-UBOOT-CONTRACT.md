@@ -64,7 +64,9 @@ Order:
 2. Today's SD script is `image/boot/boot.cmd`. With `firstboot/.present` it
    loads `sun8i-a33-pf1007-installer-ro.dtb` and sets `pf_firstboot=auto`.
    Otherwise it loads `blindAM.dtb` and sets `pf_standalone`. It does not
-   select an eMMC slot.
+   select an eMMC slot. The firstboot branch also appends
+   `pf_uboot_bootdev` and `pf_uboot_script` to that bootargs line. The
+   standalone branch does not. U-Boot writes no environment for this.
 3. `image/boot/boot-emmc.cmd` is the eMMC slot script. It is not copied
    onto the SD boot partition. The image build compiles it to
    `out/image/boot-emmc.scr` and ships the source at
@@ -83,6 +85,100 @@ Order:
 5. The kernel command line is the SD standalone line plus
    `pf_boot=mmc2 pf_slot=<slot> pf_try=<value>`, and `pf_rollback=1` when
    `rollback=1`. `pf_boot=mmc2` is a fixed token.
+
+### SD-boot proof
+
+Evidence the installer uses, all of it required:
+
+- `pf_uboot_bootdev` is U-Boot's `mmc_bootdev`. `misc_init_r` sets it
+  from the boot header the BROM left in SRAM. The value is 0 when that
+  header says MMC0 (the SD slot) and 1 when it says MMC2 (the eMMC).
+  FEL sets `fel_booted` and leaves `mmc_bootdev` unset. `initr_env`
+  runs before `misc_init_r`. A stored environment cannot set
+  `mmc_bootdev`: the SD build imports only `pf_emmc_boot0`.
+- `pf_uboot_script` is `devtype:devnum` for the device the distro boot
+  script was loaded from. U-Boot mmc 0 is the SD host `1c0f000.mmc`.
+  U-Boot mmc 1 is the eMMC host `1c11000.mmc`.
+- The SD `boot.cmd` passes both as bootargs on the firstboot branch
+  only. Linux then requires exactly one `pf_uboot_bootdev=` token whose
+  value is `0`, and exactly one `pf_uboot_script=` token whose value is
+  `mmc:0`. Missing, empty, `1`, `00`, `0x0`, any other value, or a
+  duplicate token is not proof.
+- The identified SD disk name matches `mmcblkN` (one or two digits).
+  Its sysfs type is `SD`. The device link's canonical path contains
+  `1c0f000.mmc` and does not contain `1c11000.mmc` or `1c10000.mmc`.
+  When the eMMC name is set, it must differ from the SD name.
+- `/proc/mounts` lists `${PF_SD_DEV}p1` mounted at the installer's p1
+  (`/boot` on the device). Production `PF_SD_DEV` is `/dev/$PF_SD_NAME`.
+
+A `p1/firstboot/brom-sd-first` file is not read. It is not proof, alone
+or combined with the tokens.
+
+What this proves: this boot's SPL was loaded by the BROM from the SD
+slot (MMC0), the boot script came from mmc 0, and the installer's p1
+is on the SD host.
+
+What this does not prove: that the BROM prefers the SD over the eMMC on
+every boot, or after boot0 or user-area contents change (still the
+one-unit observation in item 1); that the card stays inserted for the
+next boot; the integrity of `boot.scr` or `uInitrd` (anyone who can
+edit the card can edit `boot.scr` and forge the tokens; there is no
+signature, and signing is out of scope); anything about the U-Boot
+console (physical serial access can change the environment
+interactively). FEL boots are refused because `mmc_bootdev` is unset.
+
+The installer boot still always loads
+`sun8i-a33-pf1007-installer-ro.dtb` (`pf1007,force-ro` on mmc2). The
+read-write DTB is not selected. U-Boot cannot verify the arming record
+(it exists only inside the uInitrd cpio) or the pin (any reference
+would be another card file). The main user area can open for the rest
+of that boot only through the kernel release in
+[Trust boundary](#trust-boundary). See
+[EMMC-ARMING.md](EMMC-ARMING.md).
+
+### Trust boundary
+
+The kernel keeps a `pf1007,force-ro` host read-only until a store of
+`release` on the main-area attribute `/sys/block/<disk>/pf1007_release`.
+The store is allowed only when the host has `pf1007,force-ro`, the
+attribute is the main user area (hidden on boot0, boot1, and RPMB), the
+writer is root with `CAP_SYS_ADMIN`, the buffer is `release` or
+`release` plus one newline, and the command line has exactly one
+`pf_firstboot=auto`, one `pf_uboot_bootdev=0`, and one
+`pf_uboot_script=mmc:0`. The commit is one in-memory atomic on that
+card's main `mmc_blk_data`, not a module-global flag. A second store
+on that card returns `-EALREADY`. Nothing stores 0 after allocation.
+The flag is not on disk. A new probe starts closed. The next boot
+starts closed.
+
+Boot0, boot1, RPMB, `MMC_IOC_CMD`, `MMC_IOC_MULTI_CMD`, and
+`power_ro_lock` stay blocked on that host after the release.
+`force_ro=0` stays blocked outside the main area, and on the main area
+until the release.
+
+The installer writes that knob only after `pf_emmc_user_path` (record,
+pin, this proof, and node identity) and before the first user-area
+write. It does not write the knob on any other path. If the knob
+already reads `rw` in this boot, it does not write again.
+
+In production the installer ignores `PF_EMMC_BOOT0`, `PF_BUILDINFO`,
+`PF_SD_FW_ENV_CONFIG`, and `PF_INSTALLER_ROOT` from the environment,
+and `/init` unsets them before the installer runs. The boot0 mode comes
+only from the packed `/etc/pf1007-build` in the initramfs, not from the
+boot-partition `BUILDINFO`. A missing packed file means `uboot`, which
+requires the runtime proof. The kernel splits its command line on space,
+tab, and newline, and a standalone `--` ends the scan.
+
+Standalone, eMMC, and FEL boots lack the three tokens, so the kernel
+refuses. The standalone DTB leaves mmc2 disabled. On the installer boot
+the only userspace is init's fixed script, its fixed watchdog loops,
+and the installer: no network and no login.
+
+Anyone who can edit the SD card can forge the tokens, the record, and
+the installer. There is no signature. The tokens are evidence of how
+this boot was started, not authentication. A dev-console build
+(`PF_DEV_CONSOLE=1`, not a release build) exposes a root shell that
+could write the knob.
 
 Today's first-boot kernel uses `sun8i-a33-pf1007-installer-ro.dts`: mmc2
 enabled, 4-bit, `pf1007,no-ddr`, `pf1007,force-ro`. `blindAM` still leaves
@@ -268,8 +364,14 @@ U-Boot may write:
   name and location come from `image/uboot/sd.config` (`ENV_IS_IN_FAT`,
   `ENV_FAT_FILE=uboot.env`, `ENV_FAT_INTERFACE=mmc`,
   `ENV_FAT_DEVICE_AND_PART=:4`, which SD boot resolves to mmc 0:4).
-  They are unmeasured on a frame.
-  This tree does not ship `sd-env.verified`, so arming is blocked.
+  The owner observed that file through a stand-in copy of the frame's
+  p4 file (`docs/SD-ENV-MEASURE.md`). The record
+  `image/installer/lib/sd-env.verified` is committed, so arming is true
+  when the boot0 pin matches. A U-Boot UART log of the FAT load during
+  boot was not available.
+  `pf_emmc_arming_allowed` also requires the boot0 pin to match.
+  Production `pf_emmc_user_path` calls that predicate. See
+  [EMMC-ARMING.md](EMMC-ARMING.md).
   FAT import of that file uses `H_EXTERNAL`. Only `pf_emmc_boot0` is
   writeable (`image/uboot/sd-env-flags.h`). A bad CRC is not rewritten
   by the Linux store. See the SD FAT environment section above.
@@ -292,7 +394,16 @@ for the same rule on the install sources.
 
 ## 5 Linux-side contract
 
-Two layers. The file-backed path runs both. A block device is still refused.
+Two layers. The file-backed path runs both. Production may bind the
+identified user-area block node when `pf_emmc_arming_allowed` is true,
+the BROM SD-first proof holds or the mode is skip, and the node identity
+checks pass. The record is committed and arming is true when the pin
+matches. The proof is the runtime SD-boot check in section 2. A marker
+file is not proof. The installer boot still loads the read-only DTB.
+The kernel can open the main user area for the rest of that boot only
+through the [trust boundary](#trust-boundary). The test path
+(`PF_INSTALLER_TEST=1`) still refuses a block device and writes only a
+regular file.
 
 ### Installed now: install preflight, no write
 
@@ -395,21 +506,30 @@ stops. Markers record progress only.
 7. Boot0 step from `PF_EMMC_BOOT0`. Default `uboot` is option A: Linux
    never writes boot0/boot1/RPMB/EXT_CSD. It re-verifies staged
    `install/boot0.bin` against both pins. Before any one-shot request,
-   marker, or reboot, `pf_emmc_sd_env_verified` must be true. That
-   record is absent in this tree, so the step fails closed with E-23
-   `sd env unverified`. There is no production writer for the one-shot
-   flag. `pf_emmc_arming_allowed` is false unless that record verifies,
-   and it is the only predicate a future user-area arming change may
-   call. Today `pf_emmc_user_path` still refuses every path outside a
-   test. On the next boot (E-24 resume) the step checks that
+   marker, or reboot, `pf_emmc_sd_env_verified` must be true. The
+   record is committed. The step fails closed with E-23
+   `sd env unverified` when that record does not verify. There is no
+   production writer for the one-shot flag. `pf_emmc_arming_allowed` is
+   true only when that record verifies and the boot0 pin matches. On
+   this tree both match, so arming is true. Production
+   `pf_emmc_user_path` calls that predicate and also requires the BROM
+   SD-first proof (or skip mode) and the identified user-area node.
+   That proof is the runtime check in section 2. A marker file is not
+   proof. The installer boot still loads the read-only DTB. The kernel
+   can open the main user area for the rest of that boot only through
+   the [trust boundary](#trust-boundary).
+   On the next boot (E-24 resume) the step checks that
    `pf_emmc_boot0` is cleared and does a read-only readback of the
    hardware boot0 node against the pin. Resume does not request again.
-   Without the section 2 proof (`brom-sd-first`) there is no request.
-   This tree has no production producer for that proof marker; the
-   proof gate still blocks the step. `skip` writes nothing and is only
-   for development and tests. There is no `linux` value. Step 7 is only
-   reachable after steps 1-6, which stay blocked in production.
-   Frame-untested. The SD env location is unmeasured.
+   Without the section 2 proof there is no request. `skip`
+   writes nothing to boot0 and is only for development and tests.
+   There is no `linux` value. Step 7 is only reachable after steps 1-6.
+   With the record committed, steps 1-6 write the user area only after
+   the section 2 proof (unless the mode is skip) and the kernel release
+   in the [trust boundary](#trust-boundary). A boot that fails the proof
+   is refused unless the mode is skip. Frame test of
+   option A is still open. The U-Boot-side load of the SD FAT env file during boot is
+   still not independently captured. See [EMMC-ARMING.md](EMMC-ARMING.md).
 8. `install.done`, then the "remove the card" screen. The card keeps the
    backup and `decision=install`. Booted again with `install.done`, it is
    the recovery card: reinstall only after the same 3 second hold, or
@@ -422,7 +542,7 @@ the installer. Codes:
 
 | code | when |
 |---|---|
-| E-20 | preflight failure, including a missing or bad `boot0.bin.gz`, or the eMMC is not the stock layout or our partial-install layout; no write |
+| E-20 | preflight failure, including a missing or bad `boot0.bin.gz`, the eMMC is not the stock layout or our partial-install layout, or the one-way kernel release was refused; no user-area write |
 | E-21 | a write failed |
 | E-22 | read-back mismatch; stop; no later step |
 | E-23 | boot0 step failed |
@@ -531,7 +651,10 @@ Not tested on a frame, and not run by this tree:
       background backup check is not a write precondition.
 - [ ] Before any hardware boot0 write, this unit has the section 2
       read-only proof: its BROM boots an SD card that contains our SPL
-      before the eMMC. Otherwise there is no boot0 write.
+      before the eMMC. The installer derives that proof at runtime from
+      this boot's command line, the SD sysfs host, and the p1 mount. A
+      marker file on the card is not the proof. Otherwise there is no
+      boot0 write.
 - [x] Build-time check of the produced U-Boot `.config`: `CONFIG_ENV_SIZE`
       is `0x8000`, `CONFIG_ENV_OFFSET` is `0xF0000`,
       `CONFIG_ENV_OFFSET_REDUND` is `0xF8000`, `CONFIG_BOOTCOUNT_LIMIT` is
@@ -579,16 +702,37 @@ open a real block device. `make test` must not be able to reach a write.
 - The eMMC U-Boot does not try an SD `boot.scr`, USB, PXE, DHCP, TFTP,
   or FEL. That fallback is not added. Recovery is an SD card that wins
   in the BROM, which already boots the card before the eMMC.
-- Production producer for the `brom-sd-first` proof marker. The boot0
-  step stays blocked without it.
-- Frame measurement of the SD FAT env file name and location.
-  This tree implements `uboot.env` on SD p4 (PFREPORT) from
-  `image/uboot/sd.config` (`:4`) and does not claim that path was
-  observed on a unit.
-  `tools/frame/measure-sd-env.sh` is read-only and runs only after the
-  owner's explicit yes for that frame (`docs/SD-ENV-MEASURE.md`).
-  Arming stays blocked until the owner commits
+- The runtime SD-boot proof is implemented (section 2). Still open:
+  the one-unit BROM order after boot0 or user-area contents change,
+  whether the card is still inserted on the next boot, and any
+  signature over `boot.scr` (out of scope). A marker file is not proof.
+  Choosing the read-write DTB is not implemented. The kernel one-way
+  release is the trust boundary in section 2. See
+  [EMMC-ARMING.md](EMMC-ARMING.md).
+- Frame measurement of the SD FAT env file name and location is
+  answered for the stand-in copy. On 2026-12-01, between 9:54 and
+  9:56 PM America/Phoenix (MST), the installer SD card booted the #103
+  image (build `PF_BUILD_SHA`
+  `64547447e945b8293e88ee608584e0201e1c50b0`, tree identical to main
+  `0687c84ebacefbf475b7cc52387e6667e1a2de4c`,
+  `SOURCE_DATE_EPOCH=1796118592`, `PF_EMMC_TARGET=install`,
+  `PF_EMMC_BOOT0=uboot`). The SD FAT report partition (p4, PFREPORT)
+  was mounted at `/report` (vfat) and held `uboot.env` of 65536 bytes,
+  sha256
+  `357b4f73751f1664a8b61ebefebb8b1cd0bc226859ac134de8eb7d428bdb23e8`
+  (the packed p4 env from that image build). The file was copied off
+  the frame into a stand-in directory. On the host,
+  `tools/frame/measure-sd-env.sh` exited 0 and printed
+  `RESULT sd-env-location=<standin>/uboot.env size=65536 crc=ok name=uboot.env`.
+  eMMC sysfs ro flags were 1 (user area, boot0, boot1). Nothing was
+  written to the frame. The owner committed
   `image/installer/lib/sd-env.verified` from that report.
+  `tools/emmc-arming-status.sh` prints `ARMING_DANGEROUS=1` on this
+  tree. Evidence stays in the owner's sd-env-measure/boot2 log
+  directory, `RESULT.txt`, and the measurement notes. The U-Boot-side
+  load of that file during boot is still open: a U-Boot UART log of
+  the FAT load was not available. See [EMMC-ARMING.md](EMMC-ARMING.md)
+  and [SD-ENV-MEASURE.md](SD-ENV-MEASURE.md).
 - Frame test of option A (one-shot `pf_emmc_boot0`, readback) and of
   a hostile stored env on a unit. The SD import guard is checked by
   `tests/uboot/test_sd_env_override_sandbox.sh`. That check is not a

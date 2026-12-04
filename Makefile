@@ -252,6 +252,8 @@ test-body:
 	./tests/check_wifi_modules.sh
 	./tests/check_aic8800_patches.sh
 	./tests/check_image_kernel_config.sh
+	./tests/kernel/test_rw_release_gate.sh
+	./tests/kernel/test_rw_release_patch.sh
 	./tests/check_uboot_backup_defconfig.sh
 	./tests/uboot/test_emmc_config_check.sh
 	./tests/uboot/test_emmc_env_check.sh
@@ -330,9 +332,13 @@ test-body:
 	./tests/installer/test_gz_hash_skip.sh
 	./tests/installer/test_emmc_write_tripwire.sh
 	./tests/installer/test_emmc_path_gate.sh
+	./tests/installer/test_emmc_prod_gate.sh
+	./tests/installer/test_emmc_boot_proof.sh
+	./tests/installer/test_emmc_rw_release.sh
 	./tests/installer/test_ofd_sync.sh
 	./tests/installer/test_ofd_guards.sh
 	./tests/installer/test_init_unset_env.sh
+	./tests/installer/test_emmc_prod_env_seams.sh
 	./tests/installer/test_init_firmware_gate.sh
 	./tests/emmc/test_install_layout.sh
 	./tests/emmc/test_install_resume.sh
@@ -349,6 +355,8 @@ test-body:
 	./tests/emmc/test_boot0_flag_never_set.sh
 	./tests/emmc/test_sd_env_measure.sh
 	./tests/emmc/test_sd_env_arming.sh
+	./tests/emmc/test_arming_requires_record_and_pin.sh
+	./tests/emmc/test_arming_status.sh
 	./tests/emmc/test_sd_env_pack.sh
 	./tests/emmc/test_sd_env_fat_part.sh
 	./tests/installer/test_boot0_pin_ship.sh
@@ -358,6 +366,7 @@ test-body:
 	./tests/installer/test_debugfs_cpio.sh
 	./tests/installer/test_debugfs_host.sh
 	./tools/check_installer_mutations.sh
+	./tools/check_rw_release_mutations.sh
 	./tools/check_update_mutations.sh
 	PF_REQUIRE_KAT=1 ./tools/check_sha_mutations.sh
 	$(MAKE) frame-hook-check

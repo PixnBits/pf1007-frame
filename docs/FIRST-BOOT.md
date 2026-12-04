@@ -99,7 +99,8 @@ That shortcut is only this later-boot check.
 
 The file-backed install writes a regular file only when the test gate
 allows it (`PF_INSTALLER_TEST=1` and `PF_EMMC_NODE` is that regular file).
-A block device stays refused, including from `make test`. Once the backup
+Tests never use a block device. Production writes the eMMC user-area node
+only when armed (`docs/EMMC-ARMING.md`). The record and the boot0 pin match, so arming is true. A production user-area write still requires the runtime SD-boot proof. A `brom-sd-first` file is not that proof. The installer boot still loads the read-only DTB. The kernel can open the main user area for the rest of that boot only through the one-way release in that document. Once the backup
 is verified, a check of the backup starts in the background, while Wi-Fi
 and touch files are copied and before the consent screens, when the work
 directory is RAM-backed (tmpfs, ramfs, or the initramfs root). Otherwise

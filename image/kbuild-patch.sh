@@ -1,6 +1,6 @@
 #!/bin/sh
-# Apply the kernel patch series inside the pinned image. MMC patches are
-# dry-run against the vanilla tree and are not applied.
+# Apply the kernel patches inside the pinned image. Each one is dry-run
+# with no fuzz, then applied.
 set -eu
 cd /src
 src=/src/out/src/linux
@@ -27,6 +27,7 @@ apply_one() {
 
 apply_one /src/image/kernel/sunxi-mmc-no-ddr.patch apply
 apply_one /src/image/kernel/pf1007-mmc-readonly.patch apply
+cp -f /src/image/kernel/pf1007_rw_release.h "$src/drivers/mmc/core/pf1007_rw_release.h"
 while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in
         '' | \#*) continue ;;

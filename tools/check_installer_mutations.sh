@@ -38,6 +38,13 @@ run_one() {
         report "$mutation" "$script" survived
         printf '%s\n' "$out" >&2
     fi
+    # A test's exit sentinel sources the helper under $work. Let it finish
+    # before $work goes, or its registry files stay in TMPDIR.
+    _sw=0
+    while [ "$_sw" -lt 40 ] && pgrep -f -- "$work/tests/lib/tmpclean.sh" >/dev/null 2>&1; do
+        sleep 0.25
+        _sw=$((_sw + 1))
+    done
     rm -rf "$work"
 }
 
@@ -67,6 +74,11 @@ copy_tree() {
     cp "$ROOT/image/boot/boot.cmd" "$work/image/boot/boot.cmd"
     cp "$ROOT/image/boot/boot-emmc.cmd" "$work/image/boot/boot-emmc.cmd"
     cp -a "$ROOT/tests/emmc" "$work/tests/emmc"
+    ln -s "$ROOT/tests/lib" "$work/tests/lib"
+    if [ -f "$ROOT/tools/emmc-arming-status.sh" ]; then
+        cp "$ROOT/tools/emmc-arming-status.sh" "$work/tools/emmc-arming-status.sh"
+        chmod 755 "$work/tools/emmc-arming-status.sh"
+    fi
     cp "$ROOT/image/initramfs/init" "$work/image/initramfs/init"
     cp "$ROOT/image/initramfs/pf-firmware-load.sh" \
         "$work/image/initramfs/pf-firmware-load.sh"
@@ -748,7 +760,7 @@ N
         sed -i '/# mutation-anchor: emmc-path-parent$/,/# mutation-anchor: emmc-path-parent-end$/c\
 :' \
             "$work/image/installer/lib/emmc-write.sh"
-        if grep -F -q 'pf_emmc_path_nosym "$_p"' \
+        if grep -F -q '# mutation-anchor: emmc-path-parent' \
             "$work/image/installer/lib/emmc-write.sh"; then
             echo "path-follow-parent: parent walk remains" >&2
             exit 1
@@ -1319,6 +1331,191 @@ pass' \
             "$work/image/installer/lib/emmc-write.sh"
         run_one sd-env-user-comment "$work" emmc/test_sd_env_arming.sh
     fi
+    if pf_mut_wanted arming-ignores-pin; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: sd-env-arming$/,/# mutation-anchor: sd-env-arming-end$/c\
+    if pf_emmc_sd_env_verified; then\
+        return 0\
+    fi\
+    return 1' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one arming-ignores-pin "$work" emmc/test_arming_requires_record_and_pin.sh
+    fi
+    if pf_mut_wanted arming-ignores-record; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: sd-env-arming$/,/# mutation-anchor: sd-env-arming-end$/c\
+    if pf_emmc_boot0_pin_armed; then\
+        return 0\
+    fi\
+    return 1' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one arming-ignores-record "$work" emmc/test_arming_requires_record_and_pin.sh
+    fi
+    if pf_mut_wanted prod-honours-arm-pin; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: boot0-arm-pin-override$/,/# mutation-anchor: boot0-arm-pin-override-end$/c\
+    if [ -n "${PF_BOOT0_ARM_PIN:-}" ]; then\
+        _e=$PF_BOOT0_ARM_PIN\
+        case $_e in\
+            *[!0-9A-Fa-f]*) return 1 ;;\
+        esac\
+        [ "${#_e}" -eq 64 ] || return 1\
+        printf "%s\\n" "$_e" | tr "A-F" "a-f"\
+        return 0\
+    fi' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one prod-honours-arm-pin "$work" emmc/test_arming_requires_record_and_pin.sh
+    fi
+    if pf_mut_wanted emmc-prod-skip-arm; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-prod-arm$/,/# mutation-anchor: emmc-prod-arm-end$/c\
+        :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one emmc-prod-skip-arm "$work" test_emmc_prod_gate.sh
+    fi
+    if pf_mut_wanted emmc-prod-skip-proof; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-prod-proof$/,/# mutation-anchor: emmc-prod-proof-end$/c\
+        :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one emmc-prod-skip-proof "$work" test_emmc_prod_gate.sh
+    fi
+    if pf_mut_wanted emmc-prod-accept-nonblock; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-prod-block$/,/# mutation-anchor: emmc-prod-block-end$/c\
+        :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one emmc-prod-accept-nonblock "$work" test_emmc_prod_gate.sh
+    fi
+    if pf_mut_wanted emmc-prod-skip-name; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-prod-name$/,/# mutation-anchor: emmc-prod-name-end$/c\
+        :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one emmc-prod-skip-name "$work" test_emmc_prod_gate.sh
+    fi
+    if pf_mut_wanted emmc-dd-drop-rdev; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-dd-rdev$/,/# mutation-anchor: emmc-dd-rdev-end$/c\
+        :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one emmc-dd-drop-rdev "$work" test_emmc_prod_gate.sh
+    fi
+    if pf_mut_wanted brom-sd-first-prod; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: brom-sd-first-env$/,/# mutation-anchor: brom-sd-first-env-end$/c\
+    if [ "${PF_BROM_SD_FIRST:-}" = 1 ]; then\
+        return 0\
+    fi' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one brom-sd-first-prod "$work" test_emmc_prod_gate.sh
+    fi
+    if pf_mut_wanted boot-proof-skip-bootdev; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: boot-proof-bootdev$/,/# mutation-anchor: boot-proof-bootdev-end$/c\
+    :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one boot-proof-skip-bootdev "$work" test_emmc_boot_proof.sh
+    fi
+    if pf_mut_wanted boot-proof-accept-bootdev-1; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: boot-proof-bootdev$/,/# mutation-anchor: boot-proof-bootdev-end$/c\
+    _bp_vals=$(printf "%s\\n" "$_bp_line" | tr " \\t" "\\n" | sed -n "s/^pf_uboot_bootdev=//p")\
+    if [ "$_bp_vals" != 0 ] && [ "$_bp_vals" != 1 ]; then\
+        pf_log "boot proof: fail bootdev"\
+        return 1\
+    fi' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one boot-proof-accept-bootdev-1 "$work" test_emmc_boot_proof.sh
+    fi
+    if pf_mut_wanted boot-proof-skip-script; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: boot-proof-script$/,/# mutation-anchor: boot-proof-script-end$/c\
+    :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one boot-proof-skip-script "$work" test_emmc_boot_proof.sh
+    fi
+    if pf_mut_wanted boot-proof-skip-sysfs; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: boot-proof-sysfs$/,/# mutation-anchor: boot-proof-sysfs-end$/c\
+    :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one boot-proof-skip-sysfs "$work" test_emmc_boot_proof.sh
+    fi
+    if pf_mut_wanted boot-proof-skip-mount; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: boot-proof-mount$/,/# mutation-anchor: boot-proof-mount-end$/c\
+    :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one boot-proof-skip-mount "$work" test_emmc_boot_proof.sh
+    fi
+    if pf_mut_wanted boot-proof-read-marker-prod; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: boot-proof-marker$/,/# mutation-anchor: boot-proof-marker-end$/c\
+    if grep -F -x -q sd-before-emmc "$(pf_marker_dir)/brom-sd-first"; then\
+        return 0\
+    fi' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one boot-proof-read-marker-prod "$work" test_emmc_boot_proof.sh
+    fi
+    if pf_mut_wanted boot-proof-allow-dup; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: boot-proof-bootdev$/,/# mutation-anchor: boot-proof-bootdev-end$/c\
+    if ! printf "%s\\n" "$_bp_line" | tr " \\t" "\\n" | grep -F -x -q "pf_uboot_bootdev=0"; then\
+        pf_log "boot proof: fail bootdev"\
+        return 1\
+    fi' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one boot-proof-allow-dup "$work" test_emmc_boot_proof.sh
+    fi
+    if pf_mut_wanted boot-cmd-drop-bootdev; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: boot-cmd-bootdev$/,/# mutation-anchor: boot-cmd-bootdev-end$/c\
+  setenv bootargs loglevel=4 rdinit=/init clk_ignore_unused pd_ignore_unused regulator_ignore_unused panic=5 pf_bl0=1 pf_stay pf_firstboot=auto' \
+            "$work/image/boot/boot.cmd"
+        run_one boot-cmd-drop-bootdev "$work" test_boot_cmd_firstboot.sh
+    fi
+    if pf_mut_wanted boot-cmd-load-rw; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: boot-cmd-dtb$/,/# mutation-anchor: boot-cmd-dtb-end$/c\
+  load ${devtype} ${devnum}:${distro_bootpart} 0x43000000 /sun8i-a33-pf1007-installer-rw.dtb' \
+            "$work/image/boot/boot.cmd"
+        run_one boot-cmd-load-rw "$work" test_boot_cmd_firstboot.sh
+    fi
+    if pf_mut_wanted arming-status-always-0; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: arming-status-danger$/,/# mutation-anchor: arming-status-danger-end$/c\
+printf "ARMING_DANGEROUS=0\\n"' \
+            "$work/tools/emmc-arming-status.sh"
+        run_one arming-status-always-0 "$work" emmc/test_arming_status.sh
+    fi
+    if pf_mut_wanted arming-status-always-1; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: arming-status-danger$/,/# mutation-anchor: arming-status-danger-end$/c\
+printf "ARMING_DANGEROUS=1\\n"' \
+            "$work/tools/emmc-arming-status.sh"
+        run_one arming-status-always-1 "$work" emmc/test_arming_status.sh
+    fi
     if pf_mut_wanted sd-env-pack-always; then
         emmc_mut_ran=$((emmc_mut_ran + 1))
         work=$(copy_tree)
@@ -1346,6 +1543,214 @@ pass' \
     fi' \
             "$work/image/initramfs/gen.sh"
         run_one sd-env-record-src "$work" emmc/test_sd_env_pack.sh
+    fi
+    if pf_mut_wanted rw-release-arming; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: rw-release-arming$/,/# mutation-anchor: rw-release-arming-end$/c\
+    :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q '# mutation-anchor: rw-release-arming' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "rw-release-arming: sed did not change the file" >&2
+            exit 1
+        fi
+        run_one rw-release-arming "$work" test_emmc_rw_release.sh
+    fi
+    if pf_mut_wanted rw-release-proof; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: rw-release-proof$/,/# mutation-anchor: rw-release-proof-end$/c\
+    :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q '# mutation-anchor: rw-release-proof' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "rw-release-proof: sed did not change the file" >&2
+            exit 1
+        fi
+        run_one rw-release-proof "$work" test_emmc_rw_release.sh
+    fi
+    if pf_mut_wanted rw-release-node; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: rw-release-node$/,/# mutation-anchor: rw-release-node-end$/c\
+    :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q '# mutation-anchor: rw-release-node' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "rw-release-node: sed did not change the file" >&2
+            exit 1
+        fi
+        run_one rw-release-node "$work" test_emmc_rw_release.sh
+    fi
+    if pf_mut_wanted rw-release-user-path; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: rw-release-user-path$/,/# mutation-anchor: rw-release-user-path-end$/c\
+    :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q '# mutation-anchor: rw-release-user-path' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "rw-release-user-path: sed did not change the file" >&2
+            exit 1
+        fi
+        run_one rw-release-user-path "$work" test_emmc_rw_release.sh
+    fi
+    if pf_mut_wanted rw-release-already; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: rw-release-already$/,/# mutation-anchor: rw-release-already-end$/c\
+    :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q '# mutation-anchor: rw-release-already' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "rw-release-already: sed did not change the file" >&2
+            exit 1
+        fi
+        run_one rw-release-already "$work" test_emmc_rw_release.sh
+    fi
+    if pf_mut_wanted rw-release-write; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: rw-release-write$/,/# mutation-anchor: rw-release-write-end$/c\
+    :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q '# mutation-anchor: rw-release-write' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "rw-release-write: sed did not change the file" >&2
+            exit 1
+        fi
+        run_one rw-release-write "$work" test_emmc_rw_release.sh
+    fi
+    if pf_mut_wanted rw-release-readback; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: rw-release-readback$/,/# mutation-anchor: rw-release-readback-end$/c\
+    :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q '# mutation-anchor: rw-release-readback' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "rw-release-readback: sed did not change the file" >&2
+            exit 1
+        fi
+        run_one rw-release-readback "$work" test_emmc_rw_release.sh
+    fi
+    if pf_mut_wanted rw-release-call; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: rw-release-call$/,/# mutation-anchor: rw-release-call-end$/c\
+        :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q '# mutation-anchor: rw-release-call' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "rw-release-call: sed did not change the file" >&2
+            exit 1
+        fi
+        run_one rw-release-call "$work" test_emmc_rw_release.sh
+    fi
+    if pf_mut_wanted emmc-mode-env-prod; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-mode-env-prod$/,/# mutation-anchor: emmc-mode-env-prod-end$/c\
+    case ${PF_EMMC_BOOT0:-uboot} in\
+        uboot|skip) printf '\''%s\n'\'' "${PF_EMMC_BOOT0:-uboot}" ;;\
+        *) return 1 ;;\
+    esac' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q '# mutation-anchor: emmc-mode-env-prod' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "emmc-mode-env-prod: sed did not change the file" >&2
+            exit 1
+        fi
+        run_one emmc-mode-env-prod "$work" test_emmc_prod_env_seams.sh
+    fi
+    if pf_mut_wanted emmc-mode-packed-path; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-mode-packed-path$/,/# mutation-anchor: emmc-mode-packed-path-end$/c\
+    _em_info=${PF_P1:-}/BUILDINFO' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q '# mutation-anchor: emmc-mode-packed-path' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "emmc-mode-packed-path: sed did not change the file" >&2
+            exit 1
+        fi
+        run_one emmc-mode-packed-path "$work" test_emmc_prod_env_seams.sh
+    fi
+    if pf_mut_wanted emmc-mode-packed-case; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-mode-packed-case$/,/# mutation-anchor: emmc-mode-packed-case-end$/c\
+        *)' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q '# mutation-anchor: emmc-mode-packed-case' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "emmc-mode-packed-case: sed did not change the file" >&2
+            exit 1
+        fi
+        if cmp -s "$ROOT/image/installer/lib/emmc-write.sh" \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "emmc-mode-packed-case: sed did not change the file" >&2
+            exit 1
+        fi
+        run_one emmc-mode-packed-case "$work" test_emmc_prod_env_seams.sh
+    fi
+    if pf_mut_wanted emmc-mode-packed-case-loose; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-mode-packed-case$/,/# mutation-anchor: emmc-mode-packed-case-end$/c\
+        */installer/lib)' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q '# mutation-anchor: emmc-mode-packed-case' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "emmc-mode-packed-case-loose: sed did not change the file" >&2
+            exit 1
+        fi
+        if cmp -s "$ROOT/image/installer/lib/emmc-write.sh" \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "emmc-mode-packed-case-loose: sed did not change the file" >&2
+            exit 1
+        fi
+        run_one emmc-mode-packed-case-loose "$work" test_emmc_prod_env_seams.sh
+    fi
+    if pf_mut_wanted sd-fw-env-cfg-prod; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: sd-fw-env-cfg-prod$/,/# mutation-anchor: sd-fw-env-cfg-prod-end$/c\
+    _cfg=${PF_SD_FW_ENV_CONFIG:-}' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q '# mutation-anchor: sd-fw-env-cfg-prod' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "sd-fw-env-cfg-prod: sed did not change the file" >&2
+            exit 1
+        fi
+        run_one sd-fw-env-cfg-prod "$work" test_emmc_prod_env_seams.sh
+    fi
+    if pf_mut_wanted installer-root-prod; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: installer-root-prod$/,/# mutation-anchor: installer-root-prod-end$/c\
+:' \
+            "$work/image/installer/pf-firstboot.sh"
+        if grep -F -q '# mutation-anchor: installer-root-prod' \
+            "$work/image/installer/pf-firstboot.sh"; then
+            echo "installer-root-prod: sed did not change the file" >&2
+            exit 1
+        fi
+        run_one installer-root-prod "$work" test_emmc_prod_env_seams.sh
+    fi
+    if pf_mut_wanted boot-proof-host-default; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: boot-proof-host-default$/,/# mutation-anchor: boot-proof-host-default-end$/c\
+        *) ;;' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q '# mutation-anchor: boot-proof-host-default' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "boot-proof-host-default: sed did not change the file" >&2
+            exit 1
+        fi
+        run_one boot-proof-host-default "$work" test_emmc_boot_proof.sh
     fi
 }
 
@@ -1412,6 +1817,28 @@ run_fw_load_mutants() {
         sed -i '/# mutation-anchor: fw-load-seam-unset$/,/# mutation-anchor: fw-load-seam-unset-end$/s/ TMPDIR//' \
             "$work/image/initramfs/init"
         run_one fw-load-tmpdir-unset "$work" installer/test_init_firmware_gate.sh
+    fi
+    if pf_mut_wanted init-keep-pf-proc; then
+        fw_mut_ran=$((fw_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: fw-load-seam-unset$/,/# mutation-anchor: fw-load-seam-unset-end$/s/ PF_PROC//' \
+            "$work/image/initramfs/init"
+        run_one init-keep-pf-proc "$work" installer/test_init_unset_env.sh
+    fi
+    if pf_mut_wanted init-seam-unset-r7; then
+        fw_mut_ran=$((fw_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/^unset PF_INSTALLER_TEST /{
+            s/ PF_EMMC_BOOT0//
+            s/ PF_SD_FW_ENV_CONFIG//
+            s/ PF_INSTALLER_ROOT//
+            s/ PF_BUILDINFO//
+        }' "$work/image/initramfs/init"
+        if grep -F -q 'PF_EMMC_BOOT0' "$work/image/initramfs/init"; then
+            echo "init-seam-unset-r7: sed did not change the file" >&2
+            exit 1
+        fi
+        run_one init-seam-unset-r7 "$work" installer/test_init_unset_env.sh
     fi
 }
 
@@ -2934,6 +3361,14 @@ n=$(printf '%s\n' \
     sd-env-extra sd-env-crc sd-env-measured sd-env-name sd-env-size \
     sd-env-override-prod sd-env-arming-true boot0-set-unarmed \
     sd-env-user-arm sd-env-user-comment \
+    arming-ignores-pin arming-ignores-record prod-honours-arm-pin \
+    emmc-prod-skip-arm emmc-prod-skip-proof emmc-prod-accept-nonblock \
+    emmc-prod-skip-name emmc-dd-drop-rdev brom-sd-first-prod \
+    boot-proof-skip-bootdev boot-proof-accept-bootdev-1 \
+    boot-proof-skip-script boot-proof-skip-sysfs boot-proof-skip-mount \
+    boot-proof-read-marker-prod boot-proof-allow-dup \
+    boot-cmd-drop-bootdev boot-cmd-load-rw \
+    arming-status-always-0 arming-status-always-1 \
     sd-env-pack-always sd-env-pack-symlink sd-env-record-src \
     frame-no-env preflight-sha preflight-bytes install-preflight-call \
     full-verify-raw-hash full-verify-raw-bytes full-verify-gz-hash \
@@ -2959,8 +3394,16 @@ n=$(printf '%s\n' \
     check-ram-seam-test-only check-ram-fail-closed check-ram-any-fstype \
     check-skip-work-not-ram check-skip-no-preflight check-skip-no-work \
     check-skip-no-setsid check-skip-fstype-word \
+    rw-release-arming rw-release-proof rw-release-node \
+    rw-release-user-path rw-release-already rw-release-write \
+    rw-release-readback rw-release-call \
+    emmc-mode-env-prod emmc-mode-packed-path emmc-mode-packed-case \
+    emmc-mode-packed-case-loose sd-fw-env-cfg-prod \
+    installer-root-prod \
+    boot-proof-host-default \
     fw-load-mount-flags fw-load-mount-p2 fw-load-disk-name \
     fw-load-umount fw-load-error-return fw-load-init-or-true \
-    fw-load-seam-unset fw-load-tmpdir-unset | wc -l | tr -d ' ')
+    fw-load-seam-unset fw-load-tmpdir-unset init-keep-pf-proc \
+    init-seam-unset-r7 | wc -l | tr -d ' ')
 printf 'installer mutations: %s\n' "$n"
 exit "$survived"

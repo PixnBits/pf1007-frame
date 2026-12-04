@@ -126,4 +126,66 @@ awk '
     }
 ' "$INIT" || fail "installer env is taken before unset"
 
+# A kernel command line PF_PROC= must not reach the installer.
+awk '
+    function code(s) {
+        sub(/^[ \t]+/, "", s)
+        return s !~ /^#/
+    }
+    {
+        if (!code($0)) next
+        if (index($0, "unset") > 0 && index($0, "PF_PROC") > 0 && found == 0) {
+            found = NR
+        }
+        if (firstboot == 0 && index($0, "pf-firstboot.sh") > 0) {
+            firstboot = NR
+        }
+    }
+    END {
+        if (found == 0 || firstboot == 0 || found > firstboot) {
+            print "PF_PROC is not unset before the installer"
+            exit 1
+        }
+    }
+' "$INIT" || fail "PF_PROC is not unset before the installer"
+
+# Production mode, env config, installer root, and the buildinfo path.
+awk '
+    function code(s) {
+        sub(/^[ \t]+/, "", s)
+        return s !~ /^#/
+    }
+    {
+        if (!code($0)) next
+        if (firstboot == 0 && index($0, "pf-firstboot.sh") > 0) firstboot = NR
+        if (index($0, "unset") == 0) next
+        if (index($0, "PF_EMMC_BOOT0") > 0 && u_boot0 == 0) u_boot0 = NR
+        if (index($0, "PF_SD_FW_ENV_CONFIG") > 0 && u_cfg == 0) u_cfg = NR
+        if (index($0, "PF_INSTALLER_ROOT") > 0 && u_root == 0) u_root = NR
+        if (index($0, "PF_BUILDINFO") > 0 && u_info == 0) u_info = NR
+    }
+    END {
+        if (firstboot == 0) {
+            print "init does not launch firstboot"
+            exit 1
+        }
+        if (u_boot0 == 0 || u_boot0 > firstboot) {
+            print "PF_EMMC_BOOT0 is not unset before the installer"
+            exit 1
+        }
+        if (u_cfg == 0 || u_cfg > firstboot) {
+            print "PF_SD_FW_ENV_CONFIG is not unset before the installer"
+            exit 1
+        }
+        if (u_root == 0 || u_root > firstboot) {
+            print "PF_INSTALLER_ROOT is not unset before the installer"
+            exit 1
+        }
+        if (u_info == 0 || u_info > firstboot) {
+            print "PF_BUILDINFO is not unset before the installer"
+            exit 1
+        }
+    }
+' "$INIT" || fail "production env seams are not unset before the installer"
+
 echo "test_init_unset_env ok"

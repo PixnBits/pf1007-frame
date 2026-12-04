@@ -99,7 +99,7 @@ The sunxi default `CONFIG_ENV_SIZE` of `0x10000` must not be left in place. A 64
 
 `/usr/sbin/fw_printenv` is built from the pinned U-Boot tree (`image/envtools.sh`, `tools-only_defconfig`, then `envtools` only) as a static ARM ELF. `/usr/sbin/fw_setenv` is a second file with the same bytes. The image has no symlink. The tool selects print or set from `argv[0]`.
 
-No frame test of this environment is meaningful before the eMMC install. The SD-boot U-Boot environment location is unmeasured.
+No frame test of this eMMC environment is meaningful before the eMMC install. The SD-boot U-Boot environment file was observed through a stand-in copy of the frame's p4 `uboot.env` (`docs/SD-ENV-MEASURE.md`). A U-Boot UART log of the FAT load during boot was not available.
 
 ## Failure
 

@@ -1,9 +1,16 @@
 # shellcheck shell=sh
-# File-backed eMMC user-area install. A block device, /dev path, /proc
-# path, /sys path, or mmcblk name is refused. Hardware boot0 is not written
-# here. Option A can request the SD U-Boot one-shot via a regular FAT env
-# file. That store stays unreachable until pf_emmc_arming_allowed is true.
-# This tree does not ship the SD env verification record, so it stays false.
+# File-backed eMMC user-area install. Hardware boot0 is not written here.
+# Option A can request the SD U-Boot one-shot via a regular FAT env file.
+# That store stays unreachable until pf_emmc_arming_allowed is true.
+# Production user-area writes require pf_emmc_arming_allowed, the
+# runtime SD-boot proof (or skip mode), and the identified user-area
+# node. The SD env verification record is committed. Arming is true
+# when that record verifies and the boot0 pin matches. pf_emmc_proof
+# derives the proof from this boot. A brom-sd-first file is not proof.
+# The installer boot still loads the read-only DTB. Before the first
+# user-area write of a boot, pf_emmc_rw_release stores "release" on the
+# main-area knob. The kernel opens that area for the rest of the boot
+# only when its own checks pass. Boot areas stay closed.
 
 PF_EMMC_HEAD_SECTORS=32768
 PF_EMMC_P1_SECTORS=524288
@@ -11,6 +18,9 @@ PF_EMMC_P2_START=557056
 # mutation-anchor: emmc-p1-start
 PF_EMMC_P1_START=32768
 # mutation-anchor: emmc-p1-start-end
+
+# Committed boot0 pin. Same value as image/uboot/boot0.sha256.
+PF_EMMC_ARM_BOOT0_SHA256=5ec2cdd96ca54378f55a161a6a59626de926ee8dcec18c565162c4b8490a3f6b
 
 PF_EMMC_PARTLY="The internal storage was partly changed. Your frame still starts from this card, and your original-software backup on this card is safe. Leave the card in and report the problem."
 
@@ -25,10 +35,8 @@ pf_emmc_progress() {
     fi
 }
 
-# Prints the only path this script may write. Anything else returns 1
-# and does not open it. pf-ofd-dd can open a block device; that is not
-# arming. This gate still refuses one. A user-area write still requires
-# PF_INSTALLER_TEST=1, which /init leaves unset.
+# Walks the parent of a path and refuses a symlink in that walk.
+# Used by both the test-mode file gate and the production node gate.
 pf_emmc_path_nosym() {
     _np=$1
     case $_np in
@@ -74,18 +82,109 @@ pf_emmc_path_nosym() {
     return 0
 }
 
+# String identity of the production user-area node. Does not stat.
+pf_emmc_prod_node_ok() {
+    _n=${PF_EMMC_NAME:-}
+    _d=${PF_EMMC_DEV:-}
+    [ -n "$_n" ] && [ -n "$_d" ] || return 1
+    [ "$_d" = "/dev/$_n" ] || return 1
+    case $_n in
+        *boot*|*rpmb*) return 1 ;;
+    esac
+    case $_n in
+        mmcblk[0-9]|mmcblk[0-9][0-9]) ;;
+        *) return 1 ;;
+    esac
+    if [ -n "${PF_SD_NAME:-}" ] && [ "$_n" = "$PF_SD_NAME" ]; then
+        return 1
+    fi
+    return 0
+}
+
 # mutation-anchor: sd-env-user-comment
-# Production refuses every path. There is no production allow branch.
-# A future production allow must call pf_emmc_arming_allowed and must
-# fail closed when that function returns false.
+# Production allow calls pf_emmc_arming_allowed and fails closed when
+# that function returns false. It also requires the runtime SD-boot
+# proof (or skip mode) and the identified user-area node. A
+# brom-sd-first file is not that proof.
 # mutation-anchor: sd-env-user-comment-end
 pf_emmc_user_path() {
     # mutation-anchor: emmc-path-u1
     if ! pf_is_test; then
-        pf_log "refuse eMMC write: not a test file"
-        return 1
+        # mutation-anchor: emmc-prod-arm
+        if ! pf_emmc_arming_allowed; then
+            pf_log "refuse eMMC write: not armed"
+            return 1
+        fi
+        # mutation-anchor: emmc-prod-arm-end
+        # mutation-anchor: emmc-prod-proof
+        _mode=$(pf_emmc_mode) || {
+            pf_log "refuse eMMC write: boot0 mode"
+            return 1
+        }
+        if [ "$_mode" != skip ] && ! pf_emmc_proof; then
+            pf_log "refuse eMMC write: no proof"
+            return 1
+        fi
+        # mutation-anchor: emmc-prod-proof-end
+        _p=${PF_EMMC_DEV:-}
+        if [ -z "$_p" ]; then
+            pf_log "refuse eMMC write: node unset"
+            return 1
+        fi
+        # mutation-anchor: emmc-prod-name
+        if ! pf_emmc_prod_node_ok; then
+            pf_log "refuse eMMC write: node mismatch"
+            return 1
+        fi
+        # mutation-anchor: emmc-prod-name-end
+        if [ -L "$_p" ]; then
+            pf_log "refuse eMMC write: symlink"
+            return 1
+        fi
+        # mutation-anchor: emmc-prod-block
+        if ! pf_path_is_block "$_p"; then
+            pf_log "refuse eMMC write: not a block device"
+            return 1
+        fi
+        # mutation-anchor: emmc-prod-block-end
+        _rdev=$(pf_emmc_user_rdev "$_p") || {
+            pf_log "refuse eMMC write: rdev"
+            return 1
+        }
+        if ! pf_emmc_path_nosym "$_p"; then
+            pf_log "refuse eMMC write: path identity"
+            return 1
+        fi
+        _bind_dev=$(stat -c %d "$_p" 2>/dev/null) || {
+            pf_log "refuse eMMC write: path identity"
+            return 1
+        }
+        _bind_ino=$(stat -c %i "$_p" 2>/dev/null) || {
+            pf_log "refuse eMMC write: path identity"
+            return 1
+        }
+        case $_bind_dev in
+            ''|*[!0-9]*)
+                pf_log "refuse eMMC write: path identity"
+                return 1
+                ;;
+        esac
+        case $_bind_ino in
+            ''|*[!0-9]*)
+                pf_log "refuse eMMC write: path identity"
+                return 1
+                ;;
+        esac
+        PF_EMMC_BIND_PATH=$_p
+        PF_EMMC_BIND_DEV=$_bind_dev
+        PF_EMMC_BIND_INO=$_bind_ino
+        PF_EMMC_BIND_RDEV=$_rdev
+        export PF_EMMC_BIND_PATH PF_EMMC_BIND_DEV PF_EMMC_BIND_INO PF_EMMC_BIND_RDEV
+        printf '%s\n' "$_p"
+        return 0
     fi
     # mutation-anchor: emmc-path-u1-end
+    unset PF_EMMC_BIND_RDEV
     _p=${PF_EMMC_NODE:-}
     if [ -z "$_p" ]; then
         pf_log "refuse eMMC write: node unset"
@@ -230,10 +329,83 @@ pf_emmc_dd_once() {
         ''|*[!0-9]*) return 1 ;;
     esac
     # mutation-anchor: emmc-path-devino-pass
-    "$_ofd" "$@" of="$_once_path" dev="$_once_dev" ino="$_once_ino" conv=notrunc status=none
+    _rdev_arg=
+    # mutation-anchor: emmc-dd-rdev
+    if [ -n "${PF_EMMC_BIND_RDEV:-}" ]; then
+        _rdev_arg=rdev=$PF_EMMC_BIND_RDEV
+    fi
+    # mutation-anchor: emmc-dd-rdev-end
+    if [ -n "$_rdev_arg" ]; then
+        "$_ofd" "$@" of="$_once_path" dev="$_once_dev" ino="$_once_ino" "$_rdev_arg" conv=notrunc status=none
+    else
+        "$_ofd" "$@" of="$_once_path" dev="$_once_dev" ino="$_once_ino" conv=notrunc status=none
+    fi
     # mutation-anchor: emmc-path-devino-pass-end
 }
 # mutation-anchor: emmc-dd-once-end
+
+# Whole-file token of the one-way knob. "rw" is the kernel show value.
+pf_emmc_rw_knob_token() {
+    _kt=$1
+    if [ -z "$_kt" ] || [ -L "$_kt" ] || [ ! -f "$_kt" ]; then
+        return 1
+    fi
+    _khex=$(od -An -tx1 "$_kt" | tr -d ' \n\t' | tr 'A-F' 'a-f')
+    case $_khex in
+        72770a|7277) printf '%s\n' rw ;;
+        *) printf '%s\n' other ;;
+    esac
+}
+
+pf_emmc_rw_knob_put() {
+    # mutation-anchor: rw-release-write
+    if [ -L "$1" ] || [ ! -f "$1" ]; then
+        return 1
+    fi
+    printf '%s\n' release > "$1"
+    # mutation-anchor: rw-release-write-end
+}
+
+# Re-check arming, proof, and the node, then ask the kernel to open the
+# main user area for the rest of this boot. A second call in the same
+# boot sees "rw" and does not store again. Any failure leaves the knob.
+pf_emmc_rw_release() {
+    _knob=$(pf_sys)/block/${PF_EMMC_NAME}/pf1007_release
+    # mutation-anchor: rw-release-arming
+    if ! pf_emmc_arming_allowed; then
+        pf_emmc_fail E-20 "rw release"
+    fi
+    # mutation-anchor: rw-release-arming-end
+    # mutation-anchor: rw-release-proof
+    _mode=$(pf_emmc_mode) || pf_emmc_fail E-20 "rw release"
+    if [ "$_mode" != skip ] && ! pf_emmc_proof; then
+        pf_emmc_fail E-20 "rw release"
+    fi
+    # mutation-anchor: rw-release-proof-end
+    # mutation-anchor: rw-release-node
+    if ! pf_emmc_prod_node_ok; then
+        pf_emmc_fail E-20 "rw release"
+    fi
+    # mutation-anchor: rw-release-node-end
+    # mutation-anchor: rw-release-user-path
+    if ! pf_emmc_user_path >/dev/null; then
+        pf_emmc_fail E-20 "rw release"
+    fi
+    # mutation-anchor: rw-release-user-path-end
+    _tok=$(pf_emmc_rw_knob_token "$_knob") || pf_emmc_fail E-20 "rw release"
+    # mutation-anchor: rw-release-already
+    if [ "$_tok" = rw ]; then
+        return 0
+    fi
+    # mutation-anchor: rw-release-already-end
+    pf_emmc_rw_knob_put "$_knob" || pf_emmc_fail E-20 "rw release"
+    # mutation-anchor: rw-release-readback
+    _tok=$(pf_emmc_rw_knob_token "$_knob") || pf_emmc_fail E-20 "rw release"
+    if [ "$_tok" != rw ]; then
+        pf_emmc_fail E-20 "rw release"
+    fi
+    # mutation-anchor: rw-release-readback-end
+}
 
 # mutation-anchor: emmc-dd-user
 pf_emmc_dd_user() {
@@ -248,6 +420,11 @@ pf_emmc_dd_user() {
         _path=$PF_EMMC_BIND_PATH
         _dev=$PF_EMMC_BIND_DEV
         _ino=$PF_EMMC_BIND_INO
+        # mutation-anchor: rw-release-call
+        if ! pf_is_test; then
+            pf_emmc_rw_release || return 1
+        fi
+        # mutation-anchor: rw-release-call-end
         if pf_fault emmc ioerr; then
             pf_log "user-area copy failed"
             continue
@@ -303,14 +480,41 @@ pf_emmc_note_resume() {
 }
 
 pf_emmc_mode() {
-    if [ -z "${PF_EMMC_BOOT0:-}" ] && [ -n "${PF_BUILDINFO:-}" ] && [ -f "$PF_BUILDINFO" ]; then
-        PF_EMMC_BOOT0=$(awk -F= '$1=="PF_EMMC_BOOT0" { print $2; exit }' "$PF_BUILDINFO")
-        export PF_EMMC_BOOT0
+    # mutation-anchor: emmc-mode-env-prod
+    if pf_is_test; then
+        if [ -z "${PF_EMMC_BOOT0:-}" ] && [ -n "${PF_BUILDINFO:-}" ] && [ -f "$PF_BUILDINFO" ]; then
+            PF_EMMC_BOOT0=$(awk -F= '$1=="PF_EMMC_BOOT0" { print $2; exit }' "$PF_BUILDINFO")
+            export PF_EMMC_BOOT0
+        fi
+        case ${PF_EMMC_BOOT0:-uboot} in
+            uboot|skip) printf '%s\n' "${PF_EMMC_BOOT0:-uboot}" ;;
+            *) return 1 ;;
+        esac
+        return 0
     fi
-    case ${PF_EMMC_BOOT0:-uboot} in
-        uboot|skip) printf '%s\n' "${PF_EMMC_BOOT0:-uboot}" ;;
+    # Production reads only the copy packed in the initramfs,
+    # /etc/pf1007-build, found from the fixed installer path. The boot
+    # partition BUILDINFO and the environment are ignored. No packed file
+    # means uboot, which requires the proof.
+    _em_info=
+    # mutation-anchor: emmc-mode-packed-path
+    case ${PF_LIB:-} in
+        # mutation-anchor: emmc-mode-packed-case
+        */usr/lib/pf1007/installer/lib)
+        # mutation-anchor: emmc-mode-packed-case-end
+            _em_info=${PF_LIB%/usr/lib/pf1007/installer/lib}/etc/pf1007-build
+            ;;
+    esac
+    # mutation-anchor: emmc-mode-packed-path-end
+    _em_packed=
+    if [ -n "$_em_info" ] && [ ! -L "$_em_info" ] && [ -f "$_em_info" ]; then
+        _em_packed=$(awk -F= '$1=="PF_EMMC_BOOT0" { print $2; exit }' "$_em_info")
+    fi
+    case ${_em_packed:-uboot} in
+        uboot|skip) printf '%s\n' "${_em_packed:-uboot}" ;;
         *) return 1 ;;
     esac
+    # mutation-anchor: emmc-mode-env-prod-end
 }
 
 pf_emmc_layout_ok() {
@@ -490,8 +694,7 @@ pf_emmc_build_mbr() {
 }
 
 # rdev of the identified eMMC user-area node only. Never boot, boot0,
-# boot1, or rpmb. Does not open the node. The shell path gate still
-# refuses a block device; this helper does not arm a write.
+# boot1, or rpmb. Does not open the node for write.
 pf_emmc_user_rdev() {
     _rn=$1
     _rb=
@@ -870,20 +1073,118 @@ pf_emmc_step_readback() {
     pf_emmc_step_end 6
 }
 
+# Runtime SD-boot proof. Production reads the kernel command line, the
+# identified SD sysfs node, and the p1 mount. It does not read or write
+# a brom-sd-first file. Test mode still accepts PF_BROM_SD_FIRST=1 and
+# that marker, and otherwise uses the same derivation.
 pf_emmc_proof() {
-    if [ "${PF_BROM_SD_FIRST:-}" = 1 ]; then
+    # mutation-anchor: brom-sd-first-env
+    if pf_is_test && [ "${PF_BROM_SD_FIRST:-}" = 1 ]; then
         return 0
     fi
-    _proof=$(pf_marker_dir)/brom-sd-first
-    [ -f "$_proof" ] || return 1
-    _txt=$(tr -d '\n' < "$_proof")
-    [ "$_txt" = "sd-before-emmc" ]
+    if pf_is_test; then
+        _proof=$(pf_marker_dir)/brom-sd-first
+        if [ -f "$_proof" ]; then
+            _txt=$(tr -d '\n' < "$_proof")
+            if [ "$_txt" = "sd-before-emmc" ]; then
+                return 0
+            fi
+        fi
+    fi
+    # mutation-anchor: brom-sd-first-env-end
+    # mutation-anchor: boot-proof-marker
+    :
+    # mutation-anchor: boot-proof-marker-end
+    _bp_line=
+    if [ -n "${PF_PROC:-}" ] || ! pf_is_test; then
+        _bp_cmd=$(pf_proc)/cmdline
+        if [ -f "$_bp_cmd" ]; then
+            _bp_line=$(tr '\t' ' ' < "$_bp_cmd")
+        fi
+    fi
+    # mutation-anchor: boot-proof-bootdev
+    _bp_vals=$(printf '%s\n' "$_bp_line" | tr ' \t' '\n' | sed -n 's/^pf_uboot_bootdev=//p')
+    if [ "$_bp_vals" != 0 ]; then
+        pf_log "boot proof: fail bootdev"
+        return 1
+    fi
+    # mutation-anchor: boot-proof-bootdev-end
+    # mutation-anchor: boot-proof-script
+    _bp_vals=$(printf '%s\n' "$_bp_line" | tr ' \t' '\n' | sed -n 's/^pf_uboot_script=//p')
+    if [ "$_bp_vals" != "mmc:0" ]; then
+        pf_log "boot proof: fail script"
+        return 1
+    fi
+    # mutation-anchor: boot-proof-script-end
+    # mutation-anchor: boot-proof-sysfs
+    if pf_is_test && [ -z "${PF_SYSFS:-}" ]; then
+        pf_log "boot proof: fail sysfs"
+        return 1
+    fi
+    _bp_name=${PF_SD_NAME:-}
+    case $_bp_name in
+        mmcblk[0-9]|mmcblk[0-9][0-9]) ;;
+        *)
+            pf_log "boot proof: fail sysfs"
+            return 1
+            ;;
+    esac
+    if [ -n "${PF_EMMC_NAME:-}" ] && [ "$PF_EMMC_NAME" = "$_bp_name" ]; then
+        pf_log "boot proof: fail sysfs"
+        return 1
+    fi
+    _bp_type_path=$(pf_sys)/block/$_bp_name/device/type
+    if [ ! -f "$_bp_type_path" ]; then
+        pf_log "boot proof: fail sysfs"
+        return 1
+    fi
+    _bp_type=$(tr -d '\r' < "$_bp_type_path")
+    if [ "$_bp_type" != SD ]; then
+        pf_log "boot proof: fail sysfs"
+        return 1
+    fi
+    _bp_host=$(pf_sysfs_target "$(pf_sys)/block/$_bp_name/device")
+    case $_bp_host in
+        *1c11000.mmc*|*1c10000.mmc*)
+            pf_log "boot proof: fail sysfs"
+            return 1
+            ;;
+        *1c0f000.mmc*) ;;
+        # mutation-anchor: boot-proof-host-default
+        *)
+            pf_log "boot proof: fail sysfs"
+            return 1
+            ;;
+        # mutation-anchor: boot-proof-host-default-end
+    esac
+    # mutation-anchor: boot-proof-sysfs-end
+    # mutation-anchor: boot-proof-mount
+    if pf_is_test && [ -z "${PF_PROC:-}" ]; then
+        pf_log "boot proof: fail mount"
+        return 1
+    fi
+    _bp_mf=$(pf_proc)/mounts
+    _bp_src=${PF_SD_DEV:-}p1
+    _bp_mp=${PF_P1:-}
+    _bp_want=$(printf '%s %s\n' "$_bp_src" "$_bp_mp")
+    if [ -z "${PF_SD_DEV:-}" ] || [ -z "$_bp_mp" ] || [ ! -f "$_bp_mf" ] \
+        || ! sed -n 's/^\([^ ][^ ]*\) \([^ ][^ ]*\).*/\1 \2/p' "$_bp_mf" \
+            | sed 's/\\040/ /g' \
+            | grep -F -x -q -- "$_bp_want"
+    then
+        pf_log "boot proof: fail mount"
+        return 1
+    fi
+    # mutation-anchor: boot-proof-mount-end
+    pf_log "boot proof: ok"
+    return 0
 }
 
 # SD env location record. Production reads $PF_LIB/sd-env.verified, or the
 # parent of $PF_LIB when that path ends in /installer/lib (the packed pin
 # uses the same parent). PF_SD_ENV_VERIFIED is a fixture path and is
-# ignored unless pf_is_test. There is no record in this tree.
+# ignored unless pf_is_test. The committed record is
+# image/installer/lib/sd-env.verified.
 pf_emmc_sd_env_record_path() {
     # mutation-anchor: sd-env-override
     if pf_is_test && [ -n "${PF_SD_ENV_VERIFIED:-}" ]; then
@@ -993,20 +1294,100 @@ PY
     return 0
 }
 
-# The only predicate a future user-area arming change may call.
-# False until the SD env location record verifies. False in this tree.
+# Hex of an external boot0 pin file. Refuse a symlink or non-regular
+# file. Accept 64 hex digits plus optional trailing whitespace, or raw
+# 32 bytes. Normalise to lowercase hex.
+pf_emmc_boot0_pin_file_hex() {
+    _pf=$1
+    _psz=
+    _hex=
+    if [ -z "$_pf" ]; then
+        return 1
+    fi
+    if [ -L "$_pf" ] || [ ! -f "$_pf" ]; then
+        return 1
+    fi
+    _psz=$(wc -c < "$_pf" 2>/dev/null) || return 1
+    if [ "$_psz" -eq 32 ]; then
+        _hex=$(od -An -tx1 "$_pf" | tr -d ' \n\t' | tr 'A-F' 'a-f') || return 1
+        [ "${#_hex}" -eq 64 ] || return 1
+        printf '%s\n' "$_hex"
+        return 0
+    fi
+    _hex=$(tr -d ' \n\r\t' < "$_pf") || return 1
+    [ "${#_hex}" -eq 64 ] || return 1
+    case $_hex in
+        *[!0-9A-Fa-f]*) return 1 ;;
+    esac
+    printf '%s\n' "$_hex" | tr 'A-F' 'a-f'
+}
+
+# Expected pin for pf_emmc_boot0_pin_armed. PF_BOOT0_ARM_PIN is a
+# test-only 64-hex override. An invalid override fails closed.
+pf_emmc_boot0_arm_expect() {
+    _e=
+    # mutation-anchor: boot0-arm-pin-override
+    if pf_is_test && [ -n "${PF_BOOT0_ARM_PIN:-}" ]; then
+        _e=$PF_BOOT0_ARM_PIN
+        case $_e in
+            *[!0-9A-Fa-f]*) return 1 ;;
+        esac
+        [ "${#_e}" -eq 64 ] || return 1
+        printf '%s\n' "$_e" | tr 'A-F' 'a-f'
+        return 0
+    fi
+    # mutation-anchor: boot0-arm-pin-override-end
+    printf '%s\n' "$PF_EMMC_ARM_BOOT0_SHA256"
+}
+
+# True when the external pin file matches the expected pin. Locates the
+# file the same way pf_emmc_boot0_external_match does.
+pf_emmc_boot0_pin_armed() {
+    _pin_ext=
+    _pin_have=
+    _pin_want=
+    if pf_is_test && [ -n "${PF_BOOT0_PIN:-}" ]; then
+        _pin_ext=$PF_BOOT0_PIN
+    else
+        if [ -z "${PF_LIB:-}" ]; then
+            return 1
+        fi
+        case $PF_LIB in
+            */installer/lib)
+                _pin_ext=${PF_LIB%/installer/lib}/boot0.sha256
+                ;;
+            *)
+                _pin_ext=$PF_LIB/boot0.sha256
+                ;;
+        esac
+    fi
+    _pin_have=$(pf_emmc_boot0_pin_file_hex "$_pin_ext") || return 1
+    _pin_want=$(pf_emmc_boot0_arm_expect) || return 1
+    [ "$_pin_have" = "$_pin_want" ]
+}
+
+# The only predicate a production user-area allow may call.
+# True only when the SD env record verifies AND the boot0 pin matches.
+# True in this tree when the committed record and the boot0 pin match.
 pf_emmc_arming_allowed() {
     # mutation-anchor: sd-env-arming
-    if pf_emmc_sd_env_verified; then
+    if pf_emmc_sd_env_verified && pf_emmc_boot0_pin_armed; then
         return 0
     fi
     return 1
     # mutation-anchor: sd-env-arming-end
 }
 
-# SD FAT env file on PFREPORT (p4). Unmeasured on a frame. Never a device node.
+# SD FAT env config path. The frame p4 file was observed through a
+# stand-in copy. A U-Boot log of the FAT load was not captured.
+# Never a device node.
 pf_emmc_boot0_env_cfg() {
-    _cfg=${PF_SD_FW_ENV_CONFIG:-}
+    # mutation-anchor: sd-fw-env-cfg-prod
+    _cfg=
+    if pf_is_test; then
+        _cfg=${PF_SD_FW_ENV_CONFIG:-}
+    fi
+    # mutation-anchor: sd-fw-env-cfg-prod-end
     if [ -z "$_cfg" ]; then
         if [ -n "${PF_LIB:-}" ] && [ -f "$PF_LIB/sd-fw_env.config" ]; then
             _cfg=$PF_LIB/sd-fw_env.config
@@ -1194,6 +1575,8 @@ sys.exit(0 if got == img else 1)
 PY
 }
 
+# Step 7 calls pf_emmc_proof. Production does not treat a brom-sd-first
+# file as that proof.
 pf_emmc_step_boot0() {
     # mutation-anchor: boot0-setter-early
     :

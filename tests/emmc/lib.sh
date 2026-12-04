@@ -57,7 +57,8 @@ open(p, "wb").write(bytes([b]) * n)
 }
 
 # Test-only verification record. Production ignores PF_SD_ENV_VERIFIED
-# unless PF_INSTALLER_TEST=1. This file is not the one-shot flag.
+# unless PF_INSTALLER_TEST=1. This file is not the committed
+# image/installer/lib/sd-env.verified and is not the one-shot flag.
 emmc_sd_env_record() {
     _rec_dest=$1
     _rec_cfg=${2:-$ROOT/image/installer/lib/sd-fw_env.config}
@@ -129,6 +130,9 @@ emmc_prepare() {
     } > "$T/p3/MANIFEST.txt"
     sha256sum "$T/p3/MANIFEST.txt" | awk '{ print $1 }' > "$T/p1/firstboot/backup.done"
     printf 'install\n' > "$T/p1/firstboot/decision"
+    # Test mode accepts this marker, or PF_BROM_SD_FIRST. Production does
+    # not. A production caller that needs proof plants cmdline, sysfs, and
+    # the p1 mount with pf_boot_proof_plant.
     printf 'sd-before-emmc\n' > "$T/p1/firstboot/brom-sd-first"
 
     mkdir -p "$T/p1/firmware" "$T/p1/install"
@@ -159,6 +163,8 @@ open(p, "wb").write(b)
     # Separate from p1/boot0.sha256 so a swapped payload pin is not the anchor.
     cp "$T/p1/boot0.sha256" "$T/boot0.external.pin"
     export PF_BOOT0_PIN=$T/boot0.external.pin
+    PF_BOOT0_ARM_PIN=$(od -An -tx1 "$T/boot0.external.pin" | tr -d ' \n\t' | tr 'A-F' 'a-f')
+    export PF_BOOT0_ARM_PIN
 
     EMMC_SHA=$(sha256sum "$T/emmc.img" | awk '{ print $1 }')
     export EMMC_SHA
@@ -372,4 +378,88 @@ if got != digest or len(got) != 32:
     cmp "$T/p1/boot0.sha256" "$T/p1/install/boot0.sha256" || emmc_fail "staged boot0 pin"
     dd if="$T/emmc.img" of="$T/head-read.img" bs=1M count=16 status=none
     cmp "$T/p1/install/head16m.img" "$T/head-read.img" || emmc_fail "head readback"
+}
+
+# Refuse rm -rf of anything that is not a child of the temp root.
+_pf_boot_proof_root_ok() {
+    _bp_root=$1
+    [ -n "$_bp_root" ] || return 1
+    case $_bp_root in
+        *..*|*/|*//*|/) return 1 ;;
+    esac
+    case $_bp_root in
+        /tmp/*|"${TMPDIR:-/tmp}"/*) return 0 ;;
+    esac
+    return 1
+}
+
+# Runtime SD-boot proof fixtures. Strings only. Does not open /dev.
+# PF_P1 must already be the mountpoint the mounts file should name.
+# Args: root [bootdev] [script] [type] [host] [mounted|other|absent]
+pf_boot_proof_plant() {
+    _bp_root=$1
+    _bp_bootdev=${2:-0}
+    _bp_script=${3:-mmc:0}
+    _bp_type=${4:-SD}
+    _bp_host=${5:-1c0f000.mmc}
+    _bp_how=${6:-mounted}
+    if [ -z "${PF_P1:-}" ]; then
+        printf '%s\n' "pf_boot_proof_plant: PF_P1 is unset" >&2
+        return 1
+    fi
+    if ! _pf_boot_proof_root_ok "$_bp_root"; then
+        printf '%s\n' "pf_boot_proof_plant: refuse root" >&2
+        return 1
+    fi
+    rm -rf "$_bp_root"
+    _bp_sys=$_bp_root/sys
+    _bp_proc=$_bp_root/proc
+    _bp_card=$_bp_sys/devices/platform/soc/$_bp_host/mmc_host/mmc0/mmc0:aaaa
+    mkdir -p "$_bp_card" "$_bp_sys/block/mmcblk0" "$_bp_proc"
+    ln -sfn ../../devices/platform/soc/"$_bp_host"/mmc_host/mmc0/mmc0:aaaa \
+        "$_bp_sys/block/mmcblk0/device"
+    printf '%s\n' "$_bp_type" > "$_bp_card/type"
+    printf '%s\n' "loglevel=4 pf_uboot_bootdev=${_bp_bootdev} pf_uboot_script=${_bp_script}" \
+        > "$_bp_proc/cmdline"
+    PF_SD_NAME=mmcblk0
+    PF_SD_DEV=/dev/$PF_SD_NAME
+    PF_EMMC_NAME=mmcblk2
+    export PF_SD_NAME PF_SD_DEV PF_EMMC_NAME
+    export PF_PROC=$_bp_proc PF_SYSFS=$_bp_sys
+    case $_bp_how in
+        mounted)
+            printf '%s %s ext4 rw 0 0\n' "${PF_SD_DEV}p1" "$PF_P1" \
+                > "$_bp_proc/mounts"
+            ;;
+        other)
+            printf '%s %s ext4 rw 0 0\n' "/dev/mmcblk9p1" "$PF_P1" \
+                > "$_bp_proc/mounts"
+            ;;
+        absent)
+            printf '%s\n' "proc /proc proc rw 0 0" > "$_bp_proc/mounts"
+            ;;
+        *)
+            printf '%s\n' "pf_boot_proof_plant: bad mount mode" >&2
+            return 1
+            ;;
+    esac
+    return 0
+}
+
+# Cmdline, sysfs, and mounts that do not satisfy the runtime proof.
+pf_boot_proof_none() {
+    _bp_root=$1
+    if ! _pf_boot_proof_root_ok "$_bp_root"; then
+        printf '%s\n' "pf_boot_proof_none: refuse root" >&2
+        return 1
+    fi
+    rm -rf "$_bp_root"
+    mkdir -p "$_bp_root/proc" "$_bp_root/sys/block"
+    printf '%s\n' "loglevel=4" > "$_bp_root/proc/cmdline"
+    printf '%s\n' "proc /proc proc rw 0 0" > "$_bp_root/proc/mounts"
+    PF_SD_NAME=mmcblk0
+    PF_SD_DEV=/dev/$PF_SD_NAME
+    PF_EMMC_NAME=mmcblk2
+    export PF_SD_NAME PF_SD_DEV PF_EMMC_NAME
+    export PF_PROC=$_bp_root/proc PF_SYSFS=$_bp_root/sys
 }

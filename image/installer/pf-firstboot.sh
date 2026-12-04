@@ -6,6 +6,11 @@ set -eu
 PF_FIRMWARE_MANIFEST=${PF_FIRMWARE_MANIFEST:-/usr/share/pf1007/firmware.sha256}
 export PF_FIRMWARE_MANIFEST
 
+# mutation-anchor: installer-root-prod
+if [ "${PF_INSTALLER_TEST:-}" != 1 ]; then
+    unset PF_INSTALLER_ROOT
+fi
+# mutation-anchor: installer-root-prod-end
 if [ -z "${PF_INSTALLER_ROOT:-}" ]; then
     case "$0" in
         */*) PF_INSTALLER_ROOT=$(CDPATH= cd -- "$(dirname "$0")" && pwd) ;;
