@@ -22,16 +22,18 @@ fail() {
 stop_left() {
     if [ -n "${PF_WORK:-}" ] && [ -f "$PF_WORK/chk.pgid" ]; then
         _pg=$(cat "$PF_WORK/chk.pgid" 2>/dev/null || true)
-        if [ -n "${_pg:-}" ]; then
-            kill -KILL -"$_pg" 2>/dev/null || true
-            kill -KILL "$_pg" 2>/dev/null || true
+        if pf_own_group_ok "${_pg:-}"; then
+            pf_own_group_signal KILL "$_pg" || true
+        fi
+        if pf_own_pid_ok "${_pg:-}"; then
+            pf_own_pid_signal KILL "$_pg" || true
             wait "$_pg" 2>/dev/null || true
         fi
     fi
     if [ -n "${PF_WORK:-}" ] && [ -f "$PF_WORK/chk.ticker" ]; then
         _tp=$(cat "$PF_WORK/chk.ticker" 2>/dev/null || true)
-        if [ -n "${_tp:-}" ]; then
-            kill -KILL "$_tp" 2>/dev/null || true
+        if pf_own_pid_ok "${_tp:-}"; then
+            pf_own_pid_signal KILL "$_tp" || true
             wait "$_tp" 2>/dev/null || true
         fi
     fi
@@ -486,7 +488,7 @@ sed '/^pf_run$/,$d' "$ROOT/image/installer/pf-firstboot.sh" > "$T/fb.sh"
     # Match this job, not every command line on the machine that mentions the script.
     pg=$(cat "$W/chk.pgid")
     pf_consent
-    if kill -0 -"$pg" 2>/dev/null; then
+    if pf_own_group_alive "$pg"; then
         printf '%s\n' still-running
         exit 1
     fi

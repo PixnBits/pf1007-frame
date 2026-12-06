@@ -18,11 +18,14 @@ fail() {
 }
 
 cleanup() {
-    if [ -n "${sid:-}" ] && [ "$sid" != 1 ] && [ "$sid" != "$$" ]; then
-        kill -KILL -- -"$sid" 2>/dev/null || true
+    if pf_own_group_ok "${sid:-}"; then
+        pf_own_group_signal KILL "$sid" || true
         wait "$sid" 2>/dev/null || true
-        sid=
+    elif pf_own_pid_ok "${sid:-}"; then
+        pf_own_pid_signal KILL "$sid" || true
+        wait "$sid" 2>/dev/null || true
     fi
+    sid=
     for _d in "${rel_dir:-}" "${dev_dir:-}" "${work:-}"; do
         if [ -n "$_d" ]; then
             rm -rf "$_d"
@@ -254,8 +257,13 @@ EOF
             fail "fast reap invoked sync or reboot"
         fi
     fi
-    kill -KILL -- -"$sid" 2>/dev/null || true
-    wait "$sid" 2>/dev/null || true
+    if pf_own_group_ok "${sid:-}"; then
+        pf_own_group_signal KILL "$sid" || true
+        wait "$sid" 2>/dev/null || true
+    elif pf_own_pid_ok "${sid:-}"; then
+        pf_own_pid_signal KILL "$sid" || true
+        wait "$sid" 2>/dev/null || true
+    fi
     sid=
 }
 

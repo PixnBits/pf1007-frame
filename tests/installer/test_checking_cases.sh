@@ -32,10 +32,13 @@ lag_of() {
 }
 
 stop_group() {
-    _sg=$1
-    [ -n "${_sg:-}" ] || return 0
-    kill -TERM -"$_sg" 2>/dev/null || true
-    kill -TERM "$_sg" 2>/dev/null || true
+    _sg=${1:-}
+    if pf_own_group_ok "$_sg"; then
+        pf_own_group_signal TERM "$_sg" || true
+    fi
+    if pf_own_pid_ok "$_sg"; then
+        pf_own_pid_signal TERM "$_sg" || true
+    fi
 }
 
 idle=$(lag_of)
@@ -91,14 +94,12 @@ setsid nice -n 19 sh -c 'while :; do :; done' >/dev/null 2>&1 &
 touch_busy=$!
 sleep 0.1
 loaded_touch=$(touch_ns) || {
-    kill -TERM -"$touch_busy" 2>/dev/null || true
-    kill -TERM "$touch_busy" 2>/dev/null || true
+    stop_group "$touch_busy"
     wait "$touch_busy" 2>/dev/null || true
     printf '%s\n' "test_checking_cases: loaded touch loop failed" >&2
     exit 1
 }
-kill -TERM -"$touch_busy" 2>/dev/null || true
-kill -TERM "$touch_busy" 2>/dev/null || true
+stop_group "$touch_busy"
 wait "$touch_busy" 2>/dev/null || true
 if [ "$loaded_touch" -gt $((idle_touch * 10 + 50000000)) ]; then
     printf '%s\n' "test_checking_cases: touch loop stalled idle=$idle_touch loaded=$loaded_touch" >&2

@@ -23,9 +23,11 @@ fail() {
 stop_left() {
     if [ -n "${PF_WORK:-}" ] && [ -f "$PF_WORK/chk.pgid" ]; then
         _pg=$(cat "$PF_WORK/chk.pgid" 2>/dev/null || true)
-        if [ -n "${_pg:-}" ]; then
-            kill -KILL -"$_pg" 2>/dev/null || true
-            kill -KILL "$_pg" 2>/dev/null || true
+        if pf_own_group_ok "${_pg:-}"; then
+            pf_own_group_signal KILL "$_pg" || true
+        fi
+        if pf_own_pid_ok "${_pg:-}"; then
+            pf_own_pid_signal KILL "$_pg" || true
             wait "$_pg" 2>/dev/null || true
         fi
     fi

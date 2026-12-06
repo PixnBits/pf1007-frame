@@ -497,6 +497,113 @@ pf_check_result() {
 }
 
 # Continue a group that was stopped for the consent-1 paint, and drop the
+# Group ids are read from a file. Signal one only when it is a decimal
+# pid greater than 1, not this shell, a descendant of this shell, and
+# the leader of its own group. The leading dash is added only then.
+# Applets: cat and kill, plus /proc. Both are in the image busybox.
+if [ -z "${PF_OWN_ROOT:-}" ]; then
+    PF_OWN_ROOT=$$
+fi
+
+_pf_ck_shape() {
+    case ${1:-} in
+        ''|*[!0-9]*|0*|1|???????????*) return 1 ;;
+    esac
+    if [ "$1" = "$$" ] || [ "$1" = "$PF_OWN_ROOT" ]; then
+        return 1
+    fi
+    if [ "$1" -le 1 ]; then
+        return 1
+    fi
+    return 0
+}
+
+_pf_ck_fields() {
+    _ck_pid=$1
+    _ck_stat=$(cat "/proc/${_ck_pid}/stat" 2>/dev/null) || return 1
+    _ck_rest=${_ck_stat##*)}
+    # shellcheck disable=SC2086
+    set -- $_ck_rest
+    [ "$#" -ge 4 ] || return 1
+    printf '%s %s %s\n' "$2" "$3" "$4"
+}
+
+_pf_ck_descendant() {
+    _ck_cur=$1
+    _ck_n=0
+    while [ "$_ck_n" -lt 32 ]; do
+        _ck_n=$((_ck_n + 1))
+        _ck_fields=$(_pf_ck_fields "$_ck_cur") || return 1
+        # shellcheck disable=SC2086
+        set -- $_ck_fields
+        _ck_pp=$1
+        case $_ck_pp in
+            ''|*[!0-9]*) return 1 ;;
+        esac
+        if [ "$_ck_pp" = "$$" ] || [ "$_ck_pp" = "$PF_OWN_ROOT" ]; then
+            return 0
+        fi
+        if [ "$_ck_pp" -le 1 ]; then
+            return 1
+        fi
+        if [ "$_ck_cur" = "$_ck_pp" ]; then
+            return 1
+        fi
+        _ck_cur=$_ck_pp
+    done
+    return 1
+}
+
+_pf_ck_leader() {
+    _ck_id=$1
+    _ck_fields=$(_pf_ck_fields "$_ck_id") || return 1
+    # shellcheck disable=SC2086
+    set -- $_ck_fields
+    [ "$2" = "$_ck_id" ] || [ "$3" = "$_ck_id" ]
+}
+
+_pf_ck_sig_ok() {
+    case ${1:-} in
+        HUP|INT|TERM|KILL|STOP|CONT) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+pf_check_pid_ok() {
+    _pf_ck_shape "${1:-}" || return 1
+    _pf_ck_descendant "${1:-}" || return 1
+    return 0
+}
+
+pf_check_group_ok() {
+    _ck_id=${1:-}
+    _pf_ck_shape "$_ck_id" || return 1
+    _pf_ck_leader "$_ck_id" || return 1
+    _pf_ck_descendant "$_ck_id" || return 1
+    return 0
+}
+
+pf_check_pid_signal() {
+    _ck_sig=$1
+    _ck_id=${2:-}
+    _pf_ck_sig_ok "$_ck_sig" || return 1
+    pf_check_pid_ok "$_ck_id" || return 1
+    _pf_ck_shape "$_ck_id" || return 1
+    kill -"$_ck_sig" "$_ck_id" 2>/dev/null
+}
+
+pf_check_group_signal() {
+    _ck_sig=$1
+    _ck_id=${2:-}
+    _pf_ck_sig_ok "$_ck_sig" || return 1
+    pf_check_group_ok "$_ck_id" || return 1
+    _pf_ck_shape "$_ck_id" || return 1
+    case $_ck_id in
+        ''|*[!0-9]*|0*|1|???????????*) return 1 ;;
+    esac
+    kill -"$_ck_sig" -"$_ck_id" 2>/dev/null
+}
+
 # sleeper that would continue it later. Safe to call more than once.
 pf_check_resume() {
     _cr_pid=
@@ -504,8 +611,8 @@ pf_check_resume() {
     if [ -n "${PF_WORK:-}" ] && [ -f "$PF_WORK/chk.contpid" ]; then
         IFS= read -r _cr_pid < "$PF_WORK/chk.contpid" || _cr_pid=
         rm -f "$PF_WORK/chk.contpid"
-        if [ -n "$_cr_pid" ]; then
-            kill -TERM "$_cr_pid" 2>/dev/null || true
+        if pf_check_pid_ok "$_cr_pid"; then
+            pf_check_pid_signal TERM "$_cr_pid" || true
             wait "$_cr_pid" 2>/dev/null || true
         fi
     fi
@@ -513,7 +620,7 @@ pf_check_resume() {
         IFS= read -r _cr_pg < "$PF_WORK/chk.pgid" || _cr_pg=
         if [ -n "$_cr_pg" ]; then
             # mutation-anchor: check-pause-cont
-            kill -CONT -"$_cr_pg" 2>/dev/null || true
+            pf_check_group_signal CONT "$_cr_pg" || true
             # mutation-anchor: check-pause-cont-end
         fi
     fi
@@ -533,11 +640,11 @@ pf_check_pause_for_paint() {
     IFS= read -r _pp_pg < "$PF_WORK/chk.pgid" || return 0
     [ -n "$_pp_pg" ] || return 0
     # mutation-anchor: check-pause-stop
-    kill -STOP -"$_pp_pg" 2>/dev/null || return 0
+    pf_check_group_signal STOP "$_pp_pg" || return 0
     # mutation-anchor: check-pause-stop-end
     (
         sleep 2
-        kill -CONT -"$_pp_pg" 2>/dev/null || true
+        pf_check_group_signal CONT "$_pp_pg" || true
     ) &
     printf '%s\n' "$!" > "$PF_WORK/chk.contpid"
     return 0
@@ -550,17 +657,17 @@ pf_check_stop() {
     # mutation-anchor: check-job-stop
     if [ -n "${PF_WORK:-}" ] && [ -f "$PF_WORK/chk.pgid" ]; then
         IFS= read -r _cs_pg < "$PF_WORK/chk.pgid" || _cs_pg=
-        if [ -n "$_cs_pg" ]; then
-            # A leading dash is the process group. A double dash is rejected
-            # by dash ("Illegal number") and by busybox kill.
-            kill -TERM -"$_cs_pg" 2>/dev/null || true
+        if pf_check_group_ok "$_cs_pg"; then
+            # A leading dash is the process group. It is added only after
+            # pf_check_group_ok has accepted this id.
+            pf_check_group_signal TERM "$_cs_pg" || true
             if command -v usleep >/dev/null 2>&1; then
                 usleep 100000 2>/dev/null || true
             else
                 sleep 1
             fi
-            kill -KILL -"$_cs_pg" 2>/dev/null || true
-            kill -KILL "$_cs_pg" 2>/dev/null || true
+            pf_check_group_signal KILL "$_cs_pg" || true
+            pf_check_pid_signal KILL "$_cs_pg" || true
             wait "$_cs_pg" 2>/dev/null || true
         fi
     fi

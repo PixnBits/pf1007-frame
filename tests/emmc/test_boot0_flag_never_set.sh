@@ -16,22 +16,46 @@ import os, re, sys
 root = sys.argv[1]
 name = "pf_emmc_" + "boot0"
 asn = re.compile(r"(^|[^A-Za-z0-9_])" + name + r"\s*=")
-# The one store path writes the flag as hex: the key is ASCII
-# pf_emmc_boot0 and the value is ASCII 1. Exactly one such write.
-# The key is split so this source line is not itself a setter hit.
-key = "70665f656d6d63" + "5f626f6f7430"
-setter = re.compile(key + r"' '31'")
 setenv = re.compile(r"\b(?:setenv|fw_setenv)\s+" + name + r"\s+\S")
 allow_line = re.compile(r"^[ \t]*" + name + r"=1[ \t]*$")
 allow_path = "tests/update/test_boot_emmc.sh"
 setter_path = "image/installer/lib/emmc-write.sh"
+# ASCII pf_emmc_boot0. Built here so this file does not contain the hex.
+key = name.encode("ascii").hex()
+# Allowed sites are these exact lines in emmc-write.sh, not line numbers.
+# Today they are the check (around 815), the one setter (around 830),
+# and the two identical filters (around 829 and 833). A second copy, or
+# any other hex spelling of the key, is not one of these lines.
+check_line = (
+    "_val=$(awk -F '\\t' '$1==\"%s\" { v=$2 } END { print v }' \"$_d/pairs\")"
+    % key
+)
+filter_line = (
+    "awk -F '\\t' '$1!=\"%s\"' \"$_d/pairs\" > \"$_d/pairs2\""
+    % key
+)
+setter_line = "printf '%%s\\t%%s\\n' '%s' '31' >> \"$_d/pairs2\"" % key
+# Value 31 is the ASCII byte "1". Only the setter line may carry it.
+value_31 = re.compile(r"(^|[^0-9A-Fa-f])31([^0-9A-Fa-f]|$)")
+parts = [key[i:i + 2] for i in range(0, len(key), 2)]
+# Case-insensitive, and the same bytes with separators between them
+# (spaces, 0x, \x, quotes, plus). That is another spelling, not a new key.
+sep = r"(?:\\x|0x|[\s,:+'\"._-]*)"
+pref = r"(?:\\x|0x)?"
+hex_key = re.compile(sep.join(pref + re.escape(p) for p in parts), re.I)
 skip_dirs = {".git", "out", "third_party", "__pycache__"}
 skip_ext = {
     ".gz", ".bin", ".img", ".o", ".a", ".so", ".pyc", ".png", ".jpg",
     ".dtb", ".itb", ".efi", ".ko", ".gz", ".xz", ".zst", ".iso",
 }
 bad = []
-setter_hits = []
+seen = {check_line: 0, filter_line: 0, setter_line: 0}
+
+def has_hex_key(line):
+    if key in line.lower():
+        return True
+    return hex_key.search(line) is not None
+
 for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
     dirnames[:] = [
         d for d in dirnames
@@ -62,18 +86,29 @@ for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
         except UnicodeDecodeError:
             continue
         for n, line in enumerate(lines, 1):
-            if setter.search(line):
-                setter_hits.append("%s:%s" % (rel, n))
-                if rel != setter_path:
-                    bad.append("setter %s:%s: %s" % (rel, n, line.strip()))
+            if has_hex_key(line):
+                stripped = line.strip()
+                if rel == setter_path and stripped in seen:
+                    seen[stripped] += 1
+                    if stripped != setter_line and value_31.search(line):
+                        bad.append(
+                            "value 31 %s:%s: %s" % (rel, n, stripped)
+                        )
+                else:
+                    bad.append("hex key %s:%s: %s" % (rel, n, stripped))
             if setenv.search(line):
                 bad.append("setenv %s:%s: %s" % (rel, n, line.strip()))
             if asn.search(line):
                 if rel == allow_path and allow_line.match(line):
                     continue
                 bad.append("assign %s:%s: %s" % (rel, n, line.strip()))
-if len(setter_hits) != 1:
-    bad.append("setter count %s: %s" % (len(setter_hits), ", ".join(setter_hits)))
+for text, want in (
+    (check_line, 1),
+    (filter_line, 2),
+    (setter_line, 1),
+):
+    if seen[text] != want:
+        bad.append("hex key site count %s want %s" % (seen[text], want))
 if bad:
     sys.stderr.write("\n".join(bad) + "\n")
     sys.exit(1)
