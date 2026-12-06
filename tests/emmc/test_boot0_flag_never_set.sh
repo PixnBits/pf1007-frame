@@ -47,6 +47,8 @@ skip_dirs = {".git", "out", "third_party", "__pycache__"}
 skip_ext = {
     ".gz", ".bin", ".img", ".o", ".a", ".so", ".pyc", ".png", ".jpg",
     ".dtb", ".itb", ".efi", ".ko", ".gz", ".xz", ".zst", ".iso",
+    # Zlib stand-in images. Compressed, same class as the extensions above.
+    ".z",
 }
 bad = []
 seen = {check_line: 0, filter_line: 0, setter_line: 0}
@@ -76,15 +78,26 @@ for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
         if not os.path.isfile(path) or st.st_size > 2000000:
             continue
         try:
-            text = open(path, "rb").read()
+            raw = open(path, "rb").read()
         except OSError:
             continue
-        if b"\x00" in text:
-            continue
+        # Latin-1 keeps every byte, so a stray NUL or a non-UTF-8 byte
+        # cannot hide a setter. A file with those bytes that is not on
+        # the extension list fails closed and names the file.
+        nul = b"\x00" in raw
         try:
-            lines = text.decode("utf-8").splitlines()
+            raw.decode("utf-8")
+            utf8_ok = True
         except UnicodeDecodeError:
-            continue
+            utf8_ok = False
+        if nul or not utf8_ok:
+            why = []
+            if nul:
+                why.append("NUL")
+            if not utf8_ok:
+                why.append("not utf-8")
+            bad.append("undecodable %s: %s" % (rel, ", ".join(why)))
+        lines = raw.decode("latin-1").splitlines()
         for n, line in enumerate(lines, 1):
             if has_hex_key(line):
                 stripped = line.strip()
