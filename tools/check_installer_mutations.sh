@@ -1252,7 +1252,7 @@ esac' \
         emmc_mut_ran=$((emmc_mut_ran + 1))
         work=$(copy_tree)
         sed -i '/# mutation-anchor: sd-env-extra$/,/# mutation-anchor: sd-env-extra-end$/c\
-pass' \
+    :' \
             "$work/image/installer/lib/emmc-write.sh"
         run_one sd-env-extra "$work" emmc/test_sd_env_arming.sh
     fi
@@ -1260,7 +1260,7 @@ pass' \
         emmc_mut_ran=$((emmc_mut_ran + 1))
         work=$(copy_tree)
         sed -i '/# mutation-anchor: sd-env-crc$/,/# mutation-anchor: sd-env-crc-end$/c\
-pass' \
+    :' \
             "$work/image/installer/lib/emmc-write.sh"
         run_one sd-env-crc "$work" emmc/test_sd_env_arming.sh
     fi
@@ -1268,7 +1268,7 @@ pass' \
         emmc_mut_ran=$((emmc_mut_ran + 1))
         work=$(copy_tree)
         sed -i '/# mutation-anchor: sd-env-measured$/,/# mutation-anchor: sd-env-measured-end$/c\
-pass' \
+    :' \
             "$work/image/installer/lib/emmc-write.sh"
         run_one sd-env-measured "$work" emmc/test_sd_env_arming.sh
     fi

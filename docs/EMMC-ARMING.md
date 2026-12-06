@@ -3,8 +3,9 @@
 `image/installer/lib/sd-env.verified` is committed. It is a regular
 file, mode 644, with the four lines in
 [Record: what was measured](#record-what-was-measured).
-`tools/emmc-arming-status.sh` on this tree prints `sd_env_record=ok`,
-`boot0_pin=ok`, `brom_proof_producer=runtime`, and `ARMING_DANGEROUS=1`.
+`tools/emmc-arming-status.sh` on a packed initramfs from this tree prints
+`sd_env_record=ok`, `boot0_pin=ok`, `brom_proof_producer=runtime`, and
+`ARMING_DANGEROUS=1`.
 
 Arming is that record and the boot0 pin. A production user-area write
 also requires the runtime SD-boot proof (or boot0 mode `skip`). The
@@ -85,17 +86,23 @@ was not available, so the U-Boot-side load of that file is still not
 independently captured.
 
 `gen.sh` packs the file to `/usr/lib/pf1007/sd-env.verified` when it
-is a regular file. `image/initramfs/list.txt.in` does not name it.
-The pack line is added only by `gen.sh`.
+is a regular file. `image/initramfs/list.txt.in` does not name the
+record. The pack line is added only by `gen.sh`. The SD env config is
+a different file: `list.txt.in` packs
+`image/installer/lib/sd-fw_env.config` at
+`/usr/lib/pf1007/installer/lib/sd-fw_env.config`. Production reads that
+path and does not fall back to a source tree.
 
 ## Status tool
 
 ```sh
-tools/emmc-arming-status.sh [repo-root]
+tools/emmc-arming-status.sh <uInitrd> [p1-dir]
 ```
 
-Read-only. Stages a device-shaped layout in mktemp and sources the real
-installer helpers. Writes nothing in the tree. Prints five lines:
+Read-only. Unpacks that uInitrd and sources the packed installer helpers
+with `ROOT` unset and `PATH` limited to the busybox applets enabled in
+`image/initramfs/busybox.config`. It does not copy files out of the
+source tree. Writes nothing in the tree. Prints five lines:
 
 ```text
 sd_env_record=absent|invalid|ok
@@ -109,9 +116,12 @@ rw_release=kernel-one-way
 producer. The tool does not inspect a boot. `rw_release=kernel-one-way`
 is also static. The tool does not read a device or a sysfs knob.
 
-Exit 0 unless the tool itself errors. This tree prints
-`sd_env_record=ok`, `boot0_pin=ok`, `brom_proof_producer=runtime`,
-`ARMING_DANGEROUS=1`, and `rw_release=kernel-one-way`.
+Exit 0 unless the tool itself errors. A uInitrd packed from this tree
+prints `sd_env_record=ok`, `boot0_pin=ok`, `brom_proof_producer=runtime`,
+`ARMING_DANGEROUS=1`, and `rw_release=kernel-one-way`. When a p1 directory
+is passed, the tool also requires `VERSION`, `u-boot-emmc.bin`, and a
+raw 32-byte `boot0.sha256` whose digest matches that binary and the
+committed pin.
 
 `ARMING_DANGEROUS=1` means the record and pin both match. It does not
 mean a user-area write will proceed. The proof can still fail, and the

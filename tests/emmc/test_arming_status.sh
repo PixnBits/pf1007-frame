@@ -1,7 +1,7 @@
 #!/bin/sh
-# tools/emmc-arming-status.sh is read-only. The committed record and the
-# boot0 pin arm the real tree. A fixture with the record removed, a bad
-# pin, or an invalid record stays unarmed.
+# tools/emmc-arming-status.sh reads a packed initramfs, not the source tree.
+# The cpio is built from list.txt.in plus the gen.sh record rule. A missing
+# pack line leaves that file out, so the real-tree case fails closed.
 set -eu
 umask 022
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
@@ -36,14 +36,59 @@ trap cleanup EXIT
     printf 'measured_by=owner\n'
 } > "$T/four"
 
+# Pack only what list.txt.in names, plus the record gen.sh adds.
+pack_listed() {
+    _srcroot=$1
+    _cpio=$2
+    _stage=$(mktemp -d "$T/stage.XXXXXX")
+    _list=$_srcroot/image/initramfs/list.txt.in
+    if [ ! -f "$_list" ]; then
+        fail "missing list $_list"
+    fi
+    while read -r _kind _path _file _mode _uid _gid; do
+        [ "${_kind:-}" = file ] || continue
+        [ -n "${_path:-}" ] || continue
+        [ -n "${_file:-}" ] || continue
+        _rel=${_path#/}
+        _from=
+        case $_file in
+            @IMAGE@/boot0.sha256)
+                _from=$_srcroot/image/uboot/boot0.sha256
+                ;;
+            @*|/*)
+                continue
+                ;;
+            *)
+                _from=$_srcroot/$_file
+                ;;
+        esac
+        if [ -n "$_from" ] && [ -f "$_from" ] && [ ! -L "$_from" ]; then
+            mkdir -p "$_stage/$(dirname "$_rel")"
+            cp "$_from" "$_stage/$_rel"
+        fi
+    done < "$_list"
+    _rec=$_srcroot/image/installer/lib/sd-env.verified
+    if [ -f "$_rec" ] && [ ! -L "$_rec" ]; then
+        mkdir -p "$_stage/usr/lib/pf1007"
+        cp "$_rec" "$_stage/usr/lib/pf1007/sd-env.verified"
+    fi
+    mkdir -p "$_stage/etc"
+    printf 'PF_EMMC_BOOT0=uboot\n' > "$_stage/etc/pf1007-build"
+    (
+        cd "$_stage"
+        find . -print | LC_ALL=C sort | cpio -o -H newc
+    ) > "$_cpio" 2>/dev/null
+    rm -rf "$_stage"
+}
+
 run_status() {
-    _tree=$1
+    _cpio=$1
     set +e
-    "$TOOL" "$_tree" >"$T/status.out" 2>"$T/status.err"
+    "$TOOL" "$_cpio" >"$T/status.out" 2>"$T/status.err"
     _rc=$?
     set -e
     if [ "$_rc" -ne 0 ]; then
-        fail "status tool exit $_rc for $_tree"
+        fail "status tool exit $_rc for $_cpio"
     fi
 }
 
@@ -74,16 +119,12 @@ expect_lines() {
     printf '%s\n' "ok $_name"
 }
 
-copy_needed() {
+seed() {
     _dest=$1
-    mkdir -p "$_dest/image/installer/lib" "$_dest/image/uboot" "$_dest/tools"
-    cp "$ROOT/image/installer/lib/common.sh" "$_dest/image/installer/lib/common.sh"
-    cp "$ROOT/image/installer/lib/emmc-write.sh" "$_dest/image/installer/lib/emmc-write.sh"
-    cp "$ROOT/image/installer/lib/sd-fw_env.config" \
-        "$_dest/image/installer/lib/sd-fw_env.config"
+    mkdir -p "$_dest/image/initramfs" "$_dest/image/uboot"
+    cp -a "$ROOT/image/installer" "$_dest/image/installer"
+    cp "$ROOT/image/initramfs/list.txt.in" "$_dest/image/initramfs/list.txt.in"
     cp "$ROOT/image/uboot/boot0.sha256" "$_dest/image/uboot/boot0.sha256"
-    cp "$TOOL" "$_dest/tools/emmc-arming-status.sh"
-    chmod 755 "$_dest/tools/emmc-arming-status.sh"
 }
 
 assert_committed_record() {
@@ -109,40 +150,34 @@ assert_committed_record() {
     printf '%s\n' "ok committed record"
 }
 
-# Real tree: committed record, pin present, armed.
 assert_committed_record
-run_status "$ROOT"
+pack_listed "$ROOT" "$T/real.cpio"
+run_status "$T/real.cpio"
 expect_lines "real tree" ok ok 1
 
-# Fixture: copy the committed record, then remove it. Armed stays false.
-copy_needed "$T/removed"
-cp "$ROOT/image/installer/lib/sd-env.verified" \
-    "$T/removed/image/installer/lib/sd-env.verified"
+seed "$T/removed"
 rm -f "$T/removed/image/installer/lib/sd-env.verified"
-run_status "$T/removed"
+pack_listed "$T/removed" "$T/removed.cpio"
+run_status "$T/removed.cpio"
 expect_lines "record removed" absent ok 0
 
-# Record and pin both present in a fixture copy -> armed.
-copy_needed "$T/ok"
-cp "$ROOT/image/installer/lib/sd-env.verified" \
-    "$T/ok/image/installer/lib/sd-env.verified"
-run_status "$T/ok"
+seed "$T/ok"
+pack_listed "$T/ok" "$T/ok.cpio"
+run_status "$T/ok.cpio"
 expect_lines "record and pin" ok ok 1
 
-# Same record with an altered pin -> unarmed.
-copy_needed "$T/badpin"
-cp "$ROOT/image/installer/lib/sd-env.verified" \
-    "$T/badpin/image/installer/lib/sd-env.verified"
+seed "$T/badpin"
 printf '%s\n' "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" \
     > "$T/badpin/image/uboot/boot0.sha256"
-run_status "$T/badpin"
+pack_listed "$T/badpin" "$T/badpin.cpio"
+run_status "$T/badpin.cpio"
 expect_lines "altered pin" ok mismatch 0
 
-# Invalid record -> unarmed and sd_env_record=invalid.
-copy_needed "$T/badrec"
+seed "$T/badrec"
 printf 'name=uboot.env\nsize=1\ncrc=ok\nmeasured_by=owner\n' \
     > "$T/badrec/image/installer/lib/sd-env.verified"
-run_status "$T/badrec"
+pack_listed "$T/badrec" "$T/badrec.cpio"
+run_status "$T/badrec.cpio"
 expect_lines "invalid record" invalid ok 0
 
 echo "test_arming_status ok"

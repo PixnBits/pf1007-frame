@@ -635,38 +635,396 @@ pf_emmc_preflight_write() {
 }
 
 pf_emmc_need_release() {
-    for _rel in zImage sun8i-a33-pf1007-emmc.dtb uInitrd boot.scr boot-emmc.scr VERSION u-boot-emmc.bin; do
+    for _rel in zImage sun8i-a33-pf1007-emmc.dtb uInitrd boot.scr boot-emmc.scr VERSION u-boot-emmc.bin boot0.sha256; do
         [ -f "$PF_P1/$_rel" ] || return 1
     done
     [ -d "$PF_P1/firmware" ] || return 1
     return 0
 }
 
-pf_emmc_build_env() {
-    python3 - "$1" << 'PY'
-import sys, zlib
-path = sys.argv[1]
-alt = (
-    "if test ${boot_slot} = b; then setenv boot_slot a; else setenv boot_slot b; fi; "
-    "setenv upgrade_available 0; setenv bootcount 0; setenv rollback 1; "
-    "setenv altbootcmd; saveenv"
+# Installer helpers. Bodies are subshells so assignments do not leak.
+
+pf_emmc_crc32_hex() (
+    _crf=$1
+    _crl=
+    if command -v crc32 >/dev/null 2>&1; then
+        _crl=$(crc32 "$_crf") || return 1
+    else
+        _crl=$(busybox crc32 "$_crf") || return 1
+    fi
+    set -- $_crl
+    _crh=${1:-}
+    case $_crh in
+        ''|*[!0-9A-Fa-f]*) return 1 ;;
+    esac
+    while [ "${#_crh}" -lt 8 ]; do
+        _crh=0$_crh
+    done
+    printf '%s\n' "$_crh" | tr 'A-F' 'a-f'
 )
-pairs = [
-    "boot_slot=a",
-    "bootcount=0",
-    "bootlimit=3",
-    "upgrade_available=0",
-    "altbootcmd=" + alt,
-]
-body = bytearray(0x8000 - 5)
-raw = b"\0".join(p.encode() for p in pairs) + b"\0"
-if len(raw) > len(body):
-    sys.exit(1)
-body[:len(raw)] = raw
-crc = zlib.crc32(body) & 0xFFFFFFFF
-open(path, "wb").write(crc.to_bytes(4, "little") + bytes([1]) + bytes(body))
-PY
-}
+
+pf_emmc_le32() (
+    _leh=$1
+    while [ "${#_leh}" -lt 8 ]; do
+        _leh=0$_leh
+    done
+    _lea=$(printf '%s' "$_leh" | cut -c1-2)
+    _leb=$(printf '%s' "$_leh" | cut -c3-4)
+    _lec=$(printf '%s' "$_leh" | cut -c5-6)
+    _led=$(printf '%s' "$_leh" | cut -c7-8)
+    # shellcheck disable=SC2059
+    printf "\\$(printf '%03o' $((0x$_led)))\\$(printf '%03o' $((0x$_lec)))\\$(printf '%03o' $((0x$_leb)))\\$(printf '%03o' $((0x$_lea)))"
+)
+
+pf_emmc_xxd_r() (
+    if xxd -r -p </dev/null >/dev/null 2>&1; then
+        xxd -r -p
+    else
+        busybox xxd -r -p
+    fi
+)
+
+# Print an integer from a base-0 literal, or fail. Whitespace is stripped.
+# Leading zeros are accepted only when every digit is 0.
+pf_emmc_int0() (
+    _is=$1
+    _in=$(awk -v s="$_is" '
+        function fail() { exit 1 }
+        function hexv(ch,    d) {
+            d = index("0123456789abcdef", tolower(ch)) - 1
+            if (d < 0) fail()
+            return d
+        }
+        BEGIN {
+            gsub(/^[ \t\r\n\f\v]+/, "", s)
+            gsub(/[ \t\r\n\f\v]+$/, "", s)
+            if (s == "") fail()
+            sign = 1
+            if (substr(s, 1, 1) == "+") s = substr(s, 2)
+            else if (substr(s, 1, 1) == "-") { sign = -1; s = substr(s, 2) }
+            if (s == "") fail()
+            n = 0
+            if (s ~ /^0[xX][0-9A-Fa-f]+$/) {
+                hex = substr(s, 3)
+                for (i = 1; i <= length(hex); i++) n = n * 16 + hexv(substr(hex, i, 1))
+            } else if (s ~ /^0[oO][0-7]+$/) {
+                oct = substr(s, 3)
+                for (i = 1; i <= length(oct); i++) n = n * 8 + hexv(substr(oct, i, 1))
+            } else if (s ~ /^0[bB][01]+$/) {
+                bin = substr(s, 3)
+                for (i = 1; i <= length(bin); i++) n = n * 2 + hexv(substr(bin, i, 1))
+            } else if (s ~ /^0+$/) {
+                n = 0
+            } else if (s ~ /^[1-9][0-9]*$/) {
+                n = s + 0
+            } else fail()
+            if (sign < 0) n = -n
+            printf "%d\n", n
+            exit 0
+        }
+    ') || return 1
+    [ -n "$_in" ] || return 1
+    printf '%s\n' "$_in"
+)
+
+pf_emmc_build_env() (
+    _out=$1
+    _d=$(mktemp -d) || return 1
+    _alt='if test ${boot_slot} = b; then setenv boot_slot a; else setenv boot_slot b; fi; setenv upgrade_available 0; setenv bootcount 0; setenv rollback 1; setenv altbootcmd; saveenv'
+    # shellcheck disable=SC2059
+    printf 'boot_slot=a\0bootcount=0\0bootlimit=3\0upgrade_available=0\0altbootcmd=%s\0' "$_alt" > "$_d/raw"
+    dd if=/dev/zero of="$_d/body" bs=32763 count=1 status=none
+    _rlen=$(wc -c < "$_d/raw" | tr -d ' ')
+    if [ "$_rlen" -gt 32763 ]; then
+        rm -rf "$_d"
+        return 1
+    fi
+    dd if="$_d/raw" of="$_d/body" conv=notrunc status=none
+    _crc=$(pf_emmc_crc32_hex "$_d/body") || { rm -rf "$_d"; return 1; }
+    pf_emmc_le32 "$_crc" > "$_d/crc"
+    printf '\001' > "$_d/flag"
+    cat "$_d/crc" "$_d/flag" "$_d/body" > "$_out"
+    rm -rf "$_d"
+)
+
+# KEYHEX<TAB>VALHEX. High bytes become U+FFFD (ef bf bd), matching
+# decode("ascii","replace").encode(). Last duplicate is not collapsed here.
+pf_emmc_env_pairs() (
+    _body=$1
+    od -An -tx1 -v -w1 "$_body" | awk '
+        function emit() {
+            if (rec == "") return
+            p = index(rec, "3d")
+            if (p == 0 || (p % 2) == 0) return
+            k = substr(rec, 1, p - 1)
+            v = substr(rec, p + 2)
+            if (k == "") return
+            print k "\t" v
+        }
+        {
+            b = tolower($1)
+            if (length(b) == 1) b = "0" b
+            if (b == "00") { emit(); rec = ""; next }
+            if (b ~ /^[8-9a-f][0-9a-f]$/) rec = rec "efbfbd"
+            else rec = rec b
+        }
+        END { emit() }
+    '
+)
+
+# mode op path size. render writes the blob to stdout and does not create
+# the env file. store is the only writer. check is 0 when the flag is
+# absent or 0. A bad CRC is refused and is not rewritten.
+pf_emmc_boot0_env_py() (
+    _mode=$1
+    _op=$2
+    _path=$3
+    _size_s=$4
+    _size=$(pf_emmc_int0 "$_size_s") || return 1
+    if [ "$_size" -lt 16 ] || [ "$_size" -gt 1048576 ]; then
+        return 1
+    fi
+    _blen=$((_size - 4))
+    _d=$(mktemp -d) || return 1
+    : > "$_d/pairs"
+    _have=0
+    if [ -n "$_path" ] && [ "$_path" != "-" ] && [ -f "$_path" ] && [ ! -L "$_path" ]; then
+        _sz=$(wc -c < "$_path" | tr -d ' ')
+        if [ "$_sz" -eq "$_size" ]; then
+            dd if="$_path" of="$_d/body" bs=1 skip=4 status=none || { rm -rf "$_d"; return 1; }
+            _want=$(od -An -tx1 -N4 "$_path" | tr -d ' \n' | tr 'A-F' 'a-f')
+            _got=$(pf_emmc_crc32_hex "$_d/body") || { rm -rf "$_d"; return 1; }
+            _w1=$(printf '%s' "$_want" | cut -c1-2)
+            _w2=$(printf '%s' "$_want" | cut -c3-4)
+            _w3=$(printf '%s' "$_want" | cut -c5-6)
+            _w4=$(printf '%s' "$_want" | cut -c7-8)
+            _want_be=${_w4}${_w3}${_w2}${_w1}
+            if [ "$_want_be" != "$_got" ]; then
+                rm -rf "$_d"
+                return 1
+            fi
+            pf_emmc_env_pairs "$_d/body" > "$_d/pairs"
+            _have=1
+        fi
+    fi
+    if [ "$_op" = check ]; then
+        if [ "$_have" -ne 1 ]; then
+            rm -rf "$_d"
+            return 1
+        fi
+        _val=$(awk -F '\t' '$1=="70665f656d6d635f626f6f7430" { v=$2 } END { print v }' "$_d/pairs")
+        rm -rf "$_d"
+        if [ -z "$_val" ] || [ "$_val" = 30 ]; then
+            return 0
+        fi
+        return 1
+    fi
+    if [ -n "$_path" ] && [ "$_path" != "-" ]; then
+        if [ -L "$_path" ] || { [ -e "$_path" ] && [ ! -f "$_path" ]; }; then
+            rm -rf "$_d"
+            return 1
+        fi
+    fi
+    if [ "$_op" = set ]; then
+        awk -F '\t' '$1!="70665f656d6d635f626f6f7430"' "$_d/pairs" > "$_d/pairs2"
+        printf '%s\t%s\n' '70665f656d6d635f626f6f7430' '31' >> "$_d/pairs2"
+        mv "$_d/pairs2" "$_d/pairs"
+    elif [ "$_op" = clear ]; then
+        awk -F '\t' '$1!="70665f656d6d635f626f6f7430"' "$_d/pairs" > "$_d/pairs2"
+        mv "$_d/pairs2" "$_d/pairs"
+    else
+        rm -rf "$_d"
+        return 1
+    fi
+    awk -F '\t' '{ v[$1]=$2 } END { for (k in v) print k "\t" v[k] }' "$_d/pairs" \
+        | LC_ALL=C sort -k1,1 > "$_d/sorted"
+    : > "$_d/raw"
+    while IFS="$(printf '\t')" read -r _k _v; do
+        [ -n "$_k" ] || continue
+        printf '%s' "$_k" | pf_emmc_xxd_r >> "$_d/raw"
+        printf '=' >> "$_d/raw"
+        if [ -n "$_v" ]; then
+            printf '%s' "$_v" | pf_emmc_xxd_r >> "$_d/raw"
+        fi
+        printf '\0' >> "$_d/raw"
+    done < "$_d/sorted"
+    if [ ! -s "$_d/sorted" ]; then
+        printf '\0' > "$_d/raw"
+    fi
+    _rlen=$(wc -c < "$_d/raw" | tr -d ' ')
+    if [ "$_rlen" -gt "$_blen" ]; then
+        rm -rf "$_d"
+        return 1
+    fi
+    dd if=/dev/zero of="$_d/body" bs="$_blen" count=1 status=none
+    dd if="$_d/raw" of="$_d/body" conv=notrunc status=none
+    _crc=$(pf_emmc_crc32_hex "$_d/body") || { rm -rf "$_d"; return 1; }
+    pf_emmc_le32 "$_crc" > "$_d/crc"
+    if [ "$_mode" = render ]; then
+        cat "$_d/crc" "$_d/body"
+        rm -rf "$_d"
+        return 0
+    fi
+    if [ "$_mode" != store ]; then
+        rm -rf "$_d"
+        return 1
+    fi
+    if [ -z "$_path" ] || [ "$_path" = "-" ] || [ -L "$_path" ]; then
+        rm -rf "$_d"
+        return 1
+    fi
+    _dir=$(dirname "$_path")
+    mkdir -p "$_dir" || { rm -rf "$_d"; return 1; }
+    _tmp=${_path}.tmp
+    if [ -L "$_tmp" ]; then
+        rm -rf "$_d"
+        return 1
+    fi
+    if ! dd if="$_d/body" of="$_d/blob" conv=notrunc status=none; then
+        rm -rf "$_d"
+        return 1
+    fi
+    cat "$_d/crc" "$_d/body" > "$_d/blob"
+    if [ -L "$_tmp" ]; then
+        rm -rf "$_d"
+        return 1
+    fi
+    if ! dd if="$_d/blob" of="$_tmp" conv=fsync status=none; then
+        rm -rf "$_d"
+        return 1
+    fi
+    if [ -L "$_tmp" ]; then
+        rm -rf "$_d"
+        return 1
+    fi
+    chmod 644 "$_tmp" || { rm -rf "$_d"; return 1; }
+    if ! mv -f "$_tmp" "$_path"; then
+        if [ ! -L "$_tmp" ]; then
+            rm -f "$_tmp"
+        fi
+        rm -rf "$_d"
+        return 1
+    fi
+    rm -rf "$_d"
+    return 0
+)
+
+# Structural record parse. Prints labeled lines. Does not apply the
+# crc, measured_by, or key-order checks; those stay in the caller so a
+# mutation can delete them.
+pf_emmc_sd_env_parse() (
+    _rec=$1
+    _cfg=$2
+    # Follow a symlink. The caller rejects a symlink record or config
+    # before this parse, and that check is what the symlink mutation deletes.
+    if [ ! -f "$_rec" ] || [ ! -f "$_cfg" ]; then
+        return 1
+    fi
+    if od -An -tx1 -v -w1 "$_rec" | awk '
+        {
+            b = tolower($1)
+            if (length(b) == 1) b = "0" b
+            if (b == "00") exit 0
+        }
+        END { exit 1 }
+    '; then
+        return 1
+    fi
+    awk -v cfg="$_cfg" -v rec="$_rec" '
+        function fail() { exit 1 }
+        function strip(s) {
+            gsub(/^[ \t\r\f\v]+/, "", s)
+            gsub(/[ \t\r\f\v]+$/, "", s)
+            return s
+        }
+        function hexv(ch,    d) {
+            d = index("0123456789abcdef", tolower(ch)) - 1
+            if (d < 0) fail()
+            return d
+        }
+        function int0(s,    sign, n, i, hex, oct, bin) {
+            if (s == "") fail()
+            sign = 1
+            if (substr(s, 1, 1) == "+") s = substr(s, 2)
+            else if (substr(s, 1, 1) == "-") { sign = -1; s = substr(s, 2) }
+            if (s == "") fail()
+            n = 0
+            if (s ~ /^0[xX][0-9A-Fa-f]+$/) {
+                hex = substr(s, 3)
+                for (i = 1; i <= length(hex); i++) n = n * 16 + hexv(substr(hex, i, 1))
+            } else if (s ~ /^0[oO][0-7]+$/) {
+                oct = substr(s, 3)
+                for (i = 1; i <= length(oct); i++) n = n * 8 + hexv(substr(oct, i, 1))
+            } else if (s ~ /^0[bB][01]+$/) {
+                bin = substr(s, 3)
+                for (i = 1; i <= length(bin); i++) n = n * 2 + hexv(substr(bin, i, 1))
+            } else if (s ~ /^0+$/) {
+                n = 0
+            } else if (s ~ /^[1-9][0-9]*$/) {
+                n = s + 0
+            } else fail()
+            if (sign < 0) n = -n
+            return n
+        }
+        BEGIN {
+            got = 0
+            while ((getline raw < cfg) > 0) {
+                hash = index(raw, "#")
+                if (hash) raw = substr(raw, 1, hash - 1)
+                line = strip(raw)
+                if (line == "") continue
+                n = split(line, parts, /[ \t\r\f\v]+/)
+                if (n < 3) fail()
+                name = parts[1]
+                size = int0(parts[3])
+                got = 1
+                break
+            }
+            close(cfg)
+            if (!got) fail()
+            cfg_name = name
+            cfg_size = sprintf("%d", size + 0)
+            n = 0
+            while ((getline raw < rec) > 0) {
+                n++
+                lines[n] = raw
+            }
+            close(rec)
+            if (n == 0) fail()
+            nk = 0
+            for (i = 1; i <= n; i++) {
+                line = lines[i]
+                if (line == "") fail()
+                if (index(line, " ") || index(line, "\t")) fail()
+                eq = index(line, "=")
+                if (!eq) fail()
+                k = substr(line, 1, eq - 1)
+                v = substr(line, eq + 1)
+                if (k == "" || v == "") fail()
+                if (k in seen) fail()
+                seen[k] = v
+                nk++
+                keys[nk] = k
+            }
+            k1 = (nk >= 1) ? keys[1] : ""
+            k2 = (nk >= 2) ? keys[2] : ""
+            k3 = (nk >= 3) ? keys[3] : ""
+            k4 = (nk >= 4) ? keys[4] : ""
+            printf "name=%s\n", seen["name"]
+            printf "size=%s\n", seen["size"]
+            printf "crc=%s\n", seen["crc"]
+            printf "who=%s\n", seen["measured_by"]
+            printf "k1=%s\n", k1
+            printf "k2=%s\n", k2
+            printf "k3=%s\n", k3
+            printf "k4=%s\n", k4
+            printf "nk=%d\n", nk
+            printf "cfg_name=%s\n", cfg_name
+            printf "cfg_size=%s\n", cfg_size
+            exit 0
+        }
+    '
+)
 
 pf_emmc_build_mbr() {
     _mbr=$PF_WORK/emmc.mbr
@@ -807,6 +1165,17 @@ pf_emmc_boot0_pin_match() {
     [ "$_got" = "$_want" ]
 }
 
+# e2fsprogs mke2fs. BusyBox mke2fs is ext2-only and has no -d.
+# The packed binary is absolute so /bin/mke2fs (the applet) is not used.
+# Host tests keep the PATH mke2fs.
+pf_emmc_mkfs() (
+    if [ -x /usr/sbin/pf-mke2fs ] && [ ! -L /usr/sbin/pf-mke2fs ]; then
+        /usr/sbin/pf-mke2fs "$@"
+        return $?
+    fi
+    mke2fs "$@"
+)
+
 pf_emmc_stage() {
     if ! pf_emmc_need_release; then
         pf_emmc_fail E-20 "release files"
@@ -869,7 +1238,7 @@ pf_emmc_stage() {
     cp "$PF_P1/uInitrd" "$_tree/uInitrd.prev"
     _p1img=$PF_WORK/pfboot.ext4.img
     rm -f "$_p1img"
-    if ! mke2fs -q -t ext4 -b 4096 -L PFBOOT -d "$_tree" "$_p1img" 65536; then
+    if ! pf_emmc_mkfs -q -t ext4 -b 4096 -L PFBOOT -d "$_tree" "$_p1img" 65536; then
         pf_emmc_fail E-21 "mke2fs"
     fi
     _seed=$PF_WORK/pfdata-seed
@@ -886,7 +1255,7 @@ pf_emmc_stage() {
     fi
     _p2img=$PF_WORK/pfdata.ext4.img
     rm -f "$_p2img"
-    if ! mke2fs -q -t ext4 -b 4096 -L PFDATA -d "$_seed" "$_p2img" $((_p2secs / 8)); then
+    if ! pf_emmc_mkfs -q -t ext4 -b 4096 -L PFDATA -d "$_seed" "$_p2img" $((_p2secs / 8)); then
         pf_emmc_fail E-21 "mke2fs"
     fi
     _head=$PF_WORK/head16m.img
@@ -1228,63 +1597,37 @@ pf_emmc_sd_env_verified() {
     if [ -L "$_cfg" ] || [ ! -f "$_cfg" ]; then
         return 1
     fi
-    _parsed=$(python3 - "$_rec" "$_cfg" << 'PY'
-import sys
-rec_path, cfg_path = sys.argv[1], sys.argv[2]
-
-def config_expect(path):
-    for line in open(path):
-        s = line.split("#", 1)[0].strip()
-        if not s:
-            continue
-        parts = s.split()
-        if len(parts) < 3:
-            sys.exit(1)
-        return parts[0], str(int(parts[2], 0))
-    sys.exit(1)
-
-cfg_name, cfg_size = config_expect(cfg_path)
-raw = open(rec_path).read()
-if "\x00" in raw:
-    sys.exit(1)
-text = raw
-if text.endswith("\n"):
-    text = text[:-1]
-if text == "" or text.endswith("\n") or "\n\n" in text:
-    sys.exit(1)
-keys = []
-vals = {}
-for line in text.split("\n"):
-    if (not line) or (" " in line) or ("\t" in line) or ("=" not in line):
-        sys.exit(1)
-    k, v = line.split("=", 1)
-    if (not k) or (not v) or (k in vals):
-        sys.exit(1)
-    keys.append(k)
-    vals[k] = v
-# mutation-anchor: sd-env-extra
-if keys != ["name", "size", "crc", "measured_by"]:
-    sys.exit(1)
-# mutation-anchor: sd-env-extra-end
-# mutation-anchor: sd-env-crc
-if vals.get("crc") != "ok":
-    sys.exit(1)
-# mutation-anchor: sd-env-crc-end
-# mutation-anchor: sd-env-measured
-if vals.get("measured_by") != "owner":
-    sys.exit(1)
-# mutation-anchor: sd-env-measured-end
-if not vals.get("size", "").isdigit():
-    sys.exit(1)
-sys.stdout.write("%s %s %s %s\n" % (vals["name"], vals["size"], cfg_name, cfg_size))
-PY
-    ) || return 1
-    _rec_name=${_parsed%% *}
-    _parsed_rest=${_parsed#* }
-    _rec_size=${_parsed_rest%% *}
-    _parsed_rest=${_parsed_rest#* }
-    _cfg_name=${_parsed_rest%% *}
-    _cfg_size=${_parsed_rest#* }
+    _parsed=$(pf_emmc_sd_env_parse "$_rec" "$_cfg") || return 1
+    _rec_name=$(printf '%s\n' "$_parsed" | sed -n 's/^name=//p')
+    _rec_size=$(printf '%s\n' "$_parsed" | sed -n 's/^size=//p')
+    _ev_crc=$(printf '%s\n' "$_parsed" | sed -n 's/^crc=//p')
+    _ev_who=$(printf '%s\n' "$_parsed" | sed -n 's/^who=//p')
+    _ev_k1=$(printf '%s\n' "$_parsed" | sed -n 's/^k1=//p')
+    _ev_k2=$(printf '%s\n' "$_parsed" | sed -n 's/^k2=//p')
+    _ev_k3=$(printf '%s\n' "$_parsed" | sed -n 's/^k3=//p')
+    _ev_k4=$(printf '%s\n' "$_parsed" | sed -n 's/^k4=//p')
+    _ev_nk=$(printf '%s\n' "$_parsed" | sed -n 's/^nk=//p')
+    _cfg_name=$(printf '%s\n' "$_parsed" | sed -n 's/^cfg_name=//p')
+    _cfg_size=$(printf '%s\n' "$_parsed" | sed -n 's/^cfg_size=//p')
+    # mutation-anchor: sd-env-extra
+    if [ "$_ev_nk" -ne 4 ] || [ "$_ev_k1" != name ] || [ "$_ev_k2" != size ] \
+        || [ "$_ev_k3" != crc ] || [ "$_ev_k4" != measured_by ]; then
+        return 1
+    fi
+    # mutation-anchor: sd-env-extra-end
+    # mutation-anchor: sd-env-crc
+    if [ "$_ev_crc" != ok ]; then
+        return 1
+    fi
+    # mutation-anchor: sd-env-crc-end
+    # mutation-anchor: sd-env-measured
+    if [ "$_ev_who" != owner ]; then
+        return 1
+    fi
+    # mutation-anchor: sd-env-measured-end
+    case $_rec_size in
+        ''|*[!0-9]*) return 1 ;;
+    esac
     # mutation-anchor: sd-env-name
     [ "$_rec_name" = "$_cfg_name" ] || return 1
     # mutation-anchor: sd-env-name-end
@@ -1392,7 +1735,7 @@ pf_emmc_boot0_env_cfg() {
         if [ -n "${PF_LIB:-}" ] && [ -f "$PF_LIB/sd-fw_env.config" ]; then
             _cfg=$PF_LIB/sd-fw_env.config
         else
-            _cfg=$ROOT/image/installer/lib/sd-fw_env.config
+            return 1
         fi
     fi
     printf '%s\n' "$_cfg"
@@ -1441,73 +1784,6 @@ pf_emmc_boot0_env_path() {
 # flag is assigned, and store of that op requires pf_emmc_arming_allowed.
 # op clear deletes the name. op check is 0 when the name is absent or 0.
 # A present file with a bad CRC is refused. store does not replace it.
-pf_emmc_boot0_env_py() {
-    python3 - "$1" "$2" "$3" "$4" << 'PY'
-import os, sys, zlib
-mode, op, path, size_s = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
-size = int(size_s, 0)
-if size < 16 or size > 0x100000:
-    sys.exit(1)
-body_len = size - 4
-def load_pairs(require_crc):
-    out = {}
-    if (not path) or path == "-" or (not os.path.isfile(path)) or os.path.getsize(path) != size:
-        if require_crc:
-            sys.exit(1)
-        return out
-    if os.path.islink(path):
-        sys.exit(1)
-    blob = open(path, "rb").read()
-    crc = int.from_bytes(blob[:4], "little")
-    data = blob[4:]
-    if (zlib.crc32(data) & 0xFFFFFFFF) != crc:
-        sys.exit(1)
-    for item in data.split(b"\0"):
-        if not item or b"=" not in item:
-            continue
-        k, v = item.split(b"=", 1)
-        if k:
-            out[k.decode("ascii", "replace")] = v.decode("ascii", "replace")
-    return out
-if op == "check":
-    val = load_pairs(True).get("pf_emmc_boot0", "")
-    sys.exit(0 if val in ("", "0") else 1)
-if path and path != "-" and (os.path.islink(path) or (os.path.exists(path) and not os.path.isfile(path))):
-    sys.exit(1)
-pairs = load_pairs(False)
-if op == "set":
-    pairs["pf_emmc_boot0"] = "1"
-elif op == "clear":
-    pairs.pop("pf_emmc_boot0", None)
-else:
-    sys.exit(1)
-raw = b"\0".join(("%s=%s" % (k, pairs[k])).encode() for k in sorted(pairs)) + b"\0"
-if len(raw) > body_len:
-    sys.exit(1)
-body = bytearray(body_len)
-body[:len(raw)] = raw
-crc = zlib.crc32(body) & 0xFFFFFFFF
-blob = crc.to_bytes(4, "little") + bytes(body)
-if mode == "render":
-    sys.stdout.buffer.write(blob)
-    sys.exit(0)
-if mode != "store":
-    sys.exit(1)
-if (not path) or path == "-" or os.path.islink(path):
-    sys.exit(1)
-d = os.path.dirname(path) or "."
-os.makedirs(d, exist_ok=True)
-tmp = path + ".tmp"
-fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
-try:
-    os.write(fd, blob)
-    os.fsync(fd)
-finally:
-    os.close(fd)
-os.replace(tmp, path)
-PY
-}
-
 # Print the env blob for op. Does not create or replace the env file.
 pf_emmc_boot0_env_render() {
     pf_emmc_boot0_env_py render "$1" "$2" "$3"
@@ -1558,22 +1834,32 @@ pf_emmc_boot0_flag_cleared() {
 # filesize/512 blocks (image/boot/boot.cmd) and does not zero the rest
 # of the hardware boot0 node. Read-only. PF_BOOT0_DEV is the production
 # node; tests set it equal to PF_BOOT0_NODE.
-pf_emmc_boot0_readback() {
+pf_emmc_boot0_readback() (
     _node=${PF_BOOT0_DEV:-${PF_BOOT0_NODE:-}}
     [ -n "$_node" ] || return 1
-    python3 - "$PF_P1/install/boot0.bin" "$_node" << 'PY'
-import os, sys
-img_path, node_path = sys.argv[1], sys.argv[2]
-if os.path.islink(img_path) or not os.path.isfile(img_path):
-    sys.exit(1)
-img = open(img_path, "rb").read()
-if not img:
-    sys.exit(1)
-with open(node_path, "rb") as fh:
-    got = fh.read(len(img))
-sys.exit(0 if got == img else 1)
-PY
-}
+    _img=$PF_P1/install/boot0.bin
+    if [ -L "$_img" ] || [ ! -f "$_img" ]; then
+        return 1
+    fi
+    _len=$(wc -c < "$_img" | tr -d ' ') || return 1
+    [ "$_len" -gt 0 ] || return 1
+    _tmp=$(mktemp) || return 1
+    if ! dd if="$_node" of="$_tmp" bs=1 count="$_len" status=none 2>/dev/null; then
+        rm -f "$_tmp"
+        return 1
+    fi
+    _got=$(wc -c < "$_tmp" | tr -d ' ')
+    if [ "$_got" -ne "$_len" ]; then
+        rm -f "$_tmp"
+        return 1
+    fi
+    if cmp -s "$_img" "$_tmp"; then
+        rm -f "$_tmp"
+        return 0
+    fi
+    rm -f "$_tmp"
+    return 1
+)
 
 # Step 7 calls pf_emmc_proof. Production does not treat a brom-sd-first
 # file as that proof.

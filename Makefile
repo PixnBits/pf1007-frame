@@ -241,6 +241,7 @@ test-body:
 	./tests/check_image_console.sh
 	./tests/check_image_applets.sh
 	./tests/check_image_gates.sh
+	./tests/check_image_arming.sh
 	@tmp=$$(mktemp); \
 	sed 's/^# CONFIG_TELNETD is not set$$/CONFIG_TELNETD=y/' \
 		image/initramfs/busybox.config > "$$tmp"; \
@@ -1188,7 +1189,7 @@ image-sd: image-boot
 endif
 
 image-boot-body: image-initramfs
-	$(IMAGE_SH_ENV) ./image/pack-boot.sh
+	PF_REQUIRE_REAL_UBOOT_EMMC=1 $(IMAGE_SH_ENV) ./image/pack-boot.sh
 
 image-sd-body: image-boot
 	$(IMAGE_SH_ENV) ./image/mk-sd-image.sh

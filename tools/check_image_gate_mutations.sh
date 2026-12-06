@@ -860,5 +860,34 @@ sed -i '/# mutation-anchor: upd-pub-list-call$/,/# mutation-anchor: upd-pub-list
     "$work/image/gates.sh"
 one upd-pub-list-call "$work"
 
+work=$(restore_work)
+sed -i '\|file /usr/lib/pf1007/installer/lib/sd-fw_env.config |d' \
+    "$work/image/initramfs/list.txt.in"
+set +e
+"$work/tests/check_image_arming.sh" >/dev/null 2>"$work/arming.err"
+rc=$?
+set -e
+if [ "$rc" -ne 0 ]; then
+    report "config not packed" check_image_arming caught
+else
+    report "config not packed" check_image_arming survived
+    cat "$work/arming.err" >&2 || true
+fi
+rm -rf "$work"
+
+work=$(restore_work)
+printf '\npython3 -c "print(1)"\n' >> "$work/image/installer/lib/emmc-write.sh"
+set +e
+"$work/tests/check_image_arming.sh" >/dev/null 2>"$work/arming.err"
+rc=$?
+set -e
+if [ "$rc" -ne 0 ]; then
+    report "python3 reintroduced" check_image_arming caught
+else
+    report "python3 reintroduced" check_image_arming survived
+    cat "$work/arming.err" >&2 || true
+fi
+rm -rf "$work"
+
 rm -f "$snap"
 exit "$survived"

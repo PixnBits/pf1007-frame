@@ -16,7 +16,11 @@ import os, re, sys
 root = sys.argv[1]
 name = "pf_emmc_" + "boot0"
 asn = re.compile(r"(^|[^A-Za-z0-9_])" + name + r"\s*=")
-setter = re.compile(r'pairs\["' + name + r'"\]\s*=\s*"1"')
+# The one store path writes the flag as hex: the key is ASCII
+# pf_emmc_boot0 and the value is ASCII 1. Exactly one such write.
+# The key is split so this source line is not itself a setter hit.
+key = "70665f656d6d63" + "5f626f6f7430"
+setter = re.compile(key + r"' '31'")
 setenv = re.compile(r"\b(?:setenv|fw_setenv)\s+" + name + r"\s+\S")
 allow_line = re.compile(r"^[ \t]*" + name + r"=1[ \t]*$")
 allow_path = "tests/update/test_boot_emmc.sh"

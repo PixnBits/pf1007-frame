@@ -727,8 +727,8 @@ open a real block device. `make test` must not be able to reach a write.
   eMMC sysfs ro flags were 1 (user area, boot0, boot1). Nothing was
   written to the frame. The owner committed
   `image/installer/lib/sd-env.verified` from that report.
-  `tools/emmc-arming-status.sh` prints `ARMING_DANGEROUS=1` on this
-  tree. Evidence stays in the owner's sd-env-measure/boot2 log
+  `tools/emmc-arming-status.sh` prints `ARMING_DANGEROUS=1` on a packed
+  initramfs from this tree. Evidence stays in the owner's sd-env-measure/boot2 log
   directory, `RESULT.txt`, and the measurement notes. The U-Boot-side
   load of that file during boot is still open: a U-Boot UART log of
   the FAT load was not available. See [EMMC-ARMING.md](EMMC-ARMING.md)

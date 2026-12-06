@@ -128,4 +128,13 @@ if "$READELF" -d /src/out/image/debugfs | grep -q NEEDED; then
     "$READELF" -d /src/out/image/debugfs >&2
     exit 1
 fi
+
+echo "mke2fs"
+make -C misc mke2fs.static
+"$STRIP" -o /src/out/image/pf-mke2fs misc/mke2fs.static
+if "$READELF" -d /src/out/image/pf-mke2fs | grep -q NEEDED; then
+    echo "pf-mke2fs is not static" >&2
+    "$READELF" -d /src/out/image/pf-mke2fs >&2
+    exit 1
+fi
 echo "userspace outputs ready"

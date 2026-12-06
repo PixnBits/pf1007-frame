@@ -157,7 +157,7 @@ reading). Frame test of that import is still open. The SD FAT env file
 used to request the one-shot was observed through a stand-in copy of
 the frame's p4 file (`docs/SD-ENV-MEASURE.md`). The verification record
 is committed. `tools/emmc-arming-status.sh` prints `ARMING_DANGEROUS=1`
-on this tree. A U-Boot UART log of the FAT load was not available.
+on a packed initramfs from this tree. A U-Boot UART log of the FAT load was not available.
 The runtime SD-boot proof is implemented. A marker file is not proof.
 The read-only DTB still blocks an eMMC write, and there is no production
 writer for the one-shot flag. Frame
