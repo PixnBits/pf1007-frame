@@ -61,6 +61,13 @@
 # path. The bookkeeping files are removed by the process that created
 # them, including a subshell that created its own registry.
 
+# Group-signal guard for tests. Not used by the sentinel.
+if [ -n "${PF_TMP_HELPER:-}" ]; then
+    _pf_own_group_sh=$(CDPATH='' cd -- "$(dirname "$PF_TMP_HELPER")" && pwd)/own_group.sh
+    # shellcheck disable=SC1090
+    . "$_pf_own_group_sh"
+fi
+
 # Append one validated path to the registry and arm handlers once.
 pf_tmp_register() {
     _pf_reg_path=$1

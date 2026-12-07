@@ -103,6 +103,32 @@ cp -f "$ROOT/image/boot/boot-emmc.cmd" "$OUT/p1/pfboot/boot-emmc.cmd"
 pf_populate_chmod 0644 "$OUT/p1/pfboot/boot-emmc.cmd"
 cp -f "$OUT/initramfs/pf1007-build" "$OUT/p1/BUILDINFO"
 pf_populate_chmod 0644 "$OUT/p1/BUILDINFO"
+# Release image-boot sets PF_REQUIRE_REAL_UBOOT_EMMC=1. Fixture packs
+# leave it unset so a stub tree still reaches the later gates. When the
+# flag is set, p1 gets VERSION, the eMMC U-Boot, and the raw 32-byte pin,
+# and a pin mismatch fails closed.
+case ${PF_REQUIRE_REAL_UBOOT_EMMC:-} in
+    ''|0) ;;
+    1)
+        if [ -L "$BIN/u-boot-emmc.bin" ] || [ ! -f "$BIN/u-boot-emmc.bin" ]; then
+            echo "missing $BIN/u-boot-emmc.bin" >&2
+            exit 1
+        fi
+        if ! "$ROOT/image/uboot/check-boot0-pin.sh" "$BIN/u-boot-emmc.bin" \
+            "$ROOT/image/uboot/boot0.sha256" "$OUT/p1/boot0.sha256"; then
+            exit 1
+        fi
+        pf_populate_chmod 0644 "$OUT/p1/boot0.sha256"
+        cp -f "$BIN/u-boot-emmc.bin" "$OUT/p1/u-boot-emmc.bin"
+        pf_populate_chmod 0644 "$OUT/p1/u-boot-emmc.bin"
+        printf '%s\n' "$PF_VERSION" > "$OUT/p1/VERSION"
+        pf_populate_chmod 0644 "$OUT/p1/VERSION"
+        ;;
+    *)
+        echo "PF_REQUIRE_REAL_UBOOT_EMMC must be unset, empty, 0, or 1" >&2
+        exit 1
+        ;;
+esac
 image_install_dev_firmware "$OUT"
 pack_assert_links_after
 (

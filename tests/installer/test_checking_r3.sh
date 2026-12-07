@@ -20,19 +20,22 @@ fail() {
 }
 
 stop_pg() {
-    _sp=$1
-    [ -n "${_sp:-}" ] || return 0
-    kill -CONT -"$_sp" 2>/dev/null || true
-    kill -KILL -"$_sp" 2>/dev/null || true
-    kill -KILL "$_sp" 2>/dev/null || true
-    wait "$_sp" 2>/dev/null || true
+    _sp=${1:-}
+    pf_own_group_signal CONT "$_sp" || true
+    if pf_own_group_ok "$_sp"; then
+        pf_own_group_signal KILL "$_sp" || true
+    fi
+    if pf_own_pid_ok "$_sp"; then
+        pf_own_pid_signal KILL "$_sp" || true
+        wait "$_sp" 2>/dev/null || true
+    fi
 }
 
 stop_left() {
     if [ -n "${PF_WORK:-}" ] && [ -f "$PF_WORK/chk.contpid" ]; then
         _cp=$(cat "$PF_WORK/chk.contpid" 2>/dev/null || true)
-        if [ -n "${_cp:-}" ]; then
-            kill -TERM "$_cp" 2>/dev/null || true
+        if pf_own_pid_ok "${_cp:-}"; then
+            pf_own_pid_signal TERM "$_cp" || true
             wait "$_cp" 2>/dev/null || true
         fi
     fi
@@ -41,8 +44,8 @@ stop_left() {
     fi
     if [ -n "${PF_WORK:-}" ] && [ -f "$PF_WORK/chk.ticker" ]; then
         _tp=$(cat "$PF_WORK/chk.ticker" 2>/dev/null || true)
-        if [ -n "${_tp:-}" ]; then
-            kill -KILL "$_tp" 2>/dev/null || true
+        if pf_own_pid_ok "${_tp:-}"; then
+            pf_own_pid_signal KILL "$_tp" || true
             wait "$_tp" 2>/dev/null || true
         fi
     fi

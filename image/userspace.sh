@@ -13,7 +13,7 @@ stamp=$(hash_files "$PF_SRC_CACHE/busybox" "$PF_SRC_CACHE/libnl" "$PF_SRC_CACHE/
     "$ROOT/image/userspace-inner.sh")
 stamp_id="$stamp $IMAGE_TAG $(image_stamp_suffix)"
 built=$ROOT/out/build/userspace.built
-need="$ROOT/out/image/busybox $ROOT/out/image/iw $ROOT/out/image/wpa_supplicant $ROOT/out/image/wpa_cli $ROOT/out/image/regulatory.db $ROOT/out/image/regulatory.db.p7s $ROOT/out/image/debugfs"
+need="$ROOT/out/image/busybox $ROOT/out/image/iw $ROOT/out/image/wpa_supplicant $ROOT/out/image/wpa_cli $ROOT/out/image/regulatory.db $ROOT/out/image/regulatory.db.p7s $ROOT/out/image/debugfs $ROOT/out/image/pf-mke2fs"
 if [ -f "$built" ] && [ "$(cat "$built")" = "$stamp_id" ]; then
     ok=1
     for f in $need; do

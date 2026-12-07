@@ -72,7 +72,7 @@ crc=ok
 measured_by=owner
 ```
 
-`name` and `size` match that RESULT line and `image/installer/lib/sd-fw_env.config`. `gen.sh` packs the file to `/usr/lib/pf1007/sd-env.verified`. `image/initramfs/list.txt.in` does not name it. `pf_emmc_arming_allowed` is true when this record verifies and the boot0 pin matches. See [EMMC-ARMING.md](EMMC-ARMING.md). `tools/emmc-arming-status.sh` on this tree prints `ARMING_DANGEROUS=1`.
+`name` and `size` match that RESULT line and `image/installer/lib/sd-fw_env.config`. `gen.sh` packs the record to `/usr/lib/pf1007/sd-env.verified`. `image/initramfs/list.txt.in` does not name the record. It does pack `sd-fw_env.config` at `/usr/lib/pf1007/installer/lib/sd-fw_env.config`. `pf_emmc_arming_allowed` is true when this record verifies and the boot0 pin matches. See [EMMC-ARMING.md](EMMC-ARMING.md). `tools/emmc-arming-status.sh` on a packed initramfs from this tree prints `ARMING_DANGEROUS=1`.
 
 The record states this location was observed through a stand-in copy of the frame's p4 file. The U-Boot-side load of that file during boot is still not independently captured. A U-Boot UART log of the FAT load was not available.
 

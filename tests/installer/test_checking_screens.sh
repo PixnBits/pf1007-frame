@@ -136,9 +136,13 @@ setsid nice -n 19 sh -c 'while :; do :; done' >/dev/null 2>&1 &
 busy_pid=$!
 sleep 0.1
 loaded_us=$(extract_us)
-kill -TERM -"$busy_pid" 2>/dev/null || true
-kill -TERM "$busy_pid" 2>/dev/null || true
-wait "$busy_pid" 2>/dev/null || true
+if pf_own_group_ok "${busy_pid:-}"; then
+    pf_own_group_signal TERM "$busy_pid" || true
+fi
+if pf_own_pid_ok "${busy_pid:-}"; then
+    pf_own_pid_signal TERM "$busy_pid" || true
+    wait "$busy_pid" 2>/dev/null || true
+fi
 rm -rf "$busy"
 [ -n "${loaded_us:-}" ] || {
     printf '%s\n' "test_checking_screens: loaded extract paint missing" >&2

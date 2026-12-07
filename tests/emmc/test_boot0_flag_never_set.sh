@@ -16,18 +16,48 @@ import os, re, sys
 root = sys.argv[1]
 name = "pf_emmc_" + "boot0"
 asn = re.compile(r"(^|[^A-Za-z0-9_])" + name + r"\s*=")
-setter = re.compile(r'pairs\["' + name + r'"\]\s*=\s*"1"')
 setenv = re.compile(r"\b(?:setenv|fw_setenv)\s+" + name + r"\s+\S")
 allow_line = re.compile(r"^[ \t]*" + name + r"=1[ \t]*$")
 allow_path = "tests/update/test_boot_emmc.sh"
 setter_path = "image/installer/lib/emmc-write.sh"
+# ASCII pf_emmc_boot0. Built here so this file does not contain the hex.
+key = name.encode("ascii").hex()
+# Allowed sites are these exact lines in emmc-write.sh, not line numbers.
+# Today they are the check (around 815), the one setter (around 830),
+# and the two identical filters (around 829 and 833). A second copy, or
+# any other hex spelling of the key, is not one of these lines.
+check_line = (
+    "_val=$(awk -F '\\t' '$1==\"%s\" { v=$2 } END { print v }' \"$_d/pairs\")"
+    % key
+)
+filter_line = (
+    "awk -F '\\t' '$1!=\"%s\"' \"$_d/pairs\" > \"$_d/pairs2\""
+    % key
+)
+setter_line = "printf '%%s\\t%%s\\n' '%s' '31' >> \"$_d/pairs2\"" % key
+# Value 31 is the ASCII byte "1". Only the setter line may carry it.
+value_31 = re.compile(r"(^|[^0-9A-Fa-f])31([^0-9A-Fa-f]|$)")
+parts = [key[i:i + 2] for i in range(0, len(key), 2)]
+# Case-insensitive, and the same bytes with separators between them
+# (spaces, 0x, \x, quotes, plus). That is another spelling, not a new key.
+sep = r"(?:\\x|0x|[\s,:+'\"._-]*)"
+pref = r"(?:\\x|0x)?"
+hex_key = re.compile(sep.join(pref + re.escape(p) for p in parts), re.I)
 skip_dirs = {".git", "out", "third_party", "__pycache__"}
 skip_ext = {
     ".gz", ".bin", ".img", ".o", ".a", ".so", ".pyc", ".png", ".jpg",
     ".dtb", ".itb", ".efi", ".ko", ".gz", ".xz", ".zst", ".iso",
+    # Zlib stand-in images. Compressed, same class as the extensions above.
+    ".z",
 }
 bad = []
-setter_hits = []
+seen = {check_line: 0, filter_line: 0, setter_line: 0}
+
+def has_hex_key(line):
+    if key in line.lower():
+        return True
+    return hex_key.search(line) is not None
+
 for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
     dirnames[:] = [
         d for d in dirnames
@@ -48,28 +78,50 @@ for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
         if not os.path.isfile(path) or st.st_size > 2000000:
             continue
         try:
-            text = open(path, "rb").read()
+            raw = open(path, "rb").read()
         except OSError:
             continue
-        if b"\x00" in text:
-            continue
+        # Latin-1 keeps every byte, so a stray NUL or a non-UTF-8 byte
+        # cannot hide a setter. A file with those bytes that is not on
+        # the extension list fails closed and names the file.
+        nul = b"\x00" in raw
         try:
-            lines = text.decode("utf-8").splitlines()
+            raw.decode("utf-8")
+            utf8_ok = True
         except UnicodeDecodeError:
-            continue
+            utf8_ok = False
+        if nul or not utf8_ok:
+            why = []
+            if nul:
+                why.append("NUL")
+            if not utf8_ok:
+                why.append("not utf-8")
+            bad.append("undecodable %s: %s" % (rel, ", ".join(why)))
+        lines = raw.decode("latin-1").splitlines()
         for n, line in enumerate(lines, 1):
-            if setter.search(line):
-                setter_hits.append("%s:%s" % (rel, n))
-                if rel != setter_path:
-                    bad.append("setter %s:%s: %s" % (rel, n, line.strip()))
+            if has_hex_key(line):
+                stripped = line.strip()
+                if rel == setter_path and stripped in seen:
+                    seen[stripped] += 1
+                    if stripped != setter_line and value_31.search(line):
+                        bad.append(
+                            "value 31 %s:%s: %s" % (rel, n, stripped)
+                        )
+                else:
+                    bad.append("hex key %s:%s: %s" % (rel, n, stripped))
             if setenv.search(line):
                 bad.append("setenv %s:%s: %s" % (rel, n, line.strip()))
             if asn.search(line):
                 if rel == allow_path and allow_line.match(line):
                     continue
                 bad.append("assign %s:%s: %s" % (rel, n, line.strip()))
-if len(setter_hits) != 1:
-    bad.append("setter count %s: %s" % (len(setter_hits), ", ".join(setter_hits)))
+for text, want in (
+    (check_line, 1),
+    (filter_line, 2),
+    (setter_line, 1),
+):
+    if seen[text] != want:
+        bad.append("hex key site count %s want %s" % (seen[text], want))
 if bad:
     sys.stderr.write("\n".join(bad) + "\n")
     sys.exit(1)

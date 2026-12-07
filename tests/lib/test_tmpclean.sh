@@ -18,7 +18,7 @@ cleanup_parent() {
     if [ -f "$kids" ]; then
         while IFS= read -r _p || [ -n "${_p:-}" ]; do
             [ -n "${_p:-}" ] || continue
-            kill -KILL -"$_p" 2>/dev/null || true
+            pf_own_group_signal KILL "$_p" || pf_own_pid_signal KILL "$_p" || true
             wait "$_p" 2>/dev/null || true
         done < "$kids"
     fi
@@ -267,7 +267,7 @@ os.execv(sys.argv[1], sys.argv[1:])' \
     if [ ! -f "$PARENT/ready" ]; then
         echo "ready timeout $bg_pid" >&2
         cat "$PARENT/err" >&2 || true
-        kill -KILL -"$bg_pid" 2>/dev/null || true
+        pf_own_group_signal KILL "$bg_pid" || pf_own_pid_signal KILL "$bg_pid" || true
         wait "$bg_pid" 2>/dev/null || true
         return 1
     fi
@@ -275,7 +275,7 @@ os.execv(sys.argv[1], sys.argv[1:])' \
     bg_my=$(ps -o pgid= -p $$ | tr -d ' ')
     if [ -z "$bg_pg" ] || [ "$bg_pg" = "$bg_my" ] || [ "$bg_pg" != "$bg_pid" ]; then
         echo "refusing signal pg=$bg_pg pid=$bg_pid my=$bg_my" >&2
-        kill -KILL -"$bg_pid" 2>/dev/null || true
+        pf_own_pid_signal KILL "$bg_pid" || true
         wait "$bg_pid" 2>/dev/null || true
         return 1
     fi
@@ -287,7 +287,7 @@ signal_child() {
     if [ "$_sig" = KILL ]; then
         sleep 0.6
     fi
-    kill -"$_sig" -"$bg_pid" 2>/dev/null || true
+    pf_own_group_signal "$_sig" "$bg_pid" || true
     set +e
     wait "$bg_pid"
     fg_rc=$?
@@ -322,9 +322,9 @@ signal_child_hup() {
             _hup_dir_exists=1
         fi
     fi
-    kill -KILL -"$_wd" 2>/dev/null || true
+    pf_own_group_signal KILL "$_wd" || pf_own_pid_signal KILL "$_wd" || true
     wait "$_wd" 2>/dev/null || true
-    kill -KILL -"$bg_pid" 2>/dev/null || true
+    pf_own_group_signal KILL "$bg_pid" || pf_own_pid_signal KILL "$bg_pid" || true
     if [ -f "$PARENT/hup-timeout" ]; then
         fail "hup status 0"
     fi

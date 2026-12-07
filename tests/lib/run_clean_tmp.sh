@@ -30,9 +30,9 @@ cleanup_child() {
         _c=$child
         child=
         if [ "$used_setsid" -eq 1 ]; then
-            kill -TERM -"$_c" 2>/dev/null || true
+            pf_own_group_signal TERM "$_c" || true
         fi
-        kill -TERM "$_c" 2>/dev/null || true
+        pf_own_pid_signal TERM "$_c" || true
         wait "$_c" 2>/dev/null || true
     fi
 }

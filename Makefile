@@ -197,6 +197,7 @@ test-body:
 	@mkdir -p out
 	@sh tests/tmp_leak_scan.sh > out/tmp-before.txt
 	./tests/lib/test_tmp_audit.sh
+	./tests/lib/test_own_group.sh
 	./tests/lib/test_tmpclean.sh
 	./tests/lib/test_run_clean_tmp.sh
 	./out/bin/pf1007-test
@@ -241,6 +242,7 @@ test-body:
 	./tests/check_image_console.sh
 	./tests/check_image_applets.sh
 	./tests/check_image_gates.sh
+	./tests/check_image_arming.sh
 	@tmp=$$(mktemp); \
 	sed 's/^# CONFIG_TELNETD is not set$$/CONFIG_TELNETD=y/' \
 		image/initramfs/busybox.config > "$$tmp"; \
@@ -1185,10 +1187,11 @@ else
 image-boot: image-boot-body
 image-sd: image-boot
 	$(IMAGE_SH_ENV) ./image/mk-sd-image.sh
+	./tests/check_image_arming.sh '$(PF_GEN_OUT)'
 endif
 
 image-boot-body: image-initramfs
-	$(IMAGE_SH_ENV) ./image/pack-boot.sh
+	PF_REQUIRE_REAL_UBOOT_EMMC=1 $(IMAGE_SH_ENV) ./image/pack-boot.sh
 
 image-sd-body: image-boot
 	$(IMAGE_SH_ENV) ./image/mk-sd-image.sh

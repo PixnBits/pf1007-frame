@@ -46,6 +46,7 @@ file /lib/modules/silead.ko @IMAGE@/modules/silead.ko 644 0 0
 file /usr/bin/fwtool @FRAME@/fwtool 755 0 0
 file /usr/bin/streamstat @FRAME@/streamstat 755 0 0
 file /usr/sbin/debugfs @IMAGE@/debugfs 755 0 0
+file /usr/sbin/pf-mke2fs @IMAGE@/pf-mke2fs 755 0 0
 file /usr/bin/pf1007-addp3 @FRAME@/addp3 755 0 0
 file /usr/bin/pf1007-installer @FRAME@/pf1007-installer 755 0 0
 file /usr/bin/pf-ofd-dd @IMAGE@/pf-ofd-dd 755 0 0
@@ -71,6 +72,7 @@ file /usr/lib/pf1007/installer/lib/wdt.sh image/installer/lib/wdt.sh 644 0 0
 file /usr/lib/pf1007/installer/targets/none.sh image/installer/targets/none.sh 644 0 0
 file /usr/lib/pf1007/installer/targets/install.sh image/installer/targets/install.sh 644 0 0
 file /usr/lib/pf1007/installer/lib/emmc-write.sh image/installer/lib/emmc-write.sh 644 0 0
+file /usr/lib/pf1007/installer/lib/sd-fw_env.config image/installer/lib/sd-fw_env.config 644 0 0
 file /usr/lib/pf1007/installer/recovery.sh image/installer/recovery.sh 644 0 0
 file /usr/lib/pf1007/pf-boot-medium.sh image/initramfs/pf-boot-medium.sh 644 0 0
 file /usr/lib/pf1007/pf-firmware-load.sh image/initramfs/pf-firmware-load.sh 755 0 0

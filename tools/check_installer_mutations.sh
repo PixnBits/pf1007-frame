@@ -1121,6 +1121,34 @@ esac' \
             "$work/image/installer/lib/emmc-write.sh"
         run_one boot0-flag-literal "$work" emmc/test_boot0_flag_never_set.sh
     fi
+    if pf_mut_wanted boot0-hex-setter; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        # A second setter. Upper case is a different spelling of the same
+        # key, and it is not one of the four allowed lines.
+        _hex=$(printf '%s%s' 'pf_emmc_' 'boot0' | od -An -tx1 | tr -d ' \n' | tr 'a-f' 'A-F')
+        sed -i "/>> \"\\\$_d\/pairs2\"/a\\
+        printf '%s\\\\t%s\\\\n' '${_hex}' '31' >> \"\$_d/pairs2\"" \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one boot0-hex-setter "$work" emmc/test_boot0_flag_never_set.sh
+    fi
+    if pf_mut_wanted boot0-stray-byte; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        # A NUL in another packed file used to make the scanner skip
+        # that file, so a second hex setter on the next line was missed.
+        _hex=$(printf '%s%s' 'pf_emmc_' 'boot0' | od -An -tx1 | tr -d ' \n' | tr 'a-f' 'A-F')
+        _layout="$work/image/installer/lib/layout.sh"
+        _tmp="$work/layout.sh.new"
+        {
+            printf '# '
+            printf '\000'
+            printf ' %s\n' "printf '%s\\t%s\\n' '${_hex}' '31'"
+            cat "$_layout"
+        } > "$_tmp"
+        mv "$_tmp" "$_layout"
+        run_one boot0-stray-byte "$work" emmc/test_boot0_flag_never_set.sh
+    fi
     if pf_mut_wanted boot0-setter-early; then
         emmc_mut_ran=$((emmc_mut_ran + 1))
         work=$(copy_tree)
@@ -1252,7 +1280,7 @@ esac' \
         emmc_mut_ran=$((emmc_mut_ran + 1))
         work=$(copy_tree)
         sed -i '/# mutation-anchor: sd-env-extra$/,/# mutation-anchor: sd-env-extra-end$/c\
-pass' \
+    :' \
             "$work/image/installer/lib/emmc-write.sh"
         run_one sd-env-extra "$work" emmc/test_sd_env_arming.sh
     fi
@@ -1260,7 +1288,7 @@ pass' \
         emmc_mut_ran=$((emmc_mut_ran + 1))
         work=$(copy_tree)
         sed -i '/# mutation-anchor: sd-env-crc$/,/# mutation-anchor: sd-env-crc-end$/c\
-pass' \
+    :' \
             "$work/image/installer/lib/emmc-write.sh"
         run_one sd-env-crc "$work" emmc/test_sd_env_arming.sh
     fi
@@ -1268,7 +1296,7 @@ pass' \
         emmc_mut_ran=$((emmc_mut_ran + 1))
         work=$(copy_tree)
         sed -i '/# mutation-anchor: sd-env-measured$/,/# mutation-anchor: sd-env-measured-end$/c\
-pass' \
+    :' \
             "$work/image/installer/lib/emmc-write.sh"
         run_one sd-env-measured "$work" emmc/test_sd_env_arming.sh
     fi
@@ -3353,7 +3381,7 @@ n=$(printf '%s\n' \
     boot0-pin-true boot0-pin-symlink boot0-no-pflib boot0-payload-pin-symlink \
     boot0-request boot0-flag-cleared boot0-reboot boot0-env-node \
     boot0-committed-pin boot0-real-uboot \
-    boot0-flag-literal boot0-setter-early \
+    boot0-flag-literal boot0-hex-setter boot0-stray-byte boot0-setter-early \
     sd-measure-dev sd-measure-proc sd-measure-sys \
     sd-measure-symlink sd-measure-block sd-measure-crc \
     sd-measure-size sd-measure-parse sd-measure-missing sd-measure-write \
