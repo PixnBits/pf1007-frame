@@ -24,15 +24,41 @@ PF_EMMC_ARM_BOOT0_SHA256=5ec2cdd96ca54378f55a161a6a59626de926ee8dcec18c565162c4b
 
 PF_EMMC_PARTLY="The internal storage was partly changed. Your frame still starts from this card, and your original-software backup on this card is safe. Leave the card in and report the problem."
 
-pf_emmc_fail() {
-    pf_die "$1" "$PF_EMMC_PARTLY" "${2:-install}"
+PF_EMMC_UNCHANGED="The internal storage was not changed (eMMC unchanged). Your frame still starts from this card, and your original-software backup on this card is safe. Leave the card in and report the problem."
+
+# True when a user-area write of this install already started (step 3+)
+# or finished. Preflight, clock, and stage markers do not count.
+pf_emmc_user_area_touched() {
+    _md=$(pf_marker_dir)
+    _rn=3
+    while [ "$_rn" -le 8 ]; do
+        if [ -f "$_md/install.step${_rn}.started" ] \
+            || [ -f "$_md/install.step${_rn}.done" ]; then
+            return 0
+        fi
+        _rn=$((_rn + 1))
+    done
+    return 1
 }
+
+# mutation-anchor: emmc-fail-sentence
+pf_emmc_fail() {
+    if pf_emmc_user_area_touched; then
+        pf_die "$1" "$PF_EMMC_PARTLY" "${2:-install}"
+    else
+        pf_die "$1" "$PF_EMMC_UNCHANGED" "${2:-install}"
+    fi
+}
+# mutation-anchor: emmc-fail-sentence-end
 
 pf_emmc_progress() {
     pf_log "progress install $1 $2"
     if [ -n "${PF_SCREEN:-}" ]; then
         printf '%s\n' "progress install $1 $2" >> "$PF_SCREEN"
     fi
+    # mutation-anchor: emmc-progress-ui
+    pf_show_progress install
+    # mutation-anchor: emmc-progress-ui-end
 }
 
 # Walks the parent of a path and refuses a symlink in that walk.
@@ -373,36 +399,36 @@ pf_emmc_rw_release() {
     _knob=$(pf_sys)/block/${PF_EMMC_NAME}/pf1007_release
     # mutation-anchor: rw-release-arming
     if ! pf_emmc_arming_allowed; then
-        pf_emmc_fail E-20 "rw release"
+        pf_emmc_fail E-20.09 "rw release"
     fi
     # mutation-anchor: rw-release-arming-end
     # mutation-anchor: rw-release-proof
-    _mode=$(pf_emmc_mode) || pf_emmc_fail E-20 "rw release"
+    _mode=$(pf_emmc_mode) || pf_emmc_fail E-20.09 "rw release"
     if [ "$_mode" != skip ] && ! pf_emmc_proof; then
-        pf_emmc_fail E-20 "rw release"
+        pf_emmc_fail E-20.09 "rw release"
     fi
     # mutation-anchor: rw-release-proof-end
     # mutation-anchor: rw-release-node
     if ! pf_emmc_prod_node_ok; then
-        pf_emmc_fail E-20 "rw release"
+        pf_emmc_fail E-20.09 "rw release"
     fi
     # mutation-anchor: rw-release-node-end
     # mutation-anchor: rw-release-user-path
     if ! pf_emmc_user_path >/dev/null; then
-        pf_emmc_fail E-20 "rw release"
+        pf_emmc_fail E-20.09 "rw release"
     fi
     # mutation-anchor: rw-release-user-path-end
-    _tok=$(pf_emmc_rw_knob_token "$_knob") || pf_emmc_fail E-20 "rw release"
+    _tok=$(pf_emmc_rw_knob_token "$_knob") || pf_emmc_fail E-20.09 "rw release"
     # mutation-anchor: rw-release-already
     if [ "$_tok" = rw ]; then
         return 0
     fi
     # mutation-anchor: rw-release-already-end
-    pf_emmc_rw_knob_put "$_knob" || pf_emmc_fail E-20 "rw release"
+    pf_emmc_rw_knob_put "$_knob" || pf_emmc_fail E-20.09 "rw release"
     # mutation-anchor: rw-release-readback
-    _tok=$(pf_emmc_rw_knob_token "$_knob") || pf_emmc_fail E-20 "rw release"
+    _tok=$(pf_emmc_rw_knob_token "$_knob") || pf_emmc_fail E-20.09 "rw release"
     if [ "$_tok" != rw ]; then
-        pf_emmc_fail E-20 "rw release"
+        pf_emmc_fail E-20.09 "rw release"
     fi
     # mutation-anchor: rw-release-readback-end
 }
@@ -596,39 +622,82 @@ pf_emmc_identity_ok() {
 
 # mutation-anchor: emmc-preflight-call
 pf_emmc_run_preflight() {
-    if ! target_preflight; then
-        pf_emmc_fail E-20 "preflight"
+    if ! pf_preflight_cheap; then
+        pf_emmc_fail E-20.02 "preflight-cheap"
     fi
+    # mutation-anchor: emmc-verify-cap-time
+    _t0=$(date +%s) || pf_emmc_fail E-20.01 "clock"
+    if ! pf_install_full_verify; then
+        pf_emmc_fail E-20.03 "full-verify"
+    fi
+    _t1=$(date +%s) || pf_emmc_fail E-20.01 "clock"
+    PF_EMMC_VERIFY_ELAPSED=$((_t1 - _t0))
+    export PF_EMMC_VERIFY_ELAPSED
+    # mutation-anchor: emmc-verify-cap-time-end
 }
 # mutation-anchor: emmc-preflight-call-end
 
 # mutation-anchor: emmc-layout-call
 pf_emmc_run_layout() {
     if ! pf_emmc_layout_ok; then
-        pf_emmc_fail E-20 "layout"
+        pf_emmc_fail E-20.08 "layout"
     fi
 }
 # mutation-anchor: emmc-layout-call-end
 
-pf_emmc_preflight_write() {
-    _t0=$(date +%s) || pf_emmc_fail E-20 "clock"
-    pf_emmc_run_preflight
-    _t1=$(date +%s) || pf_emmc_fail E-20 "clock"
-    _cap=${PF_EMMC_VERIFY_CAP_S:-600}
-    case "$_cap" in
-        ''|*[!0-9]*) pf_emmc_fail E-20 "verify cap" ;;
-    esac
-    if [ $((_t1 - _t0)) -ge "$_cap" ]; then
-        pf_emmc_fail E-20 "verify cap"
+# Seconds allowed for pf_install_full_verify only. An explicit
+# PF_EMMC_VERIFY_CAP_S, including 0, wins. Unset uses the documented
+# raw rate with a 1.5x margin and a 600 s floor.
+# mutation-anchor: emmc-verify-cap
+pf_emmc_verify_cap_s() {
+    if [ "${PF_EMMC_VERIFY_CAP_S+set}" = set ]; then
+        _cap=$PF_EMMC_VERIFY_CAP_S
+        if [ -z "$_cap" ]; then
+            _cap=600
+        fi
+        case "$_cap" in
+            *[!0-9]*) return 1 ;;
+        esac
+        printf '%s\n' "$_cap"
+        return 0
     fi
+    _raw=0
+    if [ -n "${PF_P3:-}" ] && [ -f "$PF_P3/MANIFEST.txt" ]; then
+        _raw=$(awk -F= '$1=="raw_bytes" { print $2; exit }' "$PF_P3/MANIFEST.txt")
+    fi
+    awk -v raw="${_raw:-0}" 'BEGIN {
+        bps = 22500000
+        floor = 600
+        cap = floor
+        if ((raw + 0) > 0) {
+            need = int((raw / bps) * 1.5 + 0.999)
+            if (need > cap) cap = need
+        }
+        printf "%d\n", cap
+        exit 0
+    }'
+}
+# mutation-anchor: emmc-verify-cap-end
+
+pf_emmc_preflight_write() {
+    pf_emmc_run_preflight
+    # mutation-anchor: emmc-verify-cap-check
+    _cap=$(pf_emmc_verify_cap_s) || pf_emmc_fail E-20.04 "verify cap"
+    case "$_cap" in
+        ''|*[!0-9]*) pf_emmc_fail E-20.04 "verify cap" ;;
+    esac
+    if [ "${PF_EMMC_VERIFY_ELAPSED:-0}" -ge "$_cap" ]; then
+        pf_emmc_fail E-20.04 "verify cap"
+    fi
+    # mutation-anchor: emmc-verify-cap-check-end
     if ! pf_emmc_mode >/dev/null; then
-        pf_emmc_fail E-20 "boot0 mode"
+        pf_emmc_fail E-20.05 "boot0 mode"
     fi
     if ! pf_emmc_boot0_gz_ok; then
-        pf_emmc_fail E-20 "boot0.gz"
+        pf_emmc_fail E-20.06 "boot0.gz"
     fi
     if ! pf_emmc_identity_ok; then
-        pf_emmc_fail E-20 "identity"
+        pf_emmc_fail E-20.07 "identity"
     fi
     pf_emmc_run_layout
     pf_log "emmc preflight ok"
@@ -1178,26 +1247,26 @@ pf_emmc_mkfs() (
 
 pf_emmc_stage() {
     if ! pf_emmc_need_release; then
-        pf_emmc_fail E-20 "release files"
+        pf_emmc_fail E-20.10 "release files"
     fi
     mkdir -p "$PF_WORK"
     rm -f "$PF_WORK/boot0.pinned.bin" "$PF_WORK/boot0.pinned.sha256"
     if [ -L "$PF_P1/u-boot-emmc.bin" ] || [ ! -f "$PF_P1/u-boot-emmc.bin" ] \
         || [ -L "$PF_P1/boot0.sha256" ] || [ ! -f "$PF_P1/boot0.sha256" ]; then
-        pf_emmc_fail E-20 "boot0 pin"
+        pf_emmc_fail E-20.11 "boot0 pin"
     fi
     cp "$PF_P1/u-boot-emmc.bin" "$PF_WORK/boot0.pinned.bin"
     cp "$PF_P1/boot0.sha256" "$PF_WORK/boot0.pinned.sha256"
     _ub_len=$(stat -c %s "$PF_WORK/boot0.pinned.bin")
     if [ "$_ub_len" -gt $((0xF0000 - 8192)) ]; then
-        pf_emmc_fail E-20 "uboot size"
+        pf_emmc_fail E-20.12 "uboot size"
     fi
     if ! pf_emmc_boot0_pin_match "$PF_WORK/boot0.pinned.bin" "$PF_WORK/boot0.pinned.sha256"; then
-        pf_emmc_fail E-20 "boot0 pin"
+        pf_emmc_fail E-20.11 "boot0 pin"
     fi
     # mutation-anchor: boot0-external-pin
     if ! pf_emmc_boot0_external_match "$PF_WORK/boot0.pinned.sha256"; then
-        pf_emmc_fail E-20 "boot0 pin"
+        pf_emmc_fail E-20.11 "boot0 pin"
     fi
     # mutation-anchor: boot0-external-pin-end
     _tree=$PF_WORK/pfboot-tree
@@ -1205,7 +1274,7 @@ pf_emmc_stage() {
     mkdir -p "$_tree/firmware"
     find "$PF_P1/firmware" -type f | sort > "$PF_WORK/fw.list"
     if [ ! -s "$PF_WORK/fw.list" ]; then
-        pf_emmc_fail E-20 "firmware"
+        pf_emmc_fail E-20.13 "firmware"
     fi
     while IFS= read -r _src; do
         _rel=${_src#"$PF_P1/firmware/"}
@@ -1214,7 +1283,7 @@ pf_emmc_stage() {
         _h1=$(sha256sum "$_src" | awk '{ print $1 }')
         _h2=$(sha256sum "$_tree/firmware/$_rel" | awk '{ print $1 }')
         if [ "$_h1" != "$_h2" ]; then
-            pf_emmc_fail E-20 "firmware"
+            pf_emmc_fail E-20.13 "firmware"
         fi
     done < "$PF_WORK/fw.list"
     _slotn=a
@@ -1239,7 +1308,7 @@ pf_emmc_stage() {
     _p1img=$PF_WORK/pfboot.ext4.img
     rm -f "$_p1img"
     if ! pf_emmc_mkfs -q -t ext4 -b 4096 -L PFBOOT -d "$_tree" "$_p1img" 65536; then
-        pf_emmc_fail E-21 "mke2fs"
+        pf_emmc_fail E-21.02 "mke2fs"
     fi
     _seed=$PF_WORK/pfdata-seed
     rm -rf "$_seed"
@@ -1247,16 +1316,16 @@ pf_emmc_stage() {
     printf 'keep\n' > "$_seed/config/.keep"
     printf 'keep\n' > "$_seed/photos/.keep"
     chmod 700 "$_seed/config" || true
-    _pbytes=$(pf_disk_bytes "$(pf_emmc_user_path)" emmc) || pf_emmc_fail E-20 "size"
+    _pbytes=$(pf_disk_bytes "$(pf_emmc_user_path)" emmc) || pf_emmc_fail E-20.14 "size"
     _psecs=$((_pbytes / 512))
     _p2secs=$((_psecs - PF_EMMC_P2_START))
     if [ $((_p2secs % 8)) -ne 0 ]; then
-        pf_emmc_fail E-20 "geometry"
+        pf_emmc_fail E-20.15 "geometry"
     fi
     _p2img=$PF_WORK/pfdata.ext4.img
     rm -f "$_p2img"
     if ! pf_emmc_mkfs -q -t ext4 -b 4096 -L PFDATA -d "$_seed" "$_p2img" $((_p2secs / 8)); then
-        pf_emmc_fail E-21 "mke2fs"
+        pf_emmc_fail E-21.02 "mke2fs"
     fi
     _head=$PF_WORK/head16m.img
     rm -f "$_head"
@@ -1265,7 +1334,7 @@ pf_emmc_stage() {
     dd if="$_mbr" of="$_head" bs=512 conv=notrunc status=none
     dd if="$PF_WORK/boot0.pinned.bin" of="$_head" bs=1 seek=8192 conv=notrunc status=none
     if ! pf_emmc_build_env "$PF_WORK/emmc.env"; then
-        pf_emmc_fail E-20 "env"
+        pf_emmc_fail E-20.16 "env"
     fi
     dd if="$PF_WORK/emmc.env" of="$_head" bs=1 seek=$((0xF0000)) conv=notrunc status=none
     dd if="$PF_WORK/emmc.env" of="$_head" bs=1 seek=$((0xF8000)) conv=notrunc status=none
@@ -1274,7 +1343,7 @@ pf_emmc_stage() {
     cp "$PF_WORK/boot0.pinned.bin" "$PF_P1/install/boot0.bin"
     cp "$PF_WORK/boot0.pinned.sha256" "$PF_P1/install/boot0.sha256"
     if ! pf_emmc_boot0_pin_match "$PF_P1/install/boot0.bin" "$PF_P1/install/boot0.sha256"; then
-        pf_emmc_fail E-20 "boot0 pin"
+        pf_emmc_fail E-20.11 "boot0 pin"
     fi
     cp "$_p1img" "$PF_P1/install/pfboot.ext4.img"
     cp "$_p2img" "$PF_P1/install/pfdata.ext4.img"
@@ -1329,12 +1398,12 @@ pf_emmc_step_zero() {
     pf_emmc_before_write
     pf_emmc_progress 3 zero
     pf_emmc_step_begin 3
-    _bytes=$(pf_disk_bytes "$(pf_emmc_user_path)" emmc) || pf_emmc_fail E-21 "size"
+    _bytes=$(pf_disk_bytes "$(pf_emmc_user_path)" emmc) || pf_emmc_fail E-21.03 "size"
     if ! pf_emmc_zero_range 0 16777216; then
-        pf_emmc_fail E-21 "zero"
+        pf_emmc_fail E-21.04 "zero"
     fi
     if ! pf_emmc_zero_range 16777216 $((_bytes - 16777216)); then
-        pf_emmc_fail E-21 "zero"
+        pf_emmc_fail E-21.04 "zero"
     fi
     if pf_fault install kill3; then
         exit 137
@@ -1350,21 +1419,21 @@ pf_emmc_step_parts() {
     pf_emmc_progress 4 parts
     pf_emmc_step_begin 4
     if [ ! -f "$PF_P1/install/pfboot.ext4.img" ] || [ ! -f "$PF_P1/install/pfdata.ext4.img" ]; then
-        pf_emmc_fail E-21 "staged image"
+        pf_emmc_fail E-21.05 "staged image"
     fi
     if [ $((PF_EMMC_P1_START % 2048)) -eq 0 ]; then
         if ! pf_emmc_dd_user if="$PF_P1/install/pfboot.ext4.img" bs=1048576 seek=$((PF_EMMC_P1_START / 2048)); then
-            pf_emmc_fail E-21 "p1"
+            pf_emmc_fail E-21.06 "p1"
         fi
     elif ! pf_emmc_dd_user if="$PF_P1/install/pfboot.ext4.img" bs=512 seek="$PF_EMMC_P1_START"; then
-        pf_emmc_fail E-21 "p1"
+        pf_emmc_fail E-21.06 "p1"
     fi
     if [ $((PF_EMMC_P2_START % 2048)) -eq 0 ]; then
         if ! pf_emmc_dd_user if="$PF_P1/install/pfdata.ext4.img" bs=1048576 seek=$((PF_EMMC_P2_START / 2048)); then
-            pf_emmc_fail E-21 "p2"
+            pf_emmc_fail E-21.07 "p2"
         fi
     elif ! pf_emmc_dd_user if="$PF_P1/install/pfdata.ext4.img" bs=512 seek="$PF_EMMC_P2_START"; then
-        pf_emmc_fail E-21 "p2"
+        pf_emmc_fail E-21.07 "p2"
     fi
     if pf_fault install kill4; then
         exit 137
@@ -1383,10 +1452,10 @@ pf_emmc_step_head() {
         exit 137
     fi
     if [ ! -f "$PF_P1/install/head16m.img" ]; then
-        pf_emmc_fail E-21 "head"
+        pf_emmc_fail E-21.08 "head"
     fi
     if ! pf_emmc_dd_user if="$PF_P1/install/head16m.img" bs=1048576 count=16; then
-        pf_emmc_fail E-21 "head"
+        pf_emmc_fail E-21.08 "head"
     fi
     pf_emmc_step_end 5
 }
@@ -1434,7 +1503,7 @@ pf_emmc_step_readback() {
     pf_emmc_progress 6 readback
     pf_emmc_step_begin 6
     if ! pf_emmc_readback; then
-        pf_emmc_fail E-22 "readback"
+        pf_emmc_fail E-22.02 "readback"
     fi
     if pf_fault install kill6; then
         exit 137
@@ -1870,7 +1939,7 @@ pf_emmc_step_boot0() {
     if pf_emmc_step_complete 7; then
         return 0
     fi
-    _mode=$(pf_emmc_mode) || pf_emmc_fail E-20 "boot0 mode"
+    _mode=$(pf_emmc_mode) || pf_emmc_fail E-20.05 "boot0 mode"
     pf_emmc_progress 7 boot0
     pf_emmc_step_begin 7
     if [ "$_mode" = skip ]; then
@@ -1881,29 +1950,29 @@ pf_emmc_step_boot0() {
         return 0
     fi
     if ! pf_emmc_proof; then
-        pf_emmc_fail E-23 "boot0 proof"
+        pf_emmc_fail E-23.01 "boot0 proof"
     fi
     # mutation-anchor: boot0-step-pins
     if [ -L "$PF_P1/install/boot0.bin" ] || [ ! -f "$PF_P1/install/boot0.bin" ] \
         || [ -L "$PF_P1/install/boot0.sha256" ] || [ ! -f "$PF_P1/install/boot0.sha256" ]; then
-        pf_emmc_fail E-23 "boot0 pin"
+        pf_emmc_fail E-23.02 "boot0 pin"
     fi
     if ! pf_emmc_boot0_pin_match "$PF_P1/install/boot0.bin" "$PF_P1/install/boot0.sha256"; then
-        pf_emmc_fail E-23 "boot0 pin"
+        pf_emmc_fail E-23.02 "boot0 pin"
     fi
     if ! pf_emmc_boot0_external_match "$PF_P1/install/boot0.sha256"; then
-        pf_emmc_fail E-23 "boot0 pin"
+        pf_emmc_fail E-23.02 "boot0 pin"
     fi
     # mutation-anchor: boot0-step-pins-end
     _req=$(pf_marker_dir)/install.boot0.req
     if [ -f "$_req" ]; then
         # mutation-anchor: boot0-flag-cleared
         if ! pf_emmc_boot0_flag_cleared; then
-            pf_emmc_fail E-23 "boot0 flag"
+            pf_emmc_fail E-23.03 "boot0 flag"
         fi
         # mutation-anchor: boot0-flag-cleared-end
         if ! pf_emmc_boot0_readback; then
-            pf_emmc_fail E-23 "boot0 readback"
+            pf_emmc_fail E-23.04 "boot0 readback"
         fi
         if pf_fault install kill7; then
             exit 137
@@ -1914,28 +1983,28 @@ pf_emmc_step_boot0() {
     # mutation-anchor: sd-env-gate
     if ! pf_emmc_sd_env_verified; then
         pf_log "E-23 sd env unverified"
-        pf_emmc_fail E-23 "sd env unverified"
+        pf_emmc_fail E-23.05 "sd env unverified"
     fi
     # mutation-anchor: sd-env-gate-end
     if ! pf_emmc_boot0_request; then
-        pf_emmc_fail E-23 "boot0 request"
+        pf_emmc_fail E-23.06 "boot0 request"
     fi
     sha256sum "$PF_P1/install/boot0.bin" | awk '{ print $1 }' \
         | pf_marker_write install.boot0.req
     if pf_is_test && [ -n "${PF_EMMC_BOOT0_SIM:-}" ]; then
         if [ ! -f "$PF_EMMC_BOOT0_SIM" ]; then
-            pf_emmc_fail E-23 "boot0 step"
+            pf_emmc_fail E-23.07 "boot0 step"
         fi
         PF_EMMC_BOOT0_IMAGE=$PF_P1/install/boot0.bin
         export PF_EMMC_BOOT0_IMAGE
         if ! sh "$PF_EMMC_BOOT0_SIM" "$PF_EMMC_BOOT0_IMAGE"; then
-            pf_emmc_fail E-23 "boot0 step"
+            pf_emmc_fail E-23.07 "boot0 step"
         fi
         if ! pf_emmc_boot0_clear_flag; then
-            pf_emmc_fail E-23 "boot0 flag"
+            pf_emmc_fail E-23.03 "boot0 flag"
         fi
         if ! pf_emmc_boot0_readback; then
-            pf_emmc_fail E-23 "boot0 readback"
+            pf_emmc_fail E-23.04 "boot0 readback"
         fi
         if pf_fault install kill7; then
             exit 137

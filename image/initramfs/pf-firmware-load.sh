@@ -114,8 +114,9 @@ pf_fw_wait_fb0() {
 
 # On-screen sentences match k_err E-32. The hash, when there is one, stays in the log.
 pf_fw_show_error() {
-    _why=$1
-    _detail=${2:-}
+    _code=$1
+    _why=$2
+    _detail=${3:-}
     _what="The touch or Wi-Fi files on the frame’s internal storage could not be loaded."
     _need="Leave the frame as it is and report this. The installer card can start it."
     _ui=${PF_UI:-/usr/bin/pf1007-installer}
@@ -124,8 +125,8 @@ pf_fw_show_error() {
     # The error screen is backgrounded so pid1 can stay up. Ignore HUP so
     # this script's exit does not stop that screen.
     trap '' HUP
-    "$_ui" --error E-32 --what "$_what" --why "$_why" --need "$_need" &
-    pf_fw_log "pf-firmware-load: E-32 ${_why}"
+    "$_ui" --error "$_code" --what "$_what" --why "$_why" --need "$_need" &
+    pf_fw_log "pf-firmware-load: ${_code} ${_why}"
     if [ -n "$_detail" ]; then
         pf_fw_log "pf-firmware-load: ${_detail}"
     fi
@@ -161,17 +162,17 @@ pf_fw_resolve_src() {
     _disk=
     if [ -n "${PF_FIRMWARE_SRC+x}" ]; then
         if [ -z "$PF_FIRMWARE_SRC" ] || pf_fw_bad_path "$PF_FIRMWARE_SRC"; then
-            pf_fw_show_error "The firmware directory on the frame’s internal storage is missing."
+            pf_fw_show_error E-32.01 "The firmware directory on the frame’s internal storage is missing."
         fi
         _src=$PF_FIRMWARE_SRC
         return 0
     fi
     _disk=$(pf_select_boot_disk) || _disk=
     if [ -z "$_disk" ]; then
-        pf_fw_show_error "The frame’s internal storage could not be opened."
+        pf_fw_show_error E-32.02 "The frame’s internal storage could not be opened."
     fi
     if ! pf_fw_mount_p1 "$_disk"; then
-        pf_fw_show_error "The frame’s internal storage could not be opened."
+        pf_fw_show_error E-32.02 "The frame’s internal storage could not be opened."
     fi
     _src=$_mnt/firmware
 }
@@ -189,11 +190,11 @@ pf_fw_require_files() {
         fw_patch_table_8800dc_u02h.bin
     do
         if [ -L "$_src/$_n" ] || [ ! -f "$_src/$_n" ]; then
-            pf_fw_show_error "A required Wi-Fi file is missing from the frame’s internal storage." "$_n"
+            pf_fw_show_error E-32.03 "A required Wi-Fi file is missing from the frame’s internal storage." "$_n"
         fi
     done
     if [ -L "$_src/silead/gsl_m86_hd.fw" ] || [ ! -f "$_src/silead/gsl_m86_hd.fw" ]; then
-        pf_fw_show_error "The touch screen file is missing from the frame’s internal storage."
+        pf_fw_show_error E-32.04 "The touch screen file is missing from the frame’s internal storage."
     fi
 }
 
@@ -201,7 +202,7 @@ pf_fw_note_name() {
     _name=$1
     case $_name in
         *[!A-Za-z0-9._-]*)
-            pf_fw_show_error "A firmware path on the frame’s internal storage is not a normal file."
+            pf_fw_show_error E-32.05 "A firmware path on the frame’s internal storage is not a normal file."
             ;;
     esac
 }
@@ -227,17 +228,17 @@ pf_fw_scan_dir() {
             _rel=$_name
         fi
         if [ -L "$_p" ]; then
-            pf_fw_show_error "A firmware path on the frame’s internal storage is not a normal file."
+            pf_fw_show_error E-32.05 "A firmware path on the frame’s internal storage is not a normal file."
         fi
         if [ -d "$_p" ]; then
             if [ -n "$_prefix" ] || [ "$_name" != silead ]; then
-                pf_fw_show_error "A firmware path on the frame’s internal storage is not a normal file."
+                pf_fw_show_error E-32.05 "A firmware path on the frame’s internal storage is not a normal file."
             fi
             pf_fw_scan_dir "$_p" silead
             continue
         fi
         if [ ! -f "$_p" ]; then
-            pf_fw_show_error "A firmware path on the frame’s internal storage is not a normal file."
+            pf_fw_show_error E-32.05 "A firmware path on the frame’s internal storage is not a normal file."
         fi
         case $_rel in
             regulatory.db | regulatory.db.p7s) continue ;;
@@ -252,7 +253,7 @@ pf_fw_scan_dir() {
                 printf '%s\n' "$_rel" >> "$_list"
                 ;;
             *)
-                pf_fw_show_error "A firmware file on the frame’s internal storage is not one of the expected files." "$_rel"
+                pf_fw_show_error E-32.06 "A firmware file on the frame’s internal storage is not one of the expected files." "$_rel"
                 ;;
         esac
     done
@@ -263,26 +264,26 @@ pf_fw_check_dests() {
     _dst=
     _parent=
     if [ -L "$_dest" ] || { [ -e "$_dest" ] && [ ! -d "$_dest" ]; }; then
-        pf_fw_show_error "A firmware path on the frame’s internal storage is not a normal file."
+        pf_fw_show_error E-32.05 "A firmware path on the frame’s internal storage is not a normal file."
     fi
     while IFS= read -r _rel; do
         [ -n "$_rel" ] || continue
         _dst=$_dest/$_rel
         _parent=${_dst%/*}
         if [ -L "$_parent" ] || [ -L "$_dst" ]; then
-            pf_fw_show_error "A firmware path on the frame’s internal storage is not a normal file."
+            pf_fw_show_error E-32.05 "A firmware path on the frame’s internal storage is not a normal file."
         fi
         if [ -e "$_dst" ] && [ ! -f "$_dst" ]; then
-            pf_fw_show_error "A firmware path on the frame’s internal storage is not a normal file."
+            pf_fw_show_error E-32.05 "A firmware path on the frame’s internal storage is not a normal file."
         fi
     done < "$_list"
 }
 
 pf_fw_stage_begin() {
     _stage=$(mktemp -d "${TMPDIR:-/tmp}/pf-fw-stage.XXXXXX") || \
-        pf_fw_show_error "The firmware files could not be copied into place."
+        pf_fw_show_error E-32.07 "The firmware files could not be copied into place."
     chmod 0700 "$_stage" || \
-        pf_fw_show_error "The firmware files could not be copied into place."
+        pf_fw_show_error E-32.07 "The firmware files could not be copied into place."
 }
 
 pf_fw_copy_list() {
@@ -294,9 +295,9 @@ pf_fw_copy_list() {
         _dst=$_stage/$_rel
         _parent=${_dst%/*}
         if [ "$_parent" != "$_dst" ]; then
-            mkdir -p "$_parent" || pf_fw_show_error "The firmware files could not be copied into place."
+            mkdir -p "$_parent" || pf_fw_show_error E-32.07 "The firmware files could not be copied into place."
         fi
-        cp "$_src/$_rel" "$_dst" || pf_fw_show_error "The firmware files could not be copied into place."
+        cp "$_src/$_rel" "$_dst" || pf_fw_show_error E-32.07 "The firmware files could not be copied into place."
     done < "$_list"
 }
 
@@ -309,9 +310,9 @@ pf_fw_move_list() {
         _dst=$_dest/$_rel
         _parent=${_dst%/*}
         if [ "$_parent" != "$_dst" ]; then
-            mkdir -p "$_parent" || pf_fw_show_error "The firmware files could not be copied into place."
+            mkdir -p "$_parent" || pf_fw_show_error E-32.07 "The firmware files could not be copied into place."
         fi
-        mv "$_stage/$_rel" "$_dst" || pf_fw_show_error "The firmware files could not be copied into place."
+        mv "$_stage/$_rel" "$_dst" || pf_fw_show_error E-32.07 "The firmware files could not be copied into place."
     done < "$_list"
 }
 
@@ -324,11 +325,11 @@ pf_fw_check_hashes() {
     _msg=$("$_checker" "$_stage" 2>&1) || _rc=$?
     case "$_msg" in
         *"unknown firmware hash"*)
-            pf_fw_show_error "A firmware file on the frame’s internal storage does not match the expected copy." "$_msg"
+            pf_fw_show_error E-32.08 "A firmware file on the frame’s internal storage does not match the expected copy." "$_msg"
             ;;
     esac
     if [ "$_rc" -ne 0 ]; then
-        pf_fw_show_error "The firmware files could not be checked." "$_msg"
+        pf_fw_show_error E-32.09 "The firmware files could not be checked." "$_msg"
     fi
 }
 
@@ -368,10 +369,10 @@ pf_fw_touch_load() {
     _wait=
     _i=0
     if [ "${PF_FIRMWARE_LOAD_TEST:-}" = 1 ] && pf_fw_bad_path "$_ko"; then
-        pf_fw_show_error "The touch screen did not start."
+        pf_fw_show_error E-32.10 "The touch screen did not start."
     fi
     if [ -n "${PF_TOUCH_NODE:-}" ] && pf_fw_bad_path "$PF_TOUCH_NODE"; then
-        pf_fw_show_error "The touch screen did not start."
+        pf_fw_show_error E-32.10 "The touch screen did not start."
     fi
     if [ -f "$_ko" ] && [ ! -L "$_ko" ]; then
         if [ "${PF_FIRMWARE_LOAD_TEST:-}" = 1 ]; then
@@ -423,7 +424,7 @@ if [ "${PF_FIRMWARE_LOAD_TEST:-}" = 1 ]; then
         exit 1
     fi
     if pf_fw_bad_path "$_dest" || pf_fw_bad_path "$_mnt"; then
-        pf_fw_show_error "The frame’s internal storage could not be opened."
+        pf_fw_show_error E-32.02 "The frame’s internal storage could not be opened."
     fi
 else
     _list=/tmp/firmware-load.list
@@ -434,10 +435,10 @@ fi
 pf_fw_resolve_src
 
 if [ -L "$_src" ]; then
-    pf_fw_show_error "A firmware path on the frame’s internal storage is not a normal file."
+    pf_fw_show_error E-32.05 "A firmware path on the frame’s internal storage is not a normal file."
 fi
 if [ ! -d "$_src" ]; then
-    pf_fw_show_error "The firmware directory on the frame’s internal storage is missing."
+    pf_fw_show_error E-32.01 "The firmware directory on the frame’s internal storage is missing."
 fi
 
 pf_fw_scan_dir "$_src" ""
@@ -447,13 +448,13 @@ pf_fw_copy_list
 pf_fw_check_hashes
 
 if [ ! -d "$_dest" ]; then
-    mkdir -p "$_dest" || pf_fw_show_error "The firmware files could not be copied into place."
+    mkdir -p "$_dest" || pf_fw_show_error E-32.07 "The firmware files could not be copied into place."
 fi
 pf_fw_check_dests
 pf_fw_move_list
 
 if ! pf_fw_touch_load; then
-    pf_fw_show_error "The touch screen did not start."
+    pf_fw_show_error E-32.10 "The touch screen did not start."
 fi
 
 pf_fw_log "pf-firmware-load: ok"

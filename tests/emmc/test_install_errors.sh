@@ -10,8 +10,9 @@ installer_build
 trap installer_cleanup EXIT
 
 SENTENCE="The internal storage was partly changed. Your frame still starts from this card, and your original-software backup on this card is safe. Leave the card in and report the problem."
+UNCHANGED="The internal storage was not changed (eMMC unchanged). Your frame still starts from this card, and your original-software backup on this card is safe. Leave the card in and report the problem."
 
-expect_e20_unchanged() {
+expect_e20_common() {
     _name=$1
     set +e
     emmc_apply
@@ -29,20 +30,43 @@ expect_e20_unchanged() {
     if grep -q 'install target is not available in this build' "$PF_LOG" "$T/apply.err"; then
         emmc_fail "$_name stayed on the stub"
     fi
+    [ ! -f "$T/p1/firstboot/install.done" ] || emmc_fail "$_name wrote install.done"
+    if ! grep -q '^emmc_name=goodman$' "$PF_REPORT"; then
+        emmc_fail "$_name report emmc_name"
+    fi
+}
+
+expect_e20_unchanged() {
+    _name=$1
+    expect_e20_common "$_name"
+    if ! grep -F -q "eMMC unchanged" "$PF_SCREEN"; then
+        emmc_fail "$_name screen missing eMMC unchanged"
+    fi
+    if grep -F -q "$SENTENCE" "$PF_SCREEN"; then
+        emmc_fail "$_name used PARTLY before a write"
+    fi
+}
+
+expect_e20_partly() {
+    _name=$1
+    expect_e20_common "$_name"
     if ! grep -F -q "$SENTENCE" "$PF_SCREEN"; then
         emmc_fail "$_name screen"
     fi
-    [ ! -f "$T/p1/firstboot/install.done" ] || emmc_fail "$_name wrote install.done"
+    if grep -F -q "eMMC unchanged" "$PF_SCREEN"; then
+        emmc_fail "$_name used unchanged after a write marker"
+    fi
 }
 
 # Unknown layout: 55aa, no eGON, foreign disk id, and a progress marker.
+# A step-3 marker means a previous boot already started a user-area write.
 emmc_prepare
 dd if=/dev/zero of="$T/emmc.img" bs=1 seek=8196 count=8 conv=notrunc status=none
 printf '\021\021\021\021' | dd of="$T/emmc.img" bs=1 seek=440 conv=notrunc status=none
 printf 'started\n' > "$T/p1/firstboot/install.step3.started"
 EMMC_SHA=$(emmc_sha_now)
 export EMMC_SHA
-expect_e20_unchanged "unknown layout"
+expect_e20_partly "unknown layout"
 
 # Blank image, no marker, is not stock and not ours.
 emmc_prepare
@@ -76,18 +100,80 @@ expect_e20_unchanged "missing raw pair"
 emmc_prepare
 rm -f "$T/p3/boot0.bin.gz"
 expect_e20_unchanged "missing boot0.gz"
+if ! grep -q '^error=E-20.06$' "$PF_REPORT"; then
+    emmc_fail "boot0.gz report missing subcode"
+fi
 
 # Verify cap 0 fails after a good verify and does not write.
 emmc_prepare
 export PF_EMMC_VERIFY_CAP_S=0
 expect_e20_unchanged "verify cap"
+if ! grep -q 'FAIL why=verify cap' "$PF_LOG"; then
+    emmc_fail "verify cap log missing why"
+fi
+if ! grep -q '^why=verify cap$' "$PF_REPORT"; then
+    emmc_fail "verify cap report missing why"
+fi
+if ! grep -q '^error=E-20.04$' "$PF_REPORT"; then
+    emmc_fail "verify cap report missing subcode"
+fi
+if ! grep -q 'E-20.04' "$PF_SCREEN"; then
+    emmc_fail "verify cap screen missing subcode"
+fi
 unset PF_EMMC_VERIFY_CAP_S
+
+# Cheap preflight delay is not verify work. CAP_S=2 still passes.
+# Verify is stubbed so the cap sees only that window, not gzip of the fixture.
+emmc_prepare
+emmc_source
+pf_preflight_cheap() { sleep 3; return 0; }
+pf_install_full_verify() { return 0; }
+export PF_EMMC_VERIFY_CAP_S=2
+EMMC_SHA=$(emmc_sha_now)
+export EMMC_SHA
+set +e
+(
+    target_apply
+) >"$T/apply.out" 2>"$T/apply.err"
+_rc=$?
+set -e
+if grep -q 'FAIL why=verify cap' "$PF_LOG"; then
+    emmc_fail "cheap delay counted as verify cap"
+fi
+if [ "$_rc" -ne 0 ]; then
+    emmc_fail "cheap delay blocked apply rc $_rc"
+fi
+unset PF_EMMC_VERIFY_CAP_S
+
+# Unset cap scales with the documented raw rate. 15.6 GiB needs more than 600 s.
+emmc_prepare
+emmc_source
+unset PF_EMMC_VERIFY_CAP_S
+printf 'raw_bytes=15634268160\n' > "$T/p3/MANIFEST.txt"
+_cap=$(pf_emmc_verify_cap_s) || _cap=
+case $_cap in
+    ''|*[!0-9]*) emmc_fail "size cap not numeric [$_cap]" ;;
+esac
+if [ "$_cap" -lt 800 ] || [ "$_cap" -gt 1800 ]; then
+    emmc_fail "size cap $_cap not in 800..1800"
+fi
+
+# Sysfs device/name is the manufacturer string the report should print.
+emmc_prepare
+emmc_source
+_got=$(pf_emmc_manuf_read) || _got=
+if [ "$_got" != goodman ]; then
+    emmc_fail "manuf [$_got]"
+fi
 
 # Identity name does not match the live sysfs name.
 emmc_prepare
 sed -i 's/^emmc_name=.*/emmc_name=other/' "$T/p3/MANIFEST.txt"
 sha256sum "$T/p3/MANIFEST.txt" | awk '{ print $1 }' > "$T/p1/firstboot/backup.done"
 expect_e20_unchanged "identity"
+if ! grep -q '^error=E-20.07$' "$PF_REPORT"; then
+    emmc_fail "identity report missing subcode"
+fi
 
 # E-21: every write attempt fails. No later step.
 emmc_prepare
@@ -100,8 +186,8 @@ set -e
 if [ "$_rc" -eq 0 ]; then
     emmc_fail "ioerr returned 0"
 fi
-if ! grep -q 'E-21' "$PF_SCREEN" "$PF_LOG"; then
-    emmc_fail "ioerr missing E-21"
+if ! grep -q 'E-21.04' "$PF_SCREEN" "$PF_LOG"; then
+    emmc_fail "ioerr missing E-21.04"
 fi
 if ! grep -F -q "$SENTENCE" "$PF_SCREEN"; then
     emmc_fail "ioerr screen"
@@ -132,8 +218,8 @@ set -e
 if [ "$_rc" -eq 0 ]; then
     emmc_fail "readback returned 0"
 fi
-if ! grep -q 'E-22' "$PF_SCREEN" "$PF_LOG"; then
-    emmc_fail "readback missing E-22"
+if ! grep -q 'E-22.02' "$PF_SCREEN" "$PF_LOG"; then
+    emmc_fail "readback missing E-22.02"
 fi
 if ! grep -F -q "$SENTENCE" "$PF_SCREEN"; then
     emmc_fail "readback screen"
@@ -156,8 +242,8 @@ set -e
 if [ "$_rc" -eq 0 ]; then
     emmc_fail "boot0 proof returned 0"
 fi
-if ! grep -q 'E-23' "$PF_SCREEN" "$PF_LOG"; then
-    emmc_fail "boot0 proof missing E-23"
+if ! grep -q 'E-23.01' "$PF_SCREEN" "$PF_LOG"; then
+    emmc_fail "boot0 proof missing E-23.01"
 fi
 if ! grep -F -q "$SENTENCE" "$PF_SCREEN"; then
     emmc_fail "boot0 proof screen"

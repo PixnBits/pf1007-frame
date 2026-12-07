@@ -89,7 +89,7 @@ pf_exit_trap() {
     PF_TRAP_FN=${PF_FN:-unknown}
     export PF_TRAP_RC PF_TRAP_STEP PF_TRAP_FN
     pf_log "unexpected exit step=$PF_TRAP_STEP rc=$PF_TRAP_RC fn=$PF_TRAP_FN"
-    pf_die E-07 "SD write error or card full" \
+    pf_die E-07.02 "SD write error or card full" \
         "an installer step failed unexpectedly step=$PF_TRAP_STEP rc=$PF_TRAP_RC fn=$PF_TRAP_FN"
 }
 
@@ -102,7 +102,7 @@ PF_TARGET_NAME=${PF_EMMC_TARGET:-install}
 case "$PF_TARGET_NAME" in
     install|none) ;;
     *)
-        pf_die E-04 "card is not a fresh release card (layout differs)" \
+        pf_die E-04.01 "card is not a fresh release card (layout differs)" \
             "PF_EMMC_TARGET is not install or none"
         ;;
 esac
@@ -251,24 +251,24 @@ pf_run() {
     # Call in this shell. A command substitution is a subshell, and its EXIT
     # trap would report E-07 before this step can report E-16.
     if ! pf_disk_bytes "$PF_EMMC_DEV" emmc > "$PF_WORK/size.emmc"; then
-        pf_die E-16 "device size unavailable" \
+        pf_die E-16.01 "device size unavailable" \
             "could not read the eMMC size from sysfs or blockdev"
     fi
     IFS= read -r PF_EMMC_BYTES < "$PF_WORK/size.emmc" || PF_EMMC_BYTES=
     case "$PF_EMMC_BYTES" in
         ''|*[!0-9]*|0|0*)
-            pf_die E-16 "device size unavailable" \
+            pf_die E-16.01 "device size unavailable" \
                 "could not read the eMMC size from sysfs or blockdev"
             ;;
     esac
     if ! pf_disk_bytes "$PF_SD_DEV" sd > "$PF_WORK/size.sd"; then
-        pf_die E-16 "device size unavailable" \
+        pf_die E-16.01 "device size unavailable" \
             "could not read the SD size from sysfs or blockdev"
     fi
     IFS= read -r PF_SD_BYTES < "$PF_WORK/size.sd" || PF_SD_BYTES=
     case "$PF_SD_BYTES" in
         ''|*[!0-9]*|0|0*)
-            pf_die E-16 "device size unavailable" \
+            pf_die E-16.01 "device size unavailable" \
                 "could not read the SD size from sysfs or blockdev"
             ;;
     esac
@@ -287,7 +287,7 @@ pf_run() {
     elif [ -f "$_md/backup.done" ]; then
         pf_log "backup.done failed verification"
         if [ -f "$_md/verify.fail" ]; then
-            pf_die E-13 "marker verification failed twice" \
+            pf_die E-13.01 "marker verification failed twice" \
                 "the backup marker was tampered or the backup files do not match"
         fi
         printf '1\n' | pf_marker_write verify.fail
@@ -346,7 +346,7 @@ pf_run() {
     elif [ -f "$_md/firmware.done" ]; then
         pf_log "firmware.done failed verification"
         if [ -f "$_md/verify.fail.fw" ]; then
-            pf_die E-13 "marker verification failed twice" \
+            pf_die E-13.01 "marker verification failed twice" \
                 "the firmware marker was tampered"
         fi
         printf '1\n' | pf_marker_write verify.fail.fw
@@ -385,7 +385,7 @@ pf_run() {
 
 pf_run
 if ! pf_trace_claim_success; then
-    pf_die E-07 "SD write error or card full" \
+    pf_die E-07.01 "SD write error or card full" \
         "the boot log was not stored on the SD card"
 fi
 pf_wdt_disarm

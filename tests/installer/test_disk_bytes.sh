@@ -229,7 +229,7 @@ fi
 if [ "$_rc" -eq 0 ]; then
     fail "missing size succeeded"
 fi
-grep -q '^error=E-16$' "$PF_REPORT" || fail "expected E-16"
+grep -q '^error=E-16.01$' "$PF_REPORT" || fail "expected E-16.01"
 grep -q '^step=size$' "$PF_REPORT" || fail "size step"
 grep -q '^report_persist=sd-p4$' "$PF_REPORT" || fail "size persist"
 grep -q 'E-16' "$T/screen.txt" || fail "screen E-16"

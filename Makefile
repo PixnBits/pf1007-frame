@@ -281,6 +281,7 @@ test-body:
 	./tests/check_no_repo_stubs.sh
 	./tests/installer/test_resume.sh
 	./tests/installer/test_errors.sh
+	./tests/installer/test_err_subcodes.sh
 	./tests/installer/test_report_on_e01.sh
 	./tests/installer/test_layout.sh
 	./tests/installer/test_no_wifi.sh

@@ -78,7 +78,7 @@ pf_sd_sectors() {
     _sb=${PF_SD_BYTES-}
     if ! pf_canon_positive "$_sb"; then
         pf_log "size: sd sectors unavailable"
-        pf_die E-16 "device size unavailable" \
+        pf_die E-16.01 "device size unavailable" \
             "could not derive the SD size in sectors"
     fi
     _srem=$(awk -v b="$_sb" 'BEGIN { printf "%.0f\n", (b + 0) % 512 }')
@@ -86,7 +86,7 @@ pf_sd_sectors() {
     _sback=$(awk -v s="$_ssec" 'BEGIN { printf "%.0f\n", (s + 0) * 512 }')
     if [ "$_srem" != 0 ] || [ "$_sback" != "$_sb" ] || ! pf_canon_positive "$_ssec"; then
         pf_log "size: sd sectors inconsistent"
-        pf_die E-16 "device size unavailable" \
+        pf_die E-16.01 "device size unavailable" \
             "could not derive the SD size in sectors"
     fi
     _sname=${PF_SD_NAME-}
@@ -104,7 +104,7 @@ pf_sd_sectors() {
             IFS= read -r _ssys < "$_ssf" || _ssys=
             if pf_canon_positive "$_ssys" && [ "$_ssys" != "$_ssec" ]; then
                 pf_log "size: sd sectors inconsistent"
-                pf_die E-16 "device size unavailable" \
+                pf_die E-16.01 "device size unavailable" \
                     "could not derive the SD size in sectors"
             fi
         fi
@@ -125,7 +125,7 @@ pf_write_p3_mbr() {
     _img=$PF_SD_DEV
     _psz=$1
     if ! pf_layout_sector_ok "$_psz"; then
-        pf_die E-04 "card is not a fresh release card (layout differs)" \
+        pf_die E-04.01 "card is not a fresh release card (layout differs)" \
             "the backup partition does not fit on the card"
     fi
     # mutation-anchor: p3-write-crumb
@@ -137,7 +137,7 @@ pf_write_p3_mbr() {
     pf_le32_bytes "$_psz" >> "$PF_WORK/p3ent"
     _nent=$(wc -c < "$PF_WORK/p3ent" | awk '{ print $1 }')
     if [ "$_nent" != 16 ]; then
-        pf_die E-04 "card is not a fresh release card (layout differs)" \
+        pf_die E-04.01 "card is not a fresh release card (layout differs)" \
             "the backup partition entry is not the release layout"
     fi
     dd if="$PF_WORK/p3ent" of="$_img" bs=1 seek=478 conv=notrunc 2>/dev/null
@@ -261,7 +261,7 @@ pf_p3_assert_geometry() {
     }') || _plan=bad
     case "$_plan" in
         small)
-            pf_die E-03 "SD card too small" \
+            pf_die E-03.01 "SD card too small" \
                 "the card has no room for the backup partition" \
                 "need more than 1121 MiB"
             ;;
@@ -269,13 +269,13 @@ pf_p3_assert_geometry() {
             _psz=${_plan#ok }
             ;;
         *)
-            pf_die E-04 "card is not a fresh release card (layout differs)" \
+            pf_die E-04.01 "card is not a fresh release card (layout differs)" \
                 "the backup partition does not fit on the card"
             ;;
     esac
     # mutation-anchor: p3-geometry
     if ! pf_p3_ranges_clear "$_psz"; then
-        pf_die E-04 "card is not a fresh release card (layout differs)" \
+        pf_die E-04.01 "card is not a fresh release card (layout differs)" \
             "the backup partition overlaps another partition"
     fi
     # mutation-anchor: p3-geometry-end
@@ -286,7 +286,7 @@ pf_p3_prepare() {
     pf_p3_assert_geometry
     IFS= read -r _psz < "$PF_WORK/p3.size" || _psz=
     if ! pf_layout_sector_ok "$_psz"; then
-        pf_die E-04 "card is not a fresh release card (layout differs)" \
+        pf_die E-04.01 "card is not a fresh release card (layout differs)" \
             "the backup partition does not fit on the card"
     fi
 }
@@ -521,7 +521,7 @@ pf_ensure_p3_node() {
 # mutation-anchor: p3-node-e17-end
 
 pf_die_e17() {
-    pf_die E-17 "backup partition node missing" \
+    pf_die E-17.01 "backup partition node missing" \
         "the kernel did not create the backup partition device"
 }
 
@@ -564,7 +564,7 @@ pf_backup_label_ok() {
 
 pf_die_e18() {
     # mutation-anchor: mkfs-e18
-    pf_die E-18 "backup partition format failed" \
+    pf_die E-18.01 "backup partition format failed" \
         "the backup partition could not be formatted"
     # mutation-anchor: mkfs-e18-end
 }
@@ -642,7 +642,7 @@ pf_mount_p3() {
     fi
     # mutation-anchor: p3-mount-ext2
     if ! mount -t ext2 -o rw "${PF_SD_DEV}p3" "$_mp"; then
-        pf_die E-07 "SD write error or card full" \
+        pf_die E-07.03 "SD write error or card full" \
             "the backup partition could not be mounted"
     fi
     # mutation-anchor: p3-mount-ext2-end
@@ -670,7 +670,7 @@ pf_layout_env_path() {
 
 pf_layout_note() {
     pf_log "layout config: $1"
-    pf_die E-15 "installer layout config error" "$1"
+    pf_die E-15.01 "installer layout config error" "$1"
 }
 
 # Decimal sector count used by the MBR writer. Reject 0, leading zeros
@@ -756,15 +756,15 @@ pf_layout() {
     _st=0
     pf_layout_ok_release || _st=$?
     if [ "$_st" = 1 ]; then
-        pf_die E-04 "card is not a fresh release card (layout differs)" \
+        pf_die E-04.01 "card is not a fresh release card (layout differs)" \
             "the partition table label-id is not the release value"
     fi
     if [ "$_st" = 2 ]; then
-        pf_die E-04 "card is not a fresh release card (layout differs)" \
+        pf_die E-04.01 "card is not a fresh release card (layout differs)" \
             "p1/firstboot/ is missing"
     fi
     if [ "$_st" = 3 ]; then
-        pf_die E-04 "card is not a fresh release card (layout differs)" \
+        pf_die E-04.01 "card is not a fresh release card (layout differs)" \
             "an unexpected extra partition is present"
     fi
     _p3=$(pf_part_bytes "$PF_SD_DEV" 2)
@@ -776,7 +776,7 @@ pf_layout() {
             pf_p3_prepare
             _before=$(pf_mbr_fixed_fields) || true
             if [ -z "$_before" ]; then
-                pf_die E-04 "card is not a fresh release card (layout differs)" \
+                pf_die E-04.01 "card is not a fresh release card (layout differs)" \
                     "could not read the partition table"
             fi
             pf_write_p3_mbr "$_psz"
@@ -786,11 +786,11 @@ pf_layout() {
             fi
             _after=$(pf_mbr_fixed_fields) || true
             if [ -z "$_after" ] || [ "$_before" != "$_after" ]; then
-                pf_die E-04 "card is not a fresh release card (layout differs)" \
+                pf_die E-04.01 "card is not a fresh release card (layout differs)" \
                     "writing p3 changed p1, p2, or p4"
             fi
             if ! pf_p3_entry_exact "$_psz"; then
-                pf_die E-04 "card is not a fresh release card (layout differs)" \
+                pf_die E-04.01 "card is not a fresh release card (layout differs)" \
                     "the backup partition entry is not the release layout"
             fi
             pf_log "mbr-guard ok"
@@ -806,7 +806,7 @@ pf_layout() {
             # Exact entry before mkfs, node creation, or mount.
             pf_p3_prepare
             if ! pf_p3_entry_exact "$_psz"; then
-                pf_die E-04 "card is not a fresh release card (layout differs)" \
+                pf_die E-04.01 "card is not a fresh release card (layout differs)" \
                     "the backup partition entry is not the release layout"
             fi
             # mutation-anchor: p3-resume-no-mkfs

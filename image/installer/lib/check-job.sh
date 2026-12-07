@@ -34,7 +34,8 @@ pf_die() {
     printf '%s\n' "$*" >> "$PF_WORK/chk.reason"
     _jd=${1:-E-22}
     case $_jd in
-        E-21|E-22) ;;
+        E-21|E-21.*) _jd=E-21 ;;
+        E-22|E-22.*) _jd=E-22 ;;
         *) _jd=E-22 ;;
     esac
     PF_VERIFY_CODE=$_jd

@@ -244,7 +244,7 @@ pf_ui() {
 # Unknown names are ignored so a log-only step cannot fail the install.
 pf_show_progress() {
     case "$1" in
-        ready|pass1|pass2|verify|extract)
+        ready|pass1|pass2|verify|extract|install)
             pf_ui --progress "$1" || true
             ;;
     esac
@@ -279,6 +279,9 @@ pf_die() {
     PF_ERR_WHY=$3
     PF_ERR_NEED=${4:-}
     pf_log "FAIL $PF_ERR_CODE $PF_ERR_WHAT"
+    if [ -n "${PF_ERR_WHY:-}" ]; then
+        pf_log "FAIL why=$PF_ERR_WHY"
+    fi
     if command -v pf_trace_persist >/dev/null 2>&1; then
         pf_trace_persist || true
     fi

@@ -6,6 +6,14 @@
 #define PF_INSTALL_URL \
     "https://github.com/PixnBits/pf1007-frame/issues/new?template=install-failure.yml"
 
+/* True when code is E-NN or E-NN.MM. Anything else is not a subcode and
+ * must not go in the QR payload. */
+int pf_err_code_ok(const char *code);
+/* Copy E-NN from E-NN.MM into dst. Invalid or empty becomes E-00. */
+void pf_err_family(char *dst, size_t n, const char *code);
+/* PF_INSTALL_URL, plus &title=CODE when code is a valid subcode/family. */
+void pf_err_qr_url(char *dst, size_t n, const char *code);
+
 void pf_installer_error_text(char *buf, size_t cap, const char *code,
     const char *what, const char *why, const char *need);
 void pf_installer_consent1_text(char *buf, size_t cap, const char *sha_short,
@@ -45,6 +53,7 @@ void pf_installer_draw_confirm(int locked);
 void pf_installer_draw_notnow(void);
 void pf_installer_draw_unavailable(void);
 void pf_installer_draw_done(void);
+void pf_installer_draw_install(void);
 /* Yes stays locked for this long after the confirm screen is shown. */
 #define PF_CONFIRM_LOCK_MS 1000
 /* Host screenshot tests read the consent loop. The frame loop does not. */

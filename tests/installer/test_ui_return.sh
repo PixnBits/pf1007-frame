@@ -33,4 +33,5 @@ run_one --run-notnow
 run_one --run-unavailable
 run_one --run-done
 run_one --run-progress verify
+run_one --run-progress install
 echo "test_ui_return: ok"

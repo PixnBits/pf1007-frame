@@ -83,5 +83,8 @@ extern const char pf_copy_done_title[];
 extern const char pf_copy_done_body[];
 extern const char pf_copy_done_next[];
 extern const char pf_copy_done_keep[];
+extern const char pf_copy_install_title[];
+extern const char pf_copy_install_body[];
+extern const char pf_copy_install_keep[];
 
 #endif

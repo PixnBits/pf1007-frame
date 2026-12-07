@@ -535,10 +535,13 @@ stops. Markers record progress only.
    the recovery card: reinstall only after the same 3 second hold, or
    remove the card to start from the eMMC. No automatic action.
 
-Error screen for E-20..E-24: the internal storage was
-partly changed; the frame still starts from this card; the backup on the
-card is safe; leave the card in and report. Same report and sanitizer as
-the installer. Codes:
+Error screen for E-20 before any user-area write: eMMC unchanged; the
+frame still starts from this card; the backup on the card is safe; leave
+the card in and report. After a write has started, E-20..E-24 use: the
+internal storage was partly changed; the frame still starts from this
+card; the backup on the card is safe; leave the card in and report. Same
+report and sanitizer as the installer. The report `why=` field names the
+preflight sub-check. Codes:
 
 | code | when |
 |---|---|
