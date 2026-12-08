@@ -185,8 +185,8 @@ EOF
 set +e
 timeout 30 sh "$T/run_layout.sh" >"$T/out" 2>"$T/err"
 set -e
-grep -q '^error=E-17$' "$PF_REPORT" || fail "layout helper fail was not E-17"
-if grep -q '^error=E-07$' "$PF_REPORT"; then
+grep -q '^error=E-17.01$' "$PF_REPORT" || fail "layout helper fail was not E-17.01"
+if grep -q '^error=E-07' "$PF_REPORT"; then
     fail "E-17 remapped to E-07"
 fi
 if [ -s "$T/mkfs.log" ]; then

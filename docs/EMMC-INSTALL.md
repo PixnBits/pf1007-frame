@@ -140,10 +140,16 @@ write. The screen says to remove the card to start from internal storage.
 E-24 means a previous boot stopped inside a step. The installer resumes
 from the markers. It does not start over past a finished step.
 
-The error sentence for E-20 through E-23 is: the internal storage was
-partly changed; the frame still starts from this card; the backup on the
-card is safe; leave the card in and report. The same report sanitizer
-applies.
+A failure before any user-area write (preflight, clock, verify cap,
+boot0 mode, boot0.gz, identity, layout) says eMMC unchanged and does not
+use the partly-changed sentence. After a user-area write has started,
+E-20 through E-23 use: the internal storage was partly changed; the
+frame still starts from this card; the backup on the card is safe; leave
+the card in and report. The same report sanitizer applies. The report
+records which preflight sub-check failed as `why=`. The badge, the QR
+code, and `error=` in the report use a stable subcode (`E-20.04` for
+verify cap, `E-20.07` for identity). The full table is in
+[FIRST-BOOT.md](FIRST-BOOT.md).
 
 ## What stays open
 

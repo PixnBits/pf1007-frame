@@ -25,12 +25,19 @@ static void append(char *buf, size_t cap, const char *s)
 void pf_installer_error_text(char *buf, size_t cap, const char *code,
     const char *what, const char *why, const char *need)
 {
+    char url[160];
+    const char *shown = "E-00";
     if (buf == NULL || cap == 0) {
         return;
     }
+    if (pf_err_code_ok(code)) {
+        shown = code;
+    }
+    /* QR title= only when the original code is E-NN or E-NN.MM. */
+    pf_err_qr_url(url, sizeof url, code);
     buf[0] = 0;
     append(buf, cap, "SCREEN error\nCODE ");
-    append(buf, cap, code ? code : "E-00");
+    append(buf, cap, shown);
     append(buf, cap, "\nWHAT ");
     append(buf, cap, what ? what : "");
     append(buf, cap, "\nWHY ");
@@ -47,7 +54,9 @@ void pf_installer_error_text(char *buf, size_t cap, const char *code,
         "3. On a computer, open the drive PFREPORT on the card and copy pf1007-report.txt.\n"
         "The p3 backup is a full eMMC dump. It stays on the SD card and must never be uploaded. Attach only pf1007-report.txt.\n"
         "4. Report the problem at github.com/PixnBits/pf1007-frame/issues/new?template=install-failure.yml and attach that file.\n"
-        "URL " PF_INSTALL_URL "\n");
+        "URL ");
+    append(buf, cap, url);
+    append(buf, cap, "\n");
 }
 
 static int all_digits(const char *s)
@@ -283,6 +292,7 @@ static lv_timer_t *g_unlock_timer;
 static uint32_t g_qr_px[QR_PX * QR_PX];
 static lv_image_dsc_t g_qr_dsc;
 static int g_qr_ready;
+static char g_qr_code[16];
 static int g_scr;
 static int g_check_on;
 static char g_check_path[384];
@@ -474,7 +484,9 @@ static void header(lv_obj_t *scr, const char *title, const char *step)
 
 static void chip(lv_obj_t *scr, const char *code)
 {
-    lv_obj_t *b = box(scr, 1080, 24, 104, 64);
+    /* E-NN.MM is 7 glyphs in pf_font_action (34 px). 168 px keeps a 96 px
+     * right margin on 1280. */
+    lv_obj_t *b = box(scr, 1016, 24, 168, 64);
     lv_obj_t *l;
     lv_obj_set_style_bg_opa(b, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(b, 2, 0);
@@ -689,14 +701,15 @@ static void arm_confirm_timer(void)
     lv_timer_set_auto_delete(g_unlock_timer, true);
 }
 
-static void qr_build(void)
+static void qr_build(const char *code)
 {
     PfQr qr;
     int x, y, i, j;
     uint32_t dark, white;
+    char url[160];
 
-    if (pf_qr_encode(&qr, (const unsigned char *)PF_INSTALL_URL,
-            strlen(PF_INSTALL_URL)) != 0) {
+    pf_err_qr_url(url, sizeof url, code);
+    if (pf_qr_encode(&qr, (const unsigned char *)url, strlen(url)) != 0) {
         return;
     }
     dark = lv_color_to_u32(lv_color_hex(0x12181E));
@@ -728,14 +741,18 @@ static void qr_build(void)
     g_qr_dsc.header.stride = QR_PX * (uint32_t)sizeof(uint32_t);
     g_qr_dsc.data_size = (uint32_t)sizeof g_qr_px;
     g_qr_dsc.data = (const uint8_t *)g_qr_px;
+    snprintf(g_qr_code, sizeof g_qr_code, "%s",
+        pf_err_code_ok(code) ? code : "");
     g_qr_ready = 1;
 }
 
-static void qr_at(lv_obj_t *scr, int x, int y)
+static void qr_at(lv_obj_t *scr, int x, int y, const char *code)
 {
     lv_obj_t *img;
-    if (!g_qr_ready) {
-        qr_build();
+    const char *use = pf_err_code_ok(code) ? code : "";
+    if (!g_qr_ready || strcmp(g_qr_code, use) != 0) {
+        g_qr_ready = 0;
+        qr_build(code);
     }
     if (!g_qr_ready) {
         return;
@@ -780,7 +797,8 @@ static void fmt_what(char *dst, size_t n, const char *code)
     const char *fix = NULL;
     const char *what = pf_copy_error_what(code, &fix);
     /* E-32 is after the install. Do not say nothing on the frame was changed. */
-    if (code != NULL && strcmp(code, "E-32") == 0) {
+    if (code != NULL && strncmp(code, "E-32", 4) == 0
+            && (code[4] == 0 || code[4] == '.')) {
         if (fix && fix[0]) {
             snprintf(dst, n, "%s %s", what, fix);
         } else {
@@ -895,14 +913,15 @@ void pf_installer_draw_error(const char *code, const char *what, const char *why
     (void)why;
     (void)need;
     scr = scr_new();
-    shown = (code && code[0]) ? code : "E-00";
+    shown = pf_err_code_ok(code) ? code : "E-00";
     header(scr, pf_copy_error_title, NULL);
     chip(scr, shown);
     col = box(scr, 96, 220, 770, 1);
-    if (what != NULL && strstr(what, "partly changed") != NULL) {
+    if (what != NULL && (strstr(what, "partly changed") != NULL
+            || strstr(what, "eMMC unchanged") != NULL)) {
         snprintf(body, sizeof body, "%s", what);
     } else {
-        fmt_what(body, sizeof body, code);
+        fmt_what(body, sizeof body, shown);
     }
     y = 0;
     {
@@ -922,7 +941,7 @@ void pf_installer_draw_error(const char *code, const char *what, const char *why
         y += laid_height(step) + gap;
     }
     lv_obj_set_height(col, y);
-    qr_at(scr, 914, 249);
+    qr_at(scr, 914, 249, code);
     {
         lv_obj_t *cap = para(scr, pf_copy_qr_caption, &pf_font_meta,
             C(PF_C_TEXT_2), 914, 535, 270, 0);
@@ -1921,8 +1940,22 @@ int pf_installer_run_error(const char *code, const char *what, const char *why,
     }
 }
 
+void pf_installer_draw_install(void)
+{
+    info_screen(pf_copy_install_title, NULL, 0, pf_copy_install_body,
+        pf_copy_install_keep, NULL);
+    pf_ui_screen("progress", "step=install");
+}
+
 int pf_installer_run_progress(const char *step)
 {
+    if (step != NULL && strcmp(step, "install") == 0) {
+        if (setup_disp() != 0) {
+            return 1;
+        }
+        pf_installer_draw_install();
+        return 0;
+    }
     if (pf_copy_step_index(step) < 0) {
         return 2;
     }

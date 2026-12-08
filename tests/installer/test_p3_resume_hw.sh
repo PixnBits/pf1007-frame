@@ -199,7 +199,7 @@ set -e
 if [ "$_rc" -eq 0 ]; then
     fail "bad p3 entry was accepted"
 fi
-grep -q '^error=E-04$' "$PF_REPORT" || fail "bad entry was not E-04"
+grep -q '^error=E-04.01$' "$PF_REPORT" || fail "bad entry was not E-04.01"
 if [ -s "$T/mke2fs.args" ] || [ -s "$T/mount.args" ] || [ -s "$T/addp3.args" ]; then
     fail "bad entry reached mkfs, mount, or the helper"
 fi

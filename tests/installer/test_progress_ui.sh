@@ -41,6 +41,7 @@ expect_rc 2 "$ui_real" --progress no-such
 expect_rc 2 "$ui_real" --progress
 expect_rc 2 "$ui_real" --progress space
 expect_rc 0 "$ui_real" --progress ready
+expect_rc 0 "$ui_real" --progress install
 expect_rc 0 "$ui_real" --done
 _dump=$(mktemp)
 pf_tmp_register "$_dump"

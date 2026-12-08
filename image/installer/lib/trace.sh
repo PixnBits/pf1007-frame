@@ -42,14 +42,43 @@ pf_trace_stamp() {
     printf '%s up=%s step=%s result=%s\n' "$_tts" "$_tu" "$1" "$2"
 }
 
+# One mirror write. A stuck close (gadget tty drain) must not hold pf_trace.
+# mutation-anchor: trace-mirror-bound
 pf_trace_mirror_one() {
     _nb=$1
     _path=$2
-    if [ -z "$_path" ] || [ -z "$_nb" ] || [ ! -x "$_nb" ]; then
+    if [ -z "$_path" ]; then
         return 0
     fi
-    printf '%s\n' "$_tm" | "$_nb" --nbwrite "$_path" >/dev/null 2>&1 || true
+    if command -v pf_is_test >/dev/null 2>&1 && pf_is_test \
+        && [ -n "${PF_TRACE_MIRROR_HOOK:-}" ] && [ -x "$PF_TRACE_MIRROR_HOOK" ]; then
+        (
+            printf '%s\n' "$_tm" | "$PF_TRACE_MIRROR_HOOK" "$_path" >/dev/null 2>&1 || true
+        ) &
+    else
+        if [ -z "$_nb" ] || [ ! -x "$_nb" ]; then
+            return 0
+        fi
+        (
+            printf '%s\n' "$_tm" | "$_nb" --nbwrite "$_path" >/dev/null 2>&1 || true
+        ) &
+    fi
+    _mpid=$!
+    _wi=0
+    while [ "$_wi" -lt 5 ]; do
+        if ! kill -0 "$_mpid" 2>/dev/null; then
+            wait "$_mpid" 2>/dev/null || true
+            return 0
+        fi
+        sleep 0.05 2>/dev/null || sleep 1
+        _wi=$((_wi + 1))
+    done
+    # Child is our descendant. Do not wait: process-exit close of ttyGS0
+    # still drains for GS_CLOSE_TIMEOUT.
+    kill "$_mpid" 2>/dev/null || true
+    return 0
 }
+# mutation-anchor: trace-mirror-bound-end
 
 pf_trace_mirror() {
     _tm=$1
@@ -62,12 +91,10 @@ pf_trace_mirror() {
         return 0
     fi
     _nb=/usr/bin/pf1007-installer
-    if [ ! -x "$_nb" ]; then
-        return 0
-    fi
-    # Nonblocking. A missing gadget or a full buffer is a drop, not a wait.
-    printf '%s\n' "$_tm" | "$_nb" --nbwrite /dev/kmsg >/dev/null 2>&1 || true
-    printf '%s\n' "$_tm" | "$_nb" --nbwrite /dev/ttyGS0 >/dev/null 2>&1 || true
+    # Same bound as the test hook. DTR skip in --nbwrite makes a closed
+    # gadget fast; the wait still kills a stuck close of kmsg or ttyGS0.
+    pf_trace_mirror_one "$_nb" /dev/kmsg
+    pf_trace_mirror_one "$_nb" /dev/ttyGS0
 }
 
 pf_trace() {

@@ -80,6 +80,6 @@ pf_touch_or_reboot() {
         reboot -f
         exit 75
     fi
-    pf_die E-31 "touch did not start after load and reboot" \
+    pf_die E-31.01 "touch did not start after load and reboot" \
         "the touch controller did not appear after firmware was installed"
 }

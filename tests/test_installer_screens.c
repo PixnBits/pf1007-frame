@@ -44,6 +44,7 @@ static const char *const k_titles[] = {
     "PF1007 is installed",
     "Checking your backup",
     "Backup checked",
+    "Installing\u2026",
 };
 
 static const char *const k_tokens[] = {
@@ -463,12 +464,39 @@ static void check_install_focus(const char *id)
         bad ? "install action is focused/checked" : "");
 }
 
+struct chip_want {
+    const char *code;
+    int found;
+};
+
+static void note_chip2(const char *text, void *ud)
+{
+    struct chip_want *c = ud;
+    if (text && c->code && strcmp(text, c->code) == 0) {
+        c->found = 1;
+    }
+}
+
+static void check_chip(const char *id)
+{
+    const char *p = strstr(id, "error-E-");
+    struct chip_want c;
+    if (!p) {
+        return;
+    }
+    c.code = p + 6; /* "E-..." */
+    c.found = 0;
+    walk_labels(lv_screen_active(), note_chip2, &c);
+    record(id, "chip", c.found, c.code);
+}
+
 static void assert_all(const char *id, int w, int h)
 {
     check_one_screen(id);
     check_no_tags(id);
     check_bounds(id, w, h);
     check_install_focus(id);
+    check_chip(id);
 }
 
 static void draw_ready(void) { pf_installer_draw_progress("ready"); }
@@ -476,6 +504,7 @@ static void draw_pass1(void) { pf_installer_draw_progress("pass1"); }
 static void draw_pass2(void) { pf_installer_draw_progress("pass2"); }
 static void draw_verify(void) { pf_installer_draw_progress("verify"); }
 static void draw_extract(void) { pf_installer_draw_progress("extract"); }
+static void draw_installing(void) { pf_installer_draw_install(); }
 static void draw_chk_start(void) { pf_installer_draw_checking("1", 0, "est:12"); }
 static void draw_chk_step1(void) { pf_installer_draw_checking("1", 46, "left:6"); }
 static void draw_chk_mid(void) { pf_installer_draw_checking("2", 46, "left:6"); }
@@ -494,6 +523,13 @@ static void draw_e22(void)
 static void draw_e05(void)
 {
     pf_installer_draw_error("E-05", "eMMC read error", "a read failed", NULL);
+}
+
+static void draw_e20_07(void)
+{
+    pf_installer_draw_error("E-20.07",
+        "The internal storage was not changed (eMMC unchanged).",
+        "identity", NULL);
 }
 
 static void draw_e03(void)
@@ -2258,6 +2294,8 @@ int main(int argc, char **argv)
         { "23-checking-done", draw_chk_done },
         { "24-error-E-21", draw_e21 },
         { "25-error-E-22", draw_e22 },
+        { "26-progress-install", draw_installing },
+        { "27-error-E-20.07", draw_e20_07 },
     };
 
     g_keep_dir = getenv("PF_INSTALLER_KEEP_SHOTS") != NULL;

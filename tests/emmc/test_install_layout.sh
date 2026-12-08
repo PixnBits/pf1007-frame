@@ -10,12 +10,25 @@ installer_build
 trap installer_cleanup EXIT
 
 emmc_prepare
+export PF_UI_REAL="$ROOT/out/bin/pf1007-installer"
+export PF_UI_LOG="$T/ui.log"
+: > "$PF_UI_LOG"
+cat > "$T/uiwrap" << 'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "${PF_UI_LOG:?}"
+exec "$PF_UI_REAL" "$@"
+EOF
+chmod 0755 "$T/uiwrap"
+export PF_UI="$T/uiwrap"
 set +e
 emmc_apply
 _rc=$?
 set -e
 if [ "$_rc" -ne 0 ]; then
     emmc_fail "uboot apply rc $_rc"
+fi
+if ! grep -q -- '--progress install' "$PF_UI_LOG"; then
+    emmc_fail "apply did not paint Installing"
 fi
 _pre=$(grep -c 'emmc preflight ok' "$PF_LOG" || true)
 if [ "$_pre" -ne 2 ]; then

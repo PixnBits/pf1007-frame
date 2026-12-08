@@ -1780,6 +1780,66 @@ printf "ARMING_DANGEROUS=1\\n"' \
         fi
         run_one boot-proof-host-default "$work" test_emmc_boot_proof.sh
     fi
+    if pf_mut_wanted emmc-fail-sentence; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-fail-sentence$/,/# mutation-anchor: emmc-fail-sentence-end$/c\
+pf_emmc_fail() {\
+    pf_die "$1" "$PF_EMMC_PARTLY" "${2:-install}"\
+}' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one emmc-fail-sentence "$work" emmc/test_install_errors.sh
+    fi
+    if pf_mut_wanted emmc-verify-cap-check; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-verify-cap-check$/,/# mutation-anchor: emmc-verify-cap-check-end$/c\
+    :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one emmc-verify-cap-check "$work" emmc/test_install_errors.sh
+    fi
+    if pf_mut_wanted emmc-progress-ui; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-progress-ui$/,/# mutation-anchor: emmc-progress-ui-end$/c\
+    :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one emmc-progress-ui "$work" emmc/test_install_layout.sh
+    fi
+    if pf_mut_wanted emmc-manuf; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-manuf$/,/# mutation-anchor: emmc-manuf-end$/c\
+pf_emmc_manuf_read() { return 1; }' \
+            "$work/image/installer/lib/identify.sh"
+        run_one emmc-manuf "$work" emmc/test_install_errors.sh
+    fi
+    if pf_mut_wanted err-subcode-bare; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i 's/pf_emmc_fail E-20.04 "verify cap"/pf_emmc_fail E-20 "verify cap"/g' \
+            "$work/image/installer/lib/emmc-write.sh"
+        run_one err-subcode-bare "$work" test_err_subcodes.sh
+    fi
+    if pf_mut_wanted err-qr-title; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: err-qr-title$/,/# mutation-anchor: err-qr-title-end$/c\
+    if (dst == NULL || n == 0) {\
+        return;\
+    }\
+    snprintf(dst, n, "%s", PF_INSTALL_URL);' \
+            "$work/src/installer/screens_copy.c"
+        run_one err-qr-title "$work" test_err_subcodes.sh
+    fi
+    if pf_mut_wanted err-report-subcode; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: err-report-subcode$/,/# mutation-anchor: err-report-subcode-end$/c\
+        printf '\''error=%s\\n'\'' "${_code%%.*}"' \
+            "$work/image/installer/lib/report.sh"
+        run_one err-report-subcode "$work" emmc/test_install_errors.sh
+    fi
 }
 
 run_fw_load_mutants() {
@@ -2151,6 +2211,28 @@ sed -i '/# mutation-anchor: report-first$/,/# mutation-anchor: report-first-end$
     :' \
     "$work/image/installer/lib/identify.sh"
 run_one report-first "$work" test_report_persist.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: report-why$/,/# mutation-anchor: report-why-end$/c\
+        :' \
+    "$work/image/installer/lib/report.sh"
+run_one report-why "$work" emmc/test_install_errors.sh
+
+work=$(copy_tree)
+sed -i '/# mutation-anchor: trace-mirror-bound$/,/# mutation-anchor: trace-mirror-bound-end$/c\
+pf_trace_mirror_one() {\
+    _nb=$1\
+    _path=$2\
+    [ -n "$_path" ] || return 0\
+    if [ -x "${PF_TRACE_MIRROR_HOOK:-}" ]; then\
+        printf '\''%s\\n'\'' "$_tm" | "$PF_TRACE_MIRROR_HOOK" "$_path" >/dev/null 2>\&1 || true\
+        return 0\
+    fi\
+    [ -x "$_nb" ] || return 0\
+    printf '\''%s\\n'\'' "$_tm" | "$_nb" --nbwrite "$_path" >/dev/null 2>\&1 || true\
+}' \
+    "$work/image/installer/lib/trace.sh"
+run_one trace-mirror-bound "$work" test_trace.sh
 
 work=$(copy_tree)
 # Blank sizes and a blank dmesg section.
@@ -3329,7 +3411,7 @@ n=$(printf '%s\n' \
     emmc-target-allowlist dd-ro-numeric extract-from-backup \
     wdt-feed-held required-mount dmesg-select \
     diag-byte-norm diag-quote-mask \
-    sysfs-canon report-first report-fields diag-scan-budget \
+    sysfs-canon report-first report-why trace-mirror-bound report-fields diag-scan-budget \
     diag-addr-mask layout-config disk-bytes block-bytes-meta \
     layout-env-cpio pack-layout-env pid1-reboot-trap \
     dev-reboot-rewrite mount-timing resolve-elapsed \
@@ -3429,6 +3511,8 @@ n=$(printf '%s\n' \
     emmc-mode-packed-case-loose sd-fw-env-cfg-prod \
     installer-root-prod \
     boot-proof-host-default \
+    emmc-fail-sentence emmc-verify-cap-check emmc-progress-ui emmc-manuf \
+    err-subcode-bare err-qr-title err-report-subcode \
     fw-load-mount-flags fw-load-mount-p2 fw-load-disk-name \
     fw-load-umount fw-load-error-return fw-load-init-or-true \
     fw-load-seam-unset fw-load-tmpdir-unset init-keep-pf-proc \

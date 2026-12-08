@@ -44,7 +44,7 @@ esac
 _got=$(p3_size)
 _want=$(($(want_secs) - PF_P3_START))
 [ "$_got" = "$_want" ] || fail "unset: p3 size $_got want $_want"
-if grep -q '^error=E-07$' "$PF_REPORT" 2>/dev/null; then
+if grep -q '^error=E-07' "$PF_REPORT" 2>/dev/null; then
     fail "unset remapped to E-07"
 fi
 grep -F -q 'mbr-guard start' "$PF_TRACE_SPOOL" || fail "mbr-guard start"
@@ -118,8 +118,8 @@ sh "$T/run_layout.sh" >"$T/out" 2>"$T/err"
 _rc=$?
 set -e
 [ "$_rc" -ne 0 ] || fail "missing bytes succeeded"
-grep -q '^error=E-16$' "$PF_REPORT" || fail "expected E-16"
-if grep -q '^error=E-07$' "$PF_REPORT"; then
+grep -q '^error=E-16.01$' "$PF_REPORT" || fail "expected E-16.01"
+if grep -q '^error=E-07' "$PF_REPORT"; then
     fail "missing bytes remapped to E-07"
 fi
 _p3=$(dd if="$T/sd.img" bs=1 skip=478 count=16 status=none | od -An -tx1)

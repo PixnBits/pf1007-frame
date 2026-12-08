@@ -8,7 +8,7 @@ pf_verify_backup() {
     unset PF_GZ_SHA PF_GZ_BYTES PF_GZ_HASHED_MTIME
     _gz=$PF_P3/emmc-user.img.gz
     if [ ! -f "$_gz" ]; then
-        pf_die E-06 "backup passes differ" "the compressed backup is missing"
+        pf_die E-06.01 "backup passes differ" "the compressed backup is missing"
     fi
     # Hash the gzip bytes while they are read for the decompress check.
     # streamstat copies the hashed bytes to stdout when -o is omitted.
@@ -21,10 +21,10 @@ pf_verify_backup() {
     pf_read_stat "$PF_WORK/zcat.stat"
     PF_ZCAT_SHA=$PF_STAT_SHA
     if [ -z "${PF_PASS1_SHA:-}" ] || [ -z "${PF_PASS2_SHA:-}" ]; then
-        pf_die E-06 "backup passes differ" "a pass hash is missing"
+        pf_die E-06.01 "backup passes differ" "a pass hash is missing"
     fi
     if [ "$PF_PASS1_SHA" != "$PF_PASS2_SHA" ] || [ "$PF_PASS1_SHA" != "$PF_ZCAT_SHA" ]; then
-        pf_die E-06 "backup passes differ" \
+        pf_die E-06.01 "backup passes differ" \
             "the two eMMC reads and the decompressed backup do not match"
     fi
     pf_log "verify pass1=pass2=zcat $PF_PASS1_SHA"

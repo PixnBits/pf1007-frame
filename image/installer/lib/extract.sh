@@ -80,7 +80,7 @@ pf_extract_from_image() {
     _out=$2
     _mbr=$PF_WORK/mbr.txt
     pf_fwtool mbr "$_img" > "$_mbr" || {
-        pf_die E-08 "stock system partition not found or not ext4" \
+        pf_die E-08.01 "stock system partition not found or not ext4" \
             "fwtool could not read the eMMC partition table"
     }
     _sys_start=
@@ -114,14 +114,14 @@ pf_extract_from_image() {
         if [ -n "${PF_EXTRACT_PREFIX_BYTES_USED:-}" ]; then
             _why="$_why (prefix ${PF_EXTRACT_PREFIX_BYTES_USED} bytes)"
         fi
-        pf_die E-08 "stock system partition not found or not ext4" "$_why"
+        pf_die E-08.01 "stock system partition not found or not ext4" "$_why"
     fi
     # mutation-anchor: extract-sys-end
     if [ -n "${PF_EXTRACT_PREFIX_BYTES_USED:-}" ]; then
         _sys_end_sec=$(pf_awk_add "$_sys_start" "$_sys_size")
         _sys_end_b=$(pf_awk_mul "$_sys_end_sec" 512)
         if ! pf_awk_cmp "$_sys_end_b" le "$PF_EXTRACT_PREFIX_BYTES_USED"; then
-            pf_die E-08 "stock system partition not found or not ext4" \
+            pf_die E-08.01 "stock system partition not found or not ext4" \
                 "system volume extends past the extract prefix (prefix ${PF_EXTRACT_PREFIX_BYTES_USED} bytes)"
         fi
     fi
@@ -130,7 +130,7 @@ pf_extract_from_image() {
         pf_fwtool bootpkg "$_img" > "$_script" 2>/dev/null || true
     fi
     if [ ! -f "$_script" ]; then
-        pf_die E-11 "touch variant (ctp_name) not found" "script.bin was not in the boot volume or boot package"
+        pf_die E-11.01 "touch variant (ctp_name) not found" "script.bin was not in the boot volume or boot package"
     fi
     mkdir -p "$_out"
     _sys_off=$(awk -v s="$_sys_start" 'BEGIN { printf "%.0f\n", s * 512 }')
@@ -140,48 +140,48 @@ pf_extract_from_image() {
         [ -n "$_name" ] || continue
         if ! pf_fwtool ext4map "$_img" "$_sys_start" "$_sys_size" \
             "/vendor/modules/$_name" >/dev/null 2>"$PF_WORK/map.err"; then
-            pf_die E-09 "required Wi-Fi firmware missing" "$_name is not in the stock system volume"
+            pf_die E-09.01 "required Wi-Fi firmware missing" "$_name is not in the stock system volume"
         fi
         _dump=$PF_WORK/wifi-$_name
         rm -f "$_dump"
         _q=$(pf_debugfs_quote "$_dump")
         if ! pf_debugfs -c -R "dump /vendor/modules/$_name $_q" "$_sys_dev" \
             >/dev/null 2>"$PF_WORK/debugfs.err"; then
-            pf_die E-09 "required Wi-Fi firmware missing" "could not copy $_name"
+            pf_die E-09.01 "required Wi-Fi firmware missing" "could not copy $_name"
         fi
         mv -f "$_dump" "$_out/$_name"
-        pf_extract_nonzero_file "$_out/$_name" E-09 \
+        pf_extract_nonzero_file "$_out/$_name" E-09.01 \
             "required Wi-Fi firmware missing" "$_name is all zero bytes"
     done < "$PF_WORK/wifi.txt"
     if ! pf_fwtool ext4map "$_img" "$_sys_start" "$_sys_size" \
         "/vendor/modules/gslX680new.ko" >/dev/null 2>"$PF_WORK/map.err"; then
-        pf_die E-12 "touch firmware extraction failed" "gslX680new.ko is missing"
+        pf_die E-12.01 "touch firmware extraction failed" "gslX680new.ko is missing"
     fi
     _ko=$PF_WORK/gslX680new.ko
     _q=$(pf_debugfs_quote "$_ko")
     if ! pf_debugfs -c -R "dump /vendor/modules/gslX680new.ko $_q" "$_sys_dev" \
         >/dev/null 2>"$PF_WORK/debugfs.err"; then
-        pf_die E-12 "touch firmware extraction failed" "could not copy gslX680new.ko"
+        pf_die E-12.01 "touch firmware extraction failed" "could not copy gslX680new.ko"
     fi
-    pf_extract_nonzero_file "$_ko" E-12 \
+    pf_extract_nonzero_file "$_ko" E-12.01 \
         "touch firmware extraction failed" "gslX680new.ko is all zero bytes"
     _variant=$(pf_fwtool scriptbin "$_script" ctp_para ctp_name) || _variant=
     if [ -z "$_variant" ]; then
-        pf_die E-11 "touch variant (ctp_name) not found" "script.bin has no ctp_name"
+        pf_die E-11.01 "touch variant (ctp_name) not found" "script.bin has no ctp_name"
     fi
     mkdir -p "$_out/silead"
     rm -f "$_out/silead/$_variant.fw" "$_out/silead/gsl_m86_hd.fw"
     if ! pf_fwtool gsl "$_ko" "$_variant" "$_out/silead/$_variant.fw"; then
-        pf_die E-12 "touch firmware extraction failed" "fwtool gsl failed for $_variant"
+        pf_die E-12.01 "touch firmware extraction failed" "fwtool gsl failed for $_variant"
     fi
-    pf_extract_nonzero_file "$_out/silead/$_variant.fw" E-12 \
+    pf_extract_nonzero_file "$_out/silead/$_variant.fw" E-12.01 \
         "touch firmware extraction failed" "$_variant.fw is all zero bytes"
     # The shipping touch blob name.
     if [ "$_variant" != gsl_m86_hd ] && [ -f "$_out/silead/$_variant.fw" ]; then
         cp "$_out/silead/$_variant.fw" "$_out/silead/gsl_m86_hd.fw" 2>/dev/null || true
     fi
     if [ -f "$_out/silead/gsl_m86_hd.fw" ]; then
-        pf_extract_nonzero_file "$_out/silead/gsl_m86_hd.fw" E-12 \
+        pf_extract_nonzero_file "$_out/silead/gsl_m86_hd.fw" E-12.01 \
             "touch firmware extraction failed" "gsl_m86_hd.fw is all zero bytes"
     fi
 }
@@ -279,26 +279,26 @@ pf_dd_ro_range() {
     dr_dest=$2
     dr_skip=$3
     dr_count=$4
-    [ -n "${PF_WORK:-}" ] || pf_die E-08 "stock system partition not found or not ext4" "PF_WORK is unset"
+    [ -n "${PF_WORK:-}" ] || pf_die E-08.01 "stock system partition not found or not ext4" "PF_WORK is unset"
     # mutation-anchor: dd-ro-numeric
     case "$dr_skip" in
-        ''|*[!0-9]*) pf_die E-08 "stock system partition not found or not ext4" "dd skip is not a number" ;;
+        ''|*[!0-9]*) pf_die E-08.01 "stock system partition not found or not ext4" "dd skip is not a number" ;;
     esac
     case "$dr_count" in
-        ''|*[!0-9]*) pf_die E-08 "stock system partition not found or not ext4" "dd count is not a number" ;;
+        ''|*[!0-9]*) pf_die E-08.01 "stock system partition not found or not ext4" "dd count is not a number" ;;
     esac
     # mutation-anchor: dd-ro-numeric-end
-    pf_under_work "$dr_dest" || pf_die E-08 "stock system partition not found or not ext4" "dd dest is outside PF_WORK"
+    pf_under_work "$dr_dest" || pf_die E-08.01 "stock system partition not found or not ext4" "dd dest is outside PF_WORK"
     if [ "$dr_dest" = "$dr_src" ]; then
-        pf_die E-08 "stock system partition not found or not ext4" "dd dest is the source"
+        pf_die E-08.01 "stock system partition not found or not ext4" "dd dest is the source"
     fi
     if [ -L "$dr_dest" ] || { [ -e "$dr_dest" ] && [ ! -f "$dr_dest" ]; }; then
-        pf_die E-08 "stock system partition not found or not ext4" "dd dest is not a regular file"
+        pf_die E-08.01 "stock system partition not found or not ext4" "dd dest is not a regular file"
     fi
-    pf_awk_cmp "$dr_count" gt 0 || pf_die E-08 "stock system partition not found or not ext4" "dd count must be > 0"
-    pf_awk_cmp "$dr_count" le "$PF_DD_RO_MAX" || pf_die E-08 "stock system partition not found or not ext4" "dd count exceeds $PF_DD_RO_MAX"
+    pf_awk_cmp "$dr_count" gt 0 || pf_die E-08.01 "stock system partition not found or not ext4" "dd count must be > 0"
+    pf_awk_cmp "$dr_count" le "$PF_DD_RO_MAX" || pf_die E-08.01 "stock system partition not found or not ext4" "dd count exceeds $PF_DD_RO_MAX"
     if [ -L "$dr_src" ] || [ ! -e "$dr_src" ] || [ -d "$dr_src" ]; then
-        pf_die E-08 "stock system partition not found or not ext4" "dd source is not a readable file or device"
+        pf_die E-08.01 "stock system partition not found or not ext4" "dd source is not a readable file or device"
     fi
     dr_aligned=$(awk -v s="$dr_skip" -v c="$dr_count" 'BEGIN {
         s += 0
@@ -311,15 +311,15 @@ pf_dd_ro_range() {
         dr_csec=$(awk -v c="$dr_count" 'BEGIN { printf "%.0f\n", int((c + 0) / 512) }')
         dd if="$dr_src" of="$dr_dest" bs=512 skip="$dr_ssec" count="$dr_csec" status=none || true
     else
-        pf_awk_cmp "$dr_skip" le 2147483647 || pf_die E-08 "stock system partition not found or not ext4" "unaligned dd skip is too large"
-        pf_awk_cmp "$dr_count" le 2147483647 || pf_die E-08 "stock system partition not found or not ext4" "unaligned dd count is too large"
+        pf_awk_cmp "$dr_skip" le 2147483647 || pf_die E-08.01 "stock system partition not found or not ext4" "unaligned dd skip is too large"
+        pf_awk_cmp "$dr_count" le 2147483647 || pf_die E-08.01 "stock system partition not found or not ext4" "unaligned dd count is too large"
         dd if="$dr_src" of="$dr_dest" bs=1 skip="$dr_skip" count="$dr_count" status=none || true
     fi
     if [ -L "$dr_dest" ] || [ ! -f "$dr_dest" ]; then
-        pf_die E-08 "stock system partition not found or not ext4" "dd did not leave a regular file"
+        pf_die E-08.01 "stock system partition not found or not ext4" "dd did not leave a regular file"
     fi
     dr_got=$(stat -c %s "$dr_dest")
-    pf_awk_cmp "$dr_got" eq "$dr_count" || pf_die E-08 "stock system partition not found or not ext4" "dd short read"
+    pf_awk_cmp "$dr_got" eq "$dr_count" || pf_die E-08.01 "stock system partition not found or not ext4" "dd short read"
 }
 
 # Place one source sector into a regular file under $PF_WORK. The source
@@ -328,14 +328,14 @@ pf_place_sector() {
     ps_src=$1
     ps_dest=$2
     ps_lba=$3
-    pf_under_work "$ps_dest" || pf_die E-08 "stock system partition not found or not ext4" "sector dest is outside PF_WORK"
+    pf_under_work "$ps_dest" || pf_die E-08.01 "stock system partition not found or not ext4" "sector dest is outside PF_WORK"
     if [ -L "$ps_dest" ] || [ ! -f "$ps_dest" ]; then
-        pf_die E-08 "stock system partition not found or not ext4" "sector dest is not a regular file"
+        pf_die E-08.01 "stock system partition not found or not ext4" "sector dest is not a regular file"
     fi
     case "$ps_lba" in
-        ''|*[!0-9]*) pf_die E-08 "stock system partition not found or not ext4" "bad sector" ;;
+        ''|*[!0-9]*) pf_die E-08.01 "stock system partition not found or not ext4" "bad sector" ;;
     esac
-    pf_awk_cmp "$ps_lba" le 2147483647 || pf_die E-08 "stock system partition not found or not ext4" "sector is too large"
+    pf_awk_cmp "$ps_lba" le 2147483647 || pf_die E-08.01 "stock system partition not found or not ext4" "sector is too large"
     dd if="$ps_src" of="$ps_dest" bs=512 skip="$ps_lba" seek="$ps_lba" count=1 conv=notrunc status=none
 }
 
@@ -397,13 +397,13 @@ pf_sector_tmp() {
 pf_real_mbr_image() {
     mb_src=$1
     mb_dest=$2
-    mb_src_bytes=$(pf_src_bytes "$mb_src") || pf_die E-08 "stock system partition not found or not ext4" "cannot size the eMMC"
+    mb_src_bytes=$(pf_src_bytes "$mb_src") || pf_die E-08.01 "stock system partition not found or not ext4" "cannot size the eMMC"
     mb_logical=$(pf_awk_min "$mb_src_bytes" "$PF_LOGICAL_MAX")
-    pf_awk_cmp "$mb_logical" ge 512 || pf_die E-08 "stock system partition not found or not ext4" "eMMC image is smaller than one sector"
+    pf_awk_cmp "$mb_logical" ge 512 || pf_die E-08.01 "stock system partition not found or not ext4" "eMMC image is smaller than one sector"
     rm -f "$mb_dest"
     : > "$mb_dest"
     if [ -L "$mb_dest" ] || [ ! -f "$mb_dest" ]; then
-        pf_die E-08 "stock system partition not found or not ext4" "MBR image is not a regular file"
+        pf_die E-08.01 "stock system partition not found or not ext4" "MBR image is not a regular file"
     fi
     truncate -s "$mb_logical" "$mb_dest"
     pf_place_sector "$mb_src" "$mb_dest" 0
@@ -471,27 +471,27 @@ pf_real_copy_modules_from_ext4() {
         [ -n "$cm_name" ] || continue
         if ! pf_fwtool ext4map "$cm_img" "$cm_start" "$cm_size" \
             "/vendor/modules/$cm_name" >/dev/null 2>"$PF_WORK/map.err"; then
-            pf_die E-09 "required Wi-Fi firmware missing" "$cm_name is not in the stock system volume"
+            pf_die E-09.01 "required Wi-Fi firmware missing" "$cm_name is not in the stock system volume"
         fi
         cm_dump=$PF_WORK/wifi-$cm_name
         rm -f "$cm_dump"
         cm_q=$(pf_debugfs_quote "$cm_dump")
         if ! pf_debugfs -c -R "dump /vendor/modules/$cm_name $cm_q" "$cm_img" \
             >/dev/null 2>"$PF_WORK/debugfs.err"; then
-            pf_die E-09 "required Wi-Fi firmware missing" "could not copy $cm_name"
+            pf_die E-09.01 "required Wi-Fi firmware missing" "could not copy $cm_name"
         fi
         mv -f "$cm_dump" "$cm_out/$cm_name"
     done < "$PF_WORK/wifi.txt"
     if ! pf_fwtool ext4map "$cm_img" "$cm_start" "$cm_size" \
         "/vendor/modules/gslX680new.ko" >/dev/null 2>"$PF_WORK/map.err"; then
-        pf_die E-12 "touch firmware extraction failed" "gslX680new.ko is missing"
+        pf_die E-12.01 "touch firmware extraction failed" "gslX680new.ko is missing"
     fi
     cm_ko=$PF_WORK/gslX680new.ko
     rm -f "$cm_ko"
     cm_q=$(pf_debugfs_quote "$cm_ko")
     if ! pf_debugfs -c -R "dump /vendor/modules/gslX680new.ko $cm_q" "$cm_img" \
         >/dev/null 2>"$PF_WORK/debugfs.err"; then
-        pf_die E-12 "touch firmware extraction failed" "could not copy gslX680new.ko"
+        pf_die E-12.01 "touch firmware extraction failed" "could not copy gslX680new.ko"
     fi
 }
 
@@ -501,20 +501,20 @@ pf_real_copy_modules_mounted() {
     mo_out=$3
     mkdir -p "$PF_WORK/mnt-sys"
     if ! mount -o ro,noload "${mo_src}p${mo_num}" "$PF_WORK/mnt-sys"; then
-        pf_die E-08 "stock system partition not found or not ext4" "mount of the system volume failed"
+        pf_die E-08.01 "stock system partition not found or not ext4" "mount of the system volume failed"
     fi
     pf_wifi_names > "$PF_WORK/wifi.txt"
     while IFS= read -r mo_name; do
         [ -n "$mo_name" ] || continue
         if [ ! -f "$PF_WORK/mnt-sys/vendor/modules/$mo_name" ]; then
             umount "$PF_WORK/mnt-sys" 2>/dev/null || true
-            pf_die E-09 "required Wi-Fi firmware missing" "$mo_name"
+            pf_die E-09.01 "required Wi-Fi firmware missing" "$mo_name"
         fi
         cp "$PF_WORK/mnt-sys/vendor/modules/$mo_name" "$mo_out/$mo_name"
     done < "$PF_WORK/wifi.txt"
     if [ ! -f "$PF_WORK/mnt-sys/vendor/modules/gslX680new.ko" ]; then
         umount "$PF_WORK/mnt-sys" 2>/dev/null || true
-        pf_die E-12 "touch firmware extraction failed" "gslX680new.ko"
+        pf_die E-12.01 "touch firmware extraction failed" "gslX680new.ko"
     fi
     cp "$PF_WORK/mnt-sys/vendor/modules/gslX680new.ko" "$PF_WORK/gslX680new.ko"
     umount "$PF_WORK/mnt-sys" 2>/dev/null || true
@@ -560,11 +560,11 @@ pf_extract_real_mount() {
     rx_src=${PF_EMMC_DEV:?}
     mkdir -p "$PF_WORK" "$rx_out"
     pf_real_mbr_image "$rx_src" "$PF_WORK/emmc-mbr.img"
-    pf_fwtool mbr "$PF_WORK/emmc-mbr.img" > "$PF_WORK/mbr.txt" || pf_die E-08 "stock system partition not found or not ext4" "fwtool could not read the eMMC partition table"
+    pf_fwtool mbr "$PF_WORK/emmc-mbr.img" > "$PF_WORK/mbr.txt" || pf_die E-08.01 "stock system partition not found or not ext4" "fwtool could not read the eMMC partition table"
     rx_sys_start=
     rx_sys_size=
     rx_sys_num=
-    rx_src_bytes=$(pf_src_bytes "$rx_src") || pf_die E-08 "stock system partition not found or not ext4" "cannot size the eMMC"
+    rx_src_bytes=$(pf_src_bytes "$rx_src") || pf_die E-08.01 "stock system partition not found or not ext4" "cannot size the eMMC"
     while IFS= read -r rx_line; do
         [ -n "$rx_line" ] || continue
         rx_num=${rx_line%% *}
@@ -601,13 +601,13 @@ pf_extract_real_mount() {
         fi
     done < "$PF_WORK/mbr.txt"
     if [ -z "$rx_sys_num" ]; then
-        pf_die E-08 "stock system partition not found or not ext4" "no ext4 volume named system"
+        pf_die E-08.01 "stock system partition not found or not ext4" "no ext4 volume named system"
     fi
     if [ -b "$rx_src" ]; then
         pf_real_copy_modules_mounted "$rx_src" "$rx_sys_num" "$rx_out"
     else
         rx_part_bytes=$(pf_awk_mul "$rx_sys_size" 512)
-        pf_awk_cmp "$rx_part_bytes" le "$PF_DD_RO_MAX" || pf_die E-08 "stock system partition not found or not ext4" "system partition exceeds the regular-file copy cap"
+        pf_awk_cmp "$rx_part_bytes" le "$PF_DD_RO_MAX" || pf_die E-08.01 "stock system partition not found or not ext4" "system partition exceeds the regular-file copy cap"
         rx_off=$(pf_awk_mul "$rx_sys_start" 512)
         pf_dd_ro_range "$rx_src" "$PF_WORK/system.img" "$rx_off" "$rx_part_bytes"
         pf_real_copy_modules_from_ext4 "$PF_WORK/system.img" 0 "$rx_sys_size" "$rx_out"
@@ -649,16 +649,16 @@ pf_extract_real_mount() {
         pf_real_bootpkg "$rx_src" "$rx_script" || true
     fi
     if [ ! -f "$rx_script" ]; then
-        pf_die E-11 "touch variant (ctp_name) not found" "script.bin was not in the boot volume or boot package"
+        pf_die E-11.01 "touch variant (ctp_name) not found" "script.bin was not in the boot volume or boot package"
     fi
     rx_variant=$(pf_fwtool scriptbin "$rx_script" ctp_para ctp_name) || rx_variant=
     if [ -z "$rx_variant" ]; then
-        pf_die E-11 "touch variant (ctp_name) not found" "script.bin has no ctp_name"
+        pf_die E-11.01 "touch variant (ctp_name) not found" "script.bin has no ctp_name"
     fi
     mkdir -p "$rx_out/silead"
     rm -f "$rx_out/silead/$rx_variant.fw" "$rx_out/silead/gsl_m86_hd.fw"
     if ! pf_fwtool gsl "$PF_WORK/gslX680new.ko" "$rx_variant" "$rx_out/silead/$rx_variant.fw"; then
-        pf_die E-12 "touch firmware extraction failed" "fwtool gsl failed for $rx_variant"
+        pf_die E-12.01 "touch firmware extraction failed" "fwtool gsl failed for $rx_variant"
     fi
     if [ "$rx_variant" != gsl_m86_hd ] && [ -f "$rx_out/silead/$rx_variant.fw" ]; then
         cp "$rx_out/silead/$rx_variant.fw" "$rx_out/silead/gsl_m86_hd.fw" 2>/dev/null || true
@@ -668,11 +668,11 @@ pf_extract_real_mount() {
         rx_base=${rx_f##*/}
         case "$rx_f" in
             *.fw)
-                pf_extract_nonzero_file "$rx_f" E-12 \
+                pf_extract_nonzero_file "$rx_f" E-12.01 \
                     "touch firmware extraction failed" "$rx_base is all zero bytes"
                 ;;
             *)
-                pf_extract_nonzero_file "$rx_f" E-09 \
+                pf_extract_nonzero_file "$rx_f" E-09.01 \
                     "required Wi-Fi firmware missing" "$rx_base is all zero bytes"
                 ;;
         esac
@@ -724,7 +724,7 @@ pf_extract() {
             _src=${PF_P3:?}/emmc-user.img.gz
         fi
         if [ ! -f "$_src" ]; then
-            pf_die E-08 "stock system partition not found or not ext4" \
+            pf_die E-08.01 "stock system partition not found or not ext4" \
                 "the SD backup image is missing"
         fi
         case "$_src" in
@@ -741,12 +741,12 @@ pf_extract() {
                 # keeps fwtool's length checks. Nothing larger than the
                 # prefix is written. Stock system p7 ends at byte 1195376640;
                 # the default cap is 1280 MiB.
-                _raw=$(pf_extract_raw_bytes) || pf_die E-08 \
+                _raw=$(pf_extract_raw_bytes) || pf_die E-08.01 \
                     "stock system partition not found or not ext4" \
                     "raw image size is missing or invalid"
                 _cap=${PF_EXTRACT_PREFIX_BYTES:-1342177280}
                 if ! pf_manifest_bytes_ok "$_cap"; then
-                    pf_die E-08 "stock system partition not found or not ext4" \
+                    pf_die E-08.01 "stock system partition not found or not ext4" \
                         "extract prefix is missing or invalid"
                 fi
                 _n=$(pf_awk_min "$_raw" "$_cap")
@@ -764,7 +764,7 @@ pf_extract() {
                 _got=$(wc -c < "$_work_img" | tr -d ' ')
                 # mutation-anchor: extract-prefix-size
                 if [ "$_got" != "$_n" ]; then
-                    pf_die E-08 "stock system partition not found or not ext4" \
+                    pf_die E-08.01 "stock system partition not found or not ext4" \
                         "short read of the backup"
                 fi
                 # mutation-anchor: extract-prefix-size-end
@@ -782,7 +782,7 @@ pf_extract() {
     PF_FW_WARN=0
     if ! pf_check_firmware "$_dest" "$PF_WORK/fw-check.out" >"$PF_WORK/fw-check.full"; then
         if grep -q 'missing required firmware' "$PF_WORK/fw-check.full" 2>/dev/null; then
-            pf_die E-09 "required Wi-Fi firmware missing" "check-firmware.sh reported a missing Wi-Fi file"
+            pf_die E-09.01 "required Wi-Fi firmware missing" "check-firmware.sh reported a missing Wi-Fi file"
         fi
     fi
     # Count once from the report file. check-firmware also prints the same

@@ -11,7 +11,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <termios.h>
 #include <unistd.h>
 
 /* Drop a short line on a tty or kmsg without waiting for a reader.
@@ -48,6 +50,16 @@ static int nbwrite_fd(const char *path)
     if (fd < 0) {
         return 0;
     }
+    /* u_serial close() waits GS_CLOSE_TIMEOUT (15 s) to drain when the
+     * host is not reading. Skip the write unless DTR says the host has
+     * the gadget open. An empty close is then short. */
+    if (strcmp(path, "/dev/ttyGS0") == 0) {
+        int m = 0;
+        if (ioctl(fd, TIOCMGET, &m) != 0 || (m & TIOCM_DTR) == 0) {
+            close(fd);
+            return 0;
+        }
+    }
     for (;;) {
         n = read(STDIN_FILENO, buf, sizeof(buf));
         if (n == 0) {
@@ -73,6 +85,9 @@ static int nbwrite_fd(const char *path)
                 off += w;
             }
         }
+    }
+    if (strcmp(path, "/dev/ttyGS0") == 0) {
+        tcflush(fd, TCOFLUSH);
     }
     close(fd);
     return 0;
@@ -356,7 +371,7 @@ int main(int argc, char **argv)
     /* Progress and done paint once and leave. They do not encode a QR,
      * print DECISION, or write --dump. */
     if (strcmp(mode, "progress") == 0) {
-        if (pf_copy_step_index(step) < 0) {
+        if (strcmp(step, "install") != 0 && pf_copy_step_index(step) < 0) {
             usage();
             return 2;
         }
@@ -429,15 +444,16 @@ int main(int argc, char **argv)
         return pf_installer_run_done();
 #endif
     }
-    if (pf_qr_encode(&qr, (const unsigned char *)PF_INSTALL_URL,
-            strlen(PF_INSTALL_URL)) != 0) {
-        fprintf(stderr, "qr encode failed\n");
-        return 1;
-    }
     if (strcmp(mode, "error") == 0) {
+        char url[160];
         if (code == NULL) {
             usage();
             return 2;
+        }
+        pf_err_qr_url(url, sizeof url, code);
+        if (pf_qr_encode(&qr, (const unsigned char *)url, strlen(url)) != 0) {
+            fprintf(stderr, "qr encode failed\n");
+            return 1;
         }
         pf_installer_error_text(text, sizeof(text), code, what, why, need);
         snprintf(text + strlen(text), sizeof(text) - strlen(text),

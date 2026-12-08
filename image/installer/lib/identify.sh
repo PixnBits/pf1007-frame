@@ -308,12 +308,24 @@ pf_bind_report() {
     if ! pf_mount_logged p4-mount "${PF_SD_DEV}p4" /report -t vfat -o rw; then
         PF_REPORT_PERSIST=unavailable
         export PF_REPORT_PERSIST
-        pf_die E-07 "SD write error or card full" \
+        pf_die E-07.03 "SD write error or card full" \
             "the report partition could not be mounted"
     fi
     PF_REPORT_PERSIST=sd-p4
     export PF_REPORT_PERSIST
 }
+
+# Manufacturer string from sysfs. Used by the report emmc_name field.
+# mutation-anchor: emmc-manuf
+pf_emmc_manuf_read() {
+    [ -n "${PF_EMMC_NAME:-}" ] || return 1
+    _mf=$(pf_sys)/block/$PF_EMMC_NAME/device/name
+    [ -f "$_mf" ] || return 1
+    _mn=$(tr -d '\n\r' < "$_mf")
+    [ -n "$_mn" ] || return 1
+    printf '%s\n' "$_mn"
+}
+# mutation-anchor: emmc-manuf-end
 
 # mutation-anchor: sysfs-path
 pf_identify() {
@@ -332,11 +344,11 @@ pf_identify() {
     pf_prepare_report || true
     # mutation-anchor: report-first-end
     if ! pf_require_real_host; then
-        pf_die E-01 "no eMMC found" "this is not a PF1007 frame, or the device tree is missing"
+        pf_die E-01.01 "no eMMC found" "this is not a PF1007 frame, or the device tree is missing"
     fi
     PF_SD_NAME=$(pf_resolve_mmc_wait 1c0f000.mmc SD) || PF_SD_NAME=
     if [ -z "$PF_SD_NAME" ]; then
-        pf_die E-04 "card is not a fresh release card (layout differs)" \
+        pf_die E-04.01 "card is not a fresh release card (layout differs)" \
             "the SD host 1c0f000.mmc did not appear"
     fi
     if pf_is_test; then
@@ -347,12 +359,12 @@ pf_identify() {
     export PF_SD_NAME PF_SD_DEV
     pf_bind_report
     if ! pf_p4_probe; then
-        pf_die E-07 "SD write error or card full" \
+        pf_die E-07.01 "SD write error or card full" \
             "the report partition did not accept a test write"
     fi
     PF_EMMC_NAME=$(pf_resolve_mmc_wait 1c11000.mmc MMC) || PF_EMMC_NAME=
     if [ -z "$PF_EMMC_NAME" ]; then
-        pf_die E-01 "no eMMC found" "the eMMC host 1c11000.mmc did not appear"
+        pf_die E-01.01 "no eMMC found" "the eMMC host 1c11000.mmc did not appear"
     fi
     if pf_is_test; then
         PF_EMMC_DEV=${PF_EMMC_NODE:?}
@@ -363,8 +375,10 @@ pf_identify() {
         PF_BOOT0_DEV=/dev/${PF_EMMC_NAME}boot0
         PF_BOOT1_DEV=/dev/${PF_EMMC_NAME}boot1
     fi
-    pf_refuse_node "$PF_SD_DEV" || pf_die E-04 "card is not a fresh release card (layout differs)" "refused device path"
-    pf_refuse_node "$PF_EMMC_DEV" || pf_die E-01 "no eMMC found" "refused device path"
+    pf_refuse_node "$PF_SD_DEV" || pf_die E-04.01 "card is not a fresh release card (layout differs)" "refused device path"
+    pf_refuse_node "$PF_EMMC_DEV" || pf_die E-01.01 "no eMMC found" "refused device path"
+    PF_EMMC_MANUF=$(pf_emmc_manuf_read) || PF_EMMC_MANUF=
+    export PF_EMMC_MANUF
     pf_refuse_node "$PF_BOOT0_DEV" || true
     pf_refuse_node "$PF_BOOT1_DEV" || true
     export PF_EMMC_NAME PF_EMMC_DEV PF_BOOT0_DEV PF_BOOT1_DEV
@@ -376,11 +390,11 @@ pf_identify() {
         export PF_SCREEN
         mkdir -p /boot /data
         if ! pf_mount_logged p1-mount "${PF_SD_DEV}p1" /boot -o rw; then
-            pf_die E-07 "SD write error or card full" \
+            pf_die E-07.03 "SD write error or card full" \
                 "the boot partition could not be mounted"
         fi
         if ! pf_mount_logged p2-mount "${PF_SD_DEV}p2" /data -o rw; then
-            pf_die E-07 "SD write error or card full" \
+            pf_die E-07.03 "SD write error or card full" \
                 "the data partition could not be mounted"
         fi
         PF_P1=/boot
@@ -419,7 +433,7 @@ pf_gate_ro() {
         fi
     done
     if [ "$_ok" != 1 ]; then
-        pf_die E-10 "eMMC not read-only" "the kernel did not mark the eMMC read-only, so the installer stopped before reading it"
+        pf_die E-10.01 "eMMC not read-only" "the kernel did not mark the eMMC read-only, so the installer stopped before reading it"
     fi
     pf_log "eMMC ro=1"
 }

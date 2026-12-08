@@ -770,15 +770,16 @@ pf_check_start() {
 pf_verify_die() {
     _vd=${1:-${PF_VERIFY_CODE:-E-22}}
     case $_vd in
-        E-21|E-22) ;;
-        *) _vd=E-22 ;;
+        E-21|E-21.*) _vd=E-21.01 ;;
+        E-22|E-22.*) _vd=E-22.01 ;;
+        *) _vd=E-22.01 ;;
     esac
     pf_check_stop || true
-    if [ "$_vd" = E-21 ]; then
-        pf_die E-21 "The backup on this card failed its last check." \
+    if [ "$_vd" = E-21.01 ]; then
+        pf_die E-21.01 "The backup on this card failed its last check." \
             "Write the installer onto the card again, then start again."
     fi
-    pf_die E-22 "The backup on this card is missing or incomplete." \
+    pf_die E-22.01 "The backup on this card is missing or incomplete." \
         "Write the installer onto the card again, then start again."
 }
 

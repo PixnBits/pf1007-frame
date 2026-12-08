@@ -169,7 +169,7 @@ expect_e04_clean() {
     if run_layout; then
         fail "$_why was accepted"
     fi
-    grep -q '^error=E-04$' "$PF_REPORT" || fail "$_why was not E-04"
+    grep -q '^error=E-04.01$' "$PF_REPORT" || fail "$_why was not E-04.01"
     if [ -s "$PF_MKFS_LOG" ]; then
         fail "$_why ran mkfs"
     fi
@@ -270,7 +270,7 @@ rm -f "$PF_REPORT"
 if run_layout; then
     fail "too-small card was accepted"
 fi
-grep -q '^error=E-03$' "$PF_REPORT" || fail "too-small was not E-03"
+grep -q '^error=E-03.01$' "$PF_REPORT" || fail "too-small was not E-03.01"
 if [ -s "$PF_MKFS_LOG" ]; then
     fail "too-small ran mkfs"
 fi

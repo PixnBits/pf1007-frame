@@ -1,0 +1,71 @@
+# PF1007 installer error subcodes.
+# code<TAB>check-name
+#
+# Numbers are never reused. A retired code stays in this table on a line
+# that starts with the code and whose check-name begins with "retired:".
+# The same check name may appear in more than one family. Inside one
+# family, one check name has one number.
+#
+E-01.01	no eMMC found
+E-02.01	stock layout
+E-03.01	SD card too small
+E-04.01	fresh release card
+E-05.01	eMMC read error
+E-06.01	backup passes differ
+E-07.01	SD write or card full
+E-07.02	unexpected exit
+E-07.03	required mount
+E-08.01	stock system partition
+E-09.01	Wi-Fi firmware missing
+E-10.01	eMMC not read-only
+E-11.01	touch variant
+E-12.01	touch firmware extraction
+E-13.01	marker verification
+E-15.01	layout config
+E-16.01	device size unavailable
+E-17.01	backup partition node
+E-18.01	backup partition format
+E-20.01	clock
+E-20.02	preflight-cheap
+E-20.03	full-verify
+E-20.04	verify cap
+E-20.05	boot0 mode
+E-20.06	boot0.gz
+E-20.07	identity
+E-20.08	layout
+E-20.09	rw release
+E-20.10	release files
+E-20.11	boot0 pin
+E-20.12	uboot size
+E-20.13	firmware
+E-20.14	size
+E-20.15	geometry
+E-20.16	env
+E-21.01	backup check
+E-21.02	mke2fs
+E-21.03	size
+E-21.04	zero
+E-21.05	staged image
+E-21.06	p1
+E-21.07	p2
+E-21.08	head
+E-22.01	backup missing
+E-22.02	readback
+E-23.01	boot0 proof
+E-23.02	boot0 pin
+E-23.03	boot0 flag
+E-23.04	boot0 readback
+E-23.05	sd env unverified
+E-23.06	boot0 request
+E-23.07	boot0 step
+E-31.01	touch did not start
+E-32.01	firmware directory missing
+E-32.02	storage could not be opened
+E-32.03	Wi-Fi file missing
+E-32.04	touch screen file missing
+E-32.05	path not a normal file
+E-32.06	file not expected
+E-32.07	firmware copy
+E-32.08	firmware hash mismatch
+E-32.09	firmware check
+E-32.10	touch screen did not start
