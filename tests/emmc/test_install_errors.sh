@@ -166,9 +166,12 @@ if [ "$_got" != goodman ]; then
     emmc_fail "manuf [$_got]"
 fi
 
-# Identity name does not match the live sysfs name.
+# Identity name does not match the live sysfs name. The production writer
+# omits emmc_name; a present wrong value must still fail.
 emmc_prepare
-sed -i 's/^emmc_name=.*/emmc_name=other/' "$T/p3/MANIFEST.txt"
+grep -v '^emmc_name=' "$T/p3/MANIFEST.txt" > "$T/man.tmp"
+printf 'emmc_name=other\n' >> "$T/man.tmp"
+mv "$T/man.tmp" "$T/p3/MANIFEST.txt"
 sha256sum "$T/p3/MANIFEST.txt" | awk '{ print $1 }' > "$T/p1/firstboot/backup.done"
 expect_e20_unchanged "identity"
 if ! grep -q '^error=E-20.07$' "$PF_REPORT"; then

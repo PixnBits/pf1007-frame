@@ -88,47 +88,37 @@ emmc_prepare() {
     installer_build
     installer_setup
     export PF_WORK=$PF_WORK_DIR
-    # Backup is the small fixture. The live user image is replaced below.
-    gzip -c -n "$T/emmc.img" > "$T/p3/emmc-user.img.gz"
-    _raw_sha=$(sha256sum "$T/emmc.img" | awk '{ print $1 }')
-    _raw_bytes=$(stat -c %s "$T/emmc.img")
-    gzip -c -n "$T/boot0.bin" > "$T/p3/boot0.bin.gz"
-    _b0_raw_sha=$(sha256sum "$T/boot0.bin" | awk '{ print $1 }')
-    _b0_raw_bytes=$(stat -c %s "$T/boot0.bin")
-    cp "$T/ext_csd.bin" "$T/p3/ext_csd.bin"
-    _ext_sha=$(sha256sum "$T/ext_csd.bin" | awk '{ print $1 }')
-
-    # 512 MiB sparse user area. Stock: 55aa and eGON.BT0 at 8 KiB + 4.
+    # Live user area is the backup. raw_bytes is that size. Stock signature.
     rm -f "$T/emmc.img"
     truncate -s 536870912 "$T/emmc.img"
     printf '\125\252' | dd of="$T/emmc.img" bs=1 seek=510 conv=notrunc status=none
     printf 'eGON.BT0' | dd of="$T/emmc.img" bs=1 seek=8196 conv=notrunc status=none
     printf '%s\n' 1048576 > "$T/sys/block/mmcblk2/size"
+    # Debugfs text: 512 bytes, 1024 hex chars, and a newline.
+    awk 'BEGIN { for (i = 0; i < 512; i++) printf "00"; printf "\n" }' > "$T/ext_csd.bin"
+
+    gzip -c -n "$T/emmc.img" > "$T/p3/emmc-user.img.gz"
+    _raw_sha=$(sha256sum "$T/emmc.img" | awk '{ print $1 }')
+    _raw_bytes=$(stat -c %s "$T/emmc.img")
+    gzip -c -n "$T/boot0.bin" > "$T/p3/boot0.bin.gz"
+    gzip -c -n "$T/boot1.bin" > "$T/p3/boot1.bin.gz"
+    cp "$T/ext_csd.bin" "$T/p3/ext_csd.bin"
+    # Decompressed boot0 matches this sysfs size (sectors).
+    printf '%s\n' "$(($(stat -c %s "$T/boot0.bin") / 512))" \
+        > "$T/sys/block/mmcblk2boot0/size"
+
+    # shellcheck disable=SC1091
+    . "$ROOT/image/installer/lib/common.sh"
+    # shellcheck disable=SC1091
+    . "$ROOT/image/installer/lib/verify.sh"
+    unset PF_GZ_SHA PF_GZ_BYTES PF_GZ_HASHED_MTIME
+    # The backup writer reads the live card name when the node is known.
+    export PF_EMMC_NAME=mmcblk2
+    pf_manifest_lines "$_raw_sha" "$_raw_bytes" > "$T/p3/MANIFEST.txt"
+    sha256sum "$T/p3/MANIFEST.txt" | awk '{ print $1 }' > "$T/p1/firstboot/backup.done"
 
     emmc_fill "$T/boot0.bin" 165 262144
     emmc_fill "$T/boot1.bin" 90 65536
-
-    _gz_sha=$(sha256sum "$T/p3/emmc-user.img.gz" | awk '{ print $1 }')
-    _gz_sz=$(stat -c %s "$T/p3/emmc-user.img.gz")
-    _gz_mt=$(stat -c %Y "$T/p3/emmc-user.img.gz")
-    _b0_sha=$(sha256sum "$T/p3/boot0.bin.gz" | awk '{ print $1 }')
-    _b0_sz=$(stat -c %s "$T/p3/boot0.bin.gz")
-    _ext_file_sha=$(sha256sum "$T/p3/ext_csd.bin" | awk '{ print $1 }')
-    _ext_sz=$(stat -c %s "$T/p3/ext_csd.bin")
-    {
-        printf '%s  %s  emmc-user.img.gz\n' "$_gz_sha" "$_gz_sz"
-        printf '%s  %s  boot0.bin.gz\n' "$_b0_sha" "$_b0_sz"
-        printf '%s  %s  ext_csd.bin\n' "$_ext_file_sha" "$_ext_sz"
-        printf 'raw_sha256=%s\n' "$_raw_sha"
-        printf 'raw_bytes=%s\n' "$_raw_bytes"
-        printf 'gz_hashed_mtime=%s\n' "$_gz_mt"
-        printf 'boot0_raw_sha256=%s\n' "$_b0_raw_sha"
-        printf 'boot0_raw_bytes=%s\n' "$_b0_raw_bytes"
-        printf 'emmc_bytes=%s\n' 536870912
-        printf 'emmc_name=%s\n' goodman
-        printf 'ext_csd_sha256=%s\n' "$_ext_sha"
-    } > "$T/p3/MANIFEST.txt"
-    sha256sum "$T/p3/MANIFEST.txt" | awk '{ print $1 }' > "$T/p1/firstboot/backup.done"
     printf 'install\n' > "$T/p1/firstboot/decision"
     # Test mode accepts this marker, or PF_BROM_SD_FIRST. Production does
     # not. A production caller that needs proof plants cmdline, sysfs, and
@@ -365,7 +355,12 @@ if any(x != 0x5A for x in b):
         || emmc_fail "remove-card screen"
     [ -f "$T/p1/install/head16m.img" ] || emmc_fail "staged head missing"
     [ -f "$T/p1/install/boot0.bin" ] || emmc_fail "staged boot0 missing"
-    [ -f "$T/p1/install/pfboot.ext4.img" ] || emmc_fail "staged pfboot missing"
+    [ ! -e "$T/p1/install/pfboot.ext4.img" ] || emmc_fail "pfboot staged on p1"
+    [ ! -e "$T/p1/install/pfdata.ext4.img" ] || emmc_fail "pfdata staged on p1"
+    [ -f "$PF_WORK/pfboot.ext4.img" ] || emmc_fail "work pfboot missing"
+    [ -f "$PF_WORK/pfdata.ext4.img" ] || emmc_fail "work pfdata missing"
+    _big=$(find "$T/p1/install" -type f -size +17825792c | head -1 || true)
+    [ -z "$_big" ] || emmc_fail "p1 install has $_big"
     [ -f "$T/p1/install/SHA256SUMS" ] || emmc_fail "staged sums missing"
     cmp "$T/p1/u-boot-emmc.bin" "$T/p1/install/boot0.bin" || emmc_fail "staged boot0 bytes"
     [ -f "$T/p1/install/boot0.sha256" ] || emmc_fail "staged boot0.sha256 missing"
@@ -378,6 +373,30 @@ if got != digest or len(got) != 32:
     cmp "$T/p1/boot0.sha256" "$T/p1/install/boot0.sha256" || emmc_fail "staged boot0 pin"
     dd if="$T/emmc.img" of="$T/head-read.img" bs=1M count=16 status=none
     cmp "$T/p1/install/head16m.img" "$T/head-read.img" || emmc_fail "head readback"
+    [ -f "$T/p1/install/work-images.sha256" ] || emmc_fail "work image sums missing"
+    _wb=$(sha256sum "$PF_WORK/pfboot.ext4.img" | awk '{ print $1 }')
+    _wd=$(sha256sum "$PF_WORK/pfdata.ext4.img" | awk '{ print $1 }')
+    _rb=$(awk '$2=="pfboot.ext4.img" { print $1; exit }' "$T/p1/install/work-images.sha256")
+    _rd=$(awk '$2=="pfdata.ext4.img" { print $1; exit }' "$T/p1/install/work-images.sha256")
+    if [ "$_wb" != "$_rb" ] || [ "$_wd" != "$_rd" ]; then
+        emmc_fail "work image sums"
+    fi
+    _id=$T/p1/firstboot/install.identity
+    if [ ! -f "$_id" ] || [ -L "$_id" ]; then
+        emmc_fail "identity marker missing"
+    fi
+    _want=$(sha256sum "$T/p3/ext_csd.bin" | awk '{ print $1 }')
+    _got=$(awk -F= '$1=="ext_csd_sha256" { print $2; exit }' "$_id")
+    if [ "$_got" != "$_want" ]; then
+        emmc_fail "identity marker hash"
+    fi
+    _cid=$(tr -d '\n\r' < "$T/sys/block/mmcblk2/device/cid")
+    _ser=$(tr -d '\n\r' < "$T/sys/block/mmcblk2/device/serial" | tr 'ABCDEFX' 'abcdefx')
+    _mc=$(awk -F= '$1=="cid" { print $2; exit }' "$_id")
+    _ms=$(awk -F= '$1=="serial" { print $2; exit }' "$_id" | tr 'ABCDEFX' 'abcdefx')
+    if [ "$_mc" != "$_cid" ] || [ "$_ms" != "$_ser" ]; then
+        emmc_fail "identity marker device"
+    fi
 }
 
 # Refuse rm -rf of anything that is not a child of the temp root.

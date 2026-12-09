@@ -5,23 +5,28 @@
 # pf_emmc_boot0: one-shot hardware boot0 write. Linux never writes boot0.
 # FAT env is uboot.env on mmc :4 (partition 4, PFREPORT). saveenv writes it.
 # boot-emmc.cmd does not contain this mode.
-# Load, size, and the raw boot0.sha256 digest must succeed before mmc dev.
-# Each mmc step must succeed before the next one. A failed dev does not
-# write. Compare must succeed before clearing the flag. A hash miss does
-# not clear pf_emmc_boot0. Failure continues SD boot.
+# Size, a zeroed rounded buffer, the load, and the raw boot0.sha256
+# digest must succeed before mmc dev. Each mmc step must succeed before
+# the next one. A failed dev does not write. Compare must succeed before
+# clearing the flag. A hash miss does not clear pf_emmc_boot0. Failure
+# continues SD boot.
 # Digest bytes sit at 0x41000000 and the checksum file at 0x41100000, below
 # the 1 MiB boot0 buffers at 0x42000000, 0x43000000, and 0x44000000.
-# setexpr literals are hexadecimal (200=512, 100001=1MiB+1).
+# setexpr literals are hexadecimal (200=512, 1ff=511, 100001=1MiB+1).
+# The write length is ceil(filesize/512). mw.b zeros that many bytes
+# before the load, so the tail of the last sector is defined.
 if test "${pf_emmc_boot0}" = 1; then
-  if load ${devtype} ${devnum}:${distro_bootpart} 0x42000000 /install/boot0.bin; then
-    setexpr pf_emmc_boot0_mod ${filesize} % 200
-    setexpr pf_emmc_boot0_expect ${filesize} / 200
+  if size ${devtype} ${devnum}:${distro_bootpart} /install/boot0.bin; then
+    setexpr pf_emmc_boot0_pad ${filesize} + 1ff
+    setexpr pf_emmc_boot0_expect ${pf_emmc_boot0_pad} / 200
+    setexpr pf_emmc_boot0_bytes ${pf_emmc_boot0_expect} * 200
     setexpr pf_emmc_boot0_over ${filesize} / 100001
     if test ${filesize} -gt 0; then
       if test ${pf_emmc_boot0_over} -eq 0; then
-        if test ${pf_emmc_boot0_mod} -eq 0; then
+        mw.b 0x42000000 0 ${pf_emmc_boot0_bytes}
+        if load ${devtype} ${devnum}:${distro_bootpart} 0x42000000 /install/boot0.bin; then
           if test -z "${pf_emmc_boot0_blocks}"; then
-            setexpr pf_emmc_boot0_blocks ${filesize} / 200
+            setexpr pf_emmc_boot0_blocks ${pf_emmc_boot0_expect} + 0
           fi
           if test "${pf_emmc_boot0_blocks}" = "${pf_emmc_boot0_expect}"; then
             if hash sha256 0x42000000 ${filesize} *0x41000000; then

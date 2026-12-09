@@ -31,7 +31,7 @@ if ! grep -q -- '--progress install' "$PF_UI_LOG"; then
     emmc_fail "apply did not paint Installing"
 fi
 _pre=$(grep -c 'emmc preflight ok' "$PF_LOG" || true)
-if [ "$_pre" -ne 2 ]; then
+if [ "$_pre" -ne 1 ]; then
     emmc_fail "clean preflight count $_pre"
 fi
 emmc_assert_layout uboot

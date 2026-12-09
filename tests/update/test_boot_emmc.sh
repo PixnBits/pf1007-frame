@@ -14,7 +14,7 @@ PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
 . "$PF_TMP_HELPER"
 SCRIPT=$ROOT/image/boot/boot-emmc.cmd
 SD=$ROOT/image/boot/boot.cmd
-WANT_SD=2c8b161f430fc0b48633f14e10581a9991c6818ca82cd7b1167ff207c6c14292
+WANT_SD=fe1c067f07e33618c0a66cb05a1454f08bfd43c7dba0c68ece4fe20d98a331b7
 got_sd=$(sha256sum "$SD" | awk '{print $1}')
 
 BASE='loglevel=4 rdinit=/init clk_ignore_unused pd_ignore_unused regulator_ignore_unused panic=5 pf_bl0=1 pf_stay pf_standalone'
@@ -135,6 +135,7 @@ setexpr() {
         +) _se_r=$((_se_a + _se_b)) ;;
         /) _se_r=$((_se_a / _se_b)) ;;
         %) _se_r=$((_se_a % _se_b)) ;;
+        \*) _se_r=$((_se_a * _se_b)) ;;
         *) echo "bad setexpr $_se_op" >&2; return 1 ;;
     esac
     _se_hex=$(printf '%x' "$_se_r")
@@ -144,6 +145,38 @@ setexpr() {
 
 itest() {
     test "$1" "$2" "$3"
+}
+
+# Decimal operands stay decimal, so boot-emmc itest keeps its values.
+# A filesize such as 7b878 is hex from setexpr and is not a shell integer.
+test() {
+    if [ "$#" -eq 3 ]; then
+        case "$2" in
+            -eq|-ne|-gt|-ge|-lt|-le)
+                case "$1$3" in
+                    *[A-Fa-f]*)
+                        _ta=$(printf '%d' "0x$1") || return 1
+                        _tb=$(printf '%d' "0x$3") || return 1
+                        command test "$_ta" "$2" "$_tb"
+                        return
+                        ;;
+                esac
+                ;;
+        esac
+    fi
+    command test "$@"
+}
+
+# U-Boot size sets filesize and does not write the load buffer.
+size() {
+    _sp=$3
+    if [ -f "$PF_TREE$_sp" ]; then
+        filesize=$(stat -c %s "$PF_TREE$_sp")
+        filesize=$(printf '%x' "$filesize")
+        export filesize
+        return 0
+    fi
+    return 1
 }
 
 saveenv() {
@@ -174,7 +207,13 @@ load() {
         export filesize
         if [ -n "${PF_RAM:-}" ]; then
             mkdir -p "$PF_RAM"
-            cp "$PF_TREE$_lp" "$PF_RAM/$_laddr"
+            # A mw.b before this load leaves a rounded buffer. Overlay the
+            # file and keep that tail; do not replace the buffer.
+            if [ -f "$PF_RAM/$_laddr" ]; then
+                dd if="$PF_TREE$_lp" of="$PF_RAM/$_laddr" conv=notrunc status=none
+            else
+                cp "$PF_TREE$_lp" "$PF_RAM/$_laddr"
+            fi
         fi
         return 0
     fi
@@ -344,9 +383,12 @@ boot_sd_once() {
     # U-Boot runs the next command when a bare mmc fails. errexit would abort
     # the script and hide a write that follows a failed mmc dev.
     set +e
+    # boot.cmd uses setexpr '*'. U-Boot does not glob; the shell would.
+    set -f
     # shellcheck disable=SC1090
     . "$SD"
     _boot_rc=$?
+    set +f
     set -e
     set -u
     return $_boot_rc
@@ -408,7 +450,7 @@ boot0_cap_fits_buffers() {
             if ($0 ~ /mmc[[:space:]]+read[[:space:]]/) {
                 read_addr = grab()
             }
-            if ($0 ~ /\/install\/boot0\.bin/) {
+            if ($0 ~ /load / && $0 ~ /\/install\/boot0\.bin/) {
                 nload = nload + 1
                 loads[nload] = grab()
             }
@@ -535,8 +577,26 @@ fi
 if ! grep -q saveenv "$SD"; then
     say "boot.cmd has no saveenv"
 fi
-if ! grep -q 'setexpr pf_emmc_boot0_mod ${filesize} % 200' "$SD"; then
-    say "boot.cmd alignment is not hex setexpr % 200"
+if grep -q 'setexpr pf_emmc_boot0_mod ${filesize} % 200' "$SD"; then
+    say "boot.cmd still requires a 512-byte multiple"
+fi
+if ! grep -q 'setexpr pf_emmc_boot0_pad ${filesize} + 1ff' "$SD"; then
+    say "boot.cmd does not round the boot0 size up"
+fi
+if ! grep -q 'setexpr pf_emmc_boot0_expect ${pf_emmc_boot0_pad} / 200' "$SD"; then
+    say "boot.cmd block count is not the rounded size"
+fi
+if ! grep -q 'mw.b 0x42000000 0 ${pf_emmc_boot0_bytes}' "$SD"; then
+    say "boot.cmd does not zero the boot0 load buffer"
+fi
+if ! awk '
+    /mw\.b 0x42000000 0/ && !seen_mw { seen_mw = NR }
+    /load .*0x42000000 \/install\/boot0\.bin/ && !seen_load { seen_load = NR }
+    END {
+        if (seen_mw == 0 || seen_load == 0 || seen_mw > seen_load) exit 1
+    }
+' "$SD"; then
+    say "boot.cmd zeros the boot0 buffer after the load"
 fi
 if ! grep -q 'setexpr pf_emmc_boot0_over ${filesize} / 100001' "$SD"; then
     say "boot.cmd 1MiB cap is not hex setexpr / 100001"
@@ -610,6 +670,33 @@ hb=$(head -c "$n" "$fb" | sha256sum | awk '{print $1}')
 [ "$ha" = "$hb" ]
 EOF
 chmod 755 "$WORK/bin/cmp.b"
+cat > "$WORK/bin/mw.b" << 'EOF'
+#!/bin/sh
+# mw.b addr value count. count is hexadecimal, same as U-Boot mw.
+set -eu
+if [ "$#" -lt 3 ]; then
+    exit 1
+fi
+addr=$1
+val=$2
+count=$(printf '%d' "0x$3") || exit 1
+case "$addr$val$3" in
+    /dev*|*mmcblk*) exit 1 ;;
+esac
+if [ -z "${PF_RAM:-}" ]; then
+    exit 1
+fi
+mkdir -p "$PF_RAM"
+python3 -c 'import sys
+n = int(sys.argv[1])
+v = int(sys.argv[2], 16) & 0xFF
+open(sys.argv[3], "wb").write(bytes([v]) * n)
+' "$count" "$val" "$PF_RAM/$addr"
+if [ -n "${PF_MW_LOG:-}" ]; then
+    printf '%s\n' "$*" >> "$PF_MW_LOG"
+fi
+EOF
+chmod 755 "$WORK/bin/mw.b"
 PATH="$WORK/bin:$PATH"
 export PATH
 
@@ -1157,7 +1244,8 @@ read 0x43000000 0 800" ]; then
     fi
     boot0_flag_stays || exit 1
     sd_boot_continued || exit 1
-    [ "$(boot0_load_count)" = 1 ] || exit 1
+    # The cap is applied before the load, so an over-cap file is not loaded.
+    [ "$(boot0_load_count)" = 0 ] || exit 1
     [ "$(sha256sum "$PF_BOOT0_NODE" | awk '{print $1}')" = "$_node" ] || exit 1
 ) || say "boot0 just over 1MiB"
 
@@ -1281,6 +1369,65 @@ read 0x43000000 0 800" ]; then
         exit 1
     fi
 ) || say "boot0 hash match"
+
+# 505976 bytes is the pinned image length and is not a multiple of 512.
+# Ceil is 989 blocks (0x3dd). The fixture is not the vendor image.
+(
+    set +u
+    prepare_sd_boot0 odd
+    PF_MW_LOG=$WORK/sd-odd.mw
+    export PF_MW_LOG
+    : > "$PF_MW_LOG"
+    dd if=/dev/zero of="$PF_TREE/install/boot0.bin" bs=1 count=505976 status=none
+    printf '\245' | dd of="$PF_TREE/install/boot0.bin" bs=1 conv=notrunc status=none
+    printf '\132' | dd of="$PF_TREE/install/boot0.bin" bs=1 seek=505975 conv=notrunc status=none
+    seal_boot0_sha
+    boot_sd_once || {
+        echo "odd-size boot0 script aborted" >&2
+        exit 1
+    }
+    eval "_set=\${pf_emmc_boot0+x}"
+    if [ "$_set" = x ]; then
+        echo "odd-size boot0 flag stayed [${pf_emmc_boot0:-}]" >&2
+        exit 1
+    fi
+    if ! mmc_wrote; then
+        echo "odd-size boot0 was not written" >&2
+        cat "$PF_MMC_LOG" >&2
+        exit 1
+    fi
+    if [ "$(cat "$PF_MMC_LOG")" != "dev 1 1
+write 0x42000000 0 3dd
+read 0x43000000 0 3dd" ]; then
+        echo "odd-size boot0 mmc log" >&2
+        cat "$PF_MMC_LOG" >&2
+        exit 1
+    fi
+    if [ "$(cat "$PF_MW_LOG")" != "0x42000000 0 7ba00" ]; then
+        echo "odd-size boot0 buffer was not zeroed for 989 sectors" >&2
+        cat "$PF_MW_LOG" >&2
+        exit 1
+    fi
+    if [ "$(boot0_load_count)" != 2 ]; then
+        echo "odd-size boot0 load count $(boot0_load_count)" >&2
+        exit 1
+    fi
+    python3 - "$PF_TREE/install/boot0.bin" "$PF_RAM/boot0-write.bin" << 'PY'
+import sys
+src = open(sys.argv[1], "rb").read()
+got = open(sys.argv[2], "rb").read()
+if len(src) != 505976:
+    sys.exit("fixture %d" % len(src))
+if src[0] != 0xA5 or src[-1] != 0x5A:
+    sys.exit("fixture pattern")
+if len(got) != 989 * 512:
+    sys.exit("write length %d" % len(got))
+if got[:505976] != src:
+    sys.exit("write prefix")
+if got[505976:] != b"\x00" * (len(got) - 505976):
+    sys.exit("write tail")
+PY
+) || say "boot0 odd size"
 
 if [ "$got_sd" != "$WANT_SD" ]; then
     say "image/boot/boot.cmd changed ($got_sd)"

@@ -112,6 +112,10 @@ pf_manifest_lines() {
     _ml_bytes=$2
     _ml_gz=$PF_P3/emmc-user.img.gz
     _ml_mtime=
+    _ml_ext_sha=
+    _ml_b0_sha=
+    _ml_b0_n=
+    _ml_name=
     if pf_gz_recorded_ok; then
         # mutation-anchor: gz-manifest-var
         _ml_h=${PF_GZ_SHA:-}
@@ -143,7 +147,30 @@ pf_manifest_lines() {
         _ml_h=$(sha256sum "$PF_P3/ext_csd.bin" | awk '{ print $1 }')
         _ml_s=$(wc -c < "$PF_P3/ext_csd.bin" | tr -d ' ')
         printf '%s  %s  ext_csd.bin\n' "$_ml_h" "$_ml_s"
+        if [ ! -L "$PF_P3/ext_csd.bin" ]; then
+            _ml_ext_sha=$_ml_h
+        fi
     fi
+    if [ -f "$PF_P3/boot0.bin.gz" ] && [ ! -L "$PF_P3/boot0.bin.gz" ]; then
+        _ml_raw=$PF_P3/.boot0.raw.tmp
+        rm -f "$_ml_raw"
+        if gzip -dc "$PF_P3/boot0.bin.gz" > "$_ml_raw"; then
+            _ml_b0_n=$(wc -c < "$_ml_raw" | tr -d ' ')
+            _ml_b0_sha=$(sha256sum "$_ml_raw" | awk '{ print $1 }')
+        fi
+        rm -f "$_ml_raw"
+    fi
+    if [ -n "${PF_EMMC_NAME:-}" ] && command -v pf_sys >/dev/null 2>&1; then
+        if ! command -v pf_is_test >/dev/null 2>&1 || ! pf_is_test || [ -n "${PF_SYSFS:-}" ]; then
+            _ml_nf=$(pf_sys)/block/$PF_EMMC_NAME/device/name
+            if [ -f "$_ml_nf" ] && [ ! -L "$_ml_nf" ]; then
+                _ml_name=$(tr -d '\n\r' < "$_ml_nf") || _ml_name=
+            fi
+        fi
+    fi
+    case "$_ml_name" in
+        ''|*[!A-Za-z0-9._-]*) _ml_name= ;;
+    esac
     # mutation-anchor: manifest-raw-pair
     _ml_emit=0
     if pf_manifest_sha_ok "$_ml_sha" && pf_manifest_bytes_ok "$_ml_bytes"; then
@@ -158,6 +185,19 @@ pf_manifest_lines() {
         printf 'raw_bytes=%s\n' "$_ml_bytes"
     fi
     # mutation-anchor: manifest-no-lone-bytes-end
+    if [ -n "$_ml_ext_sha" ]; then
+        printf 'ext_csd_sha256=%s\n' "$_ml_ext_sha"
+    fi
+    case "$_ml_b0_n" in
+        ''|*[!0-9]*|0) _ml_b0_sha= ;;
+    esac
+    if [ -n "$_ml_b0_sha" ] && [ -n "$_ml_b0_n" ]; then
+        printf 'boot0_raw_sha256=%s\n' "$_ml_b0_sha"
+        printf 'boot0_raw_bytes=%s\n' "$_ml_b0_n"
+    fi
+    if [ -n "$_ml_name" ]; then
+        printf 'emmc_name=%s\n' "$_ml_name"
+    fi
     case "$_ml_mtime" in
         ''|*[!0-9]*) ;;
         *) printf 'gz_hashed_mtime=%s\n' "$_ml_mtime" ;;

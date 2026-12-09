@@ -72,8 +72,9 @@ reading the pinned U-Boot source. It is not proven on a frame.
 `PF_EMMC_BOOT0` defaults to `uboot` and is written to BUILDINFO. The same
 image is placed in the user area at 8 KiB by Linux, last among the
 user-area writes, and at offset 0 of hardware boot0 by the SD one-shot
-(`mmc write` of `filesize/512` blocks; the rest of the node is left as
-it was). Hardware boot0 is written only by that step in
+(`mmc write` of `ceil(filesize/512)` blocks; the tail of the last sector
+is zero and the rest of the node is left as it was). Hardware boot0 is
+written only by that step in
 `image/boot/boot.cmd`. Linux does not write `mmcblk*boot0`, boot1, RPMB,
 `force_ro`, or EXT_CSD.
 There is no `linux` value. `skip` does nothing and is for development and
@@ -91,17 +92,19 @@ once inside the dd helper, and not again in the same boot.
 
 1. Full `target_preflight` in this boot, plus the extra checks: eMMC
    identity against the manifest, stock or our partial-install layout,
-   `boot0.bin.gz` present and fully verified, `raw_bytes` not beyond the
-   user-area size, and the wall-clock cap. No write. Markers, including
+   `boot0.bin.gz` present and fully verified, live user-area bytes equal
+   to `emmc_bytes` when that key is present and otherwise equal to
+   `raw_bytes`, and the wall-clock cap. No write. Markers, including
    `backup.done`, do not replace this check. The later-boot mtime shortcut
    is not used. A background backup-check result is not a precondition.
    Failure is E-20 and must not write. Consent-time E-21 and E-22 stay as
-   they are.
-2. Stage on the SD card: `p1/install/head16m.img`, `boot0.bin`,
-   `pfboot.ext4.img`, `pfdata.ext4.img`, and `SHA256SUMS`. This step does
-   not change the eMMC.
-3. Run the full preflight again immediately before the next destructive
-   step. Zero user area 0–16 MiB first, then 16 MiB to the end. Try
+   they are. This preflight runs once per boot.
+2. Stage `head16m.img`, `boot0.bin`, `boot0.sha256`, and `SHA256SUMS` on
+   `p1/install/`. `pfboot.ext4.img` and `pfdata.ext4.img` stay in the work
+   directory. This step does not change the eMMC. A failed copy is E-21.05
+   before the step is marked done.
+3. Do not run the full preflight a second time in this boot. Zero user
+   area 0–16 MiB first, then 16 MiB to the end. Try
    `blkdiscard -z`, then `dd`. A stop after this zero and before step 5
    leaves no eGON at 8 KiB.
 4. Write p1. Build `PFDATA` with `mke2fs` as a file and write that file.
