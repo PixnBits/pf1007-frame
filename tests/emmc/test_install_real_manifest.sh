@@ -96,6 +96,9 @@ if [ "$_rc" -ne 0 ]; then
     emmc_fail "live-card apply rc $_rc"
 fi
 emmc_assert_layout uboot
+if ! grep -q '^serial=0x2ae2b418$' "$T/p1/firstboot/install.identity"; then
+    emmc_fail "fresh identity serial"
+fi
 
 # Current writer. The new keys are checked, and the install completes.
 emmc_prepare
@@ -124,6 +127,9 @@ if [ "$_rc" -ne 0 ]; then
     emmc_fail "new writer apply rc $_rc"
 fi
 emmc_assert_layout uboot
+if ! grep -q '^serial=0x2ae2b418$' "$T/p1/firstboot/install.identity"; then
+    emmc_fail "new writer identity serial"
+fi
 
 # A wrong new boot0 raw key fails before identity.
 emmc_prepare
@@ -235,6 +241,11 @@ fi
 if [ ! -f "$T/p1/firstboot/install.step3.started" ]; then
     emmc_fail "ext_csd kill3 did not start step 3"
 fi
+if ! grep -q '^serial=0x2ae2b418$' "$T/p1/firstboot/install.identity"; then
+    emmc_fail "kill3 identity serial"
+fi
+# Case must not split one device. The live file stays 0x2ae2b418.
+sed -i 's/^serial=.*/serial=0x2AE2B418/' "$T/p1/firstboot/install.identity"
 printf 'ff' | dd of="$T/debug/mmc1/$_card/ext_csd" bs=1 count=2 conv=notrunc status=none
 unset PF_FAULT
 rm -f "$PF_REPORT"
@@ -328,7 +339,22 @@ plant_bad_identity() {
     fi
 }
 
-plant_bad_identity deadbeef 305419896 "wrong cid"
-plant_bad_identity 0123456789abcdef0123456789abcdef 1 "wrong serial"
+plant_bad_identity deadbeef 0x2ae2b418 "wrong cid"
+plant_bad_identity 1501004d4147324743032ae2b418b055 0x00000001 "wrong serial"
+
+# The device id is read after the live ext_csd compare and before step 3.
+reject_serial() {
+    emmc_prepare
+    plant_debugfs "$T/p3/ext_csd.bin"
+    printf '%s\n' "$1" > "$T/sys/block/mmcblk2/device/serial"
+    expect_closed "$2" E-20.07
+    if ! grep -q '^why=identity$' "$PF_REPORT"; then
+        emmc_fail "$2 why not identity"
+    fi
+}
+
+reject_serial '12 34' "serial spaces"
+reject_serial '0x' "serial bare prefix"
+reject_serial 'zz' "serial garbage"
 
 echo "test_install_real_manifest ok"

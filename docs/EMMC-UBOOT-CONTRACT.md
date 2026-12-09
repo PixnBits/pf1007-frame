@@ -486,7 +486,9 @@ Markers record progress only.
   After a user-area step has started, the live ext_csd is not compared
   again. The marker must exist, its ext_csd hash must equal the backup's
   expected hash, and its cid and serial must equal the live device.
-  Otherwise the result is E-20.07. A step marker alone is not enough.
+  The serial is the kernel sysfs form, an optional `0x` prefix and hex
+  digits, and that compare ignores case. Otherwise the result is E-20.07.
+  A step marker alone is not enough.
 - The eMMC is still the stock layout or our own partial-install layout.
 - Before any hardware boot0 write, this unit has the read-only proof in
   section 2: its BROM boots an SD card that contains our SPL before the

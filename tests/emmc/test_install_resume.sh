@@ -71,6 +71,9 @@ if [ "$_rc" -ne 137 ]; then
     emmc_fail "wipe kill4 rc $_rc"
 fi
 [ -f "$T/p1/firstboot/install.step3.done" ] || emmc_fail "wipe kill4 lost step 3"
+if ! grep -q '^serial=0x2ae2b418$' "$T/p1/firstboot/install.identity"; then
+    emmc_fail "kill4 identity serial"
+fi
 _step3=$(cat "$T/p1/firstboot/install.step3.done")
 rm -rf "$PF_WORK"
 mkdir -p "$PF_WORK"

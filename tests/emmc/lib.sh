@@ -391,9 +391,9 @@ if got != digest or len(got) != 32:
         emmc_fail "identity marker hash"
     fi
     _cid=$(tr -d '\n\r' < "$T/sys/block/mmcblk2/device/cid")
-    _ser=$(tr -d '\n\r' < "$T/sys/block/mmcblk2/device/serial")
+    _ser=$(tr -d '\n\r' < "$T/sys/block/mmcblk2/device/serial" | tr 'ABCDEFX' 'abcdefx')
     _mc=$(awk -F= '$1=="cid" { print $2; exit }' "$_id")
-    _ms=$(awk -F= '$1=="serial" { print $2; exit }' "$_id")
+    _ms=$(awk -F= '$1=="serial" { print $2; exit }' "$_id" | tr 'ABCDEFX' 'abcdefx')
     if [ "$_mc" != "$_cid" ] || [ "$_ms" != "$_ser" ]; then
         emmc_fail "identity marker device"
     fi

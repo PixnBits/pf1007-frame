@@ -1915,6 +1915,19 @@ pf_emmc_manuf_read() { return 1; }' \
         fi
         run_one emmc-identity-cid "$work" emmc/test_install_real_manifest.sh
     fi
+    if pf_mut_wanted emmc-serial-hex; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-serial-hex$/,/# mutation-anchor: emmc-serial-hex-end$/c\
+    case $_id_s in *[!0-9]*) return 1 ;; esac' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q '# mutation-anchor: emmc-serial-hex' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "emmc-serial-hex: sed did not change the file" >&2
+            exit 1
+        fi
+        run_one emmc-serial-hex "$work" emmc/test_install_real_manifest.sh
+    fi
     if pf_mut_wanted emmc-extcsd-live; then
         emmc_mut_ran=$((emmc_mut_ran + 1))
         work=$(copy_tree)
@@ -3654,7 +3667,7 @@ n=$(printf '%s\n' \
     boot-proof-host-default \
     emmc-fail-sentence emmc-verify-cap-check emmc-progress-ui emmc-manuf \
     emmc-boot0-raw-absent emmc-identity-extcsd emmc-extcsd-after-write \
-    emmc-identity-marker emmc-identity-cid \
+    emmc-identity-marker emmc-identity-cid emmc-serial-hex \
     emmc-extcsd-live \
     emmc-stage-publish emmc-step-marker emmc-work-restage \
     err-subcode-bare err-qr-title err-report-subcode \

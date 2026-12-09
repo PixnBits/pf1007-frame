@@ -722,7 +722,9 @@ pf_emmc_boot0_gz_ok() {
     return 0
 }
 
-# cid is hex. serial is the decimal sysfs value. Empty or odd characters fail.
+# cid is hex. serial is the kernel sysfs form: optional 0x prefix, then hex.
+# Empty, a bare prefix, and any other character fail. The length cap is the
+# whole token. Stored and compared serials are lower case.
 pf_emmc_device_id() {
     [ -n "${PF_EMMC_NAME:-}" ] || return 1
     _id_base=$(pf_sys)/block/$PF_EMMC_NAME/device
@@ -737,14 +739,20 @@ pf_emmc_device_id() {
     case "$_id_c" in
         ''|*[!0-9A-Fa-f]*) return 1 ;;
     esac
+    # mutation-anchor: emmc-serial-hex
+    _id_body=$_id_s
     case "$_id_s" in
-        ''|*[!0-9]*) return 1 ;;
+        0[xX]*) _id_body=${_id_s#0[xX]} ;;
     esac
+    case "$_id_body" in
+        ''|*[!0-9A-Fa-f]*) return 1 ;;
+    esac
+    # mutation-anchor: emmc-serial-hex-end
     if [ "${#_id_c}" -gt 64 ] || [ "${#_id_s}" -gt 20 ]; then
         return 1
     fi
     PF_EMMC_DEV_CID=$_id_c
-    PF_EMMC_DEV_SERIAL=$_id_s
+    PF_EMMC_DEV_SERIAL=$(printf '%s' "$_id_s" | tr 'ABCDEFX' 'abcdefx') || return 1
     return 0
 }
 
@@ -760,6 +768,7 @@ pf_emmc_identity_marker_ok() {
     [ -n "$_im_ext" ] && [ "$_im_ext" = "$_im_want" ] || return 1
     _im_cid=$(awk -F= '$1=="cid" { print $2; exit }' "$_im_path") || return 1
     _im_ser=$(awk -F= '$1=="serial" { print $2; exit }' "$_im_path") || return 1
+    _im_ser=$(printf '%s' "$_im_ser" | tr 'ABCDEFX' 'abcdefx') || return 1
     if ! pf_emmc_device_id; then
         return 1
     fi
