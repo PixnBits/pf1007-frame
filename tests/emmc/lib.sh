@@ -108,8 +108,12 @@ emmc_prepare() {
         > "$T/sys/block/mmcblk2boot0/size"
 
     # shellcheck disable=SC1091
+    . "$ROOT/image/installer/lib/common.sh"
+    # shellcheck disable=SC1091
     . "$ROOT/image/installer/lib/verify.sh"
     unset PF_GZ_SHA PF_GZ_BYTES PF_GZ_HASHED_MTIME
+    # The backup writer reads the live card name when the node is known.
+    export PF_EMMC_NAME=mmcblk2
     pf_manifest_lines "$_raw_sha" "$_raw_bytes" > "$T/p3/MANIFEST.txt"
     sha256sum "$T/p3/MANIFEST.txt" | awk '{ print $1 }' > "$T/p1/firstboot/backup.done"
 
@@ -369,6 +373,30 @@ if got != digest or len(got) != 32:
     cmp "$T/p1/boot0.sha256" "$T/p1/install/boot0.sha256" || emmc_fail "staged boot0 pin"
     dd if="$T/emmc.img" of="$T/head-read.img" bs=1M count=16 status=none
     cmp "$T/p1/install/head16m.img" "$T/head-read.img" || emmc_fail "head readback"
+    [ -f "$T/p1/install/work-images.sha256" ] || emmc_fail "work image sums missing"
+    _wb=$(sha256sum "$PF_WORK/pfboot.ext4.img" | awk '{ print $1 }')
+    _wd=$(sha256sum "$PF_WORK/pfdata.ext4.img" | awk '{ print $1 }')
+    _rb=$(awk '$2=="pfboot.ext4.img" { print $1; exit }' "$T/p1/install/work-images.sha256")
+    _rd=$(awk '$2=="pfdata.ext4.img" { print $1; exit }' "$T/p1/install/work-images.sha256")
+    if [ "$_wb" != "$_rb" ] || [ "$_wd" != "$_rd" ]; then
+        emmc_fail "work image sums"
+    fi
+    _id=$T/p1/firstboot/install.identity
+    if [ ! -f "$_id" ] || [ -L "$_id" ]; then
+        emmc_fail "identity marker missing"
+    fi
+    _want=$(sha256sum "$T/p3/ext_csd.bin" | awk '{ print $1 }')
+    _got=$(awk -F= '$1=="ext_csd_sha256" { print $2; exit }' "$_id")
+    if [ "$_got" != "$_want" ]; then
+        emmc_fail "identity marker hash"
+    fi
+    _cid=$(tr -d '\n\r' < "$T/sys/block/mmcblk2/device/cid")
+    _ser=$(tr -d '\n\r' < "$T/sys/block/mmcblk2/device/serial")
+    _mc=$(awk -F= '$1=="cid" { print $2; exit }' "$_id")
+    _ms=$(awk -F= '$1=="serial" { print $2; exit }' "$_id")
+    if [ "$_mc" != "$_cid" ] || [ "$_ms" != "$_ser" ]; then
+        emmc_fail "identity marker device"
+    fi
 }
 
 # Refuse rm -rf of anything that is not a child of the temp root.

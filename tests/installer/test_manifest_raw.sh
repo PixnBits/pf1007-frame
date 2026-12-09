@@ -252,4 +252,70 @@ export PF_PASS1_SHA PF_EMMC_BYTES
 pf_write_manifest
 assert_manifest '' '' "pass 1 empty bytes omits"
 
+# New keys appear only when the backup inputs exist. The cases above have
+# none of those inputs, so their exact compares stay the old lines.
+printf 'boot0-raw\n' | gzip -c -n > "$PF_P3/boot0.bin.gz"
+printf 'extcsd-bytes\n' > "$PF_P3/ext_csd.bin"
+mkdir -p "$WORK/sys/block/mmcblk2/device"
+printf 'goodman\n' > "$WORK/sys/block/mmcblk2/device/name"
+PF_SYSFS=$WORK/sys
+PF_EMMC_NAME=mmcblk2
+export PF_SYSFS PF_EMMC_NAME
+pf_manifest_lines "$sha_a" "$bytes_a" > "$WORK/lines.out"
+_gh=$(sha256sum "$PF_P3/emmc-user.img.gz" | awk '{ print $1 }')
+_gs=$(wc -c < "$PF_P3/emmc-user.img.gz" | tr -d ' ')
+_b0h=$(sha256sum "$PF_P3/boot0.bin.gz" | awk '{ print $1 }')
+_b0s=$(wc -c < "$PF_P3/boot0.bin.gz" | tr -d ' ')
+_eh=$(sha256sum "$PF_P3/ext_csd.bin" | awk '{ print $1 }')
+_es=$(wc -c < "$PF_P3/ext_csd.bin" | tr -d ' ')
+_rh=$(gzip -dc "$PF_P3/boot0.bin.gz" | sha256sum | awk '{ print $1 }')
+_rn=$(gzip -dc "$PF_P3/boot0.bin.gz" | wc -c | tr -d ' ')
+if ! grep -q "^${_gh}  ${_gs}  emmc-user.img.gz$" "$WORK/lines.out"; then
+    fail "new keys dropped the user line"
+fi
+if ! grep -q "^${_b0h}  ${_b0s}  boot0.bin.gz$" "$WORK/lines.out"; then
+    fail "new keys dropped boot0.bin.gz"
+fi
+if ! grep -q "^${_eh}  ${_es}  ext_csd.bin$" "$WORK/lines.out"; then
+    fail "new keys dropped ext_csd.bin"
+fi
+if ! grep -q "^raw_sha256=${sha_a}$" "$WORK/lines.out"; then
+    fail "new keys dropped raw_sha256"
+fi
+if ! grep -q "^raw_bytes=${bytes_a}$" "$WORK/lines.out"; then
+    fail "new keys dropped raw_bytes"
+fi
+if ! grep -q "^ext_csd_sha256=${_eh}$" "$WORK/lines.out"; then
+    fail "ext_csd_sha256"
+fi
+if ! grep -q "^boot0_raw_sha256=${_rh}$" "$WORK/lines.out"; then
+    fail "boot0_raw_sha256"
+fi
+if ! grep -q "^boot0_raw_bytes=${_rn}$" "$WORK/lines.out"; then
+    fail "boot0_raw_bytes"
+fi
+if ! grep -q '^emmc_name=goodman$' "$WORK/lines.out"; then
+    fail "emmc_name"
+fi
+if [ -e "$PF_P3/.boot0.raw.tmp" ]; then
+    fail "boot0 raw temp left behind"
+fi
+cp "$WORK/lines.out" "$PF_P3/MANIFEST.txt"
+pf_write_manifest
+_got=$(tr -d '\n' < "$PF_P1/firstboot/backup.done")
+_now=$(sha256sum "$PF_P3/MANIFEST.txt" | awk '{ print $1 }')
+if [ "$_got" != "$_now" ]; then
+    fail "backup.done is not the manifest hash"
+fi
+if ! grep -q "^ext_csd_sha256=${_eh}$" "$PF_P3/MANIFEST.txt"; then
+    fail "write_manifest dropped ext_csd_sha256"
+fi
+unset PF_EMMC_NAME
+rm -f "$PF_P3/boot0.bin.gz" "$PF_P3/ext_csd.bin"
+pf_manifest_lines "$sha_a" "$bytes_a" > "$WORK/lines.out"
+if grep -E -q '^(emmc_name|ext_csd_sha256|boot0_raw_sha256|boot0_raw_bytes)=' \
+    "$WORK/lines.out"; then
+    fail "missing inputs still emitted a new key"
+fi
+
 printf '%s\n' "test_manifest_raw ok"

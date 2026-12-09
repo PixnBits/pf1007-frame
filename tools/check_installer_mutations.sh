@@ -1889,6 +1889,32 @@ pf_emmc_manuf_read() { return 1; }' \
         fi
         run_one emmc-extcsd-after-write "$work" emmc/test_install_real_manifest.sh
     fi
+    if pf_mut_wanted emmc-identity-marker; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-identity-marker$/,/# mutation-anchor: emmc-identity-marker-end$/c\
+        :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q '# mutation-anchor: emmc-identity-marker' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "emmc-identity-marker: sed did not change the file" >&2
+            exit 1
+        fi
+        run_one emmc-identity-marker "$work" emmc/test_install_real_manifest.sh
+    fi
+    if pf_mut_wanted emmc-identity-cid; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-identity-cid$/,/# mutation-anchor: emmc-identity-cid-end$/c\
+    return 0' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q '# mutation-anchor: emmc-identity-cid' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "emmc-identity-cid: sed did not change the file" >&2
+            exit 1
+        fi
+        run_one emmc-identity-cid "$work" emmc/test_install_real_manifest.sh
+    fi
     if pf_mut_wanted emmc-extcsd-live; then
         emmc_mut_ran=$((emmc_mut_ran + 1))
         work=$(copy_tree)
@@ -3628,6 +3654,7 @@ n=$(printf '%s\n' \
     boot-proof-host-default \
     emmc-fail-sentence emmc-verify-cap-check emmc-progress-ui emmc-manuf \
     emmc-boot0-raw-absent emmc-identity-extcsd emmc-extcsd-after-write \
+    emmc-identity-marker emmc-identity-cid \
     emmc-extcsd-live \
     emmc-stage-publish emmc-step-marker emmc-work-restage \
     err-subcode-bare err-qr-title err-report-subcode \

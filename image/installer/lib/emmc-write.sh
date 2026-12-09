@@ -722,7 +722,106 @@ pf_emmc_boot0_gz_ok() {
     return 0
 }
 
+# cid is hex. serial is the decimal sysfs value. Empty or odd characters fail.
+pf_emmc_device_id() {
+    [ -n "${PF_EMMC_NAME:-}" ] || return 1
+    _id_base=$(pf_sys)/block/$PF_EMMC_NAME/device
+    _id_cid=$_id_base/cid
+    _id_ser=$_id_base/serial
+    if [ ! -f "$_id_cid" ] || [ -L "$_id_cid" ] \
+        || [ ! -f "$_id_ser" ] || [ -L "$_id_ser" ]; then
+        return 1
+    fi
+    _id_c=$(tr -d '\n\r' < "$_id_cid") || return 1
+    _id_s=$(tr -d '\n\r' < "$_id_ser") || return 1
+    case "$_id_c" in
+        ''|*[!0-9A-Fa-f]*) return 1 ;;
+    esac
+    case "$_id_s" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    if [ "${#_id_c}" -gt 64 ] || [ "${#_id_s}" -gt 20 ]; then
+        return 1
+    fi
+    PF_EMMC_DEV_CID=$_id_c
+    PF_EMMC_DEV_SERIAL=$_id_s
+    return 0
+}
+
+# Touched path only. The ext_csd hash is the backup's expected hash.
+# cid and serial are the live device, not the backup.
+pf_emmc_identity_marker_ok() {
+    _im_want=$1
+    _im_path=$(pf_marker_dir)/install.identity
+    if [ ! -f "$_im_path" ] || [ -L "$_im_path" ]; then
+        return 1
+    fi
+    _im_ext=$(awk -F= '$1=="ext_csd_sha256" { print $2; exit }' "$_im_path") || return 1
+    [ -n "$_im_ext" ] && [ "$_im_ext" = "$_im_want" ] || return 1
+    _im_cid=$(awk -F= '$1=="cid" { print $2; exit }' "$_im_path") || return 1
+    _im_ser=$(awk -F= '$1=="serial" { print $2; exit }' "$_im_path") || return 1
+    if ! pf_emmc_device_id; then
+        return 1
+    fi
+    # mutation-anchor: emmc-identity-cid
+    [ "$_im_cid" = "$PF_EMMC_DEV_CID" ] || return 1
+    [ "$_im_ser" = "$PF_EMMC_DEV_SERIAL" ] || return 1
+    # mutation-anchor: emmc-identity-cid-end
+    return 0
+}
+
+# Write p1/firstboot/install.identity only after a live compare in this boot.
+# Temp, verify, rename, verify. A bad write is a marker failure.
+pf_emmc_identity_commit() {
+    if [ "${PF_EMMC_LIVE_OK:-}" != 1 ]; then
+        return 0
+    fi
+    _ic_ext=${PF_EMMC_LIVE_EXT:-}
+    case "$_ic_ext" in
+        ''|*[!0-9a-f]*) pf_emmc_fail E-20.07 "identity" ;;
+    esac
+    if [ "${#_ic_ext}" -ne 64 ]; then
+        pf_emmc_fail E-20.07 "identity"
+    fi
+    if ! pf_emmc_device_id; then
+        pf_emmc_fail E-20.07 "identity"
+    fi
+    _ic_dir=$(pf_marker_dir)
+    mkdir -p "$_ic_dir" || pf_emmc_fail E-07.01 "marker"
+    _ic_dest=$_ic_dir/install.identity
+    _ic_tmp=$_ic_dest.tmp
+    _ic_exp=${PF_WORK:?}/install.identity.expect
+    if [ -L "$_ic_dest" ] || [ -L "$_ic_tmp" ] || [ -L "$_ic_exp" ]; then
+        pf_emmc_fail E-07.01 "marker"
+    fi
+    if ! printf 'ext_csd_sha256=%s\ncid=%s\nserial=%s\n' \
+        "$_ic_ext" "$PF_EMMC_DEV_CID" "$PF_EMMC_DEV_SERIAL" > "$_ic_exp"; then
+        rm -f "$_ic_exp"
+        pf_emmc_fail E-07.01 "marker"
+    fi
+    if ! cp "$_ic_exp" "$_ic_tmp"; then
+        rm -f "$_ic_exp" "$_ic_tmp"
+        pf_emmc_fail E-07.01 "marker"
+    fi
+    if ! cmp -s "$_ic_tmp" "$_ic_exp"; then
+        rm -f "$_ic_exp" "$_ic_tmp"
+        pf_emmc_fail E-07.01 "marker"
+    fi
+    if ! mv -f "$_ic_tmp" "$_ic_dest"; then
+        rm -f "$_ic_exp" "$_ic_tmp"
+        pf_emmc_fail E-07.01 "marker"
+    fi
+    if ! cmp -s "$_ic_dest" "$_ic_exp"; then
+        rm -f "$_ic_exp"
+        pf_emmc_fail E-07.01 "marker"
+    fi
+    rm -f "$_ic_exp"
+}
+
 pf_emmc_identity_ok() {
+    # A touched resume must not keep a live-ok flag from an earlier call.
+    PF_EMMC_LIVE_OK=
+    PF_EMMC_LIVE_EXT=
     _p=$(pf_emmc_user_path) || return 1
     _man=${PF_P3:?}/MANIFEST.txt
     [ -f "$_man" ] || return 1
@@ -757,6 +856,7 @@ pf_emmc_identity_ok() {
     [ "$_file_ext" = "$_want_ext" ] || return 1
     # A zero or a boot-area write can change status and PARTITION_CONFIG.
     # Before any user-area step, the live text must still match the backup.
+    # After that, install.identity from the passing compare is the check.
     # mutation-anchor: emmc-extcsd-after-write
     if ! pf_emmc_user_area_touched; then
     # mutation-anchor: emmc-extcsd-after-write-end
@@ -765,6 +865,14 @@ pf_emmc_identity_ok() {
         fi
         _live_ext=$(sha256sum "$PF_WORK/ext_csd.live" | awk '{ print $1 }') || return 1
         [ "$_live_ext" = "$_want_ext" ] || return 1
+        PF_EMMC_LIVE_OK=1
+        PF_EMMC_LIVE_EXT=$_live_ext
+    else
+        # mutation-anchor: emmc-identity-marker
+        if ! pf_emmc_identity_marker_ok "$_want_ext"; then
+            return 1
+        fi
+        # mutation-anchor: emmc-identity-marker-end
     fi
     # mutation-anchor: emmc-identity-extcsd-end
     return 0
@@ -1562,6 +1670,7 @@ pf_emmc_stage() {
         fi
     done < "$PF_P1/install/SHA256SUMS"
     # mutation-anchor: emmc-stage-publish-end
+    pf_emmc_record_work_hashes
 }
 
 pf_emmc_zero_range() {
@@ -1579,6 +1688,65 @@ pf_emmc_zero_range() {
         return 0
     fi
     return 1
+}
+
+# Hashes of the two work images, taken when step 2 staged them.
+# Not part of p1/install/SHA256SUMS: those names are the files U-Boot reads.
+pf_emmc_record_work_hashes() {
+    _wh1=$PF_WORK/pfboot.ext4.img
+    _wh2=$PF_WORK/pfdata.ext4.img
+    if [ -L "$_wh1" ] || [ ! -f "$_wh1" ] || [ -L "$_wh2" ] || [ ! -f "$_wh2" ]; then
+        pf_emmc_fail E-21.05 "staged image"
+    fi
+    _wh_b=$(sha256sum "$_wh1" | awk '{ print $1 }') || pf_emmc_fail E-21.05 "staged image"
+    _wh_d=$(sha256sum "$_wh2" | awk '{ print $1 }') || pf_emmc_fail E-21.05 "staged image"
+    case "$_wh_b" in
+        ''|*[!0-9a-f]*) pf_emmc_fail E-21.05 "staged image" ;;
+    esac
+    case "$_wh_d" in
+        ''|*[!0-9a-f]*) pf_emmc_fail E-21.05 "staged image" ;;
+    esac
+    mkdir -p "$PF_P1/install" || pf_emmc_fail E-21.05 "staged image"
+    _wh_dest=$PF_P1/install/work-images.sha256
+    _wh_tmp=$_wh_dest.tmp
+    _wh_exp=${PF_WORK:?}/work-images.sha256.expect
+    if [ -L "$_wh_dest" ] || [ -L "$_wh_tmp" ] || [ -L "$_wh_exp" ]; then
+        pf_emmc_fail E-21.05 "staged image"
+    fi
+    if ! printf '%s  pfboot.ext4.img\n%s  pfdata.ext4.img\n' "$_wh_b" "$_wh_d" > "$_wh_exp"; then
+        rm -f "$_wh_exp"
+        pf_emmc_fail E-21.05 "staged image"
+    fi
+    if ! cp "$_wh_exp" "$_wh_tmp"; then
+        rm -f "$_wh_exp" "$_wh_tmp"
+        pf_emmc_fail E-21.05 "staged image"
+    fi
+    if ! cmp -s "$_wh_tmp" "$_wh_exp"; then
+        rm -f "$_wh_exp" "$_wh_tmp"
+        pf_emmc_fail E-21.05 "staged image"
+    fi
+    if ! mv -f "$_wh_tmp" "$_wh_dest"; then
+        rm -f "$_wh_exp" "$_wh_tmp"
+        pf_emmc_fail E-21.05 "staged image"
+    fi
+    if ! cmp -s "$_wh_dest" "$_wh_exp"; then
+        rm -f "$_wh_exp"
+        pf_emmc_fail E-21.05 "staged image"
+    fi
+    rm -f "$_wh_exp"
+}
+
+# 0 when $PF_WORK/$1 still matches the hash recorded at stage time.
+pf_emmc_work_image_hash_ok() {
+    _wi_name=$1
+    _wi_img=$PF_WORK/$_wi_name
+    _wi_rec=$PF_P1/install/work-images.sha256
+    if [ -L "$_wi_img" ] || [ ! -f "$_wi_img" ] || [ -L "$_wi_rec" ] || [ ! -f "$_wi_rec" ]; then
+        return 1
+    fi
+    _wi_want=$(awk -v n="$_wi_name" '$2 == n { print $1; exit }' "$_wi_rec") || return 1
+    _wi_got=$(sha256sum "$_wi_img" | awk '{ print $1 }') || return 1
+    [ -n "$_wi_want" ] && [ "$_wi_want" = "$_wi_got" ]
 }
 
 pf_emmc_step_stage() {
@@ -1607,6 +1775,9 @@ pf_emmc_step_zero() {
         return 0
     fi
     pf_emmc_before_write
+    # Second preflight may be skipped. The marker still has to land before
+    # step 3, and only when the live compare passed in this boot.
+    pf_emmc_identity_commit
     pf_emmc_progress 3 zero
     pf_emmc_step_begin 3
     _bytes=$(pf_disk_bytes "$(pf_emmc_user_path)" emmc) || pf_emmc_fail E-21.03 "size"
@@ -1635,12 +1806,18 @@ pf_emmc_step_parts() {
     if [ -L "$_p1img" ] || [ ! -f "$_p1img" ] || [ -L "$_p2img" ] || [ ! -f "$_p2img" ]; then
         pf_emmc_fail E-21.05 "staged image"
     fi
+    if ! pf_emmc_work_image_hash_ok pfboot.ext4.img; then
+        pf_emmc_fail E-21.05 "staged image"
+    fi
     if [ $((PF_EMMC_P1_START % 2048)) -eq 0 ]; then
         if ! pf_emmc_dd_user if="$_p1img" bs=1048576 seek=$((PF_EMMC_P1_START / 2048)); then
             pf_emmc_fail E-21.06 "p1"
         fi
     elif ! pf_emmc_dd_user if="$_p1img" bs=512 seek="$PF_EMMC_P1_START"; then
         pf_emmc_fail E-21.06 "p1"
+    fi
+    if ! pf_emmc_work_image_hash_ok pfdata.ext4.img; then
+        pf_emmc_fail E-21.05 "staged image"
     fi
     if [ $((PF_EMMC_P2_START % 2048)) -eq 0 ]; then
         if ! pf_emmc_dd_user if="$_p2img" bs=1048576 seek=$((PF_EMMC_P2_START / 2048)); then
@@ -1702,6 +1879,12 @@ pf_emmc_readback() {
     _p2len=$(stat -c %s "$_data") || return 1
     _blen=$(stat -c %s "$_boot") || return 1
     if [ "$_blen" -ne 268435456 ]; then
+        return 1
+    fi
+    if ! pf_emmc_work_image_hash_ok pfboot.ext4.img; then
+        return 1
+    fi
+    if ! pf_emmc_work_image_hash_ok pfdata.ext4.img; then
         return 1
     fi
     {

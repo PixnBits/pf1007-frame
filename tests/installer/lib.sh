@@ -168,6 +168,10 @@ installer_fake_sys() {
     printf 'SD\n' > "$T/sys/devices/platform/soc/1c0f000.mmc/mmc_host/mmc0/mmc0:0001/type"
     printf 'MMC\n' > "$T/sys/devices/platform/soc/1c11000.mmc/mmc_host/mmc2/mmc2:0001/type"
     printf 'goodman\n' > "$T/sys/devices/platform/soc/1c11000.mmc/mmc_host/mmc2/mmc2:0001/name"
+    printf '0123456789abcdef0123456789abcdef\n' \
+        > "$T/sys/devices/platform/soc/1c11000.mmc/mmc_host/mmc2/mmc2:0001/cid"
+    printf '305419896\n' \
+        > "$T/sys/devices/platform/soc/1c11000.mmc/mmc_host/mmc2/mmc2:0001/serial"
     printf '%s\n' "$_sd_secs" > "$T/sys/block/mmcblk0/size"
     printf '%s\n' "$_emmc_secs" > "$T/sys/block/mmcblk2/size"
     printf '0\n' > "$T/sys/block/mmcblk0/ro"

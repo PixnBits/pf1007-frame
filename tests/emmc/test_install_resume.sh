@@ -144,4 +144,150 @@ if [ ! -f "$T/p1/firstboot/install.step2.done" ]; then
 fi
 emmc_assert_layout uboot
 
+# Step 2 recorded the work-image hashes. A later change is not written.
+flip_last() {
+    python3 -c 'import sys
+p = sys.argv[1]
+b = bytearray(open(p, "rb").read())
+b[-1] ^= 0xFF
+open(p, "wb").write(b)
+' "$1"
+}
+
+emmc_prepare
+emmc_source
+pf_emmc_step_zero() {
+    exit 137
+}
+set +e
+(
+    target_apply
+) >"$T/apply.out" 2>"$T/apply.err"
+_rc=$?
+set -e
+if [ "$_rc" -ne 137 ]; then
+    emmc_fail "alter after step 2 rc $_rc"
+fi
+if [ ! -f "$T/p1/install/work-images.sha256" ]; then
+    emmc_fail "alter after step 2 recorded no work hashes"
+fi
+flip_last "$PF_WORK/pfboot.ext4.img"
+rm -f "$PF_REPORT"
+: > "$PF_LOG"
+: > "$PF_SCREEN"
+set +e
+emmc_apply
+_rc=$?
+set -e
+if [ "$_rc" -eq 0 ]; then
+    emmc_fail "altered pfboot apply returned 0"
+fi
+if ! grep -q '^error=E-21.05$' "$PF_REPORT"; then
+    emmc_fail "altered pfboot want E-21.05"
+fi
+if ! grep -q '^why=staged image$' "$PF_REPORT"; then
+    emmc_fail "altered pfboot why"
+fi
+if [ -f "$T/p1/firstboot/install.step4.done" ]; then
+    emmc_fail "altered pfboot finished step 4"
+fi
+python3 -c 'import sys
+b = open(sys.argv[1], "rb").read()
+off = 32768 * 512
+if any(b[off:off + 1024]):
+    sys.exit("p1 written")
+' "$T/emmc.img" || emmc_fail "altered pfboot wrote p1"
+
+emmc_prepare
+emmc_source
+pf_emmc_step_zero() {
+    exit 137
+}
+set +e
+(
+    target_apply
+) >"$T/apply.out" 2>"$T/apply.err"
+_rc=$?
+set -e
+if [ "$_rc" -ne 137 ]; then
+    emmc_fail "alter pfdata rc $_rc"
+fi
+flip_last "$PF_WORK/pfdata.ext4.img"
+rm -f "$PF_REPORT"
+: > "$PF_LOG"
+: > "$PF_SCREEN"
+set +e
+emmc_apply
+_rc=$?
+set -e
+if [ "$_rc" -eq 0 ]; then
+    emmc_fail "altered pfdata apply returned 0"
+fi
+if ! grep -q '^error=E-21.05$' "$PF_REPORT"; then
+    emmc_fail "altered pfdata want E-21.05"
+fi
+if [ -f "$T/p1/firstboot/install.step4.done" ]; then
+    emmc_fail "altered pfdata finished step 4"
+fi
+
+# After step 4 the same change is a readback failure, not a new stage.
+emmc_prepare
+export PF_FAULT=install:kill5
+set +e
+emmc_apply
+_rc=$?
+set -e
+if [ "$_rc" -ne 137 ]; then
+    emmc_fail "alter before readback kill5 rc $_rc"
+fi
+if [ ! -f "$T/p1/firstboot/install.step4.done" ]; then
+    emmc_fail "alter before readback lost step 4"
+fi
+flip_last "$PF_WORK/pfboot.ext4.img"
+unset PF_FAULT
+rm -f "$PF_REPORT"
+: > "$PF_LOG"
+: > "$PF_SCREEN"
+set +e
+emmc_apply
+_rc=$?
+set -e
+if [ "$_rc" -eq 0 ]; then
+    emmc_fail "altered image readback returned 0"
+fi
+if ! grep -q '^error=E-22.02$' "$PF_REPORT"; then
+    emmc_fail "altered image readback want E-22.02"
+fi
+if [ -f "$T/p1/firstboot/install.done" ]; then
+    emmc_fail "altered image readback wrote install.done"
+fi
+
+# The recorded hash is checked even when the work image still matches the eMMC.
+emmc_prepare
+export PF_FAULT=install:kill5
+set +e
+emmc_apply
+_rc=$?
+set -e
+if [ "$_rc" -ne 137 ]; then
+    emmc_fail "wrong record kill5 rc $_rc"
+fi
+awk '$2=="pfboot.ext4.img" { $1="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" }
+    { print }' "$T/p1/install/work-images.sha256" > "$T/work-images.tmp"
+mv "$T/work-images.tmp" "$T/p1/install/work-images.sha256"
+unset PF_FAULT
+rm -f "$PF_REPORT"
+: > "$PF_LOG"
+: > "$PF_SCREEN"
+set +e
+emmc_apply
+_rc=$?
+set -e
+if [ "$_rc" -eq 0 ]; then
+    emmc_fail "wrong record readback returned 0"
+fi
+if ! grep -q '^error=E-22.02$' "$PF_REPORT"; then
+    emmc_fail "wrong record readback want E-22.02"
+fi
+
 echo "test_install_resume ok"

@@ -1,7 +1,7 @@
 #!/bin/sh
-# A manifest with only the backup writer's keys must install. Extra keys
-# that are present and wrong still fail. This file does not plant the
-# keys the writer omits, except in the cases that require them.
+# An old manifest, with none of the newer identity keys, must still install.
+# A manifest from the current writer must install, and a wrong new key must
+# fail. This file plants a missing key only in the case that requires it.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
 # shellcheck disable=SC1091
@@ -15,6 +15,22 @@ BAD=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 
 rewrite_done() {
     sha256sum "$T/p3/MANIFEST.txt" | awk '{ print $1 }' > "$T/p1/firstboot/backup.done"
+}
+
+# Drop manifest keys. $1 is a '|' list of key names.
+strip_keys() {
+    grep -E -v "^(${1})=" "$T/p3/MANIFEST.txt" > "$T/man.tmp"
+    mv "$T/man.tmp" "$T/p3/MANIFEST.txt"
+    rewrite_done
+}
+
+replace_key() {
+    awk -v k="$1" -v v="$2" '
+        index($0, k "=") == 1 { print k "=" v; next }
+        { print }
+    ' "$T/p3/MANIFEST.txt" > "$T/man.tmp"
+    mv "$T/man.tmp" "$T/p3/MANIFEST.txt"
+    rewrite_done
 }
 
 # Live ext_csd comes from debugfs, not PF_EXT_CSD. Plant mmc1 only so a
@@ -59,12 +75,14 @@ expect_closed() {
     fi
 }
 
-# Writer output only. Install completes and the fake eMMC is layout B.
+# Old live-card shape: no emmc_name, ext_csd_sha256, or boot0 raw pair.
+# The writer emits those when it can. This case removes them.
 emmc_prepare
 unset PF_DEBUGFS_ROOT
+strip_keys 'boot0_raw_sha256|boot0_raw_bytes|emmc_name|ext_csd_sha256'
 if grep -E -q '^(boot0_raw_sha256|boot0_raw_bytes|emmc_bytes|emmc_name|ext_csd_sha256)=' \
     "$T/p3/MANIFEST.txt"; then
-    emmc_fail "prepare planted a key the writer omits"
+    emmc_fail "old shape still has a new key"
 fi
 plant_debugfs "$T/p3/ext_csd.bin"
 if [ -n "${PF_EXT_CSD:-}" ]; then
@@ -79,10 +97,60 @@ if [ "$_rc" -ne 0 ]; then
 fi
 emmc_assert_layout uboot
 
+# Current writer. The new keys are checked, and the install completes.
+emmc_prepare
+unset PF_DEBUGFS_ROOT
+_ext=$(sha256sum "$T/p3/ext_csd.bin" | awk '{ print $1 }')
+if ! grep -q "^ext_csd_sha256=${_ext}$" "$T/p3/MANIFEST.txt"; then
+    emmc_fail "writer omitted ext_csd_sha256"
+fi
+if ! grep -q '^emmc_name=goodman$' "$T/p3/MANIFEST.txt"; then
+    emmc_fail "writer omitted emmc_name"
+fi
+_b0sha=$(gzip -dc "$T/p3/boot0.bin.gz" | sha256sum | awk '{ print $1 }')
+_b0n=$(gzip -dc "$T/p3/boot0.bin.gz" | wc -c | tr -d ' ')
+if ! grep -q "^boot0_raw_sha256=${_b0sha}$" "$T/p3/MANIFEST.txt"; then
+    emmc_fail "writer omitted boot0_raw_sha256"
+fi
+if ! grep -q "^boot0_raw_bytes=${_b0n}$" "$T/p3/MANIFEST.txt"; then
+    emmc_fail "writer omitted boot0_raw_bytes"
+fi
+plant_debugfs "$T/p3/ext_csd.bin"
+set +e
+emmc_apply
+_rc=$?
+set -e
+if [ "$_rc" -ne 0 ]; then
+    emmc_fail "new writer apply rc $_rc"
+fi
+emmc_assert_layout uboot
+
+# A wrong new boot0 raw key fails before identity.
+emmc_prepare
+unset PF_DEBUGFS_ROOT
+replace_key boot0_raw_sha256 "$BAD"
+expect_closed "wrong boot0_raw_sha256" E-20.06
+
+emmc_prepare
+unset PF_DEBUGFS_ROOT
+replace_key boot0_raw_bytes 1
+expect_closed "wrong boot0_raw_bytes" E-20.06
+
+emmc_prepare
+unset PF_DEBUGFS_ROOT
+replace_key ext_csd_sha256 "$BAD"
+expect_closed "wrong ext_csd_sha256" E-20.07
+
+emmc_prepare
+unset PF_DEBUGFS_ROOT
+replace_key emmc_name other
+expect_closed "wrong emmc_name" E-20.07
+
 # Both raw keys present and wrong, plus wrong identity extras. Boot0 is
 # checked first, so this is E-20.06.
 emmc_prepare
 unset PF_DEBUGFS_ROOT
+strip_keys 'boot0_raw_sha256|boot0_raw_bytes|emmc_name|ext_csd_sha256'
 {
     cat "$T/p3/MANIFEST.txt"
     printf 'boot0_raw_sha256=%s\n' "$BAD"
@@ -98,6 +166,7 @@ expect_closed "wrong boot0 raw pair" E-20.06
 # Identity extras only. Boot0 raw keys stay absent.
 emmc_prepare
 unset PF_DEBUGFS_ROOT
+strip_keys 'boot0_raw_sha256|boot0_raw_bytes|emmc_name|ext_csd_sha256'
 {
     cat "$T/p3/MANIFEST.txt"
     printf 'emmc_bytes=1\n'
@@ -114,6 +183,7 @@ expect_closed "wrong identity extras" E-20.07
 # One raw key alone fails closed.
 emmc_prepare
 unset PF_DEBUGFS_ROOT
+strip_keys 'boot0_raw_sha256|boot0_raw_bytes'
 printf 'boot0_raw_sha256=%s\n' "$BAD" >> "$T/p3/MANIFEST.txt"
 rewrite_done
 expect_closed "one boot0 raw key" E-20.06
@@ -121,6 +191,7 @@ expect_closed "one boot0 raw key" E-20.06
 # Keys absent. Live boot0 size does not match the decompressed gzip.
 emmc_prepare
 unset PF_DEBUGFS_ROOT
+strip_keys 'boot0_raw_sha256|boot0_raw_bytes'
 printf '16\n' > "$T/sys/block/mmcblk2boot0/size"
 expect_closed "boot0 size mismatch" E-20.06
 
@@ -209,5 +280,55 @@ fi
 if ! grep -q '^error=E-20.07$' "$PF_REPORT"; then
     emmc_fail "ext_csd backup mismatch after step 3 want E-20.07"
 fi
+
+# A step-3 marker on an untouched device is not this eMMC's identity.
+emmc_prepare
+plant_debugfs "$T/p3/ext_csd.bin"
+printf '1\n' > "$T/p1/firstboot/install.step3.started"
+rm -f "$T/p1/firstboot/install.identity"
+set +e
+emmc_apply
+_rc=$?
+set -e
+if [ "$_rc" -eq 0 ]; then
+    emmc_fail "stale step3 apply returned 0"
+fi
+if [ "$(emmc_sha_now)" != "$EMMC_SHA" ]; then
+    emmc_fail "stale step3 wrote the user image"
+fi
+if ! grep -q '^error=E-20.07$' "$PF_REPORT"; then
+    emmc_fail "stale step3 want E-20.07"
+fi
+if [ -f "$T/p1/firstboot/install.done" ]; then
+    emmc_fail "stale step3 wrote install.done"
+fi
+
+# The marker's cid and serial have to be this device.
+plant_bad_identity() {
+    _bad_cid=$1
+    _bad_ser=$2
+    emmc_prepare
+    plant_debugfs "$T/p3/ext_csd.bin"
+    _ext=$(sha256sum "$T/p3/ext_csd.bin" | awk '{ print $1 }')
+    printf 'ext_csd_sha256=%s\ncid=%s\nserial=%s\n' "$_ext" "$_bad_cid" "$_bad_ser" \
+        > "$T/p1/firstboot/install.identity"
+    printf '1\n' > "$T/p1/firstboot/install.step3.started"
+    set +e
+    emmc_apply
+    _rc=$?
+    set -e
+    if [ "$_rc" -eq 0 ]; then
+        emmc_fail "$3 apply returned 0"
+    fi
+    if [ "$(emmc_sha_now)" != "$EMMC_SHA" ]; then
+        emmc_fail "$3 wrote the user image"
+    fi
+    if ! grep -q '^error=E-20.07$' "$PF_REPORT"; then
+        emmc_fail "$3 want E-20.07"
+    fi
+}
+
+plant_bad_identity deadbeef 305419896 "wrong cid"
+plant_bad_identity 0123456789abcdef0123456789abcdef 1 "wrong serial"
 
 echo "test_install_real_manifest ok"

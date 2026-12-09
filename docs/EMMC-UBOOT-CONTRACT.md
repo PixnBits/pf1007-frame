@@ -480,7 +480,13 @@ Markers record progress only.
   the key is present, and the ext_csd hash (`ext_csd_sha256` when present,
   otherwise the `ext_csd.bin` line). The backup `ext_csd.bin` hashes to it.
   Until a user-area step has started, the live ext_csd hashes to it as
-  well. After that, a live difference is not a failure.
+  well. A passing live compare in that boot writes
+  `p1/firstboot/install.identity` before step 3 starts: the live ext_csd
+  hash, plus sysfs `device/cid` and `device/serial` of the eMMC node.
+  After a user-area step has started, the live ext_csd is not compared
+  again. The marker must exist, its ext_csd hash must equal the backup's
+  expected hash, and its cid and serial must equal the live device.
+  Otherwise the result is E-20.07. A step marker alone is not enough.
 - The eMMC is still the stock layout or our own partial-install layout.
 - Before any hardware boot0 write, this unit has the read-only proof in
   section 2: its BROM boots an SD card that contains our SPL before the
