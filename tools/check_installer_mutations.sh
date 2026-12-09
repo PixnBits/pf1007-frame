@@ -1840,6 +1840,103 @@ pf_emmc_manuf_read() { return 1; }' \
             "$work/image/installer/lib/report.sh"
         run_one err-report-subcode "$work" emmc/test_install_errors.sh
     fi
+    if pf_mut_wanted emmc-boot0-raw-absent; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-boot0-raw-absent$/,/# mutation-anchor: emmc-boot0-raw-absent-end$/c\
+    if [ -z "$_has_sha" ] && [ -z "$_has_n" ]; then\
+        return 0\
+    fi\
+    if [ -z "$_has_sha" ] || [ -z "$_has_n" ]; then\
+        return 1\
+    fi' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q '# mutation-anchor: emmc-boot0-raw-absent' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "emmc-boot0-raw-absent: sed did not change the file" >&2
+            exit 1
+        fi
+        run_one emmc-boot0-raw-absent "$work" emmc/test_install_real_manifest.sh
+    fi
+    if pf_mut_wanted emmc-identity-extcsd; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-identity-extcsd$/,/# mutation-anchor: emmc-identity-extcsd-end$/c\
+    return 0' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q '# mutation-anchor: emmc-identity-extcsd' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "emmc-identity-extcsd: sed did not change the file" >&2
+            exit 1
+        fi
+        run_one emmc-identity-extcsd "$work" emmc/test_install_real_manifest.sh
+    fi
+    if pf_mut_wanted emmc-extcsd-live; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-extcsd-live$/,/# mutation-anchor: emmc-extcsd-live-end$/c\
+    _epath=$(ls -d "$_eroot"/mmc2/"$_ecard" 2>/dev/null | head -1 || true)' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q '# mutation-anchor: emmc-extcsd-live' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "emmc-extcsd-live: sed did not change the file" >&2
+            exit 1
+        fi
+        run_one emmc-extcsd-live "$work" emmc/test_install_real_manifest.sh
+    fi
+    if pf_mut_wanted emmc-stage-publish; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-stage-publish$/,/# mutation-anchor: emmc-stage-publish-end$/c\
+    pf_emmc_stage_need mkdir -p "$PF_P1/install"\
+    pf_emmc_stage_need rm -f "$PF_P1/install/pfboot.ext4.img" "$PF_P1/install/pfdata.ext4.img"\
+    pf_emmc_stage_need cp "$_head" "$PF_P1/install/head16m.img"\
+    pf_emmc_stage_need cp "$PF_WORK/boot0.pinned.bin" "$PF_P1/install/boot0.bin"\
+    pf_emmc_stage_need cp "$PF_WORK/boot0.pinned.sha256" "$PF_P1/install/boot0.sha256"\
+    if ! pf_emmc_boot0_pin_match "$PF_P1/install/boot0.bin" "$PF_P1/install/boot0.sha256"; then\
+        pf_emmc_fail E-20.11 "boot0 pin"\
+    fi' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q '# mutation-anchor: emmc-stage-publish' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "emmc-stage-publish: sed did not change the file" >&2
+            exit 1
+        fi
+        run_one emmc-stage-publish "$work" emmc/test_install_stage_space.sh
+    fi
+    if pf_mut_wanted emmc-step-marker; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-step-marker$/,/# mutation-anchor: emmc-step-marker-end$/c\
+    :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q '# mutation-anchor: emmc-step-marker' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "emmc-step-marker: sed did not change the file" >&2
+            exit 1
+        fi
+        run_one emmc-step-marker "$work" emmc/test_install_stage_space.sh
+    fi
+    if pf_mut_wanted emmc-work-restage; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-work-restage$/,/# mutation-anchor: emmc-work-restage-end$/c\
+    if ! pf_emmc_step_complete 6; then\
+        _md=$(pf_marker_dir)\
+        _rn=2\
+        while [ "$_rn" -le 6 ]; do\
+            rm -f "$_md/install.step${_rn}.started" "$_md/install.step${_rn}.done" || pf_emmc_fail E-21.05 "staged image"\
+            _rn=$((_rn + 1))\
+        done\
+    fi' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q '# mutation-anchor: emmc-work-restage' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "emmc-work-restage: sed did not change the file" >&2
+            exit 1
+        fi
+        run_one emmc-work-restage "$work" emmc/test_install_resume.sh
+    fi
 }
 
 run_fw_load_mutants() {
@@ -3512,6 +3609,8 @@ n=$(printf '%s\n' \
     installer-root-prod \
     boot-proof-host-default \
     emmc-fail-sentence emmc-verify-cap-check emmc-progress-ui emmc-manuf \
+    emmc-boot0-raw-absent emmc-identity-extcsd emmc-extcsd-live \
+    emmc-stage-publish emmc-step-marker emmc-work-restage \
     err-subcode-bare err-qr-title err-report-subcode \
     fw-load-mount-flags fw-load-mount-p2 fw-load-disk-name \
     fw-load-umount fw-load-error-return fw-load-init-or-true \

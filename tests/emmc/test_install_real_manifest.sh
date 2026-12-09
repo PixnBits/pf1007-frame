@@ -1,0 +1,150 @@
+#!/bin/sh
+# A manifest with only the backup writer's keys must install. Extra keys
+# that are present and wrong still fail. This file does not plant the
+# keys the writer omits, except in the cases that require them.
+set -eu
+ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+# shellcheck disable=SC1091
+. "$ROOT/tests/installer/lib.sh"
+# shellcheck disable=SC1091
+. "$ROOT/tests/emmc/lib.sh"
+installer_build
+trap installer_cleanup EXIT
+
+BAD=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+
+rewrite_done() {
+    sha256sum "$T/p3/MANIFEST.txt" | awk '{ print $1 }' > "$T/p1/firstboot/backup.done"
+}
+
+# Live ext_csd comes from debugfs, not PF_EXT_CSD. Plant mmc1 only so a
+# hard-coded mmc2 host cannot pass.
+plant_debugfs() {
+    _src=$1
+    _card=$(basename "$(readlink -f "$T/sys/block/mmcblk2/device")")
+    case $_card in
+        ''|*[!A-Za-z0-9:_-]*) emmc_fail "card name [$_card]" ;;
+    esac
+    mkdir -p "$T/debug/mmc1/$_card"
+    if [ -d "$T/debug/mmc2" ]; then
+        emmc_fail "debugfs planted mmc2"
+    fi
+    cp "$_src" "$T/debug/mmc1/$_card/ext_csd"
+    unset PF_EXT_CSD
+    PF_DEBUGFS_ROOT=$T/debug
+    export PF_DEBUGFS_ROOT
+}
+
+expect_closed() {
+    _name=$1
+    _code=$2
+    set +e
+    emmc_apply
+    _rc=$?
+    set -e
+    if [ "$_rc" -eq 0 ]; then
+        emmc_fail "$_name apply returned 0"
+    fi
+    if [ "$(emmc_sha_now)" != "$EMMC_SHA" ]; then
+        emmc_fail "$_name wrote the user image"
+    fi
+    if ! grep -q "^error=${_code}$" "$PF_REPORT"; then
+        emmc_fail "$_name report want $_code"
+    fi
+    if [ -f "$T/p1/firstboot/install.step3.started" ]; then
+        emmc_fail "$_name wrote step3.started"
+    fi
+    if [ -f "$T/p1/firstboot/install.done" ]; then
+        emmc_fail "$_name wrote install.done"
+    fi
+}
+
+# Writer output only. Install completes and the fake eMMC is layout B.
+emmc_prepare
+unset PF_DEBUGFS_ROOT
+if grep -E -q '^(boot0_raw_sha256|boot0_raw_bytes|emmc_bytes|emmc_name|ext_csd_sha256)=' \
+    "$T/p3/MANIFEST.txt"; then
+    emmc_fail "prepare planted a key the writer omits"
+fi
+plant_debugfs "$T/p3/ext_csd.bin"
+if [ -n "${PF_EXT_CSD:-}" ]; then
+    emmc_fail "PF_EXT_CSD still set"
+fi
+set +e
+emmc_apply
+_rc=$?
+set -e
+if [ "$_rc" -ne 0 ]; then
+    emmc_fail "live-card apply rc $_rc"
+fi
+emmc_assert_layout uboot
+
+# Both raw keys present and wrong, plus wrong identity extras. Boot0 is
+# checked first, so this is E-20.06.
+emmc_prepare
+unset PF_DEBUGFS_ROOT
+{
+    cat "$T/p3/MANIFEST.txt"
+    printf 'boot0_raw_sha256=%s\n' "$BAD"
+    printf 'boot0_raw_bytes=1\n'
+    printf 'emmc_bytes=1\n'
+    printf 'emmc_name=other\n'
+    printf 'ext_csd_sha256=%s\n' "$BAD"
+} > "$T/man.tmp"
+mv "$T/man.tmp" "$T/p3/MANIFEST.txt"
+rewrite_done
+expect_closed "wrong boot0 raw pair" E-20.06
+
+# Identity extras only. Boot0 raw keys stay absent.
+emmc_prepare
+unset PF_DEBUGFS_ROOT
+{
+    cat "$T/p3/MANIFEST.txt"
+    printf 'emmc_bytes=1\n'
+    printf 'emmc_name=other\n'
+    printf 'ext_csd_sha256=%s\n' "$BAD"
+} > "$T/man.tmp"
+mv "$T/man.tmp" "$T/p3/MANIFEST.txt"
+rewrite_done
+if grep -q '^boot0_raw_' "$T/p3/MANIFEST.txt"; then
+    emmc_fail "identity case planted boot0 raw keys"
+fi
+expect_closed "wrong identity extras" E-20.07
+
+# One raw key alone fails closed.
+emmc_prepare
+unset PF_DEBUGFS_ROOT
+printf 'boot0_raw_sha256=%s\n' "$BAD" >> "$T/p3/MANIFEST.txt"
+rewrite_done
+expect_closed "one boot0 raw key" E-20.06
+
+# Keys absent. Live boot0 size does not match the decompressed gzip.
+emmc_prepare
+unset PF_DEBUGFS_ROOT
+printf '16\n' > "$T/sys/block/mmcblk2boot0/size"
+expect_closed "boot0 size mismatch" E-20.06
+
+# Compressed line matches the damaged gzip. gzip -t must still fail.
+emmc_prepare
+unset PF_DEBUGFS_ROOT
+printf 'X' >> "$T/p3/boot0.bin.gz"
+if gzip -t "$T/p3/boot0.bin.gz"; then
+    emmc_fail "damaged boot0.gz passed gzip -t"
+fi
+_sha=$(sha256sum "$T/p3/boot0.bin.gz" | awk '{ print $1 }')
+_sz=$(wc -c < "$T/p3/boot0.bin.gz" | tr -d ' ')
+awk -v sha="$_sha" -v sz="$_sz" '
+    $3 == "boot0.bin.gz" { printf "%s  %s  boot0.bin.gz\n", sha, sz; next }
+    { print }
+' "$T/p3/MANIFEST.txt" > "$T/man.tmp"
+mv "$T/man.tmp" "$T/p3/MANIFEST.txt"
+rewrite_done
+expect_closed "boot0 gzip -t" E-20.06
+
+# No extra keys. Live ext_csd does not match the backup file.
+emmc_prepare
+awk 'BEGIN { for (i = 0; i < 512; i++) printf "ff"; printf "\n" }' > "$T/bad-ext"
+plant_debugfs "$T/bad-ext"
+expect_closed "live ext_csd" E-20.07
+
+echo "test_install_real_manifest ok"

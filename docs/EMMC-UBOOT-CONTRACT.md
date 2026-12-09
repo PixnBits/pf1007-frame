@@ -457,21 +457,28 @@ background backup check is not a write precondition. The target is a
 regular file that passed the gate. A block device is refused before
 this function runs.
 
-The full `target_preflight`, plus that list, runs in the same boot,
-immediately before the first destructive step (zeroing the user area in
-step 3), and again on every resume, immediately before the next write.
+The full `target_preflight`, plus that list, runs once at the start of
+each boot, including a resume. It is not repeated before zero in that
+same boot.
 Markers, including `backup.done`, never replace this check. The
 size-and-mtime shortcut in `pf_marker_verify_backup` is not used here.
 Markers record progress only.
 
-- `boot0.bin.gz` exists. Its size and SHA-256 match its manifest line. A
-  full decompress succeeds, with the hash and byte count matching the
-  manifest. Otherwise the result is E-20 and there is no write.
-  `boot1.bin.gz` and `ext_csd.bin` stay in the backup for a later restore
-  issue. They are not a write precondition for #64.
-- `raw_bytes` must not exceed the eMMC user-area size, and the verify has
-  a wall-clock cap.
-- The eMMC identity (size, manfid name, ext_csd hash) matches the manifest.
+- `boot0.bin.gz` exists. Its size and SHA-256 match its manifest line.
+  When `boot0_raw_sha256` and `boot0_raw_bytes` are both present, the
+  decompressed hash and byte count match them. When both are absent,
+  `gzip -t` passes and the decompressed size is a positive multiple of
+  512 and equals the live boot0 node when that size is known. One of the
+  two keys alone fails. Otherwise the result is E-20 and there is no write.
+  `boot1.bin.gz` stays in the backup and is not a write precondition.
+  `ext_csd.bin` is.
+- Live user-area bytes equal `emmc_bytes` when that key is present, and
+  otherwise equal `raw_bytes`. The value is greater than zero. The verify
+  has a wall-clock cap.
+- The eMMC identity matches the manifest: that size, `emmc_name` only when
+  the key is present, and the ext_csd hash (`ext_csd_sha256` when present,
+  otherwise the `ext_csd.bin` line). The backup file and the live ext_csd
+  both hash to it.
 - The eMMC is still the stock layout or our own partial-install layout.
 - Before any hardware boot0 write, this unit has the read-only proof in
   section 2: its BROM boots an SD card that contains our SPL before the
@@ -486,12 +493,10 @@ stops. Markers record progress only.
 
 1. Full `target_preflight` in this boot, plus the list above. No write.
    This is not `backup.done`, and it does not use `pf_marker_verify_backup`.
-2. Stage on the SD card: `p1/install/head16m.img`, `boot0.bin`,
-   `pfboot.ext4.img`, and SHA256SUMS, built on the frame from the release
-   files.
-3. After staging, run the full `target_preflight` plus the list above
-   again in this same boot, immediately before zeroing. Step 2 only
-   stages files on the SD card and does not replace that check. Zero
+2. Stage `p1/install/head16m.img`, `boot0.bin`, `boot0.sha256`, and
+   SHA256SUMS from the release files. The ext4 images stay in the work
+   directory. Step 2 does not change the eMMC.
+3. Do not repeat the full preflight before zeroing in this boot. Zero
    0..16 MiB first, so a half-installed eMMC has no stock eGON at
    8 KiB. Then zero from 16 MiB to the end. Try `blkdiscard -z`, then
    `dd`. On resume, the full `target_preflight` runs again in that boot,

@@ -483,13 +483,32 @@ pf_emmc_step_complete() {
     [ "$_want" = "$_got" ]
 }
 
+# The marker write can fail while errexit is off (target_apply is under if).
+# A missing or different file is E-07.01, including a full p1.
+pf_emmc_step_marker_matches() {
+    # mutation-anchor: emmc-step-marker
+    _sm=$1
+    _sw=$2
+    if [ ! -f "$_sm" ] || [ -L "$_sm" ]; then
+        pf_emmc_fail E-07.01 "marker"
+    fi
+    _sg=$(tr -d ' \n' < "$_sm") || pf_emmc_fail E-07.01 "marker"
+    if [ "$_sg" != "$_sw" ]; then
+        pf_emmc_fail E-07.01 "marker"
+    fi
+    # mutation-anchor: emmc-step-marker-end
+}
+
 pf_emmc_step_begin() {
-    printf '1\n' | pf_marker_write "install.step$1.started"
+    printf '1\n' | pf_marker_write "install.step$1.started" || pf_emmc_fail E-07.01 "marker"
+    pf_emmc_step_marker_matches "$(pf_marker_dir)/install.step$1.started" 1
 }
 
 pf_emmc_step_end() {
-    pf_emmc_step_token "$1" | pf_marker_write "install.step$1.done"
-    rm -f "$(pf_marker_dir)/install.step$1.started"
+    _tok=$(pf_emmc_step_token "$1") || pf_emmc_fail E-07.01 "marker"
+    printf '%s\n' "$_tok" | pf_marker_write "install.step$1.done" || pf_emmc_fail E-07.01 "marker"
+    pf_emmc_step_marker_matches "$(pf_marker_dir)/install.step$1.done" "$_tok"
+    rm -f "$(pf_marker_dir)/install.step$1.started" || pf_emmc_fail E-07.01 "marker"
 }
 
 pf_emmc_note_resume() {
@@ -578,11 +597,79 @@ pf_emmc_layout_ok() {
     [ "$_partial" = 1 ]
 }
 
+# Bytes of the live boot0 node, or empty when that sysfs size is absent.
+# A present but unusable size file fails closed. Sector count times 512.
+pf_emmc_boot0_live_bytes() {
+    _lb_name=${PF_EMMC_NAME:-}
+    if [ -z "$_lb_name" ]; then
+        return 0
+    fi
+    _lb_sf=$(pf_sys)/block/${_lb_name}boot0/size
+    if [ ! -e "$_lb_sf" ]; then
+        return 0
+    fi
+    if [ -L "$_lb_sf" ] || [ ! -f "$_lb_sf" ]; then
+        return 1
+    fi
+    _lb_secs=$(tr -d ' \t\r\n' < "$_lb_sf") || return 1
+    case $_lb_secs in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    awk -v s="$_lb_secs" 'BEGIN { printf "%.0f\n", (s + 0) * 512; exit 0 }'
+}
+
+# Test mode may point PF_DEBUGFS_ROOT at a fixture tree. Production always
+# reads /sys/kernel/debug. PF_EXT_CSD is not a production input.
+pf_emmc_debugfs_root() {
+    if pf_is_test && [ -n "${PF_DEBUGFS_ROOT:-}" ]; then
+        printf '%s\n' "$PF_DEBUGFS_ROOT"
+        return 0
+    fi
+    printf '%s\n' /sys/kernel/debug
+}
+
+# Copy the live ext_csd text to $PF_WORK/ext_csd.live. Test mode uses
+# PF_EXT_CSD when it is set. Otherwise resolve the card directory the same
+# way image/initramfs/init does, with no fixed mmc host index.
+pf_emmc_capture_ext_csd() {
+    mkdir -p "${PF_WORK:?}" || return 1
+    rm -f "$PF_WORK/ext_csd.live"
+    if pf_is_test && [ -n "${PF_EXT_CSD:-}" ]; then
+        if [ -L "$PF_EXT_CSD" ] || [ ! -f "$PF_EXT_CSD" ]; then
+            return 1
+        fi
+        cat "$PF_EXT_CSD" > "$PF_WORK/ext_csd.live" || return 1
+        [ -s "$PF_WORK/ext_csd.live" ] || return 1
+        return 0
+    fi
+    _en=${PF_EMMC_NAME:-}
+    [ -n "$_en" ] || return 1
+    _edev=$(pf_sys)/block/$_en/device
+    [ -e "$_edev" ] || return 1
+    _ecard=$(basename "$(readlink -f "$_edev" 2>/dev/null || true)")
+    case $_ecard in
+        ''|*[!A-Za-z0-9:_-]*) return 1 ;;
+    esac
+    _eroot=$(pf_emmc_debugfs_root)
+    # mutation-anchor: emmc-extcsd-live
+    _epath=$(ls -d "$_eroot"/mmc*/"$_ecard" 2>/dev/null | head -1 || true)
+    # mutation-anchor: emmc-extcsd-live-end
+    [ -n "$_epath" ] || return 1
+    if [ -L "$_epath/ext_csd" ] || [ ! -e "$_epath/ext_csd" ]; then
+        return 1
+    fi
+    cat "$_epath/ext_csd" > "$PF_WORK/ext_csd.live" || return 1
+    [ -s "$PF_WORK/ext_csd.live" ] || return 1
+    return 0
+}
+
 pf_emmc_boot0_gz_ok() {
     _gz=${PF_P3:?}/boot0.bin.gz
     _man=${PF_P3:?}/MANIFEST.txt
     [ -f "$_gz" ] || return 1
+    [ -L "$_gz" ] && return 1
     [ -f "$_man" ] || return 1
+    mkdir -p "${PF_WORK:?}" || return 1
     _line=$(awk '$3=="boot0.bin.gz" { print $1, $2; exit }' "$_man")
     _want_sha=$(printf '%s\n' "$_line" | awk '{ print $1 }')
     _want_sz=$(printf '%s\n' "$_line" | awk '{ print $2 }')
@@ -590,9 +677,43 @@ pf_emmc_boot0_gz_ok() {
     _got_sha=$(sha256sum "$_gz" | awk '{ print $1 }')
     [ "$_got_sha" = "$_want_sha" ] || return 1
     [ "$_got_sz" = "$_want_sz" ] || return 1
+    _has_sha=
+    _has_n=
+    if grep -q '^boot0_raw_sha256=' "$_man"; then
+        _has_sha=1
+    fi
+    if grep -q '^boot0_raw_bytes=' "$_man"; then
+        _has_n=1
+    fi
     _raw_sha=$(awk -F= '$1=="boot0_raw_sha256" { print $2; exit }' "$_man")
     _raw_n=$(awk -F= '$1=="boot0_raw_bytes" { print $2; exit }' "$_man")
-    gzip -dc "$_gz" > "$PF_WORK/boot0.raw" || return 1
+    # mutation-anchor: emmc-boot0-raw-absent
+    if [ -z "$_has_sha" ] && [ -z "$_has_n" ]; then
+        gzip -t "$_gz" || return 1
+        if ! gzip -dc "$_gz" > "$PF_WORK/boot0.raw"; then
+            rm -f "$PF_WORK/boot0.raw"
+            return 1
+        fi
+        _dec_n=$(wc -c < "$PF_WORK/boot0.raw" | tr -d ' ') || _dec_n=
+        rm -f "$PF_WORK/boot0.raw"
+        _live=$(pf_emmc_boot0_live_bytes) || return 1
+        awk -v n="${_dec_n:-}" -v live="$_live" 'BEGIN {
+            n += 0
+            if (n <= 0) exit 1
+            if ((n % 512) != 0) exit 1
+            if (live != "" && (live + 0) != n) exit 1
+            exit 0
+        }' || return 1
+        return 0
+    fi
+    if [ -z "$_has_sha" ] || [ -z "$_has_n" ]; then
+        return 1
+    fi
+    # mutation-anchor: emmc-boot0-raw-absent-end
+    if ! gzip -dc "$_gz" > "$PF_WORK/boot0.raw"; then
+        rm -f "$PF_WORK/boot0.raw"
+        return 1
+    fi
     _dec_n=$(wc -c < "$PF_WORK/boot0.raw" | tr -d ' ')
     _dec_sha=$(sha256sum "$PF_WORK/boot0.raw" | awk '{ print $1 }')
     rm -f "$PF_WORK/boot0.raw"
@@ -604,20 +725,43 @@ pf_emmc_boot0_gz_ok() {
 pf_emmc_identity_ok() {
     _p=$(pf_emmc_user_path) || return 1
     _man=${PF_P3:?}/MANIFEST.txt
+    [ -f "$_man" ] || return 1
     _disk=$(pf_disk_bytes "$_p" emmc) || return 1
-    _want=$(awk -F= '$1=="emmc_bytes" { print $2; exit }' "$_man")
+    if grep -q '^emmc_bytes=' "$_man"; then
+        _want=$(awk -F= '$1=="emmc_bytes" { print $2; exit }' "$_man")
+    else
+        _want=$(awk -F= '$1=="raw_bytes" { print $2; exit }' "$_man")
+    fi
     awk -v a="$_disk" -v b="$_want" 'BEGIN { exit !(a+0 == b+0 && b+0 > 0) }' || return 1
-    _raw=$(awk -F= '$1=="raw_bytes" { print $2; exit }' "$_man")
-    awk -v a="$_raw" -v b="$_disk" 'BEGIN { exit !(a+0 > 0 && a+0 <= b+0) }' || return 1
-    _sys=$(pf_sys)/block/${PF_EMMC_NAME:-mmcblk2}/device/name
-    [ -f "$_sys" ] || return 1
-    _name=$(tr -d '\n' < "$_sys")
-    _want_name=$(awk -F= '$1=="emmc_name" { print $2; exit }' "$_man")
-    [ -n "$_name" ] && [ "$_name" = "$_want_name" ] || return 1
-    [ -n "${PF_EXT_CSD:-}" ] && [ -f "$PF_EXT_CSD" ] || return 1
-    _ext=$(sha256sum "$PF_EXT_CSD" | awk '{ print $1 }')
-    _want_ext=$(awk -F= '$1=="ext_csd_sha256" { print $2; exit }' "$_man")
-    [ "$_ext" = "$_want_ext" ]
+    if grep -q '^emmc_name=' "$_man"; then
+        _want_name=$(awk -F= '$1=="emmc_name" { print $2; exit }' "$_man")
+        [ -n "${PF_EMMC_NAME:-}" ] || return 1
+        _sys=$(pf_sys)/block/$PF_EMMC_NAME/device/name
+        if [ ! -f "$_sys" ] || [ -L "$_sys" ]; then
+            return 1
+        fi
+        _name=$(tr -d '\n' < "$_sys") || return 1
+        [ -n "$_name" ] && [ "$_name" = "$_want_name" ] || return 1
+    fi
+    # mutation-anchor: emmc-identity-extcsd
+    if grep -q '^ext_csd_sha256=' "$_man"; then
+        _want_ext=$(awk -F= '$1=="ext_csd_sha256" { print $2; exit }' "$_man")
+    else
+        _want_ext=$(awk '$3=="ext_csd.bin" { print $1; exit }' "$_man")
+    fi
+    [ -n "$_want_ext" ] || return 1
+    if [ ! -f "$PF_P3/ext_csd.bin" ] || [ -L "$PF_P3/ext_csd.bin" ]; then
+        return 1
+    fi
+    _file_ext=$(sha256sum "$PF_P3/ext_csd.bin" | awk '{ print $1 }') || return 1
+    [ "$_file_ext" = "$_want_ext" ] || return 1
+    if ! pf_emmc_capture_ext_csd; then
+        return 1
+    fi
+    _live_ext=$(sha256sum "$PF_WORK/ext_csd.live" | awk '{ print $1 }') || return 1
+    [ "$_live_ext" = "$_want_ext" ] || return 1
+    # mutation-anchor: emmc-identity-extcsd-end
+    return 0
 }
 
 # mutation-anchor: emmc-preflight-call
@@ -700,6 +844,9 @@ pf_emmc_preflight_write() {
         pf_emmc_fail E-20.07 "identity"
     fi
     pf_emmc_run_layout
+    # One full verify per boot. Step 3 skips the second pass.
+    PF_EMMC_PREFLIGHT_AGAIN=0
+    export PF_EMMC_PREFLIGHT_AGAIN
     pf_log "emmc preflight ok"
 }
 
@@ -1098,8 +1245,8 @@ pf_emmc_sd_env_parse() (
 pf_emmc_build_mbr() {
     _mbr=$PF_WORK/emmc.mbr
     _secs=$1
-    dd if=/dev/zero of="$_mbr" bs=512 count=1 status=none
-    printf '\176\000\361\120' | dd of="$_mbr" bs=1 seek=440 conv=notrunc status=none
+    dd if=/dev/zero of="$_mbr" bs=512 count=1 status=none || return 1
+    printf '\176\000\361\120' | dd of="$_mbr" bs=1 seek=440 conv=notrunc status=none || return 1
     _slot=0
     _start=$PF_EMMC_P1_START
     _size=$PF_EMMC_P1_SECTORS
@@ -1112,11 +1259,11 @@ pf_emmc_build_mbr() {
             printf '\000\000\000\000\203\000\000\000'
             pf_le32_bytes "$_start"
             pf_le32_bytes "$_size"
-        } > "$PF_WORK/emmc.ent"
-        dd if="$PF_WORK/emmc.ent" of="$_mbr" bs=1 seek=$((446 + _slot * 16)) conv=notrunc status=none
+        } > "$PF_WORK/emmc.ent" || return 1
+        dd if="$PF_WORK/emmc.ent" of="$_mbr" bs=1 seek=$((446 + _slot * 16)) conv=notrunc status=none || return 1
         _slot=$((_slot + 1))
     done
-    printf '\125\252' | dd of="$_mbr" bs=1 seek=510 conv=notrunc status=none
+    printf '\125\252' | dd of="$_mbr" bs=1 seek=510 conv=notrunc status=none || return 1
     printf '%s\n' "$_mbr"
 }
 
@@ -1245,19 +1392,41 @@ pf_emmc_mkfs() (
     mke2fs "$@"
 )
 
+# errexit is off for the whole apply. A failed copy must not fall through.
+pf_emmc_stage_need() {
+    if ! "$@"; then
+        pf_emmc_fail E-21.05 "staged image"
+    fi
+}
+
+pf_emmc_stage_same() {
+    _ss_a=$1
+    _ss_b=$2
+    if [ -L "$_ss_a" ] || [ ! -f "$_ss_a" ] || [ -L "$_ss_b" ] || [ ! -f "$_ss_b" ]; then
+        pf_emmc_fail E-21.05 "staged image"
+    fi
+    _ss_ha=$(sha256sum "$_ss_a" | awk '{ print $1 }') || pf_emmc_fail E-21.05 "staged image"
+    _ss_hb=$(sha256sum "$_ss_b" | awk '{ print $1 }') || pf_emmc_fail E-21.05 "staged image"
+    if [ -z "$_ss_ha" ] || [ "$_ss_ha" != "$_ss_hb" ]; then
+        pf_emmc_fail E-21.05 "staged image"
+    fi
+}
+
 pf_emmc_stage() {
     if ! pf_emmc_need_release; then
         pf_emmc_fail E-20.10 "release files"
     fi
-    mkdir -p "$PF_WORK"
+    pf_emmc_stage_need mkdir -p "$PF_WORK"
     rm -f "$PF_WORK/boot0.pinned.bin" "$PF_WORK/boot0.pinned.sha256"
     if [ -L "$PF_P1/u-boot-emmc.bin" ] || [ ! -f "$PF_P1/u-boot-emmc.bin" ] \
         || [ -L "$PF_P1/boot0.sha256" ] || [ ! -f "$PF_P1/boot0.sha256" ]; then
         pf_emmc_fail E-20.11 "boot0 pin"
     fi
-    cp "$PF_P1/u-boot-emmc.bin" "$PF_WORK/boot0.pinned.bin"
-    cp "$PF_P1/boot0.sha256" "$PF_WORK/boot0.pinned.sha256"
-    _ub_len=$(stat -c %s "$PF_WORK/boot0.pinned.bin")
+    pf_emmc_stage_need cp "$PF_P1/u-boot-emmc.bin" "$PF_WORK/boot0.pinned.bin"
+    pf_emmc_stage_need cp "$PF_P1/boot0.sha256" "$PF_WORK/boot0.pinned.sha256"
+    pf_emmc_stage_same "$PF_P1/u-boot-emmc.bin" "$PF_WORK/boot0.pinned.bin"
+    pf_emmc_stage_same "$PF_P1/boot0.sha256" "$PF_WORK/boot0.pinned.sha256"
+    _ub_len=$(stat -c %s "$PF_WORK/boot0.pinned.bin") || pf_emmc_fail E-21.05 "staged image"
     if [ "$_ub_len" -gt $((0xF0000 - 8192)) ]; then
         pf_emmc_fail E-20.12 "uboot size"
     fi
@@ -1271,40 +1440,52 @@ pf_emmc_stage() {
     # mutation-anchor: boot0-external-pin-end
     _tree=$PF_WORK/pfboot-tree
     rm -rf "$_tree"
-    mkdir -p "$_tree/firmware"
-    find "$PF_P1/firmware" -type f | sort > "$PF_WORK/fw.list"
+    pf_emmc_stage_need mkdir -p "$_tree/firmware"
+    if ! find "$PF_P1/firmware" -type f | sort > "$PF_WORK/fw.list"; then
+        pf_emmc_fail E-21.05 "staged image"
+    fi
     if [ ! -s "$PF_WORK/fw.list" ]; then
         pf_emmc_fail E-20.13 "firmware"
     fi
     while IFS= read -r _src; do
         _rel=${_src#"$PF_P1/firmware/"}
-        mkdir -p "$_tree/firmware/$(dirname "$_rel")"
-        cp "$_src" "$_tree/firmware/$_rel"
-        _h1=$(sha256sum "$_src" | awk '{ print $1 }')
-        _h2=$(sha256sum "$_tree/firmware/$_rel" | awk '{ print $1 }')
+        pf_emmc_stage_need mkdir -p "$_tree/firmware/$(dirname "$_rel")"
+        pf_emmc_stage_need cp "$_src" "$_tree/firmware/$_rel"
+        _h1=$(sha256sum "$_src" | awk '{ print $1 }') || pf_emmc_fail E-20.13 "firmware"
+        _h2=$(sha256sum "$_tree/firmware/$_rel" | awk '{ print $1 }') || pf_emmc_fail E-20.13 "firmware"
         if [ "$_h1" != "$_h2" ]; then
             pf_emmc_fail E-20.13 "firmware"
         fi
     done < "$PF_WORK/fw.list"
     _slotn=a
     while [ -n "$_slotn" ]; do
-        mkdir -p "$_tree/slot-$_slotn"
-        cp "$PF_P1/zImage" "$PF_P1/sun8i-a33-pf1007-emmc.dtb" "$PF_P1/uInitrd" \
+        pf_emmc_stage_need mkdir -p "$_tree/slot-$_slotn"
+        pf_emmc_stage_need cp "$PF_P1/zImage" "$PF_P1/sun8i-a33-pf1007-emmc.dtb" "$PF_P1/uInitrd" \
             "$_tree/slot-$_slotn/"
-        printf 'ok\n' > "$_tree/slot-$_slotn/COMPLETE"
-        (
+        if ! printf 'ok\n' > "$_tree/slot-$_slotn/COMPLETE"; then
+            pf_emmc_fail E-21.05 "staged image"
+        fi
+        if ! (
             cd "$_tree/slot-$_slotn" \
                 && sha256sum zImage sun8i-a33-pf1007-emmc.dtb uInitrd COMPLETE
-        ) > "$_tree/slot-$_slotn/SHA256SUMS"
+        ) > "$_tree/slot-$_slotn/SHA256SUMS"; then
+            pf_emmc_fail E-21.05 "staged image"
+        fi
+        if [ ! -s "$_tree/slot-$_slotn/SHA256SUMS" ]; then
+            pf_emmc_fail E-21.05 "staged image"
+        fi
         if [ "$_slotn" = a ]; then
             _slotn=b
         else
             _slotn=
         fi
     done
-    cp "$PF_P1/boot-emmc.scr" "$_tree/boot.scr"
-    cp "$PF_P1/VERSION" "$_tree/VERSION"
-    cp "$PF_P1/uInitrd" "$_tree/uInitrd.prev"
+    pf_emmc_stage_need cp "$PF_P1/boot-emmc.scr" "$_tree/boot.scr"
+    pf_emmc_stage_need cp "$PF_P1/VERSION" "$_tree/VERSION"
+    pf_emmc_stage_need cp "$PF_P1/uInitrd" "$_tree/uInitrd.prev"
+    pf_emmc_stage_same "$PF_P1/boot-emmc.scr" "$_tree/boot.scr"
+    pf_emmc_stage_same "$PF_P1/VERSION" "$_tree/VERSION"
+    pf_emmc_stage_same "$PF_P1/uInitrd" "$_tree/uInitrd.prev"
     _p1img=$PF_WORK/pfboot.ext4.img
     rm -f "$_p1img"
     if ! pf_emmc_mkfs -q -t ext4 -b 4096 -L PFBOOT -d "$_tree" "$_p1img" 65536; then
@@ -1312,9 +1493,13 @@ pf_emmc_stage() {
     fi
     _seed=$PF_WORK/pfdata-seed
     rm -rf "$_seed"
-    mkdir -p "$_seed/config" "$_seed/photos"
-    printf 'keep\n' > "$_seed/config/.keep"
-    printf 'keep\n' > "$_seed/photos/.keep"
+    pf_emmc_stage_need mkdir -p "$_seed/config" "$_seed/photos"
+    if ! printf 'keep\n' > "$_seed/config/.keep"; then
+        pf_emmc_fail E-21.05 "staged image"
+    fi
+    if ! printf 'keep\n' > "$_seed/photos/.keep"; then
+        pf_emmc_fail E-21.05 "staged image"
+    fi
     chmod 700 "$_seed/config" || true
     _pbytes=$(pf_disk_bytes "$(pf_emmc_user_path)" emmc) || pf_emmc_fail E-20.14 "size"
     _psecs=$((_pbytes / 512))
@@ -1329,28 +1514,48 @@ pf_emmc_stage() {
     fi
     _head=$PF_WORK/head16m.img
     rm -f "$_head"
-    truncate -s 16777216 "$_head"
-    _mbr=$(pf_emmc_build_mbr "$_psecs")
-    dd if="$_mbr" of="$_head" bs=512 conv=notrunc status=none
-    dd if="$PF_WORK/boot0.pinned.bin" of="$_head" bs=1 seek=8192 conv=notrunc status=none
+    pf_emmc_stage_need truncate -s 16777216 "$_head"
+    _mbr=$(pf_emmc_build_mbr "$_psecs") || pf_emmc_fail E-21.05 "staged image"
+    if [ -z "$_mbr" ] || [ ! -f "$_mbr" ]; then
+        pf_emmc_fail E-21.05 "staged image"
+    fi
+    pf_emmc_stage_need dd if="$_mbr" of="$_head" bs=512 conv=notrunc status=none
+    pf_emmc_stage_need dd if="$PF_WORK/boot0.pinned.bin" of="$_head" bs=1 seek=8192 conv=notrunc status=none
     if ! pf_emmc_build_env "$PF_WORK/emmc.env"; then
         pf_emmc_fail E-20.16 "env"
     fi
-    dd if="$PF_WORK/emmc.env" of="$_head" bs=1 seek=$((0xF0000)) conv=notrunc status=none
-    dd if="$PF_WORK/emmc.env" of="$_head" bs=1 seek=$((0xF8000)) conv=notrunc status=none
-    mkdir -p "$PF_P1/install"
-    cp "$_head" "$PF_P1/install/head16m.img"
-    cp "$PF_WORK/boot0.pinned.bin" "$PF_P1/install/boot0.bin"
-    cp "$PF_WORK/boot0.pinned.sha256" "$PF_P1/install/boot0.sha256"
+    pf_emmc_stage_need dd if="$PF_WORK/emmc.env" of="$_head" bs=1 seek=$((0xF0000)) conv=notrunc status=none
+    pf_emmc_stage_need dd if="$PF_WORK/emmc.env" of="$_head" bs=1 seek=$((0xF8000)) conv=notrunc status=none
+    # mutation-anchor: emmc-stage-publish
+    # Partition images stay on tmpfs. p1 only keeps what U-Boot reads back.
+    pf_emmc_stage_need mkdir -p "$PF_P1/install"
+    pf_emmc_stage_need rm -f "$PF_P1/install/pfboot.ext4.img" "$PF_P1/install/pfdata.ext4.img"
+    pf_emmc_stage_need cp "$_head" "$PF_P1/install/head16m.img"
+    pf_emmc_stage_need cp "$PF_WORK/boot0.pinned.bin" "$PF_P1/install/boot0.bin"
+    pf_emmc_stage_need cp "$PF_WORK/boot0.pinned.sha256" "$PF_P1/install/boot0.sha256"
     if ! pf_emmc_boot0_pin_match "$PF_P1/install/boot0.bin" "$PF_P1/install/boot0.sha256"; then
         pf_emmc_fail E-20.11 "boot0 pin"
     fi
-    cp "$_p1img" "$PF_P1/install/pfboot.ext4.img"
-    cp "$_p2img" "$PF_P1/install/pfdata.ext4.img"
-    (
+    pf_emmc_stage_same "$_head" "$PF_P1/install/head16m.img"
+    pf_emmc_stage_same "$PF_WORK/boot0.pinned.bin" "$PF_P1/install/boot0.bin"
+    pf_emmc_stage_same "$PF_WORK/boot0.pinned.sha256" "$PF_P1/install/boot0.sha256"
+    if ! (
         cd "$PF_P1/install" \
-            && sha256sum head16m.img boot0.bin boot0.sha256 pfboot.ext4.img pfdata.ext4.img
-    ) > "$PF_P1/install/SHA256SUMS"
+            && sha256sum head16m.img boot0.bin boot0.sha256
+    ) > "$PF_P1/install/SHA256SUMS"; then
+        pf_emmc_fail E-21.05 "staged image"
+    fi
+    if [ ! -s "$PF_P1/install/SHA256SUMS" ]; then
+        pf_emmc_fail E-21.05 "staged image"
+    fi
+    while read -r _pub_h _pub_fn; do
+        [ -n "$_pub_fn" ] || continue
+        _pub_got=$(sha256sum "$PF_P1/install/$_pub_fn" | awk '{ print $1 }') || pf_emmc_fail E-21.05 "staged image"
+        if [ "$_pub_got" != "$_pub_h" ]; then
+            pf_emmc_fail E-21.05 "staged image"
+        fi
+    done < "$PF_P1/install/SHA256SUMS"
+    # mutation-anchor: emmc-stage-publish-end
 }
 
 pf_emmc_zero_range() {
@@ -1418,21 +1623,24 @@ pf_emmc_step_parts() {
     pf_emmc_before_write
     pf_emmc_progress 4 parts
     pf_emmc_step_begin 4
-    if [ ! -f "$PF_P1/install/pfboot.ext4.img" ] || [ ! -f "$PF_P1/install/pfdata.ext4.img" ]; then
+    # Same boot keeps the tmpfs images. A missing file is not rebuilt here.
+    _p1img=$PF_WORK/pfboot.ext4.img
+    _p2img=$PF_WORK/pfdata.ext4.img
+    if [ -L "$_p1img" ] || [ ! -f "$_p1img" ] || [ -L "$_p2img" ] || [ ! -f "$_p2img" ]; then
         pf_emmc_fail E-21.05 "staged image"
     fi
     if [ $((PF_EMMC_P1_START % 2048)) -eq 0 ]; then
-        if ! pf_emmc_dd_user if="$PF_P1/install/pfboot.ext4.img" bs=1048576 seek=$((PF_EMMC_P1_START / 2048)); then
+        if ! pf_emmc_dd_user if="$_p1img" bs=1048576 seek=$((PF_EMMC_P1_START / 2048)); then
             pf_emmc_fail E-21.06 "p1"
         fi
-    elif ! pf_emmc_dd_user if="$PF_P1/install/pfboot.ext4.img" bs=512 seek="$PF_EMMC_P1_START"; then
+    elif ! pf_emmc_dd_user if="$_p1img" bs=512 seek="$PF_EMMC_P1_START"; then
         pf_emmc_fail E-21.06 "p1"
     fi
     if [ $((PF_EMMC_P2_START % 2048)) -eq 0 ]; then
-        if ! pf_emmc_dd_user if="$PF_P1/install/pfdata.ext4.img" bs=1048576 seek=$((PF_EMMC_P2_START / 2048)); then
+        if ! pf_emmc_dd_user if="$_p2img" bs=1048576 seek=$((PF_EMMC_P2_START / 2048)); then
             pf_emmc_fail E-21.07 "p2"
         fi
-    elif ! pf_emmc_dd_user if="$PF_P1/install/pfdata.ext4.img" bs=512 seek="$PF_EMMC_P2_START"; then
+    elif ! pf_emmc_dd_user if="$_p2img" bs=512 seek="$PF_EMMC_P2_START"; then
         pf_emmc_fail E-21.07 "p2"
     fi
     if pf_fault install kill4; then
@@ -1478,15 +1686,26 @@ pf_emmc_readback() {
     if pf_fault readback corrupt; then
         return 1
     fi
-    _p2len=$(stat -c %s "$PF_P1/install/pfdata.ext4.img")
+    _head=$PF_P1/install/head16m.img
+    _boot=$PF_WORK/pfboot.ext4.img
+    _data=$PF_WORK/pfdata.ext4.img
+    if [ -L "$_head" ] || [ ! -f "$_head" ] || [ -L "$_boot" ] || [ ! -f "$_boot" ] \
+        || [ -L "$_data" ] || [ ! -f "$_data" ]; then
+        return 1
+    fi
+    _p2len=$(stat -c %s "$_data") || return 1
+    _blen=$(stat -c %s "$_boot") || return 1
+    if [ "$_blen" -ne 268435456 ]; then
+        return 1
+    fi
     {
-        printf '%s %s %s\n' head16m.img 0 16777216
-        printf '%s %s %s\n' pfboot.ext4.img $((PF_EMMC_P1_START * 512)) 268435456
-        printf '%s %s %s\n' pfdata.ext4.img $((PF_EMMC_P2_START * 512)) "$_p2len"
-    } > "$PF_WORK/rb.list"
-    while read -r _name _off _len; do
-        [ -n "$_name" ] || continue
-        _want=$(sha256sum "$PF_P1/install/$_name" | awk '{ print $1 }')
+        printf '%s %s %s\n' "$_head" 0 16777216
+        printf '%s %s %s\n' "$_boot" $((PF_EMMC_P1_START * 512)) 268435456
+        printf '%s %s %s\n' "$_data" $((PF_EMMC_P2_START * 512)) "$_p2len"
+    } > "$PF_WORK/rb.list" || return 1
+    while read -r _path _off _len; do
+        [ -n "$_path" ] || continue
+        _want=$(sha256sum "$_path" | awk '{ print $1 }') || return 1
         _got=$(pf_emmc_range_sha "$_off" "$_len") || return 1
         if [ "$_want" != "$_got" ]; then
             return 1
@@ -2050,6 +2269,23 @@ pf_emmc_install_apply() {
     PF_EMMC_PREFLIGHT_AGAIN=1
     export PF_EMMC_PREFLIGHT_AGAIN
     pf_emmc_note_resume
+    # mutation-anchor: emmc-work-restage
+    # Work images die with tmpfs. Step 3 stays so a partial write stays partial.
+    if ! pf_emmc_step_complete 6; then
+        if [ ! -f "$PF_WORK/pfboot.ext4.img" ] || [ -L "$PF_WORK/pfboot.ext4.img" ] \
+            || [ ! -f "$PF_WORK/pfdata.ext4.img" ] || [ -L "$PF_WORK/pfdata.ext4.img" ]; then
+            _md=$(pf_marker_dir)
+            _rn=2
+            while [ "$_rn" -le 6 ]; do
+                if [ "$_rn" -ne 3 ]; then
+                    rm -f "$_md/install.step${_rn}.started" "$_md/install.step${_rn}.done" \
+                        || pf_emmc_fail E-21.05 "staged image"
+                fi
+                _rn=$((_rn + 1))
+            done
+        fi
+    fi
+    # mutation-anchor: emmc-work-restage-end
     pf_emmc_progress 1 preflight
     pf_emmc_preflight_write
     pf_emmc_step_stage
