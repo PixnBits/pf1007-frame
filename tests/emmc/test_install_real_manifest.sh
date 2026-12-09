@@ -141,10 +141,73 @@ mv "$T/man.tmp" "$T/p3/MANIFEST.txt"
 rewrite_done
 expect_closed "boot0 gzip -t" E-20.06
 
-# No extra keys. Live ext_csd does not match the backup file.
+# No extra keys. Live ext_csd does not match the backup file. Step 3 has
+# not started, so the full live compare still fails closed.
 emmc_prepare
 awk 'BEGIN { for (i = 0; i < 512; i++) printf "ff"; printf "\n" }' > "$T/bad-ext"
 plant_debugfs "$T/bad-ext"
 expect_closed "live ext_csd" E-20.07
+
+# After step 3 has started, a volatile live byte is not E-20.07. The
+# backup file is still required to match the manifest.
+emmc_prepare
+plant_debugfs "$T/p3/ext_csd.bin"
+_card=$(basename "$(readlink -f "$T/sys/block/mmcblk2/device")")
+export PF_FAULT=install:kill3
+set +e
+emmc_apply
+_rc=$?
+set -e
+if [ "$_rc" -ne 137 ]; then
+    emmc_fail "ext_csd kill3 rc $_rc"
+fi
+if [ ! -f "$T/p1/firstboot/install.step3.started" ]; then
+    emmc_fail "ext_csd kill3 did not start step 3"
+fi
+printf 'ff' | dd of="$T/debug/mmc1/$_card/ext_csd" bs=1 count=2 conv=notrunc status=none
+unset PF_FAULT
+rm -f "$PF_REPORT"
+: > "$PF_LOG"
+: > "$PF_SCREEN"
+set +e
+emmc_apply
+_rc=$?
+set -e
+if [ "$_rc" -ne 0 ]; then
+    emmc_fail "ext_csd resume after step 3 rc $_rc"
+fi
+if grep -q 'E-20.07' "$PF_LOG"; then
+    emmc_fail "ext_csd resume after step 3 failed the live compare"
+fi
+if [ -f "$PF_REPORT" ] && grep -q 'E-20.07' "$PF_REPORT"; then
+    emmc_fail "ext_csd resume after step 3 wrote E-20.07"
+fi
+emmc_assert_layout uboot
+
+emmc_prepare
+plant_debugfs "$T/p3/ext_csd.bin"
+export PF_FAULT=install:kill3
+set +e
+emmc_apply
+_rc=$?
+set -e
+if [ "$_rc" -ne 137 ]; then
+    emmc_fail "ext_csd backup kill3 rc $_rc"
+fi
+printf 'x' >> "$T/p3/ext_csd.bin"
+unset PF_FAULT
+rm -f "$PF_REPORT"
+: > "$PF_LOG"
+: > "$PF_SCREEN"
+set +e
+emmc_apply
+_rc=$?
+set -e
+if [ "$_rc" -eq 0 ]; then
+    emmc_fail "ext_csd backup mismatch after step 3 returned 0"
+fi
+if ! grep -q '^error=E-20.07$' "$PF_REPORT"; then
+    emmc_fail "ext_csd backup mismatch after step 3 want E-20.07"
+fi
 
 echo "test_install_real_manifest ok"

@@ -51,9 +51,10 @@ and `boot_targets` are boot policy. The compiled-in default is
 every boot. `ENV_APPEND` keeps that default when an unlisted stored
 name is rejected. `bootlimit`, `altbootcmd`, and `pf_try` are eMMC
 trial-boot names. `boot.cmd` does not read or save them.
-`pf_emmc_boot0_mod`, `pf_emmc_boot0_expect`, `pf_emmc_boot0_over`, and
-`pf_emmc_boot0_blocks` are `setexpr` scratch in `boot.cmd`, recomputed
-in RAM. `pf_emmc_boot0_request` is a shell function in
+`pf_emmc_boot0_pad`, `pf_emmc_boot0_expect`, `pf_emmc_boot0_bytes`,
+`pf_emmc_boot0_over`, and `pf_emmc_boot0_blocks` are `setexpr` scratch
+in `boot.cmd`, recomputed in RAM. The block count rounds up.
+`pf_emmc_boot0_mod` is not set. `pf_emmc_boot0_request` is a shell function in
 `image/installer/lib/emmc-write.sh`, not a U-Boot environment name.
 `boot_slot`, `bootcount`, `upgrade_available`, and `rollback` stay on
 the eMMC list. The SD FAT file is not that store.

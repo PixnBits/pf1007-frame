@@ -311,9 +311,10 @@ These names are not listed:
   rejects an unlisted name.
 - `bootlimit`, `altbootcmd`, `pf_try`. They belong to the eMMC trial
   boot. `boot.cmd` does not read or save them.
-- `pf_emmc_boot0_mod`, `pf_emmc_boot0_expect`, `pf_emmc_boot0_over`,
-  `pf_emmc_boot0_blocks`. `boot.cmd` computes them with `setexpr` in
-  RAM. They are not a stored contract.
+- `pf_emmc_boot0_pad`, `pf_emmc_boot0_expect`, `pf_emmc_boot0_bytes`,
+  `pf_emmc_boot0_over`, `pf_emmc_boot0_blocks`. `boot.cmd` computes them
+  with `setexpr` in RAM. The block count rounds up. They are not a
+  stored contract. `pf_emmc_boot0_mod` is not set.
 - `pf_emmc_boot0_request`. It is a shell function in
   `image/installer/lib/emmc-write.sh`, not a U-Boot environment name.
 - `boot_slot`, `bootcount`, `upgrade_available`, `rollback`. The eMMC
@@ -477,8 +478,9 @@ Markers record progress only.
   has a wall-clock cap.
 - The eMMC identity matches the manifest: that size, `emmc_name` only when
   the key is present, and the ext_csd hash (`ext_csd_sha256` when present,
-  otherwise the `ext_csd.bin` line). The backup file and the live ext_csd
-  both hash to it.
+  otherwise the `ext_csd.bin` line). The backup `ext_csd.bin` hashes to it.
+  Until a user-area step has started, the live ext_csd hashes to it as
+  well. After that, a live difference is not a failure.
 - The eMMC is still the stock layout or our own partial-install layout.
 - Before any hardware boot0 write, this unit has the read-only proof in
   section 2: its BROM boots an SD card that contains our SPL before the

@@ -96,4 +96,52 @@ if ! grep -q 'progress install 2 stage' "$PF_LOG"; then
 fi
 emmc_assert_layout uboot
 
+# Step 2 is done and step 3 has not started. Dropping the work images
+# clears step 2 and stages again.
+emmc_prepare
+emmc_source
+pf_emmc_step_zero() {
+    exit 137
+}
+set +e
+(
+    target_apply
+) >"$T/apply.out" 2>"$T/apply.err"
+_rc=$?
+set -e
+if [ "$_rc" -ne 137 ]; then
+    emmc_fail "wipe after step 2 rc $_rc"
+fi
+if [ ! -f "$T/p1/firstboot/install.step2.done" ]; then
+    emmc_fail "wipe after step 2 has no step 2 marker"
+fi
+if [ -f "$T/p1/firstboot/install.step3.started" ] \
+    || [ -f "$T/p1/firstboot/install.step3.done" ]; then
+    emmc_fail "wipe after step 2 started step 3"
+fi
+if [ "$(emmc_sha_now)" != "$EMMC_SHA" ]; then
+    emmc_fail "wipe after step 2 wrote the user image"
+fi
+emmc_has_egon || emmc_fail "wipe after step 2 cleared stock eGON"
+# The done token is sha256 of the step number, so a rewrite has the same
+# bytes. Staging logs progress only when that marker was cleared first.
+rm -rf "$PF_WORK"
+mkdir -p "$PF_WORK"
+: > "$PF_LOG"
+: > "$PF_SCREEN"
+set +e
+emmc_apply
+_rc=$?
+set -e
+if [ "$_rc" -ne 0 ]; then
+    emmc_fail "wipe after step 2 resume rc $_rc"
+fi
+if ! grep -q 'progress install 2 stage' "$PF_LOG"; then
+    emmc_fail "wipe after step 2 resume did not stage"
+fi
+if [ ! -f "$T/p1/firstboot/install.step2.done" ]; then
+    emmc_fail "wipe after step 2 resume did not rewrite step 2"
+fi
+emmc_assert_layout uboot
+
 echo "test_install_resume ok"

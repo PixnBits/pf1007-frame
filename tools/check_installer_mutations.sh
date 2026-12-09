@@ -1871,6 +1871,24 @@ pf_emmc_manuf_read() { return 1; }' \
         fi
         run_one emmc-identity-extcsd "$work" emmc/test_install_real_manifest.sh
     fi
+    if pf_mut_wanted emmc-extcsd-after-write; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-extcsd-after-write$/,/# mutation-anchor: emmc-extcsd-after-write-end$/c\
+    if true; then' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q 'pf_emmc_user_area_touched' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            # The helper is still defined above the anchor. The guard in
+            # pf_emmc_identity_ok is the line this mutant removes.
+            if grep -F -q 'if ! pf_emmc_user_area_touched; then' \
+                "$work/image/installer/lib/emmc-write.sh"; then
+                echo "emmc-extcsd-after-write: sed did not change the file" >&2
+                exit 1
+            fi
+        fi
+        run_one emmc-extcsd-after-write "$work" emmc/test_install_real_manifest.sh
+    fi
     if pf_mut_wanted emmc-extcsd-live; then
         emmc_mut_ran=$((emmc_mut_ran + 1))
         work=$(copy_tree)
@@ -3609,7 +3627,8 @@ n=$(printf '%s\n' \
     installer-root-prod \
     boot-proof-host-default \
     emmc-fail-sentence emmc-verify-cap-check emmc-progress-ui emmc-manuf \
-    emmc-boot0-raw-absent emmc-identity-extcsd emmc-extcsd-live \
+    emmc-boot0-raw-absent emmc-identity-extcsd emmc-extcsd-after-write \
+    emmc-extcsd-live \
     emmc-stage-publish emmc-step-marker emmc-work-restage \
     err-subcode-bare err-qr-title err-report-subcode \
     fw-load-mount-flags fw-load-mount-p2 fw-load-disk-name \

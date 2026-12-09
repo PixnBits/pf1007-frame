@@ -31,6 +31,36 @@ stop_pg() {
     fi
 }
 
+# check-job.sh is started with setsid from a subshell. After that subshell
+# exits, pf_own_group_ok will not signal it, and pf_check_stop deletes
+# chk.pgid even when the signal was refused. A forked ticker keeps the
+# same argv, so both show up as this script. Kill any of them whose path
+# is under this test's temp dir.
+cinst_job_pids() {
+    [ -n "${T:-}" ] || return 0
+    for _pd in /proc/[0-9]*; do
+        _pid=${_pd#/proc/}
+        [ "$_pid" = "$$" ] && continue
+        [ -r "$_pd/cmdline" ] || continue
+        _cmd=$(tr '\0' ' ' < "$_pd/cmdline" 2>/dev/null || true)
+        case $_cmd in
+            *"$T"/*check-job.sh*) printf '%s\n' "$_pid" ;;
+        esac
+    done
+}
+
+stop_cinst_jobs() {
+    _self_pg=$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ' || true)
+    for _pid in $(cinst_job_pids); do
+        _pg=$(ps -o pgid= -p "$_pid" 2>/dev/null | tr -d ' ' || true)
+        if [ -n "$_pg" ] && [ "$_pg" != "$$" ] && [ "$_pg" != "${_self_pg:-}" ]; then
+            kill -KILL -"$_pg" 2>/dev/null || true
+        fi
+        kill -KILL "$_pid" 2>/dev/null || true
+        wait "$_pid" 2>/dev/null || true
+    done
+}
+
 stop_left() {
     if [ -n "${PF_WORK:-}" ] && [ -f "$PF_WORK/chk.contpid" ]; then
         _cp=$(cat "$PF_WORK/chk.contpid" 2>/dev/null || true)
@@ -49,6 +79,7 @@ stop_left() {
             wait "$_tp" 2>/dev/null || true
         fi
     fi
+    stop_cinst_jobs
 }
 
 T=$(mktemp -d)
@@ -527,6 +558,7 @@ boot() {
     ) >"$T/boot-$_mode.out" 2>"$T/boot-$_mode.err"
     _br=$?
     set -e
+    stop_cinst_jobs
     printf '%s\n' "$_br"
 }
 
@@ -953,6 +985,13 @@ set -e
 if [ "$rc" -ne 0 ]; then
     cat "$T/head.out" "$T/head.err" >&2 || true
     fail "consent head start rc $rc"
+fi
+stop_cinst_jobs
+
+stop_left
+_left=$(cinst_job_pids || true)
+if [ -n "$_left" ]; then
+    fail "check-job.sh still running: $_left"
 fi
 
 if [ "${PF_CHECK_RECORD:-}" = 1 ]; then

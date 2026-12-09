@@ -755,11 +755,17 @@ pf_emmc_identity_ok() {
     fi
     _file_ext=$(sha256sum "$PF_P3/ext_csd.bin" | awk '{ print $1 }') || return 1
     [ "$_file_ext" = "$_want_ext" ] || return 1
-    if ! pf_emmc_capture_ext_csd; then
-        return 1
+    # A zero or a boot-area write can change status and PARTITION_CONFIG.
+    # Before any user-area step, the live text must still match the backup.
+    # mutation-anchor: emmc-extcsd-after-write
+    if ! pf_emmc_user_area_touched; then
+    # mutation-anchor: emmc-extcsd-after-write-end
+        if ! pf_emmc_capture_ext_csd; then
+            return 1
+        fi
+        _live_ext=$(sha256sum "$PF_WORK/ext_csd.live" | awk '{ print $1 }') || return 1
+        [ "$_live_ext" = "$_want_ext" ] || return 1
     fi
-    _live_ext=$(sha256sum "$PF_WORK/ext_csd.live" | awk '{ print $1 }') || return 1
-    [ "$_live_ext" = "$_want_ext" ] || return 1
     # mutation-anchor: emmc-identity-extcsd-end
     return 0
 }
@@ -2119,9 +2125,10 @@ pf_emmc_boot0_flag_cleared() {
 }
 
 # Compare only the pinned image length. The SD one-shot mmc-writes
-# filesize/512 blocks (image/boot/boot.cmd) and does not zero the rest
-# of the hardware boot0 node. Read-only. PF_BOOT0_DEV is the production
-# node; tests set it equal to PF_BOOT0_NODE.
+# ceil(filesize/512) blocks (image/boot/boot.cmd). Bytes past the image
+# in the last sector are zeros. The rest of the hardware boot0 node is
+# left as it was. Read-only. PF_BOOT0_DEV is the production node; tests
+# set it equal to PF_BOOT0_NODE.
 pf_emmc_boot0_readback() (
     _node=${PF_BOOT0_DEV:-${PF_BOOT0_NODE:-}}
     [ -n "$_node" ] || return 1

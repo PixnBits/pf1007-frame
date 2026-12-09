@@ -72,8 +72,9 @@ reading the pinned U-Boot source. It is not proven on a frame.
 `PF_EMMC_BOOT0` defaults to `uboot` and is written to BUILDINFO. The same
 image is placed in the user area at 8 KiB by Linux, last among the
 user-area writes, and at offset 0 of hardware boot0 by the SD one-shot
-(`mmc write` of `filesize/512` blocks; the rest of the node is left as
-it was). Hardware boot0 is written only by that step in
+(`mmc write` of `ceil(filesize/512)` blocks; the tail of the last sector
+is zero and the rest of the node is left as it was). Hardware boot0 is
+written only by that step in
 `image/boot/boot.cmd`. Linux does not write `mmcblk*boot0`, boot1, RPMB,
 `force_ro`, or EXT_CSD.
 There is no `linux` value. `skip` does nothing and is for development and
