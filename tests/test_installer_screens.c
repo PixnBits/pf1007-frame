@@ -520,6 +520,101 @@ static void check_qr_center(const char *id)
     record(id, "qr-center", got == 1, got == 1 ? "" : "qr ink is off center");
 }
 
+static uint32_t px_at(int x, int y)
+{
+    uint32_t v;
+    if (!g_px || x < 0 || y < 0 || x >= g_w || y >= g_h) {
+        return 0;
+    }
+    memcpy(&v, g_px + (size_t)y * (size_t)g_stride + (size_t)x * 4u, 4);
+    return v;
+}
+
+/* A progress track is a wide, short, bordered box. Its fill, if any, must
+ * share the track's content box on the left, top, and bottom. At 100% it
+ * also meets the right content edge. */
+static void note_bar(lv_obj_t *obj, int *tracks, int *fills, int *bad, int full)
+{
+    uint32_t i, n;
+    lv_area_t a;
+    lv_area_t content;
+    int w, h, bw;
+    if (!obj) {
+        return;
+    }
+    lv_obj_get_coords(obj, &a);
+    w = (int)(a.x2 - a.x1 + 1);
+    h = (int)(a.y2 - a.y1 + 1);
+    bw = (int)lv_obj_get_style_border_width(obj, LV_PART_MAIN);
+    if (w >= 800 && h >= 24 && h <= 40 && bw > 0) {
+        *tracks += 1;
+        lv_obj_get_content_coords(obj, &content);
+        n = lv_obj_get_child_count(obj);
+        for (i = 0; i < n; i++) {
+            lv_obj_t *ch = lv_obj_get_child(obj, (int32_t)i);
+            lv_area_t f;
+            int fw;
+            int mid_x, mid_y;
+            uint32_t ink, edge;
+            if (!ch || lv_obj_check_type(ch, &lv_label_class)) {
+                continue;
+            }
+            lv_obj_get_coords(ch, &f);
+            fw = (int)(f.x2 - f.x1 + 1);
+            if (fw < 8) {
+                continue;
+            }
+            *fills += 1;
+            if (f.x1 != content.x1 || f.y1 != content.y1 || f.y2 != content.y2
+                || f.x2 > content.x2 || (full && f.x2 != content.x2)) {
+                *bad = 1;
+            }
+            mid_x = (int)((f.x1 + f.x2) / 2);
+            mid_y = (int)((f.y1 + f.y2) / 2);
+            ink = px_at(mid_x, mid_y);
+            edge = px_at(mid_x, (int)f.y1);
+            if (ink == 0 || edge != ink || px_at((int)f.x1, mid_y) != ink
+                || px_at(mid_x, (int)f.y2) != ink) {
+                *bad = 1;
+            }
+            if (px_at(mid_x, (int)content.y1 - 1) == ink
+                || px_at((int)content.x1 - 1, mid_y) == ink) {
+                *bad = 1;
+            }
+        }
+    }
+    n = lv_obj_get_child_count(obj);
+    for (i = 0; i < n; i++) {
+        note_bar(lv_obj_get_child(obj, (int32_t)i), tracks, fills, bad, full);
+    }
+}
+
+static void check_bar_align(const char *id)
+{
+    int tracks = 0;
+    int fills = 0;
+    int bad = 0;
+    int checking = strstr(id, "checking-") != NULL;
+    int full = strstr(id, "checking-done") != NULL;
+    int empty = strstr(id, "checking-start") != NULL;
+    char detail[96];
+    note_bar(lv_screen_active(), &tracks, &fills, &bad, full);
+    if (checking && tracks != 1) {
+        bad = 1;
+    }
+    if (empty && fills != 0) {
+        bad = 1;
+    }
+    if (checking && !empty && fills != 1) {
+        bad = 1;
+    }
+    if (!checking && fills != 0) {
+        bad = 1;
+    }
+    snprintf(detail, sizeof detail, "tracks=%d fills=%d", tracks, fills);
+    record(id, "bar-align", !bad, bad ? detail : "");
+}
+
 static void assert_all(const char *id, int w, int h)
 {
     check_one_screen(id);
@@ -529,6 +624,7 @@ static void assert_all(const char *id, int w, int h)
     check_chip(id);
     check_install_step(id);
     check_qr_center(id);
+    check_bar_align(id);
 }
 
 static void draw_ready(void) { pf_installer_draw_progress("ready"); }

@@ -1830,32 +1830,42 @@ static void place_right_text(lv_obj_t *label, const char *text, const lv_font_t 
 
 static void check_bar(lv_obj_t *scr, int pct, int ok_green)
 {
-    lv_obj_t *track = box(scr, 96, 452, 1088, 32);
-    int inner = 1080;
+    /* Child (0, 0) is already inside the border. A further inset leaves
+     * track color between the fill and the border's inner edge. */
+    const int border = 2;
+    const int radius = 6;
+    const int tw = 1088;
+    const int th = 32;
+    int inner_w = tw - border * 2;
+    int inner_h = th - border * 2;
     int fw;
+    lv_obj_t *track = box(scr, 96, 452, tw, th);
     lv_obj_set_style_bg_color(track, lv_color_hex(C(PF_C_SURFACE_2)), 0);
     lv_obj_set_style_bg_opa(track, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(track, 6, 0);
-    lv_obj_set_style_border_width(track, 2, 0);
+    lv_obj_set_style_radius(track, radius, 0);
+    lv_obj_set_style_border_width(track, border, 0);
     lv_obj_set_style_border_color(track, lv_color_hex(C(PF_C_TEXT_3)), 0);
     lv_obj_set_style_border_side(track, LV_BORDER_SIDE_FULL, 0);
     lv_obj_set_style_clip_corner(track, true, 0);
     if (pct <= 0) {
         return;
     }
-    fw = (pct * inner) / 100;
+    if (pct > 100) {
+        pct = 100;
+    }
+    fw = (pct * inner_w) / 100;
     if (fw < 8) {
         fw = 8;
     }
-    if (fw > inner) {
-        fw = inner;
+    if (fw > inner_w) {
+        fw = inner_w;
     }
     {
-        lv_obj_t *fill = box(track, 4, 4, fw, 24);
+        lv_obj_t *fill = box(track, 0, 0, fw, inner_h);
         lv_obj_set_style_bg_color(fill,
             lv_color_hex(C(ok_green ? PF_C_OK : PF_C_ACCENT)), 0);
         lv_obj_set_style_bg_opa(fill, LV_OPA_COVER, 0);
-        lv_obj_set_style_radius(fill, 3, 0);
+        lv_obj_set_style_radius(fill, radius - border, 0);
     }
 }
 
