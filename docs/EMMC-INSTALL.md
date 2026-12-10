@@ -148,7 +148,10 @@ boot0 mode, boot0.gz, identity, layout) says eMMC unchanged and does not
 use the partly-changed sentence. After a user-area write has started,
 E-20 through E-23 use: the internal storage was partly changed; the
 frame still starts from this card; the backup on the card is safe; leave
-the card in and report. The same report sanitizer applies. The report
+the card in and report. When every writer try that ran reports zero
+accepted bytes and none succeeded, that failure uses the unchanged
+sentence. A try with no bytes count, or any accepted write, stays on
+the partly-changed sentence. The same report sanitizer applies. The report
 records which preflight sub-check failed as `why=`. The badge, the QR
 code, and `error=` in the report use a stable subcode (`E-20.04` for
 verify cap, `E-20.07` for identity). The full table is in

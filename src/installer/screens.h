@@ -54,6 +54,9 @@ void pf_installer_draw_notnow(void);
 void pf_installer_draw_unavailable(void);
 void pf_installer_draw_done(void);
 void pf_installer_draw_install(void);
+void pf_installer_draw_install_step(const char *step);
+/* 1 when the QR ink is centered in its box, 0 when it is not, -1 if none. */
+int pf_installer_debug_qr_centered(void);
 /* Yes stays locked for this long after the confirm screen is shown. */
 #define PF_CONFIRM_LOCK_MS 1000
 /* Host screenshot tests read the consent loop. The frame loop does not. */

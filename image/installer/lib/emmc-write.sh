@@ -44,6 +44,14 @@ pf_emmc_user_area_touched() {
 # mutation-anchor: emmc-fail-sentence
 pf_emmc_fail() {
     if pf_emmc_user_area_touched; then
+        # mutation-anchor: emmc-zero-bytes
+        # 0 only when every observed try parsed bytes=0 and none succeeded.
+        # An unparsed failure, or any accepted write, stays partly-changed.
+        if [ "${PF_EMMC_COPY_BYTES:-}" = 0 ]; then
+            pf_die "$1" "$PF_EMMC_UNCHANGED" "${2:-install}"
+            return
+        fi
+        # mutation-anchor: emmc-zero-bytes-end
         pf_die "$1" "$PF_EMMC_PARTLY" "${2:-install}"
     else
         pf_die "$1" "$PF_EMMC_UNCHANGED" "${2:-install}"
@@ -57,7 +65,7 @@ pf_emmc_progress() {
         printf '%s\n' "progress install $1 $2" >> "$PF_SCREEN"
     fi
     # mutation-anchor: emmc-progress-ui
-    pf_show_progress install
+    pf_show_progress "install:$1:$2"
     # mutation-anchor: emmc-progress-ui-end
 }
 
@@ -337,6 +345,110 @@ pf_emmc_ofd_bin() {
     return 1
 }
 
+# One sysfs token, or absent. Not the knob helper: that helper is the
+# store path and tests replace it.
+pf_emmc_ro_token() {
+    _ro_tok_path=$1
+    _ro_tok_val=
+    if [ -z "$_ro_tok_path" ] || [ -L "$_ro_tok_path" ] || [ ! -f "$_ro_tok_path" ]; then
+        printf '%s\n' absent
+        return 0
+    fi
+    IFS= read -r _ro_tok_val < "$_ro_tok_path" || _ro_tok_val=
+    case $_ro_tok_val in
+        [0-9A-Za-z_-]*) ;;
+        *) printf '%s\n' other; return 0 ;;
+    esac
+    _ro_tok_val=${_ro_tok_val%%[!0-9A-Za-z_-]*}
+    if [ -z "$_ro_tok_val" ]; then
+        printf '%s\n' other
+        return 0
+    fi
+    printf '%.16s\n' "$_ro_tok_val"
+}
+
+# BLKROGET. A test never opens /dev/mmcblk*. Production may.
+pf_emmc_ro_getro() {
+    _ro_get_path=${PF_EMMC_DEV:-}
+    _ro_get_val=
+    if [ -z "$_ro_get_path" ] || [ -L "$_ro_get_path" ]; then
+        printf '%s\n' absent
+        return 0
+    fi
+    case $_ro_get_path in
+        /dev/mmcblk*)
+            if pf_is_test; then
+                printf '%s\n' absent
+                return 0
+            fi
+            ;;
+    esac
+    if ! command -v blockdev >/dev/null 2>&1; then
+        printf '%s\n' absent
+        return 0
+    fi
+    _ro_get_val=$(blockdev --getro "$_ro_get_path" 2>/dev/null) || _ro_get_val=
+    case $_ro_get_val in
+        [0-9]|[0-9][0-9]) printf '%s\n' "$_ro_get_val" ;;
+        *) printf '%s\n' absent ;;
+    esac
+}
+
+# when is before or after the release store. Values only, no paths.
+pf_emmc_ro_capture() {
+    _ro_when=$1
+    _ro_name=${PF_EMMC_NAME:-}
+    _ro_base=
+    _ro_sys=absent
+    _ro_frc=absent
+    _ro_knb=absent
+    _ro_blk=absent
+    _ro_line=
+    if [ -n "$_ro_name" ]; then
+        _ro_base=$(pf_sys)/block/$_ro_name
+        _ro_sys=$(pf_emmc_ro_token "$_ro_base/ro")
+        _ro_frc=$(pf_emmc_ro_token "$_ro_base/force_ro")
+        _ro_knb=$(pf_emmc_ro_token "$_ro_base/pf1007_release")
+    fi
+    _ro_blk=$(pf_emmc_ro_getro)
+    _ro_line="dd ro when=$_ro_when sysfs=$_ro_sys getro=$_ro_blk force_ro=$_ro_frc knob=$_ro_knb"
+    case $_ro_when in
+        before) PF_EMMC_RO_BEFORE=$_ro_line ;;
+        after) PF_EMMC_RO_AFTER=$_ro_line ;;
+    esac
+    export PF_EMMC_RO_BEFORE PF_EMMC_RO_AFTER
+    pf_log "$_ro_line"
+}
+
+# bytes= from one pf-ofd-dd failure line. some wins over 0. unknown does
+# not replace some. 0 sticks only when nothing has been accepted yet.
+pf_emmc_copy_bytes_note() {
+    _cb_line=$1
+    _cb_n=
+    case $_cb_line in
+        *'bytes='*)
+            _cb_n=${_cb_line##*bytes=}
+            _cb_n=${_cb_n%%[!0-9]*}
+            ;;
+    esac
+    case $_cb_n in
+        ''|*[!0-9]*)
+            if [ "${PF_EMMC_COPY_BYTES:-}" != some ]; then
+                PF_EMMC_COPY_BYTES=unknown
+            fi
+            ;;
+        0)
+            if [ -z "${PF_EMMC_COPY_BYTES:-}" ] || [ "$PF_EMMC_COPY_BYTES" = 0 ]; then
+                PF_EMMC_COPY_BYTES=0
+            fi
+            ;;
+        *)
+            PF_EMMC_COPY_BYTES=some
+            ;;
+    esac
+    export PF_EMMC_COPY_BYTES
+}
+
 # mutation-anchor: emmc-dd-once
 pf_emmc_dd_once() {
     _once_path=$1
@@ -361,12 +473,27 @@ pf_emmc_dd_once() {
         _rdev_arg=rdev=$PF_EMMC_BIND_RDEV
     fi
     # mutation-anchor: emmc-dd-rdev-end
+    _dd_err=$(mktemp "${TMPDIR:-/tmp}/pf-dd-err.XXXXXX") || return 1
+    _dd_rc=0
     if [ -n "$_rdev_arg" ]; then
-        "$_ofd" "$@" of="$_once_path" dev="$_once_dev" ino="$_once_ino" "$_rdev_arg" conv=notrunc status=none
+        "$_ofd" "$@" of="$_once_path" dev="$_once_dev" ino="$_once_ino" "$_rdev_arg" conv=notrunc status=none >"$_dd_err.out" 2>"$_dd_err" || _dd_rc=$?
     else
-        "$_ofd" "$@" of="$_once_path" dev="$_once_dev" ino="$_once_ino" conv=notrunc status=none
+        "$_ofd" "$@" of="$_once_path" dev="$_once_dev" ino="$_once_ino" conv=notrunc status=none >"$_dd_err.out" 2>"$_dd_err" || _dd_rc=$?
     fi
     # mutation-anchor: emmc-path-devino-pass-end
+    # mutation-anchor: emmc-dd-fail-report
+    if [ "$_dd_rc" -ne 0 ]; then
+        _dd_se=$(tr '\n' ' ' < "$_dd_err" | cut -c 1-240)
+        pf_log "dd rc=$_dd_rc stderr=$_dd_se"
+        pf_emmc_copy_bytes_note "$_dd_se"
+        rm -f "$_dd_err" "$_dd_err.out"
+        return 1
+    fi
+    # mutation-anchor: emmc-dd-fail-report-end
+    PF_EMMC_COPY_BYTES=some
+    export PF_EMMC_COPY_BYTES
+    rm -f "$_dd_err" "$_dd_err.out"
+    return 0
 }
 # mutation-anchor: emmc-dd-once-end
 
@@ -446,11 +573,17 @@ pf_emmc_dd_user() {
         _path=$PF_EMMC_BIND_PATH
         _dev=$PF_EMMC_BIND_DEV
         _ino=$PF_EMMC_BIND_INO
+        # mutation-anchor: emmc-dd-ro-sample
+        pf_emmc_ro_capture before
+        # mutation-anchor: emmc-dd-ro-sample-end
         # mutation-anchor: rw-release-call
         if ! pf_is_test; then
             pf_emmc_rw_release || return 1
         fi
         # mutation-anchor: rw-release-call-end
+        # mutation-anchor: emmc-dd-ro-sample-after
+        pf_emmc_ro_capture after
+        # mutation-anchor: emmc-dd-ro-sample-after-end
         if pf_fault emmc ioerr; then
             pf_log "user-area copy failed"
             continue

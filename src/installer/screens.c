@@ -717,17 +717,29 @@ static void qr_build(const char *code)
     for (i = 0; i < QR_PX * QR_PX; i++) {
         g_qr_px[i] = white;
     }
-    for (y = 0; y < qr.size; y++) {
-        for (x = 0; x < qr.size; x++) {
-            if (!qr.mod[y * PF_QR_MAX + x]) {
-                continue;
-            }
-            for (j = 0; j < QR_MOD; j++) {
-                for (i = 0; i < QR_MOD; i++) {
-                    int px = (QR_QUIET + x) * QR_MOD + i;
-                    int py = (QR_QUIET + y) * QR_MOD + j;
-                    if (px >= 0 && py >= 0 && px < QR_PX && py < QR_PX) {
-                        g_qr_px[py * QR_PX + px] = dark;
+    {
+        /* Shrink until the quiet zone fits, then center the ink in the box.
+         * A top-left paint leaves the caption's center to the right of the code. */
+        int mod = QR_MOD;
+        int span;
+        int origin;
+        while (mod > 1 && (qr.size + 2 * QR_QUIET) * mod > QR_PX) {
+            mod--;
+        }
+        span = (qr.size + 2 * QR_QUIET) * mod;
+        origin = (span < QR_PX) ? (QR_PX - span) / 2 : 0;
+        for (y = 0; y < qr.size; y++) {
+            for (x = 0; x < qr.size; x++) {
+                if (!qr.mod[y * PF_QR_MAX + x]) {
+                    continue;
+                }
+                for (j = 0; j < mod; j++) {
+                    for (i = 0; i < mod; i++) {
+                        int px = origin + (QR_QUIET + x) * mod + i;
+                        int py = origin + (QR_QUIET + y) * mod + j;
+                        if (px >= 0 && py >= 0 && px < QR_PX && py < QR_PX) {
+                            g_qr_px[py * QR_PX + px] = dark;
+                        }
                     }
                 }
             }
@@ -744,6 +756,56 @@ static void qr_build(const char *code)
     snprintf(g_qr_code, sizeof g_qr_code, "%s",
         pf_err_code_ok(code) ? code : "");
     g_qr_ready = 1;
+}
+
+int pf_installer_debug_qr_centered(void)
+{
+    int x, y;
+    int minx = QR_PX;
+    int maxx = -1;
+    int miny = QR_PX;
+    int maxy = -1;
+    int left, right, top, bot, dx, dy;
+    uint32_t white = lv_color_to_u32(lv_color_hex(0xFFFFFF));
+
+    if (!g_qr_ready) {
+        return -1;
+    }
+    for (y = 0; y < QR_PX; y++) {
+        for (x = 0; x < QR_PX; x++) {
+            if (g_qr_px[y * QR_PX + x] == white) {
+                continue;
+            }
+            if (x < minx) {
+                minx = x;
+            }
+            if (x > maxx) {
+                maxx = x;
+            }
+            if (y < miny) {
+                miny = y;
+            }
+            if (y > maxy) {
+                maxy = y;
+            }
+        }
+    }
+    if (maxx < 0) {
+        return 0;
+    }
+    left = minx;
+    right = QR_PX - 1 - maxx;
+    top = miny;
+    bot = QR_PX - 1 - maxy;
+    dx = left - right;
+    dy = top - bot;
+    if (dx < 0) {
+        dx = -dx;
+    }
+    if (dy < 0) {
+        dy = -dy;
+    }
+    return (dx <= 1 && dy <= 1) ? 1 : 0;
 }
 
 static void qr_at(lv_obj_t *scr, int x, int y, const char *code)
@@ -1940,20 +2002,34 @@ int pf_installer_run_error(const char *code, const char *what, const char *why,
     }
 }
 
+void pf_installer_draw_install_step(const char *step)
+{
+    char line[160];
+    char body[768];
+    const char *use = pf_copy_install_body;
+
+    if (pf_copy_install_line(step, line, sizeof line) == 0 && line[0] != '\0') {
+        snprintf(body, sizeof body, "%s\n\n%s", line, pf_copy_install_body);
+        use = body;
+    }
+    info_screen(pf_copy_install_title, NULL, 0, use, pf_copy_install_keep, NULL);
+    pf_ui_screen("progress", "step=install");
+}
+
 void pf_installer_draw_install(void)
 {
-    info_screen(pf_copy_install_title, NULL, 0, pf_copy_install_body,
-        pf_copy_install_keep, NULL);
-    pf_ui_screen("progress", "step=install");
+    pf_installer_draw_install_step("install");
 }
 
 int pf_installer_run_progress(const char *step)
 {
-    if (step != NULL && strcmp(step, "install") == 0) {
+    char line[160];
+
+    if (step != NULL && pf_copy_install_line(step, line, sizeof line) == 0) {
         if (setup_disp() != 0) {
             return 1;
         }
-        pf_installer_draw_install();
+        pf_installer_draw_install_step(step);
         return 0;
     }
     if (pf_copy_step_index(step) < 0) {

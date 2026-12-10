@@ -490,6 +490,36 @@ static void check_chip(const char *id)
     record(id, "chip", c.found, c.code);
 }
 
+static void note_substr(const char *text, void *ud)
+{
+    struct chip_want *c = ud;
+    if (text && c->code && strstr(text, c->code) != NULL) {
+        c->found = 1;
+    }
+}
+
+static void check_install_step(const char *id)
+{
+    struct chip_want c;
+    if (strcmp(id, "26-progress-install") != 0) {
+        return;
+    }
+    c.code = "Step 3 of 8: Clearing internal storage";
+    c.found = 0;
+    walk_labels(lv_screen_active(), note_substr, &c);
+    record(id, "install-step", c.found, c.code);
+}
+
+static void check_qr_center(const char *id)
+{
+    int got;
+    if (strstr(id, "error-E-") == NULL) {
+        return;
+    }
+    got = pf_installer_debug_qr_centered();
+    record(id, "qr-center", got == 1, got == 1 ? "" : "qr ink is off center");
+}
+
 static void assert_all(const char *id, int w, int h)
 {
     check_one_screen(id);
@@ -497,6 +527,8 @@ static void assert_all(const char *id, int w, int h)
     check_bounds(id, w, h);
     check_install_focus(id);
     check_chip(id);
+    check_install_step(id);
+    check_qr_center(id);
 }
 
 static void draw_ready(void) { pf_installer_draw_progress("ready"); }
@@ -504,7 +536,10 @@ static void draw_pass1(void) { pf_installer_draw_progress("pass1"); }
 static void draw_pass2(void) { pf_installer_draw_progress("pass2"); }
 static void draw_verify(void) { pf_installer_draw_progress("verify"); }
 static void draw_extract(void) { pf_installer_draw_progress("extract"); }
-static void draw_installing(void) { pf_installer_draw_install(); }
+static void draw_installing(void)
+{
+    pf_installer_draw_install_step("install:3:zero");
+}
 static void draw_chk_start(void) { pf_installer_draw_checking("1", 0, "est:12"); }
 static void draw_chk_step1(void) { pf_installer_draw_checking("1", 46, "left:6"); }
 static void draw_chk_mid(void) { pf_installer_draw_checking("2", 46, "left:6"); }

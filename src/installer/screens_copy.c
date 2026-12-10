@@ -97,6 +97,47 @@ int pf_copy_step_index(const char *key) {
     return -1;
 }
 
+static const struct {
+    const char *key;
+    const char *text;
+} k_install_phase[] = {
+    { "1:preflight", "Step 1 of 8: Checking internal storage" },
+    { "2:stage", "Step 2 of 8: Preparing files" },
+    { "3:zero", "Step 3 of 8: Clearing internal storage" },
+    { "4:parts", "Step 4 of 8: Writing the new software" },
+    { "5:head", "Step 5 of 8: Writing the disk start" },
+    { "6:readback", "Step 6 of 8: Checking the copy" },
+    { "7:boot0", "Step 7 of 8: Finishing the install" },
+    { "8:done", "Step 8 of 8: Finishing" },
+};
+
+int pf_copy_install_line(const char *step, char *dst, size_t n)
+{
+    const char *rest;
+    size_t i;
+    if (dst == NULL || n == 0) {
+        return -1;
+    }
+    dst[0] = '\0';
+    if (step == NULL) {
+        return -1;
+    }
+    if (strcmp(step, "install") == 0) {
+        return 0;
+    }
+    if (strncmp(step, "install:", 8) != 0) {
+        return -1;
+    }
+    rest = step + 8;
+    for (i = 0; i < sizeof k_install_phase / sizeof k_install_phase[0]; i++) {
+        if (strcmp(rest, k_install_phase[i].key) == 0) {
+            snprintf(dst, n, "%s", k_install_phase[i].text);
+            return 0;
+        }
+    }
+    return -1;
+}
+
 static const struct { const char *code; const char *what; const char *fix; } k_err[] = {
     { "E-01", "The frame\u2019s built-in storage wasn\u2019t found. This card may not be meant for this frame.", NULL },
     { "E-02", "The frame\u2019s built-in storage isn\u2019t laid out the way the installer expects, so it stopped to be safe.", NULL },
