@@ -47,7 +47,9 @@ pf_emmc_fail() {
         # mutation-anchor: emmc-zero-bytes
         # 0 only when every observed try parsed bytes=0 and none succeeded.
         # An unparsed failure, or any accepted write, stays partly-changed.
-        if [ "${PF_EMMC_COPY_BYTES:-}" = 0 ]; then
+        # A marker from an earlier boot is not in this process's byte count.
+        if [ "${PF_EMMC_COPY_BYTES:-}" = 0 ] \
+            && [ "${PF_EMMC_PRIOR_WRITE:-}" != 1 ]; then
             pf_die "$1" "$PF_EMMC_UNCHANGED" "${2:-install}"
             return
         fi
@@ -633,6 +635,14 @@ pf_emmc_step_marker_matches() {
 }
 
 pf_emmc_step_begin() {
+    # mutation-anchor: emmc-prior-write
+    # Look before the rewrite. step_begin always replaces the marker, so
+    # afterwards an old card and a new boot look the same.
+    if [ "$1" -ge 3 ] && pf_emmc_user_area_touched; then
+        PF_EMMC_PRIOR_WRITE=1
+        export PF_EMMC_PRIOR_WRITE
+    fi
+    # mutation-anchor: emmc-prior-write-end
     printf '1\n' | pf_marker_write "install.step$1.started" || pf_emmc_fail E-07.01 "marker"
     pf_emmc_step_marker_matches "$(pf_marker_dir)/install.step$1.started" 1
 }

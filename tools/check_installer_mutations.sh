@@ -2022,6 +2022,19 @@ pf_emmc_manuf_read() { return 1; }' \
         fi
         run_one emmc-zero-bytes "$work" test_emmc_dd_fail.sh
     fi
+    if pf_mut_wanted emmc-prior-write; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-prior-write$/,/# mutation-anchor: emmc-prior-write-end$/c\
+    :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q 'PF_EMMC_PRIOR_WRITE=1' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "emmc-prior-write: earlier-boot note remains" >&2
+            exit 1
+        fi
+        run_one emmc-prior-write "$work" test_emmc_dd_fail.sh
+    fi
     if pf_mut_wanted emmc-dd-ro-sample; then
         emmc_mut_ran=$((emmc_mut_ran + 1))
         work=$(copy_tree)
@@ -3725,7 +3738,8 @@ n=$(printf '%s\n' \
     emmc-mode-packed-case-loose sd-fw-env-cfg-prod \
     installer-root-prod \
     boot-proof-host-default \
-    emmc-fail-sentence emmc-dd-fail-report emmc-zero-bytes emmc-dd-ro-sample \
+    emmc-fail-sentence emmc-dd-fail-report emmc-zero-bytes emmc-prior-write \
+    emmc-dd-ro-sample \
     emmc-verify-cap-check emmc-progress-ui emmc-manuf \
     emmc-boot0-raw-absent emmc-identity-extcsd emmc-extcsd-after-write \
     emmc-identity-marker emmc-identity-cid emmc-serial-hex \

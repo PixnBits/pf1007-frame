@@ -151,7 +151,10 @@ frame still starts from this card; the backup on the card is safe; leave
 the card in and report. When every writer try that ran reports zero
 accepted bytes and none succeeded, that failure uses the unchanged
 sentence. A try with no bytes count, or any accepted write, stays on
-the partly-changed sentence. The same report sanitizer applies. The report
+the partly-changed sentence. A user-area step marker that was already
+on the card when this boot began that step also stays on the
+partly-changed sentence: the byte count is only this process, and an
+earlier boot may have written. The same report sanitizer applies. The report
 records which preflight sub-check failed as `why=`. The badge, the QR
 code, and `error=` in the report use a stable subcode (`E-20.04` for
 verify cap, `E-20.07` for identity). The full table is in

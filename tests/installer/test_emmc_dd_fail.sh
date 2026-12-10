@@ -2,7 +2,9 @@
 # A user-area copy that fails before write() must record the writer result.
 # The class is any pf-ofd-dd failure: stage, errno, bytes accepted, and the
 # block ro samples taken on either side of the release. Zero accepted bytes
-# on every try uses the unchanged sentence. A missing bytes= line does not.
+# on every try uses the unchanged sentence, unless a user-area step marker
+# was already on the card when this boot began that step. A missing bytes=
+# line does not use the unchanged sentence.
 # Never opens /dev/mmcblk*.
 set -eu
 umask 022
@@ -105,6 +107,8 @@ fi
 . "$ROOT/image/installer/lib/sanitize.sh"
 # shellcheck disable=SC1091
 . "$ROOT/image/installer/lib/report.sh"
+# shellcheck disable=SC1091
+. "$ROOT/image/installer/lib/markers.sh"
 # shellcheck disable=SC1090
 . "$WRITE"
 
@@ -227,6 +231,9 @@ if [ "${PF_EMMC_COPY_BYTES:-}" != 0 ]; then
     fail "copy bytes is [${PF_EMMC_COPY_BYTES:-}] want 0"
 fi
 
+# This process created the marker itself and did not begin the step over
+# an older one, so the byte count is the whole story.
+unset PF_EMMC_PRIOR_WRITE || true
 : > "$T/markers/install.step3.started"
 rm -f "$T/sentence"
 (
@@ -250,6 +257,41 @@ if ! grep -q 'dd ro when=after sysfs=0 getro=0 force_ro=0 knob=rw' "$PF_REPORT";
 fi
 if grep -q '/home/' "$PF_REPORT"; then
     fail "report contains a home path"
+fi
+
+# Boot A accepts a write and leaves the step-3 marker. That process ends,
+# so its byte count is gone. Boot B is this process: the marker is already
+# there when step 3 begins, and every try this boot accepts 0 bytes.
+(
+    export PF_INSTALLER_TEST=1
+    unset PF_EMMC_COPY_BYTES || true
+    unset PF_EMMC_PRIOR_WRITE || true
+    rm -f "$T/markers/install.step3.started" "$T/markers/install.step3.done"
+    dd if=/dev/zero of="$NODE" bs=512 count=4 status=none
+    pf_emmc_step_begin 3 || exit 1
+    pf_emmc_dd_user if="$T/payload" bs=1 || exit 1
+    [ "${PF_EMMC_COPY_BYTES:-}" = some ] || exit 1
+) || fail "boot A did not accept a write"
+_mk=$(tr -d ' \n' < "$T/markers/install.step3.started")
+if [ "$_mk" != 1 ]; then
+    fail "boot A marker is [${_mk}]"
+fi
+unset PF_EMMC_COPY_BYTES || true
+unset PF_EMMC_PRIOR_WRITE || true
+unset PF_INSTALLER_TEST || true
+pf_emmc_step_begin 3
+if pf_emmc_dd_user if="$T/payload" bs=1; then
+    fail "boot B copy returned 0"
+fi
+if [ "${PF_EMMC_COPY_BYTES:-}" != 0 ]; then
+    fail "boot B copy bytes [${PF_EMMC_COPY_BYTES:-}] want 0"
+fi
+rm -f "$T/sentence"
+(
+    pf_emmc_fail E-21.04 zero
+) && fail "cross-boot fail returned 0" || true
+if [ "$(cat "$T/sentence")" != "$PF_EMMC_PARTLY" ]; then
+    fail "cross-boot sentence [$(cat "$T/sentence" 2>/dev/null || true)]"
 fi
 
 # A later failure with bytes=0 does not erase an earlier accepted write.

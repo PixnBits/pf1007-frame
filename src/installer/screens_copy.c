@@ -107,7 +107,7 @@ static const struct {
     { "4:parts", "Step 4 of 8: Writing the new software" },
     { "5:head", "Step 5 of 8: Writing the disk start" },
     { "6:readback", "Step 6 of 8: Checking the copy" },
-    { "7:boot0", "Step 7 of 8: Finishing the install" },
+    { "7:boot0", "Step 7 of 8: Writing the startup files" },
     { "8:done", "Step 8 of 8: Finishing" },
 };
 
