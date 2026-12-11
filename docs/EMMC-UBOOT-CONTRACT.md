@@ -554,7 +554,19 @@ Error screen for E-20 before any user-area write: eMMC unchanged; the
 frame still starts from this card; the backup on the card is safe; leave
 the card in and report. After a write has started, E-20..E-24 use: the
 internal storage was partly changed; the frame still starts from this
-card; the backup on the card is safe; leave the card in and report. Same
+card; the backup on the card is safe; leave the card in and report.
+The unchanged sentence is used only when every writer try that ran
+failed before `write()`, or failed at `write` with errno 1, 13, or 30
+(`EPERM`, `EACCES`, or `EROFS`) and accepted zero bytes, and none
+succeeded. Before `write()` means the writer stopped at `args`, `path`,
+`open`, `fstat`, `devino`, `rdev`, `statfs`, `size`, `range`, `seek`,
+`input`, or `memory`. A write with any other errno, a read, an fsync,
+a close, an unknown stage, a line that does not parse, a try with no
+byte count, or any accepted write, stays on the partly-changed
+sentence. A user-area step marker that was already on the card when
+this boot began that step also stays on the partly-changed sentence:
+the byte count is only this process, and an earlier boot may have
+written. Same
 report and sanitizer as the installer. The report `why=` field names the
 preflight sub-check. Codes:
 

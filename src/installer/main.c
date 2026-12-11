@@ -371,7 +371,8 @@ int main(int argc, char **argv)
     /* Progress and done paint once and leave. They do not encode a QR,
      * print DECISION, or write --dump. */
     if (strcmp(mode, "progress") == 0) {
-        if (strcmp(step, "install") != 0 && pf_copy_step_index(step) < 0) {
+        if (pf_copy_step_index(step) < 0 &&
+            pf_copy_install_line(step, text, sizeof text) != 0) {
             usage();
             return 2;
         }

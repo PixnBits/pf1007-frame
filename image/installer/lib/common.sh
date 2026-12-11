@@ -244,7 +244,7 @@ pf_ui() {
 # Unknown names are ignored so a log-only step cannot fail the install.
 pf_show_progress() {
     case "$1" in
-        ready|pass1|pass2|verify|extract|install)
+        ready|pass1|pass2|verify|extract|install|install:*)
             pf_ui --progress "$1" || true
             ;;
     esac

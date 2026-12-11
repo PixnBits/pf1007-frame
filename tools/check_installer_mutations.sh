@@ -1994,6 +1994,118 @@ pf_emmc_manuf_read() { return 1; }' \
         fi
         run_one emmc-work-restage "$work" emmc/test_install_resume.sh
     fi
+    if pf_mut_wanted emmc-dd-fail-report; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-dd-fail-report$/,/# mutation-anchor: emmc-dd-fail-report-end$/c\
+    if [ "$_dd_rc" -ne 0 ]; then\
+        rm -f "$_dd_err" "$_dd_err.out"\
+        return 1\
+    fi' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q 'dd rc=' "$work/image/installer/lib/emmc-write.sh"; then
+            echo "emmc-dd-fail-report: dd rc log remains" >&2
+            exit 1
+        fi
+        run_one emmc-dd-fail-report "$work" test_emmc_dd_fail.sh
+    fi
+    if pf_mut_wanted emmc-zero-bytes; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-zero-bytes$/,/# mutation-anchor: emmc-zero-bytes-end$/c\
+        :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q '[ "${PF_EMMC_COPY_BYTES:-}" = 0 ]' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "emmc-zero-bytes: zero-byte sentence remains" >&2
+            exit 1
+        fi
+        run_one emmc-zero-bytes "$work" test_emmc_dd_fail.sh
+    fi
+    if pf_mut_wanted emmc-prior-write; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-prior-write$/,/# mutation-anchor: emmc-prior-write-end$/c\
+    :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q 'PF_EMMC_PRIOR_WRITE=1' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "emmc-prior-write: earlier-boot note remains" >&2
+            exit 1
+        fi
+        run_one emmc-prior-write "$work" test_emmc_dd_fail.sh
+    fi
+    if pf_mut_wanted emmc-stage-safe; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-stage-safe$/,/# mutation-anchor: emmc-stage-safe-end$/c\
+    return 0' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q '[ "$_tw_en" = 30 ]' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "emmc-stage-safe: stage errno check remains" >&2
+            exit 1
+        fi
+        run_one emmc-stage-safe "$work" test_emmc_dd_fail.sh
+    fi
+    if pf_mut_wanted emmc-dd-stderr-raw; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-dd-stderr-tokens$/,/# mutation-anchor: emmc-dd-stderr-tokens-end$/c\
+        _dd_se=$(cat "$_dd_err")' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q 'pf_emmc_dd_stderr_tokens "$_dd_err"' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "emmc-dd-stderr-raw: token extract remains" >&2
+            exit 1
+        fi
+        run_one emmc-dd-stderr-raw "$work" test_emmc_dd_fail.sh
+    fi
+    if pf_mut_wanted emmc-copy-reset; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-copy-reset$/,/# mutation-anchor: emmc-copy-reset-end$/c\
+    :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q 'clear copy state from an earlier call' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "emmc-copy-reset: apply reset remains" >&2
+            exit 1
+        fi
+        run_one emmc-copy-reset "$work" test_emmc_dd_fail.sh
+    fi
+    if pf_mut_wanted emmc-dd-ro-sample; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-dd-ro-sample$/,/# mutation-anchor: emmc-dd-ro-sample-end$/c\
+        :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        sed -i '/# mutation-anchor: emmc-dd-ro-sample-after$/,/# mutation-anchor: emmc-dd-ro-sample-after-end$/c\
+        :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q '# mutation-anchor: emmc-dd-ro-sample' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "emmc-dd-ro-sample: ro capture call remains" >&2
+            exit 1
+        fi
+        run_one emmc-dd-ro-sample "$work" test_emmc_dd_fail.sh
+    fi
+    if pf_mut_wanted ofd-fail-detail; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: ofd-fail-detail$/,/# mutation-anchor: ofd-fail-detail-end$/c\
+		// # mutation-anchor: ofd-fail-detail\
+		fprintf(stderr, "pf-ofd-dd: write failed");\
+		if (g_fail_stage == NULL && g_fail_errno != 0 && g_bytes != 0)\
+			rc = 1;\
+		// # mutation-anchor: ofd-fail-detail-end' \
+            "$work/image/installer/pf-ofd-dd.c"
+        if grep -F -q 'stage=%s' "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-fail-detail: stage line remains" >&2
+            exit 1
+        fi
+        run_one ofd-fail-detail "$work" test_emmc_dd_fail.sh
+    fi
 }
 
 run_fw_load_mutants() {
@@ -3605,7 +3717,7 @@ n=$(printf '%s\n' \
     emmc-path-u1 emmc-path-u2 emmc-path-u3 emmc-path-u4 emmc-path-u5 \
     emmc-path-u6 emmc-path-u7 emmc-path-u8 emmc-path-u9 \
     boot-cmd-missing-star emmc-dd-follow \
-    ofd-no-fsync ofd-ignore-close \
+    ofd-no-fsync ofd-ignore-close ofd-fail-detail \
     ofd-no-fstat-reg ofd-ignore-short-write ofd-no-eintr \
     ofd-accept-short-read ofd-no-seek-overflow ofd-o-creat \
     ofd-accept-unknown ofd-parse-sign ofd-dup-last ofd-allow-grow \
@@ -3665,7 +3777,10 @@ n=$(printf '%s\n' \
     emmc-mode-packed-case-loose sd-fw-env-cfg-prod \
     installer-root-prod \
     boot-proof-host-default \
-    emmc-fail-sentence emmc-verify-cap-check emmc-progress-ui emmc-manuf \
+    emmc-fail-sentence emmc-dd-fail-report emmc-zero-bytes emmc-prior-write \
+    emmc-stage-safe emmc-dd-stderr-raw emmc-copy-reset \
+    emmc-dd-ro-sample \
+    emmc-verify-cap-check emmc-progress-ui emmc-manuf \
     emmc-boot0-raw-absent emmc-identity-extcsd emmc-extcsd-after-write \
     emmc-identity-marker emmc-identity-cid emmc-serial-hex \
     emmc-extcsd-live \

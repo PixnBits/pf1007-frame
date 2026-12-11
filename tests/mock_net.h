@@ -111,8 +111,10 @@ typedef struct {
     int gap_ms;
     int slice;
     unsigned char fill;
-    /* NULL repeats fill for body_len bytes. Non-NULL is body_len bytes,
-       not copied. The caller keeps them valid. memset leaves this NULL. */
+    /* NULL repeats fill for body_len bytes. Non-NULL is body_len bytes.
+       pf_mock_set_release copies them and keeps the copy until
+       pf_mock_stop has joined the HTTPS thread. The caller may leave
+       scope after set_release returns. memset leaves this NULL. */
     const unsigned char *body;
 } pf_mock_rel_route;
 

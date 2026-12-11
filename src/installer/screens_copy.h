@@ -8,6 +8,9 @@ const char *pf_copy_step_key(int i);
 const char *pf_copy_step_label(int i);
 const char *pf_copy_step_time(int i);
 int pf_copy_step_index(const char *key);
+/* install or install:N:name. Writes the step sentence, or empty for bare
+ * install. Returns -1 for any other token. */
+int pf_copy_install_line(const char *step, char *dst, size_t n);
 
 /* Unknown codes return the E-00 sentence. *fix_out is NULL when there is none. */
 int pf_copy_error_count(void);

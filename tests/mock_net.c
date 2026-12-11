@@ -49,6 +49,12 @@ struct pf_mock {
     int n_tids;
     pf_mock_stats stats;
     pf_mock_release rel;
+    /* Heap copies of route bodies. An in-flight request holds pointers
+       from an earlier rel snapshot, so these live until the HTTPS
+       thread has been joined. */
+    unsigned char **owned;
+    int owned_n;
+    int owned_cap;
     int list_101_left;
     int cert_which;
     char dir[512];
@@ -1708,11 +1714,73 @@ void pf_mock_update(pf_mock *m, const pf_mock_opt *opt) {
     pthread_mutex_unlock(&m->mu);
 }
 
+static int mock_own(pf_mock *m, unsigned char *p) {
+    unsigned char **next;
+    int cap;
+    if (m->owned_n >= m->owned_cap) {
+        cap = m->owned_cap > 0 ? m->owned_cap * 2 : 8;
+        next = realloc(m->owned, (size_t)cap * sizeof *next);
+        if (!next) return -1;
+        m->owned = next;
+        m->owned_cap = cap;
+    }
+    m->owned[m->owned_n++] = p;
+    return 0;
+}
+
+static void mock_free_owned(pf_mock *m) {
+    int i;
+    for (i = 0; i < m->owned_n; i++) free(m->owned[i]);
+    free(m->owned);
+    m->owned = NULL;
+    m->owned_n = 0;
+    m->owned_cap = 0;
+}
+
 void pf_mock_set_release(pf_mock *m, const pf_mock_release *rel) {
+    pf_mock_release copy;
+    unsigned char *fresh[PF_MOCK_REL_ROUTES];
+    int nfresh = 0;
+    int i, n, stored;
     if (!m) return;
+    if (!rel) {
+        pthread_mutex_lock(&m->mu);
+        memset(&m->rel, 0, sizeof m->rel);
+        pthread_mutex_unlock(&m->mu);
+        return;
+    }
+    copy = *rel;
+    n = copy.n_routes;
+    if (n < 0) n = 0;
+    if (n > PF_MOCK_REL_ROUTES) n = PF_MOCK_REL_ROUTES;
+    for (i = 0; i < PF_MOCK_REL_ROUTES; i++) {
+        pf_mock_rel_route *rt = &copy.route[i];
+        unsigned char *p;
+        if (i >= n || !rt->body || rt->body_len <= 0) {
+            rt->body = NULL;
+            continue;
+        }
+        p = malloc((size_t)rt->body_len);
+        if (!p) {
+            while (nfresh > 0) free(fresh[--nfresh]);
+            return;
+        }
+        memcpy(p, rt->body, (size_t)rt->body_len);
+        rt->body = p;
+        fresh[nfresh++] = p;
+    }
     pthread_mutex_lock(&m->mu);
-    if (rel) m->rel = *rel;
-    else memset(&m->rel, 0, sizeof m->rel);
+    stored = 0;
+    for (i = 0; i < nfresh; i++) {
+        if (mock_own(m, fresh[i]) != 0) break;
+        stored++;
+    }
+    if (stored != nfresh) {
+        for (i = stored; i < nfresh; i++) free(fresh[i]);
+        pthread_mutex_unlock(&m->mu);
+        return;
+    }
+    m->rel = copy;
     pthread_mutex_unlock(&m->mu);
 }
 
@@ -1834,6 +1902,8 @@ void pf_mock_stop(pf_mock *m) {
         pthread_join(m->https_th, NULL);
         m->https_started = 0;
     }
+    /* Joined, so no request still reads a route body. */
+    mock_free_owned(m);
     if (m->ssl_ready) {
         for (i = 0; i < 3; i++) {
             mbedtls_ssl_config_free(&m->conf[i]);
