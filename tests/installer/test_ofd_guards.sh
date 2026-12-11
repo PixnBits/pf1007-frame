@@ -9,7 +9,11 @@ PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
 . "$PF_TMP_HELPER"
 T=$(mktemp -d "${TMPDIR:-/tmp}/ofd-guard.XXXXXX")
 pf_tmp_register "$T"
+shm=
 cleanup() {
+    if [ -n "${shm:-}" ]; then
+        rm -rf "$shm"
+    fi
     rm -rf "$T"
     pf_tmp_shutdown
 }
@@ -20,7 +24,9 @@ fail() {
     exit 1
 }
 
-gcc -O2 -Wall -Wextra -o "$T/pf-ofd-dd" "$ROOT/image/installer/pf-ofd-dd.c" || \
+SRC=${PF_OFD_DD_SRC:-$ROOT/image/installer/pf-ofd-dd.c}
+# shellcheck disable=SC2086
+gcc ${PF_OFD_CFLAGS:--O2 -Wall -Wextra} -o "$T/pf-ofd-dd" "$SRC" || \
     fail "compile pf-ofd-dd"
 cat > "$T/shim.c" << 'EOF'
 #define _GNU_SOURCE
@@ -259,8 +265,14 @@ int lstat64(const char *path, struct stat64 *st) {
 
 int fstatat64(int dirfd, const char *path, struct stat64 *st, int flags) {
     int rc;
+    const char *parent;
     init_syms();
     rc = real_fstatat64(dirfd, path, st, flags);
+    parent = getenv("PF_OFD_PARENT");
+    if (rc == 0 && mode_is("coverstat") && parent && path &&
+        dirfd == AT_FDCWD && (flags & AT_SYMLINK_NOFOLLOW) &&
+        strcmp(path, parent) == 0)
+        st->st_ino += 1;
     if (rc == 0 && is_out_base(path))
         force_kind(st, path, -1, 0);
     return rc;
@@ -912,6 +924,113 @@ expect_keep "blk-oexcl-ebusy" "$T/blk-busy" \
     "$BIN" if="$T/in16" of="$T/blk-busy" bs=512 \
     dev="$_busy_dev" ino="$_busy_ino" rdev=179:0 \
     conv=notrunc status=none
+
+# Path-stage reason tokens. Logical refuses must name the check.
+expect_keep "lexical-dotdot" "$T/fit" \
+    "$BIN" if="$T/in16" of="$T/no-such/../fit" bs=512 conv=notrunc status=none
+if ! grep -q 'reason=lexical' "$T/dd.err"; then
+    note_fail "lexical-dotdot: missing reason=lexical"
+fi
+
+expect_absent "missing-of-reason" "$T/missing-of-reason" \
+    "$BIN" if="$T/in16" of="$T/missing-of-reason" bs=512 \
+    dev=1 ino=1 conv=notrunc status=none
+if ! grep -q 'reason=fstatat' "$T/dd.err"; then
+    note_fail "missing-of-reason: missing reason=fstatat"
+fi
+
+run_of "$BIN" if="$T/in16" of="$T/base/sub/node" bs=512 \
+    "dev=$(stat -c %d "$T/elsewhere/node")" \
+    "ino=$(stat -c %i "$T/elsewhere/node")" conv=notrunc status=none || true
+if ! grep -q 'reason=walk' "$T/dd.err"; then
+    note_fail "parent-symlink: missing reason=walk"
+fi
+
+fill "$T/chr-reason" A 64
+expect_keep "chr-reason" "$T/chr-reason" \
+    LD_PRELOAD="$SHIM" PF_OFD_MODE=chr PF_OFD_OUT="$T/chr-reason" \
+    "$BIN" if="$T/in16" of="$T/chr-reason" bs=512 conv=notrunc status=none
+if ! grep -q 'reason=type' "$T/dd.err"; then
+    note_fail "chr-reason: missing reason=type"
+fi
+if run_of "$BIN" if="$T/in16" of="$T/fifo-node" bs=512 \
+    "dev=$(stat -c %d "$T/fifo-node")" "ino=$(stat -c %i "$T/fifo-node")" \
+    conv=notrunc status=none
+then
+    note_fail "fifo-reason: returned 0"
+elif ! grep -q 'reason=type' "$T/dd.err"; then
+    note_fail "fifo-reason: missing reason=type"
+else
+    printf '%s\n' "ok fifo-reason"
+fi
+
+# Parent path fstatat disagrees with the walked dirfd. The production
+# /dev node is a mount root; a path lstat/fstatat of that parent can
+# disagree with the O_NOFOLLOW walk. Identity must use the same open
+# as the walk, so this write still lands.
+fill "$T/cover-of" A 32
+fill "$T/cover-exp" A 32
+printf '01234567' | dd of="$T/cover-exp" bs=1 conv=notrunc status=none
+_cover_parent=$(dirname "$T/cover-of")
+expect_ok_file "coverstat-parent" "$T/cover-of" "$T/cover-exp" \
+    LD_PRELOAD="$SHIM" PF_OFD_MODE=coverstat PF_OFD_OUT="$T/cover-of" \
+    PF_OFD_PARENT="$_cover_parent" \
+    "$BIN" if="$T/in8" of="$T/cover-of" bs=8 conv=notrunc status=none
+
+# Real /dev parent, char leaf. Never /dev/mmcblk*. Type refuse before open.
+if [ -c /dev/null ] && [ ! -L /dev/null ]; then
+    _n_dev=$(stat -c %d /dev/null)
+    _n_ino=$(stat -c %i /dev/null)
+    if run_of "$BIN" if="$T/in16" of=/dev/null bs=512 \
+        dev="$_n_dev" ino="$_n_ino" conv=notrunc status=none
+    then
+        note_fail "dev-null: returned 0"
+    elif ! grep -q 'reason=type' "$T/dd.err"; then
+        note_fail "dev-null: missing reason=type"
+    elif ! grep -q 'stage=path' "$T/dd.err"; then
+        note_fail "dev-null: missing stage=path"
+    else
+        printf '%s\n' "ok dev-null"
+    fi
+else
+    note_fail "dev-null: /dev/null is not a char node"
+fi
+
+# Mount-root parent, regular file. /dev/shm is tmpfs like the frame /dev
+# overmount. Must not open a block device.
+if [ -d /dev/shm ] && [ -w /dev/shm ]; then
+    shm=$(mktemp -d /dev/shm/pf-ofd.XXXXXX) || fail "shm tmpdir"
+    fill "$shm/node" A 32
+    fill "$shm/node.exp" A 32
+    printf '01234567' | dd of="$shm/node.exp" bs=1 conv=notrunc status=none
+    expect_ok_file "shm-mount-parent" "$shm/node" "$shm/node.exp" \
+        "$BIN" if="$T/in8" of="$shm/node" bs=8 conv=notrunc status=none
+    rm -rf "$shm"
+    shm=
+else
+    printf '%s\n' "skip shm-mount-parent: no writable /dev/shm"
+fi
+
+# Parent-swap must name ident so a walk-open fail is not the same token.
+mkdir -p "$T/swapid/int/dir" "$T/swapid/vic/dir"
+fill "$T/swapid/int/dir/node" A 64
+fill "$T/swapid/vic/dir/node" V 64
+_swapid_dev=$(stat -c %d "$T/swapid/int/dir/node")
+_swapid_ino=$(stat -c %i "$T/swapid/int/dir/node")
+if run_of \
+    LD_PRELOAD="$SHIM" PF_OFD_MODE=parentswap \
+    PF_OFD_OUT="$T/swapid/int/dir/node" \
+    PF_OFD_PARENT="$T/swapid/int/dir" \
+    PF_OFD_ELSEWHERE="$T/swapid/vic/dir" \
+    "$BIN" if="$T/in16" of="$T/swapid/int/dir/node" bs=512 \
+    dev="$_swapid_dev" ino="$_swapid_ino" conv=notrunc status=none
+then
+    note_fail "parent-swap-ident: returned 0"
+elif ! grep -q 'reason=ident' "$T/dd.err"; then
+    note_fail "parent-swap-ident: missing reason=ident"
+else
+    printf '%s\n' "ok parent-swap-ident"
+fi
 
 # SOFT-1: debugfs magic on a path outside /proc and /sys.
 fill "$T/debugfs-of" A 64

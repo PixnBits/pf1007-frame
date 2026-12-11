@@ -5,7 +5,7 @@
 # sentence is only for a try that cannot have called write(), or for
 # stage=write with errno 1, 13, or 30 and bytes exactly 0, and only when
 # every observed try qualifies and no earlier boot left a user-area marker.
-# The log keeps stage=, errno=, and bytes= tokens, not the raw writer line.
+# The log keeps stage=, reason=, errno=, and bytes= tokens, not the raw writer line.
 # Never opens /dev/mmcblk*.
 set -eu
 umask 022
@@ -75,7 +75,7 @@ if [ "$_before" != "$_after" ]; then
     fail "range failure changed the file"
 fi
 
-_rc=$(probe 'stage=path errno=2 bytes=0' \
+_rc=$(probe 'stage=path reason=fstatat errno=2 bytes=0' \
     if=/dev/zero of="$T/missing-node" bs=1 count=1 dev=1 ino=1 \
     conv=notrunc status=none)
 if [ "$_rc" -eq 0 ]; then
@@ -428,6 +428,13 @@ stub_sentence 'pf-ofd-dd: write failed stage=unknown errno=0 bytes=0' \
     "$PF_EMMC_PARTLY" 'unknown stage'
 stub_sentence 'pf-ofd-dd: write failed stage=devino errno=0 bytes=0' \
     "$PF_EMMC_UNCHANGED" 'devino'
+stub_sentence 'pf-ofd-dd: write failed stage=path reason=ident errno=18 bytes=0' \
+    "$PF_EMMC_UNCHANGED" 'path ident'
+if ! grep -q 'dd rc=1 stderr=stage=path reason=ident errno=18 bytes=0' "$PF_LOG"; then
+    miss "log dropped reason="
+fi
+stub_sentence 'pf-ofd-dd: write failed stage=path reason=type errno=22 bytes=0' \
+    "$PF_EMMC_UNCHANGED" 'path type'
 stub_sentence 'pf-ofd-dd: write failed stage=write errno=EROFS bytes=0' \
     "$PF_EMMC_PARTLY" 'errno name'
 stub_sentence 'pf-ofd-dd: write failed stage=write errno=01 bytes=0' \
