@@ -1,10 +1,11 @@
 #!/bin/sh
 # A user-area copy that fails before write() must record the writer result.
 # The class is any pf-ofd-dd failure: stage, errno, bytes accepted, and the
-# block ro samples taken on either side of the release. Zero accepted bytes
-# on every try uses the unchanged sentence, unless a user-area step marker
-# was already on the card when this boot began that step. A missing bytes=
-# line does not use the unchanged sentence.
+# block ro samples taken on either side of the release. The unchanged
+# sentence is only for a try that cannot have called write(), or for
+# stage=write with errno 1, 13, or 30 and bytes exactly 0, and only when
+# every observed try qualifies and no earlier boot left a user-area marker.
+# The log keeps stage=, errno=, and bytes= tokens, not the raw writer line.
 # Never opens /dev/mmcblk*.
 set -eu
 umask 022
@@ -20,6 +21,14 @@ fail() {
         cat "$PF_LOG" >&2 || true
     fi
     exit 1
+}
+
+# New cases collect every mismatch so a bytes=0-only library still runs
+# the rest of the script. Setup failures still exit immediately.
+misses=0
+miss() {
+    printf '%s\n' "test_emmc_dd_fail: $*" >&2
+    misses=$((misses + 1))
 }
 
 T=$(mktemp -d "${TMPDIR:-/tmp}/emmc-dd-fail.XXXXXX")
@@ -218,8 +227,16 @@ _hash2=$(sha256sum "$NODE" | awk '{ print $1 }')
 if [ "$_hash" != "$_hash2" ]; then
     fail "dd_user changed the node"
 fi
-if ! grep -q 'dd rc=1 stderr=pf-ofd-dd: write failed stage=rdev errno=0 bytes=0' "$PF_LOG"; then
+# Loose check: e0c4cd0 logs the raw writer line, the fix logs tokens only.
+# The strict line is a miss so this script still reaches the later cases.
+if ! grep -q 'stage=rdev errno=0 bytes=0' "$PF_LOG"; then
     fail "log missing dd rc and stderr"
+fi
+if grep -q 'pf-ofd-dd:' "$PF_LOG"; then
+    miss "log kept raw writer text"
+fi
+if ! grep -q 'dd rc=1 stderr=stage=rdev errno=0 bytes=0' "$PF_LOG"; then
+    miss "log stderr is not tokens only"
 fi
 if ! grep -q 'dd ro when=before sysfs=1 getro=1 force_ro=1 knob=ro' "$PF_LOG"; then
     fail "log missing ro sample before release"
@@ -246,8 +263,14 @@ fi
 PF_ERR_WHY=zero
 export PF_ERR_WHY
 pf_report_write E-21.04 || fail "report write"
-if ! grep -q 'dd rc=1 stderr=pf-ofd-dd: write failed stage=rdev errno=0 bytes=0' "$PF_REPORT"; then
+if ! grep -q 'stage=rdev errno=0 bytes=0' "$PF_REPORT"; then
     fail "report missing dd rc and stderr"
+fi
+if grep -q 'pf-ofd-dd:' "$PF_REPORT"; then
+    miss "report kept raw writer text"
+fi
+if ! grep -q 'dd rc=1 stderr=stage=rdev errno=0 bytes=0' "$PF_REPORT"; then
+    miss "report stderr is not tokens only"
 fi
 if ! grep -q 'dd ro when=before sysfs=1 getro=1 force_ro=1 knob=ro' "$PF_REPORT"; then
     fail "report missing ro sample before release"
@@ -262,15 +285,22 @@ fi
 # Boot A accepts a write and leaves the step-3 marker. That process ends,
 # so its byte count is gone. Boot B is this process: the marker is already
 # there when step 3 begins, and every try this boot accepts 0 bytes.
-(
-    export PF_INSTALLER_TEST=1
+# The assignment stays inside the function. A subshell export of
+# PF_INSTALLER_TEST is what shellcheck SC2030/SC2031 flagged.
+boot_a_accepts_write() {
+    PF_INSTALLER_TEST=1
     unset PF_EMMC_COPY_BYTES || true
+    unset PF_EMMC_COPY_SAFE || true
     unset PF_EMMC_PRIOR_WRITE || true
+    unset PF_FAULT || true
     rm -f "$T/markers/install.step3.started" "$T/markers/install.step3.done"
     dd if=/dev/zero of="$NODE" bs=512 count=4 status=none
-    pf_emmc_step_begin 3 || exit 1
-    pf_emmc_dd_user if="$T/payload" bs=1 || exit 1
-    [ "${PF_EMMC_COPY_BYTES:-}" = some ] || exit 1
+    pf_emmc_step_begin 3 || return 1
+    pf_emmc_dd_user if="$T/payload" bs=1 || return 1
+    [ "${PF_EMMC_COPY_BYTES:-}" = some ]
+}
+(
+    boot_a_accepts_write
 ) || fail "boot A did not accept a write"
 _mk=$(tr -d ' \n' < "$T/markers/install.step3.started")
 if [ "$_mk" != 1 ]; then
@@ -342,6 +372,190 @@ if [ "$(cat "$T/sentence")" != "$PF_EMMC_PARTLY" ]; then
     fail "fault sentence [$(cat "$T/sentence" 2>/dev/null || true)]"
 fi
 unset PF_FAULT || true
+
+# Stubbed writer lines. bytes=0 alone is the old rule. The line below has
+# bytes=0 and no stage= or errno=, so that rule still says unchanged.
+cat > "$T/stub-dd" << EOF
+#!/bin/sh
+cat "$T/stub.err" >&2
+exit 1
+EOF
+chmod 0755 "$T/stub-dd"
+export PF_OFD_DD=$T/stub-dd
+
+stub_sentence() {
+    _ss_err=$1
+    _ss_want=$2
+    _ss_name=$3
+    printf '%s\n' "$_ss_err" > "$T/stub.err"
+    rm -f "$T/markers/install.step3.done"
+    printf '1\n' > "$T/markers/install.step3.started"
+    : > "$PF_LOG"
+    rm -f "$T/sentence"
+    (
+        unset PF_EMMC_COPY_BYTES || true
+        unset PF_EMMC_COPY_SAFE || true
+        unset PF_EMMC_PRIOR_WRITE || true
+        unset PF_INSTALLER_TEST || true
+        unset PF_FAULT || true
+        pf_emmc_dd_user if=/dev/zero bs=512 count=1 || true
+        pf_emmc_fail E-21.04 zero
+    ) && miss "$_ss_name fail returned 0" || true
+    _ss_got=$(cat "$T/sentence" 2>/dev/null || true)
+    if [ "$_ss_got" != "$_ss_want" ]; then
+        miss "$_ss_name sentence"
+        printf '%s\n' "  want the $(if [ "$_ss_want" = "$PF_EMMC_UNCHANGED" ]; then printf unchanged; else printf partly; fi) sentence" >&2
+    fi
+}
+
+stub_sentence 'pf-ofd-dd: write failed stage=write errno=30 bytes=0' \
+    "$PF_EMMC_UNCHANGED" 'write EROFS'
+stub_sentence 'pf-ofd-dd: write failed stage=write errno=1 bytes=0' \
+    "$PF_EMMC_UNCHANGED" 'write EPERM'
+stub_sentence 'pf-ofd-dd: write failed stage=write errno=13 bytes=0' \
+    "$PF_EMMC_UNCHANGED" 'write EACCES'
+stub_sentence 'pf-ofd-dd: write failed stage=write errno=5 bytes=0' \
+    "$PF_EMMC_PARTLY" 'write EIO'
+stub_sentence 'pf-ofd-dd: write failed stage=fsync errno=5 bytes=0' \
+    "$PF_EMMC_PARTLY" 'fsync EIO'
+stub_sentence 'pf-ofd-dd: write failed stage=fsync errno=30 bytes=0' \
+    "$PF_EMMC_PARTLY" 'fsync EROFS'
+stub_sentence 'pf-ofd-dd: write failed stage=close errno=5 bytes=0' \
+    "$PF_EMMC_PARTLY" 'close EIO'
+stub_sentence 'pf-ofd-dd: write failed stage=read errno=5 bytes=0' \
+    "$PF_EMMC_PARTLY" 'read EIO'
+stub_sentence 'pf-ofd-dd: write failed stage=unknown errno=0 bytes=0' \
+    "$PF_EMMC_PARTLY" 'unknown stage'
+stub_sentence 'pf-ofd-dd: write failed stage=devino errno=0 bytes=0' \
+    "$PF_EMMC_UNCHANGED" 'devino'
+stub_sentence 'pf-ofd-dd: write failed stage=write errno=EROFS bytes=0' \
+    "$PF_EMMC_PARTLY" 'errno name'
+stub_sentence 'pf-ofd-dd: write failed stage=write errno=01 bytes=0' \
+    "$PF_EMMC_PARTLY" 'errno leading zero'
+stub_sentence 'writer said bytes=0 and then stopped' \
+    "$PF_EMMC_PARTLY" 'unparseable stderr'
+
+# First try is pre-write. Second try is write+EIO. Both accept 0 bytes.
+# Unchanged only when every try qualifies.
+cat > "$T/stub-two" << EOF
+#!/bin/sh
+n=0
+if [ -f "$T/stub.n" ]; then
+    n=\$(tr -d ' \n' < "$T/stub.n")
+fi
+n=\$((n + 1))
+printf '%s\n' "\$n" > "$T/stub.n"
+if [ "\$n" -eq 1 ]; then
+    printf '%s\n' 'pf-ofd-dd: write failed stage=rdev errno=0 bytes=0' >&2
+else
+    printf '%s\n' 'pf-ofd-dd: write failed stage=write errno=5 bytes=0' >&2
+fi
+exit 1
+EOF
+chmod 0755 "$T/stub-two"
+export PF_OFD_DD=$T/stub-two
+rm -f "$T/stub.n"
+stub_sentence 'unused' "$PF_EMMC_PARTLY" 'mixed rdev then write EIO'
+
+# Hostile stderr. The tokens are past a long line, controls, and shell
+# metacharacters. The report line is only those tokens.
+{
+    dd if=/dev/zero bs=10000 count=1 status=none | tr '\0' 'A'
+    printf '\n'
+    printf '%s\n' '$(rm -rf /)'
+    printf '%s\n' '`reboot`'
+    printf '%s\n' ';|&<>$(){}'
+    printf '\001\032\177\n'
+    printf '%s\n' 'stage=write errno=1 bytes=0'
+} > "$T/stub.err"
+export PF_OFD_DD=$T/stub-dd
+rm -f "$T/markers/install.step3.done"
+printf '1\n' > "$T/markers/install.step3.started"
+: > "$PF_LOG"
+rm -f "$T/sentence"
+(
+    unset PF_EMMC_COPY_BYTES || true
+    unset PF_EMMC_COPY_SAFE || true
+    unset PF_EMMC_PRIOR_WRITE || true
+    unset PF_INSTALLER_TEST || true
+    unset PF_FAULT || true
+    pf_emmc_dd_user if=/dev/zero bs=512 count=1 || true
+    pf_emmc_fail E-21.04 zero
+) && miss "hostile fail returned 0" || true
+_ss_got=$(cat "$T/sentence" 2>/dev/null || true)
+if [ "$_ss_got" != "$PF_EMMC_UNCHANGED" ]; then
+    miss "hostile sentence"
+fi
+_n=$(grep -c '^dd rc=1 stderr=stage=write errno=1 bytes=0$' "$PF_LOG" || true)
+_all=$(grep -c '^dd rc=' "$PF_LOG" || true)
+if [ "$_n" != 2 ] || [ "$_all" != 2 ]; then
+    miss "hostile log lines n=$_n all=$_all"
+fi
+if grep -F 'AAAAAAAAAA' "$PF_LOG" >/dev/null 2>&1; then
+    miss "hostile log kept raw padding"
+fi
+if grep -F '$(rm' "$PF_LOG" >/dev/null 2>&1; then
+    miss "hostile log kept a command substitution"
+fi
+if grep -F '`' "$PF_LOG" >/dev/null 2>&1; then
+    miss "hostile log kept a backtick"
+fi
+if grep -F 'pf-ofd-dd:' "$PF_LOG" >/dev/null 2>&1; then
+    miss "hostile log kept a writer prefix"
+fi
+if tr -d '\n' < "$PF_LOG" | grep -q '[[:cntrl:]]'; then
+    miss "hostile log kept a control character"
+fi
+PF_ERR_WHY=zero
+export PF_ERR_WHY
+pf_report_write E-21.04 || miss "hostile report write"
+_n=$(grep -c '^dd rc=1 stderr=stage=write errno=1 bytes=0$' "$PF_REPORT" || true)
+if [ "$_n" != 2 ]; then
+    miss "hostile report lines n=$_n"
+fi
+if grep -F 'AAAAAAAAAA' "$PF_REPORT" >/dev/null 2>&1; then
+    miss "hostile report kept raw padding"
+fi
+if grep -F '$(rm' "$PF_REPORT" >/dev/null 2>&1; then
+    miss "hostile report kept a command substitution"
+fi
+if grep -F '`' "$PF_REPORT" >/dev/null 2>&1; then
+    miss "hostile report kept a backtick"
+fi
+if grep -F 'pf-ofd-dd:' "$PF_REPORT" >/dev/null 2>&1; then
+    miss "hostile report kept a writer prefix"
+fi
+
+# A later apply must not keep copy flags from an earlier call. The writer
+# fails at rdev, before write(), and this boot's step 3 marker is new.
+export PF_OFD_DD=$T/pf-ofd-dd
+PF_EMMC_COPY_BYTES=some
+PF_EMMC_PRIOR_WRITE=1
+PF_EMMC_COPY_SAFE=0
+export PF_EMMC_COPY_BYTES PF_EMMC_PRIOR_WRITE PF_EMMC_COPY_SAFE
+unset PF_INSTALLER_TEST || true
+unset PF_FAULT || true
+unset PF_EMMC_LIVE_OK || true
+rm -f "$T/markers"/install.step*.started "$T/markers"/install.step*.done
+: > "$PF_LOG"
+rm -f "$T/sentence"
+(
+    pf_emmc_preflight_write() { return 0; }
+    pf_emmc_step_stage() { return 0; }
+    pf_disk_bytes() { printf '%s\n' 16777216; }
+    pf_emmc_install_apply
+) && miss "stale apply returned 0" || true
+_ss_got=$(cat "$T/sentence" 2>/dev/null || true)
+if [ "$_ss_got" != "$PF_EMMC_UNCHANGED" ]; then
+    miss "stale apply sentence"
+fi
+if ! grep -q 'stage=rdev errno=0 bytes=0' "$PF_LOG"; then
+    miss "stale apply did not reach the writer"
+fi
+
+if [ "$misses" -ne 0 ]; then
+    fail "$misses new case(s) mismatched"
+fi
 
 : > "$T/ui.log"
 pf_emmc_progress 1 preflight

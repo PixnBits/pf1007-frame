@@ -2035,6 +2035,45 @@ pf_emmc_manuf_read() { return 1; }' \
         fi
         run_one emmc-prior-write "$work" test_emmc_dd_fail.sh
     fi
+    if pf_mut_wanted emmc-stage-safe; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-stage-safe$/,/# mutation-anchor: emmc-stage-safe-end$/c\
+    return 0' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q '[ "$_tw_en" = 30 ]' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "emmc-stage-safe: stage errno check remains" >&2
+            exit 1
+        fi
+        run_one emmc-stage-safe "$work" test_emmc_dd_fail.sh
+    fi
+    if pf_mut_wanted emmc-dd-stderr-raw; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-dd-stderr-tokens$/,/# mutation-anchor: emmc-dd-stderr-tokens-end$/c\
+        _dd_se=$(cat "$_dd_err")' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q 'pf_emmc_dd_stderr_tokens "$_dd_err"' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "emmc-dd-stderr-raw: token extract remains" >&2
+            exit 1
+        fi
+        run_one emmc-dd-stderr-raw "$work" test_emmc_dd_fail.sh
+    fi
+    if pf_mut_wanted emmc-copy-reset; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-copy-reset$/,/# mutation-anchor: emmc-copy-reset-end$/c\
+    :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q 'clear copy state from an earlier call' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "emmc-copy-reset: apply reset remains" >&2
+            exit 1
+        fi
+        run_one emmc-copy-reset "$work" test_emmc_dd_fail.sh
+    fi
     if pf_mut_wanted emmc-dd-ro-sample; then
         emmc_mut_ran=$((emmc_mut_ran + 1))
         work=$(copy_tree)
@@ -3739,6 +3778,7 @@ n=$(printf '%s\n' \
     installer-root-prod \
     boot-proof-host-default \
     emmc-fail-sentence emmc-dd-fail-report emmc-zero-bytes emmc-prior-write \
+    emmc-stage-safe emmc-dd-stderr-raw emmc-copy-reset \
     emmc-dd-ro-sample \
     emmc-verify-cap-check emmc-progress-ui emmc-manuf \
     emmc-boot0-raw-absent emmc-identity-extcsd emmc-extcsd-after-write \

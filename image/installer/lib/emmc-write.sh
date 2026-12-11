@@ -45,10 +45,11 @@ pf_emmc_user_area_touched() {
 pf_emmc_fail() {
     if pf_emmc_user_area_touched; then
         # mutation-anchor: emmc-zero-bytes
-        # 0 only when every observed try parsed bytes=0 and none succeeded.
-        # An unparsed failure, or any accepted write, stays partly-changed.
-        # A marker from an earlier boot is not in this process's byte count.
+        # Unchanged only when every observed try accepted 0 bytes, every
+        # try failed before write() or at write with EPERM/EACCES/EROFS,
+        # and no earlier boot had already started the user area.
         if [ "${PF_EMMC_COPY_BYTES:-}" = 0 ] \
+            && [ "${PF_EMMC_COPY_SAFE:-}" = 1 ] \
             && [ "${PF_EMMC_PRIOR_WRITE:-}" != 1 ]; then
             pf_die "$1" "$PF_EMMC_UNCHANGED" "${2:-install}"
             return
@@ -422,8 +423,40 @@ pf_emmc_ro_capture() {
     pf_log "$_ro_line"
 }
 
+# True when this failure line cannot have called write(), or write() was
+# refused with EPERM (1), EACCES (13), or EROFS (30) and accepted no bytes.
+# pf-ofd-dd prints errno as a number. Stage names are the BAIL() labels
+# that run before write_full. read, fsync, close, and unknown do not.
+pf_emmc_try_never_wrote() {
+    # mutation-anchor: emmc-stage-safe
+    _tw=$1
+    _tw_by=${_tw##*bytes=}
+    _tw_by=${_tw_by%% *}
+    if [ "$_tw_by" != 0 ]; then
+        return 1
+    fi
+    _tw_st=${_tw##*stage=}
+    _tw_st=${_tw_st%% *}
+    case $_tw_st in
+        args|path|open|fstat|devino|rdev|statfs|size|range|seek|input|memory)
+            return 0
+            ;;
+    esac
+    if [ "$_tw_st" != write ]; then
+        return 1
+    fi
+    _tw_en=${_tw##*errno=}
+    _tw_en=${_tw_en%% *}
+    if [ "$_tw_en" = 1 ] || [ "$_tw_en" = 13 ] || [ "$_tw_en" = 30 ]; then
+        return 0
+    fi
+    return 1
+    # mutation-anchor: emmc-stage-safe-end
+}
+
 # bytes= from one pf-ofd-dd failure line. some wins over 0. unknown does
 # not replace some. 0 sticks only when nothing has been accepted yet.
+# SAFE stays 1 only while every observed try was one that cannot have written.
 pf_emmc_copy_bytes_note() {
     _cb_line=$1
     _cb_n=
@@ -448,7 +481,87 @@ pf_emmc_copy_bytes_note() {
             PF_EMMC_COPY_BYTES=some
             ;;
     esac
-    export PF_EMMC_COPY_BYTES
+    if pf_emmc_try_never_wrote "$_cb_line"; then
+        if [ "${PF_EMMC_COPY_SAFE:-}" != 0 ]; then
+            PF_EMMC_COPY_SAFE=1
+        fi
+    else
+        PF_EMMC_COPY_SAFE=0
+    fi
+    export PF_EMMC_COPY_BYTES PF_EMMC_COPY_SAFE
+}
+
+# Keep stage=, errno=, and bytes= from a writer stderr file. Other bytes
+# are discarded, then the caller bounds the length. The first well-formed
+# token of each kind wins. A missing token stays absent.
+pf_emmc_dd_stderr_tokens() {
+    _tok_in=$1
+    _tok_st=
+    _tok_en=
+    _tok_by=
+    _tok_out=
+    _tok_tmp=$(mktemp "${TMPDIR:-/tmp}/pf-dd-tok.XXXXXX") || {
+        printf '\n'
+        return 0
+    }
+    LC_ALL=C dd bs=65536 count=1 status=none < "$_tok_in" 2>/dev/null \
+        | LC_ALL=C tr -c 'A-Za-z0-9_=\n' '\n' > "$_tok_tmp" || true
+    while IFS= read -r _tok_w || [ -n "$_tok_w" ]; do
+        case $_tok_w in
+            stage=*)
+                _tok_v=${_tok_w#stage=}
+                case $_tok_v in
+                    ''|*[!A-Za-z0-9_]*) ;;
+                    *)
+                        if [ -z "$_tok_st" ] && [ "${#_tok_v}" -le 32 ]; then
+                            _tok_st=$_tok_v
+                        fi
+                        ;;
+                esac
+                ;;
+            errno=*)
+                _tok_v=${_tok_w#errno=}
+                case $_tok_v in
+                    ''|*[!A-Za-z0-9_]*) ;;
+                    *)
+                        if [ -z "$_tok_en" ] && [ "${#_tok_v}" -le 16 ]; then
+                            _tok_en=$_tok_v
+                        fi
+                        ;;
+                esac
+                ;;
+            bytes=*)
+                _tok_v=${_tok_w#bytes=}
+                case $_tok_v in
+                    ''|*[!0-9]*) ;;
+                    *)
+                        if [ -z "$_tok_by" ] && [ "${#_tok_v}" -le 20 ]; then
+                            _tok_by=$_tok_v
+                        fi
+                        ;;
+                esac
+                ;;
+        esac
+    done < "$_tok_tmp"
+    rm -f "$_tok_tmp"
+    if [ -n "$_tok_st" ]; then
+        _tok_out="stage=$_tok_st"
+    fi
+    if [ -n "$_tok_en" ]; then
+        if [ -n "$_tok_out" ]; then
+            _tok_out="$_tok_out errno=$_tok_en"
+        else
+            _tok_out="errno=$_tok_en"
+        fi
+    fi
+    if [ -n "$_tok_by" ]; then
+        if [ -n "$_tok_out" ]; then
+            _tok_out="$_tok_out bytes=$_tok_by"
+        else
+            _tok_out="bytes=$_tok_by"
+        fi
+    fi
+    printf '%s\n' "$_tok_out"
 }
 
 # mutation-anchor: emmc-dd-once
@@ -485,7 +598,10 @@ pf_emmc_dd_once() {
     # mutation-anchor: emmc-path-devino-pass-end
     # mutation-anchor: emmc-dd-fail-report
     if [ "$_dd_rc" -ne 0 ]; then
-        _dd_se=$(tr '\n' ' ' < "$_dd_err" | cut -c 1-240)
+        # mutation-anchor: emmc-dd-stderr-tokens
+        _dd_se=$(pf_emmc_dd_stderr_tokens "$_dd_err")
+        _dd_se=$(printf '%s' "$_dd_se" | cut -c 1-240)
+        # mutation-anchor: emmc-dd-stderr-tokens-end
         pf_log "dd rc=$_dd_rc stderr=$_dd_se"
         pf_emmc_copy_bytes_note "$_dd_se"
         rm -f "$_dd_err" "$_dd_err.out"
@@ -493,7 +609,8 @@ pf_emmc_dd_once() {
     fi
     # mutation-anchor: emmc-dd-fail-report-end
     PF_EMMC_COPY_BYTES=some
-    export PF_EMMC_COPY_BYTES
+    PF_EMMC_COPY_SAFE=0
+    export PF_EMMC_COPY_BYTES PF_EMMC_COPY_SAFE
     rm -f "$_dd_err" "$_dd_err.out"
     return 0
 }
@@ -2607,6 +2724,13 @@ pf_emmc_step_done() {
 }
 
 pf_emmc_install_apply() {
+    # mutation-anchor: emmc-copy-reset
+    # clear copy state from an earlier call
+    PF_EMMC_COPY_BYTES=
+    PF_EMMC_PRIOR_WRITE=
+    PF_EMMC_COPY_SAFE=
+    export PF_EMMC_COPY_BYTES PF_EMMC_PRIOR_WRITE PF_EMMC_COPY_SAFE
+    # mutation-anchor: emmc-copy-reset-end
     pf_emmc_linux_boot0_never
     PF_EMMC_PREFLIGHT_AGAIN=1
     export PF_EMMC_PREFLIGHT_AGAIN
