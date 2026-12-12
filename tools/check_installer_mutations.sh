@@ -2106,6 +2106,57 @@ pf_emmc_manuf_read() { return 1; }' \
         fi
         run_one ofd-fail-detail "$work" test_emmc_dd_fail.sh
     fi
+    if pf_mut_wanted ofd-path-reason; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: ofd-path-reason$/,/# mutation-anchor: ofd-path-reason-end$/c\
+			// # mutation-anchor: ofd-path-reason\
+			fprintf(stderr,\
+				"pf-ofd-dd: write failed stage=%s errno=%d bytes=%llu\\n",\
+				g_fail_stage != NULL ? g_fail_stage : "unknown",\
+				g_fail_errno, g_bytes);\
+			// # mutation-anchor: ofd-path-reason-end' \
+            "$work/image/installer/pf-ofd-dd.c"
+        if grep -F -q 'reason=%s' "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-path-reason: reason token remains" >&2
+            exit 1
+        fi
+        run_one ofd-path-reason "$work" test_ofd_guards.sh
+    fi
+    if pf_mut_wanted ofd-parent-ident; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: ofd-parent-ident$/,/# mutation-anchor: ofd-parent-ident-end$/c\
+	// # mutation-anchor: ofd-parent-ident\
+	if (fstatat(AT_FDCWD, parent, \&pst_path, AT_SYMLINK_NOFOLLOW) != 0 ||\
+	    !S_ISDIR(pst_path.st_mode) ||\
+	    pst.st_dev != pst_path.st_dev || pst.st_ino != pst_path.st_ino) {\
+		close(dfd);\
+		if (errno == 0)\
+			errno = EXDEV;\
+		return -1;\
+	}\
+	// # mutation-anchor: ofd-parent-ident-end' \
+            "$work/image/installer/pf-ofd-dd.c"
+        if grep -F -q 'pfd = openat(AT_FDCWD, parent,' \
+            "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-parent-ident: open identity remains" >&2
+            exit 1
+        fi
+        run_one ofd-parent-ident "$work" test_ofd_guards.sh
+    fi
+    if pf_mut_wanted emmc-dd-stderr-reason; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-dd-stderr-reason$/,/# mutation-anchor: emmc-dd-stderr-reason-end$/c\
+            :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q 'reason=*)' "$work/image/installer/lib/emmc-write.sh"; then
+            echo "emmc-dd-stderr-reason: reason token remains" >&2
+            exit 1
+        fi
+        run_one emmc-dd-stderr-reason "$work" test_emmc_dd_fail.sh
+    fi
 }
 
 run_fw_load_mutants() {
@@ -3717,7 +3768,7 @@ n=$(printf '%s\n' \
     emmc-path-u1 emmc-path-u2 emmc-path-u3 emmc-path-u4 emmc-path-u5 \
     emmc-path-u6 emmc-path-u7 emmc-path-u8 emmc-path-u9 \
     boot-cmd-missing-star emmc-dd-follow \
-    ofd-no-fsync ofd-ignore-close ofd-fail-detail \
+    ofd-no-fsync ofd-ignore-close ofd-fail-detail ofd-path-reason ofd-parent-ident \
     ofd-no-fstat-reg ofd-ignore-short-write ofd-no-eintr \
     ofd-accept-short-read ofd-no-seek-overflow ofd-o-creat \
     ofd-accept-unknown ofd-parse-sign ofd-dup-last ofd-allow-grow \
@@ -3778,7 +3829,7 @@ n=$(printf '%s\n' \
     installer-root-prod \
     boot-proof-host-default \
     emmc-fail-sentence emmc-dd-fail-report emmc-zero-bytes emmc-prior-write \
-    emmc-stage-safe emmc-dd-stderr-raw emmc-copy-reset \
+    emmc-stage-safe emmc-dd-stderr-raw emmc-dd-stderr-reason emmc-copy-reset \
     emmc-dd-ro-sample \
     emmc-verify-cap-check emmc-progress-ui emmc-manuf \
     emmc-boot0-raw-absent emmc-identity-extcsd emmc-extcsd-after-write \

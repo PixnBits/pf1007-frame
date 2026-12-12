@@ -31,6 +31,7 @@
 /* Bytes write() has accepted. The failure line reports this count. */
 static unsigned long long g_bytes;
 static const char *g_fail_stage;
+static const char *g_fail_reason;
 static int g_fail_errno;
 
 static void bail_stage(const char *stage)
@@ -43,6 +44,14 @@ static void bail_stage(const char *stage)
 
 /* One statement, so an unbraced if still guards the goto. */
 #define BAIL(st) do { bail_stage(st); goto out; } while (0)
+#define BAIL_PATH(rsn) do { \
+	if (g_fail_stage == NULL) { \
+		g_fail_stage = "path"; \
+		g_fail_errno = errno; \
+		g_fail_reason = (rsn); \
+	} \
+	goto out; \
+} while (0)
 
 static int parse_u64(const char *s, unsigned long long *out)
 {
@@ -202,12 +211,16 @@ static int lexical_abs(const char *in, char *out, size_t outsz)
 	size_t n;
 	size_t in_len;
 
-	if (in == NULL || in[0] == '\0' || outsz < 2)
+	if (in == NULL || in[0] == '\0' || outsz < 2) {
+		errno = EINVAL;
 		return -1;
+	}
 	if (in[0] == '/') {
 		in_len = strlen(in);
-		if (in_len + 1 > sizeof raw)
+		if (in_len + 1 > sizeof raw) {
+			errno = ENAMETOOLONG;
 			return -1;
+		}
 		memcpy(raw, in, in_len + 1);
 	} else {
 		if (getcwd(raw, sizeof raw) == NULL)
@@ -234,15 +247,20 @@ static int lexical_abs(const char *in, char *out, size_t outsz)
 		if (len == 1 && s[0] == '.') {
 			/* skip */
 		} else if (len == 2 && s[0] == '.' && s[1] == '.') {
+			errno = EINVAL;
 			return -1;
 		} else if (len > 0) {
 			if (w != out + 1) {
-				if ((size_t)(w - out) + 1 >= outsz)
+				if ((size_t)(w - out) + 1 >= outsz) {
+					errno = ENAMETOOLONG;
 					return -1;
+				}
 				*w++ = '/';
 			}
-			if ((size_t)(w - out) + len + 1 > outsz)
+			if ((size_t)(w - out) + len + 1 > outsz) {
+				errno = ENAMETOOLONG;
 				return -1;
+			}
 			memcpy(w, s, len);
 			w += len;
 		}
@@ -278,31 +296,48 @@ static int parent_of(const char *path, char *out, size_t outsz)
 
 /* Open each ancestor with O_NOFOLLOW. Leave the parent dirfd in *dfd_out.
  * Write the final component into leaf. The parent path must still name
- * that dirfd after the walk. */
-static int walk_bind(const char *lex, int *dfd_out, char *leaf, size_t leafsz)
+ * that dirfd after the walk. Identity uses the same O_NOFOLLOW open as
+ * the walk so a mounted parent is the walked mount, not a cover lstat. */
+static int walk_bind(const char *lex, int *dfd_out, char *leaf, size_t leafsz,
+		     const char **why)
 {
 	char parent[PATH_MAX];
 	const char *slash;
 	const char *s;
 	int dfd;
+	int pfd;
 	struct stat pst;
 	struct stat pst_path;
 	size_t leaf_len;
 
-	if (lex == NULL || lex[0] != '/' || dfd_out == NULL || leaf == NULL)
+	if (why != NULL)
+		*why = "walk";
+	if (lex == NULL || lex[0] != '/' || dfd_out == NULL || leaf == NULL) {
+		errno = EINVAL;
 		return -1;
-	if (is_proc_or_sys(lex))
+	}
+	if (is_proc_or_sys(lex)) {
+		errno = EPERM;
 		return -1;
-	if (parent_of(lex, parent, sizeof parent) != 0)
+	}
+	if (parent_of(lex, parent, sizeof parent) != 0) {
+		errno = EINVAL;
 		return -1;
-	if (is_proc_or_sys(parent))
+	}
+	if (is_proc_or_sys(parent)) {
+		errno = EPERM;
 		return -1;
+	}
 	slash = strrchr(lex, '/');
-	if (slash == NULL || slash[1] == '\0')
+	if (slash == NULL || slash[1] == '\0') {
+		errno = EINVAL;
 		return -1;
+	}
 	leaf_len = strlen(slash + 1);
-	if (leaf_len + 1 > leafsz)
+	if (leaf_len + 1 > leafsz) {
+		errno = ENAMETOOLONG;
 		return -1;
+	}
 	memcpy(leaf, slash + 1, leaf_len + 1);
 
 	dfd = open("/", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
@@ -321,6 +356,7 @@ static int walk_bind(const char *lex, int *dfd_out, char *leaf, size_t leafsz)
 			len = (size_t)(e - s);
 			if (len == 0 || len > NAME_MAX) {
 				close(dfd);
+				errno = EINVAL;
 				return -1;
 			}
 			memcpy(comp, s, len);
@@ -342,14 +378,33 @@ static int walk_bind(const char *lex, int *dfd_out, char *leaf, size_t leafsz)
 	}
 	if (fstat(dfd, &pst) != 0 || !S_ISDIR(pst.st_mode)) {
 		close(dfd);
+		if (errno == 0)
+			errno = ENOTDIR;
 		return -1;
 	}
-	if (fstatat(AT_FDCWD, parent, &pst_path, AT_SYMLINK_NOFOLLOW) != 0 ||
-	    !S_ISDIR(pst_path.st_mode) ||
-	    pst.st_dev != pst_path.st_dev || pst.st_ino != pst_path.st_ino) {
+	if (why != NULL)
+		*why = "ident";
+	// # mutation-anchor: ofd-parent-ident
+	pfd = openat(AT_FDCWD, parent,
+		     O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	if (pfd < 0) {
 		close(dfd);
 		return -1;
 	}
+	if (fstat(pfd, &pst_path) != 0) {
+		close(pfd);
+		close(dfd);
+		return -1;
+	}
+	if (!S_ISDIR(pst_path.st_mode) ||
+	    pst.st_dev != pst_path.st_dev || pst.st_ino != pst_path.st_ino) {
+		close(pfd);
+		close(dfd);
+		errno = EXDEV;
+		return -1;
+	}
+	close(pfd);
+	// # mutation-anchor: ofd-parent-ident-end
 	*dfd_out = dfd;
 	return 0;
 }
@@ -388,6 +443,7 @@ int main(int argc, char **argv)
 	struct stat in_st;
 	char lex[PATH_MAX];
 	char leaf[PATH_MAX];
+	const char *path_why = NULL;
 	int dfd = -1;
 	int ofd = -1;
 	int ifd = -1;
@@ -478,16 +534,24 @@ int main(int argc, char **argv)
 	}
 	off = (off_t)off_u;
 
-	if (lexical_abs(out_path, lex, sizeof lex) != 0)
-		BAIL("path");
+	if (lexical_abs(out_path, lex, sizeof lex) != 0) {
+		if (errno == 0)
+			errno = EINVAL;
+		BAIL_PATH("lexical");
+	}
 	// # mutation-anchor: ofd-follow-parent
-	if (walk_bind(lex, &dfd, leaf, sizeof leaf) != 0)
-		BAIL("path");
+	if (walk_bind(lex, &dfd, leaf, sizeof leaf, &path_why) != 0) {
+		if (errno == 0)
+			errno = EINVAL;
+		BAIL_PATH(path_why != NULL ? path_why : "walk");
+	}
 	// # mutation-anchor: ofd-follow-parent-end
 	if (fstatat(dfd, leaf, &lst, AT_SYMLINK_NOFOLLOW) != 0)
-		BAIL("path");
-	if (!S_ISREG(lst.st_mode) && !S_ISBLK(lst.st_mode))
-		BAIL("path");
+		BAIL_PATH("fstatat");
+	if (!S_ISREG(lst.st_mode) && !S_ISBLK(lst.st_mode)) {
+		errno = EINVAL;
+		BAIL_PATH("type");
+	}
 	oflags = O_RDWR | O_NOFOLLOW | O_CLOEXEC;
 	// # mutation-anchor: ofd-oexcl
 	if (S_ISBLK(lst.st_mode))
@@ -620,10 +684,19 @@ out:
 	}
 	if (rc != 0) {
 		// # mutation-anchor: ofd-fail-detail
-		fprintf(stderr,
-			"pf-ofd-dd: write failed stage=%s errno=%d bytes=%llu\n",
-			g_fail_stage != NULL ? g_fail_stage : "unknown",
-			g_fail_errno, g_bytes);
+		if (g_fail_reason != NULL) {
+			// # mutation-anchor: ofd-path-reason
+			fprintf(stderr,
+				"pf-ofd-dd: write failed stage=%s reason=%s errno=%d bytes=%llu\n",
+				g_fail_stage != NULL ? g_fail_stage : "unknown",
+				g_fail_reason, g_fail_errno, g_bytes);
+			// # mutation-anchor: ofd-path-reason-end
+		} else {
+			fprintf(stderr,
+				"pf-ofd-dd: write failed stage=%s errno=%d bytes=%llu\n",
+				g_fail_stage != NULL ? g_fail_stage : "unknown",
+				g_fail_errno, g_bytes);
+		}
 		// # mutation-anchor: ofd-fail-detail-end
 	}
 	return rc;

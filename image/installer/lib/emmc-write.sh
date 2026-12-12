@@ -491,12 +491,13 @@ pf_emmc_copy_bytes_note() {
     export PF_EMMC_COPY_BYTES PF_EMMC_COPY_SAFE
 }
 
-# Keep stage=, errno=, and bytes= from a writer stderr file. Other bytes
-# are discarded, then the caller bounds the length. The first well-formed
-# token of each kind wins. A missing token stays absent.
+# Keep stage=, reason=, errno=, and bytes= from a writer stderr file.
+# Other bytes are discarded, then the caller bounds the length. The first
+# well-formed token of each kind wins. A missing token stays absent.
 pf_emmc_dd_stderr_tokens() {
     _tok_in=$1
     _tok_st=
+    _tok_rs=
     _tok_en=
     _tok_by=
     _tok_out=
@@ -519,6 +520,19 @@ pf_emmc_dd_stderr_tokens() {
                         ;;
                 esac
                 ;;
+            # mutation-anchor: emmc-dd-stderr-reason
+            reason=*)
+                _tok_v=${_tok_w#reason=}
+                case $_tok_v in
+                    ''|*[!A-Za-z0-9_]*) ;;
+                    *)
+                        if [ -z "$_tok_rs" ] && [ "${#_tok_v}" -le 32 ]; then
+                            _tok_rs=$_tok_v
+                        fi
+                        ;;
+                esac
+                ;;
+            # mutation-anchor: emmc-dd-stderr-reason-end
             errno=*)
                 _tok_v=${_tok_w#errno=}
                 case $_tok_v in
@@ -546,6 +560,13 @@ pf_emmc_dd_stderr_tokens() {
     rm -f "$_tok_tmp"
     if [ -n "$_tok_st" ]; then
         _tok_out="stage=$_tok_st"
+    fi
+    if [ -n "$_tok_rs" ]; then
+        if [ -n "$_tok_out" ]; then
+            _tok_out="$_tok_out reason=$_tok_rs"
+        else
+            _tok_out="reason=$_tok_rs"
+        fi
     fi
     if [ -n "$_tok_en" ]; then
         if [ -n "$_tok_out" ]; then
