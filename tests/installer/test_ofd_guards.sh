@@ -14,6 +14,15 @@ cleanup() {
     if [ -n "${shm:-}" ]; then
         rm -rf "$shm"
     fi
+    if [ -n "${shallow1:-}" ]; then
+        rm -f "$shallow1"
+    fi
+    if [ -n "${shallow2:-}" ]; then
+        rm -f "$shallow2"
+    fi
+    if [ -n "${shallowdir:-}" ]; then
+        rm -rf "$shallowdir"
+    fi
     rm -rf "$T"
     pf_tmp_shutdown
 }
@@ -26,7 +35,9 @@ fail() {
 
 SRC=${PF_OFD_DD_SRC:-$ROOT/image/installer/pf-ofd-dd.c}
 # shellcheck disable=SC2086
-gcc ${PF_OFD_CFLAGS:--O2 -Wall -Wextra} -o "$T/pf-ofd-dd" "$SRC" || \
+# -DPF_OFD_TEST stays on even when PF_OFD_CFLAGS replaces the defaults.
+# The image build does not pass this flag.
+gcc ${PF_OFD_CFLAGS:--O2 -Wall -Wextra} -DPF_OFD_TEST -o "$T/pf-ofd-dd" "$SRC" || \
     fail "compile pf-ofd-dd"
 cat > "$T/shim.c" << 'EOF'
 #define _GNU_SOURCE
@@ -52,6 +63,7 @@ static int (*real_fstatat64)(int, const char *, struct stat64 *, int);
 static int (*real_fstatfs64)(int, struct statfs64 *);
 static int (*real_ioctl)(int, unsigned long, void *);
 static ssize_t (*real_write)(int, const void *, size_t);
+static int (*real_stat64)(const char *, struct stat64 *);
 static int out_fd = -1;
 static int short_left = 1;
 static int eintr_left = 1;
@@ -78,6 +90,7 @@ static void init_syms(void) {
     real_fstatfs64 = dlsym(RTLD_NEXT, "fstatfs64");
     real_ioctl = dlsym(RTLD_NEXT, "ioctl");
     real_write = dlsym(RTLD_NEXT, "write");
+    real_stat64 = dlsym(RTLD_NEXT, "stat64");
 }
 
 /* Record a path that resolves under /proc or /sys and refuse the open.
@@ -327,6 +340,23 @@ ssize_t write(int fd, const void *buf, size_t n) {
         return -1;
     }
     return real_write(fd, buf, n);
+}
+
+/* Shell [ -b ] (dash) calls stat64. A fifo then looks like a block node.
+ * fstatat used by the writer is unchanged, so the writer still sees a fifo. */
+int stat64(const char *path, struct stat64 *st) {
+    int rc;
+    init_syms();
+    if (!real_stat64) {
+        errno = ENOSYS;
+        return -1;
+    }
+    rc = real_stat64(path, st);
+    if (rc == 0 && mode_is("dashb") && is_out(path) && st) {
+        st->st_mode = (st->st_mode & ~S_IFMT) | S_IFBLK;
+        st->st_rdev = makedev(7, 7);
+    }
+    return rc;
 }
 EOF
 gcc -shared -fPIC -o "$T/shim.so" "$T/shim.c" -ldl || fail "compile shim.so"
@@ -952,6 +982,12 @@ expect_keep "chr-reason" "$T/chr-reason" \
     "$BIN" if="$T/in16" of="$T/chr-reason" bs=512 conv=notrunc status=none
 if ! grep -q 'reason=type' "$T/dd.err"; then
     note_fail "chr-reason: missing reason=type"
+elif ! grep -q 'kind=chr' "$T/dd.err"; then
+    note_fail "chr-reason: missing kind=chr"
+elif ! grep -q 'leaf=chr-reason' "$T/dd.err"; then
+    note_fail "chr-reason: missing leaf"
+elif ! grep -q 'rdev=0:0' "$T/dd.err"; then
+    note_fail "chr-reason: missing rdev"
 fi
 if run_of "$BIN" if="$T/in16" of="$T/fifo-node" bs=512 \
     "dev=$(stat -c %d "$T/fifo-node")" "ino=$(stat -c %i "$T/fifo-node")" \
@@ -960,6 +996,12 @@ then
     note_fail "fifo-reason: returned 0"
 elif ! grep -q 'reason=type' "$T/dd.err"; then
     note_fail "fifo-reason: missing reason=type"
+elif ! grep -q 'kind=fifo' "$T/dd.err"; then
+    note_fail "fifo-reason: missing kind=fifo"
+elif ! grep -q 'leaf=fifo-node' "$T/dd.err"; then
+    note_fail "fifo-reason: missing leaf"
+elif ! grep -q 'rdev=0:0' "$T/dd.err"; then
+    note_fail "fifo-reason: missing rdev"
 else
     printf '%s\n' "ok fifo-reason"
 fi
@@ -981,6 +1023,7 @@ expect_ok_file "coverstat-parent" "$T/cover-of" "$T/cover-exp" \
 if [ -c /dev/null ] && [ ! -L /dev/null ]; then
     _n_dev=$(stat -c %d /dev/null)
     _n_ino=$(stat -c %i /dev/null)
+    _n_rdev=$(printf '%d:%d' "0x$(stat -c %t /dev/null)" "0x$(stat -c %T /dev/null)")
     if run_of "$BIN" if="$T/in16" of=/dev/null bs=512 \
         dev="$_n_dev" ino="$_n_ino" conv=notrunc status=none
     then
@@ -989,6 +1032,12 @@ if [ -c /dev/null ] && [ ! -L /dev/null ]; then
         note_fail "dev-null: missing reason=type"
     elif ! grep -q 'stage=path' "$T/dd.err"; then
         note_fail "dev-null: missing stage=path"
+    elif ! grep -q 'kind=chr' "$T/dd.err"; then
+        note_fail "dev-null: missing kind=chr"
+    elif ! grep -q 'parent=/dev leaf=null' "$T/dd.err"; then
+        note_fail "dev-null: parent or leaf"
+    elif ! grep -q "rdev=$_n_rdev" "$T/dd.err"; then
+        note_fail "dev-null: rdev"
     else
         printf '%s\n' "ok dev-null"
     fi
@@ -1040,6 +1089,143 @@ expect_keep "fstatfs-debugfs" "$T/debugfs-of" \
     LD_PRELOAD="$SHIM" PF_OFD_MODE=debugfs PF_OFD_OUT="$T/debugfs-of" \
     "$BIN" if="$T/in16" of="$T/debugfs-of" bs=512 \
     dev="$_dbg_dev" ino="$_dbg_ino" conv=notrunc status=none
+
+# Parent directly under /. A wrong leaf would fstatat a directory and
+# refuse reason=type. These files are not under the deep mktemp tree.
+shallow1=$(mktemp /tmp/ofd-shallow.XXXXXX)
+shallow2=$(mktemp /tmp/ofd-shallow.XXXXXX)
+shallowdir=$(mktemp -d /tmp/ofd-shdir.XXXXXX)
+pf_tmp_register "$shallow1"
+pf_tmp_register "$shallow2"
+pf_tmp_register "$shallowdir"
+dd if=/dev/zero of="$shallow1" bs=16 count=1 status=none
+dd if=/dev/zero of="$shallow2" bs=16 count=1 status=none
+expect_ok_file "shallow-two" "$shallow1" "$T/in16" \
+    "$BIN" if="$T/in16" of="$shallow1" bs=16 conv=notrunc status=none
+expect_ok_file "shallow-slash" "$shallow2" "$T/in16" \
+    "$BIN" if="$T/in16" of="$shallow2/" bs=16 conv=notrunc status=none
+dd if=/dev/zero of="$shallow1" bs=16 count=1 status=none
+_sh_leaf=$(basename "$shallow1")
+expect_ok_file "shallow-ss" "$shallow1" "$T/in16" \
+    "$BIN" if="$T/in16" of="//tmp//$_sh_leaf" bs=16 conv=notrunc status=none
+_sd_leaf=$(basename "$shallowdir")
+if run_of "$BIN" if="$T/in16" of="$shallowdir" bs=16 \
+    "dev=$(stat -c %d "$shallowdir")" "ino=$(stat -c %i "$shallowdir")" \
+    conv=notrunc status=none
+then
+    note_fail "shallow-dir: returned 0"
+elif ! grep -q 'reason=type' "$T/dd.err"; then
+    note_fail "shallow-dir: missing reason=type"
+elif ! grep -q 'kind=dir' "$T/dd.err"; then
+    note_fail "shallow-dir: missing kind=dir"
+elif ! grep -q "parent=/tmp leaf=$_sd_leaf" "$T/dd.err"; then
+    note_fail "shallow-dir: parent or leaf"
+elif ! grep -q 'rdev=0:0' "$T/dd.err"; then
+    note_fail "shallow-dir: missing rdev"
+else
+    printf '%s\n' "ok shallow-dir"
+fi
+
+# One-component and two-component paths against a stand-in for /.
+# Layout is /<dir>/<node> inside the stand-in. No real /dev node.
+FAKE=$T/fakeroot
+mkdir -p "$FAKE/pod"
+fill "$FAKE/x" A 16
+fill "$FAKE/pod/node" A 16
+printf 'sentinel\n' > "$FAKE/pod/sentinel"
+_sent=$(cat "$FAKE/pod/sentinel")
+expect_ok_file "depth-one" "$FAKE/x" "$T/in16" \
+    PF_OFD_TEST_ROOT="$FAKE" \
+    "$BIN" if="$T/in16" of=/x bs=16 conv=notrunc status=none
+fill "$FAKE/x" A 16
+expect_ok_file "depth-one-slash" "$FAKE/x" "$T/in16" \
+    PF_OFD_TEST_ROOT="$FAKE" \
+    "$BIN" if="$T/in16" of=/x/ bs=16 conv=notrunc status=none
+fill "$FAKE/x" A 16
+expect_ok_file "depth-one-ss" "$FAKE/x" "$T/in16" \
+    PF_OFD_TEST_ROOT="$FAKE" \
+    "$BIN" if="$T/in16" of=//x bs=16 conv=notrunc status=none
+expect_ok_file "depth-two" "$FAKE/pod/node" "$T/in16" \
+    PF_OFD_TEST_ROOT="$FAKE" \
+    "$BIN" if="$T/in16" of=/pod/node bs=16 conv=notrunc status=none
+fill "$FAKE/pod/node" A 16
+expect_ok_file "depth-two-slash" "$FAKE/pod/node" "$T/in16" \
+    PF_OFD_TEST_ROOT="$FAKE" \
+    "$BIN" if="$T/in16" of=/pod/node/ bs=16 conv=notrunc status=none
+fill "$FAKE/pod/node" A 16
+expect_ok_file "depth-two-ss" "$FAKE/pod/node" "$T/in16" \
+    PF_OFD_TEST_ROOT="$FAKE" \
+    "$BIN" if="$T/in16" of=//pod//node bs=16 conv=notrunc status=none
+if [ "$(cat "$FAKE/pod/sentinel")" != "$_sent" ]; then
+    note_fail "depth-two: sentinel changed"
+fi
+if run_of PF_OFD_TEST_ROOT="$FAKE" \
+    "$BIN" if="$T/in16" of=/pod bs=16 \
+    "dev=$(stat -c %d "$FAKE/pod")" "ino=$(stat -c %i "$FAKE/pod")" \
+    conv=notrunc status=none
+then
+    note_fail "depth-pod-dir: returned 0"
+elif ! grep -q 'reason=type' "$T/dd.err"; then
+    note_fail "depth-pod-dir: missing reason=type"
+elif ! grep -q 'kind=dir' "$T/dd.err"; then
+    note_fail "depth-pod-dir: missing kind=dir"
+elif ! grep -q 'parent=/ leaf=pod' "$T/dd.err"; then
+    note_fail "depth-pod-dir: parent or leaf"
+elif ! grep -q 'rdev=0:0' "$T/dd.err"; then
+    note_fail "depth-pod-dir: missing rdev"
+else
+    printf '%s\n' "ok depth-pod-dir"
+fi
+
+# A symlink of= is not a regular file and not a block node.
+printf 'keep-target\n' > "$T/sym-target"
+ln -s sym-target "$T/sym-of"
+_sym_sum=$(sha256sum "$T/sym-target" | awk '{ print $1 }')
+if run_of "$BIN" if="$T/in16" of="$T/sym-of" bs=16 \
+    dev=1 ino=1 conv=notrunc status=none
+then
+    note_fail "symlink-of: returned 0"
+elif ! grep -q 'reason=type' "$T/dd.err"; then
+    note_fail "symlink-of: missing reason=type"
+elif ! grep -q 'kind=lnk' "$T/dd.err"; then
+    note_fail "symlink-of: missing kind=lnk"
+elif ! grep -q 'leaf=sym-of' "$T/dd.err"; then
+    note_fail "symlink-of: missing leaf"
+elif [ "$(sha256sum "$T/sym-target" | awk '{ print $1 }')" != "$_sym_sum" ]; then
+    note_fail "symlink-of: target changed"
+elif [ "$(readlink "$T/sym-of")" != sym-target ]; then
+    note_fail "symlink-of: link changed"
+else
+    printf '%s\n' "ok symlink-of"
+fi
+
+# The shell can be told this fifo is a block node. The writer still refuses.
+mkfifo "$T/trap-fifo"
+if [ -b "$T/trap-fifo" ]; then
+    note_fail "dashb: fifo is a real block device"
+elif ! env LD_PRELOAD="$SHIM" PF_OFD_MODE=dashb PF_OFD_OUT="$T/trap-fifo" \
+    sh -c '[ -b "$1" ]' sh "$T/trap-fifo"
+then
+    note_fail "dashb: [ -b ] did not pass under the shim"
+else
+    if run_of "$BIN" if="$T/in16" of="$T/trap-fifo" bs=16 \
+        "dev=$(stat -c %d "$T/trap-fifo")" \
+        "ino=$(stat -c %i "$T/trap-fifo")" \
+        conv=notrunc status=none
+    then
+        note_fail "dashb-writer: returned 0"
+    elif ! grep -q 'reason=type' "$T/dd.err"; then
+        note_fail "dashb-writer: missing reason=type"
+    elif ! grep -q 'kind=fifo' "$T/dd.err"; then
+        note_fail "dashb-writer: missing kind=fifo"
+    elif ! grep -q 'leaf=trap-fifo' "$T/dd.err"; then
+        note_fail "dashb-writer: missing leaf"
+    elif [ ! -p "$T/trap-fifo" ]; then
+        note_fail "dashb-writer: fifo disappeared"
+    else
+        printf '%s\n' "ok dashb-trap"
+    fi
+fi
 
 if [ "$bad" -ne 0 ]; then
     fail "one or more guards failed"

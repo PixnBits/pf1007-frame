@@ -2157,6 +2157,64 @@ pf_emmc_manuf_read() { return 1; }' \
         fi
         run_one emmc-dd-stderr-reason "$work" test_emmc_dd_fail.sh
     fi
+    if pf_mut_wanted ofd-type-diag; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: ofd-type-diag$/,/# mutation-anchor: ofd-type-diag-end$/c\
+				// # mutation-anchor: ofd-type-diag\
+				fprintf(stderr,\
+					"pf-ofd-dd: write failed stage=%s reason=%s errno=%d bytes=%llu\\n",\
+					g_fail_stage != NULL ? g_fail_stage : "unknown",\
+					g_fail_reason, g_fail_errno, g_bytes);\
+				// # mutation-anchor: ofd-type-diag-end' \
+            "$work/image/installer/pf-ofd-dd.c"
+        if grep -F -q 'kind=%s' "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-type-diag: kind token remains" >&2
+            exit 1
+        fi
+        run_one ofd-type-diag "$work" test_ofd_guards.sh
+    fi
+    if pf_mut_wanted ofd-type-nofollow; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: ofd-type-nofollow$/,/# mutation-anchor: ofd-type-nofollow-end$/c\
+	// # mutation-anchor: ofd-type-nofollow\
+	if (fstatat(dfd, leaf, \&lst, 0) != 0)\
+		BAIL_PATH("fstatat");\
+	// # mutation-anchor: ofd-type-nofollow-end' \
+            "$work/image/installer/pf-ofd-dd.c"
+        if grep -F -q 'AT_SYMLINK_NOFOLLOW' \
+            "$work/image/installer/pf-ofd-dd.c"; then
+            echo "ofd-type-nofollow: nofollow remains" >&2
+            exit 1
+        fi
+        run_one ofd-type-nofollow "$work" test_ofd_guards.sh
+    fi
+    if pf_mut_wanted emmc-dd-stderr-type; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-dd-stderr-type$/,/# mutation-anchor: emmc-dd-stderr-type-end$/c\
+            :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q 'kind=*)' "$work/image/installer/lib/emmc-write.sh"; then
+            echo "emmc-dd-stderr-type: kind token remains" >&2
+            exit 1
+        fi
+        run_one emmc-dd-stderr-type "$work" test_emmc_dd_fail.sh
+    fi
+    if pf_mut_wanted emmc-dd-node-meta; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-dd-node-meta$/,/# mutation-anchor: emmc-dd-node-meta-end$/c\
+    :' \
+            "$work/image/installer/lib/emmc-write.sh"
+        if grep -F -q 'node meta dashb=' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "emmc-dd-node-meta: meta log remains" >&2
+            exit 1
+        fi
+        run_one emmc-dd-node-meta "$work" test_emmc_dd_fail.sh
+    fi
 }
 
 run_fw_load_mutants() {
@@ -3769,6 +3827,7 @@ n=$(printf '%s\n' \
     emmc-path-u6 emmc-path-u7 emmc-path-u8 emmc-path-u9 \
     boot-cmd-missing-star emmc-dd-follow \
     ofd-no-fsync ofd-ignore-close ofd-fail-detail ofd-path-reason ofd-parent-ident \
+    ofd-type-diag ofd-type-nofollow \
     ofd-no-fstat-reg ofd-ignore-short-write ofd-no-eintr \
     ofd-accept-short-read ofd-no-seek-overflow ofd-o-creat \
     ofd-accept-unknown ofd-parse-sign ofd-dup-last ofd-allow-grow \
@@ -3829,7 +3888,8 @@ n=$(printf '%s\n' \
     installer-root-prod \
     boot-proof-host-default \
     emmc-fail-sentence emmc-dd-fail-report emmc-zero-bytes emmc-prior-write \
-    emmc-stage-safe emmc-dd-stderr-raw emmc-dd-stderr-reason emmc-copy-reset \
+    emmc-stage-safe emmc-dd-stderr-raw emmc-dd-stderr-reason emmc-dd-stderr-type \
+    emmc-dd-node-meta emmc-copy-reset \
     emmc-dd-ro-sample \
     emmc-verify-cap-check emmc-progress-ui emmc-manuf \
     emmc-boot0-raw-absent emmc-identity-extcsd emmc-extcsd-after-write \
