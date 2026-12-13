@@ -491,22 +491,27 @@ pf_emmc_copy_bytes_note() {
     export PF_EMMC_COPY_BYTES PF_EMMC_COPY_SAFE
 }
 
-# Keep stage=, reason=, errno=, and bytes= from a writer stderr file.
-# Other bytes are discarded, then the caller bounds the length. The first
-# well-formed token of each kind wins. A missing token stays absent.
+# Keep stage=, reason=, errno=, bytes=, and the type-line kind=, rdev=,
+# parent=, and leaf= from a writer stderr file. Other bytes are discarded,
+# then the caller bounds the length. The first well-formed token of each
+# kind wins. A missing token stays absent.
 pf_emmc_dd_stderr_tokens() {
     _tok_in=$1
     _tok_st=
     _tok_rs=
     _tok_en=
     _tok_by=
+    _tok_kd=
+    _tok_rd=
+    _tok_pa=
+    _tok_lf=
     _tok_out=
     _tok_tmp=$(mktemp "${TMPDIR:-/tmp}/pf-dd-tok.XXXXXX") || {
         printf '\n'
         return 0
     }
     LC_ALL=C dd bs=65536 count=1 status=none < "$_tok_in" 2>/dev/null \
-        | LC_ALL=C tr -c 'A-Za-z0-9_=\n' '\n' > "$_tok_tmp" || true
+        | LC_ALL=C tr -c 'A-Za-z0-9_=.:/\n-' '\n' > "$_tok_tmp" || true
     while IFS= read -r _tok_w || [ -n "$_tok_w" ]; do
         case $_tok_w in
             stage=*)
@@ -555,6 +560,64 @@ pf_emmc_dd_stderr_tokens() {
                         ;;
                 esac
                 ;;
+            # mutation-anchor: emmc-dd-stderr-type
+            kind=*)
+                _tok_v=${_tok_w#kind=}
+                case $_tok_v in
+                    lnk|dir|chr|fifo|sock|reg|blk|other)
+                        if [ -z "$_tok_kd" ]; then
+                            _tok_kd=$_tok_v
+                        fi
+                        ;;
+                esac
+                ;;
+            rdev=*)
+                _tok_v=${_tok_w#rdev=}
+                _tok_maj=${_tok_v%%:*}
+                _tok_min=${_tok_v#*:}
+                case $_tok_maj in
+                    ''|*[!0-9]*) ;;
+                    *)
+                        case $_tok_min in
+                            ''|*[!0-9]*) ;;
+                            *)
+                                if [ "$_tok_maj:$_tok_min" = "$_tok_v" ] && \
+                                    [ -z "$_tok_rd" ] && \
+                                    [ "${#_tok_v}" -le 21 ]; then
+                                    _tok_rd=$_tok_v
+                                fi
+                                ;;
+                        esac
+                        ;;
+                esac
+                ;;
+            parent=*)
+                _tok_v=${_tok_w#parent=}
+                case $_tok_v in
+                    /*) ;;
+                    *) continue ;;
+                esac
+                case $_tok_v in
+                    *[!A-Za-z0-9._/-]*|*..*) ;;
+                    *)
+                        if [ -z "$_tok_pa" ] && [ "${#_tok_v}" -le 40 ]; then
+                            _tok_pa=$_tok_v
+                        fi
+                        ;;
+                esac
+                ;;
+            leaf=*)
+                _tok_v=${_tok_w#leaf=}
+                case $_tok_v in
+                    ''|.|..|*[!A-Za-z0-9._-]*) ;;
+                    *)
+                        if [ -z "$_tok_lf" ] && [ "${#_tok_v}" -le 20 ]; then
+                            _tok_lf=$_tok_v
+                        fi
+                        ;;
+                esac
+                ;;
+            # mutation-anchor: emmc-dd-stderr-type-end
         esac
     done < "$_tok_tmp"
     rm -f "$_tok_tmp"
@@ -580,6 +643,34 @@ pf_emmc_dd_stderr_tokens() {
             _tok_out="$_tok_out bytes=$_tok_by"
         else
             _tok_out="bytes=$_tok_by"
+        fi
+    fi
+    if [ -n "$_tok_kd" ]; then
+        if [ -n "$_tok_out" ]; then
+            _tok_out="$_tok_out kind=$_tok_kd"
+        else
+            _tok_out="kind=$_tok_kd"
+        fi
+    fi
+    if [ -n "$_tok_rd" ]; then
+        if [ -n "$_tok_out" ]; then
+            _tok_out="$_tok_out rdev=$_tok_rd"
+        else
+            _tok_out="rdev=$_tok_rd"
+        fi
+    fi
+    if [ -n "$_tok_pa" ]; then
+        if [ -n "$_tok_out" ]; then
+            _tok_out="$_tok_out parent=$_tok_pa"
+        else
+            _tok_out="parent=$_tok_pa"
+        fi
+    fi
+    if [ -n "$_tok_lf" ]; then
+        if [ -n "$_tok_out" ]; then
+            _tok_out="$_tok_out leaf=$_tok_lf"
+        else
+            _tok_out="leaf=$_tok_lf"
         fi
     fi
     printf '%s\n' "$_tok_out"
@@ -609,6 +700,33 @@ pf_emmc_dd_once() {
         _rdev_arg=rdev=$PF_EMMC_BIND_RDEV
     fi
     # mutation-anchor: emmc-dd-rdev-end
+    # mutation-anchor: emmc-dd-node-meta
+    # Read-only metadata. stat is the same call the gate already uses.
+    # The line has no path, so a hostile name cannot enter the report.
+    _meta_b=0
+    _meta_L=0
+    if [ -b "$_once_path" ]; then
+        _meta_b=1
+    fi
+    if [ -L "$_once_path" ]; then
+        _meta_L=1
+    fi
+    _meta_f=$(stat -c %f "$_once_path" 2>/dev/null || true)
+    _meta_r=$(stat -c %t:%T "$_once_path" 2>/dev/null || true)
+    case $_meta_f in
+        ''|*[!0-9a-fA-F]*) _meta_f=absent ;;
+    esac
+    case $_meta_r in
+        ''|*[!0-9a-fA-F:]*) _meta_r=absent ;;
+    esac
+    if [ "${#_meta_f}" -gt 8 ]; then
+        _meta_f=absent
+    fi
+    if [ "${#_meta_r}" -gt 22 ]; then
+        _meta_r=absent
+    fi
+    pf_log "node meta dashb=$_meta_b dashL=$_meta_L modehex=$_meta_f rdev=$_meta_r"
+    # mutation-anchor: emmc-dd-node-meta-end
     _dd_err=$(mktemp "${TMPDIR:-/tmp}/pf-dd-err.XXXXXX") || return 1
     _dd_rc=0
     if [ -n "$_rdev_arg" ]; then

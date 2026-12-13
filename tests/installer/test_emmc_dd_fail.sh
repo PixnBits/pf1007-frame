@@ -5,7 +5,8 @@
 # sentence is only for a try that cannot have called write(), or for
 # stage=write with errno 1, 13, or 30 and bytes exactly 0, and only when
 # every observed try qualifies and no earlier boot left a user-area marker.
-# The log keeps stage=, reason=, errno=, and bytes= tokens, not the raw writer line.
+# The log keeps stage=, reason=, errno=, bytes=, and on a type refusal
+# kind=, rdev=, parent=, and leaf=. It does not keep the raw writer line.
 # Never opens /dev/mmcblk*.
 set -eu
 umask 022
@@ -244,6 +245,9 @@ fi
 if ! grep -q 'dd ro when=after sysfs=0 getro=0 force_ro=0 knob=rw' "$PF_LOG"; then
     fail "log missing ro sample after release"
 fi
+if ! grep -q '^node meta dashb=0 dashL=0 modehex=[0-9a-fA-F][0-9a-fA-F]* rdev=[0-9a-fA-F][0-9a-fA-F]*:[0-9a-fA-F][0-9a-fA-F]*$' "$PF_LOG"; then
+    miss "log missing node meta"
+fi
 if [ "${PF_EMMC_COPY_BYTES:-}" != 0 ]; then
     fail "copy bytes is [${PF_EMMC_COPY_BYTES:-}] want 0"
 fi
@@ -277,6 +281,9 @@ if ! grep -q 'dd ro when=before sysfs=1 getro=1 force_ro=1 knob=ro' "$PF_REPORT"
 fi
 if ! grep -q 'dd ro when=after sysfs=0 getro=0 force_ro=0 knob=rw' "$PF_REPORT"; then
     fail "report missing ro sample after release"
+fi
+if ! grep -q '^node meta dashb=0 dashL=0 modehex=[0-9a-fA-F][0-9a-fA-F]* rdev=[0-9a-fA-F][0-9a-fA-F]*:[0-9a-fA-F][0-9a-fA-F]*$' "$PF_REPORT"; then
+    miss "report missing node meta"
 fi
 if grep -q '/home/' "$PF_REPORT"; then
     fail "report contains a home path"
@@ -433,8 +440,11 @@ stub_sentence 'pf-ofd-dd: write failed stage=path reason=ident errno=18 bytes=0'
 if ! grep -q 'dd rc=1 stderr=stage=path reason=ident errno=18 bytes=0' "$PF_LOG"; then
     miss "log dropped reason="
 fi
-stub_sentence 'pf-ofd-dd: write failed stage=path reason=type errno=22 bytes=0' \
+stub_sentence 'pf-ofd-dd: write failed stage=path reason=type errno=22 bytes=0 kind=dir rdev=179:2 parent=/dev leaf=mmcblk2' \
     "$PF_EMMC_UNCHANGED" 'path type'
+if ! grep -q 'dd rc=1 stderr=stage=path reason=type errno=22 bytes=0 kind=dir rdev=179:2 parent=/dev leaf=mmcblk2' "$PF_LOG"; then
+    miss "log dropped type diagnostics"
+fi
 stub_sentence 'pf-ofd-dd: write failed stage=write errno=EROFS bytes=0' \
     "$PF_EMMC_PARTLY" 'errno name'
 stub_sentence 'pf-ofd-dd: write failed stage=write errno=01 bytes=0' \
@@ -531,6 +541,104 @@ if grep -F '`' "$PF_REPORT" >/dev/null 2>&1; then
 fi
 if grep -F 'pf-ofd-dd:' "$PF_REPORT" >/dev/null 2>&1; then
     miss "hostile report kept a writer prefix"
+fi
+
+# Type tokens survive. Extra kind/rdev/parent/leaf values and shell
+# metacharacters do not. The first well-formed token of each kind wins.
+{
+    printf '%s\n' 'kind=nope rdev=1:2:3 parent=../etc leaf=a/b'
+    printf '%s\n' '$(rm -rf /)'
+    printf '%s\n' '`reboot`'
+    printf '%s\n' 'stage=path reason=type errno=22 bytes=0 kind=dir rdev=179:2 parent=/dev leaf=mmcblk2'
+    printf '%s\n' 'kind=blk rdev=9:9 parent=/tmp/../etc leaf=other'
+} > "$T/stub.err"
+export PF_OFD_DD=$T/stub-dd
+rm -f "$T/markers/install.step3.done"
+printf '1\n' > "$T/markers/install.step3.started"
+: > "$PF_LOG"
+rm -f "$T/sentence"
+(
+    unset PF_EMMC_COPY_BYTES || true
+    unset PF_EMMC_COPY_SAFE || true
+    unset PF_EMMC_PRIOR_WRITE || true
+    unset PF_INSTALLER_TEST || true
+    unset PF_FAULT || true
+    pf_emmc_dd_user if=/dev/zero bs=512 count=1 || true
+    pf_emmc_fail E-21.04 zero
+) && miss "hostile type fail returned 0" || true
+if ! grep -q '^dd rc=1 stderr=stage=path reason=type errno=22 bytes=0 kind=dir rdev=179:2 parent=/dev leaf=mmcblk2$' "$PF_LOG"; then
+    miss "hostile type log line"
+fi
+if grep -F '$(rm' "$PF_LOG" >/dev/null 2>&1; then
+    miss "hostile type log kept a command substitution"
+fi
+if grep -F '`' "$PF_LOG" >/dev/null 2>&1; then
+    miss "hostile type log kept a backtick"
+fi
+if grep -F 'kind=blk' "$PF_LOG" >/dev/null 2>&1; then
+    miss "hostile type log kept a later kind"
+fi
+if grep -F 'parent=/tmp' "$PF_LOG" >/dev/null 2>&1; then
+    miss "hostile type log kept a dotdot parent"
+fi
+if grep -F 'leaf=a/b' "$PF_LOG" >/dev/null 2>&1; then
+    miss "hostile type log kept a slash leaf"
+fi
+if grep -F 'leaf=other' "$PF_LOG" >/dev/null 2>&1; then
+    miss "hostile type log kept a later leaf"
+fi
+PF_ERR_WHY=zero
+export PF_ERR_WHY
+pf_report_write E-21.04 || miss "hostile type report write"
+if ! grep -q '^dd rc=1 stderr=stage=path reason=type errno=22 bytes=0 kind=dir rdev=179:2 parent=/dev leaf=mmcblk2$' "$PF_REPORT"; then
+    miss "hostile type report line"
+fi
+if grep -F '`' "$PF_REPORT" >/dev/null 2>&1; then
+    miss "hostile type report kept a backtick"
+fi
+
+# A fifo passes the test gate's block seam and fails the writer type check.
+# The real writer line, not a stub, must reach the log.
+# parent= is kept only at 40 characters or fewer. make test nests TMPDIR,
+# so this fixture is a short directory directly under /tmp.
+_tf_dir=
+for _i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    _c=$(mktemp -d /tmp/edf-fifo.XXXXXX)
+    case "${_c##*/edf-fifo.}" in
+        *-t*|*-T*) rm -rf "$_c" ;;
+        *) _tf_dir=$_c; break ;;
+    esac
+done
+[ -n "$_tf_dir" ] || fail "short fifo directory"
+pf_tmp_register "$_tf_dir" || fail "register fifo directory"
+[ "${#_tf_dir}" -le 40 ] || fail "fifo parent exceeds the report cap"
+mkfifo "$_tf_dir/type-fifo"
+_tf_dev=$(stat -c %d "$_tf_dir/type-fifo")
+_tf_ino=$(stat -c %i "$_tf_dir/type-fifo")
+_tf_parent=$(dirname "$_tf_dir/type-fifo")
+export PF_OFD_DD=$T/pf-ofd-dd
+unset PF_EMMC_BIND_RDEV || true
+: > "$PF_LOG"
+if pf_emmc_dd_once "$_tf_dir/type-fifo" "$_tf_dev" "$_tf_ino" if="$T/payload" bs=1; then
+    miss "fifo of= returned 0"
+fi
+if ! grep -q "kind=fifo" "$PF_LOG"; then
+    miss "fifo of= log missing kind=fifo"
+fi
+if ! grep -q "rdev=0:0" "$PF_LOG"; then
+    miss "fifo of= log missing rdev"
+fi
+if ! grep -q "parent=$_tf_parent" "$PF_LOG"; then
+    miss "fifo of= log missing parent"
+fi
+if ! grep -q 'leaf=type-fifo' "$PF_LOG"; then
+    miss "fifo of= log missing leaf"
+fi
+if ! grep -q '^node meta dashb=0 dashL=0 ' "$PF_LOG"; then
+    miss "fifo of= log missing node meta"
+fi
+if [ ! -p "$_tf_dir/type-fifo" ]; then
+    miss "fifo of= removed the fifo"
 fi
 
 # A later apply must not keep copy flags from an earlier call. The writer

@@ -33,6 +33,12 @@ static unsigned long long g_bytes;
 static const char *g_fail_stage;
 static const char *g_fail_reason;
 static int g_fail_errno;
+/* Set only for reason=type. Other stages leave these empty. */
+static int g_type_diag;
+static char g_type_kind[8];
+static char g_type_rdev[24];
+static char g_type_parent[PATH_MAX];
+static char g_type_leaf[NAME_MAX + 1];
 
 static void bail_stage(const char *stage)
 {
@@ -305,7 +311,7 @@ static int walk_bind(const char *lex, int *dfd_out, char *leaf, size_t leafsz,
 	const char *slash;
 	const char *s;
 	int dfd;
-	int pfd;
+	int pfd = -1;
 	struct stat pst;
 	struct stat pst_path;
 	size_t leaf_len;
@@ -340,7 +346,18 @@ static int walk_bind(const char *lex, int *dfd_out, char *leaf, size_t leafsz,
 	}
 	memcpy(leaf, slash + 1, leaf_len + 1);
 
-	dfd = open("/", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	dfd = -1;
+#ifdef PF_OFD_TEST
+	{
+		const char *tr_path = getenv("PF_OFD_TEST_ROOT");
+
+		/* Host tests only. The image build does not define PF_OFD_TEST. */
+		if (tr_path != NULL && tr_path[0] == '/')
+			dfd = open(tr_path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	}
+#endif
+	if (dfd < 0)
+		dfd = open("/", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
 	if (dfd < 0)
 		return -1;
 	if (parent[1] != '\0') {
@@ -385,8 +402,28 @@ static int walk_bind(const char *lex, int *dfd_out, char *leaf, size_t leafsz,
 	if (why != NULL)
 		*why = "ident";
 	// # mutation-anchor: ofd-parent-ident
+#ifdef PF_OFD_TEST
+	{
+		const char *tr_path = getenv("PF_OFD_TEST_ROOT");
+		int tr = -1;
+
+		if (tr_path != NULL && tr_path[0] == '/')
+			tr = open(tr_path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+		if (tr >= 0) {
+			const char *rel = parent[1] == '\0' ? "." : parent + 1;
+
+			pfd = openat(tr, rel,
+				     O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+			close(tr);
+		} else {
+			pfd = openat(AT_FDCWD, parent,
+				     O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+		}
+	}
+#else
 	pfd = openat(AT_FDCWD, parent,
 		     O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+#endif
 	if (pfd < 0) {
 		close(dfd);
 		return -1;
@@ -407,6 +444,66 @@ static int walk_bind(const char *lex, int *dfd_out, char *leaf, size_t leafsz,
 	// # mutation-anchor: ofd-parent-ident-end
 	*dfd_out = dfd;
 	return 0;
+}
+
+static const char *mode_kind(mode_t mode)
+{
+	if (S_ISLNK(mode))
+		return "lnk";
+	if (S_ISDIR(mode))
+		return "dir";
+	if (S_ISCHR(mode))
+		return "chr";
+	if (S_ISFIFO(mode))
+		return "fifo";
+	if (S_ISSOCK(mode))
+		return "sock";
+	if (S_ISREG(mode))
+		return "reg";
+	if (S_ISBLK(mode))
+		return "blk";
+	return "other";
+}
+
+/* Printable token: letters, digits, and ._- , plus / when slash is set. */
+static int diag_token(const char *s, int slash, size_t cap)
+{
+	size_t n = 0;
+
+	if (s == NULL || s[0] == '\0')
+		return 0;
+	for (; s[n] != '\0'; n++) {
+		unsigned char c = (unsigned char)s[n];
+
+		if (n >= cap)
+			return 0;
+		if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+		    (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-')
+			continue;
+		if (slash && c == '/')
+			continue;
+		return 0;
+	}
+	return 1;
+}
+
+static void note_type(mode_t mode, dev_t rdev, const char *parent,
+		      const char *leaf)
+{
+	const char *k = mode_kind(mode);
+
+	memcpy(g_type_kind, k, strlen(k) + 1);
+	snprintf(g_type_rdev, sizeof g_type_rdev, "%u:%u",
+		 (unsigned)major(rdev), (unsigned)minor(rdev));
+	if (diag_token(parent, 1, sizeof g_type_parent - 1))
+		snprintf(g_type_parent, sizeof g_type_parent, "%s", parent);
+	else
+		snprintf(g_type_parent, sizeof g_type_parent, "?");
+	if (diag_token(leaf, 0, sizeof g_type_leaf - 1))
+		snprintf(g_type_leaf, sizeof g_type_leaf, "%s", leaf);
+	else
+		snprintf(g_type_leaf, sizeof g_type_leaf, "?");
+	g_type_diag = 1;
 }
 
 int main(int argc, char **argv)
@@ -546,10 +643,23 @@ int main(int argc, char **argv)
 		BAIL_PATH(path_why != NULL ? path_why : "walk");
 	}
 	// # mutation-anchor: ofd-follow-parent-end
+	// # mutation-anchor: ofd-type-nofollow
 	if (fstatat(dfd, leaf, &lst, AT_SYMLINK_NOFOLLOW) != 0)
 		BAIL_PATH("fstatat");
+	// # mutation-anchor: ofd-type-nofollow-end
 	if (!S_ISREG(lst.st_mode) && !S_ISBLK(lst.st_mode)) {
+		char parent[PATH_MAX];
+
 		errno = EINVAL;
+		if (parent_of(lex, parent, sizeof parent) != 0) {
+			parent[0] = '?';
+			parent[1] = '\0';
+		}
+		{
+			const struct stat *leaf_st = &lst;
+
+			note_type(leaf_st->st_mode, leaf_st->st_rdev, parent, leaf);
+		}
 		BAIL_PATH("type");
 	}
 	oflags = O_RDWR | O_NOFOLLOW | O_CLOEXEC;
@@ -686,10 +796,21 @@ out:
 		// # mutation-anchor: ofd-fail-detail
 		if (g_fail_reason != NULL) {
 			// # mutation-anchor: ofd-path-reason
-			fprintf(stderr,
-				"pf-ofd-dd: write failed stage=%s reason=%s errno=%d bytes=%llu\n",
-				g_fail_stage != NULL ? g_fail_stage : "unknown",
-				g_fail_reason, g_fail_errno, g_bytes);
+			if (g_type_diag) {
+				// # mutation-anchor: ofd-type-diag
+				fprintf(stderr,
+					"pf-ofd-dd: write failed stage=%s reason=%s errno=%d bytes=%llu kind=%s rdev=%s parent=%s leaf=%s\n",
+					g_fail_stage != NULL ? g_fail_stage : "unknown",
+					g_fail_reason, g_fail_errno, g_bytes,
+					g_type_kind, g_type_rdev, g_type_parent,
+					g_type_leaf);
+				// # mutation-anchor: ofd-type-diag-end
+			} else {
+				fprintf(stderr,
+					"pf-ofd-dd: write failed stage=%s reason=%s errno=%d bytes=%llu\n",
+					g_fail_stage != NULL ? g_fail_stage : "unknown",
+					g_fail_reason, g_fail_errno, g_bytes);
+			}
 			// # mutation-anchor: ofd-path-reason-end
 		} else {
 			fprintf(stderr,
