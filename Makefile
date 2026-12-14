@@ -341,6 +341,7 @@ test-body:
 	./tests/installer/test_ofd_sync.sh
 	./tests/installer/test_ofd_guards.sh
 	./tests/installer/test_emmc_dd_fail.sh
+	./tests/installer/test_emmc_dd_clobber.sh
 	./tests/installer/test_init_unset_env.sh
 	./tests/installer/test_emmc_prod_env_seams.sh
 	./tests/installer/test_init_firmware_gate.sh
