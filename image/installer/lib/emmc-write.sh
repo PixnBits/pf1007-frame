@@ -828,9 +828,10 @@ pf_emmc_dd_user() {
         if ! pf_emmc_user_path >/dev/null; then
             return 1
         fi
-        _path=$PF_EMMC_BIND_PATH
-        _dev=$PF_EMMC_BIND_DEV
-        _ino=$PF_EMMC_BIND_INO
+        # mutation-anchor: emmc-dd-bind-copy
+        # Do not copy the bind into helper names. pf_log / pf_trace
+        # mirroring used to clobber _path with the last tty mirror.
+        # mutation-anchor: emmc-dd-bind-copy-end
         # mutation-anchor: emmc-dd-ro-sample
         pf_emmc_ro_capture before
         # mutation-anchor: emmc-dd-ro-sample-end
@@ -846,9 +847,11 @@ pf_emmc_dd_user() {
             pf_log "user-area copy failed"
             continue
         fi
-        if pf_emmc_dd_once "$_path" "$_dev" "$_ino" "$@"; then
+        # mutation-anchor: emmc-dd-bind-call
+        if pf_emmc_dd_once "$PF_EMMC_BIND_PATH" "$PF_EMMC_BIND_DEV" "$PF_EMMC_BIND_INO" "$@"; then
             return 0
         fi
+        # mutation-anchor: emmc-dd-bind-call-end
         pf_log "user-area copy failed"
     done
     return 1

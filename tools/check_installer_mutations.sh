@@ -823,6 +823,47 @@ N
         fi
         run_one path-restat-dd-once "$work" test_emmc_path_gate.sh
     fi
+    if pf_mut_wanted emmc-dd-trace-clobber; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/# mutation-anchor: emmc-dd-bind-copy$/,/# mutation-anchor: emmc-dd-bind-copy-end$/c\
+        # mutation-anchor: emmc-dd-bind-copy\
+        _path=$PF_EMMC_BIND_PATH\
+        _dev=$PF_EMMC_BIND_DEV\
+        _ino=$PF_EMMC_BIND_INO\
+        # mutation-anchor: emmc-dd-bind-copy-end' \
+            "$work/image/installer/lib/emmc-write.sh"
+        sed -i '/# mutation-anchor: emmc-dd-bind-call$/,/# mutation-anchor: emmc-dd-bind-call-end$/c\
+        # mutation-anchor: emmc-dd-bind-call\
+        if pf_emmc_dd_once "$_path" "$_dev" "$_ino" "$@"; then\
+            return 0\
+        fi\
+        # mutation-anchor: emmc-dd-bind-call-end' \
+            "$work/image/installer/lib/emmc-write.sh"
+        sed -i 's/_pftm_path/_path/g' \
+            "$work/image/installer/lib/trace.sh"
+        if ! grep -F -q '_path=$2' \
+            "$work/image/installer/lib/trace.sh"; then
+            echo "emmc-dd-trace-clobber: _path=\$2 was not restored" >&2
+            exit 1
+        fi
+        if grep -F -q '_pftm_path' \
+            "$work/image/installer/lib/trace.sh"; then
+            echo "emmc-dd-trace-clobber: _pftm_path remains" >&2
+            exit 1
+        fi
+        if ! grep -F -q 'pf_emmc_dd_once "$_path" "$_dev" "$_ino"' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "emmc-dd-trace-clobber: stale dd_once args were not restored" >&2
+            exit 1
+        fi
+        if grep -F -q 'pf_emmc_dd_once "$PF_EMMC_BIND_PATH"' \
+            "$work/image/installer/lib/emmc-write.sh"; then
+            echo "emmc-dd-trace-clobber: call-time bind read remains" >&2
+            exit 1
+        fi
+        run_one emmc-dd-trace-clobber "$work" test_emmc_dd_clobber.sh
+    fi
     if pf_mut_wanted boot0-self-pin; then
         emmc_mut_ran=$((emmc_mut_ran + 1))
         work=$(copy_tree)
@@ -3834,7 +3875,7 @@ n=$(printf '%s\n' \
     ofd-count-bs-overflow ofd-count-grow ofd-nocount-reg \
     ofd-parse-overflow ofd-parse-empty \
     ofd-follow-parent ofd-walk-nofollow ofd-no-devino ofd-no-blk-size ofd-allow-proc \
-    path-follow-parent path-no-devino path-restat-dd-once boot0-self-pin \
+    path-follow-parent path-no-devino path-restat-dd-once emmc-dd-trace-clobber boot0-self-pin \
     ofd-skip-dev ofd-ino-only ofd-skip-rdev ofd-no-oexcl \
     boot0-pin-true boot0-pin-symlink boot0-no-pflib boot0-payload-pin-symlink \
     boot0-request boot0-flag-cleared boot0-reboot boot0-env-node \
