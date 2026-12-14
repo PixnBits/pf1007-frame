@@ -28,6 +28,9 @@ if [ ! -f "$src/configs/pf1007l_backup_defconfig" ]; then
     apply_one /src/image/uboot/pf1007l-v2025.10-no-mmc-hs.patch
 fi
 [ -f "$src/configs/pf1007l_backup_defconfig" ]
+python3 /src/image/uboot/check-spl-mmc2-legacy.py \
+    --patch /src/image/uboot/pf1007l-v2025.10-no-mmc-hs.patch \
+    --source "$src/drivers/mmc/sunxi_mmc.c"
 
 export ARCH=arm
 export CROSS_COMPILE=arm-linux-gnueabihf-
@@ -58,6 +61,7 @@ if grep -qx 'CONFIG_ENV_FAT_DEVICE_AND_PART=":auto"' "$O/.config"; then
     echo "sd uboot .config still has :auto" >&2
     exit 1
 fi
+python3 /src/image/uboot/check-spl-mmc2-legacy.py --config "$O/.config"
 for _sym in CONFIG_CMD_HASH=y CONFIG_SHA256=y CONFIG_HASH_VERIFY=y CONFIG_CMD_MEMORY=y; do
     if ! grep -qx "$_sym" "$O/.config"; then
         echo "uboot .config missing $_sym" >&2
@@ -120,6 +124,7 @@ make -C "$src" O="$O_EMMC" pf1007l_backup_defconfig
     "$O_EMMC/.config" /src/image/uboot/emmc.config
 make -C "$src" O="$O_EMMC" olddefconfig
 /src/image/uboot/check-emmc-config.sh "$O_EMMC/.config"
+python3 /src/image/uboot/check-spl-mmc2-legacy.py --config "$O_EMMC/.config"
 make -C "$src" O="$O_EMMC" -j"$(nproc)" KCFLAGS="$EMMC_KCFLAGS"
 make -C "$src" O="$O_EMMC" u-boot-initial-env
 /src/image/uboot/check-emmc-env.sh "$O_EMMC/u-boot-initial-env"

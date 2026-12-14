@@ -2256,6 +2256,26 @@ pf_emmc_manuf_read() { return 1; }' \
         fi
         run_one emmc-dd-node-meta "$work" test_emmc_dd_fail.sh
     fi
+    if pf_mut_wanted spl-mmc2-legacy; then
+        emmc_mut_ran=$((emmc_mut_ran + 1))
+        work=$(copy_tree)
+        sed -i '/mutation-anchor: spl-mmc2-legacy/,/mutation-anchor: spl-mmc2-legacy-end/c\
++\tcfg->host_caps = MMC_MODE_8BIT;\
++\tcfg->host_caps |= MMC_MODE_HS_52MHz | MMC_MODE_HS;\
++\tcfg->f_max = 52000000;' \
+            "$work/image/uboot/pf1007l-v2025.10-no-mmc-hs.patch"
+        if cmp -s "$ROOT/image/uboot/pf1007l-v2025.10-no-mmc-hs.patch" \
+            "$work/image/uboot/pf1007l-v2025.10-no-mmc-hs.patch"; then
+            echo "spl-mmc2-legacy: patch did not change" >&2
+            exit 1
+        fi
+        if grep -F -q 'mutation-anchor: spl-mmc2-legacy' \
+            "$work/image/uboot/pf1007l-v2025.10-no-mmc-hs.patch"; then
+            echo "spl-mmc2-legacy: anchor remains" >&2
+            exit 1
+        fi
+        run_one spl-mmc2-legacy "$work" uboot/test_spl_mmc2_legacy.sh
+    fi
 }
 
 run_fw_load_mutants() {
@@ -3931,6 +3951,7 @@ n=$(printf '%s\n' \
     emmc-fail-sentence emmc-dd-fail-report emmc-zero-bytes emmc-prior-write \
     emmc-stage-safe emmc-dd-stderr-raw emmc-dd-stderr-reason emmc-dd-stderr-type \
     emmc-dd-node-meta emmc-copy-reset \
+    spl-mmc2-legacy \
     emmc-dd-ro-sample \
     emmc-verify-cap-check emmc-progress-ui emmc-manuf \
     emmc-boot0-raw-absent emmc-identity-extcsd emmc-extcsd-after-write \

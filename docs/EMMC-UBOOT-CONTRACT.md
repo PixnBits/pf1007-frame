@@ -193,7 +193,9 @@ emmcE and does not include installer-ro, so mmc2 is enabled without
 source. This change does not compile or boot a kernel.
 
 DDR52 hung this eMMC. The link that has been read, read-only, is SDR.
-The design stays SDR, no DDR, no HS200. Write stability at SDR is untested.
+The design stays SDR, no DDR, no HS200. The SPL legacy driver
+(`sunxi_mmc_init`, `CONFIG_SPL_DM` off) uses the same mmc2 limit as
+U-Boot proper: 4-bit, no HS, 26 MHz. Write stability at SDR is untested.
 
 ## 3 eMMC regions and offsets
 

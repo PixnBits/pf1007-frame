@@ -260,6 +260,7 @@ test-body:
 	./tests/uboot/test_emmc_config_check.sh
 	./tests/uboot/test_emmc_env_check.sh
 	./tests/uboot/test_emmc_spl_check.sh
+	./tests/uboot/test_spl_mmc2_legacy.sh
 	./tests/uboot/test_emmc_fixture_leak.sh
 	./tests/uboot/test_emmc_env_flags_source.sh
 	./tests/uboot/test_emmc_env_override_sandbox.sh

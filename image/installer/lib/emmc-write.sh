@@ -20,7 +20,7 @@ PF_EMMC_P1_START=32768
 # mutation-anchor: emmc-p1-start-end
 
 # Committed boot0 pin. Same value as image/uboot/boot0.sha256.
-PF_EMMC_ARM_BOOT0_SHA256=5ec2cdd96ca54378f55a161a6a59626de926ee8dcec18c565162c4b8490a3f6b
+PF_EMMC_ARM_BOOT0_SHA256=0a25f52fcf6e3a6eeab16b911525ae3d38d11c0aaf9c0b85bc32d1324c5df53d
 
 PF_EMMC_PARTLY="The internal storage was partly changed. Your frame still starts from this card, and your original-software backup on this card is safe. Leave the card in and report the problem."
 

@@ -13,7 +13,11 @@ in this order:
 
 They add `configs/pf1007l_backup_defconfig` and
 `arch/arm/dts/sun8i-a33-pf1007l-backup.dts`, then set the eMMC to 4-bit, 26
-MHz, without HS.
+MHz, without HS. The same limit applies in the SPL legacy path
+(`sunxi_mmc_init` for controller 2): `CONFIG_SPL_DM` is off, so the DM
+probe and the dts `bus-width` / `max-frequency` / `pf1007l,no-mmc-hs`
+properties are not used there. SD MMC0 keeps the upstream 52 MHz HS
+setting.
 
 The build target is `pf1007l_backup_defconfig`. The SPL image must end at or
 before `0x5e00`. A binary built earlier with a different toolchain has sha256
