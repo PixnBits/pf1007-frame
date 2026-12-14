@@ -7,13 +7,15 @@ newline. Updating it needs review.
 Current value:
 
 ```
-5ec2cdd96ca54378f55a161a6a59626de926ee8dcec18c565162c4b8490a3f6b
+0a25f52fcf6e3a6eeab16b911525ae3d38d11c0aaf9c0b85bc32d1324c5df53d
 ```
 
-Produced by `PF_BOOT0_REPIN=1 make image-uboot` in this tree after the
-eMMC epoch, WRITEABLE_LIST header, and net-command fragment were in
-place. The SD binary hash for the same `PF_BUILD_SHA` stayed
-`160b3814892bd2a307588c7c2e4602a41557e4232d4f3a7d94e3dacec861bc84`.
+The previous pin was
+`5ec2cdd96ca54378f55a161a6a59626de926ee8dcec18c565162c4b8490a3f6b`.
+It changed because the SPL legacy `sunxi_mmc_init` path for controller 2
+now matches the 4-bit / no-HS / 26 MHz limit already used by U-Boot
+proper. `PF_BOOT0_REPIN=1 make image-uboot` printed the new hash. The
+eMMC binary still does not follow `PF_BUILD_SHA`.
 
 ## What the pin covers
 

@@ -158,6 +158,13 @@ fi
 if ! "$ROOT/image/uboot/check-emmc-config.sh" "$emmc_o/.config"; then
     note "eMMC .config failed check-emmc-config.sh"
 fi
+if ! python3 "$ROOT/image/uboot/check-spl-mmc2-legacy.py" \
+    --patch "$PATCH2" \
+    --source "$src/drivers/mmc/sunxi_mmc.c" \
+    --config "$cfg" \
+    --config "$emmc_o/.config"; then
+    note "SPL mmc2 4-bit / no-HS / 26 MHz check failed"
+fi
 
 if [ "$fail" -ne 0 ]; then
     exit 1

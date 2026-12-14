@@ -29,6 +29,7 @@ if [ -f "$_pin" ]; then
         "$ROOT/image/uboot/check-emmc-config.sh" \
         "$ROOT/image/uboot/check-emmc-env.sh" \
         "$ROOT/image/uboot/check-emmc-spl.py" \
+        "$ROOT/image/uboot/check-spl-mmc2-legacy.py" \
         "$ROOT/image/uboot/check-boot0-pin.sh" \
         "$ROOT/image/ubuild-inner.sh")
 else
@@ -44,6 +45,7 @@ else
         "$ROOT/image/uboot/check-emmc-config.sh" \
         "$ROOT/image/uboot/check-emmc-env.sh" \
         "$ROOT/image/uboot/check-emmc-spl.py" \
+        "$ROOT/image/uboot/check-spl-mmc2-legacy.py" \
         "$ROOT/image/uboot/check-boot0-pin.sh" \
         "$ROOT/image/ubuild-inner.sh")
 fi
