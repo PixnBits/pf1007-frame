@@ -49,6 +49,18 @@ static int kind_is_google(const char *kind) {
     return kind[i] == 0;
 }
 
+/* Historical fresh-install line. A file that is only these bytes is cleared.
+   A person who stored this exact id, title, host, keep 0, and generation 0
+   cannot be told apart from that seed. A real Add a source writes
+   generation >= 1. Any other host, keep, generation, or extra line stays. */
+static const char k_example_seed[] =
+    "example-nas\tsynology\texample-nas\texample-nas.local\t0\t0\n";
+
+static int seed_only(const char *buf, size_t len) {
+    return buf && len == sizeof k_example_seed - 1 &&
+           memcmp(buf, k_example_seed, len) == 0;
+}
+
 static int save_sources(const be_source_t *list, int n) {
     char buf[4096];
     size_t used = 0;
@@ -73,6 +85,11 @@ static int load_sources(be_source_t *out, int cap, int *n) {
     if (pf_config_read("sources.txt", buf, sizeof buf, &len) != 0) {
         if (n) *n = 0;
         return -1;
+    }
+    if (seed_only(buf, len)) {
+        if (n) *n = 0;
+        pf_config_write("sources.txt", "", 0, 0);
+        return 0;
     }
     line = strtok_r(buf, "\n", &save);
     while (line) {
@@ -133,15 +150,9 @@ int pf_store_init(const char *dir) {
         pf_store_prefs_defaults(&prefs);
         pf_store_prefs_set(&prefs);
     }
-    if (pf_config_read("sources.txt", buf, sizeof buf, NULL) != 0) {
-        be_source_t seed;
-        memset(&seed, 0, sizeof seed);
-        snprintf(seed.id, sizeof seed.id, "example-nas");
-        snprintf(seed.kind, sizeof seed.kind, "synology");
-        snprintf(seed.title, sizeof seed.title, "example-nas");
-        snprintf(seed.host, sizeof seed.host, "example-nas.local");
-        save_sources(&seed, 1);
-    }
+    /* A missing file is an empty list. Do not plant a NAS that does not exist. */
+    if (pf_config_read("sources.txt", buf, sizeof buf, NULL) != 0)
+        pf_config_write("sources.txt", "", 0, 0);
     pf_source_photos_recover(); /* BOOT_RECOVER */
     return 0;
 }

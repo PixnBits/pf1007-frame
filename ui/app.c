@@ -2581,10 +2581,13 @@ static void cancel_recovery(void) {
     go(g_back[0] ? g_back : "01-welcome");
 }
 
-/* Spec: count of the open show, or a catalogued file in the user directory. */
+/* User photos count first, including an open user show. Built-in defaults
+   count only when there is no user photo, so Start is not stuck off. */
 static int user_photo_cached(void) {
-    if (g_photos && pf_show_count(g_photos) > 0) return 1;
-    return pf_dir_has_photos(g_photo_resolved);
+    if (pf_dir_has_photos(g_photo_resolved)) return 1;
+    if (g_photos && pf_show_count(g_photos) > 0 && !g_using_defaults) return 1;
+    if (g_using_defaults && g_photos && pf_show_count(g_photos) > 0) return 1;
+    return pf_dir_has_photos(pf_defaults_dir());
 }
 
 static int start_el(const char *name) {
@@ -2618,9 +2621,15 @@ static void on_click(const pf_el_t *el, void *ud) {
     }
     if (strcmp(name, "start") == 0) {
         if (strcmp(g_screen, "09-done") == 0) {
+            int user_show = g_photos && !g_using_defaults && pf_show_count(g_photos) > 0;
             be_setup_done();
             g_setup_done = 1;
-            enter_slideshow();
+            /* No user photo: open the built-in defaults. show_samples enters
+               the slideshow itself. A missing defaults dir leaves that to
+               enter_slideshow, which lands on 20e. */
+            if (!pf_dir_has_photos(g_photo_resolved) && !user_show)
+                show_samples();
+            if (!g_show_slide) enter_slideshow();
             apply_ready_light(0);
             return;
         }
@@ -3473,7 +3482,7 @@ static int hide_cb(const pf_el_t *el, void *ud) {
         if (strcmp(g_screen, "09-done") == 0 && strncmp(name, "conn[", 5) == 0 &&
             name[5] >= '0' && name[5] <= '9' && name[6] == ']') {
             int c = name[5] - '0';
-            if (c == 1 && g_src_n < 1) return 1;
+            /* No source: keep conn[1] and say the built-in photos will be used. */
             if (c == 2 && g_src_n < 2) return 1;
         }
         if (g_sources_settings && strcmp(g_screen, "05e-sources-empty") == 0 &&
@@ -3547,6 +3556,9 @@ static int text_color_cb(const pf_el_t *el, void *ud) {
         update_refresh();
         if (g_upd_view.button == PF_UPD_UI_BTN_CHECK_OFF) return PF_C_TEXT_3;
     }
+    if (strcmp(g_screen, "05e-sources-empty") == 0 &&
+        strcmp(name, "continue.label") == 0)
+        return PF_C_TEXT_2;
     if (source_rows_screen() && strstr(name, ".status") && !strstr(name, "icon")) {
         slot = -1;
         if (src_index(name, &slot) && slot >= 0 && slot < g_src_n)
@@ -4072,6 +4084,9 @@ static const char *source_copy(const char *name) {
             }
             return "Not connected";
         }
+        if (g_src_n < 1 && strcmp(name, "conn[1].label") == 0) return "Photos";
+        if (g_src_n < 1 && strcmp(name, "conn[1].value") == 0)
+            return "Built-in default photos";
         if (strcmp(name, "conn[1].value") == 0 && g_src_n >= 1) return g_src_rows[0].host;
         if (strcmp(name, "conn[2].value") == 0 && g_src_n >= 2) return g_src_rows[1].host;
         if (strcmp(name, "conn[3].value") == 0) return "0.pool.ntp.org";
@@ -4085,6 +4100,11 @@ static const char *source_copy(const char *name) {
     if (strcmp(g_screen, "30-settings") == 0 && strcmp(name, "set.sources.value") == 0) {
         snprintf(line, sizeof line, "%d source%s", g_src_n, g_src_n == 1 ? "" : "s");
         return line;
+    }
+    if (strcmp(g_screen, "05e-sources-empty") == 0) {
+        if (strcmp(name, "msg.body[0]") == 0)
+            return "Built-in default photos will be used.";
+        if (strcmp(name, "msg.body[1]") == 0) return "";
     }
     if (strncmp(g_screen, "07", 2) != 0) return NULL;
     if (remove_dialog_screen(g_screen) && !g_src_id[0]) {

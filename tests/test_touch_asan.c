@@ -4700,8 +4700,8 @@ static int source_ready_row(const char *user, int *inited) {
             g_fail++;
             return -1;
         }
-        /* The seeded source stays Ready with no photos. The count follows
-           the source, not the row slot. */
+        /* The old example-nas seed is absent. A row with that id, if a test
+           added one, stays Ready with no photos. The count follows the source. */
         if (nas >= 0) {
             if (pf_app_test_source_row(nas, &row) != 0) return -1;
             if (strcmp(row.status, "Ready") != 0 ||
@@ -7191,6 +7191,120 @@ done:
 #undef RCHECK
 #undef ACHECK
 
+/* Fresh setup has no seeded NAS. Continue warns and proceeds. Start shows
+   built-in defaults when the user directory is empty. */
+static int no_default_nas(const char *user, int *inited) {
+    char cfg[384];
+    char empty_defs[384];
+    be_source_t list[8];
+    int n = 0;
+    int i;
+    int fails;
+    const char *warn = "Built-in default photos will be used.";
+    const char *done_value = "Built-in default photos";
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-asan-nonas-XXXXXX") != 0) return -1;
+    if (pf_tmp_template(empty_defs, sizeof empty_defs, "pf1007-asan-nonasdef-XXXXXX") != 0)
+        return -1;
+    if (!mkdtemp(cfg) || !mkdtemp(empty_defs)) return -1;
+    setenv("PF_DEFAULTS_DIR", "assets/defaults", 1);
+    wipe(user);
+    lv_display_set_rotation(g_disp, LV_DISPLAY_ROTATION_270);
+    pf_app_test_set_portrait(0);
+    pf_app_test_set_sources_settings(0);
+    if (!*inited) {
+        pf_app_init(cfg, user);
+        *inited = 1;
+    }
+    fails = g_fail;
+
+    pf_app_test_launch(cfg, user, 0, 60, 0);
+    CHECK(be_sources_list(list, 8, &n) == BE_OK);
+    CHECK(n == 0);
+    for (i = 0; i < n; i++)
+        CHECK(strcmp(list[i].id, "example-nas") != 0);
+
+    pf_app_test_open("05e-sources-empty");
+    g_ms += 400;
+    render_now();
+    CHECK(strcmp(pf_app_test_screen(), "05e-sources-empty") == 0);
+    expect_text("msg.body[0]", warn);
+    pf_app_test_select("05e-sources-empty", 1);
+    expect_text("msg.body[0]", warn);
+    expect_text("msg.body[1]", "");
+    pf_app_test_set_portrait(0);
+    pf_app_test_open("05e-sources-empty");
+    g_ms += 400;
+    render_now();
+
+    if (tap_named("05e-sources-empty", "add") != 0) return -1;
+    CHECK(strcmp(pf_app_test_screen(), "06a-synology-form") == 0);
+
+    pf_app_test_set_sources_settings(1);
+    pf_app_test_open("05e-sources-empty");
+    g_ms += 400;
+    render_now();
+    CHECK(pf_app_test_hidden("continue") == 1);
+    pf_app_test_set_sources_settings(0);
+    pf_app_test_open("05e-sources-empty");
+    g_ms += 400;
+    render_now();
+    CHECK(pf_app_test_hidden("continue") == 0);
+    if (tap_named("05e-sources-empty", "continue") != 0) return -1;
+    CHECK(strcmp(pf_app_test_screen(), "08-preferences") == 0);
+
+    pf_app_test_launch(cfg, user, 0, 60, 0);
+    pf_app_test_open("09-done");
+    g_ms += 400;
+    render_now();
+    CHECK(strcmp(pf_app_test_screen(), "09-done") == 0);
+    expect_text("conn[1].label", "Photos");
+    expect_text("conn[1].value", done_value);
+    CHECK(pf_app_test_hidden("conn[2].label") == 1);
+    CHECK(pf_app_test_start_off() == 0);
+
+    setenv("PF_DEFAULTS_DIR", empty_defs, 1);
+    render_now();
+    CHECK(pf_app_test_start_off() == 1);
+    if (tap_named("09-done", "start") != 0) return -1;
+    CHECK(strcmp(pf_app_test_screen(), "09-done") == 0);
+
+    setenv("PF_DEFAULTS_DIR", "assets/defaults", 1);
+    render_now();
+    CHECK(pf_app_test_start_off() == 0);
+    if (tap_named("09-done", "start") != 0) return -1;
+    CHECK(screen_is_show());
+    CHECK(pf_app_test_on_samples() == 1);
+
+    wipe(user);
+    if (pf_prescale_file("out/test-photos/wide.jpg", user, "one", "") != 0) return -1;
+    pf_app_test_launch(cfg, user, 0, 60, 0);
+    pf_app_test_open("09-done");
+    g_ms += 400;
+    render_now();
+    CHECK(pf_app_test_start_off() == 0);
+    if (tap_named("09-done", "start") != 0) return -1;
+    CHECK(screen_is_show());
+    CHECK(pf_app_test_on_samples() == 0);
+
+    wipe(user);
+    pf_app_test_launch(cfg, user, 0, 60, 0);
+    CHECK(be_source_add_synology("cabin", "viewer", "example-pass", "cabin.local") == BE_OK);
+    pf_app_test_open("09-done");
+    g_ms += 400;
+    render_now();
+    expect_text("conn[1].label", "Synology NAS");
+    expect_text("conn[1].value", "cabin.local");
+    CHECK(pf_app_test_hidden("conn[2].value") == 1);
+
+    pf_app_test_set_sources_settings(0);
+    pf_app_test_set_portrait(0);
+    pf_app_test_close();
+    unsetenv("PF_DEFAULTS_DIR");
+    if (g_fail != fails) return -1;
+    printf("no default nas ok\n");
+    return 0;
+}
+
 void test_source_photos(int *n, int *fail);
 int test_remove_ui(void);
 
@@ -7269,6 +7383,10 @@ int main(void) {
     stress_touch_socket();
 
     g_portrait = 0;
+    if (no_default_nas(user, &inited) != 0) {
+        fprintf(stderr, "no default nas failed\n");
+        return 1;
+    }
     if (scenario(user, defs, stage, &inited) != 0) {
         fprintf(stderr, "landscape scenario failed\n");
         return 1;
