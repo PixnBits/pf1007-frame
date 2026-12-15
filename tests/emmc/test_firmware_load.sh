@@ -598,4 +598,94 @@ assert_no_mount
 assert_e32 "could not be opened"
 assert_absent "$DEST"
 
+# Kernel-relative device links. The stored target does not name the
+# controller. pf_boot=mmc2 mounts the eMMC disk. The SD default mounts
+# the SD disk. Boot nodes stay in the glob and are not mounted.
+make_sysfs_kernel() {
+    _s=$1
+    _soc=$_s/devices/platform/soc
+    mkdir -p "$_soc/1c11000.mmc/mmc_host/mmc2/mmc2:0001/block/mmcblk2/mmcblk2boot0"
+    mkdir -p "$_soc/1c11000.mmc/mmc_host/mmc2/mmc2:0001/block/mmcblk2/mmcblk2boot1"
+    mkdir -p "$_soc/1c0f000.mmc/mmc_host/mmc0/mmc0:0001/block/mmcblk0"
+    mkdir -p "$_s/block"
+    ln -s ../devices/platform/soc/1c11000.mmc/mmc_host/mmc2/mmc2:0001/block/mmcblk2 \
+        "$_s/block/mmcblk2"
+    ln -s ../devices/platform/soc/1c11000.mmc/mmc_host/mmc2/mmc2:0001/block/mmcblk2/mmcblk2boot0 \
+        "$_s/block/mmcblk2boot0"
+    ln -s ../devices/platform/soc/1c11000.mmc/mmc_host/mmc2/mmc2:0001/block/mmcblk2/mmcblk2boot1 \
+        "$_s/block/mmcblk2boot1"
+    ln -s ../devices/platform/soc/1c0f000.mmc/mmc_host/mmc0/mmc0:0001/block/mmcblk0 \
+        "$_s/block/mmcblk0"
+    ln -s ../../../mmc2:0001 \
+        "$_soc/1c11000.mmc/mmc_host/mmc2/mmc2:0001/block/mmcblk2/device"
+    ln -s ../.. \
+        "$_soc/1c0f000.mmc/mmc_host/mmc0/mmc0:0001/block/mmcblk0/device"
+    ln -s .. \
+        "$_soc/1c11000.mmc/mmc_host/mmc2/mmc2:0001/block/mmcblk2/mmcblk2boot0/device"
+    ln -s .. \
+        "$_soc/1c11000.mmc/mmc_host/mmc2/mmc2:0001/block/mmcblk2/mmcblk2boot1/device"
+    printf 'MMC\n' > "$_soc/1c11000.mmc/mmc_host/mmc2/mmc2:0001/type"
+    printf 'SD\n' > "$_soc/1c0f000.mmc/mmc_host/mmc0/mmc0:0001/type"
+    mkdir -p "$_s/class/input/event0/device"
+    printf 'silead_ts\n' > "$_s/class/input/event0/device/name"
+}
+
+run_kernel_load() {
+    _label=$1
+    _cmd=$2
+    _disk=$3
+    _sys=$4
+    _mnt=$5
+    _dest=$6
+    _work=$7
+    _man=$8
+    _fw=$_mnt/firmware
+    guard_clean
+    make_sysfs_kernel "$_sys"
+    make_fw "$_fw" "$_man"
+    mkdir -p "$_dest"
+    _raw=$(readlink "$_sys/block/$_disk/device" || true)
+    _canon=$(readlink -f "$_sys/block/$_disk/device" || true)
+    case $_raw in
+        *1c11000.mmc*|*1c0f000.mmc*)
+            fail "$_label raw names a controller ($_raw)"
+            ;;
+    esac
+    run_load "$_work" \
+        PF_SYSFS="$_sys" \
+        PF_CMDLINE="$_cmd" \
+        PF_BOOT_MEDIUM_WAIT=0 \
+        PF_FIRMWARE_MOUNTPOINT="$_mnt" \
+        PF_FIRMWARE_DEST_LIB="$_dest" \
+        PF_FIRMWARE_MANIFEST="$_man" \
+        PF_SILEAD_KO="$T/silead.ko"
+    if [ "$rc" -ne 0 ]; then
+        _i=0
+        while [ ! -s "$PF_INSTALLER_LOG" ] && [ "$_i" -lt 40 ]; do
+            sleep 0.05
+            _i=$((_i + 1))
+        done
+        fail "$_label rc $rc raw=$_raw canon=$_canon installer=$(cat "$PF_INSTALLER_LOG" 2>/dev/null || true) stderr=$(cat "$_work/stderr" 2>/dev/null || true)"
+    fi
+    assert_guard
+    assert_mount_p1 "$_disk" "$_mnt"
+    if grep -q '/dev/mmcblk2boot' "$PF_MOUNT_LOG"; then
+        fail "$_label mounted a boot partition: $(cat "$PF_MOUNT_LOG")"
+    fi
+    if [ "$_disk" = mmcblk2 ] && grep -q '/dev/mmcblk0p1' "$PF_MOUNT_LOG"; then
+        fail "$_label mounted the SD disk"
+    fi
+    if [ "$_disk" = mmcblk0 ] && grep -q '/dev/mmcblk2p1' "$PF_MOUNT_LOG"; then
+        fail "$_label mounted the eMMC disk"
+    fi
+}
+
+if [ ! -e "$T/silead.ko" ]; then
+    : > "$T/silead.ko"
+fi
+run_kernel_load kernel-mmc2 "pf_boot=mmc2 pf_standalone pf_stay" mmcblk2 \
+    "$T/sys-k2" "$T/mnt-k2" "$T/dest-k2" "$T/work-k2" "$T/man-k2"
+run_kernel_load kernel-sd "pf_standalone pf_stay" mmcblk0 \
+    "$T/sys-k0" "$T/mnt-k0" "$T/dest-k0" "$T/work-k0" "$T/man-k0"
+
 echo "test_firmware_load ok"

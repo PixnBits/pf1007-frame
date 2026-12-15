@@ -46,7 +46,9 @@ pf_select_boot_disk() {
     while [ -z "$_disk" ]; do
         for _b in "$_sys"/block/mmcblk*; do
             [ -e "$_b/device/type" ] || continue
-            _link=$(readlink "$_b/device" 2>/dev/null || true)
+            # The kernel stores a relative target (../.. or ../../../mmcN:0001).
+            # The controller name is only on the resolved path.
+            _link=$(readlink -f "$_b/device" 2>/dev/null || true)
             case $_link in
                 *"$_ctl"*)
                     _ty=$(tr -d '\n' < "$_b/device/type")
