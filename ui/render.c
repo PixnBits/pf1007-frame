@@ -537,6 +537,11 @@ static int promote_disabled(const pf_el_t *e) {
     }
     if (screen_is("34-settings-rotation") && strcmp(name, "rot[0]") == 0)
         return g_opt->hit_off(e, g_opt->click_ud) ? 0 : 1;
+    /* 05e Continue is a disabled sample. Setup makes it a hit. A hidden
+       Continue (settings) is skipped before this. Screenshots leave hit_off
+       NULL, so the pinned control stays inert. */
+    if (screen_is("05e-sources-empty") && strcmp(name, "continue") == 0)
+        return g_opt->hit_off(e, g_opt->click_ud) ? 0 : 1;
     if (!screen_is("02-wifi-list") && !screen_is("02-wifi-list-scanning") &&
         !screen_is("36-settings-wifi"))
         return 0;

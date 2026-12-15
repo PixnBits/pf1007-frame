@@ -452,6 +452,7 @@ static void test_secrets(const char *dir) {
     CHECK(mode == 0644);
     CHECK(strcmp(buf, expect) == 0);
 
+    CHECK(be_source_add_synology("cabin", "viewer", "example-pass", "cabin.local") == BE_OK);
     CHECK(be_sources_list(list, 8, &n) == BE_OK);
     CHECK(n == 2);
     CHECK(strcmp(pf_source_remove_screen(n), "07c-remove-confirm") == 0);
@@ -483,7 +484,7 @@ static void test_secrets(const char *dir) {
     CHECK(be_sources_list(NULL, 0, &n) == BE_OK);
     CHECK(n == 1);
     CHECK(strcmp(pf_source_remove_screen(n), "07l-remove-last-source") == 0);
-    CHECK(be_source_drop("example-nas", 0) == BE_OK);
+    CHECK(be_source_drop("cabin", 0) == BE_OK);
     CHECK(be_sources_list(NULL, 0, &n) == BE_OK);
     CHECK(n == 0);
     CHECK(strcmp(pf_source_after_remove(n, 0), "05e-sources-empty") == 0);
@@ -565,6 +566,97 @@ static void test_pw_wiped(void) {
     CHECK(be_source_drop("share1", 0) == BE_OK);
 }
 
+/* Fails until a fresh config stops planting example-nas and a file that is
+   only that seed is cleared. A different generation, keep, host, or an extra
+   line must stay. */
+static void test_no_default_nas(const char *parent) {
+    char dir[512];
+    char path[576];
+    char buf[1024];
+    be_source_t list[8];
+    int n = -1;
+    int len;
+    const char *seed =
+        "example-nas\tsynology\texample-nas\texample-nas.local\t0\t0\n";
+    const char *gen1 =
+        "example-nas\tsynology\texample-nas\texample-nas.local\t0\t1\n";
+    const char *keep1 =
+        "example-nas\tsynology\texample-nas\texample-nas.local\t1\t0\n";
+    const char *other =
+        "example-nas\tsynology\texample-nas\treal.local\t0\t0\n";
+    const char *two =
+        "example-nas\tsynology\texample-nas\texample-nas.local\t0\t0\n"
+        "cabin\tsynology\tCabin\tcabin.local\t0\t1\n";
+    const char *home = "home\tsynology\tHome\tnas.local\t1\t1\n";
+
+    snprintf(dir, sizeof dir, "%s/nonas", parent);
+    CHECK(mkdir(dir, 0755) == 0);
+    CHECK(be_init(dir) == 0);
+    CHECK(be_sources_list(list, 8, &n) == BE_OK);
+    CHECK(n == 0);
+    snprintf(path, sizeof path, "%s/sources.txt", dir);
+    len = read_mode(path, buf, sizeof buf, NULL);
+    CHECK(len == 0);
+    CHECK(strstr(buf, "example-nas") == NULL);
+
+    CHECK(pf_config_write("sources.txt", seed, strlen(seed), 0) == 0);
+    CHECK(be_sources_list(list, 8, &n) == BE_OK);
+    CHECK(n == 0);
+    len = read_mode(path, buf, sizeof buf, NULL);
+    CHECK(len == 0);
+    CHECK(strstr(buf, "example-nas") == NULL);
+
+    CHECK(pf_config_write("sources.txt", gen1, strlen(gen1), 0) == 0);
+    CHECK(be_sources_list(list, 8, &n) == BE_OK);
+    CHECK(n == 1);
+    CHECK(strcmp(list[0].id, "example-nas") == 0);
+    CHECK(strcmp(list[0].host, "example-nas.local") == 0);
+    CHECK(list[0].generation == 1);
+    len = read_mode(path, buf, sizeof buf, NULL);
+    CHECK(len == (int)strlen(gen1));
+    CHECK(strcmp(buf, gen1) == 0);
+
+    CHECK(pf_config_write("sources.txt", keep1, strlen(keep1), 0) == 0);
+    CHECK(be_sources_list(list, 8, &n) == BE_OK);
+    CHECK(n == 1);
+    CHECK(list[0].keep_photos == 1);
+    len = read_mode(path, buf, sizeof buf, NULL);
+    CHECK(strcmp(buf, keep1) == 0);
+
+    CHECK(pf_config_write("sources.txt", other, strlen(other), 0) == 0);
+    CHECK(be_sources_list(list, 8, &n) == BE_OK);
+    CHECK(n == 1);
+    CHECK(strcmp(list[0].host, "real.local") == 0);
+    len = read_mode(path, buf, sizeof buf, NULL);
+    CHECK(strcmp(buf, other) == 0);
+
+    CHECK(pf_config_write("sources.txt", two, strlen(two), 0) == 0);
+    CHECK(be_sources_list(list, 8, &n) == BE_OK);
+    CHECK(n == 2);
+    len = read_mode(path, buf, sizeof buf, NULL);
+    CHECK(strcmp(buf, two) == 0);
+
+    CHECK(pf_config_write("sources.txt", home, strlen(home), 0) == 0);
+    CHECK(be_init(dir) == 0);
+    CHECK(be_sources_list(list, 8, &n) == BE_OK);
+    CHECK(n == 1);
+    CHECK(strcmp(list[0].id, "home") == 0);
+    len = read_mode(path, buf, sizeof buf, NULL);
+    CHECK(strcmp(buf, home) == 0);
+
+    CHECK(pf_config_write("sources.txt", "", 0, 0) == 0);
+    CHECK(be_source_add_synology("added", "viewer", "example-pass", NULL) == BE_OK);
+    CHECK(be_sources_list(list, 8, &n) == BE_OK);
+    CHECK(n == 1);
+    CHECK(strcmp(list[0].id, "added") == 0);
+    CHECK(list[0].host[0] == 0);
+    len = read_mode(path, buf, sizeof buf, NULL);
+    CHECK(len > 0);
+    CHECK(strstr(buf, "example-nas.local") == NULL);
+
+    pf_config_set_dir(parent);
+}
+
 void test_source(int *n, int *fail, const char *dir) {
     g_n = n;
     g_fail = fail;
@@ -575,4 +667,5 @@ void test_source(int *n, int *fail, const char *dir) {
     test_outcomes(dir);
     test_secrets(dir);
     test_pw_wiped();
+    test_no_default_nas(dir);
 }

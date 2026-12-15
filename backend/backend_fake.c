@@ -366,7 +366,8 @@ be_status_t be_source_add_synology(const char *qc_id, const char *account,
     snprintf(s.id, sizeof s.id, "%s", qc_id);
     snprintf(s.kind, sizeof s.kind, "synology");
     snprintf(s.title, sizeof s.title, "%s", qc_id);
-    snprintf(s.host, sizeof s.host, "%s", host && host[0] ? host : "example-nas.local");
+    if (host && host[0])
+        snprintf(s.host, sizeof s.host, "%s", host);
     if (pf_store_source_touch_gen(&s) != 0) return BE_ERR;
     if (pf_store_source_upsert(&s) != 0) return BE_ERR;
     if (password && password[0]) pf_store_secret_put("src", qc_id, password);
