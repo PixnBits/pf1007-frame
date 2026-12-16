@@ -511,6 +511,41 @@ static int hist_has(int state) {
     return 0;
 }
 
+static int hist_count(int state) {
+    int h[32], n = 0, i, c = 0;
+    pf_update_test_history(h, 32, &n);
+    for (i = 0; i < n; i++)
+        if (h[i] == state) c++;
+    return c;
+}
+
+static int64_t mono_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static int wait_state(int want, int timeout_ms) {
+    int64_t t0 = mono_ms();
+    while (mono_ms() - t0 < timeout_ms) {
+        pf_update_status_t st;
+        memset(&st, 0, sizeof st);
+        pf_update_status(&st);
+        if (st.state == want) return 1;
+        usleep(20000);
+    }
+    return 0;
+}
+
+static int wait_hist_count(int state, int min_count, int timeout_ms) {
+    int64_t t0 = mono_ms();
+    while (mono_ms() - t0 < timeout_ms) {
+        if (hist_count(state) >= min_count) return 1;
+        usleep(20000);
+    }
+    return 0;
+}
+
 static void write_build(const char *path, unsigned n) {
     char b[64];
     int k = snprintf(b, sizeof b, "PF_BUILD_NUM=%u\n", n);
@@ -1467,6 +1502,51 @@ void test_update_svc(int *n, int *fail) {
             CHECK(gw.st1 == PF_UPD_ST_FAILED);
             CHECK(gw.err == PF_UPF_NOTFOUND);
             CHECK(hist_has(PF_UPD_ST_CHECKING));
+        }
+
+        /* Real sleep: the wait hook must not hide sleep_ms ignoring
+           g_check_now. A request during the first-check wait and during
+           reschedule() must start a check well under the 90 s UI deadline. */
+        set.check_on = 1;
+        set.tap_only = 0;
+        CHECK(pf_update_settings_set(&set) == 0);
+        snprintf(up, sizeof up, "%s/wakereal", root);
+        snprintf(fl, sizeof fl, "%s/wakerealfloor", root);
+        CHECK(ensure_dir(up) == 0 && ensure_dir(fl) == 0);
+        {
+            char buildp[512];
+            snprintf(buildp, sizeof buildp, "%s/build", up);
+            write_build(buildp, 1);
+            arm_direct(mock, &rel, 404, 0, 0, -1, 0);
+            memset(&sc, 0, sizeof sc);
+            sc.cmdline_path = cmd_slot;
+            sc.update_dir = up;
+            sc.floor_dir = fl;
+            sc.pubkey_path = pub;
+            sc.build_file = buildp;
+            sc.host = "qc.test.local";
+            sc.port = pf_mock_https_port(mock);
+            sc.allow_hosts = k_hosts;
+            sc.repo = "r/p";
+            sc.resolv_path = resolv;
+            sc.connect_ms = 5000;
+            sc.read_ms = 5000;
+            sc.manifest_total_ms = 15000;
+            sc.payload_total_ms = 20000;
+            pf_update_test_wait_hook(NULL);
+            pf_update_test_history_clear();
+            pf_update_service_start_cfg(cfgdir, &sc);
+            CHECK(wait_state(PF_UPD_ST_UPTODATE, 3000) == 1);
+            usleep(300000);
+            CHECK(hist_count(PF_UPD_ST_CHECKING) == 0);
+            pf_update_check_now();
+            CHECK(wait_hist_count(PF_UPD_ST_CHECKING, 1, 2000) == 1);
+            CHECK(wait_state(PF_UPD_ST_FAILED, 5000) == 1);
+            usleep(300000);
+            pf_update_check_now();
+            CHECK(wait_hist_count(PF_UPD_ST_CHECKING, 2, 2000) == 1);
+            pf_update_test_cancel();
+            pf_update_service_stop();
         }
         pf_update_test_wait_hook(NULL);
     }

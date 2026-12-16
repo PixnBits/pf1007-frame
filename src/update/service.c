@@ -202,6 +202,7 @@ static void sleep_ms(int ms) {
         int slice = ms > 200 ? 200 : ms;
         poll(NULL, 0, slice);
         ms -= slice;
+        if (__atomic_load_n(&g_check_now, __ATOMIC_ACQUIRE) != 0) return;
     }
 }
 
