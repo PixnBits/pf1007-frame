@@ -14,10 +14,6 @@ on:
         type: string
         required: true
         default: "1"
-  # TEMP for PR #117 test run, remove before merge
-  pull_request:
-    branches: [main]
-    paths: ['.github/workflows/draft-release-build.yml', 'tools/release/**']
 
 permissions:
   contents: read
@@ -32,10 +28,10 @@ jobs:
         with:
           persist-credentials: false
       - name: Build unsigned assets
-        run: ./tools/release/build-unsigned.sh --version "${{ inputs.version || '1.0.0' }}" --build "${{ inputs.build || '1' }}" --out out/release-unsigned
+        run: ./tools/release/build-unsigned.sh --version "${{ inputs.version }}" --build "${{ inputs.build }}" --out out/release-unsigned
       - name: Upload unsigned assets
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: pf1007-unsigned-${{ inputs.version || '1.0.0' }}-b${{ inputs.build || '1' }}
+          name: pf1007-unsigned-${{ inputs.version }}-b${{ inputs.build }}
           path: out/release-unsigned/
           if-no-files-found: error

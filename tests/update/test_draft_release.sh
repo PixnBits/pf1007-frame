@@ -43,46 +43,18 @@ want_fail() {
 
 # --- workflow static checks ---
 grep -q 'workflow_dispatch' "$WF" || fail "workflow is not workflow_dispatch"
-if grep -qE '^[[:space:]]*(push|release|schedule|workflow_call|issues|issue_comment):' "$WF"; then
+# Any of these event keys, including pull_request, is rejected.
+bad_on='^[[:space:]]*(push|pull_request|release|schedule|workflow_call|issues|issue_comment):'
+if grep -qE "$bad_on" "$WF"; then
     fail "workflow trigger is not workflow_dispatch only"
 fi
-# TEMP PR #117: one pull_request trigger is allowed, and only as
-# branches [main] plus the draft-release paths. Any other form fails.
-# No pull_request key is still allowed, so the block can be deleted later.
-pr_n=$(grep -cE '^[[:space:]]*pull_request:' "$WF" || true)
-case "$pr_n" in
-    0) ;;
-    1)
-        pr_block=$(awk '
-            /^[[:space:]]*pull_request:/ {
-                grab=1
-                match($0, /^[[:space:]]*/)
-                base=RLENGTH
-                print
-                next
-            }
-            grab {
-                if ($0 ~ /^[[:space:]]*$/ || $0 ~ /^[[:space:]]*#/) next
-                match($0, /^[[:space:]]*/)
-                if (RLENGTH <= base) { grab=0; next }
-                print
-            }
-        ' "$WF")
-        keys=$(printf '%s\n' "$pr_block" | sed -n 's/^[[:space:]]*\([A-Za-z_][A-Za-z0-9_-]*\):.*/\1/p')
-        want_keys='pull_request
-branches
-paths'
-        [ "$keys" = "$want_keys" ] || fail "pull_request trigger is not the temporary branches/paths form"
-        branches_val=$(printf '%s\n' "$pr_block" | sed -n 's/^[[:space:]]*branches:[[:space:]]*//p')
-        paths_val=$(printf '%s\n' "$pr_block" | sed -n 's/^[[:space:]]*paths:[[:space:]]*//p')
-        [ "$branches_val" = "[main]" ] || fail "pull_request branches is not [main]"
-        [ "$paths_val" = "['.github/workflows/draft-release-build.yml', 'tools/release/**']" ] \
-            || fail "pull_request paths are not the temporary release paths"
-        ;;
-    *)
-        fail "workflow has more than one pull_request trigger"
-        ;;
-esac
+# Cheap negative case: the same check rejects a pull_request trigger.
+pr_try=$T/wf-pr.yml
+printf '%s\n' 'on:' '  workflow_dispatch:' '  pull_request:' '    branches: [main]' > "$pr_try"
+grep -qE '^[[:space:]]*pull_request:' "$pr_try" || fail "negative case did not insert pull_request"
+if ! grep -qE "$bad_on" "$pr_try"; then
+    fail "pull_request trigger was not rejected"
+fi
 if grep -qE 'contents:[[:space:]]*write' "$WF"; then
     fail "workflow has contents: write"
 fi
