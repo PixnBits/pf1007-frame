@@ -1,0 +1,40 @@
+# Unsigned release assets. workflow_dispatch only. Does not publish.
+name: draft-release-build
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Product version (PF_VERSION)
+        type: string
+        required: true
+        default: "1.0.0"
+      build:
+        description: Build number (PF_BUILD_NUM)
+        type: string
+        required: true
+        default: "1"
+
+permissions:
+  contents: read
+
+jobs:
+  build-unsigned:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Check out
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Build unsigned assets
+        env:
+          PF_V: ${{ inputs.version }}
+          PF_B: ${{ inputs.build }}
+        run: ./tools/release/build-unsigned.sh --version "$PF_V" --build "$PF_B" --out out/release-unsigned
+      - name: Upload unsigned assets
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pf1007-unsigned-${{ inputs.version }}-b${{ inputs.build }}
+          path: out/release-unsigned/
+          if-no-files-found: error
