@@ -3,21 +3,25 @@
 # assets with tools/release/build-unsigned.sh, and compare hashes with a
 # downloaded CI directory. Does not sign.
 set -eu
-ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+# dash and bash both support pipefail; keep the script POSIX otherwise.
+# shellcheck disable=SC3040
+set -o pipefail
+ROOT=$(CDPATH='' cd -- "$(dirname "$0")/../.." && pwd)
 PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
 # shellcheck disable=SC1090
 . "$PF_TMP_HELPER"
 BUILD=$ROOT/tools/release/build-unsigned.sh
 
 usage() {
-    echo "usage: verify-draft.sh --tag TAG --ci-dir DIR [--main REF] [--version X.Y.Z] [--build N] [--rebuild-out DIR] [--skip-tag-check]" >&2
-    echo "       verify-draft.sh --compare-only LOCAL-DIR CI-DIR" >&2
+    echo "usage: verify-draft.sh --tag TAG --ci-dir DIR [--main REF] [--version X.Y.Z] [--build N] [--rebuild-out DIR] [--skip-tag-check] [--signer FPR]" >&2
+    echo "       verify-draft.sh --compare-only LOCAL-DIR CI-DIR [--tag TAG] [--signer FPR]" >&2
     exit 2
 }
 
 compare_only=0
 skip_tag=0
 tag=
+signer=
 ci_dir=
 local_dir=
 main=origin/main
@@ -69,6 +73,11 @@ while [ $# -gt 0 ]; do
         --skip-tag-check)
             skip_tag=1
             shift
+            ;;
+        --signer)
+            [ $# -ge 2 ] || usage
+            signer=$2
+            shift 2
             ;;
         -h|--help)
             usage
@@ -163,15 +172,64 @@ pf_compare_dirs() {
         return 1
     fi
     echo "assets match"
-    echo "next: PF_SIGN_RELEASE=1 tools/release/sign.sh --version $version --build $build --min-from MIN --zimage $_ci/zImage --dtb $_ci/sun8i-a33-pf1007-emmc.dtb --initrd $_ci/uInitrd --out DIR --issued-at N --prev-issued-at PREV"
+    if [ "$compare_only" = 1 ] || [ "$skip_tag" = 1 ]; then
+        echo "rehearsal only, not for signing"
+    else
+        echo "next: PF_SIGN_RELEASE=1 tools/release/sign.sh --version $version --build $build --min-from MIN --zimage $_ci/zImage --dtb $_ci/sun8i-a33-pf1007-emmc.dtb --initrd $_ci/uInitrd --out DIR --issued-at N --prev-issued-at PREV"
+    fi
     return 0
+}
+
+pf_fpr_norm() {
+    printf '%s' "$1" | tr -d ' \t' | tr 'a-f' 'A-F'
+}
+
+pf_fpr_ok() {
+    _f=$1
+    case "$_f" in
+        ""|*[!0-9A-F]*) return 1 ;;
+    esac
+    _n=${#_f}
+    [ "$_n" -eq 40 ] || [ "$_n" -eq 64 ]
+}
+
+pf_validsig_fpr() {
+    printf '%s\n' "$1" | awk '
+        $1 == "[GNUPG:]" && $2 == "VALIDSIG" {
+            sign = $3
+            prim = $12
+            if (prim != "") print prim
+            else print sign
+            exit
+        }
+    '
 }
 
 pf_check_tag() {
     if [ -z "$tag" ]; then
         usage
     fi
-    git -C "$ROOT" tag -v "$tag"
+    signer_n=
+    if [ -n "$signer" ]; then
+        signer_n=$(pf_fpr_norm "$signer")
+        if ! pf_fpr_ok "$signer_n"; then
+            echo "invalid --signer fingerprint" >&2
+            exit 1
+        fi
+    fi
+    git -C "$ROOT" -c gpg.minTrustLevel=fully verify-tag "$tag"
+    if [ -n "$signer" ]; then
+        _raw=$(git -C "$ROOT" -c gpg.minTrustLevel=fully verify-tag --raw "$tag" 2>&1) || {
+            printf '%s\n' "$_raw" >&2
+            exit 1
+        }
+        got=$(pf_validsig_fpr "$_raw")
+        got_n=$(pf_fpr_norm "$got")
+        if [ -z "$got_n" ] || [ "$got_n" != "$signer_n" ]; then
+            echo "signer fingerprint mismatch" >&2
+            exit 1
+        fi
+    fi
     tag_commit=$(git -C "$ROOT" rev-parse "${tag}^{commit}")
     main_commit=$(git -C "$ROOT" rev-parse "${main}^{commit}")
     if [ "$tag_commit" != "$main_commit" ]; then

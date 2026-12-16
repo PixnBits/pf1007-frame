@@ -28,7 +28,10 @@ jobs:
         with:
           persist-credentials: false
       - name: Build unsigned assets
-        run: ./tools/release/build-unsigned.sh --version "${{ inputs.version }}" --build "${{ inputs.build }}" --out out/release-unsigned
+        env:
+          PF_V: ${{ inputs.version }}
+          PF_B: ${{ inputs.build }}
+        run: ./tools/release/build-unsigned.sh --version "$PF_V" --build "$PF_B" --out out/release-unsigned
       - name: Upload unsigned assets
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

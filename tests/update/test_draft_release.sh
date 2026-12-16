@@ -37,6 +37,44 @@ want_fail() {
     fi
 }
 
+# 0 = a run: value contains ${{ inputs.
+wf_run_has_inputs_expr() {
+    awk '
+        BEGIN { found=0; inrun=0; rind=0 }
+        {
+            raw = $0
+            sub(/\r$/, "", raw)
+        }
+        match(raw, /^[[:space:]]*(-[[:space:]]+)?run:[[:space:]]*/) {
+            rest = substr(raw, RSTART + RLENGTH)
+            match(raw, /^[[:space:]]*/)
+            rind = RLENGTH
+            if (rest ~ /^[|>][-+]?[[:space:]]*$/) {
+                inrun = 1
+                next
+            }
+            if (rest ~ /\$\{\{[[:space:]]*inputs\./) {
+                found = 1
+                exit
+            }
+            inrun = 0
+            next
+        }
+        inrun {
+            if (raw ~ /^[[:space:]]*$/) next
+            match(raw, /^[[:space:]]*/)
+            ind = RLENGTH
+            if (ind <= rind) {
+                inrun = 0
+            } else if (raw ~ /\$\{\{[[:space:]]*inputs\./) {
+                found = 1
+                exit
+            }
+        }
+        END { exit found ? 0 : 1 }
+    ' "$1"
+}
+
 [ -f "$WF" ] || fail "missing $WF"
 [ -x "$BUILD" ] || fail "missing executable $BUILD"
 [ -x "$VERIFY" ] || fail "missing executable $VERIFY"
@@ -44,7 +82,7 @@ want_fail() {
 # --- workflow static checks ---
 grep -q 'workflow_dispatch' "$WF" || fail "workflow is not workflow_dispatch"
 # Any of these event keys, including pull_request, is rejected.
-bad_on='^[[:space:]]*(push|pull_request|release|schedule|workflow_call|issues|issue_comment):'
+bad_on='^[[:space:]]*(push|pull_request|pull_request_target|release|schedule|workflow_call|workflow_run|issues|issue_comment|merge_group|repository_dispatch):'
 if grep -qE "$bad_on" "$WF"; then
     fail "workflow trigger is not workflow_dispatch only"
 fi
@@ -55,6 +93,12 @@ grep -qE '^[[:space:]]*pull_request:' "$pr_try" || fail "negative case did not i
 if ! grep -qE "$bad_on" "$pr_try"; then
     fail "pull_request trigger was not rejected"
 fi
+for ev in pull_request_target workflow_run merge_group repository_dispatch; do
+    printf '%s\n' 'on:' "  $ev:" > "$T/wf-$ev.yml"
+    if ! grep -qE "$bad_on" "$T/wf-$ev.yml"; then
+        fail "$ev trigger was not rejected"
+    fi
+done
 if grep -qE 'contents:[[:space:]]*write' "$WF"; then
     fail "workflow has contents: write"
 fi
@@ -94,6 +138,44 @@ printf '%s\n' "$uses" | while IFS= read -r line; do
             ;;
     esac
 done || fail "a uses: line is not pinned to a 40-hex SHA"
+
+cat > "$T/wf-run-expr.yml" << 'EOF'
+jobs:
+  x:
+    steps:
+      - run: echo "${{ inputs.version }}"
+EOF
+wf_run_has_inputs_expr "$T/wf-run-expr.yml" || fail "did not detect inputs expression in run:"
+cat > "$T/wf-run-block.yml" << 'EOF'
+jobs:
+  x:
+    steps:
+      - run: |
+          echo "${{ inputs.build }}"
+EOF
+wf_run_has_inputs_expr "$T/wf-run-block.yml" || fail "did not detect inputs expression in a run: block"
+cat > "$T/wf-env-ok.yml" << 'EOF'
+jobs:
+  x:
+    steps:
+      - env:
+          PF_V: ${{ inputs.version }}
+        run: echo "$PF_V"
+EOF
+if wf_run_has_inputs_expr "$T/wf-env-ok.yml"; then
+    fail "env: inputs expression was treated as run:"
+fi
+if wf_run_has_inputs_expr "$WF"; then
+    fail "workflow run: interpolates GitHub inputs"
+fi
+
+grep -q 'pipefail' "$BUILD" || fail "build-unsigned.sh lacks pipefail"
+grep -q 'pipefail' "$VERIFY" || fail "verify-draft.sh lacks pipefail"
+grep -q 'rehearsal only, not for signing' "$VERIFY" || fail "verify-draft lacks rehearsal footer"
+grep -q 'gpg.minTrustLevel=fully' "$VERIFY" || fail "verify-draft does not require a trusted tag key"
+if grep -q 'tag -v' "$VERIFY"; then
+    fail "verify-draft still uses git tag -v"
+fi
 
 # --- build-unsigned refusals and args (fake make: never image-sd) ---
 mkdir -p "$T/bin"
@@ -207,7 +289,10 @@ run_verify() {
 
 run_verify "$VERIFY" --compare-only "$T/a" "$T/b"
 [ "$v_rc" -eq 0 ] || fail "identical dirs failed: $(cat "$T/v.all")"
-grep -q 'tools/release/sign.sh' "$T/v.all" || fail "match did not print sign.sh next step"
+grep -q 'rehearsal only, not for signing' "$T/v.all" || fail "compare-only did not print rehearsal"
+if grep -q 'tools/release/sign.sh' "$T/v.all"; then
+    fail "compare-only printed sign.sh"
+fi
 
 write_assets "$T/changed" sd-a z-a dtb-a init-a
 printf 'x' >> "$T/changed/zImage"
@@ -287,7 +372,35 @@ EOF
             --tag v-sc50-good --main HEAD --compare-only "$T/a" "$T/b"
         [ "$v_rc" -eq 0 ] || fail "signed tag + matching assets failed: $(cat "$T/v.all")"
         grep -q 'verified' "$T/v.all" || fail "good tag did not print verified"
-        grep -q 'tools/release/sign.sh' "$T/v.all" || fail "good tag match did not print sign.sh"
+        grep -q 'rehearsal only, not for signing' "$T/v.all" || fail "good tag compare-only did not print rehearsal"
+        if grep -q 'tools/release/sign.sh' "$T/v.all"; then
+            fail "compare-only printed sign.sh"
+        fi
+
+        mkdir -m 700 "$T/gnupg-untrusted"
+        gpg --batch --export "$fpr" > "$T/pub.gpg"
+        GNUPGHOME=$T/gnupg-untrusted gpg --batch --import "$T/pub.gpg" >/dev/null 2>&1
+        echo "${fpr}:3:" | GNUPGHOME=$T/gnupg-untrusted gpg --import-ownertrust >/dev/null 2>&1
+        run_verify env GNUPGHOME="$T/gnupg-untrusted" "$CLONE_VERIFY" \
+            --tag v-sc50-good --main HEAD --compare-only "$T/a" "$T/b"
+        [ "$v_rc" -ne 0 ] || fail "untrusted signing key was accepted"
+        if grep -q 'tools/release/sign.sh' "$T/v.all"; then
+            fail "untrusted key printed sign.sh"
+        fi
+
+        run_verify env GNUPGHOME="$GNUPGHOME" "$CLONE_VERIFY" \
+            --tag v-sc50-good --main HEAD \
+            --signer 0000000000000000000000000000000000000000 \
+            --compare-only "$T/a" "$T/b"
+        want_fail "$v_rc" "$T/v.all" 'signer' 'wrong --signer'
+
+        fpr_lc=$(printf '%s' "$fpr" | tr 'A-F' 'a-f')
+        run_verify env GNUPGHOME="$GNUPGHOME" "$CLONE_VERIFY" \
+            --tag v-sc50-good --main HEAD --signer "$fpr_lc" \
+            --compare-only "$T/a" "$T/b"
+        [ "$v_rc" -eq 0 ] || fail "matching --signer failed: $(cat "$T/v.all")"
+        grep -q 'rehearsal only, not for signing' "$T/v.all" || \
+            fail "trusted --signer compare-only did not print rehearsal"
 
         git -C "$T/clone" checkout --quiet -B sc50-wrong
         git -C "$T/clone" -c user.email=sc50@invalid -c user.name='SC50 Test' \

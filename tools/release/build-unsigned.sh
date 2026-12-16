@@ -2,7 +2,10 @@
 # Build the unsigned pf1007 release asset set. CI and the maintainer
 # desktop run this same script. It does not sign and does not read a key.
 set -eu
-ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+# dash and bash both support pipefail; keep the script POSIX otherwise.
+# shellcheck disable=SC3040
+set -o pipefail
+ROOT=$(CDPATH='' cd -- "$(dirname "$0")/../.." && pwd)
 cd "$ROOT"
 umask 022
 
@@ -122,8 +125,8 @@ pf_rel_build() {
         return 1
     fi
     if [ "$_n" -eq 10 ]; then
-        _first=$(printf '%s\n%s\n' "$_v" 4294967295 | LC_ALL=C sort | head -n 1)
-        if [ "$_first" != "$_v" ]; then
+        _last=$(printf '%s\n%s\n' "$_v" 4294967294 | LC_ALL=C sort | awk 'END { print }')
+        if [ "$_last" != 4294967294 ]; then
             return 1
         fi
     fi

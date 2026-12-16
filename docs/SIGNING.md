@@ -524,18 +524,20 @@ Unsigned assets are built by `tools/release/build-unsigned.sh`. CI and the maint
 
 ### Desktop check
 
-Download the artifact. On the reviewed main head, with a signed tag that `git tag -v` accepts:
+Download the artifact. On the reviewed main head, with a signed tag that `git -c gpg.minTrustLevel=fully verify-tag` accepts (a good signature from a key gpg does not fully trust is refused):
 
 ```
-git tag -v v1.0.0
+git -c gpg.minTrustLevel=fully verify-tag v1.0.0
 tools/release/verify-draft.sh --tag v1.0.0 --ci-dir DIR --version 1.0.0 --build 1
 ```
 
 `--main` defaults to `origin/main`. The script checks that the tag commit equals that head, rebuilds with `build-unsigned.sh`, and compares SHA-256 of every asset with the CI files and with `SHA256SUMS`. A mismatch, a missing file, or an extra file exits non-zero with a diff. It does not sign.
 
-`--compare-only LOCAL-DIR CI-DIR` compares two existing directories and skips the rebuild. Pass `--tag TAG` with it to run `git tag -v` and the main-head check without rebuilding. `--skip-tag-check` rebuilds and compares without `git tag -v` (for a rehearsal when no signed tag exists yet).
+Optional `--signer FPR` also requires the `VALIDSIG` primary key fingerprint from `git verify-tag --raw` (the signing-key fingerprint if no primary is reported) to match `FPR` exactly. Compare is case-insensitive hex; `FPR` must be 40 or 64 hex digits.
 
-On success it prints the `tools/release/sign.sh` command for the three update files. Then `PF_SIGN_RELEASE=1` and the rest of the sign step below. Publishing the signed files is a desktop step; CI does not do it.
+`--compare-only LOCAL-DIR CI-DIR` compares two existing directories and skips the rebuild. Pass `--tag TAG` with it to run `git -c gpg.minTrustLevel=fully verify-tag` and the main-head check without rebuilding. `--skip-tag-check` rebuilds and compares without verifying a tag (for a rehearsal when no signed tag exists yet).
+
+A full verify (tag check plus rebuild) prints the `tools/release/sign.sh` command for the three update files. `--compare-only` and `--skip-tag-check` print `rehearsal only, not for signing` instead. Then `PF_SIGN_RELEASE=1` and the rest of the sign step below. Publishing the signed files is a desktop step; CI does not do it.
 
 ### Sign and publish
 
