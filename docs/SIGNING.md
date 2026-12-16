@@ -516,10 +516,33 @@ No agent, CI job, or frame generates, reads, holds, or uses the release private 
 
 ## Release process
 
-CI builds unsigned assets and attaches them to a draft release. It does not sign. On the maintainer's desktop, `git tag -v` checks that the signed tag points at the reviewed main head. The desktop rebuilds, compares those hashes with the draft assets, then signs. Before any key is opened, `PF_SIGN_RELEASE=1` makes `sign.sh` require `--version` to equal `PF_VERSION` (or `PF_VERSION_STAMP` in `image/common.sh` when the variable is unset). A mismatch exits 1 and writes nothing. For 1.0.0 that stamp is `1.0.0`. The desktop then signs with `sign.sh` and publishes. The desktop does not keep the backup key. The dry run in the ceremony is the rehearsal before that desktop signs with the YubiKey.
+Unsigned assets are built by `tools/release/build-unsigned.sh`. CI and the maintainer desktop run that same script. The first release is version `1.0.0`, build `1`. The script refuses a set `PF_DEV_CONSOLE` (including `0`), refuses vendor firmware (`PF_FIRMWARE_DIR`, and any `PF_NO_FIRMWARE` other than `1`), and honours `PF_SRC_CACHE`. It writes one directory with `pf1007-sd.img`, `zImage`, `sun8i-a33-pf1007-emmc.dtb`, `uInitrd`, and `SHA256SUMS`. Those three boot files are the unsigned inputs `sign.sh` needs (`--zimage`, `--dtb`, `--initrd`). The script does not sign and does not read a key.
+
+### CI (unsigned)
+
+`.github/workflows/draft-release-build.yml` is `workflow_dispatch` only. It has `permissions: contents: read` and does not sign, does not read private keys, and does not create a GitHub release. Dispatch it with version `1.0.0` and build `1` (the defaults). It runs `tools/release/build-unsigned.sh --version … --build … --out out/release-unsigned` and uploads that directory as a workflow artifact.
+
+### Desktop check
+
+Download the artifact. On the reviewed main head, with a signed tag that `git tag -v` accepts:
+
+```
+git tag -v v1.0.0
+tools/release/verify-draft.sh --tag v1.0.0 --ci-dir DIR --version 1.0.0 --build 1
+```
+
+`--main` defaults to `origin/main`. The script checks that the tag commit equals that head, rebuilds with `build-unsigned.sh`, and compares SHA-256 of every asset with the CI files and with `SHA256SUMS`. A mismatch, a missing file, or an extra file exits non-zero with a diff. It does not sign.
+
+`--compare-only LOCAL-DIR CI-DIR` compares two existing directories and skips the tag check and the rebuild. `--skip-tag-check` rebuilds and compares without `git tag -v` (for a rehearsal when no signed tag exists yet).
+
+On success it prints the `tools/release/sign.sh` command for the three update files. Then `PF_SIGN_RELEASE=1` and the rest of the sign step below. Publishing the signed files is a desktop step; CI does not do it.
+
+### Sign and publish
+
+Before any key is opened, `PF_SIGN_RELEASE=1` makes `sign.sh` require `--version` to equal `PF_VERSION` (or `PF_VERSION_STAMP` in `image/common.sh` when the variable is unset). A mismatch exits 1 and writes nothing. For 1.0.0 that stamp is `1.0.0`. The desktop then signs with `sign.sh` and publishes. The desktop does not keep the backup key. The dry run in the ceremony is the rehearsal before that desktop signs with the YubiKey.
 
 ## Later work (out of scope here)
 
-- The reproducible draft-release workflow
 - Repository rulesets and tag protection
 - A keyset-only update, with no new build
+

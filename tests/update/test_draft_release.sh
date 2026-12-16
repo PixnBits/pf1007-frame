@@ -1,0 +1,238 @@
+#!/bin/sh
+# Draft-release tooling: workflow static gates, unsigned-build refusals,
+# argument handling, and verify-draft compare. Does not sign, does not
+# open a key, and does not run make image-sd.
+set -eu
+ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
+T=$(mktemp -d "${TMPDIR:-/tmp}/draftrel.XXXXXX")
+pf_tmp_register "$T"
+trap 'rm -rf "$T"' EXIT
+
+BUILD=$ROOT/tools/release/build-unsigned.sh
+VERIFY=$ROOT/tools/release/verify-draft.sh
+WF=$ROOT/.github/workflows/draft-release-build.yml
+
+fail() {
+    echo "draft-release: $*" >&2
+    exit 1
+}
+
+want_fail() {
+    _wf_rc=$1
+    _wf_log=$2
+    _wf_pat=$3
+    _wf_why=$4
+    if [ "$_wf_rc" -eq 0 ]; then
+        echo "$_wf_why" >&2
+        cat "$_wf_log" >&2
+        exit 1
+    fi
+    if ! grep -q "$_wf_pat" "$_wf_log"; then
+        echo "$_wf_why (no '$_wf_pat')" >&2
+        cat "$_wf_log" >&2
+        exit 1
+    fi
+}
+
+[ -f "$WF" ] || fail "missing $WF"
+[ -x "$BUILD" ] || fail "missing executable $BUILD"
+[ -x "$VERIFY" ] || fail "missing executable $VERIFY"
+
+# --- workflow static checks ---
+grep -q 'workflow_dispatch' "$WF" || fail "workflow is not workflow_dispatch"
+if grep -qE '^[[:space:]]*(push|pull_request|release|schedule|workflow_call|issues|issue_comment):' "$WF"; then
+    fail "workflow trigger is not workflow_dispatch only"
+fi
+if grep -qE 'contents:[[:space:]]*write' "$WF"; then
+    fail "workflow has contents: write"
+fi
+grep -qE 'contents:[[:space:]]*read' "$WF" || fail "workflow lacks contents: read"
+if grep -q 'secrets.' "$WF"; then
+    fail "workflow references secrets."
+fi
+if grep -q 'sign.sh' "$WF"; then
+    fail "workflow mentions sign.sh"
+fi
+if grep -qE 'gh[[:space:]]+release|action-gh-release|actions/create-release|softprops/action-gh-release|ncipollo/release-action' "$WF"; then
+    fail "workflow creates a release"
+fi
+grep -q 'build-unsigned.sh' "$WF" || fail "workflow does not run build-unsigned.sh"
+if grep -qiE 'cdn\.|jsdelivr|unpkg|cdnjs' "$WF"; then
+    fail "workflow references an external CDN"
+fi
+
+uses=$(grep -E '^[[:space:]]*uses:' "$WF" || true)
+[ -n "$uses" ] || fail "workflow has no uses:"
+printf '%s\n' "$uses" | while IFS= read -r line; do
+    case "$line" in
+        *uses:[[:space:]]*docker://*)
+            fail "workflow uses a docker:// action"
+            ;;
+    esac
+    pin=$(printf '%s\n' "$line" | sed -n 's/.*uses:[[:space:]]*[^@[:space:]]*@\([0-9a-f]*\).*/\1/p')
+    n=$(printf '%s' "$pin" | wc -c)
+    if [ "$n" -ne 40 ]; then
+        echo "unpinned uses: $line" >&2
+        exit 1
+    fi
+    case "$pin" in
+        *[!0-9a-f]*)
+            echo "uses pin is not lowercase hex: $line" >&2
+            exit 1
+            ;;
+    esac
+done || fail "a uses: line is not pinned to a 40-hex SHA"
+
+# --- build-unsigned refusals and args (fake make: never image-sd) ---
+mkdir -p "$T/bin"
+printf '%s\n' '#!/bin/sh' 'echo MAKE-RAN >&2' 'exit 0' > "$T/bin/make"
+chmod +x "$T/bin/make"
+PATH="$T/bin:$PATH"
+export PATH
+
+run_build() {
+    set +e
+    env -u PF_DEV_CONSOLE -u PF_DEV_CONSOLE_CONFIRM -u PF_FIRMWARE_DIR \
+        -u PF_FIRMWARE_CONFIRM "$BUILD" "$@" >"$T/b.out" 2>"$T/b.err"
+    b_rc=$?
+    set -e
+}
+
+run_build_keepenv() {
+    set +e
+    "$@" >"$T/b.out" 2>"$T/b.err"
+    b_rc=$?
+    set -e
+}
+
+ran_make() {
+    grep -q 'MAKE-RAN' "$T/b.out" "$T/b.err"
+}
+
+run_build --dry-run
+[ "$b_rc" -eq 0 ] || fail "dry-run defaults failed: $(cat "$T/b.err")"
+ran_make && fail "dry-run ran make"
+cat "$T/b.out" "$T/b.err" > "$T/b.all"
+grep -q '1.0.0' "$T/b.all" || fail "dry-run did not print version 1.0.0"
+grep -qE '(^|[[:space:]:=])1($|[[:space:]])' "$T/b.all" || fail "dry-run did not print build 1"
+if grep -q 'sign.sh' "$T/b.all"; then
+    fail "dry-run mentioned sign.sh"
+fi
+
+run_build --dry-run --version 1.2.3 --build 9 --out "$T/out-args"
+[ "$b_rc" -eq 0 ] || fail "dry-run with args failed: $(cat "$T/b.err")"
+cat "$T/b.out" "$T/b.err" > "$T/b.all"
+grep -q '1.2.3' "$T/b.all" || fail "dry-run did not print --version"
+grep -q '9' "$T/b.all" || fail "dry-run did not print --build"
+
+PF_SRC_CACHE="$T/src-cache" run_build --dry-run
+[ "$b_rc" -eq 0 ] || fail "dry-run with PF_SRC_CACHE failed"
+cat "$T/b.out" "$T/b.err" > "$T/b.all"
+grep -q "$T/src-cache" "$T/b.all" || fail "dry-run did not honour PF_SRC_CACHE"
+
+run_build --nope
+[ "$b_rc" -ne 0 ] || fail "unknown flag was accepted"
+run_build --version
+[ "$b_rc" -ne 0 ] || fail "missing --version value was accepted"
+run_build --dry-run --version '1.0.0x' --build 1
+want_fail "$b_rc" "$T/b.err" 'version' 'bad version 1.0.0x'
+run_build --dry-run --version 01.0.0 --build 1
+want_fail "$b_rc" "$T/b.err" 'version' 'leading-zero version'
+run_build --dry-run --version 1.0.0 --build 0
+want_fail "$b_rc" "$T/b.err" 'build' 'build 0'
+run_build --dry-run --version 1.0.0 --build 4294967295
+want_fail "$b_rc" "$T/b.err" 'build' 'build 4294967295'
+run_build --dry-run --version 1.0.0 --build 01
+want_fail "$b_rc" "$T/b.err" 'build' 'build 01'
+run_build --dry-run --version 1.0.0 --build abc
+want_fail "$b_rc" "$T/b.err" 'build' 'build abc'
+
+run_build_keepenv env -u PF_FIRMWARE_DIR -u PF_NO_FIRMWARE PF_DEV_CONSOLE=1 \
+    "$BUILD" --dry-run
+want_fail "$b_rc" "$T/b.err" 'PF_DEV_CONSOLE' 'PF_DEV_CONSOLE=1'
+ran_make && fail "PF_DEV_CONSOLE=1 ran make"
+
+run_build_keepenv env -u PF_FIRMWARE_DIR -u PF_NO_FIRMWARE PF_DEV_CONSOLE=0 \
+    "$BUILD" --dry-run
+want_fail "$b_rc" "$T/b.err" 'PF_DEV_CONSOLE' 'PF_DEV_CONSOLE=0'
+ran_make && fail "PF_DEV_CONSOLE=0 ran make"
+
+run_build_keepenv env -u PF_DEV_CONSOLE PF_FIRMWARE_DIR="$T/fw" \
+    "$BUILD" --dry-run
+want_fail "$b_rc" "$T/b.err" 'firmware' 'PF_FIRMWARE_DIR'
+ran_make && fail "PF_FIRMWARE_DIR ran make"
+
+run_build_keepenv env -u PF_DEV_CONSOLE -u PF_FIRMWARE_DIR PF_NO_FIRMWARE=0 \
+    "$BUILD" --dry-run
+want_fail "$b_rc" "$T/b.err" 'PF_NO_FIRMWARE' 'PF_NO_FIRMWARE=0'
+ran_make && fail "PF_NO_FIRMWARE=0 ran make"
+
+if grep -q 'sign.sh' "$BUILD"; then
+    fail "build-unsigned.sh mentions sign.sh"
+fi
+
+# --- verify-draft compare ---
+write_assets() {
+    _d=$1
+    mkdir -p "$_d"
+    printf '%s\n' "$2" > "$_d/pf1007-sd.img"
+    printf '%s\n' "$3" > "$_d/zImage"
+    printf '%s\n' "$4" > "$_d/sun8i-a33-pf1007-emmc.dtb"
+    printf '%s\n' "$5" > "$_d/uInitrd"
+    (cd "$_d" && sha256sum pf1007-sd.img zImage sun8i-a33-pf1007-emmc.dtb uInitrd > SHA256SUMS)
+}
+
+write_assets "$T/a" sd-a z-a dtb-a init-a
+write_assets "$T/b" sd-a z-a dtb-a init-a
+
+run_verify() {
+    set +e
+    "$@" >"$T/v.out" 2>"$T/v.err"
+    v_rc=$?
+    set -e
+    cat "$T/v.out" "$T/v.err" > "$T/v.all"
+}
+
+run_verify "$VERIFY" --compare-only "$T/a" "$T/b"
+[ "$v_rc" -eq 0 ] || fail "identical dirs failed: $(cat "$T/v.all")"
+grep -q 'tools/release/sign.sh' "$T/v.all" || fail "match did not print sign.sh next step"
+
+write_assets "$T/changed" sd-a z-a dtb-a init-a
+printf 'x' >> "$T/changed/zImage"
+(cd "$T/changed" && sha256sum pf1007-sd.img zImage sun8i-a33-pf1007-emmc.dtb uInitrd > SHA256SUMS)
+run_verify "$VERIFY" --compare-only "$T/a" "$T/changed"
+want_fail "$v_rc" "$T/v.all" 'zImage' 'changed byte'
+if grep -q 'tools/release/sign.sh' "$T/v.all"; then
+    fail "changed byte printed sign.sh"
+fi
+
+write_assets "$T/missing" sd-a z-a dtb-a init-a
+rm -f "$T/missing/uInitrd"
+(cd "$T/missing" && sha256sum pf1007-sd.img zImage sun8i-a33-pf1007-emmc.dtb > SHA256SUMS)
+run_verify "$VERIFY" --compare-only "$T/a" "$T/missing"
+want_fail "$v_rc" "$T/v.all" 'uInitrd' 'missing file'
+if grep -q 'tools/release/sign.sh' "$T/v.all"; then
+    fail "missing file printed sign.sh"
+fi
+
+write_assets "$T/extra" sd-a z-a dtb-a init-a
+printf 'e\n' > "$T/extra/extra.bin"
+run_verify "$VERIFY" --compare-only "$T/a" "$T/extra"
+want_fail "$v_rc" "$T/v.all" 'extra.bin' 'extra file'
+if grep -q 'tools/release/sign.sh' "$T/v.all"; then
+    fail "extra file printed sign.sh"
+fi
+
+run_verify "$VERIFY"
+[ "$v_rc" -ne 0 ] || fail "verify-draft with no args succeeded"
+run_verify "$VERIFY" --compare-only "$T/a"
+[ "$v_rc" -ne 0 ] || fail "compare-only with one dir succeeded"
+
+if grep -E '(^|[[:space:]])\$ROOT/tools/release/sign\.sh([[:space:]]|$)' "$VERIFY"; then
+    fail "verify-draft.sh invokes sign.sh"
+fi
+
+echo "test_draft_release ok"

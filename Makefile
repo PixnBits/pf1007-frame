@@ -226,6 +226,7 @@ test-body:
 	./tests/update/test_pf_version.sh
 	./tests/update/test_sign_pkcs11.sh
 	./tests/update/test_apply_prod_flags.sh
+	./tests/update/test_draft_release.sh
 	DESIGN_DIR="$(DESIGN_DIR)" ./out/bin/pf1007-screens --match
 	./out/bin/pf1007-installer-screens
 	ASAN_OPTIONS=detect_stack_use_after_return=1:halt_on_error=1:detect_leaks=0 \
