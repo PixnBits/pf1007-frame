@@ -533,7 +533,7 @@ tools/release/verify-draft.sh --tag v1.0.0 --ci-dir DIR --version 1.0.0 --build 
 
 `--main` defaults to `origin/main`. The script checks that the tag commit equals that head, rebuilds with `build-unsigned.sh`, and compares SHA-256 of every asset with the CI files and with `SHA256SUMS`. A mismatch, a missing file, or an extra file exits non-zero with a diff. It does not sign.
 
-`--compare-only LOCAL-DIR CI-DIR` compares two existing directories and skips the tag check and the rebuild. `--skip-tag-check` rebuilds and compares without `git tag -v` (for a rehearsal when no signed tag exists yet).
+`--compare-only LOCAL-DIR CI-DIR` compares two existing directories and skips the rebuild. Pass `--tag TAG` with it to run `git tag -v` and the main-head check without rebuilding. `--skip-tag-check` rebuilds and compares without `git tag -v` (for a rehearsal when no signed tag exists yet).
 
 On success it prints the `tools/release/sign.sh` command for the three update files. Then `PF_SIGN_RELEASE=1` and the rest of the sign step below. Publishing the signed files is a desktop step; CI does not do it.
 

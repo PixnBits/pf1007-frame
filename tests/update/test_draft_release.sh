@@ -235,4 +235,79 @@ if grep -E '(^|[[:space:]])\$ROOT/tools/release/sign\.sh([[:space:]]|$)' "$VERIF
     fail "verify-draft.sh invokes sign.sh"
 fi
 
+# --- git tag -v via a throwaway clone and GNUPGHOME (never the real repo) ---
+if ! command -v gpg >/dev/null 2>&1; then
+    echo "skip tag-check tests: gpg missing"
+else
+    GNUPGHOME=$T/gnupg
+    export GNUPGHOME
+    mkdir -m 700 "$GNUPGHOME"
+    cat > "$GNUPGHOME/key.batch" << 'EOF'
+%no-protection
+Key-Type: EDDSA
+Key-Curve: Ed25519
+Subkey-Type: ECDH
+Subkey-Curve: Curve25519
+Name-Real: SC50 Test
+Name-Email: sc50@invalid
+Expire-Date: 0
+%commit
+EOF
+    if ! gpg --batch --generate-key "$GNUPGHOME/key.batch" >"$T/gpg.out" 2>"$T/gpg.err"; then
+        echo "skip tag-check tests: gpg --generate-key failed"
+        cat "$T/gpg.err" >&2
+        unset GNUPGHOME
+    else
+        fpr=$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr:/{print $10; exit}')
+        [ -n "$fpr" ] || fail "gpg produced no fingerprint"
+        git clone --no-hardlinks --quiet "$ROOT" "$T/clone"
+        git -C "$T/clone" config user.email sc50@invalid
+        git -C "$T/clone" config user.name 'SC50 Test'
+        git -C "$T/clone" config user.signingkey "$fpr"
+        git -C "$T/clone" config gpg.program "$(command -v gpg)"
+        # The clone is HEAD; copy the working script so this test covers
+        # uncommitted verify-draft.sh without tagging the real repo.
+        cp -f "$VERIFY" "$T/clone/tools/release/verify-draft.sh"
+        chmod +x "$T/clone/tools/release/verify-draft.sh"
+        CLONE_HEAD=$(git -C "$T/clone" rev-parse HEAD)
+        git -C "$T/clone" tag -s -u "$fpr" -m 'sc50 good' v-sc50-good
+        CLONE_VERIFY=$T/clone/tools/release/verify-draft.sh
+        [ -x "$CLONE_VERIFY" ] || fail "clone missing verify-draft.sh"
+
+        run_verify env GNUPGHOME="$GNUPGHOME" "$CLONE_VERIFY" \
+            --tag v-sc50-good --main HEAD --compare-only "$T/a" "$T/b"
+        [ "$v_rc" -eq 0 ] || fail "signed tag + matching assets failed: $(cat "$T/v.all")"
+        grep -q 'verified' "$T/v.all" || fail "good tag did not print verified"
+        grep -q 'tools/release/sign.sh' "$T/v.all" || fail "good tag match did not print sign.sh"
+
+        git -C "$T/clone" checkout --quiet -B sc50-wrong
+        git -C "$T/clone" -c user.email=sc50@invalid -c user.name='SC50 Test' \
+            commit --allow-empty --quiet -m 'wrong'
+        git -C "$T/clone" tag -s -u "$fpr" -m 'sc50 wrong' v-sc50-wrong
+        git -C "$T/clone" checkout --quiet "$CLONE_HEAD"
+        run_verify env GNUPGHOME="$GNUPGHOME" "$CLONE_VERIFY" \
+            --tag v-sc50-wrong --main "$CLONE_HEAD" --compare-only "$T/a" "$T/b"
+        want_fail "$v_rc" "$T/v.all" 'v-sc50-wrong' 'signed tag on wrong commit'
+        if grep -q 'tools/release/sign.sh' "$T/v.all"; then
+            fail "wrong-commit tag printed sign.sh"
+        fi
+
+        git -C "$T/clone" tag v-sc50-unsigned
+        run_verify env GNUPGHOME="$GNUPGHOME" "$CLONE_VERIFY" \
+            --tag v-sc50-unsigned --main HEAD --compare-only "$T/a" "$T/b"
+        [ "$v_rc" -ne 0 ] || fail "unsigned tag was accepted"
+        if grep -q 'tools/release/sign.sh' "$T/v.all"; then
+            fail "unsigned tag printed sign.sh"
+        fi
+
+        git -C "$ROOT" show-ref --verify --quiet refs/tags/v-sc50-good && \
+            fail "test tag leaked into the real repo"
+        git -C "$ROOT" show-ref --verify --quiet refs/tags/v-sc50-wrong && \
+            fail "wrong test tag leaked into the real repo"
+        git -C "$ROOT" show-ref --verify --quiet refs/tags/v-sc50-unsigned && \
+            fail "unsigned test tag leaked into the real repo"
+        unset GNUPGHOME
+    fi
+fi
+
 echo "test_draft_release ok"

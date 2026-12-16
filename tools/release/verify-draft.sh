@@ -167,26 +167,7 @@ pf_compare_dirs() {
     return 0
 }
 
-if [ "$compare_only" = 1 ]; then
-    if [ -z "$local_dir" ] || [ -z "$ci_dir" ]; then
-        usage
-    fi
-    local_dir=$(realpath -m "$local_dir")
-    ci_dir=$(realpath -m "$ci_dir")
-    pf_compare_dirs "$local_dir" "$ci_dir"
-    exit 0
-fi
-
-if [ -z "$ci_dir" ]; then
-    usage
-fi
-ci_dir=$(realpath -m "$ci_dir")
-if [ ! -d "$ci_dir" ]; then
-    echo "not a directory: $ci_dir" >&2
-    exit 1
-fi
-
-if [ "$skip_tag" != 1 ]; then
+pf_check_tag() {
     if [ -z "$tag" ]; then
         usage
     fi
@@ -203,6 +184,32 @@ if [ "$skip_tag" != 1 ]; then
         exit 1
     fi
     echo "tag $tag verified at $tag_commit ($main)"
+}
+
+if [ "$compare_only" = 1 ]; then
+    if [ -z "$local_dir" ] || [ -z "$ci_dir" ]; then
+        usage
+    fi
+    local_dir=$(realpath -m "$local_dir")
+    ci_dir=$(realpath -m "$ci_dir")
+    if [ "$skip_tag" != 1 ] && [ -n "$tag" ]; then
+        pf_check_tag
+    fi
+    pf_compare_dirs "$local_dir" "$ci_dir"
+    exit 0
+fi
+
+if [ -z "$ci_dir" ]; then
+    usage
+fi
+ci_dir=$(realpath -m "$ci_dir")
+if [ ! -d "$ci_dir" ]; then
+    echo "not a directory: $ci_dir" >&2
+    exit 1
+fi
+
+if [ "$skip_tag" != 1 ]; then
+    pf_check_tag
 fi
 
 rebuild_out=$(realpath -m "$rebuild_out")
