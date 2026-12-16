@@ -27,6 +27,15 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      # image-toolchain runs `docker build` (buildx). A stored Hub login is
+      # sent on the token request and rejected. Logout leaves credsStore and
+      # credHelpers in place, so later steps use an empty config instead.
+      - name: Pull build images anonymously
+        run: |
+          docker logout || true
+          cfg=$(mktemp -d "${RUNNER_TEMP:-/tmp}/docker-config.XXXXXX")
+          printf '%s\n' '{}' > "$cfg/config.json"
+          printf 'DOCKER_CONFIG=%s\n' "$cfg" >> "$GITHUB_ENV"
       - name: Build unsigned assets
         env:
           PF_V: ${{ inputs.version }}

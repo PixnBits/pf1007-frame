@@ -75,6 +75,64 @@ wf_run_has_inputs_expr() {
     ' "$1"
 }
 
+# 0 when _wf has a step before the build-unsigned.sh step that drops Docker
+# Hub credentials. GITHUB_ENV is read on the next step, so logout in the
+# build step itself does not count. No registry mirror.
+wf_anon_pull_reason() {
+    _wf=$1
+    _build=$(awk '/build-unsigned\.sh/ { print NR; exit }' "$_wf")
+    if [ -z "$_build" ]; then
+        echo "no build-unsigned.sh step"
+        return 1
+    fi
+    _bstep=$(awk -v n="$_build" 'NR<=n && /^      - / { line=NR } END { if (line) print line }' "$_wf")
+    if [ -z "$_bstep" ]; then
+        echo "build-unsigned.sh is not in a step"
+        return 1
+    fi
+    _logout=$(awk -v b="$_bstep" 'NR < b && /docker logout/ { print NR; exit }' "$_wf")
+    if [ -z "$_logout" ]; then
+        echo "no docker logout before the build step"
+        return 1
+    fi
+    _lstep=$(awk -v n="$_logout" 'NR<=n && /^      - / { line=NR } END { if (line) print line }' "$_wf")
+    if [ -z "$_lstep" ] || [ "$_lstep" -ge "$_bstep" ]; then
+        echo "docker logout is not in a step before the build"
+        return 1
+    fi
+    _step=$T/anon-step.txt
+    sed -n "${_lstep},$((_bstep - 1))p" "$_wf" > "$_step"
+    if ! grep -q 'docker logout || true' "$_step"; then
+        echo "docker logout failure is not ignored"
+        return 1
+    fi
+    if ! grep -q 'mktemp -d' "$_step"; then
+        echo "DOCKER_CONFIG is not a fresh directory"
+        return 1
+    fi
+    if ! grep -q 'DOCKER_CONFIG=' "$_step"; then
+        echo "anonymous-pull step does not set DOCKER_CONFIG"
+        return 1
+    fi
+    if ! grep -q 'GITHUB_ENV' "$_step"; then
+        echo "DOCKER_CONFIG is not exported via GITHUB_ENV"
+        return 1
+    fi
+    if ! grep -q 'config.json' "$_step"; then
+        echo "anonymous-pull step does not write config.json"
+        return 1
+    fi
+    if ! grep -q "'{}'" "$_step"; then
+        echo "docker config is not an empty object"
+        return 1
+    fi
+    if grep -qE 'mirror\.gcr\.io|public\.ecr\.aws|registry-mirrors' "$_wf"; then
+        echo "workflow adds a registry mirror"
+        return 1
+    fi
+    return 0
+}
+
 [ -f "$WF" ] || fail "missing $WF"
 [ -x "$BUILD" ] || fail "missing executable $BUILD"
 [ -x "$VERIFY" ] || fail "missing executable $VERIFY"
@@ -115,6 +173,47 @@ fi
 grep -q 'build-unsigned.sh' "$WF" || fail "workflow does not run build-unsigned.sh"
 if grep -qiE 'cdn\.|jsdelivr|unpkg|cdnjs' "$WF"; then
     fail "workflow references an external CDN"
+fi
+
+# Anonymous Docker Hub pulls. The checker is exercised on fixtures first.
+cat > "$T/anon-good.yml" << 'EOF'
+jobs:
+  build-unsigned:
+    steps:
+      - name: Pull build images anonymously
+        run: |
+          docker logout || true
+          cfg=$(mktemp -d "${RUNNER_TEMP:-/tmp}/docker-config.XXXXXX")
+          printf '%s\n' '{}' > "$cfg/config.json"
+          printf 'DOCKER_CONFIG=%s\n' "$cfg" >> "$GITHUB_ENV"
+      - name: Build unsigned assets
+        run: ./tools/release/build-unsigned.sh --version "$PF_V" --build "$PF_B"
+EOF
+if ! wf_anon_pull_reason "$T/anon-good.yml" >/dev/null; then
+    fail "anonymous-pull checker rejected a good step"
+fi
+cat > "$T/anon-same.yml" << 'EOF'
+jobs:
+  build-unsigned:
+    steps:
+      - name: Build unsigned assets
+        run: |
+          docker logout || true
+          cfg=$(mktemp -d "${RUNNER_TEMP:-/tmp}/docker-config.XXXXXX")
+          printf '%s\n' '{}' > "$cfg/config.json"
+          printf 'DOCKER_CONFIG=%s\n' "$cfg" >> "$GITHUB_ENV"
+          ./tools/release/build-unsigned.sh --version "$PF_V" --build "$PF_B"
+EOF
+if wf_anon_pull_reason "$T/anon-same.yml" >/dev/null; then
+    fail "anonymous-pull checker allowed logout in the build step"
+fi
+cp "$T/anon-good.yml" "$T/anon-mirror.yml"
+printf '%s\n' '          mirror.gcr.io' >> "$T/anon-mirror.yml"
+if wf_anon_pull_reason "$T/anon-mirror.yml" >/dev/null; then
+    fail "anonymous-pull checker allowed a registry mirror"
+fi
+if ! _anon_why=$(wf_anon_pull_reason "$WF"); then
+    fail "anonymous Docker Hub pull: $_anon_why"
 fi
 
 uses=$(grep -E '^[[:space:]]*uses:' "$WF" || true)
