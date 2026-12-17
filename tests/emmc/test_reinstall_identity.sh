@@ -17,8 +17,22 @@ bad() {
     printf 'FAIL %s\n' "$*" >&2
     if [ -n "${PF_LOG:-}" ] && [ -f "$PF_LOG" ]; then
         printf '%s\n' '--- log ---' >&2
-        cat "$PF_LOG" >&2 || true
+        # Failure dumps must not repeat cid, serial, or register values.
+        sed -E \
+            -e 's/0[xX][0-9A-Fa-f]+/[hex]/g' \
+            -e 's/[0-9A-Fa-f]{8,}/[hex]/g' \
+            -e 's/(expected=|live=)[0-9A-Fa-f]+/\1[hex]/g' \
+            "$PF_LOG" >&2 || true
     fi
+}
+
+# Refusal lines name the check and byte offsets. They carry no values.
+values_absent() {
+    if grep -E -q 'expected=|live_cid=|live_serial=|(^|[^A-Za-z])cid=[0-9A-Fa-f]|(^|[^A-Za-z])serial=' "$PF_LOG"; then
+        bad "$1 logged a value"
+        return 1
+    fi
+    return 0
 }
 
 pass() {
@@ -176,24 +190,16 @@ write_identity "$BAK_HASH" "deadbeef" "$LIVE_SER"
 run_id
 if [ "$_ri_rc" -eq 0 ]; then
     bad "wrong cid returned 0"
-elif ! grep -q "identity mismatch cid=deadbeef live_cid=${LIVE_CID}$" "$PF_LOG"; then
+elif ! grep -q 'identity mismatch check=cid$' "$PF_LOG"; then
     bad "wrong cid log"
-elif grep -q 'identity mismatch serial=' "$PF_LOG"; then
+elif grep -q 'identity mismatch check=serial' "$PF_LOG"; then
     bad "wrong cid also logged serial"
+elif grep -q -F -- 'deadbeef' "$PF_LOG" || grep -q -F -- "$LIVE_CID" "$PF_LOG"; then
+    bad "wrong cid logged a value"
+elif ! values_absent "wrong cid"; then
+    :
 else
-    _cid_line=$(grep 'identity mismatch cid=' "$PF_LOG")
-    _cid_mask=$(pf_sanitize_line "$_cid_line")
-    case "$_cid_mask" in
-        *deadbeef*|*1501004d4147324743032ae2b418b055*)
-            bad "wrong cid survived sanitize [$_cid_mask]"
-            ;;
-        *'cid=[id]'*'live_cid=[id]'*)
-            pass "wrong cid"
-            ;;
-        *)
-            bad "wrong cid sanitize [$_cid_mask]"
-            ;;
-    esac
+    pass "wrong cid"
 fi
 
 reset_case
@@ -202,24 +208,16 @@ write_identity "$BAK_HASH" "$LIVE_CID" "0x00000001"
 run_id
 if [ "$_ri_rc" -eq 0 ]; then
     bad "wrong serial returned 0"
-elif ! grep -q "identity mismatch serial=0x00000001 live_serial=${LIVE_SER}$" "$PF_LOG"; then
+elif ! grep -q 'identity mismatch check=serial$' "$PF_LOG"; then
     bad "wrong serial log"
-elif grep -q 'identity mismatch cid=' "$PF_LOG"; then
+elif grep -q 'identity mismatch check=cid' "$PF_LOG"; then
     bad "wrong serial also logged cid"
+elif grep -q -F -- '0x00000001' "$PF_LOG" || grep -q -F -- "$LIVE_SER" "$PF_LOG"; then
+    bad "wrong serial logged a value"
+elif ! values_absent "wrong serial"; then
+    :
 else
-    _ser_line=$(grep 'identity mismatch serial=' "$PF_LOG")
-    _ser_mask=$(pf_sanitize_line "$_ser_line")
-    case "$_ser_mask" in
-        *0x00000001*|*"${LIVE_SER}"*)
-            bad "wrong serial survived sanitize [$_ser_mask]"
-            ;;
-        *'serial=[id]'*'live_serial=[id]'*)
-            pass "wrong serial"
-            ;;
-        *)
-            bad "wrong serial sanitize [$_ser_mask]"
-            ;;
-    esac
+    pass "wrong serial"
 fi
 
 reset_case
@@ -227,11 +225,29 @@ write_ext "$T/live-cap" sec=00200000
 plant_live "$T/live-cap"
 write_identity "$BAK_HASH" "$LIVE_CID" "$LIVE_SER"
 _cap_live=$(sec_slice "$T/live-cap")
+_cap_offs=$(awk '
+    NR == FNR { bak = $0; next }
+    {
+        live = $0
+        out = ""
+        for (i = 212; i <= 215; i++) {
+            if (substr(bak, i * 2 + 1, 2) != substr(live, i * 2 + 1, 2))
+                out = (out == "" ? i : out "," i)
+        }
+        print out
+    }
+' "$T/p3/ext_csd.bin" "$T/live-cap")
 run_id
-if [ "$_ri_rc" -eq 0 ]; then
+if [ -z "$_cap_offs" ]; then
+    bad "capacity fixture did not differ"
+elif [ "$_ri_rc" -eq 0 ]; then
     bad "wrong SEC_COUNT returned 0"
-elif ! grep -q "identity mismatch field=SEC_COUNT expected=${BAK_SEC} live=${_cap_live}$" "$PF_LOG"; then
+elif ! grep -q "identity mismatch check=capacity offsets=${_cap_offs}$" "$PF_LOG"; then
     bad "wrong SEC_COUNT log"
+elif grep -q -F -- "$BAK_SEC" "$PF_LOG" || grep -q -F -- "$_cap_live" "$PF_LOG"; then
+    bad "wrong SEC_COUNT logged a value"
+elif ! values_absent "wrong SEC_COUNT"; then
+    :
 else
     pass "wrong SEC_COUNT"
 fi
@@ -253,8 +269,12 @@ write_identity "$BAK_HASH" "$LIVE_CID" "$LIVE_SER"
 run_id
 if [ "$_ri_rc" -eq 0 ]; then
     bad "stable EXT_CSD_REV returned 0"
-elif ! grep -q 'identity mismatch field=EXT_CSD_REV expected=06 live=07$' "$PF_LOG"; then
+elif ! grep -q 'identity mismatch check=ext_csd field=EXT_CSD_REV offsets=192$' "$PF_LOG"; then
     bad "stable EXT_CSD_REV log"
+elif grep -q -E 'expected=|live=07|live=06' "$PF_LOG"; then
+    bad "stable EXT_CSD_REV logged a value"
+elif ! values_absent "stable EXT_CSD_REV"; then
+    :
 else
     pass "stable EXT_CSD_REV"
 fi
@@ -275,8 +295,12 @@ write_identity "$BAK_HASH" "$LIVE_CID" "$LIVE_SER"
 run_id
 if [ "$_ri_rc" -eq 0 ]; then
     bad "vendor byte returned 0"
-elif ! grep -q 'identity mismatch field=EXT_CSD\[64\] expected=00 live=0a$' "$PF_LOG"; then
+elif ! grep -q 'identity mismatch check=ext_csd field=EXT_CSD\[64\] offsets=64$' "$PF_LOG"; then
     bad "vendor byte log"
+elif grep -q -E 'expected=|live=0a|live=00' "$PF_LOG"; then
+    bad "vendor byte logged a value"
+elif ! values_absent "vendor byte"; then
+    :
 else
     pass "vendor byte"
 fi
@@ -289,8 +313,13 @@ write_identity "0000000000000000000000000000000000000000000000000000000000000000
 run_id
 if [ "$_ri_rc" -eq 0 ]; then
     bad "untied identity returned 0"
-elif ! grep -q "identity mismatch field=ext_csd_sha256 expected=${BAK_HASH} live=0000000000000000000000000000000000000000000000000000000000000000$" "$PF_LOG"; then
+elif ! grep -q 'identity mismatch check=identity-file reason=untied$' "$PF_LOG"; then
     bad "untied identity log"
+elif grep -q -F -- "$BAK_HASH" "$PF_LOG" \
+    || grep -q '0000000000000000000000000000000000000000000000000000000000000000' "$PF_LOG"; then
+    bad "untied identity logged a value"
+elif ! values_absent "untied identity"; then
+    :
 else
     pass "untied identity"
 fi
@@ -313,7 +342,7 @@ plant_live "$T/live-ok"
 run_id
 if [ "$_ri_rc" -eq 0 ]; then
     bad "missing identity returned 0"
-elif ! grep -q 'identity mismatch field=install.identity reason=missing$' "$PF_LOG"; then
+elif ! grep -q 'identity mismatch check=identity-file reason=missing$' "$PF_LOG"; then
     bad "missing identity log"
 else
     pass "missing identity"
@@ -326,7 +355,7 @@ write_identity "$BAK_HASH" "$LIVE_CID" "$LIVE_SER"
 run_id
 if [ "$_ri_rc" -eq 0 ]; then
     bad "short ext_csd returned 0"
-elif ! grep -q 'identity mismatch field=ext_csd reason=short$' "$PF_LOG"; then
+elif ! grep -q 'identity mismatch check=ext_csd reason=short$' "$PF_LOG"; then
     bad "short ext_csd log"
 else
     pass "short ext_csd"
@@ -342,7 +371,7 @@ write_identity "$BAK_HASH" "$LIVE_CID" "$LIVE_SER"
 run_id
 if [ "$_ri_rc" -eq 0 ]; then
     bad "long ext_csd returned 0"
-elif ! grep -q 'identity mismatch field=ext_csd reason=long$' "$PF_LOG"; then
+elif ! grep -q 'identity mismatch check=ext_csd reason=long$' "$PF_LOG"; then
     bad "long ext_csd log"
 else
     pass "long ext_csd"
@@ -358,7 +387,7 @@ write_identity "$BAK_HASH" "$LIVE_CID" "$LIVE_SER"
 run_id
 if [ "$_ri_rc" -eq 0 ]; then
     bad "nonhex ext_csd returned 0"
-elif ! grep -q 'identity mismatch field=ext_csd reason=unparseable$' "$PF_LOG"; then
+elif ! grep -q 'identity mismatch check=ext_csd reason=unparseable$' "$PF_LOG"; then
     bad "nonhex ext_csd log"
 else
     pass "nonhex ext_csd"
@@ -371,7 +400,7 @@ printf 'ext_csd_sha256=%s\nserial=%s\n' "$BAK_HASH" "$LIVE_SER" \
 run_id
 if [ "$_ri_rc" -eq 0 ]; then
     bad "missing cid returned 0"
-elif ! grep -q 'identity mismatch field=cid reason=missing$' "$PF_LOG"; then
+elif ! grep -q 'identity mismatch check=cid reason=missing$' "$PF_LOG"; then
     bad "missing cid log"
 else
     pass "missing cid"
@@ -384,8 +413,10 @@ printf 'ext_csd_sha256=%s\ncid=%s\nserial=zz\n' "$BAK_HASH" "$LIVE_CID" \
 run_id
 if [ "$_ri_rc" -eq 0 ]; then
     bad "bad serial returned 0"
-elif ! grep -q 'identity mismatch field=serial reason=unparseable$' "$PF_LOG"; then
+elif ! grep -q 'identity mismatch check=serial reason=unparseable$' "$PF_LOG"; then
     bad "bad serial log"
+elif grep -q -F -- 'serial=zz' "$PF_LOG" || grep -q -F -- 'zz' "$PF_LOG"; then
+    bad "bad serial logged a value"
 else
     pass "bad serial"
 fi
@@ -409,8 +440,10 @@ write_identity "$_zero_hash" "$LIVE_CID" "$LIVE_SER"
 run_id
 if [ "$_ri_rc" -eq 0 ]; then
     bad "zero SEC_COUNT returned 0"
-elif ! grep -q 'identity mismatch field=SEC_COUNT expected=00000000 live=00000000 reason=zero$' "$PF_LOG"; then
+elif ! grep -q 'identity mismatch check=capacity reason=zero offsets=212,213,214,215$' "$PF_LOG"; then
     bad "zero SEC_COUNT log"
+elif grep -q '00000000' "$PF_LOG"; then
+    bad "zero SEC_COUNT logged a value"
 else
     pass "zero SEC_COUNT"
 fi

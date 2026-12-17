@@ -506,6 +506,11 @@ Markers record progress only.
   Cid, serial, SEC_COUNT, and every other byte must match, including
   reserved bytes, vendor-specific bytes 64-127, and firmware version.
   Missing, short, or unparseable identity data refuses.
+  A refusal logs `identity mismatch check=` and one of `cid`, `serial`,
+  `capacity`, `ext_csd`, or `identity-file`. Capacity and ext_csd refusals
+  also log the differing byte offsets in decimal, and the field name when
+  that byte has one. The log does not include cid, serial, hash, or
+  register values.
   After a user-area step has started, the live ext_csd is not compared
   again. The marker must exist, its ext_csd hash must equal the backup's
   expected hash, and its cid and serial must equal the live device.

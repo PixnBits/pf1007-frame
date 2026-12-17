@@ -1245,7 +1245,7 @@ pf_emmc_ext_csd_diff() {
     _xd_live=$2
     if [ -L "$_xd_bak" ] || [ ! -f "$_xd_bak" ] \
         || [ -L "$_xd_live" ] || [ ! -f "$_xd_live" ]; then
-        pf_log "identity mismatch field=ext_csd reason=unparseable"
+        pf_log "identity mismatch check=ext_csd reason=unparseable"
         return 1
     fi
     _xd_rc=0
@@ -1311,6 +1311,21 @@ function slurp(path, which,    line, n, rc, s, i, c, hex) {
     return ""
 }
 
+function diff_offs(start, len,    b, out, hb, hl) {
+    out = ""
+    for (b = 0; b < len; b++) {
+        hb = substr(bak_s, (start + b) * 2 + 1, 2)
+        hl = substr(live_s, (start + b) * 2 + 1, 2)
+        if (hb != hl) {
+            if (out == "")
+                out = sprintf("%d", start + b)
+            else
+                out = out sprintf(",%d", start + b)
+        }
+    }
+    return out
+}
+
 BEGIN {
     bad = 0
     prog = 0
@@ -1373,11 +1388,11 @@ BEGIN {
     rb = slurp(bak, "b")
     rl = slurp(live, "l")
     if (rb != "") {
-        print "identity mismatch field=ext_csd reason=" rb
+        print "identity mismatch check=ext_csd reason=" rb
         bad = 1
     }
     if (rl != "") {
-        print "identity mismatch field=ext_csd reason=" rl
+        print "identity mismatch check=ext_csd reason=" rl
         bad = 1
     }
     if (bad)
@@ -1389,16 +1404,19 @@ BEGIN {
         len = nlen[name]
         hb = substr(bak_s, start * 2 + 1, len * 2)
         hl = substr(live_s, start * 2 + 1, len * 2)
+        offs = diff_offs(start, len)
         if (name == "SEC_COUNT") {
-            if (hb != hl || hb == "00000000" || hl == "00000000") {
-                line = "identity mismatch field=SEC_COUNT expected=" hb " live=" hl
-                if (hb == "00000000" || hl == "00000000")
-                    line = line " reason=zero"
-                print line
+            if (hb == "00000000" || hl == "00000000") {
+                if (offs == "")
+                    offs = "212,213,214,215"
+                print "identity mismatch check=capacity reason=zero offsets=" offs
+                bad = 1
+            } else if (offs != "") {
+                print "identity mismatch check=capacity offsets=" offs
                 bad = 1
             }
-        } else if (hb != hl) {
-            print "identity mismatch field=" name " expected=" hb " live=" hl
+        } else if (offs != "") {
+            print "identity mismatch check=ext_csd field=" name " offsets=" offs
             bad = 1
         }
     }
@@ -1408,7 +1426,7 @@ BEGIN {
         hb = substr(bak_s, i * 2 + 1, 2)
         hl = substr(live_s, i * 2 + 1, 2)
         if (hb != hl) {
-            print "identity mismatch field=EXT_CSD[" i "] expected=" hb " live=" hl
+            print "identity mismatch check=ext_csd field=EXT_CSD[" i "] offsets=" i
             bad = 1
         }
     }
@@ -1431,7 +1449,7 @@ EOF
     fi
     if [ "$_xd_rc" -ne 0 ]; then
         if [ -z "$_xd_out" ]; then
-            pf_log "identity mismatch field=ext_csd reason=unparseable"
+            pf_log "identity mismatch check=ext_csd reason=unparseable"
         fi
         return 1
     fi
@@ -1449,44 +1467,44 @@ pf_emmc_reinstall_identity_ok() {
     _ri_dev_ok=0
     _ri_path=$(pf_marker_dir)/install.identity
     if [ ! -f "$_ri_path" ] || [ -L "$_ri_path" ]; then
-        pf_log "identity mismatch field=install.identity reason=missing"
+        pf_log "identity mismatch check=identity-file reason=missing"
         _ri_bad=1
     else
         _ri_ext=$(awk -F= '$1=="ext_csd_sha256" { print $2; exit }' "$_ri_path") || _ri_bad=1
         _ri_cid=$(awk -F= '$1=="cid" { print $2; exit }' "$_ri_path") || _ri_bad=1
         _ri_ser=$(awk -F= '$1=="serial" { print $2; exit }' "$_ri_path") || _ri_bad=1
         if [ -z "${_ri_ext:-}" ]; then
-            pf_log "identity mismatch field=ext_csd_sha256 reason=missing"
+            pf_log "identity mismatch check=identity-file reason=missing"
             _ri_bad=1
         else
             case "$_ri_ext" in
                 *[!0-9A-Fa-f]*)
-                    pf_log "identity mismatch field=ext_csd_sha256 reason=unparseable"
+                    pf_log "identity mismatch check=identity-file reason=unparseable"
                     _ri_bad=1
                     ;;
                 *)
                     if [ "${#_ri_ext}" -ne 64 ]; then
-                        pf_log "identity mismatch field=ext_csd_sha256 reason=unparseable"
+                        pf_log "identity mismatch check=identity-file reason=unparseable"
                         _ri_bad=1
                     elif [ "$_ri_ext" != "$_ri_want" ]; then
-                        pf_log "identity mismatch field=ext_csd_sha256 expected=${_ri_want} live=${_ri_ext}"
+                        pf_log "identity mismatch check=identity-file reason=untied"
                         _ri_bad=1
                     fi
                     ;;
             esac
         fi
         if [ -z "${_ri_cid:-}" ]; then
-            pf_log "identity mismatch field=cid reason=missing"
+            pf_log "identity mismatch check=cid reason=missing"
             _ri_bad=1
         else
             case "$_ri_cid" in
                 *[!0-9A-Fa-f]*)
-                    pf_log "identity mismatch field=cid reason=unparseable"
+                    pf_log "identity mismatch check=cid reason=unparseable"
                     _ri_bad=1
                     ;;
                 *)
                     if [ "${#_ri_cid}" -gt 64 ]; then
-                        pf_log "identity mismatch field=cid reason=unparseable"
+                        pf_log "identity mismatch check=cid reason=unparseable"
                         _ri_bad=1
                     else
                         _ri_cid_ok=1
@@ -1495,7 +1513,7 @@ pf_emmc_reinstall_identity_ok() {
             esac
         fi
         if [ -z "${_ri_ser:-}" ]; then
-            pf_log "identity mismatch field=serial reason=missing"
+            pf_log "identity mismatch check=serial reason=missing"
             _ri_bad=1
         else
             _ri_body=$_ri_ser
@@ -1504,12 +1522,12 @@ pf_emmc_reinstall_identity_ok() {
             esac
             case "$_ri_body" in
                 ''|*[!0-9A-Fa-f]*)
-                    pf_log "identity mismatch field=serial reason=unparseable"
+                    pf_log "identity mismatch check=serial reason=unparseable"
                     _ri_bad=1
                     ;;
                 *)
                     if [ "${#_ri_ser}" -gt 20 ]; then
-                        pf_log "identity mismatch field=serial reason=unparseable"
+                        pf_log "identity mismatch check=serial reason=unparseable"
                         _ri_bad=1
                     else
                         _ri_ser_ok=1
@@ -1520,21 +1538,21 @@ pf_emmc_reinstall_identity_ok() {
         if pf_emmc_device_id; then
             _ri_dev_ok=1
         else
-            pf_log "identity mismatch field=cid reason=unparseable"
+            pf_log "identity mismatch check=cid reason=unparseable"
             _ri_bad=1
         fi
         if [ "$_ri_cid_ok" -eq 1 ] && [ "$_ri_dev_ok" -eq 1 ]; then
             _ri_cid_l=$(printf '%s' "$_ri_cid" | tr 'A-F' 'a-f') || _ri_bad=1
             _ri_dev_l=$(printf '%s' "$PF_EMMC_DEV_CID" | tr 'A-F' 'a-f') || _ri_bad=1
             if [ "$_ri_cid_l" != "$_ri_dev_l" ]; then
-                pf_log "identity mismatch cid=${_ri_cid} live_cid=${PF_EMMC_DEV_CID}"
+                pf_log "identity mismatch check=cid"
                 _ri_bad=1
             fi
         fi
         if [ "$_ri_ser_ok" -eq 1 ] && [ "$_ri_dev_ok" -eq 1 ]; then
             _ri_ser_l=$(printf '%s' "$_ri_ser" | tr 'ABCDEFX' 'abcdefx') || _ri_bad=1
             if [ "$_ri_ser_l" != "$PF_EMMC_DEV_SERIAL" ]; then
-                pf_log "identity mismatch serial=${_ri_ser} live_serial=${PF_EMMC_DEV_SERIAL}"
+                pf_log "identity mismatch check=serial"
                 _ri_bad=1
             fi
         fi
