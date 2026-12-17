@@ -481,16 +481,36 @@ Markers record progress only.
 - The eMMC identity matches the manifest: that size, `emmc_name` only when
   the key is present, and the ext_csd hash (`ext_csd_sha256` when present,
   otherwise the `ext_csd.bin` line). The backup `ext_csd.bin` hashes to it.
-  Until a user-area step has started, the live ext_csd hashes to it as
-  well. A passing live compare in that boot writes
+  Until a user-area step has started, a byte-for-byte live ext_csd match
+  is the fresh-stock path. A passing compare in that boot writes
   `p1/firstboot/install.identity` before step 3 starts: the live ext_csd
   hash, plus sysfs `device/cid` and `device/serial` of the eMMC node.
+  A live hash that does not match is a reinstall of the same card only
+  when all of the following hold. `install.identity` is a regular file,
+  not a symlink, and its `ext_csd_sha256` equals this backup's hash. Its
+  cid and serial match the live device. That compare ignores case. The
+  serial is the kernel sysfs form, an optional `0x` prefix and hex digits.
+  Both ext_csd texts are exactly 512 bytes of hex. SEC_COUNT (bytes
+  212-215) matches and is not zero. Every byte not on the allowlist
+  matches. The reinstall path does not set the live-ok flag and does not
+  rewrite `install.identity`, so the recorded hash stays the backup hash.
+  Bytes that may differ: 15 CMDQ_MODE_EN, 26 FFU_STATUS, 31 BARRIER_CTRL,
+  33 CACHE_CTRL, 34 POWER_OFF_NOTIFICATION, 35 PACKED_FAILURE_INDEX,
+  36 PACKED_COMMAND_STATUS, 54-55 EXCEPTION_EVENTS_STATUS,
+  56-57 EXCEPTION_EVENTS_CTRL, 58 DYNCAP_NEEDED, 59 CLASS_6_CTRL,
+  161 HPI_MGMT, 174 BOOT_WP_STATUS, 175 ERASE_GROUP_DEF,
+  179 PARTITION_CONFIG, 183 BUS_WIDTH, 185 HS_TIMING, 187 POWER_CLASS,
+  191 CMD_SET, 242-245 CORRECTLY_PRG_SECTORS_NUM, 246 BKOPS_STATUS,
+  267 PRE_EOL_INFO, 268-269 DEVICE_LIFE_TIME_EST_TYP_A and TYP_B,
+  270-301 VENDOR_PROPRIETARY_HEALTH_REPORT, 505 EXT_SECURITY_ERR.
+  Cid, serial, SEC_COUNT, and every other byte must match, including
+  reserved bytes, vendor-specific bytes 64-127, and firmware version.
+  Missing, short, or unparseable identity data refuses.
   After a user-area step has started, the live ext_csd is not compared
   again. The marker must exist, its ext_csd hash must equal the backup's
   expected hash, and its cid and serial must equal the live device.
-  The serial is the kernel sysfs form, an optional `0x` prefix and hex
-  digits, and that compare ignores case. Otherwise the result is E-20.07.
-  A step marker alone is not enough.
+  The serial compare ignores case. Otherwise the result is E-20.07.
+  A step marker alone is not enough. `install.identity` alone is not enough.
 - The eMMC is still the stock layout or our own partial-install layout.
 - Before any hardware boot0 write, this unit has the read-only proof in
   section 2: its BROM boots an SD card that contains our SPL before the

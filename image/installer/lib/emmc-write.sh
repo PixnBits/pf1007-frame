@@ -1229,6 +1229,322 @@ pf_emmc_identity_commit() {
     rm -f "$_ic_exp"
 }
 
+# Bytes a running card may change. Everything else, including reserved and
+# vendor bytes, is part of the identity compare.
+# 15 CMDQ_MODE_EN, 26 FFU_STATUS, 31 BARRIER_CTRL, 33 CACHE_CTRL,
+# 34 POWER_OFF_NOTIFICATION, 35 PACKED_FAILURE_INDEX,
+# 36 PACKED_COMMAND_STATUS, 54-55 EXCEPTION_EVENTS_STATUS,
+# 56-57 EXCEPTION_EVENTS_CTRL, 58 DYNCAP_NEEDED, 59 CLASS_6_CTRL,
+# 161 HPI_MGMT, 174 BOOT_WP_STATUS, 175 ERASE_GROUP_DEF,
+# 179 PARTITION_CONFIG, 183 BUS_WIDTH, 185 HS_TIMING, 187 POWER_CLASS,
+# 191 CMD_SET, 242-245 CORRECTLY_PRG_SECTORS_NUM, 246 BKOPS_STATUS,
+# 267 PRE_EOL_INFO, 268-269 DEVICE_LIFE_TIME_EST, 270-301 health report,
+# 505 EXT_SECURITY_ERR.
+pf_emmc_ext_csd_diff() {
+    _xd_bak=$1
+    _xd_live=$2
+    if [ -L "$_xd_bak" ] || [ ! -f "$_xd_bak" ] \
+        || [ -L "$_xd_live" ] || [ ! -f "$_xd_live" ]; then
+        pf_log "identity mismatch field=ext_csd reason=unparseable"
+        return 1
+    fi
+    _xd_rc=0
+    _xd_out=$(awk -v bak="$_xd_bak" -v live="$_xd_live" -f - <<'EOF'
+function add_named(start, len, name,    b) {
+    if (name in nstart) {
+        prog = 1
+        exit
+    }
+    nstart[name] = start
+    nlen[name] = len
+    if (norder == "")
+        norder = name
+    else
+        norder = norder " " name
+    for (b = start; b < start + len; b++) {
+        if (b < 0 || b > 511 || (b in allow) || (b in covered)) {
+            prog = 1
+            exit
+        }
+        covered[b] = 1
+    }
+}
+
+function slurp(path, which,    line, n, rc, s, i, c, hex) {
+    n = 0
+    s = ""
+    while (1) {
+        rc = (getline line < path)
+        if (rc < 0) {
+            close(path)
+            return "unparseable"
+        }
+        if (rc == 0)
+            break
+        n++
+        if (n > 1) {
+            close(path)
+            return "unparseable"
+        }
+        s = line
+    }
+    close(path)
+    if (n == 0)
+        return "short"
+    if (length(s) > 0 && substr(s, length(s), 1) == "\r")
+        s = substr(s, 1, length(s) - 1)
+    if (length(s) < 1024)
+        return "short"
+    if (length(s) > 1024)
+        return "long"
+    s = tolower(s)
+    hex = "0123456789abcdef"
+    for (i = 1; i <= 1024; i++) {
+        c = substr(s, i, 1)
+        if (index(hex, c) == 0)
+            return "unparseable"
+    }
+    if (which == "b")
+        bak_s = s
+    else
+        live_s = s
+    return ""
+}
+
+BEGIN {
+    bad = 0
+    prog = 0
+    norder = ""
+    na = split("15 31 33 34 56 57 59 161 175 179 183 185 187 191 26 35 36 54 55 58 174 242 243 244 245 246 267 268 269 505", alist, " ")
+    for (i = 1; i <= na; i++)
+        allow[alist[i] + 0] = 1
+    for (i = 270; i <= 301; i++)
+        allow[i] = 1
+    add_named(192, 1, "EXT_CSD_REV")
+    add_named(194, 1, "CSD_STRUCTURE")
+    add_named(196, 1, "CARD_TYPE")
+    add_named(197, 1, "DRIVER_STRENGTH")
+    add_named(226, 1, "BOOT_SIZE_MULT")
+    add_named(168, 1, "RPMB_SIZE_MULT")
+    add_named(254, 8, "FIRMWARE_VERSION")
+    add_named(262, 2, "DEVICE_VERSION")
+    add_named(249, 4, "CACHE_SIZE")
+    add_named(224, 1, "HC_ERASE_GRP_SIZE")
+    add_named(221, 1, "HC_WP_GRP_SIZE")
+    add_named(223, 1, "ERASE_TIMEOUT_MULT")
+    add_named(160, 1, "PARTITIONING_SUPPORT")
+    add_named(157, 3, "MAX_ENH_SIZE_MULT")
+    add_named(136, 4, "ENH_START_ADDR")
+    add_named(140, 3, "ENH_SIZE_MULT")
+    add_named(143, 12, "GP_SIZE_MULT")
+    add_named(155, 1, "PARTITION_SETTING_COMPLETED")
+    add_named(156, 1, "PARTITIONS_ATTRIBUTE")
+    add_named(169, 1, "FW_CONFIG")
+    add_named(162, 1, "RST_N_FUNCTION")
+    add_named(163, 1, "BKOPS_EN")
+    add_named(167, 1, "WR_REL_SET")
+    add_named(166, 1, "WR_REL_PARAM")
+    add_named(177, 1, "BOOT_BUS_CONDITIONS")
+    add_named(173, 1, "BOOT_WP")
+    add_named(171, 1, "USER_WP")
+    add_named(134, 1, "SEC_BAD_BLK_MGMNT")
+    add_named(63, 1, "NATIVE_SECTOR_SIZE")
+    add_named(61, 1, "DATA_SECTOR_SIZE")
+    add_named(62, 1, "USE_NATIVE_SECTOR")
+    add_named(181, 1, "ERASED_MEM_CONT")
+    add_named(184, 1, "STROBE_SUPPORT")
+    add_named(217, 1, "S_A_TIMEOUT")
+    add_named(222, 1, "REL_WR_SEC_C")
+    add_named(232, 1, "TRIM_MULT")
+    add_named(229, 1, "SEC_TRIM_MULT")
+    add_named(230, 1, "SEC_ERASE_MULT")
+    add_named(231, 1, "SEC_FEATURE_SUPPORT")
+    add_named(225, 1, "ACC_SIZE")
+    add_named(228, 1, "BOOT_INFO")
+    add_named(307, 1, "CMDQ_DEPTH")
+    add_named(308, 1, "CMDQ_SUPPORT")
+    add_named(493, 1, "SUPPORTED_MODES")
+    add_named(502, 1, "BKOPS_SUPPORT")
+    add_named(503, 1, "HPI_FEATURES")
+    add_named(504, 1, "S_CMD_SET")
+    add_named(212, 4, "SEC_COUNT")
+    if (prog)
+        exit
+    rb = slurp(bak, "b")
+    rl = slurp(live, "l")
+    if (rb != "") {
+        print "identity mismatch field=ext_csd reason=" rb
+        bad = 1
+    }
+    if (rl != "") {
+        print "identity mismatch field=ext_csd reason=" rl
+        bad = 1
+    }
+    if (bad)
+        exit
+    nn = split(norder, names, " ")
+    for (i = 1; i <= nn; i++) {
+        name = names[i]
+        start = nstart[name]
+        len = nlen[name]
+        hb = substr(bak_s, start * 2 + 1, len * 2)
+        hl = substr(live_s, start * 2 + 1, len * 2)
+        if (name == "SEC_COUNT") {
+            if (hb != hl || hb == "00000000" || hl == "00000000") {
+                line = "identity mismatch field=SEC_COUNT expected=" hb " live=" hl
+                if (hb == "00000000" || hl == "00000000")
+                    line = line " reason=zero"
+                print line
+                bad = 1
+            }
+        } else if (hb != hl) {
+            print "identity mismatch field=" name " expected=" hb " live=" hl
+            bad = 1
+        }
+    }
+    for (i = 0; i < 512; i++) {
+        if ((i in allow) || (i in covered))
+            continue
+        hb = substr(bak_s, i * 2 + 1, 2)
+        hl = substr(live_s, i * 2 + 1, 2)
+        if (hb != hl) {
+            print "identity mismatch field=EXT_CSD[" i "] expected=" hb " live=" hl
+            bad = 1
+        }
+    }
+}
+
+END {
+    if (prog)
+        exit 2
+    if (bad)
+        exit 1
+    exit 0
+}
+EOF
+) || _xd_rc=$?
+    if [ -n "$_xd_out" ]; then
+        printf '%s\n' "$_xd_out" | while IFS= read -r _xd_line; do
+            [ -n "$_xd_line" ] || continue
+            pf_log "$_xd_line"
+        done
+    fi
+    if [ "$_xd_rc" -ne 0 ]; then
+        if [ -z "$_xd_out" ]; then
+            pf_log "identity mismatch field=ext_csd reason=unparseable"
+        fi
+        return 1
+    fi
+    return 0
+}
+
+# Hash mismatch before any user-area step. The marker must be tied to this
+# backup, and the stable bytes must still be that card. Do not record the
+# live hash: a later resume compares the marker to the backup hash.
+pf_emmc_reinstall_identity_ok() {
+    _ri_want=$1
+    _ri_bad=0
+    _ri_cid_ok=0
+    _ri_ser_ok=0
+    _ri_dev_ok=0
+    _ri_path=$(pf_marker_dir)/install.identity
+    if [ ! -f "$_ri_path" ] || [ -L "$_ri_path" ]; then
+        pf_log "identity mismatch field=install.identity reason=missing"
+        _ri_bad=1
+    else
+        _ri_ext=$(awk -F= '$1=="ext_csd_sha256" { print $2; exit }' "$_ri_path") || _ri_bad=1
+        _ri_cid=$(awk -F= '$1=="cid" { print $2; exit }' "$_ri_path") || _ri_bad=1
+        _ri_ser=$(awk -F= '$1=="serial" { print $2; exit }' "$_ri_path") || _ri_bad=1
+        if [ -z "${_ri_ext:-}" ]; then
+            pf_log "identity mismatch field=ext_csd_sha256 reason=missing"
+            _ri_bad=1
+        else
+            case "$_ri_ext" in
+                *[!0-9A-Fa-f]*)
+                    pf_log "identity mismatch field=ext_csd_sha256 reason=unparseable"
+                    _ri_bad=1
+                    ;;
+                *)
+                    if [ "${#_ri_ext}" -ne 64 ]; then
+                        pf_log "identity mismatch field=ext_csd_sha256 reason=unparseable"
+                        _ri_bad=1
+                    elif [ "$_ri_ext" != "$_ri_want" ]; then
+                        pf_log "identity mismatch field=ext_csd_sha256 expected=${_ri_want} live=${_ri_ext}"
+                        _ri_bad=1
+                    fi
+                    ;;
+            esac
+        fi
+        if [ -z "${_ri_cid:-}" ]; then
+            pf_log "identity mismatch field=cid reason=missing"
+            _ri_bad=1
+        else
+            case "$_ri_cid" in
+                *[!0-9A-Fa-f]*)
+                    pf_log "identity mismatch field=cid reason=unparseable"
+                    _ri_bad=1
+                    ;;
+                *)
+                    if [ "${#_ri_cid}" -gt 64 ]; then
+                        pf_log "identity mismatch field=cid reason=unparseable"
+                        _ri_bad=1
+                    else
+                        _ri_cid_ok=1
+                    fi
+                    ;;
+            esac
+        fi
+        if [ -z "${_ri_ser:-}" ]; then
+            pf_log "identity mismatch field=serial reason=missing"
+            _ri_bad=1
+        else
+            _ri_body=$_ri_ser
+            case "$_ri_ser" in
+                0[xX]*) _ri_body=${_ri_ser#0[xX]} ;;
+            esac
+            case "$_ri_body" in
+                ''|*[!0-9A-Fa-f]*)
+                    pf_log "identity mismatch field=serial reason=unparseable"
+                    _ri_bad=1
+                    ;;
+                *)
+                    if [ "${#_ri_ser}" -gt 20 ]; then
+                        pf_log "identity mismatch field=serial reason=unparseable"
+                        _ri_bad=1
+                    else
+                        _ri_ser_ok=1
+                    fi
+                    ;;
+            esac
+        fi
+        if pf_emmc_device_id; then
+            _ri_dev_ok=1
+        else
+            pf_log "identity mismatch field=cid reason=unparseable"
+            _ri_bad=1
+        fi
+        if [ "$_ri_cid_ok" -eq 1 ] && [ "$_ri_dev_ok" -eq 1 ]; then
+            _ri_cid_l=$(printf '%s' "$_ri_cid" | tr 'A-F' 'a-f') || _ri_bad=1
+            _ri_dev_l=$(printf '%s' "$PF_EMMC_DEV_CID" | tr 'A-F' 'a-f') || _ri_bad=1
+            if [ "$_ri_cid_l" != "$_ri_dev_l" ]; then
+                pf_log "identity mismatch cid=${_ri_cid} live_cid=${PF_EMMC_DEV_CID}"
+                _ri_bad=1
+            fi
+        fi
+        if [ "$_ri_ser_ok" -eq 1 ] && [ "$_ri_dev_ok" -eq 1 ]; then
+            _ri_ser_l=$(printf '%s' "$_ri_ser" | tr 'ABCDEFX' 'abcdefx') || _ri_bad=1
+            if [ "$_ri_ser_l" != "$PF_EMMC_DEV_SERIAL" ]; then
+                pf_log "identity mismatch serial=${_ri_ser} live_serial=${PF_EMMC_DEV_SERIAL}"
+                _ri_bad=1
+            fi
+        fi
+    fi
+    if ! pf_emmc_ext_csd_diff "${PF_P3:?}/ext_csd.bin" "${PF_WORK:?}/ext_csd.live"; then
+        _ri_bad=1
+    fi
+    [ "$_ri_bad" -eq 0 ]
+}
+
 pf_emmc_identity_ok() {
     # A touched resume must not keep a live-ok flag from an earlier call.
     PF_EMMC_LIVE_OK=
@@ -1265,9 +1581,9 @@ pf_emmc_identity_ok() {
     fi
     _file_ext=$(sha256sum "$PF_P3/ext_csd.bin" | awk '{ print $1 }') || return 1
     [ "$_file_ext" = "$_want_ext" ] || return 1
-    # A zero or a boot-area write can change status and PARTITION_CONFIG.
-    # Before any user-area step, the live text must still match the backup.
-    # After that, install.identity from the passing compare is the check.
+    # Before any user-area step, a byte-for-byte live match is the fresh
+    # path. A mismatch is the same card only when the reinstall check
+    # passes. After a user-area step, install.identity is the check.
     # mutation-anchor: emmc-extcsd-after-write
     if ! pf_emmc_user_area_touched; then
     # mutation-anchor: emmc-extcsd-after-write-end
@@ -1275,9 +1591,12 @@ pf_emmc_identity_ok() {
             return 1
         fi
         _live_ext=$(sha256sum "$PF_WORK/ext_csd.live" | awk '{ print $1 }') || return 1
-        [ "$_live_ext" = "$_want_ext" ] || return 1
-        PF_EMMC_LIVE_OK=1
-        PF_EMMC_LIVE_EXT=$_live_ext
+        if [ "$_live_ext" = "$_want_ext" ]; then
+            PF_EMMC_LIVE_OK=1
+            PF_EMMC_LIVE_EXT=$_live_ext
+        elif ! pf_emmc_reinstall_identity_ok "$_want_ext"; then
+            return 1
+        fi
     else
         # mutation-anchor: emmc-identity-marker
         if ! pf_emmc_identity_marker_ok "$_want_ext"; then

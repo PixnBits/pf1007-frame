@@ -351,6 +351,7 @@ test-body:
 	./tests/emmc/test_install_resume.sh
 	./tests/emmc/test_install_errors.sh
 	./tests/emmc/test_install_real_manifest.sh
+	./tests/emmc/test_reinstall_identity.sh
 	./tests/emmc/test_install_stage_space.sh
 	./tests/emmc/test_standalone_medium.sh
 	./tests/emmc/test_firmware_load.sh
