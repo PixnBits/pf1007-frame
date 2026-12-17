@@ -498,13 +498,16 @@ Markers record progress only.
   33 CACHE_CTRL, 34 POWER_OFF_NOTIFICATION, 35 PACKED_FAILURE_INDEX,
   36 PACKED_COMMAND_STATUS, 54-55 EXCEPTION_EVENTS_STATUS,
   56-57 EXCEPTION_EVENTS_CTRL, 58 DYNCAP_NEEDED, 59 CLASS_6_CTRL,
+  110 and 111, vendor-specific bytes (JESD84-B51 VENDOR_SPECIFIC_FIELD
+  64-127) observed to change after install on this chip,
   161 HPI_MGMT, 174 BOOT_WP_STATUS, 175 ERASE_GROUP_DEF,
   179 PARTITION_CONFIG, 183 BUS_WIDTH, 185 HS_TIMING, 187 POWER_CLASS,
   191 CMD_SET, 242-245 CORRECTLY_PRG_SECTORS_NUM, 246 BKOPS_STATUS,
   267 PRE_EOL_INFO, 268-269 DEVICE_LIFE_TIME_EST_TYP_A and TYP_B,
   270-301 VENDOR_PROPRIETARY_HEALTH_REPORT, 505 EXT_SECURITY_ERR.
   Cid, serial, SEC_COUNT, and every other byte must match, including
-  reserved bytes, vendor-specific bytes 64-127, and firmware version.
+  reserved bytes, vendor-specific bytes 64-127 other than 110 and 111,
+  and firmware version.
   Missing, short, or unparseable identity data refuses.
   A refusal logs `identity mismatch check=` and one of `cid`, `serial`,
   `capacity`, `ext_csd`, or `identity-file`. Capacity and ext_csd refusals

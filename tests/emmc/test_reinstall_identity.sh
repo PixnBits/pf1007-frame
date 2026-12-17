@@ -305,6 +305,67 @@ else
     pass "vendor byte"
 fi
 
+# Installed identity. The live EXT_CSD differs from this backup only at
+# vendor-specific bytes 110 and 111.
+reset_case
+write_ext "$T/live-v110" 110=0a 111=0b
+plant_live "$T/live-v110"
+if cmp -s "$T/live-v110" "$T/p3/ext_csd.bin"; then
+    bad "vendor 110/111 fixture matches the backup byte for byte"
+fi
+write_identity "$BAK_HASH" "$LIVE_CID" "$LIVE_SER"
+cp "$T/p1/firstboot/install.identity" "$T/identity.before"
+run_id
+if [ "$_ri_rc" -ne 0 ]; then
+    bad "vendor 110/111 rc $_ri_rc"
+elif [ "${PF_EMMC_LIVE_OK:-}" = 1 ]; then
+    bad "vendor 110/111 set the live-ok flag"
+elif ! cmp -s "$T/identity.before" "$T/p1/firstboot/install.identity"; then
+    bad "vendor 110/111 rewrote install.identity"
+elif grep -q 'identity mismatch' "$PF_LOG"; then
+    bad "vendor 110/111 logged a mismatch"
+elif grep -q 'EXT_CSD\[110\]' "$PF_LOG" || grep -q 'EXT_CSD\[111\]' "$PF_LOG"; then
+    bad "vendor 110/111 named an allowed offset"
+else
+    pass "vendor bytes 110 and 111"
+fi
+
+# Byte 109 stays part of the identity.
+reset_case
+write_ext "$T/live-109" 109=0a
+plant_live "$T/live-109"
+write_identity "$BAK_HASH" "$LIVE_CID" "$LIVE_SER"
+run_id
+if [ "$_ri_rc" -eq 0 ]; then
+    bad "vendor byte 109 returned 0"
+elif ! grep -q 'identity mismatch check=ext_csd field=EXT_CSD\[109\] offsets=109$' "$PF_LOG"; then
+    bad "vendor byte 109 log"
+elif grep -q -E 'expected=|live=0a|live=00' "$PF_LOG"; then
+    bad "vendor byte 109 logged a value"
+elif ! values_absent "vendor byte 109"; then
+    :
+else
+    pass "vendor byte 109"
+fi
+
+# Byte 112 stays part of the identity.
+reset_case
+write_ext "$T/live-112" 112=0c
+plant_live "$T/live-112"
+write_identity "$BAK_HASH" "$LIVE_CID" "$LIVE_SER"
+run_id
+if [ "$_ri_rc" -eq 0 ]; then
+    bad "vendor byte 112 returned 0"
+elif ! grep -q 'identity mismatch check=ext_csd field=EXT_CSD\[112\] offsets=112$' "$PF_LOG"; then
+    bad "vendor byte 112 log"
+elif grep -q -E 'expected=|live=0c|live=00' "$PF_LOG"; then
+    bad "vendor byte 112 logged a value"
+elif ! values_absent "vendor byte 112"; then
+    :
+else
+    pass "vendor byte 112"
+fi
+
 # A wrong backup hash in the identity file does not tie it to this backup.
 reset_case
 plant_live "$T/live-ok"
