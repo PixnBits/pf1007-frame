@@ -536,6 +536,59 @@ else
     fi
 fi
 
+# Desktop mawk treats a used-up "-f -" stdin as EOF. BusyBox awk closes
+# that fd and returns "Bad file descriptor" when BEGIN does not exit.
+# These two cases run the real compare under the target awk.
+if ! command -v busybox >/dev/null 2>&1; then
+    bad "busybox awk missing"
+else
+    _bb_dir=$T/bb-awk-bin
+    mkdir -p "$_bb_dir"
+    ln -s "$(command -v busybox)" "$_bb_dir/awk"
+    if ! "$_bb_dir/awk" 'BEGIN { exit 0 }' >/dev/null 2>&1; then
+        bad "busybox awk missing"
+    else
+        _bb_saved=$PATH
+        PATH="$_bb_dir:$PATH"
+        export PATH
+        _bb_got=$(command -v awk)
+        if [ "$_bb_got" != "$_bb_dir/awk" ]; then
+            bad "busybox awk was not selected"
+        else
+            reset_case
+            set +e
+            pf_emmc_ext_csd_diff "$T/base-ext" "$T/base-ext"
+            _bb_rc=$?
+            set -e
+            if [ "$_bb_rc" -ne 0 ]; then
+                bad "busybox awk identical ext_csd rc $_bb_rc"
+            elif grep -q 'identity mismatch' "$PF_LOG"; then
+                bad "busybox awk identical ext_csd logged a mismatch"
+            else
+                pass "busybox awk identical ext_csd"
+            fi
+
+            reset_case
+            write_ext "$T/live-bb-rev" 192=07
+            set +e
+            pf_emmc_ext_csd_diff "$T/base-ext" "$T/live-bb-rev"
+            _bb_rc=$?
+            set -e
+            if [ "$_bb_rc" -eq 0 ]; then
+                bad "busybox awk EXT_CSD_REV returned 0"
+            elif ! grep -q 'identity mismatch check=ext_csd field=EXT_CSD_REV offsets=192$' "$PF_LOG"; then
+                bad "busybox awk EXT_CSD_REV log"
+            elif grep -q 'reason=unparseable' "$PF_LOG"; then
+                bad "busybox awk EXT_CSD_REV logged unparseable"
+            else
+                pass "busybox awk EXT_CSD_REV"
+            fi
+        fi
+        PATH="$_bb_saved"
+        export PATH
+    fi
+fi
+
 if [ "$NFAIL" -ne 0 ]; then
     printf '%s\n' "test_reinstall_identity: $NFAIL failed" >&2
     exit 1

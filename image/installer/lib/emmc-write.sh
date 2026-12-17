@@ -1251,7 +1251,9 @@ pf_emmc_ext_csd_diff() {
         return 1
     fi
     _xd_rc=0
-    _xd_out=$(awk -v bak="$_xd_bak" -v live="$_xd_live" -f - <<'EOF'
+    # "-f -" consumes stdin. BusyBox awk then reads that closed descriptor
+    # unless BEGIN exits and an input file is given. END still sets the status.
+    _xd_out=$(awk -v bak="$_xd_bak" -v live="$_xd_live" -f - /dev/null <<'EOF'
 function add_named(start, len, name,    b) {
     if (name in nstart) {
         prog = 1
@@ -1432,6 +1434,7 @@ BEGIN {
             bad = 1
         }
     }
+    exit
 }
 
 END {
