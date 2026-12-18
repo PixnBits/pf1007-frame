@@ -2259,6 +2259,44 @@ static int get_mem(pf_https *h, const char *path, char *mem, size_t cap, size_t 
     return pf_https_request(h, &req, resp);
 }
 
+/* Long unused headers must not fail a redirect the client can follow.
+   A 930-byte Location fits the old line buffer; the 4300-byte CSP line
+   does not. 1500 bytes does not fit the old Location buffer. */
+static void test_long_headers(pf_mock *m, const char *resolv) {
+    pf_https *h;
+    pf_http_resp resp;
+    char body[64];
+    size_t mark;
+    int leaked;
+    pf_mock_set_release(m, NULL);
+    h = open_rel(m, resolv, 1, 3000, 15000);
+    CHECK(h != NULL);
+    if (!h) return;
+    pthread_mutex_lock(&g_log_mu);
+    mark = g_log_n;
+    pthread_mutex_unlock(&g_log_mu);
+    memset(body, 0, sizeof body);
+    CHECK(get_mem(h, "/hdr-csp", body, sizeof body, 0, &resp) == PF_HTTP_OK);
+    CHECK(resp.status == 200 && resp.body_len == 6 && memcmp(body, "landed", 6) == 0);
+    memset(body, 0, sizeof body);
+    CHECK(get_mem(h, "/hdr-loc-1500", body, sizeof body, 0, &resp) == PF_HTTP_OK);
+    CHECK(resp.status == 200 && resp.body_len == 6 && memcmp(body, "landed", 6) == 0);
+    pthread_mutex_lock(&g_log_mu);
+    leaked = strstr(g_log + mark, "sig=") != NULL || strstr(g_log + mark, "qqqq") != NULL;
+    pthread_mutex_unlock(&g_log_mu);
+    CHECK(!leaked);
+    CHECK(get_mem(h, "/hdr-loc-over", body, sizeof body, 0, &resp) == PF_HTTP_PROTO);
+    CHECK(get_mem(h, "/hdr-status-over", body, sizeof body, 0, &resp) == PF_HTTP_PROTO);
+    memset(body, 0, sizeof body);
+    CHECK(get_mem(h, "/hdr-block-fit", body, sizeof body, 0, &resp) == PF_HTTP_OK);
+    CHECK(resp.status == 200 && resp.body_len == 2 && memcmp(body, "OK", 2) == 0);
+    CHECK(get_mem(h, "/hdr-block-over", body, sizeof body, 0, &resp) == PF_HTTP_PROTO);
+    CHECK(get_mem(h, "/hdr-line-over", body, sizeof body, 0, &resp) == PF_HTTP_PROTO);
+    CHECK(get_mem(h, "/hdr-cl-over", body, sizeof body, 0, &resp) == PF_HTTP_PROTO);
+    CHECK(get_mem(h, "/hdr-nocrlf", body, sizeof body, 0, &resp) != PF_HTTP_OK);
+    pf_https_close(h);
+}
+
 static void test_update_fetch(pf_mock *m, const char *resolv) {
     pf_mock_release rel;
     pf_mock_stats st;
@@ -2268,6 +2306,7 @@ static void test_update_fetch(pf_mock *m, const char *resolv) {
     char bad[4][384];
     int port = pf_mock_https_port(m);
     int i;
+    test_long_headers(m, resolv);
     rel_reset(&rel);
     rel.n_routes = 1;
     snprintf(rel.route[0].path, sizeof rel.route[0].path, "%s", "/rel/no");

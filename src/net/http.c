@@ -22,7 +22,26 @@
 
 #include "mbedtls/platform_util.h"
 
-enum { HDR_CAP = 8192, JSON_CAP = 1024 * 1024, FILE_CAP = 16 * 1024 * 1024, INTERIM_CAP = 8 };
+enum {
+    /* Outgoing request only. The response cap below is a counter, not this array. */
+    REQ_CAP = 8192,
+    /* Response header block, status line included. Measured 2026-12-17:
+       GitHub's 302 for the v1.0.0 asset is 5737 bytes, and one CSP line is
+       4203. 8192 only works once that line is discarded (about 2455 bytes
+       left), and /latest also carries Set-Cookie lines (415, 134, 123).
+       32 KiB is the hard stop: every discarded byte counts, and the reader
+       takes no byte past it. */
+    HDR_CAP = 32 * 1024,
+    /* Location value, the path copied from it, and a header line the client
+       parses. That 302's Location line is 929 bytes (value 919, query 794).
+       1024 is within about a hundred bytes. 4096 still fails closed. */
+    LOC_CAP = 4096,
+    /* Status line, reason phrase included. Longer than this is a protocol error. */
+    STATUS_CAP = 1024,
+    JSON_CAP = 1024 * 1024,
+    FILE_CAP = 16 * 1024 * 1024,
+    INTERIM_CAP = 8
+};
 
 struct pf_https {
     pf_https_cfg cfg;
@@ -326,6 +345,49 @@ static int header_is(const char *line, const char *name, const char **val) {
     return 1;
 }
 
+/* Names exchange_once2 parses. Anything else may be discarded on overflow. */
+static int header_used(const char *line) {
+    const char *val = NULL;
+    return header_is(line, "Set-Cookie", &val) || header_is(line, "Content-Type", &val) ||
+           header_is(line, "Content-Length", &val) || header_is(line, "Transfer-Encoding", &val) ||
+           header_is(line, "Connection", &val) || header_is(line, "Date", &val) ||
+           header_is(line, "Location", &val);
+}
+
+/* One status or header line. n includes the NUL. *got counts every byte
+   read, including CR and LF, and this reads no byte that would make *got
+   pass cap. discard is 0 for the status line: overflow is PF_HTTP_PROTO
+   and the next byte stays unread. A header the client parses fails the
+   same way. An unused header is drained through LF, and those bytes still
+   count. A NUL is a protocol error. EOF is the read_some code, not OK. */
+static int read_hdr_line(pf_https *c, char *buf, size_t n, int discard, size_t *got, size_t cap) {
+    size_t i = 0;
+    int drain = 0;
+    if (!buf || n < 2 || !got) return PF_HTTP_PROTO;
+    buf[0] = 0;
+    for (;;) {
+        char ch;
+        size_t g = 0;
+        int r;
+        if (*got >= cap) return PF_HTTP_PROTO;
+        if (!drain && i + 1 >= n) {
+            buf[i] = 0;
+            if (!discard || header_used(buf)) return PF_HTTP_PROTO;
+            drain = 1;
+        }
+        r = read_some(c, &ch, 1, &g);
+        if (r != PF_HTTP_OK) return r;
+        (*got)++;
+        if (ch == '\0') return PF_HTTP_PROTO;
+        if (ch == '\n') {
+            if (!drain && i > 0 && buf[i - 1] == '\r') i--;
+            buf[i] = 0;
+            return PF_HTTP_OK;
+        }
+        if (!drain) buf[i++] = ch;
+    }
+}
+
 static int sink_bytes(pf_https *c, const pf_http_req *req, pf_http_resp *resp, size_t n, size_t cap) {
     while (n) {
         unsigned char buf[4096];
@@ -607,8 +669,8 @@ int pf_http_redirect_path(const char *loc, const char *host, int port, char *pat
 
 static int exchange_once2(pf_https *c, const pf_http_req *req, pf_http_resp *resp,
                           int *close_after, char *location, size_t location_n) {
-    char hdr[HDR_CAP];
-    char line[1024];
+    char hdr[REQ_CAP];
+    char line[LOC_CAP];
     int n, r, status = 0, interim, rc;
     int have_len = 0, chunked = 0, bad_loc = 0, n_loc = 0, n_date = 0;
     size_t content_len = 0;
@@ -672,7 +734,9 @@ static int exchange_once2(pf_https *c, const pf_http_req *req, pf_http_resp *res
         }
     }
     /* Header block is capped at HDR_CAP bytes, status line included.
-       1xx is interim: it is not the response, and it carries no body. */
+       read_hdr_line counts every byte, including a discarded tail.
+       1xx is interim: it is not the response, and it carries no body.
+       The cap resets for each interim block. */
     for (interim = 0; interim < INTERIM_CAP; interim++) {
         size_t got_hdr = 0;
         have_len = 0;
@@ -683,14 +747,9 @@ static int exchange_once2(pf_https *c, const pf_http_req *req, pf_http_resp *res
         n_date = 0;
         status = 0;
         resp->date_unix = 0;
-        r = read_line(c, line, sizeof line);
+        r = read_hdr_line(c, line, STATUS_CAP, 0, &got_hdr, HDR_CAP);
         if (r != PF_HTTP_OK) {
             rc = r;
-            goto out;
-        }
-        got_hdr += strlen(line) + 2;
-        if (got_hdr > HDR_CAP) {
-            rc = PF_HTTP_PROTO;
             goto out;
         }
         if (strncmp(line, "HTTP/1.", 7) != 0) {
@@ -712,14 +771,9 @@ static int exchange_once2(pf_https *c, const pf_http_req *req, pf_http_resp *res
         resp->status = status;
         for (;;) {
             const char *val = NULL;
-            r = read_line(c, line, sizeof line);
+            r = read_hdr_line(c, line, sizeof line, 1, &got_hdr, HDR_CAP);
             if (r != PF_HTTP_OK) {
                 rc = r;
-                goto out;
-            }
-            got_hdr += strlen(line) + 2;
-            if (got_hdr > HDR_CAP) {
-                rc = PF_HTTP_PROTO;
                 goto out;
             }
             if (line[0] == 0) break;
@@ -915,8 +969,8 @@ static int fail_request(pf_https *c, int moved, int rc) {
 }
 
 int pf_https_request(pf_https *c, const pf_http_req *req, pf_http_resp *resp) {
-    char path[1024];
-    char location[1024];
+    char path[LOC_CAP];
+    char location[LOC_CAP];
     char left_host[2][256];
     int hop, port, moved = 0, nleft = 0, get_moves = 0;
     int follow_cap = 4, hop_lim = 4;

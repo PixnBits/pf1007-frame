@@ -8,6 +8,7 @@
 #include "state.h"
 #include "src/net/clock.h"
 #include "src/net/http.h"
+#include "src/net/log.h"
 #include "src/net/netjob.h"
 #include "src/net/netup.h"
 
@@ -284,6 +285,29 @@ static int map_http(int st, int status, int payload) {
     return PF_UPF_HTTP;
 }
 
+static const char *http_kind(int st) {
+    switch (st) {
+    case PF_HTTP_OK: return "OK";
+    case PF_HTTP_CLOCK: return "CLOCK";
+    case PF_HTTP_NO_RESOLVER: return "NO_RESOLVER";
+    case PF_HTTP_DNS: return "DNS";
+    case PF_HTTP_TLS: return "TLS";
+    case PF_HTTP_TIMEOUT: return "TIMEOUT";
+    case PF_HTTP_PROTO: return "PROTO";
+    case PF_HTTP_REDIRECT: return "REDIRECT";
+    case PF_HTTP_CANCEL: return "CANCEL";
+    case PF_HTTP_IO: return "IO";
+    case PF_HTTP_TOO_LARGE: return "TOO_LARGE";
+    default: return "OTHER";
+    }
+}
+
+/* One line, no URL. Query strings on a CDN Location must not be logged. */
+static void log_fetch_fail(int code, int st, int status) {
+    if (code == PF_UPF_OK) return;
+    pf_logf("update fetch %s http=%s status=%d", pf_upd_fetch_str(code), http_kind(st), status);
+}
+
 static int https_get(const pf_upd_fetch_cfg *cfg, const char *host, const char *const *hosts,
                      const char *path, int payload, FILE *out_file, char *out_mem, size_t out_cap,
                      size_t max_body, pf_http_resp *resp) {
@@ -315,8 +339,14 @@ static int https_get(const pf_upd_fetch_cfg *cfg, const char *host, const char *
     hc.get_hosts = hosts;
     hc.max_get_redirects = 4;
     st = pf_https_open(&c, &hc);
-    if (st == PF_HTTP_CLOCK) return PF_UPF_CLOCK;
-    if (st != PF_HTTP_OK) return PF_UPF_HTTP;
+    if (st == PF_HTTP_CLOCK) {
+        log_fetch_fail(PF_UPF_CLOCK, st, 0);
+        return PF_UPF_CLOCK;
+    }
+    if (st != PF_HTTP_OK) {
+        log_fetch_fail(PF_UPF_HTTP, st, 0);
+        return PF_UPF_HTTP;
+    }
     memset(&req, 0, sizeof req);
     memset(resp, 0, sizeof *resp);
     req.method = "GET";
@@ -328,6 +358,7 @@ static int https_get(const pf_upd_fetch_cfg *cfg, const char *host, const char *
     st = pf_https_request(c, &req, resp);
     code = map_http(st, resp->status, payload);
     pf_https_close(c);
+    log_fetch_fail(code, st, resp->status);
     return code;
 }
 

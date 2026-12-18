@@ -556,7 +556,7 @@ static void *svc_main(void *arg) {
         if (out.action == PF_UPD_CHECK || out.action == PF_UPD_DOWNLOAD) {
             pf_upd_fetch_cfg fc;
             pf_upd_fetch_result fr;
-            __atomic_store_n(&g_check_now, 0, __ATOMIC_RELEASE);
+            int manual = __atomic_exchange_n(&g_check_now, 0, __ATOMIC_ACQ_REL);
             memset(&fc, 0, sizeof fc);
             fc.update_dir = g_update;
             fc.floor_dir = g_floor;
@@ -579,6 +579,10 @@ static void *svc_main(void *arg) {
             if (fr.version[0] && strlen(fr.version) < sizeof g_version)
                 memcpy(g_version, fr.version, strlen(fr.version) + 1);
             if (fr.code == PF_UPF_CLOCK || fr.code == PF_UPF_BUSY) {
+                /* Photo sync can take the net job after the scheduler already
+                   chose this check. Putting a manual check back retries it. */
+                if (fr.code == PF_UPF_BUSY && manual)
+                    __atomic_store_n(&g_check_now, 1, __ATOMIC_RELEASE);
                 sleep_ms(1000);
                 continue;
             }

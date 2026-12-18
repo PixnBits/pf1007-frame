@@ -2,6 +2,7 @@
 #include "config.h"
 #include "src/net/ca.h"
 #include "src/net/clock.h"
+#include "src/net/log.h"
 #include "src/update/fetch.h"
 #include "src/update/pubkey.h"
 #include "src/update/service.h"
@@ -30,6 +31,21 @@
 
 static int *g_n;
 static int *g_fail;
+
+static char g_fetch_log[4096];
+static size_t g_fetch_log_n;
+
+static void on_fetch_log(const char *line, void *ud) {
+    size_t n;
+    (void)ud;
+    if (!line) return;
+    n = strlen(line);
+    if (g_fetch_log_n + n + 2 >= sizeof g_fetch_log) return;
+    memcpy(g_fetch_log + g_fetch_log_n, line, n);
+    g_fetch_log_n += n;
+    g_fetch_log[g_fetch_log_n++] = '\n';
+    g_fetch_log[g_fetch_log_n] = 0;
+}
 
 #define CHECK(cond) do { \
     (*g_n)++; \
@@ -925,16 +941,28 @@ void test_update_svc(int *n, int *fail) {
         pf_mock_stats st;
         pf_mock_release routes;
         int port = pf_mock_https_port(mock);
+        int rc;
         one_case_dir(root, "evil", dir, sizeof dir);
         snprintf(buildp, sizeof buildp, "%s/build", dir);
         write_build(buildp, 1);
         rel_clear(&routes);
-        snprintf(loc, sizeof loc, "https://evil.test.local:%d/b/man", port);
+        snprintf(loc, sizeof loc, "https://evil.test.local:%d/b/man?sig=SECRETQUERYTOKEN", port);
         add_route(&routes, "/r/p/releases/latest/download/update-manifest.txt", 1, 302, loc, NULL, 0);
         pf_mock_set_release(mock, &routes);
         pf_mock_reset_stats(mock);
         fill_fetch(&fc, mock, resolv, dir, floor, pub, buildp);
-        CHECK(pf_upd_fetch(&fc, &fr) == PF_UPF_REDIRECT);
+        g_fetch_log_n = 0;
+        g_fetch_log[0] = 0;
+        pf_log_set(on_fetch_log, NULL);
+        rc = pf_upd_fetch(&fc, &fr);
+        pf_log_set(NULL, NULL);
+        CHECK(rc == PF_UPF_REDIRECT);
+        CHECK(strstr(g_fetch_log, "update fetch REDIRECT") != NULL);
+        CHECK(strstr(g_fetch_log, "http=REDIRECT") != NULL);
+        CHECK(strstr(g_fetch_log, "status=302") != NULL);
+        CHECK(strstr(g_fetch_log, "SECRETQUERYTOKEN") == NULL);
+        CHECK(strstr(g_fetch_log, "sig=") == NULL);
+        CHECK(strstr(g_fetch_log, "?") == NULL);
         pf_mock_copy_stats(mock, &st);
         CHECK(st.accepts == 1);
         CHECK(st.hit_rel_body == 0);
