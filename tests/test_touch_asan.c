@@ -7541,6 +7541,37 @@ static int sc55_blank_resets(void) {
     return sc55_expect_show("bug3 blank touch idle");
 }
 
+/* Settings is already past the 300 ms open debounce (show_settings).
+   A 50 ms down→up on a named control must still navigate. Finger-down
+   resets the 2 min idle clock; it must not re-arm ignored(). */
+static int sc58_fast_tap(void) {
+    int lx, ly, tx, ty;
+    if (show_settings() != 0) {
+        fprintf(stderr, "fast tap settings open failed\n");
+        g_fail++;
+        return -1;
+    }
+    if (hit_center("30-settings", "set.slideshow", &lx, &ly) != 0) {
+        fprintf(stderr, "fast tap no hit set.slideshow\n");
+        g_fail++;
+        return -1;
+    }
+    logical_to_raw(lx, ly, &tx, &ty);
+    finger_down(tx, ty);
+    device_turn();
+    g_ms += 50;
+    finger_up();
+    device_turn();
+    if (strcmp(pf_app_test_screen(), "31-settings-slideshow") != 0) {
+        fprintf(stderr, "fast tap dropped: stayed on %s\n",
+                pf_app_test_screen() ? pf_app_test_screen() : "(null)");
+        g_fail++;
+        return -1;
+    }
+    printf("sc58 fast settings tap ok\n");
+    return 0;
+}
+
 static int sc55_check_hold(void) {
     const int64_t wall = 1893456000;
     if (sc55_open_about() != 0) return -1;
@@ -7632,6 +7663,10 @@ static int sc55_settings_ui(const char *user) {
     }
     if (sc55_bug3() != 0) {
         fprintf(stderr, "BUG3 FAIL\n");
+        bad = 1;
+    }
+    if (sc58_fast_tap() != 0) {
+        fprintf(stderr, "FAST TAP FAIL\n");
         bad = 1;
     }
     return bad ? -1 : 0;
