@@ -152,6 +152,9 @@ static int64_t g_clock_from;
 static int g_night_note;
 static int64_t g_until;
 static int64_t g_opened;
+/* Settings 2 min idle. Separate from g_opened so a finger-down does not
+   re-arm ignored()'s 300 ms screen-open window. */
+static int64_t g_settings_idle_at;
 static char g_mask[256];
 static int g_show_slide;
 static pf_slide_t *g_slide;
@@ -651,6 +654,7 @@ static void go(const char *id) {
     set_screen(next[0] ? next : "01-welcome");
     g_dirty = 1;
     g_opened = now_ms();
+    g_settings_idle_at = g_opened;
     g_colors_idle_at = g_opened;
     /* A later screen change is not the Settings return. return_to_slideshow
        arms the gesture ignore again after this go(). */
@@ -2299,7 +2303,7 @@ static void update_remember_build(void) {
 
 static void on_settings_click(const char *name) {
     be_prefs_t p;
-    g_opened = now_ms();
+    g_settings_idle_at = now_ms();
     if (strcmp(g_screen, "30-settings") == 0 && strcmp(name, "done") == 0) {
         return_to_slideshow(0);
         return;
@@ -2623,7 +2627,7 @@ static void on_click(const pf_el_t *el, void *ud) {
         !user_photo_cached())
         return;
     /* Doing it before ignored() made every click fall inside the open window. */
-    if (settings_tree()) g_opened = now_ms();
+    if (settings_tree()) g_settings_idle_at = now_ms();
     note_tap(name);
     if (settings_screen()) {
         on_settings_click(name);
@@ -5008,9 +5012,10 @@ void pf_app_mt_frame(int64_t t_ms, const pf_mt_edge_t *edges, int nedges,
     int i;
     note_input();
     /* on_click resets the 2 min timer only for a named control. A finger
-       on blank space is still a touch. */
+       on blank space is still a touch. Do not stamp g_opened: that is the
+       300 ms screen-open debounce, and a normal tap's lift would be dropped. */
     if (settings_tree() && (n_down > 0 || primary_down))
-        g_opened = now_ms();
+        g_settings_idle_at = now_ms();
     int was;
     int cancelled = 0;
     pf_gest_kind_t kind;
@@ -5206,6 +5211,7 @@ void pf_app_init(const char *config_dir, const char *photo_cli) {
     pf_accel_reader_start();
     g_dirty = 1;
     g_opened = now_ms();
+    g_settings_idle_at = g_opened;
     /* Welcome is already showing. go() is what normally arms the passive scan. */
     wifi_note();
 }
@@ -5463,6 +5469,7 @@ void pf_app_jump(const char *id) {
     pf_bksp_up(&g_bksp);
     g_dirty = 1;
     g_opened = now_ms();
+    g_settings_idle_at = g_opened;
 }
 
 uint32_t pf_app_next_ms(void) {
@@ -5480,7 +5487,7 @@ uint32_t pf_app_next_ms(void) {
     if (strcmp(g_screen, "11-recovery-confirm") == 0 && g_act != ACT_BUSY)
         w = sooner_ms(w, g_idle_at + 60000, t);
     if (settings_tree())
-        w = sooner_ms(w, g_opened + 120000, t);
+        w = sooner_ms(w, g_settings_idle_at + 120000, t);
     if (!g_pin && update_on_screen()) {
         w = sooner_ms(w, t + 500, t);
         if (update_installing_screen() && g_upd_inst.active) {
@@ -6200,7 +6207,7 @@ void pf_app_idle(void) {
         }
     }
     if (!g_pin) update_pump();
-    if (settings_tree() && t - g_opened > 120000 && !settings_check_hold(t))
+    if (settings_tree() && t - g_settings_idle_at > 120000 && !settings_check_hold(t))
         return_to_slideshow(finger_down_now());
     accel_poll(t);
     /* Once a second from this pump. Not a next_ms deadline: see pf_app_next_ms. */
@@ -6454,6 +6461,7 @@ void pf_app_test_open_settings_page(int page) {
     g_show_slide = 0;
     g_set_page = page > 0 ? 1 : 0;
     g_opened = now_ms();
+    g_settings_idle_at = g_opened;
     g_colors_idle_at = g_opened;
     set_screen("30-settings");
     g_dirty = 1;
