@@ -520,7 +520,7 @@ Unsigned assets are built by `tools/release/build-unsigned.sh`. CI and the maint
 
 ### CI (unsigned)
 
-`.github/workflows/draft-release-build.yml` is `workflow_dispatch` only. It has `permissions: contents: read` and does not sign, does not read private keys, and does not create a GitHub release. Dispatch it with version `1.0.0` and build `1` (the defaults). It runs `tools/release/build-unsigned.sh --version … --build … --out out/release-unsigned` and uploads that directory as a workflow artifact.
+`.github/workflows/draft-release-build.yml` is `workflow_dispatch` only. It has `permissions: contents: read` and does not sign, does not read private keys, and does not create a GitHub release. Dispatch it with version `1.0.1` and build `2` (the defaults). It runs `tools/release/build-unsigned.sh --version … --build … --out out/release-unsigned` and uploads that directory as a workflow artifact.
 
 ### Desktop check
 

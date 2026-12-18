@@ -173,7 +173,7 @@ export PF_BUILD_NUM
 
 # Product version stamped next to PF_BUILD_NUM. A release sign must use this
 # string. Digits and dots only: 2 to 4 components, no leading zero.
-PF_VERSION_STAMP=1.0.0
+PF_VERSION_STAMP=1.0.1
 PF_VERSION=${PF_VERSION:-$PF_VERSION_STAMP}
 _pf_ver=$PF_VERSION
 case "$_pf_ver" in
