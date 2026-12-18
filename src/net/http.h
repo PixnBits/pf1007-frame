@@ -17,8 +17,12 @@
    the authority) is refused. Relative redirects keep the current host and
    port. Location must be printable ASCII, an absolute path, or an https
    URL. http:// is refused. A NUL in a status or header line is a protocol
-   error. More than one Location in one response is a protocol error. A
-   1xx interim response clears that count. redirect_host_ok NULL keeps
+   error. A header line the client does not use may be longer than the
+   line buffer; the rest is discarded and still counts toward the
+   header-block cap. An oversized status line, or an oversized header the
+   client does use, is a protocol error. More than one Location in one
+   response is a protocol error. A 1xx interim response clears that count.
+   redirect_host_ok NULL keeps
    every method on the host given at open. When it is set, a non-GET 307
    or 308 may move only if the name is an LDH hostname and the callback
    returns 1. The callback runs before any dial of the new host. A handle
