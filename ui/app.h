@@ -133,6 +133,10 @@ const char *pf_app_test_remove_error(void);
 /* 1 when the hit would take LV_STATE_CHECKED: option_on, or the layout
    selected flag when that returns -1. 0 is not selected. -1 is missing. */
 int pf_app_test_option_checked(const char *name);
+/* 1 when this bar would be drawn: not hidden, and option_on is not 0.
+   A -1 from option_on stays shown, which is the underline. -1 if missing
+   or not a bar. */
+int pf_app_test_option_bar_shown(const char *name);
 #endif
 /* 1 when hide_cb hides this element. Landscape 30 page 1 hides clockfmt
    while pinned too. Other pinned elements stay shown. */
