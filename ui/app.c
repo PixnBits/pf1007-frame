@@ -1836,8 +1836,10 @@ static pf_upd_ui_out g_upd_view;
 static pf_upd_ui_inst g_upd_inst;
 static int g_upd_user;
 static int g_upd_pending;
+static int g_upd_saw_check;
 static int64_t g_upd_t0;
 static int64_t g_upd_deadline;
+static int64_t g_upd_result_until;
 static int g_upd_precheck;
 static int g_upd_opening;
 static int g_upd_ack_done;
@@ -1896,7 +1898,11 @@ static int update_ended(const pf_update_status_t *st) {
     if (st->state == PF_UPD_ST_READY || st->state == PF_UPD_ST_FAILED ||
         st->state == PF_UPD_ST_DOWNLOADING)
         return 1;
-    return st->last_check != g_upd_t0;
+    if (st->last_check != g_upd_t0) return 1;
+    /* Up to date can come back with the same last_check. That still ends
+       a check once CHECKING was seen. The tap itself is not that. */
+    if (g_upd_saw_check && st->state != PF_UPD_ST_CHECKING) return 1;
+    return 0;
 }
 
 static void update_read_inputs(int force) {
@@ -1923,10 +1929,14 @@ static void update_read_inputs(int force) {
             g_upd_show_updated = 0;
         }
     }
+    if (g_upd_pending && st.state == PF_UPD_ST_CHECKING) g_upd_saw_check = 1;
     if (g_upd_pending && update_ended(&st)) {
         g_upd_pending = 0;
         g_upd_user = 1;
         g_upd_precheck = PF_UPD_UI_GATE_OK;
+        /* The 2 min timer may already have fired. Leave the result up
+           for 5 s, then the idle return can leave. */
+        g_upd_result_until = now + 5000;
     }
 }
 
@@ -2022,6 +2032,8 @@ static void update_on_check(void) {
     if (g_upd_view.button != PF_UPD_UI_BTN_CHECK) return;
     g_upd_user = 1;
     g_upd_sound_sent = 0;
+    g_upd_saw_check = 0;
+    g_upd_result_until = 0;
     update_read_inputs(1);
     gate = pf_upd_ui_check_gate(pf_net_link_up(), pf_clock_trusted());
     if (gate != PF_UPD_UI_GATE_OK) {
@@ -2073,6 +2085,8 @@ static void update_on_ack(void) {
 static void open_about(void) {
     g_upd_user = 0;
     g_upd_pending = 0;
+    g_upd_saw_check = 0;
+    g_upd_result_until = 0;
     g_upd_precheck = PF_UPD_UI_GATE_OK;
     g_upd_sound_sent = 0;
     g_upd_opening = 1;
@@ -3361,7 +3375,10 @@ static int option_on_cb(const pf_el_t *el, void *ud) {
     live = live_option(group);
     if (live < 0) return -1;
     lay = layout_selected(group);
-    if (live == lay) return -1;
+    /* Other groups keep the layout art when the live index matches it.
+       update.mode draws a bar under every option, so -1 underlines the
+       ones that are not selected. */
+    if (live == lay && strcmp(group, "update.mode") != 0) return -1;
     return idx == live ? 1 : 0;
 }
 
@@ -4990,6 +5007,10 @@ void pf_app_mt_frame(int64_t t_ms, const pf_mt_edge_t *edges, int nedges,
                      int n_down, int primary_down, int lx, int ly) {
     int i;
     note_input();
+    /* on_click resets the 2 min timer only for a named control. A finger
+       on blank space is still a touch. */
+    if (settings_tree() && (n_down > 0 || primary_down))
+        g_opened = now_ms();
     int was;
     int cancelled = 0;
     pf_gest_kind_t kind;
@@ -5985,6 +6006,19 @@ static void accel_poll(int64_t t) {
     }
 }
 
+/* About stays up while a check is in flight, for at most 3 min from the
+   tap, and for 5 s after a result arrives once the 2 min timer has fired. */
+static int settings_check_hold(int64_t t) {
+    int64_t start;
+    if (!update_screen_is("32-settings-about")) return 0;
+    if (g_upd_pending && g_upd_deadline >= (int64_t)PF_UPD_UI_CHECK_MS) {
+        start = g_upd_deadline - (int64_t)PF_UPD_UI_CHECK_MS;
+        if (t - start < 180000) return 1;
+    }
+    if (g_upd_result_until > t) return 1;
+    return 0;
+}
+
 void pf_app_idle(void) {
     int64_t t = now_ms();
     lv_indev_t *in;
@@ -6166,7 +6200,7 @@ void pf_app_idle(void) {
         }
     }
     if (!g_pin) update_pump();
-    if (settings_tree() && t - g_opened > 120000)
+    if (settings_tree() && t - g_opened > 120000 && !settings_check_hold(t))
         return_to_slideshow(finger_down_now());
     accel_poll(t);
     /* Once a second from this pump. Not a next_ms deadline: see pf_app_next_ms. */
@@ -6498,6 +6532,21 @@ int pf_app_test_option_checked(const char *name) {
         on = option_on_cb(&g_L->els[i], NULL);
         if (on < 0) on = (g_L->els[i].flags & PF_F_SELECTED) ? 1 : 0;
         return on ? 1 : 0;
+    }
+    return -1;
+}
+
+int pf_app_test_option_bar_shown(const char *name) {
+    int i;
+    if (!g_L || !name) return -1;
+    for (i = 0; i < g_L->n; i++) {
+        const char *n = pf_str(g_L->els[i].name);
+        int on;
+        if (!n || strcmp(n, name) != 0) continue;
+        if (g_L->els[i].kind != PF_EL_BAR) return -1;
+        if (hide_cb(&g_L->els[i], NULL)) return 0;
+        on = option_on_cb(&g_L->els[i], NULL);
+        return on != 0 ? 1 : 0;
     }
     return -1;
 }
