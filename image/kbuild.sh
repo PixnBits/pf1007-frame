@@ -17,6 +17,7 @@ stamp=$(hash_files "$PF_SRC_CACHE/linux" \
     "$ROOT"/image/kernel/dts/* \
     "$ROOT/image/kernel/sunxi-mmc-no-ddr.patch" \
     "$ROOT/image/kernel/pf1007-mmc-readonly.patch" \
+    "$ROOT/image/kernel/pf1007_rw_release.h" \
     "$ROOT/image/kernel/pf1007.config")
 prepared=$ROOT/out/src/linux.prepared
 if [ ! -d "$ROOT/out/src/linux/arch/arm" ] \
@@ -35,6 +36,7 @@ if [ -f "$built" ] && [ "$(cat "$built")" = "$build_stamp" ] \
     && [ -f "$ROOT/out/image/zImage" ] \
     && [ -f "$ROOT/out/image/sun8i-a33-pf1007-blindAM.dtb" ] \
     && [ -f "$ROOT/out/image/sun8i-a33-pf1007-emmcE.dtb" ] \
+    && [ -f "$ROOT/out/image/sun8i-a33-pf1007-emmc.dtb" ] \
     && [ -f "$ROOT/out/image/sun8i-a33-pf1007-installer-ro.dtb" ] \
     && [ -x "$ROOT/out/build/linux/usr/gen_init_cpio" ]; then
     PF_CHECK_BUILT_CONFIG=1 "$ROOT/tests/check_image_kernel_config.sh"

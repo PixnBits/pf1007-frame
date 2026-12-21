@@ -2,6 +2,7 @@
 #include "config.h"
 #include "src/net/ca.h"
 #include "src/net/clock.h"
+#include "src/net/log.h"
 #include "src/update/fetch.h"
 #include "src/update/pubkey.h"
 #include "src/update/service.h"
@@ -30,6 +31,21 @@
 
 static int *g_n;
 static int *g_fail;
+
+static char g_fetch_log[4096];
+static size_t g_fetch_log_n;
+
+static void on_fetch_log(const char *line, void *ud) {
+    size_t n;
+    (void)ud;
+    if (!line) return;
+    n = strlen(line);
+    if (g_fetch_log_n + n + 2 >= sizeof g_fetch_log) return;
+    memcpy(g_fetch_log + g_fetch_log_n, line, n);
+    g_fetch_log_n += n;
+    g_fetch_log[g_fetch_log_n++] = '\n';
+    g_fetch_log[g_fetch_log_n] = 0;
+}
 
 #define CHECK(cond) do { \
     (*g_n)++; \
@@ -421,7 +437,7 @@ static int tiny_free(const char *path, uint64_t *free_bytes) {
     return 0;
 }
 
-enum { W_UNSUP = 1, W_DIS, W_TAP, W_INST, W_ROLL, W_NOW, W_GOOD };
+enum { W_UNSUP = 1, W_DIS, W_TAP, W_INST, W_ROLL, W_NOW, W_GOOD, W_OFFNOW, W_OFFKEEP };
 
 static struct {
     int mode;
@@ -429,6 +445,7 @@ static struct {
     int ms0, ms1;
     int st0, st1;
     int err;
+    int64_t lc0;
     int installs;
     int done;
 } gw;
@@ -459,12 +476,14 @@ static void on_wait(int ms) {
         gw.ms0 = ms;
         gw.st0 = st.state;
         gw.err = st.error;
+        gw.lc0 = st.last_check;
     } else if (n == 2) {
         gw.ms1 = ms;
         gw.st1 = st.state;
         gw.err = st.error;
     }
-    if ((gw.mode == W_NOW || gw.mode == W_GOOD || gw.mode == W_ROLL) && n == 1) {
+    if ((gw.mode == W_NOW || gw.mode == W_GOOD || gw.mode == W_ROLL || gw.mode == W_OFFNOW) &&
+        n == 1) {
         if (gw.mode == W_ROLL)
             pf_update_clear_rollback();
         else
@@ -505,6 +524,41 @@ static int hist_has(int state) {
     pf_update_test_history(h, 32, &n);
     for (i = 0; i < n; i++)
         if (h[i] == state) return 1;
+    return 0;
+}
+
+static int hist_count(int state) {
+    int h[32], n = 0, i, c = 0;
+    pf_update_test_history(h, 32, &n);
+    for (i = 0; i < n; i++)
+        if (h[i] == state) c++;
+    return c;
+}
+
+static int64_t mono_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static int wait_state(int want, int timeout_ms) {
+    int64_t t0 = mono_ms();
+    while (mono_ms() - t0 < timeout_ms) {
+        pf_update_status_t st;
+        memset(&st, 0, sizeof st);
+        pf_update_status(&st);
+        if (st.state == want) return 1;
+        usleep(20000);
+    }
+    return 0;
+}
+
+static int wait_hist_count(int state, int min_count, int timeout_ms) {
+    int64_t t0 = mono_ms();
+    while (mono_ms() - t0 < timeout_ms) {
+        if (hist_count(state) >= min_count) return 1;
+        usleep(20000);
+    }
     return 0;
 }
 
@@ -887,16 +941,28 @@ void test_update_svc(int *n, int *fail) {
         pf_mock_stats st;
         pf_mock_release routes;
         int port = pf_mock_https_port(mock);
+        int rc;
         one_case_dir(root, "evil", dir, sizeof dir);
         snprintf(buildp, sizeof buildp, "%s/build", dir);
         write_build(buildp, 1);
         rel_clear(&routes);
-        snprintf(loc, sizeof loc, "https://evil.test.local:%d/b/man", port);
+        snprintf(loc, sizeof loc, "https://evil.test.local:%d/b/man?sig=SECRETQUERYTOKEN", port);
         add_route(&routes, "/r/p/releases/latest/download/update-manifest.txt", 1, 302, loc, NULL, 0);
         pf_mock_set_release(mock, &routes);
         pf_mock_reset_stats(mock);
         fill_fetch(&fc, mock, resolv, dir, floor, pub, buildp);
-        CHECK(pf_upd_fetch(&fc, &fr) == PF_UPF_REDIRECT);
+        g_fetch_log_n = 0;
+        g_fetch_log[0] = 0;
+        pf_log_set(on_fetch_log, NULL);
+        rc = pf_upd_fetch(&fc, &fr);
+        pf_log_set(NULL, NULL);
+        CHECK(rc == PF_UPF_REDIRECT);
+        CHECK(strstr(g_fetch_log, "update fetch REDIRECT") != NULL);
+        CHECK(strstr(g_fetch_log, "http=REDIRECT") != NULL);
+        CHECK(strstr(g_fetch_log, "status=302") != NULL);
+        CHECK(strstr(g_fetch_log, "SECRETQUERYTOKEN") == NULL);
+        CHECK(strstr(g_fetch_log, "sig=") == NULL);
+        CHECK(strstr(g_fetch_log, "?") == NULL);
         pf_mock_copy_stats(mock, &st);
         CHECK(st.accepts == 1);
         CHECK(st.hit_rel_body == 0);
@@ -1351,6 +1417,164 @@ void test_update_svc(int *n, int *fail) {
             CHECK(gw.st1 == PF_UPD_ST_READY);
             CHECK(gw.installs == 0);
             CHECK(hist_seq(PF_UPD_ST_CHECKING, PF_UPD_ST_DOWNLOADING, PF_UPD_ST_READY));
+        }
+
+        /* Off keeps last_check, and a staged update or a rollback still shows. */
+        set.check_on = 0;
+        set.tap_only = 0;
+        CHECK(pf_update_settings_set(&set) == 0);
+        snprintf(up, sizeof up, "%s/offkeep", root);
+        snprintf(fl, sizeof fl, "%s/offkeepfloor", root);
+        CHECK(ensure_dir(up) == 0 && ensure_dir(fl) == 0);
+        {
+            char path[512], buildp[512];
+            const char *lc = "1700000000\n0\n";
+            snprintf(path, sizeof path, "%s/last_check", up);
+            CHECK(write_file(path, lc, strlen(lc)) == 0);
+            snprintf(buildp, sizeof buildp, "%s/build", up);
+            write_build(buildp, 1);
+            memset(&gw, 0, sizeof gw);
+            gw.mode = W_OFFKEEP;
+            memset(&sc, 0, sizeof sc);
+            sc.cmdline_path = cmd_slot;
+            sc.update_dir = up;
+            sc.floor_dir = fl;
+            sc.build_file = buildp;
+            sc.pubkey_path = pub;
+            pf_update_test_history_clear();
+            pf_update_service_start_cfg(cfgdir, &sc);
+            CHECK(wait_svc() == 1);
+            CHECK(gw.st0 == PF_UPD_ST_DISABLED);
+            CHECK(gw.lc0 == 1700000000);
+        }
+        snprintf(up, sizeof up, "%s/offready", root);
+        snprintf(fl, sizeof fl, "%s/offreadyfloor", root);
+        CHECK(ensure_dir(up) == 0 && ensure_dir(fl) == 0);
+        {
+            char path[512], staged[512], buildp[512];
+            const char *lc = "1700000000\n0\n";
+            snprintf(staged, sizeof staged, "%s/staged", up);
+            CHECK(ensure_dir(staged) == 0);
+            snprintf(path, sizeof path, "%s/READY", staged);
+            CHECK(write_file(path, "1\n", 2) == 0);
+            snprintf(path, sizeof path, "%s/last_check", up);
+            CHECK(write_file(path, lc, strlen(lc)) == 0);
+            snprintf(buildp, sizeof buildp, "%s/build", up);
+            write_build(buildp, 1);
+            memset(&gw, 0, sizeof gw);
+            gw.mode = W_OFFKEEP;
+            sc.update_dir = up;
+            sc.floor_dir = fl;
+            sc.build_file = buildp;
+            pf_update_test_history_clear();
+            pf_update_service_start_cfg(cfgdir, &sc);
+            CHECK(wait_svc() == 1);
+            CHECK(gw.st0 == PF_UPD_ST_READY);
+            CHECK(gw.lc0 == 1700000000);
+        }
+        snprintf(up, sizeof up, "%s/offroll", root);
+        snprintf(fl, sizeof fl, "%s/offrollfloor", root);
+        CHECK(ensure_dir(up) == 0 && ensure_dir(fl) == 0);
+        {
+            char path[512], buildp[512];
+            const char *lc = "1700000000\n0\n";
+            snprintf(path, sizeof path, "%s/rollback_notice", fl);
+            CHECK(write_file(path, "1\n", 2) == 0);
+            snprintf(path, sizeof path, "%s/last_check", up);
+            CHECK(write_file(path, lc, strlen(lc)) == 0);
+            snprintf(buildp, sizeof buildp, "%s/build", up);
+            write_build(buildp, 1);
+            memset(&gw, 0, sizeof gw);
+            gw.mode = W_OFFKEEP;
+            sc.update_dir = up;
+            sc.floor_dir = fl;
+            sc.build_file = buildp;
+            pf_update_test_history_clear();
+            pf_update_service_start_cfg(cfgdir, &sc);
+            CHECK(wait_svc() == 1);
+            CHECK(gw.st0 == PF_UPD_ST_ROLLED_BACK);
+            CHECK(gw.lc0 == 1700000000);
+        }
+
+        /* A manual check while Off still runs. The first publish stays DISABLED. */
+        snprintf(up, sizeof up, "%s/offnow", root);
+        snprintf(fl, sizeof fl, "%s/offnowfloor", root);
+        CHECK(ensure_dir(up) == 0 && ensure_dir(fl) == 0);
+        {
+            char buildp[512];
+            snprintf(buildp, sizeof buildp, "%s/build", up);
+            write_build(buildp, 1);
+            arm_direct(mock, &rel, 404, 0, 0, -1, 0);
+            memset(&gw, 0, sizeof gw);
+            gw.mode = W_OFFNOW;
+            memset(&sc, 0, sizeof sc);
+            sc.cmdline_path = cmd_slot;
+            sc.update_dir = up;
+            sc.floor_dir = fl;
+            sc.pubkey_path = pub;
+            sc.build_file = buildp;
+            sc.host = "qc.test.local";
+            sc.port = pf_mock_https_port(mock);
+            sc.allow_hosts = k_hosts;
+            sc.repo = "r/p";
+            sc.resolv_path = resolv;
+            sc.connect_ms = 5000;
+            sc.read_ms = 5000;
+            sc.manifest_total_ms = 15000;
+            sc.payload_total_ms = 20000;
+            pf_update_test_history_clear();
+            pf_update_service_start_cfg(cfgdir, &sc);
+            CHECK(wait_svc() == 1);
+            CHECK(gw.ms0 == 1000);
+            CHECK(gw.st0 == PF_UPD_ST_DISABLED);
+            CHECK(gw.st1 == PF_UPD_ST_FAILED);
+            CHECK(gw.err == PF_UPF_NOTFOUND);
+            CHECK(hist_has(PF_UPD_ST_CHECKING));
+        }
+
+        /* Real sleep: the wait hook must not hide sleep_ms ignoring
+           g_check_now. A request during the first-check wait and during
+           reschedule() must start a check well under the 90 s UI deadline. */
+        set.check_on = 1;
+        set.tap_only = 0;
+        CHECK(pf_update_settings_set(&set) == 0);
+        snprintf(up, sizeof up, "%s/wakereal", root);
+        snprintf(fl, sizeof fl, "%s/wakerealfloor", root);
+        CHECK(ensure_dir(up) == 0 && ensure_dir(fl) == 0);
+        {
+            char buildp[512];
+            snprintf(buildp, sizeof buildp, "%s/build", up);
+            write_build(buildp, 1);
+            arm_direct(mock, &rel, 404, 0, 0, -1, 0);
+            memset(&sc, 0, sizeof sc);
+            sc.cmdline_path = cmd_slot;
+            sc.update_dir = up;
+            sc.floor_dir = fl;
+            sc.pubkey_path = pub;
+            sc.build_file = buildp;
+            sc.host = "qc.test.local";
+            sc.port = pf_mock_https_port(mock);
+            sc.allow_hosts = k_hosts;
+            sc.repo = "r/p";
+            sc.resolv_path = resolv;
+            sc.connect_ms = 5000;
+            sc.read_ms = 5000;
+            sc.manifest_total_ms = 15000;
+            sc.payload_total_ms = 20000;
+            pf_update_test_wait_hook(NULL);
+            pf_update_test_history_clear();
+            pf_update_service_start_cfg(cfgdir, &sc);
+            CHECK(wait_state(PF_UPD_ST_UPTODATE, 3000) == 1);
+            usleep(300000);
+            CHECK(hist_count(PF_UPD_ST_CHECKING) == 0);
+            pf_update_check_now();
+            CHECK(wait_hist_count(PF_UPD_ST_CHECKING, 1, 2000) == 1);
+            CHECK(wait_state(PF_UPD_ST_FAILED, 5000) == 1);
+            usleep(300000);
+            pf_update_check_now();
+            CHECK(wait_hist_count(PF_UPD_ST_CHECKING, 2, 2000) == 1);
+            pf_update_test_cancel();
+            pf_update_service_stop();
         }
         pf_update_test_wait_hook(NULL);
     }

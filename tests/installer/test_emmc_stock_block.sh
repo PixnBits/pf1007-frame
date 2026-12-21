@@ -3,7 +3,11 @@
 # No real block device is created or opened.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 T=$(mktemp -d)
+pf_tmp_register "$T"
 PIDS=
 
 fail() {

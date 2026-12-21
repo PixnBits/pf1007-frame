@@ -16,88 +16,117 @@ if ! command -v pf_sanitize_line >/dev/null 2>&1; then
 fi
 
 pf_fsync_file() {
-    _ff=$1
-    if [ -z "$_ff" ] || [ ! -e "$_ff" ]; then
+    _pftm_ff=$1
+    if [ -z "$_pftm_ff" ] || [ ! -e "$_pftm_ff" ]; then
         return 1
     fi
     if command -v fsync >/dev/null 2>&1; then
-        fsync "$_ff"
+        fsync "$_pftm_ff"
         return $?
     fi
     if command -v busybox >/dev/null 2>&1; then
-        busybox sync "$_ff"
+        busybox sync "$_pftm_ff"
         return $?
     fi
     return 1
 }
 
 pf_trace_stamp() {
-    _tu=0
+    _pftm_tu=0
     if [ -r /proc/uptime ]; then
-        _tu=$(cut -d' ' -f1 /proc/uptime 2>/dev/null || echo 0)
+        _pftm_tu=$(cut -d' ' -f1 /proc/uptime 2>/dev/null || echo 0)
     elif [ -n "${PF_PROC:-}" ] && [ -r "$PF_PROC/uptime" ]; then
-        _tu=$(cut -d' ' -f1 "$PF_PROC/uptime" 2>/dev/null || echo 0)
+        _pftm_tu=$(cut -d' ' -f1 "$PF_PROC/uptime" 2>/dev/null || echo 0)
     fi
-    _tts=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf 'notime')
-    printf '%s up=%s step=%s result=%s\n' "$_tts" "$_tu" "$1" "$2"
+    _pftm_tts=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf 'notime')
+    printf '%s up=%s step=%s result=%s\n' "$_pftm_tts" "$_pftm_tu" "$1" "$2"
 }
 
+# One mirror write. A stuck close (gadget tty drain) must not hold pf_trace.
+# mutation-anchor: trace-mirror-bound
 pf_trace_mirror_one() {
-    _nb=$1
-    _path=$2
-    if [ -z "$_path" ] || [ -z "$_nb" ] || [ ! -x "$_nb" ]; then
+    _pftm_nb=$1
+    # mutation-anchor: trace-mirror-path-name
+    _pftm_path=$2
+    # mutation-anchor: trace-mirror-path-name-end
+    if [ -z "$_pftm_path" ]; then
         return 0
     fi
-    printf '%s\n' "$_tm" | "$_nb" --nbwrite "$_path" >/dev/null 2>&1 || true
+    if command -v pf_is_test >/dev/null 2>&1 && pf_is_test \
+        && [ -n "${PF_TRACE_MIRROR_HOOK:-}" ] && [ -x "$PF_TRACE_MIRROR_HOOK" ]; then
+        (
+            printf '%s\n' "$_pftm_tm" | "$PF_TRACE_MIRROR_HOOK" "$_pftm_path" >/dev/null 2>&1 || true
+        ) &
+    else
+        if [ -z "$_pftm_nb" ] || [ ! -x "$_pftm_nb" ]; then
+            return 0
+        fi
+        (
+            printf '%s\n' "$_pftm_tm" | "$_pftm_nb" --nbwrite "$_pftm_path" >/dev/null 2>&1 || true
+        ) &
+    fi
+    _pftm_mpid=$!
+    _pftm_wi=0
+    while [ "$_pftm_wi" -lt 5 ]; do
+        if ! kill -0 "$_pftm_mpid" 2>/dev/null; then
+            wait "$_pftm_mpid" 2>/dev/null || true
+            return 0
+        fi
+        sleep 0.05 2>/dev/null || sleep 1
+        _pftm_wi=$((_pftm_wi + 1))
+    done
+    # Child is our descendant. Do not wait: process-exit close of ttyGS0
+    # still drains for GS_CLOSE_TIMEOUT.
+    kill "$_pftm_mpid" 2>/dev/null || true
+    return 0
 }
+# mutation-anchor: trace-mirror-bound-end
 
 pf_trace_mirror() {
-    _tm=$1
+    _pftm_tm=$1
     if command -v pf_is_test >/dev/null 2>&1 && pf_is_test; then
-        _nb=${PF_UI:-}
+        _pftm_nb=${PF_UI:-}
         # Files stand in for the gadget. The host binary must not open /dev.
-        pf_trace_mirror_one "$_nb" "${PF_MIRROR:-}"
-        pf_trace_mirror_one "$_nb" "${PF_MIRROR_KMSG:-}"
-        pf_trace_mirror_one "$_nb" "${PF_MIRROR_TTY:-}"
+        pf_trace_mirror_one "$_pftm_nb" "${PF_MIRROR:-}"
+        pf_trace_mirror_one "$_pftm_nb" "${PF_MIRROR_KMSG:-}"
+        pf_trace_mirror_one "$_pftm_nb" "${PF_MIRROR_TTY:-}"
         return 0
     fi
-    _nb=/usr/bin/pf1007-installer
-    if [ ! -x "$_nb" ]; then
-        return 0
-    fi
-    # Nonblocking. A missing gadget or a full buffer is a drop, not a wait.
-    printf '%s\n' "$_tm" | "$_nb" --nbwrite /dev/kmsg >/dev/null 2>&1 || true
-    printf '%s\n' "$_tm" | "$_nb" --nbwrite /dev/ttyGS0 >/dev/null 2>&1 || true
+    _pftm_nb=/usr/bin/pf1007-installer
+    # Same bound as the test hook. DTR skip in --nbwrite makes a closed
+    # gadget fast; the wait still kills a stuck close of kmsg or ttyGS0.
+    pf_trace_mirror_one "$_pftm_nb" /dev/kmsg
+    pf_trace_mirror_one "$_pftm_nb" /dev/ttyGS0
 }
 
 pf_trace() {
-    _tstep=$1
-    _tres=$2
-    _tline=$(pf_trace_stamp "$_tstep" "$_tres")
+    _pftm_tstep=$1
+    _pftm_tres=$2
+    _pftm_tline=$(pf_trace_stamp "$_pftm_tstep" "$_pftm_tres")
     if command -v pf_sanitize_line >/dev/null 2>&1; then
-        _tline=$(pf_sanitize_line "$_tline")
+        _pftm_tline=$(pf_sanitize_line "$_pftm_tline")
     fi
-    _spool=${PF_TRACE_SPOOL:-/tmp/pf-boot.log}
-    mkdir -p "$(dirname "$_spool")" 2>/dev/null || true
-    printf '%s\n' "$_tline" >> "$_spool" || true
-    pf_fsync_file "$_spool" || true
-    printf '%s\n' "$_tline" >&2
-    pf_trace_mirror "$_tline"
+    _pftm_spool=${PF_TRACE_SPOOL:-/tmp/pf-boot.log}
+    mkdir -p "$(dirname "$_pftm_spool")" 2>/dev/null || true
+    printf '%s\n' "$_pftm_tline" >> "$_pftm_spool" || true
+    pf_fsync_file "$_pftm_spool" || true
+    printf '%s\n' "$_pftm_tline" >&2
+    pf_trace_mirror "$_pftm_tline"
     pf_trace_persist >/dev/null 2>&1 || true
 }
 
 # Test mode keeps the file-only seam: a regular directory is enough.
 # Production accepts a destination only when it is a listed mountpoint.
 pf_card_dir_ok() {
-    _dir=$1
-    [ -n "$_dir" ] && [ -d "$_dir" ] || return 1
+    _pftm_dir=$1
+    [ -n "$_pftm_dir" ] && [ -d "$_pftm_dir" ] || return 1
     if command -v pf_is_test >/dev/null 2>&1 && pf_is_test; then
         return 0
     fi
     if ! command -v pf_mount_listed >/dev/null 2>&1; then
         return 1
     fi
-    pf_mount_listed "$_dir"
+    pf_mount_listed "$_pftm_dir"
 }
 
 pf_card_log_ok() {
@@ -406,21 +435,21 @@ pf_trace_store() {
 }
 
 pf_trace_persist() {
-    _spool=${PF_TRACE_SPOOL:-/tmp/pf-boot.log}
-    if [ ! -f "$_spool" ]; then
+    _pftm_spool=${PF_TRACE_SPOOL:-/tmp/pf-boot.log}
+    if [ ! -f "$_pftm_spool" ]; then
         return 1
     fi
-    _ok=0
+    _pftm_ok=0
     if pf_card_dir_ok "${PF_P4:-}"; then
         if pf_trace_store "$PF_P4/pf-boot.log" p4; then
-            _ok=1
+            _pftm_ok=1
         fi
     fi
     if pf_card_log_ok; then
         mkdir -p "$(dirname "$PF_LOG")" 2>/dev/null || true
         pf_trace_store "$PF_LOG" p2 || true
     fi
-    [ "$_ok" = 1 ]
+    [ "$_pftm_ok" = 1 ]
 }
 
 # Success is claimed only from this boot's section on p4.

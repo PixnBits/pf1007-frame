@@ -254,9 +254,22 @@ void pf_shot_opts(pf_render_opts_t *opt, int night) {
 int pf_shot_hides(const pf_layout_t *L, const pf_el_t *el) {
     const char *id;
     const char *name;
-    if (!L || !el || L->portrait) return 0;
+    if (!L || !el) return 0;
     id = pf_str(L->id);
     name = pf_str(el->name);
+    /* Up-to-date is the base. Busy, alert, the extra lines, Install, and the
+       unselected option bars are other states of the same screen. */
+    if (id && name && strcmp(id, "32-settings-about") == 0) {
+        if (strcmp(name, "update.status[1]") == 0 || strcmp(name, "update.status[2]") == 0)
+            return 1;
+        if (strcmp(name, "update.status.busy") == 0 || strcmp(name, "update.status.icon") == 0)
+            return 1;
+        if (strncmp(name, "update.install", 14) == 0) return 1;
+        if (strcmp(name, "update.mode[1].bar") == 0 || strcmp(name, "update.mode[2].bar") == 0)
+            return 1;
+        return 0;
+    }
+    if (L->portrait) return 0;
     if (!id || strcmp(id, "30-settings") != 0) return 0;
     if (!name || strncmp(name, "clockfmt", 8) != 0) return 0;
     return 1;

@@ -4,9 +4,13 @@
 set -eu
 unset SOURCE_DATE_EPOCH
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 SIGN=${PF_SIGN_SH:-$ROOT/tools/release/sign.sh}
 VERIFY=$ROOT/out/bin/pf1007-update-verify
 T=$(mktemp -d "${TMPDIR:-/tmp}/sign-sh.XXXXXX")
+pf_tmp_register "$T"
 trap 'rm -rf "$T"' EXIT
 
 if grep -E 'genpkey|ecparam|genrsa' "$SIGN"; then

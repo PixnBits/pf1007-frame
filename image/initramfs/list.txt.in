@@ -46,8 +46,10 @@ file /lib/modules/silead.ko @IMAGE@/modules/silead.ko 644 0 0
 file /usr/bin/fwtool @FRAME@/fwtool 755 0 0
 file /usr/bin/streamstat @FRAME@/streamstat 755 0 0
 file /usr/sbin/debugfs @IMAGE@/debugfs 755 0 0
+file /usr/sbin/pf-mke2fs @IMAGE@/pf-mke2fs 755 0 0
 file /usr/bin/pf1007-addp3 @FRAME@/addp3 755 0 0
 file /usr/bin/pf1007-installer @FRAME@/pf1007-installer 755 0 0
+file /usr/bin/pf-ofd-dd @IMAGE@/pf-ofd-dd 755 0 0
 file /usr/lib/pf1007/pf-firstboot.sh image/installer/pf-firstboot.sh 755 0 0
 file /usr/lib/pf1007/check-firmware.sh image/installer/check-firmware.sh 755 0 0
 file /usr/lib/pf1007/installer/lib/cmdline.sh image/installer/lib/cmdline.sh 644 0 0
@@ -58,6 +60,8 @@ file /usr/lib/pf1007/installer/lib/mbr-layout.env image/installer/lib/mbr-layout
 file /usr/lib/pf1007/installer/lib/space.sh image/installer/lib/space.sh 644 0 0
 file /usr/lib/pf1007/installer/lib/backup.sh image/installer/lib/backup.sh 644 0 0
 file /usr/lib/pf1007/installer/lib/verify.sh image/installer/lib/verify.sh 644 0 0
+file /usr/lib/pf1007/installer/lib/check.sh image/installer/lib/check.sh 644 0 0
+file /usr/lib/pf1007/installer/lib/check-job.sh image/installer/lib/check-job.sh 644 0 0
 file /usr/lib/pf1007/installer/lib/extract.sh image/installer/lib/extract.sh 644 0 0
 file /usr/lib/pf1007/installer/lib/touch.sh image/installer/lib/touch.sh 644 0 0
 file /usr/lib/pf1007/installer/lib/markers.sh image/installer/lib/markers.sh 644 0 0
@@ -67,7 +71,14 @@ file /usr/lib/pf1007/installer/lib/trace.sh image/installer/lib/trace.sh 644 0 0
 file /usr/lib/pf1007/installer/lib/wdt.sh image/installer/lib/wdt.sh 644 0 0
 file /usr/lib/pf1007/installer/targets/none.sh image/installer/targets/none.sh 644 0 0
 file /usr/lib/pf1007/installer/targets/install.sh image/installer/targets/install.sh 644 0 0
+file /usr/lib/pf1007/installer/lib/emmc-write.sh image/installer/lib/emmc-write.sh 644 0 0
+file /usr/lib/pf1007/installer/lib/err-subcodes.txt image/installer/lib/err-subcodes.txt 644 0 0
+file /usr/lib/pf1007/installer/lib/sd-fw_env.config image/installer/lib/sd-fw_env.config 644 0 0
+file /usr/lib/pf1007/installer/recovery.sh image/installer/recovery.sh 644 0 0
+file /usr/lib/pf1007/pf-boot-medium.sh image/initramfs/pf-boot-medium.sh 644 0 0
+file /usr/lib/pf1007/pf-firmware-load.sh image/initramfs/pf-firmware-load.sh 755 0 0
 file /usr/share/pf1007/firmware.sha256 image/firmware.sha256 644 0 0
+file /usr/lib/pf1007/boot0.sha256 @IMAGE@/boot0.sha256 644 0 0
 file /usr/bin/pf1007-prescale @FRAME@/pf1007-prescale 755 0 0
 file /usr/bin/pf1007-ui @FRAME@/pf1007-ui 755 0 0
 file /usr/lib/pf1007/install-timeset.sh tools/frame/install-timeset.sh 755 0 0

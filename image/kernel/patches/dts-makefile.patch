@@ -1,12 +1,13 @@
 --- a/arch/arm/boot/dts/allwinner/Makefile
 +++ b/arch/arm/boot/dts/allwinner/Makefile
-@@ -214,6 +214,9 @@
+@@ -214,6 +214,10 @@
  	sun8i-a33-ippo-q8h-v1.2.dtb \
  	sun8i-a33-olinuxino.dtb \
  	sun8i-a33-q8-tablet.dtb \
 +	sun8i-a33-pf1007-blindAM.dtb \
 +	sun8i-a33-pf1007-installer-ro.dtb \
 +	sun8i-a33-pf1007-emmcE.dtb \
++	sun8i-a33-pf1007-emmc.dtb \
  	sun8i-a33-sinlinx-sina33.dtb \
  	sun8i-a83t-allwinner-h8homlet-v2.dtb \
  	sun8i-a83t-bananapi-m3.dtb \

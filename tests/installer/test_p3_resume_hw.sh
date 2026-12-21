@@ -199,7 +199,7 @@ set -e
 if [ "$_rc" -eq 0 ]; then
     fail "bad p3 entry was accepted"
 fi
-grep -q '^error=E-04$' "$PF_REPORT" || fail "bad entry was not E-04"
+grep -q '^error=E-04.01$' "$PF_REPORT" || fail "bad entry was not E-04.01"
 if [ -s "$T/mke2fs.args" ] || [ -s "$T/mount.args" ] || [ -s "$T/addp3.args" ]; then
     fail "bad entry reached mkfs, mount, or the helper"
 fi
@@ -237,11 +237,11 @@ grep -q -- '-b' "$T/mke2fs.args" || fail "mkfs block"
 grep -q 4096 "$T/mke2fs.args" || fail "mkfs block size"
 grep -q -- '-L' "$T/mke2fs.args" || fail "mkfs label flag"
 grep -q PFBACKUP "$T/mke2fs.args" || fail "mkfs label"
-if grep -q -- '-t' "$T/mke2fs.args"; then
+if grep -E -q -- '(^|[[:space:]])-t([[:space:]]|$)' "$T/mke2fs.args"; then
     fail "mkfs passed -t"
 fi
 grep -F -q "$T/dev/mmcblk0p3" "$T/mount.args" || fail "mount device"
-grep -q -- '-t' "$T/mount.args" || fail "mount type flag"
+grep -E -q -- '(^|[[:space:]])-t([[:space:]]|$)' "$T/mount.args" || fail "mount type flag"
 grep -q ext2 "$T/mount.args" || fail "mount ext2"
 grep -q rw "$T/mount.args" || fail "mount mode"
 grep -F -q "$T/p3" "$T/mount.args" || fail "mount point"
@@ -318,15 +318,15 @@ fi
 _joined=$(tr '\n' ' ' < "$T/work/mke2fs.argv" | sed 's/ *$//')
 _got=$(cat "$T/mke2fs.args")
 [ "$_got" = "$_joined $T/dev/mmcblk0p3" ] || fail "mkfs argv $_got"
-case "$_got" in
-    *"-t"*) fail "mkfs passed -t" ;;
+case " $_got " in
+    *" -t "*) fail "mkfs passed -t" ;;
 esac
 grep -q -- '-F' "$T/mke2fs.args" || fail "mkfs force"
 grep -q -- '-b' "$T/mke2fs.args" || fail "mkfs block"
 grep -q 4096 "$T/mke2fs.args" || fail "mkfs block size"
 grep -q -- '-L' "$T/mke2fs.args" || fail "mkfs label flag"
 grep -q PFBACKUP "$T/mke2fs.args" || fail "mkfs label"
-grep -q -- '-t' "$T/mount.args" || fail "mount type flag"
+grep -E -q -- '(^|[[:space:]])-t([[:space:]]|$)' "$T/mount.args" || fail "mount type flag"
 grep -q ext2 "$T/mount.args" || fail "mount ext2"
 grep -q rw "$T/mount.args" || fail "mount mode"
 grep -F -q "$T/dev/mmcblk0p3" "$T/mount.args" || fail "mount device"

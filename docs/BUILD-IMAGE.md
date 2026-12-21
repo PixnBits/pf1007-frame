@@ -39,7 +39,8 @@ JPEGs to a DESIGN_DIR regen when that directory exists.
 | `PF_NO_FIRMWARE` | Must be `1` when set. Unset means `1`. Release builds contain no vendor firmware. |
 | `PF_DEV_CONSOLE` | Pass `1` on the make command line to add the USB serial root shell, plus `/usr/bin/pf1007-snd` and `/usr/bin/pf-hw-test`. `list.txt.in` does not name those two tools. That build is not for release and writes `out/image-devconsole/`. Unset or `0` leaves the shell and the tools out and writes `out/image/`. An environment setting of `1` is refused. |
 | `PF_SILEAD` | `m` (default) or `y`. `m` packs `silead.ko` for first-boot load. |
-| `PF_EMMC_TARGET` | `install` (default) or `none`. Written to BUILDINFO. The installer refuses any other value before sourcing a target. `wipe` is issue 64. `install` is a stub until issue 64. |
+| `PF_EMMC_TARGET` | `install` (default) or `none`. Written to BUILDINFO. The installer refuses any other value before sourcing a target. `wipe` is still refused there (E-04). `install` writes a regular file only when the test gate allows it. The eMMC block device is written only when armed (`docs/EMMC-ARMING.md`). The record and the boot0 pin match, so arming is true. A production user-area write still requires the runtime SD-boot proof. A marker file is not that proof. The installer boot still loads the read-only DTB. The kernel can open the main user area for the rest of that boot only through the one-way release in that document. |
+| `PF_EMMC_BOOT0` | `uboot` (default) or `skip`. Written to BUILDINFO. `uboot` is the one-shot U-Boot boot0 step. `skip` writes nothing and is for development and tests. There is no `linux` value. Linux does not write hardware boot0. |
 | `PF_SRC_CACHE` | Download cache. Default `out/src-cache`. |
 | `SOURCE_DATE_EPOCH` | Timestamp for the kernel, cpio, and images. Default is the last commit time. |
 | `PF_FIRMWARE_DIR` | Absolute path of caller-supplied firmware for a developer image. Pass it on the make command line; an environment value is refused. Unset is the release build. Output goes to `out/image-devfw/`, or `out/image-devconsole-devfw/` when `PF_DEV_CONSOLE=1`. Paths are canonicalized and output-dir symlinks are refused. It cannot be combined with `PF_NO_FIRMWARE`. See `docs/FIRMWARE.md`. |
@@ -77,10 +78,14 @@ lines (`CONFIG_CC_VERSION_TEXT`, `CONFIG_*_VERSION` other than
 `CONFIG_LOCALVERSION`, `CONFIG_CC_HAS_*`, and the other compiler probes), so a
 different compiler does not fail the build for those keys alone. `image-kernel`
 fails if any other line differs. The shipped `sun6i_mipi_dsi.c` matches Linux 6.12.113, so
-that older diff is not applied. The two MMC patches are applied.
-`pf1007-mmc-readonly.patch` is gated on `pf1007,force-ro`. The shipping
-DTB set includes `sun8i-a33-pf1007-installer-ro.dtb`. The SD image is 1121 MiB
-with FAT16 `PFREPORT` as p4.
+that older diff is not applied. The two MMC patches are applied, then
+`patches/series`, which includes `pf1007-mmc-rw-release.patch`.
+`pf1007-mmc-readonly.patch` is gated on `pf1007,force-ro`. The release
+patch can open the main user area for the rest of one installer boot.
+The shipping
+DTB set includes `sun8i-a33-pf1007-installer-ro.dtb`.
+`sun8i-a33-pf1007-emmc.dtb` is staged on `p1` for the eMMC payload.
+The SD image is 1121 MiB with FAT16 `PFREPORT` as p4.
 
 `tools/check_repro.sh image` builds `out/image/p1/SHA256SUMS` twice from clean
 trees with one `SOURCE_DATE_EPOCH` and one `PF_SRC_CACHE`.
@@ -130,6 +135,8 @@ or an overridden epoch rebuilds those three. The kernel stores the timestamp
 in its UTS version and pins `KBUILD_BUILD_VERSION` at 1, so a later relink
 stays `#1`. U-Boot stores the same instant, and BusyBox stores it in
 `AUTOCONF_TIMESTAMP`. The FEL stub embeds no clock and is rebuilt every time.
+`image-uboot` writes `out/image/u-boot-sunxi-with-spl.bin` (SD) and
+`out/image/u-boot-emmc.bin` (eMMC fragment). The stamp covers both outputs.
 Initramfs packing and p1 assembly run on every `make image-boot`; packing
 records `PF_NO_FIRMWARE`, `PF_DEV_CONSOLE`, `PF_BUILD_SHA`, and
 `SOURCE_DATE_EPOCH` in `pf1007-build`. A dev firmware build records

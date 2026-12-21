@@ -1,5 +1,7 @@
 #define _GNU_SOURCE
 #include "dev_hook.h"
+#include "src/update/fetch.h"
+#include "src/update/service.h"
 
 #include "config.h"
 #include "store.h"
@@ -579,7 +581,36 @@ static void test_peer_uid(int *n, int *fail, const char *path) {
     }
 }
 
+static void test_update_hook_cmds(int *n, int *fail) {
+    char reply[64];
+    pf_update_status_t before, st;
+    memset(&before, 0, sizeof before);
+    memset(&st, 0, sizeof st);
+    CHECK(pf_update_status(&before) == 0);
+    CHECK(pf_dev_hook_exec("update-state READY 0 1.1.0 1700000000", reply, sizeof reply) == 0);
+    CHECK(strcmp(reply, "ok") == 0);
+    CHECK(pf_update_status(&st) == 0);
+    CHECK(st.state == PF_UPD_ST_READY);
+    CHECK(strcmp(st.version, "1.1.0") == 0);
+    CHECK(st.error == PF_UPF_OK);
+    CHECK(st.last_check == 1700000000);
+    CHECK(pf_dev_hook_exec("update-state FAILED NOTFOUND", reply, sizeof reply) == 0);
+    CHECK(pf_update_status(&st) == 0);
+    CHECK(st.state == PF_UPD_ST_FAILED && st.error == PF_UPF_NOTFOUND);
+    CHECK(pf_dev_hook_exec("update-reboot-fail on", reply, sizeof reply) == 0);
+    CHECK(pf_update_dev_reboot_blocked() == 1);
+    CHECK(pf_dev_hook_exec("update-reboot-fail off", reply, sizeof reply) == 0);
+    CHECK(pf_update_dev_reboot_blocked() == 0);
+    CHECK(pf_dev_hook_exec("update-state off", reply, sizeof reply) == 0);
+    CHECK(pf_update_status(&st) == 0);
+    CHECK(st.state == before.state);
+    CHECK(st.last_check == before.last_check);
+    CHECK(pf_update_dev_reboot_blocked() == 0);
+    CHECK(pf_dev_hook_exec("update-state NOPE", reply, sizeof reply) != 0);
+}
+
 void test_dev_hook(int *n, int *fail) {
+    test_update_hook_cmds(n, fail);
     char dir[384];
     if (pf_tmp_template(dir, sizeof dir, "pf1007-hook-XXXXXX") != 0) dir[0] = 0;
     char cfg[384];

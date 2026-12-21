@@ -1,5 +1,5 @@
 #!/bin/sh
-# sunxi_defconfig + fragment + olddefconfig, then zImage, both DTBs, and a
+# sunxi_defconfig + fragment + olddefconfig, then zImage, DTBs, and a
 # module-prepare tree. Runs only inside the pinned image.
 set -eu
 cd /src
@@ -36,6 +36,7 @@ cp -f "$O/arch/arm/boot/zImage" /src/out/image/zImage
 cp -f "$O/arch/arm/boot/dts/allwinner/sun8i-a33-pf1007-blindAM.dtb" /src/out/image/
 cp -f "$O/arch/arm/boot/dts/allwinner/sun8i-a33-pf1007-installer-ro.dtb" /src/out/image/
 cp -f "$O/arch/arm/boot/dts/allwinner/sun8i-a33-pf1007-emmcE.dtb" /src/out/image/
+cp -f "$O/arch/arm/boot/dts/allwinner/sun8i-a33-pf1007-emmc.dtb" /src/out/image/
 PF_SILEAD=${PF_SILEAD:-m}
 if [ "$PF_SILEAD" = m ]; then
     make -C "$KSRC" O="$O" -j"$(nproc)" KCFLAGS="$KCFLAGS" \

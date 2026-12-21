@@ -3,6 +3,9 @@
 # The flag list is pf_mke2fs_backup_argv. No image build and no new source.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 # shellcheck disable=SC1091
 . "$ROOT/image/installer/lib/layout.sh"
 
@@ -41,6 +44,7 @@ fi
 
 _tmp=${TMPDIR:-/tmp}
 _work=$(mktemp -d "$_tmp/mkfs-busybox.XXXXXX")
+pf_tmp_register "$_work"
 trap 'rm -rf "$_work"' EXIT
 pf_mke2fs_backup_argv > "$_work/mke2fs.argv"
 [ -s "$_work/mke2fs.argv" ] || fail "argv empty"

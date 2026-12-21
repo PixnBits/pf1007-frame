@@ -111,8 +111,10 @@ typedef struct {
     int gap_ms;
     int slice;
     unsigned char fill;
-    /* NULL repeats fill for body_len bytes. Non-NULL is body_len bytes,
-       not copied. The caller keeps them valid. memset leaves this NULL. */
+    /* NULL repeats fill for body_len bytes. Non-NULL is body_len bytes.
+       pf_mock_set_release copies them and keeps the copy until
+       pf_mock_stop has joined the HTTPS thread. The caller may leave
+       scope after set_release returns. memset leaves this NULL. */
     const unsigned char *body;
 } pf_mock_rel_route;
 
@@ -122,6 +124,11 @@ typedef struct {
     pf_mock_rel_route route[PF_MOCK_REL_ROUTES];
 } pf_mock_release;
 
+/* Bind DNS UDP and TCP on one 127.0.0.1 port. prefer_port 0 lets the
+   kernel choose; a positive port is tried first. EADDRINUSE retries
+   with a new ephemeral port, a few times, then fails. Other bind errors
+   fail immediately. The caller owns both fds on success. */
+int pf_mock_bind_dns_pair(int prefer_port, int *udp_fd, int *tcp_fd, int *out_port);
 int pf_mock_start(pf_mock **out, const char *dir, const pf_mock_opt *opt);
 void pf_mock_update(pf_mock *m, const pf_mock_opt *opt);
 /* NULL clears release mode. pf_mock_update does not. */
@@ -135,6 +142,8 @@ int pf_mock_https_port(const pf_mock *m);
 int pf_mock_dns_port(const pf_mock *m);
 int pf_mock_sntp_port(const pf_mock *m);
 const char *pf_mock_ca_path(const pf_mock *m);
+/* openssl transcript for make_certs. Under TMPDIR, swept with the test. */
+const char *pf_mock_openssl_log(void);
 /* Points the CA hook at this mock's CA and its sha256. 0 armed, -1 failed. */
 int pf_mock_arm_ca(const pf_mock *m);
 const char *pf_mock_wrong_ca_path(const pf_mock *m);

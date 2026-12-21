@@ -4,6 +4,9 @@
 # the copied shell test. A mutation that still exits 0 has survived.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 cd "$ROOT"
 survived=0
 work=
@@ -58,8 +61,9 @@ run_captured() {
     _name=$1
     _script=$2
     shift 2
+    mkdir -p "$work/tmp"
     set +e
-    _out=$(timeout 180 "$@" "$_script" 2>&1)
+    _out=$(timeout 180 env TMPDIR="$work/tmp" "$@" "$_script" 2>&1)
     _rc=$?
     set -e
     if [ "$_rc" -ne 0 ]; then
@@ -83,6 +87,7 @@ c_one() {
     _old=$6
     _new=$7
     work=$(mktemp -d "${TMPDIR:-/tmp}/updmut.XXXXXX")
+    pf_tmp_register "$work"
     cp "$ROOT/$_src" "$work/src.c"
     apply_edit "$work/src.c" "$_old" "$_new"
     if cmp -s "$ROOT/$_src" "$work/src.c"; then
@@ -163,6 +168,7 @@ sh_commit() {
     _old=$2
     _new=$3
     work=$(mktemp -d "${TMPDIR:-/tmp}/updmut.XXXXXX")
+    pf_tmp_register "$work"
     mkdir -p "$work/tools/frame/tests/update-commit"
     cp "$ROOT/tools/frame/pf-update-commit.sh" "$work/tools/frame/pf-update-commit.sh"
     cp "$ROOT/tools/frame/tests/update-commit/run.sh" \
@@ -182,6 +188,7 @@ sh_apply_prod() {
     _old=$2
     _new=$3
     work=$(mktemp -d "${TMPDIR:-/tmp}/updmut.XXXXXX")
+    pf_tmp_register "$work"
     cp "$ROOT/tools/update/apply_main.c" "$work/apply_main.c"
     apply_edit "$work/apply_main.c" "$_old" "$_new"
     if cmp -s "$ROOT/tools/update/apply_main.c" "$work/apply_main.c"; then
@@ -197,6 +204,7 @@ sh_boot() {
     _old=$2
     _new=$3
     work=$(mktemp -d "${TMPDIR:-/tmp}/updmut.XXXXXX")
+    pf_tmp_register "$work"
     mkdir -p "$work/tests/update" "$work/image/boot"
     cp "$ROOT/tests/update/test_boot_emmc.sh" "$work/tests/update/test_boot_emmc.sh"
     cp "$ROOT/image/boot/boot-emmc.cmd" "$work/image/boot/boot-emmc.cmd"
@@ -313,6 +321,18 @@ c_one window-uses-zone src/update/service.c out/obj/test/src/update/service.o \
 c_one touch-blocks-install src/update/sched.c out/obj/test/src/update/sched.o \
     src/update 'update,update' \
     'in->ms_since_input >= (int64_t)PF_UPD_TOUCH_IDLE_MS' '1'
+c_one off-check-now src/update/sched.c out/obj/test/src/update/sched.o \
+    src/update 'update,update' \
+    'if (!in->check_now) return; /* off-check-now */' \
+    'if (1) return; /* off-check-now */'
+c_one disabled-keeps-last-check src/update/service.c out/obj/test/src/update/service.o \
+    src/update 'svc,svc' \
+    'publish(PF_UPD_ST_DISABLED, st.running_build, st.last_check_wall, 0); /* disabled-keeps-last-check */' \
+    'publish(PF_UPD_ST_DISABLED, st.running_build, 0, 0); /* disabled-keeps-last-check */'
+c_one off-shows-ready src/update/service.c out/obj/test/src/update/service.o \
+    src/update 'svc,svc' \
+    'if (st.staged_ready) { /* off-shows-ready */' \
+    'if (0) { /* off-shows-ready */'
 
 sh_commit giveup-reboot '    "$SYNC"
     "$REBOOT" -f' '    :'

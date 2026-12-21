@@ -36,12 +36,12 @@ pf_space_check() {
     fi
     case "$_have" in
         ''|*[!0-9]*)
-            pf_die E-03 "SD card too small" \
+            pf_die E-03.01 "SD card too small" \
                 "could not measure free space on the backup partition"
             ;;
     esac
     if pf_space_lt "$_have" "$_need"; then
-        pf_die E-03 "SD card too small" \
+        pf_die E-03.01 "SD card too small" \
             "the backup needs more free space than this card has" \
             "need $_need bytes"
     fi

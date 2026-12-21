@@ -6,13 +6,21 @@
 # Not part of make test.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 snap=$(mktemp)
+pf_tmp_register "$snap"
 tar -C "$ROOT" --exclude=out --exclude=.git -cf "$snap" .
 survived=0
 
 restore_work() {
     work=$(mktemp -d)
+    pf_tmp_register "$work"
     tar -C "$work" -xf "$snap"
+    # Keep the directory for the caller. A failure before this line still
+    # removes it when the subshell exits.
+    pf_tmp_handoff "$work"
     printf '%s\n' "$work"
 }
 
@@ -62,6 +70,7 @@ one() {
     extra=0
     if [ "$mutation" = applet-deny ]; then
         tmp=$(mktemp)
+        pf_tmp_register "$tmp"
         sed 's/^# CONFIG_TELNETD is not set$/CONFIG_TELNETD=y/' \
             "$work/image/initramfs/busybox.config" > "$tmp"
         set +e
@@ -830,6 +839,55 @@ work=$(restore_work)
 sed -i '/# mutation-anchor: populate-file-mode$/,/# mutation-anchor: populate-file-mode-end$/d' \
     "$work/image/modes.sh"
 run_fw populate-file-mode "$work" test_image_modes.sh
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: upd-pub-two-blocks$/,/# mutation-anchor: upd-pub-two-blocks-end$/d' \
+    "$work/image/gates.sh"
+one upd-pub-two-blocks "$work"
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: upd-pub-no-private$/,/# mutation-anchor: upd-pub-no-private-end$/d' \
+    "$work/image/gates.sh"
+one upd-pub-no-private "$work"
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: upd-pub-no-placeholder$/,/# mutation-anchor: upd-pub-no-placeholder-end$/d' \
+    "$work/image/gates.sh"
+one upd-pub-no-placeholder "$work"
+
+work=$(restore_work)
+sed -i '/# mutation-anchor: upd-pub-list-call$/,/# mutation-anchor: upd-pub-list-call-end$/d' \
+    "$work/image/gates.sh"
+one upd-pub-list-call "$work"
+
+work=$(restore_work)
+sed -i '\|file /usr/lib/pf1007/installer/lib/sd-fw_env.config |d' \
+    "$work/image/initramfs/list.txt.in"
+set +e
+"$work/tests/check_image_arming.sh" >/dev/null 2>"$work/arming.err"
+rc=$?
+set -e
+if [ "$rc" -ne 0 ]; then
+    report "config not packed" check_image_arming caught
+else
+    report "config not packed" check_image_arming survived
+    cat "$work/arming.err" >&2 || true
+fi
+rm -rf "$work"
+
+work=$(restore_work)
+printf '\npython3 -c "print(1)"\n' >> "$work/image/installer/lib/emmc-write.sh"
+set +e
+"$work/tests/check_image_arming.sh" >/dev/null 2>"$work/arming.err"
+rc=$?
+set -e
+if [ "$rc" -ne 0 ]; then
+    report "python3 reintroduced" check_image_arming caught
+else
+    report "python3 reintroduced" check_image_arming survived
+    cat "$work/arming.err" >&2 || true
+fi
+rm -rf "$work"
 
 rm -f "$snap"
 exit "$survived"

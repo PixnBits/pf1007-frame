@@ -9,7 +9,10 @@
 #include "config.h"
 #include "prescale.h"
 #include "store.h"
+#include "src/update/fetch.h"
+#include "src/update/service.h"
 
+#include <stdint.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -851,6 +854,170 @@ static int query_fill(char *reply, size_t cap, const char *screen, const char *k
     return json_add(reply, cap, &n, "}");
 }
 
+static int g_upd_on;
+static pf_update_status_t g_upd;
+static int g_reboot_block;
+
+int pf_update_dev_apply(pf_update_status_t *st) {
+    if (!st || !g_upd_on) return 0;
+    *st = g_upd;
+    return 0;
+}
+
+int pf_update_dev_reboot_blocked(void) { return g_reboot_block; }
+
+static int upd_state_of(const char *s) {
+    if (strcmp(s, "UNSUPPORTED") == 0) return PF_UPD_ST_UNSUPPORTED;
+    if (strcmp(s, "DISABLED") == 0) return PF_UPD_ST_DISABLED;
+    if (strcmp(s, "UPTODATE") == 0) return PF_UPD_ST_UPTODATE;
+    if (strcmp(s, "CHECKING") == 0) return PF_UPD_ST_CHECKING;
+    if (strcmp(s, "DOWNLOADING") == 0) return PF_UPD_ST_DOWNLOADING;
+    if (strcmp(s, "READY") == 0) return PF_UPD_ST_READY;
+    if (strcmp(s, "INSTALLING") == 0) return PF_UPD_ST_INSTALLING;
+    if (strcmp(s, "FAILED") == 0) return PF_UPD_ST_FAILED;
+    if (strcmp(s, "ROLLED_BACK") == 0) return PF_UPD_ST_ROLLED_BACK;
+    return -1;
+}
+
+static int upd_code_of(const char *s, int *out) {
+    static const struct {
+        const char *name;
+        int code;
+    } tab[] = {
+        {"OK", PF_UPF_OK},         {"CLOCK", PF_UPF_CLOCK},     {"BUSY", PF_UPF_BUSY},
+        {"HTTP", PF_UPF_HTTP},     {"REDIRECT", PF_UPF_REDIRECT}, {"NOTFOUND", PF_UPF_NOTFOUND},
+        {"LIMIT", PF_UPF_LIMIT},   {"BADSIG", PF_UPF_BADSIG},   {"NOKEY", PF_UPF_NOKEY},
+        {"HASH", PF_UPF_HASH},     {"SIZE", PF_UPF_SIZE},       {"TRUNC", PF_UPF_TRUNC},
+        {"OLD", PF_UPF_OLD},       {"FLOOR", PF_UPF_FLOOR},     {"MINFROM", PF_UPF_MINFROM},
+        {"BAD", PF_UPF_BAD},       {"BOARD", PF_UPF_BOARD},     {"TAG", PF_UPF_TAG},
+        {"PARSE", PF_UPF_PARSE},   {"UNNUMBERED", PF_UPF_UNNUMBERED}, {"NOFILE", PF_UPF_NOFILE},
+        {"REJECTED", PF_UPF_REJECTED}, {"IO", PF_UPF_IO},       {"CANCEL", PF_UPF_CANCEL},
+        {"SPACE", PF_UPF_SPACE},   {"JUMP", PF_UPF_JUMP},       {"STALE", PF_UPF_STALE},
+        {"ISSUED", PF_UPF_ISSUED}};
+    size_t i;
+    for (i = 0; i < sizeof tab / sizeof tab[0]; i++) {
+        if (strcmp(s, tab[i].name) == 0) {
+            *out = tab[i].code;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int upd_u64(const char *s, int64_t *out) {
+    int64_t v = 0;
+    size_t i;
+    if (!s || !s[0]) return 0;
+    for (i = 0; s[i]; i++) {
+        int d;
+        if (s[i] < '0' || s[i] > '9') return 0;
+        if (i > 18) return 0;
+        d = s[i] - '0';
+        if (v > (INT64_MAX - d) / 10) return 0;
+        v = v * 10 + d;
+    }
+    *out = v;
+    return 1;
+}
+
+static int cmd_update_state(const char *rest, char *reply, size_t cap) {
+    char buf[160];
+    char *tok[6];
+    int nt = 0;
+    int i, st, code = 0, have_code = 0, have_lc = 0;
+    while (*rest == ' ' || *rest == '\t') rest++;
+    if (!*rest) {
+        snprintf(reply, cap, "err");
+        return -1;
+    }
+    snprintf(buf, sizeof buf, "%s", rest);
+    {
+        char *p = buf;
+        while (*p && nt < 6) {
+            while (*p == ' ' || *p == '\t') p++;
+            if (!*p) break;
+            tok[nt++] = p;
+            while (*p && *p != ' ' && *p != '\t') p++;
+            if (*p) *p++ = 0;
+        }
+    }
+    if (nt < 1 || nt > 4) {
+        snprintf(reply, cap, "err");
+        return -1;
+    }
+    if (strcmp(tok[0], "off") == 0) {
+        if (nt != 1) {
+            snprintf(reply, cap, "err");
+            return -1;
+        }
+        g_upd_on = 0;
+        memset(&g_upd, 0, sizeof g_upd);
+        snprintf(reply, cap, "ok");
+        return 0;
+    }
+    st = upd_state_of(tok[0]);
+    if (st < 0) {
+        snprintf(reply, cap, "err");
+        return -1;
+    }
+    memset(&g_upd, 0, sizeof g_upd);
+    g_upd.state = st;
+    for (i = 1; i < nt; i++) {
+        int c = 0;
+        int64_t n = 0;
+        if (strchr(tok[i], '.')) {
+            if (g_upd.version[0] || strlen(tok[i]) >= sizeof g_upd.version) {
+                snprintf(reply, cap, "err");
+                return -1;
+            }
+            snprintf(g_upd.version, sizeof g_upd.version, "%s", tok[i]);
+            continue;
+        }
+        if (upd_code_of(tok[i], &c)) {
+            if (have_code) {
+                snprintf(reply, cap, "err");
+                return -1;
+            }
+            code = c;
+            have_code = 1;
+            continue;
+        }
+        if (!upd_u64(tok[i], &n)) {
+            snprintf(reply, cap, "err");
+            return -1;
+        }
+        if (!have_code && n <= 27) {
+            code = (int)n;
+            have_code = 1;
+            continue;
+        }
+        if (have_lc) {
+            snprintf(reply, cap, "err");
+            return -1;
+        }
+        have_lc = 1;
+        g_upd.last_check = n;
+    }
+    g_upd.error = code;
+    g_upd_on = 1;
+    (void)have_code;
+    (void)have_lc;
+    snprintf(reply, cap, "ok");
+    return 0;
+}
+
+static int cmd_upd_restart_fail(const char *rest, char *reply, size_t cap) {
+    while (*rest == ' ' || *rest == '\t') rest++;
+    if (strcmp(rest, "on") == 0) g_reboot_block = 1;
+    else if (strcmp(rest, "off") == 0) g_reboot_block = 0;
+    else {
+        snprintf(reply, cap, "err");
+        return -1;
+    }
+    snprintf(reply, cap, "ok");
+    return 0;
+}
+
 int pf_dev_hook_exec(const char *line, char *reply, size_t cap) {
     const char *p;
     if (!reply || cap < 4) return -1;
@@ -928,6 +1095,12 @@ int pf_dev_hook_exec(const char *line, char *reply, size_t cap) {
         return cmd_fault(line + 5, reply, cap);
     if (strncmp(line, "seed", 4) == 0 && (line[4] == 0 || line[4] == ' ' || line[4] == '\t'))
         return cmd_seed(line + 4, reply, cap);
+    if (strncmp(line, "update-state", 12) == 0 &&
+        (line[12] == 0 || line[12] == ' ' || line[12] == '\t'))
+        return cmd_update_state(line + 12, reply, cap);
+    if (strncmp(line, "update-reboot-fail", 18) == 0 &&
+        (line[18] == 0 || line[18] == ' ' || line[18] == '\t'))
+        return cmd_upd_restart_fail(line + 18, reply, cap);
     snprintf(reply, cap, "err");
     return -1;
 }

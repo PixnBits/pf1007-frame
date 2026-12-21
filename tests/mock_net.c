@@ -49,6 +49,12 @@ struct pf_mock {
     int n_tids;
     pf_mock_stats stats;
     pf_mock_release rel;
+    /* Heap copies of route bodies. An in-flight request holds pointers
+       from an earlier rel snapshot, so these live until the HTTPS
+       thread has been joined. */
+    unsigned char **owned;
+    int owned_n;
+    int owned_cap;
     int list_101_left;
     int cert_which;
     char dir[512];
@@ -113,11 +119,15 @@ static int bind_udp(int port, int *out_port) {
     in.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     in.sin_port = htons((uint16_t)port);
     if (bind(fd, (struct sockaddr *)&in, sizeof in) != 0) {
+        int err = errno;
         close(fd);
+        errno = err;
         return -1;
     }
     if (getsockname(fd, (struct sockaddr *)&in, &sl) != 0) {
+        int err = errno;
         close(fd);
+        errno = err;
         return -1;
     }
     set_nb(fd);
@@ -136,18 +146,70 @@ static int bind_tcp(int port) {
     in.sin_family = AF_INET;
     in.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     in.sin_port = htons((uint16_t)port);
-    if (bind(fd, (struct sockaddr *)&in, sizeof in) != 0 || listen(fd, 16) != 0) {
+    if (bind(fd, (struct sockaddr *)&in, sizeof in) != 0) {
+        int err = errno;
         close(fd);
+        errno = err;
+        return -1;
+    }
+    if (listen(fd, 16) != 0) {
+        int err = errno;
+        close(fd);
+        errno = err;
         return -1;
     }
     set_nb(fd);
     if (port == 0) {
         if (getsockname(fd, (struct sockaddr *)&in, &sl) != 0) {
+            int err = errno;
             close(fd);
+            errno = err;
             return -1;
         }
     }
     return fd;
+}
+
+/* EADDRINUSE on the TCP listen (the UDP port can already be a live TCP
+   port) retries with a new ephemeral port. Other errors fail immediately. */
+int pf_mock_bind_dns_pair(int prefer_port, int *udp_fd, int *tcp_fd, int *out_port) {
+    int attempt;
+    int port;
+    if (!udp_fd || !tcp_fd || !out_port) return -1;
+    if (prefer_port < 0 || prefer_port > 65535) return -1;
+    *udp_fd = -1;
+    *tcp_fd = -1;
+    *out_port = 0;
+    port = prefer_port;
+    for (attempt = 0; attempt < 8; attempt++) {
+        int udp, tcp, got = 0, err;
+        udp = bind_udp(port, &got);
+        if (udp < 0) {
+            err = errno;
+            if (err != EADDRINUSE) {
+                fprintf(stderr, "pf_mock_start: dns bind: %s\n", strerror(err));
+                return -1;
+            }
+            port = 0;
+            continue;
+        }
+        tcp = bind_tcp(got);
+        if (tcp >= 0) {
+            *udp_fd = udp;
+            *tcp_fd = tcp;
+            *out_port = got;
+            return 0;
+        }
+        err = errno;
+        close(udp);
+        if (err != EADDRINUSE) {
+            fprintf(stderr, "pf_mock_start: dns bind: %s\n", strerror(err));
+            return -1;
+        }
+        port = 0;
+    }
+    fprintf(stderr, "pf_mock_start: dns bind: %s\n", strerror(EADDRINUSE));
+    return -1;
 }
 
 static int put_name(uint8_t *dst, int cap, const char *name) {
@@ -819,6 +881,96 @@ static int release_serve(pf_mock *m, mbedtls_ssl_context *ssl, int fd, const pf_
     return 0;
 }
 
+static int write_repeat(mbedtls_ssl_context *ssl, char ch, size_t n) {
+    char buf[256];
+    memset(buf, ch, sizeof buf);
+    while (n) {
+        size_t c = n > sizeof buf ? sizeof buf : n;
+        if (ssl_write_full(ssl, buf, c) != 0) return -1;
+        n -= c;
+    }
+    return 0;
+}
+
+static int write_pad_line(mbedtls_ssl_context *ssl) {
+    char line[89];
+    memcpy(line, "X-Pad: ", 7);
+    memset(line + 7, 'p', 80);
+    line[87] = '\r';
+    line[88] = '\n';
+    return ssl_write_full(ssl, line, sizeof line);
+}
+
+/* Header block through the blank line is just under `target` and at least
+   target-89. 12000 sits above the old 8192 cap and under 32 KiB. 33000
+   sits above 32 KiB. */
+static int send_header_block(mbedtls_ssl_context *ssl, size_t target) {
+    const char *status = "HTTP/1.1 200 x\r\n";
+    const char *tail = "Content-Length: 2\r\n\r\n";
+    size_t sent = strlen(status);
+    size_t tail_n = strlen(tail);
+    if (ssl_write_full(ssl, status, sent) != 0) return -1;
+    while (sent + sizeof(char[89]) + tail_n < target) {
+        if (write_pad_line(ssl) != 0) return -1;
+        sent += 89;
+    }
+    if (ssl_write_full(ssl, tail, tail_n) != 0) return -1;
+    return ssl_write_full(ssl, "OK", 2);
+}
+
+/* Location value is `value_n` bytes and names /hdr-land. with_csp adds one
+   4300-byte Content-Security-Policy line after Location, matching GitHub's
+   order (the long unused line follows a header the client keeps). */
+static int send_loc_value(mbedtls_ssl_context *ssl, size_t value_n, int with_csp) {
+    const char *head = "Location: /hdr-land?sig=";
+    const char *end = "\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n";
+    size_t head_n = strlen(head);
+    if (value_n < head_n) return -1;
+    if (ssl_write_full(ssl, "HTTP/1.1 302 x\r\n", 16) != 0) return -1;
+    if (ssl_write_full(ssl, head, head_n) != 0) return -1;
+    if (write_repeat(ssl, 'q', value_n - head_n) != 0) return -1;
+    if (with_csp) {
+        const char *cname = "\r\nContent-Security-Policy: ";
+        size_t cn = strlen(cname);
+        /* 2 bytes of the CRLF are already in cname. The CSP line itself is 4300. */
+        if (cn < 2 || 4300 < cn - 2) return -1;
+        if (ssl_write_full(ssl, cname, cn) != 0) return -1;
+        if (write_repeat(ssl, 'a', 4300 - (cn - 2)) != 0) return -1;
+    }
+    return ssl_write_full(ssl, end, strlen(end));
+}
+
+static int send_status_over(mbedtls_ssl_context *ssl) {
+    const char *st = "HTTP/1.1 200 ";
+    size_t st_n = strlen(st);
+    if (st_n > 2048) return -1;
+    if (ssl_write_full(ssl, st, st_n) != 0) return -1;
+    if (write_repeat(ssl, 'x', 2048 - st_n) != 0) return -1;
+    return ssl_write_full(ssl, "\r\nContent-Length: 2\r\n\r\nOK", 25);
+}
+
+static int send_huge_unused(mbedtls_ssl_context *ssl) {
+    const char *pre = "HTTP/1.1 200 x\r\nX-Unused: ";
+    if (ssl_write_full(ssl, pre, strlen(pre)) != 0) return -1;
+    if (write_repeat(ssl, 'u', 40000) != 0) return -1;
+    return ssl_write_full(ssl, "\r\nContent-Length: 2\r\n\r\nOK", 25);
+}
+
+static int send_cl_over(mbedtls_ssl_context *ssl) {
+    const char *pre = "HTTP/1.1 200 x\r\nContent-Length: ";
+    if (ssl_write_full(ssl, pre, strlen(pre)) != 0) return -1;
+    if (write_repeat(ssl, '1', 5000) != 0) return -1;
+    return ssl_write_full(ssl, "\r\n\r\nX", 5);
+}
+
+/* Long unused line and no CRLF. The connection then closes. */
+static int send_nocrlf(mbedtls_ssl_context *ssl) {
+    const char *pre = "HTTP/1.1 200 x\r\nX-Unused: ";
+    if (ssl_write_full(ssl, pre, strlen(pre)) != 0) return -1;
+    if (write_repeat(ssl, 'z', 5000) != 0) return -1;
+    return -1;
+}
+
 static int handle_request(pf_mock *m, mbedtls_ssl_context *ssl, int fd, const char *method, const char *path, const char *hdr, const char *body) {
     pf_mock_opt opt;
     pf_mock_release rel;
@@ -980,6 +1132,17 @@ static int handle_request(pf_mock *m, mbedtls_ssl_context *ssl, int fd, const ch
             "HTTP/1.1 200 x\r\nX-Name: a\0b\r\nContent-Length: 2\r\n\r\nOK";
         return ssl_write_full(ssl, s, sizeof s - 1);
     }
+    if (strcmp(path, "/hdr-csp") == 0) return send_loc_value(ssl, 930, 1);
+    if (strcmp(path, "/hdr-loc-1500") == 0) return send_loc_value(ssl, 1500, 0);
+    if (strcmp(path, "/hdr-loc-over") == 0) return send_loc_value(ssl, 5000, 0);
+    if (strcmp(path, "/hdr-status-over") == 0) return send_status_over(ssl);
+    if (strcmp(path, "/hdr-block-fit") == 0) return send_header_block(ssl, 12000);
+    if (strcmp(path, "/hdr-block-over") == 0) return send_header_block(ssl, 33000);
+    if (strcmp(path, "/hdr-line-over") == 0) return send_huge_unused(ssl);
+    if (strcmp(path, "/hdr-cl-over") == 0) return send_cl_over(ssl);
+    if (strcmp(path, "/hdr-nocrlf") == 0) return send_nocrlf(ssl);
+    if (strncmp(path, "/hdr-land", 9) == 0 && (path[9] == 0 || path[9] == '?'))
+        return reply(ssl, 200, NULL, "landed", 6, "text/plain");
     if (strcmp(path, "/post-302") == 0)
         return reply(ssl, 302, "Location: /post-forbid\r\n", "", 0, "text/plain");
     if (strcmp(path, "/post-303") == 0)
@@ -1198,7 +1361,11 @@ static int handle_request(pf_mock *m, mbedtls_ssl_context *ssl, int fd, const ch
     return reply(ssl, 404, NULL, "", 0, "text/plain");
 }
 
-static int read_http(mbedtls_ssl_context *ssl, char **hdr_out, char **body_out, char *method, char *path) {
+/* Follow targets in the header tests are longer than the old 800-byte cap. */
+enum { MOCK_REQ_PATH_MAX = 4096 };
+
+static int read_http(mbedtls_ssl_context *ssl, char **hdr_out, char **body_out, char *method,
+                     size_t method_n, char *path, size_t path_n) {
     char *hdr = (char *)malloc(8192);
     size_t n = 0;
     char *end;
@@ -1229,14 +1396,18 @@ static int read_http(mbedtls_ssl_context *ssl, char **hdr_out, char **body_out, 
             free(hdr);
             return -1;
         }
-        if ((size_t)(sp1 - hdr) >= 8 || (size_t)(sp2 - sp1) >= 800) {
-            free(hdr);
-            return -1;
+        {
+            size_t mlen = (size_t)(sp1 - hdr);
+            size_t plen = (size_t)(sp2 - (sp1 + 1));
+            if (mlen + 1 > method_n || plen + 1 > path_n) {
+                free(hdr);
+                return -1;
+            }
+            memcpy(method, hdr, mlen);
+            method[mlen] = 0;
+            memcpy(path, sp1 + 1, plen);
+            path[plen] = 0;
         }
-        memcpy(method, hdr, (size_t)(sp1 - hdr));
-        method[sp1 - hdr] = 0;
-        memcpy(path, sp1 + 1, (size_t)(sp2 - sp1 - 1));
-        path[sp2 - sp1 - 1] = 0;
         {
             char *q = strchr(path, '?');
             /* Keep the query; handlers look at it. Strip nothing. */
@@ -1286,23 +1457,14 @@ static void serve_fd(pf_mock *m, int fd) {
         return;
     }
     for (;;) {
-        char method[8], path[800];
+        char method[8], path[MOCK_REQ_PATH_MAX];
         char *hdr = NULL, *body = NULL;
         if (mock_stopping(m)) break;
-        if (read_http(&ssl, &hdr, &body, method, path) != 0) break;
-        {
-            char *qmark = strchr(path, '?');
-            char pathonly[800];
-            snprintf(pathonly, sizeof pathonly, "%s", path);
-            if (qmark && strcmp(method, "POST") == 0) {
-                /* POST entry.cgi has no query. */
-            }
-            (void)pathonly;
-            if (handle_request(m, &ssl, fd, method, path, hdr, body) != 0) {
-                free(hdr);
-                free(body);
-                break;
-            }
+        if (read_http(&ssl, &hdr, &body, method, sizeof method, path, sizeof path) != 0) break;
+        if (handle_request(m, &ssl, fd, method, path, hdr, body) != 0) {
+            free(hdr);
+            free(body);
+            break;
         }
         free(hdr);
         free(body);
@@ -1430,9 +1592,22 @@ static int write_custom_certs(FILE *f, const pf_mock *m) {
     return 0;
 }
 
+const char *pf_mock_openssl_log(void) {
+    static char path[384];
+    if (!path[0]) {
+        if (pf_tmp_template(path, sizeof path, "pf1007-mock-openssl.log") != 0) {
+            path[0] = 0;
+            return "";
+        }
+    }
+    return path;
+}
+
 static int make_certs(pf_mock *m) {
     char script[640];
-    char cmd[700];
+    char cmd[1600];
+    const char *log_path;
+    int nw;
     int custom = m->opt.leaf_not_before || m->opt.leaf_not_after || m->opt.mid_not_before ||
                  m->opt.extra_not_before;
     /* Fixed window. req -x509 -days stamps notBefore from the wall clock, and
@@ -1477,8 +1652,11 @@ static int make_certs(pf_mock *m) {
         }
         if (fclose(cf) != 0) return -1;
     }
-    snprintf(cmd, sizeof cmd, "cd '%s' && sh mkcert.sh >/tmp/pf1007-mock-openssl.log 2>&1", m->dir);
-    pf_tmp_note("/tmp/pf1007-mock-openssl.log");
+    log_path = pf_mock_openssl_log();
+    if (!log_path[0]) return -1;
+    nw = snprintf(cmd, sizeof cmd, "cd '%s' && sh mkcert.sh >'%s' 2>&1", m->dir, log_path);
+    if (nw < 0 || (size_t)nw >= sizeof cmd) return -1;
+    pf_tmp_note(log_path);
     if (system(cmd) != 0) return -1;
     snprintf(m->ca_path, sizeof m->ca_path, "%s/ca.crt", m->dir);
     snprintf(m->wrong_ca, sizeof m->wrong_ca, "%s/other.crt", m->dir);
@@ -1579,8 +1757,16 @@ int pf_mock_start(pf_mock **out, const char *dir, const pf_mock_opt *opt) {
         return -1;
     }
     m->ssl_ready = 1;
-    fd_store(&m->dns_udp, bind_udp(0, &m->dns_port));
-    fd_store(&m->dns_tcp, bind_tcp(m->dns_port));
+    {
+        int udp = -1, tcp = -1, port = 0;
+        if (pf_mock_bind_dns_pair(0, &udp, &tcp, &port) != 0) {
+            pf_mock_stop(m);
+            return -1;
+        }
+        fd_store(&m->dns_udp, udp);
+        fd_store(&m->dns_tcp, tcp);
+        m->dns_port = port;
+    }
     fd_store(&m->sntp_udp, bind_udp(0, &m->sntp_port));
     fd_store(&m->https_fd, bind_tcp(0));
     if (fd_load(&m->dns_udp) < 0 || fd_load(&m->dns_tcp) < 0 || fd_load(&m->sntp_udp) < 0 ||
@@ -1628,11 +1814,73 @@ void pf_mock_update(pf_mock *m, const pf_mock_opt *opt) {
     pthread_mutex_unlock(&m->mu);
 }
 
+static int mock_own(pf_mock *m, unsigned char *p) {
+    unsigned char **next;
+    int cap;
+    if (m->owned_n >= m->owned_cap) {
+        cap = m->owned_cap > 0 ? m->owned_cap * 2 : 8;
+        next = realloc(m->owned, (size_t)cap * sizeof *next);
+        if (!next) return -1;
+        m->owned = next;
+        m->owned_cap = cap;
+    }
+    m->owned[m->owned_n++] = p;
+    return 0;
+}
+
+static void mock_free_owned(pf_mock *m) {
+    int i;
+    for (i = 0; i < m->owned_n; i++) free(m->owned[i]);
+    free(m->owned);
+    m->owned = NULL;
+    m->owned_n = 0;
+    m->owned_cap = 0;
+}
+
 void pf_mock_set_release(pf_mock *m, const pf_mock_release *rel) {
+    pf_mock_release copy;
+    unsigned char *fresh[PF_MOCK_REL_ROUTES];
+    int nfresh = 0;
+    int i, n, stored;
     if (!m) return;
+    if (!rel) {
+        pthread_mutex_lock(&m->mu);
+        memset(&m->rel, 0, sizeof m->rel);
+        pthread_mutex_unlock(&m->mu);
+        return;
+    }
+    copy = *rel;
+    n = copy.n_routes;
+    if (n < 0) n = 0;
+    if (n > PF_MOCK_REL_ROUTES) n = PF_MOCK_REL_ROUTES;
+    for (i = 0; i < PF_MOCK_REL_ROUTES; i++) {
+        pf_mock_rel_route *rt = &copy.route[i];
+        unsigned char *p;
+        if (i >= n || !rt->body || rt->body_len <= 0) {
+            rt->body = NULL;
+            continue;
+        }
+        p = malloc((size_t)rt->body_len);
+        if (!p) {
+            while (nfresh > 0) free(fresh[--nfresh]);
+            return;
+        }
+        memcpy(p, rt->body, (size_t)rt->body_len);
+        rt->body = p;
+        fresh[nfresh++] = p;
+    }
     pthread_mutex_lock(&m->mu);
-    if (rel) m->rel = *rel;
-    else memset(&m->rel, 0, sizeof m->rel);
+    stored = 0;
+    for (i = 0; i < nfresh; i++) {
+        if (mock_own(m, fresh[i]) != 0) break;
+        stored++;
+    }
+    if (stored != nfresh) {
+        for (i = stored; i < nfresh; i++) free(fresh[i]);
+        pthread_mutex_unlock(&m->mu);
+        return;
+    }
+    m->rel = copy;
     pthread_mutex_unlock(&m->mu);
 }
 
@@ -1754,6 +2002,8 @@ void pf_mock_stop(pf_mock *m) {
         pthread_join(m->https_th, NULL);
         m->https_started = 0;
     }
+    /* Joined, so no request still reads a route body. */
+    mock_free_owned(m);
     if (m->ssl_ready) {
         for (i = 0; i < 3; i++) {
             mbedtls_ssl_config_free(&m->conf[i]);

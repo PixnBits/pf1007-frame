@@ -4,10 +4,14 @@
 # stays docker-free. The firmware-assertion fixture always runs.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 # shellcheck disable=SC1091
 . "$ROOT/image/common.sh"
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/aic-assert.XXXXXX")
+pf_tmp_register "$tmp"
 mkdir -p "$tmp/out/image/modules" "$tmp/out/image/firmware"
 : > "$tmp/out/image/modules/aic8800_bsp.ko"
 : > "$tmp/out/image/modules/aic8800_fdrv.ko"
@@ -56,8 +60,10 @@ reject_file() {
     rm -rf "$3"
 }
 fw=$(mktemp -d "${TMPDIR:-/tmp}/aic-fw.XXXXXX")
+pf_tmp_register "$fw"
 reject_file "$fw/lib/firmware/aic8800/fmacfw.bin" "$fw" "$fw"
 blob=$(mktemp -d "${TMPDIR:-/tmp}/aic-blob.XXXXXX")
+pf_tmp_register "$blob"
 reject_file "$blob/aic8800fw.bin" "$blob" "$blob"
 reject_file "$tmp/out/image/radio.fw" "$tmp" "$tmp/out/image/radio.fw"
 reject_file "$tmp/out/image/aic_userconfig_8800dc.txt" "$tmp" "$tmp/out/image/aic_userconfig_8800dc.txt"

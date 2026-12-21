@@ -3,6 +3,9 @@
 # streamstat --selftest fail. Docker with --network none, pinned images.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 cd "$ROOT"
 survived=0
 survivor_n=0
@@ -38,6 +41,7 @@ fi
 
 prepare() {
     work=$(mktemp -d)
+    pf_tmp_register "$work"
     mkdir -p "$work/tools/fw" "$work/third_party"
     cp "$ROOT/Makefile" "$work/Makefile"
     cp "$ROOT/tools/fw/streamstat.c" "$work/tools/fw/streamstat.c"
@@ -46,6 +50,9 @@ prepare() {
     # under `docker run -v "$work:/src"`.
     ln -s /opt/pf-docker "$work/docker"
     ln -s /opt/pf-lvgl "$work/third_party/lvgl"
+    # Keep the directory for the caller. A failure before this line still
+    # removes it when the subshell exits.
+    pf_tmp_handoff "$work"
     printf '%s\n' "$work"
 }
 
@@ -95,6 +102,10 @@ expect_caught() {
 }
 
 printf '%s\n' 'mutation | failing test name(s) | result'
+
+# prepare runs under $(...). Arm here so the work directory stays on
+# this shell's list after the function returns.
+pf_tmp_arm
 
 # (i) Flip one round constant in the generated assembly.
 work=$(prepare)

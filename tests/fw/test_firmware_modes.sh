@@ -3,10 +3,14 @@
 # Never creates or deletes $ROOT/out/image-devfw or image-devconsole-devfw.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 cd "$ROOT"
 # shellcheck disable=SC1091
 . "$ROOT/tests/fw/lib.sh"
 work=$(mktemp -d)
+pf_tmp_register "$work"
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/bin"
 printf '%s\n' '#!/bin/sh' 'echo fake-docker >&2' 'exit 1' > "$work/bin/docker"
@@ -231,12 +235,20 @@ if grep -q '^PF_FIRMWARE=' "$work/release/p1/BUILDINFO"; then
     exit 1
 fi
 lines=$(wc -l < "$work/release/p1/BUILDINFO" | tr -d ' ')
-if [ "$lines" != 6 ]; then
+if [ "$lines" != 8 ]; then
     echo "release BUILDINFO has $lines lines" >&2
+    exit 1
+fi
+if ! grep -q '^PF_VERSION=' "$work/release/p1/BUILDINFO"; then
+    echo "release BUILDINFO missing PF_VERSION" >&2
     exit 1
 fi
 if ! grep -q '^PF_BUILD_NUM=0$' "$work/release/p1/BUILDINFO"; then
     echo "release BUILDINFO missing PF_BUILD_NUM=0" >&2
+    exit 1
+fi
+if ! grep -q '^PF_EMMC_BOOT0=uboot$' "$work/release/p1/BUILDINFO"; then
+    echo "release BUILDINFO missing PF_EMMC_BOOT0=uboot" >&2
     exit 1
 fi
 if ! grep -q '/usr/bin/fwtool' "$work/release/initramfs/list.txt"; then
@@ -265,6 +277,8 @@ fi
 grep -q 'PF_BUILD_NUM must be a decimal integer' "$work/badnum.err"
 
 rm -f "$abs/fw_patch_8800dc_u02h.bin"
+mkdir -p "$work/missing"
+printf 'u-boot-emmc-fixture\n' > "$work/missing/u-boot-emmc.bin"
 if env -u PF_NO_FIRMWARE -u PF_DEV_CONSOLE PF_FIRMWARE_DIR="$abs" \
     PF_FIRMWARE_CONFIRM=1 PF_GEN_OUT="$work/missing" \
     "$ROOT/image/initramfs/gen.sh" >"$work/miss.out" 2>"$work/miss.err"; then

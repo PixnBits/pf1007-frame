@@ -31,6 +31,8 @@
 #include "worker.h"
 #include "src/net/ca.h"
 #include "src/net/timepol.h"
+#include "src/update/fetch.h"
+#include "src/update/service.h"
 
 #include "lvgl.h"
 
@@ -80,6 +82,8 @@ static uint32_t fake_tick(void) { return (uint32_t)g_ms; }
    include clock.h, which requires PF_SOURCE_DATE_EPOCH. */
 void pf_clock_test_hooks(time_t (*now_fn)(void), int (*set_fn)(time_t t));
 void pf_clock_test_set_trusted(int on);
+void pf_net_test_paths(const char *resolv_path, const char *route_path);
+int pf_net_link_up(void);
 static time_t g_live_now = 1893456000;
 static time_t live_now(void) { return g_live_now; }
 static int live_set(time_t t) {
@@ -2774,10 +2778,38 @@ static int open_back(const char *row, const char *screen) {
     return 0;
 }
 
+static int dotted_version(const char *s) {
+    int dots = 0;
+    int digits = 0;
+    if (!s || !s[0]) return 0;
+    while (*s) {
+        if (*s >= '0' && *s <= '9') {
+            digits++;
+            s++;
+            continue;
+        }
+        if (*s == '.' && digits > 0) {
+            dots++;
+            digits = 0;
+            s++;
+            continue;
+        }
+        return 0;
+    }
+    return dots >= 1 && dots <= 3 && digits > 0;
+}
+
 static int expect_version(const char *el) {
     const char *s = pf_app_test_text(el);
-    if (!s || strncmp(s, "Version ", 8) != 0 || s[8] == 0 ||
-        strcmp(s, "Version 1.4.2") == 0) {
+    int ok = 0;
+    if (s && strcmp(s, "Version 1.4.2") != 0) {
+        if (strcmp(s, "Test build") == 0 || strcmp(s, "Update ready") == 0 ||
+            strcmp(s, "Update didn't work") == 0)
+            ok = 1;
+        else if (strncmp(s, "Version ", 8) == 0 && dotted_version(s + 8))
+            ok = 1;
+    }
+    if (!ok) {
         fprintf(stderr, "version %s got \"%s\"\n", el, s ? s : "(null)");
         g_fail++;
         return -1;
@@ -4671,8 +4703,8 @@ static int source_ready_row(const char *user, int *inited) {
             g_fail++;
             return -1;
         }
-        /* The seeded source stays Ready with no photos. The count follows
-           the source, not the row slot. */
+        /* The old example-nas seed is absent. A row with that id, if a test
+           added one, stays Ready with no photos. The count follows the source. */
         if (nas >= 0) {
             if (pf_app_test_source_row(nas, &row) != 0) return -1;
             if (strcmp(row.status, "Ready") != 0 ||
@@ -7162,8 +7194,483 @@ done:
 #undef RCHECK
 #undef ACHECK
 
+/* Fresh setup has no seeded NAS. Continue warns and proceeds. Start shows
+   built-in defaults when the user directory is empty. */
+static int no_default_nas(const char *user, int *inited) {
+    char cfg[384];
+    char empty_defs[384];
+    be_source_t list[8];
+    int n = 0;
+    int i;
+    int fails;
+    const char *warn = "Built-in default photos will be used.";
+    const char *done_value = "Built-in default photos";
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-asan-nonas-XXXXXX") != 0) return -1;
+    if (pf_tmp_template(empty_defs, sizeof empty_defs, "pf1007-asan-nonasdef-XXXXXX") != 0)
+        return -1;
+    if (!mkdtemp(cfg) || !mkdtemp(empty_defs)) return -1;
+    setenv("PF_DEFAULTS_DIR", "assets/defaults", 1);
+    wipe(user);
+    lv_display_set_rotation(g_disp, LV_DISPLAY_ROTATION_270);
+    pf_app_test_set_portrait(0);
+    pf_app_test_set_sources_settings(0);
+    if (!*inited) {
+        pf_app_init(cfg, user);
+        *inited = 1;
+    }
+    fails = g_fail;
+
+    pf_app_test_launch(cfg, user, 0, 60, 0);
+    CHECK(be_sources_list(list, 8, &n) == BE_OK);
+    CHECK(n == 0);
+    for (i = 0; i < n; i++)
+        CHECK(strcmp(list[i].id, "example-nas") != 0);
+
+    pf_app_test_open("05e-sources-empty");
+    g_ms += 400;
+    render_now();
+    CHECK(strcmp(pf_app_test_screen(), "05e-sources-empty") == 0);
+    expect_text("msg.body[0]", warn);
+    pf_app_test_select("05e-sources-empty", 1);
+    expect_text("msg.body[0]", warn);
+    expect_text("msg.body[1]", "");
+    pf_app_test_set_portrait(0);
+    pf_app_test_open("05e-sources-empty");
+    g_ms += 400;
+    render_now();
+
+    if (tap_named("05e-sources-empty", "add") != 0) return -1;
+    CHECK(strcmp(pf_app_test_screen(), "06a-synology-form") == 0);
+
+    pf_app_test_set_sources_settings(1);
+    pf_app_test_open("05e-sources-empty");
+    g_ms += 400;
+    render_now();
+    CHECK(pf_app_test_hidden("continue") == 1);
+    pf_app_test_set_sources_settings(0);
+    pf_app_test_open("05e-sources-empty");
+    g_ms += 400;
+    render_now();
+    CHECK(pf_app_test_hidden("continue") == 0);
+    if (tap_named("05e-sources-empty", "continue") != 0) return -1;
+    CHECK(strcmp(pf_app_test_screen(), "08-preferences") == 0);
+
+    pf_app_test_launch(cfg, user, 0, 60, 0);
+    pf_app_test_open("09-done");
+    g_ms += 400;
+    render_now();
+    CHECK(strcmp(pf_app_test_screen(), "09-done") == 0);
+    expect_text("conn[1].label", "Photos");
+    expect_text("conn[1].value", done_value);
+    CHECK(pf_app_test_hidden("conn[2].label") == 1);
+    CHECK(pf_app_test_start_off() == 0);
+
+    setenv("PF_DEFAULTS_DIR", empty_defs, 1);
+    render_now();
+    CHECK(pf_app_test_start_off() == 1);
+    if (tap_named("09-done", "start") != 0) return -1;
+    CHECK(strcmp(pf_app_test_screen(), "09-done") == 0);
+
+    setenv("PF_DEFAULTS_DIR", "assets/defaults", 1);
+    render_now();
+    CHECK(pf_app_test_start_off() == 0);
+    if (tap_named("09-done", "start") != 0) return -1;
+    CHECK(screen_is_show());
+    CHECK(pf_app_test_on_samples() == 1);
+
+    wipe(user);
+    if (pf_prescale_file("out/test-photos/wide.jpg", user, "one", "") != 0) return -1;
+    pf_app_test_launch(cfg, user, 0, 60, 0);
+    pf_app_test_open("09-done");
+    g_ms += 400;
+    render_now();
+    CHECK(pf_app_test_start_off() == 0);
+    if (tap_named("09-done", "start") != 0) return -1;
+    CHECK(screen_is_show());
+    CHECK(pf_app_test_on_samples() == 0);
+
+    wipe(user);
+    pf_app_test_launch(cfg, user, 0, 60, 0);
+    CHECK(be_source_add_synology("cabin", "viewer", "example-pass", "cabin.local") == BE_OK);
+    pf_app_test_open("09-done");
+    g_ms += 400;
+    render_now();
+    expect_text("conn[1].label", "Synology NAS");
+    expect_text("conn[1].value", "cabin.local");
+    CHECK(pf_app_test_hidden("conn[2].value") == 1);
+
+    pf_app_test_set_sources_settings(0);
+    pf_app_test_set_portrait(0);
+    pf_app_test_close();
+    unsetenv("PF_DEFAULTS_DIR");
+    if (g_fail != fails) return -1;
+    printf("no default nas ok\n");
+    return 0;
+}
+
 void test_source_photos(int *n, int *fail);
 int test_remove_ui(void);
+
+/* Settings > About & updates. The numbers match the hold in ui/app.c:
+   a finished check stays up 5 s when the 2 min timer has already fired,
+   and a check that never finishes still returns after 3 min. */
+enum { SC55_RESULT_MS = 5000, SC55_CHECK_CAP_MS = 180000 };
+
+static char g_sc55_resolv[512];
+
+static void sc55_plant(int state, int64_t last, int err, const char *ver) {
+    pf_update_status_t st;
+    memset(&st, 0, sizeof st);
+    st.state = state;
+    st.last_check = last;
+    st.error = err;
+    if (ver && ver[0]) snprintf(st.version, sizeof st.version, "%s", ver);
+    pf_update_test_status(&st);
+}
+
+static int sc55_status_has(const char *frag) {
+    int i;
+    for (i = 0; i < 3; i++) {
+        char name[32];
+        const char *s;
+        snprintf(name, sizeof name, "update.status[%d]", i);
+        s = pf_app_test_text(name);
+        if (s && frag && strstr(s, frag)) return 1;
+    }
+    return 0;
+}
+
+static void sc55_status_dump(const char *why) {
+    const char *s = pf_app_test_text("update.status[0]");
+    fprintf(stderr, "%s on %s status0 \"%s\"\n", why,
+            pf_app_test_screen() ? pf_app_test_screen() : "(null)",
+            s ? s : "(null)");
+}
+
+static int sc55_arm_link(const char *dir) {
+    FILE *f;
+    snprintf(g_sc55_resolv, sizeof g_sc55_resolv, "%s/resolv.conf", dir);
+    f = fopen(g_sc55_resolv, "w");
+    if (!f) return -1;
+    if (fputs("nameserver 192.0.2.1\n", f) < 0) {
+        fclose(f);
+        return -1;
+    }
+    if (fclose(f) != 0) return -1;
+    pf_net_test_paths(g_sc55_resolv, NULL);
+    return pf_net_link_up() == 1 ? 0 : -1;
+}
+
+static int sc55_open_about(void) {
+    pf_app_test_open_settings_page(1);
+    g_ms += 400;
+    pf_app_idle();
+    if (strcmp(pf_app_test_screen(), "30-settings") != 0) {
+        fprintf(stderr, "sc55 settings opened %s\n",
+                pf_app_test_screen() ? pf_app_test_screen() : "(null)");
+        g_fail++;
+        return -1;
+    }
+    pf_app_test_click_name("set.sources");
+    pf_app_idle();
+    if (strcmp(pf_app_test_screen(), "32-settings-about") != 0) {
+        fprintf(stderr, "sc55 about opened %s\n",
+                pf_app_test_screen() ? pf_app_test_screen() : "(null)");
+        g_fail++;
+        return -1;
+    }
+    return 0;
+}
+
+static int sc55_bars(int sel) {
+    int i, bad = 0;
+    for (i = 0; i < 3; i++) {
+        char bar[32], lab[32];
+        int shown, checked, want = (i == sel);
+        snprintf(bar, sizeof bar, "update.mode[%d].bar", i);
+        snprintf(lab, sizeof lab, "update.mode[%d]", i);
+        shown = pf_app_test_option_bar_shown(bar);
+        checked = pf_app_test_option_checked(lab);
+        if (shown != want || checked != want) {
+            fprintf(stderr, "bug1 mode sel %d idx %d bar %d checked %d want %d\n",
+                    sel, i, shown, checked, want);
+            bad = 1;
+        }
+    }
+    if (bad) g_fail++;
+    return bad ? -1 : 0;
+}
+
+static int sc55_bug1(void) {
+    int before = g_fail;
+    int sel;
+    /* State 0 is unsupported and hides the radios. Up to date leaves them
+       up. ignored() drops a tap in the first 300 ms after the open click. */
+    sc55_plant(PF_UPD_ST_UPTODATE, 1893456000, 0, "");
+    if (sc55_open_about() != 0) return -1;
+    g_ms += 400;
+    pf_app_idle();
+    sc55_bars(0);
+    for (sel = 1; sel <= 2; sel++) {
+        char name[32];
+        snprintf(name, sizeof name, "update.mode[%d]", sel);
+        g_ms += 400;
+        pf_app_test_click_name(name);
+        pf_app_idle();
+        sc55_bars(sel);
+    }
+    g_ms += 400;
+    pf_app_test_click_name("update.mode[0]");
+    pf_app_idle();
+    sc55_bars(0);
+    if (g_fail != before) return -1;
+    printf("sc55 bug1 mode bars ok\n");
+    return 0;
+}
+
+static int sc55_drive_check(int64_t t0, int end_state, int64_t end_last, int err,
+                            const char *ver, const char *frag, const char *why) {
+    int fl;
+    sc55_plant(PF_UPD_ST_UPTODATE, t0, 0, "");
+    g_ms += 600;
+    pf_app_idle();
+    pf_app_test_click_name("update.check");
+    pf_app_idle();
+    if (!sc55_status_has("Checking for updates")) {
+        sc55_status_dump("bug2 check did not start");
+        g_fail++;
+        return -1;
+    }
+    sc55_plant(PF_UPD_ST_CHECKING, t0, 0, "");
+    g_ms += 600;
+    pf_app_idle();
+    if (!sc55_status_has("Checking for updates")) {
+        sc55_status_dump("bug2 left checking early");
+        g_fail++;
+        return -1;
+    }
+    sc55_plant(end_state, end_last, err, ver);
+    g_ms += 600;
+    fl = g_flushes;
+    pf_app_idle();
+    if (strcmp(pf_app_test_screen(), "32-settings-about") != 0) {
+        fprintf(stderr, "bug2 %s left the screen for %s\n", why,
+                pf_app_test_screen() ? pf_app_test_screen() : "(null)");
+        g_fail++;
+        return -1;
+    }
+    if (!sc55_status_has(frag)) {
+        sc55_status_dump(why);
+        g_fail++;
+    }
+    if (g_flushes <= fl) {
+        fprintf(stderr, "bug2 %s did not repaint (flushes %d -> %d)\n",
+                why, fl, g_flushes);
+        g_fail++;
+    }
+    return 0;
+}
+
+static int sc55_bug2(void) {
+    int before = g_fail;
+    const int64_t wall = 1893456000;
+    if (sc55_open_about() != 0) return -1;
+    sc55_drive_check(wall, PF_UPD_ST_UPTODATE, wall + 60, 0, "",
+                     "Up to date", "bug2 uptodate new time");
+    if (sc55_open_about() != 0) return -1;
+    sc55_drive_check(wall, PF_UPD_ST_UPTODATE, wall, 0, "",
+                     "Up to date", "bug2 uptodate same time");
+    if (sc55_open_about() != 0) return -1;
+    sc55_drive_check(wall, PF_UPD_ST_FAILED, wall, PF_UPF_HTTP, "",
+                     "Couldn't reach", "bug2 server error");
+    if (sc55_open_about() != 0) return -1;
+    sc55_drive_check(wall, PF_UPD_ST_READY, wall, 0, "1.0.2",
+                     "is ready", "bug2 update ready");
+    if (g_fail != before) return -1;
+    printf("sc55 bug2 check repaint ok\n");
+    return 0;
+}
+
+static void sc55_blank_contact(void) {
+    pf_mt_edge_t e;
+    memset(&e, 0, sizeof e);
+    e.id = 7;
+    e.x = 8;
+    e.y = 760;
+    e.down = 1;
+    pf_app_mt_frame(g_ms, &e, 1, 1, 1, 8, 760);
+}
+
+static int sc55_expect_show(const char *why) {
+    const char *s = pf_app_test_screen();
+    if (s && strncmp(s, "20", 2) == 0) return 0;
+    fprintf(stderr, "%s stayed on %s\n", why, s ? s : "(null)");
+    g_fail++;
+    return -1;
+}
+
+static int sc55_idle_returns(void) {
+    if (show_settings() != 0) {
+        fprintf(stderr, "bug3 settings open failed\n");
+        g_fail++;
+        return -1;
+    }
+    g_ms += 120001;
+    pf_app_idle();
+    return sc55_expect_show("bug3 idle timeout");
+}
+
+static int sc55_blank_resets(void) {
+    if (show_settings() != 0) {
+        fprintf(stderr, "bug3 blank setup failed\n");
+        g_fail++;
+        return -1;
+    }
+    g_ms += 100000;
+    sc55_blank_contact();
+    g_ms += 30000;
+    pf_app_idle();
+    if (strcmp(pf_app_test_screen(), "30-settings") != 0) {
+        fprintf(stderr, "bug3 blank touch did not keep settings (%s)\n",
+                pf_app_test_screen() ? pf_app_test_screen() : "(null)");
+        g_fail++;
+        return -1;
+    }
+    g_ms += 120001;
+    pf_app_idle();
+    return sc55_expect_show("bug3 blank touch idle");
+}
+
+/* Settings is already past the 300 ms open debounce (show_settings).
+   A 50 ms down→up on a named control must still navigate. Finger-down
+   resets the 2 min idle clock; it must not re-arm ignored(). */
+static int sc58_fast_tap(void) {
+    int lx, ly, tx, ty;
+    if (show_settings() != 0) {
+        fprintf(stderr, "fast tap settings open failed\n");
+        g_fail++;
+        return -1;
+    }
+    if (hit_center("30-settings", "set.slideshow", &lx, &ly) != 0) {
+        fprintf(stderr, "fast tap no hit set.slideshow\n");
+        g_fail++;
+        return -1;
+    }
+    logical_to_raw(lx, ly, &tx, &ty);
+    finger_down(tx, ty);
+    device_turn();
+    g_ms += 50;
+    finger_up();
+    device_turn();
+    if (strcmp(pf_app_test_screen(), "31-settings-slideshow") != 0) {
+        fprintf(stderr, "fast tap dropped: stayed on %s\n",
+                pf_app_test_screen() ? pf_app_test_screen() : "(null)");
+        g_fail++;
+        return -1;
+    }
+    printf("sc58 fast settings tap ok\n");
+    return 0;
+}
+
+static int sc55_check_hold(void) {
+    const int64_t wall = 1893456000;
+    if (sc55_open_about() != 0) return -1;
+    sc55_plant(PF_UPD_ST_UPTODATE, wall, 0, "");
+    g_ms += 600;
+    pf_app_idle();
+    pf_app_test_click_name("update.check");
+    pf_app_idle();
+    sc55_plant(PF_UPD_ST_CHECKING, wall, 0, "");
+    g_ms += 600;
+    pf_app_idle();
+    g_ms += 130000;
+    pf_app_idle();
+    if (strcmp(pf_app_test_screen(), "32-settings-about") != 0) {
+        fprintf(stderr, "bug3 in-flight check returned to %s\n",
+                pf_app_test_screen() ? pf_app_test_screen() : "(null)");
+        g_fail++;
+        return -1;
+    }
+    sc55_plant(PF_UPD_ST_READY, wall + 90, 0, "1.0.2");
+    g_ms += 600;
+    pf_app_idle();
+    if (strcmp(pf_app_test_screen(), "32-settings-about") != 0 ||
+        !sc55_status_has("is ready")) {
+        sc55_status_dump("bug3 result was not held");
+        g_fail++;
+        return -1;
+    }
+    g_ms += SC55_RESULT_MS;
+    pf_app_idle();
+    return sc55_expect_show("bug3 after brief result");
+}
+
+static int sc55_check_cap(void) {
+    const int64_t wall = 1893456000;
+    if (sc55_open_about() != 0) return -1;
+    sc55_plant(PF_UPD_ST_UPTODATE, wall, 0, "");
+    g_ms += 600;
+    pf_app_idle();
+    pf_app_test_click_name("update.check");
+    pf_app_idle();
+    sc55_plant(PF_UPD_ST_CHECKING, wall, 0, "");
+    g_ms += 600;
+    pf_app_idle();
+    g_ms += SC55_CHECK_CAP_MS + 1;
+    pf_app_idle();
+    return sc55_expect_show("bug3 check hard cap");
+}
+
+static int sc55_bug3(void) {
+    int bad = 0;
+    if (sc55_idle_returns() != 0) bad = 1;
+    if (sc55_blank_resets() != 0) bad = 1;
+    if (sc55_check_hold() != 0) bad = 1;
+    if (sc55_check_cap() != 0) bad = 1;
+    if (!bad) printf("sc55 bug3 settings timer ok\n");
+    return bad ? -1 : 0;
+}
+
+static int sc55_settings_ui(const char *user) {
+    char cfg[384];
+    int inited = 0;
+    int bad = 0;
+    if (pf_tmp_template(cfg, sizeof cfg, "pf1007-sc55-XXXXXX") != 0) cfg[0] = 0;
+    if (!cfg[0] || !mkdtemp(cfg)) return -1;
+    pf_clock_test_hooks(live_now, live_set);
+    pf_clock_test_set_trusted(1);
+    if (sc55_arm_link(cfg) != 0) {
+        fprintf(stderr, "sc55 link is down\n");
+        return -1;
+    }
+    if (pf_prescale_file("out/test-photos/small.jpg", user, "one", "Album") != 0) {
+        fprintf(stderr, "sc55 prescale failed\n");
+        return -1;
+    }
+    g_portrait = 0;
+    if (launch_prefs(cfg, user, &inited, 60, 0) != 0) {
+        fprintf(stderr, "sc55 launch failed screen %s\n",
+                pf_app_test_live() ? pf_app_test_live() : "(null)");
+        return -1;
+    }
+    if (sc55_bug1() != 0) {
+        fprintf(stderr, "BUG1 FAIL\n");
+        bad = 1;
+    }
+    if (sc55_bug2() != 0) {
+        fprintf(stderr, "BUG2 FAIL\n");
+        bad = 1;
+    }
+    if (sc55_bug3() != 0) {
+        fprintf(stderr, "BUG3 FAIL\n");
+        bad = 1;
+    }
+    if (sc58_fast_tap() != 0) {
+        fprintf(stderr, "FAST TAP FAIL\n");
+        bad = 1;
+    }
+    return bad ? -1 : 0;
+}
 
 int main(void) {
     int sec_n = 0, sec_fail = 0;
@@ -7177,6 +7684,8 @@ int main(void) {
     int inited = 0;
     int stride, w = 800, h = 1280;
     size_t sz;
+    const char *asan_only = getenv("PF_ASAN_ONLY");
+    int only_sc55 = asan_only && strcmp(asan_only, "sc55") == 0;
 
     if (pf_type_bounds_test() != 0) return 1;
     if (dumpable_off() != 0) return 1;
@@ -7195,15 +7704,24 @@ int main(void) {
         setsockopt(g_wr, SOL_SOCKET, SO_SNDBUF, &bufsz, sizeof bufsz);
     }
 
-    test_net(&sec_n, &sec_fail);
-    test_update(&sec_n, &sec_fail);
-    test_update_svc(&sec_n, &sec_fail);
-    test_apply(&sec_n, &sec_fail);
-    test_sec(&sec_n, &sec_fail);
-    test_source_photos(&sec_n, &sec_fail);
-    if (sec_fail) {
-        fprintf(stderr, "asan net %d tests, %d failures\n", sec_n, sec_fail);
-        return 1;
+    if (!only_sc55) {
+        test_net(&sec_n, &sec_fail);
+        test_update(&sec_n, &sec_fail);
+        test_update_svc(&sec_n, &sec_fail);
+        test_apply(&sec_n, &sec_fail);
+        {
+            pf_update_status_t st;
+            pf_update_service_stop();
+            memset(&st, 0, sizeof st);
+            st.state = PF_UPD_ST_UNSUPPORTED;
+            pf_update_test_status(&st);
+        }
+        test_sec(&sec_n, &sec_fail);
+        test_source_photos(&sec_n, &sec_fail);
+        if (sec_fail) {
+            fprintf(stderr, "asan net %d tests, %d failures\n", sec_n, sec_fail);
+            return 1;
+        }
     }
     lv_init();
     pf_trace_init();
@@ -7232,7 +7750,21 @@ int main(void) {
     }
     stress_touch_socket();
 
+    if (only_sc55) {
+        g_portrait = 0;
+        if (sc55_settings_ui(user) != 0) {
+            fprintf(stderr, "sc55 settings ui failed\n");
+            return 1;
+        }
+        printf("asan touch ok\n");
+        return 0;
+    }
+
     g_portrait = 0;
+    if (no_default_nas(user, &inited) != 0) {
+        fprintf(stderr, "no default nas failed\n");
+        return 1;
+    }
     if (scenario(user, defs, stage, &inited) != 0) {
         fprintf(stderr, "landscape scenario failed\n");
         return 1;

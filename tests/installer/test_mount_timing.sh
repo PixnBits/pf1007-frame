@@ -2,6 +2,9 @@
 # p4 mount and MMC resolve logs show the wait. The mount command is unchanged.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 # shellcheck disable=SC1091
 . "$ROOT/image/installer/lib/common.sh"
 # shellcheck disable=SC1091
@@ -20,6 +23,7 @@ grep -F -q 'report-prep start' "$ROOT/image/installer/lib/identify.sh" \
     || fail "report-prep breadcrumb missing"
 
 work=$(mktemp -d)
+pf_tmp_register "$work"
 trap 'rm -rf "$work"' EXIT
 export PF_INSTALLER_TEST=1
 export PF_SYSFS=$work/sys
@@ -53,7 +57,7 @@ grep -F -q 'result=cmd=return rc=0 elapsed=' "$PF_TRACE_SPOOL" || fail "cmd=retu
 grep -F -q 'result=ok' "$PF_TRACE_SPOOL" || fail "mount ok"
 _el=$(sed -n 's/.*result=cmd=return rc=0 elapsed=//p' "$PF_TRACE_SPOOL" | head -1)
 awk -v e="$_el" 'BEGIN { exit !(e+0 >= 0.2) }' || fail "elapsed $_el is not the mount wait"
-grep -F -q -- '-t vfat' "$work/mount.log" || fail "mount args dropped vfat"
+grep -E -q -- '(^|[[:space:]])-t[[:space:]]+vfat([[:space:]]|$)' "$work/mount.log" || fail "mount args dropped vfat"
 if grep -q early "$work/mount.log"; then
     fail "mount started before cmd=start"
 fi

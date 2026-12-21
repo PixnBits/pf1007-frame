@@ -37,6 +37,7 @@ void test_net(int *n, int *fail);
 void test_net_get_allowlist(int *n, int *fail);
 void test_update(int *n, int *fail);
 void test_update_svc(int *n, int *fail);
+void test_update_ui(int *n, int *fail);
 void test_apply(int *n, int *fail);
 void test_wpa(int *n, int *fail);
 /* PF_REAPPLY_MARKER_DIR: write one marker and return. run.sh reads that file. */
@@ -1442,7 +1443,9 @@ static int pieces_ok(const char *list) {
         int known = (len == 6 && memcmp(p, "update", 6) == 0) ||
                     (len == 3 && memcmp(p, "svc", 3) == 0) ||
                     (len == 5 && memcmp(p, "apply", 5) == 0) ||
-                    (len == 8 && memcmp(p, "redirect", 8) == 0);
+                    (len == 8 && memcmp(p, "redirect", 8) == 0) ||
+                    (len == 2 && memcmp(p, "ui", 2) == 0) ||
+                    (len == 4 && memcmp(p, "hook", 4) == 0);
         if (!known) return 0;
         if (!comma) break;
         p = comma + 1;
@@ -1460,8 +1463,9 @@ static void print_tally(void) {
 /* PF_TEST_ONLY selects suites. Unset runs the full main.
    The exact value "update" runs test_update, test_update_svc, test_apply,
    and the GET allowlist cases. A comma list runs the named pieces
-   (update, svc, apply, redirect). "update" inside a list is only
-   test_update. An unknown token fails closed. */
+   (update, svc, apply, redirect, ui, hook). "update" inside a list is only
+   test_update. "ui" is test_update_ui and is not part of the update
+   bundle. "hook" is test_dev_hook. An unknown token fails closed. */
 static int pf_run_test_only(void) {
     const char *only = getenv("PF_TEST_ONLY");
     int bundle;
@@ -1474,6 +1478,8 @@ static int pf_run_test_only(void) {
     if (bundle || list_has(only, "svc")) test_update_svc(&g_n, &g_fail);
     if (bundle || list_has(only, "apply")) test_apply(&g_n, &g_fail);
     if (bundle || list_has(only, "redirect")) test_net_get_allowlist(&g_n, &g_fail);
+    if (list_has(only, "ui")) test_update_ui(&g_n, &g_fail);
+    if (list_has(only, "hook")) test_dev_hook(&g_n, &g_fail);
     print_tally();
     return g_fail ? 1 : 0;
 }
@@ -1518,6 +1524,7 @@ int main(void) {
     test_net(&g_n, &g_fail);
     test_update(&g_n, &g_fail);
     test_update_svc(&g_n, &g_fail);
+    test_update_ui(&g_n, &g_fail);
     test_apply(&g_n, &g_fail);
     test_sec(&g_n, &g_fail);
     snprintf(sub, sizeof sub, "%s/ready", dir);

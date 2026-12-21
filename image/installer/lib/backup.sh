@@ -20,7 +20,7 @@ pf_backup_pass1() {
         exit 137
     fi
     if pf_fault pass1 ioerr; then
-        pf_die E-05 "eMMC read error" "a read of the eMMC failed during pass 1"
+        pf_die E-05.01 "eMMC read error" "a read of the eMMC failed during pass 1"
     fi
     pf_streamstat -s "$PF_WORK/pass1.stat" -o /dev/null < "$PF_EMMC_DEV"
     pf_read_stat "$PF_WORK/pass1.stat"
@@ -84,13 +84,13 @@ pf_backup_pass2() {
         exit 137
     fi
     if pf_fault pass2 full; then
-        pf_die E-07 "SD write error or card full" "the backup could not be written to the SD card"
+        pf_die E-07.01 "SD write error or card full" "the backup could not be written to the SD card"
     fi
     if pf_fault gzip enospc; then
         false
     fi
     if pf_fault pass2 ioerr; then
-        pf_die E-05 "eMMC read error" "a read of the eMMC failed during pass 2"
+        pf_die E-05.01 "eMMC read error" "a read of the eMMC failed during pass 2"
     fi
     if pf_fault pass2 corrupt; then
         pf_streamstat -s "$PF_WORK/pass2.stat" -o "$PF_WORK/pass2.raw" < "$PF_EMMC_DEV"
@@ -124,7 +124,7 @@ pf_backup() {
         rm -f "$PF_P3/emmc-user.img.gz.partial" "$PF_P3/emmc-user.img.gz"
     fi
     if ! pf_emmc_stock_layout; then
-        pf_die E-02 "eMMC is not the expected stock layout" \
+        pf_die E-02.01 "eMMC is not the expected stock layout" \
             "the eMMC has no MBR signature or no eGON.BT0 header"
     fi
     pf_backup_pass1

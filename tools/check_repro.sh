@@ -5,6 +5,9 @@
 # Prints the cross toolchain packages from the content-addressed image.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 cd "$ROOT"
 mode=${1:-}
 if [ "$mode" = image ]; then
@@ -16,6 +19,7 @@ if [ "$mode" = image ]; then
     CACHE=${PF_SRC_CACHE:-$ROOT/out/src-cache}
     mkdir -p "$CACHE"
     BASE=$(mktemp -d)
+    pf_tmp_register "$BASE"
     trap 'rm -rf "$BASE"' EXIT
     unset PF_BUILD_SHA PF_DEV_CONSOLE || true
     export SOURCE_DATE_EPOCH="$EPOCH" PF_SRC_CACHE="$CACHE" PF_NO_FIRMWARE=1
@@ -51,6 +55,7 @@ if [ "$mode" = wifi ]; then
     # from aic8800.tar and does not fetch.
     (cd "$ROOT" && PF_SRC_CACHE="$CACHE" ./image/fetch.sh)
     BASE=$(mktemp -d)
+    pf_tmp_register "$BASE"
     trap 'rm -rf "$BASE"' EXIT
     unset PF_BUILD_SHA PF_DEV_CONSOLE || true
     export SOURCE_DATE_EPOCH="$EPOCH" PF_SRC_CACHE="$CACHE" PF_NO_FIRMWARE=1
@@ -99,6 +104,7 @@ arm-linux-gnueabihf-ld --version | head -1
 dpkg-query -W gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf libc6-dev-armhf-cross cmake
 '
 BASE=$(mktemp -d)
+pf_tmp_register "$BASE"
 trap 'rm -rf "$BASE"' EXIT
 for name in a b; do
     mkdir -p "$BASE/$name"

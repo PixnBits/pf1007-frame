@@ -3,11 +3,15 @@
 # outer part against an isolated ROOT. Fake docker never builds an SD image.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 cd "$ROOT"
 # shellcheck disable=SC1091
 . "$ROOT/tests/fw/lib.sh"
 
 work=$(mktemp -d)
+pf_tmp_register "$work"
 trap 'rm -rf "$work"' EXIT
 
 pipe=$work/root
@@ -36,9 +40,11 @@ write_bins() {
     mkdir -p "$_wb"
     for _f in zImage sun8i-a33-pf1007-blindAM.dtb \
         sun8i-a33-pf1007-installer-ro.dtb \
+        sun8i-a33-pf1007-emmc.dtb \
         u-boot-sunxi-with-spl.bin fel-sdboot.sunxi; do
         printf 'bin-%s\n' "$_f" > "$_wb/$_f"
     done
+    printf 'bootcmd=run distro_bootcmd\n' > "$_wb/sd-uboot-initial-env"
 }
 
 write_uinitrd() {

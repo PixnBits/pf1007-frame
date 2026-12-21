@@ -68,6 +68,11 @@ pf_touch_or_reboot() {
         if command -v pf_wdt_disarm >/dev/null 2>&1; then
             pf_wdt_disarm || true
         fi
+        # mutation-anchor: check-reboot-stop
+        if command -v pf_check_stop >/dev/null 2>&1; then
+            pf_check_stop || true
+        fi
+        # mutation-anchor: check-reboot-stop-end
         if pf_is_test; then
             printf 'reboot\n' > "$PF_WORK/reboot"
             exit 75
@@ -75,6 +80,6 @@ pf_touch_or_reboot() {
         reboot -f
         exit 75
     fi
-    pf_die E-31 "touch did not start after load and reboot" \
+    pf_die E-31.01 "touch did not start after load and reboot" \
         "the touch controller did not appear after firmware was installed"
 }

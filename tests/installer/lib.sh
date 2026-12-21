@@ -1,6 +1,9 @@
 # shellcheck shell=sh
 # Shared installer test helpers. Source after ROOT is set.
 
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 installer_build() {
     _mb=${PF_MAKE_ROOT:-$ROOT}
     if [ ! -x "$_mb/out/bin/pf1007-installer" ]; then
@@ -11,6 +14,7 @@ installer_build() {
 
 installer_setup() {
     T=$(mktemp -d)
+    pf_tmp_register "$T"
     export T
     mkdir -p "$T/sys/block" "$T/proc/device-tree" "$T/p1/firstboot" "$T/p2/log" \
         "$T/p3" "$T/p4" "$T/work" "$T/firmware"
@@ -80,6 +84,48 @@ installer_setup() {
     export PF_SD_FREE_BYTES=$((800 * 1024 * 1024))
     printf 'PF_EMMC_TARGET=install\nPF_DEV_CONSOLE=0\n' > "$PF_BUILDINFO"
     : > "$PF_WATCHDOG"
+    # Check stays skipped unless a test opts in. Production ignores this file.
+    installer_pin_work_fs ext4
+}
+
+# Pin the background-check mount table. KIND is ext4 (check skipped) or
+# tmpfs (check may run). WORKDIR defaults to $PF_WORK_DIR, then $T/work.
+# Honored only when PF_INSTALLER_TEST=1. A space in the path is \040.
+installer_pin_work_fs() {
+    _pin_kind=$1
+    _pin_wd=${2:-}
+    if [ -z "$_pin_wd" ]; then
+        _pin_wd=${PF_WORK_DIR:-}
+    fi
+    if [ -z "$_pin_wd" ]; then
+        _pin_wd=${T:?}/work
+    fi
+    case $_pin_kind in
+        ext4|tmpfs) ;;
+        *)
+            printf '%s\n' "installer_pin_work_fs: bad kind $_pin_kind" >&2
+            return 1
+            ;;
+    esac
+    if [ "${PF_INSTALLER_TEST:-}" != 1 ]; then
+        printf '%s\n' "installer_pin_work_fs: requires PF_INSTALLER_TEST=1" >&2
+        return 1
+    fi
+    if [ -z "${T:-}" ]; then
+        printf '%s\n' "installer_pin_work_fs: T is unset" >&2
+        return 1
+    fi
+    _pin_canon=$(cd -P -- "$_pin_wd" && pwd -P) || return 1
+    _pin_mf=$T/mounts.pinned
+    {
+        printf '%s\n' '/dev/root / ext4 rw 0 0'
+        if [ "$_pin_kind" = tmpfs ]; then
+            _pin_enc=$(printf '%s\n' "$_pin_canon" | sed 's/ /\\040/g')
+            printf '%s\n' "tmpfs ${_pin_enc} tmpfs rw 0 0"
+        fi
+    } > "$_pin_mf"
+    PF_MOUNTS_FILE=$_pin_mf
+    export PF_MOUNTS_FILE
 }
 
 installer_write_part() {
@@ -91,6 +137,7 @@ installer_write_part() {
     _boot=$6
     _off=$((446 + _slot * 16))
     _tmp=$(mktemp)
+    pf_tmp_register "$_tmp"
     printf "\\$(printf '%03o' "$_boot")\\000\\000\\000\\$(printf '%03o' "$_type")\\000\\000\\000" > "$_tmp"
     installer_le32 "$_start" >> "$_tmp"
     installer_le32 "$_size" >> "$_tmp"
@@ -121,6 +168,11 @@ installer_fake_sys() {
     printf 'SD\n' > "$T/sys/devices/platform/soc/1c0f000.mmc/mmc_host/mmc0/mmc0:0001/type"
     printf 'MMC\n' > "$T/sys/devices/platform/soc/1c11000.mmc/mmc_host/mmc2/mmc2:0001/type"
     printf 'goodman\n' > "$T/sys/devices/platform/soc/1c11000.mmc/mmc_host/mmc2/mmc2:0001/name"
+    # Kernel MMC sysfs: cid is hex, serial is 0x%08x (not a decimal integer).
+    printf '1501004d4147324743032ae2b418b055\n' \
+        > "$T/sys/devices/platform/soc/1c11000.mmc/mmc_host/mmc2/mmc2:0001/cid"
+    printf '0x2ae2b418\n' \
+        > "$T/sys/devices/platform/soc/1c11000.mmc/mmc_host/mmc2/mmc2:0001/serial"
     printf '%s\n' "$_sd_secs" > "$T/sys/block/mmcblk0/size"
     printf '%s\n' "$_emmc_secs" > "$T/sys/block/mmcblk2/size"
     printf '0\n' > "$T/sys/block/mmcblk0/ro"
@@ -149,6 +201,9 @@ installer_cleanup() {
     if [ -n "${T:-}" ]; then
         rm -rf "$T"
     fi
+    # Also drop every path registered with the temp helper. Tests that
+    # replace the EXIT trap with this function still remove those paths.
+    pf_tmp_cleanup || true
 }
 
 # BusyBox 1.37 mke2fs usage, as separate words:

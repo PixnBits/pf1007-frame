@@ -3,6 +3,9 @@
 # No block devices. The host installer binary must not open /dev/kmsg.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 # shellcheck disable=SC1091
 . "$ROOT/image/installer/lib/common.sh"
 # shellcheck disable=SC1091
@@ -11,6 +14,7 @@ ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
 . "$ROOT/image/installer/lib/trace.sh"
 
 work=$(mktemp -d)
+pf_tmp_register "$work"
 trap 'rm -rf "$work"' EXIT
 export PF_INSTALLER_TEST=1
 export PF_TRACE_SPOOL=$work/spool.log
@@ -82,5 +86,28 @@ export PF_UI=$ui
 export PF_NBWRITE_ANY=1
 pf_trace mirror-check ok
 grep -q 'step=mirror-check result=ok' "$PF_MIRROR" || fail "mirror missed the line"
+
+# A mirror target whose close stalls must not slow pf_trace.
+# The hook sleeps far longer than the bound; pf_trace must return anyway.
+cat > "$work/stall-hook" << 'EOF'
+#!/bin/sh
+# Simulate a gadget tty close that waits out GS_CLOSE_TIMEOUT.
+sleep 8
+if [ -n "${1:-}" ]; then
+    cat >> "$1"
+fi
+EOF
+chmod 0755 "$work/stall-hook"
+: > "$work/stall-mirror.txt"
+export PF_TRACE_MIRROR_HOOK=$work/stall-hook
+export PF_MIRROR=$work/stall-mirror.txt
+_t0=$(cut -d' ' -f1 /proc/uptime)
+pf_trace stall-check ok
+_t1=$(cut -d' ' -f1 /proc/uptime)
+unset PF_TRACE_MIRROR_HOOK
+grep -q 'step=stall-check result=ok' "$PF_TRACE_SPOOL" || fail "stall spool missed the line"
+_elapsed=$(awk -v a="$_t0" -v b="$_t1" 'BEGIN { d = (b+0)-(a+0); if (d<0) d=0; printf "%.2f\n", d }')
+awk -v e="$_elapsed" 'BEGIN { exit !(e+0 < 2) }' \
+    || fail "stalling mirror blocked pf_trace (${_elapsed}s)"
 
 echo "test_trace ok"

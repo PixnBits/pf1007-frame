@@ -71,8 +71,8 @@ expect_e18() {
     if [ "$_rc" -eq 0 ]; then
         fail "$1 returned 0"
     fi
-    grep -q '^error=E-18$' "$PF_REPORT" || fail "$1 is not E-18"
-    if grep -q '^error=E-07$' "$PF_REPORT"; then
+    grep -q '^error=E-18.01$' "$PF_REPORT" || fail "$1 is not E-18.01"
+    if grep -q '^error=E-07' "$PF_REPORT"; then
         fail "$1 mapped to E-07"
     fi
     installer_emmc_unchanged || fail "$1 changed eMMC"
@@ -97,8 +97,8 @@ grep -F -q 'mkfs rc=0' "$PF_LOG" || fail "breadcrumb"
 _joined=$(tr '\n' ' ' < "$PF_WORK/mke2fs.argv" | sed 's/ *$//')
 _got=$(cat "$T/mke2fs.args")
 [ "$_got" = "$_joined $PF_P3_IMG" ] || fail "argv drifted: $_got"
-case "$_got" in
-    *"-t"*) fail "argv passed -t" ;;
+case " $_got " in
+    *" -t "*) fail "argv passed -t" ;;
 esac
 case "$_got" in
     *"-i 8388608"*) ;;

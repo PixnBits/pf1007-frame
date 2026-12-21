@@ -49,7 +49,7 @@ expect_e15() {
     if [ "$_rc" -eq 0 ]; then
         fail "$_why: installer succeeded"
     fi
-    if [ ! -f "$PF_REPORT" ] || ! grep -q '^error=E-15$' "$PF_REPORT"; then
+    if [ ! -f "$PF_REPORT" ] || ! grep -q '^error=E-15.01$' "$PF_REPORT"; then
         echo "$_why: report" >&2
         cat "$PF_REPORT" 2>/dev/null >&2 || true
         cat "$T/err" >&2 || true
@@ -57,7 +57,7 @@ expect_e15() {
     fi
     grep -q '^step=layout$' "$PF_REPORT" || fail "$_why: step"
     grep -q '^report_persist=sd-p4$' "$PF_REPORT" || fail "$_why: persist"
-    if grep -q '^error=E-07$' "$PF_REPORT"; then
+    if grep -q '^error=E-07' "$PF_REPORT"; then
         fail "$_why: remapped to E-07"
     fi
     if [ ! -f "$T/screen.txt" ] || ! grep -q 'E-15' "$T/screen.txt"; then

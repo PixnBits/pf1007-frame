@@ -4,18 +4,24 @@ Linux 6.12.113, `sunxi_defconfig`, then `pf1007.config`, then `olddefconfig`.
 The committed fragment is `CONFIG_TOUCHSCREEN_SILEAD=m`. `PF_SILEAD=y` rewrites
 that to `=y` on a copy at build time.
 
-`patches/series` is the jadard panel driver, the DTB makefile line, then four
-light and speaker patches. `pf1007-lradc-light.patch` adds the IIO driver for
-the LRADC light channel. `pf1007-sun8i-codec-analog-hp-diff.patch` adds two
-headphone controls for the differential speaker wiring.
-`pf1007-simple-amplifier-order.patch` powers the external amplifier on after
-the codec headphone driver and off before it. `pf1007-speaker-defaults.patch`
-is last. On this board it writes the validated speaker route from the codec
-probe, before DAPM reads the mixer bits. Other boards omit the two DT
-properties and keep the previous register state. `sun6i_mipi_dsi.c` in the
-shipped tree is byte-identical to Linux 6.12.113, so no sun6i patch is
-applied. `sunxi-mmc-no-ddr.patch` and `pf1007-mmc-readonly.patch` are applied.
-The read-only patch is gated on the host DT property `pf1007,force-ro`.
+`patches/series` is the jadard panel driver, the DTB makefile line,
+`pf1007-mmc-rw-release.patch`, then four light and speaker patches.
+`pf1007-lradc-light.patch` adds the IIO driver for the LRADC light channel.
+`pf1007-sun8i-codec-analog-hp-diff.patch` adds two headphone controls for the
+differential speaker wiring. `pf1007-simple-amplifier-order.patch` powers the
+external amplifier on after the codec headphone driver and off before it.
+`pf1007-speaker-defaults.patch` is last. On this board it writes the validated
+speaker route from the codec probe, before DAPM reads the mixer bits. Other
+boards omit the two DT properties and keep the previous register state.
+`sun6i_mipi_dsi.c` in the shipped tree is byte-identical to Linux 6.12.113, so
+no sun6i patch is applied. `sunxi-mmc-no-ddr.patch` and
+`pf1007-mmc-readonly.patch` are applied, then `patches/series`.
+`pf1007-mmc-rw-release.patch` is in that series. The read-only patch is gated
+on the host DT property `pf1007,force-ro`. The release patch can open one
+card's main user area for the rest of one installer boot. The flag is per
+card, on that card's `mmc_blk_data`, not a module-global flag.
+`kbuild-patch.sh` copies `pf1007_rw_release.h` into `drivers/mmc/core/` before
+the series.
 
 `linux-AM.config` is the old shipped `.config` used as the reference. The
 fragment adds `CONFIG_PF1007_LRADC_LIGHT=y`, `CONFIG_SND_SIMPLE_CARD=y`, and
@@ -25,13 +31,15 @@ fragment adds `CONFIG_PF1007_LRADC_LIGHT=y`, `CONFIG_SND_SIMPLE_CARD=y`, and
 symbols, plus the toolchain version and capability lines.
 
 The DTB set is the blindAM include chain plus `pf1007-blind-common.dtsi`,
-`pf1007-sensors-audio.dtsi`, `sun8i-a33-pf1007-installer-ro.dts`, and
-`sun8i-a33-pf1007-emmcE.dts`. `kbuild-patch.sh` copies the whole `dts/`
-directory into the kernel tree. blindAM includes `pf1007-sensors-audio.dtsi`,
-which describes the light sensor and the speaker amplifier. installer-ro and
-emmcE include blindAM, so they inherit that description. The DTB names do
-not change. blindAM is the shipped DTB name. installer-ro is copied to `p1`.
-emmcE is built and is not copied to `p1`. See `docs/SENSORS-AUDIO.md`.
+`pf1007-sensors-audio.dtsi`, `sun8i-a33-pf1007-installer-ro.dts`,
+`sun8i-a33-pf1007-emmcE.dts`, and `sun8i-a33-pf1007-emmc.dts`.
+`kbuild-patch.sh` copies the whole `dts/` directory into the kernel tree.
+blindAM includes `pf1007-sensors-audio.dtsi`, which describes the light sensor
+and the speaker amplifier. installer-ro and emmcE include blindAM, so they
+inherit that description. The DTB names do not change. blindAM is the shipped
+DTB name. installer-ro is copied to `p1`. emmcE is built.
+`sun8i-a33-pf1007-emmc.dtb` is the name staged on `p1` and in the eMMC payload.
+See `docs/SENSORS-AUDIO.md`.
 
 ## Interface contract
 

@@ -45,6 +45,9 @@ issue.
    up and does not reboot.
 6. Consent: Next, then Install (hold 3 s) or Not now. Install is not available
    in this build. Not now writes `decision=notnow` and asks again next boot.
+   The frame installer binary does not read an environment variable or a
+   command-line flag to choose Install or Not now. That choice comes from
+   the touch UI.
 
 ## Card layout
 
@@ -89,10 +92,42 @@ to the manifest.
 
 Residual risk, stated as it is: silent bit-rot that preserves size and
 mtime is not detected on later boots. A full hash runs again when the mtime
-changes, when `PF_FORCE_REHASH=1`, or when `verify.fail` is present. Before
-any eMMC write, #64 has to decompress the gzip and check SHA-256 against
-`raw_sha256`. tests/installer/test_emmc_write_tripwire.sh fails if an eMMC
-write path appears before #64 adds the forced rehash.
+changes, when `PF_FORCE_REHASH=1`, or when `verify.fail` is present.
+That shortcut is only this later-boot check.
+
+## Install
+
+The file-backed install writes a regular file only when the test gate
+allows it (`PF_INSTALLER_TEST=1` and `PF_EMMC_NODE` is that regular file).
+Tests never use a block device. Production writes the eMMC user-area node
+only when armed (`docs/EMMC-ARMING.md`). The record and the boot0 pin match, so arming is true. A production user-area write still requires the runtime SD-boot proof. A `brom-sd-first` file is not that proof. The installer boot still loads the read-only DTB. The kernel can open the main user area for the rest of that boot only through the one-way release in that document. Once the backup
+is verified, a check of the backup starts in the background, while Wi-Fi
+and touch files are copied and before the consent screens, when the work
+directory is RAM-backed (tmpfs, ramfs, or the initramfs root). Otherwise
+the check is skipped and one line is written to the log. It only reads the
+backup. The consent screens show how far that check has got. Choosing
+Install after the check has passed goes on to the install step. A failed
+check shows E-21 or E-22. The write order is in
+[EMMC-INSTALL.md](EMMC-INSTALL.md) and
+[EMMC-UBOOT-CONTRACT.md](EMMC-UBOOT-CONTRACT.md). A frame test that writes
+the eMMC needs the owner's explicit yes.
+
+## Before an eMMC write
+
+Install preflight refuses unless `MANIFEST.txt` has one valid `raw_sha256`
+and one valid `raw_bytes`. It then always reads the whole `emmc-user.img.gz`,
+checks that hash and size against the first manifest line, and decompresses
+the gzip to check the raw hash and the raw byte count. It does not use size
+and mtime, and it does not look at `PF_FORCE_REHASH`. The size and mtime
+shortcut is only the later-boot `backup.done` check. A failed check is
+E-21 when the backup fails its check, or E-22 when the backup is missing
+or incomplete. E-20 on the consent path is the screen after a check that
+passed when this boot cannot install. The write path maps a failed
+preflight to E-20 and does not write. The check does not write the card.
+A result from the background check is not kept for a later boot and is
+not a write precondition.
+tests/installer/test_emmc_write_tripwire.sh fails if an unguarded write to
+an eMMC device node or to hardware boot0 is reachable from the installer.
 
 ## SHA-256 speed
 
@@ -265,13 +300,93 @@ missing gadget does not stall the boot.
 | E-17 | backup partition node missing after the p3 MBR write |
 | E-18 | backup partition format failed (mke2fs status or superblock check) |
 | E-31 | touch did not start after load and reboot |
-| E-2x | reserved for the eMMC install |
+| E-32 | installed system could not load touch or Wi-Fi files from internal storage |
+| E-20 | the backup check passed and this build cannot install yet |
+| E-21 | the backup failed its check |
+| E-22 | the backup is missing or incomplete |
+| E-23..E-24 | named in [EMMC-UBOOT-CONTRACT.md](EMMC-UBOOT-CONTRACT.md) for the eMMC write; not implemented in this phase |
 
-On any of these, the original software on the frame has not been changed.
+On any of these except E-32, the original software on the frame has not been changed.
 `pf1007-report.txt` records the same code in `error=`, including E-18 when
 the backup partition could not be formatted.
-Copy `pf1007-report.txt` from the PFREPORT volume and open an install-failure
+The error screen badge, the QR code (`&title=`), and `error=` in the report
+use a stable subcode `E-NN.MM`. Numbers are never reused. Copy
+`pf1007-report.txt` from the PFREPORT volume and open an install-failure
 issue at github.com/PixnBits/pf1007-frame.
+
+### Troubleshooting subcodes
+
+| code | check |
+|---|---|
+| E-01.01 | no eMMC found |
+| E-02.01 | stock layout |
+| E-03.01 | SD card too small |
+| E-04.01 | fresh release card |
+| E-05.01 | eMMC read error |
+| E-06.01 | backup passes differ |
+| E-07.01 | SD write or card full |
+| E-07.02 | unexpected exit |
+| E-07.03 | required mount |
+| E-08.01 | stock system partition |
+| E-09.01 | Wi-Fi firmware missing |
+| E-10.01 | eMMC not read-only |
+| E-11.01 | touch variant |
+| E-12.01 | touch firmware extraction |
+| E-13.01 | marker verification |
+| E-15.01 | layout config |
+| E-16.01 | device size unavailable |
+| E-17.01 | backup partition node |
+| E-18.01 | backup partition format |
+| E-20.01 | clock |
+| E-20.02 | preflight-cheap |
+| E-20.03 | full-verify |
+| E-20.04 | verify cap |
+| E-20.05 | boot0 mode |
+| E-20.06 | boot0.gz |
+| E-20.07 | identity |
+| E-20.08 | layout |
+| E-20.09 | rw release |
+| E-20.10 | release files |
+| E-20.11 | boot0 pin |
+| E-20.12 | uboot size |
+| E-20.13 | firmware |
+| E-20.14 | size |
+| E-20.15 | geometry |
+| E-20.16 | env |
+| E-21.01 | backup check |
+| E-21.02 | mke2fs |
+| E-21.03 | size |
+| E-21.04 | zero |
+| E-21.05 | staged image |
+| E-21.06 | p1 |
+| E-21.07 | p2 |
+| E-21.08 | head |
+| E-22.01 | backup missing |
+| E-22.02 | readback |
+| E-23.01 | boot0 proof |
+| E-23.02 | boot0 pin |
+| E-23.03 | boot0 flag |
+| E-23.04 | boot0 readback |
+| E-23.05 | sd env unverified |
+| E-23.06 | boot0 request |
+| E-23.07 | boot0 step |
+| E-31.01 | touch did not start |
+| E-32.01 | firmware directory missing |
+| E-32.02 | storage could not be opened |
+| E-32.03 | Wi-Fi file missing |
+| E-32.04 | touch screen file missing |
+| E-32.05 | path not a normal file |
+| E-32.06 | file not expected |
+| E-32.07 | firmware copy |
+| E-32.08 | firmware hash mismatch |
+| E-32.09 | firmware check |
+| E-32.10 | touch screen did not start |
+
+E-32 is later. The frame is already running from internal storage, the card
+is out, and the touch or Wi-Fi files on that storage could not be loaded.
+The screen stays up and the normal UI does not start. Leave the frame as it
+is. The load path and the on-frame checklist are in
+[FRESH-INSTALL.md](FRESH-INSTALL.md).
 
 ## Running the tests from a fresh clone
 
@@ -289,3 +404,9 @@ cache (`PF_SRC_CACHE`, default `out/src-cache`). The wifi mode runs
 and does not fetch. `make frame-repro` is `tools/check_repro.sh` with no mode.
 That mode does not read `PF_SRC_CACHE`. None of these repro checks are part
 of `make test`.
+
+## See also
+
+- [EMMC-UBOOT-CONTRACT.md](EMMC-UBOOT-CONTRACT.md) — design for issue #64. This tree does not write the eMMC.
+- [UPDATES.md](UPDATES.md) — slot boot and the eMMC environment the update path already uses.
+- [SIGNING.md](SIGNING.md) — update manifests. Signing does not cover the physical SD boot path, and this tree does not program eFuses.

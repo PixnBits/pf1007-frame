@@ -24,7 +24,12 @@ pf_report_write() {
         elif [ -f /etc/pf1007-build ]; then
             cat /etc/pf1007-build
         fi
+        # mutation-anchor: err-report-subcode
         printf 'error=%s\n' "$_code"
+        # mutation-anchor: err-report-subcode-end
+        # mutation-anchor: report-why
+        printf 'why=%s\n' "${PF_ERR_WHY:-}"
+        # mutation-anchor: report-why-end
         printf 'step=%s\n' "${PF_STEP:-}"
         printf 'trap_rc=%s\n' "${PF_TRAP_RC:-}"
         printf 'trap_fn=%s\n' "${PF_TRAP_FN:-}"
@@ -34,7 +39,14 @@ pf_report_write() {
         printf '\n'
         # mutation-anchor: report-fields
         printf 'emmc_size=%s\n' "${PF_EMMC_BYTES:-unknown}"
-        printf 'emmc_name=%s\n' "${PF_EMMC_MANUF:-unknown}"
+        _rn=${PF_EMMC_MANUF:-}
+        if [ -z "$_rn" ] && [ -n "${PF_EMMC_NAME:-}" ]; then
+            _rf=$(pf_sys)/block/$PF_EMMC_NAME/device/name
+            if [ -f "$_rf" ]; then
+                _rn=$(tr -d '\n\r' < "$_rf")
+            fi
+        fi
+        printf 'emmc_name=%s\n' "${_rn:-unknown}"
         printf 'sd_size=%s\n' "${PF_SD_BYTES:-unknown}"
         if [ -f "$PF_WORK/fw-check.out" ]; then
             printf 'firmware:\n'

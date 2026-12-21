@@ -4,6 +4,9 @@
 # disk 31166976, slot 3 empty. E-04 on the frame was resolve, not this table.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 # shellcheck disable=SC1091
 . "$ROOT/image/installer/lib/mbr-layout.env"
 
@@ -21,6 +24,7 @@ fail() {
 [ "$PF_P3_START" = $((PF_P4_START + PF_P4_SIZE)) ] || fail "p3 start is not after p4"
 
 work=$(mktemp -d)
+pf_tmp_register "$work"
 trap 'rm -rf "$work"' EXIT
 img=$work/sd.img
 # 31166976 KiB, sparse. Slot bytes are what the checker reads.

@@ -170,12 +170,12 @@ toasts_errors: inline 06aw help in err
 | 1 | 06a | valid link + password, tap `connect` | 06c |
 | 2 | 06c | fake: address found, NAS doesn't answer (20 s) | 06e "Can’t reach your NAS" / "“smithphotos” didn’t answer" / "The Wi-Fi is working, but the NAS didn't respond. It may be switched off or asleep, or the link may be misspelled. Your helper can check it." |
 | 3 | 06e | tap `retry` "Try again" | 06c |
-| 4 | 06e | tap `skip` "Don’t add it" | 05, nothing added |
+| 4 | 06e | tap `skip` "Don’t add it" | 05e, nothing added |
 | 5 | (alt) 06e | tap `back` | 06a |
 
 end_state:
 ```
-final_screen: 05 (skip) / 06c (retry) / 06a (back)
+final_screen: 05e (skip) / 06c (retry) / 06a (back)
 wifi: unchanged
 files_saved: none
 toasts_errors: 06e screen
@@ -505,7 +505,7 @@ toasts_errors: inline 06av help; failure screens
 | 4 | 07 | tap `remove` | 07c "Remove “smithphotos”?", `dlg.keep` unchecked |
 | 5 | 07c | tap `dlg.cancel` / `back` | 07 |
 | 6 | 07c | hold `dlg.remove` 2 s | source deleted → 05 (sources left) |
-| 7 | 07l | only source: hold 2 s unchecked | 05e "No photo sources yet"; `continue` disabled; slideshow falls back to 20x |
+| 7 | 07l | only source: hold 2 s unchecked | 05e "No photo sources yet"; body says built-in default photos will be used; `continue` goes to 08; with no user photos the slideshow uses those defaults |
 | 8 | 07c | `dlg.keep` checked + hold | "Kept photos (smithphotos)" row "On this frame · 1,284 photos" |
 
 end_state:

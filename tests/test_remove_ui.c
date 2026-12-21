@@ -52,7 +52,6 @@ int test_remove_ui(void) {
     drops = be_source_test_drops();
     RCHECK(pf_app_test_fire_remove() == BE_BAD_INPUT);
     RCHECK(be_source_test_drops() == drops);
-    RCHECK(pf_store_source_find("example-nas", NULL) == 0);
     RCHECK(pf_store_source_find("uia", NULL) == 0);
     RCHECK(pf_store_source_find("uib", NULL) == 0);
     screen = pf_app_test_screen();

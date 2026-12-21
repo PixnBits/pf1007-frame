@@ -3,6 +3,9 @@
 # in the generated init and in the cpio list.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 # shellcheck disable=SC1091
 . "$ROOT/image/common.sh"
 # shellcheck disable=SC1091
@@ -15,6 +18,7 @@ count_word() {
 run_one() {
     flag=$1
     dir=$(mktemp -d)
+    pf_tmp_register "$dir"
     stub_list_sources "$ROOT" "$dir/out/image"
     if [ "$flag" = unset ]; then
         env -u PF_DEV_CONSOLE -u PF_DEV_CONSOLE_CONFIRM PF_NO_FIRMWARE=1 \
@@ -79,7 +83,9 @@ run_one 1
 # Environment-only 1 is refused at parse time. The command line is allowed
 # and names the dev-console output directory. image-gen only runs gen.sh.
 err=$(mktemp)
+pf_tmp_register "$err"
 log=$(mktemp)
+pf_tmp_register "$log"
 if env -u PF_DEV_CONSOLE_CONFIRM PF_DEV_CONSOLE=1 \
     make -C "$ROOT" -n image-gen >"$log" 2>"$err"; then
     echo "env PF_DEV_CONSOLE=1 was allowed" >&2
@@ -116,6 +122,7 @@ if ! grep -F "PF_GEN_OUT='$ROOT/out/image-devconsole'" "$log" >/dev/null; then
 fi
 
 dir=$(mktemp -d)
+pf_tmp_register "$dir"
 if env -u PF_DEV_CONSOLE_CONFIRM PF_DEV_CONSOLE=1 PF_NO_FIRMWARE=1 \
     PF_GEN_OUT="$dir/direct" "$ROOT/image/initramfs/gen.sh" >"$log" 2>"$err"; then
     echo "direct PF_DEV_CONSOLE=1 without confirm was allowed" >&2
@@ -138,7 +145,31 @@ else
     : > "$dir/dev-before"
 fi
 stub_list_sources "$ROOT" "$dir/genout"
-make -C "$ROOT" image-gen PF_DEV_CONSOLE=1 PF_NO_FIRMWARE=1 PF_GEN_OUT="$dir/genout"
+# Synthetic eMMC U-Boot: valid SPL header and checksum, not a real build.
+python3 - "$dir/genout/u-boot-emmc.bin" << 'PY'
+import struct, sys
+STAMP = 0x5F0A6C39
+length = 0x2000
+p = bytearray(0x8010)
+p[4:12] = b"eGON.BT0"
+struct.pack_into("<I", p, 0x10, length)
+p[0x20] = 1
+for i in range(length, 0x8000):
+    p[i] = 0xFF
+struct.pack_into(">I", p, 0x8000, 0x27051956)
+total = 0
+for off in range(0, length, 4):
+    word = STAMP if off == 0xC else struct.unpack_from("<I", p, off)[0]
+    total = (total + word) & 0xFFFFFFFF
+struct.pack_into("<I", p, 0xC, total)
+open(sys.argv[1], "wb").write(p)
+PY
+# Run gen.sh directly with the env the make rule passes (the checks above
+# cover the make wiring). The make rule also requires the committed boot0 pin,
+# which a synthetic fixture can never match; the fixture is hashed instead.
+PF_DEV_CONSOLE=1 PF_DEV_CONSOLE_CONFIRM=1 PF_GEN_OUT="$dir/genout" \
+    PF_FIRMWARE_DIR='' PF_FIRMWARE_CONFIRM='' PF_EMMC_TARGET=install \
+    PF_EMMC_BOOT0=uboot "$ROOT/image/initramfs/gen.sh"
 if ! grep -q getty "$dir/genout/initramfs/init"; then
     echo "image-gen did not write a getty init under PF_GEN_OUT" >&2
     exit 1

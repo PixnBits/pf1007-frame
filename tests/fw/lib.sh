@@ -1,6 +1,9 @@
 # shellcheck shell=sh
 # Shared helpers for tests/fw. Source after ROOT is set.
 
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 stub_list_sources() {
     _sl_root=$1
     _sl_image=$2
@@ -10,6 +13,7 @@ stub_list_sources() {
         _sl_frame=$3
     else
         _sl_frame=$(mktemp -d "${TMPDIR:-/tmp}/frame-list.XXXXXX")
+        pf_tmp_register "$_sl_frame"
         # gen.sh resolves @FRAME@ from this, so the stubs are found there.
         PF_FRAME_DIR=$_sl_frame
         export PF_FRAME_DIR
@@ -36,6 +40,11 @@ stub_list_sources() {
     # A missing source fails the release-manifest check on a dev list.
     if [ ! -e "$_sl_frame/pf1007-snd" ]; then
         printf 'stub\n' > "$_sl_frame/pf1007-snd"
+    fi
+    # gen.sh pins boot0 from a just-built u-boot-emmc.bin. Tests that do
+    # not supply a real eMMC U-Boot still need a regular-file fixture.
+    if [ ! -e "$_sl_image/u-boot-emmc.bin" ]; then
+        printf 'u-boot-emmc-fixture\n' > "$_sl_image/u-boot-emmc.bin"
     fi
 }
 

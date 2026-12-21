@@ -1,102 +1,137 @@
-# pf1007-frame
+# PF1007 Photo Frame
 
-UI for the PF1007 photo frame. Screens follow `src/layout.json` (Editorial, Slate & sky, spec v6.8). Night is the default theme. Day is the same layout with the day tokens. Boot screens B0, B1, and B2 stay on the night palette in both screenshot trees.
+**Your family photos, shown on your frame, straight from your own Synology.**
 
-First-boot Wi-Fi and the Synology share-link check are the scripted fake in `backend/backend_fake.c` for screenshots, the simulator, and tests. The local format check is `backend/share_link.c` (relay-only QuickConnect hosts). It is not unified with `pf_synology_parse_share_url`. The frame binary's `be_source_check_link` stays unimplemented. Google Photos is not a source (https://github.com/PixnBits/pf1007-frame/issues/1). The frame binary also runs a relay-only Synology Photos share-link fetcher (`src/sources/synology.c`, `docs/NETWORK.md`). Its mode-0600 file is the share URL plus an optional share password, and the file owner must be the process uid. The QuickConnect ID in the host and the share code in `/mo/sharing/` are different request fields. A thumbnail is kept when the body is JPEG, including a JPEG rendition of a PNG original. The CA bundle is read only from `/usr/share/pf1007/pf1007-ca.pem` after the compiled sha256 check. `clock_settime` is only in `pf1007-timeset` (`docs/HOOKS.md`). The directory `/usr/lib/pf1007` is mode 0755, root:root. The helper is installed mode 0750, group `pf1007`. JPEG decode caps decompressor memory at 64 MiB. `/var/lib/pf1007` holds the clock floor and must persist across reboot; if it does not, the floor falls back to the build instant. See `docs/HOOKS.md`. Screenshots, the simulator, and the setup screens do not start the fetcher. `backend/backend_stub.c` returns "not implemented" for network calls and is compiled by `make test` but not linked into the frame binary. Photo bytes are real JPEG: libjpeg-turbo 3.2.0, vendored as a tarball under `third_party/libjpeg-turbo/`.
+This free, open-source software replaces the software that came on the PF1007 digital picture frame. The frame shows a slideshow of photos from a shared album on your Synology storage box at home. You set it up and change things by touching the screen. You don't need to install an app or create an online account.
 
-## License
+**Where to start**
 
-This repository is licensed under the GNU General Public License, version 2 (GPL-2.0). See `LICENSE`.
+- Just got a frame with the original software? See [Installing on a stock PF1007 frame](#installing-on-a-stock-pf1007-frame).
+- Already have this software on your frame? Skip ahead to [What you need](#what-you-need).
 
-`third_party/` and other vendored files (the `aic8800` submodule, kernel and driver patches, the Cryptogams and Linux-derived ARM assembly, and the pinned upstream sources) keep their own existing licenses. See the license files and headers next to those files, and `third_party/LICENSES`.
+![The slideshow with its controls showing](docs/screenshots/20t-tap-controls.png)
+*Tap the middle of the screen to show the controls: previous, pause, and next.*
 
-## Build
+## Why switch?
 
-Host tools: gcc, make, cmake, python3, Pillow. SDL2 headers are not required on the host. nasm is not required (the native libjpeg build leaves SIMD off). Docker is used for the simulator image and for the armhf frame build. Both images are rebuilt from public inputs only: the official `debian:bookworm` image pinned by digest (`sha256:6ebd97fa83deb272194a2cf015b3d26a4d538e9ad3a7a79d544c8af5b0a01443`) and apt from the snapshot.debian.org instant in `docker/snapshot.sources` (20261016T000000Z), with exact package versions in `docker/frame.Dockerfile` (gcc-arm-linux-gnueabihf 4:12.2.0-3 / gcc 12.2.0-14cross1, binutils 2.40-2, libc6-dev-armhf-cross 2.36-8cross1, cmake 3.25.1-1) and `docker/sim.Dockerfile`. Image tags are the sha256 of the Dockerfile plus the sources file, so no other image is reused. Building the images needs network access to Docker Hub and snapshot.debian.org; the builds inside them run with `--network=none`.
+- **Your photos stay with you.** The frame shows photos from the Synology shared album you choose. There's no photo-frame company's account, and your photos aren't uploaded to one.
+- **The stock software connects to the manufacturer.** The software the frame came with (called AiMOR) contacts the manufacturer's internet server. This software doesn't.
+- **Few outside connections.** The frame uses your Wi-Fi and your Synology. It also contacts an internet time server to set its clock, Synology's connection service (QuickConnect) to reach your Synology from your home network, and GitHub to look for software updates.
+- **Open source.** The code is public, so anyone can check what it does. It's licensed under the [GNU General Public License, version 2](LICENSE).
 
-```sh
-make test          # unit tests, that binary under ASan/UBSan and TSan, the frame backend on the host, every --screen framebuffer against the screenshot renderer, then the slideshow under ASan
-make screenshots   # night out/screens and day out/screens-day, both orientations
-make screens       # alias of screenshots
-make diff          # pixel delta vs DESIGN_DIR; exits non-zero on a miss
-make jpeg-neon-check  # host vs armhf NEON decode of one JPEG; not part of make test
-make sim-build     # SDL2 binary; native if pkg-config sdl2, else the pinned simulator image (docker/sim.Dockerfile)
-make sim           # build and run the 1280x800 window
-make frame         # static armhf out/frame/pf1007-ui, then sha256sum
-make frame-dev     # same toolchain, real fb/touch/wpa, dev-hook socket, out/frame-dev/pf1007-ui
-make frame-hook-check  # shipped binary has no hook; frame-dev binary has dev-hook.sock
-make frame-repro   # two directory paths; both binaries must match
-make asan-test     # headless slideshow touches under ASan and UBSan
-make fonts         # rebuild ui/fonts from the cached zips (lv_font_conv 1.5.3, offline)
-```
+## Installing on a stock PF1007 frame
 
-Light sensor and speaker bring-up are in `docs/SENSORS-AUDIO.md`.
+If your frame already runs this software, you can skip this section.
 
-`make test` prints the unit-test summary (`N tests, 0 failures`) three times, once plain and once each under ASan/UBSan and TSan, then `frame host ok`, then `match 65`. The ASan binary runs the same network tests before the UI touches. `make test` does not run `make diff` or `make jpeg-neon-check`.
+Installing replaces the frame's original software. Before anything is replaced, the installer saves a full backup of the original software onto the card, so you can go back if you ever need to.
 
-`make diff` compares `out/screens` with the design directory and `out/screens-day` with `DESIGN_DIR/day/`. It lists `kit.png` and the other build-internal review renders (`-upper`, `-caps`, `-hold-bottom`, `-press-pipe`) as `skipped (review-only)`. `06g-google-link` is `skipped (removed)` in both orientations, night and day. A missing screenshot directory fails the command. A sheet with no reference, or any pixel whose channel is off by more than 16, fails unless that sheet is listed in `tests/visual-diff-allow.txt`. The list may only shrink. The gate uses the raw differing-pixel count. Day and portrait sheets stay on `make screenshots` and `make diff`. Screenshot placeholders are the lossless PNGs in `DESIGN_DIR/placeholders/fit/`, pasted at the layout photo rect. A missing file fails `make screenshots`. Cache JPEGs for the device stay quality 90 (`pf1007-prescale --quality` overrides it) and already upright (EXIF orientation is applied at prescale; the decoder does not rotate). The live photograph interior is not compared to the design PNGs. See `docs/OPEN_QUESTIONS.md`.
+**You'll need**
 
-`make jpeg-neon-check` decodes `out/test-photos/small.jpg` with the host library (SIMD off) and the armhf NEON library and compares the raw pixels. It needs `out/libjpeg/armhf` from `make frame`, a cross compiler or the pinned `pf1007-frame-build` image, and `qemu-arm` or `qemu-arm-static`.
+- The PF1007 frame, with its power adapter.
+- A microSD card. The installer file is about 1.2 GB, and the card also has to hold the backup of the frame's original software. If the card is too small, the frame will say so. A 32 GB card is a safe choice.
+- A computer with a card reader, and a free program that writes disk images to cards, such as Raspberry Pi Imager or balenaEtcher.
 
-`PF_SOURCE_DATE_EPOCH` is the last commit time. It is compiled into `pf1007-ui` and `pf1007-timeset`, so a build of a different commit is a different binary. A build made before that commit is recorded uses the parent commit's time. Two clean builds of the same commit, including builds from two different directories, match for both binaries. `make frame-repro` is that check. The link uses `--build-id=none`, `-ffile-prefix-map`, and `-fno-record-gcc-switches`. The sha256 of the current pf1007-ui and pf1007-timeset binaries is not published. Sizes from the clean armhf build are in `docs/NETWORK.md`. A rebuild that keeps `out/` can link a stale object: the Makefile records header dependencies (`-MMD -MP`) after the first compile. The security follow-up at b4cba3d was 7156780 bytes, sha256 `433efb7264683b7f2b9f46b428a23c2500026a7cdf0ff51fd4adcc7b5238f392`. Its helper was 466620 bytes, sha256 `9a2f6eed7b953aba6bcb9e06a6771d413bc3d2ccca2e3be7ef444ed7cbaf0d89`.
+**Steps**
 
-`make frame` copies the OFL texts to `out/frame/share/doc/pf1007/fonts/`. The install path is `/usr/share/doc/pf1007/fonts/`. It also copies `assets/defaults/` (`*.land.jpg`, `*.port.jpg`, `*.json`) to `out/frame/share/pf1007/defaults/`. The install path is `/usr/share/pf1007/defaults/`. Seven built-in photos install there (twenty-one files). Catalog order is alphabetical, so the first sample stays `barrel-cactus`. `tools/make_defaults.sh <originals-dir>` rebuilds those renditions at quality 90 and passes `--keep-exif`, so each default keeps the original APP1 (GPS IFD, DateTimeOriginal, orientation 1; the IFD1 thumbnail is dropped). The album written in every sidecar is the source directory's basename, which stays `pf1007-defaults`. The originals stay outside this repo. A user-photo rendition does not copy APP1 unless `--keep-exif` is set. The sidecar keeps `datetime_original`, `orientation`, and the album name. It does not store GPS.
+1. **Download the installer.** On the project's [Releases page](https://github.com/PixnBits/pf1007-frame/releases), download the file `pf1007-sd.img`.
+2. **Write it to the card.** Open your card-writing program, choose `pf1007-sd.img`, choose the microSD card, and write it. This erases whatever is on the card.
+3. **Put the card in the frame.** Make sure the frame is off, then insert the card into the frame's card slot.
+4. **Turn the frame on.** The installer starts by itself and first backs up the frame's original software to the card. Leave the frame plugged in and don't remove the card. The screen says you don't need to touch anything, and if the power goes off, you can turn the frame on again with the card in and it carries on where it stopped.
+5. **Choose to install.** When the backup is done, the screen asks **"Install PF1007?"** and explains that the original software will be replaced. Tap **Next**, then press and hold **Install…** for 3 seconds. On the **"Install now?"** screen, tap **Yes, install now**. (If you choose **Not now** instead, nothing is changed.)
+6. **Wait for it to finish.** The screen shows the installation in 8 steps. Keep the frame plugged in, with the card in.
+7. **Remove the card.** When the screen says **"PF1007 is installed"**, hold the power button until the screen goes dark, take out the card, then turn the frame on.
+8. **Keep the card somewhere safe.** It holds the backup of the original software, and it can bring that software back.
 
-The simulator and the frame binary accept `--list-screens`, `--screen <name>`, and `--photo-dir <dir>` before they open a display or an input device. Names are Designer's landscape ids (`03-wifi-password`, `20t-tap-controls`, `31-settings-slideshow`). `03-wifi-password-upper` and `03-wifi-password-caps` are review aliases of the password screen. `--list-screens` prints the layout names and exits 0. An unknown name exits non-zero. `--screen` draws the same night picture as `make screenshots`: layout copy, the layout's selected option, the layout pressed key and preview bubble, and the built-in placeholder photos. It does not draw touch markers. Screen 10 uses the stand-in photo in `tests/assets/`. It does not read live prefs or a photo directory unless `--photo-dir` is also set. With `--photo-dir`, screens whose layout names a placeholder letter use that catalog instead.
+The frame now starts with a welcome screen. Continue with [Setting it up the first time](#setting-it-up-the-first-time).
 
-The slideshow reads `pf1007-prescale` output (`<stem>.land.jpg`, `<stem>.port.jpg`, `<stem>.json`). The default directory is `/data/photos`. `/config` stays the small prefs and secrets store; renditions are bulk and do not sit beside mode-0600 secrets. A file named `photo_dir` in the config directory, one path on its first line, overrides the default. `--photo-dir` overrides that file. Precedence for a normal launch is CLI, then `photo_dir`, then `/data/photos`.
+If the installer stops and shows a message starting with **E-** and a number, leave the card in and see the [Releases page](https://github.com/PixnBits/pf1007-frame/releases) or ask the person who shared this project with you.
 
-A normal launch (no `--screen`) opens 01-welcome until setup is finished. After setup, it opens the slideshow when the photo directory has renditions. When that directory has none, it plays the built-in defaults (`PF_DEFAULTS_DIR`, or `/usr/share/pf1007/defaults`). It opens 20e only when setup is finished and both directories have no renditions. While the defaults are on screen, inotify on the photo directory (close-write, move, create, delete) offers those renditions into the same slideshow. The sample stays up until the next photo change: the scheduled interval, a tap (right third advances, left third goes back), or a swipe. A finished sync does not change the photo, and the loop keeps sleeping until the interval remainder. If inotify cannot be opened, the directory is scanned on the next natural wake, not on a 1 s timer. The saved interval and caption mode stay. When the user directory later has no renditions, the next photo change returns to the defaults. `--screen 20e-no-photos-yet` still draws Designer's layout, including "No photos yet".
+## What you need
 
-To run photos on a device, prescale on the desktop or on the device, copy the rendition directory, then start the frame with that directory:
+- A PF1007 frame with this software installed. If it still has the original software, follow [Installing on a stock PF1007 frame](#installing-on-a-stock-pf1007-frame) first.
+- Your Wi-Fi name and password. The frame works with 2.4 GHz and 5 GHz Wi-Fi.
+- A **Synology** storage box (called a NAS) running **Synology Photos**, with a **shared album link**. If someone else looks after the Synology, ask them for the link.
+- **Google Photos isn't supported.** Photos have to come from Synology Photos.
 
-```sh
-pf1007-prescale <src-dir> <rendition-dir>
-pf1007-ui --photo-dir <rendition-dir>
-```
+## Setting it up the first time
 
-Or write the rendition path as the only line of `<config>/photo_dir` and start `pf1007-ui` with no photo flag. With setup finished and no renditions there, the frame plays `/usr/share/pf1007/defaults`. The frame binary's config directory is `/config`, or `--config-dir`, or `PF_CONFIG_DIR` when `--config-dir` is omitted. Building the prescaler on the device means compiling `photo/prescale_main.c` with the armhf toolchain against the armhf libjpeg. `make frame` does not install the prescaler. It does install the default renditions.
+The welcome screen says setup takes about 5 minutes. There are three steps:
 
-`make frame-dev` writes `out/frame-dev/pf1007-ui` and its objects under `out/frame-dev/obj/`. It is the frame UI with the dev-hook socket (`docs/HOOKS.md`). Copy that file onto the frame yourself and run it in place of the shipped UI, after `/dev/fb0` is up and the running UI has released it. With `PF_RUN_DIR` unset it creates a private `mkdtemp` directory (mode 0700) and prints the socket path at startup. Ready, heartbeat, and the wpa client directory use that same directory. The single-instance lock is always `/run/pf1007/ui.lock` and does not follow `PF_RUN_DIR`. A missing `/run/pf1007` is exit 6 before the framebuffer opens. A `PF_RUN_DIR` you set must already exist, be owned by the effective uid, be mode 0700, and not be a symlink. This repo does not copy the binary to the device.
+1. **Choose your Wi-Fi.** Tap your network, type the password on the screen keyboard, and tap **Connect**.
+2. **Add your photos.** Type the Synology shared album link, and its password if it has one. If you don't have a link yet, you can continue and add one later. Until then the frame shows sample photos.
+3. **A few choices.** Choose how often the photo changes, whether photos are shuffled, brightness, and colors. Or tap **Skip, use these** to keep the defaults.
 
-On the device the first LVGL frame is B0, the night mark the splash already drew. The fbdev driver is asked not to unblank, so that buffer is not cleared. Backlight stays at 40% until the UI is ready, then 70% through setup (including screen 11), then Auto brightness from the light sensor. A percent becomes a sysfs level by truncating (`percent * max / 100`). On a 10-step backlight, 40% is level 4 and 35% is level 3. Each change logs `pf1007: backlight request <pct>% level <n>`. B1 ("Starting") is one second after the first frame. B2 ("Still starting", plus "This can take a minute after an update.") is 18 seconds of `CLOCK_BOOTTIME`. Two fingers anywhere on B0, B1, or B2 for 10 seconds, after a 150 ms debounce, open screen 11. Fingers already down at the start count. The splash stays up only while that hold runs, and never past 15 seconds. Three quick restarts also open screen 11 when `ui/upgrade_available` is missing or 0. Errors are printed to stderr. No error path writes text into the framebuffer.
+The last screen shows what the frame is connected to while it copies your photos. Tap **Start slideshow** when it lights up.
 
-While 01, 02, 02e, or 36 is showing, a passive scan starts at 01's first frame (and at 02 or 36 when boot lands there) and again 10 seconds after each pass finishes. Scan again, and one confirmation before 02e, are the active scans. A cache under two minutes old is shown at once with the "Still looking for networks" row until that visit's first pass finishes. A cache that is empty or at least two minutes old shows 02-wifi-list-looking until that pass ends, and Scan again stays grey until then. The rows on screen are still the layout sample. See `docs/OPEN_QUESTIONS.md`.
+## Everyday use
 
-The frame loop waits on the touch fd, the power-key fd, a timerfd armed to the sooner of `lv_timer_handler()`'s deadline and the app deadlines, the photo worker's eventfd, and, while defaults are showing, the photo-directory inotify fd. The simulator waits on that same deadline, the worker fd, and the watch fd. SDL stays inside `lv_timer_handler()`.
-
-Between photo changes the loop sleeps until the next deadline: the interval remainder, a caption end, or a status-chip end. Expired deadlines are cleared, so the timerfd is not left armed at 0. "Change photo every" is twelve steps: 5 s, 10 s, 30 s, 1 minute, 5 minutes, 15 minutes, 30 minutes, 1 hour, 3 hours, 6 hours, 12 hours, 1 day. The default stays 1 minute. A "Briefly" caption lasts min(8 s, interval − 2 s); an interval under 2 s shows none. Automatic advance never stops, except while the controls bar is up: the slideshow does not change photo then, and every hide restarts the full interval, including a hide that comes before the old deadline. Manual Next, Previous, and a swipe also restart the full interval, and the next automatic step continues forward from the photo on screen, including after Previous. Next on the last photo wraps to the first. Previous on the first wraps to the last; with a shuffle order, Previous walks the shown history and then wraps to the end of that order. A single playable photo stays put. The current order is the catalog until a shuffle order is installed. A centre tap that races a due interval opens the bar and does not change the photo. It cancels only an automatic decode; a manual step still lands, and the bar opens over the new photo. While the bar is up that deferred change does not fire. A side tap or swipe during a decode is held as one step: the same direction adds nothing, the other direction replaces it, and the step runs when that decode lands. A centre tap clears the held step. A press held across a due tick makes that tap the only change, and the full interval restarts from finger-up. The Wi-Fi, sync, and sample chips (20w, 20s, 20x) keep their own 10 s windows across a photo change. Pause (20p) is the same kind of 10 s chip: it shows when the slideshow becomes paused, hides after 10 s while the slideshow stays paused, and shows again for 10 s on each wake while still paused (screen on, a waking touch, or leaving Settings). It does not stay up for the whole pause, and it does not show after resume. A finger-down while already paused is a waking touch and restarts that 10 s. The photo being shown is requested in the commit turn. The next and previous renditions wait until that present finishes, and the worker thread runs at nice 10, so a 5 s interval is still decoded before it is due. A live rendition is contain-fit and centred on the screen, with a black letterbox. A screenshot placeholder that is already the element size stays on that element's rect. The live caption is the sidecar album and the month-year from `datetime_original`. If both are empty the caption is omitted, including the layout string "Lake Tahoe July 2024". The decoder scratch buffer is freed before the worker wakes. Each decode slot keeps a logical plane and a panel plane for both orientations: 3 × 2 × 2 × 1280×800×4 = 49152000 bytes (`PF_PHOTO_CACHE_BUDGET`). The shown logical buffer and its panel copy add 8192000 bytes. Worst case, once every plane has been written, is 57344000 bytes, under the frame's free RAM. A headless `pf1007-test` run measured VmRSS 9756 kB before the slideshow opened, 45220 kB with the scratch released, and 3900 kB after close. Resident size stays under that budget until the untouched planes are written.
-
-Remove, Reset, and Turn off arm on finger-down and fire only when the hold completes (2 s, 3 s, and 2 s). A tap shows "Keep holding…" and does not run the action. The simulator uses the same press-and-hold. On the slideshow, two fingers held for 3 s paint the Settings panel and fill, then open screen 30. Keyboard characters commit on finger-down. Shift, double-tap caps, and `#+=` change the key faces. On the symbols layer both `abc` keys return to letters.
-
-The simulator keeps config under `out/sim-config`. The frame binary uses `/config`, or `--config-dir`, or `PF_CONFIG_DIR` when `--config-dir` is omitted. A successful connect password in the fake backend is `home-wifi!`. `wrong-password` (and anything shorter than 8 characters) is rejected. A Synology id of `unreachable`, `selfsigned`, or `mismatch` takes those branches. Password `bad-login` fails authentication.
-
-`tools/gen_test_photos.py` writes synthetic JPEGs under `out/test-photos/` at build time (not committed). `pf1007-prescale <src_dir> <out_dir>` writes a landscape rendition, a portrait rendition, and a JSON sidecar per JPEG.
-
-## Layout
-
-| Path | Role |
+| To do this | Do this |
 |---|---|
-| `src/layout.json` | Coordinates. `tools/gen_layout.py` writes `ui/layout_gen.c` |
-| `ui/` | Theme, fonts, icons, layout renderer, screen flow, component kit |
-| `photo/` | EXIF, JPEG decode, pre-scaler, worker thread, slideshow policy |
-| `backend/` | `backend.h`, scripted fake, not-implemented stub, config-backed store |
-| `config/` | Atomic replace: temp file in the same directory, fsync, rename, fsync the directory. Secrets are created with `open(O_CREAT\|O_EXCL, 0600)` |
-| `input/` | Raw touch to panel to logical, ABS_MT parser, two-finger hold, power-key classes |
-| `platform/` | Headless PNG renderer, SDL simulator, fbdev main, backlight, boot splash, light sensor |
-| `third_party/lvgl` | LVGL v9.6.0, subset recorded in `third_party/LOCK` |
-| `third_party/fonts` | OFL texts. The variable fonts stay in the font cache |
-| `third_party/libjpeg-turbo` | Vendored 3.2.0 tarball. Recorded in `third_party/LOCK` |
-| `third_party/sha256-armv4` | Linux 6.12.113 SHA-256 block asm for frame `streamstat`. Recorded in `third_party/LOCK` |
-| `lv_conf.h` | Shared. `PF_TARGET_SIM` and `PF_TARGET_FRAME` turn drivers on |
+| See the next photo | Tap the **right** side of the screen, or swipe |
+| See the previous photo | Tap the **left** side of the screen, or swipe |
+| Show the controls (previous, pause, next) | Tap the **middle** of the screen |
+| Pause or resume the slideshow | Show the controls, then tap the pause (or play) button |
+| Open **Settings** | Put **two fingers** on the screen and hold for 3 seconds |
+| Turn the screen off or back on | Press the power button briefly |
+| Open the frame menu (Settings, Restart, Turn off) | Hold the power button for about 2 seconds |
 
-## Decisions
+Out of the box, the photo changes every minute and photos are shuffled.
 
-- Logical UI on the device is 1280×800. The panel is 800×1280 XRGB8888. `LV_DISPLAY_ROTATION_270` matches SPEC §4.2 (`lx = py`, `ly = 799 - px`). Designer confirmed that constant. Draw buffers stay logical, so flush areas and screenshots stay on those axes. A bare slideshow present copies the panel buffer built at decode. Every other screen still rotates in the flush with that same map.
-- Literata 3.103 and Source Sans 3 3.052R are instances of the pinned variable fonts with no hint tables (`opsz` = 0.75 × px at wght 400; Source Sans wght 400, 500, and 600). `lv_font_conv` is passed `--autohint-strong` so the raster uses FreeType's normal autohinter, the same one the design uses. Kerning is on. `ui/type.c` keeps the advance and the kern in 1/16 px and rounds once, when the glyph is placed. Literata `T`+`h` is U+E000. Source Sans `f`+`f` is U+E001 and `f`+`t` is U+E002, both taken from GSUB `liga`. LVGL is not patched.
-- The frame reads `silead_ts` itself (ABS_MT protocol B, 4 slots). LVGL's pointer is the primary contact, in panel coordinates. The gesture layer uses the spec map `tx * 800 / 640`, `ty * 1280 / 960`.
-- Slideshow taps are thirds of the logical view: left previous, centre the 8 s controls bar, right next. With the bar up, the photo area above it uses the same thirds. Those three zones have no drawable style in any state. A press does not paint, flush, or invalidate. The photo change on finger-up is the only feedback. The centre zone keeps a 400 ms debounce (`PF_CENTRE_DEBOUNCE_MS`): a second centre tap in that window does not toggle the bar, and the first tap is not delayed. Side zones and swipes use an 80 ms same-zone bounce (`PF_SIDE_BOUNCE_MS`) that drops a duplicate report. A second side tap inside 400 ms is a real step and queues under the one-step rule. `PF_TRACE=1` (read once at startup) prints `pftrace <ms> <event> k=v` lines on stderr. Unset, that path is one branch and does not read the clock. See `docs/LATENCY.md`.
-- Power key: the device named `axp20x-pek`. Short is a release under 1 s (blank / unblank). 1 s to 1.5 s is a dead band. Long fires at 1.5 s while the key is still down and opens screen 12.
-- Text is placed from the layout anchor: `label_y = at_y - (line_height - base_line)`, left / centre / right from the one-round width in `ui/type.c`. Glyphs are drawn in one pass after the widgets.
-- Screenshots are a memory display plus a tiny PNG writer (zlib stored blocks). They paste `placeholders/fit/*.png` with no JPEG step. The frame and the simulator still embed the prescaled placeholder JPEGs for `--screen` on a device that has no design tree. They do not need SDL.
-- Build and tests never open `/dev/input`, a backlight sysfs node, or a block device. The sysfs backlight tests and the light-sensor tests use a temp directory.
+Sometimes a small label appears on the slideshow. **No Wi-Fi** means the frame lost its Wi-Fi connection. **Can't reach Synology** means it couldn't reach your Synology; your saved photos keep showing. **Sample photos** means it's showing the built-in pictures until your own arrive.
+
+## Adding and removing photos
+
+Photos come from a **shared album** in Synology Photos. The frame keeps its own copy of the album, so the slideshow keeps working even if the Synology is briefly unreachable. It checks the album for changes about every 15 minutes.
+
+![The screen for adding a Synology shared album link](docs/screenshots/06a-synology-form.png)
+*Where you type the shared album link.*
+
+**Get the link.** In Synology Photos, share the album and copy its sharing link. It looks like `https://yourname.quickconnect.to/mo/sharing/` followed by a short code. The frame has no paste, so you'll type it on the screen. Type it exactly: capital letters matter.
+
+**Add photos.** Put them in the shared album in Synology Photos. They appear on the frame after its next check.
+
+**Remove photos.** You manage photos in Synology Photos, not on the frame — the frame is read-only and can never change or delete anything on your Synology. To stop showing a photo, remove it from the shared album in Synology Photos (your original stays in your Synology library), and it will drop off the frame on the next check.
+
+**Add or remove a whole album.** Hold two fingers on the slideshow to open Settings, then tap **Photo sources**. Tap **Add a source** to add an album, or tap an album to see its details or remove it. When you remove an album, you choose whether the photos it already copied stay on the frame. You can use more than one album.
+
+## Changing settings
+
+Hold **two fingers** on the slideshow for 3 seconds to open Settings.
+
+![The Settings screen](docs/screenshots/30-settings-portrait.png)
+*Settings. When the frame stands upright, all the options fit on one screen; sideways, they're on two pages.*
+
+| Setting | What you can change |
+|---|---|
+| **Photo sources** | Add or remove Synology shared albums |
+| **Wi-Fi** | Switch to a different Wi-Fi network |
+| **Slideshow** | How often the photo changes (from 5 seconds to 1 day), shuffle on or off, and captions: Off, Briefly (the album name and date show for a few seconds after each change), or Always |
+| **Screen & colors** | The "Screen off at night" schedule (Scheduled or Never), brightness (Auto, Low, Medium, High), and colors (Auto, Room, Day, Night) |
+| **Rotation** | Landscape (sideways) or Portrait (upright). Automatic, which follows how the frame is turned, is available only if the frame's tilt sensor is working |
+| **Time zone** | Your time zone |
+| **Clock format** | 12-hour or 24-hour time |
+| **About & updates** | The software version, free space, when photos last synced, and updates |
+| **Restart or reset** | Restart the frame, reset it to first-time setup, or turn it off |
+
+Changes are saved as soon as you make them. Tap **Done** to go back to the slideshow. Settings also close by themselves after 2 minutes without a touch.
+
+## Updates
+
+The frame can update its own software. To see or change how, open Settings, then **About & updates**.
+
+![The About & updates screen](docs/screenshots/32-settings-about.png)
+
+Choose one of three options:
+
+- **Automatic**: the frame checks once a day and installs updates overnight. This is the default.
+- **Ask first**: the frame checks once a day, and an update installs only when you tap **Install and restart**.
+- **Off**: the frame doesn't check by itself. It checks only when you tap **Check for updates**.
+
+The frame only installs updates that are digitally signed by the project, so it rejects software that has been tampered with. During an update the frame restarts and is back in a few minutes. Leave it plugged in. Your photos and settings are kept.
+
+If an update doesn't start properly, the frame switches back to the previous version by itself and tells you on the About & updates screen. It won't try that version again.
+
+
+## For developers
+
+Build, test, and architecture notes are in [CONTRIBUTING.md](CONTRIBUTING.md). See [LICENSE](LICENSE) for the license.

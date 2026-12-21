@@ -1610,6 +1610,69 @@ static void test_recorded_excludes_anchor(void) {
     g_now = 1792368000;
 }
 
+/* Occupy one loopback TCP port. SO_REUSEADDR does not displace that
+   listener, so a single DNS TCP bind on the same port must fail. */
+static int listen_loopback_tcp(int *port_out) {
+    int fd, on = 1;
+    struct sockaddr_in in;
+    socklen_t sl = sizeof in;
+    fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
+    memset(&in, 0, sizeof in);
+    in.sin_family = AF_INET;
+    in.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    in.sin_port = htons(0);
+    if (bind(fd, (struct sockaddr *)&in, sizeof in) != 0 || listen(fd, 1) != 0) {
+        close(fd);
+        return -1;
+    }
+    if (getsockname(fd, (struct sockaddr *)&in, &sl) != 0) {
+        close(fd);
+        return -1;
+    }
+    *port_out = ntohs(in.sin_port);
+    return fd;
+}
+
+static int bind_tcp_once(int port) {
+    int fd, on = 1;
+    struct sockaddr_in in;
+    fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
+    memset(&in, 0, sizeof in);
+    in.sin_family = AF_INET;
+    in.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    in.sin_port = htons((uint16_t)port);
+    if (bind(fd, (struct sockaddr *)&in, sizeof in) != 0 || listen(fd, 1) != 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+static void test_dns_bind_retries_occupied_port(void) {
+    int occ = -1, once = -1, udp = -1, tcp = -1;
+    int occ_port = 0, port = 0;
+    occ = listen_loopback_tcp(&occ_port);
+    CHECK(occ >= 0);
+    CHECK(occ_port > 0);
+    if (occ >= 0 && occ_port > 0) {
+        once = bind_tcp_once(occ_port);
+        CHECK(once < 0);
+        if (once >= 0) close(once);
+        CHECK(pf_mock_bind_dns_pair(occ_port, &udp, &tcp, &port) == 0);
+        if (udp >= 0) {
+            CHECK(tcp >= 0);
+            CHECK(port > 0 && port != occ_port);
+            close(udp);
+            if (tcp >= 0) close(tcp);
+        }
+    }
+    if (occ >= 0) close(occ);
+}
+
 /* Pending step is now+180d. The server adds an unrelated certificate at
    now+170d. The floor stays the verified chain, and real time is accepted. */
 static void test_floor_extra_not_before(void) {
@@ -2536,6 +2599,7 @@ static void test_floor_defenses(void) {
 void test_sec(int *n, int *fail) {
     g_n = n;
     g_fail = fail;
+    test_dns_bind_retries_occupied_port();
     test_ciso_spec();
     test_verify_selfsigned_flags();
     pf_time_test_verify(1);

@@ -1,9 +1,13 @@
 #!/bin/sh
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 make -C "$ROOT" -s out/host/mkfat16 >/dev/null
 MK=$ROOT/out/host/mkfat16
 d=$(mktemp -d)
+pf_tmp_register "$d"
 trap 'rm -rf "$d"' EXIT
 "$MK" format "$d/vol.img" $((4 * 1048576))
 printf 'hello report\n' > "$d/in.txt"

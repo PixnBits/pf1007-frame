@@ -85,7 +85,25 @@ void pf_upd_sched(const pf_upd_sched_in *in, pf_upd_sched_out *out) {
         return;
     }
     if (in->tap && !in->ui_idle) return;
-    if (!in->settings.check_on) return;
+    if (!in->settings.check_on) {
+        if (!in->check_now) return; /* off-check-now */
+        /* A manual check while Off still needs the clock, the link, and an idle UI.
+           A staged update is offered. Checking does not install it. */
+        if (!in->clock_trusted || !in->link_up || in->sync_busy || !in->ui_idle) return;
+        if (in->state.staged_ready) {
+            out->action = PF_UPD_OFFER_ONLY;
+            out->wait_ms = 0;
+            return;
+        }
+        if (in->need_download) {
+            out->action = PF_UPD_DOWNLOAD;
+            out->wait_ms = 0;
+            return;
+        }
+        out->action = PF_UPD_CHECK;
+        out->wait_ms = 0;
+        return;
+    }
 
     if (in->state.staged_ready && in->ui_idle && in->clock_trusted) {
         if (!in->settings.tap_only && in_window(in, load_u32(j + 4)) &&

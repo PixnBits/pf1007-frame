@@ -173,6 +173,115 @@ elif grep -F -q "trap 'sync; reboot -f' TERM" "$OUT/initramfs/init"; then
 fi
 sh -n "$OUT/initramfs/init"
 
+# Fixture pin: hash of the binary in this run. Used when the real-U-Boot
+# flag is unset. Production derives the packed pin from the committed file.
+image_ship_boot0_pin() {
+    _ship_bin=$1
+    _ship_pin=$2
+    if [ -L "$_ship_bin" ] || [ ! -f "$_ship_bin" ]; then
+        echo "boot0 pin: missing u-boot-emmc.bin" >&2
+        return 1
+    fi
+    if ! "$ROOT/image/pin-boot0.sh" "$_ship_bin" "$_ship_pin"; then
+        echo "boot0 pin: pin-boot0.sh failed" >&2
+        return 1
+    fi
+    if [ -L "$_ship_pin" ] || [ ! -f "$_ship_pin" ]; then
+        echo "boot0 pin: pin missing after pin-boot0.sh" >&2
+        return 1
+    fi
+    _ship_sz=$(stat -c %s "$_ship_pin") || return 1
+    if [ "$_ship_sz" -ne 32 ]; then
+        echo "boot0 pin: pin is not 32 bytes" >&2
+        return 1
+    fi
+    return 0
+}
+
+# Packed /usr/lib/pf1007/boot0.sha256 is the committed pin, decoded to
+# 32 raw bytes. The binary must match that pin. Do not hash the binary.
+image_ship_committed_boot0_pin() {
+    _ship_bin=$1
+    _ship_pin=$2
+    _committed=$ROOT/image/uboot/boot0.sha256
+    # mutation-anchor: boot0-committed-pin
+    if [ -L "$_ship_bin" ] || [ ! -f "$_ship_bin" ]; then
+        echo "boot0 pin: missing u-boot-emmc.bin" >&2
+        return 1
+    fi
+    if ! "$ROOT/image/uboot/check-boot0-pin.sh" "$_ship_bin" "$_committed" "$_ship_pin"; then
+        echo "boot0 pin: committed pin does not match u-boot-emmc.bin" >&2
+        return 1
+    fi
+    # mutation-anchor: boot0-committed-pin-end
+    if [ -L "$_ship_pin" ] || [ ! -f "$_ship_pin" ]; then
+        echo "boot0 pin: packed pin missing after committed decode" >&2
+        return 1
+    fi
+    _ship_sz=$(stat -c %s "$_ship_pin") || return 1
+    if [ "$_ship_sz" -ne 32 ]; then
+        echo "boot0 pin: pin is not 32 bytes" >&2
+        return 1
+    fi
+    return 0
+}
+if [ "${BIN_REL#/}" != "$BIN_REL" ]; then
+    _host_image=$BIN_REL
+else
+    _host_image=$ROOT/$BIN_REL
+fi
+_boot0_bin=$OUT/u-boot-emmc.bin
+if [ -L "$_boot0_bin" ] || [ ! -f "$_boot0_bin" ]; then
+    _boot0_bin=$_host_image/u-boot-emmc.bin
+fi
+# mutation-anchor: boot0-real-uboot
+case "${PF_REQUIRE_REAL_UBOOT_EMMC:-}" in
+    ''|0)
+        if ! image_ship_boot0_pin "$_boot0_bin" "$_host_image/boot0.sha256"; then
+            exit 1
+        fi
+        ;;
+    1)
+        if ! python3 "$ROOT/image/uboot/check-emmc-spl.py" "$_boot0_bin"; then
+            echo "boot0 pin: u-boot-emmc.bin is not a real eMMC U-Boot" >&2
+            exit 1
+        fi
+        if ! image_ship_committed_boot0_pin "$_boot0_bin" "$_host_image/boot0.sha256"; then
+            exit 1
+        fi
+        ;;
+    *)
+        echo "boot0 pin: PF_REQUIRE_REAL_UBOOT_EMMC must be unset, empty, 0, or 1" >&2
+        exit 1
+        ;;
+esac
+# mutation-anchor: boot0-real-uboot-end
+
+# Pack the SD env location record only when that file is a regular file.
+# The committed record is image/installer/lib/sd-env.verified. Production
+# image builds leave PF_INSTALLER_TEST unset and pack that repo path.
+# PF_SD_ENV_RECORD_SRC is a test-only stand-in for the existence check
+# and, when it is absolute, for the list source column. The list line
+# keeps the repo-relative source path unless that stand-in applies.
+image_pack_sd_env_record() {
+    _list=$1
+    _rec=$ROOT/image/installer/lib/sd-env.verified
+    _src=image/installer/lib/sd-env.verified
+    # mutation-anchor: sd-env-record-src
+    if [ "${PF_INSTALLER_TEST:-}" = 1 ] && [ -n "${PF_SD_ENV_RECORD_SRC:-}" ]; then
+        _rec="$PF_SD_ENV_RECORD_SRC"
+        case "$PF_SD_ENV_RECORD_SRC" in
+            /*) _src="$PF_SD_ENV_RECORD_SRC" ;;
+        esac
+    fi
+    # mutation-anchor: sd-env-record-src-end
+    # mutation-anchor: sd-env-pack
+    if [ -f "$_rec" ] && [ ! -L "$_rec" ]; then
+        printf '%s\n' "file /usr/lib/pf1007/sd-env.verified ${_src} 644 0 0" >> "$_list"
+    fi
+    # mutation-anchor: sd-env-pack-end
+}
+
 list_work=$(mktemp)
 sed -e "s|@IMAGE@/initramfs/|${GEN_REL}/initramfs/|g" \
     -e "s|@IMAGE@|${BIN_REL}|g" \
@@ -183,6 +292,7 @@ if [ "$PF_DEV_CONSOLE" = 1 ]; then
     echo "file /usr/bin/pf1007-snd ${PF_FRAME_DIR:-out/frame}/pf1007-snd 755 0 0" >> "$list_work"
     echo "file /usr/bin/pf-hw-test tools/dev/pf-hw-test.sh 755 0 0" >> "$list_work"
 fi
+image_pack_sd_env_record "$list_work"
 grep -v '^$' "$list_work" | LC_ALL=C sort > "$OUT/initramfs/list.txt"
 rm -f "$list_work"
 # mutation-anchor: gen-cpio-check
@@ -203,19 +313,23 @@ if [ -n "${PF_FIRMWARE_DIR:-}" ]; then
 PF_NO_FIRMWARE=0
 PF_DEV_CONSOLE=$PF_DEV_CONSOLE
 PF_BUILD_SHA=$PF_BUILD_SHA
+PF_VERSION=$PF_VERSION
 PF_BUILD_NUM=$PF_BUILD_NUM
 SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH
 PF_FIRMWARE=dev-supplied
 PF_EMMC_TARGET=$PF_EMMC_TARGET
+PF_EMMC_BOOT0=$PF_EMMC_BOOT0
 EOF
 else
     cat > "$OUT/initramfs/pf1007-build" << EOF
 PF_NO_FIRMWARE=$PF_NO_FIRMWARE
 PF_DEV_CONSOLE=$PF_DEV_CONSOLE
 PF_BUILD_SHA=$PF_BUILD_SHA
+PF_VERSION=$PF_VERSION
 PF_BUILD_NUM=$PF_BUILD_NUM
 SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH
 PF_EMMC_TARGET=$PF_EMMC_TARGET
+PF_EMMC_BOOT0=$PF_EMMC_BOOT0
 EOF
     # mutation-anchor: gen-release-manifest
     image_assert_release_manifest "$OUT"

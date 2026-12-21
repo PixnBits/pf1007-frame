@@ -76,4 +76,9 @@ int pf_upd_read_reg(const char *path, unsigned char *buf, size_t cap, size_t *n,
    target, or temp name fails closed and writes nothing. */
 int pf_upd_write_atomic(const char *dir, const char *name, const void *data, size_t n);
 
+/* PF_VERSION and PF_BUILD_NUM from a build file. A missing file is an empty
+   version, build 0, and 0. A bad version line leaves ver empty and still
+   returns the build. A duplicate of either key, or a bad build line, is -1. */
+int pf_upd_build_file_read(const char *path, char *ver, size_t nver, uint32_t *build);
+
 #endif

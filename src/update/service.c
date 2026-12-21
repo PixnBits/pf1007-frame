@@ -105,6 +105,12 @@ void pf_update_test_history_clear(void) {
     g_hist_n = 0;
     pthread_mutex_unlock(&g_st_mu);
 }
+void pf_update_test_status(const pf_update_status_t *st) {
+    pthread_mutex_lock(&g_st_mu);
+    if (!st) memset(&g_status, 0, sizeof g_status);
+    else g_status = *st;
+    pthread_mutex_unlock(&g_st_mu);
+}
 #endif
 
 __attribute__((weak)) int pf_app_update_idle(void) { return 1; }
@@ -196,6 +202,7 @@ static void sleep_ms(int ms) {
         int slice = ms > 200 ? 200 : ms;
         poll(NULL, 0, slice);
         ms -= slice;
+        if (__atomic_load_n(&g_check_now, __ATOMIC_ACQUIRE) != 0) return;
     }
 }
 
@@ -483,8 +490,23 @@ static void *svc_main(void *arg) {
             set.check_on = 1;
             set.tap_only = 0;
         }
-        if (!set.check_on && !__atomic_load_n(&g_tap, __ATOMIC_ACQUIRE)) {
-            publish(PF_UPD_ST_DISABLED, 0, 0, 0);
+        if (!set.check_on && !__atomic_load_n(&g_tap, __ATOMIC_ACQUIRE) &&
+            !__atomic_load_n(&g_check_now, __ATOMIC_ACQUIRE)) {
+            int loaded = 0;
+            if (state_paths(&p) == 0) {
+                pthread_mutex_lock(&g_state_mu);
+                if (pf_upd_state_load(&p, &st) == 0) loaded = 1;
+                pthread_mutex_unlock(&g_state_mu);
+            }
+            if (!loaded) {
+                publish(PF_UPD_ST_DISABLED, 0, 0, 0);
+            } else if (st.staged_ready) { /* off-shows-ready */
+                publish(PF_UPD_ST_READY, st.running_build, st.last_check_wall, 0);
+            } else if (st.rollback_notice) {
+                publish(PF_UPD_ST_ROLLED_BACK, st.running_build, st.last_check_wall, 0);
+            } else {
+                publish(PF_UPD_ST_DISABLED, st.running_build, st.last_check_wall, 0); /* disabled-keeps-last-check */
+            }
             sleep_ms(1000);
             continue;
         }
@@ -534,7 +556,7 @@ static void *svc_main(void *arg) {
         if (out.action == PF_UPD_CHECK || out.action == PF_UPD_DOWNLOAD) {
             pf_upd_fetch_cfg fc;
             pf_upd_fetch_result fr;
-            __atomic_store_n(&g_check_now, 0, __ATOMIC_RELEASE);
+            int manual = __atomic_exchange_n(&g_check_now, 0, __ATOMIC_ACQ_REL);
             memset(&fc, 0, sizeof fc);
             fc.update_dir = g_update;
             fc.floor_dir = g_floor;
@@ -557,6 +579,10 @@ static void *svc_main(void *arg) {
             if (fr.version[0] && strlen(fr.version) < sizeof g_version)
                 memcpy(g_version, fr.version, strlen(fr.version) + 1);
             if (fr.code == PF_UPF_CLOCK || fr.code == PF_UPF_BUSY) {
+                /* Photo sync can take the net job after the scheduler already
+                   chose this check. Putting a manual check back retries it. */
+                if (fr.code == PF_UPF_BUSY && manual)
+                    __atomic_store_n(&g_check_now, 1, __ATOMIC_RELEASE);
                 sleep_ms(1000);
                 continue;
             }
@@ -641,14 +667,34 @@ void pf_update_service_stop(void) {
     g_on = 0;
 }
 
+__attribute__((weak)) int pf_update_dev_apply(pf_update_status_t *st) {
+    (void)st;
+    return 0;
+}
+
+__attribute__((weak)) int pf_update_dev_reboot_blocked(void) { return 0; }
+
 int pf_update_status(pf_update_status_t *out) {
     if (!out) return -1;
     pthread_mutex_lock(&g_st_mu);
     *out = g_status;
     pthread_mutex_unlock(&g_st_mu);
+    if (pf_update_dev_apply(out) != 0) return -1;
     return 0;
 }
 
 void pf_update_check_now(void) { __atomic_store_n(&g_check_now, 1, __ATOMIC_RELEASE); }
 
-void pf_update_request_install(void) { __atomic_store_n(&g_tap, 1, __ATOMIC_RELEASE); }
+void pf_update_request_install(void) {
+    if (pf_update_dev_reboot_blocked()) return;
+    __atomic_store_n(&g_tap, 1, __ATOMIC_RELEASE);
+}
+
+int pf_update_running(char *ver, size_t n, uint32_t *build) {
+    const char *path;
+    if (!ver || n == 0) return -1;
+    ver[0] = 0;
+    if (build) *build = 0;
+    path = g_paths ? g_build : k_build;
+    return pf_upd_build_file_read(path, ver, n, build);
+}

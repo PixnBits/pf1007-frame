@@ -488,7 +488,7 @@ static void test_manifests(void) {
     CHECK(rc == PF_UPD_NOKEY && out.build == 0 && out.board[0] == 0);
     pf_upd_key_free(ph);
     ph = NULL;
-    CHECK(pf_upd_key_load("image/update/update-pub.pem", &ph) == PF_UPD_OK);
+    CHECK(pf_upd_key_load("tests/update/fixtures/update-pub-placeholder.pem", &ph) == PF_UPD_OK);
     CHECK(pf_upd_key_placeholder(ph) == 1 && pf_upd_key_usable(ph) == 0);
     memset(&out, 0x5a, sizeof out);
     rc = pf_upd_manifest_check(ph, text, n, sig, sig_len, 'b', &dec, &out);
@@ -613,11 +613,36 @@ static void test_sched(void) {
     in.ui_idle = 0;
     pf_upd_sched(&in, &out);
     CHECK(out.action == PF_UPD_WAIT);
+    /* check_now stays set from sched_ready. Off still offers a staged update. */
     sched_ready(&in);
     in.settings.check_on = 0;
     in.state.staged_ready = 1;
     in.local_hour = 2;
     in.local_min = 30;
+    pf_upd_sched(&in, &out);
+    CHECK(out.action == PF_UPD_OFFER_ONLY);
+
+    /* Off with no manual check does not install or offer on its own. */
+    sched_ready(&in);
+    in.settings.check_on = 0;
+    in.check_now = 0;
+    in.state.staged_ready = 1;
+    in.local_hour = 2;
+    in.local_min = 30;
+    pf_upd_sched(&in, &out);
+    CHECK(out.action == PF_UPD_WAIT);
+
+    sched_ready(&in);
+    in.settings.check_on = 0;
+    in.check_now = 1;
+    in.state.staged_ready = 0;
+    pf_upd_sched(&in, &out);
+    CHECK(out.action == PF_UPD_CHECK);
+
+    sched_ready(&in);
+    in.settings.check_on = 0;
+    in.check_now = 1;
+    in.link_up = 0;
     pf_upd_sched(&in, &out);
     CHECK(out.action == PF_UPD_WAIT);
 
@@ -997,6 +1022,31 @@ static void test_state(void) {
         kept = poison;
         CHECK(pf_upd_state_load(&bad, &kept) == -1);
         CHECK(memcmp(&kept, &poison, sizeof kept) == 0);
+    }
+
+    {
+        char ver[40];
+        uint32_t b = 99;
+        CHECK(pf_upd_build_file_read("/no/such/pf1007-build", ver, sizeof ver, &b) == 0);
+        CHECK(ver[0] == 0 && b == 0);
+        CHECK(write_file(buildp, "PF_VERSION=1.0.0\nPF_BUILD_NUM=1\n",
+                         strlen("PF_VERSION=1.0.0\nPF_BUILD_NUM=1\n")) == 0);
+        CHECK(pf_upd_build_file_read(buildp, ver, sizeof ver, &b) == 0);
+        CHECK(strcmp(ver, "1.0.0") == 0 && b == 1);
+        CHECK(write_file(buildp, "PF_VERSION=10.10.10.10x\nPF_BUILD_NUM=2\n",
+                         strlen("PF_VERSION=10.10.10.10x\nPF_BUILD_NUM=2\n")) == 0);
+        CHECK(pf_upd_build_file_read(buildp, ver, sizeof ver, &b) == 0);
+        CHECK(ver[0] == 0 && b == 2);
+        CHECK(write_file(buildp, "PF_VERSION=1.0.0\nPF_VERSION=1.0.1\nPF_BUILD_NUM=3\n",
+                         strlen("PF_VERSION=1.0.0\nPF_VERSION=1.0.1\nPF_BUILD_NUM=3\n")) == 0);
+        CHECK(pf_upd_build_file_read(buildp, ver, sizeof ver, &b) == -1);
+        CHECK(write_file(buildp, "PF_BUILD_NUM=0\n", 14) == 0);
+        CHECK(pf_upd_build_file_read(buildp, ver, sizeof ver, &b) == 0);
+        CHECK(ver[0] == 0 && b == 0);
+        CHECK(write_file(buildp, "PF_VERSION=1.2.3.4\nPF_BUILD_NUM=9\n",
+                         strlen("PF_VERSION=1.2.3.4\nPF_BUILD_NUM=9\n")) == 0);
+        CHECK(pf_upd_build_file_read(buildp, ver, sizeof ver, &b) == 0);
+        CHECK(strcmp(ver, "1.2.3.4") == 0 && b == 9);
     }
 }
 
@@ -1759,9 +1809,46 @@ static void test_nonreg_open(void) {
     }
 }
 
+static int sha256_hex91(const unsigned char der[PF_UPD_SPKI_P256_LEN], char out[65]) {
+    unsigned char h[32];
+    size_t i;
+    if (mbedtls_sha256(der, PF_UPD_SPKI_P256_LEN, h, 0) != 0) return -1;
+    for (i = 0; i < 32; i++) {
+        static const char *hex = "0123456789abcdef";
+        out[2 * i] = hex[h[i] >> 4];
+        out[2 * i + 1] = hex[h[i] & 0xf];
+    }
+    out[64] = 0;
+    return 0;
+}
+
+/* The shipped image file is an ordered two-key set: primary, then backup. */
+static void test_shipped_update_keys(void) {
+    pf_upd_keyset *ks = NULL;
+    unsigned char der[PF_UPD_SPKI_P256_LEN];
+    char hex[65];
+
+    CHECK(pf_upd_keyset_load("image/update/update-pub.pem", &ks) == PF_UPD_OK);
+    CHECK(ks != NULL);
+    CHECK(pf_upd_keyset_count(ks) == 2);
+    CHECK(pf_upd_keyset_usable(ks) == 1);
+    CHECK(pf_upd_keyset_placeholder(ks) == 0);
+    CHECK(pf_upd_keyset_primary(ks) != NULL);
+    CHECK(pf_upd_keyset_backup(ks) != NULL);
+    CHECK(pf_upd_keyset_primary(ks) != pf_upd_keyset_backup(ks));
+    CHECK(pf_upd_key_spki_der(pf_upd_keyset_primary(ks), der) == 0);
+    CHECK(sha256_hex91(der, hex) == 0);
+    CHECK(strcmp(hex, "b4b6ee5019b26143eb9fdda6af86a1267338a696d67903faa8ead8cc4fa5395e") == 0);
+    CHECK(pf_upd_key_spki_der(pf_upd_keyset_backup(ks), der) == 0);
+    CHECK(sha256_hex91(der, hex) == 0);
+    CHECK(strcmp(hex, "79524d9d4be2f636f9c82448a5005144b4c3fe4bd9e6cd96cad01eee19a66aa0") == 0);
+    pf_upd_keyset_free(ks);
+}
+
 void test_update(int *n, int *fail) {
     g_n = n;
     g_fail = fail;
+    test_shipped_update_keys();
     test_manifests();
     test_sched();
     test_state();

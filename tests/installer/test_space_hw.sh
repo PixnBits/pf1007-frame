@@ -3,6 +3,9 @@
 # Tests always export PF_SD_FREE_BYTES; that hid the set -u fallback abort.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 
 fail() {
     printf '%s\n' "$1" >&2
@@ -10,6 +13,7 @@ fail() {
 }
 
 T=$(mktemp -d)
+pf_tmp_register "$T"
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/p3" "$T/sys/block"
 
@@ -132,7 +136,7 @@ set -e
 if [ "$rc" -eq 0 ] || [ ! -f "$T/die" ]; then
     fail "unmeasurable free space did not fail closed"
 fi
-grep -qx E-03 "$T/die" || fail "unmeasurable free space was not E-03"
+grep -qx E-03.01 "$T/die" || fail "unmeasurable free space was not E-03.01"
 
 # TEST=1 without PF_SD_FREE_BYTES also E-03 (no trap from :?).
 rm -f "$T/die"
@@ -147,6 +151,6 @@ set -e
 if [ "$rc" -eq 0 ] || [ ! -f "$T/die" ]; then
     fail "test mode with no free override did not fail closed"
 fi
-grep -qx E-03 "$T/die" || fail "test mode unmeasurable was not E-03"
+grep -qx E-03.01 "$T/die" || fail "test mode unmeasurable was not E-03.01"
 
 echo "test_space_hw ok"

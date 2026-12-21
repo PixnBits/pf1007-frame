@@ -33,6 +33,7 @@ BIN=$ROOT/out/image
 OUT=$PF_GEN_OUT
 for f in zImage sun8i-a33-pf1007-blindAM.dtb \
     sun8i-a33-pf1007-installer-ro.dtb \
+    sun8i-a33-pf1007-emmc.dtb \
     u-boot-sunxi-with-spl.bin fel-sdboot.sunxi; do
     if [ ! -f "$BIN/$f" ]; then
         echo "missing $BIN/$f" >&2
@@ -73,8 +74,10 @@ image_docker mkimage -A arm -O linux -T script -C none -n pf1007-sd \
     -d image/boot/boot.cmd "$PF_GEN_REL/p1/boot.scr"
 pf_populate_chmod 0644 "$OUT/p1/boot.scr"
 image_docker mkimage -A arm -O linux -T script -C none -n pf1007-emmc \
-    -d image/boot/boot-emmc.cmd out/image/boot-emmc.scr
-chmod 0644 out/image/boot-emmc.scr
+    -d image/boot/boot-emmc.cmd "$PF_GEN_REL/boot-emmc.scr"
+chmod 0644 "$OUT/boot-emmc.scr"
+cp -f "$OUT/boot-emmc.scr" "$OUT/p1/boot-emmc.scr"
+pf_populate_chmod 0644 "$OUT/p1/boot-emmc.scr"
 cp -f "$BIN/zImage" "$OUT/p1/zImage"
 # The boot partition stores the kernel image executable.
 pf_populate_chmod 0755 "$OUT/p1/zImage"
@@ -82,6 +85,8 @@ cp -f "$BIN/sun8i-a33-pf1007-blindAM.dtb" "$OUT/p1/sun8i-a33-pf1007-blindAM.dtb"
 pf_populate_chmod 0644 "$OUT/p1/sun8i-a33-pf1007-blindAM.dtb"
 cp -f "$BIN/sun8i-a33-pf1007-installer-ro.dtb" "$OUT/p1/sun8i-a33-pf1007-installer-ro.dtb"
 pf_populate_chmod 0644 "$OUT/p1/sun8i-a33-pf1007-installer-ro.dtb"
+cp -f "$BIN/sun8i-a33-pf1007-emmc.dtb" "$OUT/p1/sun8i-a33-pf1007-emmc.dtb"
+pf_populate_chmod 0644 "$OUT/p1/sun8i-a33-pf1007-emmc.dtb"
 mkdir -p "$OUT/p1/firstboot"
 pf_populate_chmod 0755 "$OUT/p1/firstboot"
 printf '1\n' > "$OUT/p1/firstboot/.present"
@@ -94,8 +99,36 @@ cp -f "$BIN/u-boot-sunxi-with-spl.bin" "$OUT/p1/pfboot/u-boot-sunxi-with-spl.bin
 pf_populate_chmod 0644 "$OUT/p1/pfboot/u-boot-sunxi-with-spl.bin"
 cp -f "$ROOT/image/boot/boot.cmd" "$OUT/p1/pfboot/boot.cmd"
 pf_populate_chmod 0644 "$OUT/p1/pfboot/boot.cmd"
+cp -f "$ROOT/image/boot/boot-emmc.cmd" "$OUT/p1/pfboot/boot-emmc.cmd"
+pf_populate_chmod 0644 "$OUT/p1/pfboot/boot-emmc.cmd"
 cp -f "$OUT/initramfs/pf1007-build" "$OUT/p1/BUILDINFO"
 pf_populate_chmod 0644 "$OUT/p1/BUILDINFO"
+# Release image-boot sets PF_REQUIRE_REAL_UBOOT_EMMC=1. Fixture packs
+# leave it unset so a stub tree still reaches the later gates. When the
+# flag is set, p1 gets VERSION, the eMMC U-Boot, and the raw 32-byte pin,
+# and a pin mismatch fails closed.
+case ${PF_REQUIRE_REAL_UBOOT_EMMC:-} in
+    ''|0) ;;
+    1)
+        if [ -L "$BIN/u-boot-emmc.bin" ] || [ ! -f "$BIN/u-boot-emmc.bin" ]; then
+            echo "missing $BIN/u-boot-emmc.bin" >&2
+            exit 1
+        fi
+        if ! "$ROOT/image/uboot/check-boot0-pin.sh" "$BIN/u-boot-emmc.bin" \
+            "$ROOT/image/uboot/boot0.sha256" "$OUT/p1/boot0.sha256"; then
+            exit 1
+        fi
+        pf_populate_chmod 0644 "$OUT/p1/boot0.sha256"
+        cp -f "$BIN/u-boot-emmc.bin" "$OUT/p1/u-boot-emmc.bin"
+        pf_populate_chmod 0644 "$OUT/p1/u-boot-emmc.bin"
+        printf '%s\n' "$PF_VERSION" > "$OUT/p1/VERSION"
+        pf_populate_chmod 0644 "$OUT/p1/VERSION"
+        ;;
+    *)
+        echo "PF_REQUIRE_REAL_UBOOT_EMMC must be unset, empty, 0, or 1" >&2
+        exit 1
+        ;;
+esac
 image_install_dev_firmware "$OUT"
 pack_assert_links_after
 (

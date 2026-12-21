@@ -17,7 +17,22 @@ diff --git a/drivers/mmc/sunxi_mmc.c b/drivers/mmc/sunxi_mmc.c
 index e28c81af..f9ec04a9 100644
 --- a/drivers/mmc/sunxi_mmc.c
 +++ b/drivers/mmc/sunxi_mmc.c
-@@ -688,6 +688,9 @@ static int sunxi_mmc_probe(struct udevice *dev)
+@@ -586,6 +586,14 @@ struct mmc *sunxi_mmc_init(int sdc_no)
+ 	cfg->f_min = 400000;
+ 	cfg->f_max = 52000000;
+ 
++	/* PF1007L: SPL has no DM. Samsung eMMC on mmc2 needs 4-bit, no HS, 26 MHz. */
++	/* mutation-anchor: spl-mmc2-legacy */
++	if (sdc_no == 2) {
++		cfg->host_caps = MMC_MODE_4BIT;
++		cfg->f_max = 26000000;
++	}
++	/* mutation-anchor: spl-mmc2-legacy-end */
++
+ 	if (mmc_resource_init(sdc_no) != 0)
+ 		return NULL;
+ 
+@@ -688,6 +696,9 @@ static int sunxi_mmc_probe(struct udevice *dev)
  
  	cfg->voltages = MMC_VDD_32_33 | MMC_VDD_33_34;
  	cfg->host_caps = MMC_MODE_HS_52MHz | MMC_MODE_HS;

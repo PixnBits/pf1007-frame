@@ -5,6 +5,9 @@
 # byte normalizer or the quote masker alone. Those must fail here.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 # shellcheck disable=SC1091
 . "$ROOT/tests/installer/lib.sh"
 # shellcheck disable=SC1091
@@ -30,6 +33,7 @@ if grep -q 'grep -i mmc' "$ROOT/image/installer/lib/trace.sh" \
 fi
 
 work=$(mktemp -d)
+pf_tmp_register "$work"
 trap 'rm -rf "$work"' EXIT
 hex=ab12cd34ab12cd34ab12cd34ab12cd34
 {
@@ -295,6 +299,7 @@ PY
 
 if [ -f "$ROOT/image/initramfs/gen.sh" ] && [ -f "$ROOT/image/common.sh" ]; then
     _gdir=$(mktemp -d)
+    pf_tmp_register "$_gdir"
     stub_list_sources "$ROOT" "$_gdir/out/image"
     env PF_DEV_CONSOLE=1 PF_DEV_CONSOLE_CONFIRM=1 PF_NO_FIRMWARE=1 \
         PF_GEN_OUT="$_gdir/out/image" \

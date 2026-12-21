@@ -12,6 +12,16 @@ LDFLAGS_MAP="-Wl,--build-id=none"
 SYSROOT=/src/out/build/libnl-sysroot
 mkdir -p /src/out/image /src/out/build
 
+echo "pf-ofd-dd"
+"$CC" $CFLAGS -static $LDFLAGS_MAP -o /src/out/build/pf-ofd-dd \
+    /src/image/installer/pf-ofd-dd.c
+"$STRIP" -o /src/out/image/pf-ofd-dd /src/out/build/pf-ofd-dd
+rm -f /src/out/build/pf-ofd-dd
+if "$READELF" -d /src/out/image/pf-ofd-dd | grep -q NEEDED; then
+    echo "pf-ofd-dd is not static" >&2
+    exit 1
+fi
+
 echo "busybox"
 BO=/src/out/build/busybox
 rm -rf "$BO"
@@ -116,6 +126,15 @@ make -C debugfs debugfs.static
 if "$READELF" -d /src/out/image/debugfs | grep -q NEEDED; then
     echo "debugfs is not static" >&2
     "$READELF" -d /src/out/image/debugfs >&2
+    exit 1
+fi
+
+echo "mke2fs"
+make -C misc mke2fs.static
+"$STRIP" -o /src/out/image/pf-mke2fs misc/mke2fs.static
+if "$READELF" -d /src/out/image/pf-mke2fs | grep -q NEEDED; then
+    echo "pf-mke2fs is not static" >&2
+    "$READELF" -d /src/out/image/pf-mke2fs >&2
     exit 1
 fi
 echo "userspace outputs ready"

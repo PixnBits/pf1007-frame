@@ -47,7 +47,7 @@ FONT_SRCS := $(wildcard ui/fonts/*.c)
 UI_SRCS := ui/fonts.c ui/layout_gen.c ui/icons_gen.c ui/theme.c ui/render.c ui/kit.c \
 	ui/kbd.c ui/screen_names.c ui/shot.c ui/type.c ui/room_chip.c ui/specbits.c ui/zone.c \
 	ui/sun.c ui/tz_places.c
-APP_SRCS := ui/app.c ui/interval_steps.c ui/clock_fmt.c backend/backend_fake.c backend/share_secret.c \
+APP_SRCS := ui/app.c ui/update_ui.c ui/interval_steps.c ui/clock_fmt.c backend/backend_fake.c backend/share_secret.c \
 	backend/share_link.c backend/source_flow.c backend/store.c backend/source_photos.c backend/status.c \
 	config/config.c backend/wifi_saved.c \
 	backend/wifi_sched.c platform/boot.c platform/light.c platform/accel.c \
@@ -83,7 +83,8 @@ TEST_SRCS := tests/test_main.c tests/test_task2.c tests/test_task3.c tests/test_
 	platform/trace.c platform/rotate270.c ui/interval_steps.c ui/clock_fmt.c $(NET_SRCS) \
 	tests/tmp_sweep.c tests/fake_wpa.c tests/test_fake_wpa.c \
 	tests/flow_parse.c tests/test_flow_parse.c tests/test_dev_hook.c \
-	tests/test_single.c tests/test_accel.c tests/test_source_photos.c
+	tests/test_single.c tests/test_accel.c tests/test_source_photos.c \
+	tests/test_update_ui.c ui/update_ui.c
 SCREEN_SRCS := $(LVGL_SRCS) $(FONT_SRCS) $(UI_SRCS) $(APP_SRCS) platform/pngwrite.c \
 	platform/headless.c platform/backlight.c platform/fb_present.c tests/test_present.c \
 	tests/test_remove_ui.c \
@@ -171,7 +172,7 @@ TMP_WRAP := -Wl,--wrap=mkdtemp -Wl,--wrap=mkstemp -Wl,--wrap=mkostemp \
 	-Wl,--wrap=mkstemps -Wl,--wrap=mkostemps -Wl,--wrap=fopen \
 	-Wl,--wrap=mkdir -Wl,--wrap=creat
 
-.PHONY: all test screenshots screens diff sim sim-build sim-native sim-docker sim-inner frame frame-inner frame-repro frame-dev frame-dev-inner frame-hook-check fonts asan-test jpeg-neon-check print-frame-srcs dev image-toolchain image-kernel image-uboot image-felstub image-userspace image-envtools image-initramfs image-gen image-boot image-boot-body image-sd image-sd-body image-gate-mutations wifi-modules
+.PHONY: all test test-body screenshots screens diff sim sim-build sim-native sim-docker sim-inner frame frame-inner frame-repro frame-dev frame-dev-inner frame-hook-check fonts asan-test jpeg-neon-check print-frame-srcs dev image-toolchain image-kernel image-uboot image-felstub image-userspace image-envtools image-initramfs image-gen image-boot image-boot-body image-sd image-sd-body image-gate-mutations image-emmc-payload wifi-modules
 
 # Host binary with the dev input hook. Not installed by `make frame`.
 dev: out/bin/pf1007-flow
@@ -190,8 +191,15 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 		out/fit-photos/A.land.rgb out/obj/stub/backend_stub.o out/obj/mbedtls-client-check.o \
 		out/host/fwtool out/host/mkfat16 out/host/streamstat out/bin/pf1007-installer \
 		out/bin/pf1007-installer-screens out/bin/pf1007-update-verify
+	@sh tests/lib/run_clean_tmp.sh $(MAKE) --no-print-directory test-body
+
+test-body:
 	@mkdir -p out
 	@sh tests/tmp_leak_scan.sh > out/tmp-before.txt
+	./tests/lib/test_tmp_audit.sh
+	./tests/lib/test_own_group.sh
+	./tests/lib/test_tmpclean.sh
+	./tests/lib/test_run_clean_tmp.sh
 	./out/bin/pf1007-test
 	ASAN_OPTIONS=detect_stack_use_after_return=1:halt_on_error=1:detect_leaks=1 \
 		UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
@@ -215,7 +223,10 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/update/test_boot_emmc.sh
 	./tests/update/test_static_no_blockwrite.sh
 	./tests/update/test_sign_sh.sh
+	./tests/update/test_pf_version.sh
+	./tests/update/test_sign_pkcs11.sh
 	./tests/update/test_apply_prod_flags.sh
+	./tests/update/test_draft_release.sh
 	DESIGN_DIR="$(DESIGN_DIR)" ./out/bin/pf1007-screens --match
 	./out/bin/pf1007-installer-screens
 	ASAN_OPTIONS=detect_stack_use_after_return=1:halt_on_error=1:detect_leaks=0 \
@@ -232,6 +243,7 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/check_image_console.sh
 	./tests/check_image_applets.sh
 	./tests/check_image_gates.sh
+	./tests/check_image_arming.sh
 	@tmp=$$(mktemp); \
 	sed 's/^# CONFIG_TELNETD is not set$$/CONFIG_TELNETD=y/' \
 		image/initramfs/busybox.config > "$$tmp"; \
@@ -247,19 +259,35 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/dev/test_pf1007_snd.sh
 	./tests/dev/test_pf_hw_test.sh
 	./tools/check_sensors_audio_mutations.sh
+	./tests/kernel/test_rw_release_gate.sh
+	./tests/kernel/test_rw_release_patch.sh
+	./tests/check_uboot_backup_defconfig.sh
+	./tests/uboot/test_emmc_config_check.sh
+	./tests/uboot/test_emmc_env_check.sh
+	./tests/uboot/test_emmc_spl_check.sh
+	./tests/uboot/test_spl_mmc2_legacy.sh
+	./tests/uboot/test_emmc_fixture_leak.sh
+	./tests/uboot/test_emmc_env_flags_source.sh
+	./tests/uboot/test_emmc_env_override_sandbox.sh
+	./tests/uboot/test_sd_env_override_sandbox.sh
+	./tests/uboot/test_boot0_pin_file.sh
+	./tests/uboot/test_boot0_pin_commit.sh
 	./tests/fw/test_fwtool.sh
 	./tests/fw/test_dev_extract.sh
 	./tests/fw/test_release_has_no_firmware.sh
 	./tests/fw/test_firmware_modes.sh
 	./tests/fw/test_release_pipeline.sh
 	./tests/fw/test_mkfat16.sh
+	./tests/fw/test_sd_env_fat_image.sh
 	./tests/fw/test_streamstat.sh
+	./tests/fw/test_streamstat_progress.sh
 	./tests/check_sha256_asm_pin.sh
 	PF_REQUIRE_KAT=1 ./tests/fw/test_streamstat_armv7.sh
 	./tests/fw/test_image_modes.sh
 	./tests/check_no_repo_stubs.sh
 	./tests/installer/test_resume.sh
 	./tests/installer/test_errors.sh
+	./tests/installer/test_err_subcodes.sh
 	./tests/installer/test_report_on_e01.sh
 	./tests/installer/test_layout.sh
 	./tests/installer/test_no_wifi.sh
@@ -268,11 +296,18 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/installer/test_unknown_hash.sh
 	./tests/installer/test_qr.sh
 	./tests/installer/test_progress_ui.sh
+	./tests/installer/test_checking_ui.sh
+	./tests/installer/test_lib_in_initramfs.sh
 	./tests/installer/test_ui_return.sh
 	./tests/installer/test_consent_backup_id.sh
 	# LVGL objects are already built by out/bin/pf1007-installer-screens above.
 	./tests/installer/test_manifest_raw.sh
 	./tests/installer/test_confirm_lock.sh
+	./tests/installer/test_checking_screens.sh
+	./tests/installer/test_checking_cases.sh
+	./tests/installer/test_checking_flow.sh
+	./tests/installer/test_checking_r3.sh
+	./tests/installer/test_check_work_ram.sh
 	./tests/installer/test_real_extract_fwtool_reg.sh
 	./tests/installer/test_boot_cmd_firstboot.sh
 	./tests/installer/test_init_firstboot_token.sh
@@ -305,9 +340,47 @@ test: out/test-photos/wide.jpg out/bin/pf1007-test out/bin/pf1007-asan-unit out/
 	./tests/installer/test_extract_prefix.sh
 	./tests/installer/test_gz_hash_skip.sh
 	./tests/installer/test_emmc_write_tripwire.sh
+	./tests/installer/test_emmc_path_gate.sh
+	./tests/installer/test_emmc_prod_gate.sh
+	./tests/installer/test_emmc_boot_proof.sh
+	./tests/installer/test_emmc_rw_release.sh
+	./tests/installer/test_ofd_sync.sh
+	./tests/installer/test_ofd_guards.sh
+	./tests/installer/test_emmc_dd_fail.sh
+	./tests/installer/test_emmc_dd_clobber.sh
+	./tests/installer/test_init_unset_env.sh
+	./tests/installer/test_emmc_prod_env_seams.sh
+	./tests/installer/test_init_firmware_gate.sh
+	./tests/emmc/test_install_layout.sh
+	./tests/emmc/test_install_resume.sh
+	./tests/emmc/test_install_errors.sh
+	./tests/emmc/test_install_real_manifest.sh
+	./tests/emmc/test_reinstall_identity.sh
+	./tests/emmc/test_install_stage_space.sh
+	./tests/emmc/test_standalone_medium.sh
+	./tests/emmc/test_firmware_load.sh
+	./tests/emmc/test_standalone_seed.sh
+	./tests/emmc/test_no_never_list.sh
+	./tests/emmc/test_dts.sh
+	./tests/emmc/test_payload_dtb.sh
+	./tests/emmc/test_boot0_pin.sh
+	./tests/emmc/test_boot0_request.sh
+	./tests/emmc/test_sd_env_bad_crc.sh
+	./tests/emmc/test_boot0_flag_never_set.sh
+	./tests/emmc/test_sd_env_measure.sh
+	./tests/emmc/test_sd_env_arming.sh
+	./tests/emmc/test_arming_requires_record_and_pin.sh
+	./tests/emmc/test_arming_status.sh
+	./tests/emmc/test_sd_env_pack.sh
+	./tests/emmc/test_sd_env_fat_part.sh
+	./tests/installer/test_boot0_pin_ship.sh
+	./tests/installer/test_frame_no_env_seams.sh
+	./tests/installer/test_install_preflight.sh
+	./tests/installer/test_install_full_verify.sh
 	./tests/installer/test_debugfs_cpio.sh
 	./tests/installer/test_debugfs_host.sh
 	./tools/check_installer_mutations.sh
+	./tools/check_rw_release_mutations.sh
 	./tools/check_update_mutations.sh
 	PF_REQUIRE_KAT=1 ./tools/check_sha_mutations.sh
 	$(MAKE) frame-hook-check
@@ -1081,7 +1154,8 @@ else
 PF_GEN_OUT ?= $(CURDIR)/out/image
 endif
 PF_EMMC_TARGET ?= install
-IMAGE_SH_ENV = PF_DEV_CONSOLE='$(PF_DEV_CONSOLE)' PF_DEV_CONSOLE_CONFIRM='$(PF_DEV_CONSOLE_CONFIRM)' PF_GEN_OUT='$(PF_GEN_OUT)' PF_FIRMWARE_DIR='$(PF_FIRMWARE_DIR)' PF_FIRMWARE_CONFIRM='$(PF_FIRMWARE_CONFIRM)' PF_EMMC_TARGET='$(PF_EMMC_TARGET)'
+PF_EMMC_BOOT0 ?= uboot
+IMAGE_SH_ENV = PF_DEV_CONSOLE='$(PF_DEV_CONSOLE)' PF_DEV_CONSOLE_CONFIRM='$(PF_DEV_CONSOLE_CONFIRM)' PF_GEN_OUT='$(PF_GEN_OUT)' PF_FIRMWARE_DIR='$(PF_FIRMWARE_DIR)' PF_FIRMWARE_CONFIRM='$(PF_FIRMWARE_CONFIRM)' PF_EMMC_TARGET='$(PF_EMMC_TARGET)' PF_EMMC_BOOT0='$(PF_EMMC_BOOT0)'
 pf_dev_console_banner = printf '%s\n' '' '========' 'DEV CONSOLE BUILD: root shell on USB serial. Not for release.' '========' '' >&2
 
 image-toolchain:
@@ -1094,6 +1168,9 @@ image-kernel: image-toolchain
 
 image-uboot: image-toolchain
 	$(IMAGE_SH_ENV) ./image/ubuild.sh
+
+image-emmc-payload:
+	PF_EMMC_BOOT0='$(PF_EMMC_BOOT0)' ./image/emmc-payload.sh
 
 image-felstub: image-toolchain
 	$(IMAGE_SH_ENV) ./image/felbuild.sh
@@ -1109,11 +1186,11 @@ wifi-modules: image-kernel
 
 image-initramfs: image-kernel image-uboot image-felstub image-userspace image-envtools wifi-modules
 	$(MAKE) frame
-	$(IMAGE_SH_ENV) ./image/initramfs/gen.sh
+	PF_REQUIRE_REAL_UBOOT_EMMC=1 $(IMAGE_SH_ENV) ./image/initramfs/gen.sh
 	$(IMAGE_SH_ENV) ./image/initramfs/pack.sh
 
 image-gen:
-	$(IMAGE_SH_ENV) ./image/initramfs/gen.sh
+	PF_REQUIRE_REAL_UBOOT_EMMC=1 $(IMAGE_SH_ENV) ./image/initramfs/gen.sh
 
 ifeq ($(PF_DEV_CONSOLE),1)
 image-boot:
@@ -1128,10 +1205,11 @@ else
 image-boot: image-boot-body
 image-sd: image-boot
 	$(IMAGE_SH_ENV) ./image/mk-sd-image.sh
+	./tests/check_image_arming.sh '$(PF_GEN_OUT)'
 endif
 
 image-boot-body: image-initramfs
-	$(IMAGE_SH_ENV) ./image/pack-boot.sh
+	PF_REQUIRE_REAL_UBOOT_EMMC=1 $(IMAGE_SH_ENV) ./image/pack-boot.sh
 
 image-sd-body: image-boot
 	$(IMAGE_SH_ENV) ./image/mk-sd-image.sh
