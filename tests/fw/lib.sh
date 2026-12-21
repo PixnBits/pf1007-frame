@@ -36,6 +36,11 @@ stub_list_sources() {
         mkdir -p "$(dirname "$_sl_path")"
         printf 'stub\n' > "$_sl_path"
     done < "$_sl_root/image/initramfs/list.txt.in"
+    # Dev-console gen.sh appends this binary. It is not in list.txt.in.
+    # A missing source fails the release-manifest check on a dev list.
+    if [ ! -e "$_sl_frame/pf1007-snd" ]; then
+        printf 'stub\n' > "$_sl_frame/pf1007-snd"
+    fi
     # gen.sh pins boot0 from a just-built u-boot-emmc.bin. Tests that do
     # not supply a real eMMC U-Boot still need a regular-file fixture.
     if [ ! -e "$_sl_image/u-boot-emmc.bin" ]; then

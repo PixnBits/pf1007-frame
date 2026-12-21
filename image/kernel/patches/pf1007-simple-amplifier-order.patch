@@ -1,0 +1,29 @@
+--- a/sound/soc/codecs/simple-amplifier.c
++++ b/sound/soc/codecs/simple-amplifier.c
+@@ -42,8 +42,24 @@
+ static const struct snd_soc_dapm_widget simple_amp_dapm_widgets[] = {
+ 	SND_SOC_DAPM_INPUT("INL"),
+ 	SND_SOC_DAPM_INPUT("INR"),
+-	SND_SOC_DAPM_OUT_DRV_E("DRV", SND_SOC_NOPM, 0, 0, NULL, 0, drv_event,
+-			       (SND_SOC_DAPM_POST_PMU | SND_SOC_DAPM_PRE_PMD)),
++	/*
++	 * Same fields as SND_SOC_DAPM_OUT_DRV_E, plus .subseq = 1.
++	 * dapm_seq_compare() orders equal-class widgets by subseq (up:
++	 * ascending, down: descending), otherwise by reg. SND_SOC_NOPM (-1)
++	 * sorts before the codec headphone driver's reg 7, which would enable
++	 * the external PA before that driver is up. subseq 1 powers the PA on
++	 * after the headphone driver and off before it. Event, register, and
++	 * level values are unchanged. The GPIO is requested low at probe.
++	 */
++	(struct snd_soc_dapm_widget) {
++		.id = snd_soc_dapm_out_drv, .name = "DRV",
++		.reg = SND_SOC_NOPM, .mask = 1, .shift = 0,
++		.on_val = 1, .off_val = 0,
++		.kcontrol_news = NULL, .num_kcontrols = 0,
++		.event = drv_event,
++		.event_flags = (SND_SOC_DAPM_POST_PMU | SND_SOC_DAPM_PRE_PMD),
++		.subseq = 1,
++	},
+ 	SND_SOC_DAPM_OUTPUT("OUTL"),
+ 	SND_SOC_DAPM_OUTPUT("OUTR"),
+ 	SND_SOC_DAPM_REGULATOR_SUPPLY("VCC", 20, 0),

@@ -25,6 +25,33 @@ for ln in text:
 if "CONFIG_TOUCHSCREEN_SILEAD=m" in rewritten or rewritten.count("CONFIG_TOUCHSCREEN_SILEAD=y") != 1:
     sys.exit("PF_SILEAD=y rewrite did not yield a single =y line")
 
+# Sensors and speaker fragment. Each line is exactly one =y, never =m.
+# SIMPLE_CARD selects SIMPLE_CARD_UTILS at olddefconfig; that fourth symbol
+# is not in the fragment. linux-AM.config stays the old reference, so a
+# built .config may differ from it only by the four symbols below.
+FRAG_Y = (
+    "CONFIG_PF1007_LRADC_LIGHT",
+    "CONFIG_SND_SIMPLE_CARD",
+    "CONFIG_SND_SOC_SIMPLE_AMPLIFIER",
+)
+for key in FRAG_Y:
+    hits = [ln for ln in text if key in ln]
+    if hits != [key + "=y"]:
+        sys.exit("fragment %s lines: %r" % (key, hits))
+
+# Built .config must be =y. The reference must not set them (absent or
+# "is not set"). Any other non-toolchain difference is still a failure.
+EXPECTED_DELTA = {
+    "CONFIG_PF1007_LRADC_LIGHT": "CONFIG_PF1007_LRADC_LIGHT=y",
+    "CONFIG_SND_SIMPLE_CARD": "CONFIG_SND_SIMPLE_CARD=y",
+    "CONFIG_SND_SIMPLE_CARD_UTILS": "CONFIG_SND_SIMPLE_CARD_UTILS=y",
+    "CONFIG_SND_SOC_SIMPLE_AMPLIFIER": "CONFIG_SND_SOC_SIMPLE_AMPLIFIER=y",
+}
+
+def ref_unset(k, refmap):
+    got = refmap.get(k)
+    return got is None or got == "# %s is not set" % k
+
 def parse(path):
     d = {}
     for line in Path(path).read_text().splitlines():
@@ -33,6 +60,25 @@ def parse(path):
         elif line.startswith("# CONFIG_") and line.endswith(" is not set"):
             d[line.split()[1]] = line
     return d
+
+# Built .config must compile the playback chain and the light driver in.
+# =m is a failure even when the reference matches, because the PCM node and
+# the sensor have to exist with no module load. OSS is not part of the chain.
+BUILTIN_Y = (
+    "CONFIG_SND",
+    "CONFIG_SND_SOC",
+    "CONFIG_SND_SUN8I_CODEC",
+    "CONFIG_SND_SUN8I_CODEC_ANALOG",
+    "CONFIG_SND_SUN4I_I2S",
+    "CONFIG_SND_SUN8I_ADDA_PR_REGMAP",
+    "CONFIG_SND_DMAENGINE_PCM",
+    "CONFIG_SND_SOC_GENERIC_DMAENGINE_PCM",
+    "CONFIG_DMA_SUN6I",
+    "CONFIG_PF1007_LRADC_LIGHT",
+    "CONFIG_SND_SIMPLE_CARD",
+    "CONFIG_SND_SIMPLE_CARD_UTILS",
+    "CONFIG_SND_SOC_SIMPLE_AMPLIFIER",
+)
 
 def ignored(k):
     if "LOCALVERSION" in k:
@@ -64,6 +110,13 @@ tool = []
 for k in sorted(set(ref) | set(got)):
     if k == "CONFIG_TOUCHSCREEN_SILEAD" and silead_mode == "m":
         if got.get(k) != "CONFIG_TOUCHSCREEN_SILEAD=m":
+            bad.append((k, ref.get(k), got.get(k)))
+        continue
+    if k in BUILTIN_Y and got.get(k) != k + "=y":
+        bad.append((k, ref.get(k), got.get(k)))
+        continue
+    if k in EXPECTED_DELTA:
+        if got.get(k) != EXPECTED_DELTA[k] or not ref_unset(k, ref):
             bad.append((k, ref.get(k), got.get(k)))
         continue
     if ignored(k):

@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * LRADC0 ambient light and the mono speaker amp.
+ * Included from sun8i-a33-pf1007-blindAM.dts. installer-ro and emmcE include
+ * blindAM, so they inherit this description. The DTB names do not change.
+ *
+ * PH9 is the speaker PA enable (fex [audio0] audio_pa_ctrl). Active high.
+ * The amplifier driver requests the GPIO low, so the pin stays low at idle
+ * and the PA is off until playback powers it.
+ */
+#include <dt-bindings/gpio/gpio.h>
+
+/ {
+	speaker_amp: audio-amplifier {
+		compatible = "simple-audio-amplifier";
+		enable-gpios = <&pio 7 9 GPIO_ACTIVE_HIGH>;	/* PH9 */
+		sound-name-prefix = "Speaker Amp";
+	};
+};
+
+&lradc {
+	compatible = "pf1007,a33-lradc-light";
+	status = "okay";
+};
+
+&codec {
+	status = "okay";
+	/* PF1007-only. Preset the digital speaker route. See docs/SENSORS-AUDIO.md. */
+	pf1007,speaker-btl;
+};
+
+&codec_analog {
+	/* PF1007-only. Headphone volume 0..44. 32 is about -31 dB. Q51 is still open. */
+	pf1007,speaker-btl-hp-volume = <32>;
+};
+
+&dai {
+	status = "okay";
+};
+
+&sound {
+	simple-audio-card,aux-devs = <&codec_analog>, <&speaker_amp>;
+	simple-audio-card,widgets = "Speaker", "Internal Speaker";
+	simple-audio-card,routing =
+		"Left DAC", "DACL",
+		"Right DAC", "DACR",
+		"HP", "HPCOM",
+		"Speaker Amp INL", "HP",
+		"Speaker Amp INR", "HP",
+		"Internal Speaker", "Speaker Amp OUTL",
+		"Internal Speaker", "Speaker Amp OUTR";
+	status = "okay";
+};

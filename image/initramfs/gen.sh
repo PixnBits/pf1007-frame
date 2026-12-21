@@ -289,6 +289,8 @@ sed -e "s|@IMAGE@/initramfs/|${GEN_REL}/initramfs/|g" \
     "$ROOT/image/initramfs/list.txt.in" > "$list_work"
 if [ "$PF_DEV_CONSOLE" = 1 ]; then
     echo '# dev console ttyGS0 getty' >> "$list_work"
+    echo "file /usr/bin/pf1007-snd ${PF_FRAME_DIR:-out/frame}/pf1007-snd 755 0 0" >> "$list_work"
+    echo "file /usr/bin/pf-hw-test tools/dev/pf-hw-test.sh 755 0 0" >> "$list_work"
 fi
 image_pack_sd_env_record "$list_work"
 grep -v '^$' "$list_work" | LC_ALL=C sort > "$OUT/initramfs/list.txt"

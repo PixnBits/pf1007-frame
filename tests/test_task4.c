@@ -430,6 +430,7 @@ static void test_light_sysfs_name(void) {
     CHECK(make_iio(root) == 0);
     CHECK(add_dev(root, "iio:device0", "not-pf1007-lradc-light\n", "9\n") == 0);
     CHECK(add_dev(root, "iio:device1", "pf1007-lradc-light\n\n", "8\n") == 0);
+    CHECK(add_dev(root, "iio:device2", "pf1007-lradc-light2\n", "11\n") == 0);
     CHECK(add_dev(root, "iio:device3", "PF1007-lradc-light\n", "7\n") == 0);
     CHECK(add_dev(root, "iio:device4", "pf1007-lradc-light\n", "42\n") == 0);
     CHECK(read_root(root) == 42);

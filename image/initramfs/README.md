@@ -6,9 +6,11 @@ or `0` drops the marker and does not mention the USB serial shell. `1` is
 accepted only with `PF_DEV_CONSOLE_CONFIRM=1` (the Makefile sets that when the
 flag is on the make command line) and writes
 `out/image-devconsole/initramfs/init`, with one early log and one
-`setsid getty` on that port. That getty is a root shell. It needs CISO review
-before a dev image is shared. Release init and the cpio list do not contain
-it. Progress lines are mirrored from the installer library with
+`setsid getty` on that port. That getty is a root shell. The same flag also
+packs `/usr/bin/pf1007-snd` and `/usr/bin/pf-hw-test`. `list.txt.in` does not
+name them. That dev image needs CISO review before it is shared. Release init
+and the cpio list do not contain the shell or those two tools. Progress lines
+are mirrored from the installer library with
 `pf1007-installer --nbwrite` (`O_NONBLOCK` on `/dev/kmsg` and `/dev/ttyGS0`).
 That mirror is not a shell and does not wait for a host.
 

@@ -1,0 +1,152 @@
+--- a/sound/soc/sunxi/sun8i-codec.c
++++ b/sound/soc/sunxi/sun8i-codec.c
+@@ -1288,6 +1288,50 @@
+ 	{ "AIF1 Slot 0 Right", NULL, "DACR" },
+ };
+ 
++/*
++ * PF1007-only binding "pf1007,speaker-btl" on the codec node. Absent on
++ * every other board. Documented in docs/SENSORS-AUDIO.md. The write is
++ * the AIF1 slot 0 DAC mixer switch (both channels) plus the 0 dB playback
++ * volumes. soc_probe_component() calls this before snd_soc_dapm_add_routes(),
++ * and that is where dapm_connect_mixer() reads the switch bits.
++ */
++static void sun8i_codec_pf1007_speaker_btl(struct snd_soc_component *component)
++{
++	unsigned int vol_mask;
++	int ret;
++
++	if (!of_property_read_bool(component->dev->of_node, "pf1007,speaker-btl"))
++		return;
++
++	ret = snd_soc_component_update_bits(component, SUN8I_DAC_MXR_SRC,
++			BIT(SUN8I_DAC_MXR_SRC_DACL_MXR_SRC_AIF1DA0L) |
++			BIT(SUN8I_DAC_MXR_SRC_DACR_MXR_SRC_AIF1DA0R),
++			BIT(SUN8I_DAC_MXR_SRC_DACL_MXR_SRC_AIF1DA0L) |
++			BIT(SUN8I_DAC_MXR_SRC_DACR_MXR_SRC_AIF1DA0R));
++	if (ret < 0)
++		goto warn;
++
++	/*
++	 * sun8i_codec_vol_scale is -12000 + 75*n, mute at 0, so 0xa0 is 0 dB.
++	 * Each field is 8 bits. The flat regcache has no hardware defaults.
++	 */
++	vol_mask = (0xffu << SUN8I_AIF1_VOL_CTRL3_DA0L_VOL) |
++		   (0xffu << SUN8I_AIF1_VOL_CTRL3_DA0R_VOL);
++	ret = snd_soc_component_update_bits(component, SUN8I_AIF1_VOL_CTRL3,
++					    vol_mask, 0xa0a0);
++	if (ret < 0)
++		goto warn;
++	vol_mask = (0xffu << SUN8I_DAC_VOL_CTRL_DACL_VOL) |
++		   (0xffu << SUN8I_DAC_VOL_CTRL_DACR_VOL);
++	ret = snd_soc_component_update_bits(component, SUN8I_DAC_VOL_CTRL,
++					    vol_mask, 0xa0a0);
++	if (ret < 0)
++		goto warn;
++	return;
++warn:
++	dev_warn(component->dev, "pf1007 speaker preset failed (%d)\n", ret);
++}
++
+ static int sun8i_codec_component_probe(struct snd_soc_component *component)
+ {
+ 	struct snd_soc_dapm_context *dapm = snd_soc_component_get_dapm(component);
+@@ -1295,6 +1339,7 @@
+ 	int ret;
+ 
+ 	scodec->component = component;
++	sun8i_codec_pf1007_speaker_btl(component);
+ 
+ 	/* Add widgets for backward compatibility with old device trees. */
+ 	if (scodec->quirks->legacy_widgets) {
+--- a/sound/soc/sunxi/sun8i-codec-analog.c
++++ b/sound/soc/sunxi/sun8i-codec-analog.c
+@@ -748,12 +748,88 @@
+ 	.has_hmic	= true,
+ };
+ 
++/*
++ * PF1007-only binding "pf1007,speaker-btl-hp-volume" on the analog codec
++ * node (the platform device this component is registered on). Documented
++ * in docs/SENSORS-AUDIO.md. Missing: leave the silicon alone. Present but
++ * outside 0..44: warn and leave the silicon alone.
++ *
++ * Called before sun8i_codec_analog_add_mixer() and
++ * sun8i_codec_add_headphone() add routes. Those call
++ * snd_soc_dapm_add_path(), which reads mixer and mux bits through
++ * dapm_set_mixer_path_status() and dapm_connect_mux(). Masks stay off the
++ * DAPM power bits: DACAREN, DACALEN, RMIXEN, LMIXEN, HPPAEN, HPCOM_FC,
++ * COMPTEN, and HP_VOLC bit 7 (PA clock gate).
++ */
++static void sun8i_codec_analog_pf1007_speaker_btl(struct snd_soc_component *cmpnt)
++{
++	struct device *dev = cmpnt->dev;
++	u32 hp_vol;
++	unsigned int mask;
++	int ret;
++
++	if (of_property_read_u32(dev->of_node, "pf1007,speaker-btl-hp-volume",
++				 &hp_vol))
++		return;
++	if (hp_vol > 44) {
++		dev_warn(dev,
++			 "pf1007,speaker-btl-hp-volume %u outside 0..44, speaker preset skipped\n",
++			 hp_vol);
++		return;
++	}
++
++	/* Headphone Playback Volume, bits [5:0] only. */
++	ret = snd_soc_component_update_bits(cmpnt, SUN8I_ADDA_HP_VOLC,
++			0x3f << SUN8I_ADDA_HP_VOLC_HP_VOL, hp_vol);
++	if (ret < 0)
++		goto warn;
++
++	/* Route (Mixer, DAC) and switch (on, muted). Not the power enables. */
++	mask = BIT(SUN8I_ADDA_DAC_PA_SRC_LHPIS) |
++	       BIT(SUN8I_ADDA_DAC_PA_SRC_RHPIS) |
++	       BIT(SUN8I_ADDA_DAC_PA_SRC_LHPPAMUTE) |
++	       BIT(SUN8I_ADDA_DAC_PA_SRC_RHPPAMUTE);
++	ret = snd_soc_component_update_bits(cmpnt, SUN8I_ADDA_DAC_PA_SRC, mask,
++			BIT(SUN8I_ADDA_DAC_PA_SRC_LHPIS) |
++			BIT(SUN8I_ADDA_DAC_PA_SRC_LHPPAMUTE));
++	if (ret < 0)
++		goto warn;
++
++	/*
++	 * DAC Playback Switch is SOC_DAPM_DOUBLE_R on LOMIXSC/ROMIXSC at
++	 * shift LOMIXSC_DACL. Left on, right off.
++	 */
++	ret = snd_soc_component_update_bits(cmpnt, SUN8I_ADDA_LOMIXSC,
++			BIT(SUN8I_ADDA_LOMIXSC_DACL),
++			BIT(SUN8I_ADDA_LOMIXSC_DACL));
++	if (ret < 0)
++		goto warn;
++	ret = snd_soc_component_update_bits(cmpnt, SUN8I_ADDA_ROMIXSC,
++			BIT(SUN8I_ADDA_LOMIXSC_DACL), 0);
++	if (ret < 0)
++		goto warn;
++
++	/* Differential speaker: LTRNMUTE on, RTLNMUTE off. */
++	mask = BIT(SUN8I_ADDA_PAEN_HP_CTRL_LTRNMUTE) |
++	       BIT(SUN8I_ADDA_PAEN_HP_CTRL_RTLNMUTE);
++	ret = snd_soc_component_update_bits(cmpnt, SUN8I_ADDA_PAEN_HP_CTRL,
++					    mask,
++					    BIT(SUN8I_ADDA_PAEN_HP_CTRL_LTRNMUTE));
++	if (ret < 0)
++		goto warn;
++	return;
++warn:
++	dev_warn(dev, "pf1007 speaker preset failed (%d)\n", ret);
++}
++
+ static int sun8i_codec_analog_cmpnt_probe(struct snd_soc_component *cmpnt)
+ {
+ 	struct device *dev = cmpnt->dev;
+ 	const struct sun8i_codec_analog_quirks *quirks;
+ 	int ret;
+ 
++	sun8i_codec_analog_pf1007_speaker_btl(cmpnt);
++
+ 	/*
+ 	 * This would never return NULL unless someone directly registers a
+ 	 * platform device matching this driver's name, without specifying a
