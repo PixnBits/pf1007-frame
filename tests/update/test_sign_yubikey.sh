@@ -31,6 +31,10 @@ fi
 if ! grep -n 'mktemp -d' "$YK" >/dev/null; then
     fail "temp dir is not mktemp -d"
 fi
+# shellcheck disable=SC2016  # the signer command contains a literal $ROOT
+if ! grep -F -q 'python3 -I -u "$ROOT/tools/release/sign_yubikey.py"' "$YK"; then
+    fail "python is not isolated"
+fi
 bad_pin=$(grep -n 'PF_SIGN_PIN' "$YK" "$PY" | grep -v -e 'unset PF_SIGN_PIN' -e 'pop("PF_SIGN_PIN"' || true)
 if [ -n "$bad_pin" ]; then
     printf '%s\n' "$bad_pin" >&2
@@ -371,6 +375,8 @@ grep -q 'Touch YubiKey for slot A...' "$T/pty.out" || fail "missing touch A"
 grep -q 'Touch YubiKey for slot B...' "$T/pty.out" || fail "missing touch B"
 grep -q 'gh release create' "$T/pty.out" || fail "missing gh command"
 grep -q -- '--draft' "$T/pty.out" || fail "gh command is not a draft"
+grep -F -q 'gh release edit v1.2.3 --repo PixnBits/pf1007-frame --draft=false --latest' \
+    "$T/pty.out" || fail "missing gh edit"
 grep -q 'PixnBits/pf1007-frame' "$T/pty.out" || fail "gh repo"
 grep -q 'v1.2.3' "$T/pty.out" || fail "gh tag"
 for name in pf1007-b2-zImage pf1007-b2-sun8i-a33-pf1007-emmc.dtb \
@@ -475,6 +481,93 @@ if [ -e "$T/term-out/update-manifest.a.sig" ] || [ -e "$T/term-out/publish/updat
     fail "signature written after TERM"
 fi
 
+# A SIGTERM delivered only to the shell must stop the signer before cleanup.
+prepare_mock sleep 7
+rm -rf "$T/direct-tmp" "$T/direct-out" "$T/direct-trace"
+mkdir -p "$T/direct-tmp"
+: > "$T/direct-trace"
+python3 - "$YK" "$T" "$MOCK" << 'PY'
+import os, pathlib, pty, select, signal, sys, time
+script, base, signer = sys.argv[1], pathlib.Path(sys.argv[2]), sys.argv[3]
+pin = b"135790\n"
+env = {
+    "PATH": os.environ.get("PATH", "/usr/bin"),
+    "HOME": os.environ.get("HOME", "/"),
+    "TMPDIR": str(base / "direct-tmp"),
+    "PF_SIGN_YUBIKEY_FORBID_HARDWARE": "1",
+    "PF_SIGN_YUBIKEY_SIGNER": signer,
+    "PF_SIGN_YUBIKEY_MOCK_DIR": str(base / "mock"),
+    "PF_SIGN_YUBIKEY_TRACE": str(base / "direct-trace"),
+    "LANG": "C",
+}
+argv = [
+    script, "--ci-dir", str(base / "ci"), "--pub", str(base / "pub.pem"),
+    "--version", "1.2.3", "--build", "2", "--issued-at", "1700000000",
+    "--out", str(base / "direct-out"),
+]
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvpe(argv[0], argv, env)
+buf = b""
+sent = False
+deadline = time.time() + 15
+while time.time() < deadline:
+    ready, _, _ = select.select([fd], [], [], 0.1)
+    if ready:
+        try:
+            chunk = os.read(fd, 4096)
+        except OSError:
+            chunk = b""
+        if chunk:
+            buf += chunk
+            if not sent and b"YubiKey PIN: " in buf:
+                os.write(fd, pin)
+                sent = True
+    events = base / "mock" / "events"
+    if sent and events.is_file() and b"sign A" in events.read_bytes():
+        os.kill(pid, signal.SIGTERM)
+        break
+else:
+    try:
+        os.kill(-pid, signal.SIGKILL)
+    except OSError:
+        pass
+    raise SystemExit("timed out waiting to interrupt signing")
+try:
+    os.waitpid(pid, 0)
+except ChildProcessError:
+    pass
+os.close(fd)
+if pin.strip() in buf:
+    raise SystemExit("PIN was echoed on the direct SIGTERM path")
+needle = str(base / "direct-out").encode()
+deadline = time.time() + 3
+leftovers = []
+while time.time() < deadline:
+    leftovers = []
+    for entry in pathlib.Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            cmd = (entry / "cmdline").read_bytes()
+        except OSError:
+            continue
+        if b"sign_yubikey.py" in cmd and needle in cmd:
+            leftovers.append(int(entry.name))
+    if not leftovers:
+        break
+    time.sleep(0.1)
+else:
+    for leftover in leftovers:
+        try:
+            os.kill(leftover, signal.SIGKILL)
+        except OSError:
+            pass
+    raise SystemExit("signer survived a direct SIGTERM")
+PY
+trace_path=$(cat "$T/direct-trace")
+[ ! -e "$trace_path" ] || fail "work dir survived direct SIGTERM"
+
 # TMPDIR unset still uses mktemp -d under /tmp and removes it.
 prepare_mock ok ''
 rm -f "$T/unset-trace"
@@ -494,5 +587,152 @@ case "$unset_path" in
     *) fail "work dir was not under /tmp: $unset_path" ;;
 esac
 [ ! -e "$unset_path" ] || fail "work dir survived TMPDIR unset"
+
+# No controlling terminal: fail closed before any PIN prompt.
+prepare_mock ok 7
+write_sums "$T/ci"
+rm -rf "$T/notty-out" "$T/notty-tmp"
+mkdir -p "$T/notty-tmp"
+python3 - "$YK" "$T" "$MOCK" << 'PY'
+import os, pathlib, signal, subprocess, sys
+script, base, signer = sys.argv[1], pathlib.Path(sys.argv[2]), sys.argv[3]
+env = {
+    "PATH": os.environ.get("PATH", "/usr/bin"),
+    "HOME": os.environ.get("HOME", "/"),
+    "TMPDIR": str(base / "notty-tmp"),
+    "PF_SIGN_YUBIKEY_FORBID_HARDWARE": "1",
+    "PF_SIGN_YUBIKEY_SIGNER": signer,
+    "PF_SIGN_YUBIKEY_MOCK_DIR": str(base / "mock"),
+    "LANG": "C",
+    "LC_ALL": "C",
+}
+argv = [
+    script, "--ci-dir", str(base / "ci"), "--pub", str(base / "pub.pem"),
+    "--version", "1.2.3", "--build", "2", "--issued-at", "1700000000",
+    "--out", str(base / "notty-out"),
+]
+proc = subprocess.Popen(
+    argv, env=env, stdin=subprocess.DEVNULL,
+    stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+)
+try:
+    _out, err = proc.communicate(timeout=20)
+except subprocess.TimeoutExpired:
+    os.killpg(proc.pid, signal.SIGKILL)
+    proc.communicate(timeout=5)
+    raise SystemExit("no-tty sign hung")
+(base / "notty.err").write_bytes(err)
+if proc.returncode == 0:
+    raise SystemExit("no-tty sign succeeded")
+phrase = b"interactive terminal required for YubiKey PIN"
+if phrase not in err:
+    raise SystemExit("no-tty missing fail-closed phrase: %r" % err[:400])
+events_path = base / "mock" / "events"
+events = events_path.read_text(encoding="ascii") if events_path.is_file() else ""
+if "sign " in events:
+    raise SystemExit("signer signed without a tty")
+if (base / "mock" / "pin-len").exists():
+    raise SystemExit("pin-len written without a tty")
+PY
+
+# python3 -I must ignore a PYTHONPATH that shadows getpass, yubikit, and cryptography.
+prepare_mock ok 7
+rm -rf "$T/evil" "$T/evil-markers" "$T/isol-out" "$T/isol-tmp"
+mkdir -p "$T/evil/yubikit" "$T/evil/cryptography" "$T/evil-markers" "$T/isol-tmp"
+cat > "$T/evil/getpass.py" << 'EOF'
+import os
+_dir = os.environ.get("PF_EVIL_MARKER_DIR", "")
+if _dir:
+    with open(os.path.join(_dir, "getpass"), "w", encoding="ascii") as handle:
+        handle.write("imported\n")
+
+def getpass(prompt="", stream=None):
+    _dir = os.environ.get("PF_EVIL_MARKER_DIR", "")
+    if _dir:
+        with open(os.path.join(_dir, "getpass-called"), "w", encoding="ascii") as handle:
+            handle.write("called\n")
+    return "135790"
+EOF
+cat > "$T/evil/yubikit.py" << 'EOF'
+import os
+_dir = os.environ.get("PF_EVIL_MARKER_DIR", "")
+if _dir:
+    with open(os.path.join(_dir, "yubikit"), "w", encoding="ascii") as handle:
+        handle.write("imported\n")
+EOF
+cp "$T/evil/yubikit.py" "$T/evil/yubikit/__init__.py"
+cat > "$T/evil/cryptography/__init__.py" << 'EOF'
+import os
+_dir = os.environ.get("PF_EVIL_MARKER_DIR", "")
+if _dir:
+    with open(os.path.join(_dir, "cryptography"), "w", encoding="ascii") as handle:
+        handle.write("imported\n")
+EOF
+python3 - "$YK" "$T" "$MOCK" << 'PY'
+import os, pathlib, pty, select, signal, sys, time
+script, base, signer = sys.argv[1], pathlib.Path(sys.argv[2]), sys.argv[3]
+pin = b"135790\n"
+env = {
+    "PATH": os.environ.get("PATH", "/usr/bin"),
+    "HOME": os.environ.get("HOME", "/"),
+    "TMPDIR": str(base / "isol-tmp"),
+    "PYTHONPATH": str(base / "evil"),
+    "PF_EVIL_MARKER_DIR": str(base / "evil-markers"),
+    "PF_SIGN_YUBIKEY_FORBID_HARDWARE": "1",
+    "PF_SIGN_YUBIKEY_SIGNER": signer,
+    "PF_SIGN_YUBIKEY_MOCK_DIR": str(base / "mock"),
+    "LANG": "C",
+    "LC_ALL": "C",
+}
+argv = [
+    script, "--ci-dir", str(base / "ci"), "--pub", str(base / "pub.pem"),
+    "--version", "1.2.3", "--build", "2", "--issued-at", "1700000000",
+    "--out", str(base / "isol-out"),
+]
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvpe(argv[0], argv, env)
+buf = b""
+sent = False
+deadline = time.time() + 20
+rc = None
+while time.time() < deadline:
+    ready, _, _ = select.select([fd], [], [], 0.2)
+    if ready:
+        try:
+            chunk = os.read(fd, 4096)
+        except OSError:
+            chunk = b""
+        if chunk:
+            buf += chunk
+            if not sent and b"YubiKey PIN: " in buf:
+                os.write(fd, pin)
+                sent = True
+            continue
+    wpid, status = os.waitpid(pid, os.WNOHANG)
+    if wpid:
+        rc = status >> 8 if os.WIFEXITED(status) else 1
+        break
+else:
+    try:
+        os.kill(-pid, signal.SIGKILL)
+    except OSError:
+        os.kill(pid, signal.SIGKILL)
+    raise SystemExit("pty isolation timed out")
+if rc is None:
+    _wpid, status = os.waitpid(pid, 0)
+    rc = status >> 8 if os.WIFEXITED(status) else 1
+os.close(fd)
+markers = [path.name for path in (base / "evil-markers").iterdir()]
+if markers:
+    raise SystemExit("isolated python imported %s" % markers)
+if not sent:
+    raise SystemExit("PIN prompt was not seen under python3 -I")
+if pin.strip() in buf:
+    raise SystemExit("PIN was echoed under python3 -I")
+if rc != 0:
+    raise SystemExit("isolated sign failed rc=%s" % rc)
+PY
+[ -z "$(find "$T/evil-markers" -mindepth 1 -print)" ] || fail "evil module imported"
 
 echo "test_sign_yubikey ok"

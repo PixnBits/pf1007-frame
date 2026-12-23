@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # In-process tests for the YubiKey release signer. No reader and no $HOME/pf1007.
+import hashlib
 import importlib.util
 import os
 import pathlib
@@ -269,8 +270,9 @@ class SignYubiTests(unittest.TestCase):
         code, err, out = self.capture_io(lambda: self.run_main(signer))
         self.assertEqual(code, 0, err)
         lines = [line for line in out.splitlines() if line]
-        self.assertTrue(lines[-1].startswith("gh release create "))
-        command = lines[-1]
+        self.assertGreaterEqual(len(lines), 2)
+        self.assertTrue(lines[-2].startswith("gh release create "))
+        command = lines[-2]
         self.assertIn("--draft", command)
         self.assertIn("v1.2.3", command)
         self.assertIn("PixnBits/pf1007-frame", command)
@@ -285,6 +287,11 @@ class SignYubiTests(unittest.TestCase):
             "update-manifest.b.sig",
         ):
             self.assertIn(name, command)
+        self.assertEqual(
+            lines[-1],
+            "gh release edit v1.2.3 --repo PixnBits/pf1007-frame "
+            "--draft=false --latest",
+        )
         self.assertIn("Touch YubiKey for slot A...", err)
         self.assertIn("Touch YubiKey for slot B...", err)
         self.assertNotIn("135790", out)
@@ -349,6 +356,200 @@ class SignYubiTests(unittest.TestCase):
         self.assertIn("refusing real YubiKey", err[1])
         self.assertEqual(self.prompts, [])
 
+    def test_shell_isolates_python(self):
+        shell = (ROOT / "tools" / "release" / "sign-yubikey.sh").read_text(
+            encoding="utf-8")
+        self.assertIn('python3 -I -u "$ROOT/tools/release/sign_yubikey.py"', shell)
+        source = MODULE_PATH.read_text(encoding="utf-8")
+        self.assertNotIn("sys.path.insert", source)
+        self.assertNotIn("sys.path[0]", source)
+
+    def test_missing_tty_fails_before_pin(self):
+        import getpass
+        signer = FakeSigner([7], self.pub)
+        called = []
+        real_open = os.open
+
+        def guarded_open(path, flags, *args, **kwargs):
+            if path == "/dev/tty":
+                raise OSError("no tty")
+            return real_open(path, flags, *args, **kwargs)
+
+        def spy(prompt):
+            called.append(prompt)
+            return "135790"
+
+        old_getpass = getpass.getpass
+        os.open = guarded_open
+        getpass.getpass = spy
+        try:
+            code, err, _out = self.capture_io(lambda: self.mod.main(
+                self.args(), signer=signer, getpass_fn=None, work=str(self.work)))
+        finally:
+            os.open = real_open
+            getpass.getpass = old_getpass
+        self.assertEqual(code, 1)
+        self.assertIn("interactive terminal required for YubiKey PIN", err)
+        self.assertEqual(called, [])
+        self.assertNotIn("sign", signer.calls)
+        self.assertNotIn("135790", err)
+
+    def test_getpass_eof_fails_closed(self):
+        self._assert_getpass_error(EOFError())
+
+    def test_getpass_interrupt_fails_closed(self):
+        try:
+            self._assert_getpass_error(KeyboardInterrupt())
+        except KeyboardInterrupt:
+            self.fail("KeyboardInterrupt escaped the signer")
+
+    def test_sums_reject_symlink_empty_duplicate_and_gap(self):
+        signer = FakeSigner([7], self.pub)
+        outside = self.base / "outside-z"
+        outside.write_bytes(b"z\n")
+        (self.ci / "zImage").unlink()
+        (self.ci / "zImage").symlink_to(outside)
+        err = self.capture_err(lambda: self.run_main(signer))
+        self.assertNotEqual(err[0], 0)
+        self.assertIn("refusing symlink: zImage", err[1])
+        self.assertEqual(signer.calls, [])
+
+        (self.ci / "zImage").unlink()
+        (self.ci / "zImage").write_bytes(b"z\n")
+        sums = self.base / "ext-sums"
+        sums.write_bytes(self._sums_bytes())
+        (self.ci / "SHA256SUMS").symlink_to(sums)
+        err = self.capture_err(lambda: self.run_main(signer))
+        self.assertIn("refusing symlink: SHA256SUMS", err[1])
+        self.assertEqual(signer.calls, [])
+
+        (self.ci / "SHA256SUMS").unlink()
+        (self.ci / "SHA256SUMS").write_bytes(b"")
+        err = self.capture_err(lambda: self.run_main(signer))
+        self.assertIn("SHA256SUMS is empty", err[1])
+        self.assertEqual(signer.calls, [])
+        (self.ci / "SHA256SUMS").write_bytes(b"\n")
+        err = self.capture_err(lambda: self.run_main(signer))
+        self.assertIn("SHA256SUMS is empty", err[1])
+
+        body = self._sums_bytes()
+        first = body.splitlines()[0]
+        (self.ci / "SHA256SUMS").write_bytes(first + b"\n" + body)
+        err = self.capture_err(lambda: self.run_main(signer))
+        self.assertIn("SHA256SUMS duplicate:", err[1])
+        self.assertEqual(signer.calls, [])
+
+        kept = [line for line in body.splitlines() if not line.endswith(b"uInitrd")]
+        (self.ci / "SHA256SUMS").write_bytes(b"\n".join(kept) + b"\n")
+        err = self.capture_err(lambda: self.run_main(signer))
+        self.assertIn("SHA256SUMS missing: uInitrd", err[1])
+        self.assertEqual(signer.calls, [])
+
+    def test_nofollow_rejects_hidden_symlink(self):
+        signer = FakeSigner([7], self.pub)
+        real = self.base / "real-z"
+        real.write_bytes((self.ci / "zImage").read_bytes())
+        (self.ci / "zImage").unlink()
+        (self.ci / "zImage").symlink_to(real)
+        real_islink = os.path.islink
+
+        def hidden(path):
+            if os.path.basename(path) == "zImage":
+                return False
+            return real_islink(path)
+
+        os.path.islink = hidden
+        try:
+            err = self.capture_err(lambda: self.run_main(signer))
+        finally:
+            os.path.islink = real_islink
+        self.assertNotEqual(err[0], 0)
+        self.assertIn("refusing symlink: zImage", err[1])
+        self.assertEqual(signer.calls, [])
+
+    def test_stage_rejects_changed_boot_and_sd(self):
+        def mutate_z():
+            (self.ci / "zImage").write_bytes(b"tampered-z\n")
+
+        signer = _MutatingSigner([7], self.pub, self.base / "key.pem", mutate_z)
+        code, err, _out = self.capture_io(lambda: self.run_main(signer))
+        self.assertEqual(code, 1)
+        self.assertIn("staged digest mismatch:", err)
+        self.assertIn("pf1007-b2-zImage", err)
+        self.assertNotIn("135790", err)
+        self._assert_stage_clean()
+
+        (self.ci / "zImage").write_bytes(b"z\n")
+
+        def mutate_sd():
+            (self.ci / "pf1007-sd.img").write_bytes(b"tampered-sd\n")
+
+        signer = _MutatingSigner([7], self.pub, self.base / "key.pem", mutate_sd)
+        code, err, _out = self.capture_io(lambda: self.run_main(signer))
+        self.assertEqual(code, 1)
+        self.assertIn("staged digest mismatch:", err)
+        self.assertIn("pf1007-sd.img", err)
+        self._assert_stage_clean()
+
+    def _assert_getpass_error(self, exc):
+        import getpass
+        signer = FakeSigner([7], self.pub)
+        real_open = os.open
+        real_isatty = os.isatty
+
+        def open_tty(path, flags, *args, **kwargs):
+            if path == "/dev/tty":
+                return real_open("/dev/null", os.O_RDONLY)
+            return real_open(path, flags, *args, **kwargs)
+
+        def spy(_prompt):
+            raise exc
+
+        old_getpass = getpass.getpass
+        os.open = open_tty
+        os.isatty = lambda _fd: True
+        getpass.getpass = spy
+        try:
+            code, err, _out = self.capture_io(lambda: self.mod.main(
+                self.args(), signer=signer, getpass_fn=None, work=str(self.work)))
+        finally:
+            os.open = real_open
+            os.isatty = real_isatty
+            getpass.getpass = old_getpass
+        self.assertEqual(code, 1)
+        self.assertIn("interactive terminal required for YubiKey PIN", err)
+        self.assertNotIn("sign", signer.calls)
+
+    def _sums_bytes(self):
+        lines = []
+        for name in (
+            "pf1007-sd.img", "zImage", "sun8i-a33-pf1007-emmc.dtb", "uInitrd",
+        ):
+            digest = hashlib.sha256((self.ci / name).read_bytes()).hexdigest()
+            lines.append("%s  %s" % (digest, name))
+        return ("\n".join(lines) + "\n").encode("ascii")
+
+    def _assert_stage_clean(self):
+        names = (
+            "update-manifest.txt",
+            "update-manifest.a.sig",
+            "update-manifest.b.sig",
+        )
+        for name in names:
+            self.assertFalse((self.out / name).exists(), name)
+            self.assertFalse((self.out / "publish" / name).exists(), name)
+        publish = self.out / "publish"
+        if publish.exists():
+            for name in (
+                "pf1007-b2-zImage",
+                "pf1007-b2-sun8i-a33-pf1007-emmc.dtb",
+                "pf1007-b2-uInitrd",
+                "pf1007-sd.img",
+                "SHA256SUMS",
+            ):
+                self.assertFalse((publish / name).exists(), name)
+                self.assertFalse((publish / (name + ".tmp")).exists(), name)
+
     def _write_sums(self):
         with open(self.ci / "SHA256SUMS", "w", encoding="ascii") as handle:
             subprocess.check_call(
@@ -408,6 +609,17 @@ class _OpenSSLSigner(FakeSigner):
         if label == "A":
             return r_value.to_bytes(32, "big") + s_value.to_bytes(32, "big")
         return encode_dss_signature(r_value, s_value)
+
+
+class _MutatingSigner(_OpenSSLSigner):
+    def __init__(self, serials, pem, key_path, mutate):
+        super().__init__(serials, pem, key_path)
+        self.mutate = mutate
+
+    def sign(self, serial, pin, label, message):
+        if label == "A":
+            self.mutate()
+        return super().sign(serial, pin, label, message)
 
 
 if __name__ == "__main__":

@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 # One offline PF1007 release signature on YubiKey PIV slot 9c.
 # The PIN is read with getpass.getpass and passed only to verify_pin.
+import sys
+# python3 -I ignores PYTHONDONTWRITEBYTECODE. Keep pyc files out of the tree.
+sys.dont_write_bytecode = True
+
+import errno
 import hashlib
 import importlib.util
 import os
-import shutil
+import stat
 import subprocess
-import sys
 import time
 
 from cryptography.hazmat.primitives.serialization import (
@@ -33,6 +37,7 @@ USAGE = (
     "[--min-from N] [--prev-issued-at N] [--issued-at N] [--pub PATH] "
     "[--serial N] [--publish-dir DIR]\n"
 )
+TTY_REQUIRED = "interactive terminal required for YubiKey PIN"
 
 
 class SignError(Exception):
@@ -130,41 +135,112 @@ def spki_der(pem):
         raise SignError("public key could not be read")
 
 
+def refuse_if_symlink(path, label):
+    if os.path.islink(path):
+        raise SignError("refusing symlink: %s" % label)
+
+
+def _open_nofollow(path):
+    return os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+
+
+def ensure_regular(path, label, missing):
+    refuse_if_symlink(path, label)
+    try:
+        fd = _open_nofollow(path)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise SignError("refusing symlink: %s" % label)
+        raise SignError(missing)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise SignError(missing)
+    finally:
+        os.close(fd)
+
+
+def hash_regular(path, label, missing):
+    refuse_if_symlink(path, label)
+    try:
+        fd = _open_nofollow(path)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise SignError("refusing symlink: %s" % label)
+        raise SignError(missing)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise SignError(missing)
+        hasher = hashlib.sha256()
+        size = 0
+        while True:
+            block = os.read(fd, 1024 * 1024)
+            if not block:
+                break
+            size += len(block)
+            hasher.update(block)
+        return hasher.hexdigest(), size
+    finally:
+        os.close(fd)
+
+
+def _read_regular(path, label, missing):
+    refuse_if_symlink(path, label)
+    try:
+        fd = _open_nofollow(path)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise SignError("refusing symlink: %s" % label)
+        raise SignError(missing)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise SignError(missing)
+        chunks = []
+        while True:
+            block = os.read(fd, 1024 * 1024)
+            if not block:
+                break
+            chunks.append(block)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
 def check_artifacts(ci_dir):
     if not os.path.isdir(ci_dir):
         raise SignError("ci-dir is not a directory")
     paths = []
     for name in REQUIRED:
         path = os.path.join(ci_dir, name)
-        if not os.path.isfile(path):
-            raise SignError("missing artifact: %s" % name)
+        ensure_regular(path, name, "missing artifact: %s" % name)
         paths.append(path)
     return paths
 
 
 def file_meta(path, capped):
-    with open(path, "rb") as handle:
-        blob = handle.read()
-    size = len(blob)
+    label = os.path.basename(path)
+    digest, size = hash_regular(path, label, "missing artifact: %s" % label)
     if capped and (size < 1 or size > BOOT_CAP):
         raise SignError("size out of range: %s" % path)
-    digest = hashlib.sha256(blob).hexdigest()
     return digest, str(size)
 
 
 def check_sums(ci_dir):
     path = os.path.join(ci_dir, "SHA256SUMS")
-    if not os.path.isfile(path):
+    refuse_if_symlink(path, "SHA256SUMS")
+    if not os.path.exists(path):
         return
-    with open(path, "rb") as handle:
-        data = handle.read()
-    for raw in data.splitlines():
+    data = _read_regular(path, "SHA256SUMS", "SHA256SUMS is malformed")
+    lines = [line for line in data.splitlines() if line.strip()]
+    if not lines:
+        raise SignError("SHA256SUMS is empty")
+    seen = set()
+    for raw in lines:
         if len(raw) < 67:
             raise SignError("SHA256SUMS is malformed")
-        digest, sep, name = raw[:64], raw[64:66], raw[66:]
+        want, sep, name = raw[:64], raw[64:66], raw[66:]
         if sep not in (b"  ", b" *"):
             raise SignError("SHA256SUMS is malformed")
-        if any(c not in b"0123456789abcdef" for c in digest):
+        if any(c not in b"0123456789abcdef" for c in want):
             raise SignError("SHA256SUMS is malformed")
         if (not name or b"/" in name or b"\\" in name or name in (b".", b"..")
                 or name.startswith(b".")):
@@ -173,21 +249,36 @@ def check_sums(ci_dir):
             name_s = name.decode("utf-8")
         except UnicodeError:
             raise SignError("SHA256SUMS is malformed")
+        if name_s in seen:
+            raise SignError("SHA256SUMS duplicate: %s" % name_s)
+        seen.add(name_s)
         full = os.path.join(ci_dir, name_s)
-        if not os.path.isfile(full):
-            raise SignError("SHA256SUMS missing: %s" % name_s)
-        with open(full, "rb") as handle:
-            got = hashlib.sha256(handle.read()).hexdigest().encode("ascii")
-        if got != digest:
+        digest, _size = hash_regular(
+            full, name_s, "SHA256SUMS missing: %s" % name_s)
+        if digest.encode("ascii") != want:
             raise SignError("SHA256SUMS mismatch: %s" % name_s)
+    for name in REQUIRED:
+        if name not in seen:
+            raise SignError("SHA256SUMS missing: %s" % name)
 
 
-def manifest_bytes(version, build, issued, min_from, files):
-    z_hex, z_sz = file_meta(files[0], True)
-    d_hex, d_sz = file_meta(files[1], True)
-    i_hex, i_sz = file_meta(files[2], True)
-    if int(z_sz) + int(d_sz) + int(i_sz) > TOTAL_CAP:
+def input_metas(files):
+    metas = []
+    total = 0
+    for index, path in enumerate(files):
+        digest, size = file_meta(path, index < 3)
+        if index < 3:
+            total += int(size)
+        metas.append((digest, size))
+    if total > TOTAL_CAP:
         raise SignError("files exceed 96 MiB")
+    return metas
+
+
+def manifest_bytes(version, build, issued, min_from, metas):
+    z_hex, z_sz = metas[0]
+    d_hex, d_sz = metas[1]
+    i_hex, i_sz = metas[2]
     lines = [
         "pf1007-update=1",
         "board=pf1007",
@@ -417,12 +508,76 @@ def verify_sig(pub, sig, payload):
         raise SignError("signature did not verify")
 
 
+def _unlink(path):
+    try:
+        if os.path.lexists(path):
+            os.remove(path)
+    except OSError:
+        pass
+
+
 def write_bytes(path, blob):
     tmp = path + ".tmp"
-    with open(tmp, "wb") as handle:
-        handle.write(blob)
-    os.chmod(tmp, 0o644)
-    os.replace(tmp, path)
+    try:
+        with open(tmp, "wb") as handle:
+            handle.write(blob)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        _unlink(tmp)
+        raise
+
+
+def require_interactive_tty():
+    fd = None
+    try:
+        fd = os.open("/dev/tty", os.O_RDWR)
+        if not os.isatty(fd):
+            raise SignError(TTY_REQUIRED)
+    except OSError:
+        raise SignError(TTY_REQUIRED)
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def copy_verified(src, dest, expect, label, created):
+    tmp = dest + ".tmp"
+    refuse_if_symlink(src, label)
+    in_fd = None
+    try:
+        try:
+            in_fd = _open_nofollow(src)
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise SignError("refusing symlink: %s" % label)
+            raise SignError("staged digest mismatch: %s" % label)
+        src_h = os.fdopen(in_fd, "rb")
+        in_fd = None
+        hasher = hashlib.sha256()
+        with src_h, open(tmp, "wb") as out_h:
+            while True:
+                block = src_h.read(1024 * 1024)
+                if not block:
+                    break
+                hasher.update(block)
+                out_h.write(block)
+        if hasher.hexdigest() != expect:
+            raise SignError("staged digest mismatch: %s" % label)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, dest)
+        created.append(dest)
+    finally:
+        if in_fd is not None:
+            os.close(in_fd)
+        if os.path.lexists(tmp):
+            _unlink(tmp)
+    got, _size = hash_regular(dest, label, "staged digest mismatch: %s" % label)
+    if got != expect:
+        raise SignError("staged digest mismatch: %s" % label)
 
 
 def quote_cmd(argv):
@@ -430,7 +585,7 @@ def quote_cmd(argv):
     return " ".join(shlex.quote(part) for part in argv)
 
 
-def stage(out_dir, publish, build, manifest, sig_a, sig_b, files):
+def stage(out_dir, publish, build, manifest, sig_a, sig_b, files, digests):
     os.makedirs(out_dir, 0o755, exist_ok=True)
     os.makedirs(publish, 0o755, exist_ok=True)
     names = [
@@ -439,30 +594,45 @@ def stage(out_dir, publish, build, manifest, sig_a, sig_b, files):
         "pf1007-b%s-uInitrd" % build,
         "pf1007-sd.img",
     ]
-    write_bytes(os.path.join(out_dir, "update-manifest.txt"), manifest)
-    write_bytes(os.path.join(publish, "update-manifest.txt"), manifest)
-    write_bytes(os.path.join(out_dir, "update-manifest.a.sig"), sig_a)
-    write_bytes(os.path.join(out_dir, "update-manifest.b.sig"), sig_b)
-    write_bytes(os.path.join(publish, "update-manifest.a.sig"), sig_a)
-    write_bytes(os.path.join(publish, "update-manifest.b.sig"), sig_b)
-    staged = []
-    for name, src in zip(names, files):
-        dest = os.path.join(publish, name)
-        shutil.copyfile(src, dest)
-        os.chmod(dest, 0o644)
-        staged.append(name)
-    staged.extend([
+    created = []
+    blobs = (
+        ("update-manifest.txt", manifest),
+        ("update-manifest.a.sig", sig_a),
+        ("update-manifest.b.sig", sig_b),
+    )
+    try:
+        for name, src, digest in zip(names, files, digests):
+            copy_verified(
+                src, os.path.join(publish, name), digest, name, created)
+        for name, blob in blobs:
+            expect = hashlib.sha256(blob).hexdigest()
+            for folder in (out_dir, publish):
+                path = os.path.join(folder, name)
+                write_bytes(path, blob)
+                created.append(path)
+                got, _size = hash_regular(
+                    path, name, "staged digest mismatch: %s" % name)
+                if got != expect:
+                    raise SignError("staged digest mismatch: %s" % name)
+        sum_lines = []
+        for name, digest in zip(names, digests):
+            sum_lines.append("%s  %s\n" % (digest, name))
+        for name, blob in blobs:
+            sum_lines.append(
+                "%s  %s\n" % (hashlib.sha256(blob).hexdigest(), name))
+        sums_path = os.path.join(publish, "SHA256SUMS")
+        write_bytes(sums_path, "".join(sum_lines).encode("ascii"))
+        created.append(sums_path)
+    except BaseException:
+        for path in created:
+            _unlink(path)
+        raise
+    return names + [
+        "SHA256SUMS",
         "update-manifest.txt",
         "update-manifest.a.sig",
         "update-manifest.b.sig",
-    ])
-    sums = []
-    for name in staged:
-        with open(os.path.join(publish, name), "rb") as handle:
-            digest = hashlib.sha256(handle.read()).hexdigest()
-        sums.append("%s  %s\n" % (digest, name))
-    write_bytes(os.path.join(publish, "SHA256SUMS"), "".join(sums).encode("ascii"))
-    return staged[:4] + ["SHA256SUMS"] + staged[4:]
+    ]
 
 
 def gh_command(version, build, publish, names):
@@ -477,6 +647,13 @@ def gh_command(version, build, publish, names):
     for name in names:
         argv.append(os.path.abspath(os.path.join(publish, name)))
     return quote_cmd(argv)
+
+
+def gh_edit_command(version):
+    return (
+        "gh release edit v%s --repo PixnBits/pf1007-frame --draft=false --latest"
+        % version
+    )
 
 
 def _sign_both(signer, serial, pin, work, pub, pay_a, pay_b):
@@ -541,7 +718,9 @@ def _main(argv, signer, getpass_fn, now, work):
         raise SignError("slot 9C key is not ECCP256")
     if not same_public_key(pem, expected):
         raise SignError("slot 9C public key does not match --pub")
-    manifest = manifest_bytes(version, build, issued, min_from, files)
+    metas = input_metas(files)
+    manifest = manifest_bytes(version, build, issued, min_from, metas)
+    digests = [item[0] for item in metas]
     pay_a = b"PF1007-UPDATE-V2\nslot=a\n" + manifest
     pay_b = b"PF1007-UPDATE-V2\nslot=b\n" + manifest
     if work is None:
@@ -550,11 +729,15 @@ def _main(argv, signer, getpass_fn, now, work):
         raise SignError("work directory is missing")
     os.makedirs(work, 0o700, exist_ok=True)
     if getpass_fn is None:
+        require_interactive_tty()
         import getpass
         getpass_fn = getpass.getpass
     pin_box = [None]
     try:
-        pin_box[0] = getpass_fn("YubiKey PIN: ")
+        try:
+            pin_box[0] = getpass_fn("YubiKey PIN: ")
+        except (OSError, EOFError, KeyboardInterrupt):
+            raise SignError(TTY_REQUIRED)
         if not isinstance(pin_box[0], str) or pin_box[0] == "":
             raise SignError("YubiKey PIN was rejected")
         try:
@@ -574,9 +757,11 @@ def _main(argv, signer, getpass_fn, now, work):
         pin_box[0] = None
     out_dir = values["--out"]
     publish = values.get("--publish-dir") or os.path.join(out_dir, "publish")
-    gh_names = stage(out_dir, publish, build, manifest, sig_a, sig_b, files)
+    gh_names = stage(
+        out_dir, publish, build, manifest, sig_a, sig_b, files, digests)
     print("signed %s" % os.path.join(out_dir, "update-manifest.txt"))
     print(gh_command(version, build, publish, gh_names))
+    print(gh_edit_command(version))
     return 0
 
 
