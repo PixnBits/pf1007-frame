@@ -16,7 +16,7 @@ Only the backup key signs a key-set object. A signature by the primary is reject
 
 The primary key is generated on a YubiKey PIV slot and is not exportable. The ceremony is below. This tree does not perform it, and no agent touches a YubiKey.
 
-The backup key is either a second YubiKey stored off the desktop that publishes a release, or a passphrase-encrypted file stored in two offline places and never kept on that desktop. Nick chooses which. `sign.sh` accepts an encrypted file when `PF_SIGN_PASS` is set: OpenSSL reads that passphrase from the environment. A backup key on a YubiKey uses `--pkcs11` and `PF_SIGN_PIN` the same way as the primary. Do not put a passphrase or a PIN in this tree. The PIN is not a command-line flag.
+The backup key is either a second YubiKey stored off the desktop that publishes a release, or a passphrase-encrypted file stored in two offline places and never kept on that desktop. Nick chooses which. `sign.sh` accepts an encrypted file when `PF_SIGN_PASS` is set: OpenSSL reads that passphrase from the environment. A backup key on a YubiKey uses `sign.sh --pkcs11` and `PF_SIGN_PIN`. The primary release signature uses `sign-yubikey.sh`, which prompts and does not read `PF_SIGN_PIN`. Do not put a passphrase or a PIN in this tree. The PIN is not a command-line flag.
 
 ## Manifest
 
@@ -101,7 +101,25 @@ A key-set change is not a release by itself. A keyset-only update, with no new b
 
 ## Signing a release
 
-`tools/release/sign.sh` rebuilds `update-manifest.txt` and signs both slot messages. It does not read the clock. It does not create a key.
+`tools/release/sign-yubikey.sh` is the primary YubiKey release command. It is one interactive offline command. `tools/release/sign.sh` remains the file-key and PKCS#11 path for CI and for tests. It does not read the clock and it does not create a key. The two PIN mechanisms are separate. `sign-yubikey.sh` never reads `PF_SIGN_PIN`. The PKCS#11 path below still does.
+
+```
+tools/release/sign-yubikey.sh --ci-dir DIR --version X.Y.Z --build N --out DIR \
+    [--min-from N] [--prev-issued-at N] [--issued-at N] [--pub PATH] \
+    [--serial N] [--publish-dir DIR]
+```
+
+`--ci-dir` holds `zImage`, `sun8i-a33-pf1007-emmc.dtb`, `uInitrd`, `pf1007-sd.img`, and an optional `SHA256SUMS`. `--min-from` defaults to 0. `--issued-at` defaults to the current Unix time. `--pub` defaults to `$HOME/pf1007/keys/primary-pub.pem`. `--publish-dir` defaults to `<out>/publish`. With exactly one YubiKey present, the serial is detected. Zero keys is an error. More than one key requires `--serial`.
+
+Before the PIN prompt, the command applies the same version, build, min-from, issued_at, and prev-issued-at acceptance rules as `sign.sh`. `PF_SIGN_RELEASE=1` requires `--version` to equal `PF_VERSION`, or the `PF_VERSION_STAMP=` line in `image/common.sh` when that variable is unset. A present `SHA256SUMS` is checked and a missing, malformed, or mismatched entry is refused. A missing required artifact is refused. Slot `9c` (`SLOT.SIGNATURE`) must be `ECCP256` and its public key must match `--pub`. A mismatch does not prompt.
+
+The PIN is read with `getpass.getpass()` and passed in-process to `PivSession.verify_pin()`. Slot `9c` uses PIN_POLICY ALWAYS and TOUCH_POLICY ALWAYS, so the PIN is verified once for slot A and once for slot B. The command prints `Touch YubiKey for slot A...` and `Touch YubiKey for slot B...`. The PIN is not written to disk, not stored in an environment variable, not passed as an argument, and not given to a subprocess. It is discarded after the two signatures.
+
+The signed bytes match `sign.sh`: `PF1007-UPDATE-V2`, then `slot=a` or `slot=b`, then `update-manifest.txt`. Each signature is `piv.sign(SLOT.SIGNATURE, KEY_TYPE.ECCP256, message, hashes.SHA256())`. `sign.sh --normalize-sig` rewrites it to strict low-S DER, and `openssl dgst -sha256 -verify` checks it against `--pub`. This command does not take `--prev-build`, `--sde`, or `--keyset`. A build jump against the previous build stays on the device, and on `sign.sh --prev-build` when that path is used.
+
+`--out` receives `update-manifest.txt`, `update-manifest.a.sig`, and `update-manifest.b.sig`. `--publish-dir` receives the GitHub Release names `pf1007-b<N>-zImage`, `pf1007-b<N>-sun8i-a33-pf1007-emmc.dtb`, `pf1007-b<N>-uInitrd`, `pf1007-sd.img`, `SHA256SUMS`, `update-manifest.txt`, `update-manifest.a.sig`, and `update-manifest.b.sig`. `SHA256SUMS` is regenerated for those staged names. The command prints a `gh release create --draft` line for `PixnBits/pf1007-frame` and does not run it. Payloads and raw signatures live in a `mktemp -d` directory under `${TMPDIR:-/tmp}` and are removed on EXIT, INT, and TERM.
+
+A file key or a PKCS#11 token still uses `sign.sh`.
 
 A file key:
 
@@ -537,11 +555,11 @@ Optional `--signer FPR` also requires the `VALIDSIG` primary key fingerprint fro
 
 `--compare-only LOCAL-DIR CI-DIR` compares two existing directories and skips the rebuild. Pass `--tag TAG` with it to run `git -c gpg.minTrustLevel=fully verify-tag` and the main-head check without rebuilding. `--skip-tag-check` rebuilds and compares without verifying a tag (for a rehearsal when no signed tag exists yet).
 
-A full verify (tag check plus rebuild) prints the `tools/release/sign.sh` command for the three update files. `--compare-only` and `--skip-tag-check` print `rehearsal only, not for signing` instead. Then `PF_SIGN_RELEASE=1` and the rest of the sign step below. Publishing the signed files is a desktop step; CI does not do it.
+A full verify (tag check plus rebuild) prints the `tools/release/sign-yubikey.sh` command for that CI directory. `--compare-only` and `--skip-tag-check` print `rehearsal only, not for signing` instead. Then `PF_SIGN_RELEASE=1` and the sign step below. Publishing the signed files is a desktop step; CI does not do it.
 
 ### Sign and publish
 
-Before any key is opened, `PF_SIGN_RELEASE=1` makes `sign.sh` require `--version` to equal `PF_VERSION` (or `PF_VERSION_STAMP` in `image/common.sh` when the variable is unset). A mismatch exits 1 and writes nothing. For 1.0.0 that stamp is `1.0.0`. The desktop then signs with `sign.sh` and publishes. The desktop does not keep the backup key. The dry run in the ceremony is the rehearsal before that desktop signs with the YubiKey.
+Before any key is opened, `PF_SIGN_RELEASE=1` makes `sign-yubikey.sh` and `sign.sh` require `--version` to equal `PF_VERSION` (or `PF_VERSION_STAMP` in `image/common.sh` when the variable is unset). A mismatch exits 1 and writes nothing. The desktop runs `sign-yubikey.sh`, checks the printed draft command, and only then publishes. The desktop does not keep the backup key. The dry run in the ceremony is the rehearsal before that desktop signs with the YubiKey. `sign.sh --key` and `sign.sh --pkcs11` remain for a file key and for the PKCS#11 path.
 
 ## Later work (out of scope here)
 

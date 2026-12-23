@@ -225,6 +225,7 @@ test-body:
 	./tests/update/test_sign_sh.sh
 	./tests/update/test_pf_version.sh
 	./tests/update/test_sign_pkcs11.sh
+	./tests/update/test_sign_yubikey.sh
 	./tests/update/test_apply_prod_flags.sh
 	./tests/update/test_draft_release.sh
 	DESIGN_DIR="$(DESIGN_DIR)" ./out/bin/pf1007-screens --match

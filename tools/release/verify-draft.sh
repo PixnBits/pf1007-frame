@@ -175,7 +175,7 @@ pf_compare_dirs() {
     if [ "$compare_only" = 1 ] || [ "$skip_tag" = 1 ]; then
         echo "rehearsal only, not for signing"
     else
-        echo "next: PF_SIGN_RELEASE=1 tools/release/sign.sh --version $version --build $build --min-from MIN --zimage $_ci/zImage --dtb $_ci/sun8i-a33-pf1007-emmc.dtb --initrd $_ci/uInitrd --out DIR --issued-at N --prev-issued-at PREV"
+        echo "next: PF_SIGN_RELEASE=1 tools/release/sign-yubikey.sh --ci-dir $_ci --version $version --build $build --min-from MIN --out DIR --issued-at N --prev-issued-at PREV"
     fi
     return 0
 }
