@@ -2,7 +2,7 @@
 
 An eMMC frame downloads a signed text manifest and three boot files, keeps them under `/data/update/staged/`, and installs them on a later boot into the inactive slot of the boot partition. The SD card is not an update target. `boot.scr` and U-Boot are not in an update. A recovery card is the way to change those.
 
-The running build is `PF_VERSION` and `PF_BUILD_NUM` in `/etc/pf1007-build`. `PF_VERSION` for this release is `1.0.1`. `PF_BUILD_NUM` `0` is unnumbered. An unnumbered build never installs an update (`UNNUMBERED`). The UI reads the running pair with `pf_update_running`. While an update is `READY`, `st.version` and `st.build` are the offer, not the running build.
+The running build is `PF_VERSION` and `PF_BUILD_NUM` in `/etc/pf1007-build`. `PF_VERSION` for this release is `1.0.2`. `PF_BUILD_NUM` `0` is unnumbered. An unnumbered build never installs an update (`UNNUMBERED`). The UI reads the running pair with `pf_update_running`. While an update is `READY`, `st.version` and `st.build` are the offer, not the running build.
 
 ## Assets and manifest
 

@@ -13,9 +13,9 @@ trap cleanup EXIT
 
 fail() { echo "pf_version: $*" >&2; exit 1; }
 
-# Sourcing with the stamp unset yields 1.0.1.
+# Sourcing with the stamp unset yields 1.0.2.
 ver=$(ROOT="$ROOT" sh -c '. "$ROOT/image/common.sh"; printf "%s" "$PF_VERSION"')
-[ "$ver" = "1.0.1" ] || fail "default PF_VERSION is $ver"
+[ "$ver" = "1.0.2" ] || fail "default PF_VERSION is $ver"
 
 for bad in 1 01.2 1. 1.0.0x 10.10.10.10x abc 1.2.3.4.5; do
     if ROOT="$ROOT" PF_VERSION="$bad" sh -c '. "$ROOT/image/common.sh"' >/dev/null 2>"$T/err"; then
@@ -43,14 +43,14 @@ grep -q "key is not a regular file" "$T/bad.err" && fail "key opened on mismatch
 [ ! -e "$T/out-bad" ] || fail "mismatch wrote output"
 
 set +e
-env -u PF_VERSION PF_SIGN_RELEASE=1 "$SIGN" --key "$T/no-key" --version 1.0.1 --build 1 --min-from 0 \
+env -u PF_VERSION PF_SIGN_RELEASE=1 "$SIGN" --key "$T/no-key" --version 1.0.2 --build 1 --min-from 0 \
     --issued-at 1700000000 \
     --zimage "$T/z/z" --dtb "$T/z/d" --initrd "$T/z/i" --out "$T/out-ok" >"$T/ok.out" 2>"$T/ok.err"
 rc=$?
 set -e
 [ "$rc" -ne 0 ] || fail "matching version should still fail closed without a key"
 grep -q "key is not a regular file" "$T/ok.err" || fail "version check did not reach the key: $(cat "$T/ok.err")"
-grep -q "PF_VERSION does not match" "$T/ok.err" && fail "stamp rejected 1.0.1"
+grep -q "PF_VERSION does not match" "$T/ok.err" && fail "stamp rejected 1.0.2"
 [ ! -e "$T/out-ok" ] || fail "key failure wrote output"
 
 # Unset PF_SIGN_RELEASE still accepts a non-stamp version far enough to see the key.
