@@ -135,3 +135,5 @@ If an update doesn't start properly, the frame switches back to the previous ver
 ## For developers
 
 Build, test, and architecture notes are in [CONTRIBUTING.md](CONTRIBUTING.md). See [LICENSE](LICENSE) for the license.
+
+The sha256 of the current pf1007-ui and pf1007-timeset binaries is not published.
