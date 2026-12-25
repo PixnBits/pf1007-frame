@@ -243,6 +243,76 @@ static void test_splash(void) {
     pf_splash_free(s);
 }
 
+/* Day Auto on a 10-step backlight. Instant map: no median, EMA, or deadband.
+   Level is what pf_backlight_set_percent writes for max 10. */
+static int day_backlight_level(pf_light_t *l, pf_backlight_t *b, int raw, int *pct_out) {
+    int pct;
+    pf_light_set_night(l, 0);
+    pf_light_set_raw(l, raw);
+    pct = pf_light_percent(l);
+    if (pct_out) *pct_out = pct;
+    if (pf_backlight_set_percent(b, pct) != 0) return -1;
+    return pf_backlight_get_level(b);
+}
+
+static void test_light_full_range(void) {
+    pf_light_t *l = pf_light_fake();
+    pf_backlight_t *b = pf_backlight_fake(10);
+    pf_light_t *s;
+    int raw, prev_pct, prev_level, pct, level, ok;
+    CHECK(l != NULL && b != NULL);
+    if (!l || !b) return;
+    pct = -1;
+    CHECK(day_backlight_level(l, b, 0, &pct) == 1);
+    CHECK(pct == 10);
+    pct = -1;
+    CHECK(day_backlight_level(l, b, 57, &pct) == 10);
+    CHECK(pct == 100);
+    pct = -1;
+    CHECK(day_backlight_level(l, b, 63, &pct) == 10);
+    CHECK(pct == 100);
+    prev_pct = -1;
+    prev_level = 0;
+    ok = 1;
+    for (raw = 0; raw <= 63; raw++) {
+        pct = -1;
+        level = day_backlight_level(l, b, raw, &pct);
+        if (pct < prev_pct || level < prev_level || level < 1 || level > 10) ok = 0;
+        prev_pct = pct;
+        prev_level = level;
+    }
+    CHECK(ok == 1);
+    pf_light_free(l);
+
+    /* The UI publishes pf_light_sample, not the instant percent. A steady
+       raw on a fresh filter matches that instant map. */
+    s = pf_light_fake();
+    CHECK(s != NULL);
+    if (!s) {
+        pf_backlight_free(b);
+        return;
+    }
+    pf_light_set_night(s, 0);
+    pf_light_set_raw(s, 0);
+    CHECK(pf_light_sample(s, 0) == pf_light_percent(s));
+    CHECK(pf_backlight_set_percent(b, pf_light_output(s)) == 0);
+    CHECK(pf_backlight_get_level(b) == 1);
+    pf_light_free(s);
+    s = pf_light_fake();
+    CHECK(s != NULL);
+    if (!s) {
+        pf_backlight_free(b);
+        return;
+    }
+    pf_light_set_night(s, 0);
+    pf_light_set_raw(s, 57);
+    CHECK(pf_light_sample(s, 0) == 100);
+    CHECK(pf_backlight_set_percent(b, pf_light_output(s)) == 0);
+    CHECK(pf_backlight_get_level(b) == 10);
+    pf_light_free(s);
+    pf_backlight_free(b);
+}
+
 static void test_light_and_backlight(void) {
     pf_light_t *l = pf_light_fake();
     pf_backlight_t *b = pf_backlight_fake(10);
@@ -252,11 +322,11 @@ static void test_light_and_backlight(void) {
     pf_light_set_night(l, 0);
     CHECK(pf_light_percent(l) == 80);
     pf_light_set_raw(l, 26);
-    CHECK(pf_light_percent(l) == 60);
+    CHECK(pf_light_percent(l) == 51);
     pf_light_set_raw(l, 60);
     CHECK(pf_light_percent(l) == 100);
     pf_light_set_raw(l, 43);
-    CHECK(pf_light_percent(l) == 73);
+    CHECK(pf_light_percent(l) == 77);
     pf_light_set_night(l, 1);
     pf_light_set_raw(l, 60);
     CHECK(pf_light_percent(l) == 35);
@@ -367,17 +437,17 @@ static void test_light_curve_points(void) {
     if (!l) return;
     pf_light_set_night(l, 0);
     pf_light_set_raw(l, 5);
-    CHECK(pf_light_percent(l) == 50);
+    CHECK(pf_light_percent(l) == 17);
     pf_light_set_raw(l, 42);
-    CHECK(pf_light_percent(l) == 70);
+    CHECK(pf_light_percent(l) == 76);
     pf_light_set_raw(l, 51);
-    CHECK(pf_light_percent(l) == 100);
+    CHECK(pf_light_percent(l) == 90);
     pf_light_set_raw(l, 63);
     CHECK(pf_light_percent(l) == 100);
     pf_light_set_raw(l, 26);
-    CHECK(pf_light_percent(l) == 60);
+    CHECK(pf_light_percent(l) == 51);
     pf_light_set_raw(l, 43);
-    CHECK(pf_light_percent(l) == 73);
+    CHECK(pf_light_percent(l) == 77);
     pf_light_set_raw(l, -1);
     CHECK(pf_light_percent(l) == 80);
     prev = 0;
@@ -386,13 +456,13 @@ static void test_light_curve_points(void) {
         int p;
         pf_light_set_raw(l, raw);
         p = pf_light_percent(l);
-        if (p < prev || p < 50 || p > 100) ok = 0;
+        if (p < prev || p < 10 || p > 100) ok = 0;
         prev = p;
     }
     CHECK(ok == 1);
     pf_light_set_night(l, 1);
     pf_light_set_raw(l, 5);
-    CHECK(pf_light_percent(l) == 35);
+    CHECK(pf_light_percent(l) == 17);
     pf_light_set_raw(l, 42);
     CHECK(pf_light_percent(l) == 35);
     pf_light_set_raw(l, 63);
@@ -430,6 +500,7 @@ static void test_light_sysfs_name(void) {
     CHECK(make_iio(root) == 0);
     CHECK(add_dev(root, "iio:device0", "not-pf1007-lradc-light\n", "9\n") == 0);
     CHECK(add_dev(root, "iio:device1", "pf1007-lradc-light\n\n", "8\n") == 0);
+    CHECK(add_dev(root, "iio:device2", "pf1007-lradc-light2\n", "11\n") == 0);
     CHECK(add_dev(root, "iio:device3", "PF1007-lradc-light\n", "7\n") == 0);
     CHECK(add_dev(root, "iio:device4", "pf1007-lradc-light\n", "42\n") == 0);
     CHECK(read_root(root) == 42);
@@ -522,14 +593,14 @@ static void test_light_sysfs_name(void) {
     if (!l) return;
     pf_light_set_night(l, 0);
     for (i = 0; i < 5; i++)
-        CHECK(pf_light_sample(l, (int64_t)i * 1000) == 70);
+        CHECK(pf_light_sample(l, (int64_t)i * 1000) == 76);
     CHECK(pf_light_raw(l) == 42);
     {
         int w = snprintf(dir, sizeof dir, "%s/bus/iio/devices/iio:device1", root);
         CHECK(w >= 0 && (size_t)w < sizeof dir);
         CHECK(write_at(dir, "in_voltage0_raw", "99\n") == 0);
     }
-    CHECK(pf_light_sample(l, 5000) == 70);
+    CHECK(pf_light_sample(l, 5000) == 76);
     CHECK(pf_light_raw(l) == -1);
     pf_light_free(l);
 
@@ -537,8 +608,8 @@ static void test_light_sysfs_name(void) {
     CHECK(file_has("platform/light.c", "O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK"));
     CHECK(!file_has("platform/light.c", "O_WRONLY"));
     CHECK(!file_has("platform/light.c", "iio:device0"));
-    CHECK(file_has("docs/HOOKS.md", "50 + (raw - 7) * 20 / 35"));
-    CHECK(file_has("platform/light.h", "50 + (raw - 7) * 20 / 35"));
+    CHECK(file_has("docs/HOOKS.md", "10 + raw * 90 / 57"));
+    CHECK(file_has("platform/light.h", "10 + raw * 90 / 57"));
 }
 
 static void test_light_median_spike(void) {
@@ -550,24 +621,24 @@ static void test_light_median_spike(void) {
     pf_light_set_night(l, 0);
     for (i = 0; i < 5; i++) {
         pf_light_set_raw(l, 42);
-        CHECK(pf_light_sample(l, (int64_t)i * 1000) == 70);
+        CHECK(pf_light_sample(l, (int64_t)i * 1000) == 76);
     }
     pf_light_set_raw(l, 63);
-    CHECK(pf_light_sample(l, 5000) == 70);
+    CHECK(pf_light_sample(l, 5000) == 76);
     CHECK(pf_light_raw(l) == 63);
     pf_light_free(l);
 
     /* 63 inside the 1 s gate must not move the output. The next tick does.
-       A step from 42 to 5 would stay 70 either way, so it cannot catch a gate bug. */
+       A step from 42 to 5 would stay 76 either way, so it cannot catch a gate bug. */
     g = pf_light_fake();
     CHECK(g != NULL);
     if (!g) return;
     pf_light_set_night(g, 0);
     pf_light_set_raw(g, 42);
-    CHECK(pf_light_sample(g, 0) == 70);
+    CHECK(pf_light_sample(g, 0) == 76);
     pf_light_set_raw(g, 63);
-    CHECK(pf_light_sample(g, 999) == 70);
-    CHECK(pf_light_sample(g, 1000) == 86);
+    CHECK(pf_light_sample(g, 999) == 76);
+    CHECK(pf_light_sample(g, 1000) == 84);
     pf_light_free(g);
 }
 
@@ -579,21 +650,21 @@ static void test_light_deadband(void) {
     pf_light_set_night(l, 0);
     for (i = 0; i < 5; i++) {
         pf_light_set_raw(l, 42);
-        CHECK(pf_light_sample(l, (int64_t)i * 1000) == 70);
+        CHECK(pf_light_sample(l, (int64_t)i * 1000) == 76);
     }
     pf_light_set_night(l, 1);
     CHECK(pf_light_output(l) == 35);
     pf_light_set_night(l, 0);
-    CHECK(pf_light_output(l) == 70);
+    CHECK(pf_light_output(l) == 76);
     for (i = 0; i < 12; i++) {
         pf_light_set_raw(l, 43);
-        CHECK(pf_light_sample(l, (int64_t)(5 + i) * 1000) == 70);
+        CHECK(pf_light_sample(l, (int64_t)(5 + i) * 1000) == 76);
     }
     for (i = 0; i < 11; i++) {
-        pf_light_set_raw(l, 51);
+        pf_light_set_raw(l, 63);
         pf_light_sample(l, (int64_t)(17 + i) * 1000);
     }
-    pf_light_set_raw(l, 51);
+    pf_light_set_raw(l, 63);
     CHECK(pf_light_sample(l, 28000) == 100);
     pf_light_free(l);
 }
@@ -606,11 +677,11 @@ static void test_light_fail_hold(void) {
     pf_light_set_night(l, 0);
     for (i = 0; i < 5; i++) {
         pf_light_set_raw(l, 42);
-        CHECK(pf_light_sample(l, (int64_t)i * 1000) == 70);
+        CHECK(pf_light_sample(l, (int64_t)i * 1000) == 76);
     }
     for (i = 0; i < 4; i++) {
         pf_light_set_raw(l, -1);
-        CHECK(pf_light_sample(l, (int64_t)(5 + i) * 1000) == 70);
+        CHECK(pf_light_sample(l, (int64_t)(5 + i) * 1000) == 76);
         CHECK(pf_light_raw(l) == -1);
     }
     pf_light_set_raw(l, -1);
@@ -620,7 +691,7 @@ static void test_light_fail_hold(void) {
     pf_light_set_night(l, 0);
     CHECK(pf_light_output(l) == 80);
     pf_light_set_raw(l, 5);
-    CHECK(pf_light_sample(l, 10000) == 50);
+    CHECK(pf_light_sample(l, 10000) == 17);
     pf_light_free(l);
 }
 
@@ -2383,6 +2454,7 @@ void test_task4(int *n, int *fail) {
     test_b0();
     test_quick(dir);
     test_splash();
+    test_light_full_range();
     test_light_and_backlight();
     test_light_curve_points();
     test_light_sysfs_name();

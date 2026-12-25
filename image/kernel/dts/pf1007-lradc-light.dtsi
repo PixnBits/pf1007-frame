@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * LRADC0 ambient light.
+ * Included from sun8i-a33-pf1007-blindAM.dts. installer-ro and emmcE include
+ * blindAM, so they inherit this description. The DTB names do not change.
+ */
+
+&lradc {
+	compatible = "pf1007,a33-lradc-light";
+	status = "okay";
+};

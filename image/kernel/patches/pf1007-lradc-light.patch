@@ -1,0 +1,141 @@
+--- a/drivers/iio/adc/Kconfig
++++ b/drivers/iio/adc/Kconfig
+@@ -1650,4 +1650,6 @@
+ 	  The driver can also be built as a module. If so, the module will be called
+ 	  xilinx-ams.
+ 
++source "drivers/iio/adc/Kconfig.pf1007"
++
+ endmenu
+--- a/drivers/iio/adc/Kconfig.pf1007
++++ b/drivers/iio/adc/Kconfig.pf1007
+@@ -0,0 +1,6 @@
++config PF1007_LRADC_LIGHT
++	tristate "PF1007 A33 LRADC0 ambient light (raw IIO)"
++	depends on (ARCH_SUNXI || COMPILE_TEST) && OF
++	help
++	  Exposes Allwinner A23/A33 LRADC channel 0 as in_voltage0_raw (6-bit).
++	  Used on the PF1007 frame for the ambient light sensor.
+--- a/drivers/iio/adc/Makefile
++++ b/drivers/iio/adc/Makefile
+@@ -145,3 +145,4 @@
+ obj-$(CONFIG_XILINX_AMS) += xilinx-ams.o
+ xilinx-xadc-y := xilinx-xadc-core.o xilinx-xadc-events.o
+ obj-$(CONFIG_XILINX_XADC) += xilinx-xadc.o
++obj-$(CONFIG_PF1007_LRADC_LIGHT) += pf1007-lradc-light.o
+--- a/drivers/iio/adc/pf1007-lradc-light.c
++++ b/drivers/iio/adc/pf1007-lradc-light.c
+@@ -0,0 +1,113 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * PF1007: Allwinner A23/A33 LRADC (KEYADC) channel 0 as a raw IIO voltage channel.
++ * On the PF1007 frame LRADC0 is wired to the ambient light sensor divider (6-bit, higher = brighter).
++ * Polled: the block runs in continuous mode at 250 Hz and in_voltage0_raw returns the latest DATA0.
++ * No interrupt, no input device. Registers as in drivers/input/keyboard/sun4i-lradc-keys.c.
++ *
++ * Sysfs contract: the IIO device name is "pf1007-lradc-light". The channel is
++ * in_voltage0_raw. The value is an integer in 0..63.
++ */
++#include <linux/bits.h>
++#include <linux/io.h>
++#include <linux/module.h>
++#include <linux/mod_devicetable.h>
++#include <linux/platform_device.h>
++#include <linux/iio/iio.h>
++
++#define LRADC_CTRL	0x00
++#define LRADC_INTC	0x04
++#define LRADC_INTS	0x08
++#define LRADC_DATA0	0x0c
++
++#define FIRST_CONVERT_DLY(x)	((x) << 24)
++#define CHAN_SELECT(x)		((x) << 22)
++#define KEY_MODE_SEL(x)		((x) << 12)	/* 2 = continuous */
++#define SAMPLE_RATE(x)		((x) << 2)	/* 0 = 250 Hz */
++#define ENABLE(x)		((x) << 0)
++
++struct pf_lradc {
++	void __iomem *base;
++	u32 ctrl_saved;
++};
++
++static const struct iio_chan_spec pf_lradc_channels[] = {
++	{
++		.type = IIO_VOLTAGE,
++		.indexed = 1,
++		.channel = 0,
++		.info_mask_separate = BIT(IIO_CHAN_INFO_RAW),
++	},
++};
++
++static int pf_lradc_read_raw(struct iio_dev *indio_dev, struct iio_chan_spec const *chan,
++			     int *val, int *val2, long mask)
++{
++	struct pf_lradc *p = iio_priv(indio_dev);
++
++	if (mask != IIO_CHAN_INFO_RAW)
++		return -EINVAL;
++	*val = readl(p->base + LRADC_DATA0) & 0x3f;
++	return IIO_VAL_INT;
++}
++
++static const struct iio_info pf_lradc_info = {
++	.read_raw = pf_lradc_read_raw,
++};
++
++static void pf_lradc_restore(void *data)
++{
++	struct pf_lradc *p = data;
++
++	writel(p->ctrl_saved, p->base + LRADC_CTRL);
++}
++
++static int pf_lradc_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct iio_dev *indio_dev;
++	struct pf_lradc *p;
++	int ret;
++
++	indio_dev = devm_iio_device_alloc(dev, sizeof(*p));
++	if (!indio_dev)
++		return -ENOMEM;
++	p = iio_priv(indio_dev);
++	p->base = devm_platform_ioremap_resource(pdev, 0);
++	if (IS_ERR(p->base))
++		return PTR_ERR(p->base);
++
++	p->ctrl_saved = readl(p->base + LRADC_CTRL);
++	writel(0, p->base + LRADC_INTC);
++	writel(FIRST_CONVERT_DLY(2) | CHAN_SELECT(0) | KEY_MODE_SEL(2) | SAMPLE_RATE(0) | ENABLE(1),
++	       p->base + LRADC_CTRL);
++	writel(0xffffffff, p->base + LRADC_INTS);
++	ret = devm_add_action_or_reset(dev, pf_lradc_restore, p);
++	if (ret)
++		return ret;
++
++	indio_dev->name = "pf1007-lradc-light";
++	indio_dev->info = &pf_lradc_info;
++	indio_dev->modes = INDIO_DIRECT_MODE;
++	indio_dev->channels = pf_lradc_channels;
++	indio_dev->num_channels = ARRAY_SIZE(pf_lradc_channels);
++	return devm_iio_device_register(dev, indio_dev);
++}
++
++static const struct of_device_id pf_lradc_of_match[] = {
++	{ .compatible = "pf1007,a33-lradc-light" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, pf_lradc_of_match);
++
++static struct platform_driver pf_lradc_driver = {
++	.probe = pf_lradc_probe,
++	.driver = {
++		.name = "pf1007-lradc-light",
++		.of_match_table = pf_lradc_of_match,
++	},
++};
++module_platform_driver(pf_lradc_driver);
++
++MODULE_DESCRIPTION("PF1007 A33 LRADC0 ambient light raw IIO channel");
++MODULE_LICENSE("GPL");
