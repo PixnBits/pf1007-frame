@@ -8,12 +8,12 @@ on:
         description: Product version (PF_VERSION)
         type: string
         required: true
-        default: "1.0.1"
+        default: "1.0.2"
       build:
         description: Build number (PF_BUILD_NUM)
         type: string
         required: true
-        default: "2"
+        default: "3"
 
 permissions:
   contents: read

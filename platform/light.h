@@ -13,13 +13,14 @@
    pump. A directory symlink at iio:deviceN is the normal sysfs layout and
    is followed. A value outside 0..63, or any non-integer, is no reading.
 
-   Day curve (monotonic, piecewise linear, integer division):
-     raw <= 7  -> 50%   dark floor. Measured dark is 5..7.
-     raw 42    -> 70%   comfortable room. Measured room is 41..44.
-     raw >= 51 -> 100%  flashlight and above, through 63.
-     7..42:  50 + (raw - 7) * 20 / 35
-     42..51: 70 + (raw - 42) * 30 / 9
-   Night clamp, unchanged: min(day, 35%) and at least 8%.
+   Day curve (monotonic, integer division). Saturation is raw 57, the
+   flashlight reading that pegged the channel. Raw 57..63 are 100%.
+     below 57: 10 + raw * 90 / 57
+     raw 0     -> 10%    backlight level 1 of 10
+     raw >= 57 -> 100%   backlight level 10 of 10
+   On a 10-step backlight, level is (percent * 10) / 100, and 100% is 10.
+   Night clamp, unchanged: min(day, 35%) and at least 8%. A dark reading
+   stays near 10% at night until the day curve passes 35%.
    No reading, unchanged: 35% at night, 80% by day.
    pf_light_percent is that instant map of the last raw value. It does
    not smooth.

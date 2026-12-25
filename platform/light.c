@@ -39,11 +39,10 @@ struct pf_light {
 
 static int iabs(int v) { return v < 0 ? -v : v; }
 
+/* Saturation is raw 57. 10% is backlight level 1 of 10; 100% is level 10. */
 static int day_curve(int raw) {
-    if (raw <= 7) return 50;
-    if (raw >= 51) return 100;
-    if (raw <= 42) return 50 + (raw - 7) * 20 / 35;
-    return 70 + (raw - 42) * 30 / 9;
+    if (raw >= 57) return 100;
+    return 10 + raw * 90 / 57;
 }
 
 static int curve_percent(int raw, int night) {

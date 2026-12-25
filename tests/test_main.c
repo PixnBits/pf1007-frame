@@ -1445,7 +1445,8 @@ static int pieces_ok(const char *list) {
                     (len == 5 && memcmp(p, "apply", 5) == 0) ||
                     (len == 8 && memcmp(p, "redirect", 8) == 0) ||
                     (len == 2 && memcmp(p, "ui", 2) == 0) ||
-                    (len == 4 && memcmp(p, "hook", 4) == 0);
+                    (len == 4 && memcmp(p, "hook", 4) == 0) ||
+                    (len == 5 && memcmp(p, "task4", 5) == 0);
         if (!known) return 0;
         if (!comma) break;
         p = comma + 1;
@@ -1463,9 +1464,10 @@ static void print_tally(void) {
 /* PF_TEST_ONLY selects suites. Unset runs the full main.
    The exact value "update" runs test_update, test_update_svc, test_apply,
    and the GET allowlist cases. A comma list runs the named pieces
-   (update, svc, apply, redirect, ui, hook). "update" inside a list is only
+   (update, svc, apply, redirect, ui, hook, task4). "update" inside a list is only
    test_update. "ui" is test_update_ui and is not part of the update
-   bundle. "hook" is test_dev_hook. An unknown token fails closed. */
+   bundle. "hook" is test_dev_hook. "task4" is test_task4 (light and backlight
+   live there). An unknown token fails closed. */
 static int pf_run_test_only(void) {
     const char *only = getenv("PF_TEST_ONLY");
     int bundle;
@@ -1480,6 +1482,7 @@ static int pf_run_test_only(void) {
     if (bundle || list_has(only, "redirect")) test_net_get_allowlist(&g_n, &g_fail);
     if (list_has(only, "ui")) test_update_ui(&g_n, &g_fail);
     if (list_has(only, "hook")) test_dev_hook(&g_n, &g_fail);
+    if (list_has(only, "task4")) test_task4(&g_n, &g_fail);
     print_tally();
     return g_fail ? 1 : 0;
 }

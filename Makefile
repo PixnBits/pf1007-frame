@@ -255,6 +255,9 @@ test-body:
 	./tests/check_wifi_modules.sh
 	./tests/check_aic8800_patches.sh
 	./tests/check_image_kernel_config.sh
+	./tests/check_image_light.sh
+	./tests/dev/test_pf_hw_test.sh
+	./tools/check_light_mutations.sh
 	./tests/kernel/test_rw_release_gate.sh
 	./tests/kernel/test_rw_release_patch.sh
 	./tests/check_uboot_backup_defconfig.sh

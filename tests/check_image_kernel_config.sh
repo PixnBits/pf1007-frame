@@ -25,6 +25,19 @@ for ln in text:
 if "CONFIG_TOUCHSCREEN_SILEAD=m" in rewritten or rewritten.count("CONFIG_TOUCHSCREEN_SILEAD=y") != 1:
     sys.exit("PF_SILEAD=y rewrite did not yield a single =y line")
 
+# Light sensor fragment. Exactly one =y. =m is a failure. Sound symbols
+# are not part of this tree.
+FRAG_Y = (
+    "CONFIG_PF1007_LRADC_LIGHT",
+)
+for key in FRAG_Y:
+    hits = [ln for ln in text if key in ln]
+    if hits != [key + "=y"]:
+        sys.exit("fragment %s lines: %r" % (key, hits))
+snd = [ln for ln in text if "CONFIG_SND_" in ln]
+if snd:
+    sys.exit("fragment must not set sound symbols: %r" % (snd,))
+
 def parse(path):
     d = {}
     for line in Path(path).read_text().splitlines():
@@ -58,10 +71,25 @@ if not built_path.is_file():
     sys.exit("built config missing: %s" % built_path)
 ref = parse(ref_path)
 got = parse(built_path)
+# The light symbol is out of tree, so the reference does not set it.
+# An absent built line is still a failure.
+EXPECTED_DELTA = {
+    "CONFIG_PF1007_LRADC_LIGHT": "CONFIG_PF1007_LRADC_LIGHT=y",
+}
+
+def ref_unset(k, refmap):
+    gotv = refmap.get(k)
+    return gotv is None or gotv == "# %s is not set" % k
+
 silead_mode = os.environ.get("PF_SILEAD", "m")
 bad = []
 tool = []
+for key, line in EXPECTED_DELTA.items():
+    if got.get(key) != line or not ref_unset(key, ref):
+        bad.append((key, ref.get(key), got.get(key)))
 for k in sorted(set(ref) | set(got)):
+    if k in EXPECTED_DELTA:
+        continue
     if k == "CONFIG_TOUCHSCREEN_SILEAD" and silead_mode == "m":
         if got.get(k) != "CONFIG_TOUCHSCREEN_SILEAD=m":
             bad.append((k, ref.get(k), got.get(k)))
