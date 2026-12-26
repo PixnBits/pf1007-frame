@@ -3,8 +3,11 @@
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
 SCRIPT=$ROOT/tools/dev/pf-hw-test.sh
-tmp=$(mktemp -d /tmp/pf1007-sc62-XXXXXX)
-trap 'rm -rf "$tmp"' EXIT
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
+tmp=$(mktemp -d)
+pf_tmp_register "$tmp"
 
 if command -v busybox >/dev/null 2>&1; then
     run_hw() { busybox ash "$SCRIPT" "$@"; }

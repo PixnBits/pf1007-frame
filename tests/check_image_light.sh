@@ -5,6 +5,9 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 # shellcheck disable=SC1091
 . "$ROOT/tests/fw/lib.sh"
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 
 fail() {
     echo "light: $*" >&2
@@ -187,7 +190,8 @@ PY
 run_gen() {
     flag=$1
     dest=$2
-    log=$(mktemp /tmp/pf1007-sc62-XXXXXX)
+    log=$(mktemp)
+    pf_tmp_register "$log"
     stub_list_sources "$ROOT" "$dest"
     if [ "$flag" = 1 ]; then
         env PF_DEV_CONSOLE=1 PF_DEV_CONSOLE_CONFIRM=1 PF_NO_FIRMWARE=1 \
@@ -209,9 +213,10 @@ run_gen() {
     rm -f "$log"
 }
 
-rel=$(mktemp -d /tmp/pf1007-sc62-XXXXXX)
-dev=$(mktemp -d /tmp/pf1007-sc62-XXXXXX)
-trap 'rm -rf "$rel" "$dev"' EXIT
+rel=$(mktemp -d)
+pf_tmp_register "$rel"
+dev=$(mktemp -d)
+pf_tmp_register "$dev"
 run_gen 0 "$rel"
 run_gen 1 "$dev"
 

@@ -2,6 +2,9 @@
 # Each mutation must make a light-only check fail. No Docker.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+PF_TMP_HELPER=$ROOT/tests/lib/tmpclean.sh
+# shellcheck disable=SC1090
+. "$PF_TMP_HELPER"
 
 total=0
 caught=0
@@ -13,11 +16,11 @@ cleanup() {
         rm -rf "$work"
     fi
 }
-trap cleanup EXIT
 
 prepare() {
     cleanup
-    work=$(mktemp -d /tmp/pf1007-sc62-XXXXXX)
+    work=$(mktemp -d)
+    pf_tmp_register "$work"
     cp -a "$ROOT/image" "$ROOT/tools" "$ROOT/tests" "$work/"
 }
 
@@ -145,7 +148,8 @@ expect_fail() {
     total=$((total + 1))
     prepare
     apply_mut "$kind"
-    log=$(mktemp /tmp/pf1007-sc62-XXXXXX)
+    log=$(mktemp)
+    pf_tmp_register "$log"
     set +e
     "$work/$test_rel" >"$log" 2>&1
     rc=$?
