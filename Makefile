@@ -140,6 +140,17 @@ ifndef SOURCE_DATE_EPOCH
 SOURCE_DATE_EPOCH := $(shell git -C $(CURDIR) log -1 --format=%ct 2>/dev/null || echo 0)
 endif
 export SOURCE_DATE_EPOCH
+# Replaced only when the value changes, so an unchanged epoch does not relink.
+# Not installed and not packed into an image.
+SDE_STAMP := out/.source-date-epoch
+.PHONY: sde-stamp-force
+sde-stamp-force:
+	@:
+$(SDE_STAMP): sde-stamp-force
+	@mkdir -p $(dir $@)
+	@printf '%s\n' '$(SOURCE_DATE_EPOCH)' > $@.tmp
+	@chmod 644 $@.tmp
+	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
 MBEDTLS_TESTSRV := out/mbedtls/testsrv/lib/libmbedtls.a
 MBEDTLS_TESTSRV_LIBS := out/mbedtls/testsrv/lib/libmbedtls.a \
 	out/mbedtls/testsrv/lib/libmbedx509.a out/mbedtls/testsrv/lib/libmbedcrypto.a
@@ -200,6 +211,7 @@ test-body:
 	./tests/lib/test_own_group.sh
 	./tests/lib/test_tmpclean.sh
 	./tests/lib/test_run_clean_tmp.sh
+	./tests/check_sde_relink.sh
 	./out/bin/pf1007-test
 	ASAN_OPTIONS=detect_stack_use_after_return=1:halt_on_error=1:detect_leaks=1 \
 		UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
@@ -417,12 +429,12 @@ out/bin/pf1007-update-verify: tests/update/verify_main.c src/update/manifest.c \
 
 # Network objects need the test mbedtls config and the build epoch.
 # The UI objects stay on CFLAGS_LV. A shorter stem wins over out/obj/asan/%.o.
-out/obj/asan/src/net/%.o: src/net/%.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+out/obj/asan/src/net/%.o: src/net/%.c $(SDE_STAMP) | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_TEST) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
 		-MMD -MP -c $< -o $@
 
-out/obj/asan/src/sources/%.o: src/sources/%.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+out/obj/asan/src/sources/%.o: src/sources/%.c $(SDE_STAMP) | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_TEST) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
 		-MMD -MP -c $< -o $@
@@ -433,12 +445,12 @@ out/obj/asan/tests/test_net.o: tests/test_net.c | $(NATIVE_JPEG) $(MBEDTLS_TESTS
 		-MMD -MP -c $< -o $@
 
 # Update objects and test_update.c call mbedtls. The generic asan rule does not.
-out/obj/asan/tools/update/%.o: tools/update/%.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+out/obj/asan/tools/update/%.o: tools/update/%.c $(SDE_STAMP) | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_TEST) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
 		-MMD -MP -c $< -o $@
 
-out/obj/asan/src/update/%.o: src/update/%.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+out/obj/asan/src/update/%.o: src/update/%.c $(SDE_STAMP) | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_TEST) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
 		-MMD -MP -c $< -o $@
@@ -538,7 +550,7 @@ out/obj/asan-unit/tests/fbdev_lock_stubs.o: tests/fbdev_lock_stubs.c | $(NATIVE_
 	$(CC) $(FBDEV_TEST_CFLAGS) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
 		-MMD -MP -c $< -o $@
 
-out/obj/asan-unit/%.o: %.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+out/obj/asan-unit/%.o: %.c $(SDE_STAMP) | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_TEST) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
 		-MMD -MP -c $< -o $@
@@ -567,7 +579,7 @@ out/obj/tsan/tests/fbdev_lock_stubs.o: tests/fbdev_lock_stubs.c | $(NATIVE_JPEG)
 	$(CC) $(FBDEV_TEST_CFLAGS) -O1 -g -fsanitize=thread -fno-omit-frame-pointer \
 		-MMD -MP -c $< -o $@
 
-out/obj/tsan/%.o: %.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+out/obj/tsan/%.o: %.c $(SDE_STAMP) | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_TEST) -O1 -g -fsanitize=thread -fno-omit-frame-pointer \
 		-MMD -MP -c $< -o $@
@@ -593,16 +605,16 @@ out/obj/framehost/backend/wpa_ctrl.o: backend/wpa_ctrl.c | $(NATIVE_JPEG) $(MBED
 # source_live.c calls the synology fetcher. Same defines as the test objects:
 # epoch and the host mbedtls config, not PF_TARGET_FRAME. A shorter stem wins
 # over out/obj/framehost/%.o.
-out/obj/framehost/src/net/%.o: src/net/%.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+out/obj/framehost/src/net/%.o: src/net/%.c $(SDE_STAMP) | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_TEST) -MMD -MP -c $< -o $@
 
 # Same mbedtls flags as src/net. The generic framehost rule has no mbedtls headers.
-out/obj/framehost/src/update/%.o: src/update/%.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+out/obj/framehost/src/update/%.o: src/update/%.c $(SDE_STAMP) | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_TEST) -MMD -MP -c $< -o $@
 
-out/obj/framehost/src/sources/%.o: src/sources/%.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+out/obj/framehost/src/sources/%.o: src/sources/%.c $(SDE_STAMP) | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_TEST) -MMD -MP -c $< -o $@
 
@@ -658,7 +670,7 @@ out/obj/mbedtls-client-check.o: tests/check_mbedtls_config.c src/net/pf_mbedtls_
 		-I$(CURDIR)/out/mbedtls/testsrv/include \
 		-c tests/check_mbedtls_config.c -o $@
 
-out/obj/test/%.o: %.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+out/obj/test/%.o: %.c $(SDE_STAMP) | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_TEST) -MMD -MP -c $< -o $@
 
@@ -836,7 +848,7 @@ out/bin/pf1007-flow: $(FLOW_BASE_OBJS) $(FLOW_EXTRA_OBJS) $(NATIVE_JPEG) $(MBEDT
 		-Wl,--wrap=clock_gettime \
 		-Wl,--start-group $(MBEDTLS_TESTSRV_LIBS) -Wl,--end-group -lm -pthread
 
-out/obj/flow/%.o: %.c | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
+out/obj/flow/%.o: %.c $(SDE_STAMP) | $(NATIVE_JPEG) $(MBEDTLS_TESTSRV)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_FLOW) -MMD -MP -c $< -o $@
 
@@ -1016,7 +1028,7 @@ out/frame/pf1007-ui: $(FRAME_OBJS) $(MBEDTLS_ARM)
 $(MBEDTLS_ARM): tools/build_mbedtls.sh third_party/mbedtls/mbedtls-3.6.7.tar.bz2 src/net/pf_mbedtls_config.h
 	./tools/build_mbedtls.sh armhf
 
-out/obj/frame/src/%.o: src/%.c | $(MBEDTLS_ARM)
+out/obj/frame/src/%.o: src/%.c $(SDE_STAMP) | $(MBEDTLS_ARM)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_LV) $(REPRO_CFLAGS) $(FRAME_TIME_CFLAGS) -DPF_TARGET_FRAME -Os \
 		-DPF_SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) \
@@ -1060,7 +1072,7 @@ out/frame-dev/pf1007-ui: $(FRAME_DEV_OBJS) $(MBEDTLS_ARM)
 	$(CC) -static $(REPRO_LDFLAGS) -o $@ $(FRAME_DEV_OBJS) $(JPEG_LIB) \
 		-Wl,--start-group $(MBEDTLS_ARM_LIBS) -Wl,--end-group -lm -pthread
 
-out/frame-dev/obj/src/%.o: src/%.c | $(MBEDTLS_ARM)
+out/frame-dev/obj/src/%.o: src/%.c $(SDE_STAMP) | $(MBEDTLS_ARM)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_LV) $(REPRO_CFLAGS) $(FRAME_TIME_CFLAGS) -DPF_TARGET_FRAME -DPF_DEV_HOOK -Os \
 		-DPF_SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) \
@@ -1092,6 +1104,48 @@ out/frame-dev/obj/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_LV) $(REPRO_CFLAGS) $(FRAME_TIME_CFLAGS) -DPF_TARGET_FRAME -DPF_DEV_HOOK -Os -MMD -MP -c $< -o $@
 
+# Normal prerequisite, not order-only. Pattern rules name $(SDE_STAMP) on the
+# source line so $< stays the .c file. The stamp is not a compiler input.
+out/bin/pf1007-timeset: $(SDE_STAMP)
+out/bin/pf1007-timeset-prod: $(SDE_STAMP)
+out/bin/pf1007-update-verify: $(SDE_STAMP)
+out/bin/pf1007-jpeg-pixels: $(SDE_STAMP)
+out/bin/pf1007-prescale: $(SDE_STAMP)
+out/bin/pf1007-test: $(SDE_STAMP)
+out/bin/pf1007-asan: $(SDE_STAMP)
+out/bin/pf1007-asan-unit: $(SDE_STAMP)
+out/bin/pf1007-tsan: $(SDE_STAMP)
+out/bin/pf1007-frame-host: $(SDE_STAMP)
+out/bin/pf1007-flow: $(SDE_STAMP)
+out/frame/lib/pf1007/pf1007-timeset: $(SDE_STAMP)
+out/frame/pf1007-ui: $(SDE_STAMP)
+out/frame-dev/pf1007-ui: $(SDE_STAMP)
+out/obj/asan/tests/test_net.o: $(SDE_STAMP)
+out/obj/asan/tests/test_update.o: $(SDE_STAMP)
+out/obj/asan/tests/test_update_svc.o: $(SDE_STAMP)
+out/obj/asan/tests/test_apply.o: $(SDE_STAMP)
+out/obj/asan/tests/test_sec.o: $(SDE_STAMP)
+out/obj/asan/tests/mock_net.o: $(SDE_STAMP)
+out/obj/asan/tests/fuzz_dns.o: $(SDE_STAMP)
+out/obj/asan/tests/fuzz_json.o: $(SDE_STAMP)
+out/obj/asan/tests/fuzz_url.o: $(SDE_STAMP)
+out/obj/asan/tests/fuzz_wpa.o: $(SDE_STAMP)
+out/obj/asan/backend/wpa_ctrl.o: $(SDE_STAMP)
+out/obj/asan/backend/source_live.o: $(SDE_STAMP)
+out/obj/asan-unit/platform/dev_hook.o: $(SDE_STAMP)
+out/obj/asan-unit/platform/fbdev_main.o: $(SDE_STAMP)
+out/obj/asan-unit/tests/fbdev_lock_stubs.o: $(SDE_STAMP)
+out/obj/tsan/platform/dev_hook.o: $(SDE_STAMP)
+out/obj/tsan/platform/fbdev_main.o: $(SDE_STAMP)
+out/obj/tsan/tests/fbdev_lock_stubs.o: $(SDE_STAMP)
+out/obj/framehost/backend/source_live.o: $(SDE_STAMP)
+out/obj/test/platform/fbdev_main.o: $(SDE_STAMP)
+out/obj/test/tests/fbdev_lock_stubs.o: $(SDE_STAMP)
+out/obj/test/platform/dev_hook.o: $(SDE_STAMP)
+out/obj/test/platform/ready.o: $(SDE_STAMP)
+out/obj/stub/backend_stub.o: $(SDE_STAMP)
+out/obj/frame/backend/source_live.o: $(SDE_STAMP)
+out/frame-dev/obj/backend/source_live.o: $(SDE_STAMP)
 
 # PF_DEV_CONSOLE=1 must be a make command-line argument. An environment value
 # other than 0 is refused here, including under make -n. Scripts also require
